@@ -50,6 +50,8 @@ import { MEETING_PCM_BROWSER_JS } from "./summoner/meeting-continuous-generated"
 import { SUMMONER_MEETING_WORKFLOW_JS } from "./summoner/meeting-workflow"
 import { chatIcon, QUICK_CHAT_CSS } from "./summoner/quick-chat-view"
 import { QUICK_CHAT_COMPOSER_JS } from "./summoner/quick-chat-composer"
+import { QUICK_CHAT_MESSAGES_JS } from "./summoner/quick-chat-messages"
+import { QUICK_CHAT_RUN_JS } from "./summoner/quick-chat-run"
 import { SUMMONER_DICTATION_JS } from "./summoner/voice-input"
 import { SUMMONER_THREAD_MANAGEMENT_JS } from "./summoner/thread-management"
 import { summonerThreadMetadata } from "./threads/metadata-patch"
@@ -69,11 +71,13 @@ export const SUMMONER_WEB_DISPATCH_ALLOW = new Set([
   "chat.create",
   "chat.abort",
   "chat.steer",
+  "chat.regenerate",
   "thread.list",
   "thread.select",
   "thread.create",
   "thread.delete",
   "thread.update",
+  "thread.fork",
   "mcp.list",
   "pack.list",
   "pack.apply",
@@ -949,6 +953,31 @@ async function handleRequest(
           ...(mode === "enqueue" ? { enqueue: true } : {}),
         }),
       )
+      return
+    }
+
+    if (pathOnly === "/api/regenerate" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req, JSON_BODY_MAX))
+      const thread_id = typeof body.thread_id === "string" ? body.thread_id : ""
+      const message_id = typeof body.message_id === "string" ? body.message_id : ""
+      const message = typeof body.message === "string" ? body.message : ""
+      if (!thread_id || !message_id || !message.trim()) {
+        jsonResponse(res, { type: "error", error: "thread_id, message_id and message required" }, 400)
+        return
+      }
+      jsonResponse(res, await dispatchAllowed("chat.regenerate", { thread_id, message_id, message }))
+      return
+    }
+
+    if (pathOnly === "/api/thread/fork" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req, JSON_BODY_MAX))
+      const thread_id = typeof body.thread_id === "string" ? body.thread_id : ""
+      const message_id = typeof body.message_id === "string" ? body.message_id : ""
+      if (!thread_id || !message_id) {
+        jsonResponse(res, { type: "error", error: "thread_id and message_id required" }, 400)
+        return
+      }
+      jsonResponse(res, await dispatchAllowed("thread.fork", { thread_id, message_id }))
       return
     }
 
@@ -1928,6 +1957,8 @@ try{
   }
   function esc(s){return String(s).replace(/[&<>]/g,function(c){return c==="&"?"&amp;":c==="<"?"&lt;":"&gt;"})}
   ${OVERLAY_RENDER_MD_JS}
+  ${QUICK_CHAT_MESSAGES_JS}
+  ${QUICK_CHAT_RUN_JS}
   function placeWindow(compact){
     var w=${OVERLAY_WINDOW_SIZE.w},h=${OVERLAY_WINDOW_SIZE.h};
     if(!compact){w=1040;h=760}
@@ -2184,6 +2215,29 @@ try{
     input.setSelectionRange(input.value.length,input.value.length);
   });
   const speaker='<span class="speaker">CMspark</span>';
+  function legacyQuickChatCopy(text){
+    return new Promise(function(resolve,reject){
+      var area=document.createElement("textarea"),active=document.activeElement;
+      area.value=text;area.setAttribute("readonly","");area.style.position="fixed";area.style.opacity="0";
+      document.body.appendChild(area);area.select();
+      var ok=false;
+      try{ok=document.execCommand("copy")}catch(e){}
+      area.parentNode.removeChild(area);
+      if(active&&typeof active.focus==="function")active.focus();
+      if(ok)resolve();else reject(new Error("copy failed"));
+    });
+  }
+  function copyQuickChatText(text){
+    if(navigator.clipboard&&typeof navigator.clipboard.writeText==="function"){
+      return navigator.clipboard.writeText(text).catch(function(){return legacyQuickChatCopy(text)});
+    }
+    return legacyQuickChatCopy(text);
+  }
+  const messageRenderer=createQuickChatMessageRenderer({
+    speaker:speaker,renderMd:renderMd,copy:copyQuickChatText,status:setStatus,
+    owner:function(){return threadId},
+    canEdit:function(){return !busy},regenerate:regenerateMessage,fork:forkMessage,
+  });
   function clearStreamMsg(keepVisible){
     clearTimeout(streamTimer);
     if(keepVisible && streamTimer!==null && streamMsg) paintStreamMsg(pendingStreamText);
@@ -2215,23 +2269,16 @@ try{
     streamMsg.lastElementChild.innerHTML=renderMd(text);
     if(follow) jumpToLatest();
   }
-  function renderMsgs(messages){
+  function renderMsgs(messages,running){
     var log=$("log"), follow=nearLatest(), previousTop=log.scrollTop;
+    messageRenderer.history(messages||[],!!running);
     clearStreamMsg();
     log.innerHTML="";
     var n=0;
     (messages||[]).forEach(function(m){
       if(!m||(m.role!=="user"&&m.role!=="assistant")) return;
       n++;
-      var d=document.createElement("div");
-      d.className="msg "+m.role;
-      var text=typeof m.content==="string" ? m.content : "";
-      if(Array.isArray(m.content)) text=m.content
-        .filter(part=>part && (!part.type || part.type==="text") && typeof part.text==="string")
-        .map(part=>part.text).join(String.fromCharCode(10,10));
-      if(m.role==="assistant") d.innerHTML=speaker+renderMd(text);
-      else d.textContent=text;
-      log.appendChild(d);
+      log.appendChild(messageRenderer.render(m));
     });
     if(!n) log.appendChild(welcome.cloneNode(true));
     if(!n || follow) jumpToLatest();
@@ -2244,16 +2291,33 @@ try{
     $("sendGo").title=busy?label+"；Shift+Enter 排队":label;
     $("sendGo").setAttribute("aria-label",busy?"追加指示":"发送");
   }
+  function applyBusy(next){
+    busy=!!next;syncBusyUi();
+    if(busy)startPoll();else stopPoll();
+  }
   var selectionRevision=0;
+  var quickChatRun=createQuickChatRunCoordinator({
+    owner:function(){return threadId},revision:function(){return selectionRevision},busy:function(){return busy},
+    setBusy:applyBusy,status:setStatus,statusFromEvent:statusFromEvent,
+    stopDisabled:function(disabled){$("stopGo").disabled=disabled;$("stop").disabled=disabled},
+    clearStream:clearStreamMsg,streaming:function(){return !!streamMsg},
+    render:function(messages,running){renderMsgs(messages,running)},
+    post:function(route,body){return api(route,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})},
+    read:function(owner){return api("/api/thread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:owner})})},
+    refresh:refresh,select:selectThread,
+  });
+  function setBusy(next){quickChatRun.setBusy(next)}
+  function reconcileThread(owner,revision){return quickChatRun.reconcile(owner,revision)}
   function selectThread(id){
-    var revision=++selectionRevision;
     var changed=id!==threadId;
+    var revision=++selectionRevision;
+    quickChatRun.resetSelection(id);
     if(typeof summonerVoice!=="undefined" && summonerVoice) summonerVoice.cancel();
     composer.select(id);
     threadId=id;
     clearStreamMsg();
     showHistory(false);
-    if(changed){busy=false;stopPoll();syncBusyUi();renderMsgs([])}
+    if(changed){setBusy(false);renderMsgs([])}
     renderThreads();
     return api("/api/lease",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:id})})
       .then(function(d){
@@ -2267,25 +2331,15 @@ try{
       .then(function(d){
         if(!d || revision!==selectionRevision || threadId!==id) return;
         if(d.error||d.type==="error"){setStatus(d.error||"无法读取对话");return}
-        renderMsgs(d.messages||[]);
-        busy=d.run_status==="llm";
-        syncBusyUi();
-        if(busy) startPoll(); else stopPoll();
+        renderMsgs(d.messages||[],d.run_status==="llm");
+        setBusy(d.run_status==="llm");
       });
   }
   function startPoll(){
     if(poll) return;
     poll=setInterval(function(){
       if(!threadId) return;
-      var owner=threadId,revision=selectionRevision;
-      api("/api/thread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:owner})}).then(function(d){
-        if(owner!==threadId || revision!==selectionRevision || d.error || d.type==="error")return;
-        var next=d.run_status==="llm";
-        // SSE 流式气泡存活期间不做整表重绘（会拆掉 streaming bubble）；轮询仅作兜底
-        if(!(streamMsg&&next)) renderMsgs(d.messages||[]);
-        if(next!==busy){busy=next;syncBusyUi()}
-        if(!busy) stopPoll();
-      });
+      reconcileThread(threadId,selectionRevision);
     },1200);
   }
   function stopPoll(){if(poll){clearInterval(poll);poll=null}}
@@ -2314,23 +2368,24 @@ try{
   function ensureThread(){
     if(threadId) return Promise.resolve(threadId);
     var wait=threadReady||Promise.resolve();
-    return wait.then(function(){
+    // A failed first load must not poison every later send with the same rejected promise.
+    return wait.catch(function(){}).then(function(){
       if(threadId) return threadId;
       return createThread();
     });
   }
   ${QUICK_CHAT_COMPOSER_JS}
   var composer=createQuickChatComposer();
+  function regenerateMessage(messageId,text){return quickChatRun.regenerate(messageId,text)}
+  function forkMessage(messageId){return quickChatRun.fork(messageId)}
   function send(mode){return composer.submit(mode)}
   $("send").onclick=function(){send(busy?"steer":"create")};
   $("sendGo").onclick=function(){send(busy?"steer":"create")};
   $("steer").onclick=function(){send("steer")};
   $("queue").onclick=function(){send("enqueue")};
-  $("stopGo").onclick=function(){$("stop").click()};
-  $("stop").onclick=function(){
-    if(!threadId) return;
-    api("/api/abort",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:threadId})});
-  };
+  function stopGeneration(){return quickChatRun.stop()}
+  $("stopGo").onclick=stopGeneration;
+  $("stop").onclick=stopGeneration;
   $("chev").onclick=function(){ setExpanded(true); };
   $("attachSilent").onclick=function(){attachChrome(false)};
   $("attachFront").onclick=function(){attachChrome(true)};
@@ -2922,9 +2977,15 @@ try{
       var d; try{d=JSON.parse(ev.data)}catch(e){return}
       var t=d&&d.type;
       composer.receive(d);
+      messageRenderer.receive(d);
       if(t==="thread.updated" && d.thread){
         var updated=threads.find(function(item){return item.id===d.thread.id});
         if(updated){Object.assign(updated,d.thread);renderThreads()}
+        return;
+      }
+      if(t==="thread.messages"){
+        if(!threadId||d.thread_id!==threadId||!Array.isArray(d.messages))return;
+        renderMsgs(d.messages,false);
         return;
       }
       if(t==="shell.meeting"){
@@ -2944,19 +3005,20 @@ try{
         if(d.thread_id&&threadId&&d.thread_id!==threadId) return;
         clearStreamMsg();
         setStatus(statusFromEvent(d));
+        // Errors can be terminal OR a rejected steer while the old run continues.
+        // The companion's run_status, not the error kind, owns the Stop/send state.
+        reconcileThread(threadId,selectionRevision);
         return;
       }
       if(t==="chat.token"){
         if(d.thread_id&&threadId&&d.thread_id!==threadId) return;
         var tok=typeof d.content==="string"?d.content:"";
-        if(threadId&&tok) showStreamMsg(tok);
+        if(threadId&&tok){setBusy(true);showStreamMsg(tok)}
         return;
       }
       if(t==="chat.user"||t==="chat.steered"||t==="chat.enqueued"){
         if(!threadId || d.thread_id!==threadId) return;
-        busy=t!=="chat.enqueued"?true:busy;
-        syncBusyUi();
-        startPoll();
+        if(t!=="chat.enqueued")setBusy(true);else startPoll();
       }
       if(t==="meeting.capture.status"){meetingSttEvent(d);return}
       if(t.indexOf("voice.stt.")===0 && summonerVoice.onEvent(d)) return;
@@ -2982,23 +3044,15 @@ try{
       }
       if(t==="run_status"){
         if(d.thread_id&&threadId&&d.thread_id!==threadId) return;
-        busy=d.status==="llm";
-        syncBusyUi();
-        if(!busy) stopPoll(); else startPoll();
+        quickChatRun.runStatus(d.status==="llm");
       }
       if(t==="chat.done"||t==="chat.aborted"){
         if(d.thread_id&&threadId&&d.thread_id!==threadId) return;
-        clearStreamMsg(t==="chat.done");
-        busy=false;
-        syncBusyUi();
-        stopPoll();
+        quickChatRun.terminal(d);
+        return;
       }
-      if(threadId && (t==="chat.done"||t==="chat.user"||t==="file.uploaded")){
-        var owner=threadId,revision=selectionRevision;
-        api("/api/thread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:owner})}).then(function(x){
-          if(owner===threadId && revision===selectionRevision && Array.isArray(x.messages) && !streamMsg) renderMsgs(x.messages);
-        }).catch(function(){});
-
+      if(threadId && (t==="chat.user"||t==="file.uploaded")){
+        reconcileThread(threadId,selectionRevision);
       }
     };
   }catch(e){}

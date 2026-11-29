@@ -43,7 +43,7 @@ test("#243 ② 「新对话」清空到文字空态（newChat → newThread → 
   )
   assert.match(
     web,
-    /function selectThread\(id\)\{[\s\S]{0,1800}?renderMsgs\(d\.messages\|\|\[\]\)/,
+    /function selectThread\(id\)\{[\s\S]{0,1800}?renderMsgs\(d\.messages\|\|\[\],d\.run_status==="llm"\)/,
   )
   // 空线程渲染文字空态：无装饰标识 + 无任务标题 + 发送提示（不是工作台首页）
   assert.match(

@@ -339,8 +339,9 @@ export function SettingsSlideout() {
     setUnattendedAckDesktop(false)
     setUnattendedAckSession(false)
     setUnattendedIncludeProtocol(false)
-    // Hydrate unattended grant for chip / disarm
+    // Hydrate process grants for the autonomy entries and desktop maximum dialog.
     chrome.runtime.sendMessage({ type: "security.unattended.status" })
+    chrome.runtime.sendMessage({ type: "computer.maximum.get" })
     // WP5-I4 实验区:打开设置页拉一次模型状态(后续由 state 广播驱动,
     // 无乐观更新);清掉上次打开残留的错误与删除待命态。
     setModelDeleteArmed(false)

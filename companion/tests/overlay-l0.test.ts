@@ -348,6 +348,10 @@ test("handleMessage stamped summoner chat.create does not offer native executors
   for (const deny of ["list_tabs", "navigate", "screenshot", "evaluate"]) {
     assert.equal(names.includes(deny), false, `stamped summoner offered ${deny}`)
   }
+  const system = String(stream[0].messages?.find((m: any) => m.role === "system")?.content || "")
+  assert.match(system, /CMspark Quick Chat/)
+  assert.match(system, /no browser, Chrome tab, native desktop, shell, or other execution tools/)
+  assert.doesNotMatch(system, /You are a browser automation agent|ALWAYS call list_tabs|Prefer list_tabs/)
 })
 
 test("client-supplied surface on chat.create is ignored; only router stamp counts", async () => {
@@ -381,6 +385,9 @@ test("client-supplied surface on chat.create is ignored; only router stamp count
     toolNames(stream[0]).includes("list_tabs"),
     "unstamped create (panel) must still offer list_tabs",
   )
+  const system = String(stream[0].messages?.find((m: any) => m.role === "system")?.content || "")
+  assert.match(system, /You are a browser automation agent/)
+  assert.match(system, /ALWAYS call list_tabs/)
 })
 
 test("validate.ts chat.create does not grow a client surface field", () => {

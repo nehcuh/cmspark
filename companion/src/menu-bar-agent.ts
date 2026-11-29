@@ -1818,7 +1818,7 @@ function dispatchSummonerWeb(
   if (
     type === "chat.create" ||
     type === "chat.steer" ||
-    type === "chat.abort" ||
+    type === "chat.regenerate" ||
     type === "file.upload"
   ) {
     const ok = client.sendAppMessage(type, params)
@@ -1836,6 +1836,8 @@ function dispatchSummonerWeb(
       error_code: "SUMMONER_L0",
     })
   }
+  // Unlike generation, abort has a bounded router reply. Waiting for that
+  // chat.aborted reply avoids mistaking a WebSocket write for a stopped run.
   const timeout = summonerVoiceRequestTimeout(type) ?? (
     type === "meeting.generate_minutes"
       ? 90_000

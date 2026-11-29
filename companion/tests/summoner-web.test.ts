@@ -122,6 +122,10 @@ describe("summoner-web server", { concurrency: 1 }, () => {
         if (msg.type === "chat.create" || msg.type === "chat.steer") {
           return { type: "chat.started", thread_id: msg.thread_id }
         }
+        if (msg.type === "chat.regenerate") return { type: "accepted", thread_id: msg.thread_id }
+        if (msg.type === "thread.fork") {
+          return { type: "thread.forked", thread: { id: "branch-1", title: "Branch" }, messages: [] }
+        }
         return { type: "ok", echo: msg.type }
       },
     })
@@ -214,6 +218,7 @@ describe("summoner-web server", { concurrency: 1 }, () => {
     assert.match(r.body, /id="sendGo"/)
     assert.match(r.body, /发送中/)
     assert.match(r.body, /function ensureThread/)
+    assert.match(r.body, /function ensureThread\(\)\{[\s\S]{0,240}?wait\.catch\(function\(\)\{\}\)\.then/)
     assert.match(r.body, /keyCode===229/)
     assert.match(r.body, /min-width:0/)
     assert.match(r.body, /sendShortcut==="Cmd\+Enter"/)
@@ -230,7 +235,9 @@ describe("summoner-web server", { concurrency: 1 }, () => {
     new Function(script[1])
     assert.match(r.body, /function renderMd/)
     assert.match(r.body, /\.msg\.assistant\{[^}]*white-space:normal/)
-    assert.match(r.body, /d\.innerHTML=speaker\+renderMd/)
+    assert.match(r.body, /body\.innerHTML=o\.speaker\+o\.renderMd\(text\)/)
+    assert.match(r.body, /messageRenderer\.render\(m\)/)
+    assert.match(r.body, /createQuickChatMessageRenderer/)
     assert.match(r.body, /function showStreamMsg/)
     assert.match(r.body, /function clearStreamMsg/)
     assert.match(r.body, /var streamMsg=null/)
@@ -239,17 +246,23 @@ describe("summoner-web server", { concurrency: 1 }, () => {
     assert.match(r.body, /@keyframes streamBlink/)
     assert.match(r.body, /streamMsg\.lastElementChild\.innerHTML=renderMd\(text\)/)
     assert.match(r.body, /if\(t==="chat\.token"\)\{/)
+    assert.match(r.body, /if\(threadId&&tok\)\{setBusy\(true\);showStreamMsg\(tok\)\}/)
     assert.doesNotMatch(r.body, /t==="chat\.token"\|\|t==="chat\.done"/)
-    assert.match(r.body, /clearStreamMsg\(t==="chat\.done"\)/)
+    assert.match(r.body, /o\.clearStream\(d\.type==="chat\.done"\)/)
     assert.match(r.body, /t==="error"\|\|t==="chat\.error"\|\|t==="file\.upload_error"\)\{[\s\S]{0,80}?clearStreamMsg\(\)/)
-    assert.match(r.body, /threadId && \(t==="chat\.done"\|\|t==="chat\.user"\|\|t==="file\.uploaded"\)/)
+    assert.match(r.body, /t==="error"\|\|t==="chat\.error"\|\|t==="file\.upload_error"\)\{[\s\S]{0,360}?reconcileThread\(threadId,selectionRevision\)/)
+    assert.match(r.body, /function reconcileThread\(owner,revision\)\{return quickChatRun\.reconcile\(owner,revision\)\}/)
+    assert.match(r.body, /function selectThread\(id\)\{[\s\S]{0,120}?quickChatRun\.resetSelection\(id\)/)
+    assert.match(r.body, /messageRenderer\.receive\(d\)/)
+    assert.match(r.body, /messageRenderer\.history\(messages\|\|\[\],!!running\)/)
+    assert.match(r.body, /threadId && \(t==="chat\.user"\|\|t==="file\.uploaded"\)/)
     assert.match(r.body, /composer\.receive\(d\)/)
     // Review fixes (2026-08-31): cross-thread token guard, poll must not wipe the
     // streaming bubble, thread switch clears it, recreated empty state keeps its id
     assert.match(r.body, /if\(t==="chat\.token"\)\{\s*if\(d\.thread_id&&threadId&&d\.thread_id!==threadId\) return;/)
-    assert.match(r.body, /if\(d\.thread_id&&threadId&&d\.thread_id!==threadId\) return;\s*clearStreamMsg\(t==="chat\.done"\);\s*busy=false/)
-    assert.match(r.body, /function selectThread\(id\)\{[\s\S]{0,220}?threadId=id;\s*clearStreamMsg\(\)/)
-    assert.match(r.body, /if\(!\(streamMsg&&next\)\) renderMsgs/)
+    assert.match(r.body, /if\(d\.thread_id&&threadId&&d\.thread_id!==threadId\) return;\s*quickChatRun\.terminal\(d\)/)
+    assert.match(r.body, /function selectThread\(id\)\{[\s\S]{0,280}?threadId=id;\s*clearStreamMsg\(\)/)
+    assert.match(r.body, /if\(!\(o\.streaming\(\)&&next\)\)o\.render/)
     assert.match(r.body, /log\.appendChild\(welcome\.cloneNode\(true\)\)/)
     assert.match(r.body, /\.hint\{[^}]*display:none/)
     assert.doesNotMatch(r.body, /grid-template-columns:var\(--rail\) var\(--list\)/)
@@ -579,6 +592,43 @@ describe("summoner-web server", { concurrency: 1 }, () => {
     assert.equal(dispatched[0].type, "chat.steer")
     assert.equal(dispatched[1].type, "chat.create")
     assert.equal(dispatched[1].enqueue, true)
+  })
+
+  test("Quick Chat edit and branch routes use the existing scoped backend methods", async () => {
+    dispatched.length = 0
+    const headers = { "Content-Type": "application/json", Origin: `http://127.0.0.1:${port}` }
+    const regenerated = await request({
+      method: "POST", port, path: `/api/regenerate?token=${token}`, headers,
+      body: JSON.stringify({ thread_id: "t1", message_id: "u1", message: "edited", hostname: "evil.example" }),
+    })
+    assert.equal(regenerated.status, 200, regenerated.body)
+    assert.equal(JSON.parse(regenerated.body).type, "accepted")
+    const forked = await request({
+      method: "POST", port, path: `/api/thread/fork?token=${token}`, headers,
+      body: JSON.stringify({ thread_id: "t1", message_id: "a1", mode: "hard" }),
+    })
+    assert.equal(forked.status, 200, forked.body)
+    assert.equal(JSON.parse(forked.body).thread.id, "branch-1")
+    assert.deepEqual(dispatched.map(msg => [msg.type, msg.thread_id, msg.message_id]), [
+      ["chat.regenerate", "t1", "u1"],
+      ["thread.fork", "t1", "a1"],
+    ])
+    assert.equal(dispatched[0].message, "edited")
+    assert.equal(dispatched[0].hostname, undefined)
+    assert.equal(dispatched[1].mode, undefined)
+  })
+
+  test("Quick Chat edit and branch routes reject missing message identity without dispatch", async () => {
+    dispatched.length = 0
+    for (const pathName of ["/api/regenerate", "/api/thread/fork"]) {
+      const response = await request({
+        method: "POST", port, path: `${pathName}?token=${token}`,
+        headers: { "Content-Type": "application/json", Origin: `http://127.0.0.1:${port}` },
+        body: JSON.stringify({ thread_id: "t1", message: "missing id" }),
+      })
+      assert.equal(response.status, 400, response.body)
+    }
+    assert.equal(dispatched.length, 0)
   })
 
   test("POST /api/files dispatches file.upload and drops hostname", async () => {
@@ -997,6 +1047,8 @@ describe("summoner-web server", { concurrency: 1 }, () => {
   test("dispatch allowlist is summoner-safe", () => {
     assert.ok(SUMMONER_WEB_DISPATCH_ALLOW.has("file.upload"))
     assert.ok(SUMMONER_WEB_DISPATCH_ALLOW.has("chat.create"))
+    assert.ok(SUMMONER_WEB_DISPATCH_ALLOW.has("chat.regenerate"))
+    assert.ok(SUMMONER_WEB_DISPATCH_ALLOW.has("thread.fork"))
     assert.equal(SUMMONER_WEB_DISPATCH_ALLOW.has("config.set"), false)
     assert.equal(SUMMONER_WEB_DISPATCH_ALLOW.has("mcp.add"), false)
     assert.equal(SUMMONER_WEB_DISPATCH_ALLOW.has("security.confirmation.response"), false)
@@ -1801,6 +1853,20 @@ test("#477 MCP rail is visible and remains read-only", () => {
 test("HTML mcp.toggle does not ride tray companionClient", () => {
   const src = fs.readFileSync(srcFile("menu-bar-agent.ts"), "utf8")
   assert.doesNotMatch(src, /type === "mcp\.toggle_server" && companionClient/)
+})
+
+test("quick chat regeneration streams while abort waits for its bounded router reply", () => {
+  const src = fs.readFileSync(srcFile("menu-bar-agent.ts"), "utf8")
+  const start = src.indexOf("function dispatchSummonerWeb(")
+  const end = src.indexOf("function reportOverlayShellUnavailable", start)
+  assert.ok(start >= 0 && end > start)
+  const body = src.slice(start, end)
+  assert.match(body, /type === "chat\.regenerate"/)
+  const branch = body.slice(body.indexOf('type === "chat.create"'), body.indexOf("const timeout ="))
+  assert.match(branch, /type === "chat\.regenerate"[\s\S]*sendAppMessage\(type, params\)/)
+  assert.doesNotMatch(branch, /type === "chat\.abort"/)
+  assert.doesNotMatch(branch, /sendAppRequest\(type, params/)
+  assert.match(body, /return client\.sendAppRequest\(type, params, timeout\)/)
 })
 
 test("quick chat receipts correlate chat, steering and file sends without accepting arbitrary RPC IDs", async () => {

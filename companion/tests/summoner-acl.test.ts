@@ -53,6 +53,8 @@ test("summoner allows remaining S21 methods", () => {
   for (const t of [
     "chat.abort",
     "chat.steer",
+    "chat.regenerate",
+    "thread.fork",
     "pack.list",
     "pack.apply",
     "thread.list",

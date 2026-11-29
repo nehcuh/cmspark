@@ -7,6 +7,7 @@ import path from "node:path"
 import vm from "node:vm"
 import { randomUUID } from "node:crypto"
 import { SUMMONER_PROJECT_HTML, SUMMONER_PROJECT_JS } from "../src/summoner/projects"
+import { QUICK_CHAT_RUN_JS } from "../src/summoner/quick-chat-run"
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-641-selection-"))
 process.env.CMSPARK_DATA_DIR = root;process.env.CMSPARK_SKIP_LOGIN_ENV = "1"
 let tm: import("../src/threads/thread-manager").ThreadManager, router: typeof import("../src/message-router")
@@ -16,7 +17,7 @@ before(async () => { await (await import("../src/config")).initDataDir();tm = ne
 after(() => { activity.bindProjectConfirmationProbe(null);fs.rmSync(root, { recursive: true, force: true }) })
 const call = (type: string, rest: any = {}) => router.handleMessage({ type, ...rest }, { threadManager: tm } as any, session)
 const source = fs.readFileSync(path.resolve("src/summoner-web.ts"), "utf8")
-const stockSelect = source.slice(source.indexOf("  var selectionRevision=0;"), source.indexOf("  function startPoll(){"))
+const stockSelect = source.slice(source.indexOf("  function applyBusy(next){"), source.indexOf("  function startPoll(){"))
 for (const failure of [false, true]) for (const navigation of ["no-switch", "A-to-B", "A-to-B-to-A"]) {
   test(`actual Summoner ${failure ? "late refusal" : "committed late success"} ${navigation}`, async () => {
     const a = tm.create("OWNED_A"), b = tm.create("OWNED_B")
@@ -26,6 +27,7 @@ for (const failure of [false, true]) for (const navigation of ["no-switch", "A-t
     const elements: Record<string, any> = {}
     for (const match of SUMMONER_PROJECT_HTML.matchAll(/id="([^"]+)"/g)) elements[match[1]] = { value: "", textContent: "", disabled: false, hidden: false, options: [], appendChild(option: any) { this.options.push(option) }, replaceChildren() { this.options = [] }, querySelectorAll() { return [] }, addEventListener() {}, focus() {} }
     elements.text = { value: "" }
+    elements.stopGo = {};elements.stop = {}
     let held: { reply: any; release: () => void } | undefined
     const selections: string[] = []
     const context = vm.createContext({ crypto: { randomUUID }, Number, Promise, Object, document: { createElement: () => ({}), getElementById: (id: string) => elements[id] },
@@ -42,7 +44,7 @@ for (const failure of [false, true]) for (const navigation of ["no-switch", "A-t
         return new Promise(resolve => { held = { reply, release: () => resolve(reply) } })
       },
     })
-    vm.runInContext("function $(id){return document.getElementById(id)}\n" + stockSelect + SUMMONER_PROJECT_JS + "\nprojectSnapshot=seed;renderProjects()", context)
+    vm.runInContext("function $(id){return document.getElementById(id)}\n" + QUICK_CHAT_RUN_JS + stockSelect + SUMMONER_PROJECT_JS + "\nprojectSnapshot=seed;renderProjects()", context)
     const pending = vm.runInContext("projectMutate('thread.project.new',{project_id:seed.projects[0].id})", context)
     for (let i = 0; !held && i < 40; i++) await new Promise(resolve => setImmediate(resolve))
     assert.ok(held, "actual second-step response must exist before navigation")

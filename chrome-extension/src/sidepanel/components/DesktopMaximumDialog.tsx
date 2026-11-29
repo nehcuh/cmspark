@@ -5,6 +5,24 @@ import { AUTOPILOT_ARM_PHRASE } from "./autopilot-tier"
 import { Modal } from "./ui/Modal"
 
 type Offer = { review_id: string; apps: { token: string; name: string }[]; receiver: { model: string; endpoint: string } | null }
+type ArmBlocker = "offer" | "apps" | "images" | "unattended" | "phrase"
+
+const ARM_BLOCKER_MESSAGES: Record<ArmBlocker, string> = {
+  offer: "尚未收到 Companion 的授权范围，请检查连接。",
+  apps: "暂时不能确认授权：没有符合条件的应用。请在“应用”面板确认“全局 App”和“坐标操作”已开启，至少一个 GUI 应用已“启用”，并在其“···”菜单选择“允许坐标操作”。完成后关闭并重新打开此弹窗。",
+  images: "已选择发送窗口图，但当前没有可用的接收模型。请关闭并重新打开弹窗以取消发图，或先在设置中启用视觉分析并复用支持图片的主模型。",
+  unattended: "无人值守已武装，不能同时开启桌面最大权限。请关闭弹窗，在“运行自主度”中解除无人值守后重新打开。",
+  phrase: `请输入“${AUTOPILOT_ARM_PHRASE}”确认；首尾空白会自动忽略。`,
+}
+
+function armBlocker(offer: Offer | undefined, normalizedPhrase: string, images: boolean, unattendedArmed: boolean): ArmBlocker | null {
+  if (unattendedArmed) return "unattended"
+  if (!offer) return "offer"
+  if (!offer.apps.length) return "apps"
+  if (images && !offer.receiver) return "images"
+  if (normalizedPhrase !== AUTOPILOT_ARM_PHRASE) return "phrase"
+  return null
+}
 
 export function DesktopMaximumDialog({ onClose }: { onClose(): void }) {
   const { state } = useAgentStore()
@@ -14,6 +32,8 @@ export function DesktopMaximumDialog({ onClose }: { onClose(): void }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
   const active = (state.desktopMaximumExpiresAt ?? 0) > Date.now()
+  const normalizedPhrase = phrase.normalize("NFC").trim()
+  const blocker = active ? null : armBlocker(offer, normalizedPhrase, images, state.unattended?.armed === true)
   useEffect(() => {
     let mounted = true
     setPhrase(""); setImages(false); setOffer(undefined); setError("")
@@ -21,19 +41,25 @@ export function DesktopMaximumDialog({ onClose }: { onClose(): void }) {
     const receive = (msg: any, sender: chrome.runtime.MessageSender) => {
       if (sender.id !== chrome.runtime.id || sender.tab) return
       if (msg.type === "computer.maximum.reviewed") { clearTimeout(timeout); setError(""); setOffer(msg) }
-      if (msg.type === "computer.maximum.error") { setPending(false); setOffer(undefined); setError(msg.error) }
+      if (msg.type === "computer.maximum.error") {
+        const reason = typeof msg.error === "string" && msg.error ? msg.error : "授权未生效。"
+        setPending(false); setOffer(undefined)
+        setError(`${reason} 请关闭并重新打开弹窗，刷新授权状态和范围后再试。`)
+      }
       if (msg.type === "computer.maximum.status") setPending(false)
     }
     chrome.runtime.onMessage.addListener(receive)
+    chrome.runtime.sendMessage({ type: "computer.maximum.get" }).catch(() => {})
     if (!active) chrome.runtime.sendMessage({ type: "computer.maximum.review" }).then(r => {
       if (mounted && !r?.ok) { clearTimeout(timeout); setError("请重新加载扩展，并连接支持桌面最大权限的 Companion。") }
     }).catch(() => { if (mounted) setError("无法连接 Companion。") })
     return () => { mounted = false; clearTimeout(timeout); chrome.runtime.onMessage.removeListener(receive) }
   }, [active])
   const submit = async () => {
+    if (pending || blocker) return
     setPending(true)
     const request = active ? { type: "computer.maximum.revoke" } :
-      { type: "computer.maximum.arm", review_id: offer?.review_id, images, confirmation_phrase: phrase }
+      { type: "computer.maximum.arm", review_id: offer?.review_id, images, confirmation_phrase: normalizedPhrase }
     try {
       const reply = await chrome.runtime.sendMessage(request)
       if (!reply?.ok) throw new Error()
@@ -46,15 +72,20 @@ export function DesktopMaximumDialog({ onClose }: { onClose(): void }) {
     {active ? <p role="status">已授权至 {new Date(state.desktopMaximumExpiresAt!).toLocaleTimeString()}。更换模型、接收地址或密钥后，需解除并重新授权才能向新配置发图。解除会停止正在执行的桌面操作。</p> : <>
       <p>允许本次扩展连接下的所有普通对话（包括新建对话）自动启动、查看、点击和键入以下应用。操作可能修改文件或提交表单，执行前不会逐步预览。</p>
       {offer ? (offer.apps.length ? <ul>{offer.apps.map(app => <li key={app.token}>{app.name}（{app.token}）</li>)}</ul>
-        : <p>请先在“应用”中开启电脑操控，并授权至少一个应用。</p>) : !error && <p role="status">正在读取已授权应用…</p>}
+        : blocker === "apps" ? <p id="desktop-maximum-arm-reason" role="alert">{ARM_BLOCKER_MESSAGES.apps}</p> : null) : !error && <p role="status">正在读取已授权应用…</p>}
       {offer?.receiver && <label><input type="checkbox" checked={images} onChange={e => setImages(e.target.checked)} /> 同时允许把目标窗口图发给 {offer.receiver.model}（{offer.receiver.endpoint}），并自动执行模型建议的点击。窗口图可能包含私人内容，模型也可能点错。</label>}
       <p>默认仅使用本机无障碍接口和文字识别。授权最长 8 小时，连接断开或 Companion 重启即失效。点击“急停”可中断任务，也可以随时在此解除。</p>
-      <label>输入“{AUTOPILOT_ARM_PHRASE}”确认 <input value={phrase} onChange={e => setPhrase(e.target.value)} autoComplete="off" /></label>
+      <label>输入“{AUTOPILOT_ARM_PHRASE}”确认 <input value={phrase} onChange={e => setPhrase(e.target.value)}
+        onCompositionEnd={e => setPhrase(e.currentTarget.value)} autoComplete="off" /></label>
     </>}
+    {(blocker === "images" || blocker === "unattended") &&
+      <p id="desktop-maximum-arm-reason" role="alert">{ARM_BLOCKER_MESSAGES[blocker]}</p>}
     {error && <p role="alert">{error}</p>}
     <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
       <button type="button" onClick={onClose}>关闭</button>
-      <button type="button" disabled={pending || (!active && (!offer?.apps.length || phrase !== AUTOPILOT_ARM_PHRASE))}
+      <button type="button" disabled={pending || blocker !== null}
+        title={pending ? "正在等待 Companion 响应。" : blocker ? ARM_BLOCKER_MESSAGES[blocker] : undefined}
+        aria-describedby={blocker === "apps" || blocker === "images" || blocker === "unattended" ? "desktop-maximum-arm-reason" : undefined}
         onClick={submit}>{active ? "解除桌面最大权限" : "确认授权"}</button>
     </div>
   </Modal>
