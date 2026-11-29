@@ -65,21 +65,26 @@ function createQuickChatComposer(){
     owner.pending = sent;
     paint();
     notice(owner, "发送中…");
+    sent.timer = setTimeout(() => finish(owner, sent, "尚未收到回执，请先核对对话记录再决定是否重发", false), 30000);
     try {
       const id = await ensureThread();
+      if (owner.pending !== sent) return;
       if (owner !== draft || id !== threadId) throw new Error("对话已切换，草稿已保留");
       const post = (route, body) => api(route, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
       const lease = await post("/api/lease", {thread_id:id});
+      if (owner.pending !== sent) return;
       if (!lease || lease.error || lease.error_code || lease.type === "error" || lease.type === "composer.lease.error") throw new Error(statusFromEvent(lease));
       const body = {thread_id:id,message:sent.text,submission_id:sent.id};
       const hasFiles = !!sent.files?.length;
       if (hasFiles) body.files = await filesToPayload(sent.files);
       else body.mode = mode;
+      if (owner.pending !== sent) return;
       if (owner !== draft || id !== threadId) throw new Error("对话已切换，草稿已保留");
       const reply = await post(hasFiles ? "/api/files" : "/api/chat", body);
       if (owner.pending !== sent) return; // SSE can arrive before the HTTP response.
       if (reply?.type !== "accepted") throw new Error(statusFromEvent(reply));
       notice(owner, "等待接收…");
+      clearTimeout(sent.timer);
       sent.timer = setTimeout(() => finish(owner, sent, "尚未收到回执，请先核对对话记录再决定是否重发", false), 30000);
     } catch (error) {
       finish(owner, sent, error.message || "发送失败，请重试", false);

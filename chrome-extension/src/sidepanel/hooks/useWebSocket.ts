@@ -372,7 +372,9 @@ export function useWebSocket() {
       if (
         msg.type === "security.unattended.arm" ||
         msg.type === "security.unattended.disarm" ||
-        msg.type === "security.unattended.status" ||
+        // Status queries echo back without a payload; only companion replies
+        // carrying the authoritative boolean may hydrate the reducer.
+        msg.type === "security.unattended.status" && typeof msg.armed !== "boolean" ||
         msg.type === "config.set" ||
         msg.type === "config.get" ||
         // #239: companion no-id broadcast of overlay.shell.open echoes back to
