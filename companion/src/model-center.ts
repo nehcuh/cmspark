@@ -13,6 +13,7 @@ import {
 } from "./config"
 import { matchesTextModel, snapshotTextModel, type ModelCenterConfig, type TextModelProfile } from "./model-profiles"
 import { assertLlmEndpointUrlAllowed } from "./security"
+import { visionConfigForAnalyze } from "./llm/likely-multimodal"
 import { resolveVisionLlmConfig } from "./llm/vision-config"
 import { shouldBlockVisionRequest } from "./llm/vision-reuse-inherit"
 
@@ -91,14 +92,17 @@ function profileLlm(profile: TextModelProfile): LlmConfig {
 
 function publicState({ config, revision }: ReturnType<typeof getConfigSnapshot>) {
   const center = currentCenter(config)
+  // Offer exactly the service the resolver would run: with「复用主模型」active
+  // this is the main model, otherwise the preserved independent vision service.
+  const configuredVision = visionConfigForAnalyze(config.llm, config.vision)
   return {
     config_revision: revision,
     model_center: {
       chat_profile_id: center.chat_profile_id,
       meeting_minutes_profile_id: center.meeting_minutes_profile_id,
       meeting_visual_profile_id: center.meeting_visual_profile_id,
-      configured_vision: config.vision?.enabled && namedEndpointAllowed(config.vision.base_url)
-        ? { model_name: config.vision.model_name, base_url: displayModelEndpoint(config.vision.base_url) } : null,
+      configured_vision: configuredVision && namedEndpointAllowed(configuredVision.base_url)
+        ? { model_name: configuredVision.model_name, base_url: displayModelEndpoint(configuredVision.base_url) } : null,
       profiles: center.profiles.map(profile => ({
         id: profile.id,
         name: profile.name,
@@ -119,8 +123,11 @@ export function resolveMeetingVisualModel({ config }: ReturnType<typeof getConfi
   const profileId = center.meeting_visual_profile_id
   if (!profileId) return null
   const profile = center.profiles.find(item => item.id === profileId)
+  // Same selection as the screenshot rail: an enabled「复用主模型」preference
+  // follows the natively multimodal main model; opting out (or a text-only
+  // main) keeps the preserved independent vision service.
   const source = profileId === "configured_vision"
-    ? config.vision?.enabled ? config.vision : undefined
+    ? visionConfigForAnalyze(config.llm, config.vision) ?? undefined
     : profile && profileLlm(profile)
   if (!source || !source.model_name?.trim() || !namedEndpointAllowed(source.base_url) ||
     isMaskedApiKey(source.api_key) || shouldBlockVisionRequest({ baseUrl: source.base_url, apiKey: source.api_key }).block) return null
