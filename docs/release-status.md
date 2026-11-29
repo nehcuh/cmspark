@@ -1,10 +1,12 @@
 # 版本与交付状态
 
-源码开发版本 **1.13.2（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.13.2（已于 2026-11-29 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.13.2 发布准备
+## 1.13.2 正式发布
 
-修复「会议画面理解」的选模：在「模型与服务 → 会议画面理解」选择已配置的视觉服务并开启复用主模型时，会议画面与截图使用同一套选模逻辑，主模型支持图片时直接使用主模型，不再回落到独立视觉服务；关闭复用或主模型不支持图片时仍使用独立配置。设置页展示的视觉服务与实际运行一致。用法见[会议记录指南](meeting-and-dictation-user-guide.md)。
+2026-11-29 10:09（北京时间）发布。标签 `v1.13.2` 指向主线提交 `f10f7b64`。已逐项核对 19 项公开附件的大小与 GitHub SHA-256 摘要，覆盖 macOS、Windows、Linux 的 x64 和 ARM64 安装包以及 Chrome 扩展；`SHA256SUMS-INSTALLERS.txt` 的 18 条记录与其余 18 项附件逐项一致。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.13.2) · [主线 CI](https://github.com/nehcuh/cmspark/actions/runs/46211141618) · [发行构建](https://github.com/nehcuh/cmspark/actions/runs/46213328410) · [同标签安装器](https://github.com/nehcuh/cmspark/actions/runs/46214498726) · [SHA-256 清单](https://github.com/nehcuh/cmspark/releases/download/v1.13.2/SHA256SUMS-INSTALLERS.txt)
+
+修复「会议画面理解」的选模：在「模型与服务 → 会议画面理解」选择已配置的视觉服务并开启复用主模型时，会议画面与截图使用同一套选模逻辑，主模型支持图片时直接使用主模型，不再回落到独立视觉服务；关闭复用或主模型不支持图片时仍使用独立配置。设置页展示的视觉服务与实际运行一致。用法见[会议记录指南](meeting-and-dictation-user-guide.md)。[实现 #931](https://github.com/nehcuh/cmspark/pull/931)
 
 ## 1.13.1 正式发布
 
