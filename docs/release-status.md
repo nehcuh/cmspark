@@ -1,6 +1,10 @@
 # 版本与交付状态
 
-源码版本 **1.13.1（已于 2026-11-28 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.13.2（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+
+## 1.13.2 发布准备
+
+修复「会议画面理解」的选模：在「模型与服务 → 会议画面理解」选择已配置的视觉服务并开启复用主模型时，会议画面与截图使用同一套选模逻辑，主模型支持图片时直接使用主模型，不再回落到独立视觉服务；关闭复用或主模型不支持图片时仍使用独立配置。设置页展示的视觉服务与实际运行一致。用法见[会议记录指南](meeting-and-dictation-user-guide.md)。
 
 ## 1.13.1 正式发布
 
