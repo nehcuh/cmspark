@@ -367,6 +367,12 @@ export interface CompanionConfig {
    */
   voice?: VoiceConfig
   obsidian?: ObsidianExportConfig
+  /**
+   * User-picked project root. Omitted/null selects the built-in ~/CMspark-project.
+   * Writes go only through the native-picker project_directory handlers; generic
+   * config.set deliberately does not allow this field.
+   */
+  project_directory?: { default_root?: string | null }
   /** Session index / digest lazy extract (Wave B). Default enabled=false. */
   thread_digest?: ThreadDigestConfig
   /**
@@ -1174,6 +1180,15 @@ export function getConfig(): CompanionConfig {
     }
     // Hand-edited legacy values affect rendering only; do not rewrite config.json during load.
     s.conversation_font_size = normalizeConversationFontSize(s.conversation_font_size)
+  }
+  const projectDirectory = cachedConfig.project_directory
+  if (projectDirectory !== undefined) {
+    const record = projectDirectory && typeof projectDirectory === "object" && !Array.isArray(projectDirectory)
+      ? projectDirectory : null
+    const root = record?.default_root
+    const usable = typeof root === "string" && root.trim() && !root.includes("\0") && path.isAbsolute(root)
+    if (!record || (root !== undefined && root !== null && !usable)) delete cachedConfig.project_directory
+    else cachedConfig.project_directory = { default_root: usable ? path.resolve(root.trim()) : null }
   }
   return cachedConfig
 }

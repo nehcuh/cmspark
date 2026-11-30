@@ -1468,6 +1468,25 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       if (typeof m.text !== "string" || !m.text.trim()) return { valid: false, error: "board.add_hint requires text" }
       return { valid: true }
     },
+    "project_directory.get": () => ({ valid: true }),
+    "project_directory.migration.status": () => ({ valid: true }),
+    "project_directory.pick": (m) => (
+      typeof m.config_revision === "string" && m.config_revision.length > 0 && m.config_revision.length <= 128
+        ? { valid: true }
+        : { valid: false, error: "project_directory.pick requires config_revision" }
+    ),
+    "project_directory.use_builtin": (m) => (
+      typeof m.config_revision === "string" && m.config_revision.length > 0 && m.config_revision.length <= 128
+        ? { valid: true }
+        : { valid: false, error: "project_directory.use_builtin requires config_revision" }
+    ),
+    "project_directory.migration.confirm": (m) => (
+      (m.stage === "copy" || m.stage === "switch" || m.stage === "trash") &&
+      typeof m.migration_id === "string" && /^[0-9a-f-]{36}$/.test(m.migration_id) &&
+      Number.isSafeInteger(m.revision)
+        ? { valid: true }
+        : { valid: false, error: "project_directory.migration.confirm requires migration_id, revision, and stage" }
+    ),
     "workspace.pick": () => ({ valid: true }),
     "workspace.clear": (m) => {
       if (typeof m.thread_id !== "string" || !m.thread_id) {

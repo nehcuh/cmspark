@@ -151,6 +151,13 @@ export function isPtyBusy(): boolean {
   return live !== null || closing !== null
 }
 
+/** Read-only start cwd of the only embedded PTY. null means no session. */
+export function ptyMigrationSnapshot(): { cwd: string; threadId?: string } | null {
+  const session = live || closing
+  if (!session) return null
+  return { cwd: session.cwd, ...(session.threadId ? { threadId: session.threadId } : {}) }
+}
+
 /**
  * #506 A: the embed-intent lifecycle's only truthful "the agent is now running" signal. The ACP
  * path RECORDS the intent and the WS handler CONSUMES it, but neither knows whether the PTY ever

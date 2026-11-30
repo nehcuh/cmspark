@@ -70,6 +70,10 @@ Side Panel 底部栏 **「场景」/「任务包」**（L0/L1）：列 Pack、�
 
 ## 修订
 
+### 2026-11-30 · #938 — 默认工作目录：用户目录 → 内置 `~/CMspark-project`
+
+`devsec-workspace` 的**有效 root** 解析由「显式 `thread.workspace_root` → `~/CMspark-projects`」改为「显式 `thread.workspace_root` → 用户 `project_directory.default_root` → 内置 `~/CMspark-project`（单数）」。约束不变的部分：显式绑定仍**仅**原生 folder-picker 可写、不自动写入 thread、路径 containment 始终生效、内置根不得为 symlink；`shell_exec` cwd 不跟默认目录。新增的边界：`default_root` 只经设置页「默认工作目录」的原生 picker 写入（`config.set` 对该字段返回 `PROJECT_DIRECTORY_PICKER_REQUIRED`）；用户目录只复核不 chmod、不静默重建；选目录不扩大 ACP / 命令 / MCP / 下载范围。从旧目录切换走持久化 journal 的三段迁移（复制到目标卷暂存区 → 切换默认目录与显式线程 → 原目录进系统回收站），每段独立确认，无永久删除回退。旧 `~/CMspark-projects` 仅作迁移来源。
+
 ### 2026-09-06 · #367 — Pack `kind: expert`
 
 `pack.yaml` 新增可选字段 `kind: "mission" | "expert"`（缺省 mission，旧包兼容；validator 收录——未知 kind 值校验失败，不静默丢弃）。**expert 为可调度的角色视图（schedulable role view），仍非 runtime**：kind 只影响列表过滤/匹配/文案，`pack.apply` / spawn 引擎对两种 kind 走完全相同的装配路径，不存在第二套执行逻辑。`pack.list` / `pack.get` 返回 kind；builtin 安装保持 force refresh。禁项不变：pack.yaml 不得携带 model 字段、不新增顶层数据目录、不改 Trust B 边界、不启用 skill `sub_agent` 类型。组合面定位见 [ADR-020](020-capability-model-three-axes.md) 组合面表 Expert view 行。

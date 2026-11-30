@@ -94,7 +94,7 @@ test("module gate blocks when disabled", () => {
   clearConfigCache()
 })
 
-test("effectiveWorkspaceRoot(null) returns ~/CMspark-projects under HOME", () => {
+test("effectiveWorkspaceRoot(null) returns the built-in ~/CMspark-project under HOME", () => {
   const eff = workspace.effectiveWorkspaceRoot(null)
   assert.ok(eff)
   assert.ok(eff!.endsWith(CMSPARK_PROJECTS_DIRNAME))

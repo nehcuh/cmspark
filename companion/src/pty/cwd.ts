@@ -1,4 +1,4 @@
-// Starting cwd for embedded PTY (spec §5): workspace_root or ~/CMspark-projects.
+// Starting cwd for embedded PTY (spec §5): explicit root, user default_root, or ~/CMspark-project.
 // Containment is for the *start* path only — not a runtime sandbox (user may cd).
 
 import * as fs from "fs"

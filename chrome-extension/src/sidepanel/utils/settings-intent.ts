@@ -40,6 +40,7 @@ const LOCAL_SETTINGS_SEARCH = [
   { destination: "data-index", label: "会话索引和摘要", aliases: ["会话索引", "后台摘要"] },
   { destination: "data-archive", label: "历史保留", aliases: ["历史", "保留天数", "归档"] },
   { destination: "data-notes", label: "导出和笔记", aliases: ["导出", "笔记", "obsidian"] },
+  { destination: "data-project-directory", label: "默认工作目录", aliases: ["工作目录", "默认目录", "项目目录", "沙箱", "workspace"] },
   { destination: "privacy-trust", label: "站点权限与信任", aliases: ["权限", "站点权限", "信任域", "自动批准"] },
   { destination: "privacy-activity", label: "数据发送与采集", aliases: ["数据发送", "外发", "数据采集", "站点统计"] },
   { destination: "tools-mcp", label: "MCP 工具", aliases: ["mcp", "mcp工具"] },

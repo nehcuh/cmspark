@@ -492,6 +492,7 @@
 - **产品**：未设置 `thread.workspace_root` 时 `workspace_*` **运行时**落到 `~/CMspark-projects`（mkdir `0o700`），**不**写 thread；folder-picker 显式绑定仍优先；`setWorkspaceRoot` 仍须 native pick；`shell_exec` cwd **不**跟沙箱
 - **安全 nits**：沙箱根若为 **symlink** 会把 host_read 扩到其它家目录路径 → #166 `lstat` 拒绝 symlink + realpath 必须等于字面 `~/CMspark-projects`
 - **文案漂移**：实现后 catalog/ChatView 若仍写「必须选工作区」会逼 LLM 假失败 → 工具描述与 UI hint 须同步 Scheme 1
+- **2026-11-30 修订（#938 workspace root）**：默认目录解析改为 显式 `thread.workspace_root` → 用户 `project_directory.default_root`（设置 → 数据 → 默认工作目录，仅原生 picker 写入，`config.set` 拒绝）→ 内置 `~/CMspark-project`（单数；mkdir `0o700`）。用户目录只复核、不 chmod、不静默重建；内置根 symlink 拒绝规则不变。旧 `~/CMspark-projects` 仅作迁移来源（复制→切换→回收站三次独立确认，journal 持久化，无永久删除）。`shell_exec` cwd 仍不跟默认目录
 - **门禁**：adversary + Claude+Pi dual **APPROVE_WITH_NITS** → nits follow-up PR；机核 `capability-workspace` + `security-thread`
 - **纪律**：默认沙箱是 **consent 边界内的交付沙箱**，不是静默扩权到任意仓库；真实仓仍要用户手势选目录
 

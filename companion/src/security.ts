@@ -1218,7 +1218,7 @@ export function classifyError(
     // Mission Pack DevSec: missing workspace is user-actionable (pick folder)
     "workspace_root not set",
     "pick a folder first",
-    // Default sandbox ~/CMspark-projects create/resolve failure (Scheme 1)
+    // Default project directory ~/CMspark-project create/resolve failure (Scheme 1)
     "default_sandbox_unavailable",
     "cannot create default sandbox",
     "module_disabled",

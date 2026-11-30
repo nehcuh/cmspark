@@ -59,7 +59,7 @@ export function runBrowserDownloadAdmission(
   }
   // Three-flag cruise: path risk accepted — allow downloads under home (not only Downloads).
   // Workers still Downloads-only. Volume/system paths still rejected via realpath checks
-  // when we pass home as root (isWithinRoot home covers CMspark-projects etc.).
+  // when we pass home as root (isWithinRoot home covers CMspark-project etc.).
   let roots: string[] | undefined
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports

@@ -15,11 +15,11 @@ function mcpConfirmationFailureKind(raw: string): "denied" | "timeout" | "discon
 
 /**
  * Legacy / edge gate when an explicit bind is still required by a caller.
- * Happy path: workspace_* uses default sandbox ~/CMspark-projects without pick.
+ * Happy path: workspace_* uses the user default root, then ~/CMspark-project, without pick.
  * Keep English machine tokens for classifyError recoverability.
  */
 export const WORKSPACE_ROOT_NOT_SET_ERROR =
-  "未绑定真实项目目录时，本机读写默认使用沙箱 ~/CMspark-projects。\n" +
+  "未绑定真实项目目录时，本机读写默认使用沙箱 ~/CMspark-project。\n" +
   "若需真实仓库：打开侧栏「场景」→「选择工作区」绑定后重试。\n" +
   "（协议解锁 / 自动批准与场地绑定无关。）\n" +
   "[workspace_root not set — pick a folder first]"
@@ -70,15 +70,15 @@ export function humanizeChatErrorForUser(raw: string): string {
   if (/default_sandbox_unavailable|cannot create default sandbox/i.test(body)) {
     return (
       "默认工作区沙箱不可用\n" +
-      "请检查本机 ~/CMspark-projects 是否可创建；或打开侧栏「场景」→「选择工作区」绑定明确目录后重试。\n" +
-      "说明：未绑定时会回落到 ~/CMspark-projects，不会自动写入线程 workspace_root。"
+      "请检查本机 ~/CMspark-project 是否可创建；或打开侧栏「场景」→「选择工作区」绑定明确目录后重试。\n" +
+      "说明：未绑定时会回落到 ~/CMspark-project，不会自动写入线程 workspace_root。"
     )
   }
 
   // Soft path: happy path no longer requires pick; only create-fail / module_disabled hard-gate.
   if (/workspace_root not set|pick a folder first|需要先绑定工作区|默认使用沙箱/i.test(body)) {
     return (
-      "本机读写可用默认沙箱 ~/CMspark-projects\n" +
+      "本机读写可用默认沙箱 ~/CMspark-project\n" +
       "一般无需选择文件夹；若要真实项目目录，打开侧栏「场景」→「选择工作区」后说「继续」。\n" +
       "说明：协议解锁 / 自动批准与场地绑定无关。"
     )
