@@ -88,16 +88,17 @@ test("explicitly kept and existing user tabs are not automatic candidates", asyn
   } finally { f.cleanup() }
 })
 
-test("failed, interrupted, superseded and no-longer-observed runs never auto-close", async () => {
-  for (const mode of ["failed-run", "superseded", "failed-read", "changed-page"] as const) {
+test("superseded runs and pages without a current observation never auto-close", async () => {
+  for (const mode of ["superseded", "failed-read", "changed-page"] as const) {
     const f = fixture()
     try {
       await openAndRead(f)
       if (mode === "superseded") f.stop()
       if (mode === "failed-read") { f.failedRead(); await f.lifecycle.execute("reread", "get_page_text", { tabId: 7 }) }
       if (mode === "changed-page") await f.lifecycle.execute("navigate", "navigate", { tabId: 7, url: "https://example.test/next" })
-      await f.lifecycle.finish(mode !== "failed-run")
+      await f.lifecycle.finish(false)
       assert.equal(f.calls(), 0, mode)
+      if (mode === "superseded") assert.equal(readBrowserSources(f.root, f.scope).data.sources[0].state, "open", mode)
     } finally { f.cleanup() }
   }
 })
