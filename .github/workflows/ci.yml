@@ -36,9 +36,9 @@ jobs:
         run: |
           cd companion && node ../scripts/verify-systray2.js --strict
 
-      - name: Check runtime module boundaries
+      - name: Fast gate (version, generated outputs, architecture, UI, audits)
         shell: bash
-        run: bash scripts/check-architecture-ci.sh
+        run: bash scripts/fast-gate.sh
 
       - name: Verify Node archive checksum helper (audit H8)
         # package.sh now sha256-verifies the downloaded Node binary against
@@ -90,17 +90,6 @@ jobs:
         run: |
           node --test companion/scripts/tests/swift-tray-package-pin.test.mjs companion/scripts/tests/swift-tray-bundle-entry.test.mjs companion/scripts/tests/swift-tray-source-freshness.test.mjs companion/scripts/tests/swift-tray-build-output.test.mjs companion/scripts/tests/swift-tray-package-copy.test.mjs
 
-      - name: Supply-chain audit — companion (gating, high+)
-        # Companion ships to users in the packaged binary; its production deps
-        # (dependencies, not devDependencies) must be free of high/critical
-        # advisories. Known moderate advisories, including Kit's pinned fflate
-        # and node-notifier→uuid, are documented in docs/supply-chain.md.
-        # `--audit-level=high` keeps the bar at high+; any NEW
-        # high/critical on a shipped dep blocks CI. `--omit=dev` scopes to
-        # shipped deps — devDeps (tsx/typescript/@types/*) are build-time only.
-        run: |
-          cd companion && npm audit --omit=dev --audit-level=high
-
       - name: Build + typecheck chrome-extension (audit H7)
         run: |
           cd chrome-extension && npm run build
@@ -122,15 +111,6 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      - name: Sidepanel visual-hygiene gate (#321 PR-1)
-        # Color-aware static gate: fails on raw hex/rgb() in CSS-property
-        # position, `tokens.x || "#fallback"` anti-patterns, and fontSize < 10
-        # in the chat-shell scope files. Comments are stripped first, so issue
-        # references like `#258` never count as colors. Also runs inside
-        # `npm test`; this standalone step gives clear failure attribution.
-        run: |
-          cd chrome-extension && npm run check:ui-hygiene
-
       - name: Run chrome-extension tests
         # Runs the full extension test suite in CI so drift between production
         # initial-sync messages and the sidepanel-state test (and any other
@@ -139,16 +119,6 @@ jobs:
         # globstar.
         run: |
           cd chrome-extension && npm test
-
-      - name: Supply-chain audit — chrome-extension PRODUCTION deps (gating)
-        # Shipped (non-dev) deps must be advisory-free. Currently 0 after the
-        # dompurify@3.4.11 floor bump (audit P1-2). These deps ship inside the
-        # MV3 bundle to end users, so a NEW advisory here MUST block CI until
-        # patched or explicitly overridden in package.json. Escape hatch: add a
-        # targeted `overrides` entry + document the accepted risk in
-        # docs/supply-chain.md, then re-pin.
-        run: |
-          cd chrome-extension && npm audit --omit=dev
 
       - name: Supply-chain audit — chrome-extension full tree (informational)
         # Dev-toolchain advisories (plasmo, the @parcel/* + @plasmohq/parcel-*

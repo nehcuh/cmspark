@@ -4,9 +4,9 @@ GitHub: #935
 
 ## 当前状态
 
-- 基线：`48abbdf9`；隔离分支：`chore/architecture-governance`。
-- 既有治理：保留 001–068 批结果，不重建已有 conversation-stream、active-runs、生成投影和依赖环门。
-- 当前批次：069（本轮编号）— 版本 SoT 单一入口已完成；完整发布资产 fast-gate 按任务池后续处理。
+- 治理基线：`48abbdf9`；070 实际代码基线：`6244e9e9`；隔离分支：`chore/architecture-governance-070`。
+- 既有治理：保留 001–069 批结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT 和依赖环门。
+- 当前批次：070（本轮编号）— 共享发布 fast-gate 已完成并本地验证；完整发布资产图与上传闭包按任务池后续处理。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -17,6 +17,44 @@ GitHub: #935
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 070 共享发布 fast-gate
+
+状态：共享快速质量门已实现并完成本地验证；未提交、未发布。完整发布资产图、六平台原生验收和上传闭包不属于本切片。
+
+实现与迁移：
+
+- `scripts/fast-gate.sh` 是唯一组合入口，无新 npm 依赖。它先运行真实 YAML/脚本契约，再复用 `check-architecture-ci.sh` 执行版本 lockstep、架构依赖测试与环检查，随后检查客户端和会议生成物、扩展 UI hygiene，最后执行 Companion 生产依赖 high+ audit 与扩展生产依赖 audit。版本脚本和架构脚本仍是各自权威实现，fast-gate 不复制其文件清单或算法，也不运行两端全量 `npm test` 或生产 build。
+- 主 CI `build`、Release `preflight`、Build installers 新增独立 `preflight`、同 workflow 的独立 Chrome ZIP `chrome-extension` job 均执行同一 `bash scripts/fast-gate.sh`。Build installers 的六平台 `desktop` matrix 只声明 `needs: preflight`，不在每个平台重复快速门。独立 Chrome ZIP 在 fast-gate 后显式执行完整扩展 `npm test`、生产 `npm run build`，再按原顺序打包和上传；Companion 安装使用 `ONNXRUNTIME_NODE_INSTALL=skip`。
+- 主 CI 和 Release 中已迁入共享入口的独立架构、UI hygiene、生产 audit 步骤被删除，不保留第二份执行清单。主 CI 的扩展全树 informational audit 保留，因为它与生产依赖 gating audit 的范围和失败语义不同。Release 的测试、构建、打包、`release needs: package` 和资产上传步骤未改。
+- `Makefile package-chrome-extension` 同时依赖两个安装 stamp，依次运行共享 fast-gate、完整扩展测试、生产 build 和既有 ZIP 打包脚本。快速门因此不会把全量测试暗中重复到主 CI、Release 或 matrix 中，独立扩展包装仍明确拥有完整测试与构建职责。
+- `scripts/tests/fast-gate-contract.test.mjs` 通过 Companion 已有的 `js-yaml` 真实解析三个 workflow YAML，验证四个 job 入口、安装顺序、matrix 依赖、共享脚本命令及 Makefile 契约。`windows-ci-feedback-750-contract.mjs` 只投影本批已审查的步骤合并，继续守恒其他历史 CI 门；`release-cpu-install-826.test.ts` 改锁共享 Release 入口，保留原有 CPU 安装负例。
+
+| 前后对比 | 070 前 | 070 后 |
+| --- | --- | --- |
+| 快速质量门 | 主 CI 分散执行；Release 缺架构与扩展 audit；安装器 matrix 无统一前置门 | 四个 job 调用同一脚本；架构、生成物、UI 与两端生产 audit 命令只有一份组合清单 |
+| 六平台安装器 | 每个平台各自安装和构建，没有独立共享 preflight | `desktop needs: preflight`，共享门只跑一次，平台依赖安装与原生打包仍归 matrix |
+| 独立 Chrome ZIP | 安装扩展依赖后直接生产 build | 两端锁定安装 + fast-gate + 完整扩展测试 + 生产 build，随后才走原打包/上传 |
+| 本地扩展包装 | 只依赖扩展 stamp 和 build | 依赖 Companion/扩展 stamp，并显式执行与独立 ZIP 相同的质量职责 |
+
+Deletion Test（已执行）：
+
+1. 若删除整个共享入口，版本/生成物/架构/UI/audit 的调用清单会重新扩散到主 CI、Release、安装器 preflight、独立 ZIP 和 Makefile，且 matrix 容易逐平台重复；因此保留一个薄组合脚本，而不新增产品运行层。若删除 fast-gate 中的全量测试隔离约束，主 CI 和 Release 会重复两端完整套件；脚本契约明确禁止 `npm test`/`npm run build` 进入 fast-gate。
+2. 契约测试共 41 项：1 个真实文件正例和 40 个已实际执行的负例。负例逐项删除 fast-gate/架构脚本的 12 条必需命令，删除四个 job 的共享入口、Companion ORT 控制及两端锁定安装，删除 matrix `needs: preflight`、独立扩展 test/build/package、Makefile 两个 stamp 和四条目标命令；另验证 matrix 重复 fast-gate、恢复旧独立门都会被拒绝。工作流负例先由 `js-yaml` 解析真实 YAML，在内存删除后重新 dump，再调用同一 validator，不能用文本没匹配到制造假失败。
+3. 初次两个 Makefile stamp 负例误删了变量定义而非目标依赖，测试正确暴露“负例未实际删除目标”的问题；修正为目标行真实删除后才计入上述 40 个负例。中断续跑又发现：四个 job 的 Companion/扩展安装负例遇到合并的多行 install step 时，会各自删除同一个完整 step。现改为真实解析 YAML 后逐行只删除目标 `npm ci`，断言恰好删除一行，再重新序列化并交给同一 validator，保证两个负例独立有效。完整 Companion 测试此前还发现 #826 旧断言要求 Release 独立 audit，已改为锁共享入口；没有通过保留重复 audit 来迁就旧测试。
+
+中断续跑复核（Node 22.23.4）：
+
+- `node --test scripts/tests/fast-gate-contract.test.mjs`：41/41 通过（1 个真实文件正例、40 个负例）。`node --test scripts/tests/windows-ci-feedback-750.test.mjs`：115/115 通过。
+- `node --test scripts/tests/nsis-ci-setup.test.mjs scripts/tests/windows-ci-feedback-750.test.mjs scripts/tests/node-security-runtime-759.test.mjs scripts/tests/native-ci-stages-760.test.mjs`：合计 185/185 通过；`node --import tsx --test tests/release-cpu-install-826.test.ts` 在 `companion/` 下 3/3 通过，其中真实 CPU binding 用例未跳过。
+- `bash scripts/fast-gate.sh`：实际通过；版本锚为 1.13.3，930 modules、0 static import cycles、0 cyclic groups；客户端/会议生成物一致，UI hygiene 通过。Companion 生产 audit 报告既有 8 个 moderate，high+ 门通过；扩展生产依赖为 0 vulnerabilities。
+- 两端 `npx tsc --noEmit` 均通过；`npm --prefix companion run build` 与 `npm --prefix chrome-extension run build` 均通过。扩展构建仅提示既有 `caniuse-lite` 数据已六个月未更新，没有构建失败。
+- `make -n package-chrome-extension` 确认顺序为两个安装 stamp、fast-gate、完整扩展测试、生产 build、既有 ZIP 包装；未为检查 Make 而实际重复全量测试或打包上传。解析 HEAD 与当前 YAML 后逐步比较，Release 的 3 个 upload/release 定义和 Build installers 的 2 个 upload 定义完全一致，`release needs: package` 未改；`git diff --check` 通过。
+- 按“不重复全量测试”边界，本续跑没有再次执行两端完整 `npm test`。中断前已有记录保留如下，不重复计作本续跑的新结果：Companion 标准隔离 runner 在 Node 22.23.4 Bookworm 非 root 临时副本中合计 9988 tests、9779 pass、209 skip、0 fail；Chrome 扩展完整测试 2109/2109 通过。临时容器、依赖卷及 APFS 克隆均已清理。
+- macOS 直接全套测试不是本批通过证据：本机只有 Command Line Tools，`desktop-workspace-ui-705` 需要完整 Xcode，且宿主机 MCP/native 路径用例有环境失败。中断前完整套件结果来自上述独立 Linux 副本；没有把它表述为 macOS/Windows 原生验收。
+- 本续跑临时根 `node_modules`、两个依赖符号链接及 `companion/dist`、`chrome-extension/build`、`.plasmo` 均已清理；主 worktree 的依赖目录和旧 070 worktree 均保留。`companion/picker-failure-evidence/evidence-status.json` 的意外换行变化已还原，与 HEAD 无差异。
+
+未完成边界：完整 19 项发布资产图与自动上传闭包仍未实现；未改变 Release 发布时机。UI hygiene 仍是既有四文件 PR-1 scope，G-006 不在本批顺带扩大。六平台安装器、macOS/Xcode 与 Windows 原生验收留给对应 hosted runners；本批没有产品代码改动、新依赖、提交或发布。额外非发布依赖观察：临时根工具链安装的 audit 显示既有根 lock 的 `js-yaml@4.2.0` 有 high advisory；真实 contract 从 Companion 锁定的 `js-yaml@4.3.2` 加载，根工具链不属于本批两个发布端 production audit 范围，因此未顺带扩大依赖升级。
 
 ### 069 版本 SoT 单一入口
 

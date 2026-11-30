@@ -101,7 +101,7 @@ test('826 bundled CPU native runtime loads on the actual supported release host'
   assert.ok(Array.isArray(backends))
   assert.ok(backends.some(row => row.name === 'cpu' && row.bundled === true))
 })
-test('826 Release companion installs keep scripts, tests and audit; either missing skip fails', () => {
+test('826 Release companion installs keep scripts, tests and shared fast-gate audit; either missing skip fails', () => {
   const workflow: any = yaml.load(fs.readFileSync(path.resolve('../.github/workflows/release.yml'), 'utf8'))
   requireCpuInstalls(workflow)
   for (const missing of [['preflight'], ['package'], ['preflight', 'package']]) {
@@ -110,5 +110,7 @@ test('826 Release companion installs keep scripts, tests and audit; either missi
     assert.throws(() => requireCpuInstalls(broken), /optional GPU installation disabled/)
   }
   assert.equal(workflow.jobs.preflight.steps.find((step: any) => step.name === 'Run companion tests').run, 'cd companion && npm test')
-  assert.equal(workflow.jobs.preflight.steps.find((step: any) => step.name === 'Supply-chain audit — companion (high+)').run, 'cd companion && npm audit --omit=dev --audit-level=high')
+  assert.deepEqual(workflow.jobs.preflight.steps.find((step: any) => step.name === 'Fast gate (version, generated outputs, architecture, UI, audits)'), {
+    name: 'Fast gate (version, generated outputs, architecture, UI, audits)', shell: 'bash', run: 'bash scripts/fast-gate.sh',
+  })
 })

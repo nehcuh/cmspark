@@ -4,6 +4,7 @@ import { collapseNativeStages760, NATIVE_STAGES760 } from './native-ci-stages-76
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import { FAST_GATE070_CONSOLIDATED_STEPS, FAST_GATE_STEP_NAME } from './fast-gate-contract.mjs'
 
 const yaml = createRequire(new URL('../../companion/package.json', import.meta.url))('js-yaml')
 const baseline = JSON.parse(fs.readFileSync(new URL('./windows-ci-feedback-750-baseline.json', import.meta.url), 'utf8'))
@@ -170,12 +171,14 @@ function conservedBuildSteps806(steps) {
   return steps.filter(step => step !== selected[0])
 }
 
-// Verify the additional architecture gate before comparing the other steps with history.
-function conservedBuildStepsArchitecture(steps) {
+// #070 replaces the isolated architecture/UI/production-audit steps with the
+// same fail-closed fast-gate used by release and installer production entries.
+// Its command coverage and deletion negatives live in fast-gate-contract.test.
+function conservedBuildStepsFastGate070(steps) {
   const expected = {
-    name: 'Check runtime module boundaries',
+    name: FAST_GATE_STEP_NAME,
     shell: 'bash',
-    run: 'bash scripts/check-architecture-ci.sh',
+    run: 'bash scripts/fast-gate.sh',
   }
   const matches = steps.filter(step => step.name === expected.name)
   assert.equal(matches.length, 1)
@@ -183,6 +186,9 @@ function conservedBuildStepsArchitecture(steps) {
   const index = steps.indexOf(matches[0])
   assert.equal(steps[index - 1]?.name, 'Verify systray2 binary integrity')
   assert.equal(steps[index + 1]?.name, 'Verify Node archive checksum helper (audit H8)')
+  for (const retired of FAST_GATE070_CONSOLIDATED_STEPS) {
+    assert.equal(steps.filter(step => step.name === retired).length, 0, 'duplicate legacy gate: ' + retired)
+  }
   return steps.filter(step => step !== matches[0])
 }
 
@@ -303,11 +309,12 @@ export function validateWindowsCiFeedback750(text) {
   assert.equal(traySteps.length, 1, 'exactly one tray CPU control')
   assert.deepEqual(traySteps[0], { name: trayControl, run: 'node --test companion/scripts/tests/swift-tray-package-pin.test.mjs companion/scripts/tests/swift-tray-bundle-entry.test.mjs companion/scripts/tests/swift-tray-source-freshness.test.mjs companion/scripts/tests/swift-tray-build-output.test.mjs companion/scripts/tests/swift-tray-package-copy.test.mjs\n' })
   assert.equal(build.steps.indexOf(traySteps[0]), build.steps.findIndex(s => key(s) === 'Run companion tests') + 1)
-  const originalArchitectureSteps = conservedBuildStepsArchitecture(build.steps.filter(s => key(s) !== trayControl))
+  const originalArchitectureSteps = conservedBuildStepsFastGate070(build.steps.filter(s => key(s) !== trayControl))
   const buildSteps = conservedBuildSteps794(conservedBuildSteps806(originalArchitectureSteps))
-  assert.deepEqual(buildSteps.map(key), baseline.buildSteps.filter(s => s.key !== 'Setup chrome-extension Node.js').map(s => s.key))
+  const historicalBuildSteps = baseline.buildSteps.filter(s => s.key !== 'Setup chrome-extension Node.js' && !FAST_GATE070_CONSOLIDATED_STEPS.includes(s.key))
+  assert.deepEqual(buildSteps.map(key), historicalBuildSteps.map(s => s.key))
   cache750(build.steps.find(s => s.name === 'Setup Node.js'), '22.23.4')
-  for (const old of baseline.buildSteps.filter(s => s.key !== 'Setup chrome-extension Node.js')) {
+  for (const old of historicalBuildSteps) {
     let step = buildSteps.find(s => key(s) === old.key)
     if (old.key === activity758.buildStep.name) {
       const join788 = 'node --test scripts/tests/native-join-observation-788.test.cjs\n'

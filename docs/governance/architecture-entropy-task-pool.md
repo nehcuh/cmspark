@@ -48,7 +48,7 @@ GitHub: #935
 ## 三、规范偏离清单
 
 1. 完整 19 项发布资产依赖仓库外手工补传；Release 只产 6 项，Build installers 只产 Actions artifacts。
-2. Release 未执行架构依赖检查和扩展生产依赖审计；独立扩展 ZIP 不跑契约检查、测试和 UI hygiene。
+2. **第 070 批已关闭**：Release 已接入架构、生成物、UI hygiene 与两端生产审计的共享 fast-gate；独立扩展 ZIP 已补契约检查、完整测试和 UI hygiene。完整发布资产图与上传闭包仍是第 1 项的开放边界。
 3. `markdown-export.ts` 声明纯函数，却运行时导入含 fs/config 的 `vault-templates`。
 4. UI hygiene 仅覆盖四个文件；`BoardPanel.tsx` 已有裸色、fallback 和 9px 字号而检查为绿。
 5. 部分文档和 ARM CI 直接 `node --test .test-dist/...`，绕过 Companion 标准数据目录隔离 runner。
@@ -78,7 +78,7 @@ GitHub: #935
 
 ## 五、执行状态
 
-- 当前首批：#8 的版本 SoT 已由第 069 批完成；完整发布资产 fast-gate 与资产图仍按风险后续处理。
+- 当前首批：#8 的版本 SoT 与共享发布 fast-gate 已分别由第 069、070 批完成；完整发布资产图与上传闭包仍按风险后续处理。
 - 后续优先：#3（设置回执）与 #2（停止清理矩阵）中风险更可控的切片。
 - 连续无收益批次数：0/3。
 - 完成前 15 项、连续三批无 bug 且无走样消除、或预算耗尽时停止。

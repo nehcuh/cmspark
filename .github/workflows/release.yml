@@ -58,12 +58,13 @@ jobs:
       # Companion's real Hint/MeetingPanel SSR fixtures load the locked frontend React runtime.
       - name: Install extension test dependencies
         run: cd chrome-extension && npm ci
+      - name: Fast gate (version, generated outputs, architecture, UI, audits)
+        shell: bash
+        run: bash scripts/fast-gate.sh
       - name: Build companion
         run: cd companion && npm run build
       - name: Run companion tests
         run: cd companion && npm test
-      - name: Supply-chain audit — companion (high+)
-        run: cd companion && npm audit --omit=dev --audit-level=high
       - name: Build + test chrome-extension
         run: |
           cd chrome-extension && npm run build && npm test
