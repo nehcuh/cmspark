@@ -18,6 +18,8 @@ import { createDesktopBrowser, DESKTOP_BROWSER_METHODS } from "./browser"
 import type { DesktopBrowserPeer } from "./browser-peer"
 import { createDesktopTerminalWork, DESKTOP_TERMINAL_METHODS, type DesktopTerminalRuntime } from "./terminal-work"
 import { pendingToolCalls } from "../ws/tool-forward"
+import { CONFIG_CHANGE_EVENT, configEvents, getConfig } from "../config"
+import { conversationFontSizeFromConfig } from "../conversation-font"
 
 const hexId = /^[0-9a-f]{32}$/
 function exact(frame: Record<string, unknown>, keys: string[]): boolean { return Object.keys(frame).every(k => keys.includes(k)) && keys.filter(k => k !== "id").every(k => k in frame) }
@@ -38,7 +40,15 @@ export function createDesktopChannel(opts: { registry: DesktopIdentityRegistry; 
   const gracefulClose = new Set<WebSocket>()
   const retire = new Map<WebSocket, () => void>()
   const unbind = opts.registry.onRevoke(id => { for (const [ws, cap] of pending) if (cap === id) { retire.get(ws)?.(); if (!gracefulClose.has(ws)) ws.terminate() } })
-  wss.once("close", unbind)
+  const onConfigChange = (config: unknown) => {
+    const conversation_font_size = conversationFontSizeFromConfig(config)
+    for (const [ws] of active) send(ws, { type: "desktop.settings", conversation_font_size })
+  }
+  configEvents.on(CONFIG_CHANGE_EVENT, onConfigChange)
+  wss.once("close", () => {
+    unbind()
+    configEvents.off(CONFIG_CHANGE_EVENT, onConfigChange)
+  })
   wss.on("connection", ws => {
     // Reuse the existing legacy admission bound; no unauthenticated desktop growth.
     if ([...wss.clients].filter(c => !active.has(c)).length > 8) { ws.close(1013); return }
@@ -132,7 +142,7 @@ export function createDesktopChannel(opts: { registry: DesktopIdentityRegistry; 
           // remains an injectable fallback for hosts which do not supply localRuntime.
           if(opts.securityConfirmations&&opts.localRuntime){const owner=principal;local=createDesktopLocalWork({threads:opts.services.threads as ThreadManager,runtime:opts.localRuntime,manager:opts.securityConfirmations,ws,current:()=>ws.readyState===WebSocket.OPEN&&opts.registry.allows(owner,"desktop.terminal.open"),send:sendLocal,maxPayload:opts.maxPayload})}
           else if (opts.securityConfirmations && opts.terminalRuntime) { const owner = principal; terminal = createDesktopTerminalWork({ ws, threads: opts.services.threads as ThreadManager, runtime: opts.terminalRuntime, manager: opts.securityConfirmations, current: () => ws.readyState === WebSocket.OPEN && opts.registry.allows(owner, "desktop.terminal.open"), send: sendTerminal, maxPayload: opts.maxPayload }) }
-          send(ws, { type: "desktop.ready", protocol_version: 1 }); opts.onAuthenticated?.(principal.hostSessionId); return
+          send(ws, { type: "desktop.ready", protocol_version: 1, conversation_font_size: conversationFontSizeFromConfig(getConfig()) }); opts.onAuthenticated?.(principal.hostSessionId); return
         }
         ws.terminate(); return
       }

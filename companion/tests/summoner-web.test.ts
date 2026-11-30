@@ -13,6 +13,7 @@ import {
   stopSummonerWebServer,
   summonerWebPageUrl,
   pushSummonerWebEvent,
+  pushSummonerWebSettings,
   requestSummonerWebClose,
   revealSummonerMeeting,
   summonerWebHasPage,
@@ -26,6 +27,7 @@ import {
   SUMMONER_WEB_EVENT_ALLOW,
 } from "../src/summoner-web"
 import { isAllowedWsOrigin } from "../src/ws/lifecycle"
+import { getConfig, saveConfig } from "../src/config"
 
 const ROOT = path.resolve(__dirname, "..", "..")
 
@@ -223,6 +225,11 @@ describe("summoner-web server", { concurrency: 1 }, () => {
     assert.match(r.body, /min-width:0/)
     assert.match(r.body, /sendShortcut==="Cmd\+Enter"/)
     assert.match(r.body, /\/api\/send-shortcut/)
+    assert.match(r.body, /conversationFontMetrics=\{small:\[13,12\],standard:\[15,13\],large:\[17,15\]\}/)
+    assert.match(r.body, /applyConversationSettings/)
+    assert.match(r.body, /t==="overlay\.settings"/)
+    assert.match(r.body, /font-size:var\(--conversation-font-size,15px\)/)
+    assert.match(r.body, /font-size:var\(--conversation-code-font-size,13px\)/)
     const csp = String(r.headers["content-security-policy"] || "")
     assert.match(csp, /script-src 'nonce-[A-Za-z0-9+/=]+'/)
     assert.doesNotMatch(csp, /script-src 'unsafe-inline'/)
@@ -333,11 +340,25 @@ describe("summoner-web server", { concurrency: 1 }, () => {
     assert.equal(r.headers["referrer-policy"], "no-referrer")
   })
 
-  test("GET /api/send-shortcut returns Enter|Cmd+Enter|Ctrl+Enter", async () => {
+  test("GET /api/send-shortcut returns the narrow shortcut/font projection", async () => {
     const r = await request({ method: "GET", port, path: `/api/send-shortcut?token=${token}` })
     assert.equal(r.status, 200, r.body)
     const data = JSON.parse(r.body)
     assert.ok(["Enter", "Cmd+Enter", "Ctrl+Enter"].includes(data.send_shortcut))
+    assert.ok(["small", "standard", "large"].includes(data.conversation_font_size))
+    assert.deepEqual(Object.keys(data).sort(), ["conversation_font_size", "send_shortcut"])
+  })
+
+  test("GET /api/send-shortcut follows persisted conversation font without exposing full config", async () => {
+    const previous = structuredClone(getConfig().summoner)
+    try {
+      saveConfig({ summoner: { ...previous, send_shortcut: "Cmd+Enter", conversation_font_size: "large" } })
+      const r = await request({ method: "GET", port, path: `/api/send-shortcut?token=${token}` })
+      assert.equal(r.status, 200, r.body)
+      assert.deepEqual(JSON.parse(r.body), { send_shortcut: "Cmd+Enter", conversation_font_size: "large" })
+    } finally {
+      saveConfig({ summoner: { ...previous, conversation_font_size: "standard" } })
+    }
   })
 
   test("GET /api/voice-settings returns extension SoT engine/model/lang", async () => {
@@ -1112,6 +1133,7 @@ describe("summoner-web server", { concurrency: 1 }, () => {
     assert.equal(SUMMONER_WEB_EVENT_ALLOW.has("error"), true)
     assert.equal(SUMMONER_WEB_EVENT_ALLOW.has("security.confirmation.request"), false)
     assert.equal(SUMMONER_WEB_EVENT_ALLOW.has("overlay.cruise"), true)
+    assert.equal(SUMMONER_WEB_EVENT_ALLOW.has("overlay.settings"), true)
     assert.equal(SUMMONER_WEB_EVENT_ALLOW.has("config.updated"), false)
     const buf = await new Promise<string>((resolve, reject) => {
       const req = http.request(
@@ -1162,6 +1184,31 @@ describe("summoner-web server", { concurrency: 1 }, () => {
     assert.match(buf, /run_active/)
     assert.doesNotMatch(buf, /security.confirmation.request/)
     assert.doesNotMatch(buf, /Allow this/)
+  })
+
+  test("SSE refreshes the narrow conversation settings payload", async () => {
+    const buf = await new Promise<string>((resolve, reject) => {
+      const req = http.request({ method: "GET", host: "127.0.0.1", port, path: "/api/events", headers: { Cookie: `cmspark_overlay=${token}` } }, (res) => {
+        assert.equal(res.statusCode, 200)
+        let acc = ""
+        const timer = setTimeout(() => { req.destroy(); reject(new Error("settings SSE timeout: " + acc)) }, 2000)
+        res.on("data", (chunk) => {
+          acc += chunk.toString()
+          if (acc.includes("overlay.settings") && acc.includes("conversation_font_size")) {
+            clearTimeout(timer); req.destroy(); resolve(acc)
+          }
+        })
+      })
+      req.on("error", (error) => { if ((error as NodeJS.ErrnoException).message !== "socket hang up") reject(error) })
+      req.end()
+      setTimeout(() => {
+        assert.equal(pushSummonerWebSettings({ summoner: { send_shortcut: "Cmd+Enter", conversation_font_size: "large", api_key: "must-not-leak" } }), true)
+      }, 40)
+    })
+    assert.match(buf, /"type":"overlay.settings"/)
+    assert.match(buf, /"send_shortcut":"Cmd\+Enter"/)
+    assert.match(buf, /"conversation_font_size":"large"/)
+    assert.doesNotMatch(buf, /must-not-leak|api_key|config_updated|config\.updated/)
   })
 
   test("requestSummonerWebClose pushes shell.close; hasPage tracks SSE", async () => {
@@ -1779,6 +1826,8 @@ test("menu-bar-agent opens summoner-web from summoner action", () => {
   assert.match(src, /toggleSummonerWebShell/)
   assert.match(src, /surface:\s*"summoner"/)
   assert.match(src, /pushSummonerWebEvent/)
+  assert.match(src, /pushSummonerWebSettings\(msg\.config\)/)
+  assert.match(src, /pushSummonerSettings\(msg\.config\)/)
 })
 
 test("hideSummonerWebShell and last SSE close share onShellClosed", () => {

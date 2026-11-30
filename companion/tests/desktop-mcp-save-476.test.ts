@@ -54,7 +54,7 @@ test("#476 real channel save asks actual manager once and synthetic native appro
     const request = await f.next(); assert.equal(request.type, "desktop.confirmation.request")
     assert.equal(f.manager.pendingCount(), 1); assert.equal(request.thread_id, null)
     f.ws.send(JSON.stringify({ type: "desktop.confirmation.decision", confirmation_id: request.confirmation_id, thread_id: null, action_digest: request.action_digest, approved: true }))
-    let result = await f.next(); if (result.type === "desktop.confirmation.resolved") result = await f.next()
+    const result = await outcome(f)
     assert.equal(result.type, "desktop.mcp.save.result"); assert.equal(result.ok, true)
     const value = config.getConfig().mcp!.servers.owned_new; assert.ok(value.transport === "stdio"); assert.deepEqual(value.args, ["中文 空格"])
     assert.equal(value.trust_level, "manual"); assert.equal(f.manager.pendingCount(), 0)
@@ -67,7 +67,7 @@ test("#476 real native denial preserves store and unrelated entries", { timeout:
     f.ws.send(JSON.stringify({ type: "desktop.mcp.save", id: "save", name: "owned_existing", action: "update", thread_id: "owned-thread", payload_json: JSON.stringify({ command: "owned_inert_changed", args: [], cwd: dataDir, enabled: true }) }))
     const request = await f.next(); assert.equal(request.type, "desktop.confirmation.request")
     f.ws.send(JSON.stringify({ type: "desktop.confirmation.decision", confirmation_id: request.confirmation_id, thread_id: request.thread_id, action_digest: request.action_digest, approved: false }))
-    let result = await f.next(); if (result.type === "desktop.confirmation.resolved") result = await f.next()
+    const result = await outcome(f)
     assert.equal(result.type, "desktop.mcp.save.result"); assert.equal(result.ok, false)
     assert.equal(readFileSync(path.join(dataDir, "config.json"), "utf8"), original)
   } finally { await f.close() }
@@ -75,7 +75,7 @@ test("#476 real native denial preserves store and unrelated entries", { timeout:
 
 const saveFrame = (name="owned_existing",action="update") => ({type:"desktop.mcp.save",id:"save",name,action,thread_id:null,payload_json:JSON.stringify({command:"owned_inert_new",args:[],cwd:dataDir,enabled:false})})
 const decisionFrame = (r:any,approved=true) => ({type:"desktop.confirmation.decision",confirmation_id:r.confirmation_id,thread_id:r.thread_id,action_digest:r.action_digest,approved})
-async function outcome(f:Awaited<ReturnType<typeof fixture>>) {let v=await f.next();if(v.type==="desktop.confirmation.resolved")v=await f.next();return v}
+async function outcome(f:Awaited<ReturnType<typeof fixture>>) {let v=await f.next();while(v.type==="desktop.confirmation.resolved"||v.type==="desktop.settings"){if(v.type==="desktop.settings")assert.deepEqual(v,{type:"desktop.settings",conversation_font_size:"standard"});v=await f.next()}return v}
 test("#476 wrong hash/thread/id and authority extras cannot settle current manager, exact native reply can",{timeout:5000},async()=>{
  const f=await fixture();try{f.ws.send(JSON.stringify(saveFrame()));const r=await f.next();assert.equal(r.type,"desktop.confirmation.request")
  for(const altered of [{action_digest:"00".repeat(32)},{thread_id:"owned-thread"},{confirmation_id:"foreign"},{authority:"tray"}]){f.ws.send(JSON.stringify({...decisionFrame(r),...altered}));f.ws.send(JSON.stringify({type:"system.ping",id:"barrier"}));assert.equal((await f.next()).type,"system.pong");assert.equal(f.manager.pendingCount(),1)}

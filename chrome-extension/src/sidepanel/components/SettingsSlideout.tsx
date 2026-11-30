@@ -8,7 +8,7 @@ import type { AgentState } from "../store/agentStore"
 import { prepareSettingsSubmission } from "../utils/settings-draft"
 import type { LLMConfig, SecurityAuditEntry } from "../types"
 
-type LocalSettingKey = "asrRefinerEnabled" | "sendShortcut" | "showReasoningMode" | "exportIncludeReasoning" | "voiceInputEnabled" | "voiceDictationMode" | "chatDictationLanguage" | "dictationHotkeyEnabled" | "dictationHotkeyChord" | "voiceSoundEffects" | "voiceRealtimeStreaming"
+type LocalSettingKey = "asrRefinerEnabled" | "sendShortcut" | "conversationFontSize" | "showReasoningMode" | "exportIncludeReasoning" | "voiceInputEnabled" | "voiceDictationMode" | "chatDictationLanguage" | "dictationHotkeyEnabled" | "dictationHotkeyChord" | "voiceSoundEffects" | "voiceRealtimeStreaming"
 type LocalSettingsDraft = Partial<Pick<AgentState, LocalSettingKey>>
 type VoicePrefsDraft = Partial<Record<"autoFallbackToBrowser" | "modelPrewarm" | "postprocessFillers" | "postprocessLowercase" | "postprocessStripPunct", boolean>>
 type ComputerDraft = { pythonMode?: "isolated" | "system"; downloadSource?: "auto" | "modelscope" | "hf-mirror" | "huggingface"; variant?: QwenVlVariant }
@@ -682,21 +682,31 @@ export function SettingsSlideout() {
   const handleSaveLocal = async () => {
     if (!localHasEdits || localSavingRef.current) return
     const submitted = { ...localDraft }
-    const names: Record<LocalSettingKey, string> = {
+    const summonerPatch: {
+      send_shortcut?: AgentState["sendShortcut"]
+      conversation_font_size?: AgentState["conversationFontSize"]
+    } = {}
+    if (submitted.sendShortcut !== undefined) summonerPatch.send_shortcut = submitted.sendShortcut
+    if (submitted.conversationFontSize !== undefined) summonerPatch.conversation_font_size = submitted.conversationFontSize
+    const hasCompanionSettings = Object.keys(summonerPatch).length > 0
+    const names: Partial<Record<LocalSettingKey, string>> = {
       asrRefinerEnabled: "asrRefinerEnabled", sendShortcut: "sendShortcut", showReasoningMode: "cmspark.ui.show_reasoning",
       exportIncludeReasoning: "cmspark.ui.export_include_reasoning", voiceInputEnabled: "voiceInputEnabled",
       voiceDictationMode: "voiceDictationMode", chatDictationLanguage: "chatDictationLanguage",
       dictationHotkeyEnabled: "dictationHotkeyEnabled", dictationHotkeyChord: "dictationHotkeyChord",
       voiceSoundEffects: "voice_sound_effects", voiceRealtimeStreaming: "voiceRealtimeStreaming",
     }
-    const values = Object.fromEntries((Object.keys(submitted) as LocalSettingKey[]).map(key => [names[key], submitted[key]]))
+    const values = Object.fromEntries((Object.keys(submitted) as LocalSettingKey[]).flatMap(key => {
+      const name = names[key]
+      return name ? [[name, submitted[key]]] : []
+    }))
     localSavingRef.current = true
     setLocalSaving(true)
     setLocalSaveError(null)
     setLocalSaved(false)
     try {
-      if (submitted.sendShortcut !== undefined) {
-        if (state.connectionState !== "connected") throw new Error("Companion 未连接，快捷键草稿已保留。")
+      if (hasCompanionSettings) {
+        if (state.connectionState !== "connected") throw new Error("Companion 未连接，对话设置草稿已保留。")
         const revision = await new Promise<string>((resolve, reject) => {
           const id = `shortcut-config-get:${crypto.randomUUID()}`
           let done = false
@@ -705,7 +715,7 @@ export function SettingsSlideout() {
             done = true
             window.clearTimeout(timer)
             chrome.runtime.onMessage.removeListener(listener)
-            revision ? resolve(revision) : reject(new Error(error || "无法读取当前配置版本，快捷键草稿已保留。"))
+            revision ? resolve(revision) : reject(new Error(error || "无法读取当前配置版本，对话设置草稿已保留。"))
           }
           const listener = (message: { id?: string; type?: string; config_revision?: string; error?: string }) => {
             if (message.id !== id) return
@@ -731,28 +741,31 @@ export function SettingsSlideout() {
             chrome.runtime.onMessage.removeListener(listener)
             error ? reject(new Error(error)) : resolve()
           }
-          const listener = (message: { id?: string; type?: string; error?: string; config_applied_revision?: string; config_revision?: string; config?: { summoner?: { send_shortcut?: string } } }) => {
+          const listener = (message: { id?: string; type?: string; error?: string; config_applied_revision?: string; config_revision?: string; config?: { summoner?: { send_shortcut?: string; conversation_font_size?: string } } }) => {
             if (message.id !== id) return
-            if (message.type === "config.conflict") finish("快捷键保存发生配置冲突，草稿已保留。")
-            else if (message.type === "error") finish(message.error || "快捷键未保存。")
+            if (message.type === "config.conflict") finish("对话设置保存发生配置冲突，草稿已保留。")
+            else if (message.type === "error") finish(message.error || "对话设置未保存。")
             else if (message.type === "config.updated") {
-              if (message.config_applied_revision && message.config_applied_revision === message.config_revision && message.config?.summoner?.send_shortcut === submitted.sendShortcut) finish()
-              else finish("快捷键保存结果无法确认，草稿已保留。")
+              const shortcutMatches = summonerPatch.send_shortcut === undefined || message.config?.summoner?.send_shortcut === summonerPatch.send_shortcut
+              const fontMatches = summonerPatch.conversation_font_size === undefined || message.config?.summoner?.conversation_font_size === summonerPatch.conversation_font_size
+              if (message.config_applied_revision && message.config_applied_revision === message.config_revision && shortcutMatches && fontMatches) finish()
+              else finish("对话设置保存结果无法确认，草稿已保留。")
             }
           }
-          const timer = window.setTimeout(() => finish("快捷键保存结果未知，请核对后重试。"), 15000)
+          const timer = window.setTimeout(() => finish("对话设置保存结果未知，请核对后重试。"), 15000)
           chrome.runtime.onMessage.addListener(listener)
           try {
-            chrome.runtime.sendMessage({ type: "config.set", id, config_revision: revision, config: { summoner: { send_shortcut: submitted.sendShortcut } } }, response => {
+            chrome.runtime.sendMessage({ type: "config.set", id, config_revision: revision, config: { summoner: summonerPatch } }, response => {
               const error = chrome.runtime.lastError?.message || (response?.ok === false ? response.error : "")
               if (error) finish(error)
             })
           } catch (error) { finish(error instanceof Error ? error.message : String(error)) }
         })
       }
-      await chrome.storage.local.set(values)
+      if (Object.keys(values).length > 0) await chrome.storage.local.set(values)
       if (submitted.asrRefinerEnabled !== undefined) dispatch({ type: "SET_ASR_REFINER_ENABLED", enabled: submitted.asrRefinerEnabled, persist: false })
       if (submitted.sendShortcut !== undefined) dispatch({ type: "SET_SEND_SHORTCUT", shortcut: submitted.sendShortcut, persist: false })
+      if (submitted.conversationFontSize !== undefined) dispatch({ type: "SET_CONVERSATION_FONT_SIZE", size: submitted.conversationFontSize })
       if (submitted.showReasoningMode !== undefined) dispatch({ type: "SET_SHOW_REASONING_MODE", mode: submitted.showReasoningMode, persist: false })
       if (submitted.exportIncludeReasoning !== undefined) dispatch({ type: "SET_EXPORT_INCLUDE_REASONING", enabled: submitted.exportIncludeReasoning, persist: false })
       if (submitted.voiceInputEnabled !== undefined) dispatch({ type: "SET_VOICE_INPUT_ENABLED", enabled: submitted.voiceInputEnabled, persist: false })
@@ -769,7 +782,7 @@ export function SettingsSlideout() {
       })
       setLocalSaved(true)
     } catch (error) {
-      setLocalSaveError(error instanceof Error && submitted.sendShortcut !== undefined ? error.message : "本机设置未保存，草稿已保留，请重试。")
+      setLocalSaveError(error instanceof Error && hasCompanionSettings ? error.message : "本机设置未保存，草稿已保留，请重试。")
     } finally {
       localSavingRef.current = false
       setLocalSaving(false)
@@ -1963,6 +1976,26 @@ export function SettingsSlideout() {
               <SettingsNavRow title="对话压缩与滚动摘要" description="使用对话模型处理较早的对话轮次。" onClick={() => selectSettingsPage("model-chat")} />
               <SettingsNavRow title="会话要点与标签" description="按会话索引规则使用对话模型提取要点与标签。" onClick={() => selectSettingsPage("data-index", "models")} />
             </div>
+          </SettingsPage>
+
+          <SettingsPage id="input-font" active={activeDestination === "input-font"}>
+          <div style={styles.field}>
+            <label htmlFor="settings-conversation-font-size" style={styles.label}>对话字体</label>
+            <select
+              style={styles.select}
+              id="settings-conversation-font-size"
+              value={localValues.conversationFontSize || "standard"}
+              disabled={localSaving}
+              onChange={e => editLocal("conversationFontSize", e.target.value as AgentState["conversationFontSize"])}
+            >
+              <option value="small">小 · 消息和输入 13px / 代码 12px</option>
+              <option value="standard">标准 · 消息和输入 15px / 代码 13px（默认）</option>
+              <option value="large">大 · 消息和输入 17px / 代码 15px</option>
+            </select>
+            <div style={styles.helpText}>
+              仅调整对话内容、代码和输入框，不缩放设置或导航。保存后同步到 Side Panel、快速对话、macOS 召唤器和原生桌面对话框。
+            </div>
+          </div>
           </SettingsPage>
 
           <SettingsPage id="input-display" active={activeDestination === "input-display"}>

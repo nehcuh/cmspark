@@ -93,7 +93,7 @@ class Desktop {
  struct Confirmation {std::wstring id,digest,full,generation,purpose;IJsonValue thread{nullptr};double deadline=0;unsigned long epoch=0;HWND window=nullptr,details=nullptr;};
  std::unique_ptr<Confirmation> confirmation;
  static double wall_ms(){return std::chrono::duration<double,std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();}
- HWND window=nullptr;std::wstring cap,secret,root,generation,style_nonce,view=L"compact";INTERNET_PORT port=0;
+ HWND window=nullptr;std::wstring cap,secret,root,generation,style_nonce,view=L"compact",conversation_font_size=L"standard";INTERNET_PORT port=0;
  ComPtr<ICoreWebView2Environment> environment;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> web;
  std::mutex socket_lock;HINTERNET socket=nullptr;std::atomic<bool> ready{false};std::atomic<bool> closing{false};std::atomic<unsigned long> epoch{0};
  struct LocalRequest{Pending pending;std::wstring method,operation;};
@@ -232,7 +232,7 @@ class Desktop {
   if(value.method==L"desktop.agent.start"&&frame.HasKey(L"ok")&&frame.GetNamedValue(L"ok").ValueType()==JsonValueType::Boolean&&!frame.GetNamedBoolean(L"ok"))local_operations.erase(value.pending.native_id);
   local_requests.erase(request);put(frame,L"id",value.pending.ui_id);deliver(frame);return true;
  }
- void document(){retire_local();retire_workspace();if(!retire_browser(true))ExitProcess(46);retire_archive();retire_dialog();retire_confirmation(0);requests.clear();generation=random_id();JsonObject frame;put(frame,L"type",L"desktop.document");put(frame,L"generation",generation);deliver(frame);DESKTOP_TEST_NOTE(document_post_attempted)}
+ void document(){retire_local();retire_workspace();if(!retire_browser(true))ExitProcess(46);retire_archive();retire_dialog();retire_confirmation(0);requests.clear();generation=random_id();JsonObject frame;put(frame,L"type",L"desktop.document");put(frame,L"generation",generation);put(frame,L"conversation_font_size",conversation_font_size);deliver(frame);DESKTOP_TEST_NOTE(document_post_attempted)}
  void start_network(){std::thread([this](){winrt::init_apartment(winrt::apartment_type::multi_threaded);while(!closing.load()){
    auto id=++epoch;ready=false;post(native_connect,id);
    HINTERNET session=WinHttpOpen(L"CMsparkDesktop/1",WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0),connection=nullptr,request=nullptr,ws=nullptr;
@@ -322,11 +322,12 @@ class Desktop {
   auto frame=phase==L"ready"?parse(body):flat(body);auto type=text(frame,L"type");
   if(phase==L"initial"&&type==L"desktop.challenge.request"&&keys(frame,{L"type"})){JsonObject hello;put(hello,L"type",L"desktop.hello");put(hello,L"capability_id",cap);hello.Insert(L"protocol_version",JsonValue::CreateNumberValue(1));phase=L"hello";if(!send(hello))throw std::runtime_error("SEND");return;}
   if(phase==L"hello"&&type==L"desktop.challenge"&&keys(frame,{L"type",L"capability_id",L"connection_id",L"protocol_version",L"nonce"})&&text(frame,L"capability_id")==cap&&exact_one(frame,L"protocol_version")){auto cid=text(frame,L"connection_id"),nonce=text(frame,L"nonce");if(!hex(cid,32)||!hex(nonce,64))throw std::runtime_error("CHALLENGE");auto input=L"[\"cmspark.desktop.auth.v1\",\""+cap+L"\",\""+cid+L"\",1,\""+nonce+L"\"]";JsonObject proof;put(proof,L"type",L"desktop.authenticate");put(proof,L"capability_id",cap);proof.Insert(L"protocol_version",JsonValue::CreateNumberValue(1));put(proof,L"proof",hmac(secret,input));phase=L"proof";if(!send(proof))throw std::runtime_error("SEND");return;}
-  if(phase==L"proof"&&type==L"desktop.ready"&&keys(frame,{L"type",L"protocol_version"})&&exact_one(frame,L"protocol_version")){phase=L"ready";ready=true;DESKTOP_TEST_NOTE(ready_accepted)if(!web)build_webview();else document();return;}
+  if(phase==L"proof"&&type==L"desktop.ready"&&keys(frame,{L"type",L"protocol_version",L"conversation_font_size"})&&exact_one(frame,L"protocol_version")){auto size=text(frame,L"conversation_font_size");conversation_font_size=size==L"small"||size==L"standard"||size==L"large"?size:L"standard";phase=L"ready";ready=true;DESKTOP_TEST_NOTE(ready_accepted)if(!web)build_webview();else document();return;}
   // The network may retire this epoch after the UI dispatch check.
   if(!ready||phase!=L"ready"){if(frame_epoch!=epoch)return;throw std::runtime_error("PHASE");}
   if(type==L"desktop.window"){frame=flat(body);if(!keys(frame,{L"type",L"view"}))throw std::runtime_error("CONTROL");auto next=text(frame,L"view");if(next!=L"compact"&&next!=L"workspace")throw std::runtime_error("VIEW");show(next);return;}
   if(type==L"desktop.close"){flat(body);if(!keys(frame,{L"type"}))throw std::runtime_error("CONTROL");closing=true;retire_workspace();retire_dialog();retire_confirmation(0);DestroyWindow(window);return;}
+  if(type==L"desktop.settings"){frame=flat(body);if(!keys(frame,{L"type",L"conversation_font_size"}))throw std::runtime_error("CONTROL");auto size=text(frame,L"conversation_font_size");conversation_font_size=size==L"small"||size==L"standard"||size==L"large"?size:L"standard";put(frame,L"conversation_font_size",conversation_font_size);deliver(frame);return;}
   if(type==L"desktop.workspace.picker.request"){begin_picker(flat(body));return;}
   if(type==L"desktop.workspace.picker.cancel"){cancel_picker(flat(body));return;}
   if(type==L"desktop.confirmation.request"){begin_confirmation(flat(body));return;}

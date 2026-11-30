@@ -3,6 +3,7 @@
 
 import { hasPrototypePollutionKey, isPrototypePollutionKey } from "../../security/object-keys"
 import { getConfig, getConfigSnapshot, getCommittedConfigRevision, saveConfig, saveConfigWithReceipt, isMaskedApiKey, type VisionConfig } from "../../config"
+import { isConversationFontSize } from "../../conversation-font"
 import { isReasoningEffort } from "../../llm/reasoning-effort"
 import { isChatOutputLimit } from "../../llm/output-budget"
 import { probeLlmConnection, probeNativeVision } from "../../llm/connection-test"
@@ -124,11 +125,28 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
       // Normalize: if caller sends flat LLM fields, nest them under llm
       const normalized: any = {}
       if (cfg.summoner !== undefined) {
-        const shortcut = cfg.summoner?.send_shortcut
-        if (shortcut !== "Enter" && shortcut !== "Cmd+Enter" && shortcut !== "Ctrl+Enter") {
-          return stampSettingsSaveId({ type: "error", error: "INVALID_SEND_SHORTCUT" })
+        const summoner = cfg.summoner
+        if (!summoner || typeof summoner !== "object" || Array.isArray(summoner)) {
+          return stampSettingsSaveId({ type: "error", error: "INVALID_SUMMONER_CONFIG" })
         }
-        normalized.summoner = { ...getConfig().summoner, send_shortcut: shortcut }
+        const patch: Record<string, unknown> = {}
+        if (Object.prototype.hasOwnProperty.call(summoner, "send_shortcut")) {
+          const shortcut = summoner.send_shortcut
+          if (shortcut !== "Enter" && shortcut !== "Cmd+Enter" && shortcut !== "Ctrl+Enter") {
+            return stampSettingsSaveId({ type: "error", error: "INVALID_SEND_SHORTCUT" })
+          }
+          patch.send_shortcut = shortcut
+        }
+        if (Object.prototype.hasOwnProperty.call(summoner, "conversation_font_size")) {
+          const fontSize = summoner.conversation_font_size
+          if (!isConversationFontSize(fontSize)) {
+            return stampSettingsSaveId({ type: "error", error: "INVALID_CONVERSATION_FONT_SIZE" })
+          }
+          patch.conversation_font_size = fontSize
+        }
+        // Narrow per-field projection: a font-only save never requires send_shortcut,
+        // and unrelated summoner runtime state is preserved without becoming writable here.
+        normalized.summoner = { ...getConfig().summoner, ...patch }
       }
       if (cfg.llm) {
         normalized.llm = sanitizeConfig({ ...cfg.llm })

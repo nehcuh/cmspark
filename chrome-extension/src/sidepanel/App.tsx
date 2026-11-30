@@ -73,6 +73,7 @@ import { newTempUserMessageId } from "../utils/temp-message-id"
 import { shouldApplyStreamEvent } from "./hooks/useWebSocket"
 import { useScopedRunBusy } from "./hooks/use-scoped-run-busy"
 import { FleetWorkerListPortal } from "./components/FleetWorkerList"
+import { conversationFontStyle } from "./utils/conversation-font"
 
 // Error Boundary — catches rendering errors to prevent white screen
 class ErrorBoundary extends Component<{ children: React.ReactNode }, { error: Error | null }> {
@@ -958,7 +959,8 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
           <textarea
             aria-label="消息内容"
             ref={textareaRef}
-            style={styles.textarea}
+            data-conversation-font-size={state.conversationFontSize}
+            style={{ ...styles.textarea, ...conversationFontStyle(state.conversationFontSize) } as React.CSSProperties}
             placeholder={getPlaceholder()}
             rows={1}
             value={voice.liveOverlay !== null ? voice.liveOverlay : text}
@@ -1285,7 +1287,7 @@ const styles: Record<string, React.CSSProperties> = {
     border: "none",
     borderRadius: tokens.radiusMd,
     padding: "4px 0",
-    fontSize: 15,
+    fontSize: "var(--cm-conversation-font-size, 15px)",
     fontFamily: "inherit",
     resize: "none" as const,
     outline: "none",

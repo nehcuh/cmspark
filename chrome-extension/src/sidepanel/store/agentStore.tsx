@@ -18,6 +18,7 @@ import { normalizeDocumentWarning } from "../utils/document-warning"
 import { acknowledgeSettingsSubmission, compareSettingsRevisions, createSettingsDraft, editSettingsDraft, receiveSettingsSnapshot, resolveSettingsConflict, type SettingsDraft, type SettingsSubmission } from "../utils/settings-draft"
 import { pruneCodingSessionCache, codingSessionMembership } from "../utils/coding-session-cache"
 import { parseCodingHistory, type CodingHistory } from "../coding-handoff/history"
+import type { ConversationFontSize } from "../utils/conversation-font"
 
 /** S20: Side Panel composer is read-only while overlay holds the lease. */
 export type OverlayStandbyFromError = { standby: boolean; label: string }
@@ -226,6 +227,8 @@ export interface AgentState {
   testResult: string | null
   testVisionResult: string | null
   sendShortcut: SendShortcut
+  /** Read-only mirror of Companion summoner.conversation_font_size (never chrome.storage). */
+  conversationFontSize: ConversationFontSize
   /** M1 voice input prefs (chrome.storage.local only). */
   voiceInputEnabled: boolean
   voicePrivacyAckV1: boolean
@@ -536,7 +539,7 @@ export type AgentAction =
   | { type: "TOGGLE_SKILL"; skillId: string }
   | { type: "SET_OPERATIONS"; operations: OperationRecord[] }
   | { type: "SET_CONFIG"; config: Partial<LLMConfig> }
-  | { type: "SET_CONFIG_SNAPSHOT"; config: Partial<LLMConfig>; revision: string | null; id?: string; conflict?: boolean; appliedRevision?: string; confirmedSecrets?: Array<"api_key" | "vision_api_key"> }
+  | { type: "SET_CONFIG_SNAPSHOT"; config: Partial<LLMConfig>; revision: string | null; id?: string; conflict?: boolean; appliedRevision?: string; confirmedSecrets?: Array<"api_key" | "vision_api_key">; conversationFontSize?: ConversationFontSize }
   | { type: "BEGIN_SETTINGS_SAVE"; submission: SettingsSubmission<LLMConfig> }
   | { type: "SETTINGS_SAVE_UNKNOWN"; id: string; error?: string }
   | { type: "BEGIN_IMMEDIATE_SAVE"; id: string; revision: string; patch: Partial<LLMConfig>; audit?: SecurityAuditEntry | null }
@@ -562,6 +565,7 @@ export type AgentAction =
   | { type: "SET_TEST_RESULT"; result: string | null }
   | { type: "SET_TEST_VISION_RESULT"; result: string | null }
   | { type: "SET_SEND_SHORTCUT"; shortcut: SendShortcut; persist?: boolean }
+  | { type: "SET_CONVERSATION_FONT_SIZE"; size: ConversationFontSize }
   | {
       type: "SET_SHOW_REASONING_MODE"
       mode: "always_collapsed" | "auto_live" | "always_open"
@@ -820,6 +824,7 @@ export const initialState: AgentState = {
   testResult: null,
   testVisionResult: null,
   sendShortcut: "Enter",
+  conversationFontSize: "standard",
   voiceInputEnabled: true,
   showReasoningMode: "auto_live",
   exportIncludeReasoning: false,
@@ -1162,7 +1167,8 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           ? { ...immediateSave, conflict: true }
           : { ...immediateSave, matchedRevision: revision ?? immediateSave.matchedRevision }
       }
-      return { ...state, config, configRevision: revision, settingsDraft, settingsSave, immediateSave }
+      return { ...state, config, configRevision: revision, settingsDraft, settingsSave, immediateSave,
+        conversationFontSize: action.conversationFontSize ?? state.conversationFontSize }
     }
     case "BEGIN_SETTINGS_DRAFT":
       return state.settingsDraft || !state.configHydratedFromCompanion ? state : {
@@ -1481,6 +1487,8 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         } catch { /* older callers retain best-effort synchronization */ }
       }
       return { ...state, sendShortcut: action.shortcut }
+    case "SET_CONVERSATION_FONT_SIZE":
+      return { ...state, conversationFontSize: action.size }
     case "SET_SHOW_REASONING_MODE": {
       const mode = action.mode
       if (action.persist !== false) chrome.storage.local.set({ "cmspark.ui.show_reasoning": mode })

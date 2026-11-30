@@ -733,6 +733,21 @@ class SummonerController: NSObject, NSWindowDelegate, NSTextViewDelegate {
   private var silentAttachButton: NSButton?
   private var resumeIdleMinutes = 10
   private var chromeForeground = false
+  private var conversationFontSize = "standard"
+  private var conversationMessageFontSize: CGFloat {
+    switch conversationFontSize {
+    case "small": return 13
+    case "large": return 17
+    default: return 15
+    }
+  }
+  private var conversationCodeFontSize: CGFloat {
+    switch conversationFontSize {
+    case "small": return 12
+    case "large": return 15
+    default: return 13
+    }
+  }
   private let micCapture = SummonerMicCapture()
   private var micDown = false
   private var micStartedAt: TimeInterval = 0
@@ -1830,7 +1845,23 @@ class SummonerController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     if let flag = json["chrome_foreground"] as? Bool {
       chromeForeground = flag
     }
+    if let raw = json["conversation_font_size"] as? String {
+      let next = ["small", "standard", "large"].contains(raw) ? raw : "standard"
+      if next != conversationFontSize {
+        conversationFontSize = next
+        applyConversationFont()
+      }
+    }
     refreshSettingsButtons()
+  }
+
+  private func applyConversationFont() {
+    composer?.font = .systemFont(ofSize: conversationMessageFontSize)
+    placeholderField?.font = .systemFont(ofSize: conversationMessageFontSize)
+    logView?.font = .systemFont(ofSize: conversationMessageFontSize)
+    // Rebuild every attributed line: changing NSTextView.font alone leaves the
+    // existing textStorage and markdown code spans at their previous sizes.
+    refreshLog()
   }
 
   private func emitSettings() {
@@ -2157,7 +2188,7 @@ class SummonerController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     guard let tv = logView, let container = tv.textContainer, let lm = tv.layoutManager else { return }
     lm.ensureLayout(for: container)
     let used = lm.usedRect(for: container).height + 24
-    let estimated = max(used, CGFloat(max(1, lines.count)) * 20 + 16)
+    let estimated = max(used, CGFloat(max(1, lines.count)) * max(20, conversationMessageFontSize + 5) + 16)
     let target = min(360, max(180, estimated))
     let current = logHeightConstraint?.constant ?? 0
     if abs(current - target) >= 8 {
@@ -2180,7 +2211,7 @@ class SummonerController: NSObject, NSWindowDelegate, NSTextViewDelegate {
   }
 
   private func plainAttrs(_ text: String, color: NSColor = SummonerTokens.text) -> NSAttributedString {
-    let font = NSFont.systemFont(ofSize: 13)
+    let font = NSFont.systemFont(ofSize: conversationMessageFontSize)
     return NSAttributedString(string: text, attributes: [
       .font: font,
       .foregroundColor: color,
@@ -2189,7 +2220,7 @@ class SummonerController: NSObject, NSWindowDelegate, NSTextViewDelegate {
   }
 
   private func attributedLine(_ line: String) -> NSAttributedString {
-    let font = NSFont.systemFont(ofSize: 13)
+    let font = NSFont.systemFont(ofSize: conversationMessageFontSize)
     if line.hasPrefix("系统") || line.hasPrefix("[工具]") {
       return plainAttrs(line, color: SummonerTokens.secondary)
     }
@@ -2219,10 +2250,19 @@ class SummonerController: NSObject, NSWindowDelegate, NSTextViewDelegate {
       if let parsed = try? AttributedString(markdown: chunk, options: opts) {
         let md = NSMutableAttributedString(parsed)
         if md.length > 0 {
+          let fullRange = NSRange(location: 0, length: md.length)
+          md.enumerateAttributes(in: fullRange) { attributes, range, _ in
+            let intent = (attributes[.inlinePresentationIntent] as? InlinePresentationIntent) ?? []
+            let current = attributes[.font] as? NSFont
+            let next = intent.contains(.code)
+              ? NSFont.monospacedSystemFont(ofSize: conversationCodeFontSize, weight: .regular)
+              : current?.withSize(conversationMessageFontSize) ?? NSFont.systemFont(ofSize: conversationMessageFontSize)
+            md.addAttribute(.font, value: next, range: range)
+          }
           md.addAttributes([
             .foregroundColor: SummonerTokens.text,
             .paragraphStyle: chatParagraphStyle(),
-          ], range: NSRange(location: 0, length: md.length))
+          ], range: fullRange)
         }
         out.append(md)
       } else {
@@ -2562,7 +2602,7 @@ class SummonerController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     scroll.drawsBackground = false
     let tv = NSTextView()
     tv.isRichText = false
-    tv.font = .systemFont(ofSize: 15)
+    tv.font = .systemFont(ofSize: conversationMessageFontSize)
     tv.textColor = SummonerTokens.text
     tv.backgroundColor = .clear
     tv.drawsBackground = false
@@ -2582,7 +2622,7 @@ class SummonerController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     fieldBox.addSubview(scroll)
 
     let placeholder = NSTextField(labelWithString: summonerTalkPlaceholder)
-    placeholder.font = .systemFont(ofSize: 15)
+    placeholder.font = .systemFont(ofSize: conversationMessageFontSize)
     placeholder.textColor = SummonerTokens.faint
     placeholder.translatesAutoresizingMaskIntoConstraints = false
     placeholderField = placeholder
@@ -2728,7 +2768,7 @@ class SummonerController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     logView.isSelectable = true
     logView.isRichText = true
     logView.drawsBackground = false
-    logView.font = .systemFont(ofSize: 13)
+    logView.font = .systemFont(ofSize: conversationMessageFontSize)
     logView.textColor = SummonerTokens.text
     logView.textContainerInset = NSSize(width: 8, height: 8)
     logView.isVerticallyResizable = true

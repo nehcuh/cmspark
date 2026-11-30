@@ -20,7 +20,7 @@ const initialInput826 = {
   current: '9e80020deed6f46ede58481ecbd2e631c796b0cc653995ad1f6bdbfa9d2cbabe',
   calls: ['LOCAL', 'ARCHIVE'].map(role => `/*OWNED_INPUT826_${role}*/if(process.platform==='win32')hostedTerminalHost705();`),
 }
-const initialFixture826 = { current: 'b47fbcf511cde13a2072dc345bba95379ef50a8cad14d9f570554b50c378ca1e', prior: '50abdc4f2b30c8d19049448e2897ff9b973171b1a9eeb7b3e67b804021a32531' }
+const initialFixture826 = { current: '04ef166205c221f06e20b2d4f8048cb67fb3a5dd9d28eb8abef10f4f73ac7195', prior: 'f2634466d19fb9e6e3cd14df0c531717069d29e53e701311e5c42192c53f260c' }
 function restoreInitialFixture826(raw) {
   if (!raw.includes('/*OWNED_INPUT826_IMPORT_') && !raw.includes('/*OWNED_INPUT826_GENERATOR_')) return raw
   const eol = raw.includes('\r\n') ? '\r\n' : '\n'

@@ -2,7 +2,7 @@ import type { SettingsSectionId } from "./settings-sections"
 
 export const SETTINGS_CATEGORIES = {
   models: { title: "模型与服务", description: "对话、视觉、语音、会议与后台任务" },
-  input: { title: "输入与交互", description: "发送键、听写、识别引擎与思考过程显示" },
+  input: { title: "输入与交互", description: "对话字体、发送键、听写、识别引擎与思考过程显示" },
   data: { title: "数据与知识", description: "附件、知识使用、会话索引、归档与笔记导出" },
   privacy: { title: "隐私与权限", description: "活动采集、安全规则、授权与密钥" },
   tools: { title: "工具与集成", description: "本机能力、网络、MCP 与编程接力" },
@@ -21,6 +21,7 @@ export const SETTINGS_DESTINATIONS = {
   "model-local": { category: "models", section: "experimental", title: "本机模型", description: "本地视觉定位的下载、许可与启用" },
   "model-background": { category: "models", section: "model", title: "后台任务", description: "对话压缩、会话要点与标签提取" },
   "model-profiles": { category: "models", section: "model", title: "文本模型配置", description: "保存、命名并复用文本模型连接" },
+  "input-font": { category: "input", section: "voice", title: "对话字体", description: "只调整消息、代码和输入框的字号" },
   "input-shortcuts": { category: "input", section: "voice", title: "发送与听写快捷键", description: "发送键及按住说话的组合键" },
   "input-dictation": { category: "input", section: "voice", title: "聊天听写", description: "麦克风、实时出字与听写方式" },
   "input-dictation-engine": { category: "input", section: "voice", title: "听写引擎", description: "浏览器、系统、本机模型与外部服务" },

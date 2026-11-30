@@ -43,6 +43,7 @@ import {
 } from "./summoner/client"
 import { getChromeOpener } from "./platform"
 import { getConfig } from "./config"
+import { projectSummonerConversationSettings } from "./conversation-font"
 import { OVERLAY_RENDER_MD_JS } from "./summoner/overlay-md"
 import { currentOverlayCruiseChipLabel } from "./summoner/hydrate"
 import { MeetingPcmHttpBegin } from "./voice/meeting-pcm-http-begin"
@@ -111,6 +112,7 @@ export const SUMMONER_WEB_DISPATCH_ALLOW = new Set([
  *  overlay.cruise is a derived display string (#324), not a config dump. */
 export const SUMMONER_WEB_EVENT_ALLOW = new Set([
   "overlay.cruise",
+  "overlay.settings",
   "chat.token",
   "chat.done",
   "chat.error",
@@ -330,6 +332,14 @@ export function pushSummonerWebEvent(msg: unknown): boolean {
     }
   }
   return true
+}
+
+/** Tray-process fan-out of the daemon's existing config.updated payload. */
+export function pushSummonerWebSettings(config: unknown = getConfig()): boolean {
+  return pushSummonerWebEvent({
+    type: "overlay.settings",
+    ...projectSummonerConversationSettings(config),
+  })
 }
 
 function closeSseClients(): void {
@@ -759,9 +769,8 @@ async function handleRequest(
     }
 
     if (pathOnly === "/api/send-shortcut" && req.method === "GET") {
-      const v = getConfig().summoner?.send_shortcut
-      const send_shortcut = v === "Cmd+Enter" || v === "Ctrl+Enter" || v === "Enter" ? v : "Enter"
-      jsonResponse(res, { send_shortcut })
+      // Backward-compatible route; the response is still only the narrow display projection.
+      jsonResponse(res, projectSummonerConversationSettings(getConfig()))
       return
     }
 
@@ -1899,11 +1908,18 @@ try{
   var threadId="";
   var threadReady=null;
   var sendShortcut="Enter";
-  api("/api/send-shortcut").then(function(d){
+  var conversationFontMetrics={small:[13,12],standard:[15,13],large:[17,15]};
+  function applyConversationSettings(d){
     var s=d&&d.send_shortcut;
     if(s==="Enter"||s==="Cmd+Enter"||s==="Ctrl+Enter") sendShortcut=s;
+    var size=d&&d.conversation_font_size;
+    var metrics=conversationFontMetrics[size]||conversationFontMetrics.standard;
+    chatSurface.style.setProperty("--conversation-font-size",metrics[0]+"px");
+    chatSurface.style.setProperty("--conversation-code-font-size",metrics[1]+"px");
     syncBusyUi();
-  }).catch(function(){});
+  }
+  function loadConversationSettings(){return api("/api/send-shortcut").then(applyConversationSettings).catch(function(){})}
+  loadConversationSettings();
   var voiceSettings={sttEngine:"browser",localModelId:"medium",lang:"zh-CN"};
   function paintMeetingVoiceMeta(){
     var el=$("meetingVoiceMeta");
@@ -2979,6 +2995,7 @@ try{
   }
   try{
     var es=new EventSource(url("/api/events"));
+    es.onopen=function(){loadConversationSettings()};
     es.onerror=function(){var owner=meetingContinuous;if(owner)continuousMeetingLost(owner,new Error("连接中断，采集已停止；请重连查看已存原稿，并重新显式开始"))};
     es.onmessage=function(ev){
       var d; try{d=JSON.parse(ev.data)}catch(e){return}
@@ -3006,6 +3023,10 @@ try{
         var lab=typeof d.cruise_label==="string"?d.cruise_label.trim():"";
         var chip=$("cruiseLabel");
         if(chip && lab){ chip.textContent=lab.slice(0,40); }
+        return;
+      }
+      if(t==="overlay.settings"){
+        applyConversationSettings(d);
         return;
       }
       if(t==="error"||t==="chat.error"||t==="file.upload_error"){
