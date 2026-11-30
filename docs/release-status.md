@@ -1,14 +1,16 @@
 # 版本与交付状态
 
-源码开发版本 **1.13.4（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.13.4（已于 2026-11-30 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.13.4 发布准备
+## 1.13.4 正式发布
+
+2026-11-30 发布。标签 `v1.13.4` 指向主线提交 `cdc58699`。[PR #947](https://github.com/nehcuh/cmspark/pull/947) 的 13 项检查、合并后[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/46451462041)、[三平台发布预演](https://github.com/nehcuh/cmspark/actions/runs/46451508237)与[六平台安装器预演](https://github.com/nehcuh/cmspark/actions/runs/46451544544)均通过。[正式 Release 构建](https://github.com/nehcuh/cmspark/actions/runs/46456217113)与[同标签安装器构建](https://github.com/nehcuh/cmspark/actions/runs/46459480474)通过。
+
+已逐项核对 **19 项公开附件**的本机字节数、SHA-256 与 GitHub 摘要，覆盖 macOS、Windows、Linux 的 x64 和 ARM64 安装包以及 Chrome 扩展；`SHA256SUMS-INSTALLERS.txt` 的 18 条记录与其余 18 项附件逐项一致。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.13.4) · [SHA-256 清单](https://github.com/nehcuh/cmspark/releases/download/v1.13.4/SHA256SUMS-INSTALLERS.txt)
 
 会议视频默认整个屏幕，支持开始前切换窗口；Windows Mini 与 macOS 视觉几何对齐。设置新增三档对话字体，默认工作目录改为 `~/CMspark-project`，支持用户选目录和带全量验证、回滚保护、独立回收站确认的安全迁移，不会在更新时自动迁移数据。
 
 Worker 启动/取消/重启统一使用 execution 身份，启动失败保留结构化终态并继续走现有 Attempt/L2 恢复；成功、失败、轮数上限和取消后的任务 tab 只在所有权与捕获证据仍匹配时清理，用户或其他 worker 页面不误关。版本同步和发布质量门统一到共享实现，主 CI、Release、安装器及独立扩展包使用相同检查。
-
-本段只记录源码发布准备，不表示 1.13.4 的 CI、正式发行构建、安装包或发布资产已经验收。
 ## 1.13.3 正式发布
 
 2026-11-30 发布。标签 `v1.13.3` 指向主线提交 `48abbdf9`。[PR #932](https://github.com/nehcuh/cmspark/pull/932) 的 13 项检查、合并后[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/46286469194)、[三平台发布预演](https://github.com/nehcuh/cmspark/actions/runs/46286515055)与[六平台安装器预演](https://github.com/nehcuh/cmspark/actions/runs/46286520737)均通过。[正式 Release 构建](https://github.com/nehcuh/cmspark/actions/runs/46317148656)与[同标签安装器构建](https://github.com/nehcuh/cmspark/actions/runs/46319066350)通过。
