@@ -3,7 +3,15 @@ import type { ScreenRecording } from "./workbench-recording-store"
 import { recordScreenTracks } from "./workbench-screen-capture"
 import type { RecordingFrameOptions } from "./meeting-frame-sampler"
 
+export type DesktopMeetingSurface = "monitor" | "window" | "browser"
+
+export function desktopMeetingSurfaceLabel(surface: DesktopMeetingSurface) {
+  return surface === "monitor" ? "整个桌面（所选显示器）" : surface === "window" ? "指定窗口" : "浏览器标签页"
+}
+
 export interface DesktopMeetingMedia {
+  /** The surface reported by the selected track, never the requested picker default. */
+  readonly surface: DesktopMeetingSurface
   /** Same mixed signal as the recorder, with an independently stoppable track for ASR. */
   audio: MediaStream
   /** Ends immediately on source loss or cancellation, before final IndexedDB writes. */
@@ -23,11 +31,17 @@ function untilClosed<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 
 /** Call directly from the user's source-selection gesture after meeting admission. */
 export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicrophone = true, options: {
+  /** Picker default only. The system may return another permitted surface. */
+  source?: DesktopMeetingSurface
   allowTab?: boolean
   missingSharedAudio?: (signal: AbortSignal) => Promise<MediaStream>
   store?: Parameters<typeof recordScreenTracks>[7]
 } = {}): Promise<DesktopMeetingMedia> {
   if (owner.aborted) throw new Error("桌面会议采集已取消")
+  const source = options.source ?? "monitor"
+  if ((source !== "monitor" && source !== "window" && source !== "browser") || (source === "browser" && !options.allowTab)) {
+    throw new Error("不支持的会议画面来源")
+  }
   const devices = navigator.mediaDevices
   if (!devices?.getDisplayMedia || (includeMicrophone && !devices.getUserMedia) || !globalThis.AudioContext ||
       !globalThis.MediaRecorder?.isTypeSupported("video/webm")) {
@@ -76,7 +90,10 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
     // The browser requires transient activation for the picker. Do not put an
     // asynchronous lock, permission request or server roundtrip before it.
     const selection = {
-      video: { displaySurface: "window" }, audio: true, selfBrowserSurface: "exclude",
+      // monitorTypeSurfaces is not in the pinned DOM lib yet. Unknown members are
+      // ignored by older Chromium versions; current versions must include monitors.
+      video: { displaySurface: source, monitorTypeSurfaces: "include" } as MediaTrackConstraints & { monitorTypeSurfaces: "include" },
+      audio: true, selfBrowserSurface: "exclude",
       systemAudio: "include", windowAudio: "window", surfaceSwitching: "exclude",
     }
     const displayRequest = devices.getDisplayMedia(selection).then(take)
@@ -88,8 +105,11 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
     const [display] = await untilClosed(Promise.all([displayRequest, lease]), signal)
     if (signal.aborted) throw new Error("桌面会议采集已结束")
     const [video] = display.getVideoTracks()
-    const surface = video?.getSettings().displaySurface
-    if (surface !== "window" && surface !== "monitor" && !(options.allowTab && surface === "browser")) throw new Error("请选择桌面会议窗口或整个屏幕")
+    const selectedSurface = video?.getSettings().displaySurface
+    if (selectedSurface !== "window" && selectedSurface !== "monitor" && !(options.allowTab && selectedSurface === "browser")) {
+      throw new Error(options.allowTab ? "请选择桌面会议窗口、标签页或整个屏幕" : "请选择桌面会议窗口或整个屏幕")
+    }
+    const surface: DesktopMeetingSurface = selectedSurface
     let [shared] = display.getAudioTracks()
     if (!shared && options.missingSharedAudio) {
       const extra = await untilClosed(options.missingSharedAudio(signal).then(take), signal)
@@ -130,7 +150,7 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
     }
 
     return {
-      audio, signal,
+      surface, audio, signal,
       close(reason = "stop") { end(reason === "stop" ? "stop" : "桌面会议采集已中断") },
       async startRecording(meetingId, onStarted, frames, captureId) {
         if (writing || signal.aborted) throw new Error("本次桌面录屏无法再次开始")

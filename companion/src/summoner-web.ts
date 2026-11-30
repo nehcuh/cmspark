@@ -1827,6 +1827,7 @@ ${QUICK_CHAT_CSS}
       <span id="meetingHint">未录制</span>
       <span id="meetingVoiceMeta"></span>
       <label>保存 <select id="meetingRecordingMode"><option value="audio">录音（WAV）</option><option value="transcript">仅转写</option></select></label>
+      <label id="meetingVideoSourceWrap" hidden>画面 <select id="meetingVideoSource"><option value="monitor">整个桌面（默认，系统选屏）</option><option value="window">指定窗口</option></select></label>
       <label>转写语言 <select id="meetingLanguage"></select></label>
     </div>
     <div class="meeting-tools">
@@ -1836,6 +1837,7 @@ ${QUICK_CHAT_CSS}
 
     </div>
     <div class="meeting-hist" id="meetingHistList" hidden></div>
+    <div id="meetingVideoSourceStatus" role="status" aria-live="polite" hidden></div>
     <button type="button" id="meetingChooseSource" hidden>选择会议画面</button>
     <section id="meetingRecordings" aria-label="本地录制文件" hidden></section>
     <details id="meetingMaterials"><summary>录音与参考材料</summary>
@@ -2647,11 +2649,16 @@ try{
   ${MEETING_PCM_BROWSER_JS}
   var miniPlatform="%%OVERLAY_PLATFORM%%";
   if(window.webkit?.messageHandlers?.meetingVideo)$("meetingRecordingMode").add(new Option("视频会议（MP4＋录音）","video"),1);
-  else if(["win32","linux"].includes(miniPlatform) && navigator.mediaDevices?.getDisplayMedia && window.MediaRecorder?.isTypeSupported("video/webm"))
+  else if(["win32","linux"].includes(miniPlatform) && navigator.mediaDevices?.getDisplayMedia && window.MediaRecorder?.isTypeSupported("video/webm")){
     $("meetingRecordingMode").add(new Option("视频会议（WebM＋录音）","video"),1);
+    $("meetingVideoSource").add(new Option("浏览器标签页","browser"));
+  }
   for (const [value,label] of CMsparkMeetingPcm.meetingLanguages) $("meetingLanguage").add(new Option(label,value));
   ${SUMMONER_MEETING_MEDIA_JS}
   ${SUMMONER_MEETING_WORKFLOW_JS}
+  $("meetingRecordingMode").onchange=paintMeetingVideoSource;
+  $("meetingVideoSource").onchange=paintMeetingVideoSource;
+  paintMeetingVideoSource();
   if(location.hash==="#meeting")showMeetingDesk(true);
   window.finishMiniMeeting = async function(){
     if(meetingWorkBusy || meetingEnding || (meetingContinuous && !meetingId)){meetingSay("请等待当前会议操作完成");return false}

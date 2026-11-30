@@ -112,12 +112,18 @@ export const SUMMONER_MEETING_MEDIA_JS = String.raw`
   async function browserVideoCommand(s, action) {
     if(action==="choose"){
       s.desktopOwner=new AbortController();
-      const media=await chooseMeetingSource(s,"选择会议窗口、标签页或屏幕",()=>
+      const label=s.source==="monitor"?"选择整个桌面（系统选屏）":s.source==="window"?"选择指定窗口":"选择浏览器标签页";
+      const media=await chooseMeetingSource(s,label,()=>
         CMsparkMeetingPcm.openDesktopMeetingMedia(s.desktopOwner.signal,true,{
-          allowTab:true,store:browserRecordingStore(s),
+          source:s.source,allowTab:true,store:browserRecordingStore(s),
           missingSharedAudio: miniPlatform==="linux" ? ()=>prepareComputerSound(s) : undefined
         }));
-      s.desktop=media;
+      if(meetingContinuous!==s||s.lost){media.close("interrupted");return}
+      if(media.surface!=="monitor"&&media.surface!=="window"&&media.surface!=="browser"){
+        media.close("interrupted");throw new Error("系统未返回可识别的会议画面来源");
+      }
+      s.desktop=media;s.surface=media.surface;paintMeetingVideoSource();
+      $("meetingHint").textContent="已确认实际来源："+meetingVideoSourceLabel(s.surface)+"，正在准备录制…";
       media.signal.addEventListener("abort",()=>{
         if(!s.stoppingVideo)window.miniMeetingVideoEnded(s.sid,String(media.signal.reason));
       },{once:true});
@@ -126,9 +132,19 @@ export const SUMMONER_MEETING_MEDIA_JS = String.raw`
     s.desktop?.close("stop");s.desktopOwner?.abort("stop");s.stopMonitor?.();
     await s.videoFile;
   }
-  function videoCommand(s, action) {
+  async function videoCommand(s, action) {
     if(!window.webkit?.messageHandlers?.meetingVideo)return browserVideoCommand(s,action);
-    return window.webkit.messageHandlers.meetingVideo.postMessage({action:action, meeting:s.owner, capture:s.sid});
+    const message={action:action, meeting:s.owner, capture:s.sid};
+    if(action==="choose")message.source=s.source;
+    const result=await window.webkit.messageHandlers.meetingVideo.postMessage(message);
+    if(action==="choose"){
+      if(meetingContinuous!==s||s.lost)return result;
+      if(!result||result.ok!==true||(result.surface!=="monitor"&&result.surface!=="window")||result.surface!==s.source)
+        throw new Error("系统选择器未返回匹配的实际会议画面来源");
+      s.surface=result.surface;paintMeetingVideoSource();
+      $("meetingHint").textContent="已确认实际来源："+meetingVideoSourceLabel(s.surface)+"，正在准备录制…";
+    }
+    return result;
   }
   async function acquireMeetingVideoAudio(s) {
     try {

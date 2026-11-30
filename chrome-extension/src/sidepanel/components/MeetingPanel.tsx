@@ -18,6 +18,7 @@ import { MeetingVisualReview } from "./MeetingVisualReview"
 import type { FrameCaptureStatus } from "../voice/meeting-frame-sampler"
 import type { FrameSource } from "../voice/meeting-visual-client"
 import { chooseDesktopMeetingInput } from "../voice/meeting-desktop-input"
+import { desktopMeetingSurfaceLabel, type DesktopMeetingSurface } from "../voice/desktop-meeting-media"
 import {
   detectLocalMediaCapture,
 } from "../voice/local-stt-detect"
@@ -175,10 +176,17 @@ export function MeetingPanel(props: {
   const [frameStatus, setFrameStatus] = useState<FrameCaptureStatus | null>(null)
   const [frameFocus, setFrameFocus] = useState<{ source: FrameSource; serial: number } | null>(null)
   const [includeMicrophone, setIncludeMicrophone] = useState(true)
+  const [desktopSource, setDesktopSource] = useState<Exclude<DesktopMeetingSurface, "browser">>("monitor")
+  const [desktopSurface, setDesktopSurface] = useState<DesktopMeetingSurface | null>(null)
+  const desktopSurfaceRef = useRef<DesktopMeetingSurface | null>(null)
   const [chooseDesktop, setChooseDesktop] = useState<(() => void) | null>(null)
   const [desktopMessage, setDesktopMessage] = useState("")
   const desktopInput = !!props.purpose && inputSource === "desktop"
   const audioScope = desktopInput ? includeMicrophone ? "共享来源声音和麦克风音频" : "共享来源声音" : "麦克风音频"
+  const updateDesktopSurface = (surface: DesktopMeetingSurface | null) => {
+    desktopSurfaceRef.current = surface
+    setDesktopSurface(surface)
+  }
   const [pendingTarget, setPendingTarget] = useState<{ identity: string; meetingId: string | null; thread: string | null; audioScope: string } | null>(null)
   const startupContext = useRef("")
   const [captureBusy, setCaptureBusy] = useState(false)
@@ -313,7 +321,7 @@ export function MeetingPanel(props: {
     setCapturePhase(p)
   }, [])
 
-  const contextKey = JSON.stringify([props.active !== false, props.meetingId, props.purpose, state.activeThreadId, state.activeThreadSelectionRevision, state.codingHistoryConnectionRevision, liveTarget?.configIdentity, companionConnected, audioScope, retainFrames])
+  const contextKey = JSON.stringify([props.active !== false, props.meetingId, props.purpose, state.activeThreadId, state.activeThreadSelectionRevision, state.codingHistoryConnectionRevision, liveTarget?.configIdentity, companionConnected, audioScope, desktopSource, retainFrames])
   const currentContext = useRef(contextKey)
   currentContext.current = contextKey
   useEffect(() => {
@@ -787,15 +795,23 @@ export function MeetingPanel(props: {
     }
     owner.actor = createPanelMeetingCapture({ meetingId: id, modelId: activeModelId, lang: liveLang, speaker, liveAsr,
       desktop: desktopInput ? {
-        select: signal => chooseDesktopMeetingInput(signal, includeMicrophone, choose => {
+        select: signal => chooseDesktopMeetingInput(signal, includeMicrophone, desktopSource, choose => {
           if (!current()) return
-          setDesktopMessage("选择会议窗口或整个屏幕，并勾选共享声音。")
+          setDesktopMessage(desktopSource === "monitor"
+            ? "系统选择器将默认显示整个桌面；请选择一台显示器并共享系统声音。"
+            : "请在系统选择器中选择指定窗口，并勾选共享声音。")
           setChooseDesktop(() => () => {
             if (signal.aborted || !current() || currentContext.current !== startupContext.current) return
             setChooseDesktop(null)
-            setDesktopMessage("正在等待共享来源与声音权限…")
+            setDesktopMessage("正在等待系统共享授权与实际来源…")
             choose()
           })
+        }).then(media => {
+          if (current()) {
+            updateDesktopSurface(media.surface)
+            setDesktopMessage(`系统已确认实际来源：${desktopMeetingSurfaceLabel(media.surface)}。正在准备录制…`)
+          }
+          return media
         }),
         report: message => { if (current()) setDesktopMessage(message) },
         onFrameStatus: retainFrames ? value => { if (current()) setFrameStatus(value) } : undefined,
@@ -808,7 +824,10 @@ export function MeetingPanel(props: {
       },
       onStart: () => {
         if (!current()) return
-        if (desktopInput) setDesktopMessage(`正在录制所选画面，并将${audioScope}用于实时转写。`)
+        if (desktopInput) {
+          const actual = desktopSurfaceRef.current
+          setDesktopMessage(`${actual ? `正在录制实际来源：${desktopMeetingSurfaceLabel(actual)}` : "正在录制系统已确认的画面"}，并将${audioScope}用于实时转写。`)
+        }
         captureStartRef.current = Date.now(); setElapsedMs(0); setPhase("recording")
       },
       onStopped: () => {
@@ -826,6 +845,7 @@ export function MeetingPanel(props: {
         if (!current()) return
         closeFailureRef.current = true; wantGenerateRef.current = false
         setChooseDesktop(null)
+        if (desktopInput) updateDesktopSurface(null)
         setCaptureBusy(code === "capture_busy")
         setError(code.startsWith("external_") ? meetingAsrError(code) : meetingCaptureErrorMessage(code))
         if (desktopInput && code === "capture_cancelled") setDesktopMessage("")
@@ -839,6 +859,7 @@ export function MeetingPanel(props: {
       onEnd: status => {
         if (!current()) return
         setChooseDesktop(null)
+        if (desktopInput) updateDesktopSurface(null)
         owner.wanted = Math.max(owner.wanted, status.committed_end || 0)
         if (status.completion?.outcome !== "complete") {
           closeFailureRef.current = true; wantGenerateRef.current = false
@@ -1113,7 +1134,7 @@ export function MeetingPanel(props: {
       }
     }
     setPendingTarget(null); setCaptureBusy(false)
-    setChooseDesktop(null); setDesktopMessage("")
+    setChooseDesktop(null); setDesktopMessage(""); updateDesktopSurface(null)
     setError(null)
     if (minutesMd) setMinutesStale(true)
     setLiveCorrections([])
@@ -1992,10 +2013,18 @@ export function MeetingPanel(props: {
           新建会议会话
         </button>
         {props.purpose && <label>采集来源 <select value={inputSource} disabled={capturing || busy} onChange={event => {
-          setPendingTarget(null); setDesktopMessage(""); setInputSource(event.target.value === "desktop" ? "desktop" : "microphone")
+          setPendingTarget(null); setDesktopMessage(""); updateDesktopSurface(null); setInputSource(event.target.value === "desktop" ? "desktop" : "microphone")
         }}>
           <option value="microphone">仅麦克风</option>
           <option value="desktop">外部会议窗口或整个屏幕</option>
+        </select></label>}
+        {desktopInput && <label>画面来源 <select data-testid="meeting-desktop-source" value={desktopSource} disabled={capturing || busy}
+          onChange={event => {
+            setPendingTarget(null); setDesktopMessage(""); updateDesktopSurface(null)
+            setDesktopSource(event.target.value === "window" ? "window" : "monitor")
+          }}>
+          <option value="monitor">整个桌面（默认，系统选屏）</option>
+          <option value="window">指定窗口</option>
         </select></label>}
         {desktopInput && <label><input type="checkbox" checked={includeMicrophone} disabled={capturing || busy}
           onChange={event => { setPendingTarget(null); setIncludeMicrophone(event.target.checked) }} /> 同时录制我的麦克风</label>}
@@ -2047,6 +2076,11 @@ export function MeetingPanel(props: {
 
       </div>
       {desktopInput && <p>视频含所选声音，保存在工作台的「录屏」中。若窗口未提供声音，可选择整个屏幕并共享系统声音。系统声音也可能包含其他应用和通知。</p>}
+      {desktopInput && <div role="status" data-testid="meeting-desktop-source-status">
+        {desktopSurface && capturing
+          ? `实际画面来源：${desktopMeetingSurfaceLabel(desktopSurface)}`
+          : `本次请求：${desktopMeetingSurfaceLabel(desktopSource)}；仍需在系统选择器中确认，不会跳过系统授权。`}
+      </div>}
       {desktopMessage && <p role="status">{desktopMessage}</p>}
       {capturing && desktopInput && retainFrames && <>
         {frameStatus && <p role="status">已保存 {frameStatus.saved} 张
@@ -2058,7 +2092,9 @@ export function MeetingPanel(props: {
         <button type="button" disabled={capturePhase !== "recording" || frameStatus?.state !== "sampling"}
           onClick={() => continuousRef.current?.actor.markFrame()}>标记当前画面</button>
       </>}
-      {chooseDesktop && capturePhase === "starting" && <button type="button" style={btnStyle(true)} onClick={chooseDesktop}>选择窗口或整个屏幕</button>}
+      {chooseDesktop && capturePhase === "starting" && <button type="button" style={btnStyle(true)} onClick={chooseDesktop}>
+        {desktopSource === "monitor" ? "在系统选择器中选择整个桌面" : "在系统选择器中选择指定窗口"}
+      </button>}
       {pendingTarget && externalLive && <section aria-label="确认实时会议转写">
         <p>将本次会议的{audioScope}按段发送到 {liveTarget?.normalizedUrl}，模型 {liveTarget?.model}。停止后处理已收音频，取消会停止后续发送。</p>
         <button type="button" style={btnStyle(true)} onClick={() => void startLiveCapture(true)}>确认发送{audioScope}并开始</button>

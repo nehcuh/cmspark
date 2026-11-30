@@ -85,13 +85,13 @@ public class OrbWindow : Window {
     static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("shcore.dll")]
     static extern int GetDpiForMonitor(IntPtr monitor, int kind, out uint x, out uint y);
-    const double OrbSize = 54, Radius = OrbSize / 2 + 3;
+    const double OrbSize = 46, Radius = OrbSize / 2;
+    const double MenuWidth = 332, MenuHeight = 253, MenuMargin = 24;
     static readonly string[] Roots = { "chat", "shot", "search", "meeting" }, Leaves = { "todo", "ask", "ocr", "capture", "delay" };
     static readonly string[] Names = { "快速对话", "截图",     "资料搜索", "会议记录", "截图抽取待办",
-                                       "截图询问", "截图 OCR", "仅截图", "延时截图" };
+                                       "截图询问", "识别文字", "仅截图", "延时截图" };
     static readonly string[] Labels = { "快速对话", "截图",  "资料搜索", "会议记录", "抽取待办",
-                                        "询问图片", "OCR 识别", "仅截图", "延时截图" };
-    static readonly string[] Glyphs = { "\uE8BD", "\uE722", "\uE721", "\uE787", "\uE8FD", "\uE9CE", "\uE8D2", "\uE7C5", "\uE823" };
+                                        "询问图片", "识别文字", "仅截图", "延时截图" };
     static readonly string[] Keys = { "chat", "shot", "search", "meeting", "todo", "ask", "ocr", "capture", "delay" };
     readonly Dictionary<string, Button> buttons = new Dictionary<string, Button>();
     readonly Dictionary<string, PathShape> slices = new Dictionary<string, PathShape>();
@@ -120,10 +120,9 @@ public class OrbWindow : Window {
     string hot;
     double scale = 1;
     static readonly Dictionary<string, SolidColorBrush> palette = new Dictionary<string, SolidColorBrush>();
-    static readonly Brush graphite = Wash("#3C495A", "#202A38"),
-        pearl = Wash("#FEFFFF", "#D8E4F2"),
-        ice = Wash("#DDFFFC", "#87E4EE"),
-        rim = Wash("#FFFFFF", "#A7C5F3");
+    static readonly Brush graphite = Ink("#FA1A2429"),
+        mint = Ink("#85EDBF"),
+        ice = Wash("#DDFFFC", "#87E4EE");
     static LinearGradientBrush Wash(string top, string bottom) {
         var brush = new LinearGradientBrush(ColorOf(top), ColorOf(bottom), new Point(.25, 0), new Point(.75, 1));
         brush.Freeze();
@@ -174,25 +173,30 @@ public class OrbWindow : Window {
         Canvas.SetLeft(el, x);
         Canvas.SetTop(el, y);
     }
+    static Viewbox BrandMark() {
+        var face = new Canvas { Width = 24, Height = 24 };
+        Brush tint = Ink("#4DE0AB");
+        foreach (var point in new[] { new Point(5, 5), new Point(5, 19), new Point(20, 12) }) {
+            face.Children.Add(new Line { X1 = point.X, Y1 = point.Y, X2 = 12, Y2 = 12,
+                                         Stroke = tint, StrokeThickness = 2.3,
+                                         StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+            Put(face, Oval(4.6, 4.6, tint), point.X - 2.3, point.Y - 2.3);
+        }
+        var spark = new Polygon { Fill = tint };
+        foreach (var point in new[] { new Point(12, 7.5), new Point(16.5, 12),
+                                      new Point(12, 16.5), new Point(7.5, 12) })
+            spark.Points.Add(point);
+        face.Children.Add(spark);
+        return new Viewbox { Width = 26, Height = 26, Child = face,
+                             Stretch = Stretch.Uniform, IsHitTestVisible = false };
+    }
     void MakeOrb() {
-        var pearl = new RadialGradientBrush { GradientOrigin = new Point(.25, .16),
-                                              Center = new Point(.44, .35), RadiusX = .73, RadiusY = .74 };
-        pearl.GradientStops.Add(new GradientStop(ColorOf("#FFFFFF"), 0));
-        pearl.GradientStops.Add(new GradientStop(ColorOf("#E3FAFF"), .38));
-        pearl.GradientStops.Add(new GradientStop(ColorOf("#B8C9FD"), .72));
-        pearl.GradientStops.Add(new GradientStop(ColorOf("#A69ACD"), 1));
         orb.Width = orb.Height = OrbSize;
         orb.Template = Pill(OrbSize / 2);
-        orb.Background = pearl;
-        orb.BorderBrush = rim;
-        orb.BorderThickness = new Thickness(1.5);
-        var face = new Canvas { Width = 34, Height = 30, IsHitTestVisible = false };
-        var mask = new Border { Width = 30, Height = 18, CornerRadius = new CornerRadius(9),
-                                Background = Ink("#293849") };
-        Put(face, mask, 2, 8);
-        Put(face, Oval(4, 6, Ink("#DDFDFA")), 9, 13);
-        Put(face, Oval(4, 6, Ink("#DDFDFA")), 21, 13);
-        orb.Content = face;
+        orb.Background = Ink("#171F29");
+        orb.BorderBrush = Brushes.Transparent;
+        orb.BorderThickness = new Thickness(0);
+        orb.Content = BrandMark();
         orb.Cursor = Cursors.Hand;
         orb.Open = delegate(bool open) {
             if (open)
@@ -233,26 +237,22 @@ public class OrbWindow : Window {
         };
         slices[key] = plate;
         scene.Children.Add(plate);
-        var b = new Button { Width = 86,
-                             Height = 33,
-                             Template = Pill(16),
+        var b = new Button { Width = 72,
+                             Height = 28,
+                             Template = Pill(9),
                              BorderThickness = new Thickness(1),
                              Visibility = Visibility.Collapsed,
                              Cursor = Cursors.Hand,
-                             Foreground = Ink("#E9F4FC") };
+                             Foreground = Brushes.White };
         AutomationProperties.SetAutomationId(b, Id(key));
         AutomationProperties.SetName(b, Names[i]);
-        var label = new StackPanel { Orientation = Orientation.Horizontal };
-        label.Children.Add(new TextBlock { Text = Glyphs[i], FontFamily = new FontFamily("Segoe MDL2 Assets"),
-                                           FontSize = 13, VerticalAlignment = VerticalAlignment.Center,
-                                           Margin = new Thickness(0, 0, 4, 0) });
         var caption = key == "shot" ? branchLabel : new TextBlock();
         caption.Text = Labels[i];
         caption.FontFamily = new FontFamily("Microsoft YaHei UI");
-        caption.FontSize = 11;
+        caption.FontSize = 12;
+        caption.FontWeight = FontWeights.SemiBold;
         caption.VerticalAlignment = VerticalAlignment.Center;
-        label.Children.Add(caption);
-        b.Content = label;
+        b.Content = caption;
         b.Click += delegate {
             Choose(key);
         };
@@ -617,42 +617,44 @@ public class OrbWindow : Window {
             int sx = anchor.X - work.Left < work.Right - anchor.X ? 1 : -1,
                 sy = anchor.Y - work.Top < work.Bottom - anchor.Y ? 1 : -1;
             double w = chatting ? Math.Min(366, availableW)
-                       : menu   ? Math.Min(325, availableW)
+                       : menu   ? Math.Min(MenuWidth, availableW)
                                 : 2 * Radius,
                    h = chatting ? Math.Min(363, availableH)
-                       : menu   ? Math.Min(239, availableH)
+                       : menu   ? Math.Min(MenuHeight, availableH)
                                 : 2 * Radius;
-            int left =
-                Px(Limit(anchor.X - (sx > 0 ? Radius : w - Radius) * scale, work.Left, work.Right - w * scale));
-            int top =
-                Px(Limit(anchor.Y - (sy > 0 ? Radius : h - Radius) * scale, work.Top, work.Bottom - h * scale));
-            Width = w;
-            Height = h;
-            SetWindowPos(handle, IntPtr.Zero, left, top, Px(w * scale), Px(h * scale), 0x0014);
-            orbCenter = new Point((anchor.X - left) / scale, (anchor.Y - top) / scale);
+            double anchorMargin = (menu ? MenuMargin : Radius) * scale;
+            // Resolve the physical HWND box first. Deriving DIPs from independently rounded
+            // edges can otherwise clip the 46 DIP orb by half a pixel or cross the work area.
+            int hostW = Math.Max(Px(w * scale), (int)Math.Ceiling(OrbSize * scale)),
+                hostH = Math.Max(Px(h * scale), (int)Math.Ceiling(OrbSize * scale));
+            int left = HostOrigin(anchor.X, work.Left, work.Right, hostW, anchorMargin, sx);
+            int top = HostOrigin(anchor.Y, work.Top, work.Bottom, hostH, anchorMargin, sy);
+            Width = hostW / scale;
+            Height = hostH / scale;
+            SetWindowPos(handle, IntPtr.Zero, left, top, hostW, hostH, 0x0014);
+            orbCenter = new Point(OrbCenterDip(anchor.X, left, hostW, scale),
+                                  OrbCenterDip(anchor.Y, top, hostH, scale));
             Canvas.SetLeft(orb, orbCenter.X - OrbSize / 2);
             Canvas.SetTop(orb, orbCenter.Y - OrbSize / 2);
             chatCard.Visibility = chatting ? Visibility.Visible : Visibility.Collapsed;
             if (chatting) {
-                chatCard.Width = w - 4;
+                chatCard.Width = Width - 4;
                 double y = sy > 0 ? orbCenter.Y + Radius + 2 : 2;
-                chatCard.Height = Math.Max(1, sy > 0 ? h - y - 2 : orbCenter.Y - Radius - 4);
+                chatCard.Height = Math.Max(1, sy > 0 ? Height - y - 2 : orbCenter.Y - Radius - 4);
                 Canvas.SetLeft(chatCard, 2);
                 Canvas.SetTop(chatCard, y);
             }
             if (menu) {
                 branchLabel.Text = sx > 0 ? "截图  ›" : "‹  截图";
-                double fx = Math.Min(1, ((sx > 0 ? w - orbCenter.X : orbCenter.X) - 45) / 234.0);
-                double fy = Math.Min(1, ((sy > 0 ? h - orbCenter.Y : orbCenter.Y) - 18) / 180.0);
-                SetCenter("chat", 102, 1, sx, sy, fx, fy);
-                SetCenter("shot", 96, 63, sx, sy, fx, fy);
-                SetCenter("search", 64, 119, sx, sy, fx, fy);
-                SetCenter("meeting", 27, 178, sx, sy, fx, fy);
-                SetCenter("todo", 210, 12, sx, sy, fx, fy);
-                SetCenter("ask", 234, 65, sx, sy, fx, fy);
-                SetCenter("ocr", 216, 122, sx, sy, fx, fy);
-                SetCenter("capture", 160, 180, sx, sy, fx, fy);
-                SetCenter("delay", 252, 180, sx, sy, fx, fy);
+                SetCenter("chat", 105, 2, sx, sy);
+                SetCenter("shot", 96, 64, sx, sy);
+                SetCenter("search", 64, 119, sx, sy);
+                SetCenter("meeting", 28, 178, sx, sy);
+                SetCenter("todo", 210, 12, sx, sy);
+                SetCenter("ask", 234, 65, sx, sy);
+                SetCenter("ocr", 216, 122, sx, sy);
+                SetCenter("capture", 160, 180, sx, sy);
+                SetCenter("delay", 254, 180, sx, sy);
             }
             foreach (string k in Keys) {
                 bool root = Array.IndexOf(Roots, k) >= 0, shown = menu && (root || sub);
@@ -663,7 +665,8 @@ public class OrbWindow : Window {
                 var c = centers[k];
                 Canvas.SetLeft(buttons[k], c.X - buttons[k].Width / 2);
                 Canvas.SetTop(buttons[k], c.Y - buttons[k].Height / 2);
-                slices[k].Data = Slice(root ? orbCenter : centers["shot"], c, root ? 32 : 44, root ? .24 : .20);
+                slices[k].Data = Slice(root ? orbCenter : centers["shot"], c, root ? 26 : 35,
+                                       (root ? 9 : 10) * Math.PI / 180);
             }
             if (menu)
                 Highlight(hot);
@@ -671,14 +674,24 @@ public class OrbWindow : Window {
             layingOut = false;
         }
     }
-    void SetCenter(string k, double x, double y, int sx, int sy, double fx, double fy) {
-        centers[k] = new Point(orbCenter.X + x * sx * fx, orbCenter.Y + y * sy * fy);
+    static int HostOrigin(int anchor, int workStart, int workEnd, int hostSize,
+                          double anchorMargin, int direction) {
+        double desired = anchor - (direction > 0 ? anchorMargin : hostSize - anchorMargin);
+        return Px(Limit(desired, workStart, workEnd - hostSize));
+    }
+    static double OrbCenterDip(int anchor, int hostOrigin, int hostSize, double scale) {
+        double radius = Radius * scale;
+        return Limit(anchor - hostOrigin, radius, hostSize - radius) / scale;
+    }
+    void SetCenter(string k, double x, double y, int sx, int sy) {
+        centers[k] = new Point(Math.Max(36, Math.Min(Width - 36, orbCenter.X + x * sx)),
+                               Math.Max(15, Math.Min(Height - 15, orbCenter.Y + y * sy)));
     }
     static Point Polar(Point origin, double r, double a) {
         return new Point(origin.X + r * Math.Cos(a), origin.Y + r * Math.Sin(a));
     }
     static StreamGeometry Slice(Point origin, Point center, double inner, double spread) {
-        double angle = Math.Atan2(center.Y - origin.Y, center.X - origin.X), outer = Dist(origin, center) + 20;
+        double angle = Math.Atan2(center.Y - origin.Y, center.X - origin.X), outer = Dist(origin, center) + 12;
         var g = new StreamGeometry();
         using (var c = g.Open()) {
             c.BeginFigure(Polar(origin, inner, angle - spread), true, true);
@@ -696,12 +709,11 @@ public class OrbWindow : Window {
         hot = k;
         foreach (string item in Keys) {
             bool on = item == k || (item == "shot" && sub);
-            bool leaf = Array.IndexOf(Leaves, item) >= 0;
-            buttons[item].Background = on ? ice : leaf ? pearl : graphite;
-            buttons[item].Foreground = on ? Ink("#11313D") : leaf ? Ink("#223144") : Ink("#F3F7FF");
-            buttons[item].BorderBrush = on ? Ink("#CEFFFF") : leaf ? Ink("#F1F9FF") : Ink("#A291A9BA");
-            slices[item].Fill = on ? Ink("#A478D5DC") : leaf ? Ink("#61D5E2EF") : Ink("#25394656");
-            slices[item].Stroke = on ? Ink("#D6BAFCFF") : leaf ? Ink("#9BC4D4E2") : Ink("#7490A2B2");
+            buttons[item].Background = on ? mint : graphite;
+            buttons[item].Foreground = on ? graphite : Brushes.White;
+            buttons[item].BorderBrush = Ink("#59FFFFFF");
+            slices[item].Fill = on ? Ink("#DB85EDBF") : Ink("#E31A2429");
+            slices[item].Stroke = Ink("#33FFFFFF");
         }
     }
     void OpenMenu(bool focus) {
@@ -773,14 +785,12 @@ public class OrbWindow : Window {
         down = true;
         moving = false;
         orb.Focus();
-        orb.BorderBrush = Ink("#91EDF2");
         orb.CaptureMouse();
         hold.Start();
     }
     void ResetGesture() {
         hold.Stop();
         down = moving = false;
-        orb.BorderBrush = rim;
         if (orb.IsMouseCaptured)
             orb.ReleaseMouseCapture();
     }

@@ -7,6 +7,8 @@ using System.Runtime.InteropServices;
 public static class MiniCheck {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
     [StructLayout(LayoutKind.Sequential)] struct R {public int L,T,Ri,B;}
+    [StructLayout(LayoutKind.Sequential)] public struct Bounds { public int Left,Top,Right,Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct Monitor { public int Size;public Bounds Bounds,Work;public int Flags; }
     [StructLayout(LayoutKind.Sequential)] struct Gui { public int Size,Flags;public IntPtr Active,Focus,Capture,Menu,Move,Caret;public R Rect; }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
@@ -16,9 +18,21 @@ public static class MiniCheck {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,IntPtr pid);
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint id,ref Gui g);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Bounds bounds);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h,uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor,ref Monitor info);
     [DllImport("user32.dll")] static extern void mouse_event(uint f,int dx,int dy,uint data,UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint msg,IntPtr w,IntPtr l);
     public static Point Cursor(){Point p;GetCursorPos(out p);return p;}
+    public static Bounds HostBounds(IntPtr h){
+        Bounds bounds;if(!GetWindowRect(h,out bounds))throw new Exception("GetWindowRect failed");return bounds;
+    }
+    public static Bounds WorkBounds(IntPtr h){
+        var monitor=MonitorFromWindow(h,2);var info=new Monitor{Size=Marshal.SizeOf(typeof(Monitor))};
+        if(monitor==IntPtr.Zero||!GetMonitorInfo(monitor,ref info))throw new Exception("GetMonitorInfo failed");
+        return info.Work;
+    }
     public static bool HitAt(IntPtr owner,int x,int y){
         return GetAncestor(WindowFromPoint(new Point{X=x,Y=y}),2)==owner;
     }
@@ -87,6 +101,29 @@ function Center([string]$id){
     }
     [Windows.Point]::new([Math]::Round($r.Left+$r.Width/2),[Math]::Round($r.Top+$r.Height/2))
 }
+function Check-DipSize($bounds,[double]$width,[double]$height,[uint32]$dpi,[string]$label){
+    $expectedWidth=[Math]::Round($width*$dpi/96)
+    $expectedHeight=[Math]::Round($height*$dpi/96)
+    Check (([Math]::Round($bounds.Width) -eq $expectedWidth) -and ([Math]::Round($bounds.Height) -eq $expectedHeight)) `
+        "$label size was $($bounds.Width)x$($bounds.Height) physical px; expected ${expectedWidth}x${expectedHeight} at DPI $dpi"
+}
+function Check-IdleHostSize($bounds,[uint32]$dpi){
+    $expected=[Math]::Max([Math]::Round(46*$dpi/96),[Math]::Ceiling(46*$dpi/96))
+    Check (([Math]::Round($bounds.Width) -eq $expected) -and ([Math]::Round($bounds.Height) -eq $expected)) `
+        "idle host size was $($bounds.Width)x$($bounds.Height) physical px; expected ${expected}x${expected} at DPI $dpi"
+}
+function Check-OrbContainment([string]$label){
+    $orbBox=(Poll {Element 'MiniOrb'}).Current.BoundingRectangle
+    $hostBox=[MiniCheck]::HostBounds($hwnd)
+    $workBox=[MiniCheck]::WorkBounds($hwnd)
+    $tolerance=0.01
+    Check ($orbBox.Left -ge ($hostBox.Left-$tolerance) -and $orbBox.Top -ge ($hostBox.Top-$tolerance) `
+        -and $orbBox.Right -le ($hostBox.Right+$tolerance) -and $orbBox.Bottom -le ($hostBox.Bottom+$tolerance)) `
+        "$label orb [$($orbBox.Left),$($orbBox.Top),$($orbBox.Right),$($orbBox.Bottom)] escaped HWND [$($hostBox.Left),$($hostBox.Top),$($hostBox.Right),$($hostBox.Bottom)]"
+    Check ($hostBox.Left -ge $workBox.Left -and $hostBox.Top -ge $workBox.Top `
+        -and $hostBox.Right -le $workBox.Right -and $hostBox.Bottom -le $workBox.Bottom) `
+        "$label HWND [$($hostBox.Left),$($hostBox.Top),$($hostBox.Right),$($hostBox.Bottom)] escaped work area [$($workBox.Left),$($workBox.Top),$($workBox.Right),$($workBox.Bottom)]"
+}
 function Glide($from,$to){
     for($i=1;$i -le 12;$i++){
         $x=[int][Math]::Round($from.X+($to.X-$from.X)*$i/12)
@@ -118,11 +155,26 @@ try{
     Check ($window.Current.Name -ceq 'CMspark Mini') 'wrong native window'
     $orb=Poll {Element 'MiniOrb'}
     $startBounds=$orb.Current.BoundingRectangle
-    Check ($window.Current.BoundingRectangle.Width -le ($startBounds.Width*1.2)) 'idle overlay covers surrounding desktop'
+    $idleBounds=$window.Current.BoundingRectangle
+    $dpi=[MiniCheck]::GetDpiForWindow($hwnd)
+    Check ($dpi -gt 0) 'native window DPI was unavailable'
+    Check-DipSize $startBounds 46 46 $dpi 'idle orb'
+    Check-IdleHostSize $idleBounds $dpi
+    Check-OrbContainment 'idle'
+    $corner=[Math]::Max(2,[Math]::Round(2*$dpi/96))
+    $idleThrough=0
+    foreach($x in @(([int]$idleBounds.Left+$corner),([int]$idleBounds.Right-$corner-1))){
+        foreach($y in @(([int]$idleBounds.Top+$corner),([int]$idleBounds.Bottom-$corner-1))){
+            if(-not [MiniCheck]::HitAt($hwnd,$x,$y)){$idleThrough++}
+        }
+    }
+    Check ($idleThrough -eq 4) 'transparent idle corners intercept the desktop'
+    Check ($idleBounds.Width -le ($startBounds.Width*1.2)) 'idle overlay covers surrounding desktop'
     $stage='quick chat'
     Invoke-Control MiniOrb;Invoke-Control MiniChat
     Expect 'action:chat'
     $draft=Value MiniChatInput
+    Check-OrbContainment 'quick chat'
     $message='请看 <资料> & "PNG"'
     $answer="第一行`n第二行 <Button/>"
     $draft.SetValue($message);Invoke-Control MiniChatSend
@@ -146,6 +198,9 @@ try{
     $stage='search'
     Expand
     $null=Center MiniSearch
+    Check-OrbContainment 'expanded menu'
+    $chipBounds=(Element MiniChat).Current.BoundingRectangle
+    Check-DipSize $chipBounds 72 28 $dpi 'action chip'
     $expanded=$window.Current.BoundingRectangle
     $through=0
     foreach($x in @(([int]$expanded.Left+2),([int]$expanded.Right-3))){
@@ -185,6 +240,7 @@ try{
     [MiniCheck]::Press($hwnd);$pressed=$true
     [MiniCheck]::Release($hwnd);$pressed=$false
     $null=Center MiniShot
+    Check-OrbContainment 'physically expanded menu'
     Invoke-Control MiniShot
     $null=Center MiniDelay
     Invoke-Control MiniOcr;Expect 'action:ocr'
@@ -208,6 +264,7 @@ try{
     [MiniCheck]::Release($hwnd);$pressed=$false
     $null=Poll {Test-Path -LiteralPath $PositionFile}
     $moved=Center MiniOrb
+    Check-OrbContainment 'dragged idle'
     Check (([Math]::Abs($target.X-$moved.X) -le 3) -and ([Math]::Abs($target.Y-$moved.Y) -le 3)) 'drag did not follow pointer'
     $persisted=([IO.File]::ReadAllText($PositionFile)).Split(',')
     Check (([Math]::Abs([int]$persisted[0]-$moved.X) -le 2) -and ([Math]::Abs([int]$persisted[1]-$moved.Y) -le 2)) 'drag stored a different monitor position'
@@ -225,6 +282,7 @@ try{
     Expect 'ready'
     $hwnd=[IntPtr](HostWindow).Current.NativeWindowHandle
     $restored=Center MiniOrb
+    Check-OrbContainment 'restarted idle'
     Check (([Math]::Abs($restored.X-$moved.X) -le 2) -and ([Math]::Abs($restored.Y-$moved.Y) -le 2)) 'different position after restart'
     $child.StandardInput.WriteLine('quit')
     Check ($child.WaitForExit(4000)) 'explicit quit did not close host'
