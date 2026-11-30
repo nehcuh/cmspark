@@ -1430,7 +1430,7 @@ export function PacksPanel() {
                 工作区：<code style={{ fontSize: 10 }}>{workspaceRoot}</code>
               </>
             ) : (
-              "工作区：默认沙箱 ~/CMspark-projects（可绑定真实项目）"
+              "工作区：默认目录 ~/CMspark-project（可绑定真实项目）"
             )}
           </div>
           <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>

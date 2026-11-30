@@ -5359,6 +5359,19 @@ async function dispatchMessage(
       repairShellProjection()
       return { type: "modules.updated", module: r.module, modules: structuredClone(getConfig().modules), shell_provision: shellProvisionView(getConfig()) }
     }
+    case "project_directory.get":
+    case "project_directory.pick":
+    case "project_directory.use_builtin":
+    case "project_directory.migration.status":
+    case "project_directory.migration.confirm": {
+      const { handleProjectDirectoryMessage } = await import("./message-router/handlers/project-directory")
+      return handleProjectDirectoryMessage(type, rest, {
+        threadManager,
+        requestConfirmation: session?.requestConfirmation,
+        broadcast: session?.broadcast,
+        pickFolder: (prompt, initial) => initial ? pickFolderNativeImpl(prompt, initial) : pickFolderNativeImpl(prompt),
+      })
+    }
     case "workspace.pick": {
       // Optional thread_id: pick + bind in one step (avoids UI race / stale set)
       const owner = typeof rest.thread_id === "string" && rest.thread_id ? { thread_id: rest.thread_id } : {}

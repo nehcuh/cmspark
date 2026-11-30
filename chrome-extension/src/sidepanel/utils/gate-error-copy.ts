@@ -19,7 +19,7 @@ export function humanizeSidepanelGateError(raw: string): string {
   if (/default_sandbox_unavailable|cannot create default sandbox|默认工作区沙箱不可用/i.test(body + e)) {
     return (
       "📁 **默认沙箱不可用**\n\n" +
-      "请检查本机 **~/CMspark-projects** 是否可创建；或侧栏 **「场景」** → **「选择工作区」** 绑定明确目录后重试。\n\n" +
+      "请检查本机 **~/CMspark-project** 是否可创建；或侧栏 **「场景」** → **「选择工作区」** 绑定明确目录后重试。\n\n" +
       "_说明：未绑定时会回落到默认沙箱，不会自动写入线程 workspace_root。_"
     )
   }
@@ -31,7 +31,7 @@ export function humanizeSidepanelGateError(raw: string): string {
     )
   ) {
     return (
-      "📁 **可用默认沙箱 ~/CMspark-projects**\n\n" +
+      "📁 **可用默认沙箱 ~/CMspark-project**\n\n" +
       "一般无需选文件夹即可读写沙箱。若要真实项目：侧栏 **「场景」** → **「选择工作区」** → 说「继续」。\n\n" +
       "_说明：协议解锁 / 自动批准与场地绑定无关。_"
     )

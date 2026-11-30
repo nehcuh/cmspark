@@ -1,11 +1,12 @@
-// DevSec workspace — path containment + list/read under thread.workspace_root
-// When workspace_root is unset: runtime fallback to ~/CMspark-projects (does NOT bind thread).
+// DevSec workspace — path containment + list/read under thread.workspace_root.
+// Unbound threads resolve user default_root, then the built-in ~/CMspark-project.
 
 import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
 import { requireModule } from "./modules"
-import { cmsparkProjectsRoot, CMSPARK_PROJECTS_DIRNAME } from "./project-dir"
+import { ensureBuiltinProjectRoot, verifyUserProjectRoot } from "./project-dir"
+import { getConfig } from "../config"
 
 const MAX_READ_BYTES = 512 * 1024
 const MAX_LIST_ENTRIES = 500
@@ -58,114 +59,36 @@ export function consumeNativePick(absPath: string): boolean {
   return true
 }
 
-/**
- * Ensure ~/CMspark-projects exists (mode 0o700). Runtime fallback only —
- * does NOT write thread.workspace_root.
- *
- * Hardens against in-home symlink redirection: the sandbox path must be a
- * real directory at ~/CMspark-projects (not a symlink to another folder).
- */
+/** Backward-compatible name for the built-in, application-owned root. */
 export function ensureDefaultSandboxRoot(
   home = os.homedir(),
 ): { ok: true; path: string } | { ok: false; error: string } {
-  let homeReal: string
-  try {
-    homeReal = fs.realpathSync(home)
-  } catch {
-    return {
-      ok: false,
-      error: `cannot create default sandbox ~/${CMSPARK_PROJECTS_DIRNAME}: cannot resolve home directory [default_sandbox_unavailable]`,
-    }
-  }
-
-  const base = cmsparkProjectsRoot(homeReal)
-  const relToHome = path.relative(homeReal, base)
-  if (relToHome.startsWith("..") || path.isAbsolute(relToHome)) {
-    return {
-      ok: false,
-      error: `cannot create default sandbox ~/${CMSPARK_PROJECTS_DIRNAME}: path escapes home [default_sandbox_unavailable]`,
-    }
-  }
-
-  try {
-    if (!fs.existsSync(base)) {
-      fs.mkdirSync(base, { recursive: true, mode: 0o700 })
-    }
-  } catch (e: any) {
-    return {
-      ok: false,
-      error: `cannot create default sandbox ~/${CMSPARK_PROJECTS_DIRNAME}: ${e?.message || String(e)} [default_sandbox_unavailable]`,
-    }
-  }
-
-  // Reject symlink at sandbox root (N2): would expand host_read to another
-  // in-home directory without folder-picker consent.
-  try {
-    if (fs.lstatSync(base).isSymbolicLink()) {
-      return {
-        ok: false,
-        error: `cannot use default sandbox ~/${CMSPARK_PROJECTS_DIRNAME}: path is a symbolic link (refusing in-home redirect) [default_sandbox_unavailable]`,
-      }
-    }
-  } catch (e: any) {
-    return {
-      ok: false,
-      error: `cannot create default sandbox ~/${CMSPARK_PROJECTS_DIRNAME}: ${e?.message || String(e)} [default_sandbox_unavailable]`,
-    }
-  }
-
-  // Best-effort tighten mode on pre-existing dirs (N6)
-  try {
-    fs.chmodSync(base, 0o700)
-  } catch {
-    /* ignore — some FS/mounts disallow chmod */
-  }
-
-  let rootReal: string
-  try {
-    rootReal = fs.realpathSync(base)
-  } catch (e: any) {
-    return {
-      ok: false,
-      error: `cannot create default sandbox ~/${CMSPARK_PROJECTS_DIRNAME}: ${e?.message || String(e)} [default_sandbox_unavailable]`,
-    }
-  }
-
-  // Post-create containment (symlink race / TOCTOU after lstat)
-  const relAfter = path.relative(homeReal, rootReal)
-  if (relAfter.startsWith("..") || path.isAbsolute(relAfter)) {
-    return {
-      ok: false,
-      error: `cannot create default sandbox ~/${CMSPARK_PROJECTS_DIRNAME}: path escapes home [default_sandbox_unavailable]`,
-    }
-  }
-  // Require resolved path is still the literal sandbox dir under home (not redirected)
-  if (path.normalize(rootReal) !== path.normalize(base)) {
-    return {
-      ok: false,
-      error: `cannot use default sandbox ~/${CMSPARK_PROJECTS_DIRNAME}: resolved path diverges from ~/${CMSPARK_PROJECTS_DIRNAME} [default_sandbox_unavailable]`,
-    }
-  }
-  if (!fs.statSync(rootReal).isDirectory()) {
-    return {
-      ok: false,
-      error: `cannot create default sandbox ~/${CMSPARK_PROJECTS_DIRNAME}: path exists and is not a directory [default_sandbox_unavailable]`,
-    }
-  }
-  return { ok: true, path: rootReal }
+  return ensureBuiltinProjectRoot(home)
 }
 
 /**
- * Resolve explicit bind or default sandbox into a root path.
- * Shared by effectiveWorkspaceRoot + resolveUnderWorkspace (M1).
+ * Resolve explicit thread root → user default_root → built-in sandbox.
+ * Explicit/user roots are only re-verified: never chmod or silently recreate them.
  */
 export function resolveEffectiveWorkspaceRoot(
   workspaceRoot: string | null | undefined,
   home = os.homedir(),
-): { ok: true; path: string; source: "explicit" | "sandbox" } | { ok: false; error: string } {
+  defaultRoot?: string | null,
+): { ok: true; path: string; source: "explicit" | "default" | "sandbox" } | { ok: false; error: string } {
   if (typeof workspaceRoot === "string") {
-    const t = workspaceRoot.trim()
-    if (t) return { ok: true, path: t, source: "explicit" }
+    const explicit = workspaceRoot.trim()
+    if (explicit) {
+      const verified = verifyUserProjectRoot(explicit)
+      if (!verified.ok) return verified
+      // Preserve the existing explicit-path projection; list/read and PTY canonicalize below.
+      return { ok: true, path: explicit, source: "explicit" }
+    }
+  }
+  const configured = defaultRoot === undefined ? getConfig().project_directory?.default_root : defaultRoot
+  if (typeof configured === "string" && configured.trim()) {
+    const verified = verifyUserProjectRoot(configured)
+    if (!verified.ok) return verified
+    return { ok: true, path: verified.path, source: "default" }
   }
   const ensured = ensureDefaultSandboxRoot(home)
   if (!ensured.ok) return ensured
@@ -174,7 +97,7 @@ export function resolveEffectiveWorkspaceRoot(
 
 /**
  * Effective root for list/read: explicit thread.workspace_root wins;
- * else default sandbox ~/CMspark-projects (created if missing).
+ * else user default_root, else built-in ~/CMspark-project (created only for that built-in root).
  * Does NOT bind/write thread.workspace_root.
  */
 export function effectiveWorkspaceRoot(

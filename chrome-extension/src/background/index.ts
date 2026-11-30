@@ -1762,6 +1762,14 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "workspace.pick":
       case "workspace.set":
       case "workspace.clear":
+      // 默认工作目录 (Settings → 数据): 侧栏「选择目录 / 恢复内置目录 / 迁移三次确认」。
+      // 选择目录只经 companion 原生 picker 写入 project_directory.default_root，
+      // 不扩大 ACP / 命令 / MCP / 下载范围；companion validate + handler 双层围栏。
+      case "project_directory.get":
+      case "project_directory.pick":
+      case "project_directory.use_builtin":
+      case "project_directory.migration.status":
+      case "project_directory.migration.confirm":
       case "netsec.authorize_task":
       case "enterprise.session_trust.status":
       case "enterprise.session_trust.revoke":

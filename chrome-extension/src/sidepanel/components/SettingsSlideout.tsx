@@ -23,6 +23,7 @@ import { NetSecSettingsSection } from "./NetSecSettingsSection"
 import { CapabilityProfileSection } from "./CapabilityProfileSection"
 import { OutboundMcpSettingsSection } from "./OutboundMcpSettingsSection"
 import { CodingHandoffSettingsSection } from "./CodingHandoffSettingsSection"
+import { ProjectDirectorySettingsSection } from "./ProjectDirectorySettingsSection"
 import { SettingsNavRow, SettingsPage } from "./SettingsPage"
 import { SettingsModelUses } from "./SettingsModelUses"
 import { ModelCenterControls } from "./ModelCenterControls"
@@ -3998,6 +3999,10 @@ export function SettingsSlideout() {
               含惰性自动批；单批仍 ≤20。点「保存」后写入 Companion 并生效。
             </div>
           </div>
+          </SettingsPage>
+
+          <SettingsPage id="data-project-directory" active={activeDestination === "data-project-directory"}>
+          <ProjectDirectorySettingsSection active={activeDestination === "data-project-directory"} />
           </SettingsPage>
 
           <SettingsPage id="data-archive" active={activeDestination === "data-archive"}>

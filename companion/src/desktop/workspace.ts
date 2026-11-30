@@ -8,6 +8,7 @@ import { SecurityConfirmationManager, DEFAULT_SECURITY_CONFIRMATION_TIMEOUT_MS }
 import { acquireL2Admission, releaseL2Admission } from '../orchestrator/l2-admission'
 import { snapshotRoot, assertRoot, list, read, type RootSnapshot } from './workspace-files'
 import { workspaceFail, workspaceErrorCode, type WorkspaceCode } from './workspace-error'
+import { registerDesktopWorkspaceActivity } from './workspace-activity'
 
 export const DESKTOP_WORKSPACE_METHODS=['desktop.workspace.state','desktop.workspace.pick','desktop.workspace.list','desktop.workspace.read','desktop.workspace.cancel'] as const
 export type WorkspaceRuntime={enabled():boolean;activity(thread:string):'idle'|'busy'|'unknown'}
@@ -20,6 +21,8 @@ const id=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=200
 const revision=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)
 export function createDesktopWorkspace(opts:{threads:ThreadManager;runtime:WorkspaceRuntime;manager:SecurityConfirmationManager;ws:WebSocket;current():boolean;send(frame:Frame):boolean}){
  let snapshot:Snapshot|undefined,operation:Operation|undefined
+ const unregisterActivity=registerDesktopWorkspaceActivity(threadIds=>{try{if(operation)return 'busy';if(opts.current()!==true)return 'idle';for(const threadId of threadIds){const state=activity(threadId);if(state!=='idle')return state}return 'idle'}catch{return 'unknown'}})
+ void unregisterActivity
  type Selection={op:Operation;revision:string;nonce:string;deadline:number;finish(value:{path?:string;error?:string},close:boolean):void}
  let selection:Selection|undefined
  function select(op:Operation,s:Snapshot):Promise<{path?:string;error?:string}>{

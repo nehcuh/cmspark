@@ -262,7 +262,7 @@ test("#432 disabling the feature during L2 refuses a shell and preserves an unco
   const { recordEmbedIntent, peekEmbedIntent, __resetEmbedIntentsForTests } = await import("../src/acp/open-local-terminal")
   for (const agent of [false, true]) await t.test(agent ? "explicit agent" : "login shell", async () => {
     const svc = services(), sess = panel(), thread = svc.threadManager.create("feature-off fixture")
-    const intent = { cwd: path.join(tempHome, "CMspark-projects"), file: process.execPath, args: ["--version"] }
+    const intent = { cwd: path.join(tempHome, "CMspark-project"), file: process.execPath, args: ["--version"] }
     if (agent) recordEmbedIntent(thread.id, intent)
     sess.requestConfirmation = async () => {
       saveConfig({ embedded_terminal: { enabled: false } })
@@ -320,7 +320,7 @@ test("#432 open: plan_readonly bound thread denied; unbound ok", async () => {
 })
 
 test("#432 cwd: root and symlink escape denied", () => {
-  const sandbox = path.join(tempHome, "CMspark-projects")
+  const sandbox = path.join(tempHome, "CMspark-project")
   fs.mkdirSync(sandbox, { recursive: true })
   const slash = resolveTerminalStartCwd({ requested: "/", workspaceRoot: sandbox })
   assert.equal(slash.ok, false)
@@ -447,7 +447,7 @@ test("#466 ack cannot be bypassed by resume and hard output bound stops an unres
 })
 
 test("#466 in-workspace dot-prefixed directory is not an escape", () => {
-  const child = path.join(tempHome, "CMspark-projects", "..cache")
+  const child = path.join(tempHome, "CMspark-project", "..cache")
   fs.mkdirSync(child, { recursive: true })
   assert.equal(resolveTerminalStartCwd({ requested: child, workspaceRoot: path.dirname(child) }).ok, true)
 })
@@ -598,7 +598,7 @@ test("#432 spawn throw → terminal.closed spawn_failed", async () => {
 })
 
 test("#432 cwd: broken symlink refused (no lexical fallback)", () => {
-  const sandbox = path.join(tempHome, "CMspark-projects")
+  const sandbox = path.join(tempHome, "CMspark-project")
   fs.mkdirSync(sandbox, { recursive: true })
   const dangling = path.join(sandbox, "dangling-link")
   try {

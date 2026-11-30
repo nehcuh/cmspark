@@ -1218,6 +1218,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const r = ensureProjectDir({
         name,
         workspaceRoot: (thread as any)?.workspace_root ?? null,
+        defaultRoot: getConfig().project_directory?.default_root ?? null,
         prefer,
       })
       if (!r.ok) {

@@ -1124,14 +1124,14 @@ function toolResultUserHint(result: any): string | null {
     return "该 worker 写完的是研究报告正文，不是结构化 JSON handback。其他子任务不受影响，可继续等。"
   }
   if (/default_sandbox_unavailable|cannot create default sandbox|默认工作区沙箱不可用/i.test(err)) {
-    return "默认沙箱 ~/CMspark-projects 不可用：检查本机权限，或侧栏「场景」→「选择工作区」绑定目录。协议解锁不会跳过。"
+    return "默认沙箱 ~/CMspark-project 不可用：检查本机权限，或侧栏「场景」→「选择工作区」绑定目录。协议解锁不会跳过。"
   }
   if (
     /workspace_root not set|需要先绑定工作区|pick a folder first|默认使用沙箱|本机读写可用默认沙箱/i.test(
       err,
     )
   ) {
-    return "本机读写可用默认沙箱 ~/CMspark-projects；真实项目请侧栏「场景」→「选择工作区」。协议解锁 / 运行自主度与场地绑定无关。"
+    return "本机读写可用默认沙箱 ~/CMspark-project；真实项目请侧栏「场景」→「选择工作区」。协议解锁 / 运行自主度与场地绑定无关。"
   }
   if (/tool_not_allowed|当前场景不允许|可退出场景|工具白名单|工具面已收窄/i.test(err)) {
     return "本对话工具面已收窄：顶栏点「恢复全工具」或「退出场景」（立即生效）。勿新建对话。三旗巡航会放开普通对话工具面。"

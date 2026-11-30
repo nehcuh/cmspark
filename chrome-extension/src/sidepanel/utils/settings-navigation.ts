@@ -3,7 +3,7 @@ import type { SettingsSectionId } from "./settings-sections"
 export const SETTINGS_CATEGORIES = {
   models: { title: "模型与服务", description: "对话、视觉、语音、会议与后台任务" },
   input: { title: "输入与交互", description: "对话字体、发送键、听写、识别引擎与思考过程显示" },
-  data: { title: "数据与知识", description: "附件、知识使用、会话索引、归档与笔记导出" },
+  data: { title: "数据与知识", description: "附件、知识使用、会话索引、归档、笔记导出与默认工作目录" },
   privacy: { title: "隐私与权限", description: "活动采集、安全规则、授权与密钥" },
   tools: { title: "工具与集成", description: "本机能力、网络、MCP 与编程接力" },
   connection: { title: "连接与维护", description: "Companion 配对、连接状态与升级" },
@@ -32,6 +32,7 @@ export const SETTINGS_DESTINATIONS = {
   "data-index": { category: "data", section: "export", title: "会话索引", description: "自动提取标签与要点，以及运行上限" },
   "data-archive": { category: "data", section: "export", title: "对话归档", description: "控制会话中保存的工具操作记录" },
   "data-notes": { category: "data", section: "export", title: "笔记导出", description: "Markdown 导出、思考过程与笔记库" },
+  "data-project-directory": { category: "data", section: "export", title: "默认工作目录", description: "查看内置目录、选择已有目录，并跟踪迁移预检与重试" },
   "privacy-autonomy": { category: "privacy", section: "security", title: "运行自主度", description: "核对各档位的权限和操作确认规则" },
   "privacy-trust": { category: "privacy", section: "security", title: "信任规则与审计", description: "信任域、自动批准、协议解锁与日志" },
   "privacy-activity": { category: "privacy", section: "security", title: "活动与站点统计", description: "活动采集范围、站点统计与保留规则" },

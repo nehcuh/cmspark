@@ -310,14 +310,14 @@ test("classifyError workspace_root not set is recoverable (Mission Pack DevSec)"
 test("classifyError default_sandbox_unavailable is recoverable (Scheme 1 N4)", () => {
   assert.equal(
     classifyError(
-      "cannot create default sandbox ~/CMspark-projects: EACCES [default_sandbox_unavailable]",
+      "cannot create default sandbox ~/CMspark-project: EACCES [default_sandbox_unavailable]",
       { toolName: "workspace_list_dir" },
     ),
     "recoverable",
   )
   assert.equal(
     classifyError(
-      "cannot use default sandbox ~/CMspark-projects: path is a symbolic link (refusing in-home redirect) [default_sandbox_unavailable]",
+      "cannot use default sandbox ~/CMspark-project: path is a symbolic link (refusing in-home redirect) [default_sandbox_unavailable]",
     ),
     "recoverable",
   )
@@ -430,7 +430,7 @@ test("formatChatErrorLine softens workspace / scene gates (not 安全阻断)", a
   const w = formatChatErrorLine("non_recoverable", WORKSPACE_ROOT_NOT_SET_ERROR)
   assert.ok(
     w.includes("默认沙箱") ||
-      w.includes("CMspark-projects") ||
+      w.includes("CMspark-project") ||
       w.includes("选择工作区") ||
       w.includes("绑定"),
   )

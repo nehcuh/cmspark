@@ -455,9 +455,13 @@ test('synthetic prebound store does not bypass actual workspace.set native-pick 
   try{
     const {ThreadManager,ts,repo}=await actualSeedStore(dir),workspace=path.join(dir,'workspace');fs.mkdirSync(workspace)
     const h=await import('../accept-acp-history-hosted-732.mjs');h.seedOwnedThread(ThreadManager,workspace)
-    const file=path.join(repo,'companion/src/capability/workspace.ts'),output=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,work={exports:{}}
-    const req=id=>{if(id==='fs')return fs;if(id==='path')return path;if(id==='os')return os;if(id==='./modules')return {requireModule(){throw Error('UNUSED_MODULE')}};if(id==='./project-dir')return {cmsparkProjectsRoot(){throw Error('UNUSED_PROJECT_ROOT')}};throw Error('UNEXPECTED_WORKSPACE_IMPORT')}
-    new vm.Script(output).runInNewContext({require:req,module:work,exports:work.exports,process,Buffer,Date})
+    const load=(relative,req)=>{const file=path.join(repo,'companion/src',relative),output=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,m={exports:{}};new vm.Script(output,{filename:file}).runInNewContext({require:req,module:m,exports:m.exports,process,Buffer,Date});return m}
+    const projectDir=load('capability/project-dir.ts',id=>{if(id==='fs')return fs;if(id==='path')return path;if(id==='os')return os;throw Error('UNEXPECTED_PROJECT_DIR_IMPORT')}).exports
+    let configReads=0
+    const req=id=>{if(id==='fs')return fs;if(id==='path')return path;if(id==='os')return os;if(id==='./modules')return {requireModule(){throw Error('UNUSED_MODULE')}};if(id==='./project-dir')return projectDir;if(id==='../config')return {getConfig(){configReads++;return{project_directory:{default_root:workspace}}}};throw Error('UNEXPECTED_WORKSPACE_IMPORT')}
+    const work=load('capability/workspace.ts',req),resolved=work.exports.resolveEffectiveWorkspaceRoot(null)
+    assert.equal(resolved.ok,true);assert.equal(resolved.source,'default');assert.equal(resolved.path,workspace);assert.equal(configReads,1)
+    const direct=work.exports.setWorkspaceRoot(workspace);assert.equal(direct.ok,false);assert.match(direct.error,/recent workspace.pick/);assert.equal(configReads,1)
     const source=fs.readFileSync(path.join(repo,'companion/src/message-router.ts'),'utf8'),start=source.indexOf('case "workspace.set": {'),end=source.indexOf('case "workspace.clear":',start);assert.ok(start>0&&end>start)
     let body=source.slice(start+'case "workspace.set": {'.length,end).trim();assert.ok(body.endsWith('}'));body=body.slice(0,-1);assert.equal(body.split('await import("./capability/workspace")').length,2);body=body.replace('await import("./capability/workspace")','await io.workspace()')
     const compiled=ts.transpileModule('async function run(rest,threadManager,io){'+body+'}',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,run=new vm.Script(compiled+';run').runInNewContext({})

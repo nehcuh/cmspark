@@ -104,7 +104,7 @@
 2. 让 Agent 使用 `workspace_list_dir` / `workspace_read_file`。
 3. **（可选）** 需要真实仓库时：选中目标线程 → **「选择工作区」** → 系统文件夹对话框选根目录；面板显示绑定路径。**「清除工作区」** 仅在已显式绑定时出现。
 
-**默认沙箱（Scheme 1）**：线程未绑定 `workspace_root` 时，上述工具运行时落到 `~/CMspark-projects`（不存在则自动创建，权限 `0o700`），**不会**自动写入线程的 `workspace_root`；场景面板显示「默认沙箱 ~/CMspark-projects（可绑定真实项目）」。显式绑定后以绑定路径为准。路径 containment 始终生效。沙箱根目录若为 **symlink**（指向其它目录）会被拒绝（`default_sandbox_unavailable`），防止无手势扩大可读面。沙箱创建失败或模块未开启时才会拦截。
+**默认工作目录（Scheme 1 + #938）**：线程未绑定 `workspace_root` 时，上述工具运行时按 **设置 → 数据 → 默认工作目录** 解析：用户选过目录就用它（仅原生 picker 可写入；选目录不会改它的权限，也不会扩大 ACP / 命令 / MCP / 下载范围），没选则落到内置 `~/CMspark-project`（不存在则自动创建，权限 `0o700`）。两种情况都**不会**自动写入线程的 `workspace_root`；场景面板显示「工作区：默认目录 ~/CMspark-project（可绑定真实项目）」。显式绑定后以绑定路径为准。路径 containment 始终生效。内置目录若为 **symlink**（指向其它目录）会被拒绝，用户目录不可用（被删 / 变 symlink）则报错而不是静默重建（`default_sandbox_unavailable`），防止无手势扩大可读面。目录创建失败或模块未开启时才会拦截。从旧的 `~/CMspark-projects` 切换到新目录时，侧栏会走「复制到暂存区 → 切换默认目录与显式线程 → 原目录进系统回收站」三次独立确认；目标已有同名不同内容的文件会在预检拒绝，不提供永久删除。
 
 ---
 
@@ -258,7 +258,7 @@
 ## 8. 验收检查清单
 
 - [ ] 应用 AppSec Pack 后，线程带有 `mission_pack_id`，工具面按 Pack 收窄  
-- [ ] 未显式绑定时 `workspace_*` 走默认沙箱 `~/CMspark-projects`；创建失败 / 模块未开时给出可恢复提示；选文件夹后可 list/read 绑定目录  
+- [ ] 未显式绑定时 `workspace_*` 走默认工作目录（用户选择，否则内置 `~/CMspark-project`）；创建失败 / 模块未开时给出可恢复提示；选文件夹后可 list/read 绑定目录
 - [ ] **community** 下无法真正启用 shell/netsec（点启用后仍未启用）  
 - [ ] **enterprise** 下启用 shell 后，`shell_exec` 必现 L2，且协议解锁不能静默跳过  
 - [ ] netsec **空 allowlist** 时扫描失败；授权目标不在 list 时拒绝  
@@ -273,7 +273,7 @@
 | 一直显示「模块 shell/netsec 未启用」，点启用无效 | `capability_profile` 仍是 `community` | 按 [§4.1](#41-改配置必做) 改成 `enterprise` 并**重启** |
 | 已改 config 仍像 community | Companion 未重启 / 改错文件 / JSON 解析失败回退默认 | 确认路径 `~/.cmspark-agent/config.json`；重启；看 Companion 日志是否报 config 损坏 |
 | Pack「应用到当前线程」按钮灰掉 | `apply_blocked`：缺模块，或 enterprise Pack 在 community | 先开齐 `requires_modules`；企业 Pack 需 enterprise profile |
-| `workspace_*` 报 default sandbox / 路径逃逸 | 默认沙箱创建失败，或路径试图逃出根目录 | 检查 `~/CMspark-projects` 权限；或选中线程 → **选择工作区** 绑定明确目录 |
+| `workspace_*` 报 default sandbox / 路径逃逸 | 内置目录创建失败，或路径试图逃出根目录 | 检查 `~/CMspark-project` 权限（或在设置里改选默认工作目录）；或选中线程 → **选择工作区** 绑定明确目录 |
 | NetSec 授权后仍扫不了 | allowlist 为空，或目标不在 list / 未 L2 | 任务包里补 allowlist + 任务授权；**再在确认台/红条批准 L2**（见 [确认台说明](confirm-center-user-guide.md)） |
 | 面板提示「已请求启用 …」但横幅还在 | 后端拒绝（常见 enterprise_profile_required）或未刷新 | 查 profile；点「刷新」；必要时看 `capability-audit.jsonl` |
 

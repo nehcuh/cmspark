@@ -618,6 +618,24 @@ export class AcpManager {
     })
   }
 
+  /** Active sessions inside the migrating root are busy. An unreadable workspace is unknown. */
+  migrationActivity(sourceReal: string, threadIds: readonly string[], inside: (root: string, candidate: string) => boolean): "idle" | "busy" | "unknown" {
+    try {
+      for (const session of this.sessions.values()) {
+        const child = this.processes.get(session.session_id)
+        const active = this.executionClaims.has(session) || ["offered", "confirmed", "running", "handback"].includes(session.state) ||
+          this.startupPreparations.has(session.session_id) || !!child && child.exitCode === null && child.signalCode === null
+        if (!active) continue
+        if (threadIds.includes(session.thread_id)) return "busy"
+        if (typeof session.workspace_root !== "string" || !session.workspace_root.trim()) return "unknown"
+        try {
+          if (inside(sourceReal, fs.realpathSync(session.workspace_root))) return "busy"
+        } catch { return "unknown" }
+      }
+      return "idle"
+    } catch { return "unknown" }
+  }
+
   propose(opts: {
     threadId: string
     agentId: string

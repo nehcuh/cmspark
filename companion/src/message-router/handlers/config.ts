@@ -106,6 +106,9 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
       if (hasPrototypePollutionKey(cfg)) {
         return stampSettingsSaveId( { type: "error", error: "Invalid config keys detected" })
       }
+      if (cfg && typeof cfg === "object" && Object.prototype.hasOwnProperty.call(cfg, "project_directory")) {
+        return stampSettingsSaveId({ type: "error", error: "PROJECT_DIRECTORY_PICKER_REQUIRED" })
+      }
       const explicitShell = cfg.modules && typeof cfg.modules === "object" && !Array.isArray(cfg.modules)
         && cfg.modules.shell && typeof cfg.modules.shell === "object" && !Array.isArray(cfg.modules.shell)
         && Object.prototype.hasOwnProperty.call(cfg.modules.shell, "enabled")

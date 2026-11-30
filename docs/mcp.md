@@ -138,7 +138,7 @@ macOS 示例：`args` 末尾用 `"/Users/you"`，`cwd` 同理。
     - 目录尚不存在（须先存在再扩展；home 内仅上溯有限层，home 外只接受路径本身或其**直接父目录**）。
   - **默认 allow = 整个 home 的残余风险**：`server-filesystem` 一旦以 home 为 root，**home 下的 `.ssh` / 浏览器配置等已在 allow 范围内**；上面「凭据硬拒绝」只拦 **动态扩展** 再加一层，**不能**从默认 home root 里抠掉这些子树。收紧请改 `args` 为更窄目录（如 `~/Projects`）。
   - 默认 allow 已是 **整个 home** 时：home 内路径通常直接可用，**不会**为每个子目录再弹窗。
-- **会话项目目录（P1）**：工具 `ensure_project_dir` 在工作区或 `~/CMspark-projects/<name>/` 下创建文件夹，供写报告前使用。
+- **会话项目目录（P1）**：工具 `ensure_project_dir` 在线程工作区、用户默认工作目录（设置 → 默认工作目录）或内置 `~/CMspark-project/<name>/` 下创建文件夹，供写报告前使用。
 
 ### brave-search
 
