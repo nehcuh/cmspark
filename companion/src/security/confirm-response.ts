@@ -181,11 +181,20 @@ export async function handleSecurityConfirmationResponse(
       clientStopThreadId
     if (stopTarget) {
       try {
+        // Capture and settle before abort can drain a successor; null fences a
+        // legacy no-id run instead of degrading to an unchecked settlement.
+        const expectedExecutionId = getThreadManager()?.get(stopTarget)?.last_run_execution_id ?? null
+        try {
+          const { settleWorkerExecution } = require("../orchestrator/worker-lifecycle") as typeof import("../orchestrator/worker-lifecycle")
+          settleWorkerExecution(getThreadManager() as ThreadManager, stopTarget, "aborted", expectedExecutionId)
+        } catch {
+          /* best-effort terminal disclosure */
+        }
         // #307: cockpit stop is user-initiated — abort + clear queue BEFORE any await,
         // so a finishing chat.create finally cannot drain the queue mid-stop.
         let nextRunCancelled = 0
         try {
-          const { abortThreadChat } = await import("../llm/active-runs")
+          const { abortThreadChat } = require("../llm/active-runs") as typeof import("../llm/active-runs")
           if (typeof abortThreadChat === "function") {
             nextRunCancelled = abortThreadChat(stopTarget, { clearQueue: true }).cancelled
           }

@@ -24,7 +24,14 @@ function assertSynchronousTerminalPersist(adapter: string) {
   const chat = source.statements.find((s): s is ts.FunctionDeclaration =>
     ts.isFunctionDeclaration(s) && s.name?.text === "chatCreate")
   assert.ok(chat?.body, "找不到实际 chatCreate 函数体")
-  const finalizers = chat.body.statements.filter(ts.isTryStatement)
+  // #939 adds one top-level launch-preparation catch around the original run
+  // try/finally. Look through that wrapper only; never recurse into helpers or
+  // accept a nested cleanup as the function's unique terminal persist site.
+  const statements = chat.body.statements.flatMap(statement =>
+    ts.isTryStatement(statement) && !statement.finallyBlock
+      ? [statement, ...statement.tryBlock.statements]
+      : [statement])
+  const finalizers = statements.filter(ts.isTryStatement)
     .map(s => s.finallyBlock).filter((s): s is ts.Block => !!s)
   assert.equal(finalizers.length, 1, "必须定位函数级 finally，不能误选前置检查或嵌套 helper")
   const finalizer = finalizers[0].getText(source)
@@ -170,9 +177,13 @@ test("#714 finally 守卫接受前置异步 epoch 检查，仍拒绝真正落盘
   const adapter = readFileSync(cwd, "utf8")
   for (const src of [adapter.replace(/\r\n/g, "\n"), adapter.replace(/\r?\n/g, "\r\n")]) {
     assertSynchronousTerminalPersist(src)
-    const at = src.lastIndexOf("runTerminalEpochIsCurrent(threadId, runEpoch)")
-    assert.ok(at >= 0)
     const gate = "runTerminalEpochIsCurrent(threadId, runEpoch)"
+    const terminalAt = src.indexOf("last_run_terminal: runStats.terminal")
+    assert.ok(terminalAt >= 0)
+    // The pre-entry catch has its own later epoch check; mutate the guard that
+    // actually protects the terminal write, not that launch-only fallback.
+    const at = src.lastIndexOf(gate, terminalAt)
+    assert.ok(at >= 0)
     const mutant = (replacement: string) => src.slice(0, at) + src.slice(at).replace(gate, replacement)
     assert.throws(() => assertSynchronousTerminalPersist(mutant(gate + " && await Promise.resolve(true)")))
     assert.throws(() => assertSynchronousTerminalPersist(mutant("true")))

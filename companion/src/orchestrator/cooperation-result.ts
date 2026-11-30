@@ -41,14 +41,19 @@ function result(opts: Omit<CooperationResult, "schema_version" | "summary_kind" 
     summary_truncated: raw.length > 1200, recovery: recoveryForTaskStatus(opts.status), data_not_instruction: true }
 }
 
-export function browserTaskResult(worker: { id: string; parent_thread_id?: string | null; orchestrator_run_id?: string | null; last_run_ended_at?: string | null; last_run_terminal?: string | null; last_run_execution_id?: string; last_run_settled_execution_id?: string; paused?: boolean }, read: any): CooperationResult {
+export function browserTaskResult(
+  worker: { id: string; parent_thread_id?: string | null; orchestrator_run_id?: string | null; last_run_ended_at?: string | null; last_run_terminal?: string | null; last_run_execution_id?: string; last_run_settled_execution_id?: string; paused?: boolean },
+  read: any,
+  opts: { launchFailureKind?: "retryable" | "auth" | "refused" | "aborted" | "security_halt" } = {},
+): CooperationResult {
   const data = read?.data
   const text = typeof data?.last_assistant?.content === "string" ? data.last_assistant.content : ""
   const terminal = worker.last_run_terminal
   const status: CooperationStatus = worker.paused ? "paused" : read?.error_code === "WORKER_STILL_RUNNING" ? "running"
     : worker.last_run_execution_id && worker.last_run_execution_id !== worker.last_run_settled_execution_id ? "stale"
     : terminal === "aborted" ? "cancelled" : terminal === "security_halt" ? "blocked"
-    : terminal ? "failed" : !worker.last_run_ended_at ? "ready"
+    : opts.launchFailureKind && opts.launchFailureKind !== "retryable" ? "blocked"
+    : opts.launchFailureKind ? "ready" : terminal ? "failed" : !worker.last_run_ended_at ? "ready"
     : read?.success !== true ? "failed" : data?.partial || !text.trim() ? "partial" : "completed"
   const version = `${worker.last_run_ended_at ?? "not_started"}:${terminal ?? "normal"}:${!!worker.paused}:${data?.last_assistant?.id ?? "none"}${worker.last_run_execution_id ? `:${worker.last_run_execution_id}` : ""}`
   const task = result({ task_id: `browser:${worker.id}`, executor: "browser", owner_thread_id: worker.parent_thread_id ?? worker.id,

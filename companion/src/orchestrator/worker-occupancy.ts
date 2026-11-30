@@ -38,6 +38,7 @@ export type WorkerOccupancyStatus =
   | "running"
   | "not_started"
   | "overdue"
+  | "interrupted"
   | "completed"
   | "terminated"
 
@@ -48,6 +49,8 @@ export interface OccupancyWorker {
   created_at?: string
   last_run_ended_at?: string | null
   last_run_terminal?: string | null
+  last_run_execution_id?: string
+  last_run_settled_execution_id?: string
 }
 
 export function workerOccupancyStatus(
@@ -56,6 +59,9 @@ export function workerOccupancyStatus(
 ): WorkerOccupancyStatus {
   if (w.paused) return "paused"
   if (opts.isActive?.(w.id ?? "")) return "running"
+  // A second execution may crash while the previous completion timestamp is
+  // still present. It is interrupted, never completed, but its slot is free.
+  if (w.last_run_execution_id && w.last_run_execution_id !== w.last_run_settled_execution_id) return "interrupted"
   if (!w.last_run_ended_at) {
     // 从未跑过：idle_ttl 宽限内视为新鲜（占）；逾期孤儿让位（#578 D2）。
     // created_at 缺失/不可解析 → fail-closed 视为新鲜（占名额，只收紧不放松）；

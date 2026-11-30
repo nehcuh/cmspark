@@ -914,49 +914,51 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
           // adapter.chatCreate bypassed max_concurrent_multi_agent_llm_loops=5.
           // Cap full → queue (worker waits with brief on disk); slot free → drain.
           kickWorkerChat: ({ threadId, message }) => {
-            if (nativeOwner && !nativeOwner.current()) return
-            const { scheduleWhenLlmSlotAvailable } = require("./orchestrator/llm-loop-gate") as typeof import("./orchestrator/llm-loop-gate")
-            const workerThread = threadManager.get(threadId)
-            scheduleWhenLlmSlotAvailable(workerThread, threadId, async () => {
-              if (nativeOwner && !nativeOwner.current()) return
-              // F1: synchronous require — an `await import` gap let a user
-              // chat.create install its controller first, and the old
-              // install-reuse then double-ran the worker on one signal.
-              const { installKickAbortController, releaseRunController } = require("./llm/active-runs") as typeof import("./llm/active-runs")
-              const controller = installKickAbortController(threadId)
-              if (!controller) {
-                // Another run owns the thread (user manually chatting this
-                // worker). Skip — the brief stays persisted; this kick is
-                // dropped (a later fleet/orchestrator action re-kicks).
-                logger.warn("expert_team.kick_skipped_active", { thread_id: threadId })
-                return
-              }
+            const { scheduleWorkerExecution, runWorkerKick } = require("./orchestrator/worker-lifecycle") as typeof import("./orchestrator/worker-lifecycle")
+            scheduleWorkerExecution(threadManager, threadId, async executionId => {
+              let controller: AbortController | null = null
               try {
-                const { chatCreate } = await import("./llm/adapter")
-                if (nativeOwner && !nativeOwner.current()) return
-                await chatCreate({
-                  threadId,
-                  message,
-                  skillIds: [],
-                  skipUserMessage: true,
-                  config: getConfig().llm,
-                  threadManager,
-                  skillEngine,
-                  historyStore,
-                  sendToExtension: broadcastToClients,
-                  executeTool: bindChatEvidenceScope(executor, threadId),
-                  signal: controller.signal,
+                await runWorkerKick(threadManager, threadId, executionId, async markAdapterEntered => {
+                  if (nativeOwner && !nativeOwner.current()) throw Object.assign(new Error("worker owner stopped"), { name: "AbortError" })
+                  // F1: synchronous require — an `await import` gap let a user
+                  // chat.create install its controller first, and the old
+                  // install-reuse then double-ran the worker on one signal.
+                  const { installKickAbortController, releaseRunController } = require("./llm/active-runs") as typeof import("./llm/active-runs")
+                  const installed = installKickAbortController(threadId)
+                  controller = installed
+                  if (!installed) {
+                    logger.warn("expert_team.kick_skipped_active", { thread_id: threadId })
+                    throw Object.assign(new Error("worker kick superseded by an active run"), { name: "AbortError" })
+                  }
+                  const { chatCreate } = await import("./llm/adapter")
+                  if (nativeOwner && !nativeOwner.current()) throw Object.assign(new Error("worker owner stopped"), { name: "AbortError" })
+                  await chatCreate({
+                    threadId,
+                    message,
+                    skillIds: [],
+                    skipUserMessage: true,
+                    executionId,
+                    onModelToolEntry: markAdapterEntered,
+                    config: getConfig().llm,
+                    threadManager,
+                    skillEngine,
+                    historyStore,
+                    sendToExtension: broadcastToClients,
+                    executeTool: bindChatEvidenceScope(executor, threadId),
+                    signal: installed.signal,
+                  })
+                  // #514: expert-team worker runs bypass the router's run-end
+                  // fleet push — refresh the Glance here (all panels).
+                  const { broadcastFleetSnapshotIfWorkers } = await import("./orchestrator/fleet")
+                  broadcastFleetSnapshotIfWorkers(threadManager, broadcastToClients)
                 })
-                // #514: expert-team worker runs bypass the router's run-end
-                // fleet push — refresh the Glance here (all panels).
-                const { broadcastFleetSnapshotIfWorkers } = await import("./orchestrator/fleet")
-                broadcastFleetSnapshotIfWorkers(threadManager, broadcastToClients)
               } catch (e: any) {
                 logger.warn("expert_team.kick_unhandled", {
                   thread_id: threadId,
                   error: e?.message || String(e),
                 })
               } finally {
+                const { releaseRunController } = require("./llm/active-runs") as typeof import("./llm/active-runs")
                 releaseRunController(threadId, controller)
               }
             })

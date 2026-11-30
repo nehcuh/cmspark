@@ -434,7 +434,8 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       }
       try { await execOpts.kickWorkerChat({ threadId: r.worker.id, message: brief }) }
       catch (error) {
-        if (planned) planRuntime.plannedLaunchFailed(threadManager, String(parentId), r.worker.id, error)
+        const { recordWorkerLaunchFailure } = await import("../orchestrator/worker-lifecycle")
+        recordWorkerLaunchFailure(threadManager, r.worker.id, error)
         return { success: false, error: `worker kick failed: ${String(error)}`, error_code: "SPAWN_KICK_FAILED" }
       }
       const kicked = true
@@ -780,6 +781,8 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         // 「在跑 / 正常收工 / 被处死 / 闲着」，不必再猜。
         last_run_terminal: w.last_run_terminal ?? null,
         last_run_ended_at: w.last_run_ended_at ?? null,
+        last_run_execution_id: w.last_run_execution_id ?? null,
+        last_run_settled_execution_id: w.last_run_settled_execution_id ?? null,
         // 模块自持单调钟（评审 F2），不再注入 once-captured now。
         occupancy: workerOccupancyStatus(w, {
           isActive: (id) => isThreadLlmActive(id),
@@ -793,6 +796,8 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const w = threadManager.get(String(wid)) as any
       if (!w) return { success: false, error: `worker not found: ${wid}` }
       const { listTabLocks } = await import("../orchestrator/tab-lease")
+      const { workerOccupancyStatus } = await import("../orchestrator/worker-occupancy")
+      const isThreadLlmActive = await buildIsThreadLlmActive()
       const locks = listTabLocks().filter((l) => l.holder_thread_id === w.id)
       return {
         success: true,
@@ -806,6 +811,9 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           // #569: 见 list_workers 的同名字段说明。
           last_run_terminal: w.last_run_terminal ?? null,
           last_run_ended_at: w.last_run_ended_at ?? null,
+          last_run_execution_id: w.last_run_execution_id ?? null,
+          last_run_settled_execution_id: w.last_run_settled_execution_id ?? null,
+          occupancy: workerOccupancyStatus(w, { isActive: isThreadLlmActive }),
           tab_locks: locks,
         },
       }
@@ -1071,15 +1079,17 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       }
       const { listWorkers } = await import("../orchestrator/spawn")
       const { multiAgentLlmLoopSnapshot } = await import("../orchestrator/llm-loop-gate")
+      const { workerOccupancyStatus } = await import("../orchestrator/worker-occupancy")
       const workers = listWorkers(threadManager, String(runId))
       const llm = multiAgentLlmLoopSnapshot()
+      const isThreadLlmActive = await buildIsThreadLlmActive()
       return {
         success: true,
         data: {
           poll_only: true,
           note: "wait_workers is poll-only. The parent runtime waits within one request deadline, collects results, and reports available results at the deadline. Later worker terminal states are followed up in the parent chat. Do not poll repeatedly or start replacement workers without confirmation.",
           llm_loops: llm,
-          ...(parentId ? { plan: (await import("../orchestrator/cooperation-plan")).cooperationPlanSnapshot(threadManager, String(parentId), await buildIsThreadLlmActive()) } : {}),
+          ...(parentId ? { plan: (await import("../orchestrator/cooperation-plan")).cooperationPlanSnapshot(threadManager, String(parentId), isThreadLlmActive) } : {}),
           intents_reaped: intentsReaped,
           open_intent_count: openIntents,
           workers: workers.map((w: any) => ({
@@ -1092,6 +1102,9 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
             // 不必再把「空闲」误读成「卡住」（ibg908 就是这么误判的）。
             last_run_terminal: w.last_run_terminal ?? null,
             last_run_ended_at: w.last_run_ended_at ?? null,
+            last_run_execution_id: w.last_run_execution_id ?? null,
+            last_run_settled_execution_id: w.last_run_settled_execution_id ?? null,
+            occupancy: workerOccupancyStatus(w, { isActive: isThreadLlmActive }),
           })),
         },
       }
@@ -1126,11 +1139,20 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           }
         }
       }
+      // Capture and settle E1 before abort can synchronously drain a successor.
+      // Null is a real legacy fence, not an unchecked expectedExecutionId.
+      const expectedExecutionId = w.last_run_execution_id ?? null
+      try {
+        const { settleWorkerExecution } = require("../orchestrator/worker-lifecycle") as typeof import("../orchestrator/worker-lifecycle")
+        settleWorkerExecution(threadManager, String(wid), "aborted", expectedExecutionId)
+      } catch {
+        /* best-effort terminal disclosure; queue cancellation below is authoritative */
+      }
       // #307: worker_cancel is user-initiated — abort + clear queue BEFORE any await,
       // so a finishing chat.create finally cannot drain the queue mid-cancel.
       let nextRunCancelled = 0
       try {
-        const { abortThreadChat } = await import("../llm/active-runs")
+        const { abortThreadChat } = require("../llm/active-runs") as typeof import("../llm/active-runs")
         if (typeof abortThreadChat === "function") {
           nextRunCancelled = abortThreadChat(String(wid), { clearQueue: true }).cancelled
         }

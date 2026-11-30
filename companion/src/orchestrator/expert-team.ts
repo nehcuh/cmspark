@@ -22,6 +22,7 @@ import {
 } from "./spawn"
 import { workerCapUsage } from "./worker-occupancy"
 import { appendCapabilityAudit } from "../packs/audit-log"
+import { recordWorkerLaunchFailure } from "./worker-lifecycle"
 
 export { expertTeamBindingPayload } from "./expert-team-binding"
 
@@ -411,7 +412,7 @@ export function persistWorkerBrief(tm: ThreadManager, workerId: string, brief: s
   return { ok: true }
 }
 
-function invokeKick(kick: KickWorkerChat | undefined, threadId: string, message: string): { ok: true } | { ok: false; error: string } {
+function invokeKick(tm: ThreadManager, kick: KickWorkerChat | undefined, threadId: string, message: string): { ok: true } | { ok: false; error: string } {
   if (typeof kick !== "function") {
     return { ok: false, error: "kickWorkerChat not bound — refusing empty worker" }
   }
@@ -419,6 +420,7 @@ function invokeKick(kick: KickWorkerChat | undefined, threadId: string, message:
     const ret = kick({ threadId, message })
     if (ret && typeof (ret as Promise<void>).then === "function") {
       void (ret as Promise<void>).catch((err: any) => {
+        try { recordWorkerLaunchFailure(tm, threadId, err) } catch { /* preserve the original kick error */ }
         logger.warn("expert_team.kick_unhandled", {
           thread_id: threadId,
           error: err?.message || String(err),
@@ -593,7 +595,7 @@ export async function spawnExpertTeam(opts: {
     if (!persisted.ok) {
       return fail(`spawn_expert_team rolled back: ${persisted.error}`, EMPTY_WORKER_CODE)
     }
-    const kicked = invokeKick(opts.kickWorkerChat, spawned.worker.id, m.brief)
+    const kicked = invokeKick(opts.tm, opts.kickWorkerChat, spawned.worker.id, m.brief)
     if (!kicked.ok) {
       return fail(`spawn_expert_team rolled back: kick failed — ${kicked.error}`, EMPTY_WORKER_CODE)
     }
