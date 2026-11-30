@@ -60,6 +60,20 @@ test("query-only navigation, other tasks and browser adoption during inspection 
   assert.equal(late.calls(), 0)
 })
 
+test("restart drops ownership to retained-uncertain and another execution cannot close the tab", async () => {
+  const f = await fixture()
+  const restarted = new TaskTabs({ tab: async () => ({ id: 17, url: "https://example.test/source", active: false } as chrome.tabs.Tab),
+    remove: async () => { throw new Error("restarted worker must not remove") }, edited: async () => false, busy: () => false })
+  const lost = await restarted.close(17, f.request, owner)
+  assert.equal(lost.success, false)
+  assert.equal(lost.data?.reason, "NOT_OWNED", "a restarted worker cannot prove ownership, so the page stays retained/uncertain")
+  const other = await fixture()
+  const foreign = await other.guard.close(17, other.request, { ...owner, execution_id: "22222222-2222-4222-8222-222222222222" })
+  assert.equal(foreign.success, false)
+  assert.equal(foreign.data?.reason, "NOT_OWNED")
+  assert.equal(other.calls(), 0)
+})
+
 test("a forged owner, missing creation claim, restarted worker or failed close never reports success", async () => {
   const f = await fixture()
   assert.equal((await f.guard.close(17, f.request, { ...owner, thread_id: "other" })).success, false)

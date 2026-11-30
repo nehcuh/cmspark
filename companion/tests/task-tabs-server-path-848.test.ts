@@ -24,6 +24,7 @@ function fixture() {
   const sent: any[] = [], noop = () => {}, ws: any = { readyState: 1, send: (body: string) => sent.push(JSON.parse(body)) }
   const gate = async (x: any) => ({ ok: true, finalParams: x.finalParams })
   let duringDispatch = () => {}
+  const forwarded: any[] = []
   const wire = JSON.parse(fs.readFileSync(path.join(__dirname, "../../tests/fixtures/task-tabs-848.json"), "utf8"))
   const context: any = { Object, Date, JSON, AbortController, require,
     securityConfirmations: {}, randomUUID: () => "synthetic-session", mcpSessionByWs: new Map(),
@@ -38,12 +39,12 @@ function fixture() {
     getWsAuthState: () => ({ authenticated: true, surface: "panel", origin: "chrome-extension://fixture" }),
     WebSocket: { OPEN: 1 }, pickAuthenticatedClientWs: () => ws,
     forwardL1OrUnavailable: async (ctx: any) => ctx.forward({ ws }),
-    forwardToolToExtension: async (ctx: any) => { duringDispatch(); return ctx.toolName === "get_page_text" ? structuredClone(wire.read) : { success: true } },
+    forwardToolToExtension: async (ctx: any) => { forwarded.push(ctx); duringDispatch(); return ctx.toolName === "get_page_text" ? structuredClone(wire.read) : { success: true } },
     getConfigDir: () => root, captureLocalPageResult, resolveEffectiveExecutionPolicy,
   }
   const factory = vm.runInNewContext(source + ";createToolExecutor", context)
-  return { root, parent, sent, execution, context, executor: factory(ws), scope: { kind: "chat" as const, threadId: "worker" },
-    duringDispatch: (fn: () => void) => { duringDispatch = fn }, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
+  return { root, parent, worker, sent, execution, context, executor: factory(ws), scope: { kind: "chat" as const, threadId: "worker" },
+    forwarded: () => forwarded, duringDispatch: (fn: () => void) => { duringDispatch = fn }, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) }
 }
 
 test("automatic final cleanup cannot reopen a running tool card after chat.done", async () => {
@@ -67,6 +68,32 @@ test("actual image-admission phases inherit the current server-owned task contex
     const result = await f.executor("image", "analyze_image", { tabId: 7 }, undefined, { evidenceScope: f.scope })
     assert.equal(result.success, true)
     assert.deepEqual(JSON.parse(JSON.stringify(metadata.taskContext)), { thread_id: "worker", execution_id: f.execution })
+  } finally { f.cleanup() }
+})
+
+test("stale execution cleanup is not wired as the successor's silent internal close", async () => {
+  const f = fixture()
+  try {
+    const successor = "22222222-2222-4222-8222-222222222222"
+    f.worker.last_run_execution_id = successor
+    const args = { tabId: 7, __thread_id: "worker", __task_tab_cleanup: {
+      token: "owned-by-predecessor", navigation_key: "ab".repeat(32), automatic: true } }
+    const result = await f.executor("stale", "close_tab", args, undefined, {
+      evidenceScope: f.scope, taskTabCleanupExecutionId: f.execution })
+    assert.equal(result.success, true, "the shell still forwards; the extension guard, not this stub, decides removal")
+    assert.equal(f.sent.some(frame => frame.type === "tool.start"), true, "a predecessor cleanup id must not suppress the successor's tool event")
+    const ctx = f.forwarded().at(-1)
+    assert.equal(ctx.taskContext.execution_id, successor, "task context stays the live execution, so the old claim fails the ownership guard")
+    assert.equal(ctx.taskContext.thread_id, "worker")
+    assert.equal(ctx.finalParams.__task_tab_cleanup.token, "owned-by-predecessor")
+    assert.equal(ctx.finalParams.__task_tab_cleanup.automatic, true, "cleanup stays on the guarded close path instead of an unguarded remove")
+    const cancelled = AbortSignal.abort()
+    f.sent.length = 0
+    const blocked = await f.executor("aborted", "close_tab", args, cancelled, {
+      evidenceScope: f.scope, taskTabCleanupExecutionId: successor })
+    assert.equal(blocked.success, false)
+    assert.match(blocked.error, /cancelled before dispatch/)
+    assert.equal(f.forwarded().length, 1, "an aborted signal never reaches the extension; automatic cleanup must not pass it")
   } finally { f.cleanup() }
 })
 

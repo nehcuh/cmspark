@@ -695,10 +695,13 @@ export async function chatCreate(params: ChatCreateParams) {
         }
       : executeToolInner
 
+  const taskRunIdentity = () => runTerminalEpochIsCurrent(threadId, runEpoch) &&
+    threadManager.get(threadId)?.last_run_execution_id === executionId &&
+    resolveEffectiveExecutionPolicy(threadId, id => threadManager.get(id)) !== "plan_readonly"
   const taskBrowserTabs = new TaskBrowserTabs({ dataDir: getConfigDir(), threadId, executionId, execute: executeTool,
-    current: () => !signal?.aborted && runTerminalEpochIsCurrent(threadId, runEpoch) &&
-      threadManager.get(threadId)?.last_run_execution_id === executionId &&
-      resolveEffectiveExecutionPolicy(threadId, id => threadManager.get(id)) !== "plan_readonly" })
+    current: () => !signal?.aborted && taskRunIdentity(),
+    // #939: cancel aborts `signal` but this execution still owns its captured tabs.
+    sameExecution: taskRunIdentity })
   executeTool = taskBrowserTabs.execute
 
   // Crash leftovers: splice INTERRUPTED after the unpaired assistant BEFORE
@@ -3014,7 +3017,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   } finally {
     if (runStats && signal?.aborted) runStats.terminal = "aborted"
     try {
-      const tabs = await taskBrowserTabs.finish(!signal?.aborted && runStats.terminal === null)
+      // #939: success, failure, round_limit and cancel attempt owned-tab cleanup
+      // once. sameExecution refuses a superseded run; abort is not a skip.
+      const tabs = await taskBrowserTabs.finish()
       if (tabs.closed || tabs.retained) logger.info("browser.task_tabs_settled", { thread_id: threadId, execution_id: executionId, ...tabs })
     } catch { logger.warn("browser.task_tabs_cleanup_failed", { thread_id: threadId, execution_id: executionId }) }
     // Cancellation can arrive while cleanup is awaited. Re-read the signal

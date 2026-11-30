@@ -59,8 +59,17 @@ const pageChanges = new Set(["navigate", "set_tab_url", "click", "dblclick", "ty
 export class TaskBrowserTabs {
   private entries = new Map<number, Entry>()
   private store: EvidenceStore
-  constructor(private opts: { dataDir: string; threadId: string; executionId: string; execute: Execute; current(): boolean }) {
+  constructor(private opts: {
+    dataDir: string; threadId: string; executionId: string; execute: Execute; current(): boolean
+    /** Run/execution identity, without treating user-cancel abort as loss of ownership. */
+    sameExecution?(): boolean
+  }) {
     this.store = new EvidenceStore(opts.dataDir, { kind: "chat", threadId: opts.threadId })
+  }
+
+  /** Superseded executions must not close a successor's tabs. Abort alone does not. */
+  private identity(): boolean {
+    return (this.opts.sameExecution ?? this.opts.current)()
   }
 
   private save(entry: Entry, patch: Partial<TaskPage> = {}) {
@@ -117,14 +126,23 @@ export class TaskBrowserTabs {
   private async close(id: string, entry: Entry, automatic: boolean, signal?: AbortSignal, invokeOpts?: ToolExecuteInvokeOpts): Promise<Result> {
     const retained = (reason: string): Result => ({ success: false, error: "TASK_TAB_RETAINED: " + reason,
       data: { error_code: "TASK_TAB_RETAINED", reason } })
-    if (!this.opts.current() || signal?.aborted) return retained("RUN_NO_LONGER_CURRENT")
+    // #939: user cancel aborts the run signal, but that must not skip an owned
+    // automatic close. Explicit in-flight tool calls still honor their signal.
+    // A superseded execution (identity mismatch) never dispatches.
+    if (!this.identity() || (!automatic && (signal?.aborted || !this.opts.current()))) return retained("RUN_NO_LONGER_CURRENT")
     // Evidence/association must be durable BEFORE any close dispatch, including explicit release of an unread tab.
     try { this.save(entry, { state: "closing", reason: automatic ? "task_finished" : "explicit_release" }) }
     catch { return retained("SOURCE_ARCHIVE_FAILED") }
+    if (!this.identity()) {
+      try { this.save(entry, { state: "retained", reason: "RUN_NO_LONGER_CURRENT" }) } catch { /* closing stays the uncertain receipt */ }
+      entry.ready = false
+      return retained("RUN_NO_LONGER_CURRENT")
+    }
     let result: Result
     try {
       result = await this.opts.execute(id, "close_tab", { tabId: entry.page.tab_id, __thread_id: this.opts.threadId,
-        __task_tab_cleanup: { token: entry.token, navigation_key: entry.navigationKey, automatic } }, signal,
+        __task_tab_cleanup: { token: entry.token, navigation_key: entry.navigationKey, automatic } },
+        automatic ? undefined : signal,
         { ...invokeOpts, ...(automatic ? { taskTabCleanupExecutionId: this.opts.executionId } : {}) })
     } catch {
       result = retained("CLOSE_ACKNOWLEDGEMENT_MISSING")
@@ -143,11 +161,13 @@ export class TaskBrowserTabs {
     return result
   }
 
-  async finish(successful: boolean): Promise<{ closed: number; retained: number }> {
+  async finish(_successful?: boolean): Promise<{ closed: number; retained: number }> {
     const summary = { closed: 0, retained: 0 }
-    if (!successful || !this.opts.current()) return summary
+    // Success, failure, round_limit and cancel each attempt once. The flag no
+    // longer skips; only a mismatched run/execution identity does.
+    if (!this.identity()) return summary
     for (const entry of [...this.entries.values()]) {
-      if (!this.opts.current()) break
+      if (!this.identity()) break
       if (!entry.ready) {
         try { this.save(entry, { state: "retained", reason: "NO_SAVED_CURRENT_EVIDENCE" }) } catch { /* tab stays open */ }
         summary.retained++
