@@ -1,14 +1,16 @@
 # 版本与交付状态
 
-源码开发版本 **1.13.3（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.13.3（已于 2026-11-30 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.13.3 发布准备
+## 1.13.3 正式发布
+
+2026-11-30 发布。标签 `v1.13.3` 指向主线提交 `48abbdf9`。[PR #932](https://github.com/nehcuh/cmspark/pull/932) 的 13 项检查、合并后[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/46286469194)、[三平台发布预演](https://github.com/nehcuh/cmspark/actions/runs/46286515055)与[六平台安装器预演](https://github.com/nehcuh/cmspark/actions/runs/46286520737)均通过。[正式 Release 构建](https://github.com/nehcuh/cmspark/actions/runs/46317148656)与[同标签安装器构建](https://github.com/nehcuh/cmspark/actions/runs/46319066350)通过。
+
+已逐项核对 **19 项公开附件**的本机字节数、SHA-256 与 GitHub 摘要，覆盖 macOS、Windows、Linux 的 x64 和 ARM64 安装包以及 Chrome 扩展；`SHA256SUMS-INSTALLERS.txt` 的 18 条记录与其余 18 项附件逐项一致。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.13.3) · [SHA-256 清单](https://github.com/nehcuh/cmspark/releases/download/v1.13.3/SHA256SUMS-INSTALLERS.txt)
 
 桌面最大权限确认语在比较与提交前进行 NFC 规范化并去除首尾空白，中文输入法 composition 结束时同步输入值。授权弹窗对授权范围未返回、无符合条件应用、缺少发图接收模型、无人值守已武装及确认语不符显示对应阻塞原因；打开弹窗和设置时刷新授权状态，授权失败保留实际原因并引导重新打开刷新。
 
 快速对话改用无浏览器、桌面或其他执行工具的独立提示，不再伪装可用工具或声称已执行外部动作。发送与停止增加超时处理，编辑重发和新建分支采用有界等待；迟到的旧停止回包不会误结束后续运行，停止结果未确认时不会被旧 idle 回包解除忙碌状态。消息列表支持复制、编辑重发和新建分支，运行中可停止；编辑草稿在轮询、流式刷新及结果未确认期间保留，权威运行或历史变更后才清理，并补充消息操作、编辑状态与触屏布局 UI。
-
-本段只记录源码发布准备，不表示 1.13.3 的 CI、正式发行构建、安装包或发布资产已经验收。
 
 ## 1.13.2 正式发布
 
