@@ -182,6 +182,8 @@ package-linux-rpm-arm64: build
 	@bash scripts/package.sh linux-arm64
 	@bash scripts/build-linux-rpm.sh linux-arm64
 
-package-chrome-extension: $(EXTENSION_STAMP)
+package-chrome-extension: $(COMPANION_STAMP) $(EXTENSION_STAMP)
+	@bash scripts/fast-gate.sh
+	@cd chrome-extension && npm test
 	@cd chrome-extension && npm run build
 	@bash scripts/package-chrome-extension.sh

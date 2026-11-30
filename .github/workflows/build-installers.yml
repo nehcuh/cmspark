@@ -10,8 +10,31 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    name: Fast gate (preflight)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            companion/package-lock.json
+            chrome-extension/package-lock.json
+      - name: Install fast-gate dependencies
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          cd companion && npm ci
+          cd ../chrome-extension && npm ci
+      - name: Fast gate (version, generated outputs, architecture, UI, audits)
+        shell: bash
+        run: bash scripts/fast-gate.sh
+
   desktop:
     name: Build ${{ matrix.platform }}
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
@@ -188,8 +211,22 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-          cache-dependency-path: chrome-extension/package-lock.json
-      - run: cd chrome-extension && npm ci && npm run build
+          cache-dependency-path: |
+            companion/package-lock.json
+            chrome-extension/package-lock.json
+      - name: Install standalone fast-gate dependencies
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          cd companion && npm ci
+          cd ../chrome-extension && npm ci
+      - name: Fast gate (version, generated outputs, architecture, UI, audits)
+        shell: bash
+        run: bash scripts/fast-gate.sh
+      - name: Test standalone Chrome extension
+        run: cd chrome-extension && npm test
+      - name: Build standalone Chrome extension production bundle
+        run: cd chrome-extension && npm run build
       - run: bash scripts/package-chrome-extension.sh
       - uses: actions/upload-artifact@v4
         with:
