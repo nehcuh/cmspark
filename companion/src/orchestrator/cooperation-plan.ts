@@ -26,7 +26,8 @@ export const reviewInput = z.object({ plan_id: id, task_id: id, source_version: 
   conflicts: z.array(text).max(8),
 })
 type Decision = z.infer<typeof reviewInput>["criteria"][number] & { source_version: string; attempt: number }
-type Attempt = { number: number; worker_id: string; process_id: string; started_at: string; result?: CooperationResult; launch_error?: string }
+export type LaunchFailureKind = "retryable" | "auth" | "refused" | "aborted" | "security_halt"
+type Attempt = { number: number; worker_id: string; process_id: string; started_at: string; result?: CooperationResult; launch_error?: string; launch_failure_kind?: LaunchFailureKind; execution_id?: string }
 type McpBinding = { server_name: string; tool_name: string; identity: string }
 export type PlannedTask = z.infer<typeof planInput>["tasks"][number] & {
   attempts: Attempt[]; decisions: Decision[]; conflicts: string[]
@@ -164,7 +165,11 @@ function runtimeStatus(tm: ThreadManager, task: PlannedTask, isActive: Active) {
   if (worker?.last_run_execution_id && worker.last_run_execution_id !== worker.last_run_settled_execution_id) return "interrupted"
   if (worker?.last_run_terminal === "aborted") return "cancelled"
   if (worker?.last_run_terminal === "security_halt") return "blocked"
-  if (attempt.launch_error) return "failed"
+  if (attempt.launch_error) {
+    if (attempt.launch_failure_kind === "aborted") return "cancelled"
+    if (attempt.launch_failure_kind && attempt.launch_failure_kind !== "retryable") return "blocked"
+    return "failed"
+  }
   if (attempt.result && !sourceIsCurrent(tm, attempt.result)) return "needs_collection"
   if (attempt.result && !["ready", "running"].includes(attempt.result.status)) return attempt.result.status
   if (worker?.last_run_ended_at) return "needs_collection"
@@ -234,12 +239,43 @@ export function bindPlannedWorker(tm: ThreadManager, ownerId: string, params: Re
   return { attempt: attempt.number, missing: missing(tm, task, isActive), input_refs: task.input_refs }
 }
 
-export function plannedLaunchFailed(tm: ThreadManager, ownerId: string, workerId: string, error: unknown) {
-  const plan = owner(tm, ownerId).cooperation_plan
+export function plannedExecutionStarted(tm: ThreadManager, ownerId: string, workerId: string, executionId: string) {
+  const plan = tm.get(ownerId)?.cooperation_plan
   if (!plan) return
-  write(tm, ownerId, { ...plan, tasks: plan.tasks.map(t => latest(t)?.worker_id !== workerId ? t : {
-    ...t, attempts: t.attempts.map(a => a.worker_id === workerId ? { ...a, launch_error: String(error).slice(0, 500) } : a),
-  }) })
+  let changed = false
+  const next = { ...plan, tasks: plan.tasks.map(t => latest(t)?.worker_id !== workerId ? t : {
+    ...t, attempts: t.attempts.map(a => {
+      if (a.worker_id !== workerId || a.execution_id === executionId) return a
+      if (a.execution_id) throw new Error("planned worker execution belongs to a stale kick")
+      changed = true
+      return { ...a, execution_id: executionId }
+    }),
+  }) }
+  if (changed) write(tm, ownerId, next)
+}
+
+export function plannedLaunchFailed(
+  tm: ThreadManager,
+  ownerId: string,
+  workerId: string,
+  error: unknown,
+  opts: { executionId?: string; kind?: LaunchFailureKind } = {},
+) {
+  const plan = tm.get(ownerId)?.cooperation_plan
+  if (!plan) return
+  let changed = false
+  const next = { ...plan, tasks: plan.tasks.map(t => latest(t)?.worker_id !== workerId ? t : {
+    ...t, attempts: t.attempts.map(a => {
+      if (a.worker_id !== workerId || (opts.executionId && a.execution_id && a.execution_id !== opts.executionId)) return a
+      changed = true
+      return { ...a,
+        ...(opts.executionId ? { execution_id: opts.executionId } : {}),
+        launch_error: String(error instanceof Error ? error.message : error).slice(0, 500),
+        launch_failure_kind: opts.kind ?? "retryable",
+      }
+    }),
+  }) }
+  if (changed) write(tm, ownerId, next)
 }
 
 /** Used before Board merge, not merely after recording the merged result. */
@@ -310,10 +346,14 @@ export function cooperationPlanSnapshot(tm: ThreadManager, ownerId: string, isAc
     try { assertRequiredCapabilities(tm, ownerId, task, tools) } catch { capable = false }
     const ready = !stale && !stopped && !done && !blockedBy.length && capable && task.attempts.length < 3 &&
       !needsReview && ["pending", "failed", "partial", "interrupted", "completed"].includes(state)
+    const launchKind = latest(task)?.launch_error ? latest(task)?.launch_failure_kind ?? "retryable" : undefined
+    const launchRetryable = launchKind === "retryable" && ready
     return { ...task, attempts: task.attempts.map(attempt => ({ ...attempt,
       ...(attempt.result ? { result: clampPlannedRecovery(tm, ownerId, attempt.result) } : {}) })),
       runtime_status: state, accepted: done, missing: missing(tm, task, isActive), blocked_by: blockedBy,
       next_attempt: task.attempts.length + 1,
+      ...(launchKind ? { launch_retry: { kind: launchKind, retryable: launchRetryable,
+        automatic: false as const, requires_confirmation: launchRetryable } } : {}),
       required_capabilities_available: capable, ready, attempts_remaining: Math.max(0, 3 - task.attempts.length),
       next_action: done ? "reuse_accepted_result" : ready ? "spawn_worker_after_confirmation" : needsReview ? "review_result" : state === "needs_collection" ? "collect_handback" : "resolve_blocker_or_wait" }
   })

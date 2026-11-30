@@ -21,6 +21,7 @@ export function fleetRecovery(status: string): string {
     case "partial_report": return "只收到局部报告；明确已完成范围，缩小到缺失内容后再请求重试。"
     case "collection_failed": return "结果读取失败；先检查返回错误，再请求重新收集，避免重复执行已完成任务。"
     case "stale": return "任务归属或运行版本已变更；先查看当前任务状态，再收集对应结果，避免沿用旧任务 ID。"
+    case "interrupted": return "新一轮执行未正常结束；上一轮报告已失效，请检查中断原因后再请求恢复。"
     case "waiting_timeout": return "子任务仍在运行；可以继续等待或取消，避免重复派发同一任务。"
     default: return "检查返回内容；如有缺失，明确缺口后再请求补充。"
   }
@@ -77,7 +78,8 @@ export async function superviseFleet(opts: {
       const epoch = fleetWorkerEpoch(w)
       const paused = !!w.paused
       if (epochs[w.id] === epoch) continue
-      let status = w.paused ? "paused" : !w.last_run_ended_at ? "not_started" : w.last_run_terminal ?? "completed"
+      const executionInterrupted = !!w.last_run_execution_id && w.last_run_execution_id !== w.last_run_settled_execution_id
+      let status = w.paused ? "paused" : executionInterrupted ? "interrupted" : !w.last_run_ended_at ? "not_started" : w.last_run_terminal ?? "completed"
       let handback: unknown
       try { handback = await opts.collect(w.id) }
       catch (error) { handback = { success: false, error: error instanceof Error ? error.message : String(error) } }

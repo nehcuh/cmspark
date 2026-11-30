@@ -1123,7 +1123,17 @@ export async function collectWorkerHandback(
   const read = await collectWorkerHandbackRaw(tm, { ...opts, sourceStillCurrent })
   const worker = tm.get(opts.workerId)
   if (version && read.data) {
-    const task = browserTaskResult(version, read)
+    const plannedAttempt = version.parent_thread_id
+      ? tm.get(version.parent_thread_id)?.cooperation_plan?.tasks.map(task => task.attempts.at(-1))
+        .find(attempt => attempt?.worker_id === version.id)
+      : undefined
+    const launchFailureKind = plannedAttempt?.launch_error &&
+      (!plannedAttempt.execution_id || plannedAttempt.execution_id === version.last_run_execution_id)
+      ? plannedAttempt.launch_failure_kind ?? "retryable" : undefined
+    // A launch failure has a terminal runtime stamp but no executed model/tool
+    // report. Keep the established unexecuted handback semantics; the plan's
+    // Attempt remains the failed/blocked runtime authority.
+    const task = browserTaskResult(version, read, { launchFailureKind })
     const stable = opts.sourceStillCurrent?.() !== false && !!worker && worker.parent_thread_id === version.parent_thread_id && worker.orchestrator_run_id === version.orchestrator_run_id &&
       worker.agent_role === version.agent_role &&
       worker.last_run_execution_id === version.last_run_execution_id && worker.last_run_settled_execution_id === version.last_run_settled_execution_id &&

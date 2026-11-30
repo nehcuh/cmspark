@@ -208,6 +208,10 @@ interface ChatCreateParams {
   sendToExtension: (data: any) => void
   executeTool: ToolExecutorFn
   signal?: AbortSignal
+  /** Trusted worker-kick execution claimed before queueing; never a model/WS field. */
+  executionId?: string
+  /** Trusted worker-kick boundary: fires immediately before model/tool execution. */
+  onModelToolEntry?: () => void
   /** Authenticated local panel only; never deserialized from chat/model parameters. */
   desktopVisionOwner?: () => boolean
   /** Trusted native router continuation check; never a renderer/message field. */
@@ -640,37 +644,37 @@ function usageRoute(config: LlmConfig, threadId: string) {
 
 export async function chatCreate(params: ChatCreateParams) {
   const { threadId, message, skillIds, knowledgeIds, knowledgeDescriptionOnly, knowledgeMode, knowledgeSmartMatch, knowledgeRouteByGroup, fileContents, imageAttachments, reservedUserMessageId, clientMessageId, config, threadManager, skillEngine, historyStore, sendToExtension, signal, skipUserMessage, contextRefsSegment, hostname } = params
+  const executionId = params.executionId ?? randomUUID()
+  let runEpoch = 0
+  // L-2 (#388): reset the caller-owned run-outcome accumulator (observation only).
+  // Worker kick paths omit runStats, so keep the existing local fallback.
+  const runStats: RunStats =
+    params.runStats ?? { toolCalls: 0, closingTurnToolCalls: 0, totalTokens: 0, terminal: null }
+  runStats.toolCalls = 0
+  runStats.closingTurnToolCalls = 0
+  runStats.totalTokens = 0
+  runStats.terminal = null
+  try {
   params.assertCurrentRun?.()
   const startingThread = threadManager.get(threadId)
   if (startingThread?.worker_released_at) throw new Error("子任务已回收，历史记录仍可查看")
+  if (params.executionId && startingThread?.last_run_settled_execution_id === executionId) {
+    throw Object.assign(new Error("worker execution was settled before adapter entry"), { name: "AbortError" })
+  }
+  if (params.executionId && startingThread?.last_run_execution_id !== executionId) {
+    throw Object.assign(new Error("worker execution was superseded before adapter entry"), { name: "AbortError" })
+  }
   // Before any await. A successor can start once this function yields; if the
   // claim happened later, the older run could become "latest" and overwrite.
-  const runEpoch = claimRunTerminalEpoch(threadId)
+  runEpoch = claimRunTerminalEpoch(threadId)
   // Persist before any await: old successful reports cannot survive a crashed rerun
   // as if they were produced by the new execution.
-  const executionId = randomUUID()
   const promptCacheKey = createHash("sha256").update("cmspark-chat\0").update(threadId).digest("hex")
   threadManager.update(threadId, { last_run_execution_id: executionId,
     ...(startingThread?.worker_release ? { worker_release: null } : {}) })
   const pendingFollowup = startingThread?.fleet_followup
   if (pendingFollowup && pendingFollowup.run_id === startingThread?.orchestrator_run_id) {
     armFleetFollowup(threadManager, threadId, executionId, pendingFollowup.pending, config, pendingFollowup)
-  }
-  // L-2 (#388): reset the caller-owned run-outcome accumulator (observation only).
-  //
-  // #569: **本地兜底**。`params.runStats` 是调用方**可选**传入的：router 的三条路径都传
-  // （`message-router.ts:1369/1958/2362`），但 worker 的 kick 路径**不传** ——
-  // `server.ts:789` 在 kick 回调里直接 `await chatCreate(...)`，压根不经过 router 的
-  // `case "chat.create"`。所以不能只依赖它：没传就在这里自建一份，让下面 12 处
-  // `if (runStats) runStats.terminal = …` 一律生效，finally 才拿得到终值。
-  // （评审 claude 以编译产物 grep + 控制流穷尽证实了 kick 路径确实绕过 router。）
-  const runStats: RunStats =
-    params.runStats ?? { toolCalls: 0, closingTurnToolCalls: 0, totalTokens: 0, terminal: null }
-  if (runStats) {
-    runStats.toolCalls = 0
-    runStats.closingTurnToolCalls = 0
-    runStats.totalTokens = 0
-    runStats.terminal = null
   }
   const cw = effectiveContextWindow(params.config.context_window)
   if (cw.floored) {
@@ -1559,6 +1563,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       worker.orchestrator_run_id === parent.orchestrator_run_id
   }
 
+  // Everything above is launch preparation. From this point an error may belong
+  // to an already-entered model/tool execution and must not become launch_error.
+  params.onModelToolEntry?.()
   try {
   const assessmentTools = computeWorkerWhitelist({ parentWhitelist: workerParentCapabilityWhitelist(thread), roleAllow: null })
   if (assessmentTools.length && shouldAssessFleetTask({ surface: params.surface, role: thread?.agent_role ?? undefined,
@@ -3010,6 +3017,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       const tabs = await taskBrowserTabs.finish(!signal?.aborted && runStats.terminal === null)
       if (tabs.closed || tabs.retained) logger.info("browser.task_tabs_settled", { thread_id: threadId, execution_id: executionId, ...tabs })
     } catch { logger.warn("browser.task_tabs_cleanup_failed", { thread_id: threadId, execution_id: executionId }) }
+    // Cancellation can arrive while cleanup is awaited. Re-read the signal
+    // before deriving the terminal value from this run's final observable state.
+    if (runStats && signal?.aborted) runStats.terminal = "aborted"
     // #569: run 终值落盘。此处是**唯一覆盖全部 run 路径**的位置 ——
     // router 的 chat.create / chat.regenerate / file.upload 与 server 的 worker kick
     // （`server.ts:789` 直接调本函数、不过 router）都收口到这一个 finally。
@@ -3020,18 +3030,23 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     // 落盘失败绝不允许影响 run 的收尾，故吞掉异常只记日志。
     // 比较和写入在同一同步段：后任 chatCreate 已领到更新的 epoch 时，本段不再写。
     if (runEpoch !== 0 && runTerminalEpochIsCurrent(threadId, runEpoch)) {
-    try {
-      threadManager.update(threadId, {
-        last_run_terminal: runStats.terminal,
-        last_run_ended_at: new Date().toISOString(),
-        last_run_settled_execution_id: executionId,
-      })
-    } catch (termErr: any) {
-      logger.warn("run.terminal_persist_failed", {
-        thread_id: threadId,
-        error: termErr?.message || String(termErr),
-      })
-    }
+      try {
+        // Cleanup may have settled or superseded this execution. Re-read both
+        // fences in the same synchronous segment as the terminal write.
+        const current = threadManager.get(threadId)
+        if (current?.last_run_execution_id === executionId && current.last_run_settled_execution_id !== executionId) {
+          threadManager.update(threadId, {
+            last_run_terminal: runStats.terminal,
+            last_run_ended_at: new Date().toISOString(),
+            last_run_settled_execution_id: executionId,
+          })
+        }
+      } catch (termErr: any) {
+        logger.warn("run.terminal_persist_failed", {
+          thread_id: threadId,
+          error: termErr?.message || String(termErr),
+        })
+      }
     }
     if (!signal?.aborted) {
       // Normal (non-abort) finish: steers that arrived during the final streaming
@@ -3067,6 +3082,30 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     }
     // Abort/supersede: abortThreadChat drops all steers. Skip here so a
     // superseded predecessor cannot wipe successor steers enqueued during drain.
+  }
+  } catch (entryErr: any) {
+    // The model/tool loop above has its own catch/finally. This outer boundary
+    // covers every failure before that try (context construction, persistence,
+    // provider setup) without reclassifying an adapter-entered launch error.
+    if (runEpoch !== 0 && runTerminalEpochIsCurrent(threadId, runEpoch)) {
+      try {
+        const current = threadManager.get(threadId)
+        if (current?.last_run_execution_id === executionId && current.last_run_settled_execution_id !== executionId) {
+          if (!runStats.terminal) runStats.terminal = entryErr?.name === "AbortError" ? "aborted" : "error"
+          threadManager.update(threadId, {
+            last_run_terminal: runStats.terminal ?? "error",
+            last_run_ended_at: new Date().toISOString(),
+            last_run_settled_execution_id: executionId,
+          })
+        }
+      } catch (terminalError: any) {
+        logger.warn("run.pre_entry_terminal_persist_failed", {
+          thread_id: threadId,
+          error: terminalError?.message || String(terminalError),
+        })
+      }
+    }
+    throw entryErr
   }
 }
 

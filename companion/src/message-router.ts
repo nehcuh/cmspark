@@ -2138,6 +2138,13 @@ async function dispatchMessage(
       // #291: honesty — record whether a controller actually existed, clear
       // the nextRun queue (a user stop must never silently revive the thread),
       // and log every abort so clicks are traceable after the fact.
+      const expectedExecutionId = services.threadManager.get(rest.thread_id)?.last_run_execution_id ?? null
+      try {
+        const { settleWorkerExecution } = require("./orchestrator/worker-lifecycle") as typeof import("./orchestrator/worker-lifecycle")
+        settleWorkerExecution(services.threadManager, rest.thread_id, "aborted", expectedExecutionId)
+      } catch {
+        /* best-effort terminal disclosure */
+      }
       const { stopped, cancelled } = abortThreadChat(rest.thread_id, { clearQueue: true })
       const { cancelFleetFollowup } = require("./orchestrator/fleet-continuity") as typeof import("./orchestrator/fleet-continuity")
       cancelFleetFollowup(services.threadManager, rest.thread_id)
@@ -4571,6 +4578,13 @@ async function dispatchMessage(
         if (cancelDeferredLlmKick(w.id)) cancelledKick.set(w.id, (cancelledKick.get(w.id) ?? 0) + 1)
       }
       for (const w of targets) {
+        const expectedExecutionId = threadManager.get(w.id)?.last_run_execution_id ?? null
+        try {
+          const { settleWorkerExecution } = require("./orchestrator/worker-lifecycle") as typeof import("./orchestrator/worker-lifecycle")
+          settleWorkerExecution(threadManager, w.id, "aborted", expectedExecutionId)
+        } catch {
+          /* best-effort terminal disclosure; queue cancellation below is authoritative */
+        }
         // #307: user stop — clear the worker's nextRun so it never drains later.
         const { cancelled: nextRunCancelled } = abortThreadChat(w.id, { clearQueue: true })
         // L-2 (#388): fleet.stop_all is a user stop — STOPPED_USER on any
@@ -4619,6 +4633,13 @@ async function dispatchMessage(
       if (threadManager.get(String(rest.worker_id))?.worker_released_at) return { type: "error", error: "WORKER_RELEASED" }
       const w = threadManager.update(String(rest.worker_id), { paused: true } as any)
       if (!w) return { type: "error", error: "worker not found" }
+      const expectedExecutionId = w.last_run_execution_id ?? null
+      try {
+        const { settleWorkerExecution } = require("./orchestrator/worker-lifecycle") as typeof import("./orchestrator/worker-lifecycle")
+        settleWorkerExecution(threadManager, String(rest.worker_id), "aborted", expectedExecutionId)
+      } catch {
+        /* best-effort terminal disclosure */
+      }
       // #307: user stop — pause must clear the queue, not defer it to a later drain.
       const { stopped, cancelled } = abortThreadChat(String(rest.worker_id), { clearQueue: true })
       logger.info("worker.pause", {

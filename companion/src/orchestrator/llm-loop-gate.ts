@@ -77,9 +77,16 @@ export function scheduleWhenLlmSlotAvailable(
   thread: unknown,
   threadId: string,
   run: () => Promise<void>,
+  opts: { onAccepted?: () => void } = {},
 ): { started: boolean; queued: boolean; active: number; cap: number } {
   const counted = thread ?? { agent_role: "worker" }
   const id = String(threadId || "")
+  let accepted = false
+  const accept = () => {
+    if (accepted) return
+    opts.onAccepted?.()
+    accepted = true
+  }
   if (holders.has(id)) {
     return {
       started: true,
@@ -90,30 +97,38 @@ export function scheduleWhenLlmSlotAvailable(
   }
   const gate = tryAcquireMultiAgentLlmLoop(counted, id)
   if (gate.ok) {
-    // F1: a free slot does not mean a free thread — same probe discipline as
-    // drain. If the user's run owns this thread, queue and hand the slot back
-    // (startDeferredRun would install-refuse and silently drop the kick).
-    if (isThreadRunActiveProbe?.(id)) {
-      if (!deferredKickQueue.some((q) => q.threadId === id)) {
-        deferredKickQueue.push({ threadId: id, thread: counted, run })
+    try {
+      // F1: a free slot does not mean a free thread — same probe discipline as
+      // drain. If the user's run owns this thread, queue and hand the slot back
+      // (startDeferredRun would install-refuse and silently drop the kick).
+      if (isThreadRunActiveProbe?.(id)) {
+        if (!deferredKickQueue.some((q) => q.threadId === id)) {
+          accept()
+          deferredKickQueue.push({ threadId: id, thread: counted, run })
+        }
+        releaseMultiAgentLlmLoop(id)
+        return {
+          started: false,
+          queued: true,
+          active: holders.size,
+          cap: ORCHESTRATOR_CAPS.max_concurrent_multi_agent_llm_loops,
+        }
       }
-      releaseMultiAgentLlmLoop(id)
+      accept()
+      startDeferredRun({ threadId: id, thread: counted, run })
       return {
-        started: false,
-        queued: true,
+        started: true,
+        queued: false,
         active: holders.size,
         cap: ORCHESTRATOR_CAPS.max_concurrent_multi_agent_llm_loops,
       }
-    }
-    startDeferredRun({ threadId: id, thread: counted, run })
-    return {
-      started: true,
-      queued: false,
-      active: holders.size,
-      cap: ORCHESTRATOR_CAPS.max_concurrent_multi_agent_llm_loops,
+    } catch (error) {
+      releaseMultiAgentLlmLoop(id)
+      throw error
     }
   }
   if (!deferredKickQueue.some((q) => q.threadId === id)) {
+    accept()
     deferredKickQueue.push({ threadId: id, thread: counted, run })
   }
   return {
