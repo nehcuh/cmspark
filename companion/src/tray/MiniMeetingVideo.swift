@@ -3,6 +3,43 @@ import AVFoundation
 import ScreenCaptureKit
 import WebKit
 
+enum MiniMeetingVideoSource: String {
+  case monitor
+  case window
+
+  @available(macOS 14, *)
+  var contentStyle: SCShareableContentStyle { self == .monitor ? .display : .window }
+
+  @available(macOS 14, *)
+  var pickerModes: SCContentSharingPickerMode { self == .monitor ? [.singleDisplay] : [.singleWindow] }
+}
+
+@available(macOS 14, *)
+func miniMeetingVideoSource(for style: SCShareableContentStyle) -> MiniMeetingVideoSource? {
+  switch style {
+  case .display: return .monitor
+  case .window: return .window
+  default: return nil
+  }
+}
+
+func miniMeetingRequestedSource(_ value: String?) -> MiniMeetingVideoSource? {
+  MiniMeetingVideoSource(rawValue: value ?? "monitor")
+}
+
+func miniMeetingMessageKeys(name: String, action: String) -> (allowed: Set<String>, required: Set<String>)? {
+  let base: Set<String> = ["action", "meeting", "capture"]
+  switch (name, action) {
+  case ("meetingFiles", "reveal"):
+    let keys = base.union(["ext"]); return (keys, keys)
+  case ("meetingVideo", "choose"):
+    return (base.union(["source"]), base)
+  case ("meetingVideo", "start"), ("meetingVideo", "stop"):
+    return (base, base)
+  default: return nil
+  }
+}
+
 // The page supplies meeting and capture identifiers. All file locations are derived here.
 final class MiniMeetingFiles: NSObject, WKScriptMessageHandlerWithReply {
   weak var page: WKWebView?
@@ -32,6 +69,11 @@ final class MiniMeetingFiles: NSObject, WKScriptMessageHandlerWithReply {
           let capture = body["capture"], UUID(uuidString: capture) != nil else {
       replyHandler(nil, "无效的会议请求"); return
     }
+    let keys = Set(body.keys)
+    guard let contract = miniMeetingMessageKeys(name: message.name, action: action),
+          keys.isSubset(of: contract.allowed), contract.required.isSubset(of: keys) else {
+      replyHandler(nil, "无效的会议请求参数"); return
+    }
     let home = FileManager.default.homeDirectoryForCurrentUser
     let root = ProcessInfo.processInfo.environment["CMSPARK_DATA_DIR"].map { URL(fileURLWithPath: $0) }
       ?? home.appendingPathComponent(".cmspark-agent")
@@ -44,7 +86,11 @@ final class MiniMeetingFiles: NSObject, WKScriptMessageHandlerWithReply {
     }
     if #available(macOS 15, *), message.name == "meetingVideo", let recorder = video as? MiniMeetingVideo {
       switch action {
-      case "choose": recorder.choose(capture, page: page, reply: replyHandler); return
+      case "choose":
+        guard let source = miniMeetingRequestedSource(body["source"]) else {
+          replyHandler(nil, "不支持的会议画面来源"); return
+        }
+        recorder.choose(capture, source: source, page: page, reply: replyHandler); return
       case "stop":
         guard recorder.capture == capture else { replyHandler(true, nil); return }
         recorder.stop(replyHandler); return
@@ -69,6 +115,7 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
   private(set) var capture: String?
   private weak var page: WKWebView?
   private var selection: SCContentFilter?
+  private var requestedSource: MiniMeetingVideoSource?
   private var pickerReply: Reply?
   private var startReply: Reply?
   private var stopReplies = [Reply]()
@@ -80,21 +127,32 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
   private var samples = Data()
   private let picker = SCContentSharingPicker.shared
 
-  func choose(_ id: String, page: WKWebView, reply: @escaping Reply) {
+  func choose(_ id: String, source: MiniMeetingVideoSource, page: WKWebView, reply: @escaping Reply) {
     guard capture == nil else { reply(nil, "另一场视频正在录制或保存"); return }
-    capture = id; self.page = page; pickerReply = reply
+    capture = id; requestedSource = source; selection = nil; self.page = page; pickerReply = reply
     var config = SCContentSharingPickerConfiguration()
-    config.allowedPickerModes = [.singleWindow, .singleDisplay]
+    config.allowedPickerModes = source.pickerModes
     config.allowsChangingSelectedContent = false
     picker.defaultConfiguration = config
-    picker.add(self); picker.isActive = true; picker.present(using: .window)
+    picker.add(self); picker.isActive = true; picker.present(using: source.contentStyle)
   }
 
-  private func endPicker(_ filter: SCContentFilter?, _ error: String?) {
+  private func validFilter(_ filter: SCContentFilter, for source: MiniMeetingVideoSource) -> Bool {
+    let rect = filter.contentRect
+    return miniMeetingVideoSource(for: filter.style) == source && filter.pointPixelScale.isFinite && filter.pointPixelScale > 0 &&
+      rect.width.isFinite && rect.height.isFinite && rect.width > 0 && rect.height > 0
+  }
+
+  private func endPicker(_ filter: SCContentFilter?, _ error: String?, surface: MiniMeetingVideoSource? = nil) {
     guard let reply = pickerReply else { return }
-    picker.remove(self); pickerReply = nil; selection = filter
-    if filter == nil { capture = nil; picker.isActive = false }
-    reply(filter == nil ? nil : true, error)
+    picker.remove(self); pickerReply = nil
+    if let filter, let surface, surface == requestedSource, validFilter(filter, for: surface) {
+      selection = filter
+      reply(["ok": true, "surface": surface.rawValue], nil)
+      return
+    }
+    selection = nil; capture = nil; requestedSource = nil; picker.isActive = false
+    reply(nil, error ?? "系统未返回有效的会议画面")
   }
 
   func contentSharingPicker(_ picker: SCContentSharingPicker, didCancelFor stream: SCStream?) {
@@ -104,11 +162,18 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
     DispatchQueue.main.async { self.endPicker(nil, "无法打开系统录屏选择器：" + error.localizedDescription) }
   }
   func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
-    DispatchQueue.main.async { self.endPicker(filter, nil) }
+    DispatchQueue.main.async {
+      guard let requested = self.requestedSource, let actual = miniMeetingVideoSource(for: filter.style),
+            actual == requested, self.validFilter(filter, for: requested) else {
+        self.endPicker(nil, "系统返回的会议画面与所选来源不一致，请重新选择"); return
+      }
+      self.endPicker(filter, nil, surface: actual)
+    }
   }
 
   func start(_ id: String, directory: URL, reply: @escaping Reply) {
-    guard capture == id, let filter = selection, stream == nil else { reply(nil, "请重新选择会议画面"); return }
+    guard capture == id, let filter = selection, let requestedSource,
+          validFilter(filter, for: requestedSource), stream == nil else { reply(nil, "请重新选择会议画面"); return }
     selection = nil; startReply = reply
     do {
       let fm = FileManager.default
@@ -211,7 +276,7 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
     startReply?(nil, reason ?? "视频录制已停止"); startReply = nil
     for reply in stopReplies { reply(reason == nil ? true : nil, reason) }
     stopReplies.removeAll(); picker.isActive = false
-    capture = nil; selection = nil; output = nil; stream = nil; temporary = nil; file = nil
+    capture = nil; selection = nil; requestedSource = nil; output = nil; stream = nil; temporary = nil; file = nil
     samples.removeAll(); stopping = false
   }
 }

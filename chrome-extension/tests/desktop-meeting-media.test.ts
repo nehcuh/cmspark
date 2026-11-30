@@ -32,8 +32,9 @@ function fixture(restore: Array<() => void>, options: { shared?: boolean, surfac
   const mixed = new Track("audio", "mix")
   const display = new Stream(options.shared === false ? [video] : [video, shared])
   let micOpens = 0, pickerOpens = 0, closed = false
+  const displayRequests: DisplayMediaStreamOptions[] = []
   const devices = {
-    async getDisplayMedia() { pickerOpens++; return display },
+    async getDisplayMedia(constraints?: DisplayMediaStreamOptions) { pickerOpens++; displayRequests.push(constraints ?? {}); return display },
     async getUserMedia() { micOpens++; return new Stream(options.mic === false ? [] : [mic]) },
   }
   patch(navigator, "mediaDevices", devices)
@@ -78,7 +79,7 @@ function fixture(restore: Array<() => void>, options: { shared?: boolean, surfac
   patch(recordingStore, "append", async (row: ScreenRecording, data: Blob) => ({
     ...row, chunks: row.chunks + 1, bytes: row.bytes + data.size,
   }))
-  return { video, shared, mic, mixed, devices, stored, display, wiredInputs, gain,
+  return { video, shared, mic, mixed, devices, stored, display, wiredInputs, gain, displayRequests,
     recorderInput: () => recorderInput, pickerOpens: () => pickerOpens, micOpens: () => micOpens, closed: () => closed }
 }
 
@@ -100,6 +101,10 @@ mediaTest("desktop meeting records the selected external window and mix, and let
   const opening = openDesktopMeetingMedia(new AbortController().signal)
   assert.equal(h.pickerOpens(), 1)
   const media = await opening
+  const request = h.displayRequests[0].video as MediaTrackConstraints & { monitorTypeSurfaces?: string }
+  assert.equal(request.displaySurface, "monitor")
+  assert.equal(request.monitorTypeSurfaces, "include")
+  assert.equal(media.surface, "window", "the actual picker result is not replaced by the monitor preference")
   assert.deepEqual(h.wiredInputs, [h.shared, h.mic])
   assert.equal(h.gain.gain.value, 0.5)
   const [asr] = media.audio.getAudioTracks()
@@ -123,6 +128,7 @@ mediaTest("listen-only records actual shared sound at unity gain and never reque
   assert.deepEqual(h.wiredInputs, [h.shared])
   assert.equal(h.gain.gain.value, 1)
   assert.equal(h.micOpens(), 0)
+  assert.equal(media.surface, "monitor")
   const row = await media.startRecording("meeting-2", () => {
     h.shared.dispatchEvent(new Event("ended"))
     assert.equal(media.signal.aborted, true)
@@ -131,6 +137,26 @@ mediaTest("listen-only records actual shared sound at unity gain and never reque
   assert.match(row.detail, /断开/)
   assert.equal(row.bytes, 4)
   assert.equal(h.mic.readyState, "live")
+})
+
+mediaTest("an explicit window preference still includes monitor surfaces and reports the actual selection", async t => {
+  const h = fixture(t, { surface: "window" })
+  const media = await openDesktopMeetingMedia(new AbortController().signal, false, { source: "window" })
+  const request = h.displayRequests[0].video as MediaTrackConstraints & { monitorTypeSurfaces?: string }
+  assert.equal(request.displaySurface, "window")
+  assert.equal(request.monitorTypeSurfaces, "include")
+  assert.equal(media.surface, "window")
+  media.close()
+})
+
+mediaTest("Mini browser tab selection remains explicit and exposes the actual browser surface", async t => {
+  const h = fixture(t, { surface: "browser" })
+  const media = await openDesktopMeetingMedia(new AbortController().signal, false, { source: "browser", allowTab: true })
+  const request = h.displayRequests[0].video as MediaTrackConstraints & { monitorTypeSurfaces?: string }
+  assert.equal(request.displaySurface, "browser")
+  assert.equal(request.monitorTypeSurfaces, "include")
+  assert.equal(media.surface, "browser")
+  media.close()
 })
 
 mediaTest("an unavailable image sampler allows recording; revocation still flushes the final audio/video block", async t => {
@@ -163,6 +189,18 @@ mediaTest("desktop without shared sound rejects before mic, recordings or ASR", 
   assert.equal(h.video.readyState, "ended")
 })
 
+mediaTest("missing monitor audio still uses the explicit Linux computer-sound fallback", async t => {
+  const h = fixture(t, { shared: false, surface: "monitor" })
+  let confirmations = 0
+  const media = await openDesktopMeetingMedia(new AbortController().signal, false, {
+    missingSharedAudio: async () => { confirmations++; return new Stream([h.shared]) as unknown as MediaStream },
+  })
+  assert.equal(confirmations, 1)
+  assert.equal(media.surface, "monitor")
+  assert.deepEqual(h.wiredInputs, [h.shared])
+  media.close()
+})
+
 mediaTest("mic requested but absent never switches to shared-only recording", async t => {
   const h = fixture(t, { mic: false })
   await rejects(openDesktopMeetingMedia(new AbortController().signal), /麦克风音轨/)
@@ -186,6 +224,21 @@ mediaTest("before recording, revocation closes both devices and prevents future 
   assert.equal(media.signal.aborted, true)
   await rejects(media.startRecording("old", () => assert.fail()), /无法再次开始/)
   assert.equal(h.video.readyState, "ended")
+  assert.deepEqual(h.stored, [])
+})
+
+mediaTest("an invalid source preference is rejected before any system picker or device request", async t => {
+  const h = fixture(t)
+  await rejects(openDesktopMeetingMedia(new AbortController().signal, false, { source: "application" as "monitor" }), /不支持的会议画面来源/)
+  assert.equal(h.pickerOpens(), 0)
+  assert.equal(h.micOpens(), 0)
+})
+
+mediaTest("a denied system picker is an explicit start failure and never opens the microphone", async t => {
+  const h = fixture(t)
+  h.devices.getDisplayMedia = async () => { throw new DOMException("denied", "NotAllowedError") }
+  await rejects(openDesktopMeetingMedia(new AbortController().signal), /未获共享画面、声音或麦克风权限/)
+  assert.equal(h.micOpens(), 0)
   assert.deepEqual(h.stored, [])
 })
 

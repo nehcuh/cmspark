@@ -1,8 +1,9 @@
-import { openDesktopMeetingMedia, type DesktopMeetingMedia } from "./desktop-meeting-media"
+import { openDesktopMeetingMedia, type DesktopMeetingMedia, type DesktopMeetingSurface } from "./desktop-meeting-media"
 import type { FrameReporter } from "./meeting-frame-sampler"
 
 /** The picker must be opened by a fresh click after the asynchronous Companion checks. */
-export function chooseDesktopMeetingInput(signal: AbortSignal, includeMicrophone: boolean, offer: (choose: () => void) => void) {
+export function chooseDesktopMeetingInput(signal: AbortSignal, includeMicrophone: boolean, source: Exclude<DesktopMeetingSurface, "browser">,
+  offer: (choose: () => void) => void) {
   return new Promise<DesktopMeetingMedia>((resolve, reject) => {
     const cancel = () => reject(new Error("capture_cancelled"))
     if (signal.aborted) { cancel(); return }
@@ -11,7 +12,7 @@ export function chooseDesktopMeetingInput(signal: AbortSignal, includeMicrophone
     offer(() => {
       if (chosen || signal.aborted) return
       chosen = true
-      openDesktopMeetingMedia(signal, includeMicrophone).then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel))
+      openDesktopMeetingMedia(signal, includeMicrophone, { source }).then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel))
     })
   })
 }

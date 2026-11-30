@@ -19,7 +19,7 @@ function selection() {
   const messages: string[] = [], meetingIds: string[] = [], stops: string[] = []
   let interruptions = 0
   const media: DesktopMeetingMedia = {
-    audio, signal: lifetime.signal,
+    surface: "monitor", audio, signal: lifetime.signal,
     startRecording(id, started) { meetingIds.push(id); ready.resolve(started); return flush.promise },
     close(reason = "stop") { stops.push(reason); lifetime.abort(reason) },
   }
@@ -69,7 +69,7 @@ test("source loss immediately signals capture and the final partial video cannot
 test("cancelling the panel before the source-selection click rejects promptly and the stale button cannot open a picker", async () => {
   const lifetime = new AbortController()
   let click!: () => void
-  const selection = chooseDesktopMeetingInput(lifetime.signal, true, choose => { click = choose })
+  const selection = chooseDesktopMeetingInput(lifetime.signal, true, "monitor", choose => { click = choose })
   lifetime.abort()
   assert.match(await selection.then(() => "unexpected success", error => error.message), /capture_cancelled/)
   click()
@@ -130,7 +130,7 @@ test("panel sends to its confirmed meeting ASR only after selection and finishes
     const starting = actor.start()
     await offered.promise
     assert.deepEqual(frames.map(f => f.type), ["system.ping", "meeting.get"])
-    selected.resolve({ audio, signal: lifetime.signal, startRecording(id, began) { assert.equal(id, meeting.id); began(); return video.promise },
+    selected.resolve({ surface: "window", audio, signal: lifetime.signal, startRecording(id, began) { assert.equal(id, meeting.id); began(); return video.promise },
       close(reason) { lifetime.abort(reason) } })
     await starting
     assert.deepEqual(frames.slice(2).map(f => f.type), ["meeting.start", "voice.stt.start"])

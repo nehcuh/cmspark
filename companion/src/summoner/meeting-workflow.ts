@@ -3,6 +3,18 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   var meetingEnding=null,meetingWorkBusy=false,meetingFailure=null,meetingContinuous=null;
   var meetingReferenceName="",meetingCapture=null,meetingConsentResume=null,pendingMeetingSegment=null,meetingViewRev=0;
   var cancelMeetingMinutesConfirmation=null;
+  function meetingVideoSourceLabel(source){
+    return source==="monitor"?"整个桌面（系统选屏）":source==="window"?"指定窗口":source==="browser"?"浏览器标签页":"未知来源";
+  }
+  function paintMeetingVideoSource(){
+    var s=meetingContinuous,video=s?s.mode==="video":$("meetingRecordingMode").value==="video";
+    $("meetingVideoSourceWrap").hidden=!video;$("meetingVideoSourceStatus").hidden=!video;
+    if(!video)return;
+    var source=s&&s.mode==="video"?s.source:$("meetingVideoSource").value;
+    var actual=s&&s.mode==="video"?s.surface:null;
+    $("meetingVideoSourceStatus").textContent=actual?"实际画面来源："+meetingVideoSourceLabel(actual):
+      "本次请求："+meetingVideoSourceLabel(source)+"；仍需在系统选择器中确认，不会跳过系统授权。";
+  }
   function continuousMeetingRequest(message){
     var route={"voice.stt.start":"/api/stt/start","voice.stt.chunk":"/api/stt/chunk","voice.stt.end":"/api/stt/end","voice.stt.abort":"/api/stt/abort"}[message.type];
     if(!route)return Promise.reject(new Error("连续录制消息无效"));
@@ -40,13 +52,18 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     if(meetingId || meetingContinuous || meetingWorkBusy || meetingEnding)return;
     if(!meetingAck || !voiceAck){requestMeetingConsent(beginContinuousMeeting);return}
     if(!lastMeetingId){showMeetingDesk(true);meetingSay("请先点击新会议或选择历史会议，再开始连续录制");return}
-    var s={owner:lastMeetingId,mode:$("meetingRecordingMode").value||"audio",sid:crypto.randomUUID(),epoch:null,started:false,active:false,lost:false,capture:null,wanted:0,synced:-1,syncing:null,seen:new Set(),resolve:null,reject:null};
+    var mode=$("meetingRecordingMode").value||"audio",source=mode==="video"?$("meetingVideoSource").value||"monitor":null;
+    if(mode==="video"){
+      var nativeVideo=!!window.webkit?.messageHandlers?.meetingVideo;
+      if(source!=="monitor"&&source!=="window"&&!(source==="browser"&&!nativeVideo)){meetingSay("不支持的会议画面来源");return}
+    }
+    var s={owner:lastMeetingId,mode:mode,source:source,surface:null,sid:crypto.randomUUID(),epoch:null,started:false,active:false,lost:false,capture:null,wanted:0,synced:-1,syncing:null,seen:new Set(),resolve:null,reject:null};
     s.done=new Promise(function(resolve,reject){s.resolve=resolve;s.reject=reject});s.done.catch(function(){});
     meetingContinuous=s;meetingFailure=null;meetingViewRev++;showMeetingDesk(true);meetingControls(true);meetingSay("");$("meetingCancel").hidden=false;$("meetingHint").textContent="正在准备连续录制…";
     try{
       if(summonerVoice)summonerVoice.cancel();
       if(s.mode==="video"){
-        $("meetingHint").textContent="请选择会议窗口或屏幕";
+        $("meetingHint").textContent="请在系统选择器中选择"+meetingVideoSourceLabel(s.source)+"；需要系统授权";
         await videoCommand(s,"choose");
         if(meetingContinuous!==s || s.lost)return;
       }
@@ -65,7 +82,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       (started.meeting.original_transcript||[]).forEach(function(line){if(line.segment_id)s.seen.add(line.segment_id)});
       s.capture=CMsparkMeetingPcm.createMeetingContinuousCapture({meetingId:s.owner,captureId:s.sid,epoch:s.epoch,engine:voiceSettings.sttEngine==="system"?"system":undefined,modelId:voiceSettings.localModelId||"medium",lang:$("meetingLanguage").value || "system",request:continuousMeetingRequest,
         acquireAudio:s.mode==="video"?function(){return acquireMeetingVideoAudio(s)}:undefined,
-        onStart:function(){if(meetingContinuous!==s)return;s.started=true;s.active=true;setRecordingUi(true);$("meetingRec").disabled=false;$("meetingMinutesBtn").disabled=false;startRecClock();$("meetingHint").textContent="持续采集中"},
+        onStart:function(){if(meetingContinuous!==s)return;s.started=true;s.active=true;setRecordingUi(true);$("meetingRec").disabled=false;$("meetingMinutesBtn").disabled=false;startRecClock();$("meetingHint").textContent="持续采集中"+(s.mode==="video"&&s.surface?" · 实际来源："+meetingVideoSourceLabel(s.surface):"")},
         onStopped:function(){if(meetingContinuous!==s)return;if(s.mode==="video")stopMeetingVideo(s);s.active=false;stopRecClock();$("meetingRec").disabled=true;$("meetingHint").textContent="已停止采集，正在排空此前音频"},
         onStatus:function(value){continuousMeetingStatus(s,value)},
         onError:function(code){continuousMeetingLost(s,s.videoError||new Error(CMsparkMeetingPcm.meetingCaptureErrorMessage(code)))},
@@ -127,8 +144,8 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   }
   function meetingPost(path,body){return meetingRequest(path,body)}
   function meetingControls(disabled){
-    ["meetingRecordingMode","meetingLanguage","meetingRec","meetingMinutesBtn","meetingAudioImport","meetingReferenceImport","meetingReferenceSave","meetingHistToggle","meetingNew"].forEach(function(id){$(id).disabled=disabled});
-    $("meetingReferenceNotes").disabled=disabled;
+    ["meetingRecordingMode","meetingVideoSource","meetingLanguage","meetingRec","meetingMinutesBtn","meetingAudioImport","meetingReferenceImport","meetingReferenceSave","meetingHistToggle","meetingNew"].forEach(function(id){$(id).disabled=disabled});
+    $("meetingReferenceNotes").disabled=disabled;paintMeetingVideoSource();
   }
   function applyMeetingMaterials(m){
     meetingReferenceName=m.reference_name||"";
