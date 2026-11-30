@@ -68,6 +68,7 @@ private final class NativeDesktop: NSObject, NSApplicationDelegate, NSWindowDele
     var confirmation:NativeConfirmation?
     var parentWatch: DispatchSourceProcess?; var view = "compact"
     var compactSize = NSSize(width:360,height:420); var workspaceSize = NSSize(width:1040,height:760)
+    var conversationFontSize = "standard"
     init(_ bootstrap: [String:Any], parent: pid_t) {
         self.capability = bootstrap["capability_id"] as! String
         self.key = SymmetricKey(data: Data(hex:bootstrap["secret"] as! String)!)
@@ -125,7 +126,7 @@ private final class NativeDesktop: NSObject, NSApplicationDelegate, NSWindowDele
                 switch message {case .string(let s): data=Data(s.utf8);case .data(let d):data=d;@unknown default:self.offline(task);return}
                 // Auth/control frames are flat; projected list replies legitimately contain arrays.
                 guard let f=(self.phase == "ready" ? (try? JSONSerialization.jsonObject(with:data)) as? [String:Any] : flatFrame(data)) else { self.offline(task);return }
-                if self.phase == "ready",let kind=f["type"] as? String,["desktop.window","desktop.close","desktop.confirmation.request","desktop.confirmation.resolved","desktop.workspace.picker.request","desktop.workspace.picker.cancel"].contains(kind),flatFrame(data)==nil { self.offline(task);return }
+                if self.phase == "ready",let kind=f["type"] as? String,["desktop.window","desktop.close","desktop.settings","desktop.confirmation.request","desktop.confirmation.resolved","desktop.workspace.picker.request","desktop.workspace.picker.cancel"].contains(kind),flatFrame(data)==nil { self.offline(task);return }
                 self.accept(f,task);if !self.terminating && self.socket === task { self.receive(task) }
             }
         } }
@@ -318,12 +319,17 @@ private final class NativeDesktop: NSObject, NSApplicationDelegate, NSWindowDele
             let proof=HMAC<SHA256>.authenticationCode(for:Data(input.utf8),using:key).map{String(format:"%02x",$0)}.joined()
             transmit(["type":"desktop.authenticate","capability_id":capability,"protocol_version":1,"proof":proof],to:task);return
         }
-        if phase=="proof" && type=="desktop.ready" && Set(f.keys)==["type","protocol_version"] && exactOne(f["protocol_version"]) {
-            phase="ready";authenticated=true;if window == nil { buildWindow() } else if web?.url?.absoluteString==origin { retireLocal();retireWorkspace();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!]) };return
+        if phase=="proof" && type=="desktop.ready" && Set(f.keys)==["type","protocol_version","conversation_font_size"] && exactOne(f["protocol_version"]) {
+            conversationFontSize=Self.normalizedConversationFont(f["conversation_font_size"])
+            phase="ready";authenticated=true;if window == nil { buildWindow() } else if web?.url?.absoluteString==origin { retireLocal();retireWorkspace();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!,"conversation_font_size":conversationFontSize]) };return
         }
         guard authenticated,phase=="ready" else { offline(task);return }
         if type=="desktop.window",Set(f.keys)==["type","view"],let requested=f["view"] as? String,["compact","workspace"].contains(requested) { show(requested);return }
         if type=="desktop.close",Set(f.keys)==["type"] { endHost();return }
+        if type=="desktop.settings",Set(f.keys)==["type","conversation_font_size"] {
+            conversationFontSize=Self.normalizedConversationFont(f["conversation_font_size"])
+            deliver(["type":"desktop.settings","conversation_font_size":conversationFontSize]);return
+        }
         if type=="desktop.workspace.picker.request" {beginPicker(f,task);return}
         if type=="desktop.workspace.picker.cancel" {cancelPicker(f);return}
         if type=="desktop.confirmation.request" {beginConfirmation(f,task);return}
@@ -401,7 +407,7 @@ private final class NativeDesktop: NSObject, NSApplicationDelegate, NSWindowDele
     }
     func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
         if authenticated,webView.url?.absoluteString==origin {retireLocal()}
-        guard authenticated,webView.url?.absoluteString==origin else{return};retireArchive();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!])
+        guard authenticated,webView.url?.absoluteString==origin else{return};retireArchive();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!,"conversation_font_size":conversationFontSize])
     }
     func webView(_ webView:WKWebView,createWebViewWith configuration:WKWebViewConfiguration,for navigationAction:WKNavigationAction,windowFeatures:WKWindowFeatures)->WKWebView? { nil }
     func userContentController(_ userContentController:WKUserContentController,didReceive message:WKScriptMessage) {
@@ -508,6 +514,10 @@ private final class NativeDesktop: NSObject, NSApplicationDelegate, NSWindowDele
         if #available(macOS 11.0,*) { w.callAsyncJavaScript("window.cmsparkDesktopReceive(frame)",arguments:["frame":frame],in:nil,in:.page,completionHandler:nil) }
     }
     static func hex(_ s:String,_ n:Int)->Bool{s.utf8.count==n && s.utf8.allSatisfy{($0>=48 && $0<=57)||($0>=97 && $0<=102)}}
+    static func normalizedConversationFont(_ value:Any?)->String {
+        guard let size=value as? String,["small","standard","large"].contains(size) else{return "standard"}
+        return size
+    }
 }
 private extension Data { init?(hex:String){guard hex.count%2==0 else{return nil};var bytes=[UInt8]();var i=hex.startIndex;while i<hex.endIndex{let j=hex.index(i,offsetBy:2);guard let b=UInt8(hex[i..<j],radix:16)else{return nil};bytes.append(b);i=j};self.init(bytes)} }
 

@@ -11,6 +11,7 @@ import * as fs from "fs"
 
 import { isProcessRunning, readPidFile } from "./daemon"
 import { getConfig, getConfigDir, getLogDir, getPidFilePath, saveConfig } from "./config"
+import { normalizeConversationFontSize } from "./conversation-font"
 import { getChromeOpener, openLogDirectory, getPlatform } from "./platform"
 import {
   createTray,
@@ -670,11 +671,12 @@ function touchSummonerActivity(threadId?: string | null): void {
   })
 }
 
-function pushSummonerSettings(): void {
-  const s = readSummonerCfg()
+function pushSummonerSettings(config: ReturnType<typeof getConfig> = getConfig()): void {
+  const s = config.summoner ?? {}
   trayInstance?.sendSummoner?.(encodeSummonerSettings({
     resume_idle_minutes: normalizeResumeIdleMinutes(s.resume_idle_minutes),
     chrome_foreground: s.chrome_foreground === true,
+    conversation_font_size: normalizeConversationFontSize(s.conversation_font_size),
   }))
 }
 
@@ -2160,6 +2162,13 @@ export async function startMenuBarAgent(): Promise<void> {
       return
     }
     if (msg.type === "config.updated") {
+      // The daemon's configEvents broadcast crossed into this tray process. Keep
+      // both tray-owned conversation Surfaces on the same narrow, redacted payload.
+      pushSummonerSettings(msg.config)
+      try {
+        const { pushSummonerWebSettings } = require("./summoner-web") as typeof import("./summoner-web")
+        pushSummonerWebSettings(msg.config)
+      } catch { /* HTML shell not started */ }
       refreshSummonerCruiseChip()
     }
   })

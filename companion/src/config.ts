@@ -23,6 +23,7 @@ import { DEFAULT_UPLOAD_MIMES } from "./file-formats"
 import { enterConfigWrite, invalidateShellReadiness, leaveConfigWrite, noteShellReady, projectShellOnto } from "./capability/shell-projection"
 import { defaultVoiceExternal, type VoiceExternalConfig } from "./voice/external-asr-config"
 import type { MeetingAsrConfig } from "./voice/external-asr-meeting"
+import { normalizeConversationFontSize, type ConversationFontSize } from "./conversation-font"
 
 export const configEvents = new EventEmitter()
 export const CONFIG_CHANGE_EVENT = "config.change"
@@ -441,6 +442,8 @@ export interface CompanionConfig {
     last_thread_id?: string
     /** Lockstep with chrome-extension SendShortcut (Enter | Cmd+Enter | Ctrl+Enter). */
     send_shortcut?: "Enter" | "Cmd+Enter" | "Ctrl+Enter"
+    /** Conversation-only typography shared by every Surface. Missing/invalid legacy values render as standard. */
+    conversation_font_size?: ConversationFontSize
   }
 }
 
@@ -600,6 +603,9 @@ const defaultConfig: CompanionConfig = {
   },
   embedded_terminal: {
     enabled: false,
+  },
+  summoner: {
+    conversation_font_size: "standard",
   },
   computer: {
     coordinateEnabled: false,
@@ -1149,7 +1155,9 @@ export function getConfig(): CompanionConfig {
       }
     }
   }
-  if (cachedConfig.summoner && typeof cachedConfig.summoner === "object") {
+  if (!cachedConfig.summoner || typeof cachedConfig.summoner !== "object" || Array.isArray(cachedConfig.summoner)) {
+    cachedConfig.summoner = { conversation_font_size: "standard" }
+  } else {
     const s = cachedConfig.summoner
     const idle = s.resume_idle_minutes
     if (idle !== undefined && idle !== -1 && idle !== 0 && idle !== 5 && idle !== 10 && idle !== 30) {
@@ -1164,6 +1172,8 @@ export function getConfig(): CompanionConfig {
     if (s.last_thread_id !== undefined && (typeof s.last_thread_id !== "string" || !s.last_thread_id)) {
       delete s.last_thread_id
     }
+    // Hand-edited legacy values affect rendering only; do not rewrite config.json during load.
+    s.conversation_font_size = normalizeConversationFontSize(s.conversation_font_size)
   }
   return cachedConfig
 }

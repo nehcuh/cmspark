@@ -174,11 +174,16 @@ test("round-trip summoner.tool and summoner.mcp", () => {
 })
 
 test("round-trip summoner.settings", () => {
-  const out = encodeSummonerSettings({ resume_idle_minutes: 10, chrome_foreground: false })
+  const out = encodeSummonerSettings({ resume_idle_minutes: 10, chrome_foreground: false, conversation_font_size: "large" })
   assert.equal(out.cmd, "summoner.settings")
+  assert.equal(out.conversation_font_size, "large")
   roundTripOutbound(out)
+  const legacy = decodeSummonerOutbound({ cmd: "summoner.settings", resume_idle_minutes: 10, chrome_foreground: false })
+  assert.equal(legacy?.cmd, "summoner.settings")
+  assert.equal(legacy && "conversation_font_size" in legacy ? legacy.conversation_font_size : undefined, "standard")
   const set = encodeSummonerSettingsSet({ resume_idle_minutes: -1, chrome_foreground: true })
   assert.equal(set.type, "summoner.settings.set")
+  assert.equal("conversation_font_size" in set, false)
   roundTripInbound(set)
 })
 

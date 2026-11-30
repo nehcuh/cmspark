@@ -11,7 +11,9 @@
   let resourceEpoch=0,resourceTarget=null,resourceDocument=null,resourceRead=null,resourceWrite=null,resourceDoc=null,resourceImport=false;
   let workspaceEpoch=0,workspaceTarget=null,workspaceDocument=null,workspaceRevision=null,workspacePending=null,workspaceState=null;
   const titles={"thread.list":"对话","desktop.browser.status":"浏览器任务","mcp.list":"MCP","skill.list":"技能","knowledge.list":"知识"};
+  const conversationFontMetrics={small:[13,12],standard:[15,13],large:[17,15]};
   const $=id=>document.getElementById(id);
+  function applyConversationFontSize(value){const metrics=conversationFontMetrics[value]||conversationFontMetrics.standard,scope=$("dialog-editor");if(!scope?.style)return;scope.style.setProperty("--conversation-font-size",metrics[0]+"px");scope.style.setProperty("--conversation-code-font-size",metrics[1]+"px")}
   function post(frame){if(!generation)return;const value={...frame,generation};if(window.webkit?.messageHandlers?.desktop)window.webkit.messageHandlers.desktop.postMessage(value);else if(window.chrome?.webview)window.chrome.webview.postMessage(value)}
   const localWork=window.cmsparkLocalWork?.({post,currentDocument:()=>generation});
   function request(type,thread_id){
@@ -166,7 +168,8 @@
   }
   window.cmsparkDesktopReceive=frame=>{
     if(!frame||typeof frame!=="object")return;
-    if(frame.type==="desktop.document"){localWork?.receive(frame);retireWorkspace();retireBrowser(true);retireArchive(false);archiveList=null;generation=frame.generation;resourceWrite=null;retireResource(true);resourceFeedback("连接已恢复；草稿保留，须重新打开并核对当前资源。");retireDialog();dialogRun=null;dialogCreate=null;dialogBusy();retireMetadata(true);metadataFeedback(metadataOpen?"连接已恢复，草稿保留；请重新打开原对话信息核对后保存。":"");editRequest=null;saveRequest=null;busy(false);feedback(draftOpen?"连接已恢复，请核对草稿后重新确认保存。":"");$("status").textContent="已连接 · MCP 保存需确认";load(true);for(const type of ["mcp.list","skill.list","knowledge.list"])request(type);return}
+    if(frame.type==="desktop.document"){applyConversationFontSize(frame.conversation_font_size);localWork?.receive(frame);retireWorkspace();retireBrowser(true);retireArchive(false);archiveList=null;generation=frame.generation;resourceWrite=null;retireResource(true);resourceFeedback("连接已恢复；草稿保留，须重新打开并核对当前资源。");retireDialog();dialogRun=null;dialogCreate=null;dialogBusy();retireMetadata(true);metadataFeedback(metadataOpen?"连接已恢复，草稿保留；请重新打开原对话信息核对后保存。":"");editRequest=null;saveRequest=null;busy(false);feedback(draftOpen?"连接已恢复，请核对草稿后重新确认保存。":"");$("status").textContent="已连接 · MCP 保存需确认";load(true);for(const type of ["mcp.list","skill.list","knowledge.list"])request(type);return}
+    if(frame.type==="desktop.settings"){applyConversationFontSize(frame.conversation_font_size);return}
     if(frame.type==="desktop.offline"){localWork?.receive(frame);retireWorkspace();retireBrowser(true);retireArchive(false);archiveList=null;archiveFeedback("连接断开，保存结果未确认；重新连接后须核对状态，不会自动重放。");retireTitleSearch();generation=null;resourceWrite=null;retireResource(true);resourceFeedback("连接断开，保存结果未知；草稿保留且不会自动重放。");retireDialog();dialogRun=null;dialogCreate=null;dialogBusy();dialogFeedback("连接断开，结果未确认；请重连后核对历史，草稿保留。");retireMetadata(true);metadataFeedback("连接断开，保存结果未确认。草稿保留，请重连后核对原对话。");selectedThread=null;editRequest=null;saveRequest=null;busy(false);feedback("连接断开，尚未确认保存。草稿保留，请重新检查后提交。");$("preview").replaceChildren();$("status").textContent="连接已断开";$("notice").textContent="等待原生宿主重新连接。";return}
     if(frame.type==="desktop.thread.metadata.edit.result"){
       if(!currentMetadata(metadataEdit,frame))return;const retained=metadataEdit.retained;metadataEdit=null;metadataBusy(false);

@@ -15,6 +15,7 @@
  */
 
 import { sanitizeOverlayCruiseLabel } from "../security/autopilot-tier"
+import { normalizeConversationFontSize, type ConversationFontSize } from "../conversation-font"
 
 /** Title-search capability copy. Overlay never searches message body. */
 export const SUMMONER_SEARCH_HINT = "只搜标题，不搜正文" as const
@@ -63,7 +64,9 @@ export type SummonerDictateCmd = { cmd: "summoner.dictate"; text: string }
 export type SummonerSettingsPayload = {
   resume_idle_minutes: number
   chrome_foreground: boolean
+  conversation_font_size: ConversationFontSize
 }
+export type SummonerNativeSettingsPayload = Omit<SummonerSettingsPayload, "conversation_font_size">
 export type SummonerSettingsCmd = { cmd: "summoner.settings" } & SummonerSettingsPayload
 export type SummonerToolCmd = { cmd: "summoner.tool"; name: string }
 export type SummonerMcpCmd = { cmd: "summoner.mcp"; names: string[] }
@@ -182,7 +185,7 @@ export type SummonerKnowledgeImportEvt = {
   mime: string
   content: string
 }
-export type SummonerSettingsSetEvt = { type: "summoner.settings.set" } & SummonerSettingsPayload
+export type SummonerSettingsSetEvt = { type: "summoner.settings.set" } & SummonerNativeSettingsPayload
 
 // #433 P1 search events (Swift → Companion)
 export type SummonerThreadSearchEvt = { type: "summoner.thread.search"; query: string }
@@ -423,10 +426,11 @@ export function encodeSummonerSettings(p: SummonerSettingsPayload): SummonerSett
     cmd: "summoner.settings",
     resume_idle_minutes: p.resume_idle_minutes,
     chrome_foreground: p.chrome_foreground,
+    conversation_font_size: normalizeConversationFontSize(p.conversation_font_size),
   }
 }
 
-export function encodeSummonerSettingsSet(p: SummonerSettingsPayload): SummonerSettingsSetEvt {
+export function encodeSummonerSettingsSet(p: SummonerNativeSettingsPayload): SummonerSettingsSetEvt {
   return {
     type: "summoner.settings.set",
     resume_idle_minutes: p.resume_idle_minutes,
@@ -681,6 +685,8 @@ export function decodeSummonerOutbound(raw: unknown): SummonerOutboundCmd | null
       return encodeSummonerSettings({
         resume_idle_minutes: o.resume_idle_minutes,
         chrome_foreground: o.chrome_foreground,
+        // Older tray payloads and hand-edited values remain display-compatible.
+        conversation_font_size: normalizeConversationFontSize(o.conversation_font_size),
       })
     case "summoner.tool":
       if (!isString(o.name) || !o.name) return null

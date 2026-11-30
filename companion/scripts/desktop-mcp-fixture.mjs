@@ -9,7 +9,7 @@ export function desktopMcpFixture(language, original, fixture, form) {
     ["deliver(frame);DESKTOP_TEST_NOTE(document_post_attempted)}","deliver(frame);DESKTOP_TEST_NOTE(document_post_attempted)D476Acceptance::document(*this);}"],
     ["ShowWindow(panel,SW_SHOW);SetForegroundWindow(panel);SetFocus(cancel);","ShowWindow(panel,SW_SHOW);SetForegroundWindow(panel);SetFocus(cancel);D476Acceptance::confirmation(*this);"],
   ] : language==="swift" ? [
-    ['guard authenticated,webView.url?.absoluteString==origin else{return};retireArchive();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!])','guard authenticated,webView.url?.absoluteString==origin else{return};retireArchive();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!]);D476Acceptance.document(self)'],
+    ['guard authenticated,webView.url?.absoluteString==origin else{return};retireArchive();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!,"conversation_font_size":conversationFontSize])','guard authenticated,webView.url?.absoluteString==origin else{return};retireArchive();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!,"conversation_font_size":conversationFontSize]);D476Acceptance.document(self)'],
     ['self.retireConfirmation(response == .alertSecondButtonReturn)}','self.retireConfirmation(response == .alertSecondButtonReturn)}\n        D476Acceptance.confirmation(self)'],
     ['var out=f;if type=="desktop.chat.stop"', 'D476Acceptance.renderer(self,f);var out=f;if type=="desktop.chat.stop"'],
   ] : []
@@ -131,7 +131,7 @@ export function desktopLocalFixture(language,original,controller,form){
   ['ShowWindow(panel,SW_SHOW);SetForegroundWindow(panel);SetFocus(cancel);','ShowWindow(panel,SW_SHOW);SetForegroundWindow(panel);SetFocus(cancel);D476LocalAcceptance::confirmation(*this);'],
   ['auto type=text(frame,L"type");if(type==L"desktop.view"','D476LocalAcceptance::renderer(*this,frame);auto type=text(frame,L"type");if(type==L"desktop.view"'],
  ]:language==='swift'?[
-  ['guard authenticated,webView.url?.absoluteString==origin else{return};retireArchive();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!])','guard authenticated,webView.url?.absoluteString==origin else{return};retireArchive();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!]);D476LocalAcceptance.document(self)'],
+  ['guard authenticated,webView.url?.absoluteString==origin else{return};retireArchive();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!,"conversation_font_size":conversationFontSize])','guard authenticated,webView.url?.absoluteString==origin else{return};retireArchive();generation=UUID().uuidString;deliver(["type":"desktop.document","generation":generation!,"conversation_font_size":conversationFontSize]);D476LocalAcceptance.document(self)'],
   ['self.retireConfirmation(response == .alertSecondButtonReturn)}','self.retireConfirmation(response == .alertSecondButtonReturn)}\n        D476LocalAcceptance.confirmation(self)'],
   ['func accept(_ f:[String:Any],_ task:URLSessionWebSocketTask) {','func accept(_ f:[String:Any],_ task:URLSessionWebSocketTask) {if D476LocalAcceptance.complete(self,f){return}'],
   ['if type=="desktop.view",Set(f.keys)','D476LocalAcceptance.renderer(self,f);if type=="desktop.view",Set(f.keys)'],

@@ -80,9 +80,10 @@ export function observeAcceptanceResponses(wss: WebSocketServer, owned: () => { 
       const result = Reflect.apply(send, this, args)
       if (this === ws && currentSocket() === ws) activity()
       let frame: any; try { frame = JSON.parse(String(args[0])) } catch { return result }
-      if (this !== ws || !frame || typeof frame !== "object" || Array.isArray(frame) || Object.keys(frame).length !== 2) return result
-      if (frame.type === "desktop.ready" && frame.protocol_version === 1 && ws.readyState === WebSocket.OPEN) ready = { ws, proof: candidateProof }
-      else if (frame.type === "system.pong" && currentSocket() === ws) {
+      if (this !== ws || !frame || typeof frame !== "object" || Array.isArray(frame)) return result
+      const keys = Object.keys(frame), readyFrame = frame.type === "desktop.ready" && keys.length === 3, pongFrame = frame.type === "system.pong" && keys.length === 2
+      if (readyFrame && frame.protocol_version === 1 && ["small", "standard", "large"].includes(frame.conversation_font_size) && ws.readyState === WebSocket.OPEN) ready = { ws, proof: candidateProof }
+      else if (pongFrame && currentSocket() === ws) {
         try{recordNativePhaseResponse(args[0],nativePhases,nativeNavigation)}catch{/* Observation cannot replace original send behavior. */}
         try{recordBootstrapObservation773(frame.id,{rows:bootstrapRows773,seen:bootstrapSeen773})}catch{/* Preserve original send, callback, return and throw. */}
         const receipt = acceptanceReceipt(frame.id)

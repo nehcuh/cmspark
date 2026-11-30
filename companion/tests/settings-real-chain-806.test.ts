@@ -18,6 +18,7 @@ const lifecycle = parse("companion/src/ws/lifecycle.ts")
 const incoming = parse("chrome-extension/src/sidepanel/hooks/useWebSocket.ts")
 const draft = parse("chrome-extension/src/sidepanel/utils/settings-draft.ts")
 const normalizer = parse("chrome-extension/src/sidepanel/utils/normalize-config.ts")
+const conversationFont = parse("chrome-extension/src/sidepanel/utils/conversation-font.ts")
 const outputPolicy = parse("chrome-extension/src/sidepanel/utils/chat-output-policy.ts")
 const effort = parse("chrome-extension/src/sidepanel/utils/reasoning-effort.ts")
 const voice = parse("chrome-extension/src/sidepanel/voice/detect.ts")
@@ -63,6 +64,9 @@ const consumerCode = [
   constantText(voice, "VOICE_DEFAULT_LANG"),
   functionText(outputPolicy, "normalizeSavedChatOutputLimit"),
   functionText(normalizer, "normalizeConfig"),
+  constantText(conversationFont, "DEFAULT_CONVERSATION_FONT_SIZE"),
+  functionText(conversationFont, "normalizeConversationFontSize"),
+  functionText(conversationFont, "conversationFontSizeFromConfig"),
   functionText(store, "agentReducer"),
   `globalThis.initialState = ${initialExpression.getText(store)}; globalThis.agentReducer = agentReducer; globalThis.prepareSettingsSubmission = prepareSettingsSubmission; globalThis.normalizeConfig = normalizeConfig;`,
 ].join("\n")

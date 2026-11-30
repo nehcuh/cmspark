@@ -34,7 +34,7 @@ test('788 marked observation increments invert exactly to the pinned action/gate
   "tests/fixtures/desktop-476/archive-acceptance.cpp": "71827880a26c6de976a555d895ffc557cc6febbee833084847ec9aedd90dbcd9",
   "tests/fixtures/desktop-476/terminal-acceptance.cpp": "f750f736b227f223d8e9933f8e90a24000cefba4cab957317afa7aef4c8e9c80",
   "tests/fixtures/desktop-476/terminal-form.js": "709c81ac693a30af9e7647606e0b4981cdf0fb2eb1d0d2dc93b6415e4fcef5e6",
-  "scripts/desktop-terminal-fixture.mjs": "049f6bfadd6179410078b31188463b02ff3a4bcd64ed2035a1c11d4afb11a958",
+  "scripts/desktop-terminal-fixture.mjs": "3b8c7e2e68b618296561999e7ce4814f34ac232016a3c2565c81b4edc3343ee9",
   "tests/fixtures/native-surface-650.ts": "64e93d8f9e79ee6586bbac4e903ca1715e6dcaafcd58b8b75df0096b6fca1229",
   "tests/fixtures/workspace-ui-705/OwnedUIProtocol.swift": "fbad4db2905d6bb58a40062ec844716554fb4bb8f52ae73f3f5b094ec27c979c",
   "tests/fixtures/workspace-ui-705/WorkspacePickerUITests.swift": "fb446e0d2b32e5a55e05a03e369fa5635b98448513a59fe9ea91bd098590b076",

@@ -37,6 +37,7 @@ import {
 } from "../utils/knowledge-distribution"
 
 import { normalizeConfig } from "../utils/normalize-config"
+import { conversationFontSizeFromConfig } from "../utils/conversation-font"
 import { parseGenerationLimit } from "../chat-shell-copy"
 import { isSettingsSaveError } from "../utils/settings-draft"
 import { threadHistoryFailure } from "../../utils/thread-history"
@@ -636,6 +637,7 @@ export function useWebSocket() {
         case "config.conflict":
           if (msg.config?.acp?.enabled === false) dispatch({ type: "ACP_HISTORY_INVALIDATE" })
           dispatch({ type: "SET_CONFIG_SNAPSHOT", config: normalizeConfig(msg.config),
+            conversationFontSize: conversationFontSizeFromConfig(msg.config),
             revision: typeof msg.config_revision === "string" && msg.config_revision.length > 0 && msg.config_revision.length <= 128 ? msg.config_revision : null,
             ...(typeof msg.id === "string" ? { id: msg.id } : {}), conflict: msg.type === "config.conflict",
             ...(typeof msg.config_applied_revision === "string" && msg.config_applied_revision.length <= 128 ? { appliedRevision: msg.config_applied_revision } : {}),

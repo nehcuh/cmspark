@@ -85,6 +85,7 @@ import {
 } from "./LoopStatusRow"
 import { listSig } from "./run-progress-view"
 import { CHAT_MARKED_OPTIONS } from "../utils/markdown-gfm"
+import { conversationFontStyle } from "../utils/conversation-font"
 // KaTeX stylesheet — bundled by Plasmo; needed for math glyph fonts/layout.
 import "katex/dist/katex.min.css"
 
@@ -410,7 +411,11 @@ export function ChatView() {
   }, [activeThreadId, exportIncludeReasoning])
 
   return (
-    <div style={styles.shell}>
+    <div
+      className="cm-conversation-surface"
+      data-conversation-font-size={state.conversationFontSize}
+      style={{ ...styles.shell, ...conversationFontStyle(state.conversationFontSize) } as CSSProperties}
+    >
       <style>{quietActionsCSS}</style>
       {/* #321 PR-2: popout bar removed — the 弹出对话框 affordance lives on StatusRail now. */}
       <div className="cm-chat-scroll" tabIndex={-1} role="region" aria-label="对话记录" style={styles.container} ref={containerRef} onScroll={handleScroll}>
@@ -2162,9 +2167,10 @@ const markdownCSS = `
     font-weight: 600;
     line-height: 1.3;
   }
-  .markdown-body h1 { font-size: 16px; border-bottom: 1px solid ${tokens.border}; padding-bottom: 4px; }
-  .markdown-body h2 { font-size: 14px; }
-  .markdown-body h3 { font-size: 13px; }
+  .markdown-body { font-size: var(--cm-conversation-font-size, 15px); }
+  .markdown-body h1 { font-size: calc(var(--cm-conversation-font-size, 15px) + 1px); border-bottom: 1px solid ${tokens.border}; padding-bottom: 4px; }
+  .markdown-body h2 { font-size: var(--cm-conversation-font-size, 15px); }
+  .markdown-body h3 { font-size: var(--cm-conversation-font-size, 15px); }
   .markdown-body p { margin: 0 0 .65em; line-height: 1.75; }
   .markdown-body > :last-child { margin-bottom: 0; }
   .cmspark-msg-row[data-role="user"] > div { max-width: 86% !important; }
@@ -2183,7 +2189,7 @@ const markdownCSS = `
     border-collapse: collapse;
     width: 100%;
     margin: 6px 0;
-    font-size: 12px;
+    font-size: var(--cm-conversation-font-size, 15px);
   }
   .markdown-body th, .markdown-body td {
     border: 1px solid ${tokens.border};
@@ -2196,7 +2202,7 @@ const markdownCSS = `
     background: ${tokens.bgMuted};
     padding: 1px 4px;
     border-radius: 3px;
-    font-size: 11px;
+    font-size: var(--cm-conversation-code-font-size, 13px);
     font-family: ${tokens.fontMono};
   }
   .markdown-body pre {
@@ -2205,7 +2211,7 @@ const markdownCSS = `
     border-radius: 6px;
     overflow-x: auto;
     margin: 6px 0;
-    font-size: 11px;
+    font-size: var(--cm-conversation-code-font-size, 13px);
   }
   .markdown-body pre code {
     background: none;
@@ -2429,7 +2435,7 @@ const styles: Record<string, React.CSSProperties> = {
     border: `1px solid ${tokens.userBubbleBorder}`,
     borderRadius: `${tokens.radiusBubble}px ${tokens.radiusBubble}px 4px ${tokens.radiusBubble}px`,
     padding: "9px 14px",
-    fontSize: 15,
+    fontSize: "var(--cm-conversation-font-size, 15px)",
     lineHeight: 1.5,
     wordBreak: "break-word" as const,
     whiteSpace: "pre-wrap",
@@ -2440,7 +2446,7 @@ const styles: Record<string, React.CSSProperties> = {
     color: tokens.assistantBubbleText,
     borderRadius: `${tokens.radiusBubble}px ${tokens.radiusBubble}px ${tokens.radiusBubble}px 4px`,
     padding: "2px 0",
-    fontSize: 15,
+    fontSize: "var(--cm-conversation-font-size, 15px)",
     lineHeight: 1.75,
     wordBreak: "break-word" as const,
     border: "none",
@@ -2548,7 +2554,7 @@ const styles: Record<string, React.CSSProperties> = {
     margin: 0,
     whiteSpace: "pre-wrap" as const,
     wordBreak: "break-word" as const,
-    fontSize: 11,
+    fontSize: "var(--cm-conversation-code-font-size, 13px)",
     lineHeight: 1.45,
     color: tokens.textSecondary,
     fontFamily: tokens.fontMono,
@@ -2591,7 +2597,7 @@ const styles: Record<string, React.CSSProperties> = {
     border: `1px solid ${tokens.accent}`,
     borderRadius: tokens.radiusLg,
     padding: "8px 12px",
-    fontSize: 13,
+    fontSize: "var(--cm-conversation-font-size, 15px)",
     fontFamily: "inherit",
     resize: "none" as const,
     outline: "none",
