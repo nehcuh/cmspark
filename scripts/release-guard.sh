@@ -6,6 +6,7 @@
 # 本次工作流中操作者就真实地从 b5a7396a 打出了 CMspark-Setup-v0.6.9.exe。
 #
 # 断言（默认 fail-closed；「查不出」一律当失败，绝不当「干净」）：
+#   前置：共享 version-lockstep 入口确认全部当前版本锚一致
 #   0. git 可用，且 ROOT 就是本仓库根（不是被解包进某个更大的仓库里）
 #   1. 工作树干净（只看 tracked）—— git status 失败也硬失败，不吞
 #   2. HEAD 的 tag == v$(companion/package.json version)
@@ -78,6 +79,12 @@ fi
 EXPECTED_TAG="v${VERSION}"
 echo "[release-guard] version SoT = ${VERSION} → expected tag ${EXPECTED_TAG}"
 echo "[release-guard] strict=${STRICT:-off} ref_type=${REF_TYPE} allow_untagged=${ALLOW_UNTAGGED:-off} allow_dirty=${ALLOW_DIRTY:-off} ci_tag=${CI_TAG:-none}"
+
+if node "${ROOT_MIXED}/scripts/version-lockstep.mjs" --check; then
+  ok "全部当前版本锚与 companion/package.json 一致"
+else
+  fail "当前版本锚未同步" "修复：node scripts/version-lockstep.mjs ${VERSION}；只读复核：node scripts/version-lockstep.mjs --check"
+fi
 
 # --- 0. git 可用 + ROOT 是本仓库根 ---------------------------------------
 # （dual-review #553 pi ①：只拦「仓库级失败」不够 —— 源码被解包进某个更大的

@@ -51,21 +51,6 @@ function Ok($msg) { Write-Host "  > $msg" -ForegroundColor Green }
 function Warn($msg) { Write-Warning $msg }
 function Fail($msg) { Write-Error $msg; exit 1 }
 
-# Cross-check extension (MV3) stays aligned — fail-closed for release packaging (S52 N4).
-# Local override: $env:CMSPARK_ALLOW_VERSION_DRIFT=1 for intentional dev mismatch.
-$ExtPkg = Join-Path $ChromeExtDir "package.json"
-if (Test-Path $ExtPkg) {
-    $ExtVer = (Get-Content $ExtPkg -Raw | ConvertFrom-Json).version
-    if ($ExtVer -and $ExtVer -ne $Version) {
-        $msg = "chrome-extension version ($ExtVer) != companion ($Version) — ship both at the same version"
-        if ($env:CMSPARK_ALLOW_VERSION_DRIFT -eq "1") {
-            Write-Warning $msg
-        } else {
-            Fail $msg
-        }
-    }
-}
-
 Write-Host ""
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host "  CMspark Windows EXE Builder  v$Version" -ForegroundColor Cyan
@@ -86,6 +71,15 @@ $NodeExe = $NodeCommand.Source
 # Validate and reuse this exact path for every direct Node invocation and SEA copy.
 & $NodeExe -e "if(process.versions.node!=='22.23.4'||process.arch!=='x64'){console.error('This Windows x64 package requires x64 Node 22.23.4');process.exit(1)}"
 if ($LASTEXITCODE -ne 0) { Fail "Node.js 22.23.4 required for Windows SEA packaging" }
+
+# The shared checker owns the complete current-anchor manifest. Preserve the
+# existing local-development escape hatch without maintaining a second check.
+if ($env:CMSPARK_ALLOW_VERSION_DRIFT -eq "1") {
+    Warn "CMSPARK_ALLOW_VERSION_DRIFT=1: skipping version-lockstep check for local development"
+} else {
+    & $NodeExe (Join-Path $ProjectRoot "scripts/version-lockstep.mjs") --check
+    if ($LASTEXITCODE -ne 0) { Fail "version anchors are not synchronized; run node scripts/version-lockstep.mjs $Version" }
+}
 
 if (-not $SkipInstall) {
     Push-Location $CompanionDir

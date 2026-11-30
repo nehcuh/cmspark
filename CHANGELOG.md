@@ -1,6 +1,6 @@
 # Changelog
 
-格式大致遵循 [Keep a Changelog](https://keepachangelog.com/)。版本号与 `companion/package.json` / `chrome-extension/package.json` 对齐。
+格式大致遵循 [Keep a Changelog](https://keepachangelog.com/)。版本值以 `companion/package.json` 为唯一 SoT，扩展及当前文档锚由 `scripts/version-lockstep.mjs` 同步。
 
 ## [Unreleased]
 

@@ -1,0 +1,193 @@
+{
+  "sourceOfTruth": "companion/package.json",
+  "files": [
+    {
+      "path": "companion/package.json",
+      "json": [["version"]]
+    },
+    {
+      "path": "companion/package-lock.json",
+      "json": [["version"], ["packages", "", "version"]]
+    },
+    {
+      "path": "chrome-extension/package.json",
+      "json": [["version"]]
+    },
+    {
+      "path": "chrome-extension/package-lock.json",
+      "json": [["version"], ["packages", "", "version"]]
+    },
+    {
+      "path": "companion/src/cli-version.ts",
+      "text": [
+        {
+          "name": "CLI fallback",
+          "pattern": "(export const CLI_VERSION_FALLBACK = \")[^\"\\r\\n]+(\")",
+          "replacement": "$1{{version}}$2"
+        }
+      ]
+    },
+    {
+      "path": "companion/src/acp/jsonrpc-stdio.ts",
+      "text": [
+        {
+          "name": "ACP clientInfo",
+          "pattern": "(clientInfo:\\s*\\{\\s*name:\\s*\"cmspark\",\\s*version:\\s*\")[^\"\\r\\n]+(\")",
+          "replacement": "$1{{version}}$2"
+        }
+      ]
+    },
+    {
+      "path": "companion/src/outbound-mcp/stdio-server.ts",
+      "text": [
+        {
+          "name": "MCP serverInfo",
+          "pattern": "(\\{\\s*name:\\s*\"cmspark-outbound\",\\s*version:\\s*\")[^\"\\r\\n]+(\")",
+          "replacement": "$1{{version}}$2"
+        }
+      ]
+    },
+    {
+      "path": "scripts/installer.nsi",
+      "text": [
+        {
+          "name": "NSIS fallback",
+          "pattern": "^(\\s*!define PRODUCT_VERSION \")[^\"\\r\\n]+(\")",
+          "flags": "m",
+          "replacement": "$1{{version}}$2"
+        }
+      ]
+    },
+    {
+      "path": "companion/README.txt",
+      "text": [
+        {
+          "name": "packaged README title",
+          "pattern": "^(CMspark Browser Agent v)[^\\r\\n]+",
+          "flags": "m",
+          "replacement": "$1{{version}}"
+        },
+        {
+          "name": "packaged README Setup filename",
+          "pattern": "(CMspark-Setup-v)[0-9]+\\.[0-9]+\\.[0-9]+(\\.exe)",
+          "replacement": "$1{{version}}$2"
+        },
+        {
+          "name": "packaged README Windows zip filename",
+          "pattern": "(cmspark-v)[0-9]+\\.[0-9]+\\.[0-9]+(-windows-x64\\.zip)",
+          "replacement": "$1{{version}}$2"
+        }
+      ]
+    },
+    {
+      "path": "AGENTS.md",
+      "text": [
+        {
+          "name": "header",
+          "pattern": "^(> \\*\\*Version\\*\\*: )[^ \\r\\n]+( \\(keep in lock-step with companion/package\\.json\\))",
+          "flags": "m",
+          "replacement": "$1{{version}}$2"
+        },
+        {
+          "name": "footer",
+          "pattern": "^(\\*CMspark Agent v)[^*\\r\\n]+(\\*)$",
+          "flags": "m",
+          "replacement": "$1{{version}}$2"
+        }
+      ]
+    },
+    {
+      "path": "CLAUDE.md",
+      "text": [
+        {
+          "name": "source version/status",
+          "pattern": "源码(?:开发)?版本 \\*\\*[^*\\r\\n]+\\*\\*",
+          "replacement": "{{sourceVersionLabel}}"
+        },
+        {
+          "name": "changelog pointer",
+          "pattern": "(- CHANGELOG\\.md — \\*\\*活切点 )[^*\\r\\n]+(\\*\\*)",
+          "replacement": "$1{{version}}（{{releaseStage}}）$2"
+        }
+      ]
+    },
+    {
+      "path": "PRODUCT.md",
+      "text": [
+        {
+          "name": "version lock",
+          "pattern": "^(> Version lock: companion/extension \\*\\*)[^*\\r\\n]+(\\*\\*。<br>)",
+          "flags": "m",
+          "replacement": "$1{{version}}$2"
+        }
+      ]
+    },
+    {
+      "path": "README.md",
+      "text": [
+        {
+          "name": "source version/status",
+          "pattern": "源码(?:开发)?版本 \\*\\*[^*\\r\\n]+\\*\\*",
+          "replacement": "{{sourceVersionLabel}}"
+        },
+        {
+          "name": "current stage footer",
+          "pattern": "^(> \\*\\*当前阶段（)[^）\\r\\n]+(）\\*\\*)",
+          "flags": "m",
+          "replacement": "$1{{version}}$2"
+        }
+      ]
+    },
+    {
+      "path": "CHANGELOG.md",
+      "section": "changelog"
+    },
+    {
+      "path": "docs/GOAL.md",
+      "text": [
+        {
+          "name": "product header",
+          "pattern": "^(> \\*\\*产品 )[^*\\r\\n]+(\\*\\*)",
+          "flags": "m",
+          "replacement": "$1{{version}}$2"
+        },
+        {
+          "name": "changelog pointer",
+          "pattern": "(活切点：\\[CHANGELOG\\]\\(\\.\\./CHANGELOG\\.md\\) \\*\\*)[^*\\r\\n]+(\\*\\*)",
+          "replacement": "$1{{version}}$2"
+        }
+      ]
+    },
+    {
+      "path": "docs/README.md",
+      "text": [
+        {
+          "name": "source version/status",
+          "pattern": "源码(?:开发)?版本 \\*\\*[^*\\r\\n]+\\*\\*",
+          "replacement": "{{sourceVersionLabel}}"
+        }
+      ]
+    },
+    {
+      "path": "docs/architecture.md",
+      "text": [
+        {
+          "name": "current source version",
+          "pattern": "(当前源码版本 \\*\\*)[^*\\r\\n]+(\\*\\*)",
+          "replacement": "$1{{version}}$2"
+        }
+      ]
+    },
+    {
+      "path": "docs/release-status.md",
+      "section": "release-status",
+      "text": [
+        {
+          "name": "source version/status",
+          "pattern": "源码(?:开发)?版本 \\*\\*[^*\\r\\n]+\\*\\*",
+          "replacement": "{{sourceVersionLabel}}"
+        }
+      ]
+    }
+  ]
+}

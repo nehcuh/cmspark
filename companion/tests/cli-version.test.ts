@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import { describe, it } from "node:test"
-import { CLI_VERSION_FALLBACK, resolveCliVersion } from "../src/cli-version"
+import { resolveCliVersion } from "../src/cli-version"
 
 function companionRoot(): string {
   const candidates = [
@@ -31,7 +31,6 @@ describe("cli version", () => {
   it("resolveCliVersion matches package.json", () => {
     assert.match(pkg.version, /^\d+\.\d+\.\d+$/)
     assert.equal(resolveCliVersion(), pkg.version)
-    assert.equal(CLI_VERSION_FALLBACK, pkg.version)
   })
 
   it("--version prints one line and exits 0", () => {

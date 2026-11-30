@@ -209,9 +209,11 @@ assert_file_lacks "${PS1}" 'CMspark-v0\.2\.0' \
 assert_file_lacks "${PS1}" 'makensis' \
   "ps1 must not produce official CMspark-Setup-v*.exe (package.sh wrapper only)"
 assert_file_has "${PS1}" 'CMSPARK_ALLOW_VERSION_DRIFT' \
-  "ps1 documents version-drift override for ext/companion lock-step"
-assert_file_has "${PS1}" 'chrome-extension version' \
-  "ps1 fail-closed on ext vs companion version mismatch (S52 N4)"
+  "ps1 documents the existing local version-drift override"
+assert_file_has "${PS1}" 'version-lockstep\.mjs' \
+  "ps1 delegates all version anchors to the shared checker"
+assert_file_has "${PACKAGE_SH}" 'version-lockstep\.mjs' \
+  "package.sh delegates all version anchors to the shared checker"
 NSIS="${ROOT}/scripts/installer.nsi"
 assert_file_has "${NSIS}" '!ifndef PRODUCT_VERSION' \
   "installer.nsi accepts -DPRODUCT_VERSION override"
@@ -229,22 +231,12 @@ assert_file_has "${NSIS}" 'dist-package\\cmspark-windows-\$\{PRODUCT_ARCH\}' \
   "installer.nsi File /r copies package.sh staging tree"
 assert_file_lacks "${NSIS}" '\*\.\*' \
   "installer.nsi does not use *.* glob (would skip extensionless files)"
-# S52 N4: NSIS fallback PRODUCT_VERSION must equal companion/package.json version
-COMP_VER="$(cd "${ROOT}" && node -p "require('./companion/package.json').version" 2>/dev/null || true)"
-if [ -n "${COMP_VER}" ]; then
-  NSIS_FALLBACK="$(
-    grep -E '^\s*!define PRODUCT_VERSION "' "${NSIS}" | head -1 | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/'
-  )"
-  assert_eq "${COMP_VER}" "${NSIS_FALLBACK}" \
-    "installer.nsi fallback PRODUCT_VERSION must match companion/package.json (${COMP_VER})"
-  EXT_VER="$(cd "${ROOT}" && node -p "require('./chrome-extension/package.json').version" 2>/dev/null || true)"
-  if [ -n "${EXT_VER}" ]; then
-    assert_eq "${COMP_VER}" "${EXT_VER}" \
-      "chrome-extension package.json version must lock-step with companion (${COMP_VER})"
-  fi
+# One implementation owns NSIS, extension, locks, runtime literals and docs.
+if node "${ROOT}/scripts/version-lockstep.mjs" --check; then
+  PASS=$((PASS + 1))
 else
   FAIL=$((FAIL + 1))
-  echo "  FAIL: could not read companion/package.json version" >&2
+  echo "  FAIL: shared version-lockstep check rejected the current tree" >&2
 fi
 
 # --- Static: official Windows NSIS producer (not SEA ps1) -------------------
@@ -697,6 +689,8 @@ assert_file_has "${RELEASE_GUARD}" 'points-at HEAD' \
   "release-guard.sh 本地回退到 git tag --points-at HEAD"
 assert_file_has "${RELEASE_GUARD}" 'STRICT、REF_TYPE 都不得覆盖此条' \
   "release-guard.sh 注明 tag 不匹配不受豁免覆盖（#547 核心失效模式）"
+assert_file_has "${RELEASE_GUARD}" 'version-lockstep\.mjs' \
+  "release-guard.sh 调用共享版本锚检查"
 assert_file_has "${PACKAGE_SH}" 'release-guard\.sh' \
   "package.sh 调用 release-guard.sh"
 assert_file_has "${PACKAGE_SH}" 'CMSPARK_PACKAGE_GATE_ONLY:-\}" != "1"' \
@@ -715,15 +709,27 @@ if command -v node >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
   # Keep the fixture path physical so the strict production guard compares
   # the same repository spelling instead of rejecting the test environment.
   RG_TMP="$(cd "${RG_TMP}" && pwd -P)"
-  # $1=version — 造最小 repo：守卫脚本 + companion/package.json + CHANGELOG.md
+  # Copy the real manifest-owned files, then use the real synchronizer. A
+  # synthetic package-only fixture would bypass the release guard's new caller.
+  rg_copy_tree() {
+    mkdir -p "$1/scripts"
+    cp "${RELEASE_GUARD}" "$1/scripts/release-guard.sh"
+    node -e '
+      const fs = require("fs"), path = require("path")
+      const [source, destination] = process.argv.slice(1)
+      const manifest = JSON.parse(fs.readFileSync(path.join(source, "scripts/version-manifest.json"), "utf8"))
+      const files = new Set(["scripts/version-manifest.json", "scripts/version-lockstep.mjs", ...manifest.files.map(entry => entry.path)])
+      for (const relative of files) {
+        const target = path.join(destination, relative)
+        fs.mkdirSync(path.dirname(target), { recursive: true })
+        fs.copyFileSync(path.join(source, relative), target)
+      }
+    ' "${ROOT}" "$1"
+    node "$1/scripts/version-lockstep.mjs" "$2" >/dev/null
+  }
   rg_setup() {
     rm -rf "${RG_TMP}/repo" 2>/dev/null || true
-    mkdir -p "${RG_TMP}/repo/scripts" "${RG_TMP}/repo/companion"
-    cp "${RELEASE_GUARD}" "${RG_TMP}/repo/scripts/release-guard.sh"
-    printf '{"name":"cmspark-agent","version":"%s"}\n' "$1" \
-      > "${RG_TMP}/repo/companion/package.json"
-    printf '# Changelog\n\n## [Unreleased]\n\n## [%s] - 2026-09-28\n\n- x\n' "$1" \
-      > "${RG_TMP}/repo/CHANGELOG.md"
+    rg_copy_tree "${RG_TMP}/repo" "$1"
     ( cd "${RG_TMP}/repo" && git init -q . && git add -A \
       && git -c user.email=t@t -c user.name=t commit -qm init ) >/dev/null 2>&1
   }
@@ -740,6 +746,13 @@ if command -v node >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
   ( cd "${RG_TMP}/repo" && git tag v9.9.9 ) >/dev/null 2>&1
   assert_eq "0" "$(rg_run PATH="$PATH")" \
     "release-guard: 干净树 + tag==版本 → 通过"
+
+  # 1b) 单独破坏一个真实锚；豁免 dirty 后仍只能被共享版本门拒绝。
+  rg_setup 9.9.9
+  ( cd "${RG_TMP}/repo" && git tag v9.9.9 \
+    && node -e 'const fs=require("fs");const p="companion/src/outbound-mcp/stdio-server.ts";const s=fs.readFileSync(p,"utf8");fs.writeFileSync(p,s.replace("version: \"9.9.9\"","version: \"9.9.8\""))' ) >/dev/null 2>&1
+  assert_eq "1" "$(rg_run PATH="$PATH" CMSPARK_ALLOW_DIRTY=1)" \
+    "release-guard: dirty 豁免不覆盖单个版本锚漂移"
 
   # 2) tag 不匹配 → 硬失败，且豁免全开也不放过（#547 核心失效模式）
   rg_setup 9.9.9
@@ -774,7 +787,7 @@ if command -v node >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
   #    旧写法下这条断言仍然绿 —— 即它根本没测到目标行为。
   rg_setup 9.9.9
   ( cd "${RG_TMP}/repo" \
-    && printf '# Changelog\n\n## [Unreleased]\n\n- 未归档变更\n\n## [9.9.9] - x\n' > CHANGELOG.md \
+    && node -e 'const fs=require("fs");const p="CHANGELOG.md";const s=fs.readFileSync(p,"utf8");fs.writeFileSync(p,s.replace(/^## \[Unreleased\]$/m,"## [Unreleased]\n\n- 未归档变更"))' \
     && git add -A && git -c user.email=t@t -c user.name=t commit -qm unrel \
     && git tag -f v9.9.9 ) >/dev/null 2>&1
   assert_eq "1" "$(rg_run PATH="$PATH")" \
@@ -783,7 +796,7 @@ if command -v node >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
   # 5b) [Unreleased] 段**缺失** → 也必须拒绝（旧实现 inblk 从未置位 → 误报 ok）
   rg_setup 9.9.9
   ( cd "${RG_TMP}/repo" \
-    && printf '# Changelog\n\n## [9.9.9] - x\n\n- 已发布\n' > CHANGELOG.md \
+    && node -e 'const fs=require("fs");const p="CHANGELOG.md";const s=fs.readFileSync(p,"utf8");fs.writeFileSync(p,s.replace(/^## \[Unreleased\]\r?\n/m,""))' \
     && git add -A && git -c user.email=t@t -c user.name=t commit -qm nosect \
     && git tag -f v9.9.9 ) >/dev/null 2>&1
   assert_eq "1" "$(rg_run PATH="$PATH")" \
@@ -815,10 +828,7 @@ if command -v node >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
   #    （Git Bash 下给 92MB 的 node.exe 建符号链接会退化成复制，不可靠）。
   RG_NOGIT="${RG_TMP}/nogit"
   rm -rf "${RG_NOGIT}" 2>/dev/null || true
-  mkdir -p "${RG_NOGIT}/scripts" "${RG_NOGIT}/companion"
-  cp "${RELEASE_GUARD}" "${RG_NOGIT}/scripts/release-guard.sh"
-  printf '{"name":"cmspark-agent","version":"9.9.9"}\n' > "${RG_NOGIT}/companion/package.json"
-  printf '# Changelog\n\n## [Unreleased]\n\n## [9.9.9] - x\n' > "${RG_NOGIT}/CHANGELOG.md"
+  rg_copy_tree "${RG_NOGIT}" 9.9.9
   # 注意：这里**不** git init。豁免全开也必须失败 —— 证明 fail-closed 优先于豁免。
   assert_eq "1" \
     "$( cd "${RG_NOGIT}" && env -u CMSPARK_ALLOW_UNTAGGED -u CMSPARK_ALLOW_DIRTY -u CMSPARK_RELEASE_STRICT -u CMSPARK_RELEASE_REF_TYPE PATH="$PATH" CMSPARK_ALLOW_UNTAGGED=1 CMSPARK_ALLOW_DIRTY=1 bash scripts/release-guard.sh >/dev/null 2>&1; echo $? )" \
