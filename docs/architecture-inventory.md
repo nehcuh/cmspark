@@ -1,6 +1,16 @@
 # 工程实现清单
 
-本清单关联隔离治理记录与基线提交 `36af0151`，用于定位真实消费者及评估下一次改动。当前依赖边及强连通分量可用 `node scripts/architecture-dependencies.mjs --json` 从锁定的 Companion 依赖生成。
+本清单的重复实现盘点以 `36af0151` 为**历史基线**；当前权威入口与本批治理以 `48abbdf9` 为基线，用于定位真实消费者及评估下一次改动。当前依赖边及强连通分量可用 `node scripts/architecture-dependencies.mjs --json` 从锁定的 Companion 依赖生成。
+
+## 权威实现入口
+
+| 要做什么 | 权威实现与唯一事实来源 | 真实消费者与机器门 |
+| --- | --- | --- |
+| 设置或检查当前产品版本 | `companion/package.json` 的 `version` 是唯一版本值 SoT；`scripts/version-manifest.json` 只声明本批已核对的 18 个版本消费文件（含随包 `companion/README.txt`）中的 27 个当前锚位置，不保存版本值；`scripts/version-lockstep.mjs` 是唯一同步/检查实现。设置用 `node scripts/version-lockstep.mjs <x.y.z>`，只读检查用 `node scripts/version-lockstep.mjs --check`。 | `scripts/check-architecture-ci.sh`、`scripts/release-guard.sh`、`scripts/package.sh`、`scripts/build-windows-exe.ps1` 均调用该入口；两个打包实现都会复制随包 README。`companion/tests/version-lockstep.test.ts` 只是兼容与真实临时副本行为测试。包装门的重复版本比较已删除。 |
+| 查找架构边界、治理规则或本批进度 | 本文件是“做什么用哪个”的权威入口；[ADR-030](adr/030-architecture-entropy-governance.md) 规定权威实现、负例和 Deletion Test；[任务池](governance/architecture-entropy-task-pool.md) 排优先级；[治理进度](governance/architecture-entropy-progress.md) 记录每批证据。 | `AGENTS.md` 与 `CLAUDE.md` 只保留导航和必要约束，不复制本表。 |
+| 检查运行时依赖边与环 | `scripts/architecture-dependencies.mjs` 从两个真实源码树生成依赖报告；基线及环检查由现有架构测试持有。 | `scripts/check-architecture-ci.sh` 同时执行版本锚检查和依赖环门。 |
+
+版本同步只替换 manifest 定位的当前 token；“全部当前锚”仅指这份已核对清单，不是对全仓历史版本字符串或未登记文本的穷举。目标版本没有变更记录段时，入口在 `CHANGELOG.md` 与 `docs/release-status.md` 插入空的发布准备段；已有段（包括回设到的已有正式版本及其旧格式标题）逐字保留。发布说明、正式发布日期和发布状态仍由发布流程维护。JSON 按属性路径定位字符串 token，不重序列化，因此保留原有缩进与换行。
 
 ## 进程、协议与运行状态
 

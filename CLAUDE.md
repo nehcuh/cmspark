@@ -2,6 +2,12 @@
 
 > **Project-level CLAUDE.md** — highest priority in Claude Code
 
+## 架构治理入口
+
+- 改架构先查[权威实现与真实消费者表](docs/architecture-inventory.md)；本文只保留导航，不复制完整模块目录。
+- [ADR-030](docs/adr/030-architecture-entropy-governance.md) 规定每批机器负例与 Deletion Test；[治理任务池](docs/governance/architecture-entropy-task-pool.md) 维护优先级，[进度记录](docs/governance/architecture-entropy-progress.md) 保存逐批证据。
+- 当前版本值只有 `companion/package.json` 一个 SoT。用 `node scripts/version-lockstep.mjs <x.y.z>` 显式同步新版本，用 `node scripts/version-lockstep.mjs --check` 只读检查；不要手工维护另一份版本文件清单。
+
 ## Windows 与跨平台交付
 
 涉及 Windows、原生生命周期或跨平台测试时，先读共享 [Windows 开发与失败定位](docs/windows-development.md)。按原 DoD 亲证原因、核真实消费者与平台边界；不以重复 CI、放宽时限／权限或模型共识替代验收。

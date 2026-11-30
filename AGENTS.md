@@ -3,6 +3,12 @@
 > **Version**: 1.13.3 (keep in lock-step with companion/package.json)
 > **Platform**: CMspark Browser Agent
 
+## Architecture Governance
+
+- 先查[权威实现与真实消费者表](docs/architecture-inventory.md)，不要在本文复制模块目录或另起平行实现。
+- [ADR-030](docs/adr/030-architecture-entropy-governance.md) 约束每批负例与 Deletion Test；[治理任务池](docs/governance/architecture-entropy-task-pool.md) 决定优先级，[进度记录](docs/governance/architecture-entropy-progress.md) 保存本批证据。
+- 版本值只读 `companion/package.json`。设置新版本用 `node scripts/version-lockstep.mjs <x.y.z>`；提交、构建和发布前用 `node scripts/version-lockstep.mjs --check`，不要手工枚举 18 个锚文件。
+
 ## Tool Environment
 
 The following development tools are available on this system. Use them when working with the corresponding ecosystems:
