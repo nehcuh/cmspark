@@ -18,6 +18,9 @@ ${workspaceThemeCSS}
 [aria-label="工作区导航"] .cm-navigation{width:100%}
 .cm-nav-brand{display:flex;align-items:center;gap:10px;padding:0 8px 16px;font-size:17px;letter-spacing:-.045em}
 .cm-nav-brand .cm-icon-button{margin-left:auto}
+.cm-workspace .cm-nav-brand{font-size:20px;--cm-brand-ink:${tokens.actionPrimary}}
+.cm-workspace .cm-nav-brand strong{color:${tokens.text}}
+.cm-workspace .cm-workspace-destinations .cm-nav-item{border-radius:24px;min-height:40px;padding-inline:12px;gap:12px}
 .cm-nav-new,.cm-nav-item,.cm-nav-thread{font:inherit;border:0;border-radius:${tokens.radiusMd}px;cursor:pointer;display:flex;align-items:center;gap:10px;text-align:left;min-height:36px;width:100%;padding:8px 10px;color:${tokens.text};background:transparent;font-size:13px;flex-shrink:0}
 .cm-nav-new{background:${tokens.bgElevated};border:1px solid ${tokens.border};margin-bottom:10px;font-weight:500}
 .cm-nav-item:hover,.cm-nav-thread:hover,.cm-icon-button:hover{background:${tokens.bgHover}}

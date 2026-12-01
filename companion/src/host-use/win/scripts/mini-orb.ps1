@@ -23,6 +23,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -31,6 +32,20 @@ using System.Windows.Threading;
 using PathShape = System.Windows.Shapes.Path;
 
 namespace CMspark.Mini {
+class ChatHistory : ScrollViewer {
+    public string PlainText = "";
+    protected override AutomationPeer OnCreateAutomationPeer() { return new HistoryPeer(this); }
+    class HistoryPeer : ScrollViewerAutomationPeer, IValueProvider {
+        readonly ChatHistory log;
+        public HistoryPeer(ChatHistory log) : base(log) { this.log = log; }
+        public override object GetPattern(PatternInterface pattern) {
+            return pattern == PatternInterface.Value ? this : base.GetPattern(pattern);
+        }
+        public bool IsReadOnly { get { return true; } }
+        public string Value { get { return log.PlainText; } }
+        public void SetValue(string value) { throw new InvalidOperationException("Read-only conversation"); }
+    }
+}
 class OrbButton : Button {
     public Action<bool> Open;
     public Func<bool> Expanded;
@@ -95,6 +110,7 @@ public class OrbWindow : Window {
     static readonly string[] Keys = { "chat", "shot", "search", "meeting", "todo", "ask", "ocr", "capture", "delay" };
     readonly Dictionary<string, Button> buttons = new Dictionary<string, Button>();
     readonly Dictionary<string, PathShape> slices = new Dictionary<string, PathShape>();
+    readonly Dictionary<string, PathShape> stems = new Dictionary<string, PathShape>();
     readonly Dictionary<string, Point> centers = new Dictionary<string, Point>();
     readonly Canvas scene = new Canvas();
     readonly ContextMenu delayMenu = new ContextMenu();
@@ -102,9 +118,14 @@ public class OrbWindow : Window {
     readonly OrbButton orb = new OrbButton();
     readonly DispatcherTimer hold = new DispatcherTimer();
     readonly Border chatCard = new Border();
-    readonly TextBox draft = new TextBox(), history = new TextBox();
+    readonly TextBox draft = new TextBox();
+    readonly ChatHistory history = new ChatHistory();
+    readonly StackPanel messages = new StackPanel();
+    readonly TextBlock placeholder = new TextBlock();
+    readonly StackPanel welcome = new StackPanel();
     readonly Button send = new Button();
     readonly TextBlock chatStatus = new TextBlock();
+    readonly DockPanel statusRow = new DockPanel();
     readonly List<string> turns = new List<string>();
     readonly Popup notice = new Popup();
     readonly DispatcherTimer noticeTimer = new DispatcherTimer();
@@ -120,14 +141,13 @@ public class OrbWindow : Window {
     string hot;
     double scale = 1;
     static readonly Dictionary<string, SolidColorBrush> palette = new Dictionary<string, SolidColorBrush>();
-    static readonly Brush graphite = Ink("#FA1A2429"),
-        mint = Ink("#85EDBF"),
-        ice = Wash("#DDFFFC", "#87E4EE");
-    static LinearGradientBrush Wash(string top, string bottom) {
-        var brush = new LinearGradientBrush(ColorOf(top), ColorOf(bottom), new Point(.25, 0), new Point(.75, 1));
-        brush.Freeze();
-        return brush;
-    }
+    static Brush Theme(string hex, Brush system) { return SystemParameters.HighContrast ? system : Ink(hex); }
+    static Brush Accent { get { return Theme("#4C3AC0", SystemColors.HighlightBrush); } }
+    static Brush OnAccent { get { return Theme("#FFFFFF", SystemColors.HighlightTextBrush); } }
+    static Brush Paper { get { return Theme("#FBF8FF", SystemColors.WindowBrush); } }
+    static Brush TextInk { get { return Theme("#201C35", SystemColors.WindowTextBrush); } }
+    static Brush Muted { get { return Theme("#514F68", SystemColors.WindowTextBrush); } }
+    static Brush Outline { get { return Theme("#B1ADD1", SystemColors.WindowTextBrush); } }
     static SolidColorBrush Ink(string value) {
         SolidColorBrush brush;
         if (!palette.TryGetValue(value, out brush)) {
@@ -152,9 +172,10 @@ public class OrbWindow : Window {
     static string Id(string key) {
         return "Mini" + Char.ToUpperInvariant(key[0]) + key.Substring(1);
     }
-    static ControlTemplate Pill(double radius) {
+    static ControlTemplate Pill(double radius) { return Pill(new CornerRadius(radius)); }
+    static ControlTemplate Pill(CornerRadius radius) {
         var edge = new FrameworkElementFactory(typeof(Border));
-        edge.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius));
+        edge.SetValue(Border.CornerRadiusProperty, radius);
         edge.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
         edge.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(Control.BorderBrushProperty));
         edge.SetValue(Border.BorderThicknessProperty,
@@ -173,9 +194,9 @@ public class OrbWindow : Window {
         Canvas.SetLeft(el, x);
         Canvas.SetTop(el, y);
     }
-    static Viewbox BrandMark() {
+    static Viewbox BrandMark() { return BrandMark(OnAccent); }
+    static Viewbox BrandMark(Brush tint) {
         var face = new Canvas { Width = 24, Height = 24 };
-        Brush tint = Ink("#4DE0AB");
         foreach (var point in new[] { new Point(5, 5), new Point(5, 19), new Point(20, 12) }) {
             face.Children.Add(new Line { X1 = point.X, Y1 = point.Y, X2 = 12, Y2 = 12,
                                          Stroke = tint, StrokeThickness = 2.3,
@@ -192,8 +213,8 @@ public class OrbWindow : Window {
     }
     void MakeOrb() {
         orb.Width = orb.Height = OrbSize;
-        orb.Template = Pill(OrbSize / 2);
-        orb.Background = Ink("#171F29");
+        orb.Template = Pill(new CornerRadius(16, 22, 17, 22));
+        orb.Background = Accent;
         orb.BorderBrush = Brushes.Transparent;
         orb.BorderThickness = new Thickness(0);
         orb.Content = BrandMark();
@@ -237,22 +258,40 @@ public class OrbWindow : Window {
         };
         slices[key] = plate;
         scene.Children.Add(plate);
-        var b = new Button { Width = 72,
-                             Height = 28,
-                             Template = Pill(9),
+        var stem = new PathShape { Visibility = Visibility.Collapsed, Stroke = Theme("#8582A7", SystemColors.WindowTextBrush),
+                                   StrokeThickness = 1.4, IsHitTestVisible = false };
+        stems[key] = stem;
+        scene.Children.Add(stem);
+        double[] widths = { 105, 99, 113, 116, 108, 108, 108, 108, 108 };
+        var b = new Button { Width = widths[i],
+                             Height = 35,
+                             Template = Pill(new CornerRadius(16, 8, 16, 8)),
                              BorderThickness = new Thickness(1),
                              Visibility = Visibility.Collapsed,
                              Cursor = Cursors.Hand,
-                             Foreground = Brushes.White };
+                             Foreground = TextInk };
         AutomationProperties.SetAutomationId(b, Id(key));
         AutomationProperties.SetName(b, Names[i]);
         var caption = key == "shot" ? branchLabel : new TextBlock();
         caption.Text = Labels[i];
         caption.FontFamily = new FontFamily("Microsoft YaHei UI");
-        caption.FontSize = 12;
+        caption.FontSize = 13;
         caption.FontWeight = FontWeights.SemiBold;
         caption.VerticalAlignment = VerticalAlignment.Center;
-        b.Content = caption;
+        string[] glyphs = {
+            "M2,3 L16,3 16,12 8,12 4,15 4,12 2,12 Z", "M2,6 V3 H5 M12,3 H15 V6 M15,11 V14 H12 M5,14 H2 V11 M5,6 H12 V11 H5 Z",
+            "M12,7 A5,5 0 1 1 2,7 A5,5 0 1 1 12,7 M11,11 L16,16", "M1,4 H11 V13 H1 Z M11,7 L16,4 V13 L11,10",
+            "M1,5 L3,7 6,3 M9,5 H16 M2,12 H5 M9,12 H16", "M1,3 H16 V14 H1 Z M2,13 L6,8 10,12 13,9 15,12",
+            "M1,6 V2 H5 M12,2 H16 V6 M16,11 V15 H12 M5,15 H1 V11 M5,6 H12 M8.5,6 V12",
+            "M1,5 H5 L6,3 H11 L12,5 H16 V14 H1 Z M11,9 A2.7,2.7 0 1 1 5.6,9 A2.7,2.7 0 1 1 11,9",
+            "M15,8 A6.5,6.5 0 1 1 2,8 A6.5,6.5 0 1 1 15,8 M8.5,4 V8.5 L12,10"
+        };
+        var symbol = new PathShape { Data = Geometry.Parse(glyphs[i]), StrokeThickness = 1.4, Width = 16, Height = 16,
+                                     HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                                     Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 6, 0) };
+        symbol.SetBinding(Shape.StrokeProperty, new Binding("Foreground") { Source = b });
+        var label = new StackPanel { Orientation = Orientation.Horizontal };
+        label.Children.Add(symbol); label.Children.Add(caption); b.Content = label;
         b.Click += delegate {
             Choose(key);
         };
@@ -279,76 +318,80 @@ public class OrbWindow : Window {
         b.Height = 30;
         b.MinWidth = 46;
         b.Padding = new Thickness(8, 0, 8, 0);
-        b.Background = Ink("#D5E4F5");
-        b.Foreground = Ink("#20354A");
-        b.BorderBrush = Ink("#8FA6BE");
+        b.Background = Theme("#E6E1F7", SystemColors.ControlBrush);
+        b.Foreground = TextInk;
+        b.BorderBrush = Outline;
         b.BorderThickness = new Thickness(1);
         Accessible(b, id, label);
     }
     void MakeChat() {
-        chatCard.Padding = new Thickness(13);
-        chatCard.CornerRadius = new CornerRadius(17);
-        chatCard.Background = Ink("#F6F9FD");
-        chatCard.BorderThickness = new Thickness(1);
-        chatCard.BorderBrush = Ink("#9BBDC9");
+        chatCard.CornerRadius = new CornerRadius(22, 22, 12, 22);
+        chatCard.Background = Paper; chatCard.BorderThickness = new Thickness(1); chatCard.BorderBrush = Outline;
         chatCard.Visibility = Visibility.Collapsed;
-        var grid = new Grid();
-        chatCard.Child = grid;
-        foreach (var h in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto,
-                                  GridLength.Auto })
+        var grid = new Grid(); chatCard.Child = grid;
+        foreach (var h in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             grid.RowDefinitions.Add(new RowDefinition { Height = h });
         var header = new DockPanel();
-        grid.Children.Add(header);
-        var close = new Button();
-        ChatButton(close, "收起", "MiniChatClose");
-        DockPanel.SetDock(close, Dock.Right);
-        header.Children.Add(close);
-        close.Click += delegate {
-            CloseChat();
-        };
+        var head = new Border { Child = header, CornerRadius = new CornerRadius(21, 21, 0, 0), Height = 47,
+                                Background = Theme("#EDE9FF", SystemColors.ControlBrush), Padding = new Thickness(12, 7, 12, 7) };
+        grid.Children.Add(head);
+        var close = new Button(); ChatButton(close, "收起", "MiniChatClose");
+        close.Content = "⌄"; close.FontSize = 18; close.Width = close.MinWidth = 29; close.Height = 29; close.ToolTip = "收起快速对话";
+        DockPanel.SetDock(close, Dock.Right); header.Children.Add(close);
+        close.Click += delegate { CloseChat(); };
+        var badge = new Border { Background = Accent, CornerRadius = new CornerRadius(8), Width = 27, Height = 27,
+                                 Margin = new Thickness(0, 0, 8, 0), Child = BrandMark() };
+        ((Viewbox)badge.Child).Width = ((Viewbox)badge.Child).Height = 18;
+        DockPanel.SetDock(badge, Dock.Left); header.Children.Add(badge);
         header.Children.Add(new TextBlock { Text = "快速对话", FontSize = 15, FontWeight = FontWeights.SemiBold,
-                                            Foreground = Ink("#1F354B"),
-                                            VerticalAlignment = VerticalAlignment.Center });
-        history.IsReadOnly = true;
-        history.TextWrapping = TextWrapping.Wrap;
-        history.AcceptsReturn = true;
+                                            Foreground = TextInk, VerticalAlignment = VerticalAlignment.Center });
+        history.Content = messages;
         history.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        history.Background = Brushes.Transparent;
-        history.BorderThickness = new Thickness(0);
-        history.Margin = new Thickness(0, 8, 0, 4);
-        history.Foreground = Ink("#273849");
-        history.FontSize = 13;
+        history.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        history.Padding = new Thickness(14, 9, 14, 3);
         Accessible(history, "MiniChatHistory", "对话记录");
-        Grid.SetRow(history, 1);
-        grid.Children.Add(history);
-        chatStatus.Foreground = Ink("#405F73");
-        chatStatus.TextWrapping = TextWrapping.Wrap;
-        chatStatus.FontSize = 12;
-        chatStatus.Margin = new Thickness(0, 1, 0, 5);
+        Grid.SetRow(history, 1); grid.Children.Add(history);
+        welcome.VerticalAlignment = VerticalAlignment.Center;
+        welcome.HorizontalAlignment = HorizontalAlignment.Center;
+        welcome.IsHitTestVisible = false;
+        var welcomeBadge = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(13, 19, 11, 17),
+                                        HorizontalAlignment = HorizontalAlignment.Center, Background = Accent, Child = BrandMark() };
+        welcome.Children.Add(welcomeBadge);
+        welcome.Children.Add(new TextBlock { Text = "新对话", FontSize = 15, FontWeight = FontWeights.SemiBold,
+            TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 6, 0, 2), Foreground = TextInk });
+        welcome.Children.Add(new TextBlock { Text = "输入问题，按 Enter 发送。", FontSize = 12, Foreground = Muted });
+        Grid.SetRow(welcome, 1); grid.Children.Add(welcome);
+        chatStatus.Foreground = Muted; chatStatus.TextWrapping = TextWrapping.Wrap; chatStatus.FontSize = 12;
+        statusRow.Margin = new Thickness(0, 2, 0, 4);
+        var statusMark = BrandMark(Accent); statusMark.Width = statusMark.Height = 16;
+        statusMark.Margin = new Thickness(0, 0, 7, 0); statusMark.VerticalAlignment = VerticalAlignment.Top;
+        DockPanel.SetDock(statusMark, Dock.Left); statusRow.Children.Add(statusMark); statusRow.Children.Add(chatStatus);
         AutomationProperties.SetLiveSetting(chatStatus, AutomationLiveSetting.Polite);
         Accessible(chatStatus, "MiniChatStatus", "发送状态");
-        Grid.SetRow(chatStatus, 2);
-        grid.Children.Add(chatStatus);
-        var footer = new DockPanel();
-        Grid.SetRow(footer, 3);
-        grid.Children.Add(footer);
-        ChatButton(send, "发送", "MiniChatSend");
-        send.Background = ice;
-        send.Foreground = Ink("#11313D");
-        send.BorderBrush = Ink("#69AFBC");
-        send.Margin = new Thickness(6, 0, 0, 0);
-        DockPanel.SetDock(send, Dock.Right);
-        footer.Children.Add(send);
-        draft.TextWrapping = TextWrapping.Wrap;
-        draft.VerticalContentAlignment = VerticalAlignment.Center;
-        draft.AcceptsReturn = true;
-        draft.MinHeight = 32;
-        draft.MaxHeight = 70;
-        draft.MaxLength = 4000;
-        draft.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        draft.Padding = new Thickness(5, 2, 5, 2);
-        Accessible(draft, "MiniChatInput", "消息");
-        footer.Children.Add(draft);
+        statusRow.Visibility = Visibility.Collapsed;
+        messages.Children.Add(statusRow);
+        var footer = new StackPanel();
+        var composer = new Border { Child = footer, Background = Theme("#EFEDF6", SystemColors.WindowBrush),
+            BorderBrush = Outline, BorderThickness = new Thickness(1), Padding = new Thickness(10, 5, 7, 5),
+            CornerRadius = new CornerRadius(16, 16, 9, 16), Margin = new Thickness(12, 1, 12, 11) };
+        Grid.SetRow(composer, 2); grid.Children.Add(composer);
+        var input = new Grid(); footer.Children.Add(input);
+        draft.TextWrapping = TextWrapping.Wrap; draft.VerticalContentAlignment = VerticalAlignment.Center;
+        draft.AcceptsReturn = true; draft.MinHeight = 25; draft.MaxHeight = 65; draft.MaxLength = 4000;
+        draft.Background = Brushes.Transparent; draft.Foreground = TextInk; draft.BorderThickness = new Thickness(0);
+        draft.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; draft.Padding = new Thickness(1);
+        Accessible(draft, "MiniChatInput", "消息"); input.Children.Add(draft);
+        placeholder.Text = "输入消息…"; placeholder.FontSize = 13; placeholder.Foreground = Muted;
+        placeholder.VerticalAlignment = VerticalAlignment.Center; placeholder.IsHitTestVisible = false; placeholder.Margin = new Thickness(3, 0, 0, 0);
+        input.Children.Add(placeholder);
+        draft.GotKeyboardFocus += delegate { composer.BorderBrush = Accent; };
+        draft.LostKeyboardFocus += delegate { composer.BorderBrush = Outline; };
+        var controls = new DockPanel(); footer.Children.Add(controls);
+        ChatButton(send, "发送", "MiniChatSend"); send.Content = "↑"; send.FontSize = 17; send.ToolTip = "发送";
+        send.Width = send.MinWidth = 33; send.Height = 27; send.Template = Pill(new CornerRadius(10, 6, 10, 6));
+        DockPanel.SetDock(send, Dock.Right); controls.Children.Add(send);
+        controls.Children.Add(new TextBlock { Text = "Shift + Enter 换行", FontSize = 11, Foreground = Muted,
+                                             VerticalAlignment = VerticalAlignment.Center });
         send.Click += delegate {
             Submit();
         };
@@ -370,9 +413,9 @@ public class OrbWindow : Window {
         notice.Placement = PlacementMode.Bottom;
         notice.VerticalOffset = 4;
         notice.AllowsTransparency = true;
-        var border = new Border { CornerRadius = new CornerRadius(10), Background = Ink("#F6F9FD"),
+        var border = new Border { CornerRadius = new CornerRadius(10), Background = Paper,
                                   Padding = new Thickness(10), BorderThickness = new Thickness(1),
-                                  BorderBrush = Ink("#96A9C3") };
+                                  BorderBrush = Outline };
         var row = new DockPanel();
         border.Child = row;
         notice.Child = border;
@@ -384,7 +427,7 @@ public class OrbWindow : Window {
         close.Click += delegate {
             ClearNotice();
         };
-        noticeText.TextWrapping = TextWrapping.Wrap;
+        noticeText.Foreground = TextInk; noticeText.TextWrapping = TextWrapping.Wrap;
         noticeText.MaxWidth = 235;
         noticeText.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetLiveSetting(noticeText, AutomationLiveSetting.Polite);
@@ -409,11 +452,32 @@ public class OrbWindow : Window {
     }
     void SendState() {
         send.IsEnabled = pending == null && !String.IsNullOrWhiteSpace(draft.Text);
-        send.Opacity = send.IsEnabled ? 1 : .56;
+        send.Background = send.IsEnabled ? Accent : Theme("#E0DDEB", SystemColors.ControlBrush);
+        send.Foreground = send.IsEnabled ? OnAccent : Theme("#665F76", SystemColors.GrayTextBrush);
+        send.BorderBrush = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : send.Background;
+        placeholder.Visibility = draft.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     void ShowHistory() {
-        history.Text = String.Join("\r\n\r\n", turns.ToArray()) +
-                       (pending == null ? "" : (turns.Count > 0 ? "\r\n\r\n" : "") + "我\r\n" + pending);
+        history.PlainText = String.Join("\r\n\r\n", turns.ToArray()) +
+            (pending == null ? "" : (turns.Count > 0 ? "\r\n\r\n" : "") + "我\r\n" + pending);
+        welcome.Visibility = turns.Count == 0 && pending == null && chatStatus.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        messages.Children.Clear();
+        for (int i = 0; i < turns.Count + (pending == null ? 0 : 1); i++) {
+            bool mine = i % 2 == 0;
+            string text = i == turns.Count ? pending : turns[i].Substring(turns[i].IndexOf('\n') + 1);
+            var message = new TextBox { Text = text, TextWrapping = TextWrapping.Wrap, IsReadOnly = true, IsReadOnlyCaretVisible = false,
+                IsTabStop = false, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = TextInk,
+                FontSize = 13, Padding = new Thickness(0), AcceptsReturn = true };
+            AutomationProperties.SetName(message, mine ? "我的消息" : "CMspark 回复");
+            if (!mine) messages.Children.Add(new TextBlock { Text = "CMspark", Foreground = Muted, FontSize = 11 });
+            var bubble = new Border { Child = message, HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Stretch,
+                MaxWidth = mine ? 273 : Double.PositiveInfinity, Background = mine ? Theme("#E7E1FF", SystemColors.ControlBrush) : Brushes.Transparent,
+                Padding = mine ? new Thickness(9, 5, 9, 5) : new Thickness(0, 2, 0, 0), Margin = new Thickness(0, 2, 0, 8),
+                CornerRadius = new CornerRadius(13, 13, 4, 13) };
+            messages.Children.Add(bubble);
+        }
+        statusRow.Visibility = chatStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        messages.Children.Add(statusRow);
         history.ScrollToEnd();
     }
     void Submit() {
@@ -421,6 +485,7 @@ public class OrbWindow : Window {
             return;
         pending = draft.Text;
         draft.IsReadOnly = true;
+        draft.Clear();
         chatStatus.Text = "正在回复…";
         SendState();
         ShowHistory();
@@ -433,6 +498,7 @@ public class OrbWindow : Window {
         if (content == null)
             return;
         if (error) {
+            draft.Text = pending;
             chatStatus.Text = content.Length == 0 ? "发送失败，请重试。" : content;
         } else {
             turns.Add("我\r\n" + pending);
@@ -464,6 +530,7 @@ public class OrbWindow : Window {
             return;
         chatting = false;
         if (pending != null) {
+            draft.Text = pending;
             pending = null;
             draft.IsReadOnly = false;
             chatStatus.Text = "";
@@ -646,19 +713,19 @@ public class OrbWindow : Window {
             }
             if (menu) {
                 branchLabel.Text = sx > 0 ? "截图  ›" : "‹  截图";
-                SetCenter("chat", 105, 2, sx, sy);
-                SetCenter("shot", 96, 64, sx, sy);
-                SetCenter("search", 64, 119, sx, sy);
-                SetCenter("meeting", 28, 178, sx, sy);
-                SetCenter("todo", 210, 12, sx, sy);
-                SetCenter("ask", 234, 65, sx, sy);
-                SetCenter("ocr", 216, 122, sx, sy);
-                SetCenter("capture", 160, 180, sx, sy);
-                SetCenter("delay", 254, 180, sx, sy);
+                SetCenter("chat", 113, 7, sx, sy);
+                SetCenter("shot", 108, 64, sx, sy);
+                SetCenter("search", 72, 125, sx, sy);
+                SetCenter("meeting", 44, 189, sx, sy);
+                SetCenter("todo", 244, 195, sx, sy);
+                SetCenter("ask", 244, 152, sx, sy);
+                SetCenter("ocr", 244, 109, sx, sy);
+                SetCenter("capture", 244, 66, sx, sy);
+                SetCenter("delay", 244, 23, sx, sy);
             }
             foreach (string k in Keys) {
                 bool root = Array.IndexOf(Roots, k) >= 0, shown = menu && (root || sub);
-                buttons[k].Visibility = slices[k].Visibility =
+                buttons[k].Visibility = slices[k].Visibility = stems[k].Visibility =
                     shown ? Visibility.Visible : Visibility.Collapsed;
                 if (!shown)
                     continue;
@@ -667,6 +734,13 @@ public class OrbWindow : Window {
                 Canvas.SetTop(buttons[k], c.Y - buttons[k].Height / 2);
                 slices[k].Data = Slice(root ? orbCenter : centers["shot"], c, root ? 26 : 35,
                                        (root ? 9 : 10) * Math.PI / 180);
+                var origin = root ? orbCenter : centers["shot"];
+                var link = new StreamGeometry();
+                using (var path = link.Open()) {
+                    path.BeginFigure(origin, false, false);
+                    path.QuadraticBezierTo(new Point(origin.X + (c.X-origin.X)*.28, origin.Y + (c.Y-origin.Y)*.62), c, true, false);
+                }
+                link.Freeze(); stems[k].Data = link;
             }
             if (menu)
                 Highlight(hot);
@@ -684,8 +758,9 @@ public class OrbWindow : Window {
         return Limit(anchor - hostOrigin, radius, hostSize - radius) / scale;
     }
     void SetCenter(string k, double x, double y, int sx, int sy) {
-        centers[k] = new Point(Math.Max(36, Math.Min(Width - 36, orbCenter.X + x * sx)),
-                               Math.Max(15, Math.Min(Height - 15, orbCenter.Y + y * sy)));
+        double halfWidth = buttons[k].Width / 2 + 2, halfHeight = buttons[k].Height / 2 + 2;
+        centers[k] = new Point(Limit(orbCenter.X + x * sx, halfWidth, Width - halfWidth),
+                               Limit(orbCenter.Y + y * sy, halfHeight, Height - halfHeight));
     }
     static Point Polar(Point origin, double r, double a) {
         return new Point(origin.X + r * Math.Cos(a), origin.Y + r * Math.Sin(a));
@@ -708,12 +783,17 @@ public class OrbWindow : Window {
     void Highlight(string k) {
         hot = k;
         foreach (string item in Keys) {
-            bool on = item == k || (item == "shot" && sub);
-            buttons[item].Background = on ? mint : graphite;
-            buttons[item].Foreground = on ? graphite : Brushes.White;
-            buttons[item].BorderBrush = Ink("#59FFFFFF");
-            slices[item].Fill = on ? Ink("#DB85EDBF") : Ink("#E31A2429");
-            slices[item].Stroke = Ink("#33FFFFFF");
+            bool branch = item == "shot" && sub, active = item == k;
+            string tone = item == "chat" ? "#E6E4FF" : item == "shot" ? "#ECE6FF" : item == "search" ? "#E3EDFF"
+                        : item == "meeting" ? "#F2E4F8" : "#F8F6FF";
+            buttons[item].Background = branch || (active && SystemParameters.HighContrast) ? Accent
+                : Theme(active ? "#DCD7FF" : tone, SystemColors.WindowBrush);
+            buttons[item].Foreground = branch || (active && SystemParameters.HighContrast) ? OnAccent : TextInk;
+            buttons[item].BorderBrush = active || branch ? Accent : Outline;
+            buttons[item].BorderThickness = new Thickness(active ? 2 : 1);
+            // Preserve the sector hit target for radial gestures while painting only the stem.
+            slices[item].Fill = Brushes.Transparent;
+            slices[item].Stroke = null;
         }
     }
     void OpenMenu(bool focus) {
@@ -797,7 +877,9 @@ public class OrbWindow : Window {
     void OnMove(object sender, MouseEventArgs e) {
         if (!down)
             return;
-        Point p = AtScreen(e);
+        MoveAnchor(AtScreen(e));
+    }
+    void MoveAnchor(Point p) {
         int dx = Px(p.X) - press.X, dy = Px(p.Y) - press.Y;
         if (!moving && Math.Max(Math.Abs(dx), Math.Abs(dy)) < 6 * scale)
             return;
@@ -810,6 +892,9 @@ public class OrbWindow : Window {
         if (!down)
             return;
         e.Handled = true;
+        // WM_MOUSEMOVE can be coalesced before button-up. Commit the position of
+        // this release event while capture still belongs to the orb.
+        MoveAnchor(AtScreen(e));
         bool drag = moving;
         ResetGesture();
         if (drag) SavePosition();

@@ -35,11 +35,11 @@ export function PersonalWorkspace({ destination, controller, connected, active, 
     materials: '查找会议记录、知识与对话资料。',
     activity: '只采集你指定的前台应用可见内容。先核对范围，再明确开启。',
   }
-  return <section className="cm-personal" aria-label={`${title}工作区`}>
-    <header className="cm-personal-head"><div><h1>{title}</h1><p>{descriptions[destination]}</p></div>
-      <div className="cm-personal-actions"><span className="cm-personal-count cm-connection-label" data-connected={connected}>{connected ? '本机 Companion 已连接' : '本机服务未连接'}</span><button className="cm-p-button" type="button" disabled={!connected || loading || busy} onClick={() => void refresh()}>{loading ? '刷新中…' : '刷新'}</button></div>
+  return <section className="cm-personal" data-destination={destination} aria-label={`${title}工作区`}>
+    <header className="cm-personal-head"><div>{destination === 'today' ? <><p>{descriptions.today}</p><h1>今日工作台</h1></> : <><h1>{title}</h1><p>{descriptions[destination]}</p></>}</div>
+      {actions}
+      <div className="cm-personal-actions cm-personal-sync"><span className="cm-personal-count cm-connection-label" data-connected={connected}>{connected ? '本机 Companion 已连接' : '本机服务未连接'}</span><button className="cm-p-button" type="button" disabled={!connected || loading || busy} onClick={() => void refresh()}>{loading ? '刷新中…' : '刷新'}</button></div>
     </header>
-    {actions}
     {!connected && <div className="cm-personal-banner" role="alert">Companion 未连接。当前信息可能过期；连接恢复后才能保存或接收提醒。</div>}
     {error && <div className="cm-personal-banner" role="alert">{error}</div>}
     {notice && <div className="cm-personal-banner" role="status">{notice}</div>}
@@ -130,14 +130,14 @@ function TodoPanel({ today, controller, connected, active, navigationOwner, navi
     </section>}
     <div className="cm-personal-split" data-detail={!!selection}>
       <div className="cm-personal-list">
-        {!showCandidates && <><div className="cm-personal-section-title"><h2>{today ? '今天及已逾期' : filter === 'done' ? '已完成事项' : '确认的事项'}</h2><span className="cm-personal-count">{todos.length} 项</span></div>
+        {!showCandidates && <section className="cm-todo-ledger-section"><div className="cm-personal-section-title"><h2>{today ? '今天及已逾期' : filter === 'done' ? '已完成事项' : '确认的事项'}</h2><span className="cm-personal-count">{todos.length} 项</span></div>
           <div className="cm-personal-ledger">{todos.map(todo => <div className="cm-personal-selectable" key={todo.id}>{!today && <input type="checkbox" aria-label={`选择待办：${todo.title}`} checked={bulkSelected.some(item => item.kind === 'todo' && item.id === todo.id)} disabled={!bulkEnabled || busy || bulkStale} onChange={() => toggleBulk('todo', todo)} />}<button type="button" className="cm-personal-row" aria-current={selected === todo.id ? 'true' : undefined} onClick={() => { setSelected(todo.id); setConfirmDismiss(null) }}>
             <span className="cm-personal-row-main"><span className="cm-personal-row-title">{todo.title}</span><span className="cm-personal-source-line">{sourceLine(todo.evidence, sourceAppName(todo.evidence))} · 负责人 {todo.owner}{todo.tracker && ` · 跟踪人 ${todo.tracker}`}</span><span className="cm-personal-source-line">反馈至 {todo.feedback_to || '未指定'}{todo.kind === 'supervise' ? ' · 我督办的' : ''}</span></span>
             <span className="cm-personal-row-status"><span>{todo.due_at ? formatTaskTime(todo.due_at) : '无截止时间'}</span><span className="cm-personal-tag" data-warning={todo.feedback_status === 'pending'}>{todo.handling_status === 'open' ? '待处理' : todo.feedback_status === 'pending' ? '已处理 · 待反馈' : '已完成'}</span></span>
           </button></div>)}</div>
           {!todos.length && <div className="cm-personal-empty"><h2>{today ? '今天没有临期事项' : '这个分类还没有事项'}</h2><p>{today ? '有截止时间且尚未完成的事项会显示在这里。没有截止时间的事项仍可在待办中查看。' : '聊天抽取结果先进入待整理，只有你确认后才成为正式待办。'}</p><button type="button" className="cm-p-link" onClick={() => navigate(today ? 'todos' : 'activity')}>{today ? '查看全部待办' : '设置聊天采集'}</button></div>}
-        </>}
-        {listCandidates && <section style={{ marginTop: today ? 32 : 0 }} aria-label="待整理候选"><div className="cm-personal-section-title"><h2>从聊天中发现</h2><span className="cm-personal-count">{candidates.length} 项待确认</span></div>
+        </section>}
+        {listCandidates && <section className="cm-candidates-section" aria-label="待整理候选"><div className="cm-personal-section-title"><h2>从聊天中发现</h2><span className="cm-personal-count">{candidates.length} 项待确认</span></div>
           <p className="cm-personal-fieldnote" style={{ marginBottom: 14 }}>抽取可能误认责任人或时间；请核对原文后确认。不会自动变成待办或发出反馈。</p>
           <div className="cm-personal-ledger">{candidates.filter(item => `${item.title} ${item.owner} ${item.tracker || ''} ${item.evidence.group} ${item.evidence.sender} ${sourceAppName(item.evidence) || ''} ${item.evidence.app_id}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(candidate => <div className="cm-personal-selectable" key={candidate.id}>{!today && <input type="checkbox" aria-label={`选择候选：${candidate.title}`} checked={bulkSelected.some(item => item.kind === 'candidate' && item.id === candidate.id)} disabled={!bulkEnabled || busy || bulkStale} onChange={() => toggleBulk('candidate', candidate)} />}<button type="button" className="cm-personal-row cm-personal-candidate" aria-current={selected === candidate.id ? 'true' : undefined} onClick={() => { setSelected(candidate.id); setConfirmDismiss(null) }}><span className="cm-personal-row-main"><span className="cm-personal-row-title">{candidate.title}</span><span className="cm-personal-source-line">{sourceLine(candidate.evidence, sourceAppName(candidate.evidence))}</span></span><span className="cm-personal-tag">核对并整理</span></button></div>)}</div>
           {!candidates.length && <p className="cm-personal-fieldnote">暂无待整理内容。<button type="button" className="cm-p-link" onClick={() => navigate('activity')}>查看采集范围</button></p>}

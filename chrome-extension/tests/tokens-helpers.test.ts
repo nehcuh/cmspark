@@ -83,17 +83,17 @@ test("radius SoT is 6/8/12 (UIUX v2)", () => {
 
 test("semantic role hexes match companion canon tokens", () => {
   // surface.canvas / elevated (white companion)
-  assert.equal(workspacePalette.bg[0], "#f8f8f4")
+  assert.equal(workspacePalette.bg[0], "#f6f4ff")
   assert.equal(workspacePalette.bgElevated[0], "#ffffff")
   assert.equal(tokens.darkBg, "#171717")
   assert.equal(tokens.darkElevated, "#222222")
   // text
-  assert.equal(workspacePalette.text[0], "#202922")
-  assert.equal(workspacePalette.textSecondary[0], "#45534b")
+  assert.equal(workspacePalette.text[0], "#211e34")
+  assert.equal(workspacePalette.textSecondary[0], "#514c60")
   assert.equal(tokens.emptyTitle, 22)
   assert.equal(tokens.radiusComposer, 20)
   // borders are translucent rgba (not flat gray)
-  assert.equal(workspacePalette.border[0], "#dadfd7")
+  assert.equal(workspacePalette.border[0], "#dedbe8")
   assert.ok(String(tokens.darkBorder).includes("rgba"))
   // status.live / warn / danger
   assert.equal(workspacePalette.success[0], "#059669")

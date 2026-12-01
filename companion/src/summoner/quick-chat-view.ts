@@ -1,7 +1,3 @@
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
-import { getAssetsDir } from "../paths"
-
 const paths = {
   history: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
   compose: '<path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6M15.5 5.5l3 3M10 15l3.5-.8L21 6.7a1.7 1.7 0 0 0-3-3l-7.5 7.5z"/>',
@@ -20,31 +16,25 @@ export function chatIcon(name: keyof typeof paths): string {
   return `<svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${paths[name]}</svg>`
 }
 
-// The installed desktop icon is shared with the installer. The wordmark also
-// works in distributions that omit optional desktop artwork.
-function desktopIcon(): string {
-  try {
-    const png = readFileSync(join(getAssetsDir(), "cmspark.png"))
-    return `url("data:image/png;base64,${png.toString("base64")}")`
-  } catch {
-    return "none"
-  }
-}
+// A single-color mask lets the product mark follow the active color scheme.
+const mark = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 5 12 12 5 19M12 12H20" fill="none" stroke="black" stroke-width="2.3" stroke-linecap="round"/><circle cx="5" cy="5" r="2.3"/><circle cx="5" cy="19" r="2.3"/><circle cx="20" cy="12" r="2.3"/><path d="m12 7.5 4.5 4.5-4.5 4.5L7.5 12Z"/></svg>'
 
 export const QUICK_CHAT_CSS = `
 :root {
-  --app-icon:${desktopIcon()};
-  --desk:#f8f8f4; --paper:#fff; --canvas:#eeefea; --rail-bg:#efefea;
-  --text:#202922; --secondary:#45534b; --faint:#58665d; --line:#d8ddd5;
-  --tint:#e5efe6; --accent:#266249; --accent-ink:#fff; --keyline:#688571;
-  --press:#dae6dc; --menu-shadow:0 12px 32px rgba(36,49,38,.13),0 2px 6px rgba(36,49,38,.06);
+  --app-icon:url("data:image/svg+xml,${encodeURIComponent(mark)}"); --hero:#483ab1;
+  --desk:#f6f4ff; --paper:#fff; --canvas:#eeebf6; --rail-bg:#eae7f7; --input:#f0edf8;
+  --text:#211f32; --secondary:#504b62; --faint:#605a70; --line:#d8d3e5;
+  --tint:#e7e2f7; --accent:#4c3ac0; --accent-ink:white; --keyline:#b5aec8;
+  --indigo:var(--accent); --indigo-soft:var(--tint); --press:#d8d1fa;
+  --record:#a13749; --record-soft:#f4dce2; --record-ink:#85243c;
+  --menu-shadow:0 8px 22px rgba(39,32,65,.15);
   --inset:clamp(16px,4vw,28px);
 }
 @media(prefers-color-scheme:dark){
-  :root{color-scheme:dark;--desk:#1b211f;--paper:#252d29;--canvas:#2f3932;--rail-bg:#19201c;
-    --text:#eef2e9;--secondary:#ccd6cc;--faint:#a6b6aa;--line:#414c44;--tint:#2c4035;
-    --accent:#a6d9b9;--accent-ink:#17291d;--keyline:#718d79;--press:#344b3c;
-    --indigo:#c0baff;--indigo-soft:#37364a;--menu-shadow:0 12px 32px rgba(0,0,0,.32)}
+  :root{color-scheme:dark;--desk:#1b1923;--paper:#25232e;--canvas:#302c3b;--rail-bg:#211e2b;--input:#302d39;
+    --text:#eeeafa;--secondary:#d2cce0;--faint:#b5aec4;--line:#484253;--tint:#3d3655;
+    --accent:#cabdff;--accent-ink:#281b69;--keyline:#797086;--press:#4c426e;
+    --record:#a13950;--record-soft:#502d39;--record-ink:#ffb4c0;--menu-shadow:0 12px 32px rgba(0,0,0,.32)}
   #attachSilent,#openConfirm,.privacy-sheet .cta-actions button,#meetingRec{background:var(--indigo);color:#211e32}
   .cta-box,.privacy-sheet{background:var(--canvas);color:var(--text)}
   .rail-btn[aria-current="true"],.item.active{background:var(--canvas);color:var(--text)}
@@ -91,7 +81,6 @@ body,.hud,.main,.composer{background:var(--desk)}
 .msg.assistant.streaming::after{content:none}
 .msg.streaming .reply::after{content:"▍";color:var(--accent);animation:streamBlink 1s steps(2) infinite}
 .empty{align-items:flex-start;text-align:left;width:100%;max-width:480px;margin:auto;padding:18px 0;gap:20px}
-.empty strong{margin:0;color:var(--text);font:550 clamp(26px,5vw,34px)/1.3 "Songti SC","Noto Serif CJK SC","Source Han Serif SC",SimSun,serif;letter-spacing:-.045em}
 .starters{display:flex;gap:8px;flex-wrap:wrap}
 .starters button{display:inline-flex;align-items:center;gap:7px;min-height:36px;padding:7px 12px;border:1px solid var(--line);border-radius:10px;color:var(--secondary);background:var(--paper);font:inherit;font-size:13px;cursor:pointer}
 .starters .chat-icon{width:16px;height:16px;color:var(--accent)}
@@ -132,4 +121,65 @@ button:active:not(:disabled){filter:brightness(.93)}
 .message-edit-actions{display:flex;justify-content:flex-end;gap:6px}
 .msg.assistant .message-actions{margin-bottom:2px}
 @media(pointer:coarse){.brand-actions>button,.composer-actions .icon-btn,.starters button,#quickActions button{min-height:44px;min-width:44px}.message-action{min-height:36px;padding-inline:10px}}
+
+/* Keep this layout on the existing Summoner surface at both desktop and overlay sizes. */
+.thread-heading,.empty strong{
+  isolation:isolate;position:relative;overflow:hidden;background:var(--hero);color:white;
+  border-radius:23px 23px 8px 23px;font:720 clamp(22px,5vw,32px)/1.27 system-ui,"Microsoft YaHei UI",sans-serif;
+  letter-spacing:-.035em;padding:16px 22px;text-align:left;
+}
+.thread-heading{margin:2px var(--inset) 0;flex:none;white-space:nowrap;text-overflow:ellipsis}
+.thread-heading:after,.empty strong:after{
+  content:"";position:absolute;z-index:-1;pointer-events:none;width:132px;height:132px;
+  top:-78px;right:-55px;border:16px solid #a498ed;border-radius:50%;
+  box-shadow:0 0 0 13px #7368d3,0 0 0 29px #5a50c3;
+}
+.main:not(:has(.msg)) .thread-heading{display:none}
+.empty{margin:0 auto;width:100%;max-width:640px}.empty strong{width:100%;margin:0}
+.brand{min-height:56px;border:0;padding-block:8px}.brand-caption{display:flex;align-items:center;gap:8px}
+.wordmark{font-size:18px;color:var(--accent);font-weight:700}
+.brand-id{margin:0;padding-left:8px;border-left:1px solid var(--line);font-size:13px}
+.brand-identity,.brand-actions{gap:5px}.brand-identity::before,.speaker::before{
+  background:var(--accent);mask:var(--app-icon) center/contain no-repeat;
+}
+.brand-identity::before{width:24px;height:24px}.brand-actions>button{border-radius:20px}
+#newChat{border-radius:20px;background:transparent;border-color:transparent}
+.log{padding-block:16px;gap:16px}.msg.user{border-radius:20px 20px 6px 20px}
+.msg.assistant{padding:15px 18px;background:var(--paper);border-radius:7px 20px 20px 20px}
+.msg.assistant :is(h1,h2,h3){font-size:1.18em}.speaker{color:var(--accent)}
+.starters button,.meeting-back{border-radius:20px}.item.active,.rail-btn[aria-current="true"]{background:var(--press);color:var(--accent)}
+.field{background:var(--input);border:1px solid var(--keyline);box-shadow:none;border-radius:19px 19px 9px 19px}
+.field:focus-within{border-color:var(--accent)}#sendGo{border-radius:12px}
+#meetingDesk{background:var(--desk)}
+.meeting-head{border:0;padding:12px var(--inset)}
+.meeting-head strong{display:flex;align-items:center;gap:8px;color:var(--accent);font-size:18px}
+.meeting-head strong:before{content:"";width:23px;height:23px;background:var(--accent);mask:var(--app-icon) center/contain no-repeat}
+.meeting-back{background:var(--tint);color:var(--accent);font-size:13px}
+.meeting-status{margin:0 var(--inset) 5px;padding:12px 16px;column-gap:10px;row-gap:8px;align-items:center;background:var(--paper);border-radius:20px 20px 7px 20px}
+#meetingHint{font-size:clamp(17px,4vw,23px);font-weight:680;color:var(--text);font-variant-numeric:tabular-nums}
+#meetingVoiceMeta{flex:auto;color:var(--secondary);font-size:12px}
+.meeting-status [hidden],.meeting-desk.recording .meeting-status label{display:none!important}
+#recordingScope{width:100%;font-size:13px;color:var(--record-ink)}
+.meeting-status label{display:flex;align-items:center;gap:5px}.meeting-status select,.meeting-tools select{max-width:100%;min-width:0;color:var(--text);background:var(--paper);border:1px solid var(--line);border-radius:10px;min-height:30px;font:inherit;padding:3px 6px}
+.meeting-desk.recording .meeting-status{background:var(--record-soft)}
+.meeting-desk.recording #meetingHint{color:var(--record-ink)}.meeting-desk.recording .meeting-dot{background:var(--record)}
+.meeting-tools,#meetingWorkflowStatus{padding-inline:var(--inset)}.meeting-tools button,#meetingReferenceSave{background:var(--tint);color:var(--accent);border-radius:13px;min-height:32px;font:inherit;font-size:12px}
+#meetingMaterials,#meetingProgress,#meetingReferenceSection,#meetingOriginal,#meetingEvidence,#meetingRecordings{margin-inline:var(--inset)}
+#meetingDesk>.meeting-live,#meetingDesk>.meeting-minutes{margin:8px var(--inset) 0;background:var(--paper);border:0;border-radius:9px 20px 20px 20px;padding:14px 17px}
+.meeting-live p{line-height:1.6;padding:7px 0;margin:0}.meeting-live p+p{border-top:1px solid var(--line)}
+.meeting-live p small{font-size:12px;color:var(--accent)}
+.meeting-desk>label:has(#meetingIncludeVisual){margin:6px var(--inset);color:var(--secondary);font-size:12px}
+#meetingViews{gap:6px;margin:5px var(--inset) 0;padding:0;border:0}#meetingViews button{border:0;border-radius:18px;padding:6px 12px}
+#meetingViews button[aria-pressed="true"]{color:var(--accent);background:var(--press)}
+.meeting-actions{padding:9px var(--inset);background:var(--desk)}
+.meeting-actions button{min-height:38px;border-radius:22px;font-size:13px}
+#meetingRec{flex:initial;margin-left:auto;background:var(--accent);color:var(--accent-ink);font-weight:640}
+.meeting-desk.recording #meetingRec{background:var(--record);color:white}
+#meetingCancel{order:-1;color:var(--record-ink);background:transparent}
+#meetingMinutesBtn{background:var(--tint);color:var(--accent)}
+.meeting-minutes header h2{font:700 23px/1.4 system-ui,sans-serif}.meeting-minutes header{background:var(--tint);border-radius:16px}
+.meeting-minutes header button{min-height:34px;border:0;border-radius:20px;background:var(--accent);color:var(--accent-ink);padding:5px 12px;cursor:pointer}
+@media(max-height:500px){.thread-heading{font-size:20px;padding-block:9px}.empty strong{font-size:22px;padding:12px 15px}.log{padding-block:10px}.brand{min-height:46px}}
+@media(max-width:380px){.brand-caption{gap:4px}.brand-id{display:none}.brand-identity{flex:0 1 auto}.brand{justify-content:space-between}}
+@media(prefers-reduced-motion:reduce){.meeting-desk.recording .meeting-dot{animation:none}}
 `

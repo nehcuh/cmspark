@@ -32,7 +32,7 @@ import { parseMiniInvocation, type MiniTiming, isMiniCapture, openMiniAction, ty
 import { readPairingSecret, hasPaired } from "./tray/pairing"
 import { copyTextToClipboard } from "./tray/clipboard"
 import { OSASCRIPT_BIN } from "./process-path"
-import { resolvePowerShellExe } from "./host-use/win/powershell"
+import { WindowsTrayNotices, type WindowsNotice } from "./tray/windows-notices"
 import {
   attachChromeOnly,
   buildContinueChatCreate,
@@ -102,9 +102,9 @@ import { summonerVoiceRequestTimeout } from "./summoner/voice-input"
 const notifier = require("node-notifier") as {
   notify(options: { title?: string; message?: string; sound?: boolean | string; timeout?: number }): void
 }
-const windowsNotices = new Set<child_process.ChildProcess>()
+const windowsNotices = new WindowsTrayNotices()
 
-function safeNotify(options: { title?: string; message?: string; sound?: boolean | string; timeout?: number }): void {
+function safeNotify(options: { title?: string; message?: string; sound?: boolean | string; timeout?: number }, fields?: WindowsNotice["fields"]): void {
   // Debug log to file (stdout is swallowed in SEA mode)
   try {
     const logPath = path.join(getConfigDir(), "tray-debug.log")
@@ -123,14 +123,13 @@ function safeNotify(options: { title?: string; message?: string; sound?: boolean
     return
   }
   if (process.platform === "win32") {
-    // Keep the dialog visible while the tray continues handling gestures, auth and replies.
-    const notice = child_process.execFile(resolvePowerShellExe(), ["-NoProfile", "-NonInteractive", "-Command",
-      "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($env:CMSPARK_NOTICE_TEXT,$env:CMSPARK_NOTICE_TITLE)"],
-    { windowsHide: true, timeout: 60_000, env: { ...process.env,
-      CMSPARK_NOTICE_TEXT: options.message || "", CMSPARK_NOTICE_TITLE: options.title || "CMspark Agent" } },
-    error => { if (error && !error.killed) { try { notifier.notify(options) } catch { /* ignore */ } } })
-    windowsNotices.add(notice)
-    notice.once("close", () => windowsNotices.delete(notice))
+    const transient = !fields && options.timeout !== undefined && options.timeout <= 3
+    windowsNotices.show({
+      title: fields ? "CMspark 运行状态" : (options.title || "CMspark").replace(/^[🔑📊]\s*/u, "").replace(/^CMspark Agent$/, "CMspark"),
+      message: options.message || "",
+      fields,
+      seconds: transient ? options.timeout : undefined,
+    }, () => { try { notifier.notify(options) } catch { /* notification backend unavailable */ } })
     return
   }
   try { notifier.notify(options) } catch { /* ignore */ }
@@ -350,9 +349,9 @@ function writeStatusFile(): void {
 function notifyStatusChange(status: CompanionStatus): void {
   try {
     if (status === "running") {
-      safeNotify({ title: "CMspark Agent", message: "Companion 守护进程已启动", sound: false, timeout: 3 })
+      safeNotify({ title: "CMspark Agent", message: "Companion 已启动", sound: false, timeout: 3 })
     } else {
-      safeNotify({ title: "CMspark Agent", message: "Companion 守护进程已停止", sound: false, timeout: 3 })
+      safeNotify({ title: "CMspark Agent", message: "Companion 已停止", sound: false, timeout: 3 })
     }
   } catch { /* ignore */ }
 }
@@ -634,14 +633,14 @@ async function restartCompanion(): Promise<void> {
 function showStatusNotification(): void {
   try {
     const running = state.companionStatus === "running"
-    const lines = [
-      `${running ? "✅" : "⏹️"} Companion: ${running ? "运行中" : "已停止"}`,
-      `🔗 WS: ${state.wsConnected ? "已连接" : "未连接"} ws://${WS_HOST}:${resolveWsPort()}`,
-      state.pid ? `📌 PID: ${state.pid}` : "",
-      `📂 数据目录: ${getConfigDir()}`,
-    ].filter(Boolean)
-
-    safeNotify({ title: "📊 CMspark 状态", message: lines.join("\n"), timeout: 5 })
+    const fields = [
+      { label: "Companion", value: running ? "运行中" : "已停止" },
+      { label: "连接", value: `${state.wsConnected ? "已连接" : "未连接"}\nws://${WS_HOST}:${resolveWsPort()}` },
+      ...(state.pid ? [{ label: "进程 ID", value: String(state.pid) }] : []),
+      { label: "数据目录", value: getConfigDir() },
+    ]
+    safeNotify({ title: "📊 CMspark 状态", message: fields.map(row =>
+      `${row.label}: ${row.value.replace("\n", " ")}`).join("\n"), timeout: 5 }, fields)
   } catch {
     console.log(`Companion: ${state.companionStatus === "running" ? "运行中" : "已停止"}`)
   }
@@ -1724,7 +1723,7 @@ async function runMiniAction(action: MiniAction, signal: AbortSignal, timing?: M
 
 async function handleQuickAction(id: string): Promise<void> {
   if (!companionClient) {
-    safeNotify({ title: "CMspark Agent", message: "Companion 未运行，无法执行操作", timeout: 3 })
+    safeNotify({ title: "CMspark Agent", message: "Companion 未运行，无法执行操作", timeout: 5 })
     return
   }
 
@@ -2006,8 +2005,7 @@ async function handleAction(action: TrayMenuAction): Promise<void> {
 // ---------------------------------------------------------------------------
 
 function cleanup(): void {
-  for (const notice of windowsNotices) notice.kill()
-  windowsNotices.clear()
+  windowsNotices.close()
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
@@ -2276,6 +2274,7 @@ export async function startMenuBarAgent(): Promise<void> {
     await startCompanion({ quiet: true })
   } else {
     console.log("[tray] Companion already running — skip auto-start")
+    if (process.platform === "win32") safeNotify({ title: "CMspark", message: "Companion 运行中", timeout: 3 })
   }
 
   // Ctrl+C / taskkill graceful path: stop daemon with tray

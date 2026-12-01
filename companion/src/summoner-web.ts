@@ -1553,7 +1553,7 @@ body{
 #meetingViews button{border:0;border-bottom:2px solid transparent;padding:8px 0;background:transparent;color:var(--faint);font:inherit;cursor:pointer}
 #meetingViews button[aria-pressed="true"]{border-color:var(--accent);color:var(--text);font-weight:600}
 .meeting-minutes header{padding:16px;background:var(--tint);border-radius:10px}
-.meeting-minutes header h2{margin:0;font:600 24px/1.45 Georgia,"Songti SC",serif}
+.meeting-minutes header h2{margin:0;font:700 24px/1.45 system-ui,sans-serif}
 .meeting-minutes time{font-size:12px;color:var(--faint)}
 .meeting-live p small{display:block;margin-bottom:4px;color:var(--faint);font-variant-numeric:tabular-nums}
 .meeting-live p{font-size:15px;line-height:1.7;overflow-wrap:anywhere}
@@ -1749,7 +1749,7 @@ ${QUICK_CHAT_CSS}
     </aside>
     <section class="main">
       <div class="brand">
-        <div class="brand-identity"><div class="brand-caption"><span class="wordmark">CMspark</span><span class="brand-id" id="workspaceTitle">快速对话</span></div></div>
+        <div class="brand-identity"><div class="brand-caption"><span class="wordmark">CMspark</span><span class="brand-id">快速对话</span></div></div>
         <span class="brand-actions">
           <button type="button" id="historyOpen" aria-expanded="false" title="导航" aria-label="导航">${chatIcon("history")}</button>
           <button type="button" id="newChat" title="新对话">${chatIcon("compose")}新对话</button>
@@ -1766,6 +1766,7 @@ ${QUICK_CHAT_CSS}
           </span>
         </span>
       </div>
+      <h1 class="thread-heading" id="workspaceTitle">快速对话</h1>
       <div class="log" id="log" aria-label="对话记录">
         <div class="empty" id="empty">
           <strong>${CHAT_SHELL_TITLE_NONE}</strong>
@@ -1860,6 +1861,7 @@ ${QUICK_CHAT_CSS}
       <span class="meeting-dot" aria-hidden="true"></span>
       <span id="meetingHint">未录制</span>
       <span id="meetingVoiceMeta"></span>
+      <span id="recordingScope" hidden></span>
       <label>保存 <select id="meetingRecordingMode"><option value="audio">录音（WAV）</option><option value="transcript">仅转写</option></select></label>
       <label id="meetingVideoSourceWrap" hidden>画面 <select id="meetingVideoSource"><option value="monitor">整个桌面（默认，系统选屏）</option><option value="window">指定窗口</option></select></label>
       <label>转写语言 <select id="meetingLanguage"></select></label>
@@ -2490,6 +2492,9 @@ try{
     var rec=$("meetingRec");
     var mins=$("meetingMinutesBtn");
     if(desk){
+      var scope=$("recordingScope"), mode=$("meetingRecordingMode");
+      scope.hidden=!on;
+      if(on) scope.textContent="麦克风 · "+mode.selectedOptions[0].textContent+" · "+$("meetingLanguage").selectedOptions[0].textContent;
       $("meetingProgress").hidden=!on && !$("meetingQueue").textContent && !$("meetingSourceRange").textContent;
       if(on || $("meetingMinutes").hidden) selectMeetingView(false);
       if(on) desk.classList.add("recording");

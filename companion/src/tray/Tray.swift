@@ -269,12 +269,12 @@ private final class DesktopMini: NSObject {
     control.isBordered = false
     control.title = ""
     control.image = makeStatusIcon(.running, size: NSSize(width: 26, height: 26),
-                                   tint: NSColor(srgbRed: 0.3, green: 0.88, blue: 0.67, alpha: 1))
+                                   tint: MiniAppearance.onPrimary)
     control.imagePosition = .imageOnly
     control.imageScaling = .scaleNone
     control.wantsLayer = true
-    control.layer?.backgroundColor = NSColor(srgbRed: 0.09, green: 0.12, blue: 0.16, alpha: 1).cgColor
-    control.layer?.cornerRadius = size.height / 2
+    control.layer?.backgroundColor = MiniAppearance.primary.cgColor
+    control.layer?.cornerRadius = 18
     control.toolTip = "CMspark Mini · 单击展开操作菜单，长按打开快速对话，拖动移动"
     control.setAccessibilityLabel("CMspark Mini")
     control.setAccessibilityHelp(control.toolTip)

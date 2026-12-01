@@ -158,6 +158,40 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                 page.get_by_test_id('meeting-minutes-stale').wait_for()
                 print('PASS reference import remains separate; cancellation gates generation; original survives correction', flush=True)
 
+            def verify_active_close():
+                open_page()
+                message = '持续录制收起前保留最终发言。'
+                new_live_meeting([message])
+                begin_live()
+                wait_live_text(message)
+                held = {}
+                def hold_end(route):
+                    if route.request.post_data_json['message'].get('type') == 'meeting.end':
+                        held['response'] = (route, route.fetch())
+                    else:
+                        route.continue_()
+                page.route('**/rpc', hold_end)
+                try:
+                    active_close = page.get_by_role('button', name='结束录制并收起面板', exact=True)
+                    assert active_close.inner_text() == '结束并收起'
+                    active_close.click()
+                    page.wait_for_function('window.sent.some(m=>m.type==="meeting.end")')
+                    for _ in range(100):
+                        if 'response' in held:
+                            break
+                        page.wait_for_timeout(20)
+                    delayed, response = held['response']
+                    assert page.get_by_test_id('meeting-panel').is_visible()
+                    assert page.get_by_test_id('meeting-closed').count() == 0
+                    saved = response.json()['meeting']
+                    assert message in [line['text'] for line in saved['original_transcript']]
+                    delayed.fulfill(response=response)
+                    page.get_by_test_id('meeting-closed').wait_for()
+                    assert not page.evaluate('window.sent.some(m=>m.type==="meeting.generate_minutes")')
+                finally:
+                    page.unroute('**/rpc', hold_end)
+                print('PASS active close retains the recording until the real end receipt and saved original arrive', flush=True)
+
             def verify_history_reader():
                 identifier = 'mtg_reader_sample'
                 page.goto(f'http://127.0.0.1:{port}/')
@@ -202,6 +236,7 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
 ### 风险 / 开放问题
 - 下一轮范围待确认。〔再决定下一轮的范围〕 〔画面:frame-reader-b@8000ms｜异场截图〕
 - 用户键入的转义标点 &#12308;画面:frame-reader-a@8000ms｜未经核对&#12309;"""
+                with_editor = False
                 def fetch_history(route):
                     msg = route.request.post_data_json['message']
                     if msg.get('type') != 'meeting.get' or msg.get('meeting_id') != identifier:
@@ -210,7 +245,8 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                     route.fulfill(json={'id': msg['id'], 'v': 1, 'type': 'meeting.get_result', 'meeting': {
                         'id': identifier, 'title': '产品体验周会', 'status': 'ended',
                         'original_transcript': turns, 'transcript': turns,
-                        'minutes': {'raw_md': markdown, 'visual_sources': sources, 'generated_at': '2026-11-20T02:00:00Z'},
+                        'minutes': {'raw_md': markdown, 'visual_sources': sources, 'generated_at': '2026-11-20T02:00:00Z',
+                                    **({'revision': 'reader-display-revision'} if with_editor else {})},
                     }})
                 page.route('**/rpc', fetch_history)
                 try:
@@ -238,6 +274,22 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                     prose_bounds = point.locator(':scope > div').first.bounding_box()
                     assert point.locator('figure').bounding_box()['y'] >= prose_bounds['y'] + prose_bounds['height']
                     doc.screenshot(path=str(args.artifacts/'meeting-minutes-document-390.png'))
+                    # Reopen the same verified capture with a versioned, editable document.
+                    # The unversioned legacy reader above stays usable without an editor.
+                    with_editor = True
+                    for width, height in [(1360, 860), (390, 844)]:
+                        page.set_viewport_size({'width': width, 'height': height})
+                        page.reload()
+                        point.locator('img').wait_for()
+                        chat_toggle = page.get_by_role('button', name='会议对话', exact=True)
+                        assert chat_toggle.get_attribute('aria-expanded') == ('true' if width > 800 else 'false')
+                        if width > 800:
+                            page.get_by_role('radio', name='修改纪要', exact=True).check()
+                            page.get_by_role('textbox', name='修改指令').fill('把纪要中的“小窗口”统一写作“会议工作台”。')
+                            assert doc.bounding_box()['x'] < chat_toggle.bounding_box()['x']
+                        page.evaluate('document.activeElement.blur(); window.scrollTo(0, 0)')
+                        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth && scrollY === 0')
+                        page.screenshot(path=str(args.artifacts / f'actual-meeting-{width}.png'))
                     figure.click()
                     page.get_by_role('heading', name='画面 0:08').wait_for()
                     page.get_by_role('button', name='在本地录屏中定位').wait_for()
@@ -274,7 +326,7 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                 def button(name):
                     return page.get_by_role('button', name=name, exact=True)
                 def send_turn(mode, prompt):
-                    page.get_by_label('用途').select_option(mode)
+                    page.get_by_role('radio', name='提问' if mode == 'ask' else '修改纪要', exact=True).check()
                     page.get_by_role('textbox', name='会议问题' if mode == 'ask' else '修改指令').fill(prompt)
                     button('提问' if mode == 'ask' else '预览 AI 修改').click()
                     button('确认发送').click()
@@ -285,6 +337,9 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                 button('编辑纪要').click()
                 edited = original + '\n\n下次评审由周宁主持。'
                 page.get_by_label('纪要正文（Markdown）').fill(edited)
+                button('收起会议').click()
+                page.get_by_role('alert').filter(has_text='请先保存或取消纪要编辑').wait_for()
+                assert page.get_by_test_id('meeting-closed').count() == 0
                 button('保存纪要').click()
                 page.get_by_text('纪要已保存', exact=True).wait_for()
                 reopen()
@@ -341,6 +396,8 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                 button('生成会议纪要').click()
                 button('确认发送并替换已校订纪要').wait_for()
                 button('取消，保留文字').click()
+                button('收起会议').click()
+                page.get_by_test_id('meeting-closed').wait_for()
                 trace = json.loads((args.artifacts / 'workflow-frames.json').read_text(encoding='utf-8'))
                 assert any(x.get('assistBoundary') == {'mode': 'ask', 'history': 1} for x in trace)
                 assert not errors, errors
@@ -351,6 +408,7 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                 verify_minutes(use_audio_import=True)
                 if not args.baseline:
                     verify_history_reader()
+                    verify_active_close()
                 assert not errors, errors
                 browser.close()
                 raise SystemExit(0)
@@ -477,6 +535,11 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                 raw = ' '.join(f'第{i}项讨论核对版本依赖、部署流程、回滚条件和测试覆盖，所有结论均需负责人确认。' for i in range(1, 13))
                 assert len(raw) > 280 and '\n' not in raw
                 new_live_meeting([raw])
+                # A clean reference is read back without rewriting it. Clearing an
+                # entered note exercises its write receipt on the transcript-only path.
+                reference = page.get_by_test_id('meeting-reference-input')
+                reference.fill('待核对的临时笔记')
+                reference.fill('')
                 begin_live()
                 wait_live_text(raw)
                 page.get_by_test_id('meeting-stop-and-generate').click()
