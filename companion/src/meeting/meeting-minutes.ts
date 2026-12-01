@@ -113,12 +113,17 @@ export async function generateMeetingMinutes(params: {
       signal: params.signal,
     })
   } catch (e: any) {
-    if (params.signal?.aborted || e?.name === "AbortError") {
+    if (params.signal?.aborted) {
       return { ok: false, code: "aborted", message: "aborted" }
     }
     // A service can reflect credentials or source material in its error body.
     const status = typeof e?.status === "number" && Number.isInteger(e.status) && e.status >= 400 && e.status <= 599 ? e.status : undefined
+    const timeout = status === 408 || e?.name === "AbortError" || e?.name === "TimeoutError" ||
+      e?.code === "ETIMEDOUT" || e?.cause?.code === "ETIMEDOUT" || /request timeout|timed out|timeout/i.test(String(e?.message || ""))
     logger.warn("meeting.minutes.llm_failed", { status, input_len: raw.length })
+    if (timeout) {
+      return { ok: false, code: "llm_timeout", message: "纪要模型请求超时。请改用「仅转写生成」，或减少画面材料后重试；原始转写已保留。" }
+    }
     return {
       ok: false,
       code: "llm_error",

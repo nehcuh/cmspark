@@ -61,6 +61,46 @@ test("#492 native HTTP deadline aborts pending requests with an explicit recover
   for (const route of ["/api/meeting/append", "/api/meeting/minutes/prepare", "/api/meeting/minutes"]) {
     await assert.rejects(vm.runInContext(`meetingPost(${JSON.stringify(route)}, {})`, context), /请求超时/)
   }
+  await assert.rejects(vm.runInContext('meetingPost("/api/meeting/minutes", {})', context), /仅转写生成.*减少画面材料/)
+})
+
+test("native minutes checkbox flows the same include_visual snapshot through prepare and generate", async () => {
+  const calls: { path: string; body: any }[] = []
+  const context = workflowContext(async (path, options) => {
+    const body = JSON.parse(options.body)
+    calls.push({ path, body })
+    assert.equal(context.$("meetingIncludeVisual").disabled, true)
+    if (path === "/api/meeting/minutes/prepare") {
+      return { type: "meeting.minutes_prepared", consent_token: "fixture-token", target: {},
+        material: { transcript_chars: 4, reference_chars: 0, reference_name: "", template_chars: 0,
+          ...(body.include_visual ? { visual_frames: 1 } : {}) } }
+    }
+    if (path === "/api/meeting/minutes") {
+      return { type: "meeting.minutes_result", meeting: { title: "Native option", original_transcript: [] },
+        minutes: { raw_md: "### TL;DR\n- 纪要", generated_at: "2026-11-24T00:00:00.000Z", stale: false } }
+    }
+    throw new Error("unexpected request " + path)
+  })
+  vm.runInContext(`
+    meetingAck=true;voiceAck=true;lastMeetingId="mtg_native_option";
+    endMeetingCapture=async function(){};
+    saveMeetingReference=async function(){return {reference_notes:"",reference_name:""}};
+    confirmMeetingMinutes=async function(){return true};
+    displayMeetingMinutes=function(){};
+  `, context)
+  context.$("meetingIncludeVisual").checked = true
+  await vm.runInContext("requestMeetingMinutes()", context)
+  context.$("meetingIncludeVisual").checked = false
+  await vm.runInContext("requestMeetingMinutes()", context)
+
+  assert.equal(calls.length, 4)
+  assert.equal(calls[0].body.include_visual, true)
+  assert.equal(calls[1].body.include_visual, true)
+  assert.equal(calls[1].body.visual_frames_confirmed, 1)
+  assert.equal(calls[2].body.include_visual, false)
+  assert.equal(calls[3].body.include_visual, false)
+  assert.equal("visual_frames_confirmed" in calls[3].body, false)
+  assert.equal(context.$("meetingIncludeVisual").disabled, false)
 })
 
 test("#492 native reference HTTP uses actual handlers, bounded files and exact ACL", async () => {
@@ -87,6 +127,7 @@ test("#492 native reference HTTP uses actual handlers, bounded files and exact A
     const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1]
     assert.ok(script)
     assert.doesNotThrow(() => new vm.Script(script))
+    assert.match(html, /id="meetingIncludeVisual" checked> 生成时包含画面证据（更完整但更慢）/)
     const denied = await post("/api/meeting/reference/import", {}, false)
     assert.equal(denied.status, 403)
     const created = await post("/api/meeting/create", { title: "Native fixture" })
@@ -150,6 +191,18 @@ test("#492 native reference HTTP uses actual handlers, bounded files and exact A
       visual_frames_confirmed: enhanced.data.material.visual_frames })
     assert.equal(withVisual.data.type, "meeting.minutes_result")
     assert.equal(dispatched.at(-1)?.visual_frames_confirmed, 1)
+    const textOnly = await post("/api/meeting/minutes/prepare", { id, privacy_ack_v1: true, include_visual: false })
+    assert.equal(textOnly.data.type, "meeting.minutes_prepared", JSON.stringify(textOnly.data))
+    assert.equal(Object.keys(textOnly.data.material).some(key => key.startsWith("visual_")), false)
+    assert.equal(dispatched.at(-1)?.include_visual, false)
+    const textOnlyGenerated = await post("/api/meeting/minutes", { id, privacy_ack_v1: true,
+      include_visual: false, consent_token: textOnly.data.consent_token })
+    assert.equal(textOnlyGenerated.data.type, "meeting.minutes_result", JSON.stringify(textOnlyGenerated.data))
+    assert.equal(dispatched.at(-1)?.include_visual, false)
+    assert.equal("visual_frames_confirmed" in dispatched.at(-1)!, false)
+    assert.equal(textOnlyGenerated.data.minutes.include_visual, false)
+    const invalidVisualOption = await post("/api/meeting/minutes/prepare", { id, privacy_ack_v1: true, include_visual: "false" })
+    assert.equal(invalidVisualOption.data.code, "invalid_material")
     const saved = await post("/api/meeting/reference", { id, reference_notes: imported.data.reference.text, reference_name: "notes.md", tool: "not-allowed" })
     assert.equal(saved.data.type, "meeting.updated")
     assert.equal(loadMeeting(id)?.reference_notes, "Python 用于本项目")
