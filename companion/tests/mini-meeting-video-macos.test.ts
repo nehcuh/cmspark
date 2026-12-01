@@ -19,6 +19,7 @@ test("macOS Mini meeting source parser, picker modes and filter style contract",
     { timeout: 45_000 })
     const { stdout } = await run(binary, [], { timeout: 5_000 })
     assert.match(stdout, /PASS Mini meeting source preference, filter style and strict message keys/)
+    assert.match(stdout, /PASS Mini meeting window recording projection, strict rejection and level restore/)
   } finally {
     await rm(owned, { recursive: true, force: true })
   }

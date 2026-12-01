@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { createDesktopMeetingInput, chooseDesktopMeetingInput } from "../src/sidepanel/voice/meeting-desktop-input"
 import { createPanelMeetingCapture } from "../src/sidepanel/voice/meeting-panel-continuous"
-import type { DesktopMeetingMedia } from "../src/sidepanel/voice/desktop-meeting-media"
+import { DesktopMeetingCaptureError, desktopMeetingFailureCode, type DesktopMeetingMedia } from "../src/sidepanel/voice/desktop-meeting-media"
 import type { ScreenRecording } from "../src/sidepanel/voice/workbench-recording-store"
 
 function deferred<T>() {
@@ -19,7 +19,7 @@ function selection() {
   const messages: string[] = [], meetingIds: string[] = [], stops: string[] = []
   let interruptions = 0
   const media: DesktopMeetingMedia = {
-    surface: "monitor", audio, signal: lifetime.signal,
+    surface: "monitor", audioSource: "shared+microphone", audio, signal: lifetime.signal,
     startRecording(id, started) { meetingIds.push(id); ready.resolve(started); return flush.promise },
     close(reason = "stop") { stops.push(reason); lifetime.abort(reason) },
   }
@@ -130,7 +130,7 @@ test("panel sends to its confirmed meeting ASR only after selection and finishes
     const starting = actor.start()
     await offered.promise
     assert.deepEqual(frames.map(f => f.type), ["system.ping", "meeting.get"])
-    selected.resolve({ surface: "window", audio, signal: lifetime.signal, startRecording(id, began) { assert.equal(id, meeting.id); began(); return video.promise },
+    selected.resolve({ surface: "window", audioSource: "shared+microphone", audio, signal: lifetime.signal, startRecording(id, began) { assert.equal(id, meeting.id); began(); return video.promise },
       close(reason) { lifetime.abort(reason) } })
     await starting
     assert.deepEqual(frames.slice(2).map(f => f.type), ["meeting.start", "voice.stt.start"])
@@ -149,4 +149,179 @@ test("panel sends to its confirmed meeting ASR only after selection and finishes
     assert.deepEqual(errors, [])
     assert.match(messages.join(""), /视频已保存/)
   } finally { actor.destroy(); restore.reverse().forEach(reset => reset()) }
+})
+
+/** Minimal real openDesktopMeetingMedia environment for the chooser fallback wiring. */
+function chooserFixture(restore: Array<() => void>, options: { shared?: boolean } = {}) {
+  function patch(object: object, name: string, value: unknown) {
+    const descriptor = Object.getOwnPropertyDescriptor(object, name)
+    Object.defineProperty(object, name, { configurable: true, value })
+    restore.push(() => { if (descriptor) Object.defineProperty(object, name, descriptor); else Reflect.deleteProperty(object, name) })
+  }
+  class Track extends EventTarget {
+    readyState = "live"
+    constructor(readonly kind: "audio" | "video") { super() }
+    getSettings() { return { displaySurface: "monitor" } }
+    clone() { return new Track(this.kind) }
+    stop() { this.readyState = "ended" }
+  }
+  class Stream {
+    constructor(private readonly tracks: Track[]) {}
+    getTracks() { return this.tracks }
+    getVideoTracks() { return this.tracks.filter(t => t.kind === "video") }
+    getAudioTracks() { return this.tracks.filter(t => t.kind === "audio") }
+  }
+  const video = new Track("video"), shared = new Track("audio"), mic = new Track("audio"), mixed = new Track("audio")
+  const display = new Stream(options.shared === false ? [video] : [video, shared])
+  let micOpens = 0
+  patch(navigator, "mediaDevices", {
+    async getDisplayMedia() { return display },
+    async getUserMedia() { micOpens++; return new Stream([mic]) },
+  })
+  patch(navigator, "locks", { request: (_key: string, _opts: any, run: Function) => run({}) })
+  patch(globalThis, "MediaStream", Stream)
+  const destination = { stream: new Stream([mixed]) }
+  class Context {
+    state = "running"
+    async close() {}
+    createMediaStreamDestination() { return destination }
+    createGain() { return { gain: { value: 0 }, connect() {} } }
+    createMediaStreamSource() { return { connect() {} } }
+  }
+  patch(globalThis, "AudioContext", Context)
+  class Recorder { static isTypeSupported = () => true }
+  patch(globalThis, "MediaRecorder", Recorder)
+  return { video, mic, micOpens: () => micOpens }
+}
+
+const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+
+test("the mic-only fallback is offered only after the picker click and opens the mic only after the explicit answer", async () => {
+  const restore: Array<() => void> = []
+  try {
+    const h = chooserFixture(restore, { shared: false })
+    const lifetime = new AbortController()
+    let click!: () => void
+    let answer!: (accepted: boolean) => void
+    let offers = 0
+    const selection = chooseDesktopMeetingInput(lifetime.signal, true, "monitor", choose => { click = choose },
+      callback => { offers++; answer = callback })
+    assert.equal(offers, 0, "no fallback offer before the selection click")
+    click()
+    await flush()
+    assert.equal(offers, 1, "no shared audio offers the explicit choice")
+    assert.equal(h.micOpens(), 0, "no getUserMedia before a real answer")
+    answer(true)
+    const media = await selection
+    assert.equal(media.audioSource, "microphone")
+    assert.equal(h.micOpens(), 1, "exactly one microphone open")
+    media.close()
+    assert.equal(h.video.readyState, "ended")
+  } finally { restore.reverse().forEach(reset => reset()) }
+})
+
+test("declining the offered fallback rejects as cancel so the panel returns to idle for re-selection", async () => {
+  const restore: Array<() => void> = []
+  try {
+    const h = chooserFixture(restore, { shared: false })
+    const lifetime = new AbortController()
+    let click!: () => void
+    let answer!: (accepted: boolean) => void
+    const selection = chooseDesktopMeetingInput(lifetime.signal, true, "monitor", choose => { click = choose },
+      callback => { answer = callback })
+    click()
+    await flush()
+    answer(false)
+    const error = await selection.then(() => assert.fail("expected rejection"), reason => reason)
+    assert.equal(desktopMeetingFailureCode(error), "capture_cancelled")
+    assert.equal(h.micOpens(), 0)
+    assert.equal(h.video.readyState, "ended")
+  } finally { restore.reverse().forEach(reset => reset()) }
+})
+
+test("cancelling while the fallback is offered rejects promptly and a stale answer cannot open the mic", async () => {
+  const restore: Array<() => void> = []
+  try {
+    const h = chooserFixture(restore, { shared: false })
+    const lifetime = new AbortController()
+    let click!: () => void
+    let answer!: (accepted: boolean) => void
+    const selection = chooseDesktopMeetingInput(lifetime.signal, true, "monitor", choose => { click = choose },
+      callback => { answer = callback })
+    click()
+    await flush()
+    lifetime.abort()
+    const reason = await selection.then(() => assert.fail("expected rejection"), error => error)
+    assert.match(reason.message, /capture_cancelled/)
+    answer(true)
+    await flush()
+    assert.equal(h.micOpens(), 0, "a stale late answer stays inert")
+    assert.equal(h.video.readyState, "ended")
+  } finally { restore.reverse().forEach(reset => reset()) }
+})
+
+test("shared audio never offers the mic-only fallback through the chooser", async () => {
+  const restore: Array<() => void> = []
+  try {
+    const h = chooserFixture(restore, { shared: true })
+    const lifetime = new AbortController()
+    let click!: () => void
+    let offers = 0
+    const selection = chooseDesktopMeetingInput(lifetime.signal, true, "monitor", choose => { click = choose },
+      () => { offers++ })
+    click()
+    const media = await selection
+    assert.equal(offers, 0)
+    assert.equal(media.audioSource, "shared+microphone")
+    assert.equal(h.micOpens(), 1)
+    media.close()
+  } finally { restore.reverse().forEach(reset => reset()) }
+})
+
+/** Drive the real panel actor up to a failing desktop selection and collect the onError code. */
+async function panelSelectionError(selectError: unknown) {
+  const restore: Array<() => void> = []
+  function replace(target: object, name: string, value: unknown) {
+    const descriptor = Object.getOwnPropertyDescriptor(target, name)
+    Object.defineProperty(target, name, { value, configurable: true })
+    restore.push(() => { if (descriptor) Object.defineProperty(target, name, descriptor); else Reflect.deleteProperty(target, name) })
+  }
+  const listeners = new Set<(reply: any) => void>()
+  const meeting = { id: "desktop-error", capture_epoch: 0 }
+  function replyTo(frame: any) {
+    switch (frame.type) {
+      case "system.ping": return { type: "system.pong", meeting_pcm_contract: 1 }
+      case "meeting.get": return { type: "meeting.get_result", meeting }
+      default: throw new Error(String(frame.type))
+    }
+  }
+  replace(globalThis, "chrome", { runtime: {
+    onMessage: { addListener: (fn: (m: unknown) => void) => listeners.add(fn), removeListener: (fn: (m: unknown) => void) => listeners.delete(fn) },
+    sendMessage(frame: any, receipt: (r: object) => void) {
+      receipt({ ok: true })
+      queueMicrotask(() => { const reply = { ...replyTo(frame), id: frame.id }; listeners.forEach(fn => fn(reply)) })
+    },
+  } })
+  replace(navigator, "locks", { request: async (_name: string, _options: object, own: (lock: object) => Promise<void>) => own({}) })
+  const errors: string[] = []
+  const actor = createPanelMeetingCapture({ meetingId: meeting.id, modelId: "", liveAsr: "local",
+    desktop: { select: () => Promise.reject(selectError), report() {} },
+    onStarted() {}, onStart() {}, onStopped() {}, onStatus() {}, onError: code => errors.push(code), onEnd() {},
+  })
+  try {
+    await actor.start()
+    // Stop and destroy must remain reachable after any selection failure (no hang, no throw).
+    await actor.stop()
+    return errors
+  } finally { actor.destroy(); restore.reverse().forEach(reset => reset()) }
+}
+
+test("panel keeps every typed selection cause instead of one generic desktop_selection_failed", async () => {
+  assert.deepEqual(await panelSelectionError(new DesktopMeetingCaptureError("denied", "未获权限")), ["desktop_permission_denied"])
+  assert.deepEqual(await panelSelectionError(new DesktopMeetingCaptureError("no_shared_audio", "没有共享声音")), ["desktop_no_shared_audio"])
+  assert.deepEqual(await panelSelectionError(new DesktopMeetingCaptureError("no_media", "未取得麦克风音轨")), ["desktop_no_media"])
+  assert.deepEqual(await panelSelectionError(new DesktopMeetingCaptureError("source_lost", "已断开")), ["desktop_source_lost"])
+  assert.deepEqual(await panelSelectionError(new DesktopMeetingCaptureError("cancel", "已取消")), ["capture_cancelled"])
+  assert.deepEqual(await panelSelectionError(new Error("capture_cancelled")), ["capture_cancelled"])
+  assert.deepEqual(await panelSelectionError(new Error("未知失败")), ["desktop_selection_failed"])
 })

@@ -9,9 +9,42 @@ export function desktopMeetingSurfaceLabel(surface: DesktopMeetingSurface) {
   return surface === "monitor" ? "整个桌面（所选显示器）" : surface === "window" ? "指定窗口" : "浏览器标签页"
 }
 
+/** Typed selection failures so callers never collapse every cause into one generic code. */
+export type DesktopMeetingCaptureFailure = "cancel" | "denied" | "no_shared_audio" | "no_media" | "source_lost"
+
+export class DesktopMeetingCaptureError extends Error {
+  constructor(readonly code: DesktopMeetingCaptureFailure, message: string) {
+    super(message)
+    this.name = "DesktopMeetingCaptureError"
+  }
+}
+
+/** Panel-facing error codes; unknown failures stay the generic desktop_selection_failed. */
+export function desktopMeetingFailureCode(error: unknown): string {
+  if (error instanceof DesktopMeetingCaptureError) {
+    if (error.code === "cancel") return "capture_cancelled"
+    if (error.code === "denied") return "desktop_permission_denied"
+    if (error.code === "no_shared_audio") return "desktop_no_shared_audio"
+    if (error.code === "no_media") return "desktop_no_media"
+    return "desktop_source_lost"
+  }
+  const message = error instanceof Error ? error.message : ""
+  if (message === "capture_cancelled") return "capture_cancelled"
+  if (message === "desktop_source_lost") return "desktop_source_lost"
+  return "desktop_selection_failed"
+}
+
+/** macOS screen/window sharing never carries system audio; the panel must say so up front. */
+export function desktopMeetingSystemAudioNote(userAgent?: string): string | null {
+  if (!/Mac/i.test(userAgent || "")) return null
+  return "macOS 的屏幕或窗口共享不包含系统声音：整屏录制默认只有画面。需要对方声音时请使用会议软件自带录制或会后导入录音；无共享声音时可显式选择「仅画面+我的麦克风」。"
+}
+
 export interface DesktopMeetingMedia {
   /** The surface reported by the selected track, never the requested picker default. */
   readonly surface: DesktopMeetingSurface
+  /** What the mixed audio actually contains, including an explicitly confirmed mic-only fallback. */
+  readonly audioSource: "shared" | "shared+microphone" | "microphone"
   /** Same mixed signal as the recorder, with an independently stoppable track for ASR. */
   audio: MediaStream
   /** Ends immediately on source loss or cancellation, before final IndexedDB writes. */
@@ -35,17 +68,23 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
   source?: DesktopMeetingSurface
   allowTab?: boolean
   missingSharedAudio?: (signal: AbortSignal) => Promise<MediaStream>
+  /**
+   * Explicit mic-only fallback when the selection carries no shared audio. Must resolve
+   * from a real user click: true records video plus the user's microphone only, false
+   * cancels so the user can re-select. Never called silently and never opens a device.
+   */
+  microphoneFallback?: (signal: AbortSignal) => Promise<boolean>
   store?: Parameters<typeof recordScreenTracks>[7]
 } = {}): Promise<DesktopMeetingMedia> {
-  if (owner.aborted) throw new Error("桌面会议采集已取消")
+  if (owner.aborted) throw new DesktopMeetingCaptureError("cancel", "桌面会议采集已取消")
   const source = options.source ?? "monitor"
   if ((source !== "monitor" && source !== "window" && source !== "browser") || (source === "browser" && !options.allowTab)) {
-    throw new Error("不支持的会议画面来源")
+    throw new DesktopMeetingCaptureError("no_media", "不支持的会议画面来源")
   }
   const devices = navigator.mediaDevices
-  if (!devices?.getDisplayMedia || (includeMicrophone && !devices.getUserMedia) || !globalThis.AudioContext ||
+  if (!devices?.getDisplayMedia || ((includeMicrophone || options.microphoneFallback) && !devices.getUserMedia) || !globalThis.AudioContext ||
       !globalThis.MediaRecorder?.isTypeSupported("video/webm")) {
-    throw new Error("此环境无法录制带声音的桌面会议")
+    throw new DesktopMeetingCaptureError("no_media", "此环境无法录制带声音的桌面会议")
   }
 
   const lifetime = new AbortController()
@@ -54,9 +93,10 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
   let context: AudioContext | undefined
   let unlock: (() => void) | undefined
   let writing = false
-  const cancel = () => end(owner.reason === "stop" ? "stop" : "桌面会议采集已中断")
-  const sourceEnded = () => end("共享来源或麦克风已断开")
-  const sourceMuted = () => end("共享来源或麦克风已暂停")
+  let endFailure: DesktopMeetingCaptureFailure = "cancel"
+  const cancel = () => { endFailure = "cancel"; end(owner.reason === "stop" ? "stop" : "桌面会议采集已中断") }
+  const sourceEnded = () => { endFailure = "source_lost"; end("共享来源或麦克风已断开") }
+  const sourceMuted = () => { endFailure = "source_lost"; end("共享来源或麦克风已暂停") }
   function end(reason: string) {
     if (signal.aborted) return
     lifetime.abort(reason)
@@ -82,7 +122,7 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
     return stream
   }
   function monitor(track: MediaStreamTrack) {
-    if (track.readyState !== "live") throw new Error("所选音视频来源已断开")
+    if (track.readyState !== "live") throw new DesktopMeetingCaptureError("source_lost", "所选音视频来源已断开")
     track.addEventListener("ended", sourceEnded)
     track.addEventListener("mute", sourceMuted)
   }
@@ -107,7 +147,7 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
     const [video] = display.getVideoTracks()
     const selectedSurface = video?.getSettings().displaySurface
     if (selectedSurface !== "window" && selectedSurface !== "monitor" && !(options.allowTab && selectedSurface === "browser")) {
-      throw new Error(options.allowTab ? "请选择桌面会议窗口、标签页或整个屏幕" : "请选择桌面会议窗口或整个屏幕")
+      throw new DesktopMeetingCaptureError("no_media", options.allowTab ? "请选择桌面会议窗口、标签页或整个屏幕" : "请选择桌面会议窗口或整个屏幕")
     }
     const surface: DesktopMeetingSurface = selectedSurface
     let [shared] = display.getAudioTracks()
@@ -115,20 +155,30 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
       const extra = await untilClosed(options.missingSharedAudio(signal).then(take), signal)
       shared = extra.getAudioTracks()[0]
     }
-    if (!shared) throw new Error(options.allowTab
+    // No shared sound: only an explicit user click may switch to video + own microphone.
+    // Declining cancels this attempt so the user can re-select; nothing opens silently.
+    let microphoneOnly = false
+    if (!shared && options.microphoneFallback) {
+      const accepted = await untilClosed(options.microphoneFallback(signal), signal)
+      if (!accepted) throw new DesktopMeetingCaptureError("cancel", "已取消本次选择，请重新选择共享来源")
+      microphoneOnly = true
+    }
+    if (!shared && !microphoneOnly) throw new DesktopMeetingCaptureError("no_shared_audio", options.allowTab
       ? "没有共享声音。请选择会议标签页并共享声音，或共享整个屏幕和系统音频"
       : "没有共享声音。请重新选择窗口并勾选声音，或选择整个屏幕并共享系统音频")
     monitor(video)
-    monitor(shared)
+    if (shared) monitor(shared)
 
-    const inputs = [shared]
-    if (includeMicrophone) {
+    const inputs: MediaStreamTrack[] = shared ? [shared] : []
+    // Exactly one microphone open: in mic-only fallback the mic is the sole input,
+    // never an extra track on top of a second getUserMedia call.
+    if (includeMicrophone || microphoneOnly) {
       const mic = await untilClosed(devices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
       }).then(take), signal)
       if (signal.aborted) throw new Error("桌面会议采集已结束")
       const [microphone] = mic.getAudioTracks()
-      if (!microphone) throw new Error("未取得麦克风音轨")
+      if (!microphone) throw new DesktopMeetingCaptureError("no_media", "未取得麦克风音轨")
       monitor(microphone)
       inputs.push(microphone)
     }
@@ -146,11 +196,12 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
     const [movieAudio] = take(mixed.stream).getAudioTracks()
     const audio = take(new MediaStream([movieAudio.clone()]))
     context.onstatechange = () => {
-      if (context?.state !== "running") end("桌面会议混音已暂停")
+      if (context?.state !== "running") { endFailure = "source_lost"; end("桌面会议混音已暂停") }
     }
+    const audioSource = microphoneOnly ? "microphone" : includeMicrophone ? "shared+microphone" : "shared"
 
     return {
-      surface, audio, signal,
+      surface, audioSource, audio, signal,
       close(reason = "stop") { end(reason === "stop" ? "stop" : "桌面会议采集已中断") },
       async startRecording(meetingId, onStarted, frames, captureId) {
         if (writing || signal.aborted) throw new Error("本次桌面录屏无法再次开始")
@@ -169,10 +220,15 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
     }
   } catch (error) {
     const interrupted = signal.aborted
+    const failure = endFailure
     end("桌面会议采集已中断")
-    if (interrupted && signal.reason !== "stop") throw new Error(String(signal.reason))
+    if (interrupted && signal.reason !== "stop") throw new DesktopMeetingCaptureError(failure, String(signal.reason))
+    if (error instanceof DesktopMeetingCaptureError) throw error
     if (error instanceof DOMException && error.name === "NotAllowedError") {
-      throw new Error("未获共享画面、声音或麦克风权限，桌面会议录制未开始")
+      throw new DesktopMeetingCaptureError("denied", "未获共享画面、声音或麦克风权限，桌面会议录制未开始")
+    }
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new DesktopMeetingCaptureError("cancel", "已取消桌面会议采集")
     }
     throw error
   }

@@ -412,6 +412,7 @@ private let desktopMini = DesktopMini()
 /// The Mini owns the meeting window so reopening it keeps the microphone and document alive.
 private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
   private let files = MiniMeetingFiles()
+  private let windowLevel = MiniMeetingWindowLevel()
   private var window: NSWindow?
   private var page: WKWebView?
   private var address: URL?
@@ -423,6 +424,7 @@ private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDeleg
       let config = WKWebViewConfiguration()
       config.websiteDataStore = .nonPersistent()
       files.install(on: config)
+      windowLevel.install(on: config)
       let view = WKWebView(frame: .zero, configuration: config)
       view.navigationDelegate = self
       view.uiDelegate = self
@@ -430,6 +432,7 @@ private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDeleg
                            styleMask: [.titled, .closable, .miniaturizable, .resizable],
                            backing: .buffered, defer: false)
       files.page = view
+      windowLevel.page = view
       panel.title = "CMspark · 会议记录"
       panel.minSize = NSSize(width: 360, height: 360)
       panel.isReleasedWhenClosed = false
@@ -438,10 +441,13 @@ private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDeleg
       panel.center()
       window = panel
       page = view
+      windowLevel.window = panel
     }
     if address != url {
       files.close()
+      windowLevel.reset()
       files.port = port
+      windowLevel.port = port
       address = url
       page?.load(URLRequest(url: url))
     } else {
@@ -474,7 +480,10 @@ private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDeleg
     picker.beginSheetModal(for: window) { response in completionHandler(response == .OK ? picker.urls : nil) }
   }
 
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { files.close() }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    files.close()
+    windowLevel.reset()
+  }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     guard !closing, let page else { return false }
@@ -483,10 +492,13 @@ private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDeleg
       self.closing = false
       if case .success(let value) = result, (value as? Bool) == false { return }
       self.files.close()
+      self.windowLevel.reset()
       sender.close()
       self.page = nil
       self.window = nil
       self.address = nil
+      self.windowLevel.page = nil
+      self.windowLevel.window = nil
     }
     return false
   }

@@ -40,6 +40,50 @@ func miniMeetingMessageKeys(name: String, action: String) -> (allowed: Set<Strin
   }
 }
 
+/// Strict one-way projection from the meeting page: exactly {action:"recording", on:Bool},
+/// only from the main frame of the loopback meeting page on the expected port. Returns the
+/// requested recording flag, or nil when the message must be ignored without any effect.
+func miniMeetingWindowRecording(_ body: Any?, samePage: Bool, mainFrame: Bool,
+                                scheme: String, host: String, port: Int, path: String?,
+                                expectedPort: Int?) -> Bool? {
+  guard samePage, mainFrame, scheme == "http", host == "127.0.0.1",
+        let expectedPort, port == expectedPort, path == "/",
+        let fields = body as? [String: Any], Set(fields.keys) == ["action", "on"],
+        let action = fields["action"] as? String, action == "recording",
+        let on = fields["on"] as? NSNumber, CFGetTypeID(on) == CFBooleanGetTypeID() else { return nil }
+  return on.boolValue
+}
+
+func miniMeetingWindowLevelForRecording(_ recording: Bool) -> NSWindow.Level {
+  recording ? .floating : .normal
+}
+
+/// While a meeting is recording, the Mini meeting window floats so the stop controls stay
+/// reachable above a shared desktop. Stop/end project false; closing the window resets.
+final class MiniMeetingWindowLevel: NSObject, WKScriptMessageHandler {
+  weak var page: WKWebView?
+  weak var window: NSWindow?
+  var port: Int?
+
+  func install(on config: WKWebViewConfiguration) {
+    config.userContentController.add(self, contentWorld: .page, name: "meetingWindow")
+  }
+
+  func reset() { window?.level = .normal }
+
+  func project(_ recording: Bool?) {
+    guard let recording else { return }
+    window?.level = miniMeetingWindowLevelForRecording(recording)
+  }
+
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    let origin = message.frameInfo.securityOrigin
+    project(miniMeetingWindowRecording(message.body, samePage: message.webView === page,
+      mainFrame: message.frameInfo.isMainFrame, scheme: origin.protocol, host: origin.host,
+      port: origin.port, path: page?.url?.path, expectedPort: port))
+  }
+}
+
 // The page supplies meeting and capture identifiers. All file locations are derived here.
 final class MiniMeetingFiles: NSObject, WKScriptMessageHandlerWithReply {
   weak var page: WKWebView?
