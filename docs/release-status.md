@@ -1,14 +1,18 @@
 # 版本与交付状态
 
-源码开发版本 **1.13.6（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.13.6（已于 2026-12-01 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.13.6 发布准备
+## 1.13.6 正式发布
 
-2026-12-01 发布准备。包含两项修复：目录选择响应扁平化与迁移入口（[PR #952](https://github.com/nehcuh/cmspark/pull/952)）、会议纪要仅转写生成选项与超时引导（[PR #953](https://github.com/nehcuh/cmspark/pull/953)）。两个 PR 均经独立非作者复审并通过全部 CI 检查后合并。
+2026-12-01 发布。标签 `v1.13.6` 指向主线提交 `7ba1a109`。[PR #954](https://github.com/nehcuh/cmspark/pull/954) 的 13 项检查（Windows census 首次因原生 PowerShell 进程超时被 SIGTERM，保留证据后仅重跑失败 job 通过）、合并后[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/46628874128)、[三平台发布预演](https://github.com/nehcuh/cmspark/actions/runs/46628888788)与[六平台安装器预演](https://github.com/nehcuh/cmspark/actions/runs/46628898640)均通过。[正式 Release 构建](https://github.com/nehcuh/cmspark/actions/runs/46633940550)与[同标签安装器构建](https://github.com/nehcuh/cmspark/actions/runs/46633942677)通过。
+
+已逐项核对 **19 项公开附件**的本机字节数、SHA-256 与 GitHub 摘要（18/18 一致），覆盖 macOS、Windows、Linux 的 x64 和 ARM64 安装包以及 Chrome 扩展；`SHA256SUMS-INSTALLERS.txt` 的 18 条记录与其余 18 项附件逐项一致。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.13.6) · [SHA-256 清单](https://github.com/nehcuh/cmspark/releases/download/v1.13.6/SHA256SUMS-INSTALLERS.txt)
+
+包含两项修复：目录选择响应扁平化与迁移入口（[PR #952](https://github.com/nehcuh/cmspark/pull/952)）、会议纪要仅转写生成选项与超时引导（[PR #953](https://github.com/nehcuh/cmspark/pull/953)）。两个 PR 均经独立非作者复审并通过全部 CI 检查后合并。
 
 目录选择、恢复内置目录和迁移确认现在统一返回扁平状态，选择后立即显示有效路径与来源；操作错误优先于视图错误。纪要可选择仅基于录音转写生成，画面证据默认保留且需要用户明确关闭；纯转写纪要不会因未使用的画面文件变化误判过期。
 
-发布前验证：版本锁步 18 文件一致、发布快速质量门、扩展 2143 项测试与生产构建、OrbStack 隔离 Companion 全量测试与 settings-web 22 项；合并后主线 CI、三平台发布预演与六平台安装器预演通过后再打标签正式构建，并逐项核对 19 项附件与 SHA-256 清单。
+发布前验证：版本锁步 18 文件一致、发布快速质量门、扩展 2143 项测试与生产构建、OrbStack 隔离 Companion 全量测试与 settings-web 22 项。真实 macOS 目录选择器、迁移界面和纪要模型超时仍需安装后手测。
 
 ## 1.13.5 正式发布
 
