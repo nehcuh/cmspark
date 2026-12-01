@@ -142,12 +142,10 @@ test("PR-5: Host header is the one panel header — 15px title + 「收起」 cl
   assert.doesNotMatch(meeting, />\s*关闭\s*<\/button>/)
 })
 
-test("#342: MeetingPanel panel action is 结束并收起, not a second 收起", () => {
+test("#342: the meeting close action describes active capture or idle reading", () => {
   const meeting = src("src/sidepanel/components/MeetingPanel.tsx")
-  // The panel-internal action ends capture (finalizeCapture) then closes — so it
-  // must not reuse the Host header's plain「收起」wording.
-  assert.match(meeting, />\s*结束并收起\s*<\/button>/)
-  assert.ok(meeting.includes("结束录制并收起面板"))
+  assert.match(meeting, /\{capturing \? "结束并收起" : "收起会议"\}/)
+  assert.match(meeting, /aria-label=\{capturing \? "结束录制并收起面板" : "收起会议"\}/)
   const host = src("src/sidepanel/components/ContextPanelBody.tsx")
   assert.match(host, />\s*收起\s*<\//)
 })

@@ -1,4 +1,4 @@
-; CMspark Windows Installer (NSIS)
+﻿; CMspark Windows Installer (NSIS)
 ; Official producer: scripts/build-windows-installer.sh
 ;   (called from scripts/package.sh windows-x64 after staging)
 ;   makensis -DPRODUCT_VERSION=x.y.z scripts/installer.nsi
@@ -23,6 +23,7 @@
 !define PRODUCT_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
 
 ; Shared app icon for Setup and generated uninstaller.
+!define MUI_WELCOMEFINISHPAGE_BITMAP "assets\installer-wizard.bmp"
 !define MUI_ICON "..\companion\assets\cmspark.ico"
 !define MUI_UNICON "..\companion\assets\cmspark.ico"
 
@@ -42,19 +43,22 @@ SetCompressor /SOLID lzma
 Var /GLOBAL START_MENU_FOLDER
 
 ; --- Pages ---
+!define MUI_WELCOMEPAGE_TITLE "$(SetupWelcomeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$(SetupWelcomeBody)"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_STARTMENU "StartMenu" $START_MENU_FOLDER
 !insertmacro MUI_PAGE_INSTFILES
 
 ; Custom finish page
-!define MUI_FINISHPAGE_TITLE "Installation Complete"
-!define MUI_FINISHPAGE_TEXT "CMspark is now installed.$\r$\n$\r$\nTo use CMspark, load the Chrome extension:$\r$\n$\r$\n  1. Open Chrome and go to chrome://extensions$\r$\n  2. Enable 'Developer mode' (top-right)$\r$\n  3. Click 'Load unpacked'$\r$\n  4. Select: $INSTDIR\chrome-extension$\r$\n$\r$\nThen click the CMspark icon in the Chrome toolbar to open the Side Panel."
-!define MUI_FINISHPAGE_LINK "Open chrome://extensions now"
+!define MUI_FINISHPAGE_TITLE "$(SetupDoneTitle)"
+!define MUI_FINISHPAGE_TEXT "$(SetupDoneBody)"
+!define MUI_FINISHPAGE_LINK "$(SetupExtensions)"
 !define MUI_FINISHPAGE_LINK_LOCATION "chrome://extensions"
 !define MUI_FINISHPAGE_RUN
-!define MUI_FINISHPAGE_RUN_TEXT "Start CMspark now (system tray)"
+!define MUI_FINISHPAGE_RUN_TEXT "$(SetupStart)"
 !define MUI_FINISHPAGE_RUN_FUNCTION "StartAgent"
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ConnectExtensionLink
 !insertmacro MUI_PAGE_FINISH
 
 ; Uninstaller pages
@@ -62,6 +66,53 @@ Var /GLOBAL START_MENU_FOLDER
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "SimpChinese"
+SetFont /LANG=${LANG_ENGLISH} "Segoe UI" 9
+SetFont /LANG=${LANG_SIMPCHINESE} "Microsoft YaHei UI" 9
+
+LangString SetupWelcomeTitle ${LANG_ENGLISH} "Install CMspark"
+LangString SetupWelcomeTitle ${LANG_SIMPCHINESE} "安装 CMspark"
+LangString SetupWelcomeBody ${LANG_ENGLISH} "Set up the desktop companion and Chrome extension files on this PC.$\r$\n$\r$\nChoose Next to continue."
+LangString SetupWelcomeBody ${LANG_SIMPCHINESE} "在这台电脑上安装桌面助手和 Chrome 扩展文件。$\r$\n$\r$\n选择「下一步」继续。"
+LangString SetupDoneTitle ${LANG_ENGLISH} "Installation complete"
+LangString SetupDoneTitle ${LANG_SIMPCHINESE} "安装完成"
+LangString SetupDoneBody ${LANG_ENGLISH} "In Chrome, open chrome://extensions and enable Developer mode.$\r$\n$\r$\nChoose Load unpacked and select:$\r$\n$INSTDIR\chrome-extension"
+LangString SetupDoneBody ${LANG_SIMPCHINESE} "在 Chrome 扩展管理页开启「开发者模式」。$\r$\n$\r$\n选择「加载已解压的扩展程序」，打开下方文件夹：$\r$\n$INSTDIR\chrome-extension"
+LangString SetupExtensions ${LANG_ENGLISH} "Open Chrome extensions"
+LangString SetupExtensions ${LANG_SIMPCHINESE} "打开扩展管理页"
+LangString SetupStart ${LANG_ENGLISH} "Start CMspark in the system tray"
+LangString SetupStart ${LANG_SIMPCHINESE} "启动 CMspark（系统托盘）"
+LangString SetupOpenManually ${LANG_ENGLISH} "Open Google Chrome and enter chrome://extensions in the address bar."
+LangString SetupOpenManually ${LANG_SIMPCHINESE} "请打开 Google Chrome，在地址栏输入 chrome://extensions。"
+
+Function ConnectExtensionLink
+  ${NSD_OnClick} $mui.FinishPage.Link OpenExtensionManager
+FunctionEnd
+
+Function OpenExtensionManager
+  Pop $0 ; link control
+  ; chrome:// is internal to Chrome and may have no Windows protocol handler.
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe" ""
+  ${IfNot} ${FileExists} "$0"
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe" ""
+  ${EndIf}
+  ${IfNot} ${FileExists} "$0"
+    StrCpy $0 "$PROGRAMFILES64\Google\Chrome\Application\chrome.exe"
+  ${EndIf}
+  ${IfNot} ${FileExists} "$0"
+    StrCpy $0 "$PROGRAMFILES32\Google\Chrome\Application\chrome.exe"
+  ${EndIf}
+  ${IfNot} ${FileExists} "$0"
+    StrCpy $0 "$LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
+  ${EndIf}
+  ${If} ${FileExists} "$0"
+    ClearErrors
+    Exec '"$0" "chrome://extensions/"'
+    IfErrors 0 done
+  ${EndIf}
+  MessageBox MB_OK "$(SetupOpenManually)"
+  done:
+FunctionEnd
 
 ; Stop tray + daemon whose ExecutablePath lives under $INSTDIR.
 ; Never use the user's shared daemon.pid here: it may belong to another install.

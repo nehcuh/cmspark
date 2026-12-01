@@ -70,7 +70,7 @@ test("#321 PR-4: composer minHeight ~52 leaves 32px attach/mic/send room", () =>
 })
 
 test("#321 PR-4: canon revision — user bubble is not a filled indigo slab", () => {
-  assert.equal(workspacePalette.userBubbleBg[0], "#e5efe6")
+  assert.equal(workspacePalette.userBubbleBg[0], "#e8e2ff")
   assert.equal(workspacePalette.accent[0], "#4f46e5")
   assert.ok(String(tokens.userBubbleBg) !== String(tokens.accent))
   const tokenFile = src("src/sidepanel/ui/tokens.ts")

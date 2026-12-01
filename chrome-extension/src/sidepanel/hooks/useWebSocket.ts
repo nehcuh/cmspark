@@ -341,15 +341,27 @@ export function useWebSocket() {
         }
       },
     )
-    // Popup "设置" button sets this flag before opening the side panel + closing
-    // itself. Read it once on mount and pop the settings view, then clear so a
-    // later sidepanel reopen (without going through popup) doesn't auto-open.
-    chrome.storage.local.get("openSettingsOnSpawn", (result) => {
-      if (result.openSettingsOnSpawn) {
-        chrome.storage.local.remove("openSettingsOnSpawn")
-        dispatch({ type: "SET_SETTINGS_OPEN", open: true })
-      }
-    })
+    let settingsKey = ""
+    let panelMounted = true
+    const consumeSettings = (key: string) => {
+      if (!panelMounted) return
+      void chrome.storage.local.remove(key)
+      dispatch({ type: "SET_SETTINGS_OPEN", open: true })
+    }
+    const onPopupSettings = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === "local" && settingsKey && changes[settingsKey]?.newValue === true) consumeSettings(settingsKey)
+    }
+    if (window.location?.pathname === "/sidepanel.html" && chrome.windows?.getCurrent) {
+      chrome.storage.onChanged?.addListener(onPopupSettings)
+      chrome.windows.getCurrent(current => {
+        if (!panelMounted || chrome.runtime.lastError || current?.id === undefined) return
+        settingsKey = `openSettingsOnSpawn:${current.id}`
+        chrome.storage.local.get([settingsKey, "openSettingsOnSpawn"], result => {
+          if (result[settingsKey]) consumeSettings(settingsKey)
+          if (result.openSettingsOnSpawn) consumeSettings("openSettingsOnSpawn")
+        })
+      })
+    }
 
     // Listen for messages from background (broadcast via chrome.runtime.sendMessage).
     // Note: when another extension page (e.g. Cockpit) is open, chrome.runtime.sendMessage
@@ -2165,6 +2177,8 @@ export function useWebSocket() {
 
     return () => {
       chrome.storage.onChanged?.removeListener(syncLanguage)
+      panelMounted = false
+      chrome.storage.onChanged?.removeListener(onPopupSettings)
       clearCodingOperationFeedback()
       clearInterval(interval)
       chrome.runtime.onMessage.removeListener(messageListener)

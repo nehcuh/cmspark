@@ -1895,6 +1895,105 @@ export function MeetingPanel(props: {
       ? "本机 STT 未就绪"
       : !localEngineReady ? "本机模型已就绪，识别引擎未启用" : `本机 Whisper · ${activeModelId} · 按段转写`
 
+  let startBlocker = ""
+  if (!companionConnected) startBlocker = "请先连接 Companion"
+  else if (!ack || (!externalLive && !state.voicePrivacyAckV2)) startBlocker = "请先确认下方的隐私说明"
+  else if (!props.purpose && !meetingId) startBlocker = "请先新建会议会话"
+  else if (externalLive && !liveTarget?.ready) startBlocker = "请先配置会议转写服务"
+  else if (!externalLive && (!localBinaryReady || !localModelReady)) startBlocker = "请先安装本机组件与模型"
+  else if (!externalLive && !localEngineReady) startBlocker = "请先启用本机转写"
+  const hasCaptureControls = capturing || view === "transcript" || view === "materials"
+  const showingDocument = !capturing && view === "minutes" && !!minutesMd
+  const generatedAt = minutesDetails?.generated_at
+  const hasGeneratedDate = typeof generatedAt === "string" && Number.isFinite(Date.parse(generatedAt))
+
+  const privacyNotice = <>
+    {/* Live capture and local imports require voice_privacy_ack_v2.
+        Previously only reachable via Settings → 启用本机转写 (easy to miss). */}
+    {!externalLive && !state.voicePrivacyAckV2 && (
+      <div
+        data-testid="meeting-voice-privacy-v2"
+        style={{
+          border: `1px solid ${tokens.border}`,
+          borderRadius: 8,
+          padding: 10,
+          fontSize: 11,
+          lineHeight: 1.45,
+          color: tokens.textSecondary,
+        }}
+      >
+        <details open={props.purpose ? undefined : true}>
+        <summary>本机语音隐私说明 · 麦克风音频由本机识别</summary>
+        <ul style={{ margin: 0, paddingLeft: 18 }}>
+          {VOICE_PRIVACY_ACK_V2_CLAUSES.map((c) => (
+            <li key={c.slice(0, 24)}>{c}</li>
+          ))}
+        </ul>
+        </details>
+        <button
+          type="button"
+          data-testid="meeting-voice-privacy-v2-accept"
+          onClick={() => {
+            dispatch({ type: "SET_VOICE_PRIVACY_ACK_V2", ack: true })
+            setError(null)
+            // Companion refuses voice.stt.* unless sttEngine=local — flip if model ready.
+            if (!props.purpose && localModelReady && localBinaryReady) {
+              // Companion validate requires source:"settings" for set_engine (settings dual fence).
+              sendViaRuntime({
+                type: "voice.model.set_engine",
+                engine: "local",
+                privacy_ack_v2: true,
+                source: "settings",
+              })
+            }
+          }}
+          style={{ ...btnStyle(true), marginTop: 8, padding: "4px 10px", fontSize: 12 }}
+        >
+          同意本机语音隐私说明
+          {!props.purpose && localModelReady && localBinaryReady ? "并启用本机转写" : ""}
+        </button>
+        {!localModelReady || !localBinaryReady ? (
+          <div style={{ marginTop: 6, fontSize: 10, color: tokens.warning }}>
+            模型或本机组件未就绪时：侧栏 ⋯ → 设置 → 输入与语音 → 下载组件/模型 → 启用本机转写。
+          </div>
+        ) : null}
+      </div>
+    )}
+
+    {!ack && (
+      <div
+        style={{
+          border: `1px solid ${tokens.border}`,
+          borderRadius: 8,
+          padding: 10,
+          fontSize: 11,
+          lineHeight: 1.45,
+          color: tokens.textSecondary,
+        }}
+      >
+        <details open={props.purpose ? undefined : true}>
+        <summary>会议隐私说明 · 转写保存在本机，生成纪要时向所选模型发送文字</summary>
+        <ul style={{ margin: 0, paddingLeft: 18 }}>
+          <li>会创建本地会话产物（转写 ± 可选音频）。</li>
+          <li>默认结束录制后删除会议目录下音频（当前 UI 不提供保留选项）。</li>
+          <li>生成纪要将把转写文本发给你已配置的 LLM。</li>
+          <li>默认设置下，会议录音在本机转写；不会自动开始录音。选用外部转写时，每次录制或导入前都需确认模型与音频接收地址。</li>
+          <li>多方录音法律合规由你负责。</li>
+        </ul>
+        <p>在个人工作台选择桌面录制时，含所选声音的视频会保存在本机「录屏」中，可随时清除。</p>
+        </details>
+        <button
+          type="button"
+          onClick={acceptAck}
+          style={{ ...btnStyle(true), marginTop: 8, padding: "4px 10px", fontSize: 12 }}
+        >
+          我已了解
+        </button>
+      </div>
+    )}
+
+  </>
+
   return (
     <div
       data-testid="meeting-panel"
@@ -1903,10 +2002,10 @@ export function MeetingPanel(props: {
         display: "flex",
         flexDirection: "column",
         gap: 10,
-        padding: props.purpose ? "clamp(16px, 3vw, 32px)" : 12,
+        padding: props.purpose ? "clamp(10px, 2vw, 28px)" : 12,
         height: props.purpose ? "auto" : "100%",
-        overflow: "auto",
-        background: tokens.bgElevated,
+        overflow: props.purpose ? "visible" : "auto",
+        background: tokens.bg,
         color: tokens.text,
         fontSize: 13,
       }}
@@ -1914,122 +2013,83 @@ export function MeetingPanel(props: {
       <style>{meetingReaderStyles}</style>
       {loadingMeeting && <p role="status">正在打开会议记录…</p>}
       <fieldset disabled={closing || loadingMeeting} style={{ display: "contents" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        {props.purpose ? <h1 style={{ margin: 0, flex: 1, fontSize: 22 }}>{props.purpose === "transcribe" ? "实时转写" : "会议记录"}</h1>
-          : <strong style={{ flex: 1, fontSize: 15 }}>会议记录</strong>}
+      <header className={props.purpose ? "meeting-hero" : "meeting-sheet-heading"}>
+        <div className="meeting-heading-text">
+          {props.purpose ? <>
+            <span className="meeting-context">{capturing ? "正在录制" : showingDocument ? "会议纪要" : props.purpose === "transcribe" ? "转写工作台" : "会议工作台"}</span>
+            {title.trim() ? <h1>{title}</h1> : <h1>{props.purpose === "transcribe" ? "实时转写" : "会议记录"}</h1>}
+            {showingDocument && <div className="meeting-meta">
+              {hasGeneratedDate && <time dateTime={generatedAt}>生成于 {new Date(generatedAt).toLocaleString()}</time>}
+              <span>{minutesDetails?.edited_at ? "已校订" : "AI 草稿"}</span>
+            </div>}
+          </> : <strong>会议记录</strong>}
+        </div>
         <button
           type="button"
           onClick={() => {
             if (props.registerBeforeClose) props.onClose()
             else void requestCloseRef.current().then(allowed => { if (allowed) props.onClose() })
           }}
-          title="结束录制并收起面板"
-          aria-label="结束录制并收起面板"
-          style={{
-            border: `1px solid ${tokens.border}`,
-            background: "transparent",
-            borderRadius: 6,
-            padding: "2px 8px",
-            cursor: "pointer",
-            color: tokens.textSecondary,
-            fontSize: 12,
-          }}
+          title={capturing ? "结束录制并收起面板" : "收起会议"}
+          aria-label={capturing ? "结束录制并收起面板" : "收起会议"}
+          className="meeting-collapse"
         >
-          结束并收起
+          {capturing ? "结束并收起" : "收起会议"}
         </button>
-      </div>
+      </header>
+      {hasCaptureControls && <div className="meeting-capture-actions" data-recording={capturing}>
+        {capturing ? <strong className="meeting-recording-status">
+          <i aria-hidden="true" /><span role="status">{capturePhase === "starting" ? "准备采集" : capturePhase === "stopping" ? "正在结束" : "正在录制"}</span>
+          <time>{formatElapsed(elapsedMs)}</time>
+          {refinePending > 0 && <small>AI 纠错中（{refinePending}）</small>}
+        </strong> : startBlocker ? <span className="meeting-start-blocker">{startBlocker}</span> : null}
+        <div className="meeting-action-buttons">
+        {!capturing ? (
+          <button
+            type="button"
+            data-testid="meeting-start-capture"
+            disabled={busy || !!startBlocker}
+            onClick={() => void startLiveCapture()}
+            style={btnStyle(true)}
+            title={startBlocker || undefined}
+          >
+            {desktopInput ? "准备桌面会议录制" : props.purpose === "transcribe" ? "开始转写" : "开始录制"}
+          </button>
+        ) : (
+          <>
+            {props.purpose !== "transcribe" && <button
+              type="button"
+              data-testid="meeting-stop-and-generate"
+              onClick={() => stopLiveCapture(true)}
+              style={btnStyle(true)}
+            >
+              结束并生成纪要
+            </button>}
+            <button
+              type="button"
+              data-testid="meeting-stop-capture"
+              onClick={() => stopLiveCapture(false)}
+              style={btnStyle(false)}
+            >
+              {props.purpose === "transcribe" ? "停止转写" : "仅结束录制"}
+            </button>
+            <button type="button" data-testid="meeting-cancel-unprocessed" onClick={() => { wantGenerateRef.current = false; setPhase("stopping"); adapterRef.current?.abort() }} style={btnStyle(false)}>
+              取消未处理音频
+            </button>
+          </>
+        )}
+        </div>
+      </div>}
       <nav className="meeting-views" aria-label="会议内容">
         {([["transcript","转写"],["minutes","AI 纪要"],["chapters","章节"],["materials","材料与设置"]] as const).filter(([key]) => key !== "chapters" || chapters.length > 0 || view === key).map(([key,label]) =>
           <button type="button" key={key} aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>)}
       </nav>
       {closing && <div role="status" aria-live="polite">正在保存最后一段转写，完成后收起…</div>}
 
-      {/* Live capture and local imports require voice_privacy_ack_v2.
-          Previously only reachable via Settings → 启用本机转写 (easy to miss). */}
-      {!externalLive && !state.voicePrivacyAckV2 && (
-        <div
-          data-testid="meeting-voice-privacy-v2"
-          style={{
-            border: `1px solid ${tokens.border}`,
-            borderRadius: 8,
-            padding: 10,
-            fontSize: 11,
-            lineHeight: 1.45,
-            color: tokens.textSecondary,
-          }}
-        >
-          <details open={props.purpose ? undefined : true}>
-          <summary>本机语音隐私说明 · 麦克风音频由本机识别</summary>
-          <ul style={{ margin: 0, paddingLeft: 18 }}>
-            {VOICE_PRIVACY_ACK_V2_CLAUSES.map((c) => (
-              <li key={c.slice(0, 24)}>{c}</li>
-            ))}
-          </ul>
-          </details>
-          <button
-            type="button"
-            data-testid="meeting-voice-privacy-v2-accept"
-            onClick={() => {
-              dispatch({ type: "SET_VOICE_PRIVACY_ACK_V2", ack: true })
-              setError(null)
-              // Companion refuses voice.stt.* unless sttEngine=local — flip if model ready.
-              if (!props.purpose && localModelReady && localBinaryReady) {
-                // Companion validate requires source:"settings" for set_engine (settings dual fence).
-                sendViaRuntime({
-                  type: "voice.model.set_engine",
-                  engine: "local",
-                  privacy_ack_v2: true,
-                  source: "settings",
-                })
-              }
-            }}
-            style={{ ...btnStyle(true), marginTop: 8, padding: "4px 10px", fontSize: 12 }}
-          >
-            同意本机语音隐私说明
-            {!props.purpose && localModelReady && localBinaryReady ? "并启用本机转写" : ""}
-          </button>
-          {!localModelReady || !localBinaryReady ? (
-            <div style={{ marginTop: 6, fontSize: 10, color: tokens.warning }}>
-              模型或本机组件未就绪时：侧栏 ⋯ → 设置 → 输入与语音 → 下载组件/模型 → 启用本机转写。
-            </div>
-          ) : null}
-        </div>
-      )}
+      {!showingDocument && privacyNotice}
 
-      {!ack && (
-        <div
-          style={{
-            border: `1px solid ${tokens.border}`,
-            borderRadius: 8,
-            padding: 10,
-            fontSize: 11,
-            lineHeight: 1.45,
-            color: tokens.textSecondary,
-          }}
-        >
-          <details open={props.purpose ? undefined : true}>
-          <summary>会议隐私说明 · 转写保存在本机，生成纪要时向所选模型发送文字</summary>
-          <ul style={{ margin: 0, paddingLeft: 18 }}>
-            <li>会创建本地会话产物（转写 ± 可选音频）。</li>
-            <li>默认结束录制后删除会议目录下音频（当前 UI 不提供保留选项）。</li>
-            <li>生成纪要将把转写文本发给你已配置的 LLM。</li>
-            <li>默认设置下，会议录音在本机转写；不会自动开始录音。选用外部转写时，每次录制或导入前都需确认模型与音频接收地址。</li>
-            <li>多方录音法律合规由你负责。</li>
-          </ul>
-          <p>在个人工作台选择桌面录制时，含所选声音的视频会保存在本机「录屏」中，可随时清除。</p>
-          </details>
-          <button
-            type="button"
-            onClick={acceptAck}
-            style={{ ...btnStyle(true), marginTop: 8, padding: "4px 10px", fontSize: 12 }}
-          >
-            我已了解
-          </button>
-        </div>
-      )}
-
-      <div hidden={(view === "minutes" || view === "chapters") && !capturing}>
-      <label style={{ fontSize: 12 }}>
+      <div hidden={!hasCaptureControls}>
+      <div className="meeting-configuration" data-capturing={capturing}><label className="meeting-title-field">
         会议名称
         <input
           value={title}
@@ -2063,19 +2123,9 @@ export function MeetingPanel(props: {
           background: tokens.bg,
         }}
       >
-        <span style={{ fontSize: 12, fontWeight: 500 }}>
-          {capturing ? (
-            <>
-              {capturePhase === "starting" ? desktopInput ? "准备桌面会议录制…" : "准备麦克风与识别服务…" : capturePhase === "stopping" ? "正在整理已收到的音频…" :
-                <><span style={{ color: tokens.warning }}>●</span> 正在收音 {formatElapsed(elapsedMs)}</>}
-              {refinePending > 0 ? ` · AI 纠错中(${refinePending})` : ""}
-            </>
-          ) : (
-            "未录制"
-          )}
-        </span>
+        {!capturing && <strong>录制设置</strong>}
         <span style={{ fontSize: 11, color: tokens.textSecondary }}>{externalLive ? liveTarget?.model + " · 按段转写" : localReadyLabel}</span>
-        <button type="button" data-testid="meeting-open-voice-settings" disabled={capturing || busy}
+        <button type="button" hidden={capturing} data-testid="meeting-open-voice-settings" disabled={capturing || busy}
           onClick={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "model-meeting-transcribe" })} style={linkBtn}>会议转写设置</button>
         {!externalLive && (!localModelReady || !localBinaryReady) && <button type="button" disabled={capturing || busy}
           onClick={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "input-dictation-engine" })} style={linkBtn}>本机组件与模型</button>}
@@ -2098,7 +2148,7 @@ export function MeetingPanel(props: {
         )}
       </div>
 
-      <div className="meeting-setup">
+      <div className="meeting-setup" hidden={capturing}>
         <button type="button" disabled={busy || capturing} onClick={createMeeting} style={btnStyle(false)}>
           新建会议会话
         </button>
@@ -2123,45 +2173,9 @@ export function MeetingPanel(props: {
         <label>转写语言 <select value={liveLang} disabled={capturing || busy} onChange={event => setLiveLang(event.target.value)}>
           {meetingLanguages.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
-        {!capturing ? (
-          <button
-            type="button"
-            data-testid="meeting-start-capture"
-            disabled={busy || !ack || !companionConnected || (!props.purpose && !meetingId) || (externalLive ? !liveTarget?.ready : !state.voicePrivacyAckV2 || !localEngineReady || !localModelReady || !localBinaryReady)}
-            onClick={() => void startLiveCapture()}
-            style={btnStyle(true)}
-            title={
-              !ack || (!externalLive && !state.voicePrivacyAckV2)
-                ? "请先确认本机语音隐私与会议隐私说明"
-                : undefined
-            }
-          >
-            {desktopInput ? "准备桌面会议录制" : props.purpose === "transcribe" ? "开始转写" : "开始录制"}
-          </button>
-        ) : (
-          <>
-            {props.purpose !== "transcribe" && <button
-              type="button"
-              data-testid="meeting-stop-and-generate"
-              onClick={() => stopLiveCapture(true)}
-              style={btnStyle(true)}
-            >
-              结束并生成纪要
-            </button>}
-            <button
-              type="button"
-              data-testid="meeting-stop-capture"
-              onClick={() => stopLiveCapture(false)}
-              style={btnStyle(false)}
-            >
-              {props.purpose === "transcribe" ? "停止转写" : "仅结束录制"}
-            </button>
-            <button type="button" data-testid="meeting-cancel-unprocessed" onClick={() => { wantGenerateRef.current = false; setPhase("stopping"); adapterRef.current?.abort() }} style={btnStyle(false)}>
-              取消未处理音频
-            </button>
-          </>
-        )}
 
+
+      </div>
       </div>
 
       </div>
@@ -2220,7 +2234,7 @@ export function MeetingPanel(props: {
         {continuousStatus.stop_reason && continuousStatus.stop_reason !== "user_stop" ? ` · 提前停采：${meetingCaptureStopLabel(continuousStatus.stop_reason)}` : ""}
       </div></details>}
 
-      <div role="status" data-testid="meeting-source-range" style={{ fontSize: 11, color: tokens.textSecondary }}>{captureSourceLabel}</div>
+      <div hidden={showingDocument} role="status" data-testid="meeting-source-range" style={{ fontSize: 11, color: tokens.textSecondary }}>{captureSourceLabel}</div>
 
       {view === "chapters" && <section aria-label="会议章节">
         {chapters.map(chapter => <button type="button" key={chapter.index} className="meeting-chapter" onClick={() => {
@@ -2523,7 +2537,8 @@ export function MeetingPanel(props: {
       </details>
 
       </div>
-      <div hidden={view !== "transcript"}>
+      <div hidden={view !== "transcript"} className="meeting-transcript-pane">
+      {capturing && <h2>实时转写</h2>}
       {turns.length > 0 && <button type="button" style={linkBtn} onClick={() => setReadingOriginal(!readingOriginal)}>
         {readingOriginal ? "查看编辑稿" : "查看带时间的原始发言"}
       </button>}
@@ -2608,6 +2623,70 @@ export function MeetingPanel(props: {
       <div role="status" aria-live="polite" data-testid="meeting-save-status">{status.startsWith("已保存") || status.startsWith("正在保存") ? status : ""}</div>
       </div>
       {view === "minutes" && !minutesMd && <p>{transcript.trim() ? "逐字稿已就绪，可以生成会议纪要。" : "开始录制或导入逐字稿后，可以生成会议纪要。"}</p>}
+
+      {error && (
+        <div style={{ color: "#c44", fontSize: 12 }} role="alert">
+          {error}
+          {failedGenerationMeeting && failedGenerationMeeting === meetingId && <button type="button" disabled={busy} onClick={() => {
+            setBusy(true)
+            void persistenceRef.current.request(failedGenerationMeeting, "meeting.get", "meeting.get_result").then(saved => {
+              if (mountedRef.current && saved.id === meetingIdRef.current) {
+                acceptMinutesSnapshot(saved, true); setFailedGenerationMeeting(null); setError(null)
+              }
+            }).catch(cause => setError(cause.message)).finally(() => { if (mountedRef.current) setBusy(false) })
+          }}>读取最新会议</button>}
+        </div>
+      )}
+
+      {minutesMd && (
+        <div hidden={view !== "minutes"} className="meeting-report">
+          <div className="meeting-report-actions">
+            {!props.purpose && <strong>{minutesDetails?.edited_at ? "会议纪要 · 已校订" : "会议纪要 · AI 草稿"}</strong>}
+            {minutesStale && <span data-testid="meeting-minutes-stale" role="status" style={{ color: tokens.warning, fontSize: 11 }}>材料已修改 · 纪要待更新</span>}
+            <button type="button" onClick={copyMinutes} style={linkBtn}>
+              复制
+            </button>
+            <button type="button" onClick={() => props.onSendToDraft(minutesMd)} style={linkBtn}>
+              发送到对话草稿
+            </button>
+          </div>
+          <div className="meeting-reading">
+          {meetingId && minutesDetails?.revision && <MeetingMinutesEditor key={meetingId} meetingId={meetingId}
+            markdown={minutesMd} revision={minutesDetails.revision} disabled={busy || capturing || !companionConnected}
+            materialsDirty={transcriptDirtyRef.current || referenceDirtyRef.current} persistence={persistenceRef.current}
+            onGuard={setMinutesDirty} onTurn={index => { setView("transcript"); setReadingOriginal(true); setFocusTurn(index) }}
+            onSaved={acceptMinutesSnapshot} />}
+          <MeetingMinutesDocument meetingId={meetingId} titleInWorkspace={!!props.purpose} title={title} markdown={minutesMd} generated={minutesDetails?.generated_at}
+            sources={minutesDetails?.visual_sources} turns={turns}
+            onFrame={source => { setView("materials"); setFrameFocus(old => ({ source, serial: (old?.serial ?? 0) + 1 })) }}
+            onTurn={index => { setView("transcript"); setReadingOriginal(true); setFocusTurn(index) }} />
+          </div>
+          {typeof minutesDetails?.corrected_transcript === "string" && <details data-testid="meeting-corrected-transcript">
+            <summary>校正稿（独立于原始转写）</summary><pre style={materialPre}>{minutesDetails.corrected_transcript}</pre>
+          </details>}
+          {Array.isArray(minutesDetails?.corrections) && minutesDetails.corrections.length > 0 && <details data-testid="meeting-correction-evidence">
+            <summary>纠错依据 · {minutesDetails.corrections.length}</summary>
+            {minutesDetails.corrections.map((entry: any, index: number) => <div key={index} style={{ margin: "8px 0" }}>
+              <div>原文：{String(entry.original || "")}</div><div>校正：{String(entry.replacement || "")}</div>
+              <div>参考摘录：{String(entry.reference_excerpt || "")}</div><div>{String(entry.reason || "")}</div>
+            </div>)}
+          </details>}
+          {Array.isArray(minutesDetails?.reference_supplements) && minutesDetails.reference_supplements.length > 0 && <details data-testid="meeting-reference-supplements">
+            <summary>参考笔记补充（不代表会议发言）</summary>
+            {minutesDetails.reference_supplements.map((entry: any, index: number) => <p key={index}>{String(entry.reference_excerpt || "")} · {String(entry.reason || "")}</p>)}
+          </details>}
+          {Array.isArray(minutesDetails?.conflicts) && minutesDetails.conflicts.length > 0 && <details data-testid="meeting-reference-conflicts" open>
+            <summary>转写与笔记存在冲突 · 请核对</summary>
+            {minutesDetails.conflicts.map((entry: any, index: number) => <div key={index} style={{ margin: "8px 0" }}>
+              <div>转写：{String(entry.transcript_excerpt || "")}</div><div>笔记：{String(entry.reference_excerpt || "")}</div><div>{String(entry.reason || "")}</div>
+            </div>)}
+          </details>}
+          {typeof minutesDetails?.source_transcript === "string" && <details data-testid="meeting-minutes-source">
+            <summary>本次生成使用的转写</summary><pre style={materialPre}>{minutesDetails.source_transcript}</pre>
+          </details>}
+        </div>
+      )}
+      {showingDocument && privacyNotice}
       <label hidden={view === "materials" || view === "chapters" || capturing || (view === "transcript" && !transcript.trim())}
         title="取消勾选即为「仅转写生成」，不会读取或发送已保存的画面证据"
         style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, color: tokens.textSecondary }}>
@@ -2636,66 +2715,6 @@ export function MeetingPanel(props: {
         <button type="button" style={btnStyle(false)} onClick={cancelMinutesConfirmation}>取消，保留文字</button>
       </section>}
 
-      {error && (
-        <div style={{ color: "#c44", fontSize: 12 }} role="alert">
-          {error}
-          {failedGenerationMeeting && failedGenerationMeeting === meetingId && <button type="button" disabled={busy} onClick={() => {
-            setBusy(true)
-            void persistenceRef.current.request(failedGenerationMeeting, "meeting.get", "meeting.get_result").then(saved => {
-              if (mountedRef.current && saved.id === meetingIdRef.current) {
-                acceptMinutesSnapshot(saved, true); setFailedGenerationMeeting(null); setError(null)
-              }
-            }).catch(cause => setError(cause.message)).finally(() => { if (mountedRef.current) setBusy(false) })
-          }}>读取最新会议</button>}
-        </div>
-      )}
-
-      {minutesMd && (
-        <div hidden={view !== "minutes"} style={{ display: view === "minutes" ? "flex" : "none", flexDirection: "column", gap: 6 }}>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <strong style={{ flex: 1, fontSize: 12 }}>{minutesDetails?.edited_at ? "会议纪要 · 已校订" : "会议纪要 · AI 草稿"}</strong>
-            {minutesStale && <span data-testid="meeting-minutes-stale" role="status" style={{ color: tokens.warning, fontSize: 11 }}>材料已修改 · 纪要待更新</span>}
-            <button type="button" onClick={copyMinutes} style={linkBtn}>
-              复制
-            </button>
-            <button type="button" onClick={() => props.onSendToDraft(minutesMd)} style={linkBtn}>
-              发送到对话草稿
-            </button>
-          </div>
-          {meetingId && minutesDetails?.revision && <MeetingMinutesEditor key={meetingId} meetingId={meetingId}
-            markdown={minutesMd} revision={minutesDetails.revision} disabled={busy || capturing || !companionConnected}
-            materialsDirty={transcriptDirtyRef.current || referenceDirtyRef.current} persistence={persistenceRef.current}
-            onGuard={setMinutesDirty} onTurn={index => { setView("transcript"); setReadingOriginal(true); setFocusTurn(index) }}
-            onSaved={acceptMinutesSnapshot} />}
-          <MeetingMinutesDocument meetingId={meetingId} title={title} markdown={minutesMd} generated={minutesDetails?.generated_at}
-            sources={minutesDetails?.visual_sources} turns={turns}
-            onFrame={source => { setView("materials"); setFrameFocus(old => ({ source, serial: (old?.serial ?? 0) + 1 })) }}
-            onTurn={index => { setView("transcript"); setReadingOriginal(true); setFocusTurn(index) }} />
-          {typeof minutesDetails?.corrected_transcript === "string" && <details data-testid="meeting-corrected-transcript">
-            <summary>校正稿（独立于原始转写）</summary><pre style={materialPre}>{minutesDetails.corrected_transcript}</pre>
-          </details>}
-          {Array.isArray(minutesDetails?.corrections) && minutesDetails.corrections.length > 0 && <details data-testid="meeting-correction-evidence">
-            <summary>纠错依据 · {minutesDetails.corrections.length}</summary>
-            {minutesDetails.corrections.map((entry: any, index: number) => <div key={index} style={{ margin: "8px 0" }}>
-              <div>原文：{String(entry.original || "")}</div><div>校正：{String(entry.replacement || "")}</div>
-              <div>参考摘录：{String(entry.reference_excerpt || "")}</div><div>{String(entry.reason || "")}</div>
-            </div>)}
-          </details>}
-          {Array.isArray(minutesDetails?.reference_supplements) && minutesDetails.reference_supplements.length > 0 && <details data-testid="meeting-reference-supplements">
-            <summary>参考笔记补充（不代表会议发言）</summary>
-            {minutesDetails.reference_supplements.map((entry: any, index: number) => <p key={index}>{String(entry.reference_excerpt || "")} · {String(entry.reason || "")}</p>)}
-          </details>}
-          {Array.isArray(minutesDetails?.conflicts) && minutesDetails.conflicts.length > 0 && <details data-testid="meeting-reference-conflicts" open>
-            <summary>转写与笔记存在冲突 · 请核对</summary>
-            {minutesDetails.conflicts.map((entry: any, index: number) => <div key={index} style={{ margin: "8px 0" }}>
-              <div>转写：{String(entry.transcript_excerpt || "")}</div><div>笔记：{String(entry.reference_excerpt || "")}</div><div>{String(entry.reason || "")}</div>
-            </div>)}
-          </details>}
-          {typeof minutesDetails?.source_transcript === "string" && <details data-testid="meeting-minutes-source">
-            <summary>本次生成使用的转写</summary><pre style={materialPre}>{minutesDetails.source_transcript}</pre>
-          </details>}
-        </div>
-      )}
       </fieldset>
     </div>
   )
@@ -2706,10 +2725,11 @@ const materialPre: CSSProperties = { whiteSpace: "pre-wrap", overflowWrap: "anyw
 function btnStyle(primary: boolean): CSSProperties {
   return {
     border: primary ? "none" : `1px solid ${tokens.border}`,
-    background: primary ? tokens.accent : "transparent",
-    color: primary ? "#fff" : tokens.text,
-    borderRadius: 8,
-    padding: "8px 12px",
+    background: primary ? tokens.actionPrimary : tokens.bgElevated,
+    color: primary ? tokens.actionInk : tokens.text,
+    borderRadius: 22,
+    minHeight: 36,
+    padding: "7px 13px",
     cursor: "pointer",
     fontSize: 13,
     fontWeight: 500,

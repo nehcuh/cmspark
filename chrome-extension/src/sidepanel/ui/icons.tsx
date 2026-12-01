@@ -206,16 +206,17 @@ export function IconList(p: IconProps) {
 
 /** Shared connection-spark geometry from scripts/lib/brand-icon.mjs. Decorative, never process state. */
 export function CompanionMark({ size = 92 }: { size?: number }) {
+  const color = `var(--cm-brand-ink, ${tokens.textSecondary})`
   return (
     <svg
       width={size}
       height={size}
       viewBox="0 0 24 24"
-      fill={tokens.textSecondary}
+      fill={color}
       aria-hidden
       style={{ display: "block", flexShrink: 0 }}
     >
-      <path d="M5 5 12 12 5 19M12 12H20" fill="none" stroke={tokens.textSecondary} strokeWidth="2.3" strokeLinecap="round" />
+      <path d="M5 5 12 12 5 19M12 12H20" fill="none" stroke={color} strokeWidth="2.3" strokeLinecap="round" />
       <circle cx="5" cy="5" r="2.3" /><circle cx="5" cy="19" r="2.3" /><circle cx="20" cy="12" r="2.3" />
       <path d="m12 7.5 4.5 4.5-4.5 4.5L7.5 12Z" />
     </svg>

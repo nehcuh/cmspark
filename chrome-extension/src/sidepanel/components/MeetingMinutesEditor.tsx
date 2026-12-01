@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import type { MeetingPersistence } from "../voice/meeting-close"
 import { formatMeetingElapsed } from "../voice/meeting-caps"
 import { tokens } from "../ui/tokens"
@@ -43,7 +43,13 @@ export function MeetingMinutesEditor({ meetingId, markdown, revision, disabled, 
   onGuard: (dirty: boolean) => void; onTurn: (index: number) => void
 }) {
   const [draft, setDraft] = useState<null | { text: string; base: string }>(null)
+  const panel = useRef<HTMLElement>(null)
+  const panelId = useId()
   const [chat, setChat] = useState(false)
+  useLayoutEffect(() => {
+    const workspace = panel.current?.closest(".meeting-workspace")
+    if (workspace && workspace.clientWidth >= 800) setChat(true)
+  }, [])
   const [mode, setMode] = useState<Request["mode"]>("ask")
   const [prompt, setPrompt] = useState("")
   const [turns, setTurns] = useState<Turn[]>([])
@@ -114,21 +120,21 @@ export function MeetingMinutesEditor({ meetingId, markdown, revision, disabled, 
     setContext(undefined); setTurns([]); setPrepared(null); setProposal(null); setSync(false); setError(""); setNotice("")
   }
   const locked = disabled || !!pending
-  return <section className="meeting-editor" aria-label="校订和询问会议纪要">
+  return <section ref={panel} className="meeting-editor" aria-label="校订和询问会议纪要">
     <style>{editorStyles}</style>
     <div className="meeting-editor-tools">
       {!draft && <button type="button" disabled={locked || !!proposal || !!prepared} onClick={() => {
         setDraft({ text: markdown, base: revision }); setNotice(""); setError("")
       }}>编辑纪要</button>}
-      <button type="button" aria-expanded={chat} onClick={() => setChat(!chat)}>会议对话</button>
+      <button className="meeting-chat-toggle" type="button" aria-controls={panelId} aria-expanded={chat} onClick={() => setChat(!chat)}>会议对话</button>
     </div>
-    {draft && <fieldset disabled={locked}>
+    {draft && <fieldset className="meeting-draft" disabled={locked}>
       <label>纪要正文（Markdown）<textarea rows={12} value={draft.text} onChange={e => setDraft({ ...draft, text: e.target.value })} /></label>
       {draft.base !== revision && <p role="alert">已保存纪要有新版本，请复制要保留的文字，取消后重新编辑。</p>}
       <button type="button" disabled={!editing || !draft.text.trim() || draft.base !== revision} onClick={() => save(draft.text, draft.base)}>保存纪要</button>
       <button type="button" onClick={() => { setDraft(null); setError("") }}>取消编辑</button>
     </fieldset>}
-    {chat && <div className="meeting-chat">
+    <div id={panelId} className="meeting-chat" hidden={!chat}>
       <div role="log" aria-label="本场会议对话">{turns.map((turn, i) => <div key={i} className="meeting-chat-turn">
         <strong>{turn.question}</strong><p>{turn.answer}</p>
         {turn.citations.map((citation, j) => <blockquote key={j}>
@@ -137,7 +143,7 @@ export function MeetingMinutesEditor({ meetingId, markdown, revision, disabled, 
           </button> : <small>{citation.source === "minutes" ? "纪要" : "转写"}</small>} {citation.quote}
         </blockquote>)}
       </div>)}</div>
-      {proposal && <fieldset disabled={locked}>
+      {proposal && <fieldset className="meeting-proposal" disabled={locked}>
         <legend>修改预览</legend>
         {proposal.expected_revision !== revision ? <p role="alert">纪要已有新版本，请重新提出修改。</p> : <>
           <MatchList title="纪要正文" source={markdown} changes={proposal.matches.filter(c => c.scope === "minutes")} />
@@ -145,7 +151,7 @@ export function MeetingMinutesEditor({ meetingId, markdown, revision, disabled, 
             <MatchList title="转写校订稿" source={proposal.expected_transcript} changes={proposal.matches.filter(c => c.scope === "transcript")} />
             <label><input type="checkbox" disabled={materialsDirty} checked={sync} onChange={e => setSync(e.target.checked)} /> 同步修改转写校订稿</label>
           </>}
-          <button type="button" disabled={!!draft || (sync ? materialsDirty : proposal.proposed_md === markdown)} onClick={() => save(proposal.proposed_md, proposal.expected_revision, proposal)}>
+          <button type="button" className="meeting-assist-primary" disabled={!!draft || (sync ? materialsDirty : proposal.proposed_md === markdown)} onClick={() => save(proposal.proposed_md, proposal.expected_revision, proposal)}>
             {sync ? "应用到纪要和转写校订稿" : "仅应用到纪要"}
           </button>
         </>}
@@ -153,8 +159,11 @@ export function MeetingMinutesEditor({ meetingId, markdown, revision, disabled, 
       </fieldset>}
       {!proposal && <fieldset disabled={locked || !!draft}>
         <legend>围绕本场会议</legend>
-        <label>用途 <select disabled={!!prepared} value={mode} onChange={e => setMode(e.target.value as Request["mode"])}>
-          <option value="ask">提问</option><option value="edit">修改纪要</option></select></label>
+        <div className="meeting-mode" role="radiogroup" aria-label="用途">
+          {([["ask", "提问"], ["edit", "修改纪要"]] as const).map(([value, label]) =>
+            <label key={value}><input type="radio" aria-label={label} name={panelId + "-mode"} checked={mode === value}
+              disabled={!!prepared} onChange={() => setMode(value)} /><span>{label}</span></label>)}
+        </div>
         <textarea aria-label={mode === "ask" ? "会议问题" : "修改指令"} rows={2} maxLength={2000} value={prompt} disabled={!!prepared}
           placeholder={mode === "ask" ? "会上为什么做这个决定？" : "把纪要里的 SimSpark 统一改成 CMspark"}
           onChange={e => setPrompt(e.target.value)} />
@@ -164,10 +173,10 @@ export function MeetingMinutesEditor({ meetingId, markdown, revision, disabled, 
           <p>纪要 {prepared.material.minutes_chars} 字、转写 {prepared.material.transcript_chars} 字、指令 {prepared.material.prompt_chars} 字、历史对话 {prepared.material.history_turns} 轮。</p>
           <button type="button" disabled={prepared.revision !== revision || materialsDirty} onClick={() => send(prepared)}>确认发送</button>
           <button type="button" onClick={() => setPrepared(null)}>取消</button>
-        </div> : <button type="button" disabled={!prompt.trim() || materialsDirty} onClick={prepare}>{mode === "ask" ? "提问" : "预览 AI 修改"}</button>}
+        </div> : <button type="button" className="meeting-assist-primary" disabled={!prompt.trim() || materialsDirty} onClick={prepare}>{mode === "ask" ? "提问" : "预览 AI 修改"}</button>}
       </fieldset>}
       {turns.length > 0 && <button type="button" disabled={locked} onClick={restartChat}>新对话</button>}
-    </div>}
+    </div>
     {(notice || pending) && <p role="status">{pending || notice}</p>}
     {error && <div role="alert">{error} <button type="button" disabled={locked} onClick={() => void run("正在读取…", async () => {
       const latest = await persistence.request(meetingId, "meeting.get", "meeting.get_result")
@@ -190,4 +199,17 @@ const editorStyles = `
 .meeting-editor details small {display:inline-block;color:${tokens.textMuted};margin-right:8px}
 .meeting-chat-turn {margin-block:12px}.meeting-chat-turn p,.meeting-editor li {white-space:pre-wrap}
 .meeting-chat-turn blockquote {margin:4px 0;padding-inline-start:10px;border-inline-start:2px solid ${tokens.borderStrong}}
+
+.meeting-editor {box-sizing:border-box;background:${tokens.accentSoft};padding:clamp(12px,2cqw,22px);border-radius:8px 22px 22px 22px;color:${tokens.text}}
+.meeting-editor-tools {gap:6px}.meeting-editor .meeting-editor-tools button {border-radius:22px;font-weight:600;min-height:38px;padding:6px 13px}
+.meeting-editor .meeting-chat-toggle,.meeting-editor .meeting-assist-primary {color:${tokens.actionInk};background:${tokens.actionPrimary};border-color:transparent}
+.meeting-editor fieldset {background:${tokens.bgElevated};border:0;border-radius:14px;padding:12px}
+.meeting-editor .meeting-mode {display:flex;width:100%;gap:3px}.meeting-mode label {position:relative;cursor:pointer;flex:1}.meeting-mode input {position:absolute;z-index:1;inset:0;opacity:0;margin:0;width:100%;height:100%;cursor:pointer}
+.meeting-mode span {display:block;text-align:center;padding:7px 4px;background:${tokens.accentSoft};border-radius:5px 20px 20px 5px;color:${tokens.accentText}}
+.meeting-mode label:first-child span {border-radius:20px 5px 5px 20px}
+.meeting-mode input:checked+span {background:${tokens.actionPrimary};color:${tokens.actionInk};font-weight:650}.meeting-mode input:checked+span:before {content:"✓ ";font-weight:700}
+.meeting-mode input:focus-visible+span {outline:3px solid ${tokens.accent};outline-offset:2px}.meeting-mode input:disabled+span {opacity:.6;cursor:default}
+.meeting-editor textarea {min-height:72px;border-radius:10px}.meeting-editor fieldset button {border-radius:20px;min-height:35px;font-weight:550}
+.meeting-editor details {padding:8px 9px;background:${tokens.bgMuted};border-radius:10px}.meeting-editor del {text-decoration:line-through;background:${tokens.dangerSoft};color:${tokens.text}}.meeting-editor ins {text-decoration:underline;background:${tokens.successSoft};color:${tokens.text}}
+.meeting-editor .meeting-proposal>label {display:flex;align-items:center;gap:6px;min-height:37px}.meeting-editor .meeting-draft {font-size:14px}
 `

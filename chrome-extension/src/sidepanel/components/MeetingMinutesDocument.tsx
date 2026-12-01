@@ -10,8 +10,8 @@ export { turnTime, type MeetingTurn } from "../voice/meeting-chapters"
 
 /** Render the saved Markdown, including custom templates. Only application-created
  * citation buttons can navigate to one of this meeting's verified sources. */
-export function MeetingMinutesDocument({ meetingId, title, markdown, generated, turns, sources, onFrame, onTurn }: {
-  meetingId?: string | null; title: string; markdown: string; generated?: string; turns: MeetingTurn[]; sources?: FrameSource[]
+export function MeetingMinutesDocument({ meetingId, titleInWorkspace, title, markdown, generated, turns, sources, onFrame, onTurn }: {
+  meetingId?: string | null; titleInWorkspace?: boolean; title: string; markdown: string; generated?: string; turns: MeetingTurn[]; sources?: FrameSource[]
   onFrame: (frame: FrameSource) => void; onTurn: (index: number) => void
 }) {
   const body = useRef<HTMLDivElement>(null)
@@ -64,9 +64,9 @@ export function MeetingMinutesDocument({ meetingId, title, markdown, generated, 
   }, [document, meetingId, sources])
 
   return <article className="meeting-document">
-    <header><h2>{title || "会议纪要"}</h2>
+    {!titleInWorkspace && <header><h2>{title || "会议纪要"}</h2>
       {generated && Number.isFinite(Date.parse(generated)) && <time dateTime={generated}>{new Date(generated).toLocaleString()}</time>}
-    </header>
+    </header>}
     {document.outline.length > 1 && <details className="meeting-outline"><summary>纪要大纲</summary>
       {document.outline.map((heading, index) => <button key={index} type="button" onClick={() =>
         body.current?.querySelectorAll("h1,h2,h3,h4,h5,h6")[index]?.scrollIntoView({ block: "start" })}>{heading}</button>)}

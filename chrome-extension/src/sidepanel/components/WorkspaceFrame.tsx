@@ -215,6 +215,24 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
     afterNavigation()
     focusComposer()
   } })
+  const moreTools = (current: string) => <details className="cm-workbench-more" key={current}
+    onKeyDown={event => {
+      if (event.key === "Escape" && event.currentTarget.open) {
+        event.currentTarget.open = false
+        event.currentTarget.querySelector("summary")?.focus()
+        event.stopPropagation()
+      }
+    }}
+    onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+    }}>
+    <summary>更多工具 <IconChevronDown size={14} /></summary>
+    <div>{workbenchActions.filter(([page]) => page !== current && (current !== "today" || page !== "meeting")).map(([page, label]) =>
+      <button type="button" key={page} onClick={event => {
+        event.currentTarget.closest("details")?.removeAttribute("open")
+        navigate(page)
+      }}>{label}</button>)}</div>
+  </details>
   if (!full) return <>
     <style>{personalWorkspaceCSS}</style>
     <ProjectNavigationRoot mode={mode} surface={surface} shellClass={shellClass} top={header}
@@ -228,12 +246,15 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
       {header}
       {!wide && navigation()}
       {openingError && <p role="alert" className="cm-personal-fieldnote">{openingError}</p>}
-      {full && <nav className="cm-personal-mobile-nav" aria-label="工作中心页面">{WORKSPACE_DESTINATIONS.map(item => <button type="button" key={item.id} aria-current={visibleView === item.id ? "page" : undefined} onClick={() => navigate(item.id)}>{item.label}</button>)}<button type="button" disabled={state.pendingSecurityConfirmations.length > 0 || !!state.computerTask && ["running", "paused"].includes(state.computerTask.status)} onClick={() => { navigate("chat"); dispatch({ type: "SET_SETTINGS_OPEN", open: true }) }}>设置</button></nav>}
+      {!header && <nav className="cm-personal-mobile-nav" aria-label="工作中心页面">
+        {WORKSPACE_DESTINATIONS.map(item => <button type="button" key={item.id} aria-current={visibleView === item.id ? "page" : undefined} onClick={() => navigate(item.id)}>{item.label}</button>)}
+        <button type="button" disabled={state.pendingSecurityConfirmations.length > 0 || !!state.computerTask && ["running", "paused"].includes(state.computerTask.status)} onClick={() => { navigate("chat"); dispatch({ type: "SET_SETTINGS_OPEN", open: true }) }}>设置</button>
+      </nav>}
       {screenCaptureActive && visibleView !== "recording" && <div className="cm-personal-banner" role="status"><span>正在录屏</span><button className="cm-p-link" type="button" onClick={() => navigate("recording")}>返回录屏</button></div>}
       {full && !["chat", "meeting", "transcribe"].includes(visibleView) && state.meetingCaptureActive && <div className="cm-personal-banner" role="status"><span>会议录制中</span><button className="cm-p-link" type="button" onClick={() => navigate("meeting")}>返回会议</button></div>}
       {visibleView === "meeting" || visibleView === "transcribe" || visibleView === "recording" || visibleView === "translation" ? <nav className="cm-workbench-actions" aria-label="会议工具">
         <button type="button" className="cm-p-link" onClick={() => navigate("today")}>返回个人工作台</button>
-        {workbenchActions.filter(([page]) => page !== visibleView).map(([page, label]) => <button type="button" key={page} className="cm-p-button" onClick={() => navigate(page)}>{label}</button>)}
+        {moreTools(visibleView)}
       </nav> : null}
       <div className="cm-shell-layers">
         {(opened.has("meeting") || opened.has("transcribe")) && <div className="cm-workbench-tool" hidden={visibleView !== "meeting" && visibleView !== "transcribe"}>
@@ -246,8 +267,10 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
         {opened.has("translation") && <div className="cm-workbench-tool" hidden={visibleView !== "translation"}><WorkbenchTranslation /></div>}
         <div className="cm-chat-mount" hidden={visibleView !== "chat"}>{children}</div>
         {(["today", "todos", "materials", "activity"] as const).map(destination => <div className="cm-personal-mount" key={destination} hidden={visibleView !== destination}><PersonalWorkspace destination={destination} controller={controller} connected={state.connectionState === "connected"} active={visibleView === destination && !forceChat} navigationOwner={destinationOwner} navigate={navigate} openResource={openResource}
-          actions={destination === "today" ? <nav className="cm-workbench-actions" aria-label="常用操作">{workbenchActions.map(([page, label]) =>
-        <button type="button" key={page} className="cm-p-button" onClick={() => navigate(page)}>{page === "meeting" && hasSelectedMeeting ? "返回会议" : label}</button>)}</nav> : undefined}
+          actions={destination === "today" ? <nav className="cm-today-actions" aria-label="常用操作">
+            <button type="button" className="cm-p-button cm-p-primary" onClick={() => navigate("meeting")}><IconMic size={17} />{hasSelectedMeeting || state.meetingCaptureActive ? "返回会议" : "开始会议"}</button>
+            {moreTools("today")}
+          </nav> : undefined}
           recent={destination === "today" && visibleView === "today" ? <RecentWorkbenchMeetings connected={state.connectionState === "connected"} recording={state.meetingCaptureActive} onSelect={id => {
           setRecent(old => ({ id, revision: old.revision + 1 }))
           navigate("meeting")
@@ -285,7 +308,8 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     const hay = `${workerBelongTitle(t, parent)} ${t.id || ""} ${t.worker_role_label || ""}`.toLocaleLowerCase()
     return hay.includes(q)
   }).sort((a, b) => threadRecency(b).localeCompare(threadRecency(a))).slice(0, 30)
-  const resources = <details key={compact ? "compact-tools" : "resident-tools"} open={!compact} className="cm-nav-tools"><summary>资料与工具</summary><div className="cm-tool-groups cm-nav-resources">{toolGroups(level).map(group => <div role="group" aria-label={group.title} key={group.title}><div className="cm-resource-group">{group.ids.map(id => {
+  const expandTools = !compact && (!full || destination === "chat")
+  const resources = <details key={expandTools ? "expanded-tools" : "compact-tools"} open={expandTools} className="cm-nav-tools"><summary>资料与工具</summary><div className="cm-tool-groups cm-nav-resources">{toolGroups(level).map(group => <div role="group" aria-label={group.title} key={group.title}><div className="cm-resource-group">{group.ids.map(id => {
     const tab = CONTEXT_PANEL_TABS.find(item => item.id === id)
     if (!tab) return null
     const { label, Icon } = tab
@@ -298,7 +322,7 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
       value={query} onChange={event => { setQuery(event.target.value); setConversationsOpen(true) }} />
   )
   return <nav className="cm-navigation" aria-label="工作区">
-    <div className="cm-nav-brand"><CompanionMark size={24} /><strong>CMspark</strong>
+    <div className="cm-nav-brand"><CompanionMark size={26} /><strong>CMspark</strong>
       {onClose && <button type="button" className="cm-icon-button" aria-label="关闭导航" onClick={onClose}>×</button>}
     </div>
     {full && <nav className="cm-workspace-destinations" aria-label="主要功能">{WORKSPACE_DESTINATIONS.map(item => {
