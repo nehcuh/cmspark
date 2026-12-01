@@ -5,7 +5,14 @@ export function turnTime(seconds: number) {
   return [Math.floor(value / 60), value % 60].map(n => String(n).padStart(2, "0")).join(":")
 }
 
-/** A chapter points to the first verified utterance supporting an overview item.
+function uniqueTurn(turns: readonly { text: string }[], quote: string): number {
+  const first = turns.findIndex(turn => turn.text.includes(quote))
+  if (first < 0) return -1
+  for (let i = first + 1; i < turns.length; i++) if (turns[i].text.includes(quote)) return -1
+  return first
+}
+
+/** A chapter points to the verified utterance supporting an overview item.
  * Older summaries without source quotes still open as normal documents. */
 export function meetingChapters(markdown: string, turns: readonly { text: string; t0?: number }[]) {
   const chapters: { title: string; index: number; time: number }[] = []
@@ -16,9 +23,9 @@ export function meetingChapters(markdown: string, turns: readonly { text: string
     if (!overview) continue
     const passage = /〔([^〔〕]+)〕/u.exec(line)
     if (!passage) continue
-    const index = turns.findIndex(turn => typeof turn.t0 === "number" && turn.text.includes(passage[1]))
+    const index = uniqueTurn(turns, passage[1])
     const title = line.slice(0, passage.index).replace(/^\s*[-*]\s*/, "").trim()
-    if (index >= 0 && title && !chapters.some(chapter => chapter.index === index)) {
+    if (index >= 0 && typeof turns[index].t0 === "number" && title && !chapters.some(chapter => chapter.index === index)) {
       chapters.push({ title, index, time: turns[index].t0! })
     }
   }
@@ -36,7 +43,7 @@ export function linkMeetingQuotes(container: HTMLElement, turns: readonly Meetin
       const quote = part.slice(1, -1)
       const frame = /^画面:([^@]+)@(\d+)ms｜(.+)$/u.exec(quote)
       const index = frame ? sources?.findIndex(s => s.frameId === frame[1] && s.timeMs === Number(frame[2])) ?? -1
-        : turns.findIndex(turn => turn.text.includes(quote))
+        : uniqueTurn(turns, quote)
       if (index < 0) return part
       const button = window.document.createElement("button")
       button.type = "button"

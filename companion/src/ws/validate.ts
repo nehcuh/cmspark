@@ -14,6 +14,8 @@ import { validateProjectRequest } from "../threads/project-store"
 import { hasMeetingPcmFields, validMeetingPcmMessage } from "../voice/meeting-pcm-schema"
 import { validMeetingAsrMessage } from "../voice/external-asr-meeting"
 import { validTranslationRequest } from "../meeting/meeting-translation"
+import { validMeetingAssistMessage } from "../meeting/meeting-assist-schema"
+import { validMinutesEdit } from "../meeting/meeting-minutes-edit"
 import { validVisualMessage } from "../meeting/meeting-visual-schema"
 import { validBinaryDriftMessage } from "../apps/binary-drift-state"
 import { validateActivityMessage } from "../activity"
@@ -45,8 +47,15 @@ function translationSchema(message: any): WsValidationResult {
   return validTranslationRequest(message) ? { valid: true } : { valid: false, error: "Invalid translation request" }
 }
 
+function validMeetingBaseRevision(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
+}
+
 function meetingMinutesSchema(m: any): WsValidationResult {
   if (m.v !== 1) return { valid: false, error: `${m.type} requires v:1` }
+  if (!validMeetingBaseRevision(m.expected_revision)) {
+    return { valid: false, error: "Invalid minutes revision" }
+  }
   if (m.reference_notes !== undefined && (typeof m.reference_notes !== "string" || m.reference_notes.length > 100_000)) {
     return { valid: false, error: "参考笔记必须为文本，且不能超过 100000 字" }
   }
@@ -960,6 +969,7 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       return { valid: true }
     },
     "meeting.set_transcript": (m) => {
+      if (!validMeetingBaseRevision(m.expected_revision)) return { valid: false, error: "Invalid minutes revision" }
       if (m.v !== 1) return { valid: false, error: "meeting.set_transcript requires v:1" }
       if (typeof m.id !== "string" || !m.id) return { valid: false, error: "meeting.set_transcript requires id" }
       if (typeof m.text !== "string") return { valid: false, error: "meeting.set_transcript requires text" }
@@ -1013,6 +1023,7 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       return { valid: true }
     },
     "meeting.set_reference": (m) => {
+      if (!validMeetingBaseRevision(m.expected_revision)) return { valid: false, error: "Invalid minutes revision" }
       if (m.v !== 1) return { valid: false, error: "meeting.set_reference requires v:1" }
       if (!(typeof m.meeting_id === "string" && m.meeting_id) && !(typeof m.id === "string" && m.id)) {
         return { valid: false, error: "meeting.set_reference requires meeting_id" }
@@ -1152,6 +1163,9 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     "meeting.translation.prepare": (m) => translationSchema(m),
     "meeting.translation.run": (m) => translationSchema(m),
     "meeting.translation.cancel": (m) => translationSchema(m),
+    "meeting.save_minutes": (m) => validMinutesEdit(m) ? { valid: true } : { valid: false, error: "Invalid minutes edit" },
+    "meeting.prepare_assist": (m) => validMeetingAssistMessage(m) ? { valid: true } : { valid: false, error: "Invalid meeting assistant request" },
+    "meeting.assist": (m) => validMeetingAssistMessage(m) ? { valid: true } : { valid: false, error: "Invalid meeting assistant request" },
     "meeting.prepare_minutes": (m) => meetingMinutesSchema(m),
     "meeting.generate_minutes": (m) => meetingMinutesSchema(m),
     "meeting.set_status": (m) => {

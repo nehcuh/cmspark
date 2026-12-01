@@ -489,6 +489,7 @@ async function handleCompanionMessage(msg: any) {
           ok,
           ...(error ? { error } : {}),
           ...(meetingOpened ? { meeting_opened: true } : {}),
+          ...(meetingOpened && msg.meeting_id ? { meeting_id: msg.meeting_id } : {}),
           ...(typeof msg.destination === "string" && msg.destination.startsWith("mini_") ? { destination: msg.destination } : {}),
         })
       } catch {
@@ -496,7 +497,7 @@ async function handleCompanionMessage(msg: any) {
       }
     }
     try {
-      const mini = miniPagePath(msg.destination, msg.ticket)
+      const mini = miniPagePath(msg.destination, msg.ticket, msg.meeting_id)
       if (mini) {
         const url = chrome.runtime.getURL(mini)
         if (msg.destination === "mini_todo" || msg.destination === "mini_meeting") {
@@ -787,6 +788,9 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "settings.assistant.apply":
       case "model.center.get":
       case "model.center.save":
+      case "meeting.save_minutes":
+      case "meeting.prepare_assist":
+      case "meeting.assist":
       case "meeting.translation.list":
       case "meeting.translation.prepare":
       case "meeting.translation.run":

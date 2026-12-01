@@ -20,6 +20,19 @@ export const meetingReaderStyles = `
 .meeting-document-body :is(td,th) {border:1px solid ${tokens.border};padding:4px 8px}
 .meeting-document-body table {border-collapse:collapse}
 .meeting-document button {border:0;background:${tokens.accentSoft};border-radius:5px;color:${tokens.accentText};cursor:pointer;padding:3px 6px;margin:2px;font:inherit;font-size:12px}
+.meeting-illustrated-point,.meeting-decisions-actions {display:grid;gap:.65rem;margin-block:.8rem;align-items:start}
+.meeting-illustrated-point > *,.meeting-decisions-actions > * {min-width:0}
+.meeting-illustrated-point p {margin:0}
+.meeting-illustrated-point figure {margin:0 0 .65rem;padding:.45rem;background:${tokens.bgMuted};border:1px solid ${tokens.border};border-radius:8px}
+.meeting-illustrated-point figure button {display:block;width:100%;margin:0;padding:0;overflow:hidden}
+.meeting-illustrated-point img {display:block;width:100%;height:auto;max-height:17rem;object-fit:contain}
+.meeting-illustrated-point figcaption {margin:.35rem .2rem 0;color:${tokens.textSecondary};font-size:12px;line-height:1.55}
+.meeting-decisions-actions > section {padding:1rem;border:1px solid ${tokens.border};border-radius:8px}
+.meeting-decisions-actions > section > :last-child {margin-bottom:0}
+@container (min-width: 42rem) {
+  .meeting-illustrated-point {grid-template-columns:minmax(0,3fr) minmax(12rem,2fr);gap:1.5rem}
+  .meeting-decisions-actions {grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+}
 .meeting-turn {padding:12px 0;border-bottom:1px solid ${tokens.border};scroll-margin-top:16px}
 .meeting-turn:focus {outline:2px solid ${tokens.accent};outline-offset:2px}
 .meeting-turn p {margin:5px 0 0;font-size:15px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}

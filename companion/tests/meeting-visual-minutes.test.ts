@@ -29,6 +29,24 @@ const response = [
   "- 未识别的引文〔画面:frame_fixture@61700ms｜数字为 7.22〕",
 ].join("\n")
 
+test("a topic can illustrate its own spoken source with an exact screen excerpt", async () => {
+  const topic = { claim: "发布时间待定", transcriptQuote: transcript, frameNumber: 1, frameQuote: "预计周三发布" }
+  const body = JSON.stringify({
+    tldr: [topic, { ...topic, claim: "不存在的画面摘录", frameQuote: "预计周六发布" },
+      { ...topic, claim: "不存在的发言", transcriptQuote: "批准周三上线" }],
+    decisions: [{ ...topic, claim: "截图批准了上线" }], actions: [], risks: [], screen: [],
+  })
+  for (const output of [body, "### TL;DR\n- 发布时间待定〔" + transcript + "〕" + quote +
+    "\n- 不存在的发言〔批准周三上线〕" + quote + "\n### 决议\n- 截图批准了上线" + quote]) {
+    const result = await generateMeetingMinutes({ transcriptText: transcript, visualEvidence: [frame], config, extract: async () => output })
+    assert.ok(result.ok)
+    const overview = result.minutes.raw_md.split("### 决议")[0]
+    assert.ok(overview.includes(transcript) && overview.includes(quote))
+    assert.doesNotMatch(result.minutes.raw_md, /不存在的画面摘录|不存在的发言|截图批准了上线/)
+    assert.deepEqual(result.minutes.decisions, [])
+  }
+})
+
 test("visual minutes retain only correctly attributed excerpts and never promote a displayed proposal into decisions or actions", async () => {
   const params = { transcriptText: transcript, config, visualEvidence: [frame], extract: async () => response }
   const result = await generateMeetingMinutes(params)

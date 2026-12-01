@@ -15,6 +15,7 @@ import {
   MEETING_MINUTES_VISUAL_RULE,
   MEETING_VISUAL_JSON_PROMPT,
 } from "./minutes-prompt"
+import { parseLooseSections } from "./minutes-sections"
 import { meetingSourceFingerprint, type MeetingMinutes } from "./meeting-store"
 import { MEETING_REFERENCE_MAX_CHARS, parseReferenceMinutes } from "./meeting-reference"
 import { estimateTokens } from "../file-chunker"
@@ -25,24 +26,6 @@ import type { MeetingVisualEvidence } from "./meeting-visual-evidence"
 export type GenerateMinutesResult =
   | { ok: true; minutes: MeetingMinutes }
   | { ok: false; code: string; message: string }
-
-function parseLooseSections(md: string): Partial<MeetingMinutes> {
-  const tldr = md.match(/###\s*TL;DR\s*\n([\s\S]*?)(?=\n###\s|$)/i)?.[1]?.trim()
-  const decisionsBlock = md.match(/###\s*决议\s*\n([\s\S]*?)(?=\n###\s|$)/i)?.[1]
-  const actionsBlock = md.match(/###\s*待办\s*\n([\s\S]*?)(?=\n###\s|$)/i)?.[1]
-  const risksBlock = md.match(/###\s*风险[^\n]*\n([\s\S]*?)(?=\n###\s|$)/i)?.[1]
-  const bullets = (block?: string) =>
-    (block || "")
-      .split("\n")
-      .map((l) => l.replace(/^\s*[-*]\s*(\[[ xX]\]\s*)?/, "").trim())
-      .filter(line => line && line !== "无可核对的条目。")
-  return {
-    tldr,
-    decisions: bullets(decisionsBlock),
-    actions: bullets(actionsBlock),
-    risks: bullets(risksBlock),
-  }
-}
 
 export async function generateMeetingMinutes(params: {
   transcriptText: string

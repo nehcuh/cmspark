@@ -20,6 +20,7 @@ parser.add_argument('--real-mic', action='store_true')
 parser.add_argument('--baseline', action='store_true')
 parser.add_argument('--external-asr', action='store_true')
 parser.add_argument('--minutes-only', action='store_true')
+parser.add_argument('--editor-only', action='store_true')
 args = parser.parse_args()
 args.artifacts.mkdir(parents=True, exist_ok=True)
 project = Path(__file__).resolve().parent.parent
@@ -159,20 +160,48 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
 
             def verify_history_reader():
                 identifier = 'mtg_reader_sample'
+                page.goto(f'http://127.0.0.1:{port}/')
+                sources = page.evaluate('''async meetingId => {
+                    const {recordingStore,saveMeetingFrame} = window.readerFrameStore;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 480; canvas.height = 270;
+                    const ctx = canvas.getContext('2d');
+                    ctx.fillStyle = '#f4f6f1'; ctx.fillRect(0, 0, 480, 270);
+                    ctx.fillStyle = '#244f42'; ctx.fillRect(0, 0, 480, 54);
+                    ctx.fillStyle = 'white'; ctx.font = 'bold 22px sans-serif';
+                    ctx.fillText('访谈反馈', 24, 35);
+                    ctx.fillStyle = '#223b34'; ctx.fillText('从摘要返回原文', 24, 108);
+                    ctx.font = '18px sans-serif';
+                    ctx.fillText('阅读纪要', 24, 174); ctx.fillText('选择引文', 184, 174); ctx.fillText('定位发言', 356, 174);
+                    ctx.strokeStyle = '#4c8570'; ctx.lineWidth = 3;
+                    ctx.beginPath(); ctx.moveTo(26, 202); ctx.lineTo(448, 202); ctx.stroke();
+                    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg'));
+                    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()));
+                    const sha256 = Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
+                    const frames = [];
+                    for (const [recordingId, owner] of [['reader-a', meetingId], ['reader-b', 'other-meeting']]) {
+                        await recordingStore.save({id:recordingId,meetingId:owner,started:1,state:'open',mime:'video/webm',chunks:0,bytes:0,elapsedMs:9000,detail:''});
+                        const source = {recordingId, frameId:'frame-'+recordingId, timeMs:8000, sha256};
+                        if (await saveMeetingFrame({...source,meetingId:owner,width:480,height:270,mime:blob.type,blob}) !== 'saved') throw Error('frame fixture failed');
+                        frames.push(source);
+                    }
+                    return frames;
+                }''', identifier)
                 turns = [
                     {'speaker': '林悦', 't0': 8, 'text': '第一轮访谈已经完成，大家都希望会议纪要能直接定位到发言。'},
                     {'speaker': '周澄', 't0': 94, 'text': '我们决定先给试用团队开放小窗口。'},
                     {'speaker': '林悦', 't0': 207, 'text': '我周五整理反馈，再决定下一轮的范围。'},
                 ]
                 markdown = """### TL;DR
-- 访谈反馈集中在如何核对原文。〔会议纪要能直接定位到发言〕
+- 访谈反馈集中在如何核对原文。〔会议纪要能直接定位到发言〕 〔画面:frame-reader-a@8000ms｜访谈反馈 **原文**〕
 - 小窗口先向试用团队开放。〔先给试用团队开放小窗口〕
 ### 决议
 - 首轮开放范围为试用团队。〔先给试用团队开放小窗口〕
 ### 待办
 - [ ] 林悦周五整理反馈。〔我周五整理反馈〕
 ### 风险 / 开放问题
-- 下一轮范围待确认。〔再决定下一轮的范围〕"""
+- 下一轮范围待确认。〔再决定下一轮的范围〕 〔画面:frame-reader-b@8000ms｜异场截图〕
+- 用户键入的转义标点 &#12308;画面:frame-reader-a@8000ms｜未经核对&#12309;"""
                 def fetch_history(route):
                     msg = route.request.post_data_json['message']
                     if msg.get('type') != 'meeting.get' or msg.get('meeting_id') != identifier:
@@ -181,27 +210,143 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                     route.fulfill(json={'id': msg['id'], 'v': 1, 'type': 'meeting.get_result', 'meeting': {
                         'id': identifier, 'title': '产品体验周会', 'status': 'ended',
                         'original_transcript': turns, 'transcript': turns,
-                        'minutes': {'raw_md': markdown, 'generated_at': '2026-11-20T02:00:00Z'},
+                        'minutes': {'raw_md': markdown, 'visual_sources': sources, 'generated_at': '2026-11-20T02:00:00Z'},
                     }})
                 page.route('**/rpc', fetch_history)
                 try:
-                    page.set_viewport_size({'width': 760, 'height': 900})
+                    page.set_viewport_size({'width': 1100, 'height': 900})
                     page.goto('about:blank')
                     page.goto(f'http://127.0.0.1:{port}/#{identifier}')
                     page.get_by_role('heading', name='产品体验周会').wait_for()
                     doc = page.locator('article.meeting-document')
                     doc.get_by_role('heading', name='会议概览').wait_for()
                     assert doc.get_by_role('checkbox').count() == 1
+                    point = doc.locator('.meeting-illustrated-point').filter(has_text='访谈反馈集中')
+                    point.locator('img').wait_for()
+                    assert point.locator('img').evaluate('async img => { await img.decode(); return img.naturalWidth === 480 && img.src.startsWith("blob:") }')
+                    assert point.locator('figcaption').inner_text() == '画面 00:08 · 访谈反馈 **原文**'
+                    figure = point.locator('figure button')
+                    assert doc.locator('figure').count() == 2
+                    doc.get_by_text('本机无匹配截图', exact=True).wait_for()
+                    columns = 'el => getComputedStyle(el).gridTemplateColumns.trim().split(/ +/).length'
+                    paired = doc.locator('.meeting-decisions-actions')
+                    assert point.evaluate(columns) == paired.evaluate(columns) == 2
                     doc.screenshot(path=str(args.artifacts/'meeting-minutes-document.png'))
+                    page.set_viewport_size({'width': 390, 'height': 844})
+                    assert point.evaluate(columns) == paired.evaluate(columns) == 1
+                    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                    prose_bounds = point.locator(':scope > div').first.bounding_box()
+                    assert point.locator('figure').bounding_box()['y'] >= prose_bounds['y'] + prose_bounds['height']
+                    doc.screenshot(path=str(args.artifacts/'meeting-minutes-document-390.png'))
+                    figure.click()
+                    page.get_by_role('heading', name='画面 0:08').wait_for()
+                    page.get_by_role('button', name='在本地录屏中定位').wait_for()
+                    select_view('AI 纪要')
+                    point.locator('img').wait_for()
+                    page.evaluate("window.readerFrameStore.recordingStore.remove('reader-a')")
+                    point.get_by_text('本机无匹配截图', exact=True).wait_for()
+                    assert point.locator('img').count() == 0
                     doc.get_by_role('button', name='原文 03:27').first.click()
                     assert page.locator('[data-turn-index="2"]').evaluate('e=>e===document.activeElement')
                     select_view('章节')
                     page.get_by_role('button', name='01:34 小窗口先向试用团队开放。').click()
                     assert page.locator('[data-turn-index="1"]').evaluate('e=>e===document.activeElement')
-                    print('PASS saved minutes, topic timestamps, and source navigation', flush=True)
+                    print('PASS illustrated minutes, responsive reading order, source isolation, removal, and chapter navigation', flush=True)
                 finally:
                     page.unroute('**/rpc', fetch_history)
 
+            if args.editor_only:
+                # A pre-editor meeting on disk, reopened through the production reader.
+                identifier = 'mtg_editor_sample'
+                folder = temp / 'data' / 'meetings' / identifier
+                folder.mkdir(parents=True)
+                lines = [{'speaker': '周宁', 'source': 'stt', 't0': 8, 'text': 'SimSpark 等下轮测试完成。'},
+                         {'speaker': '陈思', 'source': 'stt', 't0': 76, 'text': 'SimSpark 的时间再确认。'}]
+                original = '### TL;DR\n- SimSpark 发布推迟。〔SimSpark 等下轮测试完成。〕\n### 待办\n- 确认 SimSpark 的时间。〔SimSpark〕'
+                for name, value in {'meta': {'id': identifier, 'title': '发布评审', 'status': 'done'},
+                                    'transcript': lines, 'original-transcript': lines,
+                                    'minutes': {'raw_md': original, 'generated_at': '2026-11-30T00:00:00Z'}}.items():
+                    (folder / (name + '.json')).write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
+                def reopen():
+                    page.goto('about:blank')
+                    page.goto(f'http://127.0.0.1:{port}/#{identifier}')
+                    page.get_by_role('button', name='编辑纪要', exact=True).wait_for()
+                def button(name):
+                    return page.get_by_role('button', name=name, exact=True)
+                def send_turn(mode, prompt):
+                    page.get_by_label('用途').select_option(mode)
+                    page.get_by_role('textbox', name='会议问题' if mode == 'ask' else '修改指令').fill(prompt)
+                    button('提问' if mode == 'ask' else '预览 AI 修改').click()
+                    button('确认发送').click()
+                def stored(name):
+                    return json.loads((folder / (name + '.json')).read_text(encoding='utf-8'))
+                reopen()
+                assert page.locator('article.meeting-document button[title="SimSpark"]').count() == 0
+                button('编辑纪要').click()
+                edited = original + '\n\n下次评审由周宁主持。'
+                page.get_by_label('纪要正文（Markdown）').fill(edited)
+                button('保存纪要').click()
+                page.get_by_text('纪要已保存', exact=True).wait_for()
+                reopen()
+                assert '下次评审由周宁主持' in page.locator('article.meeting-document').inner_text()
+                button('发送到对话草稿').click()
+                assert page.evaluate('window.draft') == edited
+                before_ask = stored('minutes')
+                button('会议对话').click()
+                send_turn('ask', '为什么推迟发布？')
+                page.get_by_text('团队决定等下轮测试完成。', exact=True).wait_for()
+                page.get_by_role('log').get_by_role('button').first.click()
+                assert page.locator('[data-turn-index="0"]').evaluate('e => e === document.activeElement')
+                select_view('AI 纪要')
+                send_turn('ask', '刚才的回答依据是哪段话？')
+                page.wait_for_function("window.responses.filter(m=>m.type==='meeting.assist_result').length===2")
+                assert stored('minutes') == before_ask
+                older_window = browser.new_page()
+                older_window.goto(f'http://127.0.0.1:{port}/#{identifier}')
+                older_window.get_by_role('button', name='编辑纪要', exact=True).wait_for()
+                for both in (False, True):
+                    if both:
+                        button('编辑纪要').click()
+                        page.get_by_label('纪要正文（Markdown）').fill(edited)
+                        button('保存纪要').click()
+                        page.get_by_text('纪要已保存', exact=True).wait_for()
+                    send_turn('edit', '把所有 SimSpark 统一改成 CMspark')
+                    page.get_by_text('纪要正文 · 2 处', exact=True).wait_for()
+                    page.get_by_text('转写校订稿 · 2 处', exact=True).wait_for()
+                    check = page.get_by_role('checkbox', name='同步修改转写校订稿')
+                    assert not check.is_checked() and stored('minutes')['raw_md'] == edited
+                    if not both:
+                        page.get_by_role('group', name='修改预览').screenshot(path=str(args.artifacts / 'meeting-edit-preview.png'))
+                    if both:
+                        check.check()
+                    button('应用到纪要和转写校订稿' if both else '仅应用到纪要').click()
+                    page.get_by_text('纪要和转写校订稿已保存' if both else '纪要已保存', exact=True).wait_for()
+                    assert stored('minutes')['raw_md'].count('CMspark') == 2
+                    assert '〔SimSpark 等下轮测试完成。〕' in stored('minutes')['raw_md']
+                    assert all(('CMspark' in line['text']) == both for line in stored('transcript'))
+                    assert stored('original-transcript') == lines
+                # The other window still displays old material. Regeneration must read
+                # the accepted version without rewriting its utterances or reference.
+                accepted = stored('transcript')
+                older_window.get_by_role('button', name='生成会议纪要', exact=True).click()
+                older_window.get_by_role('button', name='确认发送并替换已校订纪要').wait_for()
+                assert older_window.evaluate("window.sent.filter(m=>['meeting.set_transcript','meeting.set_reference'].includes(m.type)).length") == 0
+                prepared = older_window.evaluate("window.sent.findLast(m=>m.type==='meeting.prepare_minutes')")
+                assert 'CMspark' in prepared['text'] and 'SimSpark' not in prepared['text']
+                assert prepared['expected_revision'] == stored('minutes')['revision']
+                assert stored('transcript') == accepted and stored('original-transcript') == lines
+                older_window.close()
+                reopen()
+                assert 'CMspark' in page.locator('article.meeting-document').inner_text()
+                button('生成会议纪要').click()
+                button('确认发送并替换已校订纪要').wait_for()
+                button('取消，保留文字').click()
+                trace = json.loads((args.artifacts / 'workflow-frames.json').read_text(encoding='utf-8'))
+                assert any(x.get('assistBoundary') == {'mode': 'ask', 'history': 1} for x in trace)
+                assert not errors, errors
+                print('PASS persisted manual edits, grounded follow-up, both replacement scopes, immutable quotes and regeneration consent', flush=True)
+                browser.close()
+                raise SystemExit(0)
             if args.minutes_only:
                 verify_minutes(use_audio_import=True)
                 if not args.baseline:

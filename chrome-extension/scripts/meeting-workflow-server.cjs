@@ -21,11 +21,22 @@ const service=new SttSessionService({dataDir,whisperRoot:modelRoot,
   runWhisper:async()=>({text:recognitions.shift()||'',ms:1}),
 });
 const events=new Set();
-const ctx={origin:'chrome-extension://abcdefghijklmnopqrstuvwxyz',peerId:'meeting-ui-fixture',surface:'panel',
+const ctx={origin:'chrome-extension://abcdefghijklmnopqrstuvwxyz',peerId:'meeting-ui-fixture',surface:'panel',isCurrentSession:()=>true,
   send:frame=>{for(const stream of events)stream.write(`data: ${JSON.stringify(frame)}\n\n`)}};
 const traces=[];
 let asrPosts=0;
 const server=http.createServer(async(req,res)=>{
+  if(req.method==='POST'&&req.url==='/v1/chat/completions'){
+    let body='';for await(const chunk of req)body+=chunk;
+    const {messages}=JSON.parse(body);
+    const request=JSON.parse(messages.find(m=>m.role==='user').content);
+    const editing=messages[0].content.includes('"edits"');
+    const answer=editing?{edits:[{before:'SimSpark',after:'CMspark',all:true}]}:
+      {claims:[{source:'transcript',quote:'等下轮测试完成',text:'团队决定等下轮测试完成。'}]};
+    res.writeHead(200,{'Content-Type':'application/json'});
+    traces.push({assistBoundary:{mode:editing?'edit':'ask',history:request.history.length}});
+    res.end(JSON.stringify({choices:[{message:{role:'assistant',content:JSON.stringify(answer)},finish_reason:'stop'}]}));return;
+  }
   if(req.url==='/events'&&req.method==='GET'){
     res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});
     res.write(': ready\n\n');events.add(res);res.on('close',()=>events.delete(res));return;
@@ -69,7 +80,7 @@ const server=http.createServer(async(req,res)=>{
       else if(message.queue_contract===1&&message.type.startsWith('voice.stt.'))response=await handleVoiceSttMessage(message,ctx,{service});
       else response=await handleMeetingMessage(message,ctx,{
         sttService:service,
-        getLlmConfig:()=>failLlm?null:{base_url:'https://unused.invalid',api_key:'synthetic-unused',model_name:'synthetic'},
+        getLlmConfig:()=>failLlm?null:{base_url:message.type.endsWith('assist')?`http://127.0.0.1:${server.address().port}/v1`:'https://unused.invalid',api_key:'synthetic-unused',model_name:'synthetic'},
         generate:params=>generateMeetingMinutes({...params,extract:async options=>{
           traces.push({llmBoundary:{systemPrompt:options.systemPrompt,userContent:options.userContent}});
           if(params.referenceNotes?.trim())return JSON.stringify({minutes_md:'### TL;DR\n讨论 Python 发布。\n### 决议\n未明确。\n### 待办\n- [ ] 待确认负责人。\n### 风险 / 开放问题\n笔记与录音须核对。',corrections:[{original:'配森',replacement:'Python',reference_excerpt:'Python',reason:'参考笔记中的项目术语'}],conflicts:[],reference_supplements:[]});

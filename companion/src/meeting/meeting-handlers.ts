@@ -20,6 +20,8 @@ import type { LlmExtractConfig } from "../llm/llm-extract"
 import { displayModelEndpoint, resolveMeetingTextModel } from "../model-center"
 import { assertLlmEndpointUrlAllowed } from "../security"
 import { generateMeetingMinutes } from "./meeting-minutes"
+import { handleMeetingAssist } from "./meeting-assist"
+import { MinutesEditError, validMinutesEdit } from "./meeting-minutes-edit"
 import { isSafeMeetingId } from "./meeting-paths"
 import { MeetingVisualEvidenceUnavailableError, readMeetingVisualEvidence } from "./meeting-visual-evidence"
 import { visualMinutesMaterial, visualSourceList } from "./minutes-evidence"
@@ -34,6 +36,7 @@ import {
   checkpointMeetingCapture,
   createMeeting,
   endMeetingRecording,
+  editMeetingMinutes,
   loadMeeting,
   listMeetings,
   deleteMeeting,
@@ -191,6 +194,23 @@ export async function handleMeetingMessage(
     return meetingVisual.handle(msg, ctx.peerId, ctx.isCurrentSession)
   }
   if (typeof type === "string" && type.startsWith("meeting.translation.")) return translations.handle(msg, ctx.peerId)
+  if (type === "meeting.save_minutes" || type === "meeting.prepare_assist" || type === "meeting.assist") {
+    if (ctx.surface !== "panel" || !ctx.peerId || !ctx.isCurrentSession?.()) return err("origin_denied", "请在已连接的会议工作台打开当前会议")
+    const id = resolveMeetingId(msg)
+    try {
+      if (type !== "meeting.save_minutes") {
+        const meeting = loadMeeting(id)
+        if (!meeting?.minutes) return err("not_found", "找不到这份会议纪要", { id: msg.id })
+        return await handleMeetingAssist(msg, meeting, ctx, deps)
+      }
+      if (!validMinutesEdit(msg)) return err("invalid_minutes_edit", "纪要或校订请求无效，请核对长度和版本", { id: msg.id })
+      return { type: "meeting.updated", v: 1, id: msg.id, meeting: editMeetingMinutes(id, msg) }
+    } catch (cause) {
+      if (cause instanceof MinutesEditError) return err(cause.code, cause.message, { id: msg.id })
+      if (cause instanceof MeetingTranscriptLimitError) return err("transcript_too_long", cause.message, { id: msg.id })
+      return err("meeting_storage_failed", "未能确认会议数据，请保留当前草稿并重试", { id: msg.id })
+    }
+  }
   if (typeof type === "string" && type.startsWith("meeting.asr.")) {
     return handleMeetingAsrMessage(msg, ctx.peerId, externalAsr)
   }
@@ -389,6 +409,9 @@ export async function handleMeetingMessage(
     try {
       const existing = loadMeeting(id)
       if (!existing) return err("not_found", "meeting not found", { id })
+      if (msg.expected_revision !== undefined && msg.expected_revision !== (existing.minutes?.revision ?? null)) {
+        return err("minutes_revision_conflict", "纪要已有新版本，请读取最新会议后再保存材料", { id })
+      }
       const name = msg.reference_name ?? (msg.reference_notes ? existing.reference_name || "" : "")
       const meeting = setReference(id, msg.reference_notes, name)
       if (!meeting) return err("not_found", "meeting not found", { id })
@@ -416,6 +439,16 @@ export async function handleMeetingMessage(
             .map((t: string) => ({ text: t, source }))
         : silenceCutText(text, source)
     try {
+      if (msg.expected_revision !== undefined) {
+        const existing = loadMeeting(id)
+        if (!existing) return err("not_found", "meeting not found", { id })
+        if (msg.expected_revision !== (existing.minutes?.revision ?? null)) {
+          return err("minutes_revision_conflict", "纪要已有新版本，请读取最新会议后再保存材料", { id })
+        }
+        if (msg.silence_cut === false && text.trim() === transcriptToText(existing.transcript)) {
+          return { type: "meeting.updated", v: 1, meeting: existing }
+        }
+      }
       const m = setTranscript(id, lines)
       if (!m) return err("not_found", "meeting not found", { id })
       return { type: "meeting.updated", v: 1, meeting: m }
@@ -616,6 +649,11 @@ export async function handleMeetingMessage(
       if (!embedResult.ok) {
         return err(embedResult.code, embedResult.message, { id })
       }
+      const current = loadMeeting(id)
+      if (!current) return err("not_found", "meeting not found", { id })
+      if (JSON.stringify(current.transcript) !== JSON.stringify(m.transcript)) {
+        return err("transcript_changed", "说话人识别期间转写已修改，请基于最新稿重试", { id })
+      }
       result = diarizeByEmbeddings(m.transcript, embedResult.embeddings, k)
     } else {
       // #260 round-2 MAJOR-1: audio_cluster 也接受 pcm_session —— 服务端从上传
@@ -723,14 +761,25 @@ export async function handleMeetingMessage(
     if (id && minutesInFlight.has(id)) return err("generation_busy", "该会议正在生成纪要，请等待当前结果", { id })
     const includeVisual = msg.include_visual !== false
     let generating = false
+    let baseRevision: string | undefined
     try {
       const meeting = id ? loadMeeting(id, DATA_DIR, undefined, includeVisual) : null
       if (id && !meeting) return err("not_found", "meeting not found", { id })
+      baseRevision = meeting?.minutes?.revision
+      if ((meeting?.minutes?.edited_at || msg.expected_revision !== undefined) && msg.expected_revision !== (baseRevision ?? null)) {
+        return err("minutes_revision_conflict", "这份纪要已有校订，请在工作台核对当前版本后再重新生成", { id })
+      }
       // An explicit current snapshot wins, including an explicit empty draft.
       const storedTranscript = meeting ? transcriptToText(meeting.transcript) : ""
       const transcriptText = (msg.text !== undefined ? msg.text : storedTranscript).trim()
       const referenceNotes = msg.reference_notes ?? meeting?.reference_notes ?? ""
       const referenceName = msg.reference_name ?? meeting?.reference_name ?? ""
+      // Clients that supply a revision generate from already acknowledged materials.
+      // A second window can change these even without replacing the minutes.
+      if (meeting && msg.expected_revision !== undefined && (transcriptText !== storedTranscript ||
+          referenceNotes !== (meeting.reference_notes ?? "") || referenceName !== (meeting.reference_name ?? ""))) {
+        return err("minutes_material_conflict", "会议材料已变化，请读取最新会议后再生成", { id })
+      }
       const visualEvidence = meeting && includeVisual ? readMeetingVisualEvidence(meeting.id) : []
       const visualChars = visualEvidence.length ? JSON.stringify(visualMinutesMaterial(visualEvidence)).length : 0
       const templateMd = msg.template_md?.trim() || undefined
@@ -755,7 +804,7 @@ export async function handleMeetingMessage(
       const owner = JSON.stringify([ctx.origin, ctx.surface, ctx.peerId])
       const fingerprint = meetingSourceFingerprint(transcriptText, referenceNotes, referenceName, visualEvidence)
       const consentFingerprint = minutesConsentFingerprint([
-        configSnapshot.revision, resolved.profileId, resolved.profileName, llm, id, includeVisual, fingerprint, templateMd,
+        configSnapshot.revision, resolved.profileId, resolved.profileName, llm, id, includeVisual, fingerprint, templateMd, baseRevision,
         meeting ? meetingSourceFingerprint(storedTranscript, meeting.reference_notes ?? "", meeting.reference_name ?? "") : null,
       ])
       if (preparing) {
@@ -787,6 +836,9 @@ export async function handleMeetingMessage(
       const generate = deps.generate ?? generateMeetingMinutes
       const result = await generate({ transcriptText, config: llm, templateMd, referenceNotes, referenceName,
         ...(includeVisual ? (visualEvidence.length ? { visualEvidence } : {}) : { visualEvidence: [] }) })
+      if (id && loadMeeting(id, DATA_DIR, undefined, includeVisual)?.minutes?.revision !== baseRevision) {
+        return err("minutes_revision_conflict", "生成期间纪要已有新版本，已保留最新校订稿", { id })
+      }
       if (!result.ok) {
         if (id) setMeetingStatus(id, "error", result.message, DATA_DIR, includeVisual)
         return err(result.code, result.message, { id })
@@ -802,11 +854,19 @@ export async function handleMeetingMessage(
       return { type: "meeting.minutes_result", v: 1, meeting: null, minutes }
     } catch (cause) {
       if (cause instanceof MeetingVisualEvidenceUnavailableError) {
-        try { if (id && generating) setMeetingStatus(id, "ready", undefined, DATA_DIR, includeVisual) } catch { /* storage may still be unavailable */ }
+        try {
+          if (id && generating && loadMeeting(id, DATA_DIR, undefined, includeVisual)?.minutes?.revision === baseRevision) {
+            setMeetingStatus(id, "ready", undefined, DATA_DIR, includeVisual)
+          }
+        } catch { /* storage may still be unavailable */ }
         return err(cause.code, cause.message, { id })
       }
       logger.warn("meeting.minutes.failed", { id, error: cause instanceof Error ? cause.message : "meeting minutes failed" })
-      try { if (id && generating) setMeetingStatus(id, "error", "会议纪要生成或保存失败", DATA_DIR, includeVisual) } catch { /* storage may still be unavailable */ }
+      try {
+        if (id && generating && loadMeeting(id, DATA_DIR, undefined, includeVisual)?.minutes?.revision === baseRevision) {
+          setMeetingStatus(id, "error", "会议纪要生成或保存失败", DATA_DIR, includeVisual)
+        }
+      } catch { /* storage may still be unavailable */ }
       return err("minutes_failed", "会议纪要生成或保存失败，原始转写仍保留，请重试", { id })
     } finally {
       if (id && generating) minutesInFlight.delete(id)

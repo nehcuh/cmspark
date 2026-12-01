@@ -3601,6 +3601,9 @@ async function dispatchMessage(
     case "meeting.translation.prepare":
     case "meeting.translation.run":
     case "meeting.translation.cancel":
+    case "meeting.save_minutes":
+    case "meeting.prepare_assist":
+    case "meeting.assist":
     case "meeting.prepare_minutes":
     case "meeting.generate_minutes":
     case "meeting.set_status":

@@ -12,6 +12,7 @@ import { handleMeetingMessage } from "../src/meeting/meeting-handlers"
 import { deleteMeeting, loadMeeting } from "../src/meeting/meeting-store"
 import { writeMeetingVisualEvidence } from "../src/meeting/meeting-visual-store"
 import { SUMMONER_MEETING_WORKFLOW_JS } from "../src/summoner/meeting-workflow"
+import { handleUiOpenSidepanel, handleUiOpenSidepanelResult } from "../src/message-router/handlers/ui-open-sidepanel"
 
 function workflowContext(api: (path: string, options?: any) => Promise<any>, fastTimers = false) {
   const elements = new Map<string, any>()
@@ -25,6 +26,46 @@ function workflowContext(api: (path: string, options?: any) => Promise<any>, fas
   vm.runInContext(SUMMONER_MEETING_WORKFLOW_JS, context)
   return context
 }
+
+test("Mini opens a saved meeting only after the authenticated request and exact workbench receipt", async () => {
+  const id = "mtg_history_955"
+  const frames: Record<string, unknown>[] = []
+  let reportedMeeting: string | undefined = id
+  let connected = true
+  const { port, token } = await startSummonerWebServer({
+    preferredPort: 23583, dispatch: async () => { throw new Error("editing is not dispatched on the Mini surface") },
+    hasExtensionPeer: () => connected,
+    requestOpenSidePanel: async meetingId => {
+      const result = await handleUiOpenSidepanel({ destination: "mini_meeting", meeting_id: meetingId }, {
+        surface: "tray", origin: "cmspark-tray://local", broadcast: () => assert.fail("only the selected extension receives this request"),
+        miniPanel: () => ({ id: "owner", send: frame => {
+          frames.push(frame)
+          handleUiOpenSidepanelResult({ id: frame.id, ok: true, destination: "mini_meeting",
+            meeting_opened: true, meeting_id: reportedMeeting }, { surface: "panel", panelId: "owner" })
+        } }),
+      })
+      return { meetingOpened: result.type === "ui.open_sidepanel.opened" && result.destination === "mini_meeting" }
+    },
+  })
+  const origin = `http://127.0.0.1:${port}`
+  const open = (owner: string, authenticated = true) => fetch(origin + "/api/meeting/open-workbench", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json", ...(authenticated ? { Cookie: "cmspark_overlay=" + token } : {}) },
+    body: JSON.stringify({ id: owner }),
+  })
+  try {
+    assert.equal((await open(id, false)).status, 403)
+    assert.equal((await open("../other")).status, 400)
+    connected = false
+    assert.equal((await open(id)).status, 503)
+    assert.equal(frames.length, 0)
+    connected = true
+    for (reportedMeeting of [undefined, "mtg_someone_else", id]) {
+      const response = await open(id)
+      assert.equal(response.status, reportedMeeting === id ? 200 : 503)
+      assert.equal(frames.at(-1)?.meeting_id, id)
+    }
+  } finally { await stopSummonerWebServer() }
+})
 
 test("#492 native retry reconciles real stored transcripts after failed write or lost ACK", async () => {
   const origin = { origin: "cmspark-tray://local", surface: "summoner" }

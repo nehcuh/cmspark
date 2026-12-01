@@ -9,6 +9,7 @@
 // path clears the timer so the first settle wins (no TIMEOUT-after-FAILED).
 
 import crypto from "node:crypto"
+import { isSafeMeetingId } from "../../meeting/meeting-paths"
 
 import { logger } from "../../logger"
 import { isChromeExtensionWsOrigin } from "../../ws/handshake-surface"
@@ -31,6 +32,7 @@ type SettleResult = { ok: boolean; error?: string; timedOut?: boolean }
 type PendingResult = {
   panelId?: string
   destination?: string
+  meetingId?: string
   /** First call wins: clears the timer, unregisters, resolves exactly once. */
   settle: (r: SettleResult) => void
 }
@@ -64,7 +66,8 @@ export function handleUiOpenSidepanelResult(
   const pending = id ? pendingResults.get(id) : undefined
   if (pending && (!pending.panelId || pending.panelId === session?.panelId)) {
     const supported = (!pending.destination || pending.destination === rest.destination) &&
-      (pending.destination !== "mini_meeting" || rest.ok !== true || rest.meeting_opened === true)
+      (pending.destination !== "mini_meeting" || rest.ok !== true ||
+        rest.meeting_opened === true && (!pending.meetingId || rest.meeting_id === pending.meetingId))
     pending.settle({
       ok: rest.ok === true && supported,
       error: !supported ? "请更新 Chrome 扩展以使用 Mini 快速操作" : typeof rest.error === "string" ? rest.error : undefined,
@@ -89,6 +92,9 @@ export async function handleUiOpenSidepanel(
     return uiOpenError("UI_OPEN_SIDEPANEL_UNAVAILABLE")
   }
   const mini = miniDestination(rest.destination)
+  if (rest.meeting_id !== undefined && (mini !== "meeting" || typeof rest.meeting_id !== "string" || !isSafeMeetingId(rest.meeting_id))) {
+    return uiOpenError("INVALID_MEETING_ID")
+  }
   let peer: ReturnType<NonNullable<UiOpenSidepanelSession["miniPanel"]>>
   try { if (mini) peer = session.miniPanel?.() }
   catch (error) { return uiOpenError("MINI_PANEL_AMBIGUOUS", (error as Error).message) }
@@ -117,8 +123,10 @@ export async function handleUiOpenSidepanel(
     // timer ref'd — Node 22 `node --test` cancels pending cases once the
     // event loop is only unref'd handles (CI: 13 cancelled, 0 fail).
     if (!process.env.NODE_TEST_CONTEXT) timer.unref?.()
-    pendingResults.set(id, { settle, ...(peer ? { panelId: peer.id, destination: String(rest.destination) } : {}) })
-    const frame = { type: "ui.open_sidepanel", id, ...(rest.destination === "screenshot_todo" || mini ? { destination: rest.destination } : {}), ...(ticket ? { ticket } : {}) }
+    pendingResults.set(id, { settle, ...(peer ? { panelId: peer.id, destination: String(rest.destination) } : {}),
+      ...(typeof rest.meeting_id === "string" ? { meetingId: rest.meeting_id } : {}) })
+    const frame = { type: "ui.open_sidepanel", id, ...(rest.destination === "screenshot_todo" || mini ? { destination: rest.destination } : {}), ...(ticket ? { ticket } : {}),
+      ...(rest.meeting_id ? { meeting_id: rest.meeting_id } : {}) }
     try { if (peer) peer.send(frame); else session.broadcast!(frame) }
     catch { settle({ ok: false, error: "Chrome 扩展已断开连接" }) }
   })

@@ -24,6 +24,7 @@
 | Companion | `ws/lifecycle.ts` 管理已认证的连接及断线，`ws/tool-forward.ts` 管理目标、超时及租约，`llm/active-runs.ts` 持有运行控制器、代次和面板归属，`message-router.ts` 处理请求。`security/companion-confirmations.ts` 持有跨界面确认，`server.ts` 组合服务。移除这些依赖前须确定初始化、订阅和销毁的唯一责任方。 |
 | 模型、上下文与工具目录 | provider 负责供应商协议及传输重试。预算和交接拥有各自数据模型。MCP 聚合器提供已连接工具清单，管理器提供 schema 和会话；公开 schema、执行器与授权分别在调用链对应的位置。推理时选择按需加载的工具只来自已有授权目录。 |
 | 会议与文件 | 语音服务持有在途转写，会议存储持有音视频、时间索引、文本与纪要。停止采集、后台确认、会后恢复与 UI 关闭分别有入口，离线重启后的中断范围由获得端点的服务恢复。 |
+| 会后纪要校订 | 侧栏与工作台共用 `MeetingPanel`。Mini 的校订入口打开对应的会议。会议模型返回带出处的答复或待应用的文字修改；`meeting-store.ts` 校验正文修订并保存纪要与用户选择的转写校订。阅读器依据会议本地帧及原文呈现图文。 |
 | 配置与日志 | `config.ts` 管理配置缓存、修订检查和变更事件。目录按安装资源或选定数据 profile 解析。日志轮转按 UTC 日期或实际大小，原子替换重试限于文件系统瞬态错误；LLM 重试、MCP 重启和用户确认都有自己的副作用边界。 |
 | 构建、测试与发布 | 两个 npm 项目分别锁定工具链，扩展通过 Plasmo 打包，Companion 用 tsc 与 esbuild，安装器额外封装所选平台的 Node 与原生库。发行矩阵在 `.github/workflows/build-installers.yml`，发布在 `release.yml`。平台签名/摘要检查与业务权限分别验证。运行普通 Companion 测试时，标准测试入口为子进程分配独立数据目录。 |
 

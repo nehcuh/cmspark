@@ -14,6 +14,8 @@ import { MEETING_MINUTES_MAX_INPUT_CHARS } from "./minutes-prompt"
 import { VISUAL_EVIDENCE_FILENAME, MeetingVisualEvidenceUnavailableError, readMeetingVisualEvidence, type MeetingVisualEvidence } from "./meeting-visual-evidence"
 import { visualMinutesMaterial, visualSourceList } from "./minutes-evidence"
 import type { CaptureStatus } from "../voice/meeting-pcm-contract"
+import { applyTranscriptEdits, checkEditedCitations, MinutesEditError, type MinutesEdit } from "./meeting-minutes-edit"
+import { parseLooseSections } from "./minutes-sections"
 
 export type MeetingCaptureSummary = {
   capture_epoch: number; last_capture_id: string; phase: string; outcome: string | null;
@@ -40,6 +42,8 @@ export type MeetingMinutes = {
   risks?: string[]
   raw_md: string
   generated_at: string
+  revision?: string
+  edited_at?: string
   source_fingerprint?: string
   source_transcript?: string
   visual_sources?: ReturnType<typeof visualSourceList>
@@ -353,6 +357,7 @@ export function checkpointMeetingCapture(status: CaptureStatus, dataDir = DATA_D
 export function loadMeeting(id: string, dataDir = DATA_DIR, cache?: "meeting-read" | "evidence-change", includeVisual?: boolean): MeetingSession | null {
   const dir = resolveMeetingDir(id, dataDir)
   if (!dir || !fs.existsSync(path.join(dir, "meta.json"))) return null
+  recoverMinutesEdit(dir)
   const meta = readJson<MeetingMeta>(path.join(dir, "meta.json"))
   if (!meta) return null
   const transcript =
@@ -360,6 +365,9 @@ export function loadMeeting(id: string, dataDir = DATA_DIR, cache?: "meeting-rea
     readJson<TranscriptLine[]>(path.join(dir, "transcript.jsonl")) ||
     []
   const minutes = readJson<MeetingMinutes>(path.join(dir, "minutes.json"))
+  if (minutes && !minutes.revision) {
+    minutes.revision = crypto.createHash("sha256").update(JSON.stringify([minutes.raw_md, minutes.generated_at, minutes.source_fingerprint])).digest("hex")
+  }
   const reference = readJson<{ notes?: unknown; name?: unknown }>(path.join(dir, "reference.json"))
   const original = readJson<TranscriptLine[]>(path.join(dir, "original-transcript.json"))
   const session: MeetingSession = {
@@ -388,6 +396,7 @@ export function listMeetings(dataDir = DATA_DIR): MeetingMeta[] {
   const root = ensureMeetingsRoot(dataDir)
   const out: MeetingMeta[] = []
   for (const name of fs.readdirSync(root)) {
+    recoverMinutesEdit(path.join(root, name))
     const meta = readJson<MeetingMeta>(path.join(root, name, "meta.json"))
     if (!meta?.id) continue
     // A previous cache update may have failed after the evidence file committed.
@@ -496,6 +505,68 @@ export function setDiarizeResult(
   return s
 }
 
+// One atomic intent records both edited documents. All meeting readers finish an
+// interrupted commit before exposing either document or accepting another write.
+type MinutesCommit = {
+  minutes: MeetingMinutes
+  transcript?: TranscriptLine[]
+  original?: TranscriptLine[]
+  status: MeetingStatus
+  ended_at?: string | null
+}
+
+function recoverMinutesEdit(dir: string): void {
+  const file = path.join(dir, "minutes-edit.pending.json")
+  if (!fs.existsSync(file)) return
+  const edit: MinutesCommit = JSON.parse(fs.readFileSync(file, "utf8"))
+  const meta = readJson<MeetingMeta>(path.join(dir, "meta.json"))
+  if (!meta || !edit.minutes?.revision) throw new Error("Cannot recover meeting minutes")
+  if (edit.original) atomicWriteJSON(path.join(dir, "original-transcript.json"), edit.original)
+  if (edit.transcript) atomicWriteJSON(path.join(dir, "transcript.json"), edit.transcript)
+  atomicWriteJSON(path.join(dir, "minutes.json"), edit.minutes)
+  atomicWriteText(path.join(dir, "minutes.md"), edit.minutes.raw_md)
+  atomicWriteJSON(path.join(dir, "meta.json"), { ...meta, status: edit.status, ended_at: edit.ended_at, error: null })
+  fs.unlinkSync(file)
+}
+
+function commitMinutes(session: MeetingSession, dataDir: string, transcriptChanged: boolean): void {
+  const dir = resolveMeetingDir(session.id, dataDir)!
+  const minutes = session.minutes!
+  reconcileMinutesSource(session, dataDir, minutes.include_visual !== false)
+  const edit: MinutesCommit = { minutes, status: session.status, ended_at: session.ended_at }
+  if (transcriptChanged) {
+    if (transcriptToText(session.transcript).length > MEETING_MINUTES_MAX_INPUT_CHARS) throw new MeetingTranscriptLimitError()
+    edit.transcript = session.transcript
+    if (!fs.existsSync(path.join(dir, "original-transcript.json"))) edit.original = session.original_transcript
+  }
+  atomicWriteJSON(path.join(dir, "minutes-edit.pending.json"), edit)
+  recoverMinutesEdit(dir)
+}
+
+export function editMeetingMinutes(id: string, request: MinutesEdit, dataDir = DATA_DIR): MeetingSession {
+  const session = loadMeeting(id, dataDir)
+  if (!session?.minutes) throw new MinutesEditError("not_found", "找不到这份会议纪要，请重新打开会议")
+  const minutes = session.minutes
+  const edits = request.transcript_edits ?? []
+  const revision = crypto.createHash("sha256").update(JSON.stringify([
+    request.expected_revision, request.markdown, edits.map(edit => [edit.before, edit.after]), edits.length ? request.expected_transcript : null,
+  ])).digest("hex")
+  if (minutes.revision === revision) return session // a lost acknowledgement for this exact change
+  if (request.expected_revision !== minutes.revision) throw new MinutesEditError("minutes_revision_conflict", "纪要已有新版本，请保留当前草稿并重新核对")
+  if (session.status === "recording") throw new MinutesEditError("recording", "请先结束录制，再校订纪要")
+  checkEditedCitations(request.markdown, minutes.raw_md, session.original_transcript ?? [])
+  if (edits.length) {
+    if (transcriptToText(session.transcript) !== request.expected_transcript) throw new MinutesEditError("transcript_changed", "转写已修改，请重新预览后应用")
+    session.transcript = applyTranscriptEdits(session.transcript, edits)
+  }
+  if (!edits.length && minutes.raw_md === request.markdown) return session
+  session.minutes = { ...minutes, ...parseLooseSections(request.markdown), raw_md: request.markdown, revision, edited_at: new Date().toISOString() }
+  session.status = "done"
+  session.error = null
+  commitMinutes(session, dataDir, !!edits.length)
+  return session
+}
+
 export function setMinutes(
   id: string,
   minutes: MeetingMinutes,
@@ -507,13 +578,14 @@ export function setMinutes(
   if (s.visual_evidence_unavailable) readMeetingVisualEvidence(id, dataDir)
   s.minutes = {
     ...minutes,
+    revision: crypto.randomBytes(32).toString("hex"),
     source_fingerprint: minutes.source_fingerprint ?? meetingSourceFingerprint(transcriptToText(s.transcript), s.reference_notes, s.reference_name),
     source_transcript: minutes.source_transcript ?? transcriptToText(s.transcript),
   }
   s.status = "done"
   s.ended_at = s.ended_at || new Date().toISOString()
   s.error = null
-  saveMeeting(s, dataDir)
+  commitMinutes(s, dataDir, false)
   return s
 }
 

@@ -83,6 +83,21 @@ function makeClient() {
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
+test("meeting edits and model requests cannot queue during a workspace handshake", () => {
+  installGlobals()
+  const { client } = makeClient()
+  client.connect()
+  const socket = MockWebSocket.instances[0]!
+  socket.simulateOpen()
+  const requests = ["meeting.save_minutes", "meeting.prepare_assist", "meeting.assist"].map(type => ({ type, id: "editing" }))
+  for (const frame of requests) assert.equal(client.send(frame), false)
+  assert.equal(client.getDiag().pending, 0)
+  socket.simulateMessage({ type: "auth.ok" })
+  assert.equal(socket.sent.length, 0)
+  for (const frame of requests) assert.equal(client.send(frame), true)
+  assert.deepEqual(socket.sent.map(data => JSON.parse(data)), requests)
+})
+
 test("socket replacement ends the old terminal even on silent wake/reconnect paths", async () => {
   for (const cause of ["close", "wake", "send", "force", "pairing"] as const) {
     installGlobals()

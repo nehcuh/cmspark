@@ -13,6 +13,7 @@ import { tokens } from "../ui/tokens"
 import { meetingSourceRangeLabel, meetingCaptureErrorMessage, meetingCaptureStopLabel } from "../voice/meeting-continuous-pcm"
 import { createPanelMeetingCapture } from "../voice/meeting-panel-continuous"
 import { MeetingMinutesDocument, turnTime, type MeetingTurn } from "./MeetingMinutesDocument"
+import { MeetingMinutesEditor } from "./MeetingMinutesEditor"
 import { meetingReaderStyles } from "./meeting-reader-styles"
 import { MeetingVisualReview } from "./MeetingVisualReview"
 import type { FrameCaptureStatus } from "../voice/meeting-frame-sampler"
@@ -60,16 +61,15 @@ import type { SpeechAdapter } from "../voice/web-speech-adapter"
 import { confirmMeetingClose, createMeetingPersistence, saveMeetingMaterials, type PreparedMinutes } from "../voice/meeting-close"
 
 /** Format companion transcript lines for textarea (Speaker: text). */
-function formatLinesFromMeeting(transcript: any[]): string {
+function formatLinesFromMeeting(transcript: any[], canonical = false): string {
   if (!Array.isArray(transcript)) return ""
-  return transcript
-    .map((l) => {
-      const t = typeof l?.text === "string" ? l.text : ""
-      const sp = typeof l?.speaker === "string" ? l.speaker.trim() : ""
-      return sp ? `${sp}: ${t}` : t
-    })
-    .filter(Boolean)
-    .join("\n\n")
+  const lines = transcript.map(l => {
+    const text = typeof l?.text === "string" ? l.text : ""
+    const speaker = typeof l?.speaker === "string" ? l.speaker : ""
+    const label = canonical ? speaker : speaker.trim()
+    return label ? `${label}: ${text}` : text
+  })
+  return canonical ? lines.join("\n").trim() : lines.filter(Boolean).join("\n\n")
 }
 
 type CapturePhase = "idle" | "starting" | "recording" | "processing" | "stopping"
@@ -176,6 +176,10 @@ export function MeetingPanel(props: {
   }, [focusTurn])
   const [minutesMd, setMinutesMd] = useState("")
   const [minutesDetails, setMinutesDetails] = useState<any>(null)
+  const minutesDetailsRef = useRef(minutesDetails)
+  minutesDetailsRef.current = minutesDetails
+  const [minutesDirty, setMinutesDirty] = useState(false)
+  const [failedGenerationMeeting, setFailedGenerationMeeting] = useState<string | null>(null)
   const chapters = minutesMd ? meetingChapters(minutesMd, turns) : []
   const [minutesStale, setMinutesStale] = useState(false)
   const [referenceNotes, setReferenceNotes] = useState("")
@@ -224,7 +228,7 @@ export function MeetingPanel(props: {
   const generatingRef = useRef(false)
   const minutesRequestRef = useRef<{ id: string; text: string; notes: string; template: string; includeVisual: boolean } | null>(null)
   const [minutesConfirmation, setMinutesConfirmation] = useState<{
-    meetingId: string; text: string; notes: string; name: string; template: string; includeVisual: boolean; prepared: PreparedMinutes
+    meetingId: string; text: string; notes: string; name: string; template: string; includeVisual: boolean; prepared: PreparedMinutes; expectedRevision: string | null; replacesEdited: boolean
   } | null>(null)
   const [meetingId, setMeetingId] = useState<string | null>(null)
   useEffect(() => { props.onMeetingSelected?.(!!meetingId) }, [meetingId, props.onMeetingSelected])
@@ -396,7 +400,7 @@ export function MeetingPanel(props: {
     setLoadingMeeting(false)
     const id = props.meetingId
     if (!id || !companionConnected || meetingIdRef.current === id) return
-    if (phaseRef.current !== "idle" || taskBusy || minutesConfirmation || transcriptDirtyRef.current || referenceDirtyRef.current) {
+    if (phaseRef.current !== "idle" || taskBusy || minutesConfirmation || minutesDirty || transcriptDirtyRef.current || referenceDirtyRef.current) {
       setError("请先结束当前操作并保存修改，再打开另一份会议记录。")
       return
     }
@@ -588,6 +592,7 @@ export function MeetingPanel(props: {
    * Product adversary B1: dropped WS send used to leave 「生成中…」 forever.
    */
   const sendMinutesJob = useCallback((id: string | null, silenceCut = false) => {
+    setFailedGenerationMeeting(null)
     if (generatingRef.current) return
     if (meetingMinutesSendPlan(companionConnectedRef.current) === "defer-reconnect") {
       retryGenerateOnReconnectRef.current = true
@@ -605,7 +610,8 @@ export function MeetingPanel(props: {
     generatingRef.current = true
     setBusy(true)
     const snapshot = { text: transcriptRef.current, notes: referenceNotesRef.current, name: referenceNameRef.current,
-      template: templateMdRef.current, includeVisual: includeVisualRef.current }
+      template: templateMdRef.current, includeVisual: includeVisualRef.current,
+      expectedRevision: (minutesDetailsRef.current?.revision ?? null) as string | null, replacesEdited: false }
     void (async () => {
       if (!snapshot.text.trim()) throw new Error("尚无识别文字；请先完成录音、导入录音或填写转写")
       let owner = id
@@ -617,31 +623,61 @@ export function MeetingPanel(props: {
         setMeetingId(createdId)
         meetingIdRef.current = createdId
       }
-      const savedText = await saveMeetingMaterials({ id: owner, text: snapshot.text, referenceNotes: snapshot.notes,
-        referenceName: snapshot.name, persistence: persistenceRef.current, silenceCut })
+      const saved = await saveMeetingMaterials({ id: owner, text: snapshot.text, referenceNotes: snapshot.notes,
+        referenceName: snapshot.name, persistence: persistenceRef.current, silenceCut, expectedRevision: snapshot.expectedRevision,
+        writeTranscript: transcriptDirtyRef.current || silenceCut, writeReference: referenceDirtyRef.current })
       if (!mountedRef.current || meetingIdRef.current !== owner) return
+      const savedText = formatLinesFromMeeting(saved.transcript, true)
       if (transcriptRef.current === snapshot.text) {
         transcriptRef.current = savedText
         transcriptDirtyRef.current = false
         setTranscript(savedText)
       }
-      snapshot.text = savedText
       referenceDirtyRef.current = referenceNotesRef.current !== snapshot.notes || referenceNameRef.current !== snapshot.name
+      if (!referenceDirtyRef.current) {
+        referenceNotesRef.current = saved.reference_notes ?? ""; setReferenceNotes(referenceNotesRef.current)
+        referenceNameRef.current = saved.reference_name ?? ""; setReferenceName(referenceNameRef.current)
+      }
+      snapshot.text = savedText; snapshot.notes = saved.reference_notes ?? ""; snapshot.name = saved.reference_name ?? ""
+      snapshot.expectedRevision = saved.minutes?.revision ?? null
+      snapshot.replacesEdited = !!saved.minutes?.edited_at
+      setMinutesDetails(saved.minutes ?? null); setMinutesMd(saved.minutes?.raw_md ?? "")
+      setMinutesStale(saved.minutes?.stale === true)
+      if (!transcriptDirtyRef.current && !referenceDirtyRef.current) {
+        restoredMaterials.current = { text: savedText, notes: snapshot.notes, template: snapshot.template }
+      }
       setReferenceStatus(referenceDirtyRef.current ? "笔记已修改，尚未保存" : "参考笔记已保存")
       const prepared = await persistenceRef.current.prepareMinutes(owner, {
         text: snapshot.text, reference_notes: snapshot.notes, reference_name: snapshot.name,
         template_md: snapshot.template || undefined, include_visual: snapshot.includeVisual,
+        expected_revision: snapshot.expectedRevision,
       })
       if (!mountedRef.current) return
       if (meetingIdRef.current !== owner || closePendingRef.current || !generatingRef.current) return
       setMinutesConfirmation({ meetingId: owner, ...snapshot, prepared })
     })().catch(cause => {
+      setFailedGenerationMeeting(meetingIdRef.current)
       generatingRef.current = false
       setBusy(false)
       setPendingGenerate(false)
       setError(cause instanceof Error ? cause.message : "未能保存材料或核对接收方，未开始生成纪要")
     })
   }, [])
+
+  function acceptMinutesSnapshot(saved: any, refreshMaterials: boolean) {
+    if (saved.id !== meetingIdRef.current) return
+    setMinutesDetails(saved.minutes ?? null); setMinutesMd(saved.minutes?.raw_md ?? "")
+    setMinutesStale(!!saved.minutes && (saved.minutes.stale || transcriptDirtyRef.current || referenceDirtyRef.current))
+    if (!refreshMaterials) return
+    if (!transcriptDirtyRef.current) {
+      transcriptRef.current = formatLinesFromMeeting(saved.transcript); setTranscript(transcriptRef.current)
+    }
+    if (!referenceDirtyRef.current) {
+      referenceNotesRef.current = saved.reference_notes ?? ""; setReferenceNotes(referenceNotesRef.current)
+      referenceNameRef.current = saved.reference_name ?? ""; setReferenceName(referenceNameRef.current)
+    }
+    restoredMaterials.current = { text: transcriptRef.current, notes: referenceNotesRef.current, template: templateMdRef.current }
+  }
 
   const cancelMinutesConfirmation = () => {
     setMinutesConfirmation(null)
@@ -656,7 +692,7 @@ export function MeetingPanel(props: {
     if (!companionConnectedRef.current || meetingIdRef.current !== request.meetingId ||
         transcriptRef.current !== request.text || referenceNotesRef.current !== request.notes ||
         referenceNameRef.current !== request.name || templateMdRef.current !== request.template ||
-        includeVisualRef.current !== request.includeVisual) {
+        includeVisualRef.current !== request.includeVisual || (minutesDetailsRef.current?.revision ?? null) !== request.expectedRevision) {
       cancelMinutesConfirmation()
       setError("会议材料或连接已变化。请重新查看接收方和发送范围。")
       return
@@ -676,6 +712,7 @@ export function MeetingPanel(props: {
       chrome.runtime.sendMessage({ type: "meeting.generate_minutes", v: 1, id, meeting_id: request.meetingId,
         text: request.text, reference_notes: request.notes, reference_name: request.name,
         template_md: request.template || undefined, include_visual: request.includeVisual, consent_token: request.prepared.consent_token,
+        expected_revision: request.expectedRevision,
         ...(request.prepared.material.visual_frames !== undefined
           ? { visual_frames_confirmed: request.prepared.material.visual_frames } : {}) }, reply => {
         if (chrome.runtime.lastError || reply?.ok === false || reply?.sent === false) reportUnconfirmed()
@@ -1118,7 +1155,7 @@ export function MeetingPanel(props: {
 
   const createMeeting = () => {
     if (capturing || busy) return
-    if (meetingIdRef.current && (transcriptDirtyRef.current || referenceDirtyRef.current)) {
+    if (meetingIdRef.current && (minutesDirty || transcriptDirtyRef.current || referenceDirtyRef.current)) {
       setError("请先保存当前会议的修改，再新建会议。"); return
     }
     const previousId = meetingIdRef.current, epoch = recordingEpochRef.current
@@ -1233,6 +1270,9 @@ export function MeetingPanel(props: {
   }
 
   requestCloseRef.current = () => {
+    if (minutesDirty) {
+      setView("minutes"); setError("请先保存或取消纪要编辑，再收起面板。"); return Promise.resolve(false)
+    }
     if (closePendingRef.current) return closePendingRef.current
     const pending = Promise.resolve().then(async () => {
       setClosing(true)
@@ -2575,11 +2615,12 @@ export function MeetingPanel(props: {
           onChange={event => { includeVisualRef.current = event.target.checked; setIncludeVisual(event.target.checked) }} />
         生成时包含画面证据（更完整但更慢）
       </label>
-      <button type="button" hidden={view === "materials" || view === "chapters" || capturing || (view === "transcript" && !transcript.trim())} disabled={busy || !ack || capturing || (!transcript.trim() && !meetingId)} onClick={generate} style={btnStyle(true)}>
+      <button type="button" hidden={view === "materials" || view === "chapters" || capturing || (view === "transcript" && !transcript.trim())} disabled={busy || minutesDirty || !ack || capturing || (!transcript.trim() && !meetingId)} onClick={generate} style={btnStyle(true)}>
         {pendingGenerate ? "生成中…" : minutesConfirmation ? "等待确认…" : generatingRef.current ? "核对材料与接收方…" : "生成会议纪要"}
       </button>
       {minutesConfirmation && <section aria-label="确认纪要发送范围" style={{ display: "grid", gap: 6, padding: 8, border: `1px solid ${tokens.border}`, borderRadius: 6 }}>
         <strong>确认纪要接收方</strong>
+        {minutesConfirmation.replacesEdited && <strong>生成成功后会覆盖当前已校订的纪要正文。</strong>}
         <span style={{ overflowWrap: "anywhere" }}>{minutesConfirmation.prepared.target.profile_name || minutesConfirmation.prepared.target.model_name} · {minutesConfirmation.prepared.target.base_url}</span>
         {minutesConfirmation.prepared.target.profile_name && <span>模型 {minutesConfirmation.prepared.target.model_name}</span>}
         <span>会发送逐字稿 {minutesConfirmation.prepared.material.transcript_chars} 字、纪要模板{minutesConfirmation.prepared.material.template_chars ? `（自定义 ${minutesConfirmation.prepared.material.template_chars} 字）` : "（默认）"}{minutesConfirmation.prepared.material.reference_chars ? `、参考笔记 ${minutesConfirmation.prepared.material.reference_chars} 字` : ""}。</span>
@@ -2591,20 +2632,28 @@ export function MeetingPanel(props: {
             {minutesConfirmation.template && <><strong>自定义模板</strong><div>{minutesConfirmation.template}</div></>}
           </div>
         </details>
-        <button type="button" style={btnStyle(true)} onClick={confirmMinutes}>确认发送并生成</button>
+        <button type="button" style={btnStyle(true)} onClick={confirmMinutes}>{minutesConfirmation.replacesEdited ? "确认发送并替换已校订纪要" : "确认发送并生成"}</button>
         <button type="button" style={btnStyle(false)} onClick={cancelMinutesConfirmation}>取消，保留文字</button>
       </section>}
 
       {error && (
         <div style={{ color: "#c44", fontSize: 12 }} role="alert">
           {error}
+          {failedGenerationMeeting && failedGenerationMeeting === meetingId && <button type="button" disabled={busy} onClick={() => {
+            setBusy(true)
+            void persistenceRef.current.request(failedGenerationMeeting, "meeting.get", "meeting.get_result").then(saved => {
+              if (mountedRef.current && saved.id === meetingIdRef.current) {
+                acceptMinutesSnapshot(saved, true); setFailedGenerationMeeting(null); setError(null)
+              }
+            }).catch(cause => setError(cause.message)).finally(() => { if (mountedRef.current) setBusy(false) })
+          }}>读取最新会议</button>}
         </div>
       )}
 
-      {view === "minutes" && minutesMd && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      {minutesMd && (
+        <div hidden={view !== "minutes"} style={{ display: view === "minutes" ? "flex" : "none", flexDirection: "column", gap: 6 }}>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <strong style={{ flex: 1, fontSize: 12 }}>会议纪要 · AI 草稿</strong>
+            <strong style={{ flex: 1, fontSize: 12 }}>{minutesDetails?.edited_at ? "会议纪要 · 已校订" : "会议纪要 · AI 草稿"}</strong>
             {minutesStale && <span data-testid="meeting-minutes-stale" role="status" style={{ color: tokens.warning, fontSize: 11 }}>材料已修改 · 纪要待更新</span>}
             <button type="button" onClick={copyMinutes} style={linkBtn}>
               复制
@@ -2613,7 +2662,12 @@ export function MeetingPanel(props: {
               发送到对话草稿
             </button>
           </div>
-          <MeetingMinutesDocument title={title} markdown={minutesMd} generated={minutesDetails?.generated_at}
+          {meetingId && minutesDetails?.revision && <MeetingMinutesEditor key={meetingId} meetingId={meetingId}
+            markdown={minutesMd} revision={minutesDetails.revision} disabled={busy || capturing || !companionConnected}
+            materialsDirty={transcriptDirtyRef.current || referenceDirtyRef.current} persistence={persistenceRef.current}
+            onGuard={setMinutesDirty} onTurn={index => { setView("transcript"); setReadingOriginal(true); setFocusTurn(index) }}
+            onSaved={acceptMinutesSnapshot} />}
+          <MeetingMinutesDocument meetingId={meetingId} title={title} markdown={minutesMd} generated={minutesDetails?.generated_at}
             sources={minutesDetails?.visual_sources} turns={turns}
             onFrame={source => { setView("materials"); setFrameFocus(old => ({ source, serial: (old?.serial ?? 0) + 1 })) }}
             onTurn={index => { setView("transcript"); setReadingOriginal(true); setFocusTurn(index) }} />
