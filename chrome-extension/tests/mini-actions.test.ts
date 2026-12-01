@@ -14,7 +14,9 @@ test('each quick action opens its intended page and only region actions require 
   assert.equal(page.pathname, '/tabs/workspace.html')
   assert.equal(page.searchParams.get('view'), 'meeting')
   assert.equal(page.searchParams.get('meeting'), meeting)
-  assert.throws(() => miniPagePath('mini_meeting', undefined, '../other'))
+  let invalidMeeting: unknown
+  try { miniPagePath('mini_meeting', undefined, '../other') } catch (error) { invalidMeeting = error }
+  assert.equal((invalidMeeting as Error | undefined)?.message, '会议编号无效')
   for (const action of ['ask', 'ocr', 'capture']) {
     assert.equal(miniPagePath('mini_' + action, ticket), 'tabs/mini.html?view=' + action + '#' + ticket)
     let invalid = false
