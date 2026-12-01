@@ -1,8 +1,14 @@
 # 版本与交付状态
 
-源码开发版本 **1.14.0（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.14.0（已于 2026-12-01 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.14.0 发布准备
+## 1.14.0 正式发布
+
+2026-12-01 发布。标签 `v1.14.0` 指向主线提交 [`d8587077`](https://github.com/nehcuh/cmspark/commit/d8587077ecd785f5125a6f21af809dd1f0aec28b)。[发布准备 PR #959](https://github.com/nehcuh/cmspark/pull/959) 的 13 项检查、[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/46673682188)、[三平台发布预演](https://github.com/nehcuh/cmspark/actions/runs/46673744074)和[六平台安装器预演](https://github.com/nehcuh/cmspark/actions/runs/46673765895)均通过。[正式 Release](https://github.com/nehcuh/cmspark/actions/runs/46679571233)和[同标签安装器](https://github.com/nehcuh/cmspark/actions/runs/46679734720)均从该提交构建。
+
+Windows x64 便携包与独立 Chrome ZIP 均通过全部归档成员的 CRC 校验。前者内置 AMD64 Node，Companion 中可定位纪要保存及 AI 校订接口。两份包的扩展清单均为 1.14.0，按清单追踪到的入口含会议编辑、双稿预览与配图布局。
+
+北京时间 2026-12-02 00:06 完成公开下载核验。19 项附件共 1,990,977,645 字节，各自的大小与 SHA-256 均与 GitHub 一致。总清单的 18 条记录与其余 18 项附件逐项匹配，覆盖 Windows、macOS 和 Linux 的 x64 与 ARM64 软件包，以及 Chrome 扩展。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.14.0) · [SHA-256 清单](https://github.com/nehcuh/cmspark/releases/download/v1.14.0/SHA256SUMS-INSTALLERS.txt)
 
 本次交付包括[会议纪要编辑、AI 问答与图文排版](https://github.com/nehcuh/cmspark/pull/956)和[桌面 Material 3 Expressive 改版](https://github.com/nehcuh/cmspark/pull/958)。会议校订覆盖双稿命中预览、原始转写核对、跨窗口保存与重开。桌面验收覆盖真实 Chrome、Windows 安装器与 150% 缩放的 WPF 浮窗，另有 Linux GTK 图形测试。macOS AppKit 视觉效果尚待实机核对。
 
