@@ -1,6 +1,10 @@
 # 版本与交付状态
 
-源码版本 **1.13.6（已于 2026-12-01 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.14.0（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+
+## 1.14.0 发布准备
+
+本次交付包括[会议纪要编辑、AI 问答与图文排版](https://github.com/nehcuh/cmspark/pull/956)和[桌面 Material 3 Expressive 改版](https://github.com/nehcuh/cmspark/pull/958)。会议校订覆盖双稿命中预览、原始转写核对、跨窗口保存与重开。桌面验收覆盖真实 Chrome、Windows 安装器与 150% 缩放的 WPF 浮窗，另有 Linux GTK 图形测试。macOS AppKit 视觉效果尚待实机核对。
 
 ## 1.13.6 正式发布
 
