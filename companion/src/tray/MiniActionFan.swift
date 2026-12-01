@@ -1,5 +1,11 @@
 import AppKit
 
+enum MiniAppearance {
+  static let accent = NSColor(srgbRed: 76/255, green: 58/255, blue: 192/255, alpha: 1)
+  static var primary: NSColor { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? .selectedControlColor : accent }
+  static var onPrimary: NSColor { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? .selectedControlTextColor : .white }
+}
+
 // A click opens the fan. Hover reveals the screenshot branch and a second click selects a leaf.
 final class MiniActionFan: NSPanel {
   private let canvas: MiniFanView
@@ -58,6 +64,7 @@ final class MiniFanView: NSView {
   private struct Item {
     let id: String, label: String
     let center: NSPoint
+    let origin: NSPoint
     let chip: NSRect
     let slice: NSBezierPath
     let child: Bool
@@ -67,19 +74,18 @@ final class MiniFanView: NSView {
   private var items: [Item] = []
   private var branchOpen = false
   private var hot: String?
-  private let mint = NSColor(srgbRed: 0.52, green: 0.93, blue: 0.75, alpha: 1)
-  private let graphite = NSColor(srgbRed: 0.10, green: 0.14, blue: 0.16, alpha: 0.98)
 
   init(frame: NSRect, anchor: NSPoint, sx: CGFloat, sy: CGFloat) {
     self.anchor = anchor
     super.init(frame: frame)
     // Mirror the two levels into the open quadrant of the orb's display.
-    func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
-      NSPoint(x: max(36, min(frame.width - 36, anchor.x + x * sx)),
-              y: max(15, min(frame.height - 15, anchor.y + y * sy)))
+    func point(_ x: CGFloat, _ y: CGFloat, width: CGFloat = 108) -> NSPoint {
+      let halfWidth = width / 2 + 2
+      return NSPoint(x: max(halfWidth, min(frame.width - halfWidth, anchor.x + x * sx)),
+                     y: max(19.5, min(frame.height - 19.5, anchor.y + y * sy)))
     }
-    let shot = point(96, 64)
-    func add(_ id: String, _ label: String, _ center: NSPoint, child: Bool = false) {
+    let shot = point(108, 64, width: 99)
+    func add(_ id: String, _ label: String, _ center: NSPoint, width: CGFloat = 108, child: Bool = false) {
       let origin = child ? shot : anchor
       let angle = atan2(center.y - origin.y, center.x - origin.x) * 180 / .pi
       let inner: CGFloat = child ? 35 : 26
@@ -89,18 +95,18 @@ final class MiniFanView: NSView {
       slice.appendArc(withCenter: origin, radius: outer, startAngle: angle-spread, endAngle: angle+spread)
       slice.appendArc(withCenter: origin, radius: inner, startAngle: angle+spread, endAngle: angle-spread, clockwise: true)
       slice.close()
-      let chip = NSRect(x: center.x-36, y: center.y-14, width: 72, height: 28)
-      items.append(Item(id: id, label: label, center: center, chip: chip, slice: slice, child: child))
+      let chip = NSRect(x: center.x-width/2, y: center.y-17.5, width: width, height: 35)
+      items.append(Item(id: id, label: label, center: center, origin: origin, chip: chip, slice: slice, child: child))
     }
-    add("chat", "快速对话", point(105, 2))
-    add("shot", sx > 0 ? "截图  ›" : "‹  截图", shot)
-    add("search", "资料搜索", point(64, 119))
-    add("meeting", "会议记录", point(28, 178))
-    add("todo", "抽取待办", point(210, 12), child: true)
-    add("ask", "询问图片", point(234, 65), child: true)
-    add("ocr", "识别文字", point(216, 122), child: true)
-    add("capture", "仅截图", point(160, 180), child: true)
-    add("delay", "延时截图", point(254, 180), child: true)
+    add("chat", "快速对话", point(113, 7, width: 105), width: 105)
+    add("shot", sx > 0 ? "截图  ›" : "‹  截图", shot, width: 99)
+    add("search", "资料搜索", point(72, 125, width: 113), width: 113)
+    add("meeting", "会议记录", point(44, 189, width: 116), width: 116)
+    add("todo", "抽取待办", point(244, 195), child: true)
+    add("ask", "询问图片", point(244, 152), child: true)
+    add("ocr", "识别文字", point(244, 109), child: true)
+    add("capture", "仅截图", point(244, 66), child: true)
+    add("delay", "延时截图", point(244, 23), child: true)
   }
 
   required init?(coder: NSCoder) { fatalError("MiniFanView is created programmatically") }
@@ -127,24 +133,32 @@ final class MiniFanView: NSView {
   }
 
   override func draw(_ dirtyRect: NSRect) {
+    let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
     for item in visibleItems {
-      let selected = item.id == hot || (item.id == "shot" && branchOpen)
-      (selected ? mint.withAlphaComponent(0.86) : graphite.withAlphaComponent(0.89)).setFill()
-      item.slice.fill()
-      NSColor.white.withAlphaComponent(0.20).setStroke()
-      item.slice.lineWidth = 1
-      item.slice.stroke()
+      let origin = item.origin
+      let stem = NSBezierPath()
+      stem.move(to: origin)
+      stem.curve(to: item.center, controlPoint1: origin,
+                 controlPoint2: NSPoint(x: origin.x + (item.center.x-origin.x)*0.28, y: origin.y + (item.center.y-origin.y)*0.62))
+      (highContrast ? NSColor.labelColor : NSColor(srgbRed: 0.52, green: 0.51, blue: 0.65, alpha: 1)).setStroke()
+      stem.lineWidth = 1.4
+      stem.stroke()
     }
     for item in visibleItems {
       let selected = item.id == hot || (item.id == "shot" && branchOpen)
-      let chip = NSBezierPath(roundedRect: item.chip, xRadius: 9, yRadius: 9)
-      (selected ? mint : graphite).setFill()
+      let chip = NSBezierPath(roundedRect: item.chip, xRadius: 13, yRadius: 13)
+      let colors: [String: (CGFloat,CGFloat,CGFloat)] = ["chat":(230,228,255),"shot":(236,230,255),
+         "search":(227,237,255),"meeting":(242,228,248)]
+      let tint = colors[item.id] ?? (248,246,255)
+      let surface = highContrast ? NSColor.windowBackgroundColor : NSColor(srgbRed:tint.0/255,green:tint.1/255,blue:tint.2/255,alpha:1)
+      (selected ? MiniAppearance.primary : surface).setFill()
       chip.fill()
-      NSColor.white.withAlphaComponent(0.35).setStroke()
+      (selected ? MiniAppearance.primary : (highContrast ? NSColor.labelColor : NSColor(srgbRed:0.65,green:0.64,blue:0.78,alpha:1))).setStroke()
+      chip.lineWidth = selected ? 2 : 1
       chip.stroke()
       let style: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-        .foregroundColor: selected ? graphite : NSColor.white
+        .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+        .foregroundColor: selected ? MiniAppearance.onPrimary : (highContrast ? NSColor.labelColor : NSColor(srgbRed:0.13,green:0.11,blue:0.21,alpha:1))
       ]
       let label = item.label as NSString
       let size = label.size(withAttributes: style)

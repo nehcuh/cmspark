@@ -200,7 +200,11 @@ try{
     $null=Center MiniSearch
     Check-OrbContainment 'expanded menu'
     $chipBounds=(Element MiniChat).Current.BoundingRectangle
-    Check-DipSize $chipBounds 72 28 $dpi 'action chip'
+    # WPF snaps the two edges independently; at fractional DPI the interval
+    # occupied by 105 x 35 DIP can be either adjacent physical pixel count.
+    $chipW = 105 * $dpi / 96; $chipH = 35 * $dpi / 96
+    Check (($chipBounds.Width -in @([Math]::Floor($chipW),[Math]::Ceiling($chipW))) -and
+           ($chipBounds.Height -in @([Math]::Floor($chipH),[Math]::Ceiling($chipH)))) 'incorrect Material action chip size'
     $expanded=$window.Current.BoundingRectangle
     $through=0
     foreach($x in @(([int]$expanded.Left+2),([int]$expanded.Right-3))){
@@ -249,9 +253,11 @@ try{
     $ball=Center MiniOrb
     Check ([MiniCheck]::SetCursorPos($ball.X,$ball.Y)) 'test cursor failed'
     [MiniCheck]::Press($hwnd);$pressed=$true
+    # UIA may still expose the cached chat edit rectangle after its window has
+    # collapsed. The native action receipt proves the 450ms hold actually fired.
+    Expect 'action:chat'
     $null=Center MiniChatInput
     [MiniCheck]::Release($hwnd);$pressed=$false
-    Expect 'action:chat'
     $null=Poll {(Element MiniChatInput).Current.HasKeyboardFocus}
     Key 0x1b
     $null=Poll {$window.Current.BoundingRectangle.Width -le ($startBounds.Width*1.2)}

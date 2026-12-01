@@ -64,9 +64,9 @@ enum MiniNativeTest {
           windowNumber:window.windowNumber, context:nil, eventNumber:0, clickCount:1, pressure:1)!)
       }
     }
-    for (x,y,capture) in [(210,12,true),(105,2,false),(64,119,false),(28,178,false),(234,65,true),(216,122,true),(160,180,true)] {
+    for (x,y,capture) in [(244,195,true),(113,7,false),(72,125,false),(44,189,false),(244,152,true),(244,109,true),(244,66,true)] {
       let open = clickOrb()
-      if capture { click(open,96,64); precondition(open.isVisible) }
+      if capture { click(open,108,64); precondition(open.isVisible) }
       click(open,CGFloat(x),CGFloat(y))
       precondition(!open.isVisible && panel.isVisible != capture)
       visible(true)
@@ -113,8 +113,8 @@ enum MiniNativeTest {
     delayed = true
     func openPicker() -> NSWindow {
       let open = clickOrb()
-      click(open,96,64)
-      click(open,254,180)
+      click(open,108,64)
+      click(open,244,23)
       guard let picker = app.windows.first(where: { $0.isVisible && $0.title == "CMspark Mini 选区" }) else { fatalError("missing delayed region picker") }
       precondition(!panel.isVisible && !open.isVisible)
       return picker

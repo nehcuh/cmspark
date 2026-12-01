@@ -42,14 +42,20 @@ class MiniOrb:
         self.button.set_size_request(SIZE, SIZE)
         self.button.get_accessible().set_name("CMspark Mini 操作菜单")
         self.button.set_tooltip_text("单击或右键打开操作 · 长按快速对话 · 拖动移动")
-        self.button.set_image(self.icon(icon) if os.path.exists(icon) else Gtk.Image.new_from_icon_name("mail-message-new-symbolic", Gtk.IconSize.BUTTON))
+        if os.path.exists(icon):
+            self.window.set_icon_from_file(icon)
+        mark = Gtk.DrawingArea()
+        mark.set_size_request(26, 26)
+        mark.connect("draw", self.draw_mark)
+        self.button.add(mark)
         self.window.add(self.button)
         style = Gtk.CssProvider()
-        style.load_from_data(b"""
+        high_contrast = "highcontrast" in (Gtk.Settings.get_default().get_property("gtk-theme-name") or "").lower()
+        style.load_from_data(b"#cmspark-mini { background: transparent; }" if high_contrast else b"""
             #cmspark-mini { background: transparent; }
-            #mini-orb { border-radius: 50%; padding: 4px; border: 1px solid #718c7b;
-                background: #151d2c; box-shadow: none; }
-            #mini-orb:hover, #mini-orb:focus { border-color: #68e4b0; }
+            #mini-orb { border-radius: 16px 22px 17px 22px; padding: 4px; border: 1px solid #6556c7; color: white;
+                background: #4c3ac0; box-shadow: none; }
+            #mini-orb:hover, #mini-orb:focus { border: 2px solid #e6dfff; }
         """)
         Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.menu = Gtk.Menu()
@@ -99,9 +105,19 @@ class MiniOrb:
                           GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.command)
 
     @staticmethod
-    def icon(path):
-        from gi.repository import GdkPixbuf
-        return Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 34, 34, True))
+    def draw_mark(widget, cr):
+        size = min(widget.get_allocated_width(), widget.get_allocated_height(), 26)
+        cr.translate((widget.get_allocated_width() - size) / 2, (widget.get_allocated_height() - size) / 2)
+        cr.scale(size / 24, size / 24)
+        Gdk.cairo_set_source_rgba(cr, widget.get_style_context().get_color(widget.get_state_flags()))
+        cr.set_line_width(2.3)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        for x, y in ((5, 5), (5, 19), (20, 12)):
+            cr.move_to(12, 12); cr.line_to(x, y); cr.stroke()
+            cr.arc(x, y, 2.3, 0, 2 * math.pi); cr.fill()
+        cr.move_to(12, 7.5); cr.line_to(16.5, 12); cr.line_to(12, 16.5); cr.line_to(7.5, 12)
+        cr.close_path(); cr.fill()
+        return False
 
     def add_item(self, menu, label, action):
         item = Gtk.MenuItem.new_with_label(label)

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 import test from "node:test"
 
+const swift = readFileSync(path.resolve("src/tray/MiniActionFan.swift"), "utf8")
 const source = readFileSync(path.resolve("src/host-use/win/scripts/mini-orb.ps1"), "utf8")
 
 function block(start: string, end: string): string {
@@ -20,13 +21,13 @@ test("#934 Windows idle orb and brand mark use the exact macOS DIP geometry", ()
   assert.match(source, /const double OrbSize = 46, Radius = OrbSize \/ 2;/)
   assert.match(source, /const double MenuWidth = 332, MenuHeight = 253, MenuMargin = 24;/)
   assert.match(source, /Width = Height = Radius \* 2;/)
-  assert.match(orb, /orb\.Width = orb\.Height = OrbSize;\s*orb\.Template = Pill\(OrbSize \/ 2\);/)
-  assert.match(orb, /orb\.Background = Ink\("#171F29"\);/)
+  assert.match(orb, /orb\.Width = orb\.Height = OrbSize;\s*orb\.Template = Pill\(new CornerRadius\(16, 22, 17, 22\)\);/)
+  assert.match(orb, /orb\.Background = Accent;/)
   assert.match(orb, /orb\.Content = BrandMark\(\);/)
   assert.equal(layout.match(/: 2 \* Radius/g)?.length, 2, "idle host width and height must both be 46 DIP")
 
   assert.match(brand, /new Canvas \{ Width = 24, Height = 24 \}/)
-  assert.match(brand, /Brush tint = Ink\("#4DE0AB"\);/)
+  assert.match(brand, /BrandMark\(\) \{ return BrandMark\(OnAccent\); \}/)
   assert.match(brand, /new Point\(5, 5\), new Point\(5, 19\), new Point\(20, 12\)/)
   assert.match(brand, /X2 = 12, Y2 = 12,[\s\S]*?StrokeThickness = 2\.3,/)
   assert.match(brand, /Oval\(4\.6, 4\.6, tint\), point\.X - 2\.3, point\.Y - 2\.3/)
@@ -39,19 +40,13 @@ test("#934 Windows action chips, labels and colors match MiniActionFan exactly",
   const action = block("void MakeAction(int i)", "static void Accessible")
   const highlight = block("void Highlight(string k)", "void OpenMenu(bool focus)")
 
-  assert.match(action, /new Button \{ Width = 72,\s*Height = 28,\s*Template = Pill\(9\),/)
-  assert.match(action, /caption\.FontSize = 12;\s*caption\.FontWeight = FontWeights\.SemiBold;/)
-  assert.match(action, /b\.Content = caption;/)
-  assert.doesNotMatch(action, /StackPanel|Glyphs|Segoe MDL2 Assets|Margin = new Thickness\(0, 0, 4, 0\)/)
-  assert.equal(source.match(/"识别文字"/g)?.length, 2, "visible and accessible OCR labels should use the macOS copy")
-  assert.doesNotMatch(source, /"OCR 识别"|"截图 OCR"/)
-
-  assert.match(highlight, /Background = on \? mint : graphite;/)
-  assert.match(highlight, /Foreground = on \? graphite : Brushes\.White;/)
-  assert.match(highlight, /BorderBrush = Ink\("#59FFFFFF"\);/)
-  assert.match(highlight, /Fill = on \? Ink\("#DB85EDBF"\) : Ink\("#E31A2429"\);/)
-  assert.match(highlight, /Stroke = Ink\("#33FFFFFF"\);/)
-  assert.match(source, /graphite = Ink\("#FA1A2429"\),\s*mint = Ink\("#85EDBF"\)/)
+  assert.match(action, /Width = widths\[i\],\s*Height = 35,/)
+  assert.match(action, /caption\.FontSize = 13;/)
+  assert.match(action, /Geometry\.Parse\(glyphs\[i\]\)/)
+  assert.match(source, /Theme\("#4C3AC0", SystemColors\.HighlightBrush\)/)
+  assert.match(highlight, /new Thickness\(active \? 2 : 1\)/)
+  assert.match(highlight, /slices\[item\]\.Fill = Brushes\.Transparent;/)
+  assert.match(swift, /srgbRed: 76\/255, green: 58\/255, blue: 192\/255/)
 })
 
 test("#934 Windows fan offsets, clamping and sector angles match MiniActionFan exactly", () => {
@@ -62,21 +57,22 @@ test("#934 Windows fan offsets, clamping and sector angles match MiniActionFan e
     .map(match => [match[1], Number(match[2]), Number(match[3])])
 
   assert.deepEqual(centers, [
-    ["chat", 105, 2],
-    ["shot", 96, 64],
-    ["search", 64, 119],
-    ["meeting", 28, 178],
-    ["todo", 210, 12],
-    ["ask", 234, 65],
-    ["ocr", 216, 122],
-    ["capture", 160, 180],
-    ["delay", 254, 180],
+    ["chat", 113, 7],
+    ["shot", 108, 64],
+    ["search", 72, 125],
+    ["meeting", 44, 189],
+    ["todo", 244, 195],
+    ["ask", 244, 152],
+    ["ocr", 244, 109],
+    ["capture", 244, 66],
+    ["delay", 244, 23],
   ])
+  for (const [, x, y] of centers) assert.ok(swift.includes(`point(${x}, ${y}`), `Swift fan missing ${x}, ${y}`)
   assert.match(layout, /Math\.Min\(MenuWidth, availableW\)/)
   assert.match(layout, /Math\.Min\(MenuHeight, availableH\)/)
   assert.match(layout, /double anchorMargin = \(menu \? MenuMargin : Radius\) \* scale;/)
-  assert.match(setCenter, /Math\.Max\(36, Math\.Min\(Width - 36, orbCenter\.X \+ x \* sx\)\)/)
-  assert.match(setCenter, /Math\.Max\(15, Math\.Min\(Height - 15, orbCenter\.Y \+ y \* sy\)\)/)
+  assert.match(setCenter, /Limit\(orbCenter\.X \+ x \* sx, halfWidth, Width - halfWidth\)/)
+  assert.match(setCenter, /Limit\(orbCenter\.Y \+ y \* sy, halfHeight, Height - halfHeight\)/)
   assert.match(layout, /Slice\(root \? orbCenter : centers\["shot"\], c, root \? 26 : 35,\s*\(root \? 9 : 10\) \* Math\.PI \/ 180\)/)
   assert.match(slice, /outer = Dist\(origin, center\) \+ 12;/)
   assert.doesNotMatch(layout, /\bfx\b|\bfy\b/, "fan coordinates must not be compressed by a separate scale factor")
