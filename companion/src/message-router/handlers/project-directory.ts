@@ -2,7 +2,7 @@ import * as path from "node:path"
 import type { ThreadManager } from "../../threads/thread-manager"
 import type { SecurityConfirmationDetails, SecurityConfirmationDecision } from "../../security-confirmation"
 import { MigrationError, type ThreadRootChange } from "../../capability/project-dir-migration"
-import { ProjectDirectoryService, type ProjectDirectoryServiceDeps } from "../../capability/project-directory-service"
+import { ProjectDirectoryService, type ProjectDirectoryServiceDeps, type ProjectDirectoryResult } from "../../capability/project-directory-service"
 import { pickFolderNative } from "../../obsidian/folder-picker"
 
 type Holder = {
@@ -82,28 +82,37 @@ export async function handleProjectDirectoryMessage(
   holder.pickFolder = ctx.pickFolder
   const id = typeof rest?.id === "string" ? rest.id : undefined
   const reply = (body: Record<string, unknown>) => ({ type: "project_directory.state", ...(id ? { id } : {}), ...body })
+  // get/status already answer with the flattened view. pick/use_builtin/confirm
+  // must use the same wire shape: the settings UI reads effective/source/migration
+  // at top level, so a nested {view:{…}} leaves it stuck on 尚未读取 / 来源：不可用.
+  const replyResult = (result: ProjectDirectoryResult) => {
+    const { view, ...rest } = result
+    // Result-level error/message must win over view.error (e.g. CONFIG_REVISION_CONFLICT
+    // must not be masked by an unrelated unavailable configured root).
+    return reply({ ...view, ...rest })
+  }
   const directory = productionService()
   try {
     if (type === "project_directory.get" || type === "project_directory.migration.status") return reply({ ok: true, ...directory.view() })
     if (type === "project_directory.pick" || type === "project_directory.use_builtin") {
       if (typeof rest?.config_revision !== "string" || !rest.config_revision || rest.config_revision.length > 128) {
-        return reply({ ok: false, error: "INVALID_CONFIG_REVISION", ...directory.view() })
+        return reply({ ...directory.view(), ok: false, error: "INVALID_CONFIG_REVISION" })
       }
       const result = type === "project_directory.pick"
         ? await directory.pick(rest.config_revision)
         : await directory.useBuiltin(rest.config_revision)
-      return reply(result)
+      return replyResult(result)
     }
     if (type === "project_directory.migration.confirm") {
       const stage = rest?.stage
       const migrationId = rest?.migration_id
       if ((stage !== "copy" && stage !== "switch" && stage !== "trash") || typeof migrationId !== "string" || !/^[0-9a-f-]{36}$/.test(migrationId) || !Number.isSafeInteger(rest?.revision)) {
-        return reply({ ok: false, error: "MIGRATION_CONFIRMATION_STALE", ...directory.view() })
+        return reply({ ...directory.view(), ok: false, error: "MIGRATION_CONFIRMATION_STALE" })
       }
       const result = await directory.confirm(migrationId, rest.revision, stage)
-      return reply(result)
+      return replyResult(result)
     }
-    return reply({ ok: false, error: "PROJECT_DIRECTORY_UNKNOWN", ...directory.view() })
+    return reply({ ...directory.view(), ok: false, error: "PROJECT_DIRECTORY_UNKNOWN" })
   } catch (error) {
     const code = error instanceof MigrationError ? error.code : "MIGRATION_IO_FAILED"
     return reply({ ok: false, error: code, message: error instanceof Error ? error.message : String(error) })
