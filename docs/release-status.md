@@ -1,6 +1,14 @@
 # 版本与交付状态
 
-源码版本 **1.13.5（已于 2026-12-01 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.13.6（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+
+## 1.13.6 发布准备
+
+2026-12-01 发布准备。包含两项修复：目录选择响应扁平化与迁移入口（[PR #952](https://github.com/nehcuh/cmspark/pull/952)）、会议纪要仅转写生成选项与超时引导（[PR #953](https://github.com/nehcuh/cmspark/pull/953)）。两个 PR 均经独立非作者复审并通过全部 CI 检查后合并。
+
+目录选择、恢复内置目录和迁移确认现在统一返回扁平状态，选择后立即显示有效路径与来源；操作错误优先于视图错误。纪要可选择仅基于录音转写生成，画面证据默认保留且需要用户明确关闭；纯转写纪要不会因未使用的画面文件变化误判过期。
+
+发布前验证：版本锁步 18 文件一致、发布快速质量门、扩展 2143 项测试与生产构建、OrbStack 隔离 Companion 全量测试与 settings-web 22 项；合并后主线 CI、三平台发布预演与六平台安装器预演通过后再打标签正式构建，并逐项核对 19 项附件与 SHA-256 清单。
 
 ## 1.13.5 正式发布
 
