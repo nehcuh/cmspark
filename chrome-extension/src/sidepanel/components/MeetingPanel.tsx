@@ -61,16 +61,15 @@ import type { SpeechAdapter } from "../voice/web-speech-adapter"
 import { confirmMeetingClose, createMeetingPersistence, saveMeetingMaterials, type PreparedMinutes } from "../voice/meeting-close"
 
 /** Format companion transcript lines for textarea (Speaker: text). */
-function formatLinesFromMeeting(transcript: any[], separator = "\n\n"): string {
+function formatLinesFromMeeting(transcript: any[], canonical = false): string {
   if (!Array.isArray(transcript)) return ""
-  return transcript
-    .map((l) => {
-      const t = typeof l?.text === "string" ? l.text : ""
-      const sp = typeof l?.speaker === "string" ? l.speaker.trim() : ""
-      return sp ? `${sp}: ${t}` : t
-    })
-    .filter(Boolean)
-    .join(separator)
+  const lines = transcript.map(l => {
+    const text = typeof l?.text === "string" ? l.text : ""
+    const speaker = typeof l?.speaker === "string" ? l.speaker : ""
+    const label = canonical ? speaker : speaker.trim()
+    return label ? `${label}: ${text}` : text
+  })
+  return canonical ? lines.join("\n").trim() : lines.filter(Boolean).join("\n\n")
 }
 
 type CapturePhase = "idle" | "starting" | "recording" | "processing" | "stopping"
@@ -628,7 +627,7 @@ export function MeetingPanel(props: {
         referenceName: snapshot.name, persistence: persistenceRef.current, silenceCut, expectedRevision: snapshot.expectedRevision,
         writeTranscript: transcriptDirtyRef.current || silenceCut, writeReference: referenceDirtyRef.current })
       if (!mountedRef.current || meetingIdRef.current !== owner) return
-      const savedText = formatLinesFromMeeting(saved.transcript, "\n").trim()
+      const savedText = formatLinesFromMeeting(saved.transcript, true)
       if (transcriptRef.current === snapshot.text) {
         transcriptRef.current = savedText
         transcriptDirtyRef.current = false
@@ -644,6 +643,9 @@ export function MeetingPanel(props: {
       snapshot.replacesEdited = !!saved.minutes?.edited_at
       setMinutesDetails(saved.minutes ?? null); setMinutesMd(saved.minutes?.raw_md ?? "")
       setMinutesStale(saved.minutes?.stale === true)
+      if (!transcriptDirtyRef.current && !referenceDirtyRef.current) {
+        restoredMaterials.current = { text: savedText, notes: snapshot.notes, template: snapshot.template }
+      }
       setReferenceStatus(referenceDirtyRef.current ? "笔记已修改，尚未保存" : "参考笔记已保存")
       const prepared = await persistenceRef.current.prepareMinutes(owner, {
         text: snapshot.text, reference_notes: snapshot.notes, reference_name: snapshot.name,
