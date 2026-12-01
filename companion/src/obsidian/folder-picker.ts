@@ -31,6 +31,33 @@ function escapeAppleScriptString(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')
 }
 
+/** `choose folder default location` must be an existing directory; a not-yet-created
+ *  workspace (e.g. ~/CMspark-project) cannot coerce to alias and raises -1700. Fall back
+ *  to the nearest existing ancestor, then the home directory. */
+export function macOSPickerInitialPath(initialPath?: string): string | undefined {
+  const raw = (initialPath || "").trim()
+  if (!raw) return undefined
+  let candidate = nodePath.resolve(raw)
+  for (let i = 0; i < 64; i += 1) {
+    try {
+      if (fs.statSync(candidate).isDirectory()) return candidate
+    } catch { /* keep walking up */ }
+    const parent = nodePath.dirname(candidate)
+    if (parent === candidate) break
+    candidate = parent
+  }
+  try {
+    const home = os.homedir()
+    if (fs.statSync(home).isDirectory()) return home
+  } catch { /* no usable default */ }
+  return undefined
+}
+
+function macOSDefaultLocationClause(initialPath?: string): string {
+  const safe = macOSPickerInitialPath(initialPath)
+  return safe ? ` default location (POSIX file "${escapeAppleScriptString(safe)}")` : ""
+}
+
 function psSingleQuote(s: string): string {
   return s.replace(/\r?\n/g, " ").replace(/'/g, "''")
 }
@@ -220,7 +247,7 @@ export function classifyMacOSPickError(e: any): { kind: "cancel" | "timeout" | "
 async function pickMacOSPlain(prompt: string, initialPath?: string): Promise<PickResult> {
   // `choose folder` returns an alias; `POSIX path of` yields the path (with a trailing slash).
   // Cancel → osascript exits non-zero with "User canceled" / error -128 in stderr.
-  const location = initialPath ? ` default location (POSIX file "${escapeAppleScriptString(initialPath)}")` : ""
+  const location = macOSDefaultLocationClause(initialPath)
   const script = `POSIX path of (choose folder with prompt "${escapeAppleScriptString(prompt)}"${location})`
   const { stdout } = await execFileP(OSASCRIPT_BIN, ["-e", script], { timeout: PICK_TIMEOUT_MS })
   const p = trimTrailingSlash(stdout)
@@ -231,7 +258,7 @@ async function pickMacOS(prompt: string, initialPath?: string): Promise<PickResu
   // #542: a companion daemon spawned in the background shows the dialog BEHIND the
   // user's windows; the pick then times out and the relay panel start dies silently.
   // First try binding the dialog to the frontmost app so it actually appears in front.
-  const location = initialPath ? ` default location (POSIX file "${escapeAppleScriptString(initialPath)}")` : ""
+  const location = macOSDefaultLocationClause(initialPath)
   const frontScript =
     `tell application (path to frontmost application as text) to ` +
     `POSIX path of (choose folder with prompt "${escapeAppleScriptString(prompt)}"${location})`

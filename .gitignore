@@ -86,3 +86,7 @@ dist-package/
 chrome-extension/.shot-dist/
 chrome-extension/.shot-out/
 .alma-snapshots
+
+# local dependency symlinks used by worktrees
+companion/node_modules
+chrome-extension/node_modules
