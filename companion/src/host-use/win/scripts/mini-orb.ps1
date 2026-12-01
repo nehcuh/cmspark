@@ -877,7 +877,9 @@ public class OrbWindow : Window {
     void OnMove(object sender, MouseEventArgs e) {
         if (!down)
             return;
-        Point p = AtScreen(e);
+        MoveAnchor(AtScreen(e));
+    }
+    void MoveAnchor(Point p) {
         int dx = Px(p.X) - press.X, dy = Px(p.Y) - press.Y;
         if (!moving && Math.Max(Math.Abs(dx), Math.Abs(dy)) < 6 * scale)
             return;
@@ -890,6 +892,9 @@ public class OrbWindow : Window {
         if (!down)
             return;
         e.Handled = true;
+        // WM_MOUSEMOVE can be coalesced before button-up. Commit the position of
+        // this release event while capture still belongs to the orb.
+        MoveAnchor(AtScreen(e));
         bool drag = moving;
         ResetGesture();
         if (drag) SavePosition();
