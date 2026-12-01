@@ -3,7 +3,12 @@ import type { FrameReporter } from "./meeting-frame-sampler"
 
 /** The picker must be opened by a fresh click after the asynchronous Companion checks. */
 export function chooseDesktopMeetingInput(signal: AbortSignal, includeMicrophone: boolean, source: Exclude<DesktopMeetingSurface, "browser">,
-  offer: (choose: () => void) => void) {
+  offer: (choose: () => void) => void,
+  /**
+   * Optional no-shared-audio fallback. The answer callback must be wired to real user
+   * clicks only: true confirms video + own microphone, false cancels for re-selection.
+   */
+  offerMicrophoneFallback?: (answer: (accepted: boolean) => void) => void) {
   return new Promise<DesktopMeetingMedia>((resolve, reject) => {
     const cancel = () => reject(new Error("capture_cancelled"))
     if (signal.aborted) { cancel(); return }
@@ -12,7 +17,20 @@ export function chooseDesktopMeetingInput(signal: AbortSignal, includeMicrophone
     offer(() => {
       if (chosen || signal.aborted) return
       chosen = true
-      openDesktopMeetingMedia(signal, includeMicrophone, { source }).then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel))
+      openDesktopMeetingMedia(signal, includeMicrophone, { source,
+        microphoneFallback: offerMicrophoneFallback ? fallbackSignal => new Promise<boolean>((answer, abort) => {
+          const cancelFallback = () => abort(new Error("capture_cancelled"))
+          if (fallbackSignal.aborted) { cancelFallback(); return }
+          fallbackSignal.addEventListener("abort", cancelFallback, { once: true })
+          let answered = false
+          offerMicrophoneFallback(accepted => {
+            if (answered || fallbackSignal.aborted) return
+            answered = true
+            fallbackSignal.removeEventListener("abort", cancelFallback)
+            answer(accepted)
+          })
+        }) : undefined,
+      }).then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel))
     })
   })
 }

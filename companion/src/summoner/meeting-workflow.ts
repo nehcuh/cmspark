@@ -3,6 +3,11 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   var meetingEnding=null,meetingWorkBusy=false,meetingFailure=null,meetingContinuous=null;
   var meetingReferenceName="",meetingCapture=null,meetingConsentResume=null,pendingMeetingSegment=null,meetingViewRev=0;
   var cancelMeetingMinutesConfirmation=null;
+  function meetingWindowRecording(on){
+    // Narrow native projection: only report whether a recording is active so the macOS Mini
+    // window can float above a shared desktop. Chrome/Windows have no such handler — no-op.
+    try{window.webkit?.messageHandlers?.meetingWindow?.postMessage({action:"recording",on:on===true})}catch(e){}
+  }
   function meetingVideoSourceLabel(source){
     return source==="monitor"?"整个桌面（系统选屏）":source==="window"?"指定窗口":source==="browser"?"浏览器标签页":"未知来源";
   }
@@ -23,7 +28,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   }
   function continuousMeetingLost(s,e){
     if(meetingContinuous!==s || s.lost)return;
-    s.lost=true;meetingFailure=e;
+    s.lost=true;meetingFailure=e;meetingWindowRecording(false);
     if(s.mode==="video")stopMeetingVideo(s).then(function(){if(lastMeetingId===s.owner)loadRecordingFiles(s.owner)});
     else loadRecordingFiles(s.owner);stopRecClock();s.capture&&s.capture.destroy();
     s.reject(e);meetingContinuous=null;meetingId="";setRecordingUi(false);meetingControls(meetingWorkBusy);
@@ -82,12 +87,12 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       (started.meeting.original_transcript||[]).forEach(function(line){if(line.segment_id)s.seen.add(line.segment_id)});
       s.capture=CMsparkMeetingPcm.createMeetingContinuousCapture({meetingId:s.owner,captureId:s.sid,epoch:s.epoch,engine:voiceSettings.sttEngine==="system"?"system":undefined,modelId:voiceSettings.localModelId||"medium",lang:$("meetingLanguage").value || "system",request:continuousMeetingRequest,
         acquireAudio:s.mode==="video"?function(){return acquireMeetingVideoAudio(s)}:undefined,
-        onStart:function(){if(meetingContinuous!==s)return;s.started=true;s.active=true;setRecordingUi(true);$("meetingRec").disabled=false;$("meetingMinutesBtn").disabled=false;startRecClock();$("meetingHint").textContent="持续采集中"+(s.mode==="video"&&s.surface?" · 实际来源："+meetingVideoSourceLabel(s.surface):"")},
-        onStopped:function(){if(meetingContinuous!==s)return;if(s.mode==="video")stopMeetingVideo(s);s.active=false;stopRecClock();$("meetingRec").disabled=true;$("meetingHint").textContent="已停止采集，正在排空此前音频"},
+        onStart:function(){if(meetingContinuous!==s)return;s.started=true;s.active=true;setRecordingUi(true);meetingWindowRecording(true);$("meetingRec").disabled=false;$("meetingMinutesBtn").disabled=false;startRecClock();$("meetingHint").textContent="持续采集中"+(s.mode==="video"&&s.surface?" · 实际来源："+meetingVideoSourceLabel(s.surface):"")},
+        onStopped:function(){if(meetingContinuous!==s)return;meetingWindowRecording(false);if(s.mode==="video")stopMeetingVideo(s);s.active=false;stopRecClock();$("meetingRec").disabled=true;$("meetingHint").textContent="已停止采集，正在排空此前音频"},
         onStatus:function(value){continuousMeetingStatus(s,value)},
         onError:function(code){continuousMeetingLost(s,s.videoError||new Error(CMsparkMeetingPcm.meetingCaptureErrorMessage(code)))},
         onEnd:function(value){
-          if(meetingContinuous!==s)return;s.active=false;stopRecClock();s.wanted=Math.max(s.wanted,value.committed_end||0);
+          if(meetingContinuous!==s)return;s.active=false;meetingWindowRecording(false);stopRecClock();s.wanted=Math.max(s.wanted,value.committed_end||0);
           Promise.all([syncContinuousMeeting(s),s.mode==="video"?stopMeetingVideo(s):null]).then(function(){
             if(meetingContinuous!==s)return;
             $("meetingCancel").hidden=true;$("meetingQueue").textContent=value.completion&&value.completion.outcome==="complete"?"已保存全部采集前缀":"已保存部分前缀；未处理范围已取消或录制提前停止";
@@ -288,6 +293,9 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     }
     $("meetingMinutesMaterial").textContent="将发送转写 "+material.transcript_chars+" 字"+(material.reference_chars?"、参考笔记 "+material.reference_chars+" 字"+(material.reference_name?"（"+material.reference_name+"）":""):"")+visual;
     sheet.hidden=false;
+    // The sheet is absolutely positioned inside the scrolling desk; a scrolled-down desk
+    // would leave the confirmation out of view. Bring it back to the top so it is visible.
+    $("meetingDesk").scrollTop=0;
     return new Promise(function(resolve){
       function finish(confirmed){
         sheet.hidden=true;send.onclick=null;cancel.onclick=null;cancelMeetingMinutesConfirmation=null;resolve(confirmed);
@@ -317,7 +325,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     }catch(e){meetingProblem(e);$("meetingHint").textContent="纪要生成失败"}
     finally{meetingWorkBusy=false;meetingControls(false)}
   }
-  $("meetingCancel").onclick=function(){var s=meetingContinuous;if(!s)return;if(!s.capture){continuousMeetingLost(s,new Error("开始已取消"));return}s.active=false;stopRecClock();s.capture.abort()};
+  $("meetingCancel").onclick=function(){meetingWindowRecording(false);var s=meetingContinuous;if(!s)return;if(!s.capture){continuousMeetingLost(s,new Error("开始已取消"));return}s.active=false;stopRecClock();s.capture.abort()};
   $("meetingReferenceImport").onclick=function(){if(!meetingWorkBusy)$("meetingReferenceFile").click()};
   $("meetingReferenceFile").onchange=async function(){
     var file=this.files&&this.files[0];this.value="";if(!file || meetingWorkBusy)return;

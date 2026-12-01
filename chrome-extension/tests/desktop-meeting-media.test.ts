@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { openDesktopMeetingMedia } from "../src/sidepanel/voice/desktop-meeting-media"
+import { openDesktopMeetingMedia, DesktopMeetingCaptureError, desktopMeetingFailureCode, desktopMeetingSystemAudioNote } from "../src/sidepanel/voice/desktop-meeting-media"
 import { recordingStore, type ScreenRecording } from "../src/sidepanel/voice/workbench-recording-store"
 import type { FrameCaptureStatus } from "../src/sidepanel/voice/meeting-frame-sampler"
 
@@ -88,6 +88,19 @@ async function rejects(promise: Promise<unknown>, expected: RegExp) {
   assert.match(reason.message, expected)
 }
 
+async function rejectsCode(promise: Promise<unknown>, code: string) {
+  const reason = await promise.then(() => assert.fail("expected capture to reject"), error => error)
+  assert.ok(reason instanceof DesktopMeetingCaptureError, `expected a typed DesktopMeetingCaptureError, got: ${reason}`)
+  assert.equal(reason.code, code)
+  return reason
+}
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
 function mediaTest(name: string, run: (restore: Array<() => void>) => Promise<void>) {
   test(name, async () => {
     const restore: Array<() => void> = []
@@ -105,6 +118,7 @@ mediaTest("desktop meeting records the selected external window and mix, and let
   assert.equal(request.displaySurface, "monitor")
   assert.equal(request.monitorTypeSurfaces, "include")
   assert.equal(media.surface, "window", "the actual picker result is not replaced by the monitor preference")
+  assert.equal(media.audioSource, "shared+microphone")
   assert.deepEqual(h.wiredInputs, [h.shared, h.mic])
   assert.equal(h.gain.gain.value, 0.5)
   const [asr] = media.audio.getAudioTracks()
@@ -255,4 +269,192 @@ mediaTest("cancelled desktop picker releases a later successful selection withou
   assert.equal(h.video.readyState, "ended")
   assert.equal(h.shared.readyState, "ended")
   assert.equal(h.micOpens(), 0)
+})
+
+mediaTest("listen-only audioSource is honestly shared-only", async t => {
+  const h = fixture(t, { surface: "monitor" })
+  const media = await openDesktopMeetingMedia(new AbortController().signal, false)
+  assert.equal(media.audioSource, "shared")
+  media.close()
+})
+
+mediaTest("owner cancellation before the picker is typed cancel, not a generic selection failure", async t => {
+  const h = fixture(t)
+  const owner = new AbortController()
+  owner.abort()
+  const error = await rejectsCode(openDesktopMeetingMedia(owner.signal), "cancel")
+  assert.equal(desktopMeetingFailureCode(error), "capture_cancelled")
+  assert.equal(h.pickerOpens(), 0)
+  assert.equal(h.micOpens(), 0)
+})
+
+mediaTest("an aborted picker request is typed cancel", async t => {
+  const h = fixture(t)
+  h.devices.getDisplayMedia = async () => { throw new DOMException("aborted", "AbortError") }
+  const error = await rejectsCode(openDesktopMeetingMedia(new AbortController().signal), "cancel")
+  assert.equal(desktopMeetingFailureCode(error), "capture_cancelled")
+  assert.equal(h.micOpens(), 0)
+})
+
+mediaTest("a denied picker is typed denied and maps to desktop_permission_denied", async t => {
+  const h = fixture(t)
+  h.devices.getDisplayMedia = async () => { throw new DOMException("denied", "NotAllowedError") }
+  const error = await rejectsCode(openDesktopMeetingMedia(new AbortController().signal), "denied")
+  assert.equal(desktopMeetingFailureCode(error), "desktop_permission_denied")
+  assert.equal(h.micOpens(), 0)
+  assert.deepEqual(h.stored, [])
+})
+
+mediaTest("missing shared sound without any fallback is typed no_shared_audio", async t => {
+  const h = fixture(t, { shared: false })
+  const error = await rejectsCode(openDesktopMeetingMedia(new AbortController().signal, false), "no_shared_audio")
+  assert.equal(desktopMeetingFailureCode(error), "desktop_no_shared_audio")
+  assert.equal(h.micOpens(), 0)
+  assert.equal(h.video.readyState, "ended")
+  assert.deepEqual(h.stored, [])
+})
+
+mediaTest("a missing microphone track is typed no_media", async t => {
+  const h = fixture(t, { mic: false })
+  const error = await rejectsCode(openDesktopMeetingMedia(new AbortController().signal), "no_media")
+  assert.equal(desktopMeetingFailureCode(error), "desktop_no_media")
+  assert.equal(h.micOpens(), 1)
+  assert.deepEqual(h.stored, [])
+})
+
+mediaTest("an unsupported source preference is typed no_media before any device request", async t => {
+  const h = fixture(t)
+  const error = await rejectsCode(openDesktopMeetingMedia(new AbortController().signal, false, { source: "application" as "monitor" }), "no_media")
+  assert.equal(desktopMeetingFailureCode(error), "desktop_no_media")
+  assert.equal(h.pickerOpens(), 0)
+})
+
+mediaTest("an already-ended selection is typed source_lost", async t => {
+  const h = fixture(t)
+  h.video.readyState = "ended"
+  const error = await rejectsCode(openDesktopMeetingMedia(new AbortController().signal, false), "source_lost")
+  assert.equal(desktopMeetingFailureCode(error), "desktop_source_lost")
+  assert.match(error.message, /断开/)
+})
+
+mediaTest("source loss while waiting for the microphone aborts with a source_lost typed failure", async t => {
+  const h = fixture(t)
+  const micRequested = deferred()
+  h.devices.getUserMedia = () => { micRequested.resolve(); return new Promise(() => {}) }
+  const opening = openDesktopMeetingMedia(new AbortController().signal)
+  await micRequested.promise
+  h.shared.dispatchEvent(new Event("mute"))
+  const error = await rejectsCode(opening, "source_lost")
+  assert.match(error.message, /暂停/)
+  assert.equal(h.video.readyState, "ended")
+})
+
+mediaTest("no shared sound: an explicit mic-only click records video plus exactly one microphone, honestly labelled", async t => {
+  const h = fixture(t, { shared: false, surface: "monitor" })
+  let offers = 0
+  const media = await openDesktopMeetingMedia(new AbortController().signal, true, {
+    microphoneFallback: async () => { offers++; return true },
+  })
+  assert.equal(offers, 1)
+  assert.equal(h.pickerOpens(), 1, "the display picker is never reopened")
+  assert.equal(h.micOpens(), 1, "exactly one getUserMedia — no double microphone open")
+  assert.equal(media.audioSource, "microphone", "audioSource must not claim shared sound")
+  assert.equal(media.surface, "monitor")
+  assert.deepEqual(h.wiredInputs, [h.mic])
+  assert.equal(h.gain.gain.value, 1)
+  const row = await media.startRecording("meeting-fallback", () => {
+    assert.deepEqual(h.recorderInput()?.getTracks(), [h.video, h.mixed])
+    media.close("stop")
+  })
+  assert.equal(row.state, "complete")
+  assert.ok([h.video, h.mic, h.mixed].every(track => track.readyState === "ended"))
+})
+
+mediaTest("an explicit mic-only click also governs when the mic checkbox was off — never a silent expansion", async t => {
+  const h = fixture(t, { shared: false })
+  const media = await openDesktopMeetingMedia(new AbortController().signal, false, {
+    microphoneFallback: async () => true,
+  })
+  assert.equal(h.micOpens(), 1)
+  assert.equal(media.audioSource, "microphone")
+  assert.deepEqual(h.wiredInputs, [h.mic])
+  media.close()
+})
+
+mediaTest("declining the mic-only fallback is typed cancel for re-selection and opens no microphone", async t => {
+  const h = fixture(t, { shared: false })
+  const error = await rejectsCode(openDesktopMeetingMedia(new AbortController().signal, true, {
+    microphoneFallback: async () => false,
+  }), "cancel")
+  assert.equal(desktopMeetingFailureCode(error), "capture_cancelled")
+  assert.equal(h.micOpens(), 0)
+  assert.equal(h.video.readyState, "ended")
+  assert.deepEqual(h.stored, [])
+})
+
+mediaTest("the fallback never opens a microphone before the user answers; a late click after cancellation stays inert", async t => {
+  const h = fixture(t, { shared: false })
+  const offered = deferred()
+  let answer!: (accepted: boolean) => void
+  const owner = new AbortController()
+  const opening = openDesktopMeetingMedia(owner.signal, true, {
+    microphoneFallback: () => new Promise<boolean>(resolve => { answer = resolve; offered.resolve() }),
+  })
+  await offered.promise
+  assert.equal(h.micOpens(), 0, "no getUserMedia without a real answer")
+  owner.abort()
+  await rejectsCode(opening, "cancel")
+  assert.equal(h.video.readyState, "ended")
+  answer(true)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(h.micOpens(), 0, "a stale late click cannot open the microphone")
+})
+
+mediaTest("shared sound never triggers the mic-only fallback", async t => {
+  const h = fixture(t)
+  let offers = 0
+  const media = await openDesktopMeetingMedia(new AbortController().signal, true, {
+    microphoneFallback: async () => { offers++; return true },
+  })
+  assert.equal(offers, 0)
+  assert.equal(media.audioSource, "shared+microphone")
+  assert.equal(h.micOpens(), 1)
+  media.close()
+})
+
+mediaTest("the Linux computer-sound fallback keeps priority over the mic-only offer", async t => {
+  const h = fixture(t, { shared: false, surface: "monitor" })
+  let offers = 0
+  const media = await openDesktopMeetingMedia(new AbortController().signal, false, {
+    missingSharedAudio: async () => new Stream([h.shared]) as unknown as MediaStream,
+    microphoneFallback: async () => { offers++; return true },
+  })
+  assert.equal(offers, 0, "parec computer sound is not replaced by a microphone offer")
+  assert.equal(media.audioSource, "shared")
+  assert.deepEqual(h.wiredInputs, [h.shared])
+  assert.equal(h.micOpens(), 0)
+  media.close()
+})
+
+test("macOS system-audio note is explicit; other platforms keep the shared-audio guidance", () => {
+  const note = desktopMeetingSystemAudioNote("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
+  assert.ok(note, "macOS must carry an explicit no-system-audio note")
+  assert.match(note!, /macOS/)
+  assert.match(note!, /系统声音/)
+  assert.match(note!, /仅画面\+我的麦克风/)
+  assert.equal(desktopMeetingSystemAudioNote("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), null)
+  assert.equal(desktopMeetingSystemAudioNote("Mozilla/5.0 (X11; Linux x86_64)"), null)
+  assert.equal(desktopMeetingSystemAudioNote(undefined), null)
+})
+
+test("desktopMeetingFailureCode maps every typed cause and keeps unknown failures generic", () => {
+  assert.equal(desktopMeetingFailureCode(new DesktopMeetingCaptureError("cancel", "x")), "capture_cancelled")
+  assert.equal(desktopMeetingFailureCode(new DesktopMeetingCaptureError("denied", "x")), "desktop_permission_denied")
+  assert.equal(desktopMeetingFailureCode(new DesktopMeetingCaptureError("no_shared_audio", "x")), "desktop_no_shared_audio")
+  assert.equal(desktopMeetingFailureCode(new DesktopMeetingCaptureError("no_media", "x")), "desktop_no_media")
+  assert.equal(desktopMeetingFailureCode(new DesktopMeetingCaptureError("source_lost", "x")), "desktop_source_lost")
+  assert.equal(desktopMeetingFailureCode(new Error("capture_cancelled")), "capture_cancelled")
+  assert.equal(desktopMeetingFailureCode(new Error("desktop_source_lost")), "desktop_source_lost")
+  assert.equal(desktopMeetingFailureCode(new Error("其他失败")), "desktop_selection_failed")
+  assert.equal(desktopMeetingFailureCode("boom"), "desktop_selection_failed")
 })

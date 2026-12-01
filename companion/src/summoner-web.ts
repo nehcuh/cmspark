@@ -1504,7 +1504,9 @@ body{
 .meeting-actions{
   display:flex;flex-wrap:wrap;flex-shrink:0;gap:8px;padding:8px 12px 12px;
   border-top:1px solid var(--line);
+  position:sticky;bottom:0;z-index:5;background:var(--paper);
 }
+#meetingCancel{color:#b91c1c}
 .meeting-actions button{
   min-height:36px;padding:6px 12px;border-radius:8px;border:0;cursor:pointer;font:inherit;
   background:var(--canvas);color:var(--text);
@@ -1883,7 +1885,7 @@ ${QUICK_CHAT_CSS}
     <div id="meetingEvidence" hidden></div>
     <div class="meeting-actions">
       <button type="button" id="meetingRec" aria-pressed="false">开始录制</button>
-      <button type="button" id="meetingCancel" hidden>取消未处理音频</button>
+      <button type="button" id="meetingCancel" hidden title="立即停止采集并放弃尚未处理的音频；正常结束请用「结束录制」">紧急停止（放弃未处理音频）</button>
       <button type="button" id="meetingMinutesBtn" hidden>生成会议纪要</button>
     </div>
     <section class="privacy-sheet" id="meetingMinutesConfirm" aria-labelledby="meetingMinutesConfirmTitle" hidden>

@@ -2,7 +2,7 @@ import { claimWorkbenchCapture } from "./workbench-capture-owner"
 import { createMeetingContinuousCapture } from "./meeting-continuous-capture"
 import { createMeetingRuntimeChannel } from "./meeting-runtime-channel"
 import { createDesktopMeetingInput } from "./meeting-desktop-input"
-import type { DesktopMeetingMedia } from "./desktop-meeting-media"
+import { desktopMeetingFailureCode, type DesktopMeetingMedia } from "./desktop-meeting-media"
 import type { FrameReporter } from "./meeting-frame-sampler"
 
 /** One explicit plugin Begin. Current-connection capability precedes record/mic admission. */
@@ -48,7 +48,9 @@ export function createPanelMeetingCapture(options: {
         try { await desktop.select() }
         catch (error) {
           if (!stale()) options.desktop!.report(error instanceof Error ? error.message : "无法获取桌面或声音")
-          throw new Error(stale() ? stopCode : "desktop_selection_failed")
+          // Typed selection failures keep their cause: cancel / denied / no_shared_audio /
+          // no_media / source_lost. Only truly unknown failures stay generic.
+          throw new Error(stale() ? stopCode : desktopMeetingFailureCode(error))
         }
         if (stale()) throw new Error(stopCode)
       }
