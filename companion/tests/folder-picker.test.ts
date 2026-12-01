@@ -125,6 +125,23 @@ test("classifyMacOSPickError: cancel / timeout / denied / other", async () => {
   assert.match(classifyMacOSPickError({ killed: true }).message, /其它窗口后面|重试/)
 })
 
+test("macOS picker default location never points at a not-yet-created folder (-1700)", async () => {
+  const { macOSPickerInitialPath } = await import("../src/obsidian/folder-picker")
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "picker-initial-"))
+  try {
+    const missing = path.join(base, "CMspark-project", "nested")
+    assert.equal(macOSPickerInitialPath(missing), base)
+    assert.equal(macOSPickerInitialPath(base), base)
+    assert.equal(macOSPickerInitialPath(""), undefined)
+    assert.equal(macOSPickerInitialPath(undefined), undefined)
+    const raw = fs.readFileSync(path.join("src", "obsidian", "folder-picker.ts"), "utf8")
+    assert.match(raw, /macOSDefaultLocationClause\(initialPath\)/)
+    assert.doesNotMatch(raw, /default location \(POSIX file "\$\{escapeAppleScriptString\(initialPath\)\}"\)/)
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
 // grok NIT: killed with the full script echoed in the message must still classify as timeout
 test("classifyMacOSPickError: killed + full command line in message => timeout", async () => {
   const { classifyMacOSPickError } = await import("../src/obsidian/folder-picker")

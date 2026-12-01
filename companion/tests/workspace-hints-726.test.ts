@@ -48,7 +48,7 @@ test("#726 hinted picker rejects missing owner/current session and malformed cor
 function nativeHelper(platform: string) {
   const calls: any[] = [], exports: any = {}; let cancel = false
   const child = async (exe: string, args: string[], options: any) => { calls.push({ exe, args, options }); if (cancel) throw { code: 3 }; return { stdout: "/actual/chosen/" } }
-  const imports: any = { child_process: { execFile: {} }, util: { promisify: () => child }, fs: { existsSync: () => false, writeFileSync() {}, unlinkSync() {} }, os: { tmpdir: () => "/owned" }, path,
+  const imports: any = { child_process: { execFile: {} }, util: { promisify: () => child }, fs: { existsSync: () => false, statSync: () => ({ isDirectory: () => true }), writeFileSync() {}, unlinkSync() {} }, os: { tmpdir: () => "/owned", homedir: () => "/owned-home" }, path,
     "../platform": { isMacOS: () => platform === "darwin", isLinux: () => platform === "linux", isWindows: () => platform === "win32" }, "../process-path": { OSASCRIPT_BIN: "/inert/osascript" } }
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(src, "obsidian/folder-picker.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
     { exports, require: (id: string) => { assert.ok(Object.hasOwn(imports, id), id); return imports[id] }, Buffer, process: { pid: 1, env: {} } })
@@ -59,7 +59,7 @@ test("#726 Windows initial path is escaped literal and original OK guard/timeout
   assert.ok(script.includes("$d.SelectedPath = 'C:\\a''b 中文'")); assert.match(script, /DialogResult\]::OK -and \$d.SelectedPath/)
   f.cancel(); assert.equal((await f.exports.pickFolderNative("prompt", "C:\\dir")).error, "cancelled"); assert.equal(f.calls.length, 1); assert.equal(f.calls[0].options.timeout, 120000)
 })
-test("#726 macOS/Linux pre-navigation uses fixed original backends; no existence probe", async () => {
+test("#726 macOS/Linux pre-navigation uses fixed original backends; macOS default location must be an existing directory", async () => {
   const m = nativeHelper("darwin"); assert.equal((await m.exports.pickFolderNative("prompt", "/中文/a\"b")).path, "/actual/chosen")
   assert.ok(m.calls[0].args[1].includes('default location (POSIX file')); assert.equal(m.calls[0].options.timeout, 120000)
   const l = nativeHelper("linux"); await l.exports.pickFolderNative("prompt", "/中文/dir"); assert.ok(l.calls[0].args.includes("--filename=/中文/dir/"))

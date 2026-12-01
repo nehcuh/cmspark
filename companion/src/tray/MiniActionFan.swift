@@ -182,6 +182,7 @@ final class MiniRegionSelection {
     }
     let active = panels.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? panels.first
     active?.makeKey()
+    NSCursor.crosshair.set()
   }
 
   func close() {
@@ -190,6 +191,7 @@ final class MiniRegionSelection {
       panel.close()
     }
     panels.removeAll()
+    NSCursor.arrow.set()
   }
 
   private final class RegionPanel: NSPanel {
@@ -203,6 +205,19 @@ final class MiniRegionSelection {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+    // The tray is a background agent; cursor rects alone do not switch the pointer
+    // while the app is inactive. A tracking area forces the crosshair on hover so the
+    // delayed capture feels like the system's immediate region picker.
+    override func updateTrackingAreas() {
+      super.updateTrackingAreas()
+      if let old = trackingArea { removeTrackingArea(old) }
+      let area = NSTrackingArea(rect: bounds, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: self, userInfo: nil)
+      addTrackingArea(area)
+      trackingArea = area
+    }
+    override func mouseEntered(with event: NSEvent) { NSCursor.crosshair.set() }
+    override func mouseExited(with event: NSEvent) { NSCursor.arrow.set() }
+    private var trackingArea: NSTrackingArea?
     override func cancelOperation(_ sender: Any?) { finish?(nil) }
     override func rightMouseDown(with event: NSEvent) { finish?(nil) }
     override func mouseDown(with event: NSEvent) { start = convert(event.locationInWindow, from: nil) }

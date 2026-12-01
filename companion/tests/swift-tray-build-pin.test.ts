@@ -8,7 +8,7 @@ import * as vm from "node:vm"
 import { buildSync } from "esbuild"
 
 // The historical, non-bundled development pin from swift-tray-bridge.ts.
-const developmentPin = "bc365f768dc26d881d1d724ac2b6e65af69244263fa75582b1453b419ce85044"
+const developmentPin = "a407cac64a6e2765ed0b8e65c51a0999e5a1f46827472030bcf3768e2c3d3eae"
 const payload = Buffer.from("owned inert Swift tray bytes; never executed\n")
 const payloadPin = crypto.createHash("sha256").update(payload).digest("hex")
 const pinPrefix = "CMSPARK_SWIFT_TRAY_SHA256_V1:"
