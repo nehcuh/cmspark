@@ -1,16 +1,20 @@
 # 版本与交付状态
 
-源码开发版本 **1.13.5（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.13.5（已于 2026-12-01 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.13.5 发布准备
+## 1.13.5 正式发布
 
-2026-12-01 发布准备。包含三项修复：会议整屏共享失败分类与固定停止/生成入口（[PR #948](https://github.com/nehcuh/cmspark/pull/948)）、macOS 快速对话原生窗口不再新开 Chrome（[PR #949](https://github.com/nehcuh/cmspark/pull/949)）、Mini 延时截图十字光标与 macOS 目录选择 -1700（[PR #950](https://github.com/nehcuh/cmspark/pull/950)）。三个 PR 均经独立非作者复审并通过全部 CI 检查后合并。
+2026-12-01 发布。标签 `v1.13.5` 指向主线提交 `b86a37b9`。[PR #951](https://github.com/nehcuh/cmspark/pull/951) 的 13 项检查、合并后[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/46586928597)、[三平台发布预演](https://github.com/nehcuh/cmspark/actions/runs/46586989783)与[六平台安装器预演](https://github.com/nehcuh/cmspark/actions/runs/46586995508)均通过。[正式 Release 构建](https://github.com/nehcuh/cmspark/actions/runs/46590635044)与[同标签安装器构建](https://github.com/nehcuh/cmspark/actions/runs/46590685983)通过。
+
+已逐项核对 **19 项公开附件**的本机字节数、SHA-256 与 GitHub 摘要（18/18 一致），覆盖 macOS、Windows、Linux 的 x64 和 ARM64 安装包以及 Chrome 扩展；`SHA256SUMS-INSTALLERS.txt` 的 18 条记录与其余 18 项附件逐项一致。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.13.5) · [SHA-256 清单](https://github.com/nehcuh/cmspark/releases/download/v1.13.5/SHA256SUMS-INSTALLERS.txt)
+
+包含三项修复：会议整屏共享失败分类与固定停止/生成入口（[PR #948](https://github.com/nehcuh/cmspark/pull/948)）、macOS 快速对话原生窗口不再新开 Chrome（[PR #949](https://github.com/nehcuh/cmspark/pull/949)）、Mini 延时截图十字光标与 macOS 目录选择 -1700（[PR #950](https://github.com/nehcuh/cmspark/pull/950)）。三个 PR 均经独立非作者复审并通过全部 CI 检查后合并。
 
 会议整屏共享现在区分用户取消、权限拒绝、无共享音轨、无媒体与来源丢失；无系统音轨时仅在用户明确同意后单次改用麦克风，不静默扩采；停止与生成入口固定可见，macOS 录制窗口浮层。macOS 快速对话使用原生 WKWebView，保留线程/Cookie/关闭清理并补看门狗与重开排队。延时截图框选强制十字光标并在退出恢复；目录选择默认位置只用已存在目录。
 
 发布快速质量门首次运行时拦截了新公布的 cross-spawn critical 公告（GHSA-ghv9-86vm-4v8m）；已对 cross-spawn、hono、@hono/node-server、fast-uri、ip-address 做 semver 兼容性安全升级后重跑通过。剩余 fflate（无修复）与 uuid（需 node-notifier 破坏性大版本）为 moderate，不在 `--audit-level=high` 门槛内，记录待后续处理。
 
-发布前验证：版本锁步 18 文件一致、发布快速质量门、扩展 2143 项测试与生产构建、OrbStack 隔离 Companion 全量测试（0 失败）与 settings-web 22 项；合并后主线 CI、三平台发布预演与六平台安装器预演通过后再打标签正式构建，并逐项核对 19 项附件与 SHA-256 清单。
+发布前验证：版本锁步 18 文件一致、发布快速质量门、扩展 2143 项测试与生产构建、OrbStack 隔离 Companion 全量测试（0 失败）与 settings-web 22 项；合并后主线 CI、三平台发布预演与六平台安装器预演通过后打标签正式构建。真实 Chrome 系统选择器、macOS ScreenCaptureKit 与原生窗口手感、Linux parec 实机行为仍需平台手测。
 
 ## 1.13.4 正式发布
 
