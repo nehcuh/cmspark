@@ -717,17 +717,21 @@ export async function handleMeetingMessage(
         (msg.template_md !== undefined && typeof msg.template_md !== "string")) {
       return err("invalid_material", "转写、参考笔记和纪要模板必须为文本", { id })
     }
+    if (msg.include_visual !== undefined && typeof msg.include_visual !== "boolean") {
+      return err("invalid_material", "include_visual 必须为布尔值", { id })
+    }
     if (id && minutesInFlight.has(id)) return err("generation_busy", "该会议正在生成纪要，请等待当前结果", { id })
+    const includeVisual = msg.include_visual !== false
     let generating = false
     try {
-      const meeting = id ? loadMeeting(id) : null
+      const meeting = id ? loadMeeting(id, DATA_DIR, undefined, includeVisual) : null
       if (id && !meeting) return err("not_found", "meeting not found", { id })
       // An explicit current snapshot wins, including an explicit empty draft.
       const storedTranscript = meeting ? transcriptToText(meeting.transcript) : ""
       const transcriptText = (msg.text !== undefined ? msg.text : storedTranscript).trim()
       const referenceNotes = msg.reference_notes ?? meeting?.reference_notes ?? ""
       const referenceName = msg.reference_name ?? meeting?.reference_name ?? ""
-      const visualEvidence = meeting ? readMeetingVisualEvidence(meeting.id) : []
+      const visualEvidence = meeting && includeVisual ? readMeetingVisualEvidence(meeting.id) : []
       const visualChars = visualEvidence.length ? JSON.stringify(visualMinutesMaterial(visualEvidence)).length : 0
       const templateMd = msg.template_md?.trim() || undefined
       if (!transcriptText) return err("empty_transcript", "empty transcript", { id })
@@ -751,7 +755,7 @@ export async function handleMeetingMessage(
       const owner = JSON.stringify([ctx.origin, ctx.surface, ctx.peerId])
       const fingerprint = meetingSourceFingerprint(transcriptText, referenceNotes, referenceName, visualEvidence)
       const consentFingerprint = minutesConsentFingerprint([
-        configSnapshot.revision, resolved.profileId, resolved.profileName, llm, id, fingerprint, templateMd,
+        configSnapshot.revision, resolved.profileId, resolved.profileName, llm, id, includeVisual, fingerprint, templateMd,
         meeting ? meetingSourceFingerprint(storedTranscript, meeting.reference_notes ?? "", meeting.reference_name ?? "") : null,
       ])
       if (preparing) {
@@ -778,16 +782,17 @@ export async function handleMeetingMessage(
         meeting.reference_notes = referenceNotes
         meeting.reference_name = referenceName
         meeting.status = "generating"
-        saveMeeting(meeting) // persistence failure must prevent the LLM call
+        saveMeeting(meeting, DATA_DIR, includeVisual) // persistence failure must prevent the LLM call
       }
       const generate = deps.generate ?? generateMeetingMinutes
       const result = await generate({ transcriptText, config: llm, templateMd, referenceNotes, referenceName,
-        ...(visualEvidence.length ? { visualEvidence } : {}) })
+        ...(includeVisual ? (visualEvidence.length ? { visualEvidence } : {}) : { visualEvidence: [] }) })
       if (!result.ok) {
-        if (id) setMeetingStatus(id, "error", result.message)
+        if (id) setMeetingStatus(id, "error", result.message, DATA_DIR, includeVisual)
         return err(result.code, result.message, { id })
       }
-      const minutes = { ...result.minutes, raw_md: `> ${meetingCaptureSourceNotice(meeting?.capture_summary, visualEvidence.length)}\n\n${result.minutes.raw_md}`, source_transcript: transcriptText, source_fingerprint: fingerprint, stale: false }
+      const minutes = { ...result.minutes, ...(!includeVisual ? { include_visual: false as const } : {}),
+        raw_md: `> ${meetingCaptureSourceNotice(meeting?.capture_summary, visualEvidence.length)}\n\n${result.minutes.raw_md}`, source_transcript: transcriptText, source_fingerprint: fingerprint, stale: false }
       if (id) {
         // setMinutes rechecks live materials: edits during inference stay marked stale.
         const updated = setMinutes(id, minutes)
@@ -797,11 +802,11 @@ export async function handleMeetingMessage(
       return { type: "meeting.minutes_result", v: 1, meeting: null, minutes }
     } catch (cause) {
       if (cause instanceof MeetingVisualEvidenceUnavailableError) {
-        try { if (id && generating) setMeetingStatus(id, "ready") } catch { /* storage may still be unavailable */ }
+        try { if (id && generating) setMeetingStatus(id, "ready", undefined, DATA_DIR, includeVisual) } catch { /* storage may still be unavailable */ }
         return err(cause.code, cause.message, { id })
       }
       logger.warn("meeting.minutes.failed", { id, error: cause instanceof Error ? cause.message : "meeting minutes failed" })
-      try { if (id && generating) setMeetingStatus(id, "error", "会议纪要生成或保存失败") } catch { /* storage may still be unavailable */ }
+      try { if (id && generating) setMeetingStatus(id, "error", "会议纪要生成或保存失败", DATA_DIR, includeVisual) } catch { /* storage may still be unavailable */ }
       return err("minutes_failed", "会议纪要生成或保存失败，原始转写仍保留，请重试", { id })
     } finally {
       if (id && generating) minutesInFlight.delete(id)

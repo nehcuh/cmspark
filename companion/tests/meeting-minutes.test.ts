@@ -80,6 +80,40 @@ test("the default prompt demonstrates citation syntax and the example is never e
   assert.doesNotMatch(result.minutes.raw_md, /明天审阅草稿/)
 })
 
+test("LLM 408, timeout and AbortError recommend transcript-only generation or less visual material", async () => {
+  const failures = [
+    Object.assign(new Error("upstream rejected"), { status: 408 }),
+    new Error("Request Timeout"),
+    Object.assign(new Error("aborted"), { name: "AbortError" }),
+    Object.assign(new Error("deadline exceeded"), { name: "TimeoutError" }),
+  ]
+  for (const failure of failures) {
+    const result = await generateMeetingMinutes({
+      transcriptText: "讨论发布日期。",
+      config: { base_url: "https://fixture.invalid", api_key: "fixture", model_name: "test", temperature: 0 },
+      extract: async () => { throw failure },
+    })
+    assert.equal(result.ok, false)
+    if (!result.ok) {
+      assert.equal(result.code, "llm_timeout")
+      assert.match(result.message, /仅转写生成/)
+      assert.match(result.message, /减少画面材料/)
+    }
+  }
+})
+
+test("an explicit caller abort remains cancellation rather than a model timeout", async () => {
+  const controller = new AbortController()
+  controller.abort()
+  const result = await generateMeetingMinutes({
+    transcriptText: "讨论发布日期。",
+    config: { base_url: "https://fixture.invalid", api_key: "fixture", model_name: "test", temperature: 0 },
+    signal: controller.signal,
+    extract: async () => { throw Object.assign(new Error("aborted"), { name: "AbortError" }) },
+  })
+  assert.deepEqual(result, { ok: false, code: "aborted", message: "aborted" })
+})
+
 test("buildMinutesSystemPrompt embeds safety and optional template", () => {
   const def = buildMinutesSystemPrompt()
   assert.match(def, /RULES:/)

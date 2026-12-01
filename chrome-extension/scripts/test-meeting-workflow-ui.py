@@ -102,17 +102,26 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                 page.wait_for_function('document.querySelector("[data-testid=meeting-reference-input]").value.includes("Python")')
                 assert transcript().input_value() == raw
                 select_view("AI 纪要")
+                include_visual = page.get_by_test_id('meeting-include-visual')
+                assert include_visual.is_checked()
                 page.get_by_role('button',name='生成会议纪要',exact=True).click()
                 confirmation = page.get_by_role('region', name='确认纪要发送范围', exact=True)
                 confirmation.get_by_text('参考笔记', exact=False).first.wait_for()
                 confirmation.get_by_text('synthetic · https://unused.invalid/', exact=True).wait_for()
                 confirmation.get_by_role('button',name='取消，保留文字',exact=True).click()
                 assert not page.evaluate('window.sent.some(m=>m.type==="meeting.generate_minutes")')
+                assert page.evaluate('window.sent.filter(m=>m.type==="meeting.prepare_minutes").map(m=>m.include_visual)') == [True]
                 select_view("AI 纪要")
+                include_visual.uncheck()
                 page.get_by_role('button',name='生成会议纪要',exact=True).click()
                 confirmation.get_by_role('button',name='确认发送并生成',exact=True).click()
                 page.wait_for_function('window.responses.some(m=>m.type==="meeting.minutes_result")')
+                assert page.evaluate('window.sent.filter(m=>m.type==="meeting.prepare_minutes").map(m=>m.include_visual)') == [True, False]
+                generated_request = page.evaluate('window.sent.findLast(m=>m.type==="meeting.generate_minutes")')
+                assert generated_request['include_visual'] is False
+                assert 'visual_frames_confirmed' not in generated_request
                 result=page.evaluate('window.responses.findLast(m=>m.type==="meeting.minutes_result")')
+                assert result['minutes']['include_visual'] is False
                 assert result['minutes']['source_transcript'] == raw
                 assert result['minutes']['corrected_transcript']=='讨论Python发布'
                 assert result['meeting']['transcript'][0]['text'] == raw

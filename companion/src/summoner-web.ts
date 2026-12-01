@@ -1320,7 +1320,8 @@ async function handleRequest(
         return
       }
       if (pathOnly === "/api/meeting/minutes/prepare") {
-        jsonResponse(res, await dispatchAllowed("meeting.prepare_minutes", { v: 1, id }))
+        jsonResponse(res, await dispatchAllowed("meeting.prepare_minutes", { v: 1, id,
+          ...(body.include_visual !== undefined ? { include_visual: body.include_visual } : {}) }))
         return
       }
       if (typeof body.consent_token !== "string" || body.consent_token.length !== 36) {
@@ -1328,6 +1329,7 @@ async function handleRequest(
         return
       }
       jsonResponse(res, await dispatchAllowed("meeting.generate_minutes", { v: 1, id, consent_token: body.consent_token,
+        ...(body.include_visual !== undefined ? { include_visual: body.include_visual } : {}),
         ...(body.visual_frames_confirmed !== undefined ? { visual_frames_confirmed: body.visual_frames_confirmed } : {}) }))
       return
     }
@@ -1892,6 +1894,7 @@ ${QUICK_CHAT_CSS}
     <div class="meeting-minutes" id="meetingMinutes" hidden></div>
     <details id="meetingOriginal" hidden><summary>原始语音识别存档</summary><pre id="meetingOriginalText"></pre></details>
     <div id="meetingEvidence" hidden></div>
+    <label title="取消勾选即为「仅转写生成」，不会读取或发送已保存的画面证据"><input type="checkbox" id="meetingIncludeVisual" checked> 生成时包含画面证据（更完整但更慢）</label>
     <div class="meeting-actions">
       <button type="button" id="meetingRec" aria-pressed="false">开始录制</button>
       <button type="button" id="meetingCancel" hidden title="立即停止采集并放弃尚未处理的音频；正常结束请用「结束录制」">紧急停止（放弃未处理音频）</button>

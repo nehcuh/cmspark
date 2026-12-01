@@ -43,6 +43,8 @@ export type MeetingMinutes = {
   source_fingerprint?: string
   source_transcript?: string
   visual_sources?: ReturnType<typeof visualSourceList>
+  /** Explicit transcript-only generation must not become stale when unused frames change. */
+  include_visual?: false
   stale?: boolean
   corrected_transcript?: string
   corrections?: Array<{ original: string; replacement: string; reference_excerpt: string; reason: string }>
@@ -122,20 +124,30 @@ export function meetingSourceFingerprint(transcript: string, referenceNotes = ""
   return crypto.createHash("sha256").update(JSON.stringify(parts)).digest("hex")
 }
 
-function reconcileMinutesSource(session: MeetingSession, dataDir: string): boolean {
+function reconcileMinutesSource(session: MeetingSession, dataDir: string, includeVisual: boolean): boolean {
   let hasVisualMaterial = !!session.minutes?.visual_sources?.length
-  try {
-    const evidence = readMeetingVisualEvidence(session.id, dataDir)
-    delete session.visual_evidence_unavailable
-    hasVisualMaterial ||= evidence.length > 0
-    if (!session.minutes) return hasVisualMaterial
-    const fingerprint = meetingSourceFingerprint(transcriptToText(session.transcript), session.reference_notes, session.reference_name, evidence)
-    session.minutes.stale = session.minutes.source_fingerprint !== fingerprint
-  } catch (cause) {
-    if (!(cause instanceof MeetingVisualEvidenceUnavailableError)) throw cause
-    session.visual_evidence_unavailable = true
-    hasVisualMaterial = true
-    if (session.minutes) session.minutes.stale = true
+  if (!includeVisual) {
+    // A transcript-only request must not read or validate an unused evidence sidecar.
+    // Legacy/visual minutes keep their persisted state; only explicitly text-only
+    // results are reconciled against the material selection that produced them.
+    if (session.minutes?.include_visual === false) {
+      const fingerprint = meetingSourceFingerprint(transcriptToText(session.transcript), session.reference_notes, session.reference_name)
+      session.minutes.stale = session.minutes.source_fingerprint !== fingerprint
+    }
+  } else {
+    try {
+      const evidence = readMeetingVisualEvidence(session.id, dataDir)
+      delete session.visual_evidence_unavailable
+      hasVisualMaterial ||= evidence.length > 0
+      if (!session.minutes) return hasVisualMaterial
+      const fingerprint = meetingSourceFingerprint(transcriptToText(session.transcript), session.reference_notes, session.reference_name, evidence)
+      session.minutes.stale = session.minutes.source_fingerprint !== fingerprint
+    } catch (cause) {
+      if (!(cause instanceof MeetingVisualEvidenceUnavailableError)) throw cause
+      session.visual_evidence_unavailable = true
+      hasVisualMaterial = true
+      if (session.minutes) session.minutes.stale = true
+    }
   }
   if (session.minutes?.stale && session.status === "done") session.status = "ready"
   return hasVisualMaterial
@@ -264,7 +276,7 @@ export function createMeeting(opts: {
   return session
 }
 
-export function saveMeeting(session: MeetingSession, dataDir = DATA_DIR): void {
+export function saveMeeting(session: MeetingSession, dataDir = DATA_DIR, includeVisual?: boolean): void {
   if (transcriptToText(session.transcript).length > MEETING_MINUTES_MAX_INPUT_CHARS ||
       transcriptToText(session.original_transcript || []).length > MEETING_MINUTES_MAX_INPUT_CHARS) {
     throw new MeetingTranscriptLimitError()
@@ -272,7 +284,7 @@ export function saveMeeting(session: MeetingSession, dataDir = DATA_DIR): void {
   const dir = resolveMeetingDir(session.id, dataDir)
   if (!dir) throw new Error("invalid meeting id")
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-  reconcileMinutesSource(session, dataDir)
+  reconcileMinutesSource(session, dataDir, includeVisual ?? (session.minutes?.include_visual !== false))
   const meta: MeetingMeta = {
     id: session.id,
     thread_id: session.thread_id,
@@ -338,7 +350,7 @@ export function checkpointMeetingCapture(status: CaptureStatus, dataDir = DATA_D
   atomicWriteJSON(path.join(dir, "meta.json"), meta)
 }
 
-export function loadMeeting(id: string, dataDir = DATA_DIR, cache?: "meeting-read" | "evidence-change"): MeetingSession | null {
+export function loadMeeting(id: string, dataDir = DATA_DIR, cache?: "meeting-read" | "evidence-change", includeVisual?: boolean): MeetingSession | null {
   const dir = resolveMeetingDir(id, dataDir)
   if (!dir || !fs.existsSync(path.join(dir, "meta.json"))) return null
   const meta = readJson<MeetingMeta>(path.join(dir, "meta.json"))
@@ -360,7 +372,7 @@ export function loadMeeting(id: string, dataDir = DATA_DIR, cache?: "meeting-rea
     minutes: minutes || null,
   }
   const previouslyStale = minutes?.stale
-  const hasVisualMaterial = reconcileMinutesSource(session, dataDir)
+  const hasVisualMaterial = reconcileMinutesSource(session, dataDir, includeVisual ?? (session.minutes?.include_visual !== false))
   if (cache && minutes && (minutes.stale !== previouslyStale || meta.status !== session.status) &&
       (hasVisualMaterial || cache === "evidence-change" || fs.existsSync(path.join(dir, VISUAL_EVIDENCE_FILENAME)))) {
     // The sidecar is authoritative. Retry interrupted cache writes without hiding the raw meeting.
@@ -489,7 +501,7 @@ export function setMinutes(
   minutes: MeetingMinutes,
   dataDir = DATA_DIR,
 ): MeetingSession | null {
-  const s = loadMeeting(id, dataDir)
+  const s = loadMeeting(id, dataDir, undefined, minutes.include_visual !== false)
   if (!s) return null
   // Do not replace an earlier result if the sidecar became unreadable during inference.
   if (s.visual_evidence_unavailable) readMeetingVisualEvidence(id, dataDir)
@@ -510,15 +522,16 @@ export function setMeetingStatus(
   status: MeetingStatus,
   error?: string | null,
   dataDir = DATA_DIR,
+  includeVisual?: boolean,
 ): MeetingSession | null {
-  const s = loadMeeting(id, dataDir)
+  const s = loadMeeting(id, dataDir, undefined, includeVisual)
   if (!s) return null
   s.status = status
   if (error !== undefined) s.error = error
   if (status === "done" || status === "ready") {
     s.ended_at = s.ended_at || new Date().toISOString()
   }
-  saveMeeting(s, dataDir)
+  saveMeeting(s, dataDir, includeVisual)
   return s
 }
 

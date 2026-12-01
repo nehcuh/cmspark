@@ -10,6 +10,7 @@ import { createMeeting, listMeetings, loadMeeting, meetingSourceFingerprint, set
 import { MeetingVisualEvidenceUnavailableError, readMeetingVisualEvidence } from "../src/meeting/meeting-visual-evidence"
 import { quarantineUnreadableMeetingEvidence, removeMeetingVisualEvidence, writeMeetingVisualEvidence } from "../src/meeting/meeting-visual-store"
 import { handleMeetingMessage } from "../src/meeting/meeting-handlers"
+import { validateWsMessage } from "../src/ws/validate"
 
 const transcript = "发布日尚未决定。"
 const config = { base_url: "https://fixture.invalid", api_key: "test", model_name: "text", temperature: 0 }
@@ -89,6 +90,80 @@ test("minutes consent binds on-disk observations; changing or removing the last 
   assert.deepEqual(reloaded.transcript, reloaded.original_transcript)
   const plain = await rpc("meeting.prepare_minutes")
   assert.equal("visual_sources" in plain.material, false)
+})
+
+test("include_visual=false excludes evidence, needs no frame confirmation, and is bound by consent", async () => {
+  const meeting = createMeeting({ title: "仅转写生成" })
+  setTranscript(meeting.id, [{ text: transcript, source: "stt" }])
+  writeMeetingVisualEvidence(meeting.id, { ...frame, meetingId: meeting.id })
+  const calls: Parameters<typeof generateMeetingMinutes>[0][] = []
+  const deps = {
+    getLlmConfig: () => config,
+    generate: async (params: Parameters<typeof generateMeetingMinutes>[0]) => {
+      calls.push(params)
+      return { ok: true as const, minutes: { raw_md: "### TL;DR\n- 仅根据转写生成", generated_at: frame.analyzedAt } }
+    },
+  }
+  const ctx = { origin: "chrome-extension://abcdefghijklmnopqrstuvwxyz", surface: "panel", peerId: "audio-only-fixture" }
+  const withVisual = await handleMeetingMessage({ type: "meeting.prepare_minutes", id: meeting.id }, ctx, deps)
+  const withoutVisual = await handleMeetingMessage({ type: "meeting.prepare_minutes", id: meeting.id, include_visual: false }, ctx, deps)
+  assert.equal(withVisual.material.visual_frames, 1)
+  assert.equal(Object.keys(withoutVisual.material).some(key => key.startsWith("visual_")), false)
+
+  assert.equal((await handleMeetingMessage({ type: "meeting.generate_minutes", id: meeting.id,
+    consent_token: withVisual.consent_token, include_visual: false }, ctx, deps)).code, "minutes_consent_changed")
+  assert.equal((await handleMeetingMessage({ type: "meeting.generate_minutes", id: meeting.id,
+    consent_token: withoutVisual.consent_token }, ctx, deps)).code, "minutes_consent_changed")
+  assert.equal(calls.length, 0)
+
+  const prepared = await handleMeetingMessage({ type: "meeting.prepare_minutes", id: meeting.id, include_visual: false }, ctx, deps)
+  const generated = await handleMeetingMessage({ type: "meeting.generate_minutes", id: meeting.id,
+    include_visual: false, consent_token: prepared.consent_token }, ctx, deps)
+  assert.equal(generated.type, "meeting.minutes_result", JSON.stringify(generated))
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].visualEvidence, [])
+  assert.equal(generated.minutes.include_visual, false)
+  assert.equal("visual_sources" in generated.minutes, false)
+  assert.match(generated.minutes.raw_md, /本纪要仅基于已保存文字/)
+  assert.equal(loadMeeting(meeting.id)?.minutes?.stale, false)
+
+  const defaultAgain = await handleMeetingMessage({ type: "meeting.prepare_minutes", id: meeting.id }, ctx, deps)
+  assert.equal(defaultAgain.material.visual_frames, 1)
+})
+
+test("include_visual=false never reads an unused corrupt evidence sidecar", async () => {
+  const meeting = createMeeting({ title: "跳过损坏画面证据" })
+  setTranscript(meeting.id, [{ text: transcript, source: "stt" }])
+  const file = path.join(DATA_DIR, "meetings", meeting.id, "visual-evidence.json")
+  fs.writeFileSync(file, "[not-json")
+  const ctx = { origin: "chrome-extension://abcdefghijklmnopqrstuvwxyz" }
+  const deps = {
+    getLlmConfig: () => config,
+    generate: async (params: Parameters<typeof generateMeetingMinutes>[0]) => {
+      assert.deepEqual(params.visualEvidence, [])
+      return { ok: true as const, minutes: { raw_md: "### TL;DR\n- 文字纪要", generated_at: frame.analyzedAt } }
+    },
+  }
+  assert.equal((await handleMeetingMessage({ type: "meeting.prepare_minutes", id: meeting.id }, ctx, deps)).code, "visual_evidence_corrupt")
+  const prepared = await handleMeetingMessage({ type: "meeting.prepare_minutes", id: meeting.id, include_visual: false }, ctx, deps)
+  assert.equal(prepared.type, "meeting.minutes_prepared", JSON.stringify(prepared))
+  assert.equal(Object.keys(prepared.material).some(key => key.startsWith("visual_")), false)
+  const generated = await handleMeetingMessage({ type: "meeting.generate_minutes", id: meeting.id,
+    include_visual: false, consent_token: prepared.consent_token }, ctx, deps)
+  assert.equal(generated.type, "meeting.minutes_result", JSON.stringify(generated))
+  assert.equal(loadMeeting(meeting.id)?.minutes?.stale, false)
+  assert.equal(fs.readFileSync(file, "utf8"), "[not-json")
+})
+
+test("include_visual is a strict boolean for prepare and generate WS requests", () => {
+  for (const type of ["meeting.prepare_minutes", "meeting.generate_minutes"]) {
+    const base = { type, v: 1, id: "mtg_include_visual" }
+    assert.equal(validateWsMessage({ ...base, include_visual: true }).valid, true)
+    assert.equal(validateWsMessage({ ...base, include_visual: false }).valid, true)
+    for (const include_visual of [null, 0, 1, "false", {}, []]) {
+      assert.equal(validateWsMessage({ ...base, include_visual }).valid, false, `${type} accepted ${String(include_visual)}`)
+    }
+  }
 })
 
 test("combined limits and model context are checked before visual material leaves the machine", async () => {

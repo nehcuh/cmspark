@@ -145,11 +145,11 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     var timer=setTimeout(function(){controller.abort()},ms);
     var opts={signal:controller.signal};
     if(body!==undefined){opts.method="POST";opts.headers={"Content-Type":"application/json"};opts.body=JSON.stringify(body)}
-    return api(path,opts).then(meetingChecked).catch(function(e){if(e.name==="AbortError")throw new Error("请求超时，请保留当前稿并重试");throw e}).finally(function(){clearTimeout(timer)});
+    return api(path,opts).then(meetingChecked).catch(function(e){if(e.name==="AbortError")throw new Error(path==="/api/meeting/minutes"?"纪要请求超时。请改用「仅转写生成」，或减少画面材料后重试；当前稿已保留":"请求超时，请保留当前稿并重试");throw e}).finally(function(){clearTimeout(timer)});
   }
   function meetingPost(path,body){return meetingRequest(path,body)}
   function meetingControls(disabled){
-    ["meetingRecordingMode","meetingVideoSource","meetingLanguage","meetingRec","meetingMinutesBtn","meetingAudioImport","meetingReferenceImport","meetingReferenceSave","meetingHistToggle","meetingNew"].forEach(function(id){$(id).disabled=disabled});
+    ["meetingRecordingMode","meetingVideoSource","meetingLanguage","meetingRec","meetingMinutesBtn","meetingIncludeVisual","meetingAudioImport","meetingReferenceImport","meetingReferenceSave","meetingHistToggle","meetingNew"].forEach(function(id){$(id).disabled=disabled});
     $("meetingReferenceNotes").disabled=disabled;paintMeetingVideoSource();
   }
   function applyMeetingMaterials(m){
@@ -312,12 +312,15 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     try{
       await endMeetingCapture();
       var id=lastMeetingId;if(!id)throw new Error("请先录制或导入录音");
+      var includeVisual=$("meetingIncludeVisual").checked!==false;
       var saved=await saveMeetingReference(id);
-      var prepared=await meetingPost("/api/meeting/minutes/prepare",{id:id,privacy_ack_v1:true});
+      var prepared=await meetingPost("/api/meeting/minutes/prepare",{id:id,privacy_ack_v1:true,include_visual:includeVisual});
       if(!await confirmMeetingMinutes(prepared)){meetingSay("已取消发送会议材料");$("meetingHint").textContent="会议材料已保存";return}
       if($("meetingReferenceNotes").value!==saved.reference_notes || meetingReferenceName!==saved.reference_name)throw new Error("参考笔记已修改，请重新核对并确认");
+      if(($("meetingIncludeVisual").checked!==false)!==includeVisual)throw new Error("画面材料选择已变化，请重新核对并确认");
       meetingSay("正在生成纪要…");$("meetingHint").textContent="正在生成纪要…";
-      var d=await meetingPost("/api/meeting/minutes",{id:id,privacy_ack_v1:true,consent_token:prepared.consent_token,visual_frames_confirmed:prepared.material.visual_frames});
+      var d=await meetingPost("/api/meeting/minutes",{id:id,privacy_ack_v1:true,include_visual:includeVisual,consent_token:prepared.consent_token,
+        ...(prepared.material.visual_frames!==undefined?{visual_frames_confirmed:prepared.material.visual_frames}:{})});
       var md=d.minutes&&(d.minutes.raw_md||d.minutes.md);
       if(!md)throw new Error("纪要生成失败：未返回正文");
       displayMeetingMinutes(md,d.meeting&&d.meeting.title,d.minutes.generated_at,d.meeting&&d.meeting.original_transcript);renderMeetingEvidence(d.minutes);

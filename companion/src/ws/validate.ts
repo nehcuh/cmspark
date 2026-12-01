@@ -61,6 +61,9 @@ function meetingMinutesSchema(m: any): WsValidationResult {
   if (m.template_md !== undefined && (typeof m.template_md !== "string" || m.template_md.length > 16_384)) {
     return { valid: false, error: "纪要模板必须为文本，且不能超过 16384 字" }
   }
+  if (m.include_visual !== undefined && typeof m.include_visual !== "boolean") {
+    return { valid: false, error: "include_visual must be a boolean" }
+  }
   if (m.consent_token !== undefined && (m.type !== "meeting.generate_minutes" || typeof m.consent_token !== "string" || m.consent_token.length !== 36)) {
     return { valid: false, error: "Invalid minutes consent token" }
   }
