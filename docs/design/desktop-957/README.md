@@ -50,3 +50,16 @@ GitHub: [#957](https://github.com/nehcuh/cmspark/issues/957)
 | 快速对话／会议、原生工作台 | `8412a6bb0` / `682d61b7c`、`cf0a007ecb` |
 | 纪要及双稿预览，1360 / 390 | `08a818a39` / `f812bd45f`、`1fcb2eced` / `89e8cd0fb` |
 | Apple 阅读页，仅作对照，1360 / 390 | `42919d4e0` / `dedc01e6a` |
+
+## 产品实图与验收
+
+| 实际入口 | 本机验收 |
+| --- | --- |
+| [Windows 安装向导](actual-installer.png) | 从产品 NSIS 文件编译，在独立 Windows 桌面截取欢迎页。无写入安装载荷的测试向导走到完成页，核对所选目录、扩展管理链接与启动选项。 |
+| [原生 Mini](actual-native-mini.png) 与 [运行通知](actual-native-notices.png) | Windows 150% 缩放下验证长按、展开、拖动、键盘选择及退出。3 秒通知保留输入焦点，主动打开的详情持续显示至关闭；实图中的状态值为受控输入。 |
+| [Chrome 工具栏](actual-launcher.png) | 在隔离浏览器配置加载生产扩展，键盘依次到达三个操作，打开个人工作台以及已挂载侧栏的设置。 |
+| [今日工作台](actual-today.png) | 真实 App 接隔离数据，1440、390、320 像素下无横向溢出。键盘可展开、关闭更多工具，窄窗能经导航进入其他页面。 |
+| [快速对话](actual-quick-chat.png) 与 [原生工作台页面](actual-quick-desktop.png) | 在实际页面运行聊天、录音、正常结束、确认发送、导入与失败恢复；桌面工作台在 360、390、1040 像素下核对重排。 |
+| [会议桌面阅读](actual-meeting-1360.png) 与 [窄窗](actual-meeting-390.png) | 隔离会议材料和本地帧经过真实组件。390×844 的开始录制由 y=695 提前至 y=238，在 320×480 亦为 y=238。覆盖原帧定位、手编、双稿预览、未保存保护与结束回执。 |
+
+产品截图使用受控数据。Windows Native Mini、浏览器页面和 macOS/Linux 源码各自单独验证。原生 macOS 和 Linux 图形会话未在这台 Windows 电脑上运行。
