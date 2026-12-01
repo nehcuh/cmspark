@@ -1,6 +1,16 @@
 # 版本与交付状态
 
-源码版本 **1.13.4（已于 2026-11-30 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.13.5（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+
+## 1.13.5 发布准备
+
+2026-12-01 发布准备。包含三项修复：会议整屏共享失败分类与固定停止/生成入口（[PR #948](https://github.com/nehcuh/cmspark/pull/948)）、macOS 快速对话原生窗口不再新开 Chrome（[PR #949](https://github.com/nehcuh/cmspark/pull/949)）、Mini 延时截图十字光标与 macOS 目录选择 -1700（[PR #950](https://github.com/nehcuh/cmspark/pull/950)）。三个 PR 均经独立非作者复审并通过全部 CI 检查后合并。
+
+会议整屏共享现在区分用户取消、权限拒绝、无共享音轨、无媒体与来源丢失；无系统音轨时仅在用户明确同意后单次改用麦克风，不静默扩采；停止与生成入口固定可见，macOS 录制窗口浮层。macOS 快速对话使用原生 WKWebView，保留线程/Cookie/关闭清理并补看门狗与重开排队。延时截图框选强制十字光标并在退出恢复；目录选择默认位置只用已存在目录。
+
+发布快速质量门首次运行时拦截了新公布的 cross-spawn critical 公告（GHSA-ghv9-86vm-4v8m）；已对 cross-spawn、hono、@hono/node-server、fast-uri、ip-address 做 semver 兼容性安全升级后重跑通过。剩余 fflate（无修复）与 uuid（需 node-notifier 破坏性大版本）为 moderate，不在 `--audit-level=high` 门槛内，记录待后续处理。
+
+发布前验证：版本锁步 18 文件一致、发布快速质量门、扩展 2143 项测试与生产构建、OrbStack 隔离 Companion 全量测试（0 失败）与 settings-web 22 项；合并后主线 CI、三平台发布预演与六平台安装器预演通过后再打标签正式构建，并逐项核对 19 项附件与 SHA-256 清单。
 
 ## 1.13.4 正式发布
 
