@@ -21,6 +21,7 @@
 //   {"type":"exit","code":0}
 //
 // Summoner stdin (Companion → Swift):
+//   {"cmd":"mini.quickchat.open","port":23403,"thread_id":"optional-non-empty"}
 //   {"cmd":"summoner.open|hydrate|token|done|error|close|hotkey.prompt|hotkey.set", ...}
 
 import AppKit
@@ -506,6 +507,174 @@ private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDeleg
 
 private let miniMeetingWindow = MiniMeetingWindow()
 
+/// Quick chat owns only a loopback WKWebView. Meeting capture and files stay in MiniMeetingWindow.
+private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate {
+  private static let closeHandler = "miniQuickChatClose"
+  private static let closeScript = """
+  (function() {
+    window.close = function() {
+      try {
+        window.webkit.messageHandlers.miniQuickChatClose.postMessage({action: "close"});
+      } catch (_) {}
+    };
+  })();
+  """
+
+  private var window: NSWindow?
+  private var page: WKWebView?
+  private var address: URL?
+  private var closing = false
+  private var closeWatchdog: DispatchWorkItem?
+  private var pendingOpen: (port: Int, threadId: String?)?
+
+  private static func validQuery(_ components: URLComponents) -> Bool {
+    let items = components.queryItems ?? []
+    if items.isEmpty { return true }
+    guard items.count == 1, items[0].name == "thread", let thread = items[0].value else { return false }
+    return !thread.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  private static func makeURL(port: Int, threadId: String?) -> URL? {
+    guard (1...65535).contains(port) else { return nil }
+    var components = URLComponents()
+    components.scheme = "http"
+    components.host = "127.0.0.1"
+    components.port = port
+    components.path = "/"
+    if let threadId {
+      let thread = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !thread.isEmpty else { return nil }
+      components.queryItems = [URLQueryItem(name: "thread", value: thread)]
+    }
+    guard let url = components.url, let check = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          validQuery(check) else { return nil }
+    return url
+  }
+
+  private static func allowed(_ url: URL?, address: URL?) -> Bool {
+    guard let url, let address,
+          let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+    return components.scheme == "http" && components.host == "127.0.0.1" &&
+      components.user == nil && components.password == nil &&
+      components.port == address.port && components.path == "/" && validQuery(components)
+  }
+
+  func show(port: Int, threadId: String?) {
+    guard let url = Self.makeURL(port: port, threadId: threadId) else { return }
+    if closing {
+      // A close is in flight; keep the newest request and replay it after teardown
+      // so the Node-side launch grace always matches a window that will appear.
+      pendingOpen = (port, threadId)
+      return
+    }
+    if window == nil {
+      let config = WKWebViewConfiguration()
+      config.websiteDataStore = .nonPersistent()
+      config.userContentController.add(self, name: Self.closeHandler)
+      config.userContentController.addUserScript(WKUserScript(
+        source: Self.closeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+      let view = WKWebView(frame: .zero, configuration: config)
+      view.navigationDelegate = self
+      view.uiDelegate = self
+      let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 620),
+                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                           backing: .buffered, defer: false)
+      panel.title = "CMspark快速对话"
+      panel.minSize = NSSize(width: 360, height: 360)
+      panel.isReleasedWhenClosed = false
+      panel.delegate = self
+      panel.contentView = view
+      panel.center()
+      window = panel
+      page = view
+    }
+    address = url
+    if page?.url == url { page?.reload() }
+    else { page?.load(URLRequest(url: url)) }
+    window?.deminiaturize(nil)
+    window?.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+               decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    let allowed = Self.allowed(action.request.url, address: address) && action.targetFrame?.isMainFrame == true
+    decisionHandler(allowed ? .allow : .cancel)
+  }
+
+  @available(macOS 12.0, *)
+  func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+               initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+               decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+    let local = origin.protocol == "http" && origin.host == "127.0.0.1" && origin.port == address?.port
+    decisionHandler(local && frame.isMainFrame && type == .microphone ? .prompt : .deny)
+  }
+
+  func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+               initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+    guard frame.isMainFrame, let window else { completionHandler(nil); return }
+    let picker = NSOpenPanel()
+    picker.beginSheetModal(for: window) { response in completionHandler(response == .OK ? picker.urls : nil) }
+  }
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    let origin = message.frameInfo.securityOrigin
+    guard message.name == Self.closeHandler, message.webView === page, message.frameInfo.isMainFrame,
+          let body = message.body as? [String: String], body == ["action": "close"],
+          origin.protocol == "http", origin.host == "127.0.0.1", origin.port == address?.port,
+          Self.allowed(page?.url, address: address) else { return }
+    requestClose()
+  }
+
+  func webViewDidClose(_ webView: WKWebView) { requestClose() }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    if let window { finishClose(window) }
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    requestClose(sender)
+    return false
+  }
+
+  private func requestClose(_ sender: NSWindow? = nil) {
+    guard !closing, let target = sender ?? window, target === window else { return }
+    closing = true
+    guard let page else { finishClose(target); return }
+    // A wedged page can swallow the pagehide evaluation forever; the watchdog bounds
+    // teardown. finishClose is idempotent (window === target guard), so whichever of
+    // the JS callback, the watchdog or the content-process crash path lands first wins.
+    let watchdog = DispatchWorkItem { [weak self] in self?.finishClose(target) }
+    closeWatchdog = watchdog
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: watchdog)
+    // Run the page's existing capture cleanup and sendBeacon lease release before tearing down SSE.
+    page.evaluateJavaScript("window.dispatchEvent(new PageTransitionEvent('pagehide'));") { [weak self] _, _ in
+      self?.finishClose(target)
+    }
+  }
+
+  private func finishClose(_ target: NSWindow) {
+    guard window === target else { return }
+    closeWatchdog?.cancel()
+    closeWatchdog = nil
+    page?.stopLoading()
+    page?.navigationDelegate = nil
+    page?.uiDelegate = nil
+    page?.configuration.userContentController.removeScriptMessageHandler(forName: Self.closeHandler)
+    page = nil
+    window = nil
+    address = nil
+    closing = false
+    target.close()
+    if let pending = pendingOpen {
+      pendingOpen = nil
+      show(port: pending.port, threadId: pending.threadId)
+    }
+  }
+}
+
+private let miniQuickChatWindow = MiniQuickChatWindow()
+
 
 // MARK: - Menu tags
 
@@ -971,6 +1140,20 @@ func handleCommand(_ cmd: String, json: [String: Any], delegate: TrayDelegate) {
   // --- Summoner overlay (Task 9). Third lazy window. Zero Allow/Deny chrome. ---
   case "mini.meeting.open":
     if let port = json["port"] as? Int { miniMeetingWindow.show(port: port) }
+
+  case "mini.quickchat.open":
+    let keys = Set(json.keys)
+    let allowed: Set<String> = ["cmd", "port", "thread_id"]
+    guard keys.isSubset(of: allowed), let port = json["port"] as? Int,
+          (1...65535).contains(port) else { break }
+    var threadId: String?
+    if keys.contains("thread_id") {
+      guard let raw = json["thread_id"] as? String else { break }
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { break }
+      threadId = trimmed
+    }
+    miniQuickChatWindow.show(port: port, threadId: threadId)
 
   case "summoner.open":
     let threadId = (json["thread_id"] as? String) ?? ""

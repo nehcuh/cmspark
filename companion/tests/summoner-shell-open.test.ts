@@ -7,6 +7,8 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import * as os from "node:os"
+import * as vm from "node:vm"
+import * as ts from "typescript"
 import {
   isSummonerLoopbackUrl,
   OVERLAY_WINDOW_SIZE,
@@ -46,6 +48,7 @@ test("isSummonerLoopbackUrl allows optional non-empty thread query", () => {
   assert.equal(isSummonerLoopbackUrl(LOOP + "?thread=" + encodeURIComponent(id)), true)
   assert.equal(isSummonerLoopbackUrl(LOOP + "?x"), false)
   assert.equal(isSummonerLoopbackUrl(LOOP + "?thread="), false)
+  assert.equal(isSummonerLoopbackUrl(LOOP + "?thread=%20%20"), false)
   assert.equal(isSummonerLoopbackUrl(LOOP + "?thread=" + id + "&x=1"), false)
   assert.equal(isSummonerLoopbackUrl(TOKEN_Q + "&thread=" + id), false)
 })
@@ -190,6 +193,107 @@ test("openLoopbackPage spawns --app for loopback and skips evil URLs", async () 
   assert.equal(calls[0].args.some(a => a.startsWith("--window-position")), false)
   assert.ok(calls[0].args.includes("--user-data-dir=/tmp/cmspark-overlay-chrome-test"))
   assert.equal(calls[0].shell, undefined)
+})
+
+type MenuOpenExercise = {
+  native: Array<{ port: number; threadId?: string }>
+  browser: string[]
+  meetings: number[]
+  nativeNotes: number
+  serverStarts: number
+  notifications: unknown[]
+}
+
+async function exerciseMenuOpen(opts: {
+  platform: NodeJS.Platform
+  native?: boolean | "missing"
+  threadId?: string
+  view?: "meeting"
+}): Promise<MenuOpenExercise> {
+  const menu = fs.readFileSync(srcFile("menu-bar-agent.ts"), "utf8")
+  const start = menu.indexOf("async function openSummonerWebShell")
+  const end = menu.indexOf("\nasync function toggleSummonerWebShell", start + 1)
+  assert.ok(start >= 0 && end > start, "extract the actual menu open function")
+  const js = ts.transpileModule(menu.slice(start, end) + "\nmodule.exports = openSummonerWebShell", {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const calls: MenuOpenExercise = {
+    native: [], browser: [], meetings: [], nativeNotes: 0, serverStarts: 0, notifications: [],
+  }
+  const tray: Record<string, unknown> = {
+    openMiniMeeting(port: number) { calls.meetings.push(port) },
+  }
+  if (opts.native !== "missing") {
+    tray.openQuickChat = (port: number, threadId?: string) => {
+      calls.native.push({ port, threadId })
+      return opts.native !== false
+    }
+  }
+  const web = {
+    async startSummonerWebServer(_options: unknown) {
+      calls.serverStarts += 1
+      return { port: 23403, token: "ab".repeat(32) }
+    },
+    summonerWebPageUrl(port: number, _token?: string) { return `http://127.0.0.1:${port}/` },
+    revealSummonerMeeting() { return false },
+    async openLoopbackPage(url: string) { calls.browser.push(url); return true },
+    noteSummonerWebNativeQuickChatOpen() { calls.nativeNotes += 1 },
+  }
+  const context: Record<string, any> = {
+    module: { exports: {} },
+    summonerClient: {},
+    companionClient: null,
+    trayInstance: tray,
+    getPlatform: () => opts.platform,
+    pollUnattendedCruiseChip: async () => {},
+    dispatchSummonerWeb: async () => ({}),
+    handleSummonerClosed: async () => {},
+    safeNotify: (notice: unknown) => { calls.notifications.push(notice) },
+    reportOverlayShellUnavailable: () => { calls.notifications.push("unavailable") },
+    require: (id: string) => {
+      assert.equal(id, "./summoner-web")
+      return web
+    },
+  }
+  vm.runInNewContext(js, context)
+  const open = context.module.exports as (threadId: string, view?: "meeting") => Promise<void>
+  await open(opts.threadId ?? "", opts.view)
+  return calls
+}
+
+test("menu open uses native WKWebView on macOS without calling browser fallback", async () => {
+  const calls = await exerciseMenuOpen({ platform: "darwin", native: true, threadId: " abc123 " })
+  assert.deepEqual(calls.native, [{ port: 23403, threadId: "abc123" }])
+  assert.deepEqual(calls.browser, [])
+  assert.equal(calls.nativeNotes, 1)
+  assert.equal(calls.serverStarts, 1)
+  assert.deepEqual(calls.notifications, [])
+})
+
+test("menu open falls back only when native is unavailable or refuses the command", async () => {
+  for (const native of ["missing", false] as const) {
+    const calls = await exerciseMenuOpen({ platform: "darwin", native, threadId: "abc123" })
+    assert.deepEqual(calls.browser, [LOOP + "?thread=abc123"])
+    assert.equal(calls.nativeNotes, 0)
+    assert.equal(calls.serverStarts, 1)
+    assert.doesNotMatch(calls.browser[0], /[?&]token=/)
+  }
+})
+
+test("menu open keeps Windows and Linux on the existing browser plan", async () => {
+  for (const platform of ["win32", "linux"] as const) {
+    const calls = await exerciseMenuOpen({ platform, native: true })
+    assert.deepEqual(calls.native, [])
+    assert.deepEqual(calls.browser, [LOOP])
+    assert.equal(calls.nativeNotes, 0)
+  }
+})
+
+test("menu meeting open does not route through the quick-chat native window", async () => {
+  const calls = await exerciseMenuOpen({ platform: "darwin", native: true, view: "meeting" })
+  assert.deepEqual(calls.meetings, [23403])
+  assert.deepEqual(calls.native, [])
+  assert.deepEqual(calls.browser, [])
 })
 
 test("P3 does not grow Swift SummonerOverlay", () => {

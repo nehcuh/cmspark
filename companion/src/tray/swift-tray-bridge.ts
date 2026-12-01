@@ -66,7 +66,7 @@ const packagedDigest = typeof buildTrayPin === "string" && buildTrayPin.startsWi
   ? buildTrayPin.slice(trayPinPrefix.length) : ""
 const SWIFT_TRAY_SHA256 = packagedTray
   ? (/^[0-9a-f]{64}$/.test(packagedDigest) ? packagedDigest : "INVALID_PACKAGED_TRAY_PIN")
-  : "daff7f4aeb4b111891d0be5690b95ec45b73d9f259d0de4966dee7b07002244a"
+  : "bc365f768dc26d881d1d724ac2b6e65af69244263fa75582b1453b419ce85044"
 
 function getSwiftTrayBinPath(): string {
   const { getSwiftTrayPath } = require("../paths")
@@ -417,6 +417,17 @@ export class SwiftTrayAdapter implements UnifiedTray {
     this.send({ cmd: "mini.meeting.open", port })
   }
 
+  openQuickChat(port: number, threadId?: string): boolean {
+    const id = typeof threadId === "string" ? threadId.trim() : ""
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false
+    if (threadId !== undefined && !id) return false
+    return this.send({
+      cmd: "mini.quickchat.open",
+      port,
+      ...(id ? { thread_id: id } : {}),
+    })
+  }
+
   openSummoner(threadId: string): void {
     this.send(encodeSummonerOpen({ thread_id: threadId }))
   }
@@ -643,16 +654,18 @@ export class SwiftTrayAdapter implements UnifiedTray {
     }
   }
 
-  private send(obj: Record<string, any>): void {
-    if (!this.proc?.stdin?.writable) return
+  private send(obj: Record<string, any>): boolean {
+    if (!this.proc?.stdin?.writable) return false
     // proc.stdin.destroyed means the Swift tray process exited; the 'exit'
     // handler in spawn() will trigger restart. Skip the write to avoid
     // spurious EPIPE noise between exit-detected and restart.
-    if (this.proc.stdin.destroyed) return
+    if (this.proc.stdin.destroyed) return false
     try {
       this.proc.stdin.write(`${JSON.stringify(obj)}\n`)
+      return true
     } catch {
       // EPIPE if process already exited
+      return false
     }
   }
 
