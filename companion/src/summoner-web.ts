@@ -508,7 +508,7 @@ export function summonerWebHasPage(): boolean {
   return sseClients.size > 0
 }
 
-/** SSE connected, or Chrome --app still coming up after spawn. */
+/** SSE connected, or a browser/native shell still coming up after the open command. */
 export function summonerWebIsShowing(): boolean {
   if (sseClients.size > 0) return true
   if (overlayLaunchInGrace()) return true
@@ -553,6 +553,15 @@ export function hideSummonerWebShell(): void {
   // Page may still be dying; lease release converges on the last SSE drop.
   // The fallback timer bounds the case where the close request failed.
   scheduleOnShellClosed(OVERLAY_HIDE_FALLBACK_MS)
+}
+
+/** Native WKWebView accepted the open command; SSE owns the subsequent close lifecycle. */
+export function noteSummonerWebNativeQuickChatOpen(): void {
+  overlayLaunchAt = Date.now()
+  overlayCloseRequested = false
+  clearOverlayShellCloseTimer()
+  overlayShellPid = 0
+  overlayShellPlatform = process.platform
 }
 
 /** Resolves after the OS accepts the app launch or the default URL handler exits. */

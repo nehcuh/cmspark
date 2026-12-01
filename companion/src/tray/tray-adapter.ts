@@ -145,6 +145,8 @@ export interface UnifiedTray {
    */
   sendSummoner?(cmd: import("../summoner/protocol").SummonerOutboundCmd): void
   openMiniMeeting?(port: number): void
+  /** Swift WKWebView quick chat. Returns false when the native command cannot be sent. */
+  openQuickChat?(port: number, threadId?: string): boolean
   openSummoner?(threadId: string): void
   hydrateSummoner?(payload: import("../summoner/protocol").SummonerHydratePayload): void
   /** Swift overlay → Node. Non-Swift backends omit (callers use optional chaining). */

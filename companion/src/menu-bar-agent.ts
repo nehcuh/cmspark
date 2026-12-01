@@ -1870,6 +1870,7 @@ async function openSummonerWebShell(threadId: string, view?: "meeting"): Promise
       summonerWebPageUrl,
       revealSummonerMeeting,
       openLoopbackPage,
+      noteSummonerWebNativeQuickChatOpen,
     } = require("./summoner-web") as typeof import("./summoner-web")
     const { port, token } = await startSummonerWebServer({
       dispatch: (msg, observation) => {
@@ -1898,6 +1899,15 @@ async function openSummonerWebShell(threadId: string, view?: "meeting"): Promise
       return
     }
     if (view === "meeting" && revealSummonerMeeting()) return
+    threadId = threadId.trim()
+    if (
+      view !== "meeting" &&
+      getPlatform() === "darwin" &&
+      trayInstance?.openQuickChat?.(port, threadId || undefined)
+    ) {
+      noteSummonerWebNativeQuickChatOpen()
+      return
+    }
     let url = summonerWebPageUrl(port, token)
     if (threadId) {
       const join = url.includes("?") ? "&" : "?"

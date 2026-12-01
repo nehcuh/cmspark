@@ -80,7 +80,7 @@ export function isSummonerLoopbackUrl(url: string): boolean {
     if (unique.length === 0) return true
     if (unique.length === 1 && unique[0] === "thread") {
       const thread = u.searchParams.get("thread") || ""
-      return thread.length > 0
+      return thread.trim().length > 0
     }
     return false
   } catch {
