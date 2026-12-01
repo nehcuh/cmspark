@@ -146,7 +146,7 @@ export function groundDefaultVisualMinutes(output: string, transcript: string, e
     for (const row of rows) {
       if (!row || typeof row !== "object" || !cleanField(row.claim)) { omitted++; continue }
       const needsSpeech = key !== "screen"
-      const needsFrame = key === "screen" || (key === "risks" && ("frameNumber" in row || "frameQuote" in row))
+      const needsFrame = key === "screen" || ((key === "tldr" || key === "risks") && ("frameNumber" in row || "frameQuote" in row))
       const fields = ["claim", ...(needsSpeech ? ["transcriptQuote"] : []), ...(needsFrame ? ["frameNumber", "frameQuote"] : [])]
       const frame = needsFrame && Number.isSafeInteger(row.frameNumber) ? evidence[row.frameNumber - 1] : undefined
       const frameCitation = needsFrame ? structuredFrameCitations(frame, row.frameQuote) : ""
@@ -206,7 +206,8 @@ export function groundVisualMinutes(markdown: string, transcript: string, eviden
     const item = line.trim().replace(/^[-*]\s*(?:\[[ xX]\]\s*)?/, "").trim()
     if (!item || /^(?:无|无明确记录|无可核对的条目|未提及|未指定)[。.!！]?$/.test(item)) continue
     const sources = verifiedSources(item, transcript, frames)
-    if (!sources || (title === screenHeading ? !sources.visual : !sources.spoken || (sources.visual && title !== riskHeading))) {
+    const pairedEvidence = title === riskHeading || /^(?:TL;DR|会议概览|会议概要)$/i.test(title)
+    if (!sources || (title === screenHeading ? !sources.visual : !sources.spoken || (sources.visual && !pairedEvidence))) {
       omitted++
       continue
     }

@@ -1885,9 +1885,10 @@ async function openSummonerWebShell(threadId: string, view?: "meeting"): Promise
         const contract = await current.observeMeetingPcm()
         return current === summonerClient && current.getMeetingPcmObservation() ? contract : null
       },
-      requestOpenSidePanel: () => {
+      requestOpenSidePanel: async (meetingId) => {
         if (!companionClient) return Promise.reject(new Error("not connected"))
-        return companionClient.sendAppRequest("ui.open_sidepanel", {}, 8_000)
+        const result = await companionClient.sendAppRequest("ui.open_sidepanel", meetingId ? { destination: "mini_meeting", meeting_id: meetingId } : {}, 8_000)
+        return meetingId ? { meetingOpened: result?.type === "ui.open_sidepanel.opened" && result.destination === "mini_meeting" } : result
       },
       hasExtensionPeer: () => companionClient?.hasExtensionPeer === true,
       onShellClosed: () => {

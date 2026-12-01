@@ -8,6 +8,8 @@ const source = `
 import React from 'react';import{createRoot}from'react-dom/client';
 import{AgentStoreProvider,initialState,useAgentStore}from'./src/sidepanel/store/agentStore';
 import{MeetingPanel}from'./src/sidepanel/components/MeetingPanel';
+import{recordingStore,saveMeetingFrame}from'./src/sidepanel/voice/workbench-recording-store';
+window.readerFrameStore={recordingStore,saveMeetingFrame};
 import{WorkbenchTranslation,MeetingTranslation}from'./src/sidepanel/components/WorkbenchTranslation';
 import{MeetingExternalAsrSettings}from'./src/sidepanel/components/MeetingExternalAsrSettings';
 const listeners=new Set();window.sent=[];window.responses=[];window.failWrite=false;window.deferRefine=true;

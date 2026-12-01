@@ -56,7 +56,9 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
   })
   const [screenCaptureActive, setScreenCaptureActive] = useState(false)
   const [hasSelectedMeeting, setHasSelectedMeeting] = useState(false)
-  const [recent, setRecent] = useState<{ id?: string; revision: number }>({ revision: 0 })
+  const [recent, setRecent] = useState<{ id?: string; revision: number }>(() => ({
+    id: full && view === "meeting" ? new URLSearchParams(window.location.search).get("meeting") || undefined : undefined, revision: 0,
+  }))
   const [opened, setOpened] = useState(() => new Set([view]))
   useEffect(() => {
     setOpened(previous => previous.has(view) ? previous : new Set([...previous, view]))

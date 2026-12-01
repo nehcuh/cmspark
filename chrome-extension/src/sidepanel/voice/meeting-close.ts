@@ -40,7 +40,7 @@ export function createMeetingPersistence({ send, subscribe, timeoutMs = 10_000 }
   const replacements = new Map<string, number>()
   const writes: { meetingId: string; sequence: number; done: Promise<boolean>; confirmed: boolean; error?: Error; retryOriginal?: () => Promise<void> }[] = []
 
-  const requestFrame = <T,>(meetingId: string, type: string, responseType: string, fields: Record<string, unknown>, read: (message: any) => T) => new Promise<T>((resolve, reject) => {
+  const requestFrame = <T,>(meetingId: string, type: string, responseType: string, fields: Record<string, unknown>, read: (message: any) => T, deadline = timeoutMs) => new Promise<T>((resolve, reject) => {
     const requestId = `meeting-rpc-${crypto.randomUUID()}`
     let settled = false
     let unsubscribe = () => {}
@@ -51,7 +51,7 @@ export function createMeetingPersistence({ send, subscribe, timeoutMs = 10_000 }
       unsubscribe()
       error ? reject(error) : resolve(value!)
     }
-    const timer = setTimeout(() => finish(new Error("保存确认超时，请保持面板并重试")), timeoutMs)
+    const timer = setTimeout(() => finish(new Error("等待会议回执超时，请核对会议状态后重试")), deadline)
     unsubscribe = subscribe(message => {
       if (message.id !== requestId) return
       if (message.type === "meeting.error" || message.type === "error") {
@@ -81,6 +81,14 @@ export function createMeetingPersistence({ send, subscribe, timeoutMs = 10_000 }
 
   return {
     request,
+    assist(meetingId: string, execute: boolean, fields: Record<string, unknown>) {
+      const type = execute ? "meeting.assist" : "meeting.prepare_assist"
+      const reply = execute ? "meeting.assist_result" : "meeting.assist_prepared"
+      return requestFrame(meetingId, type, reply, fields, message => {
+        if (message.meeting_id !== meetingId) throw new Error("对话回执与本场会议不匹配")
+        return message
+      }, execute ? 185_000 : timeoutMs)
+    },
     prepareMinutes(meetingId: string, fields: Record<string, unknown>) {
       return requestFrame(meetingId, "meeting.prepare_minutes", "meeting.minutes_prepared", fields, preparedMinutes)
     },
@@ -145,7 +153,7 @@ export function createMeetingPersistence({ send, subscribe, timeoutMs = 10_000 }
 
 export type MeetingPersistence = ReturnType<typeof createMeetingPersistence>
 
-/** Generation may start only after both independent material writes are ACKed. */
+/** Persist changed materials and return the current server snapshot used for consent. */
 export async function saveMeetingMaterials(options: {
   id: string
   text: string
@@ -153,23 +161,27 @@ export async function saveMeetingMaterials(options: {
   referenceName: string
   persistence: MeetingPersistence
   silenceCut?: boolean
-}): Promise<string> {
+  writeTranscript?: boolean
+  writeReference?: boolean
+  expectedRevision?: string | null
+}) {
   const { id, text, referenceNotes, referenceName, persistence } = options
-  if (!await persistence.write(id, "meeting.set_transcript", { text, source: "user_edit", silence_cut: options.silenceCut === true })) {
+  const guard = options.expectedRevision === undefined ? {} : { expected_revision: options.expectedRevision }
+  if (options.writeTranscript !== false && !await persistence.write(id, "meeting.set_transcript", {
+    text, source: "user_edit", silence_cut: options.silenceCut === true, ...guard,
+  })) {
     await persistence.waitForWrites(id)
     throw new Error("转写保存未确认，未开始生成；请重试保存")
   }
   await persistence.waitForWrites(id)
+  if (options.writeReference === false) return persistence.request(id, "meeting.get", "meeting.get_result")
   const saved = await persistence.request(id, "meeting.set_reference", "meeting.updated", {
-    reference_notes: referenceNotes, reference_name: referenceName,
+    reference_notes: referenceNotes, reference_name: referenceName, ...guard,
   })
   if (saved.reference_notes !== referenceNotes || saved.reference_name !== referenceName) {
     throw new Error("参考笔记保存回执不一致，未开始生成")
   }
-  // Use the ACKed canonical text, including any requested segmentation, so the
-  // explicit generation snapshot cannot overwrite it with the uncut editor.
-  return saved.transcript.map((line: { text: string; speaker?: string }) =>
-    `${line.speaker ? `${line.speaker}: ` : ""}${line.text}`).join("\n").trim()
+  return saved
 }
 
 /** Actual write receipts establish durability; a correlated read/end completes close. */

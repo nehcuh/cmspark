@@ -134,6 +134,22 @@ test("upload_start requires privacy ack; non-extension origin denied", async () 
   assert.equal(denied.code, "origin_denied")
 })
 
+test("speaker inference that finishes after transcript correction preserves the corrected words", async () => {
+  resetPcmSessionsForTests()
+  const id = await makeMeetingWith4Lines()
+  const count = loadMeeting(id, DATA)!.transcript.length
+  const sessionId = await uploadPcm(count)
+  const result = await handleMeetingMessage({ type: "meeting.auto_diarize", v: 1, privacy_ack_v1: true, id,
+    mode: "embedding", pcm_session: sessionId, k: 2 }, { origin: EXT }, {
+    embedSegments: async pcm => {
+      await handleMeetingMessage({ type: "meeting.set_transcript", v: 1, id, text: "已校订 CMspark" }, { origin: EXT })
+      return fakeEmbedderTwoSpeakers()(pcm)
+    },
+  })
+  assert.equal(result.code, "transcript_changed")
+  assert.equal(loadMeeting(id, DATA)!.transcript[0].text, "已校订 CMspark")
+})
+
 test("chunk seq gap surfaces as meeting.error seq_gap", async () => {
   resetPcmSessionsForTests()
   const started = await handleMeetingMessage(

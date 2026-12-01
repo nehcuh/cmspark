@@ -6,6 +6,7 @@
  * existing summoner-stamped CompanionClient.
  */
 import { readBody } from "./http-body"
+import { isSafeMeetingId } from "./meeting/meeting-paths"
 import { findAvailablePort, forbidden, hostOk, parseQuery } from "./loopback-http"
 import { SUMMONER_MEETING_MEDIA_JS } from "./summoner/meeting-media"
 import { MeetingVideoUpload } from "./summoner/meeting-video-upload"
@@ -63,7 +64,7 @@ import { validMeetingPcmMessage } from "./voice/meeting-pcm-schema"
 
 export type SummonerWebDispatch = (msg: Record<string, unknown>, meetingObservation?: unknown) => Promise<unknown>
 export type SummonerWebAttachChrome = (opts?: { foreground?: boolean }) => string
-export type SummonerWebRequestOpenSidePanel = () => Promise<{ error_code?: string } | void>
+export type SummonerWebRequestOpenSidePanel = (meetingId?: string) => Promise<{ error_code?: string; meetingOpened?: boolean } | void>
 export type SummonerWebHasExtensionPeer = () => boolean
 
 export const SUMMONER_WEB_DISPATCH_ALLOW = new Set([
@@ -1092,6 +1093,15 @@ async function handleRequest(
       return
     }
 
+    if (pathOnly === "/api/meeting/open-workbench" && req.method === "POST") {
+      const body = JSON.parse(await readBody(req, JSON_BODY_MAX))
+      if (!isSafeMeetingId(body?.id)) { jsonResponse(res, { error: "会议编号无效" }, 400); return }
+      const result = activeHasExtensionPeer?.() && await activeRequestOpenSidePanel?.(body.id)
+      if (!result || !result.meetingOpened) {
+        jsonResponse(res, { error: "请连接浏览器扩展后打开会议工作台" }, 503); return
+      }
+      jsonResponse(res, { type: "ok" }); return
+    }
     if (pathOnly === "/api/operate" && req.method === "POST") {
       const attach = activeAttachChrome ?? defaultAttachChrome
       const message = attach({ foreground: true })
@@ -1321,6 +1331,7 @@ async function handleRequest(
       }
       if (pathOnly === "/api/meeting/minutes/prepare") {
         jsonResponse(res, await dispatchAllowed("meeting.prepare_minutes", { v: 1, id,
+          ...(body.expected_revision !== undefined ? { expected_revision: body.expected_revision } : {}),
           ...(body.include_visual !== undefined ? { include_visual: body.include_visual } : {}) }))
         return
       }
@@ -1329,6 +1340,7 @@ async function handleRequest(
         return
       }
       jsonResponse(res, await dispatchAllowed("meeting.generate_minutes", { v: 1, id, consent_token: body.consent_token,
+        ...(body.expected_revision !== undefined ? { expected_revision: body.expected_revision } : {}),
         ...(body.include_visual !== undefined ? { include_visual: body.include_visual } : {}),
         ...(body.visual_frames_confirmed !== undefined ? { visual_frames_confirmed: body.visual_frames_confirmed } : {}) }))
       return
@@ -2537,6 +2549,10 @@ try{
         var date=document.createElement("time");date.dateTime=generated;date.textContent=new Date(generated).toLocaleString();header.appendChild(date);
       }
       var body=document.createElement("div");body.innerHTML=renderMd(md);
+      var edit=document.createElement("button");edit.type="button";edit.textContent="在工作台校订或提问";
+      var owner=meetingId||lastMeetingId;
+      edit.onclick=function(){meetingPost("/api/meeting/open-workbench",{id:owner}).catch(meetingProblem)};
+      header.appendChild(edit);
       body.querySelectorAll("h1,h2,h3,h4").forEach(function(h){if(h.textContent==="TL;DR")h.textContent="会议概览"});
       CMsparkMeetingPcm.linkMeetingQuotes(body,turns);
       body.onclick=function(event){var link=event.target.closest("button[data-turn]");if(link)focusTurn(Number(link.dataset.turn))};

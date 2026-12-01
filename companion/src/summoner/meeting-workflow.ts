@@ -280,7 +280,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     if(!d.meeting || d.meeting.id!==id || d.meeting.reference_notes!==notes || d.meeting.reference_name!==name)throw new Error("参考笔记保存回执不匹配");
     renderMeetingEvidence(d.meeting.minutes);return d.meeting;
   }
-  function confirmMeetingMinutes(prepared){
+  function confirmMeetingMinutes(prepared, replacesEdited){
     if(prepared.type!=="meeting.minutes_prepared" || !prepared.consent_token || !prepared.target || !prepared.material)throw new Error("纪要确认回执无效");
     var target=prepared.target,material=prepared.material;
     var sheet=$("meetingMinutesConfirm"),cancel=$("meetingMinutesCancel"),send=$("meetingMinutesSend");
@@ -292,6 +292,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       visual="、"+material.visual_frames+" 张画面的识别文字、说明及不确定项（含来源共 "+material.visual_chars+" 字）";
     }
     $("meetingMinutesMaterial").textContent="将发送转写 "+material.transcript_chars+" 字"+(material.reference_chars?"、参考笔记 "+material.reference_chars+" 字"+(material.reference_name?"（"+material.reference_name+"）":""):"")+visual;
+    if(replacesEdited)$("meetingMinutesMaterial").textContent+="。生成成功后会替换已校订的纪要正文。";
     sheet.hidden=false;
     // The sheet is absolutely positioned inside the scrolling desk; a scrolled-down desk
     // would leave the confirmation out of view. Bring it back to the top so it is visible.
@@ -314,12 +315,14 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       var id=lastMeetingId;if(!id)throw new Error("请先录制或导入录音");
       var includeVisual=$("meetingIncludeVisual").checked!==false;
       var saved=await saveMeetingReference(id);
-      var prepared=await meetingPost("/api/meeting/minutes/prepare",{id:id,privacy_ack_v1:true,include_visual:includeVisual});
-      if(!await confirmMeetingMinutes(prepared)){meetingSay("已取消发送会议材料");$("meetingHint").textContent="会议材料已保存";return}
+      var revision=saved.minutes&&saved.minutes.edited_at?{expected_revision:saved.minutes.revision}:{};
+      var prepared=await meetingPost("/api/meeting/minutes/prepare",{id:id,privacy_ack_v1:true,include_visual:includeVisual,...revision});
+      if(!await confirmMeetingMinutes(prepared,!!revision.expected_revision)){meetingSay("已取消发送会议材料");$("meetingHint").textContent="会议材料已保存";return}
       if($("meetingReferenceNotes").value!==saved.reference_notes || meetingReferenceName!==saved.reference_name)throw new Error("参考笔记已修改，请重新核对并确认");
       if(($("meetingIncludeVisual").checked!==false)!==includeVisual)throw new Error("画面材料选择已变化，请重新核对并确认");
       meetingSay("正在生成纪要…");$("meetingHint").textContent="正在生成纪要…";
       var d=await meetingPost("/api/meeting/minutes",{id:id,privacy_ack_v1:true,include_visual:includeVisual,consent_token:prepared.consent_token,
+        ...revision,
         ...(prepared.material.visual_frames!==undefined?{visual_frames_confirmed:prepared.material.visual_frames}:{})});
       var md=d.minutes&&(d.minutes.raw_md||d.minutes.md);
       if(!md)throw new Error("纪要生成失败：未返回正文");
