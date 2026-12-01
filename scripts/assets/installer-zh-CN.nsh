@@ -1,0 +1,7 @@
+LangString SetupWelcomeTitle ${LANG_SIMPCHINESE} "安装 CMspark"
+LangString SetupWelcomeBody ${LANG_SIMPCHINESE} "在这台电脑上安装桌面助手和 Chrome 扩展文件。$\r$\n$\r$\n选择「下一步」继续。"
+LangString SetupDoneTitle ${LANG_SIMPCHINESE} "安装完成"
+LangString SetupDoneBody ${LANG_SIMPCHINESE} "在 Chrome 扩展管理页开启「开发者模式」。$\r$\n$\r$\n选择「加载已解压的扩展程序」，打开下方文件夹：$\r$\n$INSTDIR\chrome-extension"
+LangString SetupExtensions ${LANG_SIMPCHINESE} "打开扩展管理页"
+LangString SetupStart ${LANG_SIMPCHINESE} "启动 CMspark（系统托盘）"
+LangString SetupOpenManually ${LANG_SIMPCHINESE} "请打开 Google Chrome，在地址栏输入 chrome://extensions。"

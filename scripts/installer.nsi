@@ -1,4 +1,4 @@
-﻿; CMspark Windows Installer (NSIS)
+; CMspark Windows Installer (NSIS)
 ; Official producer: scripts/build-windows-installer.sh
 ;   (called from scripts/package.sh windows-x64 after staging)
 ;   makensis -DPRODUCT_VERSION=x.y.z scripts/installer.nsi
@@ -71,19 +71,13 @@ SetFont /LANG=${LANG_ENGLISH} "Segoe UI" 9
 SetFont /LANG=${LANG_SIMPCHINESE} "Microsoft YaHei UI" 9
 
 LangString SetupWelcomeTitle ${LANG_ENGLISH} "Install CMspark"
-LangString SetupWelcomeTitle ${LANG_SIMPCHINESE} "安装 CMspark"
 LangString SetupWelcomeBody ${LANG_ENGLISH} "Set up the desktop companion and Chrome extension files on this PC.$\r$\n$\r$\nChoose Next to continue."
-LangString SetupWelcomeBody ${LANG_SIMPCHINESE} "在这台电脑上安装桌面助手和 Chrome 扩展文件。$\r$\n$\r$\n选择「下一步」继续。"
 LangString SetupDoneTitle ${LANG_ENGLISH} "Installation complete"
-LangString SetupDoneTitle ${LANG_SIMPCHINESE} "安装完成"
 LangString SetupDoneBody ${LANG_ENGLISH} "In Chrome, open chrome://extensions and enable Developer mode.$\r$\n$\r$\nChoose Load unpacked and select:$\r$\n$INSTDIR\chrome-extension"
-LangString SetupDoneBody ${LANG_SIMPCHINESE} "在 Chrome 扩展管理页开启「开发者模式」。$\r$\n$\r$\n选择「加载已解压的扩展程序」，打开下方文件夹：$\r$\n$INSTDIR\chrome-extension"
 LangString SetupExtensions ${LANG_ENGLISH} "Open Chrome extensions"
-LangString SetupExtensions ${LANG_SIMPCHINESE} "打开扩展管理页"
 LangString SetupStart ${LANG_ENGLISH} "Start CMspark in the system tray"
-LangString SetupStart ${LANG_SIMPCHINESE} "启动 CMspark（系统托盘）"
 LangString SetupOpenManually ${LANG_ENGLISH} "Open Google Chrome and enter chrome://extensions in the address bar."
-LangString SetupOpenManually ${LANG_SIMPCHINESE} "请打开 Google Chrome，在地址栏输入 chrome://extensions。"
+!include /CHARSET=UTF8 "assets\installer-zh-CN.nsh"
 
 Function ConnectExtensionLink
   ${NSD_OnClick} $mui.FinishPage.Link OpenExtensionManager
