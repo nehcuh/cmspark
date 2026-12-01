@@ -1,7 +1,7 @@
 # Design
 
 ## Source of truth
-Active · 2026-10-21 · GitHub [#752](https://github.com/nehcuh/cmspark/issues/752), [#753](https://github.com/nehcuh/cmspark/issues/753), [#754](https://github.com/nehcuh/cmspark/issues/754); baseline [#481](https://github.com/nehcuh/cmspark/issues/481), [#488](https://github.com/nehcuh/cmspark/issues/488), [#490](https://github.com/nehcuh/cmspark/issues/490), [#497](https://github.com/nehcuh/cmspark/issues/497).
+Active · 2026-12-01 · [Desktop visual direction #957](https://github.com/nehcuh/cmspark/issues/957) · [Design comparisons and interaction references](docs/design/desktop-957/README.md). Existing capability contracts follow [#752](https://github.com/nehcuh/cmspark/issues/752), [#753](https://github.com/nehcuh/cmspark/issues/753), [#754](https://github.com/nehcuh/cmspark/issues/754), [#481](https://github.com/nehcuh/cmspark/issues/481), [#488](https://github.com/nehcuh/cmspark/issues/488), [#490](https://github.com/nehcuh/cmspark/issues/490), [#497](https://github.com/nehcuh/cmspark/issues/497).
 This is the current UI/UX contract for the extension workspace, summoner, settings,
 code panel, terminal, confirmation cockpit, meetings, graphs and tray. It consolidates
 #469 / #471 / #473 / #474 / #476 / #477 instead of appending competing layout rules.
@@ -15,9 +15,14 @@ The user prefers Codex's quiet hierarchy. No current Codex screenshot was inspec
 for this revision; this is not a pixel-matching or feature-parity claim.
 
 ## Brand
-Calm, precise, capable. Neutral paper/ink, restrained indigo links/focus, semantic
-risk colors. Avoid gradients, decorative counters, dense icon ribbons and large
-mascots. Do not reintroduce the decorative 山 mark in summoner empty states.
+CMspark uses Google Material 3 Expressive across launcher, meeting and workbench surfaces.
+Indigo marks the primary action. Tonal containers group related controls, and a filled
+indicator with a label identifies the active destination. Keep the document on a quiet
+reading surface, use sans-serif type with explicit headline/body/label roles, and use
+tabular digits for elapsed time. Preserve contrast in dark mode and visible keyboard focus.
+Use stable shapes for persistent controls. Apply motion to direct interaction and respect
+reduced motion. Native window controls follow their host. Error, recording and service
+state retain independent semantic colors, icons and text.
 The static app/extension mark is owned by `scripts/lib/brand-icon.mjs`. The tray
 alone represents Companion process state: green solid center running, red hollow
 stopped, amber unknown. No tray title or redundant menu header; tooltip and native
@@ -117,11 +122,12 @@ DOM/handlers are outside this visual batch. Resizing never grants desktop privil
 
 ## Visual language
 `chrome-extension/src/sidepanel/ui/tokens.ts` owns new React colors; Companion HTML
-mirrors the palette without a new bundler. Neutral surfaces, subtle borders,
-readable secondary text, charcoal primary composer action and indigo focus.
-System sans; body 14–15px, chrome 12–13px, headings 15–24px. Spacing 4/8/12/16/24/32px;
-radii 8px controls, 12px cards, 20px composer. Quiet user bubbles, unboxed assistant
-prose, shadows only for floating surfaces. Existing SVG icons; no network/font assets.
+mirrors the palette without a new bundler. Use pale violet surface, white reading
+surface, dark ink and accessible indigo primary/on-primary pairs. System sans,
+14–16px body, 12–14px control labels and a larger responsive headline for the
+active meeting or today. Use 4/8/12/16/24/32px spacing, rounded primary actions,
+connected secondary actions and tonal grouped surfaces. Keep long replies
+unboxed, with elevation reserved for floating surfaces. Render icons locally.
 Terminal uses existing dark tokens. Respect reduced motion.
 
 ## Components

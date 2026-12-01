@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CMspark 桌面交互设计</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0;background:#f6f4ff;color:#211e34;font:16px/1.6 'Segoe UI','Microsoft YaHei UI',sans-serif }
+  main { max-width:1180px;margin:auto;padding:clamp(24px,5vw,68px) 5vw }
+  header { display:flex;align-items:center;gap:10px;font-size:19px;font-weight:650 }
+  header img { width:31px }
+  h1 { font:600 clamp(34px,5vw,60px)/1.2 'Segoe UI','Microsoft YaHei UI',sans-serif;margin:36px 0 24px }
+  .grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:30px }
+  a { color:inherit;text-decoration:none;display:block;border-top:2px solid #4c3ac0;padding-top:12px }
+  a:focus-visible { outline:3px solid #51439a;outline-offset:4px }
+  h2 { font-size:20px;margin:0 0 10px }
+  h2 span { float:right;color:#4c3ac0 }
+  figure { margin:0;background:#eeeafb;display:grid;place-items:center;height:264px;overflow:hidden;border:1px solid #dcd7e8 }
+  figure img { max-width:100%;max-height:100%;object-fit:contain;min-height:0 }
+  @media(max-width:480px) { figure { height:210px } }
+</style>
+<main>
+  <header><img alt="" src="../../../chrome-extension/assets/brand-mark.svg">CMspark</header>
+  <h1>桌面交互设计</h1>
+  <div class="grid">
+    <a href="launcher.html"><h2>浏览器入口对照 <span aria-hidden="true">↗</span></h2><figure><img src="launcher-both.png" alt="浏览器工具栏两套设计"></figure></a>
+    <a href="platform.html"><h2>Mini 与运行通知 <span aria-hidden="true">↗</span></h2><figure><img src="platform-material-submenu.png" alt="Mini 展开的截图操作"></figure></a>
+    <a href="m3-quick.html"><h2>快速对话与桌面工作台 <span aria-hidden="true">↗</span></h2><figure><img src="m3-quick-desktop.png" alt="原生工作台会话阅读视图"></figure></a>
+    <a href="material.html"><h2>会议记录与校订 <span aria-hidden="true">↗</span></h2><figure><img src="material-minutes-1360.png" alt="带图文依据的纪要和会议对话"></figure></a>
+    <a href="setup-today.html"><h2>今日工作台 <span aria-hidden="true">↗</span></h2><figure><img src="material-today.png" alt="今日工作台"></figure></a>
+    <a href="setup-today.html#setup"><h2>安装向导 <span aria-hidden="true">↗</span></h2><figure><img src="material-installer.png" alt="带品牌图形的系统安装向导"></figure></a>
+    <a href="apple.html"><h2>Apple 会议页对照 <span aria-hidden="true">↗</span></h2><figure><img src="apple-minutes-1360.png" alt="Apple 规范的阅读页及证据检查器"></figure></a>
+  </div>
+</main>
+</html>

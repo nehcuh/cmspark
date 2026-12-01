@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Windows Mini · 同路径双方案</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.45 "Segoe UI","Microsoft YaHei UI",sans-serif;color:#222735;background:#eff2f8}
+body{margin:0}button{font:inherit;color:inherit;cursor:pointer}button:focus-visible{outline:3px solid var(--focus,#075fd3);outline-offset:2px}
+h1,h2,h3,p,figure,dl,dd{margin:0}.defs{position:absolute;width:0;height:0;overflow:hidden}
+.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none;pointer-events:none}
+.brand{width:22px;height:22px;fill:currentColor;display:inline-block;flex:none;pointer-events:none}
+.review-nav{position:sticky;top:0;z-index:4;display:flex;justify-content:space-between;align-items:center;gap:16px;background:#fff;border-bottom:1px solid #d7dbe3;padding:12px max(20px,calc((100vw - 1170px)/2))}
+.review-nav h1{font-size:14px;font-weight:650}.review-nav a{color:#3a4c71}.review-nav nav{display:flex;gap:17px}
+.sheet{max-width:1240px;margin:0 auto;padding:30px 34px 34px;color:var(--ink);background:var(--sheet)}
+.sheet-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 0 19px;margin:0 0 18px;border-bottom:1px solid var(--rule)}
+.sheet-header h2{font-size:29px;line-height:1.18;font-weight:640;letter-spacing:-.045em}
+.sheet-header p{font-size:13px;color:var(--sub);margin:6px 0 0}
+.sheet-header .edition{font:12px/1.3 "Segoe UI",sans-serif;color:var(--sub)}
+.layout{display:grid;grid-template-columns:minmax(350px,1fr) minmax(390px,1.1fr) minmax(275px,.78fr);gap:18px}
+.column{display:flex;flex-direction:column;gap:19px;min-width:0}
+figcaption{display:flex;justify-content:space-between;align-items:baseline;margin:0 0 7px;font-size:13px;font-weight:620;color:var(--ink)}
+figcaption span{font-size:11px;font-weight:400;color:var(--sub);white-space:nowrap}
+.scene{position:relative;display:grid;place-items:center;isolation:isolate;min-width:0;border-radius:14px;border:1px solid var(--rule);overflow:hidden;background:var(--stage)}
+.wall{background:var(--wall)}
+.fan-scene{height:274px}.chat-scene{height:384px}.detail-scene{min-height:281px;padding:12px 5px}.notification-scene{height:136px}
+.idle-scene{height:89px;display:flex;justify-content:space-between;padding:0 16px;align-items:center;gap:12px}
+.help{font-size:12px;color:var(--sub);line-height:1.65}.key-help{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+kbd{font:11.5px/1.5 "Segoe UI",sans-serif;padding:0 5px;border:1px solid var(--rule);color:var(--sub);border-radius:4px;background:var(--surface)}
+.detail-note,.toast-note{margin:8px 1px 0}
+.surface{position:relative}
+.fan{width:332px;height:253px}
+.roots,.leaves{position:absolute;inset:0;pointer-events:none}
+.orb-slot{height:46px;width:46px;position:relative;flex:none}
+.orb{position:absolute;right:1px;bottom:1px;width:46px;height:46px;padding:0;display:grid;place-items:center;border:0;color:var(--orb-fg);background:var(--orb-bg);border-radius:50%}
+.orb-slot .orb{inset:0}
+.orb .brand{width:25px;height:25px;position:relative}
+.links{position:absolute;inset:0;width:100%;height:100%;color:var(--stem);fill:none;pointer-events:none;stroke-linecap:round}
+.links .wire{stroke:currentColor;stroke-width:1.45}
+.links .under{stroke:#fff;stroke-width:3.8;opacity:.68}
+.action{display:flex;align-items:center;gap:7px;padding:0 9px;position:absolute;height:35px;white-space:nowrap;line-height:1.12;font-size:13px;font-weight:550;pointer-events:auto}
+.action span{min-width:0}.action .chev{width:11px;height:11px;margin-left:auto}.action .icon{width:16px;height:16px}
+.action:hover{filter:brightness(.97)}.action.focused{outline:2px solid var(--focus);outline-offset:2px}
+.chat{width:366px;height:363px}
+.chat-card{position:absolute;left:2px;top:2px;width:362px;height:308px;display:flex;flex-direction:column;overflow:hidden}
+.chat-top{flex:none;display:flex;align-items:center;gap:9px;padding:0 13px;height:47px}
+.chat-top h3,.detail-top h3{font-size:15px;line-height:1.3;font-weight:640}
+.brand-box{height:27px;width:27px;display:grid;place-items:center;flex:none}.brand-box .brand{width:18px;height:18px}
+.icon-button{width:29px;height:29px;display:grid;place-items:center;border:0;padding:0;margin-left:auto}
+.icon-button .icon{width:15px;height:15px}
+.stream{flex:1;display:flex;flex-direction:column;justify-content:flex-start;gap:15px;min-height:0;overflow:auto;padding:17px 16px 10px}
+.turn{align-self:flex-end;max-width:92%;padding:9px 12px;font-size:13px;line-height:1.55}
+.thinking{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--sub)}.thinking .brand{width:16px;height:16px}
+.dots{display:inline-flex;align-items:center;gap:3px}.dots i{display:block;width:4px;height:4px;opacity:.5;background:currentColor;border-radius:50%}.dots i:nth-child(2){opacity:.75}.dots i:nth-child(3){opacity:1}
+.compose{flex:none;display:flex;flex-wrap:wrap;align-items:end;margin:0 12px 12px;padding:8px 9px 7px 11px;gap:5px 8px}
+.compose textarea{width:100%;height:22px;font:13px/20px "Segoe UI","Microsoft YaHei UI",sans-serif;background:transparent;border:0;padding:0;outline:0;resize:none;min-width:0;color:var(--ink)}
+.compose textarea::placeholder{color:var(--sub);opacity:1}
+.compose:focus-within{outline:2px solid var(--focus);outline-offset:1px}
+.compose .hint{font-size:10.5px;color:var(--sub);align-self:center}
+.send{display:grid;place-items:center;width:32px;height:28px;border:0;margin-left:auto;background:var(--accent);color:#fff}
+.send .icon{width:16px;height:16px}.send:disabled{cursor:default;background:var(--disabled);color:var(--disabled-ink)}
+.empty-msg{justify-content:center;align-items:center;gap:7px;text-align:center}.empty-msg .brand-box{width:48px;height:48px}.empty-msg .brand{width:29px;height:29px}
+.empty-msg h3{font-size:16px;font-weight:600}.empty-msg p{font-size:12px;color:var(--sub)}
+.notice{width:207px;display:grid;grid-template-columns:27px minmax(0,1fr) 20px;align-items:center;gap:3px 8px;padding:12px 10px}
+.notice .brand-box{width:27px;height:27px}.notice strong{font-size:13px}.notice .icon-button{height:21px;width:21px}
+.notice .icon-button .icon{width:13px;height:13px}.notice p{grid-column:2/-1;color:var(--sub);font-size:12px}
+.status{width:265px;min-height:212px;overflow:hidden}
+.detail-top{display:flex;align-items:center;gap:8px;padding:10px 12px}
+.detail-top .brand-box{width:23px;height:23px}.detail-top .brand{width:16px;height:16px}
+.rows{margin:0 13px}.pair{display:grid;grid-template-columns:64px 1fr;gap:7px;align-items:start;padding:5px 0;font-size:12px;border-bottom:1px solid var(--rule)}
+.pair:last-child{border-bottom:0}.pair dt{color:var(--sub)}.pair dd{min-width:0;overflow-wrap:anywhere}
+.mono{font:11.5px/1.5 Consolas,monospace;overflow-wrap:anywhere}
+.active-state{display:inline-flex;align-items:center;gap:4px}.active-state .icon{width:13px;height:13px;color:var(--accent)}
+.status footer{display:flex;justify-content:flex-end;padding:7px 12px 10px}
+.dismiss{min-width:64px;min-height:28px;border:0;font-size:12px}
+.references{max-width:1240px;margin:auto;padding:12px 34px 30px;display:flex;gap:20px;background:#fff;font-size:12px;flex-wrap:wrap}.references a{color:#3f4e68}
+.material{
+ --sheet:#faf9ff;--ink:#1b1a32;--sub:#514f68;--surface:#fbf8ff;--accent:#4c3ac0;--focus:#4930c1;--orb-bg:#4c3ac0;--orb-fg:white;--stem:#7976a2;--rule:#deddec;--stage:#efedf8;--disabled:#e0ddeb;--disabled-ink:#736d83;
+ --wall:radial-gradient(ellipse at 92% 120%,#b6bde1 0,transparent 62%),radial-gradient(ellipse at -10% -28%,#f5eeff 0,transparent 59%),linear-gradient(142deg,#dee3f5,#d1d9f0 53%,#e6e5f4);
+}
+.material .sheet-header h2{font-weight:700}.material .brand-box{border-radius:9px;background:#4c3ac0;color:white}
+.material .orb{border-radius:16px 22px 17px 22px;box-shadow:0 2px 3px #32305132,inset 0 0 0 1px #5440b9}
+.material .action{background:#f9f6ff;border:1px solid #b4b0d3;border-radius:17px 9px 17px 9px;color:#28234b}
+.material .root-chat{background:#e6e4ff;color:#342789;border-color:#b2add8}
+.material .root-shot{background:#ece6ff;color:#4a3487;border-color:#b6a7d3}
+.material .root-search{background:#e3edff;color:#284c79;border-color:#a8bdd8}
+.material .root-meeting{background:#f2e4f8;color:#57396d;border-color:#c8aed0}
+.material .expanded .root-shot{background:var(--accent);border-color:var(--accent);color:white;border-radius:9px 18px 18px 9px}
+.material .leaf{background:#f8f6ff;border-color:#bbb5cf;border-radius:12px 7px 12px 7px}
+.material .leaf.focused{background:#dcd7ff;color:#32267b;border-color:#7770b5}
+.material .chat-card{background:var(--surface);border:1px solid #b1add1;border-radius:22px 22px 12px 22px}
+.material .chat-top{height:49px;background:#ede9ff}.material .icon-button{background:#e0dbf8;color:#463c78;border-radius:12px}
+.material .turn{border-radius:16px 16px 5px 16px;background:#e7e1ff;color:#2e235d}
+.material .thinking .brand{color:var(--accent)}.material .compose{border-radius:18px 18px 10px 18px;background:#efedf6;border:1px solid #cbc5dc}
+.material .send{border-radius:11px 7px 11px 7px}
+.material .empty-msg .brand-box{border-radius:16px 24px 13px 20px;color:#5943be;background:#e3ddff}
+.material .notice,.material .status{background:var(--surface);border:1px solid #b1add1;box-shadow:0 3px 7px #30255415}
+.material .notice{border-radius:18px 18px 10px 18px}.material .notice .icon-button{background:transparent;color:var(--sub)}
+.material .status{border-radius:16px 16px 11px 16px}.material .detail-top{background:#ede9ff}
+.material .dismiss{background:var(--accent);color:white;border-radius:18px}
+.apple{
+ --sheet:#f8f9fb;--ink:#20242b;--sub:#4e5966;--surface:#fff;--accent:#075cc1;--focus:#0669cf;--orb-bg:#ecf5fd;--orb-fg:#0b559f;--stem:#899caf;--rule:#d9dfe6;--stage:#edf1f6;--disabled:#e4e8ee;--disabled-ink:#717b88;
+ --wall:radial-gradient(ellipse at 92% 120%,#bccbde 0,transparent 62%),radial-gradient(ellipse at -10% -28%,#f4f9ff 0,transparent 59%),linear-gradient(142deg,#dfe9f2,#d0deee 53%,#e4e9f0);
+}
+.apple .orb{background:linear-gradient(165deg,#f9fcfff5,#d8e8f4f0);border:1px solid #a6bbd0;box-shadow:inset 0 1px 2px #ffffffea,0 2px 6px #465e7538}
+.apple .action{border:1px solid #aebdca;border-radius:12px;color:#243448;background:#f9fbfd;box-shadow:inset 0 1px #fff,0 1px 3px #445b6f0e}
+.apple .action .icon{color:#53708b}.apple .expanded .root-shot{color:#084d9c;background:#deeaf8;border-color:#8eaed0}
+.apple .leaves::before{content:"";position:absolute;top:10px;left:8px;width:118px;height:216px;border-radius:15px;background:#f3f7fbe8;border:1px solid #afbfce;box-shadow:inset 0 1px #fff,0 3px 8px #445b6f1c}
+.apple .leaf{border:0;box-shadow:none;background:transparent;border-radius:7px;padding:0 6px}
+.apple .leaf.focused{color:#074b97;background:#dcebf9}.apple .leaf.focused .icon{color:#0d589e}.apple .links .wire{stroke-width:1.1}
+.apple .brand-box{background:#e2edf9;color:var(--accent);border-radius:8px}
+.apple .chat-card{border:1px solid #aab8c8;border-radius:16px;background:white}
+.apple .chat-top{background:linear-gradient(115deg,#f9fbfdf5,#eff5faf5);border-bottom:1px solid var(--rule)}
+.apple .chat-top .brand-box{background:transparent;color:var(--accent)}.apple .icon-button{border-radius:50%;background:#e6ecf3;color:#4b6074}
+.apple .turn{background:#1269c9;color:white;border-radius:15px 15px 5px 15px}
+.apple .thinking .brand{color:var(--accent)}.apple .compose{background:white;border:1px solid #b5c4d0;border-radius:12px}
+.apple .send{border-radius:50%;width:27px;height:27px}.apple .empty-msg .brand-box{border-radius:15px;background:linear-gradient(155deg,#f7fbff,#dceafb);border:1px solid #c9d9e7}
+.apple .notice{border:1px solid #acbaca;border-radius:14px;background:linear-gradient(110deg,#fafcfefa,#edf4f9f5);box-shadow:inset 0 1px #fff,0 3px 7px #48627a15}
+.apple .notice .icon-button{background:transparent}
+.apple .status{border:1px solid #aebdca;border-radius:13px;background:white}.apple .detail-top{border-bottom:1px solid var(--rule);background:#f4f8fb}
+.apple .dismiss{border-radius:7px;background:var(--accent);color:white}
+.sheet[data-focus="solo"] .sheet-header{display:none}
+.only-surface{min-height:100vh;display:grid;place-items:center}.only-surface .review-nav,.only-surface .references{display:none}.only-surface .sheet{padding:0;background:transparent}.only-surface .layout,.only-surface .column{display:block}.only-surface .sheet-header,.only-surface figcaption,.only-surface .supplement{display:none}
+@media(max-width:1120px){.layout{grid-template-columns:repeat(2,minmax(360px,1fr))}.column:last-child{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,1fr)}}
+@media(max-width:760px){.sheet{padding:20px 12px}.layout,.column:last-child{display:flex;flex-direction:column}.sheet-header .edition{display:none}.review-nav h1{display:none}.review-nav{justify-content:center}.scene{border-radius:9px}.key-help{max-width:200px}}
+@media(prefers-reduced-transparency:reduce),(forced-colors:active){.apple .orb,.apple .notice,.apple .leaves::before,.apple .chat-top{background:Canvas}.apple .action{background:ButtonFace}}
+</style>
+</head>
+<body>
+<svg class="defs" aria-hidden="true"><defs>
+<g id="brand-shape"><path d="M5 5 12 12 5 19M12 12H20" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/><circle cx="5" cy="5" r="2.3"/><circle cx="5" cy="19" r="2.3"/><circle cx="20" cy="12" r="2.3"/><path d="m12 7.5 4.5 4.5-4.5 4.5L7.5 12Z"/></g>
+<path id="i-chat" d="M3 4h14v9H9l-4.5 3v-3H3z"/><g id="i-shot"><path d="M3 7V4h3m8 0h3v3m0 6v3h-3m-8 0H3v-3"/><rect x="6" y="7" width="8" height="6" rx="1.3"/></g>
+<g id="i-search"><circle cx="8.4" cy="8.4" r="4.7"/><path d="m12 12 4.7 4.7"/></g><g id="i-meeting"><rect x="2.5" y="5.3" width="10.7" height="9.5" rx="2"/><path d="m13.2 8 4.3-2.1v8.2l-4.3-2.1"/></g>
+<path id="i-todo" d="m2.8 6 1.2 1.3L6.3 5M9 6.2h7.5M3.2 12.8h2.5M9 12.8h7.5"/><g id="i-ask"><rect x="2.5" y="3.5" width="15" height="12.5" rx="2"/><path d="m4 14 4-4 3 3 2-2 3 3"/><circle cx="12.8" cy="7.7" r=".7"/></g>
+<path id="i-ocr" d="M3.4 6.3V3.8h2.5m8 0h2.7v2.5m0 7.4v2.5H14m-8.1 0H3.4v-2.5M7 7.2h6m-3 0v6"/><g id="i-capture"><path d="M3 6h3l1.2-2h5.4l1.2 2h3.1v9H3z"/><circle cx="10" cy="10.2" r="2.8"/></g><g id="i-delay"><circle cx="10" cy="10" r="6.7"/><path d="M10 6.1v4.3l3 1.7"/></g>
+<path id="i-left" d="m12.7 4.5-5.5 5.5 5.5 5.5"/><path id="i-close" d="m5 5 10 10M15 5 5 15"/><path id="i-down" d="m4 8 6 6 6-6"/><path id="i-send" d="M10 16V4m-5 5 5-5 5 5"/><g id="i-online"><circle cx="10" cy="10" r="7.3"/><path d="m6.3 10.1 2.4 2.4 5-5"/></g>
+<path id="root-stem" d="M308 228 Q280 229 218 222 M308 228 Q275 185 219 166 M308 228 Q296 159 248 103 M308 228 Q318 132 273 43"/>
+<path id="leaf-stem" d="M160 166 Q142 80 90 34 M160 166 Q137 106 92 77 M160 166 Q132 137 95 120 M160 166 96 163 M160 166 Q138 189 96 205"/>
+<path id="shelf-stem" d="M161 166 Q142 165 126 166"/>
+</defs></svg>
+<div class="review-nav"><h1>CMspark · Windows 桌面小窗</h1><nav><a href="#material">Material 3 Expressive</a><a href="#apple">Apple HIG</a></nav></div>
+<main></main>
+<footer class="references"><span>设计依据</span><a href="https://developer.android.com/develop/ui/compose/components/button">Material · 按钮尺寸与形状</a><a href="https://developer.apple.com/design/human-interface-guidelines/materials">Apple HIG · 材质</a></footer>
+<script>
+const mark='<svg class="brand" aria-hidden="true" viewBox="0 0 24 24"><use href="#brand-shape"/></svg>';
+const box='<span class="brand-box">'+mark+'</span>';
+const icon=(key,extra="")=>`<svg class="icon ${extra}" aria-hidden="true" viewBox="0 0 20 20"><use href="#i-${key}"/></svg>`;
+const button=(label,key)=>`<button type="button" class="icon-button" aria-label="${label}">${icon(key)}</button>`;
+const orb=()=>`<button type="button" class="orb" aria-label="CMspark Mini 操作">${mark}</button>`;
+const roots=[["chat","快速对话",143,205,105],["shot","截图",151,148,99],["search","资料搜索",180,86,113],["meeting","会议记录",206,23,116]];
+const leaves=[["todo","抽取待办",10,16,108],["ask","询问图片",10,59,108],["ocr","识别文字",10,102,108],["capture","仅截图",10,145,108],["delay","延时截图",10,188,108]];
+const wire=key=>`<use class="under" href="#${key}"/><use class="wire" href="#${key}"/>`;
+function actions(items,group,open){
+ return items.map(([key,label,x,y,w])=>`<button type="button" class="action ${group} ${group}-${key} ${group==="leaf"&&key==="ocr"?"focused":""}" data-key="${key}" ${key==="shot"?`aria-expanded="${open}"`:""} style="left:${x}px;top:${y}px;width:${w}px">${icon(key)}<span>${label}</span>${key==="shot"?icon("left","chev"):""}</button>`).join("");
+}
+function fanBody(style,open){
+ return `<svg class="links" aria-hidden="true" viewBox="0 0 332 253">${wire("root-stem")}${open?wire(style==="apple"?"shelf-stem":"leaf-stem"):""}</svg><div class="roots">${actions(roots,"root",open)}</div>${open?`<div class="leaves">${actions(leaves,"leaf",true)}</div>`:""}${orb()}`;
+}
+function fan(style,open){
+ return `<div class="surface fan ${open?"expanded":""}" data-style="${style}">${fanBody(style,open)}</div>`;
+}
+function chat(empty){
+ const thread=empty?`<div class="stream empty-msg">${box}<h3>新对话</h3><p>输入问题，按 Enter 发送。</p></div>`:`<div class="stream"><p class="turn">能根据会议内容回答问题吗？</p><div class="thinking" role="status">${mark}<span>正在回复</span><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></div></div>`;
+ return `<div class="surface chat"><section class="chat-card"><header class="chat-top">${box}<h3>快速对话</h3>${button("收起快速对话","down")}</header>${thread}<div class="compose"><textarea aria-label="消息" placeholder="输入消息…" rows="1"></textarea><span class="hint">Shift + Enter 换行</span><button class="send" disabled aria-label="发送">${icon("send")}</button></div></section>${orb()}</div>`;
+}
+function notice(){return `<section class="surface notice" role="status">${box}<strong>CMspark</strong>${button("关闭通知","close")}<p>Companion 已启动</p></section>`}
+function status(){return `<section class="surface status"><header class="detail-top">${box}<h3>CMspark 运行状态</h3></header><dl class="rows"><div class="pair"><dt>Companion</dt><dd class="active-state">${icon("online")}运行中</dd></div><div class="pair"><dt>连接</dt><dd>已连接<br><span class="mono">ws://127.0.0.1:23401</span></dd></div><div class="pair"><dt>进程 ID</dt><dd class="mono">28548</dd></div><div class="pair"><dt>数据目录</dt><dd class="mono">~&#92;.cmspark-agent</dd></div></dl><footer><button class="dismiss">关闭</button></footer></section>`}
+function sample(id,name,size,scene,contents,note=""){
+ return `<figure data-sample="${id}"><figcaption>${name}<span>${size}</span></figcaption><div class="scene ${scene}">${contents}</div>${note?`<p class="help supplement toast-note">${note}</p>`:""}</figure>`;
+}
+function renderSheet(style,title,description){
+ const id=style;const idle=`<div class="orb-slot">${orb()}</div><div class="help">单击打开操作<br>长按打开快速对话</div>`;
+ return `<section id="${id}" class="sheet ${style}"><header class="sheet-header"><div><h2>${title}</h2><p>${description}</p></div><span class="edition">Windows · Mini 与运行通知</span></header><div class="layout">
+ <div class="column">
+ ${sample("fan","Mini · 快速启动","332 × 253","fan-scene wall",fan(style,false))}
+ ${sample("submenu","截图子菜单 · 键盘焦点","332 × 253","fan-scene wall",fan(style,true))}
+ </div><div class="column">
+ ${sample("chat","Mini · 快速对话","366 × 363","chat-scene wall",chat(false))}
+ ${sample("idle","桌面小球","46 × 46","idle-scene wall",idle)}
+ </div><div class="column">
+ ${sample("startup","应用启动通知","被动通知","notification-scene wall",notice(),"在工作区边缘显示 3 秒，保留当前应用的焦点。")}
+ ${sample("status","运行状态","托盘主动打开","detail-scene",status(),"允许逐行核对连接和目录，点击「关闭」后收起。")}
+ </div></div></section>`;
+}
+document.querySelector("main").innerHTML=renderSheet("material","Material 3 Expressive","蓝紫色阶区分操作，选中项同时改变形状和描边。")+renderSheet("apple","Apple HIG","淡蓝高亮标识当前操作，局部材质用于悬浮控件。");
+function refresh(stage,open,focus){
+ stage.classList.toggle("expanded",open);stage.innerHTML=fanBody(stage.dataset.style,open);
+ if(focus){stage.querySelector(".focused")?.classList.remove("focused");stage.querySelector(`[data-key="${focus}"]`)?.focus()}
+}
+document.querySelectorAll(".fan").forEach(stage=>{
+ stage.addEventListener("click",e=>{const key=e.target.closest("button")?.dataset.key;if(key==="shot"){const next=!stage.classList.contains("expanded");refresh(stage,next,next?"todo":"shot")}});
+ stage.addEventListener("focusin",()=>stage.querySelector(".focused")?.classList.remove("focused"));
+ stage.addEventListener("keydown",e=>{const active=e.target.closest("button")?.dataset.key,open=stage.classList.contains("expanded");if(!active)return;
+ if(open&&["Escape","ArrowLeft"].includes(e.key)){e.preventDefault();refresh(stage,false,"shot");return}
+ if(!open&&active==="shot"&&e.key==="ArrowRight"){e.preventDefault();refresh(stage,true,"todo");return}
+ if(["ArrowDown","ArrowUp","Tab"].includes(e.key)){e.preventDefault();const items=(open?leaves:roots).map(x=>x[0]),step=e.key==="ArrowUp"||(e.key==="Tab"&&e.shiftKey)?-1:1;stage.querySelector(`[data-key="${items[(items.indexOf(active)+step+items.length)%items.length]}"]`).focus()}
+ });
+});
+const params=new URLSearchParams(location.search),theme=params.get("theme"),view=params.get("view");
+if(["apple","material"].includes(theme)){document.querySelectorAll(".sheet").forEach(s=>{if(s.id!==theme)s.remove()});document.querySelector(".review-nav").remove();document.querySelector(".references").remove()}
+if(["fan","submenu","chat","idle","startup","status","start-chat"].includes(view)&&theme){
+ document.body.className="only-surface";if(view==="start-chat"){document.querySelector('[data-sample="chat"] .scene').innerHTML=chat(true)}
+ document.querySelectorAll("figure").forEach(f=>{if(f.dataset.sample!==(view==="start-chat"?"chat":view))f.remove()});
+}
+</script>
+</body>
+</html>
