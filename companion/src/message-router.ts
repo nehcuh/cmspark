@@ -5366,7 +5366,8 @@ async function dispatchMessage(
     case "project_directory.pick":
     case "project_directory.use_builtin":
     case "project_directory.migration.status":
-    case "project_directory.migration.confirm": {
+    case "project_directory.migration.confirm":
+    case "project_directory.migration.cancel": {
       const { handleProjectDirectoryMessage } = await import("./message-router/handlers/project-directory")
       return handleProjectDirectoryMessage(type, rest, {
         threadManager,

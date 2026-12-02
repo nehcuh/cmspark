@@ -467,6 +467,98 @@ test("picker uses config revision, does not chmod or create, and does not widen 
   void config
 })
 
+test("preflight cancel removes only empty staging and fails closed for every unsafe state", async () => {
+  const journalFor = (h: Harness) => path.join(h.dataDir, "journal.json")
+  const empty = createHarness()
+  const started = await empty.migration.begin(empty.source, empty.destination)
+  assert.ok(started)
+  if (!started) return
+  const staging = empty.stagingFor(started.id)
+  assert.deepEqual(fs.readdirSync(staging), [])
+  assert.equal(empty.migration.cancel(started.id, started.revision), null)
+  assert.equal(empty.migration.status(), null)
+  assert.equal(fs.existsSync(staging), false)
+  assert.equal(fs.existsSync(journalFor(empty)), false)
+  assert.equal(fs.readFileSync(path.join(empty.source, "note.txt"), "utf8"), "alpha")
+  assert.equal(fs.existsSync(path.join(empty.destination, "note.txt")), false)
+  assert.deepEqual(empty.trashed, [])
+
+  // A missing staging directory has nothing to delete; the journal is still safe to clear.
+  const missing = createHarness()
+  const missingStart = await missing.migration.begin(missing.source, missing.destination)
+  assert.ok(missingStart)
+  if (!missingStart) return
+  fs.rmdirSync(missing.stagingFor(missingStart.id))
+  assert.equal(missing.migration.cancel(missingStart.id, missingStart.revision), null)
+  assert.equal(missing.migration.status(), null)
+  assert.equal(fs.existsSync(journalFor(missing)), false)
+  assert.equal(fs.existsSync(path.join(missing.source, "note.txt")), true)
+
+  const dirty = createHarness()
+  const dirtyStart = await dirty.migration.begin(dirty.source, dirty.destination)
+  assert.ok(dirtyStart)
+  if (!dirtyStart) return
+  const partial = path.join(dirty.stagingFor(dirtyStart.id), "partial.txt")
+  fs.writeFileSync(partial, "copied bytes")
+  assert.throws(
+    () => dirty.migration.cancel(dirtyStart.id, dirtyStart.revision),
+    error => codeOf(error) === "MIGRATION_STAGING_NOT_EMPTY",
+  )
+  assert.equal(fs.readFileSync(partial, "utf8"), "copied bytes")
+  assert.equal(fs.existsSync(journalFor(dirty)), true)
+  assert.equal(dirty.migration.status()?.phase, "awaiting_copy_confirmation")
+  assert.equal(fs.existsSync(path.join(dirty.source, "note.txt")), true)
+  assert.equal(fs.existsSync(path.join(dirty.destination, "note.txt")), false)
+
+  const stale = createHarness()
+  const staleStart = await stale.migration.begin(stale.source, stale.destination)
+  assert.ok(staleStart)
+  if (!staleStart) return
+  assert.throws(
+    () => stale.migration.cancel(staleStart.id, staleStart.revision - 1),
+    error => codeOf(error) === "MIGRATION_CANCEL_STALE",
+  )
+  assert.throws(
+    () => stale.migration.cancel("00000000-0000-4000-8000-000000000000", staleStart.revision),
+    error => codeOf(error) === "MIGRATION_CANCEL_STALE",
+  )
+  assert.equal(fs.existsSync(stale.stagingFor(staleStart.id)), true)
+  assert.equal(fs.existsSync(journalFor(stale)), true)
+  assert.equal(stale.migration.cancel(staleStart.id, staleStart.revision), null)
+
+  const later = createHarness()
+  const laterStart = await later.migration.begin(later.source, later.destination)
+  assert.ok(laterStart)
+  if (!laterStart) return
+  const copied = await later.migration.confirm(laterStart.id, laterStart.revision, "copy")
+  assert.throws(
+    () => later.migration.cancel(copied.id, copied.revision),
+    error => codeOf(error) === "MIGRATION_CANCEL_NOT_SAFE",
+  )
+  assert.equal(later.migration.status()?.phase, "awaiting_switch_confirmation")
+  assert.equal(fs.readFileSync(path.join(later.stagingFor(laterStart.id), "note.txt"), "utf8"), "alpha")
+
+  // A failed copy records last_error, so the partial/unknown staging must not be abandoned.
+  const failedCopy = createHarness()
+  failedCopy.setCopy(() => { throw new Error("disk full") })
+  const failedStart = await failedCopy.migration.begin(failedCopy.source, failedCopy.destination)
+  assert.ok(failedStart)
+  if (!failedStart) return
+  await expectCode(() => failedCopy.migration.confirm(failedStart.id, failedStart.revision, "copy"), "MIGRATION_IO_FAILED")
+  const failedStatus = failedCopy.migration.status()
+  assert.equal(failedStatus?.phase, "awaiting_copy_confirmation")
+  assert.match(failedStatus?.last_error || "", /disk full/)
+  assert.throws(
+    () => failedCopy.migration.cancel(failedStatus!.id, failedStatus!.revision),
+    error => codeOf(error) === "MIGRATION_CANCEL_NOT_SAFE",
+  )
+  assert.equal(fs.existsSync(journalFor(failedCopy)), true)
+  assert.equal(fs.existsSync(failedCopy.stagingFor(failedStart.id)), true)
+  assert.equal(fs.existsSync(path.join(failedCopy.source, "note.txt")), true)
+  assert.equal(fs.existsSync(path.join(failedCopy.destination, "note.txt")), false)
+  assert.deepEqual(failedCopy.trashed, [])
+})
+
 test("empty source switches without copy and a stage type is closed", async () => {
   const h = createHarness({ files: false })
   assert.equal(await h.migration.begin(h.source, h.destination), null)
