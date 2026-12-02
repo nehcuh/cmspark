@@ -1,6 +1,15 @@
 # 版本与交付状态
 
-源码版本 **1.14.2（已于 2026-12-02 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.14.3（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+
+## 1.14.3 发布准备
+
+
+2026-12-02 发布准备。包含普通 AI 任务独立思考强度（[PR #968](https://github.com/nehcuh/cmspark/pull/968)）：纪要、ASR 纠错、摘要等 `llmExtract` 任务默认轻度思考，可在设置页改为不思考；主对话思考强度不变。该 PR 经独立复审并通过全部 CI 检查后合并。
+
+实测同一份 545 字转写：轻度约 5.6 秒，不思考约 5.2 秒；原主对话 high 强度下约 113 秒。
+
+发布前验证：版本锁步 18 文件一致、发布快速质量门、扩展测试与生产构建、OrbStack 隔离 Companion 全量测试；合并后主线 CI、三平台发布预演与六平台安装器预演通过后再打标签正式构建，并逐项核对 19 项附件与 SHA-256 清单。
 
 ## 1.14.2 正式发布
 
