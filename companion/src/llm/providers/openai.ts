@@ -192,6 +192,8 @@ export class OpenAIProvider implements LlmProvider {
     params.beforeSend?.()
     const response = await this.client.chat.completions.create(createParams, {
       signal: params.signal,
+      // Per-request budget: otherwise the SDK's own 120s client timeout undercuts a longer caller deadline.
+      ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),
       ...(params.rejectRedirects ? { fetchOptions: { redirect: "error" } } : {}),
     })
 

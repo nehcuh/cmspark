@@ -41,6 +41,7 @@ import {
   MEETING_DISCONNECT_FINALIZE_MS,
   MEETING_LIVE_HARD_CAP_MS,
   MEETING_LIVE_SOFT_CAP_MS,
+  MEETING_MINUTES_GENERATING_LABEL,
   MEETING_MINUTES_WATCHDOG_MS,
   MEETING_NEAR_REALTIME_DEFAULT,
   MEETING_STOP_FAILSAFE_MS,
@@ -2695,7 +2696,7 @@ export function MeetingPanel(props: {
         生成时包含画面证据（更完整但更慢）
       </label>
       <button type="button" hidden={view === "materials" || view === "chapters" || capturing || (view === "transcript" && !transcript.trim())} disabled={busy || minutesDirty || !ack || capturing || (!transcript.trim() && !meetingId)} onClick={generate} style={btnStyle(true)}>
-        {pendingGenerate ? "生成中…" : minutesConfirmation ? "等待确认…" : generatingRef.current ? "核对材料与接收方…" : "生成会议纪要"}
+        {pendingGenerate ? MEETING_MINUTES_GENERATING_LABEL : minutesConfirmation ? "等待确认…" : generatingRef.current ? "核对材料与接收方…" : "生成会议纪要"}
       </button>
       {minutesConfirmation && <section aria-label="确认纪要发送范围" style={{ display: "grid", gap: 6, padding: 8, border: `1px solid ${tokens.border}`, borderRadius: 6 }}>
         <strong>确认纪要接收方</strong>

@@ -111,6 +111,12 @@ export interface CompleteParams {
   beforeSend?: () => void
   /** Optional output cap override; falls back to config.llm.max_tokens. */
   max_tokens?: number
+  /**
+   * Caller's wall-clock budget (ms) for this one request. `signal` already aborts at the same
+   * deadline; providers whose SDK applies its own client timeout must forward this so the SDK
+   * does not abort earlier than the caller asked for.
+   */
+  timeoutMs?: number
   reasoning_effort?: "none"
 }
 

@@ -7,7 +7,14 @@ import { assertLlmEndpointUrlAllowed } from "../security"
 import { isAssistRecord as isRecord, isAssistText as isText, validMeetingAssistMessage } from "./meeting-assist-schema"
 import { transcriptToText, type MeetingSession, type TranscriptLine } from "./meeting-store"
 import { consumeMinutesConsent, minutesConsentFingerprint, prepareMinutesConsent } from "./minutes-consent"
-import { MEETING_MINUTES_MAX_INPUT_CHARS, MEETING_MINUTES_TIMEOUT_MS } from "./minutes-prompt"
+import { MEETING_MINUTES_MAX_INPUT_CHARS } from "./minutes-prompt"
+
+/**
+ * Ask/edit is a narrower job than minutes generation; its budget deliberately stays at the
+ * previous 90_000 when MEETING_MINUTES_TIMEOUT_MS was raised (the side panel already waits
+ * 185_000 for the execute call). Change it only with its own timing evidence.
+ */
+const MEETING_ASSIST_TIMEOUT_MS = 90_000
 
 type Context = { origin?: string; surface?: string; peerId?: string }
 type Deps = { getLlmConfig?: () => LlmExtractConfig | null; extract?: typeof llmExtract }
@@ -215,7 +222,7 @@ export async function handleMeetingAssist(input: unknown, meeting: MeetingSessio
   let raw: string
   try {
     raw = await (deps.extract ?? llmExtract)({ systemPrompt, userContent,
-      config: { ...model.llm, max_tokens: output, rejectRedirects: true }, temperatureCap: 0.3, timeout: MEETING_MINUTES_TIMEOUT_MS })
+      config: { ...model.llm, max_tokens: output, rejectRedirects: true }, temperatureCap: 0.3, timeout: MEETING_ASSIST_TIMEOUT_MS })
   } catch {
     return error("assist_failed", "会议模型请求失败，请检查模型设置后重试。当前稿已保留。")
   }

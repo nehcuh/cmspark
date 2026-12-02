@@ -84,6 +84,9 @@ export async function llmExtract(params: {
     temperature: Math.min(config.temperature, temperatureCap),
     model: config.model_name,
     signal,
+    // The openai SDK enforces its own client timeout (120s) on top of the abort signal; a
+    // longer caller budget (e.g. minutes at 180s) must be forwarded or the SDK aborts first.
+    timeoutMs: timeout,
     rejectRedirects: config.rejectRedirects,
     messages: [
       { role: "system", content: systemPrompt },

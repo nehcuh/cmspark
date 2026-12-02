@@ -41,8 +41,19 @@ export const MEETING_STOP_FAILSAFE_MS = 20_000
  */
 export const MEETING_DISCONNECT_FINALIZE_MS = 5_000
 
-/** If minutes_result never arrives (WS drop after send), unblock 「生成会议纪要」. */
-export const MEETING_MINUTES_WATCHDOG_MS = 90_000
+/**
+ * If minutes_result never arrives (WS drop after send), unblock 「生成会议纪要」.
+ * Must stay above the Companion's own minutes budget (MEETING_MINUTES_TIMEOUT_MS = 180s,
+ * raised after a 2-minute meeting at reasoning_effort=high measured 89.6s): if the watchdog
+ * fired first, the panel would report "no result" while the server was still generating and
+ * let the user resubmit into `generation_busy`. Companion replies with llm_timeout /
+ * llm_unavailable at 180s; this only covers a reply that never arrives.
+ * meeting-caps.test.ts reads the companion constant and fails when this ordering breaks.
+ */
+export const MEETING_MINUTES_WATCHDOG_MS = 190_000
+
+/** Button copy while the minutes request is in flight. High reasoning takes 1–3 minutes; never look stuck. */
+export const MEETING_MINUTES_GENERATING_LABEL = "生成中，可能需要 1–3 分钟…"
 
 /** Companion down: do not leave busy/pendingGenerate stuck on a dropped WS send. */
 export function meetingMinutesSendPlan(connected: boolean): "send" | "defer-reconnect" {
