@@ -2479,10 +2479,10 @@ const styles: Record<string, import("react").CSSProperties> = {
     background: tokens.bg,
   },
   meetingCardActive: {
-    background: tokens.accentSoft || tokens.bgActive,
+    background: tokens.accentSoft,
   },
   itemActive: {
-    background: tokens.accentSoft || tokens.bgActive,
+    background: tokens.accentSoft,
     border: `1px solid ${tokens.borderStrong}`,
   },
   meetingTitle: { fontWeight: 650, fontSize: 12, marginBottom: 4 },
@@ -2606,7 +2606,7 @@ const styles: Record<string, import("react").CSSProperties> = {
   modalOverlay: {
     position: "fixed",
     inset: 0,
-    background: tokens.scrim || "rgba(15,23,42,0.28)",
+    background: tokens.scrim,
     zIndex: 400,
     display: "flex",
     alignItems: "center",
@@ -2676,7 +2676,7 @@ const styles: Record<string, import("react").CSSProperties> = {
     border: `1px solid ${tokens.accent}`,
     borderRadius: 6,
     padding: 8,
-    background: tokens.accentSoft || tokens.bgActive,
+    background: tokens.accentSoft,
     marginBottom: 8,
     fontSize: 10,
     lineHeight: 1.4,

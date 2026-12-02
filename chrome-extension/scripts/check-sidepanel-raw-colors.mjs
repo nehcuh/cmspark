@@ -15,7 +15,7 @@
 //   - A literal only counts when it appears after a CSS property name
 //     (color/background/border/boxShadow/fill/stroke/outline/scrollbar-color…)
 //     on the same line, so identifiers, issue IDs, and non-style strings pass.
-//   - Only the PR-1 scope files are scanned (see SCOPE below). tokens.ts
+//   - Only the explicit scope files are scanned (see SCOPE below). tokens.ts
 //     itself, tests, fixtures, and out-of-scope panels are not scanned.
 //
 // Whitelist: add an entry to WHITELIST with { file, lineIncludes, reason } to
@@ -30,15 +30,19 @@ import { dirname, join } from "node:path"
 
 const EXT_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 
-// PR-1 scope: chat shell + FocusBand + scene/run-busy/worker rows
-// (#321 PR-2: former SceneStatusBar/RunBusyChip/WorkerScopeBar now live in
-// FocusBand.tsx + SceneStatusRow.tsx) + ErrorBoundary (lives in App.tsx).
-// Widen deliberately in later PRs.
+// PR-1 chat shell + FocusBand + scene/run-busy/worker rows (#321 PR-2:
+// former SceneStatusBar/RunBusyChip/WorkerScopeBar now live in FocusBand.tsx +
+// SceneStatusRow.tsx) + ErrorBoundary (lives in App.tsx).
+// G-006 adds a bounded set of direct token-consuming panels with mechanical
+// hygiene fixes; wider panel migrations remain deliberately out of scope.
 const SCOPE = [
   "src/sidepanel/App.tsx",
   "src/sidepanel/components/ChatView.tsx",
   "src/sidepanel/components/FocusBand.tsx",
   "src/sidepanel/components/SceneStatusRow.tsx",
+  "src/sidepanel/components/AppsPanel.tsx",
+  "src/sidepanel/components/BoardPanel.tsx",
+  "src/sidepanel/components/PacksPanel.tsx",
 ]
 
 /** @type {{ file: string, lineIncludes: string, reason: string }[]} */
@@ -138,7 +142,7 @@ for (const file of SCOPE) {
   })
 }
 
-console.log(`sidepanel hygiene gate — scanned ${SCOPE.length} files (PR-1 scope)`)
+console.log(`sidepanel hygiene gate — scanned ${SCOPE.length} files (chat shell + selected panels)`)
 console.log(
   `counts: rawColors=${counts.rawColors} tokenFallbacks=${counts.tokenFallbacks} tinyFonts=${counts.tinyFonts}`,
 )

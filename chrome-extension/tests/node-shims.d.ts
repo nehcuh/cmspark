@@ -11,6 +11,8 @@ declare module "node:timers" {
 declare module "node:fs" {
   export function readFileSync(path: string, encoding: string): string
   export function writeFileSync(path: string, data: string): void
+  export function copyFileSync(source: string, destination: string): void
+  export function mkdirSync(path: string, options?: { recursive?: boolean }): void
   export function mkdtempSync(prefix: string): string
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void
   export function existsSync(path: string): boolean
@@ -31,7 +33,20 @@ declare module "node:module" {
 
 declare const __dirname: string
 
-declare const process: { cwd(): string; env: Record<string, string | undefined> }
+declare const process: { cwd(): string; env: Record<string, string | undefined>; execPath: string }
+
+declare module "node:child_process" {
+  export interface SpawnSyncReturns<T> {
+    status: number | null
+    stdout: T
+    stderr: T
+  }
+  export function spawnSync(
+    command: string,
+    args: string[],
+    options: { cwd?: string; encoding: "utf8" },
+  ): SpawnSyncReturns<string>
+}
 
 declare module "node:assert/strict" {
   interface Assert {
