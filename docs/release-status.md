@@ -1,10 +1,14 @@
 # 版本与交付状态
 
-源码开发版本 **1.14.2（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.14.2（已于 2026-12-02 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.14.2 发布准备
+## 1.14.2 正式发布
 
-2026-12-02 发布准备。包含五项修复：会议纪要临界超时与模型错误诊断（[PR #965](https://github.com/nehcuh/cmspark/pull/965)）、目录迁移三步状态与安全取消预检（[PR #966](https://github.com/nehcuh/cmspark/pull/966)）、语音设置回执与分支归属（[PR #962](https://github.com/nehcuh/cmspark/pull/962)）、外部 ASR 顺序与桌面授权指纹（[PR #963](https://github.com/nehcuh/cmspark/pull/963)）、UI 规范假绿（[PR #964](https://github.com/nehcuh/cmspark/pull/964)）。五个 PR 均经独立非作者复审并通过全部 CI 检查后合并。
+2026-12-02 发布。标签 `v1.14.2` 指向主线提交 `5cf23a27`。[PR #967](https://github.com/nehcuh/cmspark/pull/967) 的检查、[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/46820070576)、[三平台发布预演](https://github.com/nehcuh/cmspark/actions/runs/46820268892)与[六平台安装器预演](https://github.com/nehcuh/cmspark/actions/runs/46820274736)（Linux ARM64 首次因 Ubuntu 安全源镜像同步失败，仅重跑该 job 后通过）均通过。[正式 Release](https://github.com/nehcuh/cmspark/actions/runs/46826921857)与[同标签安装器](https://github.com/nehcuh/cmspark/actions/runs/46826948068)通过。
+
+Release 工作流默认只上传 6 项便携包；macOS DMG、Linux DEB/RPM、其余架构包和 Chrome 扩展已从安装器构建补传到同一 Release。已逐项核对 **19 项公开附件**的本机字节数、SHA-256 与 GitHub 摘要（18/18 一致）。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.14.2) · [SHA-256 清单](https://github.com/nehcuh/cmspark/releases/download/v1.14.2/SHA256SUMS-INSTALLERS.txt)
+
+包含五项修复：会议纪要临界超时与模型错误诊断（[PR #965](https://github.com/nehcuh/cmspark/pull/965)）、目录迁移三步状态与安全取消预检（[PR #966](https://github.com/nehcuh/cmspark/pull/966)）、语音设置回执与分支归属（[PR #962](https://github.com/nehcuh/cmspark/pull/962)）、外部 ASR 顺序与桌面授权指纹（[PR #963](https://github.com/nehcuh/cmspark/pull/963)）、UI 规范假绿（[PR #964](https://github.com/nehcuh/cmspark/pull/964)）。
 
 纪要超时基于真实事故调整：两分钟会议、524 字转写、无画面证据、reasoning high，实际生成耗时 89.6 秒，旧限制为 90 秒；新预算为 3 分钟，且 OpenAI SDK 的 120 秒隐藏上限同步按请求覆盖。目录迁移在确认切换前保持当前默认目录不变，只有尚未复制的空预检可以取消；任何源目录、目标目录、已有副本或非空 staging 都不会被删除。
 
