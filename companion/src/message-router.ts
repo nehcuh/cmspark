@@ -3606,6 +3606,8 @@ async function dispatchMessage(
     case "meeting.assist":
     case "meeting.prepare_minutes":
     case "meeting.generate_minutes":
+    case "meeting.prepare_knowledge_export":
+    case "meeting.export_knowledge":
     case "meeting.set_status":
       return handleMeetingMessage(
         msg,
@@ -3617,6 +3619,7 @@ async function dispatchMessage(
           surface: session?.surface,
         },
         {
+          knowledge: skillEngine,
           clearSttSessions: () => {
             try {
               getSttSessionService({ dataDir: getConfigDir() }).forceAbort()

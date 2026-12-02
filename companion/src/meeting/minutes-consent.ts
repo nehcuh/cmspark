@@ -28,3 +28,11 @@ export function consumeMinutesConsent(token: string, owner: string, fingerprint:
   pending.delete(token)
   return entry.expiresAt > Date.now() && entry.fingerprint === fingerprint
 }
+
+/** Test-only: force the same expiry branch consumeMinutesConsent already checks. */
+export function expireMinutesConsentForTests(token: string): boolean {
+  const entry = pending.get(token)
+  if (!entry) return false
+  entry.expiresAt = 0
+  return true
+}

@@ -1901,6 +1901,8 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "meeting.diarize.upload_end":
       case "meeting.prepare_minutes":
       case "meeting.generate_minutes":
+      case "meeting.prepare_knowledge_export":
+      case "meeting.export_knowledge":
       case "meeting.set_status":
       case "overlay.shell.open":
       // L-4 (#390) loop activation/stop — both are explicit user gestures from

@@ -1,4 +1,5 @@
 import type { FrameSource } from "./meeting-visual-client"
+import { readExportedKnowledge, readPreparedKnowledgeExport } from "./meeting-knowledge-export"
 
 type MeetingTransport = {
   send: (message: Record<string, unknown>, callback: (reply: any) => void) => void
@@ -55,7 +56,9 @@ export function createMeetingPersistence({ send, subscribe, timeoutMs = 10_000 }
     unsubscribe = subscribe(message => {
       if (message.id !== requestId) return
       if (message.type === "meeting.error" || message.type === "error") {
-        finish(new Error(message.message || message.error || "会议保存失败"))
+        const failure = new Error(message.message || message.error || "会议保存失败") as Error & { code?: string }
+        if (typeof message.code === "string") failure.code = message.code
+        finish(failure)
       } else if (message.type === responseType) {
         try { finish(undefined, read(message)) } catch (cause) {
           finish(cause instanceof Error ? cause : new Error("无法核对会议回执"))
@@ -91,6 +94,18 @@ export function createMeetingPersistence({ send, subscribe, timeoutMs = 10_000 }
     },
     prepareMinutes(meetingId: string, fields: Record<string, unknown>) {
       return requestFrame(meetingId, "meeting.prepare_minutes", "meeting.minutes_prepared", fields, preparedMinutes)
+    },
+    prepareKnowledgeExport(meetingId: string) {
+      return requestFrame(meetingId, "meeting.prepare_knowledge_export", "meeting.knowledge_export_prepared", {}, message => {
+        if (message.meeting_id !== meetingId) throw new Error("知识库沉淀回执与当前会议不匹配")
+        return readPreparedKnowledgeExport(message)
+      })
+    },
+    exportKnowledge(meetingId: string, consentToken: string) {
+      return requestFrame(meetingId, "meeting.export_knowledge", "meeting.knowledge_exported", { consent_token: consentToken }, message => {
+        if (message.meeting_id !== meetingId) throw new Error("知识库沉淀回执与当前会议不匹配")
+        return readExportedKnowledge(message)
+      })
     },
     create(fields: Record<string, unknown> = {}) {
       return request("", "meeting.create", "meeting.created", fields)

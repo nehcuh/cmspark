@@ -51,6 +51,27 @@ function validMeetingBaseRevision(value: unknown): boolean {
   return value === undefined || value === null || typeof value === "string" && /^[a-f0-9]{64}$/.test(value)
 }
 
+function meetingKnowledgeExportSchema(m: any): WsValidationResult {
+  if (m.v !== 1) return { valid: false, error: `${m.type} requires v:1` }
+  const hasMeeting = (typeof m.meeting_id === "string" && m.meeting_id.length > 0 && m.meeting_id.length <= 80) ||
+    (typeof m.id === "string" && m.id.length > 0 && m.id.length <= 80)
+  if (!hasMeeting) return { valid: false, error: `${m.type} requires meeting_id` }
+  if (m.meeting_id !== undefined && (typeof m.meeting_id !== "string" || m.meeting_id.length > 80)) {
+    return { valid: false, error: "Invalid meeting id" }
+  }
+  if (m.id !== undefined && (typeof m.id !== "string" || m.id.length > 200)) {
+    return { valid: false, error: "Invalid request id" }
+  }
+  if (m.type === "meeting.export_knowledge") {
+    if (typeof m.consent_token !== "string" || m.consent_token.length !== 36) {
+      return { valid: false, error: "Invalid minutes consent token" }
+    }
+  } else if (m.consent_token !== undefined) {
+    return { valid: false, error: "Invalid minutes consent token" }
+  }
+  return { valid: true }
+}
+
 function meetingMinutesSchema(m: any): WsValidationResult {
   if (m.v !== 1) return { valid: false, error: `${m.type} requires v:1` }
   if (!validMeetingBaseRevision(m.expected_revision)) {
@@ -1168,6 +1189,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     "meeting.assist": (m) => validMeetingAssistMessage(m) ? { valid: true } : { valid: false, error: "Invalid meeting assistant request" },
     "meeting.prepare_minutes": (m) => meetingMinutesSchema(m),
     "meeting.generate_minutes": (m) => meetingMinutesSchema(m),
+    "meeting.prepare_knowledge_export": (m) => meetingKnowledgeExportSchema(m),
+    "meeting.export_knowledge": (m) => meetingKnowledgeExportSchema(m),
     "meeting.set_status": (m) => {
       if (m.v !== 1) return { valid: false, error: "meeting.set_status requires v:1" }
       if (typeof m.id !== "string" || !m.id) return { valid: false, error: "meeting.set_status requires id" }
