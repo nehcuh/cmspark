@@ -48,7 +48,10 @@ export type MeetingMinutes = {
   source_transcript?: string
   visual_sources?: ReturnType<typeof visualSourceList>
   /** Explicit transcript-only generation must not become stale when unused frames change. */
-  include_visual?: false
+  include_visual?: boolean
+  /** sha256 of the client template used for this generation; null = default prompt.
+   * Persisted so any surface can tell whether the current template matches the saved minutes. */
+  template_sha256?: string | null
   stale?: boolean
   corrected_transcript?: string
   corrections?: Array<{ original: string; replacement: string; reference_excerpt: string; reason: string }>

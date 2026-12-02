@@ -2510,7 +2510,8 @@ try{
     if(mins){
       if(on || lastMeetingId){
         mins.hidden=false;
-        mins.textContent=on?"结束并生成纪要":"生成会议纪要";
+        mins.disabled=meetingWorkBusy || !!meetingEnding || meetingMinutesUpToDate();
+        mins.textContent=on?"结束并生成纪要":meetingMinutesUpToDate()?"纪要已是最新":meetingHasMinutes?"重新生成纪要":"生成会议纪要";
       } else {
         mins.hidden=true;
       }

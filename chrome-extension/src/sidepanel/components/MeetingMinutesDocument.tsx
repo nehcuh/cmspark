@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef } from "react"
 import { marked } from "marked"
 import DOMPurify from "dompurify"
 import type { FrameSource } from "../voice/meeting-visual-client"
-import { illustrateMeeting, pairMeetingLists } from "./meeting-document-layout"
+import { columnizeParallelLists, illustrateMeeting, pairMeetingLists } from "./meeting-document-layout"
 
 import { linkMeetingQuotes, type MeetingTurn } from "../voice/meeting-chapters"
 
@@ -54,6 +54,7 @@ export function MeetingMinutesDocument({ meetingId, titleInWorkspace, title, mar
       }
     }
     pairMeetingLists(container)
+    columnizeParallelLists(container)
     return { container, outline: headings.map(h => h.textContent || "") }
   }, [markdown, sources, turns])
   useLayoutEffect(() => {

@@ -196,7 +196,11 @@ export function MeetingPanel(props: {
   const [liveTarget, setLiveTarget] = useState<ReturnType<typeof meetingAsrState>>(null)
   const [liveLang, setLiveLang] = useState("system")
   const [inputSource, setInputSource] = useState<"microphone" | "desktop">("microphone")
-  const [retainFrames, setRetainFrames] = useState(false)
+  const [retainFrames, setRetainFrames] = useState(() => {
+    // Key frames are change-sampled (≤240, ≤512 KiB each) and stay on this machine.
+    // Keeping them by default is what lets minutes become illustrated; the choice is remembered.
+    try { return localStorage.getItem("cmspark-meeting-retain-frames") !== "0" } catch { return true }
+  })
   const [frameStatus, setFrameStatus] = useState<FrameCaptureStatus | null>(null)
   const [frameFocus, setFrameFocus] = useState<{ source: FrameSource; serial: number } | null>(null)
   const [includeMicrophone, setIncludeMicrophone] = useState(true)
@@ -283,6 +287,22 @@ export function MeetingPanel(props: {
   /** Optional markdown template for minutes structure (chrome.storage). */
   const [templateMd, setTemplateMd] = useState("")
   const templateMdRef = useRef("")
+  // sha256 of the current template (null = default prompt, undefined = not computed yet).
+  // The server trims the template before hashing and persists that hash on the minutes, so
+  // every surface can tell whether the current template still matches the saved minutes.
+  const [templateHash, setTemplateHash] = useState<string | null | undefined>(undefined)
+  const [templateLoaded, setTemplateLoaded] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    // Until the stored template has arrived, "" is "not loaded yet", not "default prompt".
+    if (!templateLoaded) { setTemplateHash(undefined); return }
+    const text = templateMdRef.current.trim()
+    if (!text) { setTemplateHash(null); return }
+    void crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)).then(digest => {
+      if (!cancelled) setTemplateHash(Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join(""))
+    }).catch(() => { if (!cancelled) setTemplateHash(undefined) })
+    return () => { cancelled = true }
+  }, [templateMd, templateLoaded])
   const [includeVisual, setIncludeVisual] = useState(true)
   const includeVisualRef = useRef(true)
   /** After stop: re-run silence-cut / soft paragraph split on full transcript. */
@@ -438,9 +458,11 @@ export function MeetingPanel(props: {
   useEffect(() => {
     const loaded = restoredMaterials.current
     restoredMaterials.current = null
-    if (loaded && loaded.text === transcript && loaded.notes === referenceNotes && loaded.template === templateMd) return
+    // Template changes are tracked against the generation baseline (minutesOptionsChanged),
+    // so a template that arrives from storage after the meeting must not mark the minutes stale.
+    if (loaded && loaded.text === transcript && loaded.notes === referenceNotes) return
     if (minutesMd) setMinutesStale(true)
-  }, [transcript, referenceNotes, templateMd])
+  }, [transcript, referenceNotes])
 
   useEffect(() => {
     try {
@@ -460,6 +482,7 @@ export function MeetingPanel(props: {
       setTemplateMd(t)
       templateMdRef.current = t
       templateLoadedRef.current = true
+      setTemplateLoaded(true) // re-run the hash effect even when the stored template is "" (no text change)
     })
     return () => {
       cancelled = true
@@ -679,7 +702,8 @@ export function MeetingPanel(props: {
   function acceptMinutesSnapshot(saved: any, refreshMaterials: boolean) {
     if (saved.id !== meetingIdRef.current) return
     setMinutesDetails(saved.minutes ?? null); setMinutesMd(saved.minutes?.raw_md ?? "")
-    setMinutesStale(!!saved.minutes && (saved.minutes.stale || transcriptDirtyRef.current || referenceDirtyRef.current))
+    setMinutesStale(!!saved.minutes && (saved.minutes.stale || transcriptDirtyRef.current || referenceDirtyRef.current ||
+      (templateHash !== undefined && templateHash !== (saved.minutes.template_sha256 ?? null)) || includeVisualRef.current !== (saved.minutes.include_visual !== false)))
     if (!refreshMaterials) return
     if (!transcriptDirtyRef.current) {
       transcriptRef.current = formatLinesFromMeeting(saved.transcript); setTranscript(transcriptRef.current)
@@ -1963,6 +1987,10 @@ export function MeetingPanel(props: {
   else if (!externalLive && !localEngineReady) startBlocker = "请先启用本机转写"
   const hasCaptureControls = capturing || view === "transcript" || view === "materials"
   const showingDocument = !capturing && view === "minutes" && !!minutesMd
+  // A saved minutes that still matches its materials needs no regeneration; the
+  // button comes back only after the transcript, notes or template change.
+  const minutesOptionsChanged = (templateHash !== undefined && templateHash !== (minutesDetails?.template_sha256 ?? null)) || includeVisualRef.current !== (minutesDetails?.include_visual !== false)
+  const minutesCurrent = !!minutesMd && !minutesStale && !minutesDirty && !minutesConfirmation && !minutesOptionsChanged
   const generatedAt = minutesDetails?.generated_at
   const hasGeneratedDate = typeof generatedAt === "string" && Number.isFinite(Date.parse(generatedAt))
 
@@ -2228,7 +2256,10 @@ export function MeetingPanel(props: {
         {desktopInput && <label><input type="checkbox" checked={includeMicrophone} disabled={capturing || busy}
           onChange={event => { setPendingTarget(null); setIncludeMicrophone(event.target.checked) }} /> 同时录制我的麦克风</label>}
         {desktopInput && <label><input type="checkbox" checked={retainFrames} disabled={capturing || busy}
-          onChange={e => setRetainFrames(e.target.checked)} /> 保留画面要点（本机）</label>}
+          onChange={e => {
+            setRetainFrames(e.target.checked)
+            try { localStorage.setItem("cmspark-meeting-retain-frames", e.target.checked ? "1" : "0") } catch { /* storage unavailable */ }
+          }} /> 保留画面要点（本机）</label>}
         <label>转写语言 <select value={liveLang} disabled={capturing || busy} onChange={event => setLiveLang(event.target.value)}>
           {meetingLanguages.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
@@ -2696,6 +2727,11 @@ export function MeetingPanel(props: {
         <button type="button" style={btnStyle(true)} onClick={confirmKnowledgeExport}>确认写入知识库</button>
         <button type="button" style={btnStyle(false)} onClick={() => setKnowledgeConfirm(null)}>取消</button>
       </section>}
+      {view === "minutes" && !capturing && (frameStatus?.saved ?? 0) > 0 && !minutesDetails?.visual_sources?.length &&
+        <p role="status" data-testid="meeting-frames-unanalyzed">本场保留了 {frameStatus!.saved} 张关键画面但尚未分析，纪要目前仅为文字；分析后生成即可图文混排。
+          {" "}<button type="button" style={linkBtn} onClick={() => setView("materials")}>去分析画面</button></p>}
+      {view === "minutes" && !capturing && includeVisual && !(minutesDetails?.visual_sources?.length) && frameStatus?.saved === 0 && transcript.trim() &&
+        <p role="status" data-testid="meeting-no-visual-evidence">本场没有画面证据，纪要仅为文字；录制视频时保留画面要点并完成画面分析后可图文混排。</p>}
 
       {error && (
         <div style={{ color: "#c44", fontSize: 12 }} role="alert">
@@ -2715,7 +2751,7 @@ export function MeetingPanel(props: {
         <div hidden={view !== "minutes"} className="meeting-report">
           <div className="meeting-report-actions">
             {!props.purpose && <strong>{minutesDetails?.edited_at ? "会议纪要 · 已校订" : "会议纪要 · AI 草稿"}</strong>}
-            {minutesStale && <span data-testid="meeting-minutes-stale" role="status" style={{ color: tokens.warning, fontSize: 11 }}>材料已修改 · 纪要待更新</span>}
+            {(minutesStale || minutesOptionsChanged) && <span data-testid="meeting-minutes-stale" role="status" style={{ color: tokens.warning, fontSize: 11 }}>材料或生成选项已修改 · 纪要待更新</span>}
             <button type="button" onClick={copyMinutes} style={linkBtn}>
               复制
             </button>
@@ -2767,8 +2803,9 @@ export function MeetingPanel(props: {
           onChange={event => { includeVisualRef.current = event.target.checked; setIncludeVisual(event.target.checked) }} />
         生成时包含画面证据（更完整但更慢）
       </label>
-      <button type="button" hidden={view === "materials" || view === "chapters" || capturing || (view === "transcript" && !transcript.trim())} disabled={busy || minutesDirty || !ack || capturing || (!transcript.trim() && !meetingId)} onClick={generate} style={btnStyle(true)}>
-        {pendingGenerate ? MEETING_MINUTES_GENERATING_LABEL : minutesConfirmation ? "等待确认…" : generatingRef.current ? "核对材料与接收方…" : "生成会议纪要"}
+      <button type="button" hidden={view === "materials" || view === "chapters" || capturing || (view === "transcript" && !transcript.trim())} disabled={busy || minutesDirty || !ack || capturing || minutesCurrent || (!transcript.trim() && !meetingId)} onClick={generate}
+        title={minutesCurrent ? "纪要已是最新；修改转写、参考笔记或模板后可重新生成" : undefined} style={btnStyle(true)}>
+        {pendingGenerate ? MEETING_MINUTES_GENERATING_LABEL : minutesConfirmation ? "等待确认…" : generatingRef.current ? "核对材料与接收方…" : minutesMd ? (minutesCurrent ? "纪要已是最新" : "重新生成纪要") : "生成会议纪要"}
       </button>
       {minutesConfirmation && <section aria-label="确认纪要发送范围" style={{ display: "grid", gap: 6, padding: 8, border: `1px solid ${tokens.border}`, borderRadius: 6 }}>
         <strong>确认纪要接收方</strong>

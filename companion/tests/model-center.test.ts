@@ -2,6 +2,7 @@ import "./meeting-test-data-dir"
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
+import { createHash } from "node:crypto"
 import http from "node:http"
 import path from "node:path"
 import { clearConfigCache, getConfig, getConfigDir, getConfigRevision, saveConfig } from "../src/config"
@@ -166,8 +167,15 @@ test("summary sends confirmed material to the chosen profile and rejects stale o
     const token = (await prepare()).consent_token
     const result = await generate(token)
     assert.equal(result.type, "meeting.minutes_result", JSON.stringify(result))
+    // Generation inputs travel with the minutes so clients can tell whether the
+    // current template / visual option still matches the saved result.
+    assert.equal(result.minutes.template_sha256, null)
+    assert.equal(result.minutes.include_visual, true)
     assert.equal((await generate(token)).code, "minutes_consent_changed")
     assert.deepEqual(seen, [{ model: "meeting-model", text: "Meeting material", auth: "Bearer meeting-fixture-key" }])
+    const templated = await generate((await prepare({ template_md: "First format" })).consent_token, { template_md: "First format" })
+    assert.equal(templated.type, "meeting.minutes_result", JSON.stringify(templated))
+    assert.equal(templated.minutes.template_sha256, createHash("sha256").update("First format").digest("hex"))
     failProvider = true
     const failed = await generate((await prepare()).consent_token)
     assert.equal(failed.code, "llm_error")
