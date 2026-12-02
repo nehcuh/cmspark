@@ -620,6 +620,67 @@ export class ProjectDirectoryMigration {
     }
   }
 
+  /**
+   * Abandon only a preflight that has not copied anything: awaiting the first
+   * confirmation, no recorded error, and an empty (or already absent) staging
+   * directory. The journal is removed last so a failed cancellation can be
+   * retried without losing the active-migration fence.
+   */
+  cancel(id: string, revision: number): null {
+    if (this.operation) fail("MIGRATION_BUSY")
+    this.operation = true
+    try {
+      const journal = this.read()
+      if (!journal || journal.id !== id || journal.revision !== revision) {
+        fail("MIGRATION_CANCEL_STALE", "预检状态已变化，请刷新后重试；未删除任何文件。")
+      }
+      if (journal.phase !== "awaiting_copy_confirmation" || journal.last_error !== undefined) {
+        fail("MIGRATION_CANCEL_NOT_SAFE", "仅允许取消尚未复制且没有错误的预检；未删除任何文件。")
+      }
+      const journalStat = fs.lstatSync(this.deps.journalPath)
+      if (!journalStat.isFile() || journalStat.isSymbolicLink()) {
+        fail("MIGRATION_JOURNAL_INVALID", "迁移预检文件不是普通文件；未删除任何文件。")
+      }
+      let removeStaging = false
+      try {
+        const staging = fs.lstatSync(journal.staging)
+        if (!staging.isDirectory() || staging.isSymbolicLink()) {
+          fail("MIGRATION_CANCEL_NOT_SAFE", "暂存区不是本迁移创建的目录；未删除任何文件。")
+        }
+        if (fs.readdirSync(journal.staging).length > 0) {
+          fail("MIGRATION_STAGING_NOT_EMPTY", "暂存区已有内容，不能取消预检；未删除任何文件。")
+        }
+        removeStaging = true
+      } catch (error) {
+        if (error instanceof MigrationError) throw error
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      }
+      // Re-read immediately before the only destructive step. Another writer
+      // changing the journal must make this cancellation stale, not remove its state.
+      const latest = this.read()
+      if (!latest || latest.id !== id || latest.revision !== revision ||
+          latest.phase !== "awaiting_copy_confirmation" || latest.last_error !== undefined) {
+        fail("MIGRATION_CANCEL_STALE", "预检状态已变化，请刷新后重试；未删除任何文件。")
+      }
+      if (removeStaging) {
+        try { fs.rmdirSync(journal.staging) }
+        catch (error) {
+          const code = (error as NodeJS.ErrnoException).code
+          if (code === "ENOTEMPTY" || code === "EEXIST") {
+            fail("MIGRATION_STAGING_NOT_EMPTY", "暂存区已有内容，不能取消预检；未删除任何文件。")
+          }
+          if (code !== "ENOENT") throw error
+        }
+      }
+      fs.unlinkSync(this.deps.journalPath)
+      return null
+    } catch (error) {
+      throw wrapFailure(error)
+    } finally {
+      this.operation = false
+    }
+  }
+
   private expectedPhase(stage: MigrationStage): MigrationPhase {
     return stage === "copy" ? "awaiting_copy_confirmation"
       : stage === "switch" ? "awaiting_switch_confirmation" : "awaiting_trash_confirmation"

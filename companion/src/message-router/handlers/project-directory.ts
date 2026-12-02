@@ -112,6 +112,19 @@ export async function handleProjectDirectoryMessage(
       const result = await directory.confirm(migrationId, rest.revision, stage)
       return replyResult(result)
     }
+    if (type === "project_directory.migration.cancel") {
+      const migrationId = rest?.migration_id
+      if (typeof migrationId !== "string" || !/^[0-9a-f-]{36}$/.test(migrationId) || !Number.isSafeInteger(rest?.revision)) {
+        return reply({
+          ...directory.view(),
+          ok: false,
+          error: "MIGRATION_CANCEL_STALE",
+          message: "取消请求已过期，请刷新后重试；未删除任何文件。",
+        })
+      }
+      const result = await directory.cancel(migrationId, rest.revision)
+      return replyResult(result)
+    }
     return reply({ ...directory.view(), ok: false, error: "PROJECT_DIRECTORY_UNKNOWN" })
   } catch (error) {
     const code = error instanceof MigrationError ? error.code : "MIGRATION_IO_FAILED"

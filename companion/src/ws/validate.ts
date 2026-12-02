@@ -1504,6 +1504,12 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
         ? { valid: true }
         : { valid: false, error: "project_directory.migration.confirm requires migration_id, revision, and stage" }
     ),
+    "project_directory.migration.cancel": (m) => (
+      typeof m.migration_id === "string" && /^[0-9a-f-]{36}$/.test(m.migration_id) &&
+      Number.isSafeInteger(m.revision)
+        ? { valid: true }
+        : { valid: false, error: "project_directory.migration.cancel requires migration_id and revision" }
+    ),
     "workspace.pick": () => ({ valid: true }),
     "workspace.clear": (m) => {
       if (typeof m.thread_id !== "string" || !m.thread_id) {

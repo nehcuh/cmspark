@@ -56,6 +56,9 @@ export type ProjectDirectoryServiceDeps = {
 }
 
 const PROMPT = "选择 CMspark 默认工作目录。这不会授权 ACP、命令、MCP 或下载写入该目录。"
+const MIGRATION_ACTIVE_MESSAGE = "已有目录迁移尚未完成，当前默认目录在确认切换前保持不变。请先完成三步迁移，或取消尚未复制的预检后再重新选择目录。"
+const DUPLICATE_SELECTION_MESSAGE = "当前默认目录已是所选目录，无需迁移。"
+const MIGRATION_CANCEL_DONE_MESSAGE = "已取消本次预检；当前默认目录未改变，可以重新选择目录。"
 
 function pathsEqual(a: string, b: string): boolean {
   const left = path.normalize(a)
@@ -67,6 +70,13 @@ function errorCode(error: unknown): string {
   if (error instanceof MigrationError) return error.code
   if (error instanceof Error && /^[A-Z0-9_]+$/.test(error.message)) return error.message
   return "MIGRATION_IO_FAILED"
+}
+
+function errorMessage(error: unknown): string | undefined {
+  const code = errorCode(error)
+  if (code === "MIGRATION_ALREADY_ACTIVE") return MIGRATION_ACTIVE_MESSAGE
+  if (error instanceof Error && error.message && error.message !== code) return error.message
+  return undefined
 }
 
 function configuredRoot(snapshot: MigrationConfigSnapshot): string | null {
@@ -168,9 +178,26 @@ export class ProjectDirectoryService {
     return { path: current.effective, empty: directoryEmpty(current.effective) }
   }
 
+  /**
+   * A preflight/switch/trash journal keeps the current default until the switch
+   * confirmation succeeds. Re-selecting a directory must explain that instead of
+   * surfacing the internal MIGRATION_ALREADY_ACTIVE code or opening a second picker.
+   */
+  private activeMigrationResult(): ProjectDirectoryResult | null {
+    try {
+      const active = this.engine().status()
+      if (!active || active.phase === "complete") return null
+      return { ok: false, error: "MIGRATION_ALREADY_ACTIVE", message: MIGRATION_ACTIVE_MESSAGE, view: this.view() }
+    } catch (error) {
+      return { ok: false, error: errorCode(error), message: errorMessage(error), view: this.view() }
+    }
+  }
+
   async pick(configRevision: string): Promise<ProjectDirectoryResult> {
     const snap = this.snapshot()
     if (!configRevision || snap.revision !== configRevision) return { ok: false, error: "CONFIG_REVISION_CONFLICT", view: this.view() }
+    const active = this.activeMigrationResult()
+    if (active) return active
     if (!this.deps.pickFolder) return { ok: false, error: "PROJECT_DIRECTORY_PICKER_UNAVAILABLE", view: this.view() }
     const picked = await this.deps.pickFolder(PROMPT, this.view().effective || cmsparkProjectRoot(this.home()))
     if (picked.cancelled || picked.error === "cancelled") return { ok: false, error: "PROJECT_DIRECTORY_PICK_CANCELLED", view: this.view() }
@@ -183,6 +210,8 @@ export class ProjectDirectoryService {
   async useBuiltin(configRevision: string): Promise<ProjectDirectoryResult> {
     const snap = this.snapshot()
     if (!configRevision || snap.revision !== configRevision) return { ok: false, error: "CONFIG_REVISION_CONFLICT", view: this.view() }
+    const active = this.activeMigrationResult()
+    if (active) return active
     const ensured = ensureBuiltinProjectRoot(this.home())
     if (!ensured.ok) return { ok: false, error: ensured.error, view: this.view() }
     if (!this.view().configured) return { ok: true, view: this.view() }
@@ -190,6 +219,8 @@ export class ProjectDirectoryService {
   }
 
   private async retarget(destination: string, revision: string): Promise<ProjectDirectoryResult> {
+    const active = this.activeMigrationResult()
+    if (active) return active
     const latest = this.snapshot()
     const configured = configuredRoot(latest)
     if (configured && !verifyUserProjectRoot(configured).ok) {
@@ -197,22 +228,28 @@ export class ProjectDirectoryService {
       // new selection to replace only that reference; never block it behind the
       // dead source, and never bypass an unfinished migration journal.
       try {
-        const active = this.engine().status()
-        if (active && active.phase !== "complete") throw new MigrationError("MIGRATION_ALREADY_ACTIVE")
         this.commit(destination, latest.revision)
         return { ok: true, view: this.view() }
       } catch (error) {
-        return { ok: false, error: errorCode(error), message: error instanceof Error ? error.message : String(error), view: this.view() }
+        return { ok: false, error: errorCode(error), message: errorMessage(error), view: this.view() }
       }
     }
     const source = this.currentSource()
     if ("error" in source) return { ok: false, error: source.error, view: this.view() }
-    if (pathsEqual(source.path, destination) || source.empty) {
+    if (pathsEqual(source.path, destination)) {
+      try {
+        this.commit(destination, this.snapshot().revision || revision)
+        return { ok: true, message: DUPLICATE_SELECTION_MESSAGE, view: this.view() }
+      } catch (error) {
+        return { ok: false, error: errorCode(error), message: errorMessage(error), view: this.view() }
+      }
+    }
+    if (source.empty) {
       try {
         this.commit(destination, this.snapshot().revision || revision)
         return { ok: true, view: this.view() }
       } catch (error) {
-        return { ok: false, error: errorCode(error), view: this.view() }
+        return { ok: false, error: errorCode(error), message: errorMessage(error), view: this.view() }
       }
     }
     try {
@@ -220,7 +257,7 @@ export class ProjectDirectoryService {
       if (!started) this.commit(destination, this.snapshot().revision)
       return { ok: true, view: this.view() }
     } catch (error) {
-      return { ok: false, error: errorCode(error), message: error instanceof Error ? error.message : String(error), view: this.view() }
+      return { ok: false, error: errorCode(error), message: errorMessage(error), view: this.view() }
     }
   }
 
@@ -229,7 +266,16 @@ export class ProjectDirectoryService {
       await this.engine().confirm(id, revision, stage)
       return { ok: true, view: this.view() }
     } catch (error) {
-      return { ok: false, error: errorCode(error), message: error instanceof Error ? error.message : String(error), view: this.view() }
+      return { ok: false, error: errorCode(error), message: errorMessage(error), view: this.view() }
+    }
+  }
+
+  async cancel(id: string, revision: number): Promise<ProjectDirectoryResult> {
+    try {
+      this.engine().cancel(id, revision)
+      return { ok: true, message: MIGRATION_CANCEL_DONE_MESSAGE, view: this.view() }
+    } catch (error) {
+      return { ok: false, error: errorCode(error), message: errorMessage(error), view: this.view() }
     }
   }
 }
