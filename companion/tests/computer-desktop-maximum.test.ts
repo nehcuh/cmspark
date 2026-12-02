@@ -59,3 +59,35 @@ test("one reviewed desktop grant binds the connection, existing apps, image reci
     assert.equal(desktopMaximumStatus(peer).expiresAt, null)
   } finally { revokeDesktopMaximum() }
 })
+
+test("desktop grant route identity ignores extra_headers key order but not value changes", () => {
+  const peer = {}, initial = getConfig()
+  const token = "mac.app.pad"
+  const pad = { token, display_name: "Pad", kind: "gui" as const, policy: "manual" as const, source: "user" as const,
+    enabled: true, added_at: "test", bundleId: "test.pad", coordinateAllowed: true }
+  const headers = { "X-Relay-A": "alpha", "X-Relay-B": "beta" }
+  const cfg = { ...initial, llm: { ...initial.llm, api_key: "fake-key", model_name: "test", base_url: "https://example.test/v1", extra_headers: { ...headers } },
+    apps: { enabled: true, entries: { [token]: pad } }, computer: { ...initial.computer!, coordinateEnabled: true },
+    vision: { ...initial.vision!, enabled: true, reuse_main_model: true } }
+  const fields = (id: string) => ({ id: "websocket-request", review_id: id, confirmation_phrase: "我了解风险", images: true })
+  try {
+    const offer = reviewDesktopMaximum(peer, cfg)
+    // Only the key order differs between review and arm: not a configuration change.
+    cfg.llm.extra_headers = { "X-Relay-B": "beta", "X-Relay-A": "alpha" }
+    assert.equal(armDesktopMaximum(peer, fields(offer.review_id), cfg).type, "computer.maximum.status")
+    const granted = desktopMaximumPermit(peer, token, () => true, () => cfg)!
+    assert.ok(granted.current())
+    assert.equal(granted.allowsModel(cfg.llm), true)
+    // The live route and the probed model may each serialize the same headers in their own order.
+    cfg.llm.extra_headers = { ...headers }
+    assert.equal(granted.allowsModel(cfg.llm), true)
+    assert.equal(granted.allowsModel({ ...cfg.llm, extra_headers: { "X-Relay-B": "beta", "X-Relay-A": "alpha" } }), true)
+    // A changed or removed value is a different recipient and still withdraws image access.
+    const changed = { "X-Relay-A": "alpha", "X-Relay-B": "changed" }
+    assert.equal(granted.allowsModel({ ...cfg.llm, extra_headers: { "X-Relay-B": "changed", "X-Relay-A": "alpha" } }), false)
+    cfg.llm.extra_headers = { ...changed }
+    assert.equal(granted.allowsModel(cfg.llm), false)
+    assert.equal(granted.allowsModel({ ...cfg.llm, extra_headers: { "X-Relay-A": "alpha" } }), false)
+    assert.equal(granted.allowsModel({ ...cfg.llm, extra_headers: undefined }), false)
+  } finally { revokeDesktopMaximum() }
+})

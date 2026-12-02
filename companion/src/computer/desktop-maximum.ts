@@ -24,8 +24,9 @@ function receiver(cfg: CompanionConfig) {
 
 // Keep credential-bearing route identity private. Only the display projection crosses the socket.
 function routeIdentity(m: LlmConfig) {
+  const headers = Object.entries(m.extra_headers || {}).sort(([a], [b]) => a.localeCompare(b))
   return JSON.stringify([m.model_name, m.base_url, m.protocol ?? "openai", m.api_key, m.auth_style,
-    m.client_header_profile, m.extra_headers, m.claude_code_compat_version, m.anthropic_version])
+    m.client_header_profile, headers, m.claude_code_compat_version, m.anthropic_version])
 }
 
 function snapshot(cfg: CompanionConfig) {
