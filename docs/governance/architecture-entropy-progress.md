@@ -115,11 +115,11 @@ exit=1
 | 编号 | 影响 | 复现 | 修复批次 |
 | --- | --- | --- | --- |
 | G-001 | 完整 Release 需要手工补传，可能先公开不完整资产 | Release 仅上传 6 项；19 项需另一 workflow 与手工上传 | 待处理 |
-| G-002 | 语音保存可能把同 ID 旧快照当成功，清掉未生效草稿 | 保存目标引擎后注入同 ID、旧字段值的 state | 待处理 |
-| G-003 | Side Panel 分支回执可抢走用户后来选择的线程 | A 发起 fork，切到 B，再投递 A 的 `thread.forked` | 待处理 |
-| G-004 | 外部 ASR 重复/乱序音频块会被静默写入 | `chunk({seq,pcm})` 不读取 seq；`end` 不核 totalSeq | 待处理 |
-| G-005 | 桌面授权可能因 headers 仅顺序不同而错误失效 | 比较 `modelRecipient` 与 desktop `routeIdentity` 序列化 | 待处理 |
-| G-006 | UI 规范检查在真实违规文件上仍为绿 | BoardPanel 裸色/9px，但 SCOPE 不含该文件 | 待处理 |
+| G-002 | 语音保存可能把同 ID 旧快照当成功，清掉未生效草稿 | 保存目标引擎后注入同 ID、旧字段值的 state | 已修复 #962 |
+| G-003 | Side Panel 分支回执可抢走用户后来选择的线程 | A 发起 fork，切到 B，再投递 A 的 `thread.forked` | 已修复 #962 |
+| G-004 | 外部 ASR 重复/乱序音频块会被静默写入 | `chunk({seq,pcm})` 不读取 seq；`end` 不核 totalSeq | 已修复 #963 |
+| G-005 | 桌面授权可能因 headers 仅顺序不同而错误失效 | 比较 `modelRecipient` 与 desktop `routeIdentity` 序列化 | 已修复 #963 |
+| G-006 | UI 规范检查在真实违规文件上仍为绿 | BoardPanel 裸色/9px，但 SCOPE 不含该文件 | 已修复 #964 |
 
 ## 待确认
 
