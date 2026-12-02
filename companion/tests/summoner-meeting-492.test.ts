@@ -160,7 +160,13 @@ test("native minutes UI says generation may take 1–3 minutes while the request
   inFlight!()
   await pending
   assert.equal(calls.length, 2)
+  // Fresh minutes need no regeneration: the button stays locked until materials change.
+  assert.equal(context.$("meetingMinutesBtn").disabled, true)
+  assert.equal(context.$("meetingMinutesBtn").textContent, "纪要已是最新")
+  // Editing the reference notes is a material change and must bring the button back.
+  context.$("meetingReferenceNotes").oninput()
   assert.equal(context.$("meetingMinutesBtn").disabled, false)
+  assert.equal(context.$("meetingMinutesBtn").textContent, "重新生成纪要")
   assert.match(context.$("meetingHint").textContent, /AI 纪要草稿/)
 })
 

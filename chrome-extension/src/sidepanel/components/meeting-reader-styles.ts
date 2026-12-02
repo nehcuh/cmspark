@@ -29,6 +29,8 @@ export const meetingReaderStyles = `
 .meeting-illustrated-point figcaption {margin:.35rem .2rem 0;color:${tokens.textSecondary};font-size:12px;line-height:1.55}
 .meeting-decisions-actions > section {padding:1rem;border:1px solid ${tokens.border};border-radius:8px}
 .meeting-decisions-actions > section > :last-child {margin-bottom:0}
+.meeting-list-columns {column-width:16rem;column-gap:1.25rem}
+.meeting-list-columns > li {break-inside:avoid;page-break-inside:avoid}
 @container (min-width: 42rem) {
   .meeting-illustrated-point {grid-template-columns:minmax(0,3fr) minmax(12rem,2fr);gap:1.5rem}
   .meeting-decisions-actions {grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}

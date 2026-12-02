@@ -5,6 +5,7 @@
  * auto_diarize / import_text remain extension-only.
  */
 
+import { createHash } from "node:crypto"
 import { MeetingWaveFile } from "./meeting-recordings"
 import { DATA_DIR, getConfig, getConfigSnapshot, setVoiceFields } from "../config"
 import { getSttSessionService, type SttSessionService } from "../voice/stt-session-service"
@@ -849,7 +850,8 @@ export async function handleMeetingMessage(
         if (id) setMeetingStatus(id, "error", result.message, DATA_DIR, includeVisual)
         return err(result.code, result.message, { id })
       }
-      const minutes = { ...result.minutes, ...(!includeVisual ? { include_visual: false as const } : {}),
+      const minutes = { ...result.minutes, ...(!includeVisual ? { include_visual: false as const } : { include_visual: true }),
+        template_sha256: templateMd ? createHash("sha256").update(templateMd).digest("hex") : null,
         raw_md: `> ${meetingCaptureSourceNotice(meeting?.capture_summary, visualEvidence.length)}\n\n${result.minutes.raw_md}`, source_transcript: transcriptText, source_fingerprint: fingerprint, stale: false }
       if (id) {
         // setMinutes rechecks live materials: edits during inference stay marked stale.

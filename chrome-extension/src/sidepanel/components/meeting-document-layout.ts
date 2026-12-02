@@ -23,6 +23,32 @@ export function pairMeetingLists(body: HTMLElement) {
   }
 }
 
+export const PARALLEL_LIST_MIN_ITEMS = 4
+const PARALLEL_ITEM_MAX_CHARS = 240
+
+export type ParallelItem = { text: string; nested: boolean }
+
+/** Several short sibling bullets read as parallel options; nested lists, tables,
+ * code and figures need full width and keep the single-column reading order. */
+export function isParallelList(items: readonly ParallelItem[]): boolean {
+  return items.length >= PARALLEL_LIST_MIN_ITEMS &&
+    items.every(item => !item.nested && item.text.length <= PARALLEL_ITEM_MAX_CHARS)
+}
+
+/** Add a column class to top-level parallel lists; CSS picks the count by width. */
+export function columnizeParallelLists(body: HTMLElement) {
+  for (const list of Array.from(body.children)) {
+    if (!list.matches("ul,ol") || list.closest(".meeting-decisions-actions,table,blockquote,li")) continue
+    const items = Array.from(list.children)
+    if (!items.length || items.some(item => item.tagName !== "LI")) continue
+    if (!isParallelList(items.map(item => ({
+      text: item.textContent?.trim() || "",
+      nested: !!item.querySelector("ul,ol,table,pre,img,figure"),
+    })))) continue
+    list.classList.add("meeting-list-columns")
+  }
+}
+
 /** Only application-created citation buttons enter this projection, after Markdown sanitation. */
 export function illustrateMeeting(body: HTMLElement, meetingId: string, sources: readonly FrameSource[]) {
   const groups = new Map<HTMLElement, Map<number, HTMLButtonElement>>()
