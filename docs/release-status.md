@@ -1,6 +1,10 @@
 # 版本与交付状态
 
-源码版本 **1.14.0（已于 2026-12-01 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.14.1（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+
+## 1.14.1 发布准备
+
+修复 Chrome 工具栏弹窗宽度与中文按钮换行，详见 [PR #960](https://github.com/nehcuh/cmspark/pull/960)。
 
 ## 1.14.0 正式发布
 

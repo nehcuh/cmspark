@@ -145,7 +145,11 @@ def main():
                     "button", name="录制电脑播放的全部声音（含其他应用）"
                 ).click()
             page.locator("#meetingDesk.recording").wait_for(state="attached")
-            page.get_by_text("录制中 00:03", exact=True).wait_for()
+            page.wait_for_function(r"""() => {
+              const text = document.body.innerText;
+              const match = text.match(/录制中 (\d+):(\d{2})/);
+              return match && Number(match[1]) * 60 + Number(match[2]) >= 3;
+            }""")
             page.locator("#meetingRec").click()
             page.wait_for_selector("#meetingRecordings video", state="attached")
             page.reload()
