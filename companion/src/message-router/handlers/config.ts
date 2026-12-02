@@ -120,6 +120,8 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
       const hasNestedEffort = cfg.llm != null && Object.prototype.hasOwnProperty.call(cfg.llm, "reasoning_effort")
       const hasFlatEffort = Object.prototype.hasOwnProperty.call(cfg, "reasoning_effort")
       if ((hasNestedEffort && !isReasoningEffort(cfg.llm.reasoning_effort)) || (hasFlatEffort && !isReasoningEffort(cfg.reasoning_effort))) return stampSettingsSaveId( { type: "error", error: "INVALID_REASONING_EFFORT" })
+      const auxiliary = cfg.llm?.auxiliary_reasoning_effort ?? cfg.auxiliary_reasoning_effort
+      if (auxiliary !== undefined && auxiliary !== "none" && auxiliary !== "low") return stampSettingsSaveId({ type: "error", error: "INVALID_AUXILIARY_REASONING_EFFORT" })
       const hasNestedLimit = cfg.llm != null && Object.prototype.hasOwnProperty.call(cfg.llm, "max_tokens")
       const hasFlatLimit = Object.prototype.hasOwnProperty.call(cfg, "max_tokens")
       if ((hasNestedLimit && !isChatOutputLimit(cfg.llm.max_tokens)) || (hasFlatLimit && !isChatOutputLimit(cfg.max_tokens))) {
@@ -161,6 +163,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
         cfg.temperature !== undefined ||
         cfg.context_window !== undefined ||
         cfg.reasoning_effort !== undefined ||
+        cfg.auxiliary_reasoning_effort !== undefined ||
         hasFlatLimit ||
         cfg.context_compaction !== undefined ||
         typeof cfg.context_compaction_m2 === "boolean" ||
@@ -175,6 +178,8 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
         if (cfg.model_name) normalized.llm.model_name = cfg.model_name
         if (cfg.temperature !== undefined) normalized.llm.temperature = cfg.temperature
         if (cfg.reasoning_effort !== undefined) normalized.llm.reasoning_effort = cfg.reasoning_effort
+      if (cfg.auxiliary_reasoning_effort !== undefined) normalized.llm.auxiliary_reasoning_effort = cfg.auxiliary_reasoning_effort
+        if (cfg.auxiliary_reasoning_effort !== undefined) normalized.llm.auxiliary_reasoning_effort = cfg.auxiliary_reasoning_effort
         if (hasFlatLimit) normalized.llm.max_tokens = cfg.max_tokens
         if (cfg.context_window !== undefined) normalized.llm.context_window = cfg.context_window
         if (
@@ -566,6 +571,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
           temperature: config.llm.temperature,
           context_window: config.llm.context_window,
           reasoning_effort: isReasoningEffort(config.llm.reasoning_effort) ? config.llm.reasoning_effort : "medium",
+          auxiliary_reasoning_effort: config.llm.auxiliary_reasoning_effort === "none" ? "none" : "low",
           context_compaction: config.llm.context_compaction ?? "auto",
           context_compaction_m2: config.llm.context_compaction_m2 !== false,
           protocol: config.llm.protocol ?? "openai",
@@ -581,6 +587,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
         return { type: "error", error: "Invalid config keys detected" }
       }
       if (Object.prototype.hasOwnProperty.call(cfg, "reasoning_effort") && !isReasoningEffort(cfg.reasoning_effort)) return { type: "error", error: "INVALID_REASONING_EFFORT" }
+      if (cfg.auxiliary_reasoning_effort !== undefined && cfg.auxiliary_reasoning_effort !== "none" && cfg.auxiliary_reasoning_effort !== "low") return { type: "error", error: "INVALID_AUXILIARY_REASONING_EFFORT" }
       const normalized: any = { llm: {} }
       if (cfg.api_key && !isMaskedApiKey(cfg.api_key)) normalized.llm.api_key = cfg.api_key
       if (cfg.base_url) normalized.llm.base_url = cfg.base_url
@@ -641,6 +648,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
           temperature: updated.llm.temperature,
           context_window: updated.llm.context_window,
           reasoning_effort: isReasoningEffort(updated.llm.reasoning_effort) ? updated.llm.reasoning_effort : "medium",
+          auxiliary_reasoning_effort: updated.llm.auxiliary_reasoning_effort === "none" ? "none" : "low",
           context_compaction: updated.llm.context_compaction ?? "auto",
           context_compaction_m2: updated.llm.context_compaction_m2 !== false,
         },

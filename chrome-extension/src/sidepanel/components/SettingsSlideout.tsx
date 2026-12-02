@@ -1709,6 +1709,19 @@ export function SettingsSlideout() {
           </div>
 
           <div style={styles.field}>
+            <label htmlFor="auxiliary-reasoning-effort" style={styles.label}>普通任务思考强度</label>
+            <select id="auxiliary-reasoning-effort" style={styles.input}
+              value={config.auxiliary_reasoning_effort ?? "low"}
+              onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { auxiliary_reasoning_effort: e.target.value as "none" | "low" } })}>
+              <option value="low">轻度（默认）</option>
+              <option value="none">不思考</option>
+            </select>
+            <div style={styles.helpText}>
+              用于会议纪要、听写纠错和摘要等普通任务，不改变上方的主对话思考强度。不思考仅在模型支持时生效。
+            </div>
+          </div>
+
+          <div style={styles.field}>
             <label style={styles.label}>主模型看图</label>
             <select
               style={styles.input}

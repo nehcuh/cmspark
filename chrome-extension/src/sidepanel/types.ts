@@ -240,6 +240,8 @@ export interface LLMConfig {
   api_key_set?: boolean
   model_name: string
   reasoning_effort?: import("./utils/reasoning-effort").ReasoningEffort
+  /** Minutes, ASR correction and other one-shot tasks. Absent means low. */
+  auxiliary_reasoning_effort?: "none" | "low"
   max_tokens?: number
   temperature: number
   context_window: number

@@ -29,6 +29,7 @@ export function normalizeConfig(config: any): Partial<LLMConfig> {
     api_key_set: llmKeyMasked ? true : (llm.api_key ? true : false),
     model_name: llm.model_name,
     reasoning_effort: effectiveReasoningEffort(llm.reasoning_effort),
+    auxiliary_reasoning_effort: llm.auxiliary_reasoning_effort === "none" ? "none" : llm.auxiliary_reasoning_effort === "low" ? "low" : undefined,
     ...(outputLimit !== undefined ? { max_tokens: outputLimit } : {}),
     temperature: llm.temperature,
     context_window: llm.context_window,

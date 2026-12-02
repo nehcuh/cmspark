@@ -117,7 +117,7 @@ export interface CompleteParams {
    * does not abort earlier than the caller asked for.
    */
   timeoutMs?: number
-  reasoning_effort?: "none"
+  reasoning_effort?: LlmConfig["reasoning_effort"]
 }
 
 export interface CompleteUsage {

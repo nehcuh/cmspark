@@ -105,6 +105,7 @@ function meetingExtractConfig(llm: LlmExtractConfig): LlmExtractConfig {
     model_name: llm.model_name,
     temperature: typeof llm.temperature === "number" ? llm.temperature : 0.3,
     reasoning_effort: llm.reasoning_effort,
+    auxiliary_reasoning_effort: llm.auxiliary_reasoning_effort,
     protocol: llm.protocol,
     auth_style: llm.auth_style,
     client_header_profile: llm.client_header_profile,
