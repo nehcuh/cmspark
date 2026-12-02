@@ -28,6 +28,7 @@ import { visualMinutesMaterial, visualSourceList } from "./minutes-evidence"
 import { createTranslationService } from "./meeting-translation"
 import { createMeetingVisualService } from "./meeting-visual-handlers"
 import { consumeMinutesConsent, minutesConsentFingerprint, prepareMinutesConsent } from "./minutes-consent"
+import { handleMeetingKnowledgeExport, type MeetingKnowledgeStore } from "./meeting-knowledge-export"
 import { importMeetingReference, MEETING_REFERENCE_MAX_CHARS, MEETING_REFERENCE_MAX_NAME_CHARS } from "./meeting-reference"
 import { MEETING_MINUTES_MAX_INPUT_CHARS, MEETING_MINUTES_MAX_TEMPLATE_CHARS } from "./minutes-prompt"
 import {
@@ -96,6 +97,8 @@ export interface MeetingHandlerDeps {
   /** #260 test seam: override speaker-embedding runtime. */
   embedSegments?: typeof embedSegmentsForDiarize
   sttService?: SttSessionService
+  /** Local knowledge store. Production passes the process SkillEngine. */
+  knowledge?: MeetingKnowledgeStore
 }
 
 function meetingExtractConfig(llm: LlmExtractConfig): LlmExtractConfig {
@@ -148,6 +151,8 @@ const OVERLAY_MEETING_TYPES = new Set([
   "meeting.append_transcript",
   "meeting.prepare_minutes",
   "meeting.generate_minutes",
+  "meeting.prepare_knowledge_export",
+  "meeting.export_knowledge",
   "meeting.import_reference",
   "meeting.set_reference",
   "meeting.list",
@@ -872,6 +877,10 @@ export async function handleMeetingMessage(
     } finally {
       if (id && generating) minutesInFlight.delete(id)
     }
+  }
+
+  if (type === "meeting.prepare_knowledge_export" || type === "meeting.export_knowledge") {
+    return handleMeetingKnowledgeExport(msg, ctx, deps)
   }
 
   if (type === "meeting.set_status") {

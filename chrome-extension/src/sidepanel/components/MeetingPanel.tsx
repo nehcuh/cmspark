@@ -60,6 +60,13 @@ import { meetingChapters } from "../voice/meeting-chapters"
 import { meetingLanguages } from "../voice/meeting-language"
 import type { SpeechAdapter } from "../voice/web-speech-adapter"
 import { confirmMeetingClose, createMeetingPersistence, saveMeetingMaterials, type PreparedMinutes } from "../voice/meeting-close"
+import {
+  knowledgeExportConfirmLines,
+  knowledgeExportErrorText,
+  knowledgeExportSuccessText,
+  meetingKnowledgeExportDisabled,
+  type PreparedKnowledgeExport,
+} from "../voice/meeting-knowledge-export"
 
 /** Format companion transcript lines for textarea (Speaker: text). */
 function formatLinesFromMeeting(transcript: any[], canonical = false): string {
@@ -231,6 +238,10 @@ export function MeetingPanel(props: {
   const [minutesConfirmation, setMinutesConfirmation] = useState<{
     meetingId: string; text: string; notes: string; name: string; template: string; includeVisual: boolean; prepared: PreparedMinutes; expectedRevision: string | null; replacesEdited: boolean
   } | null>(null)
+  const [knowledgeConfirm, setKnowledgeConfirm] = useState<{ meetingId: string; prepared: PreparedKnowledgeExport } | null>(null)
+  const [knowledgeBusy, setKnowledgeBusy] = useState(false)
+  const [knowledgeStatus, setKnowledgeStatus] = useState("")
+  const knowledgeExportActiveRef = useRef(false)
   const [meetingId, setMeetingId] = useState<string | null>(null)
   useEffect(() => { props.onMeetingSelected?.(!!meetingId) }, [meetingId, props.onMeetingSelected])
   useEffect(() => { setFrameFocus(null); setFrameStatus(null) }, [meetingId])
@@ -686,6 +697,51 @@ export function MeetingPanel(props: {
     setBusy(false)
   }
 
+  const knowledgeFailure = (cause: unknown) => {
+    const code = cause && typeof cause === "object" && "code" in cause ? String((cause as { code?: unknown }).code || "") : ""
+    setKnowledgeStatus("")
+    setError(knowledgeExportErrorText(code, cause instanceof Error ? cause.message : ""))
+  }
+
+  const startKnowledgeExport = () => {
+    const id = meetingIdRef.current
+    if (!id || knowledgeExportActiveRef.current || meetingKnowledgeExportDisabled({
+      minutes: !!minutesMd, transcript: !!transcriptRef.current.trim(), busy: busy || knowledgeBusy || capturing, connected: companionConnectedRef.current,
+    })) return
+    knowledgeExportActiveRef.current = true
+    setKnowledgeBusy(true)
+    setError(null)
+    setKnowledgeStatus("")
+    void persistenceRef.current.prepareKnowledgeExport(id).then(prepared => {
+      if (!mountedRef.current || meetingIdRef.current !== id) return
+      setKnowledgeConfirm({ meetingId: id, prepared })
+    }).catch(knowledgeFailure).finally(() => {
+      knowledgeExportActiveRef.current = false
+      if (mountedRef.current) setKnowledgeBusy(false)
+    })
+  }
+
+  const confirmKnowledgeExport = () => {
+    const request = knowledgeConfirm
+    if (!request || knowledgeExportActiveRef.current) return
+    setKnowledgeConfirm(null)
+    if (!companionConnectedRef.current || meetingIdRef.current !== request.meetingId) {
+      setError(knowledgeExportErrorText("minutes_consent_changed", "会议或连接已变化"))
+      return
+    }
+    knowledgeExportActiveRef.current = true
+    setKnowledgeBusy(true)
+    setError(null)
+    void persistenceRef.current.exportKnowledge(request.meetingId, request.prepared.consent_token).then(saved => {
+      if (!mountedRef.current || meetingIdRef.current !== request.meetingId) return
+      setKnowledgeStatus(knowledgeExportSuccessText(saved.doc_name))
+      setError(null)
+    }).catch(knowledgeFailure).finally(() => {
+      knowledgeExportActiveRef.current = false
+      if (mountedRef.current) setKnowledgeBusy(false)
+    })
+  }
+
   const confirmMinutes = () => {
     const request = minutesConfirmation
     if (!request || minutesRequestRef.current) return
@@ -1115,7 +1171,9 @@ export function MeetingPanel(props: {
       }
       if (msg.type === "meeting.error") {
         if (closePendingRef.current) closeFailureRef.current = true
-        setError(msg.message || msg.code || "error")
+        setError(knowledgeExportActiveRef.current && typeof msg.code === "string"
+          ? knowledgeExportErrorText(msg.code, msg.message || "")
+          : (msg.message || msg.code || "error"))
         setBusy(false)
         setPendingGenerate(false)
         generatingRef.current = false
@@ -2624,6 +2682,20 @@ export function MeetingPanel(props: {
       <div role="status" aria-live="polite" data-testid="meeting-save-status">{status.startsWith("已保存") || status.startsWith("正在保存") ? status : ""}</div>
       </div>
       {view === "minutes" && !minutesMd && <p>{transcript.trim() ? "逐字稿已就绪，可以生成会议纪要。" : "开始录制或导入逐字稿后，可以生成会议纪要。"}</p>}
+      {view === "minutes" && <div className="meeting-report-actions" data-testid="meeting-knowledge-export">
+        <button type="button" data-testid="meeting-export-knowledge" style={linkBtn}
+          disabled={meetingKnowledgeExportDisabled({ minutes: !!minutesMd, transcript: !!transcript.trim(), busy: busy || knowledgeBusy || capturing, connected: companionConnected })}
+          onClick={startKnowledgeExport}>
+          {knowledgeBusy ? "正在核对沉淀范围…" : "沉淀到知识库"}
+        </button>
+        {knowledgeStatus && <span role="status" data-testid="meeting-knowledge-status">{knowledgeStatus}</span>}
+      </div>}
+      {view === "minutes" && knowledgeConfirm && <section aria-label="确认沉淀到知识库" data-testid="meeting-knowledge-confirm" style={{ display: "grid", gap: 6, padding: 8, border: `1px solid ${tokens.border}`, borderRadius: 6 }}>
+        <strong>确认沉淀到知识库</strong>
+        {knowledgeExportConfirmLines(knowledgeConfirm.prepared.material).map((line, index) => <span key={index}>{line}</span>)}
+        <button type="button" style={btnStyle(true)} onClick={confirmKnowledgeExport}>确认写入知识库</button>
+        <button type="button" style={btnStyle(false)} onClick={() => setKnowledgeConfirm(null)}>取消</button>
+      </section>}
 
       {error && (
         <div style={{ color: "#c44", fontSize: 12 }} role="alert">
