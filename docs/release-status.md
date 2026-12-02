@@ -1,6 +1,14 @@
 # 版本与交付状态
 
-源码版本 **1.14.1（已于 2026-12-02 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.14.2（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+
+## 1.14.2 发布准备
+
+2026-12-02 发布准备。包含五项修复：会议纪要临界超时与模型错误诊断（[PR #965](https://github.com/nehcuh/cmspark/pull/965)）、目录迁移三步状态与安全取消预检（[PR #966](https://github.com/nehcuh/cmspark/pull/966)）、语音设置回执与分支归属（[PR #962](https://github.com/nehcuh/cmspark/pull/962)）、外部 ASR 顺序与桌面授权指纹（[PR #963](https://github.com/nehcuh/cmspark/pull/963)）、UI 规范假绿（[PR #964](https://github.com/nehcuh/cmspark/pull/964)）。五个 PR 均经独立非作者复审并通过全部 CI 检查后合并。
+
+纪要超时基于真实事故调整：两分钟会议、524 字转写、无画面证据、reasoning high，实际生成耗时 89.6 秒，旧限制为 90 秒；新预算为 3 分钟，且 OpenAI SDK 的 120 秒隐藏上限同步按请求覆盖。目录迁移在确认切换前保持当前默认目录不变，只有尚未复制的空预检可以取消；任何源目录、目标目录、已有副本或非空 staging 都不会被删除。
+
+发布前验证：版本锁步 18 文件一致、发布快速质量门、扩展测试与生产构建、OrbStack 隔离 Companion 全量测试与 settings-web；合并后主线 CI、三平台发布预演与六平台安装器预演通过后再打标签正式构建，并逐项核对 19 项附件与 SHA-256 清单。
 
 ## 1.14.1 正式发布
 
