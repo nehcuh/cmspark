@@ -63,6 +63,10 @@ export function mountPanel(initial = store.initialState) {
       chrome.runtime.sendMessage({ type: "thread.select", threadId })
       if (renderImmediately) render()
     },
+    fork(sourceThread: string, operationId = "fork-operation") {
+      dispatch({ type: "BEGIN_THREAD_FORK", operationId, sourceThread })
+      chrome.runtime.sendMessage({ type: "thread.fork", thread_id: sourceThread, message_id: `${sourceThread}-message` })
+    },
     receive(frame: Frame, renderImmediately = true) { listener(frame); if (renderImmediately) render() },
     state: () => state,
     notices, requests,
