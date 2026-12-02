@@ -1121,10 +1121,11 @@ export function useWebSocket() {
           break
         }
         case "thread.forked": {
-          dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
-          dispatch({ type: "SET_ACTIVE_THREAD", threadId: msg.thread.id })
-          dispatch({ type: "SET_MESSAGES", messages: sanitizeHydratedMessages(msg.messages) })
-          dispatch({ type: "SET_PROCESSING", isProcessing: false })
+          dispatch({
+            type: "COMPLETE_THREAD_FORK",
+            thread: msg.thread,
+            messages: sanitizeHydratedMessages(msg.messages),
+          })
           break
         }
 

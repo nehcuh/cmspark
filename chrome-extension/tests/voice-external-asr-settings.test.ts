@@ -153,6 +153,34 @@ const externalState = {
   },
 }
 
+const localState = {
+  ...externalState,
+  sttEngine: "local" as const,
+  models: { medium: { status: "ready" as const } },
+  binary: { status: "ready" },
+  autoFallbackToBrowser: true,
+  modelPrewarm: false,
+  postprocessFillers: false,
+  postprocessLowercase: false,
+  postprocessStripPunct: false,
+  modelDownloadEndpoint: "",
+}
+
+function matchingExternalReceipt(sent: any) {
+  return {
+    type: "voice.model.state",
+    id: sent.id,
+    sttEngine: "external",
+    external: {
+      ...externalState.external,
+      style: sent.style,
+      baseUrl: sent.baseUrl,
+      model: sent.model ?? externalState.external.model,
+      keyConfigured: sent.apiKey ? true : externalState.external.keyConfigured,
+    },
+  }
+}
+
 function externalPanel(rows: (node: any) => any[], ui: any) {
   const panels = rows(ui).filter((node) => {
     const text = textOf(node)
@@ -203,13 +231,101 @@ test("external save clears only acknowledged drafts and ignores unrelated broadc
   rendered = ui.renderSlideout()
   assert.equal(getKey().props.value, "first-key")
   getKey().props.onChange({ target: { value: "new-key" } })
-  ui.emit({ type: "voice.model.state", id: sent.id })
+  ui.emit(matchingExternalReceipt(sent))
   rendered = ui.renderSlideout()
   assert.equal(getKey().props.value, "new-key")
   ui.rows(externalPanel(ui.rows, rendered)).find(node => node.type === "button" && textOf(node).includes("保存外部转写")).props.onClick()
-  ui.emit({ type: "voice.model.state", id: sent.id })
+  ui.emit(matchingExternalReceipt(ui.messages.filter(message => message.type === "voice.external.set").at(-1)))
   rendered = ui.renderSlideout()
   assert.equal(getKey().props.value, "")
+})
+
+test("a same-id stale external snapshot keeps the draft and pending save", () => {
+  const ui = harness()
+  ui.dispatch({ type: "SET_CONNECTION", state: "connected" })
+  ui.dispatch({ type: "SET_VOICE_MODEL_STATE", modelState: externalState })
+  let rendered = ui.renderSlideout()
+  const getKey = () => ui.rows(externalPanel(ui.rows, rendered)).find(node => node.type === "input" && node.props.type === "password")
+  const getSave = () => ui.rows(externalPanel(ui.rows, rendered)).find(node => node.type === "button" && textOf(node).includes("保存外部转写"))
+  getKey().props.onChange({ target: { value: "first-key" } })
+  rendered = ui.renderSlideout()
+  getSave().props.onClick()
+  const sent = ui.messages.find(message => message.type === "voice.external.set")
+  rendered = ui.renderSlideout()
+  ui.emit({
+    type: "voice.model.state",
+    id: sent.id,
+    external: { ...externalState.external, baseUrl: "https://stale.example.com/asr", keyConfigured: false },
+  })
+  rendered = ui.renderSlideout()
+  assert.equal(getKey().props.value, "first-key")
+  assert.equal(getSave().props.disabled, true)
+  assert.match(textOf(rendered), /保存结果不一致/)
+
+  getKey().props.onChange({ target: { value: "later-key" } })
+  ui.emit(matchingExternalReceipt(sent))
+  rendered = ui.renderSlideout()
+  assert.equal(getKey().props.value, "later-key")
+  assert.equal(getSave().props.disabled, false)
+  assert.doesNotMatch(textOf(rendered), /保存结果不一致/)
+})
+
+test("a same-id stale engine snapshot keeps the selected engine pending", () => {
+  const ui = harness()
+  ui.dispatch({ type: "SET_CONNECTION", state: "connected" })
+  ui.dispatch({ type: "SET_VOICE_MODEL_STATE", modelState: externalState })
+  let rendered = ui.renderSlideout()
+  const radios = () => ui.rows(rendered).filter(node => node.type === "input" && node.props.name === "voice-stt-engine")
+  radios()[0].props.onChange()
+  rendered = ui.renderSlideout()
+  ui.rows(rendered).find(node => node.type === "button" && node.props.className === "cm-settings-save").props.onClick()
+  const sent = ui.messages.find(message => message.type === "voice.model.set_engine")
+  assert.equal(sent.engine, "browser")
+  ui.emit({ type: "voice.model.state", id: sent.id, sttEngine: "external", external: externalState.external })
+  rendered = ui.renderSlideout()
+  assert.equal(radios()[0].props.checked, true)
+  assert.equal(ui.rows(rendered).find(node => node.type === "button" && node.props.className === "cm-settings-save").props.disabled, true)
+  assert.match(textOf(rendered), /保存结果不一致/)
+
+  ui.dispatch({ type: "SET_VOICE_MODEL_STATE", modelState: { ...externalState, sttEngine: "browser" } })
+  ui.emit({ type: "voice.model.state", id: sent.id, sttEngine: "browser" })
+  rendered = ui.renderSlideout()
+  assert.equal(radios()[0].props.checked, true)
+  assert.doesNotMatch(textOf(rendered), /保存结果不一致/)
+})
+
+test("voice preference mismatch retains drafts and a later correct receipt clears only the submitted edit", () => {
+  const ui = harness()
+  ui.dispatch({ type: "SET_CONNECTION", state: "connected" })
+  ui.dispatch({ type: "SET_VOICE_MODEL_STATE", modelState: localState })
+  let rendered = ui.renderSlideout()
+  const checkbox = (label: string) => {
+    const node = ui.rows(rendered).find(item => item.type === "label" && textOf(item).includes(label))
+    assert.ok(node, label)
+    return ui.rows(node).find(item => item.type === "input" && item.props.type === "checkbox")
+  }
+  const save = () => ui.rows(rendered).find(node => node.type === "button" && node.props.className === "cm-settings-save")
+  const fallback = () => checkbox("本机模型不可用时自动使用浏览器听写")
+  const prewarm = () => checkbox("启动时预热活动模型")
+  fallback().props.onChange({ target: { checked: false } })
+  rendered = ui.renderSlideout()
+  save().props.onClick()
+  const sent = ui.messages.find(message => message.type === "voice.model.set_prefs")
+  assert.equal(sent.autoFallbackToBrowser, false)
+  ui.emit({ type: "voice.model.state", id: sent.id, ...localState })
+  rendered = ui.renderSlideout()
+  assert.equal(fallback().props.checked, false)
+  assert.equal(save().props.disabled, true)
+  assert.match(textOf(rendered), /保存结果不一致/)
+
+  prewarm().props.onChange({ target: { checked: true } })
+  ui.dispatch({ type: "SET_VOICE_MODEL_STATE", modelState: { ...localState, autoFallbackToBrowser: false } })
+  ui.emit({ type: "voice.model.state", id: sent.id, ...localState, autoFallbackToBrowser: false })
+  rendered = ui.renderSlideout()
+  assert.equal(fallback().props.checked, false)
+  assert.equal(prewarm().props.checked, true)
+  assert.equal(save().props.disabled, false)
+  assert.doesNotMatch(textOf(rendered), /保存结果不一致/)
 })
 
 test("OpenAI settings show the stored model", () => {

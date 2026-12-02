@@ -179,6 +179,8 @@ export interface AgentState {
   codingHistoryConnectionRevision: number
   threads: Thread[]
   activeThreadId: string | null
+  /** Local ownership of one in-flight fork; never serialized into the companion protocol. */
+  pendingThreadFork: { operationId: string; sourceThread: string; selectionRevision: number } | null
   /** Bumps only when the thread id sequence changes. Startup reads this, not the array. */
   threadListEpoch: number
   threadListSignature: string
@@ -527,6 +529,8 @@ export type AgentAction =
   | { type: "COMMIT_NAVIGATION"; decision: { ignored: false; layer: "session" | "projects"; activeThreadId: string | null; selectThread: false | string; homeCopy: string | null; remembered: string | null } }
   | { type: "NAVIGATE"; layer: "projects" | "project" | "session" | "recent" | "tools"; projectId: string | null }
   | { type: "SET_ACTIVE_THREAD"; threadId: string | null }
+  | { type: "BEGIN_THREAD_FORK"; operationId: string; sourceThread: string }
+  | { type: "COMPLETE_THREAD_FORK"; thread: Thread; messages: Message[] }
   | { type: "RECEIVE_THREAD_STREAM"; threadId: string; event: ThreadStreamEvent }
   | { type: "ADD_MESSAGE"; message: Message; source?: "chat.user" }
   | { type: "REMOVE_MESSAGE"; id: string }
@@ -766,6 +770,7 @@ export const initialState: AgentState = {
   codingHistoryConnectionRevision: 0,
   threads: [],
   activeThreadId: null,
+  pendingThreadFork: null,
   threadListEpoch: 0,
   threadListSignature: "",
   threadListArrived: false,
@@ -1019,8 +1024,30 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     case "REMEMBER_THREAD":
       if (state.navigationRemembered === action.threadId) return state
       return { ...state, navigationRemembered: action.threadId }
-    case "SET_ACTIVE_THREAD":
-      return selectThread(state, action.threadId)
+    case "SET_ACTIVE_THREAD": {
+      const selected = selectThread(state, action.threadId)
+      return selected === state ? state : { ...selected, pendingThreadFork: null }
+    }
+    case "BEGIN_THREAD_FORK":
+      if (!action.operationId || !action.sourceThread || action.sourceThread !== state.activeThreadId) return state
+      return {
+        ...state,
+        pendingThreadFork: {
+          operationId: action.operationId,
+          sourceThread: action.sourceThread,
+          selectionRevision: state.activeThreadSelectionRevision,
+        },
+      }
+    case "COMPLETE_THREAD_FORK": {
+      const pending = state.pendingThreadFork
+      const upserted = upsertThread(state, action.thread)
+      if (!pending || pending.sourceThread !== state.activeThreadId ||
+          pending.selectionRevision !== state.activeThreadSelectionRevision) {
+        return { ...upserted, pendingThreadFork: null }
+      }
+      const selected = selectThread(upserted, action.thread.id)
+      return agentReducer({ ...selected, pendingThreadFork: null }, { type: "SET_MESSAGES", messages: action.messages })
+    }
     case "APPLY_COMPOSER_LEASE": {
       if (action.holder === "panel") {
         return state.overlayStandby ? { ...state, overlayStandby: null } : state

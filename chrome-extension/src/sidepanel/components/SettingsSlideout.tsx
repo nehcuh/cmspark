@@ -10,7 +10,6 @@ import type { LLMConfig, SecurityAuditEntry } from "../types"
 
 type LocalSettingKey = "asrRefinerEnabled" | "sendShortcut" | "conversationFontSize" | "showReasoningMode" | "exportIncludeReasoning" | "voiceInputEnabled" | "voiceDictationMode" | "chatDictationLanguage" | "dictationHotkeyEnabled" | "dictationHotkeyChord" | "voiceSoundEffects" | "voiceRealtimeStreaming"
 type LocalSettingsDraft = Partial<Pick<AgentState, LocalSettingKey>>
-type VoicePrefsDraft = Partial<Record<"autoFallbackToBrowser" | "modelPrewarm" | "postprocessFillers" | "postprocessLowercase" | "postprocessStripPunct", boolean>>
 type ComputerDraft = { pythonMode?: "isolated" | "system"; downloadSource?: "auto" | "modelscope" | "hf-mirror" | "huggingface"; variant?: QwenVlVariant }
 type FooterControl = { dirty: boolean; busy: boolean; save: (known?: ModelCenterState) => void | Promise<boolean | ModelCenterState>; error?: string }
 import { Modal } from "./ui/Modal"
@@ -42,6 +41,14 @@ import { HotkeyCaptureField } from "./HotkeyCaptureField"
 import { useContextPanelHostOptional } from "./ContextPanelHost"
 import type { SettingsIntent } from "../utils/settings-intent"
 import { DICTATION_HOTKEY_DEFAULT_CHORD } from "../voice/hotkey-chord"
+import {
+  engineSaveReceiptMatches,
+  externalSaveReceiptMatches,
+  voicePrefsSaveReceiptMatches,
+  VOICE_SAVE_RECEIPT_MISMATCH,
+  type ExternalSaveTarget,
+  type VoicePrefsDraft,
+} from "../voice/voice-save-receipt"
 import { isElevatedTrust } from "../utils/settings-sections"
 import {
   contextWindowHelpText,
@@ -205,7 +212,7 @@ export function SettingsSlideout() {
   const [engineSelection, setEngineDraft] = useState<"browser" | "local" | "system" | "external" | null>(null)
   const [enginePrivacyAck, setEnginePrivacyAck] = useState(false)
   const [enginePending, setEnginePending] = useState(false)
-  const engineSaveRef = useRef<string | null>(null)
+  const engineSaveRef = useRef<{ id: string; engine: "browser" | "local" | "system" | "external" } | null>(null)
   const committedEngine = state.voiceModel?.sttEngine
   const engineDraft = engineSelection ?? committedEngine ?? "browser"
   const [externalPrivacyAck, setExternalPrivacyAck] = useState(false)
@@ -239,7 +246,14 @@ export function SettingsSlideout() {
   const reportEnvFooter = useCallback((control: FooterControl | null) => setEnvFooter(control), [])
   const [externalPending, setExternalPending] = useState(false)
   const [externalSaved, setExternalSaved] = useState(false)
-  const externalSaveRef = useRef<{ id: string; style: typeof externalStyleDraft; base: typeof externalBaseDraft; model: typeof externalModelDraft; key: string } | null>(null)
+  const externalSaveRef = useRef<{
+    id: string
+    style: typeof externalStyleDraft
+    base: typeof externalBaseDraft
+    model: typeof externalModelDraft
+    key: string
+    target: ExternalSaveTarget
+  } | null>(null)
   const [otherWhisperOpen, setOtherWhisperOpen] = useState(false)
   /** Local-only: modelId user clicked download on, until companion state/progress arrives. */
   const [voicePendingDownload, setVoicePendingDownload] = useState<string | null>(null)
@@ -391,7 +405,7 @@ export function SettingsSlideout() {
   useEffect(() => { setEnginePrivacyAck(false) }, [engineSelection])
 
   useEffect(() => {
-    if (state.voiceModelError && engineSelection === "browser" && committedEngine && committedEngine !== "browser") {
+    if (state.voiceModelError && !engineSaveRef.current && engineSelection === "browser" && committedEngine && committedEngine !== "browser") {
       setEngineDraft(null)
     }
   }, [state.voiceModelError, engineSelection, committedEngine])
@@ -494,29 +508,49 @@ export function SettingsSlideout() {
         footerQueueRef.current.ackRevision = typeof message.config_revision === "string" ? message.config_revision : null
         setFooterAckTick(value => value + 1)
       }
-      if (engineSaveRef.current && message.id === engineSaveRef.current && (message.type === "voice.model.state" || message.type === "error")) {
-        engineSaveRef.current = null
-        setEnginePending(false)
-        if (message.type === "error") dispatch({ type: "SET_VOICE_MODEL_ERROR", error: message.error || "听写引擎没有切换。" })
+      const pendingEngine = engineSaveRef.current
+      if (pendingEngine && message.id === pendingEngine.id && (message.type === "voice.model.state" || message.type === "error")) {
+        if (message.type === "error") {
+          engineSaveRef.current = null
+          setEnginePending(false)
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: message.error || "听写引擎没有切换。" })
+        } else if (engineSaveReceiptMatches(message, pendingEngine.engine)) {
+          engineSaveRef.current = null
+          setEnginePending(false)
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
+        } else dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
       }
       const prefs = voicePrefsRef.current
       if (prefs && message.id === prefs.id && (message.type === "voice.model.state" || message.type === "error")) {
-        voicePrefsRef.current = null
-        setVoicePrefsPending(false)
-        if (message.type === "voice.model.state") {
+        if (message.type === "error") {
+          voicePrefsRef.current = null
+          setVoicePrefsPending(false)
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: message.error || "本机听写设置没有保存。" })
+        } else if (voicePrefsSaveReceiptMatches(message, {
+          prefs: prefs.prefs,
+          modelDownloadEndpoint: prefs.endpoint === null ? null : prefs.endpoint.trim(),
+        })) {
+          voicePrefsRef.current = null
+          setVoicePrefsPending(false)
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
           setVoicePrefsDraft(current => {
             const next = { ...current }
             for (const key of Object.keys(prefs.prefs) as Array<keyof VoicePrefsDraft>) if (current[key] === prefs.prefs[key]) delete next[key]
             return next
           })
           setVoiceEndpointDraft(value => value === prefs.endpoint ? null : value)
-        } else dispatch({ type: "SET_VOICE_MODEL_ERROR", error: message.error || "本机听写设置没有保存。" })
+        } else dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
       }
       const pending = externalSaveRef.current
       if (!pending || message.id !== pending.id) return
       if (message.type === "voice.model.state") {
+        if (!externalSaveReceiptMatches(message, pending.target)) {
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
+          return
+        }
         externalSaveRef.current = null
         setExternalPending(false)
+        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
         setExternalStyleDraft(value => value === pending.style ? null : value)
         setExternalBaseDraft(value => value === pending.base ? null : value)
         setExternalModelDraft(value => value === pending.model ? null : value)
@@ -651,8 +685,22 @@ export function SettingsSlideout() {
     if (externalSaveRef.current || state.connectionState !== "connected" || !externalHasEdits) return
     const external = state.voiceModel?.external
     const style = externalStyleDraft ?? external?.style ?? "deepseek"
+    const baseUrl = externalBaseDraft ?? external?.baseUrl ?? ""
+    const model = style === "openai" ? externalModelDraft ?? external?.model ?? "whisper-1" : external?.model ?? "whisper-1"
     const id = `voice-external-save:${crypto.randomUUID()}`
-    externalSaveRef.current = { id, style: externalStyleDraft, base: externalBaseDraft, model: externalModelDraft, key: externalKeyDraft }
+    externalSaveRef.current = {
+      id,
+      style: externalStyleDraft,
+      base: externalBaseDraft,
+      model: externalModelDraft,
+      key: externalKeyDraft,
+      target: {
+        style,
+        baseUrl,
+        model,
+        keyConfigured: externalKeyDraft === "***" ? external?.keyConfigured === true : !!externalKeyDraft || external?.keyConfigured === true,
+      },
+    }
     setExternalPending(true)
     setExternalSaved(false)
     dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
@@ -662,8 +710,8 @@ export function SettingsSlideout() {
         id,
         source: "settings",
         style,
-        baseUrl: externalBaseDraft ?? external?.baseUrl ?? "",
-        ...(style === "openai" ? { model: externalModelDraft ?? external?.model ?? "whisper-1" } : {}),
+        baseUrl,
+        ...(style === "openai" ? { model } : {}),
         ...(externalKeyDraft ? { apiKey: externalKeyDraft } : {}),
       }, (response: unknown) => {
         const parsed = parseVoiceSettingsSendResponse(response, chrome.runtime.lastError?.message ?? null)
@@ -824,14 +872,14 @@ export function SettingsSlideout() {
     if (!engineSelection || !engineReady || !engineHasEdits || engineSaveRef.current || state.connectionState !== "connected") return
     if (!explicitEnable && (engineSelection === "local" || engineSelection === "system") && !enginePrivacyAck) return
     const id = `voice-engine-save:${crypto.randomUUID()}`
-    engineSaveRef.current = id
+    engineSaveRef.current = { id, engine: engineSelection }
     setEnginePending(true)
     dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
     try {
       chrome.runtime.sendMessage({ type: "voice.model.set_engine", source: "settings", id, engine: engineSelection,
         ...(engineSelection === "external" ? { privacy_ack_external_v1: true } : engineSelection === "local" || engineSelection === "system" ? { privacy_ack_v2: true } : {}) }, (response: unknown) => {
         const parsed = parseVoiceSettingsSendResponse(response, chrome.runtime.lastError?.message ?? null)
-        if (parsed.ok === false && engineSaveRef.current === id) {
+        if (parsed.ok === false && engineSaveRef.current?.id === id) {
           engineSaveRef.current = null
           setEnginePending(false)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error })
