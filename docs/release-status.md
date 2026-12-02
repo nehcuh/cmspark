@@ -1,11 +1,15 @@
 # 版本与交付状态
 
-源码开发版本 **1.14.3（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.14.3（已于 2026-12-02 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.14.3 发布准备
+## 1.14.3 正式发布
 
 
-2026-12-02 发布准备。包含普通 AI 任务独立思考强度（[PR #968](https://github.com/nehcuh/cmspark/pull/968)）：纪要、ASR 纠错、摘要等 `llmExtract` 任务默认轻度思考，可在设置页改为不思考；主对话思考强度不变。该 PR 经独立复审并通过全部 CI 检查后合并。
+2026-12-02 发布。标签 `v1.14.3` 指向主线提交 `ea01cd0f`。[PR #969](https://github.com/nehcuh/cmspark/pull/969) 的检查、[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/46853754151)、[三平台发布预演](https://github.com/nehcuh/cmspark/actions/runs/46853771940)与[六平台安装器预演](https://github.com/nehcuh/cmspark/actions/runs/46853785246)均通过。[正式 Release](https://github.com/nehcuh/cmspark/actions/runs/46860609475)通过；[同标签安装器](https://github.com/nehcuh/cmspark/actions/runs/46860614529)的 macOS x64 首次因 DMG 镜像弹出 Resource busy 失败，仅重跑该 job 后通过。
+
+Release 工作流默认只上传 6 项便携包；macOS DMG、Linux DEB/RPM、其余架构包和 Chrome 扩展已从安装器构建补传到同一 Release。已逐项核对 **19 项公开附件**的本机字节数、SHA-256 与 GitHub 摘要（18/18 一致）。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.14.3) · [SHA-256 清单](https://github.com/nehcuh/cmspark/releases/download/v1.14.3/SHA256SUMS-INSTALLERS.txt)
+
+包含普通 AI 任务独立思考强度（[PR #968](https://github.com/nehcuh/cmspark/pull/968)）：纪要、ASR 纠错、摘要等 `llmExtract` 任务默认轻度思考，可在设置页改为不思考；主对话思考强度不变。
 
 实测同一份 545 字转写：轻度约 5.6 秒，不思考约 5.2 秒；原主对话 high 强度下约 113 秒。
 
