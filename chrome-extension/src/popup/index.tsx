@@ -8,7 +8,8 @@ type ConnectionState = keyof typeof labels
 
 const popupCSS = `${workspaceThemeCSS}
   body { margin:0; background:${t.bg}; color:${t.text}; font:14px/1.5 ${t.font} }
-  .launcher { width:336px; max-width:100vw; box-sizing:border-box; padding:18px }
+  /* Chrome measures this width to size the toolbar popup. */
+  .launcher { width:336px; box-sizing:border-box; padding:18px }
   .launcher h1 { margin:0 3px 17px; display:flex; align-items:center; gap:10px; font-size:21px; letter-spacing:-.045em }
   .launcher h1 { --cm-brand-ink:${t.actionPrimary} }
   .launcher .status { display:flex; align-items:center; gap:8px; margin:0 3px 16px; color:${t.textSecondary}; font-size:13px }
