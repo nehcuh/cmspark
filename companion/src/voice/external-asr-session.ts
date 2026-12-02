@@ -31,6 +31,8 @@ interface ActiveExternal {
   pcmPath: string
   fd: number
   pcmBytes: number
+  /** Next expected seq. Chunks are contiguous from 0, so this equals the accepted chunk count. */
+  nextSeq: number
   lastChunkAt: number
   aborted: boolean
   stopped: boolean
@@ -102,6 +104,7 @@ export function createExternalAsrSession(deps: ExternalAsrSessionDeps) {
         pcmPath,
         fd: openSync(pcmPath, "a"),
         pcmBytes: 0,
+        nextSeq: 0,
         lastChunkAt: deps.now(),
         aborted: false,
         stopped: false,
@@ -118,6 +121,12 @@ export function createExternalAsrSession(deps: ExternalAsrSessionDeps) {
       if (input.pcm.byteLength > CHUNK_MAX) {
         return { ok: false as const, code: "payload_too_large" }
       }
+      // A rejected chunk never advances nextSeq and never touches the PCM file.
+      if (!Number.isInteger(input.seq) || input.seq < 0) return { ok: false as const, code: "seq_gap" }
+      if (input.seq < active.nextSeq) return { ok: false as const, code: "seq_duplicate" }
+      if (input.seq > active.nextSeq) return { ok: false as const, code: "seq_gap" }
+      // Counted as accepted so the sender's totalSeq still matches after a budget stop.
+      active.nextSeq += 1
       if (active.stopped) return { ok: true as const, stopped: true }
       const budget = deps.config().external
       const decision = externalStopDecision({
@@ -156,13 +165,18 @@ export function createExternalAsrSession(deps: ExternalAsrSessionDeps) {
       }
       return { sent: false }
     },
-    async end(sessionId: string) {
+    async end(sessionId: string, totalSeq: number) {
       const state = active
       if (!state || state.id !== sessionId) return { ok: false as const, sent: false, code: "session_not_found" }
       if (state.aborted) {
         if (active?.id === sessionId) active = null
         cleanup(state)
         return { ok: false as const, sent: false, code: "aborted" }
+      }
+      if (totalSeq !== state.nextSeq) {
+        if (active?.id === sessionId) active = null
+        cleanup(state)
+        return { ok: false as const, sent: false, code: "total_seq_mismatch" }
       }
       if (deps.now() - state.lastChunkAt >= IDLE_MS) {
         if (active?.id === sessionId) active = null

@@ -478,8 +478,12 @@ export async function handleVoiceSttMessage(
       if (typeof sessionId !== "string" || !sessionId) {
         return sttError(undefined, "invalid_session_id", "sessionId required")
       }
+      const totalSeq = rest.totalSeq
+      if (!Number.isInteger(totalSeq) || (totalSeq as number) < 0) {
+        return sttError(sessionId, "total_seq_mismatch", "totalSeq must be non-negative integer")
+      }
       if (externalSession().owns(sessionId)) {
-        const ended = await externalSession().end(sessionId)
+        const ended = await externalSession().end(sessionId, totalSeq as number)
         if (!ended.ok) {
           return sttError(sessionId, ended.code, ended.code === "aborted" ? "session aborted" : "external transcription failed")
         }
@@ -488,10 +492,6 @@ export async function handleVoiceSttMessage(
         }
         logger.info("voice.stt.end.ok", { sessionId, textLen: ended.text.length, engine: "external" })
         return sttResult(sessionId, ended.text, undefined, undefined)
-      }
-      const totalSeq = rest.totalSeq
-      if (!Number.isInteger(totalSeq) || (totalSeq as number) < 0) {
-        return sttError(sessionId, "total_seq_mismatch", "totalSeq must be non-negative integer")
       }
 
       const transcribing = sttPartial(sessionId, "transcribing")

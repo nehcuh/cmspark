@@ -617,6 +617,78 @@ test("external start, chunk, and end do not use the local session path", async (
   }
 })
 
+test("external chunks report duplicate and gap codes and end forwards totalSeq to the session", async () => {
+  const previous = getConfig().voice?.sttEngine
+  const external = {
+    style: "deepseek" as const,
+    baseUrl: "",
+    model: "whisper-1",
+    apiKey: "secret",
+    maxDurationMs: 120000,
+    maxBytes: 8388608,
+    requestTimeoutMs: 180000,
+  }
+  setVoiceFields({ sttEngine: "external", external })
+  let calls = 0
+  const bound = createExternalAsrSession({
+    now: () => 0,
+    fetchImpl: async () => {
+      calls += 1
+      return { status: 200, json: async () => ({ text: "外" }) }
+    },
+    config: () => ({ sttEngine: "external", external }),
+  })
+  _setExternalAsrSessionForTests(bound)
+  const chunk = (seq: number, bytes: number[]) => handleVoiceSttMessage(
+    { type: "voice.stt.chunk", v: 1, sessionId: "ext-total", seq, data: Buffer.from(bytes).toString("base64") },
+    extCtx("p-total"),
+  )
+  try {
+    const start = await handleVoiceSttMessage(
+      {
+        type: "voice.stt.start",
+        v: 1,
+        sessionId: "ext-total",
+        engine: "external",
+        format: "wav",
+        sampleRate: 16000,
+        channels: 1,
+        privacy_ack_external_v1: true,
+      },
+      extCtx("p-total"),
+    )
+    assert.equal(start.type, "voice.stt.partial")
+    assert.equal(await chunk(0, [1, 2]), undefined)
+    const duplicate = await chunk(0, [9, 9])
+    assert.equal(duplicate.type, "voice.stt.error")
+    assert.equal(duplicate.code, "seq_duplicate")
+    const gap = await chunk(2, [9, 9])
+    assert.equal(gap.type, "voice.stt.error")
+    assert.equal(gap.code, "seq_gap")
+    assert.equal(await chunk(1, [3, 4]), undefined)
+    // Malformed totalSeq is refused like the local path and leaves the session alone.
+    const malformed = await handleVoiceSttMessage(
+      { type: "voice.stt.end", v: 1, sessionId: "ext-total", totalSeq: -1 },
+      extCtx("p-total"),
+    )
+    assert.equal(malformed.type, "voice.stt.error")
+    assert.equal(malformed.code, "total_seq_mismatch")
+    assert.equal(bound.owns("ext-total"), true)
+    // The session accepted two chunks; a totalSeq of 3 is forwarded and fails before any upload.
+    const mismatch = await handleVoiceSttMessage(
+      { type: "voice.stt.end", v: 1, sessionId: "ext-total", totalSeq: 3 },
+      extCtx("p-total"),
+    )
+    assert.equal(mismatch.type, "voice.stt.error")
+    assert.equal(mismatch.code, "total_seq_mismatch")
+    assert.equal(calls, 0)
+    assert.equal(bound.owns("ext-total"), false)
+  } finally {
+    _setExternalAsrSessionForTests(null)
+    setVoiceFields({ sttEngine: previous === "local" || previous === "system" || previous === "external" ? previous : "browser" })
+  }
+})
+
 test("openai handler sends the saved model and the start lang primary tag", async () => {
   const external = {
     style: "openai" as const,
