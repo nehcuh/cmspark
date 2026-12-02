@@ -1231,7 +1231,7 @@ const styles: Record<string, React.CSSProperties> = {
     whiteSpace: "nowrap",
   },
   sourceBadge: {
-    fontSize: 9,
+    fontSize: 10,
     padding: "1px 4px",
     borderRadius: 3,
     background: tokens.bgActive,

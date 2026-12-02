@@ -22,9 +22,9 @@ type HintSubmission = { controller: AbortController; threadId: string; selection
 type HintReceipt = { request: HintSubmission; result: Awaited<ReturnType<typeof submitBoardHint>>; submittedDraft: string; revision: number }
 
 function trustBadge(trust?: string): { bg: string; label: string } {
-  if (trust === "user_confirmed") return { bg: "#16a34a", label: "用户确认" }
+  if (trust === "user_confirmed") return { bg: tokens.success, label: "用户确认" }
   if (trust === "tool_verified") return { bg: tokens.accent, label: "工具验证" }
-  return { bg: "#ca8a04", label: "模型断言(未证实)" }
+  return { bg: tokens.warning, label: "模型断言(未证实)" }
 }
 
 export function BoardPanel() {
@@ -171,7 +171,7 @@ export function BoardPanel() {
                 <div key={f.id} style={s.card}>
                   <span style={{ ...s.badge, background: b.bg }}>{b.label}</span>
                   {f.severity && (
-                    <span style={{ ...s.badge, background: "#6b7280", marginLeft: 4 }}>{f.severity}</span>
+                    <span style={{ ...s.badge, background: tokens.textMuted, marginLeft: 4 }}>{f.severity}</span>
                   )}
                   <div style={s.claim}>{f.claim}</div>
                 </div>
@@ -243,26 +243,26 @@ const s: Record<string, React.CSSProperties> = {
     fontSize: 11,
   },
   empty: { fontSize: 11, color: tokens.textSecondary, padding: "4px 0" },
-  err: { fontSize: 11, color: "#b91c1c", marginBottom: 6 },
+  err: { fontSize: 11, color: tokens.danger, marginBottom: 6 },
   meta: {
     padding: 8,
     borderRadius: 6,
-    background: tokens.bgElevated || "#f9fafb",
-    border: `1px solid ${tokens.border || "#e5e7eb"}`,
+    background: tokens.bgElevated,
+    border: `1px solid ${tokens.border}`,
     fontSize: 11,
     lineHeight: 1.4,
   },
   label: { color: tokens.textMuted, marginRight: 6 },
   card: {
-    border: `1px solid ${tokens.border || "#e5e7eb"}`,
+    border: `1px solid ${tokens.border}`,
     borderRadius: 6,
     padding: 6,
     marginBottom: 6,
-    background: "#fff",
+    background: tokens.bgElevated,
   },
   badge: {
-    fontSize: 9,
-    color: "#fff",
+    fontSize: 10,
+    color: tokens.userBubbleText,
     padding: "1px 6px",
     borderRadius: 99,
     fontWeight: 600,
@@ -273,14 +273,14 @@ const s: Record<string, React.CSSProperties> = {
     fontSize: 11,
     padding: "4px 6px",
     borderRadius: 6,
-    border: `1px solid ${tokens.border || "#e5e7eb"}`,
+    border: `1px solid ${tokens.border}`,
   },
   btn: {
     fontSize: 11,
     padding: "4px 8px",
     borderRadius: 6,
-    border: "1px solid #bfdbfe",
-    background: "#eff6ff",
+    border: `1px solid ${tokens.accentBorderSoft}`,
+    background: tokens.accentSoft,
     color: tokens.accent,
     cursor: "pointer",
   },
