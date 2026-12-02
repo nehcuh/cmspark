@@ -1,8 +1,14 @@
 # 版本与交付状态
 
-源码开发版本 **1.14.1（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.14.1（已于 2026-12-02 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.14.1 发布准备
+## 1.14.1 正式发布
+
+2026-12-02 发布。标签 v1.14.1 指向主线提交 [1c32768c](https://github.com/nehcuh/cmspark/commit/1c32768c3c4910d0a2015d744f74363ca700bf84)。[发布准备 PR #961](https://github.com/nehcuh/cmspark/pull/961) 13 项检查与[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/46786404961)、[三平台预演](https://github.com/nehcuh/cmspark/actions/runs/46786640009)、[六平台预演](https://github.com/nehcuh/cmspark/actions/runs/46786429966)、[正式 Release](https://github.com/nehcuh/cmspark/actions/runs/46790257027)和[同标签安装器](https://github.com/nehcuh/cmspark/actions/runs/46790261605)均通过。
+
+公开端 19 件附件逐一回读校验大小与 SHA-256，总清单的 18 项全部一致。[下载地址](https://github.com/nehcuh/cmspark/releases/tag/v1.14.1) · [校验清单](https://github.com/nehcuh/cmspark/releases/download/v1.14.1/SHA256SUMS-INSTALLERS.txt)
+
+包含 ws 高危公告修复及会议录制计时验收修正。
 
 修复 Chrome 工具栏弹窗宽度与中文按钮换行，详见 [PR #960](https://github.com/nehcuh/cmspark/pull/960)。
 
