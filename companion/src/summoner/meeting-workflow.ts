@@ -140,12 +140,16 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     }
     return d;
   }
+  // Per-route client deadlines (ms). /api/meeting/minutes waits a little longer than the
+  // companion's own minutes budget (180s; a 2-minute meeting at reasoning=high measured 89.6s),
+  // so the server's explicit llm_timeout / llm_unavailable reply wins over a generic client
+  // abort. Still bounded — never an unbounded wait. Other routes keep their deadlines.
   function meetingRequest(path,body){
-    var controller=new AbortController(),ms=path==="/api/stt/end"&&!(body&&body.queue_contract===1)?305000:path==="/api/meeting/minutes"?100000:15000;
+    var controller=new AbortController(),ms=path==="/api/stt/end"&&!(body&&body.queue_contract===1)?305000:path==="/api/meeting/minutes"?190000:15000;
     var timer=setTimeout(function(){controller.abort()},ms);
     var opts={signal:controller.signal};
     if(body!==undefined){opts.method="POST";opts.headers={"Content-Type":"application/json"};opts.body=JSON.stringify(body)}
-    return api(path,opts).then(meetingChecked).catch(function(e){if(e.name==="AbortError")throw new Error(path==="/api/meeting/minutes"?"纪要请求超时。请改用「仅转写生成」，或减少画面材料后重试；当前稿已保留":"请求超时，请保留当前稿并重试");throw e}).finally(function(){clearTimeout(timer)});
+    return api(path,opts).then(meetingChecked).catch(function(e){if(e.name==="AbortError")throw new Error(path==="/api/meeting/minutes"?"纪要请求超时。请改用「仅转写生成」，或减少画面材料后重试；当前稿已保留。模型 reasoning 较高时可能需要 1–3 分钟。":"请求超时，请保留当前稿并重试");throw e}).finally(function(){clearTimeout(timer)});
   }
   function meetingPost(path,body){return meetingRequest(path,body)}
   function meetingControls(disabled){
@@ -320,7 +324,9 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       if(!await confirmMeetingMinutes(prepared,!!revision.expected_revision)){meetingSay("已取消发送会议材料");$("meetingHint").textContent="会议材料已保存";return}
       if($("meetingReferenceNotes").value!==saved.reference_notes || meetingReferenceName!==saved.reference_name)throw new Error("参考笔记已修改，请重新核对并确认");
       if(($("meetingIncludeVisual").checked!==false)!==includeVisual)throw new Error("画面材料选择已变化，请重新核对并确认");
-      meetingSay("正在生成纪要…");$("meetingHint").textContent="正在生成纪要…";
+      // High reasoning models legitimately take 1–3 minutes; say so instead of looking stuck.
+      // No automatic resubmission: the user decides whether to retry.
+      meetingSay("正在生成纪要，可能需要 1–3 分钟…");$("meetingHint").textContent="正在生成纪要，可能需要 1–3 分钟…";
       var d=await meetingPost("/api/meeting/minutes",{id:id,privacy_ack_v1:true,include_visual:includeVisual,consent_token:prepared.consent_token,
         ...revision,
         ...(prepared.material.visual_frames!==undefined?{visual_frames_confirmed:prepared.material.visual_frames}:{})});

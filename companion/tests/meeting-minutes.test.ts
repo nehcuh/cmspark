@@ -29,8 +29,10 @@ import {
   buildMinutesSystemPrompt,
   MEETING_MINUTES_MAX_TEMPLATE_CHARS,
   MEETING_MINUTES_SYSTEM_PROMPT,
+  MEETING_MINUTES_TIMEOUT_MS,
 } from "../src/meeting/minutes-prompt"
 import { handleMeetingMessage } from "../src/meeting/meeting-handlers"
+import { getLogFilePath } from "../src/logger"
 import { generateFixtureMinutes } from "./meeting-minutes-test-helper"
 import { MEETING_TEST_DATA_DIR } from "./meeting-test-data-dir"
 
@@ -42,6 +44,160 @@ assert.equal(
   "DATA_DIR must match CMSPARK_DATA_DIR bootstrap (import order)",
 )
 const EXT = "chrome-extension://abcdefghijklmnopqrstuvwxyz"
+
+function fixtureConfig() {
+  return { base_url: "http://127.0.0.1:1234/v1", api_key: "sk-fixture-secret", model_name: "test", temperature: 0 }
+}
+
+/** Log lines for one minutes event, as written to the isolated test data dir. */
+function minutesLogLines(event: string): Record<string, any>[] {
+  return fs.readFileSync(getLogFilePath(), "utf8").split("\n")
+    .filter((line) => line.includes(`"event":"${event}"`))
+    .map((line) => JSON.parse(line))
+}
+
+test("minutes LLM budget is no longer at the measured boundary", () => {
+  // Real incident: 2-minute meeting, 524-char transcript, local proxy at reasoning_effort=high,
+  // minimal request 2.5s but generateMeetingMinutes took 89.6s — 90_000 failed at the edge.
+  assert.equal(MEETING_MINUTES_TIMEOUT_MS, 180_000)
+  assert.ok(MEETING_MINUTES_TIMEOUT_MS > 90_000 * 1.5, "budget must leave headroom above the measured 89.6s")
+  assert.ok(MEETING_MINUTES_TIMEOUT_MS <= 5 * 60_000, "still bounded, never an infinite wait")
+})
+
+test("the minutes job passes its full budget to the extraction call", async () => {
+  let seenTimeout: number | undefined
+  const result = await generateMeetingMinutes({
+    transcriptText: "讨论发布日期。",
+    config: fixtureConfig(),
+    extract: async ({ timeout }) => {
+      seenTimeout = timeout
+      return "### TL;DR\n- 讨论发布日期 〔讨论发布日期。〕\n### 决议\n无明确记录\n### 待办\n无明确记录\n### 风险 / 开放问题\n无明确记录"
+    },
+  })
+  assert.ok(result.ok)
+  assert.equal(seenTimeout, MEETING_MINUTES_TIMEOUT_MS)
+})
+
+test("LLM 408, timeout and AbortError recommend transcript-only generation or less visual material", async () => {
+  const failures = [
+    Object.assign(new Error("upstream rejected"), { status: 408 }),
+    new Error("Request Timeout"),
+    Object.assign(new Error("aborted"), { name: "AbortError" }),
+    // Real OpenAI SDK v6 shape: the constructor is APIUserAbortError but `.name` is "Error".
+    Object.assign(new Error("Request was aborted."), { name: "Error", constructor: { name: "APIUserAbortError" } }),
+    Object.assign(new Error("deadline exceeded"), { name: "TimeoutError" }),
+    Object.assign(new Error("Request timed out."), { name: "APIConnectionTimeoutError" }),
+    Object.assign(new Error("fetch failed"), { cause: { code: "ETIMEDOUT" } }),
+  ]
+  for (const failure of failures) {
+    const result = await generateMeetingMinutes({
+      transcriptText: "讨论发布日期。",
+      config: fixtureConfig(),
+      extract: async () => { throw failure },
+    })
+    assert.equal(result.ok, false)
+    if (!result.ok) {
+      assert.equal(result.code, "llm_timeout")
+      assert.match(result.message, /仅转写生成/)
+      assert.match(result.message, /减少画面材料/)
+      assert.match(result.message, /原始转写已保留/)
+      assert.match(result.message, /可能需要 1–3 分钟/)
+    }
+  }
+})
+
+test("gateway 502/503/504 report llm_unavailable with the HTTP status and no endpoint, key or body", async () => {
+  for (const status of [502, 503, 504]) {
+    const failure = Object.assign(
+      new Error(`HTTP ${status}: upstream http://127.0.0.1:1234/v1 rejected sk-fixture-secret for transcript 讨论发布日期`),
+      { status },
+    )
+    const result = await generateMeetingMinutes({
+      transcriptText: "讨论发布日期。",
+      config: fixtureConfig(),
+      extract: async () => { throw failure },
+    })
+    assert.equal(result.ok, false)
+    if (!result.ok) {
+      assert.equal(result.code, "llm_unavailable")
+      assert.equal(result.message, `模型服务暂时不可用（HTTP ${status}），请稍后重试或检查本地模型代理`)
+      assert.doesNotMatch(result.message, /127\.0\.0\.1|sk-fixture|讨论发布日期|upstream|\/v1/)
+    }
+  }
+  // A 504 whose body says "timed out" is still the service being unavailable, not our budget.
+  const gatewayTimeout = await generateMeetingMinutes({
+    transcriptText: "讨论发布日期。",
+    config: fixtureConfig(),
+    extract: async () => { throw Object.assign(new Error("upstream request timed out"), { status: 504 }) },
+  })
+  assert.equal(gatewayTimeout.ok, false)
+  if (!gatewayTimeout.ok) assert.equal(gatewayTimeout.code, "llm_unavailable")
+  // 5xx outside the gateway set keeps the generic llm_error copy.
+  const other = await generateMeetingMinutes({
+    transcriptText: "讨论发布日期。",
+    config: fixtureConfig(),
+    extract: async () => { throw Object.assign(new Error("boom"), { status: 500 }) },
+  })
+  assert.equal(other.ok, false)
+  if (!other.ok) assert.equal(other.code, "llm_error")
+})
+
+test("minutes failures log duration_ms, status and input_len — never material", async () => {
+  const transcript = "讨论配森发布，张三负责写文档。"
+  const cases = [
+    { failure: Object.assign(new Error("Request timed out."), { status: 408 }), event: "meeting.minutes.llm_failed", reason: "timeout", status: 408 },
+    { failure: Object.assign(new Error("502 Bad Gateway http://127.0.0.1:1234/v1"), { status: 502 }), event: "meeting.minutes.llm_failed", reason: "unavailable", status: 502 },
+  ]
+  for (const item of cases) {
+    const before = minutesLogLines(item.event).length
+    const result = await generateMeetingMinutes({
+      transcriptText: transcript,
+      config: fixtureConfig(),
+      extract: async () => { await new Promise((resolve) => setTimeout(resolve, 5)); throw item.failure },
+    })
+    assert.equal(result.ok, false)
+    const entry = minutesLogLines(item.event)[before]
+    assert.ok(entry, `${item.event} must be logged`)
+    assert.equal(entry.level, "warn")
+    assert.equal(entry.data.reason, item.reason)
+    assert.equal(entry.data.status, item.status)
+    assert.equal(entry.data.input_len, transcript.length)
+    assert.equal(typeof entry.data.duration_ms, "number")
+    assert.ok(entry.data.duration_ms >= 4 && entry.data.duration_ms < 5_000)
+    assert.deepEqual(Object.keys(entry.data).sort(), ["duration_ms", "input_len", "reason", "status"])
+  }
+  // A caller cancel stays `aborted` and is logged separately from model timeouts.
+  const controller = new AbortController()
+  const before = minutesLogLines("meeting.minutes.aborted").length
+  const cancelled = await generateMeetingMinutes({
+    transcriptText: transcript,
+    config: fixtureConfig(),
+    signal: controller.signal,
+    extract: async () => { controller.abort(); throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" }) },
+  })
+  assert.deepEqual(cancelled, { ok: false, code: "aborted", message: "aborted" })
+  const aborted = minutesLogLines("meeting.minutes.aborted")[before]
+  assert.ok(aborted, "a user cancel must be distinguishable from llm_timeout in the log")
+  assert.deepEqual(Object.keys(aborted.data).sort(), ["duration_ms", "input_len"])
+})
+
+test("a successful generation logs its duration and sizes without material", async () => {
+  const transcript = "There are three stages. Morgan will review the drawings."
+  const before = minutesLogLines("meeting.minutes.ok").length
+  const result = await generateMeetingMinutes({
+    transcriptText: transcript,
+    config: fixtureConfig(),
+    extract: async () => "### TL;DR\n- 共三个阶段 〔There are three stages.〕\n### 决议\n无明确记录\n### 待办\n- [ ] Morgan 审图 〔Morgan will review the drawings.〕\n### 风险 / 开放问题\n无明确记录",
+  })
+  assert.ok(result.ok)
+  const entry = minutesLogLines("meeting.minutes.ok")[before]
+  assert.ok(entry)
+  assert.equal(entry.data.input_len, transcript.length)
+  assert.equal(entry.data.output_len, result.ok ? result.minutes.raw_md.length : -1)
+  assert.equal(typeof entry.data.duration_ms, "number")
+  assert.ok(entry.data.duration_ms < 5_000)
+  assert.doesNotMatch(JSON.stringify(entry), /There are three stages/)
+})
 
 test("default minutes keep grounded synthesis and omit invented or uncited claims", () => {
   const raw = "There are three stages. Morgan will review the drawings."

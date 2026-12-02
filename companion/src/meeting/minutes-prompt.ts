@@ -65,7 +65,17 @@ ${t}
 export const MEETING_MINUTES_SYSTEM_PROMPT = buildMinutesSystemPrompt()
 
 export const MEETING_MINUTES_TEMP_CAP = 0.3
-export const MEETING_MINUTES_TIMEOUT_MS = 90_000
+/**
+ * Wall-clock budget for the minutes LLM call. Raised from 90_000 on measured evidence, not
+ * by guess: a 2-minute meeting (524-char transcript, no visual evidence) through a local
+ * base_url proxy at reasoning_effort=high returned a minimal request in ~2.5s, yet the real
+ * transcript inside generateMeetingMinutes took 89.6s — so 90_000 failed at the boundary.
+ * 180_000 covers the observed 1–3 minute band for high reasoning. It is still bounded, never
+ * infinite: on expiry the job reports llm_timeout and the transcript stays on disk. Clients
+ * wait slightly longer than this (Summoner HTTP 190_000, side panel watchdog 190_000) so the
+ * server's explicit reply wins over a generic client abort.
+ */
+export const MEETING_MINUTES_TIMEOUT_MS = 180_000
 /** Raised for multi-hour meetings (P2); still text-only job. */
 export const MEETING_MINUTES_MAX_INPUT_CHARS = 200_000
 

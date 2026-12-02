@@ -9,6 +9,7 @@ import { DATA_DIR } from "../src/config"
 import { startSummonerWebServer, stopSummonerWebServer, SUMMONER_WEB_DISPATCH_ALLOW } from "../src/summoner-web"
 import { assertSummonerAllowed } from "../src/ws/summoner-acl"
 import { handleMeetingMessage } from "../src/meeting/meeting-handlers"
+import { MEETING_MINUTES_TIMEOUT_MS } from "../src/meeting/minutes-prompt"
 import { deleteMeeting, loadMeeting } from "../src/meeting/meeting-store"
 import { writeMeetingVisualEvidence } from "../src/meeting/meeting-visual-store"
 import { SUMMONER_MEETING_WORKFLOW_JS } from "../src/summoner/meeting-workflow"
@@ -102,7 +103,65 @@ test("#492 native HTTP deadline aborts pending requests with an explicit recover
   for (const route of ["/api/meeting/append", "/api/meeting/minutes/prepare", "/api/meeting/minutes"]) {
     await assert.rejects(vm.runInContext(`meetingPost(${JSON.stringify(route)}, {})`, context), /请求超时/)
   }
-  await assert.rejects(vm.runInContext('meetingPost("/api/meeting/minutes", {})', context), /仅转写生成.*减少画面材料/)
+  await assert.rejects(vm.runInContext('meetingPost("/api/meeting/minutes", {})', context), /仅转写生成.*减少画面材料.*1–3 分钟/)
+})
+
+test("minutes client deadline outlasts the companion budget; other routes keep theirs", async () => {
+  // The server allows the minutes model 180s (measured 89.6s for a 2-minute meeting at reasoning=high,
+  // which sat exactly on the old 90s budget). The client must wait longer so the server's explicit
+  // llm_timeout / llm_unavailable reply is what the user sees; the old 100000 did not cover 180000.
+  const deadlines = [...SUMMONER_MEETING_WORKFLOW_JS.matchAll(/path==="(\/api\/[^"]+)"(?:&&!\(body&&body\.queue_contract===1\))?\?(\d+)/g)]
+    .map((m) => ({ path: m[1], ms: Number(m[2]) }))
+  const minutes = deadlines.find((d) => d.path === "/api/meeting/minutes")
+  assert.ok(minutes, "minutes route must have an explicit client deadline")
+  assert.equal(minutes.ms, 190_000)
+  assert.ok(minutes.ms > MEETING_MINUTES_TIMEOUT_MS, "client deadline must be strictly greater than the server budget")
+  assert.ok(minutes.ms - MEETING_MINUTES_TIMEOUT_MS <= 15_000, "only slightly longer: a dropped reply must still surface promptly")
+  assert.deepEqual(deadlines.filter((d) => d.path !== "/api/meeting/minutes"), [
+    { path: "/api/stt/end", ms: 305_000 },
+  ])
+  assert.match(SUMMONER_MEETING_WORKFLOW_JS, /:15000;/, "unlisted routes keep the 15s default")
+  // The companion itself must not time out below the measured band.
+  assert.ok(MEETING_MINUTES_TIMEOUT_MS >= 2 * 90_000)
+})
+
+test("native minutes UI says generation may take 1–3 minutes while the request is in flight and never resubmits", async () => {
+  const calls: { path: string; status: string; hint: string }[] = []
+  let inFlight: (() => void) | undefined
+  const context = workflowContext(async (path) => {
+    calls.push({ path, status: context.$("meetingWorkflowStatus").textContent, hint: context.$("meetingHint").textContent })
+    if (path === "/api/meeting/minutes/prepare") {
+      return { type: "meeting.minutes_prepared", consent_token: "11111111-2222-3333-4444-555555555555", target: {},
+        material: { transcript_chars: 4, reference_chars: 0, reference_name: "", template_chars: 0 } }
+    }
+    if (path === "/api/meeting/minutes") {
+      await new Promise<void>((resolve) => { inFlight = resolve })
+      return { type: "meeting.minutes_result", meeting: { title: "Slow model", original_transcript: [] },
+        minutes: { raw_md: "### TL;DR\n- 纪要", generated_at: "2026-12-02T00:00:00.000Z", stale: false } }
+    }
+    throw new Error("unexpected request " + path)
+  })
+  vm.runInContext(`
+    meetingAck=true;voiceAck=true;lastMeetingId="mtg_slow_model";
+    endMeetingCapture=async function(){};
+    saveMeetingReference=async function(){return {reference_notes:"",reference_name:""}};
+    confirmMeetingMinutes=async function(){return true};
+    displayMeetingMinutes=function(){};
+  `, context)
+  const pending = vm.runInContext("requestMeetingMinutes()", context)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].path, "/api/meeting/minutes")
+  assert.match(calls[1].status, /正在生成纪要，可能需要 1–3 分钟/)
+  assert.match(calls[1].hint, /正在生成纪要，可能需要 1–3 分钟/)
+  assert.equal(context.$("meetingMinutesBtn").disabled, true, "a second click must not resubmit while generating")
+  await vm.runInContext("requestMeetingMinutes()", context)
+  assert.equal(calls.length, 2, "no automatic or double submission")
+  inFlight!()
+  await pending
+  assert.equal(calls.length, 2)
+  assert.equal(context.$("meetingMinutesBtn").disabled, false)
+  assert.match(context.$("meetingHint").textContent, /AI 纪要草稿/)
 })
 
 test("native minutes checkbox flows the same include_visual snapshot through prepare and generate", async () => {
