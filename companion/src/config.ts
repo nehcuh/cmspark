@@ -246,6 +246,11 @@ export type ContextCompactionMode = "auto" | "prompt" | "off"
 export interface LlmConfig {
   /** User preference; actual wire support depends on model and endpoint. */
   reasoning_effort?: import("./llm/reasoning-effort").ReasoningEffort
+  /**
+   * Minutes, ASR correction, summaries and other one-shot tasks. Independent of
+   * the chat effort. Absent means low; none disables thinking when the model allows it.
+   */
+  auxiliary_reasoning_effort?: "none" | "low"
   base_url: string
   api_key: string
   model_name: string

@@ -181,6 +181,7 @@ export class OpenAIProvider implements LlmProvider {
     Object.assign(createParams, reasoningParams(support, effort, "openai"))
     // The explicit non-chat vision probe also serves legacy compatible gateways.
     if (params.reasoning_effort === "none" && !spec) Object.assign(createParams, { reasoning_effort: "none" })
+    else if (params.reasoning_effort === "low" && !spec) Object.assign(createParams, { reasoning_effort: "low" })
     // Same policy as streamChat: send a cap only when explicitly requested.
     const completeMax = params.max_tokens ?? (this.config.max_tokens === 0 ? LLM_MAX_TOKENS_DEFAULT : this.config.max_tokens)
     if (typeof completeMax === "number" && completeMax > 0) {

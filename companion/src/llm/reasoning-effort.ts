@@ -169,6 +169,10 @@ export function reasoningSupport(protocol: unknown, baseUrl: unknown, model: unk
 export function effectiveReasoningEffort(value: unknown): ReasoningEffort {
   return isReasoningEffort(value) ? value : "medium"
 }
+/** Ordinary one-shot work defaults to light thinking and never inherits the chat effort. */
+export function auxiliaryReasoningEffort(value: unknown): "none" | "low" {
+  return value === "none" || value === "low" ? value : "low"
+}
 /** Resolve saved preferences (including the four legacy levels) against this model. */
 export function reasoningWireEffort(support: ReasoningSupport, value: unknown): ReasoningEffort | undefined {
   const levels: readonly ReasoningEffort[] = effortLevels[support]

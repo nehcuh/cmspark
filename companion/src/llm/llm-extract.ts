@@ -11,6 +11,7 @@ import type {
   LlmProtocol,
 } from "../config"
 import { createProvider } from "./provider"
+import { auxiliaryReasoningEffort, type ReasoningEffort } from "./reasoning-effort"
 import { stripLoneSurrogates } from "./text-sanitize"
 
 export interface LlmExtractConfig {
@@ -19,6 +20,7 @@ export interface LlmExtractConfig {
   model_name: string
   temperature: number
   reasoning_effort?: import("../config").LlmConfig["reasoning_effort"]
+  auxiliary_reasoning_effort?: "none" | "low"
   /** Optional; default openai. When callers pass full getConfig().llm these flow through. */
   protocol?: LlmProtocol
   auth_style?: LlmAuthStyle
@@ -58,8 +60,8 @@ export async function llmExtract(params: {
   temperatureCap?: number
   /** Request timeout ms (default 60s). */
   timeout?: number
-  /** Explicit opt-out for a compatible local provider when the caller has selected no reasoning. */
-  reasoningEffort?: "none"
+  /** Explicit override. Ordinary tasks otherwise use auxiliary_reasoning_effort, default low. */
+  reasoningEffort?: ReasoningEffort
   /** Optional parent abort (chat.stop) — combined with timeout when available. */
   signal?: AbortSignal
 }): Promise<string> {
@@ -80,7 +82,7 @@ export async function llmExtract(params: {
         ? parentSignal
         : timeoutSignal
   const result = await provider.complete({
-    ...(params.reasoningEffort ? { reasoning_effort: params.reasoningEffort } : {}),
+    reasoning_effort: params.reasoningEffort ?? auxiliaryReasoningEffort(config.auxiliary_reasoning_effort),
     temperature: Math.min(config.temperature, temperatureCap),
     model: config.model_name,
     signal,
