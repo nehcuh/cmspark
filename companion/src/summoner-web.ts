@@ -8,6 +8,7 @@
 import { readBody } from "./http-body"
 import { isSafeMeetingId } from "./meeting/meeting-paths"
 import { findAvailablePort, forbidden, hostOk, parseQuery } from "./loopback-http"
+import { getAppRoot } from "./paths"
 import { SUMMONER_MEETING_MEDIA_JS } from "./summoner/meeting-media"
 import { MEETING_EXPORT_WORKER_JS, MEETING_MP4_JS } from "./summoner/meeting-mp4-generated"
 import { meetingVideoUpload } from "./summoner/meeting-video-upload"
@@ -754,7 +755,7 @@ async function handleRequest(
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "Content-Security-Policy":
-          `default-src 'none'; script-src 'nonce-${nonce}'; worker-src http://127.0.0.1:${port}/meeting-export-worker.js http://localhost:${port}/meeting-export-worker.js; style-src 'unsafe-inline'; img-src data:; media-src 'self'; connect-src 'self'`,
+          `default-src 'none'; script-src 'nonce-${nonce}'; worker-src ${["127.0.0.1", "localhost"].flatMap(host => ["meeting-export-worker.js", "mediabunny-aac-encoder.worker.js"].map(name => `http://${host}:${port}/${name}`)).join(" ")}; style-src 'unsafe-inline'; img-src data:; media-src 'self'; connect-src 'self'`,
       })
       let cruise = "每次确认"
       try {
@@ -778,6 +779,17 @@ async function handleRequest(
     if ((pathOnly === "/meeting-mp4-export.js" || pathOnly === "/meeting-export-worker.js") && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store" })
       res.end(pathOnly === "/meeting-export-worker.js" ? MEETING_EXPORT_WORKER_JS : MEETING_MP4_JS)
+      return
+    }
+    if ((pathOnly === "/mediabunny-aac-encoder.min.js" || pathOnly === "/mediabunny-aac-encoder.worker.js") && req.method === "GET") {
+      const name = pathOnly.slice(1)
+      const root = getAppRoot()
+      const bundled = path.join(root, "assets", "meeting-export", name)
+      const file = fs.existsSync(bundled) ? bundled : path.join(root, "node_modules", "@mediabunny", "aac-encoder", "dist", "bundles", name)
+      const bytes = await fs.promises.readFile(file)
+      res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store", "Content-Security-Policy": "default-src 'none'; script-src 'wasm-unsafe-eval'" })
+      res.end(bytes)
       return
     }
 

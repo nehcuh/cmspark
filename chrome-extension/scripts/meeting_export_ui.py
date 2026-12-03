@@ -5,6 +5,11 @@ from playwright.sync_api import expect
 
 def verify_exports(page, playback, temp, files, capture, other, original_webm, artifacts):
     # Cover browser downloads independently of the native file picker.
+    native_aac = page.evaluate("""async()=>typeof AudioEncoder!=='undefined' &&
+        (await AudioEncoder.isConfigSupported({codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:128000})).supported""")
+    codec_assets = set()
+    page.context.on('response',lambda res:codec_assets.add(res.url.split('/')[-1])
+                    if res.status==200 and '/mediabunny-aac-encoder.' in res.url else None)
     page.evaluate("Object.defineProperty(window,'showSaveFilePicker',{value:undefined, configurable:true})")
     trigger = '下载录屏'
     rows = playback.locator('article').filter(has=page.get_by_role('button', name=trigger))
@@ -78,6 +83,7 @@ def verify_exports(page, playback, temp, files, capture, other, original_webm, a
         metrics = inspect_mp4(data)
         print('MP4 player:', metrics, flush=True)
     (artifacts/'encoded.mp4').write_bytes(data)
+    assert (not codec_assets if native_aac else codec_assets=={'mediabunny-aac-encoder.min.js','mediabunny-aac-encoder.worker.js'}),codec_assets
     # Exercise the streaming save target against a real, isolated writable file.
     page.evaluate("""Object.defineProperty(window,'showSaveFilePicker',{configurable:true,value:async options=>{
         if (!navigator.userActivation.isActive) throw Error('Missing active save gesture');

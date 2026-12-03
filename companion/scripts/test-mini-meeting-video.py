@@ -1,5 +1,6 @@
 """Exercise the Mini page, real browser recording, persisted WAV/WebM and history in an isolated profile."""
 
+import base64
 import json
 import math
 import os
@@ -74,6 +75,8 @@ def main():
                 time.sleep(0.1)
             base = "http://127.0.0.1:" + port.read_text()
             flags = ["--autoplay-policy=no-user-gesture-required"]
+            if "--no-native-aac" in sys.argv:
+                flags.append("--disable-features=PlatformAudioEncoder")
             if native_tab:
                 flags.append(
                     "--auto-select-tab-capture-source-by-title=CMspark-926-owned-source"
@@ -135,6 +138,13 @@ def main():
 
                 page.route(base + "/", platform_override)
             page.goto(base + "/#meeting")
+            native_aac = page.evaluate("""async()=> typeof AudioEncoder !== 'undefined' &&
+                (await AudioEncoder.isConfigSupported({codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:128000})).supported""")
+            if "--no-native-aac" in sys.argv:
+                assert not native_aac
+            codec_assets = set()
+            ctx.on("response", lambda res: codec_assets.add(res.url.removeprefix(base))
+                   if res.status == 200 and res.url.startswith(base + "/mediabunny-aac-encoder.") else None)
             page.locator("#meetingRecordingMode").select_option("video")
             page.locator("#meetingRec").click()
             if page.locator("#meetingPrivacyAck").is_visible():
@@ -216,7 +226,35 @@ def main():
                     with page.expect_download(timeout=30000) as exported:
                         dialog.get_by_role("button", name="MP4（H.264/AAC）").click()
                     exported.value.save_as(data / "video.mp4")
-                    assert exported.value.failure() is None and (data / "video.mp4").read_bytes()[4:8] == b"ftyp"
+                    mp4 = (data / "video.mp4").read_bytes()
+                    assert exported.value.failure() is None and mp4[4:8] == b"ftyp"
+                    assert b"avc1" in mp4 and b"mp4a" in mp4
+                    if native_aac:
+                        assert not codec_assets, codec_assets
+                    else:
+                        assert codec_assets == {"/mediabunny-aac-encoder.min.js", "/mediabunny-aac-encoder.worker.js"}, codec_assets
+                    # Use a fresh real player: seek to the final frame and decode audio samples near the end.
+                    viewer = browser.new_page()
+                    try:
+                        tail = viewer.evaluate("""async encoded => {
+                          const bytes=Uint8Array.from(atob(encoded),s=>s.charCodeAt(0));
+                          const audio=new AudioContext();
+                          const samples=await audio.decodeAudioData(bytes.buffer.slice(0));await audio.close();
+                          const end=samples.getChannelData(0).slice(-Math.round(samples.sampleRate*.4));
+                          const level=end.reduce((n,sample)=>n+Math.abs(sample),0)/end.length;
+                          const v=document.createElement('video'),url=URL.createObjectURL(new Blob([bytes],{type:'video/mp4'}));
+                          try {
+                            await new Promise((ok,fail)=>{v.onloadedmetadata=ok;v.onerror=fail;v.src=url});
+                            await new Promise((ok,fail)=>{v.onseeked=ok;v.onerror=fail;v.currentTime=v.duration-.25});
+                            const c=document.createElement('canvas');c.width=c.height=16;
+                            const ctx=c.getContext('2d');ctx.drawImage(v,0,0,16,16);
+                            return {duration:v.duration,audio:samples.duration,level,pixel:Array.from(ctx.getImageData(6,6,1,1).data)};
+                          } finally {v.removeAttribute('src');v.load();URL.revokeObjectURL(url)}
+                        }""", base64.b64encode(mp4).decode())
+                        assert abs(tail["duration"] - playback_seconds["video"]) < .5 and abs(tail["audio"] - tail["duration"]) < .5, tail
+                        assert tail["level"] > .01 and tail["pixel"][1] > max(tail["pixel"][0], tail["pixel"][2]) + 25, tail
+                    finally:
+                        viewer.close()
             # Native Mini saves an existing MP4 through NSSavePanel. Exercise its web bridge contract.
             native_original = original.with_suffix(".mp4")
             native_original.write_bytes((data / "video.mp4").read_bytes())
@@ -257,7 +295,9 @@ def main():
                         "platform": sys.platform,
                         "nativeTab": native_tab,
                         "pulseMonitor": monitor,
-                        "saved": ["WAV", "WebM"],
+                        "saved": ["WAV", "WebM", "H.264/AAC MP4"],
+                        "nativeAac": native_aac,
+                        "exportTail": tail,
                         "shared_mic_tones": amplitudes,
                         "historyPlayback": True,
                         "durationSeconds": playback_seconds,

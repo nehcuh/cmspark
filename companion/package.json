@@ -57,6 +57,7 @@
     "zod": "4.6.6"
   },
   "devDependencies": {
+    "@mediabunny/aac-encoder": "1.66.5",
     "@modelcontextprotocol/server-filesystem": "1.0.0",
     "@types/adm-zip": "^0.5.8",
     "@types/node": "^20.14.0",

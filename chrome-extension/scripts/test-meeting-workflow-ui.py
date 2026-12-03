@@ -16,6 +16,7 @@ import zipfile
 from playwright.sync_api import sync_playwright
 
 parser = argparse.ArgumentParser()
+parser.add_argument('--no-native-aac', action='store_true')
 parser.add_argument('--artifacts', type=Path, required=True)
 parser.add_argument('--real-mic', action='store_true')
 parser.add_argument('--baseline', action='store_true')
@@ -59,7 +60,10 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
     try:
         port = json.loads(server.stdout.readline())['port']
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel='chrome', headless=True, args=['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'])
+            flags = ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']
+            if args.no_native_aac:
+                flags.append('--disable-features=PlatformAudioEncoder')
+            browser = p.chromium.launch(channel='chrome', headless=True, args=flags)
             page = browser.new_page(viewport={'width':390,'height':844})
             errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))

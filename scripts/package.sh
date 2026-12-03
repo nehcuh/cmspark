@@ -255,6 +255,7 @@ if [ -d companion/assets ]; then
 fi
 
 node companion/scripts/stage-markdown-assets.mjs "${STAGING}/assets"
+node companion/scripts/stage-meeting-aac.mjs "${STAGING}/assets/meeting-export"
 
 # Chrome extension
 cp -r chrome-extension/build/chrome-mv3-prod "${STAGING}/chrome-extension"

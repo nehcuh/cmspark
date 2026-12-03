@@ -3,6 +3,35 @@ export function prepareMeetingMp4() {
   return import("mediabunny")
 }
 
+const exportScriptNonce = (globalThis.document?.currentScript as HTMLScriptElement | null)?.nonce
+let aacEncoder: Promise<void> | undefined
+
+function registerLocalAac(codecs: Awaited<ReturnType<typeof prepareMeetingMp4>>): Promise<void> {
+  if (aacEncoder) return aacEncoder
+  // The upstream browser build registers with this page's existing Mediabunny instance.
+  const host = globalThis as typeof globalThis & {
+    Mediabunny?: typeof codecs; MediabunnyAacEncoder?: { registerAacEncoder(): void }
+  }
+  host.Mediabunny = codecs
+  ;(host as Record<symbol, unknown>)[Symbol.for("@mediabunny/aac-encoder:workerUrl")] =
+    new URL("/mediabunny-aac-encoder.worker.js", location.href).href
+  const script = document.createElement("script")
+  script.src = new URL("/mediabunny-aac-encoder.min.js", location.href).href
+  if (exportScriptNonce) script.nonce = exportScriptNonce
+  aacEncoder = new Promise<void>((resolve, reject) => {
+    script.onload = () => {
+      try {
+        if (!host.MediabunnyAacEncoder) throw new Error("本机 AAC 编码组件未就绪。")
+        host.MediabunnyAacEncoder.registerAacEncoder()
+        resolve()
+      } catch (error) { reject(error) }
+    }
+    script.onerror = () => reject(new Error("无法读取本机 AAC 编码组件，请重新加载后再试。"))
+    document.head.appendChild(script)
+  }).catch(error => { aacEncoder = undefined; throw error }).finally(() => script.remove())
+  return aacEncoder
+}
+
 export interface MeetingExportOptions {
   source: string | Blob | (() => Promise<Blob>)
   filename: string
@@ -92,7 +121,8 @@ export async function exportMeetingMp4(options: MeetingExportOptions): Promise<v
   const filename = options.filename.replace(/\.webm$/i, ".mp4")
   const handle = await chooseFile(filename, options.bytes)
   const source = await localSource(options)
-  const { BlobSource, Conversion, Input, Mp4OutputFormat, Output, StreamTarget, UrlSource, WEBM } = await prepareMeetingMp4()
+  const codecs = await prepareMeetingMp4()
+  const { BlobSource, Conversion, Input, Mp4OutputFormat, Output, StreamTarget, UrlSource, WEBM } = codecs
   signal.throwIfAborted()
   // MV3 and Mini both load the same packaged worker for WebM alpha planes.
   // Mediabunny otherwise constructs a blob worker, which those pages disallow.
@@ -107,6 +137,14 @@ export async function exportMeetingMp4(options: MeetingExportOptions): Promise<v
   try {
     signal.throwIfAborted()
     if (!(await input.getVideoTracks()).length) throw new Error("录制文件没有可导出的视频轨。")
+    for (const track of await input.getAudioTracks()) {
+      const options = { numberOfChannels: await track.getNumberOfChannels(), sampleRate: await track.getSampleRate() }
+      if (await track.getCodec() !== "aac" && !(await codecs.canEncodeAudio("aac", options))) {
+        await registerLocalAac(codecs)
+        break
+      }
+    }
+    signal.throwIfAborted()
     file = await handle?.createWritable()
     const blocks: Uint8Array<ArrayBuffer>[] = []
     const blockSize = 1024 * 1024
