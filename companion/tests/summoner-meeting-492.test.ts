@@ -332,3 +332,127 @@ test("#492 native reference HTTP uses actual handlers, bounded files and exact A
     }
   } finally { if (id) deleteMeeting(id); stopSummonerWebServer() }
 })
+
+type CaptureTimer = { fn: () => void; at: number; cleared: boolean; ran: boolean }
+
+function captureStopContext(api: (path: string, options?: any) => Promise<any>) {
+  const elements = new Map<string, any>()
+  const element = () => ({ value: "", textContent: "", hidden: false, disabled: false, innerHTML: "", appendChild() {} })
+  const timers: CaptureTimer[] = []
+  let now = 0
+  const context = vm.createContext({
+    $: (id: string) => { if (!elements.has(id)) elements.set(id, element()); return elements.get(id) },
+    document: { createElement: element, querySelectorAll: () => [] },
+    api, AbortController,
+    setTimeout(fn: () => void, ms: number) {
+      const item: CaptureTimer = { fn, at: now + Number(ms), cleared: false, ran: false }
+      timers.push(item)
+      return item
+    },
+    clearTimeout(item: CaptureTimer | null) { if (item) item.cleared = true },
+    setStatus() {},
+    crypto: { randomUUID: () => "00000000-0000-4000-8000-000000000001" },
+    window: {},
+    meetingAck: true, voiceAck: true, summonerVoice: null,
+    meetingId: "", lastMeetingId: "mtg_stop_fix",
+    voiceSettings: { sttEngine: "local", localModelId: "medium" },
+    loadVoiceSettings: async () => true,
+    showMeetingDesk() {}, setRecordingUi() {}, startRecClock() {}, stopRecClock() {},
+    loadRecordingFiles() {}, loadMeetingHistory() {},
+    CMsparkMeetingPcm: {
+      createMeetingContinuousCapture: () => { throw new Error("capture should not start") },
+      meetingSourceRangeLabel: () => "",
+      meetingCaptureErrorMessage: (code: string) => String(code),
+      meetingCaptureStopLabel: (code: string) => String(code),
+    },
+  })
+  vm.runInContext(SUMMONER_MEETING_WORKFLOW_JS, context)
+  context.$("meetingRecordingMode").value = "audio"
+  return {
+    context,
+    advance(ms: number) {
+      now += ms
+      for (const item of timers) {
+        if (!item.cleared && !item.ran && item.at <= now) { item.ran = true; item.fn() }
+      }
+    },
+  }
+}
+
+test("beginContinuousMeeting and startMeetingCapture explain early returns instead of disappearing", async () => {
+  const cases: [string, unknown, RegExp][] = [
+    ["meetingEnding", Promise.resolve(), /会议正在结束/],
+    ["meetingWorkBusy", true, /请等待当前会议操作完成/],
+    ["meetingContinuous", { lost: false }, /连续采集仍在进行/],
+    ["meetingId", "mtg_stop_fix", /会议正在录制/],
+  ]
+  for (const [flag, value, message] of cases) {
+    let calls = 0
+    const { context } = captureStopContext(async () => { calls += 1; throw new Error("should not reach the server") })
+    context[flag] = value
+    await vm.runInContext("beginContinuousMeeting()", context)
+    await vm.runInContext("startMeetingCapture()", context)
+    assert.equal(calls, 0, flag)
+    assert.match(context.$("meetingHint").textContent, message)
+    assert.match(context.$("meetingWorkflowStatus").textContent, message)
+  }
+})
+
+test("a meeting.start that succeeds after the session is lost still ends the server recording", async () => {
+  const calls: string[] = []
+  const { context } = captureStopContext(async (url, options) => {
+    if (url.startsWith("/api/meeting?id=")) { calls.push("get"); return { meeting: { id: "mtg_stop_fix", capture_epoch: 0, privacy: { audio_retained: false }, original_transcript: [] } } }
+    if (url === "/api/meeting/start") {
+      calls.push("start")
+      const session = context.meetingContinuous
+      session.lost = true
+      context.meetingContinuous = null
+      const body = JSON.parse(options.body)
+      return { type: "meeting.started", meeting: { id: "mtg_stop_fix", original_transcript: [] },
+        continuous_capture: { capture_id: body.capture_id, meeting_id: "mtg_stop_fix", queue_contract: 1, capture_epoch: 1 } }
+    }
+    if (url === "/api/meeting/end") {
+      calls.push("end")
+      const body = JSON.parse(options.body)
+      assert.equal(body.id, "mtg_stop_fix")
+      return { type: "meeting.ended", meeting: { id: body.id } }
+    }
+    throw new Error("unexpected " + url)
+  })
+  await vm.runInContext("beginContinuousMeeting()", context)
+  assert.deepEqual(calls, ["get", "start", "end"])
+  assert.equal(context.meetingId, "")
+})
+
+test("SSE onerror waits out the shell reconnect grace before stopping continuous capture", async () => {
+  const shell = fs.readFileSync(path.join(__dirname, path.basename(path.dirname(__dirname)) === ".test-dist" ? "../../src/summoner-web.ts" : "../src/summoner-web.ts"), "utf8")
+  const grace = Number(/OVERLAY_SSE_RECONNECT_GRACE_MS_DEFAULT = (\d+)/.exec(shell)?.[1])
+  assert.equal(grace, 8_000)
+  const { context, advance } = captureStopContext(async () => { throw new Error("unused") })
+  assert.equal(context.MEETING_SSE_RECONNECT_GRACE_MS, grace)
+  const session = () => ({ owner: "mtg_stop_fix", mode: "audio", lost: false, started: true, capture: { destroy() {} }, reject() {} })
+
+  context.meetingContinuous = session()
+  vm.runInContext("noteMeetingSseError()", context)
+  advance(grace - 1)
+  assert.equal(context.meetingContinuous.lost, false, "4999-style: still inside the grace")
+  advance(1)
+  assert.equal(context.meetingContinuous, null)
+  assert.match(context.$("meetingWorkflowStatus").textContent, /连接中断/)
+  assert.match(context.$("meetingHint").textContent, /采集已停止/)
+
+  const recovered = session()
+  context.meetingContinuous = recovered
+  vm.runInContext("noteMeetingSseError();noteMeetingSseOpen()", context)
+  advance(grace + 1)
+  assert.equal(context.meetingContinuous, recovered, "reconnect inside the grace cancels the stop")
+
+  const repeated = session()
+  context.meetingContinuous = repeated
+  vm.runInContext("noteMeetingSseError()", context)
+  advance(3_000)
+  vm.runInContext("noteMeetingSseError()", context)
+  advance(5_000)
+  assert.equal(context.meetingContinuous, null, "a second onerror must not extend the grace")
+  assert.equal(repeated.lost, true)
+})

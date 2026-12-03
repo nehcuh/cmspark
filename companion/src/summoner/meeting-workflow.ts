@@ -44,6 +44,27 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     s.reject(e);meetingContinuous=null;meetingId="";setRecordingUi(false);meetingControls(meetingWorkBusy);
     $("meetingCancel").hidden=true;$("meetingHint").textContent=s.started?"采集已停止；服务端未确认范围不属于完整转写":"录制未开始";meetingProblem(e);
   }
+  var meetingSseGrace=null, MEETING_SSE_RECONNECT_GRACE_MS=8000;
+  function noteMeetingSseOpen(){
+    if(meetingSseGrace){clearTimeout(meetingSseGrace);meetingSseGrace=null}
+  }
+  function noteMeetingSseError(){
+    if(meetingSseGrace)return;
+    meetingSseGrace=setTimeout(function(){
+      meetingSseGrace=null;
+      var owner=meetingContinuous;
+      if(owner)continuousMeetingLost(owner,new Error("连接中断，采集已停止；请重连查看已存原稿，并重新显式开始"));
+    }, MEETING_SSE_RECONNECT_GRACE_MS);
+  }
+  function explainMeetingStartBlocked(){
+    var reason=meetingEnding?"会议正在结束，请稍候再开始":meetingWorkBusy?"请等待当前会议操作完成":meetingContinuous?"连续采集仍在进行，请先结束或等待排空":meetingId?"会议正在录制，请先结束当前录制":"";
+    if(!reason)return false;
+    meetingSay(reason);$("meetingHint").textContent=reason;return true;
+  }
+  async function releaseServerRecording(s){
+    try{await meetingPost("/api/meeting/end",{id:s.owner})}catch(e){}
+    if(meetingContinuous===s && !s.lost)continuousMeetingLost(s,new Error("连续录制已中断，已结束服务端录制"));
+  }
   function syncContinuousMeeting(s){
     if(s.syncing)return s.syncing;
     s.syncing=Promise.resolve().then(async function(){
@@ -64,7 +85,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     if(s.synced<s.wanted)syncContinuousMeeting(s).catch(function(e){if(meetingContinuous===s)meetingProblem(e)});
   }
   async function beginContinuousMeeting(){
-    if(meetingId || meetingContinuous || meetingWorkBusy || meetingEnding)return;
+    if(explainMeetingStartBlocked())return;
     if(!meetingAck || !voiceAck){requestMeetingConsent(beginContinuousMeeting);return}
     if(!lastMeetingId){showMeetingDesk(true);meetingSay("请先点击新会议或选择历史会议，再开始连续录制");return}
     var mode=$("meetingRecordingMode").value||"audio",source=mode==="video"?$("meetingVideoSource").value||"monitor":null;
@@ -91,8 +112,11 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       if(loaded.meeting&&loaded.meeting.privacy&&loaded.meeting.privacy.audio_retained)throw new Error("连续录制暂不支持保留原始音频；现有选择未改变");
       var started=await meetingPost("/api/meeting/start",{v:1,id:s.owner,queue_contract:1,capture_id:s.sid,expected_capture_epoch:loaded.meeting&&loaded.meeting.capture_epoch||0,...(voiceSettings.sttEngine==="browser"?{live_asr:"local"}:{}),privacy_ack_v1:true,privacy_ack_v2:true,audio_retained:false,...(s.mode==="transcript"?{}:{save_recording:true}),...(s.desktop?{save_video:true}:{})});
       var status=started.continuous_capture;
-      if(meetingContinuous!==s || s.lost)return;
-      if(started.type!=="meeting.started" || !started.meeting || started.meeting.id!==s.owner || !status || status.capture_id!==s.sid || status.meeting_id!==s.owner || status.queue_contract!==1)throw new Error("连续开始回执不匹配");
+      if(meetingContinuous!==s || s.lost){await releaseServerRecording(s);return}
+      if(started.type!=="meeting.started" || !started.meeting || started.meeting.id!==s.owner || !status || status.capture_id!==s.sid || status.meeting_id!==s.owner || status.queue_contract!==1){
+        try{await meetingPost("/api/meeting/end",{id:s.owner})}catch(endError){}
+        throw new Error("连续开始回执不匹配");
+      }
       s.epoch=status.capture_epoch;meetingId=s.owner;lastMeetingId=s.owner;
       (started.meeting.original_transcript||[]).forEach(function(line){if(line.segment_id)s.seen.add(line.segment_id)});
       s.capture=CMsparkMeetingPcm.createMeetingContinuousCapture({meetingId:s.owner,captureId:s.sid,epoch:s.epoch,engine:voiceSettings.sttEngine==="system"?"system":undefined,modelId:voiceSettings.localModelId||"medium",lang:$("meetingLanguage").value || "system",request:continuousMeetingRequest,
@@ -116,6 +140,12 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
         }});
       await s.capture.start();
     }catch(e){continuousMeetingLost(s,e)}
+  }
+  async function startMeetingCapture(){
+    if(explainMeetingStartBlocked())return;
+    if(!meetingAck || !voiceAck){requestMeetingConsent(startMeetingCapture);return}
+    if(!lastMeetingId){await createNewMeeting();if(!lastMeetingId)return}
+    return beginContinuousMeeting();
   }
   function requestMeetingConsent(resume){
     meetingConsentResume=resume;$("meetingVoiceSection").hidden=voiceAck;$("meetingPrivacy").hidden=false;

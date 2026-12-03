@@ -36,7 +36,9 @@ async function settle(pred=()=>!dirty){for(;;){let wake;const event=new Promise(
 function dom(label){const html=render(tree),file=path.join(root,label+'.html');fs.writeFileSync(file,html);const doc=new DOMParser().parseFromString('<div>'+html+'</div>','text/html');receipts.controls.push({label,html_sha256:crypto.createHash('sha256').update(html).digest('hex'),html_bytes:html.length,html});return doc}
 async function summonerNewControls(savedCapture){
  const vm=require('node:vm'),workflow=require(path.join(repo,'companion/src/summoner/meeting-workflow.ts')).SUMMONER_MEETING_WORKFLOW_JS;
- const source=ts.createSourceFile('workflow.js',workflow,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS),names=['createNewMeeting','beginContinuousMeeting','applyMeetingMaterials','renderMeetingEvidence'];
+ const source=ts.createSourceFile('workflow.js',workflow,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS),names=['explainMeetingStartBlocked','syncMinutesFresh','meetingMinutesUpToDate','refreshMinutesButton','createNewMeeting','beginContinuousMeeting','applyMeetingMaterials','renderMeetingEvidence'];
+ // Helpers the owned functions call must travel with them. Stubs the sandbox
+ // supplies (meetingSay, meetingControls) stay out so this vm keeps its fakes.
  const functions=names.map(name=>source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name).getText(source)).join('\n');
  const html=require(path.join(repo,'companion/src/summoner-web.ts')).__ownedHtml,doc=new DOMParser().parseFromString(html,'text/html');
  const node=id=>{const n=doc.getElementById(id);assert.ok(n,id);for(const key of ['hidden','disabled'])if(!Object.getOwnPropertyDescriptor(n,key))Object.defineProperty(n,key,{configurable:true,get(){return this.hasAttribute(key)},set(v){if(v)this.setAttribute(key,'');else this.removeAttribute(key)}});return n};

@@ -411,21 +411,28 @@ private final class DesktopMini: NSObject {
 private let desktopMini = DesktopMini()
 
 /// The Mini owns the meeting window so reopening it keeps the microphone and document alive.
-private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate {
   private let files = MiniMeetingFiles()
   private let windowLevel = MiniMeetingWindowLevel()
   private var window: NSWindow?
   private var page: WKWebView?
   private var address: URL?
   private var closing = false
+  private var closeWatchdog: DispatchWorkItem?
+  private var pendingOpen: Int?
 
   func show(port: Int) {
     guard (1...65535).contains(port), let url = URL(string: "http://127.0.0.1:\(port)/#meeting") else { return }
+    if closing {
+      pendingOpen = port
+      return
+    }
     if window == nil {
       let config = WKWebViewConfiguration()
       config.websiteDataStore = .nonPersistent()
       files.install(on: config)
       windowLevel.install(on: config)
+      config.userContentController.add(self, name: "miniMeeting")
       let view = WKWebView(frame: .zero, configuration: config)
       view.navigationDelegate = self
       view.uiDelegate = self
@@ -482,26 +489,82 @@ private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDeleg
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    files.close()
-    windowLevel.reset()
+    guard let target = window else {
+      files.close()
+      windowLevel.reset()
+      closing = false
+      return
+    }
+    // Same teardown as a forced close, then reopen so the dead WKWebView is not left on screen.
+    if pendingOpen == nil, let port = address?.port { pendingOpen = port }
+    finishClose(target)
   }
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
-    guard !closing, let page else { return false }
-    closing = true
-    page.callAsyncJavaScript("return await window.finishMiniMeeting?.()", arguments: [:], in: nil, in: .page) { result in
-      self.closing = false
-      if case .success(let value) = result, (value as? Bool) == false { return }
-      self.files.close()
-      self.windowLevel.reset()
-      sender.close()
-      self.page = nil
-      self.window = nil
-      self.address = nil
-      self.windowLevel.page = nil
-      self.windowLevel.window = nil
-    }
+    requestClose(sender)
     return false
+  }
+
+  private func requestClose(_ sender: NSWindow? = nil) {
+    guard !closing, let target = sender ?? window, target === window else { return }
+    closing = true
+    guard let page else { finishClose(target); return }
+    // The watchdog only fires once the page stops proving it is alive. finishMiniMeeting
+    // posts a heartbeat every 400ms while it drains, and each one re-arms this timer,
+    // so a slow save survives while a wedged page (no heartbeat) still closes at 1.8s.
+    let watchdog = DispatchWorkItem { [weak self] in self?.finishClose(target) }
+    closeWatchdog = watchdog
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: watchdog)
+    page.callAsyncJavaScript("return await window.finishMiniMeeting?.()", arguments: [:], in: nil, in: .page) { [weak self] result in
+      guard let self else { return }
+      if case .success(let value) = result, (value as? Bool) == false {
+        self.cancelClose()
+        return
+      }
+      self.finishClose(target)
+    }
+  }
+
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    let origin = message.frameInfo.securityOrigin
+    guard message.name == "miniMeeting", message.webView === page, message.frameInfo.isMainFrame,
+          let body = message.body as? [String: String], body == ["action": "heartbeat"],
+          origin.protocol == "http", origin.host == "127.0.0.1", origin.port == address?.port,
+          closing, let target = window else { return }
+    let watchdog = DispatchWorkItem { [weak self] in self?.finishClose(target) }
+    closeWatchdog?.cancel()
+    closeWatchdog = watchdog
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: watchdog)
+  }
+
+  private func cancelClose() {
+    guard closing, window != nil else { return }
+    closeWatchdog?.cancel()
+    closeWatchdog = nil
+    closing = false
+    if let pending = pendingOpen {
+      pendingOpen = nil
+      show(port: pending)
+    }
+  }
+
+  private func finishClose(_ target: NSWindow) {
+    guard window === target else { return }
+    closeWatchdog?.cancel()
+    closeWatchdog = nil
+    page?.configuration.userContentController.removeScriptMessageHandler(forName: "miniMeeting")
+    files.close()
+    windowLevel.reset()
+    let reopen = pendingOpen
+    pendingOpen = nil
+    page = nil
+    window = nil
+    address = nil
+    windowLevel.page = nil
+    windowLevel.window = nil
+    closing = false
+    target.close()
+    if let reopen { show(port: reopen) }
   }
 }
 

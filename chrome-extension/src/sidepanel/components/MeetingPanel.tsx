@@ -46,6 +46,14 @@ import {
   MEETING_NEAR_REALTIME_DEFAULT,
   MEETING_STOP_FAILSAFE_MS,
 } from "../voice/meeting-caps"
+import {
+  meetingDisconnectAction,
+  meetingLinkOf,
+  meetingRuntimeErrorText,
+  meetingStopClickAction,
+  meetingStopDrainAction,
+  meetingUnmountShouldEnd,
+} from "../voice/meeting-capture-stop"
 import { formatMeetingDiarizeStatus, mapMeetingDiarizeError } from "../voice/meeting-diarize-copy"
 import { diarizeViaEmbeddingUpload, wavToRawPcm } from "../voice/meeting-diarize-upload"
 import { mapLocalSttError } from "../voice/error-map"
@@ -337,6 +345,7 @@ export function MeetingPanel(props: {
   const refineQueueRef = useRef(createSerialRefineQueue())
   const asrRefinerEnabledRef = useRef(false)
   const companionConnectedRef = useRef(false)
+  const meetingLinkRef = useRef(meetingLinkOf(undefined))
   /** Companion died after 「结束并生成纪要」: retry when WS is back. */
   const retryGenerateOnReconnectRef = useRef(false)
 
@@ -354,6 +363,8 @@ export function MeetingPanel(props: {
 
   const companionConnected = state.connectionState === "connected"
   companionConnectedRef.current = companionConnected
+  const meetingLink = meetingLinkOf(state.connectionState)
+  meetingLinkRef.current = meetingLink
   const activeModelId = state.voiceModel?.localModelId || "medium"
   const localModelReady = state.voiceModel?.models?.[activeModelId]?.status === "ready"
   const localBinaryReady = state.voiceModel?.binary?.status === "ready"
@@ -854,35 +865,49 @@ export function MeetingPanel(props: {
 
   // Companion restart mid-window used to leave phase=stopping forever
   // (adapter awaited a voice.stt.end ACK that never arrived). Force-finalize.
+  // Continuous capture has the same drain cap: abort, then finalize.
   useEffect(() => {
-    if (capturePhase !== "stopping" || continuousRef.current) return
+    if (meetingStopDrainAction({ phase: capturePhase, elapsedMs: 0 }) !== "wait") return
+    const startedAt = Date.now()
     const t = setTimeout(() => {
-      if (phaseRef.current !== "stopping" || finalizedRef.current) return
+      const action = meetingStopDrainAction({
+        phase: phaseRef.current,
+        elapsedMs: Math.max(MEETING_STOP_FAILSAFE_MS, Date.now() - startedAt),
+      })
+      if (action !== "abort-and-finalize" || finalizedRef.current) return
       closeFailureRef.current = true
       setError((prev) => prev || "结束超时：已停止录制。可基于已有转写生成纪要")
       const gen = wantGenerateRef.current
       wantGenerateRef.current = false
+      try { continuousRef.current?.actor.abort() } catch { /* */ }
+      try { adapterRef.current?.abort() } catch { /* */ }
       finalizeCapture({ generate: gen, id: meetingIdRef.current })
     }, MEETING_STOP_FAILSAFE_MS)
     return () => clearTimeout(t)
   }, [capturePhase, finalizeCapture])
 
   // Debounced disconnect: WS auth blips (~1s) must not kill capture; a real
-  // Companion death (SIGTERM ~18s this incident) must not leave 「正在听」.
+  // Companion death must not leave 「正在听」. Continuous capture uses the same
+  // 5s grace. `connecting` is not a loss; reconnect within the grace cancels it.
   useEffect(() => {
-    if (companionConnected || continuousRef.current) return
-    if (phaseRef.current === "idle") return
+    if (meetingDisconnectAction({ link: meetingLinkRef.current, phase: phaseRef.current, elapsedMs: 0 }) !== "wait") return
+    const startedAt = Date.now()
     const t = setTimeout(() => {
-      if (finalizedRef.current) return
-      if (phaseRef.current === "idle") return
+      const action = meetingDisconnectAction({
+        link: meetingLinkRef.current,
+        phase: phaseRef.current,
+        elapsedMs: Math.max(MEETING_DISCONNECT_FINALIZE_MS, Date.now() - startedAt),
+      })
+      if (action !== "finalize" || finalizedRef.current) return
       closeFailureRef.current = true
       setError((prev) => prev || "Companion 断开，已停止录制。可基于已有转写生成纪要")
       const gen = wantGenerateRef.current
       wantGenerateRef.current = false
+      try { continuousRef.current?.actor.abort() } catch { /* */ }
       finalizeCapture({ generate: gen, id: meetingIdRef.current })
     }, MEETING_DISCONNECT_FINALIZE_MS)
     return () => clearTimeout(t)
-  }, [companionConnected, finalizeCapture])
+  }, [meetingLink, capturePhase, finalizeCapture])
 
   useEffect(() => {
     if (!companionConnected) return
@@ -1016,9 +1041,7 @@ export function MeetingPanel(props: {
         }
         if (desktopInput && code === "network_unknown") setDesktopMessage("连接已中断，录屏已停止。已写入的视频可在「录屏」中查看。")
         if (code !== "desktop_video_partial" && (code === "network_unknown" || code === "contract_unavailable" || DESKTOP_SELECTION_FAILURE_CODES.includes(code) || phaseRef.current === "starting")) {
-          finalizedRef.current = true; captureStartRef.current = null; setPhase("idle")
-          owner.actor.destroy(); continuousRef.current = null; adapterRef.current = null
-          captureFinishedRef.current?.(false); captureFinishedRef.current = null
+          finalizeCapture({ generate: false, id })
         }
       },
       onEnd: status => {
@@ -1037,7 +1060,7 @@ export function MeetingPanel(props: {
           const generate = wantGenerateRef.current; wantGenerateRef.current = false
           finalizeCapture({ generate, id })
           continuousRef.current = null
-        }).catch(() => { if (current()) { closeFailureRef.current = true; setError("服务端已结束，本地原稿刷新未确认；请重试读取"); setPhase("idle"); owner.actor.destroy(); continuousRef.current = null; adapterRef.current = null } })
+        }).catch(() => { if (current()) { closeFailureRef.current = true; setError("服务端已结束，本地原稿刷新未确认；请重试读取"); finalizeCapture({ generate: false, id }) } })
       },
     })
     adapterRef.current = { start() { void owner.actor.start() }, stop() { void owner.actor.stop() }, abort() { void owner.actor.abort() }, destroy() { owner.actor.destroy() } }
@@ -1055,9 +1078,12 @@ export function MeetingPanel(props: {
       importControllerRef.current?.abort()
       captureFinishedRef.current?.(false)
       captureFinishedRef.current = null
-      const stillLive = phaseRef.current !== "idle" && !finalizedRef.current
-      if (stillLive && id && !continuousRef.current) {
+      if (meetingUnmountShouldEnd({
+        finalized: finalizedRef.current, meetingId: id, phase: phaseRef.current, continuous: continuousRef.current != null,
+      })) {
         finalizedRef.current = true
+        try { continuousRef.current?.actor.abort() } catch { /* */ }
+        try { adapterRef.current?.abort() } catch { /* */ }
         sendViaRuntime({ type: "meeting.end", v: 1, id })
       }
       destroyAdapter()
@@ -1069,7 +1095,11 @@ export function MeetingPanel(props: {
   const onMsg = useCallback(
     (msg: any) => {
       const owner = continuousRef.current
-      if (owner && ((msg.meeting?.id && msg.meeting.id !== owner.id) || msg.type === "meeting.error" || msg.type === "meeting.started")) return
+      if (owner && msg.type === "meeting.error") {
+        if (!msg.meeting?.id || msg.meeting.id === owner.id) setError(meetingRuntimeErrorText(msg))
+        return
+      }
+      if (owner && ((msg.meeting?.id && msg.meeting.id !== owner.id) || msg.type === "meeting.started")) return
       if (msg.meeting?.id === meetingIdRef.current) setCaptureSourceLabel(meetingSourceRangeLabel(msg.meeting.capture_summary))
       if (msg.meeting?.id === meetingIdRef.current && Array.isArray(msg.meeting.original_transcript) &&
           phaseRef.current === "idle" && !persistenceRef.current.hasUnconfirmedWrites(msg.meeting.id)) {
@@ -1197,7 +1227,7 @@ export function MeetingPanel(props: {
         if (closePendingRef.current) closeFailureRef.current = true
         setError(knowledgeExportActiveRef.current && typeof msg.code === "string"
           ? knowledgeExportErrorText(msg.code, msg.message || "")
-          : (msg.message || msg.code || "error"))
+          : meetingRuntimeErrorText(msg))
         setBusy(false)
         setPendingGenerate(false)
         generatingRef.current = false
@@ -1337,7 +1367,14 @@ export function MeetingPanel(props: {
   }
 
   const stopLiveCapture = (andGenerate: boolean) => {
-    if (phaseRef.current === "idle" || phaseRef.current === "stopping") return
+    const click = meetingStopClickAction(phaseRef.current)
+    if (click === "ignore") return
+    if (click === "still-stopping") {
+      setError("仍在结束")
+      try { adapterRef.current?.abort() } catch { /* */ }
+      try { continuousRef.current?.actor.abort() } catch { /* */ }
+      return
+    }
     setPhase("stopping")
     wantGenerateRef.current = andGenerate
     const a = adapterRef.current
