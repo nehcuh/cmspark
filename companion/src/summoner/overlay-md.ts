@@ -21,6 +21,9 @@ const chatMarkdown = (function(){
     return renderer.renderToken(tokens, i, options);
   };
   md.renderer.rules.image = (tokens, i) => md.utils.escapeHtml(tokens[i].content);
+  const fence = md.renderer.rules.fence;
+  md.renderer.rules.fence = (tokens, i, options, env, renderer) =>
+    '<div class="codeblock"><button type="button" class="copy-code">复制</button>' + fence(tokens, i, options, env, renderer) + '</div>';
   return md;
 })();
 function renderMd(src){ return chatMarkdown.render(String(src || "")); }

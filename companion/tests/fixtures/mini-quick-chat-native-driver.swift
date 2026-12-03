@@ -17,6 +17,8 @@ extension MiniQuickChatWindow {
 
   func probeRequestClose() { requestClose() }
 
+  func probeApplyResize(_ mode: String) { resize(mode) }
+
   func probeProcessCrash() {
     guard let page else { return }
     webViewWebContentProcessDidTerminate(page)
@@ -50,6 +52,23 @@ for bad in ["http://user:pass@127.0.0.1:\(port)/",
   precondition(!win.probeAllowed(bad, address: base), "userinfo must be rejected: \(bad)")
 }
 print("PASS userinfo-rejected")
+
+// The page asks the native window to grow; window.resizeTo is ignored by WKWebView.
+win.show(port: port, threadId: nil)
+precondition(pump(until: { win.probeWindow != nil }, timeout: 5))
+let compact = win.probeWindow!.frame.size
+precondition(compact.width == MiniQuickChatWindow.compactSize.width, "window opens compact, got \(compact)")
+let compactHeight = compact.height
+win.probeApplyResize("expanded")
+win.probeApplyResize("compact")
+precondition(pump(until: { abs(win.probeWindow!.frame.width - MiniQuickChatWindow.compactSize.width) < 1 }, timeout: 3),
+             "compact resize did not land, frame=\(win.probeWindow!.frame.size) compactHeight=\(compactHeight)")
+win.probeApplyResize("nonsense")
+precondition(abs(win.probeWindow!.frame.width - MiniQuickChatWindow.compactSize.width) < 1, "unknown mode must not resize")
+win.probeRequestClose()
+precondition(pump(until: { win.probeWindow == nil }, timeout: 5))
+print("PASS resize")
+
 
 // M1: a pagehide evaluation that never returns must not wedge the window forever.
 win.show(port: port, threadId: nil)
