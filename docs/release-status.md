@@ -1,12 +1,16 @@
 # 版本与交付状态
 
-源码开发版本 **1.14.4（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.14.4（已于 2026-12-03 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.14.4 发布准备
+## 1.14.4 正式发布
 
-2026-12-03 发布准备。包含会议沉淀为知识源（[#970](https://github.com/nehcuh/cmspark/pull/970)）、纪要按已存输入锁定与并列分栏（[#971](https://github.com/nehcuh/cmspark/pull/971)）、采集停止与断连收尾（[#972](https://github.com/nehcuh/cmspark/pull/972)）、快速对话原生缩放（[#973](https://github.com/nehcuh/cmspark/pull/973)）、连续采集缓冲与录屏尾块（[#974](https://github.com/nehcuh/cmspark/pull/974)）、纪要引用核对（[#975](https://github.com/nehcuh/cmspark/pull/975)）、删除会议清本机录屏（[#976](https://github.com/nehcuh/cmspark/pull/976)）、工作台视频写入会议目录（[#977](https://github.com/nehcuh/cmspark/pull/977)）。这些 PR 经独立复审或测试修复后，CI 全绿再合并。
+2026-12-03 发布。标签 `v1.14.4` 指向主线提交 `a75d32c8`。[PR #978](https://github.com/nehcuh/cmspark/pull/978) 的检查、[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/47069844492)通过；[正式 Release](https://github.com/nehcuh/cmspark/actions/runs/47069872919)与[同标签安装器](https://github.com/nehcuh/cmspark/actions/runs/47069951922)通过，[ARM 验收](https://github.com/nehcuh/cmspark/actions/runs/47069844563)、[Mini 会议录制](https://github.com/nehcuh/cmspark/actions/runs/47069844488)、[会话保存恢复](https://github.com/nehcuh/cmspark/actions/runs/47069844483)同样通过。
 
-发布前验证：版本锁步 18 文件一致、发布快速质量门、扩展测试与生产构建、OrbStack 隔离 Companion 全量测试；合并后主线 CI、三平台发布预演与六平台安装器预演通过后再打标签正式构建，并逐项核对 19 项附件与 SHA-256 清单。
+Release 工作流默认只上传 6 项便携包；macOS DMG、Linux DEB/RPM、其余架构包和 Chrome 扩展已从安装器构建补传到同一 Release。已逐项核对 **19 项公开附件**的字节数、SHA-256 与 GitHub 摘要（18/18 一致，清单自身除外）。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.14.4) · [SHA-256 清单](https://github.com/nehcuh/cmspark/releases/download/v1.14.4/SHA256SUMS-INSTALLERS.txt)
+
+包含八项：会议沉淀为知识源（[#970](https://github.com/nehcuh/cmspark/pull/970)）、纪要按已存输入锁定与并列分栏（[#971](https://github.com/nehcuh/cmspark/pull/971)）、采集停止与断连收尾（[#972](https://github.com/nehcuh/cmspark/pull/972)）、快速对话原生缩放（[#973](https://github.com/nehcuh/cmspark/pull/973)）、连续采集缓冲与录屏尾块（[#974](https://github.com/nehcuh/cmspark/pull/974)）、纪要引用核对（[#975](https://github.com/nehcuh/cmspark/pull/975)）、删除会议清本机录屏（[#976](https://github.com/nehcuh/cmspark/pull/976)）、工作台视频写入会议目录（[#977](https://github.com/nehcuh/cmspark/pull/977)）。这些 PR 经独立复审或测试修复后，CI 全绿再合并。
+
+发布前验证：版本锁步 18 文件一致、发布快速质量门；合并后主线 CI 通过，再打标签正式构建并补传安装器。
 
 ## 1.14.3 正式发布
 
