@@ -218,3 +218,13 @@ export const recordingStore = {
     }
   },
 }
+
+/** Drop only this meeting's recording rows, chunks and frames. Other meetings stay. */
+export async function removeMeetingRecordings(meetingId: string) {
+  if (!meetingId) return
+  const owned = await transaction([rows], "readonly", tx => {
+    const request = tx.objectStore(rows).index("meeting").getAll(meetingId) as IDBRequest<ScreenRecording[]>
+    return () => request.result.filter(row => row.meetingId === meetingId)
+  })
+  for (const row of owned) await recordingStore.remove(row.id)
+}

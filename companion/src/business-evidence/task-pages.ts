@@ -165,6 +165,10 @@ export class TaskBrowserTabs {
     const summary = { closed: 0, retained: 0 }
     // Success, failure, round_limit and cancel each attempt once. The flag no
     // longer skips; only a mismatched run/execution identity does.
+    // Desktop getDisplayMedia does not reveal the shared tab id. This process
+    // must not guess one. Automatic close still dispatches; the extension
+    // retains this task's silent background tabs while a capture is active and
+    // the source cannot be proved. Prefer leaving a tab open over closing the share.
     if (!this.identity()) return summary
     for (const entry of [...this.entries.values()]) {
       if (!this.identity()) break

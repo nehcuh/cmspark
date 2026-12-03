@@ -4,6 +4,8 @@
 > Version lock: companion/extension **1.14.3**。<br>
 > Remaining work: [#230](https://github.com/nehcuh/cmspark/issues/230) freeze (F-S-10 / overlay-acl). T1 [#228](https://github.com/nehcuh/cmspark/issues/228) scored, **do not expand** outbound profile. Hex PTT / Windows SAPI / speaker embedding exist; embedding stays **experimental**. New requirement designs **must** open an Issue first.
 > Form SoT: [docs/superpowers/specs/2026-08-26-product-form-deepening-design.md](docs/superpowers/specs/2026-08-26-product-form-deepening-design.md) · Capture 怎么用：[docs/summoner-user-guide.md](docs/summoner-user-guide.md)
+>
+> 会议形态：个人工作台会议页和 macOS Mini 会议窗是入口，工具栏弹窗只打开它们。
 
 ## One sentence
 

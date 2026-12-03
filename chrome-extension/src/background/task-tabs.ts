@@ -1,4 +1,5 @@
 import { browserSiteTarget } from "./browser-site-target"
+import { captureBlocksAutomaticClose, type DesktopCaptureGuard } from "./desktop-capture-guard"
 
 export type TaskTabOwner = { thread_id: string; execution_id: string }
 type Claim = { token: string; owner: TaskTabOwner; adopted: boolean }
@@ -24,6 +25,14 @@ export class TaskTabs {
     remove(id: number): Promise<void>
     edited(id: number): Promise<boolean>
     busy(id: number): boolean
+    /**
+     * Desktop getDisplayMedia does not report a Chrome tab id. When capture is
+     * active and the source tab is unknown, automatic close skips this task's
+     * silent background tabs — we cannot prove they are not the shared tab.
+     * Prefer leaving them open. A numeric tab id, only if one was actually
+     * reported, is the only tab skipped. Monitor/window shares are not tabs.
+     */
+    captureGuard?: () => Promise<DesktopCaptureGuard | undefined>
   }) {}
 
   created(tabId: number, owner: TaskTabOwner): string {
@@ -68,6 +77,14 @@ export class TaskTabs {
       keep = reason(last)
       if (keep) return retained(keep)
       if (last.url !== first.url) return retained("TARGET_CHANGED")
+      // Automatic close only. getDisplayMedia still does not reveal the shared
+      // tab id, so a silent background tab owned by this task stays open while
+      // a browser/unknown capture is active. Do not invent an id. Explicit
+      // release is unchanged. Monitor and window captures are not tabs.
+      if (guard.automatic && this.deps.captureGuard) {
+        const blocked = captureBlocksAutomaticClose(await this.deps.captureGuard(), tabId, last)
+        if (blocked) return retained(blocked)
+      }
       await this.deps.remove(tabId)
       this.forget(tabId)
       return { success: true }

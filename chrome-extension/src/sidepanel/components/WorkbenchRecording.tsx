@@ -128,9 +128,9 @@ export function WorkbenchRecording({ visible = true, pendingContext, onActiveCha
     } catch (error) { setStatus(message(error)); setBusy(error instanceof ScreenCaptureBusy) }
   }
 
-  return <section aria-label="屏幕录制" className="cm-workbench-page" style={{ color: tokens.text }}>
-    <h2>录屏</h2>
-    <p>请选择要录制的标签页、窗口或屏幕。视频仅保存在此浏览器配置中。</p>
+  return <section aria-label="仅画面录屏" className="cm-workbench-page" style={{ color: tokens.text }}>
+    <h2>仅画面录屏</h2>
+    <p>仅画面，不含转写和纪要。请选择要录制的标签页、窗口或屏幕。视频仅保存在此浏览器配置中。</p>
     <div style={actions}>
       <label><input type="checkbox" checked={audio} disabled={phase !== "idle"}
         onChange={event => setAudio(event.target.checked)} /> 包含共享来源声音</label>

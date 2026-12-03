@@ -1,23 +1,47 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { TaskTabs } from "../src/background/task-tabs"
+import type { DesktopCaptureGuard } from "../src/background/desktop-capture-guard"
 import { browserSiteTarget } from "../src/background/browser-site-target"
 import { taskTabHasEdits } from "../src/background/task-tabs"
 import vm from "node:vm"
 
 const owner = { thread_id: "task-one", execution_id: "11111111-1111-4111-8111-111111111111" }
 
-async function fixture() {
+async function fixture(captureGuard?: () => Promise<DesktopCaptureGuard | undefined>) {
   let current: any = { id: 17, url: "https://example.test/source?private=one", active: false, pinned: false, audible: false }
   let edits = false, busy = false, calls = 0, beforeEdit: (() => void) | undefined
   const guard = new TaskTabs({ tab: async () => ({ ...current }), remove: async () => { calls++ },
-    edited: async () => { beforeEdit?.(); return edits }, busy: () => busy })
+    edited: async () => { beforeEdit?.(); return edits }, busy: () => busy, captureGuard })
   const token = guard.created(17, owner)
   const navigation_key = (await browserSiteTarget(17, current.url))!.navigation_key
   return { guard, request: { token, navigation_key, automatic: true }, calls: () => calls,
     tab: (patch: any) => { current = { ...current, ...patch } }, edited: () => { edits = true },
     busy: () => { busy = true }, duringInspection: (fn: () => void) => { beforeEdit = fn } }
 }
+
+test("automatic close skips a known capture tab, and without a tab id skips silent background tabs it cannot prove are not the share", async () => {
+  const known = await fixture(async () => ({ active: true, surface: "browser", tabId: 17 }))
+  assert.equal((await known.guard.close(17, known.request, owner)).data?.reason, "DESKTOP_CAPTURE_SOURCE")
+  assert.equal(known.calls(), 0)
+  const other = await fixture(async () => ({ active: true, surface: "browser", tabId: 99 }))
+  assert.equal((await other.guard.close(17, other.request, owner)).success, true, "a different known tab id is not the share")
+  assert.equal(other.calls(), 1)
+  const unproven = await fixture(async () => ({ active: true, surface: "browser", tabId: null }))
+  assert.equal((await unproven.guard.close(17, unproven.request, owner)).data?.reason, "DESKTOP_CAPTURE_SOURCE_UNPROVEN")
+  assert.equal(unproven.calls(), 0, "cannot prove this silent background tab is not the shared tab")
+  const unknownSurface = await fixture(async () => ({ active: true, surface: "unknown", tabId: null }))
+  assert.equal((await unknownSurface.guard.close(17, unknownSurface.request, owner)).success, false)
+  assert.equal(unknownSurface.calls(), 0)
+  const monitor = await fixture(async () => ({ active: true, surface: "monitor", tabId: null }))
+  assert.equal((await monitor.guard.close(17, monitor.request, owner)).success, true, "a monitor share is not a browser tab")
+  const windowShare = await fixture(async () => ({ active: true, surface: "window", tabId: null }))
+  assert.equal((await windowShare.guard.close(17, windowShare.request, owner)).success, true)
+  const explicit = await fixture(async () => ({ active: true, surface: "unknown", tabId: null }))
+  assert.equal((await explicit.guard.close(17, { ...explicit.request, automatic: false }, owner)).success, true, "explicit release is not automatic close")
+  const idle = await fixture(async () => ({ active: false }))
+  assert.equal((await idle.guard.close(17, idle.request, owner)).success, true)
+})
 
 test("owned background tab closes once; an old claim cannot close another tab lifetime", async () => {
   const f = await fixture()

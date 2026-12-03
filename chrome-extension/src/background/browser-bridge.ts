@@ -6,6 +6,7 @@ import { PageSanitizer, pageSanitizer } from "./page-sanitizer"
 import { fetchImageAsBase64, promoteFetchSrc, sanitizeImageDim } from "./image-extract-utils"
 import { selectorJsLiteral } from "./selector-js-literal"
 import { browserSiteTarget } from "./browser-site-target"
+import { readDesktopCaptureGuard } from "./desktop-capture-guard"
 import { TaskTabs, taskTabOwner, taskTabHasEdits, type TaskTabOwner } from "./task-tabs"
 import { executeEnterpriseBrowser, enterpriseProfileId } from "./enterprise-browser"
 import { readPageText, readPageHtml, type PageReadDependencies } from "./page-read-tools"
@@ -121,6 +122,7 @@ export class BrowserBridge {
   private taskTabs = new TaskTabs({
     tab: id => chrome.tabs.get(id), remove: id => chrome.tabs.remove(id),
     edited: taskTabHasEdits, busy: id => this.downloadBusyTabs.has(id),
+    captureGuard: readDesktopCaptureGuard,
   })
 
   constructor(sanitizer?: PageSanitizer) {

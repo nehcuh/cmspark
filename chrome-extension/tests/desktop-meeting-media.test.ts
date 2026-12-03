@@ -6,6 +6,7 @@ import type { FrameCaptureStatus } from "../src/sidepanel/voice/meeting-frame-sa
 
 class Track extends EventTarget {
   readyState = "live"
+  muted = false
   constructor(readonly kind: "audio" | "video", readonly origin: string) { super() }
   getSettings() { return { displaySurface: this.origin } }
   clone() { return new Track(this.kind, this.origin) }
@@ -99,6 +100,36 @@ function deferred() {
   let resolve!: () => void
   const promise = new Promise<void>(done => { resolve = done })
   return { promise, resolve }
+}
+
+async function withClock(run: (tick: (ms: number) => void) => Promise<void>) {
+  const pending: { at: number, fn: () => void, id: number }[] = []
+  let now = 0, next = 1
+  const originalSet = globalThis.setTimeout
+  const originalClear = globalThis.clearTimeout
+  globalThis.setTimeout = ((fn: TimerHandler, ms?: number) => {
+    const id = next++
+    pending.push({ at: now + (ms || 0), fn: () => { if (typeof fn === "function") fn() }, id })
+    return id as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    const index = pending.findIndex(item => item.id === (id as unknown as number))
+    if (index >= 0) pending.splice(index, 1)
+  }) as typeof clearTimeout
+  try {
+    await run(ms => {
+      now += ms
+      for (const item of pending.filter(entry => entry.at <= now).sort((a, b) => a.at - b.at)) {
+        const index = pending.indexOf(item)
+        if (index < 0) continue
+        pending.splice(index, 1)
+        item.fn()
+      }
+    })
+  } finally {
+    globalThis.setTimeout = originalSet
+    globalThis.clearTimeout = originalClear
+  }
 }
 
 function mediaTest(name: string, run: (restore: Array<() => void>) => Promise<void>) {
@@ -231,14 +262,25 @@ mediaTest("rejects a browser tab and releases both video and shared audio", asyn
   assert.equal(h.shared.readyState, "ended")
 })
 
-mediaTest("before recording, revocation closes both devices and prevents future writes", async t => {
-  const h = fixture(t)
-  const media = await openDesktopMeetingMedia(new AbortController().signal)
-  h.mic.dispatchEvent(new Event("mute"))
-  assert.equal(media.signal.aborted, true)
-  await rejects(media.startRecording("old", () => assert.fail()), /无法再次开始/)
-  assert.equal(h.video.readyState, "ended")
-  assert.deepEqual(h.stored, [])
+mediaTest("mute waits 3 seconds and is not permission revocation; unmute continues and ended stops immediately", async t => {
+  await withClock(async tick => {
+    const h = fixture(t)
+    const media = await openDesktopMeetingMedia(new AbortController().signal)
+    h.mic.muted = true
+    h.mic.dispatchEvent(new Event("mute"))
+    tick(2999)
+    assert.equal(media.signal.aborted, false, "mute must not stop the meeting immediately")
+    h.mic.muted = false
+    h.mic.dispatchEvent(new Event("unmute"))
+    tick(5000)
+    assert.equal(media.signal.aborted, false, "unmute during the hold keeps the meeting")
+    h.video.dispatchEvent(new Event("ended"))
+    assert.equal(media.signal.aborted, true, "ended still stops immediately")
+    await rejects(media.startRecording("old", () => assert.fail()), /无法再次开始/)
+    assert.equal(h.video.readyState, "ended")
+    assert.deepEqual(h.stored, [])
+    assert.ok(media.signal.reason !== "permission_revoked")
+  })
 })
 
 mediaTest("an invalid source preference is rejected before any system picker or device request", async t => {
@@ -338,15 +380,23 @@ mediaTest("an already-ended selection is typed source_lost", async t => {
 })
 
 mediaTest("source loss while waiting for the microphone aborts with a source_lost typed failure", async t => {
-  const h = fixture(t)
-  const micRequested = deferred()
-  h.devices.getUserMedia = () => { micRequested.resolve(); return new Promise(() => {}) }
-  const opening = openDesktopMeetingMedia(new AbortController().signal)
-  await micRequested.promise
-  h.shared.dispatchEvent(new Event("mute"))
-  const error = await rejectsCode(opening, "source_lost")
-  assert.match(error.message, /暂停/)
-  assert.equal(h.video.readyState, "ended")
+  await withClock(async tick => {
+    const h = fixture(t)
+    const micRequested = deferred()
+    h.devices.getUserMedia = () => { micRequested.resolve(); return new Promise(() => {}) }
+    const opening = openDesktopMeetingMedia(new AbortController().signal)
+    await micRequested.promise
+    h.shared.muted = true
+    h.shared.dispatchEvent(new Event("mute"))
+    tick(2999)
+    h.shared.muted = true
+    tick(1)
+    const error = await rejectsCode(opening, "source_lost")
+    assert.match(error.message, /暂停/)
+    assert.equal(desktopMeetingFailureCode(error), "desktop_source_lost")
+    assert.ok(error.code !== "permission_revoked")
+    assert.equal(h.video.readyState, "ended")
+  })
 })
 
 mediaTest("no shared sound: an explicit mic-only click records video plus exactly one microphone, honestly labelled", async t => {
