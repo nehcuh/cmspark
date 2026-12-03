@@ -1,10 +1,18 @@
 # 版本与交付状态
 
-源码开发版本 **1.14.5（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.14.5（已于 2026-12-04 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.14.5 发布准备
+## 1.14.5 正式发布
+
+北京时间 2026-12-04 发布。标签 `v1.14.5` 指向主线提交 [4ad0ab7a](https://github.com/nehcuh/cmspark/commit/4ad0ab7a9352f992b8caeef50e1143a813ca9cd1)。[发布准备 PR #982](https://github.com/nehcuh/cmspark/pull/982) 的 13 项检查全部通过。[主线 CI](https://github.com/nehcuh/cmspark/actions/runs/47149726122) 首轮 Windows 全量测试的一项旧版 Word 文档读取用例在 30 秒时失败。相同源码树在 Windows 本机按原时限复验通过，仅重跑该 CI 作业后也通过。
+
+[三平台发布预演](https://github.com/nehcuh/cmspark/actions/runs/47149821650)、[六平台安装器预演](https://github.com/nehcuh/cmspark/actions/runs/47150020725)、[正式 Release](https://github.com/nehcuh/cmspark/actions/runs/47164865547)和[同标签安装器](https://github.com/nehcuh/cmspark/actions/runs/47164864462)均通过。
+
+[正式下载](https://github.com/nehcuh/cmspark/releases/tag/v1.14.5)共 20 项附件、2,030,377,526 字节，逐项核对了文件大小与 GitHub 的 SHA-256 摘要。[总清单](https://github.com/nehcuh/cmspark/releases/download/v1.14.5/SHA256SUMS-INSTALLERS.txt)列出的 19 项均一致，覆盖 Windows、macOS、Linux 的 x64 与 ARM64 软件包、独立 Chrome 扩展、对应的 FFmpeg 源码及分项清单。六个便携 ZIP 和独立扩展 ZIP 内的离线 AAC 编码文件均与锁定的上游版本一致。
 
 [功能修复与验收记录](https://github.com/nehcuh/cmspark/pull/981)涵盖 Windows 会议采集、纪要回执、工作台会议列表与回放、Mini 和工作台的 MP4 下载，以及桌面快速对话。Windows 和 Ubuntu 的真实 Chrome [录制与导出验收](https://github.com/nehcuh/cmspark/actions/runs/47138681254)均已通过。
+
+已下载公开的 Windows x64 便携 ZIP，用其内置 Node 和扩展在隔离环境中测试。Mini 新录的会议可在工作台历史中找到，录音和录屏均可播放并拖至末尾。原生 AAC 和随包离线 AAC 两条路径导出的 H.264/AAC MP4 均保留了末帧和声音。快速对话可搜索和恢复历史、选择及移除附件，虚拟麦克风输入和测试识别结果回填均通过。
 
 ## 1.14.4 正式发布
 
