@@ -25,8 +25,8 @@ function srcFile(...parts: string[]): string {
 const web = fs.readFileSync(srcFile("summoner-web.ts"), "utf8")
 
 test("#243 ① 顶栏保留新对话，#477 导航取代历史盖层", () => {
-  assert.match(web, /<button type="button" id="historyOpen"[^>]*aria-label="导航"/)
-  assert.match(web, /<button type="button" id="newChat"[^>]*>[^\n]*新对话<\/button>/)
+  assert.match(web, /<button type="button" id="historyOpen"[^>]*aria-label="历史对话"/)
+  assert.match(web, /<button type="button" id="newChat"[^>]*>[^\n]*新对话<\/span><\/button>/)
   // 唯一的「+」图标按钮（作曲区 #newThreadBar）保持隐藏，顶栏不靠神秘 + 开新对话
   assert.match(web, /#newThreadBar\{display:none\}/)
 })
