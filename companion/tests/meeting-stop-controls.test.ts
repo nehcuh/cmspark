@@ -253,14 +253,28 @@ test("MiniMeetingWindow wires the strict projection and restores .normal on clos
   assert.match(tray, /windowLevel\.window = panel/)
   assert.match(tray, /windowLevel\.port = port/)
 
-  const close = tray.slice(tray.indexOf("func windowShouldClose"), tray.indexOf("private let miniMeetingWindow"))
-  const reset = close.indexOf("self.windowLevel.reset()")
-  assert.ok(reset >= 0 && reset < close.indexOf("sender.close()"), "close restores .normal before the window goes away")
+  const meeting = tray.slice(tray.indexOf("private final class MiniMeetingWindow"), tray.indexOf("private let miniMeetingWindow"))
+  assert.match(meeting, /private var closeWatchdog: DispatchWorkItem\?/)
+  assert.match(meeting, /private var pendingOpen: Int\?/)
+  assert.match(meeting, /if closing \{\s*pendingOpen = port\s*return\s*\}/)
+  const watchdog = meeting.match(/DispatchQueue\.main\.asyncAfter\(deadline: \.now\(\) \+ ([0-9.]+), execute: watchdog\)/)
+  assert.ok(watchdog, "meeting close must arm a watchdog")
+  assert.equal(Number(watchdog![1]), 1.8)
+  assert.match(meeting, /let watchdog = DispatchWorkItem \{ \[weak self\] in self\?\.finishClose\(target\) \}/)
+  assert.match(meeting, /private func finishClose\(_ target: NSWindow\) \{\s*guard window === target else \{ return \}\s*closeWatchdog\?\.cancel\(\)/)
+  const finishBody = meeting.slice(meeting.indexOf("private func finishClose"))
+  const resetAt = finishBody.indexOf("windowLevel.reset()")
+  const closeAt = finishBody.indexOf("target.close()")
+  assert.ok(resetAt >= 0 && closeAt > resetAt, "close restores .normal before the window goes away")
+  assert.match(finishBody, /closing = false/)
+  assert.match(finishBody, /if let reopen \{ show\(port: reopen\) \}/)
 
-  const terminate = tray.slice(
-    tray.indexOf("func webViewWebContentProcessDidTerminate"),
-    tray.indexOf("func windowShouldClose"),
+  const terminate = meeting.slice(
+    meeting.indexOf("func webViewWebContentProcessDidTerminate"),
+    meeting.indexOf("func windowShouldClose"),
   )
+  assert.match(terminate, /finishClose\(target\)/)
+  assert.match(terminate, /pendingOpen = port/, "a dead content process reopens through the same teardown")
   assert.match(terminate, /windowLevel\.reset\(\)/)
 
   const reload = tray.slice(tray.indexOf("if address != url"), tray.indexOf("window?.deminiaturize"))

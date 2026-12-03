@@ -17,9 +17,10 @@ test("macOS Mini meeting source parser, picker modes and filter style contract",
     await run("swiftc", ["src/tray/MiniMeetingVideo.swift", "tests/fixtures/mini-meeting-video-driver.swift",
       "-o", binary, "-framework", "AppKit", "-framework", "AVFoundation", "-framework", "WebKit", "-framework", "ScreenCaptureKit"],
     { timeout: 45_000 })
-    const { stdout } = await run(binary, [], { timeout: 5_000 })
+    const { stdout } = await run(binary, [], { timeout: 20_000 })
     assert.match(stdout, /PASS Mini meeting source preference, filter style and strict message keys/)
     assert.match(stdout, /PASS Mini meeting window recording projection, strict rejection and level restore/)
+    assert.match(stdout, /PASS Mini meeting video stop watchdog replies without a recording delegate/)
   } finally {
     await rm(owned, { recursive: true, force: true })
   }

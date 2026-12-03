@@ -58,6 +58,24 @@ func miniMeetingWindowLevelForRecording(_ recording: Bool) -> NSWindow.Level {
   recording ? .floating : .normal
 }
 
+/// Stop must not wait forever for a ScreenCaptureKit delegate that never arrives.
+let miniMeetingVideoStopTimeout: TimeInterval = 1.8
+
+@available(macOS 15, *)
+protocol MiniMeetingStopCapture: AnyObject {
+  func stopCapture(completionHandler: @escaping (Error?) -> Void)
+}
+
+/// SCStream's completion is `@Sendable` and optional, so it cannot witness the protocol directly.
+@available(macOS 15, *)
+final class MiniMeetingStreamStop: MiniMeetingStopCapture {
+  private let stream: SCStream
+  init(_ stream: SCStream) { self.stream = stream }
+  func stopCapture(completionHandler: @escaping (Error?) -> Void) {
+    stream.stopCapture(completionHandler: completionHandler)
+  }
+}
+
 /// While a meeting is recording, the Mini meeting window floats so the stop controls stay
 /// reachable above a shared desktop. Stop/end project false; closing the window resets.
 final class MiniMeetingWindowLevel: NSObject, WKScriptMessageHandler {
@@ -168,6 +186,9 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
   private var file: URL?
   private var temporary: URL?
   private var stopping = false
+  private var stopWatchdog: DispatchWorkItem?
+  private var stopStandIn: MiniMeetingStopCapture?
+  private var activeStop: MiniMeetingStopCapture?
   private var samples = Data()
   private let picker = SCContentSharingPicker.shared
 
@@ -272,11 +293,44 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
     if let reply { stopReplies.append(reply) }
     if stopping { return }
     stopping = true
-    guard let source = stream else { finish(nil); return }
-    source.stopCapture { error in
-      if let error { DispatchQueue.main.async { if self.stream === source { self.finish(error.localizedDescription) } } }
+    let source: MiniMeetingStopCapture?
+    if let stopStandIn {
+      source = stopStandIn
+    } else if let stream {
+      source = MiniMeetingStreamStop(stream)
+    } else {
+      source = nil
+    }
+    guard let source else { finish(nil); return }
+    activeStop = source
+    // One deadline for the whole stop. stopCapture succeeding only proves the
+    // capture halted; the file is closed by recordingOutputDidFinishRecording,
+    // so the deadline stays armed until that delegate (or a timeout) lands.
+    // It is never treated as success: a timed-out movie is discarded, not moved.
+    armStopWatchdog(miniMeetingVideoStopTimeout)
+    source.stopCapture { [weak self] error in
+      DispatchQueue.main.async {
+        guard let self, self.activeStop === source else { return }
+        if error != nil || self.stopStandIn != nil { self.finish(error?.localizedDescription); return }
+      }
     }
   }
+
+  private func armStopWatchdog(_ delay: Double) {
+    let watchdog = DispatchWorkItem { [weak self] in self?.finish("视频停止超时") }
+    stopWatchdog?.cancel()
+    stopWatchdog = watchdog
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: watchdog)
+  }
+
+  /// Test seam: stop against a stand-in that never delivers SCStream delegates.
+  func testingBeginStop(capture id: String, standIn: MiniMeetingStopCapture, reply: @escaping Reply) {
+    capture = id
+    stopStandIn = standIn
+    stop(reply)
+  }
+
+  func testingFinish(_ failure: String?) { finish(failure) }
 
   func recordingOutputDidStartRecording(_ recordingOutput: SCRecordingOutput) {
     DispatchQueue.main.async {
@@ -305,6 +359,30 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
   }
 
   private func finish(_ failure: String?) {
+    // didFinish, stopCapture and the 1.8s watchdog can all land. Once the
+    // capture and stream are gone, a second entry must not reply again.
+    if stream == nil && capture == nil && stopStandIn == nil {
+      stopWatchdog?.cancel()
+      stopWatchdog = nil
+      activeStop = nil
+      stopping = false
+      return
+    }
+    stopWatchdog?.cancel()
+    stopWatchdog = nil
+    activeStop = nil
+    let replies = stopReplies
+    stopReplies.removeAll()
+    let pendingStart = startReply
+    startReply = nil
+    let endedId = capture
+    let hadStream = stream != nil
+    let wasStopping = stopping
+    capture = nil
+    stream = nil
+    output = nil
+    stopStandIn = nil
+    stopping = false
     var error = failure
     if error == nil, let temporary, let file {
       do { try FileManager.default.moveItem(at: temporary, to: file) }
@@ -312,15 +390,15 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
     }
     if error != nil, let temporary { try? FileManager.default.removeItem(at: temporary) }
     let reason = error.map { "视频保存失败：" + $0 }
-    if let id = capture, stream != nil, !stopping {
+    if let endedId, hadStream, !wasStopping {
       page?.callAsyncJavaScript("window.miniMeetingVideoEnded?.(id, reason)", arguments:
-        ["id": id, "reason": reason ?? "所选会议画面已停止共享"], in: nil, in: .page, completionHandler: nil)
+        ["id": endedId, "reason": reason ?? "所选会议画面已停止共享"], in: nil, in: .page, completionHandler: nil)
     }
     endPicker(nil, "已取消选择会议画面")
-    startReply?(nil, reason ?? "视频录制已停止"); startReply = nil
-    for reply in stopReplies { reply(reason == nil ? true : nil, reason) }
-    stopReplies.removeAll(); picker.isActive = false
-    capture = nil; selection = nil; requestedSource = nil; output = nil; stream = nil; temporary = nil; file = nil
-    samples.removeAll(); stopping = false
+    pendingStart?(nil, reason ?? "视频录制已停止")
+    for reply in replies { reply(reason == nil ? true : nil, reason) }
+    picker.isActive = false
+    selection = nil; requestedSource = nil; temporary = nil; file = nil
+    samples.removeAll()
   }
 }
