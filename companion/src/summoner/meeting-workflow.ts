@@ -360,6 +360,19 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       cancel.focus();
     });
   }
+  function showMeetingMinutesResult(meeting,minutes){
+    var md=minutes&&(minutes.raw_md||minutes.md);
+    if(typeof md!=="string" || !md.trim())throw new Error("纪要生成失败：未返回正文");
+    displayMeetingMinutes(md,meeting&&meeting.title,minutes.generated_at,meeting&&meeting.original_transcript);renderMeetingEvidence(minutes);
+    meetingHasMinutes=true;meetingMinutesServerFresh=!minutes.stale;meetingMaterialDirty=false;visualAtMinutes=minutes.include_visual!==false;
+    syncMinutesFresh();$("meetingHint").textContent="AI 纪要草稿";
+  }
+  function showSavedMeetingMinutes(meeting,id,includeVisual){
+    var minutes=meeting&&meeting.minutes;
+    if(!meeting || meeting.id!==id || meeting.status!=="done" || !minutes || minutes.stale!==false ||
+       !minutes.raw_md || minutes.template_sha256 || (minutes.include_visual!==false)!==includeVisual)return false;
+    showMeetingMinutesResult(meeting,minutes);meetingSay("已读取已保存的纪要");return true;
+  }
   async function requestMeetingMinutes(){
     if(meetingWorkBusy)return;
     if(!meetingAck || !voiceAck){requestMeetingConsent(requestMeetingMinutes);return}
@@ -369,6 +382,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       var id=lastMeetingId;if(!id)throw new Error("请先录制或导入录音");
       var includeVisual=$("meetingIncludeVisual").checked!==false;
       var saved=await saveMeetingReference(id);
+      if(showSavedMeetingMinutes(saved,id,includeVisual))return;
       var revision=saved.minutes&&saved.minutes.edited_at?{expected_revision:saved.minutes.revision}:{};
       var prepared=await meetingPost("/api/meeting/minutes/prepare",{id:id,privacy_ack_v1:true,include_visual:includeVisual,...revision});
       if(!await confirmMeetingMinutes(prepared,!!revision.expected_revision)){meetingSay("已取消发送会议材料");$("meetingHint").textContent="会议材料已保存";return}
@@ -377,16 +391,20 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       // High reasoning models legitimately take 1–3 minutes; say so instead of looking stuck.
       // No automatic resubmission: the user decides whether to retry.
       meetingSay("正在生成纪要，可能需要 1–3 分钟…");$("meetingHint").textContent="正在生成纪要，可能需要 1–3 分钟…";
-      var d=await meetingPost("/api/meeting/minutes",{id:id,privacy_ack_v1:true,include_visual:includeVisual,consent_token:prepared.consent_token,
-        ...revision,
-        ...(prepared.material.visual_frames!==undefined?{visual_frames_confirmed:prepared.material.visual_frames}:{})});
-      var md=d.minutes&&(d.minutes.raw_md||d.minutes.md);
-      meetingHasMinutes=true;meetingMinutesServerFresh=!d.minutes.stale;meetingMaterialDirty=false;visualAtMinutes=d.minutes.include_visual!==false;
-      syncMinutesFresh();
-      if(!md)throw new Error("纪要生成失败：未返回正文");
-      displayMeetingMinutes(md,d.meeting&&d.meeting.title,d.minutes.generated_at,d.meeting&&d.meeting.original_transcript);renderMeetingEvidence(d.minutes);
-      meetingSay(d.minutes.stale?"材料已变化，请重新生成纪要":"AI 纪要草稿已生成，请核对");$("meetingHint").textContent="AI 纪要草稿";
-    }catch(e){meetingProblem(e);$("meetingHint").textContent="纪要生成失败"}
+      var d;
+      try{
+        d=await meetingPost("/api/meeting/minutes",{id:id,privacy_ack_v1:true,include_visual:includeVisual,consent_token:prepared.consent_token,
+          ...revision,...(prepared.material.visual_frames!==undefined?{visual_frames_confirmed:prepared.material.visual_frames}:{})});
+      }catch(e){
+        if(e.code)throw e;
+        // A dropped reply can follow a successful write. Reconcile from local storage without submitting again.
+        var latest=await meetingRequest("/api/meeting?id="+encodeURIComponent(id)).catch(function(){return null});
+        if(showSavedMeetingMinutes(latest&&latest.meeting,id,includeVisual))return;
+        meetingSay("未收到生成结果。再次点击将先检查已保存的纪要。");$("meetingHint").textContent=$("meetingWorkflowStatus").textContent;return;
+      }
+      showMeetingMinutesResult(d.meeting,d.minutes);
+      meetingSay(d.minutes.stale?"材料已变化，请重新生成纪要":"AI 纪要草稿已生成，请核对");
+    }catch(e){meetingProblem(e);$("meetingHint").textContent=$("meetingWorkflowStatus").textContent}
     finally{meetingWorkBusy=false;meetingControls(false)}
   }
   $("meetingCancel").onclick=function(){meetingWindowRecording(false);var s=meetingContinuous;if(!s)return;if(!s.capture){continuousMeetingLost(s,new Error("开始已取消"));return}s.active=false;stopRecClock();s.capture.abort()};

@@ -50,6 +50,21 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             expect(page.get_by_role("banner", name="状态栏")).to_contain_text("个人工作台")
             expect(page.get_by_role("region", name="最近会议")).to_contain_text("暂无会议记录")
             shot(page, "extension-workspace")
+            nav = page.get_by_role("navigation", name="主要功能")
+            nav.get_by_role("button", name="会议", exact=True).click()
+            history = page.get_by_role("region", name="历史会议")
+            expect(history).to_contain_text("暂无会议记录")
+            def create_meeting(title):
+                result = page.request.post(url.split("/tabs/")[0] + "/fixture",
+                                           data={"type":"meeting.create", "v":1, "title":title})
+                assert result.json()["type"] == "meeting.created"
+            create_meeting("窗口外新建的会议")
+            page.evaluate("window.emitRuntime({type:'meeting.list_changed',v:1})")
+            expect(history).to_contain_text("窗口外新建的会议")
+            nav.get_by_role("button", name="今日", exact=True).click()
+            create_meeting("返回会议栏目时刷新")
+            nav.get_by_role("button", name="会议", exact=True).click()
+            expect(history).to_contain_text("返回会议栏目时刷新")
             page.goto(url.split("/tabs/")[0] + "/sidepanel.html")
             page.set_viewport_size({"width":390, "height":720})
             field = page.get_by_role("textbox", name="消息内容")

@@ -10,7 +10,7 @@ enum MiniMeetingVideoContractTest {
                                host: host, port: port, path: path, expectedPort: expectedPort)
   }
 
-  static func main() {
+  static func main() throws {
     precondition(MiniMeetingVideoSource(rawValue: "monitor") == .monitor)
     precondition(MiniMeetingVideoSource(rawValue: "window") == .window)
     precondition(MiniMeetingVideoSource(rawValue: "browser") == nil)
@@ -42,12 +42,35 @@ enum MiniMeetingVideoContractTest {
       precondition(contract.allowed == base && contract.required == base)
       precondition(!contract.allowed.contains("source"))
     }
-    let reveal = miniMeetingMessageKeys(name: "meetingFiles", action: "reveal")!
-    precondition(reveal.required == base.union(["ext"]))
-    precondition(reveal.allowed == reveal.required)
+    for action in ["reveal", "save"] {
+      let files = miniMeetingMessageKeys(name: "meetingFiles", action: action)!
+      precondition(files.required == base.union(["ext"]))
+      precondition(files.allowed == files.required)
+    }
     precondition(miniMeetingMessageKeys(name: "meetingVideo", action: "unknown") == nil)
     precondition(miniMeetingMessageKeys(name: "other", action: "choose") == nil)
     print("PASS Mini meeting source preference, filter style and strict message keys")
+
+    let files = FileManager.default
+    let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try files.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? files.removeItem(at: folder) }
+    let source = folder.appendingPathComponent("recording.mp4"), saved = folder.appendingPathComponent("export.mp4")
+    let sample = Data("original recording".utf8)
+    try sample.write(to: source)
+    try miniMeetingSaveCopy(from: source, to: saved)
+    precondition((try? Data(contentsOf: saved)) == sample)
+    try Data("old export".utf8).write(to: saved)
+    try miniMeetingSaveCopy(from: source, to: saved)
+    try miniMeetingSaveCopy(from: source, to: source)
+    precondition((try? Data(contentsOf: source)) == sample && (try? Data(contentsOf: saved)) == sample)
+    do {
+      try miniMeetingSaveCopy(from: folder.appendingPathComponent("missing.mp4"), to: saved)
+      preconditionFailure("missing input must fail")
+    } catch {
+      precondition((try? Data(contentsOf: saved)) == sample)
+    }
+    print("PASS Mini exports the existing MP4 and preserves both files on failure")
 
     // meetingWindow projection: exactly {action:"recording", on:Bool} from the loopback main frame.
     precondition(windowRecording(["action": "recording", "on": true]) == true)

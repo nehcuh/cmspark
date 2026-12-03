@@ -32,20 +32,6 @@ using System.Windows.Threading;
 using PathShape = System.Windows.Shapes.Path;
 
 namespace CMspark.Mini {
-class ChatHistory : ScrollViewer {
-    public string PlainText = "";
-    protected override AutomationPeer OnCreateAutomationPeer() { return new HistoryPeer(this); }
-    class HistoryPeer : ScrollViewerAutomationPeer, IValueProvider {
-        readonly ChatHistory log;
-        public HistoryPeer(ChatHistory log) : base(log) { this.log = log; }
-        public override object GetPattern(PatternInterface pattern) {
-            return pattern == PatternInterface.Value ? this : base.GetPattern(pattern);
-        }
-        public bool IsReadOnly { get { return true; } }
-        public string Value { get { return log.PlainText; } }
-        public void SetValue(string value) { throw new InvalidOperationException("Read-only conversation"); }
-    }
-}
 class OrbButton : Button {
     public Action<bool> Open;
     public Func<bool> Expanded;
@@ -117,21 +103,9 @@ public class OrbWindow : Window {
     readonly TextBlock branchLabel = new TextBlock();
     readonly OrbButton orb = new OrbButton();
     readonly DispatcherTimer hold = new DispatcherTimer();
-    readonly Border chatCard = new Border();
-    readonly TextBox draft = new TextBox();
-    readonly ChatHistory history = new ChatHistory();
-    readonly StackPanel messages = new StackPanel();
-    readonly TextBlock placeholder = new TextBlock();
-    readonly StackPanel welcome = new StackPanel();
-    readonly Button send = new Button();
-    readonly TextBlock chatStatus = new TextBlock();
-    readonly DockPanel statusRow = new DockPanel();
-    readonly List<string> turns = new List<string>();
     readonly Popup notice = new Popup();
     readonly DispatcherTimer noticeTimer = new DispatcherTimer();
     readonly TextBlock noticeText = new TextBlock();
-    string pending;
-    bool chatting;
     bool temporary = Environment.GetEnvironmentVariable("CMSPARK_MINI_TEMPORARY") == "1";
     readonly string positionFile = Environment.GetEnvironmentVariable("CMSPARK_MINI_POSITION_FILE");
     IntPtr handle;
@@ -146,7 +120,6 @@ public class OrbWindow : Window {
     static Brush OnAccent { get { return Theme("#FFFFFF", SystemColors.HighlightTextBrush); } }
     static Brush Paper { get { return Theme("#FBF8FF", SystemColors.WindowBrush); } }
     static Brush TextInk { get { return Theme("#201C35", SystemColors.WindowTextBrush); } }
-    static Brush Muted { get { return Theme("#514F68", SystemColors.WindowTextBrush); } }
     static Brush Outline { get { return Theme("#B1ADD1", SystemColors.WindowTextBrush); } }
     static SolidColorBrush Ink(string value) {
         SolidColorBrush brush;
@@ -233,9 +206,7 @@ public class OrbWindow : Window {
         AutomationProperties.SetName(orb, "CMspark Mini");
         AutomationProperties.SetHelpText(orb, "Enter、空格或菜单键打开操作，方向键选择，Esc 返回。");
         orb.Click += delegate {
-            if (chatting)
-                CloseChat();
-            else if (!menu)
+            if (!menu)
                 OpenMenu(true);
             else
                 CloseMenu();
@@ -312,7 +283,7 @@ public class OrbWindow : Window {
         AutomationProperties.SetAutomationId(el, id);
         AutomationProperties.SetName(el, label);
     }
-    static void ChatButton(Button b, string label, string id) {
+    static void NoticeButton(Button b, string label, string id) {
         b.Content = label;
         b.Template = Pill(12);
         b.Height = 30;
@@ -323,90 +294,6 @@ public class OrbWindow : Window {
         b.BorderBrush = Outline;
         b.BorderThickness = new Thickness(1);
         Accessible(b, id, label);
-    }
-    void MakeChat() {
-        chatCard.CornerRadius = new CornerRadius(22, 22, 12, 22);
-        chatCard.Background = Paper; chatCard.BorderThickness = new Thickness(1); chatCard.BorderBrush = Outline;
-        chatCard.Visibility = Visibility.Collapsed;
-        var grid = new Grid(); chatCard.Child = grid;
-        foreach (var h in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
-            grid.RowDefinitions.Add(new RowDefinition { Height = h });
-        var header = new DockPanel();
-        var head = new Border { Child = header, CornerRadius = new CornerRadius(21, 21, 0, 0), Height = 47,
-                                Background = Theme("#EDE9FF", SystemColors.ControlBrush), Padding = new Thickness(12, 7, 12, 7) };
-        grid.Children.Add(head);
-        var close = new Button(); ChatButton(close, "收起", "MiniChatClose");
-        close.Content = "⌄"; close.FontSize = 18; close.Width = close.MinWidth = 29; close.Height = 29; close.ToolTip = "收起快速对话";
-        DockPanel.SetDock(close, Dock.Right); header.Children.Add(close);
-        close.Click += delegate { CloseChat(); };
-        var badge = new Border { Background = Accent, CornerRadius = new CornerRadius(8), Width = 27, Height = 27,
-                                 Margin = new Thickness(0, 0, 8, 0), Child = BrandMark() };
-        ((Viewbox)badge.Child).Width = ((Viewbox)badge.Child).Height = 18;
-        DockPanel.SetDock(badge, Dock.Left); header.Children.Add(badge);
-        header.Children.Add(new TextBlock { Text = "快速对话", FontSize = 15, FontWeight = FontWeights.SemiBold,
-                                            Foreground = TextInk, VerticalAlignment = VerticalAlignment.Center });
-        history.Content = messages;
-        history.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        history.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-        history.Padding = new Thickness(14, 9, 14, 3);
-        Accessible(history, "MiniChatHistory", "对话记录");
-        Grid.SetRow(history, 1); grid.Children.Add(history);
-        welcome.VerticalAlignment = VerticalAlignment.Center;
-        welcome.HorizontalAlignment = HorizontalAlignment.Center;
-        welcome.IsHitTestVisible = false;
-        var welcomeBadge = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(13, 19, 11, 17),
-                                        HorizontalAlignment = HorizontalAlignment.Center, Background = Accent, Child = BrandMark() };
-        welcome.Children.Add(welcomeBadge);
-        welcome.Children.Add(new TextBlock { Text = "新对话", FontSize = 15, FontWeight = FontWeights.SemiBold,
-            TextAlignment = TextAlignment.Center, Margin = new Thickness(0, 6, 0, 2), Foreground = TextInk });
-        welcome.Children.Add(new TextBlock { Text = "输入问题，按 Enter 发送。", FontSize = 12, Foreground = Muted });
-        Grid.SetRow(welcome, 1); grid.Children.Add(welcome);
-        chatStatus.Foreground = Muted; chatStatus.TextWrapping = TextWrapping.Wrap; chatStatus.FontSize = 12;
-        statusRow.Margin = new Thickness(0, 2, 0, 4);
-        var statusMark = BrandMark(Accent); statusMark.Width = statusMark.Height = 16;
-        statusMark.Margin = new Thickness(0, 0, 7, 0); statusMark.VerticalAlignment = VerticalAlignment.Top;
-        DockPanel.SetDock(statusMark, Dock.Left); statusRow.Children.Add(statusMark); statusRow.Children.Add(chatStatus);
-        AutomationProperties.SetLiveSetting(chatStatus, AutomationLiveSetting.Polite);
-        Accessible(chatStatus, "MiniChatStatus", "发送状态");
-        statusRow.Visibility = Visibility.Collapsed;
-        messages.Children.Add(statusRow);
-        var footer = new StackPanel();
-        var composer = new Border { Child = footer, Background = Theme("#EFEDF6", SystemColors.WindowBrush),
-            BorderBrush = Outline, BorderThickness = new Thickness(1), Padding = new Thickness(10, 5, 7, 5),
-            CornerRadius = new CornerRadius(16, 16, 9, 16), Margin = new Thickness(12, 1, 12, 11) };
-        Grid.SetRow(composer, 2); grid.Children.Add(composer);
-        var input = new Grid(); footer.Children.Add(input);
-        draft.TextWrapping = TextWrapping.Wrap; draft.VerticalContentAlignment = VerticalAlignment.Center;
-        draft.AcceptsReturn = true; draft.MinHeight = 25; draft.MaxHeight = 65; draft.MaxLength = 4000;
-        draft.Background = Brushes.Transparent; draft.Foreground = TextInk; draft.BorderThickness = new Thickness(0);
-        draft.VerticalScrollBarVisibility = ScrollBarVisibility.Auto; draft.Padding = new Thickness(1);
-        Accessible(draft, "MiniChatInput", "消息"); input.Children.Add(draft);
-        placeholder.Text = "输入消息…"; placeholder.FontSize = 13; placeholder.Foreground = Muted;
-        placeholder.VerticalAlignment = VerticalAlignment.Center; placeholder.IsHitTestVisible = false; placeholder.Margin = new Thickness(3, 0, 0, 0);
-        input.Children.Add(placeholder);
-        draft.GotKeyboardFocus += delegate { composer.BorderBrush = Accent; };
-        draft.LostKeyboardFocus += delegate { composer.BorderBrush = Outline; };
-        var controls = new DockPanel(); footer.Children.Add(controls);
-        ChatButton(send, "发送", "MiniChatSend"); send.Content = "↑"; send.FontSize = 17; send.ToolTip = "发送";
-        send.Width = send.MinWidth = 33; send.Height = 27; send.Template = Pill(new CornerRadius(10, 6, 10, 6));
-        DockPanel.SetDock(send, Dock.Right); controls.Children.Add(send);
-        controls.Children.Add(new TextBlock { Text = "Shift + Enter 换行", FontSize = 11, Foreground = Muted,
-                                             VerticalAlignment = VerticalAlignment.Center });
-        send.Click += delegate {
-            Submit();
-        };
-        draft.TextChanged += delegate {
-            SendState();
-        };
-        draft.PreviewKeyDown += delegate(object o, KeyEventArgs e) {
-            if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None) {
-                e.Handled = true;
-                Submit();
-            }
-        };
-        Panel.SetZIndex(chatCard, 6);
-        scene.Children.Add(chatCard);
-        SendState();
     }
     void MakeNotice() {
         notice.PlacementTarget = orb;
@@ -420,7 +307,7 @@ public class OrbWindow : Window {
         border.Child = row;
         notice.Child = border;
         var close = new Button();
-        ChatButton(close, "关闭", "MiniNoticeClose");
+        NoticeButton(close, "关闭", "MiniNoticeClose");
         close.Margin = new Thickness(8, 0, 0, 0);
         DockPanel.SetDock(close, Dock.Right);
         row.Children.Add(close);
@@ -450,98 +337,6 @@ public class OrbWindow : Window {
             return null;
         }
     }
-    void SendState() {
-        send.IsEnabled = pending == null && !String.IsNullOrWhiteSpace(draft.Text);
-        send.Background = send.IsEnabled ? Accent : Theme("#E0DDEB", SystemColors.ControlBrush);
-        send.Foreground = send.IsEnabled ? OnAccent : Theme("#665F76", SystemColors.GrayTextBrush);
-        send.BorderBrush = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : send.Background;
-        placeholder.Visibility = draft.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-    void ShowHistory() {
-        history.PlainText = String.Join("\r\n\r\n", turns.ToArray()) +
-            (pending == null ? "" : (turns.Count > 0 ? "\r\n\r\n" : "") + "我\r\n" + pending);
-        welcome.Visibility = turns.Count == 0 && pending == null && chatStatus.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        messages.Children.Clear();
-        for (int i = 0; i < turns.Count + (pending == null ? 0 : 1); i++) {
-            bool mine = i % 2 == 0;
-            string text = i == turns.Count ? pending : turns[i].Substring(turns[i].IndexOf('\n') + 1);
-            var message = new TextBox { Text = text, TextWrapping = TextWrapping.Wrap, IsReadOnly = true, IsReadOnlyCaretVisible = false,
-                IsTabStop = false, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Foreground = TextInk,
-                FontSize = 13, Padding = new Thickness(0), AcceptsReturn = true };
-            AutomationProperties.SetName(message, mine ? "我的消息" : "CMspark 回复");
-            if (!mine) messages.Children.Add(new TextBlock { Text = "CMspark", Foreground = Muted, FontSize = 11 });
-            var bubble = new Border { Child = message, HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Stretch,
-                MaxWidth = mine ? 273 : Double.PositiveInfinity, Background = mine ? Theme("#E7E1FF", SystemColors.ControlBrush) : Brushes.Transparent,
-                Padding = mine ? new Thickness(9, 5, 9, 5) : new Thickness(0, 2, 0, 0), Margin = new Thickness(0, 2, 0, 8),
-                CornerRadius = new CornerRadius(13, 13, 4, 13) };
-            messages.Children.Add(bubble);
-        }
-        statusRow.Visibility = chatStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        messages.Children.Add(statusRow);
-        history.ScrollToEnd();
-    }
-    void Submit() {
-        if (!chatting || pending != null || String.IsNullOrWhiteSpace(draft.Text) || draft.Text.Length > 4000)
-            return;
-        pending = draft.Text;
-        draft.IsReadOnly = true;
-        draft.Clear();
-        chatStatus.Text = "正在回复…";
-        SendState();
-        ShowHistory();
-        Emit("say:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(pending)));
-    }
-    void Reply(string value, bool error) {
-        if (pending == null || value.Length > 1048576)
-            return;
-        string content = Decode(value);
-        if (content == null)
-            return;
-        if (error) {
-            draft.Text = pending;
-            chatStatus.Text = content.Length == 0 ? "发送失败，请重试。" : content;
-        } else {
-            turns.Add("我\r\n" + pending);
-            turns.Add("CMspark\r\n" + content);
-            while (turns.Count > 24)
-                turns.RemoveRange(0, 2);
-            chatStatus.Text = "";
-            draft.Clear();
-        }
-        pending = null;
-        draft.IsReadOnly = false;
-        SendState();
-        ShowHistory();
-        if (chatting)
-            draft.Focus();
-    }
-    void OpenChat() {
-        ClearNotice();
-        menu = sub = false;
-        hot = null;
-        chatting = true;
-        LayoutHost();
-        Activate();
-        draft.Focus();
-        Emit("action:chat");
-    }
-    void CloseChat() {
-        if (!chatting)
-            return;
-        chatting = false;
-        if (pending != null) {
-            draft.Text = pending;
-            pending = null;
-            draft.IsReadOnly = false;
-            chatStatus.Text = "";
-            ShowHistory();
-            SendState();
-            Emit("chat-close");
-        }
-        LayoutHost();
-        orb.Focus();
-        HideWhenIdle();
-    }
     OrbWindow() {
         Title = "CMspark Mini";
         Width = Height = Radius * 2;
@@ -556,7 +351,6 @@ public class OrbWindow : Window {
         SizeToContent = SizeToContent.Manual;
         Content = scene;
         MakeOrb();
-        MakeChat();
         MakeNotice();
         for (int i = 0; i < Keys.Length; i++)
             MakeAction(i);
@@ -577,7 +371,7 @@ public class OrbWindow : Window {
             hold.Stop();
             if (down && !moving) {
                 ResetGesture();
-                OpenChat();
+                RunAction("chat");
             }
         };
         PreviewMouseMove += OnMove;
@@ -683,12 +477,8 @@ public class OrbWindow : Window {
             double availableW = (work.Right - work.Left) / scale, availableH = (work.Bottom - work.Top) / scale;
             int sx = anchor.X - work.Left < work.Right - anchor.X ? 1 : -1,
                 sy = anchor.Y - work.Top < work.Bottom - anchor.Y ? 1 : -1;
-            double w = chatting ? Math.Min(366, availableW)
-                       : menu   ? Math.Min(MenuWidth, availableW)
-                                : 2 * Radius,
-                   h = chatting ? Math.Min(363, availableH)
-                       : menu   ? Math.Min(MenuHeight, availableH)
-                                : 2 * Radius;
+            double w = menu ? Math.Min(MenuWidth, availableW) : 2 * Radius,
+                   h = menu ? Math.Min(MenuHeight, availableH) : 2 * Radius;
             double anchorMargin = (menu ? MenuMargin : Radius) * scale;
             // Resolve the physical HWND box first. Deriving DIPs from independently rounded
             // edges can otherwise clip the 46 DIP orb by half a pixel or cross the work area.
@@ -703,14 +493,6 @@ public class OrbWindow : Window {
                                   OrbCenterDip(anchor.Y, top, hostH, scale));
             Canvas.SetLeft(orb, orbCenter.X - OrbSize / 2);
             Canvas.SetTop(orb, orbCenter.Y - OrbSize / 2);
-            chatCard.Visibility = chatting ? Visibility.Visible : Visibility.Collapsed;
-            if (chatting) {
-                chatCard.Width = Width - 4;
-                double y = sy > 0 ? orbCenter.Y + Radius + 2 : 2;
-                chatCard.Height = Math.Max(1, sy > 0 ? Height - y - 2 : orbCenter.Y - Radius - 4);
-                Canvas.SetLeft(chatCard, 2);
-                Canvas.SetTop(chatCard, y);
-            }
             if (menu) {
                 branchLabel.Text = sx > 0 ? "截图  ›" : "‹  截图";
                 SetCenter("chat", 113, 7, sx, sy);
@@ -798,8 +580,6 @@ public class OrbWindow : Window {
     }
     void OpenMenu(bool focus) {
         ClearNotice();
-        if (chatting)
-            CloseChat();
         menu = true;
         LayoutHost();
         if (focus) {
@@ -816,7 +596,7 @@ public class OrbWindow : Window {
     void HideWhenIdle() {
         if (temporary)
             Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate {
-                if (temporary && !menu && !chatting && !down)
+                if (temporary && !menu && !down)
                     Hide();
             }));
     }
@@ -833,10 +613,7 @@ public class OrbWindow : Window {
             RunAction(key);
     }
     void RunAction(string key, int seconds = 0) {
-        if (key == "chat") {
-            OpenChat();
-            return;
-        }
+        ClearNotice();
         CloseMenu();
         if (Array.IndexOf(Leaves, key) >= 0)
             Hide();
@@ -851,10 +628,6 @@ public class OrbWindow : Window {
     }
     void BeginGesture(object sender, MouseButtonEventArgs e) {
         e.Handled = true;
-        if (chatting) {
-            CloseChat();
-            return;
-        }
         if (menu) {
             CloseMenu();
             return;
@@ -901,13 +674,6 @@ public class OrbWindow : Window {
         else OpenMenu(true);
     }
     void OnKey(object s, KeyEventArgs e) {
-        if (chatting) {
-            if (e.Key == Key.Escape) {
-                e.Handled = true;
-                CloseChat();
-            }
-            return;
-        }
         if (e.Key == Key.Escape) {
             e.Handled = true;
             if (down) {
@@ -972,20 +738,15 @@ public class OrbWindow : Window {
                 return;
             ResetGesture();
             ClearNotice();
-            if (key == "chat" || key == "shot" || key == "summon") {
+            if (key == "shot" || key == "summon") {
                 if (!IsVisible)
                     Show();
-                if (key == "chat")
-                    OpenChat();
-                else {
-                    sub = false;
-                    hot = null;
-                    OpenMenu(true);
-                    if (key == "shot")
-                        Choose("shot");
-                }
+                sub = false;
+                hot = null;
+                OpenMenu(true);
+                if (key == "shot")
+                    Choose("shot");
             } else {
-                CloseChat();
                 RunAction(key);
             }
             return;
@@ -1004,15 +765,9 @@ public class OrbWindow : Window {
             noticeTimer.Start();
             return;
         }
-        if (command != null && (command.StartsWith("reply:", StringComparison.Ordinal) ||
-                                command.StartsWith("error:", StringComparison.Ordinal))) {
-            Reply(command.Substring(6), command[0] == 'e');
-            return;
-        }
         if (command == "hide") {
             ClearNotice();
             ResetGesture();
-            CloseChat();
             CloseMenu();
             Hide();
         } else if (command == "show") {

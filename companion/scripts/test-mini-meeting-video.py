@@ -10,7 +10,7 @@ import tempfile
 import time
 import wave
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 # Owned microphone and tab imagery/tones keep the fixture independent of installed devices.
@@ -181,8 +181,24 @@ def main():
                     and abs(result["seeked"] - result["target"]) < 0.15
                 ), result
                 playback_seconds[tag] = result["duration"]
+                entry = player.locator("..")
+                if tag == "video":
+                    expect(player).to_have_attribute("controlslist", "nodownload")
+                    trigger = entry.get_by_role("button", name="下载录屏")
+                    trigger.focus()
+                    page.keyboard.press("Enter")
+                    dialog = page.get_by_role("dialog", name="选择录屏下载格式")
+                    expect(dialog.get_by_role("button", name="原格式（WebM）")).to_be_focused()
+                    expect(dialog.get_by_role("button", name="MP4（H.264/AAC）")).to_be_enabled()
+                    page.keyboard.press("Escape")
+                    expect(trigger).to_be_focused()
+                    expect(entry.locator("a[download]")).to_have_count(0)
+                    trigger.click()
                 with page.expect_download() as event:
-                    player.locator("..").locator("a").click()
+                    if tag == "video":
+                        dialog.get_by_role("button", name="原格式（WebM）").click()
+                    else:
+                        entry.get_by_role("link", name="下载文件").click()
                 saved = data / (tag + ".copy")
                 event.value.save_as(saved)
                 original = next(
@@ -194,6 +210,31 @@ def main():
                     saved.read_bytes() == original.read_bytes()
                     and saved.stat().st_size > 1000
                 )
+                if tag == "video":
+                    page.evaluate("Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true})")
+                    trigger.click()
+                    with page.expect_download(timeout=30000) as exported:
+                        dialog.get_by_role("button", name="MP4（H.264/AAC）").click()
+                    exported.value.save_as(data / "video.mp4")
+                    assert exported.value.failure() is None and (data / "video.mp4").read_bytes()[4:8] == b"ftyp"
+            # Native Mini saves an existing MP4 through NSSavePanel. Exercise its web bridge contract.
+            native_original = original.with_suffix(".mp4")
+            native_original.write_bytes((data / "video.mp4").read_bytes())
+            page.add_init_script("""window.nativeSaves=[];window.webkit={messageHandlers:{meetingFiles:{
+                postMessage:async message=>{window.nativeSaves.push(message);return window.nativeSaves.length>1}
+            }}}""")
+            page.reload()
+            page.locator("#meetingHistToggle").click()
+            page.locator("#meetingHistList button").first.click()
+            native = page.locator("#meetingRecordings details").filter(has_text="会议视频 · MP4")
+            native.locator("summary").click()
+            for result in ["已取消导出", "MP4 已保存"]:
+                native.get_by_role("button", name="下载录屏").click()
+                expect(dialog.get_by_role("button")).to_have_count(2)
+                dialog.get_by_role("button", name="原格式（MP4）").click()
+                expect(native.get_by_role("status")).to_have_text(result)
+            request = dict(action="save", meeting=native_original.parent.parent.name, capture=native_original.stem, ext="mp4")
+            assert page.evaluate("window.nativeSaves") == [request,request]
             with wave.open(str(data / "audio.copy")) as wav:
                 rate = wav.getframerate()
                 wav.setpos(rate)
@@ -229,9 +270,10 @@ def main():
         except Exception:
             if "page" in locals() and not page.is_closed():
                 print(
-                    "Mini status:",
-                    page.locator("#meetingHint").text_content(),
-                    page.locator("#meetingWorkflowStatus").text_content(),
+                    "Mini status:", page.url,
+                    page.locator("#meetingHint").all_text_contents(),
+                    page.locator("#meetingWorkflowStatus").all_text_contents(),
+                    page.locator("#meetingRecordings [role=status]").all_text_contents(),
                 )
             raise
         finally:

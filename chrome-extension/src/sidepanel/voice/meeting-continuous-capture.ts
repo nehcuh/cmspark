@@ -1,4 +1,4 @@
-import { MeetingPcmEncoder, type MeetingBlock, type MeetingCredit } from "./meeting-continuous-pcm"
+import { MeetingPcmEncoder, validateMeetingCredit, type MeetingBlock, type MeetingCredit } from "./meeting-continuous-pcm"
 import { MEETING_PCM_WORKLET_JS } from "./meeting-pcm-worklet-generated"
 
 export { meetingChapters, linkMeetingQuotes, turnTime } from "./meeting-chapters"
@@ -42,6 +42,8 @@ export function createMeetingContinuousCapture(options: MeetingCaptureOptions) {
   let stopPromise: Promise<void> | null = null
   let deadline: ReturnType<typeof setTimeout> | null = null, idle: ReturnType<typeof setTimeout> | null = null
   const inflight = new Map<number, Promise<void>>()
+  const waitingCredits = new Map<number, MeetingCredit>()
+  let grantedThrough = 0, acknowledgedBlocks = 0
   const stoppedTracks = new Set<MediaStreamTrack>()
   const identity = { queue_contract: 1, sessionId: options.captureId, capture_epoch: options.epoch }
   const request = (type: string, fields: Record<string, unknown> = {}) => {
@@ -72,8 +74,26 @@ export function createMeetingContinuousCapture(options: MeetingCaptureOptions) {
   }
   function credits(value: MeetingCredit[]) {
     if (!startConfirmed) return
-    if (worklet) worklet.port.postMessage({ type: "credits", credits: value })
-    else encoder?.grant(value)
+    // A status can advertise server reservations before the corresponding
+    // chunk replies have freed any of the eight local transport slots.
+    for (const credit of value) {
+      validateMeetingCredit(credit)
+      if (credit.credit_id <= grantedThrough) continue
+      const old = waitingCredits.get(credit.credit_id)
+      if (old && old.max_frames !== credit.max_frames) throw new Error("queue_protocol_error")
+      waitingCredits.set(credit.credit_id, credit)
+      if (waitingCredits.size > 8) throw new Error("queue_protocol_error")
+    }
+    const ready: MeetingCredit[] = []
+    while (grantedThrough < acknowledgedBlocks + 8) {
+      const next = waitingCredits.get(grantedThrough + 1)
+      if (!next) break
+      waitingCredits.delete(++grantedThrough)
+      ready.push(next)
+    }
+    if (!ready.length) return
+    if (worklet) worklet.port.postMessage({ type: "credits", credits: ready })
+    else encoder?.grant(ready)
   }
   function handleStatus(status: any) {
     if (!matches(status) || ended) return
@@ -94,6 +114,7 @@ export function createMeetingContinuousCapture(options: MeetingCaptureOptions) {
       frame_count: value.frame_count, data: b64(value.pcm) }).then(ack => {
       if (!matches(ack) || ack.type !== "meeting.capture.status" || ack.credit_id !== value.credit_id || ack.accepted_through !== value.sample_offset + value.frame_count) throw new Error("queue_protocol_error")
       inflight.delete(value.credit_id)
+      acknowledgedBlocks++
       handleStatus(ack)
     }).catch(() => {
       if (ended || silent) return

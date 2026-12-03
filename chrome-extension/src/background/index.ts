@@ -83,11 +83,14 @@ import {
 } from "./cockpit-focus-policy"
 
 import { createMiniRelay, miniPagePath } from "./mini-actions"
+import { createRecordingReader, registerMeetingPlayback } from "./meeting-recording-playback"
 import { MINI_PRIVATE_PORT } from "../utils/mini-request"
 
 const miniRelay = createMiniRelay()
 const desktopBrowserPeer = createDesktopBrowserPeerHandler()
 let wsClient: WSClient
+const recordingReader = createRecordingReader(frame => wsClient?.getState() === "connected" && wsClient.send(frame))
+registerMeetingPlayback(recordingReader.open)
 const meetingVisualRelay = createMeetingVisualRelay()
 const cockpitNativeRelay = createCockpitNativeRelay(() => {
   const current = wsClient?.desktopBrowserConnectionCurrent() ?? (() => false)
@@ -318,6 +321,7 @@ function init() {
     onMessage: handleCompanionMessage,
     onStateChange: handleStateChange,
     onConnectionLost: () => {
+      recordingReader.disconnect()
       desktopBrowserPeer.reset()
       browserBridge?.clearInteractiveSnapshots()
       terminalRelay?.handleConnectionLost()
@@ -426,6 +430,7 @@ async function handleCompanionMessage(msg: any) {
     void removeMeetingRecordings(msg.id).catch(() => {})
   }
   if (miniRelay.receive(msg)) return
+  if (recordingReader.receive(msg)) return
   if (meetingVisualRelay.receive(msg)) return
   if (cockpitNativeRelay.receive(msg)) return
   if (msg.type === "desktop.browser.peer.cancel") {desktopBrowserPeer.cancel(msg);return}
@@ -795,6 +800,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "model.center.get":
       case "model.center.save":
       case "meeting.save_minutes":
+      case "meeting.recordings.list":
       case "meeting.prepare_assist":
       case "meeting.assist":
       case "meeting.translation.list":

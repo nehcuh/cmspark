@@ -9,6 +9,7 @@ import { readBody } from "./http-body"
 import { isSafeMeetingId } from "./meeting/meeting-paths"
 import { findAvailablePort, forbidden, hostOk, parseQuery } from "./loopback-http"
 import { SUMMONER_MEETING_MEDIA_JS } from "./summoner/meeting-media"
+import { MEETING_EXPORT_WORKER_JS, MEETING_MP4_JS } from "./summoner/meeting-mp4-generated"
 import { meetingVideoUpload } from "./summoner/meeting-video-upload"
 import { serveMeetingRecordings } from "./summoner/meeting-recording-http"
 import * as http from "http"
@@ -753,7 +754,7 @@ async function handleRequest(
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "Content-Security-Policy":
-          `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; media-src 'self'; connect-src 'self'`,
+          `default-src 'none'; script-src 'nonce-${nonce}'; worker-src http://127.0.0.1:${port}/meeting-export-worker.js http://localhost:${port}/meeting-export-worker.js; style-src 'unsafe-inline'; img-src data:; media-src 'self'; connect-src 'self'`,
       })
       let cruise = "每次确认"
       try {
@@ -771,6 +772,12 @@ async function handleRequest(
 
     if (pathOnly === "/api/health" && req.method === "GET") {
       jsonResponse(res, { status: "ok", uptime: process.uptime() })
+      return
+    }
+
+    if ((pathOnly === "/meeting-mp4-export.js" || pathOnly === "/meeting-export-worker.js") && req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store" })
+      res.end(pathOnly === "/meeting-export-worker.js" ? MEETING_EXPORT_WORKER_JS : MEETING_MP4_JS)
       return
     }
 

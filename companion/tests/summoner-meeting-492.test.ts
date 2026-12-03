@@ -170,6 +170,66 @@ test("native minutes UI says generation may take 1–3 minutes while the request
   assert.match(context.$("meetingHint").textContent, /AI 纪要草稿/)
 })
 
+test("Mini reconciles a lost minutes reply and reopens the saved result on retry without sending materials again", async () => {
+  for (const savedAtReadback of [false, true]) {
+    let generations = 0, confirmations = 0, reads = 0, committed = false
+    const id = "mtg_retry_minutes"
+    const meeting = () => ({ id, status: committed ? "done" : "generating", reference_notes: "", reference_name: "",
+      minutes: committed ? { raw_md: "已保存的草稿", revision: "revision", stale: false, include_visual: true } : null })
+    const context = workflowContext(async route => {
+      if (route === "/api/meeting/reference") return { meeting: meeting() }
+      if (route === "/api/meeting/minutes/prepare") return { consent_token: "token", material: {} }
+      if (route === "/api/meeting/minutes") {
+        generations++
+        committed = savedAtReadback
+        throw new Error("lost response")
+      }
+      if (route === "/api/meeting?id=" + id) { reads++; return { meeting: meeting() } }
+      throw new Error("unexpected request " + route)
+    })
+    context.lastMeetingId = id
+    context.meetingAck = context.voiceAck = true
+    context.endMeetingCapture = async () => {}
+    context.confirmMeetingMinutes = async () => { confirmations++; return true }
+    let rendered = ""
+    context.displayMeetingMinutes = (md: string) => { rendered = md }
+    await vm.runInContext("requestMeetingMinutes()", context)
+    assert.equal(reads, 1)
+    if (!savedAtReadback) {
+      assert.match(context.$("meetingHint").textContent, /未收到生成结果/)
+      committed = true
+      await vm.runInContext("requestMeetingMinutes()", context)
+    }
+    assert.equal(rendered, "已保存的草稿")
+    assert.equal(context.$("meetingMinutesBtn").textContent, "纪要已是最新")
+    assert.equal(generations, 1)
+    assert.equal(confirmations, 1)
+  }
+})
+
+test("Mini shows the backend reason or missing minutes body and keeps generation available", async () => {
+  for (const [reply, message] of [
+    [{ type: "meeting.error", code: "llm_timeout", message: "模型超时，请稍后重试" }, "模型超时，请稍后重试"],
+    [{ type: "meeting.minutes_result", minutes: {} }, "纪要生成失败：未返回正文"],
+  ] as const) {
+    const context = workflowContext(async route => {
+      if (route === "/api/meeting/minutes/prepare") return { material: {}, consent_token: "token" }
+      if (route === "/api/meeting/minutes") return reply
+      assert.fail("unexpected request " + route)
+    })
+    context.lastMeetingId = "mtg_fixture"
+    context.meetingAck = context.voiceAck = true
+    context.endMeetingCapture = async () => {}
+    context.saveMeetingReference = async () => ({ reference_notes: "", reference_name: "" })
+    context.confirmMeetingMinutes = async () => true
+    context.displayMeetingMinutes = () => assert.fail("no draft was returned")
+    await vm.runInContext("requestMeetingMinutes()", context)
+    assert.equal(context.$("meetingHint").textContent, message)
+    assert.equal(context.$("meetingWorkflowStatus").textContent, message)
+    assert.equal(context.$("meetingMinutesBtn").disabled, false)
+  }
+})
+
 test("native minutes checkbox flows the same include_visual snapshot through prepare and generate", async () => {
   const calls: { path: string; body: any }[] = []
   const context = workflowContext(async (path, options) => {

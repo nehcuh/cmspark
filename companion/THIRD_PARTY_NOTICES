@@ -5,6 +5,11 @@ Chinese transcript conversion: opencc-js 1.4.2 (MIT) and opencc-data dictionarie
 (Apache-2.0). The upstream copyright and license notices accompany the bundle
 under licenses/opencc-js/.
 
+Meeting video export uses Mediabunny 1.66.5 (MPL-2.0), copyright (c) 2026-present,
+Vanilagy and contributors. Its TypeScript source and license are available at
+https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.5.tgz and the extension
+includes the complete license in chrome-extension/licenses/mediabunny.txt.
+
 Office compatibility runtime (#611)
 Package: @deepseek-ai/libreoffice-kit 0.1.5
 Source: https://github.com/deepseek-ai/dsh-libreoffice-kit

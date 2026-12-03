@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import ScreenCaptureKit
+import UniformTypeIdentifiers
 import WebKit
 
 enum MiniMeetingVideoSource: String {
@@ -30,13 +31,31 @@ func miniMeetingRequestedSource(_ value: String?) -> MiniMeetingVideoSource? {
 func miniMeetingMessageKeys(name: String, action: String) -> (allowed: Set<String>, required: Set<String>)? {
   let base: Set<String> = ["action", "meeting", "capture"]
   switch (name, action) {
-  case ("meetingFiles", "reveal"):
+  case ("meetingFiles", "reveal"), ("meetingFiles", "save"):
     let keys = base.union(["ext"]); return (keys, keys)
   case ("meetingVideo", "choose"):
     return (base.union(["source"]), base)
   case ("meetingVideo", "start"), ("meetingVideo", "stop"):
     return (base, base)
   default: return nil
+  }
+}
+
+// A confirmed replacement must leave the previous file intact if copying fails.
+func miniMeetingSaveCopy(from source: URL, to destination: URL) throws {
+  let files = FileManager.default
+  if source.resolvingSymlinksInPath().standardizedFileURL == destination.resolvingSymlinksInPath().standardizedFileURL {
+    return
+  }
+  let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                              appropriateFor: destination, create: true)
+  defer { try? files.removeItem(at: staging) }
+  let copy = staging.appendingPathComponent(source.lastPathComponent)
+  try files.copyItem(at: source, to: copy)
+  if files.fileExists(atPath: destination.path) {
+    _ = try files.replaceItemAt(destination, withItemAt: copy)
+  } else {
+    try files.moveItem(at: copy, to: destination)
   }
 }
 
@@ -141,10 +160,34 @@ final class MiniMeetingFiles: NSObject, WKScriptMessageHandlerWithReply {
       ?? home.appendingPathComponent(".cmspark-agent")
     let meeting = root.appendingPathComponent("meetings").appendingPathComponent(id)
     let directory = meeting.appendingPathComponent("recordings")
-    if message.name == "meetingFiles", action == "reveal", let ext = body["ext"], ["wav", "mp4"].contains(ext) {
-      let file = directory.appendingPathComponent(capture + "." + ext)
-      guard FileManager.default.fileExists(atPath: file.path) else { replyHandler(nil, "录制文件不存在"); return }
-      NSWorkspace.shared.activateFileViewerSelecting([file]); replyHandler(true, nil); return
+    if message.name == "meetingFiles", let ext = body["ext"], ["wav", "mp4"].contains(ext) {
+      let file = root.resolvingSymlinksInPath().appendingPathComponent("meetings")
+        .appendingPathComponent(id).appendingPathComponent("recordings").appendingPathComponent(capture + "." + ext)
+      guard file.resolvingSymlinksInPath().standardizedFileURL == file.standardizedFileURL,
+            (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+        replyHandler(nil, "录制文件不存在"); return
+      }
+      if action == "reveal" {
+        NSWorkspace.shared.activateFileViewerSelecting([file]); replyHandler(true, nil); return
+      }
+      guard action == "save", ext == "mp4", let window = page.window else {
+        replyHandler(nil, "无法导出此录制文件"); return
+      }
+      let panel = NSSavePanel()
+      panel.allowedContentTypes = [.mpeg4Movie]
+      panel.nameFieldStringValue = file.lastPathComponent
+      panel.beginSheetModal(for: window) { response in
+        guard response == .OK, let destination = panel.url else { replyHandler(false, nil); return }
+        DispatchQueue.global(qos: .userInitiated).async {
+          do {
+            try miniMeetingSaveCopy(from: file, to: destination)
+            DispatchQueue.main.async { replyHandler(true, nil) }
+          } catch {
+            DispatchQueue.main.async { replyHandler(nil, error.localizedDescription) }
+          }
+        }
+      }
+      return
     }
     if #available(macOS 15, *), message.name == "meetingVideo", let recorder = video as? MiniMeetingVideo {
       switch action {

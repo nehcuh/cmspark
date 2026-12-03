@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as out:
   assert not submissions
   expect(text).to_be_focused();text.fill('')
 
-  page.get_by_role('button',name='导航',exact=True).click();assert page.locator('.hud.history .list').is_visible()
+  page.get_by_role('button',name='历史对话',exact=True).click();assert page.locator('.hud.history .list').is_visible()
   page.get_by_role('button',name='完成',exact=True).click()
   assert page.locator('#historyOpen').evaluate('(el)=>el===document.activeElement')
   for width,height in [(320,420),(520,620),(360,420),(390,740),(760,740),(1000,800),(1440,900)]:
@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory() as out:
   assert '尚未连接 CMspark 扩展' not in page.locator('#composeList').inner_text()
   page.get_by_role('button',name='对话',exact=True).click()
   page.set_viewport_size({'width':320,'height':480})
-  page.get_by_role('button',name='导航',exact=True).click()
+  page.get_by_role('button',name='历史对话',exact=True).click()
   page.evaluate('window.fixtureEvents.onmessage({data:JSON.stringify({type:"run_status",thread_id:"fixture-1",status:"llm"})})')
   for selector in ['#text','#sendGo','#stopGo']:
    assert page.locator(selector).evaluate('(el)=>{const r=el.getBoundingClientRect();return r.bottom<=innerHeight && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}')
@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory() as out:
   page.keyboard.press('Escape')
   assert not page.locator('#hud').evaluate('(el)=>el.classList.contains("history")')
   page.screenshot(path=str(shots/'summoner-477-narrow.png'))
-  page.get_by_role('button',name='导航',exact=True).click()
+  page.get_by_role('button',name='历史对话',exact=True).click()
   page.set_viewport_size({'width':1000,'height':800});page.keyboard.press('Escape')
   assert page.locator('#newChat').evaluate('(el)=>el===document.activeElement')
   with page.expect_file_chooser():page.get_by_role('button',name='添加附件',exact=True).click()

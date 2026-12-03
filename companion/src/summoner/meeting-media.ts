@@ -1,6 +1,58 @@
+import { MEETING_FORMAT_JS } from "./meeting-mp4-generated"
+
 /** Local recording controls shared by the Mini page and the loopback meeting view. */
-export const SUMMONER_MEETING_MEDIA_JS = String.raw`
+export const SUMMONER_MEETING_MEDIA_JS = MEETING_FORMAT_JS + String.raw`
+  var meetingExportNonce = globalThis.document?.currentScript?.nonce, meetingExportScript, activeMeetingExport;
+  function loadMeetingExport() {
+    if (!meetingExportScript) {
+      meetingExportScript = new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.nonce = meetingExportNonce; script.src = "/meeting-mp4-export.js";
+        script.onload = () => resolve(window.CMsparkMeetingExport);
+        script.onerror = () => { script.remove(); meetingExportScript = null; reject(new Error("无法加载本机 MP4 导出组件。")) };
+        document.head.appendChild(script);
+      });
+    }
+    return meetingExportScript;
+  }
+  function addRecordingDownload(entry, file, src, meeting, bridge) {
+    const button = document.createElement("button"), cancel = document.createElement("button"), status = document.createElement("span");
+    const nativeMp4 = bridge && file.name.endsWith(".mp4");
+    button.type = cancel.type = "button"; button.textContent = "下载录屏"; button.setAttribute("aria-haspopup", "dialog");
+    cancel.textContent = "取消导出"; cancel.hidden = true;
+    status.setAttribute("role","status");
+    entry.append(button, cancel, status);
+    button.onclick = () => {
+      if (activeMeetingExport) { status.textContent = "另一份录制正在导出。"; return }
+      CMsparkRecordingFormat.chooseRecordingFormat(button, file.name, save,
+        () => loadMeetingExport().then(module => module.prepareMeetingMp4()));
+    };
+    async function save(mp4) {
+      if (!mp4 && !nativeMp4) {
+        const link = document.createElement("a");
+        link.href = src + "&download=1"; link.download = file.name;
+        entry.appendChild(link); link.click(); link.remove();
+        status.textContent = "原录屏已交给浏览器保存。"; return;
+      }
+      const controller = activeMeetingExport = new AbortController();
+      button.disabled = true; cancel.hidden = !!nativeMp4;
+      cancel.onclick = () => controller.abort();
+      status.textContent = nativeMp4 ? "正在保存 MP4…" : "正在导出 MP4…";
+      try {
+        if (nativeMp4) {
+          const saved = await bridge.postMessage({action:"save",meeting:meeting,capture:file.name.split(".")[0],ext:"mp4"});
+          status.textContent = saved ? "MP4 已保存" : "已取消导出";
+        } else {
+          await window.CMsparkMeetingExport.exportMeetingMp4({source:src, filename:file.name, bytes:file.bytes,
+            signal:controller.signal, onProgress:p => { status.textContent = "正在导出 MP4 · " + Math.floor(p*100) + "%" }});
+          status.textContent = file.name.endsWith(".partial.webm") ? "已导出已有的部分录屏" : "MP4 导出完成";
+        }
+      } catch (error) { status.textContent = controller.signal.aborted || error?.name === "AbortError" ? "已取消导出" : error?.message || "导出失败，可下载原文件" }
+      finally { if (activeMeetingExport === controller) activeMeetingExport = null; button.disabled = false; cancel.hidden = true }
+    }
+  }
   async function loadRecordingFiles(meeting) {
+    activeMeetingExport?.abort(); activeMeetingExport = null;
     const box = $("meetingRecordings");
     box.replaceChildren(); box.hidden = true;
     if (!meeting) return;
@@ -14,25 +66,28 @@ export const SUMMONER_MEETING_MEDIA_JS = String.raw`
         const ext = file.name.split(".").pop(), video = ext !== "wav";
         const src = base + "&file=" + encodeURIComponent(file.name);
         const entry = document.createElement("details"), label = document.createElement("summary");
-        label.textContent = (file.name.endsWith(".partial.webm") ? "会议视频（部分）" : video ? "会议视频" : "会议录音") + " · " +
+        label.textContent = (file.name.endsWith(".partial.webm") ? "会议视频（部分）" : video ? "会议视频" : "会议录音") +
+          (video ? (ext === "mp4" ? " · MP4" : " · WebM") : "") + " · " +
           new Date(file.started).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"}) + " · " +
           (file.bytes / 1048576).toFixed(1) + " MB";
         entry.appendChild(label);
         const player = document.createElement(video ? "video" : "audio");
         player.controls = true; player.preload = "none"; player.src = src;
+        if (video) player.setAttribute("controlslist", "nodownload");
         player.setAttribute("aria-label", video ? "播放会议视频" : "播放会议录音");
         entry.appendChild(player);
         const bridge = window.webkit?.messageHandlers?.meetingFiles;
-        if (bridge) {
+        if (bridge && (ext === "wav" || ext === "mp4")) {
           const reveal = document.createElement("button");
           reveal.textContent = "在访达中显示";
           reveal.onclick = () => bridge.postMessage({action:"reveal", meeting:meeting, capture:file.name.split(".")[0], ext:ext}).catch(meetingProblem);
           entry.appendChild(reveal);
-        } else {
+        } else if (!video) {
           const link = document.createElement("a");
           link.href = src + "&download=1"; link.download = file.name; link.textContent = "下载文件";
           entry.appendChild(link);
         }
+        if (video) addRecordingDownload(entry, file, src, meeting, bridge);
         box.appendChild(entry);
       }
       box.hidden = false;

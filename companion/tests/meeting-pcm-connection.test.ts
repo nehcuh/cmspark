@@ -11,6 +11,7 @@ import { CompanionClient } from "../src/tray/companion-client"
 import { meetingPcmPong, checkedMeetingPcmReply, projectCaptureStatus } from "../src/voice/meeting-pcm-contract"
 import { createMeeting, deleteMeeting, loadMeeting, startMeetingRecording, endMeetingRecording } from "../src/meeting/meeting-store"
 import { handleMeetingMessage, resolveMeetingId } from "../src/meeting/meeting-handlers"
+import { MEETING_MINUTES_TIMEOUT_MS } from "../src/meeting/minutes-prompt"
 import { handleVoiceSttMessage } from "../src/voice/stt-handlers"
 import { SttSessionService } from "../src/voice/stt-session-service"
 import { DATA_DIR, setVoiceFields } from "../src/config"
@@ -64,11 +65,34 @@ function actualTrayDispatch(): (client: CompanionClient, message: any, observati
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
   const fn = ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "dispatchSummonerWeb")!
   const js = ts.transpileModule(fn.getText(ast) + "\nmodule.exports = dispatchSummonerWeb", { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const context = { module: { exports: {} }, checkedMeetingPcmReply, summonerVoiceRequestTimeout: () => undefined }
+  const context = { module: { exports: {} }, checkedMeetingPcmReply, MEETING_MINUTES_TIMEOUT_MS, summonerVoiceRequestTimeout: () => undefined }
   vm.runInNewContext(js, context)
   return context.module.exports as any
 }
 const captureId = "00000000-0000-4000-8000-000000000494"
+
+test("Mini tray relays slow minutes and the backend deadline before the HTTP deadline", async t => {
+  let finish!: (reply: any) => void
+  const { client, connect } = setup(msg => msg.type === "meeting.generate_minutes"
+    ? new Promise(resolve => { finish = resolve }) : Promise.resolve(null))
+  try {
+    await connect()
+    const dispatch = actualTrayDispatch()
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    for (const [elapsed, reply] of [
+      [143_940, { type: "meeting.minutes_result", minutes: { raw_md: "fixture" } }],
+      [MEETING_MINUTES_TIMEOUT_MS, { type: "meeting.error", code: "llm_timeout", message: "model deadline" }],
+    ] as const) {
+      const pending = dispatch(client, { type: "meeting.generate_minutes", id: "mtg_slow" })
+      t.mock.timers.tick(elapsed)
+      finish(reply)
+      assert.equal((await pending).type, reply.type)
+    }
+    const dropped = dispatch(client, { type: "meeting.generate_minutes", id: "mtg_dropped" })
+    t.mock.timers.tick(190_000 - 1)
+    await assert.rejects(dropped, /Request timeout/)
+  } finally { client.disconnect() }
+})
 
 test("actual tray client ignores missing/invalid advertisements and fences the observed socket across reconnect", async () => {
   for (const advertised of [undefined, "1", 2]) {

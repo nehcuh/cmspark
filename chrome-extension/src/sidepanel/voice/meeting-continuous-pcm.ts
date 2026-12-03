@@ -2,6 +2,11 @@
 export type MeetingCredit = { credit_id: number; sample_offset: number; max_frames: number }
 export type MeetingBlock = { credit_id: number; sample_offset: number; frame_count: number; pcm: Uint8Array }
 
+export function validateMeetingCredit(c: MeetingCredit): void {
+  if (!Number.isSafeInteger(c.credit_id) || c.credit_id <= 0 || c.sample_offset !== (c.credit_id - 1) * 640 ||
+      !Number.isSafeInteger(c.max_frames) || c.max_frames <= 0 || c.max_frames > 640) throw new Error("queue_protocol_error")
+}
+
 export class ContinuousMeetingResampler {
   private sourceIndex = -1
   private next = 0
@@ -57,8 +62,7 @@ export class MeetingPcmEncoder {
     if (this.ended) return
     if (!Array.isArray(credits) || credits.length > 8) throw new Error("queue_protocol_error")
     for (const c of credits) {
-      if (!Number.isSafeInteger(c.credit_id) || c.credit_id <= 0 || c.sample_offset !== (c.credit_id - 1) * 640 ||
-          !Number.isSafeInteger(c.max_frames) || c.max_frames <= 0 || c.max_frames > 640) throw new Error("queue_protocol_error")
+      validateMeetingCredit(c)
       if (c.credit_id <= this.lastUsed || c.credit_id === this.current?.credit_id) continue
       const old = this.grants.get(c.credit_id)
       if (old && (old.sample_offset !== c.sample_offset || old.max_frames !== c.max_frames)) throw new Error("queue_protocol_error")
@@ -72,12 +76,10 @@ export class MeetingPcmEncoder {
         this.queued--
         this.encode(sample)
       }
-      if (!this.queued) {
-        this.prefix = null
-        if (this.sealAfterDrain) this.seal(this.sealAfterDrain)
-      }
+      if (!this.queued) this.prefix = null
     }
     if (!this.ended) this.drainBacklog()
+    if (this.sealAfterDrain && !this.queued && !this.backlogQueued) this.seal(this.sealAfterDrain)
   }
 
   push(input: Float32Array, rate: number): void {
@@ -149,7 +151,12 @@ export class MeetingPcmEncoder {
 
   seal(reason: string): void {
     if (this.ended) return
-    if (this.queued) { this.sealAfterDrain ??= reason; return }
+    // A normal Stop can race a delayed ACK. Keep its captured tail until
+    // already outstanding requests free enough slots, within the controller's flush deadline.
+    if (this.queued || (this.backlogQueued && reason === "user_stop")) {
+      this.sealAfterDrain ??= reason
+      return
+    }
     if (!this.sealing) {
       this.sealing = true
       this.drainBacklog()

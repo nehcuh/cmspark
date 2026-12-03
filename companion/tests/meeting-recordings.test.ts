@@ -8,11 +8,31 @@ import { createServer } from "node:http"
 import { once } from "node:events"
 import type { AddressInfo } from "node:net"
 import { createMeeting, deleteMeeting } from "../src/meeting/meeting-store"
-import { MeetingWaveFile, listMeetingRecordings, recordingDirectory } from "../src/meeting/meeting-recordings"
+import { MeetingWaveFile, listMeetingRecordings, readRecordingSlice, recordingDirectory, RECORDING_READ_BYTES } from "../src/meeting/meeting-recordings"
 import { MeetingPcmQueue } from "../src/voice/meeting-pcm-queue"
 import { MeetingVideoUpload } from "../src/summoner/meeting-video-upload"
 import { serveMeetingRecordings } from "../src/summoner/meeting-recording-http"
 import { finalizeWebmDuration } from "../src/summoner/webm-duration"
+import { handleMeetingMessage } from "../src/meeting/meeting-handlers"
+
+test("disk playback is available only to the current paired extension panel", async t => {
+  const { id } = createMeeting({})
+  t.after(() => { deleteMeeting(id) })
+  const name = randomUUID() + ".webm", dir = recordingDirectory(id)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, name), Buffer.alloc(128, 42))
+  const list = { type: "meeting.recordings.list", v: 1, meeting_id: id }
+  const read = { ...list, type: "meeting.recordings.read", name, size: 128, offset: 125, length: 3 }
+  const panel = { origin: "chrome-extension://paired", surface: "panel", isCurrentSession: () => true }
+  for (const msg of [list, read]) {
+    for (const ctx of [{ ...panel, surface: "tray" }, { ...panel, origin: "https://example.com" },
+      { ...panel, isCurrentSession: () => false }]) {
+      assert.equal((await handleMeetingMessage(msg, ctx)).type, "meeting.error")
+    }
+  }
+  assert.deepEqual((await handleMeetingMessage(list, panel)).recordings.map((r: any) => r.name), [name])
+  assert.equal((await handleMeetingMessage(read, panel)).data, Buffer.alloc(3, 42).toString("base64"))
+})
 
 test("finishing a streaming Chromium WebM adds duration in place without shifting its frames", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "mini-duration-"))
@@ -74,6 +94,14 @@ test("meeting history serves the exact ordered WAV prefix and only completed vid
   const seek = await fetch(url, { headers: { Range: "bytes=-2" } })
   assert.equal(seek.status, 206)
   assert.deepEqual(Buffer.from(await seek.arrayBuffer()), last)
+  const tail = { v: 1, meeting_id: id, name: capture + ".wav", size: file.length, offset: file.length - 2, length: 2 }
+  assert.deepEqual(Buffer.from(readRecordingSlice(tail, root), "base64"), last)
+  assert.equal(readRecordingSlice({ ...tail, offset: 0, length: 0 }, root), "")
+  for (const refused of [
+    { ...tail, offset: file.length - 1 }, { ...tail, size: file.length + 1 },
+    { ...tail, name: "../meta.json" }, { ...tail, meeting_id: "../" + id },
+    { ...tail, name: "." + capture + ".mp4" }, { ...tail, offset: 0, length: RECORDING_READ_BYTES + 1 },
+  ]) assert.throws(() => readRecordingSlice(refused, root))
   const download = await fetch(url + "&download=1", { method: "HEAD" })
   assert.match(download.headers.get("content-disposition")!, /attachment/)
   assert.equal(download.headers.get("content-type"), "audio/wav")
@@ -83,6 +111,7 @@ test("meeting history serves the exact ordered WAV prefix and only completed vid
   fs.renameSync(path.join(dir, "." + capture + ".mp4"), path.join(dir, capture + ".mp4"))
   assert.equal((await fetch(base + "&file=" + capture + ".mp4", { method: "HEAD" })).headers.get("content-type"), "video/mp4")
   assert.equal(deleteMeeting(id, root), true)
+  assert.throws(() => readRecordingSlice(tail, root))
   assert.equal((await fetch(url)).status, 404)
 })
 

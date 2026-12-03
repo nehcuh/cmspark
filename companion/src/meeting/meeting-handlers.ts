@@ -6,7 +6,7 @@
  */
 
 import { createHash } from "node:crypto"
-import { MeetingWaveFile } from "./meeting-recordings"
+import { MeetingWaveFile, listMeetingRecordings, readRecordingSlice } from "./meeting-recordings"
 import { acceptMeetingVideo } from "../summoner/meeting-video-upload"
 import { DATA_DIR, getConfig, getConfigSnapshot, setVoiceFields } from "../config"
 import { getSttSessionService, type SttSessionService } from "../voice/stt-session-service"
@@ -106,12 +106,16 @@ export function openMeetingSession(ctx: MeetingHandlerContext, opts: {
   thread_id?: string | null
   dataDir?: string
 }) {
-  return createMeeting({
+  const meeting = createMeeting({
     title: opts.title,
     thread_id: opts.thread_id,
     dataDir: opts.dataDir,
     onEvicted: ids => notifyMeetingCapEvictions(ctx.broadcast, ids),
   })
+  // A Mini recording can start while the workbench is already open.
+  // Invalidate its history without broadcasting the contents or selecting a meeting.
+  try { ctx.broadcast?.({ type: "meeting.list_changed", v: 1 }) } catch { /* Refresh on reconnect. */ }
+  return meeting
 }
 
 export interface MeetingHandlerDeps {
@@ -224,6 +228,16 @@ export async function handleMeetingMessage(
   if (typeof type === "string" && type.startsWith("meeting.visual.")) {
     if (ctx.surface !== "panel" || !ctx.isCurrentSession?.()) return err("origin_denied", "connected extension panel required")
     return meetingVisual.handle(msg, ctx.peerId, ctx.isCurrentSession)
+  }
+  if (type === "meeting.recordings.list" || type === "meeting.recordings.read") {
+    if (ctx.surface !== "panel" || !ctx.isCurrentSession?.()) return err("origin_denied", "请在已连接的会议工作台查看录制文件")
+    try {
+      if (type === "meeting.recordings.list") {
+        return { type: "meeting.recordings.list_result", v: 1, meeting_id: msg.meeting_id, recordings: listMeetingRecordings(msg.meeting_id) }
+      }
+      return { type: "meeting.recordings.read_result", v: 1, meeting_id: msg.meeting_id, name: msg.name, offset: msg.offset,
+        size: msg.size, data: readRecordingSlice(msg) }
+    } catch { return err("recording_unavailable", "会议录制文件不可用，请刷新后重试") }
   }
   if (typeof type === "string" && type.startsWith("meeting.translation.")) return translations.handle(msg, ctx.peerId)
   if (type === "meeting.video.open" || type === "meeting.video.append" || type === "meeting.video.finish" || type === "meeting.video.discard") {

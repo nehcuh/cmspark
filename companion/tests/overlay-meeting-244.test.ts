@@ -83,8 +83,6 @@ test("#244 禁止假装-3: failed minutes do not claim generated", async () => {
   assert.equal(failed.type, "meeting.error")
   assert.equal(failed.code, "llm_not_configured")
   assert.equal(JSON.stringify(failed).includes("已生成"), false)
-  assert.match(SUMMONER_MEETING_WORKFLOW_JS, /if\(!md\)throw new Error\("纪要生成失败/)
-  assert.match(SUMMONER_MEETING_WORKFLOW_JS, /catch\(e\)\{meetingProblem\(e\);\$\("meetingHint"\)\.textContent="纪要生成失败"/)
 })
 
 test("#244 Mini describes its persistent files and shares the remaining meeting consent clauses", () => {

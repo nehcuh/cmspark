@@ -191,9 +191,10 @@ export const recordingStore = {
       return () => next
     })
   },
-  list() {
+  list(meetingId?: string) {
     return transaction([rows], "readonly", tx => {
-      const request = tx.objectStore(rows).getAll() as IDBRequest<ScreenRecording[]>
+      const store = tx.objectStore(rows)
+      const request = (meetingId ? store.index("meeting").getAll(meetingId) : store.getAll()) as IDBRequest<ScreenRecording[]>
       return () => request.result.sort((a, b) => b.started - a.started)
     })
   },

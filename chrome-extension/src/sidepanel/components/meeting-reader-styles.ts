@@ -2,6 +2,12 @@ import { tokens } from "../ui/tokens"
 
 export const meetingReaderStyles = `
 .meeting-workspace {container-type:inline-size}
+.meeting-playback {padding:12px 16px;border-radius:16px;background:${tokens.bgElevated}}
+.meeting-playback h2 {font-size:16px;margin:0 0 4px}.meeting-playback p {margin:4px 0;color:${tokens.textSecondary}}
+.meeting-playback article>div {display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;padding:5px 0}
+.meeting-playback article span {color:${tokens.textSecondary}}.meeting-playback button {margin-left:auto;min-height:34px;border:0;border-radius:14px;padding:4px 12px;background:${tokens.accentSoft};color:${tokens.accentText};font:inherit;cursor:pointer}
+.meeting-playback audio,.meeting-playback video {width:100%;max-height:48vh}
+.meeting-media-actions {display:flex;flex-wrap:wrap;gap:5px;margin-left:auto}.meeting-media-actions button {margin:0}
 .meeting-workspace nav.meeting-views {display:flex;gap:1.4em;border-bottom:1px solid ${tokens.border};margin:8px 0}
 .meeting-views button {background:transparent;border:0;border-bottom:2px solid transparent;padding:8px 1px;font-weight:600;line-height:1.5;font-family:inherit;font-size:14px;color:${tokens.textSecondary};cursor:pointer}
 .meeting-views button[aria-pressed=true] {border-color:${tokens.accent};color:${tokens.text};font-weight:650}

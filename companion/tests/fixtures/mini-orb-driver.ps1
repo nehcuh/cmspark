@@ -81,8 +81,6 @@ function Element([string]$id){
     $w.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
 }
 function Invoke-Control([string]$id){(Poll {Element $id}).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}
-function Value([string]$id){(Poll {Element $id}).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)}
-function B64([string]$v){[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($v))}
 function Show-Orb {$child.StandardInput.WriteLine('show');$null=Poll {[MiniCheck]::IsWindowVisible($hwnd)}}
 function Expand {
     (Poll {Element 'MiniOrb'}).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
@@ -173,28 +171,11 @@ try{
     $stage='quick chat'
     Invoke-Control MiniOrb;Invoke-Control MiniChat
     Expect 'action:chat'
-    $draft=Value MiniChatInput
-    Check-OrbContainment 'quick chat'
-    $message='请看 <资料> & "PNG"'
-    $answer="第一行`n第二行 <Button/>"
-    $draft.SetValue($message);Invoke-Control MiniChatSend
-    Expect ('say:'+(B64 $message))
-    Check (-not (Element MiniChatSend).Current.IsEnabled) 'sent twice while awaiting reply'
-    $child.StandardInput.WriteLine('error:'+(B64 '模型暂时不可用'))
-    $null=Poll {(Element MiniChatSend).Current.IsEnabled}
-    Check ((Value MiniChatInput).Current.Value -ceq $message) 'draft lost on error'
-    Invoke-Control MiniChatSend;Expect ('say:'+(B64 $message))
-    $child.StandardInput.WriteLine('reply:'+(B64 $answer))
-    $history=Value MiniChatHistory
-    $null=Poll {$history.Current.Value.Contains('<Button/>')}
-    Check ($history.Current.Value.Contains($message)) 'history dropped user text'
-    $draft.SetValue('取消');Invoke-Control MiniChatSend;Expect ('say:'+(B64 '取消'))
-    Invoke-Control MiniChatClose;Expect 'chat-close'
-    $child.StandardInput.WriteLine('reply:'+(B64 'STALE'))
-    Invoke-Control MiniOrb;Invoke-Control MiniChat;Expect 'action:chat'
-    Check (-not (Value MiniChatHistory).Current.Value.Contains('STALE')) 'cancelled turn displayed'
-    Check ((Value MiniChatHistory).Current.Value.Contains($answer.Replace("`n","`r`n")) -or (Value MiniChatHistory).Current.Value.Contains($answer)) 'conversation lost on reopen'
-    Invoke-Control MiniChatClose
+    $null=Poll {$window.Current.BoundingRectangle.Width -le ($startBounds.Width*1.2)}
+    Check (-not (Element MiniChatInput)) 'the orb opened its old text-only chat'
+    $child.StandardInput.WriteLine('invoke:chat')
+    Expect 'action:chat'
+    Check-OrbContainment 'quick chat launched'
     $stage='search'
     Expand
     $null=Center MiniSearch
@@ -253,13 +234,8 @@ try{
     $ball=Center MiniOrb
     Check ([MiniCheck]::SetCursorPos($ball.X,$ball.Y)) 'test cursor failed'
     [MiniCheck]::Press($hwnd);$pressed=$true
-    # UIA may still expose the cached chat edit rectangle after its window has
-    # collapsed. The native action receipt proves the 450ms hold actually fired.
     Expect 'action:chat'
-    $null=Center MiniChatInput
     [MiniCheck]::Release($hwnd);$pressed=$false
-    $null=Poll {(Element MiniChatInput).Current.HasKeyboardFocus}
-    Key 0x1b
     $null=Poll {$window.Current.BoundingRectangle.Width -le ($startBounds.Width*1.2)}
     $stage='native drag and persistence'
     $ball=Center MiniOrb

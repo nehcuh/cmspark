@@ -8,6 +8,7 @@ const source = `
 import React from 'react';import{createRoot}from'react-dom/client';
 import{AgentStoreProvider,initialState,useAgentStore}from'./src/sidepanel/store/agentStore';
 import{MeetingPanel}from'./src/sidepanel/components/MeetingPanel';
+import{WorkbenchRecording}from'./src/sidepanel/components/WorkbenchRecording';
 import{recordingStore,saveMeetingFrame}from'./src/sidepanel/voice/workbench-recording-store';
 window.readerFrameStore={recordingStore,saveMeetingFrame};
 import{WorkbenchTranslation,MeetingTranslation}from'./src/sidepanel/components/WorkbenchTranslation';
@@ -16,13 +17,14 @@ const listeners=new Set();window.sent=[];window.responses=[];window.failWrite=fa
 window.emit=m=>{window.responses.push(m);for(const fn of [...listeners])fn(m)};
 const events=new EventSource('/events');events.onmessage=event=>window.emit(JSON.parse(event.data));
 const event={addListener(){},removeListener(){}};
-window.chrome={runtime:{id:'fixture',onMessage:{addListener:f=>listeners.add(f),removeListener:f=>listeners.delete(f)},sendMessage:(m,cb)=>{
+window.chrome={runtime:{id:'fixture',getURL:path=>new URL(path,location.origin).href,onMessage:{addListener:f=>listeners.add(f),removeListener:f=>listeners.delete(f)},sendMessage:(m,cb)=>{
 window.sent.push(m);cb?.({ok:true});
 if(m.type.startsWith('meeting.')||m.type==='system.ping'||m.queue_contract===1)fetch('/rpc',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,failWrite:window.failWrite,failLlm:window.failLlm})}).then(r=>r.json()).then(window.emit);
 if(m.type==='voice.refine.request'&&!window.deferRefine)queueMicrotask(()=>window.emit({type:'voice.refine.result',sessionId:m.sessionId,refineGen:m.refineGen,text:m.text}));
 return Promise.resolve({ok:true})}},storage:{local:{get:(k,cb)=>{const r={meeting_privacy_ack_v1:true};cb?.(r);return Promise.resolve(r)},set:(v,cb)=>{cb?.();return Promise.resolve()}},onChanged:event},tabs:{query:(q,cb)=>{cb?.([]);return Promise.resolve([])}}};
 function Harness(){const{dispatch}=useAgentStore();const[closed,setClosed]=React.useState(false);window.dispatchUI=dispatch;
 if(closed)return <p role='status' data-testid='meeting-closed'>会议已收起</p>;
+if(location.hash==='#screen-only')return <WorkbenchRecording/>;
 if(${process.argv.includes('--translation')}){const meetingId=location.hash.slice(1);return meetingId?<MeetingTranslation meetingId={meetingId}/>:<WorkbenchTranslation/>}
 return <>{${process.argv.includes('--external-asr')}&&<MeetingExternalAsrSettings/>}<MeetingPanel meetingId={location.hash.slice(1)||undefined} purpose={location.hash?"meeting":undefined} onClose={()=>setClosed(true)} onSendToDraft={text=>window.draft=text}/></>}
 createRoot(document.getElementById('root')).render(<AgentStoreProvider initialState={{...initialState,connectionState:'connected',activeThreadId:'thread-fixture',voicePrivacyAckV2:true,voiceRealtimeStreaming:true,voiceModel:{sttEngine:'local',localModelId:'medium',binary:{status:'ready'},models:{medium:{status:'ready'}}}}}><Harness/></AgentStoreProvider>);

@@ -20,7 +20,8 @@ test("creating past the meeting cap broadcasts each evicted id as meeting.delete
     for (let i = 0; i < MAX_MEETINGS; i++) ids.push(createMeeting({ title: `cap-${i}`, dataDir }).id)
     const seen: { type?: string; id?: string; reason?: string }[] = []
     const created = openMeetingSession({ broadcast: data => seen.push(data as { type?: string; id?: string; reason?: string }) }, { title: "overflow", dataDir })
-    assert.equal(seen.length, 1)
+    assert.equal(seen.length, 2)
+    assert.deepEqual(seen[1], { type: "meeting.list_changed", v: 1 })
     assert.equal(seen[0].type, "meeting.deleted")
     assert.equal(seen[0].reason, "cap")
     assert.ok(ids.includes(seen[0].id || ""), "the broadcast id is one the cap deleted")

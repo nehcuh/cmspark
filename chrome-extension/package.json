@@ -11,6 +11,7 @@
     "check:ui-hygiene": "node scripts/check-sidepanel-raw-colors.mjs",
     "prebuild": "node scripts/generate-icons.mjs",
     "build": "tsc --noEmit && plasmo build",
+    "postbuild": "node scripts/write-media-notice.mjs",
     "package": "plasmo package"
   },
   "dependencies": {
@@ -20,6 +21,7 @@
     "katex": "0.18.2",
     "marked": "^18.0.4",
     "marked-katex-extension": "^5.1.13",
+    "mediabunny": "1.66.5",
     "mermaid": "^11.16.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

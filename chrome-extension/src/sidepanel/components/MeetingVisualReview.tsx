@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { formatMeetingElapsed as time } from "../voice/meeting-caps"
+import { RecordingDownload, recordingFilename } from "./RecordingDownload"
 import { listMeetingFrames, readMeetingFrame, recordingStore, RECORDING_REMOVALS, type MeetingFrame, type ScreenRecording } from "../voice/workbench-recording-store"
 import {
   encodeMeetingFrame, frameMetadata, representativeFrameIds, sameFrame, visualRequest, VisualRequestError,
@@ -18,24 +19,26 @@ function FrameImage({ frame, large = false }: { frame: MeetingFrame; large?: boo
 }
 
 function FramePlayer({ row, timeMs }: { row: ScreenRecording; timeMs: number }) {
-  const [url, setUrl] = useState("")
+  const [media, setMedia] = useState<{ url: string; blob: Blob; filename: string } | null>(null)
   const [notice, setNotice] = useState("")
   useEffect(() => {
     let active = true
     let value = ""
-    void recordingStore.read(row).then(blob => {
-      if (active) { value = URL.createObjectURL(blob); setUrl(value) }
+    const local = { ...row }
+    void recordingStore.read(local).then(blob => {
+      if (active) { value = URL.createObjectURL(blob); setMedia({ url: value, blob, filename: recordingFilename(local) }) }
     }).catch(() => { if (active) setNotice("本地录屏无法读取。") })
     return () => { active = false; if (value) URL.revokeObjectURL(value) }
   }, [row])
-  return <>{url && <video src={url} controls style={{ width: "100%", maxHeight: "45vh" }} onLoadedMetadata={e => {
+  return <>{media && <><video src={media.url} controls controlsList="nodownload" style={{ width: "100%", maxHeight: "45vh" }} onLoadedMetadata={e => {
     const video = e.currentTarget
     const at = timeMs / 1000
     for (let i = 0; i < video.seekable.length; i++) {
       if (video.seekable.start(i) <= at && at <= video.seekable.end(i)) { video.currentTime = at; return }
     }
     setNotice(`此录屏暂无法跳至 ${time(timeMs)}，可查看对应截图。`)
-  }} onError={() => setNotice("浏览器无法播放本地录屏，可查看上方截图。")} />}{notice && <p role="status">{notice}</p>}</>
+  }} onError={() => setNotice("浏览器无法播放本地录屏，可查看上方截图。")} />
+    <RecordingDownload source={media.blob} bytes={media.blob.size} filename={media.filename} /></>}{notice && <p role="status">{notice}</p>}</>
 }
 
 export function MinutesWithFrameLinks({ text, sources, open }: { text: string; sources?: FrameSource[]; open: (source: FrameSource) => void }) {
