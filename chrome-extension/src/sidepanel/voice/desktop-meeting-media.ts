@@ -1,4 +1,4 @@
-import { desktopCaptureGuardFromTrack, publishDesktopCaptureGuard } from "../../background/desktop-capture-guard"
+import { desktopCaptureGuardFromTrack, publishDesktopCaptureGuard } from "./desktop-capture-guard"
 import { claimWorkbenchCapture } from "./workbench-capture-owner"
 import type { ScreenRecording } from "./workbench-recording-store"
 import { recordScreenTracks } from "./workbench-screen-capture"
