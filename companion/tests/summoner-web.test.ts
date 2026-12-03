@@ -187,7 +187,7 @@ describe("summoner-web server", { concurrency: 1 }, () => {
     assert.match(r.body, /#newThreadBar\{[^}]*display:none/)
     assert.match(r.body, /id="historyOpen"/)
     assert.match(r.body, /id="newChat"/)
-    assert.match(r.body, /id="historyOpen"[^>]*aria-label="导航"/)
+    assert.match(r.body, /id="historyOpen"[^>]*aria-label="历史对话"/)
     assert.match(r.body, /id="newChat"[^>]*title="新对话"/)
     assert.match(r.body, /id="historyClose"/)
     assert.match(r.body, /\.hud\.history \.list\{[^}]*display:flex/)

@@ -573,6 +573,12 @@ private let miniMeetingWindow = MiniMeetingWindow()
 /// Quick chat owns only a loopback WKWebView. Meeting capture and files stay in MiniMeetingWindow.
 private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate {
   private static let closeHandler = "miniQuickChatClose"
+  private static let resizeHandler = "miniQuickChatResize"
+  // Compact quick chat and the expanded conversation. The page asks for one of
+  // these; the window animates to it instead of relying on window.resizeTo,
+  // which a WKWebView silently ignores.
+  static let compactSize = NSSize(width: 520, height: 620)
+  static let expandedSize = NSSize(width: 1040, height: 760)
   private static let closeScript = """
   (function() {
     window.close = function() {
@@ -634,12 +640,13 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
       let config = WKWebViewConfiguration()
       config.websiteDataStore = .nonPersistent()
       config.userContentController.add(self, name: Self.closeHandler)
+      config.userContentController.add(self, name: Self.resizeHandler)
       config.userContentController.addUserScript(WKUserScript(
         source: Self.closeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
       let view = WKWebView(frame: .zero, configuration: config)
       view.navigationDelegate = self
       view.uiDelegate = self
-      let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 620),
+      let panel = NSWindow(contentRect: NSRect(origin: .zero, size: Self.compactSize),
                            styleMask: [.titled, .closable, .miniaturizable, .resizable],
                            backing: .buffered, defer: false)
       panel.title = "CMspark快速对话"
@@ -682,11 +689,30 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     let origin = message.frameInfo.securityOrigin
-    guard message.name == Self.closeHandler, message.webView === page, message.frameInfo.isMainFrame,
-          let body = message.body as? [String: String], body == ["action": "close"],
+    guard message.webView === page, message.name == Self.closeHandler ? message.frameInfo.isMainFrame : true,
+          let body = message.body as? [String: String],
           origin.protocol == "http", origin.host == "127.0.0.1", origin.port == address?.port,
           Self.allowed(page?.url, address: address) else { return }
-    requestClose()
+    if message.name == Self.closeHandler, body == ["action": "close"] { requestClose(); return }
+    if message.name == Self.resizeHandler, message.frameInfo.isMainFrame { resize(body["mode"]); return }
+  }
+
+  private func resize(_ mode: String?) {
+    guard let window, mode == "compact" || mode == "expanded" else { return }
+    let target = mode == "expanded" ? Self.expandedSize : Self.compactSize
+    // contentRect is what the page lays out in; setting the frame directly would
+    // shrink the content by the titlebar height on the way back to compact.
+    let size = window.frameRect(forContentRect: NSRect(origin: .zero, size: target)).size
+    var frame = window.frame
+    frame.origin.y += frame.height - size.height
+    frame.size = size
+    if let screen = window.screen?.visibleFrame {
+      frame.size.width = min(frame.width, screen.width)
+      frame.size.height = min(frame.height, screen.height)
+      frame.origin.x = min(max(frame.origin.x, screen.minX), screen.maxX - frame.width)
+      frame.origin.y = min(max(frame.origin.y, screen.minY), screen.maxY - frame.height)
+    }
+    window.setFrame(frame, display: true, animate: true)
   }
 
   func webViewDidClose(_ webView: WKWebView) { requestClose() }
@@ -724,6 +750,7 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
     page?.navigationDelegate = nil
     page?.uiDelegate = nil
     page?.configuration.userContentController.removeScriptMessageHandler(forName: Self.closeHandler)
+    page?.configuration.userContentController.removeScriptMessageHandler(forName: Self.resizeHandler)
     page = nil
     window = nil
     address = nil

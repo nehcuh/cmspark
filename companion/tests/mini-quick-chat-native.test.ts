@@ -281,6 +281,7 @@ test("macOS MiniQuickChatWindow behavior: hang watchdog, queued reopen, crash in
     const { stdout } = await run(binary, [String(port)], { timeout: 60_000 })
     for (const marker of [
       "PASS userinfo-rejected",
+      "PASS resize",
       "PASS hang-watchdog",
       "PASS reopen-while-closing",
       "PASS crash-fallback-replays-pending",

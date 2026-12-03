@@ -1573,6 +1573,10 @@ body{
 .msg.assistant ul,.msg.assistant ol{margin:6px 0 6px 1.2em}
 .msg.assistant a{color:var(--indigo)}
 .msg.assistant pre{background:var(--canvas);padding:8px 10px;border-radius:8px;overflow:auto;font-size:12.5px;line-height:1.45}
+.msg.assistant .codeblock{position:relative}
+.msg.assistant .copy-code{position:absolute;top:6px;right:6px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--text);font:inherit;font-size:11px;padding:2px 8px;cursor:pointer}
+.msg.assistant .copy-code:hover{background:var(--canvas)}
+body.mini-host #meetingOpen,body.mini-host #meetingStart,body.mini-host #cruiseChip,body.mini-host .rail{display:none}
 .msg.assistant code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
 .msg.assistant :not(pre)>code{background:var(--canvas);padding:1px 4px;border-radius:4px}
 .msg.assistant blockquote{margin:6px 0;padding:0 0 0 10px;border-left:3px solid var(--line);color:var(--secondary)}
@@ -1753,8 +1757,9 @@ ${QUICK_CHAT_CSS}
       <div class="brand">
         <div class="brand-identity"><div class="brand-caption"><span class="wordmark">CMspark</span><span class="brand-id">快速对话</span></div></div>
         <span class="brand-actions">
-          <button type="button" id="historyOpen" aria-expanded="false" title="导航" aria-label="导航">${chatIcon("history")}</button>
-          <button type="button" id="newChat" title="新对话">${chatIcon("compose")}新对话</button>
+          <button type="button" id="historyOpen" aria-expanded="false" title="历史对话" aria-label="历史对话">${chatIcon("history")}<span class="brand-label">历史</span></button>
+          <button type="button" id="newChat" title="新对话" aria-label="新对话">${chatIcon("compose")}<span class="brand-label">新对话</span></button>
+          <button type="button" id="windowMode">${chatIcon("resize")}<span id="sizeLabel" class="brand-label">展开</span></button>
           <button type="button" id="meetingOpen" title="会议记录" aria-label="会议记录">${chatIcon("notes")}</button>
           <button type="button" id="moreActions" aria-controls="quickActions" aria-expanded="false" title="更多" aria-label="更多">${chatIcon("more")}</button>
           <span id="quickActions" role="group" aria-label="更多操作" hidden>
@@ -1764,7 +1769,6 @@ ${QUICK_CHAT_CSS}
             <button type="button" id="cruiseChip" class="cruise-chip" title="在侧栏调整执行档位">${chatIcon("controls")}<span>执行档位 · <span id="cruiseLabel">%%CRUISE_LABEL%%</span></span></button>
             <span class="menu-rule" aria-hidden="true"></span>
             <button type="button" id="pinChat" hidden>${chatIcon("pin")}<span id="pinLabel">置顶显示</span></button>
-            <button type="button" id="windowMode">${chatIcon("resize")}<span id="sizeLabel">展开窗口</span></button>
           </span>
         </span>
       </div>
@@ -2008,6 +2012,10 @@ try{
   ${QUICK_CHAT_MESSAGES_JS}
   ${QUICK_CHAT_RUN_JS}
   function placeWindow(compact){
+    // The native Mini window ignores window.resizeTo. Ask it to animate instead;
+    // a plain browser overlay keeps the old path.
+    var mode=compact?"compact":"expanded";
+    try{ if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.miniQuickChatResize){ window.webkit.messageHandlers.miniQuickChatResize.postMessage({mode:mode}); return } }catch(e){}
     var w=${OVERLAY_WINDOW_SIZE.w},h=${OVERLAY_WINDOW_SIZE.h};
     if(!compact){w=1040;h=760}
     var sw=screen.availWidth||screen.width||w;
@@ -2787,13 +2795,17 @@ try{
   chatSurface.addEventListener("focusin",function(e){
     if(!actions.hidden && !actions.contains(e.target) && e.target!==more) showActions(false,false);
   });
-  const wideWindow=window.matchMedia("(min-width:760px)");
-  function updateWindowMode(){$("sizeLabel").textContent=wideWindow.matches?"收为小窗":"展开窗口"}
-  wideWindow.addEventListener("change",updateWindowMode);
+  // Remember the requested size ourselves. matchMedia lags behind the native
+  // window animation, so reading it here made a second click expand again.
+  var windowExpanded=window.matchMedia("(min-width:760px)").matches;
+  function updateWindowMode(){$("sizeLabel").textContent=windowExpanded?"收起":"展开"}
   updateWindowMode();
   $("windowMode").onclick=function(){
-    placeWindow(wideWindow.matches);
-    setStatus("如窗口大小未改变，可拖动窗口边缘调整。");
+    windowExpanded=!windowExpanded;
+    placeWindow(!windowExpanded);
+    if(windowExpanded) showHistory(true);
+    updateWindowMode();
+    setStatus(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.miniQuickChatResize?"":"如窗口大小未改变，可拖动窗口边缘调整。");
   };
   const pinButton=$("pinChat"), pinnedNotice=$("pinnedNotice");
   if(window.documentPictureInPicture){
@@ -2835,6 +2847,13 @@ try{
   $("threadSearch").oninput=function(){renderThreads()};
   $("threadView").onchange=function(){renderThreads()};
   document.addEventListener("keydown",quickChatKeydown);
+  if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.miniQuickChatResize) document.body.classList.add("mini-host");
+  document.addEventListener("click",function(e){
+    var copy=e.target.closest&&e.target.closest(".copy-code");
+    if(!copy) return;
+    var code=copy.parentNode.querySelector("pre");
+    if(code&&navigator.clipboard) navigator.clipboard.writeText(code.innerText).then(function(){var old=copy.textContent;copy.textContent="已复制";setTimeout(function(){copy.textContent=old},1200)});
+  });
   function quickChatKeydown(e){if(e.key!=="Escape" || e.isComposing || e.keyCode===229) return;
     if(!actions.hidden){e.preventDefault();showActions(false,true)}
     else if($("hud").classList.contains("history")){closeNavigation()}}
