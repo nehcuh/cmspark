@@ -10,7 +10,7 @@ import { resolvePowerShellExe, resolveWinScript } from "../src/host-use/win/powe
 // Uses a real interactive Windows desktop and targets only the HWND owned by the test.
 const enabled = process.platform === "win32" && process.env.CMSPARK_MINI_NATIVE_ORB === "1"
 
-test("Windows Mini opens its anchored chat, routes every capture leaf and exits on EOF", {
+test("Windows Mini dispatches quick chat from its menu, shortcut and physical hold, routes every capture leaf and exits on EOF", {
   skip: !enabled, timeout: 60_000,
 }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "cmspark-mini-orb-"))

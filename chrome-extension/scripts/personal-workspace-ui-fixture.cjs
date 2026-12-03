@@ -32,7 +32,7 @@ const server = http.createServer(async (request, response) => {
     try {
       let bytes = ''; for await (const chunk of request) { bytes += chunk; if (bytes.length > 8_389_000) throw Error('fixture request too large') }
       const { require_connected: _hint, ...frame } = JSON.parse(bytes)
-      const result = frame.type === 'meeting.list' ? { ...await handleMeetingMessage(frame, { origin: 'chrome-extension://' + 'a'.repeat(32), surface: 'panel' }), id: frame.id }
+      const result = ['meeting.list', 'meeting.create'].includes(frame.type) ? { ...await handleMeetingMessage(frame, { origin: 'chrome-extension://' + 'a'.repeat(32), surface: 'panel' }), id: frame.id }
         : frame.type.startsWith('settings.assistant.') ? await assistant.handle(frame, 'fixture') : await activity.handle(frame)
       response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(result))
     } catch { response.statusCode = 500; response.end('{}') }

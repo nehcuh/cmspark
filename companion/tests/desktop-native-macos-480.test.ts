@@ -150,10 +150,24 @@ test("acceptance strict inheritance oracle rejects checker failures and partial 
  assert.throws(()=>requireInheritance({...valid,sidecar_valid:false}));assert.throws(()=>requireInheritance({...valid,control_mask:0}))
 })
 
-test("acceptance strict cleanup refuses a replaced owned directory before removing it",()=>{
- const base=fs.mkdtempSync(path.join(process.env.CMSPARK_DATA_DIR!,"acceptance-cleanup-")),directory=path.join(base,"owned"),old=path.join(base,"original")
- fs.mkdirSync(directory);const identity=ownedDirectoryIdentity(directory);requireOwnedDirectory(directory,identity)
- try{fs.renameSync(directory,old);fs.mkdirSync(directory);assert.throws(()=>requireOwnedDirectory(directory,identity));fs.rmdirSync(directory);fs.renameSync(old,directory);requireOwnedDirectory(directory,identity)}finally{fs.rmSync(base,{recursive:true,force:true})}
+test("acceptance strict cleanup refuses a replaced owned directory before removing it", () => {
+  const base = fs.mkdtempSync(path.join(process.env.CMSPARK_DATA_DIR!, "acceptance-cleanup-"))
+  const directory = path.join(base, "owned"), original = path.join(base, "original")
+  try {
+    fs.mkdirSync(directory)
+    const identity = ownedDirectoryIdentity(directory)
+    const stat = fs.lstatSync(directory, { bigint: true })
+    assert.deepEqual(identity, { dev: stat.dev, ino: stat.ino, real: fs.realpathSync(directory) })
+    requireOwnedDirectory(directory, identity)
+    fs.renameSync(directory, original)
+    fs.mkdirSync(directory)
+    assert.throws(() => requireOwnedDirectory(directory, identity), /Owned directory identity changed/)
+    fs.rmdirSync(directory)
+    fs.renameSync(original, directory)
+    requireOwnedDirectory(directory, identity)
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true })
+  }
 })
 
 import { nativeParentDeath } from "./fixtures/desktop-480/native-acceptance-controller"

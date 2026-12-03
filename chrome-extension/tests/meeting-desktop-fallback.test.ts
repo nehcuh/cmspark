@@ -90,7 +90,7 @@ test("the pending fallback is cleared on error, end, context change and a fresh 
 test("macOS whole-screen sharing carries an explicit no-system-audio note", () => {
   assert.match(panel, /desktopMeetingSystemAudioNote/)
   assert.match(panel, /const macSystemAudioNote = desktopMeetingSystemAudioNote\(typeof navigator !== "undefined" \? navigator\.userAgent : ""\)/)
-  assert.match(panel, /macSystemAudioNote\r?\n\s*\? `视频保存在本场会议材料中。\$\{macSystemAudioNote\}`/)
+  assert.match(panel, /macSystemAudioNote\r?\n\s*\? `保存后可在「会议回放」播放录屏。\$\{macSystemAudioNote\}`/)
   assert.match(panel, /macOS 整屏共享不含系统声音/)
   assert.match(panel, /macOS 窗口共享不含系统声音/)
 })

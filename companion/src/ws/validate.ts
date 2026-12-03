@@ -17,6 +17,8 @@ import { validTranslationRequest } from "../meeting/meeting-translation"
 import { validMeetingAssistMessage } from "../meeting/meeting-assist-schema"
 import { validMinutesEdit } from "../meeting/meeting-minutes-edit"
 import { validVisualMessage } from "../meeting/meeting-visual-schema"
+import { validRecordingRead } from "../meeting/meeting-recordings"
+import { isSafeMeetingId } from "../meeting/meeting-paths"
 import { validBinaryDriftMessage } from "../apps/binary-drift-state"
 import { validateActivityMessage } from "../activity"
 import { validateSettingsAssistantMessage } from "../settings-assistant"
@@ -1148,6 +1150,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       return { valid: true }
     },
     "meeting.video.open": (m) => videoCommand(m, false),
+    "meeting.recordings.list": (m) => m.v === 1 && isSafeMeetingId(m.meeting_id) ? { valid: true } : { valid: false, error: "invalid recording meeting" },
+    "meeting.recordings.read": (m) => validRecordingRead(m) ? { valid: true } : { valid: false, error: "invalid recording range" },
     "meeting.video.discard": (m) => videoCommand(m, false),
     "meeting.video.append": (m) => {
       const base = videoCommand(m, true)

@@ -17,6 +17,7 @@ import {
   resolveSummonerBrowserPath,
 } from "../src/summoner/shell-open"
 import { openLoopbackPage } from "../src/summoner-web"
+import { WindowsMini } from "../src/mini/windows-mini"
 
 const ROOT = path.resolve(__dirname, "..", "..")
 function srcFile(...parts: string[]): string {
@@ -209,12 +210,17 @@ async function exerciseMenuOpen(opts: {
   native?: boolean | "missing"
   threadId?: string
   view?: "meeting"
+  mini?: "orb" | "hidden-shortcut"
 }): Promise<MenuOpenExercise> {
   const menu = fs.readFileSync(srcFile("menu-bar-agent.ts"), "utf8")
   const start = menu.indexOf("async function openSummonerWebShell")
   const end = menu.indexOf("\nasync function toggleSummonerWebShell", start + 1)
   assert.ok(start >= 0 && end > start, "extract the actual menu open function")
-  const js = ts.transpileModule(menu.slice(start, end) + "\nmodule.exports = openSummonerWebShell", {
+  const miniStart = menu.indexOf("async function runMiniAction")
+  const miniEnd = menu.indexOf("\nasync function handleQuickAction", miniStart)
+  assert.ok(miniStart >= 0 && miniEnd > miniStart)
+  const functions = menu.slice(start, end) + "\n" + menu.slice(miniStart, miniEnd)
+  const js = ts.transpileModule(functions + "\nmodule.exports = { openSummonerWebShell, runMiniAction }", {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
   const calls: MenuOpenExercise = {
@@ -256,8 +262,24 @@ async function exerciseMenuOpen(opts: {
     },
   }
   vm.runInNewContext(js, context)
-  const open = context.module.exports as (threadId: string, view?: "meeting") => Promise<void>
-  await open(opts.threadId ?? "", opts.view)
+  const { openSummonerWebShell, runMiniAction } = context.module.exports
+  if (opts.mini) {
+    let opened: Promise<void> | undefined
+    const mini = new WindowsMini(os.tmpdir(), (action, signal, timing) => {
+      opened = runMiniAction(action, signal, timing) as Promise<void>
+      return opened
+    }, () => {}, notice => calls.notifications.push(notice))
+    if (opts.mini === "orb") {
+      mini["receive"]("ready")
+      mini["receive"]("action:chat")
+    } else {
+      await mini["invokeHotkey"]("chat")
+    }
+    assert.ok(opened, "Windows Mini dispatched chat to the tray")
+    await opened
+  } else {
+    await openSummonerWebShell(opts.threadId ?? "", opts.view)
+  }
   return calls
 }
 
@@ -286,6 +308,15 @@ test("menu open keeps Windows and Linux on the existing browser plan", async () 
     assert.deepEqual(calls.native, [])
     assert.deepEqual(calls.browser, [LOOP])
     assert.equal(calls.nativeNotes, 0)
+  }
+})
+
+test("Windows Mini and its hidden-orb shortcut open the same quick-chat page as the tray", async () => {
+  const tray = await exerciseMenuOpen({ platform: "win32" })
+  for (const mini of ["orb", "hidden-shortcut"] as const) {
+    const calls = await exerciseMenuOpen({ platform: "win32", mini })
+    assert.deepEqual(calls.browser, [LOOP])
+    assert.deepEqual(calls, tray)
   }
 })
 

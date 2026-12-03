@@ -2153,7 +2153,7 @@ export function MeetingPanel(props: {
           <li>默认设置下，会议录音在本机转写；不会自动开始录音。选用外部转写时，每次录制或导入前都需确认模型与音频接收地址。</li>
           <li>多方录音法律合规由你负责。</li>
         </ul>
-        <p>在个人工作台选择桌面录制时，含所选声音的视频会保存在本场会议材料中，也可在「仅画面录屏」里清除。</p>
+        <p>桌面录制的视频及所选声音保存在本机会议目录。打开这场会议的「会议回放」即可播放，删除会议时会一并清除。</p>
         </details>
         <button
           type="button"
@@ -2216,7 +2216,8 @@ export function MeetingPanel(props: {
           </>
           : <button type="button" className="cm-p-link" disabled={busy} onClick={() => setConfirmDelete(true)}>删除这场会议</button>)}
       </header>
-      {props.purpose === "meeting" && <RecentWorkbenchMeetings connected={companionConnected} recording={capturing} limit={null} title="历史会议"
+      {meetingId && !capturing && !loadingMeeting && <MeetingLocalRecordings key={meetingId} meetingId={meetingId} connected={companionConnected} active={props.active} />}
+      {props.purpose === "meeting" && <RecentWorkbenchMeetings connected={companionConnected} active={props.active} recording={capturing} limit={null} title="历史会议"
         onSelect={id => { void openListedMeeting(id) }} onDeleted={id => { if (meetingIdRef.current === id) forgetOpenMeeting() }} />}
       {hasCaptureControls && <div className="meeting-capture-actions" data-recording={capturing}>
         {capturing ? <strong className="meeting-recording-status">
@@ -2364,8 +2365,8 @@ export function MeetingPanel(props: {
 
       </div>
       {desktopInput && <p>{macSystemAudioNote
-        ? `视频保存在本场会议材料中。${macSystemAudioNote}`
-        : "视频含所选声音，保存在本场会议材料中。若窗口未提供声音，可选择整个屏幕并共享系统声音。系统声音也可能包含其他应用和通知。"}</p>}
+        ? `保存后可在「会议回放」播放录屏。${macSystemAudioNote}`
+        : "录屏含所选声音，保存后可在「会议回放」播放。若窗口未提供声音，可选择整个屏幕并共享系统声音。系统声音也可能包含其他应用和通知。"}</p>}
       {desktopInput && <div role="status" data-testid="meeting-desktop-source-status">
         {desktopSurface && capturing
           ? `实际画面来源：${desktopMeetingSurfaceLabel(desktopSurface)}${desktopAudioScope ? ` · 实际声音：${desktopAudioScope}` : ""}`
@@ -2432,7 +2433,6 @@ export function MeetingPanel(props: {
         onChange={() => { if (minutesMd) setMinutesStale(true); if (minutesConfirmation) cancelMinutesConfirmation() }} />}
       <details open><summary>录音导入与参考资料</summary>
       <section aria-label="会议材料" data-testid="meeting-materials" style={{ border: `1px solid ${tokens.border}`, borderRadius: 8, padding: 10 }}>
-        {meetingId && <MeetingLocalRecordings meetingId={meetingId} />}
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
           <button type="button" data-testid="meeting-import-audio" disabled={busy || capturing || !ack}
             onClick={() => audioFileRef.current?.click()} style={btnStyle(false)}>导入录音</button>

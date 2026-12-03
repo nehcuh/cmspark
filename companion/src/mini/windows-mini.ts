@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { resolvePowerShellExe, resolveWinScript } from "../host-use/win/powershell"
-import { parseMiniInvocation, type MiniAction, type MiniTiming } from "./actions"
-import { MiniChat } from "./chat"
+import { parseMiniInvocation, type MiniTiming } from "./actions"
+import type { DesktopMiniAction } from "./desktop-mini"
 import { MiniProfileLock } from "./profile-lock"
 import { isMiniOrbHotkey, WindowsMiniHotkeys, type MiniHotkey } from "./windows-hotkeys"
 
@@ -14,8 +14,6 @@ export class WindowsMini {
   private ready = false
   private retiring?: Promise<void>
   private action?: AbortController
-  private chat?: AbortController
-  private conversation = new MiniChat()
   private readonly hotkeys: WindowsMiniHotkeys
   private readonly profileLock: MiniProfileLock
   private initialized = false
@@ -23,7 +21,7 @@ export class WindowsMini {
   private stopped = false
 
   constructor(private readonly dir: string,
-    private readonly run: (action: MiniAction, signal: AbortSignal, timing?: MiniTiming) => Promise<void>,
+    private readonly run: (action: DesktopMiniAction, signal: AbortSignal, timing?: MiniTiming) => Promise<void>,
     private readonly visible: (value: boolean) => void,
     private readonly notify: (message: string) => void) {
     this.profileLock = new MiniProfileLock(dir)
@@ -115,7 +113,6 @@ export class WindowsMini {
     this.child = child
     this.hotkeys.setOrbPid(child.pid)
     this.ready = false
-    this.conversation = new MiniChat()
     child.stdin.on("error", () => { /* close retires pending work */ })
     child.stderr.resume()
     const reader = createInterface({ input: child.stdout, crlfDelay: Infinity })
@@ -145,8 +142,6 @@ export class WindowsMini {
   private cancel(): void {
     this.action?.abort()
     this.action = undefined
-    this.chat?.abort()
-    this.chat = undefined
   }
 
   private receive(line: string): void {
@@ -162,35 +157,13 @@ export class WindowsMini {
       return
     }
     if (!this.ready) return
-    if (line === "chat-close") {
-      this.chat?.abort()
-      this.chat = undefined
-    } else if (line.startsWith("say:") && !this.chat) {
-      const data = line.slice(4)
-      if (data.length > 24_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-        this.command("error", "消息格式无效，请重试。")
-        return
-      }
-      void this.reply(Buffer.from(data, "base64").toString("utf8"))
-    } else if (line.startsWith("action:") && !this.action) {
+    if (line.startsWith("action:") && !this.action) {
       const invocation = parseMiniInvocation(line.slice(7))
-      if (invocation && invocation.action !== "chat") void this.perform(invocation.action, invocation.timing)
+      if (invocation) void this.perform(invocation.action, invocation.timing)
     }
   }
 
-  private async reply(text: string): Promise<void> {
-    const current = this.chat = new AbortController()
-    try {
-      const answer = await this.conversation.reply(text, current.signal)
-      if (!current.signal.aborted) this.command("reply", answer)
-    } catch {
-      if (!current.signal.aborted) this.command("error", "主模型未能回复。请检查模型设置和连接后重试。")
-    } finally {
-      if (this.chat === current) this.chat = undefined
-    }
-  }
-
-  private async perform(key: MiniAction, timing?: MiniTiming): Promise<void> {
+  private async perform(key: DesktopMiniAction, timing?: MiniTiming): Promise<void> {
     const current = this.action = new AbortController()
     try {
       await this.run(key, current.signal, timing)

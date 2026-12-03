@@ -4,6 +4,7 @@ import { formatMeetingElapsed } from "../voice/meeting-caps"
 import { focusWorkbenchCaptureOwner, claimWorkbenchCapture } from "../voice/workbench-capture-owner"
 import { RECORDING_PARTIAL_NOTICE, recordingStore, type ScreenRecording } from "../voice/workbench-recording-store"
 import { recordWorkbenchScreen, ScreenCaptureBusy, type ScreenPhase } from "../voice/workbench-screen-capture"
+import { RecordingDownload, recordingFilename } from "./RecordingDownload"
 
 const button = {
   background: tokens.bg, border: `1px solid ${tokens.borderStrong}`, borderRadius: tokens.radiusSm,
@@ -28,6 +29,7 @@ export function WorkbenchRecording({ visible = true, pendingContext, onActiveCha
   const [rows, setRows] = useState<ScreenRecording[]>([])
   const [preview, setPreview] = useState<{ id: string, url: string, partial: boolean } | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const active = useRef<AbortController | null>(null)
   const capturing = useRef(false)
   const mounted = useRef(false)
@@ -100,14 +102,19 @@ export function WorkbenchRecording({ visible = true, pendingContext, onActiveCha
     }
   }
 
+  async function read(row: ScreenRecording) {
+    const local = { ...row }
+    const blob = await recordingStore.read(local)
+    if (mounted.current && (blob as Blob & { partial?: boolean }).partial) {
+      setRows(current => current.map(item => item.id === row.id ? { ...local, bytes: blob.size } : item))
+    }
+    return blob
+  }
   async function show(row: ScreenRecording) {
     const version = ++previewVersion.current
     try {
-      const blob = await recordingStore.read(row)
+      const blob = await read(row)
       const partial = row.state === "partial" || (blob as Blob & { partial?: boolean }).partial === true
-      if (mounted.current && partial && previewVersion.current === version) {
-        setRows(current => current.map(item => item.id === row.id ? { ...item, state: "partial", detail: item.detail.includes(RECORDING_PARTIAL_NOTICE) ? item.detail : RECORDING_PARTIAL_NOTICE } : item))
-      }
       if (mounted.current && previewVersion.current === version) setPreview({ id: row.id, url: URL.createObjectURL(blob), partial })
     } catch (error) {
       if (mounted.current && previewVersion.current === version) setStatus(message(error))
@@ -150,16 +157,18 @@ export function WorkbenchRecording({ visible = true, pendingContext, onActiveCha
       <p>{row.state === "complete" ? "录制已结束" : row.state === "partial" ? `${RECORDING_PARTIAL_NOTICE}${row.detail && row.detail !== RECORDING_PARTIAL_NOTICE && !row.detail.includes(RECORDING_PARTIAL_NOTICE) ? `。${row.detail}` : ""}` : "录制尚未封装，可恢复已写入的部分"}
         {" · "}{row.chunks} 个分块 · 约 {formatMeetingElapsed(row.elapsedMs)} · {(row.bytes / (1024 * 1024)).toFixed(1)} MB</p>
       <div style={actions}>
-        {row.bytes > 0 && <button style={button} onClick={() => show(row)}>预览与保存</button>}
+        {row.bytes > 0 && <button style={button} onClick={() => show(row)}>预览录屏</button>}
+        {visible && row.bytes > 0 && <RecordingDownload style={button} source={() => read(row)} bytes={row.bytes}
+          filename={recordingFilename(row, "CMspark-" + new Date(row.started).toISOString().replace(/:/g, "-"))}
+          disabled={saving} onBusyChange={setSaving} />}
         {deleting !== row.id ? <button style={button} disabled={phase !== "idle"} onClick={() => setDeleting(row.id)}>清除</button>
           : <><button style={button} onClick={() => remove(row.id)}>确认清除本机录屏</button>
             <button style={button} onClick={() => setDeleting(null)}>取消</button></>}
       </div>
       {preview?.id === row.id && <div>
         {(row.state === "partial" || preview.partial) && <p>{RECORDING_PARTIAL_NOTICE}</p>}
-        <video controls src={preview.url} aria-label="录屏预览" style={{ width: "100%", maxHeight: "48vh", margin: "10px 0" }}
-          onError={() => setStatus("浏览器无法播放这些分块，可保存 WebM 文件尝试恢复。")} />
-        <a href={preview.url} download={`CMspark-${new Date(row.started).toISOString().replace(/:/g, "-")}.webm`}>保存 WebM 文件</a>
+        <video controls controlsList="nodownload" src={preview.url} aria-label="录屏预览" style={{ width: "100%", maxHeight: "48vh", margin: "10px 0" }}
+          onError={() => setStatus("浏览器无法播放这些分块，可点击「下载录屏」保存原格式。")} />
       </div>}
     </article>)}
   </section>

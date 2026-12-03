@@ -4,8 +4,9 @@ import { deleteWorkbenchMeeting } from "../voice/meeting-local-delete"
 import { removeMeetingRecordings } from "../voice/workbench-recording-store"
 
 type Recent = { id: string; title: string; started_at: string }
-export function RecentWorkbenchMeetings({ connected, recording, onSelect, limit = 10, title = "最近会议", onShowAll, onDeleted }: {
+export function RecentWorkbenchMeetings({ connected, active = true, recording, onSelect, limit = 10, title = "最近会议", onShowAll, onDeleted }: {
   connected: boolean
+  active?: boolean
   recording: boolean
   onSelect: (meetingId: string) => void
   /** null lists every meeting.list row. The today page keeps 10. */
@@ -35,9 +36,14 @@ export function RecentWorkbenchMeetings({ connected, recording, onSelect, limit 
     return () => chrome.runtime.onMessage.removeListener(onMessage)
   }, [])
   useEffect(() => {
-    if (!connected) return
+    if (!connected) { setRows([]); return }
+    if (!active) return
     let current = true
     const channel = createMeetingRuntimeChannel(() => {}, () => {})
+    const visible = () => { if (!document.hidden) refresh(v => v + 1) }
+    const changed = (message: { type?: string }) => {
+      if (message?.type === "meeting.list_changed" || message?.type === "meeting.deleted") visible()
+    }
     setMessage("正在读取…")
     void channel.request({ type: "meeting.list" }).then(reply => {
       if (!current) return
@@ -46,8 +52,17 @@ export function RecentWorkbenchMeetings({ connected, recording, onSelect, limit 
       setRows(limit == null ? meetings : meetings.slice(0, limit))
       setMessage(meetings.length ? "" : "暂无会议记录")
     }).catch(() => { if (current) setMessage("读取失败，请重试。") })
-    return () => { current = false; channel.destroy() }
-  }, [connected, revision, limit])
+    window.addEventListener("focus", visible)
+    document.addEventListener("visibilitychange", visible)
+    chrome.runtime.onMessage.addListener(changed)
+    return () => {
+      current = false
+      window.removeEventListener("focus", visible)
+      document.removeEventListener("visibilitychange", visible)
+      chrome.runtime.onMessage.removeListener(changed)
+      channel.destroy()
+    }
+  }, [connected, active, revision, limit])
   async function remove(id: string) {
     setBusyId(id)
     setMessage("")
@@ -68,7 +83,7 @@ export function RecentWorkbenchMeetings({ connected, recording, onSelect, limit 
       <button className="cm-p-link" disabled={!connected} onClick={() => refresh(v => v + 1)}>刷新</button>
     </div>
     <div role="status">{connected ? message : "连接 Companion 后查看最近会议"}</div>
-    {connected && !message && rows.map(row => <div key={row.id}>
+    {connected && rows.map(row => <div key={row.id}>
       <button className="cm-p-link" disabled={recording} onClick={() => onSelect(row.id)}>{row.title} · {new Date(row.started_at).toLocaleString()}</button>
       {armed === row.id
         ? <>

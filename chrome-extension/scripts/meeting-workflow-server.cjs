@@ -102,6 +102,16 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(frame));
     }catch(error){res.writeHead(500);res.end(JSON.stringify({error:error.message}))}return;
   }
+  if(req.url==='/meeting-export-worker.js'){
+    res.writeHead(200,{'Content-Type':'text/javascript'});
+    res.end(fs.readFileSync(path.join(path.dirname(require.resolve('mediabunny')),'mediabunny.worker.js')));
+    return;
+  }
+  if(['/mediabunny-aac-encoder.min.js','/mediabunny-aac-encoder.worker.js'].includes(req.url)){
+    res.writeHead(200,{'Content-Type':'text/javascript'});
+    res.end(fs.readFileSync(path.join(path.dirname(require.resolve('@mediabunny/aac-encoder')),req.url.slice(1))));
+    return;
+  }
   const file=req.url==='/app.js'?'app.js':req.url==='/'?'index.html':null;
   if(!file){res.writeHead(404);res.end();return}
   res.writeHead(200,{'Content-Type':file.endsWith('.js')?'text/javascript':'text/html; charset=utf-8'});res.end(fs.readFileSync(path.join(fixture,file)));

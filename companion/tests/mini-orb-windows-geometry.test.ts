@@ -14,7 +14,7 @@ const epsilon = 1e-9
 
 type Point = { x: number, y: number }
 type WorkArea = { left: number, top: number, right: number, bottom: number }
-type Mode = "idle" | "menu" | "chat"
+type Mode = "idle" | "menu"
 type Quadrant = "top-left" | "top-right" | "bottom-left" | "bottom-right"
 
 // This is the executable cross-platform oracle for the C# LayoutHost formulas.
@@ -55,10 +55,8 @@ function layoutHost(work: WorkArea, inputAnchor: Point, dpi: number, mode: Mode)
   }
   const availableW = (work.right - work.left) / scale
   const availableH = (work.bottom - work.top) / scale
-  const w = mode === "chat" ? Math.min(366, availableW)
-    : mode === "menu" ? Math.min(MenuWidth, availableW) : 2 * Radius
-  const h = mode === "chat" ? Math.min(363, availableH)
-    : mode === "menu" ? Math.min(MenuHeight, availableH) : 2 * Radius
+  const w = mode === "menu" ? Math.min(MenuWidth, availableW) : 2 * Radius
+  const h = mode === "menu" ? Math.min(MenuHeight, availableH) : 2 * Radius
   const sx = anchor.x - work.left < work.right - anchor.x ? 1 : -1
   const sy = anchor.y - work.top < work.bottom - anchor.y ? 1 : -1
   const anchorMargin = (mode === "menu" ? MenuMargin : Radius) * scale
@@ -187,7 +185,7 @@ test("#934 orb and HWND stay inside every work area across quadrants, drag and e
     { name: "odd and negative", work: { left: -1919, top: 8, right: 0, bottom: 1087 } },
   ]
   const quadrants: Quadrant[] = ["top-left", "top-right", "bottom-left", "bottom-right"]
-  const modes: Mode[] = ["idle", "menu", "chat"]
+  const modes: Mode[] = ["idle", "menu"]
   let cases = 0
 
   for (const { name, work } of workAreas) {
@@ -217,7 +215,7 @@ test("#934 orb and HWND stay inside every work area across quadrants, drag and e
       }
     }
   }
-  assert.equal(cases, 240)
+  assert.equal(cases, 160)
 })
 
 test("#934 production LayoutHost uses the same physical-first formulas as the executable oracle", () => {

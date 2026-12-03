@@ -5,6 +5,7 @@
 
 import * as child_process from "child_process"
 import { checkedMeetingPcmReply } from "./voice/meeting-pcm-contract"
+import { MEETING_MINUTES_TIMEOUT_MS } from "./meeting/minutes-prompt"
 import * as net from "net"
 import * as path from "path"
 import * as fs from "fs"
@@ -28,7 +29,7 @@ import { DesktopMini, type DesktopMiniAction } from "./mini/desktop-mini"
 import { LinuxMiniHost } from "./mini/linux-mini"
 import { WindowsMini } from "./mini/windows-mini"
 import { captureMiniRegion } from "./mini/region-capture"
-import { parseMiniInvocation, type MiniTiming, isMiniCapture, openMiniAction, type MiniAction } from "./mini/actions"
+import { parseMiniInvocation, type MiniTiming, isMiniCapture, openMiniAction } from "./mini/actions"
 import { readPairingSecret, hasPaired } from "./tray/pairing"
 import { copyTextToClipboard } from "./tray/clipboard"
 import { OSASCRIPT_BIN } from "./process-path"
@@ -1707,7 +1708,11 @@ export function handleSummonerInbound(evt: SummonerInboundEvt): void {
   }
 }
 
-async function runMiniAction(action: MiniAction, signal: AbortSignal, timing?: MiniTiming): Promise<void> {
+async function runMiniAction(action: DesktopMiniAction, signal: AbortSignal, timing?: MiniTiming): Promise<void> {
+  if (action === "chat") {
+    if (!signal.aborted) await openSummonerWebShell("")
+    return
+  }
   const client = companionClient
   const current = client?.currentConnectionGuard()
   if (!client || !current?.()) throw new Error("Companion 未连接，请在托盘中启动服务。")
@@ -1841,7 +1846,7 @@ function dispatchSummonerWeb(
   // chat.aborted reply avoids mistaking a WebSocket write for a stopped run.
   const timeout = summonerVoiceRequestTimeout(type) ?? (
     type === "meeting.generate_minutes"
-      ? 90_000
+      ? MEETING_MINUTES_TIMEOUT_MS + 5_000 // Deliver the model's reply before the Mini HTTP deadline.
       : type === "pack.apply" || type === "file.upload"
         ? 30_000
         : 8_000)
@@ -2200,8 +2205,7 @@ export async function startMenuBarAgent(): Promise<void> {
     const host = mac ? {
       show: async () => menu(true), hide: () => menu(false), stop: async () => menu(false),
     } : new LinuxMiniHost(dir, async (id, timing) => { await desktopMini?.perform(id, timing) }, message => desktopMini?.closed(message))
-    const run = (id: DesktopMiniAction, signal: AbortSignal, timing?: MiniTiming) => id === "chat" ? openSummonerWebShell("") : runMiniAction(id, signal, timing)
-    desktopMini = new DesktopMini(dir, host, run, mac ? () => {} : menu,
+    desktopMini = new DesktopMini(dir, host, runMiniAction, mac ? () => {} : menu,
       message => safeNotify({ title: "CMspark Mini", message, timeout: 5 }), mac ? () => menu(true) : undefined)
     // A missing GUI or a slow compositor must not delay the other tray connections.
     void desktopMini.start()

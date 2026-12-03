@@ -7,6 +7,7 @@ import argparse
 import io
 import json
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 import struct
 import subprocess
 import tempfile
@@ -15,12 +16,15 @@ import zipfile
 from playwright.sync_api import sync_playwright
 
 parser = argparse.ArgumentParser()
+parser.add_argument('--no-native-aac', action='store_true')
 parser.add_argument('--artifacts', type=Path, required=True)
 parser.add_argument('--real-mic', action='store_true')
 parser.add_argument('--baseline', action='store_true')
 parser.add_argument('--external-asr', action='store_true')
 parser.add_argument('--minutes-only', action='store_true')
 parser.add_argument('--editor-only', action='store_true')
+parser.add_argument('--playback-only', action='store_true')
+parser.add_argument('--export-only', action='store_true')
 args = parser.parse_args()
 args.artifacts.mkdir(parents=True, exist_ok=True)
 project = Path(__file__).resolve().parent.parent
@@ -56,7 +60,10 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
     try:
         port = json.loads(server.stdout.readline())['port']
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel='chrome', headless=True, args=['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'])
+            flags = ['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']
+            if args.no_native_aac:
+                flags.append('--disable-features=PlatformAudioEncoder')
+            browser = p.chromium.launch(channel='chrome', headless=True, args=flags)
             page = browser.new_page(viewport={'width':390,'height':844})
             errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))
@@ -306,6 +313,87 @@ with tempfile.TemporaryDirectory(prefix='cmspark-meeting-492-') as directory:
                     print('PASS illustrated minutes, responsive reading order, source isolation, removal, and chapter navigation', flush=True)
                 finally:
                     page.unroute('**/rpc', fetch_history)
+
+            if args.playback_only or args.export_only:
+                meeting = 'mtg_playback_sample'
+                capture = '96f29688-ddcc-471e-a949-fe5847841540'
+                other = 'mtg_playback_other'
+                for meeting_id in [meeting, other]:
+                    folder = temp / 'data' / 'meetings' / meeting_id
+                    folder.mkdir(parents=True)
+                    (folder/'meta.json').write_text(json.dumps({'id': meeting_id, 'title': meeting_id,
+                        'status': 'done', 'started_at': '2026-12-01T12:00:00Z'}), encoding='utf-8')
+                files = temp/'data'/'meetings'/meeting/'recordings'
+                files.mkdir()
+                wave_file = capture + '.wav'
+                (files/wave_file).write_bytes(wav_bytes())
+                page.goto(f'http://127.0.0.1:{port}/#{meeting}')
+                playback = page.get_by_role('region', name='会议回放')
+                playback.get_by_role('button', name='播放录音').wait_for()
+                playback.get_by_role('heading', name='会议回放').click()
+                # A real, short WebM from a synthetic canvas. Seed both generations of storage.
+                video = page.evaluate("""async ({meeting, capture, other}) => {
+                    const canvas=document.createElement('canvas'); canvas.width=64;canvas.height=32;
+                    const ctx=canvas.getContext('2d'), stream=canvas.captureStream(20);
+                    const audio=new AudioContext(), destination=audio.createMediaStreamDestination(), tone=audio.createOscillator();
+                    tone.connect(destination);tone.start();await audio.resume();stream.addTrack(destination.stream.getAudioTracks()[0]);
+                    const recorder=new MediaRecorder(stream,{mimeType:'video/webm'}), parts=[];
+                    recorder.ondataavailable=e=>parts.push(e.data);
+                    const done=new Promise(resolve=>recorder.onstop=resolve);recorder.start();
+                    for(let i=0;i<30;i++){ctx.fillStyle=i<15?'blue':'red';ctx.fillRect(0,0,64,32);
+                        await new Promise(resolve=>setTimeout(resolve,50));}
+                    recorder.stop();await done;stream.getTracks().forEach(t=>t.stop());
+                    tone.stop();await audio.close();
+                    const blob=new Blob(parts,{type:'video/webm'}), store=window.readerFrameStore.recordingStore;
+                    for(const [owner,id] of [[meeting,capture],[meeting,'legacy-only'],[other,'unrelated']]){
+                        const row={id,meetingId:owner,started:1,mime:blob.type,chunks:0,bytes:0,elapsedMs:1500,state:id==='legacy-only'?'partial':'complete',detail:''};
+                        await store.save(row);await store.append(row,blob,1500);
+                    }
+                    return Array.from(new Uint8Array(await blob.arrayBuffer()))
+                }""", {'meeting':meeting, 'capture':capture, 'other':other})
+                (files/(capture+'.webm')).write_bytes(bytes(video))
+                page.evaluate("window.dispatchEvent(new Event('cmspark:screen-recording-saved'))")
+                page.wait_for_function("document.querySelectorAll('.meeting-playback article').length===3")
+                reads = []
+                def media(route):
+                    query=parse_qs(urlparse(route.request.url).query)
+                    name=query['file'][0]
+                    assert query['meeting']==[meeting] and name in [wave_file,capture+'.webm',capture+'.mp4']
+                    data=(files/name).read_bytes()
+                    assert query['size']==[str(len(data))]
+                    reads.append(name)
+                    mime = 'audio/wav' if name==wave_file else 'video/mp4' if name.endswith('.mp4') else 'video/webm'
+                    # The production media route supports seeking and bounded range reads.
+                    header=route.request.headers.get('range')
+                    if header:
+                        start,end=header.removeprefix('bytes=').split('-')
+                        lower=int(start) if start else max(0,len(data)-int(end))
+                        upper=min(int(end),len(data)-1) if start and end else len(data)-1
+                        route.fulfill(status=206,headers={'Content-Range':f'bytes {lower}-{upper}/{len(data)}','Accept-Ranges':'bytes'},
+                                      body=data[lower:upper+1],content_type=mime)
+                    else:
+                        route.fulfill(headers={'Accept-Ranges':'bytes'},body=data,content_type=mime)
+                page.route('**/meeting-recording?*',media)
+                playback.get_by_role('button',name='播放录音').click()
+                page.wait_for_function("document.querySelector('.meeting-playback audio')?.currentTime>0")
+                for button in playback.get_by_role('button', name='播放录屏').all():
+                    button.click()
+                    page.wait_for_function("document.querySelector('.meeting-playback video')?.videoWidth===64")
+                assert set(reads)=={wave_file,capture+'.webm'}
+                if args.export_only:
+                    from meeting_export_ui import verify_exports
+                    verify_exports(page,playback,temp,files,capture,other,bytes(video),args.artifacts)
+                    assert not errors,errors
+                    print('PASS workbench exports disk and IndexedDB recordings, copies existing MP4, preserves image/audio/tail, cancels and recovers from errors',flush=True)
+                    browser.close()
+                    raise SystemExit(0)
+                page.get_by_role('region',name='历史会议').get_by_role('button',name=other,exact=False).click()
+                page.wait_for_function("document.querySelector('.meeting-playback video')===null && document.querySelector('.meeting-playback article')")
+                assert playback.locator('article').count()==1
+                assert not errors, errors
+                print('PASS real MeetingPanel loads directory WAV/WebM and legacy IndexedDB, decodes all three, deduplicates, and clears playback on navigation',flush=True)
+                browser.close()
+                raise SystemExit(0)
 
             if args.editor_only:
                 # A pre-editor meeting on disk, reopened through the production reader.

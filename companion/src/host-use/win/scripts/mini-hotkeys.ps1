@@ -526,7 +526,7 @@ public class GlobalHotkeys : IDisposable {
                     RecordKey(chord.Key, chord.Mods);
                 break;
             }
-            if (action == "chat" || action == "shot" || action == "summon") {
+            if (action == "shot" || action == "summon") {
                 grantUntil = DateTime.UtcNow.AddSeconds(5);
                 if (orbPid > 0)
                     AllowSetForegroundWindow(orbPid);

@@ -132,11 +132,12 @@ function bounded<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
     promise.then(value => { signal.removeEventListener("abort", abort); resolve(value) }, error => { signal.removeEventListener("abort", abort); reject(error) })
   })
 }
-export function ownedDirectoryIdentity(directory: string): { dev: number; ino: number; real: string } {
-  const stat = fs.lstatSync(directory); assert.ok(stat.isDirectory() && !stat.isSymbolicLink(), "Owned directory required")
+export function ownedDirectoryIdentity(directory: string) {
+  const stat = fs.lstatSync(directory, { bigint: true })
+  assert.ok(stat.isDirectory() && !stat.isSymbolicLink(), "Owned directory required")
   return { dev: stat.dev, ino: stat.ino, real: fs.realpathSync(directory) }
 }
-export function requireOwnedDirectory(directory: string, expected: { dev: number; ino: number; real: string }): void {
+export function requireOwnedDirectory(directory: string, expected: ReturnType<typeof ownedDirectoryIdentity>): void {
   assert.deepEqual(ownedDirectoryIdentity(directory), expected, "Owned directory identity changed; refuse cleanup")
 }
 // Exact fixed inventory is contract-checked against the canonical build copier.

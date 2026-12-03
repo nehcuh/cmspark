@@ -20,12 +20,39 @@ export function validRecordingName(name: string): boolean {
 export function listMeetingRecordings(id: string, root = DATA_DIR) {
   const dir = recordingDirectory(id, root)
   if (!fs.existsSync(dir)) return []
+  if (fs.realpathSync(dir) !== path.join(fs.realpathSync(root), "meetings", id, "recordings")) throw new Error("Recording unavailable")
   return fs.readdirSync(dir, { withFileTypes: true })
     .filter(item => item.isFile() && validRecordingName(item.name))
     .map(({ name }) => {
       const stat = fs.statSync(path.join(dir, name))
       return { name, bytes: stat.size, started: stat.birthtimeMs || stat.mtimeMs }
     }).filter(file => file.bytes > 44).sort((a, b) => a.started - b.started)
+}
+
+/** A workbench player reads one bounded slice at a time from the published file. */
+export const RECORDING_READ_BYTES = 256 * 1024
+
+export function validRecordingRead(m: any): boolean {
+  return m?.v === 1 && isSafeMeetingId(m.meeting_id) && typeof m.name === "string" && validRecordingName(m.name)
+    && Number.isSafeInteger(m.size) && m.size > 44 && Number.isSafeInteger(m.offset) && m.offset >= 0
+    && Number.isSafeInteger(m.length) && m.length >= 0 && m.length <= RECORDING_READ_BYTES
+    && m.offset <= m.size - m.length
+}
+
+export function readRecordingSlice(m: { v: number; meeting_id: string; name: string; size: number; offset: number; length: number }, root = DATA_DIR) {
+  if (!validRecordingRead(m)) throw new Error("Invalid recording range")
+  const dir = recordingDirectory(m.meeting_id, root)
+  const filename = path.join(dir, m.name)
+  const expected = path.join(fs.realpathSync(root), "meetings", m.meeting_id, "recordings", m.name)
+  if (fs.realpathSync(filename) !== expected || !fs.lstatSync(filename).isFile()) throw new Error("Recording unavailable")
+  const fd = fs.openSync(filename, "r")
+  try {
+    const stat = fs.fstatSync(fd)
+    if (!stat.isFile() || stat.size !== m.size) throw new Error("Recording changed")
+    const buffer = Buffer.alloc(m.length)
+    if (m.length && fs.readSync(fd, buffer, 0, m.length, m.offset) !== m.length) throw new Error("Recording ended early")
+    return buffer.toString("base64")
+  } finally { fs.closeSync(fd) }
 }
 
 /** One local WAV per explicit recording. Its header describes the contiguous prefix even after an interrupted session. */

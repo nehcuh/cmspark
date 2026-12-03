@@ -365,6 +365,8 @@ if (Test-Path $AssetsSrc) {
 
 & node "$CompanionDir\scripts\stage-markdown-assets.mjs" "$StagingDir\assets"
 if ($LASTEXITCODE -ne 0) { Fail "Could not stage quick-chat Markdown assets" }
+& node "$CompanionDir\scripts\stage-meeting-aac.mjs" "$StagingDir\assets\meeting-export"
+if ($LASTEXITCODE -ne 0) { Fail "Could not stage meeting AAC encoder" }
 
 # Builtin skills
 $SkillsSrc = "$CompanionDir\builtin-skills"

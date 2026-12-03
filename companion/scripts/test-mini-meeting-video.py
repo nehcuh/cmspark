@@ -1,5 +1,6 @@
 """Exercise the Mini page, real browser recording, persisted WAV/WebM and history in an isolated profile."""
 
+import base64
 import json
 import math
 import os
@@ -10,7 +11,7 @@ import tempfile
 import time
 import wave
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 # Owned microphone and tab imagery/tones keep the fixture independent of installed devices.
@@ -74,6 +75,8 @@ def main():
                 time.sleep(0.1)
             base = "http://127.0.0.1:" + port.read_text()
             flags = ["--autoplay-policy=no-user-gesture-required"]
+            if "--no-native-aac" in sys.argv:
+                flags.append("--disable-features=PlatformAudioEncoder")
             if native_tab:
                 flags.append(
                     "--auto-select-tab-capture-source-by-title=CMspark-926-owned-source"
@@ -135,6 +138,13 @@ def main():
 
                 page.route(base + "/", platform_override)
             page.goto(base + "/#meeting")
+            native_aac = page.evaluate("""async()=> typeof AudioEncoder !== 'undefined' &&
+                (await AudioEncoder.isConfigSupported({codec:'mp4a.40.2',sampleRate:48000,numberOfChannels:2,bitrate:128000})).supported""")
+            if "--no-native-aac" in sys.argv:
+                assert not native_aac
+            codec_assets = set()
+            ctx.on("response", lambda res: codec_assets.add(res.url.removeprefix(base))
+                   if res.status == 200 and res.url.startswith(base + "/mediabunny-aac-encoder.") else None)
             page.locator("#meetingRecordingMode").select_option("video")
             page.locator("#meetingRec").click()
             if page.locator("#meetingPrivacyAck").is_visible():
@@ -181,8 +191,24 @@ def main():
                     and abs(result["seeked"] - result["target"]) < 0.15
                 ), result
                 playback_seconds[tag] = result["duration"]
+                entry = player.locator("..")
+                if tag == "video":
+                    expect(player).to_have_attribute("controlslist", "nodownload")
+                    trigger = entry.get_by_role("button", name="下载录屏")
+                    trigger.focus()
+                    page.keyboard.press("Enter")
+                    dialog = page.get_by_role("dialog", name="选择录屏下载格式")
+                    expect(dialog.get_by_role("button", name="原格式（WebM）")).to_be_focused()
+                    expect(dialog.get_by_role("button", name="MP4（H.264/AAC）")).to_be_enabled()
+                    page.keyboard.press("Escape")
+                    expect(trigger).to_be_focused()
+                    expect(entry.locator("a[download]")).to_have_count(0)
+                    trigger.click()
                 with page.expect_download() as event:
-                    player.locator("..").locator("a").click()
+                    if tag == "video":
+                        dialog.get_by_role("button", name="原格式（WebM）").click()
+                    else:
+                        entry.get_by_role("link", name="下载文件").click()
                 saved = data / (tag + ".copy")
                 event.value.save_as(saved)
                 original = next(
@@ -194,6 +220,59 @@ def main():
                     saved.read_bytes() == original.read_bytes()
                     and saved.stat().st_size > 1000
                 )
+                if tag == "video":
+                    page.evaluate("Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true})")
+                    trigger.click()
+                    with page.expect_download(timeout=30000) as exported:
+                        dialog.get_by_role("button", name="MP4（H.264/AAC）").click()
+                    exported.value.save_as(data / "video.mp4")
+                    mp4 = (data / "video.mp4").read_bytes()
+                    assert exported.value.failure() is None and mp4[4:8] == b"ftyp"
+                    assert b"avc1" in mp4 and b"mp4a" in mp4
+                    if native_aac:
+                        assert not codec_assets, codec_assets
+                    else:
+                        assert codec_assets == {"/mediabunny-aac-encoder.min.js", "/mediabunny-aac-encoder.worker.js"}, codec_assets
+                    # Use a fresh real player: seek to the final frame and decode audio samples near the end.
+                    viewer = browser.new_page()
+                    try:
+                        tail = viewer.evaluate("""async encoded => {
+                          const bytes=Uint8Array.from(atob(encoded),s=>s.charCodeAt(0));
+                          const audio=new AudioContext();
+                          const samples=await audio.decodeAudioData(bytes.buffer.slice(0));await audio.close();
+                          const end=samples.getChannelData(0).slice(-Math.round(samples.sampleRate*.4));
+                          const level=end.reduce((n,sample)=>n+Math.abs(sample),0)/end.length;
+                          const v=document.createElement('video'),url=URL.createObjectURL(new Blob([bytes],{type:'video/mp4'}));
+                          try {
+                            await new Promise((ok,fail)=>{v.onloadedmetadata=ok;v.onerror=fail;v.src=url});
+                            await new Promise((ok,fail)=>{v.onseeked=ok;v.onerror=fail;v.currentTime=v.duration-.25});
+                            const c=document.createElement('canvas');c.width=c.height=16;
+                            const ctx=c.getContext('2d');ctx.drawImage(v,0,0,16,16);
+                            return {duration:v.duration,audio:samples.duration,level,pixel:Array.from(ctx.getImageData(6,6,1,1).data)};
+                          } finally {v.removeAttribute('src');v.load();URL.revokeObjectURL(url)}
+                        }""", base64.b64encode(mp4).decode())
+                        assert abs(tail["duration"] - playback_seconds["video"]) < .5 and abs(tail["audio"] - tail["duration"]) < .5, tail
+                        assert tail["level"] > .01 and tail["pixel"][1] > max(tail["pixel"][0], tail["pixel"][2]) + 25, tail
+                    finally:
+                        viewer.close()
+            # Native Mini saves an existing MP4 through NSSavePanel. Exercise its web bridge contract.
+            native_original = original.with_suffix(".mp4")
+            native_original.write_bytes((data / "video.mp4").read_bytes())
+            page.add_init_script("""window.nativeSaves=[];window.webkit={messageHandlers:{meetingFiles:{
+                postMessage:async message=>{window.nativeSaves.push(message);return window.nativeSaves.length>1}
+            }}}""")
+            page.reload()
+            page.locator("#meetingHistToggle").click()
+            page.locator("#meetingHistList button").first.click()
+            native = page.locator("#meetingRecordings details").filter(has_text="会议视频 · MP4")
+            native.locator("summary").click()
+            for result in ["已取消导出", "MP4 已保存"]:
+                native.get_by_role("button", name="下载录屏").click()
+                expect(dialog.get_by_role("button")).to_have_count(2)
+                dialog.get_by_role("button", name="原格式（MP4）").click()
+                expect(native.get_by_role("status")).to_have_text(result)
+            request = dict(action="save", meeting=native_original.parent.parent.name, capture=native_original.stem, ext="mp4")
+            assert page.evaluate("window.nativeSaves") == [request,request]
             with wave.open(str(data / "audio.copy")) as wav:
                 rate = wav.getframerate()
                 wav.setpos(rate)
@@ -216,7 +295,9 @@ def main():
                         "platform": sys.platform,
                         "nativeTab": native_tab,
                         "pulseMonitor": monitor,
-                        "saved": ["WAV", "WebM"],
+                        "saved": ["WAV", "WebM", "H.264/AAC MP4"],
+                        "nativeAac": native_aac,
+                        "exportTail": tail,
                         "shared_mic_tones": amplitudes,
                         "historyPlayback": True,
                         "durationSeconds": playback_seconds,
@@ -229,9 +310,10 @@ def main():
         except Exception:
             if "page" in locals() and not page.is_closed():
                 print(
-                    "Mini status:",
-                    page.locator("#meetingHint").text_content(),
-                    page.locator("#meetingWorkflowStatus").text_content(),
+                    "Mini status:", page.url,
+                    page.locator("#meetingHint").all_text_contents(),
+                    page.locator("#meetingWorkflowStatus").all_text_contents(),
+                    page.locator("#meetingRecordings [role=status]").all_text_contents(),
                 )
             raise
         finally:

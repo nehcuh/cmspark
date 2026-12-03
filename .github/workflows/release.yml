@@ -260,11 +260,30 @@ jobs:
         with:
           path: artifacts
 
+      - name: Read AAC encoder source revision
+        id: aac
+        shell: bash
+        run: |
+          revision=$(cat chrome-extension/scripts/aac-ffmpeg-revision.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Check out corresponding FFmpeg source
+        uses: actions/checkout@v4
+        with:
+          repository: FFmpeg/FFmpeg
+          ref: ${{ steps.aac.outputs.revision }}
+          path: aac-ffmpeg-source
+          persist-credentials: false
+
       - name: Emit SHA256SUMS (+ minimal SBOM notes)
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist-release
+          revision=${{ steps.aac.outputs.revision }}
+          test "$(git -C aac-ffmpeg-source rev-parse HEAD)" = "$revision"
+          git -C aac-ffmpeg-source archive --format=tar.gz --prefix="ffmpeg-$revision/" HEAD > "dist-release/ffmpeg-$revision.tar.gz"
           # Flatten zips + Windows Setup.exe (must not use cmspark-*.exe —
           # official installer is CMspark-Setup-v*.exe).
           find artifacts -type f -name 'cmspark-*.zip' -exec cp -v {} dist-release/ \;
@@ -276,9 +295,9 @@ jobs:
             exit 1
           fi
           if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum cmspark-*.zip CMspark-Setup-v*.exe > SHA256SUMS
+            sha256sum cmspark-*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS
           else
-            shasum -a 256 cmspark-*.zip CMspark-Setup-v*.exe > SHA256SUMS
+            shasum -a 256 cmspark-*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS
           fi
           # REL-2: lightweight SBOM pointer (full CycloneDX deferred until signed tooling)
           {
@@ -299,6 +318,7 @@ jobs:
           files: |
             dist-release/*.zip
             dist-release/CMspark-Setup-v*.exe
+            dist-release/ffmpeg-*.tar.gz
             dist-release/SHA256SUMS
             dist-release/SHA256SUMS.txt
           draft: false
@@ -307,6 +327,8 @@ jobs:
             ## CMspark ${{ github.ref_name }}
 
             Distributable zips (all platforms) plus a Windows NSIS Setup.exe.
+            The optional AAC encoder uses FFmpeg under LGPL-2.1-or-later.
+            [Download its corresponding source](https://github.com/nehcuh/cmspark/releases/download/${{ github.ref_name }}/ffmpeg-${{ steps.aac.outputs.revision }}.tar.gz).
             All included optimizations, fixes and known limitations are recorded in
             [CHANGELOG](https://github.com/nehcuh/cmspark/blob/${{ github.ref_name }}/CHANGELOG.md)
             and [release status](https://github.com/nehcuh/cmspark/blob/${{ github.ref_name }}/docs/release-status.md) at this tag.

@@ -168,6 +168,50 @@ test("only a terminal status for this capture supersedes a lost seal reply", asy
   }
 })
 
+test("credit updates arriving before their HTTP acknowledgements keep recording through a burst", async () => {
+  const audio = audioEnvironment(), chunks: any[] = [], errors: string[] = []
+  const pending = new Map<number, () => void>()
+  const next = initial.map(c => ({ ...c, credit_id: c.credit_id + 8, sample_offset: c.sample_offset + 8 * 640 }))
+  const capture = createMeetingContinuousCapture({
+    meetingId: identity.meeting_id, captureId: identity.capture_id, epoch: 1, modelId: "medium", env: audio.env,
+    onError: e => errors.push(e),
+    request: async m => {
+      if (m.type === "voice.stt.start") return status("capturing", { type: "voice.stt.partial", status: "receiving", credits: initial })
+      if (m.type !== "voice.stt.chunk") return status("finished")
+      chunks.push(m)
+      const id = Number(m.credit_id)
+      return new Promise(resolve => pending.set(id, () => {
+        pending.delete(id)
+        resolve(status("capturing", { credit_id: id, accepted_through: Number(m.sample_offset) + Number(m.frame_count) }))
+      }))
+    },
+  })
+  try {
+    await capture.start()
+    const input = samples(16 * 640)
+    audio.push(input.subarray(0, 8 * 640))
+    assert.equal(pending.size, 8)
+    // The status stream has seen all eight server accepts. Every HTTP response is still in flight.
+    capture.handleStatus(status("capturing", { credits: next }))
+    audio.push(input.subarray(8 * 640))
+    assert.deepEqual(errors, [])
+    assert.equal(audio.stops, 0)
+    for (let id = 8; id >= 1; id--) {
+      pending.get(id)!()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      assert.equal(pending.size, 8)
+    }
+    for (const reply of [...pending.values()]) reply()
+    await capture.stop()
+    assert.deepEqual(chunks.map(m => m.credit_id), Array.from({ length: 16 }, (_, i) => i + 1))
+    const bytes = joined(chunks.map(m => Uint8Array.from(atob(m.data), c => c.charCodeAt(0))))
+    const expected = new Uint8Array(input.length * 2), view = new DataView(expected.buffer)
+    input.forEach((x, i) => view.setInt16(2 * i, Math.round(x < 0 ? x * 32768 : x * 32767), true))
+    assert.deepEqual(bytes, expected)
+    assert.deepEqual(errors, [])
+  } finally { capture.destroy() }
+})
+
 test("Cancel before permission resolution stops late tracks and never sends voice.start/chunk/end", async () => {
   let resolve!: (s: any) => void
   const audio = audioEnvironment(new Promise(r => { resolve = r })), wire: any[] = []
@@ -176,6 +220,34 @@ test("Cancel before permission resolution stops late tracks and never sends voic
   const start = capture.start(); await capture.abort(); resolve(audio.stream); await start
   assert.equal(audio.stops, 1); assert.equal(audio.closes, 1)
   assert.deepEqual(wire.map(m => m.type), ["voice.stt.abort"])
+})
+
+test("Stop during a delayed credit preserves the already captured partial tail", async () => {
+  const audio = audioEnvironment(), messages: any[] = []
+  let release!: () => void
+  const capture = createMeetingContinuousCapture({
+    meetingId: identity.meeting_id, captureId: identity.capture_id, epoch: 1, modelId: "medium", env: audio.env,
+    request: async m => {
+      messages.push(m)
+      if (m.type === "voice.stt.start") return status("capturing", { type: "voice.stt.partial", status: "receiving", credits: initial })
+      if (m.type !== "voice.stt.chunk") return status("finished")
+      if (m.credit_id === 8) await new Promise<void>(resolve => { release = resolve })
+      return status("capturing", { credit_id: m.credit_id, accepted_through: Number(m.sample_offset) + Number(m.frame_count),
+        credits: m.credit_id === 8 ? [{ credit_id: 9, sample_offset: 5120, max_frames: 640 }] : [] })
+    },
+  })
+  try {
+    await capture.start()
+    const input = samples(5120 + 127)
+    audio.push(input)
+    const stopping = capture.stop()
+    release()
+    await stopping
+    assert.equal(messages.at(-1).type, "voice.stt.end")
+    assert.equal(messages.at(-1).stop_reason, "user_stop")
+    assert.equal(messages.at(-1).final_sample_end, input.length)
+    assert.equal(messages.at(-2).frame_count, 127)
+  } finally { capture.destroy() }
 })
 
 test("missing credit buffers two seconds before transport_backpressure and emits the prefix that fits", () => {

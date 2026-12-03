@@ -3594,6 +3594,8 @@ async function dispatchMessage(
     case "meeting.video.append":
     case "meeting.video.finish":
     case "meeting.video.discard":
+    case "meeting.recordings.list":
+    case "meeting.recordings.read":
     case "meeting.auto_diarize":
     case "meeting.translation.list":
     case "meeting.visual.list":
