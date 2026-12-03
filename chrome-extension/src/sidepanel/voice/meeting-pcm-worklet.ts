@@ -30,9 +30,16 @@ class MeetingPcmProcessor extends AudioWorkletProcessor {
     if (this.encoder.closed) return false
     const input = inputs[0]?.[0]
     if (input?.length) {
-      if (this.nextFrame !== null && currentFrame !== this.nextFrame) this.encoder.seal("input_gap")
-      else this.encoder.push(input, sampleRate)
-      this.nextFrame = currentFrame + input.length
+      if (this.nextFrame !== null && currentFrame !== this.nextFrame) {
+        const gap = currentFrame - this.nextFrame
+        // Holes shorter than one second are silence, not the end of the meeting.
+        if (!(gap > 0) || gap >= sampleRate) this.encoder.seal("input_gap")
+        else {
+          this.encoder.push(new Float32Array(gap), sampleRate)
+          if (!this.encoder.closed) this.encoder.push(input, sampleRate)
+        }
+      } else this.encoder.push(input, sampleRate)
+      if (!this.encoder.closed) this.nextFrame = currentFrame + input.length
     }
     return !this.encoder.closed
   }

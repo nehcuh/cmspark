@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { recordWorkbenchScreen, ScreenCaptureBusy } from "../src/sidepanel/voice/workbench-screen-capture"
 import { claimWorkbenchCapture } from "../src/sidepanel/voice/workbench-capture-owner"
-import { recordingStore, type ScreenRecording } from "../src/sidepanel/voice/workbench-recording-store"
+import { readRecordingParts, recordingStore, type ScreenRecording } from "../src/sidepanel/voice/workbench-recording-store"
 
 function setup(restore: Array<() => void>) {
   function replace(target: object, key: string, value: unknown) {
@@ -42,6 +42,7 @@ function setup(restore: Array<() => void>) {
     onstop?: () => void
     start() { this.state = "recording"; current = this }
     emit(text: string) { this.ondataavailable?.({ data: new Blob([text]) }) }
+    emitBlob(blob: Blob) { this.ondataavailable?.({ data: blob }) }
     stop() { this.state = "inactive"; queueMicrotask(() => { this.emit("tail"); this.onstop?.() }) }
   }
   replace(globalThis, "MediaRecorder", Recorder)
@@ -52,11 +53,12 @@ function setup(restore: Array<() => void>) {
   replace(recordingStore, "append", async (row: ScreenRecording, blob: Blob, elapsedMs: number) => {
     if (saved.length === failAt) throw new DOMException("full", "QuotaExceededError")
     assert.equal(saved.length, row.chunks)
-    saved.push(await blob.text())
+    saved.push(blob.size > 4096 ? `bytes:${blob.size}` : await blob.text())
     return { ...row, bytes: row.bytes + blob.size, chunks: row.chunks + 1, elapsedMs }
   })
   return {
     audio, video, saved, metadatas, emit: (data: string) => current.emit(data),
+    emitBlob: (blob: Blob) => current.emitBlob(blob),
     locks: () => locks, chosen: () => ({ constraints, selected }),
     failAt: (index: number) => { failAt = index },
     deferPicker(wait: Promise<void>, opened: () => void) {
@@ -123,6 +125,39 @@ captureTest("cancel during the browser picker releases late tracks without recor
   assert.equal(h.audio.readyState, "ended")
   assert.equal(h.video.readyState, "ended")
   assert.deepEqual(h.metadatas, [])
+})
+
+captureTest("an over-limit capture still writes the crossing chunk and the stop tail", async h => {
+  const big = new Blob([new Uint8Array(32 * 1024 * 1024 + 1)])
+  const result = await recordWorkbenchScreen(false, new AbortController().signal, phase => {
+    if (phase === "recording") { h.emit("head"); h.emitBlob(big) }
+  })
+  assert.equal(result.state, "partial")
+  assert.deepEqual(h.saved, ["head", `bytes:${big.size}`, "tail"])
+  assert.match(result.detail, /开头连续分块/)
+})
+
+captureTest("read reports partial when chunk sequence has a hole and keeps the contiguous prefix", async () => {
+  const row: ScreenRecording = {
+    id: "hole", started: 1, mime: "video/webm", chunks: 3, bytes: 3, elapsedMs: 9, state: "complete", detail: "",
+  }
+  const read = readRecordingParts(row, [
+    { sequence: 0, data: new Blob(["head"]) },
+    { sequence: 2, data: new Blob(["skipped"]) },
+  ])
+  assert.equal(read.partial, true)
+  assert.equal(row.state, "partial")
+  assert.match(row.detail, /只保留了开头连续分块，时长可能短于录制时间/)
+  assert.equal(await read.blob.text(), "head")
+  assert.equal((read.blob as Blob & { partial?: boolean }).partial, true)
+  const whole: ScreenRecording = { ...row, id: "whole", state: "complete", detail: "", chunks: 2 }
+  const intact = readRecordingParts(whole, [
+    { sequence: 0, data: new Blob(["a"]) },
+    { sequence: 1, data: new Blob(["b"]) },
+  ])
+  assert.equal(intact.partial, false)
+  assert.equal(whole.state, "complete")
+  assert.equal(await intact.blob.text(), "ab")
 })
 
 captureTest("the source ending finalizes the last chunk without waiting for a second UI click", async h => {

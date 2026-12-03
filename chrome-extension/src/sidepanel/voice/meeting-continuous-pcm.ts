@@ -32,12 +32,17 @@ export class MeetingPcmEncoder {
   private lastUsed = 0
   private ended = false
   private end = 0
-  // Only the initial handshake may spool PCM without a credit. Once caught up,
-  // the original steady-state credit/backpressure contract applies.
+  // The handshake may spool one prefix before the first credit. After that,
+  // a missing credit buffers at most two seconds of resampled PCM instead of
+  // sealing the whole capture on the first ungranted frame.
   private prefix: Float32Array | null = null
   private head = 0
   private queued = 0
   private sealAfterDrain: string | null = null
+  private backlog: Float32Array | null = null
+  private backlogHead = 0
+  private backlogQueued = 0
+  private sealing = false
   rawFrames = 0
   constructor(private readonly block: (block: MeetingBlock) => void,
     private readonly sealed: (end: number, reason: string) => void,
@@ -72,6 +77,7 @@ export class MeetingPcmEncoder {
         if (this.sealAfterDrain) this.seal(this.sealAfterDrain)
       }
     }
+    if (!this.ended) this.drainBacklog()
   }
 
   push(input: Float32Array, rate: number): void {
@@ -93,25 +99,67 @@ export class MeetingPcmEncoder {
   private encode(value: number): boolean {
     if (this.ended) return false
     if (this.end >= 172800000) { this.seal("hard_limit"); return false }
-    if (!this.current) {
-      const next = [...this.grants.values()].find(c => c.sample_offset === this.end)
-      if (!next) { this.seal("transport_backpressure"); return false }
-      this.grants.delete(next.credit_id); this.current = next
-      this.bytes = new Uint8Array(next.max_frames * 2); this.frames = 0
+    if (!this.takeGrant()) {
+      // Startup drain still refuses to invent a second spool. Steady state waits.
+      if (this.prefix) { this.seal("transport_backpressure"); return false }
+      return this.buffer(value)
     }
+    return this.write(value)
+  }
+
+  private takeGrant(): boolean {
+    if (this.current) return true
+    const next = [...this.grants.values()].find(c => c.sample_offset === this.end)
+    if (!next) return false
+    this.grants.delete(next.credit_id); this.current = next
+    this.bytes = new Uint8Array(next.max_frames * 2); this.frames = 0
+    return true
+  }
+
+  private write(value: number): boolean {
+    if (this.ended) return false
     const clipped = Math.max(-1, Math.min(1, Number.isFinite(value) ? value : 0))
     new DataView(this.bytes!.buffer).setInt16(this.frames * 2, Math.round(clipped < 0 ? clipped * 32768 : clipped * 32767), true)
     this.frames++; this.end++
-    if (this.frames === this.current.max_frames) this.flush()
+    if (this.frames === this.current!.max_frames) this.flush()
     return true
+  }
+
+  /** Hold already-resampled frames until a credit can take a prefix. Past 2s, seal. */
+  private buffer(value: number): boolean {
+    if (!this.backlog) this.backlog = new Float32Array(32_000)
+    if (this.backlogQueued >= this.backlog.length) {
+      this.seal("transport_backpressure")
+      return false
+    }
+    this.backlog[(this.backlogHead + this.backlogQueued) % this.backlog.length] = value
+    this.backlogQueued++
+    return true
+  }
+
+  private drainBacklog(): void {
+    if (!this.backlog || this.ended) return
+    while (this.backlogQueued && this.takeGrant()) {
+      const sample = this.backlog[this.backlogHead]
+      this.backlogHead = (this.backlogHead + 1) % this.backlog.length
+      this.backlogQueued--
+      if (!this.write(sample)) return
+    }
   }
 
   seal(reason: string): void {
     if (this.ended) return
     if (this.queued) { this.sealAfterDrain ??= reason; return }
+    if (!this.sealing) {
+      this.sealing = true
+      this.drainBacklog()
+      this.sealing = false
+      if (this.ended) return
+    }
     this.ended = true
     this.flush()
     this.grants.clear()
+    this.backlogQueued = 0
     this.sealed(this.end, reason)
   }
 

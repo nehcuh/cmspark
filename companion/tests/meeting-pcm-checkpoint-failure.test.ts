@@ -73,7 +73,8 @@ for (const mode of ["none", "draining-once", "finished-once", "finished-tail-onc
         assert.equal(notifications.some(m => m.completion?.outcome === "complete"), false, "no complete notification after a failed checkpoint")
         if (mode !== "persistent") {
           assert.equal(stored.capture_summary!.outcome, "failed")
-          assert.equal(stored.capture_summary!.reason, "save_failed")
+          assert.equal(stored.capture_summary!.code, "save_failed")
+          assert.equal(stored.capture_summary!.reason, "user_stop")
           assert.equal(stored.capture_summary!.sticky_incomplete, true)
         } else assert.notEqual(stored.capture_summary!.outcome, "complete", "unwritable storage cannot claim a durable terminal checkpoint")
       }
@@ -168,7 +169,9 @@ for (const scenario of [
       if (scenario.fault === "none") {
         assert.equal(failures, 0); assert.equal(status.phase, "finished")
         assert.equal(status.completion.outcome, "cancelled"); assert.equal(status.code, undefined)
+        assert.equal(status.stop_reason, "user_stop")
         assert.equal(stored.capture_summary!.outcome, "cancelled")
+        assert.equal(stored.capture_summary!.reason, "user_stop")
       } else {
         assert.ok(failures > 0, "the actual metadata rename boundary was faulted")
         assert.equal(status.phase, "failed"); assert.equal(status.code, "save_failed")
@@ -177,7 +180,8 @@ for (const scenario of [
         if (!scenario.running || scenario.fault !== "terminal-once") assert.equal(response.code, "save_failed")
         if (scenario.fault !== "persistent") {
           assert.equal(stored.capture_summary!.outcome, "failed")
-          assert.equal(stored.capture_summary!.reason, "save_failed")
+          assert.equal(stored.capture_summary!.code, "save_failed")
+          assert.equal(stored.capture_summary!.reason, "user_stop")
           assert.equal(stored.capture_summary!.sticky_incomplete, true)
         } else assert.notEqual(stored.capture_summary!.phase, "finished", "unwritable storage cannot claim a durable terminal checkpoint")
       }

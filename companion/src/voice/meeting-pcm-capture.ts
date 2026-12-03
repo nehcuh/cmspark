@@ -37,6 +37,7 @@ export class MeetingPcmCapture {
   private flush: ReturnType<typeof setTimeout> | null = null
   private cleanup: ReturnType<typeof setTimeout> | null = null
   private job: ReturnType<typeof setTimeout> | null = null
+  private leaseReleased = false
   private readonly now: () => number
   private readonly acks = new Map<number, CaptureStatus>()
 
@@ -101,10 +102,12 @@ export class MeetingPcmCapture {
     if (this.timer) clearTimeout(this.timer)
     this.idle = this.timer = null
     if (!this.drain) this.drain = this.later(() => this.fail("drain_timeout"), C.drainMs)
-    if (this.queue.receivedEnd !== end && !this.flush) this.flush = this.later(() => this.fail("capture_flush_timeout"), C.flushMs)
+    if (this.queue.receivedEnd !== end) {
+      if (!this.flush) this.flush = this.later(() => this.keepReceived("capture_flush_timeout"), C.flushMs)
+    } else if (this.flush) { clearTimeout(this.flush); this.flush = null }
     if (!this.checkpoint()) return this.status()
     if (!this.running && this.queue.complete) {
-      this.phase = "finished"; this.outcome = this.reason === "user_stop" ? "complete" : "limited"
+      this.phase = "finished"; this.outcome = this.settledOutcome()
       if (!this.checkpoint()) return this.status()
       this.retire(); this.emit(); return this.status()
     }
@@ -115,6 +118,7 @@ export class MeetingPcmCapture {
   cancel(): CaptureStatus {
     if (this.phase === "finished" || this.phase === "failed" || (this.cancelled && this.code)) return this.status()
     this.outcome = "cancelled"
+    this.reason ??= "user_stop"
     this.cancelled = true
     this.phase = this.running ? "canceling" : "finished"
     this.queue.dispose()
@@ -122,7 +126,7 @@ export class MeetingPcmCapture {
     this.clearTimers()
     this.deps.abortRun()
     if (!this.checkpoint()) return this.status()
-    if (this.running) this.cleanup = this.later(() => { this.phase = "retiring"; this.code = "cleanup_pending"; this.emit() }, C.cleanupMs)
+    if (this.running) this.cleanup = this.later(() => this.finishRetiring(), C.cleanupMs)
     else this.retire()
     return this.status()
   }
@@ -137,7 +141,7 @@ export class MeetingPcmCapture {
     this.cancelled = true; this.phase = this.running ? "retiring" : "failed"
     this.queue.dispose(); this.acks.clear(); this.clearTimers(); this.deps.abortRun(); this.checkpoint()
     if (!this.running) this.retire()
-    else this.cleanup = this.later(() => { this.code = "cleanup_pending"; this.emit() }, C.cleanupMs)
+    else this.cleanup = this.later(() => this.finishRetiring(), C.cleanupMs)
     this.emit()
   }
 
@@ -199,7 +203,7 @@ export class MeetingPcmCapture {
       if (this.cancelled) { this.phase = this.outcome === "cancelled" ? "finished" : "failed"; this.checkpoint(); this.retire() }
       else if (this.queue.complete) {
         this.phase = "finished"
-        this.outcome = this.reason === "user_stop" ? "complete" : "limited"
+        this.outcome = this.settledOutcome()
         if (this.checkpoint()) this.retire()
       }
       this.emit()
@@ -213,12 +217,36 @@ export class MeetingPcmCapture {
     this.timer = this.idle = null
     // Outstanding grants already reserve capacity. Let the real producer flush
     // its admitted prefix and announce N; receivedEnd is not that tail barrier.
-    if (!this.flush) this.flush = this.later(() => this.fail("capture_flush_timeout"), C.flushMs)
+    if (!this.flush) this.flush = this.later(() => this.keepReceived("capture_flush_timeout"), C.flushMs)
     if (!this.drain) this.drain = this.later(() => this.fail("drain_timeout"), C.drainMs)
     this.checkpoint(); this.emit()
   }
 
-  private armIdle() { if (this.idle) clearTimeout(this.idle); this.idle = this.later(() => this.fail("network_unknown"), C.idleMs) }
+  private armIdle() { if (this.idle) clearTimeout(this.idle); this.idle = this.later(() => this.keepReceived("network_unknown"), C.idleMs) }
+  /** Idle or flush keeps the contiguous prefix. Unreceived audio is not complete. */
+  private keepReceived(code: "network_unknown" | "capture_flush_timeout"): void {
+    if (this.phase === "finished" || this.phase === "failed" || (this.cancelled && this.code)) return
+    const announced = this.queue.finalEnd
+    const received = this.queue.receivedEnd
+    if (code === "capture_flush_timeout" && announced === received) return
+    this.code = code
+    if (announced !== received) this.queue.clipToReceived()
+    this.seal(this.queue.receivedEnd, this.reason ?? "input_gap")
+  }
+  private settledOutcome(): CaptureOutcome {
+    if (this.reason === "user_stop" && this.code !== "capture_flush_timeout" && this.code !== "network_unknown") return "complete"
+    if (this.code === "network_unknown") return "interrupted"
+    return "limited"
+  }
+  private finishRetiring(): void {
+    if (this.leaseReleased || this.phase === "finished") return
+    this.phase = "failed"
+    this.code = "cleanup_pending"
+    if (this.outcome !== "cancelled" && this.outcome !== "interrupted") this.outcome = "failed"
+    try { this.deps.checkpoint(this.status()) } catch { /* the lease still has to end */ }
+    this.retire()
+    this.emit()
+  }
   private later(fn: () => void, ms: number) { const t = setTimeout(fn, ms); t.unref?.(); return t }
   private emit() { try { this.deps.send(this.status()) } catch { /* close/idle retires original lease */ } }
   private checkpoint(): boolean {
@@ -233,5 +261,10 @@ export class MeetingPcmCapture {
   private clearTimers() {
     for (const key of ["timer", "idle", "drain", "flush", "cleanup", "job"] as const) { if (this[key]) clearTimeout(this[key]!); this[key] = null }
   }
-  private retire() { this.clearTimers(); this.queue.retire(); this.acks.clear(); this.request = null; try { this.deps.recording?.close() } finally { this.deps.retired() } }
+  private retire() {
+    if (this.leaseReleased) return
+    this.leaseReleased = true
+    this.clearTimers(); this.queue.retire(); this.acks.clear(); this.request = null
+    try { this.deps.recording?.close() } finally { this.deps.retired() }
+  }
 }

@@ -71,7 +71,10 @@ function audioEnvironment(gum?: Promise<any>, rate = 16000) {
   }
   let playback = 0
   return { env: { navigator: { mediaDevices: { getUserMedia() { gumCalls++; return gum ?? Promise.resolve(stream) } } }, AudioContext: Context }, stream, track,
-    push(input: Float32Array, playbackTime = playback) { processor.onaudioprocess({ inputBuffer: { getChannelData: () => input }, playbackTime }); playback = playbackTime + input.length / rate },
+    push(input: Float32Array, playbackTime = playback, currentFrame?: number) {
+      processor.onaudioprocess({ inputBuffer: { getChannelData: () => input }, playbackTime, ...(currentFrame === undefined ? {} : { currentFrame }) })
+      playback = playbackTime + input.length / rate
+    },
     get stops() { return stops }, get closes() { return closes }, get gumCalls() { return gumCalls }, get context() { return context } }
 }
 const identity = { queue_contract: 1, meeting_id: "owned-meeting", capture_id: "00000000-0000-4000-8000-000000000494", capture_epoch: 1 }
@@ -175,13 +178,86 @@ test("Cancel before permission resolution stops late tracks and never sends voic
   assert.deepEqual(wire.map(m => m.type), ["voice.stt.abort"])
 })
 
-test("no credit stops at the admitted boundary with explicit transport_backpressure", () => {
+test("missing credit buffers two seconds before transport_backpressure and emits the prefix that fits", () => {
   const blocks: any[] = [], sealed: any[] = []
   const encoder = new MeetingPcmEncoder(b => blocks.push(b), (end, reason) => sealed.push({ end, reason }))
-  encoder.grant(initial.slice(0, 1)); encoder.push(samples(641), 16000)
+  encoder.grant(initial.slice(0, 1))
+  encoder.push(samples(641), 16000)
   encoder.push(samples(999), 16000)
-  assert.equal(blocks.length, 1); assert.equal(blocks[0].frame_count, 640)
-  assert.deepEqual(sealed, [{ end: 640, reason: "transport_backpressure" }])
+  assert.deepEqual(sealed, [], "an immediate missing credit must not seal")
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0].frame_count, 640)
+  const buffered = [...samples(641).subarray(640), ...samples(999)]
+  encoder.grant([{ credit_id: 2, sample_offset: 640, max_frames: 640 }])
+  assert.equal(blocks.length, 2)
+  assert.equal(blocks[1].frame_count, 640)
+  const fitted = new Uint8Array(640 * 2), view = new DataView(fitted.buffer)
+  buffered.slice(0, 640).forEach((sample, i) => view.setInt16(i * 2, Math.round(sample < 0 ? sample * 32768 : sample * 32767), true))
+  assert.deepEqual(blocks[1].pcm, fitted)
+  const rest = 32000 - (buffered.length - 640)
+  encoder.push(samples(rest), 16000)
+  assert.deepEqual(sealed, [], "exactly two seconds of backlog does not seal")
+  encoder.push(samples(1), 16000)
+  assert.deepEqual(sealed, [{ end: 1280, reason: "transport_backpressure" }])
+})
+
+test("worklet keeps a short input hole and seals only a gap of at least one second", () => {
+  let Processor: any
+  const posted: any[] = []
+  const sandbox: any = { sampleRate: 16000, currentFrame: 0, Uint8Array, Float32Array, DataView,
+    AudioWorkletProcessor: class { port = { onmessage: null as any, postMessage: (m: any) => posted.push(m) } },
+    registerProcessor(_name: string, value: any) { Processor = value } }
+  vm.runInNewContext(MEETING_PCM_WORKLET_JS, sandbox)
+  const processor = new Processor()
+  processor.port.onmessage({ data: { type: "init", credits: initial } })
+  assert.equal(processor.process([[samples(128)]]), true)
+  sandbox.currentFrame = 128 + 100
+  assert.equal(processor.process([[samples(64)]]), true, "a hole shorter than one second continues")
+  assert.equal(posted.some(m => m.type === "sealed"), false)
+  sandbox.currentFrame = 128 + 100 + 64 + 16000
+  assert.equal(processor.process([[samples(16)]]), false)
+  assert.equal(posted.at(-1).type, "sealed")
+  assert.equal(posted.at(-1).reason, "input_gap")
+  assert.equal(posted.at(-1).end, 128 + 100 + 64)
+  const blocks = posted.filter(m => m.type === "block")
+  assert.equal(blocks.reduce((sum: number, block: any) => sum + block.frame_count, 0), 128 + 100 + 64)
+})
+
+test("script processor uses the same short-hole and one-second gap rule when a frame cursor exists", async () => {
+  const audio = audioEnvironment(), wire: any[] = []
+  const capture = createMeetingContinuousCapture({ meetingId: identity.meeting_id, captureId: identity.capture_id, epoch: 1, modelId: "medium", env: audio.env, request: async m => {
+    wire.push(m)
+    if (m.type === "voice.stt.start") return status("capturing", { type: "voice.stt.partial", status: "receiving", credits: initial })
+    if (m.type === "voice.stt.chunk") return status("capturing", { credit_id: m.credit_id, accepted_through: Number(m.sample_offset) + Number(m.frame_count) })
+    return status("draining")
+  } })
+  try {
+    await capture.start()
+    audio.push(samples(128), 0, 0)
+    audio.push(samples(64), 0, 128 + 40)
+    assert.equal(audio.stops, 0, "a short hole must not end the capture")
+    audio.push(samples(16), 0, 128 + 40 + 64 + 16000)
+    await capture.stop()
+    assert.equal(wire.at(-1).type, "voice.stt.end")
+    assert.equal(wire.at(-1).stop_reason, "input_gap")
+    assert.equal(wire.at(-1).final_sample_end, 128 + 40 + 64)
+  } finally { capture.destroy() }
+})
+
+test("retiring and cleanup_pending end the capture even if failed has not arrived", async () => {
+  for (const terminal of [{ phase: "retiring" }, { phase: "canceling", code: "cleanup_pending" }]) {
+    const audio = audioEnvironment()
+    let ends = 0
+    const capture = createMeetingContinuousCapture({ meetingId: identity.meeting_id, captureId: identity.capture_id, epoch: 1, modelId: "medium", env: audio.env,
+      onEnd: () => ends++, request: async m => m.type === "voice.stt.start"
+        ? status("capturing", { type: "voice.stt.partial", status: "receiving", credits: initial })
+        : status("draining") })
+    try {
+      await capture.start()
+      capture.handleStatus(status(terminal.phase, { credits: [], ...(terminal.code ? { code: terminal.code } : {}) }))
+      assert.equal(ends, 1)
+    } finally { capture.destroy() }
+  }
 })
 
 // Recorded native Chrome153 fallback: full1024-frame input callbacks at48k arrive

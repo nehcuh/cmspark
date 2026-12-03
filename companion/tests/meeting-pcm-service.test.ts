@@ -154,8 +154,16 @@ for (const deadline of ["startup", "idle", "flush"] as const) {
       const ms = deadline === "startup" ? C.startupMs : deadline === "idle" ? C.idleMs : C.flushMs
       t.mock.timers.tick(ms - 1); assert.equal(retired, 0)
       t.mock.timers.tick(1)
-      assert.equal(capture.status().phase, "failed")
-      assert.equal(capture.status().code, deadline === "startup" ? "startup_timeout" : deadline === "idle" ? "network_unknown" : "capture_flush_timeout")
+      if (deadline === "startup") {
+        assert.equal(capture.status().phase, "failed")
+        assert.equal(capture.status().code, "startup_timeout")
+      } else {
+        assert.notEqual(capture.status().phase, "retiring")
+        assert.equal(capture.status().phase, "finished")
+        assert.equal(capture.status().code, deadline === "idle" ? "network_unknown" : "capture_flush_timeout")
+        assert.equal(capture.status().stop_reason, deadline === "idle" ? "input_gap" : "user_stop")
+        assert.notEqual(capture.status().completion.outcome, "complete")
+      }
       assert.equal(retired, 1); assert.equal(runs, 0); assert.equal(capture.queue.residentFrames, 0)
     } finally { capture.cancel(); t.mock.timers.reset() }
   })
@@ -175,12 +183,44 @@ test("actual job timeout and cleanup feedback do not release an unsettled runner
     t.mock.timers.tick(C.jobMs - 1); assert.equal(retired, 0); assert.equal(aborts, 0)
     t.mock.timers.tick(1); assert.equal(capture.status().phase, "retiring"); assert.equal(capture.status().code, "infer_timeout")
     assert.equal(retired, 0); assert.equal(persisted, 0); assert.equal(aborts, 1)
-    t.mock.timers.tick(C.cleanupMs); assert.equal(capture.status().code, "cleanup_pending"); assert.equal(retired, 0)
+    t.mock.timers.tick(C.cleanupMs); assert.equal(capture.status().code, "cleanup_pending"); assert.equal(capture.status().phase, "failed"); assert.equal(retired, 1)
     resolve({ ok: true, text: "late forbidden append", ms: 1, modelId: "medium" })
+    await Promise.resolve()
     await terminal.promise
     assert.equal(retired, 1); assert.equal(persisted, 0); assert.equal(capture.status().phase, "failed")
     assert.equal(capture.status().inflight_segment, null); assert.equal(capture.queue.residentFrames, 0)
   } finally { capture.cancel(); t.mock.timers.reset() }
+})
+
+test("idle and flush timeouts transcribe the received prefix and do not call it complete", async t => {
+  const { MeetingPcmCapture } = await import("../src/voice/meeting-pcm-capture")
+  const pcm = Buffer.alloc(1280, 7)
+  for (const deadline of ["idle", "flush"] as const) {
+    t.mock.timers.enable({ apis: ["setTimeout"] })
+    let runs = 0, retired = 0
+    const terminal = deferred()
+    const capture = new MeetingPcmCapture(identity, "peerA", {
+      run: async segment => { runs++; assert.equal(segment.end - segment.start, 640); assert.equal(segment.pcm.compare(pcm), 0); return { ok: true, text: "kept prefix", ms: 1, modelId: "medium" } },
+      persist() {}, checkpoint() {}, send() {}, retired() { retired++; terminal.resolve() }, abortRun() {},
+    })
+    try {
+      capture.activate(request)
+      const credit = capture.queue.credits()[0]
+      capture.append(credit.credit_id, credit.sample_offset, 640, pcm)
+      await Promise.resolve()
+      if (deadline === "flush") capture.seal(1280, "user_stop")
+      t.mock.timers.tick(deadline === "idle" ? C.idleMs : C.flushMs)
+      await terminal.promise
+      assert.equal(runs, 1, "received PCM is transcribed instead of disposed")
+      assert.equal(capture.queue.committedEnd, 640)
+      assert.notEqual(capture.status().phase, "retiring")
+      assert.equal(capture.status().phase, "finished")
+      assert.notEqual(capture.status().completion.outcome, "complete")
+      assert.equal(capture.status().stop_reason, deadline === "idle" ? "input_gap" : "user_stop")
+      assert.equal(capture.status().code, deadline === "idle" ? "network_unknown" : "capture_flush_timeout")
+      assert.equal(retired, 1)
+    } finally { capture.cancel(); t.mock.timers.reset() }
+  }
 })
 
 test("actual complete-job deadline includes synchronous checkpoint/notification after durable prefix commit", { timeout: 20000 }, async () => {

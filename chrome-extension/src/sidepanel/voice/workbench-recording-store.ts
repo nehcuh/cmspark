@@ -110,6 +110,34 @@ export async function readMeetingFrame(meetingId: string, source: Pick<MeetingFr
 }
 
 export const RECORDING_REMOVALS = "cmspark-screen-recording-removed"
+export const RECORDING_PARTIAL_NOTICE = "只保留了开头连续分块，时长可能短于录制时间"
+
+/** Keep only the 0..chunks-1 prefix. A hole makes the row partial for preview. */
+export function readRecordingParts(row: ScreenRecording, parts: { sequence: number; data: Blob }[]): { blob: Blob; partial: boolean } {
+  const bySequence = new Map<number, Blob>()
+  let duplicate = false
+  for (const part of parts) {
+    if (bySequence.has(part.sequence)) duplicate = true
+    bySequence.set(part.sequence, part.data)
+  }
+  const blobs: Blob[] = []
+  let partial = !Number.isInteger(row.chunks) || row.chunks < 0 || duplicate
+  const count = Number.isInteger(row.chunks) && row.chunks > 0 ? row.chunks : 0
+  for (let sequence = 0; sequence < count; sequence++) {
+    const data = bySequence.get(sequence)
+    if (!data) { partial = true; break }
+    blobs.push(data)
+  }
+  if (partial) {
+    row.state = "partial"
+    if (!row.detail.includes(RECORDING_PARTIAL_NOTICE)) {
+      row.detail = row.detail ? `${row.detail}。${RECORDING_PARTIAL_NOTICE}` : RECORDING_PARTIAL_NOTICE
+    }
+  }
+  const blob = new Blob(blobs, { type: row.mime })
+  if (partial) Object.defineProperty(blob, "partial", { value: true })
+  return { blob, partial }
+}
 
 export type FrameWrite = "saved" | "duplicate" | "limit" | "saved-last" | "closed"
 
@@ -170,12 +198,12 @@ export const recordingStore = {
     })
   },
   async read(row: ScreenRecording): Promise<Blob> {
-    const blobs = await transaction([parts], "readonly", tx => {
-      const request = tx.objectStore(parts).getAll(range(row.id)) as IDBRequest<{ data: Blob }[]>
-      return () => request.result.map(part => part.data)
+    const stored = await transaction([parts], "readonly", tx => {
+      const request = tx.objectStore(parts).getAll(range(row.id)) as IDBRequest<{ sequence: number; data: Blob }[]>
+      return () => request.result
     })
-    if (!blobs.length) throw new Error("没有可恢复的录屏分块")
-    return new Blob(blobs, { type: row.mime })
+    if (!stored.length) throw new Error("没有可恢复的录屏分块")
+    return readRecordingParts(row, stored).blob
   },
   async remove(id: string) {
     await transaction([rows, parts, frames], "readwrite", tx => {

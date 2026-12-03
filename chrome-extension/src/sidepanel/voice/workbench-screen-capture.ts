@@ -71,6 +71,8 @@ export async function recordScreenTracks(
   let partial = false
   let discard = false
   let writeFailed = false
+  let limitStop = false
+  const byteLimit = 32 * 1024 * 1024
   const started = performance.now()
   let sampler: ReturnType<typeof startMeetingFrameSampler> | undefined
   let frameStatus: ScreenRecording["frameStatus"]
@@ -97,11 +99,12 @@ export async function recordScreenTracks(
     if (!data.size || discard) return
     const elapsed = Math.round(performance.now() - started)
     pendingBytes += data.size
-    if (pendingBytes > 32 * 1024 * 1024) {
-      discard = true
-      stop("本机写入过慢，已保留开头连续分块", true)
-      return
-    }
+    const over = pendingBytes > byteLimit
+    // The chunk that crosses the cap, and the final blob from stop(), are still
+    // durable. discard starts only after that tail is accepted.
+    const tailAfterLimit = over && limitStop
+    if (tailAfterLimit) discard = true
+    else if (over) limitStop = true
     writes = writes.then(async () => {
       try {
         if (!writeFailed) row = await store.append(frameStatus ? { ...row, frameStatus } : row, data, elapsed)
@@ -112,6 +115,7 @@ export async function recordScreenTracks(
         pendingBytes -= data.size
       }
     })
+    if (over && !tailAfterLimit) stop("本机写入过慢，已保留开头连续分块", true)
   }
   const sourceEnded = () => { if (!signal.aborted) stop("共享来源已停止", Boolean(meetingId)) }
   tracks.forEach(track => track.addEventListener("ended", sourceEnded))
