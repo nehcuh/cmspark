@@ -72,6 +72,16 @@ function meetingKnowledgeExportSchema(m: any): WsValidationResult {
   return { valid: true }
 }
 
+function videoCommand(m: any, offset: boolean): WsValidationResult {
+  if (m.v !== 1) return { valid: false, error: `${m.type} requires v:1` }
+  if (typeof m.id !== "string" || !m.id.startsWith("mtg_") || m.id.length > 80) return { valid: false, error: `${m.type} requires meeting id` }
+  if (typeof m.capture_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(m.capture_id)) {
+    return { valid: false, error: `${m.type} requires capture_id` }
+  }
+  if (offset && (!Number.isSafeInteger(m.offset) || m.offset < 0)) return { valid: false, error: `${m.type} requires offset` }
+  return { valid: true }
+}
+
 function meetingMinutesSchema(m: any): WsValidationResult {
   if (m.v !== 1) return { valid: false, error: `${m.type} requires v:1` }
   if (!validMeetingBaseRevision(m.expected_revision)) {
@@ -1135,6 +1145,24 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
           error: "meeting.diarize.upload_end requires total_seqs array of non-negative integers (1..2000)",
         }
       }
+      return { valid: true }
+    },
+    "meeting.video.open": (m) => videoCommand(m, false),
+    "meeting.video.discard": (m) => videoCommand(m, false),
+    "meeting.video.append": (m) => {
+      const base = videoCommand(m, true)
+      if (!base.valid) return base
+      if (typeof m.data !== "string" || !m.data) return { valid: false, error: "meeting.video.append requires data base64" }
+      let decoded = 0
+      try { decoded = Buffer.from(m.data, "base64").length } catch { return { valid: false, error: "meeting.video.append data is not valid base64" } }
+      if (!decoded || decoded > 2 * 1024 * 1024) return { valid: false, error: "meeting.video.append decoded size exceeds 2MB" }
+      return { valid: true }
+    },
+    "meeting.video.finish": (m) => {
+      const base = videoCommand(m, true)
+      if (!base.valid) return base
+      if (m.partial !== undefined && typeof m.partial !== "boolean") return { valid: false, error: "meeting.video.finish partial must be boolean" }
+      if (!Number.isSafeInteger(m.elapsed_ms) || m.elapsed_ms < 0) return { valid: false, error: "meeting.video.finish requires elapsed_ms" }
       return { valid: true }
     },
     "meeting.auto_diarize": (m) => {

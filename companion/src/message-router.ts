@@ -3590,6 +3590,10 @@ async function dispatchMessage(
     case "meeting.diarize.upload_start":
     case "meeting.diarize.upload_chunk":
     case "meeting.diarize.upload_end":
+    case "meeting.video.open":
+    case "meeting.video.append":
+    case "meeting.video.finish":
+    case "meeting.video.discard":
     case "meeting.auto_diarize":
     case "meeting.translation.list":
     case "meeting.visual.list":

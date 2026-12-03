@@ -1905,6 +1905,10 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "meeting.diarize.upload_start":
       case "meeting.diarize.upload_chunk":
       case "meeting.diarize.upload_end":
+      case "meeting.video.open":
+      case "meeting.video.append":
+      case "meeting.video.finish":
+      case "meeting.video.discard":
       case "meeting.prepare_minutes":
       case "meeting.generate_minutes":
       case "meeting.prepare_knowledge_export":

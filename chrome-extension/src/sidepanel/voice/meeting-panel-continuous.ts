@@ -2,13 +2,14 @@ import { claimWorkbenchCapture } from "./workbench-capture-owner"
 import { createMeetingContinuousCapture } from "./meeting-continuous-capture"
 import { createMeetingRuntimeChannel } from "./meeting-runtime-channel"
 import { createDesktopMeetingInput } from "./meeting-desktop-input"
+import { meetingDirectoryStore } from "./meeting-directory-store"
 import { desktopMeetingFailureCode, type DesktopMeetingMedia } from "./desktop-meeting-media"
 import type { FrameReporter } from "./meeting-frame-sampler"
 
 /** One explicit plugin Begin. Current-connection capability precedes record/mic admission. */
 export function createPanelMeetingCapture(options: {
   liveAsr?: string; canAcquire?: () => boolean;
-  desktop?: { select: (signal: AbortSignal) => Promise<DesktopMeetingMedia>; report: (message: string) => void; onFrameStatus?: FrameReporter };
+  desktop?: { select: (signal: AbortSignal, store?: ReturnType<typeof meetingDirectoryStore>) => Promise<DesktopMeetingMedia>; report: (message: string) => void; onFrameStatus?: FrameReporter };
   meetingId: string; modelId: string; lang?: string; speaker?: string;
   /** Owned audio seam; live callers omit it. */ env?: any;
   onStarted: (meeting: any) => void; onStart: () => void; onStopped: () => void;
@@ -22,16 +23,16 @@ export function createPanelMeetingCapture(options: {
   let releaseLock: (() => void) | null = null
   const release = () => { releaseLock?.(); releaseLock = null }
   const captureId = crypto.randomUUID()
+  const channel = createMeetingRuntimeChannel(message => controller?.handleStatus(message), () => {
+    if (destroyed) return
+    destroyed = true; desktop?.close("interrupted"); release(); controller?.destroy(); options.onError("network_unknown"); channel.destroy()
+  })
   const desktop = options.desktop && createDesktopMeetingInput(options.meetingId, options.desktop.select, options.desktop.report, () => {
     stopped = true
     stopCode = "desktop_source_lost"
     if (receiving) void controller?.stop("input_gap")
     else void controller?.abort()
-  }, options.desktop.onFrameStatus, captureId)
-  const channel = createMeetingRuntimeChannel(message => controller?.handleStatus(message), () => {
-    if (destroyed) return
-    destroyed = true; desktop?.close("interrupted"); release(); controller?.destroy(); options.onError("network_unknown"); channel.destroy()
-  })
+  }, options.desktop.onFrameStatus, captureId, meetingDirectoryStore(channel.request, options.meetingId, captureId))
   // Snapshot synchronously at the explicit Begin, before any transport await.
   const speaker = options.speaker?.trim().slice(0, 32) || undefined
   async function start() {
