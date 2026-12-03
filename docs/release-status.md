@@ -1,6 +1,10 @@
 # 版本与交付状态
 
-源码版本 **1.14.4（已于 2026-12-03 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.14.5（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+
+## 1.14.5 发布准备
+
+[功能修复与验收记录](https://github.com/nehcuh/cmspark/pull/981)涵盖 Windows 会议采集、纪要回执、工作台会议列表与回放、Mini 和工作台的 MP4 下载，以及桌面快速对话。Windows 和 Ubuntu 的真实 Chrome [录制与导出验收](https://github.com/nehcuh/cmspark/actions/runs/47138681254)均已通过。
 
 ## 1.14.4 正式发布
 
