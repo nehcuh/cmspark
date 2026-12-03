@@ -1,5 +1,6 @@
 import { openDesktopMeetingMedia, type DesktopMeetingMedia, type DesktopMeetingSurface } from "./desktop-meeting-media"
 import type { FrameReporter } from "./meeting-frame-sampler"
+type RecordingStore = NonNullable<Parameters<typeof openDesktopMeetingMedia>[2]>["store"]
 
 /** The picker must be opened by a fresh click after the asynchronous Companion checks. */
 export function chooseDesktopMeetingInput(signal: AbortSignal, includeMicrophone: boolean, source: Exclude<DesktopMeetingSurface, "browser">,
@@ -8,7 +9,8 @@ export function chooseDesktopMeetingInput(signal: AbortSignal, includeMicrophone
    * Optional no-shared-audio fallback. The answer callback must be wired to real user
    * clicks only: true confirms video + own microphone, false cancels for re-selection.
    */
-  offerMicrophoneFallback?: (answer: (accepted: boolean) => void) => void) {
+  offerMicrophoneFallback?: (answer: (accepted: boolean) => void) => void,
+  store?: RecordingStore) {
   return new Promise<DesktopMeetingMedia>((resolve, reject) => {
     const cancel = () => reject(new Error("capture_cancelled"))
     if (signal.aborted) { cancel(); return }
@@ -30,6 +32,7 @@ export function chooseDesktopMeetingInput(signal: AbortSignal, includeMicrophone
             answer(accepted)
           })
         }) : undefined,
+        store,
       }).then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel))
     })
   })
@@ -37,11 +40,12 @@ export function chooseDesktopMeetingInput(signal: AbortSignal, includeMicrophone
 
 export function createDesktopMeetingInput(
   meetingId: string,
-  select: (signal: AbortSignal) => Promise<DesktopMeetingMedia>,
+  select: (signal: AbortSignal, store?: RecordingStore) => Promise<DesktopMeetingMedia>,
   report: (message: string) => void,
   onInterrupted: () => void,
   onFrameStatus?: FrameReporter,
   captureId?: string,
+  store?: RecordingStore,
 ) {
   const chooser = new AbortController()
   let media: DesktopMeetingMedia | undefined
@@ -64,7 +68,7 @@ export function createDesktopMeetingInput(
   }
   return {
     async select() {
-      media = await select(chooser.signal)
+      media = await select(chooser.signal, store)
       if (closing || media.signal.aborted) {
         media.close("interrupted")
         throw new Error(closing ? "capture_cancelled" : "desktop_source_lost")
@@ -77,7 +81,7 @@ export function createDesktopMeetingInput(
       await new Promise<void>((resolve, reject) => {
         const frames = onFrameStatus && { report: onFrameStatus, bindMark(mark: () => void) { markFrame = mark } }
         writing = selected.startRecording(meetingId, resolve, frames, captureId).then(row => {
-          if (row.state === "complete" && row.bytes > 0) report("会议视频已保存在本场会议的「材料」里，可直接预览。")
+          if (row.state === "complete" && row.bytes > 0) report("会议视频已保存到本机会议目录。打开 Mini 会议窗的「录制文件」即可播放，清掉浏览器数据也不会丢。")
           else {
             report(`会议视频未完整保存：${row.detail}。已写入的分块可在本场会议材料中查看。`)
             interrupted()

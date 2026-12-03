@@ -7,6 +7,7 @@
 
 import { createHash } from "node:crypto"
 import { MeetingWaveFile } from "./meeting-recordings"
+import { acceptMeetingVideo } from "../summoner/meeting-video-upload"
 import { DATA_DIR, getConfig, getConfigSnapshot, setVoiceFields } from "../config"
 import { getSttSessionService, type SttSessionService } from "../voice/stt-session-service"
 import { isCaptureId, isCaptureEpoch, meetingPcmCapsSnapshot, MEETING_PCM } from "../voice/meeting-pcm-contract"
@@ -225,6 +226,9 @@ export async function handleMeetingMessage(
     return meetingVisual.handle(msg, ctx.peerId, ctx.isCurrentSession)
   }
   if (typeof type === "string" && type.startsWith("meeting.translation.")) return translations.handle(msg, ctx.peerId)
+  if (type === "meeting.video.open" || type === "meeting.video.append" || type === "meeting.video.finish" || type === "meeting.video.discard") {
+    return acceptMeetingVideo(msg, id => { try { return loadMeeting(id) } catch { return null } })
+  }
   if (type === "meeting.save_minutes" || type === "meeting.prepare_assist" || type === "meeting.assist") {
     if (ctx.surface !== "panel" || !ctx.peerId || !ctx.isCurrentSession?.()) return err("origin_denied", "请在已连接的会议工作台打开当前会议")
     const id = resolveMeetingId(msg)

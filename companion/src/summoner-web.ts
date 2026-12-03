@@ -9,7 +9,7 @@ import { readBody } from "./http-body"
 import { isSafeMeetingId } from "./meeting/meeting-paths"
 import { findAvailablePort, forbidden, hostOk, parseQuery } from "./loopback-http"
 import { SUMMONER_MEETING_MEDIA_JS } from "./summoner/meeting-media"
-import { MeetingVideoUpload } from "./summoner/meeting-video-upload"
+import { meetingVideoUpload } from "./summoner/meeting-video-upload"
 import { serveMeetingRecordings } from "./summoner/meeting-recording-http"
 import * as http from "http"
 import { once } from "node:events"
@@ -403,7 +403,7 @@ let overlayCloseRequested = false
 let overlaySttSessionId = ""
 let overlayMeetingId = ""
 const meetingHttpBegin = new MeetingPcmHttpBegin()
-const meetingVideoUpload = new MeetingVideoUpload()
+
 let overlayContinuousCapture: { video: boolean; meetingId: string; captureId: string; epoch: number; observation: unknown } | null = null
 
 function overlayLaunchInGrace(): boolean {

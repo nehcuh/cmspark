@@ -968,7 +968,7 @@ export function MeetingPanel(props: {
     }
     owner.actor = createPanelMeetingCapture({ meetingId: id, modelId: activeModelId, lang: liveLang, speaker, liveAsr,
       desktop: desktopInput ? {
-        select: signal => chooseDesktopMeetingInput(signal, includeMicrophone, desktopSource, choose => {
+        select: (signal, store) => chooseDesktopMeetingInput(signal, includeMicrophone, desktopSource, choose => {
           if (!current()) return
           setDesktopMessage(desktopSource === "monitor"
             ? macSystemAudioNote
@@ -990,7 +990,7 @@ export function MeetingPanel(props: {
           setChooseDesktop(null)
           setDesktopMessage("所选画面没有共享声音。可显式选择仅录制画面和我的麦克风（不含对方声音），或取消后重新选择。")
           setMicrophoneFallback(() => answer)
-        } : undefined).then(media => {
+        } : undefined, store).then(media => {
           if (current()) {
             updateDesktopSurface(media.surface)
             const scope = desktopAudioLabel(media.audioSource)
