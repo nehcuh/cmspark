@@ -1,3 +1,4 @@
+import { desktopCaptureGuardFromTrack, publishDesktopCaptureGuard } from "./desktop-capture-guard"
 import { claimWorkbenchCapture } from "./workbench-capture-owner"
 import { recordingStore, type ScreenRecording } from "./workbench-recording-store"
 import { startMeetingFrameSampler, type RecordingFrameOptions } from "./meeting-frame-sampler"
@@ -22,6 +23,7 @@ export async function recordWorkbenchScreen(
   const release = await claimWorkbenchCapture("screen")
   if (!release) throw new ScreenCaptureBusy("另一个工作台正在采集")
   let stream: MediaStream | undefined
+  let publishedCapture = false
   try {
     checkPending(signal)
     if (!globalThis.MediaRecorder?.isTypeSupported("video/webm") || !navigator.mediaDevices?.getDisplayMedia) {
@@ -32,6 +34,10 @@ export async function recordWorkbenchScreen(
     checkPending(signal)
     const video = stream.getVideoTracks()[0]
     if (!video) throw new Error("共享来源没有视频轨道")
+    // getDisplayMedia does not report a tab id. Tell automatic close only the
+    // surface we can actually see, and never invent a tab id.
+    publishedCapture = true
+    publishDesktopCaptureGuard(desktopCaptureGuardFromTrack(video))
     const audioTracks = stream.getAudioTracks()
     if (!includeAudio) audioTracks.forEach(track => track.stop())
     const tracks = [video, ...(includeAudio ? audioTracks : [])]
@@ -40,6 +46,7 @@ export async function recordWorkbenchScreen(
       : "正在录制屏幕，无声音"
     return await recordScreenTracks(tracks, signal, report, label)
   } finally {
+    if (publishedCapture) publishDesktopCaptureGuard({ active: false })
     stream?.getTracks().forEach(track => track.stop())
     release()
   }

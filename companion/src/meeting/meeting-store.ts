@@ -257,9 +257,12 @@ export function createMeeting(opts: {
   title?: string
   thread_id?: string | null
   dataDir?: string
+  /** Ids removed to enforce MAX_MEETINGS. Callers notify the extension; the store does not. */
+  onEvicted?: (ids: string[]) => void
 }): MeetingSession {
   const dataDir = opts.dataDir ?? DATA_DIR
-  enforceMeetingCap(dataDir)
+  const evicted = enforceMeetingCap(dataDir).deleted
+  if (evicted.length) opts.onEvicted?.(evicted)
   const id = `mtg_${crypto.randomBytes(8).toString("hex")}`
   const now = new Date().toISOString()
   const session: MeetingSession = {

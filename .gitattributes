@@ -7,6 +7,7 @@
 /chrome-extension/src/sidepanel/voice/meeting-language.ts text eol=lf
 /chrome-extension/src/sidepanel/voice/meeting-chapters.ts text eol=lf
 /chrome-extension/src/sidepanel/voice/meeting-continuous-capture.ts text eol=lf
+/chrome-extension/src/sidepanel/voice/desktop-capture-guard.ts text eol=lf
 /chrome-extension/src/sidepanel/voice/desktop-meeting-media.ts text eol=lf
 /chrome-extension/src/sidepanel/voice/workbench-screen-capture.ts text eol=lf
 /chrome-extension/src/sidepanel/voice/workbench-capture-owner.ts text eol=lf

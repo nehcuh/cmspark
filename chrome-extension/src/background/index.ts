@@ -1,3 +1,4 @@
+import { removeMeetingRecordings } from "../sidepanel/voice/workbench-recording-store"
 import { threadHistoryRequest } from "../utils/thread-history"
 import { isReasoningEffort, type ReasoningEffort } from "../sidepanel/utils/reasoning-effort"
 // CMspark Browser Agent — Background Service Worker
@@ -419,6 +420,11 @@ const pendingLlmOneshot = new Map<
 >()
 
 async function handleCompanionMessage(msg: any) {
+  // User delete and the 100-meeting cap both arrive as meeting.deleted.
+  // Clear this meeting's IndexedDB recordings while the extension is online.
+  if (msg?.type === "meeting.deleted" && typeof msg.id === "string" && msg.id && msg.id.length <= 128) {
+    void removeMeetingRecordings(msg.id).catch(() => {})
+  }
   if (miniRelay.receive(msg)) return
   if (meetingVisualRelay.receive(msg)) return
   if (cockpitNativeRelay.receive(msg)) return

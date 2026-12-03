@@ -77,9 +77,9 @@ export function createDesktopMeetingInput(
       await new Promise<void>((resolve, reject) => {
         const frames = onFrameStatus && { report: onFrameStatus, bindMark(mark: () => void) { markFrame = mark } }
         writing = selected.startRecording(meetingId, resolve, frames, captureId).then(row => {
-          if (row.state === "complete" && row.bytes > 0) report("会议视频已保存，可在工作台的「录屏」中预览或导出。")
+          if (row.state === "complete" && row.bytes > 0) report("会议视频已保存在本场会议的「材料」里，可直接预览。")
           else {
-            report(`会议视频未完整保存：${row.detail}。已写入的分块可在「录屏」中查看。`)
+            report(`会议视频未完整保存：${row.detail}。已写入的分块可在本场会议材料中查看。`)
             interrupted()
             failed = true
           }

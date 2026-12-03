@@ -31,15 +31,19 @@ function realGuard(): {
   const dir = path.join(__dirname, "../../../chrome-extension/src/background")
   const options = { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }
   const targetCode = ts.transpileModule(fs.readFileSync(path.join(dir, "browser-site-target.ts"), "utf8"), { ...options, fileName: "browser-site-target.ts" }).outputText
+  const guardCode = ts.transpileModule(fs.readFileSync(path.join(dir, "desktop-capture-guard.ts"), "utf8"), { ...options, fileName: "desktop-capture-guard.ts" }).outputText
   const tabsCode = ts.transpileModule(fs.readFileSync(path.join(dir, "task-tabs.ts"), "utf8"), { ...options, fileName: "task-tabs.ts" }).outputText
   const targetExports: Record<string, any> = {}
+  const guardExports: Record<string, any> = {}
   const intrinsics = { crypto: globalThis.crypto, URL, TextEncoder, Uint8Array, console }
   vm.runInNewContext(targetCode, { exports: targetExports, ...intrinsics })
+  vm.runInNewContext(guardCode, { exports: guardExports, ...intrinsics })
   const tabsExports: Record<string, any> = {}
   vm.runInNewContext(tabsCode, {
     exports: tabsExports,
     require: (id: string) => {
       if (id === "./browser-site-target") return targetExports
+      if (id === "./desktop-capture-guard") return guardExports
       throw new Error("unexpected import " + id)
     },
     ...intrinsics,

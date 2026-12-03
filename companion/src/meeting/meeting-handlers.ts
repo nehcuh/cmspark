@@ -85,8 +85,32 @@ export interface MeetingHandlerContext {
   origin?: string
   peerId?: string
   send?: (data: any) => void
+  /** Existing authenticated broadcast. Cap eviction uses meeting.deleted, not a new type. */
+  broadcast?: (data: any) => void
   /** Handshake surface. create/start/end allow summoner + tray origin. */
   surface?: string
+}
+
+/** Online extensions already handle meeting.deleted. Cap eviction reuses that receipt. */
+export function notifyMeetingCapEvictions(broadcast: ((data: unknown) => void) | undefined, ids: readonly string[]) {
+  if (!broadcast) return
+  for (const id of ids) {
+    if (!id) continue
+    try { broadcast({ type: "meeting.deleted", v: 1, id, reason: "cap" }) } catch { /* offline */ }
+  }
+}
+
+export function openMeetingSession(ctx: MeetingHandlerContext, opts: {
+  title?: string
+  thread_id?: string | null
+  dataDir?: string
+}) {
+  return createMeeting({
+    title: opts.title,
+    thread_id: opts.thread_id,
+    dataDir: opts.dataDir,
+    onEvicted: ids => notifyMeetingCapEvictions(ctx.broadcast, ids),
+  })
 }
 
 export interface MeetingHandlerDeps {
@@ -224,7 +248,7 @@ export async function handleMeetingMessage(
   if ((type === "meeting.start" || type === "meeting.end") && hasMeetingPcmFields(msg) && !validMeetingPcmMessage(msg)) return err("queue_protocol_error", "invalid continuous meeting message")
 
   if (type === "meeting.create") {
-    const session = createMeeting({
+    const session = openMeetingSession(ctx, {
       title: typeof msg.title === "string" ? msg.title : undefined,
       thread_id: typeof msg.thread_id === "string" ? msg.thread_id : null,
     })
@@ -317,7 +341,7 @@ export async function handleMeetingMessage(
     if (service.getMeetingCapture()) return err("resource_conflict", "continuous meeting owns STT slot")
     let id = resolveMeetingId(msg)
     if (!id) {
-      const session = createMeeting({
+      const session = openMeetingSession(ctx, {
         title: typeof msg.title === "string" ? msg.title : undefined,
         thread_id: typeof msg.thread_id === "string" ? msg.thread_id : null,
       })
@@ -741,7 +765,7 @@ export async function handleMeetingMessage(
     if (text.length > 200_000) return err("too_large", "import text too long (max 200000)")
     let id = resolveMeetingId(msg)
     if (!id) {
-      const session = createMeeting({
+      const session = openMeetingSession(ctx, {
         title: typeof msg.title === "string" ? msg.title : undefined,
         thread_id: typeof msg.thread_id === "string" ? msg.thread_id : null,
       })

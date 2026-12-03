@@ -3615,6 +3615,7 @@ async function dispatchMessage(
           origin: session?.origin,
           peerId: session?.panelId,
           send: session?.sendToExtension,
+          broadcast: session?.broadcast,
           isCurrentSession: session?.isCurrentSession,
           surface: session?.surface,
         },

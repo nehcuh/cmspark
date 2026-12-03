@@ -27,7 +27,7 @@ import { personalWorkspaceCSS } from "./personal-workspace/styles"
 
 const destinationIcons = { today: IconApps, todos: IconList, chat: IconChat, meeting: IconMic, materials: IconKnowledge, activity: IconHistory } as const
 
-const workbenchActions = [["meeting", "开始会议"], ["recording", "录屏"], ["transcribe", "实时转写"], ["translation", "翻译"]] as const
+const workbenchActions = [["meeting", "开始会议"], ["recording", "仅画面录屏"], ["transcribe", "实时转写"], ["translation", "翻译"]] as const
 function isWorkbenchPage(page: unknown): page is "today" | typeof workbenchActions[number][0] {
   return page === "today" || workbenchActions.some(([key]) => key === page)
 }
@@ -250,7 +250,7 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
         {WORKSPACE_DESTINATIONS.map(item => <button type="button" key={item.id} aria-current={visibleView === item.id ? "page" : undefined} onClick={() => navigate(item.id)}>{item.label}</button>)}
         <button type="button" disabled={state.pendingSecurityConfirmations.length > 0 || !!state.computerTask && ["running", "paused"].includes(state.computerTask.status)} onClick={() => { navigate("chat"); dispatch({ type: "SET_SETTINGS_OPEN", open: true }) }}>设置</button>
       </nav>}
-      {screenCaptureActive && visibleView !== "recording" && <div className="cm-personal-banner" role="status"><span>正在录屏</span><button className="cm-p-link" type="button" onClick={() => navigate("recording")}>返回录屏</button></div>}
+      {screenCaptureActive && visibleView !== "recording" && <div className="cm-personal-banner" role="status"><span>正在仅画面录屏</span><button className="cm-p-link" type="button" onClick={() => navigate("recording")}>返回仅画面录屏</button></div>}
       {full && !["chat", "meeting", "transcribe"].includes(visibleView) && state.meetingCaptureActive && <div className="cm-personal-banner" role="status"><span>会议录制中</span><button className="cm-p-link" type="button" onClick={() => navigate("meeting")}>返回会议</button></div>}
       {visibleView === "meeting" || visibleView === "transcribe" || visibleView === "recording" || visibleView === "translation" ? <nav className="cm-workbench-actions" aria-label="会议工具">
         <button type="button" className="cm-p-link" onClick={() => navigate("today")}>返回个人工作台</button>
@@ -271,7 +271,10 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
             <button type="button" className="cm-p-button cm-p-primary" onClick={() => navigate("meeting")}><IconMic size={17} />{hasSelectedMeeting || state.meetingCaptureActive ? "返回会议" : "开始会议"}</button>
             {moreTools("today")}
           </nav> : undefined}
-          recent={destination === "today" && visibleView === "today" ? <RecentWorkbenchMeetings connected={state.connectionState === "connected"} recording={state.meetingCaptureActive} onSelect={id => {
+          recent={destination === "today" && visibleView === "today" ? <RecentWorkbenchMeetings connected={state.connectionState === "connected"} recording={state.meetingCaptureActive} onShowAll={() => {
+          setRecent(old => ({ revision: old.revision + 1 }))
+          navigate("meeting")
+        }} onSelect={id => {
           setRecent(old => ({ id, revision: old.revision + 1 }))
           navigate("meeting")
         }} /> : undefined}

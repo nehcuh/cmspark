@@ -7,6 +7,9 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 import { MeetingTranslation } from "./WorkbenchTranslation"
+import { MeetingLocalRecordings } from "./MeetingLocalRecordings"
+import { RecentWorkbenchMeetings } from "./RecentWorkbenchMeetings"
+import { deleteWorkbenchMeeting } from "../voice/meeting-local-delete"
 import { focusWorkbenchCaptureOwner } from "../voice/workbench-capture-owner"
 import { useAgentStore } from "../store/agentStore"
 import { tokens } from "../ui/tokens"
@@ -255,6 +258,7 @@ export function MeetingPanel(props: {
   const [knowledgeStatus, setKnowledgeStatus] = useState("")
   const knowledgeExportActiveRef = useRef(false)
   const [meetingId, setMeetingId] = useState<string | null>(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   useEffect(() => { props.onMeetingSelected?.(!!meetingId) }, [meetingId, props.onMeetingSelected])
   useEffect(() => { setFrameFocus(null); setFrameStatus(null) }, [meetingId])
   const [status, setStatus] = useState<string>("")
@@ -1039,7 +1043,7 @@ export function MeetingPanel(props: {
           setDesktopMessage(fallbackDeclinedRef.current ? "已取消本次选择。请重新选择共享来源并勾选共享声音，或改用仅麦克风。" : "")
           fallbackDeclinedRef.current = false
         }
-        if (desktopInput && code === "network_unknown") setDesktopMessage("连接已中断，录屏已停止。已写入的视频可在「录屏」中查看。")
+        if (desktopInput && code === "network_unknown") setDesktopMessage("连接已中断，录屏已停止。已写入的视频可在本场会议材料中查看。")
         if (code !== "desktop_video_partial" && (code === "network_unknown" || code === "contract_unavailable" || DESKTOP_SELECTION_FAILURE_CODES.includes(code) || phaseRef.current === "starting")) {
           finalizeCapture({ generate: false, id })
         }
@@ -2009,6 +2013,51 @@ export function MeetingPanel(props: {
     }
   }
 
+  async function openListedMeeting(id: string) {
+    if (phaseRef.current !== "idle" || taskBusy || minutesConfirmation || minutesDirty || transcriptDirtyRef.current || referenceDirtyRef.current) {
+      setError("请先结束当前操作并保存修改，再打开另一份会议记录。")
+      return
+    }
+    setLoadingMeeting(true)
+    try {
+      const saved = await persistenceRef.current.request(id, "meeting.get", "meeting.get_result")
+      if (phaseRef.current !== "idle") return
+      applySavedMeeting(saved)
+      setConfirmDelete(false)
+    } catch {
+      setError("读取会议失败，请重新打开。")
+    } finally {
+      setLoadingMeeting(false)
+    }
+  }
+  function forgetOpenMeeting() {
+    meetingIdRef.current = null
+    setMeetingId(null)
+    setTitle("")
+    setTranscript("")
+    setTurns([])
+    setMinutesMd("")
+    setMinutesDetails(null)
+    setReferenceNotes("")
+    setReferenceName("")
+    setStatus("")
+    setConfirmDelete(false)
+    setDesktopMessage("这场会议已删除。")
+  }
+  async function deleteOpenMeeting() {
+    const id = meetingIdRef.current
+    if (!id || capturing) return
+    setBusy(true)
+    try {
+      await deleteWorkbenchMeeting(id)
+      if (meetingIdRef.current === id) forgetOpenMeeting()
+    } catch {
+      setError("删除失败，请重试。会议和本机录屏都还在。")
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const localReadyLabel = !companionConnected
     ? "Companion 未连接"
     : !localModelReady || !localBinaryReady
@@ -2104,7 +2153,7 @@ export function MeetingPanel(props: {
           <li>默认设置下，会议录音在本机转写；不会自动开始录音。选用外部转写时，每次录制或导入前都需确认模型与音频接收地址。</li>
           <li>多方录音法律合规由你负责。</li>
         </ul>
-        <p>在个人工作台选择桌面录制时，含所选声音的视频会保存在本机「录屏」中，可随时清除。</p>
+        <p>在个人工作台选择桌面录制时，含所选声音的视频会保存在本场会议材料中，也可在「仅画面录屏」里清除。</p>
         </details>
         <button
           type="button"
@@ -2160,7 +2209,15 @@ export function MeetingPanel(props: {
         >
           {capturing ? "结束并收起" : "收起会议"}
         </button>
+        {props.purpose === "meeting" && meetingId && !capturing && (confirmDelete
+          ? <>
+            <button type="button" className="cm-p-link" disabled={busy} onClick={() => void deleteOpenMeeting()}>确认删除这场会议</button>
+            <button type="button" className="cm-p-link" disabled={busy} onClick={() => setConfirmDelete(false)}>取消</button>
+          </>
+          : <button type="button" className="cm-p-link" disabled={busy} onClick={() => setConfirmDelete(true)}>删除这场会议</button>)}
       </header>
+      {props.purpose === "meeting" && <RecentWorkbenchMeetings connected={companionConnected} recording={capturing} limit={null} title="历史会议"
+        onSelect={id => { void openListedMeeting(id) }} onDeleted={id => { if (meetingIdRef.current === id) forgetOpenMeeting() }} />}
       {hasCaptureControls && <div className="meeting-capture-actions" data-recording={capturing}>
         {capturing ? <strong className="meeting-recording-status">
           <i aria-hidden="true" /><span role="status">{capturePhase === "starting" ? "准备采集" : capturePhase === "stopping" ? "正在结束" : "正在录制"}</span>
@@ -2307,8 +2364,8 @@ export function MeetingPanel(props: {
 
       </div>
       {desktopInput && <p>{macSystemAudioNote
-        ? `视频保存在工作台的「录屏」中。${macSystemAudioNote}`
-        : "视频含所选声音，保存在工作台的「录屏」中。若窗口未提供声音，可选择整个屏幕并共享系统声音。系统声音也可能包含其他应用和通知。"}</p>}
+        ? `视频保存在本场会议材料中。${macSystemAudioNote}`
+        : "视频含所选声音，保存在本场会议材料中。若窗口未提供声音，可选择整个屏幕并共享系统声音。系统声音也可能包含其他应用和通知。"}</p>}
       {desktopInput && <div role="status" data-testid="meeting-desktop-source-status">
         {desktopSurface && capturing
           ? `实际画面来源：${desktopMeetingSurfaceLabel(desktopSurface)}${desktopAudioScope ? ` · 实际声音：${desktopAudioScope}` : ""}`
@@ -2375,6 +2432,7 @@ export function MeetingPanel(props: {
         onChange={() => { if (minutesMd) setMinutesStale(true); if (minutesConfirmation) cancelMinutesConfirmation() }} />}
       <details open><summary>录音导入与参考资料</summary>
       <section aria-label="会议材料" data-testid="meeting-materials" style={{ border: `1px solid ${tokens.border}`, borderRadius: 8, padding: 10 }}>
+        {meetingId && <MeetingLocalRecordings meetingId={meetingId} />}
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
           <button type="button" data-testid="meeting-import-audio" disabled={busy || capturing || !ack}
             onClick={() => audioFileRef.current?.click()} style={btnStyle(false)}>导入录音</button>

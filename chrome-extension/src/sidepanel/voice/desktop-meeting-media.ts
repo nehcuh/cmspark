@@ -1,3 +1,4 @@
+import { desktopCaptureGuardFromTrack, publishDesktopCaptureGuard } from "./desktop-capture-guard"
 import { claimWorkbenchCapture } from "./workbench-capture-owner"
 import type { ScreenRecording } from "./workbench-recording-store"
 import { recordScreenTracks } from "./workbench-screen-capture"
@@ -93,17 +94,43 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
   let context: AudioContext | undefined
   let unlock: (() => void) | undefined
   let writing = false
+  let publishedCapture = false
   let endFailure: DesktopMeetingCaptureFailure = "cancel"
+  const muteTimers = new Map<MediaStreamTrack, ReturnType<typeof setTimeout>>()
   const cancel = () => { endFailure = "cancel"; end(owner.reason === "stop" ? "stop" : "桌面会议采集已中断") }
   const sourceEnded = () => { endFailure = "source_lost"; end("共享来源或麦克风已断开") }
-  const sourceMuted = () => { endFailure = "source_lost"; end("共享来源或麦克风已暂停") }
+  // Mute is not permission revocation. Hold 3s so a transient mute can unmute
+  // and keep the meeting. `ended` still stops immediately and is not delayed.
+  const sourceUnmuted = function (this: MediaStreamTrack) {
+    const timer = muteTimers.get(this)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    muteTimers.delete(this)
+  }
+  const sourceMuted = function (this: MediaStreamTrack) {
+    if (signal.aborted || muteTimers.has(this)) return
+    const track = this
+    muteTimers.set(track, setTimeout(() => {
+      muteTimers.delete(track)
+      if (signal.aborted || track.readyState !== "live" || track.muted !== true) return
+      endFailure = "source_lost"
+      end("共享来源或麦克风已暂停")
+    }, 3000))
+  }
   function end(reason: string) {
     if (signal.aborted) return
+    for (const timer of muteTimers.values()) clearTimeout(timer)
+    muteTimers.clear()
+    if (publishedCapture) {
+      publishedCapture = false
+      publishDesktopCaptureGuard({ active: false })
+    }
     lifetime.abort(reason)
     owner.removeEventListener("abort", cancel)
     for (const track of tracks) {
       track.removeEventListener("ended", sourceEnded)
       track.removeEventListener("mute", sourceMuted)
+      track.removeEventListener("unmute", sourceUnmuted)
       track.stop()
     }
     if (context) {
@@ -125,6 +152,7 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
     if (track.readyState !== "live") throw new DesktopMeetingCaptureError("source_lost", "所选音视频来源已断开")
     track.addEventListener("ended", sourceEnded)
     track.addEventListener("mute", sourceMuted)
+    track.addEventListener("unmute", sourceUnmuted)
   }
   try {
     // The browser requires transient activation for the picker. Do not put an
@@ -168,6 +196,10 @@ export async function openDesktopMeetingMedia(owner: AbortSignal, includeMicroph
       : "没有共享声音。请重新选择窗口并勾选声音，或选择整个屏幕并共享系统音频")
     monitor(video)
     if (shared) monitor(shared)
+    // displaySurface is known; a Chrome tab id is not. Publish that limit so
+    // automatic tab close does not pretend it can see the shared tab.
+    publishedCapture = true
+    publishDesktopCaptureGuard(desktopCaptureGuardFromTrack(video))
 
     const inputs: MediaStreamTrack[] = shared ? [shared] : []
     // Exactly one microphone open: in mic-only fallback the mic is the sole input,
