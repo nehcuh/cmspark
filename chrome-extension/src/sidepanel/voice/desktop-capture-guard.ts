@@ -1,4 +1,7 @@
 /**
+ * Voice-bundle copy. Background close decisions live in
+ * background/desktop-capture-guard.ts. Keep the storage key and close rule identical.
+ *
  * Desktop capture (getDisplayMedia) and automatic task-tab close.
  *
  * MediaTrackSettings exposes displaySurface ("monitor" | "window" | "browser")
