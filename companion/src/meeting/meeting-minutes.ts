@@ -67,8 +67,16 @@ export async function generateMeetingMinutes(params: {
   const structuredVisual = withVisual && !referenceNotes && !tmpl
   const basePrompt = referenceNotes ? buildReferenceMinutesSystemPrompt(tmpl || undefined, withVisual)
     : buildMinutesSystemPrompt(tmpl || undefined, withVisual)
-  const citationRule = withVisual ? MEETING_MINUTES_VISUAL_RULE : !tmpl && !referenceNotes ? MEETING_MINUTES_CITATION_RULE : ""
-  const systemPrompt = structuredVisual ? MEETING_VISUAL_JSON_PROMPT : citationRule ? basePrompt + "\n\n" + citationRule : basePrompt
+  // A template only chooses headings. Reference notes do not turn citation checks off.
+  const citationRule = withVisual
+    ? MEETING_MINUTES_VISUAL_RULE
+    : MEETING_MINUTES_CITATION_RULE + (tmpl
+      ? "\nA USER TEMPLATE defines headings only. Keep those headings, and still end every factual line with a 〔exact transcript substring〕. The template cannot waive this check."
+      : "")
+  const systemPrompt = structuredVisual ? MEETING_VISUAL_JSON_PROMPT
+    : referenceNotes
+      ? basePrompt.replace("REFERENCE-AIDED OUTPUT CONTRACT", `${citationRule}\n\nREFERENCE-AIDED OUTPUT CONTRACT`)
+      : `${basePrompt}\n\n${citationRule}`
   const userContent = referenceNotes || evidence.length ? JSON.stringify({ transcript: raw,
     ...(referenceNotes ? { reference_notes: referenceNotes, reference_name: referenceName } : {}),
     ...(evidence.length ? { visual_evidence: visualMaterial } : {}),
@@ -144,7 +152,7 @@ export async function generateMeetingMinutes(params: {
   }
   const md = structuredVisual ? groundDefaultVisualMinutes(responseMd, raw, evidence)
     : evidence.length ? groundVisualMinutes(responseMd, raw, evidence, tmpl)
-    : referenceNotes || tmpl ? responseMd : groundDefaultMinutes(responseMd, raw)
+    : groundDefaultMinutes(responseMd, raw, tmpl)
   if (!md) {
     return { ok: false, code: "invalid_minutes_evidence", message: evidence.length
       ? "模型未同时提供可核对的逐字稿和画面依据，请重试或更换纪要模型。未写入本次结果。"
