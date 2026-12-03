@@ -67,11 +67,11 @@ test("minutes LLM budget is no longer at the measured boundary", () => {
 test("the minutes job passes its full budget to the extraction call", async () => {
   let seenTimeout: number | undefined
   const result = await generateMeetingMinutes({
-    transcriptText: "讨论发布日期。",
+    transcriptText: "讨论具体发布日期。",
     config: fixtureConfig(),
     extract: async ({ timeout }) => {
       seenTimeout = timeout
-      return "### TL;DR\n- 讨论发布日期 〔讨论发布日期。〕\n### 决议\n无明确记录\n### 待办\n无明确记录\n### 风险 / 开放问题\n无明确记录"
+      return "### TL;DR\n- 讨论发布日期 〔讨论具体发布日期。〕\n### 决议\n无明确记录\n### 待办\n无明确记录\n### 风险 / 开放问题\n无明确记录"
     },
   })
   assert.ok(result.ok)
@@ -215,6 +215,68 @@ test("default minutes keep grounded synthesis and omit invented or uncited claim
   assert.equal(groundDefaultMinutes("### TL;DR\n- fabricated summary", raw), undefined)
 })
 
+test("a citation shorter than eight code points cannot carry a claim", () => {
+  const sentence = "我们决定下周发布产品。"
+  const shortEmoji = "😀".repeat(4)
+  const longEmoji = "😀".repeat(8)
+  assert.equal(shortEmoji.length, 8, "four emoji are eight UTF-16 code units")
+  assert.equal(Array.from(shortEmoji).length, 4)
+  const transcript = `${sentence}补充说明${longEmoji}`
+  const md = groundDefaultMinutes([
+    "### TL;DR",
+    "- 两字不能带决议〔下周〕",
+    `- 四个表情不算〔${shortEmoji}〕`,
+    `- 短引用加长引用〔下周〕〔${sentence}〕`,
+    `- 够长的发布〔${sentence}〕`,
+    `- 八个表情保留〔${longEmoji}〕`,
+    "### 决议",
+    "- 编造预算〔批准追加预算一百万元〕",
+    `- 长的假引用配短真引用〔批准追加预算一百万元〕〔下周〕`,
+    `- 画面标签不能把两字撑过八字〔画面:frame_fixture@61700ms｜下周〕`,
+  ].join("\n"), transcript)
+  assert.ok(md)
+  assert.match(md, /够长的发布/)
+  assert.match(md, /短引用加长引用/)
+  assert.match(md, /八个表情保留/)
+  assert.doesNotMatch(md, /两字不能带决议|四个表情不算|编造预算|长的假引用|画面标签/)
+})
+
+test("a custom template keeps its headings but cannot waive citation checks", async () => {
+  const transcript = "我们决定下周发布产品。"
+  const kept = await generateMeetingMinutes({
+    transcriptText: transcript,
+    templateMd: "## 会议结论\n## 待确认",
+    config: fixtureConfig(),
+    extract: async ({ systemPrompt }) => {
+      assert.match(systemPrompt, /USER TEMPLATE/)
+      assert.match(systemPrompt, /Every nonempty factual bullet MUST end with/)
+      assert.match(systemPrompt, /cannot waive this check/)
+      return [
+        "## 会议结论",
+        "- 编造预算〔批准追加预算一百万元〕",
+        "- 两字〔下周〕",
+        `- 下周发布产品〔${transcript}〕`,
+        "## 待确认",
+        "- 无",
+      ].join("\n")
+    },
+  })
+  assert.equal(kept.ok, true)
+  if (kept.ok) {
+    assert.match(kept.minutes.raw_md, /## 会议结论/)
+    assert.match(kept.minutes.raw_md, /下周发布产品/)
+    assert.doesNotMatch(kept.minutes.raw_md, /编造预算|两字/)
+  }
+  const rejected = await generateMeetingMinutes({
+    transcriptText: transcript,
+    templateMd: "## 会议结论",
+    config: fixtureConfig(),
+    extract: async () => "## 会议结论\n- 编造预算〔批准追加预算一百万元〕",
+  })
+  assert.equal(rejected.ok, false)
+  if (!rejected.ok) assert.equal(rejected.code, "invalid_minutes_evidence")
+})
+
 test("MEETING_MINUTES_SYSTEM_PROMPT is distinct job and forbids invention", () => {
   assert.match(MEETING_MINUTES_SYSTEM_PROMPT, /meeting_minutes/)
   assert.match(MEETING_MINUTES_SYSTEM_PROMPT, /Do NOT invent/)
@@ -344,7 +406,7 @@ test("setTranscript + generateMeetingMinutes mock", async () => {
 - 下周发布
 
 ### 待办
-- [ ] 写文档（张三）〔张三负责写文档〕
+- [ ] 写文档（张三）〔张三负责写文档。〕
 
 ### 风险 / 开放问题
 - 无

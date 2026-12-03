@@ -30,7 +30,7 @@ const raw = "项目采用配森。负责人尚未确定。"
 const notes = "项目技术选型为 Python。张三是材料整理人。"
 function referencedOutput() {
   return {
-    minutes_md: "### TL;DR\n项目采用 Python，负责人待确认。",
+    minutes_md: "### TL;DR\n- 项目采用 Python，负责人待确认〔负责人尚未确定。〕",
     corrections: [{ original: "配森", replacement: "Python", reference_excerpt: "项目技术选型为 Python。", reason: "参考笔记提供技术名词" }],
     reference_supplements: [{ reference_excerpt: "张三是材料整理人。", reason: "仅参考笔记记载，不能当作会议负责人" }],
     conflicts: [{ transcript_excerpt: "负责人尚未确定。", reference_excerpt: "张三是材料整理人。", reason: "材料整理人不等于会议行动负责人，待确认" }],
@@ -235,6 +235,57 @@ test("#492 one active generation per meeting, lock releases after failure", asyn
   const retried = await generateFixtureMinutes({ id: m.id, text: raw }, origin, deps)
   assert.equal(retried.code, "fixture_failed")
   assert.equal(calls, 2)
+})
+
+test("reference notes do not save a decision whose citation is absent from the transcript", async () => {
+  const transcript = "我们决定下周发布产品。"
+  const notes = "预算附录：另议一百万元，不是会上的决议。"
+  const m = meeting()
+  store.setTranscript(m.id, [{ text: transcript, source: "paste" }])
+  store.setMinutes(m.id, { raw_md: "### TL;DR\n旧纪要", generated_at: "2026-12-01T01:02:03.000Z" })
+  const previous = store.loadMeeting(m.id)?.minutes
+  const minutesPath = path.join(DATA_DIR, "meetings", m.id, "minutes.md")
+  const fabricated = "### 决议\n- 批准追加预算〔批准追加预算一百万元〕"
+  const rejected = await generateFixtureMinutes({
+    type: "meeting.generate_minutes", id: m.id, text: transcript, reference_notes: notes, reference_name: "notes.md",
+  }, origin, {
+    getLlmConfig: () => llm,
+    generate: params => generateMeetingMinutes({
+      ...params,
+      extract: async ({ systemPrompt }) => {
+        assert.match(systemPrompt, /Every nonempty factual bullet MUST end with/)
+        return JSON.stringify({ minutes_md: fabricated, corrections: [], reference_supplements: [], conflicts: [] })
+      },
+    }),
+  })
+  assert.equal(rejected.code, "invalid_minutes_evidence")
+  const retained = store.loadMeeting(m.id)?.minutes
+  assert.equal(retained?.raw_md, previous?.raw_md)
+  assert.equal(retained?.revision, previous?.revision)
+  assert.doesNotMatch(fs.readFileSync(minutesPath, "utf8"), /批准追加预算/)
+
+  const saved = await generateFixtureMinutes({
+    type: "meeting.generate_minutes", id: m.id, text: transcript, reference_notes: notes, reference_name: "notes.md",
+  }, origin, {
+    getLlmConfig: () => llm,
+    generate: params => generateMeetingMinutes({
+      ...params,
+      extract: async () => JSON.stringify({
+        minutes_md: [
+          "### TL;DR",
+          `- 下周发布产品〔${transcript}〕`,
+          "### 决议",
+          "- 批准追加预算〔批准追加预算一百万元〕",
+          "- 两字不能带决议〔下周〕",
+        ].join("\n"),
+        corrections: [], reference_supplements: [], conflicts: [],
+      }),
+    }),
+  })
+  assert.equal(saved.type, "meeting.minutes_result", JSON.stringify(saved))
+  const onDisk = fs.readFileSync(minutesPath, "utf8")
+  assert.match(onDisk, /下周发布产品/)
+  assert.doesNotMatch(onDisk, /批准追加预算|两字不能带决议/)
 })
 
 test("#492 insufficient context refuses complete reference input without truncation", async () => {

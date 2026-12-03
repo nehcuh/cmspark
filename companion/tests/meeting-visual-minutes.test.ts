@@ -57,7 +57,8 @@ test("visual minutes retain only correctly attributed excerpts and never promote
   assert.deepEqual(result.minutes.decisions, [])
   assert.deepEqual(result.minutes.actions, [])
   assert.doesNotMatch(result.minutes.raw_md, /未经证实|未识别的引文/)
-  const plain = await generateMeetingMinutes({ ...params, visualEvidence: [], extract: async () => response } as typeof params)
+  const plain = await generateMeetingMinutes({ ...params, visualEvidence: [], extract: async () =>
+    response.replace("- 发布日未定〔发布日尚未决定〕", "- 发布日未定〔发布日尚未决定。〕") } as typeof params)
   assert.ok(plain.ok)
   assert.doesNotMatch(plain.minutes.raw_md, /屏幕列出|日期冲突|画面要点/)
   assert.equal(plain.minutes.source_fingerprint, createHash("sha256").update(JSON.stringify([transcript, "", ""])).digest("hex"))

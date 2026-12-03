@@ -24,8 +24,79 @@ function matchingExcerpt(transcript: string, quoted: string): string | undefined
   return inner && pairs[text[0]] === text.at(-1) && transcript.includes(inner) ? inner : undefined
 }
 
+const MIN_CITATION_CODE_POINTS = 8
+
+/** Code points, not UTF-16 code units — a surrogate pair counts as one. */
+function codePointLength(text: string): number {
+  let count = 0
+  for (const _ of text) count += 1
+  return count
+}
+
+/** Screen citations carry a label before the copied original. */
+function citationOriginal(quoted: string): string {
+  const text = quoted.trim()
+  const labeled = /^画面:[A-Za-z0-9_-]+@\d+ms｜(.*)$/u.exec(text)
+  return (labeled ? labeled[1] : text).trim()
+}
+
+function itemSupported(item: string, transcript: string): boolean {
+  const quotes = [...item.matchAll(/〔([^〔〕]+)〕/gu)]
+  if (!quotes.length) {
+    const literal = item.replace(/^["“「]|["”」]$/g, "")
+    // Older Markdown providers sometimes return an exact transcript line without a citation.
+    return !!literal && transcript.includes(literal)
+  }
+  let counted = 0
+  for (const match of quotes) {
+    const original = citationOriginal(match[1])
+    const excerpt = matchingExcerpt(transcript, original)
+    if (codePointLength(excerpt ?? original) < MIN_CITATION_CODE_POINTS) continue
+    if (!excerpt) return false
+    counted += 1
+  }
+  return counted > 0
+}
+
+function groundTemplateMinutes(markdown: string, transcript: string, template: string): string | undefined {
+  const headings = [...template.matchAll(/^#{1,6}\s+(.+?)\s*$/gm)].map(match => match[1])
+  const permitted = new Set(headings)
+  const templateRows = template.split(/\r?\n/).map(row => row.trim())
+  const isTableDivider = (row: string) => /^\|(?:\s*:?-+:?\s*\|)+$/.test(row)
+  const tableStructure = new Set(templateRows.filter((row, index) => row.startsWith("|") &&
+    (isTableDivider(row) || isTableDivider(templateRows[index + 1] ?? ""))))
+  const blocks = new Map<string, { heading: string; lines: string[] }>()
+  let title: string | undefined
+  let kept = 0
+  let omitted = 0
+  for (const line of markdown.split(/\r?\n/)) {
+    const heading = /^(#{1,6})\s+(.+?)\s*$/.exec(line)
+    if (heading) {
+      title = permitted.has(heading[2]) ? heading[2] : undefined
+      if (title && !blocks.has(title)) blocks.set(title, { heading: line.trim(), lines: [] })
+      continue
+    }
+    if (title === undefined) continue
+    if (tableStructure.has(line.trim())) {
+      blocks.get(title)!.lines.push(line)
+      continue
+    }
+    const item = line.trim().replace(/^[-*]\s*(?:\[[ xX]\]\s*)?/, "").trim()
+    if (!item || /^(?:无|无明确记录|无可核对的条目|未提及|未指定)[。.!！]?$/.test(item)) continue
+    if (!itemSupported(item, transcript)) { omitted += 1; continue }
+    kept += 1
+    blocks.get(title)!.lines.push(line)
+  }
+  if (!kept) return undefined
+  const rendered = [...blocks.values()].map(({ heading, lines }) => `${heading}\n${lines.join("\n") || "无可核对的条目。"}`)
+  if (omitted) rendered.push(`### 依据核对\n模型有 ${omitted} 条概括未附可在原文中找到的依据，已省略。可更换纪要模型后重新生成。`)
+  return rendered.join("\n\n")
+}
+
 /** Verify the provider's cited excerpts against the exact saved text. */
-export function groundDefaultMinutes(markdown: string, transcript: string): string | undefined {
+export function groundDefaultMinutes(markdown: string, transcript: string, template = ""): string | undefined {
+  const templateHeadings = [...template.matchAll(/^#{1,6}\s+(.+?)\s*$/gm)]
+  if (templateHeadings.length) return groundTemplateMinutes(markdown, transcript, template)
   const items = sections.map(() => [] as string[])
   let section = -1
   let omitted = 0
@@ -38,13 +109,7 @@ export function groundDefaultMinutes(markdown: string, transcript: string): stri
     if (section < 0) continue
     const item = line.trim().replace(/^[-*]\s*(?:\[[ xX]\]\s*)?/, "").trim()
     if (!item || /^(?:无|无明确记录|未提及|未指定)[。.!！]?$/.test(item)) continue
-    const quotes = [...item.matchAll(/〔([^〔〕]+)〕/g)]
-    const literal = quotes.length ? undefined : item.replace(/^["“「]|["”」]$/g, "")
-    // Older Markdown providers sometimes return an exact transcript line without a citation.
-    const supported = quotes.length
-      ? quotes.every(match => matchingExcerpt(transcript, match[1]))
-      : !!literal && transcript.includes(literal)
-    if (supported) items[section].push(item)
+    if (itemSupported(item, transcript)) items[section].push(item)
     else omitted++
   }
   if (!items.some(block => block.length)) return undefined
