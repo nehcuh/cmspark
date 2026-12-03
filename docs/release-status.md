@@ -1,6 +1,12 @@
 # 版本与交付状态
 
-源码版本 **1.14.3（已于 2026-12-02 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.14.4（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+
+## 1.14.4 发布准备
+
+2026-12-03 发布准备。包含会议沉淀为知识源（[#970](https://github.com/nehcuh/cmspark/pull/970)）、纪要按已存输入锁定与并列分栏（[#971](https://github.com/nehcuh/cmspark/pull/971)）、采集停止与断连收尾（[#972](https://github.com/nehcuh/cmspark/pull/972)）、快速对话原生缩放（[#973](https://github.com/nehcuh/cmspark/pull/973)）、连续采集缓冲与录屏尾块（[#974](https://github.com/nehcuh/cmspark/pull/974)）、纪要引用核对（[#975](https://github.com/nehcuh/cmspark/pull/975)）、删除会议清本机录屏（[#976](https://github.com/nehcuh/cmspark/pull/976)）、工作台视频写入会议目录（[#977](https://github.com/nehcuh/cmspark/pull/977)）。这些 PR 经独立复审或测试修复后，CI 全绿再合并。
+
+发布前验证：版本锁步 18 文件一致、发布快速质量门、扩展测试与生产构建、OrbStack 隔离 Companion 全量测试；合并后主线 CI、三平台发布预演与六平台安装器预演通过后再打标签正式构建，并逐项核对 19 项附件与 SHA-256 清单。
 
 ## 1.14.3 正式发布
 
