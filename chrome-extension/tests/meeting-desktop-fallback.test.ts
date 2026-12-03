@@ -19,7 +19,7 @@ test("the no-shared-audio fallback is stored for a real click, never auto-answer
   // The offer callback stores the answer callback into state; it must not resolve it.
   const offer = panel.slice(
     panel.indexOf("}, includeMicrophone ? answer => {"),
-    panel.indexOf("} : undefined).then(media => {"),
+    panel.indexOf("} : undefined, store).then(media => {"),
   )
   assert.ok(offer.length > 0, "fallback offer wiring exists")
   assert.match(offer, /setMicrophoneFallback\(\(\) => answer\)/)
