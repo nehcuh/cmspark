@@ -81,7 +81,8 @@ export function createMeetingContinuousCapture(options: MeetingCaptureOptions) {
     if (!Array.isArray(status.credits) || status.credits.length > 8) { void abort(); return }
     try { credits(status.credits) } catch { void abort(); options.onError?.("queue_protocol_error"); return }
     options.onStatus?.(status)
-    if (status.phase === "finished" || status.phase === "failed") {
+    // retiring / cleanup_pending can win the race against the failed frame.
+    if (status.phase === "finished" || status.phase === "failed" || status.phase === "retiring" || status.code === "cleanup_pending") {
       ended = true; stopping = true; closeGraph()
       if (!silent) options.onEnd?.(status)
     } else if (!status.input_open && started && !stopping && status.stop_reason) void stop(status.stop_reason)
@@ -181,12 +182,23 @@ export function createMeetingContinuousCapture(options: MeetingCaptureOptions) {
       if (!worklet) {
         encoder = new MeetingPcmEncoder(block, sealed, startupFull)
         processor = context!.createScriptProcessor(1024, 1, 1)
+        let nextInputFrame: number | null = null
         processor.onaudioprocess = event => {
           if (stopping) return
           const input = event.inputBuffer.getChannelData(0), rate = context!.sampleRate
           // playbackTime describes output scheduling, not an input sample cursor.
-          // Feed every delivered input buffer; track/context/idle/credit guards
-          // report observable interruptions without claiming physical no-loss.
+          // A real input cursor (worklet currentFrame, or a test double) uses the
+          // same hole rule: shorter than one second is silence, not the end.
+          const frame = (event as { currentFrame?: number }).currentFrame
+          if (typeof frame === "number" && Number.isFinite(frame)) {
+            if (nextInputFrame !== null && frame !== nextInputFrame) {
+              const gap = frame - nextInputFrame
+              if (!(gap > 0) || gap >= rate) { void stop("input_gap"); return }
+              encoder!.push(new Float32Array(gap), rate)
+              if (encoder!.closed) return
+            }
+            nextInputFrame = frame + input.length
+          }
           armIdle(); encoder!.push(input, rate)
         }
         backend = "scriptprocessor"

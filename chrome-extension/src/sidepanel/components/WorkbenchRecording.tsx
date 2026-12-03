@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { tokens } from "../ui/tokens"
 import { formatMeetingElapsed } from "../voice/meeting-caps"
 import { focusWorkbenchCaptureOwner, claimWorkbenchCapture } from "../voice/workbench-capture-owner"
-import { recordingStore, type ScreenRecording } from "../voice/workbench-recording-store"
+import { RECORDING_PARTIAL_NOTICE, recordingStore, type ScreenRecording } from "../voice/workbench-recording-store"
 import { recordWorkbenchScreen, ScreenCaptureBusy, type ScreenPhase } from "../voice/workbench-screen-capture"
 
 const button = {
@@ -26,7 +26,7 @@ export function WorkbenchRecording({ visible = true, pendingContext, onActiveCha
   const [status, setStatus] = useState("")
   const [busy, setBusy] = useState(false)
   const [rows, setRows] = useState<ScreenRecording[]>([])
-  const [preview, setPreview] = useState<{ id: string, url: string } | null>(null)
+  const [preview, setPreview] = useState<{ id: string, url: string, partial: boolean } | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const active = useRef<AbortController | null>(null)
   const capturing = useRef(false)
@@ -104,7 +104,11 @@ export function WorkbenchRecording({ visible = true, pendingContext, onActiveCha
     const version = ++previewVersion.current
     try {
       const blob = await recordingStore.read(row)
-      if (mounted.current && previewVersion.current === version) setPreview({ id: row.id, url: URL.createObjectURL(blob) })
+      const partial = row.state === "partial" || (blob as Blob & { partial?: boolean }).partial === true
+      if (mounted.current && partial && previewVersion.current === version) {
+        setRows(current => current.map(item => item.id === row.id ? { ...item, state: "partial", detail: item.detail.includes(RECORDING_PARTIAL_NOTICE) ? item.detail : RECORDING_PARTIAL_NOTICE } : item))
+      }
+      if (mounted.current && previewVersion.current === version) setPreview({ id: row.id, url: URL.createObjectURL(blob), partial })
     } catch (error) {
       if (mounted.current && previewVersion.current === version) setStatus(message(error))
     }
@@ -143,7 +147,7 @@ export function WorkbenchRecording({ visible = true, pendingContext, onActiveCha
     {rows.map(row => <article key={row.id} style={{ borderTop: `1px solid ${tokens.border}`, padding: "12px 0" }}>
       <strong>{new Date(row.started).toLocaleString()}</strong>
       {row.meetingId && <p>桌面会议 · {row.meetingId}</p>}
-      <p>{row.state === "complete" ? "录制已结束" : row.state === "partial" ? row.detail : "录制尚未封装，可恢复已写入的部分"}
+      <p>{row.state === "complete" ? "录制已结束" : row.state === "partial" ? `${RECORDING_PARTIAL_NOTICE}${row.detail && row.detail !== RECORDING_PARTIAL_NOTICE && !row.detail.includes(RECORDING_PARTIAL_NOTICE) ? `。${row.detail}` : ""}` : "录制尚未封装，可恢复已写入的部分"}
         {" · "}{row.chunks} 个分块 · 约 {formatMeetingElapsed(row.elapsedMs)} · {(row.bytes / (1024 * 1024)).toFixed(1)} MB</p>
       <div style={actions}>
         {row.bytes > 0 && <button style={button} onClick={() => show(row)}>预览与保存</button>}
@@ -152,6 +156,7 @@ export function WorkbenchRecording({ visible = true, pendingContext, onActiveCha
             <button style={button} onClick={() => setDeleting(null)}>取消</button></>}
       </div>
       {preview?.id === row.id && <div>
+        {(row.state === "partial" || preview.partial) && <p>{RECORDING_PARTIAL_NOTICE}</p>}
         <video controls src={preview.url} aria-label="录屏预览" style={{ width: "100%", maxHeight: "48vh", margin: "10px 0" }}
           onError={() => setStatus("浏览器无法播放这些分块，可保存 WebM 文件尝试恢复。")} />
         <a href={preview.url} download={`CMspark-${new Date(row.started).toISOString().replace(/:/g, "-")}.webm`}>保存 WebM 文件</a>

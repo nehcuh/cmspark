@@ -163,6 +163,17 @@ export class MeetingPcmQueue {
     this.allocatedEnd = end
   }
 
+  /** Drop the unreceived tail but keep the contiguous PCM already in the ring. */
+  clipToReceived(): void {
+    if (this.disposed) return
+    const end = this.contiguousEnd
+    for (const offset of [...this.reorder.keys()]) if (offset >= end) this.reorder.delete(offset)
+    this.grants.clear()
+    this.targetEnd = end
+    this.shortEnd = null
+    this.allocatedEnd = end
+  }
+
   take(): PcmSegment | null {
     if (this.disposed || this.inflight) return null
     const target = this.nextSegmentIndex === 0 ? (this.openingPauseEnd ?? this.firstFrames) : this.segmentFrames - this.context.length / C.sampleBytes

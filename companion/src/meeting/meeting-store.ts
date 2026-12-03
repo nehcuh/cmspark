@@ -20,7 +20,7 @@ import { parseLooseSections } from "./minutes-sections"
 export type MeetingCaptureSummary = {
   capture_epoch: number; last_capture_id: string; phase: string; outcome: string | null;
   server_received_end: number; committed_end: number; known_unprocessed_end: number | null;
-  reason: string | null; sticky_incomplete: boolean;
+  reason: string | null; code?: string | null; sticky_incomplete: boolean;
 }
 
 export type TranscriptSource = "stt" | "user_edit" | "paste" | "asr_refiner"
@@ -238,7 +238,7 @@ export function reconcileStaleRecordings(dataDir = DATA_DIR): { demoted: string[
       full.ended_at = full.ended_at || new Date().toISOString()
       if (full.capture_summary && full.capture_summary.phase !== "finished") {
         full.capture_summary = { ...full.capture_summary, phase: "failed", outcome: "interrupted",
-          reason: "network_unknown", sticky_incomplete: true, known_unprocessed_end: null }
+          reason: full.capture_summary.reason ?? "network_unknown", sticky_incomplete: true }
       }
       saveMeeting(full, dataDir)
       demoted.push(m.id)
@@ -306,10 +306,10 @@ export function saveMeeting(session: MeetingSession, dataDir = DATA_DIR, include
     capture_summary: session.capture_summary,
     capture_ids: session.capture_ids,
   }
-  atomicWriteJSON(path.join(dir, "meta.json"), meta)
   atomicWriteJSON(path.join(dir, "transcript.json"), session.transcript)
-  atomicWriteJSON(path.join(dir, "reference.json"), { notes: session.reference_notes || "", name: session.reference_name || "" })
   atomicWriteJSON(path.join(dir, "original-transcript.json"), session.original_transcript || [])
+  atomicWriteJSON(path.join(dir, "reference.json"), { notes: session.reference_notes || "", name: session.reference_name || "" })
+  atomicWriteJSON(path.join(dir, "meta.json"), meta)
   if (session.minutes) {
     atomicWriteJSON(path.join(dir, "minutes.json"), session.minutes)
     atomicWriteText(path.join(dir, "minutes.md"), session.minutes.raw_md || "")
@@ -345,13 +345,16 @@ export function checkpointMeetingCapture(status: CaptureStatus, dataDir = DATA_D
   const terminal = status.phase === "finished" || status.phase === "failed"
   const received = Math.max(s.capture_summary.server_received_end, status.server_received_end)
   const committed = Math.max(s.capture_summary.committed_end, status.committed_end)
+  const reason = s.capture_summary.reason ?? status.stop_reason ?? null
+  const code = status.code ?? s.capture_summary.code ?? null
   meta.capture_summary = { capture_epoch: status.capture_epoch, last_capture_id: status.capture_id,
     phase: status.phase, outcome: status.completion.outcome,
     server_received_end: received, committed_end: committed,
     known_unprocessed_end: received > committed ? received : null,
-    reason: status.code ?? status.stop_reason,
+    reason, ...(code ? { code } : {}),
     sticky_incomplete: s.capture_summary.sticky_incomplete ||
       (status.stop_reason !== null && status.stop_reason !== "user_stop") ||
+      code === "capture_flush_timeout" || code === "network_unknown" ||
       status.completion.outcome === "failed" || status.completion.outcome === "interrupted" || status.completion.outcome === "cancelled" }
   if (terminal) { meta.status = "ready"; meta.ended_at = new Date().toISOString() }
   atomicWriteJSON(path.join(dir, "meta.json"), meta)
