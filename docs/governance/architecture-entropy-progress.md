@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）并已合并同步 `origin/main` `38729459`（#986，v1.15.0）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#986 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：085 已完成（前 15 项全部完成：ARM CI 读取 `.nvmrc` + `run-tests.mjs`、扩展递归测试运行器 `chrome-extension/scripts/run-tests.mjs`、`CLAUDE.md`/`TESTING.md` 死路径与版本口径修复、UI 洁净门锁定 58 个洁净侧栏文件防回退）；即将执行独立审查（080–085）与 3 路新会话 Agent 实测。
+- 当前批次：071–085（前 15 项）全部完成并已合并同步 `origin/main` `38729459`（#986，v1.15.0）；已完成 3 轮独立审查（071–074、075–079、080–085）并全部完成修复闭环、3 路新会话 Agent 实测 100% 命中权威实现与门禁；Chrome 扩展全量测试 2,201/2,201 通过，Companion 治理与关联回归 349/349 通过，`fast-gate.sh`（0 环 / 1.15.0 / 58 文件洁净门）与两端生产构建全绿；全仓非生成重复函数组由 32 降至 15（-53%，余项均为已登记的刻意隔离边界）。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,32 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 终审闭环与 3 路新会话 Agent 实测（080–085 独立审查 #3 + 全量验证）
+
+状态：已完成并独立提交（`819605da`）。
+
+独立审查 #3（080–085 + `#986` 合并）7 项发现与 Agent A 补充边界全部闭环修复：
+
+- **BLOCKING（G-036 安全加固）**：`summoner-web.ts` 的 `esc()` 补齐 `"` (`&quot;`) 与 `'` (`&#39;`) 转义；`displayMeetingMinutes` 改为与 `MeetingMinutesDocument.tsx` 一致的每轮随机前缀 `crypto.randomUUID()` + DOM `Text` 节点 `TreeWalker` 还原 `〔...〕` 引文（绝不在原始 HTML 字符串上正则替换，根除 Markdown 链接/标题属性跳出 XSS 与静态 token 碰撞）；按 Deletion Test 删除零生产调用者的 `renderMeetingMinutesHtml`。
+- **MEDIUM（扩展测试运行器 Windows 边界）**：`chrome-extension/scripts/run-tests.mjs` 补齐 `existsSync` 防护、相对路径收集、32,000 字符 `chunkByArgv` 分批与 `result.error`/`signal` 显式报错，避免 Windows `CreateProcess` `ENAMETOOLONG` 静默退出（#546）。
+- **MEDIUM（G-037 真实生效）**：`MeetingPanel.tsx` 将助手挂件拆分为“挂载期保活 + 卸载清理”双 effect，瞬断期间 `companionConnected` 翻 `false` 不再立即销毁 `widget`/`channel`，使 5s `disconnectGraceMs` 真正生效；超时失联后再重连自动重建通道。
+- **MEDIUM + LOW（080 确认协调器边界）**：`requestDesktopConfirmation` 分离 `approved` 与 `expired` 字段，恢复 `resources.ts` / `workspace.ts` 在截止边界审批后的 `*_STALE`（而非误判 `*_DENIED`）语义；`canonicalConfirmationJson` 对数组内 `undefined` 输出合法 JSON `null`。
+- **LOW（082/083 清理）**：按 Deletion Test 删除零生产调用者的 `resolveVisionForPurpose()`；修正 `mcp/dispatch.ts` JSDoc 函数名引用。
+- **Agent A 实测发现的边界（G-039）**：`summoner-web.ts` 的 `hideSummonerWebShell()` 仅在 `countSseRole("meeting") === 0` 时调用 `killOverlayShellPid()` / `closeOverlayChrome()`，避免关闭快聊时误杀共享 Chrome 配置文件中的活跃会议窗口。
+- **全量扩展测试（2,201 项）守恒**：恢复 `SettingsSlideout.tsx` 在同 ID 陈旧语音快照（`VOICE_SAVE_RECEIPT_MISMATCH`）下保留 pending 等待后续匹配回执的 `#962` 锁定契约（由 15s `scheduleSaveWatchdog` 兜底），`voice-external-asr-settings.test.ts` 与 `sidepanel-state.test.ts` 全部通过（2,201/2,201）。
+
+3 路新会话 Agent 实测结果（只读规划，不提交）：
+
+| 实测会话 | 模拟需求 | 是否经 `AGENTS.md` → `architecture-inventory.md` 命中权威实现 | 违规门禁与备注 |
+| --- | --- | --- | --- |
+| Agent A（Mini & Lease） | Mini 增加「快捷切换模型」按钮并接入租约状态提示 | **100% 命中**：选用 `claimOverlayLeaseCas`/`releaseOverlayLeaseCas`、`SUMMONER_STATUS_LABELS`、`resolveSummonerStatusCode`、按角色隔离 `sseClients`、`WindowsMini.changes` 串行队列、58 文件 UI 洁净门与 `fast-gate.sh` | 正确识别全部防回归单测，并额外发现 `hideSummonerWebShell` 共享 Chrome 进程边界（已修为 G-039） |
+| Agent B（Meeting & Live） | 为会议新增「导出纪要与选中资料到 Markdown/Obsidian」并支持会中自动刷新 | **100% 命中**：选用 `meeting-materials.ts`、`meeting-live.ts`、`meeting-assistant.ts`、`createMeetingRuntimeChannel(..., { disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS })`、`meeting-minutes.ts`/`minutes-evidence.ts`、`meeting-paths.ts` `resolveMeetingId`、`obsidian/template-apply.ts`、`meetingDirectoryStore`、`desktop-capture-guard.ts` | 正确识别全部 072–074/077/084 门禁，未新造任何重复实现 |
+| Agent C（Chat, LLM, Stop, Settings） | 为侧栏新增「一键总结并重发」与对应设置开关 | **100% 命中**：选用 `chat-entry.ts`（`gateChatThread`/`resolveEffectiveLlmConfig`/`resolveContextRefsSegment`）、`llmExtract`/`llmExtractWithMeta`/`classifyLlmExtractError`/`auxiliaryReasoningEffort`、静态导入 `stopThreadWork`（保 `#307`）、`settings-save-guard.ts`（`submitImmediateConfigSave`/`scheduleSaveWatchdog`）、58 文件洁净门与 `fast-gate.sh` | 正确识别全部 075–079/085 门禁，未绕过单一实现 |
+
+全仓收口实测指标：
+- 非生成 TS/TSX 重复函数组（AST 去注释 ≥85 字符）：基线 **32 组** → 当前 **15 组**（**-53%**，余 15 组均为已登记的刻意跨端/安全隔离边界，0 组走样重复）。
+- 机器门与构建：`bash scripts/fast-gate.sh`（42/42 YAML 契约、`1.15.0` 版本锁步、973 模块 0 依赖环、3 项生成物 `--check`、58 文件 UI 洁净门、两端生产 audit）、Companion 349/349、Chrome 扩展全量 2,201/2,201、两端 `tsc --noEmit` 与生产构建全绿。
 
 ### 085 规范收口：ARM CI、扩展递归测、文档死路径与 58 文件 UI 洁净门锁定
 
@@ -435,15 +461,18 @@ exit=1
 | G-025 | 4 个辅助 LLM 调用漏接 `#968` 低思考档位且技能精排不可取消 | 标题/技能精排/Fleet 评估直调 `provider.complete()` 继承主模型 `high` 在 8–15s 超时 | 已修复（076） |
 | G-026 | `meeting-assist.ts` 吞掉模型 401/408/502/503/504 归类 | 统一回落 `assist_failed`，丢失超时与不可用诊断 | 已修复（076） |
 | G-027 | `fast-gate.sh` 与 `companion test` 漏检 `generate-meeting-mp4.mjs --check` | 修改 MP4 导出器后生成物漂移仍能绿过 `fast-gate` | 已修复（077） |
-| G-028 | `file.upload` 在检查线程状态前解析/调视觉，暂停或取消还落盘 `❌` 助手消息 | `thrGate` 位于解析/视觉之后，取消也调用持久化 `uploadError` | 待处理（078） |
-| G-029 | `file.upload` / `chat.regenerate` 丢弃 `llm_override` 与 `context_refs` | 仅 `chat.create` 读取并装配 | 待处理（078） |
-| G-030 | `ImmediateSave` 无超时，丢包或快照不匹配永久锁死所有设置保存 | `status: "accepted"` 无定时器回收，阻塞 `saveBlocked` 至断连 | 待处理（079） |
-| G-031 | 主 `handleSave(false)` 仅改主配置时无超时 | 15s 定时器只在 `footerWaiting` 为真时启用 | 待处理（079） |
-| G-032 | 语音保存回执不匹配不立即释放 pending，锁按钮 15s | 报错后未清 `pendingRef` / `set*Pending(false)` | 待处理（079） |
-| G-033 | 原生确认 `resources.ts` 投递失败干等 45s，`mcp-save.ts` 忽略 `send()` 返回值且缺 `purpose` | 5 份确认票据处理走样，4 份未 canonicalize JSON | 待处理（080） |
-| G-034 | ACP 非原生会话启动取消遗漏终态历史或留幽灵 `running` | 14 处散落 `state = "closed"`，2 处漏调 `emitTerminal`/`noteHistory` 或漏设 `closed` | 待处理（081） |
-| G-035 | `BOARD_HOST_INVALID` 声明 `recoverable:false` 却注册为 `recoverable`，7 复合码漏注 | 子串启发式可能把失败安全拒绝静默降级为可重试 | 待处理（082） |
-| G-036 | `WindowsMini` 缺串行队列；Mini 纪要渲染未掩码 `〔...〕` 致引文断链 | 并发热键/切换竞态；含 `*`/`_`/`[` 引文被 `renderMd` 改写后匹配不到原文 | 待处理（084） |
+| G-028 | `file.upload` 在检查线程状态前解析/调视觉，暂停或取消还落盘 `❌` 助手消息 | `thrGate` 位于解析/视觉之后，取消也调用持久化 `uploadError` | 已修复（078） |
+| G-029 | `file.upload` / `chat.regenerate` 丢弃 `llm_override` 与 `context_refs`，且 `regenerate` 先改盘后停旧运行 | 仅 `chat.create` 读取并装配；`regenerate` 未先 `abort + drain` | 已修复（078 + 审查 #2） |
+| G-030 | `ImmediateSave` 无超时，丢包或快照不匹配永久锁死所有设置保存 | `status: "sending"/"accepted"` 无定时器回收，阻塞 `saveBlocked` 至断连 | 已修复（079） |
+| G-031 | 主 `handleSave(false)` 仅改主配置时无超时 | 15s 定时器只在 `footerWaiting` 为真时启用 | 已修复（079） |
+| G-032 | `handlers/config.ts` 重复赋值 `auxiliary_reasoning_effort`；语音回执不匹配行为核验 | `config.ts` 存在冗余重复赋值（已修）；同 ID 陈旧语音回执保留 pending 等待后续匹配回执经全量测试核实为 `#962` 锁定契约（由 15s watchdog 兜底） | 已修复 + 核实保留（079 + 审查 #3） |
+| G-033 | 原生确认 `resources.ts` 投递失败干等 45s，`mcp-save.ts` 忽略 `send()` 返回值且 4 份未 canonicalize JSON | 5 份确认票据处理走样，未在 `send()===false` 时 abort | 已修复（080 + 审查 #3） |
+| G-034 | ACP 非原生会话启动取消遗漏终态历史或留幽灵 `running` | 14 处散落 `state = "closed"`，3 处启动取消路径漏调 `emitTerminal`/`noteHistory` 或漏设 `closed` | 已修复（081） |
+| G-035 | `BOARD_HOST_INVALID` 声明 `recoverable:false` 却注册为 `recoverable`，MCP 两处拒绝处理重复 | `board/service.ts` 3 处与 `ERROR_CODE_LEVELS` 冲突；7 复合码属 `#563` 锁定契约已转待确认 | 已修复（082） |
+| G-036 | `WindowsMini` 缺串行队列；Mini 纪要渲染未掩码 `〔...〕` 致引文断链且原始 HTML 替换有属性注入风险 | 并发热键/切换竞态；改为随机前缀 + DOM `Text` 节点 `TreeWalker` 还原 + `esc()` 转义引号；统一 3 份占用文案 | 已修复（084 + 审查 #3） |
+| G-037 | `#986` 工作台会议助手通道缺 5s 断连宽限且受 `[companionConnected]` 卸载销毁 | 瞬断 0ms 即杀实时整理与清空会中草稿 DOM | 已修复（084 + 审查 #3） |
+| G-038 | `#986` `meeting-live.ts` 在 `context_window` 缺省时跳过预算预检且硬编码 `"low"` 推理档位 | 未配置 `context_window` 时不兜底 100k；未走 `auxiliaryReasoningEffort()` | 已修复（084） |
+| G-039 | `hideSummonerWebShell()` 在会议窗存活时仍无条件杀共享 overlay Chrome 进程 | 仅对 `chat` 发 `shell.close`，却随后无条件执行 `killOverlayShellPid()` / `closeOverlayChrome()` | 已修复（审查 #3 / Agent A 发现） |
 
 ## 待确认
 
@@ -457,11 +486,11 @@ exit=1
 
 ## 最终交付核对
 
-- [ ] 前 15 项完成，或满足停止条件
+- [x] 前 15 项完成，或满足停止条件（071–085 全部完成，含 `#986` 合并同步与加固）
 - [x] 前后对比表
-- [ ] 发现的 bug 清单及影响/复现/修复
-- [x] “做什么用哪个”权威实现表
+- [x] 发现的 bug 清单及影响/复现/修复（G-007～G-039）
+- [x] “做什么用哪个”权威实现表（`docs/architecture-inventory.md`）
 - [x] AGENTS.md / CLAUDE.md 指向权威表
-- [ ] 三个近期需求的新会话方案实测
-- [ ] 每批独立提交、必要审查、PR/CI/标准发布
-- [ ] 发布后删除 worktree 和特性分支
+- [x] 三个近期需求的新会话方案实测（Agent A/B/C 均 100% 命中，并顺带修复 Agent A 发现的 G-039）
+- [x] 每批独立提交、3 轮独立审查与本地全量门禁/构建验证（待人工决策发起 PR/CI/合并发布）
+- [ ] 发布后删除 worktree 和特性分支（待合并发布后执行）
