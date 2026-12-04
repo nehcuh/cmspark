@@ -1,6 +1,10 @@
 # 版本与交付状态
 
-源码版本 **1.14.5（已于 2026-12-04 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.14.6（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+
+## 1.14.6 发布准备
+
+本版修复 Mini 会议记录误占侧栏输入权，并在 macOS 安装包中合并内容相同的 ONNX Runtime 动态库。Apple Silicon 本机试装包已验证 DMG 内应用签名、动态库别名与包内 ONNX CPU 推理。
 
 ## 1.14.5 正式发布
 

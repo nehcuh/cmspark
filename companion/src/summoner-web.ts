@@ -1955,6 +1955,7 @@ try{
 (function(){
   let document=window.document; // Follows the live controls when the user pins the window.
   const chatSurface=document.getElementById("hud");
+  const opensInMeeting=location.hash==="#meeting";
   var wanted=(location.search.match(/[?&]thread=([^&]+)/)||[])[1]||"";
   try{if(wanted) wanted=decodeURIComponent(wanted)}catch(e){}
   function url(path){return path}
@@ -2734,7 +2735,7 @@ try{
   $("meetingRecordingMode").onchange=paintMeetingVideoSource;
   $("meetingVideoSource").onchange=paintMeetingVideoSource;
   paintMeetingVideoSource();
-  if(location.hash==="#meeting")showMeetingDesk(true);
+  if(opensInMeeting)showMeetingDesk(true);
   window.finishMiniMeeting = async function(){
     if(meetingWorkBusy || meetingEnding || (meetingContinuous && !meetingId)){meetingSay("请等待当前会议操作完成");return false}
     // Tell the native window we are alive so a long drain is not torn down; the
@@ -2777,6 +2778,7 @@ try{
     if(cancelMeetingMinutesConfirmation){cancelMeetingMinutesConfirmation();return}
     if(meetingWorkBusy)return;
     showMeetingDesk(false);
+    initializeChat();
   };
   $("cruiseChip").onclick=function(){ $("operateOpen").click(); };
   $("operateOpen").onclick=function(){
@@ -3158,10 +3160,16 @@ try{
     };
   }catch(e){}
   setExpanded(true);
-  threadReady=refresh().then(function(){
-    if(wanted) return selectThread(wanted);
-    if(threads[0]) return selectThread(threads[0].id);
-  }).catch(function(e){setStatus(String(e&&e.message||e))});
+  function initializeChat(){
+    if(threadReady) return;
+    threadReady=refresh().then(function(){
+      if(wanted) return selectThread(wanted);
+      if(threads[0]) return selectThread(threads[0].id);
+    }).catch(function(e){setStatus(String(e&&e.message||e))});
+  }
+  // Selecting a thread takes its composer lease. Wait for an explicit return
+  // to chat when this window was opened for meeting records.
+  if(!opensInMeeting) initializeChat();
 })();
 }catch(e){try{var s=document.getElementById("status");if(s)s.textContent=String(e&&e.message||e)}catch(x){}}
 </script>
