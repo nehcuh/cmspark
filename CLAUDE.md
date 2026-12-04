@@ -69,15 +69,15 @@ Load extension: `chrome://extensions` → "加载已解压的扩展程序" → `
 Chrome Extension (Plasmo + React)  ←→  WebSocket (ws://127.0.0.1:23401)  ←→  Companion (Node.js + TypeScript)
 │                                                                              │
 ├─ sidepanel/  (React UI, 320px)                                              ├─ server.ts (WS 服务器 + 连接管理)
-│  ├─ components/ (ChatView, InputArea, ThreadList, ...)                     ├─ message-router.ts (消息路由 + tool 调度)
+│  ├─ components/ (ChatView, FocusBand, ThreadList, ...)                     ├─ message-router.ts (消息路由 + tool 调度)
 │  ├─ hooks/ (useWebSocket)                                                  ├─ llm/adapter.ts (OpenAI streaming + tool calling)
 │  │   + 📥 per-message/header export, 🧠 summary                            ├─ llm/llm-extract.ts (one-shot structured extraction: profile/summary)
 │  └─ store/ (agentStore)                                                    ├─ bridge/ (tool-definitions, tab-resolver)
 ├─ background/ (Service Worker, CDP, tabs)                                    ├─ skills/ (skill-engine, skill-craft, semantic-match, ...)
 │  ├─ browser-bridge.ts (CDP/tabs/cookies)                                   ├─ threads/thread-manager.ts (多线程消息隔离)
-│  ├─ page-sanitizer.ts, security-token.ts                                   ├─ history/store.ts (sql.js 操作记录)
+│  ├─ page-sanitizer.ts                                                      ├─ history/store.ts (sql.js 操作记录)
 │  └─ ws-client.ts, keep-alive.ts                                            ├─ security.ts + security-policy.ts + security-confirmation.ts
-└─ popup/ (连接状态)                                                          ├─ security/ (input-validation — see audit 2026-06-16 roadmap item 19)
+└─ popup/ (连接状态)                                                          ├─ security/ (confirm-response.ts, companion-confirmations.ts)
                                                                               ├─ tray/ (Swift NSStatusBar / systray2 / readline 适配)
                                                                               ├─ daemon.ts (后台运行 + launchd/systemd)
                                                                               ├─ obsidian/ (vault-profiler, vault-index, vault-templates, threads/summary-export, folder-picker)

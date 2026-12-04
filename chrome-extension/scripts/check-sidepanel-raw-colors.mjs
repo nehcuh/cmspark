@@ -30,19 +30,69 @@ import { dirname, join } from "node:path"
 
 const EXT_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 
-// PR-1 chat shell + FocusBand + scene/run-busy/worker rows (#321 PR-2:
-// former SceneStatusBar/RunBusyChip/WorkerScopeBar now live in FocusBand.tsx +
-// SceneStatusRow.tsx) + ErrorBoundary (lives in App.tsx).
-// G-006 adds a bounded set of direct token-consuming panels with mechanical
-// hygiene fixes; wider panel migrations remain deliberately out of scope.
+// PR-1 chat shell + FocusBand + scene/run-busy/worker rows (#321 PR-2) +
+// G-006 direct token-consuming panels + Batch 085 ratchet locking all
+// currently-clean sidepanel components against raw-color/fallback/sub-10px
+// regressions. Legacy panels with pre-existing violations remain out of scope.
 const SCOPE = [
   "src/sidepanel/App.tsx",
-  "src/sidepanel/components/ChatView.tsx",
-  "src/sidepanel/components/FocusBand.tsx",
-  "src/sidepanel/components/SceneStatusRow.tsx",
   "src/sidepanel/components/AppsPanel.tsx",
+  "src/sidepanel/components/AutopilotConsequenceMatrix.tsx",
   "src/sidepanel/components/BoardPanel.tsx",
+  "src/sidepanel/components/CapabilityProfileSection.tsx",
+  "src/sidepanel/components/ChatContextControls.tsx",
+  "src/sidepanel/components/ChatView.tsx",
+  "src/sidepanel/components/ComposeDrawer.tsx",
+  "src/sidepanel/components/ComposerChips.tsx",
+  "src/sidepanel/components/ComposerCruisePicker.tsx",
+  "src/sidepanel/components/ComposerDock.tsx",
+  "src/sidepanel/components/ContextPanelHost.tsx",
+  "src/sidepanel/components/DesktopMaximumDialog.tsx",
+  "src/sidepanel/components/DocumentWarning.tsx",
+  "src/sidepanel/components/FleetFollowupChoice.tsx",
+  "src/sidepanel/components/FocusBand.tsx",
+  "src/sidepanel/components/KnowledgeImportModal.tsx",
+  "src/sidepanel/components/McpPanel.tsx",
+  "src/sidepanel/components/MeetingExternalAsrSettings.tsx",
+  "src/sidepanel/components/MeetingLocalRecordings.tsx",
+  "src/sidepanel/components/MeetingMinutesDocument.tsx",
+  "src/sidepanel/components/MeetingMinutesEditor.tsx",
+  "src/sidepanel/components/MeetingVisualReview.tsx",
+  "src/sidepanel/components/MicrophoneDeviceSelect.tsx",
+  "src/sidepanel/components/ModelCenterControls.tsx",
   "src/sidepanel/components/PacksPanel.tsx",
+  "src/sidepanel/components/PresetReference.tsx",
+  "src/sidepanel/components/ProjectDirectorySettingsSection.tsx",
+  "src/sidepanel/components/ProjectListView.tsx",
+  "src/sidepanel/components/ProjectNavigationRoot.tsx",
+  "src/sidepanel/components/ProjectPanel.tsx",
+  "src/sidepanel/components/RecentWorkbenchMeetings.tsx",
+  "src/sidepanel/components/RecordingDownload.tsx",
+  "src/sidepanel/components/RetrievedSourcesChips.tsx",
+  "src/sidepanel/components/RunProgress.tsx",
+  "src/sidepanel/components/SceneStatusRow.tsx",
+  "src/sidepanel/components/SessionContextBar.tsx",
+  "src/sidepanel/components/SettingsIntentBar.tsx",
+  "src/sidepanel/components/SettingsModelUses.tsx",
+  "src/sidepanel/components/SettingsPage.tsx",
+  "src/sidepanel/components/SettingsSection.tsx",
+  "src/sidepanel/components/SettingsSlideout.tsx",
+  "src/sidepanel/components/ShellEnableActions.tsx",
+  "src/sidepanel/components/ShellProvisionRow.tsx",
+  "src/sidepanel/components/SiteCounterSettingsSection.tsx",
+  "src/sidepanel/components/StatusRail.tsx",
+  "src/sidepanel/components/SummarySheet.tsx",
+  "src/sidepanel/components/TaskRelationshipNav.tsx",
+  "src/sidepanel/components/ThreadMetadataEditor.tsx",
+  "src/sidepanel/components/ThreadRefChips.tsx",
+  "src/sidepanel/components/UploadChips.tsx",
+  "src/sidepanel/components/VoiceBanner.tsx",
+  "src/sidepanel/components/VoicePrivacySheet.tsx",
+  "src/sidepanel/components/VoiceStatusCapsule.tsx",
+  "src/sidepanel/components/WhisperAccelerationSettings.tsx",
+  "src/sidepanel/components/WorkbenchRecording.tsx",
+  "src/sidepanel/components/WorkbenchTranslation.tsx",
+  "src/sidepanel/components/WorkspaceFrame.tsx",
 ]
 
 /** @type {{ file: string, lineIncludes: string, reason: string }[]} */

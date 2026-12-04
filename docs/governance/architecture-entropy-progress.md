@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）并已合并同步 `origin/main` `38729459`（#986，v1.15.0）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#986 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：084 已完成（补齐 `WindowsMini` 串行队列、统一 Mini 纪要 `〔...〕` 引文掩码与 `SUMMONER_STATUS_LABELS` 3 份文案，并顺手关闭 `#986` 新代码的 G-037 断连宽限漏绑与 G-038 上下文/推理力度兜底）；准备进入最后一项 085。
+- 当前批次：085 已完成（前 15 项全部完成：ARM CI 读取 `.nvmrc` + `run-tests.mjs`、扩展递归测试运行器 `chrome-extension/scripts/run-tests.mjs`、`CLAUDE.md`/`TESTING.md` 死路径与版本口径修复、UI 洁净门锁定 58 个洁净侧栏文件防回退）；即将执行独立审查（080–085）与 3 路新会话 Agent 实测。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,25 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 085 规范收口：ARM CI、扩展递归测、文档死路径与 58 文件 UI 洁净门锁定
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- `.github/workflows/arm-acceptance.yml` 与 `.github/workflows/linux-integration-arm.yml` 去除硬编码 `v22.23.4`，改由 `.nvmrc` 动态校验 Node 版本；`linux-integration-arm.yml` 改经 `node scripts/run-tests.mjs` 运行隔离数据目录的 Companion 测试。
+- 新增 `chrome-extension/scripts/run-tests.mjs` 递归发现 `.test-dist/tests/**/*.test.js`，并迁移 `chrome-extension/package.json` `scripts.test`（与 `companion/scripts/run-tests.mjs` 对等，不再漏跑子目录测试）。
+- 扩展 `chrome-extension/scripts/check-sidepanel-raw-colors.mjs` 的 `SCOPE` 从 7 个文件增至 58 个当前零违规侧栏文件，不改动存量遗留大面板的前提下永久锁定全部洁净组件防回退。
+- 修复 `CLAUDE.md` 3 处已删除死路径（`InputArea` → `FocusBand`，删除 `security-token.ts` 与 `input-validation` 改指实际 `confirm-response.ts`/`companion-confirmations.ts`），并将 `docs/TESTING.md` 活状态统一指向 `companion/package.json`（v1.15.0）与 `docs/release-status.md`。
+
+| 前后对比 | 085 前 | 085 后 |
+| --- | --- | --- |
+| ARM CI & 扩展测试入口 | 硬编码 `v22.23.4`、直跑 `node --test`、扩展单层 glob 漏子目录 | 读取 `.nvmrc`、统一 `run-tests.mjs`（Companion + 扩展递归发现） |
+| 侧栏 UI 洁净门 & 文档准确度 | 仅锁 7 文件；`CLAUDE.md` 含 3 处死路径、`TESTING.md` 停在 1.10.0 | 锁定 58 个洁净组件；死路径清零并由 `norm-convergence-085.test.ts` 机器守卫 |
+
+Deletion Test（已执行）：
+- `norm-convergence-085.test.ts` 与 `sidepanel-hygiene-gate.test.ts` 验证全量 58 文件洁净门零违规，并对硬编码 Node、退回平层 glob、恢复 `InputArea` 死路径、缩小洁净门范围四类负例全部拦住。
 
 ### 084 `WindowsMini` 串行队列、Mini 引文掩码、占用文案统一及 `#986` 实时纪要加固（G-036～G-038）
 

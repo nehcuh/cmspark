@@ -25,7 +25,7 @@ jobs:
         with:
           node-version-file: .nvmrc
       - name: Verify runtime
-        run: node -e "if (process.platform !== 'linux' || process.arch !== 'arm64' || process.version !== 'v22.23.4') process.exit(1); console.log(process.platform, process.arch, process.version)"
+        run: node -e "const want = 'v' + require('fs').readFileSync('.nvmrc', 'utf8').trim(); if (process.platform !== 'linux' || process.arch !== 'arm64' || process.version !== want) process.exit(1); console.log(process.platform, process.arch, process.version)"
       - name: Install locked companion dependencies
         working-directory: companion
         env:
