@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：071 已完成（`composer.lease` 统一、SSE 角色隔离、侧栏断连清锁与收回入口，关闭 G-007～G-012）；准备进入 072。
+- 当前批次：072 已完成（工作台目录录屏留帧恢复 G-013 与 `desktop-capture-guard.ts` 单源去重）；准备进入 073。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,24 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 072 工作台会议留帧存储恢复与 `desktop-capture-guard.ts` 去重（G-013）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- 删除完全拷贝的 `chrome-extension/src/background/desktop-capture-guard.ts`（消除 6 个完全重复函数，总模块数 961 → 960），迁移 `background/task-tabs.ts`、`background/browser-bridge.ts` 及 `tests/task-tabs-848.test.ts` 统一引用权威文件 `chrome-extension/src/sidepanel/voice/desktop-capture-guard.ts`。
+- 修复 `#977` 回归（G-013）：`ScreenRecording` 新增 `storage?: "indexeddb" | "directory"`，`meetingDirectoryStore.save/remove` 在写入 Companion 目录视频的同时同步维护轻量 `storage: "directory"` owner 行，使 `saveMeetingFrame`/`listMeetingFrames`/`readMeetingFrame`/`removeMeetingRecordings` 全链路恢复可用；`recordingStore.list()` 过滤 `storage === "directory"` 防止空行污染旧 IndexedDB 录屏列表；`MeetingVisualReview.tsx` 的 `RECORDING_REMOVALS` 监听同时覆盖目录留帧。
+- 重新生成 `companion/src/summoner/meeting-continuous-generated.ts` 并通过 `generate-meeting-capture.mjs --check`。
+
+| 前后对比 | 072 前 | 072 后 |
+| --- | --- | --- |
+| 桌面共享守卫 | `background/` 与 `sidepanel/voice/` 2 份整文件手拷（6 函数重复） | 唯一权威 `sidepanel/voice/desktop-capture-guard.ts`，background 直接复用 |
+| 工作台桌面留帧 | `#977` 后 IndexedDB 无 owner 行，第 1 帧返回 `closed` 致 100% `unavailable` | `meetingDirectoryStore` 维护 `storage: "directory"` owner 行，留帧/读帧/删帧全通且不污染旧录屏列表 |
+
+Deletion Test（已执行）：
+- 删除 `background/desktop-capture-guard.ts` 后 `architecture-dependencies.mjs` 确认 0 环；`meeting-directory-store.test.ts` 实跑未 mock 的 `saveMeetingFrame`/`listMeetingFrames`/`readMeetingFrame`/`removeMeetingRecordings` 闭环，并对重建重复文件或导入旧路径两类负例全部拦住。
 
 ### 071 统一 `composer.lease` 占用生命周期与输入恢复（G-007～G-012）
 
@@ -155,7 +173,7 @@ exit=1
 | G-010 | `/api/lease` 与 `/api/lease/release` 缺 CAS 重试，并发易失败 | 服务端路由手写单次 `get+claim/release`，未复用 `claimOverlayLeaseCas`/`releaseOverlayLeaseCas` | 已修复（071） |
 | G-011 | 侧栏断连残留 `overlayStandby`/L2 锁且 `APPLY_COMPOSER_LEASE` 不核 `threadId` | `SET_CONNECTION("disconnected")` 未清 `overlayStandby`/`computerTask`/`pendingSecurityConfirmations`；切换线程同批到达的 lease 可错写新线程 | 已修复（071） |
 | G-012 | 侧栏无「收回输入权」入口与建连租约同步 | 漏收广播或切到被占线程后 textarea 禁用无恢复路径 | 已修复（071） |
-| G-013 | `#977` 后工作台桌面会议留帧 100% 失败 | `meeting-panel-continuous.ts` 改用 `meetingDirectoryStore` 不写 IndexedDB `rows`，`saveMeetingFrame` 查不到行在第 1 帧返回 `closed` 致 `unavailable` | 待处理（072） |
+| G-013 | `#977` 后工作台桌面会议留帧 100% 失败 | `meeting-panel-continuous.ts` 改用 `meetingDirectoryStore` 不写 IndexedDB `rows`，`saveMeetingFrame` 查不到行在第 1 帧返回 `closed` 致 `unavailable` | 已修复（072） |
 | G-014 | SidePanel 纪要 watchdog 超时后 `confirmMinutes` 永久失效且不核对已存纪要 | 190s watchdog 清了 `pendingGenerate`/`busy` 却未清 `minutesRequestRef.current` | 待处理（073） |
 | G-015 | Companion 重启后卡死的 `generating` 会议永不恢复 | `reconcileStaleRecordings` 只恢复 `recording`，忽略 `generating` | 待处理（073） |
 | G-016 | 参考笔记纪要拿未校对 `raw` 核验且纯转写漏上下文长度检查 | `meeting-minutes.ts` 对校对后纪要仍传 `raw` 核验；纯转写跳过 token 预检直撞模型报错 | 待处理（073） |

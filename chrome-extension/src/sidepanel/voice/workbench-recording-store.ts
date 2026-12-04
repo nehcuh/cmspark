@@ -26,6 +26,8 @@ export interface ScreenRecording {
   elapsedMs: number
   state: "open" | "complete" | "partial"
   detail: string
+  /** "directory" rows only own sampled frames; video lives in the Companion meeting directory. */
+  storage?: "indexeddb" | "directory"
   frameStatus?: FrameCaptureStatus
 }
 
@@ -195,7 +197,7 @@ export const recordingStore = {
     return transaction([rows], "readonly", tx => {
       const store = tx.objectStore(rows)
       const request = (meetingId ? store.index("meeting").getAll(meetingId) : store.getAll()) as IDBRequest<ScreenRecording[]>
-      return () => request.result.sort((a, b) => b.started - a.started)
+      return () => request.result.filter(row => row.storage !== "directory").sort((a, b) => b.started - a.started)
     })
   },
   async read(row: ScreenRecording): Promise<Blob> {

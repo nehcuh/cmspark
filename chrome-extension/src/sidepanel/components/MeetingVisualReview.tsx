@@ -116,14 +116,14 @@ export function MeetingVisualReview({ meetingId, connected, focus, onChange, ope
     if (typeof BroadcastChannel === "undefined") return
     const channel = new BroadcastChannel(RECORDING_REMOVALS)
     channel.onmessage = event => {
-      if (!rows.some(row => row.id === event.data)) return
+      if (!rows.some(row => row.id === event.data) && !frames.some(f => f.recordingId === event.data)) return
       cancel(); abandonPrepared()
       setVerifiedFrame(null); setPlaying(false)
       setFrames(old => old.filter(f => f.recordingId !== event.data))
       setRevision(v => v + 1)
     }
     return () => channel.close()
-  }, [meetingId, rows])
+  }, [meetingId, rows, frames])
 
   useEffect(() => {
     if (!focus) return

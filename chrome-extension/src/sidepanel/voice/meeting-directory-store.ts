@@ -1,4 +1,4 @@
-import type { ScreenRecording } from "./workbench-recording-store"
+import { recordingStore, type ScreenRecording } from "./workbench-recording-store"
 
 type Request = (message: Record<string, unknown>, timeoutMs?: number) => Promise<any>
 const block = 1024 * 1024
@@ -11,8 +11,22 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
-/** Writes the meeting WebM into the companion meeting directory. Nothing stays only in the browser. */
-export function meetingDirectoryStore(request: Request, meetingId: string, captureId: string) {
+function hasIndexedDb(): boolean {
+  return typeof indexedDB !== "undefined"
+}
+
+/**
+ * Writes the meeting WebM into the companion meeting directory while keeping a
+ * lightweight `storage: "directory"` owner row in IndexedDB so local frame
+ * sampling (`saveMeetingFrame` / `listMeetingFrames` / `readMeetingFrame`) and
+ * meeting deletion (`removeMeetingRecordings`) remain bound to the recording.
+ */
+export function meetingDirectoryStore(
+  request: Request,
+  meetingId: string,
+  captureId: string,
+  frameOwners: Pick<typeof recordingStore, "save" | "remove"> = recordingStore,
+) {
   let bytes = 0
   async function send(message: Record<string, unknown>) {
     const reply = await request({ ...message, id: meetingId, capture_id: captureId }, 20_000)
@@ -21,8 +35,15 @@ export function meetingDirectoryStore(request: Request, meetingId: string, captu
   }
   return {
     async save(row: ScreenRecording): Promise<undefined> {
-      if (row.state === "open") { bytes = 0; await send({ type: "meeting.video.open" }); return undefined }
-      await send({ type: "meeting.video.finish", offset: bytes, elapsed_ms: row.elapsedMs, partial: row.state !== "complete" })
+      if (row.state === "open") {
+        bytes = 0
+        await send({ type: "meeting.video.open" })
+      } else {
+        await send({ type: "meeting.video.finish", offset: bytes, elapsed_ms: row.elapsedMs, partial: row.state !== "complete" })
+      }
+      if (hasIndexedDb()) {
+        await frameOwners.save({ ...row, meetingId: row.meetingId ?? meetingId, chunks: 0, bytes: 0, storage: "directory" }).catch(() => undefined)
+      }
       return undefined
     },
     async append(row: ScreenRecording, blob: Blob, elapsedMs: number) {
@@ -34,6 +55,11 @@ export function meetingDirectoryStore(request: Request, meetingId: string, captu
       }
       return { ...row, bytes, chunks: row.chunks + 1, elapsedMs }
     },
-    async remove(_id?: string) { await send({ type: "meeting.video.discard" }).catch(() => undefined) },
+    async remove(id?: string) {
+      await send({ type: "meeting.video.discard" }).catch(() => undefined)
+      if (id && hasIndexedDb()) {
+        await frameOwners.remove(id).catch(() => undefined)
+      }
+    },
   }
 }

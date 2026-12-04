@@ -1,6 +1,6 @@
 /**
- * Voice-bundle copy. Background close decisions live in
- * background/desktop-capture-guard.ts. Keep the storage key and close rule identical.
+ * Authoritative desktop capture guard shared by sidepanel/voice publishers,
+ * the generated meeting capture bundle, and background automatic-close checks.
  *
  * Desktop capture (getDisplayMedia) and automatic task-tab close.
  *

@@ -1,5 +1,5 @@
 import { browserSiteTarget } from "./browser-site-target"
-import { captureBlocksAutomaticClose, type DesktopCaptureGuard } from "./desktop-capture-guard"
+import { captureBlocksAutomaticClose, type DesktopCaptureGuard } from "../sidepanel/voice/desktop-capture-guard"
 
 export type TaskTabOwner = { thread_id: string; execution_id: string }
 type Claim = { token: string; owner: TaskTabOwner; adopted: boolean }
