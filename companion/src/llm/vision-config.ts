@@ -1,5 +1,44 @@
 import { getConfig, type LlmConfig, type VisionConfig } from "../config"
 import { endpointsMatch } from "./vision-reuse-inherit"
+import {
+  resolveNativeVision,
+  visionConfigForAnalyze,
+  visionConfigForDocumentImages,
+} from "./likely-multimodal"
+
+export type VisionPurpose = "analyze" | "document_images" | "desktop_main_vision"
+
+/**
+ * Single policy check for whether main-model vision reuse is allowed by global
+ * vision settings (shared by desktop vision inspector and desktop-maximum grant).
+ */
+export function isMainModelVisionReuseAllowed(vision?: Pick<VisionConfig, "enabled" | "reuse_main_model"> | null): boolean {
+  return vision?.enabled === true && vision.reuse_main_model !== false
+}
+
+/**
+ * Authoritative purpose-aware vision route resolver across analyze_image,
+ * document-embedded images, and desktop main-model vision inspection.
+ */
+export function resolveVisionForPurpose(
+  purpose: VisionPurpose,
+  opts: {
+    llm: LlmConfig
+    vision?: VisionConfig | null
+    threadVisionEnabled?: boolean
+  },
+) {
+  if (purpose === "analyze") return visionConfigForAnalyze(opts.llm, opts.vision)
+  if (purpose === "document_images") return visionConfigForDocumentImages(opts.llm, opts.vision)
+  // desktop_main_vision: requires vision switch + main-model reuse + thread allow + native vision capability
+  if (!isMainModelVisionReuseAllowed(opts.vision) || opts.threadVisionEnabled === false) return null
+  const useNative = resolveNativeVision({
+    modelName: opts.llm.model_name,
+    baseUrl: opts.llm.base_url,
+    mode: opts.llm.native_vision,
+  })
+  return useNative ? opts.llm : null
+}
 
 /** Resolve reusable gateway auth in Companion; secrets never need to enter the UI. */
 export function resolveVisionLlmConfig(config: VisionConfig, mainConfig?: LlmConfig): LlmConfig {

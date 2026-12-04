@@ -4,6 +4,8 @@ import { isValidSecurityArmPhrase } from "../security-arm"
 import { logger } from "../logger"
 import { assertCoordinateAllowed } from "./policy"
 import { UNATTENDED_HARD_TTL_MS, isUnattendedArmed } from "./unattended-grant"
+import { modelRouteIdentity } from "../llm/recipient"
+import { isMainModelVisionReuseAllowed } from "../llm/vision-config"
 
 function applicationIdentity(cfg: CompanionConfig, token: string): string | undefined {
   try {
@@ -14,7 +16,7 @@ function applicationIdentity(cfg: CompanionConfig, token: string): string | unde
 }
 
 function receiver(cfg: CompanionConfig) {
-  if (!cfg.vision?.enabled || cfg.vision.reuse_main_model === false) return null
+  if (!isMainModelVisionReuseAllowed(cfg.vision)) return null
   try {
     const url = new URL(cfg.llm.base_url)
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null
@@ -22,19 +24,12 @@ function receiver(cfg: CompanionConfig) {
   } catch { return null }
 }
 
-// Keep credential-bearing route identity private. Only the display projection crosses the socket.
-function routeIdentity(m: LlmConfig) {
-  const headers = Object.entries(m.extra_headers || {}).sort(([a], [b]) => a.localeCompare(b))
-  return JSON.stringify([m.model_name, m.base_url, m.protocol ?? "openai", m.api_key, m.auth_style,
-    m.client_header_profile, headers, m.claude_code_compat_version, m.anthropic_version])
-}
-
 function snapshot(cfg: CompanionConfig) {
   const apps = Object.keys(cfg.apps?.entries ?? {}).sort().flatMap(token => {
     const identity = applicationIdentity(cfg, token)
     return identity ? [{ token, name: cfg.apps!.entries[token].display_name, identity }] : []
   })
-  return { apps, receiver: receiver(cfg), route: routeIdentity(cfg.llm) }
+  return { apps, receiver: receiver(cfg), route: modelRouteIdentity(cfg.llm) }
 }
 
 type Offer = ReturnType<typeof snapshot> & { id: string; until: number }
@@ -119,7 +114,7 @@ export function desktopMaximumPermit(peer: object, token: string, ownerCurrent: 
   if (!current()) return
   return { current, signal, allowsModel(model) {
     const cfg = configuration()
-    return current() && grant.images && !!receiver(cfg) && routeIdentity(cfg.llm) === grant.offer.route &&
-      routeIdentity(model) === grant.offer.route
+    return current() && grant.images && !!receiver(cfg) && modelRouteIdentity(cfg.llm) === grant.offer.route &&
+      modelRouteIdentity(model) === grant.offer.route
   } }
 }

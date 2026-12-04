@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：082 已完成（对齐 `board/service.ts` `BOARD_HOST_INVALID` 可恢复标记与 `ERROR_CODE_LEVELS` 单一真相源，抽出 `mcp/dispatch.ts` 的 `buildMcpConfirmationDenialResult` 消除两处确认失败规范化重复，并将 `#563` 锁定的 7 个复合错误码登记转待确认，关闭 G-035）；准备进入 083。
+- 当前批次：083 已完成（收敛 `llm/vision-config.ts` 的 purpose-aware 视觉解析与主模型复用判定，以及 `llm/recipient.ts` 的码位排序接收方指纹单一实现，迁移 `activity/model-config.ts`、`computer/desktop-maximum.ts` 与 `llm/adapter.ts`）；准备进入 084。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,24 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 083 用途感知视觉解析与模型接收方指纹统一
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- `companion/src/llm/recipient.ts` 新增 `sortedExtraHeaderEntries`（与系统 locale 无关的码位排序，替代 `localeCompare`）、`modelRouteIdentity` 与 `activityVisionRecipientId`；保留工作中心已持久化 `title_ai_consent`/`image_ai_consent` 哈希格式不变。
+- `companion/src/computer/desktop-maximum.ts` 删除内联 `routeIdentity`，改调 `modelRouteIdentity` 与 `isMainModelVisionReuseAllowed`；`companion/src/activity/model-config.ts` 改调 `activityVisionRecipientId`。
+- `companion/src/llm/vision-config.ts` 新增 `isMainModelVisionReuseAllowed` 与 `resolveVisionForPurpose("analyze" | "document_images" | "desktop_main_vision")`，`llm/adapter.ts` 复用主模型看图开关判定。
+
+| 前后对比 | 083 前 | 083 后 |
+| --- | --- | --- |
+| 模型接收方指纹与 header 排序 | 3 处各自排序哈希，`recipient`/`desktop-maximum` 用 `localeCompare`，`activity` 用码位比较 | 统一收归 `llm/recipient.ts` 且全路径采用确定性码位排序 |
+| 桌面主模型看图复用判定 | `adapter.ts` 与 `desktop-maximum.ts` 各自内联 `vision?.enabled && reuse_main_model !== false` | 统一收归 `llm/vision-config.ts` 的 `isMainModelVisionReuseAllowed` / `resolveVisionForPurpose` |
+
+Deletion Test（已执行）：
+- 删除 `desktop-maximum.ts` 内联 `routeIdentity` 与 `activity/model-config.ts` 内联哈希后，既有桌面与工作中心授权测试及 `vision-recipient-083.test.ts` 全绿；恢复 `localeCompare` 或重复 `routeIdentity` 均被负例拦住。
 
 ### 082 错误等级对齐与 MCP 确认拒绝规范化（G-035）
 

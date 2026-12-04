@@ -76,6 +76,7 @@ export { createToolResultMessage }
 import { aliasFromFirstUserText, classifyAlias, commitThreadAlias } from "../threads/alias-commit"
 import { hydrateUserImageParts } from "./image-parts"
 import { resolveNativeVision, visionConfigForAnalyze } from "./likely-multimodal"
+import { isMainModelVisionReuseAllowed } from "./vision-config"
 import {
   isDomScriptTool,
   peekDomScriptCap,
@@ -1178,8 +1179,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       resolveEffectiveExecutionPolicy(threadId, id => threadManager.get(id)) === "default" &&
       threadManager.isToolAllowed(threadId, "host_computer")
   }
-  const desktopVisionCurrent = () => desktopControlCurrent() && configAtStart.vision?.enabled === true &&
-    configAtStart.vision.reuse_main_model !== false && overrideAtStart?.vision_enabled !== false && useNative
+  const desktopVisionCurrent = () => desktopControlCurrent() && isMainModelVisionReuseAllowed(configAtStart.vision) &&
+    overrideAtStart?.vision_enabled !== false && useNative
   const executeToolBeforeCatalog = executeTool
   executeTool = async (toolCallId, toolName, execParams, execSignal) => {
     if (toolName === SEARCH_MCP && deferredMcp) return searchMcpCatalog(currentTools(), execParams?.query)
