@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：077 已完成（`fast-gate` 与 `companion test` 补齐三项生成物检查、`conversation-font` 纳管生成投影、`markdown-export` 纯度解耦与 `project-dir` 三份路径比较去重，关闭 G-027）；准备进入 078。
+- 当前批次：078 已完成（抽取 `message-router/chat-entry.ts` 统一 `chat.create` / `file.upload` / `chat.regenerate` 前置闸门、`llm_override` 三层合并与 `context_refs` 装配，修复 G-028～G-029）；准备进入 079。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,26 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 078 聊天三入口闸门、`llm_override` 与 `context_refs` 收口（G-028～G-029）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- 新增权威模块 `companion/src/message-router/chat-entry.ts`，统一导出 `gateChatThread`、`resolveEffectiveLlmConfig` 与 `resolveContextRefsSegment`。
+- `message-router.ts` 的 `chat.create`、`file.upload`、`chat.regenerate` 三条入口及 `file.upload` Phase 2 内嵌图分析全部迁入单一实现，删除 4 处内联 `config_override` 合并与 3 处散落线程状态检查（净减 81 行）。
+- 修复 G-028：`file.upload` 在声明运行槽与解析/视觉分析之前先执行 `gateChatThread`；`uploadError` 支持 `{ persistError?: boolean }`，当线程已暂停/回收/删除或解析已取消时不再向历史持久化 `❌` 助手消息。
+- 修复 G-029：`file.upload` 与 `chat.regenerate` 补齐客户端 `llm_override` 优先级与 `@` 线程 `context_refs` 注入；`chat.regenerate` 将编辑用户消息的 `updateMessage` 落盘移至 `claimThreadRun` + `existing.abort()` + `drainThreadOnSupersede` 之后。
+
+| 前后对比 | 078 前 | 078 后 |
+| --- | --- | --- |
+| `file.upload` 暂停/取消行为 | 解析/视觉跑完才检线程状态，且把 `❌` 落盘污染暂停/删除/已取消线程 | 入口即拦截且零落盘；解析中取消亦不写入 `❌` 消息 |
+| `llm_override` 与 `context_refs` | 仅 `chat.create` 生效，`file.upload` 与 `chat.regenerate` 静默丢失 | 三入口共享 `resolveEffectiveLlmConfig` 与 `resolveContextRefsSegment` |
+| `chat.regenerate` 编辑落盘顺序 | 先改盘 `updateMessage` 再 `abort + drain`，存在竞态 | 严格先 `abort + drain` 后 `updateMessage + deleteMessagesFrom` |
+
+Deletion Test（已执行）：
+- 删除三入口散落闸门与合并块后，76/76 聊天回归测试全绿；`chat-entry-parity-078.test.ts` 对恢复内联闸门或绕过 `resolveEffectiveLlmConfig` 两类故意违规负例全部拦住。
 
 ### 077 构建与质量门收敛、`conversation-font` 纳管、`markdown-export` 纯度解耦与路径去重（G-027）
 
