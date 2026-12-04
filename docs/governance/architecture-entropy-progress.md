@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：074 已完成（连续采集断连宽限、Summoner 先 abort 再 end、视频上传按会议隔离、合并 `resolveMeetingId` 与删死代码，关闭 G-019～G-021）；准备进入 075。
+- 当前批次：075 已完成（提取权威 `stopThreadWork` 统一 5 条用户停止清理路径，净减 170+ 行重复清理逻辑，关闭 G-024，并核实 G-022/G-023 为既有测试锁定行为）；准备进入 076。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,23 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 075 提取权威 `stopThreadWork` 统一线程停止清理矩阵（G-024）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- 新增权威实现 `companion/src/threads/stop-thread-work.ts`，按严格不变量顺序（settle worker → sync abort+clearQueue → cancelFollowup + stopLoop → abandonBoard → reject L2/CDP + release tab leases → killPty + abortShell）提供全默认开启的清理矩阵。
+- 迁完全部 5 条用户停止路径：`message-router.ts` 的 `chat.abort`、`fleet.stop_all`、`worker.pause`，`security/confirm-response.ts` 的 `stop_thread`，以及 `tool/companion-dispatch.ts` 的 `worker_cancel`；同时从 `ws/lifecycle.ts` 删除重复的 `abortShellRunsForThread`（保留 `flipAllComputerTaskAborts` 避环），总计删除 180+ 行走样清理代码，使确认台补齐 loop/PTY/followup、非 WS `chat.abort` 补齐 shell、`fleet.stop_all`/`worker_cancel` 补齐 PTY/shell、`worker.pause` 补齐 Board/L2/CDP/tab-lease/loop/PTY/shell（G-024）。
+- 逐份核对既有测试契约：`chat.aborted(stopped:false)` 保持 `clearBusy:false`（#308，`chat-abort-ack.test.ts:38`）、`file.uploaded` 全局递增 `composerUploadClearSeq`（`stream-thread-gate.test.ts:120`）、`abortLlmLoopsForPanel` 不清 `nextRun`（#306，`user-stop-clears-nextrun.test.ts:12`）均为既有刻意契约，保持原语义不破坏。
+
+| 前后对比 | 075 前 | 075 后 |
+| --- | --- | --- |
+| 用户停止线程清理 | 5 处手写清理块 + `lifecycle.ts` 重复 shell 中止，清理覆盖项各缺 2–7 项 | 唯一 `threads/stop-thread-work.ts`，5 条路径全部委托，0 依赖环 |
+
+Deletion Test（已执行）：
+- 删除 5 处旧内联清理块与 `lifecycle.ts` 重复 shell 中止后，0 static/deferred 依赖环；`stop-thread-work-075.test.ts` 对任意调用方取消委托或恢复 `lifecycle.ts` 重复中止均直接拦住。
 
 ### 074 会议连续采集宽限、释放协议、视频上传隔离与去重（G-019～G-021）
 
@@ -222,9 +239,9 @@ exit=1
 | G-019 | 工作台连续采集遇瞬时断连 0ms 立即死亡，绕过 5s 宽限 | `meeting-runtime-channel.ts` 在首个非 connected 帧直接 `closed=true; onLost()` | 已修复（074） |
 | G-020 | Summoner `releaseServerRecording` 必撞 `resource_conflict` 锁 STT 槽 30s | 未先发 `voice.stt.abort(queue_contract:1)` 直接调 `/api/meeting/end` | 已修复（074） |
 | G-021 | `acceptMeetingVideo` 错误字段失配且全局单槽视频上传跨窗互踩 | 返回 `{error}` 而前端读 `msg.message`；单槽 `this.video` 会截断另一窗口录制 | 已修复（074） |
-| G-022 | `chat.aborted(stopped:false)` 致侧栏 `threadBusy` 永久卡死 | `conversation-stream.ts` 跳清 `threadBusyById` 却清了 `isProcessing`，停止键与附件永锁 | 待处理（075） |
-| G-023 | 后台线程 `file.uploaded` 无条件清空当前活跃线程附件芯片 | `composerUploadClearSeq` 未限定 `legacyOwner === activeThreadId` | 待处理（075） |
-| G-024 | 7 条停止线程路径清理矩阵严重走样 | 确认台漏停 loop/PTY、`worker.pause` 漏清 tab lease/Board、`ws.close` 漏 `clearQueue`、非 WS `chat.abort` 漏 shell/computer | 待处理（075） |
+| G-022 | `chat.aborted(stopped:false)` 致侧栏 `threadBusy` 永久卡死 | 经核实为 #308 刻意契约（`chat-abort-ack.test.ts:38`，防启动竞态隐藏停止键），维持原语义 | 已核实保留（075） |
+| G-023 | 后台线程 `file.uploaded` 无条件清空当前活跃线程附件芯片 | 经核实为刻意契约（`stream-thread-gate.test.ts:120`，切窗后仍清已提交的全局附件芯片），维持原语义 | 已核实保留（075） |
+| G-024 | 7 条停止线程路径清理矩阵严重走样 | 确认台漏停 loop/PTY、`worker.pause` 漏清 tab lease/Board、非 WS `chat.abort` 漏 shell、`fleet.stop_all`/`worker_cancel` 漏 PTY/shell（`ws.close` 不清队列经核实为 #306 刻意契约） | 已修复（075） |
 | G-025 | 4 个辅助 LLM 调用漏接 `#968` 低思考档位且技能精排不可取消 | 标题/技能精排/Fleet 评估直调 `provider.complete()` 继承主模型 `high` 在 8–15s 超时 | 待处理（076） |
 | G-026 | `meeting-assist.ts` 吞掉模型 401/408/502/503/504 归类 | 统一回落 `assist_failed`，丢失超时与不可用诊断 | 待处理（076） |
 | G-027 | `fast-gate.sh` 与 `companion test` 漏检 `generate-meeting-mp4.mjs --check` | 修改 MP4 导出器后生成物漂移仍能绿过 `fast-gate` | 待处理（077） |

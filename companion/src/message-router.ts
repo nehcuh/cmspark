@@ -21,6 +21,7 @@ import os from "os"
 import { handleProjectMessage, projectReplyProjection } from "./message-router/handlers/projects"
 import { handlePersonalWorkspaceMessage } from "./message-router/handlers/personal-workspace"
 import { beginProjectRunAdmission } from "./threads/project-activity"
+import { stopThreadWork } from "./threads/stop-thread-work"
 import { resolveBrowserSiteTarget } from "./site-context/browser-resolver"
 import { bindChatEvidenceScope } from "./business-evidence/chat-scope"
 import * as fs from "fs"
@@ -2135,62 +2136,16 @@ async function dispatchMessage(
     }
 
     case "chat.abort": {
-      // #291: honesty — record whether a controller actually existed, clear
-      // the nextRun queue (a user stop must never silently revive the thread),
-      // and log every abort so clicks are traceable after the fact.
-      const expectedExecutionId = services.threadManager.get(rest.thread_id)?.last_run_execution_id ?? null
-      try {
-        const { settleWorkerExecution } = require("./orchestrator/worker-lifecycle") as typeof import("./orchestrator/worker-lifecycle")
-        settleWorkerExecution(services.threadManager, rest.thread_id, "aborted", expectedExecutionId)
-      } catch {
-        /* best-effort terminal disclosure */
-      }
-      const { stopped, cancelled } = abortThreadChat(rest.thread_id, { clearQueue: true })
-      const { cancelFleetFollowup } = require("./orchestrator/fleet-continuity") as typeof import("./orchestrator/fleet-continuity")
-      cancelFleetFollowup(services.threadManager, rest.thread_id)
-      // L-2 (#388): user stop → STOPPED_USER; the loop never revives without
-      // an explicit re-arm gesture (#307 discipline continued).
-      try {
-        const { markLoopStoppedByUser } = await import("./loop/loop-kernel")
-        markLoopStoppedByUser(services.threadManager, rest.thread_id, "chat.abort")
-      } catch {
-        /* best-effort */
-      }
+      const report = await stopThreadWork(rest.thread_id, {
+        threadManager: services.threadManager,
+        reason: "chat.abort",
+      })
       logger.info("chat.abort", {
         thread_id: rest.thread_id,
-        had_controller: stopped,
-        cancelled_next_run: cancelled,
+        had_controller: report.stopped,
+        cancelled_next_run: report.cancelledNextRun,
       })
-      // ADR-016 G13: abandon worker intents on host BEFORE pending reject + lease release
-      try {
-        const { abandonWorkerIntents } = await import("./board")
-        await abandonWorkerIntents(services.threadManager, rest.thread_id, {
-          reason: "chat.abort",
-        })
-      } catch {
-        /* best-effort */
-      }
-      // ADR-015 GATE2: deny worker-stamped L2 confirmations first (frees admission/flight
-      // via L2 finally), then reject CDP pending, then pending-aware lease release.
-      try {
-        const { securityConfirmations } = await import("./security/companion-confirmations")
-        securityConfirmations.rejectForWorker(rest.thread_id, "denied")
-        rejectPendingForThread(rest.thread_id, `chat.abort:${rest.thread_id}`)
-        const { releaseLeasesForThreadPendingAware } = await import("./orchestrator/tab-lease")
-        releaseLeasesForThreadPendingAware(rest.thread_id, "chat.abort", {
-          hasPendingForTab,
-          rejectPendingForTab,
-        })
-      } catch {
-        /* best-effort */
-      }
-      try {
-        const { killPtyByThreadId } = await import("./pty/session")
-        killPtyByThreadId(rest.thread_id)
-      } catch {
-        /* best-effort */
-      }
-      return { type: "chat.aborted", thread_id: rest.thread_id, stopped, cancelled }
+      return { type: "chat.aborted", thread_id: rest.thread_id, stopped: report.stopped, cancelled: report.cancelledNextRun }
     }
 
     case "companion.ui.rect": {
@@ -4591,50 +4546,20 @@ async function dispatchMessage(
         if (cancelDeferredLlmKick(w.id)) cancelledKick.set(w.id, (cancelledKick.get(w.id) ?? 0) + 1)
       }
       for (const w of targets) {
-        const expectedExecutionId = threadManager.get(w.id)?.last_run_execution_id ?? null
-        try {
-          const { settleWorkerExecution } = require("./orchestrator/worker-lifecycle") as typeof import("./orchestrator/worker-lifecycle")
-          settleWorkerExecution(threadManager, w.id, "aborted", expectedExecutionId)
-        } catch {
-          /* best-effort terminal disclosure; queue cancellation below is authoritative */
-        }
-        // #307: user stop — clear the worker's nextRun so it never drains later.
-        const { cancelled: nextRunCancelled } = abortThreadChat(w.id, { clearQueue: true })
-        // L-2 (#388): fleet.stop_all is a user stop — STOPPED_USER on any
-        // loop-armed target (workers never loop; the parent-host case can).
-        try {
-          const { markLoopStoppedByUser } = await import("./loop/loop-kernel")
-          markLoopStoppedByUser(threadManager, w.id, "fleet.stop_all")
-        } catch {
-          /* best-effort */
-        }
-        // G13: abandon intents on host before pending reject + lease release
-        let intentsAbandoned = 0
-        try {
-          const { abandonWorkerIntents } = await import("./board")
-          const ab = await abandonWorkerIntents(threadManager, w.id, {
-            reason: "fleet.stop_all",
-          })
-          intentsAbandoned = ab.abandoned
-        } catch {
-          /* best-effort */
-        }
-        // GATE2: deny L2 first so admission/flight free via finally; then tools + leases
-        const confirmsRejected = securityConfirmations.rejectForWorker(w.id, "denied")
-        const rejected = rejectPendingForThread(w.id, `fleet.stop_all:${w.id}`)
-        const { released, drained } = releaseLeasesForThreadPendingAware(w.id, "fleet.stop_all", {
-          hasPendingForTab,
-          rejectPendingForTab,
+        const report = await stopThreadWork(w.id, {
+          threadManager,
+          reason: "fleet.stop_all",
+          cancelFollowup: false, // owners cancelled above
         })
         threadManager.update(w.id, { paused: true } as any)
         results.push({
           worker_id: w.id,
-          rejected,
-          released,
-          confirms_rejected: confirmsRejected,
-          leases_drained: drained,
-          intents_abandoned: intentsAbandoned,
-          cancelled_next_run: nextRunCancelled,
+          rejected: report.rejectedPending,
+          released: report.leasesReleased,
+          confirms_rejected: report.confirmsRejected,
+          leases_drained: report.leasesDrained,
+          intents_abandoned: report.intentsAbandoned,
+          cancelled_next_run: report.cancelledNextRun,
           cancelled_kick: cancelledKick.get(w.id) ?? 0,
         })
       }
@@ -4646,21 +4571,16 @@ async function dispatchMessage(
       if (threadManager.get(String(rest.worker_id))?.worker_released_at) return { type: "error", error: "WORKER_RELEASED" }
       const w = threadManager.update(String(rest.worker_id), { paused: true } as any)
       if (!w) return { type: "error", error: "worker not found" }
-      const expectedExecutionId = w.last_run_execution_id ?? null
-      try {
-        const { settleWorkerExecution } = require("./orchestrator/worker-lifecycle") as typeof import("./orchestrator/worker-lifecycle")
-        settleWorkerExecution(threadManager, String(rest.worker_id), "aborted", expectedExecutionId)
-      } catch {
-        /* best-effort terminal disclosure */
-      }
-      // #307: user stop — pause must clear the queue, not defer it to a later drain.
-      const { stopped, cancelled } = abortThreadChat(String(rest.worker_id), { clearQueue: true })
+      const report = await stopThreadWork(String(rest.worker_id), {
+        threadManager,
+        reason: "worker.pause",
+      })
       logger.info("worker.pause", {
         worker_id: rest.worker_id,
-        had_controller: stopped,
-        cancelled_next_run: cancelled,
+        had_controller: report.stopped,
+        cancelled_next_run: report.cancelledNextRun,
       })
-      return { type: "worker.updated", worker: w, cancelled_next_run: cancelled }
+      return { type: "worker.updated", worker: w, cancelled_next_run: report.cancelledNextRun }
     }
     case "worker.resume": {
       if (!rest.worker_id) return { type: "error", error: "worker_id required" }

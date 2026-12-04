@@ -1139,56 +1139,21 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           }
         }
       }
-      // Capture and settle E1 before abort can synchronously drain a successor.
-      // Null is a real legacy fence, not an unchecked expectedExecutionId.
-      const expectedExecutionId = w.last_run_execution_id ?? null
-      try {
-        const { settleWorkerExecution } = require("../orchestrator/worker-lifecycle") as typeof import("../orchestrator/worker-lifecycle")
-        settleWorkerExecution(threadManager, String(wid), "aborted", expectedExecutionId)
-      } catch {
-        /* best-effort terminal disclosure; queue cancellation below is authoritative */
-      }
-      // #307: worker_cancel is user-initiated — abort + clear queue BEFORE any await,
-      // so a finishing chat.create finally cannot drain the queue mid-cancel.
-      let nextRunCancelled = 0
-      try {
-        const { abortThreadChat } = require("../llm/active-runs") as typeof import("../llm/active-runs")
-        if (typeof abortThreadChat === "function") {
-          nextRunCancelled = abortThreadChat(String(wid), { clearQueue: true }).cancelled
-        }
-      } catch {
-        /* optional */
-      }
-      // G13: abandon worker intents on host BEFORE pending reject + lease release
-      let intentsAbandoned = 0
-      try {
-        const { abandonWorkerIntents } = await import("../board")
-        const ab = await abandonWorkerIntents(threadManager, String(wid), {
-          reason: "worker_cancel",
-        })
-        intentsAbandoned = ab.abandoned
-      } catch {
-        /* best-effort board abandon */
-      }
-      // GATE2: deny worker-stamped L2 first (mirror stop_thread / fleet.stop_all)
-      const confirmsRejected = securityConfirmations.rejectForWorker(String(wid), "denied")
-      const rejected = rejectPendingForThread(String(wid), `worker_cancel:${wid}`)
-      const { releaseLeasesForThreadPendingAware } = await import("../orchestrator/tab-lease")
-      const { released, drained } = releaseLeasesForThreadPendingAware(
-        String(wid),
-        "worker_cancel",
-        { hasPendingForTab, rejectPendingForTab },
-      )
+      const { stopThreadWork } = await import("../threads/stop-thread-work")
+      const report = await stopThreadWork(String(wid), {
+        threadManager,
+        reason: "worker_cancel",
+      })
       return {
         success: true,
         data: {
           worker_id: wid,
-          intents_abandoned: intentsAbandoned,
-          rejected_pending: rejected,
-          leases_released: released,
-          confirms_rejected: confirmsRejected,
-          leases_drained: drained,
-          cancelled_next_run: nextRunCancelled,
+          intents_abandoned: report.intentsAbandoned,
+          rejected_pending: report.rejectedPending,
+          leases_released: report.leasesReleased,
+          confirms_rejected: report.confirmsRejected,
+          leases_drained: report.leasesDrained,
+          cancelled_next_run: report.cancelledNextRun,
         },
       }
     }
