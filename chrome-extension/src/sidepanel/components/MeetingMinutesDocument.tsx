@@ -30,7 +30,7 @@ export function MeetingMinutesDocument({ meetingId, titleInWorkspace, title, mar
       ALLOWED_ATTR: ["type", "checked", "disabled", "start"],
     })
     const container = window.document.createElement("div")
-    container.append(fragment)
+    if (fragment) container.append(fragment)
     container.querySelectorAll("input").forEach(input => { input.type = "checkbox"; input.disabled = true })
     const headings = Array.from(container.querySelectorAll("h1,h2,h3,h4,h5,h6"))
     for (const heading of headings) if (heading.textContent === "TL;DR") heading.textContent = "会议概览"
