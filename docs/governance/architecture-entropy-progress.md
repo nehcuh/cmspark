@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：080 已完成（抽出 `desktop/confirmation-coordinator.ts` 与 `desktop/local-work-shared.ts`，统一 5 类原生确认的 canonical JSON 摘要与投递失败立即 abort，消除 `local-work`/`terminal-work` 重复函数，关闭 G-033）；准备进入 081。
+- 当前批次：081 已完成（集中 `acp/manager.ts` 的 `transitionToClosed()` 终态转换器，收口 14 处散落终态并修复启动取消漏 `emitTerminal`/`noteHistory` 与幽灵 `running`，关闭 G-034）；准备进入 082。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,23 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 081 ACP 会话终态转换集中化（G-034）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- 在 `companion/src/acp/manager.ts` 新增唯一终态转换器 `private transitionToClosed(session, kind, opts)`，统一写入 `session.state = "closed"`、`session.error`、`session.terminal_kind`、`emitProgress` 与 `emitTerminal`（含 `noteHistory` 与 `detachNativeAbort`）。
+- 迁移全文件原有 14 处散落的 `session.state = "closed"` 写入点全部走 `transitionToClosed`。
+- 修复 G-034：非原生会话在 `starting…` / Windows prep 后 / ACP 协议握手后被取消（或握手后 `closeAcpChild` 失败）时，不再跳过 `emitTerminal()`/`noteHistory()` 或遗留幽灵 `"running"` 状态。
+
+| 前后对比 | 081 前 | 081 后 |
+| --- | --- | --- |
+| ACP `session.state = "closed"` | 14 处散落手写，3 处启动取消路径漏 `emitTerminal`/`noteHistory` 甚至遗留 `running` | 全文件唯一写点 `transitionToClosed()`，启动取消必落盘 `closed`/`cancelled` 且历史记为非活跃 |
+
+Deletion Test（已执行）：
+- 删除 13 处散落终态赋值后，全量 `acp-*.test.ts` 与 `acp-terminal-state-081.test.ts` 全绿；静态门禁对任意新增裸 `session.state = "closed"` 负例直接拦住。
 
 ### 080 原生确认票据协调器与 `local-work`/`terminal-work` 共享收口（G-033）
 

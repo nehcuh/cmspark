@@ -262,6 +262,35 @@ export class AcpManager {
     this.terminalSink = fn
   }
 
+  /**
+   * Authoritative terminal transition for ACP sessions. Every closure path in
+   * `AcpManager` must route through this method so closing state,
+   * `terminal_kind`, `noteHistory()`, `detachNativeAbort()`, and
+   * `emitTerminal()` never drift or leave ghost `"running"` sessions (G-034).
+   */
+  private transitionToClosed(
+    session: AcpSessionRecord,
+    kind: "closed" | "cancelled" | "failed",
+    opts?: {
+      error?: string
+      preserveError?: boolean
+      code?: number | null
+      progressTail?: string
+      beforeTerminal?: () => void
+    },
+  ): void {
+    session.state = "closed"
+    if (opts?.error !== undefined) {
+      session.error = opts.preserveError ? (session.error || opts.error) : opts.error
+    }
+    session.terminal_kind ??= kind
+    opts?.beforeTerminal?.()
+    if (opts?.progressTail !== undefined) {
+      this.emitProgress(session, opts.progressTail, true)
+    }
+    this.emitTerminal(session, kind, opts?.code)
+  }
+
   private emitTerminal(
     session: AcpSessionRecord,
     kind: "closed" | "cancelled" | "failed",
@@ -572,13 +601,12 @@ export class AcpManager {
       if (now - created < 15 * 60_000) continue
       // An anomalous live/preparing record must never lose ownership or its slot.
       if (this.executionClaims.has(session) || this.startupPreparations.has(id) || this.processes.has(id) || this.protocolHandles.has(id)) continue
-      session.state = "closed"
-      session.error = "expired"
       session.partial = true
       session.mode_c_open_cancelled = true
-      session.terminal_kind = "cancelled"
-      this.emitProgress(session, "expired — proposal was not started", true)
-      this.emitTerminal(session, "cancelled")
+      this.transitionToClosed(session, "cancelled", {
+        error: "expired",
+        progressTail: "expired — proposal was not started",
+      })
       this.sessions.delete(id)
       this.manualEntryLaunches.delete(id)
       this.lastProgressAt.delete(id)
@@ -832,23 +860,22 @@ export class AcpManager {
       body: shaped,
       maxChars: maxOut,
     })
-    session.state = "closed"
-    session.terminal_kind ??= code !== 0 && code != null ? "failed" : "closed"
-    markAcpHandbackSeen(session.thread_id)
-    if (session.handback_text && this.handbackSink) {
-      try {
-        this.handbackSink({ session, handback: session.handback_text })
-      } catch (e: any) {
-        logger.warn("acp.handback_sink_error", { err: e?.message || String(e) })
-      }
-    }
-    this.pushTimeline(session, [timelineItem("status", "session closed", { status: "done" })])
-    this.emitProgress(session, body.slice(-400), true)
-    this.emitTerminal(
-      session,
-      code !== 0 && code != null ? "failed" : "closed",
+    const terminalKind: "failed" | "closed" = code !== 0 && code != null ? "failed" : "closed"
+    this.transitionToClosed(session, terminalKind, {
       code,
-    )
+      progressTail: body.slice(-400),
+      beforeTerminal: () => {
+        markAcpHandbackSeen(session.thread_id)
+        if (session.handback_text && this.handbackSink) {
+          try {
+            this.handbackSink({ session, handback: session.handback_text })
+          } catch (e: any) {
+            logger.warn("acp.handback_sink_error", { err: e?.message || String(e) })
+          }
+        }
+        this.pushTimeline(session, [timelineItem("status", "session closed", { status: "done" })])
+      },
+    })
   }
 
   /** No slot reservation or spawn; final start repeats this check synchronously. */
@@ -930,8 +957,11 @@ export class AcpManager {
     // Event observers may synchronously shut down/cancel during starting….
     if (this.shuttingDown || session.mode_c_open_cancelled || !this.nativeCurrent(session)) {
       this.releaseExecutionClaim(session)
-      session.state = "closed"
-      if (this.nativeBindings.has(session) && !this.terminalEmitted.has(session)) this.cancelOwned(sessionId)
+      if (this.nativeBindings.has(session) && !this.terminalEmitted.has(session)) {
+        this.cancelOwned(sessionId)
+      } else {
+        this.transitionToClosed(session, "cancelled", { error: "acp: cancelled during startup", preserveError: true })
+      }
       return { ok: false, error: "acp: cancelled during startup" }
     }
     if (process.platform === "win32") {
@@ -945,10 +975,11 @@ export class AcpManager {
       try { await done }
       catch (e: any) {
         this.releaseExecutionClaim(session)
-        session.state = "closed"
         const error = session.mode_c_open_cancelled ? "acp: cancelled during startup" : e?.message || String(e)
-        session.error = session.error || error
-        this.emitTerminal(session, session.mode_c_open_cancelled ? "cancelled" : "failed")
+        this.transitionToClosed(session, session.mode_c_open_cancelled ? "cancelled" : "failed", {
+          error,
+          preserveError: true,
+        })
         return { ok: false, error }
       } finally {
         clearTimeout(timer)
@@ -957,8 +988,11 @@ export class AcpManager {
       }
       if (this.shuttingDown || session.mode_c_open_cancelled || !this.nativeCurrent(session)) {
         this.releaseExecutionClaim(session)
-        session.state = "closed"
-        if (this.nativeBindings.has(session) && !this.terminalEmitted.has(session)) this.cancelOwned(sessionId)
+        if (this.nativeBindings.has(session) && !this.terminalEmitted.has(session)) {
+          this.cancelOwned(sessionId)
+        } else {
+          this.transitionToClosed(session, "cancelled", { error: "acp: cancelled during startup", preserveError: true })
+        }
         return { ok: false, error: "acp: cancelled during startup" }
       }
     }
@@ -1029,8 +1063,7 @@ export class AcpManager {
         if (!this.executionClaims.has(session)) release()
         else probeChild?.once("close", release)
         const error = e?.message || String(e)
-        session.state = "closed"; session.error = error
-        this.emitTerminal(session, "failed")
+        this.transitionToClosed(session, "failed", { error })
         return { ok: false, error }
       }
       let released = false
@@ -1046,10 +1079,15 @@ export class AcpManager {
         if (handle) {
           handle.kill()
           try { await closeAcpChild(handle.child) }
-          catch (e: any) { return { ok: false, error: e?.message || String(e) } }
+          catch (e: any) {
+            const errMsg = e?.message || String(e)
+            this.transitionToClosed(session, "failed", { error: errMsg, preserveError: true })
+            return { ok: false, error: errMsg }
+          }
         }
         releaseProtocolSlot()
         if (this.nativeBindings.has(session)) this.cancelOwned(sessionId)
+        else this.transitionToClosed(session, "cancelled", { error: "acp: cancelled during startup", preserveError: true })
         return { ok: false, error: "acp: cancelled during startup" }
       }
       if (handle) {
@@ -1082,28 +1120,27 @@ export class AcpManager {
           let errMsg = e?.message || String(e)
           try { await stopProtocolChild() }
           catch (teardown: any) { errMsg += `; ${teardown?.message || String(teardown)}` }
-          session.state = "closed"
-          session.error = errMsg
-          this.pushTimeline(session, [
-            timelineItem("error", errMsg, { status: "error" }),
-          ])
-          this.emitTerminal(session, "failed")
+          this.transitionToClosed(session, "failed", {
+            error: errMsg,
+            beforeTerminal: () => {
+              this.pushTimeline(session, [
+                timelineItem("error", errMsg, { status: "error" }),
+              ])
+            },
+          })
           return { ok: false, error: errMsg }
         }
       }
       if (probeChild && this.executionClaims.get(session)?.children.has(probeChild) && !this.failedSpawnChildren.has(probeChild)) {
-        session.state = "closed"
-        session.error = "acp: probe has not closed; CLI fallback refused"
-        this.emitTerminal(session, "failed")
-        return { ok: false, error: session.error }
+        const errMsg = "acp: probe has not closed; CLI fallback refused"
+        this.transitionToClosed(session, "failed", { error: errMsg })
+        return { ok: false, error: errMsg }
       }
       this.processes.delete(sessionId)
       if (protocolMode === "acp") {
         this.releaseExecutionClaim(session)
-        session.state = "closed"
         const errMsg = "agent does not speak ACP JSON-RPC"
-        session.error = errMsg
-        this.emitTerminal(session, "failed")
+        this.transitionToClosed(session, "failed", { error: errMsg })
         return { ok: false, error: errMsg }
       }
       this.pushTimeline(session, [
@@ -1136,11 +1173,9 @@ export class AcpManager {
       fs.writeFileSync(promptPath, prompt, { encoding: "utf8", mode: 0o600, flag: "wx" })
     } catch (e: any) {
       this.releaseExecutionClaim(session)
-      session.state = "closed"
-      session.error = `cannot write prompt file: ${e?.message || e}`
-      this.emitProgress(session, session.error, true)
-      this.emitTerminal(session, "failed")
-      return { ok: false, error: session.error }
+      const errMsg = `cannot write prompt file: ${e?.message || e}`
+      this.transitionToClosed(session, "failed", { error: errMsg, progressTail: errMsg })
+      return { ok: false, error: errMsg }
     }
 
     const args = resolveLaunchArgs(session.agent_id, server.args, {
@@ -1172,11 +1207,8 @@ export class AcpManager {
       } catch (e: any) {
         removePrompt()
         this.releaseExecutionClaim(session)
-        session.state = "closed"
         const errMsg = e?.message || String(e)
-        session.error = errMsg
-        this.emitProgress(session, errMsg, true)
-        this.emitTerminal(session, "failed")
+        this.transitionToClosed(session, "failed", { error: errMsg, progressTail: errMsg })
         resolve({ ok: false, error: errMsg })
         return
       }
@@ -1227,12 +1259,9 @@ export class AcpManager {
         // immediately, but retain its slot until close confirms termination.
         releaseSlot()
         const msg = err?.message || String(err)
-        session.state = "closed"
-        session.error = msg
         removePrompt()
         logger.warn("acp.cli_error", { session_id: sessionId, err: msg })
-        this.emitProgress(session, msg, true)
-        this.emitTerminal(session, "failed")
+        this.transitionToClosed(session, "failed", { error: msg, progressTail: msg })
         stopChild()
         resolve({ ok: false, error: msg })
       }
@@ -1517,21 +1546,31 @@ export class AcpManager {
         }
       }, 1500)
     }
-    session.error = session.error || "cancelled"
-    if (session.state === "offered" || session.state === "running" || session.state === "confirmed") {
-      session.state = "closed"
+    const shouldClose = session.state === "offered" || session.state === "running" || session.state === "confirmed"
+    const beforeCancelTerminal = () => {
+      this.pushTimeline(session, [
+        timelineItem(
+          "status",
+          session.open_local_terminal_snapshot
+            ? "监视已停止（本机终端 Agent 可能仍在运行）"
+            : "cancelled",
+          { status: "error" },
+        ),
+      ])
     }
-    this.pushTimeline(session, [
-      timelineItem(
-        "status",
-        session.open_local_terminal_snapshot
-          ? "监视已停止（本机终端 Agent 可能仍在运行）"
-          : "cancelled",
-        { status: "error" },
-      ),
-    ])
-    this.emitProgress(session, "cancelled", true)
-    this.emitTerminal(session, "cancelled")
+    if (shouldClose) {
+      this.transitionToClosed(session, "cancelled", {
+        error: "cancelled",
+        preserveError: true,
+        progressTail: "cancelled",
+        beforeTerminal: beforeCancelTerminal,
+      })
+    } else {
+      session.error = session.error || "cancelled"
+      beforeCancelTerminal()
+      this.emitProgress(session, "cancelled", true)
+      this.emitTerminal(session, "cancelled")
+    }
     return { ok: true }
   }
 
