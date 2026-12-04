@@ -84,6 +84,7 @@ export type CanonicalStreamEvent =
   | { type: "done"; finish_reason?: string | null; liveBlocks?: LiveAnthropicBlock[]; responseItems?: LiveResponseItem[] }
 
 export interface StreamChatParams {
+  rejectRedirects?: boolean
   reasoning_effort?: LlmConfig["reasoning_effort"]
   /** Opaque per-thread key, shared by tool rounds, retries and later turns. */
   promptCacheKey?: string

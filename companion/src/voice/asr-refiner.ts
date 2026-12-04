@@ -180,6 +180,7 @@ export async function runAsrRefine(params: RunAsrRefineParams): Promise<RunAsrRe
       config: params.config,
       temperatureCap: ASR_REFINER_TEMP_CAP,
       timeout: timeout + 1000,
+      signal,
     })
 
     modelOut = await Promise.race([
@@ -199,7 +200,7 @@ export async function runAsrRefine(params: RunAsrRefineParams): Promise<RunAsrRe
       return { ok: false, code: "infer_timeout", message: "refine timeout" }
     }
     logger.warn("voice.refine.llm_failed", {
-      err: e instanceof Error ? e.message : String(e),
+      status: typeof e?.status === "number" ? e.status : undefined,
       input_len: raw.length,
     })
     return {

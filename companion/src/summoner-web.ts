@@ -6,6 +6,7 @@
  * existing summoner-stamped CompanionClient.
  */
 import { readBody } from "./http-body"
+import { validMeetingLiveMessage } from "./meeting/meeting-live-schema"
 import { isSafeMeetingId } from "./meeting/meeting-paths"
 import { findAvailablePort, forbidden, hostOk, parseQuery } from "./loopback-http"
 import { getAppRoot } from "./paths"
@@ -103,6 +104,8 @@ export const SUMMONER_WEB_DISPATCH_ALLOW = new Set([
   "meeting.start",
   "meeting.end",
   "meeting.append_transcript",
+  "meeting.material",
+  "meeting.live",
   "meeting.prepare_minutes",
   "meeting.generate_minutes",
   "meeting.prepare_knowledge_export",
@@ -137,6 +140,7 @@ export const SUMMONER_WEB_EVENT_ALLOW = new Set([
   "voice.stt.partial",
   "voice.stt.result",
   "voice.stt.error",
+  "meeting.live.delta",
   "meeting.capture.status",
   "meeting.created",
   "meeting.started",
@@ -1259,6 +1263,14 @@ async function handleRequest(
       serveMeetingRecordings(req, res, query)
       return
     }
+    if ((pathOnly === "/api/meeting/live" || pathOnly === "/api/meeting/material") && req.method === "POST") {
+      const type = pathOnly.endsWith("/live") ? "meeting.live" : "meeting.material"
+      const body = JSON.parse(await readBody(req, type === "meeting.live" ? JSON_BODY_MAX : 10 * 1024 * 1024))
+      const frame = { ...body, v: 1, type }
+      if (!validMeetingLiveMessage(frame)) { jsonResponse(res, { type: "meeting.error", message: "会议请求无效" }, 400); return }
+      jsonResponse(res, await dispatchAllowed(type, frame))
+      return
+    }
     if (pathOnly === "/api/meeting/reference/import" && req.method === "POST") {
       // 7MiB binary + base64 envelope stays below the existing 10MiB WS limit.
       const body = JSON.parse(await readBody(req, 10 * 1024 * 1024))
@@ -1363,6 +1375,7 @@ async function handleRequest(
       jsonResponse(res, await dispatchAllowed("meeting.generate_minutes", { v: 1, id, consent_token: body.consent_token,
         ...(body.expected_revision !== undefined ? { expected_revision: body.expected_revision } : {}),
         ...(body.include_visual !== undefined ? { include_visual: body.include_visual } : {}),
+        ...(body.selected_confirmed !== undefined ? { selected_confirmed: body.selected_confirmed } : {}),
         ...(body.visual_frames_confirmed !== undefined ? { visual_frames_confirmed: body.visual_frames_confirmed } : {}) }))
       return
     }
@@ -1474,6 +1487,7 @@ body{
 #meetingRecordings audio,#meetingRecordings video{display:block;width:100%;max-height:260px;margin:8px 0}
 #meetingRecordings button,#meetingRecordings a{color:var(--indigo);background:transparent;border:0;cursor:pointer;font:inherit}
 #meetingReferenceNotes{box-sizing:border-box;width:100%;min-height:84px;resize:vertical;border:1px solid var(--line);border-radius:6px;padding:8px;font:inherit}
+#meetingAssistant{margin:8px 12px;font-size:13px;flex-shrink:0}#meetingAssistant p:empty{display:none}
 #meetingReferenceSection,#meetingOriginal,#meetingEvidence{margin:8px 12px 0;font-size:12px;line-height:1.5;overflow-wrap:anywhere;flex-shrink:0}
 #meetingEvidence pre,#meetingOriginal pre{white-space:pre-wrap;font:inherit}
 #meetingWorkflowStatus{padding:6px 12px;font-size:12px;color:var(--text);white-space:pre-wrap;flex-shrink:0}
@@ -1934,6 +1948,7 @@ ${QUICK_CHAT_CSS}
     <details id="meetingOriginal" hidden><summary>原始语音识别存档</summary><pre id="meetingOriginalText"></pre></details>
     <div id="meetingEvidence" hidden></div>
     <label title="取消勾选即为「仅转写生成」，不会读取或发送已保存的画面证据"><input type="checkbox" id="meetingIncludeVisual" checked> 生成时包含画面证据（更完整但更慢）</label>
+    <section id="meetingAssistant" aria-label="实时纪要设置"></section>
     <div class="meeting-actions">
       <button type="button" id="meetingRec" aria-pressed="false">开始录制</button>
       <button type="button" id="meetingCancel" hidden title="立即停止采集并放弃尚未处理的音频；正常结束请用「结束录制」">紧急停止（放弃未处理音频）</button>
@@ -3035,6 +3050,7 @@ try{
     }catch(e){}
   }
   window.addEventListener("pagehide", function(){
+    meetingAssistant?.destroy();
     summonerVoice.cancel();
     if(meetingContinuous&&meetingContinuous.capture)meetingContinuous.capture.destroy();
     if(sttLive) stopStt(true);
@@ -3123,6 +3139,7 @@ try{
         if(!threadId || d.thread_id!==threadId) return;
         if(t!=="chat.enqueued")setBusy(true);else startPoll();
       }
+      if(t==="meeting.live.delta"){meetingAssistant?.event(d);return}
       if(t==="meeting.capture.status"){meetingSttEvent(d);return}
       if(t.indexOf("voice.stt.")===0 && summonerVoice.onEvent(d)) return;
       if(t==="voice.stt.partial" || t==="voice.stt.result"){

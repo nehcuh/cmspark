@@ -8,9 +8,11 @@ const [dataDir, evidenceFile] = process.argv.slice(2);
 if (!dataDir || !evidenceFile) throw new Error('isolated data directory and trace path required');
 fs.mkdirSync(dataDir, { recursive: true });
 process.env.CMSPARK_DATA_DIR = path.resolve(dataDir);
+const liveFixture = process.argv.includes('--live-minutes');
+const modelUrl = liveFixture ? 'http://127.0.0.1:1/v1' : 'https://unused.invalid';
 fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({
   voice: { sttEngine: 'local', localModelId: 'medium' },
-  llm: { api_key: 'synthetic-unused', base_url: 'https://unused.invalid', model_name: 'synthetic' },
+  llm: { api_key: 'synthetic-unused', base_url: modelUrl, model_name: 'synthetic' },
 }));
 const root = path.resolve(__dirname, '..');
 const filename = path.join(root, 'src', '__summoner_meeting_fixture__.ts');
@@ -22,6 +24,7 @@ if (adapterStart < 0 || adapterEnd < 0) throw new Error('production tray adapter
 const trayAdapter = traySource.slice(adapterStart, adapterEnd);
 const compiled = require('esbuild').buildSync({
   stdin: { contents: `export * from './summoner-web';
+    import {MEETING_MINUTES_TIMEOUT_MS} from './meeting/minutes-prompt';
     import {checkedMeetingPcmReply} from './voice/meeting-pcm-contract';
     import {summonerVoiceRequestTimeout} from './summoner/voice-input';
     export {handleMeetingMessage} from './meeting/meeting-handlers';
@@ -66,6 +69,27 @@ const sttService = new production.SttSessionService({
     return { text: result || '', ms: 1 };
   },
 });
+// Only the explicit live browser fixture replaces the configured synthetic model.
+if (liveFixture) {
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    if (new URL(String(url)).origin !== new URL(modelUrl).origin) return originalFetch(url, init);
+    const body = JSON.parse(init.body);
+    const input = body.messages.at(-1).content;
+    record({ phase: 'model', type: body.stream ? 'draft' : 'refine', input });
+    if (!body.stream) return Response.json({ choices: [{ message: { content: input.split('segment text:\n').at(-1).replace('配森', 'Python') } }] });
+    const emit = content => new TextEncoder().encode('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n');
+    const previous = JSON.parse(input).previous_minutes;
+    const stream = new ReadableStream({ async start(controller) {
+      controller.enqueue(emit(previous ? '修订中' : '草稿生成中'));
+      await gate('draft.tail');
+      controller.enqueue(emit(previous ? '，发布时间待确认。' : '，周五发布。'));
+      controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+      controller.close();
+    } });
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+  };
+}
 const context = { origin: 'cmspark-tray://local', surface: 'summoner', peerId: 'isolated-native-fixture',
   send: frame => {
     if (frame.type === 'meeting.capture.status' && (frame.phase === 'finished' || frame.phase === 'failed')) {
@@ -76,7 +100,7 @@ const context = { origin: 'cmspark-tray://local', surface: 'summoner', peerId: '
 const dependencies = {
   sttService,
   clearSttSessions() {},
-  getLlmConfig: () => ({ api_key: 'synthetic-unused', base_url: 'https://unused.invalid', model_name: 'synthetic' }),
+  ...(liveFixture ? {} : { getLlmConfig: () => ({ api_key: 'synthetic-unused', base_url: 'https://unused.invalid', model_name: 'synthetic' }) }),
   generate: params => production.generateMeetingMinutes({ ...params, extract: async options => {
     record({ phase: 'llm', userContent: options.userContent, systemPrompt: options.systemPrompt });
     if (controls.failLlm) throw new Error('合成模型不可用');

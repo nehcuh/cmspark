@@ -307,7 +307,7 @@ export class WSClient {
     if ((data as any)?.queue_contract !== undefined) return this.sendMeetingPcm(data)
     if ((data as { chat_context?: unknown }).chat_context !== undefined && !this.supportsChatContext()) return false
     const type = (data as { type?: unknown }).type
-    if (typeof type === "string" && (type.startsWith("meeting.asr.") || type.startsWith("meeting.translation.") || type.startsWith("meeting.visual.") || type.startsWith("meeting.recordings.") ||
+    if (typeof type === "string" && (type === "meeting.live" || type === "meeting.material" || type.startsWith("meeting.asr.") || type.startsWith("meeting.translation.") || type.startsWith("meeting.visual.") || type.startsWith("meeting.recordings.") ||
         type === "meeting.save_minutes" || type === "meeting.prepare_assist" || type === "meeting.assist") &&
         (!this.authenticated || this.ws?.readyState !== WebSocket.OPEN)) return false
     // Not paired yet — don't open a connection just to have it rejected; the

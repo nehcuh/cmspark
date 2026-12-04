@@ -57,7 +57,7 @@ test("opening meeting records leaves the side panel composer available until ret
       add() {}, addEventListener() {}, appendChild() {}, focus() {}, replaceChildren() {},
       cloneNode() { return element(value) },
       parentNode: { parentNode: { appendChild() {} } },
-      setAttribute() {}, removeAttribute() {}, querySelector: () => null, querySelectorAll: () => [],
+      setAttribute() {}, removeAttribute() {}, querySelector: (selector: string) => selector.startsWith("[data-") ? element() : null, querySelectorAll: () => [],
       onclick: undefined as (() => void) | undefined,
     })
     const elements = new Map<string, ReturnType<typeof element>>()
