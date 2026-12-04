@@ -1,5 +1,6 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
+import { pathInside as inside, pathsEqual as normalizedEqual } from "./project-dir-paths"
 import * as crypto from "node:crypto"
 import { atomicWriteJSON } from "../io"
 import { directoryStatIdentity, fileStatIdentity } from "../desktop/filesystem-identity"
@@ -143,17 +144,6 @@ function canonicalExisting(directory: string, code: string): string {
     if (error instanceof MigrationError) throw error
     fail(code, errorMessage(error))
   }
-}
-
-function normalizedEqual(a: string, b: string): boolean {
-  const left = path.normalize(a)
-  const right = path.normalize(b)
-  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right
-}
-
-function inside(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate)
-  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel))
 }
 
 function relativeName(root: string, candidate: string): string {

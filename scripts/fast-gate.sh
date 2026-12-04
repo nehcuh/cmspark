@@ -18,6 +18,9 @@ node companion/scripts/generate-client-contracts.mjs --check
 printf '\n[fast-gate] generated meeting capture\n'
 node companion/scripts/generate-meeting-capture.mjs --check
 
+printf '\n[fast-gate] generated meeting mp4\n'
+node companion/scripts/generate-meeting-mp4.mjs --check
+
 printf '\n[fast-gate] extension UI hygiene\n'
 npm --prefix chrome-extension run check:ui-hygiene
 

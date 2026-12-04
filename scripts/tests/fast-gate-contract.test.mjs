@@ -30,6 +30,7 @@ const requiredScriptLines = {
     "bash scripts/check-architecture-ci.sh",
     "node companion/scripts/generate-client-contracts.mjs --check",
     "node companion/scripts/generate-meeting-capture.mjs --check",
+    "node companion/scripts/generate-meeting-mp4.mjs --check",
     "npm --prefix chrome-extension run check:ui-hygiene",
     "npm --prefix companion audit --omit=dev --audit-level=high",
     "npm --prefix chrome-extension audit --omit=dev",

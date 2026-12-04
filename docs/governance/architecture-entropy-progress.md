@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：076 已完成（单轮辅助 LLM 调用全收归 `llmExtract`/`llmExtractWithMeta` 并统一 `classifyLlmExtractError`，关闭 G-025～G-026）；准备进入 077。
+- 当前批次：077 已完成（`fast-gate` 与 `companion test` 补齐三项生成物检查、`conversation-font` 纳管生成投影、`markdown-export` 纯度解耦与 `project-dir` 三份路径比较去重，关闭 G-027）；准备进入 078。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,26 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 077 构建与质量门收敛、`conversation-font` 纳管、`markdown-export` 纯度解耦与路径去重（G-027）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- `scripts/fast-gate.sh`、`scripts/tests/fast-gate-contract.mjs` 与 `fast-gate-contract.test.mjs` 补齐 `node companion/scripts/generate-meeting-mp4.mjs --check`（含删除负例）；`companion/package.json` `test` 脚本同步补齐全部三项生成物 `--check`（G-027）。
+- `companion/scripts/generate-client-contracts.mjs` 纳管 `conversation-font.ts` 投影至 `chrome-extension/src/shared/conversation-font.ts`；`sidepanel/utils/conversation-font.ts` 删除重复逻辑，只保留浏览器 CSS 变量 helper。
+- 拆分零 IO 纯模块 `companion/src/obsidian/template-apply.ts`（`vault-templates.ts` 透出复用），`threads/markdown-export.ts` 改导入该纯模块，彻底断开运行期 `fs`/`config` 依赖。
+- 提取 `companion/src/capability/project-dir-paths.ts`（`pathsEqual`/`pathInside`），消除 `project-dir-migration.ts`、`project-directory-service.ts`、`project-directory-activity.ts`、`handlers/project-directory.ts` 中的 3+2 份重复函数。
+
+| 前后对比 | 077 前 | 077 后 |
+| --- | --- | --- |
+| 生成物检查门禁 | `fast-gate` 漏 `meeting-mp4`，`companion test` 漏 `client-contracts` 与 `meeting-mp4` | 两入口均覆盖全部三项生成物 `--check` 且带删除负例 |
+| `conversation-font` 与 `project-dir` 路径 | 跨包手拷 1 份；路径比较/包含共 5 份重复 | 纳入生成投影；统一 `capability/project-dir-paths.ts` |
+| `markdown-export.ts` 纯度 | 声明纯函数却导入含 `fs`/`config` 的 `vault-templates.ts` | 导入零 IO 的 `obsidian/template-apply.ts` |
+
+Deletion Test（已执行）：
+- `fast-gate-contract.test.mjs` 42/42 通过（删除 `generate-meeting-mp4.mjs --check` 立即失败）；`norm-gates-purity-077.test.ts` 锁定 `markdown-export`/`template-apply` 无 `fs`/`config` 与 `project-dir` 零重复，故意违规全部拦住。
 
 ### 076 辅助文本 LLM 调用全收归 `llmExtract` 与错误分类统一（G-025～G-026）
 
@@ -262,7 +282,7 @@ exit=1
 | G-024 | 7 条停止线程路径清理矩阵严重走样 | 确认台漏停 loop/PTY、`worker.pause` 漏清 tab lease/Board、非 WS `chat.abort` 漏 shell、`fleet.stop_all`/`worker_cancel` 漏 PTY/shell（`ws.close` 不清队列经核实为 #306 刻意契约） | 已修复（075） |
 | G-025 | 4 个辅助 LLM 调用漏接 `#968` 低思考档位且技能精排不可取消 | 标题/技能精排/Fleet 评估直调 `provider.complete()` 继承主模型 `high` 在 8–15s 超时 | 已修复（076） |
 | G-026 | `meeting-assist.ts` 吞掉模型 401/408/502/503/504 归类 | 统一回落 `assist_failed`，丢失超时与不可用诊断 | 已修复（076） |
-| G-027 | `fast-gate.sh` 与 `companion test` 漏检 `generate-meeting-mp4.mjs --check` | 修改 MP4 导出器后生成物漂移仍能绿过 `fast-gate` | 待处理（077） |
+| G-027 | `fast-gate.sh` 与 `companion test` 漏检 `generate-meeting-mp4.mjs --check` | 修改 MP4 导出器后生成物漂移仍能绿过 `fast-gate` | 已修复（077） |
 | G-028 | `file.upload` 在检查线程状态前解析/调视觉，暂停或取消还落盘 `❌` 助手消息 | `thrGate` 位于解析/视觉之后，取消也调用持久化 `uploadError` | 待处理（078） |
 | G-029 | `file.upload` / `chat.regenerate` 丢弃 `llm_override` 与 `context_refs` | 仅 `chat.create` 读取并装配 | 待处理（078） |
 | G-030 | `ImmediateSave` 无超时，丢包或快照不匹配永久锁死所有设置保存 | `status: "accepted"` 无定时器回收，阻塞 `saveBlocked` 至断连 | 待处理（079） |
