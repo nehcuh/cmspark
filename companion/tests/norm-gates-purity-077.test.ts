@@ -57,10 +57,12 @@ test("Batch 077 Architecture Guard + Deletion Test negative checks", () => {
   assert.ok(validatePureMarkdownExport(mdSrc.replace("template-apply", "vault-templates"), tplSrc).length > 0)
   assert.ok(validatePureMarkdownExport(mdSrc, 'import * as fs from "node:fs"\n' + tplSrc).length > 0)
 
+  const capDir = repoPath("companion/src/capability")
   const dirFiles: Array<[string, string]> = [
-    ["project-dir-migration.ts", fs.readFileSync(repoPath("companion/src/capability/project-dir-migration.ts"), "utf8")],
-    ["project-directory-service.ts", fs.readFileSync(repoPath("companion/src/capability/project-directory-service.ts"), "utf8")],
-    ["project-directory-activity.ts", fs.readFileSync(repoPath("companion/src/capability/project-directory-activity.ts"), "utf8")],
+    ...fs
+      .readdirSync(capDir)
+      .filter((f) => f.startsWith("project-dir") && f.endsWith(".ts") && f !== "project-dir-paths.ts")
+      .map((f): [string, string] => [f, fs.readFileSync(path.join(capDir, f), "utf8")]),
     ["handlers/project-directory.ts", fs.readFileSync(repoPath("companion/src/message-router/handlers/project-directory.ts"), "utf8")],
   ]
   assert.deepEqual(validateProjectDirPathDedup(dirFiles), [])

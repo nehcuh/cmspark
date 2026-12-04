@@ -138,8 +138,15 @@ function validateSettingsSaveGuards(slideoutSrc: string, codingSrc: string, conf
   if (codingSrc.includes('type: "BEGIN_IMMEDIATE_SAVE"')) {
     errs.push("CodingAgentPanel.tsx must not inline BEGIN_IMMEDIATE_SAVE dispatch")
   }
-  if (!slideoutSrc.includes("pendingSettingsSaveId") || !slideoutSrc.includes("inFlightImmediateSaveId")) {
-    errs.push("SettingsSlideout.tsx must guard both pendingSettingsSaveId and inFlightImmediateSaveId with watchdogs")
+  const pendingIdx = slideoutSrc.indexOf("const pendingSettingsSaveId =")
+  const pendingSlice = pendingIdx >= 0 ? slideoutSrc.slice(pendingIdx, pendingIdx + 600) : ""
+  if (!pendingSlice.includes("scheduleSaveWatchdog(") || !pendingSlice.includes('type: "SETTINGS_SAVE_UNKNOWN"')) {
+    errs.push("SettingsSlideout.tsx must wire pendingSettingsSaveId to scheduleSaveWatchdog + SETTINGS_SAVE_UNKNOWN")
+  }
+  const immediateIdx = slideoutSrc.indexOf("const inFlightImmediateSaveId =")
+  const immediateSlice = immediateIdx >= 0 ? slideoutSrc.slice(immediateIdx, immediateIdx + 450) : ""
+  if (!immediateSlice.includes("scheduleSaveWatchdog(") || !immediateSlice.includes('type: "SETTINGS_SAVE_UNKNOWN"')) {
+    errs.push("SettingsSlideout.tsx must wire inFlightImmediateSaveId to scheduleSaveWatchdog + SETTINGS_SAVE_UNKNOWN")
   }
   // Check voice receipt mismatch paths clear pending refs + state
   const mismatchMatches = slideoutSrc.match(/VOICE_SAVE_RECEIPT_MISMATCH/g) || []

@@ -1,6 +1,5 @@
 import * as fs from "node:fs"
 import { pathInside } from "./project-dir-paths"
-import * as path from "node:path"
 import { ptyMigrationSnapshot } from "../pty/session"
 import { desktopWorkspaceMigrationActivity, type DirectoryActivity } from "../desktop/workspace-activity"
 

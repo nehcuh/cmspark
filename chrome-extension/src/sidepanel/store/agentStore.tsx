@@ -16,6 +16,7 @@ import { reduceComputerTaskEvent } from "../utils/computer-utils"
 import type { KnowledgeDraftSuggestion } from "../utils/knowledge-preview"
 import { normalizeDocumentWarning } from "../utils/document-warning"
 import { acknowledgeSettingsSubmission, compareSettingsRevisions, createSettingsDraft, editSettingsDraft, receiveSettingsSnapshot, resolveSettingsConflict, type SettingsDraft, type SettingsSubmission } from "../utils/settings-draft"
+import { isImmediateSaveInFlight } from "../utils/settings-save-guard"
 import { pruneCodingSessionCache, codingSessionMembership } from "../utils/coding-session-cache"
 import { parseCodingHistory, type CodingHistory } from "../coding-handoff/history"
 import type { ConversationFontSize } from "../utils/conversation-font"
@@ -937,15 +938,11 @@ export function isPanelOriginUserMessage(message: {
   return !!clientId && isTempUserMessageId(clientId, tid)
 }
 
-function immediateInFlight(save: ImmediateSave | null): boolean {
-  return !!save && (save.status === "sending" || save.status === "accepted")
-}
-
 /** A dropped connection fails each in-flight save on its own. Matching an error id never does this. */
 function savesAfterConnectionDrop(state: AgentState): Pick<AgentState, "settingsSave" | "immediateSave"> {
   return {
     settingsSave: state.settingsSave.pending ? { status: "unknown", pending: null } : state.settingsSave,
-    immediateSave: immediateInFlight(state.immediateSave)
+    immediateSave: isImmediateSaveInFlight(state.immediateSave)
       ? { ...state.immediateSave!, status: "unknown", error: "连接已断开，这次设置还没有被确认", matchedRevision: null, conflict: false }
       : state.immediateSave,
   }
@@ -1197,7 +1194,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         settingsSave = { status, pending: null }
       }
       let immediateSave = state.immediateSave
-      if (immediateSave && action.id && action.id === immediateSave.id && immediateInFlight(immediateSave)) {
+      if (immediateSave && action.id && action.id === immediateSave.id && isImmediateSaveInFlight(immediateSave)) {
         immediateSave = action.conflict
           ? { ...immediateSave, conflict: true }
           : { ...immediateSave, matchedRevision: revision ?? immediateSave.matchedRevision }
@@ -1226,7 +1223,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           ...state, settingsSave: { status: "pending", pending: action.submission },
         }
     case "BEGIN_IMMEDIATE_SAVE":
-      if (immediateInFlight(state.immediateSave) || state.connectionState !== "connected" ||
+      if (isImmediateSaveInFlight(state.immediateSave) || state.connectionState !== "connected" ||
         !state.configRevision || state.configRevision !== action.revision) return state
       return { ...state, immediateSave: {
         id: action.id, baseRevision: action.revision, patch: action.patch, status: "sending",
@@ -1242,7 +1239,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       }
     case "SETTINGS_SAVE_UNKNOWN": {
       const error = action.error || "这次设置没有被确认"
-      const immediateSave = state.immediateSave && state.immediateSave.id === action.id && immediateInFlight(state.immediateSave)
+      const immediateSave = state.immediateSave && state.immediateSave.id === action.id && isImmediateSaveInFlight(state.immediateSave)
         ? { ...state.immediateSave, status: "unknown" as const, error, matchedRevision: null, conflict: false }
         : state.immediateSave
       if (state.settingsSave.pending?.id !== action.id) return { ...state, immediateSave }

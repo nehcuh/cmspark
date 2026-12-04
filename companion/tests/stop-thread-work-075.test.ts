@@ -74,4 +74,42 @@ test("Batch 075 Architecture Guard + Deletion Test negative checks for stopThrea
   assert.ok(validateStopThreadWorkDelegation(routerSrc, confirmSrc.replace("stopThreadWork(", "legacyStop("), dispatchSrc, lifecycleSrc).length > 0)
   assert.ok(validateStopThreadWorkDelegation(routerSrc, confirmSrc, dispatchSrc.replace("stopThreadWork(", "legacyStop("), lifecycleSrc).length > 0)
   assert.ok(validateStopThreadWorkDelegation(routerSrc, confirmSrc, dispatchSrc, lifecycleSrc.replace("flipAllComputerTaskAborts()", "flipAllComputerTaskAborts(); abortShellRunsForThread(tid)")).length > 0)
+
+  // Review #1: confirm-response & companion-dispatch must statically import stopThreadWork (no await import before #307 sync abort)
+  assert.equal(confirmSrc.includes('await import("../threads/stop-thread-work")'), false)
+  assert.equal(dispatchSrc.includes('await import("../threads/stop-thread-work")'), false)
+})
+
+test("Review #1/#2: stopThreadWork clears nextRun synchronously before first await and honors injected deps", async () => {
+  _resetRunQueuesForTests()
+  const tid = "thr-stop-sync-075"
+  __testSetLlmActiveForTests(tid, true)
+  enqueueNextRun(tid, "must-clear-sync")
+
+  let injectedRejectWorker = 0
+  let injectedRejectThread = 0
+  const promise = stopThreadWork(tid, {
+    reason: "stop_thread",
+    deps: {
+      securityConfirmations: {
+        rejectForWorker: () => {
+          injectedRejectWorker++
+          return 2
+        },
+      },
+      rejectPendingForThread: () => {
+        injectedRejectThread++
+        return 3
+      },
+      hasPendingForTab: () => false,
+      rejectPendingForTab: () => 0,
+    },
+  })
+  // Synchronously (before awaiting!) nextRun must already be cleared (#307).
+  assert.equal(peekNextRunCount(tid), 0, "nextRun must be cleared synchronously before first await")
+  const report = await promise
+  assert.equal(report.confirmsRejected, 2)
+  assert.equal(report.rejectedPending, 3)
+  assert.equal(injectedRejectWorker, 1)
+  assert.equal(injectedRejectThread, 1)
 })

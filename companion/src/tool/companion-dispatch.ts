@@ -15,6 +15,7 @@ import os from "os"
 import { getConfig } from "../config"
 import { securityPolicy } from "../security-policy"
 import { logger } from "../logger"
+import { stopThreadWork } from "../threads/stop-thread-work"
 import { checkHighRiskExecution } from "../security"
 import { packApplyErrorCode } from "../packs/pack-apply-error"
 import { APP_TOKEN_PATTERN, type AppEntry } from "../apps/types"
@@ -1139,7 +1140,6 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           }
         }
       }
-      const { stopThreadWork } = await import("../threads/stop-thread-work")
       const report = await stopThreadWork(String(wid), {
         threadManager,
         reason: "worker_cancel",

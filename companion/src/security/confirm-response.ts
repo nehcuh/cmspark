@@ -8,6 +8,7 @@
 
 import type { WebSocket } from "ws"
 import { logger } from "../logger"
+import { stopThreadWork } from "../threads/stop-thread-work"
 import type { SecurityConfirmationManager } from "../security-confirmation"
 import type { ThreadManager } from "../threads/thread-manager"
 import { getThreadApprovals } from "../host-use/thread-approvals"
@@ -181,12 +182,17 @@ export async function handleSecurityConfirmationResponse(
       clientStopThreadId
     if (stopTarget) {
       try {
-        const { stopThreadWork } = await import("../threads/stop-thread-work")
         const report = await stopThreadWork(stopTarget, {
           threadManager: getThreadManager() as ThreadManager | null,
           reason: "stop_thread",
           pendingReason: `stop_thread:${confirmationId}`,
           leaseReason: `stop_thread:${confirmationId}`,
+          deps: {
+            securityConfirmations,
+            rejectPendingForThread,
+            hasPendingForTab,
+            rejectPendingForTab,
+          },
         })
         logger.info("security.confirmation.stop_thread", {
           confirmation_id: confirmationId,

@@ -1213,6 +1213,7 @@ async function dispatchMessage(
         // an asynchronous abandon/lease/PTY cleanup from the previous owner.
         controller.abort()
         nativeStopCleanup = (async () => {
+          try { const { cancelFleetFollowup } = require("./orchestrator/fleet-continuity") as typeof import("./orchestrator/fleet-continuity"); cancelFleetFollowup(services.threadManager, rest.thread_id) } catch { /* best effort */ }
           try { const { markLoopStoppedByUser } = require("./loop/loop-kernel") as typeof import("./loop/loop-kernel"); markLoopStoppedByUser(services.threadManager, rest.thread_id, "desktop.chat.stop") } catch { /* same best-effort cleanup as chat.abort */ }
           try { const { abandonWorkerIntents } = require("./board") as typeof import("./board"); await abandonWorkerIntents(services.threadManager, rest.thread_id, { reason: "desktop.chat.stop", current: nativeRunCurrent }) } catch { /* cleanup must still continue */ }
           if (!nativeRunCurrent()) return
@@ -1225,6 +1226,8 @@ async function dispatchMessage(
           } catch { /* retain the original cleanup ordering */ }
           if (!nativeRunCurrent()) return
           try { const { killPtyByThreadId } = require("./pty/session") as typeof import("./pty/session"); killPtyByThreadId(rest.thread_id) } catch { /* best effort */ }
+          if (!nativeRunCurrent()) return
+          try { const { abortShellRunsForThread } = require("./capability/shell") as typeof import("./capability/shell"); abortShellRunsForThread(rest.thread_id) } catch { /* best effort */ }
         })().finally(() => { if (nativeRunCurrent()) abortThreadChat(rest.thread_id, { clearQueue: true }) })
         return true
       }
@@ -1276,6 +1279,7 @@ async function dispatchMessage(
           rest.message,
           currentHostname,
           undefined, rest.chat_context?.automatic_knowledge !== false,
+          controller.signal,
         )
 
         assertNativeCurrent()
@@ -1294,14 +1298,16 @@ async function dispatchMessage(
 
         // For auto mode, notify about auto-matched skills
         if (skillMode === "auto" && rest.chat_context?.skill_ids === undefined) {
-          const matched = await services.skillEngine.matchSkills(rest.message)
+          const matched = await services.skillEngine.matchSkills(rest.message, controller.signal)
           assertNativeCurrent()
-          const domainMatches = matched.filter(m => m.confidence >= 20)
-          if (domainMatches.length > 0) {
-            session.sendToExtension({
-              type: "skill.auto_matched",
-              skills: domainMatches,
-            })
+          if (!controller.signal.aborted) {
+            const domainMatches = matched.filter(m => m.confidence >= 20)
+            if (domainMatches.length > 0) {
+              session.sendToExtension({
+                type: "skill.auto_matched",
+                skills: domainMatches,
+              })
+            }
           }
         }
 
@@ -1750,7 +1756,8 @@ async function dispatchMessage(
       {
         const thrGate = gateChatThread(services.threadManager, thread_id, "upload")
         if (!thrGate.ok) {
-          return uploadError(thrGate.error, { persistError: false })
+          uploadError(thrGate.error, { persistError: false })
+          return thrGate.response
         }
       }
       // The slot was claimed at entry (TOCTOU fix); only the multi-agent LLM
@@ -1893,6 +1900,7 @@ async function dispatchMessage(
           userMessage,
           uploadHostname,
           undefined, rest.chat_context?.automatic_knowledge !== false,
+          uploadController.signal,
         )
         const resolvedKnowledgeIds = rest.chat_context?.automatic_knowledge === false
           ? rest.chat_context.knowledge_ids || [] : services.skillEngine.resolveKnowledgeIdsForThread(
@@ -2192,6 +2200,22 @@ async function dispatchMessage(
         existing.abort()
         await drainThreadOnSupersede(thread_id, `chat.regenerate.supersede:${thread_id}`)
       }
+      if (!isCurrentRunGeneration(thread_id, myGeneration) || controller.signal.aborted) {
+        finishThreadRun(thread_id, myGeneration, controller)
+        return null
+      }
+      if (messages[idx].role === "user") {
+        // Recompute deleteFromId from fresh post-drain messages so any partial
+        // assistant/tool reply flushed during drain is truncated cleanly.
+        const freshMessages = threadManager.getMessages(thread_id)
+        const freshIdx = freshMessages.findIndex(m => m.id === message_id)
+        if (freshIdx < 0) {
+          finishThreadRun(thread_id, myGeneration, controller)
+          return { type: "error", error: "Message not found" }
+        }
+        const freshNextIdx = freshMessages.findIndex((m, i) => i > freshIdx && m.role === "assistant")
+        deleteFromId = freshNextIdx >= 0 ? freshMessages[freshNextIdx].id : ""
+      }
 
       if (pendingUserEditSpliced !== undefined) {
         threadManager.updateMessage(thread_id, message_id, { content: pendingUserEditSpliced })
@@ -2243,6 +2267,7 @@ async function dispatchMessage(
           userMsg.content,
           currentHostname,
           undefined, rest.chat_context?.automatic_knowledge !== false,
+          controller.signal,
         )
 
         // Resolve knowledge IDs based on mode (#273 Wave A: query 打分 + 智能匹配开关)
@@ -2260,10 +2285,12 @@ async function dispatchMessage(
 
         // For auto mode, notify about auto-matched skills
         if (skillMode === "auto" && rest.chat_context?.skill_ids === undefined) {
-          const matched = await services.skillEngine.matchSkills(userMsg.content)
-          const domainMatches = matched.filter(m => m.confidence >= 20)
-          if (domainMatches.length > 0) {
-            session.sendToExtension({ type: "skill.auto_matched", skills: domainMatches })
+          const matched = await services.skillEngine.matchSkills(userMsg.content, controller.signal)
+          if (!controller.signal.aborted) {
+            const domainMatches = matched.filter(m => m.confidence >= 20)
+            if (domainMatches.length > 0) {
+              session.sendToExtension({ type: "skill.auto_matched", skills: domainMatches })
+            }
           }
         }
 
@@ -4431,8 +4458,6 @@ async function dispatchMessage(
           ? rest.parent_thread_id
           : null
       const { listWorkers } = await import("./orchestrator/spawn")
-      const { releaseLeasesForThreadPendingAware } = await import("./orchestrator/tab-lease")
-      const { securityConfirmations } = await import("./security/companion-confirmations")
       let targets: any[] = []
       // Precedence: run scope > parent scope > process-wide residual cleanup.
       if (runId) {

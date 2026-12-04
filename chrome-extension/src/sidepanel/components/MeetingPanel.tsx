@@ -923,6 +923,8 @@ export function MeetingPanel(props: {
 
   useEffect(() => {
     if (!pendingGenerate) return
+    const baselineRevision = minutesDetailsRef.current?.revision ?? null
+    const baselineGeneratedAt = minutesDetailsRef.current?.generated_at ?? null
     const t = setTimeout(() => {
       minutesRequestRef.current = null
       setPendingGenerate(false)
@@ -933,7 +935,12 @@ export function MeetingPanel(props: {
       if (id && companionConnectedRef.current) {
         void persistenceRef.current.request(id, "meeting.get", "meeting.get_result").then((saved: any) => {
           if (!mountedRef.current || meetingIdRef.current !== id) return
-          if (saved?.minutes?.raw_md) {
+          const savedRev = saved?.minutes?.revision ?? null
+          const savedGenAt = saved?.minutes?.generated_at ?? null
+          const hasFreshMinutes = Boolean(saved?.minutes?.raw_md) && (
+            savedRev !== baselineRevision || savedGenAt !== baselineGeneratedAt
+          )
+          if (hasFreshMinutes) {
             applySavedMeeting(saved)
             setError("")
           }

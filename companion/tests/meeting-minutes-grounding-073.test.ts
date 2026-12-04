@@ -193,12 +193,12 @@ test("G-015/G-018: failed regeneration on meeting with prior minutes keeps statu
 function validateMinutesRecoveryArchitecture(meetingPanelSrc: string, meetingMinutesSrc: string, meetingStoreSrc: string): string[] {
   const errs: string[] = []
   const watchdogIdx = meetingPanelSrc.lastIndexOf("MEETING_MINUTES_WATCHDOG_MS")
-  const watchdogBlock = watchdogIdx >= 0 ? meetingPanelSrc.slice(Math.max(0, watchdogIdx - 950), watchdogIdx + 80) : ""
+  const watchdogBlock = watchdogIdx >= 0 ? meetingPanelSrc.slice(Math.max(0, watchdogIdx - 1400), watchdogIdx + 80) : ""
   if (!watchdogBlock.includes("minutesRequestRef.current = null")) {
     errs.push("MeetingPanel watchdog must clear minutesRequestRef.current = null on timeout")
   }
-  if (!watchdogBlock.includes("persistenceRef.current.request(") || !watchdogBlock.includes('"meeting.get_result"') || !watchdogBlock.includes("applySavedMeeting(")) {
-    errs.push("MeetingPanel watchdog must reconcile saved minutes via persistenceRef.current.request(..., 'meeting.get', 'meeting.get_result') and applySavedMeeting")
+  if (!watchdogBlock.includes("persistenceRef.current.request(") || !watchdogBlock.includes('"meeting.get_result"') || !watchdogBlock.includes("applySavedMeeting(") || !watchdogBlock.includes("baselineRevision")) {
+    errs.push("MeetingPanel watchdog must reconcile only fresh saved minutes via persistenceRef.current.request(..., 'meeting.get', 'meeting.get_result') and applySavedMeeting")
   }
   if (/if\s*\(\s*referenceNotes\s*\|\|\s*evidence\.length\s*\)\s*\{\s*\n?\s*const contextWindow/.test(meetingMinutesSrc)) {
     errs.push("meeting-minutes context_window check must also cover pure transcripts")

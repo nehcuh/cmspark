@@ -615,32 +615,29 @@ export function SettingsSlideout() {
 
   useEffect(() => {
     if (!enginePending) return
-    const timer = window.setTimeout(() => {
+    return scheduleSaveWatchdog(() => {
       engineSaveRef.current = null
       setEnginePending(false)
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: "听写引擎切换结果未知，请核对当前配置。" })
-    }, 15000)
-    return () => window.clearTimeout(timer)
+    }, SETTINGS_SAVE_TIMEOUT_MS)
   }, [enginePending, dispatch])
 
   useEffect(() => {
     if (!voicePrefsPending) return
-    const timer = window.setTimeout(() => {
+    return scheduleSaveWatchdog(() => {
       voicePrefsRef.current = null
       setVoicePrefsPending(false)
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: "本机听写设置保存结果未知，草稿已保留。" })
-    }, 15000)
-    return () => window.clearTimeout(timer)
+    }, SETTINGS_SAVE_TIMEOUT_MS)
   }, [voicePrefsPending, dispatch])
 
   useEffect(() => {
     if (!externalPending) return
-    const timer = window.setTimeout(() => {
+    return scheduleSaveWatchdog(() => {
       externalSaveRef.current = null
       setExternalPending(false)
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: "保存结果未知，草稿已保留。请核对当前配置后重试。" })
-    }, 15000)
-    return () => window.clearTimeout(timer)
+    }, SETTINGS_SAVE_TIMEOUT_MS)
   }, [externalPending, dispatch])
 
   const immediateSave = state.immediateSave

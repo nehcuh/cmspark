@@ -1,4 +1,3 @@
-import * as path from "node:path"
 import type { ThreadManager } from "../../threads/thread-manager"
 import type { SecurityConfirmationDetails, SecurityConfirmationDecision } from "../../security-confirmation"
 import { MigrationError, type ThreadRootChange } from "../../capability/project-dir-migration"

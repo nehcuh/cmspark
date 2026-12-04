@@ -40,6 +40,13 @@ export interface StopThreadWorkOptions {
   killPty?: boolean
   /** Default true: abort in-flight shell_exec process trees owned by this thread. */
   abortShell?: boolean
+  /** Optional injected dependencies (e.g. scoped SecurityConfirmationManager or test hooks). */
+  deps?: {
+    securityConfirmations?: { rejectForWorker(workerId: string, reason?: "denied" | "disconnect"): number }
+    rejectPendingForThread?: (threadId: string, reason: string) => number
+    hasPendingForTab?: (tabId: number, holderThreadId: string) => boolean
+    rejectPendingForTab?: (tabId: number, holderThreadId: string, reason: string) => number
+  }
 }
 
 export interface StopThreadWorkReport {
@@ -114,18 +121,26 @@ export async function stopThreadWork(
   let leasesDrained = 0
   if (opts.releaseToolsAndLeases !== false) {
     try {
-      const { securityConfirmations } = await import("../security/companion-confirmations")
-      confirmsRejected = securityConfirmations.rejectForWorker(threadId, "denied")
+      const confirms =
+        opts.deps?.securityConfirmations ??
+        (await import("../security/companion-confirmations")).securityConfirmations
+      confirmsRejected = confirms.rejectForWorker(threadId, "denied")
     } catch {
       /* best-effort */
     }
     try {
-      const { rejectPendingForThread, hasPendingForTab, rejectPendingForTab } = await import("../ws/tool-forward")
-      rejectedPending = rejectPendingForThread(threadId, pendingReason)
+      const toolForward =
+        opts.deps?.rejectPendingForThread && opts.deps?.hasPendingForTab && opts.deps?.rejectPendingForTab
+          ? null
+          : await import("../ws/tool-forward")
+      const rejectThread = opts.deps?.rejectPendingForThread ?? toolForward!.rejectPendingForThread
+      const hasTab = opts.deps?.hasPendingForTab ?? toolForward!.hasPendingForTab
+      const rejectTab = opts.deps?.rejectPendingForTab ?? toolForward!.rejectPendingForTab
+      rejectedPending = rejectThread(threadId, pendingReason)
       const { releaseLeasesForThreadPendingAware } = await import("../orchestrator/tab-lease")
       const leaseRes = releaseLeasesForThreadPendingAware(threadId, leaseReason, {
-        hasPendingForTab,
-        rejectPendingForTab,
+        hasPendingForTab: hasTab,
+        rejectPendingForTab: rejectTab,
       })
       leasesReleased = leaseRes.released
       leasesDrained = leaseRes.drained
