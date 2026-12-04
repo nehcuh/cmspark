@@ -4,9 +4,9 @@ GitHub: #935
 
 ## 当前状态
 
-- 治理基线：`48abbdf9`；070 实际代码基线：`6244e9e9`；隔离分支：`chore/architecture-governance-070`。
-- 既有治理：保留 001–069 批结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT 和依赖环门。
-- 当前批次：070（本轮编号）— 共享发布 fast-gate 已完成并本地验证；完整发布资产图与上传闭包按任务池后续处理。
+- 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
+- 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
+- 当前批次：071 准备就绪（已完成 v1.14.6 全仓摸底与前 15 项重排，聚焦「对话框被占」与「会议纪要/录制不稳定」）。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -128,12 +128,44 @@ exit=1
 | G-004 | 外部 ASR 重复/乱序音频块会被静默写入 | `chunk({seq,pcm})` 不读取 seq；`end` 不核 totalSeq | 已修复 #963 |
 | G-005 | 桌面授权可能因 headers 仅顺序不同而错误失效 | 比较 `modelRecipient` 与 desktop `routeIdentity` 序列化 | 已修复 #963 |
 | G-006 | UI 规范检查在真实违规文件上仍为绿 | BoardPanel 裸色/9px，但 SCOPE 不含该文件 | 已修复 #964 |
+| G-007 | 快速对话切到会议窗口后持续占用侧栏输入框 | 打开快聊占租后点「会议」或收到 `shell.meeting`，`showMeetingDesk(true)` 不释租 | 待处理（071） |
+| G-008 | 从快聊点「打开侧栏」后侧栏输入框被占用锁死 | 快聊调用 `/api/operate` 开侧栏前不释租，用户落入只读侧栏 | 待处理（071） |
+| G-009 | 共享 `sseClients` 致关闭快聊不清租且关壳误杀会议窗 | 同开 `MiniMeetingWindow` 与 `MiniQuickChatWindow` 时关快聊 `sseClients.size===1` 不触发清租，`hideSummonerWebShell` 广播 `shell.close` 误关会议 | 待处理（071） |
+| G-010 | `/api/lease` 与 `/api/lease/release` 缺 CAS 重试，并发易失败 | 服务端路由手写单次 `get+claim/release`，未复用 `claimOverlayLeaseCas`/`releaseOverlayLeaseCas` | 待处理（071） |
+| G-011 | 侧栏断连残留 `overlayStandby`/L2 锁且 `APPLY_COMPOSER_LEASE` 不核 `threadId` | `SET_CONNECTION("disconnected")` 未清 `overlayStandby`/`computerTask`/`pendingSecurityConfirmations`；切换线程同批到达的 lease 可错写新线程 | 待处理（071） |
+| G-012 | 侧栏无「收回输入权」入口与建连租约同步 | 漏收广播或切到被占线程后 textarea 禁用无恢复路径 | 待处理（071） |
+| G-013 | `#977` 后工作台桌面会议留帧 100% 失败 | `meeting-panel-continuous.ts` 改用 `meetingDirectoryStore` 不写 IndexedDB `rows`，`saveMeetingFrame` 查不到行在第 1 帧返回 `closed` 致 `unavailable` | 待处理（072） |
+| G-014 | SidePanel 纪要 watchdog 超时后 `confirmMinutes` 永久失效且不核对已存纪要 | 190s watchdog 清了 `pendingGenerate`/`busy` 却未清 `minutesRequestRef.current` | 待处理（073） |
+| G-015 | Companion 重启后卡死的 `generating` 会议永不恢复 | `reconcileStaleRecordings` 只恢复 `recording`，忽略 `generating` | 待处理（073） |
+| G-016 | 参考笔记纪要拿未校对 `raw` 核验且纯转写漏上下文长度检查 | `meeting-minutes.ts` 对校对后纪要仍传 `raw` 核验；纯转写跳过 token 预检直撞模型报错 | 待处理（073） |
+| G-017 | 视觉纪要 JSON `frameNumber:null` 误判失败、短中文引文 `<8` 字硬截断跨路径不一致 | LLM 返回可选字段 `null` 被 `in row` 拒绝；短中文结论被丢弃致 `invalid_minutes_evidence` | 待处理（073） |
+| G-018 | 生成纪要覆盖转写正文时丢弃说话人与时间戳元数据 | `meeting-handlers.ts` 写裸 `{text, source:"user_edit"}` 未保留结构 | 待处理（073） |
+| G-019 | 工作台连续采集遇瞬时断连 0ms 立即死亡，绕过 5s 宽限 | `meeting-runtime-channel.ts` 在首个非 connected 帧直接 `closed=true; onLost()` | 待处理（074） |
+| G-020 | Summoner `releaseServerRecording` 必撞 `resource_conflict` 锁 STT 槽 30s | 未先发 `voice.stt.abort(queue_contract:1)` 直接调 `/api/meeting/end` | 待处理（074） |
+| G-021 | `acceptMeetingVideo` 错误字段失配且全局单槽视频上传跨窗互踩 | 返回 `{error}` 而前端读 `msg.message`；单槽 `this.video` 会截断另一窗口录制 | 待处理（074） |
+| G-022 | `chat.aborted(stopped:false)` 致侧栏 `threadBusy` 永久卡死 | `conversation-stream.ts` 跳清 `threadBusyById` 却清了 `isProcessing`，停止键与附件永锁 | 待处理（075） |
+| G-023 | 后台线程 `file.uploaded` 无条件清空当前活跃线程附件芯片 | `composerUploadClearSeq` 未限定 `legacyOwner === activeThreadId` | 待处理（075） |
+| G-024 | 7 条停止线程路径清理矩阵严重走样 | 确认台漏停 loop/PTY、`worker.pause` 漏清 tab lease/Board、`ws.close` 漏 `clearQueue`、非 WS `chat.abort` 漏 shell/computer | 待处理（075） |
+| G-025 | 4 个辅助 LLM 调用漏接 `#968` 低思考档位且技能精排不可取消 | 标题/技能精排/Fleet 评估直调 `provider.complete()` 继承主模型 `high` 在 8–15s 超时 | 待处理（076） |
+| G-026 | `meeting-assist.ts` 吞掉模型 401/408/502/503/504 归类 | 统一回落 `assist_failed`，丢失超时与不可用诊断 | 待处理（076） |
+| G-027 | `fast-gate.sh` 与 `companion test` 漏检 `generate-meeting-mp4.mjs --check` | 修改 MP4 导出器后生成物漂移仍能绿过 `fast-gate` | 待处理（077） |
+| G-028 | `file.upload` 在检查线程状态前解析/调视觉，暂停或取消还落盘 `❌` 助手消息 | `thrGate` 位于解析/视觉之后，取消也调用持久化 `uploadError` | 待处理（078） |
+| G-029 | `file.upload` / `chat.regenerate` 丢弃 `llm_override` 与 `context_refs` | 仅 `chat.create` 读取并装配 | 待处理（078） |
+| G-030 | `ImmediateSave` 无超时，丢包或快照不匹配永久锁死所有设置保存 | `status: "accepted"` 无定时器回收，阻塞 `saveBlocked` 至断连 | 待处理（079） |
+| G-031 | 主 `handleSave(false)` 仅改主配置时无超时 | 15s 定时器只在 `footerWaiting` 为真时启用 | 待处理（079） |
+| G-032 | 语音保存回执不匹配不立即释放 pending，锁按钮 15s | 报错后未清 `pendingRef` / `set*Pending(false)` | 待处理（079） |
+| G-033 | 原生确认 `resources.ts` 投递失败干等 45s，`mcp-save.ts` 忽略 `send()` 返回值且缺 `purpose` | 5 份确认票据处理走样，4 份未 canonicalize JSON | 待处理（080） |
+| G-034 | ACP 非原生会话启动取消遗漏终态历史或留幽灵 `running` | 14 处散落 `state = "closed"`，2 处漏调 `emitTerminal`/`noteHistory` 或漏设 `closed` | 待处理（081） |
+| G-035 | `BOARD_HOST_INVALID` 声明 `recoverable:false` 却注册为 `recoverable`，7 复合码漏注 | 子串启发式可能把失败安全拒绝静默降级为可重试 | 待处理（082） |
+| G-036 | `WindowsMini` 缺串行队列；Mini 纪要渲染未掩码 `〔...〕` 致引文断链 | 并发热键/切换竞态；含 `*`/`_`/`[` 引文被 `renderMd` 改写后匹配不到原文 | 待处理（084） |
 
 ## 待确认
 
 - 是否让 Release 自动等待并上传六平台全部资产；先实现可验证资产图，不贸然改变发布时机。
 - release-guard 对 untracked 构建输入的白名单策略。
 - 公开聊天协议增加 run/generation ID 的字段形状与旧兼容删除版本。
+- `PATH_ESCAPE` 是否从 `recoverable` 升级为 `non_recoverable`（涉及已有对外错误语义与回归断言）。
+- Workbench 麦克风会议是否默认开启 `save_recording: true` 及 Windows SAPI 支持（涉及用户可见产品行为变更）。
 - 任何删功能、数据迁移、新依赖或新技术方案。
 
 ## 最终交付核对

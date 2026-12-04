@@ -1,84 +1,83 @@
 # 架构熵治理任务池
 
 GitHub: #935
-基线: `48abbdf9`（2026-11-30）
+上轮基线: `48abbdf9`（2026-11-30，v1.13.3，第 069–070 批）
+本轮基线: `95729fe2`（2026-12-04，v1.14.6，第 071 批起）
 
-本池接续既有 001–068 批治理，不重复包装已完成事项。优先级综合近 60 天热点、独立实现份数、已发生走样和迁移风险；只有两份且未走样的语义仅记录，不实施。
+本池接续既有 001–070 批与 #962–#983，不重复包装已完成事项。本轮直面实际痛点（小功能反复出错、会议纪要/录制不稳定、对话框被占），按「热点程度 × 份数 × 各份已经走样 ÷ 风险」重排前 15 项；只有两份且未走样的语义仅记录，不实施。
 
 ## 一、热点清单
 
-统计窗口为 2026-10-01 至 2026-11-30，共 720 个提交。文件触点已剔除纯版本号补丁，避免把 ACP/MCP 的版本字符串误判为业务热点。
+统计窗口为近 60 天（2026-10-05 至 2026-12-04），并叠加近 14 天高频缺陷窗口（1.13.4–1.14.6 连续发版）。已剔除纯版本号锁步补丁。
 
-| 热点 | 证据 | 反复修复的本质 |
+| 热点 | 证据（60d / 14d 源码触点） | 反复修复的本质 |
 | --- | --- | --- |
-| 会话路由与界面投影 | `message-router.ts` 48 个行为提交；`useWebSocket.ts` 33；`agentStore.tsx` 29 | 回复、错误、busy、停止和历史必须属于正确 thread/run/connection |
-| 模型流式协议 | `llm/adapter.ts` 36；`llm/providers/openai.ts` 15 | delta/full snapshot、重试、终态与历史恢复不一致 |
-| 设置草稿与配置修订 | `SettingsSlideout.tsx` 34；`config.ts` 25；`handlers/config.ts` 17 | 本地草稿、传输已接受、服务端已生效被混为一谈 |
-| 错误分类与工具终态 | `security.ts` 29（23 修复）；`companion-dispatch.ts` 30；`l2-admission.ts` 27 | 可恢复错误、安全拒绝和用户文案由不同路径各自判断 |
-| 桌面授权与输入 | `computer/executor.ts` 23（18 修复）；原生宿主 17 | grant、窗口身份、动作代次和 OS 回执必须是一笔事务 |
-| ACP/MCP 生命周期 | `acp/manager.ts` 17（14 修复）；MCP 模块 35（26 修复） | 进程、工具目录、撤销、重启和持久历史的所有权 |
-| 原生构建与发布 | `ci.yml` 63；`build-desktop-windows.mjs` 30；`package.sh` 21 | 测试字节、签名后字节和最终用户下载字节闭包 |
-| 会议、Mini 与活动采集 | 会议/语音 28 个模块提交；Mini 26；活动 18 | 来源身份、媒体会话、停止恢复和证据链 |
-| 版本锚 | 39 轮纯版本触点同时修改 ACP/MCP/CLI，36 个 tag | 同一发布概念依靠多份手工编辑与多点检查 |
+| 会议、Mini 与连续采集 | `summoner-web.ts` 29/27；`MeetingPanel.tsx` 19/18；`meeting-handlers.ts` 18/15；`summoner/meeting-workflow.ts` 14/14；`meeting-store.ts` 9/9；`meeting-minutes.ts` 8/8 | 双端状态机分裂、核验规则不对齐、停止/断连宽限互踩、帧存储与目录录屏脱节 |
+| 对话框占用与输入锁 | `summoner-web.ts` 29/27；`agentStore.tsx` 31/13；`useWebSocket.ts` 36/19；`composer-lease.ts` | `composer.lease` 跨窗/切模式漏释放、SSE 共享阻塞清租、侧栏断连残锁与 `stopped:false` 卡死 |
+| 会话路由、入口与停止清理 | `message-router.ts` 56/25（33 修复）；`ws/validate.ts` 37/18；`ws/lifecycle.ts` 34/13 | 3 条聊天入口与 7 条停止清理路径各自演进、清理矩阵走样 |
+| 模型流式与辅助调用 | `llm/adapter.ts` 38/21（23 修复）；`providers/openai.ts` 15/14 | 4 个辅助调用绕过 `llmExtract` 漏接 `#968` 低思考档位、超时与错误分类分裂 |
+| 设置草稿与配置修订 | `SettingsSlideout.tsx` 38/25（25 修复）；`config.ts` 28/15；`handlers/config.ts` 20/11 | 7 套保存回执并存，无超时路径存在永久死锁 |
+| 错误分类与工具终态 | `security.ts` 29（23 修复）；`companion-dispatch.ts` 32/7；`l2-admission.ts` 27/6 | 7 个复合码漏注回落子串启发式、`BOARD_HOST_INVALID` 语义冲突 |
+| 原生桌面确认与 ACP/MCP | `computer/executor.ts` 20/12；`acp/manager.ts` 15 修复；`mcp/dispatch.ts` 13 修复 | 5 份原生确认票据投递失败处理不一致、`local-work`/`terminal-work` 复制、ACP 14 处散落终态 |
+| 构建、生成物与发布门 | `ci.yml` 63；`build-desktop-windows.mjs` 31；`package.sh` 25；`fast-gate.sh` | 新增 `meeting-mp4` 生成物漏接 `fast-gate`、ARM CI 与文档绕过数据隔离 runner |
 
-热点均有测试，但多为各界面、各入口分别补交错用例；缺少跨界面 conformance 和真实消费者矩阵。热点模块在迁移前必须先补能锁住现有行为的测试。
+热点覆盖现状：`SettingsSlideout.tsx`（5,019 行 / 12 测）、`menu-bar-agent.ts`（2,448 行 / 15 测）、`confirm-response.ts`（346 行 / 1 测）、`useComposerVoice.ts`（518 行 / 0 测）、`useComposerIngest.ts`（260 行 / 0 测）等热点测试薄弱；另有 955 个非生成 TS/TSX 文件中检出 32 组完全相同函数体（含 1.13.4–1.14.6 新引入的 `desktop-capture-guard.ts` 整文件拷贝、`conversation-font.ts` 跨包手拷、`resolveMeetingId` 重复、`project-dir` 三份路径比较）。修改前必先补锁行为测试。
 
-## 二、重复实现与走样清单
+## 二、重复实现与走样清单（HEAD `95729fe2`）
 
 | 业务语义 | 份数与位置 | 已走样差异 | 权威方向 |
 | --- | --- | --- | --- |
-| 设置保存回执 | 主 `settings-draft`、ImmediateSave、能力档、语音、外部 ASR、本机模型 | 部分路径只凭同 ID 快照清 pending，不核目标字段 | 主配置 revision + 各领域快照证明适配器 |
-| 停止线程工作 | `chat.abort`、native stop、确认台 stop、`worker_cancel`、`fleet.stop_all` | 后续评估、loop、Board、L2、PTY 清理覆盖不同 | 提取 `stopThreadWork` 清理矩阵 |
-| 编辑重发/分支归属 | Side Panel 与 Quick Chat | Side Panel 的迟到 `thread.forked` 可抢走新线程界面 | Quick Chat owner/revision/operation fence |
-| 文本辅助模型调用 | `llm-extract`、Mini、技能重排、Fleet 评估、标题生成 | redirect、清洗、完成原因、取消、usage 各自为政 | 扩展 `llmExtract`，保留领域 prompt/parser |
-| 三种聊天入口上下文装配 | `chat.create`、`file.upload`、`chat.regenerate` | auto-match、contextRefs 和副作用顺序不同 | 共享解析核心 + 入口 hooks |
-| 客户端停止回执 | Side Panel、Quick Chat、原生桌面 | 原生有 run_id；浏览器旧 SSE 无 ID，只靠 fence | 提升运行身份，旧协议兼容一个版本 |
-| 音频块顺序 | STT core、外部 ASR、会议 PCM queue、外部会议 | 外部 ASR session 不读取 seq，乱序/重复会写入 | 轻量共享顺序 guard，不搬整个 ring |
-| 原生终端生命周期 | `local-work.ts` 与 `terminal-work.ts` | 后者近似前者副本，root/shell/确认细节不同 | 默认 local-work + terminal-only runtime |
-| Mini 可见性与动作调度 | Windows、Desktop、Linux | Windows 可并行、隐藏热键和恢复可见性不同 | Desktop 调度核心 + 平台适配 |
-| 原生确认票据 | MCP/resource/workspace/local/terminal | digest canonicalization 与投递失败处理不同 | 共享确认 coordinator，保留领域动作 |
-| 模型接收方指纹 | `llm/recipient`、activity、desktop maximum | headers 排序不同可造成错误撤权 | 稳定 route fingerprint |
-| 会议原始段持久化 | Side Panel 与 Summoner | Summoner 单 pending slot，恢复语义较弱 | 共享 unconfirmed-write 写入器 |
-| 项目变更工作流 | Side Panel 与 Summoner | 取消、列表 revision、创建后归属未知处理不同 | 共享客户端 operation workflow |
-| 连续会议 Begin/Stop | Side Panel 与 Summoner | stale begin、锁、consent 和资源所有权不同 | 只统一状态机，不合并音频实现 |
-| 发布质量门 | 主 CI、Release、Build installers、独立扩展 ZIP | 架构检查、生成物、测试和扩展 audit 覆盖不同 | 一个可组合的 fast-gate 入口 |
+| Overlay `composer.lease` 抢占/释放 | `ws/composer-lease.ts`（CAS 重试）vs `summoner-web.ts` `/api/lease*`（单次无重试）+ 前端多处开关 | 切到会议、点「打开侧栏」不释放；共享 `sseClients` 致关快聊不清租、关壳误杀会议；侧栏无收回入口、断连残锁、`APPLY_COMPOSER_LEASE` 漏核 `threadId` | `ws/composer-lease.ts` 唯一 CAS 入口 + `summoner-web.ts` 分离 chat/meeting SSE 与切态释租 + 扩展严格归属与收回 |
+| 桌面录屏防误关守卫 | `background/desktop-capture-guard.ts` vs `sidepanel/voice/desktop-capture-guard.ts` | 6 个函数整文件手拷；加上工作台帧存储仍 inner-join IndexedDB 录屏行致 `#977` 后留帧 100% 失败 | 收归 `chrome-extension/src/shared/desktop-capture-guard.ts` + 解耦帧存储 |
+| 会议纪要核验与生成状态 | `minutes-evidence.ts`（4 路径）+ `meeting-reference.ts` + `meeting-minutes-edit.ts`/`meeting-assist.ts` + 双端生成状态机 | 8 字符引文阈值仅 2 路径生效；参考笔记用未校对 `raw` 核验；视觉 JSON 将 `frameNumber:null` 当失败；SidePanel watchdog 漏清 `minutesRequestRef`；重启不恢复 `generating` | 统一核验规则与边界、修复 watchdog/重启恢复与纯转写上下文预检 |
+| 连续采集停止、断连与视频上传 | `MeetingPanel.tsx` / `meeting-runtime-channel.ts` vs `summoner/meeting-workflow.ts` + `meeting-video-upload.ts` | `meeting-runtime-channel` 0ms 杀采集绕过 5s 宽限；Summoner `releaseServerRecording` 跳过 `voice.stt.abort` 必撞 `resource_conflict`；`acceptMeetingVideo` 返回 `error` 而非 `message`；全局单槽视频上传互踩 | 统一采集退场协议与错误形状、按 `meetingId` 隔离上传、删死代码与重复 `resolveMeetingId` |
+| 停止线程工作 | `chat.abort`、native stop、确认台 `stopThread`、`worker_cancel`、`fleet.stop_all`、`worker.pause`、`release_overlay`/`ws.close`（7 份） | 各路径对 loop、followup、Board、L2、CDP、tab lease、PTY、shell、computer、queue 清理覆盖严重走样；侧栏 `chat.aborted(stopped:false)` 卡死 `threadBusy` | 提取 `companion/src/threads/stop-thread-work.ts` 统一清理矩阵 + 修 `conversation-stream.ts` busy 清除 |
+| 辅助文本 LLM 调用与错误分类 | `llm-extract.ts` vs 标题生成、技能精排、`assessFleetTask`、`assessSettledFleet`；`meeting-minutes.ts` vs `meeting-assist.ts` | 4 处绕过 `llmExtract` 漏接 `#968` 低思考档位且易 8–15s 超时；技能精排不可取消；`meeting-assist` 吞掉 HTTP 状态与超时归类 | 扩展 `llmExtract`（保留 `usage`/`finish_reason` + 共享错误分类），迁完 4 处并加架构禁令 |
+| 三种聊天入口上下文装配 | `chat.create`、`file.upload`、`chat.regenerate` | `file.upload` 先解析/看图后检查 `thrGate` 且暂停/取消写 `❌` 落盘；后两者丢 `llm_override`/`context_refs`；`regenerate` 先改盘后停旧运行 | 提取 `message-router/chat-entry.ts` 共享闸门与装配核心 |
+| 设置保存回执 | 主 `settings-draft`、`ImmediateSave`、`localDraft`、`computerDraft`、`voice-*`、`CapabilityProfile`、`ModelCenter`（7 份） | `ImmediateSave` 与主 `handleSave(false)` 无超时致永久锁死保存；语音不匹配不立即释放 pending 锁 15s；`handlers/config.ts` 重复赋值 | 提取共享保存超时/回执守卫并修复三处死锁 |
+| 原生确认票据 & 本地/终端工作 | `mcp-save`、`resources`、`workspace`、`local-work`、`terminal-work`（5 份） | `resources` 投递失败不立即 abort 干等 45s；`mcp-save` 忽略 `send()` 返回值且缺 `purpose`；4 份未 canonicalize JSON；`local-work`/`terminal-work` 7 函数重复 | 提取 `desktop/confirmation-coordinator.ts` 与共享运行核心 |
+| ACP 会话终态转换 | `acp/manager.ts`（14 处散落 `state = "closed"`） | 启动取消漏调 `emitTerminal`/`noteHistory`，重启误标 `interrupted` 甚至留幽灵 `running` | 集中 `transitionToClosed()` 终态转换器 + 静态防回归 |
+| 错误分类与 MCP 确认规范化 | `security.ts` + `mcp/dispatch.ts` + `adapter.ts` / `l2-admission.ts` | 7 复合码漏注回落子串启发式；`BOARD_HOST_INVALID` 声明与注册冲突；`mcp/dispatch.ts` 两处重复确认失败处理 | 收口 `ERROR_CODE_LEVELS` 与错误码提取/MCP 确认失败 helper |
+| 视觉模型配置 & 接收方指纹 | `likely-multimodal`、`vision-config`、`model-center`、`activity/model-config`、`computer/main-model-vision`（5 份）；指纹 3 份 | 桌面视觉绕过统一解析；指纹排序器混用 `<` 与 `localeCompare` | 收归 `llm/vision-config.ts` 与 `llm/recipient.ts` |
+| Mini 跨平台调度 & 会议渲染/文案 | `desktop-mini` / `windows-mini` / `linux-mini`；`MeetingMinutesDocument` vs `summoner-web.ts`；3 份占用文案 | `WindowsMini` 无串行队列；Mini 渲染纪要未掩码 `〔...〕` 导致特殊字符引文断链；3 份占用错误文案重复 | 补齐 `WindowsMini` 串行化、抽取共享引文掩码与占用文案 |
+| 跨包字体配置 & 工作目录路径比较 | `companion/src/conversation-font.ts` vs `chrome-extension/src/sidepanel/utils/conversation-font.ts`；`project-dir*` 3 份 `pathsEqual`/`inside` | 未纳入 `generate-client-contracts.mjs`；3 份路径归一化重复 | 纳入生成投影；提取共享路径比较 helper |
 
-只记录不合并：生成投影（已有 `--check`）、不同 scope/TTL 的授权缓存、知识相关推荐/字面检索/冷档召回、Project/workspace/topic_folder 三种身份。
+既往已关闭（不重做）：版本 SoT（069）、共享 `fast-gate` 主骨架（070）、G-002/G-003 语音字段回执与分支归属（#962）、G-004/G-005 外部 ASR 顺序与桌面指纹头排序（#963）、G-006 `BoardPanel` UI 规范（#964）。只记录不合并：生成投影（已有 `--check`）、不同 scope/TTL 的授权缓存、知识相关推荐/字面检索/冷档召回、Project/workspace/topic_folder 三种身份。
 
-## 三、规范偏离清单
+## 三、规范偏离清单（HEAD `95729fe2`）
 
-1. 完整 19 项发布资产依赖仓库外手工补传；Release 只产 6 项，Build installers 只产 Actions artifacts。
-2. **第 070 批已关闭**：Release 已接入架构、生成物、UI hygiene 与两端生产审计的共享 fast-gate；独立扩展 ZIP 已补契约检查、完整测试和 UI hygiene。完整发布资产图与上传闭包仍是第 1 项的开放边界。
-3. `markdown-export.ts` 声明纯函数，却运行时导入含 fs/config 的 `vault-templates`。
-4. UI hygiene 仅覆盖四个文件；`BoardPanel.tsx` 已有裸色、fallback 和 9px 字号而检查为绿。
-5. 部分文档和 ARM CI 直接 `node --test .test-dist/...`，绕过 Companion 标准数据目录隔离 runner。
-6. `docs/TESTING.md` 版本、Node 配置与当前实现漂移；`CLAUDE.md` 仍列不存在的路径。
-7. `release-guard` 只检查 tracked 文件，本地未跟踪扩展入口可能进入正式包；策略需先裁决。
-8. systray2 PR 范围、Issue-first 和 ADR-020 PR 声明仍只有文字约束。
+1. **高**：`scripts/fast-gate.sh` 与 `companion/package.json test` 漏掉 `generate-meeting-mp4.mjs --check`（#980/#981 新增 808 KB 生成物）；`companion test` 同时漏掉 `generate-client-contracts.mjs --check`。
+2. **中**：`companion/src/threads/markdown-export.ts` 声明纯函数无 IO，却运行时导入含 `fs`/`config` 的 `obsidian/vault-templates.ts`。
+3. **中**：`chrome-extension/scripts/check-sidepanel-raw-colors.mjs` 仅覆盖 7/254 文件，其余 31 个未纳管文件已有 373 处违规（需逐步扩面并先锁净文件防增量回退）。
+4. **中**：`.github/workflows/arm-acceptance.yml`、`.github/workflows/linux-integration-arm.yml` 与 `docs/TESTING.md` 直接调用 `node --test .test-dist/...`，绕过 `companion/scripts/run-tests.mjs` 数据目录隔离，且多处硬编码 Node `22.23.4` 而非读取 `.nvmrc`。
+5. **中**：`chrome-extension/package.json test` 使用平面通配 `.test-dist/tests/*.test.js`，子目录测试会被静默跳过。
+6. **中**：`docs/TESTING.md` 仍停在 v1.10.0（2026-11-25）；`CLAUDE.md` 架构树仍列出 3 个不存在文件（`InputArea.tsx`、`security-token.ts`、`input-validation.ts`）。
+7. **待确认**：完整 19 项发布资产跨 workflow 手工补传；`release-guard.sh` 对 untracked 源文件的白名单策略；systray2/Issue-first/ADR-020 PR 门禁；公开聊天协议 `run_id` 字段演进。
 
-## 四、前 15 项（执行顺序会随风险调整）
+## 四、本轮前 15 项（按「热点 × 份数 × 走样 ÷ 风险」排序）
 
-| # | 任务 | 主要收益 | 风险/前置 |
-| --- | --- | --- | --- |
-| 1 | 统一运行身份与 delta/full/done/abort/error 协议，兼容旧客户端一个版本 | 消除错会话、旧 abort、重复正文 | 高；先做三界面 conformance |
-| 2 | 建立错误码→可恢复性→终态→文案单一注册表 | 避免安全拒绝被降级或误重试 | 极高；默认 fail-closed |
-| 3 | 统一配置 committed revision 与各界面草稿回执 | 防止旧快照覆盖新配置/丢草稿 | 高；先补同 ID 旧值测试 |
-| 4 | 统一桌面 grant—窗口—动作—OS 回执事务 | 防错窗、重复输入、越权 | 极高；真实 OS 验收 |
-| 5 | 统一 MCP 授权目录 revision、延迟工具缓存与确认原因 | 撤销立即生效，防缓存越权 | 高 |
-| 6 | 收敛 ACP 会话状态机与持久历史 | 防幽灵 running 和重启状态失真 | 高 |
-| 7 | 建立最终发布字节与完整资产图 | 用户下载字节可重建、可验证 | 高；先机器清单，再自动发布 |
-| 8 | 版本号 SoT 与发布 fast-gate 单一入口 | 消除手工漂移和入口质量差 | 低中；适合首批 |
-| 9 | 复用既有 conversation-stream 收敛历史/pending 投影 | 避免第四套 reducer | 高 |
-| 10 | 统一 purpose-aware 视觉模型 resolver | 防图片发往错误端点 | 高；用途矩阵 |
-| 11 | 复用 active-runs/live-occupancy 统一 worker 终态 | 防误熔断和名额泄漏 | 高 |
-| 12 | 统一会议媒体 session、来源和停止恢复 | 防跨会话污染和静默扩采 | 高；真实平台矩阵 |
-| 13 | 统一活动来源身份与证据状态机 | 防采错聊天和待办无原文 | 高 |
-| 14 | 共享 Mini/托盘 shell 能力和基础件 | 防平台再次长出不同语义 | 中高；先补 Windows 测试 |
-| 15 | 建立脱敏原生失败回执与真实验收矩阵 | 防绿 CI 假信心和诊断泄密 | 高 |
+| # | 批次 | 任务 | 主要收益 | 风险/前置 |
+| --- | --- | --- | --- | --- |
+| 1 | 071 | 统一 `composer.lease` 抢占/释放、分离会议与快聊 SSE、补侧栏断连清锁与收回入口 | 直击「对话框被占」（G-007~G-012） | 低中；先补跨面 lease 回归测试 |
+| 2 | 072 | 修复工作台会议留帧存储并合并 `desktop-capture-guard.ts` 单一实现 | 修复 `#977` 留帧 100% 失效（G-013），消 6 重复函数 | 低；不 mock `saveMeetingFrame` 实测 |
+| 3 | 073 | 统一会议纪要核验边界、修复 watchdog 锁死与重启 `generating` 恢复 | 直击「会议纪要老是出错」（G-014~G-018） | 中；先锁 6 条核验路径行为测试 |
+| 4 | 074 | 统一连续采集停止/断连宽限、视频上传按会议隔离、合并 `resolveMeetingId` 并删死代码 | 修复采集 0ms 误杀、释放撞锁、上传互踩（G-019~G-021） | 中；测试对接真实 `handleMeetingMessage` |
+| 5 | 075 | 提取 `stopThreadWork` 清理矩阵统一 7 条停止路径，并修侧栏 `stopped:false` busy 卡死与跨线程清空附件 | 直击「运行/输入框卡死」（G-022~G-024） | 中；先补 7 路径矩阵测试 |
+| 6 | 076 | 辅助 LLM 调用全迁 `llmExtract`（补 `#968` 档位与取消）并统一会议问答错误分类 | 消除标题/精排/Fleet 超时与不可取消（G-025~G-026） | 低中；加静态门禁防直调 `provider.complete` |
+| 7 | 077 | 补齐 `fast-gate` 生成物检查、`conversation-font` 纳管、`markdown-export` 纯度解耦与 `project-dir` 路径去重 | 消除 4 处规范/生成物漂移（G-027） | 低；纯度与生成物负例验证 |
+| 8 | 078 | 抽取 `chat-entry` 统一 `chat.create` / `file.upload` / `chat.regenerate` 闸门与装配 | 消除暂停/取消误写 `❌` 与 `llm_override`/`context_refs` 丢失（G-028~G-029） | 中高；先补三入口 parity 测试 |
+| 9 | 079 | 统一设置保存超时与回执守卫，修复 `ImmediateSave`/主保存/语音保存三处锁死 | 消除设置面板保存按钮永久卡死（G-030~G-032） | 中；补超时与不匹配单测 |
+| 10 | 080 | 提取原生确认票据协调器（统一 canonical digest 与投递失败即 abort）并收敛 `local-work`/`terminal-work` | 修复 `resources` 45s 干等与 `mcp-save` 漏检（G-033），消 7 重复函数 | 中；不改原生协议字段语义 |
+| 11 | 081 | 集中 ACP `transitionToClosed()` 终态转换器，消除 14 处散落终态与启动取消幽灵 `running` | 修复重启误标与幽灵运行（G-034） | 中；加静态门禁防裸写终态 |
+| 12 | 082 | 收口错误分类注册表（补 7 复合码、修 `BOARD_HOST_INVALID` 冲突）与 MCP 确认失败规范化 | 防止非可恢复错误被子串启发式降级（G-035） | 中；保留兼容测试，涉及对外语义变动转待确认 |
+| 13 | 083 | 收敛 purpose-aware 视觉模型解析器与模型接收方指纹单一实现 | 消除桌面视觉旁路与指纹排序分歧 | 中；覆盖 5 视觉场景与 3 指纹消费者 |
+| 14 | 084 | 补齐 `WindowsMini` 串行队列、统一 Mini 纪要引文掩码与占用状态文案 | 消除 Mini 并发竞态、引文断链与 3 份文案重复（G-036） | 低中；不改原生窗口可见性语义 |
+| 15 | 085 | 规范收口：ARM CI/文档统一 `run-tests.mjs` 与 `.nvmrc`、扩展递归测、修 `CLAUDE.md`/`TESTING.md` 漂移、UI hygiene 锁定净文件防回退 | 规范偏离清零并加机器防漂移检查 | 低；不一次改 31 个大面板的存量样式 |
 
 ## 五、执行状态
 
-- 当前首批：#8 的版本 SoT 与共享发布 fast-gate 已分别由第 069、070 批完成；完整发布资产图与上传闭包仍按风险后续处理。
-- 后续优先：#3（设置回执）与 #2（停止清理矩阵）中风险更可控的切片。
+- 当前分支：`chore/architecture-governance-071`（基线 `95729fe2`，v1.14.6）。
+- 既往已完成：#069（版本 SoT）、#070（共享发布 fast-gate）、#962–#964（G-002~G-006）。
+- 本轮进度：0/15 完成，正从 #1（071）开始顺序推进。
 - 连续无收益批次数：0/3。
-- 完成前 15 项、连续三批无 bug 且无走样消除、或预算耗尽时停止。
+- 停止条件：前 15 项完成；或连续 3 批无 bug 且无走样消除；或预算耗尽。
