@@ -1,8 +1,14 @@
 # 版本与交付状态
 
-源码开发版本 **1.14.6（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.15.0（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.14.6 发布准备
+## 1.15.0 发布准备
+
+本版新增按会议选择资料、结合上文纠错与会中流式纪要。录制前展示接收模型与文字范围，同一范围的文字纪要沿用录制设置。[实现与验证](https://github.com/nehcuh/cmspark/pull/986)
+
+## 1.14.6 正式发布
+
+2026-12-04 发布，正式版共 20 项附件，已逐项回读校验大小和 SHA-256。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.14.6) · [校验清单](https://github.com/nehcuh/cmspark/releases/download/v1.14.6/SHA256SUMS-INSTALLERS.txt)
 
 本版修复 Mini 会议记录误占侧栏输入权，并在 macOS 安装包中合并内容相同的 ONNX Runtime 动态库。Apple Silicon 本机试装包已验证 DMG 内应用签名、动态库别名与包内 ONNX CPU 推理。
 
