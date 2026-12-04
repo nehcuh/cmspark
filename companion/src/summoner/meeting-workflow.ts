@@ -61,7 +61,11 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     if(!reason)return false;
     meetingSay(reason);$("meetingHint").textContent=reason;return true;
   }
-  async function releaseServerRecording(s){
+  async function releaseServerRecording(s, epoch){
+    var abortEpoch=Number.isSafeInteger(epoch)?epoch:s.epoch;
+    if(s.sid && Number.isSafeInteger(abortEpoch)){
+      try{await meetingPost("/api/stt/abort",{v:1,queue_contract:1,sessionId:s.sid,capture_epoch:abortEpoch})}catch(e){}
+    }
     try{await meetingPost("/api/meeting/end",{id:s.owner})}catch(e){}
     if(meetingContinuous===s && !s.lost)continuousMeetingLost(s,new Error("连续录制已中断，已结束服务端录制"));
   }
@@ -112,7 +116,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       if(loaded.meeting&&loaded.meeting.privacy&&loaded.meeting.privacy.audio_retained)throw new Error("连续录制暂不支持保留原始音频；现有选择未改变");
       var started=await meetingPost("/api/meeting/start",{v:1,id:s.owner,queue_contract:1,capture_id:s.sid,expected_capture_epoch:loaded.meeting&&loaded.meeting.capture_epoch||0,...(voiceSettings.sttEngine==="browser"?{live_asr:"local"}:{}),privacy_ack_v1:true,privacy_ack_v2:true,audio_retained:false,...(s.mode==="transcript"?{}:{save_recording:true}),...(s.desktop?{save_video:true}:{})});
       var status=started.continuous_capture;
-      if(meetingContinuous!==s || s.lost){await releaseServerRecording(s);return}
+      if(meetingContinuous!==s || s.lost){await releaseServerRecording(s, status && status.capture_epoch);return}
       if(started.type!=="meeting.started" || !started.meeting || started.meeting.id!==s.owner || !status || status.capture_id!==s.sid || status.meeting_id!==s.owner || status.queue_contract!==1){
         try{await meetingPost("/api/meeting/end",{id:s.owner})}catch(endError){}
         throw new Error("连续开始回执不匹配");

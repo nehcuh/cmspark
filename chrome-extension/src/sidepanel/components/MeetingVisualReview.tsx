@@ -41,15 +41,6 @@ function FramePlayer({ row, timeMs }: { row: ScreenRecording; timeMs: number }) 
     <RecordingDownload source={media.blob} bytes={media.blob.size} filename={media.filename} /></>}{notice && <p role="status">{notice}</p>}</>
 }
 
-export function MinutesWithFrameLinks({ text, sources, open }: { text: string; sources?: FrameSource[]; open: (source: FrameSource) => void }) {
-  if (!sources?.length) return <>{text}</>
-  return <>{text.split(/(〔画面:[^〔〕\n]+〕)/g).map((part, i) => {
-    const token = /^〔画面:([^@]+)@(\d+)ms｜(.+)〕$/.exec(part)
-    const source = token && sources.find(item => item.frameId === token[1] && item.timeMs === Number(token[2]))
-    return source ? <button type="button" key={i} onClick={() => open(source)}>{time(source.timeMs)} · {token[3]}</button> : part
-  })}</>
-}
-
 type Preview = { source: FrameSource; serial: number }
 
 export function MeetingVisualReview({ meetingId, connected, focus, onChange, openSettings }: {

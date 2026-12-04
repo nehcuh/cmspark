@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：073 已完成（会议纪要核验、纯转写上下文预检、重启 `generating` 恢复与 watchdog 锁死修复，关闭 G-014～G-018）；准备进入 074。
+- 当前批次：074 已完成（连续采集断连宽限、Summoner 先 abort 再 end、视频上传按会议隔离、合并 `resolveMeetingId` 与删死代码，关闭 G-019～G-021）；准备进入 075。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,26 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 074 会议连续采集宽限、释放协议、视频上传隔离与去重（G-019～G-021）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- `chrome-extension/src/sidepanel/voice/meeting-runtime-channel.ts` 新增 `opts?.disconnectGraceMs` 并在重连时取消失联定时器；`meeting-panel-continuous.ts` 传入 `MEETING_DISCONNECT_FINALIZE_MS`（5s），修复瞬时断连 0ms 立即杀采集的回归（G-019）。
+- `companion/src/summoner/meeting-workflow.ts` 的 `releaseServerRecording(s, epoch)` 在调用 `/api/meeting/end` 前先发 `/api/stt/abort { v:1, queue_contract:1, sessionId, capture_epoch }`，避免撞 `resource_conflict` 锁槽 30s（G-020）。
+- `companion/src/summoner/meeting-video-upload.ts` 将单槽 `this.video` 改为按 `${meetingId}:${captureId}` 隔离的 `Map`（仅同会议新开才收尾旧录制，跨会议/跨窗互不踩踏），并在 `acceptMeetingVideo` 失败响应中同时提供 `message` 与 `error`（G-021）。
+- 将 `resolveMeetingId` 收归 `companion/src/meeting/meeting-paths.ts` 单一实现（`meeting-handlers.ts` 重导出，删除 `meeting-knowledge-export.ts` 中的重复 `resolveExportMeetingId`）；删除 `MeetingVisualReview.tsx` 中零调用的死代码 `MinutesWithFrameLinks`。
+
+| 前后对比 | 074 前 | 074 后 |
+| --- | --- | --- |
+| 工作台连续采集断连 | `meeting-runtime-channel.ts` 0ms 立即杀采集，绕过 5s 宽限 | 绑定 `MEETING_DISCONNECT_FINALIZE_MS`，宽限内重连不中断 |
+| Mini 释放服务端录制 | 直接调 `/api/meeting/end` 必撞 `resource_conflict` | 先 `/api/stt/abort(queue_contract:1)` 再 `/api/meeting/end` |
+| 视频上传与会议 ID 解析 | 单槽 `this.video` 跨窗互踩、错误缺 `message`、`resolveMeetingId` 2 份、含死导出 | 按会议隔离、补齐 `message`、`meeting-paths.ts` 单一 `resolveMeetingId`、删死代码 |
+
+Deletion Test（已执行）：
+- 删除 `resolveExportMeetingId` 与 `MinutesWithFrameLinks` 后编译与测试全绿；`meeting-capture-video-074.test.ts` 对 4 类故意违规负例全部拦住。
 
 ### 073 会议纪要核验一致性、超时恢复与状态机修复（G-014～G-018）
 
@@ -199,9 +219,9 @@ exit=1
 | G-016 | 参考笔记纪要拿未校对 `raw` 核验且纯转写漏上下文长度检查 | `meeting-minutes.ts` 对校对后纪要仍传 `raw` 核验；纯转写跳过 token 预检直撞模型报错 | 已修复（073） |
 | G-017 | 视觉纪要 JSON `frameNumber:null` 误判失败、短中文引文 `<8` 字硬截断跨路径不一致 | LLM 返回可选字段 `null` 被 `in row` 拒绝；`groundDefaultVisualMinutes` 漏用 `matchingExcerpt` 引号剥离 | 已修复（073） |
 | G-018 | 生成纪要覆盖转写正文时丢弃说话人与时间戳元数据 | `meeting-handlers.ts` 写裸 `{text, source:"user_edit"}` 未保留结构且 `meetingExtractConfig` 漏传 `max_tokens` | 已修复（073） |
-| G-019 | 工作台连续采集遇瞬时断连 0ms 立即死亡，绕过 5s 宽限 | `meeting-runtime-channel.ts` 在首个非 connected 帧直接 `closed=true; onLost()` | 待处理（074） |
-| G-020 | Summoner `releaseServerRecording` 必撞 `resource_conflict` 锁 STT 槽 30s | 未先发 `voice.stt.abort(queue_contract:1)` 直接调 `/api/meeting/end` | 待处理（074） |
-| G-021 | `acceptMeetingVideo` 错误字段失配且全局单槽视频上传跨窗互踩 | 返回 `{error}` 而前端读 `msg.message`；单槽 `this.video` 会截断另一窗口录制 | 待处理（074） |
+| G-019 | 工作台连续采集遇瞬时断连 0ms 立即死亡，绕过 5s 宽限 | `meeting-runtime-channel.ts` 在首个非 connected 帧直接 `closed=true; onLost()` | 已修复（074） |
+| G-020 | Summoner `releaseServerRecording` 必撞 `resource_conflict` 锁 STT 槽 30s | 未先发 `voice.stt.abort(queue_contract:1)` 直接调 `/api/meeting/end` | 已修复（074） |
+| G-021 | `acceptMeetingVideo` 错误字段失配且全局单槽视频上传跨窗互踩 | 返回 `{error}` 而前端读 `msg.message`；单槽 `this.video` 会截断另一窗口录制 | 已修复（074） |
 | G-022 | `chat.aborted(stopped:false)` 致侧栏 `threadBusy` 永久卡死 | `conversation-stream.ts` 跳清 `threadBusyById` 却清了 `isProcessing`，停止键与附件永锁 | 待处理（075） |
 | G-023 | 后台线程 `file.uploaded` 无条件清空当前活跃线程附件芯片 | `composerUploadClearSeq` 未限定 `legacyOwner === activeThreadId` | 待处理（075） |
 | G-024 | 7 条停止线程路径清理矩阵严重走样 | 确认台漏停 loop/PTY、`worker.pause` 漏清 tab lease/Board、`ws.close` 漏 `clearQueue`、非 WS `chat.abort` 漏 shell/computer | 待处理（075） |

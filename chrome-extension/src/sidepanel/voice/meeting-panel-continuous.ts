@@ -1,5 +1,6 @@
 import { claimWorkbenchCapture } from "./workbench-capture-owner"
 import { createMeetingContinuousCapture } from "./meeting-continuous-capture"
+import { MEETING_DISCONNECT_FINALIZE_MS } from "./meeting-caps"
 import { createMeetingRuntimeChannel } from "./meeting-runtime-channel"
 import { createDesktopMeetingInput } from "./meeting-desktop-input"
 import { meetingDirectoryStore } from "./meeting-directory-store"
@@ -26,7 +27,7 @@ export function createPanelMeetingCapture(options: {
   const channel = createMeetingRuntimeChannel(message => controller?.handleStatus(message), () => {
     if (destroyed) return
     destroyed = true; desktop?.close("interrupted"); release(); controller?.destroy(); options.onError("network_unknown"); channel.destroy()
-  })
+  }, { disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS })
   const desktop = options.desktop && createDesktopMeetingInput(options.meetingId, options.desktop.select, options.desktop.report, () => {
     stopped = true
     stopCode = "desktop_source_lost"

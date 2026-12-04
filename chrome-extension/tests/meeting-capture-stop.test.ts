@@ -14,6 +14,7 @@ import {
   meetingUnmountShouldEnd,
   type MeetingLink,
 } from "../src/sidepanel/voice/meeting-capture-stop"
+import { createMeetingRuntimeChannel } from "../src/sidepanel/voice/meeting-runtime-channel"
 
 const repoRoot = path.resolve(__dirname, path.basename(path.dirname(__dirname)) === ".test-dist" ? "../../.." : "../..")
 
@@ -129,4 +130,40 @@ test("MeetingPanel uses the stop decisions instead of skipping continuous captur
   assert.doesNotMatch(panel, /companionConnected \|\| continuousRef\.current/)
   assert.match(panel, /DESKTOP_SELECTION_FAILURE_CODES\.includes\(code\) \|\| phaseRef\.current === "starting"\)[\s\S]{0,240}finalizeCapture\(/)
   assert.doesNotMatch(panel, /stillLive && id && !continuousRef\.current/)
+})
+
+test("G-019: createMeetingRuntimeChannel honors disconnectGraceMs and cancels loss on reconnect", async () => {
+  const listeners = new Set<(msg: any) => unknown>()
+  const prevChrome = (globalThis as any).chrome
+  ;(globalThis as any).chrome = {
+    runtime: {
+      onMessage: {
+        addListener: (fn: any) => listeners.add(fn),
+        removeListener: (fn: any) => listeners.delete(fn),
+      },
+      sendMessage: () => {},
+    },
+  }
+  try {
+    let lost = 0
+    const ch = createMeetingRuntimeChannel(() => {}, () => { lost += 1 }, { disconnectGraceMs: 60 })
+    // Transient disconnect followed by quick reconnect must NOT kill the channel.
+    for (const fn of listeners) fn({ type: "thread.mutation.connection", state: "reconnecting" })
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(lost, 0)
+    assert.equal(ch.closed, false)
+    for (const fn of listeners) fn({ type: "thread.mutation.connection", state: "connected" })
+    await new Promise(r => setTimeout(r, 70))
+    assert.equal(lost, 0)
+    assert.equal(ch.closed, false)
+
+    // Sustained disconnect past grace fires onLost once.
+    for (const fn of listeners) fn({ type: "thread.mutation.connection", state: "disconnected" })
+    await new Promise(r => setTimeout(r, 90))
+    assert.equal(lost, 1)
+    assert.equal(ch.closed, true)
+    ch.destroy()
+  } finally {
+    ;(globalThis as any).chrome = prevChrome
+  }
 })

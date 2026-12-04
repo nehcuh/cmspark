@@ -1,13 +1,32 @@
 /** Correlated existing runtime/WS requests for one explicit meeting Begin. */
-export function createMeetingRuntimeChannel(onStatus: (message: any) => void, onLost: () => void) {
+export function createMeetingRuntimeChannel(
+  onStatus: (message: any) => void,
+  onLost: () => void,
+  opts?: { disconnectGraceMs?: number },
+) {
   const pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   let closed = false, seq = 0
+  let disconnectTimer: ReturnType<typeof setTimeout> | null = null
+  const graceMs = typeof opts?.disconnectGraceMs === "number" && opts.disconnectGraceMs > 0 ? opts.disconnectGraceMs : 0
   const prefix = `meeting-pcm-${crypto.randomUUID()}`
+  function clearDisconnectTimer() {
+    if (disconnectTimer) { clearTimeout(disconnectTimer); disconnectTimer = null }
+  }
   function rejectAll(code: string) { for (const item of pending.values()) { clearTimeout(item.timer); item.reject(new Error(code)) }; pending.clear() }
+  function markLost() {
+    if (closed) return
+    clearDisconnectTimer()
+    closed = true; rejectAll("network_unknown"); onLost()
+  }
   const listener = (message: any) => {
     if (closed || !message) return false
-    if (message.type === "thread.mutation.connection" && message.state !== "connected") {
-      closed = true; rejectAll("network_unknown"); onLost(); return false
+    if (message.type === "thread.mutation.connection") {
+      if (message.state === "connected") { clearDisconnectTimer(); return false }
+      if (!graceMs) { markLost(); return false }
+      if (!disconnectTimer) {
+        disconnectTimer = setTimeout(() => { disconnectTimer = null; markLost() }, graceMs)
+      }
+      return false
     }
     if (typeof message.id === "string" && pending.has(message.id)) {
       const item = pending.get(message.id)!; pending.delete(message.id); clearTimeout(item.timer); item.resolve(message)
@@ -42,6 +61,6 @@ export function createMeetingRuntimeChannel(onStatus: (message: any) => void, on
       })
     },
     get closed() { return closed },
-    destroy() { closed = true; rejectAll("network_unknown"); chrome.runtime.onMessage.removeListener(listener) },
+    destroy() { clearDisconnectTimer(); closed = true; rejectAll("network_unknown"); chrome.runtime.onMessage.removeListener(listener) },
   }
 }

@@ -24,7 +24,8 @@ import { assertLlmEndpointUrlAllowed } from "../security"
 import { generateMeetingMinutes } from "./meeting-minutes"
 import { handleMeetingAssist } from "./meeting-assist"
 import { MinutesEditError, validMinutesEdit } from "./meeting-minutes-edit"
-import { isSafeMeetingId } from "./meeting-paths"
+import { isSafeMeetingId, resolveMeetingId } from "./meeting-paths"
+export { resolveMeetingId }
 import { MeetingVisualEvidenceUnavailableError, readMeetingVisualEvidence } from "./meeting-visual-evidence"
 import { visualMinutesMaterial, visualSourceList } from "./minutes-evidence"
 import { createTranslationService } from "./meeting-translation"
@@ -206,21 +207,6 @@ const OVERLAY_MEETING_TYPES = new Set([
   // #244 NEVER: auto_diarize / import_text remain extension-only (#246 had
   // auto_diarize here; this ticket peels it back. Overlay UI has no entry.)
 ])
-
-/**
- * Overlay tray RPC stamps `id: "tray-N"` for correlation. That is not a meeting
- * id (`mtg_…`). Prefer `meeting_id`; ignore tray request ids and unsafe paths.
- */
-export function resolveMeetingId(msg: any): string {
-  const candidates = [msg?.meeting_id, msg?.id]
-  for (const raw of candidates) {
-    if (typeof raw !== "string" || !raw) continue
-    if (/^tray-\d+$/.test(raw)) continue
-    if (!isSafeMeetingId(raw)) continue
-    return raw
-  }
-  return ""
-}
 
 export async function handleMeetingMessage(
   msg: any,
