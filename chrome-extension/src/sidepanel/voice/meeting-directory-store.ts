@@ -38,11 +38,17 @@ export function meetingDirectoryStore(
       if (row.state === "open") {
         bytes = 0
         await send({ type: "meeting.video.open" })
-      } else {
-        await send({ type: "meeting.video.finish", offset: bytes, elapsed_ms: row.elapsedMs, partial: row.state !== "complete" })
+        if (hasIndexedDb()) {
+          await frameOwners.save({ ...row, meetingId: row.meetingId ?? meetingId, chunks: 0, bytes: 0, storage: "directory" }).catch(() => undefined)
+        }
+        return undefined
       }
-      if (hasIndexedDb()) {
-        await frameOwners.save({ ...row, meetingId: row.meetingId ?? meetingId, chunks: 0, bytes: 0, storage: "directory" }).catch(() => undefined)
+      try {
+        await send({ type: "meeting.video.finish", offset: bytes, elapsed_ms: row.elapsedMs, partial: row.state !== "complete" })
+      } finally {
+        if (hasIndexedDb()) {
+          await frameOwners.save({ ...row, meetingId: row.meetingId ?? meetingId, chunks: 0, bytes: 0, storage: "directory" }).catch(() => undefined)
+        }
       }
       return undefined
     },
@@ -55,7 +61,7 @@ export function meetingDirectoryStore(
       }
       return { ...row, bytes, chunks: row.chunks + 1, elapsedMs }
     },
-    async remove(id?: string) {
+    async remove(id = captureId) {
       await send({ type: "meeting.video.discard" }).catch(() => undefined)
       if (id && hasIndexedDb()) {
         await frameOwners.remove(id).catch(() => undefined)

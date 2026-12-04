@@ -2160,7 +2160,7 @@ async function dispatchMessage(
     case "composer.lease.claim":
     case "composer.lease.release":
     case "composer.lease.release_overlay": {
-      if (type === "composer.lease.release_overlay" && stampedSurface === "summoner" && session?.panelId) {
+      if (type === "composer.lease.release_overlay" && stampedSurface === "summoner" && session?.panelId && rest.keep_running !== true) {
         abortLlmLoopsForPanel(session.panelId)
       }
       const leaseResult = handleComposerLeaseFamily(type, rest, undefined, stampedSurface)

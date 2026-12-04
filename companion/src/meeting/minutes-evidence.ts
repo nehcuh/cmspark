@@ -289,7 +289,7 @@ export function groundVisualMinutes(markdown: string, transcript: string, eviden
     }
     let renderedItem = item
     if (checkDecisions && title === "决议") {
-      const quotes = [...item.matchAll(/〔([^〔〕]+)〕/g)].map(match => matchingExcerpt(transcript, match[1])!)
+      const quotes = [...item.matchAll(/〔([^〔〕]+)〕/g)].map(match => matchingExcerptInSources(match[1], transcript, alternate)!)
       const decisions = (quotes.length ? quotes : [item]).map(quote => decisionClause(transcript, quote))
       if (decisions.includes(null)) { omitted++; continue }
       const canonical = decisions.filter((decision): decision is string => typeof decision === "string")

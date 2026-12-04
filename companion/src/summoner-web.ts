@@ -464,6 +464,7 @@ function scheduleChatLeaseRelease(delayMs: number): void {
     if (gen !== chatLeaseReleaseGen) return
     chatLeaseReleaseTimer = null
     if (countSseRole("chat") > 0) return
+    overlayCloseRequested = false
     void dispatchAllowed("composer.lease.release_overlay", {}).catch(() => {})
   }, Math.max(0, delayMs))
   if (typeof timer.unref === "function") timer.unref()
@@ -602,6 +603,7 @@ export function hideSummonerWebShell(): void {
   }
   if (countSseRole("chat") === 0) {
     // Only a meeting window remains: release any lingering chat composer lease without closing meeting.
+    overlayCloseRequested = false
     clearChatLeaseReleaseTimer()
     void dispatchAllowed("composer.lease.release_overlay", {}).catch(() => {})
     return
@@ -1223,7 +1225,7 @@ async function handleRequest(
         fail()
         return
       }
-      await dispatchAllowed("composer.lease.release_overlay", {}).catch(() => {})
+      await dispatchAllowed("composer.lease.release_overlay", { keep_running: true }).catch(() => {})
       jsonResponse(res, { type: "ok", message })
       return
     }

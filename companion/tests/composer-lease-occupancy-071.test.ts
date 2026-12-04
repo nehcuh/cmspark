@@ -8,6 +8,7 @@ import {
   stopSummonerWebServer,
   summonerWebIsShowing,
   hideSummonerWebShell,
+  revealSummonerMeeting,
   __testSetOverlaySseReconnectGraceMs,
 } from "../src/summoner-web"
 
@@ -196,7 +197,7 @@ describe("Batch 071: composer.lease CAS unification & SSE role isolation", () =>
     )
   })
 
-  test("G-008: POST /api/operate releases overlay composer leases after opening Side Panel", async () => {
+  test("G-008: POST /api/operate releases overlay composer leases with keep_running:true", async () => {
     dispatched.length = 0
     const r = await request({
       method: "POST",
@@ -209,7 +210,9 @@ describe("Batch 071: composer.lease CAS unification & SSE role isolation", () =>
       },
     })
     assert.equal(r.status, 200)
-    assert.ok(dispatched.some((d) => d.type === "composer.lease.release_overlay"))
+    const release = dispatched.find((d) => d.type === "composer.lease.release_overlay")
+    assert.ok(release, "expected composer.lease.release_overlay")
+    assert.equal(release.keep_running, true)
   })
 
   test("G-009: meeting SSE does not block chat lease release or get killed by hideSummonerWebShell", async () => {
@@ -237,6 +240,10 @@ describe("Batch 071: composer.lease CAS unification & SSE role isolation", () =>
         "last chat SSE drop must release overlay composer leases even while meeting SSE is open",
       )
       assert.equal(shellClosedCount, 0, "meeting SSE still open must not trigger full onShellClosed")
+      // Review fix #4: overlayCloseRequested must reset so revealSummonerMeeting() still works.
+      assert.equal(revealSummonerMeeting(), true)
+      await new Promise((r) => setTimeout(r, 30))
+      assert.ok(meeting.chunks.join("").includes('"shell.meeting"'))
     } finally {
       meeting.req.destroy()
       await new Promise((r) => setTimeout(r, 100))
@@ -256,7 +263,7 @@ describe("Batch 071: composer.lease CAS unification & SSE role isolation", () =>
     assert.ok(validateSummonerLeaseArchitecture(badMeeting).length > 0)
 
     // Negative 3: deleting lease release from /api/operate must fail
-    const badOperate = realSrc.replace('await dispatchAllowed("composer.lease.release_overlay", {}).catch(() => {})', "")
+    const badOperate = realSrc.replace('await dispatchAllowed("composer.lease.release_overlay", { keep_running: true }).catch(() => {})', "")
     assert.ok(validateSummonerLeaseArchitecture(badOperate).length > 0)
 
     // Negative 4: collapsing SSE roles back into unparameterized /api/events must fail

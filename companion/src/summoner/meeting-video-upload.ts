@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { finalizeWebmDuration } from "./webm-duration"
 import { recordingDirectory } from "../meeting/meeting-recordings"
+import { resolveMeetingId } from "../meeting/meeting-paths"
 import { isCaptureId } from "../voice/meeting-pcm-contract"
 
 type Owner = { meetingId: string; captureId: string }
@@ -152,7 +153,7 @@ export function meetingOwnsCapture(meeting: { capture_ids?: string[]; capture_su
 
 /** Extension workbench upload. The capture id must already belong to the meeting. */
 export function acceptMeetingVideo(msg: { type?: string; id?: string; meeting_id?: string; capture_id?: string; offset?: number; elapsed_ms?: number; partial?: boolean; data?: string }, load: (id: string) => { capture_ids?: string[]; capture_summary?: { last_capture_id?: string } } | null) {
-  const id = typeof msg.id === "string" && msg.id ? msg.id : typeof msg.meeting_id === "string" ? msg.meeting_id : ""
+  const id = resolveMeetingId(msg)
   const capture = typeof msg.capture_id === "string" ? msg.capture_id : ""
   const fail = (code: string, message: string) => ({ type: "meeting.error", v: 1, code, message, error: message, id })
   if (!meetingOwnsCapture(load(id), capture)) return fail("stale_capture", "这场会议没有这次录制")

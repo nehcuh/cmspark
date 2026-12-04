@@ -160,7 +160,7 @@ export function mergeEditedTranscriptLines(existing: readonly TranscriptLine[], 
     if (list) list.push(line)
     else buckets.set(formatted, [line])
   }
-  return nextText.split("\n").map((text) => {
+  return nextText.split(/\r?\n/).map((text) => {
     const matched = buckets.get(text)?.shift()
     return matched ? { ...matched } : { text, source: "user_edit" as const }
   })

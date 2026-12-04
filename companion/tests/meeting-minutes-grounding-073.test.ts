@@ -13,7 +13,7 @@ import {
   setMinutes,
   setTranscript,
 } from "../src/meeting/meeting-store"
-import { mergeEditedTranscriptLines } from "../src/meeting/meeting-handlers"
+import { handleMeetingMessage, mergeEditedTranscriptLines } from "../src/meeting/meeting-handlers"
 import type { MeetingVisualEvidence } from "../src/meeting/meeting-visual-evidence"
 
 function repoPath(...parts: string[]): string {
@@ -167,27 +167,38 @@ test("G-018: mergeEditedTranscriptLines preserves unchanged STT speaker/t0/t1/se
   assert.deepEqual(merged[1], { text: "第二句已手工修改", source: "user_edit" })
 })
 
-test("G-015/G-018: prior minutes remain ready (not overwritten with error) on store check", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-073-ready-"))
-  try {
-    const m = createMeeting({ title: "保留旧纪要", dataDir: dir })
-    setTranscript(m.id, [{ text: "我们决定周五上线。", source: "stt" }], dir)
-    setMinutes(m.id, { raw_md: "### TL;DR\n旧纪要", generated_at: "2026-12-04T00:00:00.000Z" }, dir)
-    assert.equal(loadMeeting(m.id, dir)?.status, "done")
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
+test("G-015/G-018: failed regeneration on meeting with prior minutes keeps status ready (not error)", async () => {
+  const m = createMeeting({ title: "保留旧纪要" })
+  const text = "我们决定周五上线，测试全部通过。"
+  setTranscript(m.id, [{ text, source: "stt" }])
+  setMinutes(m.id, { raw_md: "### TL;DR\n- 旧纪要", generated_at: "2026-12-04T00:00:00.000Z" })
+  const ctx = { origin: "chrome-extension://abcdefghijklmnopqrstuvwxyz" }
+  const deps = {
+    getLlmConfig: () => fixtureConfig(),
+    generate: async () => ({ ok: false as const, code: "llm_timeout", message: "timeout" }),
   }
+  const prep = await handleMeetingMessage({ type: "meeting.prepare_minutes", id: m.id, text }, ctx, deps)
+  assert.equal(prep.type, "meeting.minutes_prepared")
+  const gen = await handleMeetingMessage({
+    type: "meeting.generate_minutes",
+    id: m.id,
+    text,
+    consent_token: prep.consent_token,
+  }, ctx, deps)
+  assert.equal(gen.type, "meeting.error")
+  assert.equal(loadMeeting(m.id)?.status, "ready")
+  assert.equal(loadMeeting(m.id)?.minutes?.raw_md, "### TL;DR\n- 旧纪要")
 })
 
 function validateMinutesRecoveryArchitecture(meetingPanelSrc: string, meetingMinutesSrc: string, meetingStoreSrc: string): string[] {
   const errs: string[] = []
   const watchdogIdx = meetingPanelSrc.lastIndexOf("MEETING_MINUTES_WATCHDOG_MS")
-  const watchdogBlock = watchdogIdx >= 0 ? meetingPanelSrc.slice(Math.max(0, watchdogIdx - 500), watchdogIdx + 80) : ""
+  const watchdogBlock = watchdogIdx >= 0 ? meetingPanelSrc.slice(Math.max(0, watchdogIdx - 950), watchdogIdx + 80) : ""
   if (!watchdogBlock.includes("minutesRequestRef.current = null")) {
     errs.push("MeetingPanel watchdog must clear minutesRequestRef.current = null on timeout")
   }
-  if (!watchdogBlock.includes('type: "meeting.get"')) {
-    errs.push("MeetingPanel watchdog must reconcile saved minutes via meeting.get")
+  if (!watchdogBlock.includes("persistenceRef.current.request(") || !watchdogBlock.includes('"meeting.get_result"') || !watchdogBlock.includes("applySavedMeeting(")) {
+    errs.push("MeetingPanel watchdog must reconcile saved minutes via persistenceRef.current.request(..., 'meeting.get', 'meeting.get_result') and applySavedMeeting")
   }
   if (/if\s*\(\s*referenceNotes\s*\|\|\s*evidence\.length\s*\)\s*\{\s*\n?\s*const contextWindow/.test(meetingMinutesSrc)) {
     errs.push("meeting-minutes context_window check must also cover pure transcripts")

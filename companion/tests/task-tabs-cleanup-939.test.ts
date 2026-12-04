@@ -29,9 +29,10 @@ function realGuard(): {
   browserSiteTarget: (tabId: number, url: string | undefined) => Promise<{ navigation_key: string } | undefined>
 } {
   const dir = path.join(__dirname, "../../../chrome-extension/src/background")
+  const voiceDir = path.join(__dirname, "../../../chrome-extension/src/sidepanel/voice")
   const options = { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }
   const targetCode = ts.transpileModule(fs.readFileSync(path.join(dir, "browser-site-target.ts"), "utf8"), { ...options, fileName: "browser-site-target.ts" }).outputText
-  const guardCode = ts.transpileModule(fs.readFileSync(path.join(dir, "desktop-capture-guard.ts"), "utf8"), { ...options, fileName: "desktop-capture-guard.ts" }).outputText
+  const guardCode = ts.transpileModule(fs.readFileSync(path.join(voiceDir, "desktop-capture-guard.ts"), "utf8"), { ...options, fileName: "desktop-capture-guard.ts" }).outputText
   const tabsCode = ts.transpileModule(fs.readFileSync(path.join(dir, "task-tabs.ts"), "utf8"), { ...options, fileName: "task-tabs.ts" }).outputText
   const targetExports: Record<string, any> = {}
   const guardExports: Record<string, any> = {}
@@ -43,7 +44,7 @@ function realGuard(): {
     exports: tabsExports,
     require: (id: string) => {
       if (id === "./browser-site-target") return targetExports
-      if (id === "./desktop-capture-guard") return guardExports
+      if (id === "../sidepanel/voice/desktop-capture-guard") return guardExports
       throw new Error("unexpected import " + id)
     },
     ...intrinsics,

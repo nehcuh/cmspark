@@ -194,7 +194,44 @@ test("G-013: directory-backed recording owns frames without appearing in legacy 
   }
 })
 
-function validateSingleDesktopCaptureGuard(rootDir: string, extraDupFile = false, badImport = ""): string[] {
+test("G-013 review fix: failed meeting.video.finish still closes IndexedDB owner row in finally", async () => {
+  const restore = installInMemoryIndexedDb()
+  try {
+    const meetingId = "mtg_dir_fail"
+    const recordingId = "cap_dir_fail_1"
+    const store = meetingDirectoryStore(async (msg) => {
+      if (msg.type === "meeting.video.finish") throw new Error("disconnected")
+      return { type: "meeting.video.opened" }
+    }, meetingId, recordingId)
+    const openRow: ScreenRecording = {
+      id: recordingId, meetingId, started: 1000, mime: "video/webm", chunks: 0, bytes: 0, elapsedMs: 0, state: "open", detail: "",
+    }
+    await store.save(openRow)
+    let failed = false
+    try { await store.save({ ...openRow, state: "partial", elapsedMs: 500 }) } catch { failed = true }
+    assert.equal(failed, true)
+    const blob = new Blob([new Uint8Array([9, 8, 7, 6])], { type: "image/jpeg" })
+    const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer())
+    const sha256 = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("")
+    assert.equal(await saveMeetingFrame({
+      frameId: "late1", meetingId, recordingId, timeMs: 600, width: 640, height: 360, mime: "image/jpeg", sha256, blob,
+    }), "closed")
+  } finally {
+    restore()
+  }
+})
+
+function walkTsFiles(dir: string, out: string[] = []): string[] {
+  if (!fs.existsSync(dir)) return out
+  for (const name of fs.readdirSync(dir) as unknown as string[]) {
+    const full = path.join(dir, name)
+    if (fs.statSync(full).isDirectory()) walkTsFiles(full, out)
+    else if (name.endsWith(".ts") || name.endsWith(".tsx")) out.push(full)
+  }
+  return out
+}
+
+function validateSingleDesktopCaptureGuard(rootDir: string, extraDupFile = false, injectedRef?: { file: string; content: string }): string[] {
   const errs: string[] = []
   const legacyPath = path.join(rootDir, "src/background/desktop-capture-guard.ts")
   if (extraDupFile || fs.existsSync(legacyPath)) {
@@ -204,16 +241,31 @@ function validateSingleDesktopCaptureGuard(rootDir: string, extraDupFile = false
   if (!fs.existsSync(canonicalPath)) {
     errs.push("Canonical sidepanel/voice/desktop-capture-guard.ts missing")
   }
-  if (badImport && /background\/desktop-capture-guard/.test(badImport)) {
-    errs.push("Found forbidden import of deleted background/desktop-capture-guard")
+  const repoRoot = path.resolve(rootDir, "..")
+  const scanFiles = [
+    ...walkTsFiles(path.join(rootDir, "src")),
+    ...walkTsFiles(path.join(rootDir, "tests")),
+    ...walkTsFiles(path.join(repoRoot, "companion/tests")),
+  ]
+  const checkText = (file: string, text: string) => {
+    if (file.endsWith("meeting-directory-store.test.ts")) return
+    if (/background\/desktop-capture-guard/.test(text)) {
+      errs.push(`Forbidden reference to deleted background/desktop-capture-guard in ${file}`)
+    }
+    if (!file.includes(path.join("sidepanel", "voice")) && /["']\.\/desktop-capture-guard["']/.test(text)) {
+      errs.push(`Forbidden relative ./desktop-capture-guard outside sidepanel/voice in ${file}`)
+    }
   }
+  for (const file of scanFiles) checkText(file, fs.readFileSync(file, "utf8"))
+  if (injectedRef) checkText(injectedRef.file, injectedRef.content)
   return errs
 }
 
-test("Batch 072 Deletion Test: single desktop-capture-guard SoT & negative checks", () => {
+test("Batch 072 Deletion Test: single desktop-capture-guard SoT & real repo scan + negative checks", () => {
   const root = process.cwd()
   assert.deepEqual(validateSingleDesktopCaptureGuard(root), [])
   // Intentional violations must be rejected
   assert.ok(validateSingleDesktopCaptureGuard(root, true).length > 0)
-  assert.ok(validateSingleDesktopCaptureGuard(root, false, 'import { x } from "./background/desktop-capture-guard"').length > 0)
+  assert.ok(validateSingleDesktopCaptureGuard(root, false, { file: "src/background/foo.ts", content: 'import { x } from "./desktop-capture-guard"' }).length > 0)
+  assert.ok(validateSingleDesktopCaptureGuard(root, false, { file: "tests/foo.test.ts", content: 'import { x } from "../src/background/desktop-capture-guard"' }).length > 0)
 })

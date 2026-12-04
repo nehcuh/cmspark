@@ -511,6 +511,11 @@ export function useWebSocket() {
           break
         }
 
+        case "composer.lease.released": {
+          dispatch({ type: "APPLY_COMPOSER_LEASE", holder: "panel", threadId: activeThreadRef.current ?? "" })
+          break
+        }
+
         case "chat.assistant": {
           const toolCalls = midTurnToolCalls(msg.tool_calls)
           stream({ type: "chat.assistant", message: {

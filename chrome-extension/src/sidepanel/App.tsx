@@ -968,6 +968,9 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
               type="button"
               onClick={() => {
                 chrome.runtime.sendMessage({ type: "composer.lease.release_overlay" })
+                if (state.activeThreadId) {
+                  chrome.runtime.sendMessage({ type: "composer.lease.get", thread_id: state.activeThreadId })
+                }
               }}
               style={{
                 padding: "2px 8px",

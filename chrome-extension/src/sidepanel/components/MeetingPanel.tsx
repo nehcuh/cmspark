@@ -929,8 +929,15 @@ export function MeetingPanel(props: {
       generatingRef.current = false
       setBusy(false)
       retryGenerateOnReconnectRef.current = false
-      if (meetingIdRef.current && companionConnectedRef.current) {
-        try { chrome.runtime.sendMessage({ type: "meeting.get", meeting_id: meetingIdRef.current }) } catch { /* best-effort reconcile */ }
+      const id = meetingIdRef.current
+      if (id && companionConnectedRef.current) {
+        void persistenceRef.current.request(id, "meeting.get", "meeting.get_result").then((saved: any) => {
+          if (!mountedRef.current || meetingIdRef.current !== id) return
+          if (saved?.minutes?.raw_md) {
+            applySavedMeeting(saved)
+            setError("")
+          }
+        }).catch(() => { /* best-effort reconcile */ })
       }
       setError((prev) => prev || "尚未收到纪要结果。转写已保留，请改用「仅转写生成」或减少画面材料，核对会议后再决定是否重试。")
     }, MEETING_MINUTES_WATCHDOG_MS)
