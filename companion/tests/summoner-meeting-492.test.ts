@@ -8,6 +8,7 @@ import AdmZip from "adm-zip"
 import { DATA_DIR } from "../src/config"
 import { startSummonerWebServer, stopSummonerWebServer, SUMMONER_WEB_DISPATCH_ALLOW } from "../src/summoner-web"
 import { assertSummonerAllowed } from "../src/ws/summoner-acl"
+import { ComposerLeaseRegistry, gateChatCreateOnLease, handleComposerLeaseFamily } from "../src/ws/composer-lease"
 import { handleMeetingMessage } from "../src/meeting/meeting-handlers"
 import { MEETING_MINUTES_TIMEOUT_MS } from "../src/meeting/minutes-prompt"
 import { deleteMeeting, loadMeeting } from "../src/meeting/meeting-store"
@@ -27,6 +28,87 @@ function workflowContext(api: (path: string, options?: any) => Promise<any>, fas
   vm.runInContext(SUMMONER_MEETING_WORKFLOW_JS, context)
   return context
 }
+
+test("opening meeting records leaves the side panel composer available until returning to chat", async () => {
+  const leases = new ComposerLeaseRegistry()
+  const threadId = "recent-thread"
+  const calls: string[] = []
+  const { port, token } = await startSummonerWebServer({
+    preferredPort: 23584,
+    dispatch: async msg => {
+      assert.ok(typeof msg.type === "string")
+      calls.push(msg.type)
+      if (msg.type === "thread.list") return { threads: [{ id: threadId, title: "Recent thread" }] }
+      if (msg.type === "meeting.list") return { meetings: [] }
+      if (msg.type === "thread.select") return { messages: [] }
+      const reply = handleComposerLeaseFamily(msg.type, msg, leases, "summoner")
+      assert.ok(reply, `unexpected request: ${msg.type}`)
+      return reply
+    },
+  })
+  const origin = `http://127.0.0.1:${port}`
+  try {
+    const html = await (await fetch(origin)).text()
+    const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1]
+    assert.ok(script)
+    const element = (value = "") => ({
+      value, hidden: true, textContent: "", dataset: {}, style: { setProperty() {} },
+      classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+      add() {}, addEventListener() {}, appendChild() {}, focus() {}, replaceChildren() {},
+      cloneNode() { return element(value) },
+      parentNode: { parentNode: { appendChild() {} } },
+      setAttribute() {}, removeAttribute() {}, querySelector: () => null, querySelectorAll: () => [],
+      onclick: undefined as (() => void) | undefined,
+    })
+    const elements = new Map<string, ReturnType<typeof element>>()
+    const get = (id: string) => {
+      if (!elements.has(id)) elements.set(id, element(id === "projectFilter" ? "*" : ""))
+      return elements.get(id)!
+    }
+    const pending: Promise<unknown>[] = []
+    const request = (route: string, options: RequestInit) => {
+      const headers = { ...options.headers, Origin: origin, Cookie: "cmspark_overlay=" + token }
+      const response = fetch(origin + route, { ...options, headers }).then(async reply => {
+        const body = await reply.text()
+        return { text: () => Promise.resolve(body) }
+      })
+      pending.push(response)
+      return response
+    }
+    const settle = async () => {
+      while (pending.length) {
+        await Promise.all(pending.splice(0))
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      assert.equal(get("status").textContent, "")
+    }
+    const document = { getElementById: get, createElement: () => element(), addEventListener() {}, querySelectorAll: () => [] }
+    vm.runInNewContext(script, {
+      document,
+      window: {
+        document,
+        matchMedia: () => ({ matches: false }), addEventListener() {},
+      },
+      location: { hash: "#meeting", search: "" },
+      navigator: {}, Option: class {}, EventSource: class {}, fetch: request,
+      setTimeout, clearTimeout, setInterval, clearInterval,
+    })
+    await settle()
+    assert.equal(get("meetingDesk").hidden, false)
+    assert.ok(calls.includes("meeting.list"))
+    assert.equal(gateChatCreateOnLease(threadId, "tray", leases), null)
+    assert.ok(!calls.includes("composer.lease.claim"))
+
+    assert.ok(get("meetingBack").onclick)
+    get("meetingBack").onclick!()
+    await settle()
+    assert.equal(get("meetingDesk").hidden, true)
+    assert.equal(leases.get(threadId).holder, "overlay")
+    assert.equal(calls.filter(type => type === "composer.lease.claim").length, 1)
+  } finally {
+    await stopSummonerWebServer()
+  }
+})
 
 test("Mini opens a saved meeting only after the authenticated request and exact workbench receipt", async () => {
   const id = "mtg_history_955"

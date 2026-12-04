@@ -98,7 +98,7 @@ echo "  AppIcon.icns ($(du -h "${RESOURCES}/AppIcon.icns" | cut -f1))"
 # --- Step 3: Copy staging files directly into Resources/ (flat layout) ---
 echo "[3/6] Copying application files..."
 cd "${STAGING}"
-cp -r . "${RESOURCES}/"
+cp -RP . "${RESOURCES}/"
 cd "${ROOT_DIR}"
 
 # Make binaries executable

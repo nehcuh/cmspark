@@ -332,7 +332,7 @@ strip_ort_napi() {
   local os="$1" arch="$2"
   local ort="${STAGING}/node_modules/onnxruntime-node"
   [ -d "${ort}/bin" ] || return 0
-  local kept=0
+  local kept=0 versioned soname
   shopt -s nullglob
   for napi in "${ort}/bin"/napi-*; do
     for osdir in "${napi}"/*/; do
@@ -347,6 +347,18 @@ strip_ort_napi() {
           rm -rf "${archdir}"
         else
           kept=$((kept + 1))
+          if [ "${os}" = darwin ]; then
+            # The binding loads the major-version name. Keep the full-version
+            # name as a relative alias only when both regular files match.
+            soname="${archdir}libonnxruntime.1.dylib"
+            if [ -f "${soname}" ] && [ ! -L "${soname}" ]; then
+              for versioned in "${archdir}"libonnxruntime.1.*.dylib; do
+                if [ -f "${versioned}" ] && [ ! -L "${versioned}" ] && cmp -s "${soname}" "${versioned}"; then
+                  ln -sf libonnxruntime.1.dylib "${versioned}"
+                fi
+              done
+            fi
+          fi
         fi
       done
     done
@@ -643,7 +655,10 @@ fi
 echo "[9/9] Compressing..."
 cd "${ROOT_DIR}/dist-package"
 rm -f "${ZIP_NAME}"
-if command -v zip >/dev/null 2>&1; then
+if [[ "${PLATFORM}" == macos-* ]]; then
+  # Store symlinks as links so the portable archive keeps the ORT savings.
+  /usr/bin/zip -y -rq "${ZIP_NAME}" "cmspark-${PLATFORM}"
+elif command -v zip >/dev/null 2>&1; then
   zip -rq "${ZIP_NAME}" "cmspark-${PLATFORM}"
 elif command -v 7z >/dev/null 2>&1; then
   # Git Bash on windows-latest does not reliably ship Info-ZIP zip; 7-Zip is
