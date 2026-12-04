@@ -36,6 +36,7 @@ import { useAgentStore, selectCodingSession, codingSessionBelongsToThread, selec
 import type { LLMConfig } from "../types"
 import { MinimalConfirm } from "./MinimalConfirm"
 import { codingHistoryLabel } from "../coding-handoff/history"
+import { submitImmediateConfigSave } from "../utils/settings-save-guard"
 
 /**
  * Progress tail display caps — mirror companion/src/acp/progress-caps.ts.
@@ -786,33 +787,15 @@ export function CodingAgentPanel({
   }
 
   const toggleOpenLocalTerminal = useCallback((v: boolean) => {
-    if (state.connectionState !== "connected" || !state.configRevision) {
-      setTerminalNotice("尚未连接到 Companion，这次设置没有发送")
-      return
-    }
-    if ((state.settingsSave.pending && Object.hasOwn(state.settingsSave.pending.patch, "coding_handoff")) || state.immediateSave?.status === "sending" || state.immediateSave?.status === "accepted") {
-      setTerminalNotice("上一次设置还在等待确认")
-      return
-    }
-    setTerminalNotice("")
-    const id = `settings-save:${crypto.randomUUID()}`
-    const revision = state.configRevision
-    const patch = { coding_handoff: { open_local_terminal: v } } as Partial<LLMConfig>
-    dispatch({ type: "BEGIN_IMMEDIATE_SAVE", id, revision, patch, audit: null })
-    chrome.runtime.sendMessage({
-      type: "config.set",
-      id,
-      config_revision: revision,
-      config: patch,
-    }, (response?: { ok?: boolean; error?: string }) => {
-      const channel = chrome.runtime.lastError?.message
-      if (channel || response?.ok !== true) {
-        if (channel || response?.ok === false) {
-          dispatch({ type: "SETTINGS_SAVE_UNKNOWN", id, error: channel || response?.error || "这次设置没有发出" })
-        }
-        return
-      }
-      dispatch({ type: "IMMEDIATE_SAVE_ACCEPTED", id })
+    submitImmediateConfigSave({
+      connectionState: state.connectionState,
+      configRevision: state.configRevision,
+      settingsSavePendingPatch: state.settingsSave.pending?.patch as Record<string, unknown> | undefined,
+      immediateSave: state.immediateSave,
+      patch: { coding_handoff: { open_local_terminal: v } } as Partial<LLMConfig>,
+      audit: null,
+      dispatch,
+      onNotice: (message) => setTerminalNotice(message ?? ""),
     })
   }, [dispatch, state.connectionState, state.configRevision, state.immediateSave, state.settingsSave])
 

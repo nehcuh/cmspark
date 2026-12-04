@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：078 已完成（抽取 `message-router/chat-entry.ts` 统一 `chat.create` / `file.upload` / `chat.regenerate` 前置闸门、`llm_override` 三层合并与 `context_refs` 装配，修复 G-028～G-029）；准备进入 079。
+- 当前批次：079 已完成（抽出 `settings-save-guard.ts` 统一 `SettingsSlideout` 与 `CodingAgentPanel` 的即时保存与 15s 超时守卫，修复 `ImmediateSave`/主保存/语音回执不匹配三处锁死及 `config.ts` 重复赋值，关闭 G-030～G-032）；即将执行独立审查（075–079）并进入 080。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,27 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 079 设置保存超时与回执守卫统一（G-030～G-032）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- 新增权威模块 `chrome-extension/src/sidepanel/utils/settings-save-guard.ts`，统一提供 `submitImmediateConfigSave`、`scheduleSaveWatchdog`（15s）、`immediatePatchApplied` 与 `isImmediateSaveInFlight`。
+- `SettingsSlideout.tsx` 与 `CodingAgentPanel.tsx` 删除各自重复的 `BEGIN_IMMEDIATE_SAVE` / `chrome.runtime.sendMessage("config.set")` 提交流程，统一委托给 `submitImmediateConfigSave`。
+- 修复 G-030：`SettingsSlideout.tsx` 对处于 `sending`/`accepted` 的 `immediateSave` 增加 15s `scheduleSaveWatchdog` 兜底，超时自动派发 `SETTINGS_SAVE_UNKNOWN`，彻底消除 `saveBlocked` 永久锁死。
+- 修复 G-031：对 `state.settingsSave.status === "pending"` 增加 15s `scheduleSaveWatchdog`，覆盖仅修改主配置（`handleSave(false)`、`footerWaiting === false`）场景。
+- 修复 G-032：`SettingsSlideout.tsx` 在 `engineSaveRef`、`voicePrefsRef`、`externalSaveRef` 收到 `VOICE_SAVE_RECEIPT_MISMATCH` 时立即清空 pending ref 与 `set*Pending(false)`；删除 `companion/src/message-router/handlers/config.ts` 重复的 `normalized.llm.auxiliary_reasoning_effort` 赋值行。
+
+| 前后对比 | 079 前 | 079 后 |
+| --- | --- | --- |
+| 即时保存（`ImmediateSave`） | 2 份重复提交且无超时，丢回执或失配永久卡死 `saveBlocked` | 统一 `submitImmediateConfigSave` + 15s watchdog 兜底解锁 |
+| 仅改主配置保存（`handleSave(false)`） | `footerWaiting === false` 无超时，回执丢失保存按钮永久禁用 | 统一监听 `pendingSettingsSaveId`，15s 超时自动转 `SETTINGS_SAVE_UNKNOWN` |
+| 语音/外部转写回执不匹配 | 只报错不清 pending，锁死保存 15s；`config.ts` 重复赋值 | 失配立即清 pending 并允许立即重试；`config.ts` 单次赋值 |
+
+Deletion Test（已执行）：
+- 删除两面板内联 `BEGIN_IMMEDIATE_SAVE` 与重复 `immediatePatchApplied` 后，既有真实组件测试（`settings-immediate-receipt-806`、`coding-panel-terminal-receipt-3a`）与 `settings-save-guard-079.test.ts` 全绿；故意删 watchdog、内联派发或重复赋值均被负例拦住。
 
 ### 078 聊天三入口闸门、`llm_override` 与 `context_refs` 收口（G-028～G-029）
 

@@ -6,6 +6,13 @@ import { useState, useEffect, useCallback, useRef } from "react"
 import { useAgentStore } from "../store/agentStore"
 import type { AgentState } from "../store/agentStore"
 import { prepareSettingsSubmission } from "../utils/settings-draft"
+import {
+  immediatePatchApplied,
+  isImmediateSaveInFlight,
+  scheduleSaveWatchdog,
+  SETTINGS_SAVE_TIMEOUT_MS,
+  submitImmediateConfigSave,
+} from "../utils/settings-save-guard"
 import type { LLMConfig, SecurityAuditEntry } from "../types"
 
 type LocalSettingKey = "asrRefinerEnabled" | "sendShortcut" | "conversationFontSize" | "showReasoningMode" | "exportIncludeReasoning" | "voiceInputEnabled" | "voiceDictationMode" | "chatDictationLanguage" | "dictationHotkeyEnabled" | "dictationHotkeyChord" | "voiceSoundEffects" | "voiceRealtimeStreaming"
@@ -147,16 +154,6 @@ const SECURITY_ARM_PHRASE = GODMODE_CONFIRM_PHRASE
 const BROWSER_STT_SUPPORT = detectSpeechRecognition(
   typeof window !== "undefined" ? (window as any) : {},
 )
-
-function immediatePatchApplied(config: any, patch: any): boolean {
-  if (!patch || typeof patch !== "object") return false
-  return Object.keys(patch).every(key => {
-    const want = patch[key]
-    const got = config?.[key]
-    if (want && typeof want === "object" && !Array.isArray(want)) return immediatePatchApplied(got, want)
-    return JSON.stringify(got) === JSON.stringify(want)
-  })
-}
 
 type SettingsRoute =
   | { view: "home" }
@@ -518,7 +515,11 @@ export function SettingsSlideout() {
           engineSaveRef.current = null
           setEnginePending(false)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
-        } else dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
+        } else {
+          engineSaveRef.current = null
+          setEnginePending(false)
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
+        }
       }
       const prefs = voicePrefsRef.current
       if (prefs && message.id === prefs.id && (message.type === "voice.model.state" || message.type === "error")) {
@@ -539,12 +540,18 @@ export function SettingsSlideout() {
             return next
           })
           setVoiceEndpointDraft(value => value === prefs.endpoint ? null : value)
-        } else dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
+        } else {
+          voicePrefsRef.current = null
+          setVoicePrefsPending(false)
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
+        }
       }
       const pending = externalSaveRef.current
       if (!pending || message.id !== pending.id) return
       if (message.type === "voice.model.state") {
         if (!externalSaveReceiptMatches(message, pending.target)) {
+          externalSaveRef.current = null
+          setExternalPending(false)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
           return
         }
@@ -580,17 +587,30 @@ export function SettingsSlideout() {
     }
   }, [footerWaiting, footerAckTick, state.settingsSave, state.configRevision])
 
+  const pendingSettingsSaveId = state.settingsSave.status === "pending" ? state.settingsSave.pending?.id ?? null : null
+  useEffect(() => {
+    if (!pendingSettingsSaveId) return
+    return scheduleSaveWatchdog(() => {
+      const queue = footerQueueRef.current
+      if (queue && queue.id === pendingSettingsSaveId) {
+        footerQueueRef.current = null
+        setFooterWaiting(false)
+        setLocalSaveError("配置保存结果未知，其余设置草稿已保留。")
+      }
+      dispatch({ type: "SETTINGS_SAVE_UNKNOWN", id: pendingSettingsSaveId, error: "等待配置保存回执超时" })
+    }, SETTINGS_SAVE_TIMEOUT_MS)
+  }, [pendingSettingsSaveId, dispatch])
+
   useEffect(() => {
     if (!footerWaiting) return
-    const timer = window.setTimeout(() => {
+    return scheduleSaveWatchdog(() => {
       const queue = footerQueueRef.current
       if (!queue) return
       footerQueueRef.current = null
       setFooterWaiting(false)
       dispatch({ type: "SETTINGS_SAVE_UNKNOWN", id: queue.id, error: "等待配置保存回执超时" })
       setLocalSaveError("配置保存结果未知，其余设置草稿已保留。")
-    }, 15000)
-    return () => window.clearTimeout(timer)
+    }, SETTINGS_SAVE_TIMEOUT_MS)
   }, [footerWaiting, dispatch])
 
   useEffect(() => {
@@ -631,6 +651,14 @@ export function SettingsSlideout() {
   const immediateKey = immediateSave && immediateSave.status === "accepted"
     ? `${immediateSave.id}:${immediateSave.matchedRevision ?? ""}:${immediateSave.conflict ? "conflict" : immediatePatchApplied(state.config, immediateSave.patch) ? "ready" : "wait"}`
     : ""
+  const inFlightImmediateSaveId = isImmediateSaveInFlight(immediateSave) ? immediateSave!.id : null
+  useEffect(() => {
+    if (!inFlightImmediateSaveId) return
+    return scheduleSaveWatchdog(() => {
+      dispatch({ type: "SETTINGS_SAVE_UNKNOWN", id: inFlightImmediateSaveId, error: "等待配置保存回执超时" })
+    }, SETTINGS_SAVE_TIMEOUT_MS)
+  }, [inFlightImmediateSaveId, dispatch])
+
   useEffect(() => {
     const save = immediateSaveRef.current
     if (!save || save.status !== "accepted") return
@@ -1021,32 +1049,16 @@ export function SettingsSlideout() {
   }
 
   const submitImmediate = (patch: Partial<LLMConfig>, audit?: SecurityAuditEntry | null, confirmation_phrase?: string) => {
-    if (state.connectionState !== "connected" || !state.configRevision) {
-      setImmediateNotice("尚未连接到 Companion，这次设置没有发送")
-      return
-    }
-    const pendingPatch = state.settingsSave.pending?.patch
-    if ((pendingPatch && Object.keys(patch).some(key => Object.hasOwn(pendingPatch, key))) || state.immediateSave?.status === "sending" || state.immediateSave?.status === "accepted") {
-      setImmediateNotice("上一次设置还在等待确认")
-      return
-    }
-    setImmediateNotice(null)
-    const id = `settings-save:${crypto.randomUUID()}`
-    const revision = state.configRevision
-    dispatch({ type: "BEGIN_IMMEDIATE_SAVE", id, revision, patch, audit: audit ?? null })
-    chrome.runtime.sendMessage({
-      type: "config.set",
-      id,
-      config_revision: revision,
-      config: patch,
-      ...(confirmation_phrase ? { confirmation_phrase } : {}),
-    }, (response?: { ok?: boolean; error?: string }) => {
-      const channel = chrome.runtime.lastError?.message
-      if (channel || response?.ok !== true) {
-        if (channel || response?.ok === false) dispatch({ type: "SETTINGS_SAVE_UNKNOWN", id, error: channel || response?.error || "这次设置没有发出" })
-        return
-      }
-      dispatch({ type: "IMMEDIATE_SAVE_ACCEPTED", id })
+    submitImmediateConfigSave({
+      connectionState: state.connectionState,
+      configRevision: state.configRevision,
+      settingsSavePendingPatch: state.settingsSave.pending?.patch as Record<string, unknown> | undefined,
+      immediateSave: state.immediateSave,
+      patch,
+      audit: audit ?? null,
+      confirmationPhrase: confirmation_phrase,
+      dispatch,
+      onNotice: setImmediateNotice,
     })
   }
 
