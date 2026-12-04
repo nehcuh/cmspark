@@ -148,25 +148,14 @@ function validateSettingsSaveGuards(slideoutSrc: string, codingSrc: string, conf
   if (!immediateSlice.includes("scheduleSaveWatchdog(") || !immediateSlice.includes('type: "SETTINGS_SAVE_UNKNOWN"')) {
     errs.push("SettingsSlideout.tsx must wire inFlightImmediateSaveId to scheduleSaveWatchdog + SETTINGS_SAVE_UNKNOWN")
   }
-  // Check voice receipt mismatch paths clear pending refs + state
+  // Voice receipt mismatch preserves pending until a matching same-id receipt or 15s scheduleSaveWatchdog (#962)
   const mismatchMatches = slideoutSrc.match(/VOICE_SAVE_RECEIPT_MISMATCH/g) || []
   if (mismatchMatches.length < 3) {
     errs.push("Expected 3 VOICE_SAVE_RECEIPT_MISMATCH branches in SettingsSlideout.tsx")
   }
-  const engineBlock = slideoutSrc.slice(slideoutSrc.indexOf("const pendingEngine = engineSaveRef.current"), slideoutSrc.indexOf("const prefs = voicePrefsRef.current"))
-  const engineMismatchIdx = engineBlock.indexOf("VOICE_SAVE_RECEIPT_MISMATCH")
-  if (engineMismatchIdx < 0 || !engineBlock.slice(Math.max(0, engineMismatchIdx - 140), engineMismatchIdx).includes("setEnginePending(false)")) {
-    errs.push("engineSaveRef mismatch branch must clear setEnginePending(false)")
-  }
-  const prefsBlock = slideoutSrc.slice(slideoutSrc.indexOf("const prefs = voicePrefsRef.current"), slideoutSrc.indexOf("const pending = externalSaveRef.current"))
-  const prefsMismatchIdx = prefsBlock.indexOf("VOICE_SAVE_RECEIPT_MISMATCH")
-  if (prefsMismatchIdx < 0 || !prefsBlock.slice(Math.max(0, prefsMismatchIdx - 140), prefsMismatchIdx).includes("setVoicePrefsPending(false)")) {
-    errs.push("voicePrefsRef mismatch branch must clear setVoicePrefsPending(false)")
-  }
-  const extBlock = slideoutSrc.slice(slideoutSrc.indexOf("const pending = externalSaveRef.current"), slideoutSrc.indexOf("chrome.runtime.onMessage.addListener"))
-  const extMismatchIdx = extBlock.indexOf("VOICE_SAVE_RECEIPT_MISMATCH")
-  if (extMismatchIdx < 0 || !extBlock.slice(Math.max(0, extMismatchIdx - 140), extMismatchIdx).includes("setExternalPending(false)")) {
-    errs.push("externalSaveRef mismatch branch must clear setExternalPending(false)")
+  const watchdogCount = (slideoutSrc.match(/scheduleSaveWatchdog\(/g) || []).length
+  if (watchdogCount < 4) {
+    errs.push(`SettingsSlideout.tsx must wire scheduleSaveWatchdog for main, immediate, and voice saves (found ${watchdogCount})`)
   }
   const auxAssigns = configHandlerSrc.match(/normalized\.llm\.auxiliary_reasoning_effort\s*=/g) || []
   if (auxAssigns.length !== 1) {

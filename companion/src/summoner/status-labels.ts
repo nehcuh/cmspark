@@ -26,26 +26,3 @@ export function resolveSummonerStatusCode(raw: string): string {
   if (raw.includes("BROWSER_UNAVAILABLE")) return "BROWSER_UNAVAILABLE"
   return raw
 }
-
-/**
- * Masks `〔...〕` meeting transcript citations before Markdown rendering so
- * `*`, `_`, backticks, or `[link]` inside quoted speech cannot split the
- * citation span across DOM nodes before `linkMeetingQuotes` runs (G-036).
- */
-export function renderMeetingMinutesHtml(
-  md: string,
-  renderMd: (text: string) => string,
-  escapeHtml: (text: string) => string,
-): string {
-  const quotes: string[] = []
-  const masked = String(md || "").replace(/〔[^〔〕\n]+〕/g, (match) => {
-    const idx = quotes.push(match) - 1
-    return `CMMEETINGQUOTE${idx}TOKEN`
-  })
-  const html = renderMd(masked)
-  if (!quotes.length) return html
-  return html.replace(/CMMEETINGQUOTE(\d+)TOKEN/g, (_m, idx) => {
-    const q = quotes[Number(idx)]
-    return q !== undefined ? escapeHtml(q) : ""
-  })
-}

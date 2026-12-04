@@ -3,7 +3,6 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import {
-  renderMeetingMinutesHtml,
   resolveSummonerStatusCode,
   SUMMONER_STATUS_LABELS,
 } from "../src/summoner/status-labels"
@@ -16,27 +15,40 @@ function repoPath(...parts: string[]): string {
   return path.join(cwd, "..", ...parts)
 }
 
-test("Batch 084 (G-036): renderMeetingMinutesHtml preserves 〔...〕 quotes containing markdown metacharacters", () => {
-  const fakeRenderMd = (s: string) =>
-    s
-      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
-      .replace(/_([^_]+)_/g, "<i>$1</i>")
-      .replace(/`([^`]+)`/g, "<code>$1</code>")
-  const esc = (s: string) => s.replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"))
-
-  const md = "- 结论 *重要* 〔原话包含 *星号* 和 _下划线_ 以及 `code` <tag>〕"
-  const html = renderMeetingMinutesHtml(md, fakeRenderMd, esc)
-  assert.match(html, /<em>重要<\/em>/, "markdown outside quotes still renders")
-  assert.ok(
-    html.includes("〔原话包含 *星号* 和 _下划线_ 以及 `code` &lt;tag&gt;〕"),
-    `quote inside 〔...〕 must survive intact & escaped without tag splitting, got: ${html}`,
-  )
-})
-
 test("Batch 084 (G-036): SUMMONER_STATUS_LABELS is authoritative across lease & queue codes", () => {
   assert.equal(SUMMONER_STATUS_LABELS.OVERLAY_STANDBY, "侧栏占用了输入")
   assert.equal(SUMMONER_STATUS_LABELS.LEASE_REV_MISMATCH, "侧栏占用了输入")
   assert.equal(resolveSummonerStatusCode("error: OVERLAY_STANDBY"), "OVERLAY_STANDBY")
+})
+
+test("Batch 084 (G-036 security): summoner-web esc() escapes quotes and displayMeetingMinutes restores quotes only in DOM Text nodes", () => {
+  const summonerWebSrc = fs.readFileSync(repoPath("companion/src/summoner-web.ts"), "utf8")
+  // 1. esc() must escape &, <, >, ", and '
+  assert.match(summonerWebSrc, /function esc\(s\)\{return String\(s\)\.replace\(\/\[&<>"'\]\/g/)
+  assert.match(summonerWebSrc, /&quot;/)
+  assert.match(summonerWebSrc, /&#39;/)
+
+  // 2. displayMeetingMinutes must use per-render random prefix + TreeWalker SHOW_TEXT (never raw innerHTML regex)
+  const start = summonerWebSrc.indexOf("function displayMeetingMinutes(")
+  assert.ok(start >= 0)
+  const block = summonerWebSrc.slice(start, start + 2600)
+  assert.match(block, /crypto\.randomUUID/, "must use per-render random prefix (no static token collision)")
+  assert.match(block, /createTreeWalker\(body,NodeFilter\.SHOW_TEXT\)/, "must restore citations only inside DOM Text nodes (prevents HTML attribute injection)")
+  assert.match(block, /q!==undefined\?q:tok/, "must preserve unknown tokens verbatim instead of silently deleting")
+  assert.doesNotMatch(block, /CMMEETINGQUOTE/, "must not use static CMMEETINGQUOTE placeholder")
+  assert.doesNotMatch(block, /renderedMd\.replace\(/, "must not unmask citations via raw HTML string regex")
+})
+
+test("Batch 084 (Agent A edge case): hideSummonerWebShell must not kill shared overlay Chrome when a meeting window is open", () => {
+  const summonerWebSrc = fs.readFileSync(repoPath("companion/src/summoner-web.ts"), "utf8")
+  const hideStart = summonerWebSrc.indexOf("export function hideSummonerWebShell")
+  assert.ok(hideStart >= 0)
+  const hideBlock = summonerWebSrc.slice(hideStart, hideStart + 500)
+  assert.match(
+    hideBlock,
+    /if \(countSseRole\("meeting"\) === 0\)\s*\{[\s\S]*killOverlayShellPid\(\)[\s\S]*closeOverlayChrome\(/,
+    "killOverlayShellPid and closeOverlayChrome must be gated on countSseRole('meeting') === 0",
+  )
 })
 
 test("Batch 084 (G-038): meeting-live enforces default 100k context_window when undefined and normalizes auxiliary reasoning_effort", async () => {
@@ -101,11 +113,16 @@ function validateBatch084Guards(
   if (summonerClientSrc.includes('OVERLAY_STANDBY: "侧栏占用了输入"')) {
     errs.push("summoner/client.ts must not duplicate hardcoded OVERLAY_STANDBY copy")
   }
-  if (!summonerWebSrc.includes("CMMEETINGQUOTE")) {
-    errs.push("summoner-web.ts must mask 〔...〕 quotes before renderMd")
+  if (!summonerWebSrc.includes("createTreeWalker(body,NodeFilter.SHOW_TEXT)")) {
+    errs.push("summoner-web.ts must mask 〔...〕 quotes and restore only via DOM Text TreeWalker")
   }
-  if (!meetingPanelSrc.includes("assistant.current?.stopped(), { disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS }")) {
-    errs.push("MeetingPanel.tsx assistant channel must pass disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS (G-037)")
+  const assistIdx = meetingPanelSrc.indexOf("const assistantChannel = useRef")
+  const assistSlice = assistIdx >= 0 ? meetingPanelSrc.slice(assistIdx, assistIdx + 1400) : ""
+  if (
+    !assistSlice.includes("disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS") ||
+    assistSlice.includes("return () => { widget.destroy()")
+  ) {
+    errs.push("MeetingPanel.tsx assistant channel must pass disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS and survive transient disconnects (G-037)")
   }
   if (!meetingLiveSrc.includes("auxiliaryReasoningEffort(") || !meetingLiveSrc.includes("Number.isFinite(contextWindow)")) {
     errs.push("meeting-live.ts must use auxiliaryReasoningEffort() and finite default contextWindow (G-038)")
@@ -125,9 +142,12 @@ test("Batch 084 Architecture Guard + Deletion Test negative checks", () => {
     [],
   )
 
-  // Negative checks
-  assert.ok(validateBatch084Guards(winMiniSrc.replace("private enqueue(", "private runNow("), summonerWebSrc, summonerClientSrc, meetingPanelSrc, meetingLiveSrc).length > 0)
-  assert.ok(validateBatch084Guards(winMiniSrc, summonerWebSrc.replace(/CMMEETINGQUOTE/g, "RAW"), summonerClientSrc, meetingPanelSrc, meetingLiveSrc).length > 0)
-  assert.ok(validateBatch084Guards(winMiniSrc, summonerWebSrc, summonerClientSrc, meetingPanelSrc.replace("{ disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS }", "{}"), meetingLiveSrc).length > 0)
-  assert.ok(validateBatch084Guards(winMiniSrc, summonerWebSrc, summonerClientSrc, meetingPanelSrc, meetingLiveSrc.replace("auxiliaryReasoningEffort(", "rawEffort(")).length > 0)
+  // Negative 1: removing WindowsMini changes queue fails
+  assert.ok(validateBatch084Guards(winMiniSrc.replace("private enqueue(", "private run("), summonerWebSrc, summonerClientSrc, meetingPanelSrc, meetingLiveSrc).length > 0)
+  // Negative 2: removing DOM Text-node citation restoration fails
+  assert.ok(validateBatch084Guards(winMiniSrc, summonerWebSrc.replace("createTreeWalker(body,NodeFilter.SHOW_TEXT)", "removed"), summonerClientSrc, meetingPanelSrc, meetingLiveSrc).length > 0)
+  // Negative 3: restoring immediate widget teardown on companionConnected flip fails
+  assert.ok(validateBatch084Guards(winMiniSrc, summonerWebSrc, summonerClientSrc, meetingPanelSrc.replace("disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS", "removed"), meetingLiveSrc).length > 0)
+  // Negative 4: dropping auxiliaryReasoningEffort in meeting-live.ts fails
+  assert.ok(validateBatch084Guards(winMiniSrc, summonerWebSrc, summonerClientSrc, meetingPanelSrc, meetingLiveSrc.replace("auxiliaryReasoningEffort(", "removed(")).length > 0)
 })

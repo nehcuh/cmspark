@@ -8,10 +8,8 @@ import {
   modelRouteIdentity,
   sortedExtraHeaderEntries,
 } from "../src/llm/recipient"
-import {
-  isMainModelVisionReuseAllowed,
-  resolveVisionForPurpose,
-} from "../src/llm/vision-config"
+import { isMainModelVisionReuseAllowed } from "../src/llm/vision-config"
+import { visionConfigForAnalyze, visionConfigForDocumentImages } from "../src/llm/likely-multimodal"
 
 function repoPath(...parts: string[]): string {
   const cwd = process.cwd()
@@ -40,7 +38,7 @@ test("Batch 083: recipient fingerprints use deterministic code-unit header order
   )
 })
 
-test("Batch 083: resolveVisionForPurpose covers analyze, document_images, and desktop_main_vision", () => {
+test("Batch 083: isMainModelVisionReuseAllowed & visionConfigFor* cover analyze, document_images, and desktop reuse", () => {
   const llm = {
     base_url: "https://api.openai.com/v1",
     api_key: "sk-123",
@@ -57,14 +55,10 @@ test("Batch 083: resolveVisionForPurpose covers analyze, document_images, and de
   assert.equal(isMainModelVisionReuseAllowed(visionNoReuse), false)
   assert.equal(isMainModelVisionReuseAllowed(visionOff), false)
 
-  assert.equal(resolveVisionForPurpose("analyze", { llm, vision: visionOn })?.model_name, "gpt-4o")
-  assert.equal(resolveVisionForPurpose("analyze", { llm, vision: visionNoReuse })?.model_name, "vl")
-  assert.equal(resolveVisionForPurpose("analyze", { llm, vision: visionOff }), null)
-
-  assert.equal(resolveVisionForPurpose("document_images", { llm, vision: visionOff })?.model_name, "gpt-4o")
-  assert.equal(resolveVisionForPurpose("desktop_main_vision", { llm, vision: visionOn })?.model_name, "gpt-4o")
-  assert.equal(resolveVisionForPurpose("desktop_main_vision", { llm, vision: visionNoReuse }), null)
-  assert.equal(resolveVisionForPurpose("desktop_main_vision", { llm, vision: visionOn, threadVisionEnabled: false }), null)
+  assert.equal(visionConfigForAnalyze(llm, visionOn)?.model_name, "gpt-4o")
+  assert.equal(visionConfigForAnalyze(llm, visionNoReuse)?.model_name, "vl")
+  assert.equal(visionConfigForAnalyze(llm, visionOff), null)
+  assert.equal(visionConfigForDocumentImages(llm, visionOff)?.model_name, "gpt-4o")
 })
 
 function validateRecipientAndVisionConvergence(

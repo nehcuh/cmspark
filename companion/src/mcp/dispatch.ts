@@ -61,8 +61,8 @@ export function mcpConfirmationFailureMessage(label: string, reason: SecurityCon
 }
 
 /**
- * Authoritative confirmation-denial normalizer shared by `dispatchMcpTool` and
- * `dispatchMcpMetaTool`. Normalizes impossible `"approved"` reasons to
+ * Authoritative confirmation-denial normalizer shared by `executeMcpTool` and
+ * `executeMcpMetaTool`. Normalizes impossible `"approved"` reasons to
  * `"unavailable"`, emits the critical-denial audit log when required, and
  * formats the unified `Security Block:` failure response.
  */

@@ -92,7 +92,7 @@ export function createDesktopMcpSave(opts: {
           send,
           onTicket: (ticket) => { pending = ticket ? { ticket, thread } : undefined },
         })
-        return result.approved && live(thread, controller)
+        return result.approved && !result.expired && live(thread, controller)
       }
       const server = { transport: "stdio", ...payload, trust_level: "manual" }
       const result = await handleMcpFamily("mcp." + frame.action, frame.action === "add" ? { name, server } : { name, patch: payload }, {

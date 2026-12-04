@@ -72,7 +72,7 @@ export function createDesktopTerminalWork(opts:{threads:ThreadManager;runtime:De
    })
    if(confirmResult.oversize)return false
    check(op.snapshot,op,starting)
-   return confirmResult.approved&&!controller.signal.aborted
+   return confirmResult.approved&&!confirmResult.expired&&!controller.signal.aborted
   }finally{if(admission)releaseL2Admission(admission);if(op.pending===controller)op.pending=undefined;op.confirmation=undefined}
  }
  const decide=(f:TerminalFrame)=>decideLocalWorkConfirmation({frame:f,operations,viewThread,isActive:active,manager:opts.manager,ws:opts.ws})

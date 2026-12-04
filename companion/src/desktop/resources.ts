@@ -97,7 +97,7 @@ export function createDesktopResources(opts: { store: DesktopResourceStore; ws: 
       })
       if (!confirmResult.delivered) return fail("DESKTOP_RESOURCE_UNAVAILABLE")
       if (!confirmResult.approved) return fail("DESKTOP_RESOURCE_DENIED", "denied")
-      if (!live(controller) || Date.now() >= confirmResult.deadline) return fail("DESKTOP_RESOURCE_STALE")
+      if (!live(controller) || confirmResult.expired || Date.now() >= confirmResult.deadline) return fail("DESKTOP_RESOURCE_STALE")
       // No await between this last live/OCC check and the synchronous canonical commit.
       if (!plan) opts.store.validate(snapshot!)
       commitStarted = true

@@ -516,8 +516,7 @@ export function SettingsSlideout() {
           setEnginePending(false)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
         } else {
-          engineSaveRef.current = null
-          setEnginePending(false)
+          // Keep pending until a matching same-id receipt arrives or the 15s watchdog expires (#962).
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
         }
       }
@@ -541,8 +540,7 @@ export function SettingsSlideout() {
           })
           setVoiceEndpointDraft(value => value === prefs.endpoint ? null : value)
         } else {
-          voicePrefsRef.current = null
-          setVoicePrefsPending(false)
+          // Keep pending until a matching same-id receipt arrives or the 15s watchdog expires (#962).
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
         }
       }
@@ -550,8 +548,7 @@ export function SettingsSlideout() {
       if (!pending || message.id !== pending.id) return
       if (message.type === "voice.model.state") {
         if (!externalSaveReceiptMatches(message, pending.target)) {
-          externalSaveRef.current = null
-          setExternalPending(false)
+          // Keep pending until a matching same-id receipt arrives or the 15s watchdog expires (#962).
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
           return
         }

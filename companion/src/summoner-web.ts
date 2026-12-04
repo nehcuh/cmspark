@@ -586,15 +586,16 @@ function sendShellEvent(type: "shell.close" | "shell.meeting", role: SummonerSse
 
 export function hideSummonerWebShell(): void {
   requestSummonerWebClose()
-  if (overlayShellPlatform === "win32" && overlayShellPid) {
-    killOverlayShellPid()
-  } else {
-    overlayShellPid = 0
-    closeOverlayChrome(defaultOverlayChromeDir())
+  if (countSseRole("meeting") === 0) {
+    if (overlayShellPlatform === "win32" && overlayShellPid) {
+      killOverlayShellPid()
+    } else {
+      overlayShellPid = 0
+      closeOverlayChrome(defaultOverlayChromeDir())
+    }
   }
   if (sseClients.size === 0) {
-    // Page already gone (or never connected): nothing to wait for.
-    invokeOnShellClosed()
+    invokeOnShellClosed() // Page already gone (or never connected)
     return
   }
   if (countSseRole("chat") === 0) {
@@ -2113,7 +2114,7 @@ try{
       setStatus(d&&(d.message||d.error)||"");
     });
   }
-  function esc(s){return String(s).replace(/[&<>]/g,function(c){return c==="&"?"&amp;":c==="<"?"&lt;":"&gt;"})}
+  function esc(s){return String(s).replace(/[&<>"']/g,function(c){return c==="&"?"&amp;":c==="<"?"&lt;":c===">"?"&gt;":c==='"'?"&quot;":"&#39;"})}
   ${OVERLAY_RENDER_MD_JS}
   ${QUICK_CHAT_MESSAGES_JS}
   ${QUICK_CHAT_RUN_JS}
@@ -2672,9 +2673,21 @@ try{
       }
       var body=document.createElement("div");
       var mQuotes=[];
-      var maskedMd=String(md||"").replace(/〔[^〔〕\\n]+〕/g,function(q){return "CMMEETINGQUOTE"+(mQuotes.push(q)-1)+"TOKEN"});
-      var renderedMd=renderMd(maskedMd);
-      body.innerHTML=mQuotes.length?renderedMd.replace(/CMMEETINGQUOTE(\\d+)TOKEN/g,function(_m,i){var q=mQuotes[Number(i)];return q!==undefined?esc(q):""}):renderedMd;
+      var qPrefix="CMquote"+((window.crypto&&crypto.randomUUID)?crypto.randomUUID().replace(/-/g,""):(Math.random().toString(36).slice(2)+Date.now().toString(36)))+"q";
+      var maskedMd=String(md||"").replace(/〔[^〔〕\\r\\n]+〕/g,function(q){mQuotes.push(q);return qPrefix+mQuotes.length+"q"});
+      body.innerHTML=renderMd(maskedMd);
+      if(mQuotes.length){
+        var qRe=new RegExp("("+qPrefix+"[0-9]+q)","g");
+        var walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);
+        var qNodes=[];
+        while(walker.nextNode()){if(walker.currentNode.nodeValue&&walker.currentNode.nodeValue.indexOf(qPrefix)!==-1)qNodes.push(walker.currentNode)}
+        qNodes.forEach(function(node){
+          node.nodeValue=node.nodeValue.replace(qRe,function(tok){
+            var q=mQuotes[Number(tok.slice(qPrefix.length,-1))-1];
+            return q!==undefined?q:tok;
+          });
+        });
+      }
       var edit=document.createElement("button");edit.type="button";edit.textContent="在工作台校订或提问";
       var owner=meetingId||lastMeetingId;
       edit.onclick=function(){meetingPost("/api/meeting/open-workbench",{id:owner}).catch(meetingProblem)};

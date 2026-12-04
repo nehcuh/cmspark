@@ -312,7 +312,12 @@ test("Settings copy for the archive switch must not promise restoring old bodies
   assert.match(block, /脱敏/, "copy must state that secrets stay redacted when on")
   assert.match(block, /EDIT_SETTINGS_DRAFT/, "toggle must remain a draft until 保存")
   const helper = src.slice(src.indexOf("const submitImmediate"), src.indexOf("const handleAutoApproveDangerousChange"))
-  assert.match(helper, /type:\s*["']config\.set["']/, "immediate settings still send config.set instead of waiting for the main save")
+  assert.match(helper, /submitImmediateConfigSave\(/, "immediate settings delegate to authoritative submitImmediateConfigSave")
+  const guardSrc = readFileSync(
+    join(process.cwd(), "src/sidepanel/utils/settings-save-guard.ts"),
+    "utf8",
+  )
+  assert.match(guardSrc, /type:\s*["']config\.set["']/, "immediate settings still send config.set instead of waiting for the main save")
   assert.match(block, /操作历史面板与日志/, "copy must disclose history.db / logs are out of scope")
 })
 

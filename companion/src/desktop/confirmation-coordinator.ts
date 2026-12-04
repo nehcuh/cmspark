@@ -20,13 +20,29 @@ export interface DesktopConfirmationTicket {
  * `action_digest` regardless of object property insertion order.
  */
 export function canonicalConfirmationJson(value: unknown): string {
+  if (value === undefined) return "null"
   if (value === null || typeof value !== "object") return JSON.stringify(value)
-  if (Array.isArray(value)) return "[" + value.map(canonicalConfirmationJson).join(",") + "]"
+  if (Array.isArray(value)) {
+    return (
+      "[" +
+      value
+        .map((item) =>
+          item === undefined || typeof item === "function" || typeof item === "symbol"
+            ? "null"
+            : canonicalConfirmationJson(item),
+        )
+        .join(",") +
+      "]"
+    )
+  }
   const record = value as Record<string, unknown>
   return (
     "{" +
     Object.keys(record)
-      .filter((k) => record[k] !== undefined)
+      .filter((k) => {
+        const v = record[k]
+        return v !== undefined && typeof v !== "function" && typeof v !== "symbol"
+      })
       .sort()
       .map((k) => JSON.stringify(k) + ":" + canonicalConfirmationJson(record[k]))
       .join(",") +
@@ -61,6 +77,7 @@ export interface RequestDesktopConfirmationResult {
   delivered: boolean
   oversize: boolean
   approved: boolean
+  expired: boolean
   ticket: DesktopConfirmationTicket | undefined
   deadline: number
 }
@@ -80,7 +97,7 @@ export async function requestDesktopConfirmation(
   const actionJSON = canonicalConfirmationJson(opts.action)
   const deadline = Date.now() + DEFAULT_SECURITY_CONFIRMATION_TIMEOUT_MS
   if (opts.maxPayloadBytes !== undefined && Buffer.byteLength(actionJSON, "utf8") > opts.maxPayloadBytes) {
-    return { delivered: false, oversize: true, approved: false, ticket: undefined, deadline }
+    return { delivered: false, oversize: true, approved: false, expired: false, ticket: undefined, deadline }
   }
   const digest = sha256Hex(actionJSON)
   let ticket: DesktopConfirmationTicket | undefined
@@ -132,7 +149,8 @@ export async function requestDesktopConfirmation(
   return {
     delivered,
     oversize: false,
-    approved: delivered && decision.approved === true && ticket?.approved === true && Date.now() < deadline,
+    approved: delivered && decision.approved === true && ticket?.approved === true,
+    expired: Date.now() >= deadline,
     ticket,
     deadline,
   }

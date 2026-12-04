@@ -957,11 +957,29 @@ export function MeetingPanel(props: {
 
   const assistantRoot = useRef<HTMLElement>(null)
   const assistant = useRef<ReturnType<typeof mountMeetingAssistant> | null>(null)
+  const assistantChannel = useRef<ReturnType<typeof createMeetingRuntimeChannel> | null>(null)
+  useEffect(() => () => {
+    assistant.current?.destroy()
+    assistantChannel.current?.destroy()
+    assistantChannel.current = null
+    assistant.current = null
+  }, [])
   useEffect(() => {
     if (!assistantRoot.current || !companionConnected) return
-    const channel = createMeetingRuntimeChannel(() => {}, () => assistant.current?.stopped(), { disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS })
+    const openChannel = () => {
+      if (assistantChannel.current && !assistantChannel.current.closed) return assistantChannel.current
+      assistantChannel.current?.destroy()
+      assistantChannel.current = createMeetingRuntimeChannel(
+        () => {},
+        () => assistant.current?.stopped(),
+        { disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS },
+      )
+      return assistantChannel.current
+    }
+    openChannel()
+    if (assistant.current) return
     const widget = mountMeetingAssistant(assistantRoot.current, (type, id, fields) =>
-      channel.request({ type, meeting_id: id, ...fields }, fields.action === "run" ? 130_000 : 15_000), async () => {
+      openChannel().request({ type, meeting_id: id, ...fields }, fields.action === "run" ? 130_000 : 15_000), async () => {
         if (meetingIdRef.current) return meetingIdRef.current
         const saved = await persistenceRef.current.create({ title: titleRef.current || undefined })
         if (!mountedRef.current || (meetingIdRef.current && meetingIdRef.current !== saved.id)) throw new Error("会议已变化")
@@ -970,7 +988,6 @@ export function MeetingPanel(props: {
       }, setMinutesStale)
     assistant.current = widget
     widget.selectMeeting(meetingIdRef.current || "")
-    return () => { widget.destroy(); channel.destroy(); assistant.current = null }
   }, [companionConnected])
   useEffect(() => { assistant.current?.selectMeeting(meetingId || "") }, [meetingId])
   const startContinuousCapture = (id: string, speaker: string, liveAsr: string) => {

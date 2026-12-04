@@ -18,11 +18,14 @@ function repoPath(...parts: string[]): string {
   return path.join(cwd, "..", ...parts)
 }
 
-test("Batch 080: canonicalConfirmationJson produces key-order-independent SHA-256 digests", () => {
+test("Batch 080: canonicalConfirmationJson produces key-order-independent SHA-256 digests and valid JSON for undefined array slots", () => {
   const a = canonicalConfirmationJson({ z: 1, a: { d: 2, c: [3, { y: 4, x: 5 }] }, u: undefined })
   const b = canonicalConfirmationJson({ a: { c: [3, { x: 5, y: 4 }], d: 2 }, z: 1 })
   assert.equal(a, b)
   assert.equal(sha256Hex(a), sha256Hex(b))
+  assert.equal(canonicalConfirmationJson([1, undefined, 2]), "[1,null,2]")
+  assert.deepEqual(JSON.parse(canonicalConfirmationJson([1, undefined, 2])), [1, null, 2])
+  assert.equal(canonicalConfirmationJson(undefined), "null")
 })
 
 test("Batch 080 (G-033): desktop resources aborts immediately on send() === false instead of hanging 45s", async () => {
@@ -106,8 +109,64 @@ test("Batch 080: requestDesktopConfirmation + resolveDesktopConfirmationTicket r
   const res = await pending
   assert.equal(res.delivered, true)
   assert.equal(res.approved, true)
+  assert.equal(res.expired, false)
   assert.equal(sentFrames[1].type, "desktop.confirmation.resolved")
   assert.equal(sentFrames[1].approved, true)
+})
+
+test("Batch 080 (Review #3): post-approval deadline expiry preserves DESKTOP_RESOURCE_STALE instead of DESKTOP_RESOURCE_DENIED", async () => {
+  const manager = new SecurityConfirmationManager()
+  const fakeWs = {} as any
+  const realNow = Date.now
+  let now = 1_000_000
+  Date.now = () => now
+  try {
+    const fakeStore: any = {
+      prepareImport: () => ({ id: "skill-1", raw: "# Demo\nbody" }),
+      commitImport: () => { throw new Error("must not commit after deadline") },
+      snapshot: () => { throw new Error("unused") },
+      validate: () => {},
+      update: () => {},
+      remove: () => {},
+    }
+    let reqFrame: any
+    const actor = createDesktopResources({
+      store: fakeStore,
+      ws: fakeWs,
+      current: () => true,
+      manager,
+      send: (frame: any) => {
+        if (frame.type === "desktop.confirmation.request") reqFrame = frame
+        return true
+      },
+    })
+    const pending = actor.handle({
+      type: "desktop.resource.import",
+      id: "req-stale-1",
+      kind: "skill",
+      payload_json: JSON.stringify({ text: "# Demo\nhello" }),
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    assert.ok(reqFrame)
+    // Approve just before deadline, then advance clock past deadline before continuation resumes
+    now = reqFrame.deadline_ms - 1
+    const ok = actor.decide({
+      type: "desktop.confirmation.decide",
+      purpose: "resource",
+      confirmation_id: reqFrame.confirmation_id,
+      thread_id: null,
+      action_digest: reqFrame.action_digest,
+      approved: true,
+    })
+    assert.equal(ok, true)
+    now = reqFrame.deadline_ms + 5
+    const result = await pending
+    assert.equal(result.ok, false)
+    assert.equal(result.error_code, "DESKTOP_RESOURCE_STALE")
+    assert.equal(result.outcome, "unavailable")
+  } finally {
+    Date.now = realNow
+  }
 })
 
 function validateDesktopConfirmationConvergence(files: Record<string, string>): string[] {

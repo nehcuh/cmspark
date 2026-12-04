@@ -109,7 +109,7 @@ export function createDesktopWorkspace(opts:{threads:ThreadManager;runtime:Works
     })
     if(!confirmResult.delivered)return fail('WORKSPACE_UNAVAILABLE')
     if(!confirmResult.approved)return fail(op.controller.signal.aborted?'WORKSPACE_CANCELLED':'WORKSPACE_DENIED',op.controller.signal.aborted?'cancelled':'denied')
-    check(s,op,true);assertRoot(root);if(Date.now()>=confirmResult.deadline)workspaceFail('WORKSPACE_STALE')
+    check(s,op,true);assertRoot(root);if(confirmResult.expired||Date.now()>=confirmResult.deadline)workspaceFail('WORKSPACE_STALE')
     commitStarted=true
     const updated=opts.threads.updateDesktopWorkspace(s.canonical,root.path,()=>{check(s,op,true);assertRoot(root);return Date.now()<confirmResult.deadline})
     if(!updated)return fail('WORKSPACE_CONFLICT','conflict')
