@@ -183,7 +183,7 @@ export async function mutateMissionBoard(
         ok: false,
         error: "workers cannot host mission_board; merge into parent",
         error_code: "BOARD_HOST_INVALID",
-        recoverable: false,
+        recoverable: true,
       }
     }
 
@@ -944,7 +944,7 @@ async function collectWorkerHandbackRaw(
       success: false,
       error: "cannot resolve board host for structured handback",
       error_code: "BOARD_HOST_INVALID",
-      recoverable: false,
+      recoverable: true,
       data: base,
     }
   }
@@ -1286,7 +1286,7 @@ export async function completeBoard(
       ok: false,
       error: "workers cannot complete mission_board",
       error_code: "BOARD_HOST_INVALID",
-      recoverable: false,
+      recoverable: true,
     }
   }
   // Reject LLM self-stamped user_confirmed on complete actor (G2 pattern)

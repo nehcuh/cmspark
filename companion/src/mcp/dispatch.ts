@@ -59,6 +59,37 @@ export function mcpConfirmationFailureMessage(label: string, reason: SecurityCon
   // Keep the existing security classification, including for timeouts/disconnects.
   return `Security Block: ${label} ${outcome}`
 }
+
+/**
+ * Authoritative confirmation-denial normalizer shared by `dispatchMcpTool` and
+ * `dispatchMcpMetaTool`. Normalizes impossible `"approved"` reasons to
+ * `"unavailable"`, emits the critical-denial audit log when required, and
+ * formats the unified `Security Block:` failure response.
+ */
+export function buildMcpConfirmationDenialResult(opts: {
+  label: string
+  decisionReason: SecurityConfirmationDecision["reason"]
+  forceConfirm: boolean
+  auditEvent: "security.mcp_critical_denied" | "security.mcp_meta_critical_denied"
+  auditMeta: Record<string, unknown>
+  securityConfig: { allow_all_schemes?: boolean; auto_approve_dangerous?: boolean }
+  trustLevel: string
+}): { success: false; error: string } {
+  const reason = opts.decisionReason === "approved" ? "unavailable" : opts.decisionReason
+  if (opts.forceConfirm) {
+    logger.warn(opts.auditEvent, {
+      ...opts.auditMeta,
+      god_mode_active: opts.securityConfig.allow_all_schemes === true,
+      auto_approve_active: opts.securityConfig.auto_approve_dangerous === true,
+      trust_level: opts.trustLevel,
+      reason,
+    })
+  }
+  return {
+    success: false,
+    error: mcpConfirmationFailureMessage(opts.label, opts.decisionReason),
+  }
+}
 async function nativeMcpUnavailable(owner: NativeMcpOwner) {
   try { await owner.unavailable() } catch { /* An unavailable confirmation never authorizes dispatch. */ }
   return { success: false as const, error: "DESKTOP_CONFIRMATION_UNAVAILABLE" }
@@ -410,23 +441,20 @@ export async function executeMcpTool(
     }
     if (!checkAuthorization()) return { success: false, error: "MCP authorization changed or revoked during confirmation" }
     if (!decision.approved) {
-      const reason = decision.reason === "approved" ? "unavailable" : decision.reason
-      if (forceMcpConfirm) {
-        logger.warn("security.mcp_critical_denied", {
+      return buildMcpConfirmationDenialResult({
+        label: `MCP tool ${route.serverName}/${route.toolName}`,
+        decisionReason: decision.reason,
+        forceConfirm: forceMcpConfirm,
+        auditEvent: "security.mcp_critical_denied",
+        auditMeta: {
           server: route.serverName,
           tool: route.toolName,
           capabilities: mcpCaps,
           declared_capabilities: declaredCaps ?? [],
-          god_mode_active: securityConfig.allow_all_schemes === true,
-          auto_approve_active: securityConfig.auto_approve_dangerous === true,
-          trust_level: trustLevel,
-          reason,
-        })
-      }
-      return {
-        success: false,
-        error: mcpConfirmationFailureMessage(`MCP tool ${route.serverName}/${route.toolName}`, decision.reason),
-      }
+        },
+        securityConfig,
+        trustLevel,
+      })
     }
     // Only cache first-use approvals for NON-critical calls. Critical calls
     // (forceMcpConfirm) confirm every time — args can change between calls, and
@@ -899,19 +927,18 @@ export async function executeMcpMetaTool(
     if (selectionRevoked) return selectionRevoked
     if (!checkAuthorization()) return { success: false, error: "MCP authorization changed or revoked during confirmation" }
     if (!decision.approved) {
-      const reason = decision.reason === "approved" ? "unavailable" : decision.reason
-      if (forceMetaConfirm) {
-        logger.warn("security.mcp_meta_critical_denied", {
-          tool: toolName, server: serverName,
-          god_mode_active: securityConfig.allow_all_schemes === true,
-          auto_approve_active: securityConfig.auto_approve_dangerous === true,
-          trust_level: configuredTrustLevel, reason,
-        })
-      }
-      return {
-        success: false,
-        error: mcpConfirmationFailureMessage(`MCP meta-tool ${toolName} (${serverName})`, decision.reason),
-      }
+      return buildMcpConfirmationDenialResult({
+        label: `MCP meta-tool ${toolName} (${serverName})`,
+        decisionReason: decision.reason,
+        forceConfirm: forceMetaConfirm,
+        auditEvent: "security.mcp_meta_critical_denied",
+        auditMeta: {
+          tool: toolName,
+          server: serverName,
+        },
+        securityConfig,
+        trustLevel: configuredTrustLevel,
+      })
     }
     // Only cache first-use approvals for NON-critical meta-tools (mcp_list_resources).
     // Critical meta-tools confirm every time (never cached).

@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：081 已完成（集中 `acp/manager.ts` 的 `transitionToClosed()` 终态转换器，收口 14 处散落终态并修复启动取消漏 `emitTerminal`/`noteHistory` 与幽灵 `running`，关闭 G-034）；准备进入 082。
+- 当前批次：082 已完成（对齐 `board/service.ts` `BOARD_HOST_INVALID` 可恢复标记与 `ERROR_CODE_LEVELS` 单一真相源，抽出 `mcp/dispatch.ts` 的 `buildMcpConfirmationDenialResult` 消除两处确认失败规范化重复，并将 `#563` 锁定的 7 个复合错误码登记转待确认，关闭 G-035）；准备进入 083。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,24 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 082 错误等级对齐与 MCP 确认拒绝规范化（G-035）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- 修复 `companion/src/board/service.ts` 3 处 `BOARD_HOST_INVALID` 误写 `recoverable: false`（与 `security.ts` `ERROR_CODE_LEVELS.get("BOARD_HOST_INVALID") === "recoverable"` 冲突），全部对齐为 `recoverable: true`。
+- 核对 `#563` 既有锁定测试（10+ 测试文件锁死 `ERROR_CODE_LEVELS.size === 170`、`DEFAULT_NON_RECOVERABLE_CODES.length === 59` 与 `SETTINGS_REQUIRED` 未登记），按授权原则不擅改对外错误分级契约，将 7 个复合错误码（`SPAWN_INTENT_FAILED`/`SPAWN_BRIEF_FAILED`/`SPAWN_PACK_FAILED`/`SETTINGS_REQUIRED`/`ORCHESTRATOR_GATE_ERROR`/`OUTBOUND_CONFIRM_REQUIRED`/`EMERGENCY_STOP_UNAVAILABLE`）并入待确认。
+- 在 `companion/src/mcp/dispatch.ts` 新增权威 helper `buildMcpConfirmationDenialResult()`，消除普通 MCP 工具与 meta-tool 两处重复的 `decision.reason` 规范化、审计日志与 `Security Block` 拼接逻辑。
+
+| 前后对比 | 082 前 | 082 后 |
+| --- | --- | --- |
+| `BOARD_HOST_INVALID` 语义 | `security.ts` 记为 `recoverable`，`board/service.ts` 3 处写 `recoverable: false`、3 处省略 | 全量对齐 `ERROR_CODE_LEVELS`（`recoverable: true`），静态门禁防漂移 |
+| MCP 确认拒绝失败路径 | `dispatchMcpTool` 与 `dispatchMcpMetaTool` 各写一份 reason 规范化与审计日志 | 共享 `buildMcpConfirmationDenialResult()` 单一实现 |
+
+Deletion Test（已执行）：
+- 删除两处内联拒绝规范化块后，`error-registry-mcp-confirm-082.test.ts`、`classify-by-code.test.ts`、`busy-error-grading-563.test.ts` 与 `board-*` 回归全绿；恢复 `recoverable: false` 或内联 reason 规范化均被负例拦住。
 
 ### 081 ACP 会话终态转换集中化（G-034）
 
@@ -376,6 +394,7 @@ exit=1
 - release-guard 对 untracked 构建输入的白名单策略。
 - 公开聊天协议增加 run/generation ID 的字段形状与旧兼容删除版本。
 - `PATH_ESCAPE` 是否从 `recoverable` 升级为 `non_recoverable`（涉及已有对外错误语义与回归断言）。
+- `#563` 锁定的 7 个复合错误码（`SPAWN_INTENT_FAILED`/`SPAWN_BRIEF_FAILED`/`SPAWN_PACK_FAILED`/`SETTINGS_REQUIRED`/`ORCHESTRATOR_GATE_ERROR`/`OUTBOUND_CONFIRM_REQUIRED`/`EMERGENCY_STOP_UNAVAILABLE`）是否纳入 `ERROR_CODE_LEVELS`（涉及 10+ 处 `ERROR_CODE_LEVELS.size === 170` 契约断言与外部行为分级决策）。
 - Workbench 麦克风会议是否默认开启 `save_recording: true` 及 Windows SAPI 支持（涉及用户可见产品行为变更）。
 - 任何删功能、数据迁移、新依赖或新技术方案。
 
