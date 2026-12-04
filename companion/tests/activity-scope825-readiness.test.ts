@@ -41,10 +41,14 @@ class ControlReader {
   try {
     const input = path.join(dir, 'reader.cs'), output = path.join(dir, 'reader.exe')
     fs.writeFileSync(input, harness)
-    const compiler = path.join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
-    const built = spawnSync(compiler, ['/nologo', '/out:' + output, input], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+    const framework = path.join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319')
+    const built = spawnSync(path.join(framework, 'csc.exe'), [
+      '/noconfig', '/nologo', '/reference:' + path.join(framework, 'System.dll'), '/out:' + output, input,
+    ], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+    assert.ifError(built.error)
     assert.equal(built.status, 0, built.stdout + built.stderr)
     const ran = spawnSync(output, [path.join(dir, 'control.json')], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+    assert.ifError(ran.error)
     assert.equal(ran.status, 0, ran.stdout + ran.stderr)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })
