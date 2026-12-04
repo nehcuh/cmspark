@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：079 已完成（抽出 `settings-save-guard.ts` 统一 `SettingsSlideout` 与 `CodingAgentPanel` 的即时保存与 15s 超时守卫，修复 `ImmediateSave`/主保存/语音回执不匹配三处锁死及 `config.ts` 重复赋值，关闭 G-030～G-032）；即将执行独立审查（075–079）并进入 080。
+- 当前批次：080 已完成（抽出 `desktop/confirmation-coordinator.ts` 与 `desktop/local-work-shared.ts`，统一 5 类原生确认的 canonical JSON 摘要与投递失败立即 abort，消除 `local-work`/`terminal-work` 重复函数，关闭 G-033）；准备进入 081。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,25 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 080 原生确认票据协调器与 `local-work`/`terminal-work` 共享收口（G-033）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- 新增权威模块 `companion/src/desktop/confirmation-coordinator.ts`，提供 `canonicalConfirmationJson`、`sha256Hex`、`exactFrameKeys`、`requestDesktopConfirmation` 与 `resolveDesktopConfirmationTicket`。
+- 将 `desktop/mcp-save.ts`、`desktop/resources.ts`、`desktop/workspace.ts`、`desktop/local-work.ts`、`desktop/terminal-work.ts` 全部 5 个原生确认执行器迁移至单一协调器，`desktop/channel.ts` 的 `send()` 返回真实 `boolean` 投递结果。
+- 修复 G-033：`resources.ts` 与 `mcp-save.ts` 在 `send()` 失败/返回 `false` 时立即 `controller.abort()`，彻底消除 45s 干等；5 处统一采用递归按 key 排序的 `canonicalConfirmationJson` 计算 SHA-256 摘要。
+- 新增 `companion/src/desktop/local-work-shared.ts`，收拢 `local-work.ts` 与 `terminal-work.ts` 之间 7+ 份完全相同的验证器、错误码、`emit`/`canonical`/`retireAck`/`abortPending`/`lookup`/`decide` 逻辑，保持两条通道的协议边界不变。
+
+| 前后对比 | 080 前 | 080 后 |
+| --- | --- | --- |
+| 原生确认票据协调 | 5 处手写 `manager.request`，`resources` 漏 abort 干等 45s、`mcp-save` 忽略 `send` 返回、4 处未用 canonical JSON | 统一 `requestDesktopConfirmation` + `canonicalConfirmationJson`，投递失败毫秒级 abort |
+| `local-work` / `terminal-work` | 7+ 份核心辅助函数整块复制粘贴 | 共享 `local-work-shared.ts`，保留 `terminal-work` 独立不暴露 Agent 的边界 |
+
+Deletion Test（已执行）：
+- 删除 5 处内联确认状态机与 `local-work`/`terminal-work` 重复函数后，全量桌面确认回归测试与 `desktop-confirmation-080.test.ts`（含 `resources` 投递失败 <1s 返回实测与 2 类架构负例）全绿。
 
 ### 079 设置保存超时与回执守卫统一（G-030～G-032）
 

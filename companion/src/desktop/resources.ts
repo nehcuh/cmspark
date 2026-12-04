@@ -1,16 +1,20 @@
 /** One native socket, one edit snapshot and one write. No public tool authority. */
-import { createHash } from "node:crypto"
 import type { WebSocket } from "ws"
 import { cleanTitle } from "../skills/doc-identity"
 import { normalizeTags } from "../threads/digest"
 import { redactSecrets } from "../threads/distill"
 import type { DesktopResourceStore, ResourceKind, ResourceSnapshot } from "../skills/desktop-resource-store"
-import { SecurityConfirmationManager, DEFAULT_SECURITY_CONFIRMATION_TIMEOUT_MS } from "../security-confirmation"
+import { SecurityConfirmationManager } from "../security-confirmation"
 import { acquireL2Admission, releaseL2Admission } from "../orchestrator/l2-admission"
+import {
+  exactFrameKeys,
+  requestDesktopConfirmation,
+  resolveDesktopConfirmationTicket,
+  type DesktopConfirmationTicket,
+} from "./confirmation-coordinator"
 
 export const DESKTOP_RESOURCE_METHODS = Object.freeze(["desktop.resource.read", "desktop.resource.import", "desktop.resource.update", "desktop.resource.remove"] as const)
 type Frame = Record<string, unknown>
-function exact(v: Frame, keys: string[]) { return Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k)) }
 const idPattern = /^[a-zA-Z0-9_-]{1,128}$/
 /** Decode only this closed payload. Check decoded duplicate keys before JSON.parse can collapse them. */
 export function parseResourcePayload(raw: unknown, importing: boolean): Frame | null {
@@ -43,7 +47,7 @@ export function parseResourcePayload(raw: unknown, importing: boolean): Frame | 
 export function createDesktopResources(opts: { store: DesktopResourceStore; ws: WebSocket; current(): boolean; manager: SecurityConfirmationManager; send(frame: unknown): void | boolean }) {
   let edit: ResourceSnapshot | undefined
   let operation: AbortController | undefined
-  let pending: { id: string; digest: string; deadline: number; approved: boolean; controller: AbortController } | undefined
+  let pending: { ticket: DesktopConfirmationTicket; controller: AbortController } | undefined
   const live = (controller: AbortController) => !controller.signal.aborted && opts.current()
   const send = (value: unknown) => { try { return opts.current() && opts.send(value) !== false } catch { return false /* A lost notification must not alter manager settlement. */ } }
   function cancel() { operation?.abort(); pending = undefined; edit?.release(); edit = undefined }
@@ -51,7 +55,7 @@ export function createDesktopResources(opts: { store: DesktopResourceStore; ws: 
     const type = String(frame.type), id = frame.id, kind = frame.kind as ResourceKind
     const fail = (code: string, outcome = "unavailable"): Frame => ({ type: type + ".result", id, kind, ok: false, outcome, error_code: code })
     const keys = type === DESKTOP_RESOURCE_METHODS[0] ? ["type", "id", "kind", "resource_id"] : type === DESKTOP_RESOURCE_METHODS[1] ? ["type", "id", "kind", "payload_json"] : type === DESKTOP_RESOURCE_METHODS[2] ? ["type", "id", "kind", "resource_id", "revision", "payload_json"] : ["type", "id", "kind", "resource_id", "revision"]
-    if (!(DESKTOP_RESOURCE_METHODS as readonly string[]).includes(type) || !exact(frame, keys) || typeof id !== "string" || !idPattern.test(id) || !["skill", "knowledge"].includes(kind) || (type !== DESKTOP_RESOURCE_METHODS[1] && (typeof frame.resource_id !== "string" || !frame.resource_id)) || (type === DESKTOP_RESOURCE_METHODS[2] && kind !== "knowledge")) return fail("DESKTOP_RESOURCE_INPUT_INVALID")
+    if (!(DESKTOP_RESOURCE_METHODS as readonly string[]).includes(type) || !exactFrameKeys(frame, keys) || typeof id !== "string" || !idPattern.test(id) || !["skill", "knowledge"].includes(kind) || (type !== DESKTOP_RESOURCE_METHODS[1] && (typeof frame.resource_id !== "string" || !frame.resource_id)) || (type === DESKTOP_RESOURCE_METHODS[2] && kind !== "knowledge")) return fail("DESKTOP_RESOURCE_INPUT_INVALID")
     if (!opts.current()) return fail("DESKTOP_RESOURCE_STALE")
     if (type === DESKTOP_RESOURCE_METHODS[0]) {
       cancel()
@@ -75,24 +79,29 @@ export function createDesktopResources(opts: { store: DesktopResourceStore; ws: 
       if (!live(controller)) return fail("DESKTOP_RESOURCE_STALE")
       if (snapshot && !plan) opts.store.validate(snapshot)
       const action = { purpose: "resource", op: type.slice("desktop.resource.".length), kind, resource_id: plan?.id || frame.resource_id, revision: plan ? null : snapshot!.revision, payload: plan ? { text: plan.raw } : payload, thread_id: null }
-      const actionJSON = JSON.stringify(action), digest = createHash("sha256").update(actionJSON).digest("hex"), deadline = Date.now() + DEFAULT_SECURITY_CONFIRMATION_TIMEOUT_MS
-      let receipt: typeof pending, deliveryFailed = false
-      const decision = await opts.manager.request(data => {
-        if (data.type === "security.confirmation.request") {
-          receipt = pending = { id: data.confirmation_id, digest, deadline, approved: false, controller }
-          if (!send({ type: "desktop.confirmation.request", purpose: "resource", request_method: type, request_id: id, confirmation_id: data.confirmation_id, thread_id: null, action_digest: digest, action_json: actionJSON, deadline_ms: deadline, timeout_ms: data.timeout_ms })) deliveryFailed = true
-        } else if (data.type === "security.confirmation.resolved" || data.type === "security.confirmation.expired") {
-          if (pending === receipt) pending = undefined
-          if (receipt) send({ type: "desktop.confirmation.resolved", confirmation_id: receipt.id, approved: data.approved === true })
-        }
-      }, { toolName: "desktop.resource." + action.op, dangerousApis: ["resource.write"], criticalApis: ["resource.write"], code: "全局技能／知识变更，可能影响后续对话读取；管理许可不授权执行内容。", autoConfirmEligible: false, riskLevel: "high" }, { originWs: opts.ws, signal: controller.signal })
-      if (deliveryFailed) return fail("DESKTOP_RESOURCE_UNAVAILABLE")
-      if (!decision.approved || !receipt?.approved) return fail("DESKTOP_RESOURCE_DENIED", "denied")
-      if (!live(controller) || Date.now() >= deadline) return fail("DESKTOP_RESOURCE_STALE")
+      const confirmResult = await requestDesktopConfirmation({
+        manager: opts.manager,
+        ws: opts.ws,
+        controller,
+        action,
+        purpose: "resource",
+        requestMethod: type,
+        requestId: id,
+        threadId: null,
+        securityRequest: { toolName: "desktop.resource." + action.op, dangerousApis: ["resource.write"], criticalApis: ["resource.write"], code: "全局技能／知识变更，可能影响后续对话读取；管理许可不授权执行内容。", autoConfirmEligible: false, riskLevel: "high" },
+        send,
+        onTicket: (ticket) => {
+          if (ticket) pending = { ticket, controller }
+          else if (pending?.controller === controller) pending = undefined
+        },
+      })
+      if (!confirmResult.delivered) return fail("DESKTOP_RESOURCE_UNAVAILABLE")
+      if (!confirmResult.approved) return fail("DESKTOP_RESOURCE_DENIED", "denied")
+      if (!live(controller) || Date.now() >= confirmResult.deadline) return fail("DESKTOP_RESOURCE_STALE")
       // No await between this last live/OCC check and the synchronous canonical commit.
       if (!plan) opts.store.validate(snapshot!)
       commitStarted = true
-      const current = () => live(controller) && Date.now() < deadline
+      const current = () => live(controller) && Date.now() < confirmResult.deadline
       const resourceId = plan ? opts.store.commitImport(plan, current) : (type === DESKTOP_RESOURCE_METHODS[2] ? (opts.store.update(snapshot!, payload, current), snapshot!.doc.resource_id) : (opts.store.remove(snapshot!, current), snapshot!.doc.resource_id))
       return { type: type + ".result", id, kind, ok: true, outcome: "committed", resource_id: resourceId }
     } catch (error) {
@@ -107,11 +116,8 @@ export function createDesktopResources(opts: { store: DesktopResourceStore; ws: 
   }
   function decide(frame: Frame) {
     const p = pending
-    if (!p || !exact(frame, ["type", "purpose", "confirmation_id", "thread_id", "action_digest", "approved"]) || frame.purpose !== "resource" || frame.thread_id !== null || frame.confirmation_id !== p.id || frame.action_digest !== p.digest || typeof frame.approved !== "boolean" || !live(p.controller) || Date.now() >= p.deadline) return false
-    p.approved = frame.approved
-    const resolved = opts.manager.respondFrom(p.id, frame.approved, opts.ws).outcome === "resolved"
-    if (!resolved) p.approved = false
-    return resolved
+    if (!p || !exactFrameKeys(frame, ["type", "purpose", "confirmation_id", "thread_id", "action_digest", "approved"]) || frame.purpose !== "resource" || frame.thread_id !== null || frame.confirmation_id !== p.ticket.id || frame.action_digest !== p.ticket.digest || typeof frame.approved !== "boolean" || !live(p.controller) || Date.now() >= p.ticket.deadline) return false
+    return resolveDesktopConfirmationTicket({ manager: opts.manager, ws: opts.ws, ticket: p.ticket, approved: frame.approved })
   }
   return { handle, decide, cancel }
 }
