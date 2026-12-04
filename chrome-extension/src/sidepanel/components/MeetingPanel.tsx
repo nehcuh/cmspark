@@ -14,6 +14,7 @@ import { focusWorkbenchCaptureOwner } from "../voice/workbench-capture-owner"
 import { useAgentStore } from "../store/agentStore"
 import { tokens } from "../ui/tokens"
 import { meetingSourceRangeLabel, meetingCaptureErrorMessage, meetingCaptureStopLabel } from "../voice/meeting-continuous-pcm"
+import { mountMeetingAssistant } from "../voice/meeting-assistant"
 import { createPanelMeetingCapture } from "../voice/meeting-panel-continuous"
 import { MeetingMinutesDocument, turnTime, type MeetingTurn } from "./MeetingMinutesDocument"
 import { MeetingMinutesEditor } from "./MeetingMinutesEditor"
@@ -612,7 +613,7 @@ export function MeetingPanel(props: {
       const prior = transcriptRef.current
       const epoch = recordingEpochRef.current
       if (append) appendLocalAndRemote(raw, pinnedId, "stt")
-      if (!asrRefinerEnabledRef.current) return
+      if (!asrRefinerEnabledRef.current || assistant.current?.handlesRefinement()) return
       refineGenRef.current += 1
       const gen = refineGenRef.current
       const sid = `mtg-refine-${pinnedId}-${gen}`
@@ -704,7 +705,9 @@ export function MeetingPanel(props: {
       })
       if (!mountedRef.current) return
       if (meetingIdRef.current !== owner || closePendingRef.current || !generatingRef.current) return
-      setMinutesConfirmation({ meetingId: owner, ...snapshot, prepared })
+      const request = { meetingId: owner, ...snapshot, prepared }
+      if (!snapshot.replacesEdited && assistant.current?.useRecordingScope(prepared.recording_scope)) sendConfirmedMinutes(request)
+      else setMinutesConfirmation(request)
     })().catch(cause => {
       setFailedGenerationMeeting(meetingIdRef.current)
       generatingRef.current = false
@@ -781,8 +784,8 @@ export function MeetingPanel(props: {
     })
   }
 
-  const confirmMinutes = () => {
-    const request = minutesConfirmation
+  const confirmMinutes = () => sendConfirmedMinutes(minutesConfirmation)
+  function sendConfirmedMinutes(request: typeof minutesConfirmation) {
     if (!request || minutesRequestRef.current) return
     setMinutesConfirmation(null)
     if (!companionConnectedRef.current || meetingIdRef.current !== request.meetingId ||
@@ -809,6 +812,7 @@ export function MeetingPanel(props: {
         text: request.text, reference_notes: request.notes, reference_name: request.name,
         template_md: request.template || undefined, include_visual: request.includeVisual, consent_token: request.prepared.consent_token,
         expected_revision: request.expectedRevision,
+        ...(request.prepared.material.selected?.length ? { selected_confirmed: request.prepared.material.selected.length } : {}),
         ...(request.prepared.material.visual_frames !== undefined
           ? { visual_frames_confirmed: request.prepared.material.visual_frames } : {}) }, reply => {
         if (chrome.runtime.lastError || reply?.ok === false || reply?.sent === false) reportUnconfirmed()
@@ -951,6 +955,24 @@ export function MeetingPanel(props: {
     return () => clearTimeout(t)
   }, [pendingGenerate])
 
+  const assistantRoot = useRef<HTMLElement>(null)
+  const assistant = useRef<ReturnType<typeof mountMeetingAssistant> | null>(null)
+  useEffect(() => {
+    if (!assistantRoot.current || !companionConnected) return
+    const channel = createMeetingRuntimeChannel(() => {}, () => assistant.current?.stopped())
+    const widget = mountMeetingAssistant(assistantRoot.current, (type, id, fields) =>
+      channel.request({ type, meeting_id: id, ...fields }, fields.action === "run" ? 130_000 : 15_000), async () => {
+        if (meetingIdRef.current) return meetingIdRef.current
+        const saved = await persistenceRef.current.create({ title: titleRef.current || undefined })
+        if (!mountedRef.current || (meetingIdRef.current && meetingIdRef.current !== saved.id)) throw new Error("会议已变化")
+        meetingIdRef.current = saved.id; setMeetingId(saved.id)
+        return saved.id
+      }, setMinutesStale)
+    assistant.current = widget
+    widget.selectMeeting(meetingIdRef.current || "")
+    return () => { widget.destroy(); channel.destroy(); assistant.current = null }
+  }, [companionConnected])
+  useEffect(() => { assistant.current?.selectMeeting(meetingId || "") }, [meetingId])
   const startContinuousCapture = (id: string, speaker: string, liveAsr: string) => {
     destroyAdapter()
     setFrameStatus(null)
@@ -976,6 +998,7 @@ export function MeetingPanel(props: {
             transcriptDirtyRef.current = true
             commitLiveSegment(line.text, id, false)
           }
+          assistant.current?.update((meeting.original_transcript || []).length)
           setTurns(meeting.original_transcript || [])
           setCaptureSourceLabel(meetingSourceRangeLabel(meeting.capture_summary))
           setStatus(meeting.status || "")
@@ -1026,6 +1049,8 @@ export function MeetingPanel(props: {
       canAcquire: () => current() && currentContext.current === startupContext.current,
       onStarted: meeting => {
         if (!current()) return
+        assistant.current?.started(id, meeting.capture_epoch)
+        assistant.current?.update((meeting.original_transcript || []).length)
         for (const line of meeting.original_transcript || []) if (line.segment_id) owner.seen.add(line.segment_id)
         setStatus(meeting.status || "recording")
       },
@@ -1040,6 +1065,7 @@ export function MeetingPanel(props: {
       },
       onStopped: () => {
         if (!current()) return
+        assistant.current?.stopped()
         if (desktopInput) setDesktopMessage("桌面采集已停止，正在保存视频和整理已收到的音频…")
         captureStartRef.current = null; setPhase("stopping")
       },
@@ -1051,6 +1077,7 @@ export function MeetingPanel(props: {
       },
       onError: code => {
         if (!current()) return
+        assistant.current?.stopped()
         closeFailureRef.current = true; wantGenerateRef.current = false
         setChooseDesktop(null)
         setMicrophoneFallback(null)
@@ -1116,6 +1143,7 @@ export function MeetingPanel(props: {
 
   const onMsg = useCallback(
     (msg: any) => {
+      if (msg.type === "meeting.live.delta") { assistant.current?.event(msg); return }
       const owner = continuousRef.current
       if (owner && msg.type === "meeting.error") {
         if (!msg.meeting?.id || msg.meeting.id === owner.id) setError(meetingRuntimeErrorText(msg))
@@ -1322,6 +1350,7 @@ export function MeetingPanel(props: {
       return
     }
     if (!canStart) return
+    try { assistant.current?.beforeStart() } catch (cause) { setError((cause as Error).message); return }
     setView("transcript"); setReadingOriginal(true)
     if (!desktopInput && !localMedia.ok) {
       setError("当前环境无法访问麦克风")
@@ -2237,6 +2266,7 @@ export function MeetingPanel(props: {
       {meetingId && !capturing && !loadingMeeting && <MeetingLocalRecordings key={meetingId} meetingId={meetingId} connected={companionConnected} active={props.active} />}
       {props.purpose === "meeting" && <RecentWorkbenchMeetings connected={companionConnected} active={props.active} recording={capturing} limit={null} title="历史会议"
         onSelect={id => { void openListedMeeting(id) }} onDeleted={id => { if (meetingIdRef.current === id) forgetOpenMeeting() }} />}
+      <section ref={assistantRoot} aria-label="会议资料与实时整理" />
       {hasCaptureControls && <div className="meeting-capture-actions" data-recording={capturing}>
         {capturing ? <strong className="meeting-recording-status">
           <i aria-hidden="true" /><span role="status">{capturePhase === "starting" ? "准备采集" : capturePhase === "stopping" ? "正在结束" : "正在录制"}</span>
@@ -2497,7 +2527,7 @@ export function MeetingPanel(props: {
       >
         <label
           style={{ display: "flex", gap: 4, alignItems: "center", cursor: "pointer" }}
-          title="段末将转写发给已配置 LLM 做 correct_only 纠错（同听写 ASR 纠错开关）；会参考上文消歧同音字"
+          title="段末将转写发给已配置 LLM 做 correct_only 纠错（同听写 ASR 纠错开关）。开启实时纪要后，本次纠错由会议模型处理"
         >
           <input
             type="checkbox"
@@ -2926,6 +2956,7 @@ export function MeetingPanel(props: {
         <span style={{ overflowWrap: "anywhere" }}>{minutesConfirmation.prepared.target.profile_name || minutesConfirmation.prepared.target.model_name} · {minutesConfirmation.prepared.target.base_url}</span>
         {minutesConfirmation.prepared.target.profile_name && <span>模型 {minutesConfirmation.prepared.target.model_name}</span>}
         <span>会发送逐字稿 {minutesConfirmation.prepared.material.transcript_chars} 字、纪要模板{minutesConfirmation.prepared.material.template_chars ? `（自定义 ${minutesConfirmation.prepared.material.template_chars} 字）` : "（默认）"}{minutesConfirmation.prepared.material.reference_chars ? `、参考笔记 ${minutesConfirmation.prepared.material.reference_chars} 字` : ""}。</span>
+        {!!minutesConfirmation.prepared.material.selected?.length && <span>所选技能与知识 · {minutesConfirmation.prepared.material.selected.map(item => item.name).join("、")}</span>}
         {!!minutesConfirmation.prepared.material.visual_frames && <p>另发送 {minutesConfirmation.prepared.material.visual_frames} 条画面证据文字，共 {minutesConfirmation.prepared.material.visual_chars} 字。时间点 · {minutesConfirmation.prepared.material.visual_sources?.map(f => formatElapsed(f.timeMs)).join("、")}</p>}
         <details><summary>预览本次文字</summary>
           <div style={{ maxHeight: 220, overflow: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>

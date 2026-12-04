@@ -805,6 +805,8 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "meeting.recordings.list":
       case "meeting.prepare_assist":
       case "meeting.assist":
+      case "meeting.live":
+      case "meeting.material":
       case "meeting.translation.list":
       case "meeting.translation.prepare":
       case "meeting.translation.run":

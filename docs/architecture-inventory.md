@@ -38,6 +38,7 @@
 | 模型、上下文与工具目录 | provider 负责供应商协议及传输重试。预算和交接拥有各自数据模型。MCP 聚合器提供已连接工具清单，管理器提供 schema 和会话；公开 schema、执行器与授权分别在调用链对应的位置。推理时选择按需加载的工具只来自已有授权目录。 |
 | 会议与文件 | 语音服务持有在途转写，会议存储持有音视频、时间索引、文本与纪要。停止采集、后台确认、会后恢复与 UI 关闭分别有入口，离线重启后的中断范围由获得端点的服务恢复。 |
 | 会议录制回放与导出 | 工作台通过已配对的 Companion 按范围读取会议文件，并保留旧版 IndexedDB 录屏。工作台与 Mini 网页共用 `sidepanel/voice/meeting-mp4-export.ts`，Mini 按需加载由该模块生成的本机脚本。Mac Mini 原生录制的 MP4 通过系统保存面板直接复制。 |
+| 会议技能、知识与实时纪要 | 两端录制入口共用 `sidepanel/voice/meeting-assistant.ts`。Companion 通过 `meeting-materials.ts` 从现有技能库或上传文档读取选定文字，会议存储持有快照。`meeting-live.ts` 将单次录制的模型和材料绑定到连接，按已保存转写增量纠错并流式修订会中草稿。正式纪要沿用已有证据校验。 |
 | 会后纪要校订 | 侧栏与工作台共用 `MeetingPanel`。Mini 的校订入口打开对应的会议。会议模型返回带出处的答复或待应用的文字修改；`meeting-store.ts` 校验正文修订并保存纪要与用户选择的转写校订。阅读器依据会议本地帧及原文呈现图文。 |
 | Windows 托盘提示 | `menu-bar-agent.ts` 的 `safeNotify` 接收原有状态与操作结果。`tray/windows-notices.ts` 管理由托盘拥有的临时通知和需关闭的详情窗口，`host-use/win/scripts/tray-notice.ps1` 显示它们。服务在线与 WebSocket 连接分别来自托盘已有状态。 |
 | 配置与日志 | `config.ts` 管理配置缓存、修订检查和变更事件。目录按安装资源或选定数据 profile 解析。日志轮转按 UTC 日期或实际大小，原子替换重试限于文件系统瞬态错误；LLM 重试、MCP 重启和用户确认都有自己的副作用边界。 |

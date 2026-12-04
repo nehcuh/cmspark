@@ -1,6 +1,7 @@
 import { MeetingPcmEncoder, validateMeetingCredit, type MeetingBlock, type MeetingCredit } from "./meeting-continuous-pcm"
 import { MEETING_PCM_WORKLET_JS } from "./meeting-pcm-worklet-generated"
 
+export { mountMeetingAssistant } from "./meeting-assistant"
 export { meetingChapters, linkMeetingQuotes, turnTime } from "./meeting-chapters"
 export { openDesktopMeetingMedia } from "./desktop-meeting-media"
 export { meetingLanguages } from "./meeting-language"

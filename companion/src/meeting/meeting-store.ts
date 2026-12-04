@@ -95,11 +95,14 @@ export type MeetingMeta = {
   capture_ids?: string[]
 }
 
+import type { MeetingMaterial } from "./meeting-materials"
+
 export type MeetingSession = MeetingMeta & {
   transcript: TranscriptLine[]
   visual_evidence_unavailable?: true
   /** Original ASR utterances; editing/generation never rewrites this archive. */
   original_transcript?: TranscriptLine[]
+  materials?: MeetingMaterial[]
   reference_notes?: string
   reference_name?: string
   minutes?: MeetingMinutes | null
@@ -124,8 +127,9 @@ export function meetingCaptureSourceNotice(summary?: MeetingCaptureSummary, visu
 }
 
 /** Material identity, independent of recording status and generated artifacts. */
-export function meetingSourceFingerprint(transcript: string, referenceNotes = "", referenceName = "", evidence: readonly MeetingVisualEvidence[] = []): string {
+export function meetingSourceFingerprint(transcript: string, referenceNotes = "", referenceName = "", evidence: readonly MeetingVisualEvidence[] = [], materials: readonly MeetingMaterial[] = []): string {
   const parts: unknown[] = [transcript.trim(), referenceNotes.trim(), referenceName.trim()]
+  if (materials.length) parts.push(materials.map(item => [item.kind, item.name, item.text]))
   if (evidence.length) parts.push(visualSourceList(evidence), visualMinutesMaterial(evidence, false),
     evidence.map(frame => [frame.meetingId, frame.profileId, frame.endpoint, frame.width, frame.height, frame.mime, frame.status]))
   return crypto.createHash("sha256").update(JSON.stringify(parts)).digest("hex")
@@ -138,7 +142,7 @@ function reconcileMinutesSource(session: MeetingSession, dataDir: string, includ
     // Legacy/visual minutes keep their persisted state; only explicitly text-only
     // results are reconciled against the material selection that produced them.
     if (session.minutes?.include_visual === false) {
-      const fingerprint = meetingSourceFingerprint(transcriptToText(session.transcript), session.reference_notes, session.reference_name)
+      const fingerprint = meetingSourceFingerprint(transcriptToText(session.transcript), session.reference_notes, session.reference_name, [], session.materials)
       session.minutes.stale = session.minutes.source_fingerprint !== fingerprint
     }
   } else {
@@ -147,7 +151,7 @@ function reconcileMinutesSource(session: MeetingSession, dataDir: string, includ
       delete session.visual_evidence_unavailable
       hasVisualMaterial ||= evidence.length > 0
       if (!session.minutes) return hasVisualMaterial
-      const fingerprint = meetingSourceFingerprint(transcriptToText(session.transcript), session.reference_notes, session.reference_name, evidence)
+      const fingerprint = meetingSourceFingerprint(transcriptToText(session.transcript), session.reference_notes, session.reference_name, evidence, session.materials)
       session.minutes.stale = session.minutes.source_fingerprint !== fingerprint
     } catch (cause) {
       if (!(cause instanceof MeetingVisualEvidenceUnavailableError)) throw cause
@@ -314,7 +318,7 @@ export function saveMeeting(session: MeetingSession, dataDir = DATA_DIR, include
   }
   atomicWriteJSON(path.join(dir, "transcript.json"), session.transcript)
   atomicWriteJSON(path.join(dir, "original-transcript.json"), session.original_transcript || [])
-  atomicWriteJSON(path.join(dir, "reference.json"), { notes: session.reference_notes || "", name: session.reference_name || "" })
+  atomicWriteJSON(path.join(dir, "reference.json"), { notes: session.reference_notes || "", name: session.reference_name || "", materials: session.materials || [] })
   atomicWriteJSON(path.join(dir, "meta.json"), meta)
   if (session.minutes) {
     atomicWriteJSON(path.join(dir, "minutes.json"), session.minutes)
@@ -329,7 +333,7 @@ export function beginMeetingCapture(id: string, captureId: string, expectedEpoch
   const dir = resolveMeetingDir(id, dataDir)
   if (!dir) return null
   const { transcript: _transcript, original_transcript: _original, reference_notes: _notes,
-    reference_name: _name, minutes: _minutes, visual_evidence_unavailable: _visual, ...meta } = s
+    reference_name: _name, materials: _materials, minutes: _minutes, visual_evidence_unavailable: _visual, ...meta } = s
   if (liveEngine) meta.privacy = { ...meta.privacy, stt_engine: liveEngine }
   meta.capture_epoch = expectedEpoch + 1
   meta.capture_ids = [...new Set([...(s.capture_ids ?? []), ...(s.capture_summary ? [s.capture_summary.last_capture_id] : []), captureId])]
@@ -347,7 +351,7 @@ export function checkpointMeetingCapture(status: CaptureStatus, dataDir = DATA_D
   if (!s || s.capture_epoch !== status.capture_epoch || s.capture_summary?.last_capture_id !== status.capture_id) throw new Error("stale_capture")
   const dir = resolveMeetingDir(s.id, dataDir)!
   const { transcript: _transcript, original_transcript: _original, reference_notes: _notes,
-    reference_name: _name, minutes: _minutes, visual_evidence_unavailable: _visual, ...meta } = s
+    reference_name: _name, materials: _materials, minutes: _minutes, visual_evidence_unavailable: _visual, ...meta } = s
   const terminal = status.phase === "finished" || status.phase === "failed"
   const received = Math.max(s.capture_summary.server_received_end, status.server_received_end)
   const committed = Math.max(s.capture_summary.committed_end, status.committed_end)
@@ -380,7 +384,7 @@ export function loadMeeting(id: string, dataDir = DATA_DIR, cache?: "meeting-rea
   if (minutes && !minutes.revision) {
     minutes.revision = crypto.createHash("sha256").update(JSON.stringify([minutes.raw_md, minutes.generated_at, minutes.source_fingerprint])).digest("hex")
   }
-  const reference = readJson<{ notes?: unknown; name?: unknown }>(path.join(dir, "reference.json"))
+  const reference = readJson<{ notes?: unknown; name?: unknown; materials?: MeetingMaterial[] }>(path.join(dir, "reference.json"))
   const original = readJson<TranscriptLine[]>(path.join(dir, "original-transcript.json"))
   const session: MeetingSession = {
     ...meta,
@@ -389,6 +393,7 @@ export function loadMeeting(id: string, dataDir = DATA_DIR, cache?: "meeting-rea
     original_transcript: Array.isArray(original) ? original : Array.isArray(transcript) ? transcript.filter(line => line.source === "stt") : [],
     reference_notes: typeof reference?.notes === "string" ? reference.notes : "",
     reference_name: typeof reference?.name === "string" ? reference.name : "",
+    materials: Array.isArray(reference?.materials) ? reference.materials : [],
     minutes: minutes || null,
   }
   const previouslyStale = minutes?.stale
@@ -591,7 +596,7 @@ export function setMinutes(
   s.minutes = {
     ...minutes,
     revision: crypto.randomBytes(32).toString("hex"),
-    source_fingerprint: minutes.source_fingerprint ?? meetingSourceFingerprint(transcriptToText(s.transcript), s.reference_notes, s.reference_name),
+    source_fingerprint: minutes.source_fingerprint ?? meetingSourceFingerprint(transcriptToText(s.transcript), s.reference_notes, s.reference_name, [], s.materials),
     source_transcript: minutes.source_transcript ?? transcriptToText(s.transcript),
   }
   s.status = "done"

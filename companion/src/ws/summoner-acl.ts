@@ -45,6 +45,8 @@ const SUMMONER_ALLOW = new Set([
   "meeting.start",
   "meeting.end",
   "meeting.append_transcript",
+  "meeting.material",
+  "meeting.live",
   "meeting.prepare_minutes",
   "meeting.generate_minutes",
   "meeting.prepare_knowledge_export",
