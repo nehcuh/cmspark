@@ -81,14 +81,14 @@ export async function generateMeetingMinutes(params: {
     ...(referenceNotes ? { reference_notes: referenceNotes, reference_name: referenceName } : {}),
     ...(evidence.length ? { visual_evidence: visualMaterial } : {}),
   }) : raw
-  if (referenceNotes || evidence.length) {
-    const contextWindow = params.config.context_window ?? 100_000
-    const outputReserve = Math.min(params.config.max_tokens ?? 4096, Math.floor(contextWindow / 4))
-    if (Number.isFinite(contextWindow) && estimateTokens(systemPrompt) + estimateTokens(userContent) + outputReserve + 128 > contextWindow) {
-      return { ok: false, code: "context_too_small", message: evidence.length
-        ? "完整转写、笔记和画面材料超过当前模型上下文，请精简材料或选择更大上下文；未截断任何材料"
-        : "完整转写和参考笔记超过当前模型上下文，请精简材料或选择更大上下文；未截断任何材料" }
-    }
+  const contextWindow = params.config.context_window ?? 100_000
+  const outputReserve = Math.min(params.config.max_tokens ?? 4096, Math.floor(contextWindow / 4))
+  if (Number.isFinite(contextWindow) && estimateTokens(systemPrompt) + estimateTokens(userContent) + outputReserve + 128 > contextWindow) {
+    return { ok: false, code: "context_too_small", message: evidence.length
+      ? "完整转写、笔记和画面材料超过当前模型上下文，请精简材料或选择更大上下文；未截断任何材料"
+      : referenceNotes
+        ? "完整转写和参考笔记超过当前模型上下文，请精简材料或选择更大上下文；未截断任何材料"
+        : "完整转写超过当前模型上下文，请精简转写或选择更大上下文；未截断任何材料" }
   }
   const extract = params.extract ?? llmExtract
   const startedAt = Date.now()
@@ -150,9 +150,10 @@ export async function generateMeetingMinutes(params: {
   if (!responseMd) {
     return { ok: false, code: "empty_output", message: "empty minutes" }
   }
+  const verifiedAlternate = referenceResult?.corrected_transcript
   const md = structuredVisual ? groundDefaultVisualMinutes(responseMd, raw, evidence)
-    : evidence.length ? groundVisualMinutes(responseMd, raw, evidence, tmpl)
-    : groundDefaultMinutes(responseMd, raw, tmpl)
+    : evidence.length ? groundVisualMinutes(responseMd, raw, evidence, tmpl, false, verifiedAlternate)
+    : groundDefaultMinutes(responseMd, raw, tmpl, verifiedAlternate)
   if (!md) {
     return { ok: false, code: "invalid_minutes_evidence", message: evidence.length
       ? "模型未同时提供可核对的逐字稿和画面依据，请重试或更换纪要模型。未写入本次结果。"

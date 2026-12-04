@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：072 已完成（工作台目录录屏留帧恢复 G-013 与 `desktop-capture-guard.ts` 单源去重）；准备进入 073。
+- 当前批次：073 已完成（会议纪要核验、纯转写上下文预检、重启 `generating` 恢复与 watchdog 锁死修复，关闭 G-014～G-018）；准备进入 074。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,26 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 073 会议纪要核验一致性、超时恢复与状态机修复（G-014～G-018）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- `chrome-extension/src/sidepanel/components/MeetingPanel.tsx`：`MEETING_MINUTES_WATCHDOG_MS` 超时回调清空 `minutesRequestRef.current = null` 并在连接存活时补发 `meeting.get` 核对已保存纪要，消除超时后重试永久静默失效（G-014）。
+- `companion/src/meeting/meeting-store.ts`：`reconcileStaleRecordings` 在重启时同时恢复卡死的 `recording` 与 `generating` 会议至 `ready`（G-015）。
+- `companion/src/meeting/meeting-minutes.ts` & `minutes-evidence.ts`：纯转写也纳入 `context_window` 预检（不再仅限参考笔记/画面）；`matchingExcerptInSources` 统一 4 条核验路径的引号剥离与经验证 `corrected_transcript` 核对；`groundDefaultVisualMinutes` 容忍 JSON 模式模型在 `tldr`/`risks` 返回 `frameNumber: null, frameQuote: null`，且不放松 8 字符反编造或双依据安全边界（G-016、G-017）。
+- `companion/src/meeting/meeting-handlers.ts`：`meetingExtractConfig` 透传 `max_tokens`；新增 `mergeEditedTranscriptLines` 保留未改行的说话人/时间戳/segment_id 元数据；生成失败且存在旧纪要时保持 `ready` 而非覆写 `error`（G-018）。
+
+| 前后对比 | 073 前 | 073 后 |
+| --- | --- | --- |
+| SidePanel 超时重试 | watchdog 漏清 `minutesRequestRef` 致 `confirmMinutes` 永久空转且不核对 | 清 ref 并补发 `meeting.get` 核对已落盘纪要 |
+| 重启与上下文预检 | `generating` 卡死永不恢复；纯转写跳过 `context_window` 预检 | 重启同时恢复 `recording`/`generating`；全路径统一 `context_window` 预检 |
+| 纪要核验与转写编辑 | 视觉 JSON 拒 `frameNumber:null`、参考校对拿未校对 `raw` 核验、编辑丢元数据 | 统一 `matchingExcerptInSources`、容忍可选 `null` 字段、按行保留未改元数据 |
+
+Deletion Test（已执行）：
+- 保留 8 字符反编造与双依据等既有安全门；`meeting-minutes-grounding-073.test.ts` 对删 watchdog 清 ref、退回仅限参考笔记的上下文检查、删 `generating` 重启恢复三类故意违规负例全部拦住。
 
 ### 072 工作台会议留帧存储恢复与 `desktop-capture-guard.ts` 去重（G-013）
 
@@ -174,11 +194,11 @@ exit=1
 | G-011 | 侧栏断连残留 `overlayStandby`/L2 锁且 `APPLY_COMPOSER_LEASE` 不核 `threadId` | `SET_CONNECTION("disconnected")` 未清 `overlayStandby`/`computerTask`/`pendingSecurityConfirmations`；切换线程同批到达的 lease 可错写新线程 | 已修复（071） |
 | G-012 | 侧栏无「收回输入权」入口与建连租约同步 | 漏收广播或切到被占线程后 textarea 禁用无恢复路径 | 已修复（071） |
 | G-013 | `#977` 后工作台桌面会议留帧 100% 失败 | `meeting-panel-continuous.ts` 改用 `meetingDirectoryStore` 不写 IndexedDB `rows`，`saveMeetingFrame` 查不到行在第 1 帧返回 `closed` 致 `unavailable` | 已修复（072） |
-| G-014 | SidePanel 纪要 watchdog 超时后 `confirmMinutes` 永久失效且不核对已存纪要 | 190s watchdog 清了 `pendingGenerate`/`busy` 却未清 `minutesRequestRef.current` | 待处理（073） |
-| G-015 | Companion 重启后卡死的 `generating` 会议永不恢复 | `reconcileStaleRecordings` 只恢复 `recording`，忽略 `generating` | 待处理（073） |
-| G-016 | 参考笔记纪要拿未校对 `raw` 核验且纯转写漏上下文长度检查 | `meeting-minutes.ts` 对校对后纪要仍传 `raw` 核验；纯转写跳过 token 预检直撞模型报错 | 待处理（073） |
-| G-017 | 视觉纪要 JSON `frameNumber:null` 误判失败、短中文引文 `<8` 字硬截断跨路径不一致 | LLM 返回可选字段 `null` 被 `in row` 拒绝；短中文结论被丢弃致 `invalid_minutes_evidence` | 待处理（073） |
-| G-018 | 生成纪要覆盖转写正文时丢弃说话人与时间戳元数据 | `meeting-handlers.ts` 写裸 `{text, source:"user_edit"}` 未保留结构 | 待处理（073） |
+| G-014 | SidePanel 纪要 watchdog 超时后 `confirmMinutes` 永久失效且不核对已存纪要 | 190s watchdog 清了 `pendingGenerate`/`busy` 却未清 `minutesRequestRef.current` | 已修复（073） |
+| G-015 | Companion 重启后卡死的 `generating` 会议永不恢复 | `reconcileStaleRecordings` 只恢复 `recording`，忽略 `generating` | 已修复（073） |
+| G-016 | 参考笔记纪要拿未校对 `raw` 核验且纯转写漏上下文长度检查 | `meeting-minutes.ts` 对校对后纪要仍传 `raw` 核验；纯转写跳过 token 预检直撞模型报错 | 已修复（073） |
+| G-017 | 视觉纪要 JSON `frameNumber:null` 误判失败、短中文引文 `<8` 字硬截断跨路径不一致 | LLM 返回可选字段 `null` 被 `in row` 拒绝；`groundDefaultVisualMinutes` 漏用 `matchingExcerpt` 引号剥离 | 已修复（073） |
+| G-018 | 生成纪要覆盖转写正文时丢弃说话人与时间戳元数据 | `meeting-handlers.ts` 写裸 `{text, source:"user_edit"}` 未保留结构且 `meetingExtractConfig` 漏传 `max_tokens` | 已修复（073） |
 | G-019 | 工作台连续采集遇瞬时断连 0ms 立即死亡，绕过 5s 宽限 | `meeting-runtime-channel.ts` 在首个非 connected 帧直接 `closed=true; onLost()` | 待处理（074） |
 | G-020 | Summoner `releaseServerRecording` 必撞 `resource_conflict` 锁 STT 槽 30s | 未先发 `voice.stt.abort(queue_contract:1)` 直接调 `/api/meeting/end` | 待处理（074） |
 | G-021 | `acceptMeetingVideo` 错误字段失配且全局单槽视频上传跨窗互踩 | 返回 `{error}` 而前端读 `msg.message`；单槽 `this.video` 会截断另一窗口录制 | 待处理（074） |

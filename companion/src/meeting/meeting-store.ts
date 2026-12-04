@@ -223,26 +223,29 @@ export function enforceMeetingCap(dataDir = DATA_DIR): { deleted: string[] } {
 }
 
 /**
- * P1 CORR-09: boot reconcile — stuck `recording` from a dead process never
- * ends and blocks meeting cap forever. Demote stale recordings to `ready`
- * when process restarts (no live STT session can survive process death).
+ * P1 CORR-09 & G-015: boot reconcile — stuck `recording` or `generating` from a
+ * dead process never finishes (neither live STT nor in-flight LLM generation
+ * can survive process death). Demote both back to `ready` on restart.
  */
 export function reconcileStaleRecordings(dataDir = DATA_DIR): { demoted: string[] } {
   const demoted: string[] = []
   for (const m of listMeetings(dataDir)) {
-    if (m.status !== "recording") continue
+    if (m.status !== "recording" && m.status !== "generating") continue
     try {
       const full = loadMeeting(m.id, dataDir)
-      if (!full || full.status !== "recording") continue
+      if (!full || (full.status !== "recording" && full.status !== "generating")) continue
+      const wasRecording = full.status === "recording"
       full.status = "ready"
-      full.ended_at = full.ended_at || new Date().toISOString()
-      if (full.capture_summary && full.capture_summary.phase !== "finished") {
-        full.capture_summary = { ...full.capture_summary, phase: "failed", outcome: "interrupted",
-          reason: full.capture_summary.reason ?? "network_unknown", sticky_incomplete: true }
+      if (wasRecording) {
+        full.ended_at = full.ended_at || new Date().toISOString()
+        if (full.capture_summary && full.capture_summary.phase !== "finished") {
+          full.capture_summary = { ...full.capture_summary, phase: "failed", outcome: "interrupted",
+            reason: full.capture_summary.reason ?? "network_unknown", sticky_incomplete: true }
+        }
       }
       saveMeeting(full, dataDir)
       demoted.push(m.id)
-      logger.info("meeting.recording_reconciled", { id: m.id })
+      logger.info(wasRecording ? "meeting.recording_reconciled" : "meeting.generating_reconciled", { id: m.id })
     } catch (e: any) {
       logger.warn("meeting.recording_reconcile_failed", {
         id: m.id,

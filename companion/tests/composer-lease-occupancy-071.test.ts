@@ -132,7 +132,7 @@ describe("Batch 071: composer.lease CAS unification & SSE role isolation", () =>
       },
       attachChrome: () => "attached",
       hasExtensionPeer: () => true,
-      requestOpenSidePanel: async () => ({ type: "ui.open_sidepanel.opened" }),
+      requestOpenSidePanel: async () => ({}),
       onShellClosed: () => {
         shellClosedCount += 1
       },

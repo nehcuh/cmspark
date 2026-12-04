@@ -924,10 +924,14 @@ export function MeetingPanel(props: {
   useEffect(() => {
     if (!pendingGenerate) return
     const t = setTimeout(() => {
+      minutesRequestRef.current = null
       setPendingGenerate(false)
       generatingRef.current = false
       setBusy(false)
       retryGenerateOnReconnectRef.current = false
+      if (meetingIdRef.current && companionConnectedRef.current) {
+        try { chrome.runtime.sendMessage({ type: "meeting.get", meeting_id: meetingIdRef.current }) } catch { /* best-effort reconcile */ }
+      }
       setError((prev) => prev || "尚未收到纪要结果。转写已保留，请改用「仅转写生成」或减少画面材料，核对会议后再决定是否重试。")
     }, MEETING_MINUTES_WATCHDOG_MS)
     return () => clearTimeout(t)

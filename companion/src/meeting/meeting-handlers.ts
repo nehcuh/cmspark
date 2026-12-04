@@ -146,7 +146,23 @@ function meetingExtractConfig(llm: LlmExtractConfig): LlmExtractConfig {
     extra_headers: llm.extra_headers,
     anthropic_version: llm.anthropic_version,
     context_window: llm.context_window,
+    max_tokens: llm.max_tokens,
   }
+}
+
+/** Preserve speaker/t0/t1/segment_id provenance for unchanged lines when user edits transcript before generating minutes. */
+export function mergeEditedTranscriptLines(existing: readonly TranscriptLine[], nextText: string): TranscriptLine[] {
+  const buckets = new Map<string, TranscriptLine[]>()
+  for (const line of existing) {
+    const formatted = transcriptToText([line])
+    const list = buckets.get(formatted)
+    if (list) list.push(line)
+    else buckets.set(formatted, [line])
+  }
+  return nextText.split("\n").map((text) => {
+    const matched = buckets.get(text)?.shift()
+    return matched ? { ...matched } : { text, source: "user_edit" as const }
+  })
 }
 
 function err(code: string, message: string, extra?: Record<string, unknown>) {
@@ -873,9 +889,9 @@ export async function handleMeetingMessage(
       generating = true
       if (id) minutesInFlight.add(id)
       if (meeting) {
-        // Preserve STT provenance when the supplied text matches existing lines.
+        // Preserve STT provenance for unchanged lines even when other lines were edited.
         if (transcriptText !== storedTranscript) {
-          meeting.transcript = transcriptText.split("\n").map((text: string) => ({ text, source: "user_edit" }))
+          meeting.transcript = mergeEditedTranscriptLines(meeting.transcript, transcriptText)
         }
         meeting.reference_notes = referenceNotes
         meeting.reference_name = referenceName
@@ -889,7 +905,10 @@ export async function handleMeetingMessage(
         return err("minutes_revision_conflict", "生成期间纪要已有新版本，已保留最新校订稿", { id })
       }
       if (!result.ok) {
-        if (id) setMeetingStatus(id, "error", result.message, DATA_DIR, includeVisual)
+        if (id) {
+          const latest = loadMeeting(id, DATA_DIR, undefined, includeVisual)
+          setMeetingStatus(id, latest?.minutes ? "ready" : "error", result.message, DATA_DIR, includeVisual)
+        }
         return err(result.code, result.message, { id })
       }
       const minutes = { ...result.minutes, ...(!includeVisual ? { include_visual: false as const } : { include_visual: true }),
@@ -914,7 +933,8 @@ export async function handleMeetingMessage(
       logger.warn("meeting.minutes.failed", { id, error: cause instanceof Error ? cause.message : "meeting minutes failed" })
       try {
         if (id && generating && loadMeeting(id, DATA_DIR, undefined, includeVisual)?.minutes?.revision === baseRevision) {
-          setMeetingStatus(id, "error", "会议纪要生成或保存失败", DATA_DIR, includeVisual)
+          const latest = loadMeeting(id, DATA_DIR, undefined, includeVisual)
+          setMeetingStatus(id, latest?.minutes ? "ready" : "error", "会议纪要生成或保存失败", DATA_DIR, includeVisual)
         }
       } catch { /* storage may still be unavailable */ }
       return err("minutes_failed", "会议纪要生成或保存失败，原始转写仍保留，请重试", { id })
