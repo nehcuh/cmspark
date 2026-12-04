@@ -98,6 +98,7 @@ export class OpenAIProvider implements LlmProvider {
 
     const stream = await this.client.chat.completions.create(createParams, {
       signal: params.signal,
+      ...(params.rejectRedirects ? { fetchOptions: { redirect: "error" } } : {}),
       ...(spec?.provider === "Grok" && params.promptCacheKey ? { headers: { "x-grok-conv-id": params.promptCacheKey } } : {}),
     })
 

@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix="cmspark-native-meeting-") as temporary:
     microphone.write_bytes(wav_bytes(12))
     server_log = (ARTIFACTS / "server.log").open("w")
     server = subprocess.Popen(
-        ["node", "scripts/serve-summoner-meeting-fixture.cjs", str(work / "data"), str(ARTIFACTS / "native-handler-trace.json")],
+        ["node", "scripts/serve-summoner-meeting-fixture.cjs", str(work / "data"), str(ARTIFACTS / "native-handler-trace.json"), *(["--live-minutes"] if "--live-minutes" in sys.argv else [])],
         cwd=ROOT, stdout=subprocess.PIPE, stderr=server_log, text=True,
     )
     try:
@@ -110,6 +110,32 @@ with tempfile.TemporaryDirectory(prefix="cmspark-native-meeting-") as temporary:
             page.locator("#moreActions").click()
             expect(page.locator("#meetingStart")).to_be_visible()
             no_model()
+
+            if "--live-minutes" in sys.argv:
+                page.locator("#meetingOpen").click()
+                panel = page.locator("#meetingAssistant")
+                panel.locator("[data-enable]").check()
+                expect(panel.locator("[data-status]")).to_contain_text("synthetic · http://127.0.0.1:1/v1")
+                assert not events("refine", "model") and not events("draft", "model")
+                control(hold=["draft.tail"], liveResults=["配森将在周五发布。", "更正，时间待确认。"])
+                page.locator("#meetingRec").click()
+                if page.locator("#meetingPrivacyAck").is_visible():
+                    page.locator("#meetingPrivacyAck").click()
+                expect(panel.locator("[data-draft]")).to_have_text("草稿生成中", timeout=30000)
+                assert not events("meeting.end")
+                control(release="draft.tail")
+                expect(panel.locator("[data-draft]")).to_contain_text("发布时间待确认", timeout=40000)
+                assert "周五发布" in json.loads(events("draft", "model")[-1]["input"])["previous_minutes"]
+                assert "Python" in events("refine", "model")[-1]["input"]
+                expect(page.locator("#meetingLive")).to_contain_text("配森")
+                page.locator("#meetingMinutesBtn").click()
+                wait_event(page, "meeting.generate_minutes", "ack")
+                expect(page.locator("#meetingMinutesConfirm")).to_be_hidden()
+                expect(page.locator("#meetingMinutes")).to_contain_text("周五发布")
+                assert not errors, errors
+                browser.close()
+                print("PASS recording setup, incremental draft delivery, contextual correction and final generation without repeat confirmation")
+                sys.exit(0)
 
             if "--minutes-only" in sys.argv:
                 page.locator("#meetingOpen").click()

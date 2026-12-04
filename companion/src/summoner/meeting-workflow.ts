@@ -13,6 +13,11 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   function meetingMinutesUpToDate(){return meetingMinutesFresh && (typeof meetingId==="undefined" || !meetingId) && !!(typeof lastMeetingId!=="undefined" && lastMeetingId);}
   var meetingReferenceName="",meetingCapture=null,meetingConsentResume=null,pendingMeetingSegment=null,meetingViewRev=0;
   var cancelMeetingMinutesConfirmation=null;
+  var assistantRoot=$("meetingAssistant");
+  var meetingAssistant=assistantRoot && typeof assistantRoot.querySelector==="function" && typeof CMsparkMeetingPcm!=="undefined" && CMsparkMeetingPcm.mountMeetingAssistant
+    ? CMsparkMeetingPcm.mountMeetingAssistant(assistantRoot,function(type,id,fields){
+      return meetingPost("/api/meeting/"+type.split(".")[1],Object.assign({id:id},fields))
+    },ensureMeeting,function(stale){meetingMaterialDirty=stale;syncMinutesFresh()}) : null;
   function meetingWindowRecording(on){
     // Narrow native projection: only report whether a recording is active so the macOS Mini
     // window can float above a shared desktop. Chrome/Windows have no such handler — no-op.
@@ -38,6 +43,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   }
   function continuousMeetingLost(s,e){
     if(meetingContinuous!==s || s.lost)return;
+    meetingAssistant?.stopped();
     s.lost=true;meetingFailure=e;meetingWindowRecording(false);
     if(s.mode==="video")stopMeetingVideo(s).then(function(){if(lastMeetingId===s.owner)loadRecordingFiles(s.owner)});
     else loadRecordingFiles(s.owner);stopRecClock();s.capture&&s.capture.destroy();
@@ -73,6 +79,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
         if(meetingContinuous!==s || s.lost || meetingId!==s.owner)return;
         if(!m || m.id!==s.owner || m.capture_epoch!==s.epoch)throw new Error("原稿读取回执不匹配");
         (m.original_transcript||[]).forEach(function(line){if(line.segment_id && !s.seen.has(line.segment_id)){s.seen.add(line.segment_id);appendMeetingLive(line.text,line.speaker||"",line.t0)}});
+        meetingAssistant?.update((m.original_transcript||[]).length);
         applyMeetingMaterials(m);s.synced=target;
       }while(meetingContinuous===s && !s.lost && s.synced<s.wanted);
     }).finally(function(){s.syncing=null});return s.syncing;
@@ -88,6 +95,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     if(explainMeetingStartBlocked())return;
     if(!meetingAck || !voiceAck){requestMeetingConsent(beginContinuousMeeting);return}
     if(!lastMeetingId){showMeetingDesk(true);meetingSay("请先点击新会议或选择历史会议，再开始连续录制");return}
+    try{meetingAssistant?.beforeStart()}catch(e){meetingProblem(e);return}
     var mode=$("meetingRecordingMode").value||"audio",source=mode==="video"?$("meetingVideoSource").value||"monitor":null;
     if(mode==="video"){
       var nativeVideo=!!window.webkit?.messageHandlers?.meetingVideo;
@@ -121,12 +129,12 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       (started.meeting.original_transcript||[]).forEach(function(line){if(line.segment_id)s.seen.add(line.segment_id)});
       s.capture=CMsparkMeetingPcm.createMeetingContinuousCapture({meetingId:s.owner,captureId:s.sid,epoch:s.epoch,engine:voiceSettings.sttEngine==="system"?"system":undefined,modelId:voiceSettings.localModelId||"medium",lang:$("meetingLanguage").value || "system",request:continuousMeetingRequest,
         acquireAudio:s.mode==="video"?function(){return acquireMeetingVideoAudio(s)}:undefined,
-        onStart:function(){if(meetingContinuous!==s)return;s.started=true;s.active=true;setRecordingUi(true);meetingWindowRecording(true);$("meetingRec").disabled=false;$("meetingMinutesBtn").disabled=false;startRecClock();$("meetingHint").textContent="持续采集中"+(s.mode==="video"&&s.surface?" · 实际来源："+meetingVideoSourceLabel(s.surface):"")},
-        onStopped:function(){if(meetingContinuous!==s)return;meetingWindowRecording(false);if(s.mode==="video")stopMeetingVideo(s);s.active=false;stopRecClock();$("meetingRec").disabled=true;$("meetingHint").textContent="已停止采集，正在排空此前音频"},
+        onStart:function(){if(meetingContinuous!==s)return;s.started=true;s.active=true;meetingAssistant?.started(s.owner,s.epoch);meetingAssistant?.update(s.seen.size);setRecordingUi(true);meetingWindowRecording(true);$("meetingRec").disabled=false;$("meetingMinutesBtn").disabled=false;startRecClock();$("meetingHint").textContent="持续采集中"+(s.mode==="video"&&s.surface?" · 实际来源："+meetingVideoSourceLabel(s.surface):"")},
+        onStopped:function(){if(meetingContinuous!==s)return;meetingAssistant?.stopped();meetingWindowRecording(false);if(s.mode==="video")stopMeetingVideo(s);s.active=false;stopRecClock();$("meetingRec").disabled=true;$("meetingHint").textContent="已停止采集，正在排空此前音频"},
         onStatus:function(value){continuousMeetingStatus(s,value)},
         onError:function(code){continuousMeetingLost(s,s.videoError||new Error(CMsparkMeetingPcm.meetingCaptureErrorMessage(code)))},
         onEnd:function(value){
-          if(meetingContinuous!==s)return;s.active=false;meetingWindowRecording(false);stopRecClock();s.wanted=Math.max(s.wanted,value.committed_end||0);
+          if(meetingContinuous!==s)return;meetingAssistant?.stopped();s.active=false;meetingWindowRecording(false);stopRecClock();s.wanted=Math.max(s.wanted,value.committed_end||0);
           Promise.all([syncContinuousMeeting(s),s.mode==="video"?stopMeetingVideo(s):null]).then(function(){
             if(meetingContinuous!==s)return;
             $("meetingCancel").hidden=true;$("meetingQueue").textContent=value.completion&&value.completion.outcome==="complete"?"已保存全部采集前缀":"已保存部分前缀；未处理范围已取消或录制提前停止";
@@ -161,7 +169,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       var created=await meetingPost("/api/meeting/create",{title:"新会议"});
       if(viewRev!==meetingViewRev || meetingContinuous || meetingId)return;
       if(!created.meeting || typeof created.meeting.id!=="string" || created.meeting.id.indexOf("mtg_")!==0)throw new Error("新会议创建回执不匹配");
-      lastMeetingId=created.meeting.id;meetingHasMinutes=false;meetingMinutesServerFresh=false;meetingMaterialDirty=false;syncMinutesFresh();loadRecordingFiles(null);meetingReferenceName="";meetingFailure=null;pendingMeetingSegment=null;
+      lastMeetingId=created.meeting.id;meetingAssistant?.selectMeeting(lastMeetingId);meetingHasMinutes=false;meetingMinutesServerFresh=false;meetingMaterialDirty=false;syncMinutesFresh();loadRecordingFiles(null);meetingReferenceName="";meetingFailure=null;pendingMeetingSegment=null;
       $("meetingReferenceName").textContent="";$("meetingReferenceNotes").value="";paintTranscript([]);
       $("meetingMinutes").hidden=true;$("meetingEvidence").hidden=true;$("meetingOriginal").hidden=true;$("meetingRetry").hidden=true;
       setRecordingUi(false);$("meetingQueue").textContent="";$("meetingSourceRange").textContent="";$("meetingProgress").hidden=true;meetingSay("新会议已创建：可开始录制或导入材料");loadMeetingHistory();
@@ -186,6 +194,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   // abort. Still bounded — never an unbounded wait. Other routes keep their deadlines.
   function meetingRequest(path,body){
     var controller=new AbortController(),ms=path==="/api/stt/end"&&!(body&&body.queue_contract===1)?305000:path==="/api/meeting/minutes"?190000:15000;
+    if(path==="/api/meeting/live" && body?.action==="run")ms=130000;
     var timer=setTimeout(function(){controller.abort()},ms);
     var opts={signal:controller.signal};
     if(body!==undefined){opts.method="POST";opts.headers={"Content-Type":"application/json"};opts.body=JSON.stringify(body)}
@@ -204,6 +213,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     $("meetingReferenceNotes").disabled=disabled;paintMeetingVideoSource();
   }
   function applyMeetingMaterials(m){
+    meetingAssistant?.selectMeeting(m.id);
     meetingHasMinutes=!!(m.minutes&&m.minutes.raw_md);meetingMinutesServerFresh=!!(m.minutes&&m.minutes.raw_md&&!m.minutes.stale);meetingMaterialDirty=false;
     visualAtMinutes=m.minutes?(m.minutes.include_visual!==false):($("meetingIncludeVisual").checked!==false);syncMinutesFresh();
     meetingReferenceName=m.reference_name||"";
@@ -337,6 +347,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   function confirmMeetingMinutes(prepared, replacesEdited){
     if(prepared.type!=="meeting.minutes_prepared" || !prepared.consent_token || !prepared.target || !prepared.material)throw new Error("纪要确认回执无效");
     var target=prepared.target,material=prepared.material;
+    if(!replacesEdited && meetingAssistant?.useRecordingScope(prepared.recording_scope))return true;
     var sheet=$("meetingMinutesConfirm"),cancel=$("meetingMinutesCancel"),send=$("meetingMinutesSend");
     $("meetingMinutesDestination").textContent=(target.profile_name?target.profile_name+" · ":"")+target.model_name+" · "+target.base_url;
     var visual="";
@@ -346,6 +357,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       visual="、"+material.visual_frames+" 张画面的识别文字、说明及不确定项（含来源共 "+material.visual_chars+" 字）";
     }
     $("meetingMinutesMaterial").textContent="将发送转写 "+material.transcript_chars+" 字"+(material.reference_chars?"、参考笔记 "+material.reference_chars+" 字"+(material.reference_name?"（"+material.reference_name+"）":""):"")+visual;
+    if(material.selected?.length)$("meetingMinutesMaterial").textContent+="，以及所选资料："+material.selected.map(function(i){return i.name}).join("、");
     if(replacesEdited)$("meetingMinutesMaterial").textContent+="。生成成功后会替换已校订的纪要正文。";
     sheet.hidden=false;
     // The sheet is absolutely positioned inside the scrolling desk; a scrolled-down desk
@@ -394,7 +406,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       var d;
       try{
         d=await meetingPost("/api/meeting/minutes",{id:id,privacy_ack_v1:true,include_visual:includeVisual,consent_token:prepared.consent_token,
-          ...revision,...(prepared.material.visual_frames!==undefined?{visual_frames_confirmed:prepared.material.visual_frames}:{})});
+          ...revision,...(prepared.material.selected?.length?{selected_confirmed:prepared.material.selected.length}:{}),...(prepared.material.visual_frames!==undefined?{visual_frames_confirmed:prepared.material.visual_frames}:{})});
       }catch(e){
         if(e.code)throw e;
         // A dropped reply can follow a successful write. Reconcile from local storage without submitting again.

@@ -8,10 +8,11 @@ type MeetingTransport = {
 }
 
 export type PreparedMinutes = {
+  recording_scope?: string
   consent_token: string
   target: { model_name: string; base_url: string; profile_name?: string | null }
   material: { transcript_chars: number; reference_chars: number; reference_name: string; template_chars: number
-    visual_frames?: number; visual_chars?: number; visual_sources?: FrameSource[] }
+    selected?: { name: string; kind: string; chars: number }[]; visual_frames?: number; visual_chars?: number; visual_sources?: FrameSource[] }
 }
 
 function preparedMinutes(message: any): PreparedMinutes {
@@ -32,7 +33,7 @@ function preparedMinutes(message: any): PreparedMinutes {
       throw new Error("无法核对发送给纪要模型的画面材料。")
     }
   }
-  return { consent_token, target, material }
+  return { consent_token, target, material, ...(typeof message.recording_scope === "string" ? { recording_scope: message.recording_scope } : {}) }
 }
 
 /** Existing WS contract: id correlates the request; meeting_id owns the data. */

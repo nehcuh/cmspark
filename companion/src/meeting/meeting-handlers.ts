@@ -31,6 +31,9 @@ import { createTranslationService } from "./meeting-translation"
 import { createMeetingVisualService } from "./meeting-visual-handlers"
 import { consumeMinutesConsent, minutesConsentFingerprint, prepareMinutesConsent } from "./minutes-consent"
 import { handleMeetingKnowledgeExport, type MeetingKnowledgeStore } from "./meeting-knowledge-export"
+import { changeMeetingMaterial, materialLabels, materialText, type MeetingLibrary } from "./meeting-materials"
+import { validMeetingLiveMessage } from "./meeting-live-schema"
+import { createMeetingLiveService, liveScope } from "./meeting-live"
 import { importMeetingReference, MEETING_REFERENCE_MAX_CHARS, MEETING_REFERENCE_MAX_NAME_CHARS } from "./meeting-reference"
 import { MEETING_MINUTES_MAX_INPUT_CHARS, MEETING_MINUTES_MAX_TEMPLATE_CHARS } from "./minutes-prompt"
 import {
@@ -128,6 +131,7 @@ export interface MeetingHandlerDeps {
   embedSegments?: typeof embedSegmentsForDiarize
   sttService?: SttSessionService
   /** Local knowledge store. Production passes the process SkillEngine. */
+  library?: MeetingLibrary
   knowledge?: MeetingKnowledgeStore
 }
 
@@ -154,6 +158,7 @@ function err(code: string, message: string, extra?: Record<string, unknown>) {
 }
 
 const minutesInFlight = new Set<string>()
+const liveMinutes = createMeetingLiveService()
 const translations = createTranslationService()
 const meetingVisual = createMeetingVisualService()
 const externalAsr = createMeetingExternalAsr({
@@ -165,6 +170,7 @@ export function disconnectMeetingAsr(peerId: string) {
   meetingVisual.disconnect(peerId)
   externalAsr.disconnect(peerId)
   translations.disconnect(peerId)
+  liveMinutes.disconnect(peerId)
 }
 
 function transcriptWriteError(cause: unknown, id: string) {
@@ -179,6 +185,8 @@ const OVERLAY_MEETING_TYPES = new Set([
   "meeting.start",
   "meeting.end",
   "meeting.append_transcript",
+  "meeting.material",
+  "meeting.live",
   "meeting.prepare_minutes",
   "meeting.generate_minutes",
   "meeting.prepare_knowledge_export",
@@ -433,6 +441,12 @@ export async function handleMeetingMessage(
     const m = loadMeeting(id, DATA_DIR, "meeting-read")
     if (!m) return err("not_found", "meeting not found", { id })
     return { type: "meeting.get_result", v: 1, meeting: m }
+  }
+
+  if (type === "meeting.material" || type === "meeting.live") {
+    const id = resolveMeetingId(msg)
+    if (!validMeetingLiveMessage(msg) || !id) return err("invalid_material", "会议请求无效")
+    return type === "meeting.material" ? changeMeetingMaterial(id, msg, deps.library) : liveMinutes.handle(id, msg, ctx.peerId, ctx.send)
   }
 
   if (type === "meeting.import_reference") {
@@ -832,13 +846,16 @@ export async function handleMeetingMessage(
       const visualEvidence = meeting && includeVisual ? readMeetingVisualEvidence(meeting.id) : []
       const visualChars = visualEvidence.length ? JSON.stringify(visualMinutesMaterial(visualEvidence)).length : 0
       const templateMd = msg.template_md?.trim() || undefined
+      const materials = meeting?.materials ?? []
+      const knowledge = [referenceNotes, materialText(materials, "knowledge")].filter(Boolean).join("\n\n")
+      const guidance = materialText(materials, "skill")
       if (!transcriptText) return err("empty_transcript", "empty transcript", { id })
       if (transcriptText.length > MEETING_MINUTES_MAX_INPUT_CHARS) return err("transcript_too_long", "转写不能超过 200000 字", { id })
-      if (referenceNotes.length > MEETING_REFERENCE_MAX_CHARS || referenceNotes.length + transcriptText.length > MEETING_MINUTES_MAX_INPUT_CHARS) {
+      if (knowledge.length > MEETING_REFERENCE_MAX_CHARS || knowledge.length + guidance.length + transcriptText.length > MEETING_MINUTES_MAX_INPUT_CHARS) {
         return err("reference_too_long", "转写与参考笔记合计不能超过 200000 字，参考笔记不能超过 100000 字", { id })
       }
       if (referenceName.length > MEETING_REFERENCE_MAX_NAME_CHARS) return err("invalid_reference", "参考文件名不能超过 255 字", { id })
-      if (visualChars && transcriptText.length + referenceNotes.length + visualChars > MEETING_MINUTES_MAX_INPUT_CHARS) {
+      if (visualChars && transcriptText.length + knowledge.length + guidance.length + visualChars > MEETING_MINUTES_MAX_INPUT_CHARS) {
         return err("visual_material_too_long", "转写、参考笔记和画面材料合计不能超过 200000 字；请精简后重试", { id })
       }
       if (msg.template_md?.length > MEETING_MINUTES_MAX_TEMPLATE_CHARS) return err("template_too_long", "纪要模板过长", { id })
@@ -851,7 +868,7 @@ export async function handleMeetingMessage(
       const llm = meetingExtractConfig(resolved.llm)
       if (assertLlmEndpointUrlAllowed(llm.base_url)) return err("llm_endpoint_invalid", "纪要模型端点无效，请在模型与服务中检查配置", { id })
       const owner = JSON.stringify([ctx.origin, ctx.surface, ctx.peerId])
-      const fingerprint = meetingSourceFingerprint(transcriptText, referenceNotes, referenceName, visualEvidence)
+      const fingerprint = meetingSourceFingerprint(transcriptText, referenceNotes, referenceName, visualEvidence, materials)
       const consentFingerprint = minutesConsentFingerprint([
         configSnapshot.revision, resolved.profileId, resolved.profileName, llm, id, includeVisual, fingerprint, templateMd, baseRevision,
         meeting ? meetingSourceFingerprint(storedTranscript, meeting.reference_notes ?? "", meeting.reference_name ?? "") : null,
@@ -859,12 +876,15 @@ export async function handleMeetingMessage(
       if (preparing) {
         return {
           type: "meeting.minutes_prepared", v: 1, id: msg.id, consent_token: prepareMinutesConsent(owner, consentFingerprint),
+          ...(meeting && !templateMd && !visualEvidence.length &&
+            transcriptText.replace(/\s+/g, "") === transcriptToText(meeting.original_transcript ?? []).replace(/\s+/g, "") ? { recording_scope: liveScope(id, meeting.capture_epoch ?? 0, resolved, materials, referenceNotes, referenceName) } : {}),
           target: { model_name: llm.model_name, base_url: displayModelEndpoint(llm.base_url), profile_name: resolved.profileName },
-          material: { transcript_chars: transcriptText.length, reference_chars: referenceNotes.trim().length, reference_name: referenceName.trim(), template_chars: templateMd?.length ?? 0,
+          material: { transcript_chars: transcriptText.length, reference_chars: referenceNotes.trim().length, reference_name: referenceName.trim(), template_chars: templateMd?.length ?? 0, ...(materials.length ? { selected: materialLabels(materials) } : {}),
             ...(visualEvidence.length ? { visual_frames: visualEvidence.length, visual_chars: visualChars, visual_sources: visualSourceList(visualEvidence) } : {}) },
         }
       }
       if (typeof msg.consent_token !== "string" || !msg.consent_token) return err("minutes_consent_required", "请确认本次纪要的材料和模型端点", { id })
+      if (materials.length && msg.selected_confirmed !== materials.length) return err("material_confirmation_required", "请核对本次所选技能与知识")
       if (!consumeMinutesConsent(msg.consent_token, owner, consentFingerprint)) return err("minutes_consent_changed", "纪要材料或配置已变化，请重新核对并确认", { id })
       // Older clients can echo the token without showing the newly added visual materials.
       if (visualEvidence.length && msg.visual_frames_confirmed !== visualEvidence.length) {
@@ -883,7 +903,7 @@ export async function handleMeetingMessage(
         saveMeeting(meeting, DATA_DIR, includeVisual) // persistence failure must prevent the LLM call
       }
       const generate = deps.generate ?? generateMeetingMinutes
-      const result = await generate({ transcriptText, config: llm, templateMd, referenceNotes, referenceName,
+      const result = await generate({ transcriptText, config: llm, templateMd, referenceNotes: knowledge, referenceName, ...(guidance ? { guidance } : {}),
         ...(includeVisual ? (visualEvidence.length ? { visualEvidence } : {}) : { visualEvidence: [] }) })
       if (id && loadMeeting(id, DATA_DIR, undefined, includeVisual)?.minutes?.revision !== baseRevision) {
         return err("minutes_revision_conflict", "生成期间纪要已有新版本，已保留最新校订稿", { id })

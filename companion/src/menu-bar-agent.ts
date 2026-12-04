@@ -1845,7 +1845,7 @@ function dispatchSummonerWeb(
   // Unlike generation, abort has a bounded router reply. Waiting for that
   // chat.aborted reply avoids mistaking a WebSocket write for a stopped run.
   const timeout = summonerVoiceRequestTimeout(type) ?? (
-    type === "meeting.generate_minutes"
+    (type === "meeting.generate_minutes" || type === "meeting.live" && params.action === "run")
       ? MEETING_MINUTES_TIMEOUT_MS + 5_000 // Deliver the model's reply before the Mini HTTP deadline.
       : type === "pack.apply" || type === "file.upload"
         ? 30_000

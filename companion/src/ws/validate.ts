@@ -13,6 +13,7 @@ import { STT_MAX_CHUNK_BYTES, STT_MAX_RECORD_MS } from "../voice/session-caps"
 import { validateProjectRequest } from "../threads/project-store"
 import { hasMeetingPcmFields, validMeetingPcmMessage } from "../voice/meeting-pcm-schema"
 import { validMeetingAsrMessage } from "../voice/external-asr-meeting"
+import { validMeetingLiveMessage } from "../meeting/meeting-live-schema"
 import { validTranslationRequest } from "../meeting/meeting-translation"
 import { validMeetingAssistMessage } from "../meeting/meeting-assist-schema"
 import { validMinutesEdit } from "../meeting/meeting-minutes-edit"
@@ -109,6 +110,7 @@ function meetingMinutesSchema(m: any): WsValidationResult {
   if (m.consent_token !== undefined && (m.type !== "meeting.generate_minutes" || typeof m.consent_token !== "string" || m.consent_token.length !== 36)) {
     return { valid: false, error: "Invalid minutes consent token" }
   }
+  if (m.selected_confirmed !== undefined && (!Number.isSafeInteger(m.selected_confirmed) || m.selected_confirmed < 1 || m.selected_confirmed > 16)) return { valid: false, error: "Invalid selected material count" }
   if (m.visual_frames_confirmed !== undefined && (m.type !== "meeting.generate_minutes" ||
       !Number.isSafeInteger(m.visual_frames_confirmed) || m.visual_frames_confirmed < 1 || m.visual_frames_confirmed > 240)) {
     return { valid: false, error: "Invalid confirmed visual frame count" }
@@ -142,6 +144,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
   // Known message types with required field validation
   const visualSchema = (m: any): WsValidationResult => validVisualMessage(m, rawBytes)
     ? { valid: true } : { valid: false, error: "Invalid meeting visual request" }
+  const liveSchema = (m: any): WsValidationResult => validMeetingLiveMessage(m)
+    ? { valid: true } : { valid: false, error: "Invalid meeting assistant request" }
   const validators: Record<string, (m: any) => WsValidationResult> = {
     "meeting.visual.prepare": (m) => visualSchema(m),
     "meeting.visual.execute": (m) => visualSchema(m),
@@ -1219,6 +1223,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     "meeting.save_minutes": (m) => validMinutesEdit(m) ? { valid: true } : { valid: false, error: "Invalid minutes edit" },
     "meeting.prepare_assist": (m) => validMeetingAssistMessage(m) ? { valid: true } : { valid: false, error: "Invalid meeting assistant request" },
     "meeting.assist": (m) => validMeetingAssistMessage(m) ? { valid: true } : { valid: false, error: "Invalid meeting assistant request" },
+    "meeting.live": liveSchema,
+    "meeting.material": liveSchema,
     "meeting.prepare_minutes": (m) => meetingMinutesSchema(m),
     "meeting.generate_minutes": (m) => meetingMinutesSchema(m),
     "meeting.prepare_knowledge_export": (m) => meetingKnowledgeExportSchema(m),
