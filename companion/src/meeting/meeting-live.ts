@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { getConfigSnapshot } from "../config"
 import { estimateTokens } from "../file-chunker"
 import type { LlmExtractConfig } from "../llm/llm-extract"
+import { auxiliaryReasoningEffort } from "../llm/reasoning-effort"
 import type { MeetingMaterial } from "./meeting-materials"
 import { createProvider } from "../llm/provider"
 import { resolveMeetingTextModel, displayModelEndpoint } from "../model-center"
@@ -84,7 +85,8 @@ export function createMeetingLiveService(target = receiver, provider = createPro
         const input = { previous_minutes: permit.draft, prior_speech: permit.history, new_speech: raw, corrected: raw,
           skill_guidance: materialText(materials, "skill"), knowledge: [notes, materialText(materials, "knowledge")].filter(Boolean).join("\n\n") }
         const limit = Math.min(1800, llm.max_tokens || 1800)
-        if (estimateTokens(instructions + JSON.stringify(input)) + limit + 256 > llm.context_window) return error("材料超过模型上下文，请精简资料或选择更大上下文")
+        const contextWindow = llm.context_window ?? 100_000
+        if (Number.isFinite(contextWindow) && estimateTokens(instructions + JSON.stringify(input)) + limit + 256 > contextWindow) return error("材料超过模型上下文，请精简资料或选择更大上下文")
         const correction = raw.length <= ASR_REFINER_MAX_INPUT_CHARS && await refine({ raw, priorContext: permit.history,
           config: { ...llm, rejectRedirects: true }, signal })
         if (signal.aborted) return error("本轮整理已停止")
@@ -97,7 +99,7 @@ export function createMeetingLiveService(target = receiver, provider = createPro
         event({ corrected: input.corrected, start, end })
         let draft = ""
         for await (const chunk of provider(llm).streamChat({ messages: [{ role: "system", content: instructions },
-          { role: "user", content: JSON.stringify(input) }], reasoning_effort: llm.auxiliary_reasoning_effort ?? "low", max_tokens: limit, rejectRedirects: true, signal })) {
+          { role: "user", content: JSON.stringify(input) }], reasoning_effort: auxiliaryReasoningEffort(llm.auxiliary_reasoning_effort), max_tokens: limit, rejectRedirects: true, signal })) {
           if (signal.aborted) return error("本轮整理已停止")
           if (chunk.type !== "token" || !chunk.text) continue
           draft += chunk.text

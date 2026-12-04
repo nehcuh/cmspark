@@ -5,6 +5,10 @@
  * chrome-extension:// and cmspark-tray://local. Tray dispatch uses the
  * existing summoner-stamped CompanionClient.
  */
+import {
+  resolveSummonerStatusCode,
+  SUMMONER_STATUS_LABELS,
+} from "./summoner/status-labels"
 import { readBody } from "./http-body"
 import { validMeetingLiveMessage } from "./meeting/meeting-live-schema"
 import { isSafeMeetingId } from "./meeting/meeting-paths"
@@ -288,13 +292,7 @@ export function summonerWebPageUrl(port: number, _token?: string): string {
 }
 
 const STATUS_LABELS: Record<string, string> = {
-  run_active: "本轮还在跑 · 回车纠偏或排队",
-  queue_full: "排队已满（最多 8 条）",
-  steer_queue_full: "纠偏队列已满",
-  idle_enqueue: "空闲时直接发送，不必排队",
-  OVERLAY_STANDBY: "侧栏占用了输入",
-  LEASE_REV_MISMATCH: "侧栏占用了输入",
-  LEASE_HOLDER_SURFACE_MISMATCH: "侧栏占用了输入",
+  ...SUMMONER_STATUS_LABELS,
   BROWSER_UNAVAILABLE: SUMMONER_CDP_NEEDED,
 }
 
@@ -306,13 +304,7 @@ export function summonerWebEventStatus(msg: unknown): string {
     ? (m.data as Record<string, unknown>)
     : {}
   const raw = String(m.error_code || data.error_code || m.error || "")
-  const code = raw.includes("OVERLAY_STANDBY")
-    ? "OVERLAY_STANDBY"
-    : raw.includes("LEASE_REV_MISMATCH")
-      ? "LEASE_REV_MISMATCH"
-      : raw.includes("BROWSER_UNAVAILABLE")
-        ? "BROWSER_UNAVAILABLE"
-        : raw
+  const code = resolveSummonerStatusCode(raw)
   if (STATUS_LABELS[code]) return STATUS_LABELS[code]
   if (typeof m.error === "string" && m.error.trim()) return m.error
   if (typeof m.message === "string" && m.message.trim()) return m.message
@@ -2678,7 +2670,11 @@ try{
       if(generated && Number.isFinite(Date.parse(generated))){
         var date=document.createElement("time");date.dateTime=generated;date.textContent=new Date(generated).toLocaleString();header.appendChild(date);
       }
-      var body=document.createElement("div");body.innerHTML=renderMd(md);
+      var body=document.createElement("div");
+      var mQuotes=[];
+      var maskedMd=String(md||"").replace(/〔[^〔〕\\n]+〕/g,function(q){return "CMMEETINGQUOTE"+(mQuotes.push(q)-1)+"TOKEN"});
+      var renderedMd=renderMd(maskedMd);
+      body.innerHTML=mQuotes.length?renderedMd.replace(/CMMEETINGQUOTE(\\d+)TOKEN/g,function(_m,i){var q=mQuotes[Number(i)];return q!==undefined?esc(q):""}):renderedMd;
       var edit=document.createElement("button");edit.type="button";edit.textContent="在工作台校订或提问";
       var owner=meetingId||lastMeetingId;
       edit.onclick=function(){meetingPost("/api/meeting/open-workbench",{id:owner}).catch(meetingProblem)};
@@ -3157,17 +3153,7 @@ try{
     var data=d.data&&typeof d.data==="object"?d.data:{};
     var raw=String(d.error_code||data.error_code||d.error||"");
     var code=raw.indexOf("OVERLAY_STANDBY")>=0?"OVERLAY_STANDBY": raw.indexOf("LEASE_REV_MISMATCH")>=0?"LEASE_REV_MISMATCH": raw;
-    var labels={
-      run_active:"本轮还在跑 · 回车纠偏或排队",
-      queue_full:"排队已满（最多 8 条）",
-      steer_queue_full:"纠偏队列已满",
-      idle_enqueue:"空闲时直接发送，不必排队",
-      OVERLAY_STANDBY:"侧栏占用了输入",
-      LEASE_REV_MISMATCH:"侧栏占用了输入",
-      LEASE_HOLDER_SURFACE_MISMATCH:"侧栏占用了输入",
-      BROWSER_UNAVAILABLE:CHROME_DOWN.cdp,
-      settings_hint:"发送快捷键可在侧栏设置中修改"
-    };
+    var labels=Object.assign({}, ${JSON.stringify(SUMMONER_STATUS_LABELS)}, {BROWSER_UNAVAILABLE:CHROME_DOWN.cdp});
     if(code==="BROWSER_UNAVAILABLE"||String(raw).indexOf("BROWSER_UNAVAILABLE")>=0){
       showChromeCta("cdp");
       return CHROME_DOWN.cdp;

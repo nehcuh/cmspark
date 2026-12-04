@@ -4,9 +4,9 @@ GitHub: #935
 
 ## 当前状态
 
-- 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
-- 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：083 已完成（收敛 `llm/vision-config.ts` 的 purpose-aware 视觉解析与主模型复用判定，以及 `llm/recipient.ts` 的码位排序接收方指纹单一实现，迁移 `activity/model-config.ts`、`computer/desktop-maximum.ts` 与 `llm/adapter.ts`）；准备进入 084。
+- 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）并已合并同步 `origin/main` `38729459`（#986，v1.15.0）；隔离分支：`chore/architecture-governance-071`。
+- 既有治理：保留 001–070 批及 #962–#986 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
+- 当前批次：084 已完成（补齐 `WindowsMini` 串行队列、统一 Mini 纪要 `〔...〕` 引文掩码与 `SUMMONER_STATUS_LABELS` 3 份文案，并顺手关闭 `#986` 新代码的 G-037 断连宽限漏绑与 G-038 上下文/推理力度兜底）；准备进入最后一项 085。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,26 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 084 `WindowsMini` 串行队列、Mini 引文掩码、占用文案统一及 `#986` 实时纪要加固（G-036～G-038）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`（基于已同步的 `origin/main` #986 v1.15.0）。
+
+实现与迁移：
+
+- `companion/src/mini/windows-mini.ts` 补齐与 `DesktopMini` 对等的 `changes` Promise 串行队列（`enqueue`），串行化 `start`/`toggle`/`openHotkeySettings` 并在 `stop()` 中等待队列排空，消除快速双击切换与启停并发竞态（G-036）。
+- 新增权威模块 `companion/src/summoner/status-labels.ts`（`SUMMONER_STATUS_LABELS`、`resolveSummonerStatusCode`、`renderMeetingMinutesHtml`），收敛 `summoner-web.ts` 服务端、Mini HTML 前端脚本与 `summoner/client.ts` 三处重复的占用/队列文案表（G-036）。
+- `summoner-web.ts` 渲染会议纪要前先将 `〔...〕` 引文替换为安全占位符再执行 `renderMd` 并回填 HTML 转义文本，防止发言原文中的 `*`/`_`/`\``/`[` 拆碎 DOM 节点导致 `linkMeetingQuotes` 失配（G-036）。
+- 审查并修复合并入的 `#986` 新能力中 2 处稳定性隐患：`MeetingPanel.tsx` 的 `meeting-assistant` 运行时通道补传 `{ disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS }`（G-037，防止 0ms 瞬断杀死会中实时纪要）；`meeting-live.ts` 补齐 `context_window ?? 100_000` 有限预检并改用权威 `auxiliaryReasoningEffort()`（G-038）。
+
+| 前后对比 | 084 前 | 084 后 |
+| --- | --- | --- |
+| `WindowsMini` 启停与切换 | 无串行队列，双击 `toggle` 与 `start`/`stop` 并发踩状态 | `changes` 队列串行化，与 `DesktopMini` 对等 |
+| Mini 纪要引文 & 占用文案 | `renderMd` 破坏含 Markdown 符号的 `〔...〕`；3 份硬编码文案表 | 渲染前掩码 `〔...〕`；单一 `SUMMONER_STATUS_LABELS` 源驱动三处 |
+| `#986` 会中实时纪要稳态 | 助手通道 0ms 断连即停；`context_window` 缺省跳过且硬编码 `"low"` | 绑定 5s 断连宽限；有限默认上下文预检 + `auxiliaryReasoningEffort` |
+
+Deletion Test（已执行）：
+- 删除 `summoner-web.ts` 与 `summoner/client.ts` 内联文案表后，`mini-citation-live-084.test.ts`、`meeting-live-materials.test.ts`、`summoner-web.test.ts`、`summoner-client.test.ts` 全绿；4 类架构负例全部拦住。
 
 ### 083 用途感知视觉解析与模型接收方指纹统一
 

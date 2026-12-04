@@ -959,7 +959,7 @@ export function MeetingPanel(props: {
   const assistant = useRef<ReturnType<typeof mountMeetingAssistant> | null>(null)
   useEffect(() => {
     if (!assistantRoot.current || !companionConnected) return
-    const channel = createMeetingRuntimeChannel(() => {}, () => assistant.current?.stopped())
+    const channel = createMeetingRuntimeChannel(() => {}, () => assistant.current?.stopped(), { disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS })
     const widget = mountMeetingAssistant(assistantRoot.current, (type, id, fields) =>
       channel.request({ type, meeting_id: id, ...fields }, fields.action === "run" ? 130_000 : 15_000), async () => {
         if (meetingIdRef.current) return meetingIdRef.current
