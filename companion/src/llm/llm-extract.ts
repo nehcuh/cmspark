@@ -10,7 +10,7 @@ import type {
   LlmConfig,
   LlmProtocol,
 } from "../config"
-import { createProvider } from "./provider"
+import { createProvider, type CompleteUsage } from "./provider"
 import { auxiliaryReasoningEffort, type ReasoningEffort } from "./reasoning-effort"
 import { stripLoneSurrogates } from "./text-sanitize"
 
@@ -34,6 +34,61 @@ export interface LlmExtractConfig {
   rejectRedirects?: boolean
 }
 
+export interface LlmExtractParams {
+  systemPrompt: string
+  userContent: string
+  config: LlmExtractConfig
+  /** Cap temperature for deterministic extraction (default 0.3, like skill-craft). */
+  temperatureCap?: number
+  /** Request timeout ms (default 60s). */
+  timeout?: number
+  /** Explicit override. Ordinary tasks otherwise use auxiliary_reasoning_effort, default low. */
+  reasoningEffort?: ReasoningEffort
+  /** Optional parent abort (chat.stop) — combined with timeout when available. */
+  signal?: AbortSignal
+}
+
+export interface LlmExtractMetaResult {
+  content: string
+  usage?: CompleteUsage
+  finish_reason?: string | null
+}
+
+export type LlmExtractErrorClassification = {
+  kind: "aborted" | "timeout" | "unavailable" | "auth" | "error"
+  status?: number
+}
+
+/**
+ * Authoritative classifier for one-shot auxiliary LLM errors (minutes, assist, etc.).
+ * Status decides first: gateway 502/503/504 is unavailable even if the body says "timed out";
+ * 408 and SDK/transport timeouts stay timeout; 401/403 is auth.
+ */
+export function classifyLlmExtractError(
+  e: unknown,
+  opts?: { parentAborted?: boolean },
+): LlmExtractErrorClassification {
+  const err = e as any
+  const status =
+    typeof err?.status === "number" && Number.isInteger(err.status) && err.status >= 400 && err.status <= 599
+      ? err.status
+      : undefined
+  if (opts?.parentAborted) return { kind: "aborted", status }
+  if (status === 502 || status === 503 || status === 504) return { kind: "unavailable", status }
+  const isTimeout =
+    status === 408 ||
+    err?.name === "AbortError" ||
+    err?.name === "TimeoutError" ||
+    err?.constructor?.name === "APIUserAbortError" ||
+    /^Request was aborted\.?$/i.test(String(err?.message || "")) ||
+    err?.code === "ETIMEDOUT" ||
+    err?.cause?.code === "ETIMEDOUT" ||
+    /request timeout|timed out|timeout/i.test(String(err?.message || ""))
+  if (isTimeout) return { kind: "timeout", status }
+  if (status === 401 || status === 403) return { kind: "auth", status }
+  return { kind: "error", status }
+}
+
 function toLlmConfig(config: LlmExtractConfig): LlmConfig {
   return {
     base_url: config.base_url,
@@ -52,19 +107,7 @@ function toLlmConfig(config: LlmExtractConfig): LlmConfig {
   }
 }
 
-export async function llmExtract(params: {
-  systemPrompt: string
-  userContent: string
-  config: LlmExtractConfig
-  /** Cap temperature for deterministic extraction (default 0.3, like skill-craft). */
-  temperatureCap?: number
-  /** Request timeout ms (default 60s). */
-  timeout?: number
-  /** Explicit override. Ordinary tasks otherwise use auxiliary_reasoning_effort, default low. */
-  reasoningEffort?: ReasoningEffort
-  /** Optional parent abort (chat.stop) — combined with timeout when available. */
-  signal?: AbortSignal
-}): Promise<string> {
+export async function llmExtractWithMeta(params: LlmExtractParams): Promise<LlmExtractMetaResult> {
   const {
     systemPrompt,
     userContent,
@@ -98,5 +141,13 @@ export async function llmExtract(params: {
       { role: "user", content: stripLoneSurrogates(userContent) },
     ],
   })
-  return result.content.trim() || ""
+  return {
+    content: result.content.trim() || "",
+    usage: result.usage,
+    finish_reason: result.finish_reason,
+  }
+}
+
+export async function llmExtract(params: LlmExtractParams): Promise<string> {
+  return (await llmExtractWithMeta(params)).content
 }

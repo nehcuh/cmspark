@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { getConfigSnapshot } from "../config"
 import { estimateTokens } from "../file-chunker"
-import { llmExtract, type LlmExtractConfig } from "../llm/llm-extract"
+import { classifyLlmExtractError, llmExtract, type LlmExtractConfig } from "../llm/llm-extract"
 import { displayModelEndpoint, resolveMeetingTextModel } from "../model-center"
 import { assertLlmEndpointUrlAllowed } from "../security"
 import { isAssistRecord as isRecord, isAssistText as isText, validMeetingAssistMessage } from "./meeting-assist-schema"
@@ -223,7 +223,17 @@ export async function handleMeetingAssist(input: unknown, meeting: MeetingSessio
   try {
     raw = await (deps.extract ?? llmExtract)({ systemPrompt, userContent,
       config: { ...model.llm, max_tokens: output, rejectRedirects: true }, temperatureCap: 0.3, timeout: MEETING_ASSIST_TIMEOUT_MS })
-  } catch {
+  } catch (cause) {
+    const classified = classifyLlmExtractError(cause)
+    if (classified.kind === "timeout") {
+      return error("llm_timeout", "会议模型请求超时，请稍后重试。当前稿已保留。")
+    }
+    if (classified.kind === "unavailable") {
+      return error("llm_unavailable", `会议模型服务暂时不可用（HTTP ${classified.status}），请稍后重试。当前稿已保留。`)
+    }
+    if (classified.kind === "auth") {
+      return error("assist_failed", "会议模型拒绝了请求，请检查服务密钥和模型权限后重试。当前稿已保留。")
+    }
     return error("assist_failed", "会议模型请求失败，请检查模型设置后重试。当前稿已保留。")
   }
   try {

@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：075 已完成（提取权威 `stopThreadWork` 统一 5 条用户停止清理路径，净减 170+ 行重复清理逻辑，关闭 G-024，并核实 G-022/G-023 为既有测试锁定行为）；准备进入 076。
+- 当前批次：076 已完成（单轮辅助 LLM 调用全收归 `llmExtract`/`llmExtractWithMeta` 并统一 `classifyLlmExtractError`，关闭 G-025～G-026）；准备进入 077。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,24 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 076 辅助文本 LLM 调用全收归 `llmExtract` 与错误分类统一（G-025～G-026）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- `companion/src/llm/llm-extract.ts` 新增 `llmExtractWithMeta()`（保留 `usage`/`finish_reason`，`llmExtract` 委托于此）与权威 `classifyLlmExtractError()`（统一区分 `aborted`、502/503/504 `unavailable`、408/SDK/transport `timeout`、401/403 `auth` 与通用 `error`）。
+- 迁完 4 处绕过 `llmExtract` 的辅助调用方：`adapter.ts` `generateThreadTitle` 迁至 `llmExtractWithMeta`（保留 `usage` 日志）；`skill-engine.ts` `llmRerank` 迁至 `llmExtract`（删除 `createProvider` 导入，支持父 `AbortSignal`）；`fleet-continuity.ts` `assessSettledFleet` 迁至 `llmExtract`；`fleet-assessment.ts` `assessFleetTask` 显式接入 `auxiliaryReasoningEffort`、`stripLoneSurrogates`、`timeoutMs` 与 `rejectRedirects`（G-025）。
+- `meeting-minutes.ts` 删除内联错误分类改用 `classifyLlmExtractError`；`meeting-assist.ts` 接入同一分类器区分 `llm_timeout`/`llm_unavailable`/auth 与 `assist_failed`（G-026）。
+
+| 前后对比 | 076 前 | 076 后 |
+| --- | --- | --- |
+| 辅助文本 LLM 调用 | 4 处直调 `provider.complete()` 漏接 `#968` 低思考档位、缺 `timeoutMs`/清洗/取消 | 全收归 `llmExtract`/`llmExtractWithMeta`（`assessFleetTask` 注入 provider 复用同档位策略） |
+| 辅助 LLM 错误分类 | `meeting-minutes.ts` 内联 15 行；`meeting-assist.ts` 全部吞成 `assist_failed` | 共享 `classifyLlmExtractError()`，两处统一分类 |
+
+Deletion Test（已执行）：
+- 删除 `skill-engine.ts` 的 `createProvider` 导入与 `meeting-minutes.ts` 内联错误分类；`auxiliary-llm-extract-076.test.ts` 对 5 类回退负例全部拦住。
 
 ### 075 提取权威 `stopThreadWork` 统一线程停止清理矩阵（G-024）
 
@@ -242,8 +260,8 @@ exit=1
 | G-022 | `chat.aborted(stopped:false)` 致侧栏 `threadBusy` 永久卡死 | 经核实为 #308 刻意契约（`chat-abort-ack.test.ts:38`，防启动竞态隐藏停止键），维持原语义 | 已核实保留（075） |
 | G-023 | 后台线程 `file.uploaded` 无条件清空当前活跃线程附件芯片 | 经核实为刻意契约（`stream-thread-gate.test.ts:120`，切窗后仍清已提交的全局附件芯片），维持原语义 | 已核实保留（075） |
 | G-024 | 7 条停止线程路径清理矩阵严重走样 | 确认台漏停 loop/PTY、`worker.pause` 漏清 tab lease/Board、非 WS `chat.abort` 漏 shell、`fleet.stop_all`/`worker_cancel` 漏 PTY/shell（`ws.close` 不清队列经核实为 #306 刻意契约） | 已修复（075） |
-| G-025 | 4 个辅助 LLM 调用漏接 `#968` 低思考档位且技能精排不可取消 | 标题/技能精排/Fleet 评估直调 `provider.complete()` 继承主模型 `high` 在 8–15s 超时 | 待处理（076） |
-| G-026 | `meeting-assist.ts` 吞掉模型 401/408/502/503/504 归类 | 统一回落 `assist_failed`，丢失超时与不可用诊断 | 待处理（076） |
+| G-025 | 4 个辅助 LLM 调用漏接 `#968` 低思考档位且技能精排不可取消 | 标题/技能精排/Fleet 评估直调 `provider.complete()` 继承主模型 `high` 在 8–15s 超时 | 已修复（076） |
+| G-026 | `meeting-assist.ts` 吞掉模型 401/408/502/503/504 归类 | 统一回落 `assist_failed`，丢失超时与不可用诊断 | 已修复（076） |
 | G-027 | `fast-gate.sh` 与 `companion test` 漏检 `generate-meeting-mp4.mjs --check` | 修改 MP4 导出器后生成物漂移仍能绿过 `fast-gate` | 待处理（077） |
 | G-028 | `file.upload` 在检查线程状态前解析/调视觉，暂停或取消还落盘 `❌` 助手消息 | `thrGate` 位于解析/视觉之后，取消也调用持久化 `uploadError` | 待处理（078） |
 | G-029 | `file.upload` / `chat.regenerate` 丢弃 `llm_override` 与 `context_refs` | 仅 `chat.create` 读取并装配 | 待处理（078） |
