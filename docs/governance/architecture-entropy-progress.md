@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#983 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：071 准备就绪（已完成 v1.14.6 全仓摸底与前 15 项重排，聚焦「对话框被占」与「会议纪要/录制不稳定」）。
+- 当前批次：071 已完成（`composer.lease` 统一、SSE 角色隔离、侧栏断连清锁与收回入口，关闭 G-007～G-012）；准备进入 072。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,27 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 071 统一 `composer.lease` 占用生命周期与输入恢复（G-007～G-012）
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+实现与迁移：
+
+- `companion/src/ws/composer-lease.ts` 成为唯一 CAS 重试实现：`releaseOverlayLeaseCas` 新增 `alwaysRelease` 选项，`summoner-web.ts` 的 `/api/lease` 与 `/api/lease/release` 删除原有单次 `get + claim/release` 重复实现，全部委托给 `claimOverlayLeaseCas` / `releaseOverlayLeaseCas`（修 G-010）。
+- `summoner-web.ts` 将 `sseClients` 改为 `Map<ServerResponse, "chat" | "meeting">`，前端按 `opensInMeeting` 分别连接 `/api/events?role=meeting` 与 `/api/events?role=chat`：`summonerWebIsShowing()` 只看 `chat` 角色、`hideSummonerWebShell()` 只向 `chat` 发 `shell.close`（不误杀会议窗）、最后一条 `chat` SSE 断开时即使会议窗存活也释放 overlay 租约（修 G-009）。
+- `summoner-web.ts` 在 `showMeetingDesk(true)` 主动调用 `releaseLeaseAsync()` 释租并在 `meetingBack` 返回已初始化对话时重新声明（修 G-007）；`/api/operate` 成功打开侧栏后立即调用 `composer.lease.release_overlay`（修 G-008）；前端 `es.onmessage` 消费 `composer.lease` 广播。
+- 扩展侧 `agentStore.tsx` 在 `APPLY_COMPOSER_LEASE` 内校验 `threadId === activeThreadId`、在 `SET_CONNECTION("disconnected")` 清除 `overlayStandby`/`computerTask`/`pendingSecurityConfirmations`/`processingStatus`/`pendingThreadFork`；`background/computer-task-mirror.ts` 新增 `clearMirrorOnDisconnect()` 并在 `onConnectionLost` 调用（修 G-011）。
+- 扩展 `background/index.ts` 转发 `composer.lease.release_overlay` 与 `composer.lease.get`，`useWebSocket.ts` 建连/切线程时主动同步当前租约，`App.tsx` 在 `overlayStandby` 态展示 token 规范的「在此继续输入」一键收回按钮（修 G-012）。
+
+| 前后对比 | 071 前 | 071 后 |
+| --- | --- | --- |
+| `/api/lease*` 实现 | `summoner-web.ts` 手写单次 `get+claim/release`（2 份） | 统一委托 `ws/composer-lease.ts` 3 次 CAS 重试 |
+| 快聊/会议 SSE 与切态 | 共享 Set；切会议/开侧栏不释租；关快聊被会议阻塞、关壳误杀会议 | 按 `chat`/`meeting` 角色隔离；切会议、开侧栏、关快聊均自动释租且不误杀会议 |
+| 侧栏断连与错线程租约 | 断连残锁、reducer 忽略 `threadId`、无收回入口 | 断连全清、reducer 严格按 `threadId` 过滤、建连同步 + 一键「在此继续输入」 |
+
+Deletion Test（已执行）：
+- 删除 `summoner-web.ts` 内联单次租约代码后由 `validateSummonerLeaseArchitecture` 锁定；4 个故意违规负例（回填内联 `dispatchAllowed("composer.lease.claim"`、删 `showMeetingDesk` 释租、删 `/api/operate` 释租、撤回 SSE 角色分离）全部被机器门拒绝。
 
 ### 070 共享发布 fast-gate
 
@@ -128,12 +149,12 @@ exit=1
 | G-004 | 外部 ASR 重复/乱序音频块会被静默写入 | `chunk({seq,pcm})` 不读取 seq；`end` 不核 totalSeq | 已修复 #963 |
 | G-005 | 桌面授权可能因 headers 仅顺序不同而错误失效 | 比较 `modelRecipient` 与 desktop `routeIdentity` 序列化 | 已修复 #963 |
 | G-006 | UI 规范检查在真实违规文件上仍为绿 | BoardPanel 裸色/9px，但 SCOPE 不含该文件 | 已修复 #964 |
-| G-007 | 快速对话切到会议窗口后持续占用侧栏输入框 | 打开快聊占租后点「会议」或收到 `shell.meeting`，`showMeetingDesk(true)` 不释租 | 待处理（071） |
-| G-008 | 从快聊点「打开侧栏」后侧栏输入框被占用锁死 | 快聊调用 `/api/operate` 开侧栏前不释租，用户落入只读侧栏 | 待处理（071） |
-| G-009 | 共享 `sseClients` 致关闭快聊不清租且关壳误杀会议窗 | 同开 `MiniMeetingWindow` 与 `MiniQuickChatWindow` 时关快聊 `sseClients.size===1` 不触发清租，`hideSummonerWebShell` 广播 `shell.close` 误关会议 | 待处理（071） |
-| G-010 | `/api/lease` 与 `/api/lease/release` 缺 CAS 重试，并发易失败 | 服务端路由手写单次 `get+claim/release`，未复用 `claimOverlayLeaseCas`/`releaseOverlayLeaseCas` | 待处理（071） |
-| G-011 | 侧栏断连残留 `overlayStandby`/L2 锁且 `APPLY_COMPOSER_LEASE` 不核 `threadId` | `SET_CONNECTION("disconnected")` 未清 `overlayStandby`/`computerTask`/`pendingSecurityConfirmations`；切换线程同批到达的 lease 可错写新线程 | 待处理（071） |
-| G-012 | 侧栏无「收回输入权」入口与建连租约同步 | 漏收广播或切到被占线程后 textarea 禁用无恢复路径 | 待处理（071） |
+| G-007 | 快速对话切到会议窗口后持续占用侧栏输入框 | 打开快聊占租后点「会议」或收到 `shell.meeting`，`showMeetingDesk(true)` 不释租 | 已修复（071） |
+| G-008 | 从快聊点「打开侧栏」后侧栏输入框被占用锁死 | 快聊调用 `/api/operate` 开侧栏前不释租，用户落入只读侧栏 | 已修复（071） |
+| G-009 | 共享 `sseClients` 致关闭快聊不清租且关壳误杀会议窗 | 同开 `MiniMeetingWindow` 与 `MiniQuickChatWindow` 时关快聊 `sseClients.size===1` 不触发清租，`hideSummonerWebShell` 广播 `shell.close` 误关会议 | 已修复（071） |
+| G-010 | `/api/lease` 与 `/api/lease/release` 缺 CAS 重试，并发易失败 | 服务端路由手写单次 `get+claim/release`，未复用 `claimOverlayLeaseCas`/`releaseOverlayLeaseCas` | 已修复（071） |
+| G-011 | 侧栏断连残留 `overlayStandby`/L2 锁且 `APPLY_COMPOSER_LEASE` 不核 `threadId` | `SET_CONNECTION("disconnected")` 未清 `overlayStandby`/`computerTask`/`pendingSecurityConfirmations`；切换线程同批到达的 lease 可错写新线程 | 已修复（071） |
+| G-012 | 侧栏无「收回输入权」入口与建连租约同步 | 漏收广播或切到被占线程后 textarea 禁用无恢复路径 | 已修复（071） |
 | G-013 | `#977` 后工作台桌面会议留帧 100% 失败 | `meeting-panel-continuous.ts` 改用 `meetingDirectoryStore` 不写 IndexedDB `rows`，`saveMeetingFrame` 查不到行在第 1 帧返回 `closed` 致 `unavailable` | 待处理（072） |
 | G-014 | SidePanel 纪要 watchdog 超时后 `confirmMinutes` 永久失效且不核对已存纪要 | 190s watchdog 清了 `pendingGenerate`/`busy` 却未清 `minutesRequestRef.current` | 待处理（073） |
 | G-015 | Companion 重启后卡死的 `generating` 会议永不恢复 | `reconcileStaleRecordings` 只恢复 `recording`，忽略 `generating` | 待处理（073） |

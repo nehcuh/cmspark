@@ -946,6 +946,44 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
       >
         {needsThread && !needsConnection && !overlayStandby && <button type="button" className="cm-icon-button cm-first-conversation" onClick={() => void startFirstThread()}>{firstThreadId && firstThreadError ? "查询创建结果" : "开始第一则对话"}</button>}
         {needsThread && firstThreadError && <div role="alert">{firstThreadError}</div>}
+        {overlayStandby && !needsConnection && (
+          <div
+            role="status"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 8,
+              padding: "6px 10px",
+              marginBottom: 6,
+              borderRadius: 8,
+              background: tokens.bgMuted,
+              border: `1px solid ${tokens.border}`,
+              fontSize: 12,
+              color: tokens.textSecondary,
+            }}
+          >
+            <span>{overlayStandby.label}</span>
+            <button
+              type="button"
+              onClick={() => {
+                chrome.runtime.sendMessage({ type: "composer.lease.release_overlay" })
+              }}
+              style={{
+                padding: "2px 8px",
+                borderRadius: 6,
+                border: `1px solid ${tokens.borderStrong}`,
+                background: tokens.bgElevated,
+                color: tokens.text,
+                fontSize: 11,
+                cursor: "pointer",
+                flexShrink: 0,
+              }}
+            >
+              在此继续输入
+            </button>
+          </div>
+        )}
         <div
           className="cm-composer-capsule"
           style={{

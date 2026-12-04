@@ -991,9 +991,14 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           codingHistoryConnectionRevision,
           codingHistory: null,
           isProcessing: false,
+          processingStatus: null,
           threadBusyById: {},
           streamingContent: "",
           streamingReasoning: "",
+          overlayStandby: null,
+          computerTask: null,
+          pendingSecurityConfirmations: [],
+          pendingThreadFork: null,
         }
       }
       return { ...state, connectionState: action.state, codingHistoryConnectionRevision,
@@ -1049,6 +1054,9 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       return agentReducer({ ...selected, pendingThreadFork: null }, { type: "SET_MESSAGES", messages: action.messages })
     }
     case "APPLY_COMPOSER_LEASE": {
+      if (action.threadId && state.activeThreadId && action.threadId !== state.activeThreadId) {
+        return state
+      }
       if (action.holder === "panel") {
         return state.overlayStandby ? { ...state, overlayStandby: null } : state
       }

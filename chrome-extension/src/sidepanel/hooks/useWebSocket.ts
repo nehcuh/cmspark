@@ -261,6 +261,12 @@ export function useWebSocket() {
   }, [state.historyLoadStatus, state.activeThreadId])
 
   useEffect(() => {
+    if (state.connectionState === "connected" && state.activeThreadId) {
+      chrome.runtime.sendMessage({ type: "composer.lease.get", thread_id: state.activeThreadId })
+    }
+  }, [state.connectionState, state.activeThreadId])
+
+  useEffect(() => {
     const requestInitialData = () => requestInitialSidePanelData((message) => {
       chrome.runtime.sendMessage(message)
     }, initializedRef)

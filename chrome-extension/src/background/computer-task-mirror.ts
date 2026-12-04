@@ -48,8 +48,13 @@ export function getHydrateSnapshot(): {
   }
 }
 
-/** Test helper */
-export function _resetMirrorForTests(): void {
+/** Clear transient task/confirmation mirror when Companion WS disconnects. */
+export function clearMirrorOnDisconnect(): void {
   computerTask = null
   pendingConfirms.clear()
+}
+
+/** Test helper */
+export function _resetMirrorForTests(): void {
+  clearMirrorOnDisconnect()
 }

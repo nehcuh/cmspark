@@ -273,12 +273,13 @@ export async function releaseOverlayLeaseCas(
   threadId: string,
   rpc: LeaseRpc,
   attempts = 3,
+  opts?: { alwaysRelease?: boolean },
 ): Promise<{ ok: boolean; state?: ComposerLeaseState; error_code?: string }> {
   let rev: number | undefined
   for (let i = 0; i < attempts; i++) {
     if (rev == null) {
       const got = await rpc("composer.lease.get", { thread_id: threadId })
-      if (got?.holder !== "overlay") {
+      if (!opts?.alwaysRelease && got?.holder !== "overlay") {
         return {
           ok: true,
           state: {
