@@ -213,6 +213,11 @@ test("first panel list and graph use the same Markdown after an offline edit wit
     assert.equal(graph.nodes.find((d: any) => d.id === "doc-0").title, "omega 0")
     assert.deepEqual(list, await panel(se, "knowledge.list"))
     assert.deepEqual(graph, await panel(se, "knowledge.graph"))
+    // A subsequent restart has a valid persistent snapshot. Its debounce must not
+    // rebuild that unchanged snapshot and discard the newly warmed distribution.
+    const unchanged = engine()
+    assert.equal((unchanged as any).knowledgeIndexTimer, null)
+    assert.deepEqual(await panel(unchanged, "knowledge.list"), list)
   }
 })
 

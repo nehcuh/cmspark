@@ -490,7 +490,8 @@ export class SkillEngine {
         }
       }
     }
-    if (prevFingerprint !== this.diskFingerprint || this.refreshChangedIndexInputs) {
+    const validatedOnStartup = prevFingerprint === null && this.knowledgeIndex?.fingerprint === this.diskFingerprint
+    if ((!validatedOnStartup && prevFingerprint !== this.diskFingerprint) || this.refreshChangedIndexInputs) {
       this.scheduleKnowledgeIndexRebuild()
     }
   }
