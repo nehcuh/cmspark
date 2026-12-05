@@ -1,5 +1,8 @@
 // Structured working memory shared by thread persistence, compaction and H1 generation.
 
+import { redactSecrets } from "../threads/distill"
+import { hasSecretShape, SENSITIVE_KEY_NAME_TEXT_RE, SENSITIVE_ASSIGNMENT_RE } from "../security/redact-rules"
+
 export const HANDOFF_CAPS = {
   goals: { max: 5, len: 120 },
   decisions: { max: 8, len: 160 },
@@ -41,8 +44,15 @@ const FORMAT_ORDER: HandoffField[] = [
   "artifacts",
 ]
 
-const SECRET_LINE_RE =
-  /\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._\-]+|-----BEGIN [A-Z ]+PRIVATE KEY-----)/i
+const SECRET_BODY_RE =
+  /\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._\-]+|-----BEGIN [A-Z ]+PRIVATE KEY-----)/gi
+
+export function scrubSecretPatterns(text: string): string {
+  const safe = redactSecrets(text)
+  const scrubbed = safe.hits ? safe.text.replaceAll("[REDACTED]", "[redacted-secret]") : safe.text
+  if (hasSecretShape(scrubbed) || SENSITIVE_KEY_NAME_TEXT_RE.test(scrubbed) || SENSITIVE_ASSIGNMENT_RE.test(scrubbed)) return "[redacted-secret]"
+  return scrubbed.replace(SECRET_BODY_RE, "[redacted-secret]")
+}
 
 const MAX_NOTICE_CHARS = 2000
 
@@ -52,7 +62,7 @@ function scrubLine(s: string): string | null {
     .replace(/\s+/g, " ")
     .trim()
   if (!t) return null
-  if (SECRET_LINE_RE.test(t)) return "[redacted]"
+  if (scrubSecretPatterns(t) !== t) return "[redacted]"
   return t
 }
 

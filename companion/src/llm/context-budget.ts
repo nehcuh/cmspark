@@ -6,7 +6,7 @@ import { createHash } from "crypto"
 import { estimateTokens } from "../threads/summary-export"
 import type { CanonicalChatMessage } from "./provider"
 import { estimateImagePartTokens, userContentToText } from "./image-parts"
-import { formatHandoffForNotice, sanitizeThreadHandoff } from "./context-handoff"
+import { formatHandoffForNotice, sanitizeThreadHandoff, scrubSecretPatterns } from "./context-handoff"
 
 export { estimateTokens }
 
@@ -44,9 +44,6 @@ export const COMPACT_SENSITIVE_CODE_TOOLS = new Set([
   "workspace_list_dir",
   "workspace_glob",
 ])
-
-const SECRET_BODY_RE =
-  /\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._\-]+|-----BEGIN [A-Z ]+PRIVATE KEY-----)/gi
 
 export function serializeMessage(m: CanonicalChatMessage): string {
   if (m.role === "tool") {
@@ -181,10 +178,6 @@ export function attachHandoffNoticeToMessages(
 
 export function shortSha256(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 16)
-}
-
-function scrubSecretPatterns(text: string): string {
-  return text.replace(SECRET_BODY_RE, "[redacted-secret]")
 }
 
 /**
