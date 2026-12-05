@@ -3,7 +3,7 @@ const assert = require("node:assert/strict")
 const fs = require("node:fs")
 const path = require("node:path")
 const { cases, buildHistory, instruction, publicHash } = require("../memory-eval-988.cjs")
-const { validate, assess, parseResponse, blindSheet } = require("../memory-eval-score-988.cjs")
+const { validate, assess, parseResponse, readVisibleResponse, blindSheet } = require("../memory-eval-score-988.cjs")
 const key = require("../../tests/fixtures/memory-eval-988/answer-key.json")
 const { compactMessagesTurnSafe } = require("../../src/llm/context-budget")
 
@@ -51,4 +51,12 @@ test("blind review hides output order, grading key and group; modes, source and 
   assert.deepEqual(parseResponse('not json'), {})
   assert.deepEqual(parseResponse('```json\n{"mode":"answer"}\n```'), {mode:"answer"})
   assert.throws(()=>assess(rows,key,[]))
+})
+
+test("a schema failure and a clearly identifiable quoted answer have separate measures", () => {
+  const response = '{"mode":"answer","answer":"He said "keep".","source_id":"s1","quote":"He said "keep"."}'
+  assert.deepEqual(parseResponse(response), {})
+  assert.deepEqual(readVisibleResponse(response), { validJson: false,
+    response: { mode: "answer", answer: 'He said "keep".', source_id: "s1", quote: 'He said "keep".' } })
+  assert.deepEqual(readVisibleResponse(response.replace("keep", '"source_id":')), { validJson: false, response: {} })
 })

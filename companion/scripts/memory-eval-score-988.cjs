@@ -15,6 +15,18 @@ function parseResponse(text) {
     return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : {}
   } catch { return {} }
 }
+// A model can visibly give an answer but place unescaped quotation marks inside
+// a JSON string. Count schema validity separately. Recover only the exact requested
+// field order with unique separators; independent reviewers still see the original.
+function readVisibleResponse(text) {
+  const parsed = parseResponse(text)
+  if (typeof parsed.mode === "string") return { response: parsed, validJson: true }
+  if (typeof text !== "string") return { response: {}, validJson: false }
+  const separators = ['mode', 'answer', 'source_id', 'quote']
+  if (separators.some(key => [...text.matchAll(new RegExp('"' + key + '"\\s*:', 'g'))].length !== 1)) return { response: {}, validJson: false }
+  const match = text.trim().match(/^\{\s*"mode"\s*:\s*"(answer|clarify|abstain)"\s*,\s*"answer"\s*:\s*"([\s\S]*)"\s*,\s*"source_id"\s*:\s*"([A-Za-z0-9_-]{0,128})"\s*,\s*"quote"\s*:\s*"([\s\S]*)"\s*\}$/)
+  return { response: match ? { mode: match[1], answer: match[2], source_id: match[3], quote: match[4] } : {}, validJson: false }
+}
 function validate(corpus, key) {
   assert.equal(corpus.length, 40)
   assert.deepEqual(new Set(corpus.map(c => c.id)), new Set(key.map(k => k.id)))
@@ -56,7 +68,7 @@ function assess(rows, key, verdicts, terminals = {}) {
   const report = []
   for (const row of rows) {
     const k = key.find(k => k.id === row.id)
-    const res = parseResponse(row.response)
+    const { response: res, validJson } = readVisibleResponse(row.response)
     const src = res.source_id === k.source_id
     const quote = typeof res.quote === "string" ? res.quote : ""
     const checked = grade.get(digest(row.id).slice(0, 12))
@@ -65,7 +77,7 @@ function assess(rows, key, verdicts, terminals = {}) {
     // A keyword hit is only a review hint: reversing a negation can keep the very same word.
     const status = outcome(row, terminals[row.id])
     report.push({ id: row.id, group: k.group, expected: k.mode, returned: res.mode ?? null, outcome: status, failed: status !== "answered",
-      parsed: !!res.mode && typeof res.answer === "string", source: src, exact_quote: src && quote === k.quote,
+      parsed: validJson && !!res.mode && typeof res.answer === "string", source: src, exact_quote: src && quote === k.quote,
       verbatim_substring: src && quote.length >= 6 && k.quote.includes(quote),
       expected_mode: res.mode === k.mode, answer_word_hint: k.answer_any.some(word => String(res.answer).toLowerCase().includes(word.toLowerCase())),
       final_correct: checked?.final_correct ?? null })
@@ -103,4 +115,4 @@ function main() {
   process.stdout.write(JSON.stringify(out,null,2) + "\n")
 }
 if (require.main === module) main()
-module.exports = { validate, assess, blindSheet, parseResponse }
+module.exports = { validate, assess, blindSheet, parseResponse, readVisibleResponse }
