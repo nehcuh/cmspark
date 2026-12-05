@@ -1601,6 +1601,7 @@ export class ThreadManager {
     message: Omit<Message, "id" | "created_at"> & { id?: string },
   ): Message {
     this.assertSafeThreadId(threadId)
+    if (this.indexReadFailed) throw new Error("Thread index unavailable; reopen before writing")
     const msg = this.prepareMessage(threadId, message)
 
     const filePath = this.threadFilePath(threadId)
@@ -1608,7 +1609,9 @@ export class ThreadManager {
     try {
       const raw = fs.readFileSync(filePath, "utf-8")
       data = JSON.parse(raw)
-    } catch {
+      if (!Array.isArray(data?.messages)) throw new Error("Invalid thread history")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
       data = { messages: [] }
     }
 
@@ -1619,10 +1622,10 @@ export class ThreadManager {
     const isAppend = at === data.messages.length
     data.messages.splice(at, 0, msg)
 
+    let dropped: Message[] = []
     if (data.messages.length > MAX_MESSAGES_PER_THREAD) {
       const kept = trimMessagesTurnSafe(data.messages, MAX_MESSAGES_PER_THREAD)
-      const dropped = data.messages.slice(0, data.messages.length - kept.length)
-      deleteSidecarsForMessages(threadId, dropped)
+      dropped = data.messages.slice(0, data.messages.length - kept.length)
       data.messages = kept
       if (!_capWarnedThreads.has(threadId)) {
         _capWarnedThreads.add(threadId)
@@ -1631,6 +1634,7 @@ export class ThreadManager {
     }
 
     atomicWriteJSON(filePath, data)
+    if (dropped.length) deleteSidecarsForMessages(threadId, dropped)
 
     const thread = this.index.threads.find(t => t.id === threadId)
     if (thread) {
@@ -1795,9 +1799,9 @@ export class ThreadManager {
       const idx = messages.findIndex(m => m.id === messageId)
       if (idx < 0) return false
       const removed = messages.slice(idx)
-      deleteSidecarsForMessages(threadId, removed)
       data.messages = messages.slice(0, idx)
       atomicWriteJSON(filePath, data)
+      deleteSidecarsForMessages(threadId, removed)
       return true
     } catch {
       return false

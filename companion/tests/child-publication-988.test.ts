@@ -235,3 +235,36 @@ test("two processes use the profile owner lock when replaying and creating sibli
   const rows = new ThreadManager().list()
   assert.deepEqual(rows.map(row => row.id).sort(), [sourceId, owner.info.id, sibling.info.id].sort())
 })
+
+test("an append to an unreadable history preserves the previous bytes and index", () => {
+  const history = path.join(dir, "threads", sourceId + ".json"), index = path.join(dir, "threads", "index.json")
+  const before = fs.readFileSync(index)
+  fs.writeFileSync(history, "{incomplete")
+  assert.throws(() => manager.addMessage(sourceId, { thread_id: sourceId, role: "user", content: "next" }))
+  assert.equal(fs.readFileSync(history, "utf8"), "{incomplete")
+  assert.deepEqual(fs.readFileSync(index), before)
+})
+
+test("failed transcript replacement at the history cap keeps the referenced image", t => {
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0])
+  const msg = manager.addMessage(sourceId, { thread_id: sourceId, role: "user", content: "first",
+    attachments: [{ kind: "image", name: "old.png", mime: "image/png", sha256: "aa", bytes: png.length }] })
+  const sidecar = writeImageSidecar(sourceId, msg.id, 0, "image/png", png)!
+  const image = path.join(dir, "threads", sourceId + ".files", sidecar.rel)
+  const history = path.join(dir, "threads", sourceId + ".json")
+  const tail = Array.from({ length: 999 }, (_, i) => ({ id: "s" + i, thread_id: sourceId, role: "user", content: "later", created_at: msg.created_at }))
+  fs.writeFileSync(history, JSON.stringify({ messages: [msg, ...tail] }))
+  const rename = fs.renameSync
+  const failure = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === history) throw Object.assign(new Error("full"), { code: "ENOSPC" })
+    rename(from, to)
+  })
+  const append = () => manager.addMessage(sourceId, { thread_id: sourceId, role: "user", content: "last" })
+  assert.throws(append)
+  assert.deepEqual(fs.readFileSync(image), png)
+  assert.equal(manager.getMessages(sourceId)[0].id, msg.id)
+  failure.mock.restore()
+  append()
+  assert.equal(fs.existsSync(image), false)
+  assert.equal(manager.getMessages(sourceId)[0].id, "s0")
+})
