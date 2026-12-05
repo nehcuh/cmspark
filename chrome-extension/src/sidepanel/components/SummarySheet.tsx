@@ -100,7 +100,7 @@ export function SummarySheet({ open, onClose, rollingSummary, handoff }: Summary
           </pre>
         )}
         <div style={{ marginTop: 8, fontSize: 10, color: tokens.textMuted }}>
-          工作记忆仅服务当前请求路径；不进入导出默认路径，也不跨会话注入。磁盘全文仍保留。
+          工作记忆供当前对话的模型请求使用，默认导出只包含会话记录。可在会话记录中核对仍保留的原话。
         </div>
       </div>
     </BottomSheet>
