@@ -8,7 +8,7 @@ import {
   COMPACT_SENSITIVE_CODE_TOOLS,
 } from "../llm/context-budget"
 import { redactSecrets } from "./distill"
-import { hasSecretShape, SENSITIVE_KEY_NAME_TEXT_RE, SENSITIVE_KEY_RE } from "../security/redact-rules"
+import { hasSecretShape, SENSITIVE_KEY_NAME_TEXT_RE, SENSITIVE_ASSIGNMENT_RE } from "../security/redact-rules"
 import type { CanonicalChatMessage } from "../llm/provider"
 
 export const RECALL_MAX_HITS_DEFAULT = 5
@@ -158,7 +158,6 @@ export function toCanonicalForRedact(msg: RecallSourceMessage, prevAssistant?: R
   ]
 }
 
-const sensitiveAssignment = new RegExp(`${SENSITIVE_KEY_RE.source}[A-Za-z0-9_.-]*["']?\\s*[:=]`, "i")
 
 function visibleText(msg: RecallSourceMessage, previous: RecallSourceMessage | undefined, budget: number) {
   const canonical = toCanonicalForRedact(msg, previous, budget).at(-1)
@@ -178,7 +177,7 @@ function visibleText(msg: RecallSourceMessage, previous: RecallSourceMessage | u
   if (limited) prefix = prefix.slice(0, Math.max(0, prefix.lastIndexOf("\n")))
   let text = redactSecrets(prefix).text
   // Other known credential forms and structured secret-bearing legacy results fail closed.
-  if (hasSecretShape(text) || SENSITIVE_KEY_NAME_TEXT_RE.test(text) || sensitiveAssignment.test(text)) text = ""
+  if (hasSecretShape(text) || SENSITIVE_KEY_NAME_TEXT_RE.test(text) || SENSITIVE_ASSIGNMENT_RE.test(text)) text = ""
   if (canonical.role === "assistant" && canonical.tool_calls?.length) {
     text += `\n[tools: ${canonical.tool_calls.map(call => call.function.name).join(",")}]`
   }

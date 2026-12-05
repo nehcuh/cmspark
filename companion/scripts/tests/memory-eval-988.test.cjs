@@ -60,3 +60,44 @@ test("a schema failure and a clearly identifiable quoted answer have separate me
     response: { mode: "answer", answer: 'He said "keep".', source_id: "s1", quote: 'He said "keep".' } })
   assert.deepEqual(readVisibleResponse(response.replace("keep", '"source_id":')), { validJson: false, response: {} })
 })
+
+test("MEM3 keeps whole redacted rows and never grows the current transcript estimate", () => {
+  const { buildRedactedTranscript, redactMessagesForCompaction, serializeMessage } = require("../../src/llm/context-budget")
+  const { estimateTokens } = require("../../src/threads/summary-export")
+  const oldPrefix = (rows, limit) => {
+    const lines = []; let used = 0
+    for (const message of redactMessagesForCompaction(rows)) {
+      const line = message.role + ": " + serializeMessage(message).replace(/\s+/g, " ").trim()
+      const cost = estimateTokens(line)
+      if (used + cost > limit) { lines.push("…(transcript truncated for summary budget)…"); break }
+      lines.push(line); used += cost
+    }
+    return lines.join("\n")
+  }
+  let oldCoverage = 0, newCoverage = 0
+  for (const card of cases) {
+    const transcript = buildHistory(card,24576).current
+    const rows = compactMessagesTurnSafe([...transcript,{role:"user",content:card.question}],19000).droppedMessages
+    const before = oldPrefix(rows,2500), after = buildRedactedTranscript(rows,2500)
+    const quote = key.find(k=>k.id===card.id).quote
+    oldCoverage += Number(before.includes(quote)); newCoverage += Number(after.includes(quote))
+    assert.ok(estimateTokens(after)<=Math.min(2500,estimateTokens(before)))
+  }
+  assert.deepEqual([oldCoverage,newCoverage],[14,40])
+  const original = "山门排练时只用第一份谱。"
+  const correction = "今天的山门排练改用第二份谱。"
+  const rows = [{role:"user",content:original}, ...Array.from({length:27}, (_,i)=>({
+    role:i%2?"assistant":"user",content:"合成侧台盘点。".repeat(60)})),
+    {role:"tool",name:"get_cookies",tool_call_id:"orphan",content:"hidden-elm"},
+    {role:"user",content:"-----BEGIN PRIVATE KEY-----\nhidden-elm\n-----END PRIVATE KEY-----"},
+    {role:"user",content:"token=hidden-elm"},
+    {role:"user",content:correction}]
+  for (const budget of [0,3,250,1350,2500]) {
+    const actual = buildRedactedTranscript(rows,budget)
+    assert.ok(estimateTokens(actual)<=budget)
+    assert.ok(!actual.includes("hidden-elm"))
+    if (budget>=250) {
+      assert.ok(actual.indexOf(original)>=0 && actual.indexOf(correction)>actual.indexOf(original))
+    }
+  }
+})
