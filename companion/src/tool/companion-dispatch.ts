@@ -13,7 +13,7 @@ import { observationNotice } from "../computer/observation"
 import { executeCodeReviewTool } from "../code-review/executor"
 import os from "os"
 import { getConfig } from "../config"
-import { securityPolicy } from "../security-policy"
+import { SecurityPolicy, securityPolicy, workerParentThreadId } from "../security-policy"
 import { logger } from "../logger"
 import { stopThreadWork } from "../threads/stop-thread-work"
 import { checkHighRiskExecution } from "../security"
@@ -225,7 +225,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       } catch (error) { return { success: false, error: String(error), error_code: "COOPERATION_REJECTED" } }
     }
     case "spawn_worker": {
-      const parentId = params.__thread_id || params._thread_id || params.parent_thread_id
+      const parentId = workerParentThreadId(params)
       if (!parentId) return { success: false, error: "spawn_worker requires parent thread (__thread_id)" }
       // #514: the task brief is REQUIRED — a spawned worker with no goal is a
       // dead shell (threads existed with 0 messages in the wild: nothing ever
@@ -278,6 +278,9 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       }
       const r = spawnWorkerThread(threadManager, {
         parentThreadId: String(parentId),
+        dispatchIdentity: planned
+          ? ["plan", SecurityPolicy.bindingPayloadFor("spawn_worker", params)]
+          : ["approved", String(params.security_token)],
         roleLabel: params.role_label || params.roleLabel,
         alias: params.alias,
         roleAllow: Array.isArray(params.tool_allow) ? params.tool_allow : null,
@@ -476,7 +479,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       return { success: true, data: r.data }
     }
     case "spawn_expert_team": {
-      const parentId = params.__thread_id || params._thread_id || params.parent_thread_id
+      const parentId = workerParentThreadId(params)
       if (!parentId) {
         return { success: false, error: "spawn_expert_team requires parent thread (__thread_id)" }
       }
@@ -498,6 +501,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         parentThreadId: String(parentId),
         goal: String(params.goal || params.task || ""),
         rawMembers: params.members,
+        approvalIdentity: String(params.security_token),
         userConfirmed: true,
         kickWorkerChat: execOpts?.kickWorkerChat,
       })
@@ -883,6 +887,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         workerId,
         callerThreadId: callerId ? String(callerId) : null,
         forceStructured: params.expect_structured === true,
+        signal: execOpts?.signal,
         resolveToolCall,
         isThreadLlmActive,
       })
@@ -1379,7 +1384,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const q = typeof params.query === "string" ? params.query.trim() : ""
       if (!q) return { success: false, error: "query required", data: { error_code: "READ_QUERY_INPUT_INVALID" } }
       const {
-        searchAndRedact,
+        searchThreadArchive,
         RECALL_QUERY_MAX_LEN,
         clampMaxHits,
       } = await import("../threads/thread-recall")
@@ -1387,12 +1392,13 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         return { success: false, error: `query too long (max ${RECALL_QUERY_MAX_LEN})`, data: { error_code: "READ_QUERY_INPUT_INVALID" } }
       }
       const maxHits = clampMaxHits(params.max_hits)
-      const msgs = threadManager.getMessages(tid) as any[]
-      const hits = searchAndRedact(msgs, q, maxHits)
+      const history = threadManager.readThreadHistory(tid)
+      if (!history.ok) return { success: false, error: "Source thread history unavailable" }
+      const result = searchThreadArchive(history.messages, q, maxHits)
       try {
         logger.info("thread.recall", {
           thread_id: tid,
-          hit_count: hits.length,
+          hit_count: result.hits.length,
           query_len: q.length,
         })
       } catch {
@@ -1401,8 +1407,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       return {
         success: true,
         data: {
-          hits,
-          total_scanned: msgs.length,
+          ...result,
           thread_id: tid,
         },
       }

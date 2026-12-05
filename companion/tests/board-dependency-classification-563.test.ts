@@ -40,12 +40,12 @@ function fact(id: string) { return FactSchema.parse({ id, claim: "owned", trust:
 function fixture(seed?: Partial<ReturnType<typeof createEmptyMissionBoard>>) {
  const tm = new ThreadManager(), host = tm.create("OWNED_F1_HOST"), worker = tm.create("OWNED_F1_INERT_REPORT_ROW")
  tm.update(host.id, { board_mode: true, ...(seed ? { mission_board: MissionBoardSchema.parse({ ...createEmptyMissionBoard(), ...seed }) } : {}) })
- tm.update(worker.id, { agent_role: "worker", parent_thread_id: host.id, orchestrator_run_id: null, last_run_ended_at: new Date().toISOString(), last_run_terminal: null })
+ tm.update(worker.id, { last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id, agent_role: "worker", parent_thread_id: host.id, orchestrator_run_id: null, last_run_ended_at: new Date().toISOString(), last_run_terminal: null })
  const audit = path.join(fs.mkdtempSync(path.join(process.env.CMSPARK_DATA_DIR!, "f1-audit-")), "audit.jsonl")
  return { tm, host, worker, audit }
 }
 async function collect(f: ReturnType<typeof fixture>, payload: unknown) {
- f.tm.addMessage(f.worker.id, { thread_id: f.worker.id, role: "assistant", content: JSON.stringify(payload) })
+ f.tm.addMessage(f.worker.id, { thread_id: f.worker.id, role: "assistant", execution_thread_id: f.worker.id, execution_id: f.worker.id, content: JSON.stringify(payload) })
  const result = await collectWorkerHandback(f.tm, { workerId: f.worker.id, callerThreadId: f.host.id, forceStructured: true, resolveToolCall: () => false, auditPath: f.audit, isThreadLlmActive: () => false })
  assert.equal(result.success, false)
  const wire = JSON.parse(JSON.stringify(projectCooperationToolResult("collect_handback", result)))

@@ -441,9 +441,8 @@ describe("ThreadManager - Abnormal/Boundary Paths", () => {
     fs.writeFileSync(threadFile, "not json at all {{{")
     const messages = tm.getMessages(thread.id)
     assert.deepEqual(messages, [], "should return empty array for corrupted file")
-    // Should still be able to add messages
-    const msg = tm.addMessage(thread.id, { thread_id: thread.id, role: "user", content: "works" })
-    assert.equal(msg.content, "works")
+    assert.throws(() => tm.addMessage(thread.id, { thread_id: thread.id, role: "user", content: "next" }))
+    assert.equal(fs.readFileSync(threadFile, "utf8"), "not json at all {{{")
   })
 
   test("handles corrupted index JSON by returning empty threads", () => {

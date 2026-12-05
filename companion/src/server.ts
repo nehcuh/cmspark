@@ -327,6 +327,8 @@ async function initServices() {
     logger.warn("meeting.recording_reconcile_boot_failed", { error: String(error) })
   }
   threadManager = new ThreadManager()
+  try { threadManager.recoverPreparedThreads() }
+  catch { logger.warn("threads.creation_cleanup_deferred") }
   skillEngine = new SkillEngine(getConfig().llm)
   setOutboundContextEngine(skillEngine)
   skillEngine.bindThreadManager(threadManager)

@@ -57,7 +57,9 @@ function approved(c: Fixture, p: CooperationPlan, taskId = "source", extra: Reco
   return { ...params, security_token: policy.issueTokenFor("spawn_worker", params).token }
 }
 function finish(c: Fixture, workerId: string, content = "Recorded source report") {
-  c.tm.addMessage(workerId, { thread_id: workerId, role: "assistant", content })
+  const execution = c.tm.get(workerId)?.last_run_execution_id ?? workerId
+  c.tm.update(workerId, { last_run_execution_id: execution, last_run_settled_execution_id: execution })
+  c.tm.addMessage(workerId, { thread_id: workerId, role: "assistant", execution_thread_id: workerId, execution_id: execution, content })
   c.tm.update(workerId, { last_run_ended_at: "2026-10-11T03:00:00Z", last_run_terminal: null })
 }
 async function accept(c: Fixture, p: CooperationPlan, sourceVersion: string) {
@@ -153,7 +155,7 @@ test("a new uncollected message at the same terminal timestamp blocks both reuse
   const read = await c.call("collect_handback", { worker_id: spawned.data.worker_id })
   await accept(c, p, read.data.task_result.source.version)
   // Keep the terminal stamp identical: message identity alone must invalidate the report.
-  c.tm.addMessage(spawned.data.worker_id, { thread_id: spawned.data.worker_id, role: "assistant", content: "Correction invalidates the earlier report" })
+  c.tm.addMessage(spawned.data.worker_id, { thread_id: spawned.data.worker_id, role: "assistant", execution_thread_id: spawned.data.worker_id, execution_id: c.tm.get(spawned.data.worker_id)?.last_run_execution_id, content: "Correction invalidates the earlier report" })
   const status = await c.call("cooperation_status")
   assert.equal(status.data.plan.tasks[0].accepted, false)
   assert.equal(status.data.plan.tasks[0].runtime_status, "needs_collection")
@@ -183,7 +185,6 @@ test("unsettled rerun invalidates unified status and is disclosed once after an 
   assert.equal(spawned.success, true, spawned.error)
   const workerId = spawned.data.worker_id
   finish(c, workerId)
-  c.tm.update(workerId, { last_run_execution_id: "settled_execution", last_run_settled_execution_id: "settled_execution" })
   const { superviseFleet } = await import("../src/orchestrator/fleet-supervision")
   const supervise = () => superviseFleet({ tm: c.tm, parentId: c.parent.id, isActive: () => false,
     collect: id => c.call("collect_handback", { worker_id: id }), timeoutMs: 0 })

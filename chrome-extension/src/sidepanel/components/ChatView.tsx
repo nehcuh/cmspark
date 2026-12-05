@@ -389,9 +389,11 @@ export function ChatView() {
 
   const handleFork = useCallback((messageId: string) => {
     if (!activeThreadId) return
-    dispatch({ type: "BEGIN_THREAD_FORK", operationId: crypto.randomUUID(), sourceThread: activeThreadId })
+    const operationId = crypto.randomUUID()
+    dispatch({ type: "BEGIN_THREAD_FORK", operationId, sourceThread: activeThreadId })
     chrome.runtime.sendMessage({
       type: "thread.fork",
+      operation_id: operationId,
       thread_id: activeThreadId,
       message_id: messageId,
     })

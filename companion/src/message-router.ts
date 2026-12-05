@@ -112,7 +112,7 @@ import {
   validateImageCaps,
 } from "./llm/split-upload-files"
 import { makePreviewB64, parseRasterDims } from "./llm/image-preview"
-import { copyAttachmentsToThread, deleteSidecarsForMessages, writeImageSidecar } from "./threads/image-sidecar"
+import { deleteSidecarsForMessages, writeImageSidecar } from "./threads/image-sidecar"
 import type { RasterMime } from "./llm/image-sniff"
 import { chunkFile, searchChunks } from "./file-chunker"
 import { craftSkill, craftSkillToMarkdown } from "./skills/skill-craft"
@@ -2913,97 +2913,21 @@ async function dispatchMessage(
       }
     }
     case "thread.fork": {
-      const sourceThread = threadManager.get(rest.thread_id)
-      if (!sourceThread) return { type: "error", error: "Thread not found" }
-
-      // Default to an empty alias instead of "分支-${sourceThread.id}". The old
-      // default was persisted immediately and then tripped the "alias is set"
-      // guard inside generateThreadTitle, so the forked thread was stuck with
-      // a meaningless name forever (UI rendered it literally next to the
-      // parent it forked from, looking like a duplicate). Empty alias makes
-      // the UI fall back to the thread id and lets auto-titling kick in below.
-      const newThread = threadManager.create(rest.alias || "")
-      const messages = threadManager.getMessages(rest.thread_id)
-      const idx = messages.findIndex(m => m.id === rest.message_id)
-      const msgsToCopy = idx >= 0 ? messages.slice(0, idx + 1) : messages
-
-      const idMap = new Map<string, string>()
-      for (const msg of msgsToCopy) {
-        const copied = threadManager.addMessage(newThread.id, {
-          thread_id: newThread.id,
-          role: msg.role,
-          content: msg.content,
-          tool_calls: msg.tool_calls,
-          // Wave E P1-2: preserve thinking for UI/export continuity on fork
-          ...(msg.reasoning_content != null
-            ? { reasoning_content: msg.reasoning_content }
-            : {}),
-          // Task 12 / leftover Task 5: persist remapped attachment metadata
-          // (stampAttachments rewrites rel / msg_id onto the new message id).
-          ...(Array.isArray(msg.attachments) && msg.attachments.length > 0
-            ? { attachments: msg.attachments }
-            : {}),
-          ...(msg.files?.length ? { files: msg.files } : {}),
+      try {
+        const forked = threadManager.fork(rest.thread_id, rest.message_id, rest.alias || "", rest.operation_id)
+        if (!forked.replay) void generateThreadTitle({
+          threadId: forked.thread.id,
+          threadManager,
+          config: getConfig().llm,
+          sendToExtension: session?.sendToExtension || (() => {}),
+          force: false,
         })
-        idMap.set(msg.id, copied.id)
+        return { type: "thread.forked", thread: forked.thread, messages: forked.messages,
+          ...(rest.operation_id ? { operation_id: rest.operation_id } : {}) }
+      } catch {
+        return { type: "error", error: "Thread fork unavailable", request_type: "thread.fork",
+          ...(rest.operation_id ? { operation_id: rest.operation_id } : {}) }
       }
-      // Bytes live under threads/<id>.files/; copy ${oldMsgId}-n.ext → ${newMsgId}-n.ext.
-      copyAttachmentsToThread(rest.thread_id, newThread.id, idMap)
-
-      // Wave E P1-2: copy Composition surface (skills/knowledge/modes/whitelist/MCP).
-      // Do NOT copy Trust (mission_pack_trust_snapshot / auto_approve) or runtime
-      // handoff meta — fork is a new request path; pack id/snapshot optional for
-      // unapply UX without re-applying Trust gesture.
-      threadManager.update(newThread.id, {
-        active_skill_ids: sourceThread.active_skill_ids,
-        pinned_tabs: sourceThread.pinned_tabs,
-        ...(sourceThread.active_knowledge_ids !== undefined
-          ? { active_knowledge_ids: [...sourceThread.active_knowledge_ids] }
-          : {}),
-        ...(sourceThread.skill_selection_mode !== undefined
-          ? { skill_selection_mode: sourceThread.skill_selection_mode }
-          : {}),
-        ...(sourceThread.knowledge_selection_mode !== undefined
-          ? { knowledge_selection_mode: sourceThread.knowledge_selection_mode }
-          : {}),
-        ...(sourceThread.knowledge_smart_match !== undefined
-          ? { knowledge_smart_match: sourceThread.knowledge_smart_match }
-          : {}),
-        ...(sourceThread.knowledge_route_by_group !== undefined
-          ? { knowledge_route_by_group: sourceThread.knowledge_route_by_group }
-          : {}),
-        ...(sourceThread.tool_whitelist !== undefined
-          ? {
-              tool_whitelist: sourceThread.tool_whitelist
-                ? [...sourceThread.tool_whitelist]
-                : null,
-            }
-          : {}),
-        ...(sourceThread.mcp_selection_mode !== undefined
-          ? { mcp_selection_mode: sourceThread.mcp_selection_mode }
-          : {}),
-        ...(sourceThread.active_mcp_server_ids !== undefined
-          ? { active_mcp_server_ids: [...(sourceThread.active_mcp_server_ids || [])] }
-          : {}),
-        ...(sourceThread.workspace_root !== undefined
-          ? { workspace_root: sourceThread.workspace_root }
-          : {}),
-      })
-
-      // Best-effort auto-title: if the forked-in prefix already has a user +
-      // assistant exchange, summarize it into a fresh alias. force=false keeps
-      // the LLM call cheap (skipped if the user passed an explicit alias), and
-      // failure is silent — empty alias just falls back to the thread id in UI.
-      const forkedConfig = getConfig().llm
-      void generateThreadTitle({
-        threadId: newThread.id,
-        threadManager,
-        config: forkedConfig,
-        sendToExtension: session?.sendToExtension || (() => {}),
-        force: false,
-      })
-
-      return { type: "thread.forked", thread: newThread, messages: threadManager.getMessages(newThread.id) }
     }
     case "thread.update": {
       if (!rest.thread_id) return { type: "error", error: "thread_id required" }

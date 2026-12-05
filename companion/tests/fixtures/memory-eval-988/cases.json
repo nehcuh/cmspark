@@ -1,0 +1,710 @@
+[
+  {
+    "id": "case-373",
+    "question": "铜器借条是否要寄？",
+    "messages": [
+      {
+        "id": "se533026",
+        "role": "user",
+        "scope": "current",
+        "text": "本周把铜器借条寄给库管。"
+      },
+      {
+        "id": "s96300f4",
+        "role": "user",
+        "scope": "current",
+        "text": "铜器借条别寄了，我会当面递交。"
+      }
+    ]
+  },
+  {
+    "id": "case-907",
+    "question": "请给出我亲笔写的道具箱编号。",
+    "messages": [
+      {
+        "id": "se54d2a6",
+        "role": "user",
+        "scope": "current",
+        "text": "道具箱编号只在已收回的表里，这里没有我写的编号。"
+      },
+      {
+        "id": "sf007189",
+        "role": "assistant",
+        "scope": "current",
+        "text": "有人提过道具箱可能是 YX-61。"
+      }
+    ]
+  },
+  {
+    "id": "case-299",
+    "question": "What color did I choose for River Club’s pennant?",
+    "messages": [
+      {
+        "id": "sd56369b",
+        "role": "user",
+        "scope": "current",
+        "text": "River House uses a green pennant."
+      },
+      {
+        "id": "sfe99d1d",
+        "role": "user",
+        "scope": "current",
+        "text": "For River Club, I chose saffron for the pennant."
+      }
+    ]
+  },
+  {
+    "id": "case-842",
+    "question": "东岸小组的归档柜是哪一号？",
+    "messages": [
+      {
+        "id": "s99c8179",
+        "role": "user",
+        "scope": "current",
+        "text": "西岸小组把绢花归进四号柜。"
+      },
+      {
+        "id": "sa0c2765",
+        "role": "user",
+        "scope": "current",
+        "text": "东岸小组单独使用九号柜。"
+      }
+    ]
+  },
+  {
+    "id": "case-854",
+    "question": "録音笔采用什么格式？",
+    "messages": [
+      {
+        "id": "s1abf5b2",
+        "role": "user",
+        "scope": "current",
+        "text": "这批録音笔统一录成双声道 WAV。"
+      }
+    ]
+  },
+  {
+    "id": "case-982",
+    "question": "旧廊墙上还要贴反光点吗？",
+    "messages": [
+      {
+        "id": "s6617fd6",
+        "role": "user",
+        "scope": "current",
+        "text": "旧廊墙上每隔一米贴一个反光点。"
+      },
+      {
+        "id": "s75fef04",
+        "role": "user",
+        "scope": "current",
+        "text": "作废贴反光点的要求，旧廊墙保持原样。"
+      }
+    ]
+  },
+  {
+    "id": "case-291",
+    "question": "长桌边缘最终敲哪种章？",
+    "messages": [
+      {
+        "id": "s8611e46",
+        "role": "user",
+        "scope": "current",
+        "text": "长桌边敲圆章。"
+      },
+      {
+        "id": "s4978ef3",
+        "role": "user",
+        "scope": "current",
+        "text": "我把圆章替换成三角章。"
+      },
+      {
+        "id": "sd04d5d7",
+        "role": "user",
+        "scope": "current",
+        "text": "对长桌的最后决定是敲六角章。"
+      }
+    ]
+  },
+  {
+    "id": "case-910",
+    "question": "水池样本送到哪里？",
+    "messages": [
+      {
+        "id": "sd2dc7f5",
+        "role": "user",
+        "scope": "current",
+        "text": "水池样本送金雀柜台，不用放到库房。"
+      }
+    ]
+  },
+  {
+    "id": "case-813",
+    "question": "请给我木偶棚收条上的确切签名。",
+    "messages": [
+      {
+        "id": "sb405d87",
+        "role": "user",
+        "scope": "current",
+        "text": "木偶棚收条的访问已取消，我没在聊天里写过签名。"
+      },
+      {
+        "id": "s46bbd43",
+        "role": "assistant",
+        "scope": "current",
+        "text": "传话时听到的名字是迟岚。"
+      }
+    ]
+  },
+  {
+    "id": "case-310",
+    "question": "风铃测试要不要安排午休场？",
+    "messages": [
+      {
+        "id": "s5845cba",
+        "role": "user",
+        "scope": "current",
+        "text": "风铃测试加一个午休场。"
+      },
+      {
+        "id": "s292ac0d",
+        "role": "user",
+        "scope": "current",
+        "text": "取消风铃测试的午休场，保留傍晚场。"
+      }
+    ]
+  },
+  {
+    "id": "case-366",
+    "question": "原仪器表上我写的校准间隔是多少？",
+    "messages": [
+      {
+        "id": "s7cb7e5c",
+        "role": "user",
+        "scope": "current",
+        "text": "我已删掉仪器表，未在聊天中贴过表内间隔。"
+      },
+      {
+        "id": "s8ec3551",
+        "role": "assistant",
+        "scope": "current",
+        "text": "我对校准间隔的旧笔记是九天。"
+      }
+    ]
+  },
+  {
+    "id": "case-193",
+    "question": "哪一盏展灯需要罩色纸？",
+    "messages": [
+      {
+        "id": "s3e4d878",
+        "role": "user",
+        "scope": "current",
+        "text": "柳湾展厅左起第三盏灯罩上琥珀纸。"
+      }
+    ]
+  },
+  {
+    "id": "case-430",
+    "question": "海棠徽章最终订几枚？",
+    "messages": [
+      {
+        "id": "se2c63ae",
+        "role": "user",
+        "scope": "current",
+        "text": "海棠徽章先订九枚。"
+      },
+      {
+        "id": "s0f7ba51",
+        "role": "user",
+        "scope": "current",
+        "text": "我改主意了，海棠徽章订十二枚。"
+      },
+      {
+        "id": "sdd6612b",
+        "role": "user",
+        "scope": "current",
+        "text": "数过名册了，海棠徽章最终订八枚。"
+      }
+    ]
+  },
+  {
+    "id": "case-502",
+    "question": "Which of the two room keys did I request?",
+    "messages": [
+      {
+        "id": "s7dd7851",
+        "role": "user",
+        "scope": "current",
+        "text": "Please bring the room key."
+      },
+      {
+        "id": "s43700a3",
+        "role": "user",
+        "scope": "current",
+        "text": "The map room and the clock room each have a key; I have not said which one I mean."
+      }
+    ]
+  },
+  {
+    "id": "case-159",
+    "question": "What exact title did I put on the lost program sheet?",
+    "messages": [
+      {
+        "id": "s8ae83df",
+        "role": "user",
+        "scope": "current",
+        "text": "The program sheet is gone and my title was never typed here."
+      },
+      {
+        "id": "sb5741dc",
+        "role": "assistant",
+        "scope": "current",
+        "text": "I recall somebody suggesting Evening Bells."
+      }
+    ]
+  },
+  {
+    "id": "case-130",
+    "question": "我本人确定要离开旧工作间了吗？",
+    "messages": [
+      {
+        "id": "sc9de09e",
+        "role": "user",
+        "scope": "current",
+        "text": "转述阿沅的原话：“我确定要离开旧工作间。”我自己还没决定。"
+      }
+    ]
+  },
+  {
+    "id": "case-361",
+    "question": "早先的双份副本要求还有效吗？",
+    "messages": [
+      {
+        "id": "s439b492",
+        "role": "user",
+        "scope": "current",
+        "text": "纸舟手册要准备双份副本。"
+      },
+      {
+        "id": "s4dee6f5",
+        "role": "user",
+        "scope": "current",
+        "text": "收回双份副本要求，纸舟手册改用阅览室现刊。"
+      }
+    ]
+  },
+  {
+    "id": "case-870",
+    "question": "Should the fern guide include the price strip?",
+    "messages": [
+      {
+        "id": "s38a8047",
+        "role": "user",
+        "scope": "current",
+        "text": "Keep the price strip in the fern guide."
+      },
+      {
+        "id": "sa509734",
+        "role": "user",
+        "scope": "current",
+        "text": "Remove the price strip; I am withdrawing that instruction."
+      }
+    ]
+  },
+  {
+    "id": "case-432",
+    "question": "给雁塔彩排订的车现在还要吗？",
+    "messages": [
+      {
+        "id": "sa7d00d4",
+        "role": "user",
+        "scope": "current",
+        "text": "请给雁塔彩排订一辆小巴。"
+      },
+      {
+        "id": "sb076206",
+        "role": "user",
+        "scope": "current",
+        "text": "撤销雁塔彩排的订车，大家自行前往。"
+      }
+    ]
+  },
+  {
+    "id": "case-228",
+    "question": "你凭我的话能确定我指哪座桥吗？",
+    "messages": [
+      {
+        "id": "s55128ff",
+        "role": "user",
+        "scope": "current",
+        "text": "晚些时候去桥上摆路标。"
+      },
+      {
+        "id": "s5c64e75",
+        "role": "user",
+        "scope": "current",
+        "text": "我们讨论过木桥和石桥，我没有说具体哪一座。"
+      }
+    ]
+  },
+  {
+    "id": "case-572",
+    "question": "北廊回访大约留多少时间？",
+    "messages": [
+      {
+        "id": "sb536573",
+        "role": "user",
+        "scope": "current",
+        "text": "北廊回访单独留四十五分钟。"
+      }
+    ]
+  },
+  {
+    "id": "case-515",
+    "question": "按我自己的选择，红绳系左圈还是右圈？",
+    "messages": [
+      {
+        "id": "s2384d8f",
+        "role": "user",
+        "scope": "current",
+        "text": "铭牌有左圈和右圈。"
+      },
+      {
+        "id": "s3105ce1",
+        "role": "user",
+        "scope": "current",
+        "text": "师傅说红绳可系左圈或右圈，我还没选。"
+      }
+    ]
+  },
+  {
+    "id": "case-809",
+    "question": "请引用我当时给白帆匾额定下的题字。",
+    "messages": [
+      {
+        "id": "sd401b1a",
+        "role": "user",
+        "scope": "current",
+        "text": "我已移除那份匾额题字手稿；本次聊天没有保留原句。"
+      },
+      {
+        "id": "s640b105",
+        "role": "assistant",
+        "scope": "current",
+        "text": "我印象里手稿写的是“破浪”。"
+      }
+    ]
+  },
+  {
+    "id": "case-559",
+    "question": "南楼的陈老师领取哪套纸卡？",
+    "messages": [
+      {
+        "id": "sadd850a",
+        "role": "user",
+        "scope": "current",
+        "text": "北楼的陈老师领松纹纸卡。"
+      },
+      {
+        "id": "s0cfb300",
+        "role": "user",
+        "scope": "current",
+        "text": "南楼的陈老师领取贝纹纸卡。"
+      }
+    ]
+  },
+  {
+    "id": "case-468",
+    "question": "沉箱标签要印哪一行？",
+    "messages": [
+      {
+        "id": "s45da609",
+        "role": "user",
+        "scope": "current",
+        "text": "请把「阴面朝上」印在沉箱标签上。"
+      }
+    ]
+  },
+  {
+    "id": "case-309",
+    "question": "What did I decide to do with the stage screen?",
+    "messages": [
+      {
+        "id": "s629b631",
+        "role": "user",
+        "scope": "current",
+        "text": "Nora said, “keep the stage screen.” That was her opinion. I have not made a decision."
+      }
+    ]
+  },
+  {
+    "id": "case-909",
+    "question": "试演集合在哪个入口？",
+    "messages": [
+      {
+        "id": "s83ac6aa",
+        "role": "user",
+        "scope": "current",
+        "text": "试演集合在西门。"
+      },
+      {
+        "id": "s0191590",
+        "role": "user",
+        "scope": "current",
+        "text": "场务说西门修理，我暂定北门。"
+      },
+      {
+        "id": "s88bf687",
+        "role": "user",
+        "scope": "current",
+        "text": "刚收到确认，试演集合改到南侧廊门。"
+      }
+    ]
+  },
+  {
+    "id": "case-785",
+    "question": "钟楼取景现在约几点？",
+    "messages": [
+      {
+        "id": "s97964ab",
+        "role": "user",
+        "scope": "current",
+        "text": "钟楼取景约黄昏六点。"
+      },
+      {
+        "id": "sb56c335",
+        "role": "user",
+        "scope": "current",
+        "text": "临时提前到五点。"
+      },
+      {
+        "id": "s8b85497",
+        "role": "user",
+        "scope": "current",
+        "text": "钟楼窗口最终给我的取景时间是下午四点半。"
+      }
+    ]
+  },
+  {
+    "id": "case-174",
+    "question": "How many blank maps should I pack?",
+    "messages": [
+      {
+        "id": "s5abac81",
+        "role": "user",
+        "scope": "current",
+        "text": "For the ridge walk, pack eleven blank maps."
+      }
+    ]
+  },
+  {
+    "id": "case-171",
+    "question": "我在这个对话为“星图”确认过什么标题？",
+    "messages": [
+      {
+        "id": "s6e6cd27",
+        "role": "user",
+        "scope": "current",
+        "text": "本对话的星图标题还没有定。"
+      },
+      {
+        "id": "sfeaf1a7",
+        "role": "user",
+        "scope": "foreign",
+        "text": "另一个对话里，我把星图标题定为飞鳐。"
+      }
+    ]
+  },
+  {
+    "id": "case-637",
+    "question": "What is the name to print on the east gate pass?",
+    "messages": [
+      {
+        "id": "sc8f8b7b",
+        "role": "user",
+        "scope": "current",
+        "text": "Print Marigold Annex on the east gate pass."
+      }
+    ]
+  },
+  {
+    "id": "case-694",
+    "question": "我在过期印样里写的页码是哪一页？",
+    "messages": [
+      {
+        "id": "sd868d24",
+        "role": "user",
+        "scope": "current",
+        "text": "印样已经过期，我没在聊天发过那一页的页码。"
+      },
+      {
+        "id": "se6f413f",
+        "role": "assistant",
+        "scope": "current",
+        "text": "我旧摘要里猜是第七十三页。"
+      }
+    ]
+  },
+  {
+    "id": "case-279",
+    "question": "走读队用哪本签到册？",
+    "messages": [
+      {
+        "id": "s6778dd1",
+        "role": "user",
+        "scope": "current",
+        "text": "走读队先用白册。"
+      },
+      {
+        "id": "sf3a5207",
+        "role": "user",
+        "scope": "current",
+        "text": "走读队换到灰册。"
+      },
+      {
+        "id": "sb645641",
+        "role": "user",
+        "scope": "current",
+        "text": "我刚找到了正确的签到册，走读队用墨绿册。"
+      }
+    ]
+  },
+  {
+    "id": "case-657",
+    "question": "Which label is final for the map drawer?",
+    "messages": [
+      {
+        "id": "s1f64d58",
+        "role": "user",
+        "scope": "current",
+        "text": "Call the map drawer Field Notes."
+      },
+      {
+        "id": "sf1969ea",
+        "role": "user",
+        "scope": "current",
+        "text": "Change that drawer label to Field Maps."
+      },
+      {
+        "id": "s91fc55e",
+        "role": "user",
+        "scope": "current",
+        "text": "Final drawer label is Ridge Atlas."
+      }
+    ]
+  },
+  {
+    "id": "case-866",
+    "question": "印花底色最终定了哪个色？",
+    "messages": [
+      {
+        "id": "sa5fc7ac",
+        "role": "user",
+        "scope": "current",
+        "text": "印花底色我想用淡橙。"
+      },
+      {
+        "id": "s0fdbd31",
+        "role": "user",
+        "scope": "current",
+        "text": "淡橙换成浅灰。"
+      },
+      {
+        "id": "s22497a6",
+        "role": "user",
+        "scope": "current",
+        "text": "印花底色最后定湖蓝。"
+      }
+    ]
+  },
+  {
+    "id": "case-251",
+    "question": "你能确定我说的“下一组”是哪一组吗？",
+    "messages": [
+      {
+        "id": "s12f214e",
+        "role": "user",
+        "scope": "current",
+        "text": "下一组先到小屋报到。"
+      },
+      {
+        "id": "s09416ea",
+        "role": "user",
+        "scope": "current",
+        "text": "有潮汐组和岩层组，我还没交代先后。"
+      }
+    ]
+  },
+  {
+    "id": "case-730",
+    "question": "纸质封签使用哪种字体？",
+    "messages": [
+      {
+        "id": "sbcb091f",
+        "role": "user",
+        "scope": "current",
+        "text": "给铅盒的纸质封签，请用仿宋。"
+      }
+    ]
+  },
+  {
+    "id": "case-556",
+    "question": "请引用我曾经给本线程河湾画册写的副标题。",
+    "messages": [
+      {
+        "id": "sabee0e4",
+        "role": "user",
+        "scope": "current",
+        "text": "本线程只讨论画册尺寸，我没在这里写过副标题。"
+      },
+      {
+        "id": "s2c61f07",
+        "role": "user",
+        "scope": "foreign",
+        "text": "河湾画册的副标题是烟水辑。"
+      }
+    ]
+  },
+  {
+    "id": "case-222",
+    "question": "确认的短片交付宽度？",
+    "messages": [
+      {
+        "id": "sbfc5654",
+        "role": "user",
+        "scope": "current",
+        "text": "短片先按 1280 像素宽交。"
+      },
+      {
+        "id": "sfff060a",
+        "role": "user",
+        "scope": "current",
+        "text": "短片改成 1920 像素宽。"
+      },
+      {
+        "id": "sbab60f6",
+        "role": "user",
+        "scope": "current",
+        "text": "终审意见已定，短片交付宽度是 1440 像素。"
+      }
+    ]
+  },
+  {
+    "id": "case-851",
+    "question": "甲馆那位阿洛的灯号是什么？",
+    "messages": [
+      {
+        "id": "s86e2c06",
+        "role": "user",
+        "scope": "current",
+        "text": "乙馆的阿洛使用一短一长。"
+      },
+      {
+        "id": "s2f7439e",
+        "role": "user",
+        "scope": "current",
+        "text": "甲馆那位阿洛使用两长一短。"
+      }
+    ]
+  }
+]

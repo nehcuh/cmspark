@@ -1519,7 +1519,7 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     "fleet.followup.choose": (m) => {
       if (typeof m.thread_id !== "string" || !m.thread_id.trim() || m.thread_id.length > 128 ||
           typeof m.offer_id !== "string" || !/^[0-9a-f-]{36}$/.test(m.offer_id) ||
-          m.user_gesture !== true || !["wait", "summarize", "merge", "dismiss"].includes(m.action)) {
+          m.user_gesture !== true || !["wait", "summarize", "merge", "dismiss", "stop", "reread"].includes(m.action)) {
         return { valid: false, error: "fleet.followup.choose requires the current offer and a user gesture" }
       }
       return { valid: true }

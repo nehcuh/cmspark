@@ -101,6 +101,11 @@ export async function superviseFleet(opts: {
         if (interrupted) epochs[w.id] = epoch
         continue
       }
+      const unavailable = (handback as { error_code?: string })?.error_code
+      if (unavailable?.startsWith("WORKER_HISTORY_") || unavailable === "COOPERATION_UNVERIFIED_HISTORY") {
+        result.push({ worker_id: w.id, alias: w.alias, status: "collection_unavailable", recovery: fleetRecovery("collection_failed"), handback })
+        continue
+      }
       if (status === "completed") {
         const read = handback as { success?: boolean; data?: { partial?: boolean; last_assistant?: { content?: string } } }
         if (read?.success !== true) status = "collection_failed"

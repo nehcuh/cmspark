@@ -135,8 +135,8 @@ test("parent's early finish is intercepted; actual failed-worker handback reache
   tm.update(parent.id, { agent_role: "orchestrator", orchestrator_run_id: parent.id })
   const worker = tm.create("research worker")
   tm.update(worker.id, { agent_role: "worker", parent_thread_id: parent.id, orchestrator_run_id: parent.id,
-    last_run_ended_at: "end", last_run_terminal: "circuit_breaker" })
-  tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", content: "部分结果：来源 A 已确认，来源 B 未取得" })
+    last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id, last_run_ended_at: "end", last_run_terminal: "circuit_breaker" })
+  tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", execution_thread_id: worker.id, execution_id: worker.id, content: "部分结果：来源 A 已确认，来源 B 未取得" })
   onStream = round => { if (round === 2) assert.equal(sent.filter(e => e.type === "chat.done").length, 0) }
   await adapter.chatCreate(params)
   assert.equal(streamed.length, 2)
@@ -157,8 +157,8 @@ test("waiting releases parent slot, then reacquires it before result summary", a
   const timer = setTimeout(() => {
     assert.equal(gates.multiAgentLlmLoopSnapshot().holders.includes(parent.id), false)
     assert.equal(sent.filter(e => e.type === "chat.done").length, 0)
-    tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", content: "worker 最终结果" })
-    tm.update(worker.id, { last_run_ended_at: "done", last_run_terminal: null })
+    tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", execution_thread_id: worker.id, execution_id: worker.id, content: "worker 最终结果" })
+    tm.update(worker.id, { last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id, last_run_ended_at: "done", last_run_terminal: null })
     gates.releaseMultiAgentLlmLoop(worker.id)
   }, 50)
   onStream = round => { if (round === 2) assert.equal(gates.multiAgentLlmLoopSnapshot().holders.includes(parent.id), true) }
@@ -177,8 +177,8 @@ for (const terminal of [null, "circuit_breaker"] as const) test(`resume cap exha
   gates.tryAcquireMultiAgentLlmLoop(tm.get(worker.id), worker.id)
   const acquire = gates.tryAcquireMultiAgentLlmLoop, taskClock = Date.now
   const timer = setTimeout(() => {
-    tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", content: "finished" })
-    tm.update(worker.id, { last_run_ended_at: "end", last_run_terminal: terminal })
+    tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", execution_thread_id: worker.id, execution_id: worker.id, content: "finished" })
+    tm.update(worker.id, { last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id, last_run_ended_at: "end", last_run_terminal: terminal })
     gates.releaseMultiAgentLlmLoop(worker.id)
     ;(gates as any).tryAcquireMultiAgentLlmLoop = () => {
       Date.now = () => taskClock() + 120_000
@@ -204,9 +204,9 @@ test("real supervision projects a long report once, retains original and records
   tm.update(parent.id, { agent_role: "orchestrator", orchestrator_run_id: parent.id })
   const worker = tm.create("long report worker")
   tm.update(worker.id, { agent_role: "worker", parent_thread_id: parent.id, orchestrator_run_id: parent.id,
-    last_run_ended_at: "done", last_run_terminal: null })
+    last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id, last_run_ended_at: "done", last_run_terminal: null })
   const raw = "REPORT_BEGIN_577 " + "可追溯数据。".repeat(10000) + " REPORT_END_577"
-  const source = tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", content: raw })
+  const source = tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", execution_thread_id: worker.id, execution_id: worker.id, content: raw })
   const history: any[] = []
   await adapter.chatCreate({ ...params, historyStore: { record: async (row: any) => { history.push(row); return 1 } } as any })
   assert.equal(streamed.length, 2)
@@ -313,7 +313,7 @@ test("#837 three-worker replay: two handbacks are shown at timeout, late round-l
     return worker
   })
   for (const [i, worker] of workers.slice(0, 2).entries()) {
-    tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", content: `已核对的证据 ${i + 1}` })
+    tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", execution_thread_id: worker.id, execution_id: worker.id, content: `已核对的证据 ${i + 1}` })
     tm.update(worker.id, { last_run_ended_at: new Date().toISOString(), last_run_terminal: null, last_run_settled_execution_id: worker.id })
   }
   const late = workers[2]
@@ -386,7 +386,10 @@ test("#837 cancelled assessment cannot publish and a restored follow-up can reco
     last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id,
     last_run_terminal: "round_limit", last_run_ended_at: new Date().toISOString() })
   const sent: unknown[] = []
-  const opts = { active: () => false, collect: async () => {}, send: (frame: unknown) => sent.push(frame) }
+  const { collectWorkerHandback } = await import("../src/board/service")
+  const collector = (manager: typeof tm) => (owner: string, id: string, current: () => boolean) =>
+    collectWorkerHandback(manager, { workerId: id, callerThreadId: owner, sourceStillCurrent: current })
+  const opts = { active: () => false, collect: collector(tm), send: (frame: unknown) => sent.push(frame) }
   armFleetFollowup(tm, parent.id, parent.id, [worker.id], params.config)
   assert.ok(chooseFleetFollowup(tm, parent.id, tm.get(parent.id)!.fleet_followup!.offer_id!, "wait"))
   await reconcileFleetFollowup(tm, { ...opts, assess: async (_config, _objective, _states, signal) => {
@@ -399,7 +402,7 @@ test("#837 cancelled assessment cannot publish and a restored follow-up can reco
   armFleetFollowup(tm, parent.id, parent.id, [worker.id], params.config)
   assert.ok(chooseFleetFollowup(tm, parent.id, tm.get(parent.id)!.fleet_followup!.offer_id!, "wait"))
   const restored = new ThreadManager()
-  await reconcileFleetFollowup(restored, { ...opts, assess: async () => assert.fail("provider credentials are not restored") })
+  await reconcileFleetFollowup(restored, { ...opts, collect: collector(restored), assess: async () => assert.fail("provider credentials are not restored") })
   assert.match(restored.getMessages(parent.id).at(-1)?.content ?? "", /主对话判断（调整）/)
   assert.equal(restored.get(parent.id)?.fleet_followup, null)
 })

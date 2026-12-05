@@ -7,7 +7,7 @@ import { computeWorkerWhitelist, workerParentCapabilityWhitelist, workerWhitelis
 import { getMcpManager } from "../mcp/manager"
 import { workerCapUsage } from "./worker-occupancy"
 import { ORCHESTRATOR_CAPS } from "./constants"
-import { selectWorkerReport } from "./worker-report"
+import { workerReportMatches } from "./worker-report"
 import catalog from "../bridge/tool-definitions-catalog.json"
 const KNOWN_TOOLS = new Set(catalog.map(t => t.function.name))
 
@@ -132,12 +132,10 @@ export function clampPlannedRecovery(tm: ThreadManager, ownerId: string, result:
 }
 function sourceIsCurrent(tm: ThreadManager, result: CooperationResult) {
   const worker = tm.get(result.source.thread_id)
-  if (!worker) return true
+  if (!worker) return !!result.source.fingerprint
   if (worker.last_run_execution_id && worker.last_run_execution_id !== worker.last_run_settled_execution_id) return false
   const prefix = `${worker.last_run_ended_at ?? "not_started"}:${worker.last_run_terminal ?? "normal"}:${!!worker.paused}:`
-  const lastAssistant = selectWorkerReport(tm.getMessages(worker.id)).source
-  return result.source.version.startsWith(prefix) && result.source.message_id === lastAssistant?.id &&
-    result.source.execution_id === worker.last_run_execution_id
+  return result.source.version.startsWith(prefix) && workerReportMatches(tm, worker, result)
 }
 function validDecision(tm: ThreadManager, task: PlannedTask, decision: Decision, isActive: Active) {
   if (!decision.passed) return false
@@ -145,7 +143,7 @@ function validDecision(tm: ThreadManager, task: PlannedTask, decision: Decision,
   if (!attempt || !result || result.source.version !== decision.source_version) return false
   const worker = tm.get(attempt.worker_id)
   // A removed source retains its bounded checkpoint, but cannot promise raw history.
-  if (!worker) return true
+  if (!worker) return !!result.source.fingerprint
   if (worker.parent_thread_id !== result.owner_thread_id || worker.orchestrator_run_id !== result.run_id ||
       (tm.get(result.owner_thread_id)?.orchestrator_run_id ?? null) !== result.run_id) return false
   return !isActive(worker.id) && !worker.paused && sourceIsCurrent(tm, result)
@@ -283,7 +281,10 @@ export function isCurrentPlannedWorker(tm: ThreadManager, workerId: string): boo
   const worker = tm.get(workerId), parent = worker?.parent_thread_id ? tm.get(worker.parent_thread_id) : undefined
   const plan = parent?.cooperation_plan
   const task = plan?.tasks.find(t => t.attempts.some(a => a.worker_id === workerId))
-  return !task || (latest(task)?.worker_id === workerId && plan?.run_id === worker?.orchestrator_run_id && plan?.run_id === parent?.orchestrator_run_id)
+  if (!task) return true
+  const attempt = latest(task)
+  return attempt?.worker_id === workerId && (!attempt.execution_id || attempt.execution_id === worker?.last_run_execution_id) &&
+    plan?.run_id === worker?.orchestrator_run_id && plan?.run_id === parent?.orchestrator_run_id
 }
 
 export function checkpointCooperationResult(tm: ThreadManager, ownerId: string, result: CooperationResult) {
@@ -348,8 +349,13 @@ export function cooperationPlanSnapshot(tm: ThreadManager, ownerId: string, isAc
       !needsReview && ["pending", "failed", "partial", "interrupted", "completed"].includes(state)
     const launchKind = latest(task)?.launch_error ? latest(task)?.launch_failure_kind ?? "retryable" : undefined
     const launchRetryable = launchKind === "retryable" && ready
-    return { ...task, attempts: task.attempts.map(attempt => ({ ...attempt,
-      ...(attempt.result ? { result: clampPlannedRecovery(tm, ownerId, attempt.result) } : {}) })),
+    return { ...task, attempts: task.attempts.map(attempt => {
+      const result = attempt.result
+      if (!result) return attempt
+      const checked = sourceIsCurrent(tm, result) ? result :
+        { ...result, status: "stale" as const, summary: "", evidence: [], artifacts: [] }
+      return { ...attempt, result: clampPlannedRecovery(tm, ownerId, checked) }
+    }),
       runtime_status: state, accepted: done, missing: missing(tm, task, isActive), blocked_by: blockedBy,
       next_attempt: task.attempts.length + 1,
       ...(launchKind ? { launch_retry: { kind: launchKind, retryable: launchRetryable,

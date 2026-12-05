@@ -3,7 +3,7 @@
 //       docs/superpowers/specs/2026-09-06-knowledge-graph-small-corpus-design.md
 // ADR: docs/adr/028-knowledge-graph-view-exemption-extension.md
 //
-// 纯派生、只读、可丢可重建（spec §2）：节点/边每次从派生索引现算，边不落盘。
+// 纯派生、只读、可丢可重建（spec §2）：节点来自本次索引，边可在引擎内复用且不落盘。
 // 聚类与分组键复用 knowledge-clusters（唯一算法点）；相关度复用
 // knowledge-related 的 scoreRelatedKnowledge（唯一计算点，只放宽取边参数）。
 // #427：图谱画布闸与聚类闸解绑（MIN_DOCS=1）；2–19 走 LLM lane（organize
@@ -24,7 +24,7 @@ import {
   type KnowledgeGraphLockSection,
   type KnowledgeIndexDoc,
 } from "./knowledge-clusters"
-import { scoreRelatedKnowledge } from "./knowledge-related"
+import { prepareRelatedKnowledge, scorePreparedRelatedKnowledge, type KnowledgeSimilarityCache } from "./knowledge-related"
 import { redactSecrets } from "../threads/distill"
 
 // --- 常数表（spec §6 / #427 spec §8；可测可调，不要藏） ---
@@ -136,6 +136,7 @@ export function buildKnowledgeGraph(
   display?: Record<string, KnowledgeGraphLabelEntry>,
   opts?: {
     llmLabels?: boolean
+    edgeCache?: KnowledgeSimilarityCache<KnowledgeGraphEdge[]>
     /** #427 LLM lane 缓存产物（引擎侧已按现存 docs 剪枝）。 */
     llm?: { groups: KnowledgeGraphGroupEntry[]; relations: KnowledgeGraphRelationEntry[] }
     llmStale?: boolean
@@ -201,7 +202,9 @@ export function buildKnowledgeGraph(
       folder: d.folder,
     }))
 
-  const edges = buildKnowledgeGraphEdges(selected)
+  const edges = opts?.edgeCache
+    ? opts.edgeCache.get(selected, () => buildKnowledgeGraphEdges(selected))
+    : buildKnowledgeGraphEdges(selected)
 
   const labels: Record<string, KnowledgeGraphLabel> = {}
   const labelTargets: KnowledgeGraphLabelTarget[] = []
@@ -295,20 +298,23 @@ export function buildKnowledgeGraph(
  * #427：n≥2 即算（它本无篇数门槛，只是被旧 too_few 闸挡在门外）。
  */
 function buildKnowledgeGraphEdges(docs: KnowledgeIndexDoc[]): KnowledgeGraphEdge[] {
-  const ordered = [...docs].sort((x, y) => compareCodepoint(x.id, y.id))
+  if (docs.length < 2) return []
+  const ordered = [...docs]
+    .sort((x, y) => compareCodepoint(x.id, y.id))
+    .map(prepareRelatedKnowledge)
   const best = new Map<string, { a: string; b: string; score: number }>()
   for (const seed of ordered) {
     const hits: Array<{ id: string; score: number }> = []
     for (const other of ordered) {
-      if (other.id === seed.id) continue
-      const hit = scoreRelatedKnowledge(seed, other)
-      if (hit.score > 0) hits.push({ id: other.id, score: hit.score })
+      if (other.doc.id === seed.doc.id) continue
+      const hit = scorePreparedRelatedKnowledge(seed, other)
+      if (hit.score > 0) hits.push({ id: other.doc.id, score: hit.score })
     }
     hits.sort((x, y) => y.score - x.score || compareCodepoint(x.id, y.id))
     for (const h of hits.slice(0, KNOWLEDGE_GRAPH_EDGE_TOPK)) {
-      const flip = compareCodepoint(seed.id, h.id) < 0
-      const a = flip ? seed.id : h.id
-      const b = flip ? h.id : seed.id
+      const flip = compareCodepoint(seed.doc.id, h.id) < 0
+      const a = flip ? seed.doc.id : h.id
+      const b = flip ? h.id : seed.doc.id
       const k = JSON.stringify([a, b])
       const prev = best.get(k)
       if (prev === undefined || h.score > prev.score) {

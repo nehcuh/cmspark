@@ -42,11 +42,11 @@ const consume = new Function(ts.transpileModule(`function consume(toolResult,too
 function fixture(seed?: object) {
   const tm = new ThreadManager(), host = tm.create("OWNED_F3_HOST"), worker = tm.create("OWNED_F3_INERT_REPORT")
   tm.update(host.id, { board_mode: true, ...(seed ? { mission_board: MissionBoardSchema.parse({ ...createEmptyMissionBoard(), ...seed }) } : {}) })
-  tm.update(worker.id, { agent_role: "worker", parent_thread_id: host.id, orchestrator_run_id: null, last_run_ended_at: new Date().toISOString(), last_run_terminal: null })
+  tm.update(worker.id, { last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id, agent_role: "worker", parent_thread_id: host.id, orchestrator_run_id: null, last_run_ended_at: new Date().toISOString(), last_run_terminal: null })
   return { tm, host, worker, auditPath: path.join(fs.mkdtempSync(path.join(process.env.CMSPARK_DATA_DIR!, "f3-audit-")), "audit.jsonl") }
 }
 async function stored(f: ReturnType<typeof fixture>, payload: unknown, resolver: "absent" | ((id: string) => boolean) = () => false) {
-  const msg = f.tm.addMessage(f.worker.id, { thread_id: f.worker.id, role: "assistant", content: JSON.stringify(payload) })
+  const msg = f.tm.addMessage(f.worker.id, { thread_id: f.worker.id, role: "assistant", execution_thread_id: f.worker.id, execution_id: f.worker.id, content: JSON.stringify(payload) })
   const options = { workerId: f.worker.id, callerThreadId: f.host.id, forceStructured: true, auditPath: f.auditPath, isThreadLlmActive: () => false, ...(resolver === "absent" ? {} : { resolveToolCall: resolver }) }
   assert.equal(Object.hasOwn(options, "resolveToolCall"), resolver !== "absent")
   const result = await collectWorkerHandback(f.tm, options)

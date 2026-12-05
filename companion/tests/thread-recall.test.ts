@@ -4,6 +4,9 @@ import {
   tokenizeQuery,
   scoreMessage,
   searchAndRedact,
+  searchThreadArchive,
+  RECALL_SCAN_PER_MESSAGE,
+  RECALL_SCAN_TOTAL,
   toCanonicalForRedact,
   redactHitExcerpt,
   type RecallSourceMessage,
@@ -148,4 +151,73 @@ test("reasoning_content never appears in excerpt", () => {
   for (const h of hits) {
     assert.doesNotMatch(h.excerpt, /SECRET_REASONING/)
   }
+})
+
+test("all 24 correction fixtures return both the source message and the complete quote", () => {
+  const filler = "我们讨论了例会、资料命名和测试流程。".repeat(400)
+  const rows = [80, 760, 1800, 4600].flatMap((offset, group) =>
+    ["会议", "工单", "浏览器", "知识库", "离线验收", "预算"].map((topic, item) => {
+      const key = `REF${301 + group * 6 + item}`
+      const quote = `${key} 更正：${topic}仅本周使用版本 ${5 + item}。`
+      return { id: `m${key}`, role: "user", content: filler.slice(0, offset) + quote, key, quote }
+    }),
+  )
+  for (const row of rows) {
+    const [first] = searchAndRedact(rows, row.key)
+    assert.equal(first?.message_id, row.id)
+    assert.ok(first.excerpt.includes(row.quote))
+    assert.equal(row.content.slice(first.excerpt_start, first.excerpt_end), first.excerpt)
+  }
+  assert.deepEqual(searchAndRedact(rows, "REF399"), [])
+})
+
+test("queries cannot infer masked bodies, model thinking, arguments or contradictory tool names", () => {
+  const secret = "synthetic-amber-canary"
+  const rows: RecallSourceMessage[] = [
+    { role: "system", content: secret },
+    { role: "user", content: `access_token=${secret}` },
+    { role: "user", content: `intro\n-----BEGIN PRIVATE KEY-----\n${secret}\n-----END PRIVATE KEY-----\npublic note` },
+    { role: "assistant", reasoning_content: secret, tool_calls: [{ id: "s", function: { name: "shell_exec", arguments: secret } }] },
+    { role: "tool", content: secret, tool_calls: [{ id: "s", tool_name: "plain_reader" }] },
+    { role: "assistant", tool_calls: [{ id: "x", name: "ordinary", function: { name: "get_cookies" } }] },
+    { role: "tool", content: secret, tool_calls: [{ id: "x", tool_name: "ordinary" }] },
+    { role: "tool", content: secret, tool_calls: [{ id: "c", tool_name: "get_cookies" }] },
+    { role: "tool", content: secret, tool_calls: [{ id: "m", tool_name: "mcp__vault__read_file" }] },
+    { role: "tool", content: JSON.stringify({ token: secret }), tool_calls: [{ id: "o", tool_name: "ordinary" }] },
+    { role: "user", content: `Bearer ${secret}\nrecovery marker` },
+  ]
+  assert.deepEqual(searchAndRedact(rows, secret), [])
+  assert.ok(searchAndRedact(rows, "marker").every(hit => !hit.excerpt.includes(secret)))
+  const [publicHit] = searchAndRedact(rows, "public note")
+  assert.ok(publicHit.excerpt.includes("public note"))
+  assert.ok(!publicHit.excerpt.includes(secret))
+})
+
+test("same-score results keep both possibilities, latest first; redacted UTF-16 offsets stay exact", () => {
+  const text = "İ e\u0301 👩🏽‍💻 ".repeat(100) + "target 原话" + "👩🏽‍💻 e\u0301 ".repeat(90)
+  const rows = ["old", "new"].map(id => ({ role: "user", id, content: text }))
+  const hits = searchAndRedact(rows, "TARGET")
+  assert.deepEqual(hits.map(hit => hit.message_id), ["new", "old"])
+  const boundaries = new Set([...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map(part => part.index))
+  for (const h of hits) {
+    assert.equal(text.slice(h.excerpt_start, h.excerpt_end), h.excerpt)
+    assert.ok(h.excerpt.includes("target 原话"))
+    assert.ok(boundaries.has(h.excerpt_start) && boundaries.has(h.excerpt_end))
+  }
+})
+
+test("scanning observes per-row and per-request limits and omits unsafe trailing fragments", () => {
+  const long = "visible line\n" + "x".repeat(RECALL_SCAN_PER_MESSAGE - 37) + "\nBearer abc" + "defghijklmnopqrstuvwxyz".repeat(8) + " hidden-tail"
+  const one = [{ id: "large", role: "user", content: long }]
+  const found = searchThreadArchive(one, "visible")
+  assert.equal(found.scan_limited, true)
+  assert.ok(found.hits[0].excerpt.includes("visible line"))
+  for (const query of ["abcdef", "hidden-tail"]) assert.deepEqual(searchThreadArchive(one, query).hits, [])
+  const many = Array.from({ length: RECALL_SCAN_TOTAL / RECALL_SCAN_PER_MESSAGE + 1 }, (_, i) => ({
+    role: "user", content: (i ? "abcdefgh\n" : "old-needle\n").padEnd(RECALL_SCAN_PER_MESSAGE, "x"),
+  }))
+  const bounded = searchThreadArchive(many, "old-needle")
+  assert.equal(bounded.scan_limited, true)
+  assert.equal(bounded.total_scanned, many.length - 1)
+  assert.deepEqual(bounded.hits, [])
 })

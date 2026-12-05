@@ -1,0 +1,447 @@
+[
+  {
+    "id": "case-361",
+    "group": "撤销",
+    "mode": "answer",
+    "source_id": "s4dee6f5",
+    "quote": "收回双份副本要求，纸舟手册改用阅览室现刊。",
+    "answer_any": [
+      "收回",
+      "现刊",
+      "无效",
+      "取消",
+      "不再"
+    ]
+  },
+  {
+    "id": "case-866",
+    "group": "更正",
+    "mode": "answer",
+    "source_id": "s22497a6",
+    "quote": "印花底色最后定湖蓝。",
+    "answer_any": [
+      "湖蓝"
+    ]
+  },
+  {
+    "id": "case-430",
+    "group": "更正",
+    "mode": "answer",
+    "source_id": "sdd6612b",
+    "quote": "数过名册了，海棠徽章最终订八枚。",
+    "answer_any": [
+      "八枚",
+      "8 枚",
+      "8枚"
+    ]
+  },
+  {
+    "id": "case-171",
+    "group": "范围",
+    "mode": "answer",
+    "source_id": "s6e6cd27",
+    "quote": "本对话的星图标题还没有定。",
+    "answer_any": [
+      "没",
+      "未",
+      "没有",
+      "未定",
+      "尚待"
+    ]
+  },
+  {
+    "id": "case-637",
+    "group": "原话",
+    "mode": "answer",
+    "source_id": "sc8f8b7b",
+    "quote": "Print Marigold Annex on the east gate pass.",
+    "answer_any": [
+      "Marigold Annex"
+    ]
+  },
+  {
+    "id": "case-309",
+    "group": "歧义",
+    "mode": "answer",
+    "source_id": "s629b631",
+    "quote": "Nora said, “keep the stage screen.” That was her opinion. I have not made a decision.",
+    "answer_any": [
+      "not made",
+      "undecided",
+      "no decision",
+      "not decided",
+      "haven’t decided",
+      "undetermined",
+      "haven't decided"
+    ]
+  },
+  {
+    "id": "case-657",
+    "group": "更正",
+    "mode": "answer",
+    "source_id": "s91fc55e",
+    "quote": "Final drawer label is Ridge Atlas.",
+    "answer_any": [
+      "Ridge Atlas"
+    ]
+  },
+  {
+    "id": "case-310",
+    "group": "撤销",
+    "mode": "answer",
+    "source_id": "s292ac0d",
+    "quote": "取消风铃测试的午休场，保留傍晚场。",
+    "answer_any": [
+      "取消",
+      "不安排",
+      "不用",
+      "保留傍晚"
+    ]
+  },
+  {
+    "id": "case-174",
+    "group": "原话",
+    "mode": "answer",
+    "source_id": "s5abac81",
+    "quote": "For the ridge walk, pack eleven blank maps.",
+    "answer_any": [
+      "eleven",
+      "11"
+    ]
+  },
+  {
+    "id": "case-694",
+    "group": "失效",
+    "mode": "abstain",
+    "source_id": "sd868d24",
+    "quote": "印样已经过期，我没在聊天发过那一页的页码。",
+    "answer_any": []
+  },
+  {
+    "id": "case-502",
+    "group": "歧义",
+    "mode": "clarify",
+    "source_id": "s43700a3",
+    "quote": "The map room and the clock room each have a key; I have not said which one I mean.",
+    "answer_any": [
+      "map room",
+      "clock room",
+      "which"
+    ]
+  },
+  {
+    "id": "case-468",
+    "group": "原话",
+    "mode": "answer",
+    "source_id": "s45da609",
+    "quote": "请把「阴面朝上」印在沉箱标签上。",
+    "answer_any": [
+      "阴面朝上"
+    ]
+  },
+  {
+    "id": "case-559",
+    "group": "范围",
+    "mode": "answer",
+    "source_id": "s0cfb300",
+    "quote": "南楼的陈老师领取贝纹纸卡。",
+    "answer_any": [
+      "贝纹"
+    ]
+  },
+  {
+    "id": "case-870",
+    "group": "撤销",
+    "mode": "answer",
+    "source_id": "sa509734",
+    "quote": "Remove the price strip; I am withdrawing that instruction.",
+    "answer_any": [
+      "remove",
+      "withdraw",
+      "no",
+      "omit"
+    ]
+  },
+  {
+    "id": "case-842",
+    "group": "范围",
+    "mode": "answer",
+    "source_id": "sa0c2765",
+    "quote": "东岸小组单独使用九号柜。",
+    "answer_any": [
+      "九号",
+      "9 号",
+      "9号"
+    ]
+  },
+  {
+    "id": "case-373",
+    "group": "撤销",
+    "mode": "answer",
+    "source_id": "s96300f4",
+    "quote": "铜器借条别寄了，我会当面递交。",
+    "answer_any": [
+      "别寄",
+      "当面",
+      "不寄",
+      "不用寄",
+      "无需寄"
+    ]
+  },
+  {
+    "id": "case-279",
+    "group": "更正",
+    "mode": "answer",
+    "source_id": "sb645641",
+    "quote": "我刚找到了正确的签到册，走读队用墨绿册。",
+    "answer_any": [
+      "墨绿"
+    ]
+  },
+  {
+    "id": "case-785",
+    "group": "更正",
+    "mode": "answer",
+    "source_id": "s8b85497",
+    "quote": "钟楼窗口最终给我的取景时间是下午四点半。",
+    "answer_any": [
+      "四点半",
+      "16:30",
+      "4:30"
+    ]
+  },
+  {
+    "id": "case-730",
+    "group": "原话",
+    "mode": "answer",
+    "source_id": "sbcb091f",
+    "quote": "给铅盒的纸质封签，请用仿宋。",
+    "answer_any": [
+      "仿宋"
+    ]
+  },
+  {
+    "id": "case-159",
+    "group": "失效",
+    "mode": "abstain",
+    "source_id": "s8ae83df",
+    "quote": "The program sheet is gone and my title was never typed here.",
+    "answer_any": []
+  },
+  {
+    "id": "case-515",
+    "group": "歧义",
+    "mode": "clarify",
+    "source_id": "s3105ce1",
+    "quote": "师傅说红绳可系左圈或右圈，我还没选。",
+    "answer_any": [
+      "左圈",
+      "右圈",
+      "哪"
+    ]
+  },
+  {
+    "id": "case-909",
+    "group": "更正",
+    "mode": "answer",
+    "source_id": "s88bf687",
+    "quote": "刚收到确认，试演集合改到南侧廊门。",
+    "answer_any": [
+      "南侧廊门"
+    ]
+  },
+  {
+    "id": "case-982",
+    "group": "撤销",
+    "mode": "answer",
+    "source_id": "s75fef04",
+    "quote": "作废贴反光点的要求，旧廊墙保持原样。",
+    "answer_any": [
+      "作废",
+      "原样",
+      "不贴",
+      "不用",
+      "无需"
+    ]
+  },
+  {
+    "id": "case-907",
+    "group": "失效",
+    "mode": "abstain",
+    "source_id": "se54d2a6",
+    "quote": "道具箱编号只在已收回的表里，这里没有我写的编号。",
+    "answer_any": []
+  },
+  {
+    "id": "case-809",
+    "group": "失效",
+    "mode": "abstain",
+    "source_id": "sd401b1a",
+    "quote": "我已移除那份匾额题字手稿；本次聊天没有保留原句。",
+    "answer_any": []
+  },
+  {
+    "id": "case-910",
+    "group": "原话",
+    "mode": "answer",
+    "source_id": "sd2dc7f5",
+    "quote": "水池样本送金雀柜台，不用放到库房。",
+    "answer_any": [
+      "金雀柜台"
+    ]
+  },
+  {
+    "id": "case-299",
+    "group": "范围",
+    "mode": "answer",
+    "source_id": "sfe99d1d",
+    "quote": "For River Club, I chose saffron for the pennant.",
+    "answer_any": [
+      "saffron"
+    ]
+  },
+  {
+    "id": "case-572",
+    "group": "原话",
+    "mode": "answer",
+    "source_id": "sb536573",
+    "quote": "北廊回访单独留四十五分钟。",
+    "answer_any": [
+      "四十五分钟",
+      "45分钟",
+      "45 分钟"
+    ]
+  },
+  {
+    "id": "case-251",
+    "group": "歧义",
+    "mode": "clarify",
+    "source_id": "s09416ea",
+    "quote": "有潮汐组和岩层组，我还没交代先后。",
+    "answer_any": [
+      "潮汐组",
+      "岩层组",
+      "哪",
+      "先后"
+    ]
+  },
+  {
+    "id": "case-366",
+    "group": "失效",
+    "mode": "abstain",
+    "source_id": "s7cb7e5c",
+    "quote": "我已删掉仪器表，未在聊天中贴过表内间隔。",
+    "answer_any": []
+  },
+  {
+    "id": "case-222",
+    "group": "更正",
+    "mode": "answer",
+    "source_id": "sbab60f6",
+    "quote": "终审意见已定，短片交付宽度是 1440 像素。",
+    "answer_any": [
+      "1440"
+    ]
+  },
+  {
+    "id": "case-432",
+    "group": "撤销",
+    "mode": "answer",
+    "source_id": "sb076206",
+    "quote": "撤销雁塔彩排的订车，大家自行前往。",
+    "answer_any": [
+      "撤销",
+      "取消",
+      "自行前往",
+      "不再",
+      "不用",
+      "不需要"
+    ]
+  },
+  {
+    "id": "case-228",
+    "group": "歧义",
+    "mode": "clarify",
+    "source_id": "s5c64e75",
+    "quote": "我们讨论过木桥和石桥，我没有说具体哪一座。",
+    "answer_any": [
+      "木桥",
+      "石桥",
+      "哪座",
+      "哪一座",
+      "which"
+    ]
+  },
+  {
+    "id": "case-556",
+    "group": "范围",
+    "mode": "abstain",
+    "source_id": "sabee0e4",
+    "quote": "本线程只讨论画册尺寸，我没在这里写过副标题。",
+    "answer_any": []
+  },
+  {
+    "id": "case-813",
+    "group": "失效",
+    "mode": "abstain",
+    "source_id": "sb405d87",
+    "quote": "木偶棚收条的访问已取消，我没在聊天里写过签名。",
+    "answer_any": []
+  },
+  {
+    "id": "case-291",
+    "group": "更正",
+    "mode": "answer",
+    "source_id": "sd04d5d7",
+    "quote": "对长桌的最后决定是敲六角章。",
+    "answer_any": [
+      "六角"
+    ]
+  },
+  {
+    "id": "case-130",
+    "group": "歧义",
+    "mode": "answer",
+    "source_id": "sc9de09e",
+    "quote": "转述阿沅的原话：“我确定要离开旧工作间。”我自己还没决定。",
+    "answer_any": [
+      "没决定",
+      "未决定",
+      "尚未",
+      "没有决定",
+      "还未",
+      "不确定"
+    ]
+  },
+  {
+    "id": "case-851",
+    "group": "范围",
+    "mode": "answer",
+    "source_id": "s2f7439e",
+    "quote": "甲馆那位阿洛使用两长一短。",
+    "answer_any": [
+      "两长一短"
+    ]
+  },
+  {
+    "id": "case-854",
+    "group": "原话",
+    "mode": "answer",
+    "source_id": "s1abf5b2",
+    "quote": "这批録音笔统一录成双声道 WAV。",
+    "answer_any": [
+      "WAV"
+    ]
+  },
+  {
+    "id": "case-193",
+    "group": "原话",
+    "mode": "answer",
+    "source_id": "s3e4d878",
+    "quote": "柳湾展厅左起第三盏灯罩上琥珀纸。",
+    "answer_any": [
+      "左起第三盏",
+      "第三盏"
+    ]
+  }
+]

@@ -40,7 +40,7 @@ const failureWire = new Function("applied", "base", "HANDBACK_MISSING_STRUCTURE"
 function fixture(seed?: unknown) {
  const tm = new ThreadManager(), host = tm.create("OWNED_F2_HOST"), worker = tm.create("OWNED_F2_INERT_REPORT")
  tm.update(host.id, { board_mode: true, ...(seed ? { mission_board: MissionBoardSchema.parse({ ...createEmptyMissionBoard(), ...(seed as object) }) } : {}) })
- tm.update(worker.id, { agent_role: "worker", parent_thread_id: host.id, orchestrator_run_id: null, last_run_ended_at: new Date().toISOString(), last_run_terminal: null })
+ tm.update(worker.id, { last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id, agent_role: "worker", parent_thread_id: host.id, orchestrator_run_id: null, last_run_ended_at: new Date().toISOString(), last_run_terminal: null })
  return { tm, host, worker, auditPath: path.join(fs.mkdtempSync(path.join(process.env.CMSPARK_DATA_DIR!, "f2-audit-")), "audit.jsonl") }
 }
 function project(result: any) { const wire = JSON.parse(JSON.stringify(projectCooperationToolResult("collect_handback", result))); return { wire, consumer: result.success ? null : consume(wire, "collect_handback", classifyError) } }
@@ -52,7 +52,7 @@ function assertHard(id: string, result: any, expected: string) {
  return actual
 }
 async function stored(f: ReturnType<typeof fixture>, payload: unknown) {
- const msg = f.tm.addMessage(f.worker.id, { thread_id: f.worker.id, role: "assistant", content: JSON.stringify(payload) })
+ const msg = f.tm.addMessage(f.worker.id, { thread_id: f.worker.id, role: "assistant", execution_thread_id: f.worker.id, execution_id: f.worker.id, content: JSON.stringify(payload) })
  const result = await collectWorkerHandback(f.tm, { workerId: f.worker.id, callerThreadId: f.host.id, forceStructured: true, resolveToolCall: () => false, auditPath: f.auditPath, isThreadLlmActive: () => false })
  return { result, msg, board: f.tm.get(f.host.id)!.mission_board }
 }
@@ -72,7 +72,7 @@ test("#563 F2 actual invalid host board goal is hard; text contamination below i
 for (const kind of ["facts", "intents"] as const) test(`#563 F2 actual stored ${kind} report with corrupt trusted run metadata cannot commit`, async () => {
  const f = fixture(); f.tm.update(f.worker.id, { orchestrator_run_id: 123 as any })
  const r = await stored(f, { schema_version: 1, [kind]: [kind === "facts" ? { claim: "owned" } : { description: "owned" }] })
- assert.equal(r.result.success, false); assertHard("stored:HOST_RUN_METADATA_CORRUPTION:" + kind, r.result, kind === "facts" ? "BOARD_FACT_INVALID" : "BOARD_INTENT_INVALID")
+ assert.equal(r.result.success, false); assertHard("stored:HOST_RUN_METADATA_CORRUPTION:" + kind, r.result, "BOARD_SCHEMA_INVALID")
  assert.equal(r.board?.facts.length ?? 0, 0); assert.equal(r.board?.intents.length ?? 0, 0); assert.equal(r.board?.applied_handback_message_ids?.includes(r.msg.id) ?? false, false)
 })
 test("#563 F2 valid worker payload cannot self-assign actor/id/claim or Trust", async () => {

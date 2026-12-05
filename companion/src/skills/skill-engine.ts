@@ -4,6 +4,7 @@ import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
 import * as crypto from "crypto"
+import { isDeepStrictEqual } from "node:util"
 import { tokenize, tfidfVec, idfFromDocs, cosineSimilarity } from "./semantic-match"
 import matter from "../passive-frontmatter"
 import AdmZip from "adm-zip"
@@ -32,7 +33,7 @@ import { validateWildcardPattern } from "../security/domain-patterns"
 import { redactSecrets } from "../threads/distill"
 import { normalizeTags } from "../threads/digest"
 import { createDesktopResourceStore, type ResourceKind, type ResourceImport } from "./desktop-resource-store"
-import { findRelatedKnowledge, KNOWLEDGE_RELATED_LIMIT, type RelatedKnowledgeInput } from "./knowledge-related"
+import { findRelatedKnowledge, KnowledgeSimilarityCache, KNOWLEDGE_RELATED_LIMIT, KNOWLEDGE_SIMILARITY_CACHE_BYTES, type RelatedKnowledgeInput, type RelatedTitleCache } from "./knowledge-related"
 import { hashKnowledgeBody, knowledgeDuplicateExempt, stripPdfFilenameHeading } from "./knowledge-duplicate"
 import {
   KNOWLEDGE_GROUPMAP_CHARS,
@@ -62,6 +63,7 @@ import {
   pruneGraphLlmSection,
   pruneGraphLock,
   type KnowledgeGraphCore,
+  type KnowledgeGraphEdge,
 } from "./knowledge-graph"
 
 export const KNOWLEDGE_BODY_WIRE_CAP = 512 * 1024
@@ -355,6 +357,10 @@ export class SkillEngine {
   private knowledgeIndex: KnowledgeIndexFile | null | undefined = undefined
   /** A computed index is still usable if its disposable cache could not be saved. */
   private knowledgeIndexCacheDirty = false
+  private refreshChangedIndexInputs = false
+  readonly relatedTitleCache: RelatedTitleCache = new KnowledgeSimilarityCache()
+  private graphEdgeCache = new KnowledgeSimilarityCache<KnowledgeGraphEdge[]>()
+  private knowledgeDistribution?: { docs: WeakRef<KnowledgeIndexDoc[]>; channel: string }
   /** 防抖重建定时器（single-flight：重建是同步的，防抖窗口合并连续触发）。 */
   private knowledgeIndexTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -467,7 +473,25 @@ export class SkillEngine {
     // 所有写路径（导入/保存/删除/移动/文件夹）都过 refresh()；读路径另兜
     // 文件缺失/损坏（ensureKnowledgeIndex 立即重建）。指纹没变不排重建
     // （Gate9 F5：无条件调度会让无变化的 refresh 也白重建一次）。
-    if (prevFingerprint !== this.diskFingerprint) {
+    // An explicit refresh has re-read the sources, including external same-size/same-mtime edits.
+    // Such edits cannot be detected by the cheap stat scan or by the persisted index fingerprint.
+    if (prevFingerprint === null) {
+      // A stat fingerprint can survive an offline edit or restore. Validate the disk
+      // snapshot once against the Markdown we already loaded on this first refresh.
+      this.knowledgeIndex = readKnowledgeIndexFile(knowledgeIndexPath()) ?? undefined
+    }
+    if (prevFingerprint === null || prevFingerprint === this.diskFingerprint) {
+      const indexed = this.knowledgeIndex
+      if (indexed && indexed.fingerprint === this.diskFingerprint) {
+        try {
+          this.refreshChangedIndexInputs = !isDeepStrictEqual(this.buildKnowledgeIndexDocs(), indexed.docs)
+        } catch {
+          this.refreshChangedIndexInputs = true
+        }
+      }
+    }
+    const validatedOnStartup = prevFingerprint === null && this.knowledgeIndex?.fingerprint === this.diskFingerprint
+    if ((!validatedOnStartup && prevFingerprint !== this.diskFingerprint) || this.refreshChangedIndexInputs) {
       this.scheduleKnowledgeIndexRebuild()
     }
   }
@@ -524,6 +548,7 @@ export class SkillEngine {
         ...(prevTfSwitchAck === true ? { graph_tf_switch_ack: true } : {}),
       }
       this.knowledgeIndex = index
+      this.refreshChangedIndexInputs = false
       this.persistKnowledgeIndex(index)
     } catch (e) {
       console.warn("[skills] knowledge index rebuild failed; routing/distribution degraded:", e)
@@ -571,12 +596,12 @@ export class SkillEngine {
     try {
       this.ensureFresh()
       const fp = this.diskFingerprint || ""
-      if (this.knowledgeIndex && this.knowledgeIndex.fingerprint === fp) {
+      if (!this.refreshChangedIndexInputs && this.knowledgeIndex && this.knowledgeIndex.fingerprint === fp) {
         if (this.knowledgeIndexCacheDirty) this.persistKnowledgeIndex(this.knowledgeIndex)
         return this.knowledgeIndex
       }
       const fromDisk = readKnowledgeIndexFile(knowledgeIndexPath())
-      if (fromDisk && fromDisk.fingerprint === fp) {
+      if (!this.refreshChangedIndexInputs && fromDisk && fromDisk.fingerprint === fp) {
         this.knowledgeIndex = fromDisk
         this.knowledgeIndexCacheDirty = false
         return fromDisk
@@ -606,7 +631,16 @@ export class SkillEngine {
     const index = this.ensureKnowledgeIndex()
     if (!index) return null
     try {
-      return toDistributionChannel(buildKnowledgeDistribution(index.docs))
+      if (this.knowledgeDistribution?.docs.deref() === index.docs) {
+        return JSON.parse(this.knowledgeDistribution.channel) as KnowledgeDistributionChannel
+      }
+      this.knowledgeDistribution = undefined
+      const channel = toDistributionChannel(buildKnowledgeDistribution(index.docs))
+      const encoded = JSON.stringify(channel)
+      if (2 * encoded.length <= KNOWLEDGE_SIMILARITY_CACHE_BYTES) {
+        this.knowledgeDistribution = { docs: new WeakRef(index.docs), channel: encoded }
+      }
+      return channel
     } catch (e) {
       console.warn("[skills] knowledge distribution failed; degraded:", e)
       return null
@@ -667,6 +701,7 @@ export class SkillEngine {
       }
 
       const core = buildKnowledgeGraph(index.docs, index.display, {
+        edgeCache: this.graphEdgeCache,
         llmLabels: opts?.llmLabels,
         llm: llm ? { groups: llm.groups, relations: llm.relations } : undefined,
         llmStale,
@@ -684,7 +719,7 @@ export class SkillEngine {
   /** #427：organize 输入快照（派生索引 docs；索引不可用 → []）。 */
   getKnowledgeDocsForOrganize(): KnowledgeIndexDoc[] {
     const index = this.ensureKnowledgeIndex()
-    return index ? index.docs : []
+    return index ? structuredClone(index.docs) : []
   }
 
   /** #427：graph_llm / graph_lock 区读取（organize 驱动取锁禁区用）。 */

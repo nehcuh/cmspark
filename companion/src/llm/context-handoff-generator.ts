@@ -13,6 +13,7 @@ import {
   formatHandoffForNotice,
   parseHandoffJson,
   sanitizeThreadHandoff,
+  scrubSecretPatterns,
   serializeHandoffForHash,
   type ThreadHandoff,
 } from "./context-handoff"
@@ -50,12 +51,7 @@ export function collectReasoningSlices(
         ? (m as { reasoning_content?: string }).reasoning_content!
         : ""
     if (!r.trim()) continue
-    let slice = r
-      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
-      .replace(
-        /\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._\-]+|-----BEGIN [A-Z ]+PRIVATE KEY-----)/gi,
-        "[redacted-secret]",
-      )
+    let slice = scrubSecretPatterns(r.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, ""))
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 800)

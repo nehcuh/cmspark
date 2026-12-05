@@ -785,7 +785,7 @@
     "type": "function",
     "function": {
       "name": "thread_recall",
-      "description": "Search the FULL on-disk history of the CURRENT conversation thread for relevant earlier turns (e.g. after context compaction dropped them from the model window). Same-thread only. Returns short redacted excerpts. Use a short keyword query (Chinese or English).",
+      "description": "Search retained messages in the current conversation thread with short keywords. Hits are ranked by relevance. In this result, larger source_order means a later user or assistant excerpt. Use the applicable original message_id and excerpt to answer once they resolve the question. Seek another clue only if evidence is missing or ambiguous. scan_limited indicates partial coverage.",
       "parameters": {
         "type": "object",
         "properties": {

@@ -209,6 +209,7 @@ const SENSITIVE_KEY_NAME_TEXT_RE =
 
 /** #370: exported for the free-text redactor (same family, same drift risk). */
 export { SENSITIVE_KEY_NAME_TEXT_RE }
+export const SENSITIVE_ASSIGNMENT_RE = new RegExp(`${SENSITIVE_KEY_RE.source}[A-Za-z0-9_.-]*["']?\\s*[:=]`, "i")
 
 /**
  * Gate 2: true when evaluate code reads a DOM/storage secret directly.
