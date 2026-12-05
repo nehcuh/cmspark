@@ -88,4 +88,3 @@ test("list ranks ties with localeCompare and resolves the first of colliding nam
   const collision = [{id:"a", name:"alias", title:"cats"}, {id:"alias", title:"dogs"}, {id:"third", title:"cats"}]
   assert.deepEqual(attachRelatedTitles(collision)[1].related, [{id:"third",title:"cats"}])
 })
-
