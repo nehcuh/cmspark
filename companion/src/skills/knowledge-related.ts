@@ -75,15 +75,62 @@ export function scorePreparedRelatedKnowledge(
   }
 }
 
-export function attachRelatedTitles<T extends RelatedKnowledgeInput>(
-  docs: T[],
-): Array<T & { related: Array<{ id: string; title: string }> }> {
+// Caps cover an instance's retained key and JSON result (at most two bytes per code unit).
+// Oversized collections still receive the complete, freshly calculated result.
+export const KNOWLEDGE_SIMILARITY_CACHE_MAX_DOCS = 256
+export const KNOWLEDGE_SIMILARITY_CACHE_BYTES = 512 * 1024
+
+type RelatedTitle = Pick<RelatedKnowledgeHit, "id" | "title">
+
+export class KnowledgeSimilarityCache<T> {
+  private entry?: { key: string; result: string }
+
+  get(docs: RelatedKnowledgeInput[], compute: () => T): T {
+    const key = this.key(docs)
+    if (this.entry && this.entry.key === key) return JSON.parse(this.entry.result) as T
+    this.entry = undefined
+    const value = compute()
+    if (key !== undefined) {
+      const result = JSON.stringify(value)
+      if (2 * (key.length + result.length) <= KNOWLEDGE_SIMILARITY_CACHE_BYTES) {
+        this.entry = { key, result }
+      }
+    }
+    return value
+  }
+
+  private key(docs: RelatedKnowledgeInput[]): string | undefined {
+    if (docs.length > KNOWLEDGE_SIMILARITY_CACHE_MAX_DOCS) return undefined
+    const rows: string[] = []
+    let length = 0
+    for (const { id, name, title, description, tags } of docs) {
+      // Per-row JSON preserves optional fields, tag boundaries and the original document order.
+      const row = JSON.stringify([id, name, title, description, tags])
+      length += row.length + 1
+      if (2 * length > KNOWLEDGE_SIMILARITY_CACHE_BYTES) return undefined
+      rows.push(row)
+    }
+    return rows.join("\n")
+  }
+}
+
+export type RelatedTitleCache = KnowledgeSimilarityCache<RelatedTitle[][]>
+
+function relatedTitles(docs: RelatedKnowledgeInput[]): RelatedTitle[][] {
   const prepared = docs.map(prepareRelatedKnowledge)
-  return docs.map((d) => {
+  return docs.map(d => {
     const id = d.id || d.name || ""
     const hits = id ? rankRelatedKnowledge(id, prepared, KNOWLEDGE_RELATED_LIMIT) : []
-    return { ...d, related: hits.map(({ id, title }) => ({ id, title })) }
+    return hits.map(({ id, title }) => ({ id, title }))
   })
+}
+
+export function attachRelatedTitles<T extends RelatedKnowledgeInput>(
+  docs: T[],
+  cache?: RelatedTitleCache,
+): Array<T & { related: RelatedTitle[] }> {
+  const hits = cache ? cache.get(docs, () => relatedTitles(docs)) : relatedTitles(docs)
+  return docs.map((d, index) => ({ ...d, related: hits[index] }))
 }
 
 export function findRelatedKnowledge(
