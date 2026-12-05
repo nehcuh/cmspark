@@ -45,7 +45,8 @@ test("one fork request survives a lost response; a new request makes a distinct 
   assert.equal(reopened.list().length, 3)
 })
 
-test("a correlated fork whose cutoff has expired never copies later messages", () => {
+test("an explicit fork cutoff cannot widen when it expires, with either client generation", () => {
+  assert.throws(() => manager.fork(sourceId, "trimmed-message"))
   assert.throws(() => manager.fork(sourceId, "trimmed-message", "fork", "current-click"))
   assert.equal(manager.list().length, 1)
 })

@@ -848,7 +848,9 @@ export class ThreadManager {
     const history = this.readThreadHistory(sourceId)
     if (!history.ok) throw new Error("Source thread history unavailable")
     const index = history.messages.findIndex(message => message.id === atMessage)
-    if (operationId && index < 0) throw new Error("Fork message no longer available")
+    // An explicit cutoff must still exist, including requests from older clients.
+    // Older whole-thread callers omit the message ID entirely.
+    if (index < 0 && (atMessage !== undefined || operationId)) throw new Error("Fork message no longer available")
     const prefix = index < 0 ? history.messages : history.messages.slice(0, index + 1)
     const thread = this.newThread(alias)
     const fields: Partial<Thread> = {}
