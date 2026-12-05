@@ -456,7 +456,8 @@ test('synthetic prebound store does not bypass actual workspace.set native-pick 
     const {ThreadManager,ts,repo}=await actualSeedStore(dir),workspace=path.join(dir,'workspace');fs.mkdirSync(workspace)
     const h=await import('../accept-acp-history-hosted-732.mjs');h.seedOwnedThread(ThreadManager,workspace)
     const load=(relative,req)=>{const file=path.join(repo,'companion/src',relative),output=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,m={exports:{}};new vm.Script(output,{filename:file}).runInNewContext({require:req,module:m,exports:m.exports,process,Buffer,Date});return m}
-    const projectDir=load('capability/project-dir.ts',id=>{if(id==='fs')return fs;if(id==='path')return path;if(id==='os')return os;throw Error('UNEXPECTED_PROJECT_DIR_IMPORT')}).exports
+    const projectDirPaths=load('capability/project-dir-paths.ts',id=>{if(id==='path'||id==='node:path')return path;throw Error('UNEXPECTED_PROJECT_DIR_PATHS_IMPORT')}).exports
+    const projectDir=load('capability/project-dir.ts',id=>{if(id==='fs')return fs;if(id==='path')return path;if(id==='os')return os;if(id==='./project-dir-paths')return projectDirPaths;throw Error('UNEXPECTED_PROJECT_DIR_IMPORT')}).exports
     let configReads=0
     const req=id=>{if(id==='fs')return fs;if(id==='path')return path;if(id==='os')return os;if(id==='./modules')return {requireModule(){throw Error('UNUSED_MODULE')}};if(id==='./project-dir')return projectDir;if(id==='../config')return {getConfig(){configReads++;return{project_directory:{default_root:workspace}}}};throw Error('UNEXPECTED_WORKSPACE_IMPORT')}
     const work=load('capability/workspace.ts',req),resolved=work.exports.resolveEffectiveWorkspaceRoot(null)
