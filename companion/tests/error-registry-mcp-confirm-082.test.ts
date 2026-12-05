@@ -97,8 +97,8 @@ test("Batch 082 Architecture Guard + Deletion Test negative checks", () => {
 
   // Negative 1: reintroducing recoverable: false on BOARD_HOST_INVALID fails
   const badBoard = boardSrc.replace(
-    'error_code: "BOARD_HOST_INVALID",\n        recoverable: true,',
-    'error_code: "BOARD_HOST_INVALID",\n        recoverable: false,',
+    /error_code: "BOARD_HOST_INVALID",\r?\n(\s*)recoverable: true,/,
+    'error_code: "BOARD_HOST_INVALID",\n$1recoverable: false,',
   )
   assert.ok(validateBoardErrorConsistency(badBoard).length > 0)
 

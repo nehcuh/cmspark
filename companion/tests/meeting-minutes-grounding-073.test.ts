@@ -218,7 +218,13 @@ test("Batch 073 Architecture Guard + Deletion Test negative checks", () => {
   assert.deepEqual(validateMinutesRecoveryArchitecture(panelSrc, minutesSrc, storeSrc), [])
 
   // Negative 1: omitting minutesRequestRef.current = null in watchdog must fail
-  assert.ok(validateMinutesRecoveryArchitecture(panelSrc.replace("minutesRequestRef.current = null\n      setPendingGenerate(false)", "setPendingGenerate(false)"), minutesSrc, storeSrc).length > 0)
+  assert.ok(
+    validateMinutesRecoveryArchitecture(
+      panelSrc.replace(/minutesRequestRef\.current = null\r?\n(\s*)setPendingGenerate\(false\)/, "$1setPendingGenerate(false)"),
+      minutesSrc,
+      storeSrc,
+    ).length > 0,
+  )
   // Negative 2: guarding contextWindow only for referenceNotes || evidence.length must fail
   assert.ok(validateMinutesRecoveryArchitecture(panelSrc, minutesSrc.replace("const contextWindow =", "if (referenceNotes || evidence.length) { const contextWindow ="), storeSrc).length > 0)
   // Negative 3: dropping generating recovery from reconcileStaleRecordings must fail
