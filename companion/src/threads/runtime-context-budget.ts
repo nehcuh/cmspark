@@ -1,12 +1,24 @@
 // Runtime context budget metadata on Thread index (not Digest / not Export).
 // Spec: settings-thread-compact-ux F-C4 · Wave B H1 handoff
 
+import { createHash } from "node:crypto"
 import {
   sanitizeThreadHandoff,
+  scrubSecretPatterns,
   type ThreadHandoff,
 } from "../llm/context-handoff"
 
 export type RuntimeContextBudgetMode = "m1" | "m2" | "h1"
+
+export type SummarySource = { count: number; sha256: string }
+
+/** Later appends preserve this prefix. Edits, eviction and forks invalidate it. */
+export function summarySource(messages: readonly object[], count = messages.length): SummarySource | undefined {
+  if (!Number.isSafeInteger(count) || count <= 0 || count > messages.length) return undefined
+  const hash = createHash("sha256")
+  for (let i = 0; i < count; i++) hash.update(JSON.stringify(messages[i])).update("\n")
+  return { count, sha256: hash.digest("hex") }
+}
 
 export interface RuntimeContextBudgetMeta {
   last_at: string
@@ -18,6 +30,7 @@ export interface RuntimeContextBudgetMeta {
   rolling_summary?: string
   summary_sha256?: string
   summary_bytes?: number
+  source?: SummarySource
   phase?: "pre_loop" | "mid_loop"
   /** H1 structured working memory (request path + chip). */
   handoff?: ThreadHandoff
@@ -44,8 +57,7 @@ export function sanitizeRuntimeContextBudget(raw: unknown): RuntimeContextBudget
     tokens_after,
   }
   if (typeof o.rolling_summary === "string" && o.rolling_summary.trim()) {
-    out.rolling_summary = o.rolling_summary
-      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "")
+    out.rolling_summary = scrubSecretPatterns(o.rolling_summary.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, ""))
       .trim()
       .slice(0, MAX_SUMMARY_CHARS)
   }
@@ -57,6 +69,13 @@ export function sanitizeRuntimeContextBudget(raw: unknown): RuntimeContextBudget
   }
   if (o.phase === "pre_loop" || o.phase === "mid_loop") {
     out.phase = o.phase
+  }
+  if (o.source && typeof o.source === "object") {
+    const source = o.source as Partial<SummarySource>
+    if (typeof source.count === "number" && Number.isSafeInteger(source.count) && source.count > 0 &&
+        typeof source.sha256 === "string" && /^[a-f0-9]{64}$/.test(source.sha256)) {
+      out.source = { count: source.count, sha256: source.sha256 }
+    }
   }
   if (o.handoff !== undefined && o.handoff !== null) {
     const h = sanitizeThreadHandoff(o.handoff)

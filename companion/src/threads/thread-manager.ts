@@ -16,6 +16,7 @@ import { redactSecrets, sanitizeTopicFolder } from "./distill"
 import { inspectThreadMessages } from "./thread-inspect"
 import {
   sanitizeRuntimeContextBudget,
+  summarySource,
   type RuntimeContextBudgetMeta,
 } from "./runtime-context-budget"
 import { sanitizeRunProgress, seedRunProgress, type RunProgress } from "./run-progress"
@@ -1596,6 +1597,26 @@ export class ThreadManager {
     return this.insertMessageAt(threadId, Number.MAX_SAFE_INTEGER, message)
   }
 
+  /** Clear derived UI data before replacing a source. A crash may discard a cache, never resurrect it. */
+  private invalidateChangedSummary(threadId: string, remaining: Message[]): void {
+    const thread = this.index.threads.find(t => t.id === threadId)
+    const meta = thread?.runtime_context_budget
+    if (!thread || !meta) return
+    if (meta.source && summarySource(remaining, meta.source.count)?.sha256 === meta.source.sha256) return
+    const previousProgress = thread.run_progress
+    thread.runtime_context_budget = null
+    if (thread.run_progress?.items.some(item => item.source === "seed")) {
+      thread.run_progress = { items: thread.run_progress.items.filter(item => item.source !== "seed") }
+    }
+    try {
+      this.saveIndex()
+    } catch (error) {
+      thread.runtime_context_budget = meta
+      thread.run_progress = previousProgress
+      throw error
+    }
+  }
+
   /** Insert a message at `index` (clamped to [0, length]). addMessage is append. */
   insertMessageAt(
     threadId: string,
@@ -1635,6 +1656,7 @@ export class ThreadManager {
       }
     }
 
+    if (!isAppend || dropped.length) this.invalidateChangedSummary(threadId, data.messages)
     atomicWriteJSON(filePath, data)
     if (dropped.length) deleteSidecarsForMessages(threadId, dropped)
 
@@ -1670,7 +1692,9 @@ export class ThreadManager {
       const raw = fs.readFileSync(filePath, "utf-8")
       const data = JSON.parse(raw)
       const msg = data.messages.find((m: Message) => m.id === messageId)
-      if (msg) Object.assign(msg, updates)
+      if (!msg) return
+      Object.assign(msg, updates)
+      this.invalidateChangedSummary(threadId, data.messages)
       atomicWriteJSON(filePath, data)
     } catch { /* ignore */ }
   }
@@ -1802,6 +1826,7 @@ export class ThreadManager {
       if (idx < 0) return false
       const removed = messages.slice(idx)
       data.messages = messages.slice(0, idx)
+      this.invalidateChangedSummary(threadId, data.messages)
       atomicWriteJSON(filePath, data)
       deleteSidecarsForMessages(threadId, removed)
       return true

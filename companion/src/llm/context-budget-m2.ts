@@ -2,6 +2,7 @@
 // Uses fixed system prompt + redacted transcript only (F-S5).
 
 import { llmExtract, type LlmExtractConfig } from "./llm-extract"
+import { scrubSecretPatterns } from "./context-handoff"
 import {
   M2_ROLLING_SUMMARY_SYSTEM,
   buildRedactedTranscript,
@@ -48,7 +49,7 @@ export async function generateRollingSummary(opts: {
       timeout: 45_000,
       signal: opts.signal,
     })
-    const cleaned = summary
+    const cleaned = scrubSecretPatterns(summary)
       .replace(/\r\n/g, "\n")
       .trim()
       .slice(0, 2000)

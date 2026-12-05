@@ -15,6 +15,7 @@ import type { SiteTarget } from "../site-context/target"
 import { wrapKnowledgeBlock } from "../skills/content-sanitizer"
 import { siteExperienceIdentity, isOwnedSiteExperience, readSiteExperienceEntries } from "../skills/site-experience-identity"
 import type { ThreadManager } from "../threads/thread-manager"
+import { summarySource, type SummarySource } from "../threads/runtime-context-budget"
 import type { RetrievedSource, SkillEngine } from "../skills/skill-engine"
 import type { HistoryStore } from "../history/store"
 import { getAllToolDefinitions, getToolDefinitions, getMcpMetaToolDefinitions, ToolDefinition } from "../bridge/tool-definitions"
@@ -50,7 +51,9 @@ import {
   applyContextBudget,
   shouldSummarizeCompaction,
   appendRecallHintToNotices,
+  buildOmitNotice,
   effectiveDroppedCount,
+  isOmitNotice,
   estimateTokens,
   estimateMessagesTokens,
   retainMidLoopRollingSummary,
@@ -661,6 +664,7 @@ export async function chatCreate(params: ChatCreateParams) {
   try {
   params.assertCurrentRun?.()
   const startingThread = threadManager.get(threadId)
+  if (startingThread?.trashed_at) throw new Error("请先从回收站恢复此对话")
   if (startingThread?.worker_released_at) throw new Error("子任务已回收，历史记录仍可查看")
   if (params.executionId && startingThread?.last_run_settled_execution_id === executionId) {
     throw Object.assign(new Error("worker execution was settled before adapter entry"), { name: "AbortError" })
@@ -1041,6 +1045,16 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
 
   // Build messages array (canonical OpenAI chat shape; providers convert wire format)
   const history = threadManager.getMessages(threadId)
+  let liveSummarySource: SummarySource | undefined
+  let summaryDroppedCount = 0
+  function sourceIsCurrent(source: SummarySource): boolean {
+    const active = threadManager.get(threadId)
+    if (!active || active.trashed_at) return false
+    return summarySource(threadManager.getMessages(threadId), source.count)?.sha256 === source.sha256
+  }
+  function omitExpiredSummary(rows: CanonicalChatMessage[]): CanonicalChatMessage[] {
+    return rows.map(row => isOmitNotice(row) ? buildOmitNotice(summaryDroppedCount) : row)
+  }
   let messages: CanonicalChatMessage[] = []
 
   if (systemPrompt) {
@@ -1158,6 +1172,11 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   const provider: typeof rawProvider = {
     streamChat: args => {
       params.assertCurrentRun?.()
+      if (liveSummarySource && !sourceIsCurrent(liveSummarySource)) {
+        messages = omitExpiredSummary(messages)
+        args = { ...args, messages: omitExpiredSummary(args.messages) }
+        liveSummarySource = undefined
+      }
       const declared = args.tools ?? []
       const active = deferredMcp ? activeMcpSchemas(args.messages, declared) : declared
       const input = estimateMessagesTokens(args.messages) + estimateTokens(JSON.stringify(active))
@@ -1276,15 +1295,23 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     messages = compact.messages
     const prevMeta = (() => {
       try {
-        return threadManager.get(threadId)?.runtime_context_budget
+        const prior = threadManager.get(threadId)?.runtime_context_budget
+        if (prior?.source && sourceIsCurrent(prior.source)) return prior
       } catch {
         return undefined
       }
     })()
 
-    const summary: CompactionSummary = shouldSummarizeCompaction(compact, m2Enabled, phase) && !signal?.aborted
-      ? await summarizeDroppedContext(compact, params.config, prevMeta?.handoff, signal, () => params.assertCurrentRun?.())
-      : { mode: "m1", messages }
+    const source = shouldSummarizeCompaction(compact, m2Enabled, phase) && !signal?.aborted
+      ? summarySource(history) : undefined
+    let summary: CompactionSummary = { mode: "m1", messages }
+    if (source) {
+      const generated = await summarizeDroppedContext(compact, params.config, prevMeta?.handoff, signal, () => {
+        params.assertCurrentRun?.()
+        if (!sourceIsCurrent(source)) throw new Error("Summary source changed")
+      })
+      if (generated.mode === "m1" || sourceIsCurrent(source)) summary = generated
+    }
 
     // S51 P0 / S52 N2 + Wave B: retain prior pre_loop H1/M2 on mid_loop **before** meta I/O.
     // mode "h1"|"m2" after re-attach = request carries prior notice (N7), not a new gen.
@@ -1304,6 +1331,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     const { mode, rollingSummary, summaryBytes } = retained
     const summarySha = retained.summarySha || null
     const handoff = retained.handoff && typeof retained.handoff === "object" ? retained.handoff as ThreadHandoff : null
+    if (liveSummarySource && !prevMeta && summary.mode === "m1") messages = omitExpiredSummary(messages)
+    liveSummarySource = mode === "m1" ? undefined : source ?? prevMeta?.source
+    summaryDroppedCount = droppedForMeta
     // Wave C: hint thread_recall only when tool is on the thread whitelist (or full surface)
     try {
       const allowRecall = threadManager.isToolAllowed(threadId, "thread_recall")
@@ -1329,6 +1359,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           summary_bytes: keepBytes || summaryBytes || undefined,
           phase,
           ...(handoff ? { handoff } : {}),
+          ...(liveSummarySource ? { source: liveSummarySource } : {}),
         },
       })
       if (updated) {
