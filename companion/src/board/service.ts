@@ -1190,6 +1190,15 @@ export async function collectWorkerHandback(
           f.provenance.message_id === task.source.message_id).slice(0, 16).map(f => ({ id: f.id, trust: f.trust }))
       }
       read.data.task_result = recordCooperationResult(tm, owner, task)
+      // Explicit recollection can release an exhausted timer budget. The daemon
+      // owns its follow-up object while collecting and advances it as one batch.
+      const followup = parent.fleet_followup
+      if (!opts.sourceStillCurrent && followup?.read_failures?.[version.id] &&
+          (!followup.executions?.[version.id] || followup.executions[version.id] === version.last_run_execution_id)) {
+        const failures = { ...followup.read_failures }
+        delete failures[version.id]
+        tm.update(parent.id, { fleet_followup: { ...followup, read_failures: failures } })
+      }
     }
   }
   return read

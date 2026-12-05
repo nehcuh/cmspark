@@ -13,6 +13,7 @@ import {
 
 const TASK_STATUS_LABELS: Record<string, string> = {
   queued: "排队中", running: "运行中", not_started: "尚未启动", needs_collection: "待回收结果",
+  collection_unavailable: "报告暂不可读，等待重收", collection_review: "报告待核对，可手动重新收取",
   completed: "已交还结果", partial: "部分结果", round_limit: "轮数已达上限", interrupted: "已中断",
   aborted: "已取消", error: "出错", failed: "未完成", security_halt: "安全阻断", circuit_breaker: "重复失败后停止", closed: "已回收",
 }
