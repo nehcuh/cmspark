@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import fs = require("node:fs")
 import os = require("node:os")
 import path = require("node:path")
-import { spawnSync } from "node:child_process"
+import { fork as forkProcess, spawnSync } from "node:child_process"
+import { once } from "node:events"
 import { afterEach, beforeEach, test } from "node:test"
 import { ThreadManager } from "../src/threads/thread-manager"
 import { spawnWorkerThread } from "../src/orchestrator/spawn"
@@ -180,4 +181,57 @@ test("approved dispatch survives restart without duplicating a child for the sam
   assert.ok(sibling.ok)
   assert.notEqual(sibling.worker.id, first.worker.id)
   assert.equal(reopened.list().length, 3)
+})
+
+test("two processes use the profile owner lock when replaying and creating sibling forks", { timeout: 30000 }, async t => {
+  const program = path.join(dir, "writer.cjs")
+  fs.writeFileSync(program, `
+    const { acquireLock, releaseLock } = require(process.argv[2])
+    const { ThreadManager } = require(process.argv[3])
+    const [lock, source, message, operation] = process.argv.slice(4)
+    async function start() {
+      if (!await acquireLock(lock)) {
+        process.send({ acquired: false }, () => process.disconnect())
+        return
+      }
+      process.once("message", () => { releaseLock(lock); process.disconnect() })
+      const manager = new ThreadManager()
+      manager.recoverPreparedThreads()
+      const result = manager.fork(source, message, "branch", operation)
+      process.send({ acquired: true, id: result.thread.id, replay: result.replay, count: manager.list().length })
+    }
+    start().catch(err => { console.error(err); process.exit(1) })
+  `)
+  const lock = process.platform === "win32" ? "\\\\.\\pipe\\cmspark-988-" + path.basename(dir) : path.join(dir, "owner.sock")
+  const tmPath = require.resolve("../src/threads/thread-manager")
+  const execArgv = tmPath.endsWith(".ts") ? ["--import", require.resolve("tsx")] : []
+  async function writer(operation: string) {
+    const proc = forkProcess(program, [require.resolve("../src/daemon"), tmPath, lock, sourceId, sourceMessage, operation],
+      { execArgv, stdio: ["ignore", "ignore", "inherit", "ipc"] })
+    t.after(() => { if (proc.exitCode === null && proc.signalCode === null) proc.kill() })
+    const exit = once(proc, "exit")
+    const info = await Promise.race([once(proc, "message").then(([msg]) => msg),
+      exit.then(([code]) => { throw new Error("writer exited before receipt: " + code) })])
+    async function release() {
+      proc.send("release")
+      const [code] = await exit
+      assert.equal(code, 0)
+    }
+    return { info, release, exit }
+  }
+  const owner = await writer("original")
+  assert.ok(owner.info.acquired)
+  const busy = await writer("sibling")
+  assert.deepEqual(busy.info, { acquired: false })
+  await busy.exit
+  await owner.release()
+  const replay = await writer("original")
+  assert.deepEqual(replay.info, { acquired: true, id: owner.info.id, replay: true, count: 2 })
+  await replay.release()
+  const sibling = await writer("sibling")
+  assert.equal(sibling.info.count, 3)
+  assert.notEqual(sibling.info.id, owner.info.id)
+  await sibling.release()
+  const rows = new ThreadManager().list()
+  assert.deepEqual(rows.map(row => row.id).sort(), [sourceId, owner.info.id, sibling.info.id].sort())
 })
