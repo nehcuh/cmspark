@@ -278,6 +278,9 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       }
       const r = spawnWorkerThread(threadManager, {
         parentThreadId: String(parentId),
+        dispatchIdentity: planned
+          ? ["plan", params.plan_id, params.plan_task_id, params.plan_task_attempt]
+          : ["approved", String(params.security_token)],
         roleLabel: params.role_label || params.roleLabel,
         alias: params.alias,
         roleAllow: Array.isArray(params.tool_allow) ? params.tool_allow : null,
@@ -498,6 +501,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         parentThreadId: String(parentId),
         goal: String(params.goal || params.task || ""),
         rawMembers: params.members,
+        approvalIdentity: String(params.security_token),
         userConfirmed: true,
         kickWorkerChat: execOpts?.kickWorkerChat,
       })
@@ -1379,7 +1383,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const q = typeof params.query === "string" ? params.query.trim() : ""
       if (!q) return { success: false, error: "query required", data: { error_code: "READ_QUERY_INPUT_INVALID" } }
       const {
-        searchAndRedact,
+        searchThreadArchive,
         RECALL_QUERY_MAX_LEN,
         clampMaxHits,
       } = await import("../threads/thread-recall")
@@ -1388,11 +1392,11 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       }
       const maxHits = clampMaxHits(params.max_hits)
       const msgs = threadManager.getMessages(tid) as any[]
-      const hits = searchAndRedact(msgs, q, maxHits)
+      const result = searchThreadArchive(msgs, q, maxHits)
       try {
         logger.info("thread.recall", {
           thread_id: tid,
-          hit_count: hits.length,
+          hit_count: result.hits.length,
           query_len: q.length,
         })
       } catch {
@@ -1401,8 +1405,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       return {
         success: true,
         data: {
-          hits,
-          total_scanned: msgs.length,
+          ...result,
           thread_id: tid,
         },
       }

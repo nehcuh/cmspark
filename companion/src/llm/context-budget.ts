@@ -332,7 +332,7 @@ function lastRealUserIndex(msgs: CanonicalChatMessage[]): number {
 const UNTRUSTED_WRAP_RE =
   /^(<untrusted-([A-Za-z0-9]+)(?:\s[^>]*)?>\n?)([\s\S]*)(\n?<\/untrusted-\2>)\s*$/
 
-function isSensitiveCompactToolName(name: string): boolean {
+export function isSensitiveCompactToolName(name: string): boolean {
   if (!name) return false
   if (COMPACT_SENSITIVE_COOKIE_TOOLS.has(name) || COMPACT_SENSITIVE_CODE_TOOLS.has(name)) return true
   return (
