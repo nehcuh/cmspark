@@ -52,6 +52,7 @@ import {
   appendRecallHintToNotices,
   effectiveDroppedCount,
   estimateTokens,
+  estimateMessagesTokens,
   retainMidLoopRollingSummary,
 } from "./context-budget"
 import { summarizeDroppedContext, type CompactionSummary } from "./context-compaction-summary"
@@ -1077,10 +1078,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   // L2: provider abstraction — openai SDK or Anthropic Messages fetch+SSE
   params.assertCurrentRun?.()
   const rawProvider = createProvider(config)
-  const provider: typeof rawProvider = params.assertCurrentRun ? {
-    streamChat: args => { params.assertCurrentRun!(); return rawProvider.streamChat(args) },
-    complete: args => { params.assertCurrentRun!(); return rawProvider.complete(args) },
-  } : rawProvider
+  let sentOutputTokens = outputMaxTokens
 
   // Native tools + dynamically aggregated MCP tools (mcp__<server>__<tool>).
   // Audit item 7: honor per-thread MCP selection.
@@ -1155,6 +1153,20 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       const definition = live.get(name)
       return definition && threadManager.isToolAllowed(threadId, name) ? [definition] : []
     })
+  }
+  // Bind every actual streaming attempt, including a reasoning retry and its extra instruction.
+  const provider: typeof rawProvider = {
+    streamChat: args => {
+      params.assertCurrentRun?.()
+      const declared = args.tools ?? []
+      const active = deferredMcp ? activeMcpSchemas(args.messages, declared) : declared
+      const input = estimateMessagesTokens(args.messages) + estimateTokens(JSON.stringify(active))
+      const room = contextWindow - input
+      if (room <= 0) throw new Error("context_length_exceeded: estimated messages and active tool schemas exhaust the context window")
+      sentOutputTokens = Math.min(args.max_tokens ?? outputMaxTokens, room)
+      return rawProvider.streamChat({ ...args, max_tokens: sentOutputTokens })
+    },
+    complete: args => { params.assertCurrentRun?.(); return rawProvider.complete(args) },
   }
   const offeredToolNames = new Set(tools.map((t) => t.function.name))
   if (!offeredToolNames.has("fleet_suggest_propose") || !offeredToolNames.has("spawn_worker")) fleetDispatchHint = ""
@@ -1767,11 +1779,12 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       // resets it too, but a text-only round never reaches that line.
       continuousFailures = 0
 
-      const generationLimit = classifyGenerationLimit(finishReason, {
+      const reportedLimit = classifyGenerationLimit(finishReason, {
         officialOpenAI,
-        sentTokens: outputMaxTokens,
+        sentTokens: sentOutputTokens,
         completionTokens: finalUsage?.completion_tokens,
       })
+      const generationLimit = reportedLimit && sentOutputTokens < outputMaxTokens ? "context_window" : reportedLimit
       logger.info("llm.usage", {
         ...usageRoute(config, threadId), kind: "chat", round, ...finalUsage,
         ...(finishReason ? { finish_reason: finishReason } : {}),

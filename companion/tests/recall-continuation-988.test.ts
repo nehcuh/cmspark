@@ -58,15 +58,15 @@ test("chatCreate returns real source evidence on the next model wire and restore
   const tm = seedThreadManagerForTests(), thread = tm.create("archive wire"), se = new SkillEngine()
   const quote = "冰蓝校样采用四孔。", key = "OWNED988"
   const source = tm.addMessage(thread.id, { thread_id: thread.id, role: "user", content: "纸样 ".repeat(1800) + key + quote })
-  const seen: Array<{ names: string[], body: string, total: number }> = []
-  const window = 16384
+  const seen: Array<{ names: string[], body: string, total: number, output: number }> = []
+  const window = 24576
   let request = "hit"
   const executed: string[] = []
   const native = createToolExecutor({ send() {} } as any)
   t.mock.method(OpenAIProvider.prototype, "streamChat", async function* (p: any) {
     const last = p.messages.at(-1)
     seen.push({ names: p.tools.map((t: CanonicalToolDefinition) => t.function.name),
-      body: last.role === "tool" ? last.content : "", total: estimateMessagesTokens(p.messages) + estimateTokens(JSON.stringify(p.tools)) + p.max_tokens })
+      body: last.role === "tool" ? last.content : "", output: p.max_tokens, total: estimateMessagesTokens(p.messages) + estimateTokens(JSON.stringify(p.tools)) + p.max_tokens })
     if (request === "restricted" && last.role === "tool" && p.tools.length === 1) {
       yield { type: "tool_call_delta", index: 0, id: "outside-subset", name: "list_tabs", arguments: "{}" }
       yield { type: "done", finish_reason: "tool_calls" }
@@ -75,13 +75,16 @@ test("chatCreate returns real source evidence on the next model wire and restore
       yield { type: "done", finish_reason: "tool_calls" }
     } else { yield { type: "token", text: "收到" }; yield { type: "done", finish_reason: "stop" } }
   })
-  const ask = (text: string) => chatCreate({ threadId: thread.id, message: text, skillIds: [], config: {
-    protocol: "openai", api_key: "owned", base_url: "http://127.0.0.1:9/v1", model_name: "owned", context_window: window, max_tokens: 4096,
-    context_compaction: "auto", context_compaction_m2: false, temperature: 0,
-  }, threadManager: tm, skillEngine: se, historyStore: { record() {} } as any, sendToExtension: () => {},
+  const errors: string[] = []
+  const ask = (text: string, contextWindow = window, compaction: "auto" | "off" = "auto") => chatCreate({ threadId: thread.id, message: text, skillIds: [], config: {
+    protocol: "openai", api_key: "owned", base_url: "http://127.0.0.1:9/v1", model_name: "owned", context_window: contextWindow, max_tokens: 4096,
+    context_compaction: compaction, context_compaction_m2: false, temperature: 0,
+  }, threadManager: tm, skillEngine: se, historyStore: { record() {} } as any, sendToExtension: msg => { if (msg.type === "chat.error") errors.push(String(msg.error)) },
     executeTool: (...args) => { executed.push(args[1]); return native(...args) } })
   await ask("取回原始纸样")
   assert.ok(seen[0].names.length > 1)
+  assert.ok(seen[0].total <= window && seen[0].output > 0 && seen[0].output < 4096)
+  assert.equal(seen[1].output, 4096)
   assert.deepEqual(seen[1].names, ["thread_recall"])
   assert.ok(seen[1].body.includes(source.id) && seen[1].body.includes(quote))
   assert.match(seen[1].body, /^<untrusted-/)
@@ -95,4 +98,16 @@ test("chatCreate returns real source evidence on the next model wire and restore
   request = "restricted"; await ask("再次回查原始纸样")
   assert.equal(executed.includes("list_tabs"), false)
   assert.deepEqual(seen[beforeRestricted + 1].names, ["thread_recall"])
+
+  request = "hit"
+  await ask("宽窗回查", 512_000)
+  assert.deepEqual(seen.at(-1)!.names, seen[0].names)
+  assert.equal(seen.at(-1)!.output, 4096)
+  assert.ok(seen.at(-1)!.body.includes(source.id))
+  const callsBeforeOverflow = seen.length
+  request = "fresh"
+  await ask("大".repeat(25000), 16000, "off")
+  assert.equal(seen.length, callsBeforeOverflow)
+  assert.match(errors.at(-1) || "", /上下文|context/)
+
 })
