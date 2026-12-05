@@ -65,7 +65,9 @@ async function spawn(c: Context, p: CooperationPlan, taskId: string) {
   return c.call("spawn_worker", { ...params, security_token: token })
 }
 async function finish(c: Context, workerId: string, terminal: string | null = null, content = "Report with source findings") {
-  c.tm.addMessage(workerId, { thread_id: workerId, role: "assistant", content })
+  const execution = c.tm.get(workerId)?.last_run_execution_id ?? workerId
+  c.tm.update(workerId, { last_run_execution_id: execution, last_run_settled_execution_id: execution })
+  c.tm.addMessage(workerId, { thread_id: workerId, role: "assistant", execution_thread_id: workerId, execution_id: execution, content })
   c.tm.update(workerId, { last_run_ended_at: new Date().toISOString(), last_run_terminal: terminal as any })
   const read = await c.call("collect_handback", { worker_id: workerId })
   assert.ok(read.data?.task_result, JSON.stringify(read))
@@ -163,8 +165,8 @@ test("#837 late follow-up checkpoints only the current planned attempt", async (
   armFleetFollowup(c.tm, c.parent.id, "timeout-execution", [oldWorker, workerId], {
     base_url: "http://localhost:9999", api_key: "test", model_name: "test", temperature: 0, context_window: 32000,
   })
-  c.tm.addMessage(oldWorker, { thread_id: oldWorker, role: "assistant", content: "superseded late result" })
-  c.tm.addMessage(workerId, { thread_id: workerId, role: "assistant", content: "current late result" })
+  c.tm.addMessage(oldWorker, { thread_id: oldWorker, role: "assistant", execution_thread_id: oldWorker, execution_id: c.tm.get(oldWorker)?.last_run_execution_id, content: "superseded late result" })
+  c.tm.addMessage(workerId, { thread_id: workerId, role: "assistant", execution_thread_id: workerId, execution_id: c.tm.get(workerId)?.last_run_execution_id, content: "current late result" })
   c.tm.update(workerId, { last_run_settled_execution_id: "new-attempt", last_run_ended_at: new Date().toISOString() })
   const collected: string[] = []
   await reconcileFleetFollowup(c.tm, { active, send: () => {}, assess: async () => undefined,
@@ -240,7 +242,7 @@ test("uncollected rerun cannot reuse an earlier accepted dependency", async () =
   await spawn(c, p, "a")
   const wid = c.kicks[0].threadId, first = await finish(c, wid)
   await review(c, p, "a", first)
-  c.tm.addMessage(wid, { thread_id: wid, role: "assistant", content: "new contradictory report" })
+  c.tm.addMessage(wid, { thread_id: wid, role: "assistant", execution_thread_id: wid, execution_id: c.tm.get(wid)?.last_run_execution_id, content: "new contradictory report" })
   c.tm.update(wid, { last_run_ended_at: "newer-uncollected-run", last_run_terminal: null })
   assert.equal((await spawn(c, p, "b")).success, false, "source no longer matches acceptance")
   assert.equal((await c.call("cooperation_status")).data.plan.tasks[0].accepted, false)

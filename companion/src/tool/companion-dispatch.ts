@@ -887,6 +887,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         workerId,
         callerThreadId: callerId ? String(callerId) : null,
         forceStructured: params.expect_structured === true,
+        signal: execOpts?.signal,
         resolveToolCall,
         isThreadLlmActive,
       })

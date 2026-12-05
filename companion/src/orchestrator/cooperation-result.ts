@@ -18,7 +18,7 @@ export type CooperationResult = {
   summary: string
   summary_kind: "extractive"
   summary_truncated: boolean
-  source: { thread_id: string; message_id?: string; session_id?: string; execution_id?: string; version: string; raw_chars: number; availability: "thread_history" | "session_lifetime" }
+  source: { thread_id: string; message_id?: string; session_id?: string; execution_id?: string; fingerprint?: string; version: string; raw_chars: number; availability: "thread_history" | "session_lifetime" }
   evidence: Array<{ id: string; trust: string }>
   artifacts: string[]
   missing: string[]
@@ -55,10 +55,11 @@ export function browserTaskResult(
     : opts.launchFailureKind && opts.launchFailureKind !== "retryable" ? "blocked"
     : opts.launchFailureKind ? "ready" : terminal ? "failed" : !worker.last_run_ended_at ? "ready"
     : read?.success !== true ? "failed" : data?.partial || !text.trim() ? "partial" : "completed"
-  const version = `${worker.last_run_ended_at ?? "not_started"}:${terminal ?? "normal"}:${!!worker.paused}:${data?.last_assistant?.id ?? "none"}${worker.last_run_execution_id ? `:${worker.last_run_execution_id}` : ""}`
+  const fingerprint = typeof data?.report_fingerprint === "string" ? data.report_fingerprint : undefined
+  const version = `${worker.last_run_ended_at ?? "not_started"}:${terminal ?? "normal"}:${!!worker.paused}:${data?.last_assistant?.id ?? "none"}${worker.last_run_execution_id ? `:${worker.last_run_execution_id}` : ""}${fingerprint ? `:${fingerprint}` : ""}`
   const task = result({ task_id: `browser:${worker.id}`, executor: "browser", owner_thread_id: worker.parent_thread_id ?? worker.id,
     run_id: worker.orchestrator_run_id ?? null, status, raw: text, summary: "",
-    source: { thread_id: worker.id, ...(data?.last_assistant?.id ? { message_id: data.last_assistant.id } : {}), ...(worker.last_run_execution_id ? { execution_id: worker.last_run_execution_id } : {}), version,
+    source: { thread_id: worker.id, ...(fingerprint ? { fingerprint } : {}), ...(data?.last_assistant?.id ? { message_id: data.last_assistant.id } : {}), ...(worker.last_run_execution_id ? { execution_id: worker.last_run_execution_id } : {}), version,
       raw_chars: text.length, availability: "thread_history" },
     evidence: Array.isArray(data?.facts) ? data.facts.slice(0, 16).map((f: any) => ({ id: String(f.id), trust: String(f.trust) })) : [],
     artifacts: [], missing: status === "completed" ? [] : [terminal || read?.error_code || (text.trim() ? status : "empty_report")],

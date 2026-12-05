@@ -81,8 +81,8 @@ test("real collection rejects ownership/run/liveness changes during a read witho
     for (const mode of ["owner", "run", "active"] as const) {
       const tm = new ThreadManager(), parent = tm.create("parent"), other = tm.create("other"), worker = tm.create("worker")
       tm.update(parent.id, { agent_role: "orchestrator", orchestrator_run_id: parent.id })
-      tm.update(worker.id, { agent_role: "worker", parent_thread_id: parent.id, orchestrator_run_id: parent.id, last_run_ended_at: "done", last_run_terminal: null })
-      tm.addMessage(worker.id, { role: "assistant", thread_id: worker.id, content: "completed report" })
+      tm.update(worker.id, { agent_role: "worker", parent_thread_id: parent.id, orchestrator_run_id: parent.id, last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id, last_run_ended_at: "done", last_run_terminal: null })
+      tm.addMessage(worker.id, { role: "assistant", execution_thread_id: worker.id, execution_id: worker.id, thread_id: worker.id, content: "completed report" })
       let active = false
       const pending = collectWorkerHandback(tm, { workerId: worker.id, callerThreadId: parent.id, isThreadLlmActive: () => active })
       if (mode === "owner") tm.update(worker.id, { parent_thread_id: other.id })
@@ -94,8 +94,8 @@ test("real collection rejects ownership/run/liveness changes during a read witho
     }
     const tm = new ThreadManager(), parent = tm.create("parent"), worker = tm.create("worker"), other = tm.create("other")
     tm.update(parent.id, { agent_role: "orchestrator", orchestrator_run_id: parent.id })
-    tm.update(worker.id, { agent_role: "worker", parent_thread_id: parent.id, orchestrator_run_id: parent.id, last_run_ended_at: "done", last_run_terminal: null })
-    tm.addMessage(worker.id, { role: "assistant", thread_id: worker.id, content: "report" })
+    tm.update(worker.id, { agent_role: "worker", parent_thread_id: parent.id, orchestrator_run_id: parent.id, last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id, last_run_ended_at: "done", last_run_terminal: null })
+    tm.addMessage(worker.id, { role: "assistant", execution_thread_id: worker.id, execution_id: worker.id, thread_id: worker.id, content: "report" })
     const reports = await superviseFleet({ tm, parentId: parent.id, isActive: () => false,
       collect: id => {
         const pending = collectWorkerHandback(tm, { workerId: id, callerThreadId: parent.id, isThreadLlmActive: () => false })
