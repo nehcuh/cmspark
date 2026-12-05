@@ -3,7 +3,7 @@
 //       docs/superpowers/specs/2026-09-06-knowledge-graph-small-corpus-design.md
 // ADR: docs/adr/028-knowledge-graph-view-exemption-extension.md
 //
-// 纯派生、只读、可丢可重建（spec §2）：节点/边每次从派生索引现算，边不落盘。
+// 纯派生、只读、可丢可重建（spec §2）：节点来自本次索引，边可在引擎内复用且不落盘。
 // 聚类与分组键复用 knowledge-clusters（唯一算法点）；相关度复用
 // knowledge-related 的 scoreRelatedKnowledge（唯一计算点，只放宽取边参数）。
 // #427：图谱画布闸与聚类闸解绑（MIN_DOCS=1）；2–19 走 LLM lane（organize
@@ -24,7 +24,7 @@ import {
   type KnowledgeGraphLockSection,
   type KnowledgeIndexDoc,
 } from "./knowledge-clusters"
-import { prepareRelatedKnowledge, scorePreparedRelatedKnowledge } from "./knowledge-related"
+import { prepareRelatedKnowledge, scorePreparedRelatedKnowledge, type KnowledgeSimilarityCache } from "./knowledge-related"
 import { redactSecrets } from "../threads/distill"
 
 // --- 常数表（spec §6 / #427 spec §8；可测可调，不要藏） ---
@@ -136,6 +136,7 @@ export function buildKnowledgeGraph(
   display?: Record<string, KnowledgeGraphLabelEntry>,
   opts?: {
     llmLabels?: boolean
+    edgeCache?: KnowledgeSimilarityCache<KnowledgeGraphEdge[]>
     /** #427 LLM lane 缓存产物（引擎侧已按现存 docs 剪枝）。 */
     llm?: { groups: KnowledgeGraphGroupEntry[]; relations: KnowledgeGraphRelationEntry[] }
     llmStale?: boolean
@@ -201,7 +202,9 @@ export function buildKnowledgeGraph(
       folder: d.folder,
     }))
 
-  const edges = buildKnowledgeGraphEdges(selected)
+  const edges = opts?.edgeCache
+    ? opts.edgeCache.get(selected, () => buildKnowledgeGraphEdges(selected))
+    : buildKnowledgeGraphEdges(selected)
 
   const labels: Record<string, KnowledgeGraphLabel> = {}
   const labelTargets: KnowledgeGraphLabelTarget[] = []

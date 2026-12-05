@@ -89,3 +89,55 @@ test("real list handler keeps projected fields live across edits, explicit refre
   } finally {rmSync(root,{recursive:true,force:true})}
 })
 
+
+// The selected set is chosen after applying the graph's cap and title/id ordering.
+test("only graph edges are reused across labels, locks, corpus thresholds and edits", async () => {
+  const { buildKnowledgeGraph } = await import("../src/skills/knowledge-graph")
+  type Edge = import("../src/skills/knowledge-graph").KnowledgeGraphEdge
+  type Doc = import("../src/skills/knowledge-clusters").KnowledgeIndexDoc
+  let builds = 0
+  class CountingEdges extends KnowledgeSimilarityCache<Edge[]> {
+    override get(docs: Doc[], compute: () => Edge[]): Edge[] {
+      return super.get(docs, () => { builds++; return compute() })
+    }
+  }
+  const cache = new CountingEdges()
+  const doc = (i: number): Doc => ({
+    id: "id-" + i, name: "name-" + i, title: "T" + String(i).padStart(3,"0"),
+    tags: ["shared","tag" + i%3], description:"sample", folder:"", bucket:"global", vec:{shared:1},
+  })
+  const rows = Array.from({length:201}, (_,i) => doc(i))
+  function check(n: number, opts?: Parameters<typeof buildKnowledgeGraph>[2]) {
+    const subset = rows.slice(0,n)
+    const display = {"c:id-0":{name:"人工标签"}}
+    const frame = buildKnowledgeGraph(subset,display,{...opts,edgeCache:cache})
+    assert.deepEqual(frame,buildKnowledgeGraph(subset,display,opts))
+    return frame
+  }
+  const first = check(19)
+  first.edges[0].score = -1
+  for (let i=0;i<9;i++) check(19)
+  const llm = {groups:[{ids:["id-0","id-1"],name:"整理"}],relations:[{a:"id-0",b:"id-1",reason:"凭据",confidence:0.7}]}
+  check(19,{llm,lock:{groups:[{ids:["id-1","id-2"],name:"锁定"}]}})
+  assert.equal(builds,1)
+  check(20)
+  check(20,{llmLabels:true})
+  assert.equal(builds,2)
+  check(200)
+  assert.equal(builds,3)
+  // 201st title sorts after the cap: only the status/truncated fields change.
+  const truncated = check(201)
+  assert.ok(truncated.truncated)
+  assert.equal(builds,3)
+  rows[200].title="A enters cap"
+  check(201)
+  assert.equal(builds,4)
+  rows[0].description="different score input"
+  check(201)
+  assert.equal(builds,5)
+  rows[0].folder="current-folder"
+  rows[0].vec={changed:1}
+  check(201)
+  assert.equal(builds,5)
+})
+

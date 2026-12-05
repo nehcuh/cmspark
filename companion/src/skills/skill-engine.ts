@@ -63,6 +63,7 @@ import {
   pruneGraphLlmSection,
   pruneGraphLock,
   type KnowledgeGraphCore,
+  type KnowledgeGraphEdge,
 } from "./knowledge-graph"
 
 export const KNOWLEDGE_BODY_WIRE_CAP = 512 * 1024
@@ -358,6 +359,7 @@ export class SkillEngine {
   private knowledgeIndexCacheDirty = false
   private refreshChangedIndexInputs = false
   readonly relatedTitleCache: RelatedTitleCache = new KnowledgeSimilarityCache()
+  private graphEdgeCache = new KnowledgeSimilarityCache<KnowledgeGraphEdge[]>()
   private knowledgeDistribution?: { docs: WeakRef<KnowledgeIndexDoc[]>; channel: string }
   /** 防抖重建定时器（single-flight：重建是同步的，防抖窗口合并连续触发）。 */
   private knowledgeIndexTimer: ReturnType<typeof setTimeout> | null = null
@@ -693,6 +695,7 @@ export class SkillEngine {
       }
 
       const core = buildKnowledgeGraph(index.docs, index.display, {
+        edgeCache: this.graphEdgeCache,
         llmLabels: opts?.llmLabels,
         llm: llm ? { groups: llm.groups, relations: llm.relations } : undefined,
         llmStale,
