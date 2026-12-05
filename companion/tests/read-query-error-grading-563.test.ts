@@ -33,7 +33,7 @@ const code=one(adapter,n=>ts.isVariableDeclaration(n)&&n.name.getText(adapter)==
 const level=one(adapter,n=>ts.isVariableDeclaration(n)&&n.name.getText(adapter)==="errorLevel"&&!!n.initializer?.getText(adapter).includes("classifyError(toolResult.error"))
 const halt=one(adapter,n=>ts.isIfStatement(n)&&n.expression.getText(adapter)==='errorLevel === "security" || errorLevel === "non_recoverable"')as ts.IfStatement
 const consume=compile(`const ${code.getText(adapter)};const ${level.getText(adapter)};return{classCode,errorLevel,stop:${halt.expression.getText(adapter)}}`,"toolResult","toolName","classifyError")
-const emptyThreads={list:()=>[],getMessages:()=>[]},emptyKnowledge={listKnowledge:()=>[]}
+const emptyThreads={list:()=>[],readThreadHistory:()=>({ok:true,messages:[]})},emptyKnowledge={listKnowledge:()=>[]}
 async function produce(tool:string,params:Record<string,unknown>){const logs:unknown[]=[];const value=await actualCase(tool)(params,emptyThreads,emptyKnowledge,{info:(...args:unknown[])=>logs.push(args)});assert.equal(JSON.stringify(logs).includes(queryMarker),false,"Query text must not enter host logs");return JSON.parse(JSON.stringify(value))}
 for(const tool of["thread_recall","search_threads","search_knowledge"])for(const [label,query]of[["empty",""],["space"," "],["unicode","\t\r\n\u3000"],["missing",undefined],["null",null]]as const){
  test(`#563 ${tool} ${label} query actual refusal remains model-repairable`,async()=>{

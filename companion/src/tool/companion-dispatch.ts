@@ -1392,8 +1392,9 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         return { success: false, error: `query too long (max ${RECALL_QUERY_MAX_LEN})`, data: { error_code: "READ_QUERY_INPUT_INVALID" } }
       }
       const maxHits = clampMaxHits(params.max_hits)
-      const msgs = threadManager.getMessages(tid) as any[]
-      const result = searchThreadArchive(msgs, q, maxHits)
+      const history = threadManager.readThreadHistory(tid)
+      if (!history.ok) return { success: false, error: "Source thread history unavailable" }
+      const result = searchThreadArchive(history.messages, q, maxHits)
       try {
         logger.info("thread.recall", {
           thread_id: tid,

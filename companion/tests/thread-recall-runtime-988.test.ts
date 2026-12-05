@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -12,6 +12,15 @@ test("chat's normal local tool executor binds scope, reports partial coverage, a
     const { seedThreadManagerForTests, createToolExecutor } = await import("../src/server")
     const tm = seedThreadManagerForTests()
     const mine = tm.create("owned chat"), other = tm.create("other chat")
+    const empty = tm.create("empty archive")
+    const archiveRead = createToolExecutor({ send() {} } as any)
+    const readEmpty = () => archiveRead("owned-read", "thread_recall", { __thread_id: empty.id, query: "local marker" })
+    assert.deepEqual((await readEmpty()).data.hits, [])
+    writeFileSync(join(root, "threads", empty.id + ".json"), "{invalid")
+    const unavailable = await readEmpty()
+    assert.equal(unavailable.success, false)
+    assert.equal(unavailable.error, "Source thread history unavailable")
+    assert.equal(unavailable.data?.hits, undefined)
     tm.addMessage(other.id, { role: "user", thread_id: other.id, content: "[foreign] CEDAR ONLY IN ANOTHER THREAD" })
     tm.addMessage(mine.id, { role: "user", thread_id: mine.id, content: "x".repeat(4600) + " CEDAR 更正为周一。" })
     const execute = createToolExecutor({ send() {} } as any)

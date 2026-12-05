@@ -23,6 +23,8 @@ export const RECALL_SCAN_TOTAL = 1_048_576
 export type RecallHit = {
   message_id?: string
   role: string
+  /** Among returned conversation excerpts only. Larger means later in this result. */
+  source_order?: number
   score: number
   excerpt: string
   /** UTF-16 offsets in the redacted searchable text. */
@@ -233,14 +235,18 @@ export function searchThreadArchive(messages: RecallSourceMessage[], query: stri
     candidates.sort((a, b) => b.score - a.score || b.index - a.index)
     let room = RECALL_TOTAL_CHARS
     const cap = clampMaxHits(maxHits)
+    const ordered: { index: number; hit: RecallHit }[] = []
     for (const candidate of candidates) {
       if (hits.length >= cap || room < 40) break
       const window = excerptAround(candidate.text, candidate.at, candidate.width, Math.min(RECALL_PER_HIT_CHARS, room))
       if (!window) continue
       const m = messages[candidate.index]
-      hits.push({ message_id: m.id, role: m.role, score: candidate.score, ...window })
+      const hit = { message_id: m.id, role: m.role, score: candidate.score, ...window }
+      hits.push(hit)
+      if (m.role === "user" || m.role === "assistant") ordered.push({ index: candidate.index, hit })
       room -= window.excerpt.length
     }
+    ordered.sort((a, b) => a.index - b.index).forEach(({ hit }, index) => { hit.source_order = index + 1 })
   }
   return { hits, total_scanned: totalScanned, scan_limited: limited }
 }
