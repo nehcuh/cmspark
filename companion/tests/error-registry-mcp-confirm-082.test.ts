@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as path from "node:path"
-import { ERROR_CODE_LEVELS } from "../src/security"
+import { classifyError, ERROR_CODE_LEVELS } from "../src/security"
 import { buildMcpConfirmationDenialResult } from "../src/mcp/dispatch"
 
 function repoPath(...parts: string[]): string {
@@ -11,6 +11,28 @@ function repoPath(...parts: string[]): string {
   if (fs.existsSync(direct)) return direct
   return path.join(cwd, "..", ...parts)
 }
+
+test("Batch 082/086: 7 composite codes resist substring downgrade and PATH_ESCAPE stays recoverable", () => {
+  const compositeNonRecoverable = [
+    "EMERGENCY_STOP_UNAVAILABLE",
+    "OUTBOUND_CONFIRM_REQUIRED",
+    "ORCHESTRATOR_GATE_ERROR",
+    "SETTINGS_REQUIRED",
+    "SPAWN_INTENT_FAILED",
+    "SPAWN_BRIEF_FAILED",
+    "SPAWN_PACK_FAILED",
+  ] as const
+  for (const code of compositeNonRecoverable) {
+    assert.equal(ERROR_CODE_LEVELS.get(code), "non_recoverable", `${code} must be explicitly non_recoverable`)
+    assert.equal(
+      classifyError("nested helper not found / element_not_found / timeout", { error_code: code }),
+      "non_recoverable",
+      `${code} must not be downgraded to recoverable by nested diagnostic substrings`,
+    )
+  }
+  assert.equal(ERROR_CODE_LEVELS.get("PATH_ESCAPE"), "recoverable")
+  assert.equal(classifyError("PATH_ESCAPE: outside sandbox", { error_code: "PATH_ESCAPE" }), "recoverable")
+})
 
 test("Batch 082 (G-035): buildMcpConfirmationDenialResult normalizes reasons consistently", () => {
   const denied = buildMcpConfirmationDenialResult({

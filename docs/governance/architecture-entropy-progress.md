@@ -6,7 +6,7 @@ GitHub: #935
 
 - 既往基线：`48abbdf9`（069/070）；本轮基线：`95729fe2`（v1.14.6）并已合并同步 `origin/main` `38729459`（#986，v1.15.0）；隔离分支：`chore/architecture-governance-071`。
 - 既有治理：保留 001–070 批及 #962–#986 结果，不重建已有 conversation-stream、active-runs、生成投影、版本 SoT、fast-gate 和依赖环门。
-- 当前批次：071–085（前 15 项）全部完成并已合并同步 `origin/main` `38729459`（#986，v1.15.0）；已完成 3 轮独立审查（071–074、075–079、080–085）并全部完成修复闭环、3 路新会话 Agent 实测 100% 命中权威实现与门禁；Chrome 扩展全量测试 2,201/2,201 通过，Companion 治理与关联回归 349/349 通过，`fast-gate.sh`（0 环 / 1.15.0 / 58 文件洁净门）与两端生产构建全绿；全仓非生成重复函数组由 32 降至 15（-53%，余项均为已登记的刻意隔离边界）。
+- 当前批次：071–086 全部完成（前 15 项 + `#986` 合并加固 + 全部待确认项按最佳实践与用户体验闭环处理）；已完成 3 轮独立审查与 3 路新会话 Agent 实测（100% 命中）；Chrome 扩展全量测试 2,202/2,202 通过，Companion `#563`/治理回归全绿，`fast-gate.sh`（0 环 / 1.15.0 / 82 文件洁净门）与两端生产构建全绿；全仓非生成重复函数组由 32 降至 15（-53%）。
 - 连续无收益批次：0/3。
 
 ## 已完成
@@ -33,6 +33,17 @@ Windows 150% 缩放下捕获到一次鼠标抬起与最后送达的移动事件�
 - 确认 OrbStack 可用于 Linux 验证，但不替代 Windows/macOS 原生验收。
 
 ## 每批记录
+
+### 086 待确认项按最佳实践与用户体验全部确认与处理
+
+状态：已完成并验证，独立提交于 `chore/architecture-governance-071`。
+
+决策与实现：
+
+- **7 个 `#563` 复合错误码显式登记 + `PATH_ESCAPE` 锁定**：在 `companion/src/security.ts` 将 `EMERGENCY_STOP_UNAVAILABLE`、`OUTBOUND_CONFIRM_REQUIRED`、`ORCHESTRATOR_GATE_ERROR`、`SETTINGS_REQUIRED`、`SPAWN_INTENT_FAILED`、`SPAWN_BRIEF_FAILED`、`SPAWN_PACK_FAILED` 全部显式登记为 `"non_recoverable"`（`ERROR_CODE_LEVELS` `170 → 177`，原 `DEFAULT_NON_RECOVERABLE_CODES` 59 条不动），彻底杜绝嵌套诊断/模块名含 `"not found"` / `"timeout"` 导致安全急停或配置缺口被静默降级为可重试；`PATH_ESCAPE` 正式确认锁定为 `"recoverable"`（路径沙箱本身 fail-closed 拦截越界，反馈给模型在同回合修正路径误写比整轮 `security_halt` 体验更佳，且受 `same-tool-guard` 熔断保护）。
+- **`release-guard.sh` strict 模式构建源目录 untracked 拦截 & Release 资产节奏确认**：`scripts/release-guard.sh` 在 `CMSPARK_RELEASE_STRICT=1` 下额外拦截 `companion/src`、`chrome-extension/src`、`scripts` 内的未跟踪源文件（防 stray 文件被误编入正式包），同时保留仓库根部/本地非 strict 草稿豁免（如 `.alma/`）；`release.yml` 保持 3 主平台快速发布门，6 平台扩展安装器保留在共用 `fast-gate.sh` preflight 的 `build-installers.yml`，避免慢/抖 runner 阻塞紧急发版。
+- **工作台麦克风会议默认 `save_recording: true` 与 Mini 对齐 & Windows SAPI / `run_id` 确认关闭**：`MeetingPanel.tsx` 与 `meeting-panel-continuous.ts` 对 `purpose === "meeting" && !desktopInput` 默认传 `save_recording: true`（在本地会议目录保存可回放 WAV，与 Mini 会议及工作台桌面录屏一致；`transcribe` 保持仅转写、不存盘）；Windows SAPI（`#259`）已用于短听写兜底，批处理 SAPI 不引入连续实时会议；公开聊天协议保持现有 `active-runs.ts` `generations` + `drainThreadOnSupersede` + `shouldApplyStreamEvent` 防串流契约，不破坏性新增外部 wire `run_id`。
+- **UI 视觉洁净门第二波棘轮（58 → 82 文件）**：清理 11 个低违规组件（含 `MeetingPanel.tsx`、`ThreadList.tsx`、`ToastHost.tsx`、`VoiceMicButton.tsx`、`AtThreadPopover.tsx`、`LoopStatusRow.tsx`、`ContextPanelBody.tsx`、`McpServerForm.tsx`、`UserEnvSection.tsx`、`NetSecSettingsSection.tsx`、`OutboundMcpSettingsSection.tsx`）共 22 处原始色值/死回退/`9px` 字号至语义 `tokens.*` 与 `10px`，连同 13 个已洁净组件（`personal-workspace/*`、`components/ui/*` 等）一并纳入 `check-sidepanel-raw-colors.mjs` `SCOPE`，锁定 **82** 个洁净侧栏文件（仅余 15 个存量重型遗留面板按“改到即顺手清理”渐进迁移）。
 
 ### 终审闭环与 3 路新会话 Agent 实测（080–085 独立审查 #3 + 全量验证）
 
@@ -476,13 +487,7 @@ exit=1
 
 ## 待确认
 
-- 是否让 Release 自动等待并上传六平台全部资产；先实现可验证资产图，不贸然改变发布时机。
-- release-guard 对 untracked 构建输入的白名单策略。
-- 公开聊天协议增加 run/generation ID 的字段形状与旧兼容删除版本。
-- `PATH_ESCAPE` 是否从 `recoverable` 升级为 `non_recoverable`（涉及已有对外错误语义与回归断言）。
-- `#563` 锁定的 7 个复合错误码（`SPAWN_INTENT_FAILED`/`SPAWN_BRIEF_FAILED`/`SPAWN_PACK_FAILED`/`SETTINGS_REQUIRED`/`ORCHESTRATOR_GATE_ERROR`/`OUTBOUND_CONFIRM_REQUIRED`/`EMERGENCY_STOP_UNAVAILABLE`）是否纳入 `ERROR_CODE_LEVELS`（涉及 10+ 处 `ERROR_CODE_LEVELS.size === 170` 契约断言与外部行为分级决策）。
-- Workbench 麦克风会议是否默认开启 `save_recording: true` 及 Windows SAPI 支持（涉及用户可见产品行为变更）。
-- 任何删功能、数据迁移、新依赖或新技术方案。
+无悬而未决的待确认项（上述全部 6 类决策已于第 086 批按最佳实践与用户体验完成确认、实现与文档归档）。仅保留既定发布后流程项：发起 PR/CI/合并发布，并在发布后清理特性分支。
 
 ## 最终交付核对
 

@@ -62,7 +62,7 @@ export function VoiceMicButton(props: {
           height: 34,
           borderRadius: tokens.radiusMd,
           border: active ? `1px solid ${tokens.danger}` : "none",
-          background: active ? "rgba(220, 38, 38, 0.12)" : "transparent",
+          background: active ? tokens.dangerSurface : "transparent",
           color: disabled
             ? tokens.textMuted
             : active
@@ -98,7 +98,7 @@ export function VoiceMicButton(props: {
             position: "absolute",
             right: -2,
             bottom: -4,
-            fontSize: 9,
+            fontSize: 10,
             lineHeight: 1,
             fontVariantNumeric: "tabular-nums",
             color: tokens.danger,

@@ -1025,6 +1025,7 @@ export function MeetingPanel(props: {
       return owner.syncing
     }
     owner.actor = createPanelMeetingCapture({ meetingId: id, modelId: activeModelId, lang: liveLang, speaker, liveAsr,
+      saveRecording: props.purpose === "meeting" && !desktopInput,
       desktop: desktopInput ? {
         select: (signal, store) => chooseDesktopMeetingInput(signal, includeMicrophone, desktopSource, choose => {
           if (!current()) return
@@ -2385,13 +2386,13 @@ export function MeetingPanel(props: {
             })
           }} style={btnStyle(false)}>{enablingLocal ? "正在启用…" : "启用本机转写"}</button>}
         {softCapHint && capturing && (
-          <span style={{ fontSize: 11, color: "#b8860b" }}>
+          <span style={{ fontSize: 11, color: tokens.warning }}>
             已超过 {Math.round(MEETING_LIVE_SOFT_CAP_MS / 60_000)} 分钟软提示（硬上限{" "}
             {Math.round(MEETING_LIVE_HARD_CAP_MS / 60_000)} 分钟）
           </span>
         )}
         {state.dictationCaptureActive && !capturing && (
-          <span style={{ fontSize: 11, color: "#c44" }}>听写占用中</span>
+          <span style={{ fontSize: 11, color: tokens.danger }}>听写占用中</span>
         )}
       </div>
 
@@ -2837,7 +2838,7 @@ export function MeetingPanel(props: {
               padding: "8px 10px",
               borderRadius: 8,
               background: tokens.accentSoft,
-              border: `1px solid rgba(79, 70, 229, 0.16)`,
+              border: `1px solid ${tokens.accentBorderSoft}`,
               fontSize: 13,
               color: tokens.accentText,
               lineHeight: 1.45,
@@ -2894,7 +2895,7 @@ export function MeetingPanel(props: {
         <p role="status" data-testid="meeting-no-visual-evidence">本场没有画面证据，纪要仅为文字；录制视频时保留画面要点并完成画面分析后可图文混排。</p>}
 
       {error && (
-        <div style={{ color: "#c44", fontSize: 12 }} role="alert">
+        <div style={{ color: tokens.danger, fontSize: 12 }} role="alert">
           {error}
           {failedGenerationMeeting && failedGenerationMeeting === meetingId && <button type="button" disabled={busy} onClick={() => {
             setBusy(true)

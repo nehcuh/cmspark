@@ -206,7 +206,7 @@ function calcPopoverStyle(anchorEl: HTMLElement | null): React.CSSProperties {
     background: tokens.bgElevated,
     border: `1px solid ${tokens.border}`,
     borderRadius: 8,
-    boxShadow: "0 8px 24px rgba(15,23,42,0.12)",
+    boxShadow: tokens.shadowLg,
     fontFamily: tokens.font,
   }
   if (!anchorEl) {

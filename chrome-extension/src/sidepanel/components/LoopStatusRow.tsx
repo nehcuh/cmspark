@@ -490,7 +490,7 @@ const styles: Record<string, CSSProperties> = {
     flex: "0 0 auto",
     border: "none",
     background: tokens.accent,
-    color: "#ffffff",
+    color: tokens.userBubbleText,
     borderRadius: tokens.radiusSm,
     padding: "4px 10px",
     fontSize: 11,

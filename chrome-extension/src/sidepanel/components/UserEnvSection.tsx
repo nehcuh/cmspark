@@ -74,7 +74,7 @@ const chipStyle: CSSProperties = {
 const overlayStyle: CSSProperties = {
   position: "fixed",
   inset: 0,
-  background: "rgba(0,0,0,0.35)",
+  background: tokens.scrimStrong,
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
@@ -87,7 +87,7 @@ const panelStyle: CSSProperties = {
   background: tokens.bgElevated,
   borderRadius: 10,
   padding: 16,
-  boxShadow: "0 8px 28px rgba(0,0,0,0.18)",
+  boxShadow: tokens.shadowLg,
 }
 
 export function UserEnvSection({ active = true, onFooterSave }: { active?: boolean; onFooterSave?: (control: { dirty: boolean; busy: boolean; save: () => void; error?: string } | null) => void }) {

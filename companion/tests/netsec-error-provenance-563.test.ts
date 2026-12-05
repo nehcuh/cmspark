@@ -105,7 +105,7 @@ test("#563 missing task auth / internal blank stay generic; per-task target refu
   }
 })
 test("#563 actual Settings install pointers and management refusal unchanged", async () => {
-  for (const [reason, more, level] of [["module_disabled", { moduleEnabled: false }, "recoverable"],
+  for (const [reason, more, level] of [["module_disabled", { moduleEnabled: false }, "non_recoverable"],
     ["allowlist_empty", { allowlist: [] }, "non_recoverable"]] as const) {
     const { s, wire, code } = receipt("owned.test", more); assert.equal((s as any).reason, reason)
     assert.equal(code, "SETTINGS_REQUIRED"); assert.equal(wire.data.reason, reason)
@@ -205,7 +205,7 @@ test("#563 task-auth matching target remains admitted; unknown refusal stays gen
   const wire = JSON.parse(JSON.stringify(envelope({ ok: false, error: "timeout", reason: "OWNED_UNKNOWN" }, settings.settingsRequiredResult)))
   assert.equal(readCode(wire), "NETSEC_SCOPE_DENIED")
   assert.equal(sec.classifyError(wire.error, { error_code: readCode(wire) }), "recoverable")
-  assert.equal(sec.ERROR_CODE_LEVELS.size, 170); assert.equal(sec.ERROR_CODE_LEVELS.get("MCP_EDIT_MATCH_NOT_FOUND"), "recoverable")
+  assert.equal(sec.ERROR_CODE_LEVELS.size, 177); assert.equal(sec.ERROR_CODE_LEVELS.get("MCP_EDIT_MATCH_NOT_FOUND"), "recoverable")
   assert.equal(sec.DEFAULT_NON_RECOVERABLE_CODES.length, 59)
   assert.deepEqual(effects, { process: 0, network: 0, token: 0 })
 })

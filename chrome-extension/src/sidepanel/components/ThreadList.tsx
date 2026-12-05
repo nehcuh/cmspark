@@ -2274,7 +2274,7 @@ const styles: Record<string, React.CSSProperties> = {
     userSelect: "none",
   },
   groupChevron: {
-    fontSize: 9,
+    fontSize: 10,
     color: tokens.textMuted,
     width: 12,
     flexShrink: 0,
@@ -2343,7 +2343,7 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: tokens.radiusPill,
   },
   badge: {
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: 600,
     color: tokens.accentText,
     background: tokens.accentSoft,
@@ -2353,7 +2353,7 @@ const styles: Record<string, React.CSSProperties> = {
     textTransform: "uppercase" as const,
   },
   badgeMuted: {
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: 500,
     color: tokens.textMuted,
     background: tokens.bgMuted,

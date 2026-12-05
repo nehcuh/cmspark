@@ -38,8 +38,8 @@ function validateNormConvergence(inputs: {
   }
   const scopeMatch = /const SCOPE = \[([\s\S]*?)\]/.exec(inputs.hygieneScript)
   const scopeCount = scopeMatch ? Array.from(scopeMatch[1].matchAll(/"([^"]+)"/g)).length : 0
-  if (scopeCount < 50) {
-    errs.push(`check-sidepanel-raw-colors.mjs SCOPE must lock all clean sidepanel files (expected >=50, found ${scopeCount})`)
+  if (scopeCount < 80) {
+    errs.push(`check-sidepanel-raw-colors.mjs SCOPE must lock all clean sidepanel files (expected >=80, found ${scopeCount})`)
   }
   for (const dead of ["InputArea", "security-token.ts", "input-validation"]) {
     if (inputs.claudeMd.includes(dead)) {

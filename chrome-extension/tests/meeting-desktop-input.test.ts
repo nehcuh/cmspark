@@ -325,3 +325,43 @@ test("panel keeps every typed selection cause instead of one generic desktop_sel
   assert.deepEqual(await panelSelectionError(new Error("capture_cancelled")), ["capture_cancelled"])
   assert.deepEqual(await panelSelectionError(new Error("未知失败")), ["desktop_selection_failed"])
 })
+
+test("workbench mic meeting passes save_recording:true when saveRecording is enabled and omits it for transcribe", async () => {
+  const sendAndCaptureStartFrame = async (saveRecording?: boolean) => {
+    const restore: Array<() => void> = []
+    const replace = (obj: any, key: string, value: unknown) => {
+      const had = Object.prototype.hasOwnProperty.call(obj, key), prev = obj[key]
+      Object.defineProperty(obj, key, { value, configurable: true, writable: true })
+      restore.push(() => { if (had) Object.defineProperty(obj, key, { value: prev, configurable: true, writable: true }); else delete obj[key] })
+    }
+    const listeners = new Set<(m: unknown) => void>()
+    let startFrame: any = null
+    replace(globalThis, "chrome", { runtime: {
+      onMessage: { addListener: (fn: (m: unknown) => void) => listeners.add(fn), removeListener: (fn: (m: unknown) => void) => listeners.delete(fn) },
+      sendMessage(frame: any, receipt: (r: object) => void) {
+        receipt({ ok: true })
+        queueMicrotask(() => {
+          let reply: any
+          if (frame.type === "system.ping") reply = { type: "system.pong", meeting_pcm_contract: 1 }
+          else if (frame.type === "meeting.get") reply = { type: "meeting.get_result", meeting: { id: "m_save_rec", capture_epoch: 0 } }
+          else if (frame.type === "meeting.start") {
+            startFrame = frame
+            reply = { type: "meeting.error", code: "test_stop_after_start" }
+          }
+          listeners.forEach(fn => fn({ ...reply, id: frame.id }))
+        })
+      },
+    } })
+    replace(navigator, "locks", { request: async (_name: string, _options: object, own: (lock: object) => Promise<void>) => own({}) })
+    const actor = createPanelMeetingCapture({
+      meetingId: "m_save_rec", modelId: "", liveAsr: "local", saveRecording,
+      onStarted() {}, onStart() {}, onStopped() {}, onStatus() {}, onError() {}, onEnd() {},
+    })
+    try { await actor.start() } finally { actor.destroy(); restore.reverse().forEach(reset => reset()) }
+    return startFrame
+  }
+  const micMeetingStart = await sendAndCaptureStartFrame(true)
+  assert.equal(micMeetingStart?.save_recording, true)
+  const transcribeStart = await sendAndCaptureStartFrame(false)
+  assert.equal("save_recording" in (transcribeStart || {}), false)
+})

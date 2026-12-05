@@ -467,7 +467,7 @@ const styles: Record<string, React.CSSProperties> = {
   backdrop: {
     position: "fixed",
     inset: 0,
-    background: "rgba(0,0,0,0.4)",
+    background: tokens.scrimStrong,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
@@ -481,7 +481,7 @@ const styles: Record<string, React.CSSProperties> = {
     maxHeight: "90vh",
     display: "flex",
     flexDirection: "column",
-    boxShadow: "0 8px 24px rgba(0,0,0,0.2)",
+    boxShadow: tokens.shadowLg,
   },
   header: {
     display: "flex",
@@ -530,7 +530,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: "inline-block",
     marginLeft: 6,
     padding: "0 4px",
-    fontSize: 9,
+    fontSize: 10,
     color: tokens.danger,
     background: tokens.dangerSoft,
     border: `1px solid ${tokens.danger}`,

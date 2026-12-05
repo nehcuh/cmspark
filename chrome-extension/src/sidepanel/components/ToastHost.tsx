@@ -35,8 +35,8 @@ export function useToastQueue() {
 
 const palette: Record<ToastKind, { bg: string; color: string; border: string }> = {
   info: { bg: tokens.text, color: tokens.userBubbleText, border: "transparent" },
-  warning: { bg: tokens.warning, color: "#ffffff", border: "transparent" },
-  error: { bg: tokens.danger, color: "#ffffff", border: "transparent" },
+  warning: { bg: tokens.warning, color: tokens.userBubbleText, border: "transparent" },
+  error: { bg: tokens.danger, color: tokens.userBubbleText, border: "transparent" },
 }
 
 function ToastRow({ toast, onClose }: { toast: ToastItem; onClose: (id: number) => void }) {

@@ -781,6 +781,17 @@ if command -v node >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
   assert_eq "1" "$(rg_run PATH="$PATH" CMSPARK_RELEASE_STRICT=1 CMSPARK_ALLOW_DIRTY=1)" \
     "release-guard: strict 下 dirty 豁免失效"
 
+  # 4b) strict 下构建输入目录 untracked 拦截；根部草稿放行
+  rg_setup 9.9.9
+  ( cd "${RG_TMP}/repo" && git tag v9.9.9 && mkdir -p companion/src && echo "export {}" > companion/src/untracked-stray.ts ) >/dev/null 2>&1
+  assert_eq "1" "$(rg_run PATH="$PATH" CMSPARK_RELEASE_STRICT=1)" \
+    "release-guard: strict 下构建输入目录 untracked 源文件 → 拒绝"
+  assert_eq "0" "$(rg_run PATH="$PATH")" \
+    "release-guard: 非 strict 本机试装容忍构建目录 untracked 源文件"
+  ( cd "${RG_TMP}/repo" && rm -f companion/src/untracked-stray.ts && echo scratch > local-scratch.txt ) >/dev/null 2>&1
+  assert_eq "0" "$(rg_run PATH="$PATH" CMSPARK_RELEASE_STRICT=1)" \
+    "release-guard: strict 下仓库根部非构建输入草稿 → 放行"
+
   # 5) [Unreleased] 非空 → 拒绝（归档必须在打 tag 前完成）
   #    **必须在 commit 之后 git tag -f**：否则 HEAD 离开 tag，rc=1 来自断言 2
   #    （HEAD 无 tag）而非断言 3。pi 的突变验证证明过：把断言 3 整段删掉，

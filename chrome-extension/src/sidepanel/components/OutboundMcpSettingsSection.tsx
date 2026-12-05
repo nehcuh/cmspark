@@ -543,7 +543,7 @@ const styles: Record<string, CSSProperties> = {
     padding: 10,
     borderRadius: 8,
     border: `1px solid ${tokens.accent}`,
-    background: tokens.accentSoft || tokens.bgMuted,
+    background: tokens.accentSoft,
   },
   tokenCode: {
     display: "block",
