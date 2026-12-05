@@ -44,6 +44,11 @@ test("one fork request survives a lost response; a new request makes a distinct 
   assert.equal(reopened.list().length, 3)
 })
 
+test("a correlated fork whose cutoff has expired never copies later messages", () => {
+  assert.throws(() => manager.fork(sourceId, "trimmed-message", "fork", "current-click"))
+  assert.equal(manager.list().length, 1)
+})
+
 test("unreadable source history cannot create an empty fork", () => {
   fs.writeFileSync(path.join(dir, "threads", sourceId + ".json"), "invalid")
   const before = files()
@@ -138,7 +143,7 @@ for (const stage of ["before", "after"]) {
     assert.ok(files().some(file => file.startsWith(".creating-")))
     const reopened = new ThreadManager()
     reopened.recoverPreparedThreads()
-    assert.equal(files().some(file => file.startsWith(".creating-")), false)
+    assert.equal(files().some(file => file.startsWith(".creating-") || file.includes(".tmp-")), false)
     assert.equal(reopened.list().length, stage === "before" ? 1 : 2)
     assert.equal(files().filter(f => f.endsWith(".json") && f !== "index.json").length, reopened.list().length)
     const copy = reopened.fork(sourceId, sourceMessage, "copy", "operation1")

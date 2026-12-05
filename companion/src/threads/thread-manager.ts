@@ -607,10 +607,7 @@ export class ThreadManager {
 
   private loadIndex(): ThreadIndex {
     try {
-      const raw = fs.readFileSync(this.indexPath, "utf-8")
-      const parsed = JSON.parse(raw) as ThreadIndex
-      if (!Array.isArray(parsed?.threads)) throw new Error("Invalid thread index")
-      return { threads: uniqueIndexThreads(parsed.threads) }
+      return this.readArchiveIndex(true)
     } catch (error) {
       this.indexReadFailed = (error as NodeJS.ErrnoException).code !== "ENOENT"
       return { threads: [] }
@@ -758,10 +755,12 @@ export class ThreadManager {
     const dir = path.dirname(this.indexPath)
     const markers = fs.readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isDirectory() && /^\.creating-\d+-[a-z0-9]{6}$/.test(entry.name))
     if (!markers.length) return
-    const committed = new Set(this.readArchiveIndex(true).threads.map(thread => thread.id))
+    const committed = new Set(this.readArchiveIndex(true, true).threads.map(thread => thread.id))
     for (const marker of markers) {
       const [, pid, id] = marker.name.split("-")
       if (!committed.has(id)) this.removeUnpublishedFiles(id, pid)
+      // atomicWriteJSON can leave the previous owner's staged index on abrupt exit.
+      fs.rmSync(this.indexPath + ".tmp-" + pid, { force: true })
       fs.rmdirSync(path.join(dir, marker.name))
     }
   }
@@ -799,7 +798,7 @@ export class ThreadManager {
       let committed = false
       if (publishingIndex) {
         try {
-          committed = this.readArchiveIndex(true).threads.some(row => row.id === thread.id && row.created_at === thread.created_at)
+          committed = this.readArchiveIndex(true, true).threads.some(row => row.id === thread.id && row.created_at === thread.created_at)
         } catch {
           // The rename may already have succeeded. Retain the child and its marker
           // for the next owner instead of deleting files referenced by the index.
@@ -849,6 +848,7 @@ export class ThreadManager {
     const history = this.readThreadHistory(sourceId)
     if (!history.ok) throw new Error("Source thread history unavailable")
     const index = history.messages.findIndex(message => message.id === atMessage)
+    if (operationId && index < 0) throw new Error("Fork message no longer available")
     const prefix = index < 0 ? history.messages : history.messages.slice(0, index + 1)
     const thread = this.newThread(alias)
     const fields: Partial<Thread> = {}
@@ -969,14 +969,14 @@ export class ThreadManager {
     } catch { return [] }
   }
 
-  private readArchiveIndex(ordinarySave = false): ThreadIndex {
+  private readArchiveIndex(ordinarySave = false, requireExisting = false): ThreadIndex {
     let raw: string
     try {
       const stat = fs.lstatSync(this.indexPath)
       if (!stat.isFile() || stat.isSymbolicLink()) throw Error("DESKTOP_ARCHIVE_UNAVAILABLE")
       raw = fs.readFileSync(this.indexPath, "utf8")
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { threads: [] }
+      if (!requireExisting && (error as NodeJS.ErrnoException).code === "ENOENT") return { threads: [] }
       throw Error("DESKTOP_ARCHIVE_UNAVAILABLE")
     }
     try {
