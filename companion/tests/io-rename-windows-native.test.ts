@@ -133,3 +133,37 @@ for (const releaseAfterFailure of [true, false]) {
     }
   })
 }
+
+test("Windows index sharing refusal during fork preserves the source and supports one retry", native, async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-fork-share-")))
+  const previous = process.env.CMSPARK_DATA_DIR
+  process.env.CMSPARK_DATA_DIR = root
+  let lock: Awaited<ReturnType<typeof holdFile>> | undefined
+  try {
+    const { ThreadManager } = await import("../src/threads/thread-manager")
+    const tm = new ThreadManager(), id = tm.create("source").id
+    const message = tm.addMessage(id, { thread_id: id, role: "user", content: "source" })
+    const threads = path.join(root, "threads"), index = path.join(threads, "index.json")
+    const files = fs.readdirSync(threads).sort()
+    const before = fs.readFileSync(index)
+    lock = await holdFile(index, root)
+    assert.throws(() => tm.fork(id, message.id, "branch", "click"), (error: NodeJS.ErrnoException) =>
+      error.syscall === "rename" && ["EPERM", "EACCES", "EBUSY"].includes(error.code ?? ""))
+    assert.deepEqual(fs.readdirSync(threads).sort(), files)
+    assert.deepEqual(fs.readFileSync(index), before)
+    assert.deepEqual(new ThreadManager().getMessages(id), [message])
+    await lock.dispose()
+    lock = undefined
+    const created = tm.fork(id, message.id, "branch", "click")
+    const reopened = new ThreadManager()
+    assert.equal(reopened.fork(id, message.id, "branch", "click").thread.id, created.thread.id)
+    assert.equal(reopened.list().length, 2)
+    assert.equal(reopened.getMessages(created.thread.id)[0].content, message.content)
+  } finally {
+    try { if (lock) await lock.dispose() } finally {
+      if (previous === undefined) delete process.env.CMSPARK_DATA_DIR
+      else process.env.CMSPARK_DATA_DIR = previous
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+})
