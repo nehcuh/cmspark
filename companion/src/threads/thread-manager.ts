@@ -284,6 +284,9 @@ function archiveValue(thread: { archived_at?: string | null }): string | null | 
 }
 
 interface Message {
+  /** Original worker identity; display-only copies never inherit this pair. */
+  execution_thread_id?: string
+  execution_id?: string
   id: string
   thread_id: string
   role: "user" | "assistant" | "tool" | "system"
@@ -1403,6 +1406,31 @@ export class ThreadManager {
       throw new Error("DESKTOP_HISTORY_UNAVAILABLE")
     } finally {
       if (fd !== undefined) { try { fs.closeSync(fd) } catch { /* read-only descriptor cleanup */ } }
+    }
+  }
+
+  /** Durable consumers need to distinguish a verified empty transcript from a failed read. */
+  readThreadHistory(threadId: string): { ok: true; messages: Message[] } | { ok: false; reason: "missing" | "unreadable" | "corrupt" } {
+    if (!ThreadManager.isSafeThreadId(threadId)) return { ok: false, reason: "unreadable" }
+    let raw: string
+    try {
+      raw = fs.readFileSync(this.threadFilePath(threadId), "utf-8")
+    } catch (error) {
+      return { ok: false, reason: (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable" }
+    }
+    try {
+      const data = JSON.parse(raw)
+      const ids = new Set<string>()
+      if (!Array.isArray(data?.messages) || !data.messages.every((m: Message) => {
+        if (!m || m.thread_id !== threadId || typeof m.id !== "string" || !m.id || ids.has(m.id) ||
+            !["assistant", "user", "system", "tool"].includes(m.role) || typeof m.content !== "string" ||
+            typeof m.created_at !== "string" || (m.execution_id !== undefined && typeof m.execution_id !== "string")) return false
+        ids.add(m.id)
+        return true
+      })) return { ok: false, reason: "corrupt" }
+      return { ok: true, messages: data.messages }
+    } catch {
+      return { ok: false, reason: "corrupt" }
     }
   }
 

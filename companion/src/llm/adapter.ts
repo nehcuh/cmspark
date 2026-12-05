@@ -1385,6 +1385,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       (tc): tc is StreamToolCall => tc != null,
     )
     const savedMsg: {
+      execution_thread_id?: string
+      execution_id?: string
       thread_id: string
       role: "assistant"
       content: string
@@ -1400,6 +1402,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       thread_id: threadId,
       role: "assistant",
       content: draft.content,
+      ...(startingThread?.agent_role === "worker" ? { execution_thread_id: threadId, execution_id: executionId } : {}),
       // #502 B: the assistant row carries the other copy of the tool arguments
       // (selector / fill text / evaluate code / URL). Same archive tier as the
       // tool-result row, read at persist time so a mid-session toggle applies to
