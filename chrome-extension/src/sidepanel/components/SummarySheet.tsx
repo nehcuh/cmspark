@@ -4,7 +4,6 @@
 // with no Escape / no focus trap; now rides the shared BottomSheet primitive
 // (ui/Modal → useModalDialog). Purely presentational — no gesture chain, no
 // side effects; Escape / scrim click / ✕ all take the same onClose path.
-// All copy (titles, redaction notes, footer) preserved verbatim.
 
 import { tokens } from "../ui/tokens"
 import { BottomSheet } from "./ui/BottomSheet"
