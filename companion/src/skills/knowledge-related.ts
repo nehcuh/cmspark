@@ -30,7 +30,11 @@ function tagSet(d: RelatedKnowledgeInput): Set<string> {
 }
 
 function textBlob(d: RelatedKnowledgeInput): string {
-  return [d.title || d.name, d.description, ...(d.tags || [])].filter(Boolean).join(" ")
+  // External frontmatter may contain scalar tags. Strings historically contributed
+  // their characters to TF, while numbers and mappings have no iterable features.
+  const tags: unknown = d.tags
+  const terms = Array.isArray(tags) || typeof tags === "string" ? tags : []
+  return [d.title || d.name, d.description, ...terms].filter(Boolean).join(" ")
 }
 
 export function prepareRelatedKnowledge(doc: RelatedKnowledgeInput) {

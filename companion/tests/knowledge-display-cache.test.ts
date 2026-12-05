@@ -167,3 +167,82 @@ test("only graph edges are reused across labels, locks, corpus thresholds and ed
   assert.equal(builds, 5)
 })
 
+
+test("first panel list and graph use the same Markdown after an offline edit with preserved stat metadata", async t => {
+  const previous = process.env.CMSPARK_DATA_DIR
+  const root = mkdtempSync(join(tmpdir(), "cmspark-knowledge-restart-"))
+  process.env.CMSPARK_DATA_DIR = root
+  t.after(() => {
+    if (previous === undefined) delete process.env.CMSPARK_DATA_DIR
+    else process.env.CMSPARK_DATA_DIR = previous
+    rmSync(root, { recursive: true, force: true })
+  })
+  const { SkillEngine } = await import("../src/skills/skill-engine")
+  const { handleMessage } = await import("../src/message-router")
+  const { stampCmsparkSurface } = await import("../src/ws/composer-lease")
+  const { knowledgeIndexPath } = await import("../src/skills/knowledge-clusters")
+  const dir = join(root, "knowledge", "global")
+  mkdirSync(dir, { recursive: true })
+  function write(i: number, term: string) {
+    const file = join(dir, `doc-${i}.md`)
+    writeFileSync(file, [`---`, `name: doc-${i}`, `title: ${term} ${i}`, `tags: [${term}]`, "type: domain_knowledge", "---", term.repeat(15)].join("\n"))
+    utimesSync(file, 1700000000, 1700000000)
+  }
+  async function panel(se: InstanceType<typeof SkillEngine>, type: string) {
+    const request = { type }
+    stampCmsparkSurface(request, "panel")
+    return await handleMessage(request as never, { skillEngine: se } as never, { surface: "panel" } as never) as any
+  }
+  const engine = () => {
+    const se = new SkillEngine()
+    t.after(() => clearTimeout((se as any).knowledgeIndexTimer))
+    return se
+  }
+  for (let i = 0; i < 20; i++) write(i, i < 10 ? "alpha" : "omega")
+  const initial = engine()
+  assert.equal((await panel(initial, "knowledge.graph")).nodes.find((d: any) => d.id === "doc-0").title, "alpha 0")
+  const before = initial.computeDiskFingerprint()
+  write(0, "omega")
+  for (const persisted of [true, false]) {
+    if (!persisted) rmSync(knowledgeIndexPath())
+    const se = engine()
+    assert.equal(se.computeDiskFingerprint(), before)
+    const list = await panel(se, "knowledge.list")
+    const graph = await panel(se, "knowledge.graph")
+    assert.equal(list.docs.find((d: any) => d.name === "doc-0").title, "omega 0")
+    assert.equal(graph.nodes.find((d: any) => d.id === "doc-0").title, "omega 0")
+    assert.deepEqual(list, await panel(se, "knowledge.list"))
+    assert.deepEqual(graph, await panel(se, "knowledge.graph"))
+  }
+})
+
+test("legacy scalar tags survive a real panel list alone and alongside another Markdown file", async t => {
+  const previous = process.env.CMSPARK_DATA_DIR
+  const root = mkdtempSync(join(tmpdir(), "cmspark-knowledge-scalar-"))
+  process.env.CMSPARK_DATA_DIR = root
+  t.after(() => {
+    if (previous === undefined) delete process.env.CMSPARK_DATA_DIR
+    else process.env.CMSPARK_DATA_DIR = previous
+    rmSync(root, { recursive: true, force: true })
+  })
+  const { SkillEngine } = await import("../src/skills/skill-engine")
+  const { handleMessage } = await import("../src/message-router")
+  const { stampCmsparkSurface } = await import("../src/ws/composer-lease")
+  const dir = join(root, "knowledge", "global")
+  mkdirSync(dir, { recursive: true })
+  const write = (name: string, tags: string) => writeFileSync(join(dir, name + ".md"), [
+    "---", "name: " + name, "title: shared title", "tags: " + tags, "type: domain_knowledge", "---", "sample",
+  ].join("\n"))
+  write("legacy", "17")
+  const se = new SkillEngine()
+  t.after(() => clearTimeout((se as any).knowledgeIndexTimer))
+  for (const extra of [false, true]) {
+    if (extra) write("normal", "[shared]")
+    const msg = { type: "knowledge.list" }
+    stampCmsparkSurface(msg, "panel")
+    const result = await handleMessage(msg as never, { skillEngine: se } as never, { surface: "panel" } as never) as any
+    const old = result.docs.find((d: any) => d.name === "legacy")
+    assert.equal(old.tags, 17)
+    assert.deepEqual(old.related.map((r: any) => r.id), extra ? ["normal"] : [])
+  }
+})

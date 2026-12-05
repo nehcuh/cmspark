@@ -475,9 +475,14 @@ export class SkillEngine {
     // （Gate9 F5：无条件调度会让无变化的 refresh 也白重建一次）。
     // An explicit refresh has re-read the sources, including external same-size/same-mtime edits.
     // Such edits cannot be detected by the cheap stat scan or by the persisted index fingerprint.
-    if (prevFingerprint === this.diskFingerprint) {
-      const indexed = this.knowledgeIndex ?? readKnowledgeIndexFile(knowledgeIndexPath())
-      if (indexed) {
+    if (prevFingerprint === null) {
+      // A stat fingerprint can survive an offline edit or restore. Validate the disk
+      // snapshot once against the Markdown we already loaded on this first refresh.
+      this.knowledgeIndex = readKnowledgeIndexFile(knowledgeIndexPath()) ?? undefined
+    }
+    if (prevFingerprint === null || prevFingerprint === this.diskFingerprint) {
+      const indexed = this.knowledgeIndex
+      if (indexed && indexed.fingerprint === this.diskFingerprint) {
         try {
           this.refreshChangedIndexInputs = !isDeepStrictEqual(this.buildKnowledgeIndexDocs(), indexed.docs)
         } catch {
