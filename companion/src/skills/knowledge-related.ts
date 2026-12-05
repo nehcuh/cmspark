@@ -33,30 +33,43 @@ function textBlob(d: RelatedKnowledgeInput): string {
   return [d.title || d.name, d.description, ...(d.tags || [])].filter(Boolean).join(" ")
 }
 
+export function prepareRelatedKnowledge(doc: RelatedKnowledgeInput) {
+  const text = textBlob(doc)
+  return { doc, tags: tagSet(doc), vec: text ? tokensToVec(tokenize(text)) : null }
+}
+
+type PreparedKnowledge = ReturnType<typeof prepareRelatedKnowledge>
+
 export function scoreRelatedKnowledge(
   seed: RelatedKnowledgeInput,
   other: RelatedKnowledgeInput,
 ): RelatedKnowledgeHit {
-  const a = tagSet(seed)
-  const b = tagSet(other)
+  return scorePreparedRelatedKnowledge(prepareRelatedKnowledge(seed), prepareRelatedKnowledge(other))
+}
+
+export function scorePreparedRelatedKnowledge(
+  seed: PreparedKnowledge,
+  other: PreparedKnowledge,
+): RelatedKnowledgeHit {
+  const a = seed.tags
+  const b = other.tags
   const shared: string[] = []
   for (const t of a) if (b.has(t)) shared.push(t)
-  const union = new Set([...a, ...b])
-  const jaccard = union.size === 0 ? 0 : shared.length / union.size
+  const unionSize = a.size + b.size - shared.length
+  const jaccard = unionSize === 0 ? 0 : shared.length / unionSize
   const coTag = jaccard * KNOWLEDGE_RELATED_W_CO_TAG
 
   let tf = 0
-  const ta = textBlob(seed)
-  const tb = textBlob(other)
-  if (ta && tb) {
-    const cos = cosineSimilarity(tokensToVec(tokenize(ta)), tokensToVec(tokenize(tb)))
+  if (seed.vec && other.vec) {
+    const cos = cosineSimilarity(seed.vec, other.vec)
     if (cos >= KNOWLEDGE_RELATED_TF_MIN) tf = cos * KNOWLEDGE_RELATED_W_TF
   }
 
-  const id = other.id || other.name || ""
+  const { doc } = other
+  const id = doc.id || doc.name || ""
   return {
     id,
-    title: String(other.title || other.name || id),
+    title: String(doc.title || doc.name || id),
     score: coTag + tf,
     shared_tags: shared.slice(0, 8),
   }
@@ -65,13 +78,11 @@ export function scoreRelatedKnowledge(
 export function attachRelatedTitles<T extends RelatedKnowledgeInput>(
   docs: T[],
 ): Array<T & { related: Array<{ id: string; title: string }> }> {
+  const prepared = docs.map(prepareRelatedKnowledge)
   return docs.map((d) => {
-    const seed = d.id || d.name || ""
-    const hits = seed ? findRelatedKnowledge(seed, docs, KNOWLEDGE_RELATED_LIMIT) : []
-    return {
-      ...d,
-      related: hits.map((h) => ({ id: h.id, title: h.title })),
-    }
+    const id = d.id || d.name || ""
+    const hits = id ? rankRelatedKnowledge(id, prepared, KNOWLEDGE_RELATED_LIMIT) : []
+    return { ...d, related: hits.map(({ id, title }) => ({ id, title })) }
   })
 }
 
@@ -80,13 +91,23 @@ export function findRelatedKnowledge(
   docs: RelatedKnowledgeInput[],
   limit = KNOWLEDGE_RELATED_LIMIT,
 ): RelatedKnowledgeHit[] {
-  const seed = docs.find((d) => d.id === seedId || d.name === seedId)
+  if (!docs.some(d => d.id === seedId || d.name === seedId)) return []
+  return rankRelatedKnowledge(seedId, docs.map(prepareRelatedKnowledge), limit)
+}
+
+function rankRelatedKnowledge(
+  seedId: string,
+  docs: PreparedKnowledge[],
+  limit: number,
+): RelatedKnowledgeHit[] {
+  // Legacy IDs and names may collide. The original lookup selects the first matching row.
+  const seed = docs.find(({ doc }) => doc.id === seedId || doc.name === seedId)
   if (!seed) return []
   const hits: RelatedKnowledgeHit[] = []
-  for (const d of docs) {
-    const id = d.id || d.name || ""
-    if (!id || id === (seed.id || seed.name)) continue
-    const hit = scoreRelatedKnowledge(seed, d)
+  for (const other of docs) {
+    const id = other.doc.id || other.doc.name || ""
+    if (!id || id === (seed.doc.id || seed.doc.name)) continue
+    const hit = scorePreparedRelatedKnowledge(seed, other)
     if (hit.score <= 0) continue
     hits.push(hit)
   }

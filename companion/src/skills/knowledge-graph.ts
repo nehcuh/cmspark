@@ -24,7 +24,7 @@ import {
   type KnowledgeGraphLockSection,
   type KnowledgeIndexDoc,
 } from "./knowledge-clusters"
-import { scoreRelatedKnowledge } from "./knowledge-related"
+import { prepareRelatedKnowledge, scorePreparedRelatedKnowledge } from "./knowledge-related"
 import { redactSecrets } from "../threads/distill"
 
 // --- 常数表（spec §6 / #427 spec §8；可测可调，不要藏） ---
@@ -295,20 +295,23 @@ export function buildKnowledgeGraph(
  * #427：n≥2 即算（它本无篇数门槛，只是被旧 too_few 闸挡在门外）。
  */
 function buildKnowledgeGraphEdges(docs: KnowledgeIndexDoc[]): KnowledgeGraphEdge[] {
-  const ordered = [...docs].sort((x, y) => compareCodepoint(x.id, y.id))
+  if (docs.length < 2) return []
+  const ordered = [...docs]
+    .sort((x, y) => compareCodepoint(x.id, y.id))
+    .map(prepareRelatedKnowledge)
   const best = new Map<string, { a: string; b: string; score: number }>()
   for (const seed of ordered) {
     const hits: Array<{ id: string; score: number }> = []
     for (const other of ordered) {
-      if (other.id === seed.id) continue
-      const hit = scoreRelatedKnowledge(seed, other)
-      if (hit.score > 0) hits.push({ id: other.id, score: hit.score })
+      if (other.doc.id === seed.doc.id) continue
+      const hit = scorePreparedRelatedKnowledge(seed, other)
+      if (hit.score > 0) hits.push({ id: other.doc.id, score: hit.score })
     }
     hits.sort((x, y) => y.score - x.score || compareCodepoint(x.id, y.id))
     for (const h of hits.slice(0, KNOWLEDGE_GRAPH_EDGE_TOPK)) {
-      const flip = compareCodepoint(seed.id, h.id) < 0
-      const a = flip ? seed.id : h.id
-      const b = flip ? h.id : seed.id
+      const flip = compareCodepoint(seed.doc.id, h.id) < 0
+      const a = flip ? seed.doc.id : h.id
+      const b = flip ? h.id : seed.doc.id
       const k = JSON.stringify([a, b])
       const prev = best.get(k)
       if (prev === undefined || h.score > prev.score) {
