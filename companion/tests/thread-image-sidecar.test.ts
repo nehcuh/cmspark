@@ -471,15 +471,15 @@ test("stampAttachments caps preview_jpeg_b64 at 400K chars; normal length kept a
   assert.equal(msg.attachments![0]!.preview_jpeg_b64!.length, 400_000)
 })
 
-test("thread.fork calls copyAttachmentsToThread (lockstep leftover Task 5/12)", () => {
-  const srcCandidates = [
-    path.join(__dirname, "..", "..", "src", "message-router.ts"),
-    path.join(__dirname, "..", "src", "message-router.js"),
-  ]
-  const srcPath = srcCandidates.find((p) => fs.existsSync(p))
-  assert.ok(srcPath, "message-router source not found for fork-copy lock")
-  const src = fs.readFileSync(srcPath, "utf-8")
-  assert.match(src, /case "thread\.fork"/)
-  assert.match(src, /copyAttachmentsToThread\(/)
-  assert.match(src, /idMap\.set\(msg\.id,\s*copied\.id\)/)
+test("thread.fork remaps the stored image bytes to the copied message", () => {
+  const tm = new ThreadManager()
+  const source = tm.create("fork-with-image")
+  const input = tm.addMessage(source.id, {
+    thread_id: source.id, role: "user", content: "photo",
+    attachments: [{ kind: "image", name: "a.png", mime: "image/png", bytes: PNG.length, sha256: "aa" }],
+  })
+  assert.ok(writeImageSidecar(source.id, input.id, 0, "image/png", PNG))
+  const child = tm.fork(source.id, input.id, "branch")
+  assert.notEqual(child.messages[0].id, input.id)
+  assert.deepEqual(readImageAttachment(child.thread.id, child.messages[0].attachments![0]), PNG)
 })

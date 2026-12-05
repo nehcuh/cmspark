@@ -290,12 +290,6 @@ export function deleteSidecarsForMessages(
   for (const name of names) unlinkContained(realDir, name)
 }
 
-function iterIdMap(
-  idMap: ReadonlyMap<string, string> | Record<string, string>,
-): Iterable<[string, string]> {
-  return idMap instanceof Map ? idMap.entries() : Object.entries(idMap)
-}
-
 /**
  * Copy sidecar bytes from `fromId` → `toId` using oldMsgId → newMsgId.
  * Used by `thread.fork` after messages are copied (new ids). Source load and
@@ -309,35 +303,36 @@ export function copyAttachmentsToThread(
   fromId: string,
   toId: string,
   idMap: ReadonlyMap<string, string> | Record<string, string>,
+  requireWrites = false,
 ): number {
   if (!isSafeThreadId(fromId) || !isSafeThreadId(toId) || fromId === toId) return 0
 
   const srcDir = resolveAttachmentsDir(getConfigDir(), fromId)
-  if (!srcDir || !lstatDirNotSymlink(srcDir)) return 0
-  try {
-    fs.realpathSync(srcDir)
-  } catch {
-    return 0
-  }
-
+  if (!srcDir) return 0
   let entries: string[]
   try {
+    const stat = fs.lstatSync(srcDir, { throwIfNoEntry: false })
+    if (!stat) return 0
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      if (requireWrites) throw new Error("Unsafe fork attachment directory")
+      return 0
+    }
     entries = fs.readdirSync(srcDir)
-  } catch {
+  } catch (error) {
+    if (requireWrites) throw error
     return 0
   }
 
+  const targetIds = idMap instanceof Map ? idMap : new Map(Object.entries(idMap))
   let copied = 0
-  for (const [oldMsgId, newMsgId] of iterIdMap(idMap)) {
-    if (!isSafeMsgId(oldMsgId) || !isSafeMsgId(newMsgId)) continue
-    for (const ent of entries) {
-      const parsed = parseCompanionSidecarRel(ent)
-      if (!parsed || parsed.msgId !== oldMsgId) continue
-      const buf = loadSidecarBytes(fromId, sidecarBasename(parsed.msgId, parsed.index, parsed.mime))
-      if (!buf) continue
-      const written = writeImageSidecar(toId, newMsgId, parsed.index, parsed.mime, buf)
-      if (written) copied++
-    }
+  for (const entry of entries) {
+    const parsed = parseCompanionSidecarRel(entry)
+    if (!parsed) continue
+    const newMsgId = targetIds.get(parsed.msgId)
+    if (!newMsgId || !isSafeMsgId(newMsgId)) continue
+    const buf = loadSidecarBytes(fromId, entry)
+    if (buf && writeImageSidecar(toId, newMsgId, parsed.index, parsed.mime, buf)) copied++
+    else if (requireWrites) throw new Error("Unable to copy fork attachment")
   }
   return copied
 }

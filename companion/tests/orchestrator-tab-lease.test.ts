@@ -1,3 +1,4 @@
+import { ThreadManager } from "../src/threads/thread-manager"
 import test from "node:test"
 import { createRequire } from "node:module"
 import assert from "node:assert/strict"
@@ -137,35 +138,7 @@ test("computeWorkerWhitelist strips HARD_DENY but keeps evaluate", () => {
 })
 
 test("second spawn from orchestrator parent does not inherit orch control tools", () => {
-  const store = new Map<string, any>()
-  let seq = 0
-  const tm = {
-    get(id: string) {
-      return store.get(id) || null
-    },
-    list() {
-      return [...store.values()]
-    },
-    create(alias?: string) {
-      const id = `t${++seq}`
-      const t = {
-        id,
-        alias: alias || id,
-        tool_whitelist: null,
-        agent_role: "normal",
-        config_override: {},
-      }
-      store.set(id, t)
-      return t
-    },
-    update(id: string, patch: any) {
-      const cur = store.get(id)
-      if (!cur) return null
-      const next = { ...cur, ...patch }
-      store.set(id, next)
-      return next
-    },
-  }
+  const tm = new ThreadManager()
   const parent = tm.create("orch")
   const r1 = spawnWorkerThread(tm as any, {
     parentThreadId: parent.id,
@@ -191,35 +164,7 @@ test("second spawn from orchestrator parent does not inherit orch control tools"
 })
 
 test("worker parent cannot spawn nested workers", () => {
-  const store = new Map<string, any>()
-  let seq = 0
-  const tm = {
-    get(id: string) {
-      return store.get(id) || null
-    },
-    list() {
-      return [...store.values()]
-    },
-    create(alias?: string) {
-      const id = `t${++seq}`
-      const t = {
-        id,
-        alias: alias || id,
-        tool_whitelist: null,
-        agent_role: "normal",
-        config_override: {},
-      }
-      store.set(id, t)
-      return t
-    },
-    update(id: string, patch: any) {
-      const cur = store.get(id)
-      if (!cur) return null
-      const next = { ...cur, ...patch }
-      store.set(id, next)
-      return next
-    },
-  }
+  const tm = new ThreadManager()
   const parent = tm.create("orch")
   const r1 = spawnWorkerThread(tm as any, {
     parentThreadId: parent.id,
@@ -240,38 +185,7 @@ test("worker parent cannot spawn nested workers", () => {
 
 test("GATE2: first spawn from null-parent retains browser tools (not orch-only)", () => {
   // In-memory ThreadManager stub (no real ~/.cmspark-agent writes)
-  const store = new Map<string, any>()
-  let seq = 0
-  const tm = {
-    get(id: string) {
-      return store.get(id) || null
-    },
-    list() {
-      return [...store.values()]
-    },
-    create(alias?: string) {
-      const id = `t${++seq}`
-      const t = {
-        id,
-        alias: alias || id,
-        tool_whitelist: null,
-        agent_role: "normal",
-        config_override: {},
-      }
-      store.set(id, t)
-      return t
-    },
-    update(id: string, patch: any) {
-      const cur = store.get(id)
-      if (!cur) return null
-      const next = { ...cur, ...patch }
-      if (patch.config_override) {
-        next.config_override = { ...(cur.config_override || {}), ...patch.config_override }
-      }
-      store.set(id, next)
-      return next
-    },
-  }
+  const tm = new ThreadManager()
   const parent = tm.create("orch-parent")
   assert.equal(parent.tool_whitelist, null)
   const r = spawnWorkerThread(tm as any, {

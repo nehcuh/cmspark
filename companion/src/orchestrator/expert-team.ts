@@ -455,6 +455,7 @@ export async function spawnExpertTeam(opts: {
   parentThreadId: string
   goal: string
   rawMembers: unknown
+  approvalIdentity?: string
   userConfirmed: boolean
   kickWorkerChat?: KickWorkerChat
 }): Promise<
@@ -552,7 +553,7 @@ export async function spawnExpertTeam(opts: {
     return { ok: false as const, error, data: { error_code: code, invented_filtered: invented } }
   }
 
-  for (const m of toSpawn) {
+  for (const [memberIndex, m] of toSpawn.entries()) {
     const allow =
       m.tools.mode === "allowlist" || m.tools.mode === "intersect"
         ? [...(m.tools.allow || [])]
@@ -560,6 +561,7 @@ export async function spawnExpertTeam(opts: {
     const deny = Array.isArray(m.tools.deny) ? [...m.tools.deny] : []
     const spawned = spawnWorkerThread(opts.tm, {
       parentThreadId: opts.parentThreadId,
+      ...(opts.approvalIdentity ? { dispatchIdentity: ["approved-team", opts.approvalIdentity, memberIndex] } : {}),
       roleLabel: m.role_label,
       alias: `expert:${m.name}`,
       roleAllow: allow,

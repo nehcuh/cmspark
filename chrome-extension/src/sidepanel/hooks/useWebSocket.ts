@@ -1134,6 +1134,7 @@ export function useWebSocket() {
         case "thread.forked": {
           dispatch({
             type: "COMPLETE_THREAD_FORK",
+            operationId: msg.operation_id,
             thread: msg.thread,
             messages: sanitizeHydratedMessages(msg.messages),
           })
@@ -2015,6 +2016,13 @@ export function useWebSocket() {
           break
 
         case "error": {
+          if (msg.request_type === "thread.fork" && typeof msg.operation_id === "string") {
+            dispatch({ type: "FAIL_THREAD_FORK", operationId: msg.operation_id, message: {
+              id: `error_${msg.operation_id}`, thread_id: "", role: "assistant",
+              content: msg.error || "无法创建分支", created_at: new Date().toISOString(),
+            } })
+            break
+          }
           // The handler may throw before or after persistence: the receipt is
           // UNKNOWN, and it must not be appended to an unrelated chat.
           if (isSettingsSaveError(msg)) {

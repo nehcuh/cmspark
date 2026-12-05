@@ -531,7 +531,8 @@ export type AgentAction =
   | { type: "NAVIGATE"; layer: "projects" | "project" | "session" | "recent" | "tools"; projectId: string | null }
   | { type: "SET_ACTIVE_THREAD"; threadId: string | null }
   | { type: "BEGIN_THREAD_FORK"; operationId: string; sourceThread: string }
-  | { type: "COMPLETE_THREAD_FORK"; thread: Thread; messages: Message[] }
+  | { type: "FAIL_THREAD_FORK"; operationId: string; message: Message }
+  | { type: "COMPLETE_THREAD_FORK"; operationId?: string; thread: Thread; messages: Message[] }
   | { type: "RECEIVE_THREAD_STREAM"; threadId: string; event: ThreadStreamEvent }
   | { type: "ADD_MESSAGE"; message: Message; source?: "chat.user" }
   | { type: "REMOVE_MESSAGE"; id: string }
@@ -1040,9 +1041,17 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           selectionRevision: state.activeThreadSelectionRevision,
         },
       }
+    case "FAIL_THREAD_FORK": {
+      const pending = state.pendingThreadFork
+      if (!pending || pending.operationId !== action.operationId || pending.sourceThread !== state.activeThreadId ||
+          pending.selectionRevision !== state.activeThreadSelectionRevision) return state
+      const message = { ...action.message, thread_id: pending.sourceThread }
+      return agentReducer({ ...state, pendingThreadFork: null }, { type: "ADD_MESSAGE", message })
+    }
     case "COMPLETE_THREAD_FORK": {
       const pending = state.pendingThreadFork
       const upserted = upsertThread(state, action.thread)
+      if (action.operationId && action.operationId !== pending?.operationId) return upserted
       if (!pending || pending.sourceThread !== state.activeThreadId ||
           pending.selectionRevision !== state.activeThreadSelectionRevision) {
         return { ...upserted, pendingThreadFork: null }

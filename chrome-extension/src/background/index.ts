@@ -1477,9 +1477,9 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         return true
 
       case "thread.fork": {
-        const sent = wsClient.send({ type: "thread.fork", thread_id: message.thread_id, message_id: message.message_id })
+        const sent = wsClient.send({ type: "thread.fork", thread_id: message.thread_id, message_id: message.message_id, operation_id: message.operation_id })
         if (!sent) {
-          chrome.runtime.sendMessage({ type: "error", error: "Companion 未连接，无法创建分支" })
+          chrome.runtime.sendMessage({ type: "error", error: "Companion 未连接，无法创建分支", request_type: "thread.fork", operation_id: message.operation_id })
         }
         sendResponse({ ok: sent })
         return true

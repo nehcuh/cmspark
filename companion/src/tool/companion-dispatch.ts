@@ -13,7 +13,7 @@ import { observationNotice } from "../computer/observation"
 import { executeCodeReviewTool } from "../code-review/executor"
 import os from "os"
 import { getConfig } from "../config"
-import { securityPolicy } from "../security-policy"
+import { SecurityPolicy, securityPolicy } from "../security-policy"
 import { logger } from "../logger"
 import { stopThreadWork } from "../threads/stop-thread-work"
 import { checkHighRiskExecution } from "../security"
@@ -279,7 +279,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const r = spawnWorkerThread(threadManager, {
         parentThreadId: String(parentId),
         dispatchIdentity: planned
-          ? ["plan", params.plan_id, params.plan_task_id, params.plan_task_attempt]
+          ? ["plan", SecurityPolicy.bindingPayloadFor("spawn_worker", params)]
           : ["approved", String(params.security_token)],
         roleLabel: params.role_label || params.roleLabel,
         alias: params.alias,

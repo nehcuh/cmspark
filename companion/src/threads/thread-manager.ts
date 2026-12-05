@@ -27,6 +27,8 @@ import { isExecutionPolicy, type ExecutionPolicy } from "../tool/plan-readonly"
 import type { ImageAttachmentMeta } from "../llm/image-parts"
 import { sniffedExt, type RasterMime } from "../llm/image-sniff"
 import {
+  attachmentsDir,
+  copyAttachmentsToThread,
   deleteSidecarsForMessages,
   readImageAttachment as readImageAttachmentBytes,
   removeAttachmentsDir,
@@ -52,6 +54,8 @@ interface Thread {
   project_metadata_unavailable?: boolean
   id: string
   alias: string
+  worker_dispatch_key?: string
+  fork_receipt?: { operation_id: string; source_id: string; source_created_at: string; at_message: string; alias: string }
   created_at: string
   updated_at: string
   /**
@@ -535,6 +539,7 @@ export class ThreadManager {
 
   readonly projects: ProjectStore
   private index: ThreadIndex
+  private indexReadFailed = false
   private indexPath: string
 
   // C-P0-1 (2026-07-24 diagnosis): per-thread async serialization chain.
@@ -604,9 +609,10 @@ export class ThreadManager {
     try {
       const raw = fs.readFileSync(this.indexPath, "utf-8")
       const parsed = JSON.parse(raw) as ThreadIndex
-      const threads = Array.isArray(parsed?.threads) ? parsed.threads : []
-      return { threads: uniqueIndexThreads(threads) }
-    } catch {
+      if (!Array.isArray(parsed?.threads)) throw new Error("Invalid thread index")
+      return { threads: uniqueIndexThreads(parsed.threads) }
+    } catch (error) {
+      this.indexReadFailed = (error as NodeJS.ErrnoException).code !== "ENOENT"
       return { threads: [] }
     }
   }
@@ -617,49 +623,31 @@ export class ThreadManager {
    * *before* digests existed cannot wipe tags/tldr on its next addMessage/update.
    * Only fills `digest` when memory has `undefined` (not intentional `null` clear).
    */
-  private saveIndex(): void {
+  private saveIndex(threads = this.index.threads): void {
+    if (this.indexReadFailed) throw new Error("Thread index unavailable; reopen before writing")
     // A peer may have archived or restored since this manager loaded. Ordinary
     // writes cannot replay an old marker (including an old non-null value over
     // restore-null). An unreadable existing index must not authorize that loss.
     const canonical = this.readArchiveIndex(true)
     const archiveById = new Map(canonical.threads.map(t => [t.id, t]))
-    for (const thread of this.index.threads) {
+    for (const thread of threads) {
       const disk = archiveById.get(thread.id)
       if (!disk || disk.created_at !== thread.created_at) continue
       if (Object.hasOwn(disk, "archived_at")) thread.archived_at = disk.archived_at
       else delete thread.archived_at
       if (Object.hasOwn(disk, "archived_at") && typeof disk.updated_at === "string" && disk.updated_at > thread.updated_at) thread.updated_at = disk.updated_at
-    }
-    try {
-      if (fs.existsSync(this.indexPath)) {
-        const raw = fs.readFileSync(this.indexPath, "utf-8")
-        const disk = JSON.parse(raw) as ThreadIndex
-        if (disk && Array.isArray(disk.threads)) {
-          const diskById = new Map(
-            disk.threads
-              .filter((t) => t && typeof t.id === "string")
-              .map((t) => [t.id, t] as const),
-          )
-          for (const t of this.index.threads) {
-            const d = diskById.get(t.id)
-            if (t.digest === undefined && d?.digest && typeof d.digest === "object") {
-              const sanitized = sanitizeDigest(d.digest)
-              if (sanitized) t.digest = sanitized
-            }
-            const memLast = typeof t.last_message_at === "string" ? t.last_message_at.trim() : ""
-            const diskLast = typeof d?.last_message_at === "string" ? d.last_message_at.trim() : ""
-            if (diskLast && (!memLast || diskLast > memLast)) {
-              t.last_message_at = diskLast
-            }
-          }
-        }
+      if (thread.digest === undefined && disk.digest && typeof disk.digest === "object") {
+        const sanitized = sanitizeDigest(disk.digest)
+        if (sanitized) thread.digest = sanitized
       }
-    } catch {
-      /* best-effort merge; still write our memory snapshot */
+      const memLast = typeof thread.last_message_at === "string" ? thread.last_message_at.trim() : ""
+      const diskLast = typeof disk.last_message_at === "string" ? disk.last_message_at.trim() : ""
+      if (diskLast && (!memLast || diskLast > memLast)) thread.last_message_at = diskLast
     }
     fs.mkdirSync(path.dirname(this.indexPath), { recursive: true, mode: 0o700 })
-    this.index.threads = uniqueIndexThreads(this.index.threads)
-    atomicWriteJSON(this.indexPath, this.index)
+    const next = { ...this.index, threads: uniqueIndexThreads(threads) }
+    atomicWriteJSON(this.indexPath, next)
+    this.index = next
   }
 
   /**
@@ -717,7 +705,7 @@ export class ThreadManager {
     return sanitized || this.generateId()
   }
 
-  create(alias: string, id?: string, configOverride?: Record<string, any>): Thread {
+  private newThread(alias: string, id?: string, configOverride?: Record<string, any>): Thread {
     // Validate alias (P0)
     const safeAlias = this.sanitizeAlias(alias)
     const safeId = id ? this.sanitizeId(id) : this.generateId()
@@ -749,14 +737,148 @@ export class ThreadManager {
       board_mode: false,
     }
 
-    this.index.threads = this.index.threads.filter((t) => t.id !== safeId)
-    this.index.threads.unshift(thread)
-    this.saveIndex()
+    return thread
+  }
+
+  create(alias: string, id?: string, configOverride?: Record<string, any>): Thread {
+    const thread = this.newThread(alias, id, configOverride)
+    const safeId = thread.id
+    this.saveIndex([thread, ...this.index.threads.filter(t => t.id !== safeId)])
 
     // Create messages file
     atomicWriteJSON(this.threadFilePath(thread.id), { messages: [] })
 
     return thread
+  }
+
+  /** Called by the service after acquiring its profile owner lock. Only our explicit
+   * preparation markers authorize cleanup. A missing or unreadable index cannot. */
+  recoverPreparedThreads(): void {
+    if (this.indexReadFailed || !fs.existsSync(this.indexPath)) return
+    const dir = path.dirname(this.indexPath)
+    const markers = fs.readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isDirectory() && /^\.creating-\d+-[a-z0-9]{6}$/.test(entry.name))
+    if (!markers.length) return
+    const committed = new Set(this.readArchiveIndex(true).threads.map(thread => thread.id))
+    for (const marker of markers) {
+      const [, pid, id] = marker.name.split("-")
+      if (!committed.has(id)) this.removeUnpublishedFiles(id, pid)
+      fs.rmdirSync(path.join(dir, marker.name))
+    }
+  }
+
+  private removeUnpublishedFiles(id: string, pid: string): void {
+    const history = this.threadFilePath(id)
+    for (const file of [history, history + ".tmp-" + pid]) {
+      fs.rmSync(file, { force: true })
+    }
+    if (fs.lstatSync(attachmentsDir(getConfigDir(), id), { throwIfNoEntry: false }) && !removeAttachmentsDir(id)) {
+      throw new Error("Unpublished thread attachments could not be removed")
+    }
+  }
+
+  /** Stage files first. Publishing the index commits the child and any parent
+   * promotion together, with no intermediate normal or empty child in the index. */
+  private publishChild(thread: Thread, messages: Message[], parent?: Thread, copyFiles?: () => void): void {
+    const file = this.threadFilePath(thread.id)
+    const dir = path.dirname(file)
+    const pid = String(process.pid)
+    const marker = path.join(dir, ".creating-" + pid + "-" + thread.id)
+    if (fs.lstatSync(file, { throwIfNoEntry: false }) || fs.lstatSync(attachmentsDir(getConfigDir(), thread.id), { throwIfNoEntry: false })) {
+      throw new Error("Child thread storage already exists")
+    }
+    if (this.indexReadFailed) throw new Error("Thread index unavailable")
+    fs.mkdirSync(marker, { mode: 0o700 })
+    const rows = [thread, ...this.index.threads.map(row => row.id === parent?.id ? parent : row)]
+    let publishingIndex = false
+    try {
+      copyFiles?.()
+      atomicWriteJSON(file, { messages })
+      publishingIndex = true
+      this.saveIndex(rows)
+    } catch (error) {
+      let committed = false
+      if (publishingIndex) {
+        try {
+          committed = this.readArchiveIndex(true).threads.some(row => row.id === thread.id && row.created_at === thread.created_at)
+        } catch {
+          // The rename may already have succeeded. Retain the child and its marker
+          // for the next owner instead of deleting files referenced by the index.
+          this.indexReadFailed = true
+          throw error
+        }
+      }
+      if (!committed) {
+        try {
+          this.removeUnpublishedFiles(thread.id, pid)
+          fs.rmdirSync(marker)
+        } catch { /* The next owner retries this marked operation. */ }
+        throw error
+      }
+      this.index.threads = uniqueIndexThreads(rows)
+    }
+    try { fs.rmdirSync(marker) } catch { /* Committed; boot can retire the marker. */ }
+  }
+
+  createWorker(alias: string, parentId: string, promotion: Partial<Thread> | undefined, fields: Partial<Thread>): Thread {
+    const current = this.get(parentId)
+    if (!current) throw new Error("Parent thread not found")
+    const parent = promotion ? { ...current } : undefined
+    if (parent && promotion) this.applyThreadUpdates(parent, promotion)
+    const worker = this.newThread(alias)
+    this.applyThreadUpdates(worker, fields)
+    this.publishChild(worker, [], parent)
+    return worker
+  }
+
+  fork(sourceId: string, atMessage: string, alias = "", operationId?: string): { thread: Thread; messages: Message[]; replay: boolean } {
+    const source = this.get(sourceId)
+    if (!source) throw new Error("Thread not found")
+    if (operationId !== undefined) {
+      if (typeof operationId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(operationId)) throw new Error("Invalid fork operation")
+      const existing = this.index.threads.find(row => row.fork_receipt?.operation_id === operationId &&
+        row.fork_receipt.source_id === sourceId && row.fork_receipt.source_created_at === source.created_at)
+      if (existing) {
+        if (existing.fork_receipt!.at_message !== atMessage || existing.fork_receipt!.alias !== this.sanitizeAlias(alias) || existing.trashed_at) {
+          throw new Error("Fork operation no longer matches")
+        }
+        const history = this.readThreadHistory(existing.id)
+        if (!history.ok) throw new Error("Fork history unavailable")
+        return { thread: existing, messages: history.messages, replay: true }
+      }
+    }
+    const history = this.readThreadHistory(sourceId)
+    if (!history.ok) throw new Error("Source thread history unavailable")
+    const index = history.messages.findIndex(message => message.id === atMessage)
+    const prefix = index < 0 ? history.messages : history.messages.slice(0, index + 1)
+    const thread = this.newThread(alias)
+    const fields: Partial<Thread> = {}
+    for (const key of ["active_skill_ids", "pinned_tabs", "active_knowledge_ids", "skill_selection_mode",
+      "knowledge_selection_mode", "knowledge_smart_match", "knowledge_route_by_group", "tool_whitelist",
+      "mcp_selection_mode", "active_mcp_server_ids", "workspace_root"] as const) {
+      if (source[key] !== undefined) Object.assign(fields, { [key]: structuredClone(source[key]) })
+    }
+    this.applyThreadUpdates(thread, fields)
+    const idMap = new Map<string, string>()
+    const messages = trimMessagesTurnSafe(prefix, MAX_MESSAGES_PER_THREAD).map(msg => {
+      // Copy display content only. In particular, a fork cannot attest to an execution in its source.
+      const copied = this.prepareMessage(thread.id, {
+        thread_id: thread.id, role: msg.role, content: msg.content,
+        ...(msg.tool_calls !== undefined ? { tool_calls: msg.tool_calls } : {}),
+        ...(msg.reasoning_content != null ? { reasoning_content: msg.reasoning_content } : {}),
+        ...(msg.files?.length ? { files: msg.files } : {}),
+        ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
+      })
+      idMap.set(msg.id, copied.id)
+      const tool = toolNameFromMessage(copied)
+      if (tool) thread.latest_tool = tool
+      return copied
+    })
+    thread.brief = firstUserPreviewFromMessages(messages, 160) || undefined
+    thread.last_message_at = messages.at(-1)?.created_at
+    thread.updated_at = monotonicTimestamp()
+    if (operationId) thread.fork_receipt = { operation_id: operationId, source_id: sourceId, source_created_at: source.created_at, at_message: atMessage, alias: thread.alias }
+    this.publishChild(thread, messages, undefined, () => copyAttachmentsToThread(sourceId, thread.id, idMap, true))
+    return { thread, messages, replay: false }
   }
 
   delete(threadId: string): void {
@@ -1105,6 +1227,12 @@ export class ThreadManager {
     }
     const thread = this.index.threads.find(t => t.id === threadId)
     if (!thread) return undefined
+    this.applyThreadUpdates(thread, updates)
+    this.saveIndex()
+    return thread
+  }
+
+  private applyThreadUpdates(thread: Thread, updates: Partial<Thread>): void {
     // Validate config_override if being updated
     if (updates.config_override !== undefined) {
       const validation = validateConfigOverride(updates.config_override)
@@ -1244,8 +1372,6 @@ export class ThreadManager {
         thread.run_progress = seeded
       }
     }
-    this.saveIndex()
-    return thread
   }
 
   /**
@@ -1445,17 +1571,7 @@ export class ThreadManager {
     }
   }
 
-  addMessage(threadId: string, message: Omit<Message, "id" | "created_at"> & { id?: string }): Message {
-    return this.insertMessageAt(threadId, Number.MAX_SAFE_INTEGER, message)
-  }
-
-  /** Insert a message at `index` (clamped to [0, length]). addMessage is append. */
-  insertMessageAt(
-    threadId: string,
-    index: number,
-    message: Omit<Message, "id" | "created_at"> & { id?: string },
-  ): Message {
-    this.assertSafeThreadId(threadId)
+  private prepareMessage(threadId: string, message: Omit<Message, "id" | "created_at"> & { id?: string }): Message {
     const requested = typeof message.id === "string" ? message.id : ""
     const id = /^[a-zA-Z0-9_-]{1,128}$/.test(requested)
       ? requested
@@ -1471,6 +1587,21 @@ export class ThreadManager {
     } else {
       delete msg.attachments
     }
+    return msg
+  }
+
+  addMessage(threadId: string, message: Omit<Message, "id" | "created_at"> & { id?: string }): Message {
+    return this.insertMessageAt(threadId, Number.MAX_SAFE_INTEGER, message)
+  }
+
+  /** Insert a message at `index` (clamped to [0, length]). addMessage is append. */
+  insertMessageAt(
+    threadId: string,
+    index: number,
+    message: Omit<Message, "id" | "created_at"> & { id?: string },
+  ): Message {
+    this.assertSafeThreadId(threadId)
+    const msg = this.prepareMessage(threadId, message)
 
     const filePath = this.threadFilePath(threadId)
     let data: { messages: Message[] }
