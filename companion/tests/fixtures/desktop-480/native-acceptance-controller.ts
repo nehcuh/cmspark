@@ -307,6 +307,15 @@ export async function nativeParentDeath(t: TestContext): Promise<void> {
   assert.equal(before.isFile(),true);assert.equal(before.nlink,1);assert.equal(before.size,0)
   if(process.platform==="win32"){const processFile=fs.openSync(path.join(directory,"parent-process.receipt"),"wx",0o600);fs.closeSync(processFile)}
   let issuer:ChildProcess|undefined,probe:ChildProcess|undefined,nativeTeardownObserved=false
+  // Only fixed checkpoints from this owned test reach the failure receipt.
+  let lastCompleted = "receipt-created"
+  const observeDeadline = () => {
+    const running = (child?: ChildProcess) => !!child?.pid && child.exitCode === null && child.signalCode === null
+    try {
+      fs.writeSync(1, "DESKTOP_480_PARENT_DEADLINE " + JSON.stringify({lastCompleted, issuerRunning:running(issuer), probeRunning:running(probe)}) + "\n")
+    } catch { /* observation cannot replace the test's original failure */ }
+  }
+  t.signal.addEventListener("abort", observeDeadline, {once:true})
   const exited=(child:ChildProcess)=>new Promise<{code:number|null;signal:NodeJS.Signals|null}>(resolve=>{if(child.exitCode!==null||child.signalCode!==null)resolve({code:child.exitCode,signal:child.signalCode});else child.once("close",(code,signal)=>resolve({code,signal}))})
   try{
     const source=path.resolve("dist/desktop-native/acceptance/parent"),binary=process.platform==="win32"?"cmspark-desktop.exe":"cmspark-desktop",checker=process.platform==="win32"?"desktop-parent-probe.exe":"desktop-parent-probe"
@@ -316,31 +325,42 @@ export async function nativeParentDeath(t: TestContext): Promise<void> {
     for(const key of ["SystemRoot","SYSTEMROOT","TEMP","TMP","TMPDIR","PATH"])if(process.env[key])env[key]=process.env[key]
     // This is the actual owned issuer, not a secret-forwarding intermediary. Registry/native/bootstrap remain inside it.
     issuer=spawn(process.execPath,["--require",path.resolve("scripts/test-data-dir.cjs"),__filename,"--owned-parent",directory],{stdio:["ignore","pipe","pipe"],env});issuer.stderr?.resume()
+    lastCompleted = "issuer-spawn-requested"
     const issuerExit=exited(issuer);await fixedLine(issuer,"D480_PARENT_ISSUER_READY",t.signal)
+    lastCompleted = "issuer-ready"
     if(process.platform==="win32"){
       // Fixed negative observations bind neither another image nor a reused PID.
       for(const mode of ["--wrong-parent-creation","--wrong-parent-image"]){
         const negative=spawnSync(path.join(directory,checker),[mode],{stdio:"ignore",env,timeout:10000,windowsHide:true})
         assert.equal(negative.status,219,"Exact owned process identity mismatch must be refused before lock waiting")
         assert.equal(negative.signal,null)
+        lastCompleted = mode === "--wrong-parent-creation" ? "creation-refused" : "image-refused"
       }
     }
     probe=spawn(path.join(directory,checker),[],{stdio:["ignore","pipe","pipe"],env});probe.stderr?.resume()
+    lastCompleted = "probe-spawn-requested"
     const probeExit=exited(probe);await fixedLine(probe,"D480_PARENT_LOCK_WAITING",t.signal)
+    lastCompleted = "probe-waiting"
     const nativeExit=fixedLine(probe,"D480_PARENT_NATIVE_EXIT_OBSERVED",t.signal)
-    assert.equal(issuer.kill("SIGKILL"),true);await bounded(issuerExit,t.signal)
-    await nativeExit;const result=await bounded(probeExit,t.signal);assert.equal(result.code,0);assert.equal(result.signal,null);nativeTeardownObserved=true
+    assert.equal(issuer.kill("SIGKILL"),true)
+    lastCompleted = "issuer-kill-requested"
+    await bounded(issuerExit,t.signal)
+    lastCompleted = "issuer-closed"
+    await nativeExit
+    lastCompleted = "native-exit-received"
+    const result=await bounded(probeExit,t.signal);assert.equal(result.code,0);assert.equal(result.signal,null);nativeTeardownObserved=true
     const after=fs.fstatSync(fd),named=fs.lstatSync(file);assert.ok(named.isFile()&&!named.isSymbolicLink());assert.equal(after.dev,before.dev);assert.equal(after.ino,before.ino);assert.equal(named.dev,before.dev);assert.equal(named.ino,before.ino);assert.equal(after.nlink,1);assert.equal(after.size,1)
     const byte=Buffer.alloc(1);assert.equal(fs.readSync(fd,byte,0,1,0),1);assert.equal(byte[0],49)
     console.log("DESKTOP_480_PARENT_EXIT "+JSON.stringify({actualIssuerKilled:true,nativeHeldLockBeforeKill:true,actualNativeTeardownObserved:true,freshSameFileOneBit:true}))
   }finally{
+    t.signal.removeEventListener("abort", observeDeadline)
     surfaceLease.retain()
     for(const child of [issuer,probe])if(child&&child.exitCode===null&&child.signalCode===null)child.kill("SIGKILL")
     await Promise.all([issuer,probe].filter((c):c is ChildProcess=>!!c).map(exited));fs.closeSync(fd);requireOwnedDirectory(directory,identity)
     // A failed/aborted case cannot prove whether the detached native host has exited.
     // Its fixed20s test-only watchdog is only a safety guard, never a positive receipt.
     if(nativeTeardownObserved)fs.rmSync(directory,{recursive:true,force:true})
-    else console.log("DESKTOP_480_PARENT_CLEANUP "+JSON.stringify({ownedIssuerAndProbeClosed:true,nativeTeardownObserved:false,ownedCaseRetained:true}))
+    else console.log("DESKTOP_480_PARENT_CLEANUP "+JSON.stringify({ownedIssuerAndProbeClosed:true,nativeTeardownObserved:false,ownedCaseRetained:true,lastCompleted}))
     if(nativeTeardownObserved || !issuer)surfaceLease.settled()
   }
 
