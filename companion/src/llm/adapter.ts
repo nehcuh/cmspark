@@ -71,6 +71,7 @@ import { hostnameFromBaseUrl } from "./providers/headers"
 import { convertLeftoverSteerToNextRun, takeSteer } from "./run-queues"
 import type { RunStats } from "../loop/loop-state"
 import { chatOutputBudget } from "./output-budget"
+import { fitCurrentArchiveRead, isCurrentArchiveRead } from "./recall-continuation"
 
 export { createToolResultMessage }
 import { aliasFromFirstUserText, classifyAlias, commitThreadAlias } from "../threads/alias-commit"
@@ -1195,6 +1196,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     return executeToolBeforeCatalog(toolCallId, toolName, execParams, execSignal, desktopControl ? { desktopControl, desktopVision } : undefined)
   }
   let proposedThisRequest = false
+  let liveArchiveRead: Extract<CanonicalChatMessage, { role: "tool" }> | undefined
+  let recallOnlyNextStep = false
 
   // M1/M2 runtime context budget (request-only; disk untouched).
   // Spec: settings-thread-compact-ux §5. Modes: auto | prompt | off; M2 optional.
@@ -1207,8 +1210,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     windowOverride?: number,
   ): Promise<boolean> {
     if (compactionSetting === "off") return false
-    const budgetTools = deferredMcp ? activeMcpSchemas(messages, currentTools()) : tools
-    const compact = applyContextBudget(messages, windowOverride ?? contextWindow, budgetTools, {
+    const catalog = deferredMcp ? activeMcpSchemas(messages, currentTools()) : tools
+    const window = windowOverride ?? contextWindow
+    const budgetTools = recallOnlyNextStep ? catalog.filter(t => t.function.name === "thread_recall") : catalog
+    let compact = applyContextBudget(messages, window, budgetTools, {
       phase,
       outputTokens: outputBudget.documented ? outputMaxTokens : undefined,
     })
@@ -1245,6 +1250,14 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       return false
     }
 
+    // Only a live successful native read can change the schema budget of its immediate continuation.
+    if (phase === "mid_loop" && liveArchiveRead && threadManager.isToolAllowed(threadId, "thread_recall")) {
+      const fit = fitCurrentArchiveRead(messages, compact, liveArchiveRead, catalog, window, outputMaxTokens)
+      if (fit) {
+        compact = fit.compact
+        recallOnlyNextStep = fit.recallOnly
+      }
+    }
     // auto
     if (!compact.compacted) return false
 
@@ -1659,6 +1672,14 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         })
       }
 
+      if (steered.length && liveArchiveRead) {
+        liveArchiveRead = undefined
+        recallOnlyNextStep = false
+        await runContextBudgetPass("mid_loop")
+      }
+      const recallOnlyThisStep = recallOnlyNextStep
+      const recallSchemas = () => currentTools().filter(t =>
+        t.function.name === "thread_recall" && threadManager.isToolAllowed(threadId, "thread_recall"))
       // Consume CanonicalStreamEvent from provider (token | tool_call_delta | reasoning | usage | done)
       for await (const ev of streamChatWithRecovery(provider, {
         messages,
@@ -1668,7 +1689,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         model: config.model_name,
         signal,
         max_tokens: outputMaxTokens,
-      }, config, deferredMcp ? currentTools : undefined)) {
+      }, config, recallOnlyThisStep ? recallSchemas : deferredMcp ? currentTools : undefined)) {
         params.assertCurrentRun?.()
         if (ev.type === "reasoning_reset") {
           recoveringReasoning = true
@@ -1818,6 +1839,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         return
       }
 
+      liveArchiveRead = undefined
+      recallOnlyNextStep = false
       // Save assistant message (sparse index holes from tool_call_delta are dropped)
       const assistantMsg: StreamToolCall[] = toolCalls.filter(
         (tc): tc is StreamToolCall => tc != null,
@@ -2077,6 +2100,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           const siteBan = peekSiteOpBan(threadId, toolName, execParams, tabUrl)
           const runToolOnce = async () => {
             const thNow = threadManager.get(threadId)
+            if (recallOnlyThisStep && (toolName !== "thread_recall" || !threadManager.isToolAllowed(threadId, toolName))) {
+              return { success: false, error: "Tool was not offered for this archive continuation", error_code: "TOOL_NOT_OFFERED" }
+            }
             if (toolName === RUN_PROGRESS_PROPOSE_TOOL && proposedThisRequest) {
               return {
                 success: false as const,
@@ -2620,17 +2646,14 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           }
 
           // Truncate huge tool results (same helper as history rebuild) then wrap.
-          let resultContent = wrapUntrusted(
-            truncateToolResultContent(JSON.stringify(projectCooperationToolResult(toolName, toolResult))),
-            tc.id,
-            toolName,
-          )
-          toolResults.push({
-            role: "tool" as const,
-            tool_call_id: tc.id,
-            content: resultContent,
-            name: toolName,
-          })
+          const serialized = JSON.stringify(projectCooperationToolResult(toolName, toolResult))
+          const bounded = truncateToolResultContent(serialized)
+          const response = { role: "tool" as const, tool_call_id: tc.id, name: toolName,
+            content: wrapUntrusted(bounded, tc.id, toolName) }
+          toolResults.push(response)
+          if (assistantMsg.length === 1 && bounded === serialized && isCurrentArchiveRead(toolName, toolResult, threadId)) {
+            liveArchiveRead = response
+          }
         } catch (e: any) {
           // Propagate abort so the round-loop handler can fill interrupted ids
           if (e.name === "AbortError" || signal?.aborted) throw e
