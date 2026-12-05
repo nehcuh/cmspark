@@ -25,6 +25,12 @@ export interface SecurityToken {
   expiresAt: number
 }
 
+/** The confirmation and dispatch resolve the same parent, including legacy callers. */
+export function workerParentThreadId(params: Record<string, unknown> | undefined): string | undefined {
+  const id = params?.__thread_id || params?._thread_id || params?.parent_thread_id
+  return typeof id === "string" && id.length > 0 ? id : undefined
+}
+
 export class SecurityPolicy {
   private issuedTokens = new Map<string, TokenPayload>()
 
@@ -98,16 +104,17 @@ export class SecurityPolicy {
           if (!Array.isArray(list)) return "null"
           return JSON.stringify([...new Set(list.map(String))].sort())
         }
-        const intent = String(params?.intent_id || "").trim()
-        const goal = String(params?.goal || params?.task || "").replace(/\s+/g, " ").trim().slice(0, 400)
-        const rolePrompt = String(params?.role_prompt || "").replace(/\s+/g, " ").trim().slice(0, 200)
-        const plan = params?.plan_id || params?.plan_task_id
-          ? `|plan=${JSON.stringify([params.__thread_id ?? params._thread_id, params.plan_id, params.plan_task_id, params.plan_task_attempt, params.goal, params.role_prompt])}` : ""
-        return `spawn|${String(params?.role_label || params?.roleLabel || "")}|${String(params?.pack_id || "")}|${String(params?.alias || "")}|allow=${canon(params?.tool_allow)}|deny=${canon(params?.tool_deny)}|intent=${intent}|goal=${goal}|role_prompt=${rolePrompt}${plan}`
+        const role = String(params?.role_label || params?.roleLabel || "")
+        const pack = String(params?.pack_id || "")
+        const scope = [workerParentThreadId(params), role, pack, params?.alias ?? "",
+          canon(params?.tool_allow), canon(params?.tool_deny), String(params?.intent_id || "").trim(),
+          String(params?.goal || params?.task || "").trim(), String(params?.role_prompt || "").trim(),
+          params?.plan_id, params?.plan_task_id, params?.plan_task_attempt]
+        return `spawn|${role}|${pack}|${JSON.stringify(scope)}`
       }
       case "spawn_expert_team": {
         const { expertTeamBindingPayload } = require("./orchestrator/expert-team-binding") as typeof import("./orchestrator/expert-team-binding")
-        return expertTeamBindingPayload(params ?? {})
+        return JSON.stringify([workerParentThreadId(params), expertTeamBindingPayload(params ?? {})])
       }
       case "ask_user":
         return String(params?.question || params?.prompt || "")

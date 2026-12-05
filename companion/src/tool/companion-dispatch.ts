@@ -13,7 +13,7 @@ import { observationNotice } from "../computer/observation"
 import { executeCodeReviewTool } from "../code-review/executor"
 import os from "os"
 import { getConfig } from "../config"
-import { SecurityPolicy, securityPolicy } from "../security-policy"
+import { SecurityPolicy, securityPolicy, workerParentThreadId } from "../security-policy"
 import { logger } from "../logger"
 import { stopThreadWork } from "../threads/stop-thread-work"
 import { checkHighRiskExecution } from "../security"
@@ -225,7 +225,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       } catch (error) { return { success: false, error: String(error), error_code: "COOPERATION_REJECTED" } }
     }
     case "spawn_worker": {
-      const parentId = params.__thread_id || params._thread_id || params.parent_thread_id
+      const parentId = workerParentThreadId(params)
       if (!parentId) return { success: false, error: "spawn_worker requires parent thread (__thread_id)" }
       // #514: the task brief is REQUIRED — a spawned worker with no goal is a
       // dead shell (threads existed with 0 messages in the wild: nothing ever
@@ -479,7 +479,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       return { success: true, data: r.data }
     }
     case "spawn_expert_team": {
-      const parentId = params.__thread_id || params._thread_id || params.parent_thread_id
+      const parentId = workerParentThreadId(params)
       if (!parentId) {
         return { success: false, error: "spawn_expert_team requires parent thread (__thread_id)" }
       }
