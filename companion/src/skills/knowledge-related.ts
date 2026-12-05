@@ -104,7 +104,18 @@ export class KnowledgeSimilarityCache<T> {
     const rows: string[] = []
     let length = 0
     for (const { id, name, title, description, tags } of docs) {
-      // Per-row JSON preserves optional fields, tag boundaries and the original document order.
+      // Imported frontmatter can predate the typed shape. JSON would conflate e.g. NaN
+      // and null in tag arrays even though the scorer gives them different strings.
+      const fields = [id, name, title, description]
+      if (fields.some(value => value !== undefined && typeof value !== "string")) return undefined
+      if (tags !== undefined && !Array.isArray(tags)) return undefined
+      let rawLength = fields.reduce((size, value) => size + (value?.length || 0), 0)
+      for (const tag of tags ?? []) {
+        if (typeof tag !== "string") return undefined
+        rawLength += tag.length + 1
+        if (2 * (length + rawLength) > KNOWLEDGE_SIMILARITY_CACHE_BYTES) return undefined
+      }
+      if (2 * (length + rawLength) > KNOWLEDGE_SIMILARITY_CACHE_BYTES) return undefined
       const row = JSON.stringify([id, name, title, description, tags])
       length += row.length + 1
       if (2 * length > KNOWLEDGE_SIMILARITY_CACHE_BYTES) return undefined
