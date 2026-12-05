@@ -114,7 +114,9 @@ export class SecurityPolicy {
       }
       case "spawn_expert_team": {
         const { expertTeamBindingPayload } = require("./orchestrator/expert-team-binding") as typeof import("./orchestrator/expert-team-binding")
-        return JSON.stringify([workerParentThreadId(params), expertTeamBindingPayload(params ?? {})])
+        const parent = workerParentThreadId(params)
+        const team = expertTeamBindingPayload(params ?? {})
+        return parent ? JSON.stringify([parent, team]) : team
       }
       case "ask_user":
         return String(params?.question || params?.prompt || "")
