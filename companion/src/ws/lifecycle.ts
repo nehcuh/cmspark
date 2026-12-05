@@ -1293,22 +1293,10 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
         // no computer.task.abort.ack (avoids double-ack if UI also sends
         // computer.task.abort). Fall through to handleMessage for AbortController
         // + chat.aborted. Lives here (not message-router) to avoid a
-        // message-router→server import cycle.
-        //
-        // Same path must kill in-flight shell_exec process trees (thread-scoped).
-        // AbortController alone only cancels the LLM stream — shell kept running.
+        // message-router→server import cycle. Shell/PTY/Board/lease cleanup
+        // runs inside `stopThreadWork` in `message-router.ts`.
         if (msg.type === "chat.abort") {
           requireRt().flipAllComputerTaskAborts()
-          try {
-            const { abortShellRunsForThread } = await import("../capability/shell")
-            const tid = typeof msg.thread_id === "string" ? msg.thread_id : ""
-            if (tid) {
-              const n = abortShellRunsForThread(tid)
-              if (n > 0) logger.warn("shell.abort.chat_abort", { thread_id: tid, matched: n })
-            }
-          } catch {
-            /* best-effort */
-          }
         }
 
         // Individual shell stop (Side Panel tool card) — does not abort the whole chat.

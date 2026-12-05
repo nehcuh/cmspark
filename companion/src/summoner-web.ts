@@ -5,6 +5,10 @@
  * chrome-extension:// and cmspark-tray://local. Tray dispatch uses the
  * existing summoner-stamped CompanionClient.
  */
+import {
+  resolveSummonerStatusCode,
+  SUMMONER_STATUS_LABELS,
+} from "./summoner/status-labels"
 import { readBody } from "./http-body"
 import { validMeetingLiveMessage } from "./meeting/meeting-live-schema"
 import { isSafeMeetingId } from "./meeting/meeting-paths"
@@ -28,6 +32,7 @@ import {
   resolveSummonerBrowserPath,
 } from "./summoner/shell-open"
 import { applySummonerPayloadPolicy } from "./ws/summoner-acl"
+import { claimOverlayLeaseCas, releaseOverlayLeaseCas } from "./ws/composer-lease"
 import { MCP_OVERLAY_CONFIRM_NOTICE } from "./mcp/confirm-target"
 import {
   attachChromeOnly,
@@ -95,6 +100,7 @@ export const SUMMONER_WEB_DISPATCH_ALLOW = new Set([
   "composer.lease.get",
   "composer.lease.claim",
   "composer.lease.release",
+  "composer.lease.release_overlay",
   "voice.stt.start",
   "voice.stt.chunk",
   "voice.stt.end",
@@ -153,8 +159,14 @@ export const SUMMONER_WEB_EVENT_ALLOW = new Set([
   "meeting.diarized",
 ])
 
+type SummonerSseRole = "chat" | "meeting"
 const MAX_SSE_CLIENTS = 4
-const sseClients = new Set<http.ServerResponse>()
+const sseClients = new Map<http.ServerResponse, SummonerSseRole>()
+function countSseRole(role: SummonerSseRole): number {
+  let n = 0
+  for (const r of sseClients.values()) if (r === role) n += 1
+  return n
+}
 
 const FILE_BODY_MAX = 15 * 1024 * 1024
 const JSON_BODY_MAX = 64 * 1024
@@ -280,13 +292,7 @@ export function summonerWebPageUrl(port: number, _token?: string): string {
 }
 
 const STATUS_LABELS: Record<string, string> = {
-  run_active: "本轮还在跑 · 回车纠偏或排队",
-  queue_full: "排队已满（最多 8 条）",
-  steer_queue_full: "纠偏队列已满",
-  idle_enqueue: "空闲时直接发送，不必排队",
-  OVERLAY_STANDBY: "侧栏占用了输入",
-  LEASE_REV_MISMATCH: "侧栏占用了输入",
-  LEASE_HOLDER_SURFACE_MISMATCH: "侧栏占用了输入",
+  ...SUMMONER_STATUS_LABELS,
   BROWSER_UNAVAILABLE: SUMMONER_CDP_NEEDED,
 }
 
@@ -298,13 +304,7 @@ export function summonerWebEventStatus(msg: unknown): string {
     ? (m.data as Record<string, unknown>)
     : {}
   const raw = String(m.error_code || data.error_code || m.error || "")
-  const code = raw.includes("OVERLAY_STANDBY")
-    ? "OVERLAY_STANDBY"
-    : raw.includes("LEASE_REV_MISMATCH")
-      ? "LEASE_REV_MISMATCH"
-      : raw.includes("BROWSER_UNAVAILABLE")
-        ? "BROWSER_UNAVAILABLE"
-        : raw
+  const code = resolveSummonerStatusCode(raw)
   if (STATUS_LABELS[code]) return STATUS_LABELS[code]
   if (typeof m.error === "string" && m.error.trim()) return m.error
   if (typeof m.message === "string" && m.message.trim()) return m.message
@@ -333,7 +333,7 @@ export function pushSummonerWebEvent(msg: unknown): boolean {
     releaseFinishedOverlayCapture(status, activeMeetingPcmConnection?.())
   }
   const line = `data: ${JSON.stringify(projected)}\n\n`
-  for (const res of sseClients) {
+  for (const res of sseClients.keys()) {
     try {
       res.write(line)
     } catch {
@@ -352,7 +352,8 @@ export function pushSummonerWebSettings(config: unknown = getConfig()): boolean 
 }
 
 function closeSseClients(): void {
-  for (const res of sseClients) {
+  clearChatLeaseReleaseTimer()
+  for (const res of sseClients.keys()) {
     try {
       res.end()
     } catch {
@@ -405,6 +406,8 @@ const OVERLAY_CLOSE_AFTER_REQUEST_MS = 1000
 const OVERLAY_HIDE_FALLBACK_MS = 8000
 let overlayShellCloseTimer: ReturnType<typeof setTimeout> | null = null
 let overlayShellCloseGen = 0
+let chatLeaseReleaseTimer: ReturnType<typeof setTimeout> | null = null
+let chatLeaseReleaseGen = 0
 let overlayCloseRequested = false
 let overlaySttSessionId = ""
 let overlayMeetingId = ""
@@ -432,6 +435,36 @@ function clearOverlayShellCloseTimer(): void {
     clearTimeout(overlayShellCloseTimer)
     overlayShellCloseTimer = null
   }
+}
+
+function clearChatLeaseReleaseTimer(): void {
+  chatLeaseReleaseGen += 1
+  if (chatLeaseReleaseTimer) {
+    clearTimeout(chatLeaseReleaseTimer)
+    chatLeaseReleaseTimer = null
+  }
+}
+
+function onChatSseDropIfMeetingSurvives(closedRole: SummonerSseRole | undefined): void {
+  if (closedRole !== "chat" || countSseRole("chat") > 0) return
+  scheduleChatLeaseRelease(
+    overlayCloseRequested ? OVERLAY_CLOSE_AFTER_REQUEST_MS : overlaySseReconnectGraceMs,
+  )
+}
+
+/** Release overlay composer leases when the last chat SSE drops while a meeting window stays open. */
+function scheduleChatLeaseRelease(delayMs: number): void {
+  clearChatLeaseReleaseTimer()
+  const gen = chatLeaseReleaseGen
+  const timer = setTimeout(() => {
+    if (gen !== chatLeaseReleaseGen) return
+    chatLeaseReleaseTimer = null
+    if (countSseRole("chat") > 0) return
+    overlayCloseRequested = false
+    void dispatchAllowed("composer.lease.release_overlay", {}).catch(() => {})
+  }, Math.max(0, delayMs))
+  if (typeof timer.unref === "function") timer.unref()
+  chatLeaseReleaseTimer = timer
 }
 
 /** Deferred last-SSE close; a new SSE client or a fresh launch cancels it. */
@@ -517,9 +550,9 @@ export function summonerWebHasPage(): boolean {
   return sseClients.size > 0
 }
 
-/** SSE connected, or a browser/native shell still coming up after the open command. */
+/** SSE connected for chat, or a browser/native shell still coming up after the open command. */
 export function summonerWebIsShowing(): boolean {
-  if (sseClients.size > 0) return true
+  if (countSseRole("chat") > 0) return true
   if (overlayLaunchInGrace()) return true
   return false
 }
@@ -527,40 +560,57 @@ export function summonerWebIsShowing(): boolean {
 export function requestSummonerWebClose(): boolean {
   overlayLaunchAt = 0
   overlayCloseRequested = true
-  return sendShellEvent("shell.close")
+  return sendShellEvent("shell.close", "chat")
 }
 
 export function revealSummonerMeeting(): boolean {
-  return !overlayCloseRequested && sendShellEvent("shell.meeting")
+  if (overlayCloseRequested) return false
+  const target: SummonerSseRole = countSseRole("meeting") > 0 ? "meeting" : "chat"
+  return sendShellEvent("shell.meeting", target)
 }
 
-function sendShellEvent(type: "shell.close" | "shell.meeting"): boolean {
+function sendShellEvent(type: "shell.close" | "shell.meeting", role: SummonerSseRole): boolean {
   const line = `data: ${JSON.stringify({ type })}\n\n`
-  for (const res of sseClients) {
+  let sent = 0
+  for (const [res, clientRole] of sseClients) {
+    if (clientRole !== role) continue
     try {
       res.write(line)
+      sent += 1
     } catch {
       sseClients.delete(res)
     }
   }
-  return sseClients.size > 0
+  return sent > 0
 }
 
 export function hideSummonerWebShell(): void {
   requestSummonerWebClose()
-  if (overlayShellPlatform === "win32" && overlayShellPid) {
-    killOverlayShellPid()
-  } else {
-    overlayShellPid = 0
-    closeOverlayChrome(defaultOverlayChromeDir())
+  if (countSseRole("meeting") === 0) {
+    if (overlayShellPlatform === "win32" && overlayShellPid) {
+      killOverlayShellPid()
+    } else {
+      overlayShellPid = 0
+      closeOverlayChrome(defaultOverlayChromeDir())
+    }
   }
   if (sseClients.size === 0) {
-    // Page already gone (or never connected): nothing to wait for.
-    invokeOnShellClosed()
+    invokeOnShellClosed() // Page already gone (or never connected)
+    return
+  }
+  if (countSseRole("chat") === 0) {
+    // Only a meeting window remains: release any lingering chat composer lease without closing meeting.
+    overlayCloseRequested = false
+    clearChatLeaseReleaseTimer()
+    void dispatchAllowed("composer.lease.release_overlay", {}).catch(() => {})
     return
   }
   // Page may still be dying; lease release converges on the last SSE drop.
   // The fallback timer bounds the case where the close request failed.
+  if (countSseRole("meeting") > 0) {
+    scheduleChatLeaseRelease(OVERLAY_HIDE_FALLBACK_MS)
+    return
+  }
   scheduleOnShellClosed(OVERLAY_HIDE_FALLBACK_MS)
 }
 
@@ -839,14 +889,19 @@ async function handleRequest(
         "X-Content-Type-Options": "nosniff",
       })
       res.write(":\n\n")
+      const sseRole: SummonerSseRole = query.get("role") === "meeting" ? "meeting" : "chat"
       // A (re)connect cancels any pending deferred close.
-      overlayCloseRequested = false
+      if (sseRole === "chat") {
+        overlayCloseRequested = false
+        clearChatLeaseReleaseTimer()
+      }
       clearOverlayShellCloseTimer()
-      sseClients.add(res)
+      sseClients.set(res, sseRole)
       req.on("close", () => {
+        const closedRole = sseClients.get(res)
         sseClients.delete(res)
-        if (sseClients.size !== 0) return
-        // Defer onShellClosed: EventSource auto-reconnects after transient drops.
+        if (sseClients.size !== 0) { onChatSseDropIfMeetingSurvives(closedRole); return }
+        // Defer onShellClosed on size === 0 until reconnect grace expires.
         if (overlayLaunchInGrace()) {
           scheduleOnShellClosed(overlayLaunchAt + overlayLaunchGraceMs - Date.now())
           return
@@ -1060,11 +1115,22 @@ async function handleRequest(
         jsonResponse(res, { type: "error", error: "thread_id required" }, 400)
         return
       }
-      const got = (await dispatchAllowed("composer.lease.get", { thread_id })) as {
-        rev?: number
-      }
-      const rev = typeof got?.rev === "number" ? got.rev : 0
-      jsonResponse(res, await dispatchAllowed("composer.lease.release", { thread_id, rev }))
+      const released = await releaseOverlayLeaseCas(
+        thread_id,
+        (type, leaseBody) => dispatchAllowed(type, leaseBody),
+        3,
+        { alwaysRelease: true },
+      )
+      jsonResponse(
+        res,
+        released.ok && released.state
+          ? { type: "composer.lease", ...released.state }
+          : {
+              type: "composer.lease.error",
+              error: released.error_code ?? "LEASE_RELEASE_FAILED",
+              error_code: released.error_code ?? "LEASE_RELEASE_FAILED",
+            },
+      )
       return
     }
 
@@ -1075,17 +1141,22 @@ async function handleRequest(
         jsonResponse(res, { type: "error", error: "thread_id required" }, 400)
         return
       }
-      const got = (await dispatchAllowed("composer.lease.get", { thread_id })) as {
-        rev?: number
-      }
-      const rev = typeof got?.rev === "number" ? got.rev : 0
+      const claimed = await claimOverlayLeaseCas(thread_id, (type, leaseBody) =>
+        dispatchAllowed(type, leaseBody),
+      )
       jsonResponse(
         res,
-        await dispatchAllowed("composer.lease.claim", {
-          thread_id,
-          holder: "overlay",
-          rev,
-        }),
+        claimed.ok && claimed.state
+          ? {
+              type: "composer.lease",
+              ...claimed.state,
+              ...(claimed.released_siblings ? { released_siblings: claimed.released_siblings } : {}),
+            }
+          : {
+              type: "composer.lease.error",
+              error: claimed.error_code ?? "LEASE_CLAIM_FAILED",
+              error_code: claimed.error_code ?? "LEASE_CLAIM_FAILED",
+            },
       )
       return
     }
@@ -1151,6 +1222,7 @@ async function handleRequest(
         fail()
         return
       }
+      await dispatchAllowed("composer.lease.release_overlay", { keep_running: true }).catch(() => {})
       jsonResponse(res, { type: "ok", message })
       return
     }
@@ -2042,7 +2114,7 @@ try{
       setStatus(d&&(d.message||d.error)||"");
     });
   }
-  function esc(s){return String(s).replace(/[&<>]/g,function(c){return c==="&"?"&amp;":c==="<"?"&lt;":"&gt;"})}
+  function esc(s){return String(s).replace(/[&<>"']/g,function(c){return c==="&"?"&amp;":c==="<"?"&lt;":c===">"?"&gt;":c==='"'?"&quot;":"&#39;"})}
   ${OVERLAY_RENDER_MD_JS}
   ${QUICK_CHAT_MESSAGES_JS}
   ${QUICK_CHAT_RUN_JS}
@@ -2599,7 +2671,23 @@ try{
       if(generated && Number.isFinite(Date.parse(generated))){
         var date=document.createElement("time");date.dateTime=generated;date.textContent=new Date(generated).toLocaleString();header.appendChild(date);
       }
-      var body=document.createElement("div");body.innerHTML=renderMd(md);
+      var body=document.createElement("div");
+      var mQuotes=[];
+      var qPrefix="CMquote"+((window.crypto&&crypto.randomUUID)?crypto.randomUUID().replace(/-/g,""):(Math.random().toString(36).slice(2)+Date.now().toString(36)))+"q";
+      var maskedMd=String(md||"").replace(/〔[^〔〕\\r\\n]+〕/g,function(q){mQuotes.push(q);return qPrefix+mQuotes.length+"q"});
+      body.innerHTML=renderMd(maskedMd);
+      if(mQuotes.length){
+        var qRe=new RegExp("("+qPrefix+"[0-9]+q)","g");
+        var walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);
+        var qNodes=[];
+        while(walker.nextNode()){if(walker.currentNode.nodeValue&&walker.currentNode.nodeValue.indexOf(qPrefix)!==-1)qNodes.push(walker.currentNode)}
+        qNodes.forEach(function(node){
+          node.nodeValue=node.nodeValue.replace(qRe,function(tok){
+            var q=mQuotes[Number(tok.slice(qPrefix.length,-1))-1];
+            return q!==undefined?q:tok;
+          });
+        });
+      }
       var edit=document.createElement("button");edit.type="button";edit.textContent="在工作台校订或提问";
       var owner=meetingId||lastMeetingId;
       edit.onclick=function(){meetingPost("/api/meeting/open-workbench",{id:owner}).catch(meetingProblem)};
@@ -2615,6 +2703,7 @@ try{
     var d=$("meetingDesk");
     if(!d) return;
     if(on){
+      releaseLeaseAsync();
       d.hidden=false;
       d.removeAttribute("hidden");
       d.style.display="flex";
@@ -2793,7 +2882,11 @@ try{
     if(cancelMeetingMinutesConfirmation){cancelMeetingMinutesConfirmation();return}
     if(meetingWorkBusy)return;
     showMeetingDesk(false);
-    initializeChat();
+    if(threadReady && threadId){
+      api("/api/lease",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:threadId})}).catch(function(){});
+    } else {
+      initializeChat();
+    }
   };
   $("cruiseChip").onclick=function(){ $("operateOpen").click(); };
   $("operateOpen").onclick=function(){
@@ -3049,6 +3142,12 @@ try{
       navigator.sendBeacon(url("/api/lease/release"), body);
     }catch(e){}
   }
+  function releaseLeaseAsync(){
+    if(!threadId) return;
+    try{
+      api("/api/lease/release",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:threadId})}).catch(function(){});
+    }catch(e){}
+  }
   window.addEventListener("pagehide", function(){
     meetingAssistant?.destroy();
     summonerVoice.cancel();
@@ -3067,17 +3166,7 @@ try{
     var data=d.data&&typeof d.data==="object"?d.data:{};
     var raw=String(d.error_code||data.error_code||d.error||"");
     var code=raw.indexOf("OVERLAY_STANDBY")>=0?"OVERLAY_STANDBY": raw.indexOf("LEASE_REV_MISMATCH")>=0?"LEASE_REV_MISMATCH": raw;
-    var labels={
-      run_active:"本轮还在跑 · 回车纠偏或排队",
-      queue_full:"排队已满（最多 8 条）",
-      steer_queue_full:"纠偏队列已满",
-      idle_enqueue:"空闲时直接发送，不必排队",
-      OVERLAY_STANDBY:"侧栏占用了输入",
-      LEASE_REV_MISMATCH:"侧栏占用了输入",
-      LEASE_HOLDER_SURFACE_MISMATCH:"侧栏占用了输入",
-      BROWSER_UNAVAILABLE:CHROME_DOWN.cdp,
-      settings_hint:"发送快捷键可在侧栏设置中修改"
-    };
+    var labels=Object.assign({}, ${JSON.stringify(SUMMONER_STATUS_LABELS)}, {BROWSER_UNAVAILABLE:CHROME_DOWN.cdp});
     if(code==="BROWSER_UNAVAILABLE"||String(raw).indexOf("BROWSER_UNAVAILABLE")>=0){
       showChromeCta("cdp");
       return CHROME_DOWN.cdp;
@@ -3085,12 +3174,18 @@ try{
     return labels[code]||d.error||d.message||raw||"出错了";
   }
   try{
-    var es=new EventSource(url("/api/events"));
+    var es=new EventSource(url(opensInMeeting ? "/api/events?role=meeting" : "/api/events?role=chat"));
     es.onopen=function(){noteMeetingSseOpen();loadConversationSettings()};
     es.onerror=function(){noteMeetingSseError()};
     es.onmessage=function(ev){
       var d; try{d=JSON.parse(ev.data)}catch(e){return}
       var t=d&&d.type;
+      if(t==="composer.lease"){
+        if(d.thread_id && threadId && d.thread_id===threadId && d.holder==="panel"){
+          setStatus("已在侧栏继续输入");
+        }
+        return;
+      }
       composer.receive(d);
       messageRenderer.receive(d);
       if(t==="thread.updated" && d.thread){

@@ -261,6 +261,12 @@ export function useWebSocket() {
   }, [state.historyLoadStatus, state.activeThreadId])
 
   useEffect(() => {
+    if (state.connectionState === "connected" && state.activeThreadId) {
+      chrome.runtime.sendMessage({ type: "composer.lease.get", thread_id: state.activeThreadId })
+    }
+  }, [state.connectionState, state.activeThreadId])
+
+  useEffect(() => {
     const requestInitialData = () => requestInitialSidePanelData((message) => {
       chrome.runtime.sendMessage(message)
     }, initializedRef)
@@ -502,6 +508,11 @@ export function useWebSocket() {
           const leaseTid = typeof msg.thread_id === "string" ? msg.thread_id : ""
           if (leaseTid && !shouldApplyStreamEvent(leaseTid, activeThreadRef.current)) break
           dispatch({ type: "APPLY_COMPOSER_LEASE", holder, threadId: leaseTid })
+          break
+        }
+
+        case "composer.lease.released": {
+          dispatch({ type: "APPLY_COMPOSER_LEASE", holder: "panel", threadId: activeThreadRef.current ?? "" })
           break
         }
 

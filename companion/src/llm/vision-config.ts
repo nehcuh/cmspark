@@ -1,6 +1,14 @@
 import { getConfig, type LlmConfig, type VisionConfig } from "../config"
 import { endpointsMatch } from "./vision-reuse-inherit"
 
+/**
+ * Single policy check for whether main-model vision reuse is allowed by global
+ * vision settings (shared by desktop vision inspector and desktop-maximum grant).
+ */
+export function isMainModelVisionReuseAllowed(vision?: Pick<VisionConfig, "enabled" | "reuse_main_model"> | null): boolean {
+  return vision?.enabled === true && vision.reuse_main_model !== false
+}
+
 /** Resolve reusable gateway auth in Companion; secrets never need to enter the UI. */
 export function resolveVisionLlmConfig(config: VisionConfig, mainConfig?: LlmConfig): LlmConfig {
   const main = config.use_main_auth ? mainConfig ?? getConfig().llm : undefined

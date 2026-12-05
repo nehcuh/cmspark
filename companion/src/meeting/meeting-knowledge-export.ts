@@ -4,21 +4,10 @@ import * as yaml from "js-yaml"
 import { DATA_DIR } from "../config"
 import { atomicWriteJSON } from "../io"
 import type { SkillEngine } from "../skills/skill-engine"
-import { isSafeMeetingId, meetingDir, resolveMeetingDir } from "./meeting-paths"
+import { isSafeMeetingId, meetingDir, resolveMeetingDir, resolveMeetingId } from "./meeting-paths"
 import { consumeMinutesConsent, minutesConsentFingerprint, prepareMinutesConsent } from "./minutes-consent"
 import { MeetingVisualEvidenceUnavailableError, readMeetingVisualEvidence, type MeetingVisualEvidence } from "./meeting-visual-evidence"
 import { loadMeeting, transcriptToText, type MeetingSession, type TranscriptLine } from "./meeting-store"
-
-function resolveExportMeetingId(msg: any): string {
-  const candidates = [msg?.meeting_id, msg?.id]
-  for (const raw of candidates) {
-    if (typeof raw !== "string" || !raw) continue
-    if (/^tray-\d+$/.test(raw)) continue
-    if (!isSafeMeetingId(raw)) continue
-    return raw
-  }
-  return ""
-}
 
 /** Separate from minutes generation so a minutes job cannot block or be blocked by export. */
 const knowledgeExportInFlight = new Set<string>()
@@ -180,7 +169,7 @@ async function commitKnowledgeExport(id: string, draft: ReturnType<typeof buildM
 export async function handleMeetingKnowledgeExport(msg: any, ctx: ExportContext = {}, deps: ExportDeps = {}) {
   const type = msg?.type
   const preparing = type === "meeting.prepare_knowledge_export"
-  const id = resolveExportMeetingId(msg)
+  const id = resolveMeetingId(msg)
   if (msg?.v !== 1) return fail(msg, "invalid_message", "会议沉淀请求无效")
   if (!id) return fail(msg, "not_found", "未找到这场会议")
   if (!preparing && knowledgeExportInFlight.has(id)) return fail(msg, "knowledge_export_busy", "该会议正在沉淀到知识库，请等待当前结果", id)

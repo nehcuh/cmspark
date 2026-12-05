@@ -201,9 +201,10 @@ test("#563 UIA stop retains its aborted reason; coordinate permission still prec
 
 test("#563 mixed/unknown/no-code fallback and the original 59 defaults remain unchanged", () => {
   assert.equal(DEFAULT_NON_RECOVERABLE_CODES.length, 59)
-  assert.equal(ERROR_CODE_LEVELS.has("EMERGENCY_STOP_UNAVAILABLE"), false)
+  assert.equal(ERROR_CODE_LEVELS.get("EMERGENCY_STOP_UNAVAILABLE"), "non_recoverable")
+  assert.equal(classifyError("helper not found / timeout", { error_code: "EMERGENCY_STOP_UNAVAILABLE" }), "non_recoverable")
   assert.equal(ERROR_CODE_LEVELS.has("TYPE_NO_EFFECT"), false)
-  for (const error_code of [undefined, "UNKNOWN_COMPUTER_CODE", "EMERGENCY_STOP_UNAVAILABLE"])
+  for (const error_code of [undefined, "UNKNOWN_COMPUTER_CODE"])
     for (const [error, level] of [["timeout", "recoverable"], ["owned refusal", "non_recoverable"], ["permission denied", "non_recoverable"]] as const)
       assert.equal(classifyError(error, { error_code }), level)
 })

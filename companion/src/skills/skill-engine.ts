@@ -9,7 +9,7 @@ import matter from "../passive-frontmatter"
 import AdmZip from "adm-zip"
 import * as yaml from "js-yaml"
 import { getConfigDir, type LlmConfig as CompanionLlmConfig } from "../config"
-import { createProvider } from "../llm/provider"
+import { llmExtract } from "../llm/llm-extract"
 import { fallbackThreadManager, type ThreadManager } from "../threads/thread-manager"
 import { matchSite } from "./site-matcher"
 import { isOwnedSiteExperience, isAutomaticSiteExperienceDocument } from "./site-experience-identity"
@@ -1278,6 +1278,7 @@ export class SkillEngine {
   private async llmRerank(
     message: string,
     candidates: Skill[],
+    signal?: AbortSignal,
   ): Promise<Array<{ name: string; confidence: number }>> {
     if (!this.llmConfig || candidates.length === 0) {
       return candidates.map(s => ({ name: s.name, confidence: 50 }))
@@ -1301,21 +1302,19 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
 - Return at most 3 items, sorted by confidence descending`
 
     try {
-      const provider = createProvider({
-        ...this.llmConfig,
-        api_key: this.llmConfig.api_key || "sk-placeholder",
-      })
-      const complete = await provider.complete({
-        model: this.llmConfig.model_name,
-        temperature: 0.1,
-        signal: AbortSignal.timeout(15000),
-        messages: [
-          { role: "system", content: "You are a skill matching assistant. Respond only with valid JSON." },
-          { role: "user", content: prompt },
-        ],
-      })
-
-      const content = complete.content || "[]"
+      const content =
+        (await llmExtract({
+          systemPrompt: "You are a skill matching assistant. Respond only with valid JSON.",
+          userContent: prompt,
+          config: {
+            ...this.llmConfig,
+            api_key: this.llmConfig.api_key || "sk-placeholder",
+            rejectRedirects: true,
+          },
+          temperatureCap: 0.1,
+          timeout: 15000,
+          signal,
+        })) || "[]"
       const jsonMatch = content.match(/\[[\s\S]*\]/)
       const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : "[]")
 
@@ -1331,6 +1330,8 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
 
       return valid.slice(0, 3)
     } catch {
+      // Short-circuit cleanly when cancelled instead of returning fallback candidates.
+      if (signal?.aborted) return []
       // LLM re-ranking failed: gracefully fall back to mid-confidence candidates
       return candidates.slice(0, 3).map(s => ({ name: s.name, confidence: 50 }))
     }
@@ -1339,7 +1340,7 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
   /** Match user message against all skill descriptions using dual-track strategy:
    * - High confidence (>= 70%): TF-IDF fast path (corpus IDF is live; millisecond-level)
    * - Low confidence (< 70%): LLM semantic re-ranking (precise, one-shot) */
-  async matchSkills(message: string): Promise<Array<{ name: string; confidence: number }>> {
+  async matchSkills(message: string, signal?: AbortSignal): Promise<Array<{ name: string; confidence: number }>> {
     this.ensureFresh()
     const queryTokens = tokenize(message)
     // Only match real skills — vault/knowledge notes must not rank into skill auto-match
@@ -1376,7 +1377,7 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
       return score > 0.05
     })
 
-    const llmResults = await this.llmRerank(message, candidates)
+    const llmResults = await this.llmRerank(message, candidates, signal)
 
     // If LLM returned results, use them; otherwise fall back to TF-IDF (IDF is live)
     return llmResults.length > 0 ? llmResults : results.slice(0, 3)
@@ -1393,6 +1394,7 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
     hostname?: string,
     cachedMatchedIds?: string[],
     includeSiteKnowledge = true,
+    signal?: AbortSignal,
   ): Promise<string[]> {
     this.ensureFresh()
     const resolvedMode = mode || "auto"
@@ -1415,7 +1417,7 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
       .map(s => s.name)
     const matched = cachedMatchedIds
       ? cachedMatchedIds.filter(id => { const doc = this.get(id); return !!doc && this.isSkillDoc(doc) })
-      : message ? (await this.matchSkills(message)).map(m => m.name) : []
+      : message ? (await this.matchSkills(message, signal)).map(m => m.name) : []
     // getBySite returns site_knowledge experience skills (legacy under skills/ or knowledge/)
     const site = includeSiteKnowledge && hostname ? this.getBySite(hostname).map(s => s.name) : []
     return [...new Set([...active, ...matched, ...site])]

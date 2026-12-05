@@ -178,7 +178,6 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
         if (cfg.model_name) normalized.llm.model_name = cfg.model_name
         if (cfg.temperature !== undefined) normalized.llm.temperature = cfg.temperature
         if (cfg.reasoning_effort !== undefined) normalized.llm.reasoning_effort = cfg.reasoning_effort
-      if (cfg.auxiliary_reasoning_effort !== undefined) normalized.llm.auxiliary_reasoning_effort = cfg.auxiliary_reasoning_effort
         if (cfg.auxiliary_reasoning_effort !== undefined) normalized.llm.auxiliary_reasoning_effort = cfg.auxiliary_reasoning_effort
         if (hasFlatLimit) normalized.llm.max_tokens = cfg.max_tokens
         if (cfg.context_window !== undefined) normalized.llm.context_window = cfg.context_window

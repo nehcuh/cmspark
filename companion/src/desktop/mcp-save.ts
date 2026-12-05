@@ -1,15 +1,20 @@
 /** #476 native MCP edit/save. This object belongs to one authenticated native
  * socket; it is never a legacy WS session or a renderer-provided authority. */
-import { createHash } from "node:crypto"
 import type { WebSocket } from "ws"
 import { getConfig } from "../config"
 import { handleMcpFamily, type DesktopMcpSaveAction } from "../message-router/handlers/mcp"
-import { SecurityConfirmationManager, DEFAULT_SECURITY_CONFIRMATION_TIMEOUT_MS } from "../security-confirmation"
+import { SecurityConfirmationManager } from "../security-confirmation"
 import { acquireL2Admission, releaseL2Admission } from "../orchestrator/l2-admission"
 import type { DesktopReadServices } from "./read"
+import {
+  exactFrameKeys,
+  requestDesktopConfirmation,
+  resolveDesktopConfirmationTicket,
+  type DesktopConfirmationTicket,
+} from "./confirmation-coordinator"
 
 type Frame = Record<string, unknown>
-type Pending = { confirmationId: string; digest: string; thread: string | null; deadline: number; controllerApproved: boolean }
+type Pending = { ticket: DesktopConfirmationTicket; thread: string | null }
 const fields = ["command", "args", "cwd", "enabled"]
 const namePattern = /^[a-zA-Z0-9_-]+$/
 /** Only this fixed payload schema accepts a JSON string. No generic object/RPC tunnel. */
@@ -41,27 +46,20 @@ export function parseDesktopMcpPayload(raw: unknown): Record<string, unknown> | 
   }
   return value
 }
-function canonical(value: any): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value)
-  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]"
-  return "{" + Object.keys(value).filter(k => value[k] !== undefined).sort().map(k => JSON.stringify(k) + ":" + canonical(value[k])).join(",") + "}"
-}
-function exact(frame: Frame, keys: string[]): boolean { return Object.keys(frame).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(frame, k)) }
-
 export function createDesktopMcpSave(opts: {
   ws: WebSocket; current: () => boolean; services: DesktopReadServices;
-  manager: SecurityConfirmationManager; send: (frame: unknown) => void;
+  manager: SecurityConfirmationManager; send: (frame: unknown) => void | boolean;
 }) {
   let operation: AbortController | undefined
   let pending: Pending | undefined
   const currentThread = (thread: unknown): thread is string | null => thread === null || (typeof thread === "string" && !!thread.trim() && !!opts.services.threads.get(thread))
   const live = (thread: string | null, controller: AbortController) => !controller.signal.aborted && opts.current() && currentThread(thread)
-  const send = (frame: unknown) => { try { if (opts.current()) opts.send(frame) } catch { /* Closed notification must not prevent manager settlement. */ } }
+  const send = (frame: unknown) => { try { return opts.current() && opts.send(frame) !== false } catch { return false /* Closed notification must not prevent manager settlement. */ } }
   function cancel() { operation?.abort(); pending = undefined }
   async function handle(frame: Frame): Promise<Record<string, unknown>> {
     const id = frame.id
     const fail = (error_code: string) => ({ type: frame.type + ".result", ok: false, error_code, id })
-    if (!exact(frame, frame.type === "desktop.mcp.edit" ? ["type", "id", "name", "thread_id"] : ["type", "id", "name", "thread_id", "action", "payload_json"]) || typeof id !== "string" || id.length > 200 || typeof frame.name !== "string" || !namePattern.test(frame.name) || !currentThread(frame.thread_id)) return fail("DESKTOP_MCP_INPUT_INVALID")
+    if (!exactFrameKeys(frame, frame.type === "desktop.mcp.edit" ? ["type", "id", "name", "thread_id"] : ["type", "id", "name", "thread_id", "action", "payload_json"]) || typeof id !== "string" || id.length > 200 || typeof frame.name !== "string" || !namePattern.test(frame.name) || !currentThread(frame.thread_id)) return fail("DESKTOP_MCP_INPUT_INVALID")
     const name = frame.name, thread = frame.thread_id
     if (!opts.current()) return fail("DESKTOP_MCP_STALE")
     if (frame.type === "desktop.mcp.edit") {
@@ -83,21 +81,18 @@ export function createDesktopMcpSave(opts: {
       if (!live(thread, controller)) return fail("DESKTOP_MCP_STALE")
       const confirm = async (action: DesktopMcpSaveAction) => {
         if (!live(thread, controller)) return false
-        const actionJSON = canonical({ ...structuredClone(action), thread_id: thread })
-        const digest = createHash("sha256").update(actionJSON).digest("hex")
-        // Start the original manager timeout now, never on receive/retry/full-view.
-        const deadline = Date.now() + DEFAULT_SECURITY_CONFIRMATION_TIMEOUT_MS
-        let receipt: Pending | undefined
-        const decision = await opts.manager.request(data => {
-          if (data.type === "security.confirmation.request") {
-            receipt = { confirmationId: data.confirmation_id, digest, thread, deadline, controllerApproved: false }; pending = receipt
-            send({ type: "desktop.confirmation.request", request_id: id, confirmation_id: data.confirmation_id, thread_id: thread, action_digest: digest, action_json: actionJSON, deadline_ms: deadline, timeout_ms: data.timeout_ms })
-          } else if (data.type === "security.confirmation.resolved" || data.type === "security.confirmation.expired") {
-            const old = pending; pending = undefined
-            if (old) send({ type: "desktop.confirmation.resolved", confirmation_id: old.confirmationId, approved: data.approved === true })
-          }
-        }, { toolName: `mcp.${action.action}_stdio`, dangerousApis: ["mcp.stdio", "child_process.spawn"], criticalApis: ["mcp.stdio.spawn"], code: `MCP ${action.action} stdio settings`, autoConfirmEligible: false, riskLevel: "high" }, { originWs: opts.ws, signal: controller.signal })
-        return decision.approved && receipt?.controllerApproved === true && Date.now() < deadline && live(thread, controller)
+        const result = await requestDesktopConfirmation({
+          manager: opts.manager,
+          ws: opts.ws,
+          controller,
+          action: { ...structuredClone(action), thread_id: thread },
+          requestId: id,
+          threadId: thread,
+          securityRequest: { toolName: `mcp.${action.action}_stdio`, dangerousApis: ["mcp.stdio", "child_process.spawn"], criticalApis: ["mcp.stdio.spawn"], code: `MCP ${action.action} stdio settings`, autoConfirmEligible: false, riskLevel: "high" },
+          send,
+          onTicket: (ticket) => { pending = ticket ? { ticket, thread } : undefined },
+        })
+        return result.approved && !result.expired && live(thread, controller)
       }
       const server = { transport: "stdio", ...payload, trust_level: "manual" }
       const result = await handleMcpFamily("mcp." + frame.action, frame.action === "add" ? { name, server } : { name, patch: payload }, {
@@ -112,12 +107,9 @@ export function createDesktopMcpSave(opts: {
   }
   function decide(frame: Frame): boolean {
     const p = pending, controller = operation
-    if (!p || !controller || !exact(frame, ["type", "confirmation_id", "thread_id", "action_digest", "approved"]) || frame.confirmation_id !== p.confirmationId || frame.thread_id !== p.thread || frame.action_digest !== p.digest || typeof frame.approved !== "boolean" || !live(p.thread, controller)) return false
-    if (Date.now() >= p.deadline) { cancel(); return false }
-    p.controllerApproved = frame.approved
-    const resolved = opts.manager.respondFrom(p.confirmationId, frame.approved, opts.ws).outcome === "resolved"
-    if (!resolved) p.controllerApproved = false
-    return resolved
+    if (!p || !controller || !exactFrameKeys(frame, ["type", "confirmation_id", "thread_id", "action_digest", "approved"]) || frame.confirmation_id !== p.ticket.id || frame.thread_id !== p.thread || frame.action_digest !== p.ticket.digest || typeof frame.approved !== "boolean" || !live(p.thread, controller)) return false
+    if (Date.now() >= p.ticket.deadline) { cancel(); return false }
+    return resolveDesktopConfirmationTicket({ manager: opts.manager, ws: opts.ws, ticket: p.ticket, approved: frame.approved })
   }
   return { handle, decide, cancel }
 }

@@ -21,6 +21,7 @@ import os from "os"
 import { handleProjectMessage, projectReplyProjection } from "./message-router/handlers/projects"
 import { handlePersonalWorkspaceMessage } from "./message-router/handlers/personal-workspace"
 import { beginProjectRunAdmission } from "./threads/project-activity"
+import { stopThreadWork } from "./threads/stop-thread-work"
 import { resolveBrowserSiteTarget } from "./site-context/browser-resolver"
 import { bindChatEvidenceScope } from "./business-evidence/chat-scope"
 import * as fs from "fs"
@@ -33,7 +34,6 @@ import { summarizeThread } from "./threads/summary-export"
 import {
   aliasFromFirstUserText,
   extractThreadDigest,
-  extractThreadDigestQueued,
   isDigestStale,
 } from "./threads/digest"
 import { findRelatedThreads } from "./threads/related"
@@ -49,7 +49,11 @@ import {
 import { findRelatedKnowledge, KNOWLEDGE_RELATED_LIMIT } from "./skills/knowledge-related"
 import { attachKnowledgeListDistribution, handleKnowledgeCrud, knowledgeListDocs, knowledgeListFolders } from "./message-router/handlers/knowledge"
 import { suggestCleanupRules } from "./threads/cleanup-rules"
-import { buildContextRefsSystemSegment, type ContextRefInput } from "./threads/context-refs"
+import {
+  gateChatThread,
+  resolveContextRefsSegment,
+  resolveEffectiveLlmConfig,
+} from "./message-router/chat-entry"
 import { resolveVaultPath, profileVault, saveProfile, loadCachedProfile } from "./obsidian/vault-profiler"
 import { buildVaultIndex, saveIndex, loadCachedIndex, queryRelatedNotes } from "./obsidian/vault-index"
 import { detectTemplates, saveTemplates, loadCachedTemplates, pickTemplate } from "./obsidian/vault-templates"
@@ -1094,27 +1098,8 @@ async function dispatchMessage(
       if (!session) return { type: "error", error: "No session" }
       // Dual-review residual: do not run LLM against soft-deleted / paused threads
       {
-        const thrGate = services.threadManager.get(rest.thread_id)
-        if (!thrGate) {
-          return { type: "chat.error", thread_id: rest.thread_id, error: "Thread not found" }
-        }
-        if (thrGate.worker_released_at) return { type: "chat.error", thread_id: rest.thread_id, error: "子任务已回收，历史记录仍可查看", error_code: "WORKER_RELEASED" }
-        if (thrGate.trashed_at) {
-          return {
-            type: "chat.error",
-            thread_id: rest.thread_id,
-            error: "thread_trashed",
-            data: { error_code: "thread_trashed" },
-          }
-        }
-        if (thrGate.paused) {
-          return {
-            type: "chat.error",
-            thread_id: rest.thread_id,
-            error: "thread_paused",
-            data: { error_code: "thread_paused" },
-          }
-        }
+        const thrGate = gateChatThread(services.threadManager, rest.thread_id, "chat")
+        if (!thrGate.ok) return thrGate.response
       }
       {
         const leaseErr = gateChatCreateOnLease(rest.thread_id, stampedSurface)
@@ -1163,28 +1148,12 @@ async function dispatchMessage(
       const config = getConfig()
 
       // Merge priority: (1) llm_override from extension UI  > (2) thread config_override > (3) global config
-      // llm_override is sent by the Chrome extension with its locally-stored API key,
-      // allowing per-session credentials that take priority over the companion/tray config.
       const threadForConfig = services.threadManager.get(rest.thread_id)
-      const threadLLMOverride = threadForConfig?.config_override || {}
-      const effectiveLLMConfig = { ...config.llm }
-
-      // (2) apply thread-level override
-      for (const [key, val] of Object.entries(threadLLMOverride)) {
-        if (key in effectiveLLMConfig && val !== undefined && val !== null) {
-          (effectiveLLMConfig as any)[key] = val
-        }
-      }
-
-      // (1) apply extension-level llm_override if it carries a valid API key
-      const msgOverride = rest.llm_override as Record<string, unknown> | undefined
-      if (msgOverride?.api_key && !isMaskedApiKey(msgOverride.api_key as string)) {
-        for (const k of ["api_key", "base_url", "model_name", "temperature", "context_window", "reasoning_effort"] as const) {
-          if (msgOverride[k] !== undefined && msgOverride[k] !== null) {
-            (effectiveLLMConfig as any)[k] = msgOverride[k]
-          }
-        }
-      }
+      const effectiveLLMConfig = resolveEffectiveLlmConfig(
+        config.llm,
+        threadForConfig?.config_override,
+        rest.llm_override as Record<string, unknown> | undefined,
+      )
 
       if (rest.enqueue === true && isThreadRunActive(rest.thread_id)) {
         const text = typeof rest.message === "string" ? rest.message.trim() : ""
@@ -1244,6 +1213,7 @@ async function dispatchMessage(
         // an asynchronous abandon/lease/PTY cleanup from the previous owner.
         controller.abort()
         nativeStopCleanup = (async () => {
+          try { const { cancelFleetFollowup } = require("./orchestrator/fleet-continuity") as typeof import("./orchestrator/fleet-continuity"); cancelFleetFollowup(services.threadManager, rest.thread_id) } catch { /* best effort */ }
           try { const { markLoopStoppedByUser } = require("./loop/loop-kernel") as typeof import("./loop/loop-kernel"); markLoopStoppedByUser(services.threadManager, rest.thread_id, "desktop.chat.stop") } catch { /* same best-effort cleanup as chat.abort */ }
           try { const { abandonWorkerIntents } = require("./board") as typeof import("./board"); await abandonWorkerIntents(services.threadManager, rest.thread_id, { reason: "desktop.chat.stop", current: nativeRunCurrent }) } catch { /* cleanup must still continue */ }
           if (!nativeRunCurrent()) return
@@ -1256,6 +1226,8 @@ async function dispatchMessage(
           } catch { /* retain the original cleanup ordering */ }
           if (!nativeRunCurrent()) return
           try { const { killPtyByThreadId } = require("./pty/session") as typeof import("./pty/session"); killPtyByThreadId(rest.thread_id) } catch { /* best effort */ }
+          if (!nativeRunCurrent()) return
+          try { const { abortShellRunsForThread } = require("./capability/shell") as typeof import("./capability/shell"); abortShellRunsForThread(rest.thread_id) } catch { /* best effort */ }
         })().finally(() => { if (nativeRunCurrent()) abortThreadChat(rest.thread_id, { clearQueue: true }) })
         return true
       }
@@ -1307,6 +1279,7 @@ async function dispatchMessage(
           rest.message,
           currentHostname,
           undefined, rest.chat_context?.automatic_knowledge !== false,
+          controller.signal,
         )
 
         assertNativeCurrent()
@@ -1325,67 +1298,25 @@ async function dispatchMessage(
 
         // For auto mode, notify about auto-matched skills
         if (skillMode === "auto" && rest.chat_context?.skill_ids === undefined) {
-          const matched = await services.skillEngine.matchSkills(rest.message)
+          const matched = await services.skillEngine.matchSkills(rest.message, controller.signal)
           assertNativeCurrent()
-          const domainMatches = matched.filter(m => m.confidence >= 20)
-          if (domainMatches.length > 0) {
-            session.sendToExtension({
-              type: "skill.auto_matched",
-              skills: domainMatches,
-            })
+          if (!controller.signal.aborted) {
+            const domainMatches = matched.filter(m => m.confidence >= 20)
+            if (domainMatches.length > 0) {
+              session.sendToExtension({
+                type: "skill.auto_matched",
+                skills: domainMatches,
+              })
+            }
           }
         }
 
         // P1.5: resolve @ thread context refs (summary_card, fallback-first)
-        let contextRefsSegment: string | undefined
-        const rawRefs = rest.context_refs
-        if (Array.isArray(rawRefs) && rawRefs.length > 0) {
-          const sources = []
-          for (const ref of rawRefs.slice(0, 8) as ContextRefInput[]) {
-            if (!ref || ref.type !== "thread" || typeof ref.id !== "string") continue
-            // full mode forbidden by default
-            if (ref.mode === "full") continue
-            const thr = services.threadManager.get(ref.id)
-            if (!thr || thr.trashed_at) continue
-            // Single message-file read for previews (+ optional async digest)
-            const pair = services.threadManager.getUserPreviewPair(thr.id, 120)
-            sources.push({
-              id: thr.id,
-              alias: thr.alias,
-              digest: thr.digest,
-              first_user_preview: pair.first,
-              last_user_preview: pair.last,
-              titleFromClient: typeof ref.title === "string" ? ref.title : undefined,
-            })
-            // Background digest fill: de-duped + concurrency-capped (max 2)
-            if (!thr.digest || isDigestStale(thr.digest, pair.messages)) {
-              void extractThreadDigestQueued({
-                threadId: thr.id,
-                messages: pair.messages,
-                config: effectiveLLMConfig,
-                source: "on_at_ref",
-              })
-                .then((dig) => {
-                  if (!dig) return
-                  const next = services.threadManager.update(thr.id, { digest: dig })
-                  if (!next) return
-                  // Push so Side Panel tags view / row pills update without full reload
-                  const payload = {
-                    type: "thread.digest_updated",
-                    thread_id: thr.id,
-                    digest: next.digest,
-                    thread: next,
-                  }
-                  session?.broadcast?.(payload)
-                  session?.sendToExtension?.(payload)
-                })
-                .catch(() => {
-                  /* ignore */
-                })
-            }
-          }
-          contextRefsSegment = buildContextRefsSystemSegment(sources) || undefined
-        }
+        const contextRefsSegment = resolveContextRefsSegment(rest.context_refs, {
+          threadManager: services.threadManager,
+          effectiveLLMConfig,
+          session,
+        })
 
         // L-2 (#388): runStats declared before this try (see above) so the
         // catch / exit-check below can read the run outcome.
@@ -1560,6 +1491,10 @@ async function dispatchMessage(
         return { type: "error", error: "file.upload requires thread_id" }
       }
       {
+        const entryGate = gateChatThread(services.threadManager, thread_id, "upload")
+        if (!entryGate.ok) return entryGate.response
+      }
+      {
         const leaseErr = gateChatCreateOnLease(thread_id, stampedSurface)
         if (leaseErr) return leaseErr
         const conductorErr = gateChatCreateOnConductor(thread_id, stampedSurface)
@@ -1576,7 +1511,8 @@ async function dispatchMessage(
 
       // S45: persist parse/type failures so mid-upload thread switch still shows
       // the error when the user returns (UI gates ADD_MESSAGE for foreign threads).
-      const uploadError = (error: string) => {
+      // Never persist into aborted, paused, trashed, missing, or released threads.
+      const uploadError = (error: string, opts?: { persistError?: boolean }) => {
         // The slot was claimed at entry: every early return routed through here
         // (parse/size/type/cap/paused/gate failures) must free it or the thread
         // stays run_active forever. SEC-D CAS: never delete a successor's
@@ -1584,16 +1520,19 @@ async function dispatchMessage(
         if (ownsThreadRun(thread_id, uploadController)) {
           finishThreadRun(thread_id, uploadGeneration, uploadController)
         }
-        try {
-          if (typeof thread_id === "string" && thread_id) {
-            services.threadManager.addMessage(thread_id, {
-              thread_id,
-              role: "assistant",
-              content: `\u274c ${error}`,
-            })
+        const shouldPersist = opts?.persistError !== false && !uploadController.signal.aborted
+        if (shouldPersist) {
+          try {
+            if (typeof thread_id === "string" && thread_id) {
+              services.threadManager.addMessage(thread_id, {
+                thread_id,
+                role: "assistant",
+                content: `\u274c ${error}`,
+              })
+            }
+          } catch {
+            /* best-effort — still return WS error */
           }
-        } catch {
-          /* best-effort — still return WS error */
         }
         return { type: "file.upload_error" as const, thread_id, error }
       }
@@ -1704,13 +1643,11 @@ async function dispatchMessage(
 
         // Phase 2: Vision analysis for embedded images
         const threadForEmbed = services.threadManager.get(thread_id)
-        const embedOverride = threadForEmbed?.config_override || {}
-        const embedLlm = { ...config.llm }
-        for (const [key, val] of Object.entries(embedOverride)) {
-          if (key in embedLlm && val !== undefined && val !== null) {
-            (embedLlm as any)[key] = val
-          }
-        }
+        const embedLlm = resolveEffectiveLlmConfig(
+          config.llm,
+          threadForEmbed?.config_override,
+          rest.llm_override as Record<string, unknown> | undefined,
+        )
         const embedVisionCfg = visionConfigForDocumentImages(embedLlm, config.vision)
         const visionEnabled = !!(embedVisionCfg && fileConfig.enable_vision_analysis !== false)
 
@@ -1815,18 +1752,12 @@ async function dispatchMessage(
         pushUploadStatus("chat", "文档已解析，模型思考中…")
       }
 
-      // Same gates as chat.create: paused, multi-agent LLM cap, supersede CAS
+      // Same gates as chat.create (re-checked after parse in case thread state changed mid-parse)
       {
-        const thrGate = services.threadManager.get(thread_id)
-        if (!thrGate) {
-          return uploadError("Thread not found")
-        }
-        if (thrGate.trashed_at) {
-          return uploadError("thread_trashed")
-        }
-        if (thrGate.worker_released_at) return uploadError("WORKER_RELEASED")
-        if (thrGate.paused) {
-          return uploadError("thread_paused")
+        const thrGate = gateChatThread(services.threadManager, thread_id, "upload")
+        if (!thrGate.ok) {
+          uploadError(thrGate.error, { persistError: false })
+          return thrGate.response
         }
       }
       // The slot was claimed at entry (TOCTOU fix); only the multi-agent LLM
@@ -1849,13 +1780,11 @@ async function dispatchMessage(
             ? rawCaption
             : (rawCaption || "请分析我上传的文件")
         const threadForConfig = services.threadManager.get(thread_id)
-        const threadLLMOverride = threadForConfig?.config_override || {}
-        const effectiveLLMConfig = { ...config.llm }
-        for (const [key, val] of Object.entries(threadLLMOverride)) {
-          if (key in effectiveLLMConfig && val !== undefined && val !== null) {
-            (effectiveLLMConfig as any)[key] = val
-          }
-        }
+        const effectiveLLMConfig = resolveEffectiveLlmConfig(
+          config.llm,
+          threadForConfig?.config_override,
+          rest.llm_override as Record<string, unknown> | undefined,
+        )
 
         const useNative = resolveNativeVision({
           modelName: effectiveLLMConfig.model_name,
@@ -1971,6 +1900,7 @@ async function dispatchMessage(
           userMessage,
           uploadHostname,
           undefined, rest.chat_context?.automatic_knowledge !== false,
+          uploadController.signal,
         )
         const resolvedKnowledgeIds = rest.chat_context?.automatic_knowledge === false
           ? rest.chat_context.knowledge_ids || [] : services.skillEngine.resolveKnowledgeIdsForThread(
@@ -1994,6 +1924,12 @@ async function dispatchMessage(
           skill_count: allSkillIds.length,
           knowledge_count: resolvedKnowledgeIds?.length ?? 0,
           model: effectiveLLMConfig.model_name,
+        })
+
+        const uploadContextRefsSegment = resolveContextRefsSegment(rest.context_refs, {
+          threadManager: services.threadManager,
+          effectiveLLMConfig,
+          session,
         })
 
         await chatCreate({
@@ -2031,6 +1967,7 @@ async function dispatchMessage(
           siteContextTabId: rest.context_tab_id,
           contextSelection: { kind: "thread", skillMode, knowledgeMode, extraSkillIds: rest.skill_ids || [], cachedMatchedSkillIds: allSkillIds, chat: rest.chat_context },
           resolveSiteTarget: (tabId, signal) => resolveBrowserSiteTarget(session.executeTool, rest.thread_id, tabId, signal),
+          contextRefsSegment: uploadContextRefsSegment,
         })
         logger.info("file.upload.chat_done", { thread_id })
       } catch (e: any) {
@@ -2135,62 +2072,16 @@ async function dispatchMessage(
     }
 
     case "chat.abort": {
-      // #291: honesty — record whether a controller actually existed, clear
-      // the nextRun queue (a user stop must never silently revive the thread),
-      // and log every abort so clicks are traceable after the fact.
-      const expectedExecutionId = services.threadManager.get(rest.thread_id)?.last_run_execution_id ?? null
-      try {
-        const { settleWorkerExecution } = require("./orchestrator/worker-lifecycle") as typeof import("./orchestrator/worker-lifecycle")
-        settleWorkerExecution(services.threadManager, rest.thread_id, "aborted", expectedExecutionId)
-      } catch {
-        /* best-effort terminal disclosure */
-      }
-      const { stopped, cancelled } = abortThreadChat(rest.thread_id, { clearQueue: true })
-      const { cancelFleetFollowup } = require("./orchestrator/fleet-continuity") as typeof import("./orchestrator/fleet-continuity")
-      cancelFleetFollowup(services.threadManager, rest.thread_id)
-      // L-2 (#388): user stop → STOPPED_USER; the loop never revives without
-      // an explicit re-arm gesture (#307 discipline continued).
-      try {
-        const { markLoopStoppedByUser } = await import("./loop/loop-kernel")
-        markLoopStoppedByUser(services.threadManager, rest.thread_id, "chat.abort")
-      } catch {
-        /* best-effort */
-      }
+      const report = await stopThreadWork(rest.thread_id, {
+        threadManager: services.threadManager,
+        reason: "chat.abort",
+      })
       logger.info("chat.abort", {
         thread_id: rest.thread_id,
-        had_controller: stopped,
-        cancelled_next_run: cancelled,
+        had_controller: report.stopped,
+        cancelled_next_run: report.cancelledNextRun,
       })
-      // ADR-016 G13: abandon worker intents on host BEFORE pending reject + lease release
-      try {
-        const { abandonWorkerIntents } = await import("./board")
-        await abandonWorkerIntents(services.threadManager, rest.thread_id, {
-          reason: "chat.abort",
-        })
-      } catch {
-        /* best-effort */
-      }
-      // ADR-015 GATE2: deny worker-stamped L2 confirmations first (frees admission/flight
-      // via L2 finally), then reject CDP pending, then pending-aware lease release.
-      try {
-        const { securityConfirmations } = await import("./security/companion-confirmations")
-        securityConfirmations.rejectForWorker(rest.thread_id, "denied")
-        rejectPendingForThread(rest.thread_id, `chat.abort:${rest.thread_id}`)
-        const { releaseLeasesForThreadPendingAware } = await import("./orchestrator/tab-lease")
-        releaseLeasesForThreadPendingAware(rest.thread_id, "chat.abort", {
-          hasPendingForTab,
-          rejectPendingForTab,
-        })
-      } catch {
-        /* best-effort */
-      }
-      try {
-        const { killPtyByThreadId } = await import("./pty/session")
-        killPtyByThreadId(rest.thread_id)
-      } catch {
-        /* best-effort */
-      }
-      return { type: "chat.aborted", thread_id: rest.thread_id, stopped, cancelled }
+      return { type: "chat.aborted", thread_id: rest.thread_id, stopped: report.stopped, cancelled: report.cancelledNextRun }
     }
 
     case "companion.ui.rect": {
@@ -2205,7 +2096,7 @@ async function dispatchMessage(
     case "composer.lease.claim":
     case "composer.lease.release":
     case "composer.lease.release_overlay": {
-      if (type === "composer.lease.release_overlay" && stampedSurface === "summoner" && session?.panelId) {
+      if (type === "composer.lease.release_overlay" && stampedSurface === "summoner" && session?.panelId && rest.keep_running !== true) {
         abortLlmLoopsForPanel(session.panelId)
       }
       const leaseResult = handleComposerLeaseFamily(type, rest, undefined, stampedSurface)
@@ -2248,25 +2139,8 @@ async function dispatchMessage(
       const { thread_id, message_id, message: editedMessage } = rest
 
       {
-        const thrGate = services.threadManager.get(thread_id)
-        if (!thrGate) return { type: "error", error: "Thread not found" }
-        if (thrGate.worker_released_at) return { type: "chat.error", thread_id, error: "子任务已回收，历史记录仍可查看", error_code: "WORKER_RELEASED" }
-        if (thrGate.trashed_at) {
-          return {
-            type: "chat.error",
-            thread_id,
-            error: "thread_trashed",
-            data: { error_code: "thread_trashed" },
-          }
-        }
-        if (thrGate.paused) {
-          return {
-            type: "chat.error",
-            thread_id,
-            error: "thread_paused",
-            data: { error_code: "thread_paused" },
-          }
-        }
+        const thrGate = gateChatThread(services.threadManager, thread_id, "regenerate")
+        if (!thrGate.ok) return thrGate.response
       }
       {
         const leaseErr = gateChatCreateOnLease(thread_id, stampedSurface)
@@ -2275,30 +2149,28 @@ async function dispatchMessage(
         if (conductorErr) return conductorErr
       }
 
-      // Merge thread-level config_override with global config
+      // Merge (1) client llm_override > (2) thread config_override > (3) global config
       const threadForRegenConfig = services.threadManager.get(thread_id)
-      const regenLLMOverride = threadForRegenConfig?.config_override || {}
-      const regenEffectiveLLMConfig = { ...config.llm }
-      for (const [key, val] of Object.entries(regenLLMOverride)) {
-        if (key in regenEffectiveLLMConfig && val !== undefined && val !== null) {
-          (regenEffectiveLLMConfig as any)[key] = val
-        }
-      }
+      const regenEffectiveLLMConfig = resolveEffectiveLlmConfig(
+        config.llm,
+        threadForRegenConfig?.config_override,
+        rest.llm_override as Record<string, unknown> | undefined,
+      )
 
       const messages = threadManager.getMessages(thread_id)
       const idx = messages.findIndex(m => m.id === message_id)
       if (idx < 0) return { type: "error", error: "Message not found" }
 
       let userMsg: typeof messages[0] | null = null
+      let pendingUserEditSpliced: string | undefined
       let deleteFromId = message_id
 
       if (messages[idx].role === "user") {
-        // Editing a user message: update its content and regenerate the reply.
+        // Editing a user message: defer disk write until after abort + drain!
         userMsg = messages[idx]
         if (editedMessage !== undefined && editedMessage !== userMsg.content) {
-          const spliced = spliceEditedCaption(userMsg.content, editedMessage)
-          threadManager.updateMessage(thread_id, message_id, { content: spliced })
-          userMsg = { ...userMsg, content: spliced }
+          pendingUserEditSpliced = spliceEditedCaption(userMsg.content, editedMessage)
+          userMsg = { ...userMsg, content: pendingUserEditSpliced }
         }
         // Delete everything after this user message.
         const nextAssistantIdx = messages.findIndex((m, i) => i > idx && m.role === "assistant")
@@ -2321,14 +2193,33 @@ async function dispatchMessage(
         return { type: "error", error: "Can only regenerate user or assistant messages" }
       }
 
-      // P0 CORR-05: abort + drain FIRST, then truncate tape (no orphan write-back)
+      // P0 CORR-05: abort + drain FIRST, then mutate/truncate tape (no orphan write-back)
       const { generation: myGeneration, controller, previous: existing } = claimThreadRun(thread_id, session?.panelId)
       if (existing) {
         logger.info("llm.thread_request_superseded", { thread_id })
         existing.abort()
         await drainThreadOnSupersede(thread_id, `chat.regenerate.supersede:${thread_id}`)
       }
+      if (!isCurrentRunGeneration(thread_id, myGeneration) || controller.signal.aborted) {
+        finishThreadRun(thread_id, myGeneration, controller)
+        return null
+      }
+      if (messages[idx].role === "user") {
+        // Recompute deleteFromId from fresh post-drain messages so any partial
+        // assistant/tool reply flushed during drain is truncated cleanly.
+        const freshMessages = threadManager.getMessages(thread_id)
+        const freshIdx = freshMessages.findIndex(m => m.id === message_id)
+        if (freshIdx < 0) {
+          finishThreadRun(thread_id, myGeneration, controller)
+          return { type: "error", error: "Message not found" }
+        }
+        const freshNextIdx = freshMessages.findIndex((m, i) => i > freshIdx && m.role === "assistant")
+        deleteFromId = freshNextIdx >= 0 ? freshMessages[freshNextIdx].id : ""
+      }
 
+      if (pendingUserEditSpliced !== undefined) {
+        threadManager.updateMessage(thread_id, message_id, { content: pendingUserEditSpliced })
+      }
       if (deleteFromId) {
         threadManager.deleteMessagesFrom(thread_id, deleteFromId)
       }
@@ -2376,6 +2267,7 @@ async function dispatchMessage(
           userMsg.content,
           currentHostname,
           undefined, rest.chat_context?.automatic_knowledge !== false,
+          controller.signal,
         )
 
         // Resolve knowledge IDs based on mode (#273 Wave A: query 打分 + 智能匹配开关)
@@ -2393,12 +2285,20 @@ async function dispatchMessage(
 
         // For auto mode, notify about auto-matched skills
         if (skillMode === "auto" && rest.chat_context?.skill_ids === undefined) {
-          const matched = await services.skillEngine.matchSkills(userMsg.content)
-          const domainMatches = matched.filter(m => m.confidence >= 20)
-          if (domainMatches.length > 0) {
-            session.sendToExtension({ type: "skill.auto_matched", skills: domainMatches })
+          const matched = await services.skillEngine.matchSkills(userMsg.content, controller.signal)
+          if (!controller.signal.aborted) {
+            const domainMatches = matched.filter(m => m.confidence >= 20)
+            if (domainMatches.length > 0) {
+              session.sendToExtension({ type: "skill.auto_matched", skills: domainMatches })
+            }
           }
         }
+
+        const regenContextRefsSegment = resolveContextRefsSegment(rest.context_refs, {
+          threadManager: services.threadManager,
+          effectiveLLMConfig: regenEffectiveLLMConfig,
+          session,
+        })
 
         await chatCreate({
           ...(session?.appsOwnerCurrent && session?.isCurrentSession && session?.requestConfirmation && !session?.nativeDialog ? {
@@ -2428,6 +2328,7 @@ async function dispatchMessage(
           siteContextTabId: rest.context_tab_id,
           contextSelection: { kind: "thread", skillMode, knowledgeMode, extraSkillIds: rest.skill_ids || [], cachedMatchedSkillIds: allSkillIds, chat: rest.chat_context },
           resolveSiteTarget: (tabId, signal) => resolveBrowserSiteTarget(session.executeTool, rest.thread_id, tabId, signal),
+          contextRefsSegment: regenContextRefsSegment,
         })
       } catch (e: any) {
         if (isCurrentRunGeneration(thread_id, myGeneration)) {
@@ -4559,8 +4460,6 @@ async function dispatchMessage(
           ? rest.parent_thread_id
           : null
       const { listWorkers } = await import("./orchestrator/spawn")
-      const { releaseLeasesForThreadPendingAware } = await import("./orchestrator/tab-lease")
-      const { securityConfirmations } = await import("./security/companion-confirmations")
       let targets: any[] = []
       // Precedence: run scope > parent scope > process-wide residual cleanup.
       if (runId) {
@@ -4593,50 +4492,20 @@ async function dispatchMessage(
         if (cancelDeferredLlmKick(w.id)) cancelledKick.set(w.id, (cancelledKick.get(w.id) ?? 0) + 1)
       }
       for (const w of targets) {
-        const expectedExecutionId = threadManager.get(w.id)?.last_run_execution_id ?? null
-        try {
-          const { settleWorkerExecution } = require("./orchestrator/worker-lifecycle") as typeof import("./orchestrator/worker-lifecycle")
-          settleWorkerExecution(threadManager, w.id, "aborted", expectedExecutionId)
-        } catch {
-          /* best-effort terminal disclosure; queue cancellation below is authoritative */
-        }
-        // #307: user stop — clear the worker's nextRun so it never drains later.
-        const { cancelled: nextRunCancelled } = abortThreadChat(w.id, { clearQueue: true })
-        // L-2 (#388): fleet.stop_all is a user stop — STOPPED_USER on any
-        // loop-armed target (workers never loop; the parent-host case can).
-        try {
-          const { markLoopStoppedByUser } = await import("./loop/loop-kernel")
-          markLoopStoppedByUser(threadManager, w.id, "fleet.stop_all")
-        } catch {
-          /* best-effort */
-        }
-        // G13: abandon intents on host before pending reject + lease release
-        let intentsAbandoned = 0
-        try {
-          const { abandonWorkerIntents } = await import("./board")
-          const ab = await abandonWorkerIntents(threadManager, w.id, {
-            reason: "fleet.stop_all",
-          })
-          intentsAbandoned = ab.abandoned
-        } catch {
-          /* best-effort */
-        }
-        // GATE2: deny L2 first so admission/flight free via finally; then tools + leases
-        const confirmsRejected = securityConfirmations.rejectForWorker(w.id, "denied")
-        const rejected = rejectPendingForThread(w.id, `fleet.stop_all:${w.id}`)
-        const { released, drained } = releaseLeasesForThreadPendingAware(w.id, "fleet.stop_all", {
-          hasPendingForTab,
-          rejectPendingForTab,
+        const report = await stopThreadWork(w.id, {
+          threadManager,
+          reason: "fleet.stop_all",
+          cancelFollowup: false, // owners cancelled above
         })
         threadManager.update(w.id, { paused: true } as any)
         results.push({
           worker_id: w.id,
-          rejected,
-          released,
-          confirms_rejected: confirmsRejected,
-          leases_drained: drained,
-          intents_abandoned: intentsAbandoned,
-          cancelled_next_run: nextRunCancelled,
+          rejected: report.rejectedPending,
+          released: report.leasesReleased,
+          confirms_rejected: report.confirmsRejected,
+          leases_drained: report.leasesDrained,
+          intents_abandoned: report.intentsAbandoned,
+          cancelled_next_run: report.cancelledNextRun,
           cancelled_kick: cancelledKick.get(w.id) ?? 0,
         })
       }
@@ -4648,21 +4517,16 @@ async function dispatchMessage(
       if (threadManager.get(String(rest.worker_id))?.worker_released_at) return { type: "error", error: "WORKER_RELEASED" }
       const w = threadManager.update(String(rest.worker_id), { paused: true } as any)
       if (!w) return { type: "error", error: "worker not found" }
-      const expectedExecutionId = w.last_run_execution_id ?? null
-      try {
-        const { settleWorkerExecution } = require("./orchestrator/worker-lifecycle") as typeof import("./orchestrator/worker-lifecycle")
-        settleWorkerExecution(threadManager, String(rest.worker_id), "aborted", expectedExecutionId)
-      } catch {
-        /* best-effort terminal disclosure */
-      }
-      // #307: user stop — pause must clear the queue, not defer it to a later drain.
-      const { stopped, cancelled } = abortThreadChat(String(rest.worker_id), { clearQueue: true })
+      const report = await stopThreadWork(String(rest.worker_id), {
+        threadManager,
+        reason: "worker.pause",
+      })
       logger.info("worker.pause", {
         worker_id: rest.worker_id,
-        had_controller: stopped,
-        cancelled_next_run: cancelled,
+        had_controller: report.stopped,
+        cancelled_next_run: report.cancelledNextRun,
       })
-      return { type: "worker.updated", worker: w, cancelled_next_run: cancelled }
+      return { type: "worker.updated", worker: w, cancelled_next_run: report.cancelledNextRun }
     }
     case "worker.resume": {
       if (!rest.worker_id) return { type: "error", error: "worker_id required" }

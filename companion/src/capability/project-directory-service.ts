@@ -1,6 +1,7 @@
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
+import { pathsEqual } from "./project-dir-paths"
 import { getConfigDir, getConfigSnapshot, saveConfig } from "../config"
 import type { SecurityConfirmationDecision, SecurityConfirmationDetails } from "../security-confirmation"
 import { CMSPARK_PROJECT_DIRNAME, cmsparkProjectRoot, ensureBuiltinProjectRoot, verifyUserProjectRoot } from "./project-dir"
@@ -59,12 +60,6 @@ const PROMPT = "选择 CMspark 默认工作目录。这不会授权 ACP、命令
 const MIGRATION_ACTIVE_MESSAGE = "已有目录迁移尚未完成，当前默认目录在确认切换前保持不变。请先完成三步迁移，或取消尚未复制的预检后再重新选择目录。"
 const DUPLICATE_SELECTION_MESSAGE = "当前默认目录已是所选目录，无需迁移。"
 const MIGRATION_CANCEL_DONE_MESSAGE = "已取消本次预检；当前默认目录未改变，可以重新选择目录。"
-
-function pathsEqual(a: string, b: string): boolean {
-  const left = path.normalize(a)
-  const right = path.normalize(b)
-  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right
-}
 
 function errorCode(error: unknown): string {
   if (error instanceof MigrationError) return error.code

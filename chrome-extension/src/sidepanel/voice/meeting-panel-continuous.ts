@@ -1,5 +1,6 @@
 import { claimWorkbenchCapture } from "./workbench-capture-owner"
 import { createMeetingContinuousCapture } from "./meeting-continuous-capture"
+import { MEETING_DISCONNECT_FINALIZE_MS } from "./meeting-caps"
 import { createMeetingRuntimeChannel } from "./meeting-runtime-channel"
 import { createDesktopMeetingInput } from "./meeting-desktop-input"
 import { meetingDirectoryStore } from "./meeting-directory-store"
@@ -8,7 +9,7 @@ import type { FrameReporter } from "./meeting-frame-sampler"
 
 /** One explicit plugin Begin. Current-connection capability precedes record/mic admission. */
 export function createPanelMeetingCapture(options: {
-  liveAsr?: string; canAcquire?: () => boolean;
+  liveAsr?: string; canAcquire?: () => boolean; saveRecording?: boolean;
   desktop?: { select: (signal: AbortSignal, store?: ReturnType<typeof meetingDirectoryStore>) => Promise<DesktopMeetingMedia>; report: (message: string) => void; onFrameStatus?: FrameReporter };
   meetingId: string; modelId: string; lang?: string; speaker?: string;
   /** Owned audio seam; live callers omit it. */ env?: any;
@@ -26,7 +27,7 @@ export function createPanelMeetingCapture(options: {
   const channel = createMeetingRuntimeChannel(message => controller?.handleStatus(message), () => {
     if (destroyed) return
     destroyed = true; desktop?.close("interrupted"); release(); controller?.destroy(); options.onError("network_unknown"); channel.destroy()
-  })
+  }, { disconnectGraceMs: MEETING_DISCONNECT_FINALIZE_MS })
   const desktop = options.desktop && createDesktopMeetingInput(options.meetingId, options.desktop.select, options.desktop.report, () => {
     stopped = true
     stopCode = "desktop_source_lost"
@@ -60,6 +61,7 @@ export function createPanelMeetingCapture(options: {
         capture_id: captureId, expected_capture_epoch: loaded.meeting.capture_epoch ?? 0,
         privacy_ack_v1: true, live_asr: options.liveAsr ?? "local",
         ...(options.liveAsr && options.liveAsr !== "local" ? { privacy_ack_meeting_asr_v1: true } : { privacy_ack_v2: true }),
+        ...(options.saveRecording ? { save_recording: true } : {}),
         audio_retained: false, ...(speaker ? { speaker } : {}) })
       beginPending = false
       if (reply.type === "meeting.error" || reply.type === "error") throw new Error(reply.code || "stale_capture")

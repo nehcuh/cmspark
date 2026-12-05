@@ -1,23 +1,17 @@
-export const CONVERSATION_FONT_SIZES = ["small", "standard", "large"] as const
-export type ConversationFontSize = typeof CONVERSATION_FONT_SIZES[number]
-export const DEFAULT_CONVERSATION_FONT_SIZE: ConversationFontSize = "standard"
+import {
+  CONVERSATION_FONT_METRICS,
+  type ConversationFontSize,
+} from "../../shared/conversation-font"
 
-export const CONVERSATION_FONT_METRICS: Readonly<Record<ConversationFontSize, Readonly<{ message: number; code: number }>>> = {
-  small: { message: 13, code: 12 },
-  standard: { message: 15, code: 13 },
-  large: { message: 17, code: 15 },
-}
-
-export function normalizeConversationFontSize(value: unknown): ConversationFontSize {
-  return value === "small" || value === "standard" || value === "large" ? value : DEFAULT_CONVERSATION_FONT_SIZE
-}
-
-export function conversationFontSizeFromConfig(config: unknown): ConversationFontSize {
-  if (!config || typeof config !== "object" || Array.isArray(config)) return DEFAULT_CONVERSATION_FONT_SIZE
-  const summoner = (config as { summoner?: unknown }).summoner
-  if (!summoner || typeof summoner !== "object" || Array.isArray(summoner)) return DEFAULT_CONVERSATION_FONT_SIZE
-  return normalizeConversationFontSize((summoner as { conversation_font_size?: unknown }).conversation_font_size)
-}
+export {
+  CONVERSATION_FONT_METRICS,
+  CONVERSATION_FONT_SIZES,
+  DEFAULT_CONVERSATION_FONT_SIZE,
+  conversationFontSizeFromConfig,
+  isConversationFontSize,
+  normalizeConversationFontSize,
+  type ConversationFontSize,
+} from "../../shared/conversation-font"
 
 /** CSS variables are consumed only by message/code/composer selectors, never settings or navigation. */
 export function conversationFontStyle(size: ConversationFontSize): Record<string, string> {

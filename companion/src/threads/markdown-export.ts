@@ -10,7 +10,7 @@
 // readable AND the rendered JSON stays structurally valid. See renderJsonBounded.
 
 import * as yaml from "js-yaml"
-import { applyTemplate, type VaultTemplate } from "../obsidian/vault-templates"
+import { applyTemplate, type VaultTemplate } from "../obsidian/template-apply"
 
 /** Structurally compatible with thread-manager's (private) Message — no export coupling. */
 export interface ExportMessage {

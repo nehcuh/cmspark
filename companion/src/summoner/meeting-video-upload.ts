@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { finalizeWebmDuration } from "./webm-duration"
 import { recordingDirectory } from "../meeting/meeting-recordings"
+import { resolveMeetingId } from "../meeting/meeting-paths"
 import { isCaptureId } from "../voice/meeting-pcm-contract"
 
 type Owner = { meetingId: string; captureId: string }
@@ -17,9 +18,13 @@ export class MeetingVideoRejected extends Error {
 
 /** Local browser recording. Publish the final name only after the recorder has flushed its last blob. */
 export class MeetingVideoUpload {
-  private video?: Video
+  private videos = new Map<string, Video>()
   private monitor?: ChildProcess
   constructor(private root?: string) {}
+
+  private key(meeting: string, capture: string): string {
+    return `${meeting}:${capture}`
+  }
 
   stopMonitor() {
     this.monitor?.kill()
@@ -28,26 +33,29 @@ export class MeetingVideoUpload {
 
   close() {
     this.stopMonitor()
-    const video = this.video
-    if (!video) return
-    try { this.finish(video, true) }
-    catch (error) {
-      // Meeting deletion can race with the last page closing.
-      this.video = undefined
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("[Mini] 未能完成本地视频文件")
+    for (const video of Array.from(this.videos.values())) {
+      try { this.finish(video, true) }
+      catch (error) {
+        // Meeting deletion can race with the last page closing.
+        this.videos.delete(this.key(video.meetingId, video.captureId))
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("[Mini] 未能完成本地视频文件")
+      }
     }
   }
 
-  /** One capture at a time. A new begin closes the previous file as partial. */
+  /** One active capture per meeting; different meetings/windows stay isolated. */
   begin(meeting: string, capture: string) {
     if (!isCaptureId(capture)) throw new MeetingVideoRejected("无效的会议录制", 400)
-    if (this.video?.captureId === capture) throw new MeetingVideoRejected("视频已开始写入", 409)
-    if (this.video) this.finish(this.video, true)
+    const k = this.key(meeting, capture)
+    if (this.videos.has(k)) throw new MeetingVideoRejected("视频已开始写入", 409)
+    for (const existing of Array.from(this.videos.values())) {
+      if (existing.meetingId === meeting) this.finish(existing, true)
+    }
     const directory = recordingDirectory(meeting, this.root)
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
     const file = path.join(directory, "." + capture + ".webm")
     fs.closeSync(fs.openSync(file, "wx", 0o600))
-    this.video = { meetingId: meeting, captureId: capture, file, bytes: 0 }
+    this.videos.set(k, { meetingId: meeting, captureId: capture, file, bytes: 0 })
   }
 
   append(meeting: string, capture: string, offset: number, data: Buffer) {
@@ -71,8 +79,8 @@ export class MeetingVideoUpload {
   }
 
   private owned(meeting: string, capture: string): Video {
-    const video = this.video
-    if (!video || video.meetingId !== meeting || video.captureId !== capture) {
+    const video = this.videos.get(this.key(meeting, capture))
+    if (!video) {
       throw new MeetingVideoRejected("视频写入会话已结束", 409)
     }
     return video
@@ -82,7 +90,7 @@ export class MeetingVideoUpload {
     if (video.bytes) fs.renameSync(video.file, path.join(path.dirname(video.file),
       video.captureId + (partial ? ".partial.webm" : ".webm")))
     else fs.rmSync(video.file, { force: true })
-    this.video = undefined
+    this.videos.delete(this.key(video.meetingId, video.captureId))
   }
 
   async handle(req: IncomingMessage, res: ServerResponse, query: Map<string, string>, owner: Owner | null) {
@@ -145,9 +153,9 @@ export function meetingOwnsCapture(meeting: { capture_ids?: string[]; capture_su
 
 /** Extension workbench upload. The capture id must already belong to the meeting. */
 export function acceptMeetingVideo(msg: { type?: string; id?: string; meeting_id?: string; capture_id?: string; offset?: number; elapsed_ms?: number; partial?: boolean; data?: string }, load: (id: string) => { capture_ids?: string[]; capture_summary?: { last_capture_id?: string } } | null) {
-  const id = typeof msg.id === "string" && msg.id ? msg.id : typeof msg.meeting_id === "string" ? msg.meeting_id : ""
+  const id = resolveMeetingId(msg)
   const capture = typeof msg.capture_id === "string" ? msg.capture_id : ""
-  const fail = (code: string, error: string) => ({ type: "meeting.error", v: 1, code, error, id })
+  const fail = (code: string, message: string) => ({ type: "meeting.error", v: 1, code, message, error: message, id })
   if (!meetingOwnsCapture(load(id), capture)) return fail("stale_capture", "这场会议没有这次录制")
   try {
     if (msg.type === "meeting.video.open") {

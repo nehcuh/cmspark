@@ -4,6 +4,7 @@
 import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
+import { pathInside } from "./project-dir-paths"
 
 export const CMSPARK_PROJECT_DIRNAME = "CMspark-project"
 /** @deprecated Runtime name alias kept for existing imports. */
@@ -36,11 +37,6 @@ export function cmsparkProjectsRoot(home = os.homedir()): string {
 
 export function legacyCmsparkProjectsRoot(home = os.homedir()): string {
   return path.join(home, LEGACY_CMSPARK_PROJECTS_DIRNAME)
-}
-
-function pathInside(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate)
-  return rel === "" || (!rel.startsWith(".." + path.sep) && rel !== ".." && !path.isAbsolute(rel))
 }
 
 /**

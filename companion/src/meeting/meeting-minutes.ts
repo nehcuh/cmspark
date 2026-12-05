@@ -2,7 +2,7 @@
  * Generate structured meeting minutes via llmExtract (text-only job).
  */
 
-import { llmExtract, type LlmExtractConfig } from "../llm/llm-extract"
+import { classifyLlmExtractError, llmExtract, type LlmExtractConfig } from "../llm/llm-extract"
 import { logger } from "../logger"
 import {
   buildMinutesSystemPrompt,
@@ -84,14 +84,14 @@ export async function generateMeetingMinutes(params: {
     ...(referenceNotes ? { reference_notes: referenceNotes, reference_name: referenceName } : {}),
     ...(evidence.length ? { visual_evidence: visualMaterial } : {}),
   }) : raw
-  if (params.guidance || referenceNotes || evidence.length) {
-    const contextWindow = params.config.context_window ?? 100_000
-    const outputReserve = Math.min(params.config.max_tokens ?? 4096, Math.floor(contextWindow / 4))
-    if (Number.isFinite(contextWindow) && estimateTokens(systemPrompt) + estimateTokens(userContent) + outputReserve + 128 > contextWindow) {
-      return { ok: false, code: "context_too_small", message: evidence.length
-        ? "完整转写、笔记和画面材料超过当前模型上下文，请精简材料或选择更大上下文；未截断任何材料"
-        : "完整转写和参考笔记超过当前模型上下文，请精简材料或选择更大上下文；未截断任何材料" }
-    }
+  const contextWindow = params.config.context_window ?? 100_000
+  const outputReserve = Math.min(params.config.max_tokens ?? 4096, Math.floor(contextWindow / 4))
+  if (Number.isFinite(contextWindow) && estimateTokens(systemPrompt) + estimateTokens(userContent) + outputReserve + 128 > contextWindow) {
+    return { ok: false, code: "context_too_small", message: evidence.length
+      ? "完整转写、笔记和画面材料超过当前模型上下文，请精简材料或选择更大上下文；未截断任何材料"
+      : (referenceNotes || params.guidance)
+        ? "完整转写和参考笔记超过当前模型上下文，请精简材料或选择更大上下文；未截断任何材料"
+        : "完整转写超过当前模型上下文，请精简转写或选择更大上下文；未截断任何材料" }
   }
   const extract = params.extract ?? llmExtract
   const startedAt = Date.now()
@@ -111,34 +111,25 @@ export async function generateMeetingMinutes(params: {
     // Log timing and size only. A service can reflect credentials, endpoints or source
     // material in its error body, so neither the message nor the body is ever logged or shown.
     const duration_ms = Date.now() - startedAt
-    const status = typeof e?.status === "number" && Number.isInteger(e.status) && e.status >= 400 && e.status <= 599 ? e.status : undefined
-    if (params.signal?.aborted) {
+    const classified = classifyLlmExtractError(e, { parentAborted: params.signal?.aborted })
+    if (classified.kind === "aborted") {
       logger.info("meeting.minutes.aborted", { input_len: raw.length, duration_ms })
       return { ok: false, code: "aborted", message: "aborted" }
     }
-    // Status decides first: a gateway 502/503/504 is the model being unavailable even when its
-    // body says "timed out"; 408 and transport timeouts (SDK "Request timed out.", abort) stay llm_timeout.
-    const unavailable = status === 502 || status === 503 || status === 504
-    const timeout = !unavailable && (status === 408 || e?.name === "AbortError" || e?.name === "TimeoutError" ||
-      // OpenAI SDK checks its AbortSignal before its own timeout branch and throws
-      // APIUserAbortError ("Request was aborted."). The parent signal was not aborted
-      // (checked above), so this can only be our internal deadline.
-      e?.constructor?.name === "APIUserAbortError" || /^Request was aborted\.?$/i.test(String(e?.message || "")) ||
-      e?.code === "ETIMEDOUT" || e?.cause?.code === "ETIMEDOUT" || /request timeout|timed out|timeout/i.test(String(e?.message || "")))
     logger.warn("meeting.minutes.llm_failed", {
-      reason: timeout ? "timeout" : unavailable ? "unavailable" : "error",
-      status, input_len: raw.length, duration_ms,
+      reason: classified.kind === "auth" ? "error" : classified.kind,
+      status: classified.status, input_len: raw.length, duration_ms,
     })
-    if (timeout) {
+    if (classified.kind === "timeout") {
       return { ok: false, code: "llm_timeout", message: "纪要模型请求超时。请改用「仅转写生成」，或减少画面材料后重试；原始转写已保留。模型 reasoning 较高时可能需要 1–3 分钟。" }
     }
-    if (unavailable) {
-      return { ok: false, code: "llm_unavailable", message: `模型服务暂时不可用（HTTP ${status}），请稍后重试或检查本地模型代理` }
+    if (classified.kind === "unavailable") {
+      return { ok: false, code: "llm_unavailable", message: `模型服务暂时不可用（HTTP ${classified.status}），请稍后重试或检查本地模型代理` }
     }
     return {
       ok: false,
       code: "llm_error",
-      message: status === 401 || status === 403
+      message: classified.kind === "auth"
         ? "纪要模型拒绝了请求，请检查服务密钥和模型权限后重试"
         : "纪要模型请求失败，请检查模型设置或稍后重试",
     }
@@ -153,9 +144,10 @@ export async function generateMeetingMinutes(params: {
   if (!responseMd) {
     return { ok: false, code: "empty_output", message: "empty minutes" }
   }
+  const verifiedAlternate = referenceResult?.corrected_transcript
   const md = structuredVisual ? groundDefaultVisualMinutes(responseMd, raw, evidence)
-    : evidence.length ? groundVisualMinutes(responseMd, raw, evidence, tmpl)
-    : groundDefaultMinutes(responseMd, raw, tmpl)
+    : evidence.length ? groundVisualMinutes(responseMd, raw, evidence, tmpl, false, verifiedAlternate)
+    : groundDefaultMinutes(responseMd, raw, tmpl, verifiedAlternate)
   if (!md) {
     return { ok: false, code: "invalid_minutes_evidence", message: evidence.length
       ? "模型未同时提供可核对的逐字稿和画面依据，请重试或更换纪要模型。未写入本次结果。"

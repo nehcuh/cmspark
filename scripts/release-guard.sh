@@ -125,6 +125,19 @@ if [ -n "${DIRTY}" ]; then
 else
   ok "工作树干净（tracked）"
 fi
+if [ -n "${STRICT}" ]; then
+  UNTRACKED_BUILD="$(git ls-files --others --exclude-standard -- companion/src chrome-extension/src scripts 2>/dev/null)"
+  UNTRACKED_RC=$?
+  if [ "${UNTRACKED_RC}" -ne 0 ]; then
+    die_unknown "git ls-files 失败（rc=${UNTRACKED_RC}）—— 读不出构建输入目录的 untracked 状态" ""
+  fi
+  if [ -n "${UNTRACKED_BUILD}" ]; then
+    UNTRACKED_HEAD="$(printf '%s' "${UNTRACKED_BUILD}" | head -8 | tr '\n' '; ')"
+    fail "strict 模式：构建输入目录（companion/src、chrome-extension/src、scripts）存在未跟踪文件" "${UNTRACKED_HEAD}"
+  else
+    ok "strict 模式：构建输入目录无未跟踪源文件"
+  fi
+fi
 
 # --- 2. HEAD 的 tag 与版本锚一致 -----------------------------------------
 tag_mismatch_hard_fail() {

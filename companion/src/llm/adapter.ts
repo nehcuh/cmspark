@@ -28,6 +28,7 @@ import { decideSameToolFailure } from "./same-tool-guard"
 import { wrapUntrusted, truncateToolResultContent } from "./text-sanitize"
 import { ARCHIVED_TOOL_OUTCOMES_PREFIX } from "./history-notice"
 import { assessFleetTask, shouldAssessFleetTask, FLEET_DISPATCH_HINT } from "../orchestrator/fleet-assessment"
+import { llmExtractWithMeta } from "./llm-extract"
 import { peekFleetSuggestGate } from "../orchestrator/fleet-suggest"
 import { computeWorkerWhitelist, workerParentCapabilityWhitelist } from "../orchestrator/spawn"
 import { projectCooperationToolResult, projectFleetReports } from "../orchestrator/cooperation-result"
@@ -75,6 +76,7 @@ export { createToolResultMessage }
 import { aliasFromFirstUserText, classifyAlias, commitThreadAlias } from "../threads/alias-commit"
 import { hydrateUserImageParts } from "./image-parts"
 import { resolveNativeVision, visionConfigForAnalyze } from "./likely-multimodal"
+import { isMainModelVisionReuseAllowed } from "./vision-config"
 import {
   isDomScriptTool,
   peekDomScriptCap,
@@ -1177,8 +1179,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       resolveEffectiveExecutionPolicy(threadId, id => threadManager.get(id)) === "default" &&
       threadManager.isToolAllowed(threadId, "host_computer")
   }
-  const desktopVisionCurrent = () => desktopControlCurrent() && configAtStart.vision?.enabled === true &&
-    configAtStart.vision.reuse_main_model !== false && overrideAtStart?.vision_enabled !== false && useNative
+  const desktopVisionCurrent = () => desktopControlCurrent() && isMainModelVisionReuseAllowed(configAtStart.vision) &&
+    overrideAtStart?.vision_enabled !== false && useNative
   const executeToolBeforeCatalog = executeTool
   executeTool = async (toolCallId, toolName, execParams, execSignal) => {
     if (toolName === SEARCH_MCP && deferredMcp) return searchMcpCatalog(currentTools(), execParams?.query)
@@ -1575,7 +1577,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     task: params.message, skipUserMessage: params.skipUserMessage, offeredTools: offeredToolNames }) && peekFleetSuggestGate(threadId).ok) {
     const started = Date.now()
     const assessment = await assessFleetTask({ provider, task: params.message, signal,
-      allowedTools: assessmentTools })
+      allowedTools: assessmentTools, auxiliaryReasoningEffort: config.auxiliary_reasoning_effort })
     if (typeof assessment.usage?.total_tokens === "number") runStats.totalTokens += assessment.usage.total_tokens
     if (assessment.status !== "failed") logger.info("llm.usage", { ...usageRoute(config, threadId), kind: "fleet_assess", ...assessment.usage })
     logger.info("fleet.assessment", { thread_id: threadId, status: assessment.status,
@@ -3197,18 +3199,12 @@ export async function generateThreadTitle(params: {
 
     if (previewMsgs.length < 10) return
 
-    const provider = createProvider(config)
-    const result = await provider.complete({
-      temperature: 0.3,
-      model: config.model_name,
-      signal: AbortSignal.timeout(8000),
-      messages: [
-        {
-          role: "system",
-          content: "根据以下对话内容，生成一个极其简短的标题（不超过10个字），直接输出标题文本，不要加任何解释、引号或前缀。",
-        },
-        { role: "user", content: previewMsgs },
-      ],
+    const result = await llmExtractWithMeta({
+      systemPrompt: "根据以下对话内容，生成一个极其简短的标题（不超过10个字），直接输出标题文本，不要加任何解释、引号或前缀。",
+      userContent: previewMsgs,
+      config: { ...config, rejectRedirects: true },
+      temperatureCap: 0.3,
+      timeout: 8000,
     })
 
     logger.info("llm.usage", { ...usageRoute(config, threadId), kind: "title", ...result.usage })

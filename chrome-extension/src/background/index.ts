@@ -58,6 +58,7 @@ import {
 import { parseKnowledgeGraphPayload, buildKnowledgeGraphRequest } from "../knowledge-graph/wire"
 import { parseLlmLabelsPref, KNOWLEDGE_GRAPH_LLM_LABELS_KEY } from "../knowledge-graph/llm-pref"
 import {
+  clearMirrorOnDisconnect,
   getHydrateSnapshot,
   noteComputerTaskEvent,
   noteSecurityConfirmationGone,
@@ -322,6 +323,7 @@ function init() {
     onStateChange: handleStateChange,
     onConnectionLost: () => {
       recordingReader.disconnect()
+      clearMirrorOnDisconnect()
       desktopBrowserPeer.reset()
       browserBridge?.clearInteractiveSnapshots()
       terminalRelay?.handleConnectionLost()
@@ -1061,6 +1063,21 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         })
         sendResponse({ ok: true })
         return true
+
+      case "composer.lease.release_overlay": {
+        const extensionPage = sender?.id === chrome.runtime.id && sender.url?.startsWith(chrome.runtime.getURL(""))
+        const sent = !!extensionPage && wsClient?.getState() === "connected" && wsClient.send({ type: "composer.lease.release_overlay" })
+        sendResponse({ ok: sent })
+        return false
+      }
+
+      case "composer.lease.get": {
+        const extensionPage = sender?.id === chrome.runtime.id && sender.url?.startsWith(chrome.runtime.getURL(""))
+        const tid = typeof message.thread_id === "string" ? message.thread_id : ""
+        const sent = !!extensionPage && !!tid && wsClient?.getState() === "connected" && wsClient.send({ type: "composer.lease.get", thread_id: tid })
+        sendResponse({ ok: sent })
+        return false
+      }
 
       // Stop one in-flight shell_exec process tree without aborting the whole chat.
       case "shell.exec.abort": {

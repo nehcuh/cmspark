@@ -1045,9 +1045,8 @@ export const ERROR_CODE_LEVELS: ReadonlyMap<string, ErrorLevel> = new Map<string
   ["EVAL_THROWN", "recoverable"],
   ["EVAL_DEAD_WORLD", "recoverable"],
   ["TYPE_UNSUPPORTED_EDITOR", "recoverable"],
-  // ⚠️ 今天判 recoverable 是因为子串表里恰好有 "not allowed"。语义上这是**路径沙箱越界**
-  // （download path not allowed）—— 是否该是 security/non_recoverable 属 owner 决策，
-  // 本票按现状映射，不趁机改等级。
+  // 已确认锁定为 recoverable：路径沙箱本身严格 fail-closed 拦截越界读写，向模型反馈 recoverable
+  // 允许其在同回合修正相对路径误写而不触发整轮 security_halt；重复越界仍受 same-tool-guard 熔断。
   ["PATH_ESCAPE", "recoverable"],
 
   // ── #563 A 批的**显式条目**：逐条登记。本批的**有意变更全部是放宽（无收紧）**，分三类 ──
@@ -1112,6 +1111,18 @@ export const ERROR_CODE_LEVELS: ReadonlyMap<string, ErrorLevel> = new Map<string
   ["PROPOSE_REQUIRED", "recoverable"],
   ["ALREADY_HAS_STEPS", "recoverable"],
 
+  // ── 086 / 确认闭环：原 #563 留待确认的 7 个复合码显式定级为 non_recoverable ──
+  // 这些码的报文可能插值底层诊断或模块名（如 "not found" / "timeout"），若未登记会被子串兜底
+  // 静默降级为 recoverable（甚至导致缺急停 EMERGENCY_STOP_UNAVAILABLE 被误判为可重试）。
+  // 显式登记为 non_recoverable：急停缺失、外发确认拒/超时、编排门 fail-closed、缺设置配置、
+  // 以及已回滚的 spawn 失败均不得在当前回合自动重试（已知可恢复的 PACK_MODULE_DISABLED 仍走独立码）。
+  ["EMERGENCY_STOP_UNAVAILABLE", "non_recoverable"],
+  ["OUTBOUND_CONFIRM_REQUIRED", "non_recoverable"],
+  ["ORCHESTRATOR_GATE_ERROR", "non_recoverable"],
+  ["SETTINGS_REQUIRED", "non_recoverable"],
+  ["SPAWN_INTENT_FAILED", "non_recoverable"],
+  ["SPAWN_BRIEF_FAILED", "non_recoverable"],
+  ["SPAWN_PACK_FAILED", "non_recoverable"],
   // ── #563 A 批：今天落默认桶的码（见 DEFAULT_NON_RECOVERABLE_CODES 的诚实标注）──
   ...[...DEFAULT_NON_RECOVERABLE_CODES].map((c) => [c, "non_recoverable"] as const),
 ])

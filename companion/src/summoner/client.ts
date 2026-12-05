@@ -7,6 +7,7 @@
  * Plan: docs/superpowers/plans/2026-08-22-os-agent-shell-p0-spike.md Task 8
  */
 
+import { SUMMONER_STATUS_LABELS } from "./status-labels"
 import {
   SUMMONER_SEARCH_HINT,
   encodeSummonerToken,
@@ -380,21 +381,8 @@ export function mapChatMessageToSummonerCmd(msg: unknown): SummonerStreamCmd | n
       "pack_run_active",
     ]
     if (known.includes(code) || known.includes(String(m.error_code || ""))) {
-      const labels: Record<string, string> = {
-        run_active: "本轮还在跑 · 回车纠偏或排队",
-        queue_full: "排队已满（最多 8 条）",
-        steer_queue_full: "纠偏队列已满",
-        idle_enqueue: "空闲时直接发送，不必排队",
-        empty_steer: "纠偏内容为空",
-        empty_enqueue: "排队内容为空",
-        no_active_run: "没有进行中的一轮",
-        OVERLAY_STANDBY: "侧栏占用了输入",
-        pack_not_overlay_eligible: "这个场景需要确认台批准",
-        pack_trust_cookie_present: "当前对话有信任快照，请在侧栏装配里换场景",
-        pack_run_active: "等本轮结束后再套场景",
-      }
       const key = known.includes(code) ? code : String(m.error_code || "")
-      return encodeSummonerError({ message: labels[key] || code, error_code: key })
+      return encodeSummonerError({ message: SUMMONER_STATUS_LABELS[key] || code, error_code: key })
     }
   }
   if (type === "chat.error") {

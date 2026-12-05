@@ -19,6 +19,7 @@ export class WindowsMini {
   private initialized = false
   private pendingHotkey?: MiniHotkey
   private stopped = false
+  private changes = Promise.resolve()
 
   constructor(private readonly dir: string,
     private readonly run: (action: DesktopMiniAction, signal: AbortSignal, timing?: MiniTiming) => Promise<void>,
@@ -29,8 +30,20 @@ export class WindowsMini {
       pid => this.dispatchPending(pid), notify)
   }
 
-  async start(): Promise<void> {
-    await this.claimProfile(false)
+  private enqueue(task: () => Promise<void>): Promise<void> {
+    const next = this.changes.then(task).catch((err: unknown) => {
+      if (!this.stopped) {
+        this.notify(err instanceof Error ? err.message : "无法切换 Mini 桌面小球")
+      }
+    })
+    this.changes = next
+    return next
+  }
+
+  start(): Promise<void> {
+    return this.enqueue(async () => {
+      await this.claimProfile(false)
+    })
   }
 
   private async claimProfile(fromMenu: boolean): Promise<boolean> {
@@ -52,8 +65,10 @@ export class WindowsMini {
     return true
   }
 
-  async openHotkeySettings(): Promise<void> {
-    if (await this.claimProfile(true)) this.hotkeys.settings()
+  openHotkeySettings(): Promise<void> {
+    return this.enqueue(async () => {
+      if (await this.claimProfile(true)) this.hotkeys.settings()
+    })
   }
 
   private async invokeHotkey(key: MiniHotkey): Promise<void> {
@@ -75,29 +90,31 @@ export class WindowsMini {
     this.pendingHotkey = undefined
   }
 
-  async toggle(): Promise<void> {
-    const takingOver = !this.initialized
-    if (!await this.claimProfile(true)) return
-    if (takingOver && this.enabled) return
-    const hidden = join(this.dir, "mini-hidden")
-    if (this.enabled) {
-      mkdirSync(this.dir, { recursive: true })
-      writeFileSync(hidden, "", { mode: 0o600 })
-      this.enabled = false
-      this.pendingHotkey = undefined
-      this.cancel()
-      this.visible(false)
-      await this.stopHost()
-    } else {
-      rmSync(hidden, { force: true })
-      this.enabled = true
-      if (this.retiring) await this.retiring
-      if (this.enabled && !this.stopped) {
-        this.startHost()
-        this.command("show")
-        if (this.ready) this.visible(true)
+  toggle(): Promise<void> {
+    return this.enqueue(async () => {
+      const takingOver = !this.initialized
+      if (!await this.claimProfile(true)) return
+      if (takingOver && this.enabled) return
+      const hidden = join(this.dir, "mini-hidden")
+      if (this.enabled) {
+        mkdirSync(this.dir, { recursive: true })
+        writeFileSync(hidden, "", { mode: 0o600 })
+        this.enabled = false
+        this.pendingHotkey = undefined
+        this.cancel()
+        this.visible(false)
+        await this.stopHost()
+      } else {
+        rmSync(hidden, { force: true })
+        this.enabled = true
+        if (this.retiring) await this.retiring
+        if (this.enabled && !this.stopped) {
+          this.startHost()
+          this.command("show")
+          if (this.ready) this.visible(true)
+        }
       }
-    }
+    })
   }
 
   private startHost(): void {
@@ -189,7 +206,7 @@ export class WindowsMini {
     this.pendingHotkey = undefined
     this.cancel()
     try {
-      await Promise.all([this.hotkeys.stop(), this.stopHost()])
+      await Promise.all([this.hotkeys.stop(), this.stopHost(), this.changes])
     } finally {
       await this.profileLock.release()
     }

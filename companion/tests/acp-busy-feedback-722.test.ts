@@ -44,7 +44,7 @@ function fixture() {
   })
   let enabled = true, role = "main", serial = 0, managerCalls = 0
   const managerSource = source("acp/manager.ts")
-  const propose = ["propose", "proposeOwned", "visibleHolder", "expireOfferedSessions"].map(name => extract(managerSource, n => ts.isMethodDeclaration(n) && n.name.getText(managerSource) === name)).join("\n")
+  const propose = ["propose", "proposeOwned", "visibleHolder", "expireOfferedSessions", "transitionToClosed"].map(name => extract(managerSource, n => ts.isMethodDeclaration(n) && n.name.getText(managerSource) === name)).join("\n")
   const Manager = compile(`export class ActualPropose {
     sessions=new Map(); nativeBindings=new WeakMap(); executionClaims=new Map();failedSpawnChildren=new WeakSet();startupPreparations=new Map();processes=new Map();protocolHandles=new Map();manualEntryLaunches=new Map();lastProgressAt=new Map();
     resolveServer(){return {enabled:true,command:'INERT_NOT_EXECUTED',policy:{profile:'review_readonly'}}}
@@ -165,7 +165,7 @@ test("#722 actual workspace containment still denies the data-root name", async 
 function admissionFixture(platform: "linux" | "win32", deferredPreparation = false) {
   const { EventEmitter } = require("node:events") as typeof import("node:events")
   const managerSource = source("acp/manager.ts")
-  const methods = ["propose", "proposeOwned", "visibleHolder", "nativeCurrent", "detachNativeAbort", "cancelOwned", "reserveExecutionClaim", "releaseExecutionClaim", "start", "startCliBridge", "trackChild", "noteHistory", "getSession", "listSessionsForThread", "cancel", "shutdown", "expireOfferedSessions", "checkStartAdmission", "promptSession", "followup"].map(name =>
+  const methods = ["propose", "proposeOwned", "visibleHolder", "nativeCurrent", "detachNativeAbort", "cancelOwned", "reserveExecutionClaim", "releaseExecutionClaim", "start", "startCliBridge", "trackChild", "noteHistory", "getSession", "listSessionsForThread", "cancel", "shutdown", "expireOfferedSessions", "checkStartAdmission", "promptSession", "followup", "transitionToClosed"].map(name =>
     extract(managerSource, n => ts.isMethodDeclaration(n) && n.name.getText(managerSource) === name)).join("\n")
   const children: any[] = [], preparations: Array<() => void> = [], tracked: Promise<any>[] = []
   let serial = 0, prepareCalls = 0, startCalls = 0, envCalls = 0, kills = 0, enabled = true, preparationReleased = !deferredPreparation

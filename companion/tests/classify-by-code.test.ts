@@ -192,6 +192,14 @@ const EXPECTED_LEVELS: Record<string, "recoverable" | "non_recoverable" | "secur
   // "…not on whitelist" / "…denied" → non_recoverable）→ 统一取 recoverable：对前者 0 变更、
   // 对后者是**放宽**（已声明）。判据：summoner surface 不允许该动作 = 让模型换工具/换路的信号。
   SUMMONER_ACL: "recoverable",
+  // 086 确认闭环：7 个原 #563 复合码显式登记为 non_recoverable，防子串兜底静默降级
+  EMERGENCY_STOP_UNAVAILABLE: "non_recoverable",
+  OUTBOUND_CONFIRM_REQUIRED: "non_recoverable",
+  ORCHESTRATOR_GATE_ERROR: "non_recoverable",
+  SETTINGS_REQUIRED: "non_recoverable",
+  SPAWN_INTENT_FAILED: "non_recoverable",
+  SPAWN_BRIEF_FAILED: "non_recoverable",
+  SPAWN_PACK_FAILED: "non_recoverable",
 }
 
 test("#560 登记表：每个码的等级都必须显式登记（改等级要改这里 + 给出理由）", () => {

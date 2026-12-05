@@ -1,14 +1,9 @@
 import * as fs from "node:fs"
-import * as path from "node:path"
+import { pathInside } from "./project-dir-paths"
 import { ptyMigrationSnapshot } from "../pty/session"
 import { desktopWorkspaceMigrationActivity, type DirectoryActivity } from "../desktop/workspace-activity"
 
 export type { DirectoryActivity }
-
-function pathInside(root: string, candidate: string): boolean {
-  const rel = path.relative(root, candidate)
-  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel))
-}
 
 /** A live PTY outside the source is unknown: the start cwd is not a sandbox. */
 export function ptyDirectoryActivity(source: string): DirectoryActivity {

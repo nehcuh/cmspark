@@ -380,7 +380,7 @@ const styles: Record<string, CSSProperties> = {
   chipCode: { fontSize: 11, overflow: "hidden", textOverflow: "ellipsis" },
   badgeOk: {
     marginLeft: 6,
-    fontSize: 9,
+    fontSize: 10,
     color: tokens.success,
     fontWeight: 600,
     flexShrink: 0,

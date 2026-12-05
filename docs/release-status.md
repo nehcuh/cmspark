@@ -1,8 +1,14 @@
 # 版本与交付状态
 
-源码开发版本 **1.15.0（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.15.1（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.15.0 发布准备
+## 1.15.1 发布准备
+
+本版完成第 071–086 批架构熵治理与稳定性加固（含对 1.15.0 会中实时纪要的断连宽限与上下文预检修复），重点解决输入框占用、会议录制/留帧/纪要稳定性、停止清理走样、设置保存卡死与原生确认干等，全仓非生成重复函数组降低 53%，侧栏 UI 洁净门锁至 82 个组件，并新增严格发布守卫与权威实现清单。
+
+## 1.15.0 正式发布
+
+2026-12-04 发布，正式版共 20 项附件。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.15.0) · [校验清单](https://github.com/nehcuh/cmspark/releases/download/v1.15.0/SHA256SUMS-INSTALLERS.txt)
 
 本版新增按会议选择资料、结合上文纠错与会中流式纪要。录制前展示接收模型与文字范围，同一范围的文字纪要沿用录制设置。[实现与验证](https://github.com/nehcuh/cmspark/pull/986)
 

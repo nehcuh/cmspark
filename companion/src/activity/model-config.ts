@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { modelRecipient } from '../llm/recipient'
+import { activityVisionRecipientId, modelRecipient } from '../llm/recipient'
 import { getConfig, type CompanionConfig, type VisionConfig } from '../config'
 import type { ActivityConfig } from './types'
 import { resolveVisionLlmConfig } from '../llm/vision-config'
@@ -16,8 +16,7 @@ export function activityModelTarget(config: ActivityConfig, snapshot?: Companion
   const model = activityVisionConfig(config, app)
   // Include effective gateway auth in the binding without exposing it to the renderer.
   const auth = resolveVisionLlmConfig(model, app.llm)
-  const headers = auth.extra_headers === undefined ? undefined : Object.fromEntries(Object.entries(auth.extra_headers).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
-  const id = createHash('sha256').update(JSON.stringify([mode, model.base_url, model.model_name, model.protocol, model.api_key, auth.auth_style, auth.client_header_profile, auth.claude_code_compat_version, headers, auth.anthropic_version])).digest('hex')
+  const id = activityVisionRecipientId(mode, model, auth)
   const unavailable = !model.enabled ? '请先在「看图与截图」开启截图视觉分析' :
     !model.base_url || !model.model_name ? '请先填写所选图像模型的服务地址和模型名称' : undefined
   if (unavailable) return { id, label: unavailable, unavailable }

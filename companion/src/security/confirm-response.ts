@@ -8,6 +8,7 @@
 
 import type { WebSocket } from "ws"
 import { logger } from "../logger"
+import { stopThreadWork } from "../threads/stop-thread-work"
 import type { SecurityConfirmationManager } from "../security-confirmation"
 import type { ThreadManager } from "../threads/thread-manager"
 import { getThreadApprovals } from "../host-use/thread-approvals"
@@ -181,69 +182,29 @@ export async function handleSecurityConfirmationResponse(
       clientStopThreadId
     if (stopTarget) {
       try {
-        // Capture and settle before abort can drain a successor; null fences a
-        // legacy no-id run instead of degrading to an unchecked settlement.
-        const expectedExecutionId = getThreadManager()?.get(stopTarget)?.last_run_execution_id ?? null
-        try {
-          const { settleWorkerExecution } = require("../orchestrator/worker-lifecycle") as typeof import("../orchestrator/worker-lifecycle")
-          settleWorkerExecution(getThreadManager() as ThreadManager, stopTarget, "aborted", expectedExecutionId)
-        } catch {
-          /* best-effort terminal disclosure */
-        }
-        // #307: cockpit stop is user-initiated — abort + clear queue BEFORE any await,
-        // so a finishing chat.create finally cannot drain the queue mid-stop.
-        let nextRunCancelled = 0
-        try {
-          const { abortThreadChat } = require("../llm/active-runs") as typeof import("../llm/active-runs")
-          if (typeof abortThreadChat === "function") {
-            nextRunCancelled = abortThreadChat(stopTarget, { clearQueue: true }).cancelled
-          }
-        } catch {
-          /* optional if router not loaded */
-        }
-        // G13: abandon intents before pending reject + lease release
-        let intentsAbandoned = 0
-        try {
-          const { abandonWorkerIntents } = await import("../board")
-          const ab = await abandonWorkerIntents(getThreadManager() as ThreadManager, stopTarget, {
-            reason: "stop_thread",
-          })
-          intentsAbandoned = ab.abandoned
-        } catch {
-          /* best-effort */
-        }
-        const confirmsRejected = securityConfirmations.rejectForWorker(stopTarget, "denied")
-        const rejected = rejectPendingForThread(stopTarget, `stop_thread:${confirmationId}`)
-        const { releaseLeasesForThreadPendingAware } = await import("../orchestrator/tab-lease")
-        const { released, drained } = releaseLeasesForThreadPendingAware(
-          stopTarget,
-          `stop_thread:${confirmationId}`,
-          { hasPendingForTab, rejectPendingForTab },
-        )
-        // stop_thread must also kill in-flight shell_exec (same gap as chat.abort)
-        try {
-          const { abortShellRunsForThread } = await import("../capability/shell")
-          const shellKilled = abortShellRunsForThread(stopTarget)
-          if (shellKilled > 0) {
-            logger.warn("shell.abort.stop_thread", {
-              stop_target: stopTarget,
-              matched: shellKilled,
-            })
-          }
-        } catch {
-          /* best-effort */
-        }
+        const report = await stopThreadWork(stopTarget, {
+          threadManager: getThreadManager() as ThreadManager | null,
+          reason: "stop_thread",
+          pendingReason: `stop_thread:${confirmationId}`,
+          leaseReason: `stop_thread:${confirmationId}`,
+          deps: {
+            securityConfirmations,
+            rejectPendingForThread,
+            hasPendingForTab,
+            rejectPendingForTab,
+          },
+        })
         logger.info("security.confirmation.stop_thread", {
           confirmation_id: confirmationId,
           stop_target: stopTarget,
           stamped_worker_id: stampedWorkerId || null,
           client_stop_thread_id: clientStopThreadId || null,
-          rejected_pending: rejected,
-          leases_released: released,
-          confirms_rejected: confirmsRejected,
-          leases_drained: drained,
-          intents_abandoned: intentsAbandoned,
-          cancelled_next_run: nextRunCancelled,
+          rejected_pending: report.rejectedPending,
+          leases_released: report.leasesReleased,
+          confirms_rejected: report.confirmsRejected,
+          leases_drained: report.leasesDrained,
+          intents_abandoned: report.intentsAbandoned,
+          cancelled_next_run: report.cancelledNextRun,
         })
       } catch (err: any) {
         logger.warn("security.confirmation.stop_thread_failed", {

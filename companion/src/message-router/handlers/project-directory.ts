@@ -1,7 +1,7 @@
-import * as path from "node:path"
 import type { ThreadManager } from "../../threads/thread-manager"
 import type { SecurityConfirmationDetails, SecurityConfirmationDecision } from "../../security-confirmation"
 import { MigrationError, type ThreadRootChange } from "../../capability/project-dir-migration"
+import { pathsEqual as same } from "../../capability/project-dir-paths"
 import { ProjectDirectoryService, type ProjectDirectoryServiceDeps, type ProjectDirectoryResult } from "../../capability/project-directory-service"
 import { pickFolderNative } from "../../obsidian/folder-picker"
 
@@ -14,12 +14,6 @@ type Holder = {
 
 const holder: Holder = { threads: null }
 let service: ProjectDirectoryService | null = null
-
-function same(a: string, b: string): boolean {
-  const left = path.normalize(a)
-  const right = path.normalize(b)
-  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right
-}
 
 function switchThreadRoots(changes: ThreadRootChange[]): void {
   const threads = holder.threads

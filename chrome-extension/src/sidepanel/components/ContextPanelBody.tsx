@@ -313,7 +313,7 @@ function SkillsPanel() {
             style={{
               ...styles.modeBtn,
               background: skillMode === mode ? tokens.accent : tokens.bgElevated,
-              color: skillMode === mode ? "#fff" : tokens.textSecondary,
+              color: skillMode === mode ? tokens.userBubbleText : tokens.textSecondary,
               borderColor: skillMode === mode ? tokens.accent : tokens.border,
             }}
             onClick={() => handleModeChange(mode)}
@@ -803,7 +803,7 @@ const styles: Record<string, React.CSSProperties> = {
     background: tokens.bgElevated,
   },
   siteBadge: {
-    fontSize: 9,
+    fontSize: 10,
     background: tokens.accentSoft,
     color: tokens.accentText,
     padding: "0px 4px",

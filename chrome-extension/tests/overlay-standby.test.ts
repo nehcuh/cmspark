@@ -9,6 +9,12 @@ import {
   overlayStandbyFromError,
   type AgentState,
 } from "../src/sidepanel/store/agentStore"
+import {
+  clearMirrorOnDisconnect,
+  getHydrateSnapshot,
+  noteComputerTaskEvent,
+  noteSecurityConfirmationRequest,
+} from "../src/background/computer-task-mirror"
 import { newTempUserMessageId } from "../src/utils/temp-message-id"
 
 test("overlayStandbyFromError: error_code OVERLAY_STANDBY with overlay holder", () => {
@@ -173,4 +179,50 @@ test("InputArea disables composer and shows overlay standby label", () => {
   assert.ok(ta >= 0, "textarea missing")
   const taBlock = body.slice(ta, ta + 900)
   assert.match(taBlock, /overlayStandby/)
+  // G-012: reclaim CTA must exist when overlayStandby is set
+  assert.match(body, /在此继续输入/)
+  assert.match(body, /composer\.lease\.release_overlay/)
+})
+
+test("G-011: APPLY_COMPOSER_LEASE ignores lease event for a different thread", () => {
+  const state: AgentState = { ...initialState, activeThreadId: "thread-b", overlayStandby: null }
+  const next = agentReducer(state, {
+    type: "APPLY_COMPOSER_LEASE",
+    holder: "overlay",
+    threadId: "thread-a",
+  })
+  assert.equal(next, state)
+  assert.equal(next.overlayStandby, null)
+})
+
+test("G-011: SET_CONNECTION disconnected clears sticky overlayStandby, computerTask, confirms, and fork", () => {
+  const locked: AgentState = {
+    ...withStandby(),
+    connectionState: "connected",
+    processingStatus: "正在执行",
+    computerTask: { taskId: "task-1", status: "running", steps: [] } as any,
+    pendingSecurityConfirmations: [{ confirmation_id: "c1" } as any],
+    pendingThreadFork: { operationId: "op1", sourceThread: "thread-a", selectionRevision: 1 },
+  }
+  const next = agentReducer(locked, { type: "SET_CONNECTION", state: "disconnected" })
+  assert.equal(next.overlayStandby, null)
+  assert.equal(next.computerTask, null)
+  assert.deepEqual(next.pendingSecurityConfirmations, [])
+  assert.equal(next.processingStatus, null)
+  assert.equal(next.pendingThreadFork, null)
+})
+
+test("G-011: clearMirrorOnDisconnect resets background computerTask and confirmations mirror", () => {
+  noteComputerTaskEvent({ taskId: "task-x", event: "started", goal: "click", timestamp: 1 })
+  noteSecurityConfirmationRequest({ confirmation_id: "conf-x", tool_name: "evaluate", message: "confirm" })
+  assert.equal(getHydrateSnapshot().pendingConfirmations.length, 1)
+  clearMirrorOnDisconnect()
+  const snap = getHydrateSnapshot()
+  assert.equal(snap.computerTask, null)
+  assert.deepEqual(snap.pendingConfirmations, [])
+})
+
+test("G-012: useWebSocket syncs composer.lease.get when connected and thread selected", () => {
+  const src = readFileSync(join(process.cwd(), "src/sidepanel/hooks/useWebSocket.ts"), "utf8")
+  assert.match(src, /type:\s*"composer\.lease\.get"/)
 })

@@ -66,11 +66,11 @@ function params(tool: string, parentId: string, packId: string, token?: string) 
     ...(tool === "spawn_worker" ? { pack_id: packId } : { members: [{ pack_id: packId, brief: "OWNED_INERT" }] }) }
 }
 for (const tool of ["spawn_worker", "spawn_expert_team"]) {
-  for (const [variant, channel, requires, upstreamCode, code, level] of [
-    ["module", "community", "appsec", "module_disabled", "PACK_MODULE_DISABLED", "recoverable"],
-    ["enterprise", "enterprise", "", "enterprise_profile_required", "PACK_ENTERPRISE_PROFILE_REQUIRED", "non_recoverable"],
-    ["unknown", "community", "owned-unknown-module", "apply_blocked", "SPAWN_PACK_FAILED", "non_recoverable"],
-    ["unknown-text", "community", "element_not_found-timeout-module", "apply_blocked", "SPAWN_PACK_FAILED", "recoverable"],
+  for (const [variant, channel, requires, upstreamCode, code, upstreamLevel, wireLevel] of [
+    ["module", "community", "appsec", "module_disabled", "PACK_MODULE_DISABLED", "recoverable", "recoverable"],
+    ["enterprise", "enterprise", "", "enterprise_profile_required", "PACK_ENTERPRISE_PROFILE_REQUIRED", "non_recoverable", "non_recoverable"],
+    ["unknown", "community", "owned-unknown-module", "apply_blocked", "SPAWN_PACK_FAILED", "non_recoverable", "non_recoverable"],
+    ["unknown-text", "community", "element_not_found-timeout-module", "apply_blocked", "SPAWN_PACK_FAILED", "recoverable", "non_recoverable"],
   ]) test(`#563 ${tool} real ${variant} apply refusal has finite provenance and complete rollback`, async t => {
     const id = "owned-b2-" + tool.replaceAll("_", "-") + "-" + variant
     fixture(id, channel, requires)
@@ -84,14 +84,14 @@ for (const tool of ["spawn_worker", "spawn_expert_team"]) {
     assert.equal(ar.ok, false)
     if (ar.ok) throw new Error("expected real refusal")
     assert.equal(ar.code, upstreamCode)
-    assert.equal(security.classifyError(ar.error, { error_code: ar.code }), level)
+    assert.equal(security.classifyError(ar.error, { error_code: ar.code }), upstreamLevel)
     let kicks = 0
     const wire = JSON.parse(JSON.stringify(await dispatch.executeCompanionTool(tool, params(tool, parent.id, id, marker),
       undefined, { kickWorkerChat: () => { kicks++; throw new Error("WORKER_EXECUTION_FORBIDDEN") } })))
     t.diagnostic(JSON.stringify({ tool, upstream: ar, wire }))
     assert.equal(wire.success, false)
     assert.equal(wire.data.error_code, code)
-    assert.equal(security.classifyError(wire.error, { error_code: wire.data.error_code }), level)
+    assert.equal(security.classifyError(wire.error, { error_code: wire.data.error_code }), wireLevel)
     assert.equal(kicks, 0); assert.equal(tm.list().length, count)
     assert.equal(tm.list().some(row => row.parent_thread_id === parent.id), false)
     const after = tm.get(parent.id)!
@@ -103,7 +103,7 @@ for (const tool of ["spawn_worker", "spawn_expert_team"]) {
     assert.equal(JSON.stringify(config.getConfig()), configBefore)
     assert.ok(wire.error.includes(ar.error), "diagnostic metadata is retained intact")
     if (variant === "module" || variant === "enterprise") {
-      assert.equal(security.ERROR_CODE_LEVELS.get(code), level)
+      assert.equal(security.ERROR_CODE_LEVELS.get(code), wireLevel)
       if (tool === "spawn_worker") assert.equal(wire.data.pack_apply.error_code, code)
       assert.equal(guard.decideSameToolFailure({ failCount: 3, threshold: 3,
         errorCode: wire.data.error_code, errorText: wire.error, alreadyPivoted: false }).action, "stop")
@@ -111,8 +111,10 @@ for (const tool of ["spawn_worker", "spawn_expert_team"]) {
       assert.equal(guard.isLocatorMiss(code, "element_not_found"), false)
     } else {
       assert.equal(security.ERROR_CODE_LEVELS.has("apply_blocked"), false)
+      assert.equal(security.ERROR_CODE_LEVELS.get(wire.data.error_code), "non_recoverable")
       if (tool === "spawn_worker") assert.equal(wire.data.pack_apply.error_code, undefined)
-      assert.equal(guard.isLocatorMiss(wire.data.error_code, wire.error), variant === "unknown-text")
+      // SPAWN_PACK_FAILED is now explicitly registered; module text cannot forge a DOM locator pivot.
+      assert.equal(guard.isLocatorMiss(wire.data.error_code, wire.error), false)
     }
   })
   test(`#563 ${tool} real missing/invalid authority refuses before any pack apply effect`, async () => {

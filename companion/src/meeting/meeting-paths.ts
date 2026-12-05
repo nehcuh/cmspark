@@ -14,6 +14,18 @@ export function isSafeMeetingId(id: string): boolean {
   return typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{7,63}$/.test(id)
 }
 
+/** Authoritative meeting ID extractor for WS/HTTP meeting messages (ignores tray-* correlation ids). */
+export function resolveMeetingId(msg: any): string {
+  const candidates = [msg?.meeting_id, msg?.id]
+  for (const raw of candidates) {
+    if (typeof raw !== "string" || !raw) continue
+    if (/^tray-\d+$/.test(raw)) continue
+    if (!isSafeMeetingId(raw)) continue
+    return raw
+  }
+  return ""
+}
+
 export function ensureMeetingsRoot(dataDir: string): string {
   const root = meetingsRoot(dataDir)
   fs.mkdirSync(root, { recursive: true, mode: 0o700 })

@@ -24,6 +24,10 @@ function matchingExcerpt(transcript: string, quoted: string): string | undefined
   return inner && pairs[text[0]] === text.at(-1) && transcript.includes(inner) ? inner : undefined
 }
 
+function matchingExcerptInSources(quoted: string, transcript: string, alternate?: string): string | undefined {
+  return matchingExcerpt(transcript, quoted) ?? (alternate ? matchingExcerpt(alternate, quoted) : undefined)
+}
+
 const MIN_CITATION_CODE_POINTS = 8
 
 /** Code points, not UTF-16 code units — a surrogate pair counts as one. */
@@ -40,17 +44,17 @@ function citationOriginal(quoted: string): string {
   return (labeled ? labeled[1] : text).trim()
 }
 
-function itemSupported(item: string, transcript: string): boolean {
+function itemSupported(item: string, transcript: string, alternate?: string): boolean {
   const quotes = [...item.matchAll(/〔([^〔〕]+)〕/gu)]
   if (!quotes.length) {
     const literal = item.replace(/^["“「]|["”」]$/g, "")
     // Older Markdown providers sometimes return an exact transcript line without a citation.
-    return !!literal && transcript.includes(literal)
+    return !!literal && (transcript.includes(literal) || (!!alternate && alternate.includes(literal)))
   }
   let counted = 0
   for (const match of quotes) {
     const original = citationOriginal(match[1])
-    const excerpt = matchingExcerpt(transcript, original)
+    const excerpt = matchingExcerptInSources(original, transcript, alternate)
     if (codePointLength(excerpt ?? original) < MIN_CITATION_CODE_POINTS) continue
     if (!excerpt) return false
     counted += 1
@@ -58,7 +62,7 @@ function itemSupported(item: string, transcript: string): boolean {
   return counted > 0
 }
 
-function groundTemplateMinutes(markdown: string, transcript: string, template: string): string | undefined {
+function groundTemplateMinutes(markdown: string, transcript: string, template: string, alternate?: string): string | undefined {
   const headings = [...template.matchAll(/^#{1,6}\s+(.+?)\s*$/gm)].map(match => match[1])
   const permitted = new Set(headings)
   const templateRows = template.split(/\r?\n/).map(row => row.trim())
@@ -83,7 +87,7 @@ function groundTemplateMinutes(markdown: string, transcript: string, template: s
     }
     const item = line.trim().replace(/^[-*]\s*(?:\[[ xX]\]\s*)?/, "").trim()
     if (!item || /^(?:无|无明确记录|无可核对的条目|未提及|未指定)[。.!！]?$/.test(item)) continue
-    if (!itemSupported(item, transcript)) { omitted += 1; continue }
+    if (!itemSupported(item, transcript, alternate)) { omitted += 1; continue }
     kept += 1
     blocks.get(title)!.lines.push(line)
   }
@@ -93,10 +97,10 @@ function groundTemplateMinutes(markdown: string, transcript: string, template: s
   return rendered.join("\n\n")
 }
 
-/** Verify the provider's cited excerpts against the exact saved text. */
-export function groundDefaultMinutes(markdown: string, transcript: string, template = ""): string | undefined {
+/** Verify the provider's cited excerpts against the exact saved text (and optional verified corrected transcript). */
+export function groundDefaultMinutes(markdown: string, transcript: string, template = "", alternate?: string): string | undefined {
   const templateHeadings = [...template.matchAll(/^#{1,6}\s+(.+?)\s*$/gm)]
-  if (templateHeadings.length) return groundTemplateMinutes(markdown, transcript, template)
+  if (templateHeadings.length) return groundTemplateMinutes(markdown, transcript, template, alternate)
   const items = sections.map(() => [] as string[])
   let section = -1
   let omitted = 0
@@ -109,7 +113,7 @@ export function groundDefaultMinutes(markdown: string, transcript: string, templ
     if (section < 0) continue
     const item = line.trim().replace(/^[-*]\s*(?:\[[ xX]\]\s*)?/, "").trim()
     if (!item || /^(?:无|无明确记录|未提及|未指定)[。.!！]?$/.test(item)) continue
-    if (itemSupported(item, transcript)) items[section].push(item)
+    if (itemSupported(item, transcript, alternate)) items[section].push(item)
     else omitted++
   }
   if (!items.some(block => block.length)) return undefined
@@ -121,15 +125,15 @@ export function groundDefaultMinutes(markdown: string, transcript: string, templ
   return blocks.join("\n\n")
 }
 
-function verifiedSources(item: string, transcript: string, frames: ReadonlyMap<string, MeetingVisualEvidence>) {
+function verifiedSources(item: string, transcript: string, frames: ReadonlyMap<string, MeetingVisualEvidence>, alternate?: string) {
   const quotes = [...item.matchAll(/〔([^〔〕]+)〕/g)]
   // An unclosed or nested citation must not piggyback on a real excerpt.
   if (/[〔〕]/u.test(item.replace(/〔[^〔〕]+〕/g, ""))) return null
   let visual = false
-  let spoken = !quotes.length && transcript.includes(item)
+  let spoken = !quotes.length && (transcript.includes(item) || (!!alternate && alternate.includes(item)))
   for (const [, quote] of quotes) {
     if (!quote.startsWith("画面:")) {
-      const excerpt = matchingExcerpt(transcript, quote)
+      const excerpt = matchingExcerptInSources(quote, transcript, alternate)
       if (!excerpt) return null
       spoken = true
       continue
@@ -211,20 +215,27 @@ export function groundDefaultVisualMinutes(output: string, transcript: string, e
     for (const row of rows) {
       if (!row || typeof row !== "object" || !cleanField(row.claim)) { omitted++; continue }
       const needsSpeech = key !== "screen"
-      const needsFrame = key === "screen" || ((key === "tldr" || key === "risks") && ("frameNumber" in row || "frameQuote" in row))
-      const fields = ["claim", ...(needsSpeech ? ["transcriptQuote"] : []), ...(needsFrame ? ["frameNumber", "frameQuote"] : [])]
+      const hasOptionalFrame = (key === "tldr" || key === "risks") &&
+        ((row.frameNumber !== undefined && row.frameNumber !== null) ||
+          (row.frameQuote !== undefined && row.frameQuote !== null && row.frameQuote !== ""))
+      const needsFrame = key === "screen" || hasOptionalFrame
+      const allowedOptionalNulls = (key === "tldr" || key === "risks") ? ["frameNumber", "frameQuote"] : []
+      const fields = ["claim", ...(needsSpeech ? ["transcriptQuote"] : []), ...(needsFrame ? ["frameNumber", "frameQuote"] : allowedOptionalNulls)]
       const frame = needsFrame && Number.isSafeInteger(row.frameNumber) ? evidence[row.frameNumber - 1] : undefined
       const frameCitation = needsFrame ? structuredFrameCitations(frame, row.frameQuote) : ""
+      const speechExcerpt = needsSpeech && cleanField(row.transcriptQuote)
+        ? matchingExcerpt(transcript, row.transcriptQuote)
+        : undefined
       if (Object.keys(row).some(field => !fields.includes(field)) ||
-          (needsSpeech && (!cleanField(row.transcriptQuote) || !transcript.includes(row.transcriptQuote))) ||
+          (needsSpeech && !speechExcerpt) ||
           frameCitation === undefined) {
         omitted++; continue
       }
-      const verifiedDecision = key === "decisions" ? decisionClause(transcript, row.transcriptQuote) : undefined
+      const verifiedDecision = key === "decisions" ? decisionClause(transcript, speechExcerpt!) : undefined
       if (verifiedDecision === null) { omitted++; continue }
       spoken ||= needsSpeech
       screened ||= needsFrame
-      const speechCitation = needsSpeech ? ` 〔${verifiedDecision ?? row.transcriptQuote}〕` : ""
+      const speechCitation = needsSpeech ? ` 〔${verifiedDecision ?? speechExcerpt}〕` : ""
       const line = `- ${key === "actions" ? "[ ] " : ""}${verifiedDecision ?? row.claim.trim()}${speechCitation}${frameCitation}`
       if (!lines.includes(line)) lines.push(line)
     }
@@ -236,7 +247,7 @@ export function groundDefaultVisualMinutes(output: string, transcript: string, e
 }
 
 /** With screen input, reserve visual-only support for the clearly attributed screen section. */
-export function groundVisualMinutes(markdown: string, transcript: string, evidence: readonly MeetingVisualEvidence[], template: string, checkDecisions = false): string | undefined {
+export function groundVisualMinutes(markdown: string, transcript: string, evidence: readonly MeetingVisualEvidence[], template: string, checkDecisions = false, alternate?: string): string | undefined {
   const screenHeading = "画面要点"
   const riskHeading = "风险 / 开放问题"
   const headings = template
@@ -270,7 +281,7 @@ export function groundVisualMinutes(markdown: string, transcript: string, eviden
     }
     const item = line.trim().replace(/^[-*]\s*(?:\[[ xX]\]\s*)?/, "").trim()
     if (!item || /^(?:无|无明确记录|无可核对的条目|未提及|未指定)[。.!！]?$/.test(item)) continue
-    const sources = verifiedSources(item, transcript, frames)
+    const sources = verifiedSources(item, transcript, frames, alternate)
     const pairedEvidence = title === riskHeading || /^(?:TL;DR|会议概览|会议概要)$/i.test(title)
     if (!sources || (title === screenHeading ? !sources.visual : !sources.spoken || (sources.visual && !pairedEvidence))) {
       omitted++
@@ -278,7 +289,7 @@ export function groundVisualMinutes(markdown: string, transcript: string, eviden
     }
     let renderedItem = item
     if (checkDecisions && title === "决议") {
-      const quotes = [...item.matchAll(/〔([^〔〕]+)〕/g)].map(match => matchingExcerpt(transcript, match[1])!)
+      const quotes = [...item.matchAll(/〔([^〔〕]+)〕/g)].map(match => matchingExcerptInSources(match[1], transcript, alternate)!)
       const decisions = (quotes.length ? quotes : [item]).map(quote => decisionClause(transcript, quote))
       if (decisions.includes(null)) { omitted++; continue }
       const canonical = decisions.filter((decision): decision is string => typeof decision === "string")

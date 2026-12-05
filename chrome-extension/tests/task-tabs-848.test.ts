@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { TaskTabs } from "../src/background/task-tabs"
-import type { DesktopCaptureGuard } from "../src/background/desktop-capture-guard"
+import type { DesktopCaptureGuard } from "../src/sidepanel/voice/desktop-capture-guard"
 import { browserSiteTarget } from "../src/background/browser-site-target"
 import { taskTabHasEdits } from "../src/background/task-tabs"
 import vm from "node:vm"

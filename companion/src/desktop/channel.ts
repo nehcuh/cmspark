@@ -23,7 +23,10 @@ import { conversationFontSizeFromConfig } from "../conversation-font"
 
 const hexId = /^[0-9a-f]{32}$/
 function exact(frame: Record<string, unknown>, keys: string[]): boolean { return Object.keys(frame).every(k => keys.includes(k)) && keys.filter(k => k !== "id").every(k => k in frame) }
-function send(ws: WebSocket, frame: unknown) { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame)) }
+function send(ws: WebSocket, frame: unknown): boolean {
+  if (ws.readyState !== WebSocket.OPEN) return false
+  try { ws.send(JSON.stringify(frame)); return true } catch { return false }
+}
 export function attachDesktopUpgrade(server: http.Server, legacy: WebSocketServer, desktop: WebSocketServer, legacyOrigin: (origin: string | undefined) => boolean): void {
   server.on("upgrade", (req, socket, head) => {
     const origin = req.headers.origin
