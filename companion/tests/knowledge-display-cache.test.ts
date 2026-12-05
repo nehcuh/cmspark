@@ -63,6 +63,20 @@ test("real list handler keeps projected fields live across edits, explicit refre
   }
   for (let i = 0; i < 20; i++) write(i, i < 10 ? "alpha" : "omega")
   const se = new SkillEngine()
+  let recommendationBuilds = 0
+  const getTitles = se.relatedTitleCache.get.bind(se.relatedTitleCache)
+  se.relatedTitleCache.get = (rows, compute) => getTitles(rows, () => {
+    recommendationBuilds++
+    return compute()
+  })
+  // Count reads of the actual cluster vectors without changing their values or snapshot identity.
+  se.getKnowledgeDocsForOrganize()
+  const index = (se as unknown as { knowledgeIndex: import("../src/skills/knowledge-clusters").KnowledgeIndexFile }).knowledgeIndex
+  let vectorReads = 0
+  for (const doc of index.docs) {
+    const vec = doc.vec
+    Object.defineProperty(doc, "vec", { configurable: true, enumerable: true, get() { vectorReads++; return vec } })
+  }
   async function frame(surface: string) {
     const msg = { type: "knowledge.list" }
     stampCmsparkSurface(msg, surface)
@@ -71,9 +85,14 @@ test("real list handler keeps projected fields live across edits, explicit refre
   try {
     const original = await frame("panel")
     const expected = structuredClone(original)
+    const readsAfterFill = vectorReads
+    assert.ok(readsAfterFill > 0)
+    assert.equal(recommendationBuilds, 1)
     original.docs[0].related[0].title = "bad"
     original.distribution.groups[0].ids.length = 0
     for (let i = 0; i < 9; i++) assert.deepEqual(await frame("panel"), expected)
+    assert.equal(vectorReads, readsAfterFill)
+    assert.equal(recommendationBuilds, 1)
     assert.ok(!("distribution" in await frame("tray")))
     const restricted = await frame("summoner")
     assert.ok(!("distribution" in restricted) && !("folders" in restricted))
@@ -84,6 +103,7 @@ test("real list handler keeps projected fields live across edits, explicit refre
     assert.deepEqual(await frame("panel"), expected)
     se.refresh()
     const current = await frame("panel")
+    assert.equal(recommendationBuilds, 2)
     const rows = se.listKnowledge().map(d => ({ ...d, id: d.id || d.name }))
     assert.deepEqual(current.docs, attachRelatedTitles(rows))
     assert.notDeepEqual(current.docs, expected.docs)
