@@ -29,6 +29,7 @@ function harness(permissions?: { query: () => Promise<{ state: string }> }) {
   const browserLanguages: string[] = []
   const sent: Array<{ type: string }> = []
   let microphoneOpens = 0
+  let composerState: any
   const slots = new Map<string, { cells: any[]; effects: any[] }>()
   let frame: { cells: any[]; effects: any[] } | undefined
   let cursor = 0
@@ -73,6 +74,7 @@ function harness(permissions?: { query: () => Promise<{ state: string }> }) {
     const loadDependency = (id: string) => {
       if (id === "react") return react
       if (id === "react/jsx-runtime") return runtime
+      if (id === "../store/agentStore") return { useAgentStore: () => ({ state: composerState, dispatch() {} }) }
       assert.ok(id.startsWith("."), `unexpected nonlocal dependency ${id}`)
       const target = path.resolve(path.dirname(filename), id)
       const actual = [target + ".ts", target + ".tsx", target + "/index.ts", target + "/index.tsx"].find(file => fs.existsSync(file))
@@ -118,19 +120,39 @@ function harness(permissions?: { query: () => Promise<{ state: string }> }) {
     return output
   }
   const hook = load(at("hooks/useVoiceInput.ts"))
-  function render(props: any) {
-    const key = "voice"
+  function renderHook(key: string, run: () => any) {
     if (!slots.has(key)) slots.set(key, { cells: [], effects: [] })
     frame = slots.get(key); cursor = 0; effectCursor = 0
-    let api: any
-    function Host() { api = hook.useVoiceInput(props); return null }
-    Host()
+    const api = run()
     frame = undefined
     flushEffects()
     return api
   }
-  return { render, timers, sent, browserLanguages, microphoneOpens: () => microphoneOpens }
+  function renderComposer(state: any) {
+    composerState = state
+    return renderHook("composer", () => load(at("hooks/useComposerVoice.ts")).useComposerVoice({ textRef: { current: "" } }))
+  }
+  return { render: (props: any) => renderHook("voice", () => hook.useVoiceInput(props)), renderComposer, timers, sent, browserLanguages, microphoneOpens: () => microphoneOpens }
 }
+
+test("the composer refreshes the external recipient once on connect and on reconnect with a cached voice model", () => {
+  for (const identity of [undefined, "a".repeat(64)]) {
+    const ui = harness()
+    const count = () => ui.sent.filter(msg => msg.type === "voice.model.get_state").length
+    const voiceModel = { sttEngine: "external", external: { targetIdentity: identity } }
+    ui.renderComposer({ connectionState: "disconnected", voiceModel })
+    assert.equal(count(), 0)
+    ui.renderComposer({ connectionState: "connected", voiceModel })
+    assert.equal(count(), 1)
+    ui.renderComposer({ connectionState: "connected", voiceModel: { ...voiceModel } })
+    assert.equal(count(), 1, "a state receipt must not retrigger its own request")
+    ui.renderComposer({ connectionState: "disconnected", voiceModel })
+    ui.renderComposer({ connectionState: "connected", voiceModel })
+    assert.equal(count(), 2, "cached state belongs to the previous process")
+    ui.renderComposer({ connectionState: "connected", voiceModel: { ...voiceModel, external: { targetIdentity: identity && "b".repeat(64) } } })
+    assert.equal(count(), 2)
+  }
+})
 
 test("chat hook starts browser recognition in the selected locale and defaults older profiles to Mandarin", () => {
   for (const language of [undefined, "en-US"]) {

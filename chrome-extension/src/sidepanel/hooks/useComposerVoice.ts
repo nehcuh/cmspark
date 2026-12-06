@@ -105,16 +105,16 @@ export function useComposerVoice({
   const localBinaryReady = state.voiceModel?.binary?.status === "ready"
   const companionConnected = state.connectionState === "connected"
 
-  // Hydrate readiness and the external recipient even when Settings hasn't been opened.
+  // External recipient identities belong to one Companion process. Refresh on reconnect.
+  const needsVoiceState = sttEngine === "external" || (sttEngine === "local" && !state.voiceModel)
   useEffect(() => {
-    if ((sttEngine !== "local" && sttEngine !== "external") || !companionConnected) return
-    if (state.voiceModel) return
+    if (!companionConnected || !needsVoiceState) return
     try {
       chrome.runtime.sendMessage({ type: "voice.model.get_state" })
     } catch {
       /* */
     }
-  }, [sttEngine, companionConnected, state.voiceModel])
+  }, [companionConnected, needsVoiceState])
 
   // #259: probe the Windows system recognizer once per companion connection —
   // needed both for the configured-system chain and the browser→system escalation.
