@@ -110,6 +110,8 @@ public class OrbWindow : Window {
     readonly string positionFile = Environment.GetEnvironmentVariable("CMSPARK_MINI_POSITION_FILE");
     IntPtr handle;
     Pixel anchor, press, pressAnchor;
+    const int MouseMoveMessage = 0x0200, LeftDownMessage = 0x0201, LeftUpMessage = 0x0202, LeftDoubleClickMessage = 0x0203;
+    MSG? queuedMouse;
     Point orbCenter;
     bool menu, sub, down, moving, layingOut;
     string hot;
@@ -391,12 +393,14 @@ public class OrbWindow : Window {
         };
         SourceInitialized += delegate {
             handle = new WindowInteropHelper(this).Handle;
+            ComponentDispatcher.ThreadFilterMessage += ObserveMouseMessage;
             ((HwndSource)PresentationSource.FromVisual(this)).AddHook(WinEvent);
             var w = Work(new Pixel(0, 0));
             anchor = new Pixel(w.Right - Px(64 * scale), (w.Top + w.Bottom) / 2);
             ReadPosition();
             LayoutHost();
         };
+        Closed += delegate { ComponentDispatcher.ThreadFilterMessage -= ObserveMouseMessage; };
     }
     IntPtr WinEvent(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled) {
         if ((msg == 0x007e || msg == 0x02e0 || msg == 0x001a) && !layingOut) {
@@ -627,7 +631,21 @@ public class OrbWindow : Window {
         Console.WriteLine(line);
         Console.Out.Flush();
     }
-    Point AtScreen(MouseEventArgs e) {
+    void ObserveMouseMessage(ref MSG msg, ref bool handled) {
+        queuedMouse = !handled && msg.hwnd == handle && msg.message >= MouseMoveMessage && msg.message <= LeftDoubleClickMessage
+            ? (MSG?)msg : null;
+    }
+    Point AtScreen(MouseEventArgs e, int message) {
+        // The HWND itself moves during a drag. Use the queued screen pixels before
+        // another layout can change the projection of WPF's last client position.
+        if (e.StylusDevice == null && queuedMouse.HasValue) {
+            MSG msg = queuedMouse.Value;
+            if (msg.time == e.Timestamp && (msg.message == message ||
+                (message == LeftDownMessage && msg.message == LeftDoubleClickMessage))) {
+                queuedMouse = null;
+                return new Point(msg.pt_x, msg.pt_y);
+            }
+        }
         return scene.PointToScreen(e.GetPosition(scene));
     }
     void BeginGesture(object sender, MouseButtonEventArgs e) {
@@ -636,7 +654,7 @@ public class OrbWindow : Window {
             CloseMenu();
             return;
         }
-        Point p = AtScreen(e);
+        Point p = AtScreen(e, LeftDownMessage);
         press = new Pixel(Px(p.X), Px(p.Y));
         pressAnchor = anchor;
         down = true;
@@ -654,7 +672,7 @@ public class OrbWindow : Window {
     void OnMove(object sender, MouseEventArgs e) {
         if (!down)
             return;
-        MoveAnchor(AtScreen(e));
+        MoveAnchor(AtScreen(e, MouseMoveMessage));
     }
     void MoveAnchor(Point p) {
         int dx = Px(p.X) - press.X, dy = Px(p.Y) - press.Y;
@@ -671,7 +689,7 @@ public class OrbWindow : Window {
         e.Handled = true;
         // WM_MOUSEMOVE can be coalesced before button-up. Commit the position of
         // this release event while capture still belongs to the orb.
-        MoveAnchor(AtScreen(e));
+        MoveAnchor(AtScreen(e, LeftUpMessage));
         bool drag = moving;
         ResetGesture();
         if (drag) SavePosition();

@@ -102,7 +102,7 @@ test("#934 Windows gesture, transparency and physical-DPI paths remain intact", 
   assert.match(source, /orb\.MouseRightButtonUp \+= delegate/)
   assert.match(source, /PreviewMouseMove \+= OnMove;/)
   assert.match(source, /Math\.Max\(Math\.Abs\(dx\), Math\.Abs\(dy\)\) < 6 \* scale/)
-  assert.match(block("void OnRelease(", "void OnKey("), /MoveAnchor\(AtScreen\(e\)\);\s*bool drag = moving;\s*ResetGesture\(\);\s*if \(drag\) SavePosition\(\);/)
+  assert.match(block("void OnRelease(", "void OnKey("), /MoveAnchor\(AtScreen\(e, LeftUpMessage\)\);\s*bool drag = moving;\s*ResetGesture\(\);\s*if \(drag\) SavePosition\(\);/)
   assert.match(source, /SetThreadDpiAwarenessContext\(new IntPtr\(-4\)\)/)
   assert.match(source, /GetDpiForMonitor\(m, 0, out dx, out dy\).*dx \/ 96\.0/)
   assert.match(source, /SetWindowPos\(handle, IntPtr\.Zero, left, top, hostW, hostH, 0x0014\)/)
