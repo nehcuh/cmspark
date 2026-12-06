@@ -1,0 +1,159 @@
+import './meeting-test-data-dir'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { type AddressInfo } from 'node:net'
+import test from 'node:test'
+import { getConfig, type CompanionConfig } from '../src/config'
+import { createTranslationService } from '../src/meeting/meeting-translation'
+import { createMiniTranslations } from '../src/mini/translation-service'
+import { parseTranslation } from '../src/mini/translation-output'
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+const payment = '注意：Payment failed，请重试。订单号 A-1042。'
+const runs = [
+  { s: '注意：', lang: '简体中文' }, { s: 'Payment failed', lang: 'English', t: '支付失败' },
+  { s: '，请重试。订单号 ', lang: '简体中文' }, { s: 'A-1042。', lang: 'neutral' },
+]
+const doc = (blocks: unknown[], detected = 'English') => JSON.stringify({ version: 1, detected, blocks })
+const paragraph = (text: unknown) => ({ type: 'paragraph', text })
+const frame = (op: string, fields: object = {}, document = 'doc-a') => ({ id: 'fixture-' + op, document_id: document, op, ...fields })
+const now = () => true
+
+test('only in-place changes survive, including overlapping opaque identifiers and repeated strings', () => {
+  const result = parseTranslation(doc([paragraph(runs)], 'mixed'), 'text', 'English', '简体中文', payment)
+  assert.equal(result.status, 'translated')
+  assert.deepEqual(result.source_blocks, [paragraph(payment)])
+  assert.deepEqual(result.blocks, [paragraph('注意：支付失败，请重试。订单号 A-1042。')])
+  assert.throws(() => parseTranslation(doc([paragraph(runs)]), 'text', 'English', '简体中文', payment + ' '), /完整/)
+  const slicedId = [{ s: 'A-', lang: 'neutral' }, { s: '1042', lang: 'English', t: 'X' }]
+  assert.throws(() => parseTranslation(doc([paragraph(slicedId)]), 'text', 'English', '简体中文', 'A-1042'), /完整/)
+  const badOtherLanguage = runs.map(r => r.s === '注意：' ? { ...r, t: '伪造' } : r)
+  assert.throws(() => parseTranslation(doc([paragraph(badOtherLanguage)]), 'text', 'English', '日本語', payment), /完整/)
+  const mixed = parseTranslation(doc([paragraph(runs.map(({s, lang}) => ({s, lang})))], 'mixed'), 'text', 'auto', '日本語', payment)
+  assert.equal(mixed.status, 'mixed')
+  assert.deepEqual(mixed.blocks, [])
+  assert.equal(parseTranslation(doc([paragraph([{s:'短词',lang:'ambiguous'}])], 'unknown'), 'text', 'English', '简体中文', '短词').status, 'no_match')
+  const repeated = [{ s: ' gift ', lang: 'English', t: ' 礼物' }, {s:'gift',lang:'Deutsch'}, {s:'\n',lang:'neutral'},
+    {s:'NEVER ',lang:'English',t:'绝不　'}]
+  const changed = parseTranslation(doc([paragraph(repeated)], 'mixed'), 'text', 'English', '简体中文', ' gift gift\nNEVER ')
+  assert.deepEqual(changed.blocks, [paragraph(' 礼物 gift\n绝不 ')])
+})
+
+test('table positions include empty cells and unresolved fragments, malformed output cannot become a result', () => {
+  const table = { type: 'table', rows: [
+    [[{s:'Area',lang:'English',t:'区域'}], []],
+    [runs, [{s:'〔无法辨认〕 17:30',lang:'neutral'}]],
+  ] }
+  const parsed = parseTranslation(doc([table], 'mixed'), 'layout', 'English', '简体中文')
+  assert.deepEqual(parsed.blocks, [{type:'table',rows:[['区域',''],['注意：支付失败，请重试。订单号 A-1042。','〔无法辨认〕 17:30']]}])
+  assert.deepEqual(parsed.source_blocks, [{type:'table',rows:[['Area',''],[payment,'〔无法辨认〕 17:30']]}])
+  assert.throws(() => parseTranslation(doc([{...table,rows:[table.rows[0],[runs]]}]), 'layout', 'English', '简体中文'))
+  assert.throws(() => parseTranslation(doc([{type:'html',text:runs}]), 'layout', 'English', '简体中文'))
+  assert.throws(() => parseTranslation(doc([paragraph([{s:'1',lang:'English',t:'17'}])]), 'layout', 'English', '简体中文'))
+  assert.throws(() => parseTranslation(doc([{type:'code',text:[{s:'return',lang:'English',t:'返回'}]}]), 'layout', 'English', '简体中文'))
+  assert.equal(parseTranslation(doc([], 'unknown'), 'layout', 'English', '简体中文').status, 'unreadable')
+})
+
+test('an isolated loopback model receives only the final text or one selected image; stale target, extra fields and length do not dispatch', async t => {
+  const calls: any[] = []
+  let finish = 'stop', modelReply = doc([paragraph(runs)], 'mixed')
+  const server = createServer(async (req,res) => {
+    let raw = ''
+    for await (const part of req) raw += part
+    calls.push(JSON.parse(raw))
+    res.setHeader('Content-Type','application/json')
+    res.end(JSON.stringify({choices:[{message:{role:'assistant',content:modelReply},finish_reason:finish}]}))
+  })
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/v1'
+  const llm = {...getConfig().llm, model_name:'text-fixture', api_key:'fixture', base_url:url, protocol:'openai' as const}
+  const app: CompanionConfig = {...getConfig(), llm, vision:{...getConfig().vision!, enabled:false, reuse_main_model:false,
+    model_name:'vision-fixture',api_key:'fixture',base_url:url,protocol:'openai',timeout_ms:3000}}
+  const mini = createMiniTranslations(() => ({llm, revision:'v1',profileId:null,profileName:null}), () => app)
+  const call = (op: string, fields: object) => mini.handle(frame(op,fields), 'peer', now) as Promise<any>
+  const fields = {mode:'text',source_language:'English',language:'简体中文',text:payment}
+  const target = (await call('translation_target',{mode:'text'})).target
+  assert.ok(target.label.includes('text-fixture'))
+  assert.ok((await call('translation_target',{mode:'layout'})).target.unavailable)
+  assert.equal((await call('translation_run',{...fields,expected_target:'obsolete'})).ok,false)
+  assert.equal((await call('translation_run',{...fields,expected_target:target.id,image_base64:png})).ok,false)
+  assert.equal((await call('translation_run',{...fields,expected_target:target.id,text:'a'.repeat(16001)})).ok,false)
+  assert.equal(calls.length,0)
+  const translated = await call('translation_run',{...fields,expected_target:target.id})
+  assert.equal(translated.ok,true,JSON.stringify(translated))
+  assert.deepEqual(translated.translation.blocks,[paragraph('注意：支付失败，请重试。订单号 A-1042。')])
+  assert.equal(calls[0].messages[1].content,payment)
+  assert.equal(calls[0].model,'text-fixture')
+  assert.equal(calls[0].tools,undefined)
+  assert.ok(!JSON.stringify(calls[0]).includes(png))
+
+  app.vision!.enabled = true
+  const img = {mode:'layout',source_language:'English',language:'简体中文',image_base64:png,
+    expected_target:(await call('translation_target',{mode:'layout'})).target.id}
+  assert.equal((await call('translation_run',img)).ok,true)
+  assert.equal(calls.length,2)
+  assert.equal(calls[1].model,'vision-fixture')
+  assert.equal(calls[1].messages[0].content.filter((p:any)=> p.type === 'image_url').length,1)
+  assert.equal(calls[1].messages[0].content[0].image_url.url,'data:image/png;base64,' + png)
+  finish = 'length'
+  assert.equal((await call('translation_run',img)).ok,false)
+  assert.equal((await call('translation_run',{...fields,expected_target:target.id})).ok,false)
+  assert.equal(calls.length,4)
+  finish = 'stop'; modelReply = 'DO_NOT_LEAK_FIXTURE_BODY'
+  const failed = await call('translation_run',img)
+  assert.equal(failed.ok,false)
+  assert.ok(!JSON.stringify(failed).includes(modelReply))
+})
+
+test('cancellation belongs to the requesting peer, document and operation, and suppressed late results cannot win', async () => {
+  const llm = {...getConfig().llm, base_url:'http://127.0.0.1:9/v1',model_name:'fixture',api_key:'fixture'}
+  const receiver = () => ({llm, revision:'v1',profileId:null,profileName:null})
+  const jobs: Array<{signal:AbortSignal;finish:()=>void}> = []
+  const service = createTranslationService(receiver,undefined,undefined,params => new Promise(resolve => {
+    jobs.push({signal:params.signal!,finish:()=>resolve({content:doc([paragraph(runs)], 'mixed'),finish_reason:'stop'})})
+  }))
+  const mini = createMiniTranslations(receiver,getConfig,undefined,service)
+  const owner = 'peer'
+  const target = await mini.handle(frame('translation_target',{mode:'text'}),owner,now) as any
+  const data = {mode:'text',text:payment,source_language:'English',language:'简体中文',expected_target:target.target.id}
+  const a = mini.handle(frame('translation_run',data),owner,now)
+  const b = mini.handle(frame('translation_run',data,'doc-b'),owner,now)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(jobs.length,2)
+  const cancel = (peer:string,docId:string,id:string) => mini.handle(frame('translation_cancel',{request_id:id},docId),peer,now)
+  await cancel('foreign','doc-a','fixture-translation_run')
+  await cancel(owner,'doc-a','unknown')
+  assert.equal(jobs[0].signal.aborted,false)
+  await cancel(owner,'doc-a','fixture-translation_run')
+  assert.equal(jobs[0].signal.aborted,true)
+  assert.equal(jobs[1].signal.aborted,false)
+  jobs.forEach(job=>job.finish())
+  assert.equal((await a).ok,false)
+  assert.equal((await b).ok,true)
+  let ocrSignal: AbortSignal | undefined
+  let release!: () => void
+  const ocr = mini.handle(frame('ocr'),owner,now,signal=>{
+    ocrSignal=signal
+    return new Promise(resolve=>{ release=()=>resolve({text:'late',ocr_language:'en-US'}) })
+  })
+  mini.disconnect(owner)
+  assert.equal(ocrSignal?.aborted,true)
+  release()
+  assert.equal((await ocr).ok,false)
+})
+
+test('temporary workbench permits bind the explicit source; saved meeting consumers keep the original contract', async () => {
+  const receiver = () => ({ llm:{ ...getConfig().llm, base_url:'http://127.0.0.1:9',api_key:'fixture' },
+    revision:'v1',profileName:null,profileId:null })
+  const service = createTranslationService(receiver,async()=>assert.fail('external model should never run'))
+  const data = {v:1,id:'req',text:payment,language:'简体中文',source_language:'English'}
+  const prepared: any = await service.handle({...data,type:'meeting.translation.prepare'}, 'peer')
+  assert.ok(prepared.token)
+  const rejected: any = await service.handle({...data,type:'meeting.translation.run',token:prepared.token,source_language:'日本語'},'peer')
+  assert.equal(rejected.code,'consent_changed')
+  const meeting: any = await service.handle({...data,text:undefined,meeting_id:'fixture',type:'meeting.translation.prepare'},'peer')
+  assert.equal(meeting.code,'invalid')
+})

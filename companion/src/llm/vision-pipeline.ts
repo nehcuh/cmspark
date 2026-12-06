@@ -28,6 +28,7 @@ export interface VisionResult {
   cached: boolean
   model_used: string
   latency_ms: number
+  finish_reason?: string | null
   attempted_model?: string
   error?: string
 }
@@ -258,14 +259,15 @@ async function doAnalyze(
     if (config.cache_ttl_seconds > 0) setCache(cacheKey, description, config.model_name)
     logger.info("vision.analyzed", { model: config.model_name, latency_ms: latencyMs, cached: false })
 
-    return { description, cached: false, model_used: config.model_name, latency_ms: latencyMs }
+    return { description, cached: false, model_used: config.model_name, latency_ms: latencyMs, finish_reason: response.finish_reason }
   } catch (err: any) {
     if (err instanceof VisionRequestError) throw err
     if (options?.requireComplete && err instanceof VisionOutputError) throw err
     if (options?.requireComplete && timeout?.aborted && !signal?.aborted) throw new VisionOutputError("timeout")
     const latencyMs = Date.now() - startTime
     logger.warn("vision.analysis_failed", {
-      error: err.message,
+      // Gateway error bodies can echo the submitted image, prompt or recognized text.
+      status: Number.isInteger(err.status) ? err.status : undefined,
       model: config.model_name,
       latency_ms: latencyMs,
     })

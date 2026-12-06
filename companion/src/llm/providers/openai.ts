@@ -192,7 +192,10 @@ export class OpenAIProvider implements LlmProvider {
     }
 
     params.beforeSend?.()
-    const response = await this.client.chat.completions.create(createParams, {
+    // The SDK's environment-controlled debug logger prints complete message bodies.
+    // Recipient-bound calls carry private material and already emit application metadata.
+    const client = params.rejectRedirects ? this.client.withOptions({ logLevel: "off" }) : this.client
+    const response = await client.chat.completions.create(createParams, {
       signal: params.signal,
       // Per-request budget: otherwise the SDK's own 120s client timeout undercuts a longer caller deadline.
       ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),

@@ -15,7 +15,7 @@
 //   {"type":"ready","pid":12345}
 //   {"type":"click","action":"start|stop|restart|status|logs|chrome|settings|autostart|quit"}
 //   {"type":"click","action":"quick-action","id":"read-page"}
-//   {"type":"click","action":"mini-action","id":"chat|search|meeting|todo|ask|ocr|capture"}
+//   {"type":"click","action":"mini-action","id":"chat|translate|search|meeting|todo|ask|translate_image|ocr|capture"}
 //   {"type":"click","action":"recent-thread","id":"abc"}
 //   {"type":"summoner.ready|closed|submit|search|attach_chrome|continue|composing|hotkey.chosen"}
 //   {"type":"exit","code":0}
@@ -359,7 +359,7 @@ private final class DesktopMini: NSObject {
   private func emitAction(_ id: String) {
     guard enabled else { return }
     let parts = id.split(separator: ":")
-    if let name = parts.first, ["todo", "ask", "ocr", "capture"].contains(String(name)) {
+    if let name = parts.first, ["todo", "ask", "translate_image", "ocr", "capture"].contains(String(name)) {
       hidePanel()
       if parts.count == 2, let seconds = Int(parts[1]), [3, 5, 10].contains(seconds) {
         let picker = MiniRegionSelection()
@@ -387,10 +387,11 @@ private final class DesktopMini: NSObject {
       item.target = self
       parent.addItem(item)
     }
-    let captures = [("截图录待办…", "todo"), ("询问图片…", "ask"), ("识别截图文字…", "ocr"), ("仅截图…", "capture")]
+    let captures = [("截图录待办…", "todo"), ("询问图片…", "ask"), ("截图翻译…", "translate_image"), ("识别截图文字…", "ocr"), ("仅截图…", "capture")]
     let delays = delaysOnly ? menu : NSMenu()
     if !delaysOnly {
       append(menu, "快速对话", "chat")
+      append(menu, "快速翻译", "translate")
       append(menu, "搜索资料", "search")
       append(menu, "会议记录", "meeting")
       menu.addItem(.separator())

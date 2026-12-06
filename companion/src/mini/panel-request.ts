@@ -9,6 +9,7 @@ import type { WorkspaceSession } from '../message-router/handlers/personal-works
 import type { SkillEngine } from '../skills/skill-engine'
 import { knowledgeSearchRows, normalizeSearchQuery } from '../summoner/read-search'
 import { isChromeExtensionWsOrigin } from '../ws/handshake-surface'
+import { miniTranslations } from './translation-service'
 import { miniCaptures, miniPng } from './capture-handoff'
 import { readMiniPassage, searchMiniPassages, type MiniHistory } from './passage-search'
 
@@ -20,6 +21,18 @@ export async function miniPanelRequest(request: Record<string, unknown>, session
     if (session?.surface !== 'panel' || !isChromeExtensionWsOrigin(session.origin) || !session.panelId || !session.isCurrentSession?.()) {
       throw new Error('请从已连接的 Chrome 快速操作窗口打开')
     }
+    const localOcr = async (signal: AbortSignal) => {
+      const bytes = miniPng(request.image_base64)
+      const store = getActivityService().store
+      const recorder = createRecorder(store.root)
+      if (!recorder.ocrImage) throw new Error('本平台未提供截图 OCR')
+      const ocr_language = languageOf(store.config())
+      return { text: await recorder.ocrImage(bytes, ocr_language, signal), ocr_language }
+    }
+    if (request.op === 'translation_target' || request.op === 'translation_run' || request.op === 'translation_cancel' ||
+        (request.op === 'ocr' && request.document_id !== undefined)) {
+      return { ...reply, ...await miniTranslations.handle(request, session.panelId, session.isCurrentSession, localOcr) }
+    }
     switch (request.op) {
       case 'claim': {
         const bytes = miniCaptures.claim(request.action, request.ticket, session.panelId)
@@ -27,14 +40,8 @@ export async function miniPanelRequest(request: Record<string, unknown>, session
       }
       case 'target':
         return { ...reply, ok: true, target: activityModelTarget(screenshotVision) }
-      case 'ocr': {
-        const bytes = miniPng(request.image_base64)
-        const store = getActivityService().store
-        const recorder = createRecorder(store.root)
-        if (!recorder.ocrImage) throw new Error('本平台未提供截图 OCR')
-        const text = await recorder.ocrImage(bytes, languageOf(store.config()), AbortSignal.timeout(40_000))
-        return { ...reply, ok: true, text }
-      }
+      case 'ocr':
+        return { ...reply, ok: true, ...await localOcr(AbortSignal.timeout(40_000)) }
       case 'ask': {
         const question = typeof request.question === 'string' ? request.question.trim() : ''
         if (!question || question.length > 4000) throw new Error('请输入 1 至 4000 字的问题')

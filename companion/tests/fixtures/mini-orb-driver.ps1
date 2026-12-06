@@ -195,11 +195,14 @@ try{
     }
     Check ($through -eq 4) 'transparent menu corners intercept the desktop'
     Invoke-Control MiniSearch;Expect 'action:search'
+    $stage='quick translation'
+    Expand;Invoke-Control MiniTranslate;Expect 'action:translate'
+    Check ([MiniCheck]::IsWindowVisible($hwnd)) 'text translation hid the orb as a capture'
     $stage='meetings from summoned menu'
     $child.StandardInput.WriteLine('invoke:summon')
     $null=Center MiniMeeting
     Invoke-Control MiniMeeting;Expect 'action:meeting'
-    foreach($action in @('todo','ask','ocr','capture')){
+    foreach($action in @('todo','ask','translate_image','ocr','capture')){
         $stage="capture $action"
         Expand;Invoke-Control MiniShot
         $id='Mini'+[char]::ToUpperInvariant($action[0])+$action.Substring(1)

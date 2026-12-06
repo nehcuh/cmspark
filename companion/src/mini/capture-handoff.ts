@@ -1,16 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { validatePng } from '../activity/image'
-import type { MiniAction } from './actions'
+import { isMiniAction, type MiniAction } from './actions'
 
 export function miniDestination(value: unknown): MiniAction | undefined {
-  switch (value) {
-    case 'mini_capture': return 'capture'
-    case 'mini_todo': return 'todo'
-    case 'mini_ask': return 'ask'
-    case 'mini_ocr': return 'ocr'
-    case 'mini_search': return 'search'
-    case 'mini_meeting': return 'meeting'
-  }
+  if (typeof value !== 'string' || !value.startsWith('mini_')) return
+  const action = value.slice('mini_'.length)
+  return isMiniAction(action) ? action : undefined
 }
 
 /** Desktop selection supplies no Chrome profile identity. An arbitrary paired peer is not the action owner. */

@@ -54,19 +54,37 @@ test("#934 Windows fan offsets, clamping and sector angles match MiniActionFan e
   const setCenter = block("void SetCenter(string k", "static Point Polar")
   const slice = block("static StreamGeometry Slice", "void Highlight(string k)")
   const centers = [...layout.matchAll(/SetCenter\("(\w+)", (\d+), (\d+), sx, sy\);/g)]
-    .map(match => [match[1], Number(match[2]), Number(match[3])])
+    .map(match => [match[1], Number(match[2]), Number(match[3])] as const)
 
   assert.deepEqual(centers, [
     ["chat", 113, 7],
     ["shot", 108, 64],
     ["search", 72, 125],
-    ["meeting", 44, 189],
-    ["todo", 244, 195],
-    ["ask", 244, 152],
-    ["ocr", 244, 109],
-    ["capture", 244, 66],
-    ["delay", 244, 23],
+    ["translate", 58, 164],
+    ["meeting", 44, 203],
+    ["todo", 244, 203],
+    ["ask", 244, 164],
+    ["translate_image", 244, 125],
+    ["ocr", 244, 86],
+    ["capture", 244, 47],
+    ["delay", 244, 8],
   ])
+  // At each screen corner both translation chips must remain individually clickable.
+  const chipWidths: Record<string, number> = { chat: 105, shot: 99, search: 113, meeting: 116 }
+  const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+    const rects = centers.map(([key, x, y]) => {
+      const width = chipWidths[key] ?? 108
+      return { key, width, x: clamp((sx > 0 ? 23 : 309) + sx * x, width / 2 + 2, 332 - width / 2 - 2),
+        y: clamp((sy > 0 ? 23 : 230) + sy * y, 19.5, 233.5) }
+    })
+    for (const item of rects.filter(row => row.key === "translate" || row.key === "translate_image")) {
+      for (const other of rects.filter(row => row !== item)) {
+        assert.ok(Math.abs(item.x - other.x) >= (item.width + other.width) / 2 || Math.abs(item.y - other.y) >= 35,
+          `${item.key} and ${other.key} overlap in quadrant ${sx},${sy}`)
+      }
+    }
+  }
   for (const [, x, y] of centers) assert.ok(swift.includes(`point(${x}, ${y}`), `Swift fan missing ${x}, ${y}`)
   assert.match(layout, /Math\.Min\(MenuWidth, availableW\)/)
   assert.match(layout, /Math\.Min\(MenuHeight, availableH\)/)

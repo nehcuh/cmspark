@@ -15,6 +15,13 @@ except (ImportError, ValueError):
     sys.exit("Linux Mini 需要 GTK 3 和系统 Python 的 PyGObject、Cairo 组件。")
 
 SIZE = 48
+CAPTURES = {
+    "todo": "抽取待办",
+    "ask": "询问图片",
+    "translate_image": "截图翻译",
+    "ocr": "OCR 识别",
+    "capture": "仅截图",
+}
 
 
 class MiniOrb:
@@ -62,8 +69,7 @@ class MiniOrb:
         self.add_item(self.menu, "快速对话", "chat")
         capture = Gtk.MenuItem.new_with_label("截图")
         sub = Gtk.Menu()
-        captures = (("抽取待办", "todo"), ("询问图片", "ask"), ("OCR 识别", "ocr"), ("仅截图", "capture"))
-        for label, action in captures:
+        for action, label in CAPTURES.items():
             self.add_item(sub, label, action)
         delayed = Gtk.MenuItem.new_with_label("延时截图")
         times = Gtk.Menu()
@@ -76,11 +82,12 @@ class MiniOrb:
             actions = Gtk.Menu()
             item.set_submenu(actions)
             times.append(item)
-            for title, action in captures:
+            for action, title in CAPTURES.items():
                 self.add_item(actions, title, f"{action}:{seconds}")
         capture.set_submenu(sub)
         self.menu.append(capture)
         self.menu.append(Gtk.SeparatorMenuItem())
+        self.add_item(self.menu, "快速翻译", "translate")
         self.add_item(self.menu, "资料搜索", "search")
         self.add_item(self.menu, "会议记录", "meeting")
         self.menu.attach_to_widget(self.button, None)
@@ -126,7 +133,7 @@ class MiniOrb:
 
     def emit_action(self, action):
         self.cancel_press()
-        if action.split(":", 1)[0] in ("todo", "ask", "ocr", "capture"):
+        if action.partition(":")[0] in CAPTURES:
             self.hide()
             self.window.get_display().sync()
         print("action:" + action, flush=True)

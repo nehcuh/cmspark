@@ -1,12 +1,14 @@
 import { randomUUID, createHash } from "node:crypto"
 import { getConfigSnapshot } from "../config"
-import { llmExtract } from "../llm/llm-extract"
+import { llmExtract, llmExtractWithMeta } from "../llm/llm-extract"
+import { TRANSLATION_SOURCES, TRANSLATION_TARGETS } from "../mini/translation-contract"
+import { parseTranslation, translationPrompt } from "../mini/translation-output"
 import { displayModelEndpoint, resolveMeetingTextModel } from "../model-center"
 import { assertLlmEndpointUrlAllowed } from "../security"
 import { isSafeMeetingId } from "./meeting-paths"
 import { loadMeeting, readMeetingTranslations, writeMeetingTranslations, type SavedTranslation } from "./meeting-store"
 
-const languages = new Set(["简体中文", "繁體中文", "English", "日本語", "한국어", "Français", "Deutsch", "Español"])
+const languages = new Set<string>(TRANSLATION_TARGETS)
 const maxText = 16_000
 const hash = (text: string) => createHash("sha256").update(text).digest("hex")
 const hasText = (value: unknown, limit: number) => typeof value === "string" && !!value.trim() && value.length <= limit
@@ -21,13 +23,17 @@ export function validTranslationRequest(m: any): boolean {
   const meeting = m.meeting_id !== undefined
   if (meeting ? !isSafeMeetingId(m.meeting_id) : !hasText(m.text, maxText)) return false
   const scope = ["language", meeting ? "meeting_id" : "text"]
+  if (m.source_language !== undefined) {
+    if (meeting || !TRANSLATION_SOURCES.includes(m.source_language)) return false
+    scope.push("source_language")
+  }
   if (m.type === "meeting.translation.prepare") return only(...scope)
   return m.type === "meeting.translation.run" && hasText(m.token, 64) && (meeting
     ? only(...scope, "token", "segment_id", "version") && hasText(m.segment_id, 200) && typeof m.version === "string" && /^[a-f0-9]{64}$/.test(m.version)
     : only(...scope, "token"))
 }
 
-function configuredReceiver() {
+export function configuredTranslationReceiver() {
   const snapshot = getConfigSnapshot()
   const resolved = resolveMeetingTextModel(snapshot)
   if (!resolved || assertLlmEndpointUrlAllowed(resolved.llm.base_url)) return null
@@ -49,7 +55,7 @@ function segments(meetingId: string, dataDir?: string) {
 
 type Permit = { peer: string; scope: string; expires: number; busy?: AbortController }
 
-export function createTranslationService(receiver = configuredReceiver, extract = llmExtract, dataDir?: string) {
+export function createTranslationService(receiver = configuredTranslationReceiver, extract = llmExtract, dataDir?: string, structured = llmExtractWithMeta) {
   const permits = new Map<string, Permit>()
   function revoke(token: string) {
     permits.get(token)?.busy?.abort()
@@ -59,7 +65,7 @@ export function createTranslationService(receiver = configuredReceiver, extract 
     disconnect(peer: string) {
       for (const [token, permit] of permits) if (permit.peer === peer) revoke(token)
     },
-    async handle(m: any, peer?: string) {
+    async handle(m: any, peer?: string, beforeSend?: () => void) {
       const error = (code: string, message: string) => ({ type: "meeting.translation.error", v: 1, id: m.id, code, message })
       const reply = (name: string, fields: object = {}) => ({ type: `meeting.translation.${name}`, v: 1, id: m.id, ...fields })
       if (!peer || !validTranslationRequest(m)) return error("invalid", "翻译请求无效")
@@ -75,7 +81,7 @@ export function createTranslationService(receiver = configuredReceiver, extract 
       }
       const target = receiver()
       if (!target) return error("model_missing", "请在模型与服务中配置会议文本模型")
-      const scope = hash(JSON.stringify([target, m.language, m.meeting_id ?? null, m.text ?? null]))
+      const scope = hash(JSON.stringify([target, m.language, m.meeting_id ?? null, m.text ?? null, m.source_language ?? null]))
       if (m.type === "meeting.translation.prepare") {
         for (const [key, permit] of permits) if (permit.expires <= Date.now() && !permit.busy) revoke(key)
         if (permits.size >= 128) return error("busy", "翻译请求过多，请稍后重试")
@@ -102,6 +108,20 @@ export function createTranslationService(receiver = configuredReceiver, extract 
       permit.busy = controller
       permit.expires = Date.now() + 60 * 60_000
       try {
+        if (m.source_language !== undefined) {
+          const check = () => {
+            controller.signal.throwIfAborted()
+            beforeSend?.()
+            if (receiver()?.revision !== target.revision) throw new Error("Translation recipient changed")
+          }
+          check()
+          const result = await structured({ systemPrompt: translationPrompt("text", m.source_language, m.language),
+            userContent: source, config: { ...target.llm, rejectRedirects: true }, beforeSend: check, signal: controller.signal })
+          check()
+          if (!["stop", "end_turn"].includes(result.finish_reason ?? "")) return error("output_invalid", "译文未完整返回，请缩短文字后重试")
+          const translation = parseTranslation(result.content, "text", m.source_language, m.language, source)
+          return reply("result", { translation })
+        }
         const text = (await extract({
           systemPrompt: `Translate the supplied text into ${m.language}. Preserve its meaning and formatting. Return only the translation.`,
           userContent: source, config: { ...target.llm, rejectRedirects: true }, signal: controller.signal,

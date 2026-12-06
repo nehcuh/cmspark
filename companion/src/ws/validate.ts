@@ -1,3 +1,4 @@
+import { validMiniTranslationRequest } from "../mini/translation-contract"
 import { validChatContext } from "../llm/chat-context"
 import { validCockpitIdleRequest } from "./cockpit-idle"
 import { validCockpitBridgeMessage } from "./cockpit-native-bridge"
@@ -428,7 +429,7 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       }
       return { valid: true }
     },
-    "mini.request": (m) => typeof m.id === "string" && m.id.length <= 100 && ["claim", "target", "ocr", "ask", "search", "read"].includes(m.op)
+    "mini.request": (m) => typeof m.id === "string" && m.id.length <= 100 && (["claim", "target", "ocr", "ask", "search", "read"].includes(m.op) || validMiniTranslationRequest(m))
       ? { valid: true } : { valid: false, error: "invalid mini.request" },
     "ui.open_sidepanel": () => ({ valid: true }),
     "ui.command": (m) => {

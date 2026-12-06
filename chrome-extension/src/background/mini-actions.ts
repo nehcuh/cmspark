@@ -4,13 +4,14 @@ const ticketPattern = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$
 
 /** Only an opaque, one-use ticket belongs in a window URL. */
 export function miniPagePath(destination: unknown, ticket: unknown, meetingId?: unknown): string | undefined {
+  if (destination === 'mini_translate') return 'tabs/mini.html?view=translate'
   if (destination === 'mini_search') return 'tabs/mini.html?view=search'
   if (destination === 'mini_meeting') {
     if (meetingId === undefined) return 'tabs/workspace.html?view=meeting'
     if (typeof meetingId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{7,63}$/.test(meetingId)) throw new Error('会议编号无效')
     return 'tabs/workspace.html?view=meeting&meeting=' + encodeURIComponent(meetingId)
   }
-  if (!['mini_todo', 'mini_capture', 'mini_ask', 'mini_ocr'].includes(String(destination))) return undefined
+  if (!['mini_todo', 'mini_capture', 'mini_ask', 'mini_ocr', 'mini_translate_image'].includes(String(destination))) return undefined
   if (typeof ticket !== 'string' || !ticketPattern.test(ticket)) throw new Error('截图编号无效')
   if (destination === 'mini_todo') return 'tabs/workspace.html?view=todos&capture=todo#todos/capture/mini/' + ticket
   return 'tabs/mini.html?view=' + String(destination).slice(5) + '#' + ticket
@@ -36,24 +37,36 @@ export function createMiniRelay() {
       const allowed = importing ? workspaceSenderAllowed(sender, chrome.runtime.id) : message?.type === 'mini.request' && (
         path === chrome.runtime.getURL('tabs/mini.html') ||
         (path === chrome.runtime.getURL('tabs/workspace.html') && message.op === 'claim' && message.action === 'todo'))
-      if (sender?.id !== chrome.runtime.id || (sender.frameId !== undefined && sender.frameId !== 0) || !allowed) {
+      const translation = !importing && ['translation_target', 'translation_run'].includes(message?.op)
+      if (message?.op === 'translation_cancel' || (translation && !sender?.documentId) || sender?.id !== chrome.runtime.id || (sender.frameId !== undefined && sender.frameId !== 0) || !allowed) {
         reply({ ok: false, error: '请从快速操作窗口发起请求' })
         return false
       }
       const id = 'mini-' + crypto.randomUUID()
-      const timeout = importing ? 720_000 : message.op === 'ask' ? 305_000 : 55_000
-      const timer = setTimeout(() => finish({ ok: false, error: 'Companion 响应超时' }), timeout)
+      const { document_id: _untrusted, ...fields } = message
+      const documentId = translation || message.op === 'ocr' ? sender.documentId : undefined
+      const cancelUpstream = documentId && (message.op === 'translation_run' || message.op === 'ocr')
+      const timeout = importing ? 720_000 : ['ask', 'translation_run'].includes(message.op) ? 305_000 : 55_000
+      const timer = setTimeout(() => {
+        abandon()
+        reply({ ok: false, error: 'Companion 响应超时' })
+      }, timeout)
       function release() {
         clearTimeout(timer)
         pending.delete(id)
+      }
+      function abandon() {
+        if (!pending.has(id)) return
+        release()
+        if (cancelUpstream) send({ type: 'mini.request', op: 'translation_cancel', id: 'mini-' + crypto.randomUUID(), request_id: id, document_id: documentId })
       }
       function finish(result: any) {
         release()
         reply(result)
       }
       pending.set(id, finish)
-      onPending?.(release)
-      if (!send({ ...message, id, type: importing ? 'activity.import' : 'mini.request' })) finish({ ok: false, error: 'Companion 未连接' })
+      onPending?.(abandon)
+      if (!send({ ...fields, ...(documentId ? { document_id: documentId } : {}), id, type: importing ? 'activity.import' : 'mini.request' })) finish({ ok: false, error: 'Companion 未连接' })
       return true
     },
     receive(frame: any) {

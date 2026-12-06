@@ -4,6 +4,7 @@ import { getConfig, type CompanionConfig, type VisionConfig } from '../config'
 import type { ActivityConfig } from './types'
 import { resolveVisionLlmConfig } from '../llm/vision-config'
 import { visionConfigForAnalyze } from '../llm/likely-multimodal'
+import { displayModelEndpoint } from '../model-center'
 
 export function activityModelTarget(config: ActivityConfig, snapshot?: CompanionConfig): { id: string; label: string; unavailable?: string } {
   const mode = config.extraction_mode || 'ocr'
@@ -20,9 +21,8 @@ export function activityModelTarget(config: ActivityConfig, snapshot?: Companion
   const unavailable = !model.enabled ? '请先在「看图与截图」开启截图视觉分析' :
     !model.base_url || !model.model_name ? '请先填写所选图像模型的服务地址和模型名称' : undefined
   if (unavailable) return { id, label: unavailable, unavailable }
-  let host = '未配置端点'
-  try { host = new URL(model.base_url).origin } catch { /* show unconfigured */ }
-  return { id, label: `${mode === 'dedicated' ? '专用图像模型' : '复用视觉配置'} · ${host} · ${model.model_name} · ${model.protocol || 'openai'}` }
+  const endpoint = displayModelEndpoint(model.base_url) || '未配置端点'
+  return { id, label: `${mode === 'dedicated' ? '专用图像模型' : '复用视觉配置'} · ${endpoint} · ${model.model_name} · ${model.protocol || 'openai'}` }
 }
 
 function consentMatches(config: ActivityConfig, consent: string | undefined, snapshot?: CompanionConfig): boolean {

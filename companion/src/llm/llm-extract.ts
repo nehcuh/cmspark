@@ -44,6 +44,8 @@ export interface LlmExtractParams {
   timeout?: number
   /** Explicit override. Ordinary tasks otherwise use auxiliary_reasoning_effort, default low. */
   reasoningEffort?: ReasoningEffort
+  /** Recheck the caller and approved recipient after asynchronous endpoint validation. */
+  beforeSend?: () => void
   /** Optional parent abort (chat.stop) — combined with timeout when available. */
   signal?: AbortSignal
 }
@@ -133,6 +135,7 @@ export async function llmExtractWithMeta(params: LlmExtractParams): Promise<LlmE
     // longer caller budget (e.g. minutes at 180s) must be forwarded or the SDK aborts first.
     timeoutMs: timeout,
     rejectRedirects: config.rejectRedirects,
+    beforeSend: params.beforeSend,
     messages: [
       { role: "system", content: systemPrompt },
       // Strip lone surrogates from user content — vault notes / thread text can contain them

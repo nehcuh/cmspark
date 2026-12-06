@@ -322,6 +322,21 @@ jobs:
           cd companion
           node scripts/run-tests.mjs .test-dist/tests/integration/terminal-tail-native-725.test.js
 
+      - name: Native macOS Mini fan and translation routes (#990)
+        if: matrix.os == 'macos-latest'
+        working-directory: companion
+        env:
+          CMSPARK_MINI_NATIVE_ORB: '1'
+        run: node scripts/run-tests.mjs .test-dist/tests/mini-orb-macos.test.js
+
+      - name: Native Windows Mini WPF menu and translation routes (#990)
+        # The directed GUI VM exercises its owned HWND using UIA and physical gestures.
+        if: matrix.os == 'windows-latest' && matrix.lane == 'native'
+        working-directory: companion
+        env:
+          CMSPARK_MINI_NATIVE_ORB: '1'
+        run: node scripts/run-tests.mjs .test-dist/tests/mini-orb-native.test.js
+
       - name: "Native Windows read-only Registry discovery (#644)"
         id: windows-registry-prerequisites
         # Actual in-box PS5.1 -> runPs -> parser, isolated nonce-owned HKCU keys.

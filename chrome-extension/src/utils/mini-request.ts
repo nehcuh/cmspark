@@ -1,3 +1,5 @@
+import type { TranslationResult } from '../shared/mini/translation-contract'
+
 export type MiniTarget = { id: string; label: string; unavailable?: string }
 export type MiniSearchHit = { kind: 'knowledge' | 'message'; id: string; title: string; snippet: string; folder?: string;
   message_id?: string; role?: 'user' | 'assistant'; created_at?: string }
@@ -5,7 +7,7 @@ type Highlight = { start: number; length: number }
 export type MiniDoc = { title: string; body: string; truncated?: boolean; highlight?: Highlight;
   matched_field?: { label: string; body: string; highlight?: Highlight };
   role?: 'user' | 'assistant'; created_at?: string }
-type MiniReply = { ok: boolean; error?: string; target?: MiniTarget; image_base64?: string; text?: string; model?: string; hits?: MiniSearchHit[]; has_more?: boolean; anchor?: string; stale?: boolean; doc?: MiniDoc }
+type MiniReply = { ok: boolean; translation?: TranslationResult; ocr_language?: string; error?: string; target?: MiniTarget; image_base64?: string; text?: string; model?: string; hits?: MiniSearchHit[]; has_more?: boolean; anchor?: string; stale?: boolean; doc?: MiniDoc }
 
 export const MINI_PRIVATE_PORT = 'cmspark-mini-private-request'
 
@@ -34,8 +36,8 @@ export function privateMiniRequest<T>(frame: Record<string, unknown>, signal?: A
   })
 }
 
-export async function requestMini(op: 'claim' | 'target' | 'ocr' | 'ask' | 'search' | 'read', payload: Record<string, unknown>): Promise<MiniReply> {
-  const result = await privateMiniRequest<MiniReply>({ ...payload, type: 'mini.request', op })
+export async function requestMini(op: 'claim' | 'target' | 'ocr' | 'ask' | 'search' | 'read' | 'translation_target' | 'translation_run', payload: Record<string, unknown>, signal?: AbortSignal): Promise<MiniReply> {
+  const result = await privateMiniRequest<MiniReply>({ ...payload, type: 'mini.request', op }, signal)
   if (!result) throw new Error('未收到快速操作响应，请检查 Companion 连接')
   return result
 }

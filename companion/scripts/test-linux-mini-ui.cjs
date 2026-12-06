@@ -30,8 +30,8 @@ async function run() {
   const host = new LinuxMiniHost(dir, async (id, timing) => {
     actions.push(id)
     delay = timing?.seconds
+    if (id === "todo" || id === "translate_image") assert.equal(visible(), "", "orb should be unmapped before region capture")
     if (id === "todo") {
-      assert.equal(visible(), "", "orb should be unmapped before region capture")
       await new Promise(resolve => { release = resolve })
     }
   }, msg => notices.push(msg))
@@ -64,6 +64,13 @@ async function run() {
     xdo("key", "Home", "Down", "Right", "End", "Right", "Home", "Right", "End", "Return")
     await until(() => actions.at(-1) === "capture" && delay === 3, "delayed capture did not carry its selected time")
     await until(visible, "orb did not restore after delayed capture")
+    xdo("mousemove", "--window", id, 20, 20, "click", "1")
+    xdo("key", "Home", "Down", "Right", "Home", "Down", "Down", "Return")
+    await until(() => actions.at(-1) === "translate_image", "screenshot translation must dispatch after hiding the orb")
+    await until(visible, "orb did not restore after screenshot translation")
+    xdo("mousemove", "--window", id, 20, 20, "click", "1")
+    xdo("key", "Home", "Down", "Down", "Return")
+    await until(() => actions.at(-1) === "translate", "top-level quick translation must dispatch without capture")
     xdo("mousemove", "--window", id, 20, 20, "click", "3", "key", "End", "Return")
     await until(() => actions.at(-1) === "meeting", "context menu must launch meetings")
     host.hide()

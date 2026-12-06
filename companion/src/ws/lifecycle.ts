@@ -40,6 +40,7 @@ import {
 } from "../config"
 import { abortLlmLoopsForPanel, isThreadRunActive } from "../llm/active-runs"
 import { handleMessage, redactMcpServersForBroadcast } from "../message-router"
+import { disconnectMiniTranslations } from "../mini/translation-service"
 import { disconnectMeetingAsr } from "../meeting/meeting-handlers"
 import { projectThreadActivity } from "../message-router/handlers/projects"
 import { isModuleEnabled } from "../capability/modules"
@@ -1594,6 +1595,7 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
 
     ws.on("close", (code) => {
       revokeDesktopMaximum(ws)
+      disconnectMiniTranslations(panelId)
       disconnectMeetingAsr(panelId)
       fileUploadParts.close(ws)
       cockpitNativeBridge.close(ws)
