@@ -133,16 +133,16 @@ if ($Mode -eq 'Apps') {
     } catch { continue }
   }
   if ($apps.Count -gt 4096) { throw 'APP_LIST_LIMIT_EXCEEDED' }
-  $rows = New-Object 'System.Collections.Generic.List[object]'
-  foreach ($row in $apps.Values) { $rows.Add($row) }
-  $rows.Sort([Comparison[object]]{
-    param($left,$right)
-    $order = [StringComparer]::Ordinal.Compare([string]$left.app_name,[string]$right.app_name)
-    if ($order -ne 0) { return $order }
-    return [StringComparer]::Ordinal.Compare([string]$left.app_id,[string]$right.app_id)
-  })
+  $rows = @($apps.Values)
+  $keys = [string[]]::new($rows.Length)
+  for ($i = 0; $i -lt $rows.Length; $i++) {
+    # App-Name removes NUL, so ordinal comparison orders a prefix before its
+    # extensions and uses app_id to break ties between equal display names.
+    $keys[$i] = $rows[$i].app_name + [char]0 + $rows[$i].app_id
+  }
+  [Array]::Sort([Array]$keys, [Array]$rows, [Collections.IComparer][StringComparer]::Ordinal)
   if ([ActivityWindows758]::Desktop() -cne 'Default') { throw 'ACTIVITY_DESKTOP_UNAVAILABLE' }
-  ConvertTo-Json -Depth 4 -Compress -InputObject ([ordered]@{ok=$true; apps=@($rows.ToArray())})
+  ConvertTo-Json -Depth 4 -Compress -InputObject ([ordered]@{ok=$true; apps=$rows})
 } else {
   $h = [ActivityWindows758]::GetForegroundWindow()
   $row = Window-Info $h

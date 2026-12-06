@@ -94,10 +94,11 @@ function Invoke-Apps825 {
 ${body}
 }
 $results=@()
-foreach ($count in @(201,4096,4097)) {
+foreach ($count in @(201,4096,4097,7)) {
   $fixtureList825=New-Object 'System.Collections.Generic.List[object]'
   for ($index=0;$index -lt $count;$index++) {
     $name=if($index -eq ($count-1)){'AChat'}else{'ZBackground'+$index}
+    if ($count -eq 7 -and $index -lt 6) { $name=@('Suite','Suite','suite','SuiteX',('Suite'+[char]0+'X'),('Suite'+[char]0x4e2d))[$index] }
     $fixtureList825.Add([pscustomobject]@{Id=$index+1;SessionId=825;Path=[IO.Path]::Combine($Root,'fake-'+$index+'.exe');ProcessName=$name})
   }
   # The first two have resolvable paths, but fail the actual session/path gates.
@@ -122,6 +123,7 @@ ConvertTo-Json -Depth 4 -Compress -InputObject @($results)
       throw error
     }
     const outputs = JSON.parse(stdout)
+    assert.deepEqual(outputs.map((row: { count: number }) => row.count), [201, 4096, 4097, 7])
     for (const result of outputs) {
       if (result.count === 4097) { assert.equal(result.error, 'APP_LIST_LIMIT_EXCEEDED'); assert.equal(result.raw, null); continue }
       assert.equal(result.error, null)
@@ -129,6 +131,7 @@ ConvertTo-Json -Depth 4 -Compress -InputObject @($results)
       assert.equal(apps.length, result.count); assert.equal(apps[0].app_name, 'AChat')
       assert.equal(apps.every(item => item.window_state === 'none'), true)
       assert.deepEqual(payload.apps, apps, 'the producer and decoder use the same deterministic order')
+      if (result.count === 7) assert.deepEqual(apps.map(row => row.app_name), ['AChat', 'Suite', 'Suite', 'Suite X', 'SuiteX', 'Suite中', 'suite'])
       assert.equal(apps.some(item => ['Foreign', 'Protected', 'Unresolved'].includes(item.app_name)), false)
       for (const row of payload.apps) assert.deepEqual(Object.keys(row).sort(), ['app_id', 'app_name', 'window_state'])
     }
