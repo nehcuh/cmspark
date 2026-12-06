@@ -1,10 +1,12 @@
 import './meeting-test-data-dir'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { type AddressInfo } from 'node:net'
 import test from 'node:test'
 import { getConfig, type CompanionConfig } from '../src/config'
+import { getLogFilePath } from '../src/logger'
 import { createTranslationService } from '../src/meeting/meeting-translation'
 import { createMiniTranslations } from '../src/mini/translation-service'
 import { parseTranslation } from '../src/mini/translation-output'
@@ -55,14 +57,69 @@ test('table positions include empty cells and unresolved fragments, malformed ou
   assert.equal(parseTranslation(doc([], 'unknown'), 'layout', 'English', '简体中文').status, 'unreadable')
 })
 
+test('manual source selection preserves original boundary punctuation in both directions', () => {
+  const zh = [{s:'注意：',lang:'简体中文',t:'Note:'}, {s:'Payment failed',lang:'English'},
+    {s:'，请重试。订单号 ',lang:'简体中文',t:',please retry. Order number'}, {s:'A-1042。',lang:'neutral'}]
+  const translated = (items: unknown[]) => parseTranslation(doc([paragraph(items)],'mixed'),'text','中文','English',payment)
+  assert.deepEqual(translated(zh).blocks, [paragraph('Note：Payment failed，please retry。 Order number A-1042。')])
+  const droppedEdges = zh.map(r => r.s === '注意：' ? {...r,t:'Note'} : r.s.startsWith('，') ? {...r,t:'Please retry。Order number'} : r)
+  assert.deepEqual(translated(droppedEdges).blocks, [paragraph('Note：Payment failed，Please retry。Order number A-1042。')])
+  assert.throws(() => translated(zh.map(r=>r.s.startsWith('，') ? {...r,t:'Please retry order number'} : r)))
+  const changedEn = [{s:'Please retry.',lang:'English',t:'请重试。'},{s:' 保留：',lang:'简体中文'},{s:'Q-77',lang:'neutral'}]
+  assert.deepEqual(parseTranslation(doc([paragraph(changedEn)],'mixed'),'text','English','简体中文','Please retry. 保留：Q-77').blocks,
+    [paragraph('请重试。 保留：Q-77')])
+  const wideEdge = [{s:'Retry, please！',lang:'English',t:'请重试，谢谢!'}, {s:'保留原文。',lang:'简体中文'}]
+  assert.deepEqual(parseTranslation(doc([paragraph(wideEdge)],'mixed'),'text','English','简体中文','Retry, please！保留原文。').blocks,
+    [paragraph('请重试，谢谢！保留原文。')])
+})
+
+test('auto mixed shows only verified original spans even when the model sent a translation or mislabelled the document', () => {
+  for (const detected of ['mixed','English']) {
+    const actual = parseTranslation(doc([paragraph(runs)],detected),'text','auto','简体中文',payment)
+    assert.equal(actual.status,'mixed')
+    assert.deepEqual(actual.blocks,[])
+    assert.deepEqual(actual.source_blocks,[paragraph(payment)])
+    assert.throws(()=>parseTranslation(doc([paragraph(runs)],detected),'text','auto','简体中文',payment + '!'))
+  }
+  const wholeCell = [{s:payment,lang:'ambiguous'}]
+  const declined = parseTranslation(doc([paragraph(wholeCell)],'简体中文'),'layout','English','日本語')
+  assert.equal(declined.status,'no_match')
+  assert.deepEqual(declined.blocks,[])
+  assert.ok(declined.warnings.length)
+  assert.throws(()=>parseTranslation(doc([paragraph([{s:payment,lang:'English',t:'支払いに失敗しました'}])]),'layout','English','日本語'))
+})
+
+test('word order may cross a preserved time within a single source language only', () => {
+  const safe = [{s:'Never open the north gate before ',lang:'English',t:'切勿在'},
+    {s:'09:30',lang:'neutral'},{s:'.',lang:'English',t:'之前打开北门。'}]
+  assert.deepEqual(parseTranslation(doc([paragraph(safe)]),'text','English','简体中文','Never open the north gate before 09:30.').blocks,
+    [paragraph('切勿在 09:30之前打开北门。')])
+  const source = 'Meet at 09:30 or 17:45'
+  for (const changed of ['在 17:45 或 09:30 见面','在 09:30 见面','在 09:30 或 17:45 或 17:45 见面']) {
+    assert.throws(()=>parseTranslation(doc([paragraph([{s:source,lang:'English',t:changed}])]),'text','English','简体中文',source))
+  }
+  const code = {type:'code',text:[{s:'if (x < 2) return "A|B";'}]}
+  assert.deepEqual(parseTranslation(doc([paragraph(safe),code]),'layout','English','简体中文').blocks[1],{type:'code',text:code.text[0].s})
+})
+
 test('an isolated loopback model receives only the final text or one selected image; stale target, extra fields and length do not dispatch', async t => {
   const calls: any[] = []
+  const previousLogLevel = process.env.OPENAI_LOG
+  process.env.OPENAI_LOG = 'debug'
+  t.after(() => { if (previousLogLevel === undefined) delete process.env.OPENAI_LOG; else process.env.OPENAI_LOG = previousLogLevel })
+  const sdkDebug = t.mock.method(console, 'debug', () => {})
+  let httpStatus = 200
   let finish = 'stop', modelReply = doc([paragraph(runs)], 'mixed')
   const server = createServer(async (req,res) => {
     let raw = ''
     for await (const part of req) raw += part
     calls.push(JSON.parse(raw))
     res.setHeader('Content-Type','application/json')
+    if (httpStatus !== 200) {
+      res.writeHead(httpStatus)
+      res.end(JSON.stringify({error:{message:'UPSTREAM_ECHO_' + payment + png}}))
+      return
+    }
     res.end(JSON.stringify({choices:[{message:{role:'assistant',content:modelReply},finish_reason:finish}]}))
   })
   server.listen(0,'127.0.0.1')
@@ -91,6 +148,19 @@ test('an isolated loopback model receives only the final text or one selected im
   assert.ok(!JSON.stringify(calls[0]).includes(png))
 
   app.vision!.enabled = true
+  app.vision!.base_url = url + '/tenant-a'
+  const tenantA = (await call('translation_target',{mode:'layout'})).target
+  app.vision!.base_url = url + '/tenant-b'
+  const tenantB = (await call('translation_target',{mode:'layout'})).target
+  assert.notEqual(tenantA.id,tenantB.id)
+  assert.ok(tenantA.label.includes('/tenant-a') && tenantB.label.includes('/tenant-b'))
+  const scoped = {mode:'layout',source_language:'English',language:'简体中文',image_base64:png}
+  assert.equal((await call('translation_run',{...scoped,expected_target:tenantA.id})).ok,false)
+  assert.equal(calls.length,1)
+  app.vision!.base_url = url.replace('://','://private-user:private-pass@') + '/tenant-b?private-query#private-fragment'
+  const display = (await call('translation_target',{mode:'layout'})).target.label
+  assert.ok(display.includes('/tenant-b') && !display.includes('private-'))
+  app.vision!.base_url = url
   const img = {mode:'layout',source_language:'English',language:'简体中文',image_base64:png,
     expected_target:(await call('translation_target',{mode:'layout'})).target.id}
   assert.equal((await call('translation_run',img)).ok,true)
@@ -106,6 +176,16 @@ test('an isolated loopback model receives only the final text or one selected im
   const failed = await call('translation_run',img)
   assert.equal(failed.ok,false)
   assert.ok(!JSON.stringify(failed).includes(modelReply))
+  httpStatus = 400
+  for (const request of [img,{...fields,expected_target:target.id}]) {
+    const failure = await call('translation_run',request)
+    assert.equal(failure.ok,false)
+    assert.ok(!JSON.stringify(failure).includes('UPSTREAM_ECHO_'))
+  }
+  const log = readFileSync(getLogFilePath(),'utf8')
+  assert.ok(log.includes('vision.analysis_failed'))
+  for (const material of [payment,png,modelReply,'UPSTREAM_ECHO_']) assert.ok(!log.includes(material))
+  assert.equal(sdkDebug.mock.callCount(),0)
 })
 
 test('cancellation belongs to the requesting peer, document and operation, and suppressed late results cannot win', async () => {

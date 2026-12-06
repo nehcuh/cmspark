@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto'
-import { activityVisionRecipientId, modelRecipient } from '../llm/recipient'
+import { activityVisionRecipientId, displayModelEndpoint, modelRecipient } from '../llm/recipient'
 import { getConfig, type CompanionConfig, type VisionConfig } from '../config'
 import type { ActivityConfig } from './types'
 import { resolveVisionLlmConfig } from '../llm/vision-config'
 import { visionConfigForAnalyze } from '../llm/likely-multimodal'
-import { displayModelEndpoint } from '../model-center'
 
 export function activityModelTarget(config: ActivityConfig, snapshot?: CompanionConfig): { id: string; label: string; unavailable?: string } {
   const mode = config.extraction_mode || 'ocr'

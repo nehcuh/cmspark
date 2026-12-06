@@ -15,7 +15,10 @@ import { matchesTextModel, snapshotTextModel, type ModelCenterConfig, type TextM
 import { assertLlmEndpointUrlAllowed } from "./security"
 import { visionConfigForAnalyze } from "./llm/likely-multimodal"
 import { resolveVisionLlmConfig } from "./llm/vision-config"
+import { displayModelEndpoint } from "./llm/recipient"
 import { shouldBlockVisionRequest } from "./llm/vision-reuse-inherit"
+
+export { displayModelEndpoint }
 
 const MAX_PROFILES = 32
 const PROFILE_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
@@ -48,14 +51,6 @@ export function isModelCenterAction(action: unknown): action is ModelCenterActio
       (id || value.profile_id === null || value.scope === "meeting_visual" && value.profile_id === "configured_vision")
     default: return false
   }
-}
-
-/** Expose the address without credentials, query parameters, or a fragment. */
-export function displayModelEndpoint(address: string): string {
-  try {
-    const url = new URL(address)
-    return url.origin + url.pathname
-  } catch { return "" }
 }
 
 function namedEndpointAllowed(address: string): boolean {

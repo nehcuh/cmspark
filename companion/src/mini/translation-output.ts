@@ -53,7 +53,7 @@ const narrowSeparators: Record<string, string> = {
 
 // A run boundary is an exact source position. Restore its wide punctuation even if the
 // model narrowed or dropped it. A missing *interior* separator has no such position.
-function preserveSeparators(original: string, replacement: string): string {
+function preserveSeparators(original: string, replacement: string, allowNewSigns: boolean): string {
   if (!wideSeparator.test(original)) return replacement
   let start = 0, end = original.length
   let left = 0, right = replacement.length
@@ -71,10 +71,11 @@ function preserveSeparators(original: string, replacement: string): string {
   const middle = replacement.slice(left, right)
   const innerSigns = [...original.slice(start, end)].filter(c => wideSeparator.test(c))
   const narrow = new Set(innerSigns.map(c => narrowSeparators[c] ?? c.normalize('NFKC')))
+  const sourceSigns = new Set([...original].filter(c => wideSeparator.test(c)))
   if ((start === end && middle) || (start && /^[,.?!;:]/.test(middle)) || (end < original.length && /[,.?!;:]$/.test(middle))) throw invalid()
   let next = 0
   const restored = [...middle].map((c, i, chars) => {
-    if (!wideSeparator.test(c) && !narrow.has(c)) return c
+    if (!narrow.has(c) && (!wideSeparator.test(c) || allowNewSigns && !sourceSigns.has(c))) return c
     if (i === 0 || i === chars.length - 1 || next >= innerSigns.length || !equivalent(innerSigns[next], c)) throw invalid()
     return innerSigns[next++]
   }).join('')
@@ -161,12 +162,12 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
       if (run.replacement === undefined || run.replacement === literal) {
         domainTarget += literal
       } else {
-        if (!chosen || /[\r\n\t]/.test(run.replacement.trim()) ||
-            (/[，。；：！？、]/u.test(literal) && !knownChinese.has(run.lang) && run.lang !== '日本語')) throw invalid()
+        if (!chosen || /[\r\n\t]/.test(run.replacement.trim())) throw invalid()
         // Edges are copied from the real input; replacement whitespace is optional.
         const left = literal.length - literal.trimStart().length
         const right = left + literal.trim().length
-        domainTarget += literal.slice(0, left) + preserveSeparators(literal.trim(), run.replacement.trim()) + literal.slice(right)
+        const allowNewSigns = knownChinese.has(target) || target === '日本語' || target === '한국어'
+        domainTarget += literal.slice(0, left) + preserveSeparators(literal.trim(), run.replacement.trim(), allowNewSigns) + literal.slice(right)
         domainChanged = true
       }
     }
