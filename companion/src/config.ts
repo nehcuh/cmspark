@@ -1417,11 +1417,11 @@ export function saveConfigWithReceipt(config: Partial<CompanionConfig>, intent?:
   return saveConfigInternal(config, intent, expectedRevision, true)
 }
 
-interface ConfigWriteIntent { llmKey?: boolean; visionKey?: boolean; replaceLlm?: boolean }
+interface ConfigWriteIntent { llmKey?: boolean; visionKey?: boolean; replaceLlm?: boolean; replaceModelCenter?: boolean }
 
 /** Commit an optional replacement main provider and its profile binding in one write. */
 export function saveModelCenterConfig(center: NonNullable<CompanionConfig["model_center"]>, llm: LlmConfig | undefined, expectedRevision: string): CompanionConfig {
-  return saveConfigInternal({ model_center: center, ...(llm ? { llm } : {}) }, { replaceLlm: !!llm }, expectedRevision, true)
+  return saveConfigInternal({ model_center: center, ...(llm ? { llm } : {}) }, { replaceLlm: !!llm, replaceModelCenter: true }, expectedRevision, true)
 }
 
 function saveConfigInternal(config: Partial<CompanionConfig>, intent?: ConfigWriteIntent, expectedRevision?: string, captureReceipt = false): CompanionConfig {
@@ -1492,6 +1492,9 @@ function saveConfigInternalBody(config: Partial<CompanionConfig>, intent?: Confi
   // atomic write succeeds, including when a section is absent from the patch.
   const updated = stripCompanionUiProcessContinueDeny(deepMerge(structuredClone(current), config) as CompanionConfig)
   if (intent?.replaceLlm && config.llm) updated.llm = structuredClone(config.llm)
+  // Model-center writes own the whole object. Nested merge would keep a previous
+  // translation key after the user switches back to inherit or another profile.
+  if (intent?.replaceModelCenter && config.model_center) updated.model_center = structuredClone(config.model_center)
 
   // ACP: re-sanitize after deepMerge so hand-edited/partial writes cannot skip
   // profile coercion (review_readonly) that load-time sanitize already enforces.

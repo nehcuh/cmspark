@@ -198,7 +198,7 @@ function TranslationPanel({ meetingId }: { meetingId?: string }) {
         {active || working ? "停止翻译" : "取消"}</button></div>
       {(active || working) && <span role="status">{working ? "正在翻译…" : "已开启分段翻译"}</span>}
     </div>}
-    {notice && <div role="status">{notice} <button type="button" className="cm-p-link" onClick={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "model-meeting-minutes" })}>模型设置</button>
+    {notice && <div role="status">{notice} <button type="button" className="cm-p-link" onClick={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "model-translation" })}>模型设置</button>
       {meetingId && connected && <button type="button" className="cm-p-link" onClick={() => reloadRef.current()}>重新读取</button>}</div>}
     {result && <section aria-label="译文" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}><strong>译文</strong><div>{result}</div></section>}
     {meetingId && rows.map((row, index) => {

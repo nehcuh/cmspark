@@ -1047,6 +1047,7 @@ async function dispatchMessage(
     // --- Config (C10-C: handlers/config.ts) ---
     case "model.center.get":
     case "model.center.save":
+    case "model.translation.models":
       return handlePairedModelCenterMessage(type, rest, session)
     case "config.get":
     case "config.set":

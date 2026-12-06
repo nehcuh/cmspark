@@ -801,6 +801,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "settings.assistant.apply":
       case "model.center.get":
       case "model.center.save":
+      case "model.translation.models":
       case "meeting.save_minutes":
       case "meeting.recordings.list":
       case "meeting.prepare_assist":

@@ -8,12 +8,28 @@ export interface TextModelProfile {
   llm: LlmConfig
 }
 
+/** Text translation only. Absent means inherit the meeting/chat text model. */
+export interface TranslationModelConfig {
+  mode: "inherit" | "profile" | "local" | "custom"
+  profile_id: string | null
+  /** Loopback OpenAI-compatible server. No credential is stored; runtime uses a placeholder key. */
+  local: { base_url: string; model_name: string } | null
+  /** Dedicated provider. The key stays in this snapshot and is never returned to the panel. */
+  custom: LlmConfig | null
+}
+
+export function inheritTranslationModel(): TranslationModelConfig {
+  return { mode: "inherit", profile_id: null, local: null, custom: null }
+}
+
 export interface ModelCenterConfig {
   profiles: TextModelProfile[]
   chat_profile_id: string | null
   meeting_minutes_profile_id: string | null
   /** Absent in older configurations. An explicit configured_vision binding reuses the vision service. */
   meeting_visual_profile_id?: string | null
+  /** Absent in older configurations. Inherit keeps today's meeting/chat text model. */
+  translation?: TranslationModelConfig
 }
 
 const MODEL_FIELDS = [
