@@ -1,12 +1,14 @@
 // Wave C: same-thread cold archive search for post-compaction recall.
 // Spec: docs/superpowers/plans/2026-08-07-wave-c-thread-recall.md
-// Redact: F-S5 via redactMessagesForCompaction with synthetic assistant pairing for orphans.
+// Match only public projected text: recall shares F-S5 tool classification with compaction.
 
 import {
-  redactMessagesForCompaction,
+  isSensitiveCompactToolName,
   COMPACT_SENSITIVE_COOKIE_TOOLS,
   COMPACT_SENSITIVE_CODE_TOOLS,
 } from "../llm/context-budget"
+import { redactSecrets } from "./distill"
+import { hasSecretShape, SENSITIVE_KEY_NAME_TEXT_RE, SENSITIVE_ASSIGNMENT_RE } from "../security/redact-rules"
 import type { CanonicalChatMessage } from "../llm/provider"
 
 export const RECALL_MAX_HITS_DEFAULT = 5
@@ -15,11 +17,19 @@ export const RECALL_TOTAL_CHARS = 4000
 export const RECALL_PER_HIT_CHARS = 600
 export const RECALL_QUERY_MAX_LEN = 200
 
+export const RECALL_SCAN_PER_MESSAGE = 16_384
+export const RECALL_SCAN_TOTAL = 1_048_576
+
 export type RecallHit = {
   message_id?: string
   role: string
+  /** Among returned conversation excerpts only. Larger means later in this result. */
+  source_order?: number
   score: number
   excerpt: string
+  /** UTF-16 offsets in the redacted searchable text. */
+  excerpt_start: number
+  excerpt_end: number
 }
 
 /** Persisted Message-like (thread-manager / createToolResultMessage shape). */
@@ -46,8 +56,10 @@ export function resolveToolName(tc: {
   function?: { name?: string }
 } | null | undefined): string | null {
   if (!tc) return null
-  const n = tc.tool_name || tc.name || tc.function?.name
-  return typeof n === "string" && n.trim() ? n.trim() : null
+  const names = [tc.tool_name, tc.name, tc.function?.name].filter(alias => alias != null && alias !== "")
+  const n = names[0]
+  if (typeof n !== "string" || !/^[A-Za-z0-9_.:-]{1,180}$/.test(n.trim())) return null
+  return names.every(alias => typeof alias === "string" && alias.trim() === n.trim()) ? n.trim() : null
 }
 
 /**
@@ -81,169 +93,114 @@ export function tokenizeQuery(q: string): string[] {
   return terms
 }
 
+// Match on the original UTF-16 positions. Lowercasing the whole message would shift
+// offsets for strings such as Latin capital I with dot above.
+function matchTerms(text: string, patterns: RegExp[]) {
+  let score = 0, at = -1, width = 0
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      score++
+      if (match[0].length > width) {
+        at = match.index!
+        width = match[0].length
+      }
+    }
+  }
+  return { score, at, width }
+}
+
+function literalPatterns(terms: string[]) {
+  return terms.filter(Boolean).map(term => new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu"))
+}
+
 export function scoreMessage(text: string, terms: string[]): number {
-  if (!terms.length || !text) return 0
-  const hay = text.toLowerCase()
-  let score = 0
-  for (const t of terms) {
-    if (!t) continue
-    let idx = 0
-    while (true) {
-      const at = hay.indexOf(t, idx)
-      if (at < 0) break
-      score += 1
-      idx = at + t.length
-    }
-  }
-  return score
+  return matchTerms(text, literalPatterns(terms)).score
 }
 
-function searchTextForMessage(m: RecallSourceMessage): string {
-  const parts: string[] = [m.role || ""]
-  if (typeof m.content === "string") parts.push(m.content.slice(0, 4000))
-  if (m.tool_calls?.length) {
-    for (const tc of m.tool_calls) {
+/** Legacy rows may only carry a structured result. Abort serialization at the same limit. */
+function legacyToolBody(result: unknown, budget: number): string | undefined {
+  if (result == null) return ""
+  if (typeof result === "string") return result
+  let units = 0
+  try {
+    return JSON.stringify(result, (key, value) => {
+      units += key.length + (typeof value === "string" ? value.length : 1) + 1
+      if (units > budget) throw new RangeError("result outside recall budget")
+      return value
+    })
+  } catch { return undefined }
+}
+
+/** Resolve the two tool-name receipts before inspecting any payload. Missing or conflicting
+ * attribution never turns an opaque result into readable text. Never search call arguments. */
+export function toCanonicalForRedact(msg: RecallSourceMessage, prevAssistant?: RecallSourceMessage | null,
+  budget = RECALL_SCAN_PER_MESSAGE): CanonicalChatMessage[] {
+  if (msg.role === "user") return [{ role: "user", content: msg.content ?? "" }]
+  if (msg.role === "assistant") {
+    const calls = (Array.isArray(msg.tool_calls) ? msg.tool_calls : []).slice(0, 64).flatMap(tc => {
       const name = resolveToolName(tc)
-      if (name) parts.push(name)
-      if (tc.function?.arguments) parts.push(String(tc.function.arguments).slice(0, 500))
-      if (tc.params != null) parts.push(JSON.stringify(tc.params).slice(0, 500))
-      // do not dump full result for scoring — slice only
-      if (tc.result != null) parts.push(JSON.stringify(tc.result).slice(0, 800))
-    }
+      return tc?.id && name ? [{ id: tc.id, type: "function" as const, function: { name, arguments: "" } }] : []
+    })
+    return [{ role: "assistant", content: msg.content ?? "", tool_calls: calls }]
   }
-  return parts.join("\n")
+  if (msg.role !== "tool") return []
+  const tc = msg.tool_calls?.[0]
+  const name = resolveToolName(tc)
+  if (!tc?.id || !name) return []
+  const calls = prevAssistant?.tool_calls
+  const paired = Array.isArray(calls) ? calls.find(call => call?.id === tc.id) : undefined
+  if (paired && resolveToolName(paired) !== name) return []
+  const content = isSensitiveCompactToolName(name) ? "" : msg.content || legacyToolBody(tc.result, budget)
+  if (content === undefined) return []
+  return [
+    { role: "assistant", content: null, tool_calls: [{ id: tc.id, type: "function", function: { name, arguments: "" } }] },
+    { role: "tool", tool_call_id: tc.id, name, content },
+  ]
 }
 
-function toolContent(m: RecallSourceMessage): string {
-  if (typeof m.content === "string" && m.content) return m.content
-  const tc = m.tool_calls?.[0]
-  if (tc?.result != null) {
-    try {
-      return typeof tc.result === "string" ? tc.result : JSON.stringify(tc.result)
-    } catch {
-      return String(tc.result)
-    }
+
+function visibleText(msg: RecallSourceMessage, previous: RecallSourceMessage | undefined, budget: number) {
+  const canonical = toCanonicalForRedact(msg, previous, budget).at(-1)
+  if (!canonical) {
+    const tc = msg.role === "tool" ? msg.tool_calls?.[0] : undefined
+    const omittedLegacy = !!tc?.id && !!resolveToolName(tc) && !msg.content && tc.result != null
+    return { text: "", scanned: omittedLegacy ? budget : 0, limited: omittedLegacy }
   }
-  return ""
+  const name = canonical.role === "tool" ? canonical.name : undefined
+  if (name && isSensitiveCompactToolName(name)) return { text: `[${name}: redacted]`, scanned: 0, limited: false }
+  const body = typeof canonical.content === "string" ? canonical.content : ""
+  const scanned = Math.min(body.length, budget)
+  const limited = scanned < body.length
+  let prefix = body.slice(0, scanned)
+  // A cropped token/credential is unsafe to classify. Only complete lines of an
+  // oversized message participate. redactSecrets also removes an unclosed PEM through EOF.
+  if (limited) prefix = prefix.slice(0, Math.max(0, prefix.lastIndexOf("\n")))
+  let text = redactSecrets(prefix).text
+  // Other known credential forms and structured secret-bearing legacy results fail closed.
+  if (hasSecretShape(text) || SENSITIVE_KEY_NAME_TEXT_RE.test(text) || SENSITIVE_ASSIGNMENT_RE.test(text)) text = ""
+  if (canonical.role === "assistant" && canonical.tool_calls?.length) {
+    text += `\n[tools: ${canonical.tool_calls.map(call => call.function.name).join(",")}]`
+  }
+  if (name) text = `[${name}]\n${text}`
+  return { text: text.trim(), scanned, limited }
 }
 
-/**
- * Build CanonicalChatMessage list so F-S5 can resolve tool names.
- * Orphan tool rows → synthetic assistant with function.name (Pi R2 fix).
- */
-export function toCanonicalForRedact(
-  msg: RecallSourceMessage,
-  prevAssistant?: RecallSourceMessage | null,
-): CanonicalChatMessage[] {
-  const role = msg.role
-  if (role === "user" || role === "system") {
-    return [{ role: role as "user" | "system", content: String(msg.content || "").slice(0, 8000) }]
-  }
-  if (role === "assistant") {
-    const tool_calls = (msg.tool_calls || [])
-      .filter((tc) => tc.id)
-      .map((tc) => ({
-        id: tc.id!,
-        type: "function" as const,
-        function: {
-          name: resolveToolName(tc) || "tool",
-          arguments:
-            tc.function?.arguments ||
-            (tc.arguments != null
-              ? String(tc.arguments)
-              : tc.params != null
-                ? JSON.stringify(tc.params)
-                : "{}"),
-        },
-      }))
-    return [
-      {
-        role: "assistant",
-        content: typeof msg.content === "string" ? msg.content : null,
-        ...(tool_calls.length ? { tool_calls } : {}),
-      },
-    ]
-  }
-  if (role === "tool") {
-    const tc0 = msg.tool_calls?.[0]
-    const toolCallId = tc0?.id
-    const name = resolveToolName(tc0)
-    if (!toolCallId || !name) {
-      // unresolvable for F-S5 → empty (drop)
-      return []
-    }
-    const content = toolContent(msg)
-    // Prefer real previous assistant if it declares this tool_call id
-    let paired: RecallSourceMessage | null = prevAssistant || null
-    if (paired?.role === "assistant" && paired.tool_calls?.length) {
-      const has = paired.tool_calls.some((t) => t.id === toolCallId)
-      if (!has) paired = null
-    } else {
-      paired = null
-    }
-    const assistantMsg: CanonicalChatMessage = paired
-      ? (toCanonicalForRedact(paired)[0] as CanonicalChatMessage)
-      : {
-          role: "assistant",
-          content: null,
-          tool_calls: [
-            {
-              id: toolCallId,
-              type: "function",
-              function: { name, arguments: "{}" },
-            },
-          ],
-        }
-    // Ensure assistant still has this tool call name
-    if (assistantMsg.role === "assistant" && assistantMsg.tool_calls) {
-      const found = assistantMsg.tool_calls.find((t) => t.id === toolCallId)
-      if (!found) {
-        assistantMsg.tool_calls.push({
-          id: toolCallId,
-          type: "function",
-          function: { name, arguments: "{}" },
-        })
-      }
-    }
-    return [
-      assistantMsg,
-      { role: "tool", tool_call_id: toolCallId, content },
-    ]
-  }
-  return []
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+function excerptAround(text: string, at: number, width: number, limit: number) {
+  const parts = graphemes.segment(text)
+  let start = Math.max(0, Math.min(at - Math.floor((limit - width) / 2), text.length - limit))
+  const leading = parts.containing(start)
+  if (leading && leading.index < start) start = leading.index + leading.segment.length
+  let end = Math.min(start + limit, text.length)
+  if (end < text.length) end = parts.containing(end)!.index
+  if (start > at || end < at + width || end <= start) return null
+  return { excerpt: text.slice(start, end), excerpt_start: start, excerpt_end: end }
 }
 
-export function redactHitExcerpt(
-  msg: RecallSourceMessage,
-  allMessages: RecallSourceMessage[],
-  index: number,
-): string | null {
-  let prev: RecallSourceMessage | null = null
-  if (msg.role === "tool") {
-    for (let j = index - 1; j >= 0; j--) {
-      if (allMessages[j].role === "assistant") {
-        prev = allMessages[j]
-        break
-      }
-    }
-  }
-  const mini = toCanonicalForRedact(msg, prev)
-  if (!mini.length) return null
-  const redacted = redactMessagesForCompaction(mini)
-  // Prefer tool message content; else assistant/user body (F-S5 strips tool_calls on assistant)
-  const toolR = redacted.find((m) => m.role === "tool")
-  const asstR = redacted.find((m) => m.role === "assistant")
-  let excerpt = ""
-  if (toolR && typeof toolR.content === "string") {
-    excerpt = toolR.content
-  } else if (asstR && typeof asstR.content === "string") {
-    excerpt = asstR.content
-  } else if (redacted[0] && typeof (redacted[0] as any).content === "string") {
-    excerpt = (redacted[0] as any).content
-  }
-  excerpt = String(excerpt || "").trim()
-  if (!excerpt) return null
-  return excerpt.slice(0, RECALL_PER_HIT_CHARS)
+export function redactHitExcerpt(msg: RecallSourceMessage, allMessages: RecallSourceMessage[], index: number): string | null {
+  const prev = msg.role === "tool" ? allMessages.slice(0, index).reverse().find(m => m.role === "assistant") : undefined
+  const { text } = visibleText(msg, prev, RECALL_SCAN_PER_MESSAGE)
+  return excerptAround(text, 0, 0, RECALL_PER_HIT_CHARS)?.excerpt || null
 }
 
 export function clampMaxHits(raw: unknown): number {
@@ -252,54 +209,50 @@ export function clampMaxHits(raw: unknown): number {
   return Math.min(RECALL_MAX_HITS_CAP, n)
 }
 
-/**
- * Rank + redact. Returns up to maxHits under total char budget.
- */
-export function searchAndRedact(
-  messages: RecallSourceMessage[],
-  query: string,
-  maxHits: number = RECALL_MAX_HITS_DEFAULT,
-): RecallHit[] {
-  const terms = tokenizeQuery(query)
-  if (!terms.length) return []
-  const cap = clampMaxHits(maxHits)
-
-  const scored: Array<{ index: number; score: number }> = []
-  for (let i = 0; i < messages.length; i++) {
-    const m = messages[i]
-    const s = scoreMessage(searchTextForMessage(m), terms)
-    if (s > 0) scored.push({ index: i, score: s })
-  }
-  scored.sort((a, b) => b.score - a.score || b.index - a.index)
-
+export function searchThreadArchive(messages: RecallSourceMessage[], query: string, maxHits = RECALL_MAX_HITS_DEFAULT) {
   const hits: RecallHit[] = []
-  let used = 0
-  for (const { index, score } of scored) {
-    if (hits.length >= cap) break
-    const m = messages[index]
-    const excerpt = redactHitExcerpt(m, messages, index)
-    if (!excerpt) continue
-    if (used + excerpt.length > RECALL_TOTAL_CHARS) {
-      const room = RECALL_TOTAL_CHARS - used
-      if (room < 40) break
-      hits.push({
-        message_id: m.id,
-        role: m.role,
-        score,
-        excerpt: excerpt.slice(0, room),
-      })
-      break
+  let scanned = 0, totalScanned = 0, limited = false
+  const patterns = literalPatterns(tokenizeQuery(query.slice(0, RECALL_QUERY_MAX_LEN)))
+  if (patterns.length) {
+    const previous = new Map<number, RecallSourceMessage>()
+    let assistant: RecallSourceMessage | undefined
+    for (const [index, msg] of messages.entries()) {
+      if (msg.role === "assistant") assistant = msg
+      else if (msg.role === "tool" && assistant) previous.set(index, assistant)
     }
-    hits.push({
-      message_id: m.id,
-      role: m.role,
-      score,
-      excerpt,
-    })
-    used += excerpt.length
+    const candidates = []
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (scanned >= RECALL_SCAN_TOTAL) { limited = true; break }
+      const available = Math.min(RECALL_SCAN_PER_MESSAGE, RECALL_SCAN_TOTAL - scanned)
+      const projection = visibleText(messages[i], previous.get(i), available)
+      scanned += projection.scanned
+      totalScanned++
+      limited ||= projection.limited
+      const match = matchTerms(projection.text, patterns)
+      if (match.score) candidates.push({ index: i, text: projection.text, ...match })
+    }
+    candidates.sort((a, b) => b.score - a.score || b.index - a.index)
+    let room = RECALL_TOTAL_CHARS
+    const cap = clampMaxHits(maxHits)
+    const ordered: { index: number; hit: RecallHit }[] = []
+    for (const candidate of candidates) {
+      if (hits.length >= cap || room < 40) break
+      const window = excerptAround(candidate.text, candidate.at, candidate.width, Math.min(RECALL_PER_HIT_CHARS, room))
+      if (!window) continue
+      const m = messages[candidate.index]
+      const hit = { message_id: m.id, role: m.role, score: candidate.score, ...window }
+      hits.push(hit)
+      if (m.role === "user" || m.role === "assistant") ordered.push({ index: candidate.index, hit })
+      room -= window.excerpt.length
+    }
+    ordered.sort((a, b) => a.index - b.index).forEach(({ hit }, index) => { hit.source_order = index + 1 })
   }
-  return hits
+  return { hits, total_scanned: totalScanned, scan_limited: limited }
 }
 
-/** Re-export sensitive sets for tests. */
+/** Array-only compatibility for existing local callers. */
+export function searchAndRedact(messages: RecallSourceMessage[], query: string, maxHits = RECALL_MAX_HITS_DEFAULT): RecallHit[] {
+  return searchThreadArchive(messages, query, maxHits).hits
+}
+
 export { COMPACT_SENSITIVE_COOKIE_TOOLS, COMPACT_SENSITIVE_CODE_TOOLS }

@@ -391,3 +391,16 @@ test("GATE2: respond after rejectForWorker is unknown (zombie approve no-op)", a
   const r = mgr.respondFrom(confirmId, true)
   assert.equal(r.outcome, "unknown")
 })
+
+test("worker approvals bind the dispatch parent and the complete brief", () => {
+  const first = { __thread_id: "alpha", goal: "read notes" }
+  for (const tool of ["spawn_worker", "spawn_expert_team"]) {
+    const bind = (params: Record<string, unknown>) => SecurityPolicy.bindingPayloadFor(tool, params)
+    assert.equal(bind(first), bind({ parent_thread_id: "alpha", goal: first.goal }))
+    assert.equal(bind(first), bind({ ...first, parent_thread_id: "ignored" }))
+    assert.notEqual(bind(first), bind({ ...first, __thread_id: "beta" }))
+  }
+  const prefix = "a".repeat(400)
+  assert.notEqual(SecurityPolicy.bindingPayloadFor("spawn_worker", { ...first, goal: prefix + " A" }),
+    SecurityPolicy.bindingPayloadFor("spawn_worker", { ...first, goal: prefix + " B" }))
+})

@@ -108,6 +108,16 @@ test("collectReasoningSlices scrubs and caps", () => {
   assert.ok(s.includes("[redacted-secret]") || s.includes("redacted"))
 })
 
+test("handoff reasoning applies the transcript redaction rules before trimming", () => {
+  const messages = [
+    { role: "assistant", content: "first", reasoning_content: "api_key=FIXTURE-ONLY" },
+    { role: "assistant", content: "next", reasoning_content: "Check the printed page count." },
+  ] as const
+  const slices = collectReasoningSlices([...messages], 500)
+  assert.doesNotMatch(slices, /FIXTURE-ONLY/)
+  assert.match(slices, /Check the printed page count/)
+})
+
 test("parseHandoffJson unwraps fence and sanitizes", () => {
   const h = parseHandoffJson(
     '```json\n{"goals":["ship"],"decisions":[],"constraints":["no secrets sk-abcdefghijk"],"open_todos":[],"artifacts":[]}\n```',
@@ -115,6 +125,13 @@ test("parseHandoffJson unwraps fence and sanitizes", () => {
   assert.ok(h)
   assert.deepEqual(h!.goals, ["ship"])
   assert.equal(h!.constraints[0], "[redacted]")
+})
+
+test("old persisted handoff and model output apply the same field redaction", () => {
+  const text = JSON.stringify({ goals: ["review notes"], constraints: ["api_key=FIXTURE-ONLY"] })
+  const parsed = parseHandoffJson(text)!
+  assert.deepEqual(parsed.constraints, ["[redacted]"])
+  assert.deepEqual(sanitizeThreadHandoff(JSON.parse(text))?.constraints, parsed.constraints)
 })
 
 test("parseHandoffJson garbage → null", () => {

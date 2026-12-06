@@ -478,7 +478,7 @@ test("auth, safe refusal, abort and security halt are never exposed as automatic
 test("second-round crash is interrupted, releases occupancy, and cannot borrow old completed output", async () => {
   const { tm, parent, worker } = plannedFixture()
   bindDispatch(tm)
-  tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", content: "first round completed" })
+  tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", execution_thread_id: worker.id, execution_id: "939-round-1", content: "first round completed" })
   tm.update(worker.id, {
     last_run_execution_id: "939-round-1",
     last_run_settled_execution_id: "939-round-1",
@@ -522,7 +522,7 @@ test("three workers: one completion, one failure and one late result stay indepe
   })
   const [done, failed, late] = workers
   for (const worker of [done, failed]) {
-    tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", content: `${worker.alias} report` })
+    tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", execution_thread_id: worker.id, execution_id: `${worker.id}-execution`, content: `${worker.alias} report` })
     tm.update(worker.id, {
       last_run_execution_id: `${worker.id}-execution`,
       last_run_settled_execution_id: `${worker.id}-execution`,
@@ -543,7 +543,7 @@ test("three workers: one completion, one failure and one late result stay indepe
   assert.equal(byId.get(failed.id), "circuit_breaker")
   assert.equal(byId.get(late.id), "waiting_timeout")
 
-  tm.addMessage(late.id, { thread_id: late.id, role: "assistant", content: "late report arrived" })
+  tm.addMessage(late.id, { thread_id: late.id, role: "assistant", execution_thread_id: late.id, execution_id: "939-late-execution", content: "late report arrived" })
   tm.update(late.id, {
     last_run_settled_execution_id: "939-late-execution",
     last_run_ended_at: new Date().toISOString(),

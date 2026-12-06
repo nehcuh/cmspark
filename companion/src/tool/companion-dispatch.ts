@@ -13,7 +13,8 @@ import { observationNotice } from "../computer/observation"
 import { executeCodeReviewTool } from "../code-review/executor"
 import os from "os"
 import { getConfig } from "../config"
-import { securityPolicy } from "../security-policy"
+import { externalEffectDispatchState, externalEffectToolStatus } from "../orchestrator/worker-external-effect"
+import { SecurityPolicy, securityPolicy, workerParentThreadId } from "../security-policy"
 import { logger } from "../logger"
 import { stopThreadWork } from "../threads/stop-thread-work"
 import { checkHighRiskExecution } from "../security"
@@ -225,7 +226,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       } catch (error) { return { success: false, error: String(error), error_code: "COOPERATION_REJECTED" } }
     }
     case "spawn_worker": {
-      const parentId = params.__thread_id || params._thread_id || params.parent_thread_id
+      const parentId = workerParentThreadId(params)
       if (!parentId) return { success: false, error: "spawn_worker requires parent thread (__thread_id)" }
       // #514: the task brief is REQUIRED — a spawned worker with no goal is a
       // dead shell (threads existed with 0 messages in the wild: nothing ever
@@ -248,10 +249,11 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
             "spawn_worker requires interactive L2 confirmation (security_token). Do not set user_confirmed yourself — the Confirm Center must approve spawn (ADR-015).",
         }
       }
-      const tokenOk = securityPolicy.validateTokenFor(String(params.security_token), "spawn_worker", params)
-      if (!tokenOk) {
-        return invalidSecurityTokenResult("Invalid or expired security token for spawn_worker")
-      }
+      const approvedScope = securityPolicy.consumeSpawnApproval(String(params.security_token), "spawn_worker", params)
+      if (!approvedScope) return invalidSecurityTokenResult("Invalid or expired security token for spawn_worker")
+      const review = externalEffectDispatchState(threadManager, parentId, params)
+      if (review.block) return { success: false, ...review.block }
+      if (approvedScope !== review.approvalScope) return invalidSecurityTokenResult("Invalid or expired security token for spawn_worker")
       // #369: operator-disabled pack — spawn_worker(pack_id) refuses with a stable code
       // (before any worker/promotion side effects; editor stays read-only openable).
       if (params.pack_id && typeof params.pack_id === "string") {
@@ -278,6 +280,11 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       }
       const r = spawnWorkerThread(threadManager, {
         parentThreadId: String(parentId),
+        approvalScope: review.approvalScope,
+        planScope: plannedTask ? { plan_id: params.plan_id, plan_task_id: plannedTask.id } : undefined,
+        dispatchIdentity: planned
+          ? ["plan", SecurityPolicy.bindingPayloadFor("spawn_worker", params)]
+          : ["approved", String(params.security_token)],
         roleLabel: params.role_label || params.roleLabel,
         alias: params.alias,
         roleAllow: Array.isArray(params.tool_allow) ? params.tool_allow : null,
@@ -287,7 +294,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         intentId,
         isActive: (id) => isThreadLlmActive(id),
       })
-      if (!r.ok) return { success: false, error: r.error }
+      if (!r.ok) return { success: false, error: r.error, ...(r.error_code ? { error_code: r.error_code } : {}) }
       // Optional pack.apply after spawn: composition only — NEVER allowTrust (S46 P0-4).
       // Spawn L2 ≠ consent to write global auto_approve / three-flag cruise (Trust B).
       let packApply: { ok: boolean; error?: string; error_code?: string } | null = null
@@ -476,7 +483,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       return { success: true, data: r.data }
     }
     case "spawn_expert_team": {
-      const parentId = params.__thread_id || params._thread_id || params.parent_thread_id
+      const parentId = workerParentThreadId(params)
       if (!parentId) {
         return { success: false, error: "spawn_expert_team requires parent thread (__thread_id)" }
       }
@@ -487,10 +494,11 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
             "spawn_expert_team requires interactive L2 confirmation (security_token). Do not set user_confirmed yourself — the Confirm Center must approve the team (one card).",
         }
       }
-      const tokenOk = securityPolicy.validateTokenFor(String(params.security_token), "spawn_expert_team", params)
-      if (!tokenOk) {
-        return invalidSecurityTokenResult("Invalid or expired security token for spawn_expert_team")
-      }
+      const approvedScope = securityPolicy.consumeSpawnApproval(String(params.security_token), "spawn_expert_team", params)
+      if (!approvedScope) return invalidSecurityTokenResult("Invalid or expired security token for spawn_expert_team")
+      const review = externalEffectDispatchState(threadManager, parentId)
+      if (review.block) return { success: false, ...review.block }
+      if (approvedScope !== review.approvalScope) return invalidSecurityTokenResult("Invalid or expired security token for spawn_expert_team")
       const { spawnExpertTeam } = await import("../orchestrator/expert-team")
       const r = await spawnExpertTeam({
         tm: threadManager,
@@ -498,10 +506,12 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         parentThreadId: String(parentId),
         goal: String(params.goal || params.task || ""),
         rawMembers: params.members,
+        approvalIdentity: String(params.security_token),
+        approvalScope: review.approvalScope,
         userConfirmed: true,
         kickWorkerChat: execOpts?.kickWorkerChat,
       })
-      if (!r.ok) return { success: false, error: r.error, data: r.data }
+      if (!r.ok) return { success: false, error: r.error, error_code: r.data?.error_code, data: r.data }
       // #514: expert-team spawns bypass the spawn_worker case's snapshot push —
       // full-autonomy expert teams must light the Glance strip the same way.
       if (typeof execOpts?.broadcast === "function") {
@@ -774,6 +784,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         worker_role_label: w.worker_role_label,
         paused: !!w.paused,
         tool_whitelist: w.tool_whitelist,
+        ...externalEffectToolStatus(parent, w, isThreadLlmActive),
         // 评审 F1：该行是否在回收站（仍占名额/预算）。gate 错误串的
         // 「(trashed workers still count)」靠这里对账。
         trashed: !!w.trashed_at,
@@ -800,6 +811,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const { workerOccupancyStatus } = await import("../orchestrator/worker-occupancy")
       const isThreadLlmActive = await buildIsThreadLlmActive()
       const locks = listTabLocks().filter((l) => l.holder_thread_id === w.id)
+      const caller = workerParentThreadId(params)
       return {
         success: true,
         data: {
@@ -809,6 +821,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           parent_thread_id: w.parent_thread_id,
           orchestrator_run_id: w.orchestrator_run_id,
           paused: !!w.paused,
+          ...externalEffectToolStatus(caller ? threadManager.get(caller) : undefined, w, isThreadLlmActive),
           // #569: 见 list_workers 的同名字段说明。
           last_run_terminal: w.last_run_terminal ?? null,
           last_run_ended_at: w.last_run_ended_at ?? null,
@@ -883,6 +896,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         workerId,
         callerThreadId: callerId ? String(callerId) : null,
         forceStructured: params.expect_structured === true,
+        signal: execOpts?.signal,
         resolveToolCall,
         isThreadLlmActive,
       })
@@ -1098,6 +1112,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
             alias: w.alias,
             paused: !!w.paused,
             llm_active: llm.holders.includes(w.id),
+            ...externalEffectToolStatus(parent, w, isThreadLlmActive),
             assigned_intent_id: w.assigned_intent_id || null,
             // #569: 与 list_workers 同义 —— 这是父线程判断「我的 worker 到底怎么了」的依据，
             // 不必再把「空闲」误读成「卡住」（ibg908 就是这么误判的）。
@@ -1379,7 +1394,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const q = typeof params.query === "string" ? params.query.trim() : ""
       if (!q) return { success: false, error: "query required", data: { error_code: "READ_QUERY_INPUT_INVALID" } }
       const {
-        searchAndRedact,
+        searchThreadArchive,
         RECALL_QUERY_MAX_LEN,
         clampMaxHits,
       } = await import("../threads/thread-recall")
@@ -1387,12 +1402,13 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         return { success: false, error: `query too long (max ${RECALL_QUERY_MAX_LEN})`, data: { error_code: "READ_QUERY_INPUT_INVALID" } }
       }
       const maxHits = clampMaxHits(params.max_hits)
-      const msgs = threadManager.getMessages(tid) as any[]
-      const hits = searchAndRedact(msgs, q, maxHits)
+      const history = threadManager.readThreadHistory(tid)
+      if (!history.ok) return { success: false, error: "Source thread history unavailable" }
+      const result = searchThreadArchive(history.messages, q, maxHits)
       try {
         logger.info("thread.recall", {
           thread_id: tid,
-          hit_count: hits.length,
+          hit_count: result.hits.length,
           query_len: q.length,
         })
       } catch {
@@ -1401,8 +1417,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       return {
         success: true,
         data: {
-          hits,
-          total_scanned: msgs.length,
+          ...result,
           thread_id: tid,
         },
       }

@@ -57,11 +57,12 @@ function readAudit(p: string): Array<Record<string, unknown>> {
 function seedWorker(tm: InstanceType<typeof ThreadManager>, parentId: string, content: string) {
   const worker = tm.create("worker")
   tm.update(worker.id, {
+    last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id,
     agent_role: "worker",
     parent_thread_id: parentId,
-    orchestrator_run_id: "run-test",
+
   } as any)
-  tm.addMessage(worker.id, { role: "assistant", content, thread_id: worker.id })
+  tm.addMessage(worker.id, { role: "assistant", execution_thread_id: worker.id, execution_id: worker.id, content, thread_id: worker.id })
   return worker
 }
 
@@ -95,12 +96,13 @@ test("collect_handback while worker still in a tool round is WORKER_STILL_RUNNIN
   tm.update(parent.id, { board_mode: true } as any)
   const worker = tm.create("busy-w")
   tm.update(worker.id, {
+    last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id,
     agent_role: "worker",
     parent_thread_id: parent.id,
-    orchestrator_run_id: "run-busy",
+
   } as any)
   tm.addMessage(worker.id, {
-    role: "assistant",
+    role: "assistant", execution_thread_id: worker.id, execution_id: worker.id,
     content: "opening the paper",
     thread_id: worker.id,
     tool_calls: [{ id: "c1", type: "function", function: { name: "get_page_text", arguments: "{}" } }],
@@ -128,9 +130,10 @@ test("F2 between-rounds live run (predicate) is WORKER_STILL_RUNNING even when d
   tm.update(parent.id, { board_mode: true } as any)
   const worker = tm.create("f2-w")
   tm.update(worker.id, {
+    last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id,
     agent_role: "worker",
     parent_thread_id: parent.id,
-    orchestrator_run_id: "run-f2",
+
   } as any)
   // The steady state the disk heuristic cannot see: last row = a COMPLETED
   // tool, previous assistant carried narration; the next LLM call is in
@@ -138,7 +141,7 @@ test("F2 between-rounds live run (predicate) is WORKER_STILL_RUNNING even when d
   // carry a `status` field production tool-batch-heal omits — the shapes
   // workerLooksInFlight keys on still match.)
   tm.addMessage(worker.id, {
-    role: "assistant",
+    role: "assistant", execution_thread_id: worker.id, execution_id: worker.id,
     content: "reading the sources",
     thread_id: worker.id,
     tool_calls: [{ id: "c1", type: "function", function: { name: "get_page_text", arguments: "{}" } }],
@@ -412,17 +415,18 @@ test("collect_handback uses earlier prose when the worker died on an empty tool-
   tm.update(parent.id, { board_mode: true } as any)
   const worker = tm.create("partial-w")
   tm.update(worker.id, {
+    last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id,
     agent_role: "worker",
     parent_thread_id: parent.id,
-    orchestrator_run_id: "run-partial",
+
   } as any)
   tm.addMessage(worker.id, {
-    role: "assistant",
+    role: "assistant", execution_thread_id: worker.id, execution_id: worker.id,
     content: "信用代码 91440300MA5GH8056Y，企查查页已核对。",
     thread_id: worker.id,
   })
   tm.addMessage(worker.id, {
-    role: "assistant",
+    role: "assistant", execution_thread_id: worker.id, execution_id: worker.id,
     content: "",
     thread_id: worker.id,
     tool_calls: [{ id: "c1", type: "function", function: { name: "screenshot", arguments: "{}" } }],
@@ -450,11 +454,12 @@ test("collect_handback tool-calls-only worker is recoverable and does not claim 
   tm.update(parent.id, { board_mode: true } as any)
   const worker = tm.create("notext-w")
   tm.update(worker.id, {
+    last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id,
     agent_role: "worker",
     parent_thread_id: parent.id,
   } as any)
   tm.addMessage(worker.id, {
-    role: "assistant",
+    role: "assistant", execution_thread_id: worker.id, execution_id: worker.id,
     content: "",
     thread_id: worker.id,
     tool_calls: [{ id: "c1", type: "function", function: { name: "navigate", arguments: "{}" } }],
@@ -481,6 +486,7 @@ test("collect_handback empty assistant when board mode → recoverable missing s
   tm.update(parent.id, { board_mode: true } as any)
   const worker = tm.create("w-empty")
   tm.update(worker.id, {
+    last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id,
     agent_role: "worker",
     parent_thread_id: parent.id,
   } as any)
@@ -559,9 +565,10 @@ test("live resolveToolCall accepts recorded tool_result id on worker", async () 
   tm.update(parent.id, { board_mode: true } as any)
   const worker = tm.create("w-tv")
   tm.update(worker.id, {
+    last_run_execution_id: worker.id, last_run_settled_execution_id: worker.id,
     agent_role: "worker",
     parent_thread_id: parent.id,
-    orchestrator_run_id: "run-tv",
+
   } as any)
   // Record a tool result on the worker thread
   tm.addMessage(worker.id, {
@@ -580,7 +587,7 @@ test("live resolveToolCall accepts recorded tool_result id on worker", async () 
       },
     ],
   })
-  tm.addMessage(worker.id, { role: "assistant", content: payload, thread_id: worker.id })
+  tm.addMessage(worker.id, { role: "assistant", execution_thread_id: worker.id, execution_id: worker.id, content: payload, thread_id: worker.id })
   const { resolveToolCallFromThreadMessages } = await import("../src/board/service")
   const resolver = resolveToolCallFromThreadMessages(tm, worker.id, parent.id)
   assert.equal(resolver("call_live_1"), true)

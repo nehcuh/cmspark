@@ -324,6 +324,15 @@ async function actualSeedStore(dir) {
     const req=id=>{
       if(id==='fs'||id==='node:fs')return fs;if(id==='path'||id==='node:path')return path;if(id==='node:crypto')return require('node:crypto')
       if(id==='../config')return {getConfigDir:()=>dir,getConfig:()=>{throw Error('UNUSED_CONFIG_READ')}}
+      if(relative==='threads/thread-manager.ts'&&id==='node:util')return {isDeepStrictEqual:require('node:util').isDeepStrictEqual}
+      if(relative==='threads/thread-manager.ts'&&id==='../orchestrator/worker-effects')return sourceModule('orchestrator/worker-effects.ts')
+      if(relative==='orchestrator/worker-effects.ts'&&id==='../llm/tool-batch-heal')return sourceModule('llm/tool-batch-heal.ts')
+      if((relative==='orchestrator/worker-effects.ts'||relative==='llm/tool-batch-heal.ts')&&id==='../tool/external-effect')return sourceModule('tool/external-effect.ts')
+      if(relative==='tool/external-effect.ts'&&id==='./plan-readonly')return sourceModule('tool/plan-readonly.ts')
+      if(relative==='llm/tool-batch-heal.ts'&&id==='../security/tool-persistence-redact')return sourceModule('security/tool-persistence-redact.ts')
+      if(relative==='security/tool-persistence-redact.ts'&&id==='./redact-rules')return sourceModule('security/redact-rules.ts')
+      if(relative==='security/redact-rules.ts'&&id==='crypto')return {createHash:require('node:crypto').createHash}
+      if(relative==='security/redact-rules.ts'&&id==='../llm/text-sanitize')return sourceModule('llm/text-sanitize.ts')
       if(relative==='threads/thread-manager.ts'&&id==='../io')return sourceModule('io.ts')
       if(relative==='threads/thread-manager.ts'&&id==='./project-store')return sourceModule('threads/project-store.ts')
       if(relative==='threads/thread-manager.ts'&&id==='./thread-inspect')return sourceModule('threads/thread-inspect.ts')

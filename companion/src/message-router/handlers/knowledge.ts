@@ -19,6 +19,7 @@ export function knowledgeListDocs(skillEngine: SkillEngine, stampedSurface: unkn
       ...d,
       id: d.id || d.name,
     })),
+    skillEngine.relatedTitleCache,
   )
 }
 

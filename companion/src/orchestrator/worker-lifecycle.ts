@@ -1,3 +1,4 @@
+import { requireWorkerEffectsResolved } from "./worker-effects"
 import { randomUUID } from "node:crypto"
 import type { ThreadManager } from "../threads/thread-manager"
 import { logger } from "../logger"
@@ -20,7 +21,7 @@ function currentWorker(tm: ThreadManager, workerId: string) {
 
 /** Claim the durable execution before a kick can wait in the deferred queue. */
 export function claimWorkerExecution(tm: ThreadManager, workerId: string): string {
-  currentWorker(tm, workerId)
+  requireWorkerEffectsResolved(tm, currentWorker(tm, workerId))
   const executionId = randomUUID()
   tm.update(workerId, { last_run_execution_id: executionId })
   return executionId

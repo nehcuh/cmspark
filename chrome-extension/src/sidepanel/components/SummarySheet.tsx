@@ -4,7 +4,6 @@
 // with no Escape / no focus trap; now rides the shared BottomSheet primitive
 // (ui/Modal → useModalDialog). Purely presentational — no gesture chain, no
 // side effects; Escape / scrim click / ✕ all take the same onClose path.
-// All copy (titles, redaction notes, footer) preserved verbatim.
 
 import { tokens } from "../ui/tokens"
 import { BottomSheet } from "./ui/BottomSheet"
@@ -100,7 +99,7 @@ export function SummarySheet({ open, onClose, rollingSummary, handoff }: Summary
           </pre>
         )}
         <div style={{ marginTop: 8, fontSize: 10, color: tokens.textMuted }}>
-          工作记忆仅服务当前请求路径；不进入导出默认路径，也不跨会话注入。磁盘全文仍保留。
+          工作记忆供当前对话的模型请求使用，默认导出只包含会话记录。可在会话记录中核对仍保留的原话。
         </div>
       </div>
     </BottomSheet>

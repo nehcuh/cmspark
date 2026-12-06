@@ -23,7 +23,7 @@ test("an owned A fork receipt selects and hydrates the branch exactly once", () 
   assert.deepEqual(panel.state().pendingThreadFork, {
     operationId: "operation-A", sourceThread: "A", selectionRevision: panel.state().activeThreadSelectionRevision,
   })
-  assert.deepEqual(panel.requests.at(-1), { type: "thread.fork", thread_id: "A", message_id: "A-message" })
+  assert.deepEqual(panel.requests.at(-1), { type: "thread.fork", thread_id: "A", operation_id: "operation-A", message_id: "A-message" })
 
   panel.receive(forked)
 
@@ -86,4 +86,30 @@ test("switching away and back to A invalidates the old fork selection grant", ()
   assert.equal(panel.state().activeThreadId, "A")
   assert.deepEqual(panel.state().messages, [])
   assert.equal(panel.state().threads.some(thread => thread.id === "branch-A"), true)
+})
+
+test("another fork receipt on the same source cannot consume the pending operation", () => {
+  const panel = panelWithThreads()
+  panel.select("A")
+  panel.fork("A", "first")
+  panel.fork("A", "second")
+  panel.receive({ ...forked, operation_id: "first" })
+  assert.equal(panel.state().activeThreadId, "A")
+  assert.equal(panel.state().pendingThreadFork?.operationId, "second")
+  panel.receive({ ...forked, operation_id: "second" })
+  assert.equal(panel.state().activeThreadId, "branch-A")
+})
+
+test("only the requesting panel can surface a fork error in its source conversation", () => {
+  const panel = panelWithThreads()
+  panel.select("A")
+  panel.fork("A", "latest")
+  const error = { type: "error", request_type: "thread.fork", error: "无法创建分支", operation_id: "old" }
+  panel.receive(error)
+  assert.equal(panel.state().pendingThreadFork?.operationId, "latest")
+  assert.deepEqual(panel.state().messages, [])
+  panel.receive({ ...error, operation_id: "latest" })
+  assert.equal(panel.state().pendingThreadFork, null)
+  assert.equal(panel.state().messages.at(-1)?.thread_id, "A")
+  assert.equal(panel.state().messages.at(-1)?.content, "无法创建分支")
 })

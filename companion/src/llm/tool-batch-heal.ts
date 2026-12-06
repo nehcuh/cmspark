@@ -1,6 +1,7 @@
 // Heal unpaired assistant.tool_calls on disk so the next rebuild is schema-valid
 // without stripping successful tools. Pure helpers + a duck-typed persist.
 
+import { mayHaveExternalEffect } from "../tool/external-effect"
 import { archiveToolPayload } from "../security/tool-persistence-redact"
 
 export const INTERRUPTED_ERROR_CODE = "INTERRUPTED"
@@ -64,6 +65,10 @@ export type DiskMessage = {
   id?: string
   thread_id?: string
   role: string
+  execution_id?: string
+  execution_thread_id?: string
+  effect_receipt?: "unconfirmed" | "acknowledged"
+  incomplete_tools?: boolean
   content?: string | null
   tool_calls?: DiskToolCall[]
 }
@@ -208,9 +213,11 @@ export function persistHealedToolRows(
     ) {
       continue
     }
+    const effectWarning = history[idx].execution_thread_id === threadId && history[idx].execution_id &&
+      mayHaveExternalEffect(m.toolName) ? "；工具可能已生效，请先核实外部结果，勿自动重试。" : ""
     const result = {
       success: false as const,
-      error: error || "interrupted",
+      error: (error || "interrupted") + effectWarning,
       error_code: INTERRUPTED_ERROR_CODE,
     }
     tm.insertMessageAt(
@@ -245,7 +252,7 @@ export function replaceInterruptedFillerIfPresent(
   },
   threadId: string,
   toolCallId: string,
-  realRow: { content?: string | null; tool_calls?: unknown[] },
+  realRow: { content?: string | null; tool_calls?: unknown[]; effect_receipt?: DiskMessage["effect_receipt"] },
   assistantId?: string,
 ): boolean {
   const history = tm.getMessages(threadId) as DiskMessage[]
@@ -267,9 +274,12 @@ export function replaceInterruptedFillerIfPresent(
       ),
   )
   if (!filler || typeof filler.id !== "string") return false
-  tm.updateMessage(threadId, filler.id, {
+  const persisted = tm.updateMessage(threadId, filler.id, {
     content: realRow.content,
     tool_calls: realRow.tool_calls,
+    ...(realRow.effect_receipt ? { effect_receipt: realRow.effect_receipt } : {}),
   })
+  if (persisted === false)
+    throw new Error("Worker receipt replacement was not persisted")
   return true
 }

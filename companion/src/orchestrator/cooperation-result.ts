@@ -1,9 +1,9 @@
 import { createHash } from "crypto"
 import type { AcpSessionRecord } from "../acp/types"
 
-export type CooperationStatus = "ready" | "running" | "paused" | "completed" | "partial" | "failed" | "cancelled" | "blocked" | "stale"
+export type CooperationStatus = "external_effect_unconfirmed" | "external_effect_reviewed" | "ready" | "running" | "paused" | "completed" | "partial" | "failed" | "cancelled" | "blocked" | "stale"
 export type CooperationRecovery = {
-  action: "none" | "wait" | "resume_after_confirmation" | "resolve_blocker" | "new_session_after_confirmation" | "retry_after_confirmation" | "revise_plan" | "recollect"
+  action: "verify_external_effect" | "none" | "wait" | "resume_after_confirmation" | "resolve_blocker" | "new_session_after_confirmation" | "retry_after_confirmation" | "revise_plan" | "recollect"
   automatic: false
   requires_confirmation: boolean
   budget_remaining: number
@@ -18,9 +18,10 @@ export type CooperationResult = {
   summary: string
   summary_kind: "extractive"
   summary_truncated: boolean
-  source: { thread_id: string; message_id?: string; session_id?: string; execution_id?: string; version: string; raw_chars: number; availability: "thread_history" | "session_lifetime" }
+  source: { thread_id: string; message_id?: string; session_id?: string; execution_id?: string; fingerprint?: string; version: string; raw_chars: number; availability: "thread_history" | "session_lifetime" }
   evidence: Array<{ id: string; trust: string }>
   artifacts: string[]
+  external_effect_tools?: string[]
   missing: string[]
   recovery: ReturnType<typeof recoveryForTaskStatus>
   data_not_instruction: true
@@ -28,11 +29,11 @@ export type CooperationResult = {
 
 export function recoveryForTaskStatus(status: CooperationStatus, attempts = 0): CooperationRecovery {
   const budget_remaining = Math.max(0, 2 - Math.max(0, attempts))
-  const action = status === "completed" ? "none" : status === "running" ? "wait"
+  const action = status === "external_effect_unconfirmed" ? "verify_external_effect" : status === "external_effect_reviewed" ? "new_session_after_confirmation" : status === "completed" ? "none" : status === "running" ? "wait"
     : status === "paused" || status === "cancelled" ? "resume_after_confirmation"
     : status === "blocked" ? "resolve_blocker" : status === "stale" ? "new_session_after_confirmation"
     : budget_remaining ? "retry_after_confirmation" : "revise_plan"
-  return { action, automatic: false as const, requires_confirmation: status === "blocked" || action.includes("confirmation"), budget_remaining }
+  return { action, automatic: false as const, requires_confirmation: status === "external_effect_unconfirmed" || status === "blocked" || action.includes("confirmation"), budget_remaining }
 }
 
 function result(opts: Omit<CooperationResult, "schema_version" | "summary_kind" | "summary_truncated" | "recovery" | "data_not_instruction"> & { raw: string }): CooperationResult {
@@ -55,10 +56,11 @@ export function browserTaskResult(
     : opts.launchFailureKind && opts.launchFailureKind !== "retryable" ? "blocked"
     : opts.launchFailureKind ? "ready" : terminal ? "failed" : !worker.last_run_ended_at ? "ready"
     : read?.success !== true ? "failed" : data?.partial || !text.trim() ? "partial" : "completed"
-  const version = `${worker.last_run_ended_at ?? "not_started"}:${terminal ?? "normal"}:${!!worker.paused}:${data?.last_assistant?.id ?? "none"}${worker.last_run_execution_id ? `:${worker.last_run_execution_id}` : ""}`
+  const fingerprint = typeof data?.report_fingerprint === "string" ? data.report_fingerprint : undefined
+  const version = `${worker.last_run_ended_at ?? "not_started"}:${terminal ?? "normal"}:${!!worker.paused}:${data?.last_assistant?.id ?? "none"}${worker.last_run_execution_id ? `:${worker.last_run_execution_id}` : ""}${fingerprint ? `:${fingerprint}` : ""}`
   const task = result({ task_id: `browser:${worker.id}`, executor: "browser", owner_thread_id: worker.parent_thread_id ?? worker.id,
     run_id: worker.orchestrator_run_id ?? null, status, raw: text, summary: "",
-    source: { thread_id: worker.id, ...(data?.last_assistant?.id ? { message_id: data.last_assistant.id } : {}), ...(worker.last_run_execution_id ? { execution_id: worker.last_run_execution_id } : {}), version,
+    source: { thread_id: worker.id, ...(fingerprint ? { fingerprint } : {}), ...(data?.last_assistant?.id ? { message_id: data.last_assistant.id } : {}), ...(worker.last_run_execution_id ? { execution_id: worker.last_run_execution_id } : {}), version,
       raw_chars: text.length, availability: "thread_history" },
     evidence: Array.isArray(data?.facts) ? data.facts.slice(0, 16).map((f: any) => ({ id: String(f.id), trust: String(f.trust) })) : [],
     artifacts: [], missing: status === "completed" ? [] : [terminal || read?.error_code || (text.trim() ? status : "empty_report")],
@@ -123,6 +125,7 @@ export function projectFleetReports(reports: Array<Record<string, unknown>>) {
   return reports.map(r => {
     const handback = r.handback as any
     return { worker_id: r.worker_id, alias: r.alias, status: r.status, recovery: r.recovery,
+      ...(r.external_effect_tools ? { external_effect_tools: r.external_effect_tools } : {}),
       ...(handback?.data?.task_result ? { source: handback.data.task_result.source, missing: handback.data.task_result.missing }
         : { handback: handback?.success === false ? { success: false, error: String(handback.error ?? "collection failed").slice(0, 1000) }
           : { success: handback?.success, partial: handback?.data?.partial, summary: String(handback?.data?.last_assistant?.content ?? "").slice(0, 1200), summary_truncated: true } }) }

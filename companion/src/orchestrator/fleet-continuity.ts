@@ -4,8 +4,11 @@ import type { ThreadManager } from "../threads/thread-manager"
 import { peekNextRunCount } from "../llm/run-queues"
 import { safeSlice, wrapUntrusted } from "../llm/text-sanitize"
 import { isCurrentPlannedWorker } from "./cooperation-plan"
+import { workerReportMatches } from "./worker-report"
 import { fleetWorkerEpoch } from "./fleet-supervision"
 import { listTabLocks, releaseIdleWorkerLeases } from "./tab-lease"
+import { externalEffectView, EXTERNAL_EFFECT_GUIDANCE, EXTERNAL_EFFECT_REVIEWED_GUIDANCE } from "./worker-external-effect"
+import { workerEffectState } from "./worker-effects"
 import { logger } from "../logger"
 
 export type FleetFollowupAction = "wait" | "summarize" | "merge" | "dismiss"
@@ -14,9 +17,12 @@ export type FleetFollowup = {
   run_id: string
   execution_id: string
   pending: string[]
+  executions?: Record<string, string>
+  read_failures?: Record<string, { epoch: string; attempts: number; retry_at: number; reason: string }>
   objective_message_id?: string
   mode?: "choose" | "wait" | "partial"
   offer_id?: string
+  control_id?: string
   report?: { id: string; kind: "partial" | "merge" }
 }
 export type WorkerRelease = { epoch: string; result_version: string; due_at: number }
@@ -40,7 +46,7 @@ function currentResult(parent: Thread, worker: Thread) {
   const record = parent.cooperation_tasks?.[`browser:${worker.id}`]
   const result = record?.result
   const prefix = `${worker.last_run_ended_at ?? "not_started"}:${worker.last_run_terminal ?? "normal"}:${!!worker.paused}:`
-  if (result?.source.thread_id !== worker.id || result.owner_thread_id !== parent.id ||
+  if (!result?.source.fingerprint || result.source.thread_id !== worker.id || result.owner_thread_id !== parent.id ||
       result.run_id !== worker.orchestrator_run_id || result.source.execution_id !== worker.last_run_execution_id ||
       !result.source.version.startsWith(prefix) || result.status === "running" || result.status === "stale") return undefined
   return record
@@ -52,11 +58,15 @@ export function fleetWorkerStates(tm: ThreadManager, parent: Thread | undefined,
 }
 
 export function fleetWorkerState(parent: Thread, worker: Thread, active: Active, queued: Active = () => false) {
-  const record = currentResult(parent, worker)
-  const status = worker.worker_released_at ? "closed" : worker.paused ? "paused" : queued(worker.id) ? "queued" :
-    active(worker.id) ? "running" : worker.last_run_execution_id !== worker.last_run_settled_execution_id ? "interrupted" :
-    worker.last_run_terminal ?? (worker.last_run_ended_at ? record?.result.status ?? "needs_collection" : "not_started")
-  return { worker_id: worker.id, alias: worker.alias, status,
+  const busy = active(worker.id) || queued(worker.id)
+  const effect = busy ? undefined : externalEffectView(worker)
+  const record = !effect && workerEffectState(worker) === "clear" ? currentResult(parent, worker) : undefined
+  const readFailure = parent.fleet_followup?.read_failures?.[worker.id]
+  const status = effect?.status ?? (worker.worker_released_at ? "closed" : worker.paused ? "paused" : queued(worker.id) ? "queued" :
+    active(worker.id) ? "running" : workerEffectState(worker) === "history_unavailable" ? "collection_unavailable" : worker.last_run_execution_id !== worker.last_run_settled_execution_id ? "interrupted" :
+    !record && readFailure?.epoch === fleetWorkerEpoch(worker) ? (readFailure.attempts >= 3 ? "collection_review" : "collection_unavailable") :
+    worker.last_run_terminal ?? (worker.last_run_ended_at ? record?.result.status ?? "needs_collection" : "not_started"))
+  return { ...effect, worker_id: worker.id, alias: worker.alias, status,
     parent_wait_timed_out: parent.fleet_followup?.run_id === worker.orchestrator_run_id && parent.fleet_followup?.pending.includes(worker.id) === true,
     execution_id: worker.last_run_execution_id, result: record?.result,
     released_at: worker.worker_released_at, release_due_at: worker.worker_release?.due_at }
@@ -64,14 +74,17 @@ export function fleetWorkerState(parent: Thread, worker: Thread, active: Active,
 
 type FleetState = ReturnType<typeof fleetWorkerStates>[number]
 const statusLabel: Record<string, string> = {
+  external_effect_unconfirmed: "外部操作结果待核对", external_effect_reviewed: "外部操作已人工核对",
+  collection_unavailable: "报告暂不可读，等待重收", collection_review: "报告待核对，可手动重新收取",
   completed: "已完成", partial: "部分完成", round_limit: "达到工具轮数上限", error: "执行出错",
   aborted: "已取消", security_halt: "安全阻断", interrupted: "已中断", running: "运行中", queued: "排队中",
   paused: "已暂停", needs_collection: "已结束，待收集", not_started: "尚未启动", closed: "已回收", failed: "未完成",
 }
 
 export function fleetCheckpoint(states: FleetState[]) {
-  return states.map(({ worker_id, status, result }) => {
-    const summary = result?.summary.trim().replace(/\s+/g, " ") ?? ""
+  return states.map(({ worker_id, status, result, external_effect_tools }) => {
+    const summary = external_effect_tools?.length ? external_effect_tools.join("、") + "。" +
+      (status === "external_effect_unconfirmed" ? EXTERNAL_EFFECT_GUIDANCE : EXTERNAL_EFFECT_REVIEWED_GUIDANCE) : result?.summary.trim().replace(/\s+/g, " ") ?? ""
     return `- ${worker_id}（${statusLabel[status] ?? status}）${summary ? `：${safeSlice(summary, 450)}${summary.length > 450 ? "…" : ""}` : ""}`
   }).join("\n")
 }
@@ -88,8 +101,13 @@ export function armFleetFollowup(tm: ThreadManager, parentId: string, executionI
   if (!parent?.orchestrator_run_id || parent.last_run_execution_id !== executionId || parent.paused || parent.trashed_at || parent.archived_at) return
   const ids = new Set(ownedFleetWorkers(tm, parent).map(w => w.id))
   const followup: FleetFollowup = {
-    run_id: parent.orchestrator_run_id, execution_id: executionId,
+    run_id: parent.orchestrator_run_id, execution_id: executionId, control_id: randomUUID(),
     pending: [...new Set(pending)].filter(id => ids.has(id)),
+    executions: Object.fromEntries(pending.filter(id => ids.has(id)).flatMap(id => {
+      const execution = previous?.executions?.[id] ?? tm.get(id)?.last_run_execution_id
+      return execution ? [[id, execution]] : []
+    })),
+    read_failures: previous?.read_failures,
     objective_message_id: previous?.objective_message_id ??
       tm.getMessages(parentId).reverse().find(message => message.role === "user")?.id,
     mode: previous?.report?.kind === "partial" ? "choose" : previous ? previous.mode : "choose",
@@ -117,7 +135,19 @@ export function fleetFollowupView(tm: ThreadManager, parent: Thread) {
   const phase = followup.report ? "report" : followup.mode === "partial"
     ? followup.offer_id ? "merge" : "tracking"
     : followup.mode
-  return { phase, offer_id: followup.offer_id, pending: followup.pending.length }
+  return { phase, offer_id: followup.offer_id, pending: followup.pending.length,
+    control_id: followup.control_id ?? followup.offer_id ?? followup.execution_id,
+    retryable_reads: Object.values(followup.read_failures ?? {}).filter(r => r.attempts >= 3 && r.reason.startsWith("WORKER_HISTORY_")).length }
+}
+
+export function retryFleetReads(tm: ThreadManager, parentId: string) {
+  const f = tm.get(parentId)?.fleet_followup
+  if (!f?.read_failures) return false
+  const failures = Object.entries(f.read_failures)
+  const remaining = failures.filter(([,row]) => row.attempts < 3 || !row.reason.startsWith("WORKER_HISTORY_"))
+  if (remaining.length === failures.length) return false
+  saveFollowup(tm, parentId, f, { ...f, read_failures: Object.fromEntries(remaining), control_id: randomUUID() })
+  return true
 }
 
 function saveFollowup(tm: ThreadManager, parentId: string, before: FleetFollowup, next: FleetFollowup | null) {
@@ -154,8 +184,9 @@ function releaseCandidate(tm: ThreadManager, parent: Thread, worker: Thread, act
       !worker.last_run_ended_at || worker.last_run_execution_id !== worker.last_run_settled_execution_id ||
       stopped.has(worker.last_run_terminal ?? "") || active(worker.id) || peekNextRunCount(worker.id) ||
       !isCurrentPlannedWorker(tm, worker.id)) return undefined
+  if (workerEffectState(worker) !== "clear") return undefined
   const record = currentResult(parent, worker)
-  if (!record || !["completed", "partial", "failed"].includes(record.result.status) ||
+  if (!record || !workerReportMatches(tm, worker, record.result) || !["completed", "partial", "failed"].includes(record.result.status) ||
       !record.result.summary.trim() && !record.result.evidence.length && !record.result.artifacts.length) return undefined
   return record
 }
@@ -225,6 +256,7 @@ export async function assessSettledFleet(config: LlmConfig, objective: string, s
 type TickOptions = {
   active: Active
   send: (frame: any) => void
+  now?: () => number
   assess?: typeof assessSettledFleet
   collect: (parentId: string, workerId: string, current: () => boolean) => Promise<unknown>
 }
@@ -239,45 +271,90 @@ export async function reconcileFleetFollowup(tm: ThreadManager, opts: TickOption
     const current = () => same() && !opts.active(parent.id) && !peekNextRunCount(parent.id)
     if (!current()) continue
     const workers = new Map(ownedFleetWorkers(tm, parent).map(w => [w.id, w]))
-    const changed = followup.report ? [] : followup.pending.filter(id => {
+    const observed = (opts.now ?? Date.now)()
+    const failures = { ...followup.read_failures }
+    const candidates = followup.report ? [] : followup.pending.filter(id => {
       const w = workers.get(id)
-      return !w || !isCurrentPlannedWorker(tm, id) || !opts.active(id) && (!!w.last_run_ended_at || !!w.last_run_execution_id || !!w.paused)
+      if (!w || !isCurrentPlannedWorker(tm, id)) return true
+      if (opts.active(id) || !(w.last_run_ended_at || w.last_run_execution_id || w.paused)) return false
+      const retry = failures[id]
+      if (!retry || retry.epoch !== fleetWorkerEpoch(w)) return true
+      return retry.attempts < 3 && retry.retry_at <= observed
     })
-    const pending = followup.pending.filter(id => !changed.includes(id))
-    const kind: ReportKind | undefined = followup.report?.kind ??
-      (followup.mode === "wait" && !pending.length ? "final" : undefined)
-    if (!changed.length && !kind) continue
+    if (!candidates.length && !followup.report && !(followup.mode === "wait" && !followup.pending.length)) continue
     const currentWorker = (id: string) => {
       const worker = tm.get(id)
       return worker?.agent_role === "worker" && !worker.trashed_at && worker.parent_thread_id === parent.id &&
         worker.orchestrator_run_id === followup.run_id ? worker : undefined
     }
-    const epochs = new Map(changed.map(id => [id, fleetWorkerEpoch(workers.get(id))]))
-    const batchCurrent = () => current() && changed.every(id => !opts.active(id) && fleetWorkerEpoch(currentWorker(id)) === epochs.get(id))
-    for (const id of changed) {
-      if (!batchCurrent()) break
+    const versions = new Map(candidates.map(id => [id, fleetWorkerEpoch(workers.get(id))]))
+    const batchCurrent = () => current() && candidates.every(id => !opts.active(id) && fleetWorkerEpoch(currentWorker(id)) === versions.get(id))
+    const changed: string[] = []
+    const epochs = new Map<string, string>()
+    for (const id of candidates) {
+      if (!batchCurrent()) return
       const w = workers.get(id)
-      if (!w || !isCurrentPlannedWorker(tm, id) || w.paused || stopped.has(w.last_run_terminal ?? "") ||
-          w.last_run_execution_id !== w.last_run_settled_execution_id || currentResult(parent, w)) continue
-      try { await opts.collect(parent.id, id, batchCurrent) }
-      catch { logger.warn("fleet.followup_collect_failed", { thread_id: parent.id, worker_id: id }) }
+      if (w && workerEffectState(w) !== "check_external" && isCurrentPlannedWorker(tm, id) && !w.paused && !stopped.has(w.last_run_terminal ?? "") &&
+          w.last_run_execution_id === w.last_run_settled_execution_id) {
+        const receipt = () => {
+          const p = tm.get(parent.id), worker = currentWorker(id)
+          const record = p && worker && currentResult(p, worker)
+          return !!record && workerReportMatches(tm, worker!, record.result)
+        }
+        const replaced = !!followup.executions?.[id] && followup.executions[id] !== w.last_run_execution_id
+        let reason = replaced ? "COOPERATION_STALE_ATTEMPT" : "WORKER_HISTORY_UNAVAILABLE"
+        if (!replaced && !receipt()) {
+          try {
+            const outcome = await opts.collect(parent.id, id, batchCurrent) as { error_code?: string } | undefined
+            reason = outcome?.error_code ?? reason
+          } catch { logger.warn("fleet.followup_collect_failed", { thread_id: parent.id, worker_id: id }) }
+        }
+        if (!batchCurrent()) return
+        if (replaced || !receipt()) {
+          const epoch = versions.get(id)!
+          const old = failures[id]
+          const manual = ["COOPERATION_UNVERIFIED_HISTORY", "COOPERATION_STALE_ATTEMPT"].includes(reason)
+          const attempts = manual ? 3 : Math.min(3, (old?.epoch === epoch ? old.attempts : 0) + 1)
+          failures[id] = { epoch, attempts, retry_at: observed + 4_000 * 2 ** (attempts - 1), reason }
+          continue
+        }
+      }
+      delete failures[id]
+      changed.push(id)
+      epochs.set(id, versions.get(id)!)
     }
     if (!batchCurrent()) return
-    const states = fleetWorkerStates(tm, tm.get(parent.id), opts.active)
+    const pending = followup.pending.filter(id => !epochs.has(id))
+    const kind: ReportKind | undefined = followup.report?.kind ?? (followup.mode === "wait" && !pending.length ? "final" : undefined)
+    if (!changed.length && !kind) {
+      if (candidates.length) {
+        saveFollowup(tm, parent.id, followup, { ...followup, read_failures: failures })
+        return true
+      }
+      continue
+    }
+    const verifiedStates = () => fleetWorkerStates(tm, tm.get(parent.id), opts.active).map(row => {
+      const worker = tm.get(row.worker_id)
+      return row.result && worker && !workerReportMatches(tm, worker, row.result)
+        ? { ...row, result: undefined, status: "collection_unavailable" } : row
+    })
+    const states = verifiedStates()
     const revision = (rows: FleetState[]) => JSON.stringify(rows
-      .filter(row => !followup.report || row.result)
-      .map(row => [row.worker_id, row.execution_id, row.status, row.result?.source.version]))
+      .filter(row => !followup.report || row.result || row.external_effect_tools?.length)
+      .map(row => [row.worker_id, row.execution_id, row.status, row.external_effect_review_id, row.result?.source.version]))
     const assessedRevision = revision(states)
     const session = assessments.get(tm)?.get(parent.id)
     const event = followup.report?.id ?? [kind, [...epochs]]
     const noteId = `fleet-followup-${createHash("sha256").update(JSON.stringify([followup.run_id, followup.execution_id, event])).digest("hex").slice(0, 24)}`
-    const existing = tm.getMessages(parent.id).find(message => message.id === noteId)
+    const parentHistory = tm.readThreadHistory(parent.id)
+    if (!parentHistory.ok) continue
+    const existing = parentHistory.messages.find(message => message.id === noteId)
     let assessment: FleetAssessment | undefined
-    if (!existing && (kind || !followup.mode) && session?.followup === followup) {
+    if (!existing && !states.some(row => row.external_effect_tools?.length) && (kind || !followup.mode) && session?.followup === followup) {
       const controller = new AbortController()
       session.controller = controller
       try {
-        const objective = tm.getMessages(parent.id).reverse()
+        const objective = [...parentHistory.messages].reverse()
           .find(message => message.role === "user" && (!followup.objective_message_id || message.id === followup.objective_message_id))
           ?.content?.slice(0, 1800) ?? ""
         assessment = await (opts.assess ?? assessSettledFleet)(session.config, objective, states,
@@ -285,11 +362,11 @@ export async function reconcileFleetFollowup(tm: ThreadManager, opts: TickOption
       } catch { logger.warn("fleet.followup_assessment_failed", { thread_id: parent.id }) }
       finally { session.controller = undefined }
     }
-    if (!batchCurrent() || revision(fleetWorkerStates(tm, tm.get(parent.id), opts.active)) !== assessedRevision) return
+    if (!batchCurrent() || revision(verifiedStates()) !== assessedRevision) return
     const newStates = states.filter(row => epochs.has(row.worker_id))
     const checkpoint = fleetCheckpoint(kind ? states : newStates)
     const missing = changed.filter(id => !newStates.some(row => row.worker_id === id))
-    const fallback = pending.length ? "主对话判断（继续）\n等待仍在运行的子任务。" :
+    const fallback = states.some(row => row.status === "external_effect_unconfirmed") ? EXTERNAL_EFFECT_GUIDANCE : pending.length ? "主对话判断（继续）\n等待仍在运行的子任务。" :
       states.length && states.every(row => row.result?.status === "completed") ? "主对话判断（收尾）\n已收到各子任务的结果。" :
       "主对话判断（调整）\n已有结果可用，未完成项仍有缺口。需要补派时将请求确认。"
     const label = { continue: "继续", adjust: "调整", finish: "收尾" }
@@ -304,9 +381,10 @@ export async function reconcileFleetFollowup(tm: ThreadManager, opts: TickOption
       : !pending.length && followup.mode === "choose" ? "子任务已结束，可以选择生成报告。" : ""
     const content = [kind ? headings[kind] : "子任务进度更新", checkpoint,
       missing.length ? `已离开当前协作：${missing.join("、")}` : "", detail].filter(Boolean).join("\n\n")
+    if (!tm.readThreadHistory(parent.id).ok) continue
     const note = existing ?? tm.addMessage(parent.id, { id: noteId, thread_id: parent.id, role: "assistant", content })
     const offerId = kind === "final" ? undefined : followup.offer_id ?? (mergeReady ? randomUUID() : undefined)
-    const next = pending.length || offerId ? { ...followup, pending, offer_id: offerId, report: undefined } : null
+    const next = pending.length || offerId ? { ...followup, pending, read_failures: failures, offer_id: offerId, report: undefined } : null
     saveFollowup(tm, parent.id, followup, next)
     for (const id of new Set(followup.report ? [] : assessment?.release_worker_ids)) {
       if (!states.some(row => row.worker_id === id && row.result)) continue

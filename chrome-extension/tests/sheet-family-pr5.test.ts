@@ -95,10 +95,12 @@ test("PR-5 round-2: 摘要 modal migrated to SummarySheet on the shared BottomSh
   assert.match(chat, /onClose=\{\(\) => setSummaryOpen\(false\)\}/)
   const sheet = src("src/sidepanel/components/SummarySheet.tsx")
   assert.match(sheet, /ariaLabel="上下文工作记忆"/)
-  // Copy preserved verbatim (titles + redaction footer).
+  // The footer explains the request scope, default export and retained source.
   assert.match(sheet, /工作记忆（结构化 · 脱敏）/)
   assert.match(sheet, /压缩摘要（脱敏 · 仅供回顾）/)
-  assert.match(sheet, /工作记忆仅服务当前请求路径；不进入导出默认路径，也不跨会话注入。磁盘全文仍保留。/)
+  assert.match(sheet, /工作记忆供当前对话的模型请求使用/)
+  assert.match(sheet, /默认导出只包含会话记录/)
+  assert.match(sheet, /仍保留的原话/)
 })
 
 // ── Voice privacy sheet migration ────────────────────────────────────────────

@@ -81,3 +81,38 @@ test("capability probe has empty targets and cannot mutate; malformed probes are
   }
   assert.ok(tm.get("probe-keep"))
 })
+
+test("both empty-cleanup handlers preserve missing histories and the worker and owner needed to verify an external action", async () => {
+  const tm = new ThreadManager(), owner = tm.create("empty-effect-owner"), run = "cleanup-run"
+  tm.update(owner.id, { agent_role: "orchestrator", orchestrator_run_id: run })
+  const worker = (id: string, status: "check_external" | "history_unavailable") => {
+    const w = tm.create(id)
+    tm.update(w.id, { agent_role: "worker", parent_thread_id: owner.id, orchestrator_run_id: run, last_run_execution_id: "E" })
+    tm.setWorkerEffects(w.id, { thread_id: w.id, execution_id: "E", status,
+      calls: status === "check_external" ? [{ assistant_id: "A", call_id: "C", tool: "host_write" }] : [] })
+    return w.id
+  }
+  const held = worker("effect-pending", "check_external"), unknown = worker("history-unknown", "history_unavailable")
+  const missing = tm.create("missing-history").id
+  fs.unlinkSync(path.join(dir, "threads", held + ".json"))
+  fs.unlinkSync(path.join(dir, "threads", missing + ".json"))
+  const services = { threadManager: tm, skillEngine: {} as any, historyStore: {} as any }
+  const keep = [held, unknown, missing, owner.id]
+  const batchEmpty = tm.create("verified-batch-empty").id
+  const batch = await handleMessage({ type: "thread.batch_delete", thread_ids: [...keep, batchEmpty], mode: "hard", only_empty: true }, services)
+  assert.deepEqual(batch.ok, [batchEmpty])
+  assert.deepEqual(batch.failed.map((row: { reason: string }) => row.reason),
+    ["worker_effect_review", "worker_effect_review", "history_unavailable", "worker_effect_review"])
+  const autoEmpty = tm.create("verified-automatic-empty").id
+  const auto = await handleMessage({ type: "thread.cleanup_empty" }, services)
+  assert.ok(auto.deleted_ids.includes(autoEmpty))
+  for (const id of keep) {
+    assert.ok(tm.get(id))
+    assert.ok(!auto.deleted_ids.includes(id))
+  }
+  const { externalEffectDispatchState } = await import("../src/orchestrator/worker-external-effect")
+  assert.ok(externalEffectDispatchState(tm, owner.id).block)
+  const hard = await handleMessage({ type: "thread.batch_delete", thread_ids: [held], mode: "hard" }, services)
+  assert.deepEqual(hard.ok, [held])
+  assert.equal(tm.get(held), undefined)
+})

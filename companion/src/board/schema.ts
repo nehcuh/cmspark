@@ -140,6 +140,9 @@ export const MissionBoardSchema = z.object({
    * Handback message ids already folded (idempotency). Cap prevents unbounded growth.
    * Oldest entries drop when over cap (FIFO trim on write).
    */
+  applied_handback_receipts: z.array(z.object({
+    worker_id: z.string(), execution_id: z.string(), message_id: z.string(), fingerprint: z.string(),
+  })).max(500).optional(),
   applied_handback_message_ids: z.array(z.string().min(1)).max(500).optional().default([]),
   updated_at: z.string().min(1),
 })

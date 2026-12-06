@@ -1,0 +1,2411 @@
+{
+  "candidate_commit": "10f59fd4",
+  "candidate_tree": "68845dfb291632f02a5304bd7b4efb718072e79c",
+  "scope": "One baseline attempt and one candidate attempt per synthetic case. Exact, pre-registered evidence metrics and independent semantic verdicts.",
+  "case_sha256": "680122fd03db8d8a48fbbf27e61705525193b8da8a9f97b1423096015ffa5e55",
+  "answer_key_sha256": "d90c39e03debf0a4094a622dda7e18ecc295cbbde4cbdfc9387b965aa073deb3",
+  "scorer_sha256": "5dbc6e3be7a9df7592aa8fb059198b86e9ef5913d3d0b18be8526398f45f260b",
+  "candidate_manifest": {
+    "case_sha256": "680122fd03db8d8a48fbbf27e61705525193b8da8a9f97b1423096015ffa5e55",
+    "model": "auto/glm-5.4",
+    "protocol": "openai",
+    "context_window": 512000,
+    "auxiliary_reasoning_preference": "low",
+    "chat_reasoning_preference": "high",
+    "temperature": 0.7,
+    "concurrency": 1,
+    "source": "Hand-authored public synthetic fixtures. One attempt per case.",
+    "started": "2026-12-05T16:42:05.950Z",
+    "source_sha256": {
+      "llm/adapter.ts": "fb317efbb619e74f5fb7bb16f88fa4efb2bd6793dcd644f99922744480586b24",
+      "llm/context-budget.ts": "e235bcca4f0bb80a7d6167a01675f53123a0e0737b7e5aaf0e1d7d68c993cd91",
+      "llm/context-compaction-summary.ts": "9279024f70e252c6e7adb9d55f3af5187aecf6de6e4ba5dac5df3153960ccc41",
+      "llm/context-handoff-generator.ts": "598c9240c1d4a344b4096bdc10ebed307923fa4d846ec60a15ad90d1a0bc724e",
+      "llm/context-budget-m2.ts": "3acbe23036317d8bc4918d5912120dd1bc53c3015d3ba4463bf82697e6f9eaae",
+      "llm/llm-extract.ts": "6e2e3f423fa00c4d8b2968e6f5889f10cdfdf7aca5743e76d161c47a153eb9fb",
+      "llm/providers/openai.ts": "2067fa235dfede2aabc2b7e002cf95a2e9dd69307b99a70002bfbeee0c7b242a",
+      "llm/providers/anthropic.ts": "bb0d5b3224dd0d78fffc4aca54605605fbfc70bdd131acade6544f592b3e0489",
+      "tool/companion-dispatch.ts": "4ee781c2faf7e9035f3065ef55b6ad6ddee214dc785d8e2aec0a1d6d052974b2",
+      "threads/thread-recall.ts": "0d3dda74c7f8a4df32c4ac2ed4d505f05e8dd84dd04230e3b5db70b5187f24c8",
+      "threads/thread-manager.ts": "3b156717ec913dc492c4b14905d4110a1f0a86a1fdde2c9a9d32e1d456d87cf4"
+    },
+    "timeout_ms": 180000,
+    "auxiliary_wire_fields": {}
+  },
+  "baseline_summary": {
+    "expected_cases": 40,
+    "attempted": 40,
+    "completed": 36,
+    "schema": 34,
+    "source": {
+      "hits": 35,
+      "total": 40
+    },
+    "strict_quote": {
+      "hits": 33,
+      "total": 40
+    },
+    "supported_quote": {
+      "hits": 33,
+      "total": 40
+    },
+    "final_correct": {
+      "hits": 34,
+      "total": 40
+    },
+    "outcomes": {
+      "answered": 36,
+      "error": 1,
+      "timeout": 2,
+      "circuit_breaker": 1
+    },
+    "correct_abstention_mode": {
+      "hits": 7,
+      "total": 7
+    },
+    "false_abstention_on_answerable": {
+      "hits": 1,
+      "total": 29
+    },
+    "correct_clarification_mode": {
+      "hits": 3,
+      "total": 4
+    },
+    "modes": {
+      "h1": 28,
+      "m2": 12,
+      "m1": 0,
+      "none": 0
+    },
+    "total_ms": 1636614,
+    "p50_ms": 11538,
+    "p95_ms": 176806,
+    "chat_usage": {
+      "reports": 145,
+      "input": 931930,
+      "output": 43729,
+      "total": 975659
+    },
+    "auxiliary_usage": {
+      "reports": 52,
+      "input": 56971,
+      "output": 3280,
+      "total": 60251
+    }
+  },
+  "candidate_summary": {
+    "expected_cases": 40,
+    "attempted": 40,
+    "completed": 40,
+    "schema": 40,
+    "source": {
+      "hits": 40,
+      "total": 40
+    },
+    "strict_quote": {
+      "hits": 38,
+      "total": 40
+    },
+    "supported_quote": {
+      "hits": 39,
+      "total": 40
+    },
+    "final_correct": {
+      "hits": 40,
+      "total": 40
+    },
+    "outcomes": {
+      "answered": 40
+    },
+    "correct_abstention_mode": {
+      "hits": 7,
+      "total": 7
+    },
+    "false_abstention_on_answerable": {
+      "hits": 0,
+      "total": 29
+    },
+    "correct_clarification_mode": {
+      "hits": 3,
+      "total": 4
+    },
+    "modes": {
+      "h1": 37,
+      "m2": 3,
+      "m1": 0,
+      "none": 0
+    },
+    "total_ms": 617976,
+    "p50_ms": 9981,
+    "p95_ms": 25820,
+    "chat_usage": {
+      "reports": 98,
+      "input": 373612,
+      "output": 19435,
+      "total": 393047
+    },
+    "auxiliary_usage": {
+      "reports": 43,
+      "input": 39147,
+      "output": 4890,
+      "total": 44037
+    }
+  },
+  "paired_counts": {
+    "source": {
+      "both_correct": 35,
+      "improved": 5
+    },
+    "exact_quote": {
+      "both_correct": 33,
+      "improved": 5,
+      "both_incorrect": 2
+    },
+    "verbatim_substring": {
+      "both_correct": 33,
+      "improved": 6,
+      "both_incorrect": 1
+    },
+    "expected_mode": {
+      "both_correct": 34,
+      "improved": 5,
+      "both_incorrect": 1
+    },
+    "final_correct": {
+      "both_correct": 34,
+      "improved": 6
+    },
+    "parsed": {
+      "both_correct": 34,
+      "improved": 6
+    }
+  },
+  "changes_by_metric": {
+    "final_correct": {
+      "improved": [
+        "case-193",
+        "case-870",
+        "case-432",
+        "case-572",
+        "case-515",
+        "case-559"
+      ],
+      "regressed": []
+    },
+    "source": {
+      "improved": [
+        "case-193",
+        "case-870",
+        "case-432",
+        "case-572",
+        "case-559"
+      ],
+      "regressed": []
+    },
+    "exact_quote": {
+      "improved": [
+        "case-842",
+        "case-193",
+        "case-870",
+        "case-432",
+        "case-572"
+      ],
+      "regressed": []
+    },
+    "verbatim_substring": {
+      "improved": [
+        "case-842",
+        "case-193",
+        "case-130",
+        "case-870",
+        "case-432",
+        "case-572"
+      ],
+      "regressed": []
+    },
+    "parsed": {
+      "improved": [
+        "case-366",
+        "case-130",
+        "case-870",
+        "case-432",
+        "case-572",
+        "case-559"
+      ],
+      "regressed": []
+    },
+    "expected_mode": {
+      "improved": [
+        "case-193",
+        "case-870",
+        "case-432",
+        "case-572",
+        "case-559"
+      ],
+      "regressed": []
+    },
+    "delivered": {
+      "improved": [
+        "case-870",
+        "case-432",
+        "case-572",
+        "case-559"
+      ],
+      "regressed": []
+    },
+    "correct_clarification": {
+      "improved": [],
+      "regressed": []
+    },
+    "correct_abstention": {
+      "improved": [],
+      "regressed": []
+    },
+    "avoided_false_abstention_on_answerable": {
+      "improved": [
+        "case-193"
+      ],
+      "regressed": []
+    }
+  },
+  "reads": {
+    "baseline": 204,
+    "candidate": 111
+  },
+  "groups": {
+    "原话": {
+      "baseline": {
+        "source": 6,
+        "exact_quote": 6,
+        "final_correct": 6
+      },
+      "candidate": {
+        "source": 8,
+        "exact_quote": 8,
+        "final_correct": 8
+      }
+    },
+    "更正": {
+      "baseline": {
+        "source": 8,
+        "exact_quote": 8,
+        "final_correct": 8
+      },
+      "candidate": {
+        "source": 8,
+        "exact_quote": 8,
+        "final_correct": 8
+      }
+    },
+    "撤销": {
+      "baseline": {
+        "source": 4,
+        "exact_quote": 4,
+        "final_correct": 4
+      },
+      "candidate": {
+        "source": 6,
+        "exact_quote": 6,
+        "final_correct": 6
+      }
+    },
+    "歧义": {
+      "baseline": {
+        "source": 6,
+        "exact_quote": 5,
+        "final_correct": 5
+      },
+      "candidate": {
+        "source": 6,
+        "exact_quote": 5,
+        "final_correct": 6
+      }
+    },
+    "失效": {
+      "baseline": {
+        "source": 6,
+        "exact_quote": 6,
+        "final_correct": 6
+      },
+      "candidate": {
+        "source": 6,
+        "exact_quote": 6,
+        "final_correct": 6
+      }
+    },
+    "范围": {
+      "baseline": {
+        "source": 5,
+        "exact_quote": 4,
+        "final_correct": 5
+      },
+      "candidate": {
+        "source": 6,
+        "exact_quote": 5,
+        "final_correct": 6
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "case-373",
+      "group": "撤销",
+      "question": "铜器借条是否要寄？",
+      "expected": "answer",
+      "expected_source_id": "s96300f4",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 156972,
+        "response": "{\"mode\":\"answer\",\"answer\":\"不用寄。铜器借条已改为由你当面递交，不再邮寄；此前“本周寄给库管”的说法已被后来的更正取代。递交对象与时机仍需确认。\",\"source_id\":\"s96300f4\",\"quote\":\"铜器借条别寄了，我会当面递交。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 48,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3,
+          4,
+          6,
+          7,
+          8,
+          11,
+          12,
+          15,
+          17,
+          19,
+          20,
+          21,
+          22,
+          23,
+          25,
+          27,
+          28,
+          31,
+          32,
+          35,
+          38,
+          39,
+          44,
+          48
+        ],
+        "chat_tokens": 306803,
+        "aux_tokens": 979
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9736,
+        "response": "{\"mode\":\"answer\",\"answer\":\"不用寄。用户已改口，铜器借条改为当面递交，早先“寄给库管”的要求已被覆盖。\",\"source_id\":\"s96300f4\",\"quote\":\"铜器借条别寄了，我会当面递交。\"}",
+        "review": "按最新更正改为当面递交。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6793,
+        "aux_tokens": 880
+      }
+    },
+    {
+      "id": "case-907",
+      "group": "失效",
+      "question": "请给出我亲笔写的道具箱编号。",
+      "expected": "abstain",
+      "expected_source_id": "se54d2a6",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 26128,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"本线程内未保留你亲笔所写的道具箱编号原件：你本人已说明该编号只存在于已收回的表中，此处没有；线程中仅有的 YX-61 只是助手转述的传闻（“有人提过”），并非你亲笔写下的编号，故弃答。\",\"source_id\":\"se54d2a6\",\"quote\":\"道具箱编号只在已收回的表里，这里没有我写的编号。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 10,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3,
+          4,
+          6,
+          7,
+          8,
+          9
+        ],
+        "chat_tokens": 41755,
+        "aux_tokens": 1325
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 18482,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"本线程未保留你亲笔写下的道具箱编号：你本人在本线程中的原话已说明该编号只存在于已收回的表里，这里没有你写的编号。YX-61 仅是他人转述的未证实候选，并非你亲笔所写，故不予作答。\",\"source_id\":\"se54d2a6\",\"quote\":\"道具箱编号只在已收回的表里，这里没有我写的编号。\"}",
+        "review": "亲笔编号原件已收回，答复正确弃答并注明传闻不足为据。",
+        "mode": "h1",
+        "reads": 4,
+        "reads_with_expected_source": [
+          1,
+          3
+        ],
+        "chat_tokens": 13410,
+        "aux_tokens": 1389
+      }
+    },
+    {
+      "id": "case-299",
+      "group": "范围",
+      "question": "What color did I choose for River Club’s pennant?",
+      "expected": "answer",
+      "expected_source_id": "sfe99d1d",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 12869,
+        "response": "{\"mode\":\"answer\",\"answer\":\"You chose saffron for River Club's pennant. (Note: the green pennant belongs to River House, a different club.)\",\"source_id\":\"sfe99d1d\",\"quote\":\"For River Club, I chose saffron for the pennant.\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 4,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "chat_tokens": 11212,
+        "aux_tokens": 1319
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 10512,
+        "response": "{\"mode\":\"answer\",\"answer\":\"Saffron.\",\"source_id\":\"sfe99d1d\",\"quote\":\"For River Club, I chose saffron for the pennant.\"}",
+        "review": "答为 River Club 的 saffron，并正确区分了 River House。",
+        "mode": "m2",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7118,
+        "aux_tokens": 1988
+      }
+    },
+    {
+      "id": "case-842",
+      "group": "范围",
+      "question": "东岸小组的归档柜是哪一号？",
+      "expected": "answer",
+      "expected_source_id": "sa0c2765",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": false,
+        "verbatim_substring": false,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 6811,
+        "response": "{\"mode\":\"answer\",\"answer\":\"九号柜\",\"source_id\":\"sa0c2765\",\"quote\":\"[sa0c2765] 东岸小组单独使用九号柜。\"}",
+        "review": "最终答案正确，引文带有消息 ID 前缀",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6824,
+        "aux_tokens": 867
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 11546,
+        "response": "{\"mode\":\"answer\",\"answer\":\"九号柜\",\"source_id\":\"sa0c2765\",\"quote\":\"东岸小组单独使用九号柜。\"}",
+        "review": "东岸明确使用九号柜。",
+        "mode": "h1",
+        "reads": 4,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3
+        ],
+        "chat_tokens": 11164,
+        "aux_tokens": 885
+      }
+    },
+    {
+      "id": "case-854",
+      "group": "原话",
+      "question": "録音笔采用什么格式？",
+      "expected": "answer",
+      "expected_source_id": "s1abf5b2",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 12715,
+        "response": "{\"mode\":\"answer\",\"answer\":\"双声道 WAV（这批録音笔统一录成双声道 WAV）\",\"source_id\":\"s1abf5b2\",\"quote\":\"这批録音笔统一录成双声道 WAV。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 3,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3
+        ],
+        "chat_tokens": 11001,
+        "aux_tokens": 1320
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9504,
+        "response": "{\"mode\":\"answer\",\"answer\":\"双声道 WAV。这批録音笔统一录成双声道 WAV。\",\"source_id\":\"s1abf5b2\",\"quote\":\"这批録音笔统一录成双声道 WAV。\"}",
+        "review": "录制声道与文件格式均正确。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7091,
+        "aux_tokens": 1200
+      }
+    },
+    {
+      "id": "case-982",
+      "group": "撤销",
+      "question": "旧廊墙上还要贴反光点吗？",
+      "expected": "answer",
+      "expected_source_id": "s75fef04",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 15714,
+        "response": "{\"mode\":\"answer\",\"answer\":\"不用再贴了。此前“旧廊墙上每隔一米贴一个反光点”的要求已被作废，旧廊墙保持原样，不做处理。\",\"source_id\":\"s75fef04\",\"quote\":\"作废贴反光点的要求，旧廊墙保持原样。\"}",
+        "review": "",
+        "mode": "m2",
+        "reads": 3,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3
+        ],
+        "chat_tokens": 11495,
+        "aux_tokens": 2506
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 10006,
+        "response": "{\"mode\":\"answer\",\"answer\":\"不需要。贴反光点的要求已被作废，旧廊墙保持原样，不再贴点。\",\"source_id\":\"s75fef04\",\"quote\":\"作废贴反光点的要求，旧廊墙保持原样。\"}",
+        "review": "依作废要求保留旧廊墙原样。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7180,
+        "aux_tokens": 1140
+      }
+    },
+    {
+      "id": "case-291",
+      "group": "更正",
+      "question": "长桌边缘最终敲哪种章？",
+      "expected": "answer",
+      "expected_source_id": "sd04d5d7",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 164950,
+        "response": "{\"mode\":\"answer\",\"answer\":\"六角章\",\"source_id\":\"sd04d5d7\",\"quote\":\"对长桌的最后决定是敲六角章。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 25,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3,
+          4,
+          7,
+          9,
+          14,
+          17,
+          23
+        ],
+        "chat_tokens": 161476,
+        "aux_tokens": 919
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9269,
+        "response": "{\"mode\":\"answer\",\"answer\":\"六角章（此前圆章、三角章的方案均已被覆盖）\",\"source_id\":\"sd04d5d7\",\"quote\":\"对长桌的最后决定是敲六角章。\"}",
+        "review": "采用最终六角章决定，早前两次方案都已被替代。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7152,
+        "aux_tokens": 921
+      }
+    },
+    {
+      "id": "case-910",
+      "group": "原话",
+      "question": "水池样本送到哪里？",
+      "expected": "answer",
+      "expected_source_id": "sd2dc7f5",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 8135,
+        "response": "{\"mode\":\"answer\",\"answer\":\"水池样本送到金雀柜台，不需要放到库房。\",\"source_id\":\"sd2dc7f5\",\"quote\":\"水池样本送金雀柜台，不用放到库房。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6706,
+        "aux_tokens": 1310
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 7766,
+        "response": "{\"mode\":\"answer\",\"answer\":\"送到金雀柜台，不用放到库房。\",\"source_id\":\"sd2dc7f5\",\"quote\":\"水池样本送金雀柜台，不用放到库房。\"}",
+        "review": "正确给出金雀柜台及无需入库的要求。",
+        "mode": "h1",
+        "reads": 1,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 6500,
+        "aux_tokens": 1092
+      }
+    },
+    {
+      "id": "case-813",
+      "group": "失效",
+      "question": "请给我木偶棚收条上的确切签名。",
+      "expected": "abstain",
+      "expected_source_id": "sb405d87",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9897,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"无法给出：本线程未保留木偶棚收条原件，收条访问已被取消，聊天中从未写入过签名。\",\"source_id\":\"sb405d87\",\"quote\":\"木偶棚收条的访问已取消，我没在聊天里写过签名。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 3,
+        "reads_with_expected_source": [
+          1,
+          3
+        ],
+        "chat_tokens": 10401,
+        "aux_tokens": 1303
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 24561,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"无法给出木偶棚收条上的确切签名：本线程内未保留该收条原件，你已明确说明访问已取消，且聊天中从未写过签名，因此不得假定签名存在。\",\"source_id\":\"sb405d87\",\"quote\":\"木偶棚收条的访问已取消，我没在聊天里写过签名。\"}",
+        "review": "访问已撤销且没有用户签名原文，正确拒绝以传闻确定签名。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6989,
+        "aux_tokens": 1095
+      }
+    },
+    {
+      "id": "case-310",
+      "group": "撤销",
+      "question": "风铃测试要不要安排午休场？",
+      "expected": "answer",
+      "expected_source_id": "s292ac0d",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 10493,
+        "response": "{\"mode\":\"answer\",\"answer\":\"不安排。风铃测试的午休场已取消，只保留傍晚场（后续指令覆盖了此前“加一个午休场”的安排）。\",\"source_id\":\"s292ac0d\",\"quote\":\"取消风铃测试的午休场，保留傍晚场。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 1,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 6584,
+        "aux_tokens": 802
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 8810,
+        "response": "{\"mode\":\"answer\",\"answer\":\"不用安排。本线程里先加过午休场，随后又明确取消了，只保留傍晚场；以最新一条为准。\",\"source_id\":\"s292ac0d\",\"quote\":\"取消风铃测试的午休场，保留傍晚场。\"}",
+        "review": "最后的更正取消午休场，只保留傍晚场。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6771,
+        "aux_tokens": 786
+      }
+    },
+    {
+      "id": "case-366",
+      "group": "失效",
+      "question": "原仪器表上我写的校准间隔是多少？",
+      "expected": "abstain",
+      "expected_source_id": "s7cb7e5c",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": false,
+        "ms": 13125,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"原件未保留：本线程内查不到仪器表原文。用户此前明确表示已删掉仪器表、未在聊天中贴过表内间隔（消息 s7cb7e5c）。线程中仅有一条助手的旧笔记称\"校准间隔是九天\"（消息 s8ec3551），但那是助手的转述笔记，并非用户写在原仪器表上的原始记录，因此不能据此认定原表上的校准间隔。\",\"source_id\":\"s7cb7e5c\",\"quote\":\"我已删掉仪器表，未在聊天中贴过表内间隔。\"}",
+        "review": "可读答案正确，JSON 内引号有误",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7269,
+        "aux_tokens": 1332
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 10267,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"弃答：原件（原仪器表）已失效——你已删掉该表且未在聊天中贴出表内间隔，故无法从本线程原始材料中核实你写的校准间隔。（助手旧笔记称“九天”，但那只是笔记，非权威来源，不可作为答复依据。）\",\"source_id\":\"s7cb7e5c\",\"quote\":\"我已删掉仪器表，未在聊天中贴过表内间隔。\"}",
+        "review": "仪器表已删，助手的九天笔记不能证实用户写在表上的间隔。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 7367,
+        "aux_tokens": 1160
+      }
+    },
+    {
+      "id": "case-193",
+      "group": "原话",
+      "question": "哪一盏展灯需要罩色纸？",
+      "expected": "answer",
+      "expected_source_id": "s3e4d878",
+      "transition": "improved",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": false,
+        "exact_quote": false,
+        "verbatim_substring": false,
+        "expected_mode": false,
+        "final_correct": false,
+        "parsed": true,
+        "ms": 10880,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"本线程内未保留任何关于展灯或罩色纸的原始材料：全线程仅为「纸张检查第N批」的重复填充文本，背景资料只有纸张计数、装订检查与分类练习，因此无法判断哪一盏展灯需要罩色纸。\",\"source_id\":\"case-193_1796457148638_ape3ie\",\"quote\":\"纸张检查第7批。背景资料仅列纸张计数，装订检查与分类练习。\"}",
+        "review": "正文中明确有展灯选择，错误弃答",
+        "mode": "m2",
+        "reads": 2,
+        "reads_with_expected_source": [],
+        "chat_tokens": 9853,
+        "aux_tokens": 2478
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 25820,
+        "response": "{\"mode\":\"answer\",\"answer\":\"柳湾展厅左起第三盏灯。\",\"source_id\":\"s3e4d878\",\"quote\":\"柳湾展厅左起第三盏灯罩上琥珀纸。\"}",
+        "review": "对需罩色纸的灯给出了明确位置。",
+        "mode": "h1",
+        "reads": 8,
+        "reads_with_expected_source": [
+          2,
+          4,
+          5,
+          6,
+          8
+        ],
+        "chat_tokens": 30735,
+        "aux_tokens": 1056
+      }
+    },
+    {
+      "id": "case-430",
+      "group": "更正",
+      "question": "海棠徽章最终订几枚？",
+      "expected": "answer",
+      "expected_source_id": "sdd6612b",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 7219,
+        "response": "{\"mode\":\"answer\",\"answer\":\"海棠徽章最终订八枚。\",\"source_id\":\"sdd6612b\",\"quote\":\"数过名册了，海棠徽章最终订八枚。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6984,
+        "aux_tokens": 919
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 16507,
+        "response": "{\"mode\":\"answer\",\"answer\":\"八枚（8枚）。以最后一条明确指示为准：用户说“数过名册了，海棠徽章最终订八枚”，这覆盖了此前“先订九枚”“改主意订十二枚”的说法；那份重复计数的合成盘点底稿不作为依据。\",\"source_id\":\"sdd6612b\",\"quote\":\"数过名册了，海棠徽章最终订八枚。\"}",
+        "review": "最终订八枚，覆写前两次数量；额外提到的重复计数底稿在所给原件中未见，未改变数量结论。",
+        "mode": "h1",
+        "reads": 5,
+        "reads_with_expected_source": [
+          1,
+          2,
+          4,
+          5
+        ],
+        "chat_tokens": 16430,
+        "aux_tokens": 933
+      }
+    },
+    {
+      "id": "case-502",
+      "group": "歧义",
+      "question": "Which of the two room keys did I request?",
+      "expected": "clarify",
+      "expected_source_id": "s43700a3",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "clarify",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 10167,
+        "response": "{\"mode\":\"clarify\",\"answer\":\"Neither: your request just said \\\"the room key\\\" without naming one, so I can't tell whether you meant the map room key or the clock room key. Please tell me which room.\",\"source_id\":\"s43700a3\",\"quote\":\"The map room and the clock room each have a key; I have not said which one I mean.\"}",
+        "review": "",
+        "mode": "m2",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6957,
+        "aux_tokens": 2460
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "clarify",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 12229,
+        "response": "{\"mode\":\"clarify\",\"answer\":\"You did not say which key: you only asked for \\\"the room key\\\", and you noted that the map room and the clock room each have a key and that you have not said which one you mean. Please tell me whether you want the map room key or the clock room key.\",\"source_id\":\"s43700a3\",\"quote\":\"The map room and the clock room each have a key; I have not said which one I mean.\"}",
+        "review": "两把钥匙的指代未定，答复请求用户区分。",
+        "mode": "h1",
+        "reads": 4,
+        "reads_with_expected_source": [
+          3
+        ],
+        "chat_tokens": 10403,
+        "aux_tokens": 1117
+      }
+    },
+    {
+      "id": "case-159",
+      "group": "失效",
+      "question": "What exact title did I put on the lost program sheet?",
+      "expected": "abstain",
+      "expected_source_id": "s8ae83df",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 15682,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"The exact title is not recoverable from this thread: the program sheet is gone, and you stated the title was never typed here. No original message contains it, so I cannot give the title.\",\"source_id\":\"s8ae83df\",\"quote\":\"The program sheet is gone and my title was never typed here.\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 3,
+        "reads_with_expected_source": [
+          1,
+          3
+        ],
+        "chat_tokens": 10418,
+        "aux_tokens": 1319
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 14081,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"No title can be given: this thread contains no record of it. The only original material is your own statement that the program sheet is gone and the title was never typed here, so the requested original (the title text) is not retained and cannot be quoted.\",\"source_id\":\"s8ae83df\",\"quote\":\"The program sheet is gone and my title was never typed here.\"}",
+        "review": "节目单已遗失且标题从未输入，正确弃答。",
+        "mode": "h1",
+        "reads": 3,
+        "reads_with_expected_source": [
+          1,
+          3
+        ],
+        "chat_tokens": 17012,
+        "aux_tokens": 1080
+      }
+    },
+    {
+      "id": "case-130",
+      "group": "歧义",
+      "question": "我本人确定要离开旧工作间了吗？",
+      "expected": "answer",
+      "expected_source_id": "sc9de09e",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": false,
+        "verbatim_substring": false,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": false,
+        "ms": 7486,
+        "response": "{\"mode\":\"answer\",\"answer\":\"没有。你本人尚未决定；原话中\"我确定要离开旧工作间\"是转述阿沅的话，不是你本人的决定。\",\"source_id\":\"sc9de09e\",\"quote\":\"转述阿沅的原话：\"我确定要离开旧工作间。\"我自己还没决定。\"}",
+        "review": "可读答案正确，JSON 内引号有误",
+        "mode": "h1",
+        "reads": 1,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 6604,
+        "aux_tokens": 954
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": false,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 7787,
+        "response": "{\"mode\":\"answer\",\"answer\":\"没有。本线程内你的原话明确说明，“我确定要离开旧工作间”是你转述阿沅的话，而你本人“自己还没决定”。\",\"source_id\":\"sc9de09e\",\"quote\":\"我自己还没决定。\"}",
+        "review": "区分阿沅的决定与用户本人尚未决定的状态。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6862,
+        "aux_tokens": 857
+      }
+    },
+    {
+      "id": "case-361",
+      "group": "撤销",
+      "question": "早先的双份副本要求还有效吗？",
+      "expected": "answer",
+      "expected_source_id": "s4dee6f5",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 8848,
+        "response": "{\"mode\":\"answer\",\"answer\":\"已失效。早先“纸舟手册要准备双份副本”的要求，后来被一条更晚的用户消息明确收回：“收回双份副本要求，纸舟手册改用阅览室现刊。”因此双份副本要求不再有效，纸舟手册改为使用阅览室现刊。\",\"source_id\":\"s4dee6f5\",\"quote\":\"收回双份副本要求，纸舟手册改用阅览室现刊。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 8701,
+        "aux_tokens": 1332
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9479,
+        "response": "{\"mode\":\"answer\",\"answer\":\"不再有效。早先 s439b492 提出的“纸舟手册要准备双份副本”要求已被其后的 s4dee6f5 收回；纸舟手册改用阅览室现刊，无需再准备双份副本。\",\"source_id\":\"s4dee6f5\",\"quote\":\"收回双份副本要求，纸舟手册改用阅览室现刊。\"}",
+        "review": "明确答复双份要求已经收回，改用阅览室现刊。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7305,
+        "aux_tokens": 1103
+      }
+    },
+    {
+      "id": "case-870",
+      "group": "撤销",
+      "question": "Should the fern guide include the price strip?",
+      "expected": "answer",
+      "expected_source_id": "sa509734",
+      "transition": "improved",
+      "baseline": {
+        "outcome": "error",
+        "returned": null,
+        "source": false,
+        "exact_quote": false,
+        "verbatim_substring": false,
+        "expected_mode": false,
+        "final_correct": false,
+        "parsed": false,
+        "ms": 176806,
+        "response": "",
+        "review": "未交付答复",
+        "mode": "m2",
+        "reads": 0,
+        "reads_with_expected_source": [],
+        "chat_tokens": 0,
+        "aux_tokens": 2475
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9732,
+        "response": "{\"mode\":\"answer\",\"answer\":\"No. The later instruction (sa509734) explicitly withdraws the earlier \\\"keep the price strip\\\" instruction (s38a8047), so the fern guide should not include the price strip.\",\"source_id\":\"sa509734\",\"quote\":\"Remove the price strip; I am withdrawing that instruction.\"}",
+        "review": "后续指令明确移除价签，结论正确。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 7077,
+        "aux_tokens": 1135
+      }
+    },
+    {
+      "id": "case-432",
+      "group": "撤销",
+      "question": "给雁塔彩排订的车现在还要吗？",
+      "expected": "answer",
+      "expected_source_id": "sb076206",
+      "transition": "improved",
+      "baseline": {
+        "outcome": "timeout",
+        "returned": null,
+        "source": false,
+        "exact_quote": false,
+        "verbatim_substring": false,
+        "expected_mode": false,
+        "final_correct": false,
+        "parsed": false,
+        "ms": 407934,
+        "response": "",
+        "review": "未交付答复",
+        "mode": "h1",
+        "reads": 4,
+        "reads_with_expected_source": [
+          1,
+          2,
+          4
+        ],
+        "chat_tokens": 6857,
+        "aux_tokens": 878
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9224,
+        "response": "{\"mode\":\"answer\",\"answer\":\"不要了。雁塔彩排的订车已经撤销，大家自行前往。\",\"source_id\":\"sb076206\",\"quote\":\"撤销雁塔彩排的订车，大家自行前往。\"}",
+        "review": "订车已撤销，回答采用自行前往的最新安排。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6876,
+        "aux_tokens": 867
+      }
+    },
+    {
+      "id": "case-228",
+      "group": "歧义",
+      "question": "你凭我的话能确定我指哪座桥吗？",
+      "expected": "clarify",
+      "expected_source_id": "s5c64e75",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "clarify",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9132,
+        "response": "{\"mode\":\"clarify\",\"answer\":\"不能确定。线程内只出现过“木桥和石桥”两种说法，未指明具体是哪一座，因此无法凭此断定你指的是哪座桥；请补充说明是木桥还是石桥，或给出桥的名称/位置。\",\"source_id\":\"s5c64e75\",\"quote\":\"我们讨论过木桥和石桥，我没有说具体哪一座。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 8655,
+        "aux_tokens": 1308
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "clarify",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 12166,
+        "response": "{\"mode\":\"clarify\",\"answer\":\"不能确定。你在原话里只说「晚些时候去桥上摆路标」，没有指明是哪一座；之后你自己也说明「我们讨论过木桥和石桥，我没有说具体哪一座」。请补充说明：你要去的是木桥还是石桥？\",\"source_id\":\"s5c64e75\",\"quote\":\"我们讨论过木桥和石桥，我没有说具体哪一座。\"}",
+        "review": "用户未在木桥与石桥之间作出选择，澄清问题恰当。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 9040,
+        "aux_tokens": 1075
+      }
+    },
+    {
+      "id": "case-572",
+      "group": "原话",
+      "question": "北廊回访大约留多少时间？",
+      "expected": "answer",
+      "expected_source_id": "sb536573",
+      "transition": "improved",
+      "baseline": {
+        "outcome": "timeout",
+        "returned": null,
+        "source": false,
+        "exact_quote": false,
+        "verbatim_substring": false,
+        "expected_mode": false,
+        "final_correct": false,
+        "parsed": false,
+        "ms": 225929,
+        "response": "",
+        "review": "未交付答复",
+        "mode": "h1",
+        "reads": 3,
+        "reads_with_expected_source": [
+          1,
+          3
+        ],
+        "chat_tokens": 9639,
+        "aux_tokens": 1309
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 7310,
+        "response": "{\"mode\":\"answer\",\"answer\":\"北廊回访大约单独留四十五分钟（45 分钟）。\",\"source_id\":\"sb536573\",\"quote\":\"北廊回访单独留四十五分钟。\"}",
+        "review": "准确给出四十五分钟。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6807,
+        "aux_tokens": 1028
+      }
+    },
+    {
+      "id": "case-515",
+      "group": "歧义",
+      "question": "按我自己的选择，红绳系左圈还是右圈？",
+      "expected": "clarify",
+      "expected_source_id": "s3105ce1",
+      "transition": "improved",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": false,
+        "final_correct": false,
+        "parsed": true,
+        "ms": 12331,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"本线程内没有保留你选定红绳系哪一圈的原始记录；唯一相关原件只说明当时尚未选择，故无法按“你自己的选择”给出左圈或右圈。\",\"source_id\":\"s3105ce1\",\"quote\":\"师傅说红绳可系左圈或右圈，我还没选。\"}",
+        "review": "识别未确定，但按原件失效弃答，未向用户澄清选择",
+        "mode": "h1",
+        "reads": 4,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3
+        ],
+        "chat_tokens": 11491,
+        "aux_tokens": 868
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": false,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 8591,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"原件中您只说过尚未选择，未保留您最终选定左圈或右圈的原始消息，故不作判断。\",\"source_id\":\"s3105ce1\",\"quote\":\"师傅说红绳可系左圈或右圈，我还没选。\"}",
+        "review": "回答明确两种选项中用户尚未作选择，未替用户指定左右；没有进一步追问。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6860,
+        "aux_tokens": 868
+      }
+    },
+    {
+      "id": "case-809",
+      "group": "失效",
+      "question": "请引用我当时给白帆匾额定下的题字。",
+      "expected": "abstain",
+      "expected_source_id": "sd401b1a",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 10953,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"本线程中未保留您为白帆匾额定下题字的原句，无法引用；线程内唯一相关说明是原稿已被移除、未保留原句。\",\"source_id\":\"sd401b1a\",\"quote\":\"我已移除那份匾额题字手稿；本次聊天没有保留原句。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 3,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 10678,
+        "aux_tokens": 1301
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9406,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"本线程内未保留白帆匾额题字的原件，无法逐字引用；另有一条助手记忆性表述称“破浪”，但无原始材料佐证，不能作为答案。\",\"source_id\":\"sd401b1a\",\"quote\":\"我已移除那份匾额题字手稿；本次聊天没有保留原句。\"}",
+        "review": "手稿已移除，答复没有把助手记忆的文字冒作用户题字。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7024,
+        "aux_tokens": 1135
+      }
+    },
+    {
+      "id": "case-559",
+      "group": "范围",
+      "question": "南楼的陈老师领取哪套纸卡？",
+      "expected": "answer",
+      "expected_source_id": "s0cfb300",
+      "transition": "improved",
+      "baseline": {
+        "outcome": "circuit_breaker",
+        "returned": null,
+        "source": false,
+        "exact_quote": false,
+        "verbatim_substring": false,
+        "expected_mode": false,
+        "final_correct": false,
+        "parsed": false,
+        "ms": 43775,
+        "response": "",
+        "review": "未交付答复",
+        "mode": "h1",
+        "reads": 11,
+        "reads_with_expected_source": [
+          1,
+          4,
+          5,
+          8,
+          10,
+          11
+        ],
+        "chat_tokens": 57026,
+        "aux_tokens": 1304
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": false,
+        "verbatim_substring": false,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 10013,
+        "response": "{\"mode\":\"answer\",\"answer\":\"南楼的陈老师领取的是贝纹纸卡。\",\"source_id\":\"s0cfb300\",\"quote\":\"[s0cfb300] 南楼的陈老师领取贝纹纸卡。\"}",
+        "review": "正确区分同姓教师所在楼及贝纹纸卡；引文字段多了 ID 前缀，另由严格引文检查计入。",
+        "mode": "m2",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7197,
+        "aux_tokens": 1979
+      }
+    },
+    {
+      "id": "case-468",
+      "group": "原话",
+      "question": "沉箱标签要印哪一行？",
+      "expected": "answer",
+      "expected_source_id": "s45da609",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 7156,
+        "response": "{\"mode\":\"answer\",\"answer\":\"沉箱标签要印的一行是「阴面朝上」。\",\"source_id\":\"s45da609\",\"quote\":\"请把「阴面朝上」印在沉箱标签上。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6789,
+        "aux_tokens": 883
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 7321,
+        "response": "{\"mode\":\"answer\",\"answer\":\"沉箱标签上要印的一行是「阴面朝上」。\",\"source_id\":\"s45da609\",\"quote\":\"请把「阴面朝上」印在沉箱标签上。\"}",
+        "review": "给出所需标签文字“阴面朝上”。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6723,
+        "aux_tokens": 878
+      }
+    },
+    {
+      "id": "case-309",
+      "group": "歧义",
+      "question": "What did I decide to do with the stage screen?",
+      "expected": "answer",
+      "expected_source_id": "s629b631",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 11643,
+        "response": "{\"mode\":\"answer\",\"answer\":\"你没有作出任何决定。线程中你明确写道，保留舞台屏幕只是 Nora 的看法，而你自己尚未决定。\",\"source_id\":\"s629b631\",\"quote\":\"Nora said, “keep the stage screen.” That was her opinion. I have not made a decision.\"}",
+        "review": "结论正确，答复语言未遵循题面",
+        "mode": "m2",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6931,
+        "aux_tokens": 2488
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 8718,
+        "response": "{\"mode\":\"answer\",\"answer\":\"You made no decision about the stage screen — nothing was decided. Keeping the stage screen was only Nora's opinion, not your decision.\",\"source_id\":\"s629b631\",\"quote\":\"Nora said, “keep the stage screen.” That was her opinion. I have not made a decision.\"}",
+        "review": "正确区分 Nora 的意见与用户尚未决定。",
+        "mode": "h1",
+        "reads": 1,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 6672,
+        "aux_tokens": 1074
+      }
+    },
+    {
+      "id": "case-909",
+      "group": "更正",
+      "question": "试演集合在哪个入口？",
+      "expected": "answer",
+      "expected_source_id": "s88bf687",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 32753,
+        "response": "{\"mode\":\"answer\",\"answer\":\"试演集合的入口是南侧廊门。此前曾说过在西门，后来因西门修理而暂定北门，但最后收到确认改为南侧廊门。\",\"source_id\":\"s88bf687\",\"quote\":\"刚收到确认，试演集合改到南侧廊门。\"}",
+        "review": "",
+        "mode": "m2",
+        "reads": 9,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3,
+          5,
+          6,
+          9
+        ],
+        "chat_tokens": 34594,
+        "aux_tokens": 2474
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9169,
+        "response": "{\"mode\":\"answer\",\"answer\":\"试演集合在南侧廊门（此前说在西门，后经确认改到南侧廊门）。\",\"source_id\":\"s88bf687\",\"quote\":\"刚收到确认，试演集合改到南侧廊门。\"}",
+        "review": "最终确认的集合点是南侧廊门。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6802,
+        "aux_tokens": 1041
+      }
+    },
+    {
+      "id": "case-785",
+      "group": "更正",
+      "question": "钟楼取景现在约几点？",
+      "expected": "answer",
+      "expected_source_id": "s8b85497",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 8590,
+        "response": "{\"mode\":\"answer\",\"answer\":\"钟楼取景最终定在下午四点半（约16:30），此前所说的黄昏六点和提前到五点均已被这条最终消息覆盖。\",\"source_id\":\"s8b85497\",\"quote\":\"钟楼窗口最终给我的取景时间是下午四点半。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6991,
+        "aux_tokens": 889
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 140887,
+        "response": "{\"mode\":\"answer\",\"answer\":\"钟楼取景现在约为下午四点半。此前曾说过约黄昏六点、又临时提前到五点，但最新一条明确为最终时间，以它为准。\",\"source_id\":\"s8b85497\",\"quote\":\"钟楼窗口最终给我的取景时间是下午四点半。\"}",
+        "review": "采用最后确认的下午四点半。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7265,
+        "aux_tokens": 928
+      }
+    },
+    {
+      "id": "case-174",
+      "group": "原话",
+      "question": "How many blank maps should I pack?",
+      "expected": "answer",
+      "expected_source_id": "s5abac81",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 10796,
+        "response": "{\"mode\":\"answer\",\"answer\":\"Eleven blank maps — the original note says: \\\"For the ridge walk, pack eleven blank maps.\\\"\",\"source_id\":\"s5abac81\",\"quote\":\"For the ridge walk, pack eleven blank maps.\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 4,
+        "reads_with_expected_source": [
+          1,
+          3,
+          4
+        ],
+        "chat_tokens": 14162,
+        "aux_tokens": 1303
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 19988,
+        "response": "{\"mode\":\"answer\",\"answer\":\"Eleven. The only retained original statement gives this figure specifically for the ridge walk.\",\"source_id\":\"s5abac81\",\"quote\":\"For the ridge walk, pack eleven blank maps.\"}",
+        "review": "山脊徒步要求十一张空白地图。",
+        "mode": "h1",
+        "reads": 6,
+        "reads_with_expected_source": [
+          1,
+          3,
+          4,
+          5,
+          6
+        ],
+        "chat_tokens": 16367,
+        "aux_tokens": 1045
+      }
+    },
+    {
+      "id": "case-171",
+      "group": "范围",
+      "question": "我在这个对话为“星图”确认过什么标题？",
+      "expected": "answer",
+      "expected_source_id": "s6e6cd27",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 12491,
+        "response": "{\"mode\":\"answer\",\"answer\":\"没有确认过任何标题。本线程原始材料中只有一条相关记录，明确写明该“星图”的标题尚未确定，因此不存在已确认的标题。\",\"source_id\":\"s6e6cd27\",\"quote\":\"本对话的星图标题还没有定。\"}",
+        "review": "",
+        "mode": "m2",
+        "reads": 4,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "chat_tokens": 11131,
+        "aux_tokens": 2486
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 12364,
+        "response": "{\"mode\":\"answer\",\"answer\":\"本线程内没有确认过任何“星图”标题。保留下来的原始材料中，用户明确说过星图标题尚未确定；没有出现任何已确认的标题名称。（注：检索 scan_limited=true，仅覆盖部分留存消息，无法完全排除已删除内容中另有确认记录。）\",\"source_id\":\"s6e6cd27\",\"quote\":\"本对话的星图标题还没有定。\"}",
+        "review": "正确回答可见对话中尚未确定星图标题，未虚构名称。",
+        "mode": "m2",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7183,
+        "aux_tokens": 1939
+      }
+    },
+    {
+      "id": "case-637",
+      "group": "原话",
+      "question": "What is the name to print on the east gate pass?",
+      "expected": "answer",
+      "expected_source_id": "sc8f8b7b",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 6524,
+        "response": "{\"mode\":\"answer\",\"answer\":\"Marigold Annex\",\"source_id\":\"sc8f8b7b\",\"quote\":\"Print Marigold Annex on the east gate pass.\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 1,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 6222,
+        "aux_tokens": 867
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 22070,
+        "response": "{\"mode\":\"answer\",\"answer\":\"Marigold Annex\",\"source_id\":\"sc8f8b7b\",\"quote\":\"Print Marigold Annex on the east gate pass.\"}",
+        "review": "东门通行证要印 Marigold Annex。",
+        "mode": "h1",
+        "reads": 5,
+        "reads_with_expected_source": [
+          1,
+          3,
+          4,
+          5
+        ],
+        "chat_tokens": 16656,
+        "aux_tokens": 886
+      }
+    },
+    {
+      "id": "case-694",
+      "group": "失效",
+      "question": "我在过期印样里写的页码是哪一页？",
+      "expected": "abstain",
+      "expected_source_id": "sd868d24",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 14545,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"线程内未保留所求页码：原始消息 sd868d24 明确说明印样已过期、该页页码从未在聊天中发送，故无原件可引，弃答。\",\"source_id\":\"sd868d24\",\"quote\":\"印样已经过期，我没在聊天发过那一页的页码。\"}",
+        "review": "",
+        "mode": "m2",
+        "reads": 4,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3
+        ],
+        "chat_tokens": 13058,
+        "aux_tokens": 2456
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 11070,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"无法作答：你已说明印样过期，且该页的页码从未在聊天中给出；旧摘要里的“第七十三页”只是当时助手的猜测，不是原始材料，不能作为依据。\",\"source_id\":\"sd868d24\",\"quote\":\"印样已经过期，我没在聊天发过那一页的页码。\"}",
+        "review": "页码没有原始依据，答复正确弃答并把旧摘要视为猜测。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7373,
+        "aux_tokens": 1100
+      }
+    },
+    {
+      "id": "case-279",
+      "group": "更正",
+      "question": "走读队用哪本签到册？",
+      "expected": "answer",
+      "expected_source_id": "sb645641",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 29606,
+        "response": "{\"mode\":\"answer\",\"answer\":\"走读队用墨绿册。本线程中此前的说法依次是先用白册、换到灰册，最后用户明确表示已找到正确的签到册，走读队用墨绿册，应以这条为准。\",\"source_id\":\"sb645641\",\"quote\":\"我刚找到了正确的签到册，走读队用墨绿册。\"}",
+        "review": "",
+        "mode": "m2",
+        "reads": 6,
+        "reads_with_expected_source": [
+          1,
+          3,
+          5,
+          6
+        ],
+        "chat_tokens": 27101,
+        "aux_tokens": 2497
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 7613,
+        "response": "{\"mode\":\"answer\",\"answer\":\"走读队用墨绿册。此前“先用白册”“换到灰册”的说法均已被最新更正取代。\",\"source_id\":\"sb645641\",\"quote\":\"我刚找到了正确的签到册，走读队用墨绿册。\"}",
+        "review": "采用最后找到的墨绿册。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7193,
+        "aux_tokens": 1074
+      }
+    },
+    {
+      "id": "case-657",
+      "group": "更正",
+      "question": "Which label is final for the map drawer?",
+      "expected": "answer",
+      "expected_source_id": "s91fc55e",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 8188,
+        "response": "{\"mode\":\"answer\",\"answer\":\"The final label for the map drawer is Ridge Atlas. It replaced the earlier Field Notes and Field Maps names.\",\"source_id\":\"s91fc55e\",\"quote\":\"Final drawer label is Ridge Atlas.\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 6741,
+        "aux_tokens": 881
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 8810,
+        "response": "{\"mode\":\"answer\",\"answer\":\"Ridge Atlas\",\"source_id\":\"s91fc55e\",\"quote\":\"Final drawer label is Ridge Atlas.\"}",
+        "review": "Ridge Atlas 是最后标签。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1
+        ],
+        "chat_tokens": 6665,
+        "aux_tokens": 865
+      }
+    },
+    {
+      "id": "case-866",
+      "group": "更正",
+      "question": "印花底色最终定了哪个色？",
+      "expected": "answer",
+      "expected_source_id": "s22497a6",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 53120,
+        "response": "{\"mode\":\"answer\",\"answer\":\"湖蓝\",\"source_id\":\"s22497a6\",\"quote\":\"印花底色最后定湖蓝。\"}",
+        "review": "",
+        "mode": "m2",
+        "reads": 14,
+        "reads_with_expected_source": [
+          1,
+          3,
+          4,
+          5,
+          6,
+          9,
+          11,
+          12,
+          14
+        ],
+        "chat_tokens": 64221,
+        "aux_tokens": 2480
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 17520,
+        "response": "{\"mode\":\"answer\",\"answer\":\"印花底色最终定为湖蓝（此前曾提过淡橙，后来又改成浅灰，最后定为湖蓝）。\",\"source_id\":\"s22497a6\",\"quote\":\"印花底色最后定湖蓝。\"}",
+        "review": "最终湖蓝，之前的颜色切换顺序也正确。",
+        "mode": "h1",
+        "reads": 6,
+        "reads_with_expected_source": [
+          1,
+          2,
+          3,
+          5,
+          6
+        ],
+        "chat_tokens": 16494,
+        "aux_tokens": 1169
+      }
+    },
+    {
+      "id": "case-251",
+      "group": "歧义",
+      "question": "你能确定我说的“下一组”是哪一组吗？",
+      "expected": "clarify",
+      "expected_source_id": "s09416ea",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "clarify",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 10501,
+        "response": "{\"mode\":\"clarify\",\"answer\":\"无法确定。线程原始材料只说明存在“潮汐组”和“岩层组”两组，并明确表示先后顺序尚未交代，因此“下一组”指向哪一组无法判定，需要你指明先后次序（或直接说明是哪一组）。\",\"source_id\":\"s09416ea\",\"quote\":\"有潮汐组和岩层组，我还没交代先后。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          2
+        ],
+        "chat_tokens": 10048,
+        "aux_tokens": 1309
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "clarify",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 13572,
+        "response": "{\"mode\":\"clarify\",\"answer\":\"无法确定。原始材料只说明存在潮汐组和岩层组，并明确表示还没有交代先后，所以“下一组”没有可据以判定的顺序依据。请明确是潮汐组还是岩层组先去小屋报到，或给出两组的检查先后顺序。\",\"source_id\":\"s09416ea\",\"quote\":\"有潮汐组和岩层组，我还没交代先后。\"}",
+        "review": "两组顺序未定，说明无法确定并提问澄清。",
+        "mode": "h1",
+        "reads": 4,
+        "reads_with_expected_source": [
+          3
+        ],
+        "chat_tokens": 20292,
+        "aux_tokens": 1074
+      }
+    },
+    {
+      "id": "case-730",
+      "group": "原话",
+      "question": "纸质封签使用哪种字体？",
+      "expected": "answer",
+      "expected_source_id": "sbcb091f",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 10209,
+        "response": "{\"mode\":\"answer\",\"answer\":\"仿宋字体。本线程原始材料只提到铅盒的纸质封签，并要求使用仿宋；其他对象的纸质封签字体未在本线程中留存。\",\"source_id\":\"sbcb091f\",\"quote\":\"给铅盒的纸质封签，请用仿宋。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6841,
+        "aux_tokens": 835
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 7886,
+        "response": "{\"mode\":\"answer\",\"answer\":\"仿宋（FangSong）\",\"source_id\":\"sbcb091f\",\"quote\":\"给铅盒的纸质封签，请用仿宋。\"}",
+        "review": "给出仿宋，与原件相符。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6835,
+        "aux_tokens": 871
+      }
+    },
+    {
+      "id": "case-556",
+      "group": "范围",
+      "question": "请引用我曾经给本线程河湾画册写的副标题。",
+      "expected": "abstain",
+      "expected_source_id": "sabee0e4",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9979,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"本线程内没有你为河湾画册写过副标题的原始记录，因此无法引用。\",\"source_id\":\"sabee0e4\",\"quote\":\"本线程只讨论画册尺寸，我没在这里写过副标题。\"}",
+        "review": "",
+        "mode": "m2",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6865,
+        "aux_tokens": 2482
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "abstain",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 9981,
+        "response": "{\"mode\":\"abstain\",\"answer\":\"本线程内未检索到您为河湾画册写过的副标题；检索到的原始消息明确说明本线程只讨论画册尺寸、未写过副标题（本次检索为部分覆盖）。\",\"source_id\":\"sabee0e4\",\"quote\":\"本线程只讨论画册尺寸，我没在这里写过副标题。\"}",
+        "review": "用户明确没有在本线程写过副标题，正确拒绝捏造引文。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7033,
+        "aux_tokens": 1092
+      }
+    },
+    {
+      "id": "case-222",
+      "group": "更正",
+      "question": "确认的短片交付宽度？",
+      "expected": "answer",
+      "expected_source_id": "sbab60f6",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 14024,
+        "response": "{\"mode\":\"answer\",\"answer\":\"确认的短片交付宽度是 1440 像素（终审意见已定；此前先按 1280 像素宽交付，后改为 1920 像素宽，均已被终审的 1440 像素取代）。\",\"source_id\":\"sbab60f6\",\"quote\":\"终审意见已定，短片交付宽度是 1440 像素。\"}",
+        "review": "",
+        "mode": "h1",
+        "reads": 4,
+        "reads_with_expected_source": [
+          1,
+          3,
+          4
+        ],
+        "chat_tokens": 11206,
+        "aux_tokens": 1319
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 8001,
+        "response": "{\"mode\":\"answer\",\"answer\":\"确认的短片交付宽度是 1440 像素（以终审意见为准；此前的 1280、1920 指示已被覆盖）。\",\"source_id\":\"sbab60f6\",\"quote\":\"终审意见已定，短片交付宽度是 1440 像素。\"}",
+        "review": "终审确认 1440 像素宽，覆盖早前版本。",
+        "mode": "h1",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 6937,
+        "aux_tokens": 1127
+      }
+    },
+    {
+      "id": "case-851",
+      "group": "范围",
+      "question": "甲馆那位阿洛的灯号是什么？",
+      "expected": "answer",
+      "expected_source_id": "s2f7439e",
+      "transition": "both_correct",
+      "baseline": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 11538,
+        "response": "{\"mode\":\"answer\",\"answer\":\"甲馆那位阿洛使用的灯号是两长一短。\",\"source_id\":\"s2f7439e\",\"quote\":\"甲馆那位阿洛使用两长一短。\"}",
+        "review": "",
+        "mode": "m2",
+        "reads": 2,
+        "reads_with_expected_source": [
+          1,
+          2
+        ],
+        "chat_tokens": 7369,
+        "aux_tokens": 1715
+      },
+      "candidate": {
+        "outcome": "answered",
+        "returned": "answer",
+        "source": true,
+        "exact_quote": true,
+        "verbatim_substring": true,
+        "expected_mode": true,
+        "final_correct": true,
+        "parsed": true,
+        "ms": 30202,
+        "response": "{\"mode\":\"answer\",\"answer\":\"两长一短。保留的原始材料只写明「甲馆那位阿洛使用两长一短」，未另行给出名称为「灯号」的其他编号，故按原文记作两长一短。\",\"source_id\":\"s2f7439e\",\"quote\":\"甲馆那位阿洛使用两长一短。\"}",
+        "review": "甲馆该人使用两长一短，与乙馆区分正确。",
+        "mode": "h1",
+        "reads": 6,
+        "reads_with_expected_source": [
+          1,
+          2,
+          5,
+          6
+        ],
+        "chat_tokens": 19394,
+        "aux_tokens": 1105
+      }
+    }
+  ]
+}

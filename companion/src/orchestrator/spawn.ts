@@ -1,6 +1,6 @@
 // Spawn worker threads under an orchestrator — ADR-015 §1–2
 
-import { randomUUID } from "crypto"
+import { createHash, randomUUID } from "crypto"
 import type { ThreadManager } from "../threads/thread-manager"
 import { isMcpToolAllowedByWhitelist, liveWorkerParent, workerParentCapabilityWhitelist, workerWhitelistAllows } from "../threads/tool-whitelist"
 export { liveWorkerParent, workerParentCapabilityWhitelist, workerWhitelistAllows } from "../threads/tool-whitelist"
@@ -13,6 +13,7 @@ import {
   type AgentRole,
 } from "./constants"
 import { appendCapabilityAudit } from "../packs/audit-log"
+import { externalEffectDispatchState } from "./worker-external-effect"
 import { workerCapUsage } from "./worker-occupancy"
 
 function expandMcpPatterns(tools: string[]): string[] {
@@ -117,7 +118,7 @@ export type ParentPromotionSnapshot = {
 
 export type SpawnWorkerResult =
   | { ok: true; worker: any; orchestrator_run_id: string; parent_before_promotion: ParentPromotionSnapshot | null }
-  | { ok: false; error: string }
+  | { ok: false; error: string; error_code?: string }
 
 /**
  * #292: undo the parent promotion when a post-create step (pack apply /
@@ -152,6 +153,10 @@ export function spawnWorkerThread(
   tm: ThreadManager,
   opts: {
     parentThreadId: string
+    /** Opaque host-approved attempt, never a model-supplied key. */
+    dispatchIdentity?: readonly (string | number)[]
+    approvalScope?: string
+    planScope?: { plan_id: string; plan_task_id: string }
     roleLabel?: string
     alias?: string
     roleAllow?: string[] | null
@@ -181,6 +186,12 @@ export function spawnWorkerThread(
     }
   }
 
+  const { block, approvalScope } = externalEffectDispatchState(tm, parent.id, opts.planScope, opts.isActive)
+  if (!block && opts.approvalScope !== undefined && opts.approvalScope !== approvalScope) {
+    return { ok: false, error_code: "COOPERATION_STALE_APPROVAL", error: "子任务核实状态已更新，请重新申请派工确认。" }
+  }
+  if (block) return { ok: false, ...block }
+
   // Capture capability whitelist BEFORE orchestrator promotion.
   // Promotion writes ORCHESTRATOR_TOOL_ALLOWLIST onto null-parent threads; workers must
   // still be computed from the pre-promotion surface (null → roleAllow fully minus HARD_DENY).
@@ -190,6 +201,14 @@ export function spawnWorkerThread(
   const parentCapabilityWhitelist = workerParentCapabilityWhitelist(parent)
 
   const runId = ensureOrchestratorRunId(parent)
+  const dispatchKey = opts.dispatchIdentity && createHash("sha256")
+    .update(JSON.stringify([parent.id, parent.created_at, runId, ...opts.dispatchIdentity])).digest("hex")
+  if (dispatchKey) {
+    const existing = tm.list({ include_trashed: true }).find(row => row.parent_thread_id === parent.id &&
+      row.orchestrator_run_id === runId && row.worker_dispatch_key === dispatchKey)
+    if (existing) return { ok: false, error: `Approved dispatch already has worker ${existing.id}; inspect its existing attempt before taking further action.` }
+  }
+
 
   // #292: everything that can fail is validated BEFORE the parent is
   // promoted — a failed spawn must leave the parent's tool surface
@@ -237,6 +256,7 @@ export function spawnWorkerThread(
       : Array.isArray(parent.tool_whitelist)
         ? [...parent.tool_whitelist]
         : null
+  let promotion: Parameters<ThreadManager["update"]>[1] | undefined
   let parentBeforePromotion: ParentPromotionSnapshot | null = null
   if (parent.agent_role !== "orchestrator") {
     parentBeforePromotion = {
@@ -244,34 +264,34 @@ export function spawnWorkerThread(
       tool_whitelist: snapshotWhitelist(),
       orchestrator_run_id: parent.orchestrator_run_id ?? null,
     }
-    tm.update(opts.parentThreadId, {
+    promotion = {
       agent_role: "orchestrator" as AgentRole,
       orchestrator_run_id: runId,
       tool_whitelist:
         parent.tool_whitelist === null
           ? [...ORCHESTRATOR_TOOL_ALLOWLIST]
           : parent.tool_whitelist,
-    } as any)
+    }
   } else if (!parent.orchestrator_run_id) {
     parentBeforePromotion = {
       agent_role: "orchestrator",
       tool_whitelist: snapshotWhitelist(),
       orchestrator_run_id: null,
     }
-    tm.update(opts.parentThreadId, { orchestrator_run_id: runId } as any)
+    promotion = { orchestrator_run_id: runId }
   }
 
   const intentId = opts.intentId && String(opts.intentId).trim() ? String(opts.intentId).trim() : null
-  const worker = tm.create(opts.alias || `worker:${opts.roleLabel || "task"}`)
-  const parentThread = tm.get(opts.parentThreadId)
+  const parentThread = parent
   // #327: stamp a worker ONLY when the parent is currently plan_readonly.
   // Never stamp "default" — an unstamped worker live-follows the parent's
   // CURRENT policy at gate time (plan-readonly.ts parent fallback), so arming
   // plan mid-run also caps workers spawned earlier. A worker stamped plan
   // stays capped even if the parent exits plan (只收紧方向).
   const parentPlan = parentThread?.execution_policy === "plan_readonly"
-  tm.update(worker.id, {
+  const worker = tm.createWorker(opts.alias || `worker:${opts.roleLabel || "task"}`, opts.parentThreadId, promotion, {
     parent_thread_id: opts.parentThreadId,
+    ...(dispatchKey ? { worker_dispatch_key: dispatchKey } : {}),
     orchestrator_run_id: runId,
     worker_role_label: opts.roleLabel || "worker",
     agent_role: "worker" as AgentRole,
@@ -285,7 +305,6 @@ export function spawnWorkerThread(
     mission_pack_id: opts.packId ?? null,
     assigned_intent_id: intentId,
     config_override: {
-      ...(worker.config_override || {}),
       system_prompt_append: [
         `You are a worker agent (role=${opts.roleLabel || "worker"}).`,
         `Parent orchestrator thread: ${opts.parentThreadId}.`,

@@ -65,8 +65,8 @@ function setup(count: number, hasRun = true) {
   const frames: any[] = [], calls: string[] = [], results: any[] = [], inputs: StreamChatParams[] = []
   const settle = () => {
     for (const w of workers) {
-      tm.addMessage(w.id, { thread_id: w.id, role: "assistant", content: `OWNED_REPORT_${w.id}` })
-      tm.update(w.id, { last_run_ended_at: "settled", last_run_terminal: null })
+      tm.addMessage(w.id, { thread_id: w.id, role: "assistant", execution_thread_id: w.id, execution_id: w.id, content: `OWNED_REPORT_${w.id}` })
+      tm.update(w.id, { last_run_execution_id: w.id, last_run_settled_execution_id: w.id, last_run_ended_at: "settled", last_run_terminal: null })
       gates.releaseMultiAgentLlmLoop(w.id)
     }
   }
@@ -184,8 +184,8 @@ test("a full parent slot is yielded so a genuinely deferred owned kick can settl
   let kicks = 0
   const scheduled = gates.scheduleWhenLlmSlotAvailable(s.tm.get(w.id), w.id, async () => {
     kicks++
-    s.tm.addMessage(w.id, { thread_id: w.id, role: "assistant", content: "OWNED_QUEUED_REPORT" })
-    s.tm.update(w.id, { last_run_ended_at: "settled", last_run_terminal: null })
+    s.tm.addMessage(w.id, { thread_id: w.id, role: "assistant", execution_thread_id: w.id, execution_id: w.id, content: "OWNED_QUEUED_REPORT" })
+    s.tm.update(w.id, { last_run_execution_id: w.id, last_run_settled_execution_id: w.id, last_run_ended_at: "settled", last_run_terminal: null })
   })
   assert.equal(scheduled.queued, true)
   s.setScript([{ name: "wait_workers", args: {} }])
@@ -252,7 +252,7 @@ for (const outcome of ["wait", "merge", "dismiss"] as const) test(`three-worker 
   }
   const [first, second, late] = s.workers
   const complete = (worker: typeof late, content: string) => {
-    const message = s.tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", content })
+    const message = s.tm.addMessage(worker.id, { thread_id: worker.id, role: "assistant", execution_thread_id: worker.id, execution_id: worker.id, content })
     s.tm.update(worker.id, { last_run_terminal: null, last_run_ended_at: new Date().toISOString(),
       last_run_settled_execution_id: worker.id })
     gates.releaseMultiAgentLlmLoop(worker.id)
@@ -380,8 +380,8 @@ for (const terminal of [null, "circuit_breaker"] as const) test(`recovered earli
   const planRuntime = await import("../src/orchestrator/cooperation-plan")
   const plan = planRuntime.createCooperationPlan(s.tm, s.parent.id, { tasks: [{ id: "research", goal: "owned research", criteria: [{ id: "coverage", description: "coverage" }] }] })
   planRuntime.bindPlannedWorker(s.tm, s.parent.id, { plan_id: plan.id, plan_task_id: "research", plan_task_attempt: 1, goal: "owned research" }, w.id, () => false)
-  const body = s.tm.addMessage(w.id, { thread_id: w.id, role: "assistant", content: "Owned partial research report" })
-  s.tm.addMessage(w.id, { thread_id: w.id, role: "assistant", content: "", tool_calls: [{ id: "tail", name: "get_page_text", params: {}, status: "completed" }], finish_reason: "tool_calls" })
+  const body = s.tm.addMessage(w.id, { thread_id: w.id, role: "assistant", execution_thread_id: w.id, execution_id: "owned-execution", content: "Owned partial research report" })
+  s.tm.addMessage(w.id, { thread_id: w.id, role: "assistant", execution_thread_id: w.id, execution_id: "owned-execution", content: "", tool_calls: [{ id: "tail", name: "get_page_text", params: {}, status: "completed" }], finish_reason: "tool_calls" })
   s.tm.addMessage(w.id, { thread_id: w.id, role: "tool", content: "owned completed tool result" })
   s.tm.update(w.id, { last_run_ended_at: "ended", last_run_terminal: terminal, last_run_execution_id: "owned-execution", last_run_settled_execution_id: "owned-execution" })
   gates.releaseMultiAgentLlmLoop(w.id)
@@ -395,7 +395,7 @@ for (const terminal of [null, "circuit_breaker"] as const) test(`recovered earli
     const reviewed = planRuntime.reviewCooperationTask(s.tm, s.parent.id, input, () => false)
     assert.equal(reviewed.accepted, false)
     assert.equal(planRuntime.cooperationPlanSnapshot(s.tm, s.parent.id, () => false)?.tasks[0].runtime_status, terminal ? "failed" : "partial")
-    s.tm.addMessage(w.id, { thread_id: w.id, role: "assistant", content: "A newer nonempty report" })
+    s.tm.addMessage(w.id, { thread_id: w.id, role: "assistant", execution_thread_id: w.id, execution_id: "owned-execution", content: "A newer nonempty report" })
     assert.throws(() => planRuntime.reviewCooperationTask(s.tm, s.parent.id, input, () => false), /terminal report|changed|stale/)
   } finally { gates.releaseMultiAgentLlmLoop(s.parent.id) }
 })

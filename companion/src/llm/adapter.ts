@@ -1,3 +1,5 @@
+import { hasNoToolReply } from "../tool/delivery-outcome"
+import { beginWorkerEffect, requireWorkerEffectsResolved, workerEffectState, type ExternalCall } from "../orchestrator/worker-effects"
 import { readMcpWorkspaceObservation } from "../mcp/workspace-observation"
 import { TaskBrowserTabs } from "../business-evidence/task-pages"
 import type { ToolExecutorFn } from "../server"
@@ -15,6 +17,7 @@ import type { SiteTarget } from "../site-context/target"
 import { wrapKnowledgeBlock } from "../skills/content-sanitizer"
 import { siteExperienceIdentity, isOwnedSiteExperience, readSiteExperienceEntries } from "../skills/site-experience-identity"
 import type { ThreadManager } from "../threads/thread-manager"
+import { summarySource, type SummarySource } from "../threads/runtime-context-budget"
 import type { RetrievedSource, SkillEngine } from "../skills/skill-engine"
 import type { HistoryStore } from "../history/store"
 import { getAllToolDefinitions, getToolDefinitions, getMcpMetaToolDefinitions, ToolDefinition } from "../bridge/tool-definitions"
@@ -50,8 +53,11 @@ import {
   applyContextBudget,
   shouldSummarizeCompaction,
   appendRecallHintToNotices,
+  buildOmitNotice,
   effectiveDroppedCount,
+  isOmitNotice,
   estimateTokens,
+  estimateMessagesTokens,
   retainMidLoopRollingSummary,
 } from "./context-budget"
 import { summarizeDroppedContext, type CompactionSummary } from "./context-compaction-summary"
@@ -71,6 +77,7 @@ import { hostnameFromBaseUrl } from "./providers/headers"
 import { convertLeftoverSteerToNextRun, takeSteer } from "./run-queues"
 import type { RunStats } from "../loop/loop-state"
 import { chatOutputBudget } from "./output-budget"
+import { fitCurrentArchiveRead, isCurrentArchiveRead } from "./recall-continuation"
 
 export { createToolResultMessage }
 import { aliasFromFirstUserText, classifyAlias, commitThreadAlias } from "../threads/alias-commit"
@@ -659,7 +666,9 @@ export async function chatCreate(params: ChatCreateParams) {
   try {
   params.assertCurrentRun?.()
   const startingThread = threadManager.get(threadId)
+  if (startingThread?.trashed_at) throw new Error("请先从回收站恢复此对话")
   if (startingThread?.worker_released_at) throw new Error("子任务已回收，历史记录仍可查看")
+  if (startingThread?.agent_role === "worker") requireWorkerEffectsResolved(threadManager, startingThread)
   if (params.executionId && startingThread?.last_run_settled_execution_id === executionId) {
     throw Object.assign(new Error("worker execution was settled before adapter entry"), { name: "AbortError" })
   }
@@ -673,6 +682,7 @@ export async function chatCreate(params: ChatCreateParams) {
   // as if they were produced by the new execution.
   const promptCacheKey = createHash("sha256").update("cmspark-chat\0").update(threadId).digest("hex")
   threadManager.update(threadId, { last_run_execution_id: executionId,
+    ...(startingThread?.agent_role === "worker" ? { worker_effects: { thread_id: threadId, execution_id: executionId, status: "clear" as const, calls: [] } } : {}),
     ...(startingThread?.worker_release ? { worker_release: null } : {}) })
   const pendingFollowup = startingThread?.fleet_followup
   if (pendingFollowup && pendingFollowup.run_id === startingThread?.orchestrator_run_id) {
@@ -1039,6 +1049,16 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
 
   // Build messages array (canonical OpenAI chat shape; providers convert wire format)
   const history = threadManager.getMessages(threadId)
+  let liveSummarySource: SummarySource | undefined
+  let summaryDroppedCount = 0
+  function sourceIsCurrent(source: SummarySource): boolean {
+    const active = threadManager.get(threadId)
+    if (!active || active.trashed_at) return false
+    return summarySource(threadManager.getMessages(threadId), source.count)?.sha256 === source.sha256
+  }
+  function omitExpiredSummary(rows: CanonicalChatMessage[]): CanonicalChatMessage[] {
+    return rows.map(row => isOmitNotice(row) ? buildOmitNotice(summaryDroppedCount) : row)
+  }
   let messages: CanonicalChatMessage[] = []
 
   if (systemPrompt) {
@@ -1076,10 +1096,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   // L2: provider abstraction — openai SDK or Anthropic Messages fetch+SSE
   params.assertCurrentRun?.()
   const rawProvider = createProvider(config)
-  const provider: typeof rawProvider = params.assertCurrentRun ? {
-    streamChat: args => { params.assertCurrentRun!(); return rawProvider.streamChat(args) },
-    complete: args => { params.assertCurrentRun!(); return rawProvider.complete(args) },
-  } : rawProvider
+  let sentOutputTokens = outputMaxTokens
 
   // Native tools + dynamically aggregated MCP tools (mcp__<server>__<tool>).
   // Audit item 7: honor per-thread MCP selection.
@@ -1155,6 +1172,25 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       return definition && threadManager.isToolAllowed(threadId, name) ? [definition] : []
     })
   }
+  // Bind every actual streaming attempt, including a reasoning retry and its extra instruction.
+  const provider: typeof rawProvider = {
+    streamChat: args => {
+      params.assertCurrentRun?.()
+      if (liveSummarySource && !sourceIsCurrent(liveSummarySource)) {
+        messages = omitExpiredSummary(messages)
+        args = { ...args, messages: omitExpiredSummary(args.messages) }
+        liveSummarySource = undefined
+      }
+      const declared = args.tools ?? []
+      const active = deferredMcp ? activeMcpSchemas(args.messages, declared) : declared
+      const input = estimateMessagesTokens(args.messages) + estimateTokens(JSON.stringify(active))
+      const room = contextWindow - input
+      if (room <= 0) throw new Error("context_length_exceeded: estimated messages and active tool schemas exhaust the context window")
+      sentOutputTokens = Math.min(args.max_tokens ?? outputMaxTokens, room)
+      return rawProvider.streamChat({ ...args, max_tokens: sentOutputTokens })
+    },
+    complete: args => { params.assertCurrentRun?.(); return rawProvider.complete(args) },
+  }
   const offeredToolNames = new Set(tools.map((t) => t.function.name))
   if (!offeredToolNames.has("fleet_suggest_propose") || !offeredToolNames.has("spawn_worker")) fleetDispatchHint = ""
   if (thread?.agent_role !== "worker" && offeredToolNames.has("collect_handback")) fleetSupervisionHint = FLEET_SUPERVISION_HINT
@@ -1195,6 +1231,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     return executeToolBeforeCatalog(toolCallId, toolName, execParams, execSignal, desktopControl ? { desktopControl, desktopVision } : undefined)
   }
   let proposedThisRequest = false
+  let liveArchiveRead: Extract<CanonicalChatMessage, { role: "tool" }> | undefined
+  let recallOnlyNextStep = false
 
   // M1/M2 runtime context budget (request-only; disk untouched).
   // Spec: settings-thread-compact-ux §5. Modes: auto | prompt | off; M2 optional.
@@ -1207,8 +1245,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     windowOverride?: number,
   ): Promise<boolean> {
     if (compactionSetting === "off") return false
-    const budgetTools = deferredMcp ? activeMcpSchemas(messages, currentTools()) : tools
-    const compact = applyContextBudget(messages, windowOverride ?? contextWindow, budgetTools, {
+    const catalog = deferredMcp ? activeMcpSchemas(messages, currentTools()) : tools
+    const window = windowOverride ?? contextWindow
+    const budgetTools = recallOnlyNextStep ? catalog.filter(t => t.function.name === "thread_recall") : catalog
+    let compact = applyContextBudget(messages, window, budgetTools, {
       phase,
       outputTokens: outputBudget.documented ? outputMaxTokens : undefined,
     })
@@ -1245,21 +1285,37 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       return false
     }
 
+    // Only a live successful native read can change the schema budget of its immediate continuation.
+    if (phase === "mid_loop" && liveArchiveRead && threadManager.isToolAllowed(threadId, "thread_recall")) {
+      const fit = fitCurrentArchiveRead(messages, compact, liveArchiveRead, catalog, window, outputMaxTokens)
+      if (fit) {
+        compact = fit.compact
+        recallOnlyNextStep = fit.recallOnly
+      }
+    }
     // auto
     if (!compact.compacted) return false
 
     messages = compact.messages
     const prevMeta = (() => {
       try {
-        return threadManager.get(threadId)?.runtime_context_budget
+        const prior = threadManager.get(threadId)?.runtime_context_budget
+        if (prior?.source && sourceIsCurrent(prior.source)) return prior
       } catch {
         return undefined
       }
     })()
 
-    const summary: CompactionSummary = shouldSummarizeCompaction(compact, m2Enabled, phase) && !signal?.aborted
-      ? await summarizeDroppedContext(compact, params.config, prevMeta?.handoff, signal, () => params.assertCurrentRun?.())
-      : { mode: "m1", messages }
+    const source = shouldSummarizeCompaction(compact, m2Enabled, phase) && !signal?.aborted
+      ? summarySource(history) : undefined
+    let summary: CompactionSummary = { mode: "m1", messages }
+    if (source) {
+      const generated = await summarizeDroppedContext(compact, params.config, prevMeta?.handoff, signal, () => {
+        params.assertCurrentRun?.()
+        if (!sourceIsCurrent(source)) throw new Error("Summary source changed")
+      })
+      if (generated.mode === "m1" || sourceIsCurrent(source)) summary = generated
+    }
 
     // S51 P0 / S52 N2 + Wave B: retain prior pre_loop H1/M2 on mid_loop **before** meta I/O.
     // mode "h1"|"m2" after re-attach = request carries prior notice (N7), not a new gen.
@@ -1279,6 +1335,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     const { mode, rollingSummary, summaryBytes } = retained
     const summarySha = retained.summarySha || null
     const handoff = retained.handoff && typeof retained.handoff === "object" ? retained.handoff as ThreadHandoff : null
+    if (liveSummarySource && !prevMeta && summary.mode === "m1") messages = omitExpiredSummary(messages)
+    liveSummarySource = mode === "m1" ? undefined : source ?? prevMeta?.source
+    summaryDroppedCount = droppedForMeta
     // Wave C: hint thread_recall only when tool is on the thread whitelist (or full surface)
     try {
       const allowRecall = threadManager.isToolAllowed(threadId, "thread_recall")
@@ -1304,6 +1363,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           summary_bytes: keepBytes || summaryBytes || undefined,
           phase,
           ...(handoff ? { handoff } : {}),
+          ...(liveSummarySource ? { source: liveSummarySource } : {}),
         },
       })
       if (updated) {
@@ -1385,6 +1445,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       (tc): tc is StreamToolCall => tc != null,
     )
     const savedMsg: {
+      execution_thread_id?: string
+      execution_id?: string
       thread_id: string
       role: "assistant"
       content: string
@@ -1400,6 +1462,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       thread_id: threadId,
       role: "assistant",
       content: draft.content,
+      ...(startingThread?.agent_role === "worker" ? { execution_thread_id: threadId, execution_id: executionId } : {}),
       // #502 B: the assistant row carries the other copy of the tool arguments
       // (selector / fill text / evaluate code / URL). Same archive tier as the
       // tool-result row, read at persist time so a mid-session toggle applies to
@@ -1528,12 +1591,14 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       },
     })
     assertCurrentFleetRun()
-    const pending = reports.filter(r => r.status === "waiting_timeout").map(r => String(r.worker_id))
+    const pending = reports.filter(r => r.status === "waiting_timeout" || r.status === "collection_unavailable").map(r => String(r.worker_id))
     if (pending.length) {
       const previous = threadManager.get(threadId)?.fleet_followup ?? undefined
       armFleetFollowup(threadManager, threadId, executionId, [...pending, ...(previous?.pending ?? [])], config, previous)
       const checkpoint = fleetCheckpoint(fleetWorkerStates(threadManager, threadManager.get(threadId), isActive))
-      const content = "本轮等待已达到时限。以下是已取得的结果及未完成项，子任务结束后会在本对话跟进。" +
+      const waiting = reports.some(r => r.status === "waiting_timeout")
+      const content = (waiting ? "本轮等待已达到时限。以下是已取得的结果及未完成项，子任务结束后会在本对话跟进。" :
+        "子任务报告暂不可读，已保留待收项。以下是已取得的结果及未完成项。") +
         (!previous || previous.mode === "choose" ? "你可以继续等待，或先生成阶段报告。" : "") + "\n\n" + checkpoint
       const note = threadManager.addMessage(threadId, { thread_id: threadId, role: "assistant", content })
       sendToExtension({ type: "chat.assistant", thread_id: threadId, message_id: note.id, content })
@@ -1654,6 +1719,14 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         })
       }
 
+      if (steered.length && liveArchiveRead) {
+        liveArchiveRead = undefined
+        recallOnlyNextStep = false
+        await runContextBudgetPass("mid_loop")
+      }
+      const recallOnlyThisStep = recallOnlyNextStep
+      const recallSchemas = () => currentTools().filter(t =>
+        t.function.name === "thread_recall" && threadManager.isToolAllowed(threadId, "thread_recall"))
       // Consume CanonicalStreamEvent from provider (token | tool_call_delta | reasoning | usage | done)
       for await (const ev of streamChatWithRecovery(provider, {
         messages,
@@ -1663,7 +1736,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         model: config.model_name,
         signal,
         max_tokens: outputMaxTokens,
-      }, config, deferredMcp ? currentTools : undefined)) {
+      }, config, recallOnlyThisStep ? recallSchemas : deferredMcp ? currentTools : undefined)) {
         params.assertCurrentRun?.()
         if (ev.type === "reasoning_reset") {
           recoveringReasoning = true
@@ -1741,11 +1814,12 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       // resets it too, but a text-only round never reaches that line.
       continuousFailures = 0
 
-      const generationLimit = classifyGenerationLimit(finishReason, {
+      const reportedLimit = classifyGenerationLimit(finishReason, {
         officialOpenAI,
-        sentTokens: outputMaxTokens,
+        sentTokens: sentOutputTokens,
         completionTokens: finalUsage?.completion_tokens,
       })
+      const generationLimit = reportedLimit && sentOutputTokens < outputMaxTokens ? "context_window" : reportedLimit
       logger.info("llm.usage", {
         ...usageRoute(config, threadId), kind: "chat", round, ...finalUsage,
         ...(finishReason ? { finish_reason: finishReason } : {}),
@@ -1813,6 +1887,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         return
       }
 
+      liveArchiveRead = undefined
+      recallOnlyNextStep = false
       // Save assistant message (sparse index holes from tool_call_delta are dropped)
       const assistantMsg: StreamToolCall[] = toolCalls.filter(
         (tc): tc is StreamToolCall => tc != null,
@@ -1965,6 +2041,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         }
 
         const toolName = tc.function.name
+        let effectEntry: ExternalCall | undefined
+        let attemptedReceiptWrite = false
         let params: any = {}
         try {
           params = JSON.parse(tc.function.arguments || "{}")
@@ -2072,6 +2150,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           const siteBan = peekSiteOpBan(threadId, toolName, execParams, tabUrl)
           const runToolOnce = async () => {
             const thNow = threadManager.get(threadId)
+            if (recallOnlyThisStep && (toolName !== "thread_recall" || !threadManager.isToolAllowed(threadId, toolName))) {
+              return { success: false, error: "Tool was not offered for this archive continuation", error_code: "TOOL_NOT_OFFERED" }
+            }
             if (toolName === RUN_PROGRESS_PROPOSE_TOOL && proposedThisRequest) {
               return {
                 success: false as const,
@@ -2087,6 +2168,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             })) {
               return proposeRequiredResult()
             }
+            if (startingThread?.agent_role === "worker")
+              effectEntry = beginWorkerEffect(threadManager, threadId, executionId, savedAssistant.id, tc.id, toolName)
             return executeTool(tc.id, toolName, execParams, signal)
           }
           let toolResult: { success: boolean; data?: any; error?: string }
@@ -2309,14 +2392,31 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             break
           }
           rememberToolResult(tc, toolResult, toolName)
-          const realResultRow = createToolResultMessage(threadId, tc, toolResult, params)
+          const noReply = !!effectEntry && hasNoToolReply(toolResult)
+          const realResultRow = { ...createToolResultMessage(threadId, tc, toolResult, params),
+            ...(effectEntry ? { effect_receipt: noReply ? "unconfirmed" as const : "acknowledged" as const } : {}) }
           // Supersede race: the successor run's entry heal may have persisted an
           // INTERRUPTED filler for this id while we were blocked in executeTool.
           // Replace the filler in place — an EOF append would orphan the real row
           // (rebuild skips it) and tell the model the call was interrupted, which
           // can trigger a duplicate of an already-successful side effect.
+          attemptedReceiptWrite = true
           if (!replaceInterruptedFillerIfPresent(threadManager, threadId, tc.id, realResultRow, savedAssistantId)) {
             threadManager.addMessage(threadId, realResultRow)
+          }
+          // A successful WebSocket return alone is not an archive receipt.
+          if (noReply) {
+            shouldStop = true
+            runStats.terminal = "error"
+            sendToExtension({ type: "chat.error", thread_id: threadId, error_code: "WORKER_EFFECT_REVIEW_REQUIRED",
+              error: "外部结果待核实。工具已派发，尚未收到执行方的回执，请先检查外部状态。" })
+            break
+          }
+          if (effectEntry) {
+            const owner = threadManager.get(threadId)
+            if (!owner || owner.last_run_execution_id !== executionId || workerEffectState(owner) !== "clear") {
+              throw new Error("Worker receipt could not be paired with its persisted tool intent")
+            }
           }
           if (signal?.aborted) {
             const err = new Error("aborted")
@@ -2615,17 +2715,14 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           }
 
           // Truncate huge tool results (same helper as history rebuild) then wrap.
-          let resultContent = wrapUntrusted(
-            truncateToolResultContent(JSON.stringify(projectCooperationToolResult(toolName, toolResult))),
-            tc.id,
-            toolName,
-          )
-          toolResults.push({
-            role: "tool" as const,
-            tool_call_id: tc.id,
-            content: resultContent,
-            name: toolName,
-          })
+          const serialized = JSON.stringify(projectCooperationToolResult(toolName, toolResult))
+          const bounded = truncateToolResultContent(serialized)
+          const response = { role: "tool" as const, tool_call_id: tc.id, name: toolName,
+            content: wrapUntrusted(bounded, tc.id, toolName) }
+          toolResults.push(response)
+          if (assistantMsg.length === 1 && bounded === serialized && isCurrentArchiveRead(toolName, toolResult, threadId)) {
+            liveArchiveRead = response
+          }
         } catch (e: any) {
           // Propagate abort so the round-loop handler can fill interrupted ids
           if (e.name === "AbortError" || signal?.aborted) throw e
@@ -2639,8 +2736,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           const result = { success: false, error: toolName === "terminal_tail_read"
             ? "Sensitive tool invocation failed" : e.message || String(e) }
           // Same supersede-filler race as the success path above: replace, not append.
-          const exceptionRow = createToolResultMessage(threadId, tc, result, params)
-          if (!replaceInterruptedFillerIfPresent(threadManager, threadId, tc.id, exceptionRow, savedAssistantId)) {
+          const exceptionRow = { ...createToolResultMessage(threadId, tc, result, params), ...(effectEntry ? { effect_receipt: "unconfirmed" as const } : {}) }
+          // A preceding write may have committed the outcome before an index
+          // failure. Preserve that row so recovery can re-check the real receipt.
+          if (!attemptedReceiptWrite && !replaceInterruptedFillerIfPresent(threadManager, threadId, tc.id, exceptionRow, savedAssistantId)) {
             threadManager.addMessage(threadId, exceptionRow)
           }
           sendToExtension({

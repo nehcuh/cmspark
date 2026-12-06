@@ -46,6 +46,7 @@ function fixture(reason: "denied" | "timeout" | "disconnect" | "approved") {
   }
   const actual = compile(source("mcp/dispatch.ts"), {
     require(name: string) {
+      if (name === "../tool/delivery-outcome") return compile(source("tool/delivery-outcome.ts"))
       if (name === "ws") return { WebSocket: { OPEN: 1 } }
       if (name === "../config") return { getConfig: () => ({ security: { auto_approve_dangerous: false, auto_approve_enterprise_tools: false, allow_all_schemes: false } }) }
       if (name === "../logger") return { logger: { info() {}, warn() {} } }

@@ -5,9 +5,11 @@ import { isFullAutonomyCruise, type CruiseSecurityFlags } from "../security-arm"
 import { isPrototypePollutionKey } from "../security/object-keys"
 import * as fs from "fs"
 import * as path from "path"
+import { isDeepStrictEqual } from "node:util"
 import { getConfig, getConfigDir } from "../config"
 import { atomicWriteJSON } from "../io"
 import type { MissionBoard } from "../board/schema"
+import { acknowledgedWorkerEffects, workerEffectState, type WorkerEffects } from "../orchestrator/worker-effects"
 import type { ThreadDigest } from "./digest"
 import { isDigestStale, sanitizeDigest } from "./digest"
 import { sanitizeUserTags } from "./user-tags"
@@ -16,6 +18,7 @@ import { redactSecrets, sanitizeTopicFolder } from "./distill"
 import { inspectThreadMessages } from "./thread-inspect"
 import {
   sanitizeRuntimeContextBudget,
+  summarySource,
   type RuntimeContextBudgetMeta,
 } from "./runtime-context-budget"
 import { sanitizeRunProgress, seedRunProgress, type RunProgress } from "./run-progress"
@@ -27,6 +30,8 @@ import { isExecutionPolicy, type ExecutionPolicy } from "../tool/plan-readonly"
 import type { ImageAttachmentMeta } from "../llm/image-parts"
 import { sniffedExt, type RasterMime } from "../llm/image-sniff"
 import {
+  attachmentsDir,
+  copyAttachmentsToThread,
   deleteSidecarsForMessages,
   readImageAttachment as readImageAttachmentBytes,
   removeAttachmentsDir,
@@ -52,6 +57,8 @@ interface Thread {
   project_metadata_unavailable?: boolean
   id: string
   alias: string
+  worker_dispatch_key?: string
+  fork_receipt?: { operation_id: string; source_id: string; source_created_at: string; at_message: string; alias: string }
   created_at: string
   updated_at: string
   /**
@@ -122,6 +129,9 @@ interface Thread {
   fleet_handback_epochs?: Record<string, string>
   fleet_followup?: import("../orchestrator/fleet-continuity").FleetFollowup | null
   worker_release?: import("../orchestrator/fleet-continuity").WorkerRelease | null
+  /** Panel acknowledgement for the exact interrupted external tool calls. */
+  worker_external_effect_review_id?: string
+  worker_effects?: WorkerEffects
   worker_released_at?: string
   /** #577: bounded runtime-owned result snapshots, never executable grants. */
   cooperation_tasks?: Record<string, import("../orchestrator/cooperation-state").CooperationTaskRecord>
@@ -284,6 +294,10 @@ function archiveValue(thread: { archived_at?: string | null }): string | null | 
 }
 
 interface Message {
+  effect_receipt?: "unconfirmed" | "acknowledged"
+  /** Original worker identity; display-only copies never inherit this pair. */
+  execution_thread_id?: string
+  execution_id?: string
   id: string
   thread_id: string
   role: "user" | "assistant" | "tool" | "system"
@@ -532,6 +546,7 @@ export class ThreadManager {
 
   readonly projects: ProjectStore
   private index: ThreadIndex
+  private indexReadFailed = false
   private indexPath: string
 
   // C-P0-1 (2026-07-24 diagnosis): per-thread async serialization chain.
@@ -599,11 +614,9 @@ export class ThreadManager {
 
   private loadIndex(): ThreadIndex {
     try {
-      const raw = fs.readFileSync(this.indexPath, "utf-8")
-      const parsed = JSON.parse(raw) as ThreadIndex
-      const threads = Array.isArray(parsed?.threads) ? parsed.threads : []
-      return { threads: uniqueIndexThreads(threads) }
-    } catch {
+      return this.readArchiveIndex(true)
+    } catch (error) {
+      this.indexReadFailed = (error as NodeJS.ErrnoException).code !== "ENOENT"
       return { threads: [] }
     }
   }
@@ -614,49 +627,70 @@ export class ThreadManager {
    * *before* digests existed cannot wipe tags/tldr on its next addMessage/update.
    * Only fills `digest` when memory has `undefined` (not intentional `null` clear).
    */
-  private saveIndex(): void {
+  private saveIndex(threads = this.index.threads, effectWrites?: ReadonlyMap<string, {
+    previous: Thread
+    effects: WorkerEffects
+    appended?: Pick<Thread, "updated_at" | "last_message_at" | "latest_tool">
+  }>): void {
+    if (this.indexReadFailed) throw new Error("Thread index unavailable; reopen before writing")
     // A peer may have archived or restored since this manager loaded. Ordinary
     // writes cannot replay an old marker (including an old non-null value over
     // restore-null). An unreadable existing index must not authorize that loss.
     const canonical = this.readArchiveIndex(true)
+    if (effectWrites) {
+      let matched = 0
+      const rows = canonical.threads.map(disk => {
+        const write = effectWrites.get(disk.id)
+        if (!write) return disk
+        const { previous, effects } = write
+        if (disk.created_at !== previous.created_at || disk.agent_role !== "worker" ||
+            disk.last_run_execution_id !== previous.last_run_execution_id ||
+            !isDeepStrictEqual(disk.worker_effects, previous.worker_effects)) throw new Error("Worker effect receipt changed on disk")
+        matched++
+        const progress = write.appended && write.appended.updated_at >= disk.updated_at ? write.appended : undefined
+        return { ...disk, ...progress, worker_effects: effects }
+      })
+      if (matched !== effectWrites.size) throw new Error("Worker effect receipt changed on disk")
+      atomicWriteJSON(this.indexPath, { ...canonical, threads: rows })
+
+      // Rebase onto the saved rows without breaking live references (e.g. a parent's current follow-up).
+      // A stale manager must also see peer-created and deleted siblings on its next ordinary write.
+      const local = new Map(this.index.threads.map(row => [row.id, row]))
+      this.index = { ...canonical, threads: rows.map(saved => {
+        const row = local.get(saved.id)
+        if (!row || row.created_at !== saved.created_at) return saved
+        for (const key of Object.keys(row)) if (!Object.hasOwn(saved, key)) Reflect.deleteProperty(row, key)
+        for (const key of Object.keys(saved) as (keyof Thread)[]) {
+          if (!isDeepStrictEqual(row[key], saved[key])) Object.assign(row, { [key]: saved[key] })
+        }
+        return row
+      }) }
+      return
+    }
     const archiveById = new Map(canonical.threads.map(t => [t.id, t]))
-    for (const thread of this.index.threads) {
+    for (const thread of threads) {
       const disk = archiveById.get(thread.id)
       if (!disk || disk.created_at !== thread.created_at) continue
+      // An ordinary peer write must not erase a newer external-action hold or resurrect a cleared one.
+      if (disk.worker_effects && disk.worker_effects.execution_id === (disk.last_run_execution_id ?? "")) {
+        if (thread.last_run_execution_id === disk.last_run_execution_id) thread.worker_effects = disk.worker_effects
+        else if (disk.worker_effects.status !== "clear") throw new Error("WORKER_EFFECT_REVIEW_REQUIRED")
+      }
       if (Object.hasOwn(disk, "archived_at")) thread.archived_at = disk.archived_at
       else delete thread.archived_at
       if (Object.hasOwn(disk, "archived_at") && typeof disk.updated_at === "string" && disk.updated_at > thread.updated_at) thread.updated_at = disk.updated_at
-    }
-    try {
-      if (fs.existsSync(this.indexPath)) {
-        const raw = fs.readFileSync(this.indexPath, "utf-8")
-        const disk = JSON.parse(raw) as ThreadIndex
-        if (disk && Array.isArray(disk.threads)) {
-          const diskById = new Map(
-            disk.threads
-              .filter((t) => t && typeof t.id === "string")
-              .map((t) => [t.id, t] as const),
-          )
-          for (const t of this.index.threads) {
-            const d = diskById.get(t.id)
-            if (t.digest === undefined && d?.digest && typeof d.digest === "object") {
-              const sanitized = sanitizeDigest(d.digest)
-              if (sanitized) t.digest = sanitized
-            }
-            const memLast = typeof t.last_message_at === "string" ? t.last_message_at.trim() : ""
-            const diskLast = typeof d?.last_message_at === "string" ? d.last_message_at.trim() : ""
-            if (diskLast && (!memLast || diskLast > memLast)) {
-              t.last_message_at = diskLast
-            }
-          }
-        }
+      if (thread.digest === undefined && disk.digest && typeof disk.digest === "object") {
+        const sanitized = sanitizeDigest(disk.digest)
+        if (sanitized) thread.digest = sanitized
       }
-    } catch {
-      /* best-effort merge; still write our memory snapshot */
+      const memLast = typeof thread.last_message_at === "string" ? thread.last_message_at.trim() : ""
+      const diskLast = typeof disk.last_message_at === "string" ? disk.last_message_at.trim() : ""
+      if (diskLast && (!memLast || diskLast > memLast)) thread.last_message_at = diskLast
     }
     fs.mkdirSync(path.dirname(this.indexPath), { recursive: true, mode: 0o700 })
-    this.index.threads = uniqueIndexThreads(this.index.threads)
-    atomicWriteJSON(this.indexPath, this.index)
+    const next = { ...this.index, threads: uniqueIndexThreads(threads) }
+    atomicWriteJSON(this.indexPath, next)
+    this.index = next
   }
 
   /**
@@ -714,7 +748,7 @@ export class ThreadManager {
     return sanitized || this.generateId()
   }
 
-  create(alias: string, id?: string, configOverride?: Record<string, any>): Thread {
+  private newThread(alias: string, id?: string, configOverride?: Record<string, any>): Thread {
     // Validate alias (P0)
     const safeAlias = this.sanitizeAlias(alias)
     const safeId = id ? this.sanitizeId(id) : this.generateId()
@@ -746,14 +780,153 @@ export class ThreadManager {
       board_mode: false,
     }
 
-    this.index.threads = this.index.threads.filter((t) => t.id !== safeId)
-    this.index.threads.unshift(thread)
-    this.saveIndex()
+    return thread
+  }
+
+  create(alias: string, id?: string, configOverride?: Record<string, any>): Thread {
+    const thread = this.newThread(alias, id, configOverride)
+    const safeId = thread.id
+    this.saveIndex([thread, ...this.index.threads.filter(t => t.id !== safeId)])
 
     // Create messages file
     atomicWriteJSON(this.threadFilePath(thread.id), { messages: [] })
 
     return thread
+  }
+
+  /** Called by the service after acquiring its profile owner lock. Only our explicit
+   * preparation markers authorize cleanup. A missing or unreadable index cannot. */
+  recoverPreparedThreads(): void {
+    if (this.indexReadFailed || !fs.existsSync(this.indexPath)) return
+    const dir = path.dirname(this.indexPath)
+    const markers = fs.readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isDirectory() && /^\.creating-\d+-[a-z0-9]{6}$/.test(entry.name))
+    if (!markers.length) return
+    const committed = new Set(this.readArchiveIndex(true, true).threads.map(thread => thread.id))
+    for (const marker of markers) {
+      const [, pid, id] = marker.name.split("-")
+      if (!committed.has(id)) this.removeUnpublishedFiles(id, pid)
+      // atomicWriteJSON can leave the previous owner's staged index on abrupt exit.
+      fs.rmSync(this.indexPath + ".tmp-" + pid, { force: true })
+      fs.rmdirSync(path.join(dir, marker.name))
+    }
+  }
+
+  private removeUnpublishedFiles(id: string, pid: string): void {
+    const history = this.threadFilePath(id)
+    for (const file of [history, history + ".tmp-" + pid]) {
+      fs.rmSync(file, { force: true })
+    }
+    if (fs.lstatSync(attachmentsDir(getConfigDir(), id), { throwIfNoEntry: false }) && !removeAttachmentsDir(id)) {
+      throw new Error("Unpublished thread attachments could not be removed")
+    }
+  }
+
+  /** Stage files first. Publishing the index commits the child and any parent
+   * promotion together, with no intermediate normal or empty child in the index. */
+  private publishChild(thread: Thread, messages: Message[], parent?: Thread, copyFiles?: () => void): void {
+    const file = this.threadFilePath(thread.id)
+    const dir = path.dirname(file)
+    const pid = String(process.pid)
+    const marker = path.join(dir, ".creating-" + pid + "-" + thread.id)
+    if (fs.lstatSync(file, { throwIfNoEntry: false }) || fs.lstatSync(attachmentsDir(getConfigDir(), thread.id), { throwIfNoEntry: false })) {
+      throw new Error("Child thread storage already exists")
+    }
+    if (this.indexReadFailed) throw new Error("Thread index unavailable")
+    fs.mkdirSync(marker, { mode: 0o700 })
+    const rows = [thread, ...this.index.threads.map(row => row.id === parent?.id ? parent : row)]
+    let publishingIndex = false
+    try {
+      copyFiles?.()
+      atomicWriteJSON(file, { messages })
+      publishingIndex = true
+      this.saveIndex(rows)
+    } catch (error) {
+      let committed = false
+      if (publishingIndex) {
+        try {
+          committed = this.readArchiveIndex(true, true).threads.some(row => row.id === thread.id && row.created_at === thread.created_at)
+        } catch {
+          // The rename may already have succeeded. Retain the child and its marker
+          // for the next owner instead of deleting files referenced by the index.
+          this.indexReadFailed = true
+          throw error
+        }
+      }
+      if (!committed) {
+        try {
+          this.removeUnpublishedFiles(thread.id, pid)
+          fs.rmdirSync(marker)
+        } catch { /* The next owner retries this marked operation. */ }
+        throw error
+      }
+      this.index.threads = uniqueIndexThreads(rows)
+    }
+    try { fs.rmdirSync(marker) } catch { /* Committed; boot can retire the marker. */ }
+  }
+
+  createWorker(alias: string, parentId: string, promotion: Partial<Thread> | undefined, fields: Partial<Thread>): Thread {
+    const current = this.get(parentId)
+    if (!current) throw new Error("Parent thread not found")
+    const parent = promotion ? { ...current } : undefined
+    if (parent && promotion) this.applyThreadUpdates(parent, promotion)
+    const worker = this.newThread(alias)
+    this.applyThreadUpdates(worker, fields)
+    this.publishChild(worker, [], parent)
+    return worker
+  }
+
+  fork(sourceId: string, atMessage: string, alias = "", operationId?: string): { thread: Thread; messages: Message[]; replay: boolean } {
+    const source = this.get(sourceId)
+    if (!source) throw new Error("Thread not found")
+    if (operationId !== undefined) {
+      if (typeof operationId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(operationId)) throw new Error("Invalid fork operation")
+      const existing = this.index.threads.find(row => row.fork_receipt?.operation_id === operationId &&
+        row.fork_receipt.source_id === sourceId && row.fork_receipt.source_created_at === source.created_at)
+      if (existing) {
+        if (existing.fork_receipt!.at_message !== atMessage || existing.fork_receipt!.alias !== this.sanitizeAlias(alias) || existing.trashed_at) {
+          throw new Error("Fork operation no longer matches")
+        }
+        const history = this.readThreadHistory(existing.id)
+        if (!history.ok) throw new Error("Fork history unavailable")
+        return { thread: existing, messages: history.messages, replay: true }
+      }
+    }
+    const history = this.readThreadHistory(sourceId)
+    if (!history.ok) throw new Error("Source thread history unavailable")
+    const index = history.messages.findIndex(message => message.id === atMessage)
+    // An explicit cutoff must still exist, including requests from older clients.
+    // Older whole-thread callers omit the message ID entirely.
+    if (index < 0 && (atMessage !== undefined || operationId)) throw new Error("Fork message no longer available")
+    const prefix = index < 0 ? history.messages : history.messages.slice(0, index + 1)
+    const thread = this.newThread(alias)
+    const fields: Partial<Thread> = {}
+    for (const key of ["active_skill_ids", "pinned_tabs", "active_knowledge_ids", "skill_selection_mode",
+      "knowledge_selection_mode", "knowledge_smart_match", "knowledge_route_by_group", "tool_whitelist",
+      "mcp_selection_mode", "active_mcp_server_ids", "workspace_root"] as const) {
+      if (source[key] !== undefined) Object.assign(fields, { [key]: structuredClone(source[key]) })
+    }
+    this.applyThreadUpdates(thread, fields)
+    const idMap = new Map<string, string>()
+    const messages = trimMessagesTurnSafe(prefix, MAX_MESSAGES_PER_THREAD).map(msg => {
+      // Copy display content only. In particular, a fork cannot attest to an execution in its source.
+      const copied = this.prepareMessage(thread.id, {
+        thread_id: thread.id, role: msg.role, content: msg.content,
+        ...(msg.tool_calls !== undefined ? { tool_calls: msg.tool_calls } : {}),
+        ...(msg.reasoning_content != null ? { reasoning_content: msg.reasoning_content } : {}),
+        ...(msg.files?.length ? { files: msg.files } : {}),
+        ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
+      })
+      idMap.set(msg.id, copied.id)
+      const tool = toolNameFromMessage(copied)
+      if (tool) thread.latest_tool = tool
+      return copied
+    })
+    thread.brief = firstUserPreviewFromMessages(messages, 160) || undefined
+    thread.last_message_at = messages.at(-1)?.created_at
+    thread.updated_at = monotonicTimestamp()
+    if (operationId) thread.fork_receipt = { operation_id: operationId, source_id: sourceId, source_created_at: source.created_at, at_message: atMessage, alias: thread.alias }
+    this.publishChild(thread, messages, undefined, () => copyAttachmentsToThread(sourceId, thread.id, idMap, true))
+    return { thread, messages, replay: false }
   }
 
   delete(threadId: string): void {
@@ -825,33 +998,56 @@ export class ThreadManager {
     const emptyThreads = this.emptyCleanupCandidates(exceptId)
     const deletedIds: string[] = []
     for (const thread of emptyThreads) {
-      if (!this.emptyCleanupCandidates(exceptId).some(t => t.id === thread.id)) continue
+      if (this.emptyCleanupBlock(thread)) continue
       this.delete(thread.id)
       deletedIds.push(thread.id)
     }
     return deletedIds
   }
 
-  /** Used by automatic cleanup and its Trust-release prepass. Unknown archive
-   * state never grants automatic deletion; explicit delete/trash are unchanged. */
+  /** Derive cleanup eligibility from the durable index and a verified transcript. */
+  private emptyCleanupCheck() {
+    const rows = this.readArchiveIndex().threads
+    const disk = new Map(rows.map(t => [t.id, t]))
+    const heldParents = new Set<string>()
+    for (const worker of rows) {
+      if (!worker.parent_thread_id || !worker.orchestrator_run_id || workerEffectState(worker) === "clear") continue
+      const owner = disk.get(worker.parent_thread_id)
+      if (owner?.orchestrator_run_id === worker.orchestrator_run_id) heldParents.add(owner.id)
+    }
+    return (thread: Thread) => {
+      const current = disk.get(thread.id)
+      if (!current || current.created_at !== thread.created_at) return "history_unavailable"
+      if (this.isTrashed(current)) return "trashed"
+      if (archiveValue(current)) return "archived"
+      if (workerEffectState(current) !== "clear" || heldParents.has(current.id)) return "worker_effect_review"
+      const history = this.readThreadHistory(current.id)
+      if (!history.ok) return "history_unavailable"
+      return history.messages.length ? "not_empty" : undefined
+    }
+  }
+
+  emptyCleanupBlock(thread: Thread): string | undefined {
+    try { return this.emptyCleanupCheck()(thread) }
+    catch { return "history_unavailable" }
+  }
+
+  /** The Trust-release prepass and the final mutation use the same proof of emptiness. */
   emptyCleanupCandidates(exceptId?: string): Thread[] {
     try {
-      const disk = new Map(this.readArchiveIndex().threads.map(t => [t.id, t]))
-      return this.index.threads.filter(t => {
-        const current = disk.get(t.id)
-        return current && current.created_at === t.created_at && !this.isTrashed(current) && !archiveValue(current) && t.id !== exceptId && this.getMessages(t.id).length === 0
-      })
+      const block = this.emptyCleanupCheck()
+      return this.index.threads.filter(t => t.id !== exceptId && !block(t))
     } catch { return [] }
   }
 
-  private readArchiveIndex(ordinarySave = false): ThreadIndex {
+  private readArchiveIndex(ordinarySave = false, requireExisting = false): ThreadIndex {
     let raw: string
     try {
       const stat = fs.lstatSync(this.indexPath)
       if (!stat.isFile() || stat.isSymbolicLink()) throw Error("DESKTOP_ARCHIVE_UNAVAILABLE")
       raw = fs.readFileSync(this.indexPath, "utf8")
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { threads: [] }
+      if (!requireExisting && (error as NodeJS.ErrnoException).code === "ENOENT") return { threads: [] }
       throw Error("DESKTOP_ARCHIVE_UNAVAILABLE")
     }
     try {
@@ -1095,6 +1291,29 @@ export class ThreadManager {
     }
   }
 
+  setWorkerEffects(threadId: string, effects: WorkerEffects): void {
+    if (effects.thread_id !== threadId) throw new Error("Worker execution changed before tool receipt")
+    this.setWorkerEffectsBatch([effects])
+  }
+
+  /** Publish every correction together, after checking each prior receipt against the durable index. */
+  setWorkerEffectsBatch(effects: readonly WorkerEffects[]): void {
+    if (!effects.length) return
+    const byId = new Map(effects.map(effect => [effect.thread_id, effect]))
+    if (byId.size !== effects.length) throw new Error("Duplicate worker effect correction")
+    const writes = new Map<string, { previous: Thread; effects: WorkerEffects }>()
+    for (const worker of this.index.threads) {
+      const effect = byId.get(worker.id)
+      if (!effect) continue
+      if (worker.agent_role !== "worker" || (worker.last_run_execution_id ?? "") !== effect.execution_id) {
+        throw new Error("Worker execution changed before tool receipt")
+      }
+      writes.set(worker.id, { previous: worker, effects: effect })
+    }
+    if (writes.size !== byId.size) throw new Error("Worker execution changed before tool receipt")
+    this.saveIndex(this.index.threads, writes)
+  }
+
   update(threadId: string, updates: Partial<Thread>): Thread | undefined {
     if (Object.hasOwn(updates, "archived_at")) throw new Error("Archive metadata requires its current native snapshot")
     if (Object.prototype.hasOwnProperty.call(updates, "project_id") || Object.prototype.hasOwnProperty.call(updates, "project_metadata_unavailable")) {
@@ -1102,6 +1321,19 @@ export class ThreadManager {
     }
     const thread = this.index.threads.find(t => t.id === threadId)
     if (!thread) return undefined
+    if (thread.agent_role === "worker" && Object.hasOwn(updates, "last_run_execution_id")) {
+      const next = { ...thread }
+      this.applyThreadUpdates(next, updates)
+      this.saveIndex(this.index.threads.map(t => t === thread ? next : t))
+      Object.assign(thread, next)
+      return next
+    }
+    this.applyThreadUpdates(thread, updates)
+    this.saveIndex()
+    return thread
+  }
+
+  private applyThreadUpdates(thread: Thread, updates: Partial<Thread>): void {
     // Validate config_override if being updated
     if (updates.config_override !== undefined) {
       const validation = validateConfigOverride(updates.config_override)
@@ -1241,8 +1473,6 @@ export class ThreadManager {
         thread.run_progress = seeded
       }
     }
-    this.saveIndex()
-    return thread
   }
 
   /**
@@ -1406,6 +1636,31 @@ export class ThreadManager {
     }
   }
 
+  /** Durable consumers need to distinguish a verified empty transcript from a failed read. */
+  readThreadHistory(threadId: string): { ok: true; messages: Message[] } | { ok: false; reason: "missing" | "unreadable" | "corrupt" } {
+    if (!ThreadManager.isSafeThreadId(threadId)) return { ok: false, reason: "unreadable" }
+    let raw: string
+    try {
+      raw = fs.readFileSync(this.threadFilePath(threadId), "utf-8")
+    } catch (error) {
+      return { ok: false, reason: (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable" }
+    }
+    try {
+      const data = JSON.parse(raw)
+      const ids = new Set<string>()
+      if (!Array.isArray(data?.messages) || !data.messages.every((m: Message) => {
+        if (!m || m.thread_id !== threadId || typeof m.id !== "string" || !m.id || ids.has(m.id) ||
+            !["assistant", "user", "system", "tool"].includes(m.role) || typeof m.content !== "string" ||
+            typeof m.created_at !== "string" || (m.execution_id !== undefined && typeof m.execution_id !== "string")) return false
+        ids.add(m.id)
+        return true
+      })) return { ok: false, reason: "corrupt" }
+      return { ok: true, messages: data.messages }
+    } catch {
+      return { ok: false, reason: "corrupt" }
+    }
+  }
+
   getMessages(threadId: string): Message[] {
     if (!ThreadManager.isSafeThreadId(threadId)) return []
     try {
@@ -1417,17 +1672,7 @@ export class ThreadManager {
     }
   }
 
-  addMessage(threadId: string, message: Omit<Message, "id" | "created_at"> & { id?: string }): Message {
-    return this.insertMessageAt(threadId, Number.MAX_SAFE_INTEGER, message)
-  }
-
-  /** Insert a message at `index` (clamped to [0, length]). addMessage is append. */
-  insertMessageAt(
-    threadId: string,
-    index: number,
-    message: Omit<Message, "id" | "created_at"> & { id?: string },
-  ): Message {
-    this.assertSafeThreadId(threadId)
+  private prepareMessage(threadId: string, message: Omit<Message, "id" | "created_at"> & { id?: string }): Message {
     const requested = typeof message.id === "string" ? message.id : ""
     const id = /^[a-zA-Z0-9_-]{1,128}$/.test(requested)
       ? requested
@@ -1443,13 +1688,51 @@ export class ThreadManager {
     } else {
       delete msg.attachments
     }
+    return msg
+  }
+
+  addMessage(threadId: string, message: Omit<Message, "id" | "created_at"> & { id?: string }): Message {
+    return this.insertMessageAt(threadId, Number.MAX_SAFE_INTEGER, message)
+  }
+
+  /** Clear derived UI data before replacing a source. A crash may discard a cache, never resurrect it. */
+  private invalidateChangedSummary(threadId: string, remaining: Message[]): void {
+    const thread = this.index.threads.find(t => t.id === threadId)
+    const meta = thread?.runtime_context_budget
+    if (!thread || !meta) return
+    if (meta.source && summarySource(remaining, meta.source.count)?.sha256 === meta.source.sha256) return
+    const previousProgress = thread.run_progress
+    thread.runtime_context_budget = null
+    if (thread.run_progress?.items.some(item => item.source === "seed")) {
+      thread.run_progress = { items: thread.run_progress.items.filter(item => item.source !== "seed") }
+    }
+    try {
+      this.saveIndex()
+    } catch (error) {
+      thread.runtime_context_budget = meta
+      thread.run_progress = previousProgress
+      throw error
+    }
+  }
+
+  /** Insert a message at `index` (clamped to [0, length]). addMessage is append. */
+  insertMessageAt(
+    threadId: string,
+    index: number,
+    message: Omit<Message, "id" | "created_at"> & { id?: string },
+  ): Message {
+    this.assertSafeThreadId(threadId)
+    if (this.indexReadFailed) throw new Error("Thread index unavailable; reopen before writing")
+    const msg = this.prepareMessage(threadId, message)
 
     const filePath = this.threadFilePath(threadId)
     let data: { messages: Message[] }
     try {
       const raw = fs.readFileSync(filePath, "utf-8")
       data = JSON.parse(raw)
-    } catch {
+      if (!Array.isArray(data?.messages)) throw new Error("Invalid thread history")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
       data = { messages: [] }
     }
 
@@ -1460,10 +1743,10 @@ export class ThreadManager {
     const isAppend = at === data.messages.length
     data.messages.splice(at, 0, msg)
 
+    let dropped: Message[] = []
     if (data.messages.length > MAX_MESSAGES_PER_THREAD) {
       const kept = trimMessagesTurnSafe(data.messages, MAX_MESSAGES_PER_THREAD)
-      const dropped = data.messages.slice(0, data.messages.length - kept.length)
-      deleteSidecarsForMessages(threadId, dropped)
+      dropped = data.messages.slice(0, data.messages.length - kept.length)
       data.messages = kept
       if (!_capWarnedThreads.has(threadId)) {
         _capWarnedThreads.add(threadId)
@@ -1471,7 +1754,9 @@ export class ThreadManager {
       }
     }
 
+    if (!isAppend || dropped.length) this.invalidateChangedSummary(threadId, data.messages)
     atomicWriteJSON(filePath, data)
+    if (dropped.length) deleteSidecarsForMessages(threadId, dropped)
 
     const thread = this.index.threads.find(t => t.id === threadId)
     if (thread) {
@@ -1492,22 +1777,39 @@ export class ThreadManager {
         const stamped = toolNameFromMessage(msg as never)
         if (stamped) thread.latest_tool = stamped
       }
-      this.saveIndex()
+      const completed = acknowledgedWorkerEffects(thread, data.messages, msg)
+      if (completed) {
+        this.saveIndex(this.index.threads, new Map([[threadId, {
+          previous: thread,
+          effects: completed,
+          appended: { updated_at: thread.updated_at, last_message_at: thread.last_message_at, latest_tool: thread.latest_tool },
+        }]]))
+      } else {
+        this.saveIndex()
+      }
     }
 
     return msg
   }
 
-  updateMessage(threadId: string, messageId: string, updates: Partial<Message>): void {
-    if (!ThreadManager.isSafeThreadId(threadId)) return
+  updateMessage(threadId: string, messageId: string, updates: Partial<Message>): boolean {
+    if (!ThreadManager.isSafeThreadId(threadId)) return false
     const filePath = this.threadFilePath(threadId)
     try {
       const raw = fs.readFileSync(filePath, "utf-8")
       const data = JSON.parse(raw)
       const msg = data.messages.find((m: Message) => m.id === messageId)
-      if (msg) Object.assign(msg, updates)
+      if (!msg) return false
+      Object.assign(msg, updates)
+      this.invalidateChangedSummary(threadId, data.messages)
       atomicWriteJSON(filePath, data)
-    } catch { /* ignore */ }
+      if (updates.effect_receipt === "acknowledged") {
+        const thread = this.get(threadId)
+        const completed = thread && acknowledgedWorkerEffects(thread, data.messages, msg)
+        if (completed) this.setWorkerEffects(threadId, completed)
+      }
+      return true
+    } catch { return false }
   }
 
   // ---- #504 live mirror (see field comment) ----
@@ -1636,9 +1938,10 @@ export class ThreadManager {
       const idx = messages.findIndex(m => m.id === messageId)
       if (idx < 0) return false
       const removed = messages.slice(idx)
-      deleteSidecarsForMessages(threadId, removed)
       data.messages = messages.slice(0, idx)
+      this.invalidateChangedSummary(threadId, data.messages)
       atomicWriteJSON(filePath, data)
+      deleteSidecarsForMessages(threadId, removed)
       return true
     } catch {
       return false

@@ -6,11 +6,13 @@
  */
 
 import type { ThreadManager } from "../threads/thread-manager"
-import { browserTaskResult, type CooperationResult } from "../orchestrator/cooperation-result"
+import { externalEffectView, EXTERNAL_EFFECT_ERROR, EXTERNAL_EFFECT_GUIDANCE, EXTERNAL_EFFECT_REVIEWED_GUIDANCE } from "../orchestrator/worker-external-effect"
+import { reconcileWorkerEffects, workerEffectState } from "../orchestrator/worker-effects"
+import { browserTaskResult, recoveryForTaskStatus, type CooperationResult } from "../orchestrator/cooperation-result"
 import { recordCooperationResult } from "../orchestrator/cooperation-state"
 import { isCurrentPlannedWorker } from "../orchestrator/cooperation-plan"
 import { dependencyReadiness } from "../orchestrator/cooperation-dependencies"
-import { selectWorkerReport } from "../orchestrator/worker-report"
+import { readWorkerReport } from "../orchestrator/worker-report"
 import { appendCapabilityAudit } from "../packs/audit-log"
 import {
   BOARD_CAPS,
@@ -255,6 +257,7 @@ export async function ensureBoard(
   tm: ThreadManager,
   threadId: string,
   opts?: {
+    current?: () => boolean
     origin?: string | null
     goal?: string | null
     force?: boolean
@@ -317,7 +320,7 @@ export async function ensureBoard(
       }
       return { ok: true, board: next }
     },
-    { auditPath: opts?.auditPath },
+    { auditPath: opts?.auditPath, current: opts?.current },
   )
 }
 
@@ -439,6 +442,7 @@ export async function applyHandbackPayload(
     auditPath?: string
     /** Worker thread that produced the handback (for provenance). */
     workerThreadId?: string | null
+    receipt?: { worker_id: string; execution_id: string; message_id: string; fingerprint: string }
     sourceStillCurrent?: () => boolean
   },
 ): Promise<BoardResult> {
@@ -481,7 +485,15 @@ export async function applyHandbackPayload(
         : []
 
       // Idempotency: re-collect same worker message_id does not duplicate facts
-      if (msgId && appliedIds.includes(msgId)) {
+      const receipt = opts?.receipt
+      const receipts = board.applied_handback_receipts ?? []
+      const previous = receipt && receipts.find(r => r.message_id === receipt.message_id &&
+        r.worker_id === receipt.worker_id && r.execution_id === receipt.execution_id)
+      if (previous && previous.fingerprint !== receipt!.fingerprint) {
+        return { ok: false, error: "worker report changed after collection", error_code: "COOPERATION_STALE_ATTEMPT" }
+      }
+      const legacyReceipt = msgId && appliedIds.includes(msgId) && !receipts.some(r => r.message_id === msgId)
+      if (previous || legacyReceipt || (!receipt && msgId && appliedIds.includes(msgId))) {
         audit(
           "board.handback_idempotent",
           {
@@ -623,7 +635,7 @@ export async function applyHandbackPayload(
         )
       }
 
-      if (msgId) {
+      if (msgId && !appliedIds.includes(msgId)) {
         appliedIds.push(msgId)
         // FIFO trim
         while (appliedIds.length > 500) appliedIds.shift()
@@ -634,6 +646,7 @@ export async function applyHandbackPayload(
         facts: [...board.facts, ...added_facts],
         intents: [...board.intents, ...added_intents],
         applied_handback_message_ids: appliedIds,
+        ...(receipt ? { applied_handback_receipts: [...receipts, receipt].slice(-500) } : {}),
       }
       for (const intent of added_intents) {
         const deps = dependencyReadiness(intent.id, next.intents)
@@ -657,7 +670,7 @@ export async function applyHandbackPayload(
 
       return { ok: true, board: next, added_facts, added_intents }
     },
-    { auditPath: opts?.auditPath },
+    { auditPath: opts?.auditPath, current: opts?.sourceStillCurrent },
   )
 }
 
@@ -849,6 +862,7 @@ export function workerLooksInFlight(msgs: Array<{ role?: unknown; tool_calls?: u
  */
 async function collectWorkerHandbackRaw(
   tm: ThreadManager,
+  report: Extract<ReturnType<typeof readWorkerReport>, { ok: true }>,
   opts: {
     workerId: string
     /** Caller thread (orchestrator); used if worker has no parent. */
@@ -866,6 +880,7 @@ async function collectWorkerHandbackRaw(
      */
     isThreadLlmActive?: (threadId: string) => boolean
     sourceStillCurrent?: () => boolean
+    signal?: AbortSignal
   },
 ): Promise<CollectHandbackResult> {
   const workerId = String(opts.workerId)
@@ -874,12 +889,12 @@ async function collectWorkerHandbackRaw(
     return { success: false, error: `worker not found: ${workerId}` }
   }
 
-  const msgs = tm.getMessages(workerId)
+  const msgs = report.messages
   // Tool-call turns persist an assistant row with empty content. After a
   // worker dies on that turn (screenshot tab mismatch, same-tool circuit),
   // the chronological last assistant is blank even though earlier turns
   // wrote the report. Hand back the last non-empty body (thread 8olhpa).
-  const { source: handbackSource, partial: stoppedMidRun } = selectWorkerReport(msgs)
+  const { source: handbackSource, partial: stoppedMidRun } = report
   const lastAssistant: CollectHandbackLastAssistant = handbackSource
     ? { id: handbackSource.id, content: handbackSource.content, created_at: handbackSource.created_at }
     : null
@@ -896,6 +911,7 @@ async function collectWorkerHandbackRaw(
 
   const base = {
     worker_id: workerId,
+    report_fingerprint: report.fingerprint,
     // A successful read/merge does not mean the underlying run completed.
     last_run_terminal: worker.last_run_terminal ?? null,
     last_run_ended_at: worker.last_run_ended_at ?? null,
@@ -909,7 +925,7 @@ async function collectWorkerHandbackRaw(
   // worker is a fact regardless of board mode, and the board-off path used to
   // hand back mid-run prose as a silent success. The disk heuristic stays as
   // the second line (covers rows that merely look unfinished).
-  if (opts.isThreadLlmActive?.(workerId) === true || workerLooksInFlight(msgs)) {
+  if (opts.isThreadLlmActive?.(workerId) === true || workerLooksInFlight(report.tail)) {
     audit(
       "board.handback_rejected",
       {
@@ -930,11 +946,15 @@ async function collectWorkerHandbackRaw(
     }
   }
 
-  if (!boardMode) {
+  if (report.unverified) {
+    return { success: false, error: "Older report has no verified execution source; its original is available in thread history.",
+      error_code: "COOPERATION_UNVERIFIED_HISTORY", recoverable: true }
+  }
+  if (!boardMode || stoppedMidRun || worker.paused || ["aborted", "security_halt"].includes(String(worker.last_run_terminal))) {
     return {
       success: true,
       data: stoppedMidRun
-        ? { ...base, partial: true, note: partialNote }
+        ? { ...base, partial: true, structured: false, note: partialNote }
         : base,
     }
   }
@@ -946,23 +966,6 @@ async function collectWorkerHandbackRaw(
       error_code: "BOARD_HOST_INVALID",
       recoverable: true,
       data: base,
-    }
-  }
-
-  // Initialize empty board when structured path is required but board not yet created
-  if (host.mission_board == null) {
-    const init = await ensureBoard(tm, hostId, {
-      force: true,
-      auditPath: opts.auditPath,
-    })
-    if (!init.ok) {
-      return {
-        success: false,
-        error: init.error,
-        error_code: init.error_code || "BOARD_INIT_FAILED",
-        recoverable: true,
-        data: base,
-      }
     }
   }
 
@@ -1033,6 +1036,11 @@ async function collectWorkerHandbackRaw(
     }
   }
 
+  if (host.mission_board == null) {
+    const init = await ensureBoard(tm, hostId, { force: true, auditPath: opts.auditPath, current: opts.sourceStillCurrent })
+    if (!init.ok) return { success: false, error: init.error, error_code: init.error_code, recoverable: true }
+  }
+
   const applied = await applyHandbackPayload(
     tm,
     hostId,
@@ -1049,6 +1057,7 @@ async function collectWorkerHandbackRaw(
       resolveToolCall: opts.resolveToolCall,
       auditPath: opts.auditPath,
       workerThreadId: workerId,
+      receipt: { worker_id: workerId, execution_id: String(worker.last_run_execution_id), message_id: lastAssistant!.id, fingerprint: report.fingerprint },
       sourceStillCurrent: opts.sourceStillCurrent,
     },
   )
@@ -1103,24 +1112,74 @@ async function collectWorkerHandbackRaw(
 /** Add runtime-owned result metadata after the existing read / evidence merge path. */
 export async function collectWorkerHandback(
   tm: ThreadManager,
-  opts: Parameters<typeof collectWorkerHandbackRaw>[1],
+  opts: Parameters<typeof collectWorkerHandbackRaw>[2],
 ): Promise<CollectHandbackResult> {
   if (!isCurrentPlannedWorker(tm, opts.workerId)) return { success: false, error: "superseded cooperation attempt", error_code: "COOPERATION_STALE_ATTEMPT", recoverable: true }
   const before = tm.get(opts.workerId)
+  if (!before) return { success: false, error: "worker not found" }
+  if (before.orchestrator_run_id != null && typeof before.orchestrator_run_id !== "string") {
+    return { success: false, error: "invalid worker run metadata", error_code: "BOARD_SCHEMA_INVALID", recoverable: false }
+  }
+  const ownsWorker = () => {
+    const owner = before.parent_thread_id && tm.get(before.parent_thread_id)
+    return before.agent_role === "worker" && !!owner && owner.agent_role !== "worker" &&
+      (!opts.callerThreadId || owner.id === opts.callerThreadId) &&
+      (owner.orchestrator_run_id ?? null) === (before.orchestrator_run_id ?? null) &&
+      !owner.trashed_at && !before.trashed_at && isCurrentPlannedWorker(tm, before.id)
+  }
+  if (!ownsWorker() || opts.signal?.aborted || opts.sourceStillCurrent?.() === false) {
+    return { success: false, error: "worker owner or run changed", error_code: "COOPERATION_STALE_ATTEMPT", recoverable: true }
+  }
+  // Recollection can repair a formerly unreadable archive. Fleet polling only sees the cached metadata.
+  let effectState = workerEffectState(before)
+  if (effectState === "history_unavailable") effectState = reconcileWorkerEffects(tm, before)
+  if (effectState !== "clear" && opts.isThreadLlmActive?.(before.id)) {
+    return { success: false, error: "worker still running", error_code: WORKER_STILL_RUNNING, recoverable: true,
+      data: { worker_id: before.id, last_assistant: null, message_count: 0, board_mode: !!before.board_mode,
+        suggested_action: "wait_workers", task_result: browserTaskResult(before, { error_code: WORKER_STILL_RUNNING }) } }
+  }
+  const effect = externalEffectView(before)
+  if (effect) {
+    const status = effect.status
+    const guidance = status === "external_effect_unconfirmed" ? EXTERNAL_EFFECT_GUIDANCE : EXTERNAL_EFFECT_REVIEWED_GUIDANCE
+    const task = browserTaskResult(before, {})
+    return { success: false, error: guidance, error_code: EXTERNAL_EFFECT_ERROR, recoverable: false,
+      data: { worker_id: before.id, last_assistant: null, message_count: 0, board_mode: !!before.board_mode,
+        suggested_action: guidance, task_result: { ...task, status, missing: [status], external_effect_tools: effect.external_effect_tools,
+          recovery: recoveryForTaskStatus(status) } } }
+  }
+  if (effectState === "history_unavailable") {
+    return { success: false, error: "无法核对子任务执行记录", error_code: "WORKER_HISTORY_UNAVAILABLE", recoverable: true }
+  }
   if (before?.last_run_execution_id && before.last_run_execution_id !== before.last_run_settled_execution_id && !opts.isThreadLlmActive?.(opts.workerId)) {
     return { success: false, error: "worker execution interrupted before settlement; old report is not current", error_code: "COOPERATION_INTERRUPTED", recoverable: true,
       data: { task_result: browserTaskResult(before, { success: false, error_code: "COOPERATION_INTERRUPTED" }) } as any }
   }
-  const version = before && { ...before }
+  const report = readWorkerReport(tm, before)
+  if (!report.ok) return { success: false, error: "Worker history unavailable: " + report.reason,
+    error_code: "WORKER_HISTORY_" + report.reason.toUpperCase(), recoverable: true }
+  const previousSource = before.parent_thread_id && tm.get(before.parent_thread_id)?.cooperation_tasks?.[`browser:${before.id}`]?.result.source
+  if (previousSource && previousSource.fingerprint && previousSource.thread_id === before.id &&
+      previousSource.execution_id === before.last_run_execution_id && previousSource.message_id &&
+      previousSource.message_id === report.source?.id && previousSource.fingerprint !== report.fingerprint) {
+    return { success: false, error: "previously collected report changed", error_code: "COOPERATION_STALE_ATTEMPT", recoverable: true }
+  }
+  const sameReport = () => {
+    const worker = tm.get(before.id)
+    if (!worker || !ownsWorker() || workerEffectState(worker) !== "clear") return false
+    const current = readWorkerReport(tm, worker)
+    return current.ok && current.fingerprint === report.fingerprint
+  }
+  const version = { ...before }
   const sourceStillCurrent = () => {
     const now = tm.get(opts.workerId)
-    return opts.sourceStillCurrent?.() !== false && !!now && !!version && now.last_run_execution_id === version.last_run_execution_id &&
+    return !opts.signal?.aborted && opts.sourceStillCurrent?.() !== false && sameReport() && !!now && !!version && now.last_run_execution_id === version.last_run_execution_id &&
       now.last_run_settled_execution_id === version.last_run_settled_execution_id &&
       now.parent_thread_id === version.parent_thread_id && now.orchestrator_run_id === version.orchestrator_run_id &&
       now.last_run_ended_at === version.last_run_ended_at && now.last_run_terminal === version.last_run_terminal &&
       !!now.paused === !!version.paused && !opts.isThreadLlmActive?.(opts.workerId)
   }
-  const read = await collectWorkerHandbackRaw(tm, { ...opts, sourceStillCurrent })
+  const read = await collectWorkerHandbackRaw(tm, report, { ...opts, sourceStillCurrent })
   const worker = tm.get(opts.workerId)
   if (version && read.data) {
     const plannedAttempt = version.parent_thread_id
@@ -1134,16 +1193,35 @@ export async function collectWorkerHandback(
     // report. Keep the established unexecuted handback semantics; the plan's
     // Attempt remains the failed/blocked runtime authority.
     const task = browserTaskResult(version, read, { launchFailureKind })
-    const stable = opts.sourceStillCurrent?.() !== false && !!worker && worker.parent_thread_id === version.parent_thread_id && worker.orchestrator_run_id === version.orchestrator_run_id &&
+    const stable = !opts.signal?.aborted && opts.sourceStillCurrent?.() !== false && sameReport() && !!worker && worker.parent_thread_id === version.parent_thread_id && worker.orchestrator_run_id === version.orchestrator_run_id &&
       worker.agent_role === version.agent_role &&
       worker.last_run_execution_id === version.last_run_execution_id && worker.last_run_settled_execution_id === version.last_run_settled_execution_id &&
       worker.last_run_ended_at === version.last_run_ended_at && worker.last_run_terminal === version.last_run_terminal && !!worker.paused === !!version.paused &&
       (worker.paused || (!read.success && read.error_code === "WORKER_STILL_RUNNING") || opts.isThreadLlmActive?.(worker.id) !== true)
-    if (!stable) { task.status = "stale"; task.missing = ["result_changed_during_read"]; task.recovery = { action: "recollect", automatic: false, requires_confirmation: false, budget_remaining: 2 } }
+    if (!stable || (!read.success && ["COOPERATION_STALE_ATTEMPT", "BOARD_MUTATION_OWNER_STALE"].includes(read.error_code ?? ""))) {
+      const stale = browserTaskResult(version, { success: false, error_code: "COOPERATION_STALE_ATTEMPT" })
+      stale.status = "stale"
+      stale.recovery = { action: "recollect", automatic: false, requires_confirmation: false, budget_remaining: 2 }
+      return { success: false, error: "worker report or owner changed during collection", error_code: "COOPERATION_STALE_ATTEMPT",
+        recoverable: true, data: { worker_id: version.id, task_result: stale, last_assistant: null, message_count: 0, board_mode: read.data.board_mode } }
+    }
     read.data.task_result = task
     const owner = task.owner_thread_id, parent = tm.get(owner)
     if (stable && parent && parent.agent_role !== "worker" && (opts.callerThreadId == null || opts.callerThreadId === owner) && (parent.orchestrator_run_id ?? null) === task.run_id) {
+      if (read.success && read.data.idempotent_replay && task.source.message_id) {
+        task.evidence = (parent.mission_board?.facts ?? []).filter(f => f.provenance.worker_id === version.id &&
+          f.provenance.message_id === task.source.message_id).slice(0, 16).map(f => ({ id: f.id, trust: f.trust }))
+      }
       read.data.task_result = recordCooperationResult(tm, owner, task)
+      // Explicit recollection can release an exhausted timer budget. The daemon
+      // owns its follow-up object while collecting and advances it as one batch.
+      const followup = parent.fleet_followup
+      if (!opts.sourceStillCurrent && followup?.read_failures?.[version.id] &&
+          (!followup.executions?.[version.id] || followup.executions[version.id] === version.last_run_execution_id)) {
+        const failures = { ...followup.read_failures }
+        delete failures[version.id]
+        tm.update(parent.id, { fleet_followup: { ...followup, read_failures: failures } })
+      }
     }
   }
   return read

@@ -33,10 +33,10 @@ function actualThreadManager(initial: any = { id: "A", agent_role: "normal", mcp
   const ownerField = node(file, (n, sf) => ts.isPropertyDeclaration(n) && n.name.getText(sf) === "mcpObservationOwners", true)
   const clock = node(file, n => ts.isFunctionDeclaration(n) && n.name?.text === "monotonicTimestamp")
   const readOwnerField = node(file, (n, sf) => ts.isPropertyDeclaration(n) && n.name.getText(sf) === "computerReadOwners", true)
-  const members = [ownerField, readOwnerField, ...["update", "applyPackPatch", "create", "delete", "sanitizeId", "sanitizeAlias", "isSafeThreadId"].map(n => method(n)), method("getMcpObservationOwner", true)].join("\n")
+  const members = [ownerField, readOwnerField, ...["update", "applyThreadUpdates", "applyPackPatch", "create", "newThread", "delete", "sanitizeId", "sanitizeAlias", "isSafeThreadId"].map(n => method(n)), method("getMcpObservationOwner", true)].join("\n")
   let saves = 0, saveFailure = false; const files = new Map<string, any>()
   const C = compile(`let _lastTs=0;${clock};export class ThreadManager {${members}}`, { seedRunProgress: () => ({ items: [] }), validateConfigOverride: (v: any) => ({ valid: true, sanitized: v }), atomicWriteJSON: (p: string, v: any) => files.set(p, v), fs: { unlinkSync: (p: string) => files.delete(p) }, removeAttachmentsDir() {} }).ThreadManager
-  const tm = new C(); Object.assign(tm, { index: { threads: [initial] }, liveMirrors: new Map(), get(id: string) { return this.index.threads.find((t: any) => t.id === id) }, saveIndex() { saves++; if (saveFailure) throw Error("OWNED_SAVE_FAILURE") }, threadFilePath: (id: string) => "/inert/" + id })
+  const tm = new C(); Object.assign(tm, { index: { threads: [initial] }, liveMirrors: new Map(), get(id: string) { return this.index.threads.find((t: any) => t.id === id) }, saveIndex(rows?: any[]) { saves++; if (saveFailure) throw Error("OWNED_SAVE_FAILURE"); if (rows) this.index.threads = rows }, threadFilePath: (id: string) => "/inert/" + id })
   const selectCase = node("companion/src/message-router/handlers/mcp.ts", (n, sf) => ts.isCaseClause(n) && n.expression.getText(sf) === '"mcp.set_selection"')
   const select = compile(`export function select(rest){switch("mcp.set_selection"){${selectCase}}}`, { threadManager: tm }).select
   const pack = (patch: any) => tm.applyPackPatch("A", { mission_pack_id: null, mission_pack_snapshot: null, tool_whitelist: null, active_skill_ids: [], system_prompt_append: null, ...patch })
