@@ -1,3 +1,4 @@
+import { withoutToolReply } from "../tool/delivery-outcome"
 // Extension tool-forward plumbing: pending map, dispatch, result correlation, default forward path.
 // Extracted from server.ts (C10 Phase G mechanical split) — zero behavior change.
 //
@@ -148,7 +149,7 @@ export function rejectPendingForThread(
       }
       continue
     }
-    pending.resolve({ success: false, error: reason })
+    pending.resolve(withoutToolReply({ success: false, error: reason }))
   }
   for (const tomb of tombs) settleTimedOut(tomb.tabId, tomb.holder)
   return n
@@ -237,7 +238,7 @@ export function dispatchToExtension(
         ? params.tabId
         : undefined
     const timer = setTimeout(() => {
-      const result = { success: false, error: `Tool execution timeout (${TOOL_EXECUTION_TIMEOUT_MS}ms): ${toolName}` }
+      const result = withoutToolReply({ success: false, error: `Tool execution timeout (${TOOL_EXECUTION_TIMEOUT_MS}ms): ${toolName}` })
       logger.warn("tool.timeout", { tool_call_id: toolCallId, tool_name: toolName, timeout_ms: TOOL_EXECUTION_TIMEOUT_MS })
       // Tombstone only for a per-call mutation hold. Outbound and calls
       // without a hold keep today's delete. The caller logs tool.finish.
@@ -426,7 +427,7 @@ export async function forwardToolToExtension(ctx: ForwardToolToExtensionCtx): Pr
     if (ctx.remainingBudgetMs !== undefined && (!Number.isFinite(ctx.remainingBudgetMs) || ctx.remainingBudgetMs <= 0)) { resolve({ success: false, error: "DESKTOP_BROWSER_CONTEXT_STALE" }); return }
     const dispatchTimeoutMs = ctx.remainingBudgetMs === undefined ? maximum : Math.min(maximum, Math.ceil(ctx.remainingBudgetMs))
     const timer = setTimeout(() => {
-      const result = { success: false, error: `Tool execution timeout (${dispatchTimeoutMs}ms): ${toolName}` }
+      const result = withoutToolReply({ success: false, error: `Tool execution timeout (${dispatchTimeoutMs}ms): ${toolName}` })
       logger.warn("tool.timeout", { tool_call_id: toolCallId, tool_name: toolName, timeout_ms: dispatchTimeoutMs })
       const outbound = typeof actingThreadId === "string" && actingThreadId.startsWith("outbound_mcp:")
       if (mutationHold && !outbound) {

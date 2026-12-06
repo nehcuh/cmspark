@@ -1,3 +1,4 @@
+import { withoutToolReply, hasNoToolReply } from "../tool/delivery-outcome"
 // MCP namespaced + meta tool dispatch (executeMcpTool / executeMcpMetaTool).
 // Extracted from server.ts (C10 Phase E2 mechanical split) — zero behavior change.
 // Runtime deps (threadManager, securityConfirmations, broadcast) injected via bindMcpDispatchRuntime.
@@ -492,6 +493,7 @@ export async function executeMcpTool(
     if (!checkAuthorization()) return { success: false, error: "MCP authorization changed or revoked before dispatch" }
     const selectionDenied = checkSelection()
     if (selectionDenied) return selectionDenied
+    let enteredTransport = false
     try {
       const identityError = gatePlannedMcpIdentity(toolName, params, sessionId)
       if (identityError) return { success: false, error: identityError }
@@ -513,9 +515,10 @@ export async function executeMcpTool(
         // Match denial operands against what the server actually received,
         // including long names and approved root aliases, without guessing a
         // prefix or repeating filesystem IO after the response.
+        enteredTransport = true
         dispatchedArgs = preparedArgs
       })
-      if (nativeMcpStale(nativeOwner)) return nativeMcpStaleResult()
+      if (nativeMcpStale(nativeOwner)) return withoutToolReply(nativeMcpStaleResult())
       const structuredData = result?.structuredContent !== undefined
         ? { content: result.content ?? [], structuredContent: result.structuredContent }
         : undefined
@@ -537,8 +540,12 @@ export async function executeMcpTool(
         manager.resolveToolName(toolName)?.serverName === route.serverName && manager.resolveToolName(toolName)?.toolName === route.toolName)
       return output
     } catch (err: any) {
-      if (nativeMcpStale(nativeOwner)) return nativeMcpStaleResult()
+      if (nativeMcpStale(nativeOwner)) {
+        const stale = nativeMcpStaleResult()
+        return enteredTransport ? withoutToolReply(stale) : stale
+      }
       const rawErr = err?.message || String(err)
+      if (enteredTransport) return withoutToolReply({ success: false, error: enhanceMcpError(rawErr, route, params) })
       return { success: false, rawErr, error: enhanceMcpError(rawErr, route, params) }
     }
   }
@@ -550,7 +557,7 @@ export async function executeMcpTool(
   // grant, replay a write, or overwrite the recoverable mismatch result.
   const editMismatch = outcome.error?.startsWith("MCP_EDIT_MATCH_NOT_FOUND:") === true
   // P2: actual access denial → L2 offer to add allow-dir, then one retry.
-  if (!outcome.success && outcome.rawErr && !editMismatch) {
+  if (!outcome.success && !hasNoToolReply(outcome) && outcome.rawErr && !editMismatch) {
     const expanded = await tryExpandFilesystemAllowDirOnDenial({
       route,
       params: dispatchedArgs,
@@ -596,6 +603,7 @@ export async function executeMcpTool(
     carryMcpWorkspaceObservation(outcome, output, () => observationSelectionCurrent() && !signal?.aborted && checkAuthorization() && !checkSelection())
     return output
   }
+  if (hasNoToolReply(outcome)) return outcome
   return { success: false, error: outcome.error || "MCP call failed",
     // The loop's classifier reads typed codes, not the failCode message parser
     // used for CDP health. Preserve structured server data without changing it.

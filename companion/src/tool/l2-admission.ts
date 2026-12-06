@@ -14,9 +14,10 @@ import type { L2PreviewImageDeps } from "../computer/l2-preview-image"
 import { ComputerError, type ComputerAction } from "../computer/types"
 import os from "os"
 import { WebSocket } from "ws"
+import { externalEffectDispatchState } from "../orchestrator/worker-external-effect"
 import { getConfig } from "../config"
 import { isFullAutonomyCruise } from "../security-arm"
-import { securityPolicy, SecurityPolicy } from "../security-policy"
+import { securityPolicy, SecurityPolicy, workerParentThreadId } from "../security-policy"
 import { logger } from "../logger"
 import {
   checkHighRiskExecution,
@@ -267,6 +268,13 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
     if (!admission.ok) return { ok: false, result: { success: false, error: admission.error,
       ...(admission.error_code ? { error_code: admission.error_code, data: admission.data } : {}) } }
   }
+  const spawning = ctx.toolName === "spawn_worker" || ctx.toolName === "spawn_expert_team"
+  const parentId = spawning && !ctx.finalParams.security_token ? ctx.actingThreadId || workerParentThreadId(ctx.finalParams) : undefined
+  const spawnReview = () => spawning && parentId
+    ? externalEffectDispatchState(ctx.getThreadManager(), parentId, ctx.toolName === "spawn_worker" ? ctx.finalParams : undefined)
+    : undefined
+  const beforeReview = spawnReview()
+  if (beforeReview?.block) return { ok: false, result: { success: false, ...beforeReview.block } }
   const nativeUnavailable = async (): Promise<L2AdmissionResult> => { await ctx.nativeConfirmationUnavailable!(); return { ok: false, result: { success: false, error: "DESKTOP_CONFIRMATION_UNAVAILABLE", error_code: "DESKTOP_CONFIRMATION_UNAVAILABLE" } } }
   if (ctx.nativeConfirmationUnavailable && ctx.toolName === "host_app" && ctx.finalParams.action === "run_template") return nativeUnavailable()
   // #686: an action-specific interactive floor precedes enterprise/token/skip branches.
@@ -2024,7 +2032,10 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
     // issueTokenFor so issuance and validation CANNOT diverge per tool.
     let approvedToken
     try {
-      approvedToken = securityPolicy.issueTokenFor(toolName, finalParams)
+      const afterReview = spawnReview()
+      if (afterReview?.block) return { success: false, ...afterReview.block }
+      if (afterReview?.approvalScope !== beforeReview?.approvalScope) return { success: false, error: "子任务核实状态已更新，请重新申请派工确认。", error_code: "COOPERATION_STALE_APPROVAL" }
+      approvedToken = securityPolicy.issueTokenFor(toolName, finalParams, afterReview?.approvalScope)
     } catch (bindErr) {
       const msg = bindErr instanceof Error ? bindErr.message : String(bindErr)
       const result = { success: false, error: msg }

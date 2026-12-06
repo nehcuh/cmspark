@@ -5,6 +5,7 @@ import { createPortal } from "react-dom"
 import { useAgentStore } from "../store/agentStore"
 import type { FleetWorkerView } from "../types"
 import { tokens } from "../ui/tokens"
+import { sendFleetChoice } from "./FleetFollowupChoice"
 import {
   buildFleetStopAllMessage,
   resolveFleetScope,
@@ -15,10 +16,13 @@ const TASK_STATUS_LABELS: Record<string, string> = {
   queued: "排队中", running: "运行中", not_started: "尚未启动", needs_collection: "待回收结果",
   collection_unavailable: "报告暂不可读，等待重收", collection_review: "报告待核对，可手动重新收取",
   completed: "已交还结果", partial: "部分结果", round_limit: "轮数已达上限", interrupted: "已中断",
+  external_effect_unconfirmed: "外部效果待核对",
+  external_effect_reviewed: "已核对外部效果",
   aborted: "已取消", error: "出错", failed: "未完成", security_halt: "安全阻断", circuit_breaker: "重复失败后停止", closed: "已回收",
 }
 
 function statusLabel(status: string | undefined, llmActive?: boolean, mapBusy?: boolean, taskStatus?: string): string {
+  if (taskStatus === "external_effect_unconfirmed" || taskStatus === "external_effect_reviewed") return TASK_STATUS_LABELS[taskStatus]
   if (taskStatus === "closed") return TASK_STATUS_LABELS.closed
   if (status === "holding_tabs") return "持锁中"
   if (status === "paused") return "已暂停"
@@ -134,6 +138,8 @@ export function FleetWorkerList({
       <ul style={styles.list}>
         {workers.map((w) => {
           const busy = !!state.threadBusyById[w.id] || !!w.llm_active
+          const parentId = w.parent_thread_id
+          const reviewId = w.external_effect_review_id
           return (
             <li key={w.id} style={styles.item}>
               <div style={styles.row}>
@@ -142,7 +148,7 @@ export function FleetWorkerList({
                   {w.alias || w.id.slice(0, 8)}
                   {w.worker_role_label ? ` · ${w.worker_role_label}` : ""}
                 </span>
-                <span style={{ fontSize: 10, color: statusColor(w.status, busy) }}>
+                <span style={{ fontSize: 10, color: w.task_status === "external_effect_unconfirmed" ? tokens.warningText : statusColor(w.status, busy) }}>
                   {statusLabel(w.status, w.llm_active, state.threadBusyById[w.id], w.task_status)}
                   {w.parent_wait_timed_out && w.task_status === "running" ? " · 主对话已先汇总" : ""}
                 </span>
@@ -153,7 +159,22 @@ export function FleetWorkerList({
                   ? ` · tabs: ${w.tab_locks.map((t) => t.tab_id).join(",")}`
                   : ""}
               </div>
+              {w.task_status === "external_effect_unconfirmed" && (
+                <div style={{ ...styles.sub, color: tokens.warningText }}>
+                  {w.external_effect_tools?.join("、") || "外部工具"} 在中断前未收到回执，操作可能已经生效。请先核实外部状态，再决定是否新开尝试。
+                </div>
+              )}
+              {w.task_status === "external_effect_reviewed" && (
+                <div style={styles.sub}>若仍需执行，请在主对话发起新尝试。</div>
+              )}
               <div style={styles.actions}>
+                {w.task_status === "external_effect_unconfirmed" && reviewId && parentId && (
+                  <button type="button" style={styles.smallBtn} onClick={() => void sendFleetChoice({
+                    thread_id: parentId, worker_id: w.id, offer_id: reviewId, action: "verify_external_effect",
+                  })}>
+                    已核对，允许新开尝试
+                  </button>
+                )}
                 <button
                   type="button"
                   style={styles.smallBtn}
@@ -166,6 +187,7 @@ export function FleetWorkerList({
                   {w.task_status === "closed" ? "查看历史" : "进入子任务"}
                 </button>
                 {w.agent_role === "worker" && w.task_status !== "closed" &&
+                  w.task_status !== "external_effect_unconfirmed" && w.task_status !== "external_effect_reviewed" &&
                   (w.paused ? (
                     <button
                       type="button"

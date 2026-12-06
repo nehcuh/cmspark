@@ -2459,14 +2459,9 @@ async function dispatchMessage(
             continue
           }
           if (rest.only_empty === true) {
-            if (thr.trashed_at) {
-              failed.push({ id, reason: "trashed" })
-              continue
-            }
-            // Recheck durable messages immediately before deletion, not the UI's
-            // earlier list count: a conversation may have changed during confirmation.
-            if (threadManager.getMessages(id).length !== 0) {
-              failed.push({ id, reason: "not_empty" })
+            const reason = threadManager.emptyCleanupBlock(thr)
+            if (reason) {
+              failed.push({ id, reason })
               continue
             }
           }

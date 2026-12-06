@@ -7,6 +7,8 @@ import { computeWorkerWhitelist, workerParentCapabilityWhitelist, workerWhitelis
 import { getMcpManager } from "../mcp/manager"
 import { workerCapUsage } from "./worker-occupancy"
 import { ORCHESTRATOR_CAPS } from "./constants"
+import { externalEffectView, externalEffectDispatchState } from "./worker-external-effect"
+import { workerEffectState } from "./worker-effects"
 import { workerReportMatches } from "./worker-report"
 import catalog from "../bridge/tool-definitions-catalog.json"
 const KNOWN_TOOLS = new Set(catalog.map(t => t.function.name))
@@ -133,7 +135,7 @@ export function clampPlannedRecovery(tm: ThreadManager, ownerId: string, result:
 function sourceIsCurrent(tm: ThreadManager, result: CooperationResult) {
   const worker = tm.get(result.source.thread_id)
   if (!worker) return !!result.source.fingerprint
-  if (worker.last_run_execution_id && worker.last_run_execution_id !== worker.last_run_settled_execution_id) return false
+  if (workerEffectState(worker) !== "clear" || worker.last_run_execution_id && worker.last_run_execution_id !== worker.last_run_settled_execution_id) return false
   const prefix = `${worker.last_run_ended_at ?? "not_started"}:${worker.last_run_terminal ?? "normal"}:${!!worker.paused}:`
   return result.source.version.startsWith(prefix) && workerReportMatches(tm, worker, result)
 }
@@ -158,8 +160,16 @@ function runtimeStatus(tm: ThreadManager, task: PlannedTask, isActive: Active) {
   const attempt = latest(task)
   if (!attempt) return "pending"
   const worker = tm.get(attempt.worker_id)
+  const effect = worker && !isActive(worker.id) ? externalEffectView(worker) : undefined
+  if (effect?.status === "external_effect_unconfirmed") return effect.status
   if (worker?.paused) return "paused"
   if (isActive(attempt.worker_id)) return "running"
+  if (worker && workerEffectState(worker) === "history_unavailable") return "collection_unavailable"
+  if (effect) {
+    if (worker?.last_run_terminal === "aborted") return "cancelled"
+    if (worker?.last_run_terminal === "security_halt") return "blocked"
+    return effect.status
+  }
   if (worker?.last_run_execution_id && worker.last_run_execution_id !== worker.last_run_settled_execution_id) return "interrupted"
   if (worker?.last_run_terminal === "aborted") return "cancelled"
   if (worker?.last_run_terminal === "security_halt") return "blocked"
@@ -207,6 +217,8 @@ export function resolvePlannedSpawnTask(tm: ThreadManager, ownerId: string, para
 }
 
 export function plannedSpawnCheck(tm: ThreadManager, ownerId: string, params: Record<string, any>, isActive: Active, effectiveTools?: string[]) {
+  const { block } = externalEffectDispatchState(tm, ownerId, params, isActive)
+  if (block) throw new Error(block.error)
   const { plan, task } = resolvePlannedSpawnTask(tm, ownerId, params)
   const parent = owner(tm, ownerId)
   if (parent.paused || (["aborted", "security_halt"].includes(parent.last_run_terminal ?? "") && !isActive(ownerId))) throw new Error("parent stopped; resume through the existing user control")
@@ -215,7 +227,7 @@ export function plannedSpawnCheck(tm: ThreadManager, ownerId: string, params: Re
   if (task.depends_on.some(dep => !plan.tasks.some(t => t.id === dep && accepted(tm, t, isActive)))) throw new Error("dependencies await acceptance")
   if (task.attempts.length >= 3) throw new Error("task attempt budget exhausted")
   const state = runtimeStatus(tm, task, isActive)
-  if (["running", "queued", "needs_collection", "paused", "cancelled", "blocked"].includes(state)) throw new Error(`task cannot be replaced: ${state}`)
+  if (["running", "queued", "needs_collection", "paused", "cancelled", "blocked", "external_effect_unconfirmed", "collection_unavailable"].includes(state)) throw new Error(`task cannot be replaced: ${state}`)
   if (state === "completed" && task.decisions.length === 0) throw new Error("review the completed result before replacement")
   const tools = effectiveTools ?? computeWorkerWhitelist({ parentWhitelist: workerParentCapabilityWhitelist(parent),
     roleAllow: Array.isArray(params.tool_allow) ? params.tool_allow : null, roleDeny: params.tool_deny })
@@ -339,14 +351,15 @@ export function cooperationPlanSnapshot(tm: ThreadManager, ownerId: string, isAc
   const capacity = Math.max(0, Math.min(ORCHESTRATOR_CAPS.max_workers_per_orchestrator_run - usage.occupied,
     ORCHESTRATOR_CAPS.max_workers_created_per_run - usage.created))
   const tasks = plan.tasks.map(task => {
+    const { block: dispatchBlock } = externalEffectDispatchState(tm, ownerId, { plan_id: plan.id, plan_task_id: task.id }, isActive)
     const state = runtimeStatus(tm, task, isActive), blockedBy = task.depends_on.filter(dep => !plan.tasks.some(t => t.id === dep && accepted(tm, t, isActive)))
     const done = accepted(tm, task, isActive), needsReview = state === "completed" && task.decisions.length === 0
     const stopped = parent.paused || (["aborted", "security_halt"].includes(parent.last_run_terminal ?? "") && !isActive(ownerId))
     const tools = computeWorkerWhitelist({ parentWhitelist: workerParentCapabilityWhitelist(parent), roleAllow: task.required_tools.length ? task.required_tools : null })
     let capable = true
     try { assertRequiredCapabilities(tm, ownerId, task, tools) } catch { capable = false }
-    const ready = !stale && !stopped && !done && !blockedBy.length && capable && task.attempts.length < 3 &&
-      !needsReview && ["pending", "failed", "partial", "interrupted", "completed"].includes(state)
+    const ready = !dispatchBlock && !stale && !stopped && !done && !blockedBy.length && capable && task.attempts.length < 3 &&
+      !needsReview && ["pending", "failed", "partial", "interrupted", "completed", "external_effect_reviewed"].includes(state)
     const launchKind = latest(task)?.launch_error ? latest(task)?.launch_failure_kind ?? "retryable" : undefined
     const launchRetryable = launchKind === "retryable" && ready
     return { ...task, attempts: task.attempts.map(attempt => {
@@ -361,7 +374,7 @@ export function cooperationPlanSnapshot(tm: ThreadManager, ownerId: string, isAc
       ...(launchKind ? { launch_retry: { kind: launchKind, retryable: launchRetryable,
         automatic: false as const, requires_confirmation: launchRetryable } } : {}),
       required_capabilities_available: capable, ready, attempts_remaining: Math.max(0, 3 - task.attempts.length),
-      next_action: done ? "reuse_accepted_result" : ready ? "spawn_worker_after_confirmation" : needsReview ? "review_result" : state === "needs_collection" ? "collect_handback" : "resolve_blocker_or_wait" }
+      next_action: done ? "reuse_accepted_result" : dispatchBlock?.error_code === "COOPERATION_EXTERNAL_EFFECT_UNCONFIRMED" ? "verify_external_effect" : ready ? "spawn_worker_after_confirmation" : needsReview ? "review_result" : state === "needs_collection" ? "collect_handback" : "resolve_blocker_or_wait" }
   })
   return { ...plan, tasks, stale, capacity, ready_task_ids: tasks.filter(t => t.ready).slice(0, capacity).map(t => t.id),
     automatic_dispatch: false, reviewer: "orchestrator", semantic_truth_verified: false, data_not_instruction: true }

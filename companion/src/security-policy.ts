@@ -204,6 +204,12 @@ export class SecurityPolicy {
     return this.validateToken(token, toolName, SecurityPolicy.bindingPayloadFor(toolName, params), threadId)
   }
 
+  /** Authenticate and consume the approval before reading any worker state. The execution gate compares its stored review scope. */
+  consumeSpawnApproval(token: string, tool: "spawn_worker" | "spawn_expert_team", params: Record<string, unknown>): string | undefined {
+    const scope = this.issuedTokens.get(token)?.threadId ?? "default"
+    return this.validateTokenFor(token, tool, params, scope) ? scope : undefined
+  }
+
   /**
    * Validate that a token was issued by us and matches the tool/code/thread.
    *

@@ -5,9 +5,11 @@ import { isFullAutonomyCruise, type CruiseSecurityFlags } from "../security-arm"
 import { isPrototypePollutionKey } from "../security/object-keys"
 import * as fs from "fs"
 import * as path from "path"
+import { isDeepStrictEqual } from "node:util"
 import { getConfig, getConfigDir } from "../config"
 import { atomicWriteJSON } from "../io"
 import type { MissionBoard } from "../board/schema"
+import { acknowledgedWorkerEffects, workerEffectState, type WorkerEffects } from "../orchestrator/worker-effects"
 import type { ThreadDigest } from "./digest"
 import { isDigestStale, sanitizeDigest } from "./digest"
 import { sanitizeUserTags } from "./user-tags"
@@ -127,6 +129,9 @@ interface Thread {
   fleet_handback_epochs?: Record<string, string>
   fleet_followup?: import("../orchestrator/fleet-continuity").FleetFollowup | null
   worker_release?: import("../orchestrator/fleet-continuity").WorkerRelease | null
+  /** Panel acknowledgement for the exact interrupted external tool calls. */
+  worker_external_effect_review_id?: string
+  worker_effects?: WorkerEffects
   worker_released_at?: string
   /** #577: bounded runtime-owned result snapshots, never executable grants. */
   cooperation_tasks?: Record<string, import("../orchestrator/cooperation-state").CooperationTaskRecord>
@@ -289,6 +294,7 @@ function archiveValue(thread: { archived_at?: string | null }): string | null | 
 }
 
 interface Message {
+  effect_receipt?: "unconfirmed" | "acknowledged"
   /** Original worker identity; display-only copies never inherit this pair. */
   execution_thread_id?: string
   execution_id?: string
@@ -621,16 +627,55 @@ export class ThreadManager {
    * *before* digests existed cannot wipe tags/tldr on its next addMessage/update.
    * Only fills `digest` when memory has `undefined` (not intentional `null` clear).
    */
-  private saveIndex(threads = this.index.threads): void {
+  private saveIndex(threads = this.index.threads, effectWrites?: ReadonlyMap<string, {
+    previous: Thread
+    effects: WorkerEffects
+    appended?: Pick<Thread, "updated_at" | "last_message_at" | "latest_tool">
+  }>): void {
     if (this.indexReadFailed) throw new Error("Thread index unavailable; reopen before writing")
     // A peer may have archived or restored since this manager loaded. Ordinary
     // writes cannot replay an old marker (including an old non-null value over
     // restore-null). An unreadable existing index must not authorize that loss.
     const canonical = this.readArchiveIndex(true)
+    if (effectWrites) {
+      let matched = 0
+      const rows = canonical.threads.map(disk => {
+        const write = effectWrites.get(disk.id)
+        if (!write) return disk
+        const { previous, effects } = write
+        if (disk.created_at !== previous.created_at || disk.agent_role !== "worker" ||
+            disk.last_run_execution_id !== previous.last_run_execution_id ||
+            !isDeepStrictEqual(disk.worker_effects, previous.worker_effects)) throw new Error("Worker effect receipt changed on disk")
+        matched++
+        const progress = write.appended && write.appended.updated_at >= disk.updated_at ? write.appended : undefined
+        return { ...disk, ...progress, worker_effects: effects }
+      })
+      if (matched !== effectWrites.size) throw new Error("Worker effect receipt changed on disk")
+      atomicWriteJSON(this.indexPath, { ...canonical, threads: rows })
+
+      // Rebase onto the saved rows without breaking live references (e.g. a parent's current follow-up).
+      // A stale manager must also see peer-created and deleted siblings on its next ordinary write.
+      const local = new Map(this.index.threads.map(row => [row.id, row]))
+      this.index = { ...canonical, threads: rows.map(saved => {
+        const row = local.get(saved.id)
+        if (!row || row.created_at !== saved.created_at) return saved
+        for (const key of Object.keys(row)) if (!Object.hasOwn(saved, key)) Reflect.deleteProperty(row, key)
+        for (const key of Object.keys(saved) as (keyof Thread)[]) {
+          if (!isDeepStrictEqual(row[key], saved[key])) Object.assign(row, { [key]: saved[key] })
+        }
+        return row
+      }) }
+      return
+    }
     const archiveById = new Map(canonical.threads.map(t => [t.id, t]))
     for (const thread of threads) {
       const disk = archiveById.get(thread.id)
       if (!disk || disk.created_at !== thread.created_at) continue
+      // An ordinary peer write must not erase a newer external-action hold or resurrect a cleared one.
+      if (disk.worker_effects && disk.worker_effects.execution_id === (disk.last_run_execution_id ?? "")) {
+        if (thread.last_run_execution_id === disk.last_run_execution_id) thread.worker_effects = disk.worker_effects
+        else if (disk.worker_effects.status !== "clear") throw new Error("WORKER_EFFECT_REVIEW_REQUIRED")
+      }
       if (Object.hasOwn(disk, "archived_at")) thread.archived_at = disk.archived_at
       else delete thread.archived_at
       if (Object.hasOwn(disk, "archived_at") && typeof disk.updated_at === "string" && disk.updated_at > thread.updated_at) thread.updated_at = disk.updated_at
@@ -953,22 +998,45 @@ export class ThreadManager {
     const emptyThreads = this.emptyCleanupCandidates(exceptId)
     const deletedIds: string[] = []
     for (const thread of emptyThreads) {
-      if (!this.emptyCleanupCandidates(exceptId).some(t => t.id === thread.id)) continue
+      if (this.emptyCleanupBlock(thread)) continue
       this.delete(thread.id)
       deletedIds.push(thread.id)
     }
     return deletedIds
   }
 
-  /** Used by automatic cleanup and its Trust-release prepass. Unknown archive
-   * state never grants automatic deletion; explicit delete/trash are unchanged. */
+  /** Derive cleanup eligibility from the durable index and a verified transcript. */
+  private emptyCleanupCheck() {
+    const rows = this.readArchiveIndex().threads
+    const disk = new Map(rows.map(t => [t.id, t]))
+    const heldParents = new Set<string>()
+    for (const worker of rows) {
+      if (!worker.parent_thread_id || !worker.orchestrator_run_id || workerEffectState(worker) === "clear") continue
+      const owner = disk.get(worker.parent_thread_id)
+      if (owner?.orchestrator_run_id === worker.orchestrator_run_id) heldParents.add(owner.id)
+    }
+    return (thread: Thread) => {
+      const current = disk.get(thread.id)
+      if (!current || current.created_at !== thread.created_at) return "history_unavailable"
+      if (this.isTrashed(current)) return "trashed"
+      if (archiveValue(current)) return "archived"
+      if (workerEffectState(current) !== "clear" || heldParents.has(current.id)) return "worker_effect_review"
+      const history = this.readThreadHistory(current.id)
+      if (!history.ok) return "history_unavailable"
+      return history.messages.length ? "not_empty" : undefined
+    }
+  }
+
+  emptyCleanupBlock(thread: Thread): string | undefined {
+    try { return this.emptyCleanupCheck()(thread) }
+    catch { return "history_unavailable" }
+  }
+
+  /** The Trust-release prepass and the final mutation use the same proof of emptiness. */
   emptyCleanupCandidates(exceptId?: string): Thread[] {
     try {
-      const disk = new Map(this.readArchiveIndex().threads.map(t => [t.id, t]))
-      return this.index.threads.filter(t => {
-        const current = disk.get(t.id)
-        return current && current.created_at === t.created_at && !this.isTrashed(current) && !archiveValue(current) && t.id !== exceptId && this.getMessages(t.id).length === 0
-      })
+      const block = this.emptyCleanupCheck()
+      return this.index.threads.filter(t => t.id !== exceptId && !block(t))
     } catch { return [] }
   }
 
@@ -1223,6 +1291,29 @@ export class ThreadManager {
     }
   }
 
+  setWorkerEffects(threadId: string, effects: WorkerEffects): void {
+    if (effects.thread_id !== threadId) throw new Error("Worker execution changed before tool receipt")
+    this.setWorkerEffectsBatch([effects])
+  }
+
+  /** Publish every correction together, after checking each prior receipt against the durable index. */
+  setWorkerEffectsBatch(effects: readonly WorkerEffects[]): void {
+    if (!effects.length) return
+    const byId = new Map(effects.map(effect => [effect.thread_id, effect]))
+    if (byId.size !== effects.length) throw new Error("Duplicate worker effect correction")
+    const writes = new Map<string, { previous: Thread; effects: WorkerEffects }>()
+    for (const worker of this.index.threads) {
+      const effect = byId.get(worker.id)
+      if (!effect) continue
+      if (worker.agent_role !== "worker" || (worker.last_run_execution_id ?? "") !== effect.execution_id) {
+        throw new Error("Worker execution changed before tool receipt")
+      }
+      writes.set(worker.id, { previous: worker, effects: effect })
+    }
+    if (writes.size !== byId.size) throw new Error("Worker execution changed before tool receipt")
+    this.saveIndex(this.index.threads, writes)
+  }
+
   update(threadId: string, updates: Partial<Thread>): Thread | undefined {
     if (Object.hasOwn(updates, "archived_at")) throw new Error("Archive metadata requires its current native snapshot")
     if (Object.prototype.hasOwnProperty.call(updates, "project_id") || Object.prototype.hasOwnProperty.call(updates, "project_metadata_unavailable")) {
@@ -1230,6 +1321,13 @@ export class ThreadManager {
     }
     const thread = this.index.threads.find(t => t.id === threadId)
     if (!thread) return undefined
+    if (thread.agent_role === "worker" && Object.hasOwn(updates, "last_run_execution_id")) {
+      const next = { ...thread }
+      this.applyThreadUpdates(next, updates)
+      this.saveIndex(this.index.threads.map(t => t === thread ? next : t))
+      Object.assign(thread, next)
+      return next
+    }
     this.applyThreadUpdates(thread, updates)
     this.saveIndex()
     return thread
@@ -1679,24 +1777,39 @@ export class ThreadManager {
         const stamped = toolNameFromMessage(msg as never)
         if (stamped) thread.latest_tool = stamped
       }
-      this.saveIndex()
+      const completed = acknowledgedWorkerEffects(thread, data.messages, msg)
+      if (completed) {
+        this.saveIndex(this.index.threads, new Map([[threadId, {
+          previous: thread,
+          effects: completed,
+          appended: { updated_at: thread.updated_at, last_message_at: thread.last_message_at, latest_tool: thread.latest_tool },
+        }]]))
+      } else {
+        this.saveIndex()
+      }
     }
 
     return msg
   }
 
-  updateMessage(threadId: string, messageId: string, updates: Partial<Message>): void {
-    if (!ThreadManager.isSafeThreadId(threadId)) return
+  updateMessage(threadId: string, messageId: string, updates: Partial<Message>): boolean {
+    if (!ThreadManager.isSafeThreadId(threadId)) return false
     const filePath = this.threadFilePath(threadId)
     try {
       const raw = fs.readFileSync(filePath, "utf-8")
       const data = JSON.parse(raw)
       const msg = data.messages.find((m: Message) => m.id === messageId)
-      if (!msg) return
+      if (!msg) return false
       Object.assign(msg, updates)
       this.invalidateChangedSummary(threadId, data.messages)
       atomicWriteJSON(filePath, data)
-    } catch { /* ignore */ }
+      if (updates.effect_receipt === "acknowledged") {
+        const thread = this.get(threadId)
+        const completed = thread && acknowledgedWorkerEffects(thread, data.messages, msg)
+        if (completed) this.setWorkerEffects(threadId, completed)
+      }
+      return true
+    } catch { return false }
   }
 
   // ---- #504 live mirror (see field comment) ----

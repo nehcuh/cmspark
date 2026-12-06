@@ -20,6 +20,23 @@
 
 补测普通派工宿主绑定和分叉端点修正后，重新编译含 `6424a798`、`d3fe0177` 的 Companion（`0a0b821b`）及当前扩展。再次走第一案，两项 L2 确认各一次，原执行恢复后只收一份，Board 一条事实，用户合并一次，任务页关闭、原页仍在。
 
+### 外部操作已生效、Companion 尚未写入回执
+
+Gemini 指出的窗口早于上表三案的强停位置。在 `af69b9a8` 的隔离回放中，接收端为一次 `create_tab` 记录了一次操作并发送成功回包，随后强停 Companion。恢复后能看到一个子执行、零条 Board 事实和一条“已中断”父通知。计划却给出 `ready: true` 和 `spawn_worker_after_confirmation`。单看事实数无法判断工具是否已经执行。[工具边界和重启夹具](../../companion/tests/fixtures/worker-effect-crash-988.ts)
+
+同一旧批准在基线上重送已会被拒绝。另一次对照按产品提示，在同父线程对同一目标给出新批准，计划样本使用合法的第二次尝试。普通和计划两案均得到两个不同的 worker、两个执行 ID，接收端的持久操作计数从 1 增至 2。这里的接收端是仅写独立临时目录的本机 WebSocket 夹具。
+
+候选在普通和计划两种派工下都通过了以下计数。子执行使用生产适配器、派工入口和工具执行器，本机接收端收到 `tool.execute` 后先写独立记录再回复成功。夹具等适配器收到回复，在写第一条历史回执前对专用子进程发出 `SIGKILL`。恢复进程重送批准，并连续两次调用父任务跟踪器。[强停和已交付对照](../../companion/tests/worker-effect-crash-988.test.ts)
+
+| 场景 | 接收端操作 | 子执行 | Board 事实 | 父历史通知 |
+| --- | ---: | ---: | ---: | ---: |
+| 强停后恢复、重送原批准、核实前尝试补派 | 1 | 1 | 0 | 1，指明 `create_tab` 结果待核对 |
+| 同一工具成功写入回执、交付后再重启 | 1 | 1 | 1 | 1，包含已提交的事实 |
+
+在独立的 macOS Chrome 159.0.8154.6 配置中，原生扩展侧栏经 HMAC 接入测试 Companion。用未落回执的旧格式执行记录启动，打开父对话的子任务列表，看到“外部效果待核对”和 `create_tab`。点击“已核对，允许新开尝试”后，状态变为“已核对外部效果”。读回索引确认仍是同一子执行、零条 Board 事实。该按钮记录用户核实并允许新的尝试。实际新派工继续走该对话原有的 L2 或巡航设置。[侧栏](../../chrome-extension/src/sidepanel/components/FleetWorkerList.tsx) · [处理用户选择](../../companion/src/message-router/handlers/fleet-followup.ts)
+
+另两个写入断点分别核对父历史与推送帧。Board 已写、父摘要未写时，恢复后有一条摘要，发送一对 `chat.assistant` 和 `chat.done`。父摘要已写、待收项未清时，恢复后保留原消息，重放推送为零。在评估器读到已提交的 Board 事实后调用 `stopThreadWork()`，迟到的评估请求释放 worker。重开管理器后原事实 ID 保留，新增父消息、派发和释放均为零。[停止与两处提交断点](../../companion/tests/worker-handback-provenance-988.test.ts)
+
 ## G1 长对话分叉、显式知识、三次批准与原话恢复
 
 最终复验从 `7c5d6a63` 的同一次 Git 快照重新构建 Companion 和扩展，使用新的 Chrome profile 和数据目录。

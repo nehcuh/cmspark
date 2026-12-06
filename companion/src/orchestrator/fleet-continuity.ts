@@ -7,6 +7,8 @@ import { isCurrentPlannedWorker } from "./cooperation-plan"
 import { workerReportMatches } from "./worker-report"
 import { fleetWorkerEpoch } from "./fleet-supervision"
 import { listTabLocks, releaseIdleWorkerLeases } from "./tab-lease"
+import { externalEffectView, EXTERNAL_EFFECT_GUIDANCE, EXTERNAL_EFFECT_REVIEWED_GUIDANCE } from "./worker-external-effect"
+import { workerEffectState } from "./worker-effects"
 import { logger } from "../logger"
 
 export type FleetFollowupAction = "wait" | "summarize" | "merge" | "dismiss"
@@ -56,13 +58,15 @@ export function fleetWorkerStates(tm: ThreadManager, parent: Thread | undefined,
 }
 
 export function fleetWorkerState(parent: Thread, worker: Thread, active: Active, queued: Active = () => false) {
-  const record = currentResult(parent, worker)
+  const busy = active(worker.id) || queued(worker.id)
+  const effect = busy ? undefined : externalEffectView(worker)
+  const record = !effect && workerEffectState(worker) === "clear" ? currentResult(parent, worker) : undefined
   const readFailure = parent.fleet_followup?.read_failures?.[worker.id]
-  const status = worker.worker_released_at ? "closed" : worker.paused ? "paused" : queued(worker.id) ? "queued" :
-    active(worker.id) ? "running" : worker.last_run_execution_id !== worker.last_run_settled_execution_id ? "interrupted" :
+  const status = effect?.status ?? (worker.worker_released_at ? "closed" : worker.paused ? "paused" : queued(worker.id) ? "queued" :
+    active(worker.id) ? "running" : workerEffectState(worker) === "history_unavailable" ? "collection_unavailable" : worker.last_run_execution_id !== worker.last_run_settled_execution_id ? "interrupted" :
     !record && readFailure?.epoch === fleetWorkerEpoch(worker) ? (readFailure.attempts >= 3 ? "collection_review" : "collection_unavailable") :
-    worker.last_run_terminal ?? (worker.last_run_ended_at ? record?.result.status ?? "needs_collection" : "not_started")
-  return { worker_id: worker.id, alias: worker.alias, status,
+    worker.last_run_terminal ?? (worker.last_run_ended_at ? record?.result.status ?? "needs_collection" : "not_started"))
+  return { ...effect, worker_id: worker.id, alias: worker.alias, status,
     parent_wait_timed_out: parent.fleet_followup?.run_id === worker.orchestrator_run_id && parent.fleet_followup?.pending.includes(worker.id) === true,
     execution_id: worker.last_run_execution_id, result: record?.result,
     released_at: worker.worker_released_at, release_due_at: worker.worker_release?.due_at }
@@ -70,6 +74,7 @@ export function fleetWorkerState(parent: Thread, worker: Thread, active: Active,
 
 type FleetState = ReturnType<typeof fleetWorkerStates>[number]
 const statusLabel: Record<string, string> = {
+  external_effect_unconfirmed: "外部操作结果待核对", external_effect_reviewed: "外部操作已人工核对",
   collection_unavailable: "报告暂不可读，等待重收", collection_review: "报告待核对，可手动重新收取",
   completed: "已完成", partial: "部分完成", round_limit: "达到工具轮数上限", error: "执行出错",
   aborted: "已取消", security_halt: "安全阻断", interrupted: "已中断", running: "运行中", queued: "排队中",
@@ -77,8 +82,9 @@ const statusLabel: Record<string, string> = {
 }
 
 export function fleetCheckpoint(states: FleetState[]) {
-  return states.map(({ worker_id, status, result }) => {
-    const summary = result?.summary.trim().replace(/\s+/g, " ") ?? ""
+  return states.map(({ worker_id, status, result, external_effect_tools }) => {
+    const summary = external_effect_tools?.length ? external_effect_tools.join("、") + "。" +
+      (status === "external_effect_unconfirmed" ? EXTERNAL_EFFECT_GUIDANCE : EXTERNAL_EFFECT_REVIEWED_GUIDANCE) : result?.summary.trim().replace(/\s+/g, " ") ?? ""
     return `- ${worker_id}（${statusLabel[status] ?? status}）${summary ? `：${safeSlice(summary, 450)}${summary.length > 450 ? "…" : ""}` : ""}`
   }).join("\n")
 }
@@ -178,6 +184,7 @@ function releaseCandidate(tm: ThreadManager, parent: Thread, worker: Thread, act
       !worker.last_run_ended_at || worker.last_run_execution_id !== worker.last_run_settled_execution_id ||
       stopped.has(worker.last_run_terminal ?? "") || active(worker.id) || peekNextRunCount(worker.id) ||
       !isCurrentPlannedWorker(tm, worker.id)) return undefined
+  if (workerEffectState(worker) !== "clear") return undefined
   const record = currentResult(parent, worker)
   if (!record || !workerReportMatches(tm, worker, record.result) || !["completed", "partial", "failed"].includes(record.result.status) ||
       !record.result.summary.trim() && !record.result.evidence.length && !record.result.artifacts.length) return undefined
@@ -287,7 +294,7 @@ export async function reconcileFleetFollowup(tm: ThreadManager, opts: TickOption
     for (const id of candidates) {
       if (!batchCurrent()) return
       const w = workers.get(id)
-      if (w && isCurrentPlannedWorker(tm, id) && !w.paused && !stopped.has(w.last_run_terminal ?? "") &&
+      if (w && workerEffectState(w) !== "check_external" && isCurrentPlannedWorker(tm, id) && !w.paused && !stopped.has(w.last_run_terminal ?? "") &&
           w.last_run_execution_id === w.last_run_settled_execution_id) {
         const receipt = () => {
           const p = tm.get(parent.id), worker = currentWorker(id)
@@ -333,8 +340,8 @@ export async function reconcileFleetFollowup(tm: ThreadManager, opts: TickOption
     })
     const states = verifiedStates()
     const revision = (rows: FleetState[]) => JSON.stringify(rows
-      .filter(row => !followup.report || row.result)
-      .map(row => [row.worker_id, row.execution_id, row.status, row.result?.source.version]))
+      .filter(row => !followup.report || row.result || row.external_effect_tools?.length)
+      .map(row => [row.worker_id, row.execution_id, row.status, row.external_effect_review_id, row.result?.source.version]))
     const assessedRevision = revision(states)
     const session = assessments.get(tm)?.get(parent.id)
     const event = followup.report?.id ?? [kind, [...epochs]]
@@ -343,7 +350,7 @@ export async function reconcileFleetFollowup(tm: ThreadManager, opts: TickOption
     if (!parentHistory.ok) continue
     const existing = parentHistory.messages.find(message => message.id === noteId)
     let assessment: FleetAssessment | undefined
-    if (!existing && (kind || !followup.mode) && session?.followup === followup) {
+    if (!existing && !states.some(row => row.external_effect_tools?.length) && (kind || !followup.mode) && session?.followup === followup) {
       const controller = new AbortController()
       session.controller = controller
       try {
@@ -359,7 +366,7 @@ export async function reconcileFleetFollowup(tm: ThreadManager, opts: TickOption
     const newStates = states.filter(row => epochs.has(row.worker_id))
     const checkpoint = fleetCheckpoint(kind ? states : newStates)
     const missing = changed.filter(id => !newStates.some(row => row.worker_id === id))
-    const fallback = pending.length ? "主对话判断（继续）\n等待仍在运行的子任务。" :
+    const fallback = states.some(row => row.status === "external_effect_unconfirmed") ? EXTERNAL_EFFECT_GUIDANCE : pending.length ? "主对话判断（继续）\n等待仍在运行的子任务。" :
       states.length && states.every(row => row.result?.status === "completed") ? "主对话判断（收尾）\n已收到各子任务的结果。" :
       "主对话判断（调整）\n已有结果可用，未完成项仍有缺口。需要补派时将请求确认。"
     const label = { continue: "继续", adjust: "调整", finish: "收尾" }

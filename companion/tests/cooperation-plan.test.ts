@@ -575,3 +575,141 @@ test("replacement completes only the missing criterion and reuses an unchanged o
   assert.equal(accepted.data.plan.tasks[0].decisions.find((decision: any) => decision.id === "coverage").source_version, first.source.version)
   assert.equal((await spawn(c, p, "dependent")).success, true)
 })
+
+test("an unresolved external operation fences collection, model retries and old approvals while an independent planned task can run", async t => {
+  const c = setup(), p = await plan(c, [task("write"), task("independent")])
+  const { buildFleetSnapshot } = await import("../src/orchestrator/fleet")
+  const { verifyWorkerExternalEffect } = await import("../src/orchestrator/worker-external-effect")
+  const { runL2ToolAdmission } = await import("../src/tool/l2-admission")
+  const { SecurityConfirmationManager } = await import("../src/security-confirmation")
+  const { superviseFleet, fleetRecovery } = await import("../src/orchestrator/fleet-supervision")
+  const first = await spawn(c, p, "write")
+  assert.equal(first.success, true, first.error)
+  const id: string = first.data.worker_id
+  const next = spawnParams(c, p, "write")
+  const oldToken = policy.issueTokenFor("spawn_worker", next).token
+  const entry = { assistant_id: "assistant-1", call_id: "write-1", tool: "host_write" }
+  const effects = { status: "check_external" as const, execution_id: "worker-E", thread_id: id, calls: [entry] }
+  c.tm.update(id, { last_run_execution_id: effects.execution_id })
+  c.tm.setWorkerEffects(id, effects)
+  const card = (tm = c.tm) => buildFleetSnapshot(tm).workers.find(row => row.id === id)!
+  const collect = () => c.call("collect_handback", { worker_id: id })
+  const oldBoard = JSON.stringify(c.tm.get(c.parent.id)!.mission_board)
+  const observed = await collect()
+  assert.equal(observed.error_code, "COOPERATION_EXTERNAL_EFFECT_UNCONFIRMED")
+  assert.equal(observed.data.task_result.status, "external_effect_unconfirmed")
+  assert.deepEqual(observed.data.task_result.external_effect_tools, ["host_write"])
+  assert.equal(observed.data.task_result.recovery.action, "verify_external_effect")
+  assert.equal(observed.data.last_assistant, null)
+  assert.equal(JSON.stringify(c.tm.get(c.parent.id)!.mission_board), oldBoard)
+
+  const history = t.mock.method(c.tm, "readThreadHistory", () => { throw Error("unexpected transcript read") })
+  const messages = t.mock.method(c.tm, "getMessages", () => { throw Error("unexpected transcript read") })
+  const offer = card().external_effect_review_id!
+  assert.match(offer, /^[a-f0-9]{64}$/)
+  assert.equal(card().task_status, "external_effect_unconfirmed")
+  const reports = await superviseFleet({ tm: c.tm, parentId: c.parent.id, isActive: () => false,
+    collect: async () => { throw Error("must not collect") } })
+  assert.equal(reports[0].status, "external_effect_unconfirmed")
+  assert.equal(reports[0].recovery, fleetRecovery("external_effect_unconfirmed"))
+  assert.deepEqual(reports[0].external_effect_tools, ["host_write"])
+  history.mock.restore()
+  messages.mock.restore()
+
+  const snapshot = (await c.call("cooperation_status")).data.plan
+  assert.deepEqual(snapshot.ready_task_ids, ["independent"])
+  assert.equal(snapshot.tasks[0].runtime_status, "external_effect_unconfirmed")
+  assert.equal(snapshot.tasks[0].next_action, "verify_external_effect")
+  for (const name of ["list_workers", "wait_workers", "get_worker_status"]) {
+    const read = await c.call(name, { worker_id: id })
+    const row = name === "get_worker_status" ? read.data : read.data.workers.find((w: { id: string }) => w.id === id)
+    assert.equal(row.task_status, "external_effect_unconfirmed")
+    assert.deepEqual(row.external_effect_tools, ["host_write"])
+    assert.equal(row.external_effect_review_id, undefined)
+  }
+  const confirmations = new SecurityConfirmationManager()
+  const previews: string[] = []
+  const ws = { readyState: WebSocket.OPEN, send(raw: string) {
+    const frame = JSON.parse(raw)
+    if (frame.type !== "security.confirmation.request") return
+    previews.push(frame.confirmation_id)
+    queueMicrotask(() => confirmations.respondFrom(frame.confirmation_id, true, ws))
+  } } as unknown as WebSocket
+  const admit = (tool: string, params: Record<string, unknown>) => runL2ToolAdmission({
+    toolName: tool, finalParams: params, toolCallId: "effect-retry", startedAt: Date.now(),
+    ws, sessionId: "effect-retry", actingThreadId: c.parent.id, isOutboundMcpCall: false,
+    logToolFinish() {}, securityConfirmations: confirmations, getThreadManager: () => c.tm,
+    getCachedTabUrl: () => undefined, getDomainFromUrl: () => "", computerRateLimiter: async () => { throw Error("unexpected rate limit") },
+    activeTrayConfirmsByWs: new WeakMap(), clients: new Set([ws]),
+    wsAuthGet: () => ({ authenticated: true, surface: "panel", origin: "chrome-extension://external-effect-test" }),
+  })
+  for (const [name, params] of [["spawn_worker", next], ["spawn_worker", { goal: "different wording" }],
+    ["spawn_expert_team", { ...next, plan_task_id: "independent" }]] as const) {
+    const rejected = await admit(name, params)
+    assert.equal(rejected.ok, false)
+    if (!rejected.ok) assert.equal(rejected.result.error_code, "COOPERATION_EXTERNAL_EFFECT_UNCONFIRMED")
+  }
+  assert.deepEqual(previews, [])
+  c.tm.trash(id)
+  const trashed = await admit("spawn_worker", next)
+  assert.equal(trashed.ok, false)
+  if (!trashed.ok) assert.match(trashed.result.error, /回收站/)
+  assert.deepEqual((await c.call("cooperation_status")).data.plan.ready_task_ids, ["independent"])
+  assert.equal(verifyWorkerExternalEffect(c.tm, c.parent.id, id, offer), false)
+  c.tm.restore(id)
+  assert.equal((await spawn(c, p, "independent")).success, true)
+  assert.equal(verifyWorkerExternalEffect(c.tm, "some-other-parent", id, offer), false)
+  const failingSave = t.mock.method(c.tm, "update", (_workerId: string, patch: Parameters<typeof c.tm.update>[1]) => {
+    Object.assign(c.tm.get(id)!, patch)
+    throw Error("index save failed")
+  })
+  assert.throws(() => verifyWorkerExternalEffect(c.tm, c.parent.id, id, offer), /index save failed/)
+  failingSave.mock.restore()
+  assert.equal(card().external_effect_review_id, offer)
+  assert.equal(verifyWorkerExternalEffect(c.tm, c.parent.id, id, offer), true)
+  assert.equal(card(new ThreadManager()).task_status, "external_effect_reviewed")
+  assert.equal(verifyWorkerExternalEffect(c.tm, c.parent.id, id, offer), false)
+  assert.equal(card().task_status, "external_effect_reviewed")
+  assert.equal(card().external_effect_review_id, undefined)
+  assert.equal((await collect()).data.task_result.status, "external_effect_reviewed")
+  assert.deepEqual((await c.call("cooperation_status")).data.plan.ready_task_ids, ["write"])
+  assert.equal((await c.call("spawn_worker", { ...next, security_token: oldToken })).success, false)
+
+  c.tm.setWorkerEffects(id, { ...effects, calls: [{ ...entry, call_id: "write-2" }] })
+  assert.equal(verifyWorkerExternalEffect(c.tm, c.parent.id, id, offer), false)
+  assert.equal(card().task_status, "external_effect_unconfirmed")
+  assert.equal(verifyWorkerExternalEffect(c.tm, c.parent.id, id, card().external_effect_review_id!), true)
+  const afterCheck = await admit("spawn_worker", next)
+  assert.equal(afterCheck.ok, true)
+  if (!afterCheck.ok) return
+  assert.equal(previews.length, 1)
+  assert.equal((await c.call("spawn_worker", afterCheck.finalParams)).success, true)
+  assert.equal((await c.call("spawn_worker", afterCheck.finalParams)).success, false)
+  assert.equal(c.kicks.length, 3)
+})
+
+test("durable fleet follow-up names the unresolved tool without collecting its old report or offering automatic replacement", async () => {
+  const c = setup(), p = await plan(c)
+  const id: string = (await spawn(c, p, "a")).data.worker_id
+  const { armFleetFollowup, chooseFleetFollowup, reconcileFleetFollowup } = await import("../src/orchestrator/fleet-continuity")
+  const { getConfig } = await import("../src/config")
+  c.tm.update(c.parent.id, { last_run_execution_id: "parent-run" })
+  c.tm.update(id, { last_run_execution_id: "interrupted-run" })
+  c.tm.setWorkerEffects(id, { thread_id: id, execution_id: "interrupted-run",
+    status: "check_external", calls: [{ assistant_id: "A", call_id: "W", tool: "host_write" }] })
+  armFleetFollowup(c.tm, c.parent.id, "parent-run", [id], getConfig().llm)
+  assert.ok(chooseFleetFollowup(c.tm, c.parent.id, c.tm.get(c.parent.id)!.fleet_followup!.offer_id!, "wait"))
+  const restored = new ThreadManager()
+  let collections = 0, assessments = 0
+  await reconcileFleetFollowup(restored, { active: () => false, collect: async () => { collections++ },
+    assess: async () => { assessments++; return { decision: "finish", summary: "incorrectly finished", release_worker_ids: [id] } },
+    send() {} })
+  const note = restored.getMessages(c.parent.id).at(-1)?.content
+  assert.match(note ?? "", /外部操作结果待核对/)
+  assert.match(note ?? "", /host_write/)
+  assert.match(note ?? "", /核对目标系统/)
+  assert.doesNotMatch(note ?? "", /incorrectly finished|需要补派时/)
+  assert.equal(collections, 0)
+  assert.equal(assessments, 0)
+  assert.equal(restored.get(id)?.worker_release, undefined)
+})

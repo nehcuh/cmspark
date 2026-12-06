@@ -468,6 +468,8 @@ export interface FleetWorkerView {
   llm_active?: boolean
   followup?: { phase: "choose" | "wait" | "report" | "merge" | "tracking"; offer_id?: string; control_id?: string; retryable_reads?: number; pending: number }
   task_status?: string
+  external_effect_tools?: string[]
+  external_effect_review_id?: string
   parent_wait_timed_out?: boolean
   release_due_at?: number
   /** #502 E: last tool this worker ran (companion reverse-scans the thread). */

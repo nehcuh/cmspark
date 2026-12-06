@@ -13,6 +13,7 @@ import {
   type AgentRole,
 } from "./constants"
 import { appendCapabilityAudit } from "../packs/audit-log"
+import { externalEffectDispatchState } from "./worker-external-effect"
 import { workerCapUsage } from "./worker-occupancy"
 
 function expandMcpPatterns(tools: string[]): string[] {
@@ -117,7 +118,7 @@ export type ParentPromotionSnapshot = {
 
 export type SpawnWorkerResult =
   | { ok: true; worker: any; orchestrator_run_id: string; parent_before_promotion: ParentPromotionSnapshot | null }
-  | { ok: false; error: string }
+  | { ok: false; error: string; error_code?: string }
 
 /**
  * #292: undo the parent promotion when a post-create step (pack apply /
@@ -154,6 +155,8 @@ export function spawnWorkerThread(
     parentThreadId: string
     /** Opaque host-approved attempt, never a model-supplied key. */
     dispatchIdentity?: readonly (string | number)[]
+    approvalScope?: string
+    planScope?: { plan_id: string; plan_task_id: string }
     roleLabel?: string
     alias?: string
     roleAllow?: string[] | null
@@ -182,6 +185,12 @@ export function spawnWorkerThread(
       error: "spawn_worker denied: worker threads cannot spawn nested workers",
     }
   }
+
+  const { block, approvalScope } = externalEffectDispatchState(tm, parent.id, opts.planScope, opts.isActive)
+  if (!block && opts.approvalScope !== undefined && opts.approvalScope !== approvalScope) {
+    return { ok: false, error_code: "COOPERATION_STALE_APPROVAL", error: "子任务核实状态已更新，请重新申请派工确认。" }
+  }
+  if (block) return { ok: false, ...block }
 
   // Capture capability whitelist BEFORE orchestrator promotion.
   // Promotion writes ORCHESTRATOR_TOOL_ALLOWLIST onto null-parent threads; workers must

@@ -1959,6 +1959,11 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
             sendResponse({ ok: false, error: "Service worker 未初始化，请重载扩展" })
             return true
           }
+          if (message.type === "fleet.followup.choose" && message.action === "verify_external_effect" &&
+              !workspaceSenderAllowed(sender, chrome.runtime.id)) {
+            sendResponse({ ok: false, error: "请在子任务面板中确认核对结果。" })
+            return true
+          }
           if (message.type === "fleet.followup.choose" && wsClient.getState() !== "connected") {
             sendResponse({ ok: false, error: "Companion 未连接，请连接后重试。" })
             return true

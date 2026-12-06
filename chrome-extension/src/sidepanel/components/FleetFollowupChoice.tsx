@@ -5,6 +5,17 @@ import { tokens } from "../ui/tokens"
 type Action = "wait" | "summarize" | "merge" | "dismiss" | "reread" | "stop"
 type Followup = NonNullable<FleetWorkerView["followup"]>
 
+export async function sendFleetChoice(frame: { thread_id: string; offer_id: string; action: Action | "verify_external_effect"; worker_id?: string }) {
+  try {
+    const reply = await chrome.runtime.sendMessage({ type: "fleet.followup.choose", user_gesture: true, ...frame })
+    if (reply?.ok !== true) throw new Error(reply?.error || "选项未发送，请重试。")
+  } catch (error) {
+    window.dispatchEvent(new CustomEvent("cmspark:toast", {
+      detail: error instanceof Error ? error.message : "选项未发送，请重试。",
+    }))
+  }
+}
+
 export function FleetFollowupChoice({ threadId, followup }: { threadId: string; followup: Followup }) {
   const [sending, setSending] = useState(false)
   const { phase, offer_id, pending } = followup
@@ -28,14 +39,7 @@ export function FleetFollowupChoice({ threadId, followup }: { threadId: string; 
     if (!token || sending) return
     setSending(true)
     try {
-      const reply = await chrome.runtime.sendMessage({
-        type: "fleet.followup.choose", thread_id: threadId, offer_id: token, action, user_gesture: true,
-      })
-      if (reply?.ok !== true) throw new Error(reply?.error || "选项未发送，请重试。")
-    } catch (error) {
-      window.dispatchEvent(new CustomEvent("cmspark:toast", {
-        detail: error instanceof Error ? error.message : "选项未发送，请重试。",
-      }))
+      await sendFleetChoice({ thread_id: threadId, offer_id: token, action })
     } finally { setSending(false) }
   }
 

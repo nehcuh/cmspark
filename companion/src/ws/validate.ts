@@ -1517,9 +1517,12 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     // ADR-015 multi-agent fleet / Confirm Center
     "fleet.status": () => ({ valid: true }),
     "fleet.followup.choose": (m) => {
+      const verifyEffect = m.action === "verify_external_effect"
+      const validOffer = verifyEffect ? /^[0-9a-f]{64}$/ : /^[0-9a-f-]{36}$/
       if (typeof m.thread_id !== "string" || !m.thread_id.trim() || m.thread_id.length > 128 ||
-          typeof m.offer_id !== "string" || !/^[0-9a-f-]{36}$/.test(m.offer_id) ||
-          m.user_gesture !== true || !["wait", "summarize", "merge", "dismiss", "stop", "reread"].includes(m.action)) {
+          typeof m.offer_id !== "string" || !validOffer.test(m.offer_id) ||
+          (verifyEffect && (typeof m.worker_id !== "string" || !m.worker_id.trim() || m.worker_id.length > 128)) ||
+          m.user_gesture !== true || !(verifyEffect || ["wait", "summarize", "merge", "dismiss", "stop", "reread"].includes(m.action))) {
         return { valid: false, error: "fleet.followup.choose requires the current offer and a user gesture" }
       }
       return { valid: true }

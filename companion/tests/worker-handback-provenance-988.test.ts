@@ -43,9 +43,10 @@ function arm(tm: Manager, parent: string, worker: string) {
   fleet.armFleetFollowup(tm, parent, parent, [worker], config)
   assert.ok(fleet.chooseFleetFollowup(tm, parent, tm.get(parent)!.fleet_followup!.offer_id!, "wait"))
 }
-function tick(tm: Manager, log: { reads: string[]; sent: string[] }, now = 0) {
+function tick(tm: Manager, log: { reads: string[]; sent: string[] }, now = 0,
+  assess: typeof fleet.assessSettledFleet = async () => undefined) {
   return fleet.reconcileFleetFollowup(tm, { active: () => false, now: () => now,
-    assess: async () => undefined, send: frame => log.sent.push(frame.type),
+    assess, send: frame => log.sent.push(frame.type),
     collect: (owner, id, current) => {
       log.reads.push(id)
       return board.collectWorkerHandback(tm, { workerId: id, callerThreadId: owner, sourceStillCurrent: current })
@@ -155,6 +156,30 @@ test("stopThreadWork during queued Board commit invalidates in-flight and restor
   assert.equal(restored.get(parent.id)?.mission_board?.facts.length ?? 0, 0)
   assert.equal(restored.get(parent.id)?.cooperation_tasks?.[`browser:${worker.id}`], undefined)
 })
+test("stop after Board commit preserves the fact and discards a late assessment across restart", async () => {
+  const { tm, parent, worker } = fixture()
+  settle(tm, worker.id, "E")
+  report(tm, worker.id, "E", "committed before stop")
+  arm(tm, parent.id, worker.id)
+  const log = { reads: [] as string[], sent: [] as string[] }
+  let factsAtStop: string[] | undefined
+  await tick(tm, log, 0, async () => {
+    factsAtStop = board.readBoard(tm, parent.id)?.facts.map(fact => fact.id)
+    await stop(parent.id, { threadManager: tm, reason: "fleet.followup.stop" })
+    return { decision: "finish", summary: "late assessment", release_worker_ids: [worker.id] }
+  })
+  assert.equal(factsAtStop?.length, 1)
+  const restored = new ThreadManager()
+  await tick(restored, log, 40000)
+  assert.deepEqual(log.reads, [worker.id])
+  assert.deepEqual(log.sent, [])
+  assert.deepEqual(board.readBoard(restored, parent.id)?.facts.map(fact => fact.id), factsAtStop)
+  assert.equal(restored.getMessages(parent.id).filter(m => m.role === "assistant").length, 0)
+  assert.equal(restored.get(parent.id)?.fleet_followup, null)
+  assert.deepEqual(restored.list().filter(t => t.parent_thread_id === parent.id).map(t => t.id), [worker.id])
+  assert.equal(restored.get(worker.id)?.last_run_execution_id, "E")
+  assert.ok(!restored.get(worker.id)?.worker_release && !restored.get(worker.id)?.worker_released_at)
+})
 for (const crash of ["board", "parent_note"] as const) test("resumes a committed " + crash + " without duplicating a fact or parent report", async () => {
   const { tm, parent, worker } = fixture()
   settle(tm, worker.id, "E")
@@ -172,6 +197,7 @@ for (const crash of ["board", "parent_note"] as const) test("resumes a committed
   const log = { reads: [] as string[], sent: [] as string[] }
   try { await tick(tm, log) } catch (e) { assert.match(String(e), /simulated crash/) }
   assert.equal(fired, true)
+  assert.deepEqual(log.sent, [])
   const restored = new ThreadManager()
   await tick(restored, log, 30000)
   await tick(new ThreadManager(), log, 40000)
@@ -179,6 +205,24 @@ for (const crash of ["board", "parent_note"] as const) test("resumes a committed
   assert.equal(board.readBoard(restored, parent.id)?.facts.length, 1)
   assert.equal(restored.get(parent.id)?.cooperation_tasks?.[`browser:${worker.id}`].result.evidence.length, 1)
   assert.equal(restored.getMessages(parent.id).filter(m => m.content.includes("总结报告")).length, 1)
+  assert.deepEqual(log.sent, crash === "board" ? ["chat.assistant", "chat.done"] : [])
+})
+test("external effect acknowledgement requires a worker, its review ID and a live panel gesture", async () => {
+  const { tm, parent, worker } = fixture()
+  const { handleFleetFollowupChoice } = await import("../src/message-router/handlers/fleet-followup")
+  const { validateWsMessage } = await import("../src/ws/validate")
+  const frame = { type: "fleet.followup.choose", action: "verify_external_effect" as const, user_gesture: true,
+    thread_id: parent.id, worker_id: worker.id, offer_id: "a".repeat(64) }
+  assert.ok(validateWsMessage(frame).valid)
+  for (const change of [{ worker_id: "" }, { offer_id: "a".repeat(36) }, { user_gesture: false }]) {
+    assert.equal(validateWsMessage({ ...frame, ...change }).valid, false)
+  }
+  for (const [surface, current] of [["tray", true], ["panel", false]] as const) {
+    const reply = await handleFleetFollowupChoice(frame, tm, { surface, isCurrentSession: () => current })
+    assert.equal(reply.type, "error")
+  }
+  assert.ok("followup_error" in await handleFleetFollowupChoice(frame, tm, { surface: "panel", isCurrentSession: () => true }))
+  assert.equal(tm.get(worker.id)?.worker_external_effect_review_id, undefined)
 })
 test("the panel can re-read an exhausted worker and stop only its current follow-up", async () => {
   const { tm, parent, worker } = fixture(), path = file(worker.id)

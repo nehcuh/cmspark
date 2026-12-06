@@ -21,6 +21,8 @@ export interface FleetWorkerView {
   llm_active?: boolean
   followup?: ReturnType<typeof fleetFollowupView>
   task_status?: string
+  external_effect_tools?: string[]
+  external_effect_review_id?: string
   parent_wait_timed_out?: boolean
   release_due_at?: number
   /**
@@ -152,7 +154,9 @@ export function buildFleetSnapshot(tm: ThreadManager): FleetSnapshot {
       status,
       llm_active: llmSet.has(w.id),
       ...(w.agent_role !== "worker" && w.fleet_followup ? { followup: fleetFollowupView(tm, w) } : {}),
-      ...(task ? { task_status: task.status, parent_wait_timed_out: task.parent_wait_timed_out, release_due_at: task.release_due_at } : {}),
+      ...(task ? { task_status: task.status,
+        ...(task.external_effect_tools ? { external_effect_tools: task.external_effect_tools } : {}),
+        ...(task.external_effect_review_id ? { external_effect_review_id: task.external_effect_review_id } : {}), parent_wait_timed_out: task.parent_wait_timed_out, release_due_at: task.release_due_at } : {}),
       // #578: 占名额只对 worker 行有意义——orchestrator/普通 parent 行不算占用
       ...(w.agent_role === "worker"
         ? { occupied: workerOccupiesSlot(w, { isActive: isActiveUnion }) }

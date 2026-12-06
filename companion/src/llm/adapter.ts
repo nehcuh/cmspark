@@ -1,3 +1,5 @@
+import { hasNoToolReply } from "../tool/delivery-outcome"
+import { beginWorkerEffect, requireWorkerEffectsResolved, workerEffectState, type ExternalCall } from "../orchestrator/worker-effects"
 import { readMcpWorkspaceObservation } from "../mcp/workspace-observation"
 import { TaskBrowserTabs } from "../business-evidence/task-pages"
 import type { ToolExecutorFn } from "../server"
@@ -666,6 +668,7 @@ export async function chatCreate(params: ChatCreateParams) {
   const startingThread = threadManager.get(threadId)
   if (startingThread?.trashed_at) throw new Error("请先从回收站恢复此对话")
   if (startingThread?.worker_released_at) throw new Error("子任务已回收，历史记录仍可查看")
+  if (startingThread?.agent_role === "worker") requireWorkerEffectsResolved(threadManager, startingThread)
   if (params.executionId && startingThread?.last_run_settled_execution_id === executionId) {
     throw Object.assign(new Error("worker execution was settled before adapter entry"), { name: "AbortError" })
   }
@@ -679,6 +682,7 @@ export async function chatCreate(params: ChatCreateParams) {
   // as if they were produced by the new execution.
   const promptCacheKey = createHash("sha256").update("cmspark-chat\0").update(threadId).digest("hex")
   threadManager.update(threadId, { last_run_execution_id: executionId,
+    ...(startingThread?.agent_role === "worker" ? { worker_effects: { thread_id: threadId, execution_id: executionId, status: "clear" as const, calls: [] } } : {}),
     ...(startingThread?.worker_release ? { worker_release: null } : {}) })
   const pendingFollowup = startingThread?.fleet_followup
   if (pendingFollowup && pendingFollowup.run_id === startingThread?.orchestrator_run_id) {
@@ -2037,6 +2041,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         }
 
         const toolName = tc.function.name
+        let effectEntry: ExternalCall | undefined
+        let attemptedReceiptWrite = false
         let params: any = {}
         try {
           params = JSON.parse(tc.function.arguments || "{}")
@@ -2162,6 +2168,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             })) {
               return proposeRequiredResult()
             }
+            if (startingThread?.agent_role === "worker")
+              effectEntry = beginWorkerEffect(threadManager, threadId, executionId, savedAssistant.id, tc.id, toolName)
             return executeTool(tc.id, toolName, execParams, signal)
           }
           let toolResult: { success: boolean; data?: any; error?: string }
@@ -2384,14 +2392,31 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             break
           }
           rememberToolResult(tc, toolResult, toolName)
-          const realResultRow = createToolResultMessage(threadId, tc, toolResult, params)
+          const noReply = !!effectEntry && hasNoToolReply(toolResult)
+          const realResultRow = { ...createToolResultMessage(threadId, tc, toolResult, params),
+            ...(effectEntry ? { effect_receipt: noReply ? "unconfirmed" as const : "acknowledged" as const } : {}) }
           // Supersede race: the successor run's entry heal may have persisted an
           // INTERRUPTED filler for this id while we were blocked in executeTool.
           // Replace the filler in place — an EOF append would orphan the real row
           // (rebuild skips it) and tell the model the call was interrupted, which
           // can trigger a duplicate of an already-successful side effect.
+          attemptedReceiptWrite = true
           if (!replaceInterruptedFillerIfPresent(threadManager, threadId, tc.id, realResultRow, savedAssistantId)) {
             threadManager.addMessage(threadId, realResultRow)
+          }
+          // A successful WebSocket return alone is not an archive receipt.
+          if (noReply) {
+            shouldStop = true
+            runStats.terminal = "error"
+            sendToExtension({ type: "chat.error", thread_id: threadId, error_code: "WORKER_EFFECT_REVIEW_REQUIRED",
+              error: "外部结果待核实。工具已派发，尚未收到执行方的回执，请先检查外部状态。" })
+            break
+          }
+          if (effectEntry) {
+            const owner = threadManager.get(threadId)
+            if (!owner || owner.last_run_execution_id !== executionId || workerEffectState(owner) !== "clear") {
+              throw new Error("Worker receipt could not be paired with its persisted tool intent")
+            }
           }
           if (signal?.aborted) {
             const err = new Error("aborted")
@@ -2711,8 +2736,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           const result = { success: false, error: toolName === "terminal_tail_read"
             ? "Sensitive tool invocation failed" : e.message || String(e) }
           // Same supersede-filler race as the success path above: replace, not append.
-          const exceptionRow = createToolResultMessage(threadId, tc, result, params)
-          if (!replaceInterruptedFillerIfPresent(threadManager, threadId, tc.id, exceptionRow, savedAssistantId)) {
+          const exceptionRow = { ...createToolResultMessage(threadId, tc, result, params), ...(effectEntry ? { effect_receipt: "unconfirmed" as const } : {}) }
+          // A preceding write may have committed the outcome before an index
+          // failure. Preserve that row so recovery can re-check the real receipt.
+          if (!attemptedReceiptWrite && !replaceInterruptedFillerIfPresent(threadManager, threadId, tc.id, exceptionRow, savedAssistantId)) {
             threadManager.addMessage(threadId, exceptionRow)
           }
           sendToExtension({

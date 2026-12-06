@@ -6,7 +6,9 @@
  */
 
 import type { ThreadManager } from "../threads/thread-manager"
-import { browserTaskResult, type CooperationResult } from "../orchestrator/cooperation-result"
+import { externalEffectView, EXTERNAL_EFFECT_ERROR, EXTERNAL_EFFECT_GUIDANCE, EXTERNAL_EFFECT_REVIEWED_GUIDANCE } from "../orchestrator/worker-external-effect"
+import { reconcileWorkerEffects, workerEffectState } from "../orchestrator/worker-effects"
+import { browserTaskResult, recoveryForTaskStatus, type CooperationResult } from "../orchestrator/cooperation-result"
 import { recordCooperationResult } from "../orchestrator/cooperation-state"
 import { isCurrentPlannedWorker } from "../orchestrator/cooperation-plan"
 import { dependencyReadiness } from "../orchestrator/cooperation-dependencies"
@@ -1128,6 +1130,27 @@ export async function collectWorkerHandback(
   if (!ownsWorker() || opts.signal?.aborted || opts.sourceStillCurrent?.() === false) {
     return { success: false, error: "worker owner or run changed", error_code: "COOPERATION_STALE_ATTEMPT", recoverable: true }
   }
+  // Recollection can repair a formerly unreadable archive. Fleet polling only sees the cached metadata.
+  let effectState = workerEffectState(before)
+  if (effectState === "history_unavailable") effectState = reconcileWorkerEffects(tm, before)
+  if (effectState !== "clear" && opts.isThreadLlmActive?.(before.id)) {
+    return { success: false, error: "worker still running", error_code: WORKER_STILL_RUNNING, recoverable: true,
+      data: { worker_id: before.id, last_assistant: null, message_count: 0, board_mode: !!before.board_mode,
+        suggested_action: "wait_workers", task_result: browserTaskResult(before, { error_code: WORKER_STILL_RUNNING }) } }
+  }
+  const effect = externalEffectView(before)
+  if (effect) {
+    const status = effect.status
+    const guidance = status === "external_effect_unconfirmed" ? EXTERNAL_EFFECT_GUIDANCE : EXTERNAL_EFFECT_REVIEWED_GUIDANCE
+    const task = browserTaskResult(before, {})
+    return { success: false, error: guidance, error_code: EXTERNAL_EFFECT_ERROR, recoverable: false,
+      data: { worker_id: before.id, last_assistant: null, message_count: 0, board_mode: !!before.board_mode,
+        suggested_action: guidance, task_result: { ...task, status, missing: [status], external_effect_tools: effect.external_effect_tools,
+          recovery: recoveryForTaskStatus(status) } } }
+  }
+  if (effectState === "history_unavailable") {
+    return { success: false, error: "无法核对子任务执行记录", error_code: "WORKER_HISTORY_UNAVAILABLE", recoverable: true }
+  }
   if (before?.last_run_execution_id && before.last_run_execution_id !== before.last_run_settled_execution_id && !opts.isThreadLlmActive?.(opts.workerId)) {
     return { success: false, error: "worker execution interrupted before settlement; old report is not current", error_code: "COOPERATION_INTERRUPTED", recoverable: true,
       data: { task_result: browserTaskResult(before, { success: false, error_code: "COOPERATION_INTERRUPTED" }) } as any }
@@ -1143,7 +1166,7 @@ export async function collectWorkerHandback(
   }
   const sameReport = () => {
     const worker = tm.get(before.id)
-    if (!worker || !ownsWorker()) return false
+    if (!worker || !ownsWorker() || workerEffectState(worker) !== "clear") return false
     const current = readWorkerReport(tm, worker)
     return current.ok && current.fingerprint === report.fingerprint
   }

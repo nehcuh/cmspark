@@ -13,14 +13,45 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { FleetWorkerList } from "../src/sidepanel/components/FleetWorkerList"
+import type { FleetWorkerView } from "../src/sidepanel/types"
 import {
   shouldApplyStreamEvent,
   shouldUpdateInspectBuffer,
   inspectTailSlice,
 } from "../src/sidepanel/hooks/useWebSocket"
-import { agentReducer, initialState } from "../src/sidepanel/store/agentStore"
+import { AgentStoreProvider, agentReducer, initialState } from "../src/sidepanel/store/agentStore"
 
 const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8")
+
+test("a missing external receipt names the tool and keeps inspection available in the worker list", () => {
+  const worker: FleetWorkerView = { id: "w1", alias: "任务", parent_thread_id: "p1", agent_role: "worker",
+    paused: true, status: "paused", task_status: "external_effect_unconfirmed", external_effect_tools: ["create_tab"],
+    external_effect_review_id: "a".repeat(64), tab_locks: [] }
+  function render(row: FleetWorkerView) {
+    const state: typeof initialState = { ...initialState, activeThreadId: "p1", fleet: { workers: [row], locks: [], worker_count: 1,
+      lock_count: 0, worst_status: "paused", orchestrator_runs: [] } }
+    return renderToStaticMarkup(createElement(AgentStoreProvider, { initialState: state, children: createElement(FleetWorkerList) }))
+  }
+  const warning = render(worker)
+  assert.match(warning, /外部效果待核对/)
+  assert.match(warning, /create_tab 在中断前未收到回执/)
+  assert.match(warning, /请先核实外部状态/)
+  assert.match(warning, /已核对，允许新开尝试/)
+  assert.doesNotMatch(render({ ...worker, external_effect_review_id: undefined }), /已核对，允许新开尝试/)
+  assert.match(warning, /进入子任务/)
+  assert.doesNotMatch(warning, />恢复</)
+  const paused = render({ ...worker, task_status: "paused", external_effect_tools: undefined })
+  assert.match(paused, />恢复</)
+  assert.doesNotMatch(paused, /外部效果待核对/)
+  const reviewed = render({ ...worker, task_status: "external_effect_reviewed", external_effect_review_id: undefined })
+  assert.match(reviewed, /已核对外部效果/)
+  assert.match(reviewed, /在主对话发起新尝试/)
+  assert.doesNotMatch(reviewed, />恢复</)
+  assert.doesNotMatch(reviewed, /已核对，允许新开尝试/)
+})
 
 // ---------------------------------------------------------------------------
 // 1. Pure helpers

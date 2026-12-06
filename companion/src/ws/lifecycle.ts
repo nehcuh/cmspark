@@ -1,3 +1,4 @@
+import { withoutToolReply } from "../tool/delivery-outcome"
 import { revokeDesktopMaximum, desktopMaximumStatus } from "../computer/desktop-maximum"
 // WebSocket server lifecycle: origin gate, healthz, clients/auth maps, broadcast,
 // connection handlers, startServer. Extracted from server.ts (C10 Phase H2) —
@@ -388,7 +389,7 @@ export function applyConnectionCloseGracePeriod(closedWs?: WebSocket): void {
         }
         return
       }
-      current.resolve({ success: false, error: "WebSocket disconnected" })
+      current.resolve(withoutToolReply({ success: false, error: "WebSocket disconnected" }))
     }, WS_DISCONNECT_GRACE_MS)
   }
 }

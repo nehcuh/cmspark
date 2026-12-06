@@ -84,6 +84,7 @@ function fixture(client: Client, directory: string, cruise: boolean) {
       if (name === "../security") return { classifyMcpCall: () => ["file-write"],
         mergeCapabilities: (capabilities: string[]) => ({ capabilities, declaredResolvedUnknown: false }),
         CRITICAL_MCP_CAPABILITIES: new Set(["file-write"]), CRITICAL_MCP_META_TOOLS: new Set() }
+      if (relative === "mcp/dispatch.ts" && name === "../tool/delivery-outcome") return load("tool/delivery-outcome.ts")
       if (name === "../security-arm") return { isFullAutonomyCruise: () => cruise }
       if (relative === "mcp/allow-dir-expand.ts" && name === "../security/protected-paths") return load("security/protected-paths.ts")
       if (name === "../security/cruise-path") return { isCruisePathRiskAccepted: () => cruise }
