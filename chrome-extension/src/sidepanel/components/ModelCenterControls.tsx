@@ -31,9 +31,14 @@ export function ModelCenterControls({ active, mode = "profiles", onFooterSave }:
     try {
       let next: ModelCenterState
       if (save) {
-        const expected = known ?? snapshotRef.current
+        const original = snapshotRef.current?.model_center
+        // A preceding translation save can advance that binding. Keep checking the
+        // profile editor's own baseline for concurrent changes to profiles and other bindings.
+        const expected = known && original && mode === "profiles"
+          ? { ...original, translation: known.model_center.translation }
+          : (known ?? snapshotRef.current)?.model_center
         const latest = await requestModelCenter(controller.signal)
-        if (!expected || JSON.stringify(expected.model_center) !== JSON.stringify(latest.model_center)) {
+        if (!expected || JSON.stringify(expected) !== JSON.stringify(latest.model_center)) {
           snapshotRef.current = latest
           setSnapshot(latest)
           throw new Error("模型配置已在别处更改，请核对后重试。")
