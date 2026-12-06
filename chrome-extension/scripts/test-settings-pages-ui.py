@@ -184,7 +184,7 @@ with tempfile.TemporaryDirectory() as out:
         page.wait_for_function("window.sent.some(x => x.type === 'voice.model.set_prefs' && x.modelDownloadEndpoint === 'https://mirror.example.test')")
         page.evaluate("""() => {
             const request = window.sent.find(x => x.type === 'voice.model.set_prefs');
-            window.emitRuntime({type:'voice.model.state', id:request.id});
+            window.emitRuntime({type:'voice.model.state', id:request.id, modelDownloadEndpoint:request.modelDownloadEndpoint});
         }""")
         mic = dictation.get_by_label('麦克风', exact=True)
         mic.select_option('built-in')
@@ -249,11 +249,9 @@ with tempfile.TemporaryDirectory() as out:
         page.wait_for_function('window.sent.some(x=>x.type==="voice.external.set" && x.source==="settings")')
         page.evaluate("""() => {
             const request = window.sent.find(x => x.type === 'voice.external.set');
-            window.emitRuntime({type:'voice.model.state', id:request.id});
-        }""")
-        page.evaluate("""() => {
             const external = {style:'deepseek',baseUrl:'',normalizedUrl:'https://api.deepseek.com/v1/tools/asr',
                 model:'whisper-1',keyConfigured:true,limitNote:'deepseek-docs'};
+            window.emitRuntime({type:'voice.model.state', id:request.id, external});
             window.dictationFixture = {...window.dictationFixture,external};
             window.dispatchUI({type:'SET_VOICE_MODEL_STATE',modelState:window.dictationFixture});
         }""")
@@ -262,7 +260,7 @@ with tempfile.TemporaryDirectory() as out:
         page.wait_for_function('window.sent.some(x=>x.type==="voice.model.set_engine" && x.engine==="external" && x.privacy_ack_external_v1)')
         page.evaluate("""() => {
             const request = window.sent.find(x => x.type === 'voice.model.set_engine' && x.engine === 'external');
-            window.emitRuntime({type:'voice.model.state', id:request.id});
+            window.emitRuntime({type:'voice.model.state', id:request.id, sttEngine:request.engine});
         }""")
         page.evaluate("""window.dispatchUI({type:'SET_VOICE_MODEL_STATE',
             modelState:{...window.dictationFixture,sttEngine:'external'}})""")
@@ -279,7 +277,7 @@ with tempfile.TemporaryDirectory() as out:
         page.wait_for_function("window.sent.some(x => x.type === 'voice.model.set_engine' && x.engine === 'browser')")
         page.evaluate("""() => {
             const request = window.sent.find(x => x.type === 'voice.model.set_engine' && x.engine === 'browser');
-            window.emitRuntime({type:'voice.model.state', id:request.id});
+            window.emitRuntime({type:'voice.model.state', id:request.id, sttEngine:request.engine});
             window.dispatchUI({type:'SET_VOICE_MODEL_STATE', modelState:{...window.dictationFixture,sttEngine:'browser',localModelId:'medium',models:{medium:{status:'ready'}}}});
         }""")
         dictation.get_by_role('radio', name='本机转写', exact=False).check()
@@ -309,7 +307,7 @@ with tempfile.TemporaryDirectory() as out:
         page.wait_for_function("window.sent.some(x => x.type === 'voice.model.set_engine' && x.engine === 'local' && x.privacy_ack_v2 === true)")
         page.evaluate("""() => {
             const request = window.sent.find(x => x.type === 'voice.model.set_engine' && x.engine === 'local');
-            window.emitRuntime({type:'voice.model.state', id:request.id});
+            window.emitRuntime({type:'voice.model.state', id:request.id, sttEngine:request.engine});
             window.dispatchUI({type:'SET_VOICE_MODEL_STATE', modelState:{...window.dictationFixture,sttEngine:'local',localModelId:'medium',models:{medium:{status:'ready'}}}});
         }""")
         model_center.get_by_role('button', name='会议纪要', exact=True).click()
@@ -465,7 +463,7 @@ with tempfile.TemporaryDirectory() as out:
         page.wait_for_function('document.activeElement?.id==="settings-page-model"')
         model.focus()
         page.evaluate("window.dispatchUI({type:'SET_COMPUTER_MODEL_LICENSE_DOOR',door:{licenseText:'Fixture license text',notice:'Fixture notice'}})")
-        license_dialog = page.get_by_role('dialog', name='实验层许可证与免责声明', exact=True)
+        license_dialog = page.get_by_role('dialog', name='本机工作中心模型许可', exact=True)
         license_dialog.wait_for()
         assert settings.locator('.cm-settings-content').get_attribute('inert') is not None
         for _ in range(5):
@@ -547,7 +545,7 @@ with tempfile.TemporaryDirectory() as out:
         extra.wait_for_function("window.sent.some(x=>x.type==='config.set' && x.config?.summoner)")
         extra.evaluate("""() => {const req=window.sent.filter(x=>x.type==='config.set' && x.config?.summoner).at(-1);
             window.emitRuntime({type:'config.conflict',id:req.id});}""")
-        extra_settings.get_by_role('alert').filter(has_text='快捷键保存发生配置冲突').wait_for()
+        extra_settings.get_by_role('alert').filter(has_text='对话设置保存发生配置冲突，草稿已保留。').wait_for()
         assert extra.evaluate("window.fixtureState.sendShortcut") != 'Ctrl+Enter'
         save_extra.click()
         extra.wait_for_function("window.sent.filter(x=>x.type==='config.get' && x.id?.startsWith('shortcut-config-get:')).length===2")

@@ -33,7 +33,7 @@ import { ProjectDirectorySettingsSection } from "./ProjectDirectorySettingsSecti
 import { SettingsNavRow, SettingsPage } from "./SettingsPage"
 import { SettingsModelUses } from "./SettingsModelUses"
 import { ModelCenterControls } from "./ModelCenterControls"
-import { TranslationModelControls } from "./TranslationModelControls"
+import { TranslationModelControls, type ConfigSaveReceipt, type TranslationFooterControl } from "./TranslationModelControls"
 import { MeetingExternalAsrSettings } from "./MeetingExternalAsrSettings"
 import type { ModelCenterState } from "../utils/model-center"
 import { MicrophoneDeviceSelect } from "./MicrophoneDeviceSelect"
@@ -229,8 +229,8 @@ export function SettingsSlideout() {
   const [footerRunning, setFooterRunning] = useState(false)
   const footerRunningRef = useRef(false)
   const [footerAckTick, setFooterAckTick] = useState(0)
-  const footerQueueRef = useRef<{ id: string; ackRevision: string | null } | null>(null)
-  const afterConfigRef = useRef<() => void>(() => {})
+  const footerQueueRef = useRef<{ id: string; baseRevision: string; ackRevision: string | null } | null>(null)
+  const afterConfigRef = useRef<(receipt: ConfigSaveReceipt) => void>(() => {})
   const [meetingFooter, setMeetingFooter] = useState<FooterControl | null>(null)
   const reportMeetingFooter = useCallback((control: FooterControl | null) => setMeetingFooter(control), [])
   const [profileFooter, setProfileFooter] = useState<FooterControl | null>(null)
@@ -238,8 +238,8 @@ export function SettingsSlideout() {
   const [visualFooter, reportVisualFooter] = useState<FooterControl | null>(null)
   const [minutesFooter, setMinutesFooter] = useState<FooterControl | null>(null)
   const reportMinutesFooter = useCallback((control: FooterControl | null) => setMinutesFooter(control), [])
-  const [translationFooter, setTranslationFooter] = useState<FooterControl | null>(null)
-  const reportTranslationFooter = useCallback((control: FooterControl | null) => setTranslationFooter(control), [])
+  const [translationFooter, setTranslationFooter] = useState<TranslationFooterControl | null>(null)
+  const reportTranslationFooter = useCallback((control: TranslationFooterControl | null) => setTranslationFooter(control), [])
   const [microphoneFooter, setMicrophoneFooter] = useState<FooterControl | null>(null)
   const reportMicrophoneFooter = useCallback((control: FooterControl | null) => setMicrophoneFooter(control), [])
   const [envFooter, setEnvFooter] = useState<FooterControl | null>(null)
@@ -579,7 +579,7 @@ export function SettingsSlideout() {
     if (queue.ackRevision && queue.ackRevision === state.configRevision && state.settingsSave.status === "saved") {
       footerQueueRef.current = null
       setFooterWaiting(false)
-      afterConfigRef.current()
+      afterConfigRef.current({ baseRevision: queue.baseRevision, appliedRevision: queue.ackRevision })
     } else if (["unknown", "conflict", "review"].includes(state.settingsSave.status)) {
       footerQueueRef.current = null
       setFooterWaiting(false)
@@ -921,7 +921,7 @@ export function SettingsSlideout() {
     if (saveBlocked || !hasEdits || !draft || !state.configRevision || draft.revision !== state.configRevision) return
     const id = `settings-save:${crypto.randomUUID()}`
     const submission = prepareSettingsSubmission(draft, id)
-    if (queueRest) { footerQueueRef.current = { id, ackRevision: null }; setFooterWaiting(true) }
+    if (queueRest) { footerQueueRef.current = { id, baseRevision: submission.revision, ackRevision: null }; setFooterWaiting(true) }
     dispatch({ type: "BEGIN_SETTINGS_SAVE", submission })
     chrome.runtime.sendMessage({ type: "config.set", id, config_revision: submission.revision, config: submission.patch }, (response) => {
       // This callback only reports transport admission, never persistence.
@@ -1001,21 +1001,20 @@ export function SettingsSlideout() {
   const canSaveEngine = !!modelState && engineHasEdits && engineReady && state.connectionState === "connected" && !enginePending &&
     (engineSelection !== "local" && engineSelection !== "system" || enginePrivacyAck)
   const footerDisabled = footerWaiting || footerRunning || localSaving || externalPending || voicePrefsPending || enginePending || !(canSaveConfig || canSaveComputer || canSaveExternal || canSaveLocal || canSaveMeeting || canSaveProfile || canSaveMinutes || canSaveTranslation || canSaveVisual || canSaveEnv || canSaveMicrophone || canSaveVoicePrefs || canSaveEngine)
-  const saveRemaining = async () => {
+  const saveRemaining = async (receipt?: ConfigSaveReceipt) => {
     if (footerRunningRef.current) return
     footerRunningRef.current = true
     setFooterRunning(true)
     try {
-      const profileResult = canSaveProfile ? await profileFooter?.save() : undefined
+      const translationResult = canSaveTranslation ? await translationFooter?.save(receipt) : undefined
+      if (translationResult === false) return
+      const profileResult = canSaveProfile ? await profileFooter?.save(translationResult) : undefined
       if (profileResult === false) return
-      const known = profileResult && typeof profileResult === "object" ? profileResult : undefined
+      const known = profileResult && typeof profileResult === "object" ? profileResult : translationResult
       const minutesResult = canSaveMinutes ? await minutesFooter?.save(known) : undefined
       if (minutesResult === false) return
       const afterMinutes = minutesResult && typeof minutesResult === "object" ? minutesResult : known
-      const translationResult = canSaveTranslation ? await translationFooter?.save(afterMinutes) : undefined
-      if (translationResult === false) return
-      const afterTranslation = translationResult && typeof translationResult === "object" ? translationResult : afterMinutes
-      if (canSaveVisual && (await visualFooter?.save(afterTranslation)) === false) return
+      if (canSaveVisual && (await visualFooter?.save(afterMinutes)) === false) return
       if (canSaveProfile || canSaveMinutes || canSaveTranslation || canSaveVisual) setFooterNotice("模型配置已保存并核对。")
       if (canSaveComputer && !(await saveComputerDraft())) return
       if (canSaveExternal) handleSaveExternal()
@@ -1033,7 +1032,7 @@ export function SettingsSlideout() {
       setFooterRunning(false)
     }
   }
-  afterConfigRef.current = () => { void saveRemaining() }
+  afterConfigRef.current = (receipt) => { void saveRemaining(receipt) }
   const handleFooterSave = () => {
     setFooterNotice(null)
     if (canSaveConfig) {

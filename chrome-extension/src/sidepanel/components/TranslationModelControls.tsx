@@ -46,9 +46,12 @@ function toAction(draft: Draft): ModelCenterAction | null {
   return { kind: "set_translation", mode: "custom", provider: { protocol: draft.protocol, base_url, model_name, api_key } }
 }
 
+export type ConfigSaveReceipt = { baseRevision: string; appliedRevision: string }
+export type TranslationFooterControl = { dirty: boolean; busy: boolean; save: (receipt?: ConfigSaveReceipt) => Promise<ModelCenterState | false>; error?: string }
+
 export function TranslationModelControls({ active, onFooterSave }: {
   active: boolean
-  onFooterSave?: (control: { dirty: boolean; busy: boolean; save: (known?: ModelCenterState) => Promise<boolean | ModelCenterState>; error?: string } | null) => void
+  onFooterSave?: (control: TranslationFooterControl | null) => void
 }) {
   const { state } = useAgentStore()
   const connected = state.connectionState === "connected"
@@ -59,35 +62,46 @@ export function TranslationModelControls({ active, onFooterSave }: {
   const [error, setError] = useState("")
   const [status, setStatus] = useState("")
   const [busy, setBusy] = useState(false)
-  const [models, setModels] = useState<string[]>([])
+  const [discovery, setDiscovery] = useState<{ models: string[]; message: string; failed?: boolean } | null>(null)
+  const discoveryRequest = useRef<AbortController | null>(null)
   const request = useRef<AbortController | null>(null)
   const view = snapshot?.model_center
   const saved = fromView(view?.translation)
   const dirty = !!view && !sameDraft(draft, saved)
 
-  const run = useCallback(async (save?: { action: ModelCenterAction; config_revision: string }, known?: ModelCenterState) => {
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty
+  const localAddress = draft.mode === "local" ? draft.base_url.trim() : null
+
+  useEffect(() => {
+    setDiscovery(null)
+    return () => discoveryRequest.current?.abort()
+  }, [localAddress, active, connected])
+
+  const run = useCallback(async (action?: ModelCenterAction, receipt?: ConfigSaveReceipt) => {
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
     setBusy(true); setError(""); setStatus("")
     try {
-      let next: ModelCenterState
-      if (save) {
-        const expected = known ?? snapshotRef.current
-        const latest = await requestModelCenter(controller.signal)
-        if (!expected || JSON.stringify(expected.model_center) !== JSON.stringify(latest.model_center)) {
-          snapshotRef.current = latest
-          setSnapshot(latest)
-          setDraft(fromView(latest.model_center.translation))
+      const base = snapshotRef.current?.config_revision
+      let next = await requestModelCenter(controller.signal)
+      if (controller.signal.aborted) return
+      if (action) {
+        const followsOwnSave = receipt && receipt.baseRevision === base && receipt.appliedRevision === next.config_revision
+        if (base !== next.config_revision && !followsOwnSave) {
+          snapshotRef.current = next
+          setSnapshot(next)
           throw new Error("模型配置已在别处更改，请核对后重试。")
         }
-        next = await requestModelCenter(controller.signal, { action: save.action, config_revision: latest.config_revision })
-      } else next = await requestModelCenter(controller.signal)
+        next = await requestModelCenter(controller.signal, { action, config_revision: next.config_revision })
+      }
       if (controller.signal.aborted) return
       snapshotRef.current = next
       setSnapshot(next)
-      setDraft(fromView(next.model_center.translation))
-      if (save) setStatus("已保存并核对翻译模型。")
+      if (action || !dirtyRef.current) setDraft(fromView(next.model_center.translation))
+      else if (base !== next.config_revision) setStatus("配置已更新，已保留翻译草稿，请核对后保存。")
+      if (action) setStatus("已保存并核对翻译模型。")
       return next
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "未确认配置结果。")
@@ -97,36 +111,41 @@ export function TranslationModelControls({ active, onFooterSave }: {
   }, [])
 
   useEffect(() => {
-    if (active && connected && !request.current) void run()
-    else if (!state.settingsOpen || !connected) setDraft(fromView(snapshotRef.current?.model_center.translation))
+    if (!state.settingsOpen || !connected) {
+      request.current?.abort()
+      if (!state.settingsOpen) setDraft(fromView(snapshotRef.current?.model_center.translation))
+    } else if (active && !dirtyRef.current && !request.current) void run()
   }, [active, connected, run, state.settingsOpen])
   useEffect(() => () => { request.current?.abort(); request.current = null }, [])
 
-  const submit = (known?: ModelCenterState) => {
+  const submit = async (receipt?: ConfigSaveReceipt): Promise<ModelCenterState | false> => {
     const action = toAction(draft)
     if (!action || !connected || busy || !snapshotRef.current) {
       setError(draft.mode === "custom" ? "请填写模型名称、服务地址和密钥。" : draft.mode === "local" ? "请填写本机地址和模型名称。" : "请选择一个已保存的模型配置。")
-      return Promise.resolve(false as const)
+      return false
     }
-    return run({ action, config_revision: snapshotRef.current.config_revision }, known).then(next => next || false)
+    return await run(action, receipt) ?? false
   }
 
   useEffect(() => {
     if (!onFooterSave) return
-    onFooterSave(dirty ? { dirty: true, busy: busy || !connected || !snapshot, error, save: (known) => submit(known) } : null)
+    onFooterSave(dirty ? { dirty: true, busy: busy || !connected || !snapshot, error, save: submit } : null)
     return () => onFooterSave(null)
   }, [onFooterSave, dirty, busy, connected, snapshot, error, draft])
 
   const loadLocal = async () => {
-    if (draft.mode !== "local") return
-    setError(""); setStatus("")
+    if (localAddress === null) return
+    discoveryRequest.current?.abort()
     const controller = new AbortController()
+    discoveryRequest.current = controller
+    setDiscovery(null)
     try {
-      const found = await requestLocalTranslationModels(draft.base_url.trim() || localDefault, controller.signal)
-      setModels(found)
-      setStatus(found.length ? `读到 ${found.length} 个本机模型。` : "没有读到模型列表，可以手动填写名称。")
+      const models = await requestLocalTranslationModels(localAddress || localDefault, controller.signal)
+      if (!controller.signal.aborted) setDiscovery({ models, message: models.length ? `读到 ${models.length} 个本机模型。` : "没有读到模型列表，可以手动填写名称。" })
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "未能读取本机模型。")
+      if (!controller.signal.aborted) setDiscovery({ models: [], message: cause instanceof Error ? cause.message : "未能读取本机模型。", failed: true })
+    } finally {
+      if (discoveryRequest.current === controller) discoveryRequest.current = null
     }
   }
 
@@ -177,8 +196,9 @@ export function TranslationModelControls({ active, onFooterSave }: {
         <label style={styles.field}>模型名称
           <input style={styles.input} list="translation-local-models" value={draft.model_name} onChange={event => setDraft({ ...draft, model_name: event.target.value })} placeholder="qwen2.5:7b" />
         </label>
-        <datalist id="translation-local-models">{models.map(name => <option key={name} value={name} />)}</datalist>
+        <datalist id="translation-local-models">{discovery?.models.map(name => <option key={name} value={name} />)}</datalist>
         <button type="button" onClick={() => void loadLocal()}>读取本机模型</button>
+        {discovery && <p role={discovery.failed ? "alert" : "status"}>{discovery.message}</p>}
         <p style={styles.note}>只接受本机地址，例如 Ollama 或 LM Studio。密钥留在本机，不会写成云端密钥。</p>
       </>}
       {draft.mode === "custom" && <>

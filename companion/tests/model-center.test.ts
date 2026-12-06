@@ -330,3 +330,69 @@ test("translation can reuse a saved profile, a loopback model, or its own provid
     assert.equal((await change({ kind: "set_translation", mode: "custom", provider: { protocol: "openai", base_url: base, model_name: "custom-model" } })).error, "INVALID_MODEL_CENTER_ACTION")
   } finally { await new Promise<void>(resolve => server.close(() => resolve())) }
 })
+
+test("local translation discovery and completion use the same configured API path", async () => {
+  const requests: string[] = []
+  const server = http.createServer((req, res) => {
+    requests.push(req.url ?? "")
+    res.setHeader("Content-Type", "application/json")
+    if (req.url === "/gateway/v1/models") res.end(JSON.stringify({ data: [{ id: "gateway-model" }] }))
+    else if (req.url === "/v1/models") res.end(JSON.stringify({ data: [{ id: "root-model" }] }))
+    else if (req.url === "/v1/chat/completions") res.end(JSON.stringify({ choices: [{ message: { content: "hello" }, finish_reason: "stop" }] }))
+    else { res.writeHead(404); res.end() }
+  })
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+  try {
+    const root = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+    const gateway = root + "/gateway/v1/"
+    assert.deepEqual(await listLoopbackTranslationModels(gateway), ["gateway-model"])
+    assert.ok(requests.every(url => url.startsWith("/gateway/")))
+    assert.deepEqual(await listLoopbackTranslationModels(root), ["root-model"])
+    await change({ kind: "set_translation", mode: "local", base_url: root, model_name: "root-model" })
+    const service = createTranslationService()
+    const frame = { v: 1, id: "local-root", language: "English", text: "你好" }
+    const prepared = await service.handle({ ...frame, type: "meeting.translation.prepare" }, "root-peer")
+    assert.ok("token" in prepared)
+    const reply = await service.handle({ ...frame, type: "meeting.translation.run", token: prepared.token }, "root-peer")
+    assert.equal("text" in reply && reply.text, "hello")
+    assert.ok(requests.includes("/v1/chat/completions"))
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())) }
+})
+
+test("a partial Ollama catalog response permits the OpenAI catalog fallback", { timeout: 5000 }, async t => {
+  const server = http.createServer((req, res) => {
+    if (req.url === "/api/tags") {
+      res.writeHead(200, { "Content-Length": "1000" })
+      res.write('{"models":[', () => res.destroy())
+      return
+    }
+    res.end(JSON.stringify({ data: [{ id: "working-model" }] }))
+  })
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())))
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`
+  assert.deepEqual(await listLoopbackTranslationModels(base), ["working-model"])
+})
+
+test("a missing dedicated translation key stays unconfigured even with an environment key", async () => {
+  const oldEnv = process.env.DEEPSEEK_API_KEY
+  process.env.DEEPSEEK_API_KEY = "fixture-main-env-key"
+  try {
+    await change({ kind: "set_translation", mode: "custom", provider: {
+      protocol: "openai", base_url: "https://translation.invalid/v1", model_name: "translator", api_key: "fixture-dedicated-key",
+    } })
+    const disk = path.join(getConfigDir(), "config.json")
+    const config = JSON.parse(fs.readFileSync(disk, "utf8"))
+    config.model_center.translation.custom.api_key = ""
+    fs.writeFileSync(disk, JSON.stringify(config))
+    clearConfigCache()
+    assert.equal((await read()).model_center.translation.custom.has_key, false)
+    const reply = await createTranslationService().handle({
+      type: "meeting.translation.prepare", v: 1, id: "missing-key", language: "English", text: "你好",
+    }, "custom-peer")
+    assert.equal("code" in reply && reply.code, "model_missing")
+  } finally {
+    if (oldEnv === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = oldEnv
+  }
+})
