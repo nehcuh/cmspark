@@ -1,8 +1,14 @@
 # 版本与交付状态
 
-源码开发版本 **1.16.0（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.16.1（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.16.0 发布准备
+## 1.16.1 发布准备
+
+文字翻译支持独立配置。用户可以在设置中选择翻译服务，提交文字或会议片段前可核对实际接收方。[翻译模型设置 #993](https://github.com/nehcuh/cmspark/pull/993)
+
+## 1.16.0 正式发布
+
+2026-12-06 发布。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.16.0)
 
 本版包括 Mini 文字和截图翻译、知识侧栏性能、长对话召回与多 worker 来源和恢复修复。混排截图已在两张不同措辞的合成材料上实跑，同格中的中文、编号和全角标点保留。没有上下文的方向或地名标签可能保留原文并提示核对。[Mini 翻译验收](audit/2026-12-06-mini-translation-990.md) · [性能、召回和 worker 修复](https://github.com/nehcuh/cmspark/pull/989)
 
