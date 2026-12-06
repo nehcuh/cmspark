@@ -101,12 +101,14 @@ final class MiniFanView: NSView {
     add("chat", "快速对话", point(113, 7, width: 105), width: 105)
     add("shot", sx > 0 ? "截图  ›" : "‹  截图", shot, width: 99)
     add("search", "资料搜索", point(72, 125, width: 113), width: 113)
-    add("meeting", "会议记录", point(44, 189, width: 116), width: 116)
-    add("todo", "抽取待办", point(244, 195), child: true)
-    add("ask", "询问图片", point(244, 152), child: true)
-    add("ocr", "识别文字", point(244, 109), child: true)
-    add("capture", "仅截图", point(244, 66), child: true)
-    add("delay", "延时截图", point(244, 23), child: true)
+    add("translate", "快速翻译", point(58, 164), width: 108)
+    add("meeting", "会议记录", point(44, 203, width: 116), width: 116)
+    add("todo", "抽取待办", point(244, 203), child: true)
+    add("ask", "询问图片", point(244, 164), child: true)
+    add("translate_image", "截图翻译", point(244, 125), child: true)
+    add("ocr", "识别文字", point(244, 86), child: true)
+    add("capture", "仅截图", point(244, 47), child: true)
+    add("delay", "延时截图", point(244, 8), child: true)
   }
 
   required init?(coder: NSCoder) { fatalError("MiniFanView is created programmatically") }

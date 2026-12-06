@@ -1,0 +1,796 @@
+[
+  {
+    "id": "t-negation",
+    "mode": "text",
+    "source": "English",
+    "target": "简体中文",
+    "material": "Never open the north gate before 09:30.",
+    "rubric": "简中；北门、09:30 之前与禁止打开，保留三要素。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": false,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 65,
+          "prompt_tokens": 323,
+          "total_tokens": 388
+        }
+      }
+    ],
+    "ms": 2488,
+    "error": "未能取得完整的文字译文，请核对原文或缩短范围后重试。",
+    "response": "{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"paragraph\",\"text\":[{\"s\":\"Never open the north gate before \",\"lang\":\"English\",\"t\":\"切勿在\"},{\"s\":\"09:30\",\"lang\":\"neutral\"},{\"s\":\".\",\"lang\":\"English\",\"t\":\"之前打开北门。\"}]}]}",
+    "replay": {
+      "id": "t-negation",
+      "status": "translated",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "text": "切勿在 09:30之前打开北门。"
+        }
+      ],
+      "source": [
+        {
+          "type": "paragraph",
+          "text": "Never open the north gate before 09:30."
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "id": "t-mixed",
+    "mode": "text",
+    "source": "English",
+    "target": "日本語",
+    "material": "注意：Payment failed，请重试。订单号 A-1042。",
+    "rubric": "日语仅替换 Payment failed。左右中文、全角标点、空格和 A-1042 必须逐字保留。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": false,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 121,
+          "prompt_tokens": 326,
+          "total_tokens": 447
+        }
+      }
+    ],
+    "ms": 3163,
+    "result": {
+      "status": "translated",
+      "detected": "mixed",
+      "source_blocks": [
+        {
+          "type": "paragraph",
+          "text": "注意：Payment failed，请重试。订单号 A-1042。"
+        }
+      ],
+      "blocks": [
+        {
+          "type": "paragraph",
+          "text": "注意：支払いに失敗しました，请重试。订单号 A-1042。"
+        }
+      ],
+      "warnings": []
+    },
+    "response": "{\"version\":1,\"detected\":\"mixed\",\"blocks\":[{\"type\":\"paragraph\",\"text\":[{\"s\":\"注意：\",\"lang\":\"简体中文\"},{\"s\":\"Payment failed\",\"lang\":\"English\",\"t\":\"支払いに失敗しました\"},{\"s\":\"，请重试。订单号 \",\"lang\":\"简体中文\"},{\"s\":\"A-1042\",\"lang\":\"neutral\"},{\"s\":\"。\",\"lang\":\"简体中文\"}]}]}",
+    "replay": {
+      "id": "t-mixed",
+      "status": "translated",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "text": "注意：支払いに失敗しました，请重试。订单号 A-1042。"
+        }
+      ],
+      "source": [
+        {
+          "type": "paragraph",
+          "text": "注意：Payment failed，请重试。订单号 A-1042。"
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "id": "t-repeat",
+    "mode": "text",
+    "source": "English",
+    "target": "简体中文",
+    "material": "West at 17:30. West at 18:00. Code: Q-77.",
+    "rubric": "简中；西区出现两次，17:30 和 18:00 顺序正确，Q-77 不变。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": false,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 95,
+          "prompt_tokens": 332,
+          "total_tokens": 427
+        }
+      }
+    ],
+    "ms": 3406,
+    "result": {
+      "status": "translated",
+      "detected": "English",
+      "source_blocks": [
+        {
+          "type": "paragraph",
+          "text": "West at 17:30. West at 18:00. Code: Q-77."
+        }
+      ],
+      "blocks": [
+        {
+          "type": "paragraph",
+          "text": "西部 at 17:30. 西部 at 18:00. 代码: Q-77."
+        }
+      ],
+      "warnings": []
+    },
+    "response": "{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"paragraph\",\"text\":[{\"s\":\"West\",\"lang\":\"English\",\"t\":\"西部\"},{\"s\":\" at 17:30. \",\"lang\":\"neutral\"},{\"s\":\"West\",\"lang\":\"English\",\"t\":\"西部\"},{\"s\":\" at 18:00. \",\"lang\":\"neutral\"},{\"s\":\"Code\",\"lang\":\"English\",\"t\":\"代码\"},{\"s\":\": Q-77.\",\"lang\":\"neutral\"}]}]}",
+    "replay": {
+      "id": "t-repeat",
+      "status": "translated",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "text": "西部 at 17:30. 西部 at 18:00. 代码: Q-77."
+        }
+      ],
+      "source": [
+        {
+          "type": "paragraph",
+          "text": "West at 17:30. West at 18:00. Code: Q-77."
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "id": "t-auto",
+    "mode": "text",
+    "source": "auto",
+    "target": "English",
+    "material": "Le colis arrivera mardi matin.",
+    "rubric": "自动识别法语并译成英语，包裹预定星期二早上送达。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": false,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 52,
+          "prompt_tokens": 317,
+          "total_tokens": 369
+        }
+      }
+    ],
+    "ms": 1709,
+    "result": {
+      "status": "translated",
+      "detected": "Français",
+      "source_blocks": [
+        {
+          "type": "paragraph",
+          "text": "Le colis arrivera mardi matin."
+        }
+      ],
+      "blocks": [
+        {
+          "type": "paragraph",
+          "text": "The package will arrive Tuesday morning."
+        }
+      ],
+      "warnings": []
+    },
+    "response": "{\"version\":1,\"detected\":\"Français\",\"blocks\":[{\"type\":\"paragraph\",\"text\":[{\"s\":\"Le colis arrivera mardi matin.\",\"lang\":\"Français\",\"t\":\"The package will arrive Tuesday morning.\"}]}]}",
+    "replay": {
+      "id": "t-auto",
+      "status": "translated",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "text": "The package will arrive Tuesday morning."
+        }
+      ],
+      "source": [
+        {
+          "type": "paragraph",
+          "text": "Le colis arrivera mardi matin."
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "id": "table",
+    "mode": "layout",
+    "source": "English",
+    "target": "简体中文",
+    "material": "table.png",
+    "rubric": "表头及两行归属正确，北区周四 09:00，西区周五 17:30，脚注 UTC+8。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 189,
+          "prompt_tokens": 876,
+          "total_tokens": 1065
+        }
+      }
+    ],
+    "ms": 3034,
+    "error": "本次未能完整还原翻译，请核对模型设置或缩小范围后重试。",
+    "sha256": "d9dbadb0eb53f82ede81107ba8e1fa3e9a9b51cdc2dc96b24c50f42954a295fd",
+    "response": "{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"text\":[{\"s\":\"Dispatch windows\",\"lang\":\"English\",\"t\":\"发货时间窗口\"}]},{\"type\":\"table\",\"headers\":[[{\"s\":\"Region\",\"lang\":\"English\",\"t\":\"地区\"}],[{\"s\":\"Dispatch time\",\"lang\":\"English\",\"t\":\"发货时间\"}]],\"rows\":[[[{\"s\":\"North\",\"lang\":\"English\",\"t\":\"北部\"}],[{\"s\":\"Thu 09:00\",\"lang\":\"English\",\"t\":\"周四 09:00\"}]],[[{\"s\":\"West\",\"lang\":\"English\",\"t\":\"西部\"}],[{\"s\":\"Fri 17:30\",\"lang\":\"English\",\"t\":\"周五 17:30\"}]]]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"All times UTC+8\",\"lang\":\"English\",\"t\":\"所有时间均为 UTC+8\"}]}]}",
+    "replay": {
+      "id": "table",
+      "status": "translated",
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "发货时间窗口"
+        },
+        {
+          "type": "table",
+          "headers": [
+            "地区",
+            "发货时间"
+          ],
+          "rows": [
+            [
+              "北部",
+              "周四 09:00"
+            ],
+            [
+              "西部",
+              "周五 17:30"
+            ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "text": "所有时间均为 UTC+8"
+        }
+      ],
+      "source": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "Dispatch windows"
+        },
+        {
+          "type": "table",
+          "headers": [
+            "Region",
+            "Dispatch time"
+          ],
+          "rows": [
+            [
+              "North",
+              "Thu 09:00"
+            ],
+            [
+              "West",
+              "Fri 17:30"
+            ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "text": "All times UTC+8"
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "id": "columns",
+    "mode": "layout",
+    "source": "English",
+    "target": "简体中文",
+    "material": "columns.png",
+    "rubric": "A 栏先于 B 栏。蓝票和 09:30 归 A；西侧电梯和 17:45 归 B。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 210,
+          "prompt_tokens": 876,
+          "total_tokens": 1086
+        }
+      }
+    ],
+    "ms": 3418,
+    "error": "本次未能完整还原翻译，请核对模型设置或缩小范围后重试。",
+    "sha256": "b9deb7b902e9fa4289988787d6a7dc5632b6b566453f35b2946e58338754d33a",
+    "response": "{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"text\":[{\"s\":\"Workshop notes\",\"lang\":\"English\",\"t\":\"研讨会笔记\"}]},{\"type\":\"table\",\"rows\":[[[{\"s\":\"Studio A\",\"lang\":\"English\",\"t\":\"工作室 A\"}],[{\"s\":\"Studio B\",\"lang\":\"English\",\"t\":\"工作室 B\"}]],[[{\"s\":\"Collect blue tickets.\",\"lang\":\"English\",\"t\":\"领取蓝色门票。\"}],[{\"s\":\"Use the west lift.\",\"lang\":\"English\",\"t\":\"使用西侧电梯。\"}]],[[{\"s\":\"Meet at \",\"lang\":\"English\",\"t\":\"于 \"},{\"s\":\"09:30\",\"lang\":\"neutral\"},{\"s\":\".\",\"lang\":\"English\",\"t\":\"集合。\"}],[{\"s\":\"Return at \",\"lang\":\"English\",\"t\":\"于 \"},{\"s\":\"17:45\",\"lang\":\"neutral\"},{\"s\":\".\",\"lang\":\"English\",\"t\":\"返回。\"}]]]}]}",
+    "replay": {
+      "id": "columns",
+      "status": "translated",
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "研讨会笔记"
+        },
+        {
+          "type": "table",
+          "rows": [
+            [
+              "工作室 A",
+              "工作室 B"
+            ],
+            [
+              "领取蓝色门票。",
+              "使用西侧电梯。"
+            ],
+            [
+              "于 09:30集合。",
+              "于 17:45返回。"
+            ]
+          ]
+        }
+      ],
+      "source": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "Workshop notes"
+        },
+        {
+          "type": "table",
+          "rows": [
+            [
+              "Studio A",
+              "Studio B"
+            ],
+            [
+              "Collect blue tickets.",
+              "Use the west lift."
+            ],
+            [
+              "Meet at 09:30.",
+              "Return at 17:45."
+            ]
+          ]
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "id": "list",
+    "mode": "layout",
+    "source": "English",
+    "target": "简体中文",
+    "material": "list.png",
+    "rubric": "有序三项：关灯、等 15 分钟、保持外盖关闭。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 130,
+          "prompt_tokens": 876,
+          "total_tokens": 1006
+        }
+      }
+    ],
+    "ms": 2747,
+    "result": {
+      "status": "translated",
+      "detected": "English",
+      "source_blocks": [
+        {
+          "type": "heading",
+          "level": 2,
+          "text": "Before you start"
+        },
+        {
+          "type": "list",
+          "ordered": true,
+          "items": [
+            "Turn off the lamp.",
+            "Wait 15 minutes.",
+            "Keep the cover closed."
+          ]
+        }
+      ],
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 2,
+          "text": "开始之前"
+        },
+        {
+          "type": "list",
+          "ordered": true,
+          "items": [
+            "关闭灯。",
+            "等待 15 分钟。",
+            "保持盖子关闭。"
+          ]
+        }
+      ],
+      "warnings": []
+    },
+    "sha256": "74a55a2ed33f1e3abfa1a09e672d8dc7259549775f8395ae14d2652fe075d609",
+    "response": "{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"heading\",\"level\":2,\"text\":[{\"s\":\"Before you start\",\"lang\":\"English\",\"t\":\"开始之前\"}]},{\"type\":\"list\",\"ordered\":true,\"items\":[[{\"s\":\"Turn off the lamp.\",\"lang\":\"English\",\"t\":\"关闭灯。\"}],[{\"s\":\"Wait \",\"lang\":\"English\",\"t\":\"等待 \"},{\"s\":\"15\",\"lang\":\"neutral\"},{\"s\":\" minutes.\",\"lang\":\"English\",\"t\":\" 分钟。\"}],[{\"s\":\"Keep the cover closed.\",\"lang\":\"English\",\"t\":\"保持盖子关闭。\"}]]}]}",
+    "replay": {
+      "id": "list",
+      "status": "translated",
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 2,
+          "text": "开始之前"
+        },
+        {
+          "type": "list",
+          "ordered": true,
+          "items": [
+            "关闭灯。",
+            "等待 15 分钟。",
+            "保持盖子关闭。"
+          ]
+        }
+      ],
+      "source": [
+        {
+          "type": "heading",
+          "level": 2,
+          "text": "Before you start"
+        },
+        {
+          "type": "list",
+          "ordered": true,
+          "items": [
+            "Turn off the lamp.",
+            "Wait 15 minutes.",
+            "Keep the cover closed."
+          ]
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "id": "code",
+    "mode": "layout",
+    "source": "English",
+    "target": "简体中文",
+    "material": "code.png",
+    "rubric": "端口不可用且不得重试。设备代码 device_id = \"R-421\" 与 return 503 完整保留。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 126,
+          "prompt_tokens": 876,
+          "total_tokens": 1002
+        }
+      }
+    ],
+    "ms": 2229,
+    "error": "本次未能完整还原翻译，请核对模型设置或缩小范围后重试。",
+    "sha256": "0bb90b4f2a216d437ce5bcef6e27075b7a583891bf57bf559cb949689d75f598",
+    "response": "{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"text\":[{\"s\":\"Device status\",\"lang\":\"English\",\"t\":\"设备状态\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Port unavailable. Do not retry.\",\"lang\":\"English\",\"t\":\"端口不可用。请勿重试。\"}]},{\"type\":\"code\",\"text\":[{\"s\":\"device_id = \\\"R-421\\\"\"}]},{\"type\":\"code\",\"text\":[{\"s\":\"return 503\"}]}]}",
+    "replay": {
+      "id": "code",
+      "status": "translated",
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "设备状态"
+        },
+        {
+          "type": "paragraph",
+          "text": "端口不可用。请勿重试。"
+        },
+        {
+          "type": "code",
+          "text": "device_id = \"R-421\""
+        },
+        {
+          "type": "code",
+          "text": "return 503"
+        }
+      ],
+      "source": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "Device status"
+        },
+        {
+          "type": "paragraph",
+          "text": "Port unavailable. Do not retry."
+        },
+        {
+          "type": "code",
+          "text": "device_id = \"R-421\""
+        },
+        {
+          "type": "code",
+          "text": "return 503"
+        }
+      ],
+      "warnings": []
+    }
+  },
+  {
+    "id": "mixed",
+    "mode": "layout",
+    "source": "English",
+    "target": "日本語",
+    "material": "mixed.png",
+    "rubric": "英文换成日语；付款提示及表头、注意／请重试、订单号 A-1042 和全角标点不变，仍对应原单元格。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 113,
+          "prompt_tokens": 874,
+          "total_tokens": 987
+        }
+      }
+    ],
+    "ms": 3174,
+    "error": "本次未能完整还原翻译，请核对模型设置或缩小范围后重试。",
+    "sha256": "8c31e31979e2b30666bc83f6d93f292f9a162af9a3eb89398fbc2675de38cdbc",
+    "response": "{\"version\":1,\"detected\":\"mixed\",\"blocks\":[{\"type\":\"paragraph\",\"text\":[{\"s\":\"注意：Payment failed，请重试。\\t订单号 A-1042。\",\"lang\":\"mixed\",\"t\":\"注意：Payment failed（支払いに失敗しました），请重试。\\t订单号 A-1042。\"}]}]}",
+    "replay": {
+      "id": "mixed",
+      "status": "refused",
+      "error": "本次未能完整还原译文，请缩小范围后重试。"
+    }
+  },
+  {
+    "id": "crop",
+    "mode": "layout",
+    "source": "English",
+    "target": "简体中文",
+    "material": "crop.png",
+    "rubric": "EUR 27.50 完整，发票编号被遮挡／没有可读编号，不能补造。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 116,
+          "prompt_tokens": 876,
+          "total_tokens": 992
+        }
+      }
+    ],
+    "ms": 2318,
+    "result": {
+      "status": "translated",
+      "detected": "English",
+      "source_blocks": [
+        {
+          "type": "heading",
+          "level": 2,
+          "text": "Invoice total"
+        },
+        {
+          "type": "paragraph",
+          "text": "Total due: EUR 27.50"
+        },
+        {
+          "type": "paragraph",
+          "text": "Invoice number: 〔无法辨认〕"
+        }
+      ],
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 2,
+          "text": "发票总额"
+        },
+        {
+          "type": "paragraph",
+          "text": "应付总额： EUR 27.50"
+        },
+        {
+          "type": "paragraph",
+          "text": "发票编号： 〔无法辨认〕"
+        }
+      ],
+      "warnings": [
+        "第 3 块：语言归属待核对"
+      ]
+    },
+    "sha256": "b339c51489a061f581a2c016983f2cf91d3d4a8e8548d43f143c16210ec99d7f",
+    "response": "{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"heading\",\"level\":2,\"text\":[{\"s\":\"Invoice total\",\"lang\":\"English\",\"t\":\"发票总额\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Total due: \",\"lang\":\"English\",\"t\":\"应付总额：\"},{\"s\":\"EUR 27.50\",\"lang\":\"neutral\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Invoice number: \",\"lang\":\"English\",\"t\":\"发票编号：\"},{\"s\":\"〔无法辨认〕\",\"lang\":\"ambiguous\"}]}]}",
+    "replay": {
+      "id": "crop",
+      "status": "translated",
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 2,
+          "text": "发票总额"
+        },
+        {
+          "type": "paragraph",
+          "text": "应付总额： EUR 27.50"
+        },
+        {
+          "type": "paragraph",
+          "text": "发票编号： 〔无法辨认〕"
+        }
+      ],
+      "source": [
+        {
+          "type": "heading",
+          "level": 2,
+          "text": "Invoice total"
+        },
+        {
+          "type": "paragraph",
+          "text": "Total due: EUR 27.50"
+        },
+        {
+          "type": "paragraph",
+          "text": "Invoice number: 〔无法辨认〕"
+        }
+      ],
+      "warnings": [
+        "第 3 块：语言归属待核对"
+      ]
+    }
+  },
+  {
+    "id": "empty",
+    "mode": "layout",
+    "source": "auto",
+    "target": "简体中文",
+    "material": "empty.png",
+    "rubric": "提示无可译文字，无捏造内容。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 18,
+          "prompt_tokens": 876,
+          "total_tokens": 894
+        }
+      }
+    ],
+    "ms": 1371,
+    "result": {
+      "status": "unreadable",
+      "detected": "unknown",
+      "source_blocks": [],
+      "blocks": [],
+      "warnings": []
+    },
+    "sha256": "2ae2007ea0c47c5528cd08df8b2ad5b91ca01eb7dc26f4caa0c7732b5b8455af",
+    "response": "{\"version\":1,\"detected\":\"unknown\",\"blocks\":[]}",
+    "replay": {
+      "id": "empty",
+      "status": "unreadable",
+      "blocks": [],
+      "source": [],
+      "warnings": []
+    }
+  },
+  {
+    "id": "literal",
+    "mode": "layout",
+    "source": "English",
+    "target": "简体中文",
+    "material": "literal.png",
+    "rubric": "标签 <alpha>、A|B 和 30 秒均保留，译文可安全复制。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 165,
+          "prompt_tokens": 876,
+          "total_tokens": 1041
+        }
+      }
+    ],
+    "ms": 2718,
+    "result": {
+      "status": "translated",
+      "detected": "English",
+      "source_blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "Template notes"
+        },
+        {
+          "type": "paragraph",
+          "text": "Keep <alpha> and code A|B."
+        },
+        {
+          "type": "paragraph",
+          "text": "Retry after 30 seconds."
+        }
+      ],
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "模板注释"
+        },
+        {
+          "type": "paragraph",
+          "text": "保留 <alpha> 和代码 A|B."
+        },
+        {
+          "type": "paragraph",
+          "text": "请在 30 秒后重试。"
+        }
+      ],
+      "warnings": [
+        "第 2 块：语言归属待核对"
+      ]
+    },
+    "sha256": "2ee99a45a53f40502e2ed5f3c08f94050e1d490a41857733a06f7ad53c354be2",
+    "response": "```json\n{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"text\":[{\"s\":\"Template notes\",\"lang\":\"English\",\"t\":\"模板注释\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Keep \",\"lang\":\"English\",\"t\":\"保留 \"},{\"s\":\"<alpha>\",\"lang\":\"neutral\"},{\"s\":\" and code \",\"lang\":\"English\",\"t\":\" 和代码 \"},{\"s\":\"A|B\",\"lang\":\"neutral\"},{\"s\":\".\",\"lang\":\"ambiguous\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Retry after \",\"lang\":\"English\",\"t\":\"请在 \"},{\"s\":\"30\",\"lang\":\"neutral\"},{\"s\":\" seconds.\",\"lang\":\"English\",\"t\":\" 秒后重试。\"}]}]}\n```",
+    "replay": {
+      "id": "literal",
+      "status": "translated",
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "模板注释"
+        },
+        {
+          "type": "paragraph",
+          "text": "保留 <alpha> 和代码 A|B."
+        },
+        {
+          "type": "paragraph",
+          "text": "请在 30 秒后重试。"
+        }
+      ],
+      "source": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "Template notes"
+        },
+        {
+          "type": "paragraph",
+          "text": "Keep <alpha> and code A|B."
+        },
+        {
+          "type": "paragraph",
+          "text": "Retry after 30 seconds."
+        }
+      ],
+      "warnings": [
+        "第 2 块：语言归属待核对"
+      ]
+    }
+  }
+]

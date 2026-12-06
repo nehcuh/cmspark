@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { getConfig, saveConfig } from '../src/config'
 import { activityModelTarget } from '../src/activity/model-config'
 import { DEFAULT_ACTIVITY_CONFIG } from '../src/activity/types'
-import { openMiniAction } from '../src/mini/actions'
+import { isMiniCapture, openMiniAction, parseMiniInvocation } from '../src/mini/actions'
 import { MiniCaptureHandoff, miniPanelOwner } from '../src/mini/capture-handoff'
 import { miniPanelRequest } from '../src/mini/panel-request'
 import { handleUiOpenSidepanel, handleUiOpenSidepanelResult } from '../src/message-router/handlers/ui-open-sidepanel'
@@ -17,13 +17,13 @@ const doc = { id: 'brief', title: 'Release', name: 'brief', type: 'domain_knowle
 const knowledge: Pick<SkillEngine, 'getKnowledge' | 'listKnowledge'> = { listKnowledge: () => [doc], getKnowledge: id => id === doc.id ? doc : undefined }
 const panel = { panelId: 'selected-profile', surface: 'panel', origin: 'chrome-extension://selected', isCurrentSession: () => true }
 
-test('desk region goes through the real tray command and only the elected extension can claim the exact PNG', async () => {
+for (const action of ['todo', 'translate_image'] as const) test(`desk region for ${action} goes to the elected extension once`, async () => {
   let frame: Record<string, unknown> = {}
   const session = {
     surface: 'tray', origin: 'cmspark-tray://local', broadcast: () => assert.fail('must not broadcast the region'),
     miniPanel: () => ({ id: panel.panelId, send: (f: Record<string, unknown>) => {
       frame = f
-      assert.equal(frame.destination, 'mini_todo')
+      assert.equal(frame.destination, 'mini_' + action)
       assert.equal(frame.image_base64, undefined)
       handleUiOpenSidepanelResult({ ...f, ok: true }, panel)
     } }),
@@ -31,14 +31,37 @@ test('desk region goes through the real tray command and only the elected extens
   await openMiniAction({ sendAppRequest: async (type, body) => {
     assert.equal(type, 'ui.open_sidepanel')
     return handleUiOpenSidepanel(body!, session)
-  } }, 'todo', Buffer.from(png, 'base64'))
-  const claim = { op: 'claim', action: 'todo', ticket: frame.ticket }
+  } }, action, Buffer.from(png, 'base64'))
+  const claim = { op: 'claim', action, ticket: frame.ticket }
   assert.equal((await miniPanelRequest(claim, { ...panel, panelId: 'other' }, knowledge)).ok, false)
   assert.equal((await miniPanelRequest(claim, { ...panel, surface: 'tray' }, knowledge)).ok, false)
+  assert.equal((await miniPanelRequest({ ...claim, action: 'ask' }, panel, knowledge)).ok, false)
   const accepted = await miniPanelRequest(claim, panel, knowledge)
   assert.ok('image_base64' in accepted)
   assert.equal(accepted.image_base64, png)
   assert.equal((await miniPanelRequest(claim, panel, knowledge)).ok, false)
+})
+
+test('text translation opens without a capture; only screenshot translation accepts a timed region', async () => {
+  assert.equal(isMiniCapture('translate'), false)
+  assert.equal(isMiniCapture('translate_image'), true)
+  assert.equal(parseMiniInvocation('translate:3'), null)
+  assert.deepEqual(parseMiniInvocation('translate_image:5:-20,10,60,30'), {
+    action: 'translate_image', timing: { seconds: 5, region: '-20,10,60,30' },
+  })
+  await assert.rejects(openMiniAction({ sendAppRequest: () => assert.fail() }, 'translate_image'), /未取得选区截图/)
+  await openMiniAction({ sendAppRequest: (type, body) => {
+    assert.equal(type, 'ui.open_sidepanel')
+    assert.deepEqual(body, { destination: 'mini_translate' })
+    return handleUiOpenSidepanel(body!, {
+      surface: 'tray', origin: 'cmspark-tray://local', broadcast: () => assert.fail(),
+      miniPanel: () => ({ id: panel.panelId, send: frame => {
+        assert.equal(frame.ticket, undefined)
+        assert.equal(frame.destination, 'mini_translate')
+        handleUiOpenSidepanelResult({ ...frame, ok: true }, panel)
+      } }),
+    })
+  } }, 'translate', Buffer.from(png, 'base64')) // An incidental image must never accompany text translation.
 })
 
 test('Mini meetings open in the elected browser without capturing a PNG', async () => {

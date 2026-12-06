@@ -22,7 +22,7 @@ const projections = [
     .map(name => [`llm/${name}`, `sidepanel/utils/${name}`]),
   ...[
     "computer/model-state-messages.ts", "computer/preview-availability.ts", "computer/qwen-vl-catalog.ts",
-    "conversation-font.ts", "file-formats.ts", "image-data-url.ts", "ui-command.ts",
+    "mini/translation-contract.ts", "conversation-font.ts", "file-formats.ts", "image-data-url.ts", "ui-command.ts",
     "threads/related.ts", "threads/recency.ts", "skills/semantic-match.ts", "skills/site-matcher.ts",
   ]
     .map(name => [name, `shared/${name}`]),

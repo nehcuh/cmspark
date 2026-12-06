@@ -64,7 +64,7 @@ enum MiniNativeTest {
           windowNumber:window.windowNumber, context:nil, eventNumber:0, clickCount:1, pressure:1)!)
       }
     }
-    for (x,y,capture) in [(244,195,true),(113,7,false),(72,125,false),(44,189,false),(244,152,true),(244,109,true),(244,66,true)] {
+    for (x,y,capture) in [(244,203,true),(113,7,false),(72,125,false),(58,164,false),(44,203,false),(244,164,true),(244,125,true),(244,86,true),(244,47,true)] {
       let open = clickOrb()
       if capture { click(open,108,64); precondition(open.isVisible) }
       click(open,CGFloat(x),CGFloat(y))
@@ -94,7 +94,7 @@ enum MiniNativeTest {
         }
         guard menu.items.first?.representedObject as? String == "chat" else { return }
         precondition(Set(menu.items.compactMap { $0.representedObject as? String }) ==
-                     Set(["chat", "search", "meeting", "todo", "ask", "ocr", "capture"]))
+                     Set(["chat", "search", "translate", "meeting", "todo", "ask", "translate_image", "ocr", "capture"]))
         visits += 1
         let timer = Timer(timeInterval: 0.04, repeats: false) { _ in
           menu.cancelTracking()
@@ -114,7 +114,7 @@ enum MiniNativeTest {
     func openPicker() -> NSWindow {
       let open = clickOrb()
       click(open,108,64)
-      click(open,244,23)
+      click(open,244,8)
       guard let picker = app.windows.first(where: { $0.isVisible && $0.title == "CMspark Mini 选区" }) else { fatalError("missing delayed region picker") }
       precondition(!panel.isVisible && !open.isVisible)
       return picker

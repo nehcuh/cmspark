@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { validateCockpitSteps748, projectActivityFirst826, ACTIVITY826_CONTROLS, ACTIVITY826_NAME } from "./windows-ci-feedback-750-contract.mjs"
+import { validateCockpitSteps748, projectActivityFirst826, projectMiniNative990, ACTIVITY826_CONTROLS, ACTIVITY826_NAME } from "./windows-ci-feedback-750-contract.mjs"
 import { fetchNsisPackage, verifiedNsisSetup, requireWindowsCi, NSIS_PACKAGE_URL, MAX_PACKAGE_BYTES } from "../ensure-ci-nsis.mjs"
 
 test("the failed metadata lookup is replaced by the exact same pinned installer package", async () => {
@@ -304,7 +304,7 @@ function censusStepsWithReviewedFirstEvidence723(raw) {
   const steps = workflowYaml.load(raw).jobs['smoke-os'].steps
   // This checks the exact retained scalar controls and authorized retirement
   // of the first-identity pair before making the unchanged legacy view.
-  return validateCockpitSteps748(projectActivityFirst826(steps))
+  return validateCockpitSteps748(projectActivityFirst826(projectMiniNative990(steps)))
 }
 test('current early NSIS consumer requires Activity-first and both source-control operands', () => {
   const raw = fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')

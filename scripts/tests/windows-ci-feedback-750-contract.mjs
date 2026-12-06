@@ -222,6 +222,22 @@ export function projectPickerEvidence476(steps) {
   return steps.filter(step => step !== selected[0])
 }
 
+// Mini exercises the real window after the shared compile. Preserve the complete
+// historical schedule after checking the two new steps and their exact opt-in.
+export function projectMiniNative990(steps) {
+  const first = steps.findIndex(step => step.name === 'Actual owned PTY tail transport (#725; macOS)') + 1
+  const expected = [
+    ['Native macOS Mini fan and translation routes (#990)', "matrix.os == 'macos-latest'", 'mini-orb-macos'],
+    ['Native Windows Mini WPF menu and translation routes (#990)', "matrix.os == 'windows-latest' && matrix.lane == 'native'", 'mini-orb-native'],
+  ].map(([name, condition, file]) => ({
+    name, if: condition, 'working-directory': 'companion',
+    env: { CMSPARK_MINI_NATIVE_ORB: '1' }, run: 'node scripts/run-tests.mjs .test-dist/tests/' + file + '.test.js',
+  }))
+  assert.ok(first > 0, 'owned PTY closes before the Mini UI opens')
+  assert.deepEqual(steps.slice(first, first + expected.length), expected, 'both real Mini windows run on the directed desktop lanes')
+  return [...steps.slice(0, first), ...steps.slice(first + expected.length)]
+}
+
 export function validateWindowsCiFeedback750(text) {
   const doc = yaml.load(text)
   const smokeSteps = doc.jobs['smoke-os'].steps
@@ -243,7 +259,7 @@ export function validateWindowsCiFeedback750(text) {
       step.with['node-version'] = pin
     }
   }
-  doc.jobs['smoke-os'].steps = collapseNativeStages760(projectActivityFirst826(projectPickerEvidence476(doc.jobs['smoke-os'].steps)))
+  doc.jobs['smoke-os'].steps = collapseNativeStages760(projectActivityFirst826(projectPickerEvidence476(projectMiniNative990(smokeSteps))))
   assert.equal(digest(omit(doc, ['jobs'])), baseline.workflowWithoutJobs)
   assert.deepEqual(Object.keys(doc.jobs).sort(), ['acp-history-restart', 'activity-linux-x11', 'build', 'smoke-os'])
   assert.deepEqual(doc.jobs['activity-linux-x11'], activity758.linuxJob, '#758 owned X11 job is exact, including dependencies and failure semantics')

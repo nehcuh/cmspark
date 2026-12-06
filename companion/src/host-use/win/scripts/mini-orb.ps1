@@ -88,12 +88,12 @@ public class OrbWindow : Window {
     static extern int GetDpiForMonitor(IntPtr monitor, int kind, out uint x, out uint y);
     const double OrbSize = 46, Radius = OrbSize / 2;
     const double MenuWidth = 332, MenuHeight = 253, MenuMargin = 24;
-    static readonly string[] Roots = { "chat", "shot", "search", "meeting" }, Leaves = { "todo", "ask", "ocr", "capture", "delay" };
+    static readonly string[] Roots = { "chat", "shot", "search", "translate", "meeting" }, Leaves = { "todo", "ask", "translate_image", "ocr", "capture", "delay" };
     static readonly string[] Names = { "快速对话", "截图",     "资料搜索", "会议记录", "截图抽取待办",
-                                       "截图询问", "识别文字", "仅截图", "延时截图" };
+                                       "截图询问", "识别文字", "仅截图", "延时截图", "快速翻译", "截图翻译" };
     static readonly string[] Labels = { "快速对话", "截图",  "资料搜索", "会议记录", "抽取待办",
-                                        "询问图片", "识别文字", "仅截图", "延时截图" };
-    static readonly string[] Keys = { "chat", "shot", "search", "meeting", "todo", "ask", "ocr", "capture", "delay" };
+                                        "询问图片", "识别文字", "仅截图", "延时截图", "快速翻译", "截图翻译" };
+    static readonly string[] Keys = { "chat", "shot", "search", "meeting", "todo", "ask", "ocr", "capture", "delay", "translate", "translate_image" };
     readonly Dictionary<string, Button> buttons = new Dictionary<string, Button>();
     readonly Dictionary<string, PathShape> slices = new Dictionary<string, PathShape>();
     readonly Dictionary<string, PathShape> stems = new Dictionary<string, PathShape>();
@@ -110,6 +110,8 @@ public class OrbWindow : Window {
     readonly string positionFile = Environment.GetEnvironmentVariable("CMSPARK_MINI_POSITION_FILE");
     IntPtr handle;
     Pixel anchor, press, pressAnchor;
+    const int MouseMoveMessage = 0x0200, LeftDownMessage = 0x0201, LeftUpMessage = 0x0202, LeftDoubleClickMessage = 0x0203;
+    MSG? queuedMouse;
     Point orbCenter;
     bool menu, sub, down, moving, layingOut;
     string hot;
@@ -233,7 +235,7 @@ public class OrbWindow : Window {
                                    StrokeThickness = 1.4, IsHitTestVisible = false };
         stems[key] = stem;
         scene.Children.Add(stem);
-        double[] widths = { 105, 99, 113, 116, 108, 108, 108, 108, 108 };
+        double[] widths = { 105, 99, 113, 116, 108, 108, 108, 108, 108, 108, 108 };
         var b = new Button { Width = widths[i],
                              Height = 35,
                              Template = Pill(new CornerRadius(16, 8, 16, 8)),
@@ -255,7 +257,9 @@ public class OrbWindow : Window {
             "M1,5 L3,7 6,3 M9,5 H16 M2,12 H5 M9,12 H16", "M1,3 H16 V14 H1 Z M2,13 L6,8 10,12 13,9 15,12",
             "M1,6 V2 H5 M12,2 H16 V6 M16,11 V15 H12 M5,15 H1 V11 M5,6 H12 M8.5,6 V12",
             "M1,5 H5 L6,3 H11 L12,5 H16 V14 H1 Z M11,9 A2.7,2.7 0 1 1 5.6,9 A2.7,2.7 0 1 1 11,9",
-            "M15,8 A6.5,6.5 0 1 1 2,8 A6.5,6.5 0 1 1 15,8 M8.5,4 V8.5 L12,10"
+            "M15,8 A6.5,6.5 0 1 1 2,8 A6.5,6.5 0 1 1 15,8 M8.5,4 V8.5 L12,10",
+            "M1,3 H10 M5,1 V3 M8,3 Q8,9 2,11 M3,6 L8,10 M8,15 L12,6 L16,15 M9.5,12 H14.5",
+            "M1,6 V2 H5 M12,2 H16 V6 M16,11 V15 H12 M5,15 H1 V11 M5,12 L8.5,5 L12,12 M6,10 H11"
         };
         var symbol = new PathShape { Data = Geometry.Parse(glyphs[i]), StrokeThickness = 1.4, Width = 16, Height = 16,
                                      HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
@@ -389,12 +393,14 @@ public class OrbWindow : Window {
         };
         SourceInitialized += delegate {
             handle = new WindowInteropHelper(this).Handle;
+            ComponentDispatcher.ThreadFilterMessage += ObserveMouseMessage;
             ((HwndSource)PresentationSource.FromVisual(this)).AddHook(WinEvent);
             var w = Work(new Pixel(0, 0));
             anchor = new Pixel(w.Right - Px(64 * scale), (w.Top + w.Bottom) / 2);
             ReadPosition();
             LayoutHost();
         };
+        Closed += delegate { ComponentDispatcher.ThreadFilterMessage -= ObserveMouseMessage; };
     }
     IntPtr WinEvent(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled) {
         if ((msg == 0x007e || msg == 0x02e0 || msg == 0x001a) && !layingOut) {
@@ -498,12 +504,14 @@ public class OrbWindow : Window {
                 SetCenter("chat", 113, 7, sx, sy);
                 SetCenter("shot", 108, 64, sx, sy);
                 SetCenter("search", 72, 125, sx, sy);
-                SetCenter("meeting", 44, 189, sx, sy);
-                SetCenter("todo", 244, 195, sx, sy);
-                SetCenter("ask", 244, 152, sx, sy);
-                SetCenter("ocr", 244, 109, sx, sy);
-                SetCenter("capture", 244, 66, sx, sy);
-                SetCenter("delay", 244, 23, sx, sy);
+                SetCenter("translate", 58, 164, sx, sy);
+                SetCenter("meeting", 44, 203, sx, sy);
+                SetCenter("todo", 244, 203, sx, sy);
+                SetCenter("ask", 244, 164, sx, sy);
+                SetCenter("translate_image", 244, 125, sx, sy);
+                SetCenter("ocr", 244, 86, sx, sy);
+                SetCenter("capture", 244, 47, sx, sy);
+                SetCenter("delay", 244, 8, sx, sy);
             }
             foreach (string k in Keys) {
                 bool root = Array.IndexOf(Roots, k) >= 0, shown = menu && (root || sub);
@@ -623,7 +631,21 @@ public class OrbWindow : Window {
         Console.WriteLine(line);
         Console.Out.Flush();
     }
-    Point AtScreen(MouseEventArgs e) {
+    void ObserveMouseMessage(ref MSG msg, ref bool handled) {
+        queuedMouse = !handled && msg.hwnd == handle && msg.message >= MouseMoveMessage && msg.message <= LeftDoubleClickMessage
+            ? (MSG?)msg : null;
+    }
+    Point AtScreen(MouseEventArgs e, int message) {
+        // The HWND itself moves during a drag. Use the queued screen pixels before
+        // another layout can change the projection of WPF's last client position.
+        if (e.StylusDevice == null && queuedMouse.HasValue) {
+            MSG msg = queuedMouse.Value;
+            if (msg.time == e.Timestamp && (msg.message == message ||
+                (message == LeftDownMessage && msg.message == LeftDoubleClickMessage))) {
+                queuedMouse = null;
+                return new Point(msg.pt_x, msg.pt_y);
+            }
+        }
         return scene.PointToScreen(e.GetPosition(scene));
     }
     void BeginGesture(object sender, MouseButtonEventArgs e) {
@@ -632,7 +654,7 @@ public class OrbWindow : Window {
             CloseMenu();
             return;
         }
-        Point p = AtScreen(e);
+        Point p = AtScreen(e, LeftDownMessage);
         press = new Pixel(Px(p.X), Px(p.Y));
         pressAnchor = anchor;
         down = true;
@@ -650,7 +672,7 @@ public class OrbWindow : Window {
     void OnMove(object sender, MouseEventArgs e) {
         if (!down)
             return;
-        MoveAnchor(AtScreen(e));
+        MoveAnchor(AtScreen(e, MouseMoveMessage));
     }
     void MoveAnchor(Point p) {
         int dx = Px(p.X) - press.X, dy = Px(p.Y) - press.Y;
@@ -667,7 +689,7 @@ public class OrbWindow : Window {
         e.Handled = true;
         // WM_MOUSEMOVE can be coalesced before button-up. Commit the position of
         // this release event while capture still belongs to the orb.
-        MoveAnchor(AtScreen(e));
+        MoveAnchor(AtScreen(e, LeftUpMessage));
         bool drag = moving;
         ResetGesture();
         if (drag) SavePosition();

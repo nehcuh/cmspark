@@ -171,6 +171,10 @@ function inverse(text: string, kind: 'scope' | 'gui' | 'apps') {
     replace('  try {\n    const binary = await buildOwnedApps825(directory, owned.signal)',
       "  const from = path.resolve('tests/fixtures/activity-windows-758.cs'), to = path.resolve('tests/fixtures/activity-apps-windows-825.cs')\n  try {\n    const binary = await buildOwnedWpf758(directory, owned.signal, (file, args, options) => runOwnedCompiler758(file, args.map(arg => arg === from ? to : arg), options))")
     // Restore the fixture-only builder/projection change before the original d94 seal.
+    replace("foreach ($count in @(201,4096,4097,7))", "foreach ($count in @(201,4096,4097))")
+    replace("    if ($count -eq 7 -and $index -lt 6) { $name=@('Suite','Suite','suite','SuiteX',('Suite'+[char]0+'X'),('Suite'+[char]0x4e2d))[$index] }\n", "")
+    replace("    assert.deepEqual(outputs.map((row: { count: number }) => row.count), [201, 4096, 4097, 7])\n", "")
+    replace("      if (result.count === 7) assert.deepEqual(apps.map(row => row.app_name), ['AChat', 'Suite', 'Suite', 'Suite X', 'SuiteX', 'Suite中', 'suite'])\n", "")
     replace("}, async t => {\n", "}, async () => {\n")
     replace("  $fixtureList825=New-Object 'System.Collections.Generic.List[object]'\n", "  $script:fixtureRows=@()\n")
     replace("    $fixtureList825.Add([pscustomobject]@{Id=$index+1;SessionId=825;Path=[IO.Path]::Combine($Root,'fake-'+$index+'.exe');ProcessName=$name})\n", "    $script:fixtureRows += [pscustomobject]@{Id=$index+1;SessionId=825;Path=[IO.Path]::Combine($Root,'fake-'+$index+'.exe');ProcessName=$name}\n")

@@ -195,11 +195,14 @@ try{
     }
     Check ($through -eq 4) 'transparent menu corners intercept the desktop'
     Invoke-Control MiniSearch;Expect 'action:search'
+    $stage='quick translation'
+    Expand;Invoke-Control MiniTranslate;Expect 'action:translate'
+    Check ([MiniCheck]::IsWindowVisible($hwnd)) 'text translation hid the orb as a capture'
     $stage='meetings from summoned menu'
     $child.StandardInput.WriteLine('invoke:summon')
     $null=Center MiniMeeting
     Invoke-Control MiniMeeting;Expect 'action:meeting'
-    foreach($action in @('todo','ask','ocr','capture')){
+    foreach($action in @('todo','ask','translate_image','ocr','capture')){
         $stage="capture $action"
         Expand;Invoke-Control MiniShot
         $id='Mini'+[char]::ToUpperInvariant($action[0])+$action.Substring(1)
@@ -238,18 +241,30 @@ try{
     [MiniCheck]::Release($hwnd);$pressed=$false
     $null=Poll {$window.Current.BoundingRectangle.Width -le ($startBounds.Width*1.2)}
     $stage='native drag and persistence'
-    $ball=Center MiniOrb
-    $target=[Windows.Point]::new($ball.X-73,$ball.Y+27)
-    Check ([MiniCheck]::SetCursorPos($ball.X,$ball.Y)) 'test cursor failed'
-    [MiniCheck]::Press($hwnd);$pressed=$true
-    Glide $ball $target
-    [MiniCheck]::Release($hwnd);$pressed=$false
-    $null=Poll {Test-Path -LiteralPath $PositionFile}
-    $moved=Center MiniOrb
-    Check-OrbContainment 'dragged idle'
-    Check (([Math]::Abs($target.X-$moved.X) -le 3) -and ([Math]::Abs($target.Y-$moved.Y) -le 3)) 'drag did not follow pointer'
-    $persisted=([IO.File]::ReadAllText($PositionFile)).Split(',')
-    Check (([Math]::Abs([int]$persisted[0]-$moved.X) -le 2) -and ([Math]::Abs([int]$persisted[1]-$moved.Y) -le 2)) 'drag stored a different monitor position'
+    $previous=''
+    foreach($offset in @([Windows.Point]::new(0,0),[Windows.Point]::new(7,-5))){
+        $ball=Center MiniOrb
+        $grab=[Windows.Point]::new($ball.X+$offset.X,$ball.Y+$offset.Y)
+        $target=[Windows.Point]::new($grab.X-73,$grab.Y+27)
+        Check ([MiniCheck]::SetCursorPos($grab.X,$grab.Y)) 'test cursor failed'
+        [MiniCheck]::Press($hwnd);$pressed=$true
+        Glide $grab $target
+        [MiniCheck]::Release($hwnd);$pressed=$false
+        $saved=Poll {
+            if(Test-Path -LiteralPath $PositionFile){
+                $value=[IO.File]::ReadAllText($PositionFile)
+                if($value -ne $previous){$value}
+            }
+        }
+        $moved=Center MiniOrb
+        Check-OrbContainment 'dragged idle'
+        $expected=[Windows.Point]::new($target.X-$offset.X,$target.Y-$offset.Y)
+        Check (([Math]::Abs($expected.X-$moved.X) -le 3) -and ([Math]::Abs($expected.Y-$moved.Y) -le 3)) `
+            "drag did not follow pointer: center=$ball grab=$grab release=$target moved=$moved saved=$saved dpi=$dpi"
+        $persisted=$saved.Split(',')
+        Check (([Math]::Abs([int]$persisted[0]-$moved.X) -le 2) -and ([Math]::Abs([int]$persisted[1]-$moved.Y) -le 2)) 'drag stored a different monitor position'
+        $previous=$saved
+    }
     $stage='commands and parent EOF'
     $child.StandardInput.WriteLine('hide')
     $null=Poll {-not [MiniCheck]::IsWindowVisible($hwnd)}

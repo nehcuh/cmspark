@@ -96,3 +96,11 @@ export function activityVisionRecipientId(
     )
     .digest("hex")
 }
+
+/** Expose the address without credentials, query parameters, or a fragment. */
+export function displayModelEndpoint(address: string): string {
+  try {
+    const url = new URL(address)
+    return url.origin + url.pathname
+  } catch { return "" }
+}

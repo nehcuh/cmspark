@@ -33,8 +33,8 @@ test("macOS Mini gestures, native action menu, capture handoff and saved monitor
     assert.equal(delayed?.action, "capture")
     assert.equal(delayed?.timing?.seconds, 3)
     assert.match(delayed?.timing?.region ?? "", /^-?\d+,-?\d+,51,35$/)
-    assert.deepEqual(picks, ["chat", "todo", "chat", "search", "meeting", "ask", "ocr", "capture", "chat"])
-    for (const id of ["todo", "ask", "ocr", "capture"]) {
+    assert.deepEqual(picks, ["chat", "todo", "chat", "search", "translate", "meeting", "ask", "translate_image", "ocr", "capture", "chat"])
+    for (const id of ["todo", "ask", "translate_image", "ocr", "capture"]) {
       const previous = events[events.findIndex(e => e.id === id) - 1]
       assert.equal(previous.surface, "mini")
       assert.equal(previous.hidden, true)

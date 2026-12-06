@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type Ref } from 'react'
 import { requestMini, type MiniDoc, type MiniSearchHit, type MiniTarget } from '../utils/mini-request'
+import { MiniTranslationPage } from '../mini/MiniTranslationPage'
 import '../styles/mini.css'
 
-const names = { ask: '截图问答', ocr: '截图 OCR', capture: '区域截图', search: '资料搜索' }
+const names = { ask: '截图问答', ocr: '截图 OCR', capture: '区域截图', search: '资料搜索', translate: '快速翻译', translate_image: '截图翻译' }
 type View = keyof typeof names
 const selected = new URLSearchParams(location.search).get('view')
 const view: View = selected && Object.hasOwn(names, selected) ? selected as View : 'search'
@@ -24,6 +25,13 @@ function HighlightedText({ text, highlight, markRef }: { text: string; highlight
 }
 
 export default function MiniPage() {
+  if (view === 'translate' || view === 'translate_image') {
+    return <MiniTranslationPage screenshot={view === 'translate_image'} />
+  }
+  return <MiniActionPage />
+}
+
+function MiniActionPage() {
   const [image, setImage] = useState('')
   const [target, setTarget] = useState<MiniTarget>()
   const [input, setInput] = useState('')

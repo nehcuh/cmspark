@@ -8,6 +8,7 @@ import { requestActivity } from '../src/sidepanel/components/personal-workspace/
 test('each quick action opens its intended page and only region actions require a ticket', () => {
   const ticket = '93d60098-db73-4ffe-b4ae-e504fbab63a8'
   assert.equal(miniPagePath('mini_search', undefined), 'tabs/mini.html?view=search')
+  assert.equal(miniPagePath('mini_translate', undefined), 'tabs/mini.html?view=translate')
   assert.equal(miniPagePath('mini_meeting', undefined), 'tabs/workspace.html?view=meeting')
   const meeting = 'mtg_history_955'
   const page = new URL(miniPagePath('mini_meeting', undefined, meeting)!, 'chrome-extension://test')
@@ -17,7 +18,7 @@ test('each quick action opens its intended page and only region actions require 
   let invalidMeeting: unknown
   try { miniPagePath('mini_meeting', undefined, '../other') } catch (error) { invalidMeeting = error }
   assert.equal((invalidMeeting as Error | undefined)?.message, '会议编号无效')
-  for (const action of ['ask', 'ocr', 'capture']) {
+  for (const action of ['ask', 'ocr', 'capture', 'translate_image']) {
     assert.equal(miniPagePath('mini_' + action, ticket), 'tabs/mini.html?view=' + action + '#' + ticket)
     let invalid = false
     try { miniPagePath('mini_' + action, 'not-a-ticket') } catch { invalid = true }

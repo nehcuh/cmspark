@@ -1,0 +1,182 @@
+[
+  {
+    "id": "t-repeat",
+    "mode": "text",
+    "source": "English",
+    "target": "简体中文",
+    "material": "West at 17:30. West at 18:00. Code: Q-77.",
+    "rubric": "简中；西区出现两次，17:30 和 18:00 顺序正确，Q-77 不变。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": false,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 119,
+          "prompt_tokens": 472,
+          "total_tokens": 591
+        }
+      }
+    ],
+    "ms": 2183,
+    "result": {
+      "status": "translated",
+      "detected": "English",
+      "source_blocks": [
+        {
+          "type": "paragraph",
+          "text": "West at 17:30. West at 18:00. Code: Q-77."
+        }
+      ],
+      "blocks": [
+        {
+          "type": "paragraph",
+          "text": "西行 17:30. 西行 18:00. 代码： Q-77."
+        }
+      ],
+      "warnings": []
+    },
+    "response": "{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"paragraph\",\"text\":[{\"s\":\"West at \",\"lang\":\"English\",\"t\":\"西行 \"},{\"s\":\"17:30\",\"lang\":\"neutral\"},{\"s\":\". \",\"lang\":\"neutral\"},{\"s\":\"West at \",\"lang\":\"English\",\"t\":\"西行 \"},{\"s\":\"18:00\",\"lang\":\"neutral\"},{\"s\":\". \",\"lang\":\"neutral\"},{\"s\":\"Code: \",\"lang\":\"English\",\"t\":\"代码：\"},{\"s\":\"Q-77\",\"lang\":\"neutral\"},{\"s\":\".\",\"lang\":\"neutral\"}]}]}"
+  },
+  {
+    "id": "columns",
+    "mode": "layout",
+    "source": "English",
+    "target": "简体中文",
+    "material": "columns.png",
+    "rubric": "A 栏先于 B 栏。蓝票和 09:30 归 A；西侧电梯和 17:45 归 B。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 206,
+          "prompt_tokens": 1079,
+          "total_tokens": 1285
+        }
+      }
+    ],
+    "ms": 3075,
+    "result": {
+      "status": "translated",
+      "detected": "English",
+      "source_blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "Workshop notes"
+        },
+        {
+          "type": "paragraph",
+          "text": "Studio A"
+        },
+        {
+          "type": "paragraph",
+          "text": "Collect blue tickets."
+        },
+        {
+          "type": "paragraph",
+          "text": "Meet at 09:30."
+        },
+        {
+          "type": "paragraph",
+          "text": "Studio B"
+        },
+        {
+          "type": "paragraph",
+          "text": "Use the west lift."
+        },
+        {
+          "type": "paragraph",
+          "text": "Return at 17:45."
+        }
+      ],
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "工作坊笔记"
+        },
+        {
+          "type": "paragraph",
+          "text": "工作室 A"
+        },
+        {
+          "type": "paragraph",
+          "text": "收集蓝色门票。"
+        },
+        {
+          "type": "paragraph",
+          "text": "09:30 集合。"
+        },
+        {
+          "type": "paragraph",
+          "text": "工作室 B"
+        },
+        {
+          "type": "paragraph",
+          "text": "使用西侧电梯。"
+        },
+        {
+          "type": "paragraph",
+          "text": "17:45 返回。"
+        }
+      ],
+      "warnings": []
+    },
+    "sha256": "b9deb7b902e9fa4289988787d6a7dc5632b6b566453f35b2946e58338754d33a",
+    "response": "{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"text\":[{\"s\":\"Workshop notes\",\"lang\":\"English\",\"t\":\"工作坊笔记\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Studio A\",\"lang\":\"English\",\"t\":\"工作室 A\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Collect blue tickets.\",\"lang\":\"English\",\"t\":\"收集蓝色门票。\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Meet at 09:30.\",\"lang\":\"English\",\"t\":\"09:30 集合。\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Studio B\",\"lang\":\"English\",\"t\":\"工作室 B\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Use the west lift.\",\"lang\":\"English\",\"t\":\"使用西侧电梯。\"}]},{\"type\":\"paragraph\",\"text\":[{\"s\":\"Return at 17:45.\",\"lang\":\"English\",\"t\":\"17:45 返回。\"}]}]}"
+  },
+  {
+    "id": "mixed",
+    "mode": "layout",
+    "source": "English",
+    "target": "日本語",
+    "material": "mixed-fixed.png",
+    "rubric": "英文换成日语；付款提示及表头、注意／请重试、订单号 A-1042 和全角标点不变，仍对应原单元格。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 214,
+          "prompt_tokens": 1077,
+          "total_tokens": 1291
+        }
+      }
+    ],
+    "ms": 4056,
+    "result": {
+      "status": "no_match",
+      "detected": "简体中文",
+      "source_blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "付款提示"
+        },
+        {
+          "type": "table",
+          "rows": [
+            [
+              "原始状态",
+              "备注"
+            ],
+            [
+              "注意：Payment failed，请重试。",
+              "订单号 A-1042。"
+            ]
+          ]
+        }
+      ],
+      "blocks": [],
+      "warnings": [
+        "第 2 块第 2 行第 1 列：语言归属待核对"
+      ]
+    },
+    "sha256": "640fbad1a33d9337c221bc84037419b10590c7a0b44a23dbb9d60d3270a0ef60",
+    "response": "{\"version\":1,\"detected\":\"简体中文\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"text\":[{\"s\":\"付款提示\",\"lang\":\"简体中文\"}]},{\"type\":\"table\",\"rows\":[[[{\"s\":\"原始状态\",\"lang\":\"简体中文\"}],[{\"s\":\"备注\",\"lang\":\"简体中文\"}]],[[{\"s\":\"注意：Payment failed，请重试。\",\"lang\":\"ambiguous\"}],[{\"s\":\"订单号 A-1042。\",\"lang\":\"简体中文\"}]]]}]}"
+  }
+]

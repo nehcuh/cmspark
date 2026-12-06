@@ -47,3 +47,31 @@ article small { display: block; margin-top: 10px; }
 [role="alert"] { color: var(--mini-error); }
 .mini-more { margin-top: 12px; }
 .mini-prose mark { background: Mark; color: MarkText; }
+.mini-translation select { font: inherit; color: var(--mini-text); background: var(--mini-surface); border: 1px solid var(--mini-line); border-radius: 8px; padding: 7px 8px; }
+.mini-language-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.mini-language-pair label { display: grid; gap: 4px; margin: 0; font-weight: 500; }
+.mini-language-pair select { width: 100%; min-width: 0; }
+.mini-language-scope { margin: 6px 0 16px; color: var(--mini-muted); }
+.mini-translation-bar, .mini-translation-toggle { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.mini-translation-toggle button[aria-pressed="true"] { border-color: var(--mini-focus); background: var(--mini-focus); color: var(--mini-on-focus); }
+.mini-selection { margin: 12px 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; }
+.mini-selection button { justify-self: start; }
+.mini-selection-thumb, .mini-selection-full { overflow: auto; max-width: 100%; max-height: 55vh; }
+.mini-selection-thumb img { display: block; max-height: 112px; max-width: 100%; object-fit: contain; }
+.mini-selection-full { grid-column: 1 / -1; }
+.mini-selection-full img { display: block; max-width: none; }
+.mini-translation .mini-model { overflow-wrap: anywhere; }
+.mini-translation-result { margin-top: 20px; }
+.mini-translation-body { margin: 10px 0; padding: 12px; background: var(--mini-surface); border: 1px solid var(--mini-line); border-radius: 8px; overflow-x: auto; }
+.mini-translation-body pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.mini-translation-document { overflow-wrap: anywhere; }
+.mini-translation-document table { border-collapse: collapse; width: max-content; min-width: 100%; }
+.mini-translation-document td, .mini-translation-document th { max-width: 22em; text-align: start; vertical-align: top; padding: 5px 9px; border: 1px solid var(--mini-line); }
+.mini-translation-document > :first-child { margin-top: 0; }
+.mini-translation-document > :last-child { margin-bottom: 0; }
+.mini-translation-result details { margin-top: 12px; }
+.mini-translation-result summary { cursor: pointer; }
+@media (max-width: 375px) {
+  .mini-language-pair { grid-template-columns: 1fr; gap: 6px; }
+  .mini-language-pair label { grid-template-columns: 5em minmax(0, 1fr); align-items: center; }
+}
