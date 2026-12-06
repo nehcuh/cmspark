@@ -1,8 +1,16 @@
 # 版本与交付状态
 
-源码开发版本 **1.15.1（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.16.0（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.15.1 发布准备
+## 1.16.0 发布准备
+
+本版包括 Mini 文字和截图翻译、知识侧栏性能、长对话召回与多 worker 来源和恢复修复。混排截图已在两张不同措辞的合成材料上实跑，同格中的中文、编号和全角标点保留。没有上下文的方向或地名标签可能保留原文并提示核对。[Mini 翻译验收](audit/2026-12-06-mini-translation-990.md) · [性能、召回和 worker 修复](https://github.com/nehcuh/cmspark/pull/989)
+
+独立复核与 Pi 最终裁决均为 `APPROVE_WITH_NITS`。真实模型覆盖单一模型的三道候选题，最初十二题未在最终提示词下全部重跑。共用同一种文字的多语内容可对照原文核对。真实 Wayland 桌面、Windows 触控笔和跨 DPI 多屏拖动仍待实机验证。[Pi 裁决与实测范围](audit/reviews/990-mini-translation-pi.md)
+
+## 1.15.1 正式发布
+
+2026-12-05 发布。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.15.1)
 
 本版完成第 071–086 批架构熵治理与稳定性加固（含对 1.15.0 会中实时纪要的断连宽限与上下文预检修复），重点解决输入框占用、会议录制/留帧/纪要稳定性、停止清理走样、设置保存卡死与原生确认干等，全仓非生成重复函数组降低 53%，侧栏 UI 洁净门锁至 82 个组件，并新增严格发布守卫与权威实现清单。
 
