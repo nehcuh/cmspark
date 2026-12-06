@@ -1131,7 +1131,8 @@ export async function handleVoiceModelMessage(
 
     case "voice.external.set": {
       const voice = getConfig().voice
-      const reduced = reduceExternalConfig({
+      const enable = rest.enable === true
+      let reduced = reduceExternalConfig({
         sttEngine: voice?.sttEngine === "local" || voice?.sttEngine === "system" || voice?.sttEngine === "external"
           ? voice.sttEngine
           : "browser",
@@ -1146,10 +1147,21 @@ export async function handleVoiceModelMessage(
         ...(typeof rest.maxBytes === "number" ? { maxBytes: rest.maxBytes } : {}),
         ...(typeof rest.requestTimeoutMs === "number" ? { requestTimeoutMs: rest.requestTimeoutMs } : {}),
       })
-      if (!reduced.ok) {
-        return modelError("外部转写配置没有保存。", { code: "EXTERNAL_CONFIG_REJECTED" })
+      if (reduced.ok && enable) {
+        reduced = reduceExternalConfig(reduced, {
+          type: "set-engine", engine: "external", privacyAckExternalV1: rest.privacy_ack_external_v1 === true,
+        })
       }
-      setVoiceFields({ external: reduced.external })
+      if (!reduced.ok) {
+        const errors = {
+          external_key_required_for_endpoint: "转写接口或接收地址已更改，请重新填写该服务的密钥。",
+          external_invalid_key: "请填写有效的转写服务密钥。密钥不能只含空白字符。",
+          external_invalid_settings: "外部转写配置没有保存，请检查接口地址、模型和启用授权。",
+        }
+        return modelError(errors[reduced.code], { code: "EXTERNAL_CONFIG_REJECTED" })
+      }
+      setVoiceFields({ external: reduced.external, ...(enable ? { sttEngine: reduced.sttEngine } : {}) })
+      if (enable) logger.info("voice.model.set_engine", { engine: reduced.sttEngine })
       const state = await statePayload(deps)
       ctx.broadcast?.(state)
       return state

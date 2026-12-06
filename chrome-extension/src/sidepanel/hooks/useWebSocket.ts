@@ -1584,6 +1584,10 @@ export function useWebSocket() {
               : "deepseek-docs"
           const external: VoiceExternalState | undefined = externalRaw
             ? {
+                ...(externalRaw.targetIdentity !== undefined ? {
+                  targetIdentity: typeof externalRaw.targetIdentity === "string" && /^[0-9a-f]{64}$/.test(externalRaw.targetIdentity)
+                    ? externalRaw.targetIdentity : null,
+                } : {}),
                 style: externalRaw.style === "openai" ? "openai" : "deepseek",
                 baseUrl: typeof externalRaw.baseUrl === "string" ? externalRaw.baseUrl : "",
                 normalizedUrl: typeof externalRaw.normalizedUrl === "string" ? externalRaw.normalizedUrl : "",

@@ -21,12 +21,14 @@ test("a candidate chunk that crosses duration and size names both limits and the
   assert.match(notice, /正在转写已录的这一段/)
 })
 
-function harness() {
+function harness(permissions?: { query: () => Promise<{ state: string }> }) {
   const root = path.resolve(process.cwd(), "src/sidepanel")
   const at = (relative: string) => path.resolve(root, relative)
   const modules = new Map<string, any>()
   const timers: Array<{ fn: () => void; ms: number }> = []
   const browserLanguages: string[] = []
+  const sent: Array<{ type: string }> = []
+  let microphoneOpens = 0
   const slots = new Map<string, { cells: any[]; effects: any[] }>()
   let frame: { cells: any[]; effects: any[] } | undefined
   let cursor = 0
@@ -84,10 +86,11 @@ function harness() {
         start() { browserLanguages.push(this.lang) }
         abort() {}
       },
-      chrome: { runtime: { sendMessage() {}, onMessage: { addListener() {}, removeListener() {} } } },
+      chrome: { runtime: { sendMessage(msg: { type: string }) { sent.push(msg) }, onMessage: { addListener() {}, removeListener() {} } } },
       navigator: {
+        permissions,
         mediaDevices: {
-          getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+          getUserMedia: async () => { microphoneOpens++; return { getTracks: () => [{ stop() {} }] } },
         },
         userAgent: "test",
       },
@@ -105,7 +108,7 @@ function harness() {
       }),
       window: {},
       document: { querySelector: () => null },
-      URL, URLSearchParams, AbortController, TextEncoder, TextDecoder,
+      URL, URLSearchParams, AbortController, TextEncoder, TextDecoder, Blob,
       setTimeout: (fn: () => void, ms: number) => { timers.push({ fn, ms }); return timers.length },
       clearTimeout() {},
       setInterval: () => 1,
@@ -126,7 +129,7 @@ function harness() {
     flushEffects()
     return api
   }
-  return { render, timers, browserLanguages }
+  return { render, timers, sent, browserLanguages, microphoneOpens: () => microphoneOpens }
 }
 
 test("chat hook starts browser recognition in the selected locale and defaults older profiles to Mandarin", () => {
@@ -147,6 +150,7 @@ test("the listen timer shows both limit sentences when the stop reaches both cap
     enabled: true,
     companionConnected: true,
     sttEngine: "external",
+    externalState: { keyConfigured: true, normalizedUrl: "https://asr.example/v1/audio/transcriptions", style: "openai", model: "asr" },
     externalMaxDurationMs: 1000,
     externalMaxBytes: 32044,
     privacyAckV2: true,
@@ -162,4 +166,50 @@ test("the listen timer shows both limit sentences when the stop reaches both cap
   assert.match(api.banner ?? "", /已到录音时长上限/)
   assert.match(api.banner ?? "", /已到文件大小上限/)
   assert.match(api.banner ?? "", /正在转写已录的这一段/)
+})
+
+test("a target change while microphone permission is pending blocks capture with new and older Companions", async () => {
+  for (const hasIdentity of [false, true]) {
+    let grant!: (status: { state: string }) => void
+    const ui = harness({ query: () => new Promise(resolve => { grant = resolve }) })
+    const external = {
+      keyConfigured: true, style: "openai", model: "asr", normalizedUrl: "https://first.example/v1/audio/transcriptions",
+      ...(hasIdentity ? { targetIdentity: "a".repeat(64) } : {}),
+    }
+    const props = { enabled: true, allowStart: true, sttEngine: "external", companionConnected: true, externalState: external }
+    ui.render(props).toggle()
+    const changed = { ...props, externalState: { ...external, ...(hasIdentity
+      ? { targetIdentity: "b".repeat(64) } : { normalizedUrl: "https://second.example/v1/audio/transcriptions" }) } }
+    ui.render(changed)
+    grant({ state: "granted" })
+    await Promise.resolve()
+    assert.match(ui.render(changed).banner, /本段音频未发送，请核对接收方并重新开始听写/)
+    assert.equal(ui.microphoneOpens(), 0)
+  }
+})
+
+test("external chat refuses capture when the selected destination cannot be verified", () => {
+  const ui = harness()
+  const props = { enabled: true, allowStart: true, sttEngine: "external", companionConnected: true }
+  ui.render(props).toggle()
+  assert.match(ui.render(props).banner, /刷新.*核对地址和密钥/)
+  assert.equal(ui.microphoneOpens(), 0)
+})
+
+test("a changed public address on an older Companion discards the active capture before opening an STT session", async () => {
+  const ui = harness()
+  const props = {
+    enabled: true, allowStart: true, sttEngine: "external", companionConnected: true,
+    getBaseText: () => "", onDraft() {},
+    externalState: { keyConfigured: true, style: "openai", model: "asr", normalizedUrl: "https://first.example/v1/audio/transcriptions" },
+  }
+  ui.render(props).toggle()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(ui.render(props).listening, true)
+  const changed = { ...props, externalState: { ...props.externalState, normalizedUrl: "https://second.example/v1/audio/transcriptions" } }
+  ui.render(changed).toggle()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.match(ui.render(changed).banner, /本段音频未发送，请核对接收方并重新开始听写/)
+  assert.equal(ui.microphoneOpens(), 1)
+  assert.deepEqual(ui.sent.filter(msg => msg.type.startsWith("voice.stt.")), [])
 })

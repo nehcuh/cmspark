@@ -252,6 +252,7 @@ export function SettingsSlideout() {
     base: typeof externalBaseDraft
     model: typeof externalModelDraft
     key: string
+    enable: boolean
     target: ExternalSaveTarget
   } | null>(null)
   const [otherWhisperOpen, setOtherWhisperOpen] = useState(false)
@@ -550,7 +551,8 @@ export function SettingsSlideout() {
       const pending = externalSaveRef.current
       if (!pending || message.id !== pending.id) return
       if (message.type === "voice.model.state") {
-        if (!externalSaveReceiptMatches(message, pending.target)) {
+        if (!externalSaveReceiptMatches(message, pending.target) ||
+            (pending.enable && !engineSaveReceiptMatches(message, "external"))) {
           // Keep pending until a matching same-id receipt arrives or the 15s watchdog expires (#962).
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
           return
@@ -706,6 +708,7 @@ export function SettingsSlideout() {
   const voicePrefsHasEdits = voiceEndpointDraft !== null || Object.keys(voicePrefsDraft).length > 0
   const engineHasEdits = engineSelection !== null && engineSelection !== committedEngine
 
+  const enableExternalOnSave = engineSelection === "external" && engineHasEdits && externalPrivacyAck
   const handleSaveExternal = () => {
     if (externalSaveRef.current || state.connectionState !== "connected" || !externalHasEdits) return
     const external = state.voiceModel?.external
@@ -719,11 +722,12 @@ export function SettingsSlideout() {
       base: externalBaseDraft,
       model: externalModelDraft,
       key: externalKeyDraft,
+      enable: enableExternalOnSave,
       target: {
         style,
         baseUrl,
         model,
-        keyConfigured: externalKeyDraft === "***" ? external?.keyConfigured === true : !!externalKeyDraft || external?.keyConfigured === true,
+        keyConfigured: external?.keyConfigured === true || (externalKeyDraft.trim() !== "" && externalKeyDraft.trim() !== "***"),
       },
     }
     setExternalPending(true)
@@ -732,6 +736,7 @@ export function SettingsSlideout() {
     try {
       chrome.runtime.sendMessage({
         type: "voice.external.set",
+        ...(enableExternalOnSave ? { enable: true, privacy_ack_external_v1: true } : {}),
         id,
         source: "settings",
         style,
@@ -2647,7 +2652,7 @@ export function SettingsSlideout() {
                             autoComplete="off"
                             value={externalKeyDraft}
                             onChange={(e) => setExternalKeyDraft(e.target.value)}
-                            placeholder={externalView?.keyConfigured ? "已保存，留空表示不改" : "只在这台电脑的 Companion 配置里保存"}
+                            placeholder={externalView?.keyConfigured ? "同一接口和地址可留空，更换时请重新填写密钥" : "只在这台电脑的 Companion 配置里保存"}
                           />
                         </label>
                         <div>{externalView?.keyConfigured ? "密钥已配置，侧栏不显示原文。" : "尚未保存密钥。"}</div>
@@ -2660,7 +2665,7 @@ export function SettingsSlideout() {
                           onClick={handleSaveExternal}
                           disabled={externalPending || state.connectionState !== "connected" || !externalHasEdits}
                         >
-                          保存外部转写
+                          {enableExternalOnSave ? "保存外部转写并启用" : "保存外部转写"}
                         </button>
                         <button
                           type="button"
@@ -4787,7 +4792,7 @@ export function SettingsSlideout() {
             {(hasEdits || computerHasEdits || localHasEdits || externalHasEdits || voicePrefsHasEdits || engineHasEdits || meetingFooter?.dirty || profileFooter?.dirty || minutesFooter?.dirty || translationFooter?.dirty || visualFooter?.dirty || envFooter?.dirty || microphoneFooter?.dirty) && <span role="status">有未保存的修改</span>}
             {[meetingFooter, profileFooter, minutesFooter, translationFooter, visualFooter, envFooter, microphoneFooter].some(control => control?.dirty && control.busy) && <span role="status">部分设置仍在等待连接或回执，草稿已保留。</span>}
             {engineHasEdits && (engineSelection === "local" || engineSelection === "system") && !enginePrivacyAck && <span role="status">启用听写引擎前，请先勾选音频处理说明。</span>}
-            {engineHasEdits && engineSelection === "external" && externalHasEdits && <span role="status">先保存外部转写配置，再保存引擎选择。</span>}
+            {enableExternalOnSave && externalHasEdits && <span role="status">保存后将使用此服务进行聊天听写。</span>}
             {engineHasEdits && engineSelection === "external" && !externalPrivacyAck && <span role="status">启用外部转写前，请先勾选音频发送说明。</span>}
             {engineHasEdits && engineSelection === "external" && !externalHasEdits && externalPrivacyAck && modelState?.external?.keyConfigured && <span role="status">外部转写配置已保存，点击保存启用该引擎。</span>}
             {(savingExternal || externalHasEdits || voicePrefsHasEdits) && state.voiceModelError && <span role="alert">{modelProbeErrorLabel(state.voiceModelError) || state.voiceModelError}</span>}
@@ -4802,7 +4807,7 @@ export function SettingsSlideout() {
             {externalPending && <span role="status">正在等待外部转写配置保存回执…</span>}
             {voicePrefsPending && <span role="status">正在等待本机听写设置保存回执…</span>}
             {enginePending && <span role="status">正在等待听写引擎切换回执…</span>}
-            {externalSaved && !externalHasEdits && <span role="status">外部转写配置已保存</span>}
+            {externalSaved && !externalHasEdits && <span role="status">{committedEngine === "external" ? "外部转写配置已保存并启用" : "外部转写配置已保存，尚未启用"}</span>}
             {state.configEpochInvalid ? <span role="alert">配置版本无法确认，请重新连接 Companion；草稿已保留。</span> : !state.configRevision && <span role="status">当前 Companion 未提供配置版本，请升级后保存草稿。</span>}
             {state.settingsSave.status === "pending" && <span role="status">正在等待 Companion 保存回执…</span>}
             {state.settingsSave.status === "saved" && <span role="status">对话设置已保存</span>}

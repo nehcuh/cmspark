@@ -40,7 +40,8 @@ import {
   resolveSystemEngineSelection,
   shouldEscalateBrowserToSystem,
 } from "../voice/stt-engine-chain"
-import { externalCancelCopy, externalRecordCap, externalShouldRefine, externalStopNotice } from "../voice/external-asr-ui"
+import { externalCancelCopy, externalRecordCap, externalRecordingTarget, externalShouldRefine, externalStopNotice } from "../voice/external-asr-ui"
+import type { VoiceExternalState } from "../types"
 import type { SpeechAdapter } from "../voice/web-speech-adapter"
 
 function newSessionId(): string {
@@ -118,7 +119,7 @@ export type UseVoiceInputOpts = {  /** Composer text at listen start (snapshot).
   /** Browser Web Speech privacy ack (v1). */
   privacyAck: boolean
   onNeedPrivacyAck: () => void
-  onNeedPermissionBootstrap: () => void
+  onNeedPermissionBootstrap: (engine: SttEngineKind) => void
   /**
    * STT engine from store mirror / lastKnown.
    * When "local", never fall back to Web Speech — except the gated per-session
@@ -177,6 +178,7 @@ export type UseVoiceInputOpts = {  /** Composer text at listen start (snapshot).
   } | null
   /** External chat ASR budget from voice.model.state. Absent values use the saved factory, not the 45s local cap. */
   externalMaxDurationMs?: number | null
+  externalState?: VoiceExternalState
   externalMaxBytes?: number
   externalRequestTimeoutMs?: number
 }
@@ -688,6 +690,9 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
       if (!o.allowStart) return
 
       const mode = modeRef.current
+      const target = eng === "external" ? externalRecordingTarget(o.externalState) : undefined
+      const externalTargetStillCurrent = () => target !== undefined && engineRef.current === "external" &&
+        optsRef.current.companionConnected === true && externalRecordingTarget(optsRef.current.externalState) === target
       // Continuous (browser or local long session) and/or ASR Refiner → privacy v3.
       const continuousMode = mode === "continuous"
       const wantsRefine = o.asrRefinerEnabled === true
@@ -744,6 +749,10 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
           dispatchEv({ type: "ENGINE_ERROR", code: "companion_disconnected" })
           return
         }
+        if (!target) {
+          dispatchEv({ type: "ENGINE_ERROR", code: "external_unconfigured" })
+          return
+        }
       } else {
         const privacyOk = extra?.privacyAck === true || o.privacyAck
         if (!privacyOk) {
@@ -774,7 +783,7 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
               begin()
               return
             }
-            o.onNeedPermissionBootstrap()
+            o.onNeedPermissionBootstrap(eng)
             if (st.state === "denied") {
               dispatchEv({ type: "ENGINE_ERROR", code: "not-allowed" })
             }
@@ -791,6 +800,11 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
           holdStartEpochRef.current !== holdEpochRef.current
         ) {
           restoreModeAfterHold()
+          return
+        }
+        // Permission lookup may outlive the engine or recipient the user selected.
+        if ((eng === "external" || engineRef.current === "external") && !externalTargetStillCurrent()) {
+          dispatchEv({ type: "ENGINE_ERROR", code: "external_configuration_changed" })
           return
         }
         // Re-check local gates at start time (connection may have dropped).
@@ -875,6 +889,7 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
             })
           } else if (eng === "external") {
             adapterRef.current.start({
+              externalTarget: { identity: o.externalState?.targetIdentity ?? undefined, isCurrent: externalTargetStillCurrent },
               lang,
               sessionId: sid,
               mode: "classic",

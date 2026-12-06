@@ -17,6 +17,7 @@ export function translationPrompt(mode: TranslationMode, from: TranslationSource
     'Example for English → 日本語: {"s":"说明：Upload complete，保留 X-72","edits":[{"s":"Upload complete","t":"アップロード完了"}]}. Only truly ambiguous words may remain unresolved; never skip a clearly identifiable phrase just because its neighbours use another language.',
     'Each quote must occur exactly once in its field. If it repeats, attach a short exact adjacent "before" or "after" to identify it; those strings are context only. Keep names, numbers, units, codes, URLs, punctuation and whitespace. Do not cross a language boundary or a line break. For 中文 → a Chinese target, give each edit its source variant as "lang".',
     'For an unchanged field return its full original and edits:[]. For an empty cell use {"s":"","edits":[]}. For uncertain meaning or language add "uncertain":true to the field, retaining unresolved text. Do not omit an edit for an identifiable clause just because another phrase is uncertain.',
+    'Before returning JSON, check every edit.s against the full original field.s character for character. Remove an edit if its quote is absent; retain the visible original and all other verified edits. Never back-translate words from another language into the selected source and claim the invented phrase was visible.',
     labelRule, layoutRule,
     'Blocks: {"type":"paragraph"|"footnote"|"code","text":FIELD}, {"type":"heading","level":1..6,"text":FIELD}, {"type":"list","ordered":boolean,"items":[FIELD]}, {"type":"table","headers"?:[FIELD],"rows":[[FIELD]]}. Keep row widths equal, use optional "uncertainty":"layout" for unclear layout. For an empty image use detected=unknown, blocks=[].',
   ].join('\n')
@@ -34,7 +35,7 @@ export function translationPrompt(mode: TranslationMode, from: TranslationSource
     'Keep numbers, units, URLs, email, code, placeholders, identifiers, tabs/newlines and adjacent separator punctuation as separate verbatim runs without t. Mark ambiguous short words, leave them verbatim. Do not introduce facts, currencies or numbers.',
     mode === 'text'
       ? 'Return exactly one block {"type":"paragraph","text":RUNS}. The ORIGINAL runs concatenated must equal the entire user input, including leading/trailing whitespace.'
-      : layoutRule + ' Blocks: {"type":"paragraph"|"footnote"|"code","text":RUNS}, {"type":"heading","level":1..6,"text":RUNS}, {"type":"list","ordered":boolean,"items":[RUNS]}, {"type":"table","headers"?:[RUNS],"rows":[[RUNS]]}. All rows the same width; [] means an empty cell. Omit headers for a headerless table. For ambiguous layout use grouped paragraphs with optional "uncertainty":"layout". Empty image: detected=unknown, blocks=[].',
+      : layoutRule + ' Blocks: {"type":"paragraph"|"footnote"|"code","text":RUNS}, {"type":"heading","level":1..6,"text":RUNS}, {"type":"list","ordered":boolean,"items":[RUNS]}, {"type":"table","headers"?:[RUNS],"rows":[[RUNS]]}. Use level 1 for the top title and levels 2 through 6 for subheadings. Never use level 0. All rows the same width; [] means an empty cell. Every cell, including a one-run cell, is a runs array. Example table block (English to 简体中文): {"type":"table","rows":[[[{"s":"Mon","lang":"English","t":"周一"}],[{"s":"08:30 UTC","lang":"neutral"}]]]}. Keep visible times, timezone abbreviations and identifiers together verbatim; do not translate or expand UTC. Weekday names and abbreviations are words in the source language; translate them even next to a clock time. Omit headers for a headerless table. For ambiguous layout use grouped paragraphs with optional "uncertainty":"layout". Empty image: detected=unknown, blocks=[].',
   ].join('\n')
 }
 
@@ -274,7 +275,11 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
         return { original: {type, ordered, items:p.original}, translated: {type, ordered, items:p.translated} }
       }
       case 'table': {
-        const readRow = (row: unknown, label: string) => project(array(row, 32, 1).map((field,i) => textField(field, loc + label + '第 ' + (i+1) + ' 列')))
+        const readRow = (row: unknown, label: string) => project(array(row, 32, 1).map((field,i) => {
+          // Some vision models omit the array wrapper for a single run in a table cell.
+          const cell = !quoted && !Array.isArray(field) ? [field] : field
+          return textField(cell, loc + label + '第 ' + (i+1) + ' 列')
+        }))
         const headers = b.headers === undefined || b.headers === null ? undefined : readRow(b.headers, '表头')
         const rows = project(array(b.rows, 128, 1).map((row,i) => readRow(row, '第 ' + (i+1) + ' 行')))
         const width = headers?.original.length ?? rows.original[0].length

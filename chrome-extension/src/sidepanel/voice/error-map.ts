@@ -33,6 +33,10 @@ export type MapSpeechErrorOpts = {
 export function mapSpeechError(code: string, opts?: MapSpeechErrorOpts): VoiceUserFacing {
   const c = (code || "").toLowerCase()
   switch (c) {
+    case "external_configuration_changed":
+      return { severity: "error", message: "本段音频未发送，请核对接收方并重新开始听写。" }
+    case "external_unconfigured":
+      return { severity: "error", message: "无法核对外部转写接收方，请刷新「模型与服务」设置，核对地址和密钥后重新开始听写。" }
     case "not-allowed":
     case "service-not-allowed": {
       const osHint = osMicPrivacyHint(opts?.userAgent)

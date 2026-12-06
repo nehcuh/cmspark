@@ -202,7 +202,8 @@ test("DeepSeek settings hide the model field and do not send one", () => {
   let rendered = ui.renderSlideout()
   const base = ui.rows(externalPanel(ui.rows, rendered)).find(node => node.type === "input" && node.props.placeholder?.includes("默认地址"))
   assert.ok(base)
-  base.props.onChange({ target: { value: "https://example.com/asr" } })
+  base.props.onChange({ target: { value: "https://asr.example.test/v1" } })
+  ui.rows(rendered).find(node => node.type === "input" && node.props.type === "password").props.onChange({ target: { value: "service-key" } })
   rendered = ui.renderSlideout()
   const panel = externalPanel(ui.rows, rendered)
   assert.equal(modelLabels(ui.rows, panel).length, 0)
@@ -268,6 +269,44 @@ test("a same-id stale external snapshot keeps the draft and pending save", () =>
   assert.equal(getKey().props.value, "later-key")
   assert.equal(getSave().props.disabled, false)
   assert.doesNotMatch(textOf(rendered), /保存结果不一致/)
+})
+
+test("one footer save enables the selected external chat engine only after the listener acknowledges audio transmission", () => {
+  for (const consent of [false, true]) {
+    const ui = harness()
+    ui.dispatch({ type: "SET_CONNECTION", state: "connected" })
+    ui.dispatch({ type: "SET_VOICE_MODEL_STATE", modelState: localState })
+    let rendered = ui.renderSlideout()
+    ui.rows(rendered).find(node => node.type === "label" && textOf(node).startsWith("外部转写")).props.children[0].props.onChange()
+    rendered = ui.renderSlideout()
+    const panel = () => ui.rows(externalPanel(ui.rows, rendered))
+    panel().find(node => node.type === "select").props.onChange({ target: { value: "openai" } })
+    rendered = ui.renderSlideout()
+    ui.rows(modelLabels(ui.rows, externalPanel(ui.rows, rendered))[0]).find(node => node.type === "input")
+      .props.onChange({ target: { value: "chat-asr" } })
+    panel().find(node => node.type === "input" && node.props.type === "password").props.onChange({ target: { value: "openai-key" } })
+    if (consent) panel().find(node => node.type === "input" && node.props.type === "checkbox").props.onChange({ target: { checked: true } })
+    rendered = ui.renderSlideout()
+    const save = () => ui.rows(rendered).find(node => node.type === "button" && node.props.className === "cm-settings-save")
+    save().props.onClick()
+    const commands = ui.messages.filter(message => ["voice.external.set", "voice.model.set_engine"].includes(message.type))
+    assert.equal(commands.length, 1)
+    const [command] = commands
+    assert.equal(command.style, "openai")
+    assert.equal(command.model, "chat-asr")
+    assert.equal(command.apiKey, "openai-key")
+    assert.equal(command.enable, consent || undefined)
+    assert.equal(command.privacy_ack_external_v1, consent || undefined)
+    if (consent) {
+      ui.emit({ ...matchingExternalReceipt(command), sttEngine: "local" })
+      rendered = ui.renderSlideout()
+      assert.match(textOf(rendered), /保存结果不一致/)
+      assert.equal(save().props.disabled, true)
+      ui.emit(matchingExternalReceipt(command))
+      rendered = ui.renderSlideout()
+      assert.doesNotMatch(textOf(rendered), /保存结果不一致/)
+    }
+  }
 })
 
 test("a same-id stale engine snapshot keeps the selected engine pending", () => {

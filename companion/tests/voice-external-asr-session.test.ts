@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync, truncateSync } from "n
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
+import { externalStateView, type VoiceExternalConfig } from "../src/voice/external-asr-config"
 import { createExternalAsrSession } from "../src/voice/external-asr-session"
 
 const external = {
@@ -22,6 +23,56 @@ function session(fetchImpl: (...args: any[]) => any, now: () => number) {
     config: () => ({ sttEngine: "external", external }),
   })
 }
+
+test("chat recording target remains bound before upload and across DNS, including for older clients", async () => {
+  const first: VoiceExternalConfig = { ...external, style: "openai", baseUrl: "https://first.example.test/v1", model: "fixture-asr" }
+  const replacement = { ...first, baseUrl: "https://next.example.test/v1", apiKey: "new-service-key" }
+  let config = { sttEngine: "external" as const, external: first }
+  const capturedIdentity = externalStateView(config).targetIdentity
+  assert.match(capturedIdentity, /^[0-9a-f]{64}$/)
+  const posts: string[] = []
+  let changeDuringDns = false
+  const service = createExternalAsrSession({
+    now: () => 0,
+    config: () => config,
+    lookup: async () => {
+      if (changeDuringDns) config = { ...config, external: replacement }
+      return [{ address: "1.1.1.1", family: 4 }]
+    },
+    fetchImpl: async (url) => {
+      posts.push(url)
+      return { status: 200, json: async () => ({ text: "test" }) }
+    },
+  })
+  const sessionId = "target-bound"
+  const start = { sessionId, privacyAckExternalV1: true, targetIdentity: capturedIdentity }
+  config = { ...config, external: replacement }
+  assert.deepEqual(service.start(start), { ok: false, code: "external_configuration_changed" })
+
+  // Older extensions begin their server session without a browser-side identity.
+  // The server still freezes their target before accepting any audio.
+  config = { ...config, external: first }
+  assert.equal(service.start({ sessionId, privacyAckExternalV1: true }).ok, true)
+  service.chunk({ sessionId, seq: 0, pcm: Uint8Array.of(1, 2) })
+  config = { ...config, external: { ...first, apiKey: "different-account" } }
+  const stopped = { ok: false, sent: false, code: "external_configuration_changed" }
+  assert.deepEqual(await service.end(sessionId, 1), stopped)
+  assert.equal(service.owns(sessionId), false)
+
+  config = { ...config, external: first }
+  assert.equal(service.start(start).ok, true)
+  service.chunk({ sessionId, seq: 0, pcm: Uint8Array.of(1, 2) })
+  changeDuringDns = true
+  assert.deepEqual(await service.end(sessionId, 1), stopped)
+  assert.deepEqual(posts, [])
+
+  changeDuringDns = false
+  config = { ...config, external: { ...first, baseUrl: "https://FIRST.example.test:443/v1/audio/transcriptions/" } }
+  assert.equal(service.start(start).ok, true)
+  service.chunk({ sessionId, seq: 0, pcm: Uint8Array.of(1, 2) })
+  assert.deepEqual(await service.end(sessionId, 1), { ok: true, sent: true, text: "test" })
+  assert.deepEqual(posts, ["https://first.example.test/v1/audio/transcriptions"])
+})
 
 test("abort before end does not fetch", async () => {
   let calls = 0

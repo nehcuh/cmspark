@@ -2,9 +2,8 @@
  * Mic permission bootstrap page (SoT F-C2 / Path B F-C-B3).
  * Opened via chrome.tabs.create when Side Panel cannot surface the grant UI.
  *
- * Grants both:
- * - getUserMedia (Path B local STT — required)
- * - SpeechRecognition start (M1 browser STT — best-effort after gUM)
+ * Companion-backed dictation only needs getUserMedia on its selected device.
+ * Browser dictation also primes SpeechRecognition on Chrome's preferred input.
  */
 import { useEffect, useState } from "react"
 import {
@@ -14,8 +13,10 @@ import {
 } from "../sidepanel/voice/detect"
 import { detectLocalMediaCapture } from "../sidepanel/voice/local-stt-detect"
 import { osMicPrivacyHint } from "../sidepanel/voice/error-map"
+import { microphoneConstraints } from "../sidepanel/voice/microphone-device"
 
 export default function VoicePermissionPage() {
+  const engine = new URLSearchParams(location.search).get("engine") ?? "browser"
   const [status, setStatus] = useState<string>("准备请求麦克风权限…")
   const [ok, setOk] = useState(false)
   const [gumOk, setGumOk] = useState(false)
@@ -34,17 +35,16 @@ export default function VoicePermissionPage() {
       const media = detectLocalMediaCapture(window as any)
       if (!media.ok) {
         // Fall back to SpeechRecognition-only bootstrap (M1)
-        finish(
-          "本环境缺少 getUserMedia/MediaRecorder；将尝试浏览器听写权限（本机转写不可用）。",
-          false,
-        )
-        trySpeechOnly()
+        finish("当前环境不支持麦克风采集。", false)
+        if (engine === "browser") trySpeechOnly()
         return
       }
 
       try {
         setStatus("正在请求麦克风（getUserMedia）…")
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        const audio = engine === "browser" ? true : await microphoneConstraints()
+        if (cancelled) return
+        stream = await navigator.mediaDevices.getUserMedia({ audio })
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop())
           return
@@ -54,12 +54,12 @@ export default function VoicePermissionPage() {
         stream.getTracks().forEach((t) => t.stop())
         stream = null
         finish(
-          "已获得麦克风权限（getUserMedia）。请关闭本页，回到 Side Panel 再点语音输入。浏览器听写与本机转写均可使用。",
+          "已获得麦克风权限。请关闭本页，回到侧栏再点语音输入。",
           true,
         )
-        // Best-effort also touch SpeechRecognition so browser engine path is warm.
-        trySpeechOnly(true)
+        if (engine === "browser") trySpeechOnly()
       } catch (e: any) {
+        if (cancelled) return
         const name = e?.name || ""
         const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : ""
         const osHint = osMicPrivacyHint(ua)
@@ -70,15 +70,12 @@ export default function VoicePermissionPage() {
           )
         } else {
           finish(`getUserMedia 失败：${e?.message || name || e}`, false)
-          trySpeechOnly()
+          if (engine === "browser") trySpeechOnly()
         }
       }
     })()
 
-    function trySpeechOnly(skipIfAlreadyOk = false) {
-      if (skipIfAlreadyOk && !cancelled) {
-        /* gUM already succeeded */
-      }
+    function trySpeechOnly() {
       const support = detectSpeechRecognition(window as any)
       if (!support.ok) return
       const Ctor = getSpeechRecognitionCtor(window as any)
@@ -108,7 +105,7 @@ export default function VoicePermissionPage() {
       cancelled = true
       if (stream) stream.getTracks().forEach((t) => t.stop())
     }
-  }, [])
+  }, [engine])
 
   return (
     <div
@@ -123,9 +120,9 @@ export default function VoicePermissionPage() {
     >
       <h1 style={{ fontSize: 18 }}>CMspark 麦克风权限</h1>
       <p style={{ fontSize: 13, color: "#444" }}>
-        浏览器听写可能使用 Chrome 云端语音服务。
-        <b>本机转写</b>会将音频送至本机 Companion 临时识别（需你在设置中启用并下载模型）。
-        两种方式默认都不自动发送。
+        {engine === "browser"
+          ? "浏览器听写可能使用 Chrome 云端语音服务。"
+          : "本页会打开侧栏所选的麦克风，取得权限后立即关闭。请回到侧栏开始听写。"}
       </p>
       <p
         style={{

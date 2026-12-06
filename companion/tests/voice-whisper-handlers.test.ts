@@ -270,6 +270,61 @@ test("set_engine local with no ready model → NO_READY_MODEL, zero config write
   assert.equal(getConfig().voice?.sttEngine, "browser")
 })
 
+test("saving and enabling external chat ASR commits both fields only with consent and valid credentials", async () => {
+  resetVoiceConfig({ sttEngine: "local" })
+  const request = {
+    type: "voice.external.set", source: "settings", style: "openai", model: "fixture-asr",
+    baseUrl: "https://asr.example.test/v1", apiKey: "fixture-external-key",
+  }
+  const saved = await handleVoiceModelMessage(request)
+  assert.equal(saved.sttEngine, "local")
+  assert.equal(saved.external.model, "fixture-asr")
+  const before = getConfig().voice
+  const rejected = { ...request, enable: true, model: "changed" }
+  assert.equal(validateWsMessage(rejected).valid, false)
+  assert.equal((await handleVoiceModelMessage(rejected)).type, "error")
+  assert.deepEqual(getConfig().voice, before)
+  assert.equal((await handleVoiceModelMessage({ ...rejected, privacy_ack_external_v1: true, apiKey: "" })).type, "error")
+  assert.deepEqual(getConfig().voice, before)
+  const accepted = { ...rejected, privacy_ack_external_v1: true }
+  assert.equal(validateWsMessage(accepted).valid, true)
+  const receipt = await handleVoiceModelMessage(accepted)
+  assert.equal(receipt.sttEngine, "external")
+  assert.equal(receipt.external.model, "changed")
+  assert.equal(receipt.external.keyConfigured, true)
+  clearConfigCache()
+  assert.equal(getConfig().voice?.sttEngine, "external")
+  assert.equal(getConfig().voice?.external?.model, "changed")
+})
+
+test("chat ASR binds saved credentials to the canonical endpoint for both save actions", async () => {
+  const sameRoute = "https://ASR.example.test:443/v1/audio/transcriptions/"
+  const endpoint = "https://asr.example.test/v1"
+  for (const activation of [{}, { enable: true, privacy_ack_external_v1: true }]) {
+    resetVoiceConfig({ sttEngine: "local" })
+    const save = (patch: object) => handleVoiceModelMessage({ type: "voice.external.set", source: "settings", ...patch })
+    await save({ style: "openai", baseUrl: endpoint, model: "first", apiKey: "first-key" })
+    const alias = await save({ baseUrl: sameRoute, model: "edited", apiKey: "***", ...activation })
+    assert.equal(alias.type, "voice.model.state")
+    const before = getConfig().voice
+    assert.equal(before?.external?.apiKey, "first-key")
+    for (const patch of [
+      { baseUrl: "https://other.example.test/v1" }, { baseUrl: "https://asr.example.test/other", apiKey: "***" },
+      { style: "deepseek", baseUrl: endpoint, apiKey: " *** " }, { apiKey: "   " },
+    ]) {
+      const result = await save({ ...patch, ...activation })
+      assert.equal(result.type, "error")
+      assert.match(result.error, /密钥/)
+      clearConfigCache()
+      assert.deepEqual(getConfig().voice, before)
+    }
+    const changed = await save({ style: "deepseek", baseUrl: endpoint, apiKey: "new-key", ...activation })
+    assert.equal(changed.type, "voice.model.state")
+    assert.equal(changed.sttEngine, activation.enable ? "external" : "local")
+    assert.equal(getConfig().voice?.external?.apiKey, "new-key")
+  }
+})
+
 test("set_engine browser always allowed", async () => {
   resetVoiceConfig({ sttEngine: "local", localModelId: "medium" })
   // Force local on disk without ready models (config can be in this state after delete)

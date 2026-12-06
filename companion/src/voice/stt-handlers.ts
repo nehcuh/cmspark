@@ -278,6 +278,7 @@ export async function handleVoiceSttMessage(
         const started = externalSession().start({
           sessionId,
           privacyAckExternalV1: true,
+          targetIdentity: rest.external_target_identity,
           lang: typeof rest.lang === "string" ? rest.lang : undefined,
         })
         if (!started.ok) {

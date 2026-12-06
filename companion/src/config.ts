@@ -474,6 +474,8 @@ export function createTextModelConfig(provider: Pick<LlmConfig, "protocol" | "ba
 export const CONTEXT_WINDOW_DEFAULT = 512000
 export { CONTEXT_WINDOW_TINY, CONTEXT_WINDOW_FLOOR, effectiveContextWindow } from "./llm/chat-output-policy"
 
+export const DEFAULT_VISION_MAX_TOKENS = 1024
+
 const defaultConfig: CompanionConfig = {
   port: 23401,
   llm: {
@@ -505,7 +507,7 @@ const defaultConfig: CompanionConfig = {
     api_key: "ollama",
     model_name: "llava:7b",
     timeout_ms: 30000,
-    max_tokens: 1024,
+    max_tokens: DEFAULT_VISION_MAX_TOKENS,
     fallback: "metadata",
     cache_ttl_seconds: 300,
   },

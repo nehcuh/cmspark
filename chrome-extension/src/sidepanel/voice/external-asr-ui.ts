@@ -1,3 +1,5 @@
+import type { VoiceExternalState } from "../types"
+
 export type ExternalLimitNote = "deepseek-docs" | "openai-file-cap" | "unprobed-local-default"
 export type ExternalCapReason = "duration" | "bytes" | "both"
 
@@ -9,6 +11,12 @@ const LIMIT_COPY: Record<ExternalLimitNote, string> = {
 
 export function externalLimitCopy(note: ExternalLimitNote): string {
   return LIMIT_COPY[note]
+}
+
+/** Older Companions expose the public destination but no credential-bound identity. */
+export function externalRecordingTarget(state?: VoiceExternalState): string | undefined {
+  if (!state?.keyConfigured || !state.normalizedUrl || state.targetIdentity === null) return
+  return state.targetIdentity ?? JSON.stringify([state.style, state.normalizedUrl, state.model])
 }
 
 export function externalPrivacyCopy(): string {

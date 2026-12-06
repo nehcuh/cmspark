@@ -192,7 +192,7 @@ test("external adapter start omits the local 45s maxMs and privacy_ack_v2", asyn
       }),
     },
   )
-  adapter.start({ sessionId: "ext-ui", lang: "en-US", hardCapMs: 120_000 })
+  adapter.start({ sessionId: "ext-ui", lang: "en-US", hardCapMs: 120_000, externalTarget: { isCurrent: () => true } })
   await new Promise((r) => setTimeout(r, 20))
   adapter.stop()
   await new Promise((r) => setTimeout(r, 20))
@@ -201,6 +201,7 @@ test("external adapter start omits the local 45s maxMs and privacy_ack_v2", asyn
   assert.equal(start!.engine, "external")
   assert.equal(start!.lang, "en")
   assert.equal(start!.privacy_ack_external_v1, true)
+  assert.equal("external_target_identity" in start!, false, "older Companion destination verified locally")
   assert.equal("maxMs" in start!, false)
   assert.equal("privacy_ack_v2" in start!, false)
   assert.equal("modelId" in start!, false)
@@ -209,3 +210,52 @@ test("external adapter start omits the local 45s maxMs and privacy_ack_v2", asyn
   assert.equal(atob(String(chunk?.data)).length, 4)
   adapter.destroy()
 })
+
+for (const change of ["during recording", "during busy retry", "server rejected", "no change"] as const) {
+  test(`external chat recording keeps the recipient chosen at capture start: ${change}`, async () => {
+    const first = "a".repeat(64)
+    const second = "b".repeat(64)
+    let current = first
+    const sent: Array<Record<string, unknown>> = []
+    const errors: string[] = []
+    const results: string[] = []
+    let onWs: (msg: Record<string, unknown>) => void = () => {}
+    let started!: () => void
+    let ended!: () => void
+    const recording = new Promise<void>(resolve => { started = resolve })
+    const finished = new Promise<void>(resolve => { ended = resolve })
+    const adapter = createSttAdapter("external", {
+      handlers: { onStart: started, onEnd: ended, onError: code => errors.push(code), onResult: result => results.push(result.finalChunk) },
+      local: {
+        onMessage: handler => { onWs = handler; return () => {} },
+        startCapture: async () => ({ stop: async () => Uint8Array.of(3, 4), abort() {} }),
+        pendingTimeoutMs: 1_000,
+        send: msg => {
+          sent.push(msg)
+          if (msg.type === "voice.stt.abort" && change === "during busy retry") current = second
+          if (msg.type !== "voice.stt.end") return
+          const { sessionId } = msg
+          if (sessionId === "captured") {
+            const code = change === "server rejected" ? "external_configuration_changed" : "session_busy"
+            onWs({ type: "voice.stt.error", sessionId, code })
+          } else {
+            onWs({ type: "voice.stt.result", sessionId, text: "test" })
+          }
+        },
+      },
+    })!
+    adapter.start({ sessionId: "captured", externalTarget: { identity: first, isCurrent: () => current === first } })
+    await recording
+    if (change === "during recording") current = second
+    adapter.stop()
+    await finished
+    adapter.destroy()
+    const starts = sent.filter(msg => msg.type === "voice.stt.start")
+    const uploads = sent.filter(msg => msg.type === "voice.stt.chunk")
+    const attempts = change === "during recording" ? 0 : change === "no change" ? 2 : 1
+    assert.deepEqual(starts.map(msg => msg.external_target_identity), Array(attempts).fill(first))
+    assert.equal(uploads.length, attempts)
+    assert.deepEqual(errors, change === "no change" ? [] : ["external_configuration_changed"])
+    assert.deepEqual(results, change === "no change" ? ["test"] : [])
+  })
+}

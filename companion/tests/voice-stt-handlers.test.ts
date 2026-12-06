@@ -18,6 +18,7 @@ import { validateWsMessage } from "../src/server"
 import { getConfig, setVoiceFields } from "../src/config"
 import { handleMeetingMessage } from "../src/meeting/meeting-handlers"
 import { createMeeting, deleteMeeting } from "../src/meeting/meeting-store"
+import { externalStateView } from "../src/voice/external-asr-config"
 import { createExternalAsrSession } from "../src/voice/external-asr-session"
 import {
   handleVoiceSttMessage,
@@ -713,21 +714,23 @@ test("openai handler sends the saved model and the start lang primary tag", asyn
   })
   _setExternalAsrSessionForTests(bound)
   try {
-    const start = await handleVoiceSttMessage(
-      {
-        type: "voice.stt.start",
-        v: 1,
-        sessionId: "ja-1",
-        engine: "external",
-        format: "wav",
-        sampleRate: 16000,
-        channels: 1,
-        privacy_ack_external_v1: true,
-        lang: "ja-JP",
-        modelId: "whisper-1",
-      },
-      extCtx("p-ja"),
-    )
+    const frame = {
+      type: "voice.stt.start",
+      v: 1,
+      sessionId: "ja-1",
+      engine: "external",
+      format: "wav",
+      sampleRate: 16000,
+      channels: 1,
+      privacy_ack_external_v1: true,
+      lang: "ja-JP",
+      modelId: "whisper-1",
+    }
+    const stale = await handleVoiceSttMessage({ ...frame, external_target_identity: "0".repeat(64) }, extCtx("p-ja"))
+    assert.equal(stale.code, "external_configuration_changed")
+    assert.equal(bound.owns("ja-1"), false)
+    const target = externalStateView({ sttEngine: "external", external })
+    const start = await handleVoiceSttMessage({ ...frame, external_target_identity: target.targetIdentity }, extCtx("p-ja"))
     assert.equal(start.type, "voice.stt.partial")
     await handleVoiceSttMessage(
       {
@@ -774,7 +777,7 @@ test("blank saved openai model fails before fetch and is not replaced", async ()
   })
   _setExternalAsrSessionForTests(bound)
   try {
-    await handleVoiceSttMessage(
+    const start = await handleVoiceSttMessage(
       {
         type: "voice.stt.start",
         v: 1,
@@ -788,21 +791,8 @@ test("blank saved openai model fails before fetch and is not replaced", async ()
       },
       extCtx("p-blank"),
     )
-    await handleVoiceSttMessage(
-      {
-        type: "voice.stt.chunk",
-        v: 1,
-        sessionId: "blank-model",
-        seq: 0,
-        data: Buffer.from([1, 2]).toString("base64"),
-      },
-      extCtx("p-blank"),
-    )
-    const end = await handleVoiceSttMessage(
-      { type: "voice.stt.end", v: 1, sessionId: "blank-model", totalSeq: 1 },
-      extCtx("p-blank"),
-    )
-    assert.equal(end.code, "external_unconfigured")
+    assert.equal(start.code, "external_unconfigured")
+    assert.equal(bound.owns("blank-model"), false)
     assert.equal(calls, 0)
   } finally {
     _setExternalAsrSessionForTests(null)

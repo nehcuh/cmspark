@@ -35,6 +35,8 @@ export type SpeechAdapterStartArg =
   | {
       lang?: string
       sessionId?: string
+      /** Frozen at the user's start gesture. Recheck the mirror before each external upload. */
+      externalTarget?: { identity?: string; isCurrent: () => boolean }
       modelId?: string
       /** classic | continuous (browser restart / local segments) */
       mode?: VoiceDictationMode

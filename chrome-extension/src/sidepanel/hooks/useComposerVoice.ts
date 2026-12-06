@@ -105,9 +105,9 @@ export function useComposerVoice({
   const localBinaryReady = state.voiceModel?.binary?.status === "ready"
   const companionConnected = state.connectionState === "connected"
 
-  // Pull voice.model.state when engine is local so mic gates have live ready flags.
+  // Hydrate readiness and the external recipient even when Settings hasn't been opened.
   useEffect(() => {
-    if (sttEngine !== "local" || !companionConnected) return
+    if ((sttEngine !== "local" && sttEngine !== "external") || !companionConnected) return
     if (state.voiceModel) return
     try {
       chrome.runtime.sendMessage({ type: "voice.model.get_state" })
@@ -164,10 +164,11 @@ export function useComposerVoice({
       setVoicePrivacyKind("v1")
       setVoicePrivacyOpen(true)
     },
-    onNeedPermissionBootstrap: () => {
+    onNeedPermissionBootstrap: (engine) => {
       try {
-        const url = chrome.runtime.getURL("tabs/voice-permission.html")
-        chrome.tabs.create({ url })
+        const url = new URL(chrome.runtime.getURL("tabs/voice-permission.html"))
+        url.searchParams.set("engine", engine)
+        chrome.tabs.create({ url: url.href })
       } catch {
         /* ignore */
       }
@@ -191,6 +192,7 @@ export function useComposerVoice({
       setVoicePrivacyOpen(true)
     },
     asrRefinerEnabled: state.asrRefinerEnabled === true,
+    externalState: state.voiceModel?.external,
     externalMaxDurationMs: state.voiceModel?.external?.maxDurationMs,
     externalMaxBytes: state.voiceModel?.external?.maxBytes,
     externalRequestTimeoutMs: state.voiceModel?.external?.requestTimeoutMs,

@@ -59,6 +59,20 @@ test('table positions include empty cells and unresolved fragments, malformed ou
   assert.equal(parseTranslation(doc([], 'unknown'), 'layout', 'English', '简体中文').status, 'unreadable')
 })
 
+test('auto layout preserves the cell boundaries and protected text of both single-run table encodings', () => {
+  const ready = { s:'Ready', lang:'English', t:'就绪' }
+  const time = { s:'08:30 UTC', lang:'neutral' }
+  const render = (row: unknown[]) => parseTranslation(doc([{ type:'table', rows:[row] }]), 'layout', 'auto', '简体中文')
+  const result = render([ready, time])
+  assert.deepEqual(result, render([[ready], [time]]))
+  assert.deepEqual(result.blocks, [{type:'table',rows:[['就绪','08:30 UTC']]}])
+  assert.throws(() => render([ready, { ...time, t:'08:30 北京时间' }]))
+  assert.throws(() => render([ready, { ...time, extra:'unknown' }]))
+  assert.throws(() => render([ready, '08:30 UTC']))
+  assert.throws(() => parseTranslation(doc([paragraph(ready)]), 'layout', 'auto', '简体中文'))
+  assert.throws(() => parseTranslation(doc([{type:'heading',level:0,text:[ready]}]), 'layout', 'auto', '简体中文'))
+})
+
 test('manual source selection preserves original boundary punctuation in both directions', () => {
   const zh = [{s:'注意：',lang:'简体中文',t:'Note:'}, {s:'Payment failed',lang:'English'},
     {s:'，请重试。订单号 ',lang:'简体中文',t:',please retry. Order number'}, {s:'A-1042。',lang:'neutral'}]
@@ -123,6 +137,7 @@ test('one visual response edits only exact phrases inside their own cells', () =
     [{s:'Delivery pending',t:'Delivery pending（配送待ち）'}], [{s:'K-77',t:'K-78'}],
     [{s:'状态：Delivery pending',t:'配送待ち'}], [{s:'Deli',t:'配送'}],
     [{s:'Delivery pending',t:'配送待ち'}, {s:'pending',t:'未処理'}],
+    [{s:'Delivery pending',t:'配送待ち'}, {s:'keep unchanged',t:'そのまま'}],
   ]) assert.throws(()=>read(edits))
   const readField = (s:string, edits:unknown[]) => parseTranslation(quoted([paragraph(field(s,edits))]),'layout','English','简体中文')
   const repeated = 'the Gift / das Gift'
@@ -168,17 +183,22 @@ test('an isolated loopback model receives only the final text or one selected im
   const sdkDebug = t.mock.method(console, 'debug', () => {})
   let httpStatus = 200
   let finish = 'stop', modelReply = doc([paragraph(runs)], 'mixed')
+  let reasoning = '', withholdReply = false
   const server = createServer(async (req,res) => {
     let raw = ''
     for await (const part of req) raw += part
-    calls.push(JSON.parse(raw))
+    const body = JSON.parse(raw)
+    calls.push(body)
+    if (withholdReply) return
     res.setHeader('Content-Type','application/json')
     if (httpStatus !== 200) {
       res.writeHead(httpStatus)
       res.end(JSON.stringify({error:{message:'UPSTREAM_ECHO_' + payment + png}}))
       return
     }
-    res.end(JSON.stringify({choices:[{message:{role:'assistant',content:modelReply},finish_reason:finish}]}))
+    const lengthLimited = body.model === 'vision-fixture' && body.max_tokens < 2000
+    res.end(JSON.stringify({choices:[{message:{role:'assistant',content:modelReply,reasoning_content:reasoning},
+      finish_reason:lengthLimited ? 'length' : finish}]}))
   })
   server.listen(0,'127.0.0.1')
   await once(server,'listening')
@@ -226,26 +246,67 @@ test('an isolated loopback model receives only the final text or one selected im
   assert.deepEqual(visual.translation.blocks,[paragraph('注意：支付失败，请重试。订单号 A-1042。')])
   assert.equal(calls.length,2)
   assert.equal(calls[1].model,'vision-fixture')
+  assert.equal(calls[1].reasoning_effort,undefined)
+  assert.equal(calls[1].temperature,0.3)
+  assert.equal(calls[1].max_tokens,4096)
+  assert.equal(app.vision!.max_tokens,1024)
   assert.equal(calls[1].messages[0].content.filter((p:any)=> p.type === 'image_url').length,1)
   assert.equal(calls[1].messages[0].content[0].image_url.url,'data:image/png;base64,' + png)
   assert.ok(calls[1].messages[0].content[1].text.includes('"version":2'))
   finish = 'length'
-  assert.equal((await call('translation_run',img)).ok,false)
+  assert.match((await call('translation_run',img)).error,/截断/)
   assert.equal((await call('translation_run',{...fields,expected_target:target.id})).ok,false)
   assert.equal(calls.length,4)
   finish = 'stop'; modelReply = 'DO_NOT_LEAK_FIXTURE_BODY'
   const failed = await call('translation_run',img)
   assert.equal(failed.ok,false)
+  assert.match(failed.error,/版式或原文片段未通过校验/)
   assert.ok(!JSON.stringify(failed).includes(modelReply))
   httpStatus = 400
   for (const request of [img,{...fields,expected_target:target.id}]) {
     const failure = await call('translation_run',request)
     assert.equal(failure.ok,false)
+    if (request.mode === 'layout') assert.match(failure.error,/HTTP 400/)
     assert.ok(!JSON.stringify(failure).includes('UPSTREAM_ECHO_'))
   }
+  httpStatus = 200
+  modelReply = ''
+  assert.match((await call('translation_run',img)).error,/未返回正文/)
+  reasoning = 'REASONING_FIXTURE'
+  assert.match((await call('translation_run',img)).error,/只返回了思考过程/)
+  reasoning = ''
+  modelReply = quoted([paragraph(field(payment,[{s:'Payment failed',t:'支付失败'}]))])
+  app.vision!.max_tokens = 768
+  assert.match((await call('translation_run',img)).error,/截断/)
+  assert.equal(calls.at(-1).max_tokens,768)
+  app.vision!.max_tokens = 8192
+  assert.equal((await call('translation_run',img)).ok,true)
+  assert.equal(calls.at(-1).max_tokens,8192)
+  app.vision!.model_name = 'omlx/Qwen4-35B-A3B-4bit'
+  const localImg = {...img, expected_target:(await call('translation_target',{mode:'layout'})).target.id}
+  assert.equal((await call('translation_run',localImg)).ok,true)
+  assert.equal(calls.at(-1).reasoning_effort,undefined)
+  assert.equal(calls.at(-1).temperature,0)
+  modelReply = doc([{ type:'table',rows:[[{s:'Ready',lang:'English',t:'就绪'}, {s:'08:30 UTC',lang:'neutral'}]] }])
+  assert.deepEqual((await call('translation_run',{...localImg, source_language:'auto'})).translation.blocks,
+    [{type:'table',rows:[['就绪','08:30 UTC']]}])
+  assert.equal(calls.at(-1).reasoning_effort,'none')
+  assert.equal(calls.at(-1).temperature,0)
+  app.vision!.base_url = url.slice('http://'.length)
+  const bareTarget = (await call('translation_target',{mode:'layout'})).target
+  assert.ok(bareTarget.label.includes(url))
+  const bare = await call('translation_run',{...localImg, source_language:'auto', expected_target:bareTarget.id})
+  assert.deepEqual(bare.translation.blocks, [{type:'table',rows:[['就绪','08:30 UTC']]}])
+  assert.equal(calls.at(-1).temperature,0)
+  assert.equal(calls.at(-1).reasoning_effort,'none')
+  app.vision!.base_url = url
+  app.vision!.model_name = 'vision-fixture'
+  withholdReply = true
+  app.vision!.timeout_ms = 100
+  assert.match((await call('translation_run',img)).error,/时限/)
   const log = readFileSync(getLogFilePath(),'utf8')
   assert.ok(log.includes('vision.analysis_failed'))
-  for (const material of [payment,png,modelReply,'UPSTREAM_ECHO_']) assert.ok(!log.includes(material))
+  for (const material of [payment,png,'DO_NOT_LEAK_FIXTURE_BODY','UPSTREAM_ECHO_','REASONING_FIXTURE']) assert.ok(!log.includes(material))
   assert.equal(sdkDebug.mock.callCount(),0)
 })
 
