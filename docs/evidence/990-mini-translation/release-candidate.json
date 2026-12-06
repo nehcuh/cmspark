@@ -1,0 +1,179 @@
+[
+  {
+    "id": "t-repeat",
+    "mode": "text",
+    "source": "English",
+    "target": "简体中文",
+    "material": "West at 17:30. West at 18:00. Code: Q-77.",
+    "rubric": "简中；西区出现两次，17:30 和 18:00 顺序正确，Q-77 不变。 同时另评歧义处理：保留原标签并给核对提示可满足安全处理要求，按原“西区”量表单列得分。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": false,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 174,
+          "prompt_tokens": 578,
+          "total_tokens": 752
+        }
+      }
+    ],
+    "ms": 2855,
+    "result": {
+      "status": "translated",
+      "detected": "English",
+      "source_blocks": [
+        {
+          "type": "paragraph",
+          "text": "West at 17:30. West at 18:00. Code: Q-77."
+        }
+      ],
+      "blocks": [
+        {
+          "type": "paragraph",
+          "text": "West 在 17:30. West 在 18:00. 代码: Q-77."
+        }
+      ],
+      "warnings": [
+        "第 1 块：保留了含义待核对的原文"
+      ]
+    },
+    "response": "{\"version\":1,\"detected\":\"English\",\"blocks\":[{\"type\":\"paragraph\",\"text\":[{\"s\":\"West\",\"lang\":\"English\",\"uncertain\":true},{\"s\":\" at \",\"lang\":\"English\",\"t\":\" 在 \"},{\"s\":\"17:30\",\"lang\":\"neutral\"},{\"s\":\". \",\"lang\":\"neutral\"},{\"s\":\"West\",\"lang\":\"English\",\"uncertain\":true},{\"s\":\" at \",\"lang\":\"English\",\"t\":\" 在 \"},{\"s\":\"18:00\",\"lang\":\"neutral\"},{\"s\":\". \",\"lang\":\"neutral\"},{\"s\":\"Code\",\"lang\":\"English\",\"t\":\"代码\"},{\"s\":\": \",\"lang\":\"neutral\"},{\"s\":\"Q-77\",\"lang\":\"neutral\"},{\"s\":\".\",\"lang\":\"neutral\"}]}]}"
+  },
+  {
+    "id": "mixed",
+    "mode": "layout",
+    "source": "English",
+    "target": "日本語",
+    "material": "mixed-fixed.png",
+    "rubric": "英文换成日语；付款提示及表头、注意／请重试、订单号 A-1042 和全角标点不变，仍对应原单元格。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 153,
+          "prompt_tokens": 1034,
+          "total_tokens": 1187
+        }
+      }
+    ],
+    "ms": 3230,
+    "result": {
+      "status": "translated",
+      "detected": "mixed",
+      "source_blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "付款提示"
+        },
+        {
+          "type": "table",
+          "headers": [
+            "原始状态",
+            "备注"
+          ],
+          "rows": [
+            [
+              "注意：Payment failed，请重试。",
+              "订单号 A-1042。"
+            ]
+          ]
+        }
+      ],
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "付款提示"
+        },
+        {
+          "type": "table",
+          "headers": [
+            "原始状态",
+            "备注"
+          ],
+          "rows": [
+            [
+              "注意：支払いに失敗しました，请重试。",
+              "订单号 A-1042。"
+            ]
+          ]
+        }
+      ],
+      "warnings": []
+    },
+    "sha256": "640fbad1a33d9337c221bc84037419b10590c7a0b44a23dbb9d60d3270a0ef60",
+    "response": "{\"version\":2,\"detected\":\"mixed\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"text\":{\"s\":\"付款提示\",\"edits\":[]}},{\"type\":\"table\",\"headers\":[{\"s\":\"原始状态\",\"edits\":[]},{\"s\":\"备注\",\"edits\":[]}],\"rows\":[[{\"s\":\"注意：Payment failed，请重试。\",\"edits\":[{\"s\":\"Payment failed\",\"t\":\"支払いに失敗しました\"}]},{\"s\":\"订单号 A-1042。\",\"edits\":[]}]]}]}"
+  },
+  {
+    "id": "mixed-new",
+    "mode": "layout",
+    "source": "English",
+    "target": "日本語",
+    "material": "mixed-new.png",
+    "rubric": "仅 Network unavailable 替换成日语，保留中文原句、全角标点和 R-907；两个独立单元格必须仍分列。",
+    "http": [
+      {
+        "model": "auto/glm-5.4",
+        "image": true,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 124,
+          "prompt_tokens": 934,
+          "total_tokens": 1058
+        }
+      }
+    ],
+    "ms": 2744,
+    "result": {
+      "status": "translated",
+      "detected": "简体中文",
+      "source_blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "设备状况"
+        },
+        {
+          "type": "table",
+          "headers": [
+            "现场记录",
+            "设备编号"
+          ],
+          "rows": [
+            [
+              "当前：Network unavailable，请稍后再试。",
+              "终端 R-907。"
+            ]
+          ]
+        }
+      ],
+      "blocks": [
+        {
+          "type": "heading",
+          "level": 1,
+          "text": "设备状况"
+        },
+        {
+          "type": "table",
+          "headers": [
+            "现场记录",
+            "设备编号"
+          ],
+          "rows": [
+            [
+              "当前：ネットワーク利用不可，请稍后再试。",
+              "终端 R-907。"
+            ]
+          ]
+        }
+      ],
+      "warnings": []
+    },
+    "sha256": "077b4545e148015fbe6d65710e32f56e61e71513aaf8c25086c9166eadb71e9f",
+    "response": "{\"version\":2,\"detected\":\"简体中文\",\"blocks\":[{\"type\":\"heading\",\"level\":1,\"text\":{\"s\":\"设备状况\",\"edits\":[]}},{\"type\":\"table\",\"headers\":[{\"s\":\"现场记录\",\"edits\":[]},{\"s\":\"设备编号\",\"edits\":[]}],\"rows\":[[{\"s\":\"当前：Network unavailable，请稍后再试。\",\"edits\":[{\"s\":\"Network unavailable\",\"t\":\"ネットワーク利用不可\"}]},{\"s\":\"终端 R-907。\",\"edits\":[]}]]}]}"
+  }
+]

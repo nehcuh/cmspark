@@ -9,7 +9,7 @@ import { getConfig, type CompanionConfig } from '../src/config'
 import { getLogFilePath } from '../src/logger'
 import { createTranslationService } from '../src/meeting/meeting-translation'
 import { createMiniTranslations } from '../src/mini/translation-service'
-import { parseTranslation } from '../src/mini/translation-output'
+import { parseTranslation, translationPrompt } from '../src/mini/translation-output'
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 const payment = '注意：Payment failed，请重试。订单号 A-1042。'
@@ -21,6 +21,8 @@ const doc = (blocks: unknown[], detected = 'English') => JSON.stringify({ versio
 const paragraph = (text: unknown) => ({ type: 'paragraph', text })
 const frame = (op: string, fields: object = {}, document = 'doc-a') => ({ id: 'fixture-' + op, document_id: document, op, ...fields })
 const now = () => true
+const field = (s: string, edits: unknown[] = []) => ({s, edits})
+const quoted = (blocks: unknown[]) => JSON.stringify({version:2, detected:'mixed',blocks})
 
 test('only in-place changes survive, including overlapping opaque identifiers and repeated strings', () => {
   const result = parseTranslation(doc([paragraph(runs)], 'mixed'), 'text', 'English', '简体中文', payment)
@@ -102,6 +104,62 @@ test('word order may cross a preserved time within a single source language only
   assert.deepEqual(parseTranslation(doc([paragraph(safe),code]),'layout','English','简体中文').blocks[1],{type:'code',text:code.text[0].s})
 })
 
+test('one visual response edits only exact phrases inside their own cells', () => {
+  const row = '状态：Delivery pending，保留。'
+  const code = {type:'code',text:field('const answer = "Delivery pending";')}
+  const image = (edits: unknown[]) => quoted([{type:'table',headers:[field('状态'),field('ID')],rows:[
+    [field(row,edits),field('K-77')], [field('保留原文。'),field('')],
+  ]},code])
+  const read = (edits: unknown[]) => parseTranslation(image(edits),'layout','English','日本語')
+  const actual = read([{s:'Delivery pending',t:'配送待ち'}])
+  assert.equal(actual.status,'translated')
+  assert.deepEqual(actual.blocks[0],{type:'table',headers:['状态','ID'],rows:[['状态：配送待ち，保留。','K-77'],['保留原文。','']]})
+  assert.deepEqual(actual.source_blocks[1],actual.blocks[1])
+  assert.deepEqual(actual.warnings,[])
+  const omitted = read([])
+  assert.equal(omitted.status,'no_match')
+  assert.ok(omitted.warnings.length)
+  for (const edits of [
+    [{s:'Delivery pending',t:'Delivery pending（配送待ち）'}], [{s:'K-77',t:'K-78'}],
+    [{s:'状态：Delivery pending',t:'配送待ち'}], [{s:'Deli',t:'配送'}],
+    [{s:'Delivery pending',t:'配送待ち'}, {s:'pending',t:'未処理'}],
+  ]) assert.throws(()=>read(edits))
+  const readField = (s:string, edits:unknown[]) => parseTranslation(quoted([paragraph(field(s,edits))]),'layout','English','简体中文')
+  const repeated = 'the Gift / das Gift'
+  assert.throws(()=>readField(repeated,[{s:'Gift',t:'礼物'}]))
+  assert.deepEqual(readField(repeated,[{s:'Gift',t:'礼物',before:'the '}]).blocks,[paragraph('the 礼物 / das Gift')])
+  assert.throws(()=>readField('Depart at 14:30',[{s:'Depart at 14:30',t:'14:45 离开'}]))
+  assert.throws(()=>readField('Keep tag V-23',[{s:'V',t:'版本'}]))
+  assert.throws(()=>parseTranslation(quoted([{type:'code',text:field('return x',[{s:'return',t:'返回'}])}]),'layout','English','简体中文'))
+  assert.throws(()=>parseTranslation(image([]),'layout','auto','日本語'))
+  const same = JSON.stringify({version:2,detected:'English',blocks:[paragraph(field('Next stop'))]})
+  assert.deepEqual(parseTranslation(same,'layout','English','English').blocks,[paragraph('Next stop')])
+  assert.deepEqual(parseTranslation(doc([paragraph([{s:'Next stop',lang:'English'}])]),'text','English','English','Next stop').blocks,[paragraph('Next stop')])
+  const identity = read([{s:'Delivery pending',t:'Delivery pending'}])
+  assert.equal(identity.status,'no_match')
+  assert.ok(identity.warnings.some(w=>w.includes('相同')))
+  assert.equal(read([{s:'Delivery pending',t:' Delivery pending '}]).status,'no_match')
+  const accent = (s:string) => parseTranslation(quoted([paragraph(field('un cafe\u0301.',[{s,t:'コーヒー'}]))]),'layout','Français','日本語')
+  assert.throws(()=>accent('cafe'))
+  assert.deepEqual(accent('cafe\u0301').blocks,[paragraph('un コーヒー.')])
+  assert.throws(()=>readField('Team 👩‍💻 today',[{s:'Team 👩',t:'团队 👩'}]))
+  assert.deepEqual(readField('Team 👩‍💻 today',[{s:'Team',t:'团队'}]).blocks,[paragraph('团队 👩‍💻 today')])
+})
+
+test('a bare ambiguous label may stay verbatim; disambiguated opposing contexts retain their distinct senses', () => {
+  const deliver = (text:string, parts:unknown[]) => parseTranslation(doc([paragraph(parts)]),'text','English','简体中文',text)
+  const bare = deliver('Port at 17:00',[{s:'Port',lang:'English',uncertain:true},{s:' at ',lang:'English',t:'于'},{s:'17:00',lang:'neutral'}])
+  assert.deepEqual(bare.blocks,[paragraph('Port 于 17:00')])
+  assert.ok(bare.warnings.some(w=>w.includes('含义')))
+  for (const [s,t] of [['Enter the network port','输入网络端口'],['Unload at the port','在港口卸货']]) {
+    const grounded = deliver(s,[{s, t,lang:'English'}])
+    assert.deepEqual(grounded.blocks,[paragraph(t)])
+    assert.deepEqual(grounded.warnings,[])
+  }
+  assert.throws(()=>deliver('Port',[{s:'Port',t:'港口',lang:'English',uncertain:true}]))
+  assert.ok(translationPrompt('text','English','简体中文').includes('unstated district'))
+})
+
 test('an isolated loopback model receives only the final text or one selected image; stale target, extra fields and length do not dispatch', async t => {
   const calls: any[] = []
   const previousLogLevel = process.env.OPENAI_LOG
@@ -163,11 +221,14 @@ test('an isolated loopback model receives only the final text or one selected im
   app.vision!.base_url = url
   const img = {mode:'layout',source_language:'English',language:'简体中文',image_base64:png,
     expected_target:(await call('translation_target',{mode:'layout'})).target.id}
-  assert.equal((await call('translation_run',img)).ok,true)
+  modelReply = quoted([paragraph(field(payment,[{s:'Payment failed',t:'支付失败'}]))])
+  const visual = await call('translation_run',img)
+  assert.deepEqual(visual.translation.blocks,[paragraph('注意：支付失败，请重试。订单号 A-1042。')])
   assert.equal(calls.length,2)
   assert.equal(calls[1].model,'vision-fixture')
   assert.equal(calls[1].messages[0].content.filter((p:any)=> p.type === 'image_url').length,1)
   assert.equal(calls[1].messages[0].content[0].image_url.url,'data:image/png;base64,' + png)
+  assert.ok(calls[1].messages[0].content[1].text.includes('"version":2'))
   finish = 'length'
   assert.equal((await call('translation_run',img)).ok,false)
   assert.equal((await call('translation_run',{...fields,expected_target:target.id})).ok,false)
