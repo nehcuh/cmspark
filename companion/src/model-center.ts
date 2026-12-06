@@ -16,7 +16,7 @@ import {
 import { inheritTranslationModel, matchesTextModel, snapshotTextModel, type ModelCenterConfig, type TextModelProfile, type TranslationModelConfig } from "./model-profiles"
 import { assertLlmEndpointUrlAllowed } from "./security"
 import { visionConfigForAnalyze } from "./llm/likely-multimodal"
-import { resolveVisionLlmConfig } from "./llm/vision-config"
+import { normalizeVisionBaseUrl, resolveVisionLlmConfig } from "./llm/vision-config"
 import { displayModelEndpoint } from "./llm/recipient"
 import { isLoopbackVisionHost, shouldBlockVisionRequest } from "./llm/vision-reuse-inherit"
 
@@ -168,7 +168,7 @@ function publicState({ config, revision }: ReturnType<typeof getConfigSnapshot>)
             model_name: center.translation.custom.model_name,
             base_url: displayModelEndpoint(center.translation.custom.base_url),
             protocol: center.translation.custom.protocol === "anthropic" ? "anthropic" as const : "openai" as const,
-            has_key: !!profileLlm({ id: "", name: "", llm: center.translation.custom }).api_key,
+            has_key: usableLlm(center.translation.custom),
           } : null,
       },
       configured_vision: configuredVision && namedEndpointAllowed(configuredVision.base_url)
@@ -235,21 +235,21 @@ export function resolveTranslationTextModel({ config }: ReturnType<typeof getCon
   if (selection.mode === "local") {
     const local = selection.local
     if (!local?.model_name.trim() || !namedEndpointAllowed(local.base_url) || !isTranslationLoopback(local.base_url)) return null
-    const llm = createTextModelConfig({ protocol: "openai", base_url: local.base_url.trim(), model_name: local.model_name.trim(), api_key: "ollama" })
+    const llm = createTextModelConfig({ protocol: "openai", base_url: normalizeVisionBaseUrl(local.base_url), model_name: local.model_name.trim(), api_key: "ollama" })
     return { llm, profileId: null, profileName: "本地模型" }
   }
   const custom = selection.custom
   if (!custom || !namedEndpointAllowed(custom.base_url)) return null
-  const llm = { ...custom, api_key: getModelProfileRuntimeKey(custom.api_key) }
-  return usableLlm(llm) ? { llm, profileId: null, profileName: "翻译专用模型" } : null
+  return usableLlm(custom) ? { llm: custom, profileId: null, profileName: "翻译专用模型" } : null
 }
 
 function readLimitedJson(url: URL): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const lib = url.protocol === "https:" ? https : http
-    const req = lib.get(url, { timeout: 2500, headers: { Authorization: "Bearer ollama" } }, (res) => {
+    const req = lib.get(url, { signal: AbortSignal.timeout(2500), headers: { Authorization: "Bearer ollama" } }, (res) => {
+      res.on("error", reject)
       const status = res.statusCode ?? 0
-      if (status < 200 || status >= 300) { res.resume(); reject(new Error("status")); return }
+      if (status < 200 || status >= 300) { res.destroy(); reject(new Error("status")); return }
       const chunks: Buffer[] = []
       let size = 0
       res.on("data", (chunk: Buffer) => {
@@ -263,7 +263,6 @@ function readLimitedJson(url: URL): Promise<unknown> {
       })
     })
     req.on("error", reject)
-    req.on("timeout", () => req.destroy(new Error("timeout")))
   })
 }
 
@@ -282,12 +281,12 @@ function modelNames(body: unknown): string[] {
 export async function listLoopbackTranslationModels(baseUrl: string): Promise<string[]> {
   const trimmed = baseUrl.trim()
   if (!namedEndpointAllowed(trimmed) || !isTranslationLoopback(trimmed)) throw new Error("MODEL_ENDPOINT_INVALID")
-  const root = new URL(trimmed)
-  const origin = `${root.protocol}//${root.host}`
+  const base = new URL(normalizeVisionBaseUrl(trimmed) + "/")
+  const paths = base.pathname.endsWith("/v1/") ? ["../api/tags", "models"] : ["models"]
   const names = new Set<string>()
-  for (const path of ["/api/tags", "/v1/models"]) {
+  for (const path of paths) {
     try {
-      for (const name of modelNames(await readLimitedJson(new URL(path, origin)))) names.add(name)
+      for (const name of modelNames(await readLimitedJson(new URL(path, base)))) names.add(name)
     } catch { /* the other listing route may still succeed */ }
   }
   return [...names].slice(0, 64)

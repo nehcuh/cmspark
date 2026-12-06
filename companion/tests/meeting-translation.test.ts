@@ -77,6 +77,29 @@ test("manual preparation names the receiver, binds source, language, peer and mo
   assert.equal(refused.code, "origin_denied")
 })
 
+test("workbench rechecks the selected translation model immediately before sending a meeting segment", async t => {
+  const meeting = createMeeting({ title: "translation recipient change" })
+  t.after(() => deleteMeeting(meeting.id))
+  appendTranscript(meeting.id, { segment_id: "line", source: "stt", text: "会议记录" })
+  const fields = { meeting_id: meeting.id, language: "English" }
+  let revision = "first"
+  let sent = 0
+  const service = createTranslationService(() => ({ ...model(), revision }), async req => {
+    // The provider validates the endpoint asynchronously before this send hook.
+    revision = "second"
+    req.beforeSend?.()
+    sent++
+    return "Meeting record"
+  })
+  const call = (action: string, args: object) => service.handle(frame(action, args), "workbench") as Promise<any>
+  const { segments: [row] } = await call("list", { meeting_id: meeting.id })
+  const { token } = await call("prepare", fields)
+  const result = await call("run", { ...fields, token, segment_id: row.id, version: row.version })
+  assert.equal(sent, 0)
+  assert.equal(result.code, "consent_changed")
+  assert.deepEqual((await call("list", { meeting_id: meeting.id })).translations, [])
+})
+
 test("only current saved final segment versions are translated, persisted and retried after provider failure", async t => {
   const meeting = createMeeting({ title: "translation fixture" })
   t.after(() => deleteMeeting(meeting.id))

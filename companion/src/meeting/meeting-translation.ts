@@ -114,13 +114,14 @@ export function createTranslationService(receiver = configuredTranslationReceive
       const controller = new AbortController()
       permit.busy = controller
       permit.expires = Date.now() + 60 * 60_000
+      const changed = new Error("Translation recipient changed")
+      const check = () => {
+        controller.signal.throwIfAborted()
+        beforeSend?.()
+        if (receiver()?.revision !== target.revision) throw changed
+      }
       try {
         if (m.source_language !== undefined) {
-          const check = () => {
-            controller.signal.throwIfAborted()
-            beforeSend?.()
-            if (receiver()?.revision !== target.revision) throw new Error("Translation recipient changed")
-          }
           check()
           const result = await structured({ systemPrompt: translationPrompt("text", m.source_language, m.language),
             userContent: source, config: { ...target.llm, rejectRedirects: true }, beforeSend: check, signal: controller.signal })
@@ -131,9 +132,9 @@ export function createTranslationService(receiver = configuredTranslationReceive
         }
         const text = (await extract({
           systemPrompt: `Translate the supplied text into ${m.language}. Preserve its meaning and formatting. Return only the translation.`,
-          userContent: source, config: { ...target.llm, rejectRedirects: true }, signal: controller.signal,
+          userContent: source, config: { ...target.llm, rejectRedirects: true }, signal: controller.signal, beforeSend: check,
         })).trim()
-        if (controller.signal.aborted) return error("cancelled", "已取消翻译")
+        check()
         if (!text || text.length > 64_000) return error("output_invalid", "模型未返回有效译文，请重试")
         if (row) {
           const current = segments(m.meeting_id, dataDir)
@@ -146,7 +147,11 @@ export function createTranslationService(receiver = configuredTranslationReceive
           return reply("result", { entry })
         }
         return reply("result", { text })
-      } catch {
+      } catch (cause) {
+        if (cause === changed) {
+          revoke(m.token)
+          return error("consent_changed", "模型配置已变化，请重新确认接收方")
+        }
         return error(controller.signal.aborted ? "cancelled" : "failed", controller.signal.aborted ? "已取消翻译" : "翻译或保存失败，原文已保留，请重试")
       } finally {
         permit.busy = undefined
