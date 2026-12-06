@@ -23,7 +23,7 @@ import { appendCapabilityAudit } from "../../packs/audit-log"
 import { redactConfigForWire } from "../../config-redact"
 import { validateAcpConcurrencyLimit } from "../../acp/types"
 import { normalizeLocalTerminalApp } from "../../acp/open-local-terminal"
-import { isModelCenterAction, readModelCenter, saveModelCenter } from "../../model-center"
+import { isModelCenterAction, listLoopbackTranslationModels, readModelCenter, saveModelCenter } from "../../model-center"
 import { isChromeExtensionWsOrigin } from "../../ws/handshake-surface"
 import type { WorkspaceSession } from "./personal-workspace"
 
@@ -76,6 +76,15 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
   switch (type) {
     case "model.center.get":
       return { type: "model.center.state", id: rest.id, ...readModelCenter() }
+    case "model.translation.models": {
+      const base = typeof rest.base_url === "string" ? rest.base_url : ""
+      try {
+        return { type: "model.translation.models", id: rest.id, models: await listLoopbackTranslationModels(base) }
+      } catch (cause) {
+        const error = cause instanceof Error ? cause.message : ""
+        return { type: "error", id: rest.id, error: error === "MODEL_ENDPOINT_INVALID" ? error : "MODEL_ENDPOINT_INVALID" }
+      }
+    }
     case "model.center.save": {
       const fail = (error: string) => ({ type: "error", id: rest.id, error })
       if (typeof rest.config_revision !== "string" || !rest.config_revision || rest.config_revision.length > 128) return fail("INVALID_CONFIG_REVISION")

@@ -33,6 +33,7 @@ import { ProjectDirectorySettingsSection } from "./ProjectDirectorySettingsSecti
 import { SettingsNavRow, SettingsPage } from "./SettingsPage"
 import { SettingsModelUses } from "./SettingsModelUses"
 import { ModelCenterControls } from "./ModelCenterControls"
+import { TranslationModelControls } from "./TranslationModelControls"
 import { MeetingExternalAsrSettings } from "./MeetingExternalAsrSettings"
 import type { ModelCenterState } from "../utils/model-center"
 import { MicrophoneDeviceSelect } from "./MicrophoneDeviceSelect"
@@ -237,6 +238,8 @@ export function SettingsSlideout() {
   const [visualFooter, reportVisualFooter] = useState<FooterControl | null>(null)
   const [minutesFooter, setMinutesFooter] = useState<FooterControl | null>(null)
   const reportMinutesFooter = useCallback((control: FooterControl | null) => setMinutesFooter(control), [])
+  const [translationFooter, setTranslationFooter] = useState<FooterControl | null>(null)
+  const reportTranslationFooter = useCallback((control: FooterControl | null) => setTranslationFooter(control), [])
   const [microphoneFooter, setMicrophoneFooter] = useState<FooterControl | null>(null)
   const reportMicrophoneFooter = useCallback((control: FooterControl | null) => setMicrophoneFooter(control), [])
   const [envFooter, setEnvFooter] = useState<FooterControl | null>(null)
@@ -991,12 +994,13 @@ export function SettingsSlideout() {
   const canSaveProfile = !!profileFooter?.dirty && !profileFooter.busy
   const canSaveVisual = !!visualFooter?.dirty && !visualFooter.busy
   const canSaveMinutes = !!minutesFooter?.dirty && !minutesFooter.busy
+  const canSaveTranslation = !!translationFooter?.dirty && !translationFooter.busy
   const canSaveMicrophone = !!microphoneFooter?.dirty && !microphoneFooter.busy
   const canSaveEnv = !!envFooter?.dirty && !envFooter.busy
   const canSaveVoicePrefs = voicePrefsHasEdits && state.connectionState === "connected" && !voicePrefsPending
   const canSaveEngine = !!modelState && engineHasEdits && engineReady && state.connectionState === "connected" && !enginePending &&
     (engineSelection !== "local" && engineSelection !== "system" || enginePrivacyAck)
-  const footerDisabled = footerWaiting || footerRunning || localSaving || externalPending || voicePrefsPending || enginePending || !(canSaveConfig || canSaveComputer || canSaveExternal || canSaveLocal || canSaveMeeting || canSaveProfile || canSaveMinutes || canSaveVisual || canSaveEnv || canSaveMicrophone || canSaveVoicePrefs || canSaveEngine)
+  const footerDisabled = footerWaiting || footerRunning || localSaving || externalPending || voicePrefsPending || enginePending || !(canSaveConfig || canSaveComputer || canSaveExternal || canSaveLocal || canSaveMeeting || canSaveProfile || canSaveMinutes || canSaveTranslation || canSaveVisual || canSaveEnv || canSaveMicrophone || canSaveVoicePrefs || canSaveEngine)
   const saveRemaining = async () => {
     if (footerRunningRef.current) return
     footerRunningRef.current = true
@@ -1008,8 +1012,11 @@ export function SettingsSlideout() {
       const minutesResult = canSaveMinutes ? await minutesFooter?.save(known) : undefined
       if (minutesResult === false) return
       const afterMinutes = minutesResult && typeof minutesResult === "object" ? minutesResult : known
-      if (canSaveVisual && (await visualFooter?.save(afterMinutes)) === false) return
-      if (canSaveProfile || canSaveMinutes || canSaveVisual) setFooterNotice("模型配置已保存并核对。")
+      const translationResult = canSaveTranslation ? await translationFooter?.save(afterMinutes) : undefined
+      if (translationResult === false) return
+      const afterTranslation = translationResult && typeof translationResult === "object" ? translationResult : afterMinutes
+      if (canSaveVisual && (await visualFooter?.save(afterTranslation)) === false) return
+      if (canSaveProfile || canSaveMinutes || canSaveTranslation || canSaveVisual) setFooterNotice("模型配置已保存并核对。")
       if (canSaveComputer && !(await saveComputerDraft())) return
       if (canSaveExternal) handleSaveExternal()
       if (canSaveLocal) await handleSaveLocal()
@@ -1030,7 +1037,7 @@ export function SettingsSlideout() {
   const handleFooterSave = () => {
     setFooterNotice(null)
     if (canSaveConfig) {
-      const other = canSaveComputer || canSaveExternal || canSaveLocal || canSaveMeeting || canSaveProfile || canSaveMinutes || canSaveVisual || canSaveEnv || canSaveMicrophone || canSaveVoicePrefs || canSaveEngine
+      const other = canSaveComputer || canSaveExternal || canSaveLocal || canSaveMeeting || canSaveProfile || canSaveMinutes || canSaveTranslation || canSaveVisual || canSaveEnv || canSaveMicrophone || canSaveVoicePrefs || canSaveEngine
       handleSave(other)
       return
     }
@@ -2028,6 +2035,10 @@ export function SettingsSlideout() {
 
           <SettingsPage id="model-meeting-minutes" active={activeDestination === "model-meeting-minutes"}>
             <ModelCenterControls active={activeDestination === "model-meeting-minutes" && settingsInteractive} mode="meeting" onFooterSave={reportMinutesFooter} />
+          </SettingsPage>
+
+          <SettingsPage id="model-translation" active={activeDestination === "model-translation"}>
+            <TranslationModelControls active={activeDestination === "model-translation" && settingsInteractive} onFooterSave={reportTranslationFooter} />
           </SettingsPage>
 
           <SettingsPage id="model-meeting-transcribe" active={activeDestination === "model-meeting-transcribe"}>
@@ -4774,15 +4785,15 @@ export function SettingsSlideout() {
         <div className="cm-settings-footer" style={styles.footer}>
           <div style={{ display: "flex", flexDirection: "column", gap: 2, marginRight: "auto", textAlign: "left" }}>
             <span className="cm-settings-save-scope">保存当前设置草稿。授权与独立表单需要各自确认。</span>
-            {(hasEdits || computerHasEdits || localHasEdits || externalHasEdits || voicePrefsHasEdits || engineHasEdits || meetingFooter?.dirty || profileFooter?.dirty || minutesFooter?.dirty || visualFooter?.dirty || envFooter?.dirty || microphoneFooter?.dirty) && <span role="status">有未保存的修改</span>}
-            {[meetingFooter, profileFooter, minutesFooter, visualFooter, envFooter, microphoneFooter].some(control => control?.dirty && control.busy) && <span role="status">部分设置仍在等待连接或回执，草稿已保留。</span>}
+            {(hasEdits || computerHasEdits || localHasEdits || externalHasEdits || voicePrefsHasEdits || engineHasEdits || meetingFooter?.dirty || profileFooter?.dirty || minutesFooter?.dirty || translationFooter?.dirty || visualFooter?.dirty || envFooter?.dirty || microphoneFooter?.dirty) && <span role="status">有未保存的修改</span>}
+            {[meetingFooter, profileFooter, minutesFooter, translationFooter, visualFooter, envFooter, microphoneFooter].some(control => control?.dirty && control.busy) && <span role="status">部分设置仍在等待连接或回执，草稿已保留。</span>}
             {engineHasEdits && (engineSelection === "local" || engineSelection === "system") && !enginePrivacyAck && <span role="status">启用听写引擎前，请先勾选音频处理说明。</span>}
             {engineHasEdits && engineSelection === "external" && externalHasEdits && <span role="status">先保存外部转写配置，再保存引擎选择。</span>}
             {engineHasEdits && engineSelection === "external" && !externalPrivacyAck && <span role="status">启用外部转写前，请先勾选音频发送说明。</span>}
             {engineHasEdits && engineSelection === "external" && !externalHasEdits && externalPrivacyAck && modelState?.external?.keyConfigured && <span role="status">外部转写配置已保存，点击保存启用该引擎。</span>}
             {(savingExternal || externalHasEdits || voicePrefsHasEdits) && state.voiceModelError && <span role="alert">{modelProbeErrorLabel(state.voiceModelError) || state.voiceModelError}</span>}
             {localSaveError && <span role="alert">{localSaveError}</span>}
-            {[meetingFooter, profileFooter, minutesFooter, visualFooter, envFooter, microphoneFooter].map((control, index) => control?.error ? <span role="alert" key={index}>{control.error}</span> : null)}
+            {[meetingFooter, profileFooter, minutesFooter, translationFooter, visualFooter, envFooter, microphoneFooter].map((control, index) => control?.error ? <span role="alert" key={index}>{control.error}</span> : null)}
             {localSaving && <span role="status">正在保存本机设置…</span>}
             {footerWaiting && <span role="status">正在按顺序保存设置，请等待配置回执…</span>}
             {footerRunning && <span role="status">正在提交其余设置…</span>}

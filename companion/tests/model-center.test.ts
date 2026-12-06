@@ -8,6 +8,8 @@ import path from "node:path"
 import { clearConfigCache, getConfig, getConfigDir, getConfigRevision, saveConfig } from "../src/config"
 import { redactConfigForWire } from "../src/config-redact"
 import { handleConfigFamily } from "../src/message-router/handlers/config"
+import { createTranslationService } from "../src/meeting/meeting-translation"
+import { listLoopbackTranslationModels } from "../src/model-center"
 import { handleMeetingMessage } from "../src/meeting/meeting-handlers"
 import { handleMessage } from "../src/message-router"
 import { validateWsMessage } from "../src/ws/validate"
@@ -245,4 +247,86 @@ test("named profiles reject endpoint credentials and parameters while legacy con
   const prepared = await handleMeetingMessage({ ...request, type: "meeting.prepare_minutes" }, origin)
   assert.equal(prepared.code, "llm_not_configured")
   assert.ok(!JSON.stringify(await read()).includes("saved=private"))
+})
+
+test("translation can reuse a saved profile, a loopback model, or its own provider", async () => {
+  const seen: { model?: string; auth?: string }[] = []
+  const server = http.createServer(async (req, res) => {
+    if (req.url === "/api/tags") {
+      res.writeHead(302, { Location: "http://169.254.169.254/latest/meta-data" })
+      res.end()
+      return
+    }
+    if (req.url === "/v1/models") {
+      res.setHeader("Content-Type", "application/json")
+      res.end(JSON.stringify({ data: [{ id: "qwen-local" }, { id: "other-local" }] }))
+      return
+    }
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString())
+    seen.push({ model: body.model, auth: req.headers.authorization })
+    res.setHeader("Content-Type", "application/json")
+    res.end(JSON.stringify({ choices: [{ message: { content: "translated" }, finish_reason: "stop" }] }))
+  })
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`
+  const translate = async () => {
+    const service = createTranslationService()
+    const prepared = await service.handle({ type: "meeting.translation.prepare", v: 1, id: "translate-1", language: "English", text: "你好" }, "translation-peer")
+    assert.equal(prepared.type, "meeting.translation.prepared", JSON.stringify(prepared))
+    assert.equal("token" in prepared, true)
+    const token = "token" in prepared ? prepared.token : ""
+    return service.handle({ type: "meeting.translation.run", v: 1, id: "translate-1", language: "English", text: "你好", token }, "translation-peer")
+  }
+  try {
+    await setProvider("chat-model", "https://chat.invalid/v1", "owned-chat-key")
+    assert.equal((await read()).model_center.translation.mode, "inherit")
+    const saved = await change({ kind: "create", name: "Translator", provider: { protocol: "openai", base_url: base, model_name: "profile-model", api_key: "owned-profile-key" } })
+    const profile = saved.model_center.profiles.find((item: { name: string }) => item.name === "Translator")
+    const bound = await change({ kind: "set_translation", mode: "profile", profile_id: profile.id })
+    assert.equal(bound.model_center.translation.mode, "profile")
+    assert.equal(bound.model_center.translation.profile_id, profile.id)
+    assert.equal(getConfig().llm.model_name, "chat-model")
+    assert.equal(getConfig().llm.api_key, "owned-chat-key")
+    let result = await translate()
+    assert.equal(result.type, "meeting.translation.result", JSON.stringify(result))
+    assert.deepEqual(seen, [{ model: "profile-model", auth: "Bearer owned-profile-key" }])
+    assert.equal((await change({ kind: "remove", profile_id: profile.id })).error, "MODEL_PROFILE_IN_USE")
+
+    seen.length = 0
+    assert.equal((await change({ kind: "set_translation", mode: "local", base_url: "https://vendor.invalid/v1", model_name: "qwen" })).error, "MODEL_ENDPOINT_INVALID")
+    assert.equal((await change({ kind: "set_translation", mode: "local", base_url: "http://127.0.0.1:9/v1?token=secret", model_name: "qwen" })).error, "MODEL_ENDPOINT_INVALID")
+    const local = await change({ kind: "set_translation", mode: "local", base_url: base, model_name: "qwen-local" })
+    assert.equal(local.model_center.translation.mode, "local")
+    assert.equal(local.model_center.translation.local.model_name, "qwen-local")
+    assert.ok(!JSON.stringify(local).includes("owned-profile-key"))
+    result = await translate()
+    assert.equal("text" in result ? result.text : "", "translated")
+    assert.deepEqual(seen, [{ model: "qwen-local", auth: "Bearer ollama" }])
+    assert.deepEqual(await listLoopbackTranslationModels(base), ["qwen-local", "other-local"])
+    await assert.rejects(listLoopbackTranslationModels("https://vendor.invalid/v1"), /MODEL_ENDPOINT_INVALID/)
+
+    seen.length = 0
+    const customKey = "owned-translation-only-key"
+    const custom = await change({ kind: "set_translation", mode: "custom", provider: { protocol: "openai", base_url: base, model_name: "custom-model", api_key: customKey } })
+    assert.equal(custom.model_center.translation.mode, "custom")
+    assert.equal(custom.model_center.translation.custom.model_name, "custom-model")
+    assert.equal(custom.model_center.translation.custom.has_key, true)
+    assert.ok(!JSON.stringify(custom).includes(customKey))
+    assert.ok(!JSON.stringify(redactConfigForWire(getConfig())).includes(customKey))
+    assert.equal(getConfig().llm.api_key, "owned-chat-key")
+    assert.equal(getConfig().llm.model_name, "chat-model")
+    result = await translate()
+    assert.deepEqual(seen, [{ model: "custom-model", auth: `Bearer ${customKey}` }])
+    const disk = fs.readFileSync(path.join(getConfigDir(), "config.json"), "utf8")
+    assert.ok(disk.includes(customKey))
+    const inherited = await change({ kind: "set_translation", mode: "inherit" })
+    assert.equal(inherited.model_center.translation.mode, "inherit")
+    assert.equal(inherited.model_center.translation.custom, null)
+    assert.ok(!fs.readFileSync(path.join(getConfigDir(), "config.json"), "utf8").includes(customKey))
+    assert.equal(validateWsMessage({ type: "model.translation.models", base_url: base }).valid, true)
+    assert.equal(validateWsMessage({ type: "model.center.save", config_revision: "1", action: { kind: "set_translation", mode: "local", base_url: "http://10.0.0.8/v1", model_name: "qwen" } }).valid, true)
+    assert.equal((await change({ kind: "set_translation", mode: "custom", provider: { protocol: "openai", base_url: base, model_name: "custom-model" } })).error, "INVALID_MODEL_CENTER_ACTION")
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())) }
 })

@@ -1,9 +1,9 @@
 import { randomUUID, createHash } from "node:crypto"
-import { getConfigSnapshot } from "../config"
+import { getConfigSnapshot, type LlmConfig } from "../config"
 import { llmExtract, llmExtractWithMeta } from "../llm/llm-extract"
 import { TRANSLATION_SOURCES, TRANSLATION_TARGETS } from "../mini/translation-contract"
 import { parseTranslation, translationPrompt } from "../mini/translation-output"
-import { displayModelEndpoint, resolveMeetingTextModel } from "../model-center"
+import { displayModelEndpoint, resolveTranslationTextModel } from "../model-center"
 import { assertLlmEndpointUrlAllowed } from "../security"
 import { isSafeMeetingId } from "./meeting-paths"
 import { loadMeeting, readMeetingTranslations, writeMeetingTranslations, type SavedTranslation } from "./meeting-store"
@@ -33,11 +33,18 @@ export function validTranslationRequest(m: any): boolean {
     : only(...scope, "token"))
 }
 
-export function configuredTranslationReceiver() {
+export type TranslationReceiver = {
+  llm: LlmConfig
+  profileId: string | null
+  profileName: string | null
+  revision: string
+}
+
+export function configuredTranslationReceiver(): TranslationReceiver | null {
   const snapshot = getConfigSnapshot()
-  const resolved = resolveMeetingTextModel(snapshot)
+  const resolved = resolveTranslationTextModel(snapshot)
   if (!resolved || assertLlmEndpointUrlAllowed(resolved.llm.base_url)) return null
-  return { ...resolved, revision: snapshot.revision }
+  return { llm: resolved.llm, profileId: resolved.profileId, profileName: resolved.profileName, revision: snapshot.revision }
 }
 
 function segments(meetingId: string, dataDir?: string) {
@@ -80,7 +87,7 @@ export function createTranslationService(receiver = configuredTranslationReceive
         return reply("listed", { segments: rows, translations: saved })
       }
       const target = receiver()
-      if (!target) return error("model_missing", "请在模型与服务中配置会议文本模型")
+      if (!target) return error("model_missing", "请在模型与服务中配置翻译模型")
       const scope = hash(JSON.stringify([target, m.language, m.meeting_id ?? null, m.text ?? null, m.source_language ?? null]))
       if (m.type === "meeting.translation.prepare") {
         for (const [key, permit] of permits) if (permit.expires <= Date.now() && !permit.busy) revoke(key)

@@ -168,9 +168,9 @@ export function ModelCenterControls({ active, mode = "profiles", onFooterSave }:
       <ul style={styles.list}>{view.profiles.map(profile => <li key={profile.id} style={styles.group}>
         <strong>{profile.name}</strong>
         <p style={styles.note}>{profile.model_name} · {profile.base_url}</p>
-        <p style={styles.note}>{profile.has_key ? "已配置密钥" : "未配置密钥"}{view.chat_profile_id === profile.id ? " · 当前用于对话" : ""}{view.meeting_minutes_profile_id === profile.id ? " · 当前用于会议纪要" : ""}{view.meeting_visual_profile_id === profile.id ? " · 当前用于会议画面" : ""}</p>
+        <p style={styles.note}>{profile.has_key ? "已配置密钥" : "未配置密钥"}{view.chat_profile_id === profile.id ? " · 当前用于对话" : ""}{view.meeting_minutes_profile_id === profile.id ? " · 当前用于会议纪要" : ""}{view.meeting_visual_profile_id === profile.id ? " · 当前用于会议画面" : ""}{view.translation?.mode === "profile" && view.translation.profile_id === profile.id ? " · 当前用于翻译" : ""}</p>
         <button type="button" disabled={busy || !connected} onClick={() => setPending({ kind: "rename", profile_id: profile.id, name: profile.name })}>重命名</button>{" "}
-        <button type="button" disabled={busy || !connected || view.chat_profile_id === profile.id || view.meeting_minutes_profile_id === profile.id || view.meeting_visual_profile_id === profile.id} onClick={() => setPending({ kind: "remove", profile_id: profile.id })}>移除</button>
+        <button type="button" disabled={busy || !connected || view.chat_profile_id === profile.id || view.meeting_minutes_profile_id === profile.id || view.meeting_visual_profile_id === profile.id || (view.translation?.mode === "profile" && view.translation.profile_id === profile.id)} onClick={() => setPending({ kind: "remove", profile_id: profile.id })}>移除</button>
         {pending?.kind === "rename" && pending.profile_id === profile.id && <label style={styles.field}>新名称
           <input style={styles.input} maxLength={80} value={pending.name} onChange={e => setPending({ ...pending, name: e.target.value })} />
           <button type="button" disabled={busy || !pending.name.trim()} onClick={() => submit(pending)}>确认重命名</button>

@@ -17,7 +17,7 @@ const stopped = () => ({ ok: false, error: '本次请求已停止。' })
 
 function textTarget(receiver: typeof configuredTranslationReceiver): Target {
   const target = receiver()
-  if (!target) return { id: '', label: '文本模型未配置', unavailable: '请在模型与服务中配置工作台文本模型。' }
+  if (!target) return { id: '', label: '文本模型未配置', unavailable: '请在模型与服务中配置翻译模型。' }
   return { id: modelRecipient('mini-translate-text', target.llm),
     label: [target.profileName, displayModelEndpoint(target.llm.base_url), target.llm.model_name].filter(Boolean).join(' · ') }
 }
