@@ -107,6 +107,13 @@ export function McpPanel() {
     chrome.runtime.sendMessage({ type: "mcp.list" })
   }
 
+  // #230 切片 A：撤销**本连接**已授予的首次确认与整服信任。
+  // 只影响当前连接派生的会话；其他连接、其他会话的授权不动。
+  const handleRevokeConfirm = (name: string) => {
+    chrome.runtime.sendMessage({ type: "mcp.confirm.revoke", server: name })
+    chrome.runtime.sendMessage({ type: "mcp.list" })
+  }
+
   const modeLabels: Record<string, string> = { auto: "自动", all: "全部", manual: "按需" }
   const modeHints: Record<string, string> = {
     auto: "索引注入 system prompt，LLM 按需调用（无需勾选「当前」）",
@@ -186,6 +193,7 @@ export function McpPanel() {
             onEdit={() => handleEdit(server.name)}
             onDelete={() => handleDelete(server.name)}
             onMenuToggle={() => setMenuOpen(menuOpen === server.name ? null : server.name)}
+            onRevokeConfirm={() => handleRevokeConfirm(server.name)}
           />
         ))}
       </div>
@@ -210,6 +218,7 @@ interface ServerCardProps {
   onEdit: () => void
   onDelete: () => void
   onMenuToggle: () => void
+  onRevokeConfirm: () => void
 }
 
 function ServerCard(props: ServerCardProps) {
@@ -248,6 +257,16 @@ function ServerCard(props: ServerCardProps) {
           </div>
           <div style={styles.cardMeta}>
             {server.tools.length > 0 && <span>🛠 {server.tools.length} 工具</span>}
+            <button
+              style={styles.revokeBtn}
+              onClick={(e) => {
+                e.stopPropagation()
+                props.onRevokeConfirm()
+              }}
+              title="撤销本次连接已授予的首次确认与整服信任（只影响当前连接）"
+            >
+              撤销本会话授权
+            </button>
             {server.capabilities.resources && <span>📦 资源</span>}
             {server.capabilities.prompts && <span>💬 提示词</span>}
             {server.connection.restart_count > 0 && (
@@ -434,6 +453,15 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 3,
     background: tokens.accentSoft,
     color: tokens.accentText,
+  },
+  revokeBtn: {
+    border: `1px solid ${tokens.border}`,
+    background: "transparent",
+    color: tokens.textSecondary,
+    borderRadius: 4,
+    fontSize: 11,
+    padding: "1px 6px",
+    cursor: "pointer",
   },
   cardMeta: {
     display: "flex",

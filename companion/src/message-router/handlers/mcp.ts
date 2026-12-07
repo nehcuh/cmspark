@@ -6,6 +6,8 @@
 import { URL } from "url"
 import { CONFIG_CHANGE_EVENT, configEvents, getConfig, getConfigDir, replaceMcpServers, setMcpEnabled } from "../../config"
 import { getMcpManager } from "../../mcp"
+import { getMcpConfirmCache } from "../../mcp/confirm-cache"
+import { logger } from "../../logger"
 import type { McpServerConfig, McpServerMeta } from "../../mcp/types"
 import { hasPrototypePollutionKey } from "../../security/object-keys"
 import { isUnsafeLoaderEnvKey } from "../../user-env"
@@ -17,6 +19,11 @@ import type {
 export type DesktopMcpSaveAction = { action: "add" | "update"; name: string; server: McpServerConfig; enable_global: boolean }
 
 export type McpSession = {
+  /**
+   * #230 切片 A：当前**已认证连接**派生的 MCP 会话 id（由 ws/lifecycle 从连接取，
+   * 惰性——首次 MCP 工具执行时才创建）。撤销只能用它，请求不得指定会话。
+   */
+  getMcpSessionId?: () => string | undefined
   /** Private authenticated-native closures; never read from a wire payload. */
   desktopSave?: { confirm: (action: DesktopMcpSaveAction) => Promise<boolean>; current: () => boolean; stale: () => void }
   requestConfirmation?: (
@@ -264,8 +271,68 @@ export async function handleMcpFamily(
   rest: any,
   session: McpSession | undefined,
   threadManager: { get: (id: string) => any; update: (id: string, patch: any) => any },
+  /** lifecycle 从认证信息盖章的表面；撤销类方法不得来自浮窗。 */
+  surface?: string,
 ): Promise<any | null> {
   switch (type) {
+    case "mcp.confirm.revoke": {
+      // #230 切片 A（F-S-10 A1）：用户从可信表面撤销**本连接**已授予的 MCP 确认。
+      // 零信任约束：
+      //  - 会话只能由当前已认证连接派生；请求里出现 session / session_id 一律报错，
+      //    不做静默忽略，更不能清理别的会话。
+      //  - 不得调用跨会话清理（clearServer / clearSession / pruneStaleSessions）。
+      //  - 浮窗（summoner）不得撤销：lifecycle 的 SUMMONER_ALLOW 已挡住，这里再挡一层。
+      if (surface === "summoner") {
+        return { type: "error", error: "overlay cannot revoke MCP confirmations", error_code: "SUMMONER_ACL" }
+      }
+      if ("session" in rest || "session_id" in rest) {
+        return {
+          type: "error",
+          error: "session is derived from the authenticated connection and cannot be selected",
+          error_code: "SESSION_NOT_SELECTABLE",
+        }
+      }
+      const serverName = String(rest.server || "").trim()
+      if (!serverName) {
+        return { type: "error", error: "server is required", error_code: "MCP_SERVER_REQUIRED" }
+      }
+      const configured = getConfig().mcp?.servers?.[serverName]
+      if (!configured) {
+        return { type: "error", error: `MCP server ${serverName} is not configured`, error_code: "MCP_SERVER_NOT_FOUND" }
+      }
+      const sessionId = session?.getMcpSessionId?.()
+      if (!sessionId) {
+        return { type: "error", error: "no MCP session on this connection", error_code: "NO_MCP_SESSION" }
+      }
+      const toolName = typeof rest.tool === "string" && rest.tool.trim() ? rest.tool.trim() : null
+      const cache = getMcpConfirmCache()
+      if (toolName) {
+        // 现有更严语义：撤销单工具同时清掉该会话对该服务器的整服信任。
+        cache.revoke({
+          sessionId,
+          serverName,
+          toolName,
+          identity: getMcpManager().getAuthorizationIdentity(serverName),
+        })
+      } else {
+        cache.clearServerForSession(sessionId, serverName)
+      }
+      logger.info("mcp.confirm.revoked", {
+        server: serverName,
+        tool: toolName,
+        scope: toolName ? "tool" : "server",
+        session: sessionId,
+        session_scope: "current_connection",
+      })
+      // 回执不含会话 id：客户端不需要，也不该把它当成可复用的句柄。
+      return {
+        type: "mcp.confirm.revoked",
+        server: serverName,
+        tool: toolName,
+        session_scope: "current_connection",
+      }
+    }
+
     case "mcp.list": {
 
       // SEC: never ship env/headers secrets on the wire (config.updated already redacts)

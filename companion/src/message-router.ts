@@ -232,6 +232,11 @@ interface SessionCallbacks {
 
   /** #689 current originating socket/auth identity, not caller-controlled. */
   desktopPanelPeer?: object
+  /**
+   * #230 切片 A：当前**已认证连接**派生的 MCP 会话 id（惰性：首次 MCP 工具执行时才创建）。
+   * 撤销类方法只能用它，不得由请求指定会话。
+   */
+  getMcpSessionId?: () => string | undefined
   appsOwnerCurrent?: () => boolean
   sendToExtension: (data: any) => void
   executeTool: (toolCallId: string, toolName: string, params: any, signal?: AbortSignal, options?: { siteContextTabId?: number; siteContextRequireActive?: boolean }) => Promise<{ success: boolean; data?: any; error?: string }>
@@ -3226,9 +3231,11 @@ async function dispatchMessage(
     case "mcp.update":
     case "mcp.delete":
     case "mcp.toggle_server":
-    case "mcp.set_selection": {
+    case "mcp.set_selection":
+    case "mcp.confirm.revoke": {
       const { handleMcpFamily } = await import("./message-router/handlers/mcp")
-      return handleMcpFamily(type, rest, session, threadManager)
+      // stripCmsparkSurface 返回 unknown；只把字符串表面传下去。
+      return handleMcpFamily(type, rest, session, threadManager, typeof stampedSurface === "string" ? stampedSurface : undefined)
     }
 
 // --- Apps (App tab, WP2) — delegated to apps/handlers.ts so gate/fs deps
