@@ -26,7 +26,7 @@ import { classifyError } from "../security"
 import { toolChatErrorPayload } from "../ws/l1-actuator"
 import { logger } from "../logger"
 import { analyzeImage, formatVisionFallbackSubject, VisionRequestError } from "./vision-pipeline"
-import { isTransientLlmTransportError } from "./transport-error"
+import {isTransientLlmTransportError, isTimeoutFailure, isCancelFailure} from "./transport-error"
 import { decideSameToolFailure } from "./same-tool-guard"
 import { wrapUntrusted, truncateToolResultContent } from "./text-sanitize"
 import { ARCHIVED_TOOL_OUTCOMES_PREFIX } from "./history-notice"
@@ -1527,6 +1527,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   // Tool calling loop
   let round = 0
   let continuousFailures = 0
+  // #939: how many failures of the current streak were deadline / timeout
+  // endings. Only a streak made entirely of timeouts ends as `timeout`.
+  let timeoutFailures = 0
   let overflowRecoveryUsed = false
   let lengthRecoveryUsed = false
   let contentRiskRecoveryUsed = false
@@ -1834,6 +1837,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       // A completed stream ends the transport-failure streak. Tool success
       // resets it too, but a text-only round never reaches that line.
       continuousFailures = 0
+      timeoutFailures = 0
 
       const reportedLimit = classifyGenerationLimit(finishReason, {
         officialOpenAI,
@@ -2051,6 +2055,22 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       const pivotNotes: string[] = []
       let shouldStop = false
       let fleetCoordinationRequested = false
+
+      // #939: 同工具熔断的唯一终止出口。可恢复执行失败与工具反复自行取消都走这里，
+      // 保持 round-limit-exit 守卫要求的「只有一个无条件 circuit_breaker 赋值点」；
+      // 两种熔断原因都落 circuit_breaker，正常轮次退出仍是 round_limit，互不改判。
+      const stopSameToolLoop = (toolName: string, failCount: number, lastError: string | undefined, message: string) => {
+        logger.error("llm.recoverable_loop_detected", {
+          thread_id: threadId,
+          tool_name: toolName,
+          fail_count: failCount,
+          threshold: MAX_SAME_TOOL_RECOVERABLE_FAILURES,
+          last_error: lastError,
+        })
+        shouldStop = true
+        if (runStats) runStats.terminal = "circuit_breaker"
+        sendToExtension({ type: "chat.error", thread_id: threadId, error: message })
+      }
 
       for (const tc of assistantMsg) {
         // Inter-tool abort: keep completed rows, fill remaining as interrupted
@@ -2467,6 +2487,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             }
             // Reset failure counters on success
             continuousFailures = 0
+            timeoutFailures = 0
             recoverableFailureCounts.delete(toolName)
             locatorPivotIssued.delete(toolName)
             // Only navigate/set_tab_url on THIS tabId may thaw. create_tab must
@@ -2704,17 +2725,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
                 delivery: "trusted_system_turn",
               })
             } else if (sameToolDecision.action === "stop") {
-              logger.error("llm.recoverable_loop_detected", {
-                // #569: 这条日志是「某线程被熔断处死」的唯一直接证据 —— 之前没有 thread_id，
-                // 导致本次事故里最有诊断价值的一行反而无法归因。
-                thread_id: threadId,
-                tool_name: toolName,
-                fail_count: failCount,
-                threshold: MAX_SAME_TOOL_RECOVERABLE_FAILURES,
-                last_error: toolResult.error,
-              })
-              shouldStop = true
-              if (runStats) runStats.terminal = "circuit_breaker"
+              // #569: recoverable_loop_detected 是「某线程被熔断处死」的唯一直接证据，
+              // 之前没有 thread_id，导致本次事故里最有诊断价值的一行反而无法归因。
+              // #939: 终止副作用走唯一出口 stopSameToolLoop（见其定义处的守卫说明）。
               // #409-D: origin escalated + fallback lane also dead — append the
               // unlock guidance instead of a bare "防止无限循环" dead end.
               // #425: origin 升级后被熔断的常是 CDP 工具（wait_for/click/
@@ -2734,11 +2747,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
               const pivoted = locatorPivotIssued.has(toolName)
                 ? "已要求改读页面、滚动或搜索，仍在重复同一工具。"
                 : ""
-              sendToExtension({
-                type: "chat.error",
-                thread_id: threadId,
-                error: `工具 ${toolName} 连续 ${failCount} 次执行失败，已停止以防止无限循环。${pivoted}${unlockHint}最后错误: ${toolResult.error}`,
-              })
+              stopSameToolLoop(toolName, failCount, toolResult.error,
+                `工具 ${toolName} 连续 ${failCount} 次执行失败，已停止以防止无限循环。${pivoted}${unlockHint}最后错误: ${toolResult.error}`)
               break
             }
             }
@@ -2755,15 +2765,31 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             liveArchiveRead = response
           }
         } catch (e: any) {
-          // Propagate abort so the round-loop handler can fill interrupted ids
-          if (e.name === "AbortError" || signal?.aborted) throw e
+          // 整轮真的被取消（用户停止 / 父任务停止 / 被取代）才向上抛，交给 round-loop
+          // 填 interrupted。整轮取消只有一条通道：run signal。
+          if (signal?.aborted) throw e
 
-          logger.error("llm.tool_execution_exception", {
-            tool_call_id: tc.id,
-            tool_name: toolName,
-            error: (toolName === "terminal_tail_read" || toolName === "lcu_js" || toolName === "lcu_js_reset") ? "Sensitive tool invocation failed" : e.message || String(e),
-            stack: (toolName === "terminal_tail_read" || toolName === "lcu_js" || toolName === "lcu_js_reset") ? undefined : e.stack,
-          })
+          // #939：单个工具自行取消不是整轮取消。工具用自己的 signal 取消（真实
+          // fs.readFile + 独立 AbortController）或只带取消码（ABORT_ERR / ERR_CANCELED）
+          // 时，run signal 仍然有效——按可恢复工具结果交还同一轮：记失败行、把工具
+          // 结果推回 messages，模型会被再调用一次；不发 chat.error、不写终态、
+          // 不由我们重跑被取消的动作。显式停止与真正全轮取消仍按原语义终结整轮。
+          const singleToolCancel = isCancelFailure(e)
+          if (singleToolCancel) {
+            logger.warn("llm.tool_self_cancel", {
+              tool_call_id: tc.id,
+              tool_name: toolName,
+              thread_id: threadId,
+              round_signal_valid: true,
+            })
+          } else {
+            logger.error("llm.tool_execution_exception", {
+              tool_call_id: tc.id,
+              tool_name: toolName,
+              error: (toolName === "terminal_tail_read" || toolName === "lcu_js" || toolName === "lcu_js_reset") ? "Sensitive tool invocation failed" : e.message || String(e),
+              stack: (toolName === "terminal_tail_read" || toolName === "lcu_js" || toolName === "lcu_js_reset") ? undefined : e.stack,
+            })
+          }
           const result = { success: false, error: toolName === "terminal_tail_read"
             ? "Sensitive tool invocation failed" : e.message || String(e) }
           // Same supersede-filler race as the success path above: replace, not append.
@@ -2773,6 +2799,30 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           if (!attemptedReceiptWrite && !replaceInterruptedFillerIfPresent(threadManager, threadId, tc.id, exceptionRow, savedAssistantId)) {
             threadManager.addMessage(threadId, exceptionRow)
           }
+
+          if (singleToolCancel) {
+            // 同一工具反复自行取消仍按既有同工具熔断阈值收口，避免无界重试。
+            const selfCancelCount = (recoverableFailureCounts.get(toolName) || 0) + 1
+            recoverableFailureCounts.set(toolName, selfCancelCount)
+            if (selfCancelCount < MAX_SAME_TOOL_RECOVERABLE_FAILURES) {
+              sendToExtension({
+                type: "tool.result",
+                tool_call_id: tc.id,
+                thread_id: threadId,
+                tool_name: toolName,
+                result,
+              })
+              const serialized = JSON.stringify(projectCooperationToolResult(toolName, result))
+              const bounded = truncateToolResultContent(serialized)
+              toolResults.push({ role: "tool" as const, tool_call_id: tc.id, name: toolName,
+                content: wrapUntrusted(bounded, tc.id, toolName) })
+              continue
+            }
+            stopSameToolLoop(toolName, selfCancelCount, result.error,
+              `工具 ${toolName} 连续 ${selfCancelCount} 次自行取消，已停止以防止无限循环。`)
+            break
+          }
+
           sendToExtension({
             type: "chat.error",
             thread_id: threadId,
@@ -2834,10 +2884,14 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     } catch (e: any) {
       if (e.code === "FLEET_RESUME_CAP") {
         sendToExtension({ type: "chat.error", thread_id: threadId, error: e.message, error_code: "FLEET_RESUME_CAP" })
+        // Not a timeout: the model slot stayed full, so this run ended on a
+        // capacity condition whose pinned contract is `error`.
         runStats.terminal = "error"
         return
       }
-      if (e.name === "AbortError" || signal?.aborted) {
+      // #939: cancel identity is name OR code (ABORT_ERR / ERR_CANCELED), across the
+      // cause chain. A code-only cancel must not be retried into circuit_breaker.
+      if (isCancelFailure(e) || signal?.aborted) {
         // Reasoning-only abort must hit disk (empty assistantContent used to skip).
         // Do not change drainThreadOnSupersede — this catch is the flush site.
         if (
@@ -2970,6 +3024,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         continuous_failures: continuousFailures,
       })
 
+      // #939: only real deadlines count. isTimeoutFailure keeps cancel identity
+      // and structured permission codes ahead of any wording, so an EACCES whose
+      // path contains "timeout" cannot inflate timeoutFailures.
+      const failureIsTimeout = isTimeoutFailure(e)
       const transientTransport = isTransientLlmTransportError(errorMsg)
       // Transport flakes (Premature close / Connection error) retry the same
       // request. Toasting each one paints "⚠️ Premature close" on a run that
@@ -3051,6 +3109,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
 
       if (transientTransport) {
         continuousFailures++
+        if (failureIsTimeout) timeoutFailures++
         logger.warn("llm.recoverable_api_error", {
           error: errorMsg,
           continuous_failures: continuousFailures,
@@ -3066,7 +3125,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             thread_id: threadId,
             error: `模型连接中断（${errorMsg}），已连续失败 ${CONTINUOUS_FAILURE_LIMIT} 次并暂停。请重试。`,
           })
-          if (runStats) runStats.terminal = "circuit_breaker"
+          // #939: only a streak made entirely of deadline / timeout endings is
+          // a timeout; a mixed streak stays the continuous-failure breaker.
+          if (runStats) runStats.terminal = timeoutFailures >= continuousFailures ? "timeout" : "circuit_breaker"
           return
         }
         // Do not push "Please try a different approach" — the model then
@@ -3076,6 +3137,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       }
 
       continuousFailures++
+      if (failureIsTimeout) timeoutFailures++
       logger.warn("llm.recoverable_api_error", {
         error: errorMsg,
         continuous_failures: continuousFailures,
@@ -3091,7 +3153,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           thread_id: threadId,
           error: `连续 ${CONTINUOUS_FAILURE_LIMIT} 次失败，已暂停。请检查配置或手动介入。`,
         })
-        if (runStats) runStats.terminal = "circuit_breaker"
+        if (runStats) runStats.terminal = timeoutFailures >= continuousFailures ? "timeout" : "circuit_breaker"
         return
       }
 
@@ -3143,7 +3205,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     // 只在本函数自己没定过终值时兜底；措辞与 router 的判据对齐。
     // 抛回原异常 ⇒ router catch / 上层调用方行为一字不变。
     if (!runStats.terminal) {
-      runStats.terminal = runErr?.name === "AbortError" ? "aborted" : "error"
+      // #939: a deadline / timeout keeps its own terminal; an abort stays a cancel.
+      runStats.terminal = isCancelFailure(runErr) || signal?.aborted ? "aborted"
+        : isTimeoutFailure(runErr) ? "timeout" : "error"
     }
     throw runErr
   } finally {
@@ -3228,7 +3292,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       try {
         const current = threadManager.get(threadId)
         if (current?.last_run_execution_id === executionId && current.last_run_settled_execution_id !== executionId) {
-          if (!runStats.terminal) runStats.terminal = entryErr?.name === "AbortError" ? "aborted" : "error"
+          if (!runStats.terminal) runStats.terminal = isCancelFailure(entryErr) || signal?.aborted ? "aborted"
+            : isTimeoutFailure(entryErr) ? "timeout" : "error"
           threadManager.update(threadId, {
             last_run_terminal: runStats.terminal ?? "error",
             last_run_ended_at: new Date().toISOString(),
