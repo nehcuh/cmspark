@@ -50,6 +50,12 @@ export function HistoryPanel() {
   const [exportResult, setExportResult] = useState<{ eventId: string; result: HistoryExportResult; copied?: string } | null>(null)
   const [rangeExporting, setRangeExporting] = useState<HistoryExportFormat | null>(null)
   const [rangeResult, setRangeResult] = useState<{ result: HistoryRangeExportResult; copied?: string } | null>(null)
+  const [respondingConfirmId, setRespondingConfirmId] = useState<string | null>(null)
+  // 导出确认（tool_name = history.export）没有 thread_id，聊天流里的确认卡按线程过滤，
+  // 面板打开时没有任何可见表面——用户点导出只会等到 45 秒后端超时。这里就地给出可信表面。
+  const pendingExportConfirm = (state.pendingSecurityConfirmations ?? []).find(
+    request => request.tool_name === "history.export",
+  )
 
   const request = (next: HistoryFilters) => {
     dispatch({ type: "SET_HISTORY_READ", section: "operations", read: { status: "loading" } })
@@ -101,6 +107,27 @@ export function HistoryPanel() {
       setExportResult(current => current ? { ...current, copied: "复制失败，请手动选择文本" } : current)
     }
   }
+
+  const respondExportConfirm = (approved: boolean) => {
+    if (!pendingExportConfirm) return
+    const id = pendingExportConfirm.confirmation_id
+    if (respondingConfirmId === id) return
+    // 不乐观移除：等 companion 的 security.confirmation.resolved；本地只挡重复提交。
+    setRespondingConfirmId(id)
+    chrome.runtime.sendMessage({
+      type: "security.confirmation.response",
+      confirmation_id: id,
+      approved,
+      stop_thread: false,
+      add_to_whitelist: [],
+    }, () => {
+      if (chrome.runtime.lastError) setRespondingConfirmId(null)
+    })
+  }
+
+  useEffect(() => {
+    if (!pendingExportConfirm) setRespondingConfirmId(null)
+  }, [pendingExportConfirm?.confirmation_id])
 
   const copyRange = async (text: string) => {
     try {
@@ -197,6 +224,31 @@ export function HistoryPanel() {
           {rangeExporting === "markdown" ? "导出中…" : "导出时间范围 Markdown"}
         </button>
       </div>
+      {pendingExportConfirm && (
+        <div style={styles.confirmBox} role="group" aria-label="导出确认">
+          <div style={styles.confirmText}>
+            导出需要确认：导出内容只含诊断列（工具、结果、错误指纹与关联号），不含 params、result 与错误原文。
+          </div>
+          <div style={styles.exportBar}>
+            <button
+              type="button"
+              style={styles.button}
+              disabled={respondingConfirmId === pendingExportConfirm.confirmation_id}
+              onClick={() => respondExportConfirm(true)}
+            >
+              允许本次导出
+            </button>
+            <button
+              type="button"
+              style={styles.button}
+              disabled={respondingConfirmId === pendingExportConfirm.confirmation_id}
+              onClick={() => respondExportConfirm(false)}
+            >
+              拒绝
+            </button>
+          </div>
+        </div>
+      )}
       {rangeResult && (
         <div style={styles.exportBox}>
           {rangeResult.result.ok ? (
@@ -399,6 +451,8 @@ const styles = {
   evidence: { margin: "4px 0", padding: 4, background: tokens.bgMuted, borderRadius: 4 },
   evidenceTitle: { fontSize: 10, fontWeight: 600, color: tokens.textSecondary },
   exportBar: { display: "flex", gap: 6, margin: "4px 0" },
+  confirmBox: { margin: "4px 0", padding: 6, border: `1px solid ${tokens.warningBorder ?? tokens.border}`, borderRadius: 4, background: tokens.warningSoft ?? tokens.bgMuted },
+  confirmText: { fontSize: 11, color: tokens.text, marginBottom: 4 },
   exportBox: { margin: "4px 0" },
   pre: { maxHeight: 180, overflow: "auto" as const, fontSize: 10, fontFamily: tokens.fontMono, color: tokens.text, background: tokens.bgElevated, border: `1px solid ${tokens.border}`, borderRadius: 4, padding: 6, whiteSpace: "pre-wrap" as const },
 }

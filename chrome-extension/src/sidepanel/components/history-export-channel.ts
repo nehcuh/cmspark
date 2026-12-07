@@ -51,13 +51,13 @@ function startTimeout(ms: number, onTimeout: () => void): CancelTimer {
 export function requestHistoryExport(
   eventId: string,
   format: HistoryExportFormat,
-  timeoutMs = 8000,
+  timeoutMs = 60000,
 ): Promise<HistoryExportResult> {
   cancelHistoryExport()
   return new Promise(resolve => {
     const cancelTimer = startTimeout(timeoutMs, () => {
       if (pending?.eventId === eventId && pending.format === format) pending = null
-      resolve({ ok: false, error: "导出超时：没有收到事件包回执" })
+      resolve({ ok: false, error: "导出超时：没有收到事件包回执（确认未在 60 秒内完成）" })
     })
     pending = { eventId, format, resolve, cancelTimer }
   })
@@ -141,13 +141,13 @@ let pendingRange: PendingRange | null = null
 
 export function requestHistoryRangeExport(
   format: HistoryExportFormat,
-  timeoutMs = 15000,
+  timeoutMs = 60000,
 ): Promise<HistoryRangeExportResult> {
   cancelHistoryRangeExport()
   return new Promise(resolve => {
     const cancelTimer = startTimeout(timeoutMs, () => {
       if (pendingRange?.format === format) pendingRange = null
-      resolve({ ok: false, error: "导出超时：没有收到时间范围回执" })
+      resolve({ ok: false, error: "导出超时：没有收到时间范围回执（确认未在 60 秒内完成）" })
     })
     pendingRange = { format, resolve, cancelTimer }
   })
