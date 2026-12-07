@@ -20,6 +20,7 @@ type LocalSettingsDraft = Partial<Pick<AgentState, LocalSettingKey>>
 type ComputerDraft = { pythonMode?: "isolated" | "system"; downloadSource?: "auto" | "modelscope" | "hf-mirror" | "huggingface"; variant?: QwenVlVariant }
 type FooterControl = { dirty: boolean; busy: boolean; save: (known?: ModelCenterState) => void | Promise<boolean | ModelCenterState>; error?: string }
 import { Modal } from "./ui/Modal"
+import { isVisibleFocusTarget, restoreFocusReturn } from "../navigation/focus-return"
 import { connectionLabel, tokens } from "../ui/tokens"
 import { effortLevels, modelSpec, modelSuggestions, reasoningWireEffort, type ReasoningEffort } from "../utils/reasoning-effort"
 import { CHAT_OUTPUT_LIMIT_MAX, calculateChatOutputBudget, effectiveContextWindow, isChatOutputLimit } from "../utils/chat-output-policy"
@@ -477,6 +478,21 @@ export function SettingsSlideout() {
     selectSettingsPage(state.settingsFocusSection)
     dispatch({ type: "CLEAR_SETTINGS_FOCUS" })
   }, [settingsInteractive, state.settingsFocusSection, dispatch, selectSettingsPage])
+
+  const settingsWasOpen = useRef(false)
+  useEffect(() => {
+    const open = state.settingsOpen
+    const wasOpen = settingsWasOpen.current
+    settingsWasOpen.current = open
+    if (!wasOpen || open) return
+    const frame = requestAnimationFrame(() => {
+      if (restoreFocusReturn()) return
+      if (document.activeElement !== document.body && document.activeElement !== document.documentElement) return
+      const toggle = document.querySelector<HTMLElement>(".cm-navigation-toggle")
+      if (isVisibleFocusTarget(toggle)) toggle.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [state.settingsOpen])
 
   /**
    * Text / voice commands for configuring this extension (D2+ UX).
