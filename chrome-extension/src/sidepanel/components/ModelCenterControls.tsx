@@ -6,7 +6,14 @@ import { tokens } from "../ui/tokens"
 type ProfileForm = { name: string; base_url: string; model_name: string; api_key: string; protocol: "openai" | "anthropic" }
 const emptyForm: ProfileForm = { name: "", base_url: "", model_name: "", api_key: "", protocol: "openai" }
 
-export function ModelCenterControls({ active, mode = "profiles", onFooterSave }: { active: boolean; mode?: "profiles" | "meeting" | "visual"; onFooterSave?: (control: { dirty: boolean; busy: boolean; save: (known?: ModelCenterState) => Promise<boolean | ModelCenterState>; error?: string } | null) => void }) {
+export type ModelCenterSyncReceipt = { baseRevision: string; state: ModelCenterState }
+
+export function ModelCenterControls({ active, mode = "profiles", onFooterSave, onModelCenterSaved }: {
+  active: boolean
+  mode?: "profiles" | "meeting" | "visual"
+  onFooterSave?: (control: { dirty: boolean; busy: boolean; save: (known?: ModelCenterState) => Promise<boolean | ModelCenterState>; error?: string } | null) => void
+  onModelCenterSaved?: (receipt: ModelCenterSyncReceipt) => void
+}) {
   const { state } = useAgentStore()
   const connected = state.connectionState === "connected"
   const [snapshot, setSnapshot] = useState<ModelCenterState | null>(null)
@@ -22,6 +29,8 @@ export function ModelCenterControls({ active, mode = "profiles", onFooterSave }:
   const [selected, setSelected] = useState("")
   const request = useRef<AbortController | null>(null)
   const formRef = useRef<HTMLFormElement>(null)
+  const onModelCenterSavedRef = useRef(onModelCenterSaved)
+  onModelCenterSavedRef.current = onModelCenterSaved
   const formDirty = Object.keys(emptyForm).some(key => form[key as keyof ProfileForm] !== emptyForm[key as keyof ProfileForm])
   const run = useCallback(async (save?: { action: ModelCenterAction; config_revision: string }, known?: ModelCenterState) => {
     request.current?.abort()
@@ -30,6 +39,7 @@ export function ModelCenterControls({ active, mode = "profiles", onFooterSave }:
     setBusy(true); setError(""); setStatus("")
     try {
       let next: ModelCenterState
+      let saveBaseRevision: string | undefined
       if (save) {
         const original = snapshotRef.current?.model_center
         // A preceding translation save can advance that binding. Keep checking the
@@ -43,6 +53,7 @@ export function ModelCenterControls({ active, mode = "profiles", onFooterSave }:
           setSnapshot(latest)
           throw new Error("模型配置已在别处更改，请核对后重试。")
         }
+        saveBaseRevision = latest.config_revision
         next = await requestModelCenter(controller.signal, { action: save.action, config_revision: latest.config_revision })
       } else next = await requestModelCenter(controller.signal)
       if (controller.signal.aborted) return
@@ -50,6 +61,7 @@ export function ModelCenterControls({ active, mode = "profiles", onFooterSave }:
       setSnapshot(next)
       if (save || !pendingRef.current) setSelected((mode === "meeting" ? next.model_center.meeting_minutes_profile_id : mode === "visual" ? next.model_center.meeting_visual_profile_id : next.model_center.chat_profile_id) ?? "")
       if (save) {
+        if (saveBaseRevision) onModelCenterSavedRef.current?.({ baseRevision: saveBaseRevision, state: next })
         setPending(previous => previous === save.action ? null : previous)
         if (save.action.kind === "create") setForm(emptyForm)
         setStatus("已保存并核对配置。")

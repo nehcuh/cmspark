@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 import { useAgentStore } from "../store/agentStore"
-import { requestLocalTranslationModels, requestModelCenter, type ModelCenterAction, type ModelCenterState, type TranslationModelView } from "../utils/model-center"
+import { requestLocalTranslationModels, requestModelCenter, type ModelCenterAction, type ModelCenterState, type ModelProfile, type TranslationModelView } from "../utils/model-center"
+import type { ModelCenterSyncReceipt } from "./ModelCenterControls"
 import { tokens } from "../ui/tokens"
 
 type Draft =
@@ -31,9 +32,13 @@ function sameDraft(draft: Draft, saved: Draft): boolean {
   return draft.mode === "inherit"
 }
 
-function toAction(draft: Draft): ModelCenterAction | null {
+function toAction(draft: Draft, profiles: ModelProfile[]): ModelCenterAction | null {
   if (draft.mode === "inherit") return { kind: "set_translation", mode: "inherit" }
-  if (draft.mode === "profile") return draft.profile_id ? { kind: "set_translation", mode: "profile", profile_id: draft.profile_id } : null
+  if (draft.mode === "profile") {
+    return draft.profile_id && profiles.some(profile => profile.id === draft.profile_id)
+      ? { kind: "set_translation", mode: "profile", profile_id: draft.profile_id }
+      : null
+  }
   if (draft.mode === "local") {
     const base_url = draft.base_url.trim()
     const model_name = draft.model_name.trim()
@@ -49,15 +54,17 @@ function toAction(draft: Draft): ModelCenterAction | null {
 export type ConfigSaveReceipt = { baseRevision: string; appliedRevision: string }
 export type TranslationFooterControl = { dirty: boolean; busy: boolean; save: (receipt?: ConfigSaveReceipt) => Promise<ModelCenterState | false>; error?: string }
 
-export function TranslationModelControls({ active, onFooterSave }: {
+export function TranslationModelControls({ active, onFooterSave, syncedModelCenter }: {
   active: boolean
   onFooterSave?: (control: TranslationFooterControl | null) => void
+  syncedModelCenter?: ModelCenterSyncReceipt | null
 }) {
   const { state } = useAgentStore()
   const connected = state.connectionState === "connected"
   const [snapshot, setSnapshot] = useState<ModelCenterState | null>(null)
   const snapshotRef = useRef<ModelCenterState | null>(null)
   snapshotRef.current = snapshot
+  const baseRevisionRef = useRef<string | null>(null)
   const [draft, setDraft] = useState<Draft>({ mode: "inherit" })
   const [error, setError] = useState("")
   const [status, setStatus] = useState("")
@@ -73,24 +80,51 @@ export function TranslationModelControls({ active, onFooterSave }: {
   dirtyRef.current = dirty
   const localAddress = draft.mode === "local" ? draft.base_url.trim() : null
 
+  const updateDraft = (next: Draft) => {
+    setDraft(next)
+    setError("")
+    setStatus("")
+  }
+
   useEffect(() => {
     setDiscovery(null)
     return () => discoveryRequest.current?.abort()
   }, [localAddress, active, connected])
 
-  const run = useCallback(async (action?: ModelCenterAction, receipt?: ConfigSaveReceipt) => {
+  useEffect(() => {
+    if (!syncedModelCenter || !snapshotRef.current) return
+    const current = snapshotRef.current
+    const { baseRevision, state: next } = syncedModelCenter
+    if (next.config_revision === current.config_revision) return
+    const bindingsUnchanged =
+      JSON.stringify(current.model_center.translation) === JSON.stringify(next.model_center.translation) &&
+      current.model_center.chat_profile_id === next.model_center.chat_profile_id &&
+      current.model_center.meeting_minutes_profile_id === next.model_center.meeting_minutes_profile_id
+    const canAdvanceBaseline = baseRevisionRef.current === baseRevision && bindingsUnchanged
+    snapshotRef.current = next
+    setSnapshot(next)
+    if (!dirtyRef.current) {
+      baseRevisionRef.current = next.config_revision
+      setDraft(fromView(next.model_center.translation))
+    } else if (canAdvanceBaseline) {
+      baseRevisionRef.current = next.config_revision
+    }
+  }, [syncedModelCenter])
+
+  const run = useCallback(async (action?: ModelCenterAction, receipt?: ConfigSaveReceipt, options?: { preserveBaseline?: boolean }) => {
     request.current?.abort()
     const controller = new AbortController()
     request.current = controller
     setBusy(true); setError(""); setStatus("")
     try {
-      const base = snapshotRef.current?.config_revision
+      const base = baseRevisionRef.current ?? snapshotRef.current?.config_revision
       let next = await requestModelCenter(controller.signal)
       if (controller.signal.aborted) return
       if (action) {
         const followsOwnSave = receipt && receipt.baseRevision === base && receipt.appliedRevision === next.config_revision
         if (base !== next.config_revision && !followsOwnSave) {
           snapshotRef.current = next
+          baseRevisionRef.current = next.config_revision
           setSnapshot(next)
           throw new Error("模型配置已在别处更改，请核对后重试。")
         }
@@ -99,8 +133,15 @@ export function TranslationModelControls({ active, onFooterSave }: {
       if (controller.signal.aborted) return
       snapshotRef.current = next
       setSnapshot(next)
-      if (action || !dirtyRef.current) setDraft(fromView(next.model_center.translation))
-      else if (base !== next.config_revision) setStatus("配置已更新，已保留翻译草稿，请核对后保存。")
+      if (action || !dirtyRef.current) {
+        baseRevisionRef.current = next.config_revision
+        setDraft(fromView(next.model_center.translation))
+      } else if (!options?.preserveBaseline) {
+        baseRevisionRef.current = next.config_revision
+        if (base !== next.config_revision) setStatus("配置已更新，已保留翻译草稿，请核对后保存。")
+      } else if (base !== next.config_revision) {
+        setStatus("配置已在别处更新，已保留翻译草稿，请核对后刷新再保存。")
+      }
       if (action) setStatus("已保存并核对翻译模型。")
       return next
     } catch (cause) {
@@ -113,13 +154,21 @@ export function TranslationModelControls({ active, onFooterSave }: {
   useEffect(() => {
     if (!state.settingsOpen || !connected) {
       request.current?.abort()
-      if (!state.settingsOpen) setDraft(fromView(snapshotRef.current?.model_center.translation))
-    } else if (active && !dirtyRef.current && !request.current) void run()
+      if (!state.settingsOpen) {
+        setDraft(fromView(snapshotRef.current?.model_center.translation))
+        setError("")
+        setStatus("")
+        baseRevisionRef.current = snapshotRef.current?.config_revision ?? null
+      }
+    } else if (active && !request.current) {
+      void run(undefined, undefined, { preserveBaseline: dirtyRef.current })
+    }
   }, [active, connected, run, state.settingsOpen])
   useEffect(() => () => { request.current?.abort(); request.current = null }, [])
 
   const submit = async (receipt?: ConfigSaveReceipt): Promise<ModelCenterState | false> => {
-    const action = toAction(draft)
+    const profiles = snapshotRef.current?.model_center.profiles ?? []
+    const action = toAction(draft, profiles)
     if (!action || !connected || busy || !snapshotRef.current) {
       setError(draft.mode === "custom" ? "请填写模型名称、服务地址和密钥。" : draft.mode === "local" ? "请填写本机地址和模型名称。" : "请选择一个已保存的模型配置。")
       return false
@@ -149,11 +198,19 @@ export function TranslationModelControls({ active, onFooterSave }: {
     }
   }
 
+  const savedProfile = view?.translation?.mode === "profile"
+    ? view.profiles.find(profile => profile.id === view.translation?.profile_id)
+    : undefined
   const summary = view?.translation?.mode === "profile"
-    ? view.profiles.find(profile => profile.id === view.translation?.profile_id)?.name || "所选配置未就绪"
-    : view?.translation?.mode === "local" ? `本地模型 · ${view.translation.local?.model_name || "未命名"}`
-    : view?.translation?.mode === "custom" ? `其他模型 · ${view.translation.custom?.model_name || "未配置"}`
+    ? (savedProfile?.has_key ? savedProfile.name : "所选配置未就绪")
+    : view?.translation?.mode === "local"
+      ? (view.translation.local?.base_url && view.translation.local?.model_name ? `本地模型 · ${view.translation.local.model_name}` : "本地模型未就绪")
+    : view?.translation?.mode === "custom"
+      ? (view.translation.custom?.has_key && view.translation.custom.model_name ? `其他模型 · ${view.translation.custom.model_name}` : "其他模型未就绪")
     : "复用当前文本模型"
+  const selectedProfileId = draft.mode === "profile" && view?.profiles.some(profile => profile.id === draft.profile_id)
+    ? draft.profile_id
+    : ""
 
   return <div style={styles.root} data-model-center="translation">
     <p style={styles.note}>文字翻译、快速翻译和会议分段翻译使用这里的模型。截图里的「保留版式」仍把图片发给看图模型。</p>
@@ -168,10 +225,15 @@ export function TranslationModelControls({ active, onFooterSave }: {
       <label style={styles.field}>来源
         <select style={styles.input} value={draft.mode} onChange={event => {
           const mode = event.target.value
-          if (mode === "profile") setDraft({ mode: "profile", profile_id: view.translation?.profile_id || view.profiles[0]?.id || "" })
-          else if (mode === "local") setDraft({ mode: "local", base_url: view.translation?.local?.base_url || localDefault, model_name: view.translation?.local?.model_name || "" })
-          else if (mode === "custom") setDraft(view.translation?.custom ? { ...fromView(view.translation), mode: "custom" } as Draft : blankCustom())
-          else setDraft({ mode: "inherit" })
+          if (mode === "profile") {
+            const savedProfileId = view.translation?.mode === "profile" && view.profiles.some(profile => profile.id === view.translation?.profile_id)
+              ? view.translation.profile_id ?? ""
+              : ""
+            updateDraft({ mode: "profile", profile_id: savedProfileId })
+          }
+          else if (mode === "local") updateDraft({ mode: "local", base_url: view.translation?.local?.base_url || localDefault, model_name: view.translation?.local?.model_name || "" })
+          else if (mode === "custom") updateDraft(view.translation?.custom ? { ...fromView(view.translation), mode: "custom" } as Draft : blankCustom())
+          else updateDraft({ mode: "inherit" })
         }}>
           <option value="inherit">复用当前文本模型</option>
           <option value="profile">复用已保存的模型配置</option>
@@ -182,8 +244,8 @@ export function TranslationModelControls({ active, onFooterSave }: {
       {draft.mode === "inherit" && <p style={styles.note}>沿用会议纪要所用的文本模型。纪要没单独指定时，就是当前对话模型。更换后只影响之后的翻译。</p>}
       {draft.mode === "profile" && <>
         <label style={styles.field}>已保存的配置
-          <select style={styles.input} value={draft.profile_id} onChange={event => setDraft({ mode: "profile", profile_id: event.target.value })}>
-            {!view.profiles.length && <option value="">还没有可复用的配置</option>}
+          <select style={styles.input} value={selectedProfileId} onChange={event => updateDraft({ mode: "profile", profile_id: event.target.value })}>
+            <option value="">{view.profiles.length ? "请选择已保存的配置" : "还没有可复用的配置"}</option>
             {view.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} · {profile.model_name}</option>)}
           </select>
         </label>
@@ -191,10 +253,10 @@ export function TranslationModelControls({ active, onFooterSave }: {
       </>}
       {draft.mode === "local" && <>
         <label style={styles.field}>本机服务地址
-          <input style={styles.input} type="url" value={draft.base_url} onChange={event => setDraft({ ...draft, base_url: event.target.value })} placeholder={localDefault} />
+          <input style={styles.input} type="url" value={draft.base_url} onChange={event => updateDraft({ ...draft, base_url: event.target.value })} placeholder={localDefault} />
         </label>
         <label style={styles.field}>模型名称
-          <input style={styles.input} list="translation-local-models" value={draft.model_name} onChange={event => setDraft({ ...draft, model_name: event.target.value })} placeholder="qwen2.5:7b" />
+          <input style={styles.input} list="translation-local-models" value={draft.model_name} onChange={event => updateDraft({ ...draft, model_name: event.target.value })} placeholder="qwen2.5:7b" />
         </label>
         <datalist id="translation-local-models">{discovery?.models.map(name => <option key={name} value={name} />)}</datalist>
         <button type="button" onClick={() => void loadLocal()}>读取本机模型</button>
@@ -202,11 +264,11 @@ export function TranslationModelControls({ active, onFooterSave }: {
         <p style={styles.note}>只接受本机地址，例如 Ollama 或 LM Studio。密钥留在本机，不会写成云端密钥。</p>
       </>}
       {draft.mode === "custom" && <>
-        <label style={styles.field}>模型名称<input style={styles.input} maxLength={160} value={draft.model_name} onChange={event => setDraft({ ...draft, model_name: event.target.value })} /></label>
-        <label style={styles.field}>服务地址<input style={styles.input} type="url" placeholder="https://…" value={draft.base_url} onChange={event => setDraft({ ...draft, base_url: event.target.value })} /></label>
-        <label style={styles.field}>API Key<input style={styles.input} type="password" autoComplete="off" value={draft.api_key} onChange={event => setDraft({ ...draft, api_key: event.target.value })} /></label>
+        <label style={styles.field}>模型名称<input style={styles.input} maxLength={160} value={draft.model_name} onChange={event => updateDraft({ ...draft, model_name: event.target.value })} /></label>
+        <label style={styles.field}>服务地址<input style={styles.input} type="url" placeholder="https://…" value={draft.base_url} onChange={event => updateDraft({ ...draft, base_url: event.target.value })} /></label>
+        <label style={styles.field}>API Key<input style={styles.input} type="password" autoComplete="off" value={draft.api_key} onChange={event => updateDraft({ ...draft, api_key: event.target.value })} /></label>
         <label style={styles.field}>协议
-          <select style={styles.input} value={draft.protocol} onChange={event => setDraft({ ...draft, protocol: event.target.value === "anthropic" ? "anthropic" : "openai" })}>
+          <select style={styles.input} value={draft.protocol} onChange={event => updateDraft({ ...draft, protocol: event.target.value === "anthropic" ? "anthropic" : "openai" })}>
             <option value="openai">OpenAI 兼容</option>
             <option value="anthropic">Anthropic Messages</option>
           </select>

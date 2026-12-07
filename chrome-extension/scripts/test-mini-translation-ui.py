@@ -124,6 +124,86 @@ def verify(context, worker):
     runs = frames(worker, "translation_run")
     assert len(runs) == 4 and runs[-1]["text"] == "更正：Payment failed。"
     assert "image_base64" not in runs[-1] and "text" not in runs[1] and runs[1]["image_base64"]
+
+    # Issue 2: unavailable receiver hides destination copy in both layout and text modes.
+    worker.evaluate("self.unavailable = { text: true, layout: true }")
+    page.goto("about:blank")
+    page.goto(base + "translate_image#7096dcdf-c069-41db-acf3-538d7f003a71")
+    expect(page.get_by_role("alert")).to_contain_text("请先在「看图与截图」开启截图视觉分析")
+    expect(page.locator("p.mini-model")).to_have_count(0)
+    expect(submit).to_be_disabled()
+    page.goto(base + "translate")
+    expect(page.get_by_role("alert")).to_contain_text("请在模型与服务中配置翻译模型")
+    expect(page.locator("p.mini-model")).to_have_count(0)
+    expect(submit).to_be_disabled()
+    worker.evaluate("self.unavailable = { text: false, layout: false }")
+    button(page, "重新读取接收方").click()
+    expect(page.locator("p.mini-model")).to_have_text("仅将上方文字发送到 Fixture text")
+
+    # Issue 3: expired screenshot ticket guides re-capture and allows text-only manual translation
+    # with normal recipient verification and no image_base64.
+    worker.evaluate("self.claimError = '截图已领取或已过期，请重新框选'")
+    before_claims = len(frames(worker, "claim"))
+    before_ocrs = len(frames(worker, "ocr"))
+    before_runs = len(frames(worker, "translation_run"))
+    page.goto("about:blank")
+    page.goto(base + "translate_image#8096dcdf-c069-41db-acf3-538d7f003a72")
+    expect(page.get_by_role("alert")).to_contain_text("截图已领取或已过期，请重新框选")
+    expect(page.get_by_role("alert")).to_contain_text("回到浮球重新框选")
+    expect(page.get_by_role("alert")).to_contain_text("只译文字")
+    expect(page.locator("p.mini-model")).to_have_count(0)
+    expect(submit).to_be_disabled()
+    button(page, "只译文字").click()
+    expect(page.locator("p.mini-model")).to_have_text("仅将上方文字发送到 Fixture text")
+    manual = page.get_by_label("原文", exact=True)
+    manual.fill("Payment failed")
+    expect(submit).to_be_enabled()
+    # Recipient drift is still caught before sending text.
+    worker.evaluate("self.targetVersion = 2")
+    submit.click()
+    expect(page.get_by_role("alert").filter(has_text="接收模型或配置已变化")).to_be_visible()
+    expect(page.locator("p.mini-model")).to_have_text("仅将上方文字发送到 Fixture text:2")
+    # Re-submitting via Ctrl+Enter after recipient update succeeds without image_base64.
+    manual.press("Control+Enter")
+    expect(result).to_contain_text("支付失败")
+    new_runs = frames(worker, "translation_run")[before_runs:]
+    assert len(new_runs) == 2
+    assert all(frame["mode"] == "text" and "image_base64" not in frame for frame in new_runs)
+    assert new_runs[-1]["expected_target"] == "text:2" and new_runs[-1]["text"] == "Payment failed"
+    assert len(frames(worker, "claim")) == before_claims + 1
+    assert len(frames(worker, "ocr")) == before_ocrs
+
+    # Issue 5A: OCR failure avoids double punctuation and clears notice after manual edit.
+    worker.evaluate("self.claimError = ''; self.targetVersion = 1; self.ocrMode = 'fail'")
+    page.goto("about:blank")
+    page.goto(base + "translate_image#9096dcdf-c069-41db-acf3-538d7f003a73")
+    expect(page.get_by_role("img", name="框选的原图")).to_be_visible()
+    button(page, "只译文字").click()
+    ocr_status = page.get_by_role("status").filter(has_text="本机 OCR 不可用")
+    expect(ocr_status).to_be_visible()
+    assert "。。" not in ocr_status.inner_text()
+    expect(button(page, "重新识别")).to_be_visible()
+    page.get_by_label("识别原文", exact=True).fill("Payment failed")
+    expect(ocr_status).to_have_count(0)
+    submit.click()
+    expect(result).to_contain_text("支付失败")
+    expect(ocr_status).to_have_count(0)
+
+    # Issue 5B: whitespace-only OCR still shows 重新识别 and retries cleanly.
+    worker.evaluate("self.ocrMode = 'blank'")
+    before_retry_ocrs = len(frames(worker, "ocr"))
+    page.goto("about:blank")
+    page.goto(base + "translate_image#a096dcdf-c069-41db-acf3-538d7f003a74")
+    expect(page.get_by_role("img", name="框选的原图")).to_be_visible()
+    button(page, "只译文字").click()
+    expect(page.get_by_role("status").filter(has_text="未识别到文字")).to_be_visible()
+    expect(button(page, "重新识别")).to_be_visible()
+    expect(submit).to_be_disabled()
+    worker.evaluate("self.ocrMode = 'ok'")
+    button(page, "重新识别").click()
+    expect(page.get_by_label("识别原文", exact=True)).to_have_value("注意：Payment failed。")
+    expect(button(page, "重新识别")).to_have_count(0)
+    assert len(frames(worker, "ocr")) == before_retry_ocrs + 2
     assert not errors, errors
 
 
