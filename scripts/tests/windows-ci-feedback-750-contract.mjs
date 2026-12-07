@@ -154,9 +154,14 @@ function conservedBuildSteps794(steps) {
   assert.deepEqual(selected[0], expected, 'clean staged filesystem command and failure semantics are exact')
   const at = steps.indexOf(selected[0])
   assert.equal(steps[at - 1]?.name, 'Build companion', 'clean stage consumes the normal build')
-  assert.equal(steps[at + 1]?.name, 'Run companion tests', 'clean stage precedes the original tests')
+  const comparisonName = 'Hosted GitHub comparison acceptance (#464)'
+  const comparison = steps.filter(step => key(step) === comparisonName)
+  assert.equal(comparison.length, 1, 'exactly one hosted GitHub comparison acceptance')
+  assert.deepEqual(comparison[0], { name: comparisonName, run: 'node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs\nnode chrome-extension/scripts/accept-github-comparison-hosted.mjs\n' })
+  assert.equal(steps[at + 1], comparison[0], 'comparison acceptance follows the clean staged gate')
+  assert.equal(steps[at + 2]?.name, 'Run companion tests', 'comparison acceptance precedes the original tests')
   assert.ok(steps.findIndex(step => step.name === 'Install dependencies') < at - 1, 'locked dependencies precede the normal build')
-  return steps.filter(step => step !== selected[0])
+  return steps.filter(step => step !== selected[0] && step !== comparison[0])
 }
 
 // #806: admit only the exact cache control and keep all historic build gates.

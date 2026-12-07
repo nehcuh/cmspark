@@ -70,11 +70,6 @@ jobs:
         run: |
           cd companion && npm run build
 
-      - name: Hosted GitHub comparison acceptance (#464)
-        run: |
-          node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs
-          node chrome-extension/scripts/accept-github-comparison-hosted.mjs
-
       - name: Clean staged filesystem MCP closure (#796)
         timeout-minutes: 3
         run: |
@@ -84,6 +79,11 @@ jobs:
             LANG=C.UTF-8 LC_ALL=C.UTF-8 GITHUB_ACTIONS="${GITHUB_ACTIONS}" RUNNER_OS="${RUNNER_OS}" \
             CMSPARK_STAGED_FILESYSTEM_CI=1 "${NODE_BIN}" --max-old-space-size=3072 \
             --test --experimental-test-isolation=none scripts/tests/filesystem-staged-handshake-794.test.mjs
+
+      - name: Hosted GitHub comparison acceptance (#464)
+        run: |
+          node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs
+          node chrome-extension/scripts/accept-github-comparison-hosted.mjs
 
       - name: Run companion tests
         run: |
