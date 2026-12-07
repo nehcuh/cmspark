@@ -14,6 +14,7 @@ const originalDataDir = process.env.CMSPARK_DATA_DIR
 
 let config: typeof import("../src/config")
 let handle: typeof import("../src/message-router/handlers/mcp").handleMcpFamily
+let handleConfigFamily: typeof import("../src/message-router/handlers/config").handleConfigFamily
 let cache: McpConfirmCache
 let logger: typeof import("../src/logger").logger
 
@@ -21,6 +22,7 @@ before(async () => {
   process.env.CMSPARK_DATA_DIR = dataDir
   config = await import("../src/config")
   handle = (await import("../src/message-router/handlers/mcp")).handleMcpFamily
+  handleConfigFamily = (await import("../src/message-router/handlers/config")).handleConfigFamily
   cache = (await import("../src/mcp/confirm-cache")).getMcpConfirmCache()
   logger = (await import("../src/logger")).logger
 })
@@ -227,4 +229,20 @@ test("#230 A1 回执与审计只含归属信息，不含会话句柄与调用参
   const serialized = JSON.stringify(revoked[0].data)
   assert.equal(serialized.includes("do-not-log"), false, "审计不得含调用参数")
   assert.equal(serialized.includes("file:///etc/passwd"), false, "审计不得含资源 URI")
+})
+
+test("#230 切片 A：config.get 读回带 companion 来源，首次加载即可注水 mcp_enabled", async () => {
+  const current = config.getConfig()
+  const mcp = { servers: {}, ...current.mcp, enabled: true }
+  config.saveConfig({ ...current, mcp })
+  const reply = await handleConfigFamily("config.get", {}) as {
+    type: string
+    source?: string
+    config?: { mcp?: { enabled?: boolean } }
+  }
+  assert.equal(reply.type, "config.updated")
+  // 扩展只在 source === "companion" 时注水 companionConfig；读回缺这个来源时，面板把全局 MCP
+  // 显示成关闭并给正文加 pointer-events: none，「撤销本会话授权」点不中。
+  assert.equal(reply.source, "companion")
+  assert.equal(reply.config?.mcp?.enabled, true, "脱敏后的读回仍必须带 mcp.enabled")
 })

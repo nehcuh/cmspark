@@ -462,6 +462,9 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 11,
     padding: "1px 6px",
     cursor: "pointer",
+    // #230 切片 A：全局 MCP 关闭时正文容器是 pointer-events: none，撤销必须仍然点得中——
+    // 撤销只收回本连接已授予的授权，不启动任何 server，不需要先打开全局开关。
+    pointerEvents: "auto",
   },
   cardMeta: {
     display: "flex",

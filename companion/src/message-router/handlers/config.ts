@@ -98,10 +98,15 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
     }
     case "config.get": {
       // SoT: same redaction as config.updated broadcast (MCP env/headers + llm keys).
+      // #230 切片 A：读回同样是 companion 自己发出的权威快照，必须带 source: "companion"。
+      // 扩展只在 source === "companion" 时注水 companionConfig；缺了它，首次加载与关页重开
+      // 都读不到 mcp_enabled，面板把全局 MCP 显示成关闭并给正文加 pointer-events: none，
+      // 「撤销本会话授权」因此点不中（要靠点一次全局开关收到广播才恢复，等于用切换掩盖）。
       const snapshot = getConfigSnapshot()
       return {
         type: "config.updated",
         config: redactConfigForWire(snapshot.config),
+        source: "companion",
         config_revision: snapshot.revision,
       }
     }
