@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react"
 import { useAgentStore } from "../store/agentStore"
+import { issueModulesListId } from "../utils/modules-list-epoch"
 import {
   contextBarTabsForLevel,
   contextBarOverflowTabsForLevel,
@@ -101,7 +102,7 @@ export function loadPanelData(
   }
   if (id === "packs") {
     chrome.runtime.sendMessage({ type: "pack.list" })
-    chrome.runtime.sendMessage({ type: "modules.list" })
+    chrome.runtime.sendMessage({ type: "modules.list", id: issueModulesListId() })
   }
   if (id === "mcp") {
     chrome.runtime.sendMessage({ type: "mcp.list" })
