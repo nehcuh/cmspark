@@ -9,10 +9,9 @@
 //   - delete of active model while engine=local → force sttEngine browser
 //   - download completion auto-activates localModelId when configured active
 //     model is not ready (never touches sttEngine)
-//   - get_state auto-corrects a stale localModelId when engine=local and other
-//     ready models exist (priority: medium → small → large-v3-turbo); the
-//     user's explicit choice is stashed in localModelAutoCorrectedFrom and
-//     restored once that model becomes ready (never silently lost)
+//   - get_state does not replace localModelId when the selected model is
+//     absent (#884). A previous localModelAutoCorrectedFrom is restored only
+//     once that model is ready again.
 //   - set_prefs persists autoFallbackToBrowser / modelDownloadEndpoint
 //     (endpoint fail-closed: valid https origin only)
 //
@@ -198,9 +197,6 @@ function probeModel(
   return probe(modelId, deps.rootDir)
 }
 
-/** Active-model auto-selection priority (mirrors resolveSummonerSttModelId). */
-const AUTO_ACTIVE_PRIORITY: WhisperModelId[] = ["medium", "small", "large-v3-turbo"]
-
 /**
  * A1: after a model reaches ready, point localModelId at it when the configured
  * active model is not ready (or unset). Never touches sttEngine — engine stays
@@ -234,39 +230,21 @@ function maybeAutoActivateModel(modelId: WhisperModelId, deps: VoiceModelHandler
 }
 
 /**
- * A2: engine=local but the configured active model is not ready while other
- * ready models exist → persist the correction (AUTO_ACTIVE_PRIORITY order).
- * Never touches sttEngine; no ready model → leave config untouched (gates/UI
- * surface model_missing). The configured localModelId is stashed in
- * localModelAutoCorrectedFrom so a later download restores it (see
- * maybeAutoActivateModel); an existing stash is never overwritten. Note: after
- * config load the factory default "medium" is indistinguishable from an
- * explicit choice, so a default may be stashed too — restoring it just returns
- * to the recommended model (harmless).
- * Self-heals: a stashed model that is ready again is restored here directly.
+ * #884: reading state must not replace the user's localModelId. A missing
+ * model stays selected across reopen and a later re-download. The only write
+ * is healing an older build that already stashed the choice in
+ * localModelAutoCorrectedFrom: once that model is ready, put it back.
+ * Never touches sttEngine. Absent stash, or a stash that is not ready → no write.
  */
 function autoCorrectActiveLocalModel(deps: VoiceModelHandlerDeps): void {
   try {
     const cfg = getConfig().voice
     if (cfg?.sttEngine !== "local") return
     const stashed = cfg.localModelAutoCorrectedFrom
-    if (stashed && probeModel(deps, stashed).status === "ready") {
-      setVoiceFields({ localModelId: stashed, localModelAutoCorrectedFrom: undefined })
-      logger.info("voice.model.get_state.auto_correct_restored", { restored: stashed })
-      return
-    }
-    const activeId = (cfg.localModelId ?? RECOMMENDED_WHISPER_MODEL) as WhisperModelId
-    if (probeModel(deps, activeId).status === "ready") return
-    const ready = readyList(deps)
-    if (ready.length === 0) return
-    const next = AUTO_ACTIVE_PRIORITY.find((id) => ready.includes(id)) ?? ready[0]!
-    const explicit = cfg.localModelId
-    setVoiceFields({
-      localModelId: next,
-      // Do not overwrite an existing stash — it holds the original choice.
-      ...(explicit && !stashed ? { localModelAutoCorrectedFrom: explicit } : {}),
-    })
-    logger.info("voice.model.get_state.auto_corrected_active", { from: activeId, to: next })
+    if (!stashed || !isWhisperModelId(stashed)) return
+    if (probeModel(deps, stashed).status !== "ready") return
+    setVoiceFields({ localModelId: stashed, localModelAutoCorrectedFrom: undefined })
+    logger.info("voice.model.get_state.auto_correct_restored", { restored: stashed })
   } catch (err) {
     logger.warn("voice.model.get_state.auto_correct_failed", {
       error: err instanceof Error ? err.message : String(err),
@@ -474,8 +452,8 @@ export async function handleVoiceModelMessage(
 
   switch (type) {
     case "voice.model.get_state": {
-      // A2: engine=local + active model not ready + other ready models →
-      // persist localModelId correction before assembling the payload.
+      // #884: do not persist a different localModelId. Only restore a stash
+      // whose model is ready again.
       autoCorrectActiveLocalModel(deps)
       const state = await statePayload(deps)
       return attachLastDownloadError(state)
@@ -900,9 +878,8 @@ export async function handleVoiceModelMessage(
 
       const cfg = getConfig().voice
       // Restore-first (same rule as maybeAutoActivateModel): if a stashed
-      // preference is ready now, enabling local returns to it directly —
-      // otherwise the first get_state after enabling would visibly switch
-      // models right after the user turned local on.
+      // preference is ready now, enabling local returns to it directly.
+      // get_state itself no longer substitutes another model (#884).
       const stashedForEngine = cfg?.localModelAutoCorrectedFrom
       if (
         stashedForEngine &&

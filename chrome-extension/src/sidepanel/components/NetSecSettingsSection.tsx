@@ -1,9 +1,10 @@
 // NetSec allowlist + per-thread task auth — lives in Settings (not 场景 panel).
 // Product: docs/superpowers/specs/2026-07-31-mission-pack-ux-redesign.md scheme T
 
-import { useEffect, useState, type CSSProperties } from "react"
+import { useEffect, useRef, useState, type CSSProperties } from "react"
 import { useAgentStore } from "../store/agentStore"
 import { tokens } from "../ui/tokens"
+import { issueModulesListId, modulesListGeneration } from "../utils/modules-list-epoch"
 
 type ModuleStateView = {
   available?: boolean
@@ -31,6 +32,7 @@ export function NetSecSettingsSection() {
   const [newTarget, setNewTarget] = useState("")
   const [selectedAuth, setSelectedAuth] = useState<Set<string>>(new Set())
   const [authorizeAlso, setAuthorizeAlso] = useState(true)
+  const appliedList = useRef(0)
 
   const activeThread = (state.threads || []).find((t: any) => t.id === state.activeThreadId)
   const threadAuth = (activeThread as any)?.netsec_task_auth as
@@ -49,18 +51,23 @@ export function NetSecSettingsSection() {
   }
 
   const refresh = () => {
-    chrome.runtime.sendMessage({ type: "modules.list" })
+    chrome.runtime.sendMessage({ type: "modules.list", id: issueModulesListId() })
   }
 
   useEffect(() => {
     refresh()
     const handler = (msg: any) => {
-      if (msg?.type === "modules.list" || msg?.type === "modules.updated") {
+      if (msg?.type === "modules.list") {
+        const generation = modulesListGeneration(msg.id)
+        if (generation == null || generation <= appliedList.current) return
+        appliedList.current = generation
         if (msg.modules) setModules(msg.modules)
-        if (msg.type === "modules.updated") {
-          setBusy(null)
-          if (msg.module?.target_allowlist) flash("允许扫描的目标已更新", 2000)
-        }
+        return
+      }
+      if (msg?.type === "modules.updated") {
+        if (msg.modules) setModules(msg.modules)
+        setBusy(null)
+        if (msg.module?.target_allowlist) flash("允许扫描的目标已更新", 2000)
       }
       if (msg?.type === "netsec.authorized" && msg.thread?.id) {
         dispatch({ type: "UPSERT_THREAD", thread: msg.thread })

@@ -17,6 +17,7 @@ import { useNavigationStartup } from "../navigation/useNavigationStartup"
 import { residentMinWidth, type NavigationSurface } from "../navigation/navigation-mode"
 import { projectCopy } from "../navigation/project-copy"
 import { PROJECT_FILTER_ALL, PROJECT_FILTER_OUTSIDE, threadMatchesProjectFilter } from "../navigation/project-list-model"
+import { rememberFocusReturn } from "../navigation/focus-return"
 import { toolGroups } from "../navigation/tool-groups"
 import type { CapabilityLevel } from "../types"
 import { PersonalWorkspace, WORKSPACE_DESTINATIONS, type WorkspaceDestination } from "./personal-workspace/PersonalWorkspace"
@@ -251,7 +252,7 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
       {openingError && <p role="alert" className="cm-personal-fieldnote">{openingError}</p>}
       {!header && <nav className="cm-personal-mobile-nav" aria-label="工作中心页面">
         {WORKSPACE_DESTINATIONS.map(item => <button type="button" key={item.id} aria-current={visibleView === item.id ? "page" : undefined} onClick={() => navigate(item.id)}>{item.label}</button>)}
-        <button type="button" disabled={state.pendingSecurityConfirmations.length > 0 || !!state.computerTask && ["running", "paused"].includes(state.computerTask.status)} onClick={() => { navigate("chat"); dispatch({ type: "SET_SETTINGS_OPEN", open: true }) }}>设置</button>
+        <button type="button" disabled={state.pendingSecurityConfirmations.length > 0 || !!state.computerTask && ["running", "paused"].includes(state.computerTask.status)} onClick={event => { rememberFocusReturn(event.currentTarget, null); navigate("chat"); dispatch({ type: "SET_SETTINGS_OPEN", open: true }) }}>设置</button>
       </nav>}
       {screenCaptureActive && visibleView !== "recording" && <div className="cm-personal-banner" role="status"><span>正在仅画面录屏</span><button className="cm-p-link" type="button" onClick={() => navigate("recording")}>返回仅画面录屏</button></div>}
       {full && !["chat", "meeting", "transcribe"].includes(visibleView) && state.meetingCaptureActive && <div className="cm-personal-banner" role="status"><span>会议录制中</span><button className="cm-p-link" type="button" onClick={() => navigate("meeting")}>返回会议</button></div>}
@@ -367,6 +368,6 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     </section>
     {compact && resources}
     {sessionDetails}
-    <button type="button" className="cm-nav-item cm-nav-settings" onClick={() => { onView("chat"); closePanel(); dispatch({ type: "SET_SETTINGS_OPEN", open: true }); onNavigate() }}><IconSettings size={16} />设置</button>
+    <button type="button" className="cm-nav-item cm-nav-settings" onClick={event => { rememberFocusReturn(event.currentTarget, document.querySelector<HTMLElement>(".cm-navigation-toggle")); onView("chat"); closePanel(); dispatch({ type: "SET_SETTINGS_OPEN", open: true }); onNavigate() }}><IconSettings size={16} />设置</button>
   </nav>
 }

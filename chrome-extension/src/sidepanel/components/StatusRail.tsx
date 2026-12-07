@@ -1,4 +1,5 @@
 import { openWorkbench } from "../navigation/open-workbench"
+import { rememberFocusReturn } from "../navigation/focus-return"
 // StatusRail — Zone A (UIUX v2 PR1)
 // Compact new conversation · connection · thread switcher · ⋯ menu
 
@@ -529,7 +530,8 @@ export function StatusRail({
               type="button"
               role="menuitem"
               style={railStyles.menuItem}
-              onClick={() => {
+              onClick={event => {
+                rememberFocusReturn(event.currentTarget, menuRef.current?.querySelector<HTMLElement>('button[aria-haspopup="menu"]') ?? null)
                 closeMenu()
                 dispatch({
                   type: "OPEN_SETTINGS_SECTION",
@@ -544,7 +546,8 @@ export function StatusRail({
               type="button"
               role="menuitem"
               style={railStyles.menuItem}
-              onClick={() => {
+              onClick={event => {
+                rememberFocusReturn(event.currentTarget, menuRef.current?.querySelector<HTMLElement>('button[aria-haspopup="menu"]') ?? null)
                 closeMenu()
                 dispatch({ type: "OPEN_SETTINGS_SECTION", section: "secrets" })
               }}

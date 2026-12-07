@@ -28,7 +28,16 @@ import {
   WhisperDownloadError,
 } from "./whisper-download"
 
-/** Single pinned speaker-embedding model (#260). Anonymous clustering only. */
+/**
+ * Single pinned speaker-embedding model (#260). Anonymous clustering only.
+ *
+ * The sherpa-onnx release tag `speaker-recongition-models` is mutable. On
+ * 2026-11-19 the asset was replaced (GitHub asset 766771577). The new bytes
+ * differ from the 2026-09 pin only in ModelProto.producer_version
+ * ("2.4.1" → "2.14.1"); every byte after that field is identical, so the
+ * graph and weights are unchanged. The manifest sha256/size stay the
+ * integrity check and are the immutable content pin for the official URL.
+ */
 export const DIARIZE_MODEL_ID = "3dspeaker_speech_eres2net_sv_en_voxceleb_16k"
 
 export type DiarizeModelDownloadProgress = {
