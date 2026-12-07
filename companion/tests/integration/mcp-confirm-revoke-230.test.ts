@@ -27,10 +27,12 @@ const threadManager = { get: (_id: string) => undefined, update: (_id: string, _
 let server: Server | undefined
 let client: McpClient | undefined
 let confirms = 0
+let toolCalls = 0
 
 /** 先写配置再注入内存客户端：本文件不 import ws/lifecycle，所以不会触发 MCP 重连。 */
 async function setup(opts: { trustLevel: "manual" | "first-use" | "trusted"; cruise?: boolean }): Promise<void> {
   confirms = 0
+  toolCalls = 0
   const cruise = opts.cruise === true
   saveConfig({
     security: {
@@ -47,9 +49,10 @@ async function setup(opts: { trustLevel: "manual" | "first-use" | "trusted"; cru
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [{ name: "read_file", inputSchema: { type: "object", properties: {} } }],
   }))
-  server.setRequestHandler(CallToolRequestSchema, async (req: { params?: { name?: string } }) => ({
-    content: [{ type: "text", text: `ok:${req.params?.name}` }],
-  }))
+  server.setRequestHandler(CallToolRequestSchema, async (req: { params?: { name?: string } }) => {
+    toolCalls++
+    return { content: [{ type: "text", text: `ok:${req.params?.name}` }] }
+  })
   server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [{ name: "owned", uri: "owned:resource" }] }))
   server.setRequestHandler(ReadResourceRequestSchema, async () => ({ contents: [{ uri: "owned:resource", text: "owned body" }] }))
 
@@ -134,6 +137,26 @@ test("#230 A1 撤销后同一连接重新弹确认，别的会话不受影响（
     assert.equal(confirms, 3, "撤销后必须重新确认")
     assert.equal((await call("sess-B", "/tmp/e")).success, true)
     assert.equal(confirms, 3, "别的会话不得受影响")
+  } finally {
+    await teardown()
+  }
+})
+
+test("#230 不变量：确认通道失败 → Security Block、零执行、零缓存", async () => {
+  await setup({ trustLevel: "first-use" })
+  try {
+    // 连接已关闭：resolveMcpConfirmTarget 返回错误，dispatch 必须在执行前停下。
+    const closedWs = { readyState: 3, send() {} } as never
+    const blocked = await executeMcpTool(TOOL, { path: "/tmp/a" }, "sess-A", closedWs, Date.now())
+    assert.equal(blocked.success, false)
+    assert.match(blocked.error ?? "", /^Security Block:/)
+    assert.equal(confirms, 0, "通道失败不得进入确认请求")
+    assert.equal(toolCalls, 0, "通道失败必须零执行")
+
+    // 零缓存：换成可用连接后仍然必须确认。
+    const ok = await executeMcpTool(TOOL, { path: "/tmp/b" }, "sess-A", fakeWs, Date.now())
+    assert.equal(ok.success, true, ok.error)
+    assert.equal(confirms, 1, "通道失败不得写缓存")
   } finally {
     await teardown()
   }
