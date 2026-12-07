@@ -48,19 +48,20 @@ test("window diagnostics keep only fixed compiler and phase tokens", () => {
       alive: "yes",
       exitCode: 99999,
       ready: "CONTENT_RENDERED",
+      readyMark: "C:\\Owned\\ready.json",
       phase: "CMspark Activity title",
     },
   })
-  assert.deepEqual(leaked.window, { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, phase: null })
+  assert.deepEqual(leaked.window, { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, readyMark: null, phase: null })
   assert.equal(JSON.stringify(leaked.window).includes("Owned"), false)
   assert.equal(JSON.stringify(leaked.window).includes("title"), false)
   const classified = projectReceipt({
     stage: "WINDOW",
     windowReady: false,
-    window: { compiler: "COMPILE", spawned: false, alive: false, exitCode: 1, ready: false, phase: "SETUP" },
+    window: { compiler: "COMPILE", spawned: false, alive: false, exitCode: 1, ready: false, readyMark: "ABSENT", phase: "SETUP" },
   })
   assert.equal(classified.passed, false)
-  assert.deepEqual(classified.window, { compiler: "COMPILE", spawned: false, alive: false, exitCode: 1, ready: false, phase: "SETUP" })
+  assert.deepEqual(classified.window, { compiler: "COMPILE", spawned: false, alive: false, exitCode: 1, ready: false, readyMark: "ABSENT", phase: "SETUP" })
 })
 
 test("browser diagnostics keep only fixed process markers", () => {

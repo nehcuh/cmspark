@@ -44,6 +44,7 @@ function projectWindow(value = {}) {
     alive: source.alive === true ? true : source.alive === false ? false : null,
     exitCode: Number.isInteger(source.exitCode) && source.exitCode >= 0 && source.exitCode <= 255 ? source.exitCode : null,
     ready: source.ready === true,
+    readyMark: ["ABSENT", "PARSE", "PID", "MATCH"].includes(source.readyMark) ? source.readyMark : null,
     phase: PHASES.includes(source.phase) ? source.phase : null,
   }
 }

@@ -35,7 +35,7 @@ const facts = {
   model: { vision: 0, tool: 0, idle: 0 },
   codes: [],
   detail: "",
-  window: { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, phase: null },
+  window: { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, readyMark: null, phase: null },
   browser: { spawned: false, alive: null, exitCode: null, portReady: false },
 }
 const children = new Set()
@@ -74,6 +74,15 @@ function noteWindow(child, dir, ready) {
   facts.window.exitCode = Number.isInteger(child.exitCode) && child.exitCode >= 0 && child.exitCode <= 255 ? child.exitCode : null
   facts.window.phase = phase
   facts.window.ready = ready === true
+}
+function readReady(dir) {
+  let text
+  try { text = fs.readFileSync(path.join(dir, "ready.json"), "utf8") }
+  catch (error) { return { state: error && error.code === "ENOENT" ? "ABSENT" : "PARSE", parsed: null } }
+  try {
+    const parsed = JSON.parse(text)
+    return parsed && typeof parsed === "object" ? { state: "PRESENT", parsed } : { state: "PARSE", parsed: null }
+  } catch { return { state: "PARSE", parsed: null } }
 }
 const BROWSER_ENV_KEYS = ["USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "LANG", "HOME", "LOGONSERVER", "SYSTEMDRIVE", "USERDOMAIN", "USERNAME"]
 function browserEnv(base) {
@@ -420,9 +429,12 @@ async function main() {
   drain(windowChild.stderr, true)
   const ready = await poll(() => {
     noteWindow(windowChild, windowDir, false)
-    try { return JSON.parse(fs.readFileSync(path.join(windowDir, "ready.json"), "utf8")) } catch { return null }
+    const looked = readReady(windowDir)
+    return looked.state === "PRESENT" ? looked.parsed : null
   }, 15000)
+  const looked = readReady(windowDir)
   const matched = !!(ready && ready.pid === windowChild.pid)
+  facts.window.readyMark = matched ? "MATCH" : looked.state === "PRESENT" ? "PID" : looked.state
   noteWindow(windowChild, windowDir, matched)
   if (!matched) fail("WINDOW_BUILD")
   facts.windowReady = true
