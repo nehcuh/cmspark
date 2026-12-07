@@ -23,8 +23,9 @@ export function isVisibleFocusTarget(element: HTMLElement | null): element is HT
 
 export function composerFocusTarget(): HTMLElement | null {
   const fields = document.querySelectorAll<HTMLElement>(".cm-composer-dock textarea")
-  for (const field of fields) {
-    if (isVisibleFocusTarget(field)) return field
+  for (let index = 0; index < fields.length; index += 1) {
+    const field = fields[index]
+    if (field && isVisibleFocusTarget(field)) return field
   }
   return null
 }
