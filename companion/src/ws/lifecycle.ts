@@ -1341,16 +1341,25 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
         // HistoryStore.record (item 3 part 1) already removed cookie values +
         // evaluate code from the DB, but the metadata is still sensitive enough
         // to warrant an explicit approval.
-        if (msg.type === "history.export") {
+        // #944: 只有「导出」需要确认。`history.failure_events` 的列表查询（无 event_id）
+        // 是面板读取，和早已不设闸的 history.query 同级——同一批行、同一套脱敏，
+        // 给它加确认既不增加保护（history.query 已可读同一批行），又让面板每次筛选都卡在
+        // 「读取中」。单事件导出（带 event_id）仍走确认。
+        const isFailureEventsExport =
+          msg.type === "history.failure_events" &&
+          typeof msg.event_id === "string" &&
+          msg.event_id.length > 0
+        if (msg.type === "history.export" || isFailureEventsExport) {
           if (ws.readyState !== WebSocket.OPEN) {
             ws.send(JSON.stringify({
-              type: "history.exported",
-              data: [],
+              type: msg.type === "history.export" ? "history.exported" : "history.failure_events",
+              ...(msg.type === "history.export" ? { data: [] } : { events: [] }),
               error: "WebSocket not connected; cannot request export confirmation.",
             }))
             return
           }
           logger.warn("history.export.confirmation.requested", {
+            type: msg.type,
             thread_id: msg.thread_id,
             from: msg.from,
             to: msg.to,
@@ -1360,7 +1369,7 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
             {
               toolName: "history.export",
               dangerousApis: [],
-              code: `export(${JSON.stringify({ thread_id: msg.thread_id, from: msg.from, to: msg.to })})`,
+              code: `export(${JSON.stringify({ type: msg.type, thread_id: msg.thread_id, from: msg.from, to: msg.to, event_id: msg.event_id })})`,
             },
             { originWs: ws },
           )
@@ -1368,8 +1377,8 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
             const reason = decision.reason === "approved" ? "unavailable" : decision.reason
             logger.warn("history.export.confirmation.denied", { reason })
             ws.send(JSON.stringify({
-              type: "history.exported",
-              data: [],
+              type: msg.type === "history.export" ? "history.exported" : "history.failure_events",
+              ...(msg.type === "history.export" ? { data: [] } : { events: [] }),
               error: `History export was ${reason === "denied" ? "denied by user" : reason}.`,
             }))
             return

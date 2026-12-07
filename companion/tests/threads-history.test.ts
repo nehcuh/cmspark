@@ -543,13 +543,13 @@ describe("HistoryStore - Normal Paths", () => {
     assert.notEqual(offset[0].tool_name, limited[0].tool_name)
   })
 
-  test("exportJSON returns all matching records without limit", async () => {
+  test("exportOperations returns all matching records without limit", async () => {
     const store = new HistoryStore()
     await store.waitReady()
     for (let i = 0; i < 5; i++) {
       await store.record({ thread_id: "thread-6", tool_name: `tool_${i}`, params: "{}", result_summary: "", error: null, success: 1, duration_ms: 0, created_at: new Date().toISOString() })
     }
-    const exported = await store.exportJSON({ thread_id: "thread-6" })
+    const exported = await store.exportOperations({ thread_id: "thread-6" })
     assert.equal(exported.length, 5)
   })
 
@@ -622,14 +622,14 @@ describe("HistoryStore - Abnormal/Boundary Paths", () => {
     }
   })
 
-  test("exportJSON with date range filters correctly", async () => {
+  test("exportOperations with date range filters correctly", async () => {
     const store = new HistoryStore()
     await store.waitReady()
     const oldDate = "2020-01-01T00:00:00.000Z"
     const newDate = "2024-01-01T00:00:00.000Z"
     await store.record({ thread_id: "thread-dates", tool_name: "old", params: "{}", result_summary: "", error: null, success: 1, duration_ms: 0, created_at: oldDate })
     await store.record({ thread_id: "thread-dates", tool_name: "new", params: "{}", result_summary: "", error: null, success: 1, duration_ms: 0, created_at: newDate })
-    const exported = await store.exportJSON({ thread_id: "thread-dates", from: "2023-01-01T00:00:00.000Z" })
+    const exported = await store.exportOperations({ thread_id: "thread-dates", from: "2023-01-01T00:00:00.000Z" })
     assert.equal(exported.length, 1)
     assert.equal(exported[0].tool_name, "new")
   })
