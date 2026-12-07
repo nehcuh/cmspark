@@ -31,6 +31,13 @@ import { WindowsMini } from "./mini/windows-mini"
 import { captureMiniRegion } from "./mini/region-capture"
 import { parseMiniInvocation, type MiniTiming, isMiniCapture, openMiniAction } from "./mini/actions"
 import { readPairingSecret, hasPaired } from "./tray/pairing"
+import {
+  companionUnitLoaded,
+  readSystemctlUserShow,
+  stopThroughUserUnit,
+  traySignalStopsCompanion,
+  userUnitArgv,
+} from "./tray/linux-service"
 import { copyTextToClipboard } from "./tray/clipboard"
 import { OSASCRIPT_BIN } from "./process-path"
 import { WindowsTrayNotices, type WindowsNotice } from "./tray/windows-notices"
@@ -529,7 +536,9 @@ function showPairingCode(): void {
 // ---------------------------------------------------------------------------
 
 /**
- * Start Companion daemon (detached).
+ * Start Companion. A packaged Linux user unit is started with systemctl, the
+ * same entry as the desktop launcher, so the process stays the unit MainPID.
+ * Anywhere else, start a detached daemon.
  * @param quiet  tray auto-start path: no "already running" toast; failures still notify
  */
 async function startCompanion(opts?: { quiet?: boolean }): Promise<void> {
@@ -548,10 +557,16 @@ async function startCompanion(opts?: { quiet?: boolean }): Promise<void> {
   if (trayInstance) trayInstance.updateStatus("unknown", false, state.pid)
 
   try {
-    const { getSelfSpawnArgs } = require("./paths")
-    const { execPath, args } = getSelfSpawnArgs(["daemon", "start", "--daemonize"])
-    const proc = child_process.spawn(execPath, args, { detached: true, stdio: "ignore", windowsHide: true })
-    proc.unref()
+    const throughUnit = companionUnitLoaded(process.platform, readSystemctlUserShow("LoadState"))
+    if (throughUnit) {
+      const [cmd, ...args] = userUnitArgv("start")
+      child_process.execFileSync(cmd, args, { timeout: 30000 })
+    } else {
+      const { getSelfSpawnArgs } = require("./paths")
+      const { execPath, args } = getSelfSpawnArgs(["daemon", "start", "--daemonize"])
+      const proc = child_process.spawn(execPath, args, { detached: true, stdio: "ignore", windowsHide: true })
+      proc.unref()
+    }
     // The daemonized daemon is a two-hop spawn (parent → grandchild) that still has to
     // load the bundle, acquire the UDS lock, init the data dir, and bind port 23401 —
     // easily 2-4s in the packaged .app. A single 1.5s re-poll usually lands while the
@@ -562,7 +577,7 @@ async function startCompanion(opts?: { quiet?: boolean }): Promise<void> {
       setTimeout(() => pollCompanionStatus().catch(() => {}), delay)
     }
     if (quiet) {
-      console.log("[tray] Auto-started Companion daemon")
+      console.log(throughUnit ? "[tray] Started Companion user unit" : "[tray] Auto-started Companion daemon")
     }
   } catch (err: any) {
     safeNotify({ title: "CMspark Agent", message: `启动失败 ❌: ${err.message}`, timeout: 5 })
@@ -590,9 +605,14 @@ async function stopCompanion(opts?: { force?: boolean; quiet?: boolean }): Promi
   }
 
   try {
-    const { getSelfSpawnArgs } = require("./paths")
-    const { execPath, args } = getSelfSpawnArgs(["daemon", "stop"])
-    child_process.execFileSync(execPath, args, { timeout: 15000 })
+    if (stopThroughUserUnit(readSystemctlUserShow("ActiveState"))) {
+      const [cmd, ...args] = userUnitArgv("stop")
+      child_process.execFileSync(cmd, args, { timeout: 30000 })
+    } else {
+      const { getSelfSpawnArgs } = require("./paths")
+      const { execPath, args } = getSelfSpawnArgs(["daemon", "stop"])
+      child_process.execFileSync(execPath, args, { timeout: 15000 })
+    }
     if (!quiet) {
       safeNotify({ title: "CMspark Agent", message: "Companion 已停止 ⏹️", timeout: 3 })
     } else {
@@ -2281,12 +2301,19 @@ export async function startMenuBarAgent(): Promise<void> {
     if (process.platform === "win32") safeNotify({ title: "CMspark", message: "Companion 运行中", timeout: 3 })
   }
 
-  // Ctrl+C / taskkill graceful path: stop daemon with tray
+  // Ctrl+C / taskkill still stop Companion with the tray. A systemd restart
+  // of the tray unit sends the same signals, and must not: `daemon stop` is
+  // ExecStop of the Companion unit, so the unit dies and the new tray then
+  // starts a process systemd does not supervise.
   if (!(global as any).__cmsparkTraySignalBound) {
     ;(global as any).__cmsparkTraySignalBound = true
     const onSignal = () => {
-      console.log("[tray] signal received — stopping Companion + tray")
-      stopCompanion({ force: true, quiet: true })
+      const stopService = traySignalStopsCompanion(process.platform, process.env)
+      console.log(stopService
+        ? "[tray] signal received — stopping Companion + tray"
+        : "[tray] service manager signal — leaving Companion unit running")
+      const stopped = stopService ? stopCompanion({ force: true, quiet: true }) : Promise.resolve()
+      stopped
         .catch(() => {})
         .finally(() => {
           stopMenuBarAgent()
