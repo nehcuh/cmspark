@@ -64,6 +64,22 @@ test("window diagnostics keep only fixed compiler and phase tokens", () => {
   assert.deepEqual(classified.window, { compiler: "COMPILE", spawned: false, alive: false, exitCode: 1, ready: false, readyMark: "ABSENT", phase: "SETUP" })
 })
 
+test("extension diagnostics keep install, page and background in a closed set", () => {
+  const leaked = projectReceipt({
+    ...complete,
+    extension: { installed: "yes", page: "C:\\Owned\\sidepanel.html", worker: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/worker.js", reason: 13 },
+  })
+  assert.deepEqual(leaked.extension, { installed: null, page: null, worker: null, reason: null })
+  assert.equal(JSON.stringify(leaked.extension).includes("Owned"), false)
+  assert.equal(JSON.stringify(leaked.extension).includes("chrome-extension"), false)
+  const registered = projectReceipt({
+    stage: "BROWSER",
+    extension: { installed: true, page: "OPEN", worker: "REGISTER_FAILED", reason: "POLICY" },
+  })
+  assert.equal(registered.passed, false)
+  assert.deepEqual(registered.extension, { installed: true, page: "OPEN", worker: "REGISTER_FAILED", reason: "POLICY" })
+})
+
 test("browser diagnostics keep only fixed process markers", () => {
   const leaked = projectReceipt({
     ...complete,

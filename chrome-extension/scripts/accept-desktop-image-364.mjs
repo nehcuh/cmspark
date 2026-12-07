@@ -37,6 +37,7 @@ const facts = {
   detail: "",
   window: { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, readyMark: null, phase: null },
   browser: { spawned: false, alive: null, exitCode: null, portReady: false },
+  extension: { installed: null, page: null, worker: null, reason: null },
 }
 const children = new Set()
 const clients = new Set()
@@ -93,6 +94,33 @@ function browserEnv(base) {
     if (actual && typeof process.env[actual] === "string" && process.env[actual]) env[key] = process.env[actual]
   }
   return env
+}
+const DISABLE_REASONS = { 1: "USER", 2: "PERMISSIONS", 4: "RELOAD", 8: "REQUIREMENT", 16: "WIPEOUT", 32: "SYNC", 64: "NOT_VERIFIED", 128: "GREYLIST", 256: "CORRUPTED", 512: "REMOTE", 1024: "EXTERNAL", 2048: "POLICY_UPDATE", 4096: "CUSTODIAN", 8192: "POLICY", 65536: "REINSTALL" }
+function reasonToken(reasons) {
+  const list = Array.isArray(reasons) ? reasons : Number.isInteger(reasons) && reasons > 0 ? [reasons] : []
+  const value = list.find(item => Number.isInteger(item) && item > 0 && item <= 1048576 && (item & (item - 1)) === 0)
+  if (!list.length) return null
+  return value ? DISABLE_REASONS[value] || "OTHER" : "OTHER"
+}
+function samePath(left, right) {
+  if (typeof left !== "string" || typeof right !== "string") return false
+  const norm = value => value.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase()
+  return norm(left) === norm(right)
+}
+function readExtensionInstall(profile, extensionDir) {
+  let saw = false
+  for (const name of ["Default/Preferences", "Default/Secure Preferences"]) {
+    let json
+    try { json = JSON.parse(fs.readFileSync(path.join(profile, name), "utf8")) } catch { continue }
+    saw = true
+    const settings = json && json.extensions && json.extensions.settings
+    if (!settings || typeof settings !== "object") continue
+    for (const [id, entry] of Object.entries(settings)) {
+      if (!entry || typeof entry !== "object" || !samePath(entry.path, extensionDir)) continue
+      return { saw: true, installed: true, id: /^[a-p]{32}$/.test(id) ? id : null, reason: reasonToken(entry.disable_reasons) }
+    }
+  }
+  return { saw, installed: saw ? false : null, id: null, reason: null }
 }
 function noteBrowser(child, portReady) {
   if (child.__364fault === true) facts.browser.spawned = false
@@ -445,6 +473,12 @@ async function main() {
   const built = path.join(ROOT, "chrome-extension/build/chrome-mv3-prod")
   const manifest = JSON.parse(fs.readFileSync(path.join(built, "manifest.json"), "utf8"))
   const pages = manifestPaths(manifest)
+  let bundleOk = false
+  try { bundleOk = fs.statSync(path.join(built, pages.worker)).isFile() && fs.statSync(path.join(built, pages.page)).isFile() } catch { bundleOk = false }
+  if (!bundleOk) {
+    facts.extension.worker = "MISSING"
+    fail("EXTENSION_NOT_LOADED")
+  }
   const extension = path.join(owned, "extension")
   const profile = path.join(owned, "profile")
   fs.mkdirSync(profile)
@@ -483,12 +517,36 @@ async function main() {
     if (matches.length !== 1 || typeof matches[0].webSocketDebuggerUrl !== "string" || !matches[0].webSocketDebuggerUrl.startsWith(socketBase + "/devtools/")) fail("BROWSER")
     return matches[0].webSocketDebuggerUrl
   }
+  let woke = false
   const workerInfo = await poll(async () => {
-    const list = (await targets()).filter(target => target.type === "service_worker" && new RegExp("^chrome-extension://[a-p]{32}/" + pages.worker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$").test(target.url))
+    const infos = await targets()
+    const list = infos.filter(target => target.type === "service_worker" && new RegExp("^chrome-extension://[a-p]{32}/" + pages.worker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$").test(target.url))
     if (list.length > 1) fail("EXTENSION_NOT_LOADED")
-    return list[0]
+    if (list[0]) {
+      facts.extension.worker = woke ? "STARTED" : "RUNNING"
+      return list[0]
+    }
+    const install = readExtensionInstall(profile, extension)
+    if (install.saw) {
+      facts.extension.installed = install.installed
+      if (install.reason) {
+        facts.extension.reason = install.reason
+        facts.extension.worker = "REGISTER_FAILED"
+      }
+    }
+    if (!woke && install.installed && install.id && !install.reason) {
+      woke = true
+      const pageUrl = "chrome-extension://" + install.id + "/" + pages.page
+      try { await browserClient.call("Target.createTarget", { url: pageUrl }, 8000) }
+      catch { facts.extension.page = "FAILED" }
+    }
+    if (install.id && infos.some(target => target.type === "page" && target.url === "chrome-extension://" + install.id + "/" + pages.page)) facts.extension.page = "OPEN"
+    return null
   }, 20000)
-  if (!workerInfo) fail("EXTENSION_NOT_LOADED")
+  if (!workerInfo) {
+    if (!facts.extension.worker) facts.extension.worker = "ABSENT"
+    fail("EXTENSION_NOT_LOADED")
+  }
   const origin = "chrome-extension://" + workerInfo.url.split("/")[2]
   const pageUrl = origin + "/" + pages.page
   const worker = await CDP.connect(WebSocket, await targetSocket(workerInfo.targetId), 8000, clients)

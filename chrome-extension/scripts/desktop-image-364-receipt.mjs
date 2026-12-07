@@ -27,6 +27,18 @@ function num(value) {
 
 const COMPILERS = ["UNAVAILABLE", "REFERENCE", "BINARY", "REUSE", "COMPILE", "TIMEOUT"]
 const PHASES = ["SETUP", "SHOW_DIALOG", "CONTENT_RENDERED", "CONTROL", "UNKNOWN"]
+const EXTENSION_PAGES = ["OPEN", "FAILED"]
+const EXTENSION_WORKERS = ["RUNNING", "STARTED", "ABSENT", "REGISTER_FAILED", "MISSING"]
+const EXTENSION_REASONS = ["USER", "PERMISSIONS", "RELOAD", "REQUIREMENT", "WIPEOUT", "SYNC", "NOT_VERIFIED", "GREYLIST", "CORRUPTED", "REMOTE", "EXTERNAL", "POLICY_UPDATE", "CUSTODIAN", "POLICY", "REINSTALL", "OTHER"]
+function projectExtension(value = {}) {
+  const source = value && typeof value === "object" ? value : {}
+  return {
+    installed: source.installed === true ? true : source.installed === false ? false : null,
+    page: EXTENSION_PAGES.includes(source.page) ? source.page : null,
+    worker: EXTENSION_WORKERS.includes(source.worker) ? source.worker : null,
+    reason: EXTENSION_REASONS.includes(source.reason) ? source.reason : null,
+  }
+}
 function projectBrowser(value = {}) {
   const source = value && typeof value === "object" ? value : {}
   return {
@@ -65,6 +77,7 @@ export function projectReceipt(facts = {}) {
     windowReady: facts.windowReady === true,
     window: projectWindow(facts.window),
     browser: projectBrowser(facts.browser),
+    extension: projectExtension(facts.extension),
     counts: {
       before: num(counts.before),
       afterReject: num(counts.afterReject),
