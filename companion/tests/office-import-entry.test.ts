@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import zlib from "node:zlib"
+import AdmZip from "adm-zip"
 import { createRequire } from "node:module"
 import { createHash } from "node:crypto"
 import { DEFAULT_UPLOAD_MIMES, DOCUMENT_MIMES, LEGACY_UPLOAD_MIMES } from "../src/file-formats"
@@ -550,4 +552,100 @@ test("font warnings survive real chat/knowledge producer responses as metadata, 
     const recorded = JSON.parse(JSON.stringify({ chat, previewUpload, previewNative }))
     fs.writeFileSync(process.env.CMSPARK_RECORD_WARNING_FIXTURE, JSON.stringify(recorded, null, 2) + "\n")
   }
+})
+
+// --- Synthetic ODT embedded-image entry coverage (no fixtures, no network) ---
+
+function entryPngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length, 0)
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(zlib.crc32(body) >>> 0, 0)
+  return Buffer.concat([length, body, crc])
+}
+
+function entryPng(seed: number): Buffer {
+  const width = 64, height = 64
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 6
+  const stride = width * 4 + 1
+  const raw = Buffer.alloc(stride * height)
+  for (let offset = 0; offset < raw.length; offset += 32) {
+    createHash("sha256").update(`png:${seed}:${offset}`).digest().copy(raw, offset, 0, Math.min(32, raw.length - offset))
+  }
+  for (let y = 0; y < height; y++) raw[y * stride] = 0 // filter: none
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    entryPngChunk("IHDR", ihdr),
+    entryPngChunk("IDAT", zlib.deflateSync(raw, { level: 9 })),
+    entryPngChunk("IEND", Buffer.alloc(0)),
+  ])
+}
+
+function entryOdt(inner: string, entries: Record<string, Buffer>): Buffer {
+  const ns = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"'
+  const archive = new AdmZip(undefined, { noSort: true })
+  const files: Record<string, Buffer> = {
+    mimetype: Buffer.from("application/vnd.oasis.opendocument.text"),
+    "content.xml": Buffer.from(`<office:document-content ${ns} office:version="1.2"><office:body><office:text>${inner}</office:text></office:body></office:document-content>`),
+    ...entries,
+  }
+  for (const [name, value] of Object.entries(files)) {
+    archive.addFile(name, value)
+    if (name === "mimetype") archive.getEntry(name)!.header.method = 0
+  }
+  return archive.toBuffer()
+}
+
+const entryImageFrame = (href: string) => `<text:p><draw:frame draw:name="fig" svg:width="4cm" svg:height="3cm"><draw:image xlink:href="${href}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame></text:p>`
+
+test("synthetic ODT images reach chat; image-only ODT requires vision and succeeds with it", async () => {
+  router.__testSetFileParseImpl()
+  saveUploadConfig(DEFAULT_UPLOAD_MIMES, false)
+  completionImpl = async params => params.stream
+    ? (async function* () {
+      yield { choices: [{ index: 0, delta: { content: "已读取 ODT" }, finish_reason: null }] }
+      yield { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+    })()
+    : { choices: [{ message: { content: "ODT 文档" } }] }
+
+  const svc = services()
+  const frames: any[] = []
+  const sess = { ...session(), sendToExtension: (frame: unknown) => frames.push(frame) }
+  const mixed = entryOdt(`<text:p>ODT_CHAT_MARKER 正文</text:p>${entryImageFrame("Pictures/pic.png")}`, { "Pictures/pic.png": entryPng(7) })
+  const uploaded = await router.handleMessage({ type: "file.upload", thread_id: svc.thread.id, message: "读取这份 ODT", files: [{ name: "notes.odt", type: "application/octet-stream", content: mixed.toString("base64") }] }, svc, sess)
+  assert.equal(uploaded.type, "file.uploaded", JSON.stringify(uploaded))
+  const user = svc.threadManager.getMessages(svc.thread.id).find(message => message.role === "user")
+  assert.ok(user)
+  const text = typeof user.content === "string" ? user.content : JSON.stringify(user.content)
+  assert.match(text, /ODT_CHAT_MARKER/)
+  assert.match(text, /视觉分析未启用: pic\.png/)
+  const chatFrame = frames.find(frame => frame.type === "chat.user")
+  assert.match(chatFrame?.files?.[0]?.warning || "", /1 张内嵌图片/)
+
+  const imageOnly = entryOdt(`<text:p/>${entryImageFrame("Pictures/scan.png")}`, { "Pictures/scan.png": entryPng(9) })
+  const svcDenied = services()
+  const rejected = await router.handleMessage({ type: "file.upload", thread_id: svcDenied.thread.id, message: "读取", files: [{ name: "scan.odt", type: "application/octet-stream", content: imageOnly.toString("base64") }] }, svcDenied, session())
+  assert.equal(rejected.type, "file.upload_error")
+  assert.match(String(rejected.error), /需要视觉分析/)
+  assert.equal(svcDenied.threadManager.getMessages(svcDenied.thread.id).filter(message => message.role === "user").length, 0)
+
+  saveUploadConfig(DEFAULT_UPLOAD_MIMES, true)
+  completionImpl = async params => {
+    if (params.model === "entry-vision") return { choices: [{ message: { content: "ODT 插图正文：收入 678" } }] }
+    if (params.stream) return (async function* () {
+      yield { choices: [{ index: 0, delta: { content: "已读取" }, finish_reason: null }] }
+      yield { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+    })()
+    return { choices: [{ message: { content: "文档" } }] }
+  }
+  const svcVision = services()
+  const accepted = await router.handleMessage({ type: "file.upload", thread_id: svcVision.thread.id, message: "读取", files: [{ name: "scan.odt", type: "application/octet-stream", content: imageOnly.toString("base64") }] }, svcVision, session())
+  assert.equal(accepted.type, "file.uploaded", JSON.stringify(accepted))
+  const visionUser = svcVision.threadManager.getMessages(svcVision.thread.id).find(message => message.role === "user")
+  assert.match(String(visionUser?.content), /ODT 插图正文：收入 678/)
 })

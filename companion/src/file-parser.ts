@@ -70,33 +70,58 @@ function isOfficeFormat(mimeType: string): boolean {
   return OFFICE_MIMES.has(mimeType)
 }
 
+/** ODF producers may store Pictures/ entries without an extension; identify the
+ *  already-supported formats by magic bytes instead of trusting the name. */
+function sniffImageFormat(data: Buffer): string | undefined {
+  if (data.length >= 8 && data.readUInt32BE(0) === 0x89504e47) return "png"
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "jpeg"
+  if (data.length >= 6 && (data.toString("latin1", 0, 6) === "GIF87a" || data.toString("latin1", 0, 6) === "GIF89a")) return "gif"
+  if (data.length >= 2 && data.toString("latin1", 0, 2) === "BM") return "bmp"
+  if (data.length >= 4 && ((data[0] === 0x49 && data[1] === 0x49 && data[2] === 0x2a && data[3] === 0x00) || (data[0] === 0x4d && data[1] === 0x4d && data[2] === 0x00 && data[3] === 0x2a))) return "tiff"
+  if (data.length >= 12 && data.toString("latin1", 0, 4) === "RIFF" && data.toString("latin1", 8, 12) === "WEBP") return "webp"
+  return undefined
+}
+
 /**
- * Extract embedded images from Office Open XML (ZIP) files.
- * Images live in word/media/, ppt/media/, or xl/media/ directories.
+ * Extract embedded images from Office ZIP containers: word/media/, ppt/media/
+ * or xl/media/ in OOXML, Pictures/ in ODF. Entries whose format stays
+ * unsupported after sniffing are counted so callers can report the content
+ * loss instead of dropping it silently.
  */
-function extractEmbeddedImages(buffer: Buffer, filename: string): EmbeddedImage[] {
+function extractEmbeddedImages(buffer: Buffer, filename: string): { images: EmbeddedImage[]; unsupported: number } {
   const ext = getExtension(filename)
-  if (!["docx", "pptx", "xlsx"].includes(ext)) return []
+  const mediaPrefix = ext === "docx" ? "word/media/"
+    : ext === "pptx" ? "ppt/media/"
+    : ext === "xlsx" ? "xl/media/"
+    : ext === "odt" || ext === "ods" ? "Pictures/"
+    : undefined
+  if (!mediaPrefix) return { images: [], unsupported: 0 }
 
   const images: EmbeddedImage[] = []
+  let unsupported = 0
   let totalBytes = 0
 
   try {
     const zip = new AdmZip(buffer)
     const entries = zip.getEntries()
 
-    const mediaPrefix = ext === "docx" ? "word/media/"
-      : ext === "pptx" ? "ppt/media/"
-      : "xl/media/"
-
     for (const entry of entries) {
       if (!entry.entryName.startsWith(mediaPrefix)) continue
       if (entry.isDirectory) continue
 
       const rawName = entry.entryName.split("/").pop() || "image"
-      const format = rawName.split(".").pop()?.toLowerCase() || "png"
+      let format = rawName.split(".").pop()?.toLowerCase() || "png"
+      let data: Buffer | undefined
 
-      if (!IMAGE_FORMATS.has(format)) continue
+      if (!IMAGE_FORMATS.has(format)) {
+        // Decorative icons stay silently skipped; oversized unknown binaries are
+        // never inflated just to identify them.
+        if (entry.header.size < MIN_IMAGE_SIZE) continue
+        if (entry.header.size > OFFICE_IMAGE_MAX_BYTES) { unsupported++; continue }
+        const sniffed = sniffImageFormat(entry.getData())
+        if (!sniffed) { unsupported++; continue }
+        format = sniffed
+      }
       if (entry.header.size < MIN_IMAGE_SIZE) continue
       if (entry.header.size > OFFICE_IMAGE_MAX_BYTES || totalBytes + entry.header.size > OFFICE_IMAGES_MAX_BYTES) {
         throw new Error("内嵌图片超过文档解析预算，请缩小图片或拆分文件。")
@@ -113,7 +138,7 @@ function extractEmbeddedImages(buffer: Buffer, filename: string): EmbeddedImage[
         break
       }
 
-      const data = entry.getData()
+      data ??= entry.getData()
       totalBytes += data.length
       if (data.length > OFFICE_IMAGE_MAX_BYTES || totalBytes > OFFICE_IMAGES_MAX_BYTES) throw new Error("内嵌图片超过文档解析预算。")
       images.push({
@@ -129,7 +154,7 @@ function extractEmbeddedImages(buffer: Buffer, filename: string): EmbeddedImage[
     throw err
   }
 
-  return images
+  return { images, unsupported }
 }
 
 /**
@@ -244,7 +269,7 @@ async function parseOfficeFile(buffer: Buffer, filename: string, mimeType: strin
       if (conversion.missingFonts.length) conversionWarning = "文档转换时缺少部分字体，布局可能与原文不同。"
     }
     // Extract/bound images BEFORE starting the asynchronous parser, so rejection cannot orphan it.
-    const embeddedImages = extractEmbeddedImages(parsedBuffer, `input.${parsedExt}`)
+    const { images: embeddedImages, unsupported: unsupportedImages } = extractEmbeddedImages(parsedBuffer, `input.${parsedExt}`)
     const officeparser = await import("officeparser")
     signal.throwIfAborted()
     const officeResult = await cancellable(officeparser.convert(parsedBuffer, "md", {
@@ -263,14 +288,21 @@ async function parseOfficeFile(buffer: Buffer, filename: string, mimeType: strin
     }), signal)
     signal.throwIfAborted()
     const text = stripEmbeddedDataUris(typeof officeResult.value === "string" ? officeResult.value : "")
+    // officeparser prepends a YAML metadata block to the markdown; a metadata-only
+    // result (e.g. an image-only ODT) is not usable body text for the decisions below.
+    const bodyText = text.startsWith("---\n") ? text.replace(/^---\n(?:[\s\S]*?\n)?---(?:\n|$)/, "") : text
     const result: FileParseResult = { success: true, text, filename, mimeType, fileSize: buffer.length }
     const warnings = [conversionWarning]
     if (embeddedImages.length) {
       result.embeddedImages = embeddedImages
       warnings.push(`文档包含 ${embeddedImages.filter(i => i.format !== "note").length} 张内嵌图片`)
     }
-    if (!text.trim()) {
-      if (!embeddedImages.some(image => image.format !== "note")) throw new Error("文档未能提取到正文，请另存为标准 Office 文件或 PDF 后重试")
+    if (unsupportedImages > 0) warnings.push(`文档包含 ${unsupportedImages} 张暂不支持提取的插图（如 EMF/WMF），未纳入图片分析`)
+    if (!bodyText.trim()) {
+      if (!embeddedImages.some(image => image.format !== "note")) {
+        if (unsupportedImages > 0) throw new Error("文档正文为空，且插图格式暂不支持提取（如 EMF/WMF），请将插图另存为 PNG/JPEG 或导出 PDF 后重试")
+        throw new Error("文档未能提取到正文，请另存为标准 Office 文件或 PDF 后重试")
+      }
       result.requiresVision = true
       warnings.push("文档未提取到正文，内嵌图片需要视觉分析。")
     }

@@ -38,6 +38,10 @@ DOC 的末扇区若只缺少未使用的填充字节，解析器先核对复合�
 
 DOCX 中取消编号的段落可能带 `numId=0`、`ilvl=-1`。生成 Markdown 前将这种段落恢复为普通正文；其余负列表层级按顶层列表输出，正常嵌套和行内格式保留，避免依赖生成器对负数执行 `String.repeat()`。
 
+## 内嵌插图提取
+
+OOXML 从 `word/media/`、`ppt/media/`、`xl/media/` 提取插图；ODT/ODS 从 `Pictures/` 提取，ODP 经转换后按 PPTX 处理。两条路径共用同一套格式集合（png/jpg/jpeg/gif/bmp/tiff/webp/svg）、20 张数量上限、单张 8 MiB 与合计 16 MiB 预算、2 KiB 装饰图标跳过，以及「N 张内嵌图片」提示。ODF 生产者可能不写扩展名，`Pictures/` 下无扩展名条目按魔数识别为上述格式；识别不出（如 EMF/WMF）的插图计数并在 warning 中明示「未纳入图片分析」，正文为空且只剩不支持插图时明确报错，不再静默丢弃。officeparser 会在 Markdown 前加 YAML 元数据块；只有元数据没有正文（如纯图 ODT）按无正文处理，进入 `requiresVision` 或拒绝分支，元数据块本身仍保留在输出文本中。
+
 ## ODF 计费与依赖耦合
 
 `validateOdfExpansion` 保留全局 50,000 次列循环、100,000 XML/展开节点、8 MiB XML、8,388,608 UTF-16 展开文本单位及深度 128 上限。DOM 构建的 warning/error/fatalError 都拒绝，并归一为固定中文 XML 损坏提示；命名空间检查和后续预算计费继续执行。同步 DOM 工作不能靠 JavaScript 超时强行中断，节点/深度检查也不是 DOM 原生内存的硬上限。
