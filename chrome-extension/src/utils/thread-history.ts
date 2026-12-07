@@ -9,7 +9,11 @@ export function historySelectThreadId(id: string): string | null {
   return threadId || null
 }
 
-/** One selection attempt. A later select of the same thread must not reuse this id. */
+/**
+ * One selection attempt. A later select of the same thread must not reuse this id.
+ * Every entry mints through this function: the fallback must stay unique per call
+ * on its own, because a host without crypto.randomUUID keeps no entry state.
+ */
 export function threadHistoryRequestId(threadId: string, nonce?: string): string {
   const suffix = nonce ?? (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`)
   return `${SELECT_ID_PREFIX}${threadId}:${suffix}`

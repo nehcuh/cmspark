@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { agentReducer, initialState, type AgentState } from "../src/sidepanel/store/agentStore"
-import { historySelectThreadId, threadHistoryFailure, threadHistoryRequest } from "../src/utils/thread-history"
+import { historySelectThreadId, threadHistoryFailure, threadHistoryRequest, threadHistoryRequestId } from "../src/utils/thread-history"
 import type { Message } from "../src/sidepanel/types"
 
 /** Same branches as useWebSocket thread.messages / error, and the chips ChatView renders. */
@@ -101,6 +101,20 @@ test("a versioned history request id names the thread and is forwarded intact", 
   assert.equal(threadHistoryRequest("A", "thread-select:B:1").id, "thread-select:A")
   const failure = threadHistoryFailure({ id: "thread-select:A:attempt-1", error: "Thread not found: A" })
   assert.equal(failure?.threadId, "A")
+})
+
+test("the request id stays unique per call on a host without crypto.randomUUID", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "crypto")
+  // The hosted-history closure has no crypto at all; nothing is kept between calls.
+  Object.defineProperty(globalThis, "crypto", { value: {}, configurable: true, writable: true })
+  try {
+    const ids = Array.from({ length: 64 }, () => threadHistoryRequestId("A"))
+    assert.equal(new Set(ids).size, ids.length)
+    for (const id of ids) assert.equal(historySelectThreadId(id), "A")
+  } finally {
+    if (original) Object.defineProperty(globalThis, "crypto", original)
+    else delete (globalThis as { crypto?: unknown }).crypto
+  }
 })
 
 test("a history failure for another thread does not replace the open transcript", () => {
