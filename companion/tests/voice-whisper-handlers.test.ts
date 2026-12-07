@@ -1147,6 +1147,112 @@ test("delete of active AND stashed model: single write forces browser + clears s
   assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, undefined)
 })
 
+test("#884 fictional config: open, download, refuse, cancel, explicit select, reopen", async () => {
+  resetVoiceConfig({ sttEngine: "browser", localModelId: "large-v3-turbo" })
+  const snap = () => ({
+    engine: getConfig().voice?.sttEngine,
+    id: getConfig().voice?.localModelId,
+    stash: getConfig().voice?.localModelAutoCorrectedFrom,
+  })
+  const unchanged = { engine: "browser", id: "large-v3-turbo", stash: undefined }
+  let smallReady = false
+  let mediumReady = true
+  const deps = {
+    probe: (id: string) => {
+      if (id === "small") return { status: smallReady ? "ready" as const : "absent" as const }
+      if (id === "medium") return { status: mediumReady ? "ready" as const : "absent" as const }
+      return { status: "absent" as const }
+    },
+    listReady: () => {
+      const ids: WhisperModelId[] = []
+      if (smallReady) ids.push("small")
+      if (mediumReady) ids.push("medium")
+      return ids
+    },
+    downloadImpl: async (modelId: string, opts?: { signal?: AbortSignal }) => {
+      if (modelId === "small") {
+        smallReady = true
+        return
+      }
+      await new Promise<void>((_resolve, reject) => {
+        const stop = () => reject(new Error("aborted"))
+        if (opts?.signal?.aborted) return stop()
+        opts?.signal?.addEventListener("abort", stop, { once: true })
+      })
+    },
+    buildState: stateEchoBuildState(),
+  }
+
+  const opened = await handleVoiceModelMessage({ type: "voice.model.get_state" }, {}, deps)
+  assert.equal(opened.type, "voice.model.state")
+  assert.deepEqual(snap(), unchanged)
+
+  const downloaded = await handleVoiceModelMessage(
+    { type: "voice.model.download", modelId: "small", source: "settings" },
+    { broadcast: () => {} },
+    deps,
+  )
+  assert.equal(downloaded.status, "started")
+  for (let i = 0; i < 8; i++) await flush()
+  assert.equal(smallReady, true)
+  assert.deepEqual(snap(), unchanged)
+
+  const refused = await handleVoiceModelMessage(
+    { type: "voice.model.set_engine", engine: "local", privacy_ack_v2: true, source: "settings" },
+    {},
+    deps,
+  )
+  assert.equal(refused.code, "SELECTED_MODEL_NOT_READY")
+  assert.equal(refused.modelId, "large-v3-turbo")
+  assert.deepEqual(snap(), unchanged)
+
+  const noAck = await handleVoiceModelMessage(
+    { type: "voice.model.set_engine", engine: "local", source: "settings" },
+    {},
+    deps,
+  )
+  assert.equal(noAck.code, "NEED_PRIVACY_ACK")
+  assert.deepEqual(snap(), unchanged)
+
+  mediumReady = false
+  const hanging = await handleVoiceModelMessage(
+    { type: "voice.model.download", modelId: "medium", source: "settings" },
+    { broadcast: () => {} },
+    deps,
+  )
+  assert.equal(hanging.status, "started")
+  const cancelled = await handleVoiceModelMessage(
+    { type: "voice.model.cancel", modelId: "medium", source: "settings" },
+    { broadcast: () => {} },
+    deps,
+  )
+  assert.equal(cancelled.status, "cancelling")
+  for (let i = 0; i < 8; i++) await flush()
+  assert.deepEqual(snap(), unchanged)
+
+  mediumReady = true
+  const picked = await handleVoiceModelMessage(
+    { type: "voice.model.set_active", modelId: "medium", source: "settings" },
+    {},
+    deps,
+  )
+  assert.equal(picked.type, "voice.model.state")
+  assert.deepEqual(snap(), { engine: "browser", id: "medium", stash: undefined })
+
+  clearConfigCache()
+  const reopened = await handleVoiceModelMessage({ type: "voice.model.get_state" }, {}, deps)
+  assert.equal(reopened.type, "voice.model.state")
+  assert.deepEqual(snap(), { engine: "browser", id: "medium", stash: undefined })
+
+  const enabled = await handleVoiceModelMessage(
+    { type: "voice.model.set_engine", engine: "local", privacy_ack_v2: true, source: "settings" },
+    {},
+    deps,
+  )
+  assert.equal(enabled.type, "voice.model.state")
+  assert.deepEqual(snap(), { engine: "local", id: "medium", stash: undefined })
+})
+
 test("validateWsMessage: set_prefs fence + field shapes", () => {
   assert.equal(
     validateWsMessage({ type: "voice.model.set_prefs", autoFallbackToBrowser: false }).valid,
