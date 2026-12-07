@@ -134,6 +134,25 @@ test("混合失败序列仍是 circuit_breaker，只有全超时序列才是 tim
   assert.equal(tm.get(thread.id)?.last_run_terminal, "circuit_breaker")
 })
 
+test("结构化 EACCES 的路径含 timeout 时，连续失败不得落 timeout", async () => {
+  const { tm, thread } = fixture()
+  throwOnStream(Object.assign(new Error("EACCES: permission denied, open '/tmp/timeout-lock/history.db'"), { code: "EACCES" }))
+  const runStats = { toolCalls: 0, closingTurnToolCalls: 0, totalTokens: 0, terminal: null as string | null }
+  await chatCreate(params(tm, thread.id, { runStats }))
+  assert.notEqual(runStats.terminal, "timeout", "权限失败不能被写成超时")
+  assert.equal(runStats.terminal, "circuit_breaker")
+  assert.equal(tm.get(thread.id)?.last_run_terminal, "circuit_breaker")
+})
+
+test("含 timeout 字样的 AbortError 仍是取消，不得落 timeout", async () => {
+  const { tm, thread } = fixture()
+  throwOnStream(Object.assign(new Error("The operation was aborted: timeout"), { name: "AbortError" }))
+  const runStats = { toolCalls: 0, closingTurnToolCalls: 0, totalTokens: 0, terminal: null as string | null }
+  await assert.rejects(chatCreate(params(tm, thread.id, { runStats })))
+  assert.equal(runStats.terminal, "aborted", "取消身份优先于文案")
+  assert.equal(tm.get(thread.id)?.last_run_terminal, "aborted")
+})
+
 test("已取消的 run 仍是 aborted，超时判定不得覆盖取消语义", async () => {
   const { tm, thread } = fixture()
   const controller = new AbortController()

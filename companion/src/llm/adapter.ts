@@ -2947,6 +2947,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         continuous_failures: continuousFailures,
       })
 
+      // #939: only real deadlines count. isTimeoutFailure keeps cancel identity
+      // and structured permission codes ahead of any wording, so an EACCES whose
+      // path contains "timeout" cannot inflate timeoutFailures.
       const failureIsTimeout = isTimeoutFailure(e)
       const transientTransport = isTransientLlmTransportError(errorMsg)
       // Transport flakes (Premature close / Connection error) retry the same

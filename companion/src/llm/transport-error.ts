@@ -30,29 +30,80 @@ const TIMEOUT_CODES: Record<string, true> = {
   UND_ERR_CONNECT_TIMEOUT: true,
 }
 
+/** Structured codes that prove the failure is NOT a deadline, whatever the text says. */
+const NON_TIMEOUT_CODES: Record<string, true> = {
+  EACCES: true,
+  EPERM: true,
+  ENOENT: true,
+  ENOTDIR: true,
+  EROFS: true,
+  EEXIST: true,
+  EISDIR: true,
+  ENOSPC: true,
+  EMFILE: true,
+  ENFILE: true,
+  E2BIG: true,
+  ERR_ACCESS_DENIED: true,
+}
+
+/** Permission-denial wording: a path that merely contains "timeout" must not win. */
+const PERMISSION_TEXT_RE = /\b(?:permission denied|access denied|EACCES|EPERM)\b|权限拒绝|无权限/i
+
+/**
+ * Timeout wording that reads like a statement, not like a path fragment.
+ * `Request timed out.` matches; `/tmp/timeout-lock/file` does not, because the
+ * word is glued to path characters on both sides.
+ */
+const TIMEOUT_TEXT_RE = /(?:^|[\s:(,;"'`])(?:timed out|timeout|timedout)(?![\w/\\-])/i
+const TIMEOUT_TEXT_CJK_RE = /超时/
+
+/** Cancel identity: user stop, supersede and security halt all land here. */
+function isAbortIdentity(name: unknown, upperCode: string | undefined): boolean {
+  return (typeof name === "string" && name === "AbortError")
+    || upperCode === "ABORT_ERR" || upperCode === "ERR_CANCELED"
+}
+
 /**
  * #939: a deadline / timeout ending, distinct from a user abort and from a
  * generic error. Only call sites that already end a run may use it; a tool
  * level timeout keeps its normal tool-error handling.
  *
- * An `AbortError` without timeout evidence is a cancel and MUST stay `aborted`:
- * user stop, supersede and security halt never become `timeout`.
+ * Precedence, highest first:
+ * 1. Cancel identity (`AbortError` / `ABORT_ERR` / `ERR_CANCELED`) → NOT a
+ *    timeout, even when the text mentions one. User stop, supersede and
+ *    security halt never become `timeout`.
+ * 2. A structured non-timeout code (EACCES / EPERM / …) or permission-denial
+ *    wording → NOT a timeout. A message whose *path* contains "timeout" is a
+ *    permission failure, not a deadline.
+ * 3. A timeout code (`ETIMEDOUT`, `UND_ERR_*_TIMEOUT`, …) or a timeout error
+ *    name → timeout.
+ * 4. Timeout wording that reads like a statement (`Request timed out.`, `超时`)
+ *    → timeout.
  */
 export function isTimeoutFailure(error: unknown): boolean {
   const seen = new Set<object>()
   let current: unknown = error
+  let abort = false
+  let veto = false
+  let timeout = false
   for (let depth = 0; current && typeof current === "object" && depth < 5; depth++) {
     if (seen.has(current)) break
     seen.add(current)
     const name = "name" in current ? current.name : undefined
     const code = "code" in current ? current.code : undefined
     const message = "message" in current ? current.message : undefined
-    if (typeof name === "string" && (name === "TimeoutError" || /timeout/i.test(name))) return true
-    if (typeof code === "string" && TIMEOUT_CODES[code.toUpperCase()] === true) return true
-    if (typeof message === "string" && /\b(timed out|timeout|timedout)\b|超时/i.test(message)) return true
+    const upperCode = typeof code === "string" ? code.toUpperCase() : undefined
+    if (isAbortIdentity(name, upperCode)) abort = true
+    if (upperCode && NON_TIMEOUT_CODES[upperCode] === true) veto = true
+    if (typeof message === "string" && PERMISSION_TEXT_RE.test(message)) veto = true
+    if (upperCode && TIMEOUT_CODES[upperCode] === true) timeout = true
+    if (typeof name === "string" && (name === "TimeoutError" || /timeout/i.test(name))) timeout = true
+    if (typeof message === "string" && (TIMEOUT_TEXT_RE.test(message) || TIMEOUT_TEXT_CJK_RE.test(message))) timeout = true
     current = "cause" in current ? current.cause : undefined
   }
-  return false
+  // Cancel identity and structured permission failures outrank any wording.
+  if (abort || veto) return false
+  return timeout
 }
 
 /** Stream iterator died after the provider had already delivered a finish chunk. */

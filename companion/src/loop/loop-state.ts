@@ -165,7 +165,9 @@ export type RunTerminal =
   | "security_halt" // shouldStop severe: security | non_recoverable → HALT, never auto-continue
   | "circuit_breaker" // continuous-failure / same-tool failure breakers (no auto-continue)
   | "round_limit" // #502 D-G1: 100-round cap = run boundary, task continues
-  | "timeout" // #939: a deadline / timeout ended the run (no auto-continue; never a cancel)
+  | "timeout" // #939: a deadline / timeout ended the run (no auto-continue; never a cancel).
+              // Judged by isTimeoutFailure: cancel identity and structured permission
+              // codes outrank wording, so a path containing "timeout" is not a timeout.
   | "error" // overflow / auth / structural / tool-exception terminal chat.error
   | null
 
