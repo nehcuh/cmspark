@@ -2153,7 +2153,10 @@ export function useWebSocket() {
           }
           stream({ type: "error", message: {
             id: `error_${Date.now()}`, thread_id: threadId, role: "assistant",
-            content: `❌ ${msg.error || "Unknown error"}`, created_at: new Date().toISOString(),
+            content: msg.error === "no_active_run"
+              ? "上一轮已结束，这条消息未发送。请切换到其他对话，再切回来重新发送。"
+              : `❌ ${msg.error || "Unknown error"}`,
+            created_at: new Date().toISOString(),
           } })
           break
         }
