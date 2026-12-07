@@ -31,7 +31,7 @@ import {
   _resetWhisperDownloadInflightForTests,
   downloadWhisperModel,
 } from "../src/voice/whisper-download"
-import type { DiarizeManifest } from "../src/voice/diarize-manifest"
+import { loadDiarizeManifest, type DiarizeManifest } from "../src/voice/diarize-manifest"
 import type { WhisperManifest } from "../src/voice/whisper-manifest"
 
 // --- fixtures -----------------------------------------------------------------
@@ -415,4 +415,19 @@ test("resolveDiarizeRoot default under dataDir: models/diarize (whisper sibling)
   } finally {
     env.cleanup()
   }
+})
+
+// #797 — pin matches the sherpa-onnx asset fetched 2026-12-07 (GitHub asset
+// 766771577). The release tag is mutable; this sha256 is the integrity check.
+test("loadDiarizeManifest pins the current upstream speaker asset", () => {
+  const manifest = loadDiarizeManifest()
+  const file = manifest.models[DIARIZE_MODEL_ID]?.files[0]
+  assert.ok(file)
+  assert.equal(file.name, "speaker.onnx")
+  assert.equal(
+    file.url,
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_sv_en_voxceleb_16k.onnx",
+  )
+  assert.equal(file.sha256, "c4947caf150b8502fdd75bbe4089b971ab1ec42e90ee3ba547faca2cde44d9ee")
+  assert.equal(file.size, 26485264)
 })
