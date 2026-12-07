@@ -17,6 +17,7 @@ import {
   localSttBannerCta,
   mapLocalSttError,
 } from "../voice/error-map"
+import { EXTERNAL_WAITING_CANCEL_HINT } from "../voice/external-asr-ui"
 
 export type UseComposerVoiceOpts = {
   textRef: { current: string }
@@ -407,18 +408,26 @@ export function useComposerVoice({
   const localCapturing = (sttEngine === "local" || sttEngine === "system") && capturing
   const continuousMode = state.voiceDictationMode === "continuous"
   const continuousCapturing = continuousMode && capturing
+  // External sends one finished recording; its wait is never a segment gap.
   const continuousProcessing =
-    continuousMode && voice.processing && voice.listenRemainingMs != null
+    continuousMode && sttEngine !== "external" && voice.processing && voice.listenRemainingMs != null
   const voiceMicTimerLabel =
     localCapturing || continuousCapturing || continuousProcessing
       ? formatListenRemaining(voice.listenRemainingMs!)
       : null
+  // External chat dictation is the only engine whose finished recording leaves
+  // this computer. While it records, the recording can still be discarded; once
+  // the recording has been sent, the next mic click stops waiting for the text.
+  const waitingExternal = voice.sttEngine === "external" && voice.processing
+  const externalRecording =
+    voice.sttEngine === "external" && (voice.phase === "starting" || voice.phase === "listening")
+  const processingLabel = waitingExternal ? EXTERNAL_WAITING_CANCEL_HINT : "本机识别中…点击取消"
   const voiceMicLiveStatus = voice.refining
     ? "纠错中…点击取消"
     : continuousProcessing
       ? `本机分段识别中… · 剩余 ${formatListenRemaining(voice.listenRemainingMs!)}`
       : voice.processing
-        ? "本机识别中…点击取消"
+        ? processingLabel
         : continuousCapturing
           ? `连续听写 · 剩余 ${formatListenRemaining(voice.listenRemainingMs!)}`
           : localCapturing
@@ -433,7 +442,7 @@ export function useComposerVoice({
     if (continuousProcessing) {
       return `本机分段识别中… · 剩余 ${formatListenRemaining(voice.listenRemainingMs!)}`
     }
-    if (voice.processing) return "本机识别中…点击取消"
+    if (voice.processing) return processingLabel
     if (continuousCapturing) {
       return `连续听写中 · 剩余 ${formatListenRemaining(voice.listenRemainingMs!)} · 再点结束`
     }
@@ -512,6 +521,11 @@ export function useComposerVoice({
     voiceMicTitle,
     voiceMicTimerLabel,
     voiceMicLiveStatus,
+    /** Set when the default mic name ("本机识别中，点击取消") would be wrong. */
+    voiceMicAriaLabel: waitingExternal ? EXTERNAL_WAITING_CANCEL_HINT : undefined,
+    /** True while the external engine records and nothing has been sent yet. */
+    externalRecording,
+    cancelVoiceRecording: voice.cancelRecording,
     voiceBannerCta,
     handleSwitchBrowserEngine,
     handleOpenVoiceSettings,

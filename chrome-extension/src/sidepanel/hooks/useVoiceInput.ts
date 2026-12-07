@@ -40,9 +40,12 @@ import {
   resolveSystemEngineSelection,
   shouldEscalateBrowserToSystem,
 } from "../voice/stt-engine-chain"
-import { externalEngineErrorAction, externalRecordCap, externalRecordingTarget, externalShouldRefine, externalStopNotice, readStoredExternalPrivacyAck } from "../voice/external-asr-ui"
+import { externalEngineErrorAction, externalRecordCap, externalRecordingTarget, externalShouldRefine, externalStopNotice, externalWaitingCopy, readStoredExternalPrivacyAck } from "../voice/external-asr-ui"
 import type { VoiceExternalState } from "../types"
 import type { SpeechAdapter } from "../voice/web-speech-adapter"
+
+/** Soft-cap hint while a continuous session keeps listening. */
+const CONTINUOUS_LISTEN_HINT = "仍在连续听写，可点麦克风结束"
 
 function newSessionId(): string {
   return `v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -537,7 +540,12 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
         dispatchEv({ type: "ENGINE_END" })
       },
       onCaptureStopped: () => {
-        dispatchEv({ type: "CAPTURE_STOPPED" })
+        // External audio leaves this computer from here on; say so while it travels.
+        dispatchEv(
+          adapterEngine === "external"
+            ? { type: "CAPTURE_STOPPED", message: externalWaitingCopy() }
+            : { type: "CAPTURE_STOPPED" },
+        )
       },
       onSegmentContinue: () => {
         dispatchEv({ type: "SEGMENT_CONTINUE" })
@@ -656,10 +664,17 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
 
       // Stop / cancel listen
       if (s.phase === "listening" || s.phase === "starting") {
-        if (eng === "local" || eng === "system") {
+        if (eng === "local" || eng === "system" || eng === "external") {
           // Keep listening until capture ends → CAPTURE_STOPPED → processing.
           // Do NOT USER_TOGGLE_STOP (would go stopping and block CAPTURE_STOPPED).
+          // External: processing is the wait for the service, where the next
+          // click stops waiting and the cancel sentence can land (#860 §6.2).
           clearTimer()
+          if (eng === "external" && s.banner === CONTINUOUS_LISTEN_HINT) {
+            // That hint says a click ends listening. In the wait that follows, a
+            // click stops waiting for the text, so the hint must not carry over.
+            dispatchEv({ type: "DISMISS_BANNER" })
+          }
           stopEngine("stop")
           return
         }
@@ -918,7 +933,7 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
             if (ph === "listening" || ph === "starting" || ph === "processing") {
               dispatchEv({
                 type: "SOFT_CAP_HINT",
-                message: "仍在连续听写，可点麦克风结束",
+                message: CONTINUOUS_LISTEN_HINT,
               })
             }
           }, VOICE_CONTINUOUS_SOFT_CAP_MS)
@@ -986,6 +1001,16 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
       stopEngine("abort")
     }
   }, [dispatchEv, stopEngine])
+
+  /**
+   * Discard a recording in progress. Nothing has been uploaded yet, so the
+   * adapter reports "aborted" and the engine sentence says no audio was sent.
+   */
+  const cancelRecording = useCallback(() => {
+    const s = sessionRef.current
+    if (s.phase !== "starting" && s.phase !== "listening") return
+    abortForChatStop()
+  }, [abortForChatStop])
 
   const dismissBanner = useCallback(() => {
     dispatchEv({ type: "DISMISS_BANNER" })
@@ -1119,6 +1144,8 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
     holdStart,
     holdStop,
     abortForChatStop,
+    /** Drop the recording in progress; no audio is uploaded. */
+    cancelRecording,
     dismissBanner,
     restoreRaw,
   }

@@ -21,13 +21,18 @@ test("a candidate chunk that crosses duration and size names both limits and the
   assert.match(notice, /正在转写已录的这一段/)
 })
 
-function harness(permissions?: { query: () => Promise<{ state: string }> }) {
+/**
+ * `tones` gives the fake microphone a decoder, so ending a recording yields a
+ * real WAV and the upload reaches the waiting state instead of "nothing heard".
+ */
+function harness(permissions?: { query: () => Promise<{ state: string }> }, tones = false) {
   const root = path.resolve(process.cwd(), "src/sidepanel")
   const at = (relative: string) => path.resolve(root, relative)
   const modules = new Map<string, any>()
   const timers: Array<{ fn: () => void; ms: number }> = []
   const browserLanguages: string[] = []
-  const sent: Array<{ type: string }> = []
+  const sent: Array<{ type: string; [key: string]: unknown }> = []
+  const listeners = new Set<(message: any) => void>()
   let microphoneOpens = 0
   let composerState: any
   const slots = new Map<string, { cells: any[]; effects: any[] }>()
@@ -97,7 +102,7 @@ function harness(permissions?: { query: () => Promise<{ state: string }> }) {
           },
           set() {},
         } },
-        runtime: { sendMessage(msg: { type: string }) { sent.push(msg) }, onMessage: { addListener() {}, removeListener() {} } },
+        runtime: { sendMessage(msg: { type: string }) { sent.push(msg) }, onMessage: { addListener(fn: (message: any) => void) { listeners.add(fn) }, removeListener(fn: (message: any) => void) { listeners.delete(fn) } } },
       },
       navigator: {
         permissions,
@@ -106,18 +111,34 @@ function harness(permissions?: { query: () => Promise<{ state: string }> }) {
         },
         userAgent: "test",
       },
-      MediaRecorder: Object.assign(function MediaRecorder(this: { state: string; onstop?: () => void }) {
+      MediaRecorder: Object.assign(function MediaRecorder(this: { state: string; onstop?: () => void; ondataavailable?: (ev: { data: Blob }) => void }) {
         this.state = "inactive"
       }, {
         prototype: {
           start(this: { state: string }) { this.state = "recording" },
-          stop(this: { state: string; onstop?: () => void }) {
+          stop(this: { state: string; onstop?: () => void; ondataavailable?: (ev: { data: Blob }) => void }) {
             this.state = "inactive"
+            if (tones) this.ondataavailable?.({ data: new Blob([new Uint8Array(3200)]) })
             this.onstop?.()
           },
         },
         isTypeSupported: () => false,
       }),
+      AudioContext: tones ? class {
+        createMediaStreamSource() { return { connect() {} } }
+        createAnalyser() { return { fftSize: 256, frequencyBinCount: 128, getByteTimeDomainData() {} } }
+        decodeAudioData() {
+          return Promise.resolve({
+            numberOfChannels: 1, length: 1600, sampleRate: 16000,
+            getChannelData: () => new Float32Array(1600).fill(0.2),
+          })
+        }
+        close() { return Promise.resolve() }
+      } : undefined,
+      requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+      // The hook hands the committed text to the composer from a microtask.
+      // A vm context has none of its own.
+      queueMicrotask: (fn: () => void) => queueMicrotask(fn),
       window: {},
       document: { querySelector: () => null },
       URL, URLSearchParams, AbortController, TextEncoder, TextDecoder, Blob,
@@ -142,8 +163,27 @@ function harness(permissions?: { query: () => Promise<{ state: string }> }) {
     composerState = state
     return renderHook("composer", () => load(at("hooks/useComposerVoice.ts")).useComposerVoice({ textRef: { current: "" } }))
   }
-  return { render: (props: any) => renderHook("voice", () => hook.useVoiceInput(props)), renderComposer, timers, sent, browserLanguages, microphoneOpens: () => microphoneOpens }
+  return {
+    render: (props: any) => renderHook("voice", () => hook.useVoiceInput(props)), renderComposer, timers, sent, browserLanguages, microphoneOpens: () => microphoneOpens,
+    /** Deliver a Companion message the way the runtime listener would. */
+    emit: (message: any) => listeners.forEach(fn => fn(message)),
+  }
 }
+
+/** Let capture, decode and the storage read finish before the next step. */
+async function settle() {
+  for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+const externalDestination = {
+  keyConfigured: true, style: "openai", model: "asr", normalizedUrl: "https://first.example/v1/audio/transcriptions",
+}
+
+/** Composer state with one dictation engine selected and Companion connected. */
+const composerWith = (engine: string) => ({
+  connectionState: "connected",
+  voiceModel: { sttEngine: engine, external: { ...externalDestination } },
+})
 
 test("the composer refreshes the external recipient once on connect and on reconnect with a cached voice model", () => {
   for (const identity of [undefined, "a".repeat(64)]) {
@@ -264,4 +304,165 @@ test("a changed public address on an older Companion discards the active capture
   assert.match(ui.render(changed).banner, /本段音频未发送，请核对接收方并重新开始听写/)
   assert.equal(ui.microphoneOpens(), 1)
   assert.deepEqual(ui.sent.filter(msg => msg.type.startsWith("voice.stt.")), [])
+})
+
+const recordingProps = (drafts: string[]) => ({
+  enabled: true, allowStart: true, sttEngine: "external", companionConnected: true,
+  getBaseText: () => "", onDraft: (text: string) => drafts.push(text),
+  externalState: { ...externalDestination },
+})
+
+test("ending an external recording waits for the service and a second click stops the wait with a sentence", async () => {
+  const ui = harness(undefined, true)
+  const drafts: string[] = []
+  const props = recordingProps(drafts)
+  const stt = (type: string) => ui.sent.filter(msg => msg.type === type)
+  ui.render(props).toggle()
+  await settle()
+  assert.equal(ui.render(props).phase, "listening")
+
+  ui.render(props).toggle()
+  await settle()
+  const waiting = ui.render(props)
+  assert.equal(waiting.phase, "processing", "the upload is a wait the user can still stop")
+  assert.match(waiting.banner ?? "", /发到你填写的转写地址/)
+  assert.equal(stt("voice.stt.start").length, 1)
+  assert.equal(stt("voice.stt.end").length, 1)
+
+  ui.render(props).toggle()
+  await settle()
+  const stopped = ui.render(props)
+  assert.equal(stopped.phase, "idle")
+  assert.match(stopped.banner ?? "", /已停止等待。音频可能已经到达/)
+  assert.equal(stt("voice.stt.abort").length, 1)
+
+  // The service answers after the user stopped waiting.
+  ui.emit({ type: "voice.stt.result", sessionId: stt("voice.stt.start")[0].sessionId, text: "迟到" })
+  await settle()
+  assert.deepEqual(drafts, [])
+  assert.equal(ui.render(props).phase, "idle")
+  assert.match(ui.render(props).banner ?? "", /已停止等待/)
+  assert.equal(stt("voice.stt.end").length, 1, "the cancelled recording is not sent again")
+
+  // The next recording is uploaded once more and still delivers its text.
+  const start = stt("voice.stt.start").length
+  ui.render(props).toggle()
+  await settle()
+  ui.render(props).toggle()
+  await settle()
+  assert.equal(stt("voice.stt.start").length, start + 1)
+  assert.equal(stt("voice.stt.end").length, 2)
+  ui.emit({ type: "voice.stt.result", sessionId: stt("voice.stt.start")[start].sessionId, text: "新的一段" })
+  await settle()
+  // The hook hands the final to the composer twice by design (live flush and
+  // commit); both carry the same text, so nothing is doubled in the draft.
+  assert.deepEqual([...new Set(drafts)], ["新的一段"])
+  assert.equal(ui.render(props).phase, "idle")
+  assert.equal(ui.render(props).banner ?? null, null)
+  assert.equal(stt("voice.stt.end").length, 2, "the result does not send the recording again")
+})
+
+test("the continuous hint that says a click ends listening does not survive into the external wait", async () => {
+  const ui = harness(undefined, true)
+  const props = { ...recordingProps([]), dictationMode: "continuous" as const, externalMaxDurationMs: 600_000, externalMaxBytes: 33_554_432 }
+  ui.render(props).toggle()
+  await settle()
+  const soft = ui.timers.filter((item) => item.ms === 5 * 60_000)
+  assert.equal(soft.length, 1, "continuous mode arms one soft-cap hint")
+  assert.equal(ui.render(props).phase, "listening")
+  soft[0]!.fn()
+  assert.equal(ui.render(props).banner, "仍在连续听写，可点麦克风结束")
+
+  ui.render(props).toggle()
+  await settle()
+  const waiting = ui.render(props)
+  assert.equal(waiting.phase, "processing")
+  // In the wait the next click stops waiting for the text. A hint that invites
+  // that click would make the user throw the transcript away.
+  assert.doesNotMatch(waiting.banner ?? "", /可点麦克风结束/)
+  assert.match(waiting.banner ?? "", /发到你填写的转写地址/)
+})
+
+test("a repeated end click uploads once and the text still arrives", async () => {
+  const ui = harness(undefined, true)
+  const drafts: string[] = []
+  const props = recordingProps(drafts)
+  const stt = (type: string) => ui.sent.filter(msg => msg.type === type)
+  ui.render(props).toggle()
+  await settle()
+  const recording = ui.render(props)
+  recording.toggle()
+  recording.toggle()
+  await settle()
+  assert.equal(stt("voice.stt.end").length, 1)
+  assert.equal(stt("voice.stt.abort").length, 0)
+  assert.equal(ui.render(props).phase, "processing")
+  ui.emit({ type: "voice.stt.result", sessionId: stt("voice.stt.start")[0].sessionId, text: "双击结束" })
+  await settle()
+  assert.deepEqual([...new Set(drafts)], ["双击结束"])
+  assert.equal(stt("voice.stt.start").length + stt("voice.stt.end").length, 2, "one upload for the whole recording")
+  assert.equal(stt("voice.stt.abort").length, 0, "a repeated click is not a stop-waiting")
+})
+
+test("while the external service is pending the mic names what a click cancels", async () => {
+  for (const mode of ["classic", "continuous"] as const) {
+    const ui = harness(undefined, true)
+    const state = { ...composerWith("external"), voiceDictationMode: mode }
+    ui.renderComposer(state).voice.toggle()
+    await settle()
+    ui.renderComposer(state).voice.toggle()
+    await settle()
+    const waiting = ui.renderComposer(state)
+    assert.equal(waiting.voice.processing, true, mode)
+    assert.equal(waiting.voiceMicTitle, "等待外部转写，点击取消", mode)
+    assert.equal(waiting.voiceMicLiveStatus, "等待外部转写，点击取消", mode)
+    assert.equal(waiting.voiceMicAriaLabel, "等待外部转写，点击取消", mode)
+    assert.equal(waiting.externalRecording, false)
+    assert.match(waiting.voice.banner ?? "", /发到你填写的转写地址/)
+    // The wait is not a segment gap of a continuous session: no time badge.
+    assert.equal(waiting.voiceMicTimerLabel, null, mode)
+  }
+})
+
+test("the composer offers a discard control only while the external engine records", async () => {
+  const ui = harness()
+  let api = ui.renderComposer(composerWith("external"))
+  assert.equal(api.externalRecording, false)
+  api.voice.toggle()
+  await settle()
+  api = ui.renderComposer(composerWith("external"))
+  assert.equal(api.voice.phase, "listening")
+  assert.equal(api.externalRecording, true)
+  assert.equal(api.voiceMicTitle, "结束语音输入")
+  api.cancelVoiceRecording()
+  await settle()
+  api = ui.renderComposer(composerWith("external"))
+  assert.equal(api.voice.phase, "idle")
+  assert.equal(api.externalRecording, false)
+  assert.match(api.voice.banner ?? "", /已取消，没有发送音频/)
+  // Only the abort notice leaves. start, chunk and end are the messages that
+  // can carry audio, and none of them is sent for a discarded recording.
+  assert.deepEqual(ui.sent.filter(msg => msg.type.startsWith("voice.stt.")).map(msg => msg.type), ["voice.stt.abort"])
+  assert.equal(ui.microphoneOpens(), 1)
+  assert.equal(ui.renderComposer(composerWith("browser")).externalRecording, false)
+})
+
+test("a service failure is shown as a readable reason and the engine stays external", async () => {
+  const ui = harness(undefined, true)
+  const drafts: string[] = []
+  const props = recordingProps(drafts)
+  ui.render(props).toggle()
+  await settle()
+  ui.render(props).toggle()
+  await settle()
+  const start = ui.sent.filter(msg => msg.type === "voice.stt.start")[0]
+  ui.emit({ type: "voice.stt.error", sessionId: start.sessionId, code: "external_unavailable", message: "external transcription failed" })
+  await settle()
+  const failed = ui.render(props)
+  assert.equal(failed.phase, "idle")
+  assert.match(failed.banner ?? "", /转写服务暂时不可用/)
+  assert.doesNotMatch(failed.banner ?? "", /语音识别错误|external_unavailable/)
+  assert.equal(failed.sttEngine, "external")
+  assert.deepEqual(drafts, [])
+  assert.equal(ui.sent.some(msg => msg.type === "voice.model.set_engine"), false)
 })

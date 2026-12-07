@@ -35,6 +35,14 @@ export function externalCancelCopy(sent: boolean): string {
   return sent ? "已停止等待。音频可能已经到达你填写的服务器。" : "已取消，没有发送音频。"
 }
 
+/** Banner from the end of an external recording until the service answers or the user stops waiting. */
+export function externalWaitingCopy(): string {
+  return "已停止录音，正在把这段音频发到你填写的转写地址…"
+}
+
+/** Mic title, live status and accessible name during that wait: the next click stops waiting. */
+export const EXTERNAL_WAITING_CANCEL_HINT = "等待外部转写，点击取消"
+
 /** Settings checkbox and the chat start path share this storage key. */
 export const EXTERNAL_PRIVACY_ACK_STORAGE_KEY = "voice_privacy_ack_external_v1"
 

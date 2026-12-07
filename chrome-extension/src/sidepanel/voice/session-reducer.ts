@@ -133,13 +133,15 @@ export function reduceVoiceSession(
     }
 
     case "CAPTURE_STOPPED": {
-      // Local adapter only: capture ended → processing until result/error
+      // Capture ended → processing until result/error
       if (state.phase !== "listening") return state
       return {
         ...state,
         phase: "processing",
         interim: "",
-        banner: "本机识别中…",
+        // An engine that sends the recording away says so, unless a cap notice
+        // already explains why recording stopped.
+        banner: event.message ? (state.banner ?? event.message) : "本机识别中…",
       }
     }
 

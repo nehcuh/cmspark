@@ -475,6 +475,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
     voicePrivacyOpen, setVoicePrivacyOpen, voicePrivacyKind,
     engineSwitchNote, setEngineSwitchNote, sttEngine, showVoiceMic,
     voiceMicDisabled, voiceMicTitle, voiceMicTimerLabel, voiceMicLiveStatus,
+    voiceMicAriaLabel, externalRecording, cancelVoiceRecording,
     voiceBannerCta, handleSwitchBrowserEngine, handleOpenVoiceSettings,
   } = useComposerVoice({
     textRef, setText, textareaRef, threadBusy, needsThread, isWorker,
@@ -532,7 +533,10 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
     if (overlayStandby) return overlayStandby.label
     if (needsConnection) return "等待 companion 连接..."
     if (needsThread) return "输入第一条消息…"
-    if (voice.processing) return sttEngine === "local" ? "正在本机识别…" : "正在识别…"
+    if (voice.processing) {
+      if (sttEngine === "local") return "正在本机识别…"
+      return sttEngine === "external" ? "正在等待外部转写…" : "正在识别…"
+    }
     if (voice.listening) {
       const localNearRt =
         sttEngine === "local" &&
@@ -1034,12 +1038,27 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
           )}
           {!showStop && <span className="cm-key-hint" aria-hidden="true">{state.sendShortcut || "Enter"} 发送</span>}
           <span style={{ flex: 1 }} />
+          {/* #860: only the external engine sends the recording away, so only it
+              can discard a recording before anything is uploaded. */}
+          {showVoiceMic && externalRecording && (
+            <button
+              type="button"
+              className="cm-voice-cancel"
+              data-testid="voice-cancel-btn"
+              title="取消录音，不发送音频"
+              aria-label="取消录音，不发送音频"
+              onClick={cancelVoiceRecording}
+            >
+              取消
+            </button>
+          )}
           {showVoiceMic && (
             <VoiceMicButton
               listening={voice.listening && !voice.processing}
               processing={voice.processing}
               disabled={voiceMicDisabled && !voice.listening}
               title={voiceMicTitle}
+              ariaLabel={voiceMicAriaLabel}
               timerLabel={voiceMicTimerLabel}
               liveStatus={voiceMicLiveStatus}
               onClick={() => voice.toggle()}

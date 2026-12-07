@@ -41,8 +41,8 @@ export type VoiceEvent =
   | { type: "FEATURE_UNSUPPORTED" }
   | { type: "USER_TOGGLE_START"; sessionId: string; baseText: string }
   | { type: "USER_TOGGLE_STOP" }
-  /** Local STT: capture ended → upload/infer (listening → processing). Browser path skips this. */
-  | { type: "CAPTURE_STOPPED" }
+  /** Capture ended → upload/infer (listening → processing). Browser path skips this. `message` replaces the local "识别中" banner (external names the destination). */
+  | { type: "CAPTURE_STOPPED"; message?: string }
   | { type: "CHAT_ABORT" }
   | { type: "THREAD_SWITCH" }
   /** Hard cap stop. code: timeout | continuous-timeout for banner copy. */
