@@ -4,6 +4,7 @@ import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
 import AdmZip from "adm-zip"
+import { DOMParser, XMLSerializer } from "@xmldom/xmldom"
 import type { GeneratorConfig, SupportedFileType } from "officeparser"
 import { logger } from "./logger"
 import { CONVERTED_EXTENSIONS, DOCUMENT_MIMES, OFFICE_MIMES, documentExtension, resolveDocumentMime, unsupportedWpsError } from "./file-formats"
@@ -47,6 +48,11 @@ const MAX_EMBEDDED_IMAGES = 20
 
 const IMAGE_FORMATS = new Set(["png", "jpg", "jpeg", "gif", "bmp", "tiff", "webp", "svg"])
 const MIN_IMAGE_SIZE = 2048 // skip decorative icons < 2KB
+const TABLE_NS = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+const TEXT_NS = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+const DRAW_NS = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+const XLINK_NS = "http://www.w3.org/1999/xlink"
+const OFFICE_NS = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
 
 function getExtension(filename: string): string {
   return documentExtension(filename)
@@ -93,18 +99,46 @@ function sniffImageFormat(data: Buffer): string | undefined {
   return undefined
 }
 
+function parseOdfXml(xml: string) {
+  const sanitized = xml.charCodeAt(0) === 0xFEFF ? xml.slice(1) : xml.trim()
+  return new DOMParser().parseFromString(sanitized, "application/xml")
+}
+
 /** Real draw:image references from content.xml; unreferenced package resources
  *  are not document illustrations. Bounded upstream by the ODF XML budget. */
 function odfReferencedPictures(zip: AdmZip): Set<string> {
   const entry = zip.getEntry("content.xml")
   const references = new Set<string>()
   if (!entry) return references
-  const xml = entry.getData().toString("utf8")
-  for (const match of xml.matchAll(/<draw:image\b[^>]*?\bxlink:href\s*=\s*["']([^"']+)["']/g)) {
-    const href = match[1]!.replace(/^\.\//, "")
-    if (href.startsWith("Pictures/")) references.add(href)
+  const document = parseOdfXml(entry.getData().toString("utf8"))
+  const images = document.getElementsByTagNameNS(DRAW_NS, "image")
+  for (let i = 0; i < images.length; i++) {
+    const href = images.item(i)!.getAttributeNS(XLINK_NS, "href")?.replace(/^\.\//, "")
+    if (href?.startsWith("Pictures/")) references.add(href)
   }
   return references
+}
+
+function materializeOdsValues(buffer: Buffer): Buffer {
+  const zip = new AdmZip(buffer)
+  const entry = zip.getEntry("content.xml")
+  if (!entry) return buffer
+  const document = parseOdfXml(entry.getData().toString("utf8"))
+  const cells = document.getElementsByTagNameNS(TABLE_NS, "table-cell")
+  let changed = false
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells.item(i)!
+    if (cell.getElementsByTagNameNS(TEXT_NS, "p").length > 0) continue
+    const value = cell.getAttributeNS(OFFICE_NS, "value")
+    if (!value) continue
+    const paragraph = document.createElementNS(TEXT_NS, "text:p")
+    paragraph.appendChild(document.createTextNode(value))
+    cell.appendChild(paragraph)
+    changed = true
+  }
+  if (!changed) return buffer
+  zip.updateFile(entry.entryName, Buffer.from(new XMLSerializer().serializeToString(document)))
+  return zip.toBuffer()
 }
 
 /**
@@ -305,6 +339,8 @@ async function parseOfficeFile(buffer: Buffer, filename: string, mimeType: strin
     const { images: embeddedImages, unsupported: unsupportedImages } = extractEmbeddedImages(parsedBuffer, `input.${parsedExt}`)
     const officeparser = await import("officeparser")
     signal.throwIfAborted()
+    if (parsedExt === "ods") parsedBuffer = materializeOdsValues(parsedBuffer)
+    signal.throwIfAborted()
     const ast = await cancellable(officeparser.parseOffice(parsedBuffer, {
       abortSignal: signal,
       fileType: (parsedExt === "htm" ? "html" : parsedExt) as SupportedFileType,
@@ -317,6 +353,7 @@ async function parseOfficeFile(buffer: Buffer, filename: string, mimeType: strin
       abortSignal: signal,
       includeImages: false,
       onNode(node) {
+        if (node.type === "chart" && node.text) return `${node.text}\n\n`
         if (node.type === "list" && node.metadata && "indentation" in node.metadata && node.metadata.indentation < 0) {
           // Word's numId=0 cancels numbering; WPS may also emit ilvl=-1.
           if (node.metadata.listId === "0") Object.assign(node, { type: "paragraph" })

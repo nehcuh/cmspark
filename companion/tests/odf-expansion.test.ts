@@ -237,12 +237,26 @@ test("ordinary two-series chart retains names, labels and attribute values in th
   validateOdfExpansion(bytes, "odt")
   const result = await parseFile(bytes, "ordinary.odt", mime("odt"))
   assert.equal(result.success, true, JSON.stringify(result))
+  if (result.success) {
+    for (const value of ["Revenue", "Expense", "January", "February", "17", "25", "-7.5", "9"]) assert.ok(result.text.includes(value), value)
+    assert.equal(result.text.match(/January/g)?.length, 2, "each series keeps its category labels")
+    assert.equal(result.text.match(/February/g)?.length, 2, "each series keeps its category labels")
+  }
   const ast = await OfficeParser.parseOffice(bytes, { fileType: "odt", extractAttachments: true })
   const attachment = ast.attachments.find(item => item.type === "chart")
   assert.deepEqual(attachment?.chartData?.dataSets.map(data => ({ name: data.name, values: data.values })), [
     { name: "Revenue", values: ["17", "25"] }, { name: "Expense", values: ["-7.5", "9"] },
   ])
   assert.deepEqual(attachment?.chartData?.labels, ["January", "February"])
+})
+
+test("attribute-only ODS values stay readable without bypassing expansion budgets", async () => {
+  const zero = zip(xml(table(row('<table:table-cell office:value-type="float" office:value="0"/>'))))
+  const result = await parseFile(zero, "attribute-zero.ods", mime("ods"))
+  assert.equal(result.success, true, JSON.stringify(result))
+  if (result.success) assert.match(result.text, /\| 0 \|/)
+  const repeated = zip(xml(table(row('<table:table-cell table:number-columns-repeated="50000" office:value="12345678"/>'))))
+  assert.throws(() => validateOdfExpansion(repeated, "ods"), /展开节点/)
 })
 
 test("chart namespaces preserve ordinary ODS blank tails; mixed OOXML chart caches are refused", async () => {

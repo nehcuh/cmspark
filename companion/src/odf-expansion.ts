@@ -79,10 +79,15 @@ function checkNamespaces(element: Element): void {
   }
 }
 
-function odsEmitsCell(cell: Element): boolean {
+function odsImplicitValue(cell: Element): string {
+  if (cell.getElementsByTagNameNS(TEXT_NS, "p").length > 0) return ""
+  return cell.getAttributeNS(OFFICE_NS, "value") || ""
+}
+
+function odsEmitsCell(cell: Element, implicitValue: boolean): boolean {
   const paragraphs = cell.getElementsByTagNameNS(TEXT_NS, "p")
   // Multiple empty paragraphs insert newlines; even empty spans create text AST children.
-  if (paragraphs.length > 1 || cell.getElementsByTagNameNS(DRAW_NS, "frame").length > 0) return true
+  if ((implicitValue && odsImplicitValue(cell)) || paragraphs.length > 1 || cell.getElementsByTagNameNS(DRAW_NS, "frame").length > 0) return true
   for (let i = 0; i < paragraphs.length; i++) {
     const paragraph = paragraphs.item(i)!
     if (paragraph.textContent || paragraph.getElementsByTagNameNS(TEXT_NS, "span").length > 0) return true
@@ -276,10 +281,11 @@ function xmlCost(xml: string, kind: string, xmlNodes: { count: number }, referen
         const count = repetition(element, TABLE_NS, "number-columns-repeated")
         if (count > 1 && element.getElementsByTagNameNS(DRAW_NS, "object").length) refuse("重复的嵌入对象")
         cost.columns += count // Empty ODS cells still execute every column iteration.
-        const emits = kind !== "ods" || odsEmitsCell(element)
+        const implicitValue = kind === "ods" && entryName === "content.xml" ? odsImplicitValue(element) : ""
+        const emits = kind !== "ods" || odsEmitsCell(element, entryName === "content.xml")
         if (kind === "ods" && emits) {
           // ODS concatenates every descendant paragraph/span, including overlapping spans.
-          let text = 0
+          let text = implicitValue.length
           const paragraphs = element.getElementsByTagNameNS(TEXT_NS, "p")
           for (let p = 0; p < paragraphs.length; p++) {
             const paragraph = paragraphs.item(p)!
@@ -290,6 +296,7 @@ function xmlCost(xml: string, kind: string, xmlNodes: { count: number }, referen
             if (p + 1 < paragraphs.length) text++
           }
           cost.text = Math.max(cost.text, text)
+          if (implicitValue) cost.nodes += 2
         }
         cost.nodes = emits ? cost.nodes * count : 0
         cost.text = emits ? cost.text * count : 0

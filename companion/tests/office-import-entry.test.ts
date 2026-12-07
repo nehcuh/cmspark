@@ -697,6 +697,24 @@ test("ODF references, trailing rule, numeric zero and cell-only image follow rea
   assert.match(String(user?.content), /ENTRY_REF_MARKER/)
   assert.match(String(user?.content), /ODT 引用图正文：指标 42/)
 
+  const aliasPng = entryPng(43), escapedPng = entryPng(47)
+  const aliasFrame = entryImageFrame("Pictures/alias.png")
+    .replaceAll("draw:", "drawing:").replaceAll("xlink:", "xl:")
+    .replace("<drawing:frame ", '<drawing:frame xmlns:drawing="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" ')
+    .replace("<drawing:image ", '<drawing:image xmlns:xl="http://www.w3.org/1999/xlink" ')
+  const validReferences: Array<[string, Buffer, Buffer]> = [
+    ["alias.odt", entryOdt(`<text:p>Namespace alias</text:p>${aliasFrame}`, { "Pictures/alias.png": aliasPng }), aliasPng],
+    ["escaped.odt", entryOdt(`<text:p>Escaped filename</text:p>${entryImageFrame("Pictures/R&amp;D.png")}`, { "Pictures/R&D.png": escapedPng }), escapedPng],
+  ]
+  for (const [name, bytes, png] of validReferences) {
+    const callCount: number = visionCalls.length
+    const svcReference = services()
+    const referenceUpload = await router.handleMessage({ type: "file.upload", thread_id: svcReference.thread.id, message: "读取", files: [{ name, type: "application/octet-stream", content: bytes.toString("base64") }] }, svcReference, session())
+    assert.equal(referenceUpload.type, "file.uploaded", JSON.stringify(referenceUpload))
+    assert.equal(visionCalls.length, callCount + 1)
+    assert.ok(visionCalls.at(-1)!.includes(png.toString("base64")), `${name} must send its referenced PNG bytes`)
+  }
+
   const ruled = entryOdt("<text:p>普通正文第一段</text:p><text:p>第二段内容</text:p><text:p>---</text:p>")
   const svcRule = services()
   const uploadedRule = await router.handleMessage({ type: "file.upload", thread_id: svcRule.thread.id, message: "读取", files: [{ name: "rule.odt", type: "application/octet-stream", content: ruled.toString("base64") }] }, svcRule, session())
@@ -748,4 +766,51 @@ test("ODF references, trailing rule, numeric zero and cell-only image follow rea
   assert.equal(zeroImport.type, "knowledge.list", JSON.stringify(zeroImport))
   const storedZero = svcCells.skillEngine.getKnowledge(zeroImport.imported.id || zeroImport.imported.name)
   assert.match(storedZero?.body || "", /0/)
+})
+
+function entryChartOdt(secondRevenue: string, displayValues: boolean, paragraph = ""): Buffer {
+  const textCell = (value: string) => `<table:table-cell><text:p>${value}</text:p></table:table-cell>`
+  const numberCell = (value: string) => `<table:table-cell office:value="${value}">${displayValues ? `<text:p>${value}</text:p>` : ""}</table:table-cell>`
+  const row = (cells: string) => `<table:table-row>${cells}</table:table-row>`
+  const chart = `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:chart><chart:chart><table:table><table:table-header-rows>${row(textCell("category") + textCell("Revenue") + textCell("Expense"))}</table:table-header-rows>${row(textCell("January") + numberCell("17") + numberCell("-7.5"))}${row(textCell("February") + numberCell(secondRevenue) + numberCell("9"))}</table:table></chart:chart></office:chart></office:body></office:document-content>`
+  return entryOdt(`${paragraph}<draw:frame><draw:object xlink:href="./Object 1"/></draw:frame>`, { "Object 1/content.xml": Buffer.from(chart) })
+}
+
+test("ODF chart data and attribute-only zero survive chat, knowledge preview and import", async () => {
+  router.__testSetFileParseImpl()
+  saveUploadConfig(DEFAULT_UPLOAD_MIMES, false)
+  completionImpl = async params => params.stream
+    ? (async function* () {
+      yield { choices: [{ index: 0, delta: { content: "已读取" }, finish_reason: null }] }
+      yield { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+    })()
+    : { choices: [{ message: { content: "文档" } }] }
+  const chartTargets = ["Revenue", "Expense", "January", "February", "17", "0", "-7.5", "9"]
+  const cases: Array<[string, Buffer, string[]]> = [
+    ["chart.odt", entryChartOdt("0", true), chartTargets],
+    ["warehouse-chart.odt", entryChartOdt("25", false), chartTargets.map(target => target === "0" ? "25" : target)],
+    ["chart-mixed.odt", entryChartOdt("0", true, "<text:p>summary of figures</text:p>"), [...chartTargets, "summary of figures"]],
+    ["zero-value.ods", entryOds('<table:table-cell office:value-type="float" office:value="0"/>', {}), ["| 0 |"]],
+  ]
+  for (const [name, bytes, targets] of cases) {
+    const svc = services()
+    const file = { name, type: "application/octet-stream", content: bytes.toString("base64") }
+    const preview = await router.handleMessage({ type: "knowledge.preview", file }, svc, session())
+    assert.equal(preview.type, "knowledge.preview", JSON.stringify(preview))
+    const imported = await router.handleMessage({ type: "knowledge.import", file, force: true }, svc, session())
+    assert.equal(imported.type, "knowledge.list", JSON.stringify(imported))
+    const stored = svc.skillEngine.getKnowledge(imported.imported.id || imported.imported.name)
+    const uploaded = await router.handleMessage({ type: "file.upload", thread_id: svc.thread.id, message: "read this file", files: [file] }, svc, session())
+    assert.equal(uploaded.type, "file.uploaded", JSON.stringify(uploaded))
+    const user = svc.threadManager.getMessages(svc.thread.id).find(message => message.role === "user")
+    for (const target of targets) {
+      assert.ok(String(preview.preview).includes(target), `${name} preview must include ${target}`)
+      assert.ok(String(user?.content).includes(target), `${name} chat must include ${target}`)
+      assert.ok(stored?.body.includes(target), `${name} knowledge must include ${target}`)
+    }
+    if (name.endsWith(".odt")) {
+      assert.equal(stored?.body.match(/January/g)?.length, 2, `${name} keeps labels for both series`)
+      assert.equal(stored?.body.match(/February/g)?.length, 2, `${name} keeps labels for both series`)
+    }
+  }
 })

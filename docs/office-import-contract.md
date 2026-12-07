@@ -40,15 +40,15 @@ DOCX 中取消编号的段落可能带 `numId=0`、`ilvl=-1`。生成 Markdown �
 
 ## 内嵌插图提取
 
-OOXML 从 `word/media/`、`ppt/media/`、`xl/media/` 提取插图；ODT/ODS 按 `content.xml` 中真实的 `draw:image` 引用从 `Pictures/` 提取，未引用的包内资源不提取、不计数、不产生格式警告，ODP 经转换后按 PPTX 处理。两条路径共用同一套格式集合（png/jpg/jpeg/gif/bmp/tiff/webp/svg）、20 张数量上限、单张 8 MiB 与合计 16 MiB 预算、2 KiB 装饰图标跳过，以及「N 张内嵌图片」提示；整个归档（含未引用资源）仍受既有解压与图片预算约束。ODF 生产者可能不写扩展名，被引用的无扩展名条目按魔数识别为上述格式；识别不出（如 EMF/WMF）的插图计数并在 warning 中明示「未纳入图片分析」，正文为空且只剩不支持插图时明确报错，不再静默丢弃。OOXML 媒体目录中的音视频（WAV/MP3/MP4 等扩展名及 RIFF/WAVE 魔数）不计作插图。视觉消费者仅接纳 PNG/JPEG/GIF/WebP：SVG/BMP/TIFF 插图会提取但提示「不支持视觉分析」，正文为空且只有这类插图时明确报错，不进入 `requiresVision`。
+OOXML 从 `word/media/`、`ppt/media/`、`xl/media/` 提取插图；ODT/ODS 按 `content.xml` 中真实的 `draw:image` 引用从 `Pictures/` 提取，未引用的包内资源不提取、不计数、不产生格式警告，ODP 经转换后按 PPTX 处理。ODF 引用使用现有 DOM 按绘图与链接命名空间 URI 读取实际元素和属性，等价前缀与 XML 编码的文件名具有相同语义，注释中的文本不会形成引用。两条路径共用同一套格式集合（png/jpg/jpeg/gif/bmp/tiff/webp/svg）、20 张数量上限、单张 8 MiB 与合计 16 MiB 预算、2 KiB 装饰图标跳过，以及「N 张内嵌图片」提示；整个归档（含未引用资源）仍受既有解压与图片预算约束。ODF 生产者可能不写扩展名，被引用的无扩展名条目按魔数识别为上述格式；识别不出（如 EMF/WMF）的插图计数并在 warning 中明示「未纳入图片分析」，正文为空且只剩不支持插图时明确报错，不再静默丢弃。OOXML 媒体目录中的音视频（WAV/MP3/MP4 等扩展名及 RIFF/WAVE 魔数）不计作插图。视觉消费者仅接纳 PNG/JPEG/GIF/WebP：SVG/BMP/TIFF 插图会提取但提示「不支持视觉分析」，正文为空且只有这类插图时明确报错，不进入 `requiresVision`。
 
-`parseOfficeFile` 用 officeparser 的 AST 分别生成 Markdown（含 YAML 元数据块，输出文本不变）与纯文本（默认不含元数据）来判断是否有正文；元数据块、空表标记与图片引用不算正文，真实单元格文字、数字和 0 算正文，带数据的图表附件也算正文。纯图 ODT/ODS 因此进入 `requiresVision` 或明确拒绝分支，聊天入口在视觉关闭时拒绝，知识库沿用只收文字契约。
+`parseOfficeFile` 用 officeparser 的 AST 分别生成 Markdown（含 YAML 元数据块，输出文本不变）与纯文本（默认不含元数据）来判断是否有正文；元数据块、空表标记与图片引用不算正文，真实单元格文字、数字和 0 算正文，带数据的图表附件也算正文。图表节点已有的系列、分类和数值文本会实际进入交付正文，分类按各系列保留，不与普通段落互相覆盖。ODS 只有 `office:value`、没有显示段落的数值单元格先补为同一 AST 文本表示，避免 0 被当成空单元格；已有显示段落、纯图片单元格和真正空白保持原行为。纯图 ODT/ODS 因此进入 `requiresVision` 或明确拒绝分支，聊天入口在视觉关闭时拒绝，知识库沿用只收文字契约。
 
 ## ODF 计费与依赖耦合
 
 `validateOdfExpansion` 保留全局 50,000 次列循环、100,000 XML/展开节点、8 MiB XML、8,388,608 UTF-16 展开文本单位及深度 128 上限。DOM 构建的 warning/error/fatalError 都拒绝，并归一为固定中文 XML 损坏提示；命名空间检查和后续预算计费继续执行。同步 DOM 工作不能靠 JavaScript 超时强行中断，节点/深度检查也不是 DOM 原生内存的硬上限。
 
-空白 ODS 尾行可使用当前依赖的常量工作例外；多个空段落会产生换行，不能当作空行略过。`draw:frame` 仍保守计费，即使当前 producer 对 bare frame 不输出行。`text:s` 的子文本探针说明当前 producer 忽略该非法子结构，只输出指定空格，不能据此承诺非法结构的保真支持。
+空白 ODS 尾行可使用当前依赖的常量工作例外；多个空段落会产生换行，不能当作空行略过。只有数值属性的单元格及其重复展开同样计入节点与文本预算。`draw:frame` 仍保守计费，即使当前 producer 对 bare frame 不输出行。`text:s` 的子文本探针说明当前 producer 忽略该非法子结构，只输出指定空格，不能据此承诺非法结构的保真支持。
 
 主 `content.xml` / `styles.xml` 不作为图表附件计费，但其 XML/表格/正文仍计费。主文档带 `chart` 命名空间不等于图表附件；实际嵌入对象采用依赖的 basename/suffix 解析并检查重复引用。图表属性值、名称、数据集×标签广播和保留副本纳入共享预算；ODS 图表范围引用、ODF 内嵌 OOXML 图表继续明确拒绝。
 

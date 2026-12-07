@@ -80,6 +80,24 @@ test("odt keeps a referenced Pictures image alongside its text", async () => {
   assert.equal(result.requiresVision, undefined)
 })
 
+test("odf picture references honor namespace aliases and XML-decoded filenames", async () => {
+  const aliasedPng = makePng(8)
+  const aliasFrame = imageFrame("Pictures/alias.png").replaceAll("draw:", "drawing:").replaceAll("xlink:", "xl:")
+  const aliasContent = odfContent("text", "<text:p>Namespace alias</text:p>" + aliasFrame)
+    .replace("xmlns:draw=", "xmlns:drawing=").replace("xmlns:xlink=", "xmlns:xl=")
+  const aliased = await parsed(odfZip("odt", aliasContent, { "Pictures/alias.png": aliasedPng }), "alias.odt")
+  assert.equal(Buffer.from(aliased.embeddedImages![0]!.base64, "base64").equals(aliasedPng), true)
+
+  const escapedPng = makePng(9)
+  const escaped = await parsed(odt(`<text:p>Escaped filename</text:p>${imageFrame("Pictures/R&amp;D.png")}`, { "Pictures/R&D.png": escapedPng }), "escaped.odt")
+  assert.equal(escaped.embeddedImages?.[0]?.title, "R&D.png")
+  assert.equal(Buffer.from(escaped.embeddedImages![0]!.base64, "base64").equals(escapedPng), true)
+
+  const commented = await parsed(odt(`<text:p>Only real elements count</text:p><!-- ${imageFrame("Pictures/comment.png")} -->`, { "Pictures/comment.png": makePng(10) }), "comment.odt")
+  assert.equal(commented.embeddedImages, undefined)
+  assert.equal(commented.warning, undefined)
+})
+
 test("ods keeps a referenced Pictures image alongside its cell text", async () => {
   const png = makePng(11)
   const result = await parsed(ods(`<table:table-cell><text:p>ODS_IMAGE_MARKER</text:p></table:table-cell><table:table-cell>${imageFrame("Pictures/chart.png")}</table:table-cell>`, { "Pictures/chart.png": png }), "mixed.ods")
@@ -213,6 +231,20 @@ test("ods with only a cell image is requiresVision; real cells and 0 stay readab
   assert.match(values.text, /0/)
   assert.match(values.text, /-7\.5/)
   assert.match(values.text, /ODS_VALUES/)
+})
+
+test("ods retains attribute-only zero without changing blank, text or displayed numbers", async () => {
+  const zero = await parsed(ods('<table:table-cell office:value-type="float" office:value="0"/>'), "attribute-zero.ods")
+  assert.match(zero.text, /\| 0 \|/)
+  assert.equal(zero.requiresVision, undefined)
+
+  const mixed = await parsed(ods('<table:table-cell office:value-type="float" office:value="0"/><table:table-cell><text:p>Ordinary text</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="-7.5"><text:p>-7.5</text:p></table:table-cell><table:table-cell/>'), "mixed-values.ods")
+  assert.match(mixed.text, /\| 0 \| Ordinary text \| -7\.5 \|/)
+  assert.equal(mixed.text.match(/-7\.5/g)?.length, 1)
+
+  const blank = await parseFile(ods("<table:table-cell/>"), "blank.ods", "application/octet-stream")
+  assert.equal(blank.success, false)
+  if (!blank.success) assert.match(blank.error, /未能提取到正文/)
 })
 
 test("pptx audio in the media directory is not counted as an illustration", async () => {
