@@ -4,7 +4,7 @@ import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
 import AdmZip from "adm-zip"
-import type { SupportedFileType } from "officeparser"
+import type { GeneratorConfig, SupportedFileType } from "officeparser"
 import { logger } from "./logger"
 import { CONVERTED_EXTENSIONS, DOCUMENT_MIMES, OFFICE_MIMES, documentExtension, resolveDocumentMime, unsupportedWpsError } from "./file-formats"
 import { isWpsWithWordDocContent, padWordDocFinalSector } from "./wps-doc"
@@ -313,7 +313,7 @@ async function parseOfficeFile(buffer: Buffer, filename: string, mimeType: strin
       extractAttachments: true,
     }), signal)
     signal.throwIfAborted()
-    const officeResult = await ast.to("md", {
+    const generatorConfig: GeneratorConfig = {
       abortSignal: signal,
       includeImages: false,
       onNode(node) {
@@ -323,12 +323,13 @@ async function parseOfficeFile(buffer: Buffer, filename: string, mimeType: strin
           else node.metadata.indentation = 0
         }
       },
-    })
+    }
+    const officeResult = await cancellable(ast.to("md", generatorConfig), signal)
     signal.throwIfAborted()
     const text = stripEmbeddedDataUris(typeof officeResult.value === "string" ? officeResult.value : "")
     // Text generation defaults to renderMetadata:false: no YAML front matter,
     // no markup-only artifacts (empty tables). Real cells, numbers and 0 remain.
-    const bodyResult = await ast.to("text", { abortSignal: signal, includeImages: false })
+    const bodyResult = await cancellable(ast.to("text", generatorConfig), signal)
     const bodyText = typeof bodyResult.value === "string" ? bodyResult.value : ""
     // Chart attachments live outside body text but are real document content.
     const hasChartContent = (ast.attachments || []).some(attachment => attachment?.type === "chart" && Array.isArray((attachment as any).chartData?.dataSets) && (attachment as any).chartData.dataSets.length > 0)
