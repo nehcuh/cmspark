@@ -482,6 +482,17 @@ export async function executeMcpTool(
     // the user is re-prompted. recordCall is a no-op for bulk-trust / manual paths.
     // (forceMcpConfirm is false here — critical calls never reach this branch.)
     cache.recordCall(cacheKey)
+  } else if (trustLevel === "trusted") {
+    // #230 A4：`trusted` 且非关键、未弹确认的调用此前完全无记录。
+    // 只写归属与能力分类——不写参数、资源 URI 或 prompt 正文。
+    logger.info("mcp.call.trusted_no_confirm", {
+      server: route.serverName,
+      tool: route.toolName,
+      trust_level: trustLevel,
+      session: sessionId,
+      capabilities: mcpCaps,
+      declared_capabilities: declaredCaps ?? [],
+    })
   }
 
   const callStartedAt = Date.now()
@@ -896,6 +907,11 @@ export async function executeMcpMetaTool(
   const securityConfigMeta = getConfig().security
   // Reuse pure helper — do NOT re-inline the three-flag AND.
   const userFullAutonomyCruiseMeta = isFullAutonomyCruise(securityConfigMeta)
+  // #230 A2：元工具（读资源 / 取 prompt）属外带类。能力门本身已存在
+  // （forceMetaConfirm），这里只把分类写进审计，与普通工具同一套口径；
+  // 不新增第二套分类，也不改三旗豁免。
+  const metaCap = toolName === "mcp_read_resource" ? "resource-read" : "prompt-injection"
+  const declaredCapsMeta = manager.getServerConfig(serverName)?.security_capabilities
 
   if (needsConfirm && userFullAutonomyCruiseMeta) {
     logger.info("mcp.meta.confirm.waived", {
@@ -903,6 +919,9 @@ export async function executeMcpMetaTool(
       server: serverName,
       trust_level: configuredTrustLevel,
       session: sessionId,
+      capabilities: forceMetaConfirm ? [metaCap] : [],
+      declared_capabilities: declaredCapsMeta ?? [],
+      egress: true,
       force_confirm_would_have: forceMetaConfirm,
       reason: "full_autonomy_cruise",
     })
@@ -913,11 +932,12 @@ export async function executeMcpMetaTool(
       return { success: false, error: `Security Block: ${channel.error}` }
     }
     const securityConfig = securityConfigMeta
-    // Capability label for the audit/UI (the meta-tool's operation kind).
-    const metaCap = toolName === "mcp_read_resource" ? "resource-read" : "prompt-injection"
     logger.info("mcp.meta.confirm.requested", {
       tool: toolName, server: serverName, trust_level: configuredTrustLevel,
       session: sessionId, force_confirm: forceMetaConfirm,
+      capabilities: forceMetaConfirm ? [metaCap] : [],
+      declared_capabilities: declaredCapsMeta ?? [],
+      egress: true,
     })
     const decision = await securityConfirmations.request(
       channel.send,

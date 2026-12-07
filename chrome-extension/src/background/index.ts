@@ -1824,6 +1824,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "mcp.delete":
       case "mcp.toggle_server":
       case "mcp.set_selection":
+      case "mcp.confirm.revoke":
       // ADR-019 user-env / Secrets (auth-gated companion handlers; never store values here)
       case "user_env.list":
       case "user_env.set":
