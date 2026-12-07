@@ -697,7 +697,7 @@ test("ODF references, trailing rule, numeric zero and cell-only image follow rea
   assert.match(String(user?.content), /ENTRY_REF_MARKER/)
   assert.match(String(user?.content), /ODT 引用图正文：指标 42/)
 
-  const aliasPng = entryPng(43), escapedPng = entryPng(47)
+  const aliasPng = entryPng(43), escapedPng = entryPng(47), spacePng = entryPng(53), percentPng = entryPng(59)
   const aliasFrame = entryImageFrame("Pictures/alias.png")
     .replaceAll("draw:", "drawing:").replaceAll("xlink:", "xl:")
     .replace("<drawing:frame ", '<drawing:frame xmlns:drawing="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" ')
@@ -705,6 +705,8 @@ test("ODF references, trailing rule, numeric zero and cell-only image follow rea
   const validReferences: Array<[string, Buffer, Buffer]> = [
     ["alias.odt", entryOdt(`<text:p>Namespace alias</text:p>${aliasFrame}`, { "Pictures/alias.png": aliasPng }), aliasPng],
     ["escaped.odt", entryOdt(`<text:p>Escaped filename</text:p>${entryImageFrame("Pictures/R&amp;D.png")}`, { "Pictures/R&D.png": escapedPng }), escapedPng],
+    ["encoded-space.odt", entryOdt(`<text:p>Encoded space</text:p>${entryImageFrame("Pictures/scan%20page.png")}`, { "Pictures/scan page.png": spacePng }), spacePng],
+    ["encoded-percent.odt", entryOdt(`<text:p>Encoded percent</text:p>${entryImageFrame("Pictures/scan%25.png")}`, { "Pictures/scan%.png": percentPng }), percentPng],
   ]
   for (const [name, bytes, png] of validReferences) {
     const callCount: number = visionCalls.length
@@ -776,7 +778,7 @@ function entryChartOdt(secondRevenue: string, displayValues: boolean, paragraph 
   return entryOdt(`${paragraph}<draw:frame><draw:object xlink:href="./Object 1"/></draw:frame>`, { "Object 1/content.xml": Buffer.from(chart) })
 }
 
-test("ODF chart data and attribute-only zero survive chat, knowledge preview and import", async () => {
+test("ODF chart data and numeric zero survive chat, knowledge preview and import", async () => {
   router.__testSetFileParseImpl()
   saveUploadConfig(DEFAULT_UPLOAD_MIMES, false)
   completionImpl = async params => params.stream
@@ -791,18 +793,24 @@ test("ODF chart data and attribute-only zero survive chat, knowledge preview and
     ["warehouse-chart.odt", entryChartOdt("25", false), chartTargets.map(target => target === "0" ? "25" : target)],
     ["chart-mixed.odt", entryChartOdt("0", true, "<text:p>summary of figures</text:p>"), [...chartTargets, "summary of figures"]],
     ["zero-value.ods", entryOds('<table:table-cell office:value-type="float" office:value="0"/>', {}), ["| 0 |"]],
+    ["zero-empty-p.ods", entryOds('<table:table-cell office:value-type="float" office:value="0"><text:p/></table:table-cell>', {}), ["| 0 |"]],
+    ["mixed-zero-empty-p.ods", entryOds('<table:table-cell office:value-type="string"><text:p>Balance</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="0"><text:p/></table:table-cell>', {}), ["| Balance | 0 |"]],
   ]
+  const previousDataDir = process.env.CMSPARK_DATA_DIR
   for (const [name, bytes, targets] of cases) {
+    process.env.CMSPARK_DATA_DIR = path.join(testHome, `odf-entry-${name}`)
+    await cfg.initDataDir()
+    saveUploadConfig(DEFAULT_UPLOAD_MIMES, false)
     const svc = services()
     const file = { name, type: "application/octet-stream", content: bytes.toString("base64") }
     const preview = await router.handleMessage({ type: "knowledge.preview", file }, svc, session())
     assert.equal(preview.type, "knowledge.preview", JSON.stringify(preview))
-    const imported = await router.handleMessage({ type: "knowledge.import", file, force: true }, svc, session())
+    const imported = await router.handleMessage({ type: "knowledge.import", file, force: false }, svc, session())
     assert.equal(imported.type, "knowledge.list", JSON.stringify(imported))
-    const stored = svc.skillEngine.getKnowledge(imported.imported.id || imported.imported.name)
+    const stored = new SkillEngine().getKnowledge(imported.imported.id || imported.imported.name)
     const uploaded = await router.handleMessage({ type: "file.upload", thread_id: svc.thread.id, message: "read this file", files: [file] }, svc, session())
     assert.equal(uploaded.type, "file.uploaded", JSON.stringify(uploaded))
-    const user = svc.threadManager.getMessages(svc.thread.id).find(message => message.role === "user")
+    const user = new ThreadManager().getMessages(svc.thread.id).find(message => message.role === "user")
     for (const target of targets) {
       assert.ok(String(preview.preview).includes(target), `${name} preview must include ${target}`)
       assert.ok(String(user?.content).includes(target), `${name} chat must include ${target}`)
@@ -813,4 +821,6 @@ test("ODF chart data and attribute-only zero survive chat, knowledge preview and
       assert.equal(stored?.body.match(/February/g)?.length, 2, `${name} keeps labels for both series`)
     }
   }
+  process.env.CMSPARK_DATA_DIR = previousDataDir
+  await cfg.initDataDir()
 })

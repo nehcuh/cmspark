@@ -251,12 +251,14 @@ test("ordinary two-series chart retains names, labels and attribute values in th
 })
 
 test("attribute-only ODS values stay readable without bypassing expansion budgets", async () => {
-  const zero = zip(xml(table(row('<table:table-cell office:value-type="float" office:value="0"/>'))))
-  const result = await parseFile(zero, "attribute-zero.ods", mime("ods"))
-  assert.equal(result.success, true, JSON.stringify(result))
-  if (result.success) assert.match(result.text, /\| 0 \|/)
-  const repeated = zip(xml(table(row('<table:table-cell table:number-columns-repeated="50000" office:value="12345678"/>'))))
-  assert.throws(() => validateOdfExpansion(repeated, "ods"), /展开节点/)
+  for (const paragraph of ["", "<text:p/>"]) {
+    const zero = zip(xml(table(row(`<table:table-cell office:value-type="float" office:value="0">${paragraph}</table:table-cell>`))))
+    const result = await parseFile(zero, "attribute-zero.ods", mime("ods"))
+    assert.equal(result.success, true, JSON.stringify(result))
+    if (result.success) assert.match(result.text, /\| 0 \|/)
+    const repeated = zip(xml(table(row(`<table:table-cell table:number-columns-repeated="50000" office:value="12345678">${paragraph}</table:table-cell>`))))
+    assert.throws(() => validateOdfExpansion(repeated, "ods"), /展开节点/)
+  }
 })
 
 test("chart namespaces preserve ordinary ODS blank tails; mixed OOXML chart caches are refused", async () => {

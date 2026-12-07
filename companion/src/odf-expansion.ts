@@ -79,8 +79,11 @@ function checkNamespaces(element: Element): void {
   }
 }
 
-function odsImplicitValue(cell: Element): string {
-  if (cell.getElementsByTagNameNS(TEXT_NS, "p").length > 0) return ""
+export function odsImplicitValue(cell: Element): string {
+  const paragraphs = cell.getElementsByTagNameNS(TEXT_NS, "p")
+  for (let i = 0; i < paragraphs.length; i++) {
+    if (paragraphs.item(i)!.textContent?.trim()) return ""
+  }
   return cell.getAttributeNS(OFFICE_NS, "value") || ""
 }
 
@@ -295,6 +298,7 @@ function xmlCost(xml: string, kind: string, xmlNodes: { count: number }, referen
             } else text = bounded(text + (paragraph.textContent?.length || 0), MAX_TEXT, "展开文本")
             if (p + 1 < paragraphs.length) text++
           }
+          if (implicitValue && paragraphs.length > 0) text++
           cost.text = Math.max(cost.text, text)
           if (implicitValue) cost.nodes += 2
         }

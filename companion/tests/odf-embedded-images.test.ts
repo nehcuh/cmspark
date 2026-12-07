@@ -98,6 +98,23 @@ test("odf picture references honor namespace aliases and XML-decoded filenames",
   assert.equal(commented.warning, undefined)
 })
 
+test("odf IRI references resolve percent-encoded package names to exact bytes", async () => {
+  for (const [href, entryName, seed] of [
+    ["Pictures/scan%20page.png", "Pictures/scan page.png", 51],
+    ["Pictures/scan%25.png", "Pictures/scan%.png", 52],
+  ] as const) {
+    const png = makePng(seed)
+    const result = await parsed(odt(`<text:p>IRI reference</text:p>${imageFrame(href)}`, { [entryName]: png }), "iri.odt")
+    assert.equal(result.embeddedImages?.length, 1)
+    assert.equal(result.embeddedImages?.[0]?.title, entryName.slice("Pictures/".length))
+    assert.equal(Buffer.from(result.embeddedImages![0]!.base64, "base64").equals(png), true)
+  }
+
+  const png = makePng(53)
+  const traversal = await parsed(odt(`<text:p>Visible text</text:p>${imageFrame("Pictures/%2e%2e/Pictures/visible.png")}`, { "Pictures/visible.png": png }), "traversal.odt")
+  assert.equal(traversal.embeddedImages, undefined)
+})
+
 test("ods keeps a referenced Pictures image alongside its cell text", async () => {
   const png = makePng(11)
   const result = await parsed(ods(`<table:table-cell><text:p>ODS_IMAGE_MARKER</text:p></table:table-cell><table:table-cell>${imageFrame("Pictures/chart.png")}</table:table-cell>`, { "Pictures/chart.png": png }), "mixed.ods")
@@ -233,14 +250,20 @@ test("ods with only a cell image is requiresVision; real cells and 0 stay readab
   assert.match(values.text, /ODS_VALUES/)
 })
 
-test("ods retains attribute-only zero without changing blank, text or displayed numbers", async () => {
-  const zero = await parsed(ods('<table:table-cell office:value-type="float" office:value="0"/>'), "attribute-zero.ods")
-  assert.match(zero.text, /\| 0 \|/)
-  assert.equal(zero.requiresVision, undefined)
+test("ods retains numeric zero with missing or empty display paragraphs without changing other cells", async () => {
+  for (const [name, paragraph] of [["attribute-zero.ods", ""], ["empty-paragraph-zero.ods", "<text:p/>"]] as const) {
+    const zero = await parsed(ods(`<table:table-cell office:value-type="float" office:value="0">${paragraph}</table:table-cell>`), name)
+    assert.match(zero.text, /\| 0 \|/)
+    assert.equal(zero.requiresVision, undefined)
+  }
 
-  const mixed = await parsed(ods('<table:table-cell office:value-type="float" office:value="0"/><table:table-cell><text:p>Ordinary text</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="-7.5"><text:p>-7.5</text:p></table:table-cell><table:table-cell/>'), "mixed-values.ods")
-  assert.match(mixed.text, /\| 0 \| Ordinary text \| -7\.5 \|/)
+  const mixed = await parsed(ods('<table:table-cell office:value-type="string"><text:p>Balance</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="0"><text:p/></table:table-cell><table:table-cell office:value-type="float" office:value="-7.5"><text:p>-7.5</text:p></table:table-cell><table:table-cell/>'), "mixed-values.ods")
+  assert.match(mixed.text, /\| Balance \| 0 \| -7\.5 \|/)
   assert.equal(mixed.text.match(/-7\.5/g)?.length, 1)
+
+  const formatted = await parsed(ods('<table:table-cell office:value-type="float" office:value="0"><text:p><text:span>0.00</text:span></text:p></table:table-cell>'), "formatted-zero.ods")
+  assert.match(formatted.text, /0\.00/)
+  assert.doesNotMatch(formatted.text, /\| 0 \|/)
 
   const blank = await parseFile(ods("<table:table-cell/>"), "blank.ods", "application/octet-stream")
   assert.equal(blank.success, false)

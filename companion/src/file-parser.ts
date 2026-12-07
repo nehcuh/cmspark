@@ -10,7 +10,7 @@ import { logger } from "./logger"
 import { CONVERTED_EXTENSIONS, DOCUMENT_MIMES, OFFICE_MIMES, documentExtension, resolveDocumentMime, unsupportedWpsError } from "./file-formats"
 import { isWpsWithWordDocContent, padWordDocFinalSector } from "./wps-doc"
 import { convertOfficeDocument, OFFICE_OUTPUT_MAX_BYTES, OFFICE_ARCHIVE_MAX_BYTES, OFFICE_IMAGE_MAX_BYTES, OFFICE_IMAGES_MAX_BYTES } from "./office-runtime"
-import { validateOdfExpansion } from "./odf-expansion"
+import { odsImplicitValue, validateOdfExpansion } from "./odf-expansion"
 
 export interface EmbeddedImage {
   base64: string
@@ -52,7 +52,6 @@ const TABLE_NS = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
 const TEXT_NS = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
 const DRAW_NS = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
 const XLINK_NS = "http://www.w3.org/1999/xlink"
-const OFFICE_NS = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
 
 function getExtension(filename: string): string {
   return documentExtension(filename)
@@ -104,6 +103,14 @@ function parseOdfXml(xml: string) {
   return new DOMParser().parseFromString(sanitized, "application/xml")
 }
 
+function odfPictureReference(href: string): string | undefined {
+  let decoded = href
+  try { decoded = decodeURIComponent(href) } catch { /* Keep exact matching for a literal, malformed percent sequence. */ }
+  const packagePath = decoded.replace(/^\.\//, "")
+  if (!packagePath.startsWith("Pictures/") || packagePath.includes("\0") || packagePath.split(/[\\/]/).includes("..")) return undefined
+  return packagePath
+}
+
 /** Real draw:image references from content.xml; unreferenced package resources
  *  are not document illustrations. Bounded upstream by the ODF XML budget. */
 function odfReferencedPictures(zip: AdmZip): Set<string> {
@@ -113,8 +120,11 @@ function odfReferencedPictures(zip: AdmZip): Set<string> {
   const document = parseOdfXml(entry.getData().toString("utf8"))
   const images = document.getElementsByTagNameNS(DRAW_NS, "image")
   for (let i = 0; i < images.length; i++) {
-    const href = images.item(i)!.getAttributeNS(XLINK_NS, "href")?.replace(/^\.\//, "")
-    if (href?.startsWith("Pictures/")) references.add(href)
+    const href = images.item(i)!.getAttributeNS(XLINK_NS, "href")
+    if (href) {
+      const reference = odfPictureReference(href)
+      if (reference) references.add(reference)
+    }
   }
   return references
 }
@@ -128,8 +138,7 @@ function materializeOdsValues(buffer: Buffer): Buffer {
   let changed = false
   for (let i = 0; i < cells.length; i++) {
     const cell = cells.item(i)!
-    if (cell.getElementsByTagNameNS(TEXT_NS, "p").length > 0) continue
-    const value = cell.getAttributeNS(OFFICE_NS, "value")
+    const value = odsImplicitValue(cell)
     if (!value) continue
     const paragraph = document.createElementNS(TEXT_NS, "text:p")
     paragraph.appendChild(document.createTextNode(value))
