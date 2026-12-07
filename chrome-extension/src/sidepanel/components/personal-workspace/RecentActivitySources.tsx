@@ -5,13 +5,14 @@ export function pendingCandidateCount(candidates: ActivitySnapshot['candidates']
 }
 
 export function recognitionLabel(receipt?: ActivityRecognition, pendingCandidates?: number): string {
-  if (!receipt) return '历史来源 · 识别结果未记录'
+  const pending = pendingCandidates ? ' · ' + pendingCandidates + ' 项待确认' : ''
+  if (!receipt) return '历史来源 · 识别结果未记录' + pending
   switch (receipt.status) {
-    case 'saved': return '已保存 · ' + receipt.reason
-    case 'queued': return '等待识别'
-    case 'running': return '正在识别'
-    case 'failed': return formatTaskTime(receipt.completed_at) + ' 识别失败 · ' + receipt.reason
-    case 'complete': return formatTaskTime(receipt.completed_at) + ' 已识别 · 累计 ' + receipt.candidates + ' 项行动' + (pendingCandidates === undefined ? '' : ' · ' + pendingCandidates + ' 项待确认')
+    case 'saved': return '已保存 · ' + receipt.reason + pending
+    case 'queued': return '等待识别' + pending
+    case 'running': return '正在识别' + pending
+    case 'failed': return formatTaskTime(receipt.completed_at) + ' 识别失败 · ' + receipt.reason + pending
+    case 'complete': return formatTaskTime(receipt.completed_at) + ' 已识别 · ' + receipt.candidates + ' 项行动' + (pendingCandidates === undefined ? '' : ' · ' + pendingCandidates + ' 项待确认')
   }
 }
 

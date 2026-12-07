@@ -127,7 +127,7 @@ test('failed, pending, zero-candidate and historical captures have distinct rece
   assert.equal(retry, failed.id)
 })
 
-test('#900 each source shows current pending candidates and confirmation or dismissal only changes that count', () => {
+test('#900 each source shows current pending candidates through decisions and later recognition states', () => {
   const source = { ...recorded.state.state.sources[0], recognition: { status: 'complete' as const, completed_at: recorded.state.state.sources[0].captured_at, candidates: 3 } }
   const candidate = (id: string, status: 'pending' | 'confirmed' | 'dismissed', sourceId = source.id) => ({
     id, revision: 0, created_at: source.captured_at, title: `虚构行动 ${id}`, owner: '虚构负责人', due_at: null,
@@ -137,9 +137,22 @@ test('#900 each source shows current pending candidates and confirmation or dism
   const render = (candidates: any[]) => renderToStaticMarkup(createElement(RecentActivitySources, { sources: [source], candidates, onSelect: () => {} }))
   const initial = [candidate('one', 'pending'), candidate('two', 'pending'), candidate('three', 'confirmed'), candidate('other', 'pending', 'another-source')]
   const first = render(initial)
-  assert.ok(first.includes('累计 3 项行动 · 2 项待确认'), first)
+  assert.ok(first.includes('已识别 · 3 项行动 · 2 项待确认'), first)
+  assert.equal(first.includes('累计'), false)
   const confirmed = render([candidate('one', 'confirmed'), candidate('two', 'pending'), candidate('three', 'confirmed'), candidate('other', 'pending', 'another-source')])
-  assert.ok(confirmed.includes('累计 3 项行动 · 1 项待确认'), confirmed)
+  assert.ok(confirmed.includes('已识别 · 3 项行动 · 1 项待确认'), confirmed)
   const dismissed = render([candidate('one', 'confirmed'), candidate('two', 'dismissed'), candidate('three', 'confirmed'), candidate('other', 'pending', 'another-source')])
-  assert.ok(dismissed.includes('累计 3 项行动 · 0 项待确认'), dismissed)
+  assert.ok(dismissed.includes('已识别 · 3 项行动 · 0 项待确认'), dismissed)
+  for (const [recognition, expected] of [
+    [{ status: 'saved', reason: '仅本机保存' }, '仅本机保存 · 2 项待确认'],
+    [{ status: 'queued', target: 'ocr' }, '等待识别 · 2 项待确认'],
+    [{ status: 'running', target: 'ocr' }, '正在识别 · 2 项待确认'],
+    [{ status: 'failed', reason: '输出超限', code: 'LIMIT', completed_at: source.captured_at }, '输出超限 · 2 项待确认'],
+    [undefined, '历史来源 · 识别结果未记录 · 2 项待确认'],
+  ] as const) {
+    const text = renderToStaticMarkup(createElement(RecentActivitySources, {
+      sources: [{ ...source, recognition }], candidates: initial, onSelect: () => {},
+    }))
+    assert.ok(text.includes(expected), expected)
+  }
 })
