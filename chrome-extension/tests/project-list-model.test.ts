@@ -9,6 +9,9 @@ import {
   parseProjectListCache,
   sameListGeneration,
   sessionContextLines,
+  PROJECT_FILTER_ALL,
+  PROJECT_FILTER_OUTSIDE,
+  threadMatchesProjectFilter,
   visibleProjects,
   type ListSnapshot,
 } from "../src/sidepanel/navigation/project-list-model"
@@ -85,4 +88,18 @@ test("session lines do not call a disconnected known directory unbound or idle",
   assert.equal(falseEmptyCopy(offlineCached("t2")), false)
   assert.equal(falseEmptyCopy(projectCopy.offlineEmpty), false)
   assert.equal(offlineCached("t2"), "离线，列表更新于 t2")
+})
+
+test("#857 project filter keeps all, one project, and only unassigned conversations apart", () => {
+  const projectId = active.id
+  assert.equal(threadMatchesProjectFilter(null, PROJECT_FILTER_ALL), true)
+  assert.equal(threadMatchesProjectFilter(projectId, PROJECT_FILTER_ALL), true)
+  assert.equal(threadMatchesProjectFilter(undefined, PROJECT_FILTER_OUTSIDE), true)
+  assert.equal(threadMatchesProjectFilter(null, PROJECT_FILTER_OUTSIDE), true)
+  assert.equal(threadMatchesProjectFilter("", PROJECT_FILTER_OUTSIDE), true)
+  assert.equal(threadMatchesProjectFilter(projectId, PROJECT_FILTER_OUTSIDE), false)
+  assert.equal(threadMatchesProjectFilter(projectId, projectId), true)
+  assert.equal(threadMatchesProjectFilter(null, projectId), false)
+  assert.equal(threadMatchesProjectFilter(emptyNamed.id, projectId), false)
+  assert.equal(threadMatchesProjectFilter("not-a-project", emptyNamed.id), false)
 })

@@ -8,6 +8,14 @@ Base: `08fe57feacd6ca634eb2f8369dada10420ce0d44`（`origin/main`，Merge pull re
 
 这是规格，不是实现。R3 / R4 图片是示例，不能当作运行结果，也不能把稀疏假文案抄进组件。
 
+> **后续决定（2026-12-08 勘误）**：下文保留 2026-11-18 的原文，其中三处已有正式决定取代，现行做法以 [对话工作区](../../workspace-ui.md)、[DESIGN.md](../../../DESIGN.md) 和 [CHANGELOG](../../../CHANGELOG.md) 为准。
+>
+> - **配色**（第 1 节第 4 条、第 2.1 节的 `#e9e9e6` / `#eeeeec`）：由 [#957](https://github.com/nehcuh/cmspark/issues/957) 取代。PR [#958](https://github.com/nehcuh/cmspark/pull/958) 在 GitHub 上的合入提交是 `2990b24b4ea380e0fc8b99e5d6a84d3f992f2461`（2026-12-01，v1.14.0 起）。开发提交是 `f85f89f1`（设计）和 `c7b5d975`（令牌值：选中 `#ded9fb` / 深色 `#413568`，悬停 `#e7e2f7` / 深色 `#363144`），同批还有 `4e7d3f96`、`a42ec6e9`、`0612b430`、`c1f9941f`、`aa7049b6`。
+> - **分类**（第 2.4 节、第 5 节第 5 条的「其他能力」）：由设置分类页取代，见 PR [#877](https://github.com/nehcuh/cmspark/pull/877)（`f9c5f45e`，2026-11-21）和 1.6.1 的直接展示。
+> - **保存行为**（第 2.4 节、第 5 节第 5 和第 8 条的「保存并关闭」）：自 1.6.1（`f4f42eae`，2026-11-23）起按钮是「保存」，保存后保留页面。未连接 Companion 时不能保存配置草稿，「尚未连接到 Companion，这次设置没有发送」现在只由即时保存给出。
+>
+> 「外部转写已配置」由 `79a5af98`（#870）加入，随 `f4f42eae` 去掉，由 PR [#1023](https://github.com/nehcuh/cmspark/pull/1023) 补回。
+
 ## 1. 已核对的事实
 
 1. 侧栏路径在 `full === false` 时走 `ProjectNavigationRoot`，不是 v1.1 的 `WorkspaceNavigation`。宽屏门槛是 `RESIDENT_MIN_WIDTH = 960`。v1.1 的左栏门槛是 `matchMedia("(min-width: 760px)")`，栏宽 220px。

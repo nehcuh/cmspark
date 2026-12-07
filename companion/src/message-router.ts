@@ -62,6 +62,8 @@ import { pickFolderNative, pickFileNative, WORKSPACE_FOLDER_PROMPT } from "./obs
 import { pinSlashSkill, type SkillEngine } from "./skills/skill-engine"
 import { isSymlinkOrJunction, isUnsafePathComponent } from "./skills/doc-identity"
 import { normalizeHostname } from "./skills/site-matcher"
+import { renderFailureEventsMarkdown, HistoryUnreadableError } from "./history/store"
+import { eventTerminalLookup } from "./history/event-terminal"
 import type { HistoryStore } from "./history/store"
 import { getConfig, saveConfig, isMaskedApiKey, getConfigDir } from "./config"
 import { getModulesConfigSnapshot } from "./capability/module-snapshot"
@@ -121,6 +123,7 @@ import { securityPolicy } from "./security-policy"
 import { OSASCRIPT_MACOS_ONLY_ERROR } from "./bridge/tool-definitions"
 import { getMcpManager } from "./mcp"
 import { logger } from "./logger"
+import { isCancelFailure } from "./llm/transport-error"
 import { handleAppsMessage } from "./apps/handlers"
 import { handleComputerMessage } from "./computer/handlers"
 import { handleComputerModelMessage } from "./computer/model-handlers"
@@ -220,13 +223,13 @@ async function drainThreadOnSupersede(threadId: string, reason: string): Promise
   }
 }
 
-interface Services {
+export interface Services {
   threadManager: ThreadManager
   skillEngine: SkillEngine
   historyStore: HistoryStore
 }
 
-interface SessionCallbacks {
+export interface SessionCallbacks {
   /** #476 private native owner and actual canonical run binding; never JSON fields. */
   nativeDialog?: { current(): boolean; messageId: string; browserTarget?(): number | undefined; started(run: Readonly<{ id?: string; current(): boolean; stop(): boolean }>): void }
 
@@ -1371,14 +1374,17 @@ async function dispatchMessage(
           runStats,
         })
       } catch (e: any) {
-        if (e.name === "AbortError" || controller.signal.aborted) {
+        // #939: 与适配器同一取消身份（name 或 ABORT_ERR / ERR_CANCELED，跨 cause 链）。
+        // 只看 name / signal 时，只有取消码的错误会让存储落 aborted 而界面收到 chat.error。
+        const cancelled = isCancelFailure(e) || controller.signal.aborted
+        if (cancelled) {
           runStats.terminal = "aborted"
         } else if (!runStats.terminal) {
           runStats.terminal = "error"
         }
         // Only emit aborted UI if this generation is still current (SEC-D)
         if (isCurrentRunGeneration(rest.thread_id, myGeneration)) {
-          if (e.name === "AbortError" || controller.signal.aborted) {
+          if (cancelled) {
             session.sendToExtension({ type: "chat.aborted", thread_id: rest.thread_id })
           } else {
             session.sendToExtension({ type: "chat.error", thread_id: rest.thread_id, error: e.message })
@@ -2339,7 +2345,8 @@ async function dispatchMessage(
         })
       } catch (e: any) {
         if (isCurrentRunGeneration(thread_id, myGeneration)) {
-          if (e.name === "AbortError" || controller.signal.aborted) {
+          // #939: 与适配器同一取消身份；否则只有取消码的错误会让存储落 aborted 而界面收到 chat.error。
+          if (isCancelFailure(e) || controller.signal.aborted) {
             session.sendToExtension({ type: "chat.aborted", thread_id })
           } else {
             session.sendToExtension({ type: "chat.error", thread_id, error: e.message })
@@ -5626,15 +5633,65 @@ async function dispatchMessage(
 
     // --- History ---
     case "history.query":
-      return {
-        type: "history.result",
-        operations: await historyStore.query(rest),
+      try {
+        return {
+          type: "history.result",
+          operations: await historyStore.query(rest),
+        }
+      } catch (error) {
+        // #944: an unreadable history.db is a visible read failure, not "no history".
+        if (error instanceof HistoryUnreadableError) return { type: "history.result", operations: [], error: error.message, unreadable: true }
+        throw error
       }
     case "history.export":
-      return {
-        type: "history.exported",
-        data: await historyStore.exportJSON(rest),
+      try {
+        // #944: 面向用户的时间范围导出——只给诊断列，不复用原始整行；
+        // params / result_summary / 错误原文与未知错误码都不出库。
+        return {
+          type: "history.exported",
+          ...(await historyStore.exportOperationsEnvelope({
+            thread_id: typeof rest.thread_id === "string" ? rest.thread_id : undefined,
+            from: typeof rest.from === "string" ? rest.from : undefined,
+            to: typeof rest.to === "string" ? rest.to : undefined,
+            format: rest.format === "markdown" ? "markdown" : "json",
+          })),
+        }
+      } catch (error) {
+        if (error instanceof HistoryUnreadableError) {
+          return { type: "history.exported", schema_version: 1, format: "json", data: [], error: error.message, unreadable: true }
+        }
+        throw error
       }
+    case "history.failure_events": {
+      // #944: per-event redacted support package. Terminals come from the live
+      // thread state and only when the event's execution is still the current
+      // one, so a late row from a superseded run cannot borrow a newer terminal.
+      try {
+      const events = await historyStore.exportFailureEvents(
+        {
+          thread_id: typeof rest.thread_id === "string" ? rest.thread_id : undefined,
+          from: typeof rest.from === "string" ? rest.from : undefined,
+          to: typeof rest.to === "string" ? rest.to : undefined,
+          event_id: typeof rest.event_id === "string" ? rest.event_id : undefined,
+          min_attempts: typeof rest.min_attempts === "number" ? rest.min_attempts : undefined,
+          limit: typeof rest.limit === "number" ? rest.limit : undefined,
+        },
+        eventTerminalLookup(threadId => threadManager.get(threadId)),
+      )
+      return {
+        type: "history.failure_events",
+        schema_version: 1,
+        format: rest.format === "markdown" ? "markdown" : "json",
+        events,
+        ...(rest.format === "markdown" ? { markdown: renderFailureEventsMarkdown(events) } : {}),
+      }
+      } catch (error) {
+        if (error instanceof HistoryUnreadableError) {
+          return { type: "history.failure_events", schema_version: 1, format: "json", events: [], error: error.message, unreadable: true }
+        }
+        throw error
+      }
+    }
 
     // --- System ---
 

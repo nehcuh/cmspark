@@ -478,6 +478,7 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     },
     "history.query": () => ({ valid: true }),
     "history.export": () => ({ valid: true }),
+    "history.failure_events": () => ({ valid: true }),
     "security.confirmation.response": (m) => {
       if (typeof m.confirmation_id !== "string" || !m.confirmation_id) return { valid: false, error: "confirmation_id required" }
       if (typeof m.approved !== "boolean") return { valid: false, error: "approved must be a boolean" }

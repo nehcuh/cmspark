@@ -30,9 +30,9 @@ ${workspaceThemeCSS}
 .cm-nav-resources .cm-nav-browser{grid-column:1/-1}
 .cm-nav-resources .cm-nav-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cm-nav-section{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:${tokens.textSecondary};padding:0 8px}
-.cm-nav-conversations{display:flex;flex-direction:column;flex:1;min-height:132px;gap:6px}.cm-nav-conversations[data-collapsed="true"]{flex:none;min-height:36px}
+.cm-nav-conversations{display:flex;flex-direction:column;flex:1;min-height:132px;gap:6px;overflow:hidden}.cm-nav-conversations[data-collapsed="true"]{flex:none;min-height:36px}
 .cm-nav-collapse{display:flex;align-items:center;gap:4px;padding:0;border:0;min-height:36px;background:transparent;color:inherit;font:inherit;cursor:pointer}.cm-nav-collapse[aria-expanded="false"] svg{transform:rotate(-90deg)}
-.cm-nav-conversation-body{display:flex;flex-direction:column;flex:1;min-height:0}.cm-nav-conversation-body[hidden]{display:none}
+.cm-nav-conversation-body{display:flex;flex-direction:column;flex:1;min-height:0;overflow-y:auto}.cm-nav-conversation-body[hidden]{display:none}
 .cm-nav-search{box-sizing:border-box;width:100%;border:1px solid ${tokens.border};border-radius:${tokens.radiusMd}px;padding:9px 10px;font:inherit;font-size:12px;background:${tokens.bgElevated};color:${tokens.text}}
 .cm-nav-threads{flex:1;min-height:80px;overflow-y:auto;margin-top:4px}
 .cm-nav-thread{min-height:38px;color:${tokens.textSecondary}}
@@ -160,6 +160,7 @@ ${workspaceThemeCSS}
 .cm-settings-body input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),.cm-settings-body select{min-height:36px}
 
 .cm-nav-manage{border:0;background:transparent;color:${tokens.textSecondary};font:inherit;font-size:12px;padding:6px;cursor:pointer}
+.cm-nav-project-filter{display:flex;gap:4px;padding:0 4px 4px}.cm-nav-project-filter button{border:0;background:transparent;color:${tokens.textSecondary};font:inherit;font-size:12px;min-height:32px;padding:4px 8px;cursor:pointer}.cm-nav-project-filter button[aria-pressed="true"]{color:${tokens.text};font-weight:600}
 .cm-thread-manager-trigger{width:auto!important;gap:5px;padding:0 5px;font-size:12px;white-space:nowrap}
 .cm-history-panel{display:block!important;overflow-y:auto!important;overscroll-behavior:contain}
 .cm-thread-management-header{flex-wrap:wrap;flex-shrink:0}

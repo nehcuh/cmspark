@@ -37,8 +37,10 @@ test("desktop image consent applies to one frame, model and request only", async
         assert.equal(details.previewImage, frame.image)
         assert.ok(details.fullPreview?.includes(model.base_url))
         assert.ok(details.fullPreview?.includes(model.model_name))
+        // #364: every per-frame confirmation carries the retention disclosure.
+        assert.ok(details.fullPreview?.includes("不承诺对方不留存"))
         if (retireOnConsent) current = false
-        return permit
+        return { approved: permit, confirmationId: "confirmation-fixture" }
       })
       const start = received.length
       assert.equal(await inspector.inspect(frame), undefined)
@@ -55,7 +57,8 @@ test("desktop image consent applies to one frame, model and request only", async
       assert.equal(body.tools, undefined)
       assert.equal(path, protocol === "anthropic" ? "/v1/messages" : "/v1/chat/completions")
       assert.ok(JSON.stringify(body.messages).includes(frame.image))
-      const redirect = desktopFrameInspector({ model: { ...model, base_url: base + "/redirect" }, current: () => true }, async () => true)
+      const redirect = desktopFrameInspector({ model: { ...model, base_url: base + "/redirect" }, current: () => true },
+        async () => ({ approved: true, confirmationId: "confirmation-fixture" }))
       assert.equal(await redirect.inspect(frame), undefined)
       assert.equal(received.length, start + 2)
       assert.ok(received.at(-1)!.path.startsWith("/redirect/"))
@@ -63,7 +66,8 @@ test("desktop image consent applies to one frame, model and request only", async
       let authorized = true
       const automatic = desktopFrameInspector({ model, current: () => true }, async () => {
         throw new Error("unexpected per-frame prompt")
-      }, undefined, { current: () => authorized, allowsModel: m => m === model && authorized, signal: stop.signal })
+      }, undefined, { current: () => authorized, allowsModel: m => m === model && authorized, signal: stop.signal,
+        auditRef: () => "grant-fixture-ref" })
       assert.equal(await automatic.inspect({ ...frame, target: "red circle" }), "synthetic circle")
       const located = received.at(-1)!.body
       const prompt = protocol === "anthropic" ? located.system : located.messages[0].content

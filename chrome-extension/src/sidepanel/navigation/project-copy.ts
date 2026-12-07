@@ -40,6 +40,8 @@ export const projectCopy = {
   currentTools: "当前任务",
   otherTools: "其他工具",
   outside: "项目外",
+  filterAll: "全部",
+  outsideOnly: "只显示项目外的对话",
   inProject: "项目内新对话",
 } as const
 

@@ -241,6 +241,9 @@ test("(b) 真实失败 ×2 + peek 拒执 ×3 交错：只计真实失败，第 3
   const chatErrors = sent.filter(m => m?.type === "chat.error")
   assert.equal(chatErrors.length, 1)
   assert.match(String(chatErrors[0].error), /工具 wait_for 连续 3 次执行失败/)
+  // #939：同工具熔断改走唯一终止出口后，可恢复执行失败仍必须落 circuit_breaker
+  //（不是 round_limit、error 或 timeout）——这是两种熔断原因里「执行失败」那一侧的终态证据。
+  assert.equal((manager.get(thread.id) as any)?.last_run_terminal, "circuit_breaker")
 })
 
 test("(c) click1 + wait_for3 retain separate budgets; read breaker has no host unlock", async () => {

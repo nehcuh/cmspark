@@ -722,7 +722,8 @@ export async function runComputerTask(
   // A frame belongs to this task, window and application. Never offer an
   // uncertain capture or a credential/payment window to a model endpoint.
   let assertModelPointCurrent: (() => void) | undefined
-  const inspectFrame = async (shot: CaptureMeta, ocr: OcrResult, image: string | null | undefined, target?: string) => {
+  const inspectFrame = async (shot: CaptureMeta, ocr: OcrResult, image: string | null | undefined, target?: string,
+    processing?: { cropped: boolean; masked_regions: number }) => {
     if (!deps.inspectDesktop || !image || vaultBrowserOneShot || shot.hwnd !== hwnd ||
         shot.black || shot.fallbackUsed || shot.osrBlackSuspected ||
         (os.platform() === "win32" && captureObservation(shot)?.observation_quality !== "ok")) return
@@ -745,7 +746,8 @@ export async function runComputerTask(
       }
     }
     assertCurrent()
-    const description = await deps.inspectDesktop.inspect({ app: owner.display_name, image, target, assertCurrent, signal: deps.desktopVisionSignal })
+    const description = await deps.inspectDesktop.inspect({ app: owner.display_name, image, target, assertCurrent,
+      signal: deps.desktopVisionSignal, ...(processing ? { processing } : {}) })
     assertCurrent()
     if (target && description) assertModelPointCurrent = assertCurrent
     return description
@@ -753,9 +755,12 @@ export async function runComputerTask(
   const mainLocator: ExperimentalLocator | undefined = deps.inspectDesktop ? {
     locate: async ({ command, shot }) => {
       const ocr = await deps.locator.ocr(shot.path)
-      const image = await deps.previewBuilder?.build(shot.path, undefined,
-        scanDanger(ocr.words, shot.rect, REGION_CROP_SIZE).credentialRects)
-      const point = desktopImagePoint(await inspectFrame(shot, ocr, image, command), shot)
+      // #364: report what this frame actually went through — the same rects
+      // handed to the builder, never pixels or window text.
+      const masked = scanDanger(ocr.words, shot.rect, REGION_CROP_SIZE).credentialRects
+      const image = await deps.previewBuilder?.build(shot.path, undefined, masked)
+      const point = desktopImagePoint(await inspectFrame(shot, ocr, image, command,
+        { cropped: false, masked_regions: masked.length }), shot)
       return point ? { kind: "hit", point } : { kind: "skipped", reason: "main-model-no-suggestion" }
     },
   } : undefined
@@ -833,7 +838,8 @@ export async function runComputerTask(
         }
         assertReadCurrent()
         if (action.action === "screenshot" && deps.inspectDesktop) {
-          const description = await inspectFrame(shot, ocrRes, previewImage)
+          const description = await inspectFrame(shot, ocrRes, previewImage, undefined,
+            { cropped: false, masked_regions: blur.length })
           const observationText = description
             ? "[untrusted main-model window observation]\n" + description
             : "[No model observation. Use describe for local window text.]"

@@ -1816,6 +1816,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "security.unattended.status":
       case "history.query":
       case "history.export":
+      case "history.failure_events":
       case "mcp.list":
       case "mcp.toggle_enabled":
       case "mcp.add":

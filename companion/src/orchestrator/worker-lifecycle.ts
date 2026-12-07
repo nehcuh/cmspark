@@ -2,6 +2,7 @@ import { requireWorkerEffectsResolved } from "./worker-effects"
 import { randomUUID } from "node:crypto"
 import type { ThreadManager } from "../threads/thread-manager"
 import { logger } from "../logger"
+import { isCancelFailure } from "../llm/transport-error"
 import { scheduleWhenLlmSlotAvailable } from "./llm-loop-gate"
 import { plannedExecutionStarted, plannedLaunchFailed, type LaunchFailureKind } from "./cooperation-plan"
 
@@ -73,7 +74,8 @@ function errorText(error: unknown): { name: string; code: string; message: strin
 export function classifyWorkerLaunchFailure(error: unknown): LaunchFailureKind {
   const { name, code, message } = errorText(error)
   const haystack = `${code} ${message}`
-  if (name === "AbortError" || /ABORT|CANCELLED|CANCELED/.test(code)) return "aborted"
+  // #939: same cancel identity as the adapter (name OR code, across the cause chain).
+  if (isCancelFailure(error) || name === "AbortError" || /ABORT|CANCELLED|CANCELED/.test(code)) return "aborted"
   if (/SECURITY_HALT|SECURITY_STOP/.test(code)) return "security_halt"
   if (/SAFE_REFUSAL|SECURITY_REFUSED|POLICY_REFUSED|CONFIRMATION_DENIED|L2_DENIED/.test(code) ||
       /\b(denied|refused)\b|安全拒绝|用户拒绝|requires interactive .*confirmation|requires user confirmation/i.test(haystack)) return "refused"
