@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events"
 import test from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
@@ -5,6 +6,7 @@ import * as path from "node:path"
 
 import {
   companionUnitLoaded,
+  ignoreBrokenPipe,
   stopThroughUserUnit,
   traySignalStopsCompanion,
   userUnitArgv,
@@ -49,4 +51,22 @@ test("tray restart leaves the unit alone and quit still stops it", () => {
   assert.doesNotMatch(agent, /systemctl --user disable --now/)
   assert.match(agent, /systemctl --user disable cmspark-companion/)
   assert.match(agent, /systemctl --user enable cmspark-companion/)
+})
+
+test("a service-manager exit does not write the closed systray pipe", () => {
+  const bridgePath = [
+    path.resolve(__dirname, "../../src/tray/systray2-bridge.ts"),
+    path.resolve(__dirname, "../src/tray/systray2-bridge.ts"),
+  ].find(candidate => fs.existsSync(candidate))
+  if (!bridgePath) throw new Error("systray2-bridge.ts not found")
+  const bridge = fs.readFileSync(bridgePath, "utf8")
+  assert.match(agent, /stopMenuBarAgent\(stopService \? undefined : \{ skipTrayStop: true \}\)/)
+  assert.match(bridge, /ignoreBrokenPipe\(instance\._process\?\.stdin\)/)
+  assert.match(bridge, /abandon\(\): void/)
+
+  const stream = new EventEmitter()
+  ignoreBrokenPipe(stream)
+  assert.doesNotThrow(() => {
+    stream.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))
+  })
 })

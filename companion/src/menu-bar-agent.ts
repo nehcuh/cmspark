@@ -2316,7 +2316,11 @@ export async function startMenuBarAgent(): Promise<void> {
       stopped
         .catch(() => {})
         .finally(() => {
-          stopMenuBarAgent()
+          // A service-manager signal already reached the systray child.
+          // stop() would write the exit command to a closed pipe and Node
+          // would leave the unit with status 1.
+          const finishing = stopMenuBarAgent(stopService ? undefined : { skipTrayStop: true })
+          finishing
             .catch(() => {})
             .finally(() => process.exit(0))
         })
@@ -2452,14 +2456,19 @@ async function runHudSpikeDualProcess(): Promise<void> {
   })
 }
 
-export async function stopMenuBarAgent(): Promise<void> {
+export async function stopMenuBarAgent(opts?: { skipTrayStop?: boolean }): Promise<void> {
   await desktopMini?.stop()
   desktopMini = undefined
   await windowsMini?.stop()
   windowsMini = undefined
   if (trayInstance) {
-    await trayInstance.stop()
-    trayInstance = null
+    if (opts?.skipTrayStop) {
+      ;(trayInstance as { abandon?: () => void }).abandon?.()
+      trayInstance = null
+    } else {
+      await trayInstance.stop()
+      trayInstance = null
+    }
   }
   if (companionClient) {
     companionClient.disconnect()

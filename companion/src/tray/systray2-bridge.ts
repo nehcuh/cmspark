@@ -14,6 +14,7 @@ import {
   QuickActionItem,
   RecentThreadItem,
 } from "./tray-adapter"
+import { ignoreBrokenPipe } from "./linux-service"
 
 // ---------------------------------------------------------------------------
 // Icon loading (base64 for systray2) — ICO → PNG → inline fallback
@@ -68,6 +69,7 @@ export class SysTray2Adapter implements UnifiedTray {
   private actionCallback: ((action: TrayMenuAction) => void) | null = null
   private dataProvider: TrayDataProvider | null = null
   private shuttingDown = false
+  private respawnTimer: ReturnType<typeof setTimeout> | null = null
 
   // Cached state
   private status: string = "unknown"
@@ -90,6 +92,7 @@ export class SysTray2Adapter implements UnifiedTray {
 
     const instance = new Tray({ menu, debug: !!process.env.CMSPARK_DEBUG, copyDir: process.platform !== "linux" })
     await instance.ready()
+    ignoreBrokenPipe(instance._process?.stdin)
     console.log("[tray] Started with systray2 backend")
     console.log("[tray] Platform:", process.platform, "Arch:", process.arch)
 
@@ -117,7 +120,7 @@ export class SysTray2Adapter implements UnifiedTray {
       this.systray = null
       if (this.shuttingDown) return
       console.warn("[systray2] Tray process exited unexpectedly, attempting restart in 3s...")
-      setTimeout(async () => {
+      this.respawnTimer = setTimeout(async () => {
         if (this.shuttingDown) return
         try {
           await this.start({} as TrayConfig)
@@ -186,6 +189,20 @@ export class SysTray2Adapter implements UnifiedTray {
     this.actionCallback?.({ type: "summoner" })
   }
   hydrateSummoner(_payload: import("../summoner/protocol").SummonerHydratePayload): void { /* no-op */ }
+
+  /** Service-manager teardown: the child is already being killed. Do not write to it. */
+  abandon(): void {
+    this.shuttingDown = true
+    if (this.respawnTimer) {
+      clearTimeout(this.respawnTimer)
+      this.respawnTimer = null
+    }
+    if (this.rebuildTimer) {
+      clearTimeout(this.rebuildTimer)
+      this.rebuildTimer = null
+    }
+    this.systray = null
+  }
 
   async stop(): Promise<void> {
     this.shuttingDown = true

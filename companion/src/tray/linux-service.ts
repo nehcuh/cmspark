@@ -1,4 +1,5 @@
 import { execFileSync } from "child_process"
+import type { EventEmitter } from "events"
 
 /** Packaged Linux Companion unit. The desktop entry starts this same unit. */
 export const LINUX_COMPANION_UNIT = "cmspark-companion.service"
@@ -30,6 +31,19 @@ export function stopThroughUserUnit(activeState: string | null): boolean {
 
 export function userUnitArgv(verb: "start" | "stop"): [string, ...string[]] {
   return ["systemctl", "--user", verb, LINUX_COMPANION_UNIT]
+}
+
+/**
+ * systray2 writes its menu protocol to the child stdin and never handles
+ * EPIPE. systemd stops the whole tray cgroup, so that write happens after
+ * the child is already gone and Node exits 1. A listener keeps the exit
+ * code on the explicit process.exit path.
+ */
+export function ignoreBrokenPipe(stream: Pick<EventEmitter, "on"> | null | undefined): void {
+  stream?.on("error", (err: NodeJS.ErrnoException) => {
+    if (err?.code === "EPIPE") return
+    console.error("[tray] pipe error:", err)
+  })
 }
 
 export function readSystemctlUserShow(property: "LoadState" | "ActiveState"): string | null {
