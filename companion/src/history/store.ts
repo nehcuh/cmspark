@@ -6,6 +6,7 @@ import * as fs from "fs"
 import * as path from "path"
 import { getConfigDir } from "../config"
 import { logger } from "../logger.js"
+import { classifyKnownCode, isKnownDiagnosticCode, type FailureClass } from "./diagnostic-codes"
 import {
   EXEC_FOLD_TOOLS,
   MCP_SENSITIVE_RESULT_RE,
@@ -292,11 +293,16 @@ export interface FailureAttempt {
   tool_call_id: string | null
   started_at: string
   duration_ms: number
-  /** Machine code only, restricted to a closed charset — never free text. */
+  /** Only a code from the known diagnostic enum is ever exported. */
   error_code: string | null
+  error_code_known: boolean
+  /** sha256 prefix + length of the raw code when it is not in the enum. */
+  error_code_fingerprint: string | null
   /** sha256 prefix + length of the stored error text. No content. */
   error_fingerprint: string | null
   outcome: FailureOutcome
+  /** User-understandable closed classification. */
+  failure_class: FailureClass
   tab_id: string | null
 }
 
@@ -313,6 +319,8 @@ export interface FailureEvent {
   first_at: string
   last_at: string
   last_error_code: string | null
+  /** 事件的失败分类：denied / cancelled 直接采用 outcome，其余由已知码推导。 */
+  failure_class: FailureClass
   attempts: FailureAttempt[]
   /** `legacy_unattributed` rows predate the correlation columns — never guess an owner. */
   attribution: "correlated" | "legacy_unattributed"
@@ -360,9 +368,6 @@ interface QueryParams {
   offset?: number
 }
 
-/** Closed charset for a machine error code. Anything else is not a code. */
-const ERROR_CODE_RE = /^[A-Za-z0-9_.:-]{1,64}$/
-
 const DENIED_CODES: Record<string, true> = {
   CONFIRMATION_DENIED: true, L2_DENIED: true, SAFE_REFUSAL: true, SECURITY_REFUSED: true,
   POLICY_REFUSED: true, USER_DENIED: true, WORKER_DENIED: true, PERMISSION_DENIED: true,
@@ -402,15 +407,22 @@ function toFailureAttempt(row: Record<string, unknown>): FailureAttempt {
   const rawCode = typeof row.error_code === "string" && row.error_code ? row.error_code : null
   // #944 privacy: free-form error text can carry session values and page body,
   // so it is never exported — only a fingerprint and a closed-charset code.
-  const code = rawCode && ERROR_CODE_RE.test(rawCode) ? rawCode : null
+  // #944: only a code from the known diagnostic enum may be exported. The
+  // production source is not a protocol enum, so anything else stays a
+  // fingerprint and is classified from the outcome / known code only.
+  const known = isKnownDiagnosticCode(rawCode) ? rawCode : null
+  const outcome = classifyFailureOutcome(known, rawError)
   return {
     operation_id: Number(row.id ?? 0),
     tool_call_id: typeof row.tool_call_id === "string" && row.tool_call_id ? row.tool_call_id : null,
     started_at: String(row.created_at ?? ""),
     duration_ms: Number(row.duration_ms ?? 0),
-    error_code: code,
+    error_code: known,
+    error_code_known: known !== null,
+    error_code_fingerprint: rawCode && !known ? `sha256=${shortHash(rawCode)}:len=${rawCode.length}` : null,
     error_fingerprint: rawError ? `sha256=${shortHash(rawError)}:len=${rawError.length}` : null,
-    outcome: classifyFailureOutcome(code, rawError),
+    outcome,
+    failure_class: outcome === "denied" ? "denied" : outcome === "cancelled" ? "cancelled" : classifyKnownCode(known),
     tab_id: typeof row.tab_id === "string" && row.tab_id ? row.tab_id : null,
   }
 }
@@ -436,14 +448,15 @@ export function renderFailureEventsMarkdown(events: FailureEvent[]): string {
     lines.push(`- 归属: ${event.attribution}`)
     lines.push(`- 尝试次数: ${event.attempt_count}（${event.first_at} → ${event.last_at}）`)
     lines.push(`- 最终终态: ${event.final_terminal ?? "—"}（${event.terminal_source}）`)
-    lines.push(`- 结果: ${event.outcome}（自动重试：无）`)
-    lines.push(`- 最后错误码: ${event.last_error_code ?? "—"}`)
+    lines.push(`- 结果: ${event.outcome}（分类 ${event.failure_class}；自动重试：无）`)
+    lines.push(`- 最后错误码: ${event.last_error_code ?? "—"}（未知码只留指纹）`)
     lines.push("")
-    lines.push("| # | tool_call_id | 开始 | 耗时 ms | 结果 | error_code | tab | 错误指纹 |")
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    lines.push("| # | tool_call_id | 开始 | 耗时 ms | 结果 | 分类 | error_code | 码指纹 | tab | 错误指纹 |")
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     event.attempts.forEach((attempt, index) => {
       lines.push(`| ${index + 1} | ${attempt.tool_call_id ?? "—"} | ${attempt.started_at} | ${attempt.duration_ms} | `
-        + `${attempt.outcome} | ${attempt.error_code ?? "—"} | ${attempt.tab_id ?? "—"} | ${attempt.error_fingerprint ?? "—"} |`)
+        + `${attempt.outcome} | ${attempt.failure_class} | ${attempt.error_code ?? "—"} | `
+        + `${attempt.error_code_fingerprint ?? "—"} | ${attempt.tab_id ?? "—"} | ${attempt.error_fingerprint ?? "—"} |`)
     })
     lines.push("")
   }
@@ -875,6 +888,7 @@ export class HistoryStore {
         first_at: attempt.started_at,
         last_at: attempt.started_at,
         last_error_code: attempt.error_code,
+        failure_class: attempt.failure_class,
         attempts: [attempt],
         attribution: executionId || attempt.tool_call_id ? "correlated" : "legacy_unattributed",
         final_terminal: null,

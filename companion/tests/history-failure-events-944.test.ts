@@ -12,7 +12,7 @@
 //   ⑤ 导出不含 params / result_summary，错误文本脱敏；单事件与 Markdown 可导出
 import test, { after, before, beforeEach } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -24,6 +24,7 @@ process.env.CMSPARK_DATA_DIR = root
 let HistoryStore: typeof import("../src/history/store").HistoryStore
 let HistoryUnreadableError: typeof import("../src/history/store").HistoryUnreadableError
 let renderFailureEventsMarkdown: typeof import("../src/history/store").renderFailureEventsMarkdown
+let isKnownDiagnosticCode: typeof import("../src/history/diagnostic-codes").isKnownDiagnosticCode
 let stores: Array<InstanceType<typeof HistoryStore>> = []
 
 before(async () => {
@@ -32,6 +33,7 @@ before(async () => {
   HistoryStore = mod.HistoryStore
   HistoryUnreadableError = mod.HistoryUnreadableError
   renderFailureEventsMarkdown = mod.renderFailureEventsMarkdown
+  isKnownDiagnosticCode = (await import("../src/history/diagnostic-codes")).isKnownDiagnosticCode
 })
 
 after(() => {
@@ -65,7 +67,7 @@ test("两个交错 worker 的连续失败各自成事件，且按 execution 归�
       thread_id: "worker-a", tool_name: "close_tab", params: JSON.stringify({ tabId: 7, url: "https://example.test/p" }),
       result_summary: "", error: SECRET_ERROR, success: 0, duration_ms: 12, created_at: at(1000),
       tool_call_id: call, execution_id: "exec-a", run_id: "run-1", worker_id: "worker-a",
-      error_code: "TAB_CLOSE_FAILED", tab_id: "7",
+      error_code: "NOT_FOUND", tab_id: "7",
     })
   }
   // worker B：与 A 交错，同一工具、同一 run，不同 execution
@@ -102,7 +104,7 @@ test("一次成功结束连续失败；取消与安全拒绝不会被标成可�
   await store.record({
     thread_id: "worker-c", tool_name: "close_tab", params: "{}", result_summary: "", error: "close_tab failed",
     success: 0, duration_ms: 5, created_at: at(1000), tool_call_id: "c1", execution_id: "exec-c",
-    run_id: "run-2", worker_id: "worker-c", error_code: "TAB_CLOSE_FAILED", tab_id: "3",
+    run_id: "run-2", worker_id: "worker-c", error_code: "NOT_FOUND", tab_id: "3",
   })
   await store.record({
     thread_id: "worker-c", tool_name: "close_tab", params: "{}", result_summary: "{}", error: null,
@@ -110,15 +112,17 @@ test("一次成功结束连续失败；取消与安全拒绝不会被标成可�
     run_id: "run-2", worker_id: "worker-c", error_code: null, tab_id: "3",
   })
   await store.record({
-    thread_id: "worker-c", tool_name: "host_computer", params: "{}", result_summary: "", error: "用户拒绝：需要确认",
+    thread_id: "worker-c", tool_name: "host_computer", params: "{}", result_summary: "",
+    // 真实形态：拒绝通常只有文本，没有稳定错误码。
+    error: "Security Block: host_computer was denied by user",
     success: 0, duration_ms: 5, created_at: at(1000), tool_call_id: "c3", execution_id: "exec-c",
-    run_id: "run-2", worker_id: "worker-c", error_code: "CONFIRMATION_DENIED", tab_id: null,
+    run_id: "run-2", worker_id: "worker-c", error_code: null, tab_id: null,
   })
   const events = await store.exportFailureEvents({ thread_id: "worker-c" }, () => ({ terminal: "aborted", current: true }))
   const closeTab = events.find(e => e.tool_name === "close_tab")!
   assert.equal(closeTab.attempt_count, 1, "成功之后的失败不能并入前一次连续失败")
   const denied = events.find(e => e.tool_name === "host_computer")!
-  assert.equal(denied.last_error_code, "CONFIRMATION_DENIED")
+  assert.equal(denied.last_error_code, null, "拒绝没有稳定错误码时不得编造")
   assert.equal(denied.attempt_count, 1)
   // #944：拒绝是独立结果，不是可重试的连续失败。
   assert.equal(denied.outcome, "denied")
@@ -130,12 +134,12 @@ test("迟到的旧 execution 行留在自己的事件里，不借用新 run 的�
   await store.record({
     thread_id: "worker-d", tool_name: "close_tab", params: "{}", result_summary: "", error: "old run failure",
     success: 0, duration_ms: 5, created_at: at(1000), tool_call_id: "d-old", execution_id: "exec-old",
-    run_id: "run-3", worker_id: "worker-d", error_code: "TAB_CLOSE_FAILED", tab_id: "1",
+    run_id: "run-3", worker_id: "worker-d", error_code: "NOT_FOUND", tab_id: "1",
   })
   await store.record({
     thread_id: "worker-d", tool_name: "close_tab", params: "{}", result_summary: "", error: "new run failure",
     success: 0, duration_ms: 5, created_at: at(1000), tool_call_id: "d-new", execution_id: "exec-new",
-    run_id: "run-3", worker_id: "worker-d", error_code: "TAB_CLOSE_FAILED", tab_id: "1",
+    run_id: "run-3", worker_id: "worker-d", error_code: "NOT_FOUND", tab_id: "1",
   })
   const events = await store.exportFailureEvents({ thread_id: "worker-d" }, (_threadId, executionId) => ({
     terminal: "error",
@@ -173,7 +177,7 @@ test("导出不含 params / result_summary，错误文本脱敏；单事件与 M
     result_summary: JSON.stringify({ page_text: "机密正文不应出现在导出里" }),
     error: "close_tab failed: Authorization: Bearer sk-live-ABCDEFGHIJKLMNOPQRSTUVWX", success: 0, duration_ms: 6, created_at: at(1000),
     tool_call_id: "e1", execution_id: "exec-e", run_id: "run-4", worker_id: "worker-e",
-    error_code: "TAB_CLOSE_FAILED", tab_id: "7",
+    error_code: "NOT_FOUND", tab_id: "7",
   })
   const events = await store.exportFailureEvents({ thread_id: "worker-e" })
   assert.equal(events.length, 1)
@@ -216,7 +220,7 @@ test("重开同一数据目录后事件仍可查，且关联列不丢", async ()
   await first.record({
     thread_id: "worker-f", tool_name: "close_tab", params: "{}", result_summary: "", error: "close_tab failed",
     success: 0, duration_ms: 5, created_at: at(1000), tool_call_id: "f1", execution_id: "exec-f",
-    run_id: "run-5", worker_id: "worker-f", error_code: "TAB_CLOSE_FAILED", tab_id: "2",
+    run_id: "run-5", worker_id: "worker-f", error_code: "NOT_FOUND", tab_id: "2",
   })
   first.flushNow()
   first.close()
@@ -236,13 +240,13 @@ test("#944 用户拒绝与取消是独立结果，不并入连续失败", async 
     thread_id: "worker-g", tool_name: "close_tab", params: "{}", result_summary: "",
     success: 0, duration_ms: 5, execution_id: "exec-g", run_id: "run-6", worker_id: "worker-g", tab_id: "4",
   }
-  await store.record({ ...base, error: "close_tab failed: tab busy", error_code: "TAB_CLOSE_FAILED",
+  await store.record({ ...base, error: "close_tab failed: tab busy", error_code: "NOT_FOUND",
     tool_call_id: "g1", created_at: at(1000) })
   await store.record({ ...base, error: "用户拒绝：需要确认", error_code: "CONFIRMATION_DENIED",
     tool_call_id: "g2", created_at: at(1000) })
   await store.record({ ...base, error: "任务已停止", error_code: "TASK_ABORTED",
     tool_call_id: "g3", created_at: at(1000) })
-  await store.record({ ...base, error: "close_tab failed: tab busy", error_code: "TAB_CLOSE_FAILED",
+  await store.record({ ...base, error: "close_tab failed: tab busy", error_code: "NOT_FOUND",
     tool_call_id: "g4", created_at: at(1000) })
 
   const events = await store.exportFailureEvents({ thread_id: "worker-g" })
@@ -273,15 +277,20 @@ test("#944 导出不含会话值与页面正文，错误只留闭集错误码与
     error: `读取失败：cookie session=${sessionValue}；页面正文：${pageText}`,
     success: 0, duration_ms: 7, created_at: at(1000),
     tool_call_id: "h1", execution_id: "exec-h", run_id: "run-7", worker_id: "worker-h",
-    // 故意给一个含非法字符的「错误码」：它必须被闭集字符集挡掉。
-    error_code: "TAB 失败 ${sessionValue}", tab_id: "5",
+    // 故意给一个含会话值的未知「错误码」：它必须被已知诊断码闭集挡掉。
+    error_code: `TABFAILED${sessionValue}`, tab_id: "5",
   })
   const events = await store.exportFailureEvents({ thread_id: "worker-h" })
   const serialized = JSON.stringify(events)
   assert.equal(serialized.includes(sessionValue), false, "会话值不得进入导出")
   assert.equal(serialized.includes(pageText), false, "页面正文不得进入导出")
-  assert.equal(events[0].attempts[0].error_code, null, "非闭集字符集的「错误码」不得原样导出")
+  assert.equal(events[0].attempts[0].error_code, null, "未知码不得作为明文导出")
+  assert.equal(events[0].attempts[0].error_code_known, false)
+  assert.ok(events[0].attempts[0].error_code_fingerprint?.startsWith("sha256="))
   assert.ok(events[0].attempts[0].error_fingerprint?.startsWith("sha256="))
+  // 用户可理解的分类仍保留。
+  assert.equal(typeof events[0].failure_class, "string")
+  assert.equal(events[0].attempts[0].failure_class, events[0].failure_class)
   const markdown = renderFailureEventsMarkdown(events)
   assert.equal(markdown.includes(sessionValue), false)
   assert.equal(markdown.includes(pageText), false)
@@ -315,4 +324,60 @@ test("#944 损坏的 history.db 保留原字节并返回可见读取失败", asy
     else process.env.CMSPARK_DATA_DIR = previous
     rmSync(corruptRoot, { recursive: true, force: true })
   }
+})
+
+
+test("#944 未知诊断码不以明文导出（JSON 与 Markdown 两个正常出口）", async () => {
+  const store = newStore()
+  const marker = "ZZUNKNOWNMARKER42"
+  await store.record({
+    thread_id: "worker-i", tool_name: "close_tab", params: "{}", result_summary: "",
+    error: "close_tab failed", success: 0, duration_ms: 3, created_at: at(1000),
+    tool_call_id: "i1", execution_id: "exec-i", run_id: "run-8", worker_id: "worker-i",
+    error_code: marker, tab_id: "6",
+  })
+  await store.record({
+    thread_id: "worker-i", tool_name: "close_tab", params: "{}", result_summary: "",
+    error: "close_tab failed", success: 0, duration_ms: 3, created_at: at(1000),
+    tool_call_id: "i2", execution_id: "exec-i", run_id: "run-8", worker_id: "worker-i",
+    error_code: "NOT_FOUND", tab_id: "6",
+  })
+  const events = await store.exportFailureEvents({ thread_id: "worker-i" })
+  const serialized = JSON.stringify(events)
+  const markdown = renderFailureEventsMarkdown(events)
+  assert.equal(serialized.includes(marker), false, "未知码不得出现在 JSON 出口")
+  assert.equal(markdown.includes(marker), false, "未知码不得出现在 Markdown 出口")
+  const unknown = events[0].attempts.find(a => a.tool_call_id === "i1")!
+  assert.equal(unknown.error_code, null)
+  assert.equal(unknown.error_code_known, false)
+  assert.ok(unknown.error_code_fingerprint?.startsWith("sha256="))
+  const known = events[0].attempts.find(a => a.tool_call_id === "i2")!
+  assert.equal(known.error_code, "NOT_FOUND")
+  assert.equal(known.error_code_known, true)
+  // 分类仍然可用：已知码按闭集规则归类，未知码归 unknown。
+  assert.notEqual(known.failure_class, "unknown")
+  assert.equal(unknown.failure_class, "unknown")
+})
+
+test("#944 源码里的字面量错误码都在已知诊断码闭集内", () => {
+  const roots = ["src", "../chrome-extension/src"]
+  const found = new Set<string>()
+  for (const root of roots) {
+    const dir = join(process.cwd(), root)
+    if (!existsSync(dir)) continue
+    const stack = [dir]
+    while (stack.length) {
+      const current = stack.pop()!
+      for (const entry of readdirSync(current, { withFileTypes: true })) {
+        const full = join(current, entry.name)
+        if (entry.isDirectory()) { stack.push(full); continue }
+        if (!/\.(ts|tsx)$/.test(entry.name)) continue
+        const text = readFileSync(full, "utf8")
+        for (const match of text.matchAll(/error_code:\s*"([A-Za-z0-9_.:-]+)"/g)) found.add(match[1])
+      }
+    }
+  }
+  assert.ok(found.size > 100, `扫描到的字面量错误码过少（${found.size}），扫描可能失效`)
+  const missing = [...found].filter(code => !isKnownDiagnosticCode(code)).sort()
+  assert.deepEqual(missing, [], "新增字面量错误码时必须同步 companion/src/history/diagnostic-codes.ts")
 })
