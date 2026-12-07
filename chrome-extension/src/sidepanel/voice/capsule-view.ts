@@ -1,8 +1,13 @@
-// #258 status capsule mapping (pure). Browser path must not pretend it has a level.
+// #258 status capsule mapping (pure). Only the local engine's capsule follows the microphone
+// level; the other engines keep a steady pulse and name the engine in use (#860).
 
+import { ENGINE_BROWSER_LABEL, ENGINE_SYSTEM_LABEL } from "./whisper-settings-copy"
 import type { VoicePhase } from "./types"
 
 export type CapsuleTone = "red" | "blue" | "warmup"
+
+/** Every engine the chat dictation can run on, as the store reports it. */
+export type CapsuleEngine = "browser" | "local" | "system" | "external"
 
 export type CapsuleView = {
   visible: boolean
@@ -14,9 +19,16 @@ export type CapsuleView = {
   live: string
 }
 
+/** Engines without a level meter, named as the settings page names them. */
+const NO_LEVEL_HINT: Record<Exclude<CapsuleEngine, "local">, string> = {
+  browser: `${ENGINE_BROWSER_LABEL}无电平`,
+  external: "外部转写无电平",
+  system: `${ENGINE_SYSTEM_LABEL}无电平`,
+}
+
 export function capsuleView(opts: {
   phase: VoicePhase
-  engine: "browser" | "local"
+  engine: CapsuleEngine
   locked: boolean
   level: number
 }): CapsuleView {
@@ -46,14 +58,14 @@ export function capsuleView(opts: {
 
   if (phase === "listening") {
     const lock = locked ? "已锁定 · 再按结束" : "录音中"
-    if (engine === "browser") {
+    if (engine !== "local") {
       return {
         visible: true,
         tone: "red",
         useLevel: false,
         pulse: true,
         label: lock,
-        hint: "浏览器听写无电平",
+        hint: NO_LEVEL_HINT[engine],
         live: `${lock}，匀速脉冲，无麦克风电平`,
       }
     }
