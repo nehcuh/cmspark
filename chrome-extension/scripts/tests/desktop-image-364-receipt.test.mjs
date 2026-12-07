@@ -115,4 +115,8 @@ test("receipt drops paths, keys and long hex", () => {
   assert.equal(leaked.pairing, null)
   assert.equal(JSON.stringify(leaked).includes("Users"), false)
   assert.equal(projectReceipt({ ...complete, pairing: "EMPTY" }).pairing, "EMPTY")
+  const gate = projectReceipt({ ...complete, gate: "C:\\Users\\runner\\devtools" })
+  assert.equal(gate.gate, null)
+  assert.equal(JSON.stringify(gate).includes("devtools"), false)
+  assert.equal(projectReceipt({ ...complete, gate: "TAB" }).gate, "TAB")
 })

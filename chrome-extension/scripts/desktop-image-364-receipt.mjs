@@ -32,6 +32,7 @@ const EXTENSION_WORKERS = ["RUNNING", "STARTED", "ABSENT", "REGISTER_FAILED", "M
 const EXTENSION_REASONS = ["USER", "PERMISSIONS", "RELOAD", "REQUIREMENT", "WIPEOUT", "SYNC", "NOT_VERIFIED", "GREYLIST", "CORRUPTED", "REMOTE", "EXTERNAL", "POLICY_UPDATE", "CUSTODIAN", "POLICY", "REINSTALL", "OTHER"]
 const BROWSER_SUPPLY = ["HTTP", "SIZE", "HASH", "LIST", "EXTRACT", "VERSION"]
 const PAIRING = ["FORM", "VALUE", "SUBMIT", "EMPTY", "REJECTED", "PAIRED", "CONNECTED", "SYNC"]
+const GATES = ["SOCKET", "TAB", "TARGET"]
 function projectExtension(value = {}) {
   const source = value && typeof value === "object" ? value : {}
   return {
@@ -84,6 +85,7 @@ export function projectReceipt(facts = {}) {
     browser: projectBrowser(facts.browser),
     extension: projectExtension(facts.extension),
     pairing: PAIRING.includes(facts.pairing) ? facts.pairing : null,
+    gate: GATES.includes(facts.gate) ? facts.gate : null,
     counts: {
       before: num(counts.before),
       afterReject: num(counts.afterReject),

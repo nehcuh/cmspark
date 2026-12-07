@@ -48,6 +48,7 @@ const facts = {
   browser: { spawned: false, alive: null, exitCode: null, portReady: false, product: null, versionMatch: false, supply: null },
   extension: { installed: null, page: null, worker: null, reason: null },
   pairing: null,
+  gate: null,
 }
 const children = new Set()
 const clients = new Set()
@@ -627,14 +628,30 @@ async function main() {
   }
   const origin = "chrome-extension://" + workerInfo.url.split("/")[2]
   const pageUrl = origin + "/" + pages.page
-  const worker = await CDP.connect(WebSocket, await targetSocket(workerInfo.targetId), 8000, clients)
-  const tab = await read(worker, "chrome.tabs.create({url:'about:blank',active:true}).then(t=>t.id)")
+  const socketFor = async id => {
+    try {
+      const list = await (await fetch("http://127.0.0.1:" + parts[0] + "/json/list")).json()
+      const matches = list.filter(target => target.id === id)
+      if (matches.length !== 1 || typeof matches[0].webSocketDebuggerUrl !== "string" || !matches[0].webSocketDebuggerUrl.startsWith(socketBase + "/devtools/")) return null
+      return matches[0].webSocketDebuggerUrl
+    } catch { return null }
+  }
+  facts.gate = "SOCKET"
+  const workerSocket = await poll(() => socketFor(workerInfo.targetId), 8000)
+  if (!workerSocket) fail("BROWSER")
+  const worker = await CDP.connect(WebSocket, workerSocket, 8000, clients)
+  facts.gate = "TAB"
+  const tab = await poll(() => read(worker, "chrome.tabs.create({url:'about:blank',active:true}).then(t=>Number.isSafeInteger(t.id)?t.id:null)").then(id => Number.isSafeInteger(id) ? id : null), 8000)
   if (!Number.isSafeInteger(tab)) fail("BROWSER")
   const loaded = await read(worker, loadedExpression(tab, pageUrl, 20000, "navigate"), 20000)
   if (!loaded) fail("EXTENSION_NOT_LOADED")
-  const pairingId = await read(worker, `chrome.debugger.getTargets().then(ts=>{const m=ts.filter(t=>t.tabId===${tab});if(m.length!==1)throw new Error('PAIR_TARGET');return m[0].id})`)
+  facts.gate = "TARGET"
+  const pairingId = await poll(() => read(worker, `chrome.debugger.getTargets().then(ts=>{const m=ts.filter(t=>t.tabId===${tab});if(m.length!==1)return null;return m[0].id})`).then(id => typeof id === "string" ? id : null), 8000)
   if (typeof pairingId !== "string") fail("BROWSER")
-  const pairingView = await CDP.connect(WebSocket, await targetSocket(pairingId), 8000, clients)
+  const pairingSocket = await poll(() => socketFor(pairingId), 8000)
+  if (!pairingSocket) fail("BROWSER")
+  facts.gate = null
+  const pairingView = await CDP.connect(WebSocket, pairingSocket, 8000, clients)
   const before = await targets()
   facts.stage = "PANEL"
   const panelDeadline = Date.now() + 55000
