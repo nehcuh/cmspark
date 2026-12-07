@@ -3,11 +3,12 @@
 // 缺口（与 Claude Code 独立意见一致）：#909 已接上「主模型看图」，但发送路径
 // 欠两件事——
 //   ① 逐帧确认与桌面最大权限的发图勾选都没有说明「不承诺对方不留存」；
-//   ② 每次实际发送没有可核验的审计（端点主机、确认关联号、实际裁剪/遮罩状态）。
+//   ② 每次通过核验、准备交本机传输的尝试没有可核验的审计（端点主机、确认关联号、
+//      实际裁剪/遮罩状态）。这条审计记的是尝试，不是对端已收到。
 //
 // 本文件用本地合成帧（无真实屏幕、无客户正文）钉住：
-//   - 同意 → 实际发送一次，审计含 host / 关联号 / 遮罩状态，且不含像素、正文、
-//     完整 URL、密钥或可授权的原始确认号
+//   - 同意 → 回环端点恰好收到一次，审计含 host / 关联号 / 遮罩状态，且不含像素、
+//     正文、完整 URL、密钥或可授权的原始确认号
 //   - 拒绝 → 零发送、零审计
 //   - 撤销（授权失效 / 最大权限被撤）→ beforeSend 抛出，零发送、零审计
 //   - 披露出现在逐帧确认文案与最大权限授权范围回执里
@@ -61,6 +62,28 @@ function frame(processing?: { cropped: boolean; masked_regions: number }) {
   return { image: SYNTHETIC_FRAME, app: SYNTHETIC_APP, assertCurrent() {}, ...(processing ? { processing } : {}) }
 }
 
+test("端口已关闭时仍记一条尝试审计，而对端收到零条（审计不是送达回执）", async () => {
+  const probe = createServer()
+  probe.listen(0, "127.0.0.1")
+  await once(probe, "listening")
+  const closedPort = (probe.address() as AddressInfo).port
+  await new Promise<void>(resolve => probe.close(() => resolve()))
+  const model = { ...getConfig().llm, model_name: "vision-fixture", protocol: "openai" as const,
+    base_url: "http://127.0.0.1:" + closedPort + "/v1", api_key: "fixture-only" }
+  const { logged, restore } = captureLogs()
+  try {
+    const inspector = desktopFrameInspector({ model, current: () => true }, async () => ({
+      approved: true, confirmationId: "confirmation-fixture-id",
+    }))
+    const reply = await inspector.inspect(frame({ cropped: true, masked_regions: 1 }))
+    assert.equal(reply, undefined, "传输失败不产生结果")
+    const sends = logged.filter(entry => entry.event === "computer.desktop_image.send")
+    assert.equal(sends.length, 1, "准备交本机传输的尝试仍记一条审计")
+    assert.equal(sends[0].fields.endpoint_host, "127.0.0.1:" + closedPort)
+    assert.equal(sends[0].fields.frame_cropped, true)
+  } finally { restore() }
+})
+
 test("同意后只发送一次，审计含主机、关联号与遮罩状态，且不含敏感内容", async () => {
   await withModelEndpoint(async (base, received) => {
     const model = { ...getConfig().llm, model_name: "vision-fixture", protocol: "openai" as const,
@@ -75,7 +98,7 @@ test("同意后只发送一次，审计含主机、关联号与遮罩状态，�
       assert.equal(received.length, 1, "同意后恰好发送一次")
 
       const sends = logged.filter(entry => entry.event === "computer.desktop_image.send")
-      assert.equal(sends.length, 1, "每次实际发送写一条审计")
+      assert.equal(sends.length, 1, "每次通过核验、准备交本机传输的尝试写一条审计")
       const fields = sends[0].fields
       assert.equal(fields.route, "per_frame")
       assert.equal(fields.endpoint_host, new URL(model.base_url).host)

@@ -22,7 +22,9 @@ export interface DesktopFrame {
   assertCurrent(): void
   /**
    * #364: what the sender actually did to the frame. Audit-only metadata —
-   * never pixels, never window text. Absent means "not reported".
+   * never pixels, never window text. Absent is recorded as cropped=false and
+   * masked_regions=0, so an executor that does not report is indistinguishable
+   * from one that did nothing; both current executor paths report explicitly.
    */
   processing?: { cropped: boolean; masked_regions: number }
 }
@@ -99,8 +101,12 @@ export function desktopFrameInspector(route: DesktopVisionRoute,
           frame.assertCurrent()
           if (requestSignal.aborted || !current()) throw new Error("Desktop image consent expired")
           if (maximum) logger.info("computer.maximum.image_authorized", {})
-          // #364: minimal audit of an actual send. Host only — never the full
-          // URL, never pixels or window text, never a key or a raw confirmation id.
+          // #364: minimal audit of an attempt that passed the permission and
+          // freshness checks here and is about to be handed to local transport.
+          // It is NOT a delivery receipt: if the port is already closed this
+          // still records one attempt while the peer receives nothing.
+          // Host only — never the full URL, never pixels or window text, never a
+          // key or a raw confirmation id.
           logger.info("computer.desktop_image.send", {
             route: maximum ? "desktop_maximum" : "per_frame",
             endpoint_host: url.host,
