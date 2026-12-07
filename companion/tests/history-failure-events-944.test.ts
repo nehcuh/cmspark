@@ -529,3 +529,69 @@ test("#944 拒绝属于确认阶段，且不进入可重试失败串", async () 
   assert.equal(failed.attempt_count, 1)
   assert.equal(failed.stage, "execution")
 })
+
+test("#944 只有文案、没有已知错误码的确认通道失败也是确认阶段，且不并入执行失败串", async () => {
+  const store = newStore()
+  await store.waitReady()
+  // 真实生产者文案（src/security.ts、src/tool/*-admission.ts、src/mcp/dispatch.ts），
+  // 库内 error_code 为空或未知，因此只能靠文案判阶段。
+  const confirmationTexts = [
+    "Security Block: host_write contains high-risk APIs (fs.write). WebSocket disconnected before confirmation.",
+    "Tool confirmation cancelled",
+    "MCP confirmation cancelled",
+    'Security Block: create_tab to "http://127.0.0.1:23412/task-page.html" was timeout.',
+    'Security Block: create_tab to "http://127.0.0.1:23412/task-page.html" was unavailable.',
+    "Security Block: analyze_image needs to read an untrusted image source (example.test) which requires confirmation, but the WebSocket is not connected.",
+    "MCP 工具需要批准。请打开 Chrome 让确认台出现后批准；召唤器不能点允许或拒绝。",
+  ]
+  let n = 0
+  for (const error of confirmationTexts) {
+    await store.record({
+      thread_id: "thread-confirm-text", tool_name: "host_write", params: "{}", result_summary: "",
+      error, success: 0, duration_ms: 45, created_at: at(1000),
+      tool_call_id: `call-confirm-${++n}`, execution_id: "exec-confirm-text", error_code: null, tab_id: null,
+    })
+  }
+  // 同一 thread / execution / tool 上的真实执行失败。
+  for (const i of [1, 2]) {
+    await store.record({
+      thread_id: "thread-confirm-text", tool_name: "host_write", params: "{}", result_summary: "",
+      error: "write failed", success: 0, duration_ms: 12, created_at: at(1000),
+      tool_call_id: `call-exec-${i}`, execution_id: "exec-confirm-text", error_code: "NOT_FOUND", tab_id: null,
+    })
+  }
+
+  const events = await store.exportFailureEvents({ thread_id: "thread-confirm-text" })
+  const confirmationEvents = events.filter(event => event.stage === "confirmation")
+  const execution = events.find(event => event.stage === "execution")!
+  assert.ok(confirmationEvents.length >= 1, "确认通道失败必须自成事件")
+  // 事件按 outcome 区分（拒绝 / 取消 / 失败），但确认阶段的一行都不得落进执行串。
+  const confirmationAttempts = confirmationEvents.reduce((sum, event) => sum + event.attempt_count, 0)
+  assert.equal(confirmationAttempts, confirmationTexts.length, "确认期失败不得与执行失败合并")
+  assert.equal(confirmationEvents.every(event => event.auto_retry === false), true)
+  assert.equal(execution.attempt_count, 2, "执行失败串只含真正的工具失败")
+  assert.equal(execution.attempts.every(attempt => attempt.stage === "execution"), true)
+  assert.equal(confirmationEvents.every(event => event.attempts.every(a => a.stage === "confirmation")), true)
+  assert.equal(confirmationEvents.every(event => event.event_id !== execution.event_id), true)
+  const outcomes = new Set(confirmationEvents.map(event => event.outcome))
+  assert.equal(outcomes.has("cancelled"), true, "确认期取消仍是可辨别的取消")
+  // 确认期文案本身不得被导出。
+  const markdown = renderFailureEventsMarkdown(confirmationEvents)
+  assert.equal(markdown.includes("127.0.0.1"), false)
+  assert.equal(markdown.includes("WebSocket disconnected"), false)
+})
+
+test("#944 非确认通道的拦截仍是执行阶段", async () => {
+  const store = newStore()
+  await store.waitReady()
+  // 策略拦截（协议不允许）不经过确认通道：阶段必须留在 execution。
+  await store.record({
+    thread_id: "thread-policy", tool_name: "create_tab", params: "{}", result_summary: "",
+    error: "Security Block: create_tab to file: scheme is not allowed. Only http/https URLs are permitted.",
+    success: 0, duration_ms: 3, created_at: at(1000),
+    tool_call_id: "call-policy-1", execution_id: "exec-policy", error_code: null, tab_id: null,
+  })
+  const events = await store.exportFailureEvents({ thread_id: "thread-policy" })
+  assert.equal(events.length, 1)
+  assert.equal(events[0].stage, "execution")
+})

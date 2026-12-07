@@ -275,7 +275,14 @@ const CONFIRMATION_STAGE_CODES: Record<string, true> = {
  * companion 自己发出的确认通道文案（mcp/dispatch.ts、capability/user-gate-copy.ts、
  * outbound-mcp/companion-http.ts）。只用于判定阶段，匹配到的文本本身不导出。
  */
-const CONFIRMATION_STAGE_TEXT_RE = /(confirmation channel disconnected before dispatch|confirmation (?:timeout|timed out|expired|unavailable)|requires (?:interactive )?(?:user )?confirmation|security confirmation|确认超时|确认已超时|确认连接已断开|确认不可用)/i
+/**
+ * #944: 确认通道本身失败（工具从未执行）的真实生产者文案。
+ * 依据 src/security.ts:775-796、src/tool/url-cookie-admission.ts:190/294/325/416、
+ * src/tool/l2-admission.ts:1759、src/mcp/dispatch.ts:149/159/163/408/913、
+ * src/mcp/confirm-target.ts:9、src/ws/extension-peer.ts:114。
+ * 只判阶段，不导出命中文本。
+ */
+const CONFIRMATION_STAGE_TEXT_RE = /(confirmation channel disconnected before dispatch|disconnected before confirmation|(?:tool |mcp )?confirmation (?:timeout|timed out|expired|unavailable|cancelled|canceled|denied|rejected|aborted|superseded)|requires (?:interactive )?(?:user )?confirmation|user confirmation (?:timed out|is unavailable)|user denied execution|security confirmation|was (?:denied by user|timeout|timed out|disconnect|disconnected|unavailable)|需要(?:用户)?批准|确认台|确认超时|确认已超时|确认连接已断开|确认不可用|确认已取消|确认被拒绝)/i
 
 /** 只有已知码或 companion 自己的确认文案才算证据；任意字符串不能伪造阶段。 */
 export function classifyStage(code: string | null, errorText: string | null): FailureStage {

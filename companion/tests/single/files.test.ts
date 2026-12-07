@@ -50,6 +50,21 @@ const activeSkillMap = new Map<string, string[]>()
 const mockHistoryStore = {
   query: async () => [],
   exportJSON: async () => ({ operations: [] }),
+  // #944：范围导出改走诊断列信封（不含 params / result_summary / 错误原文）。
+  exportOperationsEnvelope: async (params: { format?: string }) => ({
+    schema_version: 1 as const,
+    format: params.format === "markdown" ? ("markdown" as const) : ("json" as const),
+    data: [],
+    evidence: {
+      source: "history.db operations" as const,
+      params_included: false,
+      result_summary_included: false,
+      error_text_included: false,
+      error_fingerprint_only: true,
+      retention_days: 30,
+    },
+  }),
+  exportFailureEvents: async () => [],
   record: async () => 0,
 } as any
 
@@ -849,7 +864,14 @@ test("message-router: history.export returns data", async () => {
   )
 
   assert.equal(response.type, "history.exported")
-  assert.deepEqual(response.data, { operations: [] })
+  // #944：范围导出是诊断列信封——data 是行数组，并带 schema_version 与证据边界。
+  assert.equal(response.schema_version, 1)
+  assert.equal(response.format, "json")
+  assert.deepEqual(response.data, [])
+  assert.equal(response.evidence.params_included, false)
+  assert.equal(response.evidence.result_summary_included, false)
+  assert.equal(response.evidence.error_text_included, false)
+  assert.equal(response.evidence.error_fingerprint_only, true)
 })
 
 // ========================================
