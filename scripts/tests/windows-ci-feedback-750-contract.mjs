@@ -125,6 +125,27 @@ export function validateCockpitSteps748(steps) {
   assert.equal(expected.run.split(oldTests).length, 2)
   expected.run = expected.run.replace(oldTests, oldTests.trimEnd() + ' scripts/tests/cockpit-bridge-cdp-lifecycle.test.mjs scripts/tests/cockpit-bridge-prepared-build.test.mjs\n')
   assert.deepEqual(selected[0], expected, 'scalar command/body/failure attributes remain exact')
+  const image364Name = 'Ordinary chat desktop image confirmation (#364)'
+  const image364 = steps.filter(step => step.name === image364Name)
+  assert.equal(image364.length, 1, 'one exact #364 ordinary-chat window step')
+  assert.deepEqual(image364[0], {
+    name: image364Name,
+    if: "matrix.os == 'windows-latest' && matrix.lane == 'native'",
+    'timeout-minutes': 30,
+    shell: 'bash',
+    env: {
+      CMSPARK_ACCEPT_HEAD: '${{ github.event.pull_request.head.sha }}',
+      CMSPARK_ACCEPT_BASE: '${{ github.event.pull_request.base.sha }}',
+      CMSPARK_ACCEPT_RUN: '${{ github.run_id }}',
+      CMSPARK_ACCEPT_ATTEMPT: '${{ github.run_attempt }}',
+    },
+    run: 'node --test chrome-extension/scripts/tests/desktop-image-364-receipt.test.mjs\ncd chrome-extension && npm run build\ncd ..\nnode chrome-extension/scripts/accept-desktop-image-364.mjs\n',
+  }, '#364 command, lane, timeout and failure semantics are exact')
+  const directed364 = steps.findIndex(step => step.name === 'Windows native 8.3 filesystem paths (#604)')
+  const probe364 = steps.find(step => step.name === 'Post-census isolated module-scope diagnostic (#650)')
+  assert.equal(steps.indexOf(image364[0]), directed364 + 1, '#364 follows the last directed native step')
+  assert.equal(steps.indexOf(probe364), directed364 + 2, '#364 does not replace the census diagnostic')
+  steps = steps.filter(step => step !== image364[0])
   const compile = steps.findIndex(step => step.name === 'Compile shared companion test inputs (#650)')
   const lastDirected = steps.findIndex(step => step.name === 'Windows native 8.3 filesystem paths (#604)')
   const probe = steps.find(step => step.name === 'Post-census isolated module-scope diagnostic (#650)')

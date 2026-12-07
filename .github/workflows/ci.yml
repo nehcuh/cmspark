@@ -205,7 +205,7 @@ jobs:
           npm run build
 
       - name: Pinned NSIS dependency transport and integrity (#633)
-        run: node --test scripts/tests/nsis-ci-setup.test.mjs scripts/tests/windows-ci-feedback-750.test.mjs scripts/tests/node-security-runtime-759.test.mjs scripts/tests/native-ci-stages-760.test.mjs chrome-extension/scripts/tests/desktop-image-364-receipt.test.mjs
+        run: node --test scripts/tests/nsis-ci-setup.test.mjs scripts/tests/windows-ci-feedback-750.test.mjs scripts/tests/node-security-runtime-759.test.mjs scripts/tests/native-ci-stages-760.test.mjs
 
       - name: Stage native-lane Windows scripts (#750)
         if: matrix.os == 'windows-latest' && matrix.lane == 'native'
@@ -757,6 +757,7 @@ jobs:
           CMSPARK_ACCEPT_RUN: ${{ github.run_id }}
           CMSPARK_ACCEPT_ATTEMPT: ${{ github.run_attempt }}
         run: |
+          node --test chrome-extension/scripts/tests/desktop-image-364-receipt.test.mjs
           cd chrome-extension && npm run build
           cd ..
           node chrome-extension/scripts/accept-desktop-image-364.mjs
