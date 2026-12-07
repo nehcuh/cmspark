@@ -80,11 +80,6 @@ jobs:
             CMSPARK_STAGED_FILESYSTEM_CI=1 "${NODE_BIN}" --max-old-space-size=3072 \
             --test --experimental-test-isolation=none scripts/tests/filesystem-staged-handshake-794.test.mjs
 
-      - name: Hosted GitHub comparison acceptance (#464)
-        run: |
-          node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs
-          node chrome-extension/scripts/accept-github-comparison-hosted.mjs
-
       - name: Run companion tests
         run: |
           cd companion && npm test
@@ -800,6 +795,31 @@ jobs:
         run: |
           cd companion
           bash scripts/test-activity-x11-758.sh
+
+  github-comparison-acceptance:
+    name: Hosted GitHub comparison acceptance (#464)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            companion/package-lock.json
+            chrome-extension/package-lock.json
+      - name: Install dependencies
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          cd companion && npm ci
+          cd ../chrome-extension && npm ci
+      - name: Build companion
+        run: cd companion && npm run build
+      - name: Actual public comparison and production capture
+        run: |
+          node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs
+          node chrome-extension/scripts/accept-github-comparison-hosted.mjs
 
   acp-history-restart:
     needs: build

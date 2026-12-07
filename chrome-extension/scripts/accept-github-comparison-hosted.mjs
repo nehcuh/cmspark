@@ -18,7 +18,7 @@ const REPO = ROOT
 const hash = x => crypto.createHash('sha256').update(x).digest('hex')
 function refusal(code) { throw new Error(code) }
 export function preflight(env, platform, stat = fs.lstatSync, realpath = fs.realpathSync, uid = process.getuid?.()) {
-  if (platform !== 'linux' || env.GITHUB_ACTIONS !== 'true' || env.RUNNER_OS !== 'Linux' || env.RUNNER_ENVIRONMENT !== 'github-hosted' || !['ubuntu22', 'ubuntu26'].includes(env.ImageOS) || !env.RUNNER_TEMP || !path.isAbsolute(env.RUNNER_TEMP)) refusal('HOSTED_ONLY')
+  if (platform !== 'linux' || env.GITHUB_ACTIONS !== 'true' || env.RUNNER_OS !== 'Linux' || env.RUNNER_ENVIRONMENT !== 'github-hosted' || env.ImageOS !== 'ubuntu22' || !env.RUNNER_TEMP || !path.isAbsolute(env.RUNNER_TEMP)) refusal('HOSTED_ONLY')
   const temp = path.resolve(env.RUNNER_TEMP), s = stat(temp)
   if (!s.isDirectory() || s.isSymbolicLink() || s.uid !== uid || realpath(temp) !== temp) refusal('RUNNER_TEMP_NOT_OWNED')
   return temp

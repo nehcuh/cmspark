@@ -154,14 +154,9 @@ function conservedBuildSteps794(steps) {
   assert.deepEqual(selected[0], expected, 'clean staged filesystem command and failure semantics are exact')
   const at = steps.indexOf(selected[0])
   assert.equal(steps[at - 1]?.name, 'Build companion', 'clean stage consumes the normal build')
-  const comparisonName = 'Hosted GitHub comparison acceptance (#464)'
-  const comparison = steps.filter(step => key(step) === comparisonName)
-  assert.equal(comparison.length, 1, 'exactly one hosted GitHub comparison acceptance')
-  assert.deepEqual(comparison[0], { name: comparisonName, run: 'node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs\nnode chrome-extension/scripts/accept-github-comparison-hosted.mjs\n' })
-  assert.equal(steps[at + 1], comparison[0], 'comparison acceptance follows the clean staged gate')
-  assert.equal(steps[at + 2]?.name, 'Run companion tests', 'comparison acceptance precedes the original tests')
+  assert.equal(steps[at + 1]?.name, 'Run companion tests', 'clean stage precedes the original tests')
   assert.ok(steps.findIndex(step => step.name === 'Install dependencies') < at - 1, 'locked dependencies precede the normal build')
-  return steps.filter(step => step !== selected[0] && step !== comparison[0])
+  return steps.filter(step => step !== selected[0])
 }
 
 // #806: admit only the exact cache control and keep all historic build gates.
@@ -266,6 +261,18 @@ export function validateWindowsCiFeedback750(text) {
   }
   doc.jobs['smoke-os'].steps = collapseNativeStages760(projectActivityFirst826(projectPickerEvidence476(projectMiniNative990(smokeSteps))))
   assert.equal(digest(omit(doc, ['jobs'])), baseline.workflowWithoutJobs)
+  assert.deepEqual(doc.jobs['github-comparison-acceptance'], {
+    name: 'Hosted GitHub comparison acceptance (#464)',
+    'runs-on': 'ubuntu-22.04',
+    steps: [
+      { uses: 'actions/checkout@v4' },
+      { uses: 'actions/setup-node@v4', with: { 'node-version': '22.23.4', cache: 'npm', 'cache-dependency-path': 'companion/package-lock.json\nchrome-extension/package-lock.json\n' } },
+      { name: 'Install dependencies', env: { ONNXRUNTIME_NODE_INSTALL: 'skip' }, run: 'cd companion && npm ci\ncd ../chrome-extension && npm ci\n' },
+      { name: 'Build companion', run: 'cd companion && npm run build' },
+      { name: 'Actual public comparison and production capture', run: 'node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs\nnode chrome-extension/scripts/accept-github-comparison-hosted.mjs\n' },
+    ],
+  }, '#464 hosted comparison job is exact and never weakens its browser or dependency gates')
+  delete doc.jobs['github-comparison-acceptance']
   assert.deepEqual(Object.keys(doc.jobs).sort(), ['acp-history-restart', 'activity-linux-x11', 'build', 'smoke-os'])
   assert.deepEqual(doc.jobs['activity-linux-x11'], activity758.linuxJob, '#758 owned X11 job is exact, including dependencies and failure semantics')
   // #759 accepts only the exact reviewed security-pin delta; the historical

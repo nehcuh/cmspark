@@ -23,10 +23,10 @@ test('actual main body refuses nonhosted context before any spawn/config/owned o
   assert.equal(await context.main(),1);assert.equal(spawned,0)
   assert.equal(printed.stage,'PREFLIGHT');assert.equal(printed.browserAcceptance,'NOT_PASSED')
 })
-test('hosted preflight requires a supported hosted image, actual owned nonsymlink temp and UID',()=>{
+test('hosted preflight requires exact OS, actual owned nonsymlink temp and UID',()=>{
   const env={GITHUB_ACTIONS:'true',RUNNER_OS:'Linux',RUNNER_ENVIRONMENT:'github-hosted',ImageOS:'ubuntu22',RUNNER_TEMP:'/owned'}
   const stat=()=>({isDirectory:()=>true,isSymbolicLink:()=>false,uid:42})
-  for(const ImageOS of ['ubuntu22','ubuntu26']) assert.equal(preflight({...env,ImageOS},'linux',stat,x=>x,42),'/owned')
+  assert.equal(preflight(env,'linux',stat,x=>x,42),'/owned')
   for(const patch of [{GITHUB_ACTIONS:'false'},{RUNNER_OS:'macOS'},{RUNNER_ENVIRONMENT:'self-hosted'},{RUNNER_ENVIRONMENT:undefined},{RUNNER_TEMP:'relative'}])assert.throws(()=>preflight({...env,...patch},'linux',stat,x=>x,42))
   assert.throws(()=>preflight(env,'darwin',stat,x=>x,42))
   assert.throws(()=>preflight(env,'linux',stat,x=>x,43))
@@ -97,8 +97,8 @@ test('worker imports production implementations; workflow discovers CPU and host
   const ci=fs.readFileSync(path.join(repo,'.github/workflows/ci.yml'),'utf8')
   assert.ok(ci.includes('node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs'))
   assert.ok(ci.includes('node chrome-extension/scripts/accept-github-comparison-hosted.mjs'))
-  assert.ok(ci.indexOf('name: Hosted GitHub comparison acceptance')>ci.indexOf('name: Build companion'))
-  assert.ok(ci.indexOf('name: Hosted GitHub comparison acceptance')<ci.indexOf('name: Run companion tests'))
+  const acceptance=ci.slice(ci.indexOf('  github-comparison-acceptance:'))
+  assert.ok(acceptance.indexOf('name: Build companion')<acceptance.indexOf('node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs'))
   assert.equal(/continue-on-error:/.test(ci.slice(ci.indexOf('name: Hosted GitHub comparison acceptance'),ci.indexOf('name: Hosted GitHub comparison acceptance')+300)),false)
   assert.ok(harness.indexOf('Object.assign(process.env,env)')<harness.indexOf("require(path.join(REPO,'companion/dist/ws-auth.js'))"))
 })
@@ -215,9 +215,12 @@ test('actual main CDP-ready phase records connected without claiming the browser
   assert.equal(r.chromiumStartup.step,'CONNECTED');assert.equal(r.passed,false);assert.equal(r.chromiumStartup.exitObserved,false)
 })
 
-test('hosted acceptance keeps the current build and native OS selections without a sandbox helper',()=>{
+test('hosted acceptance uses an isolated Ubuntu22 job without changing existing native OS selections or sandbox flags',()=>{
  const ci=fs.readFileSync(path.join(repo,'.github/workflows/ci.yml'),'utf8')
- assert.match(ci,/build:\r?\n    runs-on: ubuntu-latest/)
+ const build=ci.slice(ci.indexOf('\n  build:'),ci.indexOf('\n  smoke-os:'))
+ assert.match(build,/build:\r?\n    runs-on: ubuntu-latest/)
+ assert.equal(build.includes('Hosted GitHub comparison acceptance'),false)
+ assert.match(ci,/github-comparison-acceptance:\r?\n    name: Hosted GitHub comparison acceptance \(#464\)\r?\n    runs-on: ubuntu-22\.04/)
  for(const os of ['ubuntu-latest','macos-latest','windows-latest'])assert.ok(ci.includes(`- os: ${os}`),os)
  const helper=(harness.match(/installedSandboxHelper464/g)||[]).length;assert.equal(helper,0)
  assert.equal(harness.includes('CHROME_DEVEL_SANDBOX'),false)
@@ -227,7 +230,7 @@ test('actual preflight rejects other or unreported images despite hosted Linux a
  const env={GITHUB_ACTIONS:'true',RUNNER_OS:'Linux',RUNNER_ENVIRONMENT:'github-hosted',ImageOS:'ubuntu22',RUNNER_TEMP:'/owned'}
  const stat=()=>({isDirectory:()=>true,isSymbolicLink:()=>false,uid:42})
  assert.equal(preflight(env,'linux',stat,x=>x,42),'/owned')
- for(const ImageOS of [undefined,'ubuntu24','ubuntu-22.04','private-marker'])assert.throws(()=>preflight({...env,ImageOS},'linux',stat,x=>x,42))
+ for(const ImageOS of [undefined,'ubuntu24','ubuntu26','ubuntu-22.04','private-marker'])assert.throws(()=>preflight({...env,ImageOS},'linux',stat,x=>x,42))
  assert.equal(childEnvironment('/owned',{CHROME_DEVEL_SANDBOX:'/foreign'}).CHROME_DEVEL_SANDBOX,undefined)
 })
 
