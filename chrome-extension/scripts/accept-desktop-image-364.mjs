@@ -20,7 +20,7 @@ const APP_NAME = "Synthetic Pad"
 const MODEL_NAME = "vision-fixture"
 const FIXTURE_KEY = "fixture-key-364"
 const PORT = 23401
-const STDERR_CODES = ["DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED", "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED"]
+const STDERR_CODES = ["DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED", "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED", "APP_COORDINATE_DENIED", "APP_COORDINATE_STRUCTURAL", "COMPUTER_TASK_BUSY", "RATE_LIMITED", "DESKTOP_CONFIRMATION_UNAVAILABLE"]
 const FAIL_CODES = [...STDERR_CODES, "PORT_BUSY", "CHROME_MISSING", "CFT_UNAVAILABLE", "EXTENSION_NOT_LOADED", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED", "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED", "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP", "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT"]
 const CFT_VERSION = "155.0.8059.84"
 const CFT_HOST = "https://storage.googleapis.com/chrome-for-testing-public/"
@@ -41,7 +41,7 @@ const facts = {
   windowReady: false,
   counts: {},
   audit: {},
-  model: { vision: 0, tool: 0, idle: 0 },
+  model: { vision: 0, tool: 0, idle: 0, follow: 0 },
   codes: [],
   detail: "",
   window: { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, readyMark: null, phase: null },
@@ -320,6 +320,10 @@ function decide(body) {
   if (markers > 0) return { kind: "close" }
   return { kind: "idle" }
 }
+function refusalFrom(messages) {
+  const text = messages.filter(message => message?.role === "tool").map(messageText).join("\n")
+  return STDERR_CODES.find(code => text.includes(code)) || ""
+}
 function sse(chunks) {
   return chunks.map(chunk => "data: " + JSON.stringify(chunk) + "\n\n").join("") + "data: [DONE]\n\n"
 }
@@ -343,6 +347,10 @@ async function startReceiver() {
     let body
     try { body = JSON.parse(Buffer.concat(chunks).toString()) } catch { res.statusCode = 400; res.end(); return }
     const decision = decide(body)
+    const messages = Array.isArray(body.messages) ? body.messages : []
+    if (messages.some(message => message?.role === "tool")) facts.model.follow += 1
+    const refusal = refusalFrom(messages)
+    if (refusal) blocked = refusal
     if (decision.kind === "vision") {
       received.push({ digest: sha256(decision.image), bytes: decision.image.length })
       facts.model.vision += 1
