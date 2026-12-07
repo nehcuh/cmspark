@@ -1221,15 +1221,15 @@ export function useWebSocket() {
           // The reducer checks the thread against the state preceding this action.
           if (!histTid || !Array.isArray(msg.messages)) break
           const requestId = typeof msg.id === "string" && historySelectThreadId(msg.id) === histTid ? msg.id : undefined
-          dispatch({ type: "SET_MESSAGES", threadId: histTid, messages: sanitizeHydratedMessages(msg.messages), ...(requestId ? { requestId } : {}) })
-          // In-memory companion snapshot only. Omitted by summoner / old companions.
-          if (msg.run_status === "llm" || msg.run_status === "idle") {
-            dispatch({
-              type: "SET_THREAD_BUSY",
-              threadId: histTid,
-              busy: msg.run_status === "llm",
-            })
-          }
+          const runStatus = msg.run_status === "llm" || msg.run_status === "idle" ? msg.run_status : undefined
+          // Body and run snapshot share one reducer check, so a stale select id drops both.
+          dispatch({
+            type: "SET_MESSAGES",
+            threadId: histTid,
+            messages: sanitizeHydratedMessages(msg.messages),
+            ...(requestId ? { requestId } : {}),
+            ...(runStatus ? { runStatus } : {}),
+          })
           break
         }
 

@@ -545,7 +545,7 @@ export type AgentAction =
   | { type: "ADD_MESSAGE"; message: Message; source?: "chat.user" }
   | { type: "REMOVE_MESSAGE"; id: string }
   | { type: "UPDATE_MESSAGE"; id: string; content: string }
-  | { type: "SET_MESSAGES"; messages: Message[]; threadId?: string; requestId?: string }
+  | { type: "SET_MESSAGES"; messages: Message[]; threadId?: string; requestId?: string; runStatus?: "llm" | "idle" }
   | { type: "SET_HISTORY_REQUEST"; requestId: string }
   | { type: "HYDRATE_FAILED"; threadId: string; retryable: boolean; uncorrelated?: true; recovery?: string; requestId?: string }
   | { type: "ADD_TOOL_CALL"; messageId: string; toolCall: any }
@@ -1152,16 +1152,20 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         cache = stashed.cache
         order = stashed.order
       }
-      return {
+      const hydrated = {
         ...state,
         messages: merged,
         messagesByThreadId: cache,
         messagesCacheOrder: order,
         hydrating: false,
-        historyLoadStatus: "ready",
+        historyLoadStatus: "ready" as const,
         historyStatusOwner: null,
         processingStatus: clearHistoryStatus ? null : state.processingStatus,
       }
+      // The run snapshot travels with this receipt. A rejected request id never reaches here.
+      if (action.runStatus !== "llm" && action.runStatus !== "idle") return hydrated
+      const owner = action.threadId || state.activeThreadId
+      return owner ? setThreadBusy(hydrated, owner, action.runStatus === "llm") : hydrated
     }
     case "SET_HISTORY_REQUEST":
       if (!state.activeThreadId || historySelectThreadId(action.requestId) !== state.activeThreadId) return state
