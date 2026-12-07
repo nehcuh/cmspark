@@ -2036,6 +2036,22 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       let shouldStop = false
       let fleetCoordinationRequested = false
 
+      // #939: 同工具熔断的唯一终止出口。可恢复执行失败与工具反复自行取消都走这里，
+      // 保持 round-limit-exit 守卫要求的「只有一个无条件 circuit_breaker 赋值点」；
+      // 两种熔断原因都落 circuit_breaker，正常轮次退出仍是 round_limit，互不改判。
+      const stopSameToolLoop = (toolName: string, failCount: number, lastError: string | undefined, message: string) => {
+        logger.error("llm.recoverable_loop_detected", {
+          thread_id: threadId,
+          tool_name: toolName,
+          fail_count: failCount,
+          threshold: MAX_SAME_TOOL_RECOVERABLE_FAILURES,
+          last_error: lastError,
+        })
+        shouldStop = true
+        if (runStats) runStats.terminal = "circuit_breaker"
+        sendToExtension({ type: "chat.error", thread_id: threadId, error: message })
+      }
+
       for (const tc of assistantMsg) {
         // Inter-tool abort: keep completed rows, fill remaining as interrupted
         // (schema-valid). Do not deleteMessagesFrom a round that already ran.
@@ -2679,17 +2695,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
                 delivery: "trusted_system_turn",
               })
             } else if (sameToolDecision.action === "stop") {
-              logger.error("llm.recoverable_loop_detected", {
-                // #569: 这条日志是「某线程被熔断处死」的唯一直接证据 —— 之前没有 thread_id，
-                // 导致本次事故里最有诊断价值的一行反而无法归因。
-                thread_id: threadId,
-                tool_name: toolName,
-                fail_count: failCount,
-                threshold: MAX_SAME_TOOL_RECOVERABLE_FAILURES,
-                last_error: toolResult.error,
-              })
-              shouldStop = true
-              if (runStats) runStats.terminal = "circuit_breaker"
+              // #569: recoverable_loop_detected 是「某线程被熔断处死」的唯一直接证据，
+              // 之前没有 thread_id，导致本次事故里最有诊断价值的一行反而无法归因。
+              // #939: 终止副作用走唯一出口 stopSameToolLoop（见其定义处的守卫说明）。
               // #409-D: origin escalated + fallback lane also dead — append the
               // unlock guidance instead of a bare "防止无限循环" dead end.
               // #425: origin 升级后被熔断的常是 CDP 工具（wait_for/click/
@@ -2709,11 +2717,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
               const pivoted = locatorPivotIssued.has(toolName)
                 ? "已要求改读页面、滚动或搜索，仍在重复同一工具。"
                 : ""
-              sendToExtension({
-                type: "chat.error",
-                thread_id: threadId,
-                error: `工具 ${toolName} 连续 ${failCount} 次执行失败，已停止以防止无限循环。${pivoted}${unlockHint}最后错误: ${toolResult.error}`,
-              })
+              stopSameToolLoop(toolName, failCount, toolResult.error,
+                `工具 ${toolName} 连续 ${failCount} 次执行失败，已停止以防止无限循环。${pivoted}${unlockHint}最后错误: ${toolResult.error}`)
               break
             }
             }
@@ -2783,20 +2788,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
                 content: wrapUntrusted(bounded, tc.id, toolName) })
               continue
             }
-            logger.error("llm.recoverable_loop_detected", {
-              thread_id: threadId,
-              tool_name: toolName,
-              fail_count: selfCancelCount,
-              threshold: MAX_SAME_TOOL_RECOVERABLE_FAILURES,
-              last_error: result.error,
-            })
-            sendToExtension({
-              type: "chat.error",
-              thread_id: threadId,
-              error: `工具 ${toolName} 连续 ${selfCancelCount} 次自行取消，已停止以防止无限循环。`,
-            })
-            shouldStop = true
-            if (runStats) runStats.terminal = "circuit_breaker"
+            stopSameToolLoop(toolName, selfCancelCount, result.error,
+              `工具 ${toolName} 连续 ${selfCancelCount} 次自行取消，已停止以防止无限循环。`)
             break
           }
 
