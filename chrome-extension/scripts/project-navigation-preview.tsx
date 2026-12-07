@@ -2,6 +2,7 @@ import { useEffect } from "react"
 import { createRoot } from "react-dom/client"
 import { AgentStoreProvider, initialState, useAgentStore } from "../src/sidepanel/store/agentStore"
 import { WorkspaceFrame } from "../src/sidepanel/components/WorkspaceFrame"
+import { ThreadList } from "../src/sidepanel/components/ThreadList"
 import { ContextPanelHostProvider } from "../src/sidepanel/components/ContextPanelHost"
 import { workspaceCSS } from "../src/sidepanel/ui/workspace-styles"
 import type { CapabilityLevel } from "../src/sidepanel/types"
@@ -17,6 +18,7 @@ function Bridge() {
     <WorkspaceFrame level={level} top={() =>
       <button className="cm-navigation-toggle" onClick={() => window.dispatchEvent(new Event("cmspark:toggle-navigation"))}>打开工作区导航</button>
     }>{null}</WorkspaceFrame>
+    {(window as any).__CMSPARK_THREAD_MANAGER ? <ThreadList /> : null}
   </ContextPanelHostProvider>
 }
 
