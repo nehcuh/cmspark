@@ -990,7 +990,7 @@ async function handleRequest(
     }
 
     if (pathOnly === "/api/mcp/toggle") {
-      jsonResponse(res, { type: "error", error: "mcp toggle is not available on overlay" }, 404)
+      jsonResponse(res, { type: "error", error: "mcp toggle is not available on overlay", error_code: "SUMMONER_ACL" }, 404)
       return
     }
 
@@ -1002,7 +1002,8 @@ async function handleRequest(
     // #230 overlay-acl：挂/摘技能是管理动作，只在可信侧栏做。浮窗保留只读列表，
     // 用户显式输入 /技能名 仍走正常诚实门（chat.create），不受这里影响。
     if (pathOnly === "/api/skills/toggle") {
-      jsonResponse(res, { type: "error", error: "skills toggle is not available on overlay" }, 404)
+      // #230 B4：拒绝可辨别——浮窗按 SUMMONER_ACL 显示「请在侧栏操作」。
+      jsonResponse(res, { type: "error", error: "skills toggle is not available on overlay", error_code: "SUMMONER_ACL" }, 404)
       return
     }
 
@@ -2133,7 +2134,11 @@ try{
     var headers=Object.assign({"X-CMspark-Overlay-Token":"%%OVERLAY_SESSION%%"},opts.headers||{});
     return fetch(url(path),Object.assign({},opts,{credentials:"include",headers:headers})).then(function(r){
       return r.text().then(function(t){
-        try{return JSON.parse(t)}catch(e){return {error:(t&&t.replace(/^Forbidden:\\s*/,"").trim())||r.statusText}}
+        var d;
+        try{d=JSON.parse(t)}catch(e){d={error:(t&&t.replace(/^Forbidden:\\s*/,"").trim())||r.statusText}}
+        // #230 B4：被拒的管理动作按 error_code 显示侧栏引导，不显示通用失败。
+        if(d&&d.error_code==="SUMMONER_ACL"){d=Object.assign({},d,{error:"请在侧栏操作"})}
+        return d;
       });
     });
   }
@@ -3090,11 +3095,13 @@ try{
     if(name==="skills"){
       return Promise.all([api("/api/skills"), threadId?api("/api/thread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:threadId})}):Promise.resolve({})]).then(function(pair){
         var ids=pair[1].active_skill_ids||[];
-        // #230 overlay-acl：只读列表 + 侧栏入口说明；不再提供挂/摘按钮。
+        // #230 overlay-acl：只读列表 + 入口说明；不再提供挂/摘按钮。
+        // 文案只写已核实的行为：/技能名 只把技能挂到当前对话（pinSlashSkill 只增不删），
+        // 停用走侧栏技能列表的勾选（ContextPanelBody → thread.update active_skill_ids）。
         var hint=document.createElement("div");
         hint.className="row";
         hint.style.cursor="default";
-        hint.innerHTML="<small>在侧栏输入 /技能名 启用或停用</small>";
+        hint.innerHTML="<small>输入 /技能名 可把该技能挂到当前对话；停用请在侧栏技能列表取消勾选</small>";
         box.appendChild(hint);
         (pair[0].skills||[]).forEach(function(s){
           var on=ids.indexOf(s.name)>=0;

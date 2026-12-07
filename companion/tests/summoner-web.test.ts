@@ -1874,7 +1874,12 @@ test("#230 overlay-acl：HTML 技能列表只读；知识挂载仍非 replace-al
   assert.doesNotMatch(src, /skill_name:s\.name,on:!on/)
   assert.doesNotMatch(src, /skill\.activate/)
   assert.doesNotMatch(src, /skill\.deactivate/)
-  assert.match(src, /在侧栏输入 \/技能名/)
+  assert.match(src, /输入 \/技能名 可把该技能挂到当前对话/)
+  assert.match(src, /停用请在侧栏技能列表取消勾选/)
+  assert.doesNotMatch(src, /启用或停用/)
+  // B4：被拒管理动作按 SUMMONER_ACL 显示侧栏引导。
+  assert.match(src, /error_code==="SUMMONER_ACL"/)
+  assert.match(src, /请在侧栏操作/)
   assert.match(src, /skills toggle is not available on overlay/)
   // 知识挂载语义不变：逐项增删，不是整表替换。
   assert.match(src, /ids:next/)

@@ -107,15 +107,25 @@ test("#230 浮窗 HTTP 面：/api/skills/toggle 返回 404 且不派发", async 
     })
     const toggled = await post("/api/skills/toggle")
     assert.equal(toggled.status, 404, `必须 404，实际 ${toggled.status}：${toggled.body}`)
+    assert.equal(JSON.parse(toggled.body).error_code, "SUMMONER_ACL", "拒绝必须可辨别（B4）")
     assert.equal(dispatched.includes("skill.activate"), false, "不得派发 skill.activate")
     assert.equal(dispatched.includes("skill.deactivate"), false, "不得派发 skill.deactivate")
     assert.equal(dispatched.length, 0, "被拒路由不得产生任何派发")
 
-    // 正常用户入口：浮窗页面本身不再含挂/摘调用，并给出侧栏指引。
+    const mcpToggled = await post("/api/mcp/toggle")
+    assert.equal(mcpToggled.status, 404)
+    assert.equal(JSON.parse(mcpToggled.body).error_code, "SUMMONER_ACL", "MCP 管理动作同样可辨别")
+    assert.equal(dispatched.length, 0, "被拒路由不得产生任何派发")
+
+    // 正常用户入口：浮窗页面本身不再含挂/摘调用，并给出准确的入口说明。
     const page = await get("/")
     assert.equal(page.status, 200)
     assert.equal(page.body.includes("/api/skills/toggle"), false, "浮窗页面不得再调用已移除的路由")
-    assert.equal(page.body.includes("在侧栏输入 /技能名"), true, "浮窗必须给出侧栏入口说明")
+    assert.equal(page.body.includes("输入 /技能名 可把该技能挂到当前对话"), true, "必须写明显式选择的真实作用")
+    assert.equal(page.body.includes("停用请在侧栏技能列表取消勾选"), true, "停用只能写已核实的侧栏入口")
+    assert.equal(page.body.includes("启用或停用"), false, "不得声称斜杠命令可以停用")
+    assert.equal(page.body.includes('error_code==="SUMMONER_ACL"'), true, "被拒管理动作必须按码显示侧栏引导")
+    assert.equal(page.body.includes("请在侧栏操作"), true, "被拒时显示侧栏引导而不是通用失败")
   } finally {
     stopSummonerWebServer()
   }
