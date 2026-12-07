@@ -84,6 +84,30 @@ test('confirmation requires owner and keeps one identity; handling and feedback 
     assert.equal(f.store.state().todos.length, 1)
   } finally { f.cleanup() }
 })
+test('legacy missing and null evidence can be confirmed without fabrication and normal extraction continues', () => {
+  const f = fixture()
+  try {
+    const source = addSource(f.store), original = addCandidate(f.store, source)
+    const missing: any = { ...original, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', title: '缺证据旧候选', evidence: undefined }
+    const nullEvidence: any = { ...original, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: '空证据旧候选', evidence: null }
+    const saved = f.store.state(); saved.candidates = [missing, nullEvidence, ...saved.candidates]
+    fs.writeFileSync(path.join(f.store.root, 'state.json'), JSON.stringify(saved))
+    const store = new ActivityStore(f.dir)
+    const first = store.confirm(missing.id, missing.revision, { title: missing.title, owner: '核对负责人' }, stamp)
+    assert.equal(first.evidence, undefined)
+    assert.equal(store.confirm(missing.id, missing.revision, { title: missing.title, owner: '核对负责人' }, stamp).id, first.id)
+    const second = store.confirm(nullEvidence.id, nullEvidence.revision, { title: nullEvidence.title, owner: '核对负责人' }, stamp)
+    assert.equal(second.evidence, null)
+    assert.equal(store.state().todos.length, 2)
+    assert.equal(store.state().candidates.filter(item => item.status === 'pending').length, 1)
+    store.addCandidates(source, parseExtractedCandidates(JSON.stringify({ candidates: [{ title: '继续核对新消息', owner: '', quote: '周五前请交方案，并在项目群反馈。' }] }), source))
+    assert.equal(store.state().candidates.filter(item => item.status === 'pending').length, 2)
+    assert.ok(store.state().candidates.some(item => item.title === '继续核对新消息'))
+    assert.equal(store.state().candidates.find(item => item.id === missing.id)!.evidence, undefined)
+    assert.equal(store.state().candidates.find(item => item.id === nullEvidence.id)!.evidence, null)
+  } finally { f.cleanup() }
+})
+
 test('AI off permits explicit manual source task creation; source deletion removes all stored quotes', () => {
   const f = fixture()
   try {
