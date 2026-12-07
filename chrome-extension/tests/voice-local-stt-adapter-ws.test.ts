@@ -36,6 +36,68 @@ function fakeCaptureFactory(wav: Uint8Array, opts?: { delayMs?: number }) {
   }
 }
 
+for (const late of ["acquired", "denied", "decode failed", "cancelled inference"] as const) {
+  test(`classic: a cancelled session's late ${late} callback preserves the next microphone`, async () => {
+    const turn = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+    const wav = silentWav()
+    let resolveOld!: (handle: CaptureHandle) => void, rejectOld!: (error: Error) => void
+    const oldAcquisition = new Promise<CaptureHandle>((resolve, reject) => { resolveOld = resolve; rejectOld = reject })
+    const tracks = ["A", "B"].map(() => ({ stops: 0, stop() { this.stops++ } }))
+    let opens = 0
+    const frames: Record<string, unknown>[] = [], events: string[] = []
+    let receive: ((frame: any) => void) | undefined
+    const adapter = createLocalSttAdapter({
+      onStart: () => events.push("start"), onEnd: () => events.push("end"),
+      onError: code => events.push(code), onResult: result => events.push(result.finalChunk),
+    }, {
+      modelId: "medium", onMessage: fn => { receive = fn; return () => { receive = undefined } },
+      send: frame => { frames.push(frame) },
+      startCapture: async () => {
+        const track = tracks[opens++]
+        if (track === tracks[0] && (late === "denied" || late === "acquired")) return oldAcquisition
+        return {
+          abort: () => track.stop(),
+          stop: async () => {
+            track.stop()
+            if (track === tracks[0] && late === "decode failed") {
+              return new Promise<Uint8Array>((_, reject) => { rejectOld = reject })
+            }
+            return wav
+          },
+        }
+      },
+    })
+    try {
+      adapter.start({ sessionId: "A", mode: "classic" })
+      await turn()
+      if (late === "decode failed" || late === "cancelled inference") { adapter.stop(); await turn() }
+      adapter.abort()
+      const afterCancel = events.length
+      adapter.start({ sessionId: "B", mode: "classic" })
+      await turn()
+      if (late === "acquired") resolveOld({ abort: () => tracks[0].stop(), stop: async () => wav })
+      if (late === "denied" || late === "decode failed") rejectOld(new Error(late))
+      await turn()
+      assert.deepEqual(events.slice(afterCancel), ["start"])
+      assert.equal(tracks[0].stops, late === "denied" ? 0 : 1)
+      assert.equal(tracks[1].stops, 0)
+      if (late === "acquired" || late === "denied") {
+        adapter.destroy()
+        assert.deepEqual(frames.filter(f => f.sessionId === "B").map(f => f.type), ["voice.stt.abort"])
+      } else {
+        adapter.stop()
+        await turn()
+        assert.deepEqual(frames.filter(f => f.sessionId === "B").map(f => f.type),
+          ["voice.stt.start", "voice.stt.chunk", "voice.stt.end"])
+        receive!({ type: "voice.stt.result", sessionId: "B", text: "B final" })
+        await turn()
+        assert.deepEqual(events.slice(afterCancel), ["start", "B final", "end"])
+      }
+      assert.equal(tracks[1].stops, 1)
+    } finally { adapter.destroy() }
+  })
+}
+
 test("happy path: start → stop → voice.stt.start/chunk/end → result", async () => {
   const wav = silentWav()
   const sent: any[] = []

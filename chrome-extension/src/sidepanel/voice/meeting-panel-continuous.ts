@@ -79,14 +79,16 @@ export function createPanelMeetingCapture(options: {
         onStopped: () => { desktop?.close("interrupted"); options.onStopped() },
         onStatus: options.onStatus,
         onError: code => { desktop?.close("interrupted"); options.onError(code) },
-        onEnd: value => {
+        onEnd: async value => {
+          // The recorder's final blob and directory commit use this same channel.
+          let videoFailed = false
+          try {
+            if (desktop) await desktop.close(value.completion?.outcome === "complete" ? "stop" : "interrupted")
+          } catch { videoFailed = true }
           release(); channel.destroy()
-          if (!desktop) { options.onEnd(value); return }
-          void Promise.resolve(desktop.close(value.completion?.outcome === "complete" ? "stop" : "interrupted")).then(() => {
-            if (destroyed) return
-            if (desktop.failed) options.onError("desktop_video_partial")
-            options.onEnd(value)
-          })
+          if (destroyed) return
+          if (videoFailed || desktop?.failed) options.onError("desktop_video_partial")
+          options.onEnd(value)
         } })
       options.onStarted(reply.meeting)
       if (stopped) await controller.abort()

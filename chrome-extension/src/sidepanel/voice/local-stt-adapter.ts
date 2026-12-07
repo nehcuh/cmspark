@@ -549,13 +549,13 @@ export function createLocalSttAdapter(
     }
   }
 
-  const runClassic = async (sid: string) => {
+  const runClassic = async (gen: number) => {
     try {
       const handle = await beginCapture({
         maxMs: deps.engineKind === "external" ? hardCapMs : LOCAL_STT_MAX_RECORD_MS,
         onLevel: handlers.onLevel,
       })
-      if (dead || aborted || sessionId !== sid) {
+      if (dead || aborted || gen !== loopGen) {
         handle.abort()
         return
       }
@@ -575,7 +575,7 @@ export function createLocalSttAdapter(
       }
       handlers.onStart()
     } catch (e: any) {
-      if (dead || aborted) return
+      if (dead || aborted || gen !== loopGen) return
       const code =
         e?.code === "aborted"
           ? "aborted"
@@ -1104,7 +1104,7 @@ export function createLocalSttAdapter(
       } else if (mode === "continuous") {
         void runContinuous(gen)
       } else {
-        void runClassic(sid)
+        void runClassic(gen)
       }
     },
 
@@ -1180,7 +1180,7 @@ export function createLocalSttAdapter(
             ensureSub()
             result = await uploadAndWait(retrySid, wav, LOCAL_STT_MAX_RECORD_MS)
           }
-          if (dead) return
+          if (dead || genAtStop !== loopGen) return
           if (result.ok === false) {
             const errCode = result.code
             // User-stop timeout uses empty_result so we can onEnd without a banner.
@@ -1198,7 +1198,7 @@ export function createLocalSttAdapter(
           reset()
         })
         .catch((e: any) => {
-          if (aborted || dead) return
+          if (aborted || dead || genAtStop !== loopGen) return
           handlers.onError(e?.code === "aborted" ? "aborted" : "audio-capture")
           handlers.onEnd()
           reset()
