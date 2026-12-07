@@ -36,7 +36,8 @@ test("local meeting imports identify their own capture purpose", async () => {
 
 test("meeting confirmation names the actual endpoint, model, and selected file", () => {
   const text = meetingExternalConfirmation("会议.wav", { normalizedUrl: "https://asr.example/v1/audio/transcriptions", model: "test-model" }, 92, 3)
-  for (const part of ["会议.wav", "https://asr.example/v1/audio/transcriptions", "test-model", "3 段", "1:32"]) assert.ok(text.includes(part), part)
+  for (const part of ["会议.wav", "https://asr.example/v1/audio/transcriptions", "test-model", "3 段", "1:32", "地址与聊天外部转写相同，也仍是这次确认的会议接收方"]) assert.ok(text.includes(part), part)
+  assert.ok(!text.includes("不会按聊天的外部转写设置发送"))
 })
 
 test("external import authorizes segment digests before sending audio and cancels its own grant", async () => {

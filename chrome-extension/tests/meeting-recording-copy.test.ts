@@ -7,6 +7,10 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
   endedRecordingStatus,
+  MEETING_RECIPIENT_IS_ITS_OWN,
+  MEETING_SETTINGS_ARE_SEPARATE,
+  MEETING_STAYS_ON_DEVICE,
+  meetingOutboundNotice,
   preRecordRetentionNotice,
   savesPlaybackRecording,
 } from "../src/sidepanel/voice/meeting-recording-copy"
@@ -52,6 +56,28 @@ test("ending a saved microphone recording does not say that playback file was de
   assert.equal(endedRecordingStatus("ready", true, false), "ready · 音频已按默认策略删除")
 })
 
+test("on-device meeting audio is not described as following the chat external setting", () => {
+  const local = meetingOutboundNotice({ mode: "local", normalizedUrl: "http://127.0.0.1:9/v1/audio/transcriptions" })
+  assert.ok(local.includes(MEETING_SETTINGS_ARE_SEPARATE))
+  assert.ok(local.includes(MEETING_STAYS_ON_DEVICE))
+  assert.ok(!local.includes("本次会议接收方"))
+  const unknown = meetingOutboundNotice(null)
+  assert.equal(unknown, MEETING_SETTINGS_ARE_SEPARATE)
+  assert.ok(!unknown.includes("在本机识别"))
+})
+
+test("a meeting-specific external recipient stays the confirmed recipient even when the address matches chat", () => {
+  const same = "http://127.0.0.1:9/v1/audio/transcriptions"
+  const external = meetingOutboundNotice({ mode: "external", normalizedUrl: same })
+  assert.ok(external.startsWith(MEETING_SETTINGS_ARE_SEPARATE))
+  assert.ok(external.includes(`本次会议接收方：${same}`))
+  assert.ok(external.includes(MEETING_RECIPIENT_IS_ITS_OWN))
+  assert.ok(!external.includes(MEETING_STAYS_ON_DEVICE))
+  const unconfigured = meetingOutboundNotice({ mode: "external", normalizedUrl: "" })
+  assert.ok(unconfigured.includes("尚未配置"))
+  assert.ok(!unconfigured.includes(MEETING_STAYS_ON_DEVICE))
+})
+
 test("the panel and the user guide no longer say the workbench keeps no WAV", () => {
   const panel = readFileSync(join(process.cwd(), "src/sidepanel/components/MeetingPanel.tsx"), "utf8")
   const guide = readFileSync(join(process.cwd(), "../docs/meeting-and-dictation-user-guide.md"), "utf8")
@@ -61,6 +87,13 @@ test("the panel and the user guide no longer say the workbench keeps no WAV", ()
   }
   assert.ok(panel.includes("preRecordRetentionNotice(props.purpose, desktopInput)"))
   assert.ok(panel.includes("endedRecordingStatus("))
+  const noticeAt = panel.indexOf('data-testid="meeting-outbound-notice"')
+  const startAt = panel.indexOf('data-testid="meeting-start-capture"')
+  assert.ok(noticeAt > 0 && startAt > noticeAt)
+  assert.ok(panel.includes("meetingOutboundNotice(liveTarget)"))
   assert.ok(guide.includes("可回放的 WAV"))
   assert.ok(guide.includes("播放录音"))
+  assert.ok(guide.includes(MEETING_SETTINGS_ARE_SEPARATE))
+  assert.ok(guide.includes(MEETING_STAYS_ON_DEVICE))
+  assert.ok(guide.includes("地址与聊天外部转写相同，也仍是这次确认的会议接收方"))
 })

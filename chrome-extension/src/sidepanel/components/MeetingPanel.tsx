@@ -16,7 +16,7 @@ import { tokens } from "../ui/tokens"
 import { meetingSourceRangeLabel, meetingCaptureErrorMessage, meetingCaptureStopLabel } from "../voice/meeting-continuous-pcm"
 import { mountMeetingAssistant } from "../voice/meeting-assistant"
 import { createPanelMeetingCapture } from "../voice/meeting-panel-continuous"
-import { endedRecordingStatus, preRecordRetentionNotice, savesPlaybackRecording } from "../voice/meeting-recording-copy"
+import { endedRecordingStatus, MEETING_RECIPIENT_IS_ITS_OWN, meetingOutboundNotice, preRecordRetentionNotice, savesPlaybackRecording } from "../voice/meeting-recording-copy"
 import { MeetingMinutesDocument, turnTime, type MeetingTurn } from "./MeetingMinutesDocument"
 import { MeetingMinutesEditor } from "./MeetingMinutesEditor"
 import { meetingReaderStyles } from "./meeting-reader-styles"
@@ -2288,6 +2288,9 @@ export function MeetingPanel(props: {
         onSelect={id => { void openListedMeeting(id) }} onDeleted={id => { if (meetingIdRef.current === id) forgetOpenMeeting() }} />}
       <section ref={assistantRoot} aria-label="会议资料与实时整理" />
       {hasCaptureControls && <div className="meeting-capture-actions" data-recording={capturing}>
+        {!capturing && <p data-testid="meeting-outbound-notice" style={{ margin: 0, flexBasis: "100%", fontSize: 12, lineHeight: 1.45, color: tokens.textSecondary }}>
+          {meetingOutboundNotice(liveTarget)}
+        </p>}
         {capturing ? <strong className="meeting-recording-status">
           <i aria-hidden="true" /><span role="status">{capturePhase === "starting" ? "准备采集" : capturePhase === "stopping" ? "正在结束" : "正在录制"}</span>
           <time>{formatElapsed(elapsedMs)}</time>
@@ -2473,7 +2476,7 @@ export function MeetingPanel(props: {
         </div>
       </section>}
       {pendingTarget && externalLive && <section aria-label="确认实时会议转写">
-        <p>将本次会议的{audioScope}按段发送到 {liveTarget?.normalizedUrl}，模型 {liveTarget?.model}。停止后处理已收音频，取消会停止后续发送。</p>
+        <p>将本次会议的{audioScope}按段发送到 {liveTarget?.normalizedUrl}，模型 {liveTarget?.model}。{MEETING_RECIPIENT_IS_ITS_OWN}停止后处理已收音频，取消会停止后续发送。</p>
         <button type="button" style={btnStyle(true)} onClick={() => void startLiveCapture(true)}>确认发送{audioScope}并开始</button>
         <button type="button" style={linkBtn} onClick={() => setPendingTarget(null)}>取消</button>
       </section>}
