@@ -1526,6 +1526,8 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
               },
               executeTool,
               desktopPanelPeer: appsOwnerAuth?.surface === "panel" && isChromeExtensionWsOrigin(appsOwnerAuth.origin) ? ws : undefined,
+              // #230 切片 A：撤销只作用于本连接派生的 MCP 会话；惰性取值。
+              getMcpSessionId: () => requireRt().getMcpSessionId(ws),
               appsOwnerCurrent: () => ws.readyState === WebSocket.OPEN && wsAuth.get(ws) === appsOwnerAuth && appsOwnerAuth?.authenticated === true,
               // App tab D2 biometric gates (apps.add/set_policy →auto): same
               // origin-bound confirmation channel as executeTool's

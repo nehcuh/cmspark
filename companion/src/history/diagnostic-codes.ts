@@ -137,6 +137,12 @@ export const KNOWN_DIAGNOSTIC_CODES: Record<string, true> = {
   "LOCAL_UNAVAILABLE": true,
   "MAX_WORKERS": true,
   "MCP_CONFIRM_PENDING": true,
+  // #230 切片 A：撤销入口自己的机器枚举（handlers/mcp.ts），不含用户内容。
+  "MCP_SERVER_NOT_FOUND": true,
+  "MCP_SERVER_REQUIRED": true,
+  "MCP_TOOL_INVALID": true,
+  "NO_MCP_SESSION": true,
+  "SESSION_NOT_SELECTABLE": true,
   "MCP_EDIT_MATCH_NOT_FOUND": true,
   "MULTI_AGENT_LLM_CAP": true,
   "NETSEC_BUSY": true,
