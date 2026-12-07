@@ -119,6 +119,21 @@ test("非超时的连续传输失败仍是 circuit_breaker，不会被改写成 
   assert.equal(tm.get(thread.id)?.last_run_terminal, "circuit_breaker")
 })
 
+test("混合失败序列仍是 circuit_breaker，只有全超时序列才是 timeout", async () => {
+  const { tm, thread } = fixture()
+  let call = 0
+  Provider.prototype.streamChat = async function* () {
+    call++
+    // 4 次传输失败 + 1 次超时：超时不是这一整段失败的原因。
+    if (call === 5) throw Object.assign(new Error("Request timed out."), { name: "APIConnectionTimeoutError" })
+    throw new Error("Premature close")
+  }
+  const runStats = { toolCalls: 0, closingTurnToolCalls: 0, totalTokens: 0, terminal: null as string | null }
+  await chatCreate(params(tm, thread.id, { runStats }))
+  assert.equal(runStats.terminal, "circuit_breaker")
+  assert.equal(tm.get(thread.id)?.last_run_terminal, "circuit_breaker")
+})
+
 test("已取消的 run 仍是 aborted，超时判定不得覆盖取消语义", async () => {
   const { tm, thread } = fixture()
   const controller = new AbortController()

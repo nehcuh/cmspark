@@ -1511,6 +1511,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   // Tool calling loop
   let round = 0
   let continuousFailures = 0
+  // #939: how many failures of the current streak were deadline / timeout
+  // endings. Only a streak made entirely of timeouts ends as `timeout`.
+  let timeoutFailures = 0
   let overflowRecoveryUsed = false
   let lengthRecoveryUsed = false
   let contentRiskRecoveryUsed = false
@@ -1814,6 +1817,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       // A completed stream ends the transport-failure streak. Tool success
       // resets it too, but a text-only round never reaches that line.
       continuousFailures = 0
+      timeoutFailures = 0
 
       const reportedLimit = classifyGenerationLimit(finishReason, {
         officialOpenAI,
@@ -2437,6 +2441,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             }
             // Reset failure counters on success
             continuousFailures = 0
+            timeoutFailures = 0
             recoverableFailureCounts.delete(toolName)
             locatorPivotIssued.delete(toolName)
             // Only navigate/set_tab_url on THIS tabId may thaw. create_tab must
@@ -2804,8 +2809,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     } catch (e: any) {
       if (e.code === "FLEET_RESUME_CAP") {
         sendToExtension({ type: "chat.error", thread_id: threadId, error: e.message, error_code: "FLEET_RESUME_CAP" })
-        // #939: the slot-wait deadline expired — a timeout, not a model error.
-        runStats.terminal = "timeout"
+        // Not a timeout: the model slot stayed full, so this run ended on a
+        // capacity condition whose pinned contract is `error`.
+        runStats.terminal = "error"
         return
       }
       if (e.name === "AbortError" || signal?.aborted) {
@@ -2941,6 +2947,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         continuous_failures: continuousFailures,
       })
 
+      const failureIsTimeout = isTimeoutFailure(e)
       const transientTransport = isTransientLlmTransportError(errorMsg)
       // Transport flakes (Premature close / Connection error) retry the same
       // request. Toasting each one paints "⚠️ Premature close" on a run that
@@ -3022,6 +3029,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
 
       if (transientTransport) {
         continuousFailures++
+        if (failureIsTimeout) timeoutFailures++
         logger.warn("llm.recoverable_api_error", {
           error: errorMsg,
           continuous_failures: continuousFailures,
@@ -3037,8 +3045,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             thread_id: threadId,
             error: `模型连接中断（${errorMsg}），已连续失败 ${CONTINUOUS_FAILURE_LIMIT} 次并暂停。请重试。`,
           })
-          // #939: consecutive deadline / timeout failures keep their own terminal.
-          if (runStats) runStats.terminal = isTimeoutFailure(e) ? "timeout" : "circuit_breaker"
+          // #939: only a streak made entirely of deadline / timeout endings is
+          // a timeout; a mixed streak stays the continuous-failure breaker.
+          if (runStats) runStats.terminal = timeoutFailures >= continuousFailures ? "timeout" : "circuit_breaker"
           return
         }
         // Do not push "Please try a different approach" — the model then
@@ -3048,6 +3057,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       }
 
       continuousFailures++
+      if (failureIsTimeout) timeoutFailures++
       logger.warn("llm.recoverable_api_error", {
         error: errorMsg,
         continuous_failures: continuousFailures,
@@ -3063,7 +3073,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           thread_id: threadId,
           error: `连续 ${CONTINUOUS_FAILURE_LIMIT} 次失败，已暂停。请检查配置或手动介入。`,
         })
-        if (runStats) runStats.terminal = isTimeoutFailure(e) ? "timeout" : "circuit_breaker"
+        if (runStats) runStats.terminal = timeoutFailures >= continuousFailures ? "timeout" : "circuit_breaker"
         return
       }
 
