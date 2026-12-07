@@ -14,6 +14,8 @@ import {
   filterOperations,
   isLegacyOperation,
   operationsQuery,
+  operationErrorCodeLabel,
+  operationErrorTextLabel,
   operationEvidenceLines,
   outcomeLabel,
   readBanner,
@@ -412,8 +414,8 @@ function OperationRow({ op, event, expanded, onToggle }: {
       {expanded && (
         <div style={styles.expanded}>
           <div style={styles.muted}>结果：{op.success ? "成功" : event ? outcomeLabel(event.outcome) : "失败"}</div>
-          <div style={styles.muted}>库内错误码：{op.error_code ?? "无"}</div>
-          <div style={styles.muted}>错误（已脱敏，非完整原文）：{op.error ?? "无"}</div>
+          <div style={styles.muted}>库内错误码：{operationErrorCodeLabel(op)}</div>
+          <div style={styles.muted}>错误：{operationErrorTextLabel(op)}</div>
           <div style={styles.muted}>tool_call_id：{op.tool_call_id ?? "—"} · 执行：{op.execution_id ?? "—"} · run：{op.run_id ?? "—"} · worker：{op.worker_id ?? "—"} · tab：{op.tab_id ?? "—"} · 耗时：{op.duration_ms} ms</div>
           {event && <div style={styles.muted}>事件链：属于事件 {event.event_id}（共 {event.attempt_count} 次尝试）</div>}
           <div style={styles.evidence}>

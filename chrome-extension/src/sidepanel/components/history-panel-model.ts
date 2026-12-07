@@ -95,6 +95,7 @@ export function failureClassLabel(value: FailureClass): string {
     invalid_input: "输入无效",
     unavailable: "不可用",
     internal: "内部",
+    mixed: "混合",
     unknown: "未知",
   }
   return labels[value] ?? "未知"
@@ -156,9 +157,26 @@ export function evidenceLines(event: FailureEvent): string[] {
   ]
 }
 
+/**
+ * 操作行的库内错误码：只有 companion 标成已知诊断码的码才显示明文；
+ * 未知码只给指纹。旧行没有 known 标记时也不显示明文。
+ */
+export function operationErrorCodeLabel(op: OperationRecord): string {
+  if (op.error_code && op.error_code_known === true) return op.error_code
+  if (op.error_code_fingerprint) return `未知码（指纹 ${op.error_code_fingerprint}）`
+  if (op.error_code) return "有错误码（未标已知，面板不显示明文）"
+  return "无错误码"
+}
+
+/** 错误文本不进视图：只显示指纹，不显示入库原文。 */
+export function operationErrorTextLabel(op: OperationRecord): string {
+  if (op.error_fingerprint) return `已脱敏（指纹 ${op.error_fingerprint}）`
+  return op.error ? "有错误文本（未给指纹，面板不显示原文）" : "无错误文本"
+}
+
 export function operationEvidenceLines(op: OperationRecord): string[] {
   return [
-    "错误文本是入库时脱敏后的内容，不是完整原文",
+    "错误原文不进面板视图与导出，只给指纹；未知诊断码同样只给指纹",
     op.tool_call_id || op.execution_id ? "关联列来自本次执行" : "旧库行没有关联列，未猜归属",
     "导出事件包不含 params、result 与错误原文",
   ]

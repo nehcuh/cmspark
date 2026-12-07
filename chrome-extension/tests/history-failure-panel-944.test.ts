@@ -4,6 +4,8 @@
 // 以及「事件包回执 vs 列表刷新回执」的分路。组件渲染不在这里测。
 
 import test from "node:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import assert from "node:assert/strict"
 import {
   DEFAULT_HISTORY_FILTERS,
@@ -17,6 +19,8 @@ import {
   filterOperations,
   isLegacyOperation,
   operationsQuery,
+  operationErrorCodeLabel,
+  operationErrorTextLabel,
   operationEvidenceLines,
   outcomeLabel,
   readBanner,
@@ -305,4 +309,47 @@ test("时间范围导出通道：Markdown 用后端渲染结果", async () => {
   const result = await pending
   assert.equal(rangeExportText(result), "# 操作历史导出")
   cancelHistoryRangeExport()
+})
+
+test("展开操作行只渲染安全字段：错误原文与未知码不进视图", () => {
+  const FICTIONAL_BODY = "FICTIONAL-ERROR-BODY-9f3a: 页面正文 <p>虚构会话值</p>"
+  const FICTIONAL_CODE = "FICTIONAL_CODE_9f3a"
+  const row = operation({
+    error: FICTIONAL_BODY,
+    error_code: FICTIONAL_CODE,
+    error_fingerprint: "sha256=1a2b3c4d:len=41",
+    error_code_known: false,
+    error_code_fingerprint: "sha256=5e6f7a8b:len=19",
+  })
+  const code = operationErrorCodeLabel(row)
+  const text = operationErrorTextLabel(row)
+  const evidence = operationEvidenceLines(row).join("\n")
+  for (const rendered of [code, text, evidence]) {
+    assert.equal(rendered.includes("FICTIONAL-ERROR-BODY-9f3a"), false)
+    assert.equal(rendered.includes("FICTIONAL_CODE_9f3a"), false)
+    assert.equal(rendered.includes("虚构会话值"), false)
+  }
+  assert.match(code, /未知码.*sha256=5e6f7a8b:len=19/)
+  assert.match(text, /已脱敏.*sha256=1a2b3c4d:len=41/)
+  // 已知诊断码仍显示明文，供用户定位。
+  assert.equal(operationErrorCodeLabel(operation({ error_code: "NOT_FOUND", error_code_known: true })), "NOT_FOUND")
+  // 旧行没有 known / 指纹标记：有内容但不给明文。
+  const legacy = operation({ error: FICTIONAL_BODY, error_code: FICTIONAL_CODE })
+  assert.equal(operationErrorCodeLabel(legacy).includes(FICTIONAL_CODE), false)
+  assert.equal(operationErrorTextLabel(legacy).includes("FICTIONAL-ERROR-BODY-9f3a"), false)
+  assert.equal(operationErrorTextLabel(operation()), "无错误文本")
+  assert.equal(operationErrorCodeLabel(operation()), "无错误码")
+  // 展开行的组件源码不得再直接渲染原文与原始错误码。
+  const panelSource = readFileSync(join(__dirname, "../../src/sidepanel/components/HistoryPanel.tsx"), "utf8")
+  assert.equal(panelSource.includes("op.error ?? "), false)
+  assert.equal(panelSource.includes("op.error_code ?? "), false)
+  assert.match(panelSource, /operationErrorCodeLabel\(op\)/)
+  assert.match(panelSource, /operationErrorTextLabel\(op\)/)
+})
+
+test("混合事件显示为「混合」，各次尝试仍保留自己的分类", () => {
+  assert.equal(failureClassLabel("mixed"), "混合")
+  assert.equal(failureClassLabel("timeout"), "超时")
+  assert.equal(failureClassLabel("network"), "网络")
+  assert.equal(failureClassLabel("unknown"), "未知")
 })

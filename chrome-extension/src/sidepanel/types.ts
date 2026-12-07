@@ -641,6 +641,10 @@ export interface OperationRecord {
   worker_id?: string | null
   error_code?: string | null
   tab_id?: string | null
+  /** #944: 面板展开视图只渲染这些安全字段——不渲染 error 原文，未知码也不当明文。 */
+  error_fingerprint?: string | null
+  error_code_known?: boolean
+  error_code_fingerprint?: string | null
 }
 
 /** #944: 一次连续失败事件里的一次尝试。不含 params、result 与错误原文。 */
@@ -734,7 +738,7 @@ export interface HistoryExportEvidence {
 export type FailureClass =
   | "denied" | "cancelled" | "permission" | "not_found" | "busy"
   | "timeout" | "network" | "rate_limited" | "invalid_input" | "unavailable"
-  | "internal" | "unknown"
+  | "internal" | "mixed" | "unknown"
 
 /** #944: 读取状态——「没有记录」与「读不出来」必须可分辨。 */
 export type HistoryReadState = {
