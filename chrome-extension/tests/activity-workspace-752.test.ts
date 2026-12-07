@@ -149,7 +149,8 @@ test('#900 each source shows current pending candidates through decisions and la
   assert.ok(reanalyzed.includes('已识别 · 1 项行动 · 2 项待确认'), reanalyzed)
   assert.equal(reanalyzed.includes('累计'), false)
   const legacy = { ...candidate('legacy', 'pending'), evidence: undefined }
-  assert.ok(render([legacy, ...initial]).includes('已识别 · 3 项行动 · 2 项待确认'))
+  const nullLegacy = { ...candidate('null-legacy', 'pending'), evidence: null }
+  assert.ok(render([legacy, nullLegacy, ...initial]).includes('已识别 · 3 项行动 · 2 项待确认'))
   const otherSource = { ...source, id: 'another-source' }
   const duplicate = candidate('duplicate', 'pending')
   const duplicateElsewhere = { ...candidate('duplicate-elsewhere', 'pending', otherSource.id), title: duplicate.title }

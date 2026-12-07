@@ -249,6 +249,66 @@ test('753 actual Today and sidebar do not expose bulk processing controls', asyn
   } finally { if (today) await today.dispose(); if (sidebar) await sidebar.dispose(); fixture.dispose() }
 })
 
+test('900 reloaded legacy candidates stay visible and processable without inventing evidence', async () => {
+  const fixture = await createActivityFixture()
+  let ui: ReturnType<typeof uiHarness> | undefined
+  try {
+    const stored = fixture.service.store.state(), normal = stored.candidates[0]
+    stored.candidates = [
+      { ...normal, id: 'legacy-missing', title: '缺证据旧候选', evidence: undefined },
+      { ...normal, id: 'legacy-null', title: '空证据旧候选', evidence: null },
+      ...stored.candidates,
+    ]
+    fs.writeFileSync(path.join(fixture.directory, 'personal-activity', 'state.json'), JSON.stringify(stored))
+    const Store = fixture.service.store.constructor as new (root: string) => { state(): any; stateMetadata(): any }
+    fixture.initial = new Store(fixture.directory).stateMetadata()
+    fixture.service.store.value = new Store(fixture.directory).state()
+    fixture.candidates = fixture.initial.candidates
+    assert.equal(fixture.initial.candidates.length, 4)
+    ui = uiHarness(fixture)
+    assert.equal(ui.controller.snapshot.candidates.length, 4)
+    const view = ui
+    const today = view.render('today').panel
+    for (const title of ['缺证据旧候选', '空证据旧候选', 'First candidate', 'Second candidate']) assert.ok(ui.text(today).includes(title), ui.text(today))
+    assert.ok(ui.text(today).includes('4 项待确认'))
+    ui.button(ui.render().panel, '待整理 4').props.onClick()
+    for (const title of ['缺证据旧候选', '空证据旧候选']) {
+      ui.find(view.render().panel, node => node.type === 'button' && view.text(node).includes(title)).props.onClick()
+      const detail = ui.render().panel
+      const source = ui.find(detail, node => node.type?.name === 'SourceEvidence')
+      const evidenceView = ui.renderComponent('legacy-evidence-' + title, source.type, source.props)
+      assert.ok(ui.text(evidenceView).includes('来源未知（旧记录）'))
+      assert.ok(ui.text(evidenceView).includes('没有来源标识或引用文本'))
+      assert.equal(ui.text(evidenceView).includes('来源已清理'), false)
+      ui.button(detail, '返回列表').props.onClick()
+    }
+    ui.controller.mutate = async (type: string, payload: any) => {
+      assert.equal(type, 'todo.confirm')
+      const reply = await fixture.handle({ type, id: 'legacy-ui-confirm', ...payload })
+      assert.equal(reply.ok, true, reply.error)
+      if (reply.ok) ui!.controller.snapshot = reply.state
+      return reply.ok
+    }
+    ui.find(view.render().panel, node => node.type === 'button' && view.text(node).includes('First candidate')).props.onClick()
+    const normalDetail = ui.render().panel
+    const normalSource = ui.find(normalDetail, node => node.type?.name === 'SourceEvidence')
+    const normalEvidence = ui.renderComponent('normal-evidence', normalSource.type, normalSource.props)
+    assert.equal(ui.button(normalEvidence, '查看原始截图').props.disabled, false)
+    const editor = ui.find(normalDetail, node => node.type?.name === 'TaskEditor')
+    const editorView = ui.renderComponent('normal-editor', editor.type, editor.props)
+    ui.find(editorView, node => node.type === 'input' && node.props.required === true && node.props.value === '').props.onChange({ target: { value: '核对负责人' } })
+    const updatedEditor = ui.renderComponent('normal-editor', editor.type, editor.props)
+    const confirm = ui.button(updatedEditor, '确认并加入待办')
+    assert.equal(confirm.props.disabled, false)
+    await ui.find(updatedEditor, node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+    assert.equal(fixture.state().todos.some((item: any) => item.title === 'First candidate' && item.owner === '核对负责人'), true)
+    const pending = fixture.state().candidates.filter((item: any) => item.status === 'pending').length
+    assert.equal(pending, 3)
+    assert.ok(ui.text(ui.render().panel).includes(`待整理 ${pending}`), ui.text(ui.render().panel))
+    assert.equal(fixture.state().todos.some((item: any) => item.title === 'First candidate' && item.owner === '核对负责人'), true)
+  } finally { if (ui) await ui.dispose(); fixture.dispose() }
+})
+
 test('753 actual bulk actions distinguish handled feedback and candidate dismissal without confirming unknown owners', async () => withUI(async (fixture, ui) => {
   ui.select(fixture.todos[0])
   ui.button(ui.render().panel, '记录所选已处理').props.onClick()
