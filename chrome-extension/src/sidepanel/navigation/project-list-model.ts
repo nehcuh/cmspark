@@ -92,3 +92,12 @@ export function sessionContextLines(input: {
       : input.pending ? projectCopy.executionPending : input.busy ? projectCopy.executionBusy : projectCopy.executionIdle
   return { breadcrumb: `${input.projectName ?? projectCopy.outside} / ${input.threadTitle}`, workspace, execution }
 }
+
+/** "*" is every conversation. "" is conversations with no project. Any other value is that project id. */
+export const PROJECT_FILTER_ALL = "*"
+export const PROJECT_FILTER_OUTSIDE = ""
+
+export function threadMatchesProjectFilter(projectId: string | null | undefined, filter: string): boolean {
+  if (filter === PROJECT_FILTER_ALL) return true
+  return (projectId || "") === filter
+}

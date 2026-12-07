@@ -160,6 +160,7 @@ ${workspaceThemeCSS}
 .cm-settings-body input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),.cm-settings-body select{min-height:36px}
 
 .cm-nav-manage{border:0;background:transparent;color:${tokens.textSecondary};font:inherit;font-size:12px;padding:6px;cursor:pointer}
+.cm-nav-project-filter{display:flex;gap:4px;padding:0 4px 4px}.cm-nav-project-filter button{border:0;background:transparent;color:${tokens.textSecondary};font:inherit;font-size:12px;min-height:32px;padding:4px 8px;cursor:pointer}.cm-nav-project-filter button[aria-pressed="true"]{color:${tokens.text};font-weight:600}
 .cm-thread-manager-trigger{width:auto!important;gap:5px;padding:0 5px;font-size:12px;white-space:nowrap}
 .cm-history-panel{display:block!important;overflow-y:auto!important;overscroll-behavior:contain}
 .cm-thread-management-header{flex-wrap:wrap;flex-shrink:0}

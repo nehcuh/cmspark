@@ -15,6 +15,8 @@ import { ProjectPanel } from "./ProjectPanel"
 import { ProjectNavigationRoot } from "./ProjectNavigationRoot"
 import { useNavigationStartup } from "../navigation/useNavigationStartup"
 import { residentMinWidth, type NavigationSurface } from "../navigation/navigation-mode"
+import { projectCopy } from "../navigation/project-copy"
+import { PROJECT_FILTER_ALL, PROJECT_FILTER_OUTSIDE, threadMatchesProjectFilter } from "../navigation/project-list-model"
 import { toolGroups } from "../navigation/tool-groups"
 import type { CapabilityLevel } from "../types"
 import { PersonalWorkspace, WORKSPACE_DESTINATIONS, type WorkspaceDestination } from "./personal-workspace/PersonalWorkspace"
@@ -296,7 +298,7 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
   const { state, dispatch } = useAgentStore()
   const { activePanel, openPanelForce, closePanel } = useContextPanelHost()
   const [query, setQuery] = useState("")
-  const [projectFilter, setProjectFilter] = useState("*")
+  const [projectFilter, setProjectFilter] = useState(PROJECT_FILTER_ALL)
   const [conversationsOpen, setConversationsOpen] = useState(true)
   const compact = !!onClose
   const conversationsId = useId()
@@ -306,7 +308,7 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     state.threads.filter(t => !t.trashed_at),
     { activeThreadId: state.activeThreadId, query },
   ).filter(t => {
-    if (projectFilter !== "*" && (t.project_id || "") !== projectFilter) return false
+    if (!threadMatchesProjectFilter(t.project_id, projectFilter)) return false
     if (!q) return true
     const parent = t.parent_thread_id ? threadsById.get(t.parent_thread_id) : undefined
     const hay = `${workerBelongTitle(t, parent)} ${t.id || ""} ${t.worker_role_label || ""}`.toLocaleLowerCase()
@@ -348,7 +350,12 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     }}>管理对话</button></div>
     <div id={conversationsId} className="cm-nav-conversation-body" hidden={!conversationsOpen}>
     {compact && search}
-    {projectFilter !== "*" && <button type="button" className="cm-nav-manage" onClick={() => setProjectFilter("*")}>显示全部项目的对话</button>}
+    <div className="cm-nav-project-filter" role="group" aria-label="最近对话的项目筛选">
+      <button type="button" aria-pressed={projectFilter === PROJECT_FILTER_ALL} onClick={() => setProjectFilter(PROJECT_FILTER_ALL)}>{projectCopy.filterAll}</button>
+      <button type="button" aria-pressed={projectFilter === PROJECT_FILTER_OUTSIDE} onClick={() => { setProjectFilter(PROJECT_FILTER_OUTSIDE); setConversationsOpen(true) }}>{projectCopy.outside}</button>
+    </div>
+    {projectFilter !== PROJECT_FILTER_ALL && projectFilter !== PROJECT_FILTER_OUTSIDE && <button type="button" className="cm-nav-manage" onClick={() => setProjectFilter(PROJECT_FILTER_ALL)}>显示全部项目的对话</button>}
+    {projectFilter === PROJECT_FILTER_OUTSIDE && <p className="cm-nav-empty" role="status">{projectCopy.outsideOnly}</p>}
     <div className="cm-nav-threads">
       {recent.map(thread => <button type="button" className="cm-nav-thread" key={thread.id} aria-current={thread.id === state.activeThreadId ? "page" : undefined}
         title={isFleetWorkerThread(thread) ? workerBelongTitle(thread, state.threads.find(p => p.id === thread.parent_thread_id)) : displayThreadTitle(thread)} onClick={() => {
