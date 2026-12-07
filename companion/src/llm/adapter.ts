@@ -2730,15 +2730,31 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             liveArchiveRead = response
           }
         } catch (e: any) {
-          // Propagate abort so the round-loop handler can fill interrupted ids
-          if (e.name === "AbortError" || signal?.aborted) throw e
+          // 整轮真的被取消（用户停止 / 父任务停止 / 被取代）才向上抛，交给 round-loop
+          // 填 interrupted。整轮取消只有一条通道：run signal。
+          if (signal?.aborted) throw e
 
-          logger.error("llm.tool_execution_exception", {
-            tool_call_id: tc.id,
-            tool_name: toolName,
-            error: (toolName === "terminal_tail_read" || toolName === "lcu_js" || toolName === "lcu_js_reset") ? "Sensitive tool invocation failed" : e.message || String(e),
-            stack: (toolName === "terminal_tail_read" || toolName === "lcu_js" || toolName === "lcu_js_reset") ? undefined : e.stack,
-          })
+          // #939：单个工具自行取消不是整轮取消。工具用自己的 signal 取消（真实
+          // fs.readFile + 独立 AbortController）或只带取消码（ABORT_ERR / ERR_CANCELED）
+          // 时，run signal 仍然有效——按可恢复工具结果交还同一轮：记失败行、把工具
+          // 结果推回 messages，模型会被再调用一次；不发 chat.error、不写终态、
+          // 不由我们重跑被取消的动作。显式停止与真正全轮取消仍按原语义终结整轮。
+          const singleToolCancel = isCancelFailure(e)
+          if (singleToolCancel) {
+            logger.warn("llm.tool_self_cancel", {
+              tool_call_id: tc.id,
+              tool_name: toolName,
+              thread_id: threadId,
+              round_signal_valid: true,
+            })
+          } else {
+            logger.error("llm.tool_execution_exception", {
+              tool_call_id: tc.id,
+              tool_name: toolName,
+              error: (toolName === "terminal_tail_read" || toolName === "lcu_js" || toolName === "lcu_js_reset") ? "Sensitive tool invocation failed" : e.message || String(e),
+              stack: (toolName === "terminal_tail_read" || toolName === "lcu_js" || toolName === "lcu_js_reset") ? undefined : e.stack,
+            })
+          }
           const result = { success: false, error: toolName === "terminal_tail_read"
             ? "Sensitive tool invocation failed" : e.message || String(e) }
           // Same supersede-filler race as the success path above: replace, not append.
@@ -2748,6 +2764,42 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           if (!attemptedReceiptWrite && !replaceInterruptedFillerIfPresent(threadManager, threadId, tc.id, exceptionRow, savedAssistantId)) {
             threadManager.addMessage(threadId, exceptionRow)
           }
+
+          if (singleToolCancel) {
+            // 同一工具反复自行取消仍按既有同工具熔断阈值收口，避免无界重试。
+            const selfCancelCount = (recoverableFailureCounts.get(toolName) || 0) + 1
+            recoverableFailureCounts.set(toolName, selfCancelCount)
+            if (selfCancelCount < MAX_SAME_TOOL_RECOVERABLE_FAILURES) {
+              sendToExtension({
+                type: "tool.result",
+                tool_call_id: tc.id,
+                thread_id: threadId,
+                tool_name: toolName,
+                result,
+              })
+              const serialized = JSON.stringify(projectCooperationToolResult(toolName, result))
+              const bounded = truncateToolResultContent(serialized)
+              toolResults.push({ role: "tool" as const, tool_call_id: tc.id, name: toolName,
+                content: wrapUntrusted(bounded, tc.id, toolName) })
+              continue
+            }
+            logger.error("llm.recoverable_loop_detected", {
+              thread_id: threadId,
+              tool_name: toolName,
+              fail_count: selfCancelCount,
+              threshold: MAX_SAME_TOOL_RECOVERABLE_FAILURES,
+              last_error: result.error,
+            })
+            sendToExtension({
+              type: "chat.error",
+              thread_id: threadId,
+              error: `工具 ${toolName} 连续 ${selfCancelCount} 次自行取消，已停止以防止无限循环。`,
+            })
+            shouldStop = true
+            if (runStats) runStats.terminal = "circuit_breaker"
+            break
+          }
+
           sendToExtension({
             type: "chat.error",
             thread_id: threadId,
