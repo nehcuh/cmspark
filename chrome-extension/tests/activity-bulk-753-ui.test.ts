@@ -255,8 +255,8 @@ test('900 reloaded legacy candidates stay visible and processable without invent
   try {
     const stored = fixture.service.store.state(), normal = stored.candidates[0]
     stored.candidates = [
-      { ...normal, id: 'legacy-missing', title: '缺证据旧候选', evidence: undefined },
-      { ...normal, id: 'legacy-null', title: '空证据旧候选', evidence: null },
+      { ...normal, id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', title: '缺证据旧候选', evidence: undefined },
+      { ...normal, id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', title: '空证据旧候选', evidence: null },
       ...stored.candidates,
     ]
     fs.writeFileSync(path.join(fixture.directory, 'personal-activity', 'state.json'), JSON.stringify(stored))
@@ -306,6 +306,20 @@ test('900 reloaded legacy candidates stay visible and processable without invent
     assert.equal(pending, 3)
     assert.ok(ui.text(ui.render().panel).includes(`待整理 ${pending}`), ui.text(ui.render().panel))
     assert.equal(fixture.state().todos.some((item: any) => item.title === 'First candidate' && item.owner === '核对负责人'), true)
+    ui.find(view.render().panel, node => node.type === 'button' && view.text(node).includes('缺证据旧候选')).props.onClick()
+    const legacyDetail = ui.render().panel
+    const legacyEditor = ui.find(legacyDetail, node => node.type?.name === 'TaskEditor')
+    const legacyEditorView = ui.renderComponent('legacy-editor', legacyEditor.type, legacyEditor.props)
+    ui.find(legacyEditorView, node => node.type === 'input' && node.props.required === true && node.props.value === '').props.onChange({ target: { value: '旧记录负责人' } })
+    const updatedLegacyEditor = ui.renderComponent('legacy-editor', legacyEditor.type, legacyEditor.props)
+    assert.equal(ui.button(updatedLegacyEditor, '确认并加入待办').props.disabled, false)
+    await ui.find(updatedLegacyEditor, node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+    const confirmedLegacy = fixture.state().todos.find((item: any) => item.title === '缺证据旧候选' && item.owner === '旧记录负责人')
+    assert.ok(confirmedLegacy)
+    assert.equal(confirmedLegacy.evidence, undefined)
+    const remaining = fixture.state().candidates.filter((item: any) => item.status === 'pending').length
+    assert.equal(remaining, 2)
+    assert.ok(ui.text(ui.render().panel).includes(`待整理 ${remaining}`), ui.text(ui.render().panel))
   } finally { if (ui) await ui.dispose(); fixture.dispose() }
 })
 
