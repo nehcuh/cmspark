@@ -1,4 +1,6 @@
 import type { DesktopMaximumPermit } from "./desktop-maximum"
+import { DESKTOP_IMAGE_RETENTION_DISCLOSURE } from "./image-retention-disclosure"
+import { shortHash } from "../security/redact-rules"
 import { logger } from "../logger"
 import type { LlmConfig } from "../config"
 import { createProvider } from "../llm/provider"
@@ -18,6 +20,11 @@ export interface DesktopFrame {
   target?: string
   signal?: AbortSignal
   assertCurrent(): void
+  /**
+   * #364: what the sender actually did to the frame. Audit-only metadata —
+   * never pixels, never window text. Absent means "not reported".
+   */
+  processing?: { cropped: boolean; masked_regions: number }
 }
 
 export interface InspectDesktopFrame {
@@ -27,8 +34,15 @@ export interface InspectDesktopFrame {
 }
 
 /** Tool-free vision on the chat route. A frame requires origin approval or the live, recipient-bound desktop grant. */
+/**
+ * `confirmationId` is only used to derive a correlation reference for the
+ * #364 audit; it is hashed, so the logged value cannot answer a confirmation.
+ */
+export type DesktopImageApproval = (request: SecurityConfirmationDetails, signal?: AbortSignal) =>
+  Promise<boolean | { approved: boolean; confirmationId?: string }>
+
 export function desktopFrameInspector(route: DesktopVisionRoute,
-  approve: (request: SecurityConfirmationDetails, signal?: AbortSignal) => Promise<boolean>,
+  approve: DesktopImageApproval,
   signal?: AbortSignal, maximum?: DesktopMaximumPermit): InspectDesktopFrame {
   const current = () => !signal?.aborted && route.current() && (!maximum || maximum.allowsModel(route.model))
   async function inspect(frame: DesktopFrame) {
@@ -48,10 +62,23 @@ export function desktopFrameInspector(route: DesktopVisionRoute,
       "接收地址 " + url.href,
       "模型 " + JSON.stringify(model.model_name),
       frame.target ? "查找控件 " + JSON.stringify(frame.target) : "读取窗口内容",
+      // #364: retention disclosure on every per-frame confirmation.
+      DESKTOP_IMAGE_RETENTION_DISCLOSURE,
     ].join("\n")
-    const ok = maximum ? maximum.allowsModel(model) : await approve({ toolName: "computer.share_window_image", code, fullPreview: code,
-      requireImageReview: true, previewImage: frame.image, previewCaption: "本次发送的窗口图", dangerousApis: ["computer.share_window_image"],
-      criticalApis: ["computer.share_window_image"], riskLevel: "high", autoConfirmEligible: false }, requestSignal)
+    // #364: correlation reference for the audit. Hashed, so the logged value
+    // carries no authorization capability.
+    let confirmationRef = maximum ? maximum.auditRef() : ""
+    if (!maximum) {
+      const decision = await approve({ toolName: "computer.share_window_image", code, fullPreview: code,
+        requireImageReview: true, previewImage: frame.image, previewCaption: "本次发送的窗口图", dangerousApis: ["computer.share_window_image"],
+        criticalApis: ["computer.share_window_image"], riskLevel: "high", autoConfirmEligible: false }, requestSignal)
+      const approved = typeof decision === "boolean" ? decision : decision.approved
+      if (!approved) return
+      const id = typeof decision === "boolean" ? undefined : decision.confirmationId
+      if (!id) return
+      confirmationRef = shortHash(id)
+    }
+    const ok = maximum ? maximum.allowsModel(model) : true
     frame.assertCurrent()
     if (!ok || requestSignal.aborted || !current()) return
     const timeout = AbortSignal.timeout(30000)
@@ -72,6 +99,15 @@ export function desktopFrameInspector(route: DesktopVisionRoute,
           frame.assertCurrent()
           if (requestSignal.aborted || !current()) throw new Error("Desktop image consent expired")
           if (maximum) logger.info("computer.maximum.image_authorized", {})
+          // #364: minimal audit of an actual send. Host only — never the full
+          // URL, never pixels or window text, never a key or a raw confirmation id.
+          logger.info("computer.desktop_image.send", {
+            route: maximum ? "desktop_maximum" : "per_frame",
+            endpoint_host: url.host,
+            confirmation_ref: confirmationRef,
+            frame_cropped: frame.processing?.cropped === true,
+            frame_masked_regions: frame.processing?.masked_regions ?? 0,
+          })
         },
         signal: AbortSignal.any([requestSignal, timeout]),
       })
