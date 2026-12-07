@@ -37,6 +37,51 @@ test("an idle history snapshot restores ordinary sending after a legacy unpaired
     mapBusy: state.threadBusyById.A, runningToolCount: collectRunningTools(state.messages).length }), false)
 })
 
+test("a closed page follow-up is written once and late history does not retarget the next turn", () => {
+  const panel = mountPanel()
+  panel.select("A")
+  const first = panel.requests.filter(request => request.type === "thread.select" && request.threadId === "A").at(-1)?.id
+  panel.receive({ type: "tool.start", thread_id: "A", tool_call_id: "lookup", tool_name: "list_tabs" })
+  panel.receive({ type: "chat.done", thread_id: "A", content: "previous answer" })
+  panel.receive({ type: "error", thread_id: "A", error: "no_active_run" })
+  assert.equal(panel.state().messages.filter(row => row.content?.includes("上一轮已结束")).length, 1)
+  panel.select("B")
+  panel.select("A")
+  const second = panel.requests.filter(request => request.type === "thread.select" && request.threadId === "A").at(-1)?.id
+  assert.notStrictEqual(first, second)
+  panel.receive({
+    type: "thread.messages", id: second, thread_id: "A", run_status: "idle",
+    messages: [{ id: "saved", thread_id: "A", role: "assistant", content: "previous answer", created_at: "t" }],
+  })
+  panel.receive({
+    type: "error", id: first, request_type: "thread.select", thread_id: "A",
+    error_code: "THREAD_HISTORY_CORRUPT",
+    error: "对话记录已损坏，无法打开。请改用其他对话；请勿删除本机数据目录。",
+  })
+  panel.receive({
+    type: "thread.messages", id: first, thread_id: "A", run_status: "llm",
+    messages: [{ id: "stale", thread_id: "A", role: "assistant", content: "stale", created_at: "t0" }],
+  })
+  assert.deepEqual(panel.state().messages.map(row => row.id), ["saved"])
+  assert.equal(panel.state().historyLoadStatus, "ready")
+  assert.equal(panel.state().threadBusyById.A, undefined)
+
+  panel.receive({ type: "chat.user", thread_id: "A", message_id: "follow-up", content: "continue" })
+  panel.receive({ type: "tool.start", thread_id: "A", tool_call_id: "new-call", tool_name: "list_tabs" })
+  panel.receive({ type: "chat.aborted", thread_id: "A", stopped: true })
+  assert.equal(panel.state().messages.filter(row => row.content === "continue").length, 1)
+  assert.deepEqual(collectRunningTools(panel.state().messages).map(tool => tool.name), ["list_tabs"])
+  panel.receive({ type: "chat.done", thread_id: "A", terminal: "round_limit", message_id: "cap", content: "reached the cap" })
+  panel.receive({
+    type: "thread.messages", id: first, thread_id: "A", run_status: "llm",
+    messages: [{ id: "stale", thread_id: "A", role: "assistant", content: "stale", created_at: "t0" }],
+  })
+  assert.equal(panel.state().messages.filter(row => row.content === "continue").length, 1)
+  assert.equal(panel.state().runTerminalByThreadId.A, "round_limit")
+  assert.equal(panel.state().threadBusyById.A, undefined)
+  assert.equal(panel.state().historyLoadStatus, "ready")
+})
+
 test("late tokens, reasoning and completion from A never appear in B or its cached history", () => {
   const panel = mountPanel()
   panel.select("A")

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { useAgentStore } from "../store/agentStore"
+import { threadHistoryRequestId } from "../../utils/thread-history"
 import { requestProject, requestProjectThread } from "../utils/project-request"
 import { projectCopy } from "../navigation/project-copy"
 import {
@@ -118,7 +119,7 @@ export function ProjectPanel({ filter, onFilter, onSnapshot, onOpenProject }: {
       const result = await requestProject(type, { ...fields, user_gesture: true, expected_revision: snapshot.revision, operation_id: operation }, controller.signal)
       if (controller.signal.aborted || !ownsView()) return
       if (result.thread) dispatch({ type: "UPSERT_THREAD", thread: result.thread })
-      if (created) { dispatch({ type: "SET_ACTIVE_THREAD", threadId: created.id }); chrome.runtime.sendMessage({ type: "thread.select", threadId: created.id }) }
+      if (created) { const id = threadHistoryRequestId(created.id); dispatch({ type: "SET_ACTIVE_THREAD", threadId: created.id, historyRequestId: id }); chrome.runtime.sendMessage({ type: "thread.select", threadId: created.id, id }) }
       if (type === "project.create") { creation.current = null; setName(""); setSelected(result.project.id) }
       setNotice("项目记录已保存。")
       setSaving(false)
@@ -127,7 +128,7 @@ export function ProjectPanel({ filter, onFilter, onSnapshot, onOpenProject }: {
       if (!controller.signal.aborted && ownsView()) {
         if (created) {
           setBindError("新对话已创建在项目外；归入尚未确认，请刷新后显式整理。")
-          dispatch({ type: "SET_ACTIVE_THREAD", threadId: created.id }); chrome.runtime.sendMessage({ type: "thread.select", threadId: created.id })
+          const id = threadHistoryRequestId(created.id); dispatch({ type: "SET_ACTIVE_THREAD", threadId: created.id, historyRequestId: id }); chrome.runtime.sendMessage({ type: "thread.select", threadId: created.id, id })
         } else setSaveFailed(true)
       }
     } finally { if (request.current === controller) { request.current = null; setSaving(false) } }

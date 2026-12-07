@@ -78,18 +78,18 @@ for (const { label, reply } of lateFailures) {
 test("the selected thread retries a missing history once and reports a second failure", () => {
   const panel = mountPanel()
   panel.select("A")
-  const missing = { type: "error", id: "thread-select:A", error: "Thread not found: A" }
-  const selectCount = () => panel.requests.filter(request => request.type === "thread.select" && request.threadId === "A").length
-  panel.receive(missing)
-  assert.equal(selectCount(), 2)
-  panel.receive(missing)
-  assert.equal(selectCount(), 2)
+  const selections = () => panel.requests.filter(request => request.type === "thread.select" && request.threadId === "A")
+  const missing = () => ({ type: "error" as const, id: selections().at(-1)?.id, error: "Thread not found: A" })
+  panel.receive(missing())
+  assert.equal(selections().length, 2)
+  panel.receive(missing())
+  assert.equal(selections().length, 2)
   assert.equal(panel.state().processingStatus, "加载失败")
   assert.equal(panel.state().messages.length, 0)
   panel.receive({ type: "thread.messages", thread_id: "A", messages: [] })
   assert.equal(panel.state().processingStatus, null)
-  panel.receive(missing)
-  assert.equal(selectCount(), 3)
+  panel.receive(missing())
+  assert.equal(selections().length, 3)
 })
 
 test("an untagged failure for a deleted row gives feedback without changing a queued selection", () => {
@@ -227,4 +227,143 @@ test("an old untagged error retries a pending cache refresh once and preserves t
   assert.deepEqual(panel.state().messages.map(row => row.content), ["Updated B"])
   assert.equal(panel.state().processingStatus, null)
   assert.equal(panel.requests.slice(before).filter(frame => frame.type === "thread.select").length, 2)
+})
+
+const CORRUPT_HISTORY = "对话记录已损坏，无法打开。请改用其他对话；请勿删除本机数据目录。"
+const UNREADABLE_HISTORY = "对话记录暂时无法读取。请稍后重试，或重启 Companion 后再打开。"
+
+function selectId(panel: ReturnType<typeof mountPanel>, threadId: string, ordinal: number) {
+  const ids = panel.requests.filter(request => request.type === "thread.select" && request.threadId === threadId).map(request => request.id)
+  const id = ids[ordinal]
+  assert.equal(typeof id, "string")
+  return id
+}
+
+test("a late corrupt receipt from the first A selection does not fail the current A", () => {
+  const panel = mountPanel()
+  panel.select("A")
+  panel.select("B")
+  panel.select("A")
+  const first = selectId(panel, "A", 0)
+  const second = selectId(panel, "A", 1)
+  assert.notStrictEqual(first, second)
+  assert.notStrictEqual(first, "thread-select:A")
+  const body = { id: "second", thread_id: "A", role: "user", content: "second body", created_at: "t2" }
+  panel.receive({ type: "thread.messages", id: second, thread_id: "A", messages: [body] })
+  assert.equal(panel.state().historyLoadStatus, "ready")
+  assert.deepEqual(panel.state().messages.map(row => row.content), ["second body"])
+  assert.equal(panel.state().processingStatus, null)
+
+  panel.receive({
+    type: "error", id: first, request_type: "thread.select", thread_id: "A",
+    error_code: "THREAD_HISTORY_CORRUPT", error: CORRUPT_HISTORY,
+  })
+  assert.equal(panel.state().activeThreadId, "A")
+  assert.equal(panel.state().historyLoadStatus, "ready")
+  assert.equal(panel.state().processingStatus, null)
+  assert.deepEqual(panel.state().messages.map(row => row.content), ["second body"])
+
+  panel.receive({
+    type: "thread.messages", id: first, thread_id: "A",
+    messages: [{ id: "first", thread_id: "A", role: "user", content: "stale body", created_at: "t1" }],
+  })
+  assert.deepEqual(panel.state().messages.map(row => row.content), ["second body"])
+  assert.equal(panel.state().historyLoadStatus, "ready")
+})
+
+function historyRow(id: string, content: string) {
+  return { id, thread_id: "A", role: "user" as const, content, created_at: "t" }
+}
+
+for (const sequence of ["A→B→A", "A→A"] as const) {
+  for (const [fresh, stale] of [["idle", "llm"], ["llm", "idle"]] as const) {
+    test(`a late ${stale} run snapshot after ${fresh} history does not retarget A (${sequence})`, () => {
+      const panel = mountPanel()
+      panel.select("A")
+      if (sequence === "A→B→A") panel.select("B")
+      panel.select("A")
+      const attempts = panel.requests.filter(request => request.type === "thread.select" && request.threadId === "A").map(request => request.id)
+      const first = attempts[0]
+      const second = attempts.at(-1)
+      assert.notStrictEqual(first, second)
+      panel.receive({
+        type: "thread.messages", id: second, thread_id: "A", run_status: fresh,
+        messages: [historyRow("fresh", "fresh body")],
+      })
+      assert.equal(!!panel.state().threadBusyById.A, fresh === "llm")
+      assert.deepEqual(panel.state().messages.map(row => row.content), ["fresh body"])
+
+      panel.receive({
+        type: "thread.messages", id: first, thread_id: "A", run_status: stale,
+        messages: [historyRow("stale", "stale body")],
+      })
+      assert.equal(!!panel.state().threadBusyById.A, fresh === "llm")
+      assert.deepEqual(panel.state().messages.map(row => row.content), ["fresh body"])
+      if (fresh === "idle" && sequence === "A→B→A") {
+        panel.receive({ type: "chat.token", thread_id: "A", content: "live" })
+        assert.equal(panel.state().threadBusyById.A, true)
+        assert.equal(panel.state().streamingContent, "live")
+      }
+    })
+  }
+}
+
+test("a late running snapshot does not clear the current round limit or restart the turn", () => {
+  const panel = mountPanel()
+  panel.select("A")
+  panel.select("B")
+  panel.select("A")
+  const attempts = panel.requests.filter(request => request.type === "thread.select" && request.threadId === "A").map(request => request.id)
+  panel.receive({
+    type: "thread.messages", id: attempts.at(-1), thread_id: "A", run_status: "idle",
+    messages: [historyRow("current", "current body")],
+  })
+  panel.receive({ type: "chat.done", thread_id: "A", terminal: "round_limit", message_id: "cap", content: "reached the cap" })
+  assert.equal(panel.state().runTerminalByThreadId.A, "round_limit")
+  assert.equal(panel.state().threadBusyById.A, undefined)
+
+  panel.receive({
+    type: "thread.messages", id: attempts[0], thread_id: "A", run_status: "llm",
+    messages: [historyRow("stale", "stale body")],
+  })
+  assert.equal(panel.state().runTerminalByThreadId.A, "round_limit")
+  assert.equal(panel.state().threadBusyById.A, undefined)
+  assert.deepEqual(panel.state().messages.map(row => row.content), ["current body", "reached the cap"])
+})
+
+test("a history receipt without a request id still applies its run snapshot", () => {
+  const panel = mountPanel()
+  panel.select("A")
+  panel.receive({ type: "thread.messages", thread_id: "A", run_status: "llm", messages: [historyRow("open", "open body")] })
+  assert.equal(panel.state().threadBusyById.A, true)
+  assert.deepEqual(panel.state().messages.map(row => row.content), ["open body"])
+})
+
+test("a history success keeps a workspace failure that replaced the history chip", () => {
+  const panel = mountPanel()
+  panel.select("A")
+  const current = selectId(panel, "A", 0)
+  panel.receive({
+    type: "error", id: current, request_type: "thread.select", thread_id: "A",
+    error_code: "THREAD_HISTORY_UNREADABLE", error: UNREADABLE_HISTORY,
+  })
+  assert.equal(panel.state().historyLoadStatus, "failed")
+  assert.equal(panel.state().processingStatus, UNREADABLE_HISTORY)
+  assert.deepEqual(panel.state().messages, [])
+
+  panel.receive({ type: "workspace.pick_result", error: "权限不足" })
+  assert.equal(panel.state().processingStatus, "工作区选择失败: 权限不足")
+
+  panel.receive({ type: "thread.messages", id: current, thread_id: "A", messages: [
+    { id: "kept", thread_id: "A", role: "user", content: "kept body", created_at: "t" },
+  ] })
+  assert.equal(panel.state().historyLoadStatus, "ready")
+  assert.deepEqual(panel.state().messages.map(row => row.content), ["kept body"])
+  assert.equal(panel.state().processingStatus, "工作区选择失败: 权限不足")
+
+  panel.select("B")
+  panel.receive({ type: "thread.messages", id: selectId(panel, "B", 0), thread_id: "B", messages: [] })
+  assert.deepEqual(panel.state().messages, [])
+  assert.equal(panel.state().processingStatus, null)
+  assert.equal(panel.state().historyLoadStatus, "ready")
 })

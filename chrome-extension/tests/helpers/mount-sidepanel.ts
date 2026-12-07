@@ -3,6 +3,7 @@ import { createRequire } from "node:module"
 import { resolve } from "node:path"
 import vm from "node:vm"
 import * as store from "../../src/sidepanel/store/agentStore"
+import { threadHistoryRequestId } from "../../src/utils/thread-history"
 export type Frame = { type: string; [key: string]: unknown }
 
 export function mountPanel(initial = store.initialState) {
@@ -59,8 +60,9 @@ export function mountPanel(initial = store.initialState) {
   return {
     addLocal(message: import("../../src/sidepanel/types").Message) { dispatch({ type: "ADD_MESSAGE", message }); render() },
     select(threadId: string, renderImmediately = true) {
-      dispatch({ type: "SET_ACTIVE_THREAD", threadId })
-      chrome.runtime.sendMessage({ type: "thread.select", threadId })
+      const id = threadHistoryRequestId(threadId)
+      dispatch({ type: "SET_ACTIVE_THREAD", threadId, historyRequestId: id })
+      chrome.runtime.sendMessage({ type: "thread.select", threadId, id })
       if (renderImmediately) render()
     },
     fork(sourceThread: string, operationId = "fork-operation") {

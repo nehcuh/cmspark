@@ -7,6 +7,7 @@
 
 import { useState, useEffect, type CSSProperties } from "react"
 import { useAgentStore, selectCodingSession } from "../store/agentStore"
+import { threadHistoryRequestId } from "../../utils/thread-history"
 import type { CapabilityLevel } from "../types"
 import { tokens } from "../ui/tokens"
 import { IconStop } from "../ui/icons"
@@ -274,8 +275,9 @@ function WorkerScopeLine({
 
   const goBack = () => {
     if (parentId) {
-      dispatch({ type: "SET_ACTIVE_THREAD", threadId: parentId })
-      chrome.runtime.sendMessage({ type: "thread.select", threadId: parentId })
+      const id = threadHistoryRequestId(parentId)
+      dispatch({ type: "SET_ACTIVE_THREAD", threadId: parentId, historyRequestId: id })
+      chrome.runtime.sendMessage({ type: "thread.select", threadId: parentId, id })
     }
   }
 

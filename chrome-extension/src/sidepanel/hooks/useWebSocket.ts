@@ -40,7 +40,7 @@ import { normalizeConfig } from "../utils/normalize-config"
 import { conversationFontSizeFromConfig } from "../utils/conversation-font"
 import { parseGenerationLimit } from "../chat-shell-copy"
 import { isSettingsSaveError } from "../utils/settings-draft"
-import { threadHistoryFailure } from "../../utils/thread-history"
+import { historySelectThreadId, threadHistoryFailure, threadHistoryRequestId } from "../../utils/thread-history"
 export { normalizeConfig }
 
 /** Session feedback must carry its stored owner; missing owner never means the active thread. */
@@ -255,8 +255,16 @@ export function useWebSocket() {
   const codingSelectionRef = useRef(state.codingSessionIdByThread)
   codingSelectionRef.current = state.codingSessionIdByThread
   useEffect(() => {
-    if ((state.historyLoadStatus === "retry" || state.historyLoadStatus === "refresh") && state.activeThreadId) {
-      chrome.runtime.sendMessage({ type: "thread.select", threadId: state.activeThreadId })
+    const threadId = state.activeThreadId
+    if (!threadId) return
+    if (state.historyLoadStatus === "refresh" && state.historyRequestId) {
+      chrome.runtime.sendMessage({ type: "thread.select", threadId, id: state.historyRequestId })
+      return
+    }
+    if (state.historyLoadStatus === "retry") {
+      const id = threadHistoryRequestId(threadId)
+      dispatch({ type: "SET_HISTORY_REQUEST", requestId: id })
+      chrome.runtime.sendMessage({ type: "thread.select", threadId, id })
     }
   }, [state.historyLoadStatus, state.activeThreadId])
 
@@ -1212,15 +1220,16 @@ export function useWebSocket() {
           // Selection and a fast history reply can be queued before React renders.
           // The reducer checks the thread against the state preceding this action.
           if (!histTid || !Array.isArray(msg.messages)) break
-          dispatch({ type: "SET_MESSAGES", threadId: histTid, messages: sanitizeHydratedMessages(msg.messages) })
-          // In-memory companion snapshot only. Omitted by summoner / old companions.
-          if (msg.run_status === "llm" || msg.run_status === "idle") {
-            dispatch({
-              type: "SET_THREAD_BUSY",
-              threadId: histTid,
-              busy: msg.run_status === "llm",
-            })
-          }
+          const requestId = typeof msg.id === "string" && historySelectThreadId(msg.id) === histTid ? msg.id : undefined
+          const runStatus = msg.run_status === "llm" || msg.run_status === "idle" ? msg.run_status : undefined
+          // Body and run snapshot share one reducer check, so a stale select id drops both.
+          dispatch({
+            type: "SET_MESSAGES",
+            threadId: histTid,
+            messages: sanitizeHydratedMessages(msg.messages),
+            ...(requestId ? { requestId } : {}),
+            ...(runStatus ? { runStatus } : {}),
+          })
           break
         }
 
@@ -2135,7 +2144,8 @@ export function useWebSocket() {
           }
           const historyFailure = threadHistoryFailure(msg)
           if (historyFailure) {
-            dispatch({ type: "HYDRATE_FAILED", ...historyFailure })
+            const requestId = typeof msg.id === "string" && historySelectThreadId(msg.id) === historyFailure.threadId ? msg.id : undefined
+            dispatch({ type: "HYDRATE_FAILED", ...historyFailure, ...(requestId ? { requestId } : {}) })
             if (historyFailure.uncorrelated) {
               window.dispatchEvent(new CustomEvent("cmspark:toast", { detail: `找不到对话 ${historyFailure.threadId}` }))
             }

@@ -38,6 +38,7 @@ import {
 } from "./threads/digest"
 import { findRelatedThreads } from "./threads/related"
 import { distillThreadMarkdown, redactSecrets } from "./threads/distill"
+import { threadSelectHistoryError } from "./threads/thread-history-select"
 import {
   knowledgeSearchRows,
   normalizeSearchQuery,
@@ -2897,9 +2898,13 @@ async function dispatchMessage(
       if (stampedSurface !== "summoner") {
         pending_tools = listPendingToolsForThread(rest.thread_id)
       }
+      // A missing, unreadable or corrupt file is not an empty conversation.
+      // getMessages still collapses those reads for other callers.
+      const history = threadManager.readThreadHistory(rest.thread_id)
+      if (!history.ok) return threadSelectHistoryError(history.reason, rest.thread_id)
       return {
         type: "thread.messages",
-        messages: threadManager.getMessages(rest.thread_id),
+        messages: history.messages,
         thread_id: rest.thread_id,
         trashed: !!thr.trashed_at,
         active_skill_ids: thr.active_skill_ids || [],

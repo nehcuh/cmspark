@@ -386,6 +386,17 @@ function productionNavigationClicks(ts,repo) {
   assert.equal(owner.length,1)
   return {recent:recent[0],owner:owner[0]}
 }
+// The shipping owner click mints its history request id through the shared helper,
+// so the click closure binds that real helper loaded from source. The closure has
+// no crypto: ids come from the helper's own fallback.
+function productionHistoryRequestId(ts,repo) {
+  const file=path.join(repo,'chrome-extension/src/utils/thread-history.ts'),m={exports:{}}
+  const out=ts.transpileModule(fs.readFileSync(file,'utf8'),{fileName:file,compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS},reportDiagnostics:true})
+  assert.equal(out.diagnostics.length,0)
+  new vm.Script(out.outputText,{filename:file}).runInNewContext({module:m,exports:m.exports})
+  assert.equal(typeof m.exports.threadHistoryRequestId,'function')
+  return m.exports.threadHistoryRequestId
+}
 function projectSurface({alias,onRecent,onOwner,missing=false,disabled=false,duplicate=false,listed=()=>true}) {
   let selected=false,navOpen=false,listOpen=false,allowToggle=true,recentClicks=0,activeId='owned-history-732'
   const node=extra=>({nodeType:1,hidden:false,disabled:false,textContent:'',parentElement:null,click(){},getClientRects(){return[{width:10,height:10}]},querySelectorAll(){return[]},getAttribute(){return null},...extra})
@@ -430,6 +441,7 @@ test('seeded UI selector uses the shipping project navigation handlers and refus
     const clicks=productionNavigationClicks(ts,repo),actions=[],selection=[],thread={id:h.OWNED_THREAD.id,alias:h.OWNED_THREAD.alias}
     const invoke=source=>vm.runInNewContext(`(${source})()`,{
       thread,
+      threadHistoryRequestId:productionHistoryRequestId(ts,repo),
       setConversationsOpen:set=>surface.expand(set),
       onView:destination=>assert.equal(destination,'chat'),
       dispatch:action=>{actions.push(action);surface.setSelected(action.threadId===thread.id)},
@@ -457,6 +469,23 @@ test('seeded UI selector uses the shipping project navigation handlers and refus
       assert.equal(runBad('recent'),false);assert.equal(runBad('recent'),true);assert.throws(()=>runBad('owner'))
     }
     assert.throws(()=>h.seededThreadSelectionExpression('select'))
+  }finally{fs.rmSync(dir,{recursive:true,force:true})}
+})
+test('shipping owner click never reuses a history request id across renders when the closure has no crypto.randomUUID',async()=>{
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'owned-history732-request-')))
+  try{
+    const {ts,repo}=await actualSeedStore(dir),mint=productionHistoryRequestId(ts,repo),owner=productionNavigationClicks(ts,repo).owner
+    const thread={id:'owned-history-732',alias:'Owned history acceptance'},selection=[],actions=[]
+    // One closure is one render of the entry: the frame supplies a new onNavigate each render.
+    const closure=()=>({thread,onView:destination=>assert.equal(destination,'chat'),dispatch:action=>actions.push(action),chrome:{runtime:{sendMessage:message=>selection.push(message)}},onNavigate(){},focusComposer(){},threadHistoryRequestId:mint})
+    const invoke=()=>vm.runInNewContext(`(${owner})()`,closure())
+    assert.equal(vm.runInNewContext('typeof crypto',closure()),'undefined','this closure has no crypto, so the id comes from the helper fallback')
+    invoke();invoke()
+    const ids=selection.map(message=>message.id),prefix='thread-select:'+thread.id+':'
+    assert.deepEqual(selection.map(message=>[message.type,message.threadId]),[['thread.select',thread.id],['thread.select',thread.id]])
+    assert.deepEqual(actions.map(action=>[action.type,action.threadId,action.historyRequestId]),[['SET_ACTIVE_THREAD',thread.id,ids[0]],['SET_ACTIVE_THREAD',thread.id,ids[1]]])
+    for(const id of ids)assert.ok(typeof id==='string'&&id.startsWith(prefix)&&id.length>prefix.length)
+    assert.notEqual(ids[0],ids[1])
   }finally{fs.rmSync(dir,{recursive:true,force:true})}
 })
 test('synthetic prebound store does not bypass actual workspace.set native-pick policy',async()=>{
@@ -511,6 +540,7 @@ async function freshOwnerControl(dir,{ready=false,deferClose=false,missing=false
   const dispatch=a=>{actions.push(a);state=agentReducer(state,a);surface.setSelected(state.activeThreadId===owned.id);render()}
   const invoke=source=>vm.runInNewContext(`(${source})()`,{
     dispatch,thread:owned,
+    threadHistoryRequestId:productionHistoryRequestId(ts,repo),
     setConversationsOpen:set=>surface.expand(set),
     onView:destination=>assert.equal(destination,'chat'),
     chrome:{runtime:{sendMessage:message=>selection.push(message)}},
