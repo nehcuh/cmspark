@@ -6,7 +6,6 @@ import * as fs from "fs"
 import * as path from "path"
 import { getConfigDir } from "../config"
 import { logger } from "../logger.js"
-import { redactPlainText } from "../security/redact-text"
 import {
   EXEC_FOLD_TOOLS,
   MCP_SENSITIVE_RESULT_RE,
@@ -280,16 +279,24 @@ interface OperationRecord {
   tab_id?: string | null
 }
 
-/** #944: one attempt inside a consecutive-failure event. Never carries params or result bodies. */
+/**
+ * #944: how a failed attempt ended. A user denial and a cancellation are not
+ * failures of the tool and must never be merged into a consecutive-failure
+ * streak, nor be presented as something to retry.
+ */
+export type FailureOutcome = "failed" | "denied" | "cancelled"
+
+/** #944: one attempt inside a consecutive-failure event. Never carries params, result bodies or error text. */
 export interface FailureAttempt {
   operation_id: number
   tool_call_id: string | null
   started_at: string
   duration_ms: number
+  /** Machine code only, restricted to a closed charset — never free text. */
   error_code: string | null
-  /** Redacted at export time (covers rows written before this export existed). */
-  error: string | null
-  error_truncated: boolean
+  /** sha256 prefix + length of the stored error text. No content. */
+  error_fingerprint: string | null
+  outcome: FailureOutcome
   tab_id: string | null
 }
 
@@ -301,22 +308,25 @@ export interface FailureEvent {
   run_id: string | null
   execution_id: string | null
   tool_name: string
+  outcome: FailureOutcome
   attempt_count: number
   first_at: string
   last_at: string
   last_error_code: string | null
-  last_error: string | null
   attempts: FailureAttempt[]
   /** `legacy_unattributed` rows predate the correlation columns — never guess an owner. */
   attribution: "correlated" | "legacy_unattributed"
   final_terminal: string | null
   /** `execution_superseded`: the thread's current run is a different execution. */
   terminal_source: "current_execution" | "execution_superseded" | "unknown"
+  /** #944: no automatic retry exists; a denial / cancellation must not be retried at all. */
+  auto_retry: false
   evidence: {
     source: "history.db operations"
     params_included: false
     result_summary_included: false
-    error_redacted: true
+    error_text_included: false
+    error_fingerprint_only: true
     retention_days: number
   }
 }
@@ -350,28 +360,57 @@ interface QueryParams {
   offset?: number
 }
 
-const FAILURE_ERROR_MAX_CHARS = 500
+/** Closed charset for a machine error code. Anything else is not a code. */
+const ERROR_CODE_RE = /^[A-Za-z0-9_.:-]{1,64}$/
 
-function eventIdFor(threadId: string, executionId: string | null, toolName: string, firstOperationId: number): string {
+const DENIED_CODES: Record<string, true> = {
+  CONFIRMATION_DENIED: true, L2_DENIED: true, SAFE_REFUSAL: true, SECURITY_REFUSED: true,
+  POLICY_REFUSED: true, USER_DENIED: true, WORKER_DENIED: true, PERMISSION_DENIED: true,
+  ACCESS_DENIED: true, CONFIRMATION_REQUIRED: true,
+}
+const CANCELLED_CODES: Record<string, true> = {
+  ABORTED: true, CANCELLED: true, CANCELED: true, TASK_ABORTED: true, STOPPED: true,
+  RUN_NO_LONGER_CURRENT: true, SUPERSEDED: true,
+}
+/** Only used to classify; the matched text itself is never exported. */
+const DENIED_TEXT_RE = /(用户拒绝|安全拒绝|已拒绝|拒绝执行|\bdenied\b|\brefused\b|requires (interactive )?(user )?confirmation)/i
+const CANCELLED_TEXT_RE = /(已取消|用户取消|任务已停止|\baborted\b|\bcancell?ed\b)/i
+
+export function classifyFailureOutcome(errorCode: string | null, errorText: string | null): FailureOutcome {
+  if (errorCode) {
+    const upper = errorCode.toUpperCase()
+    if (DENIED_CODES[upper] === true) return "denied"
+    if (CANCELLED_CODES[upper] === true) return "cancelled"
+  }
+  if (errorText) {
+    if (DENIED_TEXT_RE.test(errorText)) return "denied"
+    if (CANCELLED_TEXT_RE.test(errorText)) return "cancelled"
+  }
+  return "failed"
+}
+
+function eventIdFor(threadId: string, executionId: string | null, toolName: string, firstOperationId: number,
+  outcome: FailureOutcome): string {
   return createHash("sha256")
-    .update(`${threadId}\u0000${executionId ?? "∅"}\u0000${toolName}\u0000${firstOperationId}`)
+    .update(`${threadId}\u0000${executionId ?? "∅"}\u0000${toolName}\u0000${outcome}\u0000${firstOperationId}`)
     .digest("hex")
     .slice(0, 16)
 }
 
 function toFailureAttempt(row: Record<string, unknown>): FailureAttempt {
   const rawError = typeof row.error === "string" && row.error ? row.error : null
-  const redacted = rawError ? redactPlainText(rawError) : null
-  const truncated = !!redacted && redacted.length > FAILURE_ERROR_MAX_CHARS
-  const text = typeof row.tool_call_id === "string" && row.tool_call_id ? row.tool_call_id : null
+  const rawCode = typeof row.error_code === "string" && row.error_code ? row.error_code : null
+  // #944 privacy: free-form error text can carry session values and page body,
+  // so it is never exported — only a fingerprint and a closed-charset code.
+  const code = rawCode && ERROR_CODE_RE.test(rawCode) ? rawCode : null
   return {
     operation_id: Number(row.id ?? 0),
-    tool_call_id: text,
+    tool_call_id: typeof row.tool_call_id === "string" && row.tool_call_id ? row.tool_call_id : null,
     started_at: String(row.created_at ?? ""),
     duration_ms: Number(row.duration_ms ?? 0),
-    error_code: typeof row.error_code === "string" && row.error_code ? row.error_code : null,
-    error: redacted ? redacted.slice(0, FAILURE_ERROR_MAX_CHARS) : null,
-    error_truncated: truncated,
+    error_code: code,
+    error_fingerprint: rawError ? `sha256=${shortHash(rawError)}:len=${rawError.length}` : null,
+    outcome: classifyFailureOutcome(code, rawError),
     tab_id: typeof row.tab_id === "string" && row.tab_id ? row.tab_id : null,
   }
 }
@@ -383,8 +422,8 @@ export function renderFailureEventsMarkdown(events: FailureEvent[]): string {
     "",
     `- schema_version: 1`,
     `- events: ${events.length}`,
-    "- 证据边界：来源为 history.db 的 operations 表；不含 params 与 result_summary；错误文本已脱敏；"
-      + "未归属旧数据标为 legacy_unattributed，且不附带终态。",
+    "- 证据边界：来源为 history.db 的 operations 表；不含 params、result_summary 与错误原文；"
+      + "错误只保留闭集错误码与指纹；未归属旧数据标为 legacy_unattributed，且不附带终态。",
     "",
   ]
   for (const event of events) {
@@ -397,14 +436,14 @@ export function renderFailureEventsMarkdown(events: FailureEvent[]): string {
     lines.push(`- 归属: ${event.attribution}`)
     lines.push(`- 尝试次数: ${event.attempt_count}（${event.first_at} → ${event.last_at}）`)
     lines.push(`- 最终终态: ${event.final_terminal ?? "—"}（${event.terminal_source}）`)
-    lines.push(`- 最后错误: ${event.last_error_code ?? "—"}${event.last_error ? ` · ${event.last_error}` : ""}`)
+    lines.push(`- 结果: ${event.outcome}（自动重试：无）`)
+    lines.push(`- 最后错误码: ${event.last_error_code ?? "—"}`)
     lines.push("")
-    lines.push("| # | tool_call_id | 开始 | 耗时 ms | error_code | tab | 错误（已脱敏） |")
-    lines.push("| --- | --- | --- | --- | --- | --- | --- |")
+    lines.push("| # | tool_call_id | 开始 | 耗时 ms | 结果 | error_code | tab | 错误指纹 |")
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |")
     event.attempts.forEach((attempt, index) => {
-      const error = (attempt.error ?? "—").replace(/\|/g, "\\|").replace(/\n/g, " ")
       lines.push(`| ${index + 1} | ${attempt.tool_call_id ?? "—"} | ${attempt.started_at} | ${attempt.duration_ms} | `
-        + `${attempt.error_code ?? "—"} | ${attempt.tab_id ?? "—"} | ${error}${attempt.error_truncated ? " …" : ""} |`)
+        + `${attempt.outcome} | ${attempt.error_code ?? "—"} | ${attempt.tab_id ?? "—"} | ${attempt.error_fingerprint ?? "—"} |`)
     })
     lines.push("")
   }
@@ -415,6 +454,14 @@ function findSqlWasmPath(): string | undefined {
   // Delegate to paths.ts for dev/packaged mode resolution
   const { getSqlWasmPath: resolveWasm } = require("../paths")
   return resolveWasm()
+}
+
+/** #944: the original history.db could not be read. It is preserved, never replaced. */
+export class HistoryUnreadableError extends Error {
+  constructor(readonly path: string, readonly reason: string) {
+    super(`history.db 无法读取，已保留原文件且未覆盖：${path}（${reason}）`)
+    this.name = "HistoryUnreadableError"
+  }
 }
 
 export class HistoryStore {
@@ -432,6 +479,9 @@ export class HistoryStore {
   // for a redacted observability log.
   private flushTimer: NodeJS.Timeout | null = null
   private pendingSinceFlush = 0
+  /** #944: the on-disk file exists but could not be opened. Never overwritten. */
+  private unreadable = false
+  private unreadableReason = ""
   private static readonly FLUSH_INTERVAL_MS = 1000
   private static readonly FLUSH_THRESHOLD = 10
 
@@ -465,9 +515,10 @@ export class HistoryStore {
       return wasmPath ? { locateFile: () => wasmPath } : undefined
     })()
 
+    const existed = fs.existsSync(this.dbPath)
     try {
       const SQL = await initSqlJs(sqlJsConfig)
-      if (fs.existsSync(this.dbPath)) {
+      if (existed) {
         const buffer = fs.readFileSync(this.dbPath)
         this.db = new SQL.Database(buffer)
       } else {
@@ -477,6 +528,17 @@ export class HistoryStore {
       this.purgeOldRecords()
       this.save()
     } catch (outerErr: any) {
+      if (existed) {
+        // #944: a file we could not open must never be replaced by a fresh
+        // empty database — that would silently destroy the original bytes and
+        // turn a read failure into "no history". Keep the file, refuse to write,
+        // and surface the failure to every reader.
+        this.db = null
+        this.unreadable = true
+        this.unreadableReason = outerErr?.message || String(outerErr)
+        logger.error("history.unreadable", { path: this.dbPath, error: this.unreadableReason })
+        return
+      }
       // Fallback: init in-memory only (file load or first init failed)
       logger.warn("history.init_fallback", { error: outerErr?.message || String(outerErr) })
       try {
@@ -499,8 +561,19 @@ export class HistoryStore {
     return this.ready
   }
 
+  /** #944: visible read failure instead of a silent empty result. */
+  private assertReadable(): void {
+    if (this.unreadable) throw new HistoryUnreadableError(this.dbPath, this.unreadableReason)
+  }
+
+  /** True when the original file could not be opened and is being preserved. */
+  get isUnreadable(): boolean {
+    return this.unreadable
+  }
+
   private save(): void {
-    if (!this.db) return
+    // #944: an unreadable original must keep its bytes.
+    if (!this.db || this.unreadable) return
     try {
       const data = this.db.export()
       const buffer = Buffer.from(data)
@@ -621,6 +694,10 @@ export class HistoryStore {
    */
   async record(op: OperationRecord): Promise<number> {
     await this.ready
+    if (this.unreadable) {
+      logger.warn("history.record_skipped_unreadable", { path: this.dbPath })
+      return 0
+    }
     if (!this.db) return 0
     // Audit item 3: redact sensitive tool params/results BEFORE persistence.
     // Without this, get_cookies writes every cookie value (including httpOnly
@@ -680,6 +757,7 @@ export class HistoryStore {
 
   async query(params: QueryParams): Promise<OperationRecord[]> {
     await this.ready
+    this.assertReadable()
     if (!this.db) return []
     const conditions: string[] = []
     const values: any[] = []
@@ -706,6 +784,7 @@ export class HistoryStore {
 
   async exportJSON(params: { thread_id?: string; from?: string; to?: string }): Promise<OperationRecord[]> {
     await this.ready
+    this.assertReadable()
     if (!this.db) return []
     const conditions: string[] = []
     const values: any[] = []
@@ -736,6 +815,7 @@ export class HistoryStore {
    */
   async exportFailureEvents(query: FailureEventQuery, resolveTerminal?: TerminalLookup): Promise<FailureEvent[]> {
     await this.ready
+    this.assertReadable()
     if (!this.db) return []
     const conditions: string[] = []
     const values: (string | number)[] = []
@@ -760,45 +840,52 @@ export class HistoryStore {
       const threadId = String(row.thread_id ?? "")
       const toolName = String(row.tool_name ?? "")
       const executionId = typeof row.execution_id === "string" && row.execution_id ? row.execution_id : null
-      const key = `${threadId}\u0000${executionId ?? "∅"}\u0000${toolName}`
+      const baseKey = `${threadId}\u0000${executionId ?? "∅"}\u0000${toolName}`
       if (Number(row.success) === 1) {
-        // A success of the same tool in the same execution ends the streak.
-        const previous = open.get(key)
-        if (previous) { events.push(previous); open.delete(key) }
+        // A success of the same tool in the same execution ends every streak of
+        // that tool — including a denial / cancellation event, which must not
+        // survive a later success as if it were still pending.
+        for (const [existingKey, previous] of [...open]) {
+          if (existingKey.startsWith(baseKey + "\u0000")) { events.push(previous); open.delete(existingKey) }
+        }
         continue
       }
       const attempt = toFailureAttempt(row)
+      // #944: a denial or a cancellation is a different result, not another
+      // failed attempt — it never joins or extends a failure streak.
+      const key = `${baseKey}\u0000${attempt.outcome}`
       const existing = open.get(key)
       if (existing) {
         existing.attempts.push(attempt)
         existing.attempt_count = existing.attempts.length
         existing.last_at = attempt.started_at
         existing.last_error_code = attempt.error_code
-        existing.last_error = attempt.error
         continue
       }
       const event: FailureEvent = {
-        event_id: eventIdFor(threadId, executionId, toolName, attempt.operation_id),
+        event_id: eventIdFor(threadId, executionId, toolName, attempt.operation_id, attempt.outcome),
         schema_version: 1,
         thread_id: threadId,
         worker_id: typeof row.worker_id === "string" && row.worker_id ? row.worker_id : null,
         run_id: typeof row.run_id === "string" && row.run_id ? row.run_id : null,
         execution_id: executionId,
         tool_name: toolName,
+        outcome: attempt.outcome,
         attempt_count: 1,
         first_at: attempt.started_at,
         last_at: attempt.started_at,
         last_error_code: attempt.error_code,
-        last_error: attempt.error,
         attempts: [attempt],
         attribution: executionId || attempt.tool_call_id ? "correlated" : "legacy_unattributed",
         final_terminal: null,
         terminal_source: "unknown",
+        auto_retry: false,
         evidence: {
           source: "history.db operations",
           params_included: false,
           result_summary_included: false,
-          error_redacted: true,
+          error_text_included: false,
+          error_fingerprint_only: true,
           retention_days: this.retentionDays(),
         },
       }
@@ -849,6 +936,7 @@ export class HistoryStore {
   close(): void {
     // C-P0-2: flush any pending debounced writes before closing so the
     // close()-then-reopen test pattern still works.
+    if (this.unreadable) { this.db = null; return }
     this.flushNow()
     if (this.db) { this.db.close(); this.db = null }
   }

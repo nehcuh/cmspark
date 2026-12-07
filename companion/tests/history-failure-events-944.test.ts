@@ -12,7 +12,7 @@
 //   ⑤ 导出不含 params / result_summary，错误文本脱敏；单事件与 Markdown 可导出
 import test, { after, before, beforeEach } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -22,6 +22,7 @@ process.env.CMSPARK_DATA_DIR = root
 
 // 动态 import 是必须的：CMSPARK_DATA_DIR 必须在 ../src/config 首次求值之前设好。
 let HistoryStore: typeof import("../src/history/store").HistoryStore
+let HistoryUnreadableError: typeof import("../src/history/store").HistoryUnreadableError
 let renderFailureEventsMarkdown: typeof import("../src/history/store").renderFailureEventsMarkdown
 let stores: Array<InstanceType<typeof HistoryStore>> = []
 
@@ -29,6 +30,7 @@ before(async () => {
   await (await import("../src/config")).initDataDir()
   const mod = await import("../src/history/store")
   HistoryStore = mod.HistoryStore
+  HistoryUnreadableError = mod.HistoryUnreadableError
   renderFailureEventsMarkdown = mod.renderFailureEventsMarkdown
 })
 
@@ -118,9 +120,9 @@ test("一次成功结束连续失败；取消与安全拒绝不会被标成可�
   const denied = events.find(e => e.tool_name === "host_computer")!
   assert.equal(denied.last_error_code, "CONFIRMATION_DENIED")
   assert.equal(denied.attempt_count, 1)
-  // 事件本身不携带任何「可重试」判定：重试仍由既有确认与 Attempt 预算决定。
-  assert.equal("retryable" in denied, false)
-  assert.equal("retry" in denied, false)
+  // #944：拒绝是独立结果，不是可重试的连续失败。
+  assert.equal(denied.outcome, "denied")
+  assert.equal(denied.auto_retry, false)
 })
 
 test("迟到的旧 execution 行留在自己的事件里，不借用新 run 的终态", async () => {
@@ -180,10 +182,15 @@ test("导出不含 params / result_summary，错误文本脱敏；单事件与 M
   assert.equal(serialized.includes("params-only.test"), false, "params 不得进入导出")
   assert.equal(serialized.includes("sk-live-ABCDEFGHIJKLMNOPQRSTUVWX"), false, "密钥形状必须脱敏")
   assert.equal(serialized.includes("session=zzz"), false, "params 里的凭据不得进入导出")
+  // #944：导出不得携带任何错误原文——会话值与页面正文都可能出现在错误文本里。
+  assert.equal(serialized.includes("close_tab failed"), false, "错误原文不得进入导出")
+  assert.equal("error" in events[0].attempts[0], false)
+  assert.equal("last_error" in events[0], false)
   assert.equal(events[0].evidence.params_included, false)
   assert.equal(events[0].evidence.result_summary_included, false)
-  assert.equal(events[0].evidence.error_redacted, true)
+  assert.equal(events[0].evidence.error_text_included, false)
   assert.equal(events[0].attempts[0].tab_id, "7")
+  assert.ok(events[0].attempts[0].error_fingerprint?.startsWith("sha256="))
 
   // 单事件导出
   const single = await store.exportFailureEvents({ thread_id: "worker-e", event_id: events[0].event_id })
@@ -200,6 +207,8 @@ test("导出不含 params / result_summary，错误文本脱敏；单事件与 M
   assert.ok(markdown.includes(events[0].event_id))
   assert.equal(markdown.includes("机密正文"), false)
   assert.equal(markdown.includes("sk-live-ABCDEFGHIJKLMNOPQRSTUVWX"), false)
+  assert.equal(markdown.includes("close_tab failed"), false, "Markdown 同样不得含错误原文")
+  assert.ok(markdown.includes("sha256="))
 })
 
 test("重开同一数据目录后事件仍可查，且关联列不丢", async () => {
@@ -218,4 +227,92 @@ test("重开同一数据目录后事件仍可查，且关联列不丢", async ()
   assert.equal(events[0].execution_id, "exec-f")
   assert.equal(events[0].attempts[0].tool_call_id, "f1")
   assert.equal(events[0].attribution, "correlated")
+})
+
+
+test("#944 用户拒绝与取消是独立结果，不并入连续失败", async () => {
+  const store = newStore()
+  const base = {
+    thread_id: "worker-g", tool_name: "close_tab", params: "{}", result_summary: "",
+    success: 0, duration_ms: 5, execution_id: "exec-g", run_id: "run-6", worker_id: "worker-g", tab_id: "4",
+  }
+  await store.record({ ...base, error: "close_tab failed: tab busy", error_code: "TAB_CLOSE_FAILED",
+    tool_call_id: "g1", created_at: at(1000) })
+  await store.record({ ...base, error: "用户拒绝：需要确认", error_code: "CONFIRMATION_DENIED",
+    tool_call_id: "g2", created_at: at(1000) })
+  await store.record({ ...base, error: "任务已停止", error_code: "TASK_ABORTED",
+    tool_call_id: "g3", created_at: at(1000) })
+  await store.record({ ...base, error: "close_tab failed: tab busy", error_code: "TAB_CLOSE_FAILED",
+    tool_call_id: "g4", created_at: at(1000) })
+
+  const events = await store.exportFailureEvents({ thread_id: "worker-g" })
+  const failed = events.filter(e => e.outcome === "failed")
+  const denied = events.filter(e => e.outcome === "denied")
+  const cancelled = events.filter(e => e.outcome === "cancelled")
+  assert.equal(failed.length, 1, "普通失败仍是一条连续失败事件")
+  assert.equal(failed[0].attempt_count, 2, "拒绝与取消不得并入失败序列")
+  assert.deepEqual(failed[0].attempts.map(a => a.tool_call_id), ["g1", "g4"])
+  assert.equal(denied.length, 1)
+  assert.equal(denied[0].attempts[0].tool_call_id, "g2")
+  assert.equal(cancelled.length, 1)
+  assert.equal(cancelled[0].attempts[0].tool_call_id, "g3")
+  for (const event of [...denied, ...cancelled]) {
+    assert.equal(event.auto_retry, false)
+    assert.equal(event.outcome === "denied" ? "denied" : "cancelled", event.outcome)
+  }
+  // 三类事件的 event_id 互不相同
+  assert.equal(new Set(events.map(e => e.event_id)).size, 3)
+})
+
+test("#944 导出不含会话值与页面正文，错误只留闭集错误码与指纹", async () => {
+  const store = newStore()
+  const sessionValue = "fixture-only"
+  const pageText = "账户余额 12345.67 元"
+  await store.record({
+    thread_id: "worker-h", tool_name: "get_page_text", params: "{}", result_summary: "",
+    error: `读取失败：cookie session=${sessionValue}；页面正文：${pageText}`,
+    success: 0, duration_ms: 7, created_at: at(1000),
+    tool_call_id: "h1", execution_id: "exec-h", run_id: "run-7", worker_id: "worker-h",
+    // 故意给一个含非法字符的「错误码」：它必须被闭集字符集挡掉。
+    error_code: "TAB 失败 ${sessionValue}", tab_id: "5",
+  })
+  const events = await store.exportFailureEvents({ thread_id: "worker-h" })
+  const serialized = JSON.stringify(events)
+  assert.equal(serialized.includes(sessionValue), false, "会话值不得进入导出")
+  assert.equal(serialized.includes(pageText), false, "页面正文不得进入导出")
+  assert.equal(events[0].attempts[0].error_code, null, "非闭集字符集的「错误码」不得原样导出")
+  assert.ok(events[0].attempts[0].error_fingerprint?.startsWith("sha256="))
+  const markdown = renderFailureEventsMarkdown(events)
+  assert.equal(markdown.includes(sessionValue), false)
+  assert.equal(markdown.includes(pageText), false)
+})
+
+test("#944 损坏的 history.db 保留原字节并返回可见读取失败", async () => {
+  const corruptRoot = mkdtempSync(join(tmpdir(), "cmspark-history-corrupt-944-"))
+  const previous = process.env.CMSPARK_DATA_DIR
+  process.env.CMSPARK_DATA_DIR = corruptRoot
+  try {
+    const dbPath = join(corruptRoot, "history.db")
+    const original = Buffer.from("not a sqlite database — 虚构损坏字节", "utf8")
+    writeFileSync(dbPath, original)
+    const store = new HistoryStore()
+    stores.push(store)
+    await store.waitReady()
+    assert.equal(store.isUnreadable, true, "损坏文件必须被识别为不可读")
+    await assert.rejects(store.query({}), (error: unknown) => error instanceof HistoryUnreadableError)
+    await assert.rejects(store.exportJSON({}), (error: unknown) => error instanceof HistoryUnreadableError)
+    await assert.rejects(store.exportFailureEvents({}), (error: unknown) => error instanceof HistoryUnreadableError)
+    // 写入必须被拒绝，且不得覆盖原文件。
+    assert.equal(await store.record({
+      thread_id: "t", tool_name: "close_tab", params: "{}", result_summary: "", error: "x",
+      success: 0, duration_ms: 1, created_at: at(1000),
+    }), 0)
+    store.flushNow()
+    store.close()
+    assert.deepEqual(readFileSync(dbPath), original, "损坏库的原字节必须保留")
+  } finally {
+    if (previous === undefined) delete process.env.CMSPARK_DATA_DIR
+    else process.env.CMSPARK_DATA_DIR = previous
+    rmSync(corruptRoot, { recursive: true, force: true })
+  }
 })

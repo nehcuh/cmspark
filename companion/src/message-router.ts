@@ -62,7 +62,7 @@ import { pickFolderNative, pickFileNative, WORKSPACE_FOLDER_PROMPT } from "./obs
 import { pinSlashSkill, type SkillEngine } from "./skills/skill-engine"
 import { isSymlinkOrJunction, isUnsafePathComponent } from "./skills/doc-identity"
 import { normalizeHostname } from "./skills/site-matcher"
-import { renderFailureEventsMarkdown } from "./history/store"
+import { renderFailureEventsMarkdown, HistoryUnreadableError } from "./history/store"
 import { eventTerminalLookup } from "./history/event-terminal"
 import type { HistoryStore } from "./history/store"
 import { getConfig, saveConfig, isMaskedApiKey, getConfigDir } from "./config"
@@ -5621,19 +5621,31 @@ async function dispatchMessage(
 
     // --- History ---
     case "history.query":
-      return {
-        type: "history.result",
-        operations: await historyStore.query(rest),
+      try {
+        return {
+          type: "history.result",
+          operations: await historyStore.query(rest),
+        }
+      } catch (error) {
+        // #944: an unreadable history.db is a visible read failure, not "no history".
+        if (error instanceof HistoryUnreadableError) return { type: "history.result", operations: [], error: error.message, unreadable: true }
+        throw error
       }
     case "history.export":
-      return {
-        type: "history.exported",
-        data: await historyStore.exportJSON(rest),
+      try {
+        return {
+          type: "history.exported",
+          data: await historyStore.exportJSON(rest),
+        }
+      } catch (error) {
+        if (error instanceof HistoryUnreadableError) return { type: "history.exported", data: [], error: error.message, unreadable: true }
+        throw error
       }
     case "history.failure_events": {
       // #944: per-event redacted support package. Terminals come from the live
       // thread state and only when the event's execution is still the current
       // one, so a late row from a superseded run cannot borrow a newer terminal.
+      try {
       const events = await historyStore.exportFailureEvents(
         {
           thread_id: typeof rest.thread_id === "string" ? rest.thread_id : undefined,
@@ -5651,6 +5663,12 @@ async function dispatchMessage(
         format: rest.format === "markdown" ? "markdown" : "json",
         events,
         ...(rest.format === "markdown" ? { markdown: renderFailureEventsMarkdown(events) } : {}),
+      }
+      } catch (error) {
+        if (error instanceof HistoryUnreadableError) {
+          return { type: "history.failure_events", schema_version: 1, format: "json", events: [], error: error.message, unreadable: true }
+        }
+        throw error
       }
     }
 
