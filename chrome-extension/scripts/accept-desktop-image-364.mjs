@@ -661,20 +661,24 @@ async function main() {
   facts.stage = "PAIRING"
   await click(`el.getAttribute("aria-label")==="更多工具与设置"`)
   await click(`el.getAttribute("role")==="menuitem" && el.textContent.trim()==="设置"`)
-  const paired = await poll(async () => {
-    const typed = await read(panel, `(() => {
-      const input = document.querySelector('[data-settings-destination="connection-pairing"]:not([hidden]) input[placeholder*="ws-secret"]')
-      if (!input) return false
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(secret)})
-      input.dispatchEvent(new Event("input", { bubbles: true }))
-      return input.value.length === 64
-    })()`)
-    if (!typed) return null
-    if (!await read(panel, clickExpression(`el.textContent.trim()==="配对"`))) return null
-    return read(panel, `document.body.innerText.includes("已配对")`)
-  }, 20000)
-  if (!paired) fail("PAIRING")
-  if (!await poll(() => read(panel, `document.body.innerText.includes("已连接")`).then(value => value || null), 20000)) fail("PAIRING")
+  const pairingVisible = `!!document.querySelector('[data-settings-destination="connection-pairing"]:not([hidden]) input[placeholder*="ws-secret"]')`
+  if (!await poll(() => read(panel, pairingVisible).then(value => value || null), 3000)) {
+    if (await read(panel, `(() => { const home = document.querySelector(".cm-settings-home"); return !!(home && !home.hidden) })()`)) {
+      await click(`el.getAttribute("aria-label")==="连接与维护"`)
+    }
+    await click(`el.getAttribute("aria-label")==="配对 Companion"`)
+  }
+  const typed = await read(panel, `(() => {
+    const input = document.querySelector('[data-settings-destination="connection-pairing"]:not([hidden]) input[placeholder*="ws-secret"]')
+    if (!input) return false
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(secret)})
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    return input.value.length === 64
+  })()`)
+  if (!typed) fail("PAIRING")
+  await click(`el.textContent.trim()==="配对"`)
+  if (!await poll(() => read(panel, `document.body.innerText.includes("已配对")`).then(value => value || null), 20000)) fail("PAIRING")
+  if (!await poll(() => read(panel, `!!document.querySelector('[aria-label="已连接"]')`).then(value => value || null), 20000)) fail("PAIRING")
   if (!await poll(() => read(panel, `document.body.innerText.includes("Companion 全局配置已同步")`).then(value => value || null), 20000)) fail("PAIRING")
 
   facts.stage = "MODEL"
