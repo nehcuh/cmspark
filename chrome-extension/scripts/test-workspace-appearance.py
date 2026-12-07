@@ -82,6 +82,10 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             expect(history).to_contain_text("返回会议栏目时刷新")
             nav.get_by_role("button", name="对话", exact=True).click()
             work_field = page.get_by_role("textbox", name="消息内容")
+            # Startup may keep the fixture thread or clear it. Drive both states.
+            page.evaluate("() => window.dispatchUI({type:'SET_ACTIVE_THREAD', threadId:null})")
+            expect(work_field).to_have_attribute("placeholder", "输入第一条消息…")
+            page.get_by_role("navigation", name="工作区").get_by_role("region", name="最近对话").get_by_role("button", name="发布 v2.8", exact=False).click()
             expect(work_field).to_have_attribute("placeholder", "描述任务，或粘贴截图…")
             reject_returns_to_composer(page, work_field)
             page.get_by_role("navigation", name="工作区").get_by_role("button", name="设置", exact=True).click()
@@ -92,9 +96,12 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             page.set_viewport_size({"width":390, "height":720})
             field = page.get_by_role("textbox", name="消息内容")
             expect(field).to_be_enabled()
+            page.evaluate("() => window.dispatchUI({type:'SET_ACTIVE_THREAD', threadId:null})")
+            expect(field).to_have_attribute("placeholder", "输入第一条消息…")
             page.get_by_role("button", name="打开工作区导航").click()
             page.get_by_role("region", name="最近对话").get_by_role("button", name="发布 v2.8", exact=False).click()
             expect(page.get_by_role("banner", name="状态栏")).to_have_attribute("data-active-thread-id", "demo-0")
+            expect(field).to_have_attribute("placeholder", "描述任务，或粘贴截图…")
             page.evaluate("() => new Promise(resolve => setTimeout(resolve, 0))")
             messages = [
                 message("user","u","帮我梳理周五上线评审前的安排。"),
