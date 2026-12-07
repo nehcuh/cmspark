@@ -1877,10 +1877,12 @@ test("#230 overlay-acl：HTML 技能列表只读；知识挂载仍非 replace-al
   assert.match(src, /输入 \/技能名 可把该技能挂到当前对话/)
   assert.match(src, /停用请在侧栏技能列表取消勾选/)
   assert.doesNotMatch(src, /启用或停用/)
-  // B4：被拒管理动作按 SUMMONER_ACL 显示侧栏引导。
+  // B4：被拒管理动作按 SUMMONER_ACL 显示侧栏引导——服务返回的 error 字段本身就是
+  // 用户可读文本（旧缓存页面没有 api() 映射，渲染的就是 d.error）。
   assert.match(src, /error_code==="SUMMONER_ACL"/)
   assert.match(src, /请在侧栏操作/)
-  assert.match(src, /skills toggle is not available on overlay/)
+  assert.match(src, /error: "请在侧栏操作", error_code: "SUMMONER_ACL"/)
+  assert.match(src, /\/api\/skills\/toggle/)
   // 知识挂载语义不变：逐项增删，不是整表替换。
   assert.match(src, /ids:next/)
   assert.doesNotMatch(src, /ids:\[id\]/)

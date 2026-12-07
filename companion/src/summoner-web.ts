@@ -990,7 +990,7 @@ async function handleRequest(
     }
 
     if (pathOnly === "/api/mcp/toggle") {
-      jsonResponse(res, { type: "error", error: "mcp toggle is not available on overlay", error_code: "SUMMONER_ACL" }, 404)
+      jsonResponse(res, { type: "error", error: "请在侧栏操作", error_code: "SUMMONER_ACL" }, 404)
       return
     }
 
@@ -1002,8 +1002,9 @@ async function handleRequest(
     // #230 overlay-acl：挂/摘技能是管理动作，只在可信侧栏做。浮窗保留只读列表，
     // 用户显式输入 /技能名 仍走正常诚实门（chat.create），不受这里影响。
     if (pathOnly === "/api/skills/toggle") {
-      // #230 B4：拒绝可辨别——浮窗按 SUMMONER_ACL 显示「请在侧栏操作」。
-      jsonResponse(res, { type: "error", error: "skills toggle is not available on overlay", error_code: "SUMMONER_ACL" }, 404)
+      // #230 B4：拒绝可辨别，且把用户可读文本直接放进既有的 error 字段——
+      // 旧缓存页面没有 api() 的按码映射，它渲染的就是 d.error。
+      jsonResponse(res, { type: "error", error: "请在侧栏操作", error_code: "SUMMONER_ACL" }, 404)
       return
     }
 

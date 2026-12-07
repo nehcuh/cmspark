@@ -105,9 +105,15 @@ test("#230 浮窗 HTTP 面：/api/skills/toggle 返回 404 且不派发", async 
       req.on("error", reject)
       req.end(JSON.stringify({ thread_id: "t1", skill_name: "fictional-skill", on: true }))
     })
+    // 旧缓存页面的展示逻辑原文：if(d.error||d.type==="error") throw new Error(d.error||"保存失败")
+    // → setStatus(e.message)。这里照抄它，证明旧页实际会显示什么。
+    const oldPageStatus = (d: { error?: string; type?: string }): string =>
+      (d.error || d.type === "error") ? (d.error || "保存失败") : ""
+
     const toggled = await post("/api/skills/toggle")
     assert.equal(toggled.status, 404, `必须 404，实际 ${toggled.status}：${toggled.body}`)
     assert.equal(JSON.parse(toggled.body).error_code, "SUMMONER_ACL", "拒绝必须可辨别（B4）")
+    assert.equal(oldPageStatus(JSON.parse(toggled.body)), "请在侧栏操作", "旧页面必须实际显示侧栏指引")
     assert.equal(dispatched.includes("skill.activate"), false, "不得派发 skill.activate")
     assert.equal(dispatched.includes("skill.deactivate"), false, "不得派发 skill.deactivate")
     assert.equal(dispatched.length, 0, "被拒路由不得产生任何派发")
@@ -115,6 +121,7 @@ test("#230 浮窗 HTTP 面：/api/skills/toggle 返回 404 且不派发", async 
     const mcpToggled = await post("/api/mcp/toggle")
     assert.equal(mcpToggled.status, 404)
     assert.equal(JSON.parse(mcpToggled.body).error_code, "SUMMONER_ACL", "MCP 管理动作同样可辨别")
+    assert.equal(oldPageStatus(JSON.parse(mcpToggled.body)), "请在侧栏操作", "旧页面同样显示侧栏指引")
     assert.equal(dispatched.length, 0, "被拒路由不得产生任何派发")
 
     // 正常用户入口：浮窗页面本身不再含挂/摘调用，并给出准确的入口说明。
