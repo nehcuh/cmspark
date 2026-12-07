@@ -849,7 +849,9 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
               const decision = await confirmations.request(data => {
                 if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data))
               }, details, { originWs: ws, signal: approvalSignal })
-              return confirmations.isOriginApproval(decision, ws)
+              // #364: the id is only hashed into the send audit; it never
+              // authorizes anything by itself.
+              return { approved: confirmations.isOriginApproval(decision, ws), confirmationId: decision.confirmationId }
             }, signal, desktopMaximum) : undefined,
           // Only authenticated, local-chat server-bound scope may pull terminal text.
           // Adapter final __thread_id injection is preserved, but JSON is not this authority.

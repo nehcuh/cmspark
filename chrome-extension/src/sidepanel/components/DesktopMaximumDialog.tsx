@@ -4,7 +4,9 @@ import { tokens } from "../ui/tokens"
 import { AUTOPILOT_ARM_PHRASE } from "./autopilot-tier"
 import { Modal } from "./ui/Modal"
 
-type Offer = { review_id: string; apps: { token: string; name: string }[]; receiver: { model: string; endpoint: string } | null }
+type Offer = { review_id: string; apps: { token: string; name: string }[]; receiver: { model: string; endpoint: string } | null
+  /** #364: server-side retention disclosure; absent on older Companions. */
+  retention_disclosure?: string }
 type ArmBlocker = "offer" | "apps" | "images" | "unattended" | "phrase"
 
 const ARM_BLOCKER_MESSAGES: Record<ArmBlocker, string> = {
@@ -74,6 +76,7 @@ export function DesktopMaximumDialog({ onClose }: { onClose(): void }) {
       {offer ? (offer.apps.length ? <ul>{offer.apps.map(app => <li key={app.token}>{app.name}（{app.token}）</li>)}</ul>
         : blocker === "apps" ? <p id="desktop-maximum-arm-reason" role="alert">{ARM_BLOCKER_MESSAGES.apps}</p> : null) : !error && <p role="status">正在读取已授权应用…</p>}
       {offer?.receiver && <label><input type="checkbox" checked={images} onChange={e => setImages(e.target.checked)} /> 同时允许把目标窗口图发给 {offer.receiver.model}（{offer.receiver.endpoint}），并自动执行模型建议的点击。窗口图可能包含私人内容，模型也可能点错。</label>}
+      {offer?.receiver && images && <p role="note" id="desktop-maximum-retention">{offer.retention_disclosure ?? "外部留存：这张窗口图会发送给上面显示的接收地址所属的服务方；CMspark 不承诺对方不留存、不留存多久，也不承诺对方已删除。"}</p>}
       <p>默认仅使用本机无障碍接口和文字识别。授权最长 8 小时，连接断开或 Companion 重启即失效。点击“急停”可中断任务，也可以随时在此解除。</p>
       <label>输入“{AUTOPILOT_ARM_PHRASE}”确认 <input value={phrase} onChange={e => setPhrase(e.target.value)}
         onCompositionEnd={e => setPhrase(e.currentTarget.value)} autoComplete="off" /></label>
