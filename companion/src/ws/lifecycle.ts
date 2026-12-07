@@ -1341,16 +1341,17 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
         // HistoryStore.record (item 3 part 1) already removed cookie values +
         // evaluate code from the DB, but the metadata is still sensitive enough
         // to warrant an explicit approval.
-        if (msg.type === "history.export") {
+        if (msg.type === "history.export" || msg.type === "history.failure_events") {
           if (ws.readyState !== WebSocket.OPEN) {
             ws.send(JSON.stringify({
-              type: "history.exported",
-              data: [],
+              type: msg.type === "history.export" ? "history.exported" : "history.failure_events",
+              ...(msg.type === "history.export" ? { data: [] } : { events: [] }),
               error: "WebSocket not connected; cannot request export confirmation.",
             }))
             return
           }
           logger.warn("history.export.confirmation.requested", {
+            type: msg.type,
             thread_id: msg.thread_id,
             from: msg.from,
             to: msg.to,
@@ -1360,7 +1361,7 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
             {
               toolName: "history.export",
               dangerousApis: [],
-              code: `export(${JSON.stringify({ thread_id: msg.thread_id, from: msg.from, to: msg.to })})`,
+              code: `export(${JSON.stringify({ type: msg.type, thread_id: msg.thread_id, from: msg.from, to: msg.to, event_id: msg.event_id })})`,
             },
             { originWs: ws },
           )
@@ -1368,8 +1369,8 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
             const reason = decision.reason === "approved" ? "unavailable" : decision.reason
             logger.warn("history.export.confirmation.denied", { reason })
             ws.send(JSON.stringify({
-              type: "history.exported",
-              data: [],
+              type: msg.type === "history.export" ? "history.exported" : "history.failure_events",
+              ...(msg.type === "history.export" ? { data: [] } : { events: [] }),
               error: `History export was ${reason === "denied" ? "denied by user" : reason}.`,
             }))
             return

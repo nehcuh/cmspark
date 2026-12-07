@@ -1,10 +1,12 @@
 // Operation history store — SQLite (pure JS via sql.js, no native dependencies)
 
 import initSqlJs, { type Database as SqlJsDatabase } from "sql.js"
+import { createHash } from "crypto"
 import * as fs from "fs"
 import * as path from "path"
 import { getConfigDir } from "../config"
 import { logger } from "../logger.js"
+import { redactPlainText } from "../security/redact-text"
 import {
   EXEC_FOLD_TOOLS,
   MCP_SENSITIVE_RESULT_RE,
@@ -269,7 +271,74 @@ interface OperationRecord {
   success: number
   duration_ms: number
   created_at: string
+  /** #944: correlation keys written by the production tool path. */
+  tool_call_id?: string | null
+  execution_id?: string | null
+  run_id?: string | null
+  worker_id?: string | null
+  error_code?: string | null
+  tab_id?: string | null
 }
+
+/** #944: one attempt inside a consecutive-failure event. Never carries params or result bodies. */
+export interface FailureAttempt {
+  operation_id: number
+  tool_call_id: string | null
+  started_at: string
+  duration_ms: number
+  error_code: string | null
+  /** Redacted at export time (covers rows written before this export existed). */
+  error: string | null
+  error_truncated: boolean
+  tab_id: string | null
+}
+
+export interface FailureEvent {
+  event_id: string
+  schema_version: 1
+  thread_id: string
+  worker_id: string | null
+  run_id: string | null
+  execution_id: string | null
+  tool_name: string
+  attempt_count: number
+  first_at: string
+  last_at: string
+  last_error_code: string | null
+  last_error: string | null
+  attempts: FailureAttempt[]
+  /** `legacy_unattributed` rows predate the correlation columns — never guess an owner. */
+  attribution: "correlated" | "legacy_unattributed"
+  final_terminal: string | null
+  /** `execution_superseded`: the thread's current run is a different execution. */
+  terminal_source: "current_execution" | "execution_superseded" | "unknown"
+  evidence: {
+    source: "history.db operations"
+    params_included: false
+    result_summary_included: false
+    error_redacted: true
+    retention_days: number
+  }
+}
+
+export interface FailureEventQuery {
+  thread_id?: string
+  from?: string
+  to?: string
+  /** Export exactly one event (single-event support package). */
+  event_id?: string
+  /** Consecutive-failure threshold; 1 keeps single failures. */
+  min_attempts?: number
+  limit?: number
+}
+
+/**
+ * #944: resolve the terminal of the execution that produced the failures.
+ * `current` must be false when the thread's latest run is a different
+ * execution, so a late row from an old run can never borrow a newer terminal.
+ */
+export type TerminalLookup = (threadId: string, executionId: string | null) =>
+  { terminal: string | null; current: boolean } | null
 
 interface QueryParams {
   thread_id?: string
@@ -279,6 +348,67 @@ interface QueryParams {
   to?: string
   limit?: number
   offset?: number
+}
+
+const FAILURE_ERROR_MAX_CHARS = 500
+
+function eventIdFor(threadId: string, executionId: string | null, toolName: string, firstOperationId: number): string {
+  return createHash("sha256")
+    .update(`${threadId}\u0000${executionId ?? "∅"}\u0000${toolName}\u0000${firstOperationId}`)
+    .digest("hex")
+    .slice(0, 16)
+}
+
+function toFailureAttempt(row: Record<string, unknown>): FailureAttempt {
+  const rawError = typeof row.error === "string" && row.error ? row.error : null
+  const redacted = rawError ? redactPlainText(rawError) : null
+  const truncated = !!redacted && redacted.length > FAILURE_ERROR_MAX_CHARS
+  const text = typeof row.tool_call_id === "string" && row.tool_call_id ? row.tool_call_id : null
+  return {
+    operation_id: Number(row.id ?? 0),
+    tool_call_id: text,
+    started_at: String(row.created_at ?? ""),
+    duration_ms: Number(row.duration_ms ?? 0),
+    error_code: typeof row.error_code === "string" && row.error_code ? row.error_code : null,
+    error: redacted ? redacted.slice(0, FAILURE_ERROR_MAX_CHARS) : null,
+    error_truncated: truncated,
+    tab_id: typeof row.tab_id === "string" && row.tab_id ? row.tab_id : null,
+  }
+}
+
+/** #944: support-package Markdown. Carries the schema version and the evidence boundary. */
+export function renderFailureEventsMarkdown(events: FailureEvent[]): string {
+  const lines: string[] = [
+    "# 工具连续失败事件包",
+    "",
+    `- schema_version: 1`,
+    `- events: ${events.length}`,
+    "- 证据边界：来源为 history.db 的 operations 表；不含 params 与 result_summary；错误文本已脱敏；"
+      + "未归属旧数据标为 legacy_unattributed，且不附带终态。",
+    "",
+  ]
+  for (const event of events) {
+    lines.push(`## ${event.tool_name} · ${event.event_id}`)
+    lines.push("")
+    lines.push(`- thread: ${event.thread_id}`)
+    lines.push(`- worker: ${event.worker_id ?? "—"}`)
+    lines.push(`- run: ${event.run_id ?? "—"}`)
+    lines.push(`- execution: ${event.execution_id ?? "—"}`)
+    lines.push(`- 归属: ${event.attribution}`)
+    lines.push(`- 尝试次数: ${event.attempt_count}（${event.first_at} → ${event.last_at}）`)
+    lines.push(`- 最终终态: ${event.final_terminal ?? "—"}（${event.terminal_source}）`)
+    lines.push(`- 最后错误: ${event.last_error_code ?? "—"}${event.last_error ? ` · ${event.last_error}` : ""}`)
+    lines.push("")
+    lines.push("| # | tool_call_id | 开始 | 耗时 ms | error_code | tab | 错误（已脱敏） |")
+    lines.push("| --- | --- | --- | --- | --- | --- | --- |")
+    event.attempts.forEach((attempt, index) => {
+      const error = (attempt.error ?? "—").replace(/\|/g, "\\|").replace(/\n/g, " ")
+      lines.push(`| ${index + 1} | ${attempt.tool_call_id ?? "—"} | ${attempt.started_at} | ${attempt.duration_ms} | `
+        + `${attempt.error_code ?? "—"} | ${attempt.tab_id ?? "—"} | ${error}${attempt.error_truncated ? " …" : ""} |`)
+    })
+    lines.push("")
+  }
+  return lines.join("\n")
 }
 
 function findSqlWasmPath(): string | undefined {
@@ -427,7 +557,30 @@ export class HistoryStore {
         `CREATE INDEX IF NOT EXISTS idx_ops_tool ON operations(tool_name)`,
       ],
     },
+    {
+      // #944: correlation keys so consecutive failures of one thread / worker /
+      // run / execution / tool can be joined without manual timestamp matching.
+      // Additive only: existing rows keep NULL and export as legacy_unattributed.
+      version: 2,
+      sql: [
+        `ALTER TABLE operations ADD COLUMN tool_call_id TEXT`,
+        `ALTER TABLE operations ADD COLUMN execution_id TEXT`,
+        `ALTER TABLE operations ADD COLUMN run_id TEXT`,
+        `ALTER TABLE operations ADD COLUMN worker_id TEXT`,
+        `ALTER TABLE operations ADD COLUMN error_code TEXT`,
+        `ALTER TABLE operations ADD COLUMN tab_id TEXT`,
+        `CREATE INDEX IF NOT EXISTS idx_ops_execution ON operations(thread_id, execution_id, tool_name)`,
+      ],
+    },
   ]
+
+  private hasColumn(table: string, column: string): boolean {
+    if (!this.db) return false
+    const info = this.db.exec(`PRAGMA table_info(${table})`)
+    if (info.length === 0) return false
+    const nameIndex = info[0].columns.indexOf("name")
+    return info[0].values.some(row => row[nameIndex] === column)
+  }
 
   private runMigrations(): void {
     if (!this.db) return
@@ -440,6 +593,10 @@ export class HistoryStore {
       if (migration.version <= currentVersion) continue
       // sql.js doesn't have multi-statement run; iterate.
       for (const stmt of migration.sql) {
+        // A partially migrated file (interrupted run, hand-edited DB) must not
+        // abort init: an ADD COLUMN for a column that already exists is a no-op.
+        const addColumn = /^ALTER TABLE (\w+) ADD COLUMN (\w+)/i.exec(stmt)
+        if (addColumn && this.hasColumn(addColumn[1], addColumn[2])) continue
         this.db.run(stmt)
       }
       // PRAGMA user_version = N does not support parameter binding in sql.js,
@@ -473,14 +630,18 @@ export class HistoryStore {
     // the exact code body that was confirmed.
     const { params: safeParams, result_summary: safeSummary } = redactForStorage(op.tool_name, op.params, op.result_summary)
     this.db.run(
-      `INSERT INTO operations (thread_id, tool_name, params, result_summary, error, success, duration_ms, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO operations (thread_id, tool_name, params, result_summary, error, success, duration_ms, created_at,
+                               tool_call_id, execution_id, run_id, worker_id, error_code, tab_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         op.thread_id, op.tool_name, safeParams,
         safeSummary, op.tool_name === "terminal_tail_read"
           ? (op.error ? "terminal tail read failed" : null) : op.error || null,
         op.success ? 1 : 0, op.duration_ms || 0,
         op.created_at || new Date().toISOString(),
+        // #944: correlation keys. NULL (not "") means "not attributable".
+        op.tool_call_id || null, op.execution_id || null, op.run_id || null,
+        op.worker_id || null, op.error_code || null, op.tab_id || null,
       ],
     )
     const row = this.db.exec("SELECT last_insert_rowid() as id")
@@ -559,6 +720,118 @@ export class HistoryStore {
     while (stmt.step()) { results.push(stmt.getAsObject() as unknown as OperationRecord) }
     stmt.free()
     return results
+  }
+
+  /**
+   * #944: consecutive-failure events for one thread / worker / run / execution /
+   * tool, with a redacted per-attempt chain.
+   *
+   * Invariants:
+   * - A row without correlation keys is exported as `legacy_unattributed` and
+   *   never receives a terminal (fail-closed on old data).
+   * - Grouping is keyed by execution id, so a late row from a superseded run
+   *   stays in its own event and cannot inherit the newer run's terminal.
+   * - Params and result summaries are never exported; error text is redacted at
+   *   export time so rows written before this existed are covered too.
+   */
+  async exportFailureEvents(query: FailureEventQuery, resolveTerminal?: TerminalLookup): Promise<FailureEvent[]> {
+    await this.ready
+    if (!this.db) return []
+    const conditions: string[] = []
+    const values: (string | number)[] = []
+    if (query.thread_id) { conditions.push("thread_id = ?"); values.push(query.thread_id) }
+    if (query.from) { conditions.push("created_at >= ?"); values.push(query.from) }
+    if (query.to) { conditions.push("created_at <= ?"); values.push(query.to) }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : ""
+    // Successes of the same key close an open event; fetch both outcomes.
+    const stmt = this.db.prepare(
+      `SELECT id, thread_id, tool_name, error, success, duration_ms, created_at,
+              tool_call_id, execution_id, run_id, worker_id, error_code, tab_id
+       FROM operations ${where} ORDER BY created_at ASC, id ASC`,
+    )
+    if (values.length > 0) stmt.bind(values)
+    const rows: Array<Record<string, unknown>> = []
+    while (stmt.step()) rows.push(stmt.getAsObject())
+    stmt.free()
+
+    const open = new Map<string, FailureEvent>()
+    const events: FailureEvent[] = []
+    for (const row of rows) {
+      const threadId = String(row.thread_id ?? "")
+      const toolName = String(row.tool_name ?? "")
+      const executionId = typeof row.execution_id === "string" && row.execution_id ? row.execution_id : null
+      const key = `${threadId}\u0000${executionId ?? "∅"}\u0000${toolName}`
+      if (Number(row.success) === 1) {
+        // A success of the same tool in the same execution ends the streak.
+        const previous = open.get(key)
+        if (previous) { events.push(previous); open.delete(key) }
+        continue
+      }
+      const attempt = toFailureAttempt(row)
+      const existing = open.get(key)
+      if (existing) {
+        existing.attempts.push(attempt)
+        existing.attempt_count = existing.attempts.length
+        existing.last_at = attempt.started_at
+        existing.last_error_code = attempt.error_code
+        existing.last_error = attempt.error
+        continue
+      }
+      const event: FailureEvent = {
+        event_id: eventIdFor(threadId, executionId, toolName, attempt.operation_id),
+        schema_version: 1,
+        thread_id: threadId,
+        worker_id: typeof row.worker_id === "string" && row.worker_id ? row.worker_id : null,
+        run_id: typeof row.run_id === "string" && row.run_id ? row.run_id : null,
+        execution_id: executionId,
+        tool_name: toolName,
+        attempt_count: 1,
+        first_at: attempt.started_at,
+        last_at: attempt.started_at,
+        last_error_code: attempt.error_code,
+        last_error: attempt.error,
+        attempts: [attempt],
+        attribution: executionId || attempt.tool_call_id ? "correlated" : "legacy_unattributed",
+        final_terminal: null,
+        terminal_source: "unknown",
+        evidence: {
+          source: "history.db operations",
+          params_included: false,
+          result_summary_included: false,
+          error_redacted: true,
+          retention_days: this.retentionDays(),
+        },
+      }
+      open.set(key, event)
+    }
+    for (const event of open.values()) events.push(event)
+
+    const minAttempts = Math.max(1, Math.trunc(query.min_attempts ?? 1))
+    const filtered = events
+      .filter(e => e.attempt_count >= minAttempts)
+      .filter(e => !query.event_id || e.event_id === query.event_id)
+      .sort((a, b) => (a.first_at < b.first_at ? 1 : a.first_at > b.first_at ? -1 : 0))
+    const limited = query.limit && query.limit > 0 ? filtered.slice(0, query.limit) : filtered
+
+    for (const event of limited) {
+      // Legacy rows have no execution: attributing any terminal to them would
+      // be a guess, so they stay unknown.
+      if (event.attribution === "legacy_unattributed" || !event.execution_id) continue
+      const resolved = resolveTerminal?.(event.thread_id, event.execution_id) ?? null
+      if (!resolved) continue
+      event.terminal_source = resolved.current ? "current_execution" : "execution_superseded"
+      event.final_terminal = resolved.current ? resolved.terminal : null
+    }
+    return limited
+  }
+
+  private retentionDays(): number {
+    try {
+      const { getConfig } = require("../config")
+      return getConfig().history_retention_days || 30
+    } catch {
+      return 30
+    }
   }
 
   private purgeOldRecords(): void {

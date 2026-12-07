@@ -62,6 +62,7 @@ import { pickFolderNative, pickFileNative, WORKSPACE_FOLDER_PROMPT } from "./obs
 import { pinSlashSkill, type SkillEngine } from "./skills/skill-engine"
 import { isSymlinkOrJunction, isUnsafePathComponent } from "./skills/doc-identity"
 import { normalizeHostname } from "./skills/site-matcher"
+import { renderFailureEventsMarkdown } from "./history/store"
 import type { HistoryStore } from "./history/store"
 import { getConfig, saveConfig, isMaskedApiKey, getConfigDir } from "./config"
 import { getModulesConfigSnapshot } from "./capability/module-snapshot"
@@ -5628,6 +5629,34 @@ async function dispatchMessage(
         type: "history.exported",
         data: await historyStore.exportJSON(rest),
       }
+    case "history.failure_events": {
+      // #944: per-event redacted support package. Terminals come from the live
+      // thread state and only when the event's execution is still the current
+      // one, so a late row from a superseded run cannot borrow a newer terminal.
+      const events = await historyStore.exportFailureEvents(
+        {
+          thread_id: typeof rest.thread_id === "string" ? rest.thread_id : undefined,
+          from: typeof rest.from === "string" ? rest.from : undefined,
+          to: typeof rest.to === "string" ? rest.to : undefined,
+          event_id: typeof rest.event_id === "string" ? rest.event_id : undefined,
+          min_attempts: typeof rest.min_attempts === "number" ? rest.min_attempts : undefined,
+          limit: typeof rest.limit === "number" ? rest.limit : undefined,
+        },
+        (threadId, executionId) => {
+          const thread = threadManager.get(threadId)
+          if (!thread) return null
+          const current = !!executionId && thread.last_run_execution_id === executionId
+          return { terminal: thread.last_run_terminal ?? null, current }
+        },
+      )
+      return {
+        type: "history.failure_events",
+        schema_version: 1,
+        format: rest.format === "markdown" ? "markdown" : "json",
+        events,
+        ...(rest.format === "markdown" ? { markdown: renderFailureEventsMarkdown(events) } : {}),
+      }
+    }
 
     // --- System ---
 
