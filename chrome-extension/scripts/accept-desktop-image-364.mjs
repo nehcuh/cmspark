@@ -20,7 +20,7 @@ const APP_NAME = "Synthetic Pad"
 const MODEL_NAME = "vision-fixture"
 const FIXTURE_KEY = "fixture-key-364"
 const PORT = 23401
-const STDERR_CODES = ["DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED", "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED", "APP_COORDINATE_DENIED", "APP_COORDINATE_STRUCTURAL", "COMPUTER_TASK_BUSY", "RATE_LIMITED", "DESKTOP_CONFIRMATION_UNAVAILABLE"]
+const STDERR_CODES = ["DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED", "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED", "APP_COORDINATE_DENIED", "APP_COORDINATE_STRUCTURAL", "COMPUTER_TASK_BUSY", "RATE_LIMITED", "DESKTOP_CONFIRMATION_UNAVAILABLE", "CONFIRM_MISSED"]
 const FAIL_CODES = [...STDERR_CODES, "PORT_BUSY", "CHROME_MISSING", "CFT_UNAVAILABLE", "EXTENSION_NOT_LOADED", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED", "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED", "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP", "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT"]
 const CFT_VERSION = "155.0.8059.84"
 const CFT_HOST = "https://storage.googleapis.com/chrome-for-testing-public/"
@@ -322,6 +322,7 @@ function decide(body) {
 }
 function refusalFrom(messages) {
   const text = messages.filter(message => message?.role === "tool").map(messageText).join("\n")
+  if (text.includes("User confirmation timed out.") || text.includes("readonly human origin confirmation required")) return "CONFIRM_MISSED"
   return STDERR_CODES.find(code => text.includes(code)) || ""
 }
 function sse(chunks) {
@@ -433,11 +434,13 @@ const READ_CONFIRM = `(() => {
 async function attachCockpit(worker, WebSocket, targets, targetSocket) {
   const list = await targets().catch(() => [])
   const found = list.filter(target => target.type === "page" && typeof target.url === "string" && target.url.endsWith("/tabs/cockpit.html"))
-  if (found.length !== 1) return null
-  if (attachCockpit.current?.id === found[0].targetId && attachCockpit.current.client && !attachCockpit.current.client.closed) return attachCockpit.current.client
-  const client = await CDP.connect(WebSocket, await targetSocket(found[0].targetId), 8000, clients)
+  if (found.length === 0) return null
+  const currentId = attachCockpit.current?.id
+  const chosen = found.find(target => target.targetId === currentId) || found[0]
+  if (attachCockpit.current?.id === chosen.targetId && attachCockpit.current.client && !attachCockpit.current.client.closed) return attachCockpit.current.client
+  const client = await CDP.connect(WebSocket, await targetSocket(chosen.targetId), 8000, clients)
   await client.call("Runtime.enable", {}, 5000)
-  attachCockpit.current = { id: found[0].targetId, client }
+  attachCockpit.current = { id: chosen.targetId, client }
   return client
 }
 
@@ -957,13 +960,20 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
       return preview
     }
     const panelCard = await read(panel, `(() => {
-      const cards = [...document.querySelectorAll("[data-minimal-confirm]")].filter(el => !el.closest("[hidden]"))
-      const card = cards.find(el => (el.innerText || "").includes("host_computer") || (el.innerText || "").includes("computer.share_window_image"))
-      if (!card) return null
-      const text = card.innerText || ""
-      const allow = [...card.querySelectorAll("button")].find(el => el.textContent.trim() === "允许")
-      const tool = text.includes("computer.share_window_image") ? "image" : "task"
-      return { tool, allowEnabled: !!(allow && !allow.disabled) }
+      const near = (el, needle) => {
+        let node = el
+        for (let i = 0; i < 8 && node; i += 1) {
+          if ((node.innerText || "").includes(needle)) return true
+          node = node.parentElement
+        }
+        return false
+      }
+      const buttons = [...document.querySelectorAll("button")].filter(el => !el.closest("[hidden]") && el.textContent.trim() === "允许")
+      const image = buttons.find(el => near(el, "computer.share_window_image"))
+      const task = buttons.find(el => near(el, "host_computer") && !near(el, "computer.share_window_image"))
+      const chosen = image || task
+      if (!chosen) return null
+      return { tool: image ? "image" : "task", allowEnabled: !chosen.disabled }
     })()`)
     const cockpitTask = state?.tool === "host_computer" && state.allowEnabled
     if (!cockpitTask && panelCard && !panelCard.allowEnabled) {
@@ -973,8 +983,15 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
     }
     if (!cockpitTask && panelCard?.tool === "task" && panelCard.allowEnabled) {
       const clicked = await read(panel, `(() => {
-        const card = [...document.querySelectorAll("[data-minimal-confirm]")].find(el => !el.closest("[hidden]") && (el.innerText || "").includes("host_computer") && !(el.innerText || "").includes("computer.share_window_image"))
-        const allow = card && [...card.querySelectorAll("button")].find(el => el.textContent.trim() === "允许" && !el.disabled)
+        const near = (el, needle) => {
+          let node = el
+          for (let i = 0; i < 8 && node; i += 1) {
+            if ((node.innerText || "").includes(needle)) return true
+            node = node.parentElement
+          }
+          return false
+        }
+        const allow = [...document.querySelectorAll("button")].find(el => !el.closest("[hidden]") && !el.disabled && el.textContent.trim() === "允许" && near(el, "host_computer") && !near(el, "computer.share_window_image"))
         if (!allow) return false
         allow.click()
         return true
