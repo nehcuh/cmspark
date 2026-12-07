@@ -6,7 +6,7 @@ import * as fs from "fs"
 import * as path from "path"
 import { getConfigDir } from "../config"
 import { logger } from "../logger.js"
-import { classifyKnownCode, classifyStage, isKnownDiagnosticCode, type FailureClass, type FailureStage } from "./diagnostic-codes"
+import { classifyConfirmationText, classifyKnownCode, classifyStage, isKnownDiagnosticCode, type FailureClass, type FailureStage } from "./diagnostic-codes"
 import {
   EXEC_FOLD_TOOLS,
   MCP_SENSITIVE_RESULT_RE,
@@ -278,6 +278,10 @@ interface OperationRecord {
   worker_id?: string | null
   error_code?: string | null
   tab_id?: string | null
+  /** #944: 面板展开视图只渲染这些安全字段，不渲染 error 原文，也不把未知码当明文。 */
+  error_fingerprint?: string | null
+  error_code_known?: boolean
+  error_code_fingerprint?: string | null
 }
 
 /**
@@ -406,6 +410,35 @@ function eventIdFor(threadId: string, executionId: string | null, toolName: stri
     .slice(0, 16)
 }
 
+/**
+ * #944: 给操作行补上面板渲染要用的安全字段。
+ *
+ * 行结构保持不变（既有调用方仍读 error / error_code，且 error 已是入库时脱敏后的内容），
+ * 面板的展开视图只渲染这里给出的 error_fingerprint / error_code_known /
+ * error_code_fingerprint，不渲染错误原文，也不把未知诊断码当明文。
+ */
+function withDiagnosticFields(row: Record<string, unknown>): OperationRecord {
+  const rawError = typeof row.error === "string" && row.error ? row.error : null
+  const rawCode = typeof row.error_code === "string" && row.error_code ? row.error_code : null
+  const known = isKnownDiagnosticCode(rawCode) ? rawCode : null
+  return {
+    ...(row as unknown as OperationRecord),
+    error_code_known: known !== null,
+    error_code_fingerprint: rawCode && !known ? `sha256=${shortHash(rawCode)}:len=${rawCode.length}` : null,
+    error_fingerprint: rawError ? `sha256=${shortHash(rawError)}:len=${rawError.length}` : null,
+  }
+}
+
+/**
+ * #944: 事件级分类。全部尝试同属一类时取该类；同一事件里分类不同（例如确认阶段
+ * 先超时、再确认前断线）时标为 mixed，保留每次尝试自己的分类，不把整串硬标成其中一种。
+ */
+function eventFailureClass(attempts: FailureAttempt[]): FailureClass {
+  const classes = new Set(attempts.map(a => a.failure_class))
+  if (classes.size === 1) return attempts[0].failure_class
+  return classes.size > 1 ? "mixed" : "unknown"
+}
+
 function toFailureAttempt(row: Record<string, unknown>): FailureAttempt {
   const rawError = typeof row.error === "string" && row.error ? row.error : null
   const rawCode = typeof row.error_code === "string" && row.error_code ? row.error_code : null
@@ -426,7 +459,7 @@ function toFailureAttempt(row: Record<string, unknown>): FailureAttempt {
     error_code_fingerprint: rawCode && !known ? `sha256=${shortHash(rawCode)}:len=${rawCode.length}` : null,
     error_fingerprint: rawError ? `sha256=${shortHash(rawError)}:len=${rawError.length}` : null,
     outcome,
-    failure_class: outcome === "denied" ? "denied" : outcome === "cancelled" ? "cancelled" : classifyKnownCode(known),
+    failure_class: outcome === "denied" ? "denied" : outcome === "cancelled" ? "cancelled" : (known ? classifyKnownCode(known) : classifyConfirmationText(rawError) ?? "unknown"),
     // 用户在确认界面拒绝时工具同样没有执行。
     stage: outcome === "denied" ? "confirmation" : classifyStage(known, rawError),
     tab_id: typeof row.tab_id === "string" && row.tab_id ? row.tab_id : null,
@@ -479,7 +512,8 @@ function toExportedOperation(row: Record<string, unknown>): ExportedOperation {
     tab_id: typeof row.tab_id === "string" && row.tab_id ? row.tab_id : null,
     outcome,
     failure_class: success ? null
-      : outcome === "denied" ? "denied" : outcome === "cancelled" ? "cancelled" : classifyKnownCode(known),
+      : outcome === "denied" ? "denied" : outcome === "cancelled" ? "cancelled"
+      : known ? classifyKnownCode(known) : classifyConfirmationText(rawError) ?? "unknown",
     stage: success ? null : outcome === "denied" ? "confirmation" : classifyStage(known, rawError),
     error_code: known,
     error_code_known: known !== null,
@@ -876,7 +910,7 @@ export class HistoryStore {
     const stmt = this.db.prepare(`SELECT * FROM operations ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
     stmt.bind([...values, limit, offset])
     const results: OperationRecord[] = []
-    while (stmt.step()) { results.push(stmt.getAsObject() as unknown as OperationRecord) }
+    while (stmt.step()) { results.push(withDiagnosticFields(stmt.getAsObject())) }
     stmt.free()
     return results
   }
@@ -1036,6 +1070,7 @@ export class HistoryStore {
       open.set(key, event)
     }
     for (const event of open.values()) events.push(event)
+    for (const event of events) event.failure_class = eventFailureClass(event.attempts)
 
     const minAttempts = Math.max(1, Math.trunc(query.min_attempts ?? 1))
     const filtered = events
