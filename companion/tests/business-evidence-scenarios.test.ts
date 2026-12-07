@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as os from "node:os"
 import * as path from "node:path"
-import { EvidenceStore } from "../src/business-evidence/store"
+import { EvidenceStore, type Observation } from "../src/business-evidence/store"
 import { DraftRepository } from "../src/business-evidence/draft-repository"
 import { checkDraft } from "../src/business-evidence/checker"
 import { renderDraft } from "../src/business-evidence/render"
@@ -143,6 +143,122 @@ test("runtime exemption comes only from the locked pilot and never suppresses co
     } finally { f.close() }
   }
 })
+
+function multiSystemScenario(kind: DraftKind) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-multisystem-pilot-"))
+  const changeTexts: Record<string, string> = {
+    devops: "Release REL-1\nVersion 1.0\nCommit abc123\nBuild BUILD-1",
+    artifact: "Artifact ART-1\nVersion 1.0\nDigest sha256:123\nBuild BUILD-1\nRelease REL-1",
+    architecture: "System SYS-1\nRevision arch-r1\nDependencies SYS-2\nImpact Read-only dependency",
+    cmdb: "System SYS-1\nEnvironment prod\nAssets server-1\nUpdated 2026-09-07T05:55:00Z",
+  }
+  const developmentTexts: Record<string, string> = {
+    devops: "Requirement REQ-1\nRevision r1\nAcceptance Login works",
+    code: "Repository repo-1\nCommit abc123\nRequirement REQ-1",
+    tests: "Cases CASE-1\nRequirement REQ-1\nCommit abc123\nRun RUN-1\nOutcome passed\nUpdated 2026-09-07T05:55:00Z\nLogin works → CASE-1",
+    defects: "Status none\nRequirement REQ-1\nNo defects",
+  }
+  const texts = kind === "change_material.v1" ? changeTexts : developmentTexts
+  const values = kind === "change_material.v1" ? change : development
+  const fieldSources: Record<string, string> = kind === "change_material.v1" ? {
+    "target.system_id": "cmdb", "target.environment": "cmdb",
+    "release.id": "devops", "release.version": "devops", "release.commit_id": "devops", "release.build_id": "devops",
+    "artifact.id": "artifact", "artifact.version": "artifact", "artifact.digest": "artifact", "artifact.build_id": "artifact",
+    "architecture.system_id": "architecture", "architecture.revision": "architecture", "architecture.dependencies": "architecture", "architecture.impact_note": "architecture",
+    "runtime.system_id": "cmdb", "runtime.environment": "cmdb", "runtime.assets": "cmdb", "runtime.source_updated_at": "cmdb",
+  } : {
+    "requirement.id": "devops", "requirement.revision": "devops", "requirement.acceptance_criteria": "devops",
+    "story.requirement_id": "devops", "story.acceptance_criteria": "devops",
+    "code.repository_id": "code", "code.commit_id": "code", "code.requirement_id": "code",
+    "tests.case_ids": "tests", "tests.requirement_id": "tests", "tests.commit_id": "tests", "tests.run_id": "tests",
+    "tests.outcome": "tests", "tests.source_updated_at": "tests", "tests.criteria_mapping": "tests",
+    "defects.status": "defects", "defects.ids": "defects", "defects.requirement_id": "defects",
+  }
+  const relationSources: Record<string, string> = kind === "change_material.v1"
+    ? { release_artifact: "artifact", architecture_target: "architecture", runtime_target: "cmdb" }
+    : { code_requirement: "code", tests_requirement: "tests", tests_commit: "tests", defects_requirement: "defects", criteria_cases: "tests" }
+  const relationPlatforms: Record<string, [string, string]> = kind === "change_material.v1" ? {
+    release_artifact: ["devops", "artifact"], architecture_target: ["architecture", "cmdb"], runtime_target: ["cmdb", "cmdb"],
+  } : {
+    code_requirement: ["code", "devops"], tests_requirement: ["tests", "devops"], tests_commit: ["tests", "code"],
+    defects_requirement: ["defects", "devops"], criteria_cases: ["devops", "tests"],
+  }
+  const relationKinds: Record<string, [string, string]> = {
+    release_artifact: ["release", "artifact"], architecture_target: ["architecture", "system"], runtime_target: ["system", "system"],
+    code_requirement: ["requirement", "requirement"], tests_requirement: ["requirement", "requirement"], tests_commit: ["commit", "commit"],
+    defects_requirement: ["requirement", "requirement"], criteria_cases: ["acceptance_criterion", "test_case"],
+  }
+  const schema = DRAFT_SCHEMAS[kind]
+  const pilot: PilotContract = {
+    schema_version: 1,
+    bindings: Object.keys(texts).map(system_key => ({ system_key, environment: "prod", origins: [`https://${system_key}.example.test`] })),
+    collection_scopes: Object.fromEntries(Object.entries(schema.fields).filter(([, field]) => field.type === "collection").map(([name]) => [name, {
+      adapter_id: "static_declaration_v1", adapter_version: "1", scope: { kind: "document" as const },
+      empty_marker: name === "defects.ids" ? "No defects" : "No entries", binding_system_key: fieldSources[name],
+    }])),
+    source_bindings: Object.fromEntries(Object.entries(relationSources).map(([name, source_system_key]) => [name, {
+      source_system_key,
+      from: { system_key: relationPlatforms[name][0], kind: relationKinds[name][0] },
+      to: { system_key: relationPlatforms[name][1], kind: relationKinds[name][1] },
+    }])),
+    mappings: [], required_fields: [], pass_values: ["passed"],
+  }
+  const pilotFile = path.join(root, "pilot-contract.json")
+  fs.writeFileSync(pilotFile, JSON.stringify(pilot))
+  const store = new EvidenceStore(root, { kind: "chat", threadId: `multisystem-${kind}` })
+  const repo = new DraftRepository(store, pilotFile, () => now)
+  const first = repo.create({ kind, title: `虚构多系统 ${kind}`, target: { environment: "prod", business_system_id: "SYS-1" }, request_id: "create" })
+  const observations: Record<string, Observation> = {}
+  for (const [index, [system, text]] of Object.entries(texts).entries()) {
+    const wire = JSON.parse(fs.readFileSync(path.join(__dirname, "../../tests/fixtures/page-read-v1.json"), "utf8"))
+    const origin = `https://${system}.example.test`
+    wire.data.text = text
+    Object.assign(wire.data.provenance.target, { tab_id: 20 + index, url: `${origin}/evidence`, origin, hostname: `${system}.example.test`, path: "/evidence" })
+    const captured = store.capture(`read-${system}`, "get_page_text", wire, now)
+    assert.equal(captured.capture_status, "captured")
+    observations[system] = store.read().observations.find(item => item.id === (captured as { observation_id: string }).observation_id)!
+  }
+  const cite = (observation: Observation, excerpt = observation.content) => {
+    const start = Array.from(observation.content.slice(0, observation.content.indexOf(excerpt))).length
+    return { observation_id: observation.id, excerpt, start, end: start + Array.from(excerpt).length }
+  }
+  const fields = Object.fromEntries(Object.entries(values).map(([name, value]) => {
+    const observation = observations[fieldSources[name]]
+    return [name, Array.isArray(value) ? {
+      value,
+      citations: value.map((_, member_index) => ({ ...cite(observation, name === "tests.criteria_mapping" ? "Login works → CASE-1" : observation.content), member_index })),
+      coverage_citations: [cite(observation, value.length ? observation.content : pilot.collection_scopes[name].empty_marker)],
+    } : { value, citations: [cite(observation)] }]
+  }))
+  const relations = Object.fromEntries(schema.relations.filter(name => !["story_requirement", "criteria_cases"].includes(name)).map(name =>
+    [name, { citations: [cite(observations[relationSources[name]])] }]))
+  const draft = repo.update({ draft_id: first.id, expected_revision: 1, request_id: "update", fields, relations,
+    ...(kind === "development_trace.v1" ? { story_draft_text: "虚构故事草稿，未写入平台" } : {}) })
+  const state = store.read()
+  const check = (observationsOverride = state.observations) => checkDraft(draft, observationsOverride, state.locked_pilot!, state.capacity_gap, now)
+  return { root, observations, check, close: () => fs.rmSync(root, { recursive: true, force: true }) }
+}
+
+for (const kind of ["change_material.v1", "development_trace.v1"] as const) {
+  test(`${kind}: independent pilot contract keeps each synthetic platform and relation attributable`, () => {
+    const f = multiSystemScenario(kind)
+    try {
+      const view = f.check()
+      assert.deepEqual(view.gaps, [])
+      assert.equal(view.ready, true)
+      assert.deepEqual(view.coverage_basis, ["user_pilot_declaration"])
+      const expectedSystems = Object.keys(f.observations).sort()
+      assert.deepEqual([...new Set(Object.values(view.fields).flatMap(field => field.sources.map(source => source.system_key)))].sort(), expectedSystems)
+      for (const source of Object.values(view.fields).flatMap(field => field.sources)) assert.equal(source.origin, `https://${source.system_key}.example.test`)
+      const rendered = renderDraft(view)
+      for (const system of expectedSystems) assert.ok(rendered.markdown.includes(`https://${system}\\.example\\.test`), system)
+      const wrongOrigin = structuredClone(f.observations[expectedSystems[0]])
+      wrongOrigin.target.origin = "https://unbound.example.test"
+      const others = Object.values(f.observations).filter(observation => observation.id !== wrongOrigin.id)
+      assert.equal(f.check([wrongOrigin, ...others]).ready, false)
+    } finally { f.close() }
+  })
+}
 
 // Exercise real capture → draft mutation → checker → rendering for both missions.
 for (const kind of ["change_material.v1", "development_trace.v1"] as const) {
