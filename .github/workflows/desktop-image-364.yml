@@ -1,0 +1,57 @@
+name: Ordinary chat window image
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-ordinary-chat:
+    name: Ordinary chat desktop image confirmation (#364)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            companion/package-lock.json
+            chrome-extension/package-lock.json
+
+      - name: Install and build companion
+        working-directory: companion
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          npm ci
+          npm run build
+          npx tsc -p tsconfig.test.json
+
+      - name: Install extension dependencies
+        working-directory: chrome-extension
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: npm ci
+
+      - name: Ordinary chat desktop image confirmation (#364)
+        timeout-minutes: 30
+        shell: bash
+        env:
+          CMSPARK_ACCEPT_HEAD: ${{ github.event.pull_request.head.sha }}
+          CMSPARK_ACCEPT_BASE: ${{ github.event.pull_request.base.sha }}
+          CMSPARK_ACCEPT_RUN: ${{ github.run_id }}
+          CMSPARK_ACCEPT_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          node --test chrome-extension/scripts/tests/desktop-image-364-receipt.test.mjs
+          cd chrome-extension && npm run build
+          cd ..
+          node chrome-extension/scripts/accept-desktop-image-364.mjs
