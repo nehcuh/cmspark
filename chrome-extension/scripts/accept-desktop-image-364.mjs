@@ -948,6 +948,33 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
       }
       return preview
     }
+    const panelCard = await read(panel, `(() => {
+      const cards = [...document.querySelectorAll("[data-minimal-confirm]")].filter(el => !el.closest("[hidden]"))
+      const card = cards.find(el => (el.innerText || "").includes("host_computer") || (el.innerText || "").includes("computer.share_window_image"))
+      if (!card) return null
+      const text = card.innerText || ""
+      const allow = [...card.querySelectorAll("button")].find(el => el.textContent.trim() === "允许")
+      const tool = text.includes("computer.share_window_image") ? "image" : "task"
+      return { tool, allowEnabled: !!(allow && !allow.disabled) }
+    })()`)
+    const cockpitTask = state?.tool === "host_computer" && state.allowEnabled
+    if (!cockpitTask && panelCard && !panelCard.allowEnabled) {
+      await read(panel, clickExpression(`el.textContent.trim()==="确认台"`))
+      await sleep(300)
+      continue
+    }
+    if (!cockpitTask && panelCard?.tool === "task" && panelCard.allowEnabled) {
+      const clicked = await read(panel, `(() => {
+        const card = [...document.querySelectorAll("[data-minimal-confirm]")].find(el => !el.closest("[hidden]") && (el.innerText || "").includes("host_computer") && !(el.innerText || "").includes("computer.share_window_image"))
+        const allow = card && [...card.querySelectorAll("button")].find(el => el.textContent.trim() === "允许" && !el.disabled)
+        if (!allow) return false
+        allow.click()
+        return true
+      })()`)
+      if (!clicked) fail(facts.stage)
+      await sleep(250)
+      continue
+    }
     const task = (state?.tool === "host_computer" && state.allowEnabled && state) || (panelState?.tool === "host_computer" && panelState.allowEnabled && panelState)
     if (task) {
       await parkWindows(worker)
