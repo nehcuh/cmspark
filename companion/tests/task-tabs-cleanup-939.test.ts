@@ -238,7 +238,7 @@ test("a late close from the old execution does not remove the successor's tab", 
   } finally { raced.cleanup() }
 })
 
-type ChatMode = "failure" | "cancel" | "round_limit" | "successor"
+type ChatMode = "failure" | "cancel" | "round_limit" | "successor" | "timeout"
 
 async function runChat(mode: ChatMode) {
   const { initDataDir } = await import("../src/config")
@@ -289,6 +289,11 @@ async function runChat(mode: ChatMode) {
       yield { type: "done", finish_reason: "tool_calls" }
       return
     }
+    if (mode === "timeout") {
+      // #939: every attempt after the capture times out, so the whole streak is
+      // a deadline ending and the run must settle as `timeout`.
+      throw Object.assign(new Error("Request timed out."), { name: "APIConnectionTimeoutError" })
+    }
     yield { type: "tool_call_delta", index: 0, id: "call-" + round, name: "list_tabs", arguments: "{}" }
     yield { type: "done", finish_reason: "tool_calls" }
   }
@@ -333,6 +338,16 @@ test("adapter finalization closes a captured background tab after failure, cance
     assert.equal(result.sources[0].evidence.length, 1, mode)
     assert.equal(result.terminal, mode === "failure" ? "error" : mode === "cancel" ? "aborted" : "round_limit", mode)
   }
+})
+
+test("#939 adapter finalization closes the captured background tab exactly once after a timeout terminal", async () => {
+  const result = await runChat("timeout")
+  assert.equal(result.terminal, "timeout")
+  assert.equal(result.closed, 1, "超时终态同样只尝试一次任务自有页清理")
+  assert.equal(result.closeSignal, undefined, "自动清理不携带调用方的取消信号")
+  assert.equal(result.sources[0].state, "closed", "真实 ACK 后才写 closed")
+  assert.equal(result.sources[0].evidence.length, 1)
+  assert.equal(result.sources[0].tab_id, 7)
 })
 
 test("adapter finalization does not let a superseded execution close the successor's tab", async () => {
