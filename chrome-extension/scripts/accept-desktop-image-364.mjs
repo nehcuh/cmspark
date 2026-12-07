@@ -807,9 +807,14 @@ async function main() {
   if (await read(panel, `!!document.querySelector('button[aria-label="关闭设置"]:not([disabled])')`)) await click(`el.getAttribute("aria-label")==="关闭设置"`)
 
   const composerReady = async () => {
-    if (await read(panel, `!!document.querySelector('textarea[aria-label="消息内容"]')`)) return true
-    if (await read(panel, clickExpression(`el.textContent.trim()==="开始第一则对话"`))) await sleep(300)
-    return null
+    const selected = await read(panel, `(() => {
+      const visible = el => !!el && !el.closest("[hidden]") && !el.disabled && el.getAttribute("aria-disabled") !== "true"
+      const start = [...document.querySelectorAll("button.cm-first-conversation")].find(visible)
+      if (start) { start.click(); return false }
+      const input = document.querySelector('textarea[aria-label="消息内容"]')
+      return !!(input && !input.disabled)
+    })()`)
+    return selected ? true : null
   }
   facts.stage = "CHAT_REJECT"
   if (!await poll(composerReady, 15000)) fail("COMPOSER_DISABLED")
@@ -894,9 +899,11 @@ async function openApps(panel, click, settingsHome) {
 async function sendMarker(panel) {
   if (blocked && facts.stage !== "REVOKE") fail(blocked)
   const typed = await read(panel, `(() => {
+    const visible = el => !!el && !el.closest("[hidden]") && !el.disabled && el.getAttribute("aria-disabled") !== "true"
+    if ([...document.querySelectorAll("button.cm-first-conversation")].some(visible)) return false
     ${ASSIGN}
     const input = document.querySelector('textarea[aria-label="消息内容"]')
-    if (!input) return false
+    if (!input || input.disabled) return false
     if (!assign(input, ${JSON.stringify("请读取虚构记事本窗口 " + MARKER)})) return false
     return input.value.includes(${JSON.stringify(MARKER)})
   })()`)
