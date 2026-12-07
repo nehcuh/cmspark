@@ -330,6 +330,7 @@ async function parseOfficeFile(buffer: Buffer, filename: string, mimeType: strin
     // Text generation defaults to renderMetadata:false: no YAML front matter,
     // no markup-only artifacts (empty tables). Real cells, numbers and 0 remain.
     const bodyResult = await cancellable(ast.to("text", generatorConfig), signal)
+    signal.throwIfAborted()
     const bodyText = typeof bodyResult.value === "string" ? bodyResult.value : ""
     // Chart attachments live outside body text but are real document content.
     const hasChartContent = (ast.attachments || []).some(attachment => attachment?.type === "chart" && Array.isArray((attachment as any).chartData?.dataSets) && (attachment as any).chartData.dataSets.length > 0)
