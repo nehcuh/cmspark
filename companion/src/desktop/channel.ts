@@ -231,7 +231,8 @@ export function createDesktopChannel(opts: { registry: DesktopIdentityRegistry; 
   return {
     wss,
     window(host: string, view: "compact" | "workspace"): boolean {
-      for (const [ws, p] of active) if (p.hostSessionId === host && opts.registry.allows(p, "system.ping")) { send(ws, { type: "desktop.window", view }); return true }
+      // 投递结果必须来自真实写入：宿主连接已关闭或写入报错时不得报告成功。
+      for (const [ws, p] of active) if (p.hostSessionId === host && opts.registry.allows(p, "system.ping")) return send(ws, { type: "desktop.window", view })
       return false
     },
     revokeHost(host: string): void {
