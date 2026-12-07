@@ -665,7 +665,7 @@ function entryOds(cellXml: string, entries: Record<string, Buffer>): Buffer {
   return archive.toBuffer()
 }
 
-test("unreferenced ODF pictures never reach vision; trailing-rule ODT and cell-only ODS behave at both entries", async () => {
+test("ODF references, trailing rule, numeric zero and cell-only image follow real chat/knowledge contracts", async () => {
   router.__testSetFileParseImpl()
   saveUploadConfig(DEFAULT_UPLOAD_MIMES, true)
   const visionCalls: string[] = []
@@ -710,6 +710,11 @@ test("unreferenced ODF pictures never reach vision; trailing-rule ODT and cell-o
   assert.equal(previewRule.type, "knowledge.preview", JSON.stringify(previewRule))
   assert.match(String(previewRule.import_content), /第二段内容/)
   assert.match(String(previewRule.import_content), /---/)
+  const importedRule = await router.handleMessage({ type: "knowledge.import", file: { name: "rule.odt", content: ruled.toString("base64") }, force: false }, svcRule, session())
+  assert.equal(importedRule.type, "knowledge.list", JSON.stringify(importedRule))
+  const storedRule = svcRule.skillEngine.getKnowledge(importedRule.imported.id || importedRule.imported.name)
+  assert.match(storedRule?.body || "", /第二段内容/)
+  assert.match(storedRule?.body || "", /---/)
 
   const cellOnly = entryOds(`<table:table-cell>${entryImageFrame("Pictures/chart.png")}</table:table-cell>`, { "Pictures/chart.png": entryPng(41) })
   saveUploadConfig(DEFAULT_UPLOAD_MIMES, false)
@@ -724,4 +729,23 @@ test("unreferenced ODF pictures never reach vision; trailing-rule ODT and cell-o
   const refused = await router.handleMessage({ type: "knowledge.import_local_file", user_gesture: true, id: "kp-cells-ods" }, svcCells, session())
   assert.match(String(refused.preview), /知识库需要可提取的文字/)
   assert.equal(refused.import_content, undefined)
+  const knowledgeBefore = svcCells.skillEngine.listKnowledge()
+  const cellFile = { name: "cells.ods", content: cellOnly.toString("base64") }
+  for (const type of ["knowledge.preview", "knowledge.import"]) {
+    const result = await router.handleMessage({ type, file: cellFile, force: false }, svcCells, session())
+    assert.equal(result.type, "error", JSON.stringify(result))
+    assert.match(String(result.error), /知识库需要可提取的文字/)
+  }
+  assert.deepEqual(svcCells.skillEngine.listKnowledge(), knowledgeBefore)
+
+  const zero = entryOds('<table:table-cell office:value-type="float" office:value="0"><text:p>0</text:p></table:table-cell>', {})
+  const zeroFile = { name: "zero.ods", content: zero.toString("base64") }
+  const zeroPreview = await router.handleMessage({ type: "knowledge.preview", file: zeroFile }, svcCells, session())
+  assert.equal(zeroPreview.type, "knowledge.preview", JSON.stringify(zeroPreview))
+  assert.ok(zeroPreview.char_count > 0)
+  assert.match(String(zeroPreview.preview), /0/)
+  const zeroImport = await router.handleMessage({ type: "knowledge.import", file: zeroFile, force: false }, svcCells, session())
+  assert.equal(zeroImport.type, "knowledge.list", JSON.stringify(zeroImport))
+  const storedZero = svcCells.skillEngine.getKnowledge(zeroImport.imported.id || zeroImport.imported.name)
+  assert.match(storedZero?.body || "", /0/)
 })
