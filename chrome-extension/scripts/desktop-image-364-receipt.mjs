@@ -2,7 +2,7 @@
 const CODES = [
   "DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED",
   "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED", "PORT_BUSY",
-  "EXTENSION_NOT_LOADED", "CHROME_MISSING", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED",
+  "EXTENSION_NOT_LOADED", "CHROME_MISSING", "CFT_UNAVAILABLE", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED",
   "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED",
   "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP",
   "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT",
@@ -30,6 +30,7 @@ const PHASES = ["SETUP", "SHOW_DIALOG", "CONTENT_RENDERED", "CONTROL", "UNKNOWN"
 const EXTENSION_PAGES = ["OPEN", "FAILED"]
 const EXTENSION_WORKERS = ["RUNNING", "STARTED", "ABSENT", "REGISTER_FAILED", "MISSING"]
 const EXTENSION_REASONS = ["USER", "PERMISSIONS", "RELOAD", "REQUIREMENT", "WIPEOUT", "SYNC", "NOT_VERIFIED", "GREYLIST", "CORRUPTED", "REMOTE", "EXTERNAL", "POLICY_UPDATE", "CUSTODIAN", "POLICY", "REINSTALL", "OTHER"]
+const BROWSER_SUPPLY = ["HTTP", "SIZE", "HASH", "LIST", "EXTRACT", "VERSION"]
 function projectExtension(value = {}) {
   const source = value && typeof value === "object" ? value : {}
   return {
@@ -46,6 +47,9 @@ function projectBrowser(value = {}) {
     alive: source.alive === true ? true : source.alive === false ? false : null,
     exitCode: Number.isInteger(source.exitCode) && source.exitCode >= 0 && source.exitCode <= 255 ? source.exitCode : null,
     portReady: source.portReady === true,
+    product: source.product === "chrome-for-testing" ? "chrome-for-testing" : null,
+    versionMatch: source.versionMatch === true,
+    supply: BROWSER_SUPPLY.includes(source.supply) ? source.supply : null,
   }
 }
 function projectWindow(value = {}) {
@@ -126,6 +130,8 @@ export function projectReceipt(facts = {}) {
     && projected.loopbackShown === true
     && projected.confirmRestored === true
     && projected.windowReady === true
+    && projected.browser.product === "chrome-for-testing"
+    && projected.browser.versionMatch === true
     && facts.skip !== true
   return projected
 }

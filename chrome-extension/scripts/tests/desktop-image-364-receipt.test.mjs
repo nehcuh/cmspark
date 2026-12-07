@@ -17,6 +17,7 @@ const complete = {
   targetShown: true,
   loopbackShown: true,
   confirmRestored: true,
+  browser: { spawned: true, alive: true, exitCode: null, portReady: true, product: "chrome-for-testing", versionMatch: true },
   previewBytes: 1200,
   receivedBytes: 1200,
   model: { vision: 1, tool: 4, idle: 2 },
@@ -83,17 +84,21 @@ test("extension diagnostics keep install, page and background in a closed set", 
 test("browser diagnostics keep only fixed process markers", () => {
   const leaked = projectReceipt({
     ...complete,
-    browser: { spawned: 1, alive: "yes", exitCode: 99999, portReady: "C:\\Users\\runner\\profile" },
+    browser: { spawned: 1, alive: "yes", exitCode: 99999, portReady: "C:\\Users\\runner\\profile", product: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", versionMatch: "155.0.8059.84", supply: "C:\\Users\\runner\\chrome-win64.zip" },
   })
-  assert.deepEqual(leaked.browser, { spawned: false, alive: null, exitCode: null, portReady: false })
+  assert.deepEqual(leaked.browser, { spawned: false, alive: null, exitCode: null, portReady: false, product: null, versionMatch: false, supply: null })
   assert.equal(JSON.stringify(leaked.browser).includes("Users"), false)
+  assert.equal(JSON.stringify(leaked.browser).includes("Program"), false)
+  assert.equal(JSON.stringify(leaked.browser).includes("155"), false)
   const closed = projectReceipt({
     stage: "BROWSER",
     windowReady: true,
-    browser: { spawned: true, alive: false, exitCode: 1, portReady: false },
+    browser: { spawned: true, alive: false, exitCode: 1, portReady: false, supply: "HASH" },
   })
   assert.equal(closed.passed, false)
-  assert.deepEqual(closed.browser, { spawned: true, alive: false, exitCode: 1, portReady: false })
+  assert.deepEqual(closed.browser, { spawned: true, alive: false, exitCode: 1, portReady: false, product: null, versionMatch: false, supply: "HASH" })
+  assert.equal(projectReceipt({ ...complete, browser: { ...complete.browser, product: "Google Chrome" } }).passed, false)
+  assert.equal(projectReceipt({ ...complete, browser: { ...complete.browser, versionMatch: false } }).passed, false)
 })
 
 test("receipt drops paths, keys and long hex", () => {

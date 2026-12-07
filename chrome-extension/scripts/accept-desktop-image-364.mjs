@@ -12,6 +12,7 @@ import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 import { projectReceipt } from "./desktop-image-364-receipt.mjs"
 import { CDP, openNativePanel, devToolsPortSnapshot, manifestPaths, loadedExpression } from "./accept-acp-history-hosted-732.mjs"
+import { PIN } from "./cft-linux-supplier-732.mjs"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const MARKER = "CMSPARK_FIXTURE_WINDOW_364"
@@ -20,7 +21,15 @@ const MODEL_NAME = "vision-fixture"
 const FIXTURE_KEY = "fixture-key-364"
 const PORT = 23401
 const STDERR_CODES = ["DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED", "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED"]
-const FAIL_CODES = [...STDERR_CODES, "PORT_BUSY", "CHROME_MISSING", "EXTENSION_NOT_LOADED", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED", "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED", "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP", "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT"]
+const FAIL_CODES = [...STDERR_CODES, "PORT_BUSY", "CHROME_MISSING", "CFT_UNAVAILABLE", "EXTENSION_NOT_LOADED", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED", "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED", "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP", "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT"]
+const CFT_VERSION = "155.0.8059.84"
+const CFT_HOST = "https://storage.googleapis.com/chrome-for-testing-public/"
+const CFT = {
+  version: CFT_VERSION,
+  bytes: 206114888,
+  sha256: "507f2a031441d10c62b5e3d4e863f09ac1198a571c1419976cbd8387f639afde",
+  source: CFT_HOST + CFT_VERSION + "/win64/chrome-win64.zip",
+}
 
 const facts = {
   stage: "PREFLIGHT",
@@ -36,7 +45,7 @@ const facts = {
   codes: [],
   detail: "",
   window: { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, readyMark: null, phase: null },
-  browser: { spawned: false, alive: null, exitCode: null, portReady: false },
+  browser: { spawned: false, alive: null, exitCode: null, portReady: false, product: null, versionMatch: false, supply: null },
   extension: { installed: null, page: null, worker: null, reason: null },
 }
 const children = new Set()
@@ -127,6 +136,59 @@ function noteBrowser(child, portReady) {
   facts.browser.alive = child.__364fault !== true && child.exitCode === null && child.signalCode === null
   facts.browser.exitCode = Number.isInteger(child.exitCode) && child.exitCode >= 0 && child.exitCode <= 255 ? child.exitCode : null
   facts.browser.portReady = portReady === true
+}
+function refuseSupply(token) {
+  facts.browser.supply = token
+  fail("CFT_UNAVAILABLE")
+}
+function cftEntry(name) {
+  if (typeof name !== "string" || !name || name.includes("\0") || name.includes(":")) return false
+  const slash = name.replaceAll("\\", "/")
+  const parts = slash.split("/")
+  return parts[0] === "chrome-win64" && parts.length > 1 && parts.every(part => part && part !== "." && part !== "..")
+}
+async function installTestChrome(dir) {
+  if (PIN.kind !== "chrome-for-testing" || PIN.version !== CFT.version || PIN.source !== CFT_HOST + CFT.version + "/linux64/chrome-linux64.zip") refuseSupply("HTTP")
+  const zip = path.join(dir, "chrome-win64.zip")
+  const dest = path.join(dir, "cft")
+  fs.mkdirSync(dest)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 120000)
+  const hash = crypto.createHash("sha256")
+  let seen = 0
+  const file = fs.createWriteStream(zip, { flags: "wx" })
+  try {
+    const response = await fetch(CFT.source, { signal: controller.signal, redirect: "error" })
+    if (!response.ok || !response.body) refuseSupply("HTTP")
+    if (response.headers.get("content-length") !== String(CFT.bytes)) refuseSupply("SIZE")
+    for await (const chunk of response.body) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      seen += buf.length
+      if (seen > CFT.bytes) refuseSupply("SIZE")
+      hash.update(buf)
+      if (!file.write(buf)) await once(file, "drain")
+    }
+    if (seen !== CFT.bytes) refuseSupply("SIZE")
+    if (hash.digest("hex") !== CFT.sha256) refuseSupply("HASH")
+  } catch (error) {
+    if (error?.code !== "CFT_UNAVAILABLE") refuseSupply("HTTP")
+    throw error
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+    await new Promise(resolve => { file.on("error", resolve); file.end(resolve) })
+  }
+  const tar = path.join(process.env.SystemRoot || process.env.WINDIR || "", "System32", "tar.exe")
+  const listed = spawnSync(tar, ["-tf", zip], { encoding: "utf8", maxBuffer: 1024 * 1024, windowsHide: true })
+  const names = listed.status === 0 && typeof listed.stdout === "string" ? listed.stdout.split(/\r?\n/).filter(Boolean) : null
+  if (!names || names.length < 1 || names.length > 400 || !names.every(cftEntry) || !names.some(name => name.replaceAll("\\", "/") === "chrome-win64/chrome.exe")) refuseSupply("LIST")
+  if (spawnSync(tar, ["-xf", zip, "-C", dest], { stdio: "ignore", windowsHide: true }).status !== 0) refuseSupply("EXTRACT")
+  const exe = path.join(dest, "chrome-win64", "chrome.exe")
+  let stat
+  try { stat = fs.statSync(exe) } catch { refuseSupply("EXTRACT") }
+  if (!stat.isFile()) refuseSupply("EXTRACT")
+  try { fs.unlinkSync(zip) } catch { /* owned temp */ }
+  return exe
 }
 function sha256(value) {
   return crypto.createHash("sha256").update(value).digest("hex")
@@ -468,8 +530,8 @@ async function main() {
   facts.windowReady = true
 
   facts.stage = "BROWSER"
-  const chrome = ["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"].find(candidate => fs.existsSync(candidate))
-  if (!chrome) fail("CHROME_MISSING")
+  const chrome = await installTestChrome(owned)
+  facts.browser.product = "chrome-for-testing"
   const built = path.join(ROOT, "chrome-extension/build/chrome-mv3-prod")
   const manifest = JSON.parse(fs.readFileSync(path.join(built, "manifest.json"), "utf8"))
   const pages = manifestPaths(manifest)
@@ -488,7 +550,6 @@ async function main() {
     "--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=0",
     "--remote-allow-origins=*",
-    "--disable-features=DisableLoadExtensionCommandLineSwitch",
     "--disable-extensions-except=" + extension,
     "--load-extension=" + extension,
     "--no-first-run",
@@ -510,6 +571,13 @@ async function main() {
   if (!parts) fail("EXTENSION_NOT_LOADED")
   const socketBase = "ws://127.0.0.1:" + parts[0]
   const browserClient = await CDP.connect(WebSocket, socketBase + parts[1], 8000, clients)
+  let observed = ""
+  try {
+    const version = await browserClient.call("Browser.getVersion", {}, 8000)
+    observed = version && typeof version.product === "string" ? version.product : ""
+  } catch { observed = "" }
+  facts.browser.versionMatch = observed === "Chrome/" + CFT.version
+  if (!facts.browser.versionMatch) refuseSupply("VERSION")
   const targets = () => browserClient.call("Target.getTargets", {}, 8000).then(result => result.targetInfos)
   const targetSocket = async id => {
     const list = await (await fetch("http://127.0.0.1:" + parts[0] + "/json/list")).json()
