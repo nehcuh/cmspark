@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 import { useAgentStore } from "../store/agentStore"
 import type { SecurityConfirmationRequest } from "../types"
+import { composerFocusTarget, isVisibleFocusTarget } from "../navigation/focus-return"
 import { tokens, riskColorDark, riskLabel } from "../ui/tokens"
 import { canOfferThreadTrust, canOfferComputerSessionTrust } from "../utils/apps-utils"
 import { resolveStopTargetId } from "../utils/thread-busy"
@@ -46,6 +47,8 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
   const queue = state.pendingSecurityConfirmations
   const request = queue[0] as SecurityConfirmationRequest | undefined
   const denyBtnRef = useRef<HTMLButtonElement>(null)
+  const returnFocus = useRef<HTMLElement | null>(null)
+  const focusGeneration = useRef(0)
   const activeThreadId = state.activeThreadId
   const [enterpriseTrust, setEnterpriseTrust] = useState(false)
   /** P1 CORR-04: block double-submit while waiting for companion resolved */
@@ -125,11 +128,31 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
     [request, activeThreadId, dispatch, enterpriseTrust, respondingIds],
   )
 
-  // R2: focus deny (safe default) when queue head changes
+  // Focus deny while a request is up. The parent unmounts this bar with the
+  // queue, so the empty render never runs: restore from this effect's cleanup.
+  // A newer head increments the generation and the stale cleanup does not steal
+  // focus back. Mounting with an empty queue must not focus the composer.
   useEffect(() => {
     if (!request) return
-    const t = requestAnimationFrame(() => denyBtnRef.current?.focus())
-    return () => cancelAnimationFrame(t)
+    const generation = ++focusGeneration.current
+    const previous = document.activeElement
+    if (
+      previous instanceof HTMLElement &&
+      isVisibleFocusTarget(previous) &&
+      !previous.closest("[data-minimal-confirm]")
+    ) {
+      returnFocus.current = previous
+    }
+    const frame = requestAnimationFrame(() => denyBtnRef.current?.focus())
+    return () => {
+      cancelAnimationFrame(frame)
+      const saved = returnFocus.current
+      requestAnimationFrame(() => {
+        if (focusGeneration.current !== generation) return
+        const target = isVisibleFocusTarget(saved) ? saved : composerFocusTarget()
+        target?.focus()
+      })
+    }
   }, [request?.confirmation_id])
 
   // R2: Escape → deny current head
@@ -193,6 +216,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
           maxHeight: 56,
           overflow: "hidden",
         }}
+        data-minimal-confirm=""
         role="alertdialog"
         aria-label={`${label}确认 ${queueLen > 1 ? `1/${queueLen}` : ""}`}
         aria-modal="true"
@@ -312,6 +336,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
         fontSize: 11,
         fontFamily: tokens.font,
       }}
+      data-minimal-confirm=""
       role="alertdialog"
       aria-label={`${label}确认 ${queueLen > 1 ? `1/${queueLen}` : ""}`}
       aria-modal="true"
