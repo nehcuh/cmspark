@@ -176,3 +176,72 @@ test("plain text odt without pictures carries no image metadata", async () => {
   assert.equal(result.warning, undefined)
   assert.equal(result.requiresVision, undefined)
 })
+
+test("unreferenced ODF resources are not extracted, counted or warned about", async () => {
+  const result = await parsed(odt(`<text:p>REF_ONLY_MARKER</text:p>${imageFrame("Pictures/pic.png")}`, {
+    "Pictures/pic.png": makePng(31),
+    "Pictures/ghost.png": makePng(37),
+    "Pictures/ghost.emf": Buffer.alloc(3072, 1),
+  }), "refs.odt")
+  assert.match(result.text, /REF_ONLY_MARKER/)
+  assert.deepEqual(result.embeddedImages?.map(image => image.title), ["pic.png"])
+  assert.match(result.warning || "", /1 张内嵌图片/)
+  assert.doesNotMatch(result.warning || "", /暂不支持提取/)
+})
+
+test("whole-archive budget still refuses an unreferenced oversized picture", async () => {
+  const result = await parseFile(odt("<text:p>TEXT</text:p>", { "Pictures/big.png": Buffer.alloc(9 * 1024 * 1024, 3) }), "big-unreferenced.odt", "application/octet-stream")
+  assert.equal(result.success, false)
+  assert.match((result as { error: string }).error, /内嵌图片超过解析预算/)
+})
+
+test("normal odt keeps all body text when the last paragraph is a horizontal rule", async () => {
+  const result = await parsed(odt("<text:p>普通正文第一段</text:p><text:p>第二段内容</text:p><text:p>---</text:p>"), "rule.odt")
+  assert.match(result.text, /普通正文第一段/)
+  assert.match(result.text, /第二段内容/)
+  assert.match(result.text, /---/)
+  assert.equal(result.requiresVision, undefined)
+  assert.equal(result.warning, undefined)
+})
+
+test("ods with only a cell image is requiresVision; real cells and 0 stay readable", async () => {
+  const only = await parsed(ods(`<table:table-cell>${imageFrame("Pictures/chart.png")}</table:table-cell>`, { "Pictures/chart.png": makePng(41) }), "cell-image.ods")
+  assert.equal(only.requiresVision, true)
+  assert.equal(only.embeddedImages?.length, 1)
+  const values = await parsed(ods('<table:table-cell office:value-type="float" office:value="0"><text:p>0</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="-7.5"><text:p>-7.5</text:p></table:table-cell><table:table-cell><text:p>ODS_VALUES</text:p></table:table-cell>'), "values.ods")
+  assert.equal(values.requiresVision, undefined)
+  assert.match(values.text, /0/)
+  assert.match(values.text, /-7\.5/)
+  assert.match(values.text, /ODS_VALUES/)
+})
+
+test("pptx audio in the media directory is not counted as an illustration", async () => {
+  const zip = new AdmZip(undefined, { noSort: true })
+  const parts: Record<string, Buffer> = {
+    "[Content_Types].xml": Buffer.from('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="wav" ContentType="audio/wav"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>'),
+    "_rels/.rels": Buffer.from('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>'),
+    "ppt/presentation.xml": Buffer.from('<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldIdLst><p:sldId id="256"/></p:sldIdLst></p:presentation>'),
+    "ppt/slides/slide1.xml": Buffer.from('<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>PPTX_AUDIO_MARKER 幻灯片正文</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'),
+    "ppt/media/media1.wav": Buffer.concat([Buffer.from("RIFF", "latin1"), Buffer.alloc(4), Buffer.from("WAVE", "latin1"), Buffer.alloc(3000, 1)]),
+    "ppt/media/media2.mp3": Buffer.alloc(3000, 2),
+  }
+  for (const [name, value] of Object.entries(parts)) zip.addFile(name, value)
+  const result = await parsed(zip.toBuffer(), "audio.pptx")
+  assert.match(result.text, /PPTX_AUDIO_MARKER/)
+  assert.equal(result.embeddedImages, undefined)
+  assert.equal(result.warning, undefined)
+})
+
+test("extensionless svg is identified, and text docs learn its vision scope", async () => {
+  const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><!-- ${"x".repeat(3000)} --></svg>`)
+  const result = await parsed(odt(`<text:p>SVG_SNIFF_MARKER</text:p>${imageFrame("Pictures/vector")}`, { "Pictures/vector": svg }), "svg-sniff.odt")
+  assert.equal(result.embeddedImages?.[0]?.format, "svg")
+  assert.match(result.warning || "", /不支持视觉分析的插图（SVG\/BMP\/TIFF）/)
+})
+
+test("image-only odt with only non-vision formats fails with explicit feedback", async () => {
+  const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><!-- ${"x".repeat(3000)} --></svg>`)
+  const result = await parseFile(odt(`<text:p/>${imageFrame("Pictures/vector.svg")}`, { "Pictures/vector.svg": svg }), "svg-only.odt", "application/octet-stream")
+  assert.equal(result.success, false)
+  assert.match((result as { error: string }).error, /插图格式（SVG\/BMP\/TIFF）不支持视觉分析/)
+})

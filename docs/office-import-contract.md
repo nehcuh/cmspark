@@ -40,7 +40,9 @@ DOCX 中取消编号的段落可能带 `numId=0`、`ilvl=-1`。生成 Markdown �
 
 ## 内嵌插图提取
 
-OOXML 从 `word/media/`、`ppt/media/`、`xl/media/` 提取插图；ODT/ODS 从 `Pictures/` 提取，ODP 经转换后按 PPTX 处理。两条路径共用同一套格式集合（png/jpg/jpeg/gif/bmp/tiff/webp/svg）、20 张数量上限、单张 8 MiB 与合计 16 MiB 预算、2 KiB 装饰图标跳过，以及「N 张内嵌图片」提示。ODF 生产者可能不写扩展名，`Pictures/` 下无扩展名条目按魔数识别为上述格式；识别不出（如 EMF/WMF）的插图计数并在 warning 中明示「未纳入图片分析」，正文为空且只剩不支持插图时明确报错，不再静默丢弃。officeparser 会在 Markdown 前加 YAML 元数据块；只有元数据没有正文（如纯图 ODT）按无正文处理，进入 `requiresVision` 或拒绝分支，元数据块本身仍保留在输出文本中。
+OOXML 从 `word/media/`、`ppt/media/`、`xl/media/` 提取插图；ODT/ODS 按 `content.xml` 中真实的 `draw:image` 引用从 `Pictures/` 提取，未引用的包内资源不提取、不计数、不产生格式警告，ODP 经转换后按 PPTX 处理。两条路径共用同一套格式集合（png/jpg/jpeg/gif/bmp/tiff/webp/svg）、20 张数量上限、单张 8 MiB 与合计 16 MiB 预算、2 KiB 装饰图标跳过，以及「N 张内嵌图片」提示；整个归档（含未引用资源）仍受既有解压与图片预算约束。ODF 生产者可能不写扩展名，被引用的无扩展名条目按魔数识别为上述格式；识别不出（如 EMF/WMF）的插图计数并在 warning 中明示「未纳入图片分析」，正文为空且只剩不支持插图时明确报错，不再静默丢弃。OOXML 媒体目录中的音视频（WAV/MP3/MP4 等扩展名及 RIFF/WAVE 魔数）不计作插图。视觉消费者仅接纳 PNG/JPEG/GIF/WebP：SVG/BMP/TIFF 插图会提取但提示「不支持视觉分析」，正文为空且只有这类插图时明确报错，不进入 `requiresVision`。
+
+`parseOfficeFile` 用 officeparser 的 AST 分别生成 Markdown（含 YAML 元数据块，输出文本不变）与纯文本（默认不含元数据）来判断是否有正文；元数据块、空表标记与图片引用不算正文，真实单元格文字、数字和 0 算正文，带数据的图表附件也算正文。纯图 ODT/ODS 因此进入 `requiresVision` 或明确拒绝分支，聊天入口在视觉关闭时拒绝，知识库沿用只收文字契约。
 
 ## ODF 计费与依赖耦合
 

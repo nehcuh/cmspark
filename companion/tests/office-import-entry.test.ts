@@ -586,7 +586,7 @@ function entryPng(seed: number): Buffer {
   ])
 }
 
-function entryOdt(inner: string, entries: Record<string, Buffer>): Buffer {
+function entryOdt(inner: string, entries: Record<string, Buffer> = {}): Buffer {
   const ns = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"'
   const archive = new AdmZip(undefined, { noSort: true })
   const files: Record<string, Buffer> = {
@@ -648,4 +648,80 @@ test("synthetic ODT images reach chat; image-only ODT requires vision and succee
   assert.equal(accepted.type, "file.uploaded", JSON.stringify(accepted))
   const visionUser = svcVision.threadManager.getMessages(svcVision.thread.id).find(message => message.role === "user")
   assert.match(String(visionUser?.content), /ODT 插图正文：收入 678/)
+})
+
+function entryOds(cellXml: string, entries: Record<string, Buffer>): Buffer {
+  const ns = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"'
+  const archive = new AdmZip(undefined, { noSort: true })
+  const files: Record<string, Buffer> = {
+    mimetype: Buffer.from("application/vnd.oasis.opendocument.spreadsheet"),
+    "content.xml": Buffer.from(`<office:document-content ${ns} office:version="1.2"><office:body><office:spreadsheet><table:table table:name="Sheet"><table:table-row>${cellXml}</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`),
+    ...entries,
+  }
+  for (const [name, value] of Object.entries(files)) {
+    archive.addFile(name, value)
+    if (name === "mimetype") archive.getEntry(name)!.header.method = 0
+  }
+  return archive.toBuffer()
+}
+
+test("unreferenced ODF pictures never reach vision; trailing-rule ODT and cell-only ODS behave at both entries", async () => {
+  router.__testSetFileParseImpl()
+  saveUploadConfig(DEFAULT_UPLOAD_MIMES, true)
+  const visionCalls: string[] = []
+  completionImpl = async params => {
+    if (params.model === "entry-vision") {
+      visionCalls.push(JSON.stringify(params.messages))
+      return { choices: [{ message: { content: "ODT 引用图正文：指标 42" } }] }
+    }
+    if (params.stream) return (async function* () {
+      yield { choices: [{ index: 0, delta: { content: "已读取" }, finish_reason: null }] }
+      yield { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+    })()
+    return { choices: [{ message: { content: "文档" } }] }
+  }
+
+  const referenced = entryPng(31), ghost = entryPng(37)
+  const mixed = entryOdt(`<text:p>ENTRY_REF_MARKER</text:p>${entryImageFrame("Pictures/pic.png")}`, {
+    "Pictures/pic.png": referenced,
+    "Pictures/ghost.png": ghost,
+    "Pictures/ghost.emf": Buffer.alloc(3072, 1),
+  })
+  const svc = services()
+  const uploaded = await router.handleMessage({ type: "file.upload", thread_id: svc.thread.id, message: "读取", files: [{ name: "refs.odt", type: "application/octet-stream", content: mixed.toString("base64") }] }, svc, session())
+  assert.equal(uploaded.type, "file.uploaded", JSON.stringify(uploaded))
+  assert.equal(visionCalls.length, 1, "only the referenced picture may trigger a vision request")
+  assert.ok(visionCalls[0].includes(referenced.toString("base64")))
+  assert.ok(!visionCalls[0].includes(ghost.toString("base64")))
+  const user = svc.threadManager.getMessages(svc.thread.id).find(message => message.role === "user")
+  assert.match(String(user?.content), /ENTRY_REF_MARKER/)
+  assert.match(String(user?.content), /ODT 引用图正文：指标 42/)
+
+  const ruled = entryOdt("<text:p>普通正文第一段</text:p><text:p>第二段内容</text:p><text:p>---</text:p>")
+  const svcRule = services()
+  const uploadedRule = await router.handleMessage({ type: "file.upload", thread_id: svcRule.thread.id, message: "读取", files: [{ name: "rule.odt", type: "application/octet-stream", content: ruled.toString("base64") }] }, svcRule, session())
+  assert.equal(uploadedRule.type, "file.uploaded", JSON.stringify(uploadedRule))
+  const ruleUser = svcRule.threadManager.getMessages(svcRule.thread.id).find(message => message.role === "user")
+  assert.match(String(ruleUser?.content), /第二段内容/)
+  const ruleDisk = path.join(testHome, "rule.odt")
+  fs.writeFileSync(ruleDisk, ruled)
+  router.__testSetPickFileNative(async () => ({ path: ruleDisk }))
+  const previewRule = await router.handleMessage({ type: "knowledge.import_local_file", user_gesture: true, id: "kp-rule-odt" }, svcRule, session())
+  assert.equal(previewRule.type, "knowledge.preview", JSON.stringify(previewRule))
+  assert.match(String(previewRule.import_content), /第二段内容/)
+  assert.match(String(previewRule.import_content), /---/)
+
+  const cellOnly = entryOds(`<table:table-cell>${entryImageFrame("Pictures/chart.png")}</table:table-cell>`, { "Pictures/chart.png": entryPng(41) })
+  saveUploadConfig(DEFAULT_UPLOAD_MIMES, false)
+  const svcCells = services()
+  const rejected = await router.handleMessage({ type: "file.upload", thread_id: svcCells.thread.id, message: "读取", files: [{ name: "cells.ods", type: "application/octet-stream", content: cellOnly.toString("base64") }] }, svcCells, session())
+  assert.equal(rejected.type, "file.upload_error", JSON.stringify(rejected))
+  assert.match(String(rejected.error), /需要视觉分析/)
+  assert.equal(svcCells.threadManager.getMessages(svcCells.thread.id).filter(message => message.role === "user").length, 0)
+  const cellsDisk = path.join(testHome, "cells.ods")
+  fs.writeFileSync(cellsDisk, cellOnly)
+  router.__testSetPickFileNative(async () => ({ path: cellsDisk }))
+  const refused = await router.handleMessage({ type: "knowledge.import_local_file", user_gesture: true, id: "kp-cells-ods" }, svcCells, session())
+  assert.match(String(refused.preview), /知识库需要可提取的文字/)
+  assert.equal(refused.import_content, undefined)
 })
