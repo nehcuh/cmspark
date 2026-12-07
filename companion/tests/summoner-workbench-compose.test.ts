@@ -40,16 +40,15 @@ test("summoner ACL allows composition reads + overlay-safe writes; T3 mutates st
     "pack.list",
     "pack.apply",
     "mcp.list",
-    "mcp.toggle_server",
     "skill.list",
-    "skill.activate",
-    "skill.deactivate",
     "knowledge.list",
     "knowledge.set_active",
   ]) {
     assert.equal(assertSummonerAllowed("summoner", t).ok, true, t)
   }
-  for (const t of ["mcp.add", "knowledge.import", "knowledge.preview", "config.set", "skill.delete"]) {
+  for (const t of ["mcp.add", "knowledge.import", "knowledge.preview", "config.set", "skill.delete",
+    // #230 overlay-acl：管理动作只在可信侧栏
+    "mcp.toggle_server", "skill.activate", "skill.deactivate"]) {
     const r = assertSummonerAllowed("summoner", t)
     assert.equal(r.ok, false, t)
     assert.equal(r.error_code, "SUMMONER_ACL")
@@ -192,7 +191,8 @@ test("C-thin HTML compose endpoints stay off mcp.add/knowledge.import", () => {
   const web = fs.readFileSync(srcFile("summoner-web.ts"), "utf8")
   assert.doesNotMatch(web, /mcp\.toggle_server/)
   assert.match(web, /knowledge\.set_active/)
-  assert.match(web, /skill\.activate/)
+  assert.doesNotMatch(web, /skill\.activate/)
+  assert.doesNotMatch(web, /skill\.deactivate/)
   assert.match(web, /data-sec="packs"/)
   assert.match(web, /\/api\/packs/)
   assert.match(web, /\/api\/mcp/)
@@ -225,5 +225,6 @@ test("PR-C native overlay remains frozen; #477 web MCP is visible but read-only"
   assert.doesNotMatch(web, /data-sec="mcp"[^>]*\bhidden\b/)
   assert.match(web, /data-sec="threads"[^>]*aria-current="true"/)
   assert.equal(SUMMONER_WEB_DISPATCH_ALLOW.has("mcp.toggle_server"), false)
-  assert.ok(SUMMONER_WEB_DISPATCH_ALLOW.has("skill.activate"))
+  assert.equal(SUMMONER_WEB_DISPATCH_ALLOW.has("skill.activate"), false)
+  assert.equal(SUMMONER_WEB_DISPATCH_ALLOW.has("skill.deactivate"), false)
 })

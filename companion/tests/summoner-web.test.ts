@@ -1868,11 +1868,16 @@ test("win32 hide kills the saved overlay pid instead of ps; kill is fault-tolera
   assert.match(hide, /closeOverlayChrome/)
 })
 
-test("C-thin HTML skills toggle and knowledge attach are not activate-only / replace-all", () => {
+test("#230 overlay-acl：HTML 技能列表只读；知识挂载仍非 replace-all", () => {
   const src = fs.readFileSync(srcFile("summoner-web.ts"), "utf8")
-  assert.match(src, /skill_name:s\.name,on:!on/)
+  // 浮窗不再挂/摘技能：页面没有 toggle 调用，也不派发管理方法，只留侧栏指引。
+  assert.doesNotMatch(src, /skill_name:s\.name,on:!on/)
+  assert.doesNotMatch(src, /skill\.activate/)
+  assert.doesNotMatch(src, /skill\.deactivate/)
+  assert.match(src, /在侧栏输入 \/技能名/)
+  assert.match(src, /skills toggle is not available on overlay/)
+  // 知识挂载语义不变：逐项增删，不是整表替换。
   assert.match(src, /ids:next/)
-  assert.doesNotMatch(src, /skill_name:s\.name,on:true/)
   assert.doesNotMatch(src, /ids:\[id\]/)
 })
 

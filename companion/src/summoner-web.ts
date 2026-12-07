@@ -92,8 +92,6 @@ export const SUMMONER_WEB_DISPATCH_ALLOW = new Set([
   "pack.list",
   "pack.apply",
   "skill.list",
-  "skill.activate",
-  "skill.deactivate",
   "knowledge.list",
   "knowledge.set_active",
   "file.upload",
@@ -1001,19 +999,10 @@ async function handleRequest(
       return
     }
 
-    if (pathOnly === "/api/skills/toggle" && req.method === "POST") {
-      const body = JSON.parse(await readBody(req, JSON_BODY_MAX))
-      const thread_id = typeof body.thread_id === "string" ? body.thread_id : ""
-      const skill_name = typeof body.skill_name === "string" ? body.skill_name : ""
-      const on = body.on !== false
-      if (!thread_id || !skill_name) {
-        jsonResponse(res, { type: "error", error: "thread_id and skill_name required" }, 400)
-        return
-      }
-      jsonResponse(
-        res,
-        await dispatchAllowed(on ? "skill.activate" : "skill.deactivate", { thread_id, skill_name }),
-      )
+    // #230 overlay-acl：挂/摘技能是管理动作，只在可信侧栏做。浮窗保留只读列表，
+    // 用户显式输入 /技能名 仍走正常诚实门（chat.create），不受这里影响。
+    if (pathOnly === "/api/skills/toggle") {
+      jsonResponse(res, { type: "error", error: "skills toggle is not available on overlay" }, 404)
       return
     }
 
@@ -3101,17 +3090,19 @@ try{
     if(name==="skills"){
       return Promise.all([api("/api/skills"), threadId?api("/api/thread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:threadId})}):Promise.resolve({})]).then(function(pair){
         var ids=pair[1].active_skill_ids||[];
+        // #230 overlay-acl：只读列表 + 侧栏入口说明；不再提供挂/摘按钮。
+        var hint=document.createElement("div");
+        hint.className="row";
+        hint.style.cursor="default";
+        hint.innerHTML="<small>在侧栏输入 /技能名 启用或停用</small>";
+        box.appendChild(hint);
         (pair[0].skills||[]).forEach(function(s){
           var on=ids.indexOf(s.name)>=0;
-          var b=document.createElement("button");
-          b.className="row";
-          b.innerHTML="<strong>"+esc(s.title||s.name)+"</strong><small>"+(on?"已用于本对话":"未用")+"</small>";
-          b.onclick=function(){
-            if(threadId!==ownerThread){loadCompose(name);return}
-            if(!threadId){setStatus("没有当前对话");return}
-            api("/api/skills/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:threadId,skill_name:s.name,on:!on})}).then(function(d){if(d.error||d.type==="error") throw new Error(d.error||"保存失败");loadCompose("skills")}).catch(function(e){setStatus(String(e&&e.message||e))});
-          };
-          box.appendChild(b);
+          var row=document.createElement("div");
+          row.className="row";
+          row.style.cursor="default";
+          row.innerHTML="<strong>"+esc(s.title||s.name)+"</strong><small>"+(on?"已用于本对话":"未用")+"</small>";
+          box.appendChild(row);
         });
       }).catch(function(e){setStatus(String(e&&e.message||e))}).then(markEmpty);
     }
