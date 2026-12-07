@@ -2706,7 +2706,7 @@ for (const channel of ["revoke", "hotkey"] as const) test(`${channel} during loc
   const events: import("../src/computer/preview").ComputerTaskEvent[] = []
   let hotkey = false
   const deps = makeDeps({ abortCheck: () => { if (!hotkey) return null; hotkey = false; return "hotkey" },
-    maximumDesktop: { current: () => active, allowsModel: () => false, signal: new AbortController().signal },
+    maximumDesktop: { current: () => active, allowsModel: () => false, signal: new AbortController().signal, auditRef: () => "fixture-ref" },
     onEvent: event => events.push(event) })
   deps.locator.ocr = async () => {
     if (channel === "hotkey") hotkey = true

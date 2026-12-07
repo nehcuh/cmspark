@@ -97,10 +97,16 @@ test("a formatted enterprise gate chat.error still exposes navigation after the 
   assert.equal(other.shellEnableNavigation, undefined)
 })
 
+function latestList(ui: { messages: Array<{ type?: string; id?: unknown }> }) {
+  const request = [...ui.messages].reverse().find(message => message?.type === "modules.list")
+  assert.equal(typeof request?.id, "string")
+  return { id: request!.id }
+}
+
 test("shell scene row follows provision and netsec keeps its power button", () => {
   // Enterprise no longer has a shell power switch, so this row cannot send modules.set_enabled for shell.
   const ui = packsPanel()
-  ui.deliver({ type: "modules.list", shell_provision: "community", modules: { shell: { available: true, enabled: false }, netsec: { available: true, enabled: false } } })
+  ui.deliver({ ...latestList(ui), type: "modules.list", shell_provision: "community", modules: { shell: { available: true, enabled: false }, netsec: { available: true, enabled: false } } })
   const view = ui.render()
   const shown = ui.rows(view).map((node: any) => textOf(node)).join("")
   assert.match(shown, /确认升档后可用/)
@@ -118,7 +124,7 @@ test("shell scene row follows provision and netsec keeps its power button", () =
   const refreshMessages = ui.messages.slice(beforeRefresh)
   assert.deepEqual(refreshMessages.map(message => message.type), ["modules.list"])
   assert.deepEqual(refreshMessages.filter(message => FORBIDDEN.includes(message.type)), [])
-  ui.deliver({ type: "modules.list", shell_provision: "provided", modules: { shell: { available: true, enabled: true }, netsec: { available: true, enabled: true } } })
+  ui.deliver({ ...latestList(ui), type: "modules.list", shell_provision: "provided", modules: { shell: { available: true, enabled: true }, netsec: { available: true, enabled: true } } })
   const providedView = ui.render()
   const provided = ui.rows(providedView).map((node: any) => textOf(node)).join("")
   assert.match(provided, /已由 enterprise 档提供/)
@@ -284,6 +290,7 @@ function packsPanel() {
         if (id === "../types") return {}
         if (id === "../ui/tokens") return load(path.join(root, "ui/tokens.ts"))
         if (id === "../packs-panel-logic") return load(path.join(root, "packs-panel-logic.ts"))
+        if (id === "../utils/modules-list-epoch") return load(path.join(root, "utils/modules-list-epoch.ts"))
         throw new Error(`unexpected ${id}`)
       },
       chrome: { runtime: {

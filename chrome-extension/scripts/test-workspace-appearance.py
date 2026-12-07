@@ -30,6 +30,21 @@ def message(role, key, content):
                 created_at="2026-11-27T10:00:00Z", content=content)
 
 
+def reject_returns_to_composer(page, field):
+    field.focus()
+    page.evaluate(
+        """request => window.dispatchUI({type:'ADD_SECURITY_CONFIRMATION', request})""",
+        {"confirmation_id": "focus-1", "tool_name": "evaluate", "dangerous_apis": [], "code_preview": "虚构确认"},
+    )
+    deny = page.get_by_role("button", name="拒绝", exact=True)
+    expect(deny).to_be_focused()
+    page.keyboard.press("Escape")
+    page.evaluate("() => window.dispatchUI({type:'REMOVE_SECURITY_CONFIRMATION', confirmationId:'focus-1'})")
+    expect(field).to_be_focused()
+    page.keyboard.press("Tab")
+    assert page.evaluate("() => document.activeElement?.getAttribute('aria-label')") != "复制"
+
+
 with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory:
     subprocess.run(["node", "scripts/render-workspace-fixture.cjs", directory], cwd=project, check=True)
     server = subprocess.Popen(["node", "scripts/personal-workspace-ui-fixture.cjs", directory],
@@ -65,13 +80,29 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             create_meeting("返回会议栏目时刷新")
             nav.get_by_role("button", name="会议", exact=True).click()
             expect(history).to_contain_text("返回会议栏目时刷新")
+            nav.get_by_role("button", name="对话", exact=True).click()
+            work_field = page.get_by_role("textbox", name="消息内容")
+            # Startup may keep the fixture thread or clear it. Drive both states.
+            page.evaluate("() => window.dispatchUI({type:'SET_ACTIVE_THREAD', threadId:null})")
+            expect(work_field).to_have_attribute("placeholder", "输入第一条消息…")
+            page.get_by_role("navigation", name="工作区").get_by_role("region", name="最近对话").get_by_role("button", name="发布 v2.8", exact=False).click()
+            expect(work_field).to_have_attribute("placeholder", "描述任务，或粘贴截图…")
+            reject_returns_to_composer(page, work_field)
+            page.get_by_role("navigation", name="工作区").get_by_role("button", name="设置", exact=True).click()
+            expect(page.get_by_role("dialog", name="设置")).to_be_visible()
+            page.get_by_role("button", name="关闭设置").click()
+            expect(page.get_by_role("navigation", name="工作区").get_by_role("button", name="设置", exact=True)).to_be_focused()
             page.goto(url.split("/tabs/")[0] + "/sidepanel.html")
             page.set_viewport_size({"width":390, "height":720})
             field = page.get_by_role("textbox", name="消息内容")
             expect(field).to_be_enabled()
+            page.evaluate("() => window.dispatchUI({type:'SET_ACTIVE_THREAD', threadId:null})")
+            expect(field).to_have_attribute("placeholder", "输入第一条消息…")
             page.get_by_role("button", name="打开工作区导航").click()
             page.get_by_role("region", name="最近对话").get_by_role("button", name="发布 v2.8", exact=False).click()
             expect(page.get_by_role("banner", name="状态栏")).to_have_attribute("data-active-thread-id", "demo-0")
+            expect(field).to_have_attribute("placeholder", "描述任务，或粘贴截图…")
+            page.evaluate("() => new Promise(resolve => setTimeout(resolve, 0))")
             messages = [
                 message("user","u","帮我梳理周五上线评审前的安排。"),
                 message("assistant","a","### 周五上线评审\n\n需要在会议前确认两件事。\n\n- 林宁在周四下班前汇总数据库变更。\n- 周航在评审前复核回滚步骤，并把结果发到项目群。"),
@@ -79,6 +110,7 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             update = "msgs=>window.dispatchUI({type:'SET_MESSAGES',messages:msgs})"
             page.evaluate(update, messages)
             expect(page.get_by_role("heading", name="周五上线评审")).to_be_visible()
+            reject_returns_to_composer(page, field)
             menu = page.get_by_role("button", name="更多工具与设置")
             menu.focus()
             page.keyboard.press("Enter")
@@ -88,11 +120,16 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             expect(page.get_by_role("menuitem", name="提取技能")).to_be_focused()
             page.keyboard.press("Escape")
             expect(menu).to_be_focused()
+            page.get_by_role("button", name="打开工作区导航").click()
+            page.get_by_role("navigation", name="工作区").get_by_role("button", name="设置", exact=True).click()
+            expect(page.get_by_role("dialog", name="设置")).to_be_visible()
+            page.get_by_role("button", name="关闭设置").click()
+            expect(page.get_by_role("button", name="打开工作区导航")).to_be_focused()
             field.fill("再把时间和负责人列出来。")
             field.dispatch_event("keydown", {"key":"Enter", "isComposing":True})
             expect(field).to_have_value("再把时间和负责人列出来。")
             assert not page.evaluate("window.sent.some(m=>m.type==='chat.create')")
-            for mode, background in [("light", "rgb(248, 248, 244)"), ("dark", "rgb(27, 33, 31)")]:
+            for mode, background in [("light", "rgb(246, 244, 255)"), ("dark", "rgb(25, 24, 33)")]:
                 page.emulate_media(color_scheme=mode, reduced_motion="reduce")
                 expect(page.locator(".cm-workspace")).to_have_css("background-color", background)
                 shot(page, "extension-chat-" + mode)

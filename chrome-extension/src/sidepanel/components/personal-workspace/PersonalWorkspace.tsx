@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { CONTEXT_PANEL_TABS, type ContextPanelId } from '../ContextPanelHost'
 import { datetimeInput, taskDatePatch, dueToday, formatTaskTime, requestActivity, taskComplete, type ActivityApp, type ActivityConfig, type ActivityReply, type PersonalTodo, type TaskEvidence, type TodoCandidate } from './activity-request'
 import type { ActivityBulkAction, ActivityBulkItem, ActivityBulkResult, ActivityController } from './useActivity'
-import { RecentActivitySources, recognitionLabel } from './RecentActivitySources'
+import { RecentActivitySources, pendingCandidateCount, recognitionLabel } from './RecentActivitySources'
 import { WindowScreenshotImport } from './WindowScreenshotImport'
 import { ScreenshotTodoEntry } from './ScreenshotTodoEntry'
 import { ChatScopeEditor } from './ChatScopeEditor'
@@ -22,6 +22,20 @@ export const WORKSPACE_DESTINATIONS: Array<{ id: Exclude<WorkspaceDestination, "
   { id: 'today', label: '今日' }, { id: 'todos', label: '待办' }, { id: 'chat', label: '对话' }, { id: 'meeting', label: '会议' }, { id: 'materials', label: '资料' }, { id: 'activity', label: '活动记录' },
 ]
 const reminderLabels: Record<PersonalTodo['reminder']['status'], string> = { none: '未设置提醒', scheduled: '已排程', attempting: '正在提交系统通知', submitted: '已提交系统通知（不代表已读）', failed: '提醒提交失败', unknown: '提醒结果未知，请核实' }
+type EvidenceInput = TaskEvidence | null | undefined
+function displayEvidence(evidence: EvidenceInput): TaskEvidence {
+  return {
+    action_quote: typeof evidence?.action_quote === 'string' ? evidence.action_quote : undefined,
+    context_quote: typeof evidence?.context_quote === 'string' ? evidence.context_quote : undefined,
+    deadline_text: typeof evidence?.deadline_text === 'string' ? evidence.deadline_text : undefined,
+    source_id: typeof evidence?.source_id === 'string' ? evidence.source_id : '',
+    app_id: typeof evidence?.app_id === 'string' ? evidence.app_id : '',
+    group: typeof evidence?.group === 'string' ? evidence.group : '',
+    sender: typeof evidence?.sender === 'string' ? evidence.sender : '',
+    message_time: typeof evidence?.message_time === 'string' ? evidence.message_time : '',
+    quote: typeof evidence?.quote === 'string' ? evidence.quote : '',
+  }
+}
 
 export function PersonalWorkspace({ destination, controller, connected, active, navigationOwner, navigate, openResource, actions, recent }: {
   actions?: ReactNode; recent?: ReactNode
@@ -88,7 +102,7 @@ function TodoPanel({ today, controller, connected, active, navigationOwner, navi
     } finally { if (runningBulk.current === run) runningBulk.current = null }
   }
   const candidates = snapshot!.candidates.filter(item => item.status === 'pending')
-  const sourceAppName = (evidence: TaskEvidence) => snapshot!.sources.find(source => source.id === evidence.source_id)?.app_name
+  const sourceAppName = (evidence: EvidenceInput) => evidence?.source_id ? snapshot!.sources.find(source => source.id === evidence.source_id)?.app_name : undefined
   const todos = snapshot!.todos.filter(item => {
     if (today && !dueToday(item)) return false
     if (!today && filter === 'open' && taskComplete(item)) return false
@@ -96,7 +110,7 @@ function TodoPanel({ today, controller, connected, active, navigationOwner, navi
     if (!today && filter === 'supervise' && (item.kind !== 'supervise' || taskComplete(item))) return false
     if (!today && filter === 'feedback' && item.feedback_status !== 'pending') return false
     if (!today && filter === 'done' && !taskComplete(item)) return false
-    return `${item.title} ${item.owner} ${item.tracker || ''} ${item.evidence.group} ${item.evidence.sender} ${item.feedback_to} ${sourceAppName(item.evidence) || ''} ${item.evidence.app_id}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
+    return `${item.title} ${item.owner} ${item.tracker || ''} ${item.evidence?.group || ''} ${item.evidence?.sender || ''} ${item.feedback_to} ${sourceAppName(item.evidence) || ''} ${item.evidence?.app_id || ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
   }).sort((a, b) => (a.due_at || '9999').localeCompare(b.due_at || '9999'))
   const selection = snapshot!.todos.find(item => item.id === selected) || candidates.find(item => item.id === selected)
   const [confirmDismiss, setConfirmDismiss] = useState<string | null>(null)
@@ -139,13 +153,13 @@ function TodoPanel({ today, controller, connected, active, navigationOwner, navi
         </section>}
         {listCandidates && <section className="cm-candidates-section" aria-label="待整理候选"><div className="cm-personal-section-title"><h2>从聊天中发现</h2><span className="cm-personal-count">{candidates.length} 项待确认</span></div>
           <p className="cm-personal-fieldnote" style={{ marginBottom: 14 }}>抽取可能误认责任人或时间；请核对原文后确认。不会自动变成待办或发出反馈。</p>
-          <div className="cm-personal-ledger">{candidates.filter(item => `${item.title} ${item.owner} ${item.tracker || ''} ${item.evidence.group} ${item.evidence.sender} ${sourceAppName(item.evidence) || ''} ${item.evidence.app_id}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(candidate => <div className="cm-personal-selectable" key={candidate.id}>{!today && <input type="checkbox" aria-label={`选择候选：${candidate.title}`} checked={bulkSelected.some(item => item.kind === 'candidate' && item.id === candidate.id)} disabled={!bulkEnabled || busy || bulkStale} onChange={() => toggleBulk('candidate', candidate)} />}<button type="button" className="cm-personal-row cm-personal-candidate" aria-current={selected === candidate.id ? 'true' : undefined} onClick={() => { setSelected(candidate.id); setConfirmDismiss(null) }}><span className="cm-personal-row-main"><span className="cm-personal-row-title">{candidate.title}</span><span className="cm-personal-source-line">{sourceLine(candidate.evidence, sourceAppName(candidate.evidence))}</span></span><span className="cm-personal-tag">核对并整理</span></button></div>)}</div>
+          <div className="cm-personal-ledger">{candidates.filter(item => `${item.title} ${item.owner} ${item.tracker || ''} ${item.evidence?.group || ''} ${item.evidence?.sender || ''} ${sourceAppName(item.evidence) || ''} ${item.evidence?.app_id || ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(candidate => <div className="cm-personal-selectable" key={candidate.id}>{!today && <input type="checkbox" aria-label={`选择候选：${candidate.title}`} checked={bulkSelected.some(item => item.kind === 'candidate' && item.id === candidate.id)} disabled={!bulkEnabled || busy || bulkStale} onChange={() => toggleBulk('candidate', candidate)} />}<button type="button" className="cm-personal-row cm-personal-candidate" aria-current={selected === candidate.id ? 'true' : undefined} onClick={() => { setSelected(candidate.id); setConfirmDismiss(null) }}><span className="cm-personal-row-main"><span className="cm-personal-row-title">{candidate.title}</span><span className="cm-personal-source-line">{sourceLine(candidate.evidence, sourceAppName(candidate.evidence))}</span></span><span className="cm-personal-tag">核对并整理</span></button></div>)}</div>
           {!candidates.length && <p className="cm-personal-fieldnote">暂无待整理内容。<button type="button" className="cm-p-link" onClick={() => navigate('activity')}>查看采集范围</button></p>}
         </section>}
       </div>
       {selection ? <div className="cm-personal-detail" id={today ? undefined : 'cm-todo-review'} key={selection.id}>
         <div className="cm-personal-detail-top"><span className="cm-personal-tag">{isCandidate ? '候选 · 需要你确认' : '个人事项'}</span><button className="cm-p-link" type="button" onClick={() => setSelected(null)}>返回列表</button></div>
-        <h2>{selection.title}</h2><SourceEvidence appName={sourceAppName(selection.evidence)} evidence={selection.evidence} connected={connected} sourceAvailable={snapshot!.sources.some(source => source.id === selection.evidence.source_id && !source.deleted)} />
+        <h2>{selection.title}</h2><SourceEvidence appName={sourceAppName(selection.evidence)} evidence={selection.evidence} connected={connected} sourceAvailable={!!selection.evidence?.source_id && snapshot!.sources.some(source => source.id === selection.evidence?.source_id && !source.deleted)} />
         <TaskEditor item={selection} busy={busy || !connected} onSave={async (task, revision) => {
           const saved = await mutate(isCandidate ? 'todo.confirm' : 'todo.update', isCandidate ? { candidate_id: selection.id, expected_revision: revision, task } : { todo_id: selection.id, expected_revision: revision, patch: task }, isCandidate ? '待办已确认并保存。' : '事项更改已保存。')
           if (saved) setSelected(null)
@@ -158,8 +172,9 @@ function TodoPanel({ today, controller, connected, active, navigationOwner, navi
   </>
 }
 
-function sourceLine(evidence: TaskEvidence, appName?: string): string { return [appName || evidence.app_id || '应用未识别', evidence.group || '群 / 对话未识别', evidence.sender || '提出人未识别'].join(' / ') }
-function SourceEvidence({ evidence, connected, onSource, sourceAvailable = true, appName, autoLoad = false, resultVersion }: { resultVersion?: string; evidence: TaskEvidence; appName?: string; connected: boolean; onSource?: (source: NonNullable<ActivityReply['source']>) => void; sourceAvailable?: boolean; autoLoad?: boolean }) {
+function sourceLine(input: EvidenceInput, appName?: string): string { const evidence = displayEvidence(input); return [appName || evidence.app_id || '应用未识别', evidence.group || '群 / 对话未识别', evidence.sender || '提出人未识别'].join(' / ') }
+function SourceEvidence({ evidence: input, connected, onSource, sourceAvailable = true, appName, autoLoad = false, resultVersion }: { resultVersion?: string; evidence: EvidenceInput; appName?: string; connected: boolean; onSource?: (source: NonNullable<ActivityReply['source']>) => void; sourceAvailable?: boolean; autoLoad?: boolean }) {
+  const evidence = displayEvidence(input)
   const [source, setSource] = useState<ActivityReply['source']>(), [error, setError] = useState(''), [loading, setLoading] = useState(false)
   const abort = useRef<AbortController | null>(null)
   const sourceId = evidence.source_id
@@ -175,11 +190,11 @@ function SourceEvidence({ evidence, connected, onSource, sourceAvailable = true,
     return () => abort.current?.abort()
   }, [load, sourceId, evidence.quote, sourceAvailable, connected, autoLoad, resultVersion])
   return <><p className="cm-personal-source-line">{sourceLine(evidence, appName || source?.app_name)}</p><dl><dt>消息时间</dt><dd>{evidence.message_time || '未识别，请核对原文'}</dd><dt>原始应用</dt><dd>{evidence.app_id || '未识别'}</dd></dl>
-    <blockquote>{evidence.quote || '没有引用文本，可核对保存的截图。'}</blockquote>
+    <blockquote>{evidence.quote || (sourceId ? '没有引用文本，可核对保存的截图。' : '这条旧记录没有来源标识或引用文本。')}</blockquote>
     {evidence.context_quote && <blockquote>相邻消息 · {evidence.context_quote}</blockquote>}
     {evidence.action_quote && <p className="cm-personal-fieldnote">行动原文 · {evidence.action_quote}</p>}
     {evidence.deadline_text && <p className="cm-personal-fieldnote">原文截止时间 · {evidence.deadline_text}（请核对日期）</p>}
-    <button type="button" className="cm-p-link" disabled={!connected || loading || !evidence.source_id || !sourceAvailable} onClick={() => void load()}>{!sourceAvailable ? '来源已清理' : loading ? '读取来源中…' : source ? '重新读取来源' : '查看原始截图'}</button>
+    <button type="button" className="cm-p-link" disabled={!connected || loading || !sourceId || !sourceAvailable} onClick={() => void load()}>{!sourceId ? '来源未知（旧记录）' : !sourceAvailable ? '来源已清理' : loading ? '读取来源中…' : source ? '重新读取来源' : '查看原始截图'}</button>
     {error && <p role="alert" className="cm-personal-fieldnote">{error}</p>}
     {sourceAvailable && source && <details open><summary className="cm-personal-source-line">{source.origin === 'manual_import' ? '导入于（原消息时间未知）' : '采集于'} {formatTaskTime(source.captured_at)} · {source.app_name || source.app_id}</summary>{source.image_data_url && /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(source.image_data_url) ? <img className="cm-personal-source-image" src={source.image_data_url} alt={`${source.app_name || '应用'}在${formatTaskTime(source.captured_at)}的来源截图`} /> : <p className="cm-personal-fieldnote">截图已清理或不可读取。</p>}<p className="cm-personal-fieldnote" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginTop: 10 }}>{source.ocr_text || '暂无识别文字'}</p></details>}
   </>
@@ -279,9 +294,9 @@ function ActivityPanel({ controller, connected }: { controller: ActivityControll
       <section className="cm-personal-config-section"><h2>保留与清理</h2><p className="cm-personal-fieldnote" style={{ margin: '12px 0' }}>来源最多保留 {config.retention_days} 天，容量上限 {config.max_storage_mb} MiB；清理截图与 OCR 后，已确认事项保留，引用原文也会移除。</p><p className="cm-personal-fieldnote">OCR 文本、来源信息和事项共享独立的 16 MiB 元数据上限；达到后会拒绝超额操作（QUOTA_EXCEEDED）。可先清理来源，再重试编辑或提醒，已确认事项会保留。</p>{deleteConfirm ? <div className="cm-personal-actions"><span className="cm-personal-fieldnote">删除全部截图、OCR 和未确认候选？此操作不可撤销。</span><button className="cm-p-button cm-p-danger" type="button" disabled={busy || !connected} onClick={async () => { if (await mutate('activity.delete', {}, '来源与未确认候选已清理；已确认事项保留。')) setDeleteConfirm(false) }}>确认清理来源</button><button className="cm-p-button" type="button" onClick={() => setDeleteConfirm(false)}>取消</button></div> : <button className="cm-p-button cm-p-danger" type="button" disabled={!connected || busy} onClick={() => setDeleteConfirm(true)}>清理全部来源</button>}</section>
     </div>
     <ImportScreenshot windowPicker={runtime.platform === 'win32' || runtime.platform === 'linux'} busy={busy || !connected} imageMode={imageMode} authorized={!!extractionAllowed} onImport={image_base64 => mutate('activity.import', { image_base64 }, imageMode ? extractionAllowed ? '截图抽取完成，请到待整理中核对候选。' : '截图已保存在本机。核对处理目标并授权后可抽取待办。' : '截图已在本机 OCR；未发送模型。请核对来源后整理待办，或单独点击抽取。')} />
-    <RecentActivitySources localRetryOnly={!extractionAllowed} sources={snapshot!.sources} visibleCount={visibleSources} onMore={() => setVisibleSources(count => count + 30)}
+    <RecentActivitySources localRetryOnly={!extractionAllowed} sources={snapshot!.sources} candidates={snapshot!.candidates} visibleCount={visibleSources} onMore={() => setVisibleSources(count => count + 30)}
       onAnalyze={connected && !busy && (extractionAllowed || !imageMode) ? id => { void mutate('activity.analyze', { source_id: id, queue_only: true }, '已提交识别，可在来源列表查看进度。') } : undefined} onSelect={id => { if (id === sourceId) { sourceDetail.current?.scrollIntoView?.({ block: 'nearest' }); return }; setSourceId(id); setLoadedSource(undefined); setManual(false) }} />
-    {source && <section className="cm-personal-detail" ref={sourceDetail} key={source.id} style={{ maxWidth: 900, marginTop: 20 }}><div className="cm-personal-detail-top"><h2>采集来源</h2><span>{recognitionLabel(source.recognition)}</span><button className="cm-p-link" type="button" onClick={() => setSourceId(null)}>关闭来源</button></div><SourceEvidence appName={source.app_name} connected={connected} onSource={setLoadedSource} autoLoad resultVersion={source.recognition && ('completed_at' in source.recognition ? source.recognition.completed_at : source.recognition.status === 'saved' ? source.recognition.reason : undefined)} evidence={{ source_id: source.id, app_id: source.app_id, group: '', sender: '', message_time: '', quote: '' }} />
+    {source && <section className="cm-personal-detail" ref={sourceDetail} key={source.id} style={{ maxWidth: 900, marginTop: 20 }}><div className="cm-personal-detail-top"><h2>采集来源</h2><span>{recognitionLabel(source.recognition, pendingCandidateCount(snapshot!.candidates, source.id))}</span><button className="cm-p-link" type="button" onClick={() => setSourceId(null)}>关闭来源</button></div><SourceEvidence appName={source.app_name} connected={connected} onSource={setLoadedSource} autoLoad resultVersion={source.recognition && ('completed_at' in source.recognition ? source.recognition.completed_at : source.recognition.status === 'saved' ? source.recognition.reason : undefined)} evidence={{ source_id: source.id, app_id: source.app_id, group: '', sender: '', message_time: '', quote: '' }} />
       <div className="cm-personal-actions" style={{ marginTop: 16 }}><button type="button" className="cm-p-button" disabled={busy || !connected || !loadedSource} onClick={() => setManual(value => !value)}>{manual ? '收起待办草稿' : '手动整理为待办'}</button><button type="button" className="cm-p-button" disabled={busy || !connected || !extractionAllowed} onClick={() => void mutate('activity.analyze', { source_id: source.id, queue_only: true }, '已提交识别，可在来源列表查看进度。')}>抽取待办</button></div>
       {!loadedSource && <p className="cm-personal-fieldnote">截图载入后即可手动整理。</p>}
       {!extractionAllowed && <p className="cm-personal-fieldnote">抽取前请在应用与隐私设置中核对模型和内容发送范围。</p>}

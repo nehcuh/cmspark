@@ -6,6 +6,8 @@ import { assertCoordinateAllowed } from "./policy"
 import { UNATTENDED_HARD_TTL_MS, isUnattendedArmed } from "./unattended-grant"
 import { modelRouteIdentity } from "../llm/recipient"
 import { isMainModelVisionReuseAllowed } from "../llm/vision-config"
+import { shortHash } from "../security/redact-rules"
+import { DESKTOP_IMAGE_RETENTION_DISCLOSURE } from "./image-retention-disclosure"
 
 function applicationIdentity(cfg: CompanionConfig, token: string): string | undefined {
   try {
@@ -64,7 +66,10 @@ export function reviewDesktopMaximum(peer: object, cfg = getConfig()) {
   const offer = { ...snapshot(cfg), id: randomUUID(), until: Date.now() + 300000 }
   offers.set(peer, offer)
   return { type: "computer.maximum.reviewed", review_id: offer.id, apps: offer.apps.map(({ token, name }) => ({ token, name })),
-    receiver: offer.receiver }
+    receiver: offer.receiver,
+    // #364: the image checkbox must carry the same retention disclosure as a
+    // per-frame confirmation. Server-side SoT; the panel renders it verbatim.
+    retention_disclosure: DESKTOP_IMAGE_RETENTION_DISCLOSURE }
 }
 
 export function armDesktopMaximum(peer: object, input: Record<string, unknown>, cfg = getConfig(), onEnded?: () => void) {
@@ -101,6 +106,11 @@ export interface DesktopMaximumPermit {
   current(): boolean
   allowsModel(model: LlmConfig): boolean
   signal: AbortSignal
+  /**
+   * #364: correlation reference for the send audit. Hashed review id — it can
+   * neither re-arm the grant nor answer a confirmation.
+   */
+  auditRef(): string
 }
 
 export function desktopMaximumPermit(peer: object, token: string, ownerCurrent: () => boolean,
@@ -112,7 +122,7 @@ export function desktopMaximumPermit(peer: object, token: string, ownerCurrent: 
   if (!app || !signal) return
   const current = () => live() === grant && !signal.aborted && ownerCurrent() && applicationIdentity(configuration(), token) === app.identity
   if (!current()) return
-  return { current, signal, allowsModel(model) {
+  return { current, signal, auditRef: () => shortHash(grant.offer.id), allowsModel(model) {
     const cfg = configuration()
     return current() && grant.images && !!receiver(cfg) && modelRouteIdentity(cfg.llm) === grant.offer.route &&
       modelRouteIdentity(model) === grant.offer.route

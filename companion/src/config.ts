@@ -208,11 +208,10 @@ export interface VoiceConfig {
    */
   modelDownloadEndpoint?: string
   /**
-   * A2 auto-correct 暂存：get_state/set_engine 把未就绪的 localModelId 改成
-   * 已就绪模型时，配置中的原值暂存于此；该模型一旦 ready 即恢复并
-   * 清除（maybeAutoActivateModel / get_state 自愈）。用户显式 set_active 或
-   * 删除被暂存的模型时清除。注意：load 后出厂默认 "medium" 与显式选择不可
-   * 区分，默认值也可能被暂存——其恢复效果即回到推荐模型，无害。
+   * Older builds wrote the previous localModelId here when they replaced it.
+   * get_state, download completion, and set_engine no longer write it back
+   * (#884). set_active clears it, as does deleting this model. It is not
+   * consent to replace small, medium, or large-v3-turbo.
    */
   localModelAutoCorrectedFrom?: "small" | "medium" | "large-v3-turbo"
   /** #258 postprocess (all default off). */

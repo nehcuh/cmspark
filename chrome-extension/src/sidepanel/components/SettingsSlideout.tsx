@@ -20,6 +20,7 @@ type LocalSettingsDraft = Partial<Pick<AgentState, LocalSettingKey>>
 type ComputerDraft = { pythonMode?: "isolated" | "system"; downloadSource?: "auto" | "modelscope" | "hf-mirror" | "huggingface"; variant?: QwenVlVariant }
 type FooterControl = { dirty: boolean; busy: boolean; save: (known?: ModelCenterState) => void | Promise<boolean | ModelCenterState>; error?: string }
 import { Modal } from "./ui/Modal"
+import { isVisibleFocusTarget, restoreFocusReturn } from "../navigation/focus-return"
 import { connectionLabel, tokens } from "../ui/tokens"
 import { effortLevels, modelSpec, modelSuggestions, reasoningWireEffort, type ReasoningEffort } from "../utils/reasoning-effort"
 import { CHAT_OUTPUT_LIMIT_MAX, calculateChatOutputBudget, effectiveContextWindow, isChatOutputLimit } from "../utils/chat-output-policy"
@@ -478,6 +479,21 @@ export function SettingsSlideout() {
     dispatch({ type: "CLEAR_SETTINGS_FOCUS" })
   }, [settingsInteractive, state.settingsFocusSection, dispatch, selectSettingsPage])
 
+  const settingsWasOpen = useRef(false)
+  useEffect(() => {
+    const open = state.settingsOpen
+    const wasOpen = settingsWasOpen.current
+    settingsWasOpen.current = open
+    if (!wasOpen || open) return
+    const frame = requestAnimationFrame(() => {
+      if (restoreFocusReturn()) return
+      if (document.activeElement !== document.body && document.activeElement !== document.documentElement) return
+      const toggle = document.querySelector<HTMLElement>(".cm-navigation-toggle")
+      if (isVisibleFocusTarget(toggle)) toggle.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [state.settingsOpen])
+
   /**
    * Text / voice commands for configuring this extension (D2+ UX).
    * MUST stay above the settingsOpen early-return — React #310 if hooks run only when open.
@@ -896,9 +912,9 @@ export function SettingsSlideout() {
   }
 
   const modelState = state.voiceModel
-  const localReady = !!modelState && [modelState.localModelId, modelState.recommendedModelId].some(id => modelState.models[id]?.status === "ready")
+  const selectedModelReady = !!modelState?.localModelId && modelState.models[modelState.localModelId]?.status === "ready"
   const systemReady = state.voiceSystemState?.platform === "win32" && state.voiceSystemState?.helper?.ok === true && state.voiceSystemState?.systemSpeech?.available === true
-  const engineReady = engineSelection === "browser" || (engineSelection === "local" && localReady) ||
+  const engineReady = engineSelection === "browser" || (engineSelection === "local" && selectedModelReady) ||
     (engineSelection === "system" && systemReady) ||
     (engineSelection === "external" && externalPrivacyAck && modelState?.external?.keyConfigured === true && !externalHasEdits)
   const handleSaveEngine = (explicitEnable = false) => {
@@ -2380,10 +2396,8 @@ export function SettingsSlideout() {
                 voiceModel?.diarizeModel?.status === "downloading"
               const recommendedId: WhisperSettingsModelId = WHISPER_SETTINGS_MODEL_IDS.find(id => id === proposedId) ?? RECOMMENDED_WHISPER_MODEL_ID
               const activeId = voiceModel?.localModelId || recommendedId
-              const recEntry = voiceModel?.models?.[recommendedId]
-              const recReady = recEntry?.status === "ready"
               const activeReady = voiceModel?.models?.[activeId]?.status === "ready"
-              const canEnableLocal = recReady || activeReady
+              const canEnableLocal = activeReady
               const privacyEngine: "browser" | "local" | "system" =
                 engineDraft === "local" || committedLocal
                   ? "local"
@@ -2607,6 +2621,10 @@ export function SettingsSlideout() {
                       <span>
                         <span style={{ fontWeight: 500 }}>外部转写</span>
                         <span style={{ color: tokens.textMuted, fontSize: 12 }}> — 聊天语音发到你填写的地址，不用于会议</span>
+                        {/* #865: a saved external service stays named before its fields open. */}
+                        {externalView?.keyConfigured || committedExternal ? (
+                          <span style={{ display: "block", color: tokens.textMuted, fontSize: 12 }}>外部转写已配置</span>
+                        ) : null}
                       </span>
                     </label>
                     {engineDraft === "external" ? (
@@ -2972,8 +2990,8 @@ export function SettingsSlideout() {
                             disabled={enginePending || !canEnableLocal}
                             title={
                               canEnableLocal
-                                ? "将听写引擎切换为本机 Whisper（需已下载就绪模型）"
-                                : `请先下载推荐模型 ${recommendedId}（或任一就绪型号）后再启用`
+                                ? `将听写引擎切换为本机 Whisper，并继续使用当前型号 ${activeId}`
+                                : `当前型号 ${activeId} 尚未就绪。启用不会改成 small、medium 或 large-v3-turbo 里的其他型号。请对已就绪的型号点「设为活动」。`
                             }
                             onClick={() => handleSaveEngine(true)}
                           >
@@ -2983,7 +3001,7 @@ export function SettingsSlideout() {
                       </div>
                       {!committedLocal && !canEnableLocal && voiceModel && (
                         <div style={{ ...styles.helpText, marginTop: 4, color: tokens.warning }}>
-                          请先下载推荐型号 {recommendedId}（或就绪后启用）。选择「本机转写」仅为预览，不会立刻切换引擎。
+                          当前型号 {activeId} 尚未就绪。启用不会改成其他型号。请对已就绪的 small、medium 或 large-v3-turbo 点「设为活动」。选择「本机转写」仅为预览，不会立刻切换引擎。
                         </div>
                       )}
                     </div>

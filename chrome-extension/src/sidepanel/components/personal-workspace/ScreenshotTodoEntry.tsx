@@ -55,7 +55,7 @@ export function ScreenshotTodoEntry({ controller, connected, active, review, con
   }, [connected])
   const pip = typeof window === 'undefined' ? undefined : (window as Window & { documentPictureInPicture?: FloatingWindow }).documentPictureInPicture
   const source = snapshot?.sources.find(item => item.id === sourceId && !item.deleted)
-  const candidates = snapshot?.candidates.filter(item => item.status === 'pending' && item.evidence.source_id === sourceId) || []
+  const candidates = snapshot?.candidates.filter(item => item.status === 'pending' && item.evidence?.source_id === sourceId) || []
   const imageMode = (snapshot?.config.extraction_mode ?? 'ocr') !== 'ocr'
   const authorized = imageMode ? snapshot?.config.image_ai_enabled : snapshot?.config.ocr_ai_enabled
   const target = snapshot?.runtime.model_target_id
@@ -139,7 +139,7 @@ export function ScreenshotTodoEntry({ controller, connected, active, review, con
         <button type="button" className="cm-p-link" disabled={busy} onClick={() => setPreview('')}>丢弃截图</button>
       </div>}
       {!authorized && <button type="button" className="cm-p-link" onClick={configure}>前往活动记录授权待办识别</button>}
-      {source && <div><p role="status">{recognitionLabel(source.recognition)}</p>
+      {source && <div><p role="status">{recognitionLabel(source.recognition, candidates.length)}</p>
         {(source.recognition?.status === 'failed' || source.recognition?.status === 'saved') && <button type="button" className="cm-p-button" disabled={unavailable || !authorized} onClick={() => void mutate('activity.analyze', { source_id: source.id, queue_only: true }, '已重新提交识别。')}>重试识别</button>}
         {source.recognition?.status === 'complete' && candidates.map(candidate => <button className="cm-personal-row" type="button" key={candidate.id} onClick={() => review(candidate.id)}>{candidate.title} · 核对草稿</button>)}
         {manual(source.id)}

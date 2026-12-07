@@ -136,15 +136,15 @@ export class ActivityStore {
       const sourceById = new Map(s.sources.map(row => [row.id, row]))
       const savedSource = sourceById.get(source.id)!
       if (completion && savedSource.origin === 'manual_import' && savedSource.last_completed_target !== completion.target) {
-        s.candidates = s.candidates.filter(row => row.evidence.source_id !== source.id || row.status !== 'pending')
+        s.candidates = s.candidates.filter(row => row.evidence?.source_id !== source.id || row.status !== 'pending')
       }
       const actions = new Set<string>(), titles = new Set<string>(), legacyTitles = new Set<string>()
-      function seen(row: Pick<TodoCandidate, 'title' | 'evidence'>): boolean {
-        const e = row.evidence, origin = sourceById.get(e.source_id)
-        const message = [e.app_id, origin?.binding_id, origin?.conversation_title || e.source_id,
-          e.sender, e.message_time, e.quote.replace(/\s+/g, '')]
+      function seen(row: Pick<TodoCandidate, 'title' | 'evidence'> & { id?: string }): boolean {
+        const e = row.evidence, origin = sourceById.get(e?.source_id)
+        const message = [e?.app_id, origin?.binding_id, origin?.conversation_title || e?.source_id || row.id || '',
+          e?.sender, e?.message_time, (e?.quote || '').replace(/\s+/g, '')]
         const title = JSON.stringify([...message, row.title.replace(/\s+/g, '')])
-        const action = e.action_quote && JSON.stringify([...message, e.action_quote.replace(/\s+/g, '')])
+        const action = e?.action_quote && JSON.stringify([...message, e.action_quote.replace(/\s+/g, '')])
         const duplicate = action ? actions.has(action) || legacyTitles.has(title) : titles.has(title)
         if (action) actions.add(action)
         else legacyTitles.add(title)
@@ -178,7 +178,7 @@ export class ActivityStore {
       title: String(patch.title).trim(), owner: String(patch.owner).trim(), due_at: patch.due_at === undefined ? this.candidateDeadline(candidate) : iso(patch.due_at), remind_at,
       tracker: typeof patch.tracker === 'string' ? patch.tracker.trim() : candidate.tracker || '',
       feedback_to: typeof patch.feedback_to === 'string' ? patch.feedback_to.trim() : candidate.feedback_to, feedback_required: feedback,
-      kind: patch.kind === 'supervise' ? 'supervise' : 'own', handling_status: 'open', feedback_status: feedback ? 'pending' : 'not_required', evidence: clone(candidate.evidence), reminder: { status: remind_at ? 'scheduled' : 'none' },
+      kind: patch.kind === 'supervise' ? 'supervise' : 'own', handling_status: 'open', feedback_status: feedback ? 'pending' : 'not_required', evidence: candidate.evidence == null ? candidate.evidence : clone(candidate.evidence), reminder: { status: remind_at ? 'scheduled' : 'none' },
     }
     this.mutate(s => { s.todos.unshift(todo); const c = s.candidates.find(c => c.id === id)!; c.status = 'confirmed'; c.todo_id = todo.id; c.revision++ })
     return clone(todo)
@@ -259,8 +259,8 @@ export class ActivityStore {
     // One atomic state update, even when all 2,000 retained sources expire together.
     this.mutate(s => {
       s.sources = s.sources.filter(source => !ids.has(source.id))
-      s.candidates = s.candidates.filter(c => !ids.has(c.evidence.source_id))
-      for (const t of s.todos) if (ids.has(t.evidence.source_id)) { delete t.evidence.action_quote; delete t.evidence.context_quote; delete t.evidence.deadline_text; t.evidence.quote = ''; t.evidence.group = ''; t.evidence.sender = ''; t.evidence.message_time = ''; t.revision++ }
+      s.candidates = s.candidates.filter(c => !ids.has(c.evidence?.source_id))
+      for (const t of s.todos) if (ids.has(t.evidence?.source_id)) { delete t.evidence.action_quote; delete t.evidence.context_quote; delete t.evidence.deadline_text; t.evidence.quote = ''; t.evidence.group = ''; t.evidence.sender = ''; t.evidence.message_time = ''; t.revision++ }
     })
     for (const sourceId of ids) fs.rmSync(this.imagePath(sourceId), { force: true })
   }

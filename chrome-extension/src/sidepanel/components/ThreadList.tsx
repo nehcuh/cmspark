@@ -12,6 +12,8 @@ import { mutateThreads } from "../utils/thread-mutations"
 import { IconHistory } from "../ui/icons"
 import { popupMenuStyles } from "../ui/popupMenuStyles"
 import type { Thread } from "../types"
+import { projectCopy } from "../navigation/project-copy"
+import { PROJECT_FILTER_ALL, PROJECT_FILTER_OUTSIDE, threadMatchesProjectFilter } from "../navigation/project-list-model"
 import {
   batchNeedsForceExtract,
   buildTagIndex,
@@ -158,6 +160,7 @@ export function ThreadList({ onSelectHistory }: { onSelectHistory?: () => void }
   }, [state.pendingSecurityConfirmations.length])
   useEffect(() => { if (state.pendingSecurityConfirmations.length) setOpen(false) }, [state.pendingSecurityConfirmations.length])
   const [query, setQuery] = useState("")
+  const [projectFilter, setProjectFilter] = useState(PROJECT_FILTER_ALL)
   const [view, setView] = useState<ListView>("time")
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
@@ -426,8 +429,8 @@ export function ThreadList({ onSelectHistory }: { onSelectHistory?: () => void }
           activeThreadId,
           query,
         })
-    return filterThreadsByQuery(enumerated, query)
-  }, [threads, query, trashView, activeThreadId])
+    return filterThreadsByQuery(enumerated.filter(t => threadMatchesProjectFilter(t.project_id, projectFilter)), query)
+  }, [threads, query, trashView, activeThreadId, projectFilter])
 
   const aliasDupCount = useMemo(() => countAliases(filtered as Thread[]), [filtered])
   const kidCounts = useMemo(
@@ -1990,6 +1993,11 @@ export function ThreadList({ onSelectHistory }: { onSelectHistory?: () => void }
             )}
 
             <div style={styles.searchRow}>
+              <div className="cm-nav-project-filter" role="group" aria-label="对话的项目筛选">
+                <button type="button" aria-pressed={projectFilter === PROJECT_FILTER_ALL} onClick={() => setProjectFilter(PROJECT_FILTER_ALL)}>{projectCopy.filterAll}</button>
+                <button type="button" aria-pressed={projectFilter === PROJECT_FILTER_OUTSIDE} onClick={() => setProjectFilter(PROJECT_FILTER_OUTSIDE)}>{projectCopy.outside}</button>
+              </div>
+              {projectFilter === PROJECT_FILTER_OUTSIDE && <p role="status">{projectCopy.outsideOnly}</p>}
               <input
                 type="search"
                 value={query}

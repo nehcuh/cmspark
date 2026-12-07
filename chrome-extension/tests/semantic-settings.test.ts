@@ -539,3 +539,35 @@ test("actual settings keeps draft visible when a save outcome is unknown", () =>
     assert.equal(h.find(ui, n => n.type === "button" && n.props.className === "cm-settings-save").props.disabled, true)
   } finally { h.close() }
 })
+
+test("#865 the dictation engine page names a saved external service before its fields open", () => {
+  const external = { style: "deepseek", baseUrl: "", normalizedUrl: "https://asr.example.test/v1/audio/transcriptions", model: "whisper-1", limitNote: "deepseek-docs" }
+  const samples = [
+    { name: "saved and not enabled", sttEngine: "browser", keyConfigured: true, named: true, fieldsOpen: false },
+    { name: "enabled", sttEngine: "external", keyConfigured: true, named: true, fieldsOpen: true },
+    { name: "never saved", sttEngine: "browser", keyConfigured: false, named: false, fieldsOpen: false },
+  ]
+  for (const sample of samples) {
+    const h = settingsNavigationHarness()
+    try {
+      h.dispatch({ type: "SET_CONNECTION", state: "connected" })
+      h.dispatch({ type: "SET_VOICE_MODEL_STATE", modelState: {
+        sttEngine: sample.sttEngine, localModelId: "small", recommendedModelId: "small", models: {}, binary: { status: "not_found" },
+        diskBudgetMB: 4096, diskUsedMB: 0, external: { ...external, keyConfigured: sample.keyConfigured },
+      } })
+      h.assistant().onOpenSection("input-dictation-engine")
+      const ui = h.renderSlideout()
+      const page = h.find(ui, n => n.type?.name === "SettingsPage" && n.props?.id === "input-dictation-engine")
+      assert.equal(page.props.active, true, sample.name)
+      assert.equal(navigationText(page).includes("外部转写已配置"), sample.named, sample.name)
+      assert.equal(navigationText(page).includes("保存外部转写"), sample.fieldsOpen, sample.name)
+      const radio = h.find(page, n => n.type === "label" && navigationText(n).startsWith("外部转写"))
+      assert.equal(radio.props.children[0].props.type, "radio", "the radio stays the first child of its label")
+      assert.equal(navigationText(radio).includes("外部转写已配置"), sample.named, `${sample.name}: the line is read with the external radio`)
+      for (const id of ["model-chat", "input-dictation"]) {
+        assert.equal(navigationText(h.find(ui, n => n.type?.name === "SettingsPage" && n.props?.id === id)).includes("外部转写已配置"), false, id)
+      }
+      assert.equal(h.messages.filter(message => message.type.startsWith("voice.model.set")).length, 0, sample.name)
+    } finally { h.close() }
+  }
+})

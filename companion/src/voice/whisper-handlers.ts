@@ -7,12 +7,13 @@
 //   - set_engine local refuses with ZERO config write if no ready model
 //   - set_active only when probe status === ready
 //   - delete of active model while engine=local → force sttEngine browser
-//   - download completion auto-activates localModelId when configured active
-//     model is not ready (never touches sttEngine)
-//   - get_state auto-corrects a stale localModelId when engine=local and other
-//     ready models exist (priority: medium → small → large-v3-turbo); the
-//     user's explicit choice is stashed in localModelAutoCorrectedFrom and
-//     restored once that model becomes ready (never silently lost)
+//   - download completion does not write localModelId (#884). The file download
+//     is not consent to switch small, medium, or large-v3-turbo.
+//   - get_state does not write localModelId or localModelAutoCorrectedFrom.
+//     A ready or absent current model stays selected. An older stash is left
+//     recorded and is not written back.
+//   - set_engine local keeps the persisted model only when that exact id is
+//     ready. It does not restore a stash or pick another catalog id.
 //   - set_prefs persists autoFallbackToBrowser / modelDownloadEndpoint
 //     (endpoint fail-closed: valid https origin only)
 //
@@ -30,7 +31,6 @@ import {
 } from "./whisper-acceleration"
 import {
   isWhisperModelId,
-  RECOMMENDED_WHISPER_MODEL,
   type WhisperModelId,
 } from "./whisper-catalog"
 import {
@@ -198,82 +198,6 @@ function probeModel(
   return probe(modelId, deps.rootDir)
 }
 
-/** Active-model auto-selection priority (mirrors resolveSummonerSttModelId). */
-const AUTO_ACTIVE_PRIORITY: WhisperModelId[] = ["medium", "small", "large-v3-turbo"]
-
-/**
- * A1: after a model reaches ready, point localModelId at it when the configured
- * active model is not ready (or unset). Never touches sttEngine — engine stays
- * whatever the user committed (browser users keep browser until explicit enable).
- */
-function maybeAutoActivateModel(modelId: WhisperModelId, deps: VoiceModelHandlerDeps): void {
-  try {
-    const cfg = getConfig().voice
-    // A2 restore: a stashed explicit preference regains priority the moment
-    // it becomes ready (this download may be the stashed model itself).
-    const stashed = cfg?.localModelAutoCorrectedFrom
-    if (stashed && probeModel(deps, stashed).status === "ready") {
-      setVoiceFields({ localModelId: stashed, localModelAutoCorrectedFrom: undefined })
-      logger.info("voice.model.auto_correct_restored", { restored: stashed, trigger: modelId })
-      return
-    }
-    const activeId = cfg?.localModelId
-    const activeReady =
-      activeId != null &&
-      isWhisperModelId(activeId) &&
-      probeModel(deps, activeId).status === "ready"
-    if (activeReady) return
-    setVoiceFields({ localModelId: modelId })
-    logger.info("voice.model.auto_activated", { modelId, previous: activeId ?? null })
-  } catch (err) {
-    logger.warn("voice.model.auto_activate_failed", {
-      modelId,
-      error: err instanceof Error ? err.message : String(err),
-    })
-  }
-}
-
-/**
- * A2: engine=local but the configured active model is not ready while other
- * ready models exist → persist the correction (AUTO_ACTIVE_PRIORITY order).
- * Never touches sttEngine; no ready model → leave config untouched (gates/UI
- * surface model_missing). The configured localModelId is stashed in
- * localModelAutoCorrectedFrom so a later download restores it (see
- * maybeAutoActivateModel); an existing stash is never overwritten. Note: after
- * config load the factory default "medium" is indistinguishable from an
- * explicit choice, so a default may be stashed too — restoring it just returns
- * to the recommended model (harmless).
- * Self-heals: a stashed model that is ready again is restored here directly.
- */
-function autoCorrectActiveLocalModel(deps: VoiceModelHandlerDeps): void {
-  try {
-    const cfg = getConfig().voice
-    if (cfg?.sttEngine !== "local") return
-    const stashed = cfg.localModelAutoCorrectedFrom
-    if (stashed && probeModel(deps, stashed).status === "ready") {
-      setVoiceFields({ localModelId: stashed, localModelAutoCorrectedFrom: undefined })
-      logger.info("voice.model.get_state.auto_correct_restored", { restored: stashed })
-      return
-    }
-    const activeId = (cfg.localModelId ?? RECOMMENDED_WHISPER_MODEL) as WhisperModelId
-    if (probeModel(deps, activeId).status === "ready") return
-    const ready = readyList(deps)
-    if (ready.length === 0) return
-    const next = AUTO_ACTIVE_PRIORITY.find((id) => ready.includes(id)) ?? ready[0]!
-    const explicit = cfg.localModelId
-    setVoiceFields({
-      localModelId: next,
-      // Do not overwrite an existing stash — it holds the original choice.
-      ...(explicit && !stashed ? { localModelAutoCorrectedFrom: explicit } : {}),
-    })
-    logger.info("voice.model.get_state.auto_corrected_active", { from: activeId, to: next })
-  } catch (err) {
-    logger.warn("voice.model.get_state.auto_correct_failed", {
-      error: err instanceof Error ? err.message : String(err),
-    })
-  }
-}
-
 // --- background download ------------------------------------------------------
 
 function startBackgroundDownload(
@@ -310,9 +234,8 @@ function startBackgroundDownload(
       })
       logger.info("voice.model.download.completed", { modelId })
       lastDownloadErrorMem = null
-      // A1: auto-activate the just-downloaded model when the configured active
-      // model is not ready (does not touch sttEngine).
-      maybeAutoActivateModel(modelId, deps)
+      // #884: a completed download is the file only. It does not write
+      // localModelId for small, medium, or large-v3-turbo.
     } catch (err) {
       if (err instanceof WhisperDownloadError) {
         // Prefer human message (includes HTTP status); reason alone is opaque in UI
@@ -474,9 +397,7 @@ export async function handleVoiceModelMessage(
 
   switch (type) {
     case "voice.model.get_state": {
-      // A2: engine=local + active model not ready + other ready models →
-      // persist localModelId correction before assembling the payload.
-      autoCorrectActiveLocalModel(deps)
+      // #884: reading state never writes localModelId or the stash.
       const state = await statePayload(deps)
       return attachLastDownloadError(state)
     }
@@ -549,11 +470,9 @@ export async function handleVoiceModelMessage(
         })
       }
 
-      // Already ready → no-op success (idempotent)
+      // Already ready → no-op success (idempotent). Do not write localModelId.
       const probe = probeModel(deps, modelId)
       if (probe.status === "ready") {
-        // Same A1 rule as a fresh completion: this model is ready now.
-        maybeAutoActivateModel(modelId, deps)
         const state = await statePayload(deps)
         ctx.broadcast?.(state)
         return {
@@ -889,7 +808,9 @@ export async function handleVoiceModelMessage(
         })
       }
 
-      // engine === "local" — ZERO config write if no ready model
+      // engine === "local" — ZERO config write unless the persisted id is ready.
+      // #884: enable keeps small, medium, or large-v3-turbo only when that
+      // exact id probes ready. It does not restore a stash or pick another id.
       const ready = readyList(deps)
       if (ready.length === 0) {
         logger.warn("voice.model.set_engine.refused", { reason: "no-ready-model" })
@@ -898,70 +819,26 @@ export async function handleVoiceModelMessage(
         })
       }
 
-      const cfg = getConfig().voice
-      // Restore-first (same rule as maybeAutoActivateModel): if a stashed
-      // preference is ready now, enabling local returns to it directly —
-      // otherwise the first get_state after enabling would visibly switch
-      // models right after the user turned local on.
-      const stashedForEngine = cfg?.localModelAutoCorrectedFrom
-      if (
-        stashedForEngine &&
-        ready.includes(stashedForEngine) &&
-        probeModel(deps, stashedForEngine).status === "ready"
-      ) {
-        setVoiceFields({
-          sttEngine: "local",
-          localModelId: stashedForEngine,
-          localModelAutoCorrectedFrom: undefined,
-        })
-        logger.info("voice.model.set_engine", {
-          engine: "local",
-          localModelId: stashedForEngine,
-          restoredStash: true,
-        })
-        const state = await statePayload(deps)
-        ctx.broadcast?.(state)
-        return state
-      }
-      let activeId = (cfg?.localModelId ?? RECOMMENDED_WHISPER_MODEL) as WhisperModelId
-      // Overriding an explicitly configured model stashes it (same A2 rule as
-      // get_state auto-correct) so a later download can restore the choice.
-      let overrideFrom: WhisperModelId | undefined
-      if (!ready.includes(activeId)) {
-        if (cfg?.localModelId && isWhisperModelId(cfg.localModelId)) {
-          overrideFrom = cfg.localModelId
-        }
-        // Prefer recommended if ready; else first ready
-        if (ready.includes(RECOMMENDED_WHISPER_MODEL)) {
-          activeId = RECOMMENDED_WHISPER_MODEL
-        } else {
-          activeId = ready[0]!
-        }
-      }
-
-      // Second belt: active must probe ready (listReady is authoritative but re-check)
-      const probe = probeModel(deps, activeId)
-      if (probe.status !== "ready") {
+      const selected = getConfig().voice?.localModelId
+      if (!selected || !isWhisperModelId(selected) || probeModel(deps, selected).status !== "ready") {
+        const named = selected && isWhisperModelId(selected) ? selected : null
         logger.warn("voice.model.set_engine.refused", {
-          reason: "active-not-ready",
-          activeId,
-          status: probe.status,
+          reason: "selected-not-ready",
+          modelId: named ?? undefined,
         })
-        return modelError("活动模型未就绪——请先下载完成后再切换到本机转写。", {
-          code: "NO_READY_MODEL",
-          modelId: activeId,
-        })
+        return modelError(
+          named
+            ? `当前选择的型号 ${named} 尚未就绪。启用本机转写不会改成 small、medium 或 large-v3-turbo 里的其他型号。请先对已就绪的型号点「设为活动」。`
+            : "还没有已就绪的当前型号。启用本机转写不会自动选择 small、medium 或 large-v3-turbo。请先对已就绪的型号点「设为活动」。",
+          { code: "SELECTED_MODEL_NOT_READY", ...(named ? { modelId: named } : {}) },
+        )
       }
 
       setVoiceFields({
         sttEngine: "local",
-        localModelId: activeId,
-        // Do not overwrite an existing stash — it holds the original choice.
-        ...(overrideFrom && !cfg?.localModelAutoCorrectedFrom
-          ? { localModelAutoCorrectedFrom: overrideFrom }
-          : {}),
+        localModelId: selected,
       })
-      logger.info("voice.model.set_engine", { engine: "local", localModelId: activeId })
+      logger.info("voice.model.set_engine", { engine: "local", localModelId: selected })
       const state = await statePayload(deps)
       ctx.broadcast?.(state)
       return state

@@ -15,6 +15,9 @@ import { ProjectPanel } from "./ProjectPanel"
 import { ProjectNavigationRoot } from "./ProjectNavigationRoot"
 import { useNavigationStartup } from "../navigation/useNavigationStartup"
 import { residentMinWidth, type NavigationSurface } from "../navigation/navigation-mode"
+import { projectCopy } from "../navigation/project-copy"
+import { PROJECT_FILTER_ALL, PROJECT_FILTER_OUTSIDE, threadMatchesProjectFilter } from "../navigation/project-list-model"
+import { rememberFocusReturn } from "../navigation/focus-return"
 import { toolGroups } from "../navigation/tool-groups"
 import type { CapabilityLevel } from "../types"
 import { PersonalWorkspace, WORKSPACE_DESTINATIONS, type WorkspaceDestination } from "./personal-workspace/PersonalWorkspace"
@@ -249,7 +252,7 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
       {openingError && <p role="alert" className="cm-personal-fieldnote">{openingError}</p>}
       {!header && <nav className="cm-personal-mobile-nav" aria-label="工作中心页面">
         {WORKSPACE_DESTINATIONS.map(item => <button type="button" key={item.id} aria-current={visibleView === item.id ? "page" : undefined} onClick={() => navigate(item.id)}>{item.label}</button>)}
-        <button type="button" disabled={state.pendingSecurityConfirmations.length > 0 || !!state.computerTask && ["running", "paused"].includes(state.computerTask.status)} onClick={() => { navigate("chat"); dispatch({ type: "SET_SETTINGS_OPEN", open: true }) }}>设置</button>
+        <button type="button" disabled={state.pendingSecurityConfirmations.length > 0 || !!state.computerTask && ["running", "paused"].includes(state.computerTask.status)} onClick={event => { rememberFocusReturn(event.currentTarget, null); navigate("chat"); dispatch({ type: "SET_SETTINGS_OPEN", open: true }) }}>设置</button>
       </nav>}
       {screenCaptureActive && visibleView !== "recording" && <div className="cm-personal-banner" role="status"><span>正在仅画面录屏</span><button className="cm-p-link" type="button" onClick={() => navigate("recording")}>返回仅画面录屏</button></div>}
       {full && !["chat", "meeting", "transcribe"].includes(visibleView) && state.meetingCaptureActive && <div className="cm-personal-banner" role="status"><span>会议录制中</span><button className="cm-p-link" type="button" onClick={() => navigate("meeting")}>返回会议</button></div>}
@@ -296,7 +299,7 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
   const { state, dispatch } = useAgentStore()
   const { activePanel, openPanelForce, closePanel } = useContextPanelHost()
   const [query, setQuery] = useState("")
-  const [projectFilter, setProjectFilter] = useState("*")
+  const [projectFilter, setProjectFilter] = useState(PROJECT_FILTER_ALL)
   const [conversationsOpen, setConversationsOpen] = useState(true)
   const compact = !!onClose
   const conversationsId = useId()
@@ -306,7 +309,7 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     state.threads.filter(t => !t.trashed_at),
     { activeThreadId: state.activeThreadId, query },
   ).filter(t => {
-    if (projectFilter !== "*" && (t.project_id || "") !== projectFilter) return false
+    if (!threadMatchesProjectFilter(t.project_id, projectFilter)) return false
     if (!q) return true
     const parent = t.parent_thread_id ? threadsById.get(t.parent_thread_id) : undefined
     const hay = `${workerBelongTitle(t, parent)} ${t.id || ""} ${t.worker_role_label || ""}`.toLocaleLowerCase()
@@ -348,7 +351,12 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     }}>管理对话</button></div>
     <div id={conversationsId} className="cm-nav-conversation-body" hidden={!conversationsOpen}>
     {compact && search}
-    {projectFilter !== "*" && <button type="button" className="cm-nav-manage" onClick={() => setProjectFilter("*")}>显示全部项目的对话</button>}
+    <div className="cm-nav-project-filter" role="group" aria-label="最近对话的项目筛选">
+      <button type="button" aria-pressed={projectFilter === PROJECT_FILTER_ALL} onClick={() => setProjectFilter(PROJECT_FILTER_ALL)}>{projectCopy.filterAll}</button>
+      <button type="button" aria-pressed={projectFilter === PROJECT_FILTER_OUTSIDE} onClick={() => { setProjectFilter(PROJECT_FILTER_OUTSIDE); setConversationsOpen(true) }}>{projectCopy.outside}</button>
+    </div>
+    {projectFilter !== PROJECT_FILTER_ALL && projectFilter !== PROJECT_FILTER_OUTSIDE && <button type="button" className="cm-nav-manage" onClick={() => setProjectFilter(PROJECT_FILTER_ALL)}>显示全部项目的对话</button>}
+    {projectFilter === PROJECT_FILTER_OUTSIDE && <p className="cm-nav-empty" role="status">{projectCopy.outsideOnly}</p>}
     <div className="cm-nav-threads">
       {recent.map(thread => <button type="button" className="cm-nav-thread" key={thread.id} aria-current={thread.id === state.activeThreadId ? "page" : undefined}
         title={isFleetWorkerThread(thread) ? workerBelongTitle(thread, state.threads.find(p => p.id === thread.parent_thread_id)) : displayThreadTitle(thread)} onClick={() => {
@@ -360,6 +368,6 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     </section>
     {compact && resources}
     {sessionDetails}
-    <button type="button" className="cm-nav-item cm-nav-settings" onClick={() => { onView("chat"); closePanel(); dispatch({ type: "SET_SETTINGS_OPEN", open: true }); onNavigate() }}><IconSettings size={16} />设置</button>
+    <button type="button" className="cm-nav-item cm-nav-settings" onClick={event => { rememberFocusReturn(event.currentTarget, document.querySelector<HTMLElement>(".cm-navigation-toggle")); onView("chat"); closePanel(); dispatch({ type: "SET_SETTINGS_OPEN", open: true }); onNavigate() }}><IconSettings size={16} />设置</button>
   </nav>
 }
