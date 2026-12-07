@@ -26,7 +26,7 @@ import { classifyError } from "../security"
 import { toolChatErrorPayload } from "../ws/l1-actuator"
 import { logger } from "../logger"
 import { analyzeImage, formatVisionFallbackSubject, VisionRequestError } from "./vision-pipeline"
-import { isTransientLlmTransportError, isTimeoutFailure } from "./transport-error"
+import {isTransientLlmTransportError, isTimeoutFailure, isCancelFailure} from "./transport-error"
 import { decideSameToolFailure } from "./same-tool-guard"
 import { wrapUntrusted, truncateToolResultContent } from "./text-sanitize"
 import { ARCHIVED_TOOL_OUTCOMES_PREFIX } from "./history-notice"
@@ -2814,7 +2814,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         runStats.terminal = "error"
         return
       }
-      if (e.name === "AbortError" || signal?.aborted) {
+      // #939: cancel identity is name OR code (ABORT_ERR / ERR_CANCELED), across the
+      // cause chain. A code-only cancel must not be retried into circuit_breaker.
+      if (isCancelFailure(e) || signal?.aborted) {
         // Reasoning-only abort must hit disk (empty assistantContent used to skip).
         // Do not change drainThreadOnSupersede — this catch is the flush site.
         if (
@@ -3129,7 +3131,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     // 抛回原异常 ⇒ router catch / 上层调用方行为一字不变。
     if (!runStats.terminal) {
       // #939: a deadline / timeout keeps its own terminal; an abort stays a cancel.
-      runStats.terminal = runErr?.name === "AbortError" || signal?.aborted ? "aborted"
+      runStats.terminal = isCancelFailure(runErr) || signal?.aborted ? "aborted"
         : isTimeoutFailure(runErr) ? "timeout" : "error"
     }
     throw runErr
@@ -3215,7 +3217,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       try {
         const current = threadManager.get(threadId)
         if (current?.last_run_execution_id === executionId && current.last_run_settled_execution_id !== executionId) {
-          if (!runStats.terminal) runStats.terminal = entryErr?.name === "AbortError" || signal?.aborted ? "aborted"
+          if (!runStats.terminal) runStats.terminal = isCancelFailure(entryErr) || signal?.aborted ? "aborted"
             : isTimeoutFailure(entryErr) ? "timeout" : "error"
           threadManager.update(threadId, {
             last_run_terminal: runStats.terminal ?? "error",

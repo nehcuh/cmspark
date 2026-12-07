@@ -7,7 +7,7 @@
 
 import test from "node:test"
 import assert from "node:assert/strict"
-import { isTimeoutFailure } from "../src/llm/transport-error"
+import { isCancelFailure, isTimeoutFailure } from "../src/llm/transport-error"
 
 const withCode = (message: string, code: string, name?: string) =>
   Object.assign(new Error(message), { code, ...(name ? { name } : {}) })
@@ -70,4 +70,45 @@ test("普通错误与循环引用不会误判", () => {
   const cyclic: Record<string, unknown> = { message: "boom" }
   cyclic.cause = cyclic
   assert.equal(isTimeoutFailure(cyclic), false)
+})
+
+test("文件操作文案里的 timeout / 超时 路径不是超时", () => {
+  // 独立复审的反例：没有结构化码时，路径里的 timeout 不得当成期限。
+  assert.equal(isTimeoutFailure(new Error("failed to read timeout.lock")), false)
+  assert.equal(isTimeoutFailure(new Error("failed to read /tmp/a timeout")), false)
+  assert.equal(isTimeoutFailure(new Error("failed to read C:timeout")), false)
+  assert.equal(isTimeoutFailure(new Error("failed to read /tmp/超时备份/config")), false)
+  assert.equal(isTimeoutFailure(new Error("cannot open '/var/lib/timeout/cache.json'")), false)
+  assert.equal(isTimeoutFailure(new Error("no such file or directory, open 'timeout.db'")), false)
+})
+
+test("仍是超时的说法（含 reason= / [timeout] / 中文相邻）", () => {
+  assert.equal(isTimeoutFailure(new Error("Request timed out.")), true)
+  assert.equal(isTimeoutFailure(new Error("operation timed out after 120000ms")), true)
+  assert.equal(isTimeoutFailure(new Error("[timeout] request failed")), true)
+  assert.equal(isTimeoutFailure(new Error("reason=timeout")), true)
+  assert.equal(isTimeoutFailure(new Error("请求timeout，请重试")), true)
+  assert.equal(isTimeoutFailure(new Error("模型请求超时")), true)
+  // 路径被剥掉后仍要认真正的期限说法。
+  assert.equal(isTimeoutFailure(new Error("upstream /v1/chat request timed out")), true)
+})
+
+test("取消身份统一：isCancelFailure 覆盖 name / code / cause 链", () => {
+  assert.equal(isCancelFailure(Object.assign(new Error("x"), { name: "AbortError" })), true)
+  assert.equal(isCancelFailure(Object.assign(new Error("x"), { code: "ABORT_ERR" })), true)
+  assert.equal(isCancelFailure(Object.assign(new Error("x"), { code: "ERR_CANCELED" })), true)
+  assert.equal(isCancelFailure(Object.assign(new Error("x"), { code: "abort_err" })), true)
+  assert.equal(isCancelFailure(Object.assign(new Error("outer"), {
+    cause: Object.assign(new Error("inner"), { code: "ABORT_ERR" }),
+  })), true)
+  // 超时、权限失败与普通错误都不是取消。
+  assert.equal(isCancelFailure(Object.assign(new Error("Request timed out."), { name: "APIConnectionTimeoutError" })), false)
+  assert.equal(isCancelFailure(Object.assign(new Error("denied"), { code: "EACCES" })), false)
+  assert.equal(isCancelFailure(new Error("Premature close")), false)
+  assert.equal(isCancelFailure(undefined), false)
+  const cyclic: Record<string, unknown> = { name: "Error" }
+  cyclic.cause = cyclic
+  assert.equal(isCancelFailure(cyclic), false, "cause 环不得死循环")
+  // 取消与超时判定共用同一身份：既是取消就不是超时。
+  assert.equal(isTimeoutFailure(Object.assign(new Error("timeout"), { code: "ABORT_ERR" })), false)
 })

@@ -207,3 +207,28 @@ test("timeout 不触发自动续跑（loop kernel 停在 paused 事件）", () =
   assert.equal(events[0].reason, "timeout")
   assert.equal(tm.get(thread.id)?.loop_state?.status, "active", "循环仍处于 armed 状态，等待用户显式续跑")
 })
+
+test("code-only 取消（ABORT_ERR / ERR_CANCELED）落 aborted，不得重试成 circuit_breaker", async () => {
+  for (const code of ["ABORT_ERR", "ERR_CANCELED"]) {
+    const { tm, thread } = fixture()
+    throwOnStream(Object.assign(new Error("The operation was aborted"), { code }))
+    const runStats = { toolCalls: 0, closingTurnToolCalls: 0, totalTokens: 0, terminal: null as string | null }
+    await assert.rejects(chatCreate(params(tm, thread.id, { runStats })))
+    assert.equal(runStats.terminal, "aborted", `${code} 必须按取消收口`)
+    assert.equal(tm.get(thread.id)?.last_run_terminal, "aborted")
+  }
+})
+
+test("文件操作文案含 timeout 的连续失败仍是 circuit_breaker，不得落 timeout", async () => {
+  for (const message of [
+    "failed to read timeout.lock",
+    "failed to read /tmp/超时备份/config",
+  ]) {
+    const { tm, thread } = fixture()
+    throwOnStream(new Error(message))
+    const runStats = { toolCalls: 0, closingTurnToolCalls: 0, totalTokens: 0, terminal: null as string | null }
+    await chatCreate(params(tm, thread.id, { runStats }))
+    assert.equal(runStats.terminal, "circuit_breaker", `${message} 不是期限`)
+    assert.equal(tm.get(thread.id)?.last_run_terminal, "circuit_breaker")
+  }
+})
