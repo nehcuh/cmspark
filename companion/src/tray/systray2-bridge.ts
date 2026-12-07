@@ -16,6 +16,67 @@ import {
 } from "./tray-adapter"
 import { ignoreBrokenPipe } from "./linux-service"
 
+type TrayHelper = {
+  exitCode: number | null
+  signalCode: NodeJS.Signals | null
+  once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown
+  off(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown
+}
+
+/**
+ * systray2's ready() resolves only after a `{type:"ready"}` line and rejects
+ * only on the spawn `error` event. A helper that exits before that line does
+ * neither, so the process can fall off the event loop with status 0 and never
+ * reach the readline fallback. Stop the watcher once ready resolves: a later
+ * crash still belongs to onExit.
+ */
+export function helperExitBeforeReady(
+  current: () => TrayHelper | null | undefined,
+): { promise: Promise<never>; stop: () => void } {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let helper: TrayHelper | null = null
+  let stopped = false
+  let rejectPromise: (error: Error) => void = () => {}
+  const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (stopped) return
+    stopped = true
+    rejectPromise(new Error(
+      `systray2 helper exited before ready (code ${code ?? "null"}, signal ${signal ?? "null"})`,
+    ))
+  }
+  const watch = () => {
+    if (stopped) return
+    const child = current()
+    if (!child) {
+      // Keep the loop alive until the helper exists. An unref'd poll lets Node
+      // exit 0 in the gap before the child is observable, which is the bug.
+      timer = setTimeout(watch, 15)
+      return
+    }
+    helper = child
+    if (child.exitCode !== null || child.signalCode !== null) {
+      onExit(child.exitCode, child.signalCode)
+      return
+    }
+    child.once("exit", onExit)
+  }
+  const promise = new Promise<never>((_, reject) => {
+    rejectPromise = reject
+    watch()
+  })
+  return {
+    promise,
+    stop() {
+      stopped = true
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      helper?.off("exit", onExit)
+    },
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Icon loading (base64 for systray2) — ICO → PNG → inline fallback
 // ---------------------------------------------------------------------------
@@ -91,7 +152,12 @@ export class SysTray2Adapter implements UnifiedTray {
     const menu = this.buildMenu()
 
     const instance = new Tray({ menu, debug: !!process.env.CMSPARK_DEBUG, copyDir: process.platform !== "linux" })
-    await instance.ready()
+    const early = helperExitBeforeReady(() => instance._process)
+    try {
+      await Promise.race([instance.ready(), early.promise])
+    } finally {
+      early.stop()
+    }
     ignoreBrokenPipe(instance._process?.stdin)
     console.log("[tray] Started with systray2 backend")
     console.log("[tray] Platform:", process.platform, "Arch:", process.arch)
