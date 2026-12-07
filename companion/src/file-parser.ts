@@ -4,12 +4,13 @@ import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
 import AdmZip from "adm-zip"
-import type { SupportedFileType } from "officeparser"
+import { DOMParser, XMLSerializer } from "@xmldom/xmldom"
+import type { GeneratorConfig, SupportedFileType } from "officeparser"
 import { logger } from "./logger"
 import { CONVERTED_EXTENSIONS, DOCUMENT_MIMES, OFFICE_MIMES, documentExtension, resolveDocumentMime, unsupportedWpsError } from "./file-formats"
 import { isWpsWithWordDocContent, padWordDocFinalSector } from "./wps-doc"
 import { convertOfficeDocument, OFFICE_OUTPUT_MAX_BYTES, OFFICE_ARCHIVE_MAX_BYTES, OFFICE_IMAGE_MAX_BYTES, OFFICE_IMAGES_MAX_BYTES } from "./office-runtime"
-import { validateOdfExpansion } from "./odf-expansion"
+import { odsImplicitValue, validateOdfExpansion } from "./odf-expansion"
 
 export interface EmbeddedImage {
   base64: string
@@ -47,6 +48,10 @@ const MAX_EMBEDDED_IMAGES = 20
 
 const IMAGE_FORMATS = new Set(["png", "jpg", "jpeg", "gif", "bmp", "tiff", "webp", "svg"])
 const MIN_IMAGE_SIZE = 2048 // skip decorative icons < 2KB
+const TABLE_NS = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+const TEXT_NS = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+const DRAW_NS = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+const XLINK_NS = "http://www.w3.org/1999/xlink"
 
 function getExtension(filename: string): string {
   return documentExtension(filename)
@@ -70,33 +75,129 @@ function isOfficeFormat(mimeType: string): boolean {
   return OFFICE_MIMES.has(mimeType)
 }
 
+/** Formats the vision consumer actually accepts (vision-pipeline visionImageDataUrl). */
+const VISION_ANALYZABLE_FORMATS = new Set(["png", "jpg", "jpeg", "gif", "webp"])
+
+/** Office media directories also carry audio/video; these are not illustrations. */
+const NON_IMAGE_MEDIA_EXTENSIONS = new Set([
+  "wav", "mp3", "m4a", "wma", "ogg", "oga", "opus", "flac", "aac", "mid", "midi", "aiff", "au", "amr",
+  "mp4", "m4v", "avi", "mov", "wmv", "mpeg", "mpg", "webm", "mkv", "flv", "3gp", "3g2", "asf", "vob",
+])
+
+/** ODF producers may store Pictures/ entries without an extension; identify the
+ *  already-supported formats by magic bytes instead of trusting the name. */
+function sniffImageFormat(data: Buffer): string | undefined {
+  if (data.length >= 8 && data.readUInt32BE(0) === 0x89504e47) return "png"
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "jpeg"
+  if (data.length >= 6 && (data.toString("latin1", 0, 6) === "GIF87a" || data.toString("latin1", 0, 6) === "GIF89a")) return "gif"
+  if (data.length >= 2 && data.toString("latin1", 0, 2) === "BM") return "bmp"
+  if (data.length >= 4 && ((data[0] === 0x49 && data[1] === 0x49 && data[2] === 0x2a && data[3] === 0x00) || (data[0] === 0x4d && data[1] === 0x4d && data[2] === 0x00 && data[3] === 0x2a))) return "tiff"
+  if (data.length >= 12 && data.toString("latin1", 0, 4) === "RIFF" && data.toString("latin1", 8, 12) === "WEBP") return "webp"
+  const head = data.toString("utf8", 0, Math.min(data.length, 1024)).trimStart()
+  if (/^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)?<svg[\s>]/.test(head)) return "svg"
+  return undefined
+}
+
+function parseOdfXml(xml: string) {
+  const sanitized = xml.charCodeAt(0) === 0xFEFF ? xml.slice(1) : xml.trim()
+  return new DOMParser().parseFromString(sanitized, "application/xml")
+}
+
+function odfPictureReference(href: string): string | undefined {
+  let decoded = href
+  try { decoded = decodeURIComponent(href) } catch { /* Keep exact matching for a literal, malformed percent sequence. */ }
+  const packagePath = decoded.replace(/^\.\//, "")
+  if (!packagePath.startsWith("Pictures/") || packagePath.includes("\0") || packagePath.split(/[\\/]/).includes("..")) return undefined
+  return packagePath
+}
+
+/** Real draw:image references from content.xml; unreferenced package resources
+ *  are not document illustrations. Bounded upstream by the ODF XML budget. */
+function odfReferencedPictures(zip: AdmZip): Set<string> {
+  const entry = zip.getEntry("content.xml")
+  const references = new Set<string>()
+  if (!entry) return references
+  const document = parseOdfXml(entry.getData().toString("utf8"))
+  const images = document.getElementsByTagNameNS(DRAW_NS, "image")
+  for (let i = 0; i < images.length; i++) {
+    const href = images.item(i)!.getAttributeNS(XLINK_NS, "href")
+    if (href) {
+      const reference = odfPictureReference(href)
+      if (reference) references.add(reference)
+    }
+  }
+  return references
+}
+
+function materializeOdsValues(buffer: Buffer): Buffer {
+  const zip = new AdmZip(buffer)
+  const entry = zip.getEntry("content.xml")
+  if (!entry) return buffer
+  const document = parseOdfXml(entry.getData().toString("utf8"))
+  const cells = document.getElementsByTagNameNS(TABLE_NS, "table-cell")
+  let changed = false
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells.item(i)!
+    const value = odsImplicitValue(cell)
+    if (!value) continue
+    const paragraph = document.createElementNS(TEXT_NS, "text:p")
+    paragraph.appendChild(document.createTextNode(value))
+    cell.appendChild(paragraph)
+    changed = true
+  }
+  if (!changed) return buffer
+  zip.updateFile(entry.entryName, Buffer.from(new XMLSerializer().serializeToString(document)))
+  return zip.toBuffer()
+}
+
 /**
- * Extract embedded images from Office Open XML (ZIP) files.
- * Images live in word/media/, ppt/media/, or xl/media/ directories.
+ * Extract embedded images from Office ZIP containers: word/media/, ppt/media/
+ * or xl/media/ in OOXML, Pictures/ in ODF. ODF extraction follows actual
+ * draw:image references from content.xml — unreferenced resources are never
+ * extracted, counted or warned about (the whole-archive budget still applies
+ * at validateOfficeZip). Referenced entries whose format stays unsupported
+ * after sniffing are counted so callers can report the content loss instead
+ * of dropping it silently.
  */
-function extractEmbeddedImages(buffer: Buffer, filename: string): EmbeddedImage[] {
+function extractEmbeddedImages(buffer: Buffer, filename: string): { images: EmbeddedImage[]; unsupported: number } {
   const ext = getExtension(filename)
-  if (!["docx", "pptx", "xlsx"].includes(ext)) return []
+  const mediaPrefix = ext === "docx" ? "word/media/"
+    : ext === "pptx" ? "ppt/media/"
+    : ext === "xlsx" ? "xl/media/"
+    : ext === "odt" || ext === "ods" ? "Pictures/"
+    : undefined
+  if (!mediaPrefix) return { images: [], unsupported: 0 }
 
   const images: EmbeddedImage[] = []
+  let unsupported = 0
   let totalBytes = 0
 
   try {
     const zip = new AdmZip(buffer)
     const entries = zip.getEntries()
-
-    const mediaPrefix = ext === "docx" ? "word/media/"
-      : ext === "pptx" ? "ppt/media/"
-      : "xl/media/"
+    const references = ext === "odt" || ext === "ods" ? odfReferencedPictures(zip) : undefined
 
     for (const entry of entries) {
       if (!entry.entryName.startsWith(mediaPrefix)) continue
       if (entry.isDirectory) continue
+      if (references && !references.has(entry.entryName)) continue
 
       const rawName = entry.entryName.split("/").pop() || "image"
-      const format = rawName.split(".").pop()?.toLowerCase() || "png"
+      let format = rawName.split(".").pop()?.toLowerCase() || "png"
+      let data: Buffer | undefined
 
-      if (!IMAGE_FORMATS.has(format)) continue
+      if (!IMAGE_FORMATS.has(format)) {
+        if (NON_IMAGE_MEDIA_EXTENSIONS.has(format)) continue
+        // Decorative icons stay silently skipped; oversized unknown binaries are
+        // never inflated just to identify them.
+        if (entry.header.size < MIN_IMAGE_SIZE) continue
+        if (entry.header.size > OFFICE_IMAGE_MAX_BYTES) { unsupported++; continue }
+        data = entry.getData()
+        if (data.toString("latin1", 0, 4) === "RIFF" && data.toString("latin1", 8, 12) === "WAVE") continue
+        const sniffed = sniffImageFormat(data)
+        if (!sniffed) { unsupported++; continue }
+        format = sniffed
+      }
       if (entry.header.size < MIN_IMAGE_SIZE) continue
       if (entry.header.size > OFFICE_IMAGE_MAX_BYTES || totalBytes + entry.header.size > OFFICE_IMAGES_MAX_BYTES) {
         throw new Error("内嵌图片超过文档解析预算，请缩小图片或拆分文件。")
@@ -113,7 +214,7 @@ function extractEmbeddedImages(buffer: Buffer, filename: string): EmbeddedImage[
         break
       }
 
-      const data = entry.getData()
+      data ??= entry.getData()
       totalBytes += data.length
       if (data.length > OFFICE_IMAGE_MAX_BYTES || totalBytes > OFFICE_IMAGES_MAX_BYTES) throw new Error("内嵌图片超过文档解析预算。")
       images.push({
@@ -129,7 +230,7 @@ function extractEmbeddedImages(buffer: Buffer, filename: string): EmbeddedImage[
     throw err
   }
 
-  return images
+  return { images, unsupported }
 }
 
 /**
@@ -244,33 +345,57 @@ async function parseOfficeFile(buffer: Buffer, filename: string, mimeType: strin
       if (conversion.missingFonts.length) conversionWarning = "文档转换时缺少部分字体，布局可能与原文不同。"
     }
     // Extract/bound images BEFORE starting the asynchronous parser, so rejection cannot orphan it.
-    const embeddedImages = extractEmbeddedImages(parsedBuffer, `input.${parsedExt}`)
+    const { images: embeddedImages, unsupported: unsupportedImages } = extractEmbeddedImages(parsedBuffer, `input.${parsedExt}`)
     const officeparser = await import("officeparser")
     signal.throwIfAborted()
-    const officeResult = await cancellable(officeparser.convert(parsedBuffer, "md", {
-      parseConfig: { abortSignal: signal, fileType: (parsedExt === "htm" ? "html" : parsedExt) as SupportedFileType },
-      generatorConfig: {
-        abortSignal: signal,
-        includeImages: false,
-        onNode(node) {
-          if (node.type === "list" && node.metadata && "indentation" in node.metadata && node.metadata.indentation < 0) {
-            // Word's numId=0 cancels numbering; WPS may also emit ilvl=-1.
-            if (node.metadata.listId === "0") Object.assign(node, { type: "paragraph" })
-            else node.metadata.indentation = 0
-          }
-        },
-      },
+    if (parsedExt === "ods") parsedBuffer = materializeOdsValues(parsedBuffer)
+    signal.throwIfAborted()
+    const ast = await cancellable(officeparser.parseOffice(parsedBuffer, {
+      abortSignal: signal,
+      fileType: (parsedExt === "htm" ? "html" : parsedExt) as SupportedFileType,
+      ocr: false,
+      // Same attachment extraction OfficeConverter.convert applies with includeCharts unset.
+      extractAttachments: true,
     }), signal)
     signal.throwIfAborted()
+    const generatorConfig: GeneratorConfig = {
+      abortSignal: signal,
+      includeImages: false,
+      onNode(node) {
+        if (node.type === "chart" && node.text) return `${node.text}\n\n`
+        if (node.type === "list" && node.metadata && "indentation" in node.metadata && node.metadata.indentation < 0) {
+          // Word's numId=0 cancels numbering; WPS may also emit ilvl=-1.
+          if (node.metadata.listId === "0") Object.assign(node, { type: "paragraph" })
+          else node.metadata.indentation = 0
+        }
+      },
+    }
+    const officeResult = await cancellable(ast.to("md", generatorConfig), signal)
+    signal.throwIfAborted()
     const text = stripEmbeddedDataUris(typeof officeResult.value === "string" ? officeResult.value : "")
+    // Text generation defaults to renderMetadata:false: no YAML front matter,
+    // no markup-only artifacts (empty tables). Real cells, numbers and 0 remain.
+    const bodyResult = await cancellable(ast.to("text", generatorConfig), signal)
+    signal.throwIfAborted()
+    const bodyText = typeof bodyResult.value === "string" ? bodyResult.value : ""
+    // Chart attachments live outside body text but are real document content.
+    const hasChartContent = (ast.attachments || []).some(attachment => attachment?.type === "chart" && Array.isArray((attachment as any).chartData?.dataSets) && (attachment as any).chartData.dataSets.length > 0)
     const result: FileParseResult = { success: true, text, filename, mimeType, fileSize: buffer.length }
     const warnings = [conversionWarning]
     if (embeddedImages.length) {
       result.embeddedImages = embeddedImages
       warnings.push(`文档包含 ${embeddedImages.filter(i => i.format !== "note").length} 张内嵌图片`)
     }
-    if (!text.trim()) {
-      if (!embeddedImages.some(image => image.format !== "note")) throw new Error("文档未能提取到正文，请另存为标准 Office 文件或 PDF 后重试")
+    if (unsupportedImages > 0) warnings.push(`文档包含 ${unsupportedImages} 张暂不支持提取的插图（如 EMF/WMF），未纳入图片分析`)
+    const visionImages = embeddedImages.filter(image => image.format !== "note" && VISION_ANALYZABLE_FORMATS.has(image.format))
+    const nonVisionImages = embeddedImages.filter(image => image.format !== "note" && !VISION_ANALYZABLE_FORMATS.has(image.format))
+    if (nonVisionImages.length) warnings.push(`文档包含 ${nonVisionImages.length} 张不支持视觉分析的插图（SVG/BMP/TIFF），已提取但无法送入视觉模型`)
+    if (!bodyText.trim() && !hasChartContent) {
+      if (!visionImages.length) {
+        if (unsupportedImages > 0) throw new Error("文档正文为空，且插图格式暂不支持提取（如 EMF/WMF），请将插图另存为 PNG/JPEG 或导出 PDF 后重试")
+        if (nonVisionImages.length) throw new Error("文档正文为空，插图格式（SVG/BMP/TIFF）不支持视觉分析，请将插图另存为 PNG/JPEG 或导出 PDF 后重试")
+        throw new Error("文档未能提取到正文，请另存为标准 Office 文件或 PDF 后重试")
+      }
       result.requiresVision = true
       warnings.push("文档未提取到正文，内嵌图片需要视觉分析。")
     }

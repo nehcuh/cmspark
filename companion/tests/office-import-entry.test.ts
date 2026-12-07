@@ -3,6 +3,8 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import zlib from "node:zlib"
+import AdmZip from "adm-zip"
 import { createRequire } from "node:module"
 import { createHash } from "node:crypto"
 import { DEFAULT_UPLOAD_MIMES, DOCUMENT_MIMES, LEGACY_UPLOAD_MIMES } from "../src/file-formats"
@@ -550,4 +552,275 @@ test("font warnings survive real chat/knowledge producer responses as metadata, 
     const recorded = JSON.parse(JSON.stringify({ chat, previewUpload, previewNative }))
     fs.writeFileSync(process.env.CMSPARK_RECORD_WARNING_FIXTURE, JSON.stringify(recorded, null, 2) + "\n")
   }
+})
+
+// --- Synthetic ODT embedded-image entry coverage (no fixtures, no network) ---
+
+function entryPngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length, 0)
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(zlib.crc32(body) >>> 0, 0)
+  return Buffer.concat([length, body, crc])
+}
+
+function entryPng(seed: number): Buffer {
+  const width = 64, height = 64
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 6
+  const stride = width * 4 + 1
+  const raw = Buffer.alloc(stride * height)
+  for (let offset = 0; offset < raw.length; offset += 32) {
+    createHash("sha256").update(`png:${seed}:${offset}`).digest().copy(raw, offset, 0, Math.min(32, raw.length - offset))
+  }
+  for (let y = 0; y < height; y++) raw[y * stride] = 0 // filter: none
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    entryPngChunk("IHDR", ihdr),
+    entryPngChunk("IDAT", zlib.deflateSync(raw, { level: 9 })),
+    entryPngChunk("IEND", Buffer.alloc(0)),
+  ])
+}
+
+function entryOdt(inner: string, entries: Record<string, Buffer> = {}): Buffer {
+  const ns = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"'
+  const archive = new AdmZip(undefined, { noSort: true })
+  const files: Record<string, Buffer> = {
+    mimetype: Buffer.from("application/vnd.oasis.opendocument.text"),
+    "content.xml": Buffer.from(`<office:document-content ${ns} office:version="1.2"><office:body><office:text>${inner}</office:text></office:body></office:document-content>`),
+    ...entries,
+  }
+  for (const [name, value] of Object.entries(files)) {
+    archive.addFile(name, value)
+    if (name === "mimetype") archive.getEntry(name)!.header.method = 0
+  }
+  return archive.toBuffer()
+}
+
+const entryImageFrame = (href: string) => `<text:p><draw:frame draw:name="fig" svg:width="4cm" svg:height="3cm"><draw:image xlink:href="${href}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame></text:p>`
+
+test("synthetic ODT images reach chat; image-only ODT requires vision and succeeds with it", async () => {
+  router.__testSetFileParseImpl()
+  saveUploadConfig(DEFAULT_UPLOAD_MIMES, false)
+  completionImpl = async params => params.stream
+    ? (async function* () {
+      yield { choices: [{ index: 0, delta: { content: "已读取 ODT" }, finish_reason: null }] }
+      yield { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+    })()
+    : { choices: [{ message: { content: "ODT 文档" } }] }
+
+  const svc = services()
+  const frames: any[] = []
+  const sess = { ...session(), sendToExtension: (frame: unknown) => frames.push(frame) }
+  const mixed = entryOdt(`<text:p>ODT_CHAT_MARKER 正文</text:p>${entryImageFrame("Pictures/pic.png")}`, { "Pictures/pic.png": entryPng(7) })
+  const uploaded = await router.handleMessage({ type: "file.upload", thread_id: svc.thread.id, message: "读取这份 ODT", files: [{ name: "notes.odt", type: "application/octet-stream", content: mixed.toString("base64") }] }, svc, sess)
+  assert.equal(uploaded.type, "file.uploaded", JSON.stringify(uploaded))
+  const user = svc.threadManager.getMessages(svc.thread.id).find(message => message.role === "user")
+  assert.ok(user)
+  const text = typeof user.content === "string" ? user.content : JSON.stringify(user.content)
+  assert.match(text, /ODT_CHAT_MARKER/)
+  assert.match(text, /视觉分析未启用: pic\.png/)
+  const chatFrame = frames.find(frame => frame.type === "chat.user")
+  assert.match(chatFrame?.files?.[0]?.warning || "", /1 张内嵌图片/)
+
+  const imageOnly = entryOdt(`<text:p/>${entryImageFrame("Pictures/scan.png")}`, { "Pictures/scan.png": entryPng(9) })
+  const svcDenied = services()
+  const rejected = await router.handleMessage({ type: "file.upload", thread_id: svcDenied.thread.id, message: "读取", files: [{ name: "scan.odt", type: "application/octet-stream", content: imageOnly.toString("base64") }] }, svcDenied, session())
+  assert.equal(rejected.type, "file.upload_error")
+  assert.match(String(rejected.error), /需要视觉分析/)
+  assert.equal(svcDenied.threadManager.getMessages(svcDenied.thread.id).filter(message => message.role === "user").length, 0)
+
+  saveUploadConfig(DEFAULT_UPLOAD_MIMES, true)
+  completionImpl = async params => {
+    if (params.model === "entry-vision") return { choices: [{ message: { content: "ODT 插图正文：收入 678" } }] }
+    if (params.stream) return (async function* () {
+      yield { choices: [{ index: 0, delta: { content: "已读取" }, finish_reason: null }] }
+      yield { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+    })()
+    return { choices: [{ message: { content: "文档" } }] }
+  }
+  const svcVision = services()
+  const accepted = await router.handleMessage({ type: "file.upload", thread_id: svcVision.thread.id, message: "读取", files: [{ name: "scan.odt", type: "application/octet-stream", content: imageOnly.toString("base64") }] }, svcVision, session())
+  assert.equal(accepted.type, "file.uploaded", JSON.stringify(accepted))
+  const visionUser = svcVision.threadManager.getMessages(svcVision.thread.id).find(message => message.role === "user")
+  assert.match(String(visionUser?.content), /ODT 插图正文：收入 678/)
+})
+
+function entryOds(cellXml: string, entries: Record<string, Buffer>): Buffer {
+  const ns = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"'
+  const archive = new AdmZip(undefined, { noSort: true })
+  const files: Record<string, Buffer> = {
+    mimetype: Buffer.from("application/vnd.oasis.opendocument.spreadsheet"),
+    "content.xml": Buffer.from(`<office:document-content ${ns} office:version="1.2"><office:body><office:spreadsheet><table:table table:name="Sheet"><table:table-row>${cellXml}</table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`),
+    ...entries,
+  }
+  for (const [name, value] of Object.entries(files)) {
+    archive.addFile(name, value)
+    if (name === "mimetype") archive.getEntry(name)!.header.method = 0
+  }
+  return archive.toBuffer()
+}
+
+test("ODF references, trailing rule, numeric zero and cell-only image follow real chat/knowledge contracts", async () => {
+  router.__testSetFileParseImpl()
+  saveUploadConfig(DEFAULT_UPLOAD_MIMES, true)
+  const visionCalls: string[] = []
+  completionImpl = async params => {
+    if (params.model === "entry-vision") {
+      visionCalls.push(JSON.stringify(params.messages))
+      return { choices: [{ message: { content: "ODT 引用图正文：指标 42" } }] }
+    }
+    if (params.stream) return (async function* () {
+      yield { choices: [{ index: 0, delta: { content: "已读取" }, finish_reason: null }] }
+      yield { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+    })()
+    return { choices: [{ message: { content: "文档" } }] }
+  }
+
+  const referenced = entryPng(31), ghost = entryPng(37)
+  const mixed = entryOdt(`<text:p>ENTRY_REF_MARKER</text:p>${entryImageFrame("Pictures/pic.png")}`, {
+    "Pictures/pic.png": referenced,
+    "Pictures/ghost.png": ghost,
+    "Pictures/ghost.emf": Buffer.alloc(3072, 1),
+  })
+  const svc = services()
+  const uploaded = await router.handleMessage({ type: "file.upload", thread_id: svc.thread.id, message: "读取", files: [{ name: "refs.odt", type: "application/octet-stream", content: mixed.toString("base64") }] }, svc, session())
+  assert.equal(uploaded.type, "file.uploaded", JSON.stringify(uploaded))
+  assert.equal(visionCalls.length, 1, "only the referenced picture may trigger a vision request")
+  assert.ok(visionCalls[0].includes(referenced.toString("base64")))
+  assert.ok(!visionCalls[0].includes(ghost.toString("base64")))
+  const user = svc.threadManager.getMessages(svc.thread.id).find(message => message.role === "user")
+  assert.match(String(user?.content), /ENTRY_REF_MARKER/)
+  assert.match(String(user?.content), /ODT 引用图正文：指标 42/)
+
+  const aliasPng = entryPng(43), escapedPng = entryPng(47), spacePng = entryPng(53), percentPng = entryPng(59)
+  const aliasFrame = entryImageFrame("Pictures/alias.png")
+    .replaceAll("draw:", "drawing:").replaceAll("xlink:", "xl:")
+    .replace("<drawing:frame ", '<drawing:frame xmlns:drawing="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" ')
+    .replace("<drawing:image ", '<drawing:image xmlns:xl="http://www.w3.org/1999/xlink" ')
+  const validReferences: Array<[string, Buffer, Buffer]> = [
+    ["alias.odt", entryOdt(`<text:p>Namespace alias</text:p>${aliasFrame}`, { "Pictures/alias.png": aliasPng }), aliasPng],
+    ["escaped.odt", entryOdt(`<text:p>Escaped filename</text:p>${entryImageFrame("Pictures/R&amp;D.png")}`, { "Pictures/R&D.png": escapedPng }), escapedPng],
+    ["encoded-space.odt", entryOdt(`<text:p>Encoded space</text:p>${entryImageFrame("Pictures/scan%20page.png")}`, { "Pictures/scan page.png": spacePng }), spacePng],
+    ["encoded-percent.odt", entryOdt(`<text:p>Encoded percent</text:p>${entryImageFrame("Pictures/scan%25.png")}`, { "Pictures/scan%.png": percentPng }), percentPng],
+  ]
+  for (const [name, bytes, png] of validReferences) {
+    const callCount: number = visionCalls.length
+    const svcReference = services()
+    const referenceUpload = await router.handleMessage({ type: "file.upload", thread_id: svcReference.thread.id, message: "读取", files: [{ name, type: "application/octet-stream", content: bytes.toString("base64") }] }, svcReference, session())
+    assert.equal(referenceUpload.type, "file.uploaded", JSON.stringify(referenceUpload))
+    assert.equal(visionCalls.length, callCount + 1)
+    assert.ok(visionCalls.at(-1)!.includes(png.toString("base64")), `${name} must send its referenced PNG bytes`)
+  }
+
+  const ruled = entryOdt("<text:p>普通正文第一段</text:p><text:p>第二段内容</text:p><text:p>---</text:p>")
+  const svcRule = services()
+  const uploadedRule = await router.handleMessage({ type: "file.upload", thread_id: svcRule.thread.id, message: "读取", files: [{ name: "rule.odt", type: "application/octet-stream", content: ruled.toString("base64") }] }, svcRule, session())
+  assert.equal(uploadedRule.type, "file.uploaded", JSON.stringify(uploadedRule))
+  const ruleUser = svcRule.threadManager.getMessages(svcRule.thread.id).find(message => message.role === "user")
+  assert.match(String(ruleUser?.content), /第二段内容/)
+  const ruleDisk = path.join(testHome, "rule.odt")
+  fs.writeFileSync(ruleDisk, ruled)
+  router.__testSetPickFileNative(async () => ({ path: ruleDisk }))
+  const previewRule = await router.handleMessage({ type: "knowledge.import_local_file", user_gesture: true, id: "kp-rule-odt" }, svcRule, session())
+  assert.equal(previewRule.type, "knowledge.preview", JSON.stringify(previewRule))
+  assert.match(String(previewRule.import_content), /第二段内容/)
+  assert.match(String(previewRule.import_content), /---/)
+  const importedRule = await router.handleMessage({ type: "knowledge.import", file: { name: "rule.odt", content: ruled.toString("base64") }, force: false }, svcRule, session())
+  assert.equal(importedRule.type, "knowledge.list", JSON.stringify(importedRule))
+  const storedRule = svcRule.skillEngine.getKnowledge(importedRule.imported.id || importedRule.imported.name)
+  assert.match(storedRule?.body || "", /第二段内容/)
+  assert.match(storedRule?.body || "", /---/)
+
+  const cellOnly = entryOds(`<table:table-cell>${entryImageFrame("Pictures/chart.png")}</table:table-cell>`, { "Pictures/chart.png": entryPng(41) })
+  saveUploadConfig(DEFAULT_UPLOAD_MIMES, false)
+  const svcCells = services()
+  const rejected = await router.handleMessage({ type: "file.upload", thread_id: svcCells.thread.id, message: "读取", files: [{ name: "cells.ods", type: "application/octet-stream", content: cellOnly.toString("base64") }] }, svcCells, session())
+  assert.equal(rejected.type, "file.upload_error", JSON.stringify(rejected))
+  assert.match(String(rejected.error), /需要视觉分析/)
+  assert.equal(svcCells.threadManager.getMessages(svcCells.thread.id).filter(message => message.role === "user").length, 0)
+  const cellsDisk = path.join(testHome, "cells.ods")
+  fs.writeFileSync(cellsDisk, cellOnly)
+  router.__testSetPickFileNative(async () => ({ path: cellsDisk }))
+  const refused = await router.handleMessage({ type: "knowledge.import_local_file", user_gesture: true, id: "kp-cells-ods" }, svcCells, session())
+  assert.match(String(refused.preview), /知识库需要可提取的文字/)
+  assert.equal(refused.import_content, undefined)
+  const knowledgeBefore = svcCells.skillEngine.listKnowledge()
+  const cellFile = { name: "cells.ods", content: cellOnly.toString("base64") }
+  for (const type of ["knowledge.preview", "knowledge.import"]) {
+    const result = await router.handleMessage({ type, file: cellFile, force: false }, svcCells, session())
+    assert.equal(result.type, "error", JSON.stringify(result))
+    assert.match(String(result.error), /知识库需要可提取的文字/)
+  }
+  assert.deepEqual(svcCells.skillEngine.listKnowledge(), knowledgeBefore)
+
+  const zero = entryOds('<table:table-cell office:value-type="float" office:value="0"><text:p>0</text:p></table:table-cell>', {})
+  const zeroFile = { name: "zero.ods", content: zero.toString("base64") }
+  const zeroPreview = await router.handleMessage({ type: "knowledge.preview", file: zeroFile }, svcCells, session())
+  assert.equal(zeroPreview.type, "knowledge.preview", JSON.stringify(zeroPreview))
+  assert.ok(zeroPreview.char_count > 0)
+  assert.match(String(zeroPreview.preview), /0/)
+  const zeroImport = await router.handleMessage({ type: "knowledge.import", file: zeroFile, force: false }, svcCells, session())
+  assert.equal(zeroImport.type, "knowledge.list", JSON.stringify(zeroImport))
+  const storedZero = svcCells.skillEngine.getKnowledge(zeroImport.imported.id || zeroImport.imported.name)
+  assert.match(storedZero?.body || "", /0/)
+})
+
+function entryChartOdt(secondRevenue: string, displayValues: boolean, paragraph = ""): Buffer {
+  const textCell = (value: string) => `<table:table-cell><text:p>${value}</text:p></table:table-cell>`
+  const numberCell = (value: string) => `<table:table-cell office:value="${value}">${displayValues ? `<text:p>${value}</text:p>` : ""}</table:table-cell>`
+  const row = (cells: string) => `<table:table-row>${cells}</table:table-row>`
+  const chart = `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:chart><chart:chart><table:table><table:table-header-rows>${row(textCell("category") + textCell("Revenue") + textCell("Expense"))}</table:table-header-rows>${row(textCell("January") + numberCell("17") + numberCell("-7.5"))}${row(textCell("February") + numberCell(secondRevenue) + numberCell("9"))}</table:table></chart:chart></office:chart></office:body></office:document-content>`
+  return entryOdt(`${paragraph}<draw:frame><draw:object xlink:href="./Object 1"/></draw:frame>`, { "Object 1/content.xml": Buffer.from(chart) })
+}
+
+test("ODF chart data and numeric zero survive chat, knowledge preview and import", async () => {
+  router.__testSetFileParseImpl()
+  saveUploadConfig(DEFAULT_UPLOAD_MIMES, false)
+  completionImpl = async params => params.stream
+    ? (async function* () {
+      yield { choices: [{ index: 0, delta: { content: "已读取" }, finish_reason: null }] }
+      yield { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+    })()
+    : { choices: [{ message: { content: "文档" } }] }
+  const chartTargets = ["Revenue", "Expense", "January", "February", "17", "0", "-7.5", "9"]
+  const cases: Array<[string, Buffer, string[]]> = [
+    ["chart.odt", entryChartOdt("0", true), chartTargets],
+    ["warehouse-chart.odt", entryChartOdt("25", false), chartTargets.map(target => target === "0" ? "25" : target)],
+    ["chart-mixed.odt", entryChartOdt("0", true, "<text:p>summary of figures</text:p>"), [...chartTargets, "summary of figures"]],
+    ["zero-value.ods", entryOds('<table:table-cell office:value-type="float" office:value="0"/>', {}), ["| 0 |"]],
+    ["zero-empty-p.ods", entryOds('<table:table-cell office:value-type="float" office:value="0"><text:p/></table:table-cell>', {}), ["| 0 |"]],
+    ["mixed-zero-empty-p.ods", entryOds('<table:table-cell office:value-type="string"><text:p>Balance</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="0"><text:p/></table:table-cell>', {}), ["| Balance | 0 |"]],
+  ]
+  const previousDataDir = process.env.CMSPARK_DATA_DIR
+  for (const [name, bytes, targets] of cases) {
+    process.env.CMSPARK_DATA_DIR = path.join(testHome, `odf-entry-${name}`)
+    await cfg.initDataDir()
+    saveUploadConfig(DEFAULT_UPLOAD_MIMES, false)
+    const svc = services()
+    const file = { name, type: "application/octet-stream", content: bytes.toString("base64") }
+    const preview = await router.handleMessage({ type: "knowledge.preview", file }, svc, session())
+    assert.equal(preview.type, "knowledge.preview", JSON.stringify(preview))
+    const imported = await router.handleMessage({ type: "knowledge.import", file, force: false }, svc, session())
+    assert.equal(imported.type, "knowledge.list", JSON.stringify(imported))
+    const stored = new SkillEngine().getKnowledge(imported.imported.id || imported.imported.name)
+    const uploaded = await router.handleMessage({ type: "file.upload", thread_id: svc.thread.id, message: "read this file", files: [file] }, svc, session())
+    assert.equal(uploaded.type, "file.uploaded", JSON.stringify(uploaded))
+    const user = new ThreadManager().getMessages(svc.thread.id).find(message => message.role === "user")
+    for (const target of targets) {
+      assert.ok(String(preview.preview).includes(target), `${name} preview must include ${target}`)
+      assert.ok(String(user?.content).includes(target), `${name} chat must include ${target}`)
+      assert.ok(stored?.body.includes(target), `${name} knowledge must include ${target}`)
+    }
+    if (name.endsWith(".odt")) {
+      assert.equal(stored?.body.match(/January/g)?.length, 2, `${name} keeps labels for both series`)
+      assert.equal(stored?.body.match(/February/g)?.length, 2, `${name} keeps labels for both series`)
+    }
+  }
+  process.env.CMSPARK_DATA_DIR = previousDataDir
+  await cfg.initDataDir()
 })
