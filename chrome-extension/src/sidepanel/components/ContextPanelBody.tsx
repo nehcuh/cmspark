@@ -9,6 +9,7 @@ import { PacksPanel } from "./PacksPanel"
 import { BoardPanel } from "./BoardPanel"
 import { MeetingPanel } from "./MeetingPanel"
 import { tokens } from "../ui/tokens"
+import { HistoryPanel } from "./HistoryPanel"
 
 /**
  * Renders the open context panel body (header + body). Place above ComposerDock
@@ -124,38 +125,6 @@ function TabsPanel() {
           <span style={styles.tabTitle}>{tab.title || tab.url}</span>
           <span style={styles.tabUrl}>{tab.id}</span>
         </label>
-      ))}
-    </div>
-  )
-}
-
-function HistoryPanel() {
-  const { state } = useAgentStore()
-  const operations = state.operations || []
-  const groups = groupBy(operations, "thread_id")
-
-  return (
-    <div style={styles.panelContent}>
-      {state.operations.length === 0 && (
-        <div style={styles.emptyText}>暂无操作历史</div>
-      )}
-      {Object.entries(groups).map(([threadId, ops]) => (
-        <div key={threadId} style={{ marginBottom: 8 }}>
-          <div style={styles.groupHeader}>#{threadId}</div>
-          {ops.map((op) => (
-            <div key={op.id} style={styles.historyRow}>
-              <span style={{ color: op.success ? tokens.success : tokens.danger }}>
-                {op.success ? "✓" : "✗"}
-              </span>
-              <span style={{ flex: 1, marginLeft: 6, fontFamily: "monospace", fontSize: 11 }}>
-                {op.tool_name}
-              </span>
-              <span style={{ color: tokens.textMuted, fontSize: 11 }}>
-                {op.created_at?.slice(11, 19)}
-              </span>
-            </div>
-          ))}
-        </div>
       ))}
     </div>
   )

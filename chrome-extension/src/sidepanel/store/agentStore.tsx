@@ -12,7 +12,7 @@ import { registrySummaryFromMessage, type RegistryDiscoverySummary } from "../ut
 // Global state store for the agent
 
 import { createContext, useContext, useReducer, type ReactNode, type Dispatch } from "react"
-import type { ConnectionState, Thread, Message, SkillMeta, OperationRecord, LLMConfig, SendShortcut, SecurityConfirmationRequest, LogEntry, KnowledgeMeta, KnowledgeDocView, KnowledgeFolderMeta, KnowledgeDistribution, SkillSelectionMode, SecurityAuditEntry, McpServerMeta, McpSelectionMode, AppEntry, AppPresetStatus, AppEnumerateCandidate, AppAddWarning, ComputerTaskEventView, ComputerTaskState, ComputerModelState, ComputerModelProgress, ComputerModelLicenseDoor, VoiceBinaryError, VoiceBinaryProgress, VoiceModelState, VoiceModelProgress, VoiceSystemState, VoiceWhisperExecution, CapabilityLevel, FleetSnapshot, UserEnvPublic, LoopStatusView } from "../types"
+import type { ConnectionState, Thread, Message, SkillMeta, OperationRecord, FailureEvent, HistoryReadState, LLMConfig, SendShortcut, SecurityConfirmationRequest, LogEntry, KnowledgeMeta, KnowledgeDocView, KnowledgeFolderMeta, KnowledgeDistribution, SkillSelectionMode, SecurityAuditEntry, McpServerMeta, McpSelectionMode, AppEntry, AppPresetStatus, AppEnumerateCandidate, AppAddWarning, ComputerTaskEventView, ComputerTaskState, ComputerModelState, ComputerModelProgress, ComputerModelLicenseDoor, VoiceBinaryError, VoiceBinaryProgress, VoiceModelState, VoiceModelProgress, VoiceSystemState, VoiceWhisperExecution, CapabilityLevel, FleetSnapshot, UserEnvPublic, LoopStatusView } from "../types"
 import { reduceComputerTaskEvent } from "../utils/computer-utils"
 import type { KnowledgeDraftSuggestion } from "../utils/knowledge-preview"
 import { normalizeDocumentWarning } from "../utils/document-warning"
@@ -215,6 +215,10 @@ export interface AgentState {
   skills: SkillMeta[]
   activeSkillIds: string[]
   operations: OperationRecord[]
+  /** #944: 聚合后的连续失败事件。已脱敏，不含 params / result / 错误原文。 */
+  failureEvents: FailureEvent[]
+  /** #944: 读取状态——「没有记录」与「读不出来」必须可分辨。 */
+  historyRead: { operations: HistoryReadState; events: HistoryReadState }
   config: LLMConfig
   configRevision: string | null
   configEpochInvalid: boolean
@@ -552,7 +556,9 @@ export type AgentAction =
   | { type: "UPDATE_TOOL_CALL"; threadId: string; browserAt?: number; messageId: string; toolCallId: string; updates: any }
   | { type: "SET_SKILLS"; skills: SkillMeta[] }
   | { type: "TOGGLE_SKILL"; skillId: string }
-  | { type: "SET_OPERATIONS"; operations: OperationRecord[] }
+  | { type: "SET_OPERATIONS"; operations: OperationRecord[]; read?: HistoryReadState }
+  | { type: "SET_FAILURE_EVENTS"; events: FailureEvent[]; read?: HistoryReadState }
+  | { type: "SET_HISTORY_READ"; section: "operations" | "events"; read: HistoryReadState }
   | { type: "SET_CONFIG"; config: Partial<LLMConfig> }
   | { type: "SET_CONFIG_SNAPSHOT"; config: Partial<LLMConfig>; revision: string | null; id?: string; conflict?: boolean; appliedRevision?: string; confirmedSecrets?: Array<"api_key" | "vision_api_key">; conversationFontSize?: ConversationFontSize }
   | { type: "BEGIN_SETTINGS_SAVE"; submission: SettingsSubmission<LLMConfig> }
@@ -801,6 +807,8 @@ export const initialState: AgentState = {
   skills: [],
   activeSkillIds: [],
   operations: [],
+  failureEvents: [],
+  historyRead: { operations: { status: "idle" }, events: { status: "idle" } },
   config: {
     base_url: "https://api.deepseek.com/v1",
     api_key: "",
@@ -1200,7 +1208,13 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           : [...state.activeSkillIds, action.skillId],
       }
     case "SET_OPERATIONS":
-      return { ...state, operations: action.operations }
+      return { ...state, operations: action.operations,
+        historyRead: { ...state.historyRead, operations: action.read ?? { status: "ready" } } }
+    case "SET_FAILURE_EVENTS":
+      return { ...state, failureEvents: action.events,
+        historyRead: { ...state.historyRead, events: action.read ?? { status: "ready" } } }
+    case "SET_HISTORY_READ":
+      return { ...state, historyRead: { ...state.historyRead, [action.section]: action.read } }
     case "SET_CONFIG":
       return { ...state, config: { ...state.config, ...action.config } }
     case "SET_CONFIG_SNAPSHOT": {
