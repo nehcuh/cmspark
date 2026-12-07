@@ -696,3 +696,60 @@ test("#944 单一次确认超时 / 单一次确认前断线保持各自分类；
   assert.equal(byThread.get("worker-k")!.failure_class, "busy")
   assert.equal(byThread.get("worker-k")!.stage, "confirmation")
 })
+
+test("#944 工具名筛选对失败事件同样生效：混合工具、无匹配、清空恢复，且先筛后截", async () => {
+  const store = newStore()
+  // 混合工具：同一线程里 navigate 与 close_tab 各有连续失败。
+  for (const call of ["n1", "n2"]) {
+    await store.record({
+      thread_id: "worker-tool", tool_name: "navigate", params: "{}", result_summary: "",
+      error: "navigate failed: target gone", success: 0, duration_ms: 5, created_at: at(1000),
+      tool_call_id: call, execution_id: "exec-tool", run_id: "run-tool", worker_id: "worker-tool",
+      error_code: "NOT_FOUND", tab_id: "1",
+    })
+  }
+  for (const call of ["c1", "c2"]) {
+    await store.record({
+      thread_id: "worker-tool", tool_name: "close_tab", params: "{}", result_summary: "",
+      error: "close_tab failed: tab already gone", success: 0, duration_ms: 5, created_at: at(1000),
+      tool_call_id: call, execution_id: "exec-tool", run_id: "run-tool", worker_id: "worker-tool",
+      error_code: "NOT_FOUND", tab_id: "2",
+    })
+  }
+  // 名字里自带下划线的工具：用来证明 _ 是字面量而不是通配符。
+  await store.record({
+    thread_id: "worker-tool", tool_name: "nav_gate", params: "{}", result_summary: "",
+    error: "nav_gate failed", success: 0, duration_ms: 5, created_at: at(1000),
+    tool_call_id: "g1", execution_id: "exec-tool", run_id: "run-tool", worker_id: "worker-tool",
+    error_code: "NOT_FOUND", tab_id: "3",
+  })
+
+  const all = await store.exportFailureEvents({ thread_id: "worker-tool" })
+  assert.deepEqual(all.map(e => e.tool_name).sort(), ["close_tab", "nav_gate", "navigate"], "清空筛选时三个工具的事件都在")
+
+  const filtered = await store.exportFailureEvents({ thread_id: "worker-tool", tool_name: "navig" })
+  assert.deepEqual(filtered.map(e => e.tool_name), ["navigate"], "工具名筛选必须收窄失败事件")
+  assert.equal(filtered[0].attempt_count, 2, "同一工具的连续失败仍聚成一串")
+  assert.deepEqual(filtered[0].attempts.map(a => a.tool_call_id), ["n1", "n2"])
+
+  // 大小写不敏感，与面板的子串语义一致。
+  assert.deepEqual((await store.exportFailureEvents({ thread_id: "worker-tool", tool_name: "NAVIG" })).map(e => e.tool_name), ["navigate"])
+
+  // 无匹配：空列表，而不是「没筛」。
+  assert.equal((await store.exportFailureEvents({ thread_id: "worker-tool", tool_name: "no-such-tool" })).length, 0)
+
+  // 清空（只有空白）恢复全部。
+  assert.equal((await store.exportFailureEvents({ thread_id: "worker-tool", tool_name: "   " })).length, 3)
+
+  // 字面量子串：% 与 _ 不得当通配符，但真正的下划线仍按字面量匹配。
+  assert.equal((await store.exportFailureEvents({ thread_id: "worker-tool", tool_name: "%" })).length, 0)
+  assert.equal((await store.exportFailureEvents({ thread_id: "worker-tool", tool_name: "navigat_" })).length, 0, "_ 不得通配 navigate")
+  assert.deepEqual((await store.exportFailureEvents({ thread_id: "worker-tool", tool_name: "nav_gate" })).map(e => e.tool_name), ["nav_gate"])
+
+  // 先筛后截：limit 不得把匹配事件截掉。
+  const limited = await store.exportFailureEvents({ thread_id: "worker-tool", tool_name: "close", limit: 1 })
+  assert.deepEqual(limited.map(e => e.tool_name), ["close_tab"])
+
+  // 与线程范围组合。
+  assert.equal((await store.exportFailureEvents({ thread_id: "worker-other", tool_name: "navig" })).length, 0)
+})

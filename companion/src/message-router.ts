@@ -5673,6 +5673,7 @@ async function dispatchMessage(
           from: typeof rest.from === "string" ? rest.from : undefined,
           to: typeof rest.to === "string" ? rest.to : undefined,
           event_id: typeof rest.event_id === "string" ? rest.event_id : undefined,
+          tool_name: typeof rest.tool_name === "string" ? rest.tool_name : undefined,
           min_attempts: typeof rest.min_attempts === "number" ? rest.min_attempts : undefined,
           limit: typeof rest.limit === "number" ? rest.limit : undefined,
         },

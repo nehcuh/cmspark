@@ -54,6 +54,8 @@ export function eventsQuery(filters: HistoryFilters, activeThreadId: string | nu
     ...(filters.threadId && activeThreadId ? { thread_id: activeThreadId } : {}),
     ...(toIsoBound(filters.from, false) ? { from: toIsoBound(filters.from, false)! } : {}),
     ...(toIsoBound(filters.to, true) ? { to: toIsoBound(filters.to, true)! } : {}),
+    // #944: 「工具名筛选」必须与操作列表同一作用域——服务端先筛，limit 之后的匹配才不会被截掉。
+    ...(filters.tool.trim() ? { tool_name: filters.tool.trim() } : {}),
     min_attempts: Math.max(1, Math.trunc(filters.minAttempts) || 1),
     limit: EVENTS_LIMIT,
   }
@@ -71,6 +73,16 @@ export function filterOperations(operations: OperationRecord[], filters: History
     if (to && op.created_at > to) return false
     return true
   })
+}
+
+/**
+ * 失败事件同样受「工具名筛选」约束：与操作列表用同一套字面子串语义。
+ * 服务端已按 tool_name 过滤；这里再收窄一次，保证回执在途时界面不会先显示上一轮的宽列表。
+ */
+export function filterEvents(events: FailureEvent[], filters: HistoryFilters): FailureEvent[] {
+  const tool = filters.tool.trim().toLowerCase()
+  if (!tool) return events
+  return events.filter(event => event.tool_name.toLowerCase().includes(tool))
 }
 
 /** 旧库行没有关联列：不能猜归属，只能标出来。 */
