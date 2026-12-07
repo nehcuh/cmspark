@@ -219,11 +219,15 @@ export const KNOWN_DIAGNOSTIC_CODES: Record<string, true> = {
   "upload_failed": true,
 }
 
-/** 用户可理解的失败分类（闭集）。与 outcome 一起保留，不导出任何原文。 */
+/**
+ * 用户可理解的失败分类（闭集）。与 outcome 一起保留，不导出任何原文。
+ * `mixed` 只出现在事件级：同一事件的各次尝试分类不同（例如先确认超时、再确认前断线），
+ * 这时不能把整串硬标成其中一种。
+ */
 export type FailureClass =
   | "denied" | "cancelled" | "permission" | "not_found" | "busy"
   | "timeout" | "network" | "rate_limited" | "invalid_input" | "unavailable"
-  | "internal" | "unknown"
+  | "internal" | "mixed" | "unknown"
 
 /**
  * 分类只在本表内的码上做关键词判断：闭集保证不会把任意字符串当成分类依据。
@@ -289,4 +293,21 @@ export function classifyStage(code: string | null, errorText: string | null): Fa
   if (code && isKnownDiagnosticCode(code) && CONFIRMATION_STAGE_CODES[code] === true) return "confirmation"
   if (errorText && CONFIRMATION_STAGE_TEXT_RE.test(errorText)) return "confirmation"
   return "execution"
+}
+
+/**
+ * #944: 确认通道失败里可分辨的分类——超时、断线、不可用、取消。
+ *
+ * 只有在 error_code 不在已知闭集时使用：已知码按 classifyKnownCode 分类。
+ * 这里的每条规则都是 CONFIRMATION_STAGE_TEXT_RE 的子集，所以「能分类」同时蕴含
+ * 「阶段是 confirmation」，任意字符串既不能伪造阶段也不能伪造分类。
+ * 只返回分类名，命中的文案本身不导出。
+ */
+export function classifyConfirmationText(errorText: string | null): FailureClass | null {
+  if (!errorText) return null
+  if (/(?:tool |mcp )?confirmation (?:timeout|timed out|expired)|user confirmation timed out|was (?:timeout|timed out)|确认超时|确认已超时/i.test(errorText)) return "timeout"
+  if (/confirmation channel disconnected before dispatch|disconnected before confirmation|was (?:disconnect|disconnected)|确认连接已断开/i.test(errorText)) return "network"
+  if (/(?:tool |mcp )?confirmation unavailable|user confirmation is unavailable|was unavailable|确认不可用/i.test(errorText)) return "unavailable"
+  if (/(?:tool |mcp )?confirmation (?:cancelled|canceled|aborted|superseded)|确认已取消/i.test(errorText)) return "cancelled"
+  return null
 }

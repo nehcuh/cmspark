@@ -595,3 +595,104 @@ test("#944 非确认通道的拦截仍是执行阶段", async () => {
   assert.equal(events.length, 1)
   assert.equal(events[0].stage, "execution")
 })
+
+test("#944 history.query 给出面板展开视图要用的安全字段，导出仍不含原文与未知码", async () => {
+  const store = newStore()
+  const FICTIONAL_BODY = "FICTIONAL-ERROR-BODY-9f3a: 页面正文 <p>虚构会话值</p>"
+  const FICTIONAL_CODE = "FICTIONAL_CODE_9f3a"
+  await store.record({
+    thread_id: "worker-q", tool_name: "close_tab", params: JSON.stringify({ tabId: 11 }),
+    result_summary: "", error: FICTIONAL_BODY, success: 0, duration_ms: 4, created_at: at(1000),
+    tool_call_id: "q1", execution_id: "exec-q", run_id: "run-q", worker_id: "worker-q",
+    error_code: FICTIONAL_CODE, tab_id: "11",
+  })
+  await store.record({
+    thread_id: "worker-q", tool_name: "close_tab", params: JSON.stringify({ tabId: 12 }),
+    result_summary: "", error: "close_tab failed: tab already gone", success: 0, duration_ms: 4, created_at: at(1000),
+    tool_call_id: "q2", execution_id: "exec-q", run_id: "run-q", worker_id: "worker-q",
+    error_code: "NOT_FOUND", tab_id: "12",
+  })
+
+  const rows = await store.query({ thread_id: "worker-q" })
+  assert.equal(rows.length, 2)
+  const unknown = rows.find(r => r.tool_call_id === "q1")!
+  const known = rows.find(r => r.tool_call_id === "q2")!
+  // 行结构不变（既有调用方仍读 error / error_code），但面板只渲染安全字段：
+  // 未知码标成未known并给指纹，错误正文只给指纹。
+  assert.equal(unknown.error_code_known, false, "未知诊断码不得被当成已知码渲染")
+  assert.match(String(unknown.error_fingerprint), /^sha256=[0-9a-f]+:len=\d+$/)
+  assert.match(String(unknown.error_code_fingerprint), /^sha256=[0-9a-f]+:len=\d+$/)
+  assert.equal(unknown.error_fingerprint!.endsWith(`:len=${FICTIONAL_BODY.length}`), true)
+  assert.equal(unknown.error_code_fingerprint!.endsWith(`:len=${FICTIONAL_CODE.length}`), true)
+  // 已知码照常可用；关联列与 params 不变。
+  assert.equal(known.error_code, "NOT_FOUND")
+  assert.equal(known.error_code_known, true)
+  assert.equal(known.error_code_fingerprint, null)
+  assert.equal(known.execution_id, "exec-q")
+  assert.equal(JSON.parse(known.params).tabId, 12)
+  // 成功行没有错误，指纹为空。
+  const okRows = await store.query({ thread_id: "worker-q", tool_name: "create_tab" })
+  assert.equal(okRows.length, 0)
+
+  // 同一批数据走两个导出出口，同样不得出现。
+  const events = await store.exportFailureEvents({ thread_id: "worker-q" })
+  const markdown = renderFailureEventsMarkdown(events)
+  const envelope = await store.exportOperationsEnvelope({ thread_id: "worker-q" })
+  for (const payload of [JSON.stringify(events), markdown, JSON.stringify(envelope)]) {
+    assert.equal(payload.includes("FICTIONAL-ERROR-BODY-9f3a"), false)
+    assert.equal(payload.includes("FICTIONAL_CODE_9f3a"), false)
+  }
+})
+
+test("#944 同一执行先确认超时再确认前断线：每次尝试可分辨，事件标为 mixed", async () => {
+  const store = newStore()
+  await store.record({
+    thread_id: "worker-m", tool_name: "close_tab", params: "{}", result_summary: "",
+    error: "Tool confirmation timed out", success: 0, duration_ms: 5, created_at: at(1000),
+    tool_call_id: "m1", execution_id: "exec-m", run_id: "run-m", worker_id: "worker-m",
+    error_code: null, tab_id: "5",
+  })
+  await store.record({
+    thread_id: "worker-m", tool_name: "close_tab", params: "{}", result_summary: "",
+    error: "WebSocket disconnected before confirmation.", success: 0, duration_ms: 5, created_at: at(1000),
+    tool_call_id: "m2", execution_id: "exec-m", run_id: "run-m", worker_id: "worker-m",
+    error_code: null, tab_id: "5",
+  })
+  const events = await store.exportFailureEvents({ thread_id: "worker-m" })
+  assert.equal(events.length, 1, "同一执行、同一阶段仍是同一个事件")
+  const event = events[0]
+  assert.equal(event.stage, "confirmation")
+  assert.equal(event.attempt_count, 2)
+  assert.deepEqual(event.attempts.map(a => a.failure_class), ["timeout", "network"], "每次尝试必须能分辨超时与断线")
+  assert.equal(event.failure_class, "mixed", "混合串不能整串硬标成单一分类")
+  // 命中的文案本身仍然不导出。
+  const markdown = renderFailureEventsMarkdown(events)
+  assert.equal(markdown.includes("disconnected before confirmation"), false)
+  assert.equal(markdown.includes("timed out"), false)
+})
+
+test("#944 单一次确认超时 / 单一次确认前断线保持各自分类；已知码优先于文案", async () => {
+  const store = newStore()
+  await store.record({
+    thread_id: "worker-t", tool_name: "close_tab", params: "{}", result_summary: "",
+    error: "Tool confirmation timed out", success: 0, duration_ms: 5, created_at: at(1000),
+    tool_call_id: "t1", execution_id: "exec-t", error_code: null, tab_id: "1",
+  })
+  await store.record({
+    thread_id: "worker-n", tool_name: "close_tab", params: "{}", result_summary: "",
+    error: "WebSocket disconnected before confirmation.", success: 0, duration_ms: 5, created_at: at(1000),
+    tool_call_id: "n1", execution_id: "exec-n", error_code: null, tab_id: "2",
+  })
+  // 已知码仍按码分类：文案里的 timeout 不能把一个已知码改判成超时。
+  await store.record({
+    thread_id: "worker-k", tool_name: "close_tab", params: "{}", result_summary: "",
+    error: "Tool confirmation timed out", success: 0, duration_ms: 5, created_at: at(1000),
+    tool_call_id: "k1", execution_id: "exec-k", error_code: "TAB_LOCKED", tab_id: "3",
+  })
+  const byThread = new Map((await store.exportFailureEvents({})).map(e => [e.thread_id, e]))
+  assert.equal(byThread.get("worker-t")!.failure_class, "timeout")
+  assert.equal(byThread.get("worker-n")!.failure_class, "network")
+  // 已知码优先决定分类；阶段仍由 companion 自己的确认文案作证（classifyStage 的既有语义）。
+  assert.equal(byThread.get("worker-k")!.failure_class, "busy")
+  assert.equal(byThread.get("worker-k")!.stage, "confirmation")
+})
