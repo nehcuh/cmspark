@@ -61,6 +61,7 @@ import {
 import { isElevatedTrust } from "../utils/settings-sections"
 import {
   contextWindowHelpText,
+  settingsRevisionNotice,
   settingsSaveDisabled,
   settingsSaveDisabledTitle,
 } from "../utils/context-window-copy"
@@ -4852,7 +4853,7 @@ export function SettingsSlideout() {
             {voicePrefsPending && <span role="status">正在等待本机听写设置保存回执…</span>}
             {enginePending && <span role="status">正在等待听写引擎切换回执…</span>}
             {externalSaved && !externalHasEdits && <span role="status">{committedEngine === "external" ? "外部转写配置已保存并启用" : "外部转写配置已保存，尚未启用"}</span>}
-            {state.configEpochInvalid ? <span role="alert">配置版本无法确认，请重新连接 Companion；草稿已保留。</span> : !state.configRevision && <span role="status">当前 Companion 未提供配置版本，请升级后保存草稿。</span>}
+            {(() => { const notice = settingsRevisionNotice(state); return notice ? <span role={notice.tone}>{notice.text}</span> : null })()}
             {state.settingsSave.status === "pending" && <span role="status">正在等待 Companion 保存回执…</span>}
             {state.settingsSave.status === "saved" && <span role="status">对话设置已保存</span>}
             {state.settingsSave.status === "unknown" && <span role="alert">保存结果未知，草稿已保留。请先核对当前配置，再选择重新保存。 <button type="button" onClick={() => { chrome.runtime.sendMessage({ type: "config.get" }); dispatch({ type: "SETTINGS_SAVE_RETRY" }) }}>我已核对，允许重新保存</button></span>}
