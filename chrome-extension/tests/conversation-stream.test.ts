@@ -2,6 +2,40 @@ import { initialState } from "../src/sidepanel/store/agentStore"
 import assert from "node:assert/strict"
 import test from "node:test"
 import { mountPanel } from "./helpers/mount-sidepanel"
+import { collectRunningTools } from "../src/sidepanel/utils/running-tools"
+import { deriveThreadBusy } from "../src/sidepanel/utils/thread-busy"
+
+test("the late stop receipt for a previous run preserves its successor's live tool in the same thread", () => {
+  const panel = mountPanel()
+  panel.select("A")
+  panel.receive({ type: "chat.done", thread_id: "A", finish_reason: "aborted", content: "partial reply" })
+  panel.receive({ type: "chat.user", thread_id: "A", message_id: "new-question", content: "follow up" })
+  panel.receive({ type: "tool.start", thread_id: "A", tool_call_id: "new-call", tool_name: "list_tabs" })
+  // The explicit stop acknowledgement is sent after asynchronous cleanup. A new
+  // run can claim the released controller before that acknowledgement arrives.
+  panel.receive({ type: "chat.aborted", thread_id: "A", stopped: true })
+  assert.deepEqual(collectRunningTools(panel.state().messages).map(t => t.name), ["list_tabs"])
+  panel.receive({ type: "tool.result", thread_id: "A", tool_call_id: "new-call", result: { success: true } })
+  assert.equal(panel.state().messages.find(m => m.id === "new-call")?.tool_calls?.[0].status, "success")
+})
+
+test("an idle history snapshot restores ordinary sending after a legacy unpaired recovery notification", () => {
+  const panel = mountPanel()
+  panel.select("A")
+  panel.receive({ type: "tool.start", thread_id: "A", tool_call_id: "lookup", tool_name: "list_tabs" })
+  panel.receive({ type: "chat.done", thread_id: "A", content: "previous answer" })
+  panel.receive({ type: "error", thread_id: "A", error: "no_active_run" })
+  assert.equal(panel.state().messages.at(-1)?.content, "上一轮已结束，这条消息未发送。请切换到其他对话，再切回来重新发送。")
+  panel.select("B")
+  panel.select("A")
+  panel.receive({ type: "thread.messages", thread_id: "A", run_status: "idle", messages: [{
+    id: "saved", thread_id: "A", role: "assistant", content: "previous answer", created_at: "2026-12-07T00:00:00Z",
+  }] })
+  const state = panel.state()
+  assert.deepEqual(state.messages.map(row => row.id), ["saved"])
+  assert.equal(deriveThreadBusy({ streaming: !!state.streamingContent, isProcessing: state.isProcessing,
+    mapBusy: state.threadBusyById.A, runningToolCount: collectRunningTools(state.messages).length }), false)
+})
 
 test("late tokens, reasoning and completion from A never appear in B or its cached history", () => {
   const panel = mountPanel()
