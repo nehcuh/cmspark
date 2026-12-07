@@ -5633,12 +5633,21 @@ async function dispatchMessage(
       }
     case "history.export":
       try {
+        // #944: 面向用户的时间范围导出——只给诊断列，不复用原始整行；
+        // params / result_summary / 错误原文与未知错误码都不出库。
         return {
           type: "history.exported",
-          data: await historyStore.exportJSON(rest),
+          ...(await historyStore.exportOperationsEnvelope({
+            thread_id: typeof rest.thread_id === "string" ? rest.thread_id : undefined,
+            from: typeof rest.from === "string" ? rest.from : undefined,
+            to: typeof rest.to === "string" ? rest.to : undefined,
+            format: rest.format === "markdown" ? "markdown" : "json",
+          })),
         }
       } catch (error) {
-        if (error instanceof HistoryUnreadableError) return { type: "history.exported", data: [], error: error.message, unreadable: true }
+        if (error instanceof HistoryUnreadableError) {
+          return { type: "history.exported", schema_version: 1, format: "json", data: [], error: error.message, unreadable: true }
+        }
         throw error
       }
     case "history.failure_events": {

@@ -249,3 +249,37 @@ export function classifyKnownCode(code: string | null): FailureClass {
 export function isKnownDiagnosticCode(code: string | null | undefined): boolean {
   return !!code && KNOWN_DIAGNOSTIC_CODES[code] === true
 }
+
+/**
+ * #944: 失败发生在确认通道（工具**没有执行**）还是其余阶段。
+ *
+ * `confirmation` 只在有明确证据时给出：确认超时、确认不可用、确认前断线，
+ * 以及用户在确认界面拒绝（工具同样没有执行）。
+ * `execution` 是其余全部——它包含工具真正执行后的失败，也可能包含库里
+ * 无法证明工具是否已执行的其它执行前拒绝（如步骤清单门禁）。因此它读作
+ * 「不是确认通道失败」，不要当成「工具一定已经执行过」。
+ */
+export type FailureStage = "confirmation" | "execution"
+
+/** 确认通道失败的已知诊断码：工具没有执行。 */
+const CONFIRMATION_STAGE_CODES: Record<string, true> = {
+  L2_ADMISSION_TIMEOUT: true,
+  DESKTOP_CONFIRMATION_UNAVAILABLE: true,
+  CALLER_DISCONNECTED: true,
+  BRIDGE_UNAVAILABLE: true,
+  POST_CONFIRM_CANCELLED: true,
+  TAB_BUSY_CONFIRMING: true,
+}
+
+/**
+ * companion 自己发出的确认通道文案（mcp/dispatch.ts、capability/user-gate-copy.ts、
+ * outbound-mcp/companion-http.ts）。只用于判定阶段，匹配到的文本本身不导出。
+ */
+const CONFIRMATION_STAGE_TEXT_RE = /(confirmation channel disconnected before dispatch|confirmation (?:timeout|timed out|expired|unavailable)|requires (?:interactive )?(?:user )?confirmation|security confirmation|确认超时|确认已超时|确认连接已断开|确认不可用)/i
+
+/** 只有已知码或 companion 自己的确认文案才算证据；任意字符串不能伪造阶段。 */
+export function classifyStage(code: string | null, errorText: string | null): FailureStage {
+  if (code && isKnownDiagnosticCode(code) && CONFIRMATION_STAGE_CODES[code] === true) return "confirmation"
+  if (errorText && CONFIRMATION_STAGE_TEXT_RE.test(errorText)) return "confirmation"
+  return "execution"
+}

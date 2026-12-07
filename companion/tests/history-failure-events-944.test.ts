@@ -309,7 +309,7 @@ test("#944 损坏的 history.db 保留原字节并返回可见读取失败", asy
     await store.waitReady()
     assert.equal(store.isUnreadable, true, "损坏文件必须被识别为不可读")
     await assert.rejects(store.query({}), (error: unknown) => error instanceof HistoryUnreadableError)
-    await assert.rejects(store.exportJSON({}), (error: unknown) => error instanceof HistoryUnreadableError)
+    await assert.rejects(store.exportOperations({}), (error: unknown) => error instanceof HistoryUnreadableError)
     await assert.rejects(store.exportFailureEvents({}), (error: unknown) => error instanceof HistoryUnreadableError)
     // 写入必须被拒绝，且不得覆盖原文件。
     assert.equal(await store.record({
@@ -380,4 +380,152 @@ test("#944 源码里的字面量错误码都在已知诊断码闭集内", () => 
   assert.ok(found.size > 100, `扫描到的字面量错误码过少（${found.size}），扫描可能失效`)
   const missing = [...found].filter(code => !isKnownDiagnosticCode(code)).sort()
   assert.deepEqual(missing, [], "新增字面量错误码时必须同步 companion/src/history/diagnostic-codes.ts")
+})
+
+
+test("#944 时间范围导出只给诊断列：不含 params / result / 错误原文，未知码只留指纹", async () => {
+  const store = newStore()
+  await store.waitReady()
+  await store.record({
+    thread_id: "thread-export", tool_name: "close_tab",
+    params: JSON.stringify({ cookie: "session=abcdef123456" }),
+    result_summary: "页面正文：虚构的机密段落",
+    error: SECRET_ERROR, success: 0, duration_ms: 7, created_at: at(1000),
+    tool_call_id: "call-export-1", execution_id: "exec-export", run_id: "run-export",
+    worker_id: "worker-export", error_code: "NOT_FOUND", tab_id: "42",
+  })
+  await store.record({
+    thread_id: "thread-export", tool_name: "get_page_text",
+    params: "{}", result_summary: "", error: "boom", success: 0, duration_ms: 3, created_at: at(2000),
+    tool_call_id: "call-export-2", execution_id: "exec-export", error_code: "ZZUNKNOWNMARKER42", tab_id: null,
+  })
+  await store.record({
+    thread_id: "thread-export", tool_name: "list_tabs",
+    params: "{}", result_summary: "ok", error: null, success: 1, duration_ms: 1, created_at: at(3000),
+    tool_call_id: "call-export-3", execution_id: "exec-export", error_code: null, tab_id: null,
+  })
+  // 旧库行：没有关联列。
+  await store.record({
+    thread_id: "thread-legacy", tool_name: "close_tab", params: "{}", result_summary: "",
+    error: "legacy failure", success: 0, duration_ms: 2, created_at: at(4000),
+  })
+
+  const rows = await store.exportOperations({ thread_id: "thread-export" })
+  assert.equal(rows.length, 3)
+  const serialized = JSON.stringify(rows)
+  assert.equal(serialized.includes("abcdef123456"), false, "params 里的秘密不得导出")
+  assert.equal(serialized.includes("虚构的机密段落"), false, "result_summary 的正文不得导出")
+  assert.equal(serialized.includes("Bearer"), false, "错误原文不得导出")
+  for (const row of rows) {
+    assert.equal("params" in row, false)
+    assert.equal("result_summary" in row, false)
+    assert.equal("error" in row, false)
+  }
+  const known = rows.find(row => row.tool_call_id === "call-export-1")!
+  assert.equal(known.error_code, "NOT_FOUND")
+  assert.equal(known.error_code_known, true)
+  assert.equal(known.failure_class, "not_found")
+  assert.equal(known.stage, "execution")
+  assert.equal(known.attribution, "correlated")
+  assert.match(known.error_fingerprint ?? "", /^sha256=[0-9a-f]+:len=\d+$/)
+
+  const unknown = rows.find(row => row.tool_call_id === "call-export-2")!
+  assert.equal(unknown.error_code, null, "未知码不得作为明文导出")
+  assert.equal(unknown.error_code_known, false)
+  assert.match(unknown.error_code_fingerprint ?? "", new RegExp(`^sha256=[0-9a-f]+:len=${"ZZUNKNOWNMARKER42".length}$`))
+  assert.equal(serialized.includes("ZZUNKNOWNMARKER42"), false)
+
+  const ok = rows.find(row => row.tool_call_id === "call-export-3")!
+  assert.equal(ok.outcome, "ok")
+  assert.equal(ok.failure_class, null)
+  assert.equal(ok.stage, null)
+
+  const legacy = (await store.exportOperations({ thread_id: "thread-legacy" }))[0]
+  assert.equal(legacy.attribution, "legacy_unattributed", "旧库行不得猜归属")
+  assert.equal(legacy.execution_id, null)
+})
+
+test("#944 时间范围 Markdown 带 schema_version 与证据边界，且不含原文", async () => {
+  const store = newStore()
+  await store.waitReady()
+  await store.record({
+    thread_id: "thread-md", tool_name: "close_tab",
+    params: JSON.stringify({ cookie: "session=abcdef123456" }),
+    result_summary: "页面正文：虚构的机密段落", error: SECRET_ERROR,
+    success: 0, duration_ms: 5, created_at: at(1000),
+    tool_call_id: "call-md", execution_id: "exec-md", error_code: "L2_ADMISSION_TIMEOUT", tab_id: "7",
+  })
+  const envelope = await store.exportOperationsEnvelope({ thread_id: "thread-md", format: "markdown" })
+  assert.equal(envelope.schema_version, 1)
+  assert.equal(envelope.format, "markdown")
+  assert.equal(envelope.evidence.params_included, false)
+  assert.equal(envelope.evidence.result_summary_included, false)
+  assert.equal(envelope.evidence.error_text_included, false)
+  assert.equal(envelope.evidence.error_fingerprint_only, true)
+  const markdown = envelope.markdown ?? ""
+  assert.match(markdown, /schema_version: 1/)
+  assert.match(markdown, /证据边界/)
+  assert.match(markdown, /close_tab/)
+  assert.match(markdown, /L2_ADMISSION_TIMEOUT/)
+  assert.match(markdown, /confirmation/, "确认阶段必须出现在 Markdown 里")
+  assert.equal(markdown.includes("abcdef123456"), false)
+  assert.equal(markdown.includes("虚构的机密段落"), false)
+  assert.equal(markdown.includes("Bearer"), false)
+})
+
+test("#944 确认阶段的失败不与执行阶段的失败聚成一串", async () => {
+  const store = newStore()
+  await store.waitReady()
+  await store.record({
+    thread_id: "thread-stage", tool_name: "host_write", params: "{}", result_summary: "",
+    error: "确认超时：45 秒内没有批准", success: 0, duration_ms: 45000, created_at: at(1000),
+    tool_call_id: "call-stage-1", execution_id: "exec-stage", error_code: "L2_ADMISSION_TIMEOUT", tab_id: null,
+  })
+  await store.record({
+    thread_id: "thread-stage", tool_name: "host_write", params: "{}", result_summary: "",
+    error: "write failed", success: 0, duration_ms: 12, created_at: at(2000),
+    tool_call_id: "call-stage-2", execution_id: "exec-stage", error_code: "NOT_FOUND", tab_id: null,
+  })
+  await store.record({
+    thread_id: "thread-stage", tool_name: "host_write", params: "{}", result_summary: "",
+    error: "write failed again", success: 0, duration_ms: 11, created_at: at(3000),
+    tool_call_id: "call-stage-3", execution_id: "exec-stage", error_code: "NOT_FOUND", tab_id: null,
+  })
+
+  const events = await store.exportFailureEvents({ thread_id: "thread-stage" })
+  assert.equal(events.length, 2, "确认阶段与执行阶段必须是两个事件")
+  const confirmation = events.find(event => event.stage === "confirmation")!
+  const execution = events.find(event => event.stage === "execution")!
+  assert.equal(confirmation.attempt_count, 1)
+  assert.equal(execution.attempt_count, 2)
+  assert.equal(confirmation.event_id === execution.event_id, false)
+  assert.equal(confirmation.auto_retry, false)
+  assert.equal(execution.auto_retry, false)
+  // 确认阶段的尝试不得被算进执行阶段的连续失败里。
+  assert.equal(execution.attempts.every(attempt => attempt.stage === "execution"), true)
+  assert.equal(confirmation.attempts.every(attempt => attempt.stage === "confirmation"), true)
+})
+
+test("#944 拒绝属于确认阶段，且不进入可重试失败串", async () => {
+  const store = newStore()
+  await store.waitReady()
+  await store.record({
+    thread_id: "thread-deny", tool_name: "host_computer", params: "{}", result_summary: "",
+    error: "Security Block: host_computer was denied by user", success: 0, duration_ms: 4, created_at: at(1000),
+    tool_call_id: "call-deny-1", execution_id: "exec-deny", error_code: null, tab_id: null,
+  })
+  await store.record({
+    thread_id: "thread-deny", tool_name: "host_computer", params: "{}", result_summary: "",
+    error: "execution failed", success: 0, duration_ms: 6, created_at: at(2000),
+    tool_call_id: "call-deny-2", execution_id: "exec-deny", error_code: "NOT_FOUND", tab_id: null,
+  })
+
+  const events = await store.exportFailureEvents({ thread_id: "thread-deny" })
+  const denied = events.find(event => event.outcome === "denied")!
+  const failed = events.find(event => event.outcome === "failed")!
+  assert.equal(denied.stage, "confirmation", "用户拒绝时工具没有执行")
+  assert.equal(denied.auto_retry, false)
+  assert.equal(denied.attempt_count, 1, "拒绝不得并入失败串")
+  assert.equal(failed.attempt_count, 1)
+  assert.equal(failed.stage, "execution")
 })
