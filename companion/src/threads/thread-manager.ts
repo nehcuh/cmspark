@@ -110,7 +110,7 @@ interface Thread {
   latest_tool?: string
   /**
    * #569: how the **last finished run** on this thread terminated
-   * (`RunTerminal`: "aborted" | "security_halt" | "circuit_breaker" | "round_limit" | "error";
+   * (`RunTerminal`: "aborted" | "security_halt" | "circuit_breaker" | "round_limit" | "timeout" | "error";
    * **`null` = the run ended normally**, i.e. the model just finished — that is a real value,
    * not "unknown"). Persisted at run end (`message-router`) because the in-memory `RunStats`
    * dies with the turn. Without this, a worker killed mid-run is **indistinguishable from an idle
