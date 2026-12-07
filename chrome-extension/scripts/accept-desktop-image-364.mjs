@@ -309,6 +309,9 @@ function decide(body) {
   const markers = messages.filter(message => message?.role === "user" && messageText(message).includes(MARKER)).length
   const toolMessages = messages.filter(message => message?.role === "tool").length
   if (markers > toolMessages) {
+    // Skill rerank and other extracts quote the user text and send no tools array.
+    // Only a chat completion that advertises tools can be missing host_computer.
+    if (!Array.isArray(body.tools)) return { kind: "idle" }
     if (!offersTool(body)) return { kind: "tool-absent" }
     const token = appTokenFrom(messages)
     if (!token) return { kind: "missing-token" }
