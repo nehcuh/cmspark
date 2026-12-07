@@ -602,7 +602,7 @@ test("delete active model while engine=local → force browser", async () => {
   assert.equal(getConfig().voice?.sttEngine, "browser")
 })
 
-// --- A1: auto-activate after download -------------------------------------------
+// --- download does not write localModelId (#884) --------------------------------
 
 function stateEchoBuildState(): (opts?: any) => Promise<any> {
   return async () =>
@@ -619,7 +619,7 @@ function stateEchoBuildState(): (opts?: any) => Promise<any> {
     }) as any
 }
 
-test("download completion auto-activates localModelId when configured active not ready", async () => {
+test("download completion does not replace localModelId when the configured model is not ready", async () => {
   resetVoiceConfig({ sttEngine: "browser", localModelId: "medium" })
   const r = await handleVoiceModelMessage(
     { type: "voice.model.download", modelId: "small", source: "settings" },
@@ -634,9 +634,7 @@ test("download completion auto-activates localModelId when configured active not
   )
   assert.equal(r.status, "started")
   for (let i = 0; i < 8; i++) await flush()
-  // Configured active (medium) is not ready → just-downloaded small becomes active
-  assert.equal(getConfig().voice?.localModelId, "small")
-  // A1 must never touch sttEngine
+  assert.equal(getConfig().voice?.localModelId, "medium")
   assert.equal(getConfig().voice?.sttEngine, "browser")
 })
 
@@ -659,7 +657,7 @@ test("download completion keeps localModelId when configured active model is rea
   assert.equal(getConfig().voice?.sttEngine, "local")
 })
 
-test("download already-ready path also auto-activates when active not ready", async () => {
+test("download already-ready path does not replace the current model", async () => {
   resetVoiceConfig({ sttEngine: "browser", localModelId: "large-v3-turbo" })
   const r = await handleVoiceModelMessage(
     { type: "voice.model.download", modelId: "small", source: "settings" },
@@ -673,7 +671,7 @@ test("download already-ready path also auto-activates when active not ready", as
     },
   )
   assert.equal(r.download, "already-ready")
-  assert.equal(getConfig().voice?.localModelId, "small")
+  assert.equal(getConfig().voice?.localModelId, "large-v3-turbo")
   assert.equal(getConfig().voice?.sttEngine, "browser")
 })
 
@@ -810,7 +808,7 @@ test("re-download of the selected absent model keeps that model id", async () =>
   assert.equal(getConfig().voice?.sttEngine, "local")
 })
 
-test("get_state self-heals: stashed model ready again → restored, stash cleared, no re-correction", async () => {
+test("get_state does not restore a ready stash when the current model cannot run", async () => {
   resetVoiceConfig({
     sttEngine: "local",
     localModelId: "small",
@@ -820,21 +818,15 @@ test("get_state self-heals: stashed model ready again → restored, stash cleare
     { type: "voice.model.get_state" },
     {},
     {
-      // Current active (small) probes ABSENT; only the stash (and medium) are
-      // ready. If the post-restore early return were missing, the correction
-      // below would run on the stale activeId=small and overwrite the restored
-      // large-v3-turbo with priority-pick medium.
       probe: (id: string) => (id === "small" ? { status: "absent" } : { status: "ready" }),
       listReady: () => ["medium", "large-v3-turbo"] as WhisperModelId[],
       buildState: stateEchoBuildState(),
     },
   )
   assert.equal(r.type, "voice.model.state")
-  assert.equal(getConfig().voice?.localModelId, "large-v3-turbo")
-  // Stash cleared on disk too — survives a reload (restart-survival is the
-  // stated rationale for the config.json backing).
+  assert.equal(getConfig().voice?.localModelId, "small")
   clearConfigCache()
-  assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, undefined)
+  assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, "large-v3-turbo")
 })
 
 test("download completion does not restore while stashed model still probes absent", async () => {
@@ -890,7 +882,7 @@ test("download completion of a ready stash keeps the current ready model", async
   assert.equal(getConfig().voice?.sttEngine, "local")
 })
 
-test("download completion restores a ready stash when the current model cannot run", async () => {
+test("download completion does not restore a ready stash when the current model cannot run", async () => {
   resetVoiceConfig({
     sttEngine: "local",
     localModelId: "small",
@@ -913,8 +905,8 @@ test("download completion restores a ready stash when the current model cannot r
   )
   assert.equal(r.status, "started")
   for (let i = 0; i < 8; i++) await flush()
-  assert.equal(getConfig().voice?.localModelId, "large-v3-turbo")
-  assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, undefined)
+  assert.equal(getConfig().voice?.localModelId, "small")
+  assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, "large-v3-turbo")
 })
 
 test("set_active is a fresh explicit choice → clears the stash", async () => {
@@ -959,7 +951,7 @@ test("delete of the stashed model clears the stash", async () => {
   assert.equal(getConfig().voice?.sttEngine, "local")
 })
 
-test("set_engine local overriding an explicit model stashes it", async () => {
+test("set_engine local does not replace an absent explicit model with medium", async () => {
   resetVoiceConfig({ sttEngine: "browser", localModelId: "large-v3-turbo" })
   const r = await handleVoiceModelMessage(
     { type: "voice.model.set_engine", engine: "local", privacy_ack_v2: true, source: "settings" },
@@ -970,10 +962,12 @@ test("set_engine local overriding an explicit model stashes it", async () => {
       buildState: stateEchoBuildState(),
     },
   )
-  assert.equal(r.type, "voice.model.state")
-  assert.equal(getConfig().voice?.sttEngine, "local")
-  assert.equal(getConfig().voice?.localModelId, "medium")
-  assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, "large-v3-turbo")
+  assert.equal(r.type, "error")
+  assert.equal(r.code, "SELECTED_MODEL_NOT_READY")
+  assert.equal(r.modelId, "large-v3-turbo")
+  assert.equal(getConfig().voice?.sttEngine, "browser")
+  assert.equal(getConfig().voice?.localModelId, "large-v3-turbo")
+  assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, undefined)
 })
 
 test("set_engine local keeps a ready current model and the older stash", async () => {
@@ -997,7 +991,26 @@ test("set_engine local keeps a ready current model and the older stash", async (
   assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, "large-v3-turbo")
 })
 
-test("set_engine local restores a ready stash when the current model cannot run", async () => {
+test("set_engine local keeps a ready medium or large-v3-turbo selection", async () => {
+  for (const modelId of ["medium", "large-v3-turbo"] as const) {
+    resetVoiceConfig({ sttEngine: "browser", localModelId: modelId })
+    const r = await handleVoiceModelMessage(
+      { type: "voice.model.set_engine", engine: "local", privacy_ack_v2: true, source: "settings" },
+      {},
+      {
+        probe: () => ({ status: "ready" }),
+        listReady: () => ["small", "medium", "large-v3-turbo"] as WhisperModelId[],
+        buildState: stateEchoBuildState(),
+      },
+    )
+    assert.equal(r.type, "voice.model.state")
+    assert.equal(getConfig().voice?.sttEngine, "local")
+    assert.equal(getConfig().voice?.localModelId, modelId)
+    assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, undefined)
+  }
+})
+
+test("set_engine local does not restore a ready stash when the current model cannot run", async () => {
   resetVoiceConfig({
     sttEngine: "browser",
     localModelId: "small",
@@ -1012,10 +1025,12 @@ test("set_engine local restores a ready stash when the current model cannot run"
       buildState: stateEchoBuildState(),
     },
   )
-  assert.equal(r.type, "voice.model.state")
-  assert.equal(getConfig().voice?.sttEngine, "local")
-  assert.equal(getConfig().voice?.localModelId, "large-v3-turbo")
-  assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, undefined)
+  assert.equal(r.type, "error")
+  assert.equal(r.code, "SELECTED_MODEL_NOT_READY")
+  assert.equal(r.modelId, "small")
+  assert.equal(getConfig().voice?.sttEngine, "browser")
+  assert.equal(getConfig().voice?.localModelId, "small")
+  assert.equal(getConfig().voice?.localModelAutoCorrectedFrom, "large-v3-turbo")
 })
 
 test("get_state keeps a ready current model when the older stash is also ready", async () => {
