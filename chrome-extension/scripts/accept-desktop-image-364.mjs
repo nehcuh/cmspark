@@ -1,0 +1,722 @@
+// #364 hosted Windows acceptance.
+// Visible settings, pairing, ordinary side-panel chat, and the cockpit
+// confirmation. The model and the target window are fixtures. Pixels and keys
+// stay on the runner; the receipt keeps counts and fixed judgments only.
+import crypto from "node:crypto"
+import fs from "node:fs"
+import path from "node:path"
+import { spawn, spawnSync } from "node:child_process"
+import { once } from "node:events"
+import { createServer } from "node:http"
+import { createRequire } from "node:module"
+import { fileURLToPath } from "node:url"
+import { projectReceipt } from "./desktop-image-364-receipt.mjs"
+import { CDP, openNativePanel, devToolsPortSnapshot, manifestPaths, loadedExpression } from "./accept-acp-history-hosted-732.mjs"
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
+const MARKER = "CMSPARK_FIXTURE_WINDOW_364"
+const APP_NAME = "Synthetic Pad"
+const MODEL_NAME = "vision-fixture"
+const FIXTURE_KEY = "fixture-key-364"
+const PORT = 23401
+const STDERR_CODES = ["DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED", "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED"]
+const FAIL_CODES = [...STDERR_CODES, "PORT_BUSY", "CHROME_MISSING", "EXTENSION_NOT_LOADED", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED", "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED", "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP", "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT"]
+
+const facts = {
+  stage: "PREFLIGHT",
+  head: process.env.CMSPARK_ACCEPT_HEAD || "",
+  base: process.env.CMSPARK_ACCEPT_BASE || "",
+  run: process.env.CMSPARK_ACCEPT_RUN || "",
+  attempt: process.env.CMSPARK_ACCEPT_ATTEMPT || "",
+  runner: process.env.RUNNER_OS || "",
+  windowReady: false,
+  counts: {},
+  audit: {},
+  model: { vision: 0, tool: 0, idle: 0 },
+  codes: [],
+  detail: "",
+}
+const children = new Set()
+const clients = new Set()
+const sockets = new Set()
+const stderrBuckets = []
+let server
+let deadline = 0
+let blocked = ""
+
+function fail(code) {
+  const error = new Error(code)
+  error.code = code
+  throw error
+}
+function sha256(value) {
+  return crypto.createHash("sha256").update(value).digest("hex")
+}
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+function track(child) {
+  children.add(child)
+  child.on("error", () => {})
+  return child
+}
+function drain(stream, keep) {
+  if (!stream) return
+  const bucket = keep ? [] : null
+  if (bucket) stderrBuckets.push(bucket)
+  stream.on("data", chunk => {
+    if (!bucket || bucket.reduce((sum, part) => sum + part.length, 0) >= 8192) return
+    bucket.push(chunk.subarray(0, 8192))
+  })
+  stream.on("error", () => {})
+}
+function scanCodes() {
+  const text = Buffer.concat(stderrBuckets.flat()).toString("utf8")
+  return STDERR_CODES.filter(code => text.includes(code))
+}
+function killOwned(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return
+  const pid = child.pid
+  if (Number.isInteger(pid) && pid > 0) spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" })
+  try { child.kill() } catch { /* already gone */ }
+}
+async function poll(fn, ms) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (Date.now() > deadline) fail("TIMEOUT")
+    const value = await fn()
+    if (value) return value
+    await sleep(200)
+  }
+  return null
+}
+async function read(view, expression, ms = 8000) {
+  if (!view || view.closed) return null
+  try {
+    const result = await view.call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true }, ms)
+    if (result.exceptionDetails) return null
+    return result.result?.value
+  } catch { return null }
+}
+function clickExpression(predicate) {
+  return `(() => {
+    const visible = el => !!el && !el.closest("[hidden]") && el.getAttribute("aria-disabled") !== "true"
+    const found = [...document.querySelectorAll("button, [role=menuitem]")].find(el => visible(el) && !el.disabled && (${predicate}))
+    if (!found) return false
+    found.click()
+    return true
+  })()`
+}
+function setFieldExpression(rootSelector, labelText, value) {
+  return `(() => {
+    const root = document.querySelector(${JSON.stringify(rootSelector)})
+    if (!root) return false
+    const label = [...root.querySelectorAll("label")].find(item => item.textContent.includes(${JSON.stringify(labelText)}))
+    const field = label && label.parentElement
+    const input = field && [...field.querySelectorAll("input")].find(item => item.type !== "checkbox" && item.type !== "radio")
+    if (!input) return false
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)})
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    return input.value === ${JSON.stringify(value)}
+  })()`
+}
+
+function messageText(message) {
+  if (!message || typeof message !== "object") return ""
+  if (typeof message.content === "string") return message.content
+  if (!Array.isArray(message.content)) return ""
+  return message.content.map(part => typeof part?.text === "string" ? part.text : "").join("\n")
+}
+function findImage(value, seen = new Set()) {
+  if (!value || typeof value !== "object" || seen.has(value)) return ""
+  seen.add(value)
+  const url = value.image_url && typeof value.image_url === "object" ? value.image_url.url : ""
+  if (typeof url === "string" && url.startsWith("data:image/")) return url
+  for (const child of Object.values(value)) {
+    if (child && typeof child === "object") {
+      const found = findImage(child, seen)
+      if (found) return found
+    }
+  }
+  return ""
+}
+function appTokenFrom(messages) {
+  const text = messages.map(messageText).join("\n")
+  const at = text.indexOf(APP_NAME)
+  if (at < 0) return ""
+  const match = text.slice(Math.max(0, at - 80), at).match(/win\.app\.[a-z0-9][a-z0-9_-]{1,31}/)
+  return match ? match[0] : ""
+}
+function offersTool(body) {
+  return Array.isArray(body.tools) && body.tools.some(tool => tool?.function?.name === "host_computer" || tool?.name === "host_computer")
+}
+function decide(body) {
+  const image = findImage(body)
+  if (image) return { kind: "vision", image }
+  const messages = Array.isArray(body.messages) ? body.messages : []
+  const markers = messages.filter(message => message?.role === "user" && messageText(message).includes(MARKER)).length
+  const toolMessages = messages.filter(message => message?.role === "tool").length
+  if (markers > toolMessages) {
+    if (!offersTool(body)) return { kind: "tool-absent" }
+    const token = appTokenFrom(messages)
+    if (!token) return { kind: "missing-token" }
+    return { kind: "tool", token, id: "call_364_" + (toolMessages + 1) }
+  }
+  if (markers > 0) return { kind: "close" }
+  return { kind: "idle" }
+}
+function sse(chunks) {
+  return chunks.map(chunk => "data: " + JSON.stringify(chunk) + "\n\n").join("") + "data: [DONE]\n\n"
+}
+function chunk(delta, finish) {
+  return { id: "chatcmpl-364", object: "chat.completion.chunk", created: 1, model: MODEL_NAME, choices: [{ index: 0, delta, finish_reason: finish }] }
+}
+
+async function startReceiver() {
+  const received = []
+  server = createServer(async (req, res) => {
+    const remote = req.socket.remoteAddress
+    if (remote !== "127.0.0.1" && remote !== "::ffff:127.0.0.1") { res.statusCode = 403; res.end(); return }
+    if (req.method !== "POST") { res.statusCode = 405; res.end(); return }
+    const chunks = []
+    let size = 0
+    for await (const piece of req) {
+      size += piece.length
+      if (size > 8 * 1024 * 1024) { res.statusCode = 413; res.end(); return }
+      chunks.push(piece)
+    }
+    let body
+    try { body = JSON.parse(Buffer.concat(chunks).toString()) } catch { res.statusCode = 400; res.end(); return }
+    const decision = decide(body)
+    if (decision.kind === "vision") {
+      received.push({ digest: sha256(decision.image), bytes: decision.image.length })
+      facts.model.vision += 1
+      res.setHeader("Content-Type", "application/json")
+      res.end(JSON.stringify({ id: "chatcmpl-364", object: "chat.completion", created: 1, model: MODEL_NAME, choices: [{ index: 0, message: { role: "assistant", content: "synthetic circle" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }))
+      return
+    }
+    if (decision.kind === "tool-absent") blocked = "TOOL_NOT_OFFERED"
+    else if (decision.kind === "missing-token") blocked = "APP_NOT_WHITELISTED"
+    if (decision.kind === "tool") facts.model.tool += 1
+    else facts.model.idle += 1
+    const args = decision.kind === "tool"
+      ? JSON.stringify({ task: "读取虚构记事本", app: decision.token, actions: [{ action: "screenshot" }] })
+      : ""
+    const content = decision.kind === "close" ? "已结束本轮虚构窗口查看" : "fixture-idle"
+    const chunksOut = decision.kind === "tool"
+      ? [chunk({ role: "assistant", tool_calls: [{ index: 0, id: decision.id, type: "function", function: { name: "host_computer", arguments: args } }] }, null), chunk({}, "tool_calls")]
+      : [chunk({ role: "assistant", content }, null), chunk({}, "stop")]
+    if (body.stream === true) {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" })
+      res.end(sse(chunksOut))
+    } else {
+      res.setHeader("Content-Type", "application/json")
+      res.end(JSON.stringify({ id: "chatcmpl-364", object: "chat.completion", created: 1, model: MODEL_NAME, choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }] }))
+    }
+  })
+  server.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)) })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  if (!address || address.address !== "127.0.0.1") fail("RECEIVER")
+  return { port: address.port, received }
+}
+
+function childEnv(dataDir, temp) {
+  return {
+    PATH: process.env.PATH || process.env.Path || "",
+    Path: process.env.Path || process.env.PATH || "",
+    SystemRoot: process.env.SystemRoot || "C:\\Windows",
+    WINDIR: process.env.WINDIR || "C:\\Windows",
+    COMSPEC: process.env.COMSPEC || "C:\\Windows\\System32\\cmd.exe",
+    PATHEXT: process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD",
+    TEMP: temp,
+    TMP: temp,
+    CMSPARK_DATA_DIR: dataDir,
+    CMSPARK_SKIP_LOGIN_ENV: "1",
+  }
+}
+
+function readAudit(dataDir, port) {
+  const file = path.join(dataDir, "logs", "companion-" + new Date().toISOString().slice(0, 10) + ".log")
+  let text = ""
+  try { text = fs.readFileSync(file, "utf8") } catch { text = "" }
+  const sends = []
+  for (const line of text.split("\n")) {
+    if (!line.includes('"computer.desktop_image.send"')) continue
+    try {
+      const row = JSON.parse(line)
+      if (row.event === "computer.desktop_image.send") sends.push(row.data || {})
+    } catch { /* a torn final line is not a send */ }
+  }
+  const blob = JSON.stringify(sends)
+  return {
+    count: sends.length,
+    hostLoopback: sends.length > 0 && sends.every(row => row.endpoint_host === "127.0.0.1:" + port),
+    pixels: blob.includes("data:image") || blob.includes("cGl4ZWxz"),
+    key: blob.includes(FIXTURE_KEY),
+  }
+}
+
+const READ_CONFIRM = `(() => {
+  const text = document.body ? document.body.innerText : ""
+  const raised = text.match(/确认抬升 · ([^\\s·]+)/)
+  const img = document.querySelector('img[alt="标注截图"]')
+  const nonce = [...document.querySelectorAll("input")].find(item => item.maxLength === 6 && !item.closest("[hidden]"))
+  const allow = [...document.querySelectorAll("button")].filter(item => item.textContent.trim() === "允许" && !item.closest("[hidden]"))
+  return { tool: raised ? raised[1] : "", nonce: !!nonce, retention: text.includes("不承诺对方不留存"), target: text.includes(${JSON.stringify(APP_NAME)}), loopback: text.includes("127.0.0.1"), image: !!(img && img.complete && img.naturalWidth > 0), allowEnabled: allow.some(item => !item.disabled) }
+})()`
+
+async function attachCockpit(worker, WebSocket, targets, targetSocket) {
+  const list = await targets().catch(() => [])
+  const found = list.filter(target => target.type === "page" && typeof target.url === "string" && target.url.endsWith("/tabs/cockpit.html"))
+  if (found.length !== 1) return null
+  if (attachCockpit.current?.id === found[0].targetId && attachCockpit.current.client && !attachCockpit.current.client.closed) return attachCockpit.current.client
+  const client = await CDP.connect(WebSocket, await targetSocket(found[0].targetId), 8000, clients)
+  await client.call("Runtime.enable", {}, 5000)
+  attachCockpit.current = { id: found[0].targetId, client }
+  return client
+}
+
+async function parkWindows(worker) {
+  await read(worker, `chrome.windows.getAll({populate:true}).then(rows => Promise.all(rows.map(row => {
+    if (row.type === "normal") return chrome.windows.update(row.id, { left: 0, top: 430, width: 1000, height: 320, focused: false, state: "normal" })
+    const cockpit = (row.tabs || []).some(tab => (tab.url || "").endsWith("/tabs/cockpit.html"))
+    return cockpit ? chrome.windows.update(row.id, { left: 0, top: 430, width: 640, height: 280, focused: false, state: "normal" }) : null
+  })).then(() => true))`)
+  await sleep(300)
+}
+
+async function finishNonce(panel, cockpitOf, expect) {
+  const end = Date.now() + 90000
+  while (Date.now() < end) {
+    if (Date.now() > deadline) fail("TIMEOUT")
+    const cockpit = await cockpitOf()
+    const challenge = cockpit ? await read(cockpit, `(() => { const match = (document.body.innerText || "").match(/输入确认码（手动输入，不可粘贴）：([ACDEFGHJKMNPQRTUVWXY34679]{6})/); return match ? match[1] : "" })()`) : ""
+    if (!(challenge && cockpit)) {
+      const done = expect === "global"
+        ? await read(panel, `(() => { const label=[...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]')); return !!(label && label.querySelector("input").checked) })()`)
+        : await read(panel, `!!document.querySelector('[title="已允许 agent 在此应用窗口内执行坐标操作"]')`)
+      if (done) return true
+    }
+    if (challenge && cockpit) {
+      const focused = await read(cockpit, `(() => { const input=[...document.querySelectorAll("input")].find(item => item.maxLength === 6 && !item.closest("[hidden]")); if (!input) return false; input.focus(); return document.activeElement === input })()`)
+      if (!focused) { await sleep(200); continue }
+      for (const ch of challenge) {
+        await cockpit.call("Input.dispatchKeyEvent", { type: "keyDown", text: ch, key: ch, unmodifiedText: ch }, 3000)
+        await cockpit.call("Input.dispatchKeyEvent", { type: "keyUp", key: ch }, 3000)
+      }
+      const allowed = await poll(() => read(cockpit, clickExpression(`el.textContent.trim()==="允许"`)).then(value => value || null), 8000)
+      if (!allowed) return false
+      await sleep(400)
+      continue
+    }
+    await sleep(300)
+  }
+  return false
+}
+
+async function previewDigest(view) {
+  return read(view, `(() => {
+    const img = document.querySelector('img[alt="标注截图"]')
+    if (!img || !img.complete || !img.naturalWidth || !img.src.startsWith("data:image/jpeg;base64,")) return null
+    const bytes = new TextEncoder().encode(img.src)
+    return crypto.subtle.digest("SHA-256", bytes).then(buf => ({ digest: [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join(""), bytes: img.src.length, retention: document.body.innerText.includes("不承诺对方不留存"), target: document.body.innerText.includes(${JSON.stringify(APP_NAME)}), loopback: document.body.innerText.includes("127.0.0.1"), image: true }))
+  })()`, 8000)
+}
+
+async function main() {
+  if (process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_OS !== "Windows" || process.env.RUNNER_ENVIRONMENT !== "github-hosted" || process.platform !== "win32" || process.versions.node.split(".")[0] !== "22") fail("PREFLIGHT")
+  const tempRoot = process.env.RUNNER_TEMP
+  if (!tempRoot || !path.isAbsolute(tempRoot)) fail("PREFLIGHT")
+  deadline = Date.now() + 18 * 60 * 1000
+  const owned = fs.mkdtempSync(path.join(tempRoot, "cmspark-364-"))
+  const dataDir = path.join(owned, "data")
+  const temp = path.join(owned, "tmp")
+  fs.mkdirSync(dataDir, { recursive: true })
+  fs.mkdirSync(temp, { recursive: true })
+  const env = childEnv(dataDir, temp)
+  const require = createRequire(path.join(ROOT, "companion/package.json"))
+  const { WebSocket } = require("ws")
+
+  facts.stage = "RECEIVER"
+  const receiver = await startReceiver()
+  const baseUrl = "http://127.0.0.1:" + receiver.port + "/v1"
+
+  facts.stage = "DAEMON"
+  if (await fetch("http://127.0.0.1:" + PORT + "/healthz").then(response => response.ok).catch(() => false)) fail("PORT_BUSY")
+  const daemon = track(spawn(process.execPath, [path.join(ROOT, "companion/dist/index.js"), "daemon", "start"], { cwd: path.join(ROOT, "companion"), env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }))
+  drain(daemon.stdout, false)
+  drain(daemon.stderr, true)
+  const healthy = await poll(async () => {
+    if (daemon.exitCode !== null) fail("DAEMON")
+    return fetch("http://127.0.0.1:" + PORT + "/healthz").then(response => response.ok).catch(() => false)
+  }, 20000)
+  if (!healthy) fail("DAEMON")
+  const secret = fs.readFileSync(path.join(dataDir, "ws_secret"), "utf8").trim()
+  if (!/^[a-f0-9]{64}$/.test(secret)) fail("PAIRING")
+
+  facts.stage = "WINDOW"
+  const helper = path.join(ROOT, "companion/.test-dist/tests/helpers/activity-native-fixture-758.js")
+  if (!fs.existsSync(helper)) fail("FIXTURE_HELPER_MISSING")
+  const previous = process.cwd()
+  process.chdir(path.join(ROOT, "companion"))
+  let exe
+  try { exe = await require(helper).buildOwnedWpf758(path.join(owned, "window"), AbortSignal.timeout(20000)) }
+  finally { process.chdir(previous) }
+  const windowChild = track(spawn(exe, [path.join(owned, "window")], { stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
+  drain(windowChild.stderr, true)
+  const ready = await poll(() => {
+    try { return JSON.parse(fs.readFileSync(path.join(owned, "window/ready.json"), "utf8")) } catch { return null }
+  }, 15000)
+  if (!ready || ready.pid !== windowChild.pid) fail("WINDOW_BUILD")
+  facts.windowReady = true
+
+  facts.stage = "BROWSER"
+  const chrome = ["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"].find(candidate => fs.existsSync(candidate))
+  if (!chrome) fail("CHROME_MISSING")
+  const built = path.join(ROOT, "chrome-extension/build/chrome-mv3-prod")
+  const manifest = JSON.parse(fs.readFileSync(path.join(built, "manifest.json"), "utf8"))
+  const pages = manifestPaths(manifest)
+  const extension = path.join(owned, "extension")
+  fs.cpSync(built, extension, { recursive: true, dereference: false })
+  const browser = track(spawn(chrome, [
+    "--user-data-dir=" + path.join(owned, "profile"),
+    "--remote-debugging-address=127.0.0.1",
+    "--remote-debugging-port=0",
+    "--remote-allow-origins=*",
+    "--disable-features=DisableLoadExtensionCommandLineSwitch",
+    "--disable-extensions-except=" + extension,
+    "--load-extension=" + extension,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--window-position=0,430",
+    "--window-size=1000,320",
+    "about:blank",
+  ], { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
+  drain(browser.stderr, true)
+  const portFile = path.join(owned, "profile/DevToolsActivePort")
+  const parts = await poll(() => {
+    try { return devToolsPortSnapshot(fs.readFileSync(portFile, "utf8").replace(/\r/g, "")) } catch { return null }
+  }, 20000)
+  if (!parts) fail("EXTENSION_NOT_LOADED")
+  const socketBase = "ws://127.0.0.1:" + parts[0]
+  const browserClient = await CDP.connect(WebSocket, socketBase + parts[1], 8000, clients)
+  const targets = () => browserClient.call("Target.getTargets", {}, 8000).then(result => result.targetInfos)
+  const targetSocket = async id => {
+    const list = await (await fetch("http://127.0.0.1:" + parts[0] + "/json/list")).json()
+    const matches = list.filter(target => target.id === id)
+    if (matches.length !== 1 || typeof matches[0].webSocketDebuggerUrl !== "string" || !matches[0].webSocketDebuggerUrl.startsWith(socketBase + "/devtools/")) fail("BROWSER")
+    return matches[0].webSocketDebuggerUrl
+  }
+  const workerInfo = await poll(async () => {
+    const list = (await targets()).filter(target => target.type === "service_worker" && new RegExp("^chrome-extension://[a-p]{32}/" + pages.worker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$").test(target.url))
+    if (list.length > 1) fail("EXTENSION_NOT_LOADED")
+    return list[0]
+  }, 20000)
+  if (!workerInfo) fail("EXTENSION_NOT_LOADED")
+  const origin = "chrome-extension://" + workerInfo.url.split("/")[2]
+  const pageUrl = origin + "/" + pages.page
+  const worker = await CDP.connect(WebSocket, await targetSocket(workerInfo.targetId), 8000, clients)
+  const tab = await read(worker, "chrome.tabs.create({url:'about:blank',active:true}).then(t=>t.id)")
+  if (!Number.isSafeInteger(tab)) fail("BROWSER")
+  const loaded = await read(worker, loadedExpression(tab, pageUrl, 20000, "navigate"), 20000)
+  if (!loaded) fail("EXTENSION_NOT_LOADED")
+  const pairingId = await read(worker, `chrome.debugger.getTargets().then(ts=>{const m=ts.filter(t=>t.tabId===${tab});if(m.length!==1)throw new Error('PAIR_TARGET');return m[0].id})`)
+  if (typeof pairingId !== "string") fail("BROWSER")
+  const pairingView = await CDP.connect(WebSocket, await targetSocket(pairingId), 8000, clients)
+  const before = await targets()
+  facts.stage = "PANEL"
+  const panelDeadline = Date.now() + 55000
+  const panel = await openNativePanel({
+    worker, pairingView, tab, url: pageUrl, before, targets, targetSocket,
+    connect: (url, ms = 8000) => CDP.connect(WebSocket, url, ms, clients),
+    poll: (fn, ms) => poll(fn, ms),
+    remaining: () => {
+      const left = Math.min(55000, panelDeadline - Date.now(), deadline - Date.now())
+      if (left <= 0) fail("TIMEOUT")
+      return left
+    },
+    nonce: crypto.randomBytes(16).toString("hex"),
+  })
+
+  const click = async predicate => {
+    const clicked = await poll(() => read(panel, clickExpression(predicate)).then(value => value || null), 8000)
+    if (!clicked) fail(facts.stage)
+  }
+  const waitText = async text => {
+    const found = await poll(() => read(panel, `document.body && document.body.innerText.includes(${JSON.stringify(text)})`).then(value => value || null), 20000)
+    if (!found) fail(facts.stage)
+  }
+  const settingsHome = async () => {
+    for (let i = 0; i < 4; i++) {
+      if (await read(panel, `(() => { const home = document.querySelector(".cm-settings-home"); return !!(home && !home.hidden) })()`)) return
+      const back = await read(panel, clickExpression(`el.classList.contains("cm-settings-back")`))
+      if (!back) break
+      await sleep(200)
+    }
+    fail(facts.stage)
+  }
+
+  facts.stage = "PAIRING"
+  await click(`el.getAttribute("aria-label")==="更多工具与设置"`)
+  await click(`el.getAttribute("role")==="menuitem" && el.textContent.trim()==="设置"`)
+  const paired = await poll(async () => {
+    const typed = await read(panel, `(() => {
+      const input = document.querySelector('[data-settings-destination="connection-pairing"]:not([hidden]) input[placeholder*="ws-secret"]')
+      if (!input) return false
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(secret)})
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+      return input.value.length === 64
+    })()`)
+    if (!typed) return null
+    if (!await read(panel, clickExpression(`el.textContent.trim()==="配对"`))) return null
+    return read(panel, `document.body.innerText.includes("已配对")`)
+  }, 20000)
+  if (!paired) fail("PAIRING")
+  if (!await poll(() => read(panel, `document.body.innerText.includes("已连接")`).then(value => value || null), 20000)) fail("PAIRING")
+  if (!await poll(() => read(panel, `document.body.innerText.includes("Companion 全局配置已同步")`).then(value => value || null), 20000)) fail("PAIRING")
+
+  facts.stage = "MODEL"
+  await settingsHome()
+  await click(`el.getAttribute("aria-label")==="模型与服务"`)
+  await click(`el.getAttribute("aria-label")==="对话模型"`)
+  const drafted = await poll(async () => {
+    const urlOk = await read(panel, setFieldExpression('[data-settings-destination="model-chat"]:not([hidden])', "服务地址", baseUrl))
+    const keyOk = urlOk && await read(panel, setFieldExpression('[data-settings-destination="model-chat"]:not([hidden])', "API Key", FIXTURE_KEY))
+    const nameOk = keyOk && await read(panel, setFieldExpression('[data-settings-destination="model-chat"]:not([hidden])', "模型名称", MODEL_NAME))
+    const visionOk = nameOk && await read(panel, `(() => {
+      const root = document.querySelector('[data-settings-destination="model-chat"]:not([hidden])')
+      const label = root && [...root.querySelectorAll("label")].find(item => item.textContent.trim() === "主模型看图")
+      const select = label && label.parentElement && label.parentElement.querySelector("select")
+      if (!select) return false
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "on")
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+      return select.value === "on"
+    })()`)
+    return visionOk || null
+  }, 10000)
+  if (!drafted) fail("MODEL")
+  await click(`el.classList.contains("cm-settings-back")`)
+  await click(`el.getAttribute("aria-label")==="看图与截图"`)
+  const visionOn = await read(panel, `(() => {
+    const root = document.querySelector('[data-settings-destination="model-vision"]:not([hidden])')
+    const label = root && [...root.querySelectorAll("label")].find(item => item.textContent.includes("启用截图视觉分析"))
+    const box = label && label.querySelector('input[type=checkbox]')
+    if (!box || box.disabled) return false
+    if (!box.checked) box.click()
+    return box.checked
+  })()`)
+  if (!visionOn) fail("MODEL")
+  await click(`el.classList.contains("cm-settings-save") && !el.disabled`)
+  await waitText("对话设置已保存")
+  await waitText(MODEL_NAME)
+
+  facts.stage = "COORDINATE"
+  await settingsHome()
+  await click(`el.getAttribute("aria-label")==="工具与集成"`)
+  await click(`el.getAttribute("aria-label")==="桌面操作"`)
+  await click(`el.textContent.trim()==="打开应用面板"`)
+  const globalClicked = await poll(() => read(panel, `(() => {
+    const label = [...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]'))
+    const box = label && label.querySelector("input")
+    if (!box || box.disabled || box.checked) return false
+    box.click()
+    return true
+  })()`).then(value => value || null), 10000)
+  if (!globalClicked) fail("COORDINATE")
+  const cockpitOf = () => attachCockpit(worker, WebSocket, targets, targetSocket)
+  if (!await finishNonce(panel, cockpitOf, "global")) fail("BIOMETRIC_DENIED")
+
+  facts.stage = "APP"
+  await click(`el.textContent.includes("添加应用")`)
+  await click(`el.textContent.includes("手动粘贴路径")`)
+  const added = await read(panel, `(() => {
+    const pathInput = [...document.querySelectorAll("input")].find(item => item.placeholder && item.placeholder.includes("app.exe") && !item.closest("[hidden]"))
+    const nameInput = [...document.querySelectorAll("input")].find(item => item.placeholder && item.placeholder.includes("显示名称") && !item.closest("[hidden]"))
+    if (!pathInput || !nameInput) return false
+    const set = (input, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })) }
+    set(pathInput, ${JSON.stringify(exe)})
+    set(nameInput, ${JSON.stringify(APP_NAME)})
+    return pathInput.value.length > 0 && nameInput.value === ${JSON.stringify(APP_NAME)}
+  })()`)
+  if (!added) fail("APP")
+  await click(`el.textContent.trim()==="添加"`)
+  await waitText(APP_NAME)
+  await read(panel, clickExpression(`el.textContent.trim()==="知道了"`))
+  await click(`el.getAttribute("title")==="更多操作"`)
+  await click(`el.textContent.includes("允许坐标操作") && !el.textContent.includes("✓")`)
+  if (!await finishNonce(panel, cockpitOf, "app")) fail("BIOMETRIC_DENIED")
+  await click(`el.getAttribute("aria-label")==="收起面板"`)
+  if (await read(panel, `!!document.querySelector('button[aria-label="关闭设置"]:not([disabled])')`)) await click(`el.getAttribute("aria-label")==="关闭设置"`)
+
+  const composerReady = async () => {
+    if (await read(panel, `!!document.querySelector('textarea[aria-label="消息内容"]')`)) return true
+    if (await read(panel, clickExpression(`el.textContent.trim()==="开始第一则对话"`))) await sleep(300)
+    return null
+  }
+  facts.stage = "CHAT_REJECT"
+  if (!await poll(composerReady, 15000)) fail("COMPOSER_DISABLED")
+  const rejected = await sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, receiver, "reject")
+  facts.retentionShown = rejected.retention
+  facts.targetShown = rejected.target
+  facts.loopbackShown = rejected.loopback
+  facts.counts.afterReject = receiver.received.length
+  facts.audit.afterReject = readAudit(dataDir, receiver.port).count
+  if (!rejected.retention || !rejected.target || !rejected.loopback || !rejected.image) fail("CHAT_REJECT")
+  if (receiver.received.length !== 0 || facts.audit.afterReject !== 0) fail("AUDIT_MISMATCH")
+
+  facts.stage = "CHAT_ALLOW"
+  const allowed = await sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, receiver, "allow")
+  const audit = readAudit(dataDir, receiver.port)
+  facts.counts.afterAllow = receiver.received.length
+  facts.audit.afterAllow = audit.count
+  facts.audit.hostLoopback = audit.hostLoopback
+  facts.audit.pixels = audit.pixels
+  facts.audit.key = audit.key
+  facts.previewMatch = allowed.digest === receiver.received[0]?.digest
+  facts.previewBytes = allowed.bytes
+  facts.receivedBytes = receiver.received[0]?.bytes ?? null
+  if (!allowed.retention || !allowed.image || !facts.previewMatch) fail("PREVIEW_MISMATCH")
+  if (receiver.received.length !== 1 || audit.count !== 1 || !audit.hostLoopback || audit.pixels || audit.key) fail("AUDIT_MISMATCH")
+  if (!await poll(() => read(panel, `(() => { const send=document.querySelector('button[title="发送"]'); return !!(send && !send.disabled) })()`).then(value => value || null), 30000)) fail("CHAT_ALLOW")
+
+  facts.stage = "REVOKE"
+  await openApps(panel, click, settingsHome)
+  const unchecked = await read(panel, `(() => {
+    const label = [...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]:checked'))
+    const box = label && label.querySelector("input")
+    if (!box) return false
+    box.click()
+    return true
+  })()`)
+  if (!unchecked) fail("REVOKE")
+  const disabled = await poll(() => read(panel, `(() => { const label=[...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector("input")); return !!(label && !label.querySelector("input").checked) })()`).then(value => value || null), 10000)
+  if (!disabled) fail("REVOKE")
+  await click(`el.getAttribute("aria-label")==="收起面板"`)
+  const mark = facts.model.tool + facts.model.idle
+  blocked = ""
+  await sendMarker(panel)
+  const quiet = await poll(async () => {
+    const cockpit = await attachCockpit(worker, WebSocket, targets, targetSocket)
+    const image = await read(cockpit, READ_CONFIRM)
+    if (image?.retention || image?.tool === "computer.share_window_image") fail("REVOKE")
+    const idle = await read(panel, `(() => { const send=document.querySelector('button[title="发送"]'); return !!(send && !send.disabled) })()`)
+    return idle && facts.model.tool + facts.model.idle > mark && facts.model.vision === 1 ? true : null
+  }, 40000)
+  if (!quiet || receiver.received.length !== 1) fail("REVOKE")
+  facts.counts.afterRevoke = receiver.received.length
+
+  facts.stage = "CONFIRM_RESTORED"
+  await openApps(panel, click, settingsHome)
+  const rechecked = await read(panel, `(() => {
+    const label = [...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]'))
+    const box = label && label.querySelector("input")
+    if (!box || box.disabled || box.checked) return false
+    box.click()
+    return true
+  })()`)
+  if (!rechecked) fail("CONFIRM_NOT_RESTORED")
+  if (!await finishNonce(panel, cockpitOf, "global")) fail("BIOMETRIC_DENIED")
+  await click(`el.getAttribute("aria-label")==="收起面板"`)
+  const restored = await sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, receiver, "reject")
+  facts.confirmRestored = restored.retention === true && restored.image === true && receiver.received.length === 1
+  facts.counts.afterRestored = receiver.received.length
+  if (!facts.confirmRestored) fail("CONFIRM_NOT_RESTORED")
+  facts.stage = "COMPLETE"
+}
+
+async function openApps(panel, click, settingsHome) {
+  await click(`el.getAttribute("aria-label")==="更多工具与设置"`)
+  await click(`el.getAttribute("role")==="menuitem" && el.textContent.trim()==="设置"`)
+  await settingsHome()
+  await click(`el.getAttribute("aria-label")==="工具与集成"`)
+  await click(`el.getAttribute("aria-label")==="桌面操作"`)
+  await click(`el.textContent.trim()==="打开应用面板"`)
+}
+
+async function sendMarker(panel) {
+  if (blocked && facts.stage !== "REVOKE") fail(blocked)
+  const typed = await read(panel, `(() => {
+    const input = document.querySelector('textarea[aria-label="消息内容"]')
+    if (!input) return false
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify("请读取虚构记事本窗口 " + MARKER)})
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    return input.value.includes(${JSON.stringify(MARKER)})
+  })()`)
+  if (!typed) fail("COMPOSER_DISABLED")
+  const sent = await read(panel, clickExpression(`el.getAttribute("title")==="发送" && !el.disabled`))
+  if (!sent) fail("COMPOSER_DISABLED")
+}
+
+async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, receiver, decision) {
+  const seen = receiver.received.length
+  blocked = ""
+  await sendMarker(panel)
+  const end = Date.now() + 120000
+  while (Date.now() < end) {
+    if (Date.now() > deadline) fail("TIMEOUT")
+    if (blocked && facts.stage !== "REVOKE") fail(blocked)
+    const cockpit = await attachCockpit(worker, WebSocket, targets, targetSocket)
+    const state = cockpit ? await read(cockpit, READ_CONFIRM) : null
+    const panelState = await read(panel, READ_CONFIRM)
+    if (state?.nonce && cockpit) {
+      await finishNonce(panel, async () => cockpit, "global")
+      continue
+    }
+    if (state && (state.retention || state.tool === "computer.share_window_image")) {
+      const preview = await previewDigest(cockpit)
+      if (!preview?.image || !state.allowEnabled) { await sleep(200); continue }
+      if (decision === "reject" && facts.counts.before === undefined) {
+        facts.counts.before = receiver.received.length
+        if (facts.counts.before !== seen) fail("AUDIT_MISMATCH")
+      }
+      const button = decision === "allow" ? "允许" : "拒绝"
+      const clicked = await read(cockpit, clickExpression(`el.textContent.trim()===${JSON.stringify(button)}`))
+      if (!clicked) fail(facts.stage)
+      if (decision === "allow") {
+        const arrived = await poll(() => Promise.resolve(receiver.received.length > seen ? true : null), 20000)
+        if (!arrived) fail("AUDIT_MISMATCH")
+      } else {
+        await poll(() => read(panel, `(() => { const send=document.querySelector('button[title="发送"]'); return !!(send && !send.disabled) })()`).then(value => value || null), 30000)
+      }
+      return preview
+    }
+    const task = (state?.tool === "host_computer" && state.allowEnabled && state) || (panelState?.tool === "host_computer" && panelState.allowEnabled && panelState)
+    if (task) {
+      await parkWindows(worker)
+      if (cockpit) {
+        await read(cockpit, `(() => { const label=[...document.querySelectorAll("label")].find(item => item.textContent.includes("本会话自动同意")); const box=label && label.querySelector('input[type=checkbox]'); if (box && box.checked) box.click(); return true })()`)
+      }
+      const where = state?.allowEnabled ? cockpit : panel
+      const clicked = await read(where, clickExpression(`el.textContent.trim()==="允许"`))
+      if (!clicked) fail(facts.stage)
+      await sleep(250)
+      continue
+    }
+    await sleep(250)
+  }
+  fail(facts.stage)
+}
+
+let direct = false
+try { direct = !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)) } catch { direct = false }
+if (direct) {
+  let code = 1
+  try {
+    await main()
+    code = facts.stage === "COMPLETE" ? 0 : 1
+  } catch (error) {
+    facts.detail = FAIL_CODES.includes(error?.code) ? error.code : (error?.message === "OWNED_ACCEPTANCE_REFUSED" && FAIL_CODES.includes(facts.stage) ? facts.stage : "FAILED")
+    if (FAIL_CODES.includes(facts.detail)) facts.codes.push(facts.detail)
+    code = 1
+  } finally {
+    facts.codes = [...new Set([...facts.codes, ...scanCodes()])]
+    for (const client of clients) try { client.abort() } catch { /* already closed */ }
+    for (const socket of sockets) try { socket.destroy() } catch { /* already closed */ }
+    if (server) server.close()
+    for (const child of [...children].reverse()) killOwned(child)
+    process.stdout.write(JSON.stringify(projectReceipt(facts)) + "\n")
+  }
+  process.exitCode = code
+}

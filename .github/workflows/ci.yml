@@ -205,7 +205,7 @@ jobs:
           npm run build
 
       - name: Pinned NSIS dependency transport and integrity (#633)
-        run: node --test scripts/tests/nsis-ci-setup.test.mjs scripts/tests/windows-ci-feedback-750.test.mjs scripts/tests/node-security-runtime-759.test.mjs scripts/tests/native-ci-stages-760.test.mjs
+        run: node --test scripts/tests/nsis-ci-setup.test.mjs scripts/tests/windows-ci-feedback-750.test.mjs scripts/tests/node-security-runtime-759.test.mjs scripts/tests/native-ci-stages-760.test.mjs chrome-extension/scripts/tests/desktop-image-364-receipt.test.mjs
 
       - name: Stage native-lane Windows scripts (#750)
         if: matrix.os == 'windows-latest' && matrix.lane == 'native'
@@ -746,6 +746,20 @@ jobs:
         run: |
           & scripts/tests/win-mcp-short-path-smoke.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Ordinary chat desktop image confirmation (#364)"
+        if: matrix.os == 'windows-latest' && matrix.lane == 'native'
+        timeout-minutes: 30
+        shell: bash
+        env:
+          CMSPARK_ACCEPT_HEAD: ${{ github.event.pull_request.head.sha }}
+          CMSPARK_ACCEPT_BASE: ${{ github.event.pull_request.base.sha }}
+          CMSPARK_ACCEPT_RUN: ${{ github.run_id }}
+          CMSPARK_ACCEPT_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          cd chrome-extension && npm run build
+          cd ..
+          node chrome-extension/scripts/accept-desktop-image-364.mjs
 
       - name: "Post-census isolated module-scope diagnostic (#650)"
         # Only the canonical VM after its sealing/public upload; not the other desktop.

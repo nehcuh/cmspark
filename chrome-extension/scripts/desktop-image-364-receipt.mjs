@@ -1,0 +1,92 @@
+// #364 receipt. Counts, fixed markers and summaries only — never pixels, keys or paths.
+const CODES = [
+  "DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED",
+  "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED", "PORT_BUSY",
+  "EXTENSION_NOT_LOADED", "CHROME_MISSING", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED",
+  "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED",
+  "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP",
+  "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT",
+]
+
+function scrub(value) {
+  return String(value ?? "")
+    .replace(/[a-f0-9]{32,}/gi, "[redacted]")
+    .replace(/fixture-key-364/g, "[key]")
+    .replace(/[A-Za-z]:\\[^\s"]+/g, "[path]")
+    .replace(/\/(?:[\w.-]+\/)+[\w.-]+/g, "[path]")
+    .slice(0, 160)
+}
+
+function sha(value) {
+  return typeof value === "string" && /^[a-f0-9]{40}$/.test(value) ? value : null
+}
+
+function num(value) {
+  return Number.isInteger(value) && value >= 0 && value < 1000 ? value : null
+}
+
+export function projectReceipt(facts = {}) {
+  const counts = facts.counts ?? {}
+  const audit = facts.audit ?? {}
+  const model = facts.model ?? {}
+  const projected = {
+    schema: 1,
+    issue: 364,
+    stage: typeof facts.stage === "string" && /^[A-Z0-9_]{1,40}$/.test(facts.stage) ? facts.stage : "PREFLIGHT",
+    head: sha(facts.head),
+    base: sha(facts.base),
+    run: typeof facts.run === "string" && /^[0-9]{1,12}$/.test(facts.run) ? facts.run : null,
+    attempt: typeof facts.attempt === "string" && /^[0-9]{1,3}$/.test(facts.attempt) ? facts.attempt : null,
+    runner: facts.runner === "Windows" ? "Windows" : null,
+    windowReady: facts.windowReady === true,
+    counts: {
+      before: num(counts.before),
+      afterReject: num(counts.afterReject),
+      afterAllow: num(counts.afterAllow),
+      afterRevoke: num(counts.afterRevoke),
+      afterRestored: num(counts.afterRestored),
+    },
+    audit: {
+      afterReject: num(audit.afterReject),
+      afterAllow: num(audit.afterAllow),
+      hostLoopback: audit.hostLoopback === true,
+      pixels: audit.pixels === true,
+      key: audit.key === true,
+    },
+    previewMatch: facts.previewMatch === true,
+    retentionShown: facts.retentionShown === true,
+    targetShown: facts.targetShown === true,
+    loopbackShown: facts.loopbackShown === true,
+    confirmRestored: facts.confirmRestored === true,
+    previewBytes: num(facts.previewBytes),
+    receivedBytes: num(facts.receivedBytes),
+    model: {
+      vision: num(model.vision),
+      tool: num(model.tool),
+      idle: num(model.idle),
+    },
+    standins: ["loopback-model", "owned-wpf-window"],
+    real: ["settings-pairing", "ordinary-chat", "cockpit-confirmation", "window-capture"],
+    codes: Array.isArray(facts.codes) ? facts.codes.filter(code => CODES.includes(code)).slice(0, 6) : [],
+    detail: scrub(facts.detail),
+  }
+  projected.passed = projected.stage === "COMPLETE"
+    && projected.counts.before === 0
+    && projected.counts.afterReject === 0
+    && projected.counts.afterAllow === 1
+    && projected.counts.afterRevoke === 1
+    && projected.counts.afterRestored === 1
+    && projected.audit.afterReject === 0
+    && projected.audit.afterAllow === 1
+    && projected.audit.hostLoopback === true
+    && projected.audit.pixels === false
+    && projected.audit.key === false
+    && projected.previewMatch === true
+    && projected.retentionShown === true
+    && projected.targetShown === true
+    && projected.loopbackShown === true
+    && projected.confirmRestored === true
+    && projected.windowReady === true
+    && facts.skip !== true
+  return projected
+}
