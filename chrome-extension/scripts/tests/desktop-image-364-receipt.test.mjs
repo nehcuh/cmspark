@@ -39,6 +39,30 @@ test("skip, a green native stand-in, or a mismatched preview is not a pass", () 
   assert.equal(projectReceipt({ ...complete, audit: { ...complete.audit, pixels: true } }).passed, false)
 })
 
+test("window diagnostics keep only fixed compiler and phase tokens", () => {
+  const leaked = projectReceipt({
+    ...complete,
+    window: {
+      compiler: "C:\\Owned\\csc.exe",
+      spawned: 1,
+      alive: "yes",
+      exitCode: 99999,
+      ready: "CONTENT_RENDERED",
+      phase: "CMspark Activity title",
+    },
+  })
+  assert.deepEqual(leaked.window, { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, phase: null })
+  assert.equal(JSON.stringify(leaked.window).includes("Owned"), false)
+  assert.equal(JSON.stringify(leaked.window).includes("title"), false)
+  const classified = projectReceipt({
+    stage: "WINDOW",
+    windowReady: false,
+    window: { compiler: "COMPILE", spawned: false, alive: false, exitCode: 1, ready: false, phase: "SETUP" },
+  })
+  assert.equal(classified.passed, false)
+  assert.deepEqual(classified.window, { compiler: "COMPILE", spawned: false, alive: false, exitCode: 1, ready: false, phase: "SETUP" })
+})
+
 test("receipt drops paths, keys and long hex", () => {
   const receipt = projectReceipt({
     ...complete,

@@ -35,6 +35,7 @@ const facts = {
   model: { vision: 0, tool: 0, idle: 0 },
   codes: [],
   detail: "",
+  window: { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, phase: null },
 }
 const children = new Set()
 const clients = new Set()
@@ -48,6 +49,30 @@ function fail(code) {
   const error = new Error(code)
   error.code = code
   throw error
+}
+const PHASES = ["SETUP", "SHOW_DIALOG", "CONTENT_RENDERED", "CONTROL"]
+function compileCode(error) {
+  const message = typeof error?.message === "string" ? error.message : ""
+  const compilerUnavailable = ["OWNED", "ACTIVITY", "COMPILER", "UNAVAILABLE"].join("_")
+  if (message === compilerUnavailable || error?.code === "ENOENT") return "UNAVAILABLE"
+  if (message.startsWith("OWNED_ACTIVITY_REFERENCE_MISSING")) return "REFERENCE"
+  if (message === "OWNED_ACTIVITY_BINARY_MISSING") return "BINARY"
+  if (message === "OWNED_ACTIVITY_BUILD_REUSE_REFUSED") return "REUSE"
+  const name = typeof error?.name === "string" ? error.name : ""
+  if (name === "TimeoutError" || name === "AbortError" || error?.code === "ABORT_ERR" || error?.code === "ETIMEDOUT" || error?.signal === "SIGTERM" || error?.signal === "SIGKILL") return "TIMEOUT"
+  return "COMPILE"
+}
+function noteWindow(child, dir, ready) {
+  let phase = null
+  try {
+    const value = JSON.parse(fs.readFileSync(path.join(dir, "phase.json"), "utf8")).phase
+    phase = PHASES.includes(value) ? value : "UNKNOWN"
+  } catch { phase = null }
+  if (child.__364fault === true) facts.window.spawned = false
+  facts.window.alive = child.__364fault !== true && child.exitCode === null && child.signalCode === null
+  facts.window.exitCode = Number.isInteger(child.exitCode) && child.exitCode >= 0 && child.exitCode <= 255 ? child.exitCode : null
+  facts.window.phase = phase
+  facts.window.ready = ready === true
 }
 function sha256(value) {
   return crypto.createHash("sha256").update(value).digest("hex")
@@ -357,19 +382,32 @@ async function main() {
   if (!/^[a-f0-9]{64}$/.test(secret)) fail("PAIRING")
 
   facts.stage = "WINDOW"
+  const windowDir = path.join(owned, "window")
+  fs.mkdirSync(windowDir)
   const helper = path.join(ROOT, "companion/.test-dist/tests/helpers/activity-native-fixture-758.js")
   if (!fs.existsSync(helper)) fail("FIXTURE_HELPER_MISSING")
   const previous = process.cwd()
   process.chdir(path.join(ROOT, "companion"))
   let exe
-  try { exe = await require(helper).buildOwnedWpf758(path.join(owned, "window"), AbortSignal.timeout(20000)) }
-  finally { process.chdir(previous) }
-  const windowChild = track(spawn(exe, [path.join(owned, "window")], { stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
+  try { exe = await require(helper).buildOwnedWpf758(windowDir, AbortSignal.timeout(20000)) }
+  catch (error) {
+    facts.window.compiler = compileCode(error)
+    fail("WINDOW_BUILD")
+  } finally { process.chdir(previous) }
+  let windowChild
+  try { windowChild = track(spawn(exe, [windowDir], { stdio: ["ignore", "ignore", "pipe"], windowsHide: false })) }
+  catch { fail("WINDOW_BUILD") }
+  windowChild.on("error", () => { windowChild.__364fault = true })
+  facts.window.spawned = Number.isInteger(windowChild.pid) && windowChild.pid > 0
+  facts.window.alive = true
   drain(windowChild.stderr, true)
   const ready = await poll(() => {
-    try { return JSON.parse(fs.readFileSync(path.join(owned, "window/ready.json"), "utf8")) } catch { return null }
+    noteWindow(windowChild, windowDir, false)
+    try { return JSON.parse(fs.readFileSync(path.join(windowDir, "ready.json"), "utf8")) } catch { return null }
   }, 15000)
-  if (!ready || ready.pid !== windowChild.pid) fail("WINDOW_BUILD")
+  const matched = !!(ready && ready.pid === windowChild.pid)
+  noteWindow(windowChild, windowDir, matched)
+  if (!matched) fail("WINDOW_BUILD")
   facts.windowReady = true
 
   facts.stage = "BROWSER"

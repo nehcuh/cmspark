@@ -25,6 +25,20 @@ function num(value) {
   return Number.isInteger(value) && value >= 0 && value < 1000 ? value : null
 }
 
+const COMPILERS = ["UNAVAILABLE", "REFERENCE", "BINARY", "REUSE", "COMPILE", "TIMEOUT"]
+const PHASES = ["SETUP", "SHOW_DIALOG", "CONTENT_RENDERED", "CONTROL", "UNKNOWN"]
+function projectWindow(value = {}) {
+  const source = value && typeof value === "object" ? value : {}
+  return {
+    compiler: COMPILERS.includes(source.compiler) ? source.compiler : null,
+    spawned: source.spawned === true,
+    alive: source.alive === true ? true : source.alive === false ? false : null,
+    exitCode: Number.isInteger(source.exitCode) && source.exitCode >= 0 && source.exitCode <= 255 ? source.exitCode : null,
+    ready: source.ready === true,
+    phase: PHASES.includes(source.phase) ? source.phase : null,
+  }
+}
+
 export function projectReceipt(facts = {}) {
   const counts = facts.counts ?? {}
   const audit = facts.audit ?? {}
@@ -39,6 +53,7 @@ export function projectReceipt(facts = {}) {
     attempt: typeof facts.attempt === "string" && /^[0-9]{1,3}$/.test(facts.attempt) ? facts.attempt : null,
     runner: facts.runner === "Windows" ? "Windows" : null,
     windowReady: facts.windowReady === true,
+    window: projectWindow(facts.window),
     counts: {
       before: num(counts.before),
       afterReject: num(counts.afterReject),
