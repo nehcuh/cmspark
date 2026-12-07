@@ -92,8 +92,6 @@ export const SUMMONER_WEB_DISPATCH_ALLOW = new Set([
   "pack.list",
   "pack.apply",
   "skill.list",
-  "skill.activate",
-  "skill.deactivate",
   "knowledge.list",
   "knowledge.set_active",
   "file.upload",
@@ -992,7 +990,7 @@ async function handleRequest(
     }
 
     if (pathOnly === "/api/mcp/toggle") {
-      jsonResponse(res, { type: "error", error: "mcp toggle is not available on overlay" }, 404)
+      jsonResponse(res, { type: "error", error: "请在侧栏操作", error_code: "SUMMONER_ACL" }, 404)
       return
     }
 
@@ -1001,19 +999,12 @@ async function handleRequest(
       return
     }
 
-    if (pathOnly === "/api/skills/toggle" && req.method === "POST") {
-      const body = JSON.parse(await readBody(req, JSON_BODY_MAX))
-      const thread_id = typeof body.thread_id === "string" ? body.thread_id : ""
-      const skill_name = typeof body.skill_name === "string" ? body.skill_name : ""
-      const on = body.on !== false
-      if (!thread_id || !skill_name) {
-        jsonResponse(res, { type: "error", error: "thread_id and skill_name required" }, 400)
-        return
-      }
-      jsonResponse(
-        res,
-        await dispatchAllowed(on ? "skill.activate" : "skill.deactivate", { thread_id, skill_name }),
-      )
+    // #230 overlay-acl：挂/摘技能是管理动作，只在可信侧栏做。浮窗保留只读列表，
+    // 用户显式输入 /技能名 仍走正常诚实门（chat.create），不受这里影响。
+    if (pathOnly === "/api/skills/toggle") {
+      // #230 B4：拒绝可辨别，且把用户可读文本直接放进既有的 error 字段——
+      // 旧缓存页面没有 api() 的按码映射，它渲染的就是 d.error。
+      jsonResponse(res, { type: "error", error: "请在侧栏操作", error_code: "SUMMONER_ACL" }, 404)
       return
     }
 
@@ -2144,7 +2135,11 @@ try{
     var headers=Object.assign({"X-CMspark-Overlay-Token":"%%OVERLAY_SESSION%%"},opts.headers||{});
     return fetch(url(path),Object.assign({},opts,{credentials:"include",headers:headers})).then(function(r){
       return r.text().then(function(t){
-        try{return JSON.parse(t)}catch(e){return {error:(t&&t.replace(/^Forbidden:\\s*/,"").trim())||r.statusText}}
+        var d;
+        try{d=JSON.parse(t)}catch(e){d={error:(t&&t.replace(/^Forbidden:\\s*/,"").trim())||r.statusText}}
+        // #230 B4：被拒的管理动作按 error_code 显示侧栏引导，不显示通用失败。
+        if(d&&d.error_code==="SUMMONER_ACL"){d=Object.assign({},d,{error:"请在侧栏操作"})}
+        return d;
       });
     });
   }
@@ -3101,17 +3096,21 @@ try{
     if(name==="skills"){
       return Promise.all([api("/api/skills"), threadId?api("/api/thread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:threadId})}):Promise.resolve({})]).then(function(pair){
         var ids=pair[1].active_skill_ids||[];
+        // #230 overlay-acl：只读列表 + 入口说明；不再提供挂/摘按钮。
+        // 文案只写已核实的行为：/技能名 只把技能挂到当前对话（pinSlashSkill 只增不删），
+        // 停用走侧栏技能列表的勾选（ContextPanelBody → thread.update active_skill_ids）。
+        var hint=document.createElement("div");
+        hint.className="row";
+        hint.style.cursor="default";
+        hint.innerHTML="<small>输入 /技能名 可把该技能挂到当前对话；停用请在侧栏技能列表取消勾选</small>";
+        box.appendChild(hint);
         (pair[0].skills||[]).forEach(function(s){
           var on=ids.indexOf(s.name)>=0;
-          var b=document.createElement("button");
-          b.className="row";
-          b.innerHTML="<strong>"+esc(s.title||s.name)+"</strong><small>"+(on?"已用于本对话":"未用")+"</small>";
-          b.onclick=function(){
-            if(threadId!==ownerThread){loadCompose(name);return}
-            if(!threadId){setStatus("没有当前对话");return}
-            api("/api/skills/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:threadId,skill_name:s.name,on:!on})}).then(function(d){if(d.error||d.type==="error") throw new Error(d.error||"保存失败");loadCompose("skills")}).catch(function(e){setStatus(String(e&&e.message||e))});
-          };
-          box.appendChild(b);
+          var row=document.createElement("div");
+          row.className="row";
+          row.style.cursor="default";
+          row.innerHTML="<strong>"+esc(s.title||s.name)+"</strong><small>"+(on?"已用于本对话":"未用")+"</small>";
+          box.appendChild(row);
         });
       }).catch(function(e){setStatus(String(e&&e.message||e))}).then(markEmpty);
     }

@@ -72,16 +72,25 @@ test("summoner allows remaining S21 methods", () => {
     "voice.stt.abort",
     "voice.stt.partial_request",
     "mcp.list",
-    "mcp.toggle_server",
     "skill.list",
-    "skill.activate",
-    "skill.deactivate",
     "knowledge.list",
     "knowledge.set_active",
     "file.upload",
   ]) {
     assert.equal(assertSummonerAllowed("summoner", t).ok, true, t)
   }
+})
+
+test("#230 overlay-acl：浮窗不得开关 MCP 服务或挂/摘技能", () => {
+  for (const t of ["mcp.toggle_server", "skill.activate", "skill.deactivate"]) {
+    const r = assertSummonerAllowed("summoner", t)
+    assert.equal(r.ok, false, t)
+    assert.equal(r.error_code, "SUMMONER_ACL")
+  }
+  // 只读列表与用户显式 /技能名 的诚实门不受影响。
+  assert.equal(assertSummonerAllowed("summoner", "mcp.list").ok, true)
+  assert.equal(assertSummonerAllowed("summoner", "skill.list").ok, true)
+  assert.equal(assertSummonerAllowed("summoner", "chat.create").ok, true)
 })
 
 test("summoner denies voice.model.* (STT origin does not open model control)", () => {
