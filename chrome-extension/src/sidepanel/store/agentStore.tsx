@@ -538,7 +538,7 @@ export type AgentAction =
   | { type: "REMOVE_MESSAGE"; id: string }
   | { type: "UPDATE_MESSAGE"; id: string; content: string }
   | { type: "SET_MESSAGES"; messages: Message[]; threadId?: string }
-  | { type: "HYDRATE_FAILED"; threadId: string; retryable: boolean; uncorrelated?: true }
+  | { type: "HYDRATE_FAILED"; threadId: string; retryable: boolean; uncorrelated?: true; recovery?: string }
   | { type: "ADD_TOOL_CALL"; messageId: string; toolCall: any }
   | { type: "UPDATE_TOOL_CALL"; threadId: string; browserAt?: number; messageId: string; toolCallId: string; updates: any }
   | { type: "SET_SKILLS"; skills: SkillMeta[] }
@@ -1122,7 +1122,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     case "SET_MESSAGES": {
       if (action.threadId !== undefined && action.threadId !== state.activeThreadId) return state
       const clearHistoryStatus = (state.hydrating && state.processingStatus === "加载中") ||
-        (state.historyLoadStatus === "failed" && state.processingStatus === "加载失败")
+        (state.historyLoadStatus === "failed" && !state.isProcessing)
       const merged = mergeHydratedMessages(state.messages, action.messages)
       let cache = state.messagesByThreadId
       let order = state.messagesCacheOrder
@@ -1152,7 +1152,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         ...state,
         hydrating: false,
         historyLoadStatus: "failed",
-        processingStatus: state.isProcessing ? state.processingStatus : "加载失败",
+        processingStatus: state.isProcessing ? state.processingStatus : (action.recovery || "加载失败"),
       }
     case "SET_SKILLS":
       // Guard: skill.list / error payloads may omit skills → never leave non-iterable state

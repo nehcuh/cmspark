@@ -6,16 +6,21 @@ export function threadHistoryRequest(threadId: string) {
 }
 
 export function threadHistoryFailure(
-  message: { id?: unknown; request_type?: unknown; family?: unknown; thread_id?: unknown; error?: unknown },
-): { threadId: string; retryable: boolean; uncorrelated?: true } | null {
+  message: { type?: unknown; id?: unknown; request_type?: unknown; family?: unknown; thread_id?: unknown; error?: unknown; error_code?: unknown },
+): { threadId: string; retryable: boolean; uncorrelated?: true; recovery?: string } | null {
   const text = typeof message.error === "string" ? message.error : ""
   const missing = /^Thread not found: (.+)$/i.exec(text)
+  const code = typeof message.error_code === "string" ? message.error_code : ""
+  const historyRead = /^THREAD_HISTORY_(MISSING|UNREADABLE|CORRUPT)$/.test(code)
+  const retryable = historyRead ? false : !!missing
+  const recovery = historyRead && text ? text : undefined
+  const detail = recovery ? { recovery } : {}
   if (message.request_type === "thread.select" && typeof message.thread_id === "string" && message.thread_id) {
-    return { threadId: message.thread_id, retryable: !!missing }
+    return { threadId: message.thread_id, retryable, ...detail }
   }
   if (typeof message.id === "string" && message.id.startsWith(SELECT_ID_PREFIX)) {
     const threadId = message.id.slice(SELECT_ID_PREFIX.length)
-    return threadId ? { threadId, retryable: !!missing } : null
+    return threadId ? { threadId, retryable, ...detail } : null
   }
 
   // Older reads and mutations can return the same untagged text. The reducer
