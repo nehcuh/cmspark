@@ -2621,6 +2621,10 @@ export function SettingsSlideout() {
                       <span>
                         <span style={{ fontWeight: 500 }}>外部转写</span>
                         <span style={{ color: tokens.textMuted, fontSize: 12 }}> — 聊天语音发到你填写的地址，不用于会议</span>
+                        {/* #865: a saved external service stays named before its fields open. */}
+                        {externalView?.keyConfigured || committedExternal ? (
+                          <span style={{ display: "block", color: tokens.textMuted, fontSize: 12 }}>外部转写已配置</span>
+                        ) : null}
                       </span>
                     </label>
                     {engineDraft === "external" ? (
