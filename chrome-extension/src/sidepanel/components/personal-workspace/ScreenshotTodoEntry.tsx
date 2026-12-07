@@ -55,7 +55,7 @@ export function ScreenshotTodoEntry({ controller, connected, active, review, con
   }, [connected])
   const pip = typeof window === 'undefined' ? undefined : (window as Window & { documentPictureInPicture?: FloatingWindow }).documentPictureInPicture
   const source = snapshot?.sources.find(item => item.id === sourceId && !item.deleted)
-  const candidates = snapshot?.candidates.filter(item => item.status === 'pending' && item.evidence.source_id === sourceId) || []
+  const candidates = snapshot?.candidates.filter(item => item.status === 'pending' && item.evidence?.source_id === sourceId) || []
   const imageMode = (snapshot?.config.extraction_mode ?? 'ocr') !== 'ocr'
   const authorized = imageMode ? snapshot?.config.image_ai_enabled : snapshot?.config.ocr_ai_enabled
   const target = snapshot?.runtime.model_target_id

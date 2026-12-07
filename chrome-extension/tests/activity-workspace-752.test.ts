@@ -143,6 +143,20 @@ test('#900 each source shows current pending candidates through decisions and la
   assert.ok(confirmed.includes('已识别 · 3 项行动 · 1 项待确认'), confirmed)
   const dismissed = render([candidate('one', 'confirmed'), candidate('two', 'dismissed'), candidate('three', 'confirmed'), candidate('other', 'pending', 'another-source')])
   assert.ok(dismissed.includes('已识别 · 3 项行动 · 0 项待确认'), dismissed)
+  const reanalyzed = renderToStaticMarkup(createElement(RecentActivitySources, {
+    sources: [{ ...source, recognition: { ...source.recognition, candidates: 1 } }], candidates: initial, onSelect: () => {},
+  }))
+  assert.ok(reanalyzed.includes('已识别 · 1 项行动 · 2 项待确认'), reanalyzed)
+  assert.equal(reanalyzed.includes('累计'), false)
+  const legacy = { ...candidate('legacy', 'pending'), evidence: undefined }
+  assert.ok(render([legacy, ...initial]).includes('已识别 · 3 项行动 · 2 项待确认'))
+  const otherSource = { ...source, id: 'another-source' }
+  const duplicate = candidate('duplicate', 'pending')
+  const duplicateElsewhere = { ...candidate('duplicate-elsewhere', 'pending', otherSource.id), title: duplicate.title }
+  const duplicated = renderToStaticMarkup(createElement(RecentActivitySources, {
+    sources: [source, otherSource], candidates: [duplicate, duplicateElsewhere], onSelect: () => {},
+  }))
+  assert.equal((duplicated.match(/已识别 · 3 项行动 · 1 项待确认/g) || []).length, 2, duplicated)
   for (const [recognition, expected] of [
     [{ status: 'saved', reason: '仅本机保存' }, '仅本机保存 · 2 项待确认'],
     [{ status: 'queued', target: 'ocr' }, '等待识别 · 2 项待确认'],

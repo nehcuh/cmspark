@@ -1,7 +1,7 @@
 import { formatTaskTime, type ActivityRecognition, type ActivitySnapshot } from './activity-request'
 
 export function pendingCandidateCount(candidates: ActivitySnapshot['candidates'], sourceId: string): number {
-  return candidates.filter(candidate => candidate.status === 'pending' && candidate.evidence.source_id === sourceId).length
+  return candidates.filter(candidate => candidate.status === 'pending' && candidate.evidence?.source_id === sourceId).length
 }
 
 export function recognitionLabel(receipt?: ActivityRecognition, pendingCandidates?: number): string {
