@@ -224,6 +224,17 @@ export function reduceVoiceSession(
       }
     }
 
+    case "EXTERNAL_CANCEL": {
+      if (state.phase === "idle") return state
+      return resetToIdle(state, {
+        banner: event.message,
+        errorCode: "external_cancel",
+        finals: [],
+        interim: "",
+        committed: false,
+      })
+    }
+
     case "ENGINE_START": {
       if (state.phase !== "starting" && state.phase !== "listening") return state
       return { ...state, phase: "listening" }
@@ -294,7 +305,7 @@ export function reduceVoiceSession(
         finals: [],
         abortReason: null,
         committed: false,
-        banner: mapped.message,
+        banner: event.message && event.message.length > 0 ? event.message : mapped.message,
         errorCode: event.code,
         // baseText intentionally preserved
       }

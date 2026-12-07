@@ -1,6 +1,7 @@
 // Path B M1 Task 4 �?voice.stt.* handlers + WS validation + origin fence
 
 import * as fs from "node:fs"
+import * as http from "node:http"
 import * as os from "node:os"
 import * as path from "node:path"
 
@@ -852,6 +853,117 @@ test("meeting start with external engine does not open PCM capture", async () =>
   } finally {
     deleteMeeting(meeting.id)
     setVoiceFields({ sttEngine: "browser" })
+  }
+})
+
+test("external grant is checked before a local listener sees fictional audio", async () => {
+  const posts: number[] = []
+  let hold = false
+  let releaseHold: () => void = () => {}
+  let held = new Promise<void>((resolve) => { releaseHold = resolve })
+  let markBody: () => void = () => {}
+  let bodySeen = new Promise<void>((resolve) => { markBody = resolve })
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
+    req.on("end", () => {
+      posts.push(Buffer.concat(chunks).length)
+      if (!hold) {
+        res.writeHead(200, { "content-type": "application/json" })
+        res.end(JSON.stringify({ text: "虚构" }))
+        return
+      }
+      hold = false
+      markBody()
+      void held.then(() => {
+        if (res.destroyed || res.writableEnded) return
+        try {
+          res.writeHead(200, { "content-type": "application/json" })
+          res.end(JSON.stringify({ text: "迟到" }))
+        } catch {
+          /* the client already aborted */
+        }
+      })
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()))
+  const address = server.address()
+  if (!address || typeof address === "string") throw new Error("listener has no port")
+  const previous = getConfig().voice?.sttEngine
+  const external = {
+    style: "openai" as const,
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    model: "fixture",
+    apiKey: "secret",
+    maxDurationMs: null,
+    maxBytes: 32044,
+    requestTimeoutMs: 30000,
+  }
+  const pcm = Buffer.from([1, 0, 2, 0])
+  const start = (sessionId: string, ack: boolean) => handleVoiceSttMessage({
+    type: "voice.stt.start", v: 1, sessionId, engine: "external", format: "wav",
+    sampleRate: 16000, channels: 1, ...(ack ? { privacy_ack_external_v1: true } : {}),
+  }, extCtx("p-local"))
+  const chunk = (sessionId: string) => handleVoiceSttMessage({
+    type: "voice.stt.chunk", v: 1, sessionId, seq: 0, data: pcm.toString("base64"),
+  }, extCtx("p-local"))
+  const waitFor = (ready: Promise<void>) => Promise.race([
+    ready,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("local listener timed out")), 3000)),
+  ])
+  setVoiceFields({ sttEngine: "external", external })
+  _setExternalAsrSessionForTests(null)
+  try {
+    const refused = await start("ext-local-no", false)
+    assert.equal(refused.type, "voice.stt.error")
+    assert.equal(refused.code, "need_privacy_ack")
+    assert.equal(posts.length, 0)
+
+    assert.equal((await start("ext-local-yes", true)).type, "voice.stt.partial")
+    assert.equal(await chunk("ext-local-yes"), undefined)
+    const accepted = await handleVoiceSttMessage(
+      { type: "voice.stt.end", v: 1, sessionId: "ext-local-yes", totalSeq: 1 },
+      extCtx("p-local"),
+    )
+    assert.equal(accepted.type, "voice.stt.result")
+    assert.equal(accepted.text, "虚构")
+    assert.equal(posts.length, 1)
+
+    assert.equal((await start("ext-local-pre", true)).type, "voice.stt.partial")
+    assert.equal(await chunk("ext-local-pre"), undefined)
+    const pre = await handleVoiceSttMessage(
+      { type: "voice.stt.abort", v: 1, sessionId: "ext-local-pre" },
+      extCtx("p-local"),
+    )
+    assert.equal(pre.code, "aborted")
+    assert.equal(posts.length, 1)
+
+    hold = true
+    bodySeen = new Promise<void>((resolve) => { markBody = resolve })
+    held = new Promise<void>((resolve) => { releaseHold = resolve })
+    assert.equal((await start("ext-local-post", true)).type, "voice.stt.partial")
+    assert.equal(await chunk("ext-local-post"), undefined)
+    const pendingEnd = handleVoiceSttMessage(
+      { type: "voice.stt.end", v: 1, sessionId: "ext-local-post", totalSeq: 1 },
+      extCtx("p-local"),
+    )
+    await waitFor(bodySeen)
+    assert.equal(posts.length, 2)
+    const aborted = await handleVoiceSttMessage(
+      { type: "voice.stt.abort", v: 1, sessionId: "ext-local-post" },
+      extCtx("p-local"),
+    )
+    releaseHold()
+    const ended = await pendingEnd
+    assert.equal(aborted.code, "aborted")
+    assert.notEqual(ended.type, "voice.stt.result")
+    assert.notEqual(ended.text, "迟到")
+    assert.equal(posts.length, 2)
+  } finally {
+    releaseHold()
+    _setExternalAsrSessionForTests(null)
+    setVoiceFields({ sttEngine: previous === "local" || previous === "system" || previous === "external" ? previous : "browser" })
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
   }
 })
 

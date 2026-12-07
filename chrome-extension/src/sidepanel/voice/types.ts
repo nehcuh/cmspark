@@ -50,6 +50,8 @@ export type VoiceEvent =
   /** Dictation+ continuous: soft cap hint (still listening). */
   /** Dictation+ continuous: soft cap hint (still listening). Optional code for CTA (e.g. local_fallback). */
   | { type: "SOFT_CAP_HINT"; message: string; code?: string }
+  /** External chat cancel. Survives CHAT_ABORT, which has already left listening. */
+  | { type: "EXTERNAL_CANCEL"; message: string }
   | { type: "ENGINE_START" }
   | { type: "ENGINE_RESULT"; interim?: string; finalChunk?: string; postprocessed?: boolean }
   | { type: "ENGINE_ERROR"; code: string; message?: string }

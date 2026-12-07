@@ -1,5 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { externalCancelCopy } from "../src/sidepanel/voice/external-asr-ui"
 import { reduceVoiceSession, shouldApplyDraft } from "../src/sidepanel/voice/session-reducer"
 import { initialVoiceSession } from "../src/sidepanel/voice/types"
 import {
@@ -176,6 +177,43 @@ test("SOFT_CAP_HINT keeps listening and sets banner", () => {
   assert.equal(s.phase, "listening")
   assert.match(s.banner || "", /连续听写/)
   assert.equal(s.errorCode, null)
+})
+
+test("external cancel before send keeps the not-sent sentence and drops a late result", () => {
+  let s = initialVoiceSession(true)
+  s = reduceVoiceSession(s, { type: "USER_TOGGLE_START", sessionId: "s1", baseText: "前缀" })
+  s = reduceVoiceSession(s, { type: "ENGINE_START" })
+  s = reduceVoiceSession(s, { type: "ENGINE_RESULT", interim: "半句" })
+  s = reduceVoiceSession(s, { type: "CHAT_ABORT" })
+  s = reduceVoiceSession(s, { type: "SOFT_CAP_HINT", message: externalCancelCopy(false), code: "external_cancel" })
+  assert.equal(s.banner, null)
+  s = reduceVoiceSession(s, { type: "EXTERNAL_CANCEL", message: externalCancelCopy(false) })
+  assert.equal(s.phase, "idle")
+  assert.equal(s.banner, externalCancelCopy(false))
+  assert.deepEqual(s.finals, [])
+  assert.equal(s.interim, "")
+  s = reduceVoiceSession(s, { type: "ENGINE_RESULT", finalChunk: "迟到" })
+  s = reduceVoiceSession(s, { type: "ENGINE_END" })
+  assert.equal(s.phase, "idle")
+  assert.equal(s.banner, externalCancelCopy(false))
+  assert.deepEqual(s.finals, [])
+  assert.equal(mergeFinalTranscript(s.baseText, s.finals), "")
+})
+
+test("external cancel after send keeps the sent sentence and drops a late result", () => {
+  let s = initialVoiceSession(true)
+  s = reduceVoiceSession(s, { type: "USER_TOGGLE_START", sessionId: "s1", baseText: "" })
+  s = reduceVoiceSession(s, { type: "ENGINE_START" })
+  s = reduceVoiceSession(s, { type: "CAPTURE_STOPPED" })
+  assert.equal(s.phase, "processing")
+  s = reduceVoiceSession(s, { type: "CHAT_ABORT" })
+  s = reduceVoiceSession(s, { type: "EXTERNAL_CANCEL", message: externalCancelCopy(true) })
+  s = reduceVoiceSession(s, { type: "ENGINE_RESULT", finalChunk: "迟到" })
+  s = reduceVoiceSession(s, { type: "ENGINE_END" })
+  assert.equal(s.phase, "idle")
+  assert.equal(s.banner, externalCancelCopy(true))
+  assert.deepEqual(s.finals, [])
+  assert.equal(s.committed, false)
 })
 
 test("SOFT_CAP_HINT local_fallback sets code; ENGINE_END keeps chip", () => {

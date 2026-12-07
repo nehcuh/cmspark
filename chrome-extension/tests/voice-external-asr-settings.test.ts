@@ -3,6 +3,7 @@
  */
 import test from "node:test"
 import assert from "node:assert/strict"
+import { EXTERNAL_PRIVACY_ACK_STORAGE_KEY } from "../src/sidepanel/voice/external-asr-ui"
 import fs from "node:fs"
 import path from "node:path"
 import vm from "node:vm"
@@ -60,7 +61,15 @@ function harness() {
     },
   }
   const runtime = { jsx: (type: any, props: any) => ({ type, props }), jsxs: (type: any, props: any) => ({ type, props }), Fragment: "fragment" }
-  const chromeValue = { runtime: {
+  const privacyStore: Record<string, unknown> = {}
+  const chromeValue = { storage: { local: {
+    get(key: string, cb?: (result: Record<string, unknown>) => void) {
+      const result = Object.prototype.hasOwnProperty.call(privacyStore, key) ? { [key]: privacyStore[key] } : {}
+      if (typeof cb === "function") cb(result)
+      return Promise.resolve(result)
+    },
+    set(items: Record<string, unknown>) { Object.assign(privacyStore, items) },
+  } }, runtime: {
     lastError: undefined,
     getURL: (value: string) => "chrome-extension://owned/" + value,
     sendMessage: (message: any) => { messages.push(message); return Promise.resolve(undefined) },
@@ -129,7 +138,7 @@ function harness() {
     flushEffects()
     return ui
   }
-  return { dispatch, messages, renderSlideout, rows, state: () => state, emit: (message: any) => listeners.forEach(fn => fn(message)) }
+  return { dispatch, messages, renderSlideout, rows, privacyStore, reopen: () => slots.delete("slideout"), state: () => state, emit: (message: any) => listeners.forEach(fn => fn(message)) }
 }
 
 const externalState = {
@@ -193,6 +202,34 @@ function externalPanel(rows: (node: any) => any[], ui: any) {
 function modelLabels(rows: (node: any) => any[], panel: any) {
   return rows(panel).filter((node) => node.type === "label" && textOf(node).startsWith("模型"))
 }
+
+test("external privacy acknowledgement persists across reopen and a revoke does not change the engine", async () => {
+  const ui = harness()
+  ui.dispatch({ type: "SET_CONNECTION", state: "connected" })
+  ui.dispatch({ type: "SET_VOICE_MODEL_STATE", modelState: externalState })
+  const box = async () => {
+    ui.renderSlideout()
+    await Promise.resolve()
+    const rendered = ui.renderSlideout()
+    return ui.rows(externalPanel(ui.rows, rendered)).find((node) => node.type === "input" && node.props.type === "checkbox")
+  }
+  assert.equal((await box()).props.checked, false)
+  ;(await box()).props.onChange({ target: { checked: true } })
+  assert.equal(ui.privacyStore[EXTERNAL_PRIVACY_ACK_STORAGE_KEY], true)
+  ui.reopen()
+  assert.equal((await box()).props.checked, true)
+  ;(await box()).props.onChange({ target: { checked: false } })
+  assert.equal(ui.privacyStore[EXTERNAL_PRIVACY_ACK_STORAGE_KEY], false)
+  ui.reopen()
+  ui.renderSlideout()
+  await Promise.resolve()
+  const reopened = ui.renderSlideout()
+  const unchecked = ui.rows(externalPanel(ui.rows, reopened)).find((node) => node.type === "input" && node.props.type === "checkbox")
+  assert.equal(unchecked.props.checked, false)
+  const externalLabel = ui.rows(reopened).find((node) => node.type === "label" && textOf(node).startsWith("外部转写"))
+  assert.equal(externalLabel.props.children[0].props.checked, true)
+  assert.equal(ui.messages.some((message) => message.type === "voice.model.set_engine"), false)
+})
 
 test("DeepSeek settings hide the model field and do not send one", () => {
   const ui = harness()

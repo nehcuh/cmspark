@@ -136,6 +136,8 @@ import {
   externalLimitCopy,
   externalPrivacyCopy,
   externalRefineCopy,
+  readStoredExternalPrivacyAck,
+  writeStoredExternalPrivacyAck,
 } from "../voice/external-asr-ui"
 import { detectSpeechRecognition, normalizeChatDictationLanguage } from "../voice/detect"
 import {
@@ -215,6 +217,16 @@ export function SettingsSlideout() {
   const committedEngine = state.voiceModel?.sttEngine
   const engineDraft = engineSelection ?? committedEngine ?? "browser"
   const [externalPrivacyAck, setExternalPrivacyAck] = useState(false)
+  const externalAckTouched = useRef(false)
+  useEffect(() => {
+    let live = true
+    void readStoredExternalPrivacyAck().then((ack) => {
+      if (live && !externalAckTouched.current) setExternalPrivacyAck(ack)
+    })
+    return () => {
+      live = false
+    }
+  }, [])
   const [externalKeyDraft, setExternalKeyDraft] = useState("")
   const [externalBaseDraft, setExternalBaseDraft] = useState<string | null>(null)
   const [externalStyleDraft, setExternalStyleDraft] = useState<"deepseek" | "openai" | null>(null)
@@ -2632,7 +2644,12 @@ export function SettingsSlideout() {
                           <input
                             type="checkbox"
                             checked={externalPrivacyAck}
-                            onChange={(e) => setExternalPrivacyAck(e.target.checked)}
+                            onChange={(e) => {
+                              const ack = e.target.checked === true
+                              externalAckTouched.current = true
+                              setExternalPrivacyAck(ack)
+                              writeStoredExternalPrivacyAck(ack)
+                            }}
                             style={{ marginTop: 2 }}
                           />
                           <span>{externalPrivacyCopy()}</span>

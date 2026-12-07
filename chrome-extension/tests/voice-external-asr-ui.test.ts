@@ -3,10 +3,12 @@ import test from "node:test"
 import { resolveLocalFallbackActive } from "../src/sidepanel/hooks/useVoiceInput"
 import {
   externalCancelCopy,
+  externalEngineErrorAction,
   externalLanguageTag,
   externalLimitCopy,
   externalPrivacyCopy,
   externalShouldRefine,
+  readStoredExternalPrivacyAck,
 } from "../src/sidepanel/voice/external-asr-ui"
 
 test("language tag and refine gate", () => {
@@ -35,4 +37,23 @@ test("copy does not claim a probed connection or a keychain", () => {
 
 test("privacy copy names the file permission and not a keychain", () => {
   assert.match(externalPrivacyCopy(), /不是系统钥匙串/)
+})
+
+test("external cancel and a missing grant do not become a generic speech error", () => {
+  assert.deepEqual(externalEngineErrorAction("aborted"), {
+    type: "EXTERNAL_CANCEL",
+    message: externalCancelCopy(false),
+  })
+  assert.deepEqual(externalEngineErrorAction("external_cancel_sent"), {
+    type: "EXTERNAL_CANCEL",
+    message: externalCancelCopy(true),
+  })
+  const missing = externalEngineErrorAction("need_privacy_ack")
+  assert.equal(missing?.type, "ENGINE_ERROR")
+  if (missing?.type === "ENGINE_ERROR") assert.match(missing.message, /外部转写尚未授权/)
+  assert.equal(externalEngineErrorAction("external_timeout"), null)
+})
+
+test("a missing storage grant reads as false", async () => {
+  assert.equal(await readStoredExternalPrivacyAck(), false)
 })

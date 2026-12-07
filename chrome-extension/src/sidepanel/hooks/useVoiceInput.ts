@@ -40,7 +40,7 @@ import {
   resolveSystemEngineSelection,
   shouldEscalateBrowserToSystem,
 } from "../voice/stt-engine-chain"
-import { externalCancelCopy, externalRecordCap, externalRecordingTarget, externalShouldRefine, externalStopNotice } from "../voice/external-asr-ui"
+import { externalEngineErrorAction, externalRecordCap, externalRecordingTarget, externalShouldRefine, externalStopNotice, readStoredExternalPrivacyAck } from "../voice/external-asr-ui"
 import type { VoiceExternalState } from "../types"
 import type { SpeechAdapter } from "../voice/web-speech-adapter"
 
@@ -503,12 +503,12 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
           ...(postprocessed === true ? { postprocessed: true } : {}),
         }),
       onError: (code: string) => {
-        if (adapterEngine === "external" && (code === "aborted" || code === "external_cancel_sent")) {
-          dispatchEv({
-            type: "SOFT_CAP_HINT",
-            message: externalCancelCopy(code === "external_cancel_sent"),
-            code: "external_cancel",
-          })
+        if (adapterEngine === "external") {
+          const action = externalEngineErrorAction(code)
+          if (action) {
+            dispatchEv(action)
+            return
+          }
         }
         if (
           adapterEngine === "browser" &&
@@ -562,7 +562,10 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
               // system sessions carry no whisper model on the wire (#259)
               ...(adapterEngine === "local" ? { modelId } : {}),
               ...(adapterEngine === "external"
-                ? { pendingTimeoutMs: (optsRef.current.externalRequestTimeoutMs ?? 180_000) + 10_000 }
+                ? {
+                    pendingTimeoutMs: (optsRef.current.externalRequestTimeoutMs ?? 180_000) + 10_000,
+                    readExternalPrivacyAck: readStoredExternalPrivacyAck,
+                  }
                 : {}),
             },
     })

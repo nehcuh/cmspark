@@ -88,7 +88,17 @@ function harness(permissions?: { query: () => Promise<{ state: string }> }) {
         start() { browserLanguages.push(this.lang) }
         abort() {}
       },
-      chrome: { runtime: { sendMessage(msg: { type: string }) { sent.push(msg) }, onMessage: { addListener() {}, removeListener() {} } } },
+      chrome: {
+        storage: { local: {
+          get(key: string, cb?: (result: Record<string, unknown>) => void) {
+            const result = key === "voice_privacy_ack_external_v1" ? { [key]: true } : {}
+            if (typeof cb === "function") cb(result)
+            return Promise.resolve(result)
+          },
+          set() {},
+        } },
+        runtime: { sendMessage(msg: { type: string }) { sent.push(msg) }, onMessage: { addListener() {}, removeListener() {} } },
+      },
       navigator: {
         permissions,
         mediaDevices: {
@@ -180,7 +190,8 @@ test("the listen timer shows both limit sentences when the stop reaches both cap
   }
   let api = ui.render(props)
   api.toggle()
-  for (let i = 0; i < 12; i += 1) await Promise.resolve()
+  for (let i = 0; i < 30 && ui.microphoneOpens() === 0; i += 1) await Promise.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 0))
   const timer = ui.timers.find((item) => item.ms === 1000)
   assert.ok(timer, "external stop timer is armed at the duration cap")
   timer!.fn()
@@ -208,6 +219,25 @@ test("a target change while microphone permission is pending blocks capture with
     assert.match(ui.render(changed).banner, /本段音频未发送，请核对接收方并重新开始听写/)
     assert.equal(ui.microphoneOpens(), 0)
   }
+})
+
+test("stopping external chat during recording keeps the not-sent sentence and sends no audio", async () => {
+  const ui = harness()
+  const props = {
+    enabled: true, allowStart: true, sttEngine: "external", companionConnected: true,
+    getBaseText: () => "", onDraft() {},
+    externalState: { keyConfigured: true, style: "openai", model: "asr", normalizedUrl: "https://first.example/v1/audio/transcriptions" },
+  }
+  ui.render(props).toggle()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(ui.render(props).listening, true)
+  ui.render(props).abortForChatStop()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const api = ui.render(props)
+  assert.equal(api.phase, "idle")
+  assert.match(api.banner ?? "", /已取消，没有发送音频/)
+  assert.doesNotMatch(api.banner ?? "", /语音识别错误/)
+  assert.deepEqual(ui.sent.filter((msg) => msg.type === "voice.stt.start" || msg.type === "voice.stt.chunk" || msg.type === "voice.stt.end"), [])
 })
 
 test("external chat refuses capture when the selected destination cannot be verified", () => {
