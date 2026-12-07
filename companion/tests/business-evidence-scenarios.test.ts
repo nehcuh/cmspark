@@ -235,8 +235,8 @@ function multiSystemScenario(kind: DraftKind) {
   const draft = repo.update({ draft_id: first.id, expected_revision: 1, request_id: "update", fields, relations,
     ...(kind === "development_trace.v1" ? { story_draft_text: "虚构故事草稿，未写入平台" } : {}) })
   const state = store.read()
-  const check = (observationsOverride = state.observations) => checkDraft(draft, observationsOverride, state.locked_pilot!, state.capacity_gap, now)
-  return { root, observations, check, close: () => fs.rmSync(root, { recursive: true, force: true }) }
+  const check = (observationsOverride = state.observations, candidate = draft) => checkDraft(candidate, observationsOverride, state.locked_pilot!, state.capacity_gap, now)
+  return { root, draft, observations, fieldSources, relationPlatforms, cite, check, close: () => fs.rmSync(root, { recursive: true, force: true }) }
 }
 
 for (const kind of ["change_material.v1", "development_trace.v1"] as const) {
@@ -249,13 +249,35 @@ for (const kind of ["change_material.v1", "development_trace.v1"] as const) {
       assert.deepEqual(view.coverage_basis, ["user_pilot_declaration"])
       const expectedSystems = Object.keys(f.observations).sort()
       assert.deepEqual([...new Set(Object.values(view.fields).flatMap(field => field.sources.map(source => source.system_key)))].sort(), expectedSystems)
-      for (const source of Object.values(view.fields).flatMap(field => field.sources)) assert.equal(source.origin, `https://${source.system_key}.example.test`)
+      for (const [name, field] of Object.entries(view.fields)) {
+        for (const source of field.sources) {
+          assert.equal(source.system_key, f.fieldSources[name], name)
+          assert.equal(source.origin, `https://${f.fieldSources[name]}.example.test`, name)
+        }
+      }
+      for (const [name, relation] of Object.entries(view.relations)) {
+        if (!relation.from || !relation.to) continue
+        assert.equal(relation.from.system_key, f.relationPlatforms[name][0], name)
+        assert.equal(relation.to.system_key, f.relationPlatforms[name][1], name)
+      }
       const rendered = renderDraft(view)
       for (const system of expectedSystems) assert.ok(rendered.markdown.includes(`https://${system}\\.example\\.test`), system)
-      const wrongOrigin = structuredClone(f.observations[expectedSystems[0]])
+      const wrongPlatform = structuredClone(f.draft)
+      const fieldName = kind === "change_material.v1" ? "architecture.impact_note" : "requirement.revision"
+      wrongPlatform.fields[fieldName].citations = [f.cite(f.observations[kind === "change_material.v1" ? "devops" : "code"])]
+      const wrongPlatformView = f.check(undefined, wrongPlatform)
+      assert.equal(wrongPlatformView.fields[fieldName].state, "unverified")
+      assert.ok(wrongPlatformView.fields[fieldName].reasons.includes("UNSUPPORTED_VALUE"))
+      assert.ok(wrongPlatformView.gaps.includes(`${fieldName}:unverified`))
+      assert.equal(wrongPlatformView.ready, false)
+      const wrongOrigin = structuredClone(f.observations.devops)
       wrongOrigin.target.origin = "https://unbound.example.test"
       const others = Object.values(f.observations).filter(observation => observation.id !== wrongOrigin.id)
-      assert.equal(f.check([wrongOrigin, ...others]).ready, false)
+      const wrongOriginView = f.check([wrongOrigin, ...others])
+      assert.equal(wrongOriginView.ready, false)
+      const requiredField = kind === "change_material.v1" ? "release.id" : "requirement.id"
+      assert.ok(wrongOriginView.fields[requiredField].reasons.includes("INVALID_OR_UNBOUND_CITATION"), JSON.stringify(wrongOriginView.fields[requiredField]))
+      assert.ok(wrongOriginView.gaps.includes(`${requiredField}:unverified`))
     } finally { f.close() }
   })
 }
