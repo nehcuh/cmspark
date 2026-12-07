@@ -17,6 +17,7 @@ export function fleetRecovery(status: string): string {
     case "aborted": return "子任务已中止；你确认继续后，仅重做缺失部分。"
     case "security_halt": return "先处理安全阻断原因并取得所需授权，再请求重试。"
     case "circuit_breaker": return "改用其他来源或检索方式，缩小到缺失内容后再请求重试。"
+    case "timeout": return "子任务已超时结束；先确认超时原因，再请求单次重试，避免重复派发同一任务。"
     case "round_limit": return "将目标拆小，仅对未完成部分请求重试。"
     case "error": return "先检查子任务错误与连接状态，恢复后请求单次重试。"
     case "not_started": return "检查启动通道与排队状态，再请求启动子任务。"

@@ -26,7 +26,7 @@ import { classifyError } from "../security"
 import { toolChatErrorPayload } from "../ws/l1-actuator"
 import { logger } from "../logger"
 import { analyzeImage, formatVisionFallbackSubject, VisionRequestError } from "./vision-pipeline"
-import { isTransientLlmTransportError } from "./transport-error"
+import { isTransientLlmTransportError, isTimeoutFailure } from "./transport-error"
 import { decideSameToolFailure } from "./same-tool-guard"
 import { wrapUntrusted, truncateToolResultContent } from "./text-sanitize"
 import { ARCHIVED_TOOL_OUTCOMES_PREFIX } from "./history-notice"
@@ -2804,7 +2804,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     } catch (e: any) {
       if (e.code === "FLEET_RESUME_CAP") {
         sendToExtension({ type: "chat.error", thread_id: threadId, error: e.message, error_code: "FLEET_RESUME_CAP" })
-        runStats.terminal = "error"
+        // #939: the slot-wait deadline expired — a timeout, not a model error.
+        runStats.terminal = "timeout"
         return
       }
       if (e.name === "AbortError" || signal?.aborted) {
@@ -3036,7 +3037,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             thread_id: threadId,
             error: `模型连接中断（${errorMsg}），已连续失败 ${CONTINUOUS_FAILURE_LIMIT} 次并暂停。请重试。`,
           })
-          if (runStats) runStats.terminal = "circuit_breaker"
+          // #939: consecutive deadline / timeout failures keep their own terminal.
+          if (runStats) runStats.terminal = isTimeoutFailure(e) ? "timeout" : "circuit_breaker"
           return
         }
         // Do not push "Please try a different approach" — the model then
@@ -3061,7 +3063,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           thread_id: threadId,
           error: `连续 ${CONTINUOUS_FAILURE_LIMIT} 次失败，已暂停。请检查配置或手动介入。`,
         })
-        if (runStats) runStats.terminal = "circuit_breaker"
+        if (runStats) runStats.terminal = isTimeoutFailure(e) ? "timeout" : "circuit_breaker"
         return
       }
 
@@ -3113,7 +3115,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     // 只在本函数自己没定过终值时兜底；措辞与 router 的判据对齐。
     // 抛回原异常 ⇒ router catch / 上层调用方行为一字不变。
     if (!runStats.terminal) {
-      runStats.terminal = runErr?.name === "AbortError" ? "aborted" : "error"
+      // #939: a deadline / timeout keeps its own terminal; an abort stays a cancel.
+      runStats.terminal = runErr?.name === "AbortError" || signal?.aborted ? "aborted"
+        : isTimeoutFailure(runErr) ? "timeout" : "error"
     }
     throw runErr
   } finally {
@@ -3198,7 +3202,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       try {
         const current = threadManager.get(threadId)
         if (current?.last_run_execution_id === executionId && current.last_run_settled_execution_id !== executionId) {
-          if (!runStats.terminal) runStats.terminal = entryErr?.name === "AbortError" ? "aborted" : "error"
+          if (!runStats.terminal) runStats.terminal = entryErr?.name === "AbortError" || signal?.aborted ? "aborted"
+            : isTimeoutFailure(entryErr) ? "timeout" : "error"
           threadManager.update(threadId, {
             last_run_terminal: runStats.terminal ?? "error",
             last_run_ended_at: new Date().toISOString(),
