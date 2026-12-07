@@ -94,7 +94,7 @@ test('actual recent-source component exposes newest source and its manual-review
   const sources: any[] = []
   for (let index = 0; index < 31; index++) sources.unshift({ ...original, id: original.id.slice(0, 24) + String(index).padStart(12, '0'), window_title: `source-${index}`, captured_at: new Date(Date.parse(original.captured_at) + index * 1000).toISOString() })
   let selected = ''
-  const props = { sources, onSelect: (id: string) => { selected = id } }
+  const props = { sources, candidates: [], onSelect: (id: string) => { selected = id } }
   const html = renderToStaticMarkup(createElement(RecentActivitySources, props))
   assert.equal((html.match(/data-source-id=/g) || []).length, 30)
   assert.ok(html.includes('source-30'))
@@ -113,7 +113,7 @@ test('failed, pending, zero-candidate and historical captures have distinct rece
   const source = recorded.state.state.sources[0], failed = { ...source, recognition: { status: 'failed', reason: '输出超限', completed_at: source.captured_at } }
   const sources = [failed, { ...source, id: 'pending', recognition: { status: 'queued' } }, { ...source, id: 'zero', recognition: { status: 'complete', completed_at: source.captured_at, candidates: 0 } }, { ...source, id: 'legacy' }]
   let retry
-  const props = { sources, onSelect: () => {}, onAnalyze: (id: string) => { retry = id } }
+  const props = { sources, candidates: [], onSelect: () => {}, onAnalyze: (id: string) => { retry = id } }
   const text = renderToStaticMarkup(createElement(RecentActivitySources, props))
   for (const expected of ['识别失败 · 输出超限', '等待识别', '0 项行动', '历史来源']) assert.ok(text.includes(expected), expected)
   function visit(node: any) {
@@ -125,4 +125,21 @@ test('failed, pending, zero-candidate and historical captures have distinct rece
   }
   visit(RecentActivitySources(props))
   assert.equal(retry, failed.id)
+})
+
+test('#900 each source shows current pending candidates and confirmation or dismissal only changes that count', () => {
+  const source = { ...recorded.state.state.sources[0], recognition: { status: 'complete' as const, completed_at: recorded.state.state.sources[0].captured_at, candidates: 3 } }
+  const candidate = (id: string, status: 'pending' | 'confirmed' | 'dismissed', sourceId = source.id) => ({
+    id, revision: 0, created_at: source.captured_at, title: `虚构行动 ${id}`, owner: '虚构负责人', due_at: null,
+    feedback_to: '', feedback_required: false, status,
+    evidence: { source_id: sourceId, app_id: source.app_id, group: '虚构群', sender: '虚构发送人', message_time: '', quote: '虚构原句' },
+  })
+  const render = (candidates: any[]) => renderToStaticMarkup(createElement(RecentActivitySources, { sources: [source], candidates, onSelect: () => {} }))
+  const initial = [candidate('one', 'pending'), candidate('two', 'pending'), candidate('three', 'confirmed'), candidate('other', 'pending', 'another-source')]
+  const first = render(initial)
+  assert.ok(first.includes('累计 3 项行动 · 2 项待确认'), first)
+  const confirmed = render([candidate('one', 'confirmed'), candidate('two', 'pending'), candidate('three', 'confirmed'), candidate('other', 'pending', 'another-source')])
+  assert.ok(confirmed.includes('累计 3 项行动 · 1 项待确认'), confirmed)
+  const dismissed = render([candidate('one', 'confirmed'), candidate('two', 'dismissed'), candidate('three', 'confirmed'), candidate('other', 'pending', 'another-source')])
+  assert.ok(dismissed.includes('累计 3 项行动 · 0 项待确认'), dismissed)
 })
