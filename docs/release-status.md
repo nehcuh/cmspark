@@ -1,8 +1,14 @@
 # 版本与交付状态
 
-源码开发版本 **1.16.2（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.16.3（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.16.2 发布准备
+## 1.16.3 发布准备
+
+关闭正在读取的网页后，Companion 会查询可用标签页。修复了侧栏把这次内部查询一直显示为运行中、进而拒绝下一次提问的问题。在隔离对话中模拟关闭网页后，已验证后续提问在同一对话中正常得到答复，历史中只保存一次。
+
+## 1.16.2 正式发布
+
+北京时间 2026-12-07 发布，共 20 项附件。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.16.2) · [校验清单](https://github.com/nehcuh/cmspark/releases/download/v1.16.2/SHA256SUMS-INSTALLERS.txt)
 
 本版修复了截图版式翻译的输出截断、侧栏外部转写配置保存后引擎仍为本机，以及 Mac 侧栏听写默认设备与系统输入不一致的问题。使用隔离 Chrome 和合成音频复现了 Mini 会议收不到首帧的问题。修复后，侧栏启用外部聊天转写时，Mini 会议仍在本机识别，正常结束并生成了约两秒的 WAV，外部接收端收到零次请求。三张合成截图已在本机 oMLX Qwen4 上验证。表格中的时间与时区保留，模型偶尔也会保留英文星期缩写。外部转写使用合成静音验证了接收路径。[侧栏听写指南](meeting-and-dictation-user-guide.md#28-聊天外部转写)
 

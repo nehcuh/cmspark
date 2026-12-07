@@ -1218,7 +1218,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   const desktopVisionCurrent = () => desktopControlCurrent() && isMainModelVisionReuseAllowed(configAtStart.vision) &&
     overrideAtStart?.vision_enabled !== false && useNative
   const executeToolBeforeCatalog = executeTool
-  executeTool = async (toolCallId, toolName, execParams, execSignal) => {
+  executeTool = async (toolCallId, toolName, execParams, execSignal, invokeOpts) => {
     if (toolName === SEARCH_MCP && deferredMcp) return searchMcpCatalog(currentTools(), execParams?.query)
     const allowed = deferredMcp && toolName.startsWith("mcp__") ? new Set(currentTools().map(t => t.function.name)) : offeredToolNames
     const gated = gateUnofferedMcpTool(toolName, allowed)
@@ -1228,7 +1228,8 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       ? { model: config, current: desktopVisionCurrent } : undefined
     const desktopControl = (toolName === "host_app" || toolName === "host_computer") &&
       offeredToolNames.has(toolName) && desktopControlCurrent() ? desktopControlCurrent : undefined
-    return executeToolBeforeCatalog(toolCallId, toolName, execParams, execSignal, desktopControl ? { desktopControl, desktopVision } : undefined)
+    return executeToolBeforeCatalog(toolCallId, toolName, execParams, execSignal,
+      desktopControl ? { ...invokeOpts, desktopControl, desktopVision } : invokeOpts)
   }
   let proposedThisRequest = false
   let liveArchiveRead: Extract<CanonicalChatMessage, { role: "tool" }> | undefined
@@ -2568,7 +2569,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
                 error: toolResult.error,
               })
               try {
-                const tabsResult = await executeTool(`${tc.id}_recovery`, "list_tabs", {})
+                const tabsResult = await executeTool(`${tc.id}_recovery`, "list_tabs", {}, signal, { tabRecovery: true })
                 if (tabsResult.success && Array.isArray(tabsResult.data)) {
                   const tabSummary = tabsResult.data.map((t: any) =>
                     `- tabId=${t.id}: ${t.title || "untitled"} (${t.url || "no url"})`
