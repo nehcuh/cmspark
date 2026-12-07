@@ -1312,6 +1312,15 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       if (typeof m.thread_id !== "string" || !m.thread_id) return { valid: false, error: "mcp.set_selection requires thread_id" }
       return { valid: true }
     },
+    // #230 切片 A：撤销只作用于当前已认证连接派生的会话，请求不得携带会话字段。
+    "mcp.confirm.revoke": (m) => {
+      if (typeof m.server !== "string" || !m.server) return { valid: false, error: "mcp.confirm.revoke requires server" }
+      if (m.tool !== undefined && typeof m.tool !== "string") return { valid: false, error: "mcp.confirm.revoke tool must be a string" }
+      if (m.session !== undefined || m.session_id !== undefined) {
+        return { valid: false, error: "mcp.confirm.revoke cannot select a session" }
+      }
+      return { valid: true }
+    },
     // Mission Pack / enterprise modules
     "pack.list": () => ({ valid: true }),
     "pack.install": (m) => {

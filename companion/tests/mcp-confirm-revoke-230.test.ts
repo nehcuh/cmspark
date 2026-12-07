@@ -127,6 +127,16 @@ test("#230 A1 请求不得指定会话：报错且零清理", async () => {
   assertUntouchedExcept("none", "fictional")
 })
 
+test("#230 A1 线缆校验拒绝会话字段与缺 server（validateWsMessage 第一道门）", async () => {
+  const { validateWsMessage } = await import("../src/ws/validate")
+  assert.equal(validateWsMessage({ type: "mcp.confirm.revoke", server: "fictional" }).valid, true)
+  assert.equal(validateWsMessage({ type: "mcp.confirm.revoke", server: "fictional", tool: "read_thing" }).valid, true)
+  assert.equal(validateWsMessage({ type: "mcp.confirm.revoke" }).valid, false, "缺 server")
+  assert.equal(validateWsMessage({ type: "mcp.confirm.revoke", server: "fictional", tool: 3 }).valid, false, "tool 必须字符串")
+  assert.equal(validateWsMessage({ type: "mcp.confirm.revoke", server: "fictional", session: "sess-B" }).valid, false, "不得指定会话")
+  assert.equal(validateWsMessage({ type: "mcp.confirm.revoke", server: "fictional", session_id: "sess-B" }).valid, false, "不得指定会话")
+})
+
 test("#230 A1 撤销方法不在浮窗 ACL 白名单（lifecycle 第一道门）", async () => {
   const { assertSummonerAllowed } = await import("../src/ws/summoner-acl")
   const gate = assertSummonerAllowed("summoner", "mcp.confirm.revoke")
