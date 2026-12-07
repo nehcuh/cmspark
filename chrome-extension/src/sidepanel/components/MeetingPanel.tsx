@@ -16,6 +16,7 @@ import { tokens } from "../ui/tokens"
 import { meetingSourceRangeLabel, meetingCaptureErrorMessage, meetingCaptureStopLabel } from "../voice/meeting-continuous-pcm"
 import { mountMeetingAssistant } from "../voice/meeting-assistant"
 import { createPanelMeetingCapture } from "../voice/meeting-panel-continuous"
+import { endedRecordingStatus, preRecordRetentionNotice, savesPlaybackRecording } from "../voice/meeting-recording-copy"
 import { MeetingMinutesDocument, turnTime, type MeetingTurn } from "./MeetingMinutesDocument"
 import { MeetingMinutesEditor } from "./MeetingMinutesEditor"
 import { meetingReaderStyles } from "./meeting-reader-styles"
@@ -277,6 +278,7 @@ export function MeetingPanel(props: {
   }))
   const [ack, setAck] = useState(false)
   const [capturePhase, setCapturePhase] = useState<CapturePhase>("idle")
+  const savedPlaybackRef = useRef(false)
   const [elapsedMs, setElapsedMs] = useState(0)
   const [softCapHint, setSoftCapHint] = useState(false)
   /** P1: progressive hypothesis text (not yet committed to transcript). */
@@ -1024,8 +1026,9 @@ export function MeetingPanel(props: {
       })().finally(() => { owner.syncing = null })
       return owner.syncing
     }
+    savedPlaybackRef.current = savesPlaybackRecording(props.purpose, desktopInput)
     owner.actor = createPanelMeetingCapture({ meetingId: id, modelId: activeModelId, lang: liveLang, speaker, liveAsr,
-      saveRecording: props.purpose === "meeting" && !desktopInput,
+      saveRecording: savesPlaybackRecording(props.purpose, desktopInput),
       desktop: desktopInput ? {
         select: (signal, store) => chooseDesktopMeetingInput(signal, includeMicrophone, desktopSource, choose => {
           if (!current()) return
@@ -1204,8 +1207,7 @@ export function MeetingPanel(props: {
       if (msg.type === "meeting.ended" && msg.meeting) {
         setMeetingId(msg.meeting.id)
         let st = msg.meeting.status || "ready"
-        if (msg.audio_deleted === true) st = `${st} · 音频已按默认策略删除`
-        setStatus(st)
+        setStatus(endedRecordingStatus(st, msg.audio_deleted === true, savedPlaybackRef.current))
       }
       if (msg.type === "meeting.updated" && msg.meeting) {
         if (msg.meeting.id !== meetingIdRef.current) return
@@ -2213,7 +2215,7 @@ export function MeetingPanel(props: {
         <summary>会议隐私说明 · 转写保存在本机，生成纪要时向所选模型发送文字</summary>
         <ul style={{ margin: 0, paddingLeft: 18 }}>
           <li>会创建本地会话产物（转写 ± 可选音频）。</li>
-          <li>默认结束录制后删除会议目录下音频（当前 UI 不提供保留选项）。</li>
+          <li>{preRecordRetentionNotice(props.purpose, desktopInput)}</li>
           <li>生成纪要将把转写文本发给你已配置的 LLM。</li>
           <li>默认设置下，会议录音在本机转写；不会自动开始录音。选用外部转写时，每次录制或导入前都需确认模型与音频接收地址。</li>
           <li>多方录音法律合规由你负责。</li>
