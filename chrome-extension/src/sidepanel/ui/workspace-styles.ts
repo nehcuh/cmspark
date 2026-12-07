@@ -59,6 +59,8 @@ ${workspaceThemeCSS}
 .cm-speaker{display:flex;align-items:center;gap:7px;color:${tokens.textSecondary};font-size:12px;font-weight:600;line-height:1.4;margin:0 0 4px}
 .cm-latest{align-self:center;position:absolute;bottom:6px;z-index:1;display:flex;align-items:center;gap:6px;background:${tokens.bgElevated};color:${tokens.text};font:inherit;font-size:12px;cursor:pointer;padding:7px 13px;border:1px solid ${tokens.borderStrong};border-radius:24px;box-shadow:${tokens.shadowSm}}
 .cm-composer-actions{display:flex;align-items:center;gap:8px;min-width:0}
+.cm-voice-cancel{flex-shrink:0;min-height:32px;padding:4px 8px;border:1px solid ${tokens.borderStrong};border-radius:${tokens.radiusMd}px;background:transparent;color:${tokens.text};font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.cm-voice-cancel:hover{background:${tokens.bgHover}}
 .cm-composer-capsule:focus-within{border-color:${tokens.actionPrimary}!important;box-shadow:0 0 0 2px ${tokens.userBubbleBg}!important}
 .cm-workspace button:focus-visible,.cm-workspace [role="button"]:focus-visible,.cm-workspace input:focus-visible,.cm-workspace textarea:focus-visible,[role="dialog"] button:focus-visible,[role="dialog"] input:focus-visible{outline:2px solid ${tokens.accent};outline-offset:3px}
 .cm-workspace button:disabled{cursor:not-allowed}

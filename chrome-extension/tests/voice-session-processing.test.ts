@@ -51,6 +51,28 @@ test("CAPTURE_STOPPED ignored outside listening", () => {
   assert.equal(again.phase, "processing")
 })
 
+test("CAPTURE_STOPPED may name where the recording goes and keeps an earlier cap notice", () => {
+  const waiting = "已停止录音，正在把这段音频发到你填写的转写地址…"
+  let s = startListening()
+  s = reduceVoiceSession(s, { type: "CAPTURE_STOPPED", message: waiting })
+  assert.equal(s.phase, "processing")
+  assert.equal(s.banner, waiting)
+  // A cap notice already explains why recording stopped; it stays readable.
+  s = startListening()
+  s = reduceVoiceSession(s, { type: "SOFT_CAP_HINT", message: "已到录音时长上限。正在转写已录的这一段。" })
+  s = reduceVoiceSession(s, { type: "CAPTURE_STOPPED", message: waiting })
+  assert.equal(s.phase, "processing")
+  assert.match(s.banner || "", /已到录音时长上限/)
+  // Stopping is where the second click turns into a cancel with its own sentence.
+  s = reduceVoiceSession(s, { type: "USER_TOGGLE_STOP" })
+  assert.equal(s.phase, "stopping")
+  s = reduceVoiceSession(s, { type: "EXTERNAL_CANCEL", message: "已停止等待。音频可能已经到达你填写的服务器。" })
+  assert.equal(s.phase, "idle")
+  assert.equal(s.banner, "已停止等待。音频可能已经到达你填写的服务器。")
+  assert.equal(s.committed, false)
+  assert.deepEqual(s.finals, [])
+})
+
 test("processing + ENGINE_RESULT final → keep finals", () => {
   let s = startListening()
   s = reduceVoiceSession(s, { type: "CAPTURE_STOPPED" })

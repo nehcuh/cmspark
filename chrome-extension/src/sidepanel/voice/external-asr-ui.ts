@@ -35,6 +35,75 @@ export function externalCancelCopy(sent: boolean): string {
   return sent ? "已停止等待。音频可能已经到达你填写的服务器。" : "已取消，没有发送音频。"
 }
 
+/** Banner from the end of an external recording until the service answers or the user stops waiting. */
+export function externalWaitingCopy(): string {
+  return "已停止录音，正在把这段音频发到你填写的转写地址…"
+}
+
+/** Mic title, live status and accessible name during that wait: the next click stops waiting. */
+export const EXTERNAL_WAITING_CANCEL_HINT = "等待外部转写，点击取消"
+
+/** Settings checkbox and the chat start path share this storage key. */
+export const EXTERNAL_PRIVACY_ACK_STORAGE_KEY = "voice_privacy_ack_external_v1"
+
+export const EXTERNAL_PRIVACY_ACK_REQUIRED_COPY =
+  "外部转写尚未授权。请在设置里确认这段聊天音频会发到你填写的地址。"
+
+/** Missing storage, a read error, or any value other than true means not granted. */
+export function readStoredExternalPrivacyAck(): Promise<boolean> {
+  try {
+    const storage = typeof chrome !== "undefined" ? chrome.storage?.local : undefined
+    if (!storage || typeof storage.get !== "function") return Promise.resolve(false)
+    return new Promise((resolve) => {
+      try {
+        storage.get(EXTERNAL_PRIVACY_ACK_STORAGE_KEY, (result) => {
+          try {
+            if (chrome.runtime?.lastError) {
+              resolve(false)
+              return
+            }
+          } catch {
+            resolve(false)
+            return
+          }
+          const stored = result && typeof result === "object"
+            ? (result as Record<string, unknown>)[EXTERNAL_PRIVACY_ACK_STORAGE_KEY]
+            : undefined
+          resolve(stored === true)
+        })
+      } catch {
+        resolve(false)
+      }
+    })
+  } catch {
+    return Promise.resolve(false)
+  }
+}
+
+export function writeStoredExternalPrivacyAck(ack: boolean): void {
+  try {
+    const storage = typeof chrome !== "undefined" ? chrome.storage?.local : undefined
+    if (!storage || typeof storage.set !== "function") return
+    storage.set({ [EXTERNAL_PRIVACY_ACK_STORAGE_KEY]: ack === true })
+  } catch {
+    /* a settings harness without storage must not throw */
+  }
+}
+
+/** External cancel and a missing grant must not fall through to a generic speech error. */
+export function externalEngineErrorAction(code: string):
+  | { type: "EXTERNAL_CANCEL"; message: string }
+  | { type: "ENGINE_ERROR"; code: "need_privacy_ack"; message: string }
+  | null {
+  if (code === "aborted" || code === "external_cancel_sent") {
+    return { type: "EXTERNAL_CANCEL", message: externalCancelCopy(code === "external_cancel_sent") }
+  }
+  if (code === "need_privacy_ack") {
+    return { type: "ENGINE_ERROR", code: "need_privacy_ack", message: EXTERNAL_PRIVACY_ACK_REQUIRED_COPY }
+  }
+  return null
+}
+
 export function externalCapCopy(reason: ExternalCapReason): string {
   const lines: string[] = []
   if (reason === "duration" || reason === "both") lines.push("已到录音时长上限。")

@@ -136,6 +136,8 @@ import {
   externalLimitCopy,
   externalPrivacyCopy,
   externalRefineCopy,
+  readStoredExternalPrivacyAck,
+  writeStoredExternalPrivacyAck,
 } from "../voice/external-asr-ui"
 import { detectSpeechRecognition, normalizeChatDictationLanguage } from "../voice/detect"
 import {
@@ -215,6 +217,7 @@ export function SettingsSlideout() {
   const committedEngine = state.voiceModel?.sttEngine
   const engineDraft = engineSelection ?? committedEngine ?? "browser"
   const [externalPrivacyAck, setExternalPrivacyAck] = useState(false)
+  const externalAckTouched = useRef(false)
   const [externalKeyDraft, setExternalKeyDraft] = useState("")
   const [externalBaseDraft, setExternalBaseDraft] = useState<string | null>(null)
   const [externalStyleDraft, setExternalStyleDraft] = useState<"deepseek" | "openai" | null>(null)
@@ -371,7 +374,6 @@ export function SettingsSlideout() {
     // Do not blank voiceModelError here — get_state / WS lastDownloadError hydrates it.
     setVoicePendingDownload(null)
     setVoiceEndpointDraft(null)
-    setExternalPrivacyAck(false)
     setExternalKeyDraft("")
     setExternalBaseDraft(null)
     setExternalStyleDraft(null)
@@ -386,6 +388,22 @@ export function SettingsSlideout() {
     chrome.runtime.sendMessage({ type: "acp.list" }, () => {
       void chrome.runtime.lastError
     })
+  }, [state.settingsOpen])
+
+  // #860 §7: the checkbox is bound to the stored grant, which chat dictation
+  // reads before every recording. It is not a per-visit draft. The slideout
+  // stays mounted while closed, so the stored value is read on every open.
+  // This runs after the open effect above, which resets the other drafts.
+  useEffect(() => {
+    if (!state.settingsOpen) return
+    let live = true
+    externalAckTouched.current = false
+    void readStoredExternalPrivacyAck().then((ack) => {
+      if (live && !externalAckTouched.current) setExternalPrivacyAck(ack)
+    })
+    return () => {
+      live = false
+    }
   }, [state.settingsOpen])
 
   useEffect(() => {
@@ -2634,7 +2652,12 @@ export function SettingsSlideout() {
                           <input
                             type="checkbox"
                             checked={externalPrivacyAck}
-                            onChange={(e) => setExternalPrivacyAck(e.target.checked)}
+                            onChange={(e) => {
+                              const ack = e.target.checked === true
+                              externalAckTouched.current = true
+                              setExternalPrivacyAck(ack)
+                              writeStoredExternalPrivacyAck(ack)
+                            }}
                             style={{ marginTop: 2 }}
                           />
                           <span>{externalPrivacyCopy()}</span>

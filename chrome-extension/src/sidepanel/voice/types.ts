@@ -41,8 +41,8 @@ export type VoiceEvent =
   | { type: "FEATURE_UNSUPPORTED" }
   | { type: "USER_TOGGLE_START"; sessionId: string; baseText: string }
   | { type: "USER_TOGGLE_STOP" }
-  /** Local STT: capture ended → upload/infer (listening → processing). Browser path skips this. */
-  | { type: "CAPTURE_STOPPED" }
+  /** Capture ended → upload/infer (listening → processing). Browser path skips this. `message` replaces the local "识别中" banner (external names the destination). */
+  | { type: "CAPTURE_STOPPED"; message?: string }
   | { type: "CHAT_ABORT" }
   | { type: "THREAD_SWITCH" }
   /** Hard cap stop. code: timeout | continuous-timeout for banner copy. */
@@ -50,6 +50,8 @@ export type VoiceEvent =
   /** Dictation+ continuous: soft cap hint (still listening). */
   /** Dictation+ continuous: soft cap hint (still listening). Optional code for CTA (e.g. local_fallback). */
   | { type: "SOFT_CAP_HINT"; message: string; code?: string }
+  /** External chat cancel. Survives CHAT_ABORT, which has already left listening. */
+  | { type: "EXTERNAL_CANCEL"; message: string }
   | { type: "ENGINE_START" }
   | { type: "ENGINE_RESULT"; interim?: string; finalChunk?: string; postprocessed?: boolean }
   | { type: "ENGINE_ERROR"; code: string; message?: string }
