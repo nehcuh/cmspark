@@ -11,7 +11,8 @@
 //     model is not ready (never touches sttEngine)
 //   - get_state does not replace localModelId when the selected model is
 //     absent (#884). A previous localModelAutoCorrectedFrom is restored only
-//     once that model is ready again.
+//     when that model is ready and the current selection is not. A ready
+//     current model stays selected, and the stash stays recorded.
 //   - set_prefs persists autoFallbackToBrowser / modelDownloadEndpoint
 //     (endpoint fail-closed: valid https origin only)
 //
@@ -205,20 +206,22 @@ function probeModel(
 function maybeAutoActivateModel(modelId: WhisperModelId, deps: VoiceModelHandlerDeps): void {
   try {
     const cfg = getConfig().voice
-    // A2 restore: a stashed explicit preference regains priority the moment
-    // it becomes ready (this download may be the stashed model itself).
+    const activeId = cfg?.localModelId
+    const activeReady =
+      activeId != null &&
+      isWhisperModelId(activeId) &&
+      probeModel(deps, activeId).status === "ready"
+    // A ready current model is the user's working choice. Downloading, including
+    // a re-download of an older stash, does not replace it.
+    if (activeReady) return
+    // The current selection cannot run. A ready stash is the choice config
+    // recovery can still prove, so put that model back.
     const stashed = cfg?.localModelAutoCorrectedFrom
     if (stashed && probeModel(deps, stashed).status === "ready") {
       setVoiceFields({ localModelId: stashed, localModelAutoCorrectedFrom: undefined })
       logger.info("voice.model.auto_correct_restored", { restored: stashed, trigger: modelId })
       return
     }
-    const activeId = cfg?.localModelId
-    const activeReady =
-      activeId != null &&
-      isWhisperModelId(activeId) &&
-      probeModel(deps, activeId).status === "ready"
-    if (activeReady) return
     setVoiceFields({ localModelId: modelId })
     logger.info("voice.model.auto_activated", { modelId, previous: activeId ?? null })
   } catch (err) {
@@ -233,13 +236,16 @@ function maybeAutoActivateModel(modelId: WhisperModelId, deps: VoiceModelHandler
  * #884: reading state must not replace the user's localModelId. A missing
  * model stays selected across reopen and a later re-download. The only write
  * is healing an older build that already stashed the choice in
- * localModelAutoCorrectedFrom: once that model is ready, put it back.
- * Never touches sttEngine. Absent stash, or a stash that is not ready → no write.
+ * localModelAutoCorrectedFrom, and only when the current model is not ready.
+ * A ready current model is left alone and the stash remains. Never touches
+ * sttEngine. Absent stash, or a stash that is not ready → no write.
  */
 function autoCorrectActiveLocalModel(deps: VoiceModelHandlerDeps): void {
   try {
     const cfg = getConfig().voice
     if (cfg?.sttEngine !== "local") return
+    const activeId = cfg.localModelId
+    if (activeId && isWhisperModelId(activeId) && probeModel(deps, activeId).status === "ready") return
     const stashed = cfg.localModelAutoCorrectedFrom
     if (!stashed || !isWhisperModelId(stashed)) return
     if (probeModel(deps, stashed).status !== "ready") return
@@ -877,42 +883,49 @@ export async function handleVoiceModelMessage(
       }
 
       const cfg = getConfig().voice
-      // Restore-first (same rule as maybeAutoActivateModel): if a stashed
-      // preference is ready now, enabling local returns to it directly.
-      // get_state itself no longer substitutes another model (#884).
-      const stashedForEngine = cfg?.localModelAutoCorrectedFrom
-      if (
-        stashedForEngine &&
-        ready.includes(stashedForEngine) &&
-        probeModel(deps, stashedForEngine).status === "ready"
-      ) {
-        setVoiceFields({
-          sttEngine: "local",
-          localModelId: stashedForEngine,
-          localModelAutoCorrectedFrom: undefined,
-        })
-        logger.info("voice.model.set_engine", {
-          engine: "local",
-          localModelId: stashedForEngine,
-          restoredStash: true,
-        })
-        const state = await statePayload(deps)
-        ctx.broadcast?.(state)
-        return state
-      }
       let activeId = (cfg?.localModelId ?? RECOMMENDED_WHISPER_MODEL) as WhisperModelId
-      // Overriding an explicitly configured model stashes it (same A2 rule as
-      // get_state auto-correct) so a later download can restore the choice.
+      const currentReady =
+        isWhisperModelId(activeId) &&
+        ready.includes(activeId) &&
+        probeModel(deps, activeId).status === "ready"
+      // Enabling local authorizes the engine change. It keeps a ready current
+      // model. An older ready stash replaces the selection only when the
+      // current model cannot run.
       let overrideFrom: WhisperModelId | undefined
-      if (!ready.includes(activeId)) {
-        if (cfg?.localModelId && isWhisperModelId(cfg.localModelId)) {
-          overrideFrom = cfg.localModelId
+      if (!currentReady) {
+        const stashedForEngine = cfg?.localModelAutoCorrectedFrom
+        if (
+          stashedForEngine &&
+          isWhisperModelId(stashedForEngine) &&
+          ready.includes(stashedForEngine) &&
+          probeModel(deps, stashedForEngine).status === "ready"
+        ) {
+          setVoiceFields({
+            sttEngine: "local",
+            localModelId: stashedForEngine,
+            localModelAutoCorrectedFrom: undefined,
+          })
+          logger.info("voice.model.set_engine", {
+            engine: "local",
+            localModelId: stashedForEngine,
+            restoredStash: true,
+          })
+          const state = await statePayload(deps)
+          ctx.broadcast?.(state)
+          return state
         }
-        // Prefer recommended if ready; else first ready
-        if (ready.includes(RECOMMENDED_WHISPER_MODEL)) {
-          activeId = RECOMMENDED_WHISPER_MODEL
-        } else {
-          activeId = ready[0]!
+        // The configured model is absent. The enable action uses the recommended
+        // ready model and records the previous explicit id for later recovery.
+        if (!ready.includes(activeId)) {
+          if (cfg?.localModelId && isWhisperModelId(cfg.localModelId)) {
+            overrideFrom = cfg.localModelId
+          }
+          // Prefer recommended if ready; else first ready
+          if (ready.includes(RECOMMENDED_WHISPER_MODEL)) {
+            activeId = RECOMMENDED_WHISPER_MODEL
+          } else {
+            activeId = ready[0]!
+          }
         }
       }
 
