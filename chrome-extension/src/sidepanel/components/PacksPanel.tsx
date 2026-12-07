@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import { useAgentStore } from "../store/agentStore"
+import { issueModulesListId, modulesListGeneration, observeProfileMessage, profileSwitchRetired } from "../utils/modules-list-epoch"
 import { tokens } from "../ui/tokens"
 import { useContextPanelHostOptional } from "./ContextPanelHost"
 import { ShellFailureNavigation } from "./ShellEnableActions"
@@ -223,6 +224,7 @@ export function PacksPanel() {
   const [status, setStatus] = useState("")
   const [busy, setBusyState] = useState<string | null>(null)
   const busyRef = useRef<string | null>(null)
+  const appliedList = useRef(0)
   const setBusy = (value: string | null) => {
     busyRef.current = value
     setBusyState(value)
@@ -300,7 +302,7 @@ export function PacksPanel() {
 
   const refresh = () => {
     chrome.runtime.sendMessage({ type: "pack.list" })
-    chrome.runtime.sendMessage({ type: "modules.list" })
+    chrome.runtime.sendMessage({ type: "modules.list", id: issueModulesListId() })
     chrome.runtime.sendMessage({ type: "skill.list" })
     chrome.runtime.sendMessage({ type: "mcp.list" })
     // #369: 有效工具面相对当前对话计算；无对话时 companion 以 null parent 计算
@@ -678,7 +680,14 @@ export function PacksPanel() {
         setBusy(null)
         if (msg.thread?.id) dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
       }
+      if (msg && typeof msg === "object") observeProfileMessage(msg)
+      if (msg?.type === "modules.updated" && profileSwitchRetired(msg.id)) return
       if (msg?.type === "modules.list" || msg?.type === "modules.updated") {
+        if (msg.type === "modules.list") {
+          const generation = modulesListGeneration(msg.id)
+          if (generation == null || generation <= appliedList.current) return
+          appliedList.current = generation
+        }
         if (msg.modules) setModules(msg.modules)
         if (msg.shell_provision === "provided" || msg.shell_provision === "community" || msg.shell_provision === "unavailable") setShellProvision(msg.shell_provision)
         else setShellProvision("unknown")

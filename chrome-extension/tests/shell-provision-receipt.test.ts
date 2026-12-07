@@ -152,6 +152,7 @@ function mountSurfaces() {
         if (id === "../ui/tokens") return load(path.join(root, "ui/tokens.ts"))
         if (id === "../packs-panel-logic") return load(path.join(root, "packs-panel-logic.ts"))
         if (id === "../utils/capability-profile") return load(path.join(root, "utils/capability-profile.ts"))
+        if (id === "../utils/modules-list-epoch") return load(path.join(root, "utils/modules-list-epoch.ts"))
         if (id === "../utils/shell-enable-navigation" || id === "./gate-error-copy" || id === "../types") return {}
         throw new Error(`unexpected ${id}`)
       },
@@ -223,6 +224,11 @@ function mountSurfaces() {
     acceptSend() { runtimeError = undefined; transport = () => ({ ok: true }); holdTransport = false },
     profileSends() { return sent.filter(message => message?.type === "modules.set_profile") },
     listSends() { return sent.filter(message => message?.type === "modules.list") },
+    refreshScene() {
+      const button = rows(render("packs", () => packs.PacksPanel())).find(node => node.type === "button" && textOf(node) === "刷新")
+      assert.ok(button, "scene refresh")
+      button.props.onClick()
+    },
     hold() { holdTransport = true },
     replayCallback(response?: any) { lastCallback?.(response) },
     doubleClick() {
@@ -272,7 +278,7 @@ test("enterprise netsec receipts keep shell provided and do not settle a profile
     const ui = mountSurfaces()
     const list = await router.route("modules.list", {})
     assert.equal(list.shell_provision, "provided")
-    ui.deliver(list)
+    ui.deliver(stampList(ui, list))
     assert.match(ui.scene(), /已由 enterprise 档提供/)
     assert.match(ui.profile(), /enterprise/)
 
@@ -307,7 +313,8 @@ test("enterprise netsec receipts keep shell provided and do not settle a profile
     assert.match(ui.profile(), /enterprise/)
     assert.match(ui.scene(), /已由 enterprise 档提供/)
 
-    ui.deliver({ type: "modules.list", capability_profile: "enterprise", modules: list.modules })
+    ui.refreshScene()
+    ui.deliver(stampList(ui, { type: "modules.list", capability_profile: "enterprise", modules: list.modules }))
     assert.match(ui.scene(), /提供状态未知/)
     assert.match(ui.profile(), /enterprise/)
 
@@ -338,7 +345,7 @@ test("enterprise netsec receipts keep shell provided and do not settle a profile
 
     router.config.saveConfig({ capability_profile: "enterprise", modules: { shell: { available: true, enabled: true, enabled_by: "profile.enterprise" }, netsec: { available: true, enabled: false, target_allowlist: [] } } })
     const failed = mountSurfaces()
-    failed.deliver(await router.route("modules.list", {}))
+    failed.deliver(stampList(failed, await router.route("modules.list", {})))
     const failedSwitch = failed.confirmSwitch()
     failed.deliver({ type: "error", id: failedSwitch.id, error: "PROFILE_STATE_INVALID" })
     assert.equal(failed.switchButton().props.disabled, false)
@@ -359,7 +366,7 @@ test("enterprise netsec receipts keep shell provided and do not settle a profile
 
     router.config.saveConfig({ capability_profile: "enterprise", modules: { shell: { available: true, enabled: true, enabled_by: "profile.enterprise" }, netsec: { available: true, enabled: false, target_allowlist: [] } } })
     const refused = mountSurfaces()
-    refused.deliver(await router.route("modules.list", {}))
+    refused.deliver(stampList(refused, await router.route("modules.list", {})))
     refused.refuseSend("Companion 未连接，请确认菜单栏 CMspark 已启动且 Side Panel 显示已连接")
     const refusedSwitch = refused.confirmSwitch()
     assert.equal(refused.switchButton().props.disabled, false)
@@ -378,7 +385,7 @@ test("enterprise netsec receipts keep shell provided and do not settle a profile
 
     router.config.saveConfig({ capability_profile: "enterprise", modules: { shell: { available: true, enabled: true, enabled_by: "profile.enterprise" }, netsec: { available: true, enabled: false, target_allowlist: [] } } })
     const pending = mountSurfaces()
-    pending.deliver(await router.route("modules.list", {}))
+    pending.deliver(stampList(pending, await router.route("modules.list", {})))
     const pendingSwitch = pending.confirmSwitch()
     pending.deliver({ type: "error", id: "netsec-request", error: "enterprise_profile_required — set capability_profile=enterprise for shell/netsec" })
     pending.deliver({ type: "error", error: "module not available: appsec" })
@@ -404,7 +411,7 @@ test("enterprise netsec receipts keep shell provided and do not settle a profile
     assert.match(pending.profile(), /enterprise/)
 
     const unmounted = mountSurfaces()
-    unmounted.deliver(await router.route("modules.list", {}))
+    unmounted.deliver(stampList(unmounted, await router.route("modules.list", {})))
     const unmountedSwitch = unmounted.confirmSwitch()
     unmounted.unmountProfile()
     unmounted.expire()
@@ -416,6 +423,12 @@ test("enterprise netsec receipts keep shell provided and do not settle a profile
     router.cleanup()
   }
 })
+
+function stampList(ui: { listSends(): Array<{ id?: unknown }> }, message: Record<string, unknown>) {
+  const request = ui.listSends().at(-1)
+  if (!request || typeof request.id !== "string") throw new Error("modules.list id missing")
+  return { ...message, id: request.id }
+}
 
 function listReceipt(request: { type?: string; id?: unknown }, profile: "enterprise" | "community") {
   assert.equal(request?.type, "modules.list")
@@ -550,14 +563,40 @@ test("#853 a failed switch sends no new list and a retired switch id cannot move
   assert.equal(profileLabel(ui), "community")
   ui.deliver(listReceipt(mountList, "enterprise"))
   assert.equal(profileLabel(ui), "community", "the list sent before the failed switch must not paint enterprise")
+  assert.match(ui.scene(), /确认升档后可用/)
 })
 
-test("#853 an idle modules.list with no id still paints a legitimate refresh", () => {
+test("#853 stale and no-id lists leave both surfaces, and a newer refresh still applies", () => {
   const ui = mountSurfaces()
-  ui.deliver({ type: "modules.list", capability_profile: "community", modules: {}, shell_provision: "community" })
+  const sceneList = ui.listSends()[0]
+  const settingsList = ui.listSends().at(-1)
+  assert.equal(typeof sceneList?.id, "string")
+  assert.ok(sceneList.id !== settingsList?.id)
+  ui.deliver(listReceipt(sceneList, "community"))
   assert.equal(profileLabel(ui), "community")
-  ui.deliver({ type: "modules.list", capability_profile: "enterprise", modules: { shell: { available: true, enabled: true } }, shell_provision: "provided" })
+  assert.match(ui.scene(), /确认升档后可用/)
+  const pending = ui.confirmSwitch()
+  ui.deliver({
+    type: "modules.updated",
+    id: pending.id,
+    capability_profile: "enterprise",
+    shell_provision: "provided",
+    modules: { shell: { available: true, enabled: true } },
+    modules_disabled: [],
+  })
   assert.equal(profileLabel(ui), "enterprise")
+  assert.match(ui.scene(), /已由 enterprise 档提供/)
+  ui.deliver(listReceipt(sceneList, "community"))
+  ui.deliver(listReceipt(settingsList!, "community"))
+  ui.deliver({ type: "modules.list", capability_profile: "community", shell_provision: "community", modules: {} })
+  assert.equal(profileLabel(ui), "enterprise", "a list from before the switch, or one with no id, must not restore community")
+  assert.match(ui.scene(), /已由 enterprise 档提供/)
+  ui.refreshScene()
+  const refresh = ui.listSends().at(-1)
+  assert.ok(refresh?.id !== sceneList.id)
+  ui.deliver(listReceipt(refresh!, "community"))
+  assert.equal(profileLabel(ui), "community", "a refresh issued after the switch is a newer snapshot")
+  assert.match(ui.scene(), /确认升档后可用/)
 })
 
 test("profile switch state machine settles only the current attempt", () => {
@@ -698,7 +737,7 @@ test("profile switch state machine settles only the current attempt", () => {
     }
     for (const step of item.steps) {
       if (step.hold) ui.hold()
-      if (step.list) ui.deliver({ type: "modules.list", capability_profile: step.list, modules: {} })
+      if (step.list) ui.deliver(stampList(ui, { type: "modules.list", capability_profile: step.list, modules: {} }))
       if (step.double) {
         const sentNow = ui.doubleClick()
         assert.equal(sentNow.length, 1, item.name)

@@ -9,6 +9,7 @@ import {
   resolveProfileSwitchSend,
   type CapabilityProfile,
 } from "../utils/capability-profile"
+import { issueModulesListId, modulesListGeneration, observeProfileMessage, retireIssuedModulesLists, retireProfileSwitch } from "../utils/modules-list-epoch"
 
 type ModuleStateView = { available?: boolean; enabled?: boolean }
 
@@ -35,16 +36,14 @@ export function CapabilityProfileSection() {
   const [busy, setBusy] = useState(false)
   const pendingProfile = useRef<{ id: string; to: CapabilityProfile } | null>(null)
   const retiredIds = useRef<Set<string>>(new Set())
-  const currentListId = useRef<string | null>(null)
+  const appliedList = useRef(0)
   const timer = useRef<number | null>(null)
 
   const retireListIds = () => {
-    currentListId.current = null
+    retireIssuedModulesLists()
   }
   const issueList = () => {
-    const id = nextProfileSwitchId()
-    currentListId.current = id
-    chrome.runtime.sendMessage({ type: "modules.list", id })
+    chrome.runtime.sendMessage({ type: "modules.list", id: issueModulesListId() })
   }
 
   const shellEnabled = modules.shell?.enabled === true
@@ -65,7 +64,10 @@ export function CapabilityProfileSection() {
 
   const releaseAttempt = (message: string, refresh: boolean) => {
     const id = pendingProfile.current?.id
-    if (id) retiredIds.current.add(id)
+    if (id) {
+      retiredIds.current.add(id)
+      retireProfileSwitch(id)
+    }
     pendingProfile.current = null
     clearTimer()
     setBusy(false)
@@ -77,6 +79,7 @@ export function CapabilityProfileSection() {
   const finishCurrent = (id: string) => {
     if (pendingProfile.current?.id !== id || retiredIds.current.has(id)) return false
     retiredIds.current.add(id)
+    retireProfileSwitch(id)
     pendingProfile.current = null
     clearTimer()
     setBusy(false)
@@ -87,18 +90,19 @@ export function CapabilityProfileSection() {
   useEffect(() => {
     issueList()
     const handler = (msg: any) => {
+      if (msg && typeof msg === "object") observeProfileMessage(msg)
       if (msg?.type === "thread.mutation.connection" && msg.state !== "connected" && pendingProfile.current) {
         releaseAttempt(PROFILE_SWITCH_UNKNOWN, true)
         return
       }
       if (msg?.type === "modules.list") {
-        const keyed = typeof msg.id === "string" && msg.id.length > 0
-        const usable = !pendingProfile.current && (!keyed || msg.id === currentListId.current)
-        if (usable) {
-          if (msg.modules) setModules(msg.modules)
-          if (typeof msg.capability_profile === "string") {
-            setProfile(msg.capability_profile === "enterprise" ? "enterprise" : "community")
-          }
+        if (pendingProfile.current) return
+        const generation = modulesListGeneration(msg.id)
+        if (generation == null || generation <= appliedList.current) return
+        appliedList.current = generation
+        if (msg.modules) setModules(msg.modules)
+        if (typeof msg.capability_profile === "string") {
+          setProfile(msg.capability_profile === "enterprise" ? "enterprise" : "community")
         }
         return
       }
@@ -131,14 +135,17 @@ export function CapabilityProfileSection() {
     return () => {
       chrome.runtime.onMessage.removeListener(handler)
       if (timer.current != null) clearTimeout(timer.current)
-      if (pendingProfile.current) retiredIds.current.add(pendingProfile.current.id)
+      if (pendingProfile.current) {
+        retiredIds.current.add(pendingProfile.current.id)
+        retireProfileSwitch(pendingProfile.current.id)
+      }
       pendingProfile.current = null
       retireListIds()
     }
   }, [])
 
-  // Idle no-id lists still refresh. A keyed list applies only while it is the current id.
   // Pending switches ignore every list. Starting, settling, failing, disconnecting, timing out, or unmounting retires older list ids.
+  // A list with no id, or an id from before that retirement, cannot paint either surface. A later refresh still can.
   // success, failure, unknown, and unmount retire that id; a second click cannot start another attempt.
   const requestSwitch = (to: CapabilityProfile) => {
     if (pendingProfile.current) return
