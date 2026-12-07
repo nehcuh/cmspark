@@ -63,6 +63,7 @@ import { pinSlashSkill, type SkillEngine } from "./skills/skill-engine"
 import { isSymlinkOrJunction, isUnsafePathComponent } from "./skills/doc-identity"
 import { normalizeHostname } from "./skills/site-matcher"
 import { renderFailureEventsMarkdown } from "./history/store"
+import { eventTerminalLookup } from "./history/event-terminal"
 import type { HistoryStore } from "./history/store"
 import { getConfig, saveConfig, isMaskedApiKey, getConfigDir } from "./config"
 import { getModulesConfigSnapshot } from "./capability/module-snapshot"
@@ -5642,12 +5643,7 @@ async function dispatchMessage(
           min_attempts: typeof rest.min_attempts === "number" ? rest.min_attempts : undefined,
           limit: typeof rest.limit === "number" ? rest.limit : undefined,
         },
-        (threadId, executionId) => {
-          const thread = threadManager.get(threadId)
-          if (!thread) return null
-          const current = !!executionId && thread.last_run_execution_id === executionId
-          return { terminal: thread.last_run_terminal ?? null, current }
-        },
+        eventTerminalLookup(threadId => threadManager.get(threadId)),
       )
       return {
         type: "history.failure_events",
