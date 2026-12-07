@@ -270,6 +270,22 @@ export function filterToolsForSurface(
   return tools.filter((t) => !isSummonerNativeExecutorDenied(t.function.name))
 }
 
+/**
+ * #944: machine-readable failure code of a tool result. Tool executors put it
+ * at the top level or inside `data`; anything else is not a code.
+ */
+function toolResultErrorCode(result: unknown): string | null {
+  if (!result || typeof result !== "object") return null
+  const top = "error_code" in result ? result.error_code : undefined
+  if (typeof top === "string" && top) return top
+  const data = "data" in result ? result.data : undefined
+  if (data && typeof data === "object" && "error_code" in data) {
+    const nested = data.error_code
+    if (typeof nested === "string" && nested) return nested
+  }
+  return null
+}
+
 function proposeRequiredResult(): { success: false; error: string; data: { error_code: "PROPOSE_REQUIRED" } } {
   return {
     success: false,
@@ -1584,7 +1600,11 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         threadManager.addMessage(threadId, createToolResultMessage(threadId, tc, result, { worker_id: workerId }))
         try { await historyStore.record({ thread_id: threadId, tool_name: "collect_handback", params: JSON.stringify({ worker_id: workerId }),
           result_summary: JSON.stringify(projectCooperationToolResult("collect_handback", result)).slice(0, 500),
-          success: result.success ? 1 : 0, error: result.error ?? null, duration_ms: Date.now() - collectStarted, created_at: new Date().toISOString() }) }
+          success: result.success ? 1 : 0, error: result.error ?? null, duration_ms: Date.now() - collectStarted, created_at: new Date().toISOString(),
+          // #944: the parent-side collection belongs to this execution and run.
+          tool_call_id: tc.id, execution_id: executionId,
+          run_id: threadManager.get(threadId)?.orchestrator_run_id ?? null, worker_id: null,
+          error_code: toolResultErrorCode(result), tab_id: null }) }
         catch { logger.warn("fleet.history_record_failed", { thread_id: threadId }) }
         messages.push({ role: "tool", tool_call_id: tc.id, name: "collect_handback", content: wrapUntrusted(truncateToolResultContent(JSON.stringify(projectCooperationToolResult("collect_handback", result))), tc.id, "collect_handback") })
         sendToExtension({ type: "tool.result", thread_id: threadId, tool_call_id: tc.id, tool_name: "collect_handback", result })
@@ -2220,6 +2240,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
 
           // Record to history. C-P0-4: record is async (awaits init).
           const snapshotRecord = snapshotHistory(toolName, params, toolResult)
+          // #944: correlation keys so consecutive failures of one thread /
+          // worker / run / execution / tool can be joined without manual
+          // timestamp matching. Read the thread once, synchronously.
+          const historyThread = threadManager.get(threadId)
           await historyStore.record({
             thread_id: threadId,
             tool_name: toolName,
@@ -2231,6 +2255,12 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             success: toolResult.success ? 1 : 0,
             duration_ms: durationMs,
             created_at: new Date().toISOString(),
+            tool_call_id: tc.id,
+            execution_id: executionId,
+            run_id: historyThread?.orchestrator_run_id ?? null,
+            worker_id: historyThread?.agent_role === "worker" ? threadId : null,
+            error_code: toolResultErrorCode(toolResult),
+            tab_id: resolvedTabId == null ? null : String(resolvedTabId),
           })
 
           // Send tool result to extension for UI display (before vision analysis so UI shows raw result)
