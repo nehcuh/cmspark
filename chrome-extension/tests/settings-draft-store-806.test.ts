@@ -139,6 +139,45 @@ test("an unordered epoch cannot regain write authority until reconnect", () => {
   assert.equal(state.configRevision, "epoch-b:1")
 })
 
+test("a reconnect that only reaches the store as a broadcast re-baselines the revision and keeps the draft", () => {
+  // A Companion restart that fits between two status polls never yields a
+  // SET_CONNECTION from pollStatus. The panel only observes the background's
+  // connection broadcasts, and the next snapshot carries a new revision epoch.
+  for (const dropped of ["disconnected", "connecting"] as const) {
+    let state = agentReducer(initialState, { type: "SET_CONNECTION", state: "connected" })
+    state = agentReducer(state, { type: "SET_CONFIG_SNAPSHOT", config: frame("old"), revision: "epoch-a:2" })
+    state = agentReducer(state, { type: "SET_CONFIG_HYDRATED", hydrated: true })
+    state = agentReducer(state, { type: "EDIT_SETTINGS_DRAFT", config: { model_name: "mine" } })
+    state = agentReducer(state, { type: "OBSERVE_CODING_HISTORY_CONNECTION", state: dropped })
+    const during = { revision: state.configRevision, invalid: state.configEpochInvalid }
+    state = agentReducer(state, { type: "OBSERVE_CODING_HISTORY_CONNECTION", state: "connected" })
+    state = agentReducer(state, { type: "SET_CONFIG_SNAPSHOT", config: frame("old"), revision: "epoch-b:1" })
+    assert.equal(state.configEpochInvalid, false, dropped)
+    assert.equal(state.configRevision, "epoch-b:1", dropped)
+    assert.equal(state.config.model_name, "old")
+    assert.deepEqual(during, { revision: null, invalid: false }, dropped)
+    assert.equal(state.settingsDraft?.value.model_name, "mine")
+    assert.ok(state.settingsDraft?.dirty.model_name)
+  }
+})
+
+test("a broadcast-only disconnect settles an in-flight save and leaves chat cleanup to the status action", async () => {
+  const { prepareSettingsSubmission } = await import("../src/sidepanel/utils/settings-draft")
+  let state = agentReducer(initialState, { type: "SET_CONNECTION", state: "connected" })
+  state = agentReducer(state, { type: "SET_CONFIG_SNAPSHOT", config: frame("old"), revision: "epoch-a:2" })
+  state = agentReducer(state, { type: "SET_CONFIG_HYDRATED", hydrated: true })
+  state = agentReducer(state, { type: "EDIT_SETTINGS_DRAFT", config: { model_name: "mine" } })
+  const submission = prepareSettingsSubmission(state.settingsDraft!, "own:broadcast")
+  state = agentReducer(state, { type: "BEGIN_SETTINGS_SAVE", submission })
+  state = { ...state, isProcessing: true, streamingContent: "partial" }
+  const observed = agentReducer(state, { type: "OBSERVE_CODING_HISTORY_CONNECTION", state: "disconnected" })
+  assert.equal(observed.connectionState, "disconnected")
+  assert.equal(observed.isProcessing, true)
+  assert.equal(observed.streamingContent, "partial")
+  assert.equal(observed.settingsSave.status, "unknown")
+  assert.equal(observed.settingsDraft?.value.model_name, "mine")
+})
+
 
 test("a reconnect-in-progress invalidates write authority and preserves drafts", () => {
   let state = agentReducer(initialState, { type: "SET_CONNECTION", state: "connected" })

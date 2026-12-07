@@ -1010,8 +1010,11 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           pendingThreadFork: null,
         }
       }
+      // A short reconnect can land between two status polls, so the broadcast
+      // is the only trace of it: the revision baseline has to drop there too,
+      // or the restarted Companion's first snapshot reads as a foreign epoch.
       return { ...state, connectionState: action.state, codingHistoryConnectionRevision,
-        ...(action.type === "SET_CONNECTION" && action.state !== "connected" ? {
+        ...(action.state !== "connected" ? {
           configRevision: null, configEpochInvalid: false,
           ...savesAfterConnectionDrop(state),
         } : {}),
