@@ -9,7 +9,7 @@ import { getMcpManager } from "../../mcp"
 import { getMcpConfirmCache } from "../../mcp/confirm-cache"
 import { logger } from "../../logger"
 import type { McpServerConfig, McpServerMeta } from "../../mcp/types"
-import { hasPrototypePollutionKey } from "../../security/object-keys"
+import { hasPrototypePollutionKey, isPrototypePollutionKey } from "../../security/object-keys"
 import { isUnsafeLoaderEnvKey } from "../../user-env"
 import type {
   SecurityConfirmationDecision,
@@ -296,7 +296,12 @@ export async function handleMcpFamily(
       if (!serverName) {
         return { type: "error", error: "server is required", error_code: "MCP_SERVER_REQUIRED" }
       }
-      const configured = getConfig().mcp?.servers?.[serverName]
+      // 服务器名会当键去查配置：原型键既不能被当成「已配置」，也不该进缓存键。
+      const configuredServers = getConfig().mcp?.servers ?? {}
+      const configured = !isPrototypePollutionKey(serverName)
+        && Object.prototype.hasOwnProperty.call(configuredServers, serverName)
+        ? configuredServers[serverName]
+        : undefined
       if (!configured) {
         return { type: "error", error: `MCP server ${serverName} is not configured`, error_code: "MCP_SERVER_NOT_FOUND" }
       }
@@ -304,7 +309,11 @@ export async function handleMcpFamily(
       if (!sessionId) {
         return { type: "error", error: "no MCP session on this connection", error_code: "NO_MCP_SESSION" }
       }
-      const toolName = typeof rest.tool === "string" && rest.tool.trim() ? rest.tool.trim() : null
+      const rawTool = typeof rest.tool === "string" ? rest.tool.trim() : ""
+      if (rawTool && isPrototypePollutionKey(rawTool)) {
+        return { type: "error", error: "invalid tool name", error_code: "MCP_TOOL_INVALID" }
+      }
+      const toolName = rawTool || null
       const cache = getMcpConfirmCache()
       if (toolName) {
         // 现有更严语义：撤销单工具同时清掉该会话对该服务器的整服信任。

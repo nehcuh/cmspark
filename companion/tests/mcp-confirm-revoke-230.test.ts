@@ -175,6 +175,20 @@ test("#230 A1 未知服务器 / 缺 server / 本连接没有 MCP 会话：报错
   )
   assert.equal(undefinedSession.error_code, "NO_MCP_SESSION")
 
+  // 原型键不能被当成「已配置」，也不能进缓存键。
+  for (const key of ["__proto__", "constructor", "prototype"]) {
+    const res = await handle("mcp.confirm.revoke", { server: key }, { getMcpSessionId: () => "sess-A" }, threadManager, "panel")
+    assert.equal(res.error_code, "MCP_SERVER_NOT_FOUND", `server=${key}`)
+    const toolRes = await handle(
+      "mcp.confirm.revoke",
+      { server: "fictional", tool: key },
+      { getMcpSessionId: () => "sess-A" },
+      threadManager,
+      "panel",
+    )
+    assert.equal(toolRes.error_code, "MCP_TOOL_INVALID", `tool=${key}`)
+  }
+
   assertUntouchedExcept("none", "fictional")
 })
 
