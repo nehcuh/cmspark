@@ -263,10 +263,15 @@ async function dispatchMeetingPcmHttp(type: string, body: Record<string, unknown
   const payload = { ...body, type }
   if (!observation || !validMeetingPcmMessage(payload)) return { type: "error", code: "contract_unavailable", error: "连续录音未就绪" }
   if (type === "voice.stt.start") {
-    const engine = getConfig().voice?.sttEngine
+    const owner = overlayContinuousCapture
+    if (!owner || owner.observation !== observation || owner.captureId !== body.sessionId || owner.epoch !== body.capture_epoch) {
+      return { type: "error", code: "stale_capture", error: "录制会话已失效" }
+    }
+    // A confirmed local meeting uses its reserved recognizer even when chat uses an external service.
+    const engine = owner.localAsr ? "local" : getConfig().voice?.sttEngine
     if (engine !== "local" && engine !== "system") return { type: "error", code: "engine_not_local", error: "本机引擎未启用" }
+    if (body.engine !== undefined && body.engine !== engine) return { type: "error", code: "queue_protocol_error", error: "引擎字段无效" }
     if (engine === "system") Object.assign(payload, { engine: "system" })
-    else if (body.engine !== undefined) return { type: "error", code: "queue_protocol_error", error: "引擎字段无效" }
   }
   const { type: _type, ...params } = payload
   return dispatchAllowed(type, params, observation)
@@ -413,7 +418,7 @@ let overlaySttSessionId = ""
 let overlayMeetingId = ""
 const meetingHttpBegin = new MeetingPcmHttpBegin()
 
-let overlayContinuousCapture: { video: boolean; meetingId: string; captureId: string; epoch: number; observation: unknown } | null = null
+let overlayContinuousCapture: { video: boolean; localAsr: boolean; meetingId: string; captureId: string; epoch: number; observation: unknown } | null = null
 
 function overlayLaunchInGrace(): boolean {
   return !!(overlayLaunchAt && Date.now() - overlayLaunchAt < overlayLaunchGraceMs)
@@ -1378,7 +1383,8 @@ async function handleRequest(
         const reply: any = await dispatchMeetingPcmHttp("meeting.start", start, binding)
         if (reply?.type === "meeting.started" && reply.continuous_capture?.capture_id === body.capture_id && reply.meeting?.id === (body.meeting_id ?? body.id)) {
           meetingHttpBegin.accepted(body.capture_id, binding)
-          overlayContinuousCapture = { video, meetingId: reply.meeting.id, captureId: String(body.capture_id), epoch: reply.continuous_capture.capture_epoch, observation: binding }
+          overlayContinuousCapture = { video, localAsr: start.live_asr === "local", meetingId: reply.meeting.id,
+            captureId: String(body.capture_id), epoch: reply.continuous_capture.capture_epoch, observation: binding }
         } else if (["error", "meeting.error", "voice.stt.error"].includes(reply?.type)) meetingHttpBegin.terminal(body.capture_id, binding)
         jsonResponse(res, reply)
         return

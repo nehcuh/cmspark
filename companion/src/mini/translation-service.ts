@@ -1,8 +1,8 @@
-import { getConfig } from '../config'
+import { DEFAULT_VISION_MAX_TOKENS, getConfig } from '../config'
 import { modelRecipient } from '../llm/recipient'
-import { analyzeImage } from '../llm/vision-pipeline'
+import { analyzeImage, normalizeVisionBaseUrl, VisionOutputError, VisionRequestError } from '../llm/vision-pipeline'
 import { configuredTranslationReceiver, createTranslationService } from '../meeting/meeting-translation'
-import { displayModelEndpoint } from '../model-center'
+import { displayModelEndpoint, isTranslationLoopback } from '../model-center'
 import { activityModelTarget, activityVisionConfig } from '../activity/model-config'
 import { DEFAULT_ACTIVITY_CONFIG } from '../activity/types'
 import { miniPng } from './capture-handoff'
@@ -12,6 +12,12 @@ import { parseTranslation, translationPrompt } from './translation-output'
 
 type Target = { id: string; label: string; unavailable?: string }
 const visionSelection = { ...DEFAULT_ACTIVITY_CONFIG, extraction_mode: 'vision' as const }
+const layoutOutputErrors: Record<VisionOutputError['code'], string> = {
+  truncated: '看图模型已用完输出额度，版式译文被截断。请缩小选区，或选择「只译文字」。',
+  timeout: '看图模型在时限内未完成翻译。请缩小选区，或在「看图与截图」调整超时时间。',
+  reasoning_only: '看图模型只返回了思考过程。请调整模型的思考设置，或选择「只译文字」。',
+  empty: '看图模型未返回正文。请检查模型服务，或选择「只译文字」。',
+}
 const invalid = () => ({ ok: false, error: '翻译请求无效，请重新打开窗口。' })
 const stopped = () => ({ ok: false, error: '本次请求已停止。' })
 
@@ -89,21 +95,33 @@ export function createMiniTranslations(receiver = configuredTranslationReceiver,
             revoke()
           }
         }
-        const bytes = miniPng(m.image_base64)
+        let bytes: Buffer
+        try { bytes = miniPng(m.image_base64) }
+        catch { return { ok: false, error: '选区 PNG 无效或超过大小限制，请重新框选。' } }
         const app = readApp()
         if (activityModelTarget(visionSelection, app).id !== destination.id) return changed()
-        const config = { ...activityVisionConfig(visionSelection, app), cache_ttl_seconds: 0 }
+        const config = activityVisionConfig(visionSelection, app)
+        config.cache_ttl_seconds = 0
+        // Layout JSON carries the original text, translations and structure for every cell.
+        if (config.max_tokens === DEFAULT_VISION_MAX_TOKENS) config.max_tokens = 4096
+        // This local oMLX family otherwise spends its entire output allowance on reasoning.
+        const localOmlxQwen = config.protocol !== 'anthropic' && isTranslationLoopback(normalizeVisionBaseUrl(config.base_url)) &&
+          /^omlx\/qwen4(?:-|$)/i.test(config.model_name)
         const result = await analyze({ base64: bytes.toString('base64'), width: bytes.readUInt32BE(16),
           height: bytes.readUInt32BE(20), title: '用户框选的截图', url: '' }, config, translationPrompt(mode, source, language),
-        controller.signal, { requireComplete: true, consent: { main: app.llm, current: allowed } })
+        controller.signal, { requireComplete: true, disableReasoning: localOmlxQwen && source === 'auto',
+          temperature: localOmlxQwen ? 0 : undefined, consent: { main: app.llm, current: allowed } })
         if (!live()) return stopped()
         if (!allowed()) return changed()
         if (result.error || !['stop','end_turn'].includes(result.finish_reason ?? '')) return { ok: false, error: '本次未能完整还原，请缩小选区后重试。' }
-        return { ok: true, translation: parseTranslation(result.description, mode, source, language) }
-      } catch {
+        try { return { ok: true, translation: parseTranslation(result.description, mode, source, language) } }
+        catch { return { ok: false, error: '看图模型返回的版式或原文片段未通过校验。请缩小选区，或选择「只译文字」。' } }
+      } catch (cause) {
         if (!live()) return stopped()
         if ((mode === 'layout' || mode === 'text') && target(mode).id !== m.expected_target)
           return { ok: false, target: target(mode), error: '接收模型已变化，请核对后再次提交。' }
+        if (mode === 'layout' && cause instanceof VisionOutputError) return { ok: false, error: layoutOutputErrors[cause.code] }
+        if (mode === 'layout' && cause instanceof VisionRequestError) return { ok: false, error: cause.reason }
         return { ok: false, error: m.op === 'ocr' ? '本机 OCR 不可用，请核对识别语言和本机语言包，也可手动粘贴文字。' : '本次未能完整还原翻译，请核对模型设置或缩小范围后重试。' }
       } finally {
         if (active.get(key) === job) active.delete(key)

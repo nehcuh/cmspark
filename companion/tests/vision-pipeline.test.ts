@@ -145,7 +145,7 @@ test("analyzeImage: 2xx error body without choices → readable fallback, never 
   }
 })
 
-test("analyzeImage: description cache is scoped to base_url + model_name", async () => {
+test("analyzeImage: description cache is scoped to endpoint, model and temperature", async () => {
   const openaiMod = await import("openai")
   const OpenAI = (openaiMod as any).default || openaiMod
   const dummy = new OpenAI({ baseURL: "http://127.0.0.1:9", apiKey: "ollama" })
@@ -186,6 +186,10 @@ test("analyzeImage: description cache is scoped to base_url + model_name", async
     assert.equal(r3.description, "desc-from-model-a")
     assert.equal(r3.cached, true)
     assert.equal(r3.model_used, "model-a")
+    const cold = await analyzeImage(img, baseCfg, undefined, undefined, { temperature: 0 })
+    assert.equal(cold.cached, false)
+    assert.equal((await analyzeImage(img, baseCfg, undefined, undefined, { temperature: 0 })).cached, true)
+    assert.equal((await analyzeImage(img, baseCfg, undefined, undefined, { temperature: 0.3 })).cached, true)
     // Same model on a different endpoint → separate entry.
     const r4 = await analyzeImage(img, { ...baseCfg, base_url: "http://127.0.0.1:1235" })
     assert.equal(r4.cached, false)

@@ -952,6 +952,8 @@ export type VoiceModelStatus = "ready" | "absent" | "incomplete" | "downloading"
 
 /** voice.model.state 下行负载(扩展纯只读镜像,无乐观更新)。 */
 export interface VoiceExternalState {
+  /** Absent on older Companions. Null means a target identity could not be verified. */
+  targetIdentity?: string | null
   style: "deepseek" | "openai"
   baseUrl: string
   normalizedUrl: string

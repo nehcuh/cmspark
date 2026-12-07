@@ -45,8 +45,16 @@ test("state view has no apiKey field", () => {
   assert.equal("apiKey" in view, false)
 })
 
+test("blank and masked credentials from older files cannot activate external transcription", () => {
+  for (const key of [" ", "***", " *** "]) {
+    const config = { ...stored, external: { ...stored.external, apiKey: key } }
+    assert.equal(externalStateView(config).keyConfigured, false)
+    assert.equal(reduceExternalConfig(config, { type: "set-engine", engine: "external", privacyAckExternalV1: true }).ok, false)
+  }
+})
+
 test("style change without a budget uses the new factory values", () => {
-  const next = reduceExternalConfig(stored, { type: "set", style: "openai", baseUrl: "" })
+  const next = reduceExternalConfig(stored, { type: "set", style: "openai", baseUrl: "", apiKey: "openai-secret" })
   assert.equal(next.ok && next.external.maxDurationMs, null)
   assert.equal(next.ok && next.external.maxBytes, 25000000)
   assert.equal(next.ok && next.sttEngine, "browser")
@@ -65,6 +73,8 @@ const externalStart = {
 
 test("external start skips the whisper model id and the 45s maxMs cap", () => {
   assert.equal(validateWsMessage(externalStart).valid, true)
+  assert.equal(validateWsMessage({ ...externalStart, external_target_identity: "a".repeat(64) }).valid, true)
+  assert.equal(validateWsMessage({ ...externalStart, external_target_identity: "***" }).valid, false)
   assert.equal(validateWsMessage({ ...externalStart, maxMs: 120000 }).valid, true)
   assert.equal(validateWsMessage({ ...externalStart, privacy_ack_external_v1: undefined, privacy_ack_v2: true }).valid, false)
   assert.equal(validateWsMessage({ type: "voice.model.set_engine", source: "settings", engine: "external" }).valid, true)

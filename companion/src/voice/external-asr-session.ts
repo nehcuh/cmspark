@@ -11,7 +11,7 @@ import {
   type ExternalFetchResponse,
   type ExternalLookupAnswer,
 } from "./external-asr-client"
-import type { VoiceExternalConfig } from "./external-asr-config"
+import { externalAsrTargetIdentity, type VoiceExternalConfig } from "./external-asr-config"
 import { canonicalExternalUrl } from "./external-asr-url"
 
 const CHUNK_MAX = 256 * 1024
@@ -27,6 +27,7 @@ export interface ExternalAsrSessionDeps {
 
 interface ActiveExternal {
   id: string
+  targetIdentity: string
   dir: string
   pcmPath: string
   fd: number
@@ -89,10 +90,14 @@ export function createExternalAsrSession(deps: ExternalAsrSessionDeps) {
     owns(sessionId: string) {
       return active?.id === sessionId
     },
-    start(input: { sessionId: string; privacyAckExternalV1: boolean; lang?: string }) {
+    start(input: { sessionId: string; privacyAckExternalV1: boolean; targetIdentity?: string; lang?: string }) {
       const cfg = deps.config()
-      if (input.privacyAckExternalV1 !== true || cfg.sttEngine !== "external" || cfg.external.apiKey === "") {
+      const targetIdentity = externalAsrTargetIdentity(cfg.external)
+      if (input.privacyAckExternalV1 !== true || cfg.sttEngine !== "external" || !targetIdentity) {
         return { ok: false as const, code: "external_unconfigured" }
+      }
+      if (input.targetIdentity !== undefined && input.targetIdentity !== targetIdentity) {
+        return { ok: false as const, code: "external_configuration_changed" }
       }
       if (active) return { ok: false as const, code: "session_busy" }
       const safe = input.sessionId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "s"
@@ -100,6 +105,7 @@ export function createExternalAsrSession(deps: ExternalAsrSessionDeps) {
       const pcmPath = join(dir, "audio.pcm")
       active = {
         id: input.sessionId,
+        targetIdentity,
         dir,
         pcmPath,
         fd: openSync(pcmPath, "a"),
@@ -185,15 +191,10 @@ export function createExternalAsrSession(deps: ExternalAsrSessionDeps) {
       }
       const cfg = deps.config()
       const canon = canonicalExternalUrl(cfg.external.style, cfg.external.baseUrl)
-      if (!canon.ok || cfg.sttEngine !== "external" || cfg.external.apiKey === "") {
+      if (!canon.ok || cfg.sttEngine !== "external" || externalAsrTargetIdentity(cfg.external, canon) !== state.targetIdentity) {
         if (active?.id === sessionId) active = null
         cleanup(state)
-        return { ok: false as const, sent: false, code: "external_unconfigured" }
-      }
-      if (cfg.external.style === "openai" && cfg.external.model.trim() === "") {
-        if (active?.id === sessionId) active = null
-        cleanup(state)
-        return { ok: false as const, sent: false, code: "external_unconfigured" }
+        return { ok: false as const, sent: false, code: "external_configuration_changed" }
       }
       const size = statSync(state.pcmPath).size
       const decision = externalStopDecision({
@@ -213,6 +214,7 @@ export function createExternalAsrSession(deps: ExternalAsrSessionDeps) {
       const controller = new AbortController()
       state.controller = controller
       state.posting = true
+      let targetChanged = false
       try {
         const result = await transcribeExternal({
           style: cfg.external.style,
@@ -225,10 +227,16 @@ export function createExternalAsrSession(deps: ExternalAsrSessionDeps) {
           timeoutMs: cfg.external.requestTimeoutMs,
           signal: controller.signal,
           fetchImpl: deps.fetchImpl,
+          beforeDispatch: () => {
+            const current = deps.config()
+            targetChanged = current.sttEngine !== "external" || externalAsrTargetIdentity(current.external) !== state.targetIdentity
+            return !targetChanged
+          },
           // An injected fetch without a lookup is an offline test. Production
           // omits both and performs one lookup. The lookup does not pin the socket.
           lookup: deps.lookup ?? (deps.fetchImpl ? async () => [{ address: "1.1.1.1", family: 4 }] : undefined),
         })
+        if (targetChanged) return { ok: false as const, sent: false, code: "external_configuration_changed" }
         if (!result.ok) return { ok: false as const, sent: true, code: result.code }
         return { ok: true as const, sent: true, text: result.text }
       } finally {

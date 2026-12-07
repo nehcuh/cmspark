@@ -755,6 +755,9 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       if (m.source !== "settings") {
         return { valid: false, error: 'voice.external.set requires source:"settings" (settings-page only)' }
       }
+      if (m.enable !== undefined && (m.enable !== true || m.privacy_ack_external_v1 !== true)) {
+        return { valid: false, error: "enabling external STT requires explicit privacy_ack_external_v1" }
+      }
       return { valid: true }
     },
     "voice.model.set_prefs": (m) => {
@@ -828,6 +831,9 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
         return { valid: false, error: 'voice.stt.start engine must be "system" or "external" when present' }
       }
       if (m.engine === "external") {
+        if (m.external_target_identity !== undefined && (typeof m.external_target_identity !== "string" || !/^[0-9a-f]{64}$/.test(m.external_target_identity))) {
+          return { valid: false, error: "invalid external_target_identity" }
+        }
         if (m.privacy_ack_external_v1 !== true) {
           return { valid: false, error: "voice.stt.start requires privacy_ack_external_v1:true" }
         }

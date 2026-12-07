@@ -145,6 +145,7 @@ export function createLocalSttAdapter(
   let dead = false
   let capture: CaptureHandle | null = null
   let sessionId: string | null = null
+  let externalTarget: Exclude<SpeechAdapterStartArg, string>["externalTarget"]
   let modelId = deps.modelId ?? ""
   let unsub: (() => void) | null = null
   let phase: "idle" | "recording" | "uploading" | "waiting" = "idle"
@@ -262,6 +263,7 @@ export function createLocalSttAdapter(
     capture = null
     sessionId = null
     phase = "idle"
+    externalTarget = undefined
     aborted = false
     wantListening = false
     mode = "classic"
@@ -410,10 +412,15 @@ export function createLocalSttAdapter(
   const uploadAndWait = (
     sid: string,
     wav: Uint8Array,
+    maxMs: number,
   ): Promise<{ ok: true; text: string; postprocessed?: boolean } | { ok: false; code: string }> => {
     return new Promise((resolve) => {
       if (!sid || dead) {
         resolve({ ok: false, code: "aborted" })
+        return
+      }
+      if (deps.engineKind === "external" && !externalTarget?.isCurrent()) {
+        resolve({ ok: false, code: "external_configuration_changed" })
         return
       }
       phase = "uploading"
@@ -427,6 +434,8 @@ export function createLocalSttAdapter(
       pending = { sessionId: sid, resolve }
       sessionId = sid
       armPendingTimer(sid)
+      sendStart(sid, maxMs)
+      if (!pending) return
 
       const payload = deps.engineKind === "external" && wav.byteLength >= 44 && wav[0] === 0x52 && wav[1] === 0x49 && wav[2] === 0x46 && wav[3] === 0x46
         ? wav.subarray(44)
@@ -472,6 +481,7 @@ export function createLocalSttAdapter(
         channels: LOCAL_STT_CHANNELS,
         lang,
         privacy_ack_external_v1: true,
+        ...(externalTarget?.identity ? { external_target_identity: externalTarget.identity } : {}),
       })
       return
     }
@@ -547,6 +557,13 @@ export function createLocalSttAdapter(
       })
       if (dead || aborted || sessionId !== sid) {
         handle.abort()
+        return
+      }
+      if (deps.engineKind === "external" && !externalTarget?.isCurrent()) {
+        handle.abort()
+        handlers.onError("external_configuration_changed")
+        handlers.onEnd()
+        reset()
         return
       }
       capture = handle
@@ -910,8 +927,7 @@ export function createLocalSttAdapter(
         }
 
         // Open STT session then immediately stream chunks (keeps idle timer happy).
-        sendStart(segSid, segmentMs)
-        let result = await uploadAndWait(segSid, wav)
+        let result = await uploadAndWait(segSid, wav, segmentMs)
         // Conflict: abort any stale holder then one retry (must free max-1 slot).
         if (
           result.ok === false &&
@@ -933,8 +949,7 @@ export function createLocalSttAdapter(
           if (dead || aborted || gen !== loopGen) return
           // Belt-and-suspenders: never upload the retry without a subscription.
           ensureSub()
-          sendStart(retrySid, segmentMs)
-          result = await uploadAndWait(retrySid, wav)
+          result = await uploadAndWait(retrySid, wav, segmentMs)
         }
         if (dead || gen !== loopGen) return
 
@@ -1047,6 +1062,8 @@ export function createLocalSttAdapter(
           segmentCapMs = LOCAL_STT_MAX_RECORD_MS
         }
         if (deps.engineKind === "external") {
+          externalTarget = langOrOpts.externalTarget
+          mode = "classic"
           streamPartial = false
           segmentCapMs = hardCapMs
         }
@@ -1055,6 +1072,12 @@ export function createLocalSttAdapter(
       if (!sid) {
         handlers.onError("session_busy")
         handlers.onEnd()
+        return
+      }
+      if (deps.engineKind === "external" && !externalTarget?.isCurrent()) {
+        handlers.onError(externalTarget ? "external_configuration_changed" : "external_unconfigured")
+        handlers.onEnd()
+        reset()
         return
       }
 
@@ -1136,8 +1159,7 @@ export function createLocalSttAdapter(
           if (!sid) return
           if (dead || aborted || genAtStop !== loopGen) return
           // Open STT session then immediately stream chunks (keeps idle timer happy).
-          sendStart(sid, LOCAL_STT_MAX_RECORD_MS)
-          let result = await uploadAndWait(sid, wav)
+          let result = await uploadAndWait(sid, wav, LOCAL_STT_MAX_RECORD_MS)
           if (
             result.ok === false &&
             (result.code === "resource_conflict" || result.code === "session_busy") &&
@@ -1156,8 +1178,7 @@ export function createLocalSttAdapter(
             if (dead || genAtStop !== loopGen) return
             // Belt-and-suspenders: never upload the retry without a subscription.
             ensureSub()
-            sendStart(retrySid, LOCAL_STT_MAX_RECORD_MS)
-            result = await uploadAndWait(retrySid, wav)
+            result = await uploadAndWait(retrySid, wav, LOCAL_STT_MAX_RECORD_MS)
           }
           if (dead) return
           if (result.ok === false) {

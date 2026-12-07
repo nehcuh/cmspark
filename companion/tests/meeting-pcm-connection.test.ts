@@ -1,3 +1,4 @@
+import "./meeting-test-data-dir"
 import { readBody } from "../src/http-body"
 import { parseQuery } from "../src/loopback-http"
 import { test } from "node:test"
@@ -14,7 +15,7 @@ import { handleMeetingMessage, resolveMeetingId } from "../src/meeting/meeting-h
 import { MEETING_MINUTES_TIMEOUT_MS } from "../src/meeting/minutes-prompt"
 import { handleVoiceSttMessage } from "../src/voice/stt-handlers"
 import { SttSessionService } from "../src/voice/stt-session-service"
-import { DATA_DIR, setVoiceFields } from "../src/config"
+import { DATA_DIR, getConfig, setVoiceFields } from "../src/config"
 
 class Socket extends EventEmitter {
   readyState = 1
@@ -175,11 +176,12 @@ function actualHttpRequests(client: CompanionClient, dispatch: ReturnType<typeof
   const functions = names.map(name => ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name)!.getText(ast)).join("\n")
   const js = ts.transpileModule(functions + "\nmodule.exports = handleRequest", { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const context: any = { module: { exports: {} }, Map, Buffer, readBody, parseQuery, meetingHttpBegin: new (require("../src/voice/meeting-pcm-http-begin").MeetingPcmHttpBegin)(now), overlayContinuousCapture: null, JSON_BODY_MAX: 1024 * 1024,
+    STT_CHUNK_BODY_MAX: 400 * 1024,
     meetingVideoUpload: new (require("../src/summoner/meeting-video-upload").MeetingVideoUpload)(),
     tokenOk: () => true, hostOk: () => true, originOk: () => true,
     forbidden(res: any) { res.value = { type: "error", code: "forbidden" } },
     jsonResponse(res: any, value: any) { res.value = value },
-    getConfig: () => ({ voice: { sttEngine: "local", localModelId: "medium" } }),
+    getConfig,
     activeMeetingPcmConnection: () => client.getMeetingPcmObservation(), activeObserveMeetingPcm: () => client.observeMeetingPcm(),
     dispatchAllowed: (type: string, params: any, observation: any) => dispatch(client, { ...params, type }, observation),
     validMeetingPcmMessage: require("../src/voice/meeting-pcm-schema").validMeetingPcmMessage, projectCaptureStatus,
@@ -219,8 +221,8 @@ test("actual HTTP Begin stays bound to its capability observation across a separ
   } finally { client.disconnect(); service.forceAbort(); deleteMeeting(meeting.id) }
 })
 
-test("actual HTTP single Begin expires without renewal; different id conflicts and receiving drops pending only", async () => {
-  setVoiceFields({ sttEngine: "local", localModelId: "medium" })
+for (const chatEngine of ["local", "browser", "external"] as const) test(`Mini HTTP binds a local meeting through receiving and abort with chat engine ${chatEngine}`, async () => {
+  setVoiceFields({ sttEngine: chatEngine, localModelId: "medium" })
   const meeting = createMeeting({ title: "owned HTTP pin lifecycle 494" })
   const service = new SttSessionService({ dataDir: DATA_DIR, probeModel: () => ({ status: "ready" }) })
   let starts = 0, clears = 0, now = 1000
@@ -231,7 +233,8 @@ test("actual HTTP single Begin expires without renewal; different id conflicts a
     return handleVoiceSttMessage(msg, ctx, { service })
   })
   const secondId = "00000000-0000-4000-8000-000000000495"
-  const start = (id = captureId) => ({ v: 1, id: meeting.id, queue_contract: 1, capture_id: id, expected_capture_epoch: 0, privacy_ack_v1: true, privacy_ack_v2: true })
+  const start = (id = captureId) => ({ v: 1, id: meeting.id, queue_contract: 1, capture_id: id, expected_capture_epoch: 0,
+    ...(chatEngine === "local" ? {} : { live_asr: "local" }), privacy_ack_v1: true, privacy_ack_v2: true })
   try {
     await connect(); const http = actualHttpRequests(client, actualTrayDispatch(), () => now)
     assert.equal((await http("/api/voice-settings?capture_id=invalid")).meeting_pcm_contract, undefined)
@@ -248,7 +251,16 @@ test("actual HTTP single Begin expires without renewal; different id conflicts a
     assert.equal((await http("/api/meeting/start", start(secondId))).meeting.capture_epoch, 1, "bounded lost-ACK retrieval is same-operation idempotent")
     assert.equal(service.getMeetingCapture(), lease); assert.equal(starts, 2); assert.equal(clears, 0)
     const common = { v: 1, queue_contract: 1, sessionId: secondId, capture_epoch: 1 }
-    assert.equal((await http("/api/stt/start", { ...common, modelId: "medium", format: "pcm_s16le", sampleRate: 16000, channels: 1, privacy_ack_v2: true })).status, "receiving")
+    const pcm = { ...common, modelId: "medium", format: "pcm_s16le", sampleRate: 16000, channels: 1, privacy_ack_v2: true }
+    const receiving = await http("/api/stt/start", pcm)
+    assert.equal(receiving.status, "receiving", JSON.stringify(receiving))
+    assert.equal(getConfig().voice?.sttEngine, chatEngine)
+    assert.equal((await http("/api/stt/start", { ...pcm, capture_epoch: 2 })).code, "stale_capture")
+    assert.equal((await http("/api/stt/start", { ...pcm, engine: "system" })).code, "queue_protocol_error")
+    assert.equal((await http("/api/stt/start", { ...pcm, engine: "meeting-external", modelId: undefined })).code, "queue_protocol_error")
+    const ack = await http("/api/stt/chunk", { ...common, credit_id: receiving.credits[0].credit_id,
+      sample_offset: 0, frame_count: 96, data: Buffer.alloc(192).toString("base64") })
+    assert.equal(ack.accepted_through, 96, JSON.stringify(ack))
     assert.equal((await http("/api/voice-settings")).meeting_pcm_contract, 1)
     assert.equal((await http("/api/meeting/start", start(secondId))).code, "contract_unavailable", "ordinary GET does not revive consumed Begin")
     assert.equal(starts, 2); assert.equal(service.getMeetingCapture(), lease)

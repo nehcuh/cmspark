@@ -48,6 +48,7 @@ export class VisionRequestError extends Error {
 interface VisionAnalysisOptions {
   requireComplete?: boolean
   disableReasoning?: boolean
+  temperature?: number
   /** Bind the user's click to one transport snapshot through both asynchronous endpoint checks. */
   consent?: { main: LlmConfig; current(): boolean }
 }
@@ -151,6 +152,7 @@ export async function analyzeImage(
   // model_used on a cache hit names the model that actually produced it.
   checkVisionConsent(options)
   const providerConfig = resolveVisionLlmConfig(config, options?.consent?.main)
+  providerConfig.temperature = options?.temperature ?? providerConfig.temperature
   const key = hashBase64(JSON.stringify([providerConfig, customPrompt || config.prompt || DEFAULT_VISION_PROMPT, config.max_tokens,
     options?.requireComplete, options?.disableReasoning, !!options?.consent, image.base64]))
 
@@ -236,7 +238,7 @@ async function doAnalyze(
       ] }],
       max_tokens: config.max_tokens,
       reasoning_effort: disableReasoning ? "none" : undefined,
-      temperature: 0.3,
+      temperature: providerConfig.temperature,
       signal: requestSignal,
       rejectRedirects: !!options?.consent,
       beforeSend: () => {

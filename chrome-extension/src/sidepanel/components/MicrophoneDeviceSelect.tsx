@@ -1,21 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { MICROPHONE_DEVICE_KEY } from "../voice/microphone-device"
+import { SYSTEM_MICROPHONE_ID, MICROPHONE_DEVICE_KEY, microphoneSelection } from "../voice/microphone-device"
 
 type MicrophoneFooter = { dirty: boolean; busy: boolean; save: () => Promise<boolean>; error?: string }
 
 export function MicrophoneDeviceSelect({ onFooterSave }: { onFooterSave: (control: MicrophoneFooter | null) => void }) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
-  const [selected, setSelected] = useState("")
+  const defaultChoice = microphoneSelection(undefined)
+  const [selected, setSelected] = useState(defaultChoice)
   const [hasDraft, setHasDraft] = useState(false)
   const draftRef = useRef(false)
   const [error, setError] = useState("")
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
-  const values = useRef({ selected: "", stored: "" })
+  const values = useRef({ selected: defaultChoice, stored: defaultChoice })
   const selectionRevision = useRef(0)
 
   const applyStored = useCallback((value: unknown) => {
-    const next = typeof value === "string" ? value : ""
+    const next = microphoneSelection(value)
     const previous = values.current
     const selectedNext = !savingRef.current && !draftRef.current ? next : previous.selected
     values.current = { selected: selectedNext, stored: next }
@@ -33,7 +34,7 @@ export function MicrophoneDeviceSelect({ onFooterSave }: { onFooterSave: (contro
           media.enumerateDevices(), chrome.storage.local.get(MICROPHONE_DEVICE_KEY),
         ])
         if (!active) return
-        setDevices(all.filter(device => device.kind === "audioinput" && device.deviceId && device.deviceId !== "default"))
+        setDevices(all.filter(device => device.kind === "audioinput" && device.deviceId && device.deviceId !== SYSTEM_MICROPHONE_ID))
         if (revision === selectionRevision.current && !savingRef.current) applyStored(saved[MICROPHONE_DEVICE_KEY])
         setError("")
       } catch {
@@ -68,7 +69,7 @@ export function MicrophoneDeviceSelect({ onFooterSave }: { onFooterSave: (contro
     try {
       await chrome.storage.local.set({ [MICROPHONE_DEVICE_KEY]: submitted })
       const saved = await chrome.storage.local.get(MICROPHONE_DEVICE_KEY)
-      const next = typeof saved[MICROPHONE_DEVICE_KEY] === "string" ? saved[MICROPHONE_DEVICE_KEY] : ""
+      const next = microphoneSelection(saved[MICROPHONE_DEVICE_KEY])
       applyStored(next)
       if (next !== submitted) throw new Error("麦克风设置已在其他窗口更改，请核对后重试。")
       if (values.current.selected === submitted) {
@@ -103,11 +104,13 @@ export function MicrophoneDeviceSelect({ onFooterSave }: { onFooterSave: (contro
       setSelected(next)
       setError("")
     }} style={{ display: "block", width: "100%" }}>
+      {(defaultChoice === SYSTEM_MICROPHONE_ID || selected === SYSTEM_MICROPHONE_ID) &&
+        <option value={SYSTEM_MICROPHONE_ID}>跟随系统输入设备</option>}
       <option value="">跟随 Chrome 默认麦克风</option>
-      {selected && !devices.some(device => device.deviceId === selected) && <option value={selected}>所选麦克风不可用</option>}
+      {selected && selected !== SYSTEM_MICROPHONE_ID && !devices.some(device => device.deviceId === selected) && <option value={selected}>所选麦克风不可用</option>}
       {devices.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || `麦克风 ${index + 1}`}</option>)}
     </select>
-    <span>用于本机、系统和外部转写；浏览器听写使用 Chrome 的麦克风设置。设备名称需要浏览器麦克风权限。</span>
+    <span>用于侧栏聊天听写的本机、系统和外部转写。浏览器听写使用 Chrome 的麦克风设置。授权后可识别设备名称。</span>
     {error && <span role="alert">{error}</span>}
   </div>
 }

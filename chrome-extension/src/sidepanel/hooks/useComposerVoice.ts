@@ -105,16 +105,16 @@ export function useComposerVoice({
   const localBinaryReady = state.voiceModel?.binary?.status === "ready"
   const companionConnected = state.connectionState === "connected"
 
-  // Pull voice.model.state when engine is local so mic gates have live ready flags.
+  // External recipient identities belong to one Companion process. Refresh on reconnect.
+  const needsVoiceState = sttEngine === "external" || (sttEngine === "local" && !state.voiceModel)
   useEffect(() => {
-    if (sttEngine !== "local" || !companionConnected) return
-    if (state.voiceModel) return
+    if (!companionConnected || !needsVoiceState) return
     try {
       chrome.runtime.sendMessage({ type: "voice.model.get_state" })
     } catch {
       /* */
     }
-  }, [sttEngine, companionConnected, state.voiceModel])
+  }, [companionConnected, needsVoiceState])
 
   // #259: probe the Windows system recognizer once per companion connection —
   // needed both for the configured-system chain and the browser→system escalation.
@@ -164,10 +164,11 @@ export function useComposerVoice({
       setVoicePrivacyKind("v1")
       setVoicePrivacyOpen(true)
     },
-    onNeedPermissionBootstrap: () => {
+    onNeedPermissionBootstrap: (engine) => {
       try {
-        const url = chrome.runtime.getURL("tabs/voice-permission.html")
-        chrome.tabs.create({ url })
+        const url = new URL(chrome.runtime.getURL("tabs/voice-permission.html"))
+        url.searchParams.set("engine", engine)
+        chrome.tabs.create({ url: url.href })
       } catch {
         /* ignore */
       }
@@ -191,6 +192,7 @@ export function useComposerVoice({
       setVoicePrivacyOpen(true)
     },
     asrRefinerEnabled: state.asrRefinerEnabled === true,
+    externalState: state.voiceModel?.external,
     externalMaxDurationMs: state.voiceModel?.external?.maxDurationMs,
     externalMaxBytes: state.voiceModel?.external?.maxBytes,
     externalRequestTimeoutMs: state.voiceModel?.external?.requestTimeoutMs,

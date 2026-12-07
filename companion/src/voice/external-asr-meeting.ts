@@ -1,6 +1,6 @@
 import { recognitionLanguage, transcriptionText } from "./transcription-language"
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto"
-import { reduceExternalConfig, defaultVoiceExternal, type VoiceExternalConfig } from "./external-asr-config"
+import { reduceExternalConfig, defaultVoiceExternal, hasExternalAsrKey, type VoiceExternalConfig } from "./external-asr-config"
 import { canonicalExternalUrl } from "./external-asr-url"
 import { externalStopDecision, validateExternalBudget } from "./external-asr-budget"
 import { transcribeExternal, type ExternalTranscribeRequest } from "./external-asr-client"
@@ -102,7 +102,7 @@ function asrError(code: string, delivery: Delivery = "not_sent") {
 function meetingTarget(config: MeetingAsrConfig) {
   const external = config.external
   const canon = canonicalExternalUrl(external.style, external.baseUrl)
-  const keyConfigured = external.apiKey.trim() !== ""
+  const keyConfigured = hasExternalAsrKey(external.apiKey)
   const ready = canon.ok && keyConfigured && (external.style === "deepseek" || external.model.trim() !== "") &&
     validateExternalBudget({ ...external, limitNote: canon.limitNote }).ok
   const bytesCap = Math.min(external.maxBytes, MAX_WAV_BYTES)
@@ -193,11 +193,8 @@ export function createMeetingExternalAsr(deps: Pick<ExternalTranscribeRequest, "
           { sttEngine: config.mode, external: config.external },
           { type: "set", ...external },
         )
-        if (!reduced.ok) return asrError("external_invalid_settings")
+        if (!reduced.ok) return asrError(reduced.code === "external_invalid_key" ? "external_invalid_settings" : reduced.code)
         next = { mode, external: reduced.external }
-        if (next.external.apiKey && config.external.apiKey &&
-            (config.external.style !== next.external.style || meetingTarget(config).normalizedUrl !== meetingTarget(next).normalizedUrl) &&
-            (!external.apiKey?.trim() || external.apiKey === "***")) return asrError("external_key_required_for_endpoint")
       }
       if (mode === "external" && !meetingTarget(next).ready) return asrError("external_unconfigured")
       const nextIdentity = identity(next)
