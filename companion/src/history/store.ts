@@ -351,6 +351,8 @@ export interface FailureEventQuery {
   thread_id?: string
   from?: string
   to?: string
+  /** #944: 工具名子串（大小写不敏感）。与面板的「工具名筛选」同一语义。 */
+  tool_name?: string
   /** Export exactly one event (single-event support package). */
   event_id?: string
   /** Consecutive-failure threshold; 1 keeps single failures. */
@@ -997,6 +999,13 @@ export class HistoryStore {
     if (query.thread_id) { conditions.push("thread_id = ?"); values.push(query.thread_id) }
     if (query.from) { conditions.push("created_at >= ?"); values.push(query.from) }
     if (query.to) { conditions.push("created_at <= ?"); values.push(query.to) }
+    // #944: 工具名筛选必须在聚合与 limit 之前生效，否则被 limit 截掉的匹配事件会消失。
+    // 只留该工具的行不影响聚合：成功行只用来关闭同一 thread/execution/tool 的连续失败。
+    const tool = typeof query.tool_name === "string" ? query.tool_name.trim().toLowerCase() : ""
+    if (tool) {
+      conditions.push("LOWER(tool_name) LIKE ? ESCAPE '\\'")
+      values.push(`%${tool.replace(/[\\%_]/g, m => `\\${m}`)}%`)
+    }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : ""
     // Successes of the same key close an open event; fetch both outcomes.
     const stmt = this.db.prepare(

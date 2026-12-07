@@ -9,6 +9,7 @@ import {
   attributionLabel,
   eventForOperation,
   eventsQuery,
+  filterEvents,
   evidenceLines,
   failureClassLabel,
   filterOperations,
@@ -77,7 +78,7 @@ export function HistoryPanel() {
   }
 
   const operations = useMemo(() => filterOperations(state.operations ?? [], filters), [state.operations, filters])
-  const events = state.failureEvents ?? []
+  const events = useMemo(() => filterEvents(state.failureEvents ?? [], filters), [state.failureEvents, filters])
   const operationsBanner = readBanner(state.historyRead.operations)
   const eventsBanner = readBanner(state.historyRead.events)
 

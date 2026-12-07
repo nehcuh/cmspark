@@ -14,6 +14,7 @@ import {
   attributionLabel,
   eventForOperation,
   eventsQuery,
+  filterEvents,
   evidenceLines,
   failureClassLabel,
   filterOperations,
@@ -352,4 +353,22 @@ test("混合事件显示为「混合」，各次尝试仍保留自己的分类",
   assert.equal(failureClassLabel("timeout"), "超时")
   assert.equal(failureClassLabel("network"), "网络")
   assert.equal(failureClassLabel("unknown"), "未知")
+})
+
+test("失败事件与操作列表共用「工具名筛选」：混合工具、无匹配、清空恢复", () => {
+  const navigate = failureEvent({ event_id: "e-nav", tool_name: "navigate" })
+  const closeTab = failureEvent({ event_id: "e-close", tool_name: "close_tab" })
+  const events = [navigate, closeTab]
+
+  // 查询参数：只有非空工具名才下发 tool_name。
+  assert.equal(eventsQuery({ ...DEFAULT_HISTORY_FILTERS, tool: "navig" }, null).tool_name, "navig")
+  assert.equal(eventsQuery({ ...DEFAULT_HISTORY_FILTERS, tool: "  " }, null).tool_name, undefined)
+  assert.equal(eventsQuery(DEFAULT_HISTORY_FILTERS, null).tool_name, undefined)
+
+  // 界面收窄：与操作列表同一套字面子串语义。
+  assert.deepEqual(filterEvents(events, { ...DEFAULT_HISTORY_FILTERS, tool: "navig" }).map(e => e.event_id), ["e-nav"])
+  assert.deepEqual(filterEvents(events, { ...DEFAULT_HISTORY_FILTERS, tool: "NAVIG" }).map(e => e.event_id), ["e-nav"])
+  assert.deepEqual(filterEvents(events, { ...DEFAULT_HISTORY_FILTERS, tool: "no-such-tool" }), [])
+  assert.equal(filterEvents(events, DEFAULT_HISTORY_FILTERS).length, 2, "清空筛选恢复全部事件")
+  assert.equal(filterEvents(events, { ...DEFAULT_HISTORY_FILTERS, tool: "   " }).length, 2)
 })
