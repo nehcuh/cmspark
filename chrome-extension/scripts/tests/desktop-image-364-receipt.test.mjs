@@ -111,4 +111,8 @@ test("receipt drops paths, keys and long hex", () => {
   assert.equal(receipt.detail.includes("fixture-key-364"), false)
   assert.equal(receipt.detail.includes("ab".repeat(32)), false)
   assert.deepEqual(receipt.codes, ["DESKTOP_DENIED"])
+  const leaked = projectReceipt({ ...complete, pairing: "C:\\Users\\runner\\ws_secret" })
+  assert.equal(leaked.pairing, null)
+  assert.equal(JSON.stringify(leaked).includes("Users"), false)
+  assert.equal(projectReceipt({ ...complete, pairing: "EMPTY" }).pairing, "EMPTY")
 })

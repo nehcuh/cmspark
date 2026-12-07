@@ -31,6 +31,7 @@ const EXTENSION_PAGES = ["OPEN", "FAILED"]
 const EXTENSION_WORKERS = ["RUNNING", "STARTED", "ABSENT", "REGISTER_FAILED", "MISSING"]
 const EXTENSION_REASONS = ["USER", "PERMISSIONS", "RELOAD", "REQUIREMENT", "WIPEOUT", "SYNC", "NOT_VERIFIED", "GREYLIST", "CORRUPTED", "REMOTE", "EXTERNAL", "POLICY_UPDATE", "CUSTODIAN", "POLICY", "REINSTALL", "OTHER"]
 const BROWSER_SUPPLY = ["HTTP", "SIZE", "HASH", "LIST", "EXTRACT", "VERSION"]
+const PAIRING = ["FORM", "VALUE", "SUBMIT", "EMPTY", "REJECTED", "PAIRED", "CONNECTED", "SYNC"]
 function projectExtension(value = {}) {
   const source = value && typeof value === "object" ? value : {}
   return {
@@ -82,6 +83,7 @@ export function projectReceipt(facts = {}) {
     window: projectWindow(facts.window),
     browser: projectBrowser(facts.browser),
     extension: projectExtension(facts.extension),
+    pairing: PAIRING.includes(facts.pairing) ? facts.pairing : null,
     counts: {
       before: num(counts.before),
       afterReject: num(counts.afterReject),

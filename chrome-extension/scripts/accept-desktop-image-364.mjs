@@ -47,6 +47,7 @@ const facts = {
   window: { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, readyMark: null, phase: null },
   browser: { spawned: false, alive: null, exitCode: null, portReady: false, product: null, versionMatch: false, supply: null },
   extension: { installed: null, page: null, worker: null, reason: null },
+  pairing: null,
 }
 const children = new Set()
 const clients = new Set()
@@ -248,17 +249,26 @@ function clickExpression(predicate) {
     return true
   })()`
 }
+const ASSIGN = `const assign = (input, value) => {
+  const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : input instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype
+  const previous = input.value
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")
+  if (!setter || !setter.set) return false
+  setter.set.call(input, value)
+  if (input._valueTracker) input._valueTracker.setValue(previous)
+  input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }))
+  return input.value === value
+}`
 function setFieldExpression(rootSelector, labelText, value) {
   return `(() => {
+    ${ASSIGN}
     const root = document.querySelector(${JSON.stringify(rootSelector)})
     if (!root) return false
     const label = [...root.querySelectorAll("label")].find(item => item.textContent.includes(${JSON.stringify(labelText)}))
     const field = label && label.parentElement
     const input = field && [...field.querySelectorAll("input")].find(item => item.type !== "checkbox" && item.type !== "radio")
     if (!input) return false
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)})
-    input.dispatchEvent(new Event("input", { bubbles: true }))
-    return input.value === ${JSON.stringify(value)}
+    return assign(input, ${JSON.stringify(value)})
   })()`
 }
 
@@ -668,18 +678,35 @@ async function main() {
     }
     await click(`el.getAttribute("aria-label")==="配对 Companion"`)
   }
+  if (!await read(panel, pairingVisible)) fail("PAIRING")
+  facts.pairing = "FORM"
   const typed = await read(panel, `(() => {
+    ${ASSIGN}
     const input = document.querySelector('[data-settings-destination="connection-pairing"]:not([hidden]) input[placeholder*="ws-secret"]')
     if (!input) return false
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(secret)})
-    input.dispatchEvent(new Event("input", { bubbles: true }))
-    return input.value.length === 64
+    return assign(input, ${JSON.stringify(secret)}) && input.value.length === 64
   })()`)
   if (!typed) fail("PAIRING")
+  facts.pairing = "VALUE"
   await click(`el.textContent.trim()==="配对"`)
-  if (!await poll(() => read(panel, `document.body.innerText.includes("已配对")`).then(value => value || null), 20000)) fail("PAIRING")
+  facts.pairing = "SUBMIT"
+  const pairingMark = `(() => {
+    const text = document.body && document.body.innerText || ""
+    if (text.includes("已配对")) return "PAIRED"
+    if (text.includes("请粘贴") || text.includes("密钥不能为空")) return "EMPTY"
+    if (text.includes("配对失败")) return "REJECTED"
+    return ""
+  })()`
+  const paired = await poll(async () => {
+    const mark = await read(panel, pairingMark)
+    if (mark === "PAIRED" || mark === "EMPTY" || mark === "REJECTED") { facts.pairing = mark; return mark === "PAIRED" ? true : null }
+    return null
+  }, 20000)
+  if (!paired) fail("PAIRING")
   if (!await poll(() => read(panel, `!!document.querySelector('[aria-label="已连接"]')`).then(value => value || null), 20000)) fail("PAIRING")
+  facts.pairing = "CONNECTED"
   if (!await poll(() => read(panel, `document.body.innerText.includes("Companion 全局配置已同步")`).then(value => value || null), 20000)) fail("PAIRING")
+  facts.pairing = "SYNC"
 
   facts.stage = "MODEL"
   await settingsHome()
@@ -692,11 +719,10 @@ async function main() {
     const visionOk = nameOk && await read(panel, `(() => {
       const root = document.querySelector('[data-settings-destination="model-chat"]:not([hidden])')
       const label = root && [...root.querySelectorAll("label")].find(item => item.textContent.trim() === "主模型看图")
+      ${ASSIGN}
       const select = label && label.parentElement && label.parentElement.querySelector("select")
       if (!select) return false
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "on")
-      select.dispatchEvent(new Event("change", { bubbles: true }))
-      return select.value === "on"
+      return assign(select, "on")
     })()`)
     return visionOk || null
   }, 10000)
@@ -738,10 +764,10 @@ async function main() {
   const added = await read(panel, `(() => {
     const pathInput = [...document.querySelectorAll("input")].find(item => item.placeholder && item.placeholder.includes("app.exe") && !item.closest("[hidden]"))
     const nameInput = [...document.querySelectorAll("input")].find(item => item.placeholder && item.placeholder.includes("显示名称") && !item.closest("[hidden]"))
+    ${ASSIGN}
     if (!pathInput || !nameInput) return false
-    const set = (input, value) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })) }
-    set(pathInput, ${JSON.stringify(exe)})
-    set(nameInput, ${JSON.stringify(APP_NAME)})
+    if (!assign(pathInput, ${JSON.stringify(exe)})) return false
+    if (!assign(nameInput, ${JSON.stringify(APP_NAME)})) return false
     return pathInput.value.length > 0 && nameInput.value === ${JSON.stringify(APP_NAME)}
   })()`)
   if (!added) fail("APP")
@@ -842,10 +868,10 @@ async function openApps(panel, click, settingsHome) {
 async function sendMarker(panel) {
   if (blocked && facts.stage !== "REVOKE") fail(blocked)
   const typed = await read(panel, `(() => {
+    ${ASSIGN}
     const input = document.querySelector('textarea[aria-label="消息内容"]')
     if (!input) return false
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify("请读取虚构记事本窗口 " + MARKER)})
-    input.dispatchEvent(new Event("input", { bubbles: true }))
+    if (!assign(input, ${JSON.stringify("请读取虚构记事本窗口 " + MARKER)})) return false
     return input.value.includes(${JSON.stringify(MARKER)})
   })()`)
   if (!typed) fail("COMPOSER_DISABLED")
