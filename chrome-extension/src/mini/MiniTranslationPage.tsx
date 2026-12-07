@@ -114,13 +114,14 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
         if (control.signal.aborted) return
         if (!reply.ok) throw new Error(reply.error || '本机文字识别失败')
         const text = reply.text || ''
+        const cleanText = text.trim() ? text : ''
         ocrFinished.current = true
-        setDraft(text)
+        setDraft(cleanText)
         setOcr({ phase: 'done', language: reply.ocr_language,
           notice: text.length >= 24000 ? '识别文字达到上限，请分段翻译或回到浮球缩小选区。' :
-            text.trim() ? undefined : '未识别到文字，可输入原文或回到浮球重新框选。' })
+            cleanText ? undefined : '未识别到文字，可输入原文或回到浮球重新框选。' })
       } catch (err) {
-        if (!control.signal.aborted) setOcr({ phase: 'failed', notice: explain(err) + '。可粘贴原文或重新识别。' })
+        if (!control.signal.aborted) setOcr({ phase: 'failed', notice: explain(err).replace(/[。.\s]+$/, '') + '。可粘贴原文或重新识别。' })
       }
     })
     return () => control.abort()
@@ -136,7 +137,7 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
     setMode(next)
   }
   const canSubmit = prefsReady && !busy && !!receiver && !receiver.unavailable &&
-    (!screenshot || !!image) && (mode === 'layout' || ((!words || ocr.phase !== 'reading') && !!draft.trim() && draft.length <= 16000))
+    (mode === 'layout' ? !!image : ((!words || ocr.phase !== 'reading') && !!draft.trim() && draft.length <= 16000))
   async function submit() {
     if (!canSubmit || !receiver || runRef.current) return
     const control = new AbortController()
@@ -188,12 +189,21 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
       {image ? <div className="mini-selection">
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起原图' : '放大查看原图'}</button>
         <div className={expanded ? 'mini-selection-full' : 'mini-selection-thumb'}><img src={'data:image/png;base64,' + image} alt="框选的原图" /></div>
-      </div> : claimError ? <p role="alert">{claimError}</p> : <p role="status">正在领取选区…</p>}
+      </div> : claimError ? <p role="alert">{claimError.replace(/[。.\s]+$/, '')}。{mode === 'layout'
+        ? '请回到浮球重新框选截图，或切换「只译文字」手动输入原文（仅发送文本）。'
+        : '如需截图翻译请回到浮球重新框选；当前可直接在下方输入或粘贴原文，按纯文本翻译发送（不携带原图）。'}</p> : <p role="status">正在领取选区…</p>}
     </>}
     {mode === 'text' && <>
-      <label htmlFor="mini-translation-input">{words ? '识别原文' : '原文'}</label>
+      <label htmlFor="mini-translation-input">{words && image ? '识别原文' : '原文'}</label>
       <textarea id="mini-translation-input" autoFocus={!screenshot} rows={5} value={draft}
-        readOnly={words && ocr.phase === 'reading'} onChange={e => { invalidate(); if (words) ocrFinished.current = true; setDraft(e.target.value) }}
+        readOnly={words && ocr.phase === 'reading'} onChange={e => {
+          invalidate()
+          if (words) {
+            ocrFinished.current = true
+            setOcr(prev => prev.notice ? { ...prev, notice: undefined } : prev)
+          }
+          setDraft(e.target.value)
+        }}
         onKeyDown={e => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
             e.preventDefault(); void submit()
@@ -206,14 +216,15 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
         }}>停止识别</button></p>}
         {ocr.language && <p className="mini-model">本机 OCR 语言 · {ocrLabels[ocr.language] || ocr.language}</p>}
         {ocr.notice && <p role="status">{ocr.notice}</p>}
-        {image && ocr.phase !== 'reading' && !draft && <button type="button" onClick={() => {
-          invalidate(); ocrFinished.current = false; setOcrRetry(value => value + 1)
+        {image && ocr.phase !== 'reading' && !draft.trim() && <button type="button" onClick={() => {
+          invalidate(); setDraft(''); ocrFinished.current = false; setOcrRetry(value => value + 1)
         }}>重新识别</button>}
       </>}
       {draft.length > 16000 && <p role="alert">原文超过 16,000 个字符，请分段翻译或缩小选区。</p>}
     </>}
-    {receiver ? <p className="mini-model">{mode === 'layout' ? '将把当前选区图片发送到' : '仅将上方文字发送到'} {receiver.label}</p>
-      : !receiverError && <p className="mini-model" role="status">正在读取接收模型…</p>}
+    {receiver && !receiver.unavailable
+      ? (mode !== 'layout' || !claimError) && <p className="mini-model">{mode === 'layout' ? '将把当前选区图片发送到' : '仅将上方文字发送到'} {receiver.label}</p>
+      : !receiver && !receiverError && <p className="mini-model" role="status">正在读取接收模型…</p>}
     {(receiver?.unavailable || receiverError) && <p role="alert">{receiver?.unavailable || receiverError} <button type="button"
       onClick={() => { invalidate(); setReceiverRetry(value => value + 1) }}>重新读取接收方</button></p>}
     <div className="mini-translation-bar">

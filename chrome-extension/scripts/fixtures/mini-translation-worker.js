@@ -1,20 +1,40 @@
 // Offline recipient for the unmodified Mini production page. The test reads this worker's frames.
 self.frames = []
 self.uncertain = false
+self.claimError = ''
+self.unavailable = { text: false, layout: false }
+self.ocrMode = 'ok'
+self.targetVersion = 1
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1XsAAAAASUVORK5CYII='
 const source = [{ type: 'table', rows: [['注意', 'Payment failed'], ['请重试', 'A-1042']] }]
 const translated = [{ type: 'table', rows: [['注意', '支付失败'], ['请重试', 'A-1042']] }]
 
+function currentTarget(mode) {
+  if (self.unavailable[mode]) {
+    return mode === 'layout'
+      ? { id: '', label: '请先在「看图与截图」开启截图视觉分析', unavailable: '请先在「看图与截图」开启截图视觉分析' }
+      : { id: '', label: '文本模型未配置', unavailable: '请在模型与服务中配置翻译模型。' }
+  }
+  const suffix = self.targetVersion > 1 ? ':' + self.targetVersion : ''
+  return { id: mode + suffix, label: 'Fixture ' + mode + suffix }
+}
+
 function answer(frame) {
   switch (frame.op) {
     case 'claim':
+      if (self.claimError) return { ok: false, error: self.claimError }
       return frame.action === 'translate_image' && frame.ticket ? { ok: true, image_base64: png } : { ok: false }
     case 'translation_target':
-      return { ok: true, target: { id: frame.mode, label: 'Fixture ' + frame.mode } }
+      return { ok: true, target: currentTarget(frame.mode) }
     case 'ocr':
+      if (self.ocrMode === 'fail') return { ok: false, error: '本机 OCR 不可用，请核对识别语言和本机语言包，也可手动粘贴文字。' }
+      if (self.ocrMode === 'blank') return { ok: true, text: '   ', ocr_language: 'en-US' }
       return { ok: true, text: '注意：Payment failed。', ocr_language: 'en-US' }
     case 'translation_run': {
-      if (frame.expected_target !== frame.mode) return { ok: false, error: 'Wrong recipient' }
+      const target = currentTarget(frame.mode)
+      if (target.unavailable || frame.expected_target !== target.id) {
+        return { ok: false, target, error: '接收模型或配置已变化，请核对后再次提交。' }
+      }
       const layout = frame.mode === 'layout'
       const uncertain = layout && self.uncertain
       return { ok: true, translation: {

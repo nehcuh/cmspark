@@ -32,7 +32,7 @@ import { CodingHandoffSettingsSection } from "./CodingHandoffSettingsSection"
 import { ProjectDirectorySettingsSection } from "./ProjectDirectorySettingsSection"
 import { SettingsNavRow, SettingsPage } from "./SettingsPage"
 import { SettingsModelUses } from "./SettingsModelUses"
-import { ModelCenterControls } from "./ModelCenterControls"
+import { ModelCenterControls, type ModelCenterSyncReceipt } from "./ModelCenterControls"
 import { TranslationModelControls, type ConfigSaveReceipt, type TranslationFooterControl } from "./TranslationModelControls"
 import { MeetingExternalAsrSettings } from "./MeetingExternalAsrSettings"
 import type { ModelCenterState } from "../utils/model-center"
@@ -240,6 +240,8 @@ export function SettingsSlideout() {
   const reportMinutesFooter = useCallback((control: FooterControl | null) => setMinutesFooter(control), [])
   const [translationFooter, setTranslationFooter] = useState<TranslationFooterControl | null>(null)
   const reportTranslationFooter = useCallback((control: TranslationFooterControl | null) => setTranslationFooter(control), [])
+  const [modelCenterSync, setModelCenterSync] = useState<ModelCenterSyncReceipt | null>(null)
+  const reportModelCenterSaved = useCallback((receipt: ModelCenterSyncReceipt) => setModelCenterSync(receipt), [])
   const [microphoneFooter, setMicrophoneFooter] = useState<FooterControl | null>(null)
   const reportMicrophoneFooter = useCallback((control: FooterControl | null) => setMicrophoneFooter(control), [])
   const [envFooter, setEnvFooter] = useState<FooterControl | null>(null)
@@ -305,6 +307,7 @@ export function SettingsSlideout() {
   useEffect(() => {
     if (!state.settingsOpen) {
       focusTarget.current = null
+      setModelCenterSync(null)
       setSettingsRoute({ view: "home" })
       return
     }
@@ -2030,19 +2033,19 @@ export function SettingsSlideout() {
           </SettingsPage>
 
           <SettingsPage id="model-profiles" active={activeDestination === "model-profiles"}>
-            <ModelCenterControls active={activeDestination === "model-profiles" && settingsInteractive} onFooterSave={reportProfileFooter} />
+            <ModelCenterControls active={activeDestination === "model-profiles" && settingsInteractive} onFooterSave={reportProfileFooter} onModelCenterSaved={reportModelCenterSaved} />
           </SettingsPage>
 
           <SettingsPage id="model-meeting-visual" active={activeDestination === "model-meeting-visual"}>
-            <ModelCenterControls active={activeDestination === "model-meeting-visual" && settingsInteractive} mode="visual" onFooterSave={reportVisualFooter} />
+            <ModelCenterControls active={activeDestination === "model-meeting-visual" && settingsInteractive} mode="visual" onFooterSave={reportVisualFooter} onModelCenterSaved={reportModelCenterSaved} />
           </SettingsPage>
 
           <SettingsPage id="model-meeting-minutes" active={activeDestination === "model-meeting-minutes"}>
-            <ModelCenterControls active={activeDestination === "model-meeting-minutes" && settingsInteractive} mode="meeting" onFooterSave={reportMinutesFooter} />
+            <ModelCenterControls active={activeDestination === "model-meeting-minutes" && settingsInteractive} mode="meeting" onFooterSave={reportMinutesFooter} onModelCenterSaved={reportModelCenterSaved} />
           </SettingsPage>
 
           <SettingsPage id="model-translation" active={activeDestination === "model-translation"}>
-            <TranslationModelControls active={activeDestination === "model-translation" && settingsInteractive} onFooterSave={reportTranslationFooter} />
+            <TranslationModelControls active={activeDestination === "model-translation" && settingsInteractive} onFooterSave={reportTranslationFooter} syncedModelCenter={modelCenterSync} />
           </SettingsPage>
 
           <SettingsPage id="model-meeting-transcribe" active={activeDestination === "model-meeting-transcribe"}>
