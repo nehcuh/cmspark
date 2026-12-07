@@ -713,3 +713,98 @@ test("durable fleet follow-up names the unresolved tool without collecting its o
   assert.equal(assessments, 0)
   assert.equal(restored.get(id)?.worker_release, undefined)
 })
+
+test("normal checkpoint entry ignores recovery key order, keeps decisions, and still persists real changes", async () => {
+  const { readFileSync } = await import("node:fs")
+  const { createHash } = await import("node:crypto")
+  const { recordCooperationResult } = await import("../src/orchestrator/cooperation-state")
+  const c = setup(), p = await plan(c, [task("a"), task("sibling")])
+  const results = []
+  for (const id of ["a", "sibling"]) {
+    const worker = (await spawn(c, p, id)).data.worker_id
+    const result = await finish(c, worker)
+    assert.equal((await review(c, p, id, result)).success, true)
+    results.push(result)
+  }
+  const result = results[0]
+  const indexPath = join(root, "threads", "index.json")
+  const digest = () => createHash("sha256").update(readFileSync(indexPath)).digest("hex")
+  const decisions = () => c.tm.get(c.parent.id)!.cooperation_plan!.tasks.map(task => task.decisions)
+  const beforeDecisions = structuredClone(decisions())
+  assert.ok(beforeDecisions.every(rows => rows.length === 1))
+
+  const planted = structuredClone(c.tm.get(c.parent.id)!.cooperation_plan!)
+  const stored = planted.tasks[0].attempts.at(-1)!.result!
+  const originalKeys = Object.keys(stored.recovery)
+  stored.recovery = Object.fromEntries(Object.entries(stored.recovery).reverse()) as typeof stored.recovery
+  assert.notEqual(JSON.stringify(result.recovery), JSON.stringify(stored.recovery))
+  c.tm.update(c.parent.id, { cooperation_plan: planted })
+  const loaded = new ThreadManager().get(c.parent.id)!.cooperation_plan!.tasks[0].attempts.at(-1)!.result!.recovery
+  assert.deepEqual(Object.keys(loaded), [...originalKeys].reverse())
+  assert.equal(loaded.action, result.recovery.action)
+  assert.equal(loaded.automatic, result.recovery.automatic)
+  assert.equal(loaded.requires_confirmation, result.recovery.requires_confirmation)
+  assert.equal(loaded.budget_remaining, result.recovery.budget_remaining)
+
+  const update = c.tm.update.bind(c.tm)
+  const seen = { rows: [] as string[][] }
+  c.tm.update = (id, patch) => {
+    if (id === c.parent.id) seen.rows.push(Object.keys(patch))
+    return update(id, patch)
+  }
+  const take = () => {
+    const rows = seen.rows.slice()
+    seen.rows = []
+    return rows
+  }
+  const unchanged = digest()
+  const reordered = { ...result, recovery: Object.fromEntries(Object.entries(result.recovery).reverse()) as typeof result.recovery }
+  recordCooperationResult(c.tm, c.parent.id, reordered)
+  recordCooperationResult(c.tm, c.parent.id, result)
+  assert.deepEqual(take(), [])
+  assert.equal(digest(), unchanged)
+  assert.deepEqual(decisions(), beforeDecisions)
+  const keptOrder = new ThreadManager().get(c.parent.id)!.cooperation_plan!.tasks[0].attempts.at(-1)!.result!.recovery
+  assert.deepEqual(Object.keys(keptOrder), [...originalKeys].reverse())
+
+  const drifted = structuredClone(c.tm.get(c.parent.id)!.cooperation_plan!)
+  drifted.tasks[0].attempts.at(-1)!.result!.recovery.budget_remaining = 0
+  c.tm.update(c.parent.id, { cooperation_plan: drifted })
+  take()
+  const beforeRepair = digest()
+  recordCooperationResult(c.tm, c.parent.id, result)
+  assert.deepEqual(take(), [["cooperation_plan"]])
+  assert.notEqual(digest(), beforeRepair)
+  assert.equal(c.tm.get(c.parent.id)!.cooperation_plan!.tasks[0].attempts.at(-1)!.result!.recovery.budget_remaining, result.recovery.budget_remaining)
+  assert.deepEqual(decisions(), beforeDecisions)
+  const repaired = digest()
+  recordCooperationResult(c.tm, c.parent.id, result)
+  assert.deepEqual(take(), [])
+  assert.equal(digest(), repaired)
+
+  const replay = await c.call("collect_handback", { worker_id: result.source.thread_id })
+  assert.equal(replay.success, true, JSON.stringify(replay))
+  const replayWrites = take()
+  assert.deepEqual(replayWrites.filter(keys => keys.includes("cooperation_plan") || keys.includes("cooperation_tasks")), [])
+  assert.ok(replayWrites.every(keys => keys.length === 1 && keys[0] === "fleet_handback_epochs"), JSON.stringify(replayWrites))
+  assert.deepEqual(decisions(), beforeDecisions)
+  const replayAgain = await c.call("collect_handback", { worker_id: result.source.thread_id })
+  assert.equal(replayAgain.success, true, JSON.stringify(replayAgain))
+  const replayAgainWrites = take()
+  assert.deepEqual(replayAgainWrites.filter(keys => keys.includes("cooperation_plan") || keys.includes("cooperation_tasks")), [])
+
+  const ordered = { ...result, evidence: [{ id: "b", trust: "quoted" }, { id: "a", trust: "quoted" }], artifacts: ["z", "a"],
+    source: { ...result.source, version: result.source.version + ":array-order" } }
+  recordCooperationResult(c.tm, c.parent.id, ordered)
+  assert.deepEqual(take().map(keys => keys[0]), ["cooperation_tasks", "cooperation_plan"])
+  const saved = new ThreadManager().get(c.parent.id)!
+  assert.deepEqual(saved.cooperation_tasks![ordered.task_id].result.evidence.map(item => item.id), ["b", "a"])
+  assert.deepEqual(saved.cooperation_tasks![ordered.task_id].result.artifacts, ["z", "a"])
+  assert.deepEqual(saved.cooperation_plan!.tasks[0].attempts.at(-1)!.result!.evidence.map(item => item.id), ["b", "a"])
+  assert.deepEqual(saved.cooperation_plan!.tasks[0].attempts.at(-1)!.result!.artifacts, ["z", "a"])
+  assert.deepEqual(saved.cooperation_plan!.tasks[1].decisions, beforeDecisions[1])
+  const orderedDigest = digest()
+  recordCooperationResult(c.tm, c.parent.id, ordered)
+  assert.deepEqual(take(), [])
+  assert.equal(digest(), orderedDigest)
+})
