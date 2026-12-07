@@ -63,6 +63,22 @@ test("window diagnostics keep only fixed compiler and phase tokens", () => {
   assert.deepEqual(classified.window, { compiler: "COMPILE", spawned: false, alive: false, exitCode: 1, ready: false, phase: "SETUP" })
 })
 
+test("browser diagnostics keep only fixed process markers", () => {
+  const leaked = projectReceipt({
+    ...complete,
+    browser: { spawned: 1, alive: "yes", exitCode: 99999, portReady: "C:\\Users\\runner\\profile" },
+  })
+  assert.deepEqual(leaked.browser, { spawned: false, alive: null, exitCode: null, portReady: false })
+  assert.equal(JSON.stringify(leaked.browser).includes("Users"), false)
+  const closed = projectReceipt({
+    stage: "BROWSER",
+    windowReady: true,
+    browser: { spawned: true, alive: false, exitCode: 1, portReady: false },
+  })
+  assert.equal(closed.passed, false)
+  assert.deepEqual(closed.browser, { spawned: true, alive: false, exitCode: 1, portReady: false })
+})
+
 test("receipt drops paths, keys and long hex", () => {
   const receipt = projectReceipt({
     ...complete,

@@ -27,6 +27,15 @@ function num(value) {
 
 const COMPILERS = ["UNAVAILABLE", "REFERENCE", "BINARY", "REUSE", "COMPILE", "TIMEOUT"]
 const PHASES = ["SETUP", "SHOW_DIALOG", "CONTENT_RENDERED", "CONTROL", "UNKNOWN"]
+function projectBrowser(value = {}) {
+  const source = value && typeof value === "object" ? value : {}
+  return {
+    spawned: source.spawned === true,
+    alive: source.alive === true ? true : source.alive === false ? false : null,
+    exitCode: Number.isInteger(source.exitCode) && source.exitCode >= 0 && source.exitCode <= 255 ? source.exitCode : null,
+    portReady: source.portReady === true,
+  }
+}
 function projectWindow(value = {}) {
   const source = value && typeof value === "object" ? value : {}
   return {
@@ -54,6 +63,7 @@ export function projectReceipt(facts = {}) {
     runner: facts.runner === "Windows" ? "Windows" : null,
     windowReady: facts.windowReady === true,
     window: projectWindow(facts.window),
+    browser: projectBrowser(facts.browser),
     counts: {
       before: num(counts.before),
       afterReject: num(counts.afterReject),

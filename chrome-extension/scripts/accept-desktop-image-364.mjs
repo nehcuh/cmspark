@@ -36,6 +36,7 @@ const facts = {
   codes: [],
   detail: "",
   window: { compiler: null, spawned: false, alive: null, exitCode: null, ready: false, phase: null },
+  browser: { spawned: false, alive: null, exitCode: null, portReady: false },
 }
 const children = new Set()
 const clients = new Set()
@@ -73,6 +74,22 @@ function noteWindow(child, dir, ready) {
   facts.window.exitCode = Number.isInteger(child.exitCode) && child.exitCode >= 0 && child.exitCode <= 255 ? child.exitCode : null
   facts.window.phase = phase
   facts.window.ready = ready === true
+}
+const BROWSER_ENV_KEYS = ["USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "LANG", "HOME", "LOGONSERVER", "SYSTEMDRIVE", "USERDOMAIN", "USERNAME"]
+function browserEnv(base) {
+  const env = { ...base }
+  for (const key of BROWSER_ENV_KEYS) {
+    if (typeof env[key] === "string" && env[key]) continue
+    const actual = Object.keys(process.env).find(name => name.toLowerCase() === key.toLowerCase())
+    if (actual && typeof process.env[actual] === "string" && process.env[actual]) env[key] = process.env[actual]
+  }
+  return env
+}
+function noteBrowser(child, portReady) {
+  if (child.__364fault === true) facts.browser.spawned = false
+  facts.browser.alive = child.__364fault !== true && child.exitCode === null && child.signalCode === null
+  facts.browser.exitCode = Number.isInteger(child.exitCode) && child.exitCode >= 0 && child.exitCode <= 255 ? child.exitCode : null
+  facts.browser.portReady = portReady === true
 }
 function sha256(value) {
   return crypto.createHash("sha256").update(value).digest("hex")
@@ -417,9 +434,11 @@ async function main() {
   const manifest = JSON.parse(fs.readFileSync(path.join(built, "manifest.json"), "utf8"))
   const pages = manifestPaths(manifest)
   const extension = path.join(owned, "extension")
+  const profile = path.join(owned, "profile")
+  fs.mkdirSync(profile)
   fs.cpSync(built, extension, { recursive: true, dereference: false })
   const browser = track(spawn(chrome, [
-    "--user-data-dir=" + path.join(owned, "profile"),
+    "--user-data-dir=" + profile,
     "--remote-debugging-address=127.0.0.1",
     "--remote-debugging-port=0",
     "--remote-allow-origins=*",
@@ -431,12 +450,17 @@ async function main() {
     "--window-position=0,430",
     "--window-size=1000,320",
     "about:blank",
-  ], { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
+  ], { env: browserEnv(env), stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
+  browser.on("error", () => { browser.__364fault = true })
+  facts.browser.spawned = Number.isInteger(browser.pid) && browser.pid > 0
+  facts.browser.alive = true
   drain(browser.stderr, true)
-  const portFile = path.join(owned, "profile/DevToolsActivePort")
+  const portFile = path.join(profile, "DevToolsActivePort")
   const parts = await poll(() => {
+    noteBrowser(browser, false)
     try { return devToolsPortSnapshot(fs.readFileSync(portFile, "utf8").replace(/\r/g, "")) } catch { return null }
   }, 20000)
+  noteBrowser(browser, !!parts)
   if (!parts) fail("EXTENSION_NOT_LOADED")
   const socketBase = "ws://127.0.0.1:" + parts[0]
   const browserClient = await CDP.connect(WebSocket, socketBase + parts[1], 8000, clients)
