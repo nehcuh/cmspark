@@ -936,7 +936,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
       <VoiceStatusCapsule
         view={capsuleView({
           phase: voice.phase,
-          engine: sttEngine === "local" ? "local" : "browser",
+          engine: sttEngine,
           locked: pttLocked,
           level: voiceLevel,
         })}
