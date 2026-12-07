@@ -453,6 +453,8 @@ export type ToolExecuteInvokeOpts = {
   siteContextTabId?: number
   /** Settings-only current-tab metadata proof; stripped from untrusted args. */
   siteContextRequireActive?: boolean
+  /** Adapter-owned list_tabs lookup used to enrich a missing-tab tool result. */
+  tabRecovery?: true
   /** Bound by the Chat router or authenticated outbound runner, never tool args. */
   evidenceScope?: EvidenceScope
   /** Adapter-owned final cleanup has no model tool card to settle. Never a tool argument. */
@@ -644,13 +646,12 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
         ports: normalizeNetsecPorts((finalParams as any).ports),
       }
     }
-    // Internal site metadata reads have no adapter-owned tool.result. Publishing
-    // a chat tool.start for them leaves the sidebar busy after the run ends (#496).
-    // contextReadParams strips model-provided flags and only restores a validated
-    // server invocation option; ordinary list_tabs calls still remain visible.
+    // Only model tool calls have a corresponding tool.result in the transcript.
+    const internalTabLookup = toolName === "list_tabs" &&
+      (invokeOpts?.tabRecovery === true || finalParams.__site_context_tab_id !== undefined)
     const internalTaskTabCleanup = toolName === "close_tab" && taskContext !== undefined &&
       invokeOpts?.taskTabCleanupExecutionId === taskContext.execution_id && finalParams.__task_tab_cleanup?.automatic === true
-    if (!enterprisePermit && !internalTaskTabCleanup && !(toolName === "list_tabs" && finalParams.__site_context_tab_id !== undefined)) {
+    if (!enterprisePermit && !internalTaskTabCleanup && !internalTabLookup) {
       ws.send(JSON.stringify({
         type: "tool.start",
         tool_call_id: toolCallId,
