@@ -70,6 +70,11 @@ jobs:
         run: |
           cd companion && npm run build
 
+      - name: Hosted GitHub comparison acceptance (#464)
+        run: |
+          node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs
+          node chrome-extension/scripts/accept-github-comparison-hosted.mjs
+
       - name: Clean staged filesystem MCP closure (#796)
         timeout-minutes: 3
         run: |
