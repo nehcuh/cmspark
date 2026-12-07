@@ -1,5 +1,5 @@
 import { removeMeetingRecordings } from "../sidepanel/voice/workbench-recording-store"
-import { threadHistoryRequest } from "../utils/thread-history"
+import { threadHistoryRequest, threadHistoryRequestId } from "../utils/thread-history"
 import { isReasoningEffort, type ReasoningEffort } from "../sidepanel/utils/reasoning-effort"
 // CMspark Browser Agent — Background Service Worker
 // WebSocket client, CDP manager, tab manager, cookie ops
@@ -1232,7 +1232,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         return true
 
       case "thread.select":
-        if (wsClient.send(threadHistoryRequest(message.threadId))) noteSiteCounterUiSelection(message.threadId)
+        if (wsClient.send(threadHistoryRequest(message.threadId, typeof message.id === "string" ? message.id : undefined))) noteSiteCounterUiSelection(message.threadId)
         sendResponse({ ok: true })
         return true
 
@@ -2144,11 +2144,12 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
           sendResponse({ ok: false, error: "thread_id required" })
           return true
         }
-        // Companion + side panel store
-        wsClient.send(threadHistoryRequest(threadId))
+        // Companion + side panel store. The panel adopts this attempt id before the reply.
+        const historyRequestId = threadHistoryRequestId(threadId)
+        wsClient.send(threadHistoryRequest(threadId, historyRequestId))
         // Notify side panel pages (graph stays open — TG-3)
         try {
-          chrome.runtime.sendMessage({ type: "thread_graph.thread_selected", thread_id: threadId })
+          chrome.runtime.sendMessage({ type: "thread_graph.thread_selected", thread_id: threadId, history_request_id: historyRequestId })
         } catch {
           /* no listeners */
         }

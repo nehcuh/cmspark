@@ -6,6 +6,7 @@ import { useState, useRef, useEffect, type CSSProperties } from "react"
 import { ThreadList } from "./ThreadList"
 import { ChatContextControls } from "./ChatContextControls"
 import { useAgentStore } from "../store/agentStore"
+import { threadHistoryRequestId } from "../../utils/thread-history"
 import type { ConnectionState, CapabilityLevel } from "../types"
 import {
   tokens,
@@ -237,8 +238,9 @@ export function StatusRail({
     >
       <button type="button" className="cm-icon-button cm-navigation-toggle" title="打开工作区导航" aria-label="打开工作区导航" aria-haspopup="dialog" onClick={() => window.dispatchEvent(new Event("cmspark:toggle-navigation"))}><IconList size={16} /><span style={{ fontSize: 12 }}>导航</span></button>
       {inConversation ? <TaskRelationshipNav relationship={relationship} onNavigate={parentId => {
-        dispatch({ type: "SET_ACTIVE_THREAD", threadId: parentId })
-        chrome.runtime.sendMessage({ type: "thread.select", threadId: parentId })
+        const id = threadHistoryRequestId(parentId)
+        dispatch({ type: "SET_ACTIVE_THREAD", threadId: parentId, historyRequestId: id })
+        chrome.runtime.sendMessage({ type: "thread.select", threadId: parentId, id })
       }} /> : <div className="cm-task-title">个人工作台</div>}
       {window.location.pathname !== "/tabs/workspace.html" && <button type="button" className="cm-icon-button cm-workbench-launch" aria-label="个人工作台" title="打开个人工作台" disabled={state.pendingSecurityConfirmations.length > 0 || ["running", "paused"].includes(state.computerTask?.status ?? "")} onClick={() => void openWorkbench("today")}><IconApps size={16} /><span className="cm-workbench-label">工作台</span></button>}
       {inConversation && (compact ? (

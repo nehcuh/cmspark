@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { useAgentStore } from "../store/agentStore"
+import { threadHistoryRequestId } from "../../utils/thread-history"
 import {
   displayThreadTitle,
   filterConversationEnum,
@@ -351,7 +352,7 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     <div className="cm-nav-threads">
       {recent.map(thread => <button type="button" className="cm-nav-thread" key={thread.id} aria-current={thread.id === state.activeThreadId ? "page" : undefined}
         title={isFleetWorkerThread(thread) ? workerBelongTitle(thread, state.threads.find(p => p.id === thread.parent_thread_id)) : displayThreadTitle(thread)} onClick={() => {
-          onView("chat"); dispatch({ type: "SET_ACTIVE_THREAD", threadId: thread.id }); chrome.runtime.sendMessage({ type: "thread.select", threadId: thread.id }); onNavigate(); focusComposer()
+          onView("chat"); const id = threadHistoryRequestId(thread.id); dispatch({ type: "SET_ACTIVE_THREAD", threadId: thread.id, historyRequestId: id }); chrome.runtime.sendMessage({ type: "thread.select", threadId: thread.id, id }); onNavigate(); focusComposer()
         }}><span>{isFleetWorkerThread(thread) ? workerBelongTitle(thread, state.threads.find(p => p.id === thread.parent_thread_id)) : displayThreadTitle(thread)}</span>{state.threadBusyById[thread.id] && <span className="cm-nav-running" aria-label="运行中">·</span>}</button>)}
       {!recent.length && <p className="cm-nav-empty">{query ? "没有匹配的对话" : "新对话会保存在这里"}</p>}
     </div>

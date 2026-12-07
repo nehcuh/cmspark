@@ -1,6 +1,7 @@
 import type { Message, Thread } from "../types"
 import { decideActiveThreadList } from "../navigation/startup-destination"
 import { codingSessionMembership, pruneCodingSessionCache } from "../utils/coding-session-cache"
+import { historySelectThreadId, threadHistoryRequestId } from "../../utils/thread-history"
 import type { AgentState } from "./agentStore"
 
 /** The selected transcript and one previous transcript fit in the panel cache. */
@@ -33,8 +34,16 @@ export function selectThread(
   state: AgentState,
   threadId: string | null,
   reason: "select" | "created" | "removed" = "select",
+  historyRequestId?: string,
 ): AgentState {
-  if (reason === "select" && threadId && threadId === state.activeThreadId) return state
+  const acceptedRequestId = threadId && historyRequestId && historySelectThreadId(historyRequestId) === threadId
+    ? historyRequestId
+    : undefined
+  // Re-selecting the open thread must not wipe it, but a new fetch has its own receipt.
+  if (reason === "select" && threadId && threadId === state.activeThreadId) {
+    if (!acceptedRequestId || acceptedRequestId === state.historyRequestId) return state
+    return { ...state, historyRequestId: acceptedRequestId }
+  }
   const threads = Array.isArray(state.threads) ? state.threads : []
   const thread = threads.find(row => row.id === threadId)
   let cached = { cache: state.messagesByThreadId, order: state.messagesCacheOrder }
@@ -47,12 +56,15 @@ export function selectThread(
   }
   const hit = !!threadId && Object.hasOwn(cached.cache, threadId)
   const hydrating = !!threadId && !hit
+  const revision = state.activeThreadSelectionRevision + 1
   const records = pruneCodingSessionCache(state.codingSessionsById, threadId, state.codingSessionIdByThread)
   return {
     ...state,
     ...threadSettings(thread),
     activeThreadId: threadId,
-    activeThreadSelectionRevision: state.activeThreadSelectionRevision + 1,
+    activeThreadSelectionRevision: revision,
+    historyRequestId: threadId ? (acceptedRequestId ?? threadHistoryRequestId(threadId, String(revision))) : null,
+    historyStatusOwner: hydrating ? "加载中" : null,
     messages: hit && threadId ? cached.cache[threadId]! : [],
     messagesByThreadId: cached.cache,
     messagesCacheOrder: cached.order,

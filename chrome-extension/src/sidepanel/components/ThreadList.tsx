@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useAgentStore } from "../store/agentStore"
+import { threadHistoryRequestId } from "../../utils/thread-history"
 import { tokens } from "../ui/tokens"
 import { ThreadMetadataEditor } from "./ThreadMetadataEditor"
 import { aiThreadGroup, threadTags } from "../utils/thread-management"
@@ -235,13 +236,14 @@ export function ThreadList({ onSelectHistory }: { onSelectHistory?: () => void }
   const { threads, activeThreadId, threadBusyById, config } = state
   /** Graph tab → open session (TG-3): keep graph open, switch active thread here. */
   useEffect(() => {
-    const onMsg = (msg: { type?: string; thread_id?: string }) => {
+    const onMsg = (msg: { type?: string; thread_id?: string; history_request_id?: string }) => {
       if (msg?.type !== "thread_graph.thread_selected" || !msg.thread_id) return
       // P1 H-UI-2: same thread → no-op (do not wipe messages)
       if (msg.thread_id === activeThreadId) return
       const thr = threads.find((t) => t.id === msg.thread_id)
       if (thr?.trashed_at) return
-      dispatch({ type: "SET_ACTIVE_THREAD", threadId: msg.thread_id })
+      const historyRequestId = typeof msg.history_request_id === "string" ? msg.history_request_id : undefined
+      dispatch({ type: "SET_ACTIVE_THREAD", threadId: msg.thread_id, ...(historyRequestId ? { historyRequestId } : {}) })
     }
     chrome.runtime.onMessage.addListener(onMsg)
     return () => chrome.runtime.onMessage.removeListener(onMsg)
@@ -811,8 +813,9 @@ export function ThreadList({ onSelectHistory }: { onSelectHistory?: () => void }
     if (trashView) return
     const thr = threads.find((t) => t.id === threadId)
     if (thr?.trashed_at) return
-    dispatch({ type: "SET_ACTIVE_THREAD", threadId })
-    chrome.runtime.sendMessage({ type: "thread.select", threadId })
+    const id = threadHistoryRequestId(threadId)
+    dispatch({ type: "SET_ACTIVE_THREAD", threadId, historyRequestId: id })
+    chrome.runtime.sendMessage({ type: "thread.select", threadId, id })
     setOpen(false)
     onSelectHistory?.()
   }
@@ -1109,8 +1112,9 @@ export function ThreadList({ onSelectHistory }: { onSelectHistory?: () => void }
                 onClick={(e) => {
                   e.stopPropagation()
                   if (trashView || selectMode) return
-                  dispatch({ type: "SET_ACTIVE_THREAD", threadId: t.id })
-                  chrome.runtime.sendMessage({ type: "thread.select", threadId: t.id })
+                  const id = threadHistoryRequestId(t.id)
+                  dispatch({ type: "SET_ACTIVE_THREAD", threadId: t.id, historyRequestId: id })
+                  chrome.runtime.sendMessage({ type: "thread.select", threadId: t.id, id })
                   dispatch({ type: "SET_FLEET_LIST_OPEN", open: true })
                 }}
               >

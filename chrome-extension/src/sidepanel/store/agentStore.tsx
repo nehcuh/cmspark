@@ -3,6 +3,7 @@ import { reduceThreadStream, setThreadBusy, withoutRunTerminal, type ThreadStrea
 import { addTranscriptMessage, mergeHydratedMessages } from "./transcript"
 export { isTempUserMessageId, mergeHydratedMessages }
 
+import { historySelectThreadId } from "../../utils/thread-history"
 import { cacheThreadMessages, removeThreads, selectThread, updateThreadList, upsertThread } from "./thread-selection"
 export { MESSAGES_BY_THREAD_LRU } from "./thread-selection"
 import type { WorkspaceHintView } from "../coding-handoff/workspace-hints"
@@ -204,6 +205,13 @@ export interface AgentState {
   /** True while waiting for thread.messages after a cache-miss switch. */
   hydrating: boolean
   historyLoadStatus: "ready" | "refresh" | "retry" | "failed"
+  /** Receipt id of the history fetch the open selection is waiting on. */
+  historyRequestId: string | null
+  /**
+   * processingStatus text this history load displayed. A later transcript may
+   * clear only that chip, never a workspace or run prompt that replaced it.
+   */
+  historyStatusOwner: string | null
   skills: SkillMeta[]
   activeSkillIds: string[]
   operations: OperationRecord[]
@@ -527,9 +535,9 @@ export type AgentAction =
   | { type: "OBSERVE_CODING_HISTORY_CONNECTION"; state: ConnectionState }
   | { type: "SET_THREADS"; threads: Thread[]; listScope?: "active" | "trash" | "all" }
   | { type: "REMEMBER_THREAD"; threadId: string }
-  | { type: "COMMIT_NAVIGATION"; decision: { ignored: false; layer: "session" | "projects"; activeThreadId: string | null; selectThread: false | string; homeCopy: string | null; remembered: string | null } }
+  | { type: "COMMIT_NAVIGATION"; decision: { ignored: false; layer: "session" | "projects"; activeThreadId: string | null; selectThread: false | string; homeCopy: string | null; remembered: string | null }; historyRequestId?: string }
   | { type: "NAVIGATE"; layer: "projects" | "project" | "session" | "recent" | "tools"; projectId: string | null }
-  | { type: "SET_ACTIVE_THREAD"; threadId: string | null }
+  | { type: "SET_ACTIVE_THREAD"; threadId: string | null; historyRequestId?: string }
   | { type: "BEGIN_THREAD_FORK"; operationId: string; sourceThread: string }
   | { type: "FAIL_THREAD_FORK"; operationId: string; message: Message }
   | { type: "COMPLETE_THREAD_FORK"; operationId?: string; thread: Thread; messages: Message[] }
@@ -537,8 +545,9 @@ export type AgentAction =
   | { type: "ADD_MESSAGE"; message: Message; source?: "chat.user" }
   | { type: "REMOVE_MESSAGE"; id: string }
   | { type: "UPDATE_MESSAGE"; id: string; content: string }
-  | { type: "SET_MESSAGES"; messages: Message[]; threadId?: string }
-  | { type: "HYDRATE_FAILED"; threadId: string; retryable: boolean; uncorrelated?: true; recovery?: string }
+  | { type: "SET_MESSAGES"; messages: Message[]; threadId?: string; requestId?: string }
+  | { type: "SET_HISTORY_REQUEST"; requestId: string }
+  | { type: "HYDRATE_FAILED"; threadId: string; retryable: boolean; uncorrelated?: true; recovery?: string; requestId?: string }
   | { type: "ADD_TOOL_CALL"; messageId: string; toolCall: any }
   | { type: "UPDATE_TOOL_CALL"; threadId: string; browserAt?: number; messageId: string; toolCallId: string; updates: any }
   | { type: "SET_SKILLS"; skills: SkillMeta[] }
@@ -787,6 +796,8 @@ export const initialState: AgentState = {
   messagesCacheOrder: [],
   hydrating: false,
   historyLoadStatus: "ready",
+  historyRequestId: null,
+  historyStatusOwner: null,
   skills: [],
   activeSkillIds: [],
   operations: [],
@@ -1012,7 +1023,10 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       return updateThreadList(state, Array.isArray(action.threads) ? action.threads : [], action.listScope)
     case "COMMIT_NAVIGATION": {
       const id = action.decision.activeThreadId
-      const selected = id === state.activeThreadId ? state : agentReducer(state, { type: "SET_ACTIVE_THREAD", threadId: id })
+      const historyRequestId = action.historyRequestId && id && historySelectThreadId(action.historyRequestId) === id
+        ? action.historyRequestId
+        : undefined
+      const selected = agentReducer(state, { type: "SET_ACTIVE_THREAD", threadId: id, ...(historyRequestId ? { historyRequestId } : {}) })
       return {
         ...selected,
         navigationLayer: action.decision.layer,
@@ -1028,8 +1042,11 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       if (state.navigationRemembered === action.threadId) return state
       return { ...state, navigationRemembered: action.threadId }
     case "SET_ACTIVE_THREAD": {
-      const selected = selectThread(state, action.threadId)
-      return selected === state ? state : { ...selected, pendingThreadFork: null }
+      const selected = selectThread(state, action.threadId, "select", action.historyRequestId)
+      if (selected === state) return state
+      if (selected.activeThreadId === state.activeThreadId &&
+          selected.activeThreadSelectionRevision === state.activeThreadSelectionRevision) return selected
+      return { ...selected, pendingThreadFork: null }
     }
     case "BEGIN_THREAD_FORK":
       if (!action.operationId || !action.sourceThread || action.sourceThread !== state.activeThreadId) return state
@@ -1121,8 +1138,12 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       }
     case "SET_MESSAGES": {
       if (action.threadId !== undefined && action.threadId !== state.activeThreadId) return state
-      const clearHistoryStatus = (state.hydrating && state.processingStatus === "加载中") ||
-        (state.historyLoadStatus === "failed" && !state.isProcessing)
+      if (action.requestId && state.historyRequestId && action.requestId !== state.historyRequestId) return state
+      // Only the chip this history load displayed. A workspace or run prompt that
+      // replaced it must stay when the transcript arrives.
+      const clearHistoryStatus = !state.isProcessing &&
+        state.historyStatusOwner != null &&
+        state.processingStatus === state.historyStatusOwner
       const merged = mergeHydratedMessages(state.messages, action.messages)
       let cache = state.messagesByThreadId
       let order = state.messagesCacheOrder
@@ -1138,22 +1159,31 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         messagesCacheOrder: order,
         hydrating: false,
         historyLoadStatus: "ready",
+        historyStatusOwner: null,
         processingStatus: clearHistoryStatus ? null : state.processingStatus,
       }
     }
-    case "HYDRATE_FAILED":
+    case "SET_HISTORY_REQUEST":
+      if (!state.activeThreadId || historySelectThreadId(action.requestId) !== state.activeThreadId) return state
+      if (action.requestId === state.historyRequestId) return state
+      return { ...state, historyRequestId: action.requestId }
+    case "HYDRATE_FAILED": {
       if (action.threadId !== state.activeThreadId) return state
+      if (action.requestId && state.historyRequestId && action.requestId !== state.historyRequestId) return state
       if (action.uncorrelated && !state.hydrating &&
           state.historyLoadStatus !== "refresh" && state.historyLoadStatus !== "retry") return state
       if (action.retryable && state.historyLoadStatus !== "retry" && state.historyLoadStatus !== "failed") {
         return { ...state, historyLoadStatus: "retry" }
       }
+      const historyStatus = action.recovery || "加载失败"
       return {
         ...state,
         hydrating: false,
         historyLoadStatus: "failed",
-        processingStatus: state.isProcessing ? state.processingStatus : (action.recovery || "加载失败"),
+        historyStatusOwner: state.isProcessing ? state.historyStatusOwner : historyStatus,
+        processingStatus: state.isProcessing ? state.processingStatus : historyStatus,
       }
+    }
     case "SET_SKILLS":
       // Guard: skill.list / error payloads may omit skills → never leave non-iterable state
       // (App.tsx spreads state.skills into slashSkills; undefined throws "is not iterable").

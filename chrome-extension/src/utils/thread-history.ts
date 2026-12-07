@@ -1,8 +1,26 @@
 const SELECT_ID_PREFIX = "thread-select:"
 
+/** Thread ids are `[A-Za-z0-9_-]`, so the first colon ends the thread and the rest is the attempt. */
+export function historySelectThreadId(id: string): string | null {
+  if (!id.startsWith(SELECT_ID_PREFIX)) return null
+  const rest = id.slice(SELECT_ID_PREFIX.length)
+  const split = rest.indexOf(":")
+  const threadId = (split === -1 ? rest : rest.slice(0, split)).trim()
+  return threadId || null
+}
+
+/** One selection attempt. A later select of the same thread must not reuse this id. */
+export function threadHistoryRequestId(threadId: string, nonce?: string): string {
+  const suffix = nonce ?? (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`)
+  return `${SELECT_ID_PREFIX}${threadId}:${suffix}`
+}
+
 /** The service worker also talks to Companion versions that only echo the request id. */
-export function threadHistoryRequest(threadId: string) {
-  return { type: "thread.select", thread_id: threadId, id: SELECT_ID_PREFIX + threadId }
+export function threadHistoryRequest(threadId: string, requestId?: string) {
+  const id = requestId && historySelectThreadId(requestId) === threadId
+    ? requestId
+    : SELECT_ID_PREFIX + threadId
+  return { type: "thread.select" as const, thread_id: threadId, id }
 }
 
 export function threadHistoryFailure(
@@ -18,8 +36,8 @@ export function threadHistoryFailure(
   if (message.request_type === "thread.select" && typeof message.thread_id === "string" && message.thread_id) {
     return { threadId: message.thread_id, retryable, ...detail }
   }
-  if (typeof message.id === "string" && message.id.startsWith(SELECT_ID_PREFIX)) {
-    const threadId = message.id.slice(SELECT_ID_PREFIX.length)
+  if (typeof message.id === "string") {
+    const threadId = historySelectThreadId(message.id)
     return threadId ? { threadId, retryable, ...detail } : null
   }
 

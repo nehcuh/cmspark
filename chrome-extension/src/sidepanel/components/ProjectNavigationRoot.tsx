@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react"
 import { useAgentStore } from "../store/agentStore"
+import { threadHistoryRequestId } from "../../utils/thread-history"
 import { displayThreadTitle } from "../utils/thread-timeline"
 import { requestProject, requestProjectThread } from "../utils/project-request"
 import { projectCopy } from "../navigation/project-copy"
@@ -64,9 +65,10 @@ export function ProjectNavigationRoot({ surface, mode, shellClass, children, top
     }
   }
   function selectThread(id: string) {
-    dispatch({ type: "SET_ACTIVE_THREAD", threadId: id })
+    const requestId = threadHistoryRequestId(id)
+    dispatch({ type: "SET_ACTIVE_THREAD", threadId: id, historyRequestId: requestId })
     dispatch({ type: "NAVIGATE", layer: "session", projectId })
-    chrome.runtime.sendMessage({ type: "thread.select", threadId: id })
+    chrome.runtime.sendMessage({ type: "thread.select", threadId: id, id: requestId })
     onSelectThread()
   }
   const detail = <section aria-label="项目详情" data-project-threads>

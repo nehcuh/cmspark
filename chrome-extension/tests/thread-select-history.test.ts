@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { agentReducer, initialState, type AgentState } from "../src/sidepanel/store/agentStore"
-import { threadHistoryFailure } from "../src/utils/thread-history"
+import { historySelectThreadId, threadHistoryFailure, threadHistoryRequest } from "../src/utils/thread-history"
 import type { Message } from "../src/sidepanel/types"
 
 /** Same branches as useWebSocket thread.messages / error, and the chips ChatView renders. */
@@ -91,6 +91,16 @@ test("a normal empty transcript replaces the view and a normal body is shown", (
   assert.deepEqual(visible(body).messages, ["saved line"])
   assert.equal(visible(body).emptyState, false)
   assert.equal(visible(body).status, null)
+})
+
+test("a versioned history request id names the thread and is forwarded intact", () => {
+  assert.equal(historySelectThreadId("thread-select:A:attempt-1"), "A")
+  assert.equal(historySelectThreadId("thread-select:A"), "A")
+  assert.equal(threadHistoryRequest("A", "thread-select:A:attempt-1").id, "thread-select:A:attempt-1")
+  assert.equal(threadHistoryRequest("A").id, "thread-select:A")
+  assert.equal(threadHistoryRequest("A", "thread-select:B:1").id, "thread-select:A")
+  const failure = threadHistoryFailure({ id: "thread-select:A:attempt-1", error: "Thread not found: A" })
+  assert.equal(failure?.threadId, "A")
 })
 
 test("a history failure for another thread does not replace the open transcript", () => {

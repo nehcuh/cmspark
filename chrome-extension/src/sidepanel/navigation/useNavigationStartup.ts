@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react"
 import { useAgentStore } from "../store/agentStore"
+import { threadHistoryRequestId } from "../../utils/thread-history"
 import { bumpListGeneration } from "./project-list-model"
 import { commitStartupNavigation } from "./startup-destination"
 
@@ -58,9 +59,10 @@ export function useNavigationStartup() {
         return
       }
       if (connectionRef.current === "connected" && listArrivedRef.current) needsTranscript.current = false
-      dispatch({ type: "COMMIT_NAVIGATION", decision })
-      if (typeof decision.selectThread === "string") {
-        chrome.runtime.sendMessage({ type: "thread.select", threadId: decision.selectThread })
+      const historyRequestId = typeof decision.selectThread === "string" ? threadHistoryRequestId(decision.selectThread) : undefined
+      dispatch({ type: "COMMIT_NAVIGATION", decision, ...(historyRequestId ? { historyRequestId } : {}) })
+      if (historyRequestId && typeof decision.selectThread === "string") {
+        chrome.runtime.sendMessage({ type: "thread.select", threadId: decision.selectThread, id: historyRequestId })
       }
       storage.set({ [LAST_THREAD_KEY]: decision.remembered })
     })

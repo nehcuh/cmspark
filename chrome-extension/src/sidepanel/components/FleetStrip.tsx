@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useState } from "react"
 import { useAgentStore } from "../store/agentStore"
+import { threadHistoryRequestId } from "../../utils/thread-history"
 import { tokens } from "../ui/tokens"
 import type { FleetWorkerView } from "../types"
 import { fleetStripShouldShow, fleetStripShouldPoll, fleetGlanceLatestToolLabel } from "./focus-band-priority"
@@ -115,8 +116,9 @@ export function FleetStrip({
   }
 
   const enterWorker = (w: FleetWorkerView) => {
-    dispatch({ type: "SET_ACTIVE_THREAD", threadId: w.id })
-    chrome.runtime.sendMessage({ type: "thread.select", threadId: w.id })
+    const id = threadHistoryRequestId(w.id)
+    dispatch({ type: "SET_ACTIVE_THREAD", threadId: w.id, historyRequestId: id })
+    chrome.runtime.sendMessage({ type: "thread.select", threadId: w.id, id })
     setExpanded(false)
     dispatch({ type: "SET_FLEET_LIST_OPEN", open: false })
   }
