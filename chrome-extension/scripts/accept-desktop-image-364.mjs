@@ -722,7 +722,16 @@ async function main() {
   if (!paired) fail("PAIRING")
   if (!await poll(() => read(panel, `!!document.querySelector('[aria-label="已连接"]')`).then(value => value || null), 20000)) fail("PAIRING")
   facts.pairing = "CONNECTED"
-  if (!await poll(() => read(panel, `document.body.innerText.includes("Companion 全局配置已同步")`).then(value => value || null), 20000)) fail("PAIRING")
+  // The footer sentence is only rendered for a later config.updated broadcast
+  // whose source is companion. The first snapshot is the config.get reply and
+  // has no source, so a fresh pair never shows that sentence. The visible
+  // result is a revision (the missing-revision warning goes away) and a save
+  // button.
+  if (!await poll(() => read(panel, `(() => {
+    const text = document.body && document.body.innerText || ""
+    if (text.includes("当前 Companion 未提供配置版本") || text.includes("配置版本无法确认")) return null
+    return document.querySelector("button.cm-settings-save") ? true : null
+  })()`).then(value => value || null), 20000)) fail("PAIRING")
   facts.pairing = "SYNC"
 
   facts.stage = "MODEL"
