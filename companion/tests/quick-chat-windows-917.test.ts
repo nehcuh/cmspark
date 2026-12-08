@@ -118,6 +118,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let previousHideFirstRun: number | null | undefined
   let trayOutput = ''
   let companionAutoStartAt = 0
+  let retainedProfile = ''
 
   const driver = async (action: 'open' | 'measure' | 'quit' | 'close' | 'screenshot' | 'census', isolatedProfile = true, expectedHwnd = 0) => {
     const sequence = ++driverSequence
@@ -254,6 +255,10 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       ])
       assert.ok(closed, 'the setup browser must close after profile initialization')
       console.log('SYSTEM_BROWSER_INIT_917', JSON.stringify({ progId, executable: path.basename(executable), closed: true }))
+      const profilePath = path.basename(executable).toLowerCase() === 'msedge.exe'
+        ? path.join(root, 'local', 'Microsoft', 'Edge', 'User Data')
+        : path.join(root, 'local', 'Google', 'Chrome', 'User Data')
+      return { progId, executable, profilePath }
     } finally {
       setupCdp?.close()
       if (spawned && child.exitCode === null && child.signalCode === null) {
@@ -264,6 +269,25 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
         ])
       }
     }
+  }
+
+  const removeIsolatedRoot = () => {
+    if (!retainedProfile) {
+      fs.rmSync(root, { recursive: true, force: true })
+      return
+    }
+    const retained = path.resolve(retainedProfile)
+    assert.ok(retained.startsWith(root + path.sep))
+    const walk = (directory: string) => {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        const child = path.join(directory, entry.name)
+        if (child === retained) continue
+        if (entry.isDirectory()) walk(child)
+        else fs.rmSync(child, { force: true })
+      }
+    }
+    walk(root)
+    console.log('SYSTEM_BROWSER_PROFILE_RETAINED_917', JSON.stringify({ profile: path.relative(root, retained), reason: 'live-default-browser-profile' }))
   }
 
   t.after(async () => {
@@ -291,7 +315,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     }
     if (!completed && fs.existsSync(trayLog)) console.error(fs.readFileSync(trayLog, 'utf8').slice(-8000))
     try {
-      fs.rmSync(root, { recursive: true, force: true })
+      removeIsolatedRoot()
     } catch (error) {
       if (completed) throw error
       console.error('ROOT_CLEANUP_FAILURE', error)
@@ -440,10 +464,9 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
 
     stage = 'CONTROLLED_SYSTEM_BROWSER_FALLBACK'
     fallback = true
-    const baselineWindows = await driver('census', false)
-    assert.equal(Array.isArray(baselineWindows), true)
-    const baselineHwnd = new Set<number>(baselineWindows.map((row: any) => row.hwnd))
-    await prepareSystemBrowser()
+    const systemBrowser = await prepareSystemBrowser()
+    assert.ok(systemBrowser)
+    retainedProfile = systemBrowser.profilePath
     fs.writeFileSync(trace, '[]')
     fs.writeFileSync(trayLog, '')
     trayOutput = ''
@@ -475,12 +498,13 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     console.log('NATIVE_WINDOW_917 fallback', JSON.stringify(tab))
     assert.match(tab.title, /^CMspark 快速对话(?: -|$)/)
     assert.equal(tab.address, 'http://127.0.0.1:23403/')
-    assert.equal(baselineHwnd.has(tab.hwnd), false, 'only a new test-owned browser window may be closed as a whole')
-    await driver('close', false, tab.hwnd)
-    await waitFor(() => {
-      try { process.kill(tab.pid, 0); return false }
-      catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' }
-    })
+    const tabCleanup = await driver('close', false, tab.hwnd)
+    assert.equal(tabCleanup.targetClosed, true)
+    assert.equal(tabCleanup.witnessPid, tab.pid)
+    assert.equal(tabCleanup.witnessHwnd, tab.hwnd)
+    assert.equal(tabCleanup.witnessTitle, 'about:blank')
+    assert.equal(tabCleanup.witnessAlive, true)
+    console.log('TAB_CLEANUP_917', JSON.stringify(tabCleanup))
     await stopTray()
     tray = undefined
 

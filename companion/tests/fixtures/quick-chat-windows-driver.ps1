@@ -606,10 +606,13 @@ function Quick-Window {
     $address = @($selectedAddress.accepted)
     if ($address.Count -ne 1) {
       $loopbackValues = @($selectedAddress.candidates)
+      $controlMetadata = @($edits | Where-Object { $_.Current.Name -match 'address|search|地址|搜索' -or $_.Current.AutomationId } | ForEach-Object {
+        [pscustomobject]@{ name = $_.Current.Name; automationId = $_.Current.AutomationId; className = $_.Current.ClassName }
+      })
       $key = "$($native.ProcessId)|$($native.Text)|$($address.Count)|$($loopbackValues -join ',')"
       if ($script:lastBrowserProbeKey -ne $key) {
         $script:lastBrowserProbeKey = $key
-        Record-Event 'browser-address-probe' @{ title = $native.Text; pid = $native.ProcessId; hwnd = $native.Handle.ToInt64(); addressCount = $address.Count; values = $loopbackValues }
+        Record-Event 'browser-address-probe' @{ title = $native.Text; pid = $native.ProcessId; hwnd = $native.Handle.ToInt64(); addressCount = $address.Count; values = $loopbackValues; controls = $controlMetadata }
       }
       return $null
     }
@@ -635,6 +638,69 @@ function Quick-Window {
   }
   Record-Event 'browser-window-measure' @{ result = $result }
   return $result
+}
+
+function Quick-Tab([string]$Name) {
+  $tabs = $script:quickWindow.FindAll(
+    [Windows.Automation.TreeScope]::Descendants,
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
+  )
+  return @($tabs | Where-Object { $_.Current.Name -ceq $Name -and -not $_.Current.IsOffscreen })
+}
+function All-Quick-Tabs {
+  return @($script:quickWindow.FindAll(
+    [Windows.Automation.TreeScope]::Descendants,
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
+  ))
+}
+function Select-Quick-Tab($Tab) {
+  $bounds = $Tab.Current.BoundingRectangle
+  if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { throw 'The quick-chat tab has no usable bounds.' }
+  Send-Click ([int]($bounds.Left + $bounds.Width / 2)) ([int]($bounds.Top + $bounds.Height / 2)) $false
+  if ([QuickChat917Native]::GetForegroundWindow() -ne [IntPtr]$script:quickWindow.Current.NativeWindowHandle) {
+    throw 'The system browser did not reach the foreground for tab cleanup.'
+  }
+}
+function Send-BrowserKeys([string]$Keys) {
+  if ([QuickChat917Native]::GetForegroundWindow() -ne [IntPtr]$script:quickWindow.Current.NativeWindowHandle) {
+    throw 'Refusing to send browser cleanup keys to another foreground window.'
+  }
+  Record-Event 'browser-keys' @{ keys = $Keys }
+  [Windows.Forms.SendKeys]::SendWait($Keys)
+}
+function Close-Quick-Tab {
+  $null = Poll { Quick-Window } 'the quick-chat browser tab to close'
+  Add-Type -AssemblyName System.Windows.Forms
+  $target = @(Quick-Tab 'CMspark 快速对话')
+  if ($target.Count -ne 1) { throw 'The exact quick-chat tab could not be identified.' }
+  Select-Quick-Tab $target[0]
+  $initialCount = (All-Quick-Tabs).Count
+  Send-BrowserKeys '^t'
+  $null = Poll { if ((All-Quick-Tabs).Count -eq $initialCount + 1) { return $true } return $false } 'a witness tab'
+  Send-BrowserKeys '^l'
+  Send-BrowserKeys 'about:blank'
+  Send-BrowserKeys '{ENTER}'
+  $witness = Poll {
+    $tabs = @(Quick-Tab 'about:blank')
+    if ($tabs.Count -eq 1) { return $tabs[0] }
+    return $false
+  } 'the blank witness tab'
+  $script:quickWindowPid = $script:quickWindow.Current.ProcessId
+  $script:quickWindowHwnd = $script:quickWindow.Current.NativeWindowHandle
+  Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $witness.Current.Name }
+  $target = @(Quick-Tab 'CMspark 快速对话')
+  if ($target.Count -ne 1) { throw 'The quick-chat tab changed before cleanup.' }
+  Select-Quick-Tab $target[0]
+  Send-BrowserKeys '^w'
+  $null = Poll {
+    if ((@(Quick-Tab 'CMspark 快速对话')).Count -eq 0 -and (@(Quick-Tab 'about:blank')).Count -eq 1) { return $true }
+    return $false
+  } 'the target tab to close while preserving the witness'
+  if (-not [QuickChat917Native]::IsWindow($script:quickWindowHwnd) -or -not [QuickChat917Native]::IsWindowVisible($script:quickWindowHwnd)) {
+    throw 'The witness browser window did not remain visible.'
+  }
+  $null = Get-Process -Id $script:quickWindowPid -ErrorAction Stop
+  return [pscustomobject]@{ targetClosed = $true; witnessPid = $script:quickWindowPid; witnessHwnd = $script:quickWindowHwnd; witnessTitle = 'about:blank'; witnessAlive = $true }
 }
 
 try {
@@ -715,8 +781,8 @@ try {
     $result = Poll { Quick-Window } 'an owned quick-chat browser window'
     $result | ConvertTo-Json -Compress
   } elseif ($Action -eq 'close') {
-    $null = Poll { Quick-Window } 'the quick-chat browser window to close'
-    $script:quickWindow.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    $result = Close-Quick-Tab
+    $result | ConvertTo-Json -Compress
   } else {
     Open-Tray
     $name = if ($Action -eq 'open') { '快速对话' } else { '退出（停止服务）' }
