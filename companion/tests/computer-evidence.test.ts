@@ -141,6 +141,17 @@ test("ComputerEvidence.sealScreenshot passes blurRects through verbatim and cons
   assert.equal(fs.existsSync(raw), false, "raw capture consumed by the sealer")
 })
 
+test("ComputerEvidence.init wraps an untyped sealer failure as EVIDENCE_ERROR", async () => {
+  const base = tempDir("cmspark-ev-init-fail-")
+  const sealer = new FakeSealer()
+  sealer.failOnIncludes = ".tmp"
+  const ev = new ComputerEvidence("task-init-fail", sealer, base)
+  await assert.rejects(
+    () => ev.init({ taskId: "task-init-fail" }),
+    (err: any) => err instanceof ComputerError && err.code === "EVIDENCE_ERROR" && !String(err.message).includes("seal boom"),
+  )
+})
+
 test("ComputerEvidence.sealScreenshot wraps sealer failures as EVIDENCE_ERROR", async () => {
   const base = tempDir("cmspark-ev-fail-")
   const sealer = new FakeSealer()

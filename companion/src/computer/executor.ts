@@ -578,23 +578,29 @@ export async function runComputerTask(
   let uncrossLeft = UNCROSS_VERIFIED_SUB_BUDGET
 
   evidence = deps.evidenceFactory(taskId)
-  await evidence.init({
-    taskId,
-    app: entry.token,
-    displayName: entry.display_name,
-    hwnd,
-    corpusHash,
-    budget,
-    // WP2: hwnd binding evidence — the entry carried an add-time exe hash
-    // and it verified (assertExeNotDrifted passed by the time we are here).
-    exeSha256Verified: entry.exe?.sha256 ? true : false,
-    // WP3 (§K.5): UIA admission verdict effective for THIS task and its
-    // provenance ("entry" = preset/hand-set, "probe" = fresh lazy probe,
-    // "unknown" = probe unavailable/failed — nothing was written back).
-    uiaCapable,
-    uiaVerdictSource: entry.uiaCapable !== undefined ? "entry" : uiaFreshProbe ? "probe" : "unknown",
-    startedAt: new Date(now()).toISOString(),
-  })
+  try {
+    await evidence.init({
+      taskId,
+      app: entry.token,
+      displayName: entry.display_name,
+      hwnd,
+      corpusHash,
+      budget,
+      // WP2: hwnd binding evidence — the entry carried an add-time exe hash
+      // and it verified (assertExeNotDrifted passed by the time we are here).
+      exeSha256Verified: entry.exe?.sha256 ? true : false,
+      // WP3 (§K.5): UIA admission verdict effective for THIS task and its
+      // provenance ("entry" = preset/hand-set, "probe" = fresh lazy probe,
+      // "unknown" = probe unavailable/failed — nothing was written back).
+      uiaCapable,
+      uiaVerdictSource: entry.uiaCapable !== undefined ? "entry" : uiaFreshProbe ? "probe" : "unknown",
+      startedAt: new Date(now()).toISOString(),
+    })
+  } catch (err) {
+    // A throw here is before the action loop, so it never gets a frame notice.
+    // Return the typed failure instead of escaping as an uncoded host error.
+    return fail(err instanceof ComputerError ? err : new ComputerError("EVIDENCE_ERROR", "computer.evidence: init failed"))
+  }
   log("computer.task.started", { taskId, app: entry.token, hwnd, budget })
   // WP4: started 附 budget(任务条「已用/总量」分母)。
   emit({ event: "started", taskId, app: entry.display_name, task: params.task, total: params.actions.length, budget,
