@@ -28,6 +28,9 @@ public static class QuickChat917Native {
   public sealed class WindowRow {
     public IntPtr Handle; public uint ProcessId; public string ClassName; public bool Visible; public string Text; public bool TextRead;
   }
+  public sealed class MenuItemRow {
+    public int Index, Id; public string Text; public bool Enabled; public Rect Bounds;
+  }
   [UnmanagedFunctionPointer(CallingConvention.StdCall)] public delegate bool EnumWindowsCallback(IntPtr window, IntPtr parameter);
   [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref IconIdentifier identifier, out Rect rect);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
@@ -38,6 +41,31 @@ public static class QuickChat917Native {
     var text = new StringBuilder(256);
     IntPtr result;
     return SendMessageTimeout(window, 0x000D, (IntPtr)text.Capacity, text, 0x0003, 50, out result) == IntPtr.Zero ? null : text.ToString();
+  }
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+  [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+  [DllImport("user32.dll")] static extern int GetMenuItemID(IntPtr menu, int position);
+  [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetMenuString(IntPtr menu, uint item, StringBuilder text, int maximum, uint flags);
+  [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr menu, uint item, uint flags, ref Rect rect);
+  public static MenuItemRow[] NativeMenuItems(IntPtr window, out string error) {
+    error = null;
+    IntPtr result;
+    var menu = SendMessageTimeout(window, 0x01E1, IntPtr.Zero, IntPtr.Zero, 0x0003, 50, out result);
+    if (menu == IntPtr.Zero) { error = 'MN_GETHMENU_ZERO'; return new MenuItemRow[0]; }
+    var count = GetMenuItemCount(menu);
+    if (count < 0) { error = 'GETMENUITEMCOUNT_FAILED'; return new MenuItemRow[0]; }
+    if (count == 0) { error = 'EMPTY_NATIVE_MENU'; return new MenuItemRow[0]; }
+    var items = new List<MenuItemRow>();
+    for (var index = 0; index < count && index < 64; index++) {
+      var text = new StringBuilder(256);
+      GetMenuString(menu, (uint)index, text, text.Capacity, 0x400);
+      var bounds = new Rect();
+      if (!GetMenuItemRect(menu, (uint)index, 0x400, ref bounds)) error = 'ITEM_RECT_UNAVAILABLE';
+      var state = GetMenuState(menu, (uint)index, 0x400);
+      items.Add(new MenuItemRow { Index=index, Id=GetMenuItemID(menu,index), Text=text.ToString(), Enabled=(state & 3) == 0, Bounds=bounds });
+    }
+    return items.ToArray();
   }
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
@@ -316,20 +344,15 @@ function Menu-Census {
   $rows = @([QuickChat917Native]::WindowCensus('#32768')) + @([QuickChat917Native]::WindowCensus('SystrayClass'))
   $result = @()
   foreach ($row in $rows) {
-    $items = @()
-    $uiError = ''
-    if ($row.ClassName -ceq '#32768') {
-      try {
-        $elements = [Windows.Automation.AutomationElement]::FromHandle($row.Handle).FindAll(
-          [Windows.Automation.TreeScope]::Descendants,
-          [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::MenuItem)
-        )
-        $items = @($elements | Where-Object { -not $_.Current.IsOffscreen -and $_.Current.IsEnabled } | ForEach-Object { $_.Current.Name })
-      } catch { $uiError = 'UIA_UNAVAILABLE' }
+    $nativeItems = @()
+    $nativeError = ''
+    if ($row.ClassName -ceq '#32768' -and $row.Visible) {
+      $nativeItems = @([QuickChat917Native]::NativeMenuItems($row.Handle, [ref]$nativeError))
     }
+    $items = @($nativeItems | Where-Object { $_.Enabled } | ForEach-Object { $_.Text })
     $result += [pscustomobject]@{
       handle = $row.Handle.ToInt64(); pid = $row.ProcessId; className = $row.ClassName; visible = $row.Visible
-      owned = $row.ProcessId -eq $script:nativePid; items = $items; uiError = $uiError
+      owned = $row.ProcessId -eq $script:nativePid; items = $items; nativeItems = $nativeItems; nativeError = $nativeError
     }
   }
   $script:menuCandidates = $result
@@ -347,18 +370,19 @@ function Menu-Item([string]$Name) {
       }
       foreach ($candidate in (Menu-Census)) {
         if ($candidate.className -cne '#32768' -or -not $candidate.owned -or -not $candidate.visible) { continue }
-        $matches = @($candidate.items | Where-Object { $_ -ceq $Name })
+        $matches = @($candidate.nativeItems | Where-Object { $_.Enabled -and $_.Text -ceq $Name })
         if ($matches.Count -ne 1) { continue }
         if ($Name -ceq '快速对话' -and ($candidate.items.Count -eq 0 -or $candidate.items[0] -cne $Name)) { continue }
-        $condition = [Windows.Automation.AndCondition]::new(
-          [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::MenuItem),
-          [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Name)
-        )
-        $item = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$candidate.handle).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-        if ($item -and -not $item.Current.IsOffscreen -and $item.Current.IsEnabled) {
-          Record-Event 'menu-target' @{ name = $Name; handle = $candidate.handle; items = $candidate.items }
-          return [pscustomobject]@{ element = $item; candidate = $candidate }
+        $native = $matches[0]
+        $bounds = $native.Bounds
+        if ($bounds.Right -le $bounds.Left -or $bounds.Bottom -le $bounds.Top) {
+          Record-Event 'menu-target-unusable' @{ name = $Name; native = $native }
+          continue
         }
+        $x = [int](($bounds.Left + $bounds.Right) / 2)
+        $y = [int](($bounds.Top + $bounds.Bottom) / 2)
+        Record-Event 'menu-target' @{ name = $Name; handle = $candidate.handle; items = $candidate.items; itemIndex = $native.Index; x = $x; y = $y }
+        return [pscustomobject]@{ x = $x; y = $y; native = $native; candidate = $candidate }
       }
       return $false
     } "the $Name menu item"
@@ -485,8 +509,11 @@ try {
     Open-Tray
     $name = if ($Action -eq 'open') { '快速对话' } else { '退出（停止服务）' }
     $item = Menu-Item $name
-    $actual = $item.element.Current.Name
-    Invoke-Control $item.element
+    $actual = $item.native.Text
+    $menuFile = $OutputFile -replace '-immediate\.png$', '-menu.png'
+    Capture-Desktop $menuFile
+    Record-Event 'menu-click' @{ name = $actual; x = $item.x; y = $item.y; file = [IO.Path]::GetFileName($menuFile) }
+    Send-Click $item.x $item.y $false
     [pscustomobject]@{
       menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; gesture = $Gesture
       events = @($script:events); menuCandidates = @($script:menuCandidates)
