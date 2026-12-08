@@ -99,6 +99,14 @@ function resultClass({ error, code }) {
  * returned. Anything that is not that preflight's refusal is not classified.
  */
 const ESTOP_WAIT = [
+  ["estop marker seen then absent after wait and child still running, stdout silent, temp same", "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SILENT_TEMP_SAME"],
+  ["estop marker seen then absent after wait and child still running, stdout silent, temp differ", "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SILENT_TEMP_DIFFER"],
+  ["estop marker seen then absent after wait and child still running, stdout seen, temp same", "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SEEN_TEMP_SAME"],
+  ["estop marker seen then absent after wait and child still running, stdout seen, temp differ", "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SEEN_TEMP_DIFFER"],
+  ["estop marker absent after wait and child still running, stdout silent, temp same", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SILENT_TEMP_SAME"],
+  ["estop marker absent after wait and child still running, stdout silent, temp differ", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SILENT_TEMP_DIFFER"],
+  ["estop marker absent after wait and child still running, stdout seen, temp same", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_SAME"],
+  ["estop marker absent after wait and child still running, stdout seen, temp differ", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_DIFFER"],
   ["estop marker seen then absent after wait and child exited nonzero naming Add-Type", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_ADD_TYPE"],
   ["estop marker seen then absent after wait and child exited nonzero naming Join-Path", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_JOIN_PATH"],
   ["estop marker seen then absent after wait and child exited nonzero naming New-Item", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_NEW_ITEM"],

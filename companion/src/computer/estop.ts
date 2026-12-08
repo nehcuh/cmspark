@@ -18,6 +18,7 @@ import { logger } from "../logger"
 
 import { spawn } from "child_process"
 import * as fs from "fs"
+import * as os from "os"
 import * as path from "path"
 import { resolveWinScript } from "../host-use/win/powershell"
 import { computerTempDir } from "./win-adapters"
@@ -172,10 +173,16 @@ export function getLastEstopSpawnDiag(): string | undefined {
  * on a refusal. A pid and a numeric exit code are not part of this report.
  */
 export type EstopChildLife = "not-spawned" | "running" | "exit0" | "exit-nonzero" | "spawn-error"
+export type EstopStdout = "silent" | "seen"
+export type EstopTempAgreement = "same" | "differ"
 export interface EstopChildObservation {
   life: EstopChildLife
   /** Present only for an injected observation. Production drops this before the refusal is built. */
   stderr?: string
+  /** Injected. Production uses whether any helper in this wait wrote stdout, without keeping the bytes. */
+  stdout?: EstopStdout
+  /** Injected. Production compares the temp dir with TEMP and TMP and returns only same or differ. */
+  temp?: EstopTempAgreement
 }
 interface EstopChildReport {
   life: EstopChildLife
@@ -183,7 +190,33 @@ interface EstopChildReport {
 }
 let childToken: object | null = null
 let childReport: EstopChildReport = { life: "not-spawned", stderr: "" }
+/** Any helper in the current wait wrote stdout. The bytes are not kept: the ready line names paths. */
+let waitStdout = false
 const STDERR_CAP = 2048
+
+/** Consume one stdout chunk and remember only that it existed. */
+export function observeEstopStdout(_chunk: Buffer | string): void {
+  waitStdout = true
+}
+
+export function estopWaitStdout(): EstopStdout {
+  return waitStdout ? "seen" : "silent"
+}
+
+/** Closed comparison. The directories themselves are not returned. */
+export function estopTempAgreementOf(dir: string, temp: string | undefined, tmp: string | undefined, foldCase: boolean): EstopTempAgreement {
+  const norm = (value: string | undefined) => {
+    const text = typeof value === "string" ? value.replace(/[\\/]+$/, "") : ""
+    return foldCase ? text.toLowerCase() : text
+  }
+  const agreed = [norm(dir), norm(temp), norm(tmp)]
+  if (agreed.some(value => !value)) return "differ"
+  return agreed[0] === agreed[1] && agreed[0] === agreed[2] ? "same" : "differ"
+}
+
+export function estopTempAgreement(): EstopTempAgreement {
+  return estopTempAgreementOf(os.tmpdir(), process.env.TEMP, process.env.TMP, process.platform === "win32")
+}
 
 export type EstopStderrClass = "add-type" | "join-path" | "new-item" | "empty" | "other"
 
@@ -210,6 +243,10 @@ export function reduceEstopChild(
 }
 
 const ABSENCE_PHRASE: Record<string, string> = {
+  "absent|running|silent|same": "estop marker absent after wait and child still running, stdout silent, temp same",
+  "absent|running|silent|differ": "estop marker absent after wait and child still running, stdout silent, temp differ",
+  "absent|running|seen|same": "estop marker absent after wait and child still running, stdout seen, temp same",
+  "absent|running|seen|differ": "estop marker absent after wait and child still running, stdout seen, temp differ",
   "absent|running": "estop marker absent after wait and child still running",
   "absent|exit0": "estop marker absent after wait and child exited 0",
   "absent|not-spawned": "estop marker absent after wait and child was not spawned",
@@ -219,6 +256,10 @@ const ABSENCE_PHRASE: Record<string, string> = {
   "absent|exit-nonzero|new-item": "estop marker absent after wait and child exited nonzero naming New-Item",
   "absent|exit-nonzero|empty": "estop marker absent after wait and child exited nonzero with empty stderr",
   "absent|exit-nonzero|other": "estop marker absent after wait and child exited nonzero with other stderr",
+  "lost|running|silent|same": "estop marker seen then absent after wait and child still running, stdout silent, temp same",
+  "lost|running|silent|differ": "estop marker seen then absent after wait and child still running, stdout silent, temp differ",
+  "lost|running|seen|same": "estop marker seen then absent after wait and child still running, stdout seen, temp same",
+  "lost|running|seen|differ": "estop marker seen then absent after wait and child still running, stdout seen, temp differ",
   "lost|running": "estop marker seen then absent after wait and child still running",
   "lost|exit0": "estop marker seen then absent after wait and child exited 0",
   "lost|not-spawned": "estop marker seen then absent after wait and child was not spawned",
@@ -234,6 +275,11 @@ const LIFECYCLE_UNKNOWN = "estop marker absent after wait and child lifecycle un
 /** Fixed sentence for a wait that ended with no marker. It never contains the stderr text. */
 export function estopAbsencePhrase(markerSeen: boolean, observation: EstopChildObservation): string {
   const marker = markerSeen ? "lost" : "absent"
+  if (observation.life === "running") {
+    const stdout = observation.stdout === "seen" || observation.stdout === "silent" ? observation.stdout : estopWaitStdout()
+    const temp = observation.temp === "same" || observation.temp === "differ" ? observation.temp : estopTempAgreement()
+    return ABSENCE_PHRASE[`${marker}|running|${stdout}|${temp}`] ?? LIFECYCLE_UNKNOWN
+  }
   const key = observation.life === "exit-nonzero"
     ? `${marker}|exit-nonzero|${estopStderrClass(observation.stderr ?? "")}`
     : `${marker}|${observation.life}`
@@ -264,15 +310,17 @@ export function spawnEstopHelper(scriptPath: string = resolveWinScript("computer
   const ps = process.env.SystemRoot
     ? path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     : "powershell.exe"
-  // stdout stays ignored: the helper's ready line names file paths. stderr is
-  // piped only so a refusal can name which fixed statement it mentioned; the
-  // text is reduced and dropped, never logged.
+  // stdout is piped only to learn whether the helper got as far as its ready
+  // line. That line names paths, so the bytes are discarded. stderr is reduced
+  // to a fixed statement and dropped, never logged. A second spawn in the same
+  // wait must not clear stdout: the first helper may speak after it.
   const child = spawn(ps, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath], {
     detached: false,
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   })
   childReport = { life: "running", stderr: "" }
+  child.stdout?.on("data", (chunk: Buffer | string) => { observeEstopStdout(chunk) })
   child.stderr?.on("data", (chunk: Buffer | string) => {
     if (childToken !== token) return
     const text = typeof chunk === "string" ? chunk : chunk.toString("utf8")
@@ -320,6 +368,7 @@ export interface EnsureEstopDeps extends EstopCheckDeps {
  * + poll keeps reading the same multi-day-stale heartbeat and never recovers.
  */
 export async function ensureEstopHelper(deps: EnsureEstopDeps = {}): Promise<EstopStatus> {
+  waitStdout = false
   const first = checkEstopReady(deps)
   if (first.ok) return first
   // Drop tombstone / corrupt ready so the next Write-Heartbeat is the only file.
