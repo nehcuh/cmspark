@@ -65,17 +65,19 @@ def candidate_plan(arch: str, mode: str, output_dir: Path | None, vendor_dir: Pa
         raise ValueError("metal candidate is arm64 only")
     if output_dir is None:
         raise ValueError("metal candidate requires an output directory outside the repository")
-    directory = _plain(Path(output_dir).resolve())
-    output = directory / f"whisper-darwin-{arch}-b5907-metal-candidate.zip"
-    repo = _plain(project.resolve())
-    vendor = _plain(vendor)
-    if _nested(output, repo) or _nested(output, vendor):
+    directory = Path(output_dir).resolve()
+    nominal = directory / f"whisper-darwin-{arch}-b5907-metal-candidate.zip"
+    # A missing archive keeps the resolved directory plus the fixed name.
+    # An existing file is resolved too, so a symlink cannot move the write.
+    output = nominal.resolve()
+    repo = project.resolve()
+    if _nested(_plain(output), _plain(repo)) or _nested(_plain(output), _plain(vendor)):
         raise ValueError("metal candidate must be written outside the repository")
     return {
         "metal": True,
         "libs": [*CPU_LIBS, "libggml-metal.1.dylib"],
         "cmake_metal": "ON",
-        "output": str(output),
+        "output": str(output if nominal.is_symlink() else nominal),
     }
 
 
