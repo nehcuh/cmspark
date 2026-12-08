@@ -33,6 +33,7 @@ export function NetSecSettingsSection() {
   const [selectedAuth, setSelectedAuth] = useState<Set<string>>(new Set())
   const [authorizeAlso, setAuthorizeAlso] = useState(true)
   const appliedList = useRef(0)
+  const pendingAuthRef = useRef<{ threadId: string; targets: string[]; expectedAllowlist: string[] } | null>(null)
 
   const activeThread = (state.threads || []).find((t: any) => t.id === state.activeThreadId)
   const threadAuth = (activeThread as any)?.netsec_task_auth as
@@ -54,6 +55,31 @@ export function NetSecSettingsSection() {
     chrome.runtime.sendMessage({ type: "modules.list", id: issueModulesListId() })
   }
 
+  const sendAuthorizeTask = (threadId: string, targets: string[]) => {
+    setBusy("netsec-auth")
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: "netsec.authorize_task",
+          thread_id: threadId,
+          authorized: true,
+          user_gesture: true,
+          targets,
+        },
+        (resp?: { ok?: boolean; error?: string }) => {
+          const channel = chrome.runtime.lastError?.message
+          if (channel || resp?.ok === false) {
+            setBusy(null)
+            flash(channel || resp?.error || "本对话扫描授权请求未送达，请检查 Companion 连接", 5000)
+          }
+        },
+      )
+    } catch (err) {
+      setBusy(null)
+      flash(err instanceof Error ? err.message : "本对话扫描授权请求未送达，请检查 Companion 连接", 5000)
+    }
+  }
+
   useEffect(() => {
     refresh()
     const handler = (msg: any) => {
@@ -66,8 +92,20 @@ export function NetSecSettingsSection() {
       }
       if (msg?.type === "modules.updated") {
         if (msg.modules) setModules(msg.modules)
-        setBusy(null)
-        if (msg.module?.target_allowlist) flash("允许扫描的目标已更新", 2000)
+        const pendingAuth = pendingAuthRef.current
+        const updatedAllowlist = Array.isArray(msg.module?.target_allowlist) ? (msg.module.target_allowlist as string[]) : null
+        if (
+          pendingAuth &&
+          updatedAllowlist &&
+          pendingAuth.expectedAllowlist.every((entry) => updatedAllowlist.includes(entry))
+        ) {
+          pendingAuthRef.current = null
+          flash("允许扫描的目标已更新，正在提交本对话授权…", 2500)
+          sendAuthorizeTask(pendingAuth.threadId, pendingAuth.targets)
+          return
+        }
+        if (!pendingAuthRef.current) setBusy(null)
+        if (updatedAllowlist) flash("允许扫描的目标已更新", 2000)
       }
       if (msg?.type === "netsec.authorized" && msg.thread?.id) {
         dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
@@ -76,12 +114,16 @@ export function NetSecSettingsSection() {
         flash(`本对话已授权 ${n} 个扫描目标`, 3000)
       }
       if (msg?.type === "error") {
+        pendingAuthRef.current = null
         flash(msg.error || "操作失败", 5000)
         setBusy(null)
       }
     }
     chrome.runtime.onMessage.addListener(handler)
-    return () => chrome.runtime.onMessage.removeListener(handler)
+    return () => {
+      pendingAuthRef.current = null
+      chrome.runtime.onMessage.removeListener(handler)
+    }
   }, [dispatch])
 
   useEffect(() => {
@@ -101,28 +143,52 @@ export function NetSecSettingsSection() {
 
   const enableNetsec = () => {
     setBusy("modules")
-    chrome.runtime.sendMessage({ type: "modules.set_enabled", module: "netsec", enabled: true })
-    setTimeout(refresh, 400)
-    flash("已请求开启网络扫描能力（enterprise 配置不足时会失败）", 3500)
+    try {
+      chrome.runtime.sendMessage(
+        { type: "modules.set_enabled", module: "netsec", enabled: true },
+        (resp?: { ok?: boolean; error?: string }) => {
+          const channel = chrome.runtime.lastError?.message
+          if (channel || resp?.ok === false) {
+            setBusy(null)
+            flash(channel || resp?.error || "网络扫描开启请求未送达，请检查 Companion 连接", 5000)
+            return
+          }
+          setTimeout(refresh, 400)
+          flash("已发送开启请求，等待 Companion 确认（需 enterprise 档）", 3500)
+        },
+      )
+    } catch (err) {
+      setBusy(null)
+      flash(err instanceof Error ? err.message : "网络扫描开启请求未送达，请检查 Companion 连接", 5000)
+    }
   }
 
   const persistAllowlist = (next: string[], thenAuthorize?: string[]) => {
     setBusy("netsec-allowlist")
-    chrome.runtime.sendMessage({
-      type: "modules.update",
-      module: "netsec",
-      patch: { target_allowlist: next },
-    })
-    if (thenAuthorize && thenAuthorize.length > 0 && state.activeThreadId) {
-      setTimeout(() => {
-        chrome.runtime.sendMessage({
-          type: "netsec.authorize_task",
-          thread_id: state.activeThreadId,
-          authorized: true,
-          user_gesture: true,
-          targets: thenAuthorize,
-        })
-      }, 200)
+    pendingAuthRef.current =
+      thenAuthorize && thenAuthorize.length > 0 && state.activeThreadId
+        ? { threadId: state.activeThreadId, targets: thenAuthorize, expectedAllowlist: next }
+        : null
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: "modules.update",
+          module: "netsec",
+          patch: { target_allowlist: next },
+        },
+        (resp?: { ok?: boolean; error?: string }) => {
+          const channel = chrome.runtime.lastError?.message
+          if (channel || resp?.ok === false) {
+            pendingAuthRef.current = null
+            setBusy(null)
+            flash(channel || resp?.error || "允许扫描列表请求未送达，请检查 Companion 连接", 5000)
+          }
+        },
+      )
+    } catch (err) {
+      pendingAuthRef.current = null
+      setBusy(null)
+      flash(err instanceof Error ? err.message : "允许扫描列表请求未送达，请检查 Companion 连接", 5000)
     }
   }
 
@@ -142,17 +208,18 @@ export function NetSecSettingsSection() {
       return
     }
     const next = [...allowlist, entry]
-    setNewTarget("")
     if (authorizeAlso && state.activeThreadId) {
       const ok = window.confirm(
         `将添加并授权本对话扫描：\n${entry}\n\n确认你拥有该目标的测试授权？`,
       )
       if (!ok) return
+      setNewTarget("")
       persistAllowlist(
         next,
         [entry, ...(threadAuth?.targets || [])].filter((v, i, a) => a.indexOf(v) === i),
       )
     } else {
+      setNewTarget("")
       persistAllowlist(next)
     }
   }
@@ -190,14 +257,7 @@ export function NetSecSettingsSection() {
       `确认你拥有对这些目标的测试授权？\n${targets.join("\n")}\n\n授权仅作用于当前对话。`,
     )
     if (!ok) return
-    setBusy("netsec-auth")
-    chrome.runtime.sendMessage({
-      type: "netsec.authorize_task",
-      thread_id: state.activeThreadId,
-      authorized: true,
-      user_gesture: true,
-      targets,
-    })
+    sendAuthorizeTask(state.activeThreadId, targets)
   }
 
   const authorizeAll = () => {
@@ -214,14 +274,7 @@ export function NetSecSettingsSection() {
       `确认你拥有对全部目标的测试授权？\n${allowlist.join("\n")}\n\n授权仅作用于当前对话。`,
     )
     if (!ok) return
-    setBusy("netsec-auth")
-    chrome.runtime.sendMessage({
-      type: "netsec.authorize_task",
-      thread_id: state.activeThreadId,
-      authorized: true,
-      user_gesture: true,
-      targets: allowlist,
-    })
+    sendAuthorizeTask(state.activeThreadId, allowlist)
   }
 
   return (

@@ -66,16 +66,54 @@ export function CodingHandoffSettingsSection({
   const [flash, setFlash] = useState("")
 
   const runList = (type: "acp.rediscover" | "acp.adopt_discovered", label: string) => {
+    if (busy !== "none") return
     setBusy(type === "acp.rediscover" ? "rediscover" : "adopt")
     setFlash("")
-    chrome.runtime.sendMessage({ type }, () => {
-      void chrome.runtime.lastError
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const cleanup = () => {
+      if (timer != null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      chrome.runtime?.onMessage?.removeListener?.(onMessage)
+    }
+    const finish = (message: string) => {
+      if (settled) return
+      settled = true
+      cleanup()
       setBusy("none")
-      // Companion pushes acp.list → store; flash after short delay for store update
-      window.setTimeout(() => {
-        setFlash(label)
-      }, 200)
-    })
+      setFlash(message)
+    }
+    const onMessage = (msg: any) => {
+      if (settled || !msg || typeof msg !== "object") return
+      if (msg.type === "acp.list") {
+        if (type === "acp.adopt_discovered") {
+          const adopted = typeof msg.adopted === "number" ? msg.adopted : null
+          finish(adopted === null ? label : adopted > 0 ? `已写入 ${adopted} 项配置` : "未发现需新增写入的编程助手")
+        } else {
+          finish(label)
+        }
+        return
+      }
+      if (msg.type === "error" && (msg.request_type === type || (!msg.request_type && msg.family === "acp"))) {
+        finish(typeof msg.error === "string" && msg.error ? msg.error : "操作失败，请稍后重试")
+      }
+    }
+    chrome.runtime?.onMessage?.addListener?.(onMessage)
+    timer = setTimeout(() => {
+      finish("操作结果未知，请检查 Companion 连接后刷新核对")
+    }, 10000)
+    try {
+      chrome.runtime.sendMessage({ type }, (resp?: { ok?: boolean; error?: string }) => {
+        const channel = chrome.runtime?.lastError?.message
+        if (channel || resp?.ok === false) {
+          finish(channel || resp?.error || "请求未送达，请检查 Companion 连接")
+        }
+      })
+    } catch (err) {
+      finish(err instanceof Error ? err.message : "请求未送达，请检查 Companion 连接")
+    }
   }
 
   return (
