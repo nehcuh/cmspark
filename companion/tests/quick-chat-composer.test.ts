@@ -325,3 +325,33 @@ test("an error for a queued turn stays visible and the rest of the queue still s
   })
   assert.equal(f.controls.status.textContent, "已发送", "the queued turn behind the failure still settles")
 })
+
+test("a fresh batch after a completed one starts clean", async () => {
+  const f = fixture(undefined, [
+    "quick-11111111-2222-4333-8444-555555555555",
+    "quick-66666666-7777-4888-8999-aaaaaaaaaaaa",
+  ])
+  f.type("排队己一")
+  await f.composer.submit("enqueue")
+  await settle()
+  const first = f.requests.find(r => r.path === "/api/chat")?.body?.submission_id
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", id: first })
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m1",
+    client_message_id: first, content: "排队己一",
+  })
+  assert.equal(f.controls.status.textContent, "已发送")
+
+  // The next queued turn is a new batch: no stale delivery count.
+  f.type("排队己二")
+  await f.composer.submit("enqueue")
+  await settle()
+  const second = f.requests.filter(r => r.path === "/api/chat")[1]?.body?.submission_id
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", id: second })
+  assert.equal(f.controls.status.textContent, "已排队")
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m2",
+    client_message_id: second, content: "排队己二",
+  })
+  assert.equal(f.controls.status.textContent, "已发送")
+})

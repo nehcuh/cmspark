@@ -105,13 +105,16 @@ function createQuickChatComposer(options){
       if (!owner.queued?.includes(id)) return false;
       if (["chat.user","chat.steered","file.uploaded"].includes(event.type)){
         owner.queued = owner.queued.filter(item => item !== id);
-        owner.queuedDelivered = (owner.queuedDelivered || 0) + 1;
+        // A finished batch starts the next one from zero: an old delivery count
+        // must not be read as part of a newly queued turn.
+        owner.queuedDelivered = owner.queued.length ? (owner.queuedDelivered || 0) + 1 : 0;
         // Still queued behind this one: keep saying so until its own receipt lands.
         if (!owner.pending) notice(owner, queueNotice(owner));
         return true;
       }
       if (["error","chat.error","file.upload_error"].includes(event.type)){
         owner.queued = owner.queued.filter(item => item !== id);
+        if (!owner.queued.length) owner.queuedDelivered = 0;
         if (!owner.pending) notice(owner, statusFromEvent(event));
         return true;
       }
