@@ -1,6 +1,9 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import childProcess from "node:child_process"
+import { EventEmitter } from "node:events"
 import { SysTray2Adapter } from "../src/tray/systray2-bridge"
+import type { TrayMenuAction } from "../src/tray/tray-adapter"
 
 test("tray has no adjacent title and status changes preserve menu action routing", () => {
   const tray = new SysTray2Adapter() as any
@@ -43,4 +46,48 @@ test("Linux starts the packaged tray binary directly instead of using a cache co
   await tray.start({} as any)
 
   assert.equal(options.copyDir, process.platform !== "linux")
+})
+
+test("only a live Windows quick-chat menu selection hands off its foreground once", async t => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" })
+  t.after(() => Object.defineProperty(process, "platform", platform))
+  const launch = t.mock.method(childProcess, "execFile", () => ({}))
+  const actions: TrayMenuAction[] = []
+  const child = Object.assign(new EventEmitter(), { pid: 41, exitCode: null, signalCode: null })
+  let click!: (event: { seq_id: number }) => void
+  class Tray {
+    process = child
+    _process = child
+    async ready() {}
+    onClick(callback: typeof click) { click = callback }
+    onExit() {}
+    onError() {}
+  }
+  const adapter = new SysTray2Adapter()
+  t.mock.method(adapter as any, "loadModule", () => Tray)
+  adapter.onAction(action => actions.push(action))
+  await adapter.start({} as any)
+  adapter.openSummoner("ordinary programmatic open")
+  click({ seq_id: 1 }) // workbench
+  click({ seq_id: 0 }) // quick chat
+  const [ordinary, workbench, selected] = actions
+  assert.equal(ordinary.onQuickChatWindowSpawned, undefined)
+  assert.equal(workbench.onQuickChatWindowSpawned, undefined)
+  assert.ok(selected.onQuickChatWindowSpawned)
+  assert.equal(launch.mock.callCount(), 0)
+  selected.onQuickChatWindowSpawned(73, "owned-chrome.exe", "127.0.0.1_/")
+  selected.onQuickChatWindowSpawned(74, "later.exe")
+  assert.equal(launch.mock.callCount(), 1)
+  const [, argv, options] = launch.mock.calls[0].arguments as unknown as [string, string[], { windowsHide: boolean; timeout: number }]
+  const script = argv.findIndex(arg => arg.endsWith("quick-chat-foreground.ps1"))
+  assert.ok(script > 0)
+  assert.deepEqual(argv.slice(script + 1, script + 4), ["41", "73", "owned-chrome.exe"])
+  assert.deepEqual(argv.slice(script + 6), ["127.0.0.1_/"])
+  assert.equal(options.windowsHide, true)
+  assert.equal(options.timeout, 10_000)
+  click({ seq_id: 0 })
+  adapter.abandon()
+  actions[3].onQuickChatWindowSpawned!(75, "stale.exe")
+  assert.equal(launch.mock.callCount(), 1)
 })

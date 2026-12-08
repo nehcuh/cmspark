@@ -5,6 +5,9 @@
 
 import * as path from "path"
 import * as fs from "fs"
+import * as os from "os"
+import { execFile, type ChildProcess } from "node:child_process"
+import { resolvePowerShellExe, resolveWinScript } from "../host-use/win/powershell"
 
 import {
   UnifiedTray,
@@ -172,7 +175,9 @@ export class SysTray2Adapter implements UnifiedTray {
       const mapped = this.seqMap[seqId]
       console.log("[systray2] Mapped action:", mapped?.type)
       if (mapped && this.actionCallback) {
-        this.actionCallback(mapped)
+        const onQuickChatWindowSpawned = process.platform === "win32" && mapped.type === "summoner"
+          ? this.quickChatForegroundHandoff(instance) : undefined
+        this.actionCallback(onQuickChatWindowSpawned ? { ...mapped, onQuickChatWindowSpawned } : mapped)
       }
       if (mapped?.type === "quit") {
         this.shuttingDown = true
@@ -280,6 +285,29 @@ export class SysTray2Adapter implements UnifiedTray {
   }
 
   // --- Internals ---
+
+  private quickChatForegroundHandoff(instance: { process?: ChildProcess }): TrayMenuAction["onQuickChatWindowSpawned"] {
+    const tray = instance.process
+    const trayPid = tray?.pid
+    if (!tray || !trayPid || this.systray !== instance) return
+    // On Windows Node 22's uv_uptime reads GetTickCount64, the clock used by GetLastInputInfo.
+    const selectionTick = Math.round(os.uptime() * 1000)
+    let used = false
+    return (browserPid, executable, startupTitle) => {
+      if (used || this.systray !== instance || tray.exitCode !== null || tray.signalCode !== null) return
+      used = true
+      const unavailable = () => console.warn("[systray2] Quick-chat foreground handoff unavailable")
+      try {
+        execFile(resolvePowerShellExe(), [
+          "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", resolveWinScript("quick-chat-foreground.ps1"),
+          String(trayPid), String(browserPid), executable, String(selectionTick), String(Date.now()),
+          ...(startupTitle ? [startupTitle] : []),
+        ], { windowsHide: true, timeout: 10_000 }, error => { if (error) unavailable() })
+      } catch {
+        unavailable()
+      }
+    }
+  }
 
   private buildMenu() {
     this.seqMap = []
