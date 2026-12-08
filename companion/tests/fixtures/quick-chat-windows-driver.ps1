@@ -1,14 +1,35 @@
 param(
   [Parameter(Mandatory)][ValidateSet('open','measure','quit','close')][string]$Action,
   [string]$Profile = '',
-  [string]$ExcludeProfile = ''
+  [string]$ExcludeProfile = '',
+  [int]$TrayPid = 0
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class QuickChat917Native {
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
+  [StructLayout(LayoutKind.Sequential)] public struct IconIdentifier {
+    public int Size; public IntPtr Window; public int Id; public Guid Guid;
+  }
+  [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref IconIdentifier identifier, out Rect rect);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Func<IntPtr,IntPtr,bool> callback, IntPtr parameter);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int maximum);
+  public static IntPtr[] OwnedTrayWindows(uint owner) {
+    var windows = new List<IntPtr>();
+    EnumWindows((window, parameter) => {
+      uint pid; GetWindowThreadProcessId(window, out pid);
+      var name = new StringBuilder(64);
+      if (pid == owner && GetClassName(window, name, name.Capacity) > 0 && name.ToString() == "SystrayClass") windows.Add(window);
+      return true;
+    }, IntPtr.Zero);
+    return windows.ToArray();
+  }
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -47,46 +68,32 @@ function Click-At($Element, [bool]$Right) {
   [QuickChat917Native]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
 }
 function Open-Tray {
-  $script:iconKinds = @()
-  $script:overflowOpened = $false
-  $script:iconScopes = @()
-  $findIcon = {
-    $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
-    $overflowWindow = [QuickChat917Native]::FindWindow('NotifyIconOverflowWindow', $null)
-    $scopes = @($taskbar, $overflowWindow) | Where-Object { $_ -ne [IntPtr]::Zero }
-    $script:iconScopes = @($scopes | ForEach-Object { $_.ToString() })
-    $matches = @()
-    foreach ($scope in $scopes) {
-      $elements = [Windows.Automation.AutomationElement]::FromHandle($scope).FindAll(
-        [Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition
-      )
-      $owned = @($elements | Where-Object { $_.Current.Name.StartsWith('CMspark') -and -not $_.Current.BoundingRectangle.IsEmpty })
-      $script:iconKinds += @($owned | ForEach-Object { $_.Current.Name + ' / ' + $_.Current.ControlType.ProgrammaticName })
-      $matches += $owned
-    }
-    if ($matches.Count -gt 1) { throw 'More than one CMspark notification icon is visible.' }
-    if ($matches.Count -eq 1) { $matches[0] }
-  }
-  $icon = & $findIcon
-  if (-not $icon) {
-    $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
-    if ($taskbar -eq [IntPtr]::Zero) { throw 'The Windows taskbar is unavailable.' }
+  if ($TrayPid -le 0) { throw 'The owned tray process ID is required.' }
+  $native = @(Get-CimInstance Win32_Process -Filter "Name='tray_windows_release.exe'" | Where-Object { $_.ParentProcessId -eq $TrayPid })
+  if ($native.Count -ne 1) { throw "Expected one owned systray2 process; actual=$($native.Count)" }
+  $windows = @([QuickChat917Native]::OwnedTrayWindows([uint32]$native[0].ProcessId))
+  if ($windows.Count -ne 1) { throw "Expected one owned SystrayClass window; actual=$($windows.Count)" }
+  $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
+  if ($taskbar -ne [IntPtr]::Zero) {
     $condition = [Windows.Automation.AndCondition]::new(
       [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button),
       [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Show Hidden Icons')
     )
     $overflow = [Windows.Automation.AutomationElement]::FromHandle($taskbar).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-    if (-not $overflow) { throw 'The notification overflow control is unavailable.' }
-    Click-At $overflow $false
-    $script:overflowOpened = $true
+    if ($overflow) { Click-At $overflow $false }
   }
-  try {
-    $icon = Poll $findIcon 'the CMspark notification icon'
-  } catch {
-    $observed = @($script:iconKinds | Select-Object -Unique | Select-Object -First 16)
-    throw "Notification icon unavailable; overflowOpened=$script:overflowOpened scopes=$($script:iconScopes.Count) ownedLabels=$($observed -join '; '); $($_.Exception.Message)"
-  }
-  Click-At $icon $true
+  $identifier = [QuickChat917Native+IconIdentifier]::new()
+  $identifier.Size = [Runtime.InteropServices.Marshal]::SizeOf([type][QuickChat917Native+IconIdentifier])
+  $identifier.Window = $windows[0]
+  $identifier.Id = 100
+  $identifier.Guid = [Guid]::Empty
+  $rect = [QuickChat917Native+Rect]::new()
+  $result = [QuickChat917Native]::Shell_NotifyIconGetRect([ref]$identifier, [ref]$rect)
+  if ($result -ne 0) { throw ('Shell_NotifyIconGetRect returned 0x{0:X8}' -f $result) }
+  if ($rect.Right -le $rect.Left -or $rect.Bottom -le $rect.Top) { throw 'The owned notification icon rectangle is empty.' }
+  if (-not [QuickChat917Native]::SetCursorPos([int](($rect.Left + $rect.Right) / 2), [int](($rect.Top + $rect.Bottom) / 2))) { throw 'Could not position the pointer over the owned tray icon.' }
+  [QuickChat917Native]::mouse_event(0x10, 0, 0, 0, [UIntPtr]::Zero)
+  [QuickChat917Native]::mouse_event(0x20, 0, 0, 0, [UIntPtr]::Zero)
 }
 function Menu-Item([string]$Name) {
   return Poll {

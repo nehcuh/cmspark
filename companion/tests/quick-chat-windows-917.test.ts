@@ -114,6 +114,10 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
       '-File', path.resolve('tests/fixtures/quick-chat-windows-driver.ps1'), '-Action', action]
     if (isolatedProfile) args.push('-Profile', profile)
     else args.push('-ExcludeProfile', profile)
+    if (action === 'open' || action === 'quit') {
+      if (!tray?.pid) throw new Error('TRAY_PID_REQUIRED')
+      args.push('-TrayPid', String(tray.pid))
+    }
     const { stdout } = await execFileAsync(powershell, args, { timeout: 25_000, windowsHide: true })
     return stdout.trim() ? JSON.parse(stdout.trim()) : undefined
   }
