@@ -44,6 +44,29 @@ export function compareProduced(actual, expected, parse) {
   assert.equal(actual.repository, 'https://github.com/nehcuh/cmspark')
   assert.equal(actual.file_count, 4); assert.equal(actual.additions, 33); assert.equal(actual.deletions, 4)
 }
+// Verification contrast only: same marker helpers as #1046 (82897a0e). Launch args stay on main.
+export function profileMarkers464(owned, lstat = fs.lstatSync) {
+  if (!path.isAbsolute(owned)) refusal('INVALID_OWNED')
+  const markers = [['profile', 1, false], ['profile/Local State', 2, false], ['profile/Default', 4, false], ['profile/Default/Preferences', 8, false], ['profile/First Run', 16, false],
+    ['profile/SingletonLock', 32, true], ['profile/SingletonSocket', 64, true], ['profile/SingletonCookie', 128, true]]
+  let profileMarkerMask = 0, profileMarkerErrorMask = 0
+  for (const [relative, bit, allowLink] of markers) {
+    try { if (lstat(path.join(owned, relative)).isSymbolicLink() && !allowLink) profileMarkerErrorMask |= bit; else profileMarkerMask |= bit }
+    catch { profileMarkerErrorMask |= bit }
+  }
+  return { profileMarkerMask, profileMarkerErrorMask }
+}
+export function displayProbe464(display, ms = 2000, run = execFileSync) {
+  if (!/^:[0-9]{1,5}$/.test(display) || !Number.isInteger(ms) || ms <= 0 || ms > 2000) refusal('INVALID_DISPLAY_PROBE')
+  try {
+    run('/usr/bin/xdpyinfo', ['-display', display], { env: { PATH: '/usr/bin:/bin', DISPLAY: display, LANG: 'C.UTF-8', TZ: 'UTC' }, timeout: ms, stdio: ['ignore', 'ignore', 'ignore'] })
+    return 'ACCEPTED'
+  } catch (error) {
+    let code
+    try { const d = Object.getOwnPropertyDescriptor(error, 'code'); if (d && Object.hasOwn(d, 'value')) code = d.value } catch {}
+    return code === 'ENOENT' ? 'MISSING' : 'REFUSED'
+  }
+}
 // Only finite constants are ever emitted, including on assertion/CDP/network failures.
 const STAGES = new Set(['PREFLIGHT', 'GIT', 'BUNDLE', 'XVFB', 'CHROMIUM', 'WORKER', 'AUTH', 'NAVIGATION', 'POSITIVE', 'NEGATIVES', 'CLEANUP', 'COMPLETE'])
 // Last-entered test operation only, never a failure cause or pass/authority input.
@@ -86,8 +109,8 @@ export function receipt(stage, passed, cases, runtime = {}) {
     ...(startup?{chromiumStartup:startup}:{}),
     ...(xvfbStartup?{xvfbStartup}:{}),
     ...(acceptanceOperation?{acceptanceOperation}:{}),
-    ...Object.fromEntries(Object.keys(runtime).filter(k=>k!=='acceptanceOperation').map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions'].includes(k) &&
-      (typeof v === 'string' && v.length <= 200 && /^[A-Za-z0-9 ._:/+-]+$/.test(v) || typeof v === 'number' && Number.isSafeInteger(v) && v >= 0))) }
+    ...Object.fromEntries(Object.keys(runtime).filter(k=>k!=='acceptanceOperation').map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions', 'profileMarkerMask', 'profileMarkerErrorMask', 'displayProbe'].includes(k) &&
+      (typeof v === 'string' && !['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) && (k !== 'displayProbe' || ['ACCEPTED', 'REFUSED', 'MISSING'].includes(v)) && v.length <= 200 && /^[A-Za-z0-9 ._:/+-]+$/.test(v) || typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && (!['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) || v <= 255)))) }
 }
 function deferred() { let resolve, reject; const promise = new Promise((a,b) => { resolve=a;reject=b }); return { promise, resolve, reject } }
 function limit(promise, ms, code) {
@@ -178,7 +201,7 @@ async function stopped(child, deadline) {
 }
 export async function main() {
   const envInput=process.env, platform=process.platform
-  let stage='PREFLIGHT', cases=0, owned, chromium, chromiumStartup, xvfb, xvfbStartup, server, browser, peer, timer, esbuild, forward, buildTask, buildSettled=true, expired=false, profileRead=false, runtime={}, cleanupOkay=true
+  let stage='PREFLIGHT', cases=0, owned, chromium, chromiumStartup, xvfb, xvfbStartup, display, server, browser, peer, timer, esbuild, forward, buildTask, buildSettled=true, expired=false, profileRead=false, runtime={}, cleanupOkay=true
   let operation='PREFLIGHT'
   const active = new Set(), sockets = new Set()
   const deadline=Date.now()+BOUNDS.outer
@@ -230,7 +253,7 @@ export async function main() {
     xvfb=spawn('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],{env,stdio:['ignore','ignore','pipe','pipe']})
     xvfbStartup.track(xvfb);xvfbStartup.step('DISPLAY_FD')
     let displayText='';const displayReady=deferred();xvfb.stdio[3].on('data',b=>{displayText+=b.toString();if(displayText.length>8){xvfbStartup.step('DISPLAY_INVALID');displayReady.reject(new Error('INVALID_DISPLAY'))}else if(/^\d+\n$/.test(displayText)){xvfbStartup.step('DISPLAY_READY');displayReady.resolve(':'+displayText.trim())}else xvfbStartup.step('DISPLAY_PARTIAL')});xvfb.on('error',()=>displayReady.reject(new Error('XVFB_START_FAILED')))
-    const display=await limit(displayReady.promise,5000,'XVFB_START_TIMEOUT')
+    display=await limit(displayReady.promise,5000,'XVFB_START_TIMEOUT')
     xvfbStartup.step('DISPLAY_READY');runtime.xvfbStartup=xvfbStartup.snapshot()
     stage='CHROMIUM'
     operation='CHROMIUM_IDENTITY'
@@ -251,6 +274,7 @@ export async function main() {
     chromiumStartup.step('CDP_CONNECT')
     browser=await CDP.connect(WebSocket,'ws://127.0.0.1:'+parts[0]+parts[1]);active.add(browser)
     chromiumStartup.step('CONNECTED');runtime.chromiumStartup=chromiumStartup.snapshot()
+    Object.assign(runtime,profileMarkers464(owned))
     stage='WORKER'
     let workerInfo
     const end=Date.now()+10000
@@ -383,7 +407,11 @@ export async function main() {
     runtime.acceptanceOperation=operation
   } catch { /* Nothing from an untrusted page/transport exception is reflected. */
     runtime.acceptanceOperation=operation
-    if(chromiumStartup)runtime.chromiumStartup=chromiumStartup.snapshot()
+    if(chromiumStartup){
+      Object.assign(runtime,profileMarkers464(owned))
+      runtime.chromiumStartup=chromiumStartup.snapshot()
+      if(display){let budget;try{budget=Math.min(2000,remaining())}catch{}if(budget!==undefined)runtime.displayProbe=displayProbe464(display,budget)}
+    }
     if(xvfbStartup)runtime.xvfbStartup=xvfbStartup.snapshot()
   }
   finally {
