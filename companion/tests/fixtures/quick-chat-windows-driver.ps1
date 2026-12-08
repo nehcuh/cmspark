@@ -51,7 +51,9 @@ public static class QuickChat917Native {
   public static MenuItemRow[] NativeMenuItems(IntPtr window, out string error) {
     error = null;
     IntPtr result;
-    var menu = SendMessageTimeout(window, 0x01E1, IntPtr.Zero, IntPtr.Zero, 0x0003, 50, out result);
+    var accepted = SendMessageTimeout(window, 0x01E1, IntPtr.Zero, IntPtr.Zero, 0x0003, 50, out result);
+    if (accepted == IntPtr.Zero) { error = "MN_GETHMENU_FAILED"; return new MenuItemRow[0]; }
+    var menu = result;
     if (menu == IntPtr.Zero) { error = "MN_GETHMENU_ZERO"; return new MenuItemRow[0]; }
     var count = GetMenuItemCount(menu);
     if (count < 0) { error = "GETMENUITEMCOUNT_FAILED"; return new MenuItemRow[0]; }
