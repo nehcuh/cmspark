@@ -465,6 +465,14 @@ def main() -> None:
             browser_radio = engine_panel.locator('input[name="voice-stt-engine"]').first
             assert browser_radio.is_checked(), "rejected engine selection must stay checked so user can retry"
             assert not save_btn.is_disabled(), "footer save must remain enabled to retry rejected engine selection"
+            # R1 counterexample: a second DIFFERENT unrelated voice error must NOT clear the retained engine draft.
+            page.evaluate(
+                "window.dispatchUI({ type: 'SET_VOICE_MODEL_ERROR', error: 'fixture unrelated later voice error' })"
+            )
+            page.wait_for_timeout(200)
+            assert browser_radio.is_checked(), "later different unrelated voice error must not drop retained engine draft"
+            assert not save_btn.is_disabled(), "footer save must stay enabled after unrelated later voice error"
+            assert "fixture engine refused" in page.get_by_test_id("settings-footer-batch-item-engine").inner_text()
             open_destination(page, "model-chat")
             footer_alerts = page.locator('.cm-settings-footer [role="alert"]').all_inner_texts()
             assert any("fixture engine refused" in txt for txt in footer_alerts), (
@@ -472,8 +480,9 @@ def main() -> None:
             )
 
             # =====================================================================
-            # Scenario 6: Single-lane engine refusal keeps selection retryable and
-            #             keeps failure alert visible across pages until retried
+            # Scenario 6: Single-lane engine refusal keeps selection retryable,
+            #             keeps failure alert visible across pages, clears old
+            #             alert if user reverts to committed engine, and succeeds on retry
             # =====================================================================
             page.evaluate("window.sent.length = 0")
             save_btn.click()
@@ -496,7 +505,21 @@ def main() -> None:
             open_destination(page, "input-dictation-engine")
             assert browser_radio.is_checked(), "single-lane rejected engine selection must stay checked"
             assert not save_btn.is_disabled(), "single-lane rejected engine selection must remain retryable"
-            # Retry and confirm success clears the error cleanly.
+            # R2 counterexample: abandoning retry by re-selecting committed engine clears the old failure alert.
+            external_radio.click()
+            page.wait_for_function(
+                "!Array.from(document.querySelectorAll('.cm-settings-footer [role=\"alert\"]')).some(e => e.innerText.includes('fixture single engine refused'))"
+            )
+            assert save_btn.is_disabled()
+            open_destination(page, "model-chat")
+            assert not any(
+                "fixture single engine refused" in txt
+                for txt in page.locator('.cm-settings-footer [role="alert"]').all_inner_texts()
+            ), "abandoned engine failure alert must not linger cross-page"
+            # Re-select browser and confirm retry succeeds cleanly.
+            open_destination(page, "input-dictation-engine")
+            browser_radio.click()
+            assert browser_radio.is_checked()
             page.evaluate("window.sent.length = 0")
             save_btn.click()
             page.wait_for_function("window.sent.some(m => m.type === 'voice.model.set_engine')")
