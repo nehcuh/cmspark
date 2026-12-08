@@ -4,6 +4,7 @@
   [string]$Profile = '',
   [string]$ExcludeProfile = '',
   [int]$TrayPid = 0,
+  [int]$OwnerPid = 0,
   [string]$OutputFile = '',
   [string]$EventLog = '',
   [string]$IconPng = ''
@@ -26,7 +27,7 @@ public static class QuickChat917Native {
     public int Size,Flags; public IntPtr Cursor; public Point Position;
   }
   public sealed class WindowRow {
-    public IntPtr Handle; public uint ProcessId; public string ClassName; public bool Visible; public string Text; public bool TextRead;
+    public IntPtr Handle; public uint ProcessId; public string ClassName; public bool Visible; public string Text; public bool TextRead; public Rect Bounds;
   }
   public sealed class MenuItemRow {
     public int Index, Id; public string Text; public bool Enabled; public Rect Bounds;
@@ -69,6 +70,7 @@ public static class QuickChat917Native {
     }
     return items.ToArray();
   }
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
@@ -82,7 +84,8 @@ public static class QuickChat917Native {
       if (className != null && name.ToString() != className) return true;
       uint pid; GetWindowThreadProcessId(window, out pid);
       var text = WindowText(window);
-      rows.Add(new WindowRow { Handle=window, ProcessId=pid, ClassName=name.ToString(), Visible=IsWindowVisible(window), Text=text, TextRead=text != null });
+      var bounds = new Rect(); GetWindowRect(window, out bounds);
+      rows.Add(new WindowRow { Handle=window, ProcessId=pid, ClassName=name.ToString(), Visible=IsWindowVisible(window), Text=text, TextRead=text != null, Bounds=bounds });
       return true;
     }, IntPtr.Zero);
     return rows.ToArray();
@@ -449,9 +452,9 @@ function Open-Tray {
   Record-Event 'immediate' @{ file = [IO.Path]::GetFileName($OutputFile); candidates = (Menu-Census) }
 }
 function Quick-Window {
-  $expected = if ($Profile) { @{} } else { $null }
+  $expected = if ($OwnerPid -gt 0) { @{ $OwnerPid = $true } } elseif ($Profile) { @{} } else { $null }
   $excluded = @{}
-  if ($Profile -or $ExcludeProfile) {
+  if ($OwnerPid -eq 0 -and ($Profile -or $ExcludeProfile)) {
     $processes = Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'"
     foreach ($process in $processes) {
       if (-not $process.CommandLine) { continue }
@@ -481,9 +484,15 @@ function Quick-Window {
   if ($matches.Count -gt 1) { throw 'More than one owned quick-chat window is visible.' }
   if ($matches.Count -ne 1) {
     $expectedPids = if ($expected) { @($expected.Keys) } else { @() }
-    $candidateWindows = @($windows | Where-Object { $_.Current.Name.StartsWith('CMspark') } | ForEach-Object {
-      [pscustomobject]@{ title = $_.Current.Name; pid = $_.Current.ProcessId; className = $_.Current.ClassName }
-    })
+    $candidateWindows = if ($expected) {
+      @([QuickChat917Native]::WindowCensus($null) | Where-Object { $expected.ContainsKey([int]$_.ProcessId) } | ForEach-Object {
+        [pscustomobject]@{ title = $_.Text; pid = $_.ProcessId; className = $_.ClassName; visible = $_.Visible; bounds = $_.Bounds }
+      })
+    } else {
+      @($windows | Where-Object { $_.Current.Name.StartsWith('CMspark') } | ForEach-Object {
+        [pscustomobject]@{ title = $_.Current.Name; pid = $_.Current.ProcessId; className = $_.Current.ClassName }
+      })
+    }
     $key = "$($expectedPids -join ',')|$($candidateWindows.title -join ',')|$($matches.Count)"
     if ($script:lastBrowserProbeKey -ne $key) {
       $script:lastBrowserProbeKey = $key

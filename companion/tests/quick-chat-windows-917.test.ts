@@ -111,6 +111,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let stage = 'CONFIG'
   let tray: ChildProcess | undefined
   let cdp: Cdp | undefined
+  let browserOwnerPid = 0
   let fallback = false
   let completed = false
   let trayOutput = ''
@@ -128,6 +129,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       if (!tray?.pid) throw new Error('TRAY_PID_REQUIRED')
       args.push('-TrayPid', String(tray.pid))
     }
+    if (action === 'measure' && browserOwnerPid > 0) args.push('-OwnerPid', String(browserOwnerPid))
     const { stdout } = await execFileAsync(powershell, args, { timeout: 25_000, windowsHide: true })
     return stdout.trim() ? JSON.parse(stdout.trim()) : undefined
   }
@@ -255,6 +257,13 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const session = await cdp.attach(target.targetId)
     await cdp.call('Runtime.enable', {}, session)
     await waitFor(() => cdp!.evaluate(session, `document.readyState === 'complete' && document.hasFocus() && document.activeElement?.id === 'text'`))
+    const processInfo = await cdp.call('SystemInfo.getProcessInfo')
+    const windowInfo = await cdp.call('Browser.getWindowForTarget', { targetId: target.targetId })
+    console.log('BROWSER_PROCESS_INFO', JSON.stringify(processInfo))
+    console.log('BROWSER_WINDOW_INFO', JSON.stringify(windowInfo))
+    const browserProcess = processInfo.processInfo.find((entry: any) => entry.type === 'browser' && Number.isInteger(entry.id) && entry.id > 0)
+    assert.ok(browserProcess, 'the actual browser process must be identifiable')
+    browserOwnerPid = browserProcess.id
     const compact = await driver('measure')
     const compactSize = await cdp.evaluate(session, `[window.outerWidth, window.outerHeight, window.devicePixelRatio]`)
     assert.deepEqual(compactSize.slice(0, 2), [520, 620])
