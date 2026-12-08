@@ -6,7 +6,7 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { EventEmitter, once } from 'node:events'
-import { BASE, HEAD, PAGE, BOUNDS, preflight, childEnvironment, chromeArgs, compareProduced, receipt } from '../../../chrome-extension/scripts/accept-github-comparison-hosted.mjs'
+import { BASE, HEAD, PAGE, BOUNDS, preflight, childEnvironment, chromeArgs, compareProduced, profileMarkers464, displayProbe464, receipt } from '../../../chrome-extension/scripts/accept-github-comparison-hosted.mjs'
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../..')
 const harness=fs.readFileSync(path.join(repo,'chrome-extension/scripts/accept-github-comparison-hosted.mjs'),'utf8')
 const worker=fs.readFileSync(path.join(repo,'chrome-extension/scripts/fixtures/github-comparison-hosted-worker.ts'),'utf8')
@@ -39,9 +39,10 @@ test('fresh child env excludes keys/providers/profiles and inherits only existin
   assert.equal(env.API_KEY,undefined);assert.equal(childEnvironment('/owned',{}).RUNNER_TRACKING_ID,undefined)
   assert.throws(()=>childEnvironment('/owned',{},':1;command'))
 })
-test('owned Chromium args cannot disable sandbox or reuse profile and are bounded',()=>{
+test('owned Chromium args keep sandbox, fresh profile and an isolated secret backend',()=>{
   const args=chromeArgs('/owned','/owned/extension')
   assert.ok(args.includes('--user-data-dir=/owned/profile'));assert.ok(args.includes('--remote-debugging-address=127.0.0.1'))
+  assert.deepEqual(args.filter(x=>x.startsWith('--password-store=')),['--password-store=basic'])
   assert.equal(args.some(x=>/no-sandbox|disable-setuid|headless|\/foreign/.test(x)),false)
   assert.throws(()=>chromeArgs('/owned','/foreign/extension'))
   assert.deepEqual(BOUNDS,{navigation:60000,outer:120000})
@@ -68,6 +69,33 @@ test('finite receipt refuses arbitrary errors/secrets/objects and does not grant
   assert.equal(r.reviewReady,false);assert.equal(r.fullStartServer,false);assert.equal(r.node,'22.23.2')
   assert.equal(JSON.stringify(r).includes('private'),false);assert.equal(JSON.stringify(r).includes('opaque'),false)
   assert.throws(()=>receipt('arbitrary-error',false,0));assert.throws(()=>receipt('AUTH',false,NaN))
+})
+test('owned startup profile observation emits only fixed marker and error bits',()=>{
+  const present=new Set(['profile','profile/Local State','profile/Default','profile/SingletonSocket']),errors=new Set(['profile/Default/Preferences','profile/SingletonCookie']),links=new Set(['profile/First Run','profile/SingletonLock']),calls=[]
+  const observed=profileMarkers464('/owned',file=>{
+    const relative=file.slice('/owned/'.length);calls.push(relative)
+    if(errors.has(relative))throw Error('private-io-error')
+    if(!present.has(relative)&&!links.has(relative))throw Error('private-absent')
+    return {isSymbolicLink:()=>links.has(relative)}
+  })
+  assert.deepEqual(observed,{profileMarkerMask:103,profileMarkerErrorMask:152})
+  assert.deepEqual(calls,['profile','profile/Local State','profile/Default','profile/Default/Preferences','profile/First Run','profile/SingletonLock','profile/SingletonSocket','profile/SingletonCookie'])
+  assert.throws(()=>profileMarkers464('relative',()=>{throw Error('private-must-not-read')}))
+  const r=receipt('CHROMIUM',false,0,observed);assert.equal(r.profileMarkerMask,103);assert.equal(r.profileMarkerErrorMask,152)
+  assert.equal(r.passed,false);assert.equal(JSON.stringify(r).includes('private'),false)
+  for(const key of ['profileMarkerMask','profileMarkerErrorMask'])for(const value of [-1,256,NaN,'private-marker'])assert.equal(receipt('CHROMIUM',false,0,{[key]:value})[key],undefined)
+})
+test('failed startup display probe emits only a fixed result without output or error bodies',()=>{
+  let actual
+  const accepted=displayProbe464(':12',2000,(binary,args,options)=>{actual={binary,args,options};return 'private-display-contents'})
+  assert.equal(accepted,'ACCEPTED');assert.equal(actual.binary,'/usr/bin/xdpyinfo');assert.deepEqual(actual.args,['-display',':12'])
+  assert.equal(actual.options.timeout,2000);assert.deepEqual(actual.options.env,{PATH:'/usr/bin:/bin',DISPLAY:':12',LANG:'C.UTF-8',TZ:'UTC'});assert.deepEqual(actual.options.stdio,['ignore','ignore','ignore'])
+  assert.equal(displayProbe464(':12',2000,()=>{throw Object.assign(Error('private-missing'),{code:'ENOENT'})}),'MISSING')
+  assert.equal(displayProbe464(':12',2000,()=>{throw Error('private-refused')}),'REFUSED')
+  for(const display of [':1;command','private-marker',':123456'])assert.throws(()=>displayProbe464(display))
+  for(const ms of [0,-1,2001,1.5,NaN])assert.throws(()=>displayProbe464(':12',ms))
+  assert.equal(receipt('CHROMIUM',false,0,{displayProbe:accepted}).displayProbe,'ACCEPTED')
+  assert.equal(receipt('CHROMIUM',false,0,{displayProbe:'private-marker'}).displayProbe,undefined)
 })
 function actualWorker(){
   const effects={execute:0,send:[],configured:0,created:0}
@@ -185,34 +213,67 @@ test('startup pipe continues draining after memory cap and reports only finite c
   assert.equal(receipt('CHROMIUM',false,0,{chromiumStartup:fake}).chromiumStartup,undefined)
   assert.equal(getters,0)
 })
-async function actualChromiumPhase464({fail=false}={}) {
+async function actualChromiumPhase464({fail=false,expired=false}={}) {
   const observer=actualStartupObserver464(),child=new EventEmitter();child.stderr=new EventEmitter()
   const start=harness.indexOf("    stage='CHROMIUM'"),end=harness.indexOf("    stage='WORKER'",start)
   assert.ok(start>0&&end>start)
-  let calls=0,port=false
+  let calls=0,port=false,probeCalls=0,expiredNow=false
   const c={stage:'CHROMIUM',chromiumStartup:undefined,xvfbStartup:undefined,observeChromiumStartup464:()=>observer,chromium:undefined,browser:undefined,portText:undefined,parts:undefined,
-    path,fs:{statSync(){return{isFile:()=>true}}},refusal(){throw Error('REFUSED')},execFileSync(){return'Chromium 155.0.8059.0'},runtime:{},remaining(){return 10000},owned:'/owned',extension:'/owned/extension',env:{},display:':1',chromeArgs,childEnvironment,
+    path,fs:{statSync(){return{isFile:()=>true}}},refusal(){throw Error('REFUSED')},execFileSync(){return'Chromium 155.0.8059.0'},runtime:{},remaining(){if(expiredNow)throw Error('OUTER_TIMEOUT');return 10000},owned:'/owned',extension:'/owned/extension',env:{},display:':1',chromeArgs,childEnvironment,
+    profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),displayProbe464:()=>{probeCalls++;return'ACCEPTED'},
     spawn(binary,args,options){calls++;assert.equal(binary,'/usr/bin/chromium');assert.equal(options.stdio[2],'pipe');return child},
-    async waitForFile(){port=true;if(fail){child.stderr.emit('data',Buffer.from('Missing X server or $DISPLAY private-marker'));child.emit('exit',1,null);throw Error('STARTUP_FILE_MISSING')}return'12345\n/devtools/browser/a-b-c\n'},
+    async waitForFile(){port=true;if(fail){if(expired)expiredNow=true;child.stderr.emit('data',Buffer.from('Missing X server or $DISPLAY private-marker'));child.emit('exit',1,null);throw Error('STARTUP_FILE_MISSING')}return'12345\n/devtools/browser/a-b-c\n'},
     CDP:{async connect(){return{}}},WebSocket:class{},active:new Set()}
   vm.createContext(c)
   const catchStart=harness.indexOf('  } catch { /* Nothing from an untrusted page/transport exception'),catchEnd=harness.indexOf('\n  finally {',catchStart)
   assert.ok(catchStart>0&&catchEnd>catchStart)
   const actualCatch=harness.slice(catchStart,catchEnd)
-  await vm.runInContext('async function phase(){try{'+harness.slice(start,end)+actualCatch+'}\nphase()',c)
+  let thrown
+  try{await vm.runInContext('async function phase(){try{'+harness.slice(start,end)+actualCatch+'}\nphase()',c)}catch(error){thrown=error}
   child.emit('exit',null,'SIGTERM')
   assert.equal(calls,1);assert.equal(port,true)
-  return receipt('CHROMIUM',false,0,c.runtime)
+  const out=receipt('CHROMIUM',false,0,c.runtime)
+  return expired?{out,thrown,probeCalls}:out
 }
 test('actual main Chromium failure snapshots before finally without changing launch or pass policy',async()=>{
   const r=await actualChromiumPhase464({fail:true})
   assert.equal(r.passed,false);assert.equal(r.cases,0);assert.equal(r.chromiumStartup.step,'PORT_FILE')
   assert.equal(r.chromiumStartup.displayUnavailable,true);assert.equal(r.chromiumStartup.exitCode,1);assert.equal(r.chromiumStartup.signal,'NONE')
+  assert.equal(r.profileMarkerMask,19);assert.equal(r.profileMarkerErrorMask,4);assert.equal(r.displayProbe,'ACCEPTED')
   assert.equal(JSON.stringify(r).includes('private-marker'),false)
+})
+test('expired outer budget skips the display probe and preserves startup evidence without throwing past catch',async()=>{
+  const {out,thrown,probeCalls}=await actualChromiumPhase464({fail:true,expired:true})
+  assert.equal(thrown,undefined);assert.equal(probeCalls,0)
+  assert.equal(out.displayProbe,undefined);assert.equal(out.chromiumStartup.step,'PORT_FILE')
+  assert.equal(out.profileMarkerMask,19);assert.equal(out.profileMarkerErrorMask,4)
 })
 test('actual main CDP-ready phase records connected without claiming the browser acceptance passed',async()=>{
   const r=await actualChromiumPhase464()
   assert.equal(r.chromiumStartup.step,'CONNECTED');assert.equal(r.passed,false);assert.equal(r.chromiumStartup.exitObserved,false)
+})
+async function actualStartupFailureEntry464(mode){
+  const chromiumObserver=actualStartupObserver464(),xvfbObserver=actualStartupObserver464()
+  chromiumObserver.step('PORT_FILE');xvfbObserver.step('DISPLAY_READY')
+  const ca=harness.indexOf('  } catch { /* Nothing from an untrusted page/transport exception'),cb=harness.indexOf('\n  finally {',ca),actualCatch=harness.slice(ca,cb)
+  const a=harness.indexOf('  finally {',harness.indexOf('export async function main()')),tail=harness.slice(a,harness.indexOf('\n}\nif(process.argv',a))
+  const helpers=harness.slice(harness.indexOf('function cleanupRemaining('),harness.indexOf('async function stopped('))
+  const outputs=[],budgets=[];let probes=0,stops=0,deleted=0,cleared=0
+  const c={stage:'CHROMIUM',cases:0,runtime:{},operation:'CHROMIUM_PORT',owned:'/INERT_ONLY',display:':1',chromiumStartup:chromiumObserver,xvfbStartup:xvfbObserver,
+   profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),remaining(){if(mode==='expired')throw Error('OUTER_TIMEOUT');return 5000},displayProbe464(display,budget){budgets.push(budget);probes++;return mode==='refused'?'REFUSED':'ACCEPTED'},
+   profileRead:false,cleanupOkay:true,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,sockets:new Set(),active:new Set(),deadline:mode==='expired'?1000:120000,expired:mode==='expired',timer:{},Date:{now:()=>1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},stopped:async()=>{stops++},console:{log(text){outputs.push(JSON.parse(text))}}}
+  vm.createContext(c);vm.runInContext(harness.slice(harness.indexOf('const STAGES ='),harness.indexOf('\nfunction deferred()')).replace('export function','function'),c)
+  const code=await vm.runInContext(helpers+'\nasync function actual(){try{throw Error("STARTUP_FILE_MISSING")'+actualCatch+'\n'+tail+'};actual()',c)
+  return{outputs,code,probes,stops,deleted,cleared,budgets}
+}
+test('actual startup failure entry always emits one bounded receipt with both startup snapshots',async()=>{
+  for(const [mode,stage,probe]of [['available','CHROMIUM','ACCEPTED'],['expired','CLEANUP',undefined],['refused','CHROMIUM','REFUSED']]){
+   const r=await actualStartupFailureEntry464(mode);assert.equal(r.code,1);assert.equal(r.outputs.length,1)
+   const out=r.outputs[0];assert.equal(out.stage,stage);assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.acceptanceOperation,'CHROMIUM_PORT')
+   assert.equal(out.chromiumStartup.step,'PORT_FILE');assert.equal(out.xvfbStartup.step,'DISPLAY_READY');assert.equal(out.profileMarkerMask,19);assert.equal(out.profileMarkerErrorMask,4)
+   assert.equal(out.displayProbe,probe);assert.equal(r.probes,mode==='expired'?0:1);assert.deepEqual(r.budgets,mode==='expired'?[]:[2000])
+   assert.equal(r.stops,2);assert.equal(r.cleared,1);assert.equal(r.deleted,mode==='expired'?0:1);assert.equal(JSON.stringify(out).includes('OUTER_TIMEOUT'),false)
+  }
 })
 
 test('hosted acceptance uses an isolated Ubuntu22 job without changing existing native OS selections or sandbox flags',()=>{
