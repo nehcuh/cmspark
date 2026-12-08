@@ -51,14 +51,14 @@ function xdo(args) { return run("xdotool", args) }
 function spawnLogged(cmd, args, env, logName) {
   ensure(path.join(ROOT, "logs"))
   const log = fs.openSync(path.join(ROOT, "logs", logName), "a")
-  const child = spawn(cmd, args, { cwd: path.join(process.cwd(), "companion"), env, detached: true, stdio: ["ignore", log, log] })
+  const child = spawn(cmd, args, { cwd: path.join(process.cwd(), "companion"), env, stdio: ["ignore", log, log] })
   children.push(child.pid)
   return child
 }
 
 function cleanup() {
   for (const pid of children) {
-    try { process.kill(-pid, "SIGTERM") } catch { try { process.kill(pid, "SIGTERM") } catch { /* already gone */ } }
+    try { process.kill(pid, "SIGTERM") } catch { /* already gone */ }
   }
 }
 process.on("exit", cleanup)
@@ -348,29 +348,25 @@ async function openFromTray() {
   const screen = displaySize()
   const panels = search(["--class", "xfce4-panel"]).map((id) => ({ id, ...geometry(id) }))
   result.panels = panels.map((geo) => ({ y: geo.Y, h: geo.HEIGHT, w: geo.WIDTH }))
-  const bottoms = panels.filter((geo) => geo.Y > screen.h / 2).sort((a, b) => b.Y - a.Y)
   const spots = []
-  for (const geo of bottoms) {
+  for (const geo of panels.filter((item) => item.Y < screen.h / 2)) {
+    const y = Math.round(geo.Y + geo.HEIGHT / 2)
+    for (const dx of [90, 120, 150, 180, 210, 240, 270]) spots.push([geo.X + geo.WIDTH - dx, y])
+  }
+  for (const geo of panels.filter((item) => item.Y > screen.h / 2)) {
     const y = Math.round(geo.Y + geo.HEIGHT / 2)
     const mid = geo.X + geo.WIDTH / 2
     spots.push([mid, y])
-    for (let delta = 22; delta < geo.WIDTH / 2; delta += 22) spots.push([mid - delta, y], [mid + delta, y])
+    for (let delta = 28; delta < 90; delta += 28) spots.push([mid - delta, y], [mid + delta, y])
   }
-  const y = screen.h - 16
-  const mid = screen.w / 2
-  for (let delta = 0; delta <= 160; delta += 22) spots.push([mid - delta, y], [mid + delta, y])
   const seen = new Set()
   for (const [x, spotY] of spots) {
-    const key = Math.round(x / 10) + ":" + Math.round(spotY)
+    const key = Math.round(x / 8) + ":" + Math.round(spotY)
     if (seen.has(key)) continue
     seen.add(key)
-    if (seen.size > 6) break
     xdo(["key", "Escape"])
     await sleep(60)
     await pointerClick(x, spotY, 1)
-    await sleep(450)
-    if (await chooseQuickChat(x, spotY, screen, "pointer")) return
-    await pointerClick(x, spotY, 3)
     await sleep(450)
     if (await chooseQuickChat(x, spotY, screen, "pointer")) return
   }
@@ -446,6 +442,8 @@ async function main() {
     FAKE_LLM_PORT: String(LLM_PORT),
   }
   delete env.DEEPSEEK_API_KEY
+  delete env.INVOCATION_ID
+  delete env.JOURNAL_STREAM
   fs.writeFileSync(path.join(ROOT, "mode.txt"), "hold")
   fs.writeFileSync(path.join(ROOT, "hold-match.txt"), "")
   fs.writeFileSync(path.join(DATA, "config.json"), JSON.stringify({
@@ -468,7 +466,14 @@ async function main() {
   await waitFor("companion", () => portOpen(PORT), 20000)
   spawnLogged(process.execPath, ["dist/index.js", "tray"], env, "tray.log")
   await waitFor("panel", async () => search(["--class", "xfce4-panel"]).length > 0, 10000)
-  await sleep(4000)
+  await waitFor("tray-up", async () => {
+    try {
+      const text = fs.readFileSync(path.join(ROOT, "logs", "tray.log"), "utf8")
+      if (text.includes("menu bar stopped")) return null
+      return text.includes("Started with systray2 backend") ? text : null
+    } catch { return null }
+  }, 20000)
+  await sleep(2500)
   await openFromTray()
   await waitFor("chrome", async () => search(["--name", "CMspark 快速对话"]).length > 0, 20000)
   await waitFor("cdp", async () => attach(), 15000)
