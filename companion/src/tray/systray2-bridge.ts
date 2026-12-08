@@ -5,6 +5,9 @@
 
 import * as path from "path"
 import * as fs from "fs"
+import * as os from "os"
+import { execFile } from "node:child_process"
+import { resolvePowerShellExe, resolveWinScript } from "../host-use/win/powershell"
 
 import {
   UnifiedTray,
@@ -172,7 +175,20 @@ export class SysTray2Adapter implements UnifiedTray {
       const mapped = this.seqMap[seqId]
       console.log("[systray2] Mapped action:", mapped?.type)
       if (mapped && this.actionCallback) {
-        this.actionCallback(mapped)
+        if (process.platform === "win32" && mapped.type === "summoner" && instance.process?.pid) {
+          const tray = instance.process
+          // On Windows Node 22's uv_uptime uses GetTickCount64, the clock used by GetLastInputInfo.
+          const selectionTick = Math.round(os.uptime() * 1000)
+          this.actionCallback({ ...mapped, onQuickChatWindowSpawned: (browserPid, executable) => {
+            if (this.systray !== instance || tray.exitCode !== null || tray.signalCode !== null) return
+            execFile(resolvePowerShellExe(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+              "-File", resolveWinScript("quick-chat-foreground.ps1"), String(tray.pid), String(browserPid),
+              executable, String(selectionTick), String(Date.now())], { windowsHide: true, timeout: 10_000 },
+            error => { if (error) console.warn("[systray2] Quick-chat foreground handoff unavailable") })
+          } })
+        } else {
+          this.actionCallback(mapped)
+        }
       }
       if (mapped?.type === "quit") {
         this.shuttingDown = true

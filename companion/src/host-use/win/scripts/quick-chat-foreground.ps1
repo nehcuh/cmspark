@@ -1,0 +1,98 @@
+param(
+  [Parameter(Mandatory)][int]$TrayPid,
+  [Parameter(Mandatory)][int]$BrowserPid,
+  [Parameter(Mandatory)][string]$BrowserExe,
+  [Parameter(Mandatory)][UInt64]$SelectionTick,
+  [Parameter(Mandatory)][long]$SpawnedAtMs
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class QuickChatForeground {
+    delegate bool EnumProc(IntPtr hwnd, IntPtr data);
+    [StructLayout(LayoutKind.Sequential)]
+    struct LastInput { public uint size, tick; }
+    [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput input);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint mode);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr data);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint source, uint target, bool attach);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+
+    static bool SelectionCurrent(ulong selected) {
+        var input = new LastInput { size = (uint)Marshal.SizeOf(typeof(LastInput)) };
+        ulong now = GetTickCount64();
+        if (now < selected || now - selected > 10000 || !GetLastInputInfo(ref input)) return false;
+        // LASTINPUTINFO uses the low 32 bits of the same uptime clock.
+        return now - selected <= unchecked((uint)now - input.tick);
+    }
+    static bool OwnedWindow(IntPtr hwnd, int owner, string className) {
+        uint actual;
+        if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out actual) == 0 || actual != owner) return false;
+        var text = new StringBuilder(64);
+        return GetClassName(hwnd, text, text.Capacity) > 0 && text.ToString() == className;
+    }
+    static bool QuickChat(IntPtr hwnd, int pid) {
+        if (!OwnedWindow(hwnd, pid, "Chrome_WidgetWin_1") || !IsWindowVisible(hwnd) ||
+            GetAncestor(hwnd, 3 /* GA_ROOTOWNER */) != hwnd) return false;
+        var text = new StringBuilder(128);
+        return GetWindowText(hwnd, text, text.Capacity) > 0 && text.ToString() == "CMspark \u5feb\u901f\u5bf9\u8bdd";
+    }
+    static IntPtr ReadyWindow(int pid) {
+        IntPtr found = IntPtr.Zero;
+        bool complete = EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
+            if (!QuickChat(hwnd, pid)) return true;
+            if (found != IntPtr.Zero) return false;
+            found = hwnd;
+            return true;
+        }, IntPtr.Zero);
+        return complete ? found : IntPtr.Zero;
+    }
+    public static void Handoff(Process tray, Process browser, string exe, ulong selected, long spawnedAt) {
+        // Hold process handles during discovery and reject a PID reused before the helper started.
+        if (tray.Handle == IntPtr.Zero || browser.Handle == IntPtr.Zero || tray.Id == browser.Id) return;
+        var cutoff = DateTimeOffset.FromUnixTimeMilliseconds(spawnedAt + 1).UtcDateTime;
+        if (tray.StartTime.ToUniversalTime() >= cutoff || browser.StartTime.ToUniversalTime() >= cutoff ||
+            !String.Equals(browser.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) return;
+        IntPtr source = GetForegroundWindow();
+        if (!OwnedWindow(source, tray.Id, "SystrayClass") || IsWindowVisible(source)) return;
+        while (!tray.HasExited && !browser.HasExited && SelectionCurrent(selected) && GetForegroundWindow() == source) {
+            IntPtr target = ReadyWindow(browser.Id);
+            if (target == IntPtr.Zero) { Thread.Sleep(25); continue; }
+            uint owner;
+            uint trayThread = GetWindowThreadProcessId(source, out owner);
+            uint helperThread = GetCurrentThreadId();
+            // Share only the menu owner's input queue, while it still holds this selection's foreground.
+            if (owner != tray.Id || trayThread == 0 || GetForegroundWindow() != source ||
+                !SelectionCurrent(selected) || !AttachThreadInput(helperThread, trayThread, true)) return;
+            try {
+                if (GetForegroundWindow() == source && QuickChat(target, browser.Id) && SelectionCurrent(selected))
+                    SetForegroundWindow(target);
+            } finally {
+                AttachThreadInput(helperThread, trayThread, false);
+            }
+            return;
+        }
+    }
+}
+'@
+$tray = $browser = $null
+try {
+  $tray = [Diagnostics.Process]::GetProcessById($TrayPid)
+  $browser = [Diagnostics.Process]::GetProcessById($BrowserPid)
+  [QuickChatForeground]::Handoff($tray, $browser, $BrowserExe, $SelectionTick, $SpawnedAtMs)
+} finally {
+  if ($browser) { $browser.Dispose() }
+  if ($tray) { $tray.Dispose() }
+}
