@@ -1,5 +1,5 @@
 ﻿param(
-  [Parameter(Mandatory)][ValidateSet('open','measure','quit','close','screenshot')][string]$Action,
+  [Parameter(Mandatory)][ValidateSet('open','measure','quit','close','screenshot','process')][string]$Action,
   [ValidateSet('left','right')][string]$Gesture = 'left',
   [string]$Profile = '',
   [string]$ExcludeProfile = '',
@@ -528,6 +528,12 @@ function Quick-Window {
 try {
   if ($Action -eq 'screenshot') {
     Capture-Desktop $OutputFile
+  } elseif ($Action -eq 'process') {
+    if ($OwnerPid -le 0) { throw 'A browser process ID is required.' }
+    $rows = @([QuickChat917Native]::WindowCensus($null) | Where-Object { $_.ProcessId -eq $OwnerPid } | ForEach-Object {
+      [pscustomobject]@{ title = $_.Text; pid = $_.ProcessId; className = $_.ClassName; visible = $_.Visible; bounds = $_.Bounds }
+    })
+    ConvertTo-Json -InputObject $rows -Depth 4 -Compress
   } elseif ($Action -eq 'measure') {
     $result = Poll { Quick-Window } 'an owned quick-chat browser window'
     $result | ConvertTo-Json -Compress

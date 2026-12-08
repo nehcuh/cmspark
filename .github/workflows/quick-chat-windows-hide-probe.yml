@@ -1,0 +1,33 @@
+name: Quick Chat Windows windowsHide probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-hide-probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: companion/package-lock.json
+      - name: Install companion dependencies
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          cd companion
+          npm ci
+      - name: Build companion
+        run: npm --prefix companion run build
+      - name: Compile acceptance tests
+        run: npx tsc -p companion/tsconfig.test.json
+      - name: Compare real windowsHide values with a fictitious loopback page
+        env:
+          CMSPARK_QUICK_CHAT_WINDOWS_917_PROBE: '1'
+        run: node companion/scripts/run-tests.mjs .test-dist/tests/windows-hide-probe-917.test.js
