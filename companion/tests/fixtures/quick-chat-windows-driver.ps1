@@ -1,9 +1,11 @@
 ﻿param(
   [Parameter(Mandatory)][ValidateSet('open','measure','quit','close','screenshot')][string]$Action,
+  [ValidateSet('left','right')][string]$Gesture = 'left',
   [string]$Profile = '',
   [string]$ExcludeProfile = '',
   [int]$TrayPid = 0,
-  [string]$OutputFile = ''
+  [string]$OutputFile = '',
+  [string]$EventLog = ''
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -14,26 +16,52 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class QuickChat917Native {
+  [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
   [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct IconIdentifier {
     public int Size; public IntPtr Window; public int Id; public Guid Guid;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct CursorInfo {
+    public int Size,Flags; public IntPtr Cursor; public Point Position;
+  }
+  public sealed class WindowRow {
+    public IntPtr Handle; public uint ProcessId; public string ClassName; public bool Visible;
   }
   [UnmanagedFunctionPointer(CallingConvention.StdCall)] public delegate bool EnumWindowsCallback(IntPtr window, IntPtr parameter);
   [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref IconIdentifier identifier, out Rect rect);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int maximum);
-  public static IntPtr[] OwnedTrayWindows(uint owner) {
-    var windows = new List<IntPtr>();
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo info);
+  [DllImport("user32.dll")] static extern bool DrawIcon(IntPtr dc, int x, int y, IntPtr cursor);
+  public static WindowRow[] WindowCensus(string className) {
+    var rows = new List<WindowRow>();
     EnumWindows((window, parameter) => {
-      uint pid; GetWindowThreadProcessId(window, out pid);
       var name = new StringBuilder(64);
-      if (pid == owner && GetClassName(window, name, name.Capacity) > 0 && name.ToString() == "SystrayClass") windows.Add(window);
+      if (GetClassName(window, name, name.Capacity) == 0) return true;
+      if (className != null && name.ToString() != className) return true;
+      uint pid; GetWindowThreadProcessId(window, out pid);
+      rows.Add(new WindowRow { Handle=window, ProcessId=pid, ClassName=name.ToString(), Visible=IsWindowVisible(window) });
       return true;
     }, IntPtr.Zero);
+    return rows.ToArray();
+  }
+  public static IntPtr[] OwnedTrayWindows(uint owner) {
+    var windows = new List<IntPtr>();
+    foreach (var row in WindowCensus("SystrayClass")) if (row.ProcessId == owner) windows.Add(row.Handle);
     return windows.ToArray();
   }
+  public static IntPtr HitRoot(int x, int y) { return GetAncestor(WindowFromPoint(new Point { X=x, Y=y }), 2); }
+  public static uint OwnerPid(IntPtr window) { uint pid; GetWindowThreadProcessId(window, out pid); return pid; }
+  public static string ClassOf(IntPtr window) { var name = new StringBuilder(64); GetClassName(window, name, name.Capacity); return name.ToString(); }
+  public static Point CursorPosition() { Point point; if(!GetCursorPos(out point)) throw new InvalidOperationException("GetCursorPos failed"); return point; }
+  public static bool ReadCursor(ref CursorInfo info) { return GetCursorInfo(ref info); }
+  public static bool PaintCursor(IntPtr dc, int x, int y, IntPtr cursor) { return DrawIcon(dc, x, y, cursor); }
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -45,7 +73,22 @@ try { $acquired = $lease.WaitOne(0) } catch [Threading.AbandonedMutexException] 
 if (-not $acquired) { throw 'Another quick chat acceptance is using the desktop.' }
 $script:foreground = [IntPtr]::Zero
 $script:quickWindow = $null
+$script:nativePid = 0
+$script:nativeWindow = [IntPtr]::Zero
+$script:iconRectText = ''
+$script:menuCandidates = @()
+$script:events = [Collections.Generic.List[object]]::new()
+$script:lastIdentityKey = ''
+$script:lastMenuJson = ''
 
+function Record-Event([string]$Kind, [hashtable]$Fields = @{}) {
+  $entry = [ordered]@{ kind = $Kind; at = [DateTime]::UtcNow.ToString('o'); pid = $script:nativePid; hwnd = $script:nativeWindow.ToInt64() }
+  foreach ($key in $Fields.Keys) { $entry[$key] = $Fields[$key] }
+  $script:events.Add([pscustomobject]$entry)
+  if ($EventLog) {
+    [IO.File]::AppendAllText($EventLog, ([pscustomobject]$entry | ConvertTo-Json -Depth 6 -Compress) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+  }
+}
 function Poll([scriptblock]$Probe, [string]$Stage) {
   $stop = [Diagnostics.Stopwatch]::StartNew()
   do {
@@ -55,6 +98,161 @@ function Poll([scriptblock]$Probe, [string]$Stage) {
   } while ($stop.ElapsedMilliseconds -lt 15000)
   throw "Quick chat did not reach $Stage"
 }
+function Capture-Desktop([string]$Path) {
+  if (-not $Path) { return }
+  Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+  $bounds = [Windows.Forms.SystemInformation]::VirtualScreen
+  $bitmap = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+  $graphics = [Drawing.Graphics]::FromImage($bitmap)
+  $dc = [IntPtr]::Zero
+  try {
+    $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size, [Drawing.CopyPixelOperation]::SourceCopy)
+    $cursor = [QuickChat917Native+CursorInfo]::new()
+    $cursor.Size = [Runtime.InteropServices.Marshal]::SizeOf([type][QuickChat917Native+CursorInfo])
+    if ([QuickChat917Native]::ReadCursor([ref]$cursor) -and ($cursor.Flags -band 1) -ne 0) {
+      $dc = $graphics.GetHdc()
+      $null = [QuickChat917Native]::PaintCursor($dc, $cursor.Position.X - $bounds.Left, $cursor.Position.Y - $bounds.Top, $cursor.Cursor)
+    }
+    $bitmap.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
+  } finally {
+    if ($dc -ne [IntPtr]::Zero) { $graphics.ReleaseHdc($dc) }
+    $graphics.Dispose()
+    $bitmap.Dispose()
+  }
+}
+function Send-Mouse([bool]$Right, [bool]$Down) {
+  $flag = if ($Right -and $Down) { 0x08 } elseif ($Right) { 0x10 } elseif ($Down) { 0x02 } else { 0x04 }
+  [QuickChat917Native]::mouse_event($flag, 0, 0, 0, [UIntPtr]::Zero)
+  $cursor = [QuickChat917Native]::CursorPosition()
+  Record-Event 'mouse' @{ button = if ($Right) { 'right' } else { 'left' }; phase = if ($Down) { 'down' } else { 'up' }; flag = $flag; hex = ('0x{0:X2}' -f $flag); x = $cursor.X; y = $cursor.Y }
+}
+function Send-Click([int]$X, [int]$Y, [bool]$Right) {
+  if (-not [QuickChat917Native]::SetCursorPos($X, $Y)) { throw 'Could not position the pointer over the owned control.' }
+  Record-Event 'pointer' @{ x = $X; y = $Y }
+  Send-Mouse $Right $true
+  Send-Mouse $Right $false
+}
+function Click-At($Element, [bool]$Right) {
+  $bounds = $Element.Current.BoundingRectangle
+  if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { throw 'Notification-area bounds are unavailable.' }
+  Send-Click ([int]($bounds.Left + $bounds.Width / 2)) ([int]($bounds.Top + $bounds.Height / 2)) $Right
+}
+function Native-Identity {
+  $native = @(Get-CimInstance Win32_Process -Filter "Name='tray_windows_release.exe'" | Where-Object { $_.ParentProcessId -eq $TrayPid })
+  if ($native.Count -ne 1) { return [pscustomobject]@{ ready = $false; reason = "native-process-count=$($native.Count)"; pid = 0; hwnd = [IntPtr]::Zero } }
+  $nativeProcessId = [int]$native[0].ProcessId
+  $windows = @([QuickChat917Native]::OwnedTrayWindows([uint32]$nativeProcessId))
+  if ($windows.Count -ne 1) { return [pscustomobject]@{ ready = $false; reason = "systray-window-count=$($windows.Count)"; pid = $nativeProcessId; hwnd = [IntPtr]::Zero } }
+  return [pscustomobject]@{ ready = $true; reason = ''; pid = $nativeProcessId; hwnd = $windows[0] }
+}
+function Wait-StableIdentity {
+  $since = [DateTime]::MinValue
+  return Poll {
+    $identity = Native-Identity
+    if (-not $identity.ready) {
+      $since = [DateTime]::MinValue
+      if ($script:lastIdentityKey -ne $identity.reason) { Record-Event 'identity-unstable' @{ reason = $identity.reason }
+        $script:lastIdentityKey = $identity.reason }
+      return $false
+    }
+    $key = "$($identity.pid):$($identity.hwnd.ToInt64())"
+    if ($script:lastIdentityKey -ne $key) {
+      $script:lastIdentityKey = $key
+      $since = [DateTime]::UtcNow
+      Record-Event 'identity' @{ nativePid = $identity.pid; nativeHwnd = $identity.hwnd.ToInt64() }
+    }
+    if (([DateTime]::UtcNow - $since).TotalSeconds -lt 2) { return $false }
+    $script:nativePid = $identity.pid
+    $script:nativeWindow = $identity.hwnd
+    Record-Event 'identity-stable' @{ seconds = 2 }
+    return $identity
+  } 'a stable tray identity for two seconds'
+}
+function Icon-Probe($Identity) {
+  if (-not $Identity.ready) { return [pscustomobject]@{ visible = $false; reason = $Identity.reason; rect = ''; hitPid = 0; hitClass = ''; hitName = '' } }
+  $identifier = [QuickChat917Native+IconIdentifier]::new()
+  $identifier.Size = [Runtime.InteropServices.Marshal]::SizeOf([type][QuickChat917Native+IconIdentifier])
+  $identifier.Window = $Identity.hwnd
+  $identifier.Id = 100
+  $identifier.Guid = [Guid]::Empty
+  $rect = [QuickChat917Native+Rect]::new()
+  $result = [QuickChat917Native]::Shell_NotifyIconGetRect([ref]$identifier, [ref]$rect)
+  if ($result -ne 0) { return [pscustomobject]@{ visible = $false; reason = ('0x{0:X8}' -f $result); rect = ''; hitPid = 0; hitClass = ''; hitName = '' } }
+  if ($rect.Right -le $rect.Left -or $rect.Bottom -le $rect.Top) { return [pscustomobject]@{ visible = $false; reason = 'empty-rect'; rect = ''; hitPid = 0; hitClass = ''; hitName = '' } }
+  $x = [int](($rect.Left + $rect.Right) / 2)
+  $y = [int](($rect.Top + $rect.Bottom) / 2)
+  $hit = [QuickChat917Native]::HitRoot($x, $y)
+  $hitPid = if ($hit -eq [IntPtr]::Zero) { 0 } else { [QuickChat917Native]::OwnerPid($hit) }
+  $class = if ($hit -eq [IntPtr]::Zero) { '' } else { [QuickChat917Native]::ClassOf($hit) }
+  $process = if ($hitPid) { Get-Process -Id $hitPid -ErrorAction SilentlyContinue } else { $null }
+  $name = ''
+  $offscreen = $false
+  if ($hit -ne [IntPtr]::Zero) {
+    try {
+      $element = [Windows.Automation.AutomationElement]::FromHandle($hit)
+      $name = $element.Current.Name
+      $offscreen = $element.Current.IsOffscreen
+    } catch { $name = '' }
+  }
+  $visible = $hit -ne [IntPtr]::Zero -and [QuickChat917Native]::IsWindowVisible($hit) -and -not $offscreen -and $process -and $process.ProcessName -ceq 'explorer'
+  return [pscustomobject]@{
+    visible = [bool]$visible; reason = if ($visible) { '' } else { 'icon-not-under-explorer-hit' }
+    rect = "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)"; x = $x; y = $y
+    hitPid = $hitPid; hitClass = $class; hitName = $name
+  }
+}
+function Menu-Census {
+  $rows = @([QuickChat917Native]::WindowCensus('#32768')) + @([QuickChat917Native]::WindowCensus('SystrayClass'))
+  $result = @()
+  foreach ($row in $rows) {
+    $items = @()
+    $uiError = ''
+    if ($row.ClassName -ceq '#32768') {
+      try {
+        $elements = [Windows.Automation.AutomationElement]::FromHandle($row.Handle).FindAll(
+          [Windows.Automation.TreeScope]::Descendants,
+          [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::MenuItem)
+        )
+        $items = @($elements | Where-Object { -not $_.Current.IsOffscreen -and $_.Current.IsEnabled } | ForEach-Object { $_.Current.Name })
+      } catch { $uiError = 'UIA_UNAVAILABLE' }
+    }
+    $result += [pscustomobject]@{
+      handle = $row.Handle.ToInt64(); pid = $row.ProcessId; className = $row.ClassName; visible = $row.Visible
+      owned = $row.ProcessId -eq $script:nativePid; items = $items; uiError = $uiError
+    }
+  }
+  $script:menuCandidates = $result
+  $json = ConvertTo-Json -InputObject $result -Depth 5 -Compress
+  if ($script:lastMenuJson -ne $json) { Record-Event 'menus' @{ candidates = $result; count = $result.Count }
+    $script:lastMenuJson = $json }
+  return $result
+}
+function Menu-Item([string]$Name) {
+  try {
+    $found = Poll {
+      foreach ($candidate in (Menu-Census)) {
+        if ($candidate.className -cne '#32768' -or -not $candidate.owned -or -not $candidate.visible) { continue }
+        $matches = @($candidate.items | Where-Object { $_ -ceq $Name })
+        if ($matches.Count -ne 1) { continue }
+        if ($Name -ceq '快速对话' -and ($candidate.items.Count -eq 0 -or $candidate.items[0] -cne $Name)) { continue }
+        $condition = [Windows.Automation.AndCondition]::new(
+          [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::MenuItem),
+          [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Name)
+        )
+        $item = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$candidate.handle).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+        if ($item -and -not $item.Current.IsOffscreen -and $item.Current.IsEnabled) {
+          Record-Event 'menu-target' @{ name = $Name; handle = $candidate.handle; items = $candidate.items }
+          return [pscustomobject]@{ element = $item; candidate = $candidate }
+        }
+      }
+      return $false
+    } "the $Name menu item"
+    return $found
+  } catch {
+    Record-Event 'menu-timeout' @{ name = $Name; candidates = $script:menuCandidates }
+    throw "Native menu lookup failed for $Name; iconRect=$script:iconRectText; $($_.Exception.Message)"
+  }
+}
 function Invoke-Control($Element) {
   $pattern = $Element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
   if ($pattern) { $pattern.Invoke(); return }
@@ -62,65 +260,42 @@ function Invoke-Control($Element) {
   if ($legacy) { $legacy.DoDefaultAction(); return }
   throw 'The owned notification-area control is not invocable.'
 }
-function Click-At($Element, [bool]$Right) {
-  $bounds = $Element.Current.BoundingRectangle
-  if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { throw 'Notification-area bounds are unavailable.' }
-  if (-not [QuickChat917Native]::SetCursorPos([int]($bounds.Left + $bounds.Width / 2), [int]($bounds.Top + $bounds.Height / 2))) { throw 'Could not position the pointer over the owned tray icon.' }
-  $down = if ($Right) { 0x10 } else { 0x02 }
-  $up = if ($Right) { 0x20 } else { 0x04 }
-  [QuickChat917Native]::mouse_event($down, 0, 0, 0, [UIntPtr]::Zero)
-  [QuickChat917Native]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
-}
 function Open-Tray {
   if ($TrayPid -le 0) { throw 'The owned tray process ID is required.' }
-  $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
-  if ($taskbar -ne [IntPtr]::Zero) {
+  $null = Wait-StableIdentity
+  $probe = Icon-Probe (Native-Identity)
+  Record-Event 'icon-probe' @{ probe = $probe }
+  if (-not $probe.visible) {
+    $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
+    if ($taskbar -eq [IntPtr]::Zero) { throw 'The Windows taskbar is unavailable.' }
     $condition = [Windows.Automation.AndCondition]::new(
       [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button),
       [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Show Hidden Icons')
     )
     $overflow = [Windows.Automation.AutomationElement]::FromHandle($taskbar).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-    if ($overflow) { Click-At $overflow $false }
+    if (-not $overflow) { throw 'The notification overflow control is unavailable.' }
+    Record-Event 'overflow-required' @{ visible = $probe.visible }
+    Click-At $overflow $false
+    $null = Poll {
+      $candidate = Icon-Probe (Native-Identity)
+      if ($candidate.visible) { return $candidate }
+      return $false
+    } 'a visible owned notification icon'
   }
-  $native = @(Get-CimInstance Win32_Process -Filter "Name='tray_windows_release.exe'" | Where-Object { $_.ParentProcessId -eq $TrayPid })
-  if ($native.Count -ne 1) { throw "Expected one owned systray2 process; actual=$($native.Count)" }
-  $windows = @([QuickChat917Native]::OwnedTrayWindows([uint32]$native[0].ProcessId))
-  if ($windows.Count -ne 1) { throw "Expected one owned SystrayClass window; actual=$($windows.Count)" }
-  $identifier = [QuickChat917Native+IconIdentifier]::new()
-  $identifier.Size = [Runtime.InteropServices.Marshal]::SizeOf([type][QuickChat917Native+IconIdentifier])
-  $identifier.Window = $windows[0]
-  $identifier.Id = 100
-  $identifier.Guid = [Guid]::Empty
-  $rect = [QuickChat917Native+Rect]::new()
-  $result = [QuickChat917Native]::Shell_NotifyIconGetRect([ref]$identifier, [ref]$rect)
-  if ($result -ne 0) { throw ('Shell_NotifyIconGetRect returned 0x{0:X8}' -f $result) }
-  if (-not [QuickChat917Native]::IsWindow($windows[0])) { throw 'The owned tray window changed before the icon click.' }
-  if ($rect.Right -le $rect.Left -or $rect.Bottom -le $rect.Top) { throw 'The owned notification icon rectangle is empty.' }
-  $script:iconRectText = "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)"
-  if (-not [QuickChat917Native]::SetCursorPos([int](($rect.Left + $rect.Right) / 2), [int](($rect.Top + $rect.Bottom) / 2))) { throw 'Could not position the pointer over the owned tray icon.' }
-  [QuickChat917Native]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero)
-  [QuickChat917Native]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero)
-}
-function Menu-Item([string]$Name) {
-  try { return Poll {
-    $handle = [QuickChat917Native]::FindWindow('#32768', $null)
-    if ($handle -eq [IntPtr]::Zero) { return $null }
-    $items = [Windows.Automation.AutomationElement]::FromHandle($handle).FindAll(
-      [Windows.Automation.TreeScope]::Descendants,
-      [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::MenuItem)
-    )
-    $visible = @($items | Where-Object { -not $_.Current.IsOffscreen -and $_.Current.IsEnabled })
-    $script:menuItemCount = $visible.Count
-    $script:firstMenuName = if ($visible.Count -gt 0) { $visible[0].Current.Name } else { '' }
-    if ($Name -ceq '快速对话') {
-      if ($visible.Count -gt 0 -and $visible[0].Current.Name -ceq $Name) { $visible[0] }
-    } else {
-      $matches = @($visible | Where-Object { $_.Current.Name -ceq $Name })
-      if ($matches.Count -eq 1) { $matches[0] }
-    }
-  } "the $Name menu item" } catch {
-    throw "Native menu lookup failed for $Name; iconRect=$script:iconRectText menuCount=$script:menuItemCount first=$script:firstMenuName; $($_.Exception.Message)"
+  $stable = Wait-StableIdentity
+  $probe = Icon-Probe $stable
+  if (-not $probe.visible) { Record-Event 'icon-not-visible' @{ probe = $probe }
+    throw 'The owned icon is not visible after tray stabilization.' }
+  $before = Native-Identity
+  if (-not $before.ready -or $before.pid -ne $stable.pid -or $before.hwnd -ne $stable.hwnd) {
+    Record-Event 'identity-changed-before-click' @{ before = $before; stable = $stable }
+    throw 'The owned tray identity changed before the click.'
   }
+  $script:iconRectText = $probe.rect
+  Record-Event 'icon-click' @{ gesture = $Gesture; rect = $probe.rect; hitPid = $probe.hitPid; hitClass = $probe.hitClass; hitName = $probe.hitName }
+  Send-Click $probe.x $probe.y ($Gesture -eq 'right')
+  Capture-Desktop $OutputFile
+  Record-Event 'immediate' @{ file = [IO.Path]::GetFileName($OutputFile); candidates = (Menu-Census) }
 }
 function Quick-Window {
   $expected = if ($Profile) { @{} } else { $null }
@@ -175,18 +350,7 @@ function Quick-Window {
 
 try {
   if ($Action -eq 'screenshot') {
-    if (-not $OutputFile) { throw 'A screenshot output path is required.' }
-    Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-    $bounds = [Windows.Forms.SystemInformation]::VirtualScreen
-    $bitmap = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
-    $graphics = [Drawing.Graphics]::FromImage($bitmap)
-    try {
-      $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size, [Drawing.CopyPixelOperation]::SourceCopy)
-      $bitmap.Save($OutputFile, [Drawing.Imaging.ImageFormat]::Png)
-    } finally {
-      $graphics.Dispose()
-      $bitmap.Dispose()
-    }
+    Capture-Desktop $OutputFile
   } elseif ($Action -eq 'measure') {
     $result = Poll { Quick-Window } 'an owned quick-chat browser window'
     $result | ConvertTo-Json -Compress
@@ -197,9 +361,12 @@ try {
     Open-Tray
     $name = if ($Action -eq 'open') { '快速对话' } else { '退出（停止服务）' }
     $item = Menu-Item $name
-    $actual = $item.Current.Name
-    Invoke-Control $item
-    [pscustomobject]@{ menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; gesture = 'left-up' } | ConvertTo-Json -Compress
+    $actual = $item.element.Current.Name
+    Invoke-Control $item.element
+    [pscustomobject]@{
+      menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; gesture = $Gesture
+      events = @($script:events); menuCandidates = @($script:menuCandidates)
+    } | ConvertTo-Json -Depth 6 -Compress
   }
 } finally {
   $lease.ReleaseMutex()

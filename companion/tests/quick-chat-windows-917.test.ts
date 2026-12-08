@@ -7,7 +7,8 @@ import test from 'node:test'
 import { promisify } from 'node:util'
 import WebSocket from 'ws'
 
-const enabled = process.platform === 'win32' && process.env.CMSPARK_QUICK_CHAT_WINDOWS_917 === '1'
+const gesture = process.env.CMSPARK_QUICK_CHAT_GESTURE
+const enabled = process.platform === 'win32' && process.env.CMSPARK_QUICK_CHAT_WINDOWS_917 === '1' && (gesture === 'left' || gesture === 'right')
 const execFileAsync = promisify(execFile)
 
 class Cdp {
@@ -91,7 +92,7 @@ async function waitFor<T>(probe: () => Promise<T | false> | T | false, timeoutMs
   }
 }
 
-test('Windows tray quick chat opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary', {
+test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary`, {
   skip: !enabled,
   timeout: 180_000,
 }, async t => {
@@ -101,7 +102,7 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
   const profile = path.join(data, 'overlay-chrome')
   const trace = path.join(root, 'launches.json')
   const trayLog = path.join(root, 'tray.log')
-  const screenshot = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'cmspark-quick-chat-917-' + process.pid + '.png')
+  let driverSequence = 0
   const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
   let stage = 'CONFIG'
   let tray: ChildProcess | undefined
@@ -111,11 +112,13 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
   let trayOutput = ''
 
   const driver = async (action: 'open' | 'measure' | 'quit' | 'close' | 'screenshot', isolatedProfile = true) => {
+    const sequence = ++driverSequence
+    const base = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `cmspark-quick-chat-917-${process.pid}-${sequence}-${action}-${gesture}`)
     const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
-      '-File', path.resolve('tests/fixtures/quick-chat-windows-driver.ps1'), '-Action', action]
-    if (action === 'screenshot') args.push('-OutputFile', screenshot)
-    else if (isolatedProfile) args.push('-Profile', profile)
-    else args.push('-ExcludeProfile', profile)
+      '-File', path.resolve('tests/fixtures/quick-chat-windows-driver.ps1'), '-Action', action,
+      '-Gesture', gesture!, '-OutputFile', base + (action === 'screenshot' ? '.png' : '-immediate.png'), '-EventLog', base + '.jsonl']
+    if (action !== 'screenshot' && isolatedProfile) args.push('-Profile', profile)
+    else if (action !== 'screenshot') args.push('-ExcludeProfile', profile)
     if (action === 'open' || action === 'quit') {
       if (!tray?.pid) throw new Error('TRAY_PID_REQUIRED')
       args.push('-TrayPid', String(tray.pid))
@@ -211,7 +214,15 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
       await driver('screenshot').catch(snapshotError => console.error('SCREENSHOT_FAILURE', snapshotError))
       throw error
     }
+    console.log('TRAY_MENU_917', gesture, JSON.stringify(menu))
     assert.equal(menu.menuItem, '快速对话')
+    assert.equal(menu.gesture, gesture)
+    const rect = menu.iconRect.split(',').map(Number)
+    const x = Math.trunc((rect[0] + rect[2]) / 2)
+    const y = Math.trunc((rect[1] + rect[3]) / 2)
+    const mouse = menu.events.filter((event: any) => event.kind === 'mouse' && event.x === x && event.y === y)
+    assert.deepEqual(mouse.map((event: any) => event.flag), gesture === 'left' ? [0x02, 0x04] : [0x08, 0x10])
+    assert.equal(menu.menuCandidates.some((candidate: any) => candidate.owned && candidate.items[0] === '快速对话'), true)
     const launches = () => JSON.parse(fs.readFileSync(trace, 'utf8')) as any[]
     await waitFor(() => launches().length === 1)
     assert.equal(launches()[0].kind, 'app-window')
@@ -288,7 +299,7 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
       exit(tray).then(result => { throw new Error('fallback tray exited before Companion became ready: ' + JSON.stringify(result)) }),
     ])
     await waitFor(trayReady)
-    await driver('open')
+    console.log('TRAY_MENU_917', gesture, 'fallback', JSON.stringify(await driver('open')))
     await waitFor(() => launches().length === 1)
     assert.deepEqual(launches()[0], {
       kind: 'browser-tab', executable: 'rundll32.exe',

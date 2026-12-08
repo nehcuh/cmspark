@@ -11,6 +11,11 @@ permissions:
 
 jobs:
   quick-chat-windows:
+    name: quick-chat-windows (${{ matrix.gesture }})
+    strategy:
+      fail-fast: false
+      matrix:
+        gesture: [left, right]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -38,12 +43,15 @@ jobs:
       - name: Real tray, quick-chat window and controlled system-browser fallback
         env:
           CMSPARK_QUICK_CHAT_WINDOWS_917: '1'
+          CMSPARK_QUICK_CHAT_GESTURE: ${{ matrix.gesture }}
         run: node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js
-      - name: Preserve the isolated desktop when the real entry fails
-        if: failure()
+      - name: Preserve isolated input events and desktop evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: quick-chat-windows-${{ github.sha }}
-          path: ${{ runner.temp }}\cmspark-quick-chat-917-*.png
+          name: quick-chat-windows-${{ matrix.gesture }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}\cmspark-quick-chat-917-*.png
+            ${{ runner.temp }}\cmspark-quick-chat-917-*.jsonl
           if-no-files-found: ignore
           retention-days: 3
