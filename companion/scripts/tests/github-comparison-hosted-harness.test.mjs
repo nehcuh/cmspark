@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { EventEmitter, once } from 'node:events'
 import { BASE, HEAD, PAGE, BOUNDS, preflight, childEnvironment, chromeArgs, compareProduced, profileMarkers464, displayProbe464, receipt } from '../../../chrome-extension/scripts/accept-github-comparison-hosted.mjs'
+import { PIN, SOURCE_PIN_SHA256 } from '../../../chrome-extension/scripts/cft-linux-supplier-732.mjs'
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../..')
 const harness=fs.readFileSync(path.join(repo,'chrome-extension/scripts/accept-github-comparison-hosted.mjs'),'utf8')
 const worker=fs.readFileSync(path.join(repo,'chrome-extension/scripts/fixtures/github-comparison-hosted-worker.ts'),'utf8')
@@ -22,6 +23,22 @@ test('actual main body refuses nonhosted context before any spawn/config/owned o
   vm.createContext(context);vm.runInContext(body.replace('export async function','async function'),context)
   assert.equal(await context.main(),1);assert.equal(spawned,0)
   assert.equal(printed.stage,'PREFLIGHT');assert.equal(printed.browserAcceptance,'NOT_PASSED')
+})
+test('actual entry supplies the fixed browser before imports and starts no business timer on refusal',async()=>{
+  const body=harness.slice(harness.indexOf('async function stopped('),harness.indexOf("if(process.argv[1]"))
+  const calls=[];let printed
+  const context={process:{env:{},platform:'linux',arch:'x64',versions:{node:'22.23.4'}},BOUNDS,path,Date,receipt,clearTimeout,
+    childEnvironment(){calls.push('environment');return{HOME:'/owned/case/home',TMPDIR:'/owned/case/tmp',XDG_CONFIG_HOME:'/owned/case/config',XDG_CACHE_HOME:'/owned/case/cache',CMSPARK_DATA_DIR:'/owned/case/data'}},
+    preflight(){calls.push('preflight');return'/owned'},fs:{mkdtempSync(prefix){calls.push('owned');assert.equal(prefix,'/owned/cmspark-github-464-');return'/owned/case'},chmodSync(){},mkdirSync(){},rmSync(root){calls.push('remove');assert.equal(root,'/owned/case')}},
+    async supplyFixedCft(parent){calls.push('supply');assert.equal(parent,'/owned/case');throw Error('INERT_SUPPLY_REFUSED')},
+    createRequire(){calls.push('import');throw Error('IMPORT_MUST_NOT_RUN')},console:{log(text){printed=JSON.parse(text)}}}
+  vm.createContext(context);vm.runInContext(body.replace('export async function','async function'),context)
+  assert.equal(await context.main(),1);assert.deepEqual(calls,['preflight','owned','environment','supply','remove'],JSON.stringify(printed))
+  assert.equal(printed.stage,'SUPPLY');assert.equal(printed.acceptanceOperation,'SUPPLY_FIXED_CFT');assert.equal(printed.passed,false);assert.equal(printed.cases,0)
+  assert.equal(JSON.stringify(printed).includes('INERT'),false)
+  const supply=harness.indexOf('supplier=await supplyFixedCft(owned)'),deadline=harness.indexOf('deadline=Date.now()+BOUNDS.outer'),imports=harness.indexOf("const require=createRequire(path.join(REPO,'companion/package.json'))")
+  assert.ok(supply>0&&supply<deadline&&deadline<imports)
+  assert.equal(receipt('SUPPLY',false,0,{sourcePinSHA256:SOURCE_PIN_SHA256}).sourcePinSHA256,SOURCE_PIN_SHA256)
 })
 test('hosted preflight requires exact OS, actual owned nonsymlink temp and UID',()=>{
   const env={GITHUB_ACTIONS:'true',RUNNER_OS:'Linux',RUNNER_ENVIRONMENT:'github-hosted',ImageOS:'ubuntu22',RUNNER_TEMP:'/owned'}
@@ -136,25 +153,30 @@ test('actual preflight rejects self-hosted runner even with valid Linux owned te
 })
 
 // Actual cleanup body/receipt tail with inert clock/resources. No browser or IO.
-function actualCleanup464({closeMs=1,pendingBuild=false}={}){
+function actualCleanup464({closeMs=1,pendingBuild=false,disposeFails=false}={}){
  const start=harness.indexOf('  finally {',harness.indexOf('export async function main()')),end=harness.indexOf('\n}',start)
  assert.ok(start>0&&end>start)
  const actual=harness.slice(start+'  finally {'.length,end),bodyEnd=actual.indexOf('\n  }\n  const out=');assert.ok(bodyEnd>0)
  const receipts=harness.slice(harness.indexOf('const STAGES ='),harness.indexOf('\nfunction deferred()')).replace('export function','function')
  const helperStart=harness.indexOf('function cleanupRemaining('),helpers=helperStart<0?'':harness.slice(helperStart,harness.indexOf('export async function main()'))
- let now=119000,printed,deleted=false,timerCleared=false,closeBudget,clearedAtClose,resolveBuild
+ let now=119000,printed,deleted=false,timerCleared=false,closeBudget,clearedAtClose,resolveBuild,disposals=0
  const buildTask=pendingBuild?new Promise(r=>{resolveBuild=r}):undefined
  const browser={async call(method,params,ms){assert.equal(method,'Browser.close');closeBudget=ms;clearedAtClose=timerCleared;now+=closeMs;if(closeMs===60000)throw Error('INERT_CLOSE_TIMEOUT')},abort(){}}
  const c={Set,JSON,Error,Date:{now:()=>now},stage:'COMPLETE',cases:11,owned:'/OWNED_INERT',chromium:undefined,xvfb:undefined,server:undefined,browser,
   esbuild:{stop(){}},buildTask,buildSettled:!pendingBuild,forward:undefined,expired:false,profileRead:true,runtime:{},cleanupOkay:true,deadline:120000,timer:{},sockets:new Set(),active:new Set([browser]),
+  supplier:{dispose(){disposals++;if(disposeFails)throw Error('INERT_DISPOSE_REFUSED')}},
   clearTimeout(){timerCleared=true},fs:{rmSync(){deleted=true}},stopped:async()=>{},limit(p,ms){if(p===buildTask)return Promise.reject(Error('INERT_BUILD_UNSETTLED'));return p},refusal(){throw Error('INERT_REFUSAL')},console:{log(s){printed=JSON.parse(s)}}}
  vm.createContext(c);const task=vm.runInContext(receipts+'\n'+helpers+'\nasync function actualCleanup(){'+actual.slice(0,bodyEnd)+actual.slice(bodyEnd+'\n  }'.length)+'}\nactualCleanup()',c)
- return {async finish(){const code=await task;return{code,receipt:printed,deleted,now,closeBudget,clearedAtClose}},async lateBuild(){resolveBuild?.();await Promise.resolve();return deleted}}
+ return {async finish(){const code=await task;return{code,receipt:printed,deleted,now,closeBudget,clearedAtClose,disposals}},async lateBuild(){resolveBuild?.();await Promise.resolve();return deleted}}
 }
 test('actual finally keeps absolute deadline armed and cannot pass after a late Browser.close',async()=>{
- const fast=await actualCleanup464().finish();assert.equal(fast.receipt.passed,true);assert.equal(fast.deleted,true)
+ const fast=await actualCleanup464().finish();assert.equal(fast.receipt.passed,true);assert.equal(fast.deleted,true);assert.equal(fast.disposals,1)
  const late=await actualCleanup464({closeMs:60000}).finish();assert.equal(late.receipt.passed,false);assert.equal(late.receipt.stage,'CLEANUP');assert.equal(late.deleted,false)
- assert.equal(late.clearedAtClose,false);assert.ok(late.closeBudget>0&&late.closeBudget<=1000)
+ assert.equal(late.clearedAtClose,false);assert.ok(late.closeBudget>0&&late.closeBudget<=1000);assert.equal(late.disposals,0)
+})
+test('actual finally disposes the fixed bundle before deleting its parent and retains it on refusal',async()=>{
+ const refused=await actualCleanup464({disposeFails:true}).finish();assert.equal(refused.receipt.passed,false);assert.equal(refused.receipt.stage,'CLEANUP')
+ assert.equal(refused.disposals,1);assert.equal(refused.deleted,false);assert.equal(refused.code,1)
 })
 test('actual CDP call uses supplied remaining budget and abort settles pending without waiting60s',async()=>{
  const code=harness.slice(harness.indexOf('class CDP {'),harness.indexOf('async function stopped('))
@@ -213,17 +235,18 @@ test('startup pipe continues draining after memory cap and reports only finite c
   assert.equal(receipt('CHROMIUM',false,0,{chromiumStartup:fake}).chromiumStartup,undefined)
   assert.equal(getters,0)
 })
-async function actualChromiumPhase464({fail=false,expired=false}={}) {
+async function actualChromiumPhase464({fail=false,expired=false,product=`Chrome/${PIN.version}`,supplierFails=false}={}) {
   const observer=actualStartupObserver464(),child=new EventEmitter();child.stderr=new EventEmitter()
   const start=harness.indexOf("    stage='CHROMIUM'"),end=harness.indexOf("    stage='WORKER'",start)
   assert.ok(start>0&&end>start)
-  let calls=0,port=false,probeCalls=0,expiredNow=false
-  const c={stage:'CHROMIUM',chromiumStartup:undefined,xvfbStartup:undefined,observeChromiumStartup464:()=>observer,chromium:undefined,browser:undefined,portText:undefined,parts:undefined,
-    path,fs:{statSync(){return{isFile:()=>true}}},refusal(){throw Error('REFUSED')},execFileSync(){return'Chromium 155.0.8059.0'},runtime:{},remaining(){if(expiredNow)throw Error('OUTER_TIMEOUT');return 10000},owned:'/owned',extension:'/owned/extension',env:{},display:':1',chromeArgs,childEnvironment,
+  let calls=0,port=false,probeCalls=0,expiredNow=false,supplierChecks=0,versionChecks=0
+  const c={stage:'CHROMIUM',chromiumStartup:undefined,xvfbStartup:undefined,observeChromiumStartup464:()=>observer,chromium:undefined,browser:undefined,portText:undefined,parts:undefined,PIN,
+    path,refusal(){throw Error('REFUSED')},execFileSync(binary){assert.equal(binary,'/owned/fixed/chrome');return`Google Chrome for Testing ${PIN.version}`},runtime:{},remaining(){if(expiredNow)throw Error('OUTER_TIMEOUT');return 10000},owned:'/owned',extension:'/owned/extension',env:{},display:':1',chromeArgs,childEnvironment,
+    supplier:{binary:'/owned/fixed/chrome',check(remaining){supplierChecks++;assert.equal(remaining,c.remaining);if(supplierFails)throw Error('INERT_PIN_REFUSED')}},
     profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),displayProbe464:()=>{probeCalls++;return'ACCEPTED'},
-    spawn(binary,args,options){calls++;assert.equal(binary,'/usr/bin/chromium');assert.equal(options.stdio[2],'pipe');return child},
+    spawn(binary,args,options){calls++;assert.equal(binary,'/owned/fixed/chrome');assert.equal(options.stdio[2],'pipe');return child},
     async waitForFile(){port=true;if(fail){if(expired)expiredNow=true;child.stderr.emit('data',Buffer.from('Missing X server or $DISPLAY private-marker'));child.emit('exit',1,null);throw Error('STARTUP_FILE_MISSING')}return'12345\n/devtools/browser/a-b-c\n'},
-    CDP:{async connect(){return{}}},WebSocket:class{},active:new Set()}
+    CDP:{async connect(){return{async call(method,params,ms){versionChecks++;assert.equal(method,'Browser.getVersion');assert.equal(ms,5000);return{product}}}}},WebSocket:class{},active:new Set()}
   vm.createContext(c)
   const catchStart=harness.indexOf('  } catch { /* Nothing from an untrusted page/transport exception'),catchEnd=harness.indexOf('\n  finally {',catchStart)
   assert.ok(catchStart>0&&catchEnd>catchStart)
@@ -231,16 +254,16 @@ async function actualChromiumPhase464({fail=false,expired=false}={}) {
   let thrown
   try{await vm.runInContext('async function phase(){try{'+harness.slice(start,end)+actualCatch+'}\nphase()',c)}catch(error){thrown=error}
   child.emit('exit',null,'SIGTERM')
-  assert.equal(calls,1);assert.equal(port,true)
+  assert.equal(calls,supplierFails?0:1);assert.equal(port,!supplierFails)
   const out=receipt('CHROMIUM',false,0,c.runtime)
-  return expired?{out,thrown,probeCalls}:out
+  return {out,thrown,probeCalls,supplierChecks,versionChecks}
 }
 test('actual main Chromium failure snapshots before finally without changing launch or pass policy',async()=>{
-  const r=await actualChromiumPhase464({fail:true})
+  const {out:r,supplierChecks,versionChecks}=await actualChromiumPhase464({fail:true})
   assert.equal(r.passed,false);assert.equal(r.cases,0);assert.equal(r.chromiumStartup.step,'PORT_FILE')
   assert.equal(r.chromiumStartup.displayUnavailable,true);assert.equal(r.chromiumStartup.exitCode,1);assert.equal(r.chromiumStartup.signal,'NONE')
   assert.equal(r.profileMarkerMask,19);assert.equal(r.profileMarkerErrorMask,4);assert.equal(r.displayProbe,'ACCEPTED')
-  assert.equal(JSON.stringify(r).includes('private-marker'),false)
+  assert.equal(JSON.stringify(r).includes('private-marker'),false);assert.equal(supplierChecks,1);assert.equal(versionChecks,0)
 })
 test('expired outer budget skips the display probe and preserves startup evidence without throwing past catch',async()=>{
   const {out,thrown,probeCalls}=await actualChromiumPhase464({fail:true,expired:true})
@@ -248,9 +271,20 @@ test('expired outer budget skips the display probe and preserves startup evidenc
   assert.equal(out.displayProbe,undefined);assert.equal(out.chromiumStartup.step,'PORT_FILE')
   assert.equal(out.profileMarkerMask,19);assert.equal(out.profileMarkerErrorMask,4)
 })
-test('actual main CDP-ready phase records connected without claiming the browser acceptance passed',async()=>{
-  const r=await actualChromiumPhase464()
+test('actual main CDP-ready phase verifies the exact pinned product without claiming acceptance passed',async()=>{
+  const {out:r,supplierChecks,versionChecks}=await actualChromiumPhase464()
   assert.equal(r.chromiumStartup.step,'CONNECTED');assert.equal(r.passed,false);assert.equal(r.chromiumStartup.exitObserved,false)
+  assert.equal(supplierChecks,1);assert.equal(versionChecks,1)
+})
+test('actual connected browser with a different product never reaches WORKER',async()=>{
+  const {out,versionChecks}=await actualChromiumPhase464({product:'Chromium 158.0.8127.0'})
+  assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.chromiumStartup.step,'CDP_CONNECT')
+  assert.equal(out.acceptanceOperation,'CHROMIUM_IDENTITY');assert.equal(versionChecks,1)
+})
+test('actual browser startup rechecks the fixed artifact before any spawn',async()=>{
+  const {out,supplierChecks,versionChecks}=await actualChromiumPhase464({supplierFails:true})
+  assert.equal(out.passed,false);assert.equal(out.chromiumStartup.step,'SPAWN');assert.equal(out.acceptanceOperation,'CHROMIUM_IDENTITY')
+  assert.equal(supplierChecks,1);assert.equal(versionChecks,0)
 })
 async function actualStartupFailureEntry464(mode){
   const chromiumObserver=actualStartupObserver464(),xvfbObserver=actualStartupObserver464()
@@ -261,7 +295,7 @@ async function actualStartupFailureEntry464(mode){
   const outputs=[],budgets=[];let probes=0,stops=0,deleted=0,cleared=0
   const c={stage:'CHROMIUM',cases:0,runtime:{},operation:'CHROMIUM_PORT',owned:'/INERT_ONLY',display:':1',chromiumStartup:chromiumObserver,xvfbStartup:xvfbObserver,
    profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),remaining(){if(mode==='expired')throw Error('OUTER_TIMEOUT');return 5000},displayProbe464(display,budget){budgets.push(budget);probes++;return mode==='refused'?'REFUSED':'ACCEPTED'},
-   profileRead:false,cleanupOkay:true,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,sockets:new Set(),active:new Set(),deadline:mode==='expired'?1000:120000,expired:mode==='expired',timer:{},Date:{now:()=>1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},stopped:async()=>{stops++},console:{log(text){outputs.push(JSON.parse(text))}}}
+   profileRead:false,cleanupOkay:true,supplier:undefined,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,sockets:new Set(),active:new Set(),deadline:mode==='expired'?1000:120000,expired:mode==='expired',timer:{},Date:{now:()=>1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},stopped:async()=>{stops++},console:{log(text){outputs.push(JSON.parse(text))}}}
   vm.createContext(c);vm.runInContext(harness.slice(harness.indexOf('const STAGES ='),harness.indexOf('\nfunction deferred()')).replace('export function','function'),c)
   const code=await vm.runInContext(helpers+'\nasync function actual(){try{throw Error("STARTUP_FILE_MISSING")'+actualCatch+'\n'+tail+'};actual()',c)
   return{outputs,code,probes,stops,deleted,cleared,budgets}
@@ -536,7 +570,7 @@ function actualOperationProjection464(){
  const c={};vm.createContext(c);vm.runInContext(harness.slice(start,end).replace('export function','function')+'\nthis.api={receipt,project:acceptanceOperationProjection464,operations:[...ACCEPTANCE_OPERATIONS]}',c);return c.api
 }
 test('all fixed acceptance operations project as closed own-data scalars without readiness authority',()=>{
- const api=actualOperationProjection464();assert.equal(api.operations.length,54)
+ const api=actualOperationProjection464();assert.equal(api.operations.length,55)
  for(const acceptanceOperation of api.operations){const r=receipt('WORKER',false,0,{acceptanceOperation});assert.equal(r.acceptanceOperation,acceptanceOperation);assert.equal(r.passed,false);assert.equal(r.reviewReady,false);assert.equal(r.cases,0)}
  for(const value of ['PRIVATE_BODY_PATH',undefined,null,0,NaN,{},[],new String('WORKER_API'),'WORKER_API\nPRIVATE'])assert.equal(receipt('WORKER',false,0,{acceptanceOperation:value}).acceptanceOperation,undefined)
  assert.equal(receipt('WORKER',false,0,Object.create({acceptanceOperation:'WORKER_API'})).acceptanceOperation,undefined)
@@ -604,7 +638,7 @@ async function actualOperationCleanup464(late){
  const a=harness.indexOf('  finally {',harness.indexOf('export async function main()')),b=harness.indexOf('\n}',a),part=harness.slice(a+'  finally {'.length,b),split=part.indexOf('\n  }\n  const out=')
  const helpers=harness.slice(harness.indexOf('function cleanupRemaining('),harness.indexOf('export async function main()'))
  let deleted=0,cleared=0
- const c={stage:'COMPLETE',cases:11,runtime:{acceptanceOperation:'COMPLETE'},operation:'COMPLETE',profileRead:true,cleanupOkay:true,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,owned:'/INERT_ONLY',sockets:new Set(),active:new Set(),deadline:120000,expired:false,timer:{},Date:{now:()=>late?120000:1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},console:{log(text){c.out=JSON.parse(text)}}}
+ const c={stage:'COMPLETE',cases:11,runtime:{acceptanceOperation:'COMPLETE'},operation:'COMPLETE',profileRead:true,cleanupOkay:true,supplier:undefined,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,owned:'/INERT_ONLY',sockets:new Set(),active:new Set(),deadline:120000,expired:false,timer:{},Date:{now:()=>late?120000:1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},console:{log(text){c.out=JSON.parse(text)}}}
  vm.createContext(c);vm.runInContext(harness.slice(harness.indexOf('const STAGES ='),harness.indexOf('\nfunction deferred()')).replace('export function','function'),c)
  const code=await vm.runInContext(helpers+'\nasync function actual(){'+part.slice(0,split)+part.slice(split+'\n  }'.length)+'};actual()',c)
  return{out:c.out,code,operation:c.operation,deleted,cleared}
