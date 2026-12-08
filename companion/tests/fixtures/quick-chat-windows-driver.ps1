@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory)][ValidateSet('open','measure','quit','close','screenshot')][string]$Action,
   [string]$Profile = '',
   [string]$ExcludeProfile = '',
@@ -33,6 +33,7 @@ public static class QuickChat917Native {
     }, IntPtr.Zero);
     return windows.ToArray();
   }
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -72,10 +73,6 @@ function Click-At($Element, [bool]$Right) {
 }
 function Open-Tray {
   if ($TrayPid -le 0) { throw 'The owned tray process ID is required.' }
-  $native = @(Get-CimInstance Win32_Process -Filter "Name='tray_windows_release.exe'" | Where-Object { $_.ParentProcessId -eq $TrayPid })
-  if ($native.Count -ne 1) { throw "Expected one owned systray2 process; actual=$($native.Count)" }
-  $windows = @([QuickChat917Native]::OwnedTrayWindows([uint32]$native[0].ProcessId))
-  if ($windows.Count -ne 1) { throw "Expected one owned SystrayClass window; actual=$($windows.Count)" }
   $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
   if ($taskbar -ne [IntPtr]::Zero) {
     $condition = [Windows.Automation.AndCondition]::new(
@@ -85,6 +82,10 @@ function Open-Tray {
     $overflow = [Windows.Automation.AutomationElement]::FromHandle($taskbar).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
     if ($overflow) { Click-At $overflow $false }
   }
+  $native = @(Get-CimInstance Win32_Process -Filter "Name='tray_windows_release.exe'" | Where-Object { $_.ParentProcessId -eq $TrayPid })
+  if ($native.Count -ne 1) { throw "Expected one owned systray2 process; actual=$($native.Count)" }
+  $windows = @([QuickChat917Native]::OwnedTrayWindows([uint32]$native[0].ProcessId))
+  if ($windows.Count -ne 1) { throw "Expected one owned SystrayClass window; actual=$($windows.Count)" }
   $identifier = [QuickChat917Native+IconIdentifier]::new()
   $identifier.Size = [Runtime.InteropServices.Marshal]::SizeOf([type][QuickChat917Native+IconIdentifier])
   $identifier.Window = $windows[0]
@@ -93,13 +94,15 @@ function Open-Tray {
   $rect = [QuickChat917Native+Rect]::new()
   $result = [QuickChat917Native]::Shell_NotifyIconGetRect([ref]$identifier, [ref]$rect)
   if ($result -ne 0) { throw ('Shell_NotifyIconGetRect returned 0x{0:X8}' -f $result) }
+  if (-not [QuickChat917Native]::IsWindow($windows[0])) { throw 'The owned tray window changed before the icon click.' }
   if ($rect.Right -le $rect.Left -or $rect.Bottom -le $rect.Top) { throw 'The owned notification icon rectangle is empty.' }
+  $script:iconRectText = "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)"
   if (-not [QuickChat917Native]::SetCursorPos([int](($rect.Left + $rect.Right) / 2), [int](($rect.Top + $rect.Bottom) / 2))) { throw 'Could not position the pointer over the owned tray icon.' }
   [QuickChat917Native]::mouse_event(0x10, 0, 0, 0, [UIntPtr]::Zero)
   [QuickChat917Native]::mouse_event(0x20, 0, 0, 0, [UIntPtr]::Zero)
 }
 function Menu-Item([string]$Name) {
-  return Poll {
+  try { return Poll {
     $handle = [QuickChat917Native]::FindWindow('#32768', $null)
     if ($handle -eq [IntPtr]::Zero) { return $null }
     $items = [Windows.Automation.AutomationElement]::FromHandle($handle).FindAll(
@@ -107,13 +110,17 @@ function Menu-Item([string]$Name) {
       [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::MenuItem)
     )
     $visible = @($items | Where-Object { -not $_.Current.IsOffscreen -and $_.Current.IsEnabled })
+    $script:menuItemCount = $visible.Count
+    $script:firstMenuName = if ($visible.Count -gt 0) { $visible[0].Current.Name } else { '' }
     if ($Name -ceq '快速对话') {
       if ($visible.Count -gt 0 -and $visible[0].Current.Name -ceq $Name) { $visible[0] }
     } else {
       $matches = @($visible | Where-Object { $_.Current.Name -ceq $Name })
       if ($matches.Count -eq 1) { $matches[0] }
     }
-  } "the $Name menu item"
+  } "the $Name menu item" } catch {
+    throw "Native menu lookup failed for $Name; iconRect=$script:iconRectText menuCount=$script:menuItemCount first=$script:firstMenuName; $($_.Exception.Message)"
+  }
 }
 function Quick-Window {
   $expected = if ($Profile) { @{} } else { $null }
@@ -192,7 +199,7 @@ try {
     $item = Menu-Item $name
     $actual = $item.Current.Name
     Invoke-Control $item
-    [pscustomobject]@{ menuItem = $actual; invoked = $true } | ConvertTo-Json -Compress
+    [pscustomobject]@{ menuItem = $actual; invoked = $true; iconRect = $script:iconRectText } | ConvertTo-Json -Compress
   }
 } finally {
   $lease.ReleaseMutex()

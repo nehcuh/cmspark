@@ -148,6 +148,12 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
       return response.ok
     } catch { return false }
   }
+  const trayReady = () => {
+    try {
+      const state = JSON.parse(fs.readFileSync(path.join(data, '.menu-bar-status.json'), 'utf8'))
+      return state.companionStatus === 'running' && state.wsConnected === true
+    } catch { return false }
+  }
   const stopTray = async () => {
     if (tray && tray.exitCode === null && tray.signalCode === null) {
       try { await driver('quit') } catch { /* retain original failure */ }
@@ -197,6 +203,7 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
     const threadsBefore = fs.existsSync(path.join(data, 'threads')) ? fs.readdirSync(path.join(data, 'threads')).sort() : []
 
     stage = 'REAL_TRAY_MENU'
+    await waitFor(trayReady)
     let menu
     try {
       menu = await driver('open')
@@ -278,6 +285,7 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
       waitFor(health),
       exit(tray).then(result => { throw new Error('fallback tray exited before Companion became ready: ' + JSON.stringify(result)) }),
     ])
+    await waitFor(trayReady)
     await driver('open')
     await waitFor(() => launches().length === 1)
     assert.deepEqual(launches()[0], {
