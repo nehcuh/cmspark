@@ -6,6 +6,7 @@ const CODES = [
   "APP_COORDINATE_DENIED", "APP_COORDINATE_STRUCTURAL", "COMPUTER_TASK_BUSY", "RATE_LIMITED", "DESKTOP_CONFIRMATION_UNAVAILABLE", "CONFIRM_MISSED", "HWND_NOT_OWNED", "HWND_DEAD",
   "OBSERVATION_OCCLUDED", "OBSERVATION_PARTIAL", "OBSERVATION_UNKNOWN", "NO_OBSERVATION", "INSPECT_ABSENT", "TOOL_TEXT_UNCLASSIFIED",
   "EMERGENCY_STOP_UNAVAILABLE", "EMERGENCY_STOP_LOST", "OCR_LANGUAGE_MISSING", "OCR_FAILED", "COMPUTER_INPUT_INVALID", "SECURITY_TOKEN_INVALID", "DESKTOP_SESSION_STALE", "TASK_ABORTED", "CONFIRMATION_UNAVAILABLE", "APP_WINDOW_NOT_FOUND", "APP_EXE_DRIFT",
+  "OUT_OF_BOUNDS", "CLICK_OCCLUDED", "COMPANION_UI_CLICK_DENIED", "FOCUS_LOST", "FOREGROUND_RAISE_FAILED", "ELEMENT_NOT_FOUND", "STALE_SCREENSHOT", "DANGER_HARD_DENY", "DANGER_DENIED_BY_USER", "DIALOG_PAUSED_DENIED", "BUDGET_DENIED", "UNCROSS_DENIED", "TYPE_TEXT_NOT_CONFIRMED", "TYPE_TEXT_TOO_LONG", "TYPE_NO_EFFECT", "SEND_NO_EFFECT", "INJECT_FAILED", "EVIDENCE_ERROR", "L2_ADMISSION_TIMEOUT", "CU_FOCUS_LEASE_QUEUED",
   "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED",
   "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP",
   "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT",
@@ -37,12 +38,17 @@ const BROWSER_SUPPLY = ["HTTP", "SIZE", "HASH", "LIST", "EXTRACT", "VERSION"]
 const TOOL_CLASSES = ["CONFIRM_MISSED", "OBSERVATION_OCCLUDED", "OBSERVATION_PARTIAL", "OBSERVATION_UNKNOWN", "NO_OBSERVATION", "INSPECT_ABSENT", "TOOL_TEXT_UNCLASSIFIED",
   "DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED", "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED",
   "APP_COORDINATE_DENIED", "APP_COORDINATE_STRUCTURAL", "COMPUTER_TASK_BUSY", "RATE_LIMITED", "DESKTOP_CONFIRMATION_UNAVAILABLE", "HWND_NOT_OWNED", "HWND_DEAD",
-  "EMERGENCY_STOP_UNAVAILABLE", "EMERGENCY_STOP_LOST", "OCR_LANGUAGE_MISSING", "OCR_FAILED", "COMPUTER_INPUT_INVALID", "SECURITY_TOKEN_INVALID", "DESKTOP_SESSION_STALE", "TASK_ABORTED", "CONFIRMATION_UNAVAILABLE", "APP_WINDOW_NOT_FOUND", "APP_EXE_DRIFT"]
-const STRUCTURED_CODES = ["EMERGENCY_STOP_UNAVAILABLE", "EMERGENCY_STOP_LOST", "OCR_LANGUAGE_MISSING", "OCR_FAILED", "COMPUTER_INPUT_INVALID", "SECURITY_TOKEN_INVALID", "DESKTOP_SESSION_STALE", "TASK_ABORTED", "CONFIRMATION_UNAVAILABLE", "APP_WINDOW_NOT_FOUND", "APP_EXE_DRIFT"]
+  "EMERGENCY_STOP_UNAVAILABLE", "EMERGENCY_STOP_LOST", "OCR_LANGUAGE_MISSING", "OCR_FAILED", "COMPUTER_INPUT_INVALID", "SECURITY_TOKEN_INVALID", "DESKTOP_SESSION_STALE", "TASK_ABORTED", "CONFIRMATION_UNAVAILABLE", "APP_WINDOW_NOT_FOUND", "APP_EXE_DRIFT",
+  "OUT_OF_BOUNDS", "CLICK_OCCLUDED", "COMPANION_UI_CLICK_DENIED", "FOCUS_LOST", "FOREGROUND_RAISE_FAILED", "ELEMENT_NOT_FOUND", "STALE_SCREENSHOT", "DANGER_HARD_DENY", "DANGER_DENIED_BY_USER", "DIALOG_PAUSED_DENIED", "BUDGET_DENIED", "UNCROSS_DENIED", "TYPE_TEXT_NOT_CONFIRMED", "TYPE_TEXT_TOO_LONG", "TYPE_NO_EFFECT", "SEND_NO_EFFECT", "INJECT_FAILED", "EVIDENCE_ERROR", "L2_ADMISSION_TIMEOUT", "CU_FOCUS_LEASE_QUEUED"]
 const OBSERVATION_MARK = {
   "[host observation: occluded;": "OBSERVATION_OCCLUDED",
   "[host observation: partial;": "OBSERVATION_PARTIAL",
   "[host observation: unknown;": "OBSERVATION_UNKNOWN",
+}
+
+function quotedCode(body, key) {
+  const match = body.match(new RegExp(`"${key}"\\s*:\\s*"([A-Z][A-Z0-9_]{0,48})"`))
+  return match && TOOL_CLASSES.includes(match[1]) ? match[1] : ""
 }
 
 /** Closed class of a tool-role follow-up. The text itself is never returned. */
@@ -50,6 +56,11 @@ export function classifyToolFollowup(text) {
   const body = typeof text === "string" ? text : ""
   if (!body) return ""
   if (body.includes("User confirmation timed out.") || body.includes("readonly human origin confirmation required")) return "CONFIRM_MISSED"
+  // A typed code is the failure reason. The Windows failure envelope also
+  // adds an unknown observation notice when no frame was stored; that notice
+  // must not hide the code. A sentence-only error still falls through.
+  const coded = quotedCode(body, "error_code") || quotedCode(body, "errorCode") || quotedCode(body, "error")
+  if (coded) return coded
   for (const mark of Object.keys(OBSERVATION_MARK)) {
     if (body.includes(mark)) return OBSERVATION_MARK[mark]
   }
@@ -58,9 +69,7 @@ export function classifyToolFollowup(text) {
   // appended only after the inspector is attached, so this sentence alone is
   // a different branch from a missed per-frame confirmation.
   if (body.includes("[host screenshot; untrusted content]")) return "INSPECT_ABSENT"
-  const structured = body.match(/"(?:error_code|errorCode)"\s*:\s*"([A-Z][A-Z0-9_]{0,40})"/)
-  if (structured && STRUCTURED_CODES.includes(structured[1])) return structured[1]
-  const code = TOOL_CLASSES.find(item => item !== "CONFIRM_MISSED" && item !== "NO_OBSERVATION" && item !== "TOOL_TEXT_UNCLASSIFIED" && !item.startsWith("OBSERVATION_") && !STRUCTURED_CODES.includes(item) && body.includes(item))
+  const code = TOOL_CLASSES.find(item => item !== "CONFIRM_MISSED" && item !== "NO_OBSERVATION" && item !== "TOOL_TEXT_UNCLASSIFIED" && !item.startsWith("OBSERVATION_") && body.includes(item))
   return code || "TOOL_TEXT_UNCLASSIFIED"
 }
 const PAIRING = ["FORM", "VALUE", "SUBMIT", "EMPTY", "REJECTED", "PAIRED", "CONNECTED", "SYNC"]

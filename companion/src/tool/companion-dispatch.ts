@@ -10,6 +10,7 @@ import { consumeComputerReadAttempt, type ComputerReadOperation } from "../compu
 import { execFile } from "child_process"
 import { randomUUID } from "crypto"
 import { observationNotice } from "../computer/observation"
+import { ComputerError } from "../computer/types"
 import { executeCodeReviewTool } from "../code-review/executor"
 import os from "os"
 import { getConfig } from "../config"
@@ -2413,7 +2414,14 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         }
       } catch (err: any) {
         logger.warn("computer.task.error", { tool_call_id: toolCallId, error: err?.message || String(err) })
-        return { success: false, error: `host_computer error: ${err?.message || String(err)}` }
+        // A throw never reaches the typed failure envelope above. Keep its
+        // stable code; the message alone is what #364 was dropping.
+        const code = err instanceof ComputerError ? err.code : undefined
+        return {
+          success: false,
+          error: `host_computer error: ${err?.message || String(err)}`,
+          ...(code ? { error_code: code, data: { error_code: code } } : {}),
+        }
       } finally {
         // R1 (§E.6.2): release the single-task slot on EVERY exit path —
         // success, typed refusal, abort, or throw. Runs after the return

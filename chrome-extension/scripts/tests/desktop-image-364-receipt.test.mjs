@@ -143,6 +143,17 @@ test("distinct tool follow-ups do not collapse into one empty class", () => {
   assert.equal(classifyToolFollowup(JSON.stringify(estop)), "EMERGENCY_STOP_UNAVAILABLE")
   assert.equal(classifyToolFollowup(JSON.stringify(ocr)), "OCR_LANGUAGE_MISSING")
   assert.equal(classifyToolFollowup(JSON.stringify({ success: false, error: "Desktop authorization ended" })), "TOOL_TEXT_UNCLASSIFIED")
+  const unknownNotice = "[host observation: unknown; capture-source quality unavailable]"
+  const sealed = { success: false, error: "host_computer error: computer.seal: protect: denied", data: { observation_notice: unknownNotice, error_code: "EVIDENCE_ERROR" } }
+  const injected = { success: false, error: "computer.capture: unmapped", data: { observation_notice: unknownNotice, error_code: "INJECT_FAILED" } }
+  const admitted = { success: false, error: "L2_ADMISSION_TIMEOUT: waited 60000ms", data: { error_code: "L2_ADMISSION_TIMEOUT" } }
+  assert.equal(classifyToolFollowup(JSON.stringify(sealed)), "EVIDENCE_ERROR")
+  assert.equal(classifyToolFollowup(JSON.stringify(injected)), "INJECT_FAILED")
+  assert.equal(classifyToolFollowup(JSON.stringify(admitted)), "L2_ADMISSION_TIMEOUT")
+  assert.equal(classifyToolFollowup(JSON.stringify({ success: false, error: "DESKTOP_SESSION_STALE" })), "DESKTOP_SESSION_STALE")
+  assert.equal(classifyToolFollowup(JSON.stringify({ success: false, error: "host_computer error: computer.seal: protect: denied" })), "TOOL_TEXT_UNCLASSIFIED")
+  assert.equal(classifyToolFollowup(unknownNotice), "OBSERVATION_UNKNOWN")
+  assert.equal(JSON.stringify(classifyToolFollowup(JSON.stringify(sealed))).includes("denied"), false)
   assert.equal(JSON.stringify(classifyToolFollowup(JSON.stringify(ocr))).includes("und"), false)
   assert.equal(classifyToolFollowup("[untrusted main-model window observation]\nsynthetic circle"), "TOOL_TEXT_UNCLASSIFIED")
   assert.equal(classifyToolFollowup(""), "")
