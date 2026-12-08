@@ -1,4 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
+# Diagnostic branch only. Schedule the existing WPF startup late, before any HWND exists.
+Start-Sleep -Milliseconds 12000
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Xaml,UIAutomationProvider,UIAutomationTypes
 $refs = @(
     [System.Windows.Window].Assembly.Location
