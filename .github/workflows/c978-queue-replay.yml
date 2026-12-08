@@ -55,7 +55,8 @@ jobs:
           sudo apt-get install -y xvfb openbox xfce4-panel dbus-x11 scrot xdotool xclip \
             tesseract-ocr tesseract-ocr-chi-sim fonts-noto-cjk \
             libdbusmenu-glib4 libdbusmenu-gtk3-4 ca-certificates curl
-          sudo apt-get install -y xfce4-statusnotifier-plugin || true
+          sudo apt-get install -y libglib2.0-bin
+          sudo apt-get install -y xfce4-sntray-plugin || true
           sudo apt-get install -y libayatana-appindicator3-1 || sudo apt-get install -y libappindicator3-1
           ls /usr/lib/*/xfce4/panel/plugins >/tmp/panel-plugins.txt || true
           curl -fsSL -o /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
@@ -90,4 +91,5 @@ jobs:
           path: |
             /tmp/c978-queue-result.json
             /tmp/c978-queue-shots
+            /tmp/c978-replay-run/logs/tray.log
           if-no-files-found: warn

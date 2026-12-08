@@ -191,22 +191,42 @@ function displaySize() {
   const parts = xdo(["getdisplaygeometry"]).trim().split(/\s+/).map(Number)
   return { w: parts[0] || 1280, h: parts[1] || 800 }
 }
-async function clickTrayAt(x, y, screen) {
-  xdo(["key", "Escape"])
-  await sleep(80)
+async function pointerClick(x, y, button) {
   xdo(["mousemove", String(Math.round(x)), String(Math.round(y))])
-  xdo(["click", "1"])
-  await sleep(500)
+  await sleep(40)
+  xdo(["mousedown", String(button)])
+  await sleep(90)
+  xdo(["mouseup", String(button)])
+}
+function menuHit(x, y, screen) {
   const left = Math.max(0, Math.round(x) - 280)
   const top = Math.max(0, Math.round(y) - 460)
   const width = Math.min(560, screen.w - left)
   const height = Math.min(500, screen.h - top)
-  const hit = ocrBoxes([left, top, width, height]).find((box) => box.text.replace(/\s/g, "").includes("快速对话"))
+  return ocrBoxes([left, top, width, height]).find((box) => box.text.replace(/\s/g, "").includes("快速对话")) || null
+}
+async function chooseQuickChat(x, y, screen, how) {
+  const hit = menuHit(x, y, screen)
   if (!hit) return false
-  xdo(["mousemove", String(Math.round(hit.x)), String(Math.round(hit.y))])
-  xdo(["click", "1"])
+  await pointerClick(hit.x, hit.y, 1)
   result.entry = "tray-menu"
+  result.menu_open = how
   return true
+}
+function notifierTargets() {
+  let out = ""
+  try {
+    out = run("gdbus", ["call", "--session", "--dest", "org.kde.StatusNotifierWatcher", "--object-path", "/StatusNotifierWatcher", "--method", "org.freedesktop.DBus.Properties.Get", "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems"])
+  } catch (err) {
+    result.notifier = String(err && err.message || err).slice(0, 160)
+    return []
+  }
+  const targets = []
+  const re = /((?::\d+\.\d+)|(?:[A-Za-z_][\w.-]*))(\/[A-Za-z0-9_/]+)/g
+  let match
+  while ((match = re.exec(out))) targets.push({ dest: match[1], path: match[2] })
+  result.notifier_count = targets.length
+  return targets
 }
 
 let cdp = null
@@ -344,8 +364,26 @@ async function openFromTray() {
     const key = Math.round(x / 10) + ":" + Math.round(spotY)
     if (seen.has(key)) continue
     seen.add(key)
-    if (seen.size > 16) break
-    if (await clickTrayAt(x, spotY, screen)) return
+    if (seen.size > 6) break
+    xdo(["key", "Escape"])
+    await sleep(60)
+    await pointerClick(x, spotY, 1)
+    await sleep(450)
+    if (await chooseQuickChat(x, spotY, screen, "pointer")) return
+    await pointerClick(x, spotY, 3)
+    await sleep(450)
+    if (await chooseQuickChat(x, spotY, screen, "pointer")) return
+  }
+  const menuX = Math.round(screen.w / 2)
+  const menuY = screen.h - 24
+  for (const target of notifierTargets()) {
+    for (const method of ["org.kde.StatusNotifierItem.ContextMenu", "org.kde.StatusNotifierItem.Activate"]) {
+      try {
+        run("gdbus", ["call", "--session", "--dest", target.dest, "--object-path", target.path, "--method", method, String(menuX), String(menuY)])
+      } catch { continue }
+      await sleep(500)
+      if (await chooseQuickChat(menuX, menuY, screen, "tray-item")) return
+    }
   }
   shot("menu-miss")
   fail("tray", "menu item 快速对话 was not found")
@@ -384,7 +422,7 @@ async function main() {
     </property>
   </property>
   <property name="plugins" type="empty">
-    <property name="plugin-1" type="string" value="statusnotifier"/>
+    <property name="plugin-1" type="string" value="sntray"/>
     <property name="plugin-2" type="string" value="tasklist"/>
     <property name="plugin-3" type="string" value="systray"/>
   </property>
