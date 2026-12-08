@@ -197,3 +197,56 @@ test("an interrupted post stays retryable under the same submission id", async (
   f.composer.receive({ type: "chat.user", thread_id: "t1", client_message_id: "quick-8cff4381-2161-4823-a860-122fd5ba3e2c" })
   assert.equal(f.controls.text.value, "", "the interrupted submission did land, so nothing is left to resend")
 })
+
+test("a queued turn that drains settles the composer as 已发送", async () => {
+  const f = fixture(undefined, ["quick-11111111-2222-4333-8444-555555555555"])
+  f.type("排队这条")
+  await f.composer.submit("enqueue")
+  await settle()
+  const queued = f.requests.find(r => r.path === "/api/chat")
+  assert.equal(queued?.body?.mode, "enqueue")
+  const submissionId = queued?.body?.submission_id
+  assert.ok(submissionId, "the queued send carries its submission id")
+
+  // The server accepted it as a queued turn, not as a delivered message.
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", client_message_id: submissionId })
+  assert.equal(f.controls.status.textContent, "已排队")
+  assert.equal(f.controls.text.value, "", "the queued draft is cleared")
+
+  // The user keeps typing the next question while the queue drains.
+  f.type("下一篇草稿")
+
+  // The drain delivers that same submission: one chat.user receipt, same id.
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m1",
+    client_message_id: submissionId, content: "排队这条",
+  })
+  assert.equal(f.controls.status.textContent, "已发送", "a delivered queued turn must stop saying 已排队")
+  assert.equal(f.controls.text.value, "下一篇草稿", "the next draft must survive the late receipt")
+  assert.equal(f.requests.filter(r => r.path === "/api/chat").length, 1, "the receipt must not trigger a resend")
+})
+
+test("a queued delivery never overwrites a newer pending send", async () => {
+  const f = fixture(undefined, [
+    "quick-11111111-2222-4333-8444-555555555555",
+    "quick-66666666-7777-4888-8999-aaaaaaaaaaaa",
+  ])
+  f.type("排队这条")
+  await f.composer.submit("enqueue")
+  await settle()
+  const submissionId = f.requests.find(r => r.path === "/api/chat")?.body?.submission_id
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", client_message_id: submissionId })
+
+  // A newer send is already waiting for its own receipt when the queue drains.
+  f.type("新的一条")
+  await f.composer.submit("create")
+  await settle()
+  assert.equal(f.controls.status.textContent, "等待接收…")
+
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m1",
+    client_message_id: submissionId, content: "排队这条",
+  })
+  assert.equal(f.controls.status.textContent, "等待接收…", "the newer send keeps its own status")
+  assert.equal(f.controls.text.value, "新的一条", "the newer draft is untouched")
+})
