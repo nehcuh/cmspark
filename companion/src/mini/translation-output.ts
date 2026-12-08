@@ -5,6 +5,7 @@ const targetNames: readonly string[] = TRANSLATION_TARGETS
 const runLanguages = new Set([...targetNames, 'neutral', 'ambiguous'])
 const knownChinese = new Set(['简体中文', '繁體中文'])
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+const lineBreak = /(\r\n|[\r\n])/
 const invalid = () => new Error('本次未能完整还原译文，请缩小范围后重试。')
 const labelRule = 'Use surrounding text to distinguish a label from a direction, action, place or person. Never add an unstated district, movement, vehicle or event. For an isolated ambiguous label, preserve its spelling and mark its meaning uncertain. Translate the surrounding words and keep every repeated label and time.'
 const layoutRule = 'Read independent columns down the left section before the right section. Use a table only when visible rows/columns express field relationships. Keep each cell in its original position; put a note below a table in a footnote. Preserve code unchanged and use 〔无法辨认〕 for illegible text.'
@@ -118,6 +119,22 @@ function selected(language: string, source: TranslationSource, detected: string)
   return source === '中文' ? knownChinese.has(language) : language === source
 }
 
+// Reuse the normal language-domain and anchor checks separately on each translated line.
+// Only source-owned breaks and blank lines may separate those domains.
+function splitTranslatedLines(source: string, translation: string, lang: string) {
+  const lines = source.split(lineBreak), replacements = translation.split(lineBreak)
+  if (lines.length !== replacements.length) throw invalid()
+  return lines.map((original, i) => {
+    const replacement = replacements[i]
+    if (i % 2 || !original.trim()) {
+      if (replacement !== original) throw invalid()
+      return { original, lang: 'neutral', replacement: undefined }
+    }
+    if (replacement !== original && !/\p{L}/u.test(replacement.replace(protectedText, ''))) throw invalid()
+    return { original, lang, replacement }
+  }).filter(run => run.original.length > 0)
+}
+
 type Pair<T> = { original: T; translated: T }
 function project<T>(pairs: Pair<T>[]): Pair<T[]> {
   return { original: pairs.map(p => p.original), translated: pairs.map(p => p.translated) }
@@ -187,12 +204,15 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
 
   function textField(raw: unknown, location: string, unchanged = false): Pair<string> {
     if (quoted) return quotedField(raw, location, unchanged)
-    const runs = array(raw, 2048).map(entry => {
+    const runs = array(raw, 2048).flatMap(entry => {
       const v = record(entry, ['s', 'lang', 't', 'uncertain'])
       // A code block consisting only of verbatim strings needs no language adjudication.
       const lang = unchanged && v.lang === undefined && v.t === undefined ? 'neutral' : v.lang
+      const echoedBreak = mode === 'text' && lang === 'neutral' && typeof v.s === 'string' &&
+        v.t === v.s && !v.s.trim() && /[\r\n]/.test(v.s)
+      const replacement = echoedBreak ? undefined : v.t
       if (typeof v.s !== 'string' || !v.s || typeof lang !== 'string' || !runLanguages.has(lang) ||
-          (v.t !== undefined && (typeof v.t !== 'string' || !v.t.trim())) ||
+          (replacement !== undefined && (typeof replacement !== 'string' || !replacement.trim())) ||
           (v.uncertain !== undefined && (v.uncertain !== true || v.t !== undefined))) throw invalid()
       if (targetNames.includes(lang) && !unchanged) seen.add(lang)
       if (lang === 'ambiguous') warnings.add(location + '：语言归属待核对')
@@ -200,7 +220,11 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
         warnings.add(location + '：保留了含义待核对的原文')
         if (!unchanged && selected(lang, source, detected)) matched = true
       }
-      return { original: v.s, lang, replacement: v.t as string | undefined }
+      if (mode === 'text' && !inspectOnly && selected(lang, source, detected) && lang !== target &&
+          typeof replacement === 'string' && replacement !== v.s && /[\r\n]/.test(v.s.trim())) {
+        return splitTranslatedLines(v.s, replacement, lang)
+      }
+      return [{ original: v.s, lang, replacement }]
     })
     runCount += runs.length
     if (runCount > 4096) throw invalid()
@@ -297,7 +321,7 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
 
     // Some models use paragraph boundaries for hard breaks. Match every source line in order
     // and carry its separators from the input. Providers may include or omit blank paragraphs.
-    const parts = exactInput.split(/(\r\n|[\r\n])/)
+    const parts = exactInput.split(lineBreak)
     const includesBlanks = rawBlocks.length === (parts.length + 1) / 2
     let index = 0
     const translated = parts.map((part, i) => {
