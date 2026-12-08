@@ -26,7 +26,10 @@ if(!window.testNativeTab)Object.defineProperty(navigator.mediaDevices, "getDispl
   if(!navigator.userActivation.isActive)throw Error("Missing source selection gesture");
   const canvas = document.createElement("canvas"); canvas.width=240; canvas.height=120;
   const paint=canvas.getContext("2d"); let frame=0;
-  function draw(){paint.fillStyle="rgb(20,140,60)";paint.fillRect(0,0,240,120);paint.fillStyle="white";paint.fillText(String(frame++),90,60)}
+  function draw(){
+    paint.fillStyle=window.testRecordingTail ? "rgb(20,140,60)" : "rgb(160,40,30)";
+    paint.fillRect(0,0,240,120);paint.fillStyle="white";paint.fillText(String(frame++),90,60)
+  }
   draw();setInterval(draw,40);
   const display=canvas.captureStream(25), track=display.getVideoTracks()[0], settings=track.getSettings.bind(track);
   Object.defineProperty(track,"getSettings",{value:()=>({...settings(),displaySurface:"window"})});
@@ -52,6 +55,56 @@ def tone(samples, rate, frequency):
         )
         / size
     )
+
+
+def read_export_tail(viewer, mp4):
+    return viewer.evaluate("""async encoded => {
+      const bytes = Uint8Array.from(atob(encoded), s => s.charCodeAt(0));
+      const audio = new AudioContext();
+      const samples = await audio.decodeAudioData(bytes.buffer.slice(0));
+      await audio.close();
+      const end = samples.getChannelData(0).slice(-Math.round(samples.sampleRate * .4));
+      const level = end.reduce((n, sample) => n + Math.abs(sample), 0) / end.length;
+      const video = document.createElement('video');
+      const url = URL.createObjectURL(new Blob([bytes], {type: 'video/mp4'}));
+      document.body.append(video);
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 16;
+      const ctx = canvas.getContext('2d');
+      function pixel() {
+        ctx.clearRect(0, 0, 16, 16);
+        ctx.drawImage(video, 0, 0, 16, 16);
+        return Array.from(ctx.getImageData(6, 6, 1, 1).data);
+      }
+      const presented = () => new Promise(resolve =>
+        video.requestVideoFrameCallback((_, frame) => resolve(frame.mediaTime)));
+      async function readFrames() {
+        const first = presented();
+        video.src = url;
+        await first;
+        const opening = pixel();
+        // The opening frame has been presented. The next callback belongs to the paused seek.
+        const frame = presented();
+        const seeked = new Promise(resolve => video.addEventListener('seeked', resolve, {once: true}));
+        video.currentTime = video.duration - .25;
+        const [mediaTime] = await Promise.all([frame, seeked]);
+        return {duration: video.duration, audio: samples.duration, level, opening, mediaTime, pixel: pixel()};
+      }
+      let timer;
+      try {
+        const failed = new Promise((_, reject) => {
+          video.onerror = () => reject(Error(video.error?.message || "Exported video decode failed"));
+          timer = setTimeout(() => reject(Error("Exported video frame presentation timed out")), 4000);
+        });
+        return await Promise.race([readFrames(), failed]);
+      } finally {
+        clearTimeout(timer);
+        video.remove();
+        video.removeAttribute('src');
+        video.load();
+        URL.revokeObjectURL(url);
+      }
+    }""", base64.b64encode(mp4).decode())
 
 
 def main():
@@ -155,11 +208,15 @@ def main():
                     "button", name="录制电脑播放的全部声音（含其他应用）"
                 ).click()
             page.locator("#meetingDesk.recording").wait_for(state="attached")
-            page.wait_for_function(r"""() => {
+            recorded_seconds = r"""seconds => {
               const text = document.body.innerText;
               const match = text.match(/录制中 (\d+):(\d{2})/);
-              return match && Number(match[1]) * 60 + Number(match[2]) >= 3;
-            }""")
+              return match && Number(match[1]) * 60 + Number(match[2]) >= seconds;
+            }"""
+            if not native_tab:
+                page.wait_for_function(recorded_seconds, arg=1)
+                page.evaluate("window.testRecordingTail = true")
+            page.wait_for_function(recorded_seconds, arg=3)
             page.locator("#meetingRec").click()
             page.wait_for_selector("#meetingRecordings video", state="attached")
             page.reload()
@@ -233,26 +290,15 @@ def main():
                         assert not codec_assets, codec_assets
                     else:
                         assert codec_assets == {"/mediabunny-aac-encoder.min.js", "/mediabunny-aac-encoder.worker.js"}, codec_assets
-                    # Use a fresh real player: seek to the final frame and decode audio samples near the end.
+                    # Decode the exported audio and sample the frame presented at the tail seek.
                     viewer = browser.new_page()
                     try:
-                        tail = viewer.evaluate("""async encoded => {
-                          const bytes=Uint8Array.from(atob(encoded),s=>s.charCodeAt(0));
-                          const audio=new AudioContext();
-                          const samples=await audio.decodeAudioData(bytes.buffer.slice(0));await audio.close();
-                          const end=samples.getChannelData(0).slice(-Math.round(samples.sampleRate*.4));
-                          const level=end.reduce((n,sample)=>n+Math.abs(sample),0)/end.length;
-                          const v=document.createElement('video'),url=URL.createObjectURL(new Blob([bytes],{type:'video/mp4'}));
-                          try {
-                            await new Promise((ok,fail)=>{v.onloadedmetadata=ok;v.onerror=fail;v.src=url});
-                            await new Promise((ok,fail)=>{v.onseeked=ok;v.onerror=fail;v.currentTime=v.duration-.25});
-                            const c=document.createElement('canvas');c.width=c.height=16;
-                            const ctx=c.getContext('2d');ctx.drawImage(v,0,0,16,16);
-                            return {duration:v.duration,audio:samples.duration,level,pixel:Array.from(ctx.getImageData(6,6,1,1).data)};
-                          } finally {v.removeAttribute('src');v.load();URL.revokeObjectURL(url)}
-                        }""", base64.b64encode(mp4).decode())
+                        tail = read_export_tail(viewer, mp4)
                         assert abs(tail["duration"] - playback_seconds["video"]) < .5 and abs(tail["audio"] - tail["duration"]) < .5, tail
                         assert tail["level"] > .01 and tail["pixel"][1] > max(tail["pixel"][0], tail["pixel"][2]) + 25, tail
+                        if not native_tab:
+                            red, green, blue, _ = tail["opening"]
+                            assert red > max(green, blue) + 25, tail
                     finally:
                         viewer.close()
             # Native Mini saves an existing MP4 through NSSavePanel. Exercise its web bridge contract.
