@@ -2209,19 +2209,13 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         if (isMac) {
           // macOS WP3: darwin adapters
           const darwinEstop = await import("../computer/darwin-estop")
-          // #364: a read-only observation cannot inject, so it does not need the
-          // injection kill switch. On a hosted runner that switch never becomes
-          // ready, and requiring it refused the screenshot before any frame.
-          // Anything that can inject keeps the preflight and the lost-heartbeat abort.
-          if (!execOpts?.computerRead) {
-            const darwinEstopOk = await darwinEstop.ensureEstopHelper()
-            if (!darwinEstopOk.ok) {
-              logger.warn("computer.estop.unavailable", { tool_call_id: toolCallId, reason: darwinEstopOk.reason })
-              return {
-                success: false,
-                error: `host_computer refused: emergency-stop unavailable (${darwinEstopOk.reason})`,
-                data: { error_code: "EMERGENCY_STOP_UNAVAILABLE" },
-              }
+          const darwinEstopOk = await darwinEstop.ensureEstopHelper()
+          if (!darwinEstopOk.ok) {
+            logger.warn("computer.estop.unavailable", { tool_call_id: toolCallId, reason: darwinEstopOk.reason })
+            return {
+              success: false,
+              error: `host_computer refused: emergency-stop unavailable (${darwinEstopOk.reason})`,
+              data: { error_code: "EMERGENCY_STOP_UNAVAILABLE" },
             }
           }
           darwinEstop.clearEstopFlag()
@@ -2280,7 +2274,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
                   ? "panel"
                   : darwinEstop.consumeEstopFlag()
                     ? "hotkey"
-                    : !execOpts?.computerRead && darwinEstop.estopHeartbeatLost()
+                    : darwinEstop.estopHeartbeatLost()
                       ? "estop-lost"
                       : null,
               onEvent: (ev) => {
@@ -2307,18 +2301,13 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           // WINDOWS-ONLY: macOS runs the darwin-estop preflight in its branch
           // above; the ps1 helper must never be spawned off-win32.
           const { ensureEstopHelper, clearEstopFlag, consumeEstopFlag, requestEstopFlag, estopFlagPath, estopHeartbeatLost } = await import("../computer/estop")
-          // #364: same exemption as the macOS branch. A read-only observation
-          // cannot inject; waiting for a hotkey helper that a hosted runner never
-          // readies refused the ordinary-chat screenshot before any frame.
-          if (!execOpts?.computerRead) {
-            const estop = computerEstopEnsureOverride ? await computerEstopEnsureOverride() : await ensureEstopHelper()
-            if (!estop.ok) {
-              logger.warn("computer.estop.unavailable", { tool_call_id: toolCallId, reason: estop.reason })
-              return {
-                success: false,
-                error: `host_computer refused: emergency-stop unavailable (${estop.reason}). The computer-estop.ps1 helper must be running with a working hotkey.`,
-                data: { error_code: "EMERGENCY_STOP_UNAVAILABLE" },
-              }
+          const estop = computerEstopEnsureOverride ? await computerEstopEnsureOverride() : await ensureEstopHelper()
+          if (!estop.ok) {
+            logger.warn("computer.estop.unavailable", { tool_call_id: toolCallId, reason: estop.reason })
+            return {
+              success: false,
+              error: `host_computer refused: emergency-stop unavailable (${estop.reason}). The computer-estop.ps1 helper must be running with a working hotkey.`,
+              data: { error_code: "EMERGENCY_STOP_UNAVAILABLE" },
             }
           }
           // A STALE flag (pressed before this task) must not abort the new run.
@@ -2376,7 +2365,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
                   ? "panel"
                   : consumeEstopFlag()
                     ? "hotkey"
-                    : !execOpts?.computerRead && estopHeartbeatLost()
+                    : estopHeartbeatLost()
                       ? "estop-lost"
                       : null,
               onEvent: (ev) => {

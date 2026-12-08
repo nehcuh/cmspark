@@ -93,6 +93,26 @@ function resultClass({ error, code }) {
   return `TOOL_RESULT_${code || classifyToolFollowup(error) || "NO_ERROR"}`
 }
 
+/**
+ * Which fixed failure the emergency-stop preflight reported, read from the
+ * call's own finish text. The text itself, including any path or pid, is not
+ * returned. Anything that is not that preflight's refusal is not classified.
+ */
+const ESTOP_INIT = [
+  ["computer-estop.ps1 not found", "ESTOP_SCRIPT_MISSING"],
+  ["spawn failed:", "ESTOP_SPAWN_FAILED"],
+  ["hotkey registration failed", "ESTOP_HOTKEY_FAILED"],
+  ["ready file is corrupt", "ESTOP_READY_CORRUPT"],
+  ["process not running", "ESTOP_PROCESS_DEAD"],
+  ["heartbeat stale", "ESTOP_HEARTBEAT_STALE"],
+  ["ready file missing", "ESTOP_READY_MISSING"],
+]
+export function estopInitCode(text) {
+  const body = typeof text === "string" ? text : ""
+  if (!body.includes("emergency-stop unavailable")) return ""
+  return (ESTOP_INIT.find(([needle]) => body.includes(needle)) ?? ["", "ESTOP_INIT_OTHER"])[1]
+}
+
 function exceptionCodes(row, sinceMs) {
   const [message = "", ...rest] = row.text.split("\n").map(part => part.trim())
   // A class is named only where a stack starts; the message alone names none.
@@ -143,7 +163,11 @@ export function timeline(logText, sinceMs) {
     codes.push(timed(last[0], last[1] - sinceMs))
   }
   const finished = rows.find(row => row.returned)
-  if (finished) codes.push(timed("TOOL_FINISHED", finished.at - sinceMs), resultClass(finished.returned))
+  if (finished) {
+    codes.push(timed("TOOL_FINISHED", finished.at - sinceMs), resultClass(finished.returned))
+    const estop = estopInitCode(finished.returned.error)
+    if (estop) codes.push(estop)
+  }
   const graded = rows.find(row => row.level)
   if (graded) codes.push(`ERROR_LEVEL_${graded.level}`)
   const exception = rows.find(row => EXCEPTIONS.includes(row.event))
@@ -290,6 +314,7 @@ export function telling({ failure = "", when = "", own = [], companion = [], see
     ...reached.slice(-1),
     ...first(/^TOOL_FINISHED_AT_/),
     ...take(/^TOOL_RESULT_/),
+    ...take(/^ESTOP_/),
     ...first(/^TASK_(ALLOW_CLICKED|CARD_SEEN|CARD_ABSENT)$/),
     ...take(/^(COCKPIT_ABSENT|PANEL_)/),
     ...take(/^(RX_CONFIRM_ORIGIN_MISMATCH|RX_NONCE_|RX_CONFIRM_EXPIRED$)/),
@@ -414,6 +439,7 @@ const CODES = [
   "COCKPIT_ABSENT", "PANEL_CARD_OTHER", "PANEL_CARD_NO_ALLOW", "PANEL_ALLOW_OTHER", "PANEL_NOT_CHAT", "PANEL_SETTINGS_OPEN",
   ...LEVELS.map(level => `ERROR_LEVEL_${level}`),
   ...TOOL_CLASSES.map(code => `TOOL_RESULT_${code}`), "TOOL_RESULT_NO_ERROR",
+  ...ESTOP_INIT.map(([, code]) => code), "ESTOP_INIT_OTHER",
   "OCR_ZH_ABSENT", "OCR_LANG_UNKNOWN",
 ]
 const PAIRING = ["FORM", "VALUE", "SUBMIT", "EMPTY", "REJECTED", "PAIRED", "CONNECTED", "SYNC"]

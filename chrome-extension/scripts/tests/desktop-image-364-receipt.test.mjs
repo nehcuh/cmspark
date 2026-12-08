@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { classifyToolFollowup, companionFacts, crashCodes, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
+import { classifyToolFollowup, companionFacts, crashCodes, estopInitCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
 
 const complete = {
   stage: "COMPLETE",
@@ -313,7 +313,8 @@ test("codes stay a closed list of nine; nothing in codes can pass", () => {
     "TASK_CARD_ABSENT", "TX_CONFIRM_ANSWERED", "TASK_ANSWER_DENIED_AT_LT5S", "TASK_ANSWER_APPROVED_AT_5TO15S", "FRAME_SEND_AUTHORIZED_AT_GE120S",
     "COCKPIT_ABSENT", "PANEL_CARD_OTHER", "PANEL_CARD_NO_ALLOW", "PANEL_ALLOW_OTHER", "PANEL_NOT_CHAT", "PANEL_SETTINGS_OPEN",
     "ERROR_LEVEL_RECOVERABLE", "ERROR_LEVEL_NON_RECOVERABLE", "ERROR_LEVEL_SECURITY",
-    "TOOL_RESULT_NO_ERROR", "TOOL_RESULT_APP_NOT_WHITELISTED", "TOOL_RESULT_OCR_LANGUAGE_MISSING", "TOOL_RESULT_TOOL_TEXT_UNCLASSIFIED"]
+    "TOOL_RESULT_NO_ERROR", "TOOL_RESULT_APP_NOT_WHITELISTED", "TOOL_RESULT_OCR_LANGUAGE_MISSING", "TOOL_RESULT_TOOL_TEXT_UNCLASSIFIED",
+    "ESTOP_SCRIPT_MISSING", "ESTOP_SPAWN_FAILED", "ESTOP_HOTKEY_FAILED", "ESTOP_READY_CORRUPT", "ESTOP_PROCESS_DEAD", "ESTOP_HEARTBEAT_STALE", "ESTOP_READY_MISSING", "ESTOP_INIT_OTHER"]
   for (const code of closed) assert.deepEqual(projectReceipt({ ...complete, codes: [code] }).codes, [code])
   assert.equal(projectReceipt({ ...complete, codes: ["NOT_A_CODE", "TASK_CONFIRM_REQUESTED_AT_5TO10S", "TOOL_EXCEPTION", "REACHED_TOOL_START", "RX_CONFIRM_REQUEST",
     "COMPANION_CRASH_UNCAUGHT", "EXN_SITE_VENDOR", "LOG_LAST", "TASK_CONFIRM_REQUESTED_AT_LT6S", "TOOL_RESULT", "TOOL_RESULT_NOT_A_CLASS", "TOOL_RESULT_lower",
@@ -387,6 +388,26 @@ test("the script's sightings say what it saw; a companion line already read drop
   // An answer frame that left the socket is its own sighting, after the cards. It never says which answer.
   assert.deepEqual(sightings(seen({ frameCard: 0, answer: 2 }), ran()), ["TASK_ALLOW_CLICKED", "RX_CONFIRM_SEEN", "TX_CONFIRM_ANSWERED"])
   assert.deepEqual(sightings(seen({ frames: 0, taskCard: 0, taskAllow: 0, frameCard: 0, answer: 1 }), ran()), ["TASK_CARD_ABSENT", "RX_FRAMES_ABSENT", "TX_CONFIRM_ANSWERED"])
+})
+
+test("an emergency-stop refusal names which fixed init failure it was, and the path stays on the runner", () => {
+  const wrap = reason => `host_computer refused: emergency-stop unavailable (${reason}). The computer-estop.ps1 helper must be running with a working hotkey.`
+  assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running)")), "ESTOP_READY_MISSING")
+  assert.equal(estopInitCode(wrap("estop helper ready file is corrupt")), "ESTOP_READY_CORRUPT")
+  assert.equal(estopInitCode(wrap("estop helper reports hotkey registration failed")), "ESTOP_HOTKEY_FAILED")
+  assert.equal(estopInitCode(wrap("estop helper process not running (pid 4242 dead; ready.json is a tombstone)")), "ESTOP_PROCESS_DEAD")
+  assert.equal(estopInitCode(wrap("estop helper heartbeat stale (9000ms > 3000ms)")), "ESTOP_HEARTBEAT_STALE")
+  assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); computer-estop.ps1 not found at D:\\a\\_temp\\owned\\computer-estop.ps1")), "ESTOP_SCRIPT_MISSING")
+  assert.equal(estopInitCode(wrap("spawn failed: ENOENT (script=D:\\a\\_temp\\owned\\computer-estop.ps1)")), "ESTOP_SPAWN_FAILED")
+  assert.equal(estopInitCode(wrap("owned private reason")), "ESTOP_INIT_OTHER")
+  // The same words outside this refusal are not an init failure.
+  assert.equal(estopInitCode("ready file missing"), "")
+  const logged = [line(200, "tool.start", computer), line(8000, "tool.finish", { ...computer, success: false, error_code: "EMERGENCY_STOP_UNAVAILABLE",
+    error: wrap("estop helper ready file missing (helper not running); computer-estop.ps1 not found at D:\\a\\_temp\\owned\\computer-estop.ps1") })]
+  const codes = timeline(logged.join("\n"), SENT)
+  assert.equal(codes.includes("TOOL_RESULT_EMERGENCY_STOP_UNAVAILABLE"), true)
+  assert.equal(codes.includes("ESTOP_SCRIPT_MISSING"), true)
+  assert.equal(/_temp|owned|4242|D:/.test(codes.join(" ")), false)
 })
 
 test("the recognizer-language answer is closed: absent, unknown, or nothing when installed; never the listing", () => {
