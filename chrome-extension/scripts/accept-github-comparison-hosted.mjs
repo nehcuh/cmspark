@@ -34,7 +34,7 @@ export function childEnvironment(owned, env, display) {
 export function chromeArgs(owned, extension) {
   if (path.dirname(extension) !== owned) refusal('EXTENSION_OUTSIDE_OWNED')
   return [`--user-data-dir=${path.join(owned, 'profile')}`, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
-    `--disable-extensions-except=${extension}`, `--load-extension=${extension}`, '--no-first-run', '--no-default-browser-check', 'about:blank']
+    `--disable-extensions-except=${extension}`, `--load-extension=${extension}`, '--password-store=basic', '--no-first-run', '--no-default-browser-check', 'about:blank']
 }
 export function compareProduced(actual, expected, parse) {
   assert.deepEqual(parse(actual.diff_text), parse(expected))

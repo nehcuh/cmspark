@@ -39,9 +39,10 @@ test('fresh child env excludes keys/providers/profiles and inherits only existin
   assert.equal(env.API_KEY,undefined);assert.equal(childEnvironment('/owned',{}).RUNNER_TRACKING_ID,undefined)
   assert.throws(()=>childEnvironment('/owned',{},':1;command'))
 })
-test('owned Chromium args cannot disable sandbox or reuse profile and are bounded',()=>{
+test('owned Chromium args keep sandbox, fresh profile and an isolated secret backend',()=>{
   const args=chromeArgs('/owned','/owned/extension')
   assert.ok(args.includes('--user-data-dir=/owned/profile'));assert.ok(args.includes('--remote-debugging-address=127.0.0.1'))
+  assert.deepEqual(args.filter(x=>x.startsWith('--password-store=')),['--password-store=basic'])
   assert.equal(args.some(x=>/no-sandbox|disable-setuid|headless|\/foreign/.test(x)),false)
   assert.throws(()=>chromeArgs('/owned','/foreign/extension'))
   assert.deepEqual(BOUNDS,{navigation:60000,outer:120000})
