@@ -10,8 +10,8 @@ import WebSocket from 'ws'
 import type { DesktopMiniAction } from '../src/mini/desktop-mini'
 
 const enabled = process.platform === 'win32' && process.env.CMSPARK_MINI_NATIVE_TRANSLATION === '1'
-const supply = require('../../scripts/tests/cockpit-bridge-browser-supply.cjs')
-const admission = require('../../scripts/tests/cockpit-bridge-browser-admission.cjs')
+const supply = require(path.resolve('../scripts/tests/cockpit-bridge-browser-supply.cjs'))
+const admission = require(path.resolve('../scripts/tests/cockpit-bridge-browser-admission.cjs'))
 
 class Cdp {
   private sequence = 0
