@@ -16,6 +16,7 @@ import {
   isLegacyOperation,
   operationsQuery,
   operationErrorCodeLabel,
+  operationResultLabel,
   operationErrorTextLabel,
   operationEvidenceLines,
   outcomeLabel,
@@ -414,7 +415,7 @@ function OperationRow({ op, event, expanded, onToggle }: {
       </button>
       {expanded && (
         <div style={styles.expanded}>
-          <div style={styles.muted}>结果：{op.success ? "成功" : event ? outcomeLabel(event.outcome) : "失败"}</div>
+          <div style={styles.muted}>结果：{operationResultLabel(op, event)}</div>
           <div style={styles.muted}>库内错误码：{operationErrorCodeLabel(op)}</div>
           <div style={styles.muted}>错误：{operationErrorTextLabel(op)}</div>
           <div style={styles.muted}>tool_call_id：{op.tool_call_id ?? "—"} · 执行：{op.execution_id ?? "—"} · run：{op.run_id ?? "—"} · worker：{op.worker_id ?? "—"} · tab：{op.tab_id ?? "—"} · 耗时：{op.duration_ms} ms</div>

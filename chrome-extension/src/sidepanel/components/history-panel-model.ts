@@ -145,18 +145,26 @@ export function attemptErrorTextLabel(attempt: FailureAttempt): string {
 }
 
 /** 事件链：一条操作行属于哪个连续失败事件。 */
+/**
+ * 操作行 → 连续失败事件。只有**直接证据**才关联：这条操作自己的 tool_call_id 出现在
+ * 事件的某次尝试里。
+ *
+ * #944：成功行不关联——成功会关闭连续失败，它不属于任何失败组；没有 tool_call_id 的旧行、
+ * 以及调用号不在任何事件里的行也不关联。此前按 thread+execution+tool 回退，会把同一执行里
+ * 同工具的成功行、或相邻的另一个失败组错误地挂到事件上（真实反例：父线程成功的
+ * collect_handback 被写成属于只含失败调用的那个事件）。
+ */
 export function eventForOperation(events: FailureEvent[], op: OperationRecord): FailureEvent | null {
-  if (op.tool_call_id) {
-    const byCall = events.find(event => event.thread_id === op.thread_id &&
-      event.attempts.some(attempt => attempt.tool_call_id === op.tool_call_id))
-    if (byCall) return byCall
-  }
-  if (op.execution_id) {
-    const byExecution = events.find(event => event.thread_id === op.thread_id &&
-      event.execution_id === op.execution_id && event.tool_name === op.tool_name)
-    if (byExecution) return byExecution
-  }
-  return null
+  if (op.success === 1) return null
+  if (!op.tool_call_id) return null
+  return events.find(event => event.thread_id === op.thread_id &&
+    event.attempts.some(attempt => attempt.tool_call_id === op.tool_call_id)) ?? null
+}
+
+/** 展开行的「结果」文案：成功行永远显示成功，不借用任何失败事件的结果。 */
+export function operationResultLabel(op: OperationRecord, event: FailureEvent | null): string {
+  if (op.success === 1) return "成功"
+  return event ? outcomeLabel(event.outcome) : "失败"
 }
 
 /** 证据边界：面板必须说清哪些内容不在里面。 */

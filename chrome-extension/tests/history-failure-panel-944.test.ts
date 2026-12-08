@@ -22,6 +22,7 @@ import {
   operationsQuery,
   operationErrorCodeLabel,
   operationErrorTextLabel,
+  operationResultLabel,
   operationEvidenceLines,
   outcomeLabel,
   readBanner,
@@ -149,7 +150,8 @@ test("查询参数：只有「当前线程」才带 thread_id，止界取整分�
 test("事件链：先按 tool_call_id，再按执行+工具；旧行不猜归属", () => {
   const events = [failureEvent()]
   assert.equal(eventForOperation(events, operation({ tool_call_id: "call-1" }))?.event_id, "e1")
-  assert.equal(eventForOperation(events, operation({ tool_call_id: null, execution_id: "x1" }))?.event_id, "e1")
+  // #944：没有 tool_call_id 就没有直接证据，不得按 thread+execution+tool 回退关联。
+  assert.equal(eventForOperation(events, operation({ tool_call_id: null, execution_id: "x1" })), null)
   assert.equal(eventForOperation(events, operation({ tool_call_id: null, execution_id: null })), null)
   assert.equal(eventForOperation(events, operation({ tool_call_id: "call-9" })), null)
   assert.equal(eventForOperation([failureEvent({ execution_id: "other" })], operation({ tool_call_id: null, execution_id: "x1" })), null)
@@ -371,4 +373,57 @@ test("失败事件与操作列表共用「工具名筛选」：混合工具、�
   assert.deepEqual(filterEvents(events, { ...DEFAULT_HISTORY_FILTERS, tool: "no-such-tool" }), [])
   assert.equal(filterEvents(events, DEFAULT_HISTORY_FILTERS).length, 2, "清空筛选恢复全部事件")
   assert.equal(filterEvents(events, { ...DEFAULT_HISTORY_FILTERS, tool: "   " }).length, 2)
+})
+
+test("原始首个反例：成功行不得关联到只含失败调用的事件", () => {
+  // 真实父线程形状：同一 thread + execution + tool，一条成功与一条失败是两个不同调用。
+  const event = failureEvent({
+    event_id: "1cbc8e4961193119",
+    tool_name: "collect_handback",
+    execution_id: "bc8af5b0-0602-4a06-a379-b7e5fb36b33e",
+    attempt_count: 1,
+    attempts: [{ ...failureEvent().attempts[0], tool_call_id: "fleet-handback-dd62d6b8" }],
+  })
+  const success = operation({
+    id: 8, success: 1, tool_name: "collect_handback",
+    tool_call_id: "fleet-handback-8740c5c9", execution_id: "bc8af5b0-0602-4a06-a379-b7e5fb36b33e",
+  })
+  const failure = operation({
+    id: 9, success: 0, tool_name: "collect_handback",
+    tool_call_id: "fleet-handback-dd62d6b8", execution_id: "bc8af5b0-0602-4a06-a379-b7e5fb36b33e",
+  })
+  assert.equal(eventForOperation([event], success), null, "成功行不属于任何失败组")
+  assert.equal(eventForOperation([event], failure)?.event_id, "1cbc8e4961193119")
+  // 按行展开的交互回归：成功行的「结果」永远是成功，即使传入事件也不借用它的结果。
+  assert.equal(operationResultLabel(success, null), "成功")
+  assert.equal(operationResultLabel(success, event), "成功")
+  assert.equal(operationResultLabel(failure, event), outcomeLabel(event.outcome))
+  assert.equal(operationResultLabel(failure, null), "失败")
+})
+
+test("成功中断连续失败、多个相邻同上下文失败组与缺调用号的旧行", () => {
+  const base = failureEvent()
+  const confirmationGroup = failureEvent({
+    event_id: "e-confirm", stage: "confirmation", outcome: "denied",
+    attempts: [{ ...base.attempts[0], tool_call_id: "call-confirm-1", stage: "confirmation", outcome: "denied" }],
+  })
+  const executionGroup = failureEvent({
+    event_id: "e-exec", stage: "execution", outcome: "failed",
+    attempts: [{ ...base.attempts[0], tool_call_id: "call-exec-1", stage: "execution", outcome: "failed" }],
+  })
+  const groups = [confirmationGroup, executionGroup]
+
+  // 成功行（会关闭连续失败）不关联到任何一组。
+  assert.equal(eventForOperation(groups, operation({ success: 1, tool_call_id: "call-exec-1" })), null)
+
+  // 多个相邻同上下文失败组：按自己的调用号落到正确的一组，不落第一组。
+  assert.equal(eventForOperation(groups, operation({ tool_call_id: "call-exec-1" }))?.event_id, "e-exec")
+  assert.equal(eventForOperation(groups, operation({ tool_call_id: "call-confirm-1" }))?.event_id, "e-confirm")
+
+  // 调用号不在任何事件里（被阈值或筛选排除）不得回退关联。
+  assert.equal(eventForOperation(groups, operation({ tool_call_id: "call-not-in-event" })), null)
+
+  // 旧记录缺调用号：没有直接证据，不关联。
+  assert.equal(eventForOperation(groups, operation({ tool_call_id: null, execution_id: "x1" })), null)
+  assert.equal(eventForOperation(groups, operation({ tool_call_id: null, execution_id: null })), null)
 })
