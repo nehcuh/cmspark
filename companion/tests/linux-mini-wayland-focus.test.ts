@@ -33,6 +33,16 @@ test("a restored Wayland orb stays clickable and does not take keyboard focus", 
   assert.doesNotMatch(orb, /device\.grab\(/)
 })
 
+test("a layer-shell click opens the menu on the resting orb", () => {
+  const press = orb.slice(orb.indexOf("    def press("), orb.indexOf("    def motion("))
+  const motion = orb.slice(orb.indexOf("    def motion("), orb.indexOf("    def release("))
+  const release = orb.slice(orb.indexOf("    def release("), orb.indexOf("    def overlay_geometry("))
+  assert.equal(press.includes("expand_overlay"), false)
+  assert.match(motion, /self\.expand_overlay\(\)\n\s+if self\.overlay_expanded:/)
+  assert.match(release, /if self\.overlay_expanded:[\s\S]*self\.collapse_overlay\([\s\S]*return True\n\s+if self\.start:\n\s+self\.popup\(event\)/)
+  assert.equal(release.slice(0, release.indexOf("if self.start:")).includes("popup"), false)
+})
+
 test("the selection frame outlines the pixels the preview keeps", () => {
   const regionPath = [
     path.resolve(__dirname, "../src/mini/linux-mini-region.py"),

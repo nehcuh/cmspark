@@ -235,10 +235,6 @@ class MiniOrb:
             return False
 
         self.hold_timer = GLib.timeout_add(450, hold)
-        if self.wayland_overlay:
-            # Grow before the pointer leaves. Sway stops sending motion once the
-            # cursor exits the layer surface that was pressed.
-            self.expand_overlay()
         return True
 
     def motion(self, _button, event):
@@ -253,6 +249,9 @@ class MiniOrb:
         self.cancel_press()
         self.ignore_click = True
         if self.wayland_overlay:
+            # Grow only after the pointer actually moves. Resizing on the click
+            # itself makes the following popup miss its xdg parent and leave a grab.
+            self.expand_overlay()
             if self.overlay_expanded:
                 self.overlay_drag = (x, y, *self.home)
                 self.track_overlay(event)
@@ -265,10 +264,9 @@ class MiniOrb:
             return False
         self.ignore_click = True
         if self.overlay_expanded:
-            dragged = self.overlay_drag is not None
-            self.collapse_overlay(self.drag_point if dragged else None)
-            if not dragged and self.start:
-                self.popup(event)
+            # A drag ends on the restored orb. The menu waits for the next click,
+            # after the layer surface has its final size.
+            self.collapse_overlay(self.drag_point if self.overlay_drag is not None else None)
             self.cancel_press()
             return True
         if self.start:
@@ -335,6 +333,7 @@ class MiniOrb:
             return
         from gi.repository import GtkLayerShell
         area = self.overlay_geometry()
+        self.menu.popdown()
         self.overlay_expanded = False
         self.overlay_drag = None
         self.catcher.hide()
