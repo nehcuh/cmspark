@@ -23,7 +23,7 @@ function deferred<T>() {
 
 const settle = async () => { for (let i = 0; i < 24; i++) await Promise.resolve() }
 
-function fixture(apiImpl?: (path: string, body: any) => Promise<any>) {
+function fixture(apiImpl?: (path: string, body: any) => Promise<any>, uuids?: string[]) {
   const controls = {
     text: new Control(), files: new Control(), sendGo: new Control(), fileSummary: new Control(),
     fileNames: new Control(), clearFiles: new Control(), status: new Control(),
@@ -33,7 +33,11 @@ function fixture(apiImpl?: (path: string, body: any) => Promise<any>) {
   const timers = new Map<number, { fn: () => void; delay: number }>()
   let timerId = 0
   const context = vm.createContext({
-    crypto: { randomUUID: () => "8cff4381-2161-4823-a860-122fd5ba3e2c" },
+    crypto: {
+      randomUUID: () => uuids?.length
+        ? (uuids.shift() as string)
+        : "8cff4381-2161-4823-a860-122fd5ba3e2c",
+    },
     threadId: "", busy: false,
     $: (id: string) => controls[id as keyof typeof controls],
     setStatus: (text: string) => { controls.status.textContent = text; statuses.push(text) },
@@ -106,7 +110,7 @@ test("a matching chat.user receipt clears the draft and all receipt timers", asy
   assert.equal(f.controls.sendGo.disabled, true)
 })
 
-test("a post-accept timeout keeps text for an explicit, non-automatic retry", async () => {
+test("a post-accept timeout keeps the draft but a late receipt still settles it", async () => {
   const f = fixture()
   f.type("稍后重试")
   await f.composer.submit("create")
@@ -114,6 +118,68 @@ test("a post-accept timeout keeps text for an explicit, non-automatic retry", as
   assert.equal(f.controls.text.value, "稍后重试")
   assert.equal(f.controls.sendGo.disabled, false)
   const submission = f.requests.find(r => r.path === "/api/chat")?.body.submission_id
-  assert.equal(f.composer.receive({ type: "chat.user", thread_id: "t1", client_message_id: submission }), false)
-  assert.equal(f.controls.text.value, "稍后重试", "late receipt must not erase a draft after timeout")
+  // The message did land; a late receipt must not leave a resend on offer.
+  assert.equal(f.composer.receive({ type: "chat.user", thread_id: "t1", client_message_id: submission }), true)
+  assert.equal(f.controls.text.value, "")
+  assert.equal(f.controls.status.textContent, "已发送")
+  assert.equal(f.controls.sendGo.disabled, true)
+})
+
+test("a late receipt for an edited draft keeps the new text", async () => {
+  const f = fixture()
+  f.type("第一条")
+  await f.composer.submit("create")
+  assert.equal(f.fireTimer(30000), true)
+  f.type("第一条（改过）")
+  const submission = f.requests.find(r => r.path === "/api/chat")?.body.submission_id
+  assert.equal(f.composer.receive({ type: "chat.user", thread_id: "t1", client_message_id: submission }), true)
+  assert.equal(f.controls.text.value, "第一条（改过）")
+})
+
+test("resending an unconfirmed draft reuses its submission id", async () => {
+  const f = fixture()
+  f.type("只应有一条")
+  await f.composer.submit("create")
+  const first = f.requests.find(r => r.path === "/api/chat")?.body.submission_id
+  assert.equal(f.fireTimer(30000), true)
+  await f.composer.submit("create")
+  const posts = f.requests.filter(r => r.path === "/api/chat")
+  assert.equal(posts.length, 2)
+  assert.equal(posts[1].body.submission_id, first, "an unchanged retry must stay the same submission")
+})
+
+test("editing an unconfirmed draft mints a new submission id", async () => {
+  const f = fixture(undefined, ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"])
+  f.type("第一条")
+  await f.composer.submit("create")
+  const first = f.requests.find(r => r.path === "/api/chat")?.body.submission_id
+  assert.equal(f.fireTimer(30000), true)
+  f.type("第二条")
+  await f.composer.submit("create")
+  const posts = f.requests.filter(r => r.path === "/api/chat")
+  assert.notEqual(posts[1].body.submission_id, first, "edited text is a new user action")
+})
+
+test("a duplicate answer settles the retry without a second send", async () => {
+  const f = fixture(path => path === "/api/chat"
+    ? Promise.resolve({ type: "accepted", duplicate: true })
+    : Promise.resolve({ type: "composer.lease" }))
+  f.type("已经送达")
+  await f.composer.submit("create")
+  assert.equal(f.controls.text.value, "")
+  assert.equal(f.controls.status.textContent, "已发送")
+  assert.equal(f.controls.sendGo.disabled, true)
+  assert.equal(f.timers.size, 0, "a duplicate answer must not arm a receipt timeout")
+})
+
+test("an interrupted post stays retryable under the same submission id", async () => {
+  const f = fixture(path => path === "/api/chat" ? Promise.reject(new Error("网络中断")) : Promise.resolve({ type: "composer.lease" }))
+  f.type("中断的发送")
+  await f.composer.submit("create")
+  assert.equal(f.controls.text.value, "中断的发送")
+  assert.match(f.controls.status.textContent, /网络中断/)
+  assert.equal(f.controls.sendGo.disabled, false)
+  f.requests.length = 0
+  f.composer.receive({ type: "chat.user", thread_id: "t1", client_message_id: "quick-8cff4381-2161-4823-a860-122fd5ba3e2c" })
+  assert.equal(f.controls.text.value, "", "the interrupted submission did land, so nothing is left to resend")
 })

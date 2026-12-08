@@ -17,6 +17,7 @@ export {
 
 import { handleSiteCounterMessage, noteSiteCounterThreadSelection } from "./message-router/handlers/site-counter"
 import { meetingPcmPong } from "./voice/meeting-pcm-contract"
+import { claimSubmission } from "./ws/submission-dedupe"
 import os from "os"
 import { handleProjectMessage, projectReplyProjection } from "./message-router/handlers/projects"
 import { handlePersonalWorkspaceMessage } from "./message-router/handlers/personal-workspace"
@@ -1101,6 +1102,27 @@ async function dispatchMessage(
       {
         const thrGate = gateChatThread(services.threadManager, rest.thread_id, "chat")
         if (!thrGate.ok) return thrGate.response
+      }
+      // A re-sent submission id is the same user action: answer it with the receipt
+      // of the message that already exists instead of writing the turn twice.
+      {
+        const submissionId = typeof rest.clientMessageId === "string" && rest.clientMessageId ? rest.clientMessageId : undefined
+        if (submissionId && !claimSubmission(rest.thread_id, submissionId)) {
+          // The index row carries no transcript; the canonical read is getMessages().
+          const transcript = services.threadManager.getMessages(rest.thread_id) as Array<Record<string, any>>
+          const lastUser = [...(transcript ?? [])].reverse().find(message => message?.role === "user")
+          if (lastUser) {
+            session.sendToExtension({
+              type: "chat.user",
+              thread_id: rest.thread_id,
+              message_id: lastUser.id,
+              client_message_id: submissionId,
+              content: lastUser.content,
+              ...(lastUser.attachments ? { attachments: lastUser.attachments } : {}),
+            })
+          }
+          return { type: "accepted", duplicate: true, thread_id: rest.thread_id, client_message_id: submissionId }
+        }
       }
       {
         const leaseErr = gateChatCreateOnLease(rest.thread_id, stampedSurface)
