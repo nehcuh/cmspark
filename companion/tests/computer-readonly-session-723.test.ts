@@ -49,7 +49,8 @@ import path from "node:path"
 import { EventEmitter } from "node:events"
 import { randomUUID } from "node:crypto"
 import ts from "typescript"
-import { readonlyComputerDraft, computerReadConnectionFor, retireComputerReadonlyThread } from "../src/computer/readonly-session"
+import { readonlyComputerDraft, readonlyComputerObservation, computerReadConnectionFor, retireComputerReadonlyThread } from "../src/computer/readonly-session"
+import { shouldBlockPageTool } from "../src/threads/run-progress"
 import { ComputerError } from "../src/computer/types"
 import { bindChatEvidenceScope } from "../src/business-evidence/chat-scope"
 import { ThreadManager } from "../src/threads/thread-manager"
@@ -195,6 +196,26 @@ test("ordinary screenshot ceases to be a readonly draft at an injected browser t
   assert.ok(readonlyComputerDraft(call))
   assert.equal(readonlyComputerDraft({ ...call, tabId: undefined }), undefined)
   assert.equal(readonlyComputerDraft({ ...call, tabId: 7 }), undefined)
+})
+
+test("ordinary screenshot is a readonly observation at an injected browser tab id, and a click is not", () => {
+  const call = { task: "读取虚构记事本", app: "win.app.owned", actions: [{ action: "screenshot" }], __thread_id: "thread" }
+  const gate = { toolName: "host_computer", proposedThisRequest: false, runProgress: undefined }
+  let calls = 0
+  for (const tabId of [7, undefined]) {
+    assert.equal(readonlyComputerObservation({ ...call, tabId }), true)
+    assert.equal(shouldBlockPageTool(gate) && !readonlyComputerObservation({ ...call, tabId }), false)
+  }
+  const poisoned = { ...call, tabId: 7, get extra() { calls++; return 1 } }
+  assert.equal(readonlyComputerObservation(poisoned), false)
+  assert.equal(calls, 0)
+  const click = { ...call, actions: [{ action: "click", x: 1, y: 1 }] }
+  const mixed = { ...call, actions: [{ action: "screenshot" }, { action: "click", x: 1, y: 1 }] }
+  assert.equal(readonlyComputerObservation(click), false)
+  assert.equal(readonlyComputerObservation(mixed), false)
+  assert.equal(shouldBlockPageTool(gate) && !readonlyComputerObservation(click), true)
+  const adapter = fs.readFileSync(path.join(COMPANION_ROOT, "src/llm/adapter.ts"), "utf8")
+  assert.match(adapter, /toolName === "host_computer" && readonlyComputerObservation\(execParams\)/)
 })
 
 test("ordinary producer drops the injected browser tab id before readonly admission", async () => {

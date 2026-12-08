@@ -4,6 +4,7 @@ import { readMcpWorkspaceObservation } from "../mcp/workspace-observation"
 import { TaskBrowserTabs } from "../business-evidence/task-pages"
 import type { ToolExecutorFn } from "../server"
 import { resolveEffectiveExecutionPolicy } from "../tool/plan-readonly"
+import { readonlyComputerObservation } from "../computer/readonly-session"
 import { isSnapshotLocatorRefusal, snapshotHistory } from "../tool/snapshot-locator"
 // LLM adapter — chat + tool loop via LlmProvider (OpenAI / Anthropic wire)
 
@@ -2161,12 +2162,16 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
                 data: { error_code: "ALREADY_HAS_STEPS" as const },
               }
             }
+            // A readonly desktop observation is not a page plan. The chat loop's
+            // browser tab id is not part of that draft; leaving it on would make
+            // the observation look like a page tool and return an uncoded refusal
+            // before ordinary-chat image confirmation.
             if (shouldBlockPageTool({
               toolName,
               proposedThisRequest,
               agentRole: thNow?.agent_role,
               runProgress: thNow?.run_progress,
-            })) {
+            }) && !(toolName === "host_computer" && readonlyComputerObservation(execParams))) {
               return proposeRequiredResult()
             }
             if (startingThread?.agent_role === "worker")

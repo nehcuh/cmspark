@@ -36,6 +36,24 @@ export function readonlyComputerDraft(value: unknown): Record<string, any> | und
   } catch { return }
 }
 
+/** Own browser tab id is not a desktop field. Drop only that data key, then classify.
+ * Accessors are not observations and are not invoked. */
+export function readonlyComputerObservation(value: unknown): boolean {
+  try {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false
+    const descriptors = Object.getOwnPropertyDescriptors(value)
+    if (!Object.prototype.hasOwnProperty.call(descriptors, "tabId")) return readonlyComputerDraft(value) !== undefined
+    if (!("value" in descriptors.tabId)) return false
+    const desktop: Record<string, unknown> = {}
+    for (const key of Object.keys(descriptors)) {
+      if (key === "tabId") continue
+      if (!("value" in descriptors[key])) return false
+      desktop[key] = descriptors[key].value
+    }
+    return readonlyComputerDraft(desktop) !== undefined
+  } catch { return false }
+}
+
 export type ComputerReadSubject = {
   thread: object; app: object; configuration: object; auth: object
   threadId: string
