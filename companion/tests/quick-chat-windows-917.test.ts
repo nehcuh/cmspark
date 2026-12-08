@@ -254,11 +254,13 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
     assert.deepEqual(fs.readdirSync(path.join(data, 'threads')).sort(), threadsBefore, 'a draft must not create a conversation')
 
     stage = 'EXPAND_AND_KEYBOARD_FOCUS'
+    const available = await cdp.evaluate(session, '[screen.availWidth, screen.availHeight]')
+    const expandedSize = [Math.min(1040, available[0]), Math.min(760, available[1])]
     await click('windowMode')
-    await waitFor(() => cdp!.evaluate(session, `window.outerWidth === 1040 && window.outerHeight === 760 && document.getElementById('hud').classList.contains('history') && document.getElementById('sizeLabel').textContent === '收起'`))
+    await waitFor(() => cdp!.evaluate(session, `window.outerWidth === ${expandedSize[0]} && window.outerHeight === ${expandedSize[1]} && document.getElementById('hud').classList.contains('history') && document.getElementById('sizeLabel').textContent === '收起'`))
     const expanded = await driver('measure')
-    assert.equal(Math.round(expanded.width / compactSize[2]), 1040)
-    assert.equal(Math.round(expanded.height / compactSize[2]), 760)
+    assert.equal(Math.round(expanded.width / compactSize[2]), expandedSize[0])
+    assert.equal(Math.round(expanded.height / compactSize[2]), expandedSize[1])
     assert.equal(await cdp.evaluate(session, `document.getElementById('secHead').textContent`), '历史会话')
     assert.equal(await cdp.evaluate(session, `document.getElementById('text').value`), draft)
     assert.equal(await cdp.evaluate(session, `document.activeElement?.id`), 'windowMode')
