@@ -312,7 +312,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
       try {
         const page = await waitFor(async () => {
           const rows = await targets()
-          return rows.find(row => row.type === 'page' && row.url === `chrome-extension://${extensionId}/tabs/mini.html?${suffix}`)
+          return rows.find(row => row.type === 'page' && row.url.startsWith(`chrome-extension://${extensionId}/tabs/mini.html?${suffix}`))
         }, 15_000)
         return cdp!.attach(page.targetId)
       } catch (error) {
