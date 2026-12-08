@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 
@@ -27,20 +28,25 @@ test("the default plan stays the pinned CPU archive", () => {
 })
 
 test("the Metal candidate is arm64 only and stays outside the repository", () => {
-  const outside = plan(["arm64", "metal-candidate", "/tmp/cmspark-metal-candidate-plan"])
-  assert.equal(outside.status, 0, outside.stderr)
-  const value = JSON.parse(outside.stdout) as { metal: boolean; cmake_metal: string; libs: string[]; output: string }
-  assert.equal(value.metal, true)
-  assert.equal(value.cmake_metal, "ON")
-  assert.ok(value.libs.includes("libggml-metal.1.dylib"))
-  assert.equal(
-    value.output,
-    path.join(fs.realpathSync("/tmp"), "cmspark-metal-candidate-plan/whisper-darwin-arm64-b5907-metal-candidate.zip"),
-  )
-  const inside = plan(["arm64", "metal-candidate", path.join(repo, "companion/vendor/whisper")])
-  assert.notEqual(inside.status, 0)
-  assert.match(inside.stderr ?? "", /outside the repository/)
-  const intel = plan(["x64", "metal-candidate", "/tmp/cmspark-metal-candidate-plan"])
-  assert.notEqual(intel.status, 0)
-  assert.match(intel.stderr ?? "", /arm64 only/)
+  const outsideDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "cmspark-metal-plan-"))
+  try {
+    const outside = plan(["arm64", "metal-candidate", outsideDir])
+    assert.equal(outside.status, 0, outside.stderr)
+    const value = JSON.parse(outside.stdout) as { metal: boolean; cmake_metal: string; libs: string[]; output: string }
+    assert.equal(value.metal, true)
+    assert.equal(value.cmake_metal, "ON")
+    assert.ok(value.libs.includes("libggml-metal.1.dylib"))
+    assert.equal(
+      value.output,
+      path.join(fs.realpathSync(outsideDir), "whisper-darwin-arm64-b5907-metal-candidate.zip"),
+    )
+    const inside = plan(["arm64", "metal-candidate", path.join(repo, "companion/vendor/whisper")])
+    assert.notEqual(inside.status, 0)
+    assert.match(inside.stderr ?? "", /outside the repository/)
+    const intel = plan(["x64", "metal-candidate", outsideDir])
+    assert.notEqual(intel.status, 0)
+    assert.match(intel.stderr ?? "", /arm64 only/)
+  } finally {
+    fs.rmSync(outsideDir, { recursive: true, force: true })
+  }
 })
