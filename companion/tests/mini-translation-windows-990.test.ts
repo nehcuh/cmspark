@@ -261,11 +261,17 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     assert.match(extensionId, /^[a-p]{32}$/)
 
     stage = 'PAIR'
-    const paired = await cdp.evaluate(workerSession,
+    const pairingTarget = await cdp.call('Target.createTarget', {
+      url: `chrome-extension://${extensionId}/${manifest.side_panel.default_path}`,
+    })
+    const pairingSession = await cdp.attach(pairingTarget.targetId)
+    await cdp.call('Runtime.enable', {}, pairingSession)
+    await waitFor(() => cdp!.evaluate(pairingSession, `document.readyState === 'complete'`), 15_000)
+    const paired = await cdp.evaluate(pairingSession,
       `chrome.runtime.sendMessage({type:'ws.setSecret',secret:${JSON.stringify(secret)}})`)
     assert.equal(paired?.ok, true)
     await waitFor(async () => {
-      const status = await cdp!.evaluate(workerSession, `chrome.runtime.sendMessage({type:'getStatus'})`)
+      const status = await cdp!.evaluate(pairingSession, `chrome.runtime.sendMessage({type:'getStatus'})`)
       return status?.connectionState === 'connected'
     }, 15_000)
 
