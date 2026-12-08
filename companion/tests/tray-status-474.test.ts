@@ -76,14 +76,16 @@ test("only a live Windows quick-chat menu selection hands off its foreground onc
   assert.equal(workbench.onQuickChatWindowSpawned, undefined)
   assert.ok(selected.onQuickChatWindowSpawned)
   assert.equal(launch.mock.callCount(), 0)
-  selected.onQuickChatWindowSpawned(73, "owned-chrome.exe")
+  selected.onQuickChatWindowSpawned(73, "owned-chrome.exe", "127.0.0.1_/")
   selected.onQuickChatWindowSpawned(74, "later.exe")
   assert.equal(launch.mock.callCount(), 1)
-  const [, argv, options] = launch.mock.calls[0].arguments as unknown as [string, string[], { windowsHide: boolean }]
+  const [, argv, options] = launch.mock.calls[0].arguments as unknown as [string, string[], { windowsHide: boolean; timeout: number }]
   const script = argv.findIndex(arg => arg.endsWith("quick-chat-foreground.ps1"))
   assert.ok(script > 0)
   assert.deepEqual(argv.slice(script + 1, script + 4), ["41", "73", "owned-chrome.exe"])
+  assert.deepEqual(argv.slice(script + 6), ["127.0.0.1_/"])
   assert.equal(options.windowsHide, true)
+  assert.equal(options.timeout, 10_000)
   click({ seq_id: 0 })
   adapter.abandon()
   actions[3].onQuickChatWindowSpawned!(75, "stale.exe")

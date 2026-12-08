@@ -173,7 +173,7 @@ for (const { platform, browserPath, command, windowsHide } of [
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-shell-open-"))
     t.after(() => fs.rmSync(userDataDir, { recursive: true, force: true }))
     const spawn = t.mock.fn<NonNullable<OpenLoopbackPageDeps["spawn"]>>(() => ({ pid: 1729, unref() {} }))
-    const onQuickChatWindowSpawned = t.mock.fn((_pid: number, _exe: string) => {})
+    const onQuickChatWindowSpawned = t.mock.fn((_pid: number, _exe: string, _startupTitle?: string) => {})
     const deps = { platform, browserPath, userDataDir, spawn, onQuickChatWindowSpawned }
     for (const rejected of ["http://evil.example/", TOKEN_Q]) {
       assert.equal(await openLoopbackPage(rejected, deps), false)
@@ -200,7 +200,11 @@ for (const { platform, browserPath, command, windowsHide } of [
     assert.equal(opts.stdio, "ignore")
     assert.equal(opts.windowsHide, windowsHide)
     assert.deepEqual(onQuickChatWindowSpawned.mock.calls.map(call => call.arguments),
-      platform === "win32" && browserPath ? [[1729, command]] : [])
+      platform === "win32" && browserPath ? [[1729, command, "127.0.0.1_/"]] : [])
+    if (platform === "win32" && browserPath) {
+      assert.equal(await openLoopbackPage("http://localhost:23403/summoner?thread=abc123", deps), true)
+      assert.deepEqual(onQuickChatWindowSpawned.mock.calls[1].arguments, [1729, command, "localhost_/summoner"])
+    }
   })
 }
 
