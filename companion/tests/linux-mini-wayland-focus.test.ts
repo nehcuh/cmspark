@@ -8,7 +8,7 @@ const orbPath = [
   path.resolve(__dirname, "../../src/mini/linux-mini-orb.py"),
 ].find(candidate => fs.existsSync(candidate))
 if (!orbPath) throw new Error("linux-mini-orb.py not found")
-const orb = fs.readFileSync(orbPath, "utf8")
+const orb = fs.readFileSync(orbPath, "utf8").replace(/\r\n/g, "\n")
 
 test("a restored Wayland orb stays clickable and does not take keyboard focus", () => {
   assert.match(orb, /def enable_wayland_overlay\(window\):/)
