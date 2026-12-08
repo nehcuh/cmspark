@@ -12,6 +12,19 @@ import WebSocket from 'ws'
 const enabled = process.platform === 'win32' && process.env.CMSPARK_QUICK_CHAT_WINDOWS_917_PROBE === '1'
 const execFileAsync = promisify(execFile)
 
+async function waitForExit(ids: number[]): Promise<void> {
+  const deadline = Date.now() + 15000
+  for (;;) {
+    const alive = ids.filter(id => {
+      try { process.kill(id, 0); return true }
+      catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH' }
+    })
+    if (alive.length === 0) return
+    if (Date.now() >= deadline) throw new Error('BROWSER_EXIT_TIMEOUT:' + alive.join(','))
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+}
+
 async function call(socket: WebSocket, id: number, method: string, params: Record<string, unknown> = {}): Promise<any> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('CDP_TIMEOUT:' + method)), 5000)
@@ -71,8 +84,10 @@ test('windowsHide controls whether the same Chromium quick-chat window reaches t
       socket.once('open', resolve)
       socket.once('error', reject)
     })
+    const processIds: number[] = []
     try {
       const process = await call(socket, 1, 'SystemInfo.getProcessInfo')
+      processIds.push(...process.processInfo.map((entry: any) => entry.id))
       const browser = process.processInfo.find((entry: any) => entry.type === 'browser' && entry.id > 0)
       assert.ok(browser)
       const pages = await (await fetch(`http://127.0.0.1:${lines[0]}/json/list`)).json() as any[]
@@ -88,17 +103,28 @@ test('windowsHide controls whether the same Chromium quick-chat window reaches t
     } finally {
       await call(socket, 3, 'Browser.close').catch(() => {})
       socket.close()
+      await waitForExit(processIds)
+      console.log('BROWSER_EXIT_917', windowsHide, JSON.stringify(processIds))
     }
   }
 
+  let failure: unknown
   try {
     const hidden = await observe(true)
     const visible = await observe(false)
     console.log('WINDOWS_HIDE_917 ' + JSON.stringify({ hidden, visible }))
     assert.equal(hidden.windows.every((row: { visible: boolean }) => !row.visible), true, 'windowsHide=true must not produce a visible top-level window')
     assert.equal(visible.windows.some((row: { visible: boolean }) => row.visible), true, 'windowsHide=false must produce a visible top-level window')
+  } catch (error) {
+    failure = error
+    throw error
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()))
-    fs.rmSync(root, { recursive: true, force: true })
+    try {
+      fs.rmSync(root, { recursive: true, force: true })
+    } catch (cleanupError) {
+      if (failure) console.error('CLEANUP_FAILURE', cleanupError)
+      else throw cleanupError
+    }
   }
 })
