@@ -91,6 +91,9 @@ def read_export_tail(viewer, mp4):
         const target = video.duration - .25;
         video.currentTime = target;
         const [mediaTime] = await Promise.all([frame, seeked]);
+        const snapshot = new VideoFrame(video);
+        console.log(JSON.stringify({target,mediaTime,frameTimeUs:snapshot.timestamp,frameDurationUs:snapshot.duration,container:video.duration}));
+        snapshot.close();
         // Compare at microsecond precision so an exact limit survives subtraction in seconds.
         // Allow one dropped fixture frame and 1 ms for container timestamp rounding.
         const ageUs = Math.round((target - mediaTime) * 1_000_000);
@@ -166,6 +169,7 @@ def main():
                     ),
                 )
                 source.goto(base + "/fixture-source")
+                source.evaluate("(hz) => window.testFrameRate=hz", int(os.environ.get("OWNED_TAB_HZ","25")))
                 # Keep the real tab producing frames at the same cadence as the canvas fixture.
                 source.evaluate("""async ()=>{
                   document.body.animate([{textIndent:'0px'}, {textIndent:'100px'}], {
@@ -231,7 +235,13 @@ def main():
             if not native_tab:
                 page.wait_for_function(recorded_seconds, arg=1)
                 page.evaluate("window.testRecordingTail = true")
+            if native_tab:
+                page.wait_for_function(recorded_seconds, arg=2)
+                source.evaluate("document.body.getAnimations()[0].pause()")
             page.wait_for_function(recorded_seconds, arg=3)
+            if native_tab:
+                source.evaluate("document.body.getAnimations()[0].play()")
+                source.wait_for_timeout(120)
             page.locator("#meetingRec").click()
             page.wait_for_selector("#meetingRecordings video", state="attached")
             page.reload()
@@ -308,6 +318,13 @@ def main():
                     # Decode the exported audio and sample the frame presented at the tail seek.
                     viewer = browser.new_page()
                     try:
+                        if native_tab:
+                            from shutil import copyfile
+                            evidence = Path("/tmp/owned-tab-1045")
+                            evidence.mkdir(exist_ok=True)
+                            copyfile(original, evidence / "clip.webm")
+                            copyfile(data / "video.mp4", evidence / "clip.mp4")
+                            viewer.on("console", lambda msg: print("native sample",msg.text,flush=True))
                         tail = read_export_tail(viewer, mp4)
                         assert abs(tail["duration"] - playback_seconds["video"]) < .5 and abs(tail["audio"] - tail["duration"]) < .5, tail
                         assert tail["level"] > .01 and tail["pixel"][1] > max(tail["pixel"][0], tail["pixel"][2]) + 25, tail
