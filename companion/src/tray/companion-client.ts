@@ -36,6 +36,12 @@ import { checkedMeetingPcmReply } from "../voice/meeting-pcm-contract"
  *  reaches the server from the local tray. */
 const DEFAULT_TRAY_ORIGIN = "cmspark-tray://local"
 
+/** User-facing copy for a transport-level refusal. Quick chat renders this
+ *  rejection verbatim in its status line (`/api/lease`, `/api/threads`, …), so
+ *  it must stay localized and say what to do — never a raw English transport
+ *  string. Same sentence as menu-bar-agent's own not-connected notice. */
+export const COMPANION_NOT_CONNECTED = "Companion 未连接，请在托盘中启动服务。"
+
 export interface CompanionClientOptions {
   host: string
   port: number
@@ -592,7 +598,7 @@ export class CompanionClient {
       // Must be AUTHENTICATED, not merely socket-open: between open and auth.ok the
       // companion terminates any non-handshake message (ws.unauthenticated_message).
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.authenticated) {
-        reject(new Error("Not connected"))
+        reject(new Error(COMPANION_NOT_CONNECTED))
         return
       }
 

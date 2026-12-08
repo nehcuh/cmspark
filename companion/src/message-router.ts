@@ -17,6 +17,7 @@ export {
 
 import { handleSiteCounterMessage, noteSiteCounterThreadSelection } from "./message-router/handlers/site-counter"
 import { meetingPcmPong } from "./voice/meeting-pcm-contract"
+import { claimSubmission, findSubmittedUserMessage, releaseSubmission } from "./ws/submission-dedupe"
 import os from "os"
 import { handleProjectMessage, projectReplyProjection } from "./message-router/handlers/projects"
 import { handlePersonalWorkspaceMessage } from "./message-router/handlers/personal-workspace"
@@ -1212,6 +1213,50 @@ async function dispatchMessage(
       // (chat.regenerate is the only superseding path; it aborts + drains
       // explicitly).
       if (session.nativeDialog && !session.nativeDialog.current()) return { type: "chat.error", thread_id: rest.thread_id, error: "DESKTOP_SESSION_STALE" }
+      // One user action writes at most one message. A re-sent submission id is
+      // the same action: answer with the receipt of the row it already wrote
+      // instead of running the turn again. The transcript row is the durable
+      // claim — it survives a Companion restart, which an in-memory table never
+      // does — and the in-memory claim only covers the window before that row
+      // exists. The claim sits with the run slot, so an enqueue (which only
+      // queues a turn) and a rejected run_active never consume the id the
+      // drain will later use.
+      const submissionId = typeof rest.clientMessageId === "string" && rest.clientMessageId ? rest.clientMessageId : undefined
+      const submittedRow = (submissionId: string) =>
+        findSubmittedUserMessage(services.threadManager.getMessages(rest.thread_id), submissionId)
+      if (submissionId) {
+        const written = submittedRow(submissionId)
+        if (written) {
+          // Replay the receipt of the row this submission already wrote: the
+          // original window settles without a second turn.
+          session.sendToExtension({
+            type: "chat.user",
+            thread_id: rest.thread_id,
+            message_id: written.id,
+            client_message_id: submissionId,
+            content: written.content,
+            ...(written.attachments ? { attachments: written.attachments } : {}),
+            ...(written.files ? { files: written.files } : {}),
+          })
+          return { type: "accepted", duplicate: true, thread_id: rest.thread_id, client_message_id: submissionId }
+        }
+        const history = services.threadManager.readThreadHistory(rest.thread_id)
+        if (!history.ok && history.reason !== "missing" && !services.threadManager.getMessages(rest.thread_id).length) {
+          // The transcript cannot be read, so "already written?" is unknown.
+          // Refuse instead of risking a second row for the same action.
+          return { type: "error", error: "thread_unreadable", thread_id: rest.thread_id }
+        }
+        if (!claimSubmission(rest.thread_id, submissionId)) {
+          // In flight in this process and not on disk yet: the running turn
+          // owns the receipt. Never settle from an unrelated row.
+          return { type: "accepted", duplicate: true, thread_id: rest.thread_id, client_message_id: submissionId }
+        }
+      }
+      // A turn that ends without its row must not leave the id claimed, or the
+      // retry would be answered as a duplicate of a message that never existed.
+      const reconcileSubmission = () => {
+        if (submissionId && !submittedRow(submissionId)) releaseSubmission(rest.thread_id, submissionId)
+      }
       const { generation: myGeneration, controller } = claimThreadRun(rest.thread_id, session.panelId)
       const nativeOwner = session.nativeDialog
       const nativeRunCurrent = () => ownsThreadRun(rest.thread_id, controller) && isCurrentRunGeneration(rest.thread_id, myGeneration)
@@ -1248,11 +1293,12 @@ async function dispatchMessage(
       // ADR-015: cap concurrent multi-agent LLM loops (workers + orchestrators)
       const threadForLlmCap = services.threadManager.get(rest.thread_id)
       const { tryAcquireMultiAgentLlmLoop } = await import("./orchestrator/llm-loop-gate")
-      if (nativeOwner && !nativeOwner.current()) { stopNativeRun(); await nativeStopCleanup; return { type: "chat.error", thread_id: rest.thread_id, error: "DESKTOP_SESSION_STALE" } }
+      if (nativeOwner && !nativeOwner.current()) { stopNativeRun(); await nativeStopCleanup; reconcileSubmission(); return { type: "chat.error", thread_id: rest.thread_id, error: "DESKTOP_SESSION_STALE" } }
       const loopGate = tryAcquireMultiAgentLlmLoop(threadForLlmCap, rest.thread_id)
       if (!loopGate.ok) {
         // Release the slot we just claimed
         releaseRunController(rest.thread_id, controller)
+        reconcileSubmission()
         return {
           type: "chat.error",
           thread_id: rest.thread_id,
@@ -1394,6 +1440,8 @@ async function dispatchMessage(
         if (nativeStopCleanup) await nativeStopCleanup
         // SEC-D generation CAS: predecessor must not free successor controller/gate
         finishThreadRun(rest.thread_id, myGeneration, controller)
+        // Whatever ended this turn, an id without a row must stay sendable.
+        reconcileSubmission()
       }
       // Only the generation that still owns the thread may drain nextRun.
       // A superseded/aborted predecessor must not steal the queue and
@@ -1515,6 +1563,25 @@ async function dispatchMessage(
       }
       if (isThreadRunActive(thread_id)) {
         return { type: "error", error: "run_active", thread_id }
+      }
+      // One user action writes at most one message, across restarts: this
+      // submission already wrote its user row, so replay that row's receipt to
+      // the window instead of uploading and writing the turn again.
+      const uploadSubmissionId = typeof rest.clientMessageId === "string" && rest.clientMessageId ? rest.clientMessageId : undefined
+      if (uploadSubmissionId) {
+        const written = findSubmittedUserMessage(services.threadManager.getMessages(thread_id), uploadSubmissionId)
+        if (written) {
+          session.sendToExtension({
+            type: "chat.user",
+            thread_id,
+            message_id: written.id,
+            client_message_id: uploadSubmissionId,
+            content: written.content,
+            ...(written.attachments ? { attachments: written.attachments } : {}),
+            ...(written.files ? { files: written.files } : {}),
+          })
+          return { type: "file.uploaded", thread_id, files: [], duplicate: true }
+        }
       }
       // Reserve the run before parsing or vision analysis yields to another request.
       const { generation: uploadGeneration, controller: uploadController } =

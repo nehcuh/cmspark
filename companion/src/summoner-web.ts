@@ -2539,7 +2539,9 @@ try{
     });
   }
   ${QUICK_CHAT_COMPOSER_JS}
-  var composer=createQuickChatComposer();
+  // An accepted send must show up even when the receipt stream is interrupted:
+  // start the poll on acceptance so the thread renders without chat.user.
+  var composer=createQuickChatComposer({onAccepted:function(){applyBusy(true)}});
   function regenerateMessage(messageId,text){return quickChatRun.regenerate(messageId,text)}
   function forkMessage(messageId){return quickChatRun.fork(messageId)}
   function send(mode){return composer.submit(mode)}
