@@ -407,8 +407,8 @@ export async function main() {
     runtime.acceptanceOperation=operation
     if(chromiumStartup){
       Object.assign(runtime,profileMarkers464(owned))
-      if(display)try{runtime.displayProbe=displayProbe464(display,Math.min(2000,remaining()))}catch{runtime.displayProbe='REFUSED'}
       runtime.chromiumStartup=chromiumStartup.snapshot()
+      if(display)runtime.displayProbe=displayProbe464(display,Math.min(2000,remaining()))
     }
     if(xvfbStartup)runtime.xvfbStartup=xvfbStartup.snapshot()
   }

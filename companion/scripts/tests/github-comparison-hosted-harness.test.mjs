@@ -213,25 +213,27 @@ test('startup pipe continues draining after memory cap and reports only finite c
   assert.equal(receipt('CHROMIUM',false,0,{chromiumStartup:fake}).chromiumStartup,undefined)
   assert.equal(getters,0)
 })
-async function actualChromiumPhase464({fail=false}={}) {
+async function actualChromiumPhase464({fail=false,expired=false}={}) {
   const observer=actualStartupObserver464(),child=new EventEmitter();child.stderr=new EventEmitter()
   const start=harness.indexOf("    stage='CHROMIUM'"),end=harness.indexOf("    stage='WORKER'",start)
   assert.ok(start>0&&end>start)
-  let calls=0,port=false
+  let calls=0,port=false,probeCalls=0,expiredNow=false
   const c={stage:'CHROMIUM',chromiumStartup:undefined,xvfbStartup:undefined,observeChromiumStartup464:()=>observer,chromium:undefined,browser:undefined,portText:undefined,parts:undefined,
-    path,fs:{statSync(){return{isFile:()=>true}}},refusal(){throw Error('REFUSED')},execFileSync(){return'Chromium 155.0.8059.0'},runtime:{},remaining(){return 10000},owned:'/owned',extension:'/owned/extension',env:{},display:':1',chromeArgs,childEnvironment,
-    profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),displayProbe464:()=> 'ACCEPTED',
+    path,fs:{statSync(){return{isFile:()=>true}}},refusal(){throw Error('REFUSED')},execFileSync(){return'Chromium 155.0.8059.0'},runtime:{},remaining(){if(expiredNow)throw Error('OUTER_TIMEOUT');return 10000},owned:'/owned',extension:'/owned/extension',env:{},display:':1',chromeArgs,childEnvironment,
+    profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),displayProbe464:()=>{probeCalls++;return'ACCEPTED'},
     spawn(binary,args,options){calls++;assert.equal(binary,'/usr/bin/chromium');assert.equal(options.stdio[2],'pipe');return child},
-    async waitForFile(){port=true;if(fail){child.stderr.emit('data',Buffer.from('Missing X server or $DISPLAY private-marker'));child.emit('exit',1,null);throw Error('STARTUP_FILE_MISSING')}return'12345\n/devtools/browser/a-b-c\n'},
+    async waitForFile(){port=true;if(fail){if(expired)expiredNow=true;child.stderr.emit('data',Buffer.from('Missing X server or $DISPLAY private-marker'));child.emit('exit',1,null);throw Error('STARTUP_FILE_MISSING')}return'12345\n/devtools/browser/a-b-c\n'},
     CDP:{async connect(){return{}}},WebSocket:class{},active:new Set()}
   vm.createContext(c)
   const catchStart=harness.indexOf('  } catch { /* Nothing from an untrusted page/transport exception'),catchEnd=harness.indexOf('\n  finally {',catchStart)
   assert.ok(catchStart>0&&catchEnd>catchStart)
   const actualCatch=harness.slice(catchStart,catchEnd)
-  await vm.runInContext('async function phase(){try{'+harness.slice(start,end)+actualCatch+'}\nphase()',c)
+  let thrown
+  try{await vm.runInContext('async function phase(){try{'+harness.slice(start,end)+actualCatch+'}\nphase()',c)}catch(error){thrown=error}
   child.emit('exit',null,'SIGTERM')
   assert.equal(calls,1);assert.equal(port,true)
-  return receipt('CHROMIUM',false,0,c.runtime)
+  const out=receipt('CHROMIUM',false,0,c.runtime)
+  return expired?{out,thrown,probeCalls}:out
 }
 test('actual main Chromium failure snapshots before finally without changing launch or pass policy',async()=>{
   const r=await actualChromiumPhase464({fail:true})
@@ -239,6 +241,12 @@ test('actual main Chromium failure snapshots before finally without changing lau
   assert.equal(r.chromiumStartup.displayUnavailable,true);assert.equal(r.chromiumStartup.exitCode,1);assert.equal(r.chromiumStartup.signal,'NONE')
   assert.equal(r.profileMarkerMask,19);assert.equal(r.profileMarkerErrorMask,4);assert.equal(r.displayProbe,'ACCEPTED')
   assert.equal(JSON.stringify(r).includes('private-marker'),false)
+})
+test('expired outer budget skips the display probe and preserves startup evidence',async()=>{
+  const {out,thrown,probeCalls}=await actualChromiumPhase464({fail:true,expired:true})
+  assert.match(thrown.message,/OUTER_TIMEOUT/);assert.equal(probeCalls,0)
+  assert.equal(out.displayProbe,undefined);assert.equal(out.chromiumStartup.step,'PORT_FILE')
+  assert.equal(out.profileMarkerMask,19);assert.equal(out.profileMarkerErrorMask,4)
 })
 test('actual main CDP-ready phase records connected without claiming the browser acceptance passed',async()=>{
   const r=await actualChromiumPhase464()
