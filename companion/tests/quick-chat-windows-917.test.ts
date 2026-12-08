@@ -58,6 +58,10 @@ class Cdp {
     return result.sessionId
   }
 
+  close(): void {
+    this.socket.terminate()
+  }
+
   async evaluate(sessionId: string, expression: string): Promise<any> {
     const result = await this.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)
     if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails))
@@ -174,6 +178,10 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   }
 
   t.after(async () => {
+    if (cdp) {
+      try { await cdp.call('Browser.close').catch(() => {}) } catch { /* retain the original result */ }
+      cdp.close()
+    }
     try { await stopTray() } catch { /* best effort */ }
     if (!completed && fs.existsSync(trayLog)) console.error(fs.readFileSync(trayLog, 'utf8').slice(-8000))
     fs.rmSync(root, { recursive: true, force: true })
