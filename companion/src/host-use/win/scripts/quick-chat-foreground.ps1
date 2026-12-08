@@ -49,6 +49,26 @@ public static class QuickChatForeground {
         var text = new StringBuilder(128);
         return GetWindowText(hwnd, text, text.Capacity) > 0 && text.ToString() == "CMspark \u5feb\u901f\u5bf9\u8bdd";
     }
+    [StructLayout(LayoutKind.Sequential, Pack=4)] struct Key { public Guid fmt; public uint pid; }
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface Store {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int GetAt(uint i, out Key key);
+        [PreserveSig] int GetValue(ref Key key, IntPtr value);
+    }
+    [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, out Store store);
+    [DllImport("ole32.dll")] static extern int PropVariantClear(IntPtr value);
+    static string Pkey(IntPtr hwnd, uint prop) {
+        var iid = typeof(Store).GUID; Store store;
+        if (SHGetPropertyStoreForWindow(hwnd,ref iid,out store)!=0 || store==null) return "no-store";
+        var value=Marshal.AllocCoTaskMem(32);
+        try {
+            for(int j=0;j<32;j++) Marshal.WriteByte(value,j,0);
+            var key=new Key { fmt=new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid=prop };
+            if (store.GetValue(ref key,value)!=0 || Marshal.ReadInt16(value)!=31) return "empty";
+            return Marshal.PtrToStringUni(Marshal.ReadIntPtr(value,8));
+        } finally { PropVariantClear(value); Marshal.FreeCoTaskMem(value); Marshal.ReleaseComObject(store); }
+    }
     static string lastTitle;
     static long selection;
     static IntPtr ReadyWindow(int pid) {
@@ -56,7 +76,7 @@ public static class QuickChatForeground {
         bool complete = EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
             if (OwnedWindow(hwnd, pid, "Chrome_WidgetWin_1") && IsWindowVisible(hwnd) && GetAncestor(hwnd, 3) == hwnd) {
                 var title = new StringBuilder(128); GetWindowText(hwnd, title, 128);
-                if (title.ToString() != lastTitle) { lastTitle=title.ToString(); Console.WriteLine("FG_STAGE candidate age=" + ((long)GetTickCount64()-selection) + " hwnd=" + hwnd + " name=" + lastTitle); Console.Out.Flush(); }
+                if (title.ToString() != lastTitle) { lastTitle=title.ToString(); Console.WriteLine("FG_STAGE candidate age=" + ((long)GetTickCount64()-selection) + " hwnd=" + hwnd + " name=" + lastTitle + " appid=" + Pkey(hwnd,5) + " relaunch=" + Pkey(hwnd,2)); Console.Out.Flush(); }
             }
             if (!QuickChat(hwnd, pid)) return true;
             if (found != IntPtr.Zero) return false;
