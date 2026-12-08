@@ -317,6 +317,12 @@ interface Message {
   incomplete_tools?: boolean
   finish_reason?: string | null
   generation_limit?: import("../llm/overflow").GenerationLimit
+  /**
+   * Submission id of the user action that wrote this row. The durable
+   * idempotency claim: a retry of the same action after a Companion restart
+   * finds the row here instead of writing the turn a second time.
+   */
+  client_message_id?: string
 }
 
 /** Narrow native projection; canonical transcripts remain the sole source. */

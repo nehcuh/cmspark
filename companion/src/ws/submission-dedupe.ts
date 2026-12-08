@@ -4,8 +4,14 @@
  * The quick-chat shell re-sends an unconfirmed submission under its original
  * `clientMessageId` (a lost receipt is not proof of a lost message). Without a
  * server-side claim, that retry ran the whole turn again and the thread ended up
- * with two identical user messages. This module answers "has this submission
- * already been accepted for this thread?" — it stores ids only, never content.
+ * with two identical user messages.
+ *
+ * Two halves, because a Companion restart forgets everything in memory:
+ *  - durable: the user row written for a submission carries `client_message_id`
+ *    in the thread transcript (`findSubmittedUserMessage` reads it back);
+ *  - in-process: `claimSubmission` covers the window before that row exists,
+ *    and `releaseSubmission` gives the id back when the turn ends without it.
+ * Neither stores content.
  */
 
 /** Accepted submissions kept per process; oldest entries are dropped first. */
@@ -42,6 +48,29 @@ export function claimSubmission(threadId: string, submissionId: string, now: num
 /** Test seam: forget every claim. */
 export function resetSubmissionClaims(): void {
   accepted.clear()
+}
+
+/**
+ * Give an id back: the turn it was claimed for ended without writing its row
+ * (rejected gate, failed write, abort before the write), so the retry is a
+ * first attempt again — never a duplicate of a message that does not exist.
+ */
+export function releaseSubmission(threadId: string, submissionId: string): void {
+  if (!threadId || !submissionId) return
+  accepted.delete(submissionKey(threadId, submissionId))
+}
+
+/**
+ * Durable half: the user row this submission already wrote, if any. Reads the
+ * persisted transcript, so it answers the same way in a process that never saw
+ * the original turn. Rows written before the field existed simply never match.
+ */
+export function findSubmittedUserMessage<T extends { role?: unknown; client_message_id?: unknown }>(
+  messages: readonly T[] | undefined | null,
+  submissionId: string,
+): T | undefined {
+  if (!submissionId || !Array.isArray(messages)) return undefined
+  return messages.find(message => message?.role === "user" && message.client_message_id === submissionId)
 }
 
 /** Test seam: how many claims are currently tracked. */

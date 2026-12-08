@@ -796,6 +796,9 @@ export async function chatCreate(params: ChatCreateParams) {
       attachments: imageAttachments?.map((a) => ({ kind: "image" as const, ...a })),
       ...(files.length ? { files } : {}),
       ...(reservedUserMessageId ? { id: reservedUserMessageId } : {}),
+      // Durable idempotency claim: a retry of this submission after a Companion
+      // restart finds the row here instead of writing the turn a second time.
+      ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
     })
     sendToExtension({
       type: "chat.user",
