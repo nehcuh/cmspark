@@ -8,6 +8,8 @@
 
 打开「设置 → 模型与服务 → 翻译」，保存主对话模型或独立翻译配置后，可在提交文字前核对实际接收方。要让选区图片留在本机，选择支持图像输入的本地模型，再把「保留版式」接收方改为该模型。纯文本模型不能接收截图，任一接收方失败都不会把图片转给另一方。可给速度较慢的模型单独延长截图读图时间。模型选择、参数保存、超时重试已用隔离浏览器和回环服务验收；实机可选档位以所连服务及具体模型能力为准。[模型选择与验收](https://github.com/nehcuh/cmspark/pull/1038) · [快速对话、听写及其他改动](../CHANGELOG.md)
 
+公开 GitHub 提交比较的托管验收使用独立的 Linux Chromium。启动失败时，日志会记录临时配置目录的创建进度，并在剩余时间允许时检查显示服务能否响应。合入 #1046 后，主线 `f12d4a98` 上的浏览器已连接，同一份固定公开差异的 11 项检查全部通过。此前偶发停在浏览器启动阶段的原因仍未确定。[主线公开比较验收](https://github.com/nehcuh/cmspark/actions/runs/48131864422/job/147709873487) · [诊断与实测范围](https://github.com/nehcuh/cmspark/pull/1046)
+
 ## 1.16.4 正式发布
 
 北京时间 2026-12-07 发布，标签 `v1.16.4` 指向主线提交 `082a9d31cca6aa218aaa473c973627ffa158d017`，共 20 份公开附件。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.16.4) · [安装器校验清单](https://github.com/nehcuh/cmspark/releases/download/v1.16.4/SHA256SUMS-INSTALLERS.txt)
