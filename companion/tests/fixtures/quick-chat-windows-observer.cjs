@@ -10,6 +10,19 @@ if (process.platform !== 'win32' || !process.env.CMSPARK_917_ROOT || !trace.star
   throw new Error('QUICK_CHAT_917_OBSERVER_SCOPE')
 }
 const launches = []
+let browserLaunch = 0
+const http = require('node:http')
+const originalEnd = http.ServerResponse.prototype.end
+http.ServerResponse.prototype.end = function(body, ...args) {
+  if (!fallback && browserLaunch && this.req?.method === 'GET' && this.req.url === '/' &&
+    typeof body === 'string' && body.includes('CMspark 快速对话')) {
+    const wait = Math.max(0, browserLaunch + 11500 - Date.now())
+    console.log('FG_STAGE html', Date.now() - browserLaunch, 'delay', wait)
+    setTimeout(() => { console.log('FG_STAGE release', Date.now() - browserLaunch); originalEnd.call(this, body, ...args) }, wait)
+    return this
+  }
+  return originalEnd.call(this, body, ...args)
+}
 const originalExists = fs.existsSync
 const originalSpawn = childProcess.spawn
 const browserExecutable = value => /^(?:chrome|msedge)\.exe$/i.test(path.basename(String(value)))
@@ -32,6 +45,7 @@ childProcess.spawn = function (command, args, options, ...rest) {
     if (fallback || values.some(value => value.includes('token=')) || !values.includes('--user-data-dir=' + profile)) {
       throw new Error('QUICK_CHAT_917_APP_SCOPE')
     }
+    browserLaunch = Date.now()
     const actual = [...values, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']
     launches.push({ kind: 'app-window', executable: path.basename(command), args: actual })
     fs.writeFileSync(trace, JSON.stringify(launches))

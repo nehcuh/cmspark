@@ -301,7 +301,7 @@ export class SysTray2Adapter implements UnifiedTray {
         execFile(resolvePowerShellExe(), [
           "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", resolveWinScript("quick-chat-foreground.ps1"),
           String(trayPid), String(browserPid), executable, String(selectionTick), String(Date.now()),
-        ], { windowsHide: true, timeout: 10_000 }, error => { if (error) unavailable() })
+        ], { windowsHide: true, timeout: 10_000 }, (error, stdout, stderr) => { console.log("FG_STAGE receipt", Date.now(), error?.code, error?.killed, error?.signal, stdout, stderr); if (error) unavailable() })
       } catch {
         unavailable()
       }

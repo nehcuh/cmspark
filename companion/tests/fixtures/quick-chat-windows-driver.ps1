@@ -157,7 +157,12 @@ function Capture-Desktop([string]$Path) {
     $cursor.Size = [Runtime.InteropServices.Marshal]::SizeOf([type][QuickChat917Native+CursorInfo])
     if ([QuickChat917Native]::ReadCursor([ref]$cursor) -and ($cursor.Flags -band 1) -ne 0) {
       $dc = $graphics.GetHdc()
-      $null = [QuickChat917Native]::PaintCursor($dc, $cursor.Position.X - $bounds.Left, $cursor.Position.Y - $bounds.Top, $cursor.Cursor)
+      try {
+        $null = [QuickChat917Native]::PaintCursor($dc, $cursor.Position.X - $bounds.Left, $cursor.Position.Y - $bounds.Top, $cursor.Cursor)
+      } finally {
+        $graphics.ReleaseHdc($dc)
+        $dc = [IntPtr]::Zero
+      }
     }
     $bitmap.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
   } finally {
@@ -175,8 +180,11 @@ function Send-Mouse([bool]$Right, [bool]$Down) {
 function Send-Click([int]$X, [int]$Y, [bool]$Right) {
   if (-not [QuickChat917Native]::SetCursorPos($X, $Y)) { throw 'Could not position the pointer over the owned control.' }
   Record-Event 'pointer' @{ x = $X; y = $Y }
-  Send-Mouse $Right $true
-  Send-Mouse $Right $false
+  try {
+    Send-Mouse $Right $true
+  } finally {
+    Send-Mouse $Right $false
+  }
 }
 function Click-At($Element, [bool]$Right) {
   $bounds = $Element.Current.BoundingRectangle
@@ -446,8 +454,15 @@ function Open-Tray {
   $script:iconRectText = $probe.rect
   $beforeFile = $OutputFile -replace '-immediate\.png$', '-before.png'
   Capture-Desktop $beforeFile
-  Record-Event 'icon-click' @{ gesture = $Gesture; rect = $probe.rect; hitPid = $probe.hitPid; hitClass = $probe.hitClass; hitName = $probe.hitName; matchingPixels = $probe.matchingPixels; before = [IO.Path]::GetFileName($beforeFile) }
-  Send-Click $probe.x $probe.y ($Gesture -eq 'right')
+  $fresh = Icon-Probe (Native-Identity)
+  if (-not $fresh.visible -or $fresh.rect -ne $probe.rect -or $fresh.x -ne $probe.x -or $fresh.y -ne $probe.y -or $fresh.hitPid -ne $probe.hitPid -or $fresh.hitClass -cne $probe.hitClass) {
+    Record-Event 'icon-target-changed' @{ before = $probe; current = $fresh }
+    throw 'The owned icon target changed after the desktop capture.'
+  }
+  $script:iconX = $fresh.x
+  $script:iconY = $fresh.y
+  Record-Event 'icon-click' @{ gesture = $Gesture; rect = $fresh.rect; hitPid = $fresh.hitPid; hitClass = $fresh.hitClass; hitName = $fresh.hitName; matchingPixels = $fresh.matchingPixels; before = [IO.Path]::GetFileName($beforeFile) }
+  Send-Click $fresh.x $fresh.y ($Gesture -eq 'right')
   Capture-Desktop $OutputFile
   Record-Event 'immediate' @{ file = [IO.Path]::GetFileName($OutputFile); candidates = (Menu-Census) }
 }
@@ -560,10 +575,15 @@ try {
     $actual = $item.native.Text
     $menuFile = $OutputFile -replace '-immediate\.png$', '-menu.png'
     Capture-Desktop $menuFile
-    Record-Event 'menu-click' @{ name = $actual; x = $item.x; y = $item.y; file = [IO.Path]::GetFileName($menuFile) }
-    Send-Click $item.x $item.y $false
+    $freshItem = Menu-Item $actual
+    if ($freshItem.candidate.handle -ne $item.candidate.handle -or $freshItem.native.Index -ne $item.native.Index -or $freshItem.native.Id -ne $item.native.Id -or $freshItem.x -ne $item.x -or $freshItem.y -ne $item.y) {
+      Record-Event 'menu-target-changed' @{ name = $actual; before = $item; current = $freshItem }
+      throw 'The owned menu target changed after the desktop capture.'
+    }
+    Record-Event 'menu-click' @{ name = $actual; x = $freshItem.x; y = $freshItem.y; file = [IO.Path]::GetFileName($menuFile) }
+    Send-Click $freshItem.x $freshItem.y $false
     [pscustomobject]@{
-      menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; gesture = $Gesture
+      menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; iconX = $script:iconX; iconY = $script:iconY; gesture = $Gesture
       events = @($script:events); menuCandidates = @($script:menuCandidates)
     } | ConvertTo-Json -Depth 6 -Compress
   }
