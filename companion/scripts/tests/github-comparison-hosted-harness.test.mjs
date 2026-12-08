@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { EventEmitter, once } from 'node:events'
 import { BASE, HEAD, PAGE, BOUNDS, preflight, childEnvironment, chromeArgs, compareProduced, profileMarkers464, displayProbe464, receipt } from '../../../chrome-extension/scripts/accept-github-comparison-hosted.mjs'
+import { observeDisplayReady } from '../../../chrome-extension/scripts/cft-linux-supplier-732.mjs'
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../..')
 const harness=fs.readFileSync(path.join(repo,'chrome-extension/scripts/accept-github-comparison-hosted.mjs'),'utf8')
 const worker=fs.readFileSync(path.join(repo,'chrome-extension/scripts/fixtures/github-comparison-hosted-worker.ts'),'utf8')
@@ -270,7 +271,7 @@ async function actualStartupFailureEntry464(mode){
   const a=harness.indexOf('  finally {',harness.indexOf('export async function main()')),tail=harness.slice(a,harness.indexOf('\n}\nif(process.argv',a))
   const helpers=harness.slice(harness.indexOf('function cleanupRemaining('),harness.indexOf('async function stopped('))
   const outputs=[],budgets=[];let probes=0,stops=0,deleted=0,cleared=0
-  const c={stage:'CHROMIUM',cases:0,runtime:{},operation:'CHROMIUM_PORT',owned:'/INERT_ONLY',display:':1',chromiumStartup:chromiumObserver,xvfbStartup:xvfbObserver,
+  const c={stage:'CHROMIUM',cases:0,runtime:{},operation:'CHROMIUM_PORT',owned:'/INERT_ONLY',display:':1',displayProof:undefined,chromiumStartup:chromiumObserver,xvfbStartup:xvfbObserver,
    profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),remaining(){if(mode==='expired')throw Error('OUTER_TIMEOUT');return 5000},displayProbe464(display,budget){budgets.push(budget);probes++;return mode==='refused'?'REFUSED':'ACCEPTED'},
    profileRead:false,cleanupOkay:true,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,sockets:new Set(),active:new Set(),deadline:mode==='expired'?1000:120000,expired:mode==='expired',timer:{},Date:{now:()=>1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},stopped:async()=>{stops++},console:{log(text){outputs.push(JSON.parse(text))}}}
   vm.createContext(c);vm.runInContext(harness.slice(harness.indexOf('const STAGES ='),harness.indexOf('\nfunction deferred()')).replace('export function','function'),c)
@@ -333,17 +334,26 @@ test('actual port polling observes closed IO categories without changing25ms dea
 
 // The actual main Xvfb block and catch execute with inert child/clock schedules.
 async function actualXvfbPhase464(kind) {
-  const child=new EventEmitter();child.stderr=new EventEmitter();child.stdio=[null,null,child.stderr,new EventEmitter()]
+  const child=new EventEmitter();child.stderr=new EventEmitter();child.stdio=[null,null,child.stderr,new EventEmitter()];child.stdio[3].resume=()=>{};child.exitCode=null;child.signalCode=null
   const start=harness.indexOf("    stage='XVFB';remaining()"),end=harness.indexOf("    stage='CHROMIUM'",start)
   const catchStart=harness.indexOf('  } catch { /* Nothing from an untrusted page/transport exception'),catchEnd=harness.indexOf('\n  finally {',catchStart)
   assert.ok(start>0&&end>start&&catchStart>0&&catchEnd>catchStart)
   let calls=0,budget,displayValue
-  const c={stage:'BUNDLE',xvfb:undefined,xvfbStartup:undefined,chromiumStartup:undefined,observeChromiumStartup464:actualStartupObserver464,
+  const c={stage:'BUNDLE',xvfb:undefined,xvfbStartup:undefined,displayProof:undefined,chromiumStartup:undefined,observeChromiumStartup464:actualStartupObserver464,observeDisplayReady,
     deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}},runtime:{},remaining(){return 10000},env:{FIXED:'INERT'},
     spawn(exe,args,options){calls++;if(kind==='spawnthrow')throw Error('INERT_PRIVATE_SYNC_ERROR');assert.equal(exe,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp']);assert.equal(options.env,c.env);assert.equal(options.stdio[3],'pipe');return child},
     limit(p,ms){budget=ms;assert.equal(ms,5000)
-      if(kind==='exit'||kind==='timeout'||kind==='partial')return Promise.resolve().then(()=>{if(kind==='exit')child.emit('exit',7,null);if(kind==='partial')child.stdio[3].emit('data',Buffer.from('27'));throw Error('INERT_XVFB_TIMEOUT')})
-      queueMicrotask(()=>{if(kind==='error'){child.stderr.emit('data',Buffer.from('INERT_PRIVATE_ERROR'));child.emit('error',new Error('INERT_PRIVATE_MESSAGE'))}else if(kind==='invalid')child.stdio[3].emit('data',Buffer.from('123456789'));else child.stdio[3].emit('data',Buffer.from('27\n'))});return p},
+      if(kind==='exit'||kind==='timeout'||kind==='partial')return Promise.resolve().then(()=>{if(kind==='exit'){child.exitCode=7;child.emit('exit',7,null)}if(kind==='partial')child.stdio[3].emit('data',Buffer.from('27'));throw Error('INERT_XVFB_TIMEOUT')})
+      queueMicrotask(()=>{
+        if(kind==='error'){child.stderr.emit('data',Buffer.from('INERT_PRIVATE_ERROR'));child.emit('error',new Error('INERT_PRIVATE_MESSAGE'))}
+        else if(kind==='invalid')child.stdio[3].emit('data',Buffer.from('123456789'))
+        else if(kind==='pipe-eof')child.stdio[3].emit('end')
+        else if(kind==='pipe-close')child.stdio[3].emit('close')
+        else if(kind==='pipe-error')child.stdio[3].emit('error',Error('INERT_PRIVATE_PIPE'))
+        else if(kind==='close'){child.exitCode=1;child.emit('exit',1,null);child.emit('close',1,null)}
+        else if(kind==='split'){child.stdio[3].emit('data',Buffer.from('2'));child.stdio[3].emit('data',Buffer.from('7\n'))}
+        else child.stdio[3].emit('data',Buffer.from('27\n'))
+      });return p},
     Buffer,Promise,Error}
   vm.createContext(c)
   await vm.runInContext('async function phase(){try{'+harness.slice(start,end)+'\nthis.actualDisplay=display;'+harness.slice(catchStart,catchEnd)+'}\nphase.call(this)',c)
@@ -356,18 +366,33 @@ test('actual Xvfb spawn-error observation remains false and excludes stderr/erro
  const {out,calls,budget}=await actualXvfbPhase464('error');assert.equal(calls,1);assert.equal(budget,5000)
  assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.xvfbStartup.step,'DISPLAY_FD');assert.equal(out.xvfbStartup.spawnError,true)
  const sync=await actualXvfbPhase464('spawnthrow');assert.equal(sync.calls,1);assert.equal(sync.budget,undefined);assert.equal(sync.out.passed,false);assert.equal(sync.out.xvfbStartup.step,'SPAWN');assert.equal(sync.out.xvfbStartup.spawnError,false);assert.equal(sync.out.xvfbStartup.exitObserved,false)
- assert.equal(out.xvfbStartup.stderrRetainedBytes,19);assert.equal(out.xvfbStartup.signal,'NONE');assert.equal(JSON.stringify(out).includes('INERT_PRIVATE'),false)
+ assert.equal(out.xvfbStartup.stderrRetainedBytes,19);assert.equal(out.xvfbStartup.signal,'NONE');assert.equal(out.xvfbDisplay.state,'CHILD_ERROR');assert.equal(sync.out.xvfbDisplay,undefined);assert.equal(JSON.stringify(out).includes('INERT_PRIVATE'),false)
 })
 test('actual Xvfb pre-ready exit and timeout retain original refusal without claiming readiness',async()=>{
- const exit=await actualXvfbPhase464('exit');assert.equal(exit.out.passed,false);assert.equal(exit.out.xvfbStartup.exitCode,7);assert.equal(exit.out.xvfbStartup.exitObserved,true);assert.equal(exit.out.xvfbStartup.signal,'NONE')
- const timeout=await actualXvfbPhase464('timeout');assert.equal(timeout.budget,5000);assert.equal(timeout.out.xvfbStartup.step,'DISPLAY_FD');assert.equal(timeout.out.xvfbStartup.exitObserved,false);assert.equal(timeout.out.passed,false)
- const partial=await actualXvfbPhase464('partial');assert.equal(partial.budget,5000);assert.equal(partial.out.xvfbStartup.step,'DISPLAY_PARTIAL');assert.equal(partial.out.passed,false)
+ const exit=await actualXvfbPhase464('exit');assert.equal(exit.out.passed,false);assert.equal(exit.out.xvfbStartup.exitCode,7);assert.equal(exit.out.xvfbStartup.exitObserved,true);assert.equal(exit.out.xvfbStartup.signal,'NONE');assert.equal(exit.out.xvfbDisplay.exitCode,7)
+ const timeout=await actualXvfbPhase464('timeout');assert.equal(timeout.budget,5000);assert.equal(timeout.out.xvfbStartup.step,'DISPLAY_FD');assert.equal(timeout.out.xvfbStartup.exitObserved,false);assert.equal(timeout.out.passed,false);assert.deepEqual(timeout.out.xvfbDisplay,{state:'PENDING',bytes:0,eof:false,closed:false,exitCode:null,signal:'NONE'})
+ const partial=await actualXvfbPhase464('partial');assert.equal(partial.budget,5000);assert.equal(partial.out.xvfbStartup.step,'DISPLAY_PARTIAL');assert.equal(partial.out.passed,false);assert.equal(partial.out.xvfbDisplay.state,'PENDING');assert.equal(partial.out.xvfbDisplay.bytes,2)
 })
 test('actual Xvfb invalid display FD remains refused with only closed lifecycle fields',async()=>{
- const {out,displayValue}=await actualXvfbPhase464('invalid');assert.equal(displayValue,undefined);assert.equal(out.passed,false);assert.equal(out.xvfbStartup.step,'DISPLAY_INVALID');assert.equal(JSON.stringify(out).includes('123456789'),false)
+ const {out,displayValue}=await actualXvfbPhase464('invalid');assert.equal(displayValue,undefined);assert.equal(out.passed,false);assert.equal(out.xvfbStartup.step,'DISPLAY_INVALID');assert.equal(out.xvfbDisplay.state,'INVALID');assert.equal(out.xvfbDisplay.bytes,9);assert.equal(JSON.stringify(out).includes('123456789'),false)
 })
 test('actual Xvfb display ready does not grant acceptance and late cleanup cannot replace snapshot',async()=>{
- const {out,displayValue}=await actualXvfbPhase464('ready');assert.equal(displayValue,':27');assert.equal(out.passed,false);assert.equal(out.xvfbStartup.step,'DISPLAY_READY');assert.equal(out.xvfbStartup.portFileRead,'NOT_ATTEMPTED');assert.equal(out.xvfbStartup.exitObserved,false);assert.equal(out.xvfbStartup.signal,'NONE')
+ for(const kind of ['ready','split']){
+  const {out,displayValue}=await actualXvfbPhase464(kind);assert.equal(displayValue,':27');assert.equal(out.passed,false);assert.equal(out.xvfbStartup.step,'DISPLAY_READY');assert.equal(out.xvfbStartup.portFileRead,'NOT_ATTEMPTED');assert.equal(out.xvfbStartup.exitObserved,false);assert.equal(out.xvfbStartup.signal,'NONE');assert.deepEqual(out.xvfbDisplay,{state:'READY',bytes:3,eof:false,closed:false,exitCode:null,signal:'NONE'})
+ }
+})
+test('actual Xvfb terminal pipe states refuse before Chromium with finite diagnostics',async()=>{
+ for(const [kind,state]of [['pipe-eof','PIPE_EOF'],['pipe-close','PIPE_CLOSED'],['pipe-error','PIPE_ERROR'],['close','CHILD_CLOSED']]){
+  const {out,budget,displayValue}=await actualXvfbPhase464(kind);assert.equal(displayValue,undefined);assert.equal(budget,5000)
+  assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.xvfbDisplay.state,state);assert.equal(out.xvfbDisplay.bytes,0)
+  assert.equal(out.xvfbDisplay.eof,kind==='pipe-eof');assert.equal(out.xvfbDisplay.closed,kind==='close');assert.equal(JSON.stringify(out).includes('INERT_PRIVATE'),false)
+ }
+})
+test('display receipt skips hostile accessors and emits no raw pipe contents',()=>{
+ let gets=0;const runtime=Object.defineProperty({},'xvfbDisplay',{get(){gets++;throw Error('INERT_PRIVATE_GETTER')}})
+ assert.equal(receipt('XVFB',false,0,runtime).xvfbDisplay,undefined);assert.equal(gets,0)
+ const out=receipt('XVFB',false,0,{xvfbDisplay:{state:'PIPE_ERROR',bytes:0,eof:false,closed:false,exitCode:null,signal:'NONE',private:'INERT_PRIVATE_BODY'}})
+ assert.deepEqual(out.xvfbDisplay,{state:'PIPE_ERROR',bytes:0,eof:false,closed:false,exitCode:null,signal:'NONE'});assert.equal(JSON.stringify(out).includes('INERT_PRIVATE'),false)
 })
 test('Xvfb optional DTO preserves capped drain/privacy and rejects accessors or invalid steps',()=>{
  const observer=actualStartupObserver464(),child=new EventEmitter();child.stderr=new EventEmitter();observer.track(child);observer.step('DISPLAY_FD');child.stderr.emit('data',Buffer.alloc(9000,120));const s=observer.snapshot()
