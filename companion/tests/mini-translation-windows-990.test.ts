@@ -17,11 +17,18 @@ class Cdp {
   private sequence = 0
   private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>()
   private failed = false
+  private workerLoaded = false
+  private workerWaiter?: { resolve: () => void; reject: (error: Error) => void }
 
   constructor(private ws: WebSocket) {
     ws.on('message', raw => {
       let value: any
       try { value = JSON.parse(String(raw)) } catch { return }
+      if (value.method === 'Inspector.workerScriptLoaded') {
+        this.workerLoaded = true
+        this.workerWaiter?.resolve()
+        this.workerWaiter = undefined
+      }
       if (!value.id) return
       const entry = this.pending.get(value.id)
       if (!entry) return
@@ -41,6 +48,23 @@ class Cdp {
       entry.reject(error)
     }
     this.pending.clear()
+    this.workerWaiter?.reject(error)
+    this.workerWaiter = undefined
+  }
+
+  workerScriptReady(timeoutMs = 15_000): Promise<void> {
+    if (this.workerLoaded) return Promise.resolve()
+    if (this.workerWaiter) return Promise.reject(new Error('CDP_WORKER_WAITER_EXISTS'))
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.workerWaiter = undefined
+        reject(new Error('CDP_WORKER_READY_TIMEOUT'))
+      }, timeoutMs)
+      this.workerWaiter = {
+        resolve: () => { clearTimeout(timer); resolve() },
+        reject: error => { clearTimeout(timer); reject(error) },
+      }
+    })
   }
 
   call(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> {
@@ -63,7 +87,7 @@ class Cdp {
 
   async evaluate(sessionId: string, expression: string): Promise<any> {
     const result = await this.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || 'PAGE_EVALUATION_FAILED')
+    if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails))
     return result.result?.value
   }
 }
@@ -231,6 +255,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
       return rows.find(row => row.type === 'service_worker' && new URL(row.url).pathname === '/' + manifest.background.service_worker)
     }, 15_000)
     const workerSession = await cdp.attach(worker.targetId)
+    await cdp.workerScriptReady()
     await cdp.call('Runtime.enable', {}, workerSession)
     const extensionId = await cdp.evaluate(workerSession, 'chrome.runtime.id')
     assert.match(extensionId, /^[a-p]{32}$/)
