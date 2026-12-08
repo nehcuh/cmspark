@@ -656,7 +656,12 @@ export async function openLoopbackPage(url: string, deps: OpenLoopbackPageDeps =
     }
     return child
   })
-  const child = await spawn(plan.command, plan.args, { detached: true, stdio: "ignore", windowsHide: true })
+  const child = await spawn(plan.command, plan.args, {
+    detached: true,
+    stdio: "ignore",
+    // On Windows both the app window and the default URL handler must launch visibly.
+    windowsHide: platform !== "win32",
+  })
   overlayLaunchAt = Date.now()
   overlayCloseRequested = false
   clearOverlayShellCloseTimer()
