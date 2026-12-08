@@ -10,7 +10,7 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import { classifyToolFollowup, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
+import { classifyToolFollowup, estopProfileControlCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
 import { CDP, openNativePanel, devToolsPortSnapshot, manifestPaths, loadedExpression } from "./accept-acp-history-hosted-732.mjs"
 import { PIN } from "./cft-linux-supplier-732.mjs"
 
@@ -162,6 +162,44 @@ async function probeOcrLanguage(env) {
     })
     return ocrLanguageCode(out)
   } catch { return "OCR_LANG_UNKNOWN" }
+}
+/**
+ * After the startup directory was never created, run the helper once more for
+ * the same 12s with one difference: USERPROFILE points at the owned temp
+ * directory. This does not change the refusal. Stdout is discarded.
+ */
+async function probeEstopProfile(env) {
+  if (!env || typeof env.TEMP !== "string" || !env.TEMP) return ""
+  const ready = path.join(env.TEMP, "estop-control-ready.json")
+  const flag = path.join(env.TEMP, "estop-control.flag")
+  let child
+  try {
+    const { resolvePowerShellExe, resolveWinScript } = createRequire(path.join(ROOT, "companion/package.json"))(path.join(ROOT, "companion/dist/host-use/win/powershell.js"))
+    child = spawn(resolvePowerShellExe(), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolveWinScript("computer-estop.ps1"), "-ReadyFile", ready, "-FlagFile", flag], {
+      env: { ...env, USERPROFILE: env.TEMP },
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    })
+    child.stdout?.on("data", () => {})
+    child.stderr?.on("data", () => {})
+    child.on("error", () => {})
+    const end = Date.now() + 12000
+    let saw = false
+    while (Date.now() < end) {
+      saw = fs.existsSync(ready)
+      if (saw || child.exitCode !== null || child.signalCode) break
+      await sleep(400)
+    }
+    saw = saw || fs.existsSync(ready)
+    const exited = child.exitCode !== null || !!child.signalCode
+    return estopProfileControlCode({ ready: saw, exited })
+  } catch {
+    return ""
+  } finally {
+    if (child) try { child.kill() } catch { /* already gone */ }
+    try { fs.rmSync(ready, { force: true }) } catch { /* already gone */ }
+    try { fs.rmSync(flag, { force: true }) } catch { /* already gone */ }
+  }
 }
 /** OCR_ZH_ABSENT or OCR_LANG_UNKNOWN once probed after a failure, else nothing: whether the language the read path asks for is installed. */
 let ocrCodes = []
@@ -1174,6 +1212,13 @@ if (direct) {
     if (chatSentAt && facts.detail !== "TIMEOUT") {
       try { await settleTail() } catch { /* observation only */ }
       try { ocrCodes = [await probeOcrLanguage(ownedEnv)].filter(Boolean) } catch { /* a probe that cannot run says nothing */ }
+      try {
+        const preview = failedReading({ failure: FAIL_CODES.includes(facts.detail) ? facts.detail : "", when: failedAfterMs >= 0 ? failedAfter(failedAfterMs) : "", sinceMs: chatSentAt, counts: sight, own: facts.codes, ocr: ocrCodes, ...companionFiles() })
+        if (preview.includes("ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT")) {
+          const control = await probeEstopProfile(ownedEnv)
+          if (control) facts.codes.push(control)
+        }
+      } catch { /* the control never changes the refusal */ }
     }
   } finally {
     const failure = FAIL_CODES.includes(facts.detail) ? facts.detail : ""

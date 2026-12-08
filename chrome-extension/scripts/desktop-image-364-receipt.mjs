@@ -139,6 +139,17 @@ const ESTOP_INIT = [
   ...ESTOP_WAIT,
   ["ready file missing", "ESTOP_READY_MISSING"],
 ]
+/**
+ * One isolated control after a missing startup directory: the same helper, the
+ * same wait, with a profile directory set. Ready wins. The paths are not read.
+ */
+export function estopProfileControlCode({ ready = false, exited = false } = {}) {
+  if (ready === true) return "ESTOP_CONTROL_PROFILE_READY"
+  if (exited === true) return "ESTOP_CONTROL_PROFILE_EXITED"
+  if (ready === false && exited === false) return "ESTOP_CONTROL_PROFILE_STILL_ABSENT"
+  return ""
+}
+
 export function estopInitCode(text) {
   const body = typeof text === "string" ? text : ""
   if (!body.includes("emergency-stop unavailable")) return ""
@@ -472,6 +483,7 @@ const CODES = [
   ...LEVELS.map(level => `ERROR_LEVEL_${level}`),
   ...TOOL_CLASSES.map(code => `TOOL_RESULT_${code}`), "TOOL_RESULT_NO_ERROR",
   ...ESTOP_INIT.map(([, code]) => code), "ESTOP_INIT_OTHER",
+  "ESTOP_CONTROL_PROFILE_READY", "ESTOP_CONTROL_PROFILE_STILL_ABSENT", "ESTOP_CONTROL_PROFILE_EXITED",
   "OCR_ZH_ABSENT", "OCR_LANG_UNKNOWN",
 ]
 const PAIRING = ["FORM", "VALUE", "SUBMIT", "EMPTY", "REJECTED", "PAIRED", "CONNECTED", "SYNC"]
