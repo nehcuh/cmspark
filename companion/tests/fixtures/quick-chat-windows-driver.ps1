@@ -122,6 +122,7 @@ $script:identityChangedDuringMenu = $false
 $script:lastAfterClickIdentity = ''
 $script:lastMenuJson = ''
 $script:lastIconProbeKey = ''
+$script:lastBrowserProbeKey = ''
 
 function Record-Event([string]$Kind, [hashtable]$Fields = @{}) {
   $entry = [ordered]@{ kind = $Kind; at = [DateTime]::UtcNow.ToString('o'); pid = $script:nativePid; hwnd = $script:nativeWindow.ToInt64() }
@@ -461,7 +462,13 @@ function Quick-Window {
         $excluded[[int]$process.ProcessId] = $true
       }
     }
-    if ($expected -and $expected.Count -eq 0) { return $null }
+    if ($expected -and $expected.Count -eq 0) {
+      if ($script:lastBrowserProbeKey -ne 'no-owned-browser-process') {
+        $script:lastBrowserProbeKey = 'no-owned-browser-process'
+        Record-Event 'browser-window-probe' @{ reason = 'no-owned-browser-process'; expectedPids = @(); profile = $Profile }
+      }
+      return $null
+    }
   }
   $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll(
     [Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition
@@ -472,7 +479,18 @@ function Quick-Window {
     (-not $excluded.ContainsKey($_.Current.ProcessId))
   })
   if ($matches.Count -gt 1) { throw 'More than one owned quick-chat window is visible.' }
-  if ($matches.Count -ne 1) { return $null }
+  if ($matches.Count -ne 1) {
+    $expectedPids = if ($expected) { @($expected.Keys) } else { @() }
+    $candidateWindows = @($windows | Where-Object { $_.Current.Name.StartsWith('CMspark') } | ForEach-Object {
+      [pscustomobject]@{ title = $_.Current.Name; pid = $_.Current.ProcessId; className = $_.Current.ClassName }
+    })
+    $key = "$($expectedPids -join ',')|$($candidateWindows.title -join ',')|$($matches.Count)"
+    if ($script:lastBrowserProbeKey -ne $key) {
+      $script:lastBrowserProbeKey = $key
+      Record-Event 'browser-window-probe' @{ reason = 'window-not-matched'; expectedPids = $expectedPids; candidateWindows = $candidateWindows; matches = $matches.Count }
+    }
+    return $null
+  }
   $window = $matches[0]
   $script:quickWindow = $window
   $script:foreground = [QuickChat917Native]::GetForegroundWindow()

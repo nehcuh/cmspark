@@ -208,13 +208,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
 
     stage = 'REAL_TRAY_MENU'
     await waitFor(trayReady)
-    let menu
-    try {
-      menu = await driver('open')
-    } catch (error) {
-      await driver('screenshot').catch(snapshotError => console.error('SCREENSHOT_FAILURE', snapshotError))
-      throw error
-    }
+    const menu = await driver('open')
     console.log('TRAY_MENU_917', gesture, JSON.stringify(menu))
     assert.equal(menu.menuItem, '快速对话')
     assert.equal(menu.gesture, gesture)
@@ -233,7 +227,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     await waitFor(() => trayOutput.includes('[systray2] Mapped action: summoner'))
 
     stage = 'COMPACT_WINDOW_AND_FOCUS'
-    const compact = await driver('measure')
+    console.log('BROWSER_LAUNCH', JSON.stringify(launches()[0]))
     const portFile = path.join(profile, 'DevToolsActivePort')
     const parts = await waitFor(() => {
       try {
@@ -245,10 +239,15 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const target = await waitFor(async () => {
       const rows = (await cdp!.call('Target.getTargets')).targetInfos as any[]
       return rows.find(row => row.type === 'page' && row.url === 'http://127.0.0.1:23403/')
+    }).catch(async error => {
+      const rows = (await cdp!.call('Target.getTargets')).targetInfos as any[]
+      console.error('BROWSER_TARGETS', JSON.stringify(rows.map(row => ({ type: row.type, url: row.url, title: row.title }))))
+      throw error
     })
     const session = await cdp.attach(target.targetId)
     await cdp.call('Runtime.enable', {}, session)
     await waitFor(() => cdp!.evaluate(session, `document.readyState === 'complete' && document.hasFocus() && document.activeElement?.id === 'text'`))
+    const compact = await driver('measure')
     const compactSize = await cdp.evaluate(session, `[window.outerWidth, window.outerHeight, window.devicePixelRatio]`)
     assert.deepEqual(compactSize.slice(0, 2), [520, 620])
     assert.equal(Math.round(compact.width / compactSize[2]), 520)
@@ -322,6 +321,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       sent: 0,
     }))
   } catch (error) {
+    await driver('screenshot').catch(snapshotError => console.error('SCREENSHOT_FAILURE', snapshotError))
     console.error('ACCEPTANCE_FAILURE', stage, error)
     console.error('TRAY_TAIL', trayOutput.slice(-6000))
     throw new Error(`${stage}: ${error instanceof Error ? error.message : String(error)}`)
