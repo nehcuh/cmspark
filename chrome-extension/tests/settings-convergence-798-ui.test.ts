@@ -2,8 +2,8 @@
  * #798 UI convergence tests:
  * - PacksPanel NetSec settings link deep-links to tools-network
  * - SettingsSlideout tools-capabilities copy reflects #853 shell qualification
- * - NetSecSettingsSection honors channel failures and waits for modules.updated before chained auth
- * - CodingHandoffSettingsSection waits for real acp.list / error instead of fake 200ms success
+ * - NetSecSettingsSection: request-id ownership, unrelated error isolation, draft preservation on channel/backend failure/timeout/cancel, timeout unknown state, late/duplicate receipt rejection, and live region accessibility
+ * - CodingHandoffSettingsSection: request-id ownership, unrelated error isolation, channel failure honesty, timeout unknown state, late receipt rejection, and live region accessibility
  * - localSettingsIntent covers tools-network, tools-desktop, privacy-autonomy, privacy-secrets, input-font, and #1038 translation aliases
  */
 import test from "node:test"
@@ -60,7 +60,7 @@ test("localSettingsIntent maps #798 / #1038 offline search aliases to exact dest
   }
 })
 
-test("NetSecSettingsSection chains auth only after modules.updated and recovers cleanly from channel and backend errors", () => {
+test("NetSecSettingsSection isolates unrelated errors, preserves draft on failure/timeout/cancel, handles unknown & late/duplicate receipts, and uses live regions", () => {
   const source = fs.readFileSync(path.join(root, "src/sidepanel/components/NetSecSettingsSection.tsx"), "utf8")
   const states: any[] = []
   const refs: Array<{ current: any }> = []
@@ -73,8 +73,11 @@ test("NetSecSettingsSection chains auth only after modules.updated and recovers 
   const sent: Array<{ msg: any; cb?: (resp?: any) => void }> = []
   let nextLastError: { message: string } | undefined
   let nextResponse: { ok?: boolean; error?: string } | undefined = { ok: true }
+  let confirmResult = true
   const dispatched: any[] = []
   const stableDispatch = (action: any) => dispatched.push(action)
+  let timerSeq = 0
+  const timers = new Map<number, () => void>()
 
   const chromeStub = {
     runtime: {
@@ -99,9 +102,15 @@ test("NetSecSettingsSection chains auth only after modules.updated and recovers 
     {
       exports,
       chrome: chromeStub,
-      window: { confirm: () => true },
-      setTimeout,
-      clearTimeout,
+      window: { confirm: () => confirmResult },
+      setTimeout: (fn: () => void) => {
+        const id = ++timerSeq
+        timers.set(id, fn)
+        return id
+      },
+      clearTimeout: (id: number) => {
+        timers.delete(id)
+      },
       require(id: string) {
         if (id === "react") {
           return {
@@ -164,22 +173,22 @@ test("NetSecSettingsSection chains auth only after modules.updated and recovers 
   const emit = (msg: any) => {
     for (const fn of [...listeners]) fn(msg)
   }
+  const findInput = (tree: any) => flatten(tree).find(n => n.type === "input" && n.props.type === "text")
+  const findAlert = (tree: any) => flatten(tree).find(n => n.props?.role === "alert")
+  const findStatus = (tree: any) => flatten(tree).find(n => n.props?.role === "status")
 
   // Initial mount requests modules.list
   let tree = render()
   assert.equal(sent[0].msg.type, "modules.list")
   const initialListId = sent[0].msg.id
 
-  // Failure path 1: enableNetsec channel failure clears busy and reports error without fake "已发送开启请求"
+  // 1. Enable channel failure clears busy and reports error in role="alert" without fake progress text
   nextResponse = { ok: false, error: "Companion 未连接" }
-  const enableBtn = flatten(tree).find(n => n.type === "button" && textOf(n) === "开启")
-  assert.ok(enableBtn)
-  enableBtn.props.onClick()
+  flatten(tree).find(n => n.type === "button" && textOf(n) === "开启").props.onClick()
   tree = render()
-  assert.match(textOf(tree), /Companion 未连接/)
+  assert.match(textOf(findAlert(tree)), /Companion 未连接/)
   assert.doesNotMatch(textOf(tree), /已发送开启请求/)
-  const enableBtnAfter = flatten(tree).find(n => n.type === "button" && textOf(n) === "开启")
-  assert.equal(enableBtnAfter.props.disabled, false)
+  assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "开启").props.disabled, false)
 
   // Hydrate enabled netsec module
   nextResponse = { ok: true }
@@ -190,10 +199,19 @@ test("NetSecSettingsSection chains auth only after modules.updated and recovers 
   })
   tree = render()
 
-  // Failure path 2: channel failure on modules.update clears busy and NEVER sends netsec.authorize_task
-  const input = flatten(tree).find(n => n.type === "input" && n.props.type === "text")
-  assert.ok(input)
-  input.props.onChange({ target: { value: "10.0.0.1" } })
+  // 2. Confirm cancel preserves draft and sends zero writes
+  confirmResult = false
+  findInput(tree).props.onChange({ target: { value: "10.10.0.9" } })
+  tree = render()
+  sent.length = 0
+  flatten(tree).find(n => n.type === "button" && textOf(n) === "添加").props.onClick()
+  tree = render()
+  assert.equal(sent.length, 0)
+  assert.equal(findInput(tree).props.value, "10.10.0.9")
+
+  // 3. Channel failure preserves draft, renders role="alert", and never chains auth
+  confirmResult = true
+  findInput(tree).props.onChange({ target: { value: "10.10.0.8" } })
   tree = render()
   nextLastError = { message: "disconnected channel" }
   nextResponse = undefined
@@ -202,63 +220,116 @@ test("NetSecSettingsSection chains auth only after modules.updated and recovers 
   tree = render()
   assert.equal(sent.length, 1)
   assert.equal(sent[0].msg.type, "modules.update")
-  assert.match(textOf(tree), /disconnected channel/)
+  assert.ok(typeof sent[0].msg.id === "string" && sent[0].msg.id.startsWith("netsec-allowlist-"))
+  assert.match(textOf(findAlert(tree)), /disconnected channel/)
+  assert.equal(findInput(tree).props.value, "10.10.0.8")
   assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "添加").props.disabled, false)
 
-  // Failure path 3: backend error cancels pending auth so later unrelated modules.updated does not fire auth
+  // 4. Unrelated voice error and foreign-id error MUST NOT clear pending auth or show in NetSec
   nextLastError = undefined
   nextResponse = { ok: true }
-  flatten(tree).find(n => n.type === "input" && n.props.type === "text").props.onChange({ target: { value: "10.0.0.2" } })
+  findInput(tree).props.onChange({ target: { value: "10.10.0.5" } })
   tree = render()
   sent.length = 0
   flatten(tree).find(n => n.type === "button" && textOf(n) === "添加").props.onClick()
   assert.equal(sent.length, 1)
-  assert.equal(sent[0].msg.type, "modules.update")
-  emit({ type: "error", error: "target rejected by companion" })
-  emit({ type: "modules.updated", module: { target_allowlist: ["10.0.0.2"] }, modules: { netsec: { enabled: true, target_allowlist: ["10.0.0.2"] } } })
-  assert.equal(sent.some(s => s.msg.type === "netsec.authorize_task"), false)
+  const updateId = sent[0].msg.id
 
-  // Normal + recovery path: retry succeeds; netsec.authorize_task fires ONLY after modules.updated confirms allowlist
+  emit({ type: "error", family: "voice", request_type: "voice.model.download", error: "unrelated voice failure" })
+  emit({ type: "error", id: "foreign-op-999", error: "unrelated foreign error" })
   tree = render()
-  flatten(tree).find(n => n.type === "input" && n.props.type === "text").props.onChange({ target: { value: "10.0.0.9" } })
-  tree = render()
-  sent.length = 0
-  flatten(tree).find(n => n.type === "button" && textOf(n) === "添加").props.onClick()
-  assert.equal(sent.length, 1)
-  assert.equal(sent[0].msg.type, "modules.update")
-  assert.equal(sent.some(s => s.msg.type === "netsec.authorize_task"), false)
+  assert.doesNotMatch(textOf(tree), /unrelated voice failure/)
+  assert.doesNotMatch(textOf(tree), /unrelated foreign error/)
+  assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "添加").props.disabled, true)
 
-  // Unrelated modules.updated (no target_allowlist) must not trigger auth
-  emit({ type: "modules.updated", modules: { netsec: { enabled: true, target_allowlist: ["10.0.0.2"] } } })
-  assert.equal(sent.some(s => s.msg.type === "netsec.authorize_task"), false)
-
-  // Authoritative modules.updated with confirmed allowlist triggers netsec.authorize_task
+  // Now authoritative modules.updated arrives -> clears draft and chains netsec.authorize_task
   emit({
     type: "modules.updated",
-    module: { target_allowlist: ["10.0.0.2", "10.0.0.9"] },
-    modules: { netsec: { enabled: true, target_allowlist: ["10.0.0.2", "10.0.0.9"] } },
+    id: updateId,
+    module: { target_allowlist: ["10.10.0.5"] },
+    modules: { netsec: { enabled: true, target_allowlist: ["10.10.0.5"] } },
   })
   assert.equal(sent.length, 2)
   assert.equal(sent[1].msg.type, "netsec.authorize_task")
   assert.equal(sent[1].msg.user_gesture, true)
-  assert.deepEqual(Array.from(sent[1].msg.targets), ["10.0.0.9"])
+  assert.deepEqual(Array.from(sent[1].msg.targets), ["10.10.0.5"])
+  const authId = sent[1].msg.id
+  assert.ok(typeof authId === "string" && authId.startsWith("netsec-auth-"))
+  tree = render()
+  assert.equal(findInput(tree).props.value, "")
 
+  // Duplicate modules.updated with retired id MUST NOT fire a second netsec.authorize_task
+  emit({
+    type: "modules.updated",
+    id: updateId,
+    module: { target_allowlist: ["10.10.0.5"] },
+    modules: { netsec: { enabled: true, target_allowlist: ["10.10.0.5"] } },
+  })
+  assert.equal(sent.length, 2)
+
+  // Authoritative netsec.authorized settles with role="status"
   emit({
     type: "netsec.authorized",
-    thread: { id: "thread-1", netsec_task_auth: { authorized: true, targets: ["10.0.0.9"] } },
+    id: authId,
+    thread: { id: "thread-1", netsec_task_auth: { authorized: true, targets: ["10.10.0.5"] } },
   })
   tree = render()
-  assert.match(textOf(tree), /本对话已授权 1 个扫描目标/)
+  assert.match(textOf(findStatus(tree)), /本对话已授权 1 个扫描目标/)
   assert.equal(dispatched.some(a => a.type === "UPSERT_THREAD"), true)
+
+  // 5. Owned backend error cancels pending auth, preserves draft, and prevents later modules.updated from chaining auth
+  findInput(tree).props.onChange({ target: { value: "10.10.0.7" } })
+  tree = render()
+  sent.length = 0
+  flatten(tree).find(n => n.type === "button" && textOf(n) === "添加").props.onClick()
+  const rejectedUpdateId = sent[0].msg.id
+  emit({ type: "error", id: rejectedUpdateId, error: "target rejected by companion" })
+  tree = render()
+  assert.match(textOf(findAlert(tree)), /target rejected by companion/)
+  assert.equal(findInput(tree).props.value, "10.10.0.7")
+  emit({
+    type: "modules.updated",
+    id: rejectedUpdateId,
+    module: { target_allowlist: ["10.10.0.5", "10.10.0.7"] },
+    modules: { netsec: { enabled: true, target_allowlist: ["10.10.0.5", "10.10.0.7"] } },
+  })
+  assert.equal(sent.some(s => s.msg.type === "netsec.authorize_task"), false)
+
+  // 6. Timeout enters unknown state (role="alert"), preserves draft, releases busy, and ignores late modules.updated
+  findInput(tree).props.onChange({ target: { value: "10.10.0.6" } })
+  tree = render()
+  sent.length = 0
+  timers.clear()
+  flatten(tree).find(n => n.type === "button" && textOf(n) === "添加").props.onClick()
+  const timedOutId = sent[0].msg.id
+  assert.equal(timers.size, 1)
+  const fireTimeout = [...timers.values()][0]
+  fireTimeout()
+  tree = render()
+  assert.match(textOf(findAlert(tree)), /结果未知/)
+  assert.equal(findInput(tree).props.value, "10.10.0.6")
+  assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "添加").props.disabled, false)
+
+  // Late modules.updated after timeout MUST NOT trigger netsec.authorize_task
+  emit({
+    type: "modules.updated",
+    id: timedOutId,
+    module: { target_allowlist: ["10.10.0.5", "10.10.0.7", "10.10.0.6"] },
+    modules: { netsec: { enabled: true, target_allowlist: ["10.10.0.5", "10.10.0.7", "10.10.0.6"] } },
+  })
+  assert.equal(sent.some(s => s.msg.type === "netsec.authorize_task"), false)
 })
 
-test("CodingHandoffSettingsSection reports honest channel failure and real acp.list receipts instead of fake 200ms flash", () => {
+test("CodingHandoffSettingsSection isolates unrelated errors, handles timeout unknown & late receipts, and uses live regions", () => {
   const source = fs.readFileSync(path.join(root, "src/sidepanel/components/CodingHandoffSettingsSection.tsx"), "utf8")
   const states: any[] = []
   let stateCursor = 0
   const listeners = new Set<(msg: any) => void>()
+  const sent: any[] = []
   let nextResponse: { ok?: boolean; error?: string } | undefined = { ok: true }
   let nextLastError: { message: string } | undefined
+  let timerSeq = 0
+  const timers = new Map<number, () => void>()
 
   const chromeStub = {
     runtime: {
@@ -267,7 +338,8 @@ test("CodingHandoffSettingsSection reports honest channel failure and real acp.l
         addListener: (fn: (msg: any) => void) => listeners.add(fn),
         removeListener: (fn: (msg: any) => void) => listeners.delete(fn),
       },
-      sendMessage: (_msg: any, cb?: (resp?: any) => void) => {
+      sendMessage: (msg: any, cb?: (resp?: any) => void) => {
+        sent.push(msg)
         if (cb) cb(nextResponse)
       },
     },
@@ -281,8 +353,14 @@ test("CodingHandoffSettingsSection reports honest channel failure and real acp.l
     {
       exports,
       chrome: chromeStub,
-      setTimeout,
-      clearTimeout,
+      setTimeout: (fn: () => void) => {
+        const id = ++timerSeq
+        timers.set(id, fn)
+        return id
+      },
+      clearTimeout: (id: number) => {
+        timers.delete(id)
+      },
       require(id: string) {
         if (id === "react") {
           return {
@@ -323,30 +401,54 @@ test("CodingHandoffSettingsSection reports honest channel failure and real acp.l
   const emit = (msg: any) => {
     for (const fn of [...listeners]) fn(msg)
   }
+  const findAlert = (tree: any) => flatten(tree).find(n => n.props?.role === "alert")
+  const findStatus = (tree: any) => flatten(tree).find(n => n.props?.role === "status")
 
-  // 1. Failure: channel refused -> honest error, no fake "已重新检测", listener cleaned up
+  // 1. Channel refused -> role="alert", no fake "已重新检测", listener cleaned up
   nextResponse = { ok: false, error: "Companion offline" }
   let tree = render()
   flatten(tree).find(n => n.type === "button" && textOf(n) === "重新检测本机 CLI").props.onClick()
   tree = render()
-  assert.match(textOf(tree), /Companion offline/)
+  assert.match(textOf(findAlert(tree)), /Companion offline/)
   assert.doesNotMatch(textOf(tree), /已重新检测/)
   assert.equal(listeners.size, 0)
 
-  // 2. Failure: Companion error frame on adopt -> surfaces error
+  // 2. Unrelated voice error & foreign-id error are ignored; owned error settles with role="alert"
   nextResponse = { ok: true }
+  sent.length = 0
   flatten(tree).find(n => n.type === "button" && textOf(n) === "写入 config").props.onClick()
+  const adoptId1 = sent[0].id
+  assert.ok(typeof adoptId1 === "string" && adoptId1.startsWith("acp-adopt-"))
   assert.equal(listeners.size, 1)
-  emit({ type: "error", family: "acp", request_type: "acp.adopt_discovered", error: "acp config missing" })
+  emit({ type: "error", family: "voice", request_type: "voice.model.download", error: "unrelated voice error" })
+  emit({ type: "error", id: "other-acp-id", error: "foreign acp error" })
+  assert.equal(listeners.size, 1)
+  emit({ type: "error", id: adoptId1, family: "acp", request_type: "acp.adopt_discovered", error: "acp config missing" })
   tree = render()
-  assert.match(textOf(tree), /acp config missing/)
+  assert.match(textOf(findAlert(tree)), /acp config missing/)
   assert.equal(listeners.size, 0)
 
-  // 3. Normal / recovery: adopt waits for real acp.list and shows actual count
+  // 3. Timeout enters unknown state (role="alert") and cleans up listener so late acp.list is ignored
+  sent.length = 0
+  timers.clear()
   flatten(tree).find(n => n.type === "button" && textOf(n) === "写入 config").props.onClick()
-  assert.equal(listeners.size, 1)
-  emit({ type: "acp.list", enabled: true, agents: [], adopted: 2 })
+  const timedOutId = sent[0].id
+  assert.equal(timers.size, 1)
+  ;[...timers.values()][0]()
   tree = render()
-  assert.match(textOf(tree), /已写入 2 项配置/)
+  assert.match(textOf(findAlert(tree)), /操作结果未知/)
+  assert.equal(listeners.size, 0)
+  emit({ type: "acp.list", id: timedOutId, enabled: true, agents: [], adopted: 3 })
+  tree = render()
+  assert.match(textOf(findAlert(tree)), /操作结果未知/)
+
+  // 4. Recovery: adopt waits for real matching acp.list and shows role="status" count
+  sent.length = 0
+  flatten(tree).find(n => n.type === "button" && textOf(n) === "写入 config").props.onClick()
+  const adoptId2 = sent[0].id
+  assert.equal(listeners.size, 1)
+  emit({ type: "acp.list", id: adoptId2, enabled: true, agents: [], adopted: 2 })
+  tree = render()
+  assert.match(textOf(findStatus(tree)), /已写入 2 项配置/)
   assert.equal(listeners.size, 0)
 })

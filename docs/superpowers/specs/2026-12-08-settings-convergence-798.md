@@ -1,7 +1,7 @@
 # #798 设置入口与能力启用流程收敛：主线核查、全量映射与迁移设计
 
 - **GitHub**：主票 [#798](https://github.com/nehcuh/cmspark/issues/798)；关联 [#753](https://github.com/nehcuh/cmspark/issues/753)（整体布局与侧栏/工作中心，**整体 UI 由负责人先看稿，本稿保留明确边界**）、[#754](https://github.com/nehcuh/cmspark/issues/754)（语义设置与候选确认）、[#853](https://github.com/nehcuh/cmspark/issues/853)（已关闭：enterprise 档始终提供 shell）、[#806](https://github.com/nehcuh/cmspark/issues/806)（已关闭：草稿保护与权威回执）、[#865](https://github.com/nehcuh/cmspark/issues/865)（已关闭：v1.1 完整侧栏与历史入口）、[#876](https://github.com/nehcuh/cmspark/issues/876)（已关闭：模型中心与会议模型）、[#990](https://github.com/nehcuh/cmspark/issues/990) / [#1038](https://github.com/nehcuh/cmspark/pull/1038)（两级翻译模型、保留版式接收方与截图翻译超时）。
-- **核查基线**：`origin/main` `826394c8`（含 `#1042`、`#1038`、`#1028`、`#1025`、`#1020`、`#1014`、`#1023`）。
+- **核查基线**：`origin/main` `59fa012a`（基于 `826394c8`，含 `#1042`、`#1038`、`#1028`、`#1025`、`#1020`、`#1014`、`#1023`、`#1012`）。
 - **状态**：**可供非作者评审的设计与迁移映射交付 + 本分支窄收敛修复与隔离验收**；不越界实施 `#753` 整体 UI 重构，不修改用户 live config，不放宽任何底层安全策略、L2 确认或硬禁止。
 - **直接复用的既有基线文档**（不重复抄写原文，仅核对当前主线演进差值）：
   - [2026-11-16-shell-enablement-inventory.md](2026-11-16-shell-enablement-inventory.md)（原 shell 启用路径盘点与三条非 shell 终端边界）
@@ -33,8 +33,8 @@
 2. **五项高确定性真实性/深链收敛修复**：
    - `PacksPanel.tsx`：「网络扫描目标 / 本对话授权 → 设置」由只开设置首页（`SET_SETTINGS_OPEN`）改为直达 `tools-network`（`OPEN_SETTINGS_SECTION`）。
    - `SettingsSlideout.tsx`（`tools-capabilities`）：修正与 `#853` 冲突的旧说明「工作区 / 扫描 / 命令等电源」，明确 `shell` 随下方 `enterprise` 能力档提供，不再是场景页电源。
-   - `NetSecSettingsSection.tsx`：补齐 `modules.set_enabled` / `modules.update` / `netsec.authorize_task` 的 `chrome.runtime.lastError` 与 `resp?.ok === false` 通道失败回执；移除盲目 `setTimeout(..., 200)` 串联授权，改为仅在 `modules.updated` 确认白名单写入成功后才发送 `netsec.authorize_task`，失败或通道报错时取消串联并释放 `busy`。
-   - `CodingHandoffSettingsSection.tsx`：移除 `acp.rediscover` / `acp.adopt_discovered` 无视 `lastError` 的 200ms 乐观假成功提示，改为检查通道错误并等待真实 `acp.list` / `error` 回执（含 10s 超时未知提示）。
+   - `NetSecSettingsSection.tsx`：为 `modules.set_enabled` / `modules.update` / `netsec.authorize_task` 分配唯一请求关联 `id` 与 10 秒未知超时，严格按所属请求过滤 `error` / `modules.updated` / `netsec.authorized`（无关 `voice` 等 family 或非匹配 `id` 不得清空待授权状态或污染本节回执，已结清/超时的迟到与重复回执自动忽略）；输入草稿仅在权威 `modules.updated` 确认后清空，通道/后端失败、超时、断连及取消均保留草稿；移除盲目 `setTimeout(..., 200)` 串联授权，改为仅在 `modules.updated` 确认白名单后发送 `netsec.authorize_task`；回执输出至语义 `role="status"` / `role="alert"` live region。
+   - `CodingHandoffSettingsSection.tsx`：移除 `acp.rediscover` / `acp.adopt_discovered` 无视 `lastError` 的 200ms 乐观假成功提示，改为携带关联 `id` 检查通道错误并等待真实 `acp.list` / 所属 `error` 回执（含 10s 超时未知态与断连未知态，拒绝无关错误与迟到回执），回执输出至 `role="status"` / `role="alert"` live region。
    - `settings-intent.ts`：`LOCAL_SETTINGS_SEARCH` 补齐 `tools-network`、`tools-desktop`、`privacy-autonomy`、`privacy-secrets`、`input-font` 及 `#1038` 翻译相关离线查找别名（纯导航，零写入）。
 3. **隔离代表性验收套件**（隔离临时目录，不读写 `~/.cmspark-agent/config.json`）：
    - 覆盖 **已授权隔离 shell 设置**（community 拒 / `shell_switch_removed` / 确认升档 enterprise 且 netsec 保持关闭 / 只读磁盘写入失败进入 `SHELL_PROVISION_RESULT_UNKNOWN` 不入 L2 / 恢复可写后 `modules.list` 恢复 `ready_provided` / 降档回收）
@@ -221,9 +221,14 @@ Channel: 沿用既有已认证扩展与 Companion 通道
    - 失败路径 1：使用过期 `config_revision` 保存被冲突拒绝，磁盘保留先前配置；
    - 失败路径 2：将本地纯文本模型设为 `layout_receiver: "local"` 被 fail-closed 拦截，磁盘未改；
    - 恢复路径：重读最新 `config_revision` 后改用合规配置保存成功并读回核对。
-3. **NetSec 与界面真实回执路径（正常 + 失败 + 恢复）**（Companion 套件 + `chrome-extension/tests/settings-convergence-798-ui.test.ts`）：
+3. **NetSec、编程接力与无障碍/交互回执路径（正常 + 无关错误隔离 + 失败保留草稿 + 超时未知 + 迟到/重复回执 + 取消 + 恢复）**（Companion 套件 + `chrome-extension/tests/settings-convergence-798-ui.test.ts` + 真实 Chrome Playwright `chrome-extension/scripts/test-settings-convergence-798-ui.py`）：
    - Companion：`community` 拒绝 `modules.set_enabled("netsec", true)`；升 `enterprise` 后开启，非法白名单拒绝，合法白名单更新 + `netsec.authorize_task(user_gesture: true)` 成功绑定线程；
-   - UI：`PacksPanel` 按钮直达 `tools-network`；`NetSecSettingsSection` 在通道失败或 `modules.update` 报错时释放 `busy`、显示真实错误且**不**发送串联 `netsec.authorize_task`，恢复后收到 `modules.updated` 才发送授权；`CodingHandoffSettingsSection` 在通道失败时不显示 200ms 乐观假成功，收到真实 `acp.list` 后才显示完成；`localSettingsIntent` 新增别名离线直达且零写入。
+   - 真实 Chrome 交互（本地消息桩，不运行任何网络任务）：
+     - 无关错误（如 `family: "voice"` 或非匹配 `id`）不得取消待处理 `netsec.authorize_task` 或污染本节回执；
+     - 通道失败（`lastError` / `{ ok: false }`）、所属后端错误、10 秒未知超时、断连以及点击/回车取消均保留用户输入草稿、释放 `busy` 且不发送 `netsec.authorize_task`；重试可恢复成功；
+     - 迟到或重复的已退休 `id` 回执不得再次触发 `netsec.authorize_task` 或覆写已结清回执；
+     - `CodingHandoffSettingsSection` 隔离无关错误、拒绝 200ms 假成功、超时进入未知态并忽略迟到 `acp.list`；
+     - **无障碍与键盘**：`NetSecSettingsSection` 与 `CodingHandoffSettingsSection` 的成功/进展回执落在 `role="status"`、失败/未知落在 `role="alert"`；从 `PacksPanel` 键盘 `Enter` 跳转 `tools-network`、离线搜索直达 `tools-network` / `model-translation` 后，对应目的地标题（`tabIndex={-1}`）获焦且零写入。
 4. **回归门禁**：
    - `bash scripts/fast-gate.sh`
    - `companion` 与 `chrome-extension` 类型检查与全量测试

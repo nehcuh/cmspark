@@ -24,16 +24,67 @@ function looksLikeAllowlistEntry(raw: string): boolean {
   return /^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$/.test(t)
 }
 
+type NetsecStatus = { text: string; tone: "status" | "alert" }
+
+type PendingNetsecOp =
+  | { kind: "enable"; id: string; timer: ReturnType<typeof setTimeout> }
+  | {
+      kind: "allowlist"
+      id: string
+      expectedAllowlist: string[]
+      draftToClear?: string
+      thenAuthorize?: { threadId: string; targets: string[] }
+      timer: ReturnType<typeof setTimeout>
+    }
+  | {
+      kind: "auth"
+      id: string
+      threadId: string
+      targets: string[]
+      timer: ReturnType<typeof setTimeout>
+    }
+
+const NETSEC_OP_TIMEOUT_MS = 10_000
+let netsecReqSeq = 0
+
+function nextNetsecRequestId(kind: PendingNetsecOp["kind"]): string {
+  const uuid = globalThis.crypto?.randomUUID?.()
+  if (uuid) return `netsec-${kind}-${uuid}`
+  netsecReqSeq += 1
+  return `netsec-${kind}-${netsecReqSeq}-${Date.now()}`
+}
+
+function isOwnedNetsecError(msg: any, op: PendingNetsecOp): boolean {
+  const msgId = typeof msg?.id === "string" && msg.id.length > 0 ? msg.id : null
+  if (msgId) return msgId === op.id
+  const family = typeof msg?.family === "string" && msg.family.length > 0 ? msg.family : null
+  if (family && family !== "modules" && family !== "netsec") return false
+  const reqType = typeof msg?.request_type === "string" && msg.request_type.length > 0 ? msg.request_type : null
+  const expectedType =
+    op.kind === "enable"
+      ? "modules.set_enabled"
+      : op.kind === "allowlist"
+        ? "modules.update"
+        : "netsec.authorize_task"
+  if (reqType) return reqType === expectedType
+  if (family === "modules" || family === "netsec") return true
+  const text = typeof msg?.error === "string" ? msg.error : ""
+  return /enterprise_profile_required|netsec|target_allowlist|allowlist|user_gesture|module_disabled|module_unavailable|module not available|thread not found|targets required|authorized must be true/i.test(
+    text,
+  )
+}
+
 export function NetSecSettingsSection() {
   const { state, dispatch } = useAgentStore()
   const [modules, setModules] = useState<Record<string, ModuleStateView>>({})
-  const [status, setStatus] = useState("")
+  const [status, setStatus] = useState<NetsecStatus | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [newTarget, setNewTarget] = useState("")
   const [selectedAuth, setSelectedAuth] = useState<Set<string>>(new Set())
   const [authorizeAlso, setAuthorizeAlso] = useState(true)
   const appliedList = useRef(0)
-  const pendingAuthRef = useRef<{ threadId: string; targets: string[]; expectedAllowlist: string[] } | null>(null)
+  const pendingOpRef = useRef<PendingNetsecOp | null>(null)
+  const retiredIdsRef = useRef<Set<string>>(new Set())
 
   const activeThread = (state.threads || []).find((t: any) => t.id === state.activeThreadId)
   const threadAuth = (activeThread as any)?.netsec_task_auth as
@@ -46,9 +97,17 @@ export function NetSecSettingsSection() {
   const allowlist = Array.isArray(netsec?.target_allowlist) ? netsec!.target_allowlist! : []
   const authTargets = threadAuth?.authorized ? threadAuth.targets || [] : []
 
-  const flash = (msg: string, ms = 3500) => {
-    setStatus(msg)
-    setTimeout(() => setStatus(""), ms)
+  const reportStatus = (text: string, tone: NetsecStatus["tone"] = "status") => {
+    setStatus({ text, tone })
+  }
+
+  const retirePendingOp = (): PendingNetsecOp | null => {
+    const op = pendingOpRef.current
+    if (!op) return null
+    clearTimeout(op.timer)
+    retiredIdsRef.current.add(op.id)
+    pendingOpRef.current = null
+    return op
   }
 
   const refresh = () => {
@@ -56,33 +115,64 @@ export function NetSecSettingsSection() {
   }
 
   const sendAuthorizeTask = (threadId: string, targets: string[]) => {
+    if (pendingOpRef.current) return
+    const id = nextNetsecRequestId("auth")
     setBusy("netsec-auth")
+    const timer = setTimeout(() => {
+      if (pendingOpRef.current?.id !== id) return
+      retirePendingOp()
+      setBusy(null)
+      reportStatus("本对话扫描授权结果未知。请刷新后核对当前授权状态，不要盲目重试。", "alert")
+    }, NETSEC_OP_TIMEOUT_MS)
+    pendingOpRef.current = { kind: "auth", id, threadId, targets, timer }
     try {
       chrome.runtime.sendMessage(
         {
           type: "netsec.authorize_task",
+          id,
           thread_id: threadId,
           authorized: true,
           user_gesture: true,
           targets,
         },
         (resp?: { ok?: boolean; error?: string }) => {
+          if (pendingOpRef.current?.id !== id) return
           const channel = chrome.runtime.lastError?.message
           if (channel || resp?.ok === false) {
+            retirePendingOp()
             setBusy(null)
-            flash(channel || resp?.error || "本对话扫描授权请求未送达，请检查 Companion 连接", 5000)
+            reportStatus(channel || resp?.error || "本对话扫描授权请求未送达，请检查 Companion 连接", "alert")
           }
         },
       )
     } catch (err) {
-      setBusy(null)
-      flash(err instanceof Error ? err.message : "本对话扫描授权请求未送达，请检查 Companion 连接", 5000)
+      if (pendingOpRef.current?.id === id) {
+        retirePendingOp()
+        setBusy(null)
+        reportStatus(err instanceof Error ? err.message : "本对话扫描授权请求未送达，请检查 Companion 连接", "alert")
+      }
     }
   }
 
   useEffect(() => {
     refresh()
     const handler = (msg: any) => {
+      const msgId = typeof msg?.id === "string" && msg.id.length > 0 ? msg.id : null
+      if (msg?.type === "thread.mutation.connection" && msg.state !== "connected") {
+        const op = retirePendingOp()
+        if (op) {
+          setBusy(null)
+          reportStatus(
+            op.kind === "allowlist"
+              ? "连接已断开，允许扫描目标保存结果未知，输入草稿已保留，未自动发送本对话授权。请重连后核对。"
+              : op.kind === "auth"
+                ? "连接已断开，本对话扫描授权结果未知。请重连后核对。"
+                : "连接已断开，网络扫描开启结果未知。请重连后刷新核对。",
+            "alert",
+          )
+        }
+        return
+      }
       if (msg?.type === "modules.list") {
         const generation = modulesListGeneration(msg.id)
         if (generation == null || generation <= appliedList.current) return
@@ -92,36 +182,74 @@ export function NetSecSettingsSection() {
       }
       if (msg?.type === "modules.updated") {
         if (msg.modules) setModules(msg.modules)
-        const pendingAuth = pendingAuthRef.current
-        const updatedAllowlist = Array.isArray(msg.module?.target_allowlist) ? (msg.module.target_allowlist as string[]) : null
-        if (
-          pendingAuth &&
-          updatedAllowlist &&
-          pendingAuth.expectedAllowlist.every((entry) => updatedAllowlist.includes(entry))
-        ) {
-          pendingAuthRef.current = null
-          flash("允许扫描的目标已更新，正在提交本对话授权…", 2500)
-          sendAuthorizeTask(pendingAuth.threadId, pendingAuth.targets)
+        if (msgId && retiredIdsRef.current.has(msgId)) return
+        const op = pendingOpRef.current
+        if (!op) return
+        if (op.kind === "enable") {
+          if (msgId && msgId !== op.id) return
+          if (!msgId && msg.modules?.netsec?.enabled !== true) return
+          retirePendingOp()
+          setBusy(null)
+          if (msg.modules?.netsec?.enabled === true) {
+            reportStatus("网络扫描能力已开启", "status")
+          } else {
+            reportStatus("网络扫描能力未开启，请核对当前能力档与配置后重试", "alert")
+          }
           return
         }
-        if (!pendingAuthRef.current) setBusy(null)
-        if (updatedAllowlist) flash("允许扫描的目标已更新", 2000)
+        if (op.kind === "allowlist") {
+          if (msgId && msgId !== op.id) return
+          const updatedAllowlist = Array.isArray(msg.module?.target_allowlist)
+            ? (msg.module.target_allowlist as string[])
+            : null
+          if (
+            !updatedAllowlist ||
+            updatedAllowlist.length !== op.expectedAllowlist.length ||
+            !op.expectedAllowlist.every((entry) => updatedAllowlist.includes(entry))
+          ) {
+            return
+          }
+          retirePendingOp()
+          if (op.draftToClear) {
+            const targetToClear = op.draftToClear
+            setNewTarget((current) => (current.trim() === targetToClear ? "" : current))
+          }
+          if (op.thenAuthorize) {
+            reportStatus("允许扫描的目标已更新，正在提交本对话授权…", "status")
+            sendAuthorizeTask(op.thenAuthorize.threadId, op.thenAuthorize.targets)
+            return
+          }
+          setBusy(null)
+          reportStatus("允许扫描的目标已更新", "status")
+          return
+        }
+        return
       }
       if (msg?.type === "netsec.authorized" && msg.thread?.id) {
         dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
+        if (msgId && retiredIdsRef.current.has(msgId)) return
+        const op = pendingOpRef.current
+        if (op?.kind !== "auth") return
+        if (msgId && msgId !== op.id) return
+        if (msg.thread.id !== op.threadId) return
+        retirePendingOp()
         setBusy(null)
         const n = msg.thread?.netsec_task_auth?.targets?.length ?? 0
-        flash(`本对话已授权 ${n} 个扫描目标`, 3000)
+        reportStatus(`本对话已授权 ${n} 个扫描目标`, "status")
+        return
       }
       if (msg?.type === "error") {
-        pendingAuthRef.current = null
-        flash(msg.error || "操作失败", 5000)
+        if (msgId && retiredIdsRef.current.has(msgId)) return
+        const op = pendingOpRef.current
+        if (!op || !isOwnedNetsecError(msg, op)) return
+        retirePendingOp()
         setBusy(null)
+        reportStatus(typeof msg.error === "string" && msg.error ? msg.error : "操作失败", "alert")
       }
     }
     chrome.runtime.onMessage.addListener(handler)
     return () => {
-      pendingAuthRef.current = null
+      retirePendingOp()
       chrome.runtime.onMessage.removeListener(handler)
     }
   }, [dispatch])
@@ -142,68 +270,103 @@ export function NetSecSettingsSection() {
   }, [allowlist.join("\0")])
 
   const enableNetsec = () => {
+    if (pendingOpRef.current) return
+    const id = nextNetsecRequestId("enable")
     setBusy("modules")
+    setStatus(null)
+    const timer = setTimeout(() => {
+      if (pendingOpRef.current?.id !== id) return
+      retirePendingOp()
+      setBusy(null)
+      reportStatus("网络扫描开启结果未知，请刷新本机能力列表核对，不要盲目重试。", "alert")
+    }, NETSEC_OP_TIMEOUT_MS)
+    pendingOpRef.current = { kind: "enable", id, timer }
     try {
       chrome.runtime.sendMessage(
-        { type: "modules.set_enabled", module: "netsec", enabled: true },
+        { type: "modules.set_enabled", id, module: "netsec", enabled: true },
         (resp?: { ok?: boolean; error?: string }) => {
+          if (pendingOpRef.current?.id !== id) return
           const channel = chrome.runtime.lastError?.message
           if (channel || resp?.ok === false) {
+            retirePendingOp()
             setBusy(null)
-            flash(channel || resp?.error || "网络扫描开启请求未送达，请检查 Companion 连接", 5000)
+            reportStatus(channel || resp?.error || "网络扫描开启请求未送达，请检查 Companion 连接", "alert")
             return
           }
-          setTimeout(refresh, 400)
-          flash("已发送开启请求，等待 Companion 确认（需 enterprise 档）", 3500)
+          reportStatus("已发送开启请求，等待 Companion 确认（需 enterprise 档）", "status")
         },
       )
     } catch (err) {
-      setBusy(null)
-      flash(err instanceof Error ? err.message : "网络扫描开启请求未送达，请检查 Companion 连接", 5000)
+      if (pendingOpRef.current?.id === id) {
+        retirePendingOp()
+        setBusy(null)
+        reportStatus(err instanceof Error ? err.message : "网络扫描开启请求未送达，请检查 Companion 连接", "alert")
+      }
     }
   }
 
-  const persistAllowlist = (next: string[], thenAuthorize?: string[]) => {
+  const persistAllowlist = (next: string[], thenAuthorize?: string[], draftToClear?: string) => {
+    if (pendingOpRef.current) return
+    const id = nextNetsecRequestId("allowlist")
     setBusy("netsec-allowlist")
-    pendingAuthRef.current =
-      thenAuthorize && thenAuthorize.length > 0 && state.activeThreadId
-        ? { threadId: state.activeThreadId, targets: thenAuthorize, expectedAllowlist: next }
-        : null
+    setStatus(null)
+    const timer = setTimeout(() => {
+      if (pendingOpRef.current?.id !== id) return
+      retirePendingOp()
+      setBusy(null)
+      reportStatus("允许扫描目标保存结果未知，输入草稿已保留，未自动发送本对话授权。请刷新后核对当前列表。", "alert")
+    }, NETSEC_OP_TIMEOUT_MS)
+    pendingOpRef.current = {
+      kind: "allowlist",
+      id,
+      expectedAllowlist: next,
+      draftToClear,
+      thenAuthorize:
+        thenAuthorize && thenAuthorize.length > 0 && state.activeThreadId
+          ? { threadId: state.activeThreadId, targets: thenAuthorize }
+          : undefined,
+      timer,
+    }
     try {
       chrome.runtime.sendMessage(
         {
           type: "modules.update",
+          id,
           module: "netsec",
           patch: { target_allowlist: next },
         },
         (resp?: { ok?: boolean; error?: string }) => {
+          if (pendingOpRef.current?.id !== id) return
           const channel = chrome.runtime.lastError?.message
           if (channel || resp?.ok === false) {
-            pendingAuthRef.current = null
+            retirePendingOp()
             setBusy(null)
-            flash(channel || resp?.error || "允许扫描列表请求未送达，请检查 Companion 连接", 5000)
+            reportStatus(channel || resp?.error || "允许扫描列表请求未送达，请检查 Companion 连接", "alert")
           }
         },
       )
     } catch (err) {
-      pendingAuthRef.current = null
-      setBusy(null)
-      flash(err instanceof Error ? err.message : "允许扫描列表请求未送达，请检查 Companion 连接", 5000)
+      if (pendingOpRef.current?.id === id) {
+        retirePendingOp()
+        setBusy(null)
+        reportStatus(err instanceof Error ? err.message : "允许扫描列表请求未送达，请检查 Companion 连接", "alert")
+      }
     }
   }
 
   const addTarget = () => {
+    if (pendingOpRef.current) return
     const entry = newTarget.trim()
     if (!entry) {
-      flash("请输入 IP / CIDR / 主机名")
+      reportStatus("请输入 IP / CIDR / 主机名", "alert")
       return
     }
     if (!looksLikeAllowlistEntry(entry)) {
-      flash("格式无效：支持 IPv4、CIDR、hostname、*.suffix")
+      reportStatus("格式无效：支持 IPv4、CIDR、hostname、*.suffix", "alert")
       return
     }
     if (allowlist.includes(entry)) {
-      flash("已在允许列表中")
+      reportStatus("已在允许列表中", "status")
       setNewTarget("")
       return
     }
@@ -213,18 +376,18 @@ export function NetSecSettingsSection() {
         `将添加并授权本对话扫描：\n${entry}\n\n确认你拥有该目标的测试授权？`,
       )
       if (!ok) return
-      setNewTarget("")
       persistAllowlist(
         next,
         [entry, ...(threadAuth?.targets || [])].filter((v, i, a) => a.indexOf(v) === i),
+        entry,
       )
     } else {
-      setNewTarget("")
-      persistAllowlist(next)
+      persistAllowlist(next, undefined, entry)
     }
   }
 
   const removeTarget = (entry: string) => {
+    if (pendingOpRef.current) return
     const next = allowlist.filter((x) => x !== entry)
     setSelectedAuth((prev) => {
       const s = new Set(prev)
@@ -244,36 +407,40 @@ export function NetSecSettingsSection() {
   }
 
   const authorizeSelected = () => {
+    if (pendingOpRef.current) return
     if (!state.activeThreadId) {
-      flash("请先选择对话（侧栏线程）")
+      reportStatus("请先选择对话（侧栏线程）", "alert")
       return
     }
     const targets = allowlist.filter((e) => selectedAuth.has(e))
     if (targets.length === 0) {
-      flash("请先勾选要授权的目标")
+      reportStatus("请先勾选要授权的目标", "alert")
       return
     }
     const ok = window.confirm(
       `确认你拥有对这些目标的测试授权？\n${targets.join("\n")}\n\n授权仅作用于当前对话。`,
     )
     if (!ok) return
+    setStatus(null)
     sendAuthorizeTask(state.activeThreadId, targets)
   }
 
   const authorizeAll = () => {
+    if (pendingOpRef.current) return
     if (!allowlist.length) {
-      flash("允许列表为空，请先添加目标")
+      reportStatus("允许列表为空，请先添加目标", "alert")
       return
     }
     setSelectedAuth(new Set(allowlist))
     if (!state.activeThreadId) {
-      flash("请先选择对话（侧栏线程）")
+      reportStatus("请先选择对话（侧栏线程）", "alert")
       return
     }
     const ok = window.confirm(
       `确认你拥有对全部目标的测试授权？\n${allowlist.join("\n")}\n\n授权仅作用于当前对话。`,
     )
     if (!ok) return
+    setStatus(null)
     sendAuthorizeTask(state.activeThreadId, allowlist)
   }
 
@@ -284,7 +451,15 @@ export function NetSecSettingsSection() {
         允许扫描的目标为 <strong>安装级</strong> 配置；对本对话的扫描授权绑定当前线程。
         真正调用 <code>netsec_port_scan</code> 时仍可能弹出确认台（L2）。
       </div>
-      {status && <div style={styles.status}>{status}</div>}
+      {status && (
+        <div
+          role={status.tone === "alert" ? "alert" : "status"}
+          aria-live={status.tone === "alert" ? "assertive" : "polite"}
+          style={status.tone === "alert" ? styles.statusAlert : styles.status}
+        >
+          {status.text}
+        </div>
+      )}
 
       {!netsecEnabled ? (
         <div style={styles.banner}>
@@ -410,6 +585,7 @@ const styles: Record<string, CSSProperties> = {
     marginBottom: 8,
   },
   status: { fontSize: 11, color: tokens.accent, marginBottom: 6 },
+  statusAlert: { fontSize: 11, color: tokens.danger, marginBottom: 6 },
   banner: {
     display: "flex",
     justifyContent: "space-between",
