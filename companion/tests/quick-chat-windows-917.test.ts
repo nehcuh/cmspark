@@ -117,6 +117,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let completed = false
   let previousHideFirstRun: number | null | undefined
   let trayOutput = ''
+  let companionAutoStartAt = 0
 
   const driver = async (action: 'open' | 'measure' | 'quit' | 'close' | 'screenshot', isolatedProfile = true) => {
     const sequence = ++driverSequence
@@ -132,6 +133,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       args.push('-TrayPid', String(tray.pid))
     }
     if (action === 'measure' && isolatedProfile && browserOwnerPid > 0) args.push('-OwnerPid', String(browserOwnerPid))
+    if (action === 'measure' && !isolatedProfile) args.push('-ExpectedAddress', 'http://127.0.0.1:23403/')
     const { stdout } = await execFileAsync(powershell, args, { timeout: 25_000, windowsHide: true })
     return stdout.trim() ? JSON.parse(stdout.trim()) : undefined
   }
@@ -165,7 +167,9 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     if (!tray?.pid || !fs.existsSync(miniReadyFile())) return false
     try {
       const state = JSON.parse(fs.readFileSync(path.join(data, '.menu-bar-status.json'), 'utf8'))
-      return state.companionStatus === 'running' && state.wsConnected === true
+      const checkedAt = Date.parse(state.lastCheckedAt)
+      const finalBurstObserved = !companionAutoStartAt || (Number.isFinite(checkedAt) && checkedAt >= companionAutoStartAt + 7000)
+      return state.companionStatus === 'running' && state.wsConnected === true && finalBurstObserved
     } catch { return false }
   }
   const stopTray = async () => {
@@ -290,6 +294,16 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   })
 
   try {
+    stage = 'DRIVER_DEADLINE_CONTROL'
+    const deadlineControl = await execFileAsync(powershell, [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+      '-File', path.resolve('tests/fixtures/quick-chat-windows-driver.ps1'), '-Action', 'selftest',
+    ], { timeout: 15_000, windowsHide: true })
+    assert.deepEqual(JSON.parse(deadlineControl.stdout.trim()), {
+      beforeDeadline: 'accepted', afterDeadline: 'rejected', afterTargetCount: 0,
+    })
+    console.log('MENU_DEADLINE_CONTROL_917', deadlineControl.stdout.trim())
+    stage = 'CONFIG'
     fs.mkdirSync(data)
     fs.mkdirSync(temporary)
     process.env.CMSPARK_DATA_DIR = data
@@ -309,8 +323,16 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     fs.writeFileSync(trace, '[]')
     tray = spawn(process.execPath, ['dist/index.js', 'tray'], { cwd: path.resolve('.'), env: env(false), stdio: ['ignore', 'pipe', 'pipe'] })
     fs.rmSync(miniReadyFile(), { force: true })
-    tray.stdout!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
-    tray.stderr!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
+    tray.stdout!.on('data', chunk => {
+      if (String(chunk).includes('[tray] Companion not running — auto-starting daemon')) companionAutoStartAt = Date.now()
+      trayOutput = (trayOutput + chunk).slice(-16000)
+      fs.appendFileSync(trayLog, chunk)
+    })
+    tray.stderr!.on('data', chunk => {
+      if (String(chunk).includes('[tray] Companion not running — auto-starting daemon')) companionAutoStartAt = Date.now()
+      trayOutput = (trayOutput + chunk).slice(-16000)
+      fs.appendFileSync(trayLog, chunk)
+    })
     await Promise.race([
       waitFor(health),
       exit(tray).then(result => { throw new Error('tray exited before Companion became ready: ' + JSON.stringify(result)) }),
@@ -415,10 +437,19 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     fs.writeFileSync(trace, '[]')
     fs.writeFileSync(trayLog, '')
     trayOutput = ''
+    companionAutoStartAt = 0
     tray = spawn(process.execPath, ['dist/index.js', 'tray'], { cwd: path.resolve('.'), env: env(true), stdio: ['ignore', 'pipe', 'pipe'] })
     fs.rmSync(miniReadyFile(), { force: true })
-    tray.stdout!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
-    tray.stderr!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
+    tray.stdout!.on('data', chunk => {
+      if (String(chunk).includes('[tray] Companion not running — auto-starting daemon')) companionAutoStartAt = Date.now()
+      trayOutput = (trayOutput + chunk).slice(-16000)
+      fs.appendFileSync(trayLog, chunk)
+    })
+    tray.stderr!.on('data', chunk => {
+      if (String(chunk).includes('[tray] Companion not running — auto-starting daemon')) companionAutoStartAt = Date.now()
+      trayOutput = (trayOutput + chunk).slice(-16000)
+      fs.appendFileSync(trayLog, chunk)
+    })
     await Promise.race([
       waitFor(health),
       exit(tray).then(result => { throw new Error('fallback tray exited before Companion became ready: ' + JSON.stringify(result)) }),

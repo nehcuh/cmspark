@@ -1,5 +1,5 @@
 ﻿param(
-  [Parameter(Mandatory)][ValidateSet('open','measure','quit','close','screenshot','process')][string]$Action,
+  [Parameter(Mandatory)][ValidateSet('open','measure','quit','close','screenshot','process','selftest')][string]$Action,
   [ValidateSet('left','right')][string]$Gesture = 'left',
   [string]$Profile = '',
   [string]$ExcludeProfile = '',
@@ -7,7 +7,8 @@
   [int]$OwnerPid = 0,
   [string]$OutputFile = '',
   [string]$EventLog = '',
-  [string]$IconPng = ''
+  [string]$IconPng = '',
+  [string]$ExpectedAddress = ''
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -136,13 +137,14 @@ function Record-Event([string]$Kind, [hashtable]$Fields = @{}) {
     [IO.File]::AppendAllText($EventLog, ([pscustomobject]$entry | ConvertTo-Json -Depth 6 -Compress) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
   }
 }
-function Poll([scriptblock]$Probe, [string]$Stage) {
-  $stop = [Diagnostics.Stopwatch]::StartNew()
-  do {
+function Poll([scriptblock]$Probe, [string]$Stage, $Clock = $null, [int]$DeadlineMs = 15000) {
+  if ($null -eq $Clock) { $Clock = [Diagnostics.Stopwatch]::StartNew() }
+  while ($Clock.ElapsedMilliseconds -lt $DeadlineMs) {
     $value = & $Probe
+    if ($Clock.ElapsedMilliseconds -ge $DeadlineMs) { throw "Quick chat did not reach $Stage" }
     if ($value) { return $value }
     Start-Sleep -Milliseconds 80
-  } while ($stop.ElapsedMilliseconds -lt 15000)
+  }
   throw "Quick chat did not reach $Stage"
 }
 function Capture-Desktop([string]$Path) {
@@ -201,7 +203,7 @@ function Native-Identity {
   if ($windows.Count -ne 1) { return [pscustomobject]@{ ready = $false; reason = "systray-window-count=$($windows.Count)"; pid = $nativeProcessId; hwnd = [IntPtr]::Zero; candidates = $candidates } }
   return [pscustomobject]@{ ready = $true; reason = ''; pid = $nativeProcessId; hwnd = $windows[0]; candidates = $candidates }
 }
-function Wait-StableIdentity {
+function Wait-StableIdentity($Clock = $null, [int]$DeadlineMs = 15000) {
   return Poll {
     $identity = Native-Identity
     $key = if ($identity.ready) { "$($identity.pid):$($identity.hwnd.ToInt64())" } else { $identity.reason }
@@ -216,7 +218,7 @@ function Wait-StableIdentity {
     $script:nativeWindow = $identity.hwnd
     Record-Event 'identity-stable' @{ seconds = [Math]::Round($seconds, 3) }
     return $identity
-  } 'a stable tray identity for two seconds'
+  } 'a stable tray identity for two seconds' $Clock $DeadlineMs
 }
 function Overflow-Control {
   $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
@@ -376,8 +378,9 @@ function Menu-Census {
     $script:lastMenuJson = $json }
   return $result
 }
-function Menu-Item([string]$Name) {
+function Menu-Item([string]$Name, $Clock = $null, [int]$DeadlineMs = 15000) {
   try {
+    if ($null -eq $Clock) { $Clock = [Diagnostics.Stopwatch]::StartNew() }
     $found = Poll {
       if ($script:identityChangedDuringMenu) {
         if ($script:menuIdentityRebound) {
@@ -385,7 +388,7 @@ function Menu-Item([string]$Name) {
           throw 'TRAY_REBUILT_DURING_MENU'
         }
         $script:menuIdentityRebound = $true
-        $stable = Wait-StableIdentity
+        $stable = Wait-StableIdentity $Clock $DeadlineMs
         Record-Event 'identity-rebound' @{ stable = $stable }
         $script:nativePid = $stable.pid
         $script:nativeWindow = $stable.hwnd
@@ -404,11 +407,12 @@ function Menu-Item([string]$Name) {
         }
         $x = [int](($bounds.Left + $bounds.Right) / 2)
         $y = [int](($bounds.Top + $bounds.Bottom) / 2)
+        if ($Clock.ElapsedMilliseconds -ge $DeadlineMs) { throw "Quick chat did not reach the $Name menu item" }
         Record-Event 'menu-target' @{ name = $Name; handle = $candidate.handle; items = $candidate.items; itemIndex = $native.Index; x = $x; y = $y }
         return [pscustomobject]@{ x = $x; y = $y; native = $native; candidate = $candidate }
       }
       return $false
-    } "the $Name menu item"
+    } "the $Name menu item" $Clock $DeadlineMs
     return $found
   } catch {
     Record-Event 'menu-timeout' @{ name = $Name; candidates = $script:menuCandidates }
@@ -562,10 +566,22 @@ function Quick-Window {
       $pattern = $_.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
       if ($pattern) { $pattern.Current.Value }
     })
-    $address = @($addressValues | Where-Object { $_ -match '^http://127\.0\.0\.1:\d+/$' })
+    $expectedUri = if ($ExpectedAddress) { [Uri]$ExpectedAddress } else { $null }
+    $displayAddress = if ($expectedUri -and $expectedUri.Scheme -eq 'http' -and $expectedUri.Host -eq '127.0.0.1' -and $expectedUri.AbsolutePath -eq '/' -and -not $expectedUri.Query) {
+      "$($expectedUri.Host):$($expectedUri.Port)"
+    } else { '' }
+    $address = @($addressValues | ForEach-Object {
+      $value = $_
+      if ($ExpectedAddress -and ($value -ceq $ExpectedAddress -or $value -ceq $ExpectedAddress.TrimEnd('/'))) { $ExpectedAddress }
+      elseif ($displayAddress -and ($value -ceq $displayAddress -or $value -ceq ($displayAddress + '/'))) { $ExpectedAddress }
+    })
     if ($address.Count -ne 1) {
       $loopbackValues = @($addressValues | Where-Object { $_ -match '^(?:https?://)?(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/|$)' })
-      Record-Event 'browser-address-probe' @{ title = $native.Text; pid = $native.ProcessId; hwnd = $native.Handle.ToInt64(); addressCount = $address.Count; values = $loopbackValues }
+      $key = "$($native.ProcessId)|$($native.Text)|$($address.Count)|$($loopbackValues -join ',')"
+      if ($script:lastBrowserProbeKey -ne $key) {
+        $script:lastBrowserProbeKey = $key
+        Record-Event 'browser-address-probe' @{ title = $native.Text; pid = $native.ProcessId; hwnd = $native.Handle.ToInt64(); addressCount = $address.Count; values = $loopbackValues }
+      }
       return $null
     }
   }
@@ -592,7 +608,42 @@ function Quick-Window {
 }
 
 try {
-  if ($Action -eq 'screenshot') {
+  if ($Action -eq 'selftest') {
+    function Native-Identity {
+      return [pscustomobject]@{ ready = $true; reason = ''; pid = 42; hwnd = [IntPtr]42; candidates = @() }
+    }
+    function Menu-Census {
+      if ($script:selftestDelay -gt 0) { Start-Sleep -Milliseconds $script:selftestDelay }
+      $bounds = [QuickChat917Native+Rect]::new()
+      $bounds.Left = 10; $bounds.Top = 10; $bounds.Right = 110; $bounds.Bottom = 32
+      $native = [pscustomobject]@{ Index = 0; Id = 1; Text = '快速对话'; Enabled = $true; Bounds = $bounds }
+      return [pscustomobject]@{ handle = 99; pid = 42; className = '#32768'; visible = $true; owned = $true; items = @('快速对话'); nativeItems = @($native); nativeError = '' }
+    }
+    $script:nativePid = 41
+    $script:nativeWindow = [IntPtr]41
+    $script:lastIdentityKey = '42:42'
+    $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
+    $script:identityChangedDuringMenu = $true
+    $script:selftestDelay = 0
+    $before = Menu-Item '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 250
+    $beforeTargets = @($script:events | Where-Object { $_.kind -eq 'menu-target' }).Count
+    if (-not $before -or $beforeTargets -ne 1) { throw 'The pre-deadline control did not accept its valid target.' }
+
+    $script:events.Clear()
+    $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
+    $script:identityChangedDuringMenu = $true
+    $script:menuIdentityRebound = $false
+    $script:selftestDelay = 400
+    $late = $null
+    $lateError = ''
+    try { $late = Menu-Item '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 250 }
+    catch { $lateError = $_.Exception.Message }
+    $afterTargets = @($script:events | Where-Object { $_.kind -eq 'menu-target' }).Count
+    if ($late -or $afterTargets -ne 0 -or $lateError -notmatch 'Quick chat did not reach') {
+      throw "The post-deadline control accepted a target or failed for another reason: $lateError"
+    }
+    [pscustomobject]@{ beforeDeadline = 'accepted'; afterDeadline = 'rejected'; afterTargetCount = $afterTargets } | ConvertTo-Json -Compress
+  } elseif ($Action -eq 'screenshot') {
     Capture-Desktop $OutputFile
   } elseif ($Action -eq 'process') {
     if ($OwnerPid -le 0) { throw 'A browser process ID is required.' }
