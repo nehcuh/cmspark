@@ -25,8 +25,8 @@ function artifact(fsPort=fs,processPort=windows){return load('scripts/desktop-mc
 function actualChecked(spawnSync){const source=read('scripts/build-desktop-windows.mjs'),ast=ts.createSourceFile('builder.mjs',source,ts.ScriptTarget.Latest,true),fn=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='checked');assert.equal(fn.length,1);return vm.runInNewContext('('+fn[0].getText(ast)+')',{spawnSync,process:windows,Error})}
 
 function reportCompilerFailure(result, write = fs.writeSync) {
- if (!result.error && result.status === 0) return
  try {
+  if (!result.error && result.status === 0) return
   const {code, spawnCode, signal} = compilerProcessFields(result.status, result.error?.code, result.signal)
   const fields = {
    status: code,
@@ -152,6 +152,8 @@ test('826 compiler failure reports only the child status, bounded spawn code and
   records.push(line)
  }
  const privateText = 'INERT_PRIVATE_COMPILER_TEXT'
+ for (const missing of [null, undefined]) reportCompilerFailure(missing, collect)
+ assert.deepEqual(records, [])
  for (const [result, expected] of [
   [{status: 0, signal: null}, null],
   [{status: 1, signal: null}, {status: 1, spawnCode: null, signal: null}],
