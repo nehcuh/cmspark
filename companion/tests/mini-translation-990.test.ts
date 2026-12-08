@@ -59,6 +59,32 @@ test('table positions include empty cells and unresolved fragments, malformed ou
   assert.equal(parseTranslation(doc([], 'unknown'), 'layout', 'English', '简体中文').status, 'unreadable')
 })
 
+test('text paragraphs must cover the source lines in order, with all original separators and anchors', () => {
+  const first = paragraph([{s:'Lanterns', lang:'English', t:'灯笼'}])
+  const last = paragraph([{s:'Bells', lang:'English', t:'铃铛'}])
+  const read = (text: string, blocks: unknown[]) => parseTranslation(doc(blocks), 'text', 'auto', '简体中文', text)
+  for (const gap of ['\n', '\r\n', '\n\n', '\n \t\n\n']) {
+    const input = 'Lanterns' + gap + 'Bells'
+    const result = read(input, [first, last])
+    assert.deepEqual(result.source_blocks, [paragraph(input)])
+    assert.deepEqual(result.blocks, [paragraph('灯笼' + gap + '铃铛')])
+  }
+  assert.deepEqual(read('Lanterns\n\nBells', [first, paragraph([]), last]).blocks, [paragraph('灯笼\n\n铃铛')])
+  assert.deepEqual(read('\nLanterns\n\n', [first]).blocks, [paragraph('\n灯笼\n\n')])
+  const mixed = parseTranslation(doc([first, paragraph([{s:'青塔',lang:'简体中文'}])], 'English'),
+    'text', 'auto', '简体中文', 'Lanterns\n青塔')
+  assert.deepEqual(mixed.source_blocks, [paragraph('Lanterns\n青塔')])
+  assert.equal(mixed.status, 'mixed')
+  assert.deepEqual(mixed.blocks, [])
+  for (const blocks of [[first], [last, first], [first, last, last], [first, paragraph([{s:'Bell', lang:'English', t:'铃'}])]]) {
+    assert.throws(() => read('Lanterns\nBells', blocks), /完整/)
+  }
+  assert.throws(() => read('Lanterns Bells', [first, last]), /完整/)
+  // The entire fenced literal is protected, including when its contents span several model paragraphs.
+  const fence = paragraph([{s:'```', lang:'neutral'}])
+  assert.throws(() => read('```\nLanterns\n```', [fence, first, fence]), /完整/)
+})
+
 test('auto layout preserves the cell boundaries and protected text of both single-run table encodings', () => {
   const ready = { s:'Ready', lang:'English', t:'就绪' }
   const time = { s:'08:30 UTC', lang:'neutral' }

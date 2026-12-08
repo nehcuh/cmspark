@@ -207,7 +207,7 @@ def verify(context, worker):
     assert not errors, errors
 
 
-def main():
+def run_fixture(check=verify, build_worker=None):
     with tempfile.TemporaryDirectory(prefix="cmspark-mini-ui-") as temp, sync_playwright() as engine:
         extension = Path(temp) / "extension"
         tabs = extension / "tabs"
@@ -217,7 +217,10 @@ def main():
             raise SystemExit("Build chrome-extension first with npm run build")
         for asset in built.glob("mini.*"):
             shutil.copy2(asset, tabs)
-        shutil.copy2(SCRIPTS / "fixtures/mini-translation-worker.js", extension / "worker.js")
+        if build_worker:
+            build_worker(extension / "worker.js")
+        else:
+            shutil.copy2(SCRIPTS / "fixtures/mini-translation-worker.js", extension / "worker.js")
         (extension / "manifest.json").write_text(json.dumps({
             "manifest_version": 3, "name": "Mini translation fixture", "version": "1.0",
             "permissions": ["storage"], "background": {"service_worker": "worker.js"},
@@ -230,11 +233,11 @@ def main():
             worker = next(iter(context.service_workers), None) or context.wait_for_event("serviceworker")
             context.set_offline(True)
             context.add_init_script(CLIPBOARD)
-            verify(context, worker)
+            check(context, worker)
             print(f"PASS: built Mini translation, real MV3 ports, isolated clipboard (Chromium {context.browser.version})")
         finally:
             context.close()
 
 
 if __name__ == "__main__":
-    main()
+    run_fixture()
