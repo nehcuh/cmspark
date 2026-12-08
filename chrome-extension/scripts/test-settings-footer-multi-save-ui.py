@@ -481,9 +481,15 @@ def main() -> None:
 
             # =====================================================================
             # Scenario 6: Single-lane engine refusal keeps selection retryable,
-            #             keeps failure alert visible across pages, clears old
-            #             alert if user reverts to committed engine, and succeeds on retry
+            #             keeps failure alert visible across pages, clears BOTH body
+            #             and footer visible text when user reverts to committed
+            #             engine (external & local), still shows same text on a new
+            #             engine request or another voice operation, and succeeds on retry
             # =====================================================================
+            def visible_text_count(container, needle):
+                loc = container.locator(f"text={needle}")
+                return sum(1 for i in range(loc.count()) if loc.nth(i).is_visible())
+
             page.evaluate("window.sent.length = 0")
             save_btn.click()
             page.wait_for_function("window.sent.some(m => m.type === 'voice.model.set_engine')")
@@ -505,19 +511,97 @@ def main() -> None:
             open_destination(page, "input-dictation-engine")
             assert browser_radio.is_checked(), "single-lane rejected engine selection must stay checked"
             assert not save_btn.is_disabled(), "single-lane rejected engine selection must remain retryable"
-            # R2 counterexample: abandoning retry by re-selecting committed engine clears the old failure alert.
+            assert visible_text_count(engine_panel, "fixture single engine refused") > 0, (
+                "engine failure text should be visible in engine destination body before revert"
+            )
+            # R2 counterexample (committed=external): abandoning retry clears BOTH body and footer visible text.
             external_radio.click()
             page.wait_for_function(
                 "!Array.from(document.querySelectorAll('.cm-settings-footer [role=\"alert\"]')).some(e => e.innerText.includes('fixture single engine refused'))"
             )
             assert save_btn.is_disabled()
+            assert visible_text_count(engine_panel, "fixture single engine refused") == 0, (
+                "abandoned engine failure must not remain visible in engine destination body (committed=external)"
+            )
+            assert visible_text_count(page, "fixture single engine refused") == 0, (
+                "abandoned engine failure must not remain visible anywhere on engine page"
+            )
             open_destination(page, "model-chat")
-            assert not any(
-                "fixture single engine refused" in txt
-                for txt in page.locator('.cm-settings-footer [role="alert"]').all_inner_texts()
-            ), "abandoned engine failure alert must not linger cross-page"
-            # Re-select browser and confirm retry succeeds cleanly.
+            assert visible_text_count(page, "fixture single engine refused") == 0, (
+                "abandoned engine failure must not linger cross-page"
+            )
+            # A NEW engine request returning the EXACT SAME error text must still be visible in body & footer.
             open_destination(page, "input-dictation-engine")
+            browser_radio.click()
+            assert visible_text_count(engine_panel, "fixture single engine refused") == 0, (
+                "re-selecting browser before saving must not ghost-resurface abandoned error"
+            )
+            page.evaluate("window.sent.length = 0")
+            save_btn.click()
+            page.wait_for_function("window.sent.some(m => m.type === 'voice.model.set_engine')")
+            page.evaluate(
+                """() => {
+                const eng = window.sent.find(m => m.type === 'voice.model.set_engine');
+                window.emitRuntime({ type: 'error', id: eng.id, error: 'fixture single engine refused' });
+            }"""
+            )
+            page.wait_for_function(
+                "Array.from(document.querySelectorAll('.cm-settings-footer [role=\"alert\"]')).some(e => e.innerText.includes('fixture single engine refused'))"
+            )
+            assert visible_text_count(engine_panel, "fixture single engine refused") > 0, (
+                "same error text from a NEW engine request must be visible in engine destination body"
+            )
+            # Abandon again, then another voice operation emitting the SAME text must remain visible (ownership, not text).
+            external_radio.click()
+            page.wait_for_timeout(150)
+            assert visible_text_count(engine_panel, "fixture single engine refused") == 0
+            page.evaluate(
+                "window.dispatchUI({ type: 'SET_VOICE_MODEL_ERROR', error: 'fixture single engine refused' })"
+            )
+            page.wait_for_timeout(150)
+            assert visible_text_count(engine_panel, "fixture single engine refused") > 0, (
+                "another voice operation diagnostic with the same text must stay visible in engine destination body"
+            )
+            # Also verify committed=local revert clears destination body + footer visible text.
+            page.evaluate(
+                """() => {
+                window.dispatchUI({
+                    type: 'SET_VOICE_MODEL_STATE',
+                    modelState: {
+                        sttEngine: 'local',
+                        localModelId: 'base',
+                        autoFallbackToBrowser: true,
+                        prewarmOnStart: false,
+                        modelDownloadEndpoint: 'https://mirror-d.example',
+                        models: { base: { status: 'ready' } },
+                        external: { style: 'deepseek', baseUrl: 'https://asr-a.example/v1', model: 'whisper-1', keyConfigured: true },
+                    },
+                });
+                window.dispatchUI({ type: 'SET_VOICE_MODEL_ERROR', error: null });
+            }"""
+            )
+            page.wait_for_timeout(100)
+            browser_radio.click()
+            page.evaluate("window.sent.length = 0")
+            save_btn.click()
+            page.wait_for_function("window.sent.some(m => m.type === 'voice.model.set_engine')")
+            page.evaluate(
+                """() => {
+                const eng = window.sent.find(m => m.type === 'voice.model.set_engine');
+                window.emitRuntime({ type: 'error', id: eng.id, error: 'fixture local engine refused' });
+            }"""
+            )
+            page.wait_for_function(
+                "Array.from(document.querySelectorAll('.cm-settings-footer [role=\"alert\"]')).some(e => e.innerText.includes('fixture local engine refused'))"
+            )
+            assert visible_text_count(engine_panel, "fixture local engine refused") > 0
+            local_radio.click()
+            page.wait_for_timeout(150)
+            assert visible_text_count(engine_panel, "fixture local engine refused") == 0, (
+                "abandoned engine failure must not remain visible in engine destination body (committed=local)"
+            )
+            assert visible_text_count(page, "fixture local engine refused") == 0
+            # Re-select browser and confirm retry succeeds cleanly.
             browser_radio.click()
             assert browser_radio.is_checked()
             page.evaluate("window.sent.length = 0")
@@ -542,7 +626,7 @@ def main() -> None:
             }"""
             )
             page.wait_for_function(
-                "!Array.from(document.querySelectorAll('.cm-settings-footer [role=\"alert\"]')).some(e => e.innerText.includes('fixture single engine refused'))"
+                "!Array.from(document.querySelectorAll('.cm-settings-footer [role=\"alert\"]')).some(e => e.innerText.includes('fixture local engine refused'))"
             )
             assert browser_radio.is_checked()
 

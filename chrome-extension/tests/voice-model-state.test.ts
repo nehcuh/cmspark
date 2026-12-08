@@ -106,14 +106,24 @@ test("progress 镜像:下载中 state 保留进度,非下载中 state 清陈旧�
   }
 })
 
-test("voice model 错误位:set/clear(family:voice.model 路由落点)", () => {
+test("voice model 错误位:set/clear 与写请求归属 owner(family:voice.model 路由落点)", () => {
   let s = agentReducer(initialState, {
+    type: "SET_VOICE_MODEL_ERROR",
+    error: "voice.model.download requires source:\"settings\"",
+    owner: "voice-engine-save:req-1",
+  })
+  assert.equal(s.voiceModelError, 'voice.model.download requires source:"settings"')
+  assert.equal(s.voiceModelErrorOwner, "voice-engine-save:req-1")
+  // Same text from an unrelated operation clears the abandoned request owner.
+  s = agentReducer(s, {
     type: "SET_VOICE_MODEL_ERROR",
     error: "voice.model.download requires source:\"settings\"",
   })
   assert.equal(s.voiceModelError, 'voice.model.download requires source:"settings"')
+  assert.equal(s.voiceModelErrorOwner, null)
   s = agentReducer(s, { type: "SET_VOICE_MODEL_ERROR", error: null })
   assert.equal(s.voiceModelError, null)
+  assert.equal(s.voiceModelErrorOwner, null)
 })
 
 test("无乐观更新:除 state 广播外,voiceModel 切片不被其它 action 改写", () => {

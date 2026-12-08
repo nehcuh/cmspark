@@ -439,6 +439,8 @@ export interface AgentState {
   voiceBinaryError: VoiceBinaryError | null
   /** 最后一条 voice.model.* 错误(family:"voice.model" 路由)。 */
   voiceModelError: string | null
+  /** 可选的写请求归属 ID（例如本次听写引擎切换 id），供设置页只隐藏用户放弃的该次失败提示。 */
+  voiceModelErrorOwner: string | null
   /** UI Mode P0: last browser CDP tool activity timestamp (ms) for L1 quiescence. */
   lastBrowserToolAt: number | null
   /** UI Mode P0: user pin; blocks auto-down only (never blocks up). */
@@ -725,7 +727,7 @@ export type AgentAction =
   | { type: "SET_VOICE_BINARY_PROGRESS"; progress: VoiceBinaryProgress }
   | { type: "CLEAR_VOICE_BINARY_PROGRESS"; backend: VoiceBinaryProgress["backend"] }
   | { type: "SET_VOICE_BINARY_ERROR"; error: VoiceBinaryError | null }
-  | { type: "SET_VOICE_MODEL_ERROR"; error: string | null }
+  | { type: "SET_VOICE_MODEL_ERROR"; error: string | null; owner?: string | null }
   | { type: "SET_MODE_PIN"; pin: CapabilityLevel | null }
   | { type: "SET_FLEET"; fleet: FleetSnapshot | null }
   | { type: "SET_THREAD_BUSY"; threadId: string; busy: boolean }
@@ -925,6 +927,7 @@ export const initialState: AgentState = {
   voiceBinaryProgress: null,
   voiceBinaryError: null,
   voiceModelError: null,
+  voiceModelErrorOwner: null,
   lastBrowserToolAt: null,
   modePin: null,
   fleet: null,
@@ -2077,7 +2080,11 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         voiceBinaryProgress: action.error?.backend === state.voiceBinaryProgress?.backend ? null : state.voiceBinaryProgress,
       }
     case "SET_VOICE_MODEL_ERROR":
-      return { ...state, voiceModelError: action.error }
+      return {
+        ...state,
+        voiceModelError: action.error,
+        voiceModelErrorOwner: action.error ? (action.owner ?? null) : null,
+      }
     case "SET_MODE_PIN":
       return { ...state, modePin: action.pin }
     case "SET_FLEET":
