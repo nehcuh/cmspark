@@ -381,6 +381,8 @@ uv run --no-project --with playwright python companion/scripts/test-web-surfaces
 
 独立 app 窗口经 CDP 关闭后，测试先在原 15 秒内对该浏览器快照中的每个 PID 实测一次 `ESRCH`，再开始准备系统浏览器。日志 `APP_BROWSER_EXIT_917` 记录完成数量。每个已确认退出的 PID 随即移出等待集合，末尾清理钩子复用这次等待的结果。若其他进程在首次观察到退出之前复用编号，测试仍可能超时。
 
+前台观察器在原采样轮次记录自有可见启动标题 `127.0.0.1_/` 与最终标题各自的候选数，唯一匹配时记录其 HWND/PID，同时读取当前前台 HWND/PID 和本轮 tick。观察结束后一次写入 `foreground-samples`，最多 128 轮，`incomplete` 标示记录不完整。启动标题只用于观察；通过仍要求原截止前采到最终标题的自有前台窗口，随后与 CDP 和实际紧凑窗口核对。
+
 ## #473 对话管理
 
 `uv run --no-project --with playwright python chrome-extension/scripts/test-thread-management-ui.py`（先 `nvm use 22`）验证真实 App 在320/390/759/760/1440宽度的创建/管理入口、手动分类保存与拒绝、AI标签保留、AI提取/规则整理/图谱调用，以及320短屏下停止/风险/确认优先级。运行时传输为隔离 fixture，不连接真实 Companion。后端 `thread-digest.test.ts` 验证分类字段通过真实路由写入、AI digest 替换后 reload 仍保留、非法输入拒绝；扩展 `thread-management.test.ts` 验证 ACK/错请求/未回显字段不构成保存成功。
