@@ -16,7 +16,7 @@ import {
   planSummonerShellOpen,
   resolveSummonerBrowserPath,
 } from "../src/summoner/shell-open"
-import { openLoopbackPage } from "../src/summoner-web"
+import { openLoopbackPage, type OpenLoopbackPageDeps } from "../src/summoner-web"
 import { WindowsMini } from "../src/mini/windows-mini"
 
 const ROOT = path.resolve(__dirname, "..", "..")
@@ -163,38 +163,42 @@ test("openLoopbackPage uses the planner (not raw open only)", () => {
   assert.match(src, /var w=\$\{OVERLAY_WINDOW_SIZE\.w\},h=\$\{OVERLAY_WINDOW_SIZE\.h\}/)
 })
 
-test("openLoopbackPage spawns --app for loopback and skips evil URLs", async () => {
-  const calls: Array<{ command: string; args: string[]; shell?: boolean }> = []
-  const spawn = (command: string, args: string[], opts: { shell?: boolean }) => {
-    calls.push({ command, args, shell: opts.shell })
-    return { unref() {} }
-  }
-  assert.equal(
-    await openLoopbackPage("http://evil.example/?token=" + "ab".repeat(32), {
-      platform: "linux",
-      browserPath: "/usr/bin/google-chrome",
-      spawn,
-    }),
-    false,
-  )
-  assert.equal(calls.length, 0)
-  assert.equal(
-    await openLoopbackPage(LOOP, {
-      platform: "linux",
-      browserPath: "/usr/bin/google-chrome",
-      spawn,
-      userDataDir: "/tmp/cmspark-overlay-chrome-test",
-    }),
-    true,
-  )
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].command, "/usr/bin/google-chrome")
-  assert.ok(calls[0].args.includes(`--app=${LOOP}`))
-  assert.ok(calls[0].args.includes("--window-size=520,620"))
-  assert.equal(calls[0].args.some(a => a.startsWith("--window-position")), false)
-  assert.ok(calls[0].args.includes("--user-data-dir=/tmp/cmspark-overlay-chrome-test"))
-  assert.equal(calls[0].shell, undefined)
-})
+for (const { platform, browserPath, command, windowsHide } of [
+  { platform: "win32", browserPath: "chrome.exe", command: "chrome.exe", windowsHide: false },
+  { platform: "win32", browserPath: null, command: "rundll32.exe", windowsHide: false },
+  { platform: "linux", browserPath: "/usr/bin/google-chrome", command: "/usr/bin/google-chrome", windowsHide: true },
+  { platform: "darwin", browserPath: null, command: "open", windowsHide: true },
+] as const) {
+  test(`openLoopbackPage launches ${command} on ${platform} with windowsHide=${windowsHide}`, async t => {
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-shell-open-"))
+    t.after(() => fs.rmSync(userDataDir, { recursive: true, force: true }))
+    const spawn = t.mock.fn<NonNullable<OpenLoopbackPageDeps["spawn"]>>(() => ({ unref() {} }))
+    const deps = { platform, browserPath, userDataDir, spawn }
+    for (const rejected of ["http://evil.example/", TOKEN_Q]) {
+      assert.equal(await openLoopbackPage(rejected, deps), false)
+    }
+    assert.equal(spawn.mock.callCount(), 0)
+
+    const url = browserPath ? LOOP : LOOP + "?thread=abc123"
+    assert.equal(await openLoopbackPage(url, deps), true)
+    assert.equal(spawn.mock.callCount(), 1)
+    const [exe, args, opts] = spawn.mock.calls[0].arguments
+    assert.equal(exe, command)
+    assert.doesNotMatch(args.join(" "), /[?&]token=/)
+    if (browserPath) {
+      assert.ok(args.includes(`--app=${url}`))
+      assert.ok(args.includes("--window-size=520,620"))
+      assert.equal(args.some(a => a.startsWith("--window-position")), false)
+      assert.ok(args.includes(`--user-data-dir=${userDataDir}`))
+    } else {
+      assert.deepEqual(args, platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url])
+    }
+    assert.equal(opts.shell, undefined)
+    assert.equal(opts.detached, true)
+    assert.equal(opts.stdio, "ignore")
+    assert.equal(opts.windowsHide, windowsHide)
+  })
+}
 
 type MenuOpenExercise = {
   native: Array<{ port: number; threadId?: string }>
