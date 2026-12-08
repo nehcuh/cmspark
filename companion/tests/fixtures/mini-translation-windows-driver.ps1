@@ -12,9 +12,10 @@ function Poll([scriptblock]$probe){
 $window=$null
 try{
   $window=Poll {
+    $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'CMspark Mini')
     $matches=@([Windows.Automation.AutomationElement]::RootElement.FindAll(
       [Windows.Automation.TreeScope]::Children,
-      [Windows.Automation.Condition]::True
+      $condition
     ) | Where-Object {$_.Current.Name -ceq 'CMspark Mini'})
     if($matches.Count -eq 1){$matches[0]}
   }
