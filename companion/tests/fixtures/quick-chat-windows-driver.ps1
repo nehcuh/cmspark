@@ -83,6 +83,7 @@ $script:identityChangedAt = [DateTime]::MinValue
 $script:identityChangedDuringMenu = $false
 $script:lastAfterClickIdentity = ''
 $script:lastMenuJson = ''
+$script:lastIconProbeKey = ''
 
 function Record-Event([string]$Kind, [hashtable]$Fields = @{}) {
   $entry = [ordered]@{ kind = $Kind; at = [DateTime]::UtcNow.ToString('o'); pid = $script:nativePid; hwnd = $script:nativeWindow.ToInt64() }
@@ -166,19 +167,28 @@ function Wait-StableIdentity {
     return $identity
   } 'a stable tray identity for two seconds'
 }
+function Overflow-Control {
+  $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
+  if ($taskbar -eq [IntPtr]::Zero) { return $null }
+  $condition = [Windows.Automation.AndCondition]::new(
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button),
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Show Hidden Icons')
+  )
+  return [Windows.Automation.AutomationElement]::FromHandle($taskbar).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+}
 function Tooltip-Proof {
+  $conditions = @('CMspark — 运行中', 'CMspark — 已停止', 'CMspark — 状态未知' | ForEach-Object {
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $_)
+  })
   $children = [Windows.Automation.AutomationElement]::RootElement.FindAll(
-    [Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition
+    [Windows.Automation.TreeScope]::Descendants, [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]$conditions)
   )
   $result = @()
   foreach ($child in $children) {
-    $name = $child.Current.Name
-    if (-not $name.StartsWith('CMspark') -and $name -cne 'Show Hidden Icons') { continue }
-    if ($child.Current.ControlType -ne [Windows.Automation.ControlType]::ToolTip -and $child.Current.ClassName -cne 'tooltips_class32') { continue }
     $process = Get-Process -Id $child.Current.ProcessId -ErrorAction SilentlyContinue
     if (-not $process -or $process.ProcessName -cne 'explorer') { continue }
     if ($child.Current.IsOffscreen -or $child.Current.BoundingRectangle.IsEmpty) { continue }
-    $result += [pscustomobject]@{ text = $name; bounds = $child.Current.BoundingRectangle.ToString() }
+    $result += [pscustomobject]@{ text = $child.Current.Name; type = $child.Current.ControlType.ProgrammaticName; className = $child.Current.ClassName; bounds = $child.Current.BoundingRectangle.ToString() }
   }
   return $result
 }
@@ -186,6 +196,11 @@ function Icon-Result([bool]$Visible, [bool]$NeedsOverflow, [string]$Reason, [str
   $script:lastIconProbe = [pscustomobject]@{
     visible = $Visible; needsOverflow = $NeedsOverflow; reason = $Reason; rect = $Rect; x = $X; y = $Y
     hitPid = $HitPid; hitClass = $HitClass; hitName = $HitName; tooltips = $Tooltips
+  }
+  $key = "$Visible|$NeedsOverflow|$Reason|$Rect|$($Tooltips.text -join ',')"
+  if ($script:lastIconProbeKey -ne $key) {
+    $script:lastIconProbeKey = $key
+    Record-Event 'icon-probe' @{ probe = $script:lastIconProbe }
   }
   return $script:lastIconProbe
 }
@@ -198,7 +213,12 @@ function Icon-Probe($Identity) {
   $identifier.Guid = [Guid]::Empty
   $rect = [QuickChat917Native+Rect]::new()
   $result = [QuickChat917Native]::Shell_NotifyIconGetRect([ref]$identifier, [ref]$rect)
-  if ($result -ne 0) { return Icon-Result $false $true ('0x{0:X8}' -f $result) }
+  if ($result -ne 0) {
+    $legacy = [QuickChat917Native]::FindWindow('NotifyIconOverflowWindow', $null)
+    $xaml = [QuickChat917Native]::FindWindow('TopLevelWindowForOverflowXamlIsland', $null)
+    $open = ($legacy -ne [IntPtr]::Zero -and [QuickChat917Native]::IsWindowVisible($legacy)) -or ($xaml -ne [IntPtr]::Zero -and [QuickChat917Native]::IsWindowVisible($xaml))
+    return Icon-Result $false (-not $open) ('0x{0:X8}' -f $result)
+  }
   if ($rect.Right -le $rect.Left -or $rect.Bottom -le $rect.Top) { return Icon-Result $false $false 'empty-rect' }
   $x = [int](($rect.Left + $rect.Right) / 2)
   $y = [int](($rect.Top + $rect.Bottom) / 2)
@@ -218,13 +238,19 @@ function Icon-Probe($Identity) {
   }
   $hitVisible = $hit -ne [IntPtr]::Zero -and [QuickChat917Native]::IsWindowVisible($hit) -and -not $offscreen -and $process -and $process.ProcessName -ceq 'explorer'
   if (-not $hitVisible) { return Icon-Result $false $false 'icon-not-under-explorer-hit' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name }
+  $overflow = Overflow-Control
+  if ($overflow -and -not $overflow.Current.IsOffscreen) {
+    $bounds = $overflow.Current.BoundingRectangle
+    if ($x -ge $bounds.Left -and $x -lt $bounds.Right -and $y -ge $bounds.Top -and $y -lt $bounds.Bottom) {
+      return Icon-Result $false $true 'overflow-chevron' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name
+    }
+  }
   $tooltips = @(Tooltip-Proof)
   $cmSpark = @($tooltips | Where-Object { $_.text.StartsWith('CMspark') })
   if ($cmSpark.Count -eq 1) {
     return Icon-Result $true $false '' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name $tooltips
   }
-  $overflow = @($tooltips | Where-Object { $_.text -ceq 'Show Hidden Icons' })
-  return Icon-Result $false ($overflow.Count -eq 1) 'tooltip-not-visible' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name $tooltips
+  return Icon-Result $false $false 'tooltip-not-visible' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name $tooltips
 }
 function Menu-Census {
   $current = Native-Identity
