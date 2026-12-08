@@ -4,7 +4,6 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { once } from 'node:events'
 import test from 'node:test'
 import WebSocket from 'ws'
 import type { DesktopMiniAction } from '../src/mini/desktop-mini'
@@ -70,7 +69,10 @@ class Cdp {
 
 async function connect(url: string): Promise<Cdp> {
   const ws = new WebSocket(url, { handshakeTimeout: 5000 })
-  await once(ws, 'open')
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', () => resolve())
+    ws.once('error', error => reject(error))
+  })
   return new Cdp(ws)
 }
 
@@ -100,6 +102,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
   const data = path.join(root, 'data')
   const events = path.join(root, 'events.jsonl')
   const daemonLog = path.join(root, 'daemon.log')
+  const chromeLog = path.join(root, 'chrome.log')
   const finished = path.join(root, 'finished')
   let stage = 'CONFIG'
   let daemon: ChildProcess | undefined
@@ -130,6 +133,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
       }
     }
     if (!completed && fs.existsSync(daemonLog)) console.error(fs.readFileSync(daemonLog, 'utf8').slice(-6000))
+    if (!completed && fs.existsSync(chromeLog)) console.error(fs.readFileSync(chromeLog, 'utf8').slice(-6000))
     fs.rmSync(root, { recursive: true, force: true })
   })
 
@@ -195,14 +199,22 @@ test('Windows native Mini quick translation focuses input and screenshot transla
       '--no-first-run',
       '--no-default-browser-check',
       'about:blank',
-    ], { env: { ...daemonEnv, USERPROFILE: root, HOME: root }, stdio: 'ignore' })
+    ], { env: { ...daemonEnv, USERPROFILE: root, HOME: root }, stdio: ['ignore', 'pipe', 'pipe'] })
+    chrome.stdout!.on('data', chunk => fs.appendFileSync(chromeLog, chunk))
+    chrome.stderr!.on('data', chunk => fs.appendFileSync(chromeLog, chunk))
+    const chromeExit = exit(chrome)
     const portFile = path.join(profile, 'DevToolsActivePort')
-    const lines = await waitFor(() => {
+    const lines = await Promise.race([
+      waitFor(() => {
       try {
         const parts = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/)
         return parts.length === 2 && /^\d+$/.test(parts[0]) && parts[1].startsWith('/devtools/browser/') ? parts : false
       } catch { return false }
-    }, 15_000)
+      }, 15_000),
+      chromeExit.then(result => {
+        throw new Error(`chrome exited code=${result.code} signal=${result.signal}`)
+      }),
+    ])
     const socketBase = 'ws://127.0.0.1:' + lines[0]
     cdp = await connect(socketBase + lines[1])
     const targets = async () => (await cdp!.call('Target.getTargets')).targetInfos as any[]
