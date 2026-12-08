@@ -1,5 +1,5 @@
 ﻿param(
-  [Parameter(Mandatory)][ValidateSet('open','measure','quit','close','screenshot','process','selftest','census')][string]$Action,
+  [Parameter(Mandatory)][ValidateSet('open','measure','watch','quit','close','screenshot','process','selftest','census')][string]$Action,
   [ValidateSet('left','right')][string]$Gesture = 'left',
   [string]$Profile = '',
   [string]$ExcludeProfile = '',
@@ -9,7 +9,8 @@
   [string]$EventLog = '',
   [string]$IconPng = '',
   [string]$ExpectedAddress = '',
-  [long]$ExpectedHwnd = 0
+  [long]$ExpectedHwnd = 0,
+  [UInt64]$ForegroundDeadlineTick = 0
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -107,6 +108,7 @@ public static class QuickChat917Native {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("kernel32.dll")] public static extern ulong GetTickCount64();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
 }
@@ -178,8 +180,9 @@ function Capture-Desktop([string]$Path) {
 function Send-Mouse([bool]$Right, [bool]$Down) {
   $flag = if ($Right -and $Down) { 0x08 } elseif ($Right) { 0x10 } elseif ($Down) { 0x02 } else { 0x04 }
   [QuickChat917Native]::mouse_event($flag, 0, 0, 0, [UIntPtr]::Zero)
+  if (-not $Down) { $script:lastMouseUpTick = [QuickChat917Native]::GetTickCount64() }
   $cursor = [QuickChat917Native]::CursorPosition()
-  Record-Event 'mouse' @{ button = if ($Right) { 'right' } else { 'left' }; phase = if ($Down) { 'down' } else { 'up' }; flag = $flag; hex = ('0x{0:X2}' -f $flag); x = $cursor.X; y = $cursor.Y }
+  Record-Event 'mouse' @{ button = if ($Right) { 'right' } else { 'left' }; phase = if ($Down) { 'down' } else { 'up' }; flag = $flag; hex = ('0x{0:X2}' -f $flag); x = $cursor.X; y = $cursor.Y; tick = if ($Down) { 0 } else { $script:lastMouseUpTick } }
 }
 function Send-Click([int]$X, [int]$Y, [bool]$Right) {
   if (-not [QuickChat917Native]::SetCursorPos($X, $Y)) { throw 'Could not position the pointer over the owned control.' }
@@ -436,8 +439,10 @@ function Invoke-MenuSelection([string]$Name, $Clock = $null, [int]$DeadlineMs = 
   if ($Clock.ElapsedMilliseconds -ge $DeadlineMs) { throw "Quick chat did not reach the $Name menu click" }
   Record-Event 'menu-click' @{ name = $actual; x = $freshItem.x; y = $freshItem.y; file = [IO.Path]::GetFileName($menuFile) }
   Send-Click $freshItem.x $freshItem.y $false
+  $script:menuSelectionTick = $script:lastMouseUpTick
   return [pscustomobject]@{
     menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; iconX = $script:iconX; iconY = $script:iconY; gesture = $Gesture
+    menuSelectionTick = $script:menuSelectionTick
     events = @($script:events); menuCandidates = @($script:menuCandidates)
   }
 }
@@ -544,7 +549,15 @@ function Select-LoopbackAddress($Edits, [string]$ExpectedAddress) {
   return [pscustomobject]@{ accepted = $accepted; candidates = $candidates }
 }
 
+function Assert-ForegroundDeadline([UInt64]$SampleTick) {
+  if ($ForegroundDeadlineTick -gt 0 -and $SampleTick -gt $ForegroundDeadlineTick) {
+    Record-Event 'foreground-deadline' @{ sampleTick = $SampleTick; deadlineTick = $ForegroundDeadlineTick }
+    throw 'The foreground sample exceeded the menu selection deadline.'
+  }
+}
+
 function Quick-Window {
+  Assert-ForegroundDeadline ([QuickChat917Native]::GetTickCount64())
   $expected = if ($OwnerPid -gt 0) { @{ $OwnerPid = $true } } elseif ($Profile) { @{} } else { $null }
   $excluded = @{}
   if ($OwnerPid -eq 0 -and ($Profile -or $ExcludeProfile)) {
@@ -597,6 +610,8 @@ function Quick-Window {
   $window = [Windows.Automation.AutomationElement]::FromHandle($native.Handle)
   $script:quickWindow = $window
   $script:foreground = [QuickChat917Native]::GetForegroundWindow()
+  $foregroundSampleTick = [QuickChat917Native]::GetTickCount64()
+  Assert-ForegroundDeadline $foregroundSampleTick
   $bounds = $native.Bounds
   $address = @()
   if (-not $Profile) {
@@ -633,6 +648,8 @@ function Quick-Window {
     visible = $native.Visible
     foreground = $script:foreground -eq $handle
     foregroundWindow = $foregroundWindow
+    foregroundSampleTick = $foregroundSampleTick
+    foregroundDeadlineTick = $ForegroundDeadlineTick
     width = [Math]::Round($bounds.Right - $bounds.Left)
     height = [Math]::Round($bounds.Bottom - $bounds.Top)
     address = if ($address.Count -eq 1) { $address[0] } else { '' }
@@ -769,9 +786,15 @@ try {
     $wrongPath = New-Test-Edit 'view_1017' 'http://127.0.0.1:23403/wrong' 'Address and search bar' 'OmniboxViewViews'
     $wrong = Select-LoopbackAddress @($wrongPath, $body) 'http://127.0.0.1:23403/'
     if (@($wrong.accepted).Count -ne 0) { throw 'A body edit spoofed the expected navigation.' }
+    $ForegroundDeadlineTick = 10000
+    Assert-ForegroundDeadline 10000
+    $foregroundLateError = ''
+    try { Assert-ForegroundDeadline 10001 } catch { $foregroundLateError = $_.Exception.Message }
+    if ($foregroundLateError -notmatch 'exceeded the menu selection deadline') { throw 'The late foreground control did not reject its sample.' }
     [pscustomobject]@{
       beforeDeadline = 'accepted'; afterDeadline = 'rejected'; afterClickCount = $script:selftestClicks
       addressRoot = 'accepted'; addressWrongPath = 'rejected'
+      foregroundOnTime = 'accepted'; foregroundLate = 'rejected'
     } | ConvertTo-Json -Compress
   } elseif ($Action -eq 'screenshot') {
     Capture-Desktop $OutputFile
@@ -786,6 +809,13 @@ try {
       [pscustomobject]@{ title = $_.Text; pid = $_.ProcessId; className = $_.ClassName; visible = $_.Visible; bounds = $_.Bounds }
     })
     ConvertTo-Json -InputObject $rows -Depth 4 -Compress
+  } elseif ($Action -eq 'watch') {
+    $result = Poll {
+      $candidate = Quick-Window
+      if ($candidate -and $candidate.foreground) { return $candidate }
+      return $false
+    } 'a timely owned foreground window'
+    $result | ConvertTo-Json -Compress
   } elseif ($Action -eq 'measure') {
     $result = Poll { Quick-Window } 'an owned quick-chat browser window'
     $result | ConvertTo-Json -Compress

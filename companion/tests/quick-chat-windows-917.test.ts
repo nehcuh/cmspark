@@ -90,8 +90,8 @@ async function waitFor<T>(probe: () => Promise<T | false> | T | false, timeoutMs
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const value = await probe()
-    if (value) return value
     if (Date.now() >= deadline) throw new Error('WAIT_TIMEOUT')
+    if (value) return value
     await new Promise(resolve => setTimeout(resolve, 50))
   }
 }
@@ -120,7 +120,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let companionAutoStartAt = 0
   let retainedProfile = ''
 
-  const driver = async (action: 'open' | 'measure' | 'quit' | 'close' | 'screenshot' | 'census', isolatedProfile = true, expectedHwnd = 0) => {
+  const driver = async (action: 'open' | 'measure' | 'watch' | 'quit' | 'close' | 'screenshot' | 'census', isolatedProfile = true, expectedHwnd = 0, foregroundDeadlineTick = 0) => {
     const sequence = ++driverSequence
     const base = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `cmspark-quick-chat-917-${process.pid}-${sequence}-${action}-${gesture}`)
     const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
@@ -136,6 +136,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     if (action === 'measure' && isolatedProfile && browserOwnerPid > 0) args.push('-OwnerPid', String(browserOwnerPid))
     if ((action === 'measure' || action === 'close') && !isolatedProfile) args.push('-ExpectedAddress', 'http://127.0.0.1:23403/')
     if (expectedHwnd > 0) args.push('-ExpectedHwnd', String(expectedHwnd))
+    if (foregroundDeadlineTick > 0) args.push('-ForegroundDeadlineTick', String(foregroundDeadlineTick))
     const { stdout } = await execFileAsync(powershell, args, { timeout: 25_000, windowsHide: true })
     return stdout.trim() ? JSON.parse(stdout.trim()) : undefined
   }
@@ -333,7 +334,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     ], { timeout: 15_000, windowsHide: true })
     assert.deepEqual(JSON.parse(deadlineControl.stdout.trim()), {
       beforeDeadline: 'accepted', afterDeadline: 'rejected', afterClickCount: 0,
-      addressRoot: 'accepted', addressWrongPath: 'rejected',
+      addressRoot: 'accepted', addressWrongPath: 'rejected', foregroundOnTime: 'accepted', foregroundLate: 'rejected',
     })
     console.log('MENU_DEADLINE_CONTROL_917', deadlineControl.stdout.trim())
     stage = 'CONFIG'
@@ -384,6 +385,9 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const mouse = menu.events.filter((event: any) => event.kind === 'mouse' && event.x === menu.iconX && event.y === menu.iconY)
     assert.deepEqual(mouse.map((event: any) => event.flag), gesture === 'left' ? [0x02, 0x04] : [0x08, 0x10])
     assert.equal(menu.menuCandidates.some((candidate: any) => candidate.owned && candidate.items[0] === '快速对话'), true)
+    assert.equal(Number.isInteger(menu.menuSelectionTick), true)
+    const foregroundWatch = driver('watch', true, 0, menu.menuSelectionTick + 10000)
+      .then(value => ({ value }), error => ({ error }))
     const launches = () => JSON.parse(fs.readFileSync(trace, 'utf8')) as any[]
     await waitFor(() => launches().length === 1)
     assert.equal(launches()[0].kind, 'app-window')
@@ -421,10 +425,15 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const browserProcess = processInfo.processInfo.find((entry: any) => entry.type === 'browser' && Number.isInteger(entry.id) && entry.id > 0)
     assert.ok(browserProcess, 'the actual browser process must be identifiable')
     browserOwnerPid = browserProcess.id
-    const compact = await waitFor(async () => {
-      const measured = await driver('measure')
-      return measured.foreground ? measured : false
-    })
+    const watchedForeground = await foregroundWatch
+    if ('error' in watchedForeground) throw watchedForeground.error
+    const timelyForeground = watchedForeground.value
+    console.log('TIMELY_FOREGROUND_917', JSON.stringify(timelyForeground))
+    assert.equal(timelyForeground.foreground, true)
+    assert.equal(timelyForeground.pid, browserOwnerPid)
+    assert.equal(timelyForeground.foregroundSampleTick <= menu.menuSelectionTick + 10000, true)
+    const compact = await driver('measure')
+    assert.equal(timelyForeground.hwnd, compact.hwnd)
     console.log('NATIVE_WINDOW_917 compact', JSON.stringify(compact))
     const compactSize = await cdp.evaluate(session, `[window.outerWidth, window.outerHeight, window.devicePixelRatio]`)
     assert.deepEqual(compactSize.slice(0, 2), [520, 620])
