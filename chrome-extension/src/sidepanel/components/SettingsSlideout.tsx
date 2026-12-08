@@ -228,6 +228,8 @@ export function SettingsSlideout() {
   const [engineSelection, setEngineDraft] = useState<"browser" | "local" | "system" | "external" | null>(null)
   const [enginePrivacyAck, setEnginePrivacyAck] = useState(false)
   const [enginePending, setEnginePending] = useState(false)
+  const [engineSaveFailed, setEngineSaveFailed] = useState(false)
+  const engineSubmitErrorRef = useRef<string | null>(null)
   const engineSaveRef = useRef<{ id: string; engine: "browser" | "local" | "system" | "external"; resolve: (outcome: FooterLaneOutcome) => void } | null>(null)
   const committedEngine = state.voiceModel?.sttEngine
   const engineDraft = engineSelection ?? committedEngine ?? "browser"
@@ -452,7 +454,15 @@ export function SettingsSlideout() {
   useEffect(() => {
     const prev = prevVoiceModelErrorRef.current
     prevVoiceModelErrorRef.current = state.voiceModelError
-    if (state.voiceModelError && state.voiceModelError !== prev && !engineSaveRef.current && engineSelection === "browser" && committedEngine && committedEngine !== "browser") {
+    if (
+      state.voiceModelError &&
+      state.voiceModelError !== prev &&
+      state.voiceModelError !== engineSubmitErrorRef.current &&
+      !engineSaveRef.current &&
+      engineSelection === "browser" &&
+      committedEngine &&
+      committedEngine !== "browser"
+    ) {
       setEngineDraft(null)
     }
   }, [state.voiceModelError, engineSelection, committedEngine])
@@ -580,6 +590,8 @@ export function SettingsSlideout() {
     if (state.settingsOpen) return
     footerBatchRef.current = null
     setFooterBatch(null)
+    engineSubmitErrorRef.current = null
+    setEngineSaveFailed(false)
   }, [state.settingsOpen])
 
   useEffect(() => {
@@ -590,6 +602,8 @@ export function SettingsSlideout() {
       engineSaveRef.current = null
       setEnginePending(false)
       const detail = "连接已断开，听写引擎切换结果未知，请核对当前配置。"
+      engineSubmitErrorRef.current = detail
+      setEngineSaveFailed(true)
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
       pending.resolve({ status: "unknown", detail })
     }
@@ -627,11 +641,15 @@ export function SettingsSlideout() {
           const detail = message.error || "听写引擎没有切换。"
           engineSaveRef.current = null
           setEnginePending(false)
+          engineSubmitErrorRef.current = detail
+          setEngineSaveFailed(true)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
           pendingEngine.resolve({ status: "failed", detail })
         } else if (engineSaveReceiptMatches(message, pendingEngine.engine)) {
           engineSaveRef.current = null
           setEnginePending(false)
+          engineSubmitErrorRef.current = null
+          setEngineSaveFailed(false)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
           pendingEngine.resolve({ status: "saved" })
         } else {
@@ -752,6 +770,8 @@ export function SettingsSlideout() {
       engineSaveRef.current = null
       setEnginePending(false)
       const detail = "听写引擎切换结果未知，请核对当前配置。"
+      engineSubmitErrorRef.current = detail
+      setEngineSaveFailed(true)
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
       pending?.resolve({ status: "unknown", detail })
     }, SETTINGS_SAVE_TIMEOUT_MS)
@@ -1085,6 +1105,8 @@ export function SettingsSlideout() {
     return new Promise<FooterLaneOutcome>(resolve => {
       engineSaveRef.current = { id, engine: engineSelection, resolve }
       setEnginePending(true)
+      engineSubmitErrorRef.current = null
+      setEngineSaveFailed(false)
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
       try {
         chrome.runtime.sendMessage({ type: "voice.model.set_engine", source: "settings", id, engine: engineSelection,
@@ -1093,6 +1115,8 @@ export function SettingsSlideout() {
           if (parsed.ok === false && engineSaveRef.current?.id === id) {
             engineSaveRef.current = null
             setEnginePending(false)
+            engineSubmitErrorRef.current = parsed.error
+            setEngineSaveFailed(true)
             dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error })
             resolve({ status: "failed", detail: parsed.error })
           }
@@ -1101,6 +1125,8 @@ export function SettingsSlideout() {
         const detail = error instanceof Error ? error.message : String(error)
         engineSaveRef.current = null
         setEnginePending(false)
+        engineSubmitErrorRef.current = detail
+        setEngineSaveFailed(true)
         dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
         resolve({ status: "failed", detail })
       }
@@ -5111,7 +5137,7 @@ export function SettingsSlideout() {
             {enableExternalOnSave && externalHasEdits && <span role="status">保存后将使用此服务进行聊天听写。</span>}
             {engineHasEdits && engineSelection === "external" && !externalPrivacyAck && <span role="status">启用外部转写前，请先勾选音频发送说明。</span>}
             {engineHasEdits && engineSelection === "external" && !externalHasEdits && externalPrivacyAck && modelState?.external?.keyConfigured && <span role="status">外部转写配置已保存，点击保存启用该引擎。</span>}
-            {(savingExternal || externalHasEdits || voicePrefsHasEdits || engineHasEdits || enginePending) && state.voiceModelError && <span role="alert">{modelProbeErrorLabel(state.voiceModelError) || state.voiceModelError}</span>}
+            {(savingExternal || externalHasEdits || voicePrefsHasEdits || engineHasEdits || enginePending || engineSaveFailed) && state.voiceModelError && <span role="alert">{modelProbeErrorLabel(state.voiceModelError) || state.voiceModelError}</span>}
             {localSaveError && <span role="alert">{localSaveError}</span>}
             {[meetingFooter, profileFooter, minutesFooter, translationFooter, visualFooter, envFooter, microphoneFooter].map((control, index) => control?.error ? <span role="alert" key={index}>{control.error}</span> : null)}
             {footerBatch && footerBatch.items.length >= 2 && (() => {

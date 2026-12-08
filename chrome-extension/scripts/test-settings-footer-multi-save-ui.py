@@ -462,15 +462,70 @@ def main() -> None:
                 "document.querySelector('[data-testid=\"settings-footer-batch-item-engine\"]')?.getAttribute('data-status') === 'failed'"
             )
             assert page.get_by_test_id("settings-footer-batch-item-voicePrefs").get_attribute("data-status") == "saved"
+            browser_radio = engine_panel.locator('input[name="voice-stt-engine"]').first
+            assert browser_radio.is_checked(), "rejected engine selection must stay checked so user can retry"
+            assert not save_btn.is_disabled(), "footer save must remain enabled to retry rejected engine selection"
             open_destination(page, "model-chat")
             footer_alerts = page.locator('.cm-settings-footer [role="alert"]').all_inner_texts()
             assert any("fixture engine refused" in txt for txt in footer_alerts), (
                 f"expected engine error in footer across pages, got: {footer_alerts}"
             )
 
+            # =====================================================================
+            # Scenario 6: Single-lane engine refusal keeps selection retryable and
+            #             keeps failure alert visible across pages until retried
+            # =====================================================================
+            page.evaluate("window.sent.length = 0")
+            save_btn.click()
+            page.wait_for_function("window.sent.some(m => m.type === 'voice.model.set_engine')")
+            assert page.get_by_test_id("settings-footer-batch").count() == 0
+            page.evaluate(
+                """() => {
+                const eng = window.sent.find(m => m.type === 'voice.model.set_engine');
+                window.emitRuntime({ type: 'error', id: eng.id, error: 'fixture single engine refused' });
+            }"""
+            )
+            page.wait_for_function(
+                "Array.from(document.querySelectorAll('.cm-settings-footer [role=\"alert\"]')).some(e => e.innerText.includes('fixture single engine refused'))"
+            )
+            open_destination(page, "privacy-secrets")
+            alerts_secrets = page.locator('.cm-settings-footer [role="alert"]').all_inner_texts()
+            assert any("fixture single engine refused" in txt for txt in alerts_secrets), (
+                f"expected single-lane engine error on privacy-secrets, got: {alerts_secrets}"
+            )
+            open_destination(page, "input-dictation-engine")
+            assert browser_radio.is_checked(), "single-lane rejected engine selection must stay checked"
+            assert not save_btn.is_disabled(), "single-lane rejected engine selection must remain retryable"
+            # Retry and confirm success clears the error cleanly.
+            page.evaluate("window.sent.length = 0")
+            save_btn.click()
+            page.wait_for_function("window.sent.some(m => m.type === 'voice.model.set_engine')")
+            page.evaluate(
+                """() => {
+                const eng = window.sent.find(m => m.type === 'voice.model.set_engine');
+                window.dispatchUI({
+                    type: 'SET_VOICE_MODEL_STATE',
+                    modelState: {
+                        sttEngine: 'browser',
+                        localModelId: 'base',
+                        autoFallbackToBrowser: true,
+                        prewarmOnStart: false,
+                        modelDownloadEndpoint: 'https://mirror-d.example',
+                        models: { base: { status: 'ready' } },
+                        external: { style: 'deepseek', baseUrl: 'https://asr-a.example/v1', model: 'whisper-1', keyConfigured: true },
+                    },
+                });
+                window.emitRuntime({ type: 'voice.model.state', id: eng.id, sttEngine: 'browser' });
+            }"""
+            )
+            page.wait_for_function(
+                "!Array.from(document.querySelectorAll('.cm-settings-footer [role=\"alert\"]')).some(e => e.innerText.includes('fixture single engine refused'))"
+            )
+            assert browser_radio.is_checked()
+
             assert not errors, f"unexpected page errors: {errors}"
             browser.close()
-            print("PASS: all 5 #798 footer multi-save real-Chrome scenarios passed")
+            print("PASS: all 6 #798 footer multi-save real-Chrome scenarios passed")
 
 
 if __name__ == "__main__":
