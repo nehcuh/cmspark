@@ -421,7 +421,10 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const browserProcess = processInfo.processInfo.find((entry: any) => entry.type === 'browser' && Number.isInteger(entry.id) && entry.id > 0)
     assert.ok(browserProcess, 'the actual browser process must be identifiable')
     browserOwnerPid = browserProcess.id
-    const compact = await driver('measure')
+    const compact = await waitFor(async () => {
+      const measured = await driver('measure')
+      return measured.foreground ? measured : false
+    })
     console.log('NATIVE_WINDOW_917 compact', JSON.stringify(compact))
     const compactSize = await cdp.evaluate(session, `[window.outerWidth, window.outerHeight, window.devicePixelRatio]`)
     assert.deepEqual(compactSize.slice(0, 2), [520, 620])

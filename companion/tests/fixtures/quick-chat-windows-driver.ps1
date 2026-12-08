@@ -647,13 +647,18 @@ function Quick-Tab([string]$Name) {
     [Windows.Automation.TreeScope]::Descendants,
     [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
   )
-  return @($tabs | Where-Object { $_.Current.Name -ceq $Name -and -not $_.Current.IsOffscreen })
+  return @($tabs | Where-Object { $_.Current.Name -ceq $Name })
 }
 function All-Quick-Tabs {
   return @($script:quickWindow.FindAll(
     [Windows.Automation.TreeScope]::Descendants,
     [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
   ))
+}
+function Record-Quick-Tabs {
+  Record-Event 'browser-tab-candidates' @{ tabs = @(All-Quick-Tabs | ForEach-Object {
+    [pscustomobject]@{ name = $_.Current.Name; offscreen = $_.Current.IsOffscreen; bounds = $_.Current.BoundingRectangle.ToString() }
+  }) }
 }
 function Select-Quick-Tab($Tab) {
   $bounds = $Tab.Current.BoundingRectangle
@@ -673,6 +678,7 @@ function Send-BrowserKeys([string]$Keys) {
 function Close-Quick-Tab {
   $null = Poll { Quick-Window } 'the quick-chat browser tab to close'
   Add-Type -AssemblyName System.Windows.Forms
+  Record-Quick-Tabs
   $target = @(Quick-Tab 'CMspark 快速对话')
   if ($target.Count -ne 1) { throw 'The exact quick-chat tab could not be identified.' }
   Select-Quick-Tab $target[0]
@@ -690,6 +696,7 @@ function Close-Quick-Tab {
   $script:quickWindowPid = $script:quickWindow.Current.ProcessId
   $script:quickWindowHwnd = $script:quickWindow.Current.NativeWindowHandle
   Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $witness.Current.Name }
+  Record-Quick-Tabs
   $target = @(Quick-Tab 'CMspark 快速对话')
   if ($target.Count -ne 1) { throw 'The quick-chat tab changed before cleanup.' }
   Select-Quick-Tab $target[0]
