@@ -800,8 +800,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       if (m.source !== "settings") {
         return { valid: false, error: 'voice.binary.download requires source:"settings" (settings-page only)' }
       }
-      if (m.backend !== undefined && m.backend !== "cuda" && m.backend !== "vulkan") {
-        return { valid: false, error: 'voice.binary.download accepts optional backend:"cuda" or "vulkan"' }
+      if (m.backend !== undefined && m.backend !== "cuda" && m.backend !== "vulkan" && m.backend !== "metal") {
+        return { valid: false, error: 'voice.binary.download accepts optional backend:"cuda", "vulkan", or unpublished "metal"' }
       }
       return { valid: true }
     },

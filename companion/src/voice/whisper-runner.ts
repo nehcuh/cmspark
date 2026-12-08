@@ -14,7 +14,9 @@ import { performance } from "node:perf_hooks"
 import { STT_INFER_MAX_MS } from "./session-caps"
 import {
   parseWhisperBackendEvidence,
+  parseWhisperMetalEvidence,
   recordWhisperExecution,
+  selectExplicitMetalRuntime,
   selectWindowsWhisperRuntime,
   supportsWindowsWhisperAcceleration,
   verifiedWindowsWhisperRuntime,
@@ -57,6 +59,11 @@ export type RunWhisperTranscribeOpts = {
     strictBackend?: WhisperBackend
     /** Inject Windows selection for deterministic runner tests. */
     selectRuntime?: (signal: AbortSignal) => Promise<WhisperRuntimeChoice>
+    /**
+     * User asked for the unpublished macOS Metal candidate. Absent means
+     * the packaged CPU binary only. `-ng` is not a substitute for that choice.
+     */
+    explicitBackend?: "metal"
   }
 }
 
@@ -81,7 +88,9 @@ export function defaultWhisperThreadCount(): number {
 
 /**
  * whisper-cli / cmspark-whisper argv.
- * -ng: force CPU (avoids broken GPU init paths on some Windows builds)
+ * -ng: force CPU on a binary that was built without an optional GPU backend.
+ * A Metal build still initializes Metal before -ng takes effect, so the
+ * macOS fallback is the separate CPU binary, not -ng on the Metal binary.
  * -np: quieter stderr (still enough for errors; reduces maxBuffer pressure)
  * -nt: no timestamps (product expects plain text)
  * -t N: bounded threads
@@ -91,7 +100,7 @@ export function buildWhisperArgs(opts: {
   audioPath: string
   lang: string
   threads?: number
-  backend?: WhisperBackend
+  backend?: WhisperBackend | "metal"
 }): string[] {
   const threads = opts.threads ?? defaultWhisperThreadCount()
   return [
@@ -146,7 +155,8 @@ export async function runWhisperTranscribe(opts: RunWhisperTranscribeOpts): Prom
   const timeoutMs = opts.timeoutMs ?? STT_INFER_MAX_MS
   const strict = opts.acceleration?.strictBackend
   const selectRuntime = opts.acceleration?.selectRuntime
-  if (!strict && !selectRuntime && (opts.execFileImpl || !supportsWindowsWhisperAcceleration())) {
+  const explicitMetal = opts.acceleration?.explicitBackend === "metal"
+  if (!strict && !selectRuntime && !explicitMetal && (opts.execFileImpl || !supportsWindowsWhisperAcceleration())) {
     const { text, ms } = await runWhisperAttempt(opts, opts.binaryPath, "cpu", timeoutMs, false)
     return { text, ms }
   }
@@ -162,7 +172,14 @@ export async function runWhisperTranscribe(opts: RunWhisperTranscribeOpts): Prom
   remaining()
 
   let runtime: WhisperRuntimeChoice = { backend: "cpu" }
-  if (strict && strict !== "cpu") {
+  if (explicitMetal) {
+    runtime = await selectWithinDeadline(
+      selectRuntime ?? (() => selectExplicitMetalRuntime()),
+      remaining(), timeoutMs, opts.signal,
+    )
+    remaining()
+    if (runtime.backend !== "metal") runtime = { backend: "cpu" }
+  } else if (strict && strict !== "cpu") {
     const verified = await selectWithinDeadline(
       (signal) => verifiedWindowsWhisperRuntime(strict, opts.acceleration?.dataDir, signal),
       remaining(), timeoutMs, opts.signal,
@@ -177,17 +194,21 @@ export async function runWhisperTranscribe(opts: RunWhisperTranscribeOpts): Prom
     )
   }
 
-  const finish = (text: string, backend: WhisperBackend, device?: string, fallbackReason?: WhisperFallbackReason) => {
+  const finish = (text: string, backend: WhisperBackend | "metal", device?: string, fallbackReason?: WhisperFallbackReason) => {
     remaining()
     const ms = elapsed()
     const execution: WhisperExecution = {
       backend,
       ...(device ? { device } : {}),
       ...(fallbackReason ? { fallbackReason } : {}),
+      ...(backend === "metal" ? { candidate: true as const } : {}),
       ms,
       at: Date.now(),
     }
-    if (!strict && !selectRuntime && !opts.execFileImpl) recordWhisperExecution(execution)
+    // Metal attempts stay out of the Windows acceleration slot, including a CPU fallback.
+    if (!strict && !selectRuntime && !opts.execFileImpl && !explicitMetal && backend !== "metal") {
+      recordWhisperExecution(execution)
+    }
     return { text, ms, execution }
   }
 
@@ -195,14 +216,16 @@ export async function runWhisperTranscribe(opts: RunWhisperTranscribeOpts): Prom
   if (runtime.backend !== "cpu") {
     try {
       const { text, stderr } = await runWhisperAttempt(opts, runtime.binaryPath, runtime.backend, remaining(), true)
-      const evidence = parseWhisperBackendEvidence(runtime.backend, stderr)
+      const evidence = runtime.backend === "metal"
+        ? parseWhisperMetalEvidence(stderr)
+        : parseWhisperBackendEvidence(runtime.backend, stderr)
       if (evidence) return finish(text, runtime.backend, evidence.device)
       if (strict) throw new WhisperRunnerError("backend_unproven", `Whisper did not prove ${runtime.backend} execution`)
-      fallbackReason = `${runtime.backend}_unproven`
+      fallbackReason = runtime.backend === "metal" ? "metal_unproven" : `${runtime.backend}_unproven`
     } catch (error) {
       if (strict || error instanceof WhisperInputError ||
           !(error instanceof WhisperRunnerError) || error.code === "aborted" || error.code === "timeout") throw error
-      fallbackReason = `${runtime.backend}_failed`
+      fallbackReason = runtime.backend === "metal" ? "metal_failed" : `${runtime.backend}_failed`
     }
   }
 
@@ -263,7 +286,7 @@ type WhisperAttempt = { text: string; ms: number; stderr: string }
 function runWhisperAttempt(
   opts: RunWhisperTranscribeOpts,
   binaryPath: string,
-  backend: WhisperBackend,
+  backend: WhisperBackend | "metal",
   timeoutMs: number,
   checkInput: boolean,
 ): Promise<WhisperAttempt> {
@@ -279,11 +302,15 @@ function runWhisperAttempt(
   // Windows loads whisper/ggml DLLs from the directory of the *executable*.
   // Explicit cwd keeps sibling DLLs resolvable even if process.cwd is elsewhere.
   const binaryDir = path.dirname(path.resolve(binaryPath))
+  const metalCandidate = backend === "metal"
   const windowsGpu = process.platform === "win32" && backend !== "cpu"
   // Win32 accepts case-insensitive environment keys. Drop all forms before setting PATH.
-  const parentEnv = windowsGpu
-    ? Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:PATH|GGML_BACKEND_PATH)$/i.test(key)))
-    : process.env
+  // The Metal candidate must not inherit a Homebrew or external backend path.
+  const parentEnv = metalCandidate
+    ? Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:DYLD_LIBRARY_PATH|DYLD_FALLBACK_LIBRARY_PATH|GGML_BACKEND_PATH)$/i.test(key)))
+    : windowsGpu
+      ? Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:PATH|GGML_BACKEND_PATH)$/i.test(key)))
+      : process.env
 
   if (opts.signal?.aborted) {
     throw new WhisperRunnerError("aborted", "whisper aborted before start")
@@ -355,18 +382,17 @@ function runWhisperAttempt(
             // macOS: ensure @loader_path sibling dylibs resolve even if rpath is odd
             ...(process.platform === "darwin"
               ? {
-                  DYLD_LIBRARY_PATH: [binaryDir, path.join(binaryDir, "..", "lib"), process.env.DYLD_LIBRARY_PATH]
-                    .filter(Boolean)
-                    .join(path.delimiter),
+                  DYLD_LIBRARY_PATH: [
+                    binaryDir,
+                    path.join(binaryDir, "..", "lib"),
+                    metalCandidate ? undefined : process.env.DYLD_LIBRARY_PATH,
+                  ].filter(Boolean).join(path.delimiter),
                   DYLD_FALLBACK_LIBRARY_PATH: [
                     binaryDir,
                     path.join(binaryDir, "..", "lib"),
-                    "/opt/homebrew/lib",
-                    "/usr/local/lib",
-                    process.env.DYLD_FALLBACK_LIBRARY_PATH,
-                  ]
-                    .filter(Boolean)
-                    .join(path.delimiter),
+                    ...(metalCandidate ? [] : ["/opt/homebrew/lib", "/usr/local/lib"]),
+                    metalCandidate ? undefined : process.env.DYLD_FALLBACK_LIBRARY_PATH,
+                  ].filter(Boolean).join(path.delimiter),
                 }
               : {}),
           },

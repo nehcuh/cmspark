@@ -18,11 +18,13 @@ export { parseWindowsWhisperAdapters } from "./whisper-windows-hardware"
 export const WHISPER_GPU_BACKENDS = ["cuda", "vulkan"] as const
 export type WhisperGpuBackend = typeof WHISPER_GPU_BACKENDS[number]
 export type WhisperBackend = "cpu" | WhisperGpuBackend
-export type WhisperFallbackReason = `${WhisperGpuBackend}_failed` | `${WhisperGpuBackend}_unproven`
+export type WhisperFallbackReason = `${WhisperGpuBackend}_failed` | `${WhisperGpuBackend}_unproven` | "metal_failed" | "metal_unproven"
 export type WhisperExecution = Readonly<{
-  backend: WhisperBackend
+  backend: WhisperBackend | "metal"
   device?: string
   fallbackReason?: WhisperFallbackReason
+  /** Metal is not in the public package. A true value is a candidate result, not a shipped promise. */
+  candidate?: true
   ms: number
   at: number
 }>
@@ -55,6 +57,30 @@ export type WhisperAccelerationState = {
 export type WhisperRuntimeChoice =
   | { backend: "cpu" }
   | { backend: WhisperGpuBackend; binaryPath: string }
+  | { backend: "metal"; binaryPath: string }
+
+/**
+ * The public macOS package is the CPU build. A separate Metal build still
+ * initializes Metal before `-ng` takes effect, so it must not become the
+ * default binary or the fallback binary. No archive is published yet.
+ */
+export const MAC_METAL_CANDIDATE_PUBLISHED = false
+
+export type MetalCandidateState = {
+  candidate: true
+  published: false
+  selected: false
+  reason: "unpublished"
+}
+
+export function metalCandidateState(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): MetalCandidateState | undefined {
+  // Intel, Windows, and Linux have no checked Metal package. Do not offer the choice there.
+  if (platform !== "darwin" || arch !== "arm64") return undefined
+  return { candidate: true, published: MAC_METAL_CANDIDATE_PUBLISHED, selected: false, reason: "unpublished" }
+}
 
 type WindowsRuntimeOptions = {
   dataDir?: string
@@ -144,7 +170,7 @@ export async function inspectWhisperAcceleration(opts: WindowsRuntimeOptions = {
     adapters: hardware.adapters,
     runtimes,
     plannedBackend: WHISPER_GPU_BACKENDS.find((backend) => runtimes[backend].available) ?? "cpu",
-    ...(latestExecution ? { latest: latestExecution } : {}),
+    ...(latestExecution && latestExecution.backend !== "metal" ? { latest: latestExecution } : {}),
   }
 }
 
@@ -167,6 +193,31 @@ export function parseWhisperBackendEvidence(backend: WhisperGpuBackend, stderr: 
     const device = adapterLabel(row[2])
     if (device && !isVirtualDisplayDevice(device)) return { device }
   }
+}
+
+/**
+ * whisper.cpp reports Metal only after the model buffer is on that device.
+ * Device init alone is not proof: the same binary still runs ggml_metal_device_init
+ * when `-ng` forces CPU.
+ */
+export function parseWhisperMetalEvidence(stderr: string): { device: string } | undefined {
+  if (!/^whisper_init_with_params_no_state:\s+use gpu\s+=\s+1\s*$/m.test(stderr)) return undefined
+  if (/^whisper_backend_init_gpu:\s+(?:no GPU found|failed to initialize)\b/mi.test(stderr)) return undefined
+  const initialized = /^whisper_backend_init_gpu:\s+using (MTL\d+) backend\s*$/mi.exec(stderr)
+  const id = initialized?.[1]
+  if (!id) return undefined
+  const buffers = stderr.matchAll(/^whisper_model_load:\s+(MTL\d+) total size\s*=\s*(\d+(?:\.\d+)?) MB\s*$/gmi)
+  if (![...buffers].some((row) => row[1] === id && Number(row[2]) > 0)) return undefined
+  for (const row of stderr.matchAll(/^ggml_metal_device_init:\s+GPU name:\s+(MTL\d+) \(([^)\r\n]+)\)\s*$/gmi)) {
+    if (row[1] !== id) continue
+    const device = row[2]?.trim()
+    if (device) return { device }
+  }
+}
+
+/** Unpublished candidate. This never returns a Metal binary. */
+export function selectExplicitMetalRuntime(): Promise<WhisperRuntimeChoice> {
+  return Promise.resolve({ backend: "cpu" })
 }
 
 let latestExecution: WhisperExecution | undefined

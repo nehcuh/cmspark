@@ -278,6 +278,101 @@ test("GPU failure falls back only once when CPU also fails", async () => {
   assert.deepEqual(files, ["/gpu/cuda.exe", "/cpu/whisper.exe"])
 })
 
+const metalRuntime = { backend: "metal" as const, binaryPath: "/gpu/metal" }
+const metalOpts = {
+  binaryPath: "/cpu/whisper",
+  modelPath: "/models/medium.bin",
+  audioPath: "/tmp/speech.wav",
+  acceleration: { explicitBackend: "metal" as const, selectRuntime: async () => metalRuntime },
+}
+const metalProved = [
+  "whisper_init_with_params_no_state: use gpu    = 1",
+  "ggml_metal_device_init: GPU name:   MTL0 (Apple M5 Max)",
+  "whisper_backend_init_gpu: using MTL0 backend",
+  "whisper_model_load:         MTL0 total size =  1533.14 MB",
+  "今天天气很好",
+].join("\n")
+const metalUnproved = [
+  "whisper_init_with_params_no_state: use gpu    = 0",
+  "ggml_metal_device_init: GPU name:   MTL0 (Apple M5 Max)",
+  "whisper_backend_init_gpu: no GPU found",
+].join("\n")
+
+test("default macOS transcription does not start a Metal binary", async () => {
+  const files: string[] = []
+  const result = await runWhisperTranscribe({
+    binaryPath: "/cpu/whisper",
+    modelPath: "/models/medium.bin",
+    audioPath: "/tmp/speech.wav",
+    execFileImpl: (file, args, _options, cb) => {
+      files.push(file)
+      assert.ok(args?.includes("-ng"))
+      queueMicrotask(() => cb(null, "cpu text", ""))
+      return { kill() { return true } } as ChildProcess
+    },
+  })
+  assert.deepEqual(files, ["/cpu/whisper"])
+  assert.equal(result.text, "cpu text")
+  assert.equal(result.execution, undefined)
+})
+
+test("explicit Metal reports the device only after a completed transcription", async () => {
+  let seenEnv: NodeJS.ProcessEnv | undefined
+  const result = await runWhisperTranscribe({
+    ...metalOpts,
+    execFileImpl: (file, args, options, cb) => {
+      seenEnv = options.env
+      assert.equal(file, "/gpu/metal")
+      assert.equal(args?.includes("-ng"), false)
+      assert.equal(args?.includes("-np"), false)
+      assert.equal(String(options.env?.DYLD_FALLBACK_LIBRARY_PATH ?? "").includes("/opt/homebrew"), false)
+      queueMicrotask(() => cb(null, "今天天气很好\n", metalProved))
+      return { kill() { return true } } as ChildProcess
+    },
+  })
+  assert.equal(result.text, "今天天气很好")
+  assert.equal(result.execution?.backend, "metal")
+  assert.equal(result.execution?.device, "Apple M5 Max")
+  assert.equal(result.execution?.candidate, true)
+  assert.equal(Object.keys(seenEnv ?? {}).some((name) => /^ggml_backend_path$/i.test(name)), false)
+})
+
+test("unproven Metal falls back once to the separate CPU binary", async () => {
+  const attempts: Array<{ file: string; args: readonly string[] }> = []
+  const result = await runWhisperTranscribe({
+    ...metalOpts,
+    execFileImpl: (file, args, _options, cb) => {
+      attempts.push({ file, args: args ?? [] })
+      if (file === "/gpu/metal") queueMicrotask(() => cb(null, "ignored", metalUnproved))
+      else queueMicrotask(() => cb(null, "CPU transcript", ""))
+      return { kill() { return true } } as ChildProcess
+    },
+  })
+  assert.deepEqual(attempts.map((attempt) => attempt.file), ["/gpu/metal", "/cpu/whisper"])
+  assert.equal(attempts[0]?.args.includes("-ng"), false)
+  assert.equal(attempts[1]?.args.includes("-ng"), true)
+  assert.equal(attempts[1]?.args.includes("-np"), true)
+  assert.equal(result.text, "CPU transcript")
+  assert.equal(result.execution?.backend, "cpu")
+  assert.equal(result.execution?.fallbackReason, "metal_unproven")
+})
+
+test("a failed Metal child falls back once and does not retry Metal", async () => {
+  const files: string[] = []
+  await assert.rejects(
+    runWhisperTranscribe({
+      ...metalOpts,
+      execFileImpl: (file, _args, _options, cb) => {
+        files.push(file)
+        queueMicrotask(() => cb(Object.assign(new Error("process failed"), { code: 1 }), "", ""))
+        return { kill() { return true } } as ChildProcess
+      },
+    }),
+    (error: unknown) => error instanceof WhisperRunnerError && error.code === "nonzero_exit",
+  )
+  assert.deepEqual(files, ["/gpu/metal", "/cpu/whisper"])
+})
+
 for (const failure of ["abort", "timeout", "model", "audio"] as const) {
   test(`GPU ${failure} does not launch CPU`, async () => {
     const files: string[] = []

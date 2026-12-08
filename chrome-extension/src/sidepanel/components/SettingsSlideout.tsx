@@ -130,6 +130,7 @@ import {
   progressPercent,
   type WhisperSettingsModelId,
 } from "../voice/whisper-settings-copy"
+import { MetalCandidateNotice } from "./MetalCandidateNotice"
 import { WhisperAccelerationSettings } from "./WhisperAccelerationSettings"
 import {
   externalCancelCopy,
@@ -2812,6 +2813,14 @@ export function SettingsSlideout() {
                         本机：{voiceModel.hardware.cpu} · {voiceModel.hardware.logicalCores} 逻辑核心 · {voiceModel.hardware.memoryGB} GB 内存。
                         建议仅参考硬件资源；实际速度取决于识别后端。模型需自行下载和启用。
                       </div>}
+                      {voiceModel?.metalCandidate && (
+                        <MetalCandidateNotice
+                          onChoose={() => {
+                            clearVoiceErr()
+                            sendVoice({ type: "voice.binary.download", backend: "metal" })
+                          }}
+                        />
+                      )}
                       <WhisperAccelerationSettings
                         acceleration={voiceModel?.acceleration}
                         progress={binaryProgress}

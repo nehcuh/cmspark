@@ -2,11 +2,15 @@
 
 Source: https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/5eaee0cc9024eb9e9a99469199920c8b7f5cb9ec
 Run with 'uv run --no-project python package-macos-whisper.py SOURCE.tar.gz arm64|x64'.
+A Metal candidate is a separate archive: add 'metal-candidate OUTPUT_DIR'. It is not the public package.
 The checked-in artifacts use Apple clang 21.0.0 (2100.3.34.2) and the 26.5 SDK.
 """
+from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 from shutil import copyfile
+import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -15,15 +19,69 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 project = Path(__file__).resolve().parents[2]
 revision = "5eaee0cc9024eb9e9a99469199920c8b7f5cb9ec"
+CPU_LIBS = ["libwhisper.1.dylib", "libggml.1.dylib", "libggml-cpu.1.dylib", "libggml-base.1.dylib"]
+
+
+def candidate_plan(arch: str, mode: str, output_dir: Path | None, vendor_dir: Path) -> dict:
+    """Describe the CPU package or a separate unpublished Metal candidate.
+
+    The candidate is never written into the repository. The CPU archive path stays put.
+    """
+    if arch not in {"arm64", "x64"}:
+        raise ValueError("arch")
+    vendor = vendor_dir.resolve()
+    if mode == "cpu":
+        if output_dir is not None:
+            raise ValueError("cpu mode writes only the pinned vendor archive")
+        return {
+            "metal": False,
+            "libs": list(CPU_LIBS),
+            "cmake_metal": "OFF",
+            "output": str(vendor / f"whisper-darwin-{arch}-b5907.zip"),
+        }
+    if mode != "metal-candidate":
+        raise ValueError("mode")
+    if arch != "arm64":
+        raise ValueError("metal candidate is arm64 only")
+    if output_dir is None:
+        raise ValueError("metal candidate requires an output directory outside the repository")
+    output = (output_dir / f"whisper-darwin-{arch}-b5907-metal-candidate.zip").resolve()
+    repo = project.resolve()
+    if output == repo or repo in output.parents or vendor in output.parents or output.parent == vendor:
+        raise ValueError("metal candidate must be written outside the repository")
+    return {
+        "metal": True,
+        "libs": [*CPU_LIBS, "libggml-metal.1.dylib"],
+        "cmake_metal": "ON",
+        "output": str(output),
+    }
+
+
+if len(sys.argv) < 3:
+    raise SystemExit("usage: package-macos-whisper.py SOURCE.tar.gz arm64|x64 [metal-candidate OUTPUT_DIR]")
 source_archive = Path(sys.argv[1])
 arch = sys.argv[2]
+mode = "cpu"
+output_dir = None
+if len(sys.argv) > 3:
+    mode = sys.argv[3]
+    if mode == "metal-candidate":
+        if len(sys.argv) != 5:
+            raise SystemExit("metal-candidate requires OUTPUT_DIR")
+        output_dir = Path(sys.argv[4])
+    elif mode != "cpu" or len(sys.argv) != 4:
+        raise SystemExit("usage: package-macos-whisper.py SOURCE.tar.gz arm64|x64 [metal-candidate OUTPUT_DIR]")
+plan = candidate_plan(arch, mode, output_dir, project / "companion/vendor/whisper")
+if os.environ.get("CMSPARK_WHISPER_PLAN_ONLY") == "1":
+    print(json.dumps(plan))
+    raise SystemExit(0)
 machine = {"arm64": "arm64", "x64": "x86_64"}[arch]
 if sha256(source_archive.read_bytes()).hexdigest() != "2779bca626cadd18674fdd41ffa73e4fbf2dd90df5977d96fd36c97c1c9b68c9":
     raise ValueError("Whisper source archive does not match b5907")
 cmake = ["uv", "tool", "run", "--from", "cmake==4.4.5", "cmake"]
 sdk = subprocess.check_output(["xcrun", "--sdk", "macosx26.5", "--show-sdk-path"], text=True).strip()
 cli = f"cmspark-whisper-darwin-{arch}"
-libs = ["libwhisper.1.dylib", "libggml.1.dylib", "libggml-cpu.1.dylib", "libggml-base.1.dylib"]
+libs = plan["libs"]
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp).resolve()
     src, build, generation = work / f"whisper.cpp-{revision}", work / "build", work / "generation"
@@ -34,7 +92,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     f"-DCMAKE_C_FLAGS=-ffile-prefix-map={work}=.", f"-DCMAKE_CXX_FLAGS=-ffile-prefix-map={work}=.",
                     "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-headerpad_max_install_names", "-DCMAKE_EXE_LINKER_FLAGS=-Wl,-headerpad_max_install_names",
                     "-DCMAKE_INSTALL_NAME_DIR=@rpath", "-DCMAKE_BUILD_WITH_INSTALL_NAME_DIR=ON", "-DCMAKE_SKIP_RPATH=ON",
-                    "-DBUILD_SHARED_LIBS=ON", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF", "-DGGML_METAL=OFF", "-DGGML_BLAS=OFF",
+                    "-DBUILD_SHARED_LIBS=ON", "-DGGML_NATIVE=OFF", "-DGGML_OPENMP=OFF", f"-DGGML_METAL={plan['cmake_metal']}", "-DGGML_BLAS=OFF",
                     "-DGGML_ACCELERATE=ON", "-DGGML_AVX2=OFF", "-DGGML_BMI2=OFF", "-DGGML_FMA=OFF", "-DGGML_CCACHE=OFF",
                     "-DWHISPER_BUILD_TESTS=OFF", "-DWHISPER_BUILD_SERVER=OFF"], check=True)
     subprocess.run([*cmake, "--build", build, "--target", "whisper-cli", "--parallel", "5"], check=True)
@@ -63,7 +121,7 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["lipo", file, "-verify_arch", machine], check=True)
     subprocess.run(["node", project / "scripts/verify-macos-whisper-closure.mjs", generation, cli], check=True)
     subprocess.run(["node", project / "scripts/whisper-generation.mjs", "seal", generation, f"darwin-{arch}"], check=True)
-    output = project / f"companion/vendor/whisper/whisper-darwin-{arch}-b5907.zip"
+    output = Path(plan["output"])
     with ZipFile(output, "w") as package:
         for f in sorted(generation.rglob("*")):
             if f.is_file():

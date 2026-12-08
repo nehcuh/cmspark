@@ -45,6 +45,7 @@ import {
   loadWhisperManifest,
   type WhisperManifest,
 } from "./whisper-manifest"
+import { MAC_METAL_CANDIDATE_PUBLISHED } from "./whisper-acceleration"
 import {
   runWhisperTranscribe,
   WhisperRunnerError,
@@ -163,7 +164,15 @@ export class SttSessionService {
 
   private runWhisper(opts: Parameters<WhisperRunnerFn>[0]): Promise<WhisperRunResult> {
     if (this.deps.runWhisper) return this.deps.runWhisper(opts)
-    return runWhisperTranscribe({ ...opts, acceleration: { dataDir: this.deps.dataDir } })
+    return runWhisperTranscribe({
+      ...opts,
+      acceleration: {
+        dataDir: this.deps.dataDir,
+        // The public package has no Metal binary. Keep this off so the default
+        // child is the CPU build and never initializes the optional backend.
+        ...(MAC_METAL_CANDIDATE_PUBLISHED ? { explicitBackend: "metal" as const } : {}),
+      },
+    })
   }
 
   getActive(): ReturnType<SttSessionCore["getActive"]> {

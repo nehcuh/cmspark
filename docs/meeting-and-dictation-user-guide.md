@@ -108,6 +108,8 @@ Windows x64 的聊天听写设置会列出显示适配器和显存。先保留�
 
 当前实体硬件验证为 RTX 4080 SUPER；AMD／Intel 的识别和 Vulkan 路径已覆盖，实体卡执行仍待验证。Vulkan 要求显卡驱动提供兼容实现；无法运行时保留 CPU。Windows ARM64、macOS 和 Linux 没有因本功能新增 GPU 支持承诺。实测输入、速度与限制见[本机验收记录](audit/windows-voice-gpu-20261123.md)。
 
+macOS Metal 只是未发布候选。公开安装包仍是不含 Metal 的 CPU 组件，默认转写不会加载可选后端。听写设置里的「选择 Metal 候选」会保持关闭，直到单独的 arm64 组件发布并完成校验。不能把带 `-ng` 的 Metal 二进制当作没有 Metal 设备时的回退。Intel Mac、旧版 macOS 和没有 Metal 的机器尚未验证。
+
 ### 2.6 本机 Whisper 渐进假设（M2）
 
 开启 **本机听写** + **连续听写** + **实时出字** 时：

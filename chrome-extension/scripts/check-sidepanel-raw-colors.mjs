@@ -105,6 +105,7 @@ const SCOPE = [
   "src/sidepanel/components/VoiceMicButton.tsx",
   "src/sidepanel/components/VoicePrivacySheet.tsx",
   "src/sidepanel/components/VoiceStatusCapsule.tsx",
+  "src/sidepanel/components/MetalCandidateNotice.tsx",
   "src/sidepanel/components/WhisperAccelerationSettings.tsx",
   "src/sidepanel/components/WorkbenchRecording.tsx",
   "src/sidepanel/components/WorkbenchTranslation.tsx",
