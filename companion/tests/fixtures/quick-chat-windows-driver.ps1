@@ -118,6 +118,7 @@ try { $acquired = $lease.WaitOne(0) } catch [Threading.AbandonedMutexException] 
 if (-not $acquired) { throw 'Another quick chat acceptance is using the desktop.' }
 $script:foreground = [IntPtr]::Zero
 $script:quickWindow = $null
+$script:selftestHit = $null
 $script:nativePid = 0
 $script:nativeWindow = [IntPtr]::Zero
 $script:iconRectText = ''
@@ -425,6 +426,19 @@ function Menu-Item([string]$Name, $Clock = $null, [int]$DeadlineMs = 15000) {
     throw "Native menu lookup failed for $Name; iconRect=$script:iconRectText; $reason"
   }
 }
+function Assert-MenuItemHit($Item) {
+  $handle = if ($script:selftestHit) { [IntPtr]$script:selftestHit.handle } else { [QuickChat917Native]::HitRoot($Item.x, $Item.y) }
+  $hitPid = if ($script:selftestHit) { $script:selftestHit.pid } elseif ($handle -eq [IntPtr]::Zero) { 0 } else { [QuickChat917Native]::OwnerPid($handle) }
+  $className = if ($script:selftestHit) { $script:selftestHit.className } elseif ($handle -eq [IntPtr]::Zero) { '' } else { [QuickChat917Native]::ClassOf($handle) }
+  $visible = if ($script:selftestHit) { $script:selftestHit.visible } else { [QuickChat917Native]::IsWindowVisible($handle) }
+  $evidence = @{ x = $Item.x; y = $Item.y; expectedHandle = $Item.candidate.handle; expectedPid = $Item.candidate.pid; actualHandle = $handle.ToInt64(); actualPid = $hitPid; className = $className; visible = $visible }
+  if ($handle -ne [IntPtr]$Item.candidate.handle -or $hitPid -ne $Item.candidate.pid -or $hitPid -ne $script:nativePid -or $className -cne '#32768' -or -not $visible) {
+    Record-Event 'menu-hit-rejected' $evidence
+    throw 'The quick-chat menu item is occluded or no longer belongs to the selected tray.'
+  }
+  Record-Event 'menu-hit' $evidence
+}
+
 function Invoke-MenuSelection([string]$Name, $Clock = $null, [int]$DeadlineMs = 15000) {
   if ($null -eq $Clock) { $Clock = [Diagnostics.Stopwatch]::StartNew() }
   $item = Menu-Item $Name $Clock $DeadlineMs
@@ -436,6 +450,7 @@ function Invoke-MenuSelection([string]$Name, $Clock = $null, [int]$DeadlineMs = 
     Record-Event 'menu-target-changed' @{ name = $actual; before = $item; current = $freshItem }
     throw 'The owned menu target changed after the desktop capture.'
   }
+  Assert-MenuItemHit $freshItem
   if ($Clock.ElapsedMilliseconds -ge $DeadlineMs) { throw "Quick chat did not reach the $Name menu click" }
   Record-Event 'menu-click' @{ name = $actual; x = $freshItem.x; y = $freshItem.y; file = [IO.Path]::GetFileName($menuFile) }
   Send-Click $freshItem.x $freshItem.y $false
@@ -760,6 +775,7 @@ try {
     $script:selftestDelay = 0
     $script:selftestLookups = 0
     $script:selftestClicks = 0
+    $script:selftestHit = [pscustomobject]@{ handle = 99; pid = 42; className = '#32768'; visible = $true }
     $before = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 1000
     if (-not $before -or $script:selftestClicks -ne 1) { throw 'The pre-deadline control did not click its valid target exactly once.' }
 
@@ -776,6 +792,21 @@ try {
     catch { $lateError = $_.Exception.Message }
     if ($late -or $script:selftestClicks -ne 0 -or $lateError -notmatch 'Quick chat did not reach') {
       throw "The post-deadline control clicked a target or failed for another reason: $lateError"
+    }
+    $script:events.Clear()
+    $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
+    $script:identityChangedDuringMenu = $true
+    $script:menuIdentityRebound = $false
+    $script:selftestDelay = 0
+    $script:selftestLookups = 0
+    $script:selftestClicks = 0
+    $script:selftestHit = [pscustomobject]@{ handle = 100; pid = 42; className = '#32768'; visible = $true }
+    $occluded = $null
+    $occludedError = ''
+    try { $occluded = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 1000 }
+    catch { $occludedError = $_.Exception.Message }
+    if ($occluded -or $script:selftestClicks -ne 0 -or $occludedError -notmatch 'occluded') {
+      throw "The occlusion control clicked a target or failed for another reason: $occludedError"
     }
     $addressBar = New-Test-Edit 'view_1017' '127.0.0.1:23403' 'Address and search bar' 'OmniboxViewViews'
     $body = New-Test-Edit 'document-body' 'http://127.0.0.1:23403/'
@@ -794,7 +825,7 @@ try {
     [pscustomobject]@{
       beforeDeadline = 'accepted'; afterDeadline = 'rejected'; afterClickCount = $script:selftestClicks
       addressRoot = 'accepted'; addressWrongPath = 'rejected'
-      foregroundOnTime = 'accepted'; foregroundLate = 'rejected'
+      foregroundOnTime = 'accepted'; foregroundLate = 'rejected'; occludedClickCount = $script:selftestClicks
     } | ConvertTo-Json -Compress
   } elseif ($Action -eq 'screenshot') {
     Capture-Desktop $OutputFile

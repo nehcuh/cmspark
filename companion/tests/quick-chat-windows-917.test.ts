@@ -334,7 +334,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     ], { timeout: 15_000, windowsHide: true })
     assert.deepEqual(JSON.parse(deadlineControl.stdout.trim()), {
       beforeDeadline: 'accepted', afterDeadline: 'rejected', afterClickCount: 0,
-      addressRoot: 'accepted', addressWrongPath: 'rejected', foregroundOnTime: 'accepted', foregroundLate: 'rejected',
+      addressRoot: 'accepted', addressWrongPath: 'rejected', foregroundOnTime: 'accepted', foregroundLate: 'rejected', occludedClickCount: 0,
     })
     console.log('MENU_DEADLINE_CONTROL_917', deadlineControl.stdout.trim())
     stage = 'CONFIG'
