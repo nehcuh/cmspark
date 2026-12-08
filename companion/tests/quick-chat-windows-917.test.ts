@@ -182,6 +182,59 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     await execFileAsync(process.execPath, ['dist/index.js', 'daemon', 'stop'], { cwd: path.resolve('.'), env: env(fallback), timeout: 20_000 }).catch(() => {})
   }
 
+  const prepareSystemBrowser = async () => {
+    const reg = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
+    const association = 'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice'
+    const { stdout } = await execFileAsync(reg, ['query', association, '/v', 'ProgId'], { timeout: 15_000, windowsHide: true })
+    const progId = stdout.match(/ProgId\s+REG_SZ\s+([A-Za-z0-9_.-]+)/)?.[1]
+    assert.ok(progId, 'the isolated account must have an HTTP default browser')
+    const command = await execFileAsync(reg, ['query', `HKCR\\${progId}\\shell\\open\\command`, '/ve'], { timeout: 15_000, windowsHide: true })
+    const executable = command.stdout.match(/"([^"]*(?:msedge|chrome)\.exe)"/i)?.[1]
+    assert.ok(executable && fs.existsSync(executable), 'the registered Chromium browser must have an owned executable')
+    const child = spawn(executable, [
+      '--no-first-run', '--no-default-browser-check',
+      '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=23407', 'about:blank',
+    ], { env: env(true), stdio: 'ignore', windowsHide: false })
+    let setupCdp: Cdp | undefined
+    let spawned = false
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.once('spawn', resolve)
+        child.once('error', reject)
+      })
+      spawned = true
+      const endpoint = await waitFor(async () => {
+        try {
+          const response = await fetch('http://127.0.0.1:23407/json/version', { signal: AbortSignal.timeout(500) })
+          if (!response.ok) return false
+          const value = await response.json() as any
+          return typeof value.webSocketDebuggerUrl === 'string' ? value.webSocketDebuggerUrl : false
+        } catch { return false }
+      })
+      setupCdp = await connect(endpoint)
+      const processInfo = await setupCdp.call('SystemInfo.getProcessInfo')
+      const owner = processInfo.processInfo.find((entry: any) => entry.type === 'browser')
+      assert.equal(owner?.id, child.pid, 'the setup browser debug endpoint must belong to the spawned process')
+      await setupCdp.call('Browser.close')
+      setupCdp.close()
+      const closed = await Promise.race([
+        exit(child),
+        new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 15_000); timer.unref() }),
+      ])
+      assert.ok(closed, 'the setup browser must close after profile initialization')
+      console.log('SYSTEM_BROWSER_INIT_917', JSON.stringify({ progId, executable: path.basename(executable), closed: true }))
+    } finally {
+      setupCdp?.close()
+      if (spawned && child.exitCode === null && child.signalCode === null) {
+        child.kill()
+        await Promise.race([
+          exit(child).catch(() => null),
+          new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 15_000); timer.unref() }),
+        ])
+      }
+    }
+  }
+
   t.after(async () => {
     if (cdp) {
       try { await cdp.call('Browser.close').catch(() => {}) } catch { /* retain the original result */ }
@@ -318,6 +371,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
 
     stage = 'CONTROLLED_SYSTEM_BROWSER_FALLBACK'
     fallback = true
+    await prepareSystemBrowser()
     fs.writeFileSync(trace, '[]')
     fs.writeFileSync(trayLog, '')
     trayOutput = ''
