@@ -53,7 +53,7 @@ function createOfficeSmokeObserver() {
       const object = message !== null && typeof message === 'object'
       record('worker', entry.id, 'first-message', {
         message_kind: object && message.kind === 'font-cache' ? 'font-cache' : 'other',
-        ok: object && message.ok === true,
+        ok: object && Object.hasOwn(message, 'ok') && typeof message.ok === 'boolean' ? message.ok : null,
         has_snapshot: object && Object.hasOwn(message, 'snapshot'),
         has_fonts: object && Object.hasOwn(message, 'fonts'),
         has_output: object && Object.hasOwn(message, 'output'),
