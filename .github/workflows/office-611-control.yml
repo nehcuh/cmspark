@@ -1,0 +1,29 @@
+name: Office 611 hosted font snapshot control
+on:
+  push:
+    branches: [diagnose/office-611-snapshot-phases]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        catalog: [default, owned-empty]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Install locked packages
+        working-directory: companion
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: npm ci --no-audit --no-fund
+      - name: Compile original parser and tests
+        working-directory: companion
+        run: npx --no-install tsc -p tsconfig.test.json
+      - name: Measure one public DOC parse
+        working-directory: companion
+        run: node ../scripts/office-611-control.cjs ${{ matrix.catalog }}
