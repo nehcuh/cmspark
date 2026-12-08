@@ -151,6 +151,8 @@ test("distinct tool follow-ups do not collapse into one empty class", () => {
   assert.equal(classifyToolFollowup(JSON.stringify(injected)), "INJECT_FAILED")
   assert.equal(classifyToolFollowup(JSON.stringify(admitted)), "L2_ADMISSION_TIMEOUT")
   assert.equal(classifyToolFollowup(JSON.stringify({ success: false, error: "DESKTOP_SESSION_STALE" })), "DESKTOP_SESSION_STALE")
+  assert.equal(classifyToolFollowup(JSON.stringify({ success: false, error: "computer: readonly subject is no longer current", error_code: "APP_NOT_WHITELISTED", data: { error_code: "APP_NOT_WHITELISTED" } })), "APP_NOT_WHITELISTED")
+  assert.equal(classifyToolFollowup(JSON.stringify({ success: false, error: "computer: readonly subject is no longer current" })), "TOOL_TEXT_UNCLASSIFIED")
   assert.equal(classifyToolFollowup(JSON.stringify({ success: false, error: "host_computer error: computer.seal: protect: denied" })), "THREW_UNCODED")
   assert.equal(classifyToolFollowup(JSON.stringify({ success: false, error: "host_computer requires L2 security_token confirmation" })), "TOKEN_REQUIRED")
   assert.equal(classifyToolFollowup("Security Block: host_computer contains high-risk APIs (). User denied execution."), "CONFIRM_DENIED")

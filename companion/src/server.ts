@@ -1,4 +1,5 @@
 import { desktopMaximumPermit } from "./computer/desktop-maximum"
+import { ComputerError } from "./computer/types"
 import { assertCoordinateAllowed } from "./computer/policy"
 import { getComputerSessionTrust, resolveComputerTrustKey } from "./computer/session-trust"
 import { computerReadConnectionFor, readonlyComputerDraft, type ComputerReadConnection, type ComputerReadOperation } from "./computer/readonly-session"
@@ -972,13 +973,25 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
             })
           },
         })
-        computerRead?.assertCurrent()
+        try {
+          computerRead?.assertCurrent()
+        } catch (stale) {
+          // A stale read subject must not return the dispatch payload. Keep its
+          // code; the message alone is what ordinary chat was classifying as empty.
+          if (stale instanceof ComputerError) {
+            const staleResult = { success: false as const, error: stale.message, error_code: stale.code, data: { error_code: stale.code } }
+            logToolFinish(toolCallId, toolName, startedAt, staleResult)
+            return staleResult
+          }
+          throw stale
+        }
         computerReadSucceeded = result.success === true
         logToolFinish(toolCallId, toolName, startedAt, result)
         return result
       } catch (err: any) {
+        const code = err instanceof ComputerError ? err.code : undefined
         const result = { success: false, error: toolName === "terminal_tail_read"
-          ? "Terminal tail read failed" : err.message }
+          ? "Terminal tail read failed" : err.message, ...(code ? { error_code: code, data: { error_code: code } } : {}) }
         logger.error("tool.exception", { tool_call_id: toolCallId, tool_name: toolName,
           error: toolName === "terminal_tail_read" ? "Terminal tail read failed" : err.message || String(err) })
         logToolFinish(toolCallId, toolName, startedAt, result)
