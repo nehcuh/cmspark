@@ -47,7 +47,7 @@ public static class QuickChat917Native {
   [DllImport("user32.dll")] static extern int GetMenuItemID(IntPtr menu, int position);
   [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetMenuString(IntPtr menu, uint item, StringBuilder text, int maximum, uint flags);
-  [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr menu, uint item, uint flags, ref Rect rect);
+  [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr window, IntPtr menu, uint item, ref Rect rect);
   public static MenuItemRow[] NativeMenuItems(IntPtr window, out string error) {
     error = null;
     IntPtr result;
@@ -61,7 +61,7 @@ public static class QuickChat917Native {
       var text = new StringBuilder(256);
       GetMenuString(menu, (uint)index, text, text.Capacity, 0x400);
       var bounds = new Rect();
-      if (!GetMenuItemRect(menu, (uint)index, 0x400, ref bounds)) error = "ITEM_RECT_UNAVAILABLE";
+      if (!GetMenuItemRect(window, menu, (uint)index, ref bounds)) error = "ITEM_RECT_UNAVAILABLE";
       var state = GetMenuState(menu, (uint)index, 0x400);
       items.Add(new MenuItemRow { Index=index, Id=GetMenuItemID(menu,index), Text=text.ToString(), Enabled=(state & 3) == 0, Bounds=bounds });
     }
