@@ -27,7 +27,8 @@ jobs:
       - name: Build companion
         run: npm --prefix companion run build
       - name: Compile acceptance tests
-        run: npx tsc -p companion/tsconfig.test.json
+        working-directory: companion
+        run: npx tsc -p tsconfig.test.json
       - name: Compare real windowsHide values with a fictitious loopback page
         env:
           CMSPARK_QUICK_CHAT_WINDOWS_917_PROBE: '1'
