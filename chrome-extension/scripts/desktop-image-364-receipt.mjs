@@ -140,13 +140,15 @@ const ESTOP_INIT = [
   ["ready file missing", "ESTOP_READY_MISSING"],
 ]
 /**
- * One isolated control after a missing startup directory: the same helper, the
- * same wait, with a profile directory set. Ready wins. The paths are not read.
+ * One isolated fixture after a missing startup directory. The furthest closed
+ * phase wins, and a directory seen on any sample outranks a phase that had not
+ * reached creation. An unknown phase is not a result. No path is read.
  */
-export function estopProfileControlCode({ ready = false, exited = false } = {}) {
-  if (ready === true) return "ESTOP_CONTROL_PROFILE_READY"
-  if (exited === true) return "ESTOP_CONTROL_PROFILE_EXITED"
-  if (ready === false && exited === false) return "ESTOP_CONTROL_PROFILE_STILL_ABSENT"
+export function estopStartupFixtureCode({ phase = "", dirSeen = false } = {}) {
+  if (dirSeen === true || phase === "DIR_CREATED") return "ESTOP_FIXTURE_DIR_EXISTED"
+  if (phase === "BEFORE_DIR") return "ESTOP_FIXTURE_BEFORE_DIR"
+  if (phase === "ENTERED") return "ESTOP_FIXTURE_ENTERED"
+  if (phase === "NOT_ENTERED") return "ESTOP_FIXTURE_NOT_ENTERED"
   return ""
 }
 
@@ -483,7 +485,7 @@ const CODES = [
   ...LEVELS.map(level => `ERROR_LEVEL_${level}`),
   ...TOOL_CLASSES.map(code => `TOOL_RESULT_${code}`), "TOOL_RESULT_NO_ERROR",
   ...ESTOP_INIT.map(([, code]) => code), "ESTOP_INIT_OTHER",
-  "ESTOP_CONTROL_PROFILE_READY", "ESTOP_CONTROL_PROFILE_STILL_ABSENT", "ESTOP_CONTROL_PROFILE_EXITED",
+  "ESTOP_FIXTURE_NOT_ENTERED", "ESTOP_FIXTURE_ENTERED", "ESTOP_FIXTURE_BEFORE_DIR", "ESTOP_FIXTURE_DIR_EXISTED",
   "OCR_ZH_ABSENT", "OCR_LANG_UNKNOWN",
 ]
 const PAIRING = ["FORM", "VALUE", "SUBMIT", "EMPTY", "REJECTED", "PAIRED", "CONNECTED", "SYNC"]

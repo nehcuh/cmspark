@@ -10,7 +10,7 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import { classifyToolFollowup, estopProfileControlCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
+import { classifyToolFollowup, estopStartupFixtureCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
 import { CDP, openNativePanel, devToolsPortSnapshot, manifestPaths, loadedExpression } from "./accept-acp-history-hosted-732.mjs"
 import { PIN } from "./cft-linux-supplier-732.mjs"
 
@@ -163,20 +163,49 @@ async function probeOcrLanguage(env) {
     return ocrLanguageCode(out)
   } catch { return "OCR_LANG_UNKNOWN" }
 }
+/** Fixed fixture text. Paths arrive only as arguments and are never written here. */
+const ESTOP_FIXTURE_PS1 = [
+  "param(",
+  "  [Parameter(Mandatory = $true)][string]$PhaseFile,",
+  "  [Parameter(Mandatory = $true)][string]$Dir",
+  ")",
+  "$ErrorActionPreference = 'Stop'",
+  "[IO.File]::WriteAllText($PhaseFile, 'ENTERED')",
+  "$null = Join-Path $env:TEMP 'cmspark-estop-fixture'",
+  "[IO.File]::WriteAllText($PhaseFile, 'BEFORE_DIR')",
+  "New-Item -ItemType Directory -Force -Path $Dir | Out-Null",
+  "[IO.File]::WriteAllText($PhaseFile, 'DIR_CREATED')",
+].join("\n")
+const FIXTURE_PHASE_RANK = { ENTERED: 1, BEFORE_DIR: 2, DIR_CREATED: 3 }
+/** A phase file is one of the three tokens, or nothing. Any other text is dropped. */
+function readFixturePhase(file) {
+  try {
+    const text = fs.readFileSync(file, "utf8").replace(/^﻿/, "").trim()
+    return Object.hasOwn(FIXTURE_PHASE_RANK, text) ? text : ""
+  } catch {
+    return ""
+  }
+}
 /**
- * After the startup directory was never created, run the helper once more for
- * the same 12s with one difference: USERPROFILE points at the owned temp
- * directory. This does not change the refusal. Stdout is discarded.
+ * After the refusal sampled a missing startup directory, run one isolated
+ * fixture for the same 12s on the daemon's own environment. It records whether
+ * the script entered, whether it reached directory creation, and whether that
+ * directory existed on any sample. It does not change the refusal, the helper,
+ * or the wait. Stdout and stderr are discarded.
  */
-async function probeEstopProfile(env) {
+async function probeEstopStartup(env) {
   if (!env || typeof env.TEMP !== "string" || !env.TEMP) return ""
-  const ready = path.join(env.TEMP, "estop-control-ready.json")
-  const flag = path.join(env.TEMP, "estop-control.flag")
+  const phaseFile = path.join(env.TEMP, "estop-fixture-phase.txt")
+  const dir = path.join(env.TEMP, "cmspark-estop-fixture")
+  const script = path.join(env.TEMP, "estop-fixture.ps1")
   let child
   try {
-    const { resolvePowerShellExe, resolveWinScript } = createRequire(path.join(ROOT, "companion/package.json"))(path.join(ROOT, "companion/dist/host-use/win/powershell.js"))
-    child = spawn(resolvePowerShellExe(), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolveWinScript("computer-estop.ps1"), "-ReadyFile", ready, "-FlagFile", flag], {
-      env: { ...env, USERPROFILE: env.TEMP },
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(phaseFile, { force: true })
+    fs.writeFileSync(script, ESTOP_FIXTURE_PS1, { encoding: "utf8" })
+    const { resolvePowerShellExe } = createRequire(path.join(ROOT, "companion/package.json"))(path.join(ROOT, "companion/dist/host-use/win/powershell.js"))
+    child = spawn(resolvePowerShellExe(), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-PhaseFile", phaseFile, "-Dir", dir], {
+      env,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     })
@@ -184,21 +213,29 @@ async function probeEstopProfile(env) {
     child.stderr?.on("data", () => {})
     child.on("error", () => {})
     const end = Date.now() + 12000
-    let saw = false
+    let rank = 0
+    let dirSeen = false
+    const sample = () => {
+      const next = FIXTURE_PHASE_RANK[readFixturePhase(phaseFile)] || 0
+      if (next > rank) rank = next
+      if (fs.existsSync(dir)) dirSeen = true
+    }
     while (Date.now() < end) {
-      saw = fs.existsSync(ready)
-      if (saw || child.exitCode !== null || child.signalCode) break
+      sample()
+      if (dirSeen || rank === 3) break
+      if (child.exitCode !== null || child.signalCode) break
       await sleep(400)
     }
-    saw = saw || fs.existsSync(ready)
-    const exited = child.exitCode !== null || !!child.signalCode
-    return estopProfileControlCode({ ready: saw, exited })
+    sample()
+    const phase = rank === 3 ? "DIR_CREATED" : rank === 2 ? "BEFORE_DIR" : rank === 1 ? "ENTERED" : "NOT_ENTERED"
+    return estopStartupFixtureCode({ phase, dirSeen })
   } catch {
     return ""
   } finally {
     if (child) try { child.kill() } catch { /* already gone */ }
-    try { fs.rmSync(ready, { force: true }) } catch { /* already gone */ }
-    try { fs.rmSync(flag, { force: true }) } catch { /* already gone */ }
+    try { fs.rmSync(script, { force: true }) } catch { /* already gone */ }
+    try { fs.rmSync(phaseFile, { force: true }) } catch { /* already gone */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* already gone */ }
   }
 }
 /** OCR_ZH_ABSENT or OCR_LANG_UNKNOWN once probed after a failure, else nothing: whether the language the read path asks for is installed. */
@@ -1207,18 +1244,18 @@ if (direct) {
     if (chatSentAt) failedAfterMs = Date.now() - chatSentAt
     if (FAIL_CODES.includes(facts.detail)) facts.codes.push(facts.detail)
     code = 1
-    // The stage has already failed. Only read what the companion does next, then
-    // ask the recognizer once for its languages. Neither touches any control.
+    // The stage has already failed. Read the companion, ask the recognizer once,
+    // and only then time the isolated startup fixture. None of these changes the refusal.
     if (chatSentAt && facts.detail !== "TIMEOUT") {
       try { await settleTail() } catch { /* observation only */ }
       try { ocrCodes = [await probeOcrLanguage(ownedEnv)].filter(Boolean) } catch { /* a probe that cannot run says nothing */ }
       try {
         const preview = failedReading({ failure: FAIL_CODES.includes(facts.detail) ? facts.detail : "", when: failedAfterMs >= 0 ? failedAfter(failedAfterMs) : "", sinceMs: chatSentAt, counts: sight, own: facts.codes, ocr: ocrCodes, ...companionFiles() })
         if (preview.includes("ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT")) {
-          const control = await probeEstopProfile(ownedEnv)
-          if (control) facts.codes.push(control)
+          const fixture = await probeEstopStartup(ownedEnv)
+          if (fixture) facts.codes.push(fixture)
         }
-      } catch { /* the control never changes the refusal */ }
+      } catch { /* the fixture never changes the refusal */ }
     }
   } finally {
     const failure = FAIL_CODES.includes(facts.detail) ? facts.detail : ""
