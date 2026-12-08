@@ -73,7 +73,7 @@ test('#825 Apps producer extraction preserves real-source LF and CRLF bytes', ()
 })
 
 test('#825 Windows PowerShell Apps producer keeps 201/4096 identities, excludes foreign/protected paths and refuses 4097', {
-  skip: process.platform !== 'win32', timeout: 30_000,
+  skip: process.platform !== 'win32', timeout: 120_000,
 }, async t => {
   // Execute the actual identity/name/Apps code with inert native/process leaves.
   // This consumes genuine producer JSON, rather than pinning a handwritten DTO.
@@ -113,7 +113,13 @@ foreach ($count in @(201,4096,4097,7)) {
 ConvertTo-Json -Depth 4 -Compress -InputObject @($results)
 `, { flag: 'wx' })
     let stdout: string
-    try { stdout = await runPs(script, ['-Root', directory]) }
+    // This fixture drives 8401 synthetic identities (201+4096+4097+7) through
+    // the real Apps block, ~20x any production enumeration, so it must not
+    // inherit PS_DEFAULT_TIMEOUT_MS. Measured on an idle windows-latest runner
+    // the whole fixture is ~6.1-6.5s (enumerator ~5.2s); the census lane runs
+    // it 1.3-2.4x slower and killed it at the 15s production default. The
+    // production default stays 15000 for every real Apps/Probe call.
+    try { stdout = await runPs(script, ['-Root', directory], { timeoutMs: 60_000 }) }
     catch (error: any) {
       try { t.diagnostic('D825_PRODUCER_PROCESS ' + JSON.stringify({
         code: Number.isSafeInteger(error?.code) ? error.code : null,
