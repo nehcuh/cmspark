@@ -112,6 +112,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let tray: ChildProcess | undefined
   let cdp: Cdp | undefined
   let browserOwnerPid = 0
+  const browserProcessIds: number[] = []
   let fallback = false
   let completed = false
   let trayOutput = ''
@@ -185,6 +186,10 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       cdp.close()
     }
     try { await stopTray() } catch { /* best effort */ }
+    await waitFor(() => browserProcessIds.every(id => {
+      try { process.kill(id, 0); return false }
+      catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' }
+    }))
     if (!completed && fs.existsSync(trayLog)) console.error(fs.readFileSync(trayLog, 'utf8').slice(-8000))
     fs.rmSync(root, { recursive: true, force: true })
   })
@@ -258,6 +263,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     await cdp.call('Runtime.enable', {}, session)
     await waitFor(() => cdp!.evaluate(session, `document.readyState === 'complete' && document.hasFocus() && document.activeElement?.id === 'text'`))
     const processInfo = await cdp.call('SystemInfo.getProcessInfo')
+    browserProcessIds.push(...processInfo.processInfo.map((entry: any) => entry.id))
     const windowInfo = await cdp.call('Browser.getWindowForTarget', { targetId: target.targetId })
     console.log('BROWSER_PROCESS_INFO', JSON.stringify(processInfo))
     console.log('BROWSER_WINDOW_INFO', JSON.stringify(windowInfo))
