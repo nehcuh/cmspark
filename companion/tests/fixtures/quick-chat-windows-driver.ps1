@@ -81,7 +81,7 @@ public static class QuickChat917Native {
     EnumWindows((window, parameter) => {
       var name = new StringBuilder(64);
       if (GetClassName(window, name, name.Capacity) == 0) return true;
-      if (className != null && name.ToString() != className) return true;
+      if (!String.IsNullOrEmpty(className) && name.ToString() != className) return true;
       uint pid; GetWindowThreadProcessId(window, out pid);
       var text = WindowText(window);
       var bounds = new Rect(); GetWindowRect(window, out bounds);
