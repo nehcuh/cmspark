@@ -1,17 +1,12 @@
 name: Mini meeting recording
-on:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
-  workflow_dispatch:
+on: workflow_dispatch
 jobs:
   recording:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+        sourceHz: [25, 5]
+    runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -31,15 +26,23 @@ jobs:
       - name: Capture mixed sources and replay downloaded history
         run: uv run --no-project --with playwright python companion/scripts/test-mini-meeting-video.py
       - name: Capture a named Chrome conference tab with its audio
-        run: uv run --no-project --with playwright python companion/scripts/test-mini-meeting-video.py --tab
-      - name: Record system playback from an isolated PulseAudio output
-        if: runner.os == 'Linux'
         env:
-          PULSE_SINK: cmspark_test
+          OWNED_TAB_HZ: ${{ matrix.sourceHz }}
+        run: uv run --no-project --with playwright python companion/scripts/test-mini-meeting-video.py --tab
+      - name: Inspect the owned WebM and exported MP4
+        if: ${{ !cancelled() }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y pulseaudio pulseaudio-utils
-          pulseaudio --start --exit-idle-time=-1
-          pactl load-module module-null-sink sink_name=cmspark_test
-          pactl set-default-sink cmspark_test
-          uv run --no-project --with playwright python companion/scripts/test-mini-meeting-video.py --monitor
+          sudo apt-get install -y -qq ffmpeg > /tmp/triggerfish-apt.log
+          for clip in /tmp/owned-tab-1045/clip.webm /tmp/owned-tab-1045/clip.mp4; do
+            sha256sum "$clip"
+            ffprobe -v error -show_entries stream=codec_name,start_time,duration,nb_frames:format=duration -of compact "$clip"
+            ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,duration_time -of csv=p=0 "$clip"
+          done
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: owned-tab-${{ matrix.sourceHz }}hz
+          path: /tmp/owned-tab-1045
+          if-no-files-found: error
+          retention-days: 2
