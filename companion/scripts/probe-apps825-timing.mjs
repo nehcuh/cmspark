@@ -201,10 +201,36 @@ for (let i = 0; i < 2; i++) {
   fs.rmSync(directory, { recursive: true, force: true })
 }
 
-// (4) the real compiled test at the production default timeout, unmodified
+// (4) same input under census-like contention, pre-fix budget vs post-fix budget.
+// Four concurrent fixtures on a 2-vCPU windows-latest runner reproduce the
+// 1.3-2.4x slowdown seen in the failing census lane. Only the runPs budget
+// differs between the two groups; the 8401-row input is byte-identical.
+async function loadedGroup(label, timeoutMs, parallel) {
+  const runs = await Promise.all(Array.from({ length: parallel }, (_, index) => {
+    const { directory, script } = write(`producer-${index}.ps1`, verbatimScript())
+    return runPs(script, ['-Root', directory], timeoutMs).then((r) => {
+      fs.rmSync(directory, { recursive: true, force: true })
+      const summary = { ok: r.ok, wall_ms: r.wall_ms, code: r.code, killed: r.killed, signal: r.signal, stderr: r.stderr }
+      if (r.ok) {
+        try {
+          const parsed = JSON.parse(r.stdout)
+          summary.counts = parsed.map((row) => row.count)
+          summary.errors = parsed.map((row) => row.error)
+          summary.raw_bytes = parsed.map((row) => (row.raw ? row.raw.length : 0))
+        } catch (error) { summary.parse_error = String(error?.message) }
+      }
+      return summary
+    })
+  }))
+  report(label, runs)
+}
+await loadedGroup('loaded-prefix-15000', 15_000, 4)
+await loadedGroup('loaded-postfix-60000', 60_000, 4)
+
+// (5) the real compiled test through the real runner (sets CMSPARK_TEST_RUN_DIR)
 const testFile = path.join(companion, '.test-dist', 'tests', 'activity-apps-825.test.js')
 if (fs.existsSync(testFile)) {
-  const r = spawnSync(process.execPath, ['--require', path.join(companion, 'scripts', 'test-data-dir.cjs'), '--test', '--test-concurrency=1', testFile], {
+  const r = spawnSync(process.execPath, [path.join(companion, 'scripts', 'run-tests.mjs'), '.test-dist/tests/activity-apps-825.test.js'], {
     cwd: companion, stdio: 'inherit', env: { ...process.env },
   })
   report('realtest', { status: r.status, signal: r.signal })
