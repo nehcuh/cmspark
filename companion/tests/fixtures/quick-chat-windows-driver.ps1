@@ -422,6 +422,26 @@ function Menu-Item([string]$Name, $Clock = $null, [int]$DeadlineMs = 15000) {
     throw "Native menu lookup failed for $Name; iconRect=$script:iconRectText; $reason"
   }
 }
+function Invoke-MenuSelection([string]$Name, $Clock = $null, [int]$DeadlineMs = 15000) {
+  if ($null -eq $Clock) { $Clock = [Diagnostics.Stopwatch]::StartNew() }
+  $item = Menu-Item $Name $Clock $DeadlineMs
+  $actual = $item.native.Text
+  $menuFile = $OutputFile -replace '-immediate\.png$', '-menu.png'
+  Capture-Desktop $menuFile
+  $freshItem = Menu-Item $actual $Clock $DeadlineMs
+  if ($freshItem.candidate.handle -ne $item.candidate.handle -or $freshItem.native.Index -ne $item.native.Index -or $freshItem.native.Id -ne $item.native.Id -or $freshItem.x -ne $item.x -or $freshItem.y -ne $item.y) {
+    Record-Event 'menu-target-changed' @{ name = $actual; before = $item; current = $freshItem }
+    throw 'The owned menu target changed after the desktop capture.'
+  }
+  if ($Clock.ElapsedMilliseconds -ge $DeadlineMs) { throw "Quick chat did not reach the $Name menu click" }
+  Record-Event 'menu-click' @{ name = $actual; x = $freshItem.x; y = $freshItem.y; file = [IO.Path]::GetFileName($menuFile) }
+  Send-Click $freshItem.x $freshItem.y $false
+  return [pscustomobject]@{
+    menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; iconX = $script:iconX; iconY = $script:iconY; gesture = $Gesture
+    events = @($script:events); menuCandidates = @($script:menuCandidates)
+  }
+}
+
 function Invoke-Control($Element) {
   $pattern = $Element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
   if ($pattern) { $pattern.Invoke(); return }
@@ -504,6 +524,24 @@ function Open-Tray {
   Capture-Desktop $OutputFile
   Record-Event 'immediate' @{ file = [IO.Path]::GetFileName($OutputFile); candidates = (Menu-Census) }
 }
+function Select-LoopbackAddress($Edits, [string]$ExpectedAddress) {
+  $expectedUri = if ($ExpectedAddress) { [Uri]$ExpectedAddress } else { $null }
+  $displayAddress = if ($expectedUri -and $expectedUri.Scheme -eq 'http' -and $expectedUri.Host -eq '127.0.0.1' -and $expectedUri.AbsolutePath -eq '/' -and -not $expectedUri.Query) {
+    "$($expectedUri.Host):$($expectedUri.Port)"
+  } else { '' }
+  $addressBarValues = @($Edits | Where-Object { $_.Current.AutomationId -ceq 'address and search bar' } | ForEach-Object {
+    $pattern = $_.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    if ($pattern) { $pattern.Current.Value }
+  })
+  $accepted = @($addressBarValues | ForEach-Object {
+    $value = $_
+    if ($ExpectedAddress -and ($value -ceq $ExpectedAddress -or $value -ceq $ExpectedAddress.TrimEnd('/'))) { $ExpectedAddress }
+    elseif ($displayAddress -and ($value -ceq $displayAddress -or $value -ceq ($displayAddress + '/'))) { $ExpectedAddress }
+  })
+  $candidates = @($addressBarValues | Where-Object { $_ -match '^(?:https?://)?(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/|$)' })
+  return [pscustomobject]@{ accepted = $accepted; candidates = $candidates }
+}
+
 function Quick-Window {
   $expected = if ($OwnerPid -gt 0) { @{ $OwnerPid = $true } } elseif ($Profile) { @{} } else { $null }
   $excluded = @{}
@@ -564,21 +602,10 @@ function Quick-Window {
       [Windows.Automation.TreeScope]::Descendants,
       [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
     )
-    $addressValues = @($edits | ForEach-Object {
-      $pattern = $_.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-      if ($pattern) { $pattern.Current.Value }
-    })
-    $expectedUri = if ($ExpectedAddress) { [Uri]$ExpectedAddress } else { $null }
-    $displayAddress = if ($expectedUri -and $expectedUri.Scheme -eq 'http' -and $expectedUri.Host -eq '127.0.0.1' -and $expectedUri.AbsolutePath -eq '/' -and -not $expectedUri.Query) {
-      "$($expectedUri.Host):$($expectedUri.Port)"
-    } else { '' }
-    $address = @($addressValues | ForEach-Object {
-      $value = $_
-      if ($ExpectedAddress -and ($value -ceq $ExpectedAddress -or $value -ceq $ExpectedAddress.TrimEnd('/'))) { $ExpectedAddress }
-      elseif ($displayAddress -and ($value -ceq $displayAddress -or $value -ceq ($displayAddress + '/'))) { $ExpectedAddress }
-    })
+    $selectedAddress = Select-LoopbackAddress $edits $ExpectedAddress
+    $address = @($selectedAddress.accepted)
     if ($address.Count -ne 1) {
-      $loopbackValues = @($addressValues | Where-Object { $_ -match '^(?:https?://)?(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/|$)' })
+      $loopbackValues = @($selectedAddress.candidates)
       $key = "$($native.ProcessId)|$($native.Text)|$($address.Count)|$($loopbackValues -join ',')"
       if ($script:lastBrowserProbeKey -ne $key) {
         $script:lastBrowserProbeKey = $key
@@ -604,6 +631,7 @@ function Quick-Window {
     width = [Math]::Round($bounds.Right - $bounds.Left)
     height = [Math]::Round($bounds.Bottom - $bounds.Top)
     address = if ($address.Count -eq 1) { $address[0] } else { '' }
+    addressSource = if ($address.Count -eq 1) { 'address and search bar' } else { '' }
   }
   Record-Event 'browser-window-measure' @{ result = $result }
   return $result
@@ -615,11 +643,22 @@ try {
       return [pscustomobject]@{ ready = $true; reason = ''; pid = 42; hwnd = [IntPtr]42; candidates = @() }
     }
     function Menu-Census {
-      if ($script:selftestDelay -gt 0) { Start-Sleep -Milliseconds $script:selftestDelay }
+      $script:selftestLookups++
+      if ($script:selftestLookups -gt 1 -and $script:selftestDelay -gt 0) { Start-Sleep -Milliseconds $script:selftestDelay }
       $bounds = [QuickChat917Native+Rect]::new()
       $bounds.Left = 10; $bounds.Top = 10; $bounds.Right = 110; $bounds.Bottom = 32
       $native = [pscustomobject]@{ Index = 0; Id = 1; Text = '快速对话'; Enabled = $true; Bounds = $bounds }
       return [pscustomobject]@{ handle = 99; pid = 42; className = '#32768'; visible = $true; owned = $true; items = @('快速对话'); nativeItems = @($native); nativeError = '' }
+    }
+    function Capture-Desktop([string]$Path) {}
+    function Send-Click([int]$X, [int]$Y, [bool]$Right) { $script:selftestClicks++ }
+    function New-Test-Edit([string]$Id, [string]$Value) {
+      $edit = [pscustomobject]@{ Current = [pscustomobject]@{ AutomationId = $Id; Value = $Value } }
+      $edit | Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value {
+        param($Pattern)
+        return [pscustomobject]@{ Current = [pscustomobject]@{ Value = $this.Current.Value } }
+      }
+      return $edit
     }
     $script:nativePid = 41
     $script:nativeWindow = [IntPtr]41
@@ -627,24 +666,38 @@ try {
     $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
     $script:identityChangedDuringMenu = $true
     $script:selftestDelay = 0
-    $before = Menu-Item '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 250
-    $beforeTargets = @($script:events | Where-Object { $_.kind -eq 'menu-target' }).Count
-    if (-not $before -or $beforeTargets -ne 1) { throw 'The pre-deadline control did not accept its valid target.' }
+    $script:selftestLookups = 0
+    $script:selftestClicks = 0
+    $before = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 250
+    if (-not $before -or $script:selftestClicks -ne 1) { throw 'The pre-deadline control did not click its valid target exactly once.' }
 
     $script:events.Clear()
     $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
     $script:identityChangedDuringMenu = $true
     $script:menuIdentityRebound = $false
     $script:selftestDelay = 400
+    $script:selftestLookups = 0
+    $script:selftestClicks = 0
     $late = $null
     $lateError = ''
-    try { $late = Menu-Item '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 250 }
+    try { $late = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 250 }
     catch { $lateError = $_.Exception.Message }
-    $afterTargets = @($script:events | Where-Object { $_.kind -eq 'menu-target' }).Count
-    if ($late -or $afterTargets -ne 0 -or $lateError -notmatch 'Quick chat did not reach') {
-      throw "The post-deadline control accepted a target or failed for another reason: $lateError"
+    if ($late -or $script:selftestClicks -ne 0 -or $lateError -notmatch 'Quick chat did not reach') {
+      throw "The post-deadline control clicked a target or failed for another reason: $lateError"
     }
-    [pscustomobject]@{ beforeDeadline = 'accepted'; afterDeadline = 'rejected'; afterTargetCount = $afterTargets } | ConvertTo-Json -Compress
+    $addressBar = New-Test-Edit 'address and search bar' '127.0.0.1:23403'
+    $body = New-Test-Edit 'document-body' 'http://127.0.0.1:23403/'
+    $root = Select-LoopbackAddress @($addressBar, $body) 'http://127.0.0.1:23403/'
+    if (@($root.accepted).Count -ne 1 -or $root.accepted[0] -cne 'http://127.0.0.1:23403/') {
+      throw 'The root address-bar control did not accept the expected navigation.'
+    }
+    $wrongPath = New-Test-Edit 'address and search bar' 'http://127.0.0.1:23403/wrong'
+    $wrong = Select-LoopbackAddress @($wrongPath, $body) 'http://127.0.0.1:23403/'
+    if (@($wrong.accepted).Count -ne 0) { throw 'A body edit spoofed the expected navigation.' }
+    [pscustomobject]@{
+      beforeDeadline = 'accepted'; afterDeadline = 'rejected'; afterClickCount = $script:selftestClicks
+      addressRoot = 'accepted'; addressWrongPath = 'rejected'
+    } | ConvertTo-Json -Compress
   } elseif ($Action -eq 'screenshot') {
     Capture-Desktop $OutputFile
   } elseif ($Action -eq 'census') {
@@ -667,21 +720,8 @@ try {
   } else {
     Open-Tray
     $name = if ($Action -eq 'open') { '快速对话' } else { '退出（停止服务）' }
-    $item = Menu-Item $name
-    $actual = $item.native.Text
-    $menuFile = $OutputFile -replace '-immediate\.png$', '-menu.png'
-    Capture-Desktop $menuFile
-    $freshItem = Menu-Item $actual
-    if ($freshItem.candidate.handle -ne $item.candidate.handle -or $freshItem.native.Index -ne $item.native.Index -or $freshItem.native.Id -ne $item.native.Id -or $freshItem.x -ne $item.x -or $freshItem.y -ne $item.y) {
-      Record-Event 'menu-target-changed' @{ name = $actual; before = $item; current = $freshItem }
-      throw 'The owned menu target changed after the desktop capture.'
-    }
-    Record-Event 'menu-click' @{ name = $actual; x = $freshItem.x; y = $freshItem.y; file = [IO.Path]::GetFileName($menuFile) }
-    Send-Click $freshItem.x $freshItem.y $false
-    [pscustomobject]@{
-      menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; iconX = $script:iconX; iconY = $script:iconY; gesture = $Gesture
-      events = @($script:events); menuCandidates = @($script:menuCandidates)
-    } | ConvertTo-Json -Depth 6 -Compress
+    $selection = Invoke-MenuSelection $name
+    $selection | ConvertTo-Json -Depth 6 -Compress
   }
 } finally {
   $lease.ReleaseMutex()

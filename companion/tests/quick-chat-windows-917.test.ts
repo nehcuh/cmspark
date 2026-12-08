@@ -306,7 +306,8 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       '-File', path.resolve('tests/fixtures/quick-chat-windows-driver.ps1'), '-Action', 'selftest',
     ], { timeout: 15_000, windowsHide: true })
     assert.deepEqual(JSON.parse(deadlineControl.stdout.trim()), {
-      beforeDeadline: 'accepted', afterDeadline: 'rejected', afterTargetCount: 0,
+      beforeDeadline: 'accepted', afterDeadline: 'rejected', afterClickCount: 0,
+      addressRoot: 'accepted', addressWrongPath: 'rejected',
     })
     console.log('MENU_DEADLINE_CONTROL_917', deadlineControl.stdout.trim())
     stage = 'CONFIG'
@@ -488,7 +489,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       menu: menu.menuItem,
       compact: { width: compact.width, height: compact.height, focus: 'text', draft: true },
       expanded: { width: expanded.width, height: expanded.height, focus: 'windowMode', draft: true, secondaryEscapeFocus: 'moreActions' },
-      fallback: { dispatch: 'rundll32', title: tab.title, address: tab.address, foreground: tab.foreground },
+      fallback: { dispatch: 'rundll32', title: tab.title, address: tab.address, addressSource: tab.addressSource, foreground: tab.foreground },
       sent: 0,
     }))
   } catch (error) {
