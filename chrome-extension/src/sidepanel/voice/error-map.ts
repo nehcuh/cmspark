@@ -81,6 +81,16 @@ export function mapSpeechError(code: string, opts?: MapSpeechErrorOpts): VoiceUs
       }
     case "aborted":
       return { severity: "silent", message: "" }
+    case "microphone-missing":
+      return {
+        severity: "error",
+        message: "所选麦克风不可用。已保留这项选择，没有改用其他麦克风。",
+      }
+    case "microphone-busy":
+      return {
+        severity: "error",
+        message: "无法捕获麦克风音频，请检查设备是否被占用",
+      }
     case "audio-capture":
       return {
         severity: "error",

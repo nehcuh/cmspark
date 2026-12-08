@@ -38,6 +38,7 @@ import {
   type VoiceDictationMode,
 } from "./detect"
 import { readStoredExternalPrivacyAck } from "./external-asr-ui"
+import { classifyMicrophoneOpenError } from "./microphone-device"
 
 export type LocalSttSend = (msg: Record<string, unknown>) => void
 
@@ -616,15 +617,9 @@ export function createLocalSttAdapter(
         return
       }
       handlers.onStart()
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (dead || aborted || gen !== loopGen) return
-      const code =
-        e?.code === "aborted"
-          ? "aborted"
-          : e?.name === "NotAllowedError" || e?.name === "PermissionDeniedError"
-            ? "not-allowed"
-            : "audio-capture"
-      handlers.onError(code)
+      handlers.onError(classifyMicrophoneOpenError(e))
       handlers.onEnd()
       reset()
     }
@@ -705,7 +700,7 @@ export function createLocalSttAdapter(
           pcmStream = handle
         } catch (e: any) {
           if (dead || gen !== loopGen) return
-          handlers.onError(e?.code === "aborted" ? "aborted" : "audio-capture")
+          handlers.onError(classifyMicrophoneOpenError(e))
           handlers.onEnd()
           reset()
           return
@@ -951,7 +946,7 @@ export function createLocalSttAdapter(
           })
         } catch (e: any) {
           if (dead || gen !== loopGen) return
-          handlers.onError(e?.code === "aborted" ? "aborted" : "audio-capture")
+          handlers.onError(classifyMicrophoneOpenError(e))
           handlers.onEnd()
           reset()
           return
@@ -1239,9 +1234,9 @@ export function createLocalSttAdapter(
           handlers.onEnd()
           reset()
         })
-        .catch((e: any) => {
+        .catch((e: unknown) => {
           if (aborted || dead || genAtStop !== loopGen) return
-          handlers.onError(e?.code === "aborted" ? "aborted" : "audio-capture")
+          handlers.onError(classifyMicrophoneOpenError(e))
           handlers.onEnd()
           reset()
         })

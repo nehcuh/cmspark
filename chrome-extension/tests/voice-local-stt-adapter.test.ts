@@ -385,3 +385,130 @@ for (const change of ["during recording", "during busy retry", "server rejected"
     assert.deepEqual(results, change === "no change" ? ["test"] : [])
   })
 }
+
+function wait(ms = 30) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+test("classic and external chat capture report a missing device once and do not open another", async () => {
+  const originalChrome = (globalThis as { chrome?: unknown }).chrome
+  let writes = 0
+  ;(globalThis as { chrome?: unknown }).chrome = {
+    storage: { local: { set: async () => { writes += 1 } } },
+  }
+  try {
+    for (const engineKind of [undefined, "external"] as const) {
+      const errors: string[] = []
+      let opens = 0
+      const adapter = createLocalSttAdapter(
+        {
+          onStart() {},
+          onResult() {},
+          onError(code) { errors.push(code) },
+          onEnd() {},
+        },
+        {
+          send() {},
+          onMessage: () => () => {},
+          modelId: "small",
+          ...(engineKind ? { engineKind, readExternalPrivacyAck: async () => true } : {}),
+          startCapture: async () => {
+            opens += 1
+            throw new DOMException("", "OverconstrainedError")
+          },
+        },
+      )
+      adapter.start({
+        sessionId: engineKind ?? "local",
+        modelId: "small",
+        ...(engineKind ? { externalTarget: { isCurrent: () => true } } : {}),
+      })
+      await wait()
+      adapter.destroy()
+      assert.deepEqual(errors, ["microphone-missing"])
+      assert.equal(opens, 1)
+    }
+    assert.equal(writes, 0)
+  } finally {
+    ;(globalThis as { chrome?: unknown }).chrome = originalChrome
+  }
+})
+
+test("streaming and continuous capture distinguish authorization from a missing device", async () => {
+  const streaming: string[] = []
+  let streamOpens = 0
+  const stream = createLocalSttAdapter(
+    {
+      onStart() {},
+      onResult() {},
+      onError(code) { streaming.push(code) },
+      onEnd() {},
+    },
+    {
+      send() {},
+      onMessage: () => () => {},
+      modelId: "small",
+      startPcmStreamCapture: async () => {
+        streamOpens += 1
+        throw new DOMException("", "NotAllowedError")
+      },
+    },
+  )
+  stream.start({ sessionId: "stream", modelId: "small", mode: "continuous", streamPartial: true, segmentMs: 200 })
+  await wait()
+  stream.destroy()
+  assert.deepEqual(streaming, ["not-allowed"])
+  assert.equal(streamOpens, 1)
+
+  const continuous: string[] = []
+  let segmentOpens = 0
+  const segments = createLocalSttAdapter(
+    {
+      onStart() {},
+      onResult() {},
+      onError(code) { continuous.push(code) },
+      onEnd() {},
+    },
+    {
+      send() {},
+      onMessage: () => () => {},
+      modelId: "small",
+      startCapture: async () => {
+        segmentOpens += 1
+        throw new DOMException("", "NotFoundError")
+      },
+    },
+  )
+  segments.start({ sessionId: "segments", modelId: "small", mode: "continuous", segmentMs: 200 })
+  await wait()
+  segments.destroy()
+  assert.deepEqual(continuous, ["microphone-missing"])
+  assert.equal(segmentOpens, 1)
+})
+
+test("a busy device while stopping classic capture stays an occupation error", async () => {
+  const errors: string[] = []
+  const adapter = createLocalSttAdapter(
+    {
+      onStart() {},
+      onResult() {},
+      onError(code) { errors.push(code) },
+      onEnd() {},
+    },
+    {
+      send() {},
+      onMessage: () => () => {},
+      modelId: "small",
+      startCapture: async () => ({
+        stop: async () => { throw new DOMException("", "NotReadableError") },
+        abort() {},
+      }),
+    },
+  )
+  adapter.start({ sessionId: "stop-busy", modelId: "small" })
+  await wait()
+  adapter.stop()
+  await wait()
+  assert.deepEqual(errors, ["microphone-busy"])
+  adapter.destroy()
+})

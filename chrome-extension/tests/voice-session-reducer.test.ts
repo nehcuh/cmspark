@@ -314,6 +314,22 @@ test("D1b REFINE_FAIL stale gen ignored", () => {
   assert.equal(s.phase, "refining")
 })
 
+test("a missing microphone banner says the selection is unavailable and survives ENGINE_END", () => {
+  let s = initialVoiceSession(true)
+  s = reduceVoiceSession(s, {
+    type: "USER_TOGGLE_START",
+    sessionId: "s1",
+    baseText: "",
+  })
+  s = reduceVoiceSession(s, { type: "ENGINE_ERROR", code: "microphone-missing" })
+  assert.equal(s.phase, "error")
+  assert.match(s.banner || "", /所选麦克风不可用/)
+  assert.equal((s.banner || "").includes("占用"), false)
+  s = reduceVoiceSession(s, { type: "ENGINE_END" })
+  assert.match(s.banner || "", /所选麦克风不可用/)
+  assert.equal((s.banner || "").includes("未识别"), false)
+})
+
 test("not-allowed → error banner survives ENGINE_END (real Web Speech order)", () => {
   let s = initialVoiceSession(true)
   s = reduceVoiceSession(s, {
