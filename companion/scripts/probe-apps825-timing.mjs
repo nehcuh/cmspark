@@ -224,8 +224,10 @@ async function loadedGroup(label, timeoutMs, parallel) {
   }))
   report(label, runs)
 }
-await loadedGroup('loaded-prefix-15000', 15_000, 4)
-await loadedGroup('loaded-postfix-60000', 60_000, 4)
+await loadedGroup('loaded-prefix-15000-p8', 15_000, 8)
+await loadedGroup('loaded-postfix-60000-p8', 60_000, 8)
+await loadedGroup('loaded-prefix-15000-p12', 15_000, 12)
+await loadedGroup('loaded-postfix-60000-p12', 60_000, 12)
 
 // (5) the real compiled test through the real runner (sets CMSPARK_TEST_RUN_DIR)
 const testFile = path.join(companion, '.test-dist', 'tests', 'activity-apps-825.test.js')
