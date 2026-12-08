@@ -122,6 +122,7 @@ $script:events = [Collections.Generic.List[object]]::new()
 $script:lastIdentityKey = ''
 $script:identityChangedAt = [DateTime]::MinValue
 $script:identityChangedDuringMenu = $false
+$script:menuIdentityRebound = $false
 $script:lastAfterClickIdentity = ''
 $script:lastMenuJson = ''
 $script:lastIconProbeKey = ''
@@ -379,8 +380,16 @@ function Menu-Item([string]$Name) {
   try {
     $found = Poll {
       if ($script:identityChangedDuringMenu) {
-        Record-Event 'menu-inconclusive' @{ reason = 'TRAY_REBUILT_DURING_MENU'; candidates = $script:menuCandidates }
-        throw 'TRAY_REBUILT_DURING_MENU'
+        if ($script:menuIdentityRebound) {
+          Record-Event 'menu-inconclusive' @{ reason = 'TRAY_REBUILT_DURING_MENU'; candidates = $script:menuCandidates }
+          throw 'TRAY_REBUILT_DURING_MENU'
+        }
+        $script:menuIdentityRebound = $true
+        $stable = Wait-StableIdentity
+        Record-Event 'identity-rebound' @{ stable = $stable }
+        $script:nativePid = $stable.pid
+        $script:nativeWindow = $stable.hwnd
+        $script:identityChangedDuringMenu = $false
       }
       foreach ($candidate in (Menu-Census)) {
         if ($candidate.className -cne '#32768' -or -not $candidate.owned -or -not $candidate.visible) { continue }
@@ -403,7 +412,9 @@ function Menu-Item([string]$Name) {
     return $found
   } catch {
     Record-Event 'menu-timeout' @{ name = $Name; candidates = $script:menuCandidates }
-    throw "Native menu lookup failed for $Name; iconRect=$script:iconRectText; $($_.Exception.Message)"
+    $reason = $_.Exception.Message
+    if ($script:menuIdentityRebound -and $reason -notmatch 'TRAY_REBUILT_DURING_MENU') { $reason += '; TRAY_REBUILT_DURING_MENU' }
+    throw "Native menu lookup failed for $Name; iconRect=$script:iconRectText; $reason"
   }
 }
 function Invoke-Control($Element) {
