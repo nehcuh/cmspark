@@ -399,7 +399,9 @@ function Menu-Item([string]$Name, $Clock = $null, [int]$DeadlineMs = 15000) {
         $script:nativeWindow = $stable.hwnd
         $script:identityChangedDuringMenu = $false
       }
-      foreach ($candidate in (Menu-Census)) {
+      $census = @(Menu-Census)
+      if ($script:identityChangedDuringMenu) { return $false }
+      foreach ($candidate in $census) {
         if ($candidate.className -cne '#32768' -or -not $candidate.owned -or -not $candidate.visible) { continue }
         $matches = @($candidate.nativeItems | Where-Object { $_.Enabled -and $_.Text -ceq $Name })
         if ($matches.Count -ne 1) { continue }
