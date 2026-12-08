@@ -11,14 +11,17 @@ Microsoft.PowerShell.Utility\Add-Type -AssemblyName System.Xaml
 $refs = @([System.Windows.Window].Assembly.Location, [System.Windows.Media.Brushes].Assembly.Location, [System.Windows.Threading.Dispatcher].Assembly.Location, [System.Xaml.XamlReader].Assembly.Location, [System.IO.FileSystemWatcher].Assembly.Location)
 Microsoft.PowerShell.Utility\Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using System.Windows.Interop;
 public static class ObservationFixture723 {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
   [DllImport("user32.dll", EntryPoint="GetWindowLongW")] static extern int GetWindowLong(IntPtr hwnd, int index);
@@ -26,6 +29,46 @@ public static class ObservationFixture723 {
   [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll", SetLastError=true)] static extern IntPtr GetWindow(IntPtr h, uint command);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
+  const uint GW_HWNDPREV = 3; // the window above in Z order
+  const int DWMWA_CLOAKED = 14;
+  const int MAX_OCCLUDERS = 6;
+  static RECT RectOf(IntPtr h) { RECT r; if(!GetWindowRect(h, out r)) throw new InvalidOperationException("D2_723_RECT_QUERY_FAILED"); return r; }
+  static bool Valid(RECT r) { return r.Right > r.Left && r.Bottom > r.Top; }
+  static bool Intersects(RECT a, RECT b) { return a.Left < b.Right && b.Left < a.Right && a.Top < b.Bottom && b.Top < a.Bottom; }
+  static string RectJson(RECT r) { return "{\"x\":"+r.Left+",\"y\":"+r.Top+",\"width\":"+(r.Right-r.Left)+",\"height\":"+(r.Bottom-r.Top)+"}"; }
+  // Independent Z-order query: every visible, uncloked window above the target
+  // whose physical rect intersects it. Only hwnd/rect/owned are published.
+  static string OccludersJson(IntPtr target, uint self, out bool truncated) {
+    truncated=false; int count=0;
+    var sb=new StringBuilder(); var seen=new List<IntPtr>(); seen.Add(target);
+    RECT tr=RectOf(target);
+    IntPtr h=GetWindow(target, GW_HWNDPREV);
+    for (int steps=0; h!=IntPtr.Zero; steps++) {
+      if (steps > 4096) throw new InvalidOperationException("D2_723_ZORDER_TRAVERSAL_RUNAWAY");
+      if (seen.Contains(h)) { h=GetWindow(h, GW_HWNDPREV); continue; }
+      seen.Add(h);
+      if (IsWindowVisible(h)) {
+        int cloaked=0;
+        if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, 4)!=0) throw new InvalidOperationException("D2_723_CLOAK_QUERY_FAILED");
+        if (cloaked==0) {
+          uint pid=0; uint tid=GetWindowThreadProcessId(h, out pid);
+          if (tid==0 || pid==0) throw new InvalidOperationException("D2_723_PID_QUERY_FAILED");
+          RECT r=RectOf(h);
+          if (Valid(r) && Intersects(r, tr)) {
+            if (count==MAX_OCCLUDERS) { truncated=true; break; }
+            if (count>0) sb.Append(',');
+            sb.Append("{\"hwnd\":").Append(h.ToInt64()).Append(",\"rect\":").Append(RectJson(r)).Append(",\"owned\":").Append(pid==self?"true":"false").Append('}');
+            count++;
+          }
+        }
+      }
+      h=GetWindow(h, GW_HWNDPREV);
+    }
+    return sb.ToString();
+  }
   // Fixed fictional markers only: the target and the owned overlay never render
   // real content, and no title/ pixel ever leaves this fixture.
   static Window Pattern(bool overlay, string mode) {
@@ -49,7 +92,11 @@ public static class ObservationFixture723 {
     uint pid; uint self=(uint)System.Diagnostics.Process.GetCurrentProcess().Id;
     if(!IsWindow(h) || GetWindowThreadProcessId(h,out pid)==0 || pid!=self ||
       (o!=IntPtr.Zero && (!IsWindow(o) || !IsWindowVisible(o) || GetWindowThreadProcessId(o,out pid)==0 || pid!=self))) throw new InvalidOperationException("D2_723_OWNED_WINDOW_REQUIRED");
-    string json="{\"hwnd\":"+h.ToInt64()+",\"other\":"+o.ToInt64()+",\"foreground\":"+GetForegroundWindow().ToInt64()+",\"minimized\":"+(IsIconic(h)?"true":"false")+",\"desktop51\":true}";
+    if(o==IntPtr.Zero) throw new InvalidOperationException("D2_723_OWNED_WINDOW_REQUIRED");
+    RECT tr=RectOf(h), or=RectOf(o);
+    if(!Valid(tr) || !Valid(or)) throw new InvalidOperationException("D2_723_RECT_INVALID");
+    bool truncated; string occluders=OccludersJson(h, self, out truncated);
+    string json="{\"hwnd\":"+h.ToInt64()+",\"other\":"+o.ToInt64()+",\"foreground\":"+GetForegroundWindow().ToInt64()+",\"minimized\":"+(IsIconic(h)?"true":"false")+",\"desktop51\":true,\"targetRect\":"+RectJson(tr)+",\"otherRect\":"+RectJson(or)+",\"occluders\":["+occluders+"],\"occludersTruncated\":"+(truncated?"true":"false")+"}";
     using(var s=new FileStream(file+".pending",FileMode.CreateNew,FileAccess.Write,FileShare.None))
     using(var writer=new StreamWriter(s,new System.Text.UTF8Encoding(false))) writer.Write(json);
     File.Move(file+".pending",file);
