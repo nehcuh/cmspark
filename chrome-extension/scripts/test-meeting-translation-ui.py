@@ -58,7 +58,8 @@ def verify():
                         errors = []
                         page.on("pageerror", lambda error: errors.append(str(error)))
                         page.goto(host)
-                        page.get_by_label("原文", exact=True).fill("人工输入")
+                        manual = "月亮果园\n夜航渡船"
+                        page.get_by_label("原文", exact=True).fill(manual)
                         def preview():
                             page.get_by_role("button", name="核对翻译接收方").click()
                             page.get_by_text(endpoint, exact=False).wait_for()
@@ -68,7 +69,8 @@ def verify():
                         assert TextModel.calls == []
                         preview()
                         page.get_by_role("button", name="确认发送并翻译").click()
-                        page.get_by_text("Translation 人工输入", exact=True).wait_for()
+                        result = page.get_by_role("region", name="译文", exact=True).locator("div")
+                        assert result.inner_text() == "Translation " + manual
                         meeting = rpc({"type": "meeting.create", "title": "Translation fixture"})["meeting"]["id"]
                         def add(segment, text):
                             return rpc({"type": "meeting.append_transcript", "id": meeting, "source": "stt", "segment_id": segment, "text": text})
@@ -87,7 +89,7 @@ def verify():
                         page.get_by_text("停止后", exact=True).wait_for()
                         page.reload()
                         page.get_by_text("Translation 第二句", exact=True).wait_for()
-                        assert TextModel.calls == ["人工输入", "第一句", "第二句"]
+                        assert TextModel.calls == [manual, "第一句", "第二句"]
                         assert not errors, errors
                         browser.close()
                         print("PASS: manual decline/confirm; final segments only; cancellation; saved translations after reload")

@@ -59,6 +59,32 @@ test('table positions include empty cells and unresolved fragments, malformed ou
   assert.equal(parseTranslation(doc([], 'unknown'), 'layout', 'English', '简体中文').status, 'unreadable')
 })
 
+test('text paragraphs must cover the source lines in order, with all original separators and anchors', () => {
+  const first = paragraph([{s:'Lanterns', lang:'English', t:'灯笼'}])
+  const last = paragraph([{s:'Bells', lang:'English', t:'铃铛'}])
+  const read = (text: string, blocks: unknown[]) => parseTranslation(doc(blocks), 'text', 'auto', '简体中文', text)
+  for (const gap of ['\n', '\r\n', '\n\n', '\n \t\n\n']) {
+    const input = 'Lanterns' + gap + 'Bells'
+    const result = read(input, [first, last])
+    assert.deepEqual(result.source_blocks, [paragraph(input)])
+    assert.deepEqual(result.blocks, [paragraph('灯笼' + gap + '铃铛')])
+  }
+  assert.deepEqual(read('Lanterns\n\nBells', [first, paragraph([]), last]).blocks, [paragraph('灯笼\n\n铃铛')])
+  assert.deepEqual(read('\nLanterns\n\n', [first]).blocks, [paragraph('\n灯笼\n\n')])
+  const mixed = parseTranslation(doc([first, paragraph([{s:'青塔',lang:'简体中文'}])], 'English'),
+    'text', 'auto', '简体中文', 'Lanterns\n青塔')
+  assert.deepEqual(mixed.source_blocks, [paragraph('Lanterns\n青塔')])
+  assert.equal(mixed.status, 'mixed')
+  assert.deepEqual(mixed.blocks, [])
+  for (const blocks of [[first], [last, first], [first, last, last], [first, paragraph([{s:'Bell', lang:'English', t:'铃'}])]]) {
+    assert.throws(() => read('Lanterns\nBells', blocks), /完整/)
+  }
+  assert.throws(() => read('Lanterns Bells', [first, last]), /完整/)
+  // The entire fenced literal is protected, including when its contents span several model paragraphs.
+  const fence = paragraph([{s:'```', lang:'neutral'}])
+  assert.throws(() => read('```\nLanterns\n```', [fence, first, fence]), /完整/)
+})
+
 test('auto layout preserves the cell boundaries and protected text of both single-run table encodings', () => {
   const ready = { s:'Ready', lang:'English', t:'就绪' }
   const time = { s:'08:30 UTC', lang:'neutral' }
@@ -71,6 +97,30 @@ test('auto layout preserves the cell boundaries and protected text of both singl
   assert.throws(() => render([ready, '08:30 UTC']))
   assert.throws(() => parseTranslation(doc([paragraph(ready)]), 'layout', 'auto', '简体中文'))
   assert.throws(() => parseTranslation(doc([{type:'heading',level:0,text:[ready]}]), 'layout', 'auto', '简体中文'))
+})
+
+test('text runs spanning hard breaks keep every line, language boundary and protected literal', () => {
+  const read = (s: string, t: string) => parseTranslation(doc([paragraph([{s, t, lang:'English'}])]),
+    'text', 'English', '简体中文', s)
+  for (const gap of ['\n', '\r\n', '\n\n', '\n \t\n']) {
+    const s = 'Open X-72' + gap + 'Close K-14', t = '打开 X-72' + gap + '关闭 K-14'
+    assert.deepEqual(read(s, t).blocks, [paragraph(t)])
+    const echoed = [{s:'Open X-72', t:'打开 X-72', lang:'English'}, {s:gap,t:gap,lang:'neutral'},
+      {s:'Close K-14',t:'关闭 K-14',lang:'English'}]
+    assert.deepEqual(parseTranslation(doc([paragraph(echoed)]),'text','auto','简体中文',s).blocks,[paragraph(t)])
+  }
+  for (const t of ['打开 X-72', '打开 X-72\n', '打开 X-72\nK-14', '打开 X-72\n关闭 K-15',
+    '打开\n关闭 X-72 K-14', '打开 X-72\n\n关闭 K-14']) {
+    assert.throws(() => read('Open X-72\nClose K-14', t), /完整/)
+  }
+  assert.throws(() => read('Open\n\nClose', '打开\n关闭'), /完整/)
+  assert.throws(() => read('Open\n保留', '打开\n改写'), /完整/)
+  const newline = (s: string, t: string, lang: string) => parseTranslation(doc([paragraph([
+    {s:'Open',t:'打开',lang:'English'}, {s,t,lang}, {s:'Close',t:'关闭',lang:'English'},
+  ])]), 'text','English','简体中文','Open' + s + 'Close')
+  for (const [s,t,lang] of [['\n',' ','neutral'], ['\n','\n\n','neutral'], ['\n','\n','English']]) {
+    assert.throws(() => newline(s,t,lang), /完整/)
+  }
 })
 
 test('manual source selection preserves original boundary punctuation in both directions', () => {
