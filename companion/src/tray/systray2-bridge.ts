@@ -293,7 +293,7 @@ export class SysTray2Adapter implements UnifiedTray {
     // On Windows Node 22's uv_uptime reads GetTickCount64, the clock used by GetLastInputInfo.
     const selectionTick = Math.round(os.uptime() * 1000)
     let used = false
-    return (browserPid, executable) => {
+    return (browserPid, executable, startupTitle) => {
       if (used || this.systray !== instance || tray.exitCode !== null || tray.signalCode !== null) return
       used = true
       const unavailable = () => console.warn("[systray2] Quick-chat foreground handoff unavailable")
@@ -301,6 +301,7 @@ export class SysTray2Adapter implements UnifiedTray {
         execFile(resolvePowerShellExe(), [
           "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", resolveWinScript("quick-chat-foreground.ps1"),
           String(trayPid), String(browserPid), executable, String(selectionTick), String(Date.now()),
+          ...(startupTitle ? [startupTitle] : []),
         ], { windowsHide: true, timeout: 10_000 }, error => { if (error) unavailable() })
       } catch {
         unavailable()
