@@ -7,6 +7,14 @@ import { parseMiniInvocation, isMiniCapture, type MiniAction, type MiniTiming } 
 
 type Action = MiniAction | "chat"
 
+const LAYER_LIMITATION = "Wayland 浮球恢复时可能抢走截图窗口焦点"
+
+/** The one stderr line the tray should show while the orb is still running. */
+export function linuxMiniLimitation(text: string): string | null {
+  const line = text.split(/\r?\n/).map(item => item.trim()).find(item => item.includes(LAYER_LIMITATION))
+  return line || null
+}
+
 export function linuxMiniScript(name: "linux-mini-orb.py" | "linux-mini-region.py"): string {
   const root = getAppRoot()
   return [join(__dirname, name), join(root, name), join(root, "src", "mini", name)]
@@ -64,9 +72,17 @@ export class LinuxMiniHost {
     this.child = child
     this.exited = new Promise(resolve => child.once("close", () => resolve()))
     let detail = ""
+    let notedLimitation = false
     child.stdin.on("error", () => { /* The close handler reports launch and pipe failures. */ })
     child.on("error", error => { detail = error.message })
-    child.stderr.on("data", data => { detail = (detail + data.toString()).slice(-700) })
+    child.stderr.on("data", data => {
+      detail = (detail + data.toString()).slice(-700)
+      if (notedLimitation) return
+      const line = linuxMiniLimitation(detail)
+      if (!line) return
+      notedLimitation = true
+      console.warn("[mini] " + line)
+    })
     const lines = createInterface({ input: child.stdout })
     lines.on("line", line => {
       if (child !== this.child || !this.wanted) return
