@@ -79,6 +79,9 @@ $script:iconRectText = ''
 $script:menuCandidates = @()
 $script:events = [Collections.Generic.List[object]]::new()
 $script:lastIdentityKey = ''
+$script:identityChangedAt = [DateTime]::MinValue
+$script:identityChangedDuringMenu = $false
+$script:lastAfterClickIdentity = ''
 $script:lastMenuJson = ''
 
 function Record-Event([string]$Kind, [hashtable]$Fields = @{}) {
@@ -139,37 +142,55 @@ function Click-At($Element, [bool]$Right) {
 }
 function Native-Identity {
   $native = @(Get-CimInstance Win32_Process -Filter "Name='tray_windows_release.exe'" | Where-Object { $_.ParentProcessId -eq $TrayPid })
-  if ($native.Count -ne 1) { return [pscustomobject]@{ ready = $false; reason = "native-process-count=$($native.Count)"; pid = 0; hwnd = [IntPtr]::Zero } }
+  $candidates = @($native | ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; parentPid = $_.ParentProcessId } })
+  if ($native.Count -ne 1) { return [pscustomobject]@{ ready = $false; reason = "native-process-count=$($native.Count)"; pid = 0; hwnd = [IntPtr]::Zero; candidates = $candidates } }
   $nativeProcessId = [int]$native[0].ProcessId
   $windows = @([QuickChat917Native]::OwnedTrayWindows([uint32]$nativeProcessId))
-  if ($windows.Count -ne 1) { return [pscustomobject]@{ ready = $false; reason = "systray-window-count=$($windows.Count)"; pid = $nativeProcessId; hwnd = [IntPtr]::Zero } }
-  return [pscustomobject]@{ ready = $true; reason = ''; pid = $nativeProcessId; hwnd = $windows[0] }
+  if ($windows.Count -ne 1) { return [pscustomobject]@{ ready = $false; reason = "systray-window-count=$($windows.Count)"; pid = $nativeProcessId; hwnd = [IntPtr]::Zero; candidates = $candidates } }
+  return [pscustomobject]@{ ready = $true; reason = ''; pid = $nativeProcessId; hwnd = $windows[0]; candidates = $candidates }
 }
 function Wait-StableIdentity {
-  $since = [DateTime]::MinValue
   return Poll {
     $identity = Native-Identity
-    if (-not $identity.ready) {
-      $since = [DateTime]::MinValue
-      if ($script:lastIdentityKey -ne $identity.reason) { Record-Event 'identity-unstable' @{ reason = $identity.reason }
-        $script:lastIdentityKey = $identity.reason }
-      return $false
-    }
-    $key = "$($identity.pid):$($identity.hwnd.ToInt64())"
+    $key = if ($identity.ready) { "$($identity.pid):$($identity.hwnd.ToInt64())" } else { $identity.reason }
     if ($script:lastIdentityKey -ne $key) {
       $script:lastIdentityKey = $key
-      $since = [DateTime]::UtcNow
-      Record-Event 'identity' @{ nativePid = $identity.pid; nativeHwnd = $identity.hwnd.ToInt64() }
+      $script:identityChangedAt = [DateTime]::UtcNow
+      Record-Event 'identity' @{ nativePid = $identity.pid; nativeHwnd = $identity.hwnd.ToInt64(); reason = $identity.reason; nativeCandidates = $identity.candidates }
     }
-    if (([DateTime]::UtcNow - $since).TotalSeconds -lt 2) { return $false }
+    $seconds = ([DateTime]::UtcNow - $script:identityChangedAt).TotalSeconds
+    if (-not $identity.ready -or $seconds -lt 2) { return $false }
     $script:nativePid = $identity.pid
     $script:nativeWindow = $identity.hwnd
-    Record-Event 'identity-stable' @{ seconds = 2 }
+    Record-Event 'identity-stable' @{ seconds = [Math]::Round($seconds, 3) }
     return $identity
   } 'a stable tray identity for two seconds'
 }
+function Tooltip-Proof {
+  $children = [Windows.Automation.AutomationElement]::RootElement.FindAll(
+    [Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition
+  )
+  $result = @()
+  foreach ($child in $children) {
+    $name = $child.Current.Name
+    if (-not $name.StartsWith('CMspark') -and $name -cne 'Show Hidden Icons') { continue }
+    if ($child.Current.ControlType -ne [Windows.Automation.ControlType]::ToolTip -and $child.Current.ClassName -cne 'tooltips_class32') { continue }
+    $process = Get-Process -Id $child.Current.ProcessId -ErrorAction SilentlyContinue
+    if (-not $process -or $process.ProcessName -cne 'explorer') { continue }
+    if ($child.Current.IsOffscreen -or $child.Current.BoundingRectangle.IsEmpty) { continue }
+    $result += [pscustomobject]@{ text = $name; bounds = $child.Current.BoundingRectangle.ToString() }
+  }
+  return $result
+}
+function Icon-Result([bool]$Visible, [bool]$NeedsOverflow, [string]$Reason, [string]$Rect = '', [int]$X = 0, [int]$Y = 0, [int]$HitPid = 0, [string]$HitClass = '', [string]$HitName = '', [array]$Tooltips = @()) {
+  $script:lastIconProbe = [pscustomobject]@{
+    visible = $Visible; needsOverflow = $NeedsOverflow; reason = $Reason; rect = $Rect; x = $X; y = $Y
+    hitPid = $HitPid; hitClass = $HitClass; hitName = $HitName; tooltips = $Tooltips
+  }
+  return $script:lastIconProbe
+}
 function Icon-Probe($Identity) {
-  if (-not $Identity.ready) { return [pscustomobject]@{ visible = $false; reason = $Identity.reason; rect = ''; hitPid = 0; hitClass = ''; hitName = '' } }
+  if (-not $Identity.ready) { return Icon-Result $false $false $Identity.reason }
   $identifier = [QuickChat917Native+IconIdentifier]::new()
   $identifier.Size = [Runtime.InteropServices.Marshal]::SizeOf([type][QuickChat917Native+IconIdentifier])
   $identifier.Window = $Identity.hwnd
@@ -177,10 +198,11 @@ function Icon-Probe($Identity) {
   $identifier.Guid = [Guid]::Empty
   $rect = [QuickChat917Native+Rect]::new()
   $result = [QuickChat917Native]::Shell_NotifyIconGetRect([ref]$identifier, [ref]$rect)
-  if ($result -ne 0) { return [pscustomobject]@{ visible = $false; reason = ('0x{0:X8}' -f $result); rect = ''; hitPid = 0; hitClass = ''; hitName = '' } }
-  if ($rect.Right -le $rect.Left -or $rect.Bottom -le $rect.Top) { return [pscustomobject]@{ visible = $false; reason = 'empty-rect'; rect = ''; hitPid = 0; hitClass = ''; hitName = '' } }
+  if ($result -ne 0) { return Icon-Result $false $true ('0x{0:X8}' -f $result) }
+  if ($rect.Right -le $rect.Left -or $rect.Bottom -le $rect.Top) { return Icon-Result $false $false 'empty-rect' }
   $x = [int](($rect.Left + $rect.Right) / 2)
   $y = [int](($rect.Top + $rect.Bottom) / 2)
+  if (-not [QuickChat917Native]::SetCursorPos($x, $y)) { return Icon-Result $false $false 'cursor-position-refused' }
   $hit = [QuickChat917Native]::HitRoot($x, $y)
   $hitPid = if ($hit -eq [IntPtr]::Zero) { 0 } else { [QuickChat917Native]::OwnerPid($hit) }
   $class = if ($hit -eq [IntPtr]::Zero) { '' } else { [QuickChat917Native]::ClassOf($hit) }
@@ -194,14 +216,27 @@ function Icon-Probe($Identity) {
       $offscreen = $element.Current.IsOffscreen
     } catch { $name = '' }
   }
-  $visible = $hit -ne [IntPtr]::Zero -and [QuickChat917Native]::IsWindowVisible($hit) -and -not $offscreen -and $process -and $process.ProcessName -ceq 'explorer'
-  return [pscustomobject]@{
-    visible = [bool]$visible; reason = if ($visible) { '' } else { 'icon-not-under-explorer-hit' }
-    rect = "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)"; x = $x; y = $y
-    hitPid = $hitPid; hitClass = $class; hitName = $name
+  $hitVisible = $hit -ne [IntPtr]::Zero -and [QuickChat917Native]::IsWindowVisible($hit) -and -not $offscreen -and $process -and $process.ProcessName -ceq 'explorer'
+  if (-not $hitVisible) { return Icon-Result $false $false 'icon-not-under-explorer-hit' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name }
+  $tooltips = @(Tooltip-Proof)
+  $cmSpark = @($tooltips | Where-Object { $_.text.StartsWith('CMspark') })
+  if ($cmSpark.Count -eq 1) {
+    return Icon-Result $true $false '' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name $tooltips
   }
+  $overflow = @($tooltips | Where-Object { $_.text -ceq 'Show Hidden Icons' })
+  return Icon-Result $false ($overflow.Count -eq 1) 'tooltip-not-visible' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name $tooltips
 }
 function Menu-Census {
+  $current = Native-Identity
+  if ($script:nativePid -gt 0) {
+    $changed = -not $current.ready -or $current.pid -ne $script:nativePid -or $current.hwnd -ne $script:nativeWindow
+    $key = if ($current.ready) { "$($current.pid):$($current.hwnd.ToInt64())" } else { $current.reason }
+    if ($changed -and $script:lastAfterClickIdentity -ne $key) {
+      $script:lastAfterClickIdentity = $key
+      $script:identityChangedDuringMenu = $true
+      Record-Event 'identity-after-click' @{ current = $current; clickedPid = $script:nativePid; clickedHwnd = $script:nativeWindow.ToInt64() }
+    }
+  }
   $rows = @([QuickChat917Native]::WindowCensus('#32768')) + @([QuickChat917Native]::WindowCensus('SystrayClass'))
   $result = @()
   foreach ($row in $rows) {
@@ -230,6 +265,10 @@ function Menu-Census {
 function Menu-Item([string]$Name) {
   try {
     $found = Poll {
+      if ($script:identityChangedDuringMenu) {
+        Record-Event 'menu-inconclusive' @{ reason = 'TRAY_REBUILT_DURING_MENU'; candidates = $script:menuCandidates }
+        throw 'TRAY_REBUILT_DURING_MENU'
+      }
       foreach ($candidate in (Menu-Census)) {
         if ($candidate.className -cne '#32768' -or -not $candidate.owned -or -not $candidate.visible) { continue }
         $matches = @($candidate.items | Where-Object { $_ -ceq $Name })
@@ -263,7 +302,11 @@ function Invoke-Control($Element) {
 function Open-Tray {
   if ($TrayPid -le 0) { throw 'The owned tray process ID is required.' }
   $null = Wait-StableIdentity
-  $probe = Icon-Probe (Native-Identity)
+  $probe = Poll {
+    $candidate = Icon-Probe (Native-Identity)
+    if ($candidate.visible -or $candidate.needsOverflow) { return $candidate }
+    return $false
+  } 'a visible owned icon or a closed overflow button'
   Record-Event 'icon-probe' @{ probe = $probe }
   if (-not $probe.visible) {
     $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
@@ -283,9 +326,12 @@ function Open-Tray {
     } 'a visible owned notification icon'
   }
   $stable = Wait-StableIdentity
-  $probe = Icon-Probe $stable
-  if (-not $probe.visible) { Record-Event 'icon-not-visible' @{ probe = $probe }
-    throw 'The owned icon is not visible after tray stabilization.' }
+  $probe = Poll {
+    $candidate = Icon-Probe $stable
+    if ($candidate.visible) { return $candidate }
+    return $false
+  } 'a visible owned icon after tray stabilization'
+  Record-Event 'icon-stable' @{ probe = $probe }
   $before = Native-Identity
   if (-not $before.ready -or $before.pid -ne $stable.pid -or $before.hwnd -ne $stable.hwnd) {
     Record-Event 'identity-changed-before-click' @{ before = $before; stable = $stable }
