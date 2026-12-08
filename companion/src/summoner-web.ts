@@ -370,6 +370,7 @@ export type OpenLoopbackPageDeps = {
   platform?: NodeJS.Platform
   browserPath?: string | null
   userDataDir?: string
+  onQuickChatWindowSpawned?: (browserPid: number, executable: string) => void
   spawn?: (
     command: string,
     args: string[],
@@ -668,6 +669,7 @@ export async function openLoopbackPage(url: string, deps: OpenLoopbackPageDeps =
   child.unref()
   overlayShellPid = plan.kind === "app-window" && typeof child.pid === "number" && child.pid > 0 ? child.pid : 0
   overlayShellPlatform = platform
+  if (platform === "win32" && overlayShellPid) deps.onQuickChatWindowSpawned?.(overlayShellPid, plan.command)
   return true
 }
 

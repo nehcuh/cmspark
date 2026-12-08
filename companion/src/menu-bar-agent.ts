@@ -1880,7 +1880,7 @@ function reportOverlayShellUnavailable(): void {
   })
 }
 
-async function openSummonerWebShell(threadId: string, view?: "meeting"): Promise<void> {
+async function openSummonerWebShell(threadId: string, view?: "meeting", onQuickChatWindowSpawned?: TrayMenuAction["onQuickChatWindowSpawned"]): Promise<void> {
   const client = summonerClient
   if (!client) {
     safeNotify({ title: "CMspark 快速对话", message: "请先从托盘启动 Companion，再打开快速对话", timeout: 5 })
@@ -1939,7 +1939,7 @@ async function openSummonerWebShell(threadId: string, view?: "meeting"): Promise
       url = url + join + "thread=" + encodeURIComponent(threadId)
     }
     if (view === "meeting") url += "#meeting"
-    const opened = await openLoopbackPage(url)
+    const opened = await openLoopbackPage(url, { onQuickChatWindowSpawned })
     if (!opened) {
       safeNotify({
         title: "CMspark 快速对话",
@@ -1986,7 +1986,7 @@ async function handleAction(action: TrayMenuAction): Promise<void> {
       await openSettingsUI()
       break
     case "summoner":
-      await openSummonerWebShell("")
+      await openSummonerWebShell("", undefined, action.onQuickChatWindowSpawned)
       break
     case "summoner-toggle":
     case "desktop":

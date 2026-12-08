@@ -30,6 +30,8 @@ export type TrayActionType =
 export interface TrayMenuAction {
   type: TrayActionType
   payload?: Record<string, any>
+  /** Present only on a Windows quick-chat menu selection, for the browser this selection starts. */
+  onQuickChatWindowSpawned?: (browserPid: number, executable: string) => void
 }
 
 export interface QuickActionItem {
