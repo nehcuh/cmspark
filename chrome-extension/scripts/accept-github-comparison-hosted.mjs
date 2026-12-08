@@ -84,6 +84,13 @@ function acceptanceOperationProjection464(runtime) {
     return d&&Object.hasOwn(d,'value')&&typeof d.value==='string'&&ACCEPTANCE_OPERATIONS.has(d.value)?d.value:undefined
   } catch { return undefined }
 }
+const CLEANUP_ERRORS = new Set(['FORWARD_REJECT','ESBUILD_STOP','BUILD_SETTLE','BUILD_UNSETTLED','SOCKET_TERMINATE','SERVER_CLOSE','CLIENT_ABORT','CHILD_CLOSE','DIRECTORY_REMOVE','DEADLINE'])
+function cleanupErrorProjection464(runtime) {
+  try {
+    const d=Object.getOwnPropertyDescriptor(runtime,'cleanupError')
+    return d&&Object.hasOwn(d,'value')&&typeof d.value==='string'&&CLEANUP_ERRORS.has(d.value)?d.value:undefined
+  } catch { return undefined }
+}
 
 function startupProjection464(value) {
   if (!value || typeof value !== 'object') return undefined
@@ -102,13 +109,14 @@ function startupProjection464(value) {
 export function receipt(stage, passed, cases, runtime = {}) {
   if (!STAGES.has(stage) || typeof passed !== 'boolean' || !Number.isSafeInteger(cases) || cases < 0 || cases > 32) refusal('INVALID_RECEIPT')
   const startup=startupProjection464(runtime.chromiumStartup), xvfbStartup=startupProjection464(runtime.xvfbStartup)
-  const acceptanceOperation=acceptanceOperationProjection464(runtime)
+  const acceptanceOperation=acceptanceOperationProjection464(runtime), cleanupError=cleanupErrorProjection464(runtime)
   return { schema: 1, stage, passed, cases, browserAcceptance: passed ? 'REAL_HOSTED_CHROMIUM' : 'NOT_PASSED',
     authBoundary: 'FIXTURE_PRIMITIVES_AND_PRODUCTION_PENDING', fullStartServer: false, reviewReady: false,
     ...(startup?{chromiumStartup:startup}:{}),
     ...(xvfbStartup?{xvfbStartup}:{}),
     ...(acceptanceOperation?{acceptanceOperation}:{}),
-    ...Object.fromEntries(Object.keys(runtime).filter(k=>k!=='acceptanceOperation').map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions', 'profileMarkerMask', 'profileMarkerErrorMask', 'displayProbe'].includes(k) &&
+    ...(cleanupError?{cleanupError}:{}),
+    ...Object.fromEntries(Object.keys(runtime).filter(k=>k!=='acceptanceOperation'&&k!=='cleanupError').map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions', 'profileMarkerMask', 'profileMarkerErrorMask', 'displayProbe'].includes(k) &&
       (typeof v === 'string' && !['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) && (k !== 'displayProbe' || ['ACCEPTED', 'REFUSED', 'MISSING'].includes(v)) && v.length <= 200 && /^[A-Za-z0-9 ._:/+-]+$/.test(v) || typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && (!['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) || v <= 255)))) }
 }
 function deferred() { let resolve, reject; const promise = new Promise((a,b) => { resolve=a;reject=b }); return { promise, resolve, reject } }
@@ -415,18 +423,18 @@ export async function main() {
   finally {
     // The same absolute120s bound remains armed through cleanup. Unknown closure
     // retains the owned directory; a late build/child may never touch a deleted root.
-    if(forward)try{forward.rejectPendingForThread('owned-hosted464','OWNED_ACCEPTANCE_CLOSED')}catch{cleanupOkay=false}
-    if(esbuild)try{esbuild.stop()}catch{cleanupOkay=false}
-    if(buildTask&&!buildSettled)try{await limit(buildTask,cleanupRemaining(deadline),'BUILD_SETTLE')}catch{if(!buildSettled)cleanupOkay=false}
-    for(const s of sockets){try{s.terminate()}catch{cleanupOkay=false}}
-    if(server)try{const closing=new Promise(resolve=>server.close(resolve));await limit(closing,cleanupRemaining(deadline),'SERVER_CLOSE')}catch{cleanupOkay=false}
-    for(const c of active){try{if(c!==browser)c.abort()}catch{cleanupOkay=false}}
+    if(forward)try{forward.rejectPendingForThread('owned-hosted464','OWNED_ACCEPTANCE_CLOSED')}catch{if(!runtime.cleanupError)runtime.cleanupError='FORWARD_REJECT';cleanupOkay=false}
+    if(esbuild)try{esbuild.stop()}catch{if(!runtime.cleanupError)runtime.cleanupError='ESBUILD_STOP';cleanupOkay=false}
+    if(buildTask&&!buildSettled)try{await limit(buildTask,cleanupRemaining(deadline),'BUILD_SETTLE')}catch{if(!buildSettled){if(!runtime.cleanupError)runtime.cleanupError='BUILD_SETTLE';cleanupOkay=false}}
+    for(const s of sockets){try{s.terminate()}catch{if(!runtime.cleanupError)runtime.cleanupError='SOCKET_TERMINATE';cleanupOkay=false}}
+    if(server)try{const closing=new Promise(resolve=>server.close(resolve));await limit(closing,cleanupRemaining(deadline),'SERVER_CLOSE')}catch{if(!runtime.cleanupError)runtime.cleanupError='SERVER_CLOSE';cleanupOkay=false}
+    for(const c of active){try{if(c!==browser)c.abort()}catch{if(!runtime.cleanupError)runtime.cleanupError='CLIENT_ABORT';cleanupOkay=false}}
     if(browser)try{await browser.call('Browser.close',{},cleanupRemaining(deadline))}catch{/* Actual child termination below is still required; no late ACK can grant success. */}
-    for(const c of active)try{c.abort()}catch{cleanupOkay=false}
-    for(const child of [chromium,xvfb])try{await stopped(child,deadline)}catch{cleanupOkay=false}
-    if(Date.now()>=deadline||expired||!buildSettled)cleanupOkay=false
-    if(owned&&cleanupOkay)try{fs.rmSync(owned,{recursive:true,force:true})}catch{cleanupOkay=false}
-    if(Date.now()>=deadline||expired)cleanupOkay=false
+    for(const c of active)try{c.abort()}catch{if(!runtime.cleanupError)runtime.cleanupError='CLIENT_ABORT';cleanupOkay=false}
+    for(const child of [chromium,xvfb])try{await stopped(child,deadline)}catch{if(!runtime.cleanupError)runtime.cleanupError='CHILD_CLOSE';cleanupOkay=false}
+    if(Date.now()>=deadline||expired||!buildSettled){if(!runtime.cleanupError)runtime.cleanupError=!buildSettled?'BUILD_UNSETTLED':'DEADLINE';cleanupOkay=false}
+    if(owned&&cleanupOkay)try{fs.rmSync(owned,{recursive:true,force:true})}catch{if(!runtime.cleanupError)runtime.cleanupError='DIRECTORY_REMOVE';cleanupOkay=false}
+    if(Date.now()>=deadline||expired){if(!runtime.cleanupError)runtime.cleanupError='DEADLINE';cleanupOkay=false}
     if(!cleanupOkay)stage='CLEANUP'
     clearTimeout(timer)
   }
