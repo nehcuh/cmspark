@@ -95,7 +95,7 @@ OS 级全局热键（失焦仍按住）属后续增强。
 下载源默认 huggingface.co，网络受限时在 **设置 → 输入与交互 → 聊天听写 → 模型下载源** 改填镜像（如 `https://hf-mirror.com`），或设环境变量 `CMSPARK_HF_ENDPOINT`（优先级更高）。
 本机模型不可用时：默认**当次会话自动改用浏览器听写**并显示横幅（非静默、不改配置）；可在设置关闭「本机模型不可用时自动使用浏览器听写」。  
 
-在 **设置 → 输入与交互 → 聊天听写 → 听写引擎** 中，「麦克风」决定侧栏的本机、系统和外部转写从哪里录音。Mac 上首次使用默认跟随 macOS 的输入设备。要固定使用电脑话筒，可选「MacBook Pro 麦克风」等具体设备，再点底部「保存」。浏览器听写使用 Chrome 的麦克风设置。模型推荐参考本机内存与 CPU 核心数，实际速度取决于推理后端。
+在 **设置 → 输入与交互 → 聊天听写 → 听写引擎** 中，「麦克风」决定侧栏的本机、系统和外部转写从哪里录音。Mac 上首次使用默认跟随 macOS 的输入设备。要固定使用电脑话筒，可选「MacBook Pro 麦克风」等具体设备，再点底部「保存」。所选设备已不在列表中时，设置和聊天都写明不可用，并保留这项选择，不会自动改用另一只麦克风。设备被占用或尚未授权时，聊天分别提示占用和授权。浏览器听写使用 Chrome 的麦克风设置。模型推荐参考本机内存与 CPU 核心数，实际速度取决于推理后端。
 
 打包：`build-package.bat` 在缺少 `companion/dist/bin/cmspark-whisper-win-x64.exe` 时会按 `assets/whisper-binary.manifest.json` **自动拉取**（`CMSPARK_WHISPER_AUTO_FETCH=0` 可关）。  
 Windows x64 使用 [whisper.cpp v1.7.6](https://github.com/ggml-org/whisper.cpp/releases/tag/v1.7.6) 的 `whisper-bin-x64.zip`。Windows ARM64 与 Linux 的 x64、ARM64 使用[上游 b5907 CPU 构建](https://github.com/ggml-org/whisper.cpp/releases/tag/b5907)。

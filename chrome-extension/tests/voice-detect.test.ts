@@ -67,6 +67,12 @@ test("mapSpeechError §6.6", () => {
   assert.equal(mapSpeechError("aborted").severity, "silent")
   assert.match(mapSpeechError("timeout").message, /上限/)
   assert.equal(mapSpeechError("empty").message, "未识别到内容")
+  assert.equal(mapSpeechError("audio-capture").message, "无法捕获麦克风音频，请检查设备是否被占用")
+  assert.equal(mapSpeechError("microphone-busy").message, "无法捕获麦克风音频，请检查设备是否被占用")
+  const missing = mapSpeechError("microphone-missing").message
+  assert.match(missing, /所选麦克风不可用/)
+  assert.equal(missing.includes("占用"), false)
+  assert.match(mapSpeechError("not-allowed").message, /允许/)
 })
 
 test("S52 N6: mapSpeechError not-allowed is OS-aware", () => {

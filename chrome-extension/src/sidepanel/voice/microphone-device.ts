@@ -24,6 +24,30 @@ export async function openMicrophone(): Promise<MediaStream> {
   return navigator.mediaDevices.getUserMedia({ audio: await microphoneConstraints() })
 }
 
+/** One getUserMedia failure. This does not open another device or change the saved id. */
+export type MicrophoneOpenFailure =
+  | "microphone-missing"
+  | "microphone-busy"
+  | "not-allowed"
+  | "aborted"
+  | "audio-capture"
+
+/**
+ * Distinguish a saved device that is gone from a device that is busy or not authorized.
+ * Chrome reports a missing exact deviceId as OverconstrainedError, often with an empty message.
+ * A plain Error whose message text is that name is not a device result.
+ */
+export function classifyMicrophoneOpenError(error: unknown): MicrophoneOpenFailure {
+  if (!error || typeof error !== "object") return "audio-capture"
+  const record = error as { name?: unknown; code?: unknown }
+  if (record.code === "aborted") return "aborted"
+  const name = typeof record.name === "string" ? record.name : ""
+  if (name === "OverconstrainedError" || name === "NotFoundError") return "microphone-missing"
+  if (name === "NotReadableError" || name === "TrackStartError") return "microphone-busy"
+  if (name === "NotAllowedError" || name === "PermissionDeniedError") return "not-allowed"
+  return "audio-capture"
+}
+
 export function stopMicrophoneTracks(stream: MediaStream | null): void {
   for (const track of stream?.getTracks() ?? []) {
     try {
