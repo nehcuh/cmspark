@@ -9,6 +9,7 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class QuickChat917Native {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
@@ -47,23 +48,31 @@ function Click-At($Element, [bool]$Right) {
 }
 function Open-Tray {
   $findIcon = {
-    $buttons = [Windows.Automation.AutomationElement]::RootElement.FindAll(
-      [Windows.Automation.TreeScope]::Descendants,
-      [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
-    )
-    $matches = @($buttons | Where-Object {
-      $_.Current.Name.StartsWith('CMspark') -and
-      @('tray_windows_release', 'explorer') -contains (Get-Process -Id $_.Current.ProcessId).ProcessName
-    })
+    $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
+    $overflowWindow = [QuickChat917Native]::FindWindow('NotifyIconOverflowWindow', $null)
+    $scopes = @($taskbar, $overflowWindow) | Where-Object { $_ -ne [IntPtr]::Zero }
+    $matches = @()
+    foreach ($scope in $scopes) {
+      $buttons = [Windows.Automation.AutomationElement]::FromHandle($scope).FindAll(
+        [Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+      )
+      $matches += @($buttons | Where-Object {
+        $_.Current.Name.StartsWith('CMspark') -and
+        @('tray_windows_release', 'explorer') -contains (Get-Process -Id $_.Current.ProcessId).ProcessName
+      })
+    }
     if ($matches.Count -eq 1) { $matches[0] }
   }
   $icon = & $findIcon
   if (-not $icon) {
+    $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
+    if ($taskbar -eq [IntPtr]::Zero) { throw 'The Windows taskbar is unavailable.' }
     $condition = [Windows.Automation.AndCondition]::new(
       [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button),
       [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'Show Hidden Icons')
     )
-    $overflow = [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+    $overflow = [Windows.Automation.AutomationElement]::FromHandle($taskbar).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
     if (-not $overflow) { throw 'The notification overflow control is unavailable.' }
     Invoke-Control $overflow
   }
@@ -72,7 +81,9 @@ function Open-Tray {
 }
 function Menu-Item([string]$Name) {
   return Poll {
-    $items = [Windows.Automation.AutomationElement]::RootElement.FindAll(
+    $handle = [QuickChat917Native]::FindWindow('#32768', $null)
+    if ($handle -eq [IntPtr]::Zero) { return $null }
+    $items = [Windows.Automation.AutomationElement]::FromHandle($handle).FindAll(
       [Windows.Automation.TreeScope]::Descendants,
       [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::MenuItem)
     )
