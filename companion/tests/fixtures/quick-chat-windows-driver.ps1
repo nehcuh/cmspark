@@ -25,13 +25,19 @@ public static class QuickChat917Native {
     public int Size,Flags; public IntPtr Cursor; public Point Position;
   }
   public sealed class WindowRow {
-    public IntPtr Handle; public uint ProcessId; public string ClassName; public bool Visible;
+    public IntPtr Handle; public uint ProcessId; public string ClassName; public bool Visible; public string Text; public bool TextRead;
   }
   [UnmanagedFunctionPointer(CallingConvention.StdCall)] public delegate bool EnumWindowsCallback(IntPtr window, IntPtr parameter);
   [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref IconIdentifier identifier, out Rect rect);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsCallback callback, IntPtr parameter);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int maximum);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wParam, StringBuilder lParam, uint flags, uint timeout, out IntPtr result);
+  static string WindowText(IntPtr window) {
+    var text = new StringBuilder(256);
+    IntPtr result;
+    return SendMessageTimeout(window, 0x000D, (IntPtr)text.Capacity, text, 0x0003, 50, out result) == IntPtr.Zero ? null : text.ToString();
+  }
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
@@ -44,7 +50,8 @@ public static class QuickChat917Native {
       if (GetClassName(window, name, name.Capacity) == 0) return true;
       if (className != null && name.ToString() != className) return true;
       uint pid; GetWindowThreadProcessId(window, out pid);
-      rows.Add(new WindowRow { Handle=window, ProcessId=pid, ClassName=name.ToString(), Visible=IsWindowVisible(window) });
+      var text = WindowText(window);
+      rows.Add(new WindowRow { Handle=window, ProcessId=pid, ClassName=name.ToString(), Visible=IsWindowVisible(window), Text=text, TextRead=text != null });
       return true;
     }, IntPtr.Zero);
     return rows.ToArray();
@@ -177,18 +184,13 @@ function Overflow-Control {
   return [Windows.Automation.AutomationElement]::FromHandle($taskbar).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
 }
 function Tooltip-Proof {
-  $conditions = @('CMspark — 运行中', 'CMspark — 已停止', 'CMspark — 状态未知' | ForEach-Object {
-    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $_)
-  })
-  $children = [Windows.Automation.AutomationElement]::RootElement.FindAll(
-    [Windows.Automation.TreeScope]::Descendants, [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]$conditions)
-  )
+  $names = @('CMspark — 运行中', 'CMspark — 已停止', 'CMspark — 状态未知')
   $result = @()
-  foreach ($child in $children) {
-    $process = Get-Process -Id $child.Current.ProcessId -ErrorAction SilentlyContinue
+  foreach ($row in [QuickChat917Native]::WindowCensus($null)) {
+    if (-not $row.Visible -or -not $row.TextRead -or $names -notcontains $row.Text) { continue }
+    $process = Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
     if (-not $process -or $process.ProcessName -cne 'explorer') { continue }
-    if ($child.Current.IsOffscreen -or $child.Current.BoundingRectangle.IsEmpty) { continue }
-    $result += [pscustomobject]@{ text = $child.Current.Name; type = $child.Current.ControlType.ProgrammaticName; className = $child.Current.ClassName; bounds = $child.Current.BoundingRectangle.ToString() }
+    $result += [pscustomobject]@{ text = $row.Text; type = 'Win32Window'; className = $row.ClassName; handle = $row.Handle.ToInt64() }
   }
   return $result
 }
