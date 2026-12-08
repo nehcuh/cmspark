@@ -52,16 +52,16 @@ public static class QuickChat917Native {
     error = null;
     IntPtr result;
     var menu = SendMessageTimeout(window, 0x01E1, IntPtr.Zero, IntPtr.Zero, 0x0003, 50, out result);
-    if (menu == IntPtr.Zero) { error = 'MN_GETHMENU_ZERO'; return new MenuItemRow[0]; }
+    if (menu == IntPtr.Zero) { error = "MN_GETHMENU_ZERO"; return new MenuItemRow[0]; }
     var count = GetMenuItemCount(menu);
-    if (count < 0) { error = 'GETMENUITEMCOUNT_FAILED'; return new MenuItemRow[0]; }
-    if (count == 0) { error = 'EMPTY_NATIVE_MENU'; return new MenuItemRow[0]; }
+    if (count < 0) { error = "GETMENUITEMCOUNT_FAILED"; return new MenuItemRow[0]; }
+    if (count == 0) { error = "EMPTY_NATIVE_MENU"; return new MenuItemRow[0]; }
     var items = new List<MenuItemRow>();
     for (var index = 0; index < count && index < 64; index++) {
       var text = new StringBuilder(256);
       GetMenuString(menu, (uint)index, text, text.Capacity, 0x400);
       var bounds = new Rect();
-      if (!GetMenuItemRect(menu, (uint)index, 0x400, ref bounds)) error = 'ITEM_RECT_UNAVAILABLE';
+      if (!GetMenuItemRect(menu, (uint)index, 0x400, ref bounds)) error = "ITEM_RECT_UNAVAILABLE";
       var state = GetMenuState(menu, (uint)index, 0x400);
       items.Add(new MenuItemRow { Index=index, Id=GetMenuItemID(menu,index), Text=text.ToString(), Enabled=(state & 3) == 0, Bounds=bounds });
     }
