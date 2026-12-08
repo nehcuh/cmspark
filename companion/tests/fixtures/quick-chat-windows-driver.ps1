@@ -747,15 +747,19 @@ function Close-Quick-Tab {
 try {
   if ($Action -eq 'selftest') {
     function Native-Identity {
-      return [pscustomobject]@{ ready = $true; reason = ''; pid = 42; hwnd = [IntPtr]42; candidates = @() }
+      return $script:selftestIdentity
     }
     function Menu-Census {
       $script:selftestLookups++
       if ($script:selftestLookups -gt 1 -and $script:selftestDelay -gt 0) { Start-Sleep -Milliseconds $script:selftestDelay }
+      if ($script:selftestCensusFlipAt -gt 0 -and $script:selftestLookups -eq $script:selftestCensusFlipAt) {
+        $script:identityChangedDuringMenu = $true
+        $script:selftestIdentity = [pscustomobject]@{ ready = $true; reason = ''; pid = 43; hwnd = [IntPtr]43; candidates = @() }
+      }
       $bounds = [QuickChat917Native+Rect]::new()
       $bounds.Left = 10; $bounds.Top = 10; $bounds.Right = 110; $bounds.Bottom = 32
       $native = [pscustomobject]@{ Index = 0; Id = 1; Text = '快速对话'; Enabled = $true; Bounds = $bounds }
-      return [pscustomobject]@{ handle = 99; pid = 42; className = '#32768'; visible = $true; owned = $true; items = @('快速对话'); nativeItems = @($native); nativeError = '' }
+      return [pscustomobject]@{ handle = 99; pid = 42; className = '#32768'; visible = $true; owned = ($script:nativePid -eq 42); items = @('快速对话'); nativeItems = @($native); nativeError = '' }
     }
     function Capture-Desktop([string]$Path) {}
     function Send-Click([int]$X, [int]$Y, [bool]$Right) { $script:selftestClicks++ }
@@ -772,6 +776,8 @@ try {
     $script:lastIdentityKey = '42:42'
     $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
     $script:identityChangedDuringMenu = $true
+    $script:selftestIdentity = [pscustomobject]@{ ready = $true; reason = ''; pid = 42; hwnd = [IntPtr]42; candidates = @() }
+    $script:selftestCensusFlipAt = 0
     $script:selftestDelay = 0
     $script:selftestLookups = 0
     $script:selftestClicks = 0
@@ -808,6 +814,26 @@ try {
     if ($occluded -or $script:selftestClicks -ne 0 -or $occludedError -notmatch 'occluded') {
       throw "The occlusion control clicked a target or failed for another reason: $occludedError"
     }
+    $script:events.Clear()
+    $script:nativePid = 42
+    $script:nativeWindow = [IntPtr]42
+    $script:lastIdentityKey = '43:43'
+    $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
+    $script:identityChangedDuringMenu = $false
+    $script:menuIdentityRebound = $false
+    $script:selftestIdentity = [pscustomobject]@{ ready = $true; reason = ''; pid = 42; hwnd = [IntPtr]42; candidates = @() }
+    $script:selftestCensusFlipAt = 2
+    $script:selftestDelay = 0
+    $script:selftestLookups = 0
+    $script:selftestClicks = 0
+    $script:selftestHit = [pscustomobject]@{ handle = 99; pid = 42; className = '#32768'; visible = $true }
+    $censusFlip = $null
+    $censusFlipError = ''
+    try { $censusFlip = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 1000 }
+    catch { $censusFlipError = $_.Exception.Message }
+    if ($censusFlip -or $script:selftestClicks -ne 0 -or $censusFlipError -notmatch 'Quick chat did not reach') {
+      throw "The census-identity control clicked a stale target or failed for another reason: $censusFlipError"
+    }
     $addressBar = New-Test-Edit 'view_1017' '127.0.0.1:23403' 'Address and search bar' 'OmniboxViewViews'
     $body = New-Test-Edit 'document-body' 'http://127.0.0.1:23403/'
     $root = Select-LoopbackAddress @($addressBar, $body) 'http://127.0.0.1:23403/'
@@ -826,6 +852,7 @@ try {
       beforeDeadline = 'accepted'; afterDeadline = 'rejected'; afterClickCount = $script:selftestClicks
       addressRoot = 'accepted'; addressWrongPath = 'rejected'
       foregroundOnTime = 'accepted'; foregroundLate = 'rejected'; occludedClickCount = $script:selftestClicks
+      censusIdentityClickCount = $script:selftestClicks
     } | ConvertTo-Json -Compress
   } elseif ($Action -eq 'screenshot') {
     Capture-Desktop $OutputFile
