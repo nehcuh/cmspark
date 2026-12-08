@@ -375,6 +375,10 @@ uv run --no-project --with playwright python companion/scripts/test-web-surfaces
 
 模型中心回归覆盖命名连接、不同用途选择、旧模型继承、配置版本冲突和密钥脱敏。会议用例覆盖准备接收方、取消、显式确认和权限失效。先编译 Companion 测试产物，再运行 `uv run --no-project --with playwright python chrome-extension/scripts/test-meeting-workflow-ui.py --external-asr --artifacts <目录>`，可核对实际浏览器的导入、分段、取消、HTTP 429 与已完成段保留。转写服务是受控夹具。真实服务的识别准确率需要单独验收。
 
+## #917 Windows 托盘快速对话
+
+`.github/workflows/quick-chat-windows.yml` 在独立 GitHub 托管 Windows 桌面运行 `quick-chat-windows-917.test.ts`。从真实 `dist/index.js tray` 的通知区菜单打开「快速对话」，核对 Chromium app-window 的实际边界、输入焦点、虚构草稿、宽窄切换和次级菜单 Escape；再以受控无浏览器路径观察真实 `rundll32` 系统浏览器回退。仅预载附加本候选浏览器的回环调试端口和记录启动，不发送对话或调用模型。编译后入口为 `node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js`，需要 `CMSPARK_QUICK_CHAT_WINDOWS_917=1`；不在默认桌面或当前用户配置中直接运行。
+
 ## #473 对话管理
 
 `uv run --no-project --with playwright python chrome-extension/scripts/test-thread-management-ui.py`（先 `nvm use 22`）验证真实 App 在320/390/759/760/1440宽度的创建/管理入口、手动分类保存与拒绝、AI标签保留、AI提取/规则整理/图谱调用，以及320短屏下停止/风险/确认优先级。运行时传输为隔离 fixture，不连接真实 Companion。后端 `thread-digest.test.ts` 验证分类字段通过真实路由写入、AI digest 替换后 reload 仍保留、非法输入拒绝；扩展 `thread-management.test.ts` 验证 ACK/错请求/未回显字段不构成保存成功。
