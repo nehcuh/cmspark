@@ -63,7 +63,18 @@ childProcess.spawn = function (command, args, options, ...rest) {
     launches.push({ kind: 'browser-tab', executable: path.basename(command), args: values })
     fs.writeFileSync(trace, JSON.stringify(launches))
   }
-  return originalSpawn.call(this, command, args, options, ...rest)
+  const child = originalSpawn.call(this, command, args, options, ...rest)
+  if (values.some(value => path.basename(value).toLowerCase() === 'mini-orb.ps1') &&
+      path.resolve(String(options?.env?.CMSPARK_DATA_DIR || '')) === path.join(root, 'data')) {
+    const readyFile = path.join(root, `mini-ready-${process.pid}`)
+    let pending = ''
+    child.stdout?.on('data', chunk => {
+      if (fs.existsSync(readyFile)) return
+      pending = (pending + String(chunk)).slice(-1024)
+      if (/(?:^|\r?\n)ready(?:\r?\n|$)/.test(pending)) fs.writeFileSync(readyFile, 'ready')
+    })
+  }
+  return child
 }
 
 process.on('exit', () => {

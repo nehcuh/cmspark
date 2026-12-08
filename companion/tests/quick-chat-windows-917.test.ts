@@ -159,7 +159,9 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       return response.ok
     } catch { return false }
   }
+  const miniReadyFile = () => path.join(root, `mini-ready-${tray?.pid ?? 0}`)
   const trayReady = () => {
+    if (!tray?.pid || !fs.existsSync(miniReadyFile())) return false
     try {
       const state = JSON.parse(fs.readFileSync(path.join(data, '.menu-bar-status.json'), 'utf8'))
       return state.companionStatus === 'running' && state.wsConnected === true
@@ -213,6 +215,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     stage = 'TRAY_AND_COMPANION'
     fs.writeFileSync(trace, '[]')
     tray = spawn(process.execPath, ['dist/index.js', 'tray'], { cwd: path.resolve('.'), env: env(false), stdio: ['ignore', 'pipe', 'pipe'] })
+    fs.rmSync(miniReadyFile(), { force: true })
     tray.stdout!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
     tray.stderr!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
     await Promise.race([
@@ -319,6 +322,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     fs.writeFileSync(trayLog, '')
     trayOutput = ''
     tray = spawn(process.execPath, ['dist/index.js', 'tray'], { cwd: path.resolve('.'), env: env(true), stdio: ['ignore', 'pipe', 'pipe'] })
+    fs.rmSync(miniReadyFile(), { force: true })
     tray.stdout!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
     tray.stderr!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
     await Promise.race([

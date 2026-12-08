@@ -377,7 +377,7 @@ uv run --no-project --with playwright python companion/scripts/test-web-surfaces
 
 ## #917 Windows 托盘快速对话
 
-`.github/workflows/quick-chat-windows.yml` 在独立 GitHub 托管 Windows 桌面以左、右两个隔离 runner 运行 `quick-chat-windows-917.test.ts`。从真实 `dist/index.js tray` 的通知区菜单打开「快速对话」，核对 Chromium app-window 的实际边界、输入焦点、虚构草稿、宽窄切换和次级菜单 Escape；再以受控无浏览器路径观察真实 `rundll32` 系统浏览器回退。驱动记录实际鼠标事件、稳定身份、立即现场及全部候选菜单，并核对目标 Win32 可见性与真实前台窗口身份。仅预载附加本候选浏览器的回环调试端口和记录启动，不发送对话或调用模型。系统浏览器可能复用窗口，验收不向该宿主发送整窗关闭；虚构标签页随一次性 runner 回收。编译后入口为 `node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js`，需要 `CMSPARK_QUICK_CHAT_WINDOWS_917=1` 与 `CMSPARK_QUICK_CHAT_GESTURE=left|right`；不在默认桌面或当前用户配置中直接运行。
+`.github/workflows/quick-chat-windows.yml` 在独立 GitHub 托管 Windows 桌面以左、右两个隔离 runner 运行 `quick-chat-windows-917.test.ts`。从真实 `dist/index.js tray` 的通知区菜单打开「快速对话」，核对 Chromium app-window 的实际边界、输入焦点、虚构草稿、宽窄切换和次级菜单 Escape；再以受控无浏览器路径观察真实 `rundll32` 系统浏览器回退。菜单验收在 Companion/WS 就绪后等待本托盘实际的 Mini `ready`，避免把启动期的正常菜单重建误判为缺菜单。驱动记录实际鼠标事件、稳定身份、立即现场及全部候选菜单，并核对目标 Win32 可见性与真实前台窗口身份。仅预载附加本候选浏览器的回环调试端口和记录启动，不发送对话或调用模型。系统浏览器可能复用窗口，验收不向该宿主发送整窗关闭；虚构标签页随一次性 runner 回收。编译后入口为 `node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js`，需要 `CMSPARK_QUICK_CHAT_WINDOWS_917=1` 与 `CMSPARK_QUICK_CHAT_GESTURE=left|right`；不在默认桌面或当前用户配置中直接运行。
 
 ## #473 对话管理
 
