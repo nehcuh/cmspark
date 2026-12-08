@@ -96,6 +96,48 @@ async function waitFor<T>(probe: () => Promise<T | false> | T | false, timeoutMs
   }
 }
 
+function appBrowserExitWaiter(ids: number[], probe: (id: number, signal: 0) => boolean = process.kill) {
+  assert.ok(ids.length && ids.every(id => Number.isSafeInteger(id) && id > 0), 'expected positive app browser process IDs')
+  const pending = new Set(ids)
+  let completion: Promise<true> | undefined
+  return () => completion ??= waitFor<true>(() => {
+    for (const id of pending) {
+      try { probe(id, 0) }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') pending.delete(id)
+      }
+    }
+    return pending.size === 0
+  })
+}
+
+test('app cleanup retires each observed exit even if another app child is still alive and Windows reuses the PID', async () => {
+  const calls: number[][] = []
+  let firstPass = true
+  const waitForExit = appBrowserExitWaiter([11, 22, 33], (id, signal) => {
+    calls.push([id, signal])
+    if (firstPass && id === 11) return true
+    if (firstPass && id === 33) throw Object.assign(new Error(), { code: 'EPERM' })
+    if (!firstPass && id === 22) return true // another process now has the retired PID
+    throw Object.assign(new Error(), { code: 'ESRCH' })
+  })
+  const result = waitForExit()
+  firstPass = false
+  await result
+  assert.equal(waitForExit(), result, 'the after hook must reuse the original completion')
+  assert.deepEqual(calls, [[11, 0], [22, 0], [33, 0], [11, 0], [33, 0]])
+})
+
+test('an unconfirmed app exit fails at the original deadline and cleanup cannot start a second wait', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const waitForExit = appBrowserExitWaiter([11], () => true)
+  const result = waitForExit()
+  await Promise.resolve() // let waitFor schedule its first poll
+  t.mock.timers.tick(15_000)
+  await assert.rejects(result, /WAIT_TIMEOUT/)
+  assert.equal(waitForExit(), result)
+})
+
 test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary`, {
   skip: !enabled,
   timeout: 180_000,
@@ -112,7 +154,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let tray: ChildProcess | undefined
   let cdp: Cdp | undefined
   let browserOwnerPid = 0
-  const browserProcessIds: number[] = []
+  let waitForAppBrowserExit: ReturnType<typeof appBrowserExitWaiter> | undefined
   let fallback = false
   let completed = false
   let previousHideFirstRun: number | null | undefined
@@ -299,10 +341,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       cdp.close()
     }
     try { await stopTray() } catch { /* best effort */ }
-    await waitFor(() => browserProcessIds.every(id => {
-      try { process.kill(id, 0); return false }
-      catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' }
-    }))
+    await waitForAppBrowserExit?.()
     let policyCleanupError: unknown
     try {
       if (previousHideFirstRun !== undefined) {
@@ -419,7 +458,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     await cdp.call('Runtime.enable', {}, session)
     await waitFor(() => cdp!.evaluate(session, `document.readyState === 'complete' && document.hasFocus() && document.activeElement?.id === 'text'`))
     const processInfo = await cdp.call('SystemInfo.getProcessInfo')
-    browserProcessIds.push(...processInfo.processInfo.map((entry: any) => entry.id))
+    waitForAppBrowserExit = appBrowserExitWaiter(processInfo.processInfo.map((entry: any) => entry.id))
     const windowInfo = await cdp.call('Browser.getWindowForTarget', { targetId: target.targetId })
     console.log('BROWSER_PROCESS_INFO', JSON.stringify(processInfo))
     console.log('BROWSER_WINDOW_INFO', JSON.stringify(windowInfo))
@@ -473,7 +512,13 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     await waitFor(() => cdp!.evaluate(session, `document.activeElement?.id === 'moreActions' && document.getElementById('moreActions').getAttribute('aria-expanded') === 'false'`))
     assert.equal(await cdp.evaluate(session, `document.getElementById('text').value`), draft)
     assert.deepEqual(fs.readdirSync(path.join(data, 'threads')).sort(), threadsBefore, 'focus and resize must not send a draft')
+    stage = 'APP_BROWSER_EXIT'
     await cdp.call('Browser.close')
+    cdp.close()
+    cdp = undefined
+    // The default browser and its witness may reuse any PID from the app snapshot.
+    await waitForAppBrowserExit()
+    console.log('APP_BROWSER_EXIT_917', JSON.stringify({ exited: processInfo.processInfo.length }))
     await stopTray()
     tray = undefined
 
