@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { inspect } from 'node:util'
 import WebSocket from 'ws'
 import type { DesktopMiniAction } from '../src/mini/desktop-mini'
 
@@ -68,10 +69,17 @@ class Cdp {
 }
 
 async function connect(url: string): Promise<Cdp> {
+  console.error('CDP_CONNECT', url)
   const ws = new WebSocket(url, { handshakeTimeout: 5000 })
+  ws.on('unexpected-response', (_request, response) => {
+    console.error('CDP_UNEXPECTED_RESPONSE', response.statusCode, response.statusMessage)
+  })
   await new Promise<void>((resolve, reject) => {
     ws.once('open', () => resolve())
-    ws.once('error', error => reject(error))
+    ws.once('error', error => {
+      console.error('CDP_CONNECT_ERROR', inspect(error))
+      reject(error)
+    })
   })
   return new Cdp(ws)
 }
@@ -310,6 +318,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     completed = true
     console.log('MINI_WINDOWS_990 ' + JSON.stringify({ quickInputFocused: true, region: { width, height, ownedPixels: true }, translation_run: 0, ocr: 0 }))
   } catch (error) {
+    console.error('ACCEPTANCE_FAILURE', stage, inspect(error))
     throw new Error(`${stage}: ${error instanceof Error ? error.message : String(error)}`)
   }
 })
