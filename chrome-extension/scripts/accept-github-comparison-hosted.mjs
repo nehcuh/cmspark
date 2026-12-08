@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { once } from 'node:events'
-import { PIN, SOURCE_PIN_SHA256, SUPPLIER_ROLLBACK_FAILED, supplyFixedCft } from './cft-linux-supplier-732.mjs'
+import { PIN, SOURCE_PIN_SHA256, SUPPLIER_ROLLBACK_FAILED, supplyFixedCft, displayReadyProjection, observeDisplayReady } from './cft-linux-supplier-732.mjs'
 
 export const BASE = '30f4aa867ca1b9970f0fa4d72fc993a13af49972'
 export const HEAD = 'e40857d70c58cdd50ad52f0f78efbce35ffbac48'
@@ -93,6 +93,13 @@ function cleanupErrorProjection464(runtime) {
   } catch { return undefined }
 }
 
+function displayStartupProjection464(runtime) {
+  try {
+    const d=Object.getOwnPropertyDescriptor(runtime,'xvfbDisplay')
+    return d&&Object.hasOwn(d,'value')&&d.value&&typeof d.value==='object'?displayReadyProjection(d.value):undefined
+  } catch { return undefined }
+}
+
 function startupProjection464(value) {
   if (!value || typeof value !== 'object') return undefined
   const keys=['step','spawnError','exitObserved','exitCode','signal','sandboxUnavailable','namespaceDenied','displayUnavailable','stderrTruncated','stderrRetainedBytes','devToolsListening','portFileRead','stderrSiteMask','stderrSeverityMask'], out={}
@@ -111,13 +118,15 @@ export function receipt(stage, passed, cases, runtime = {}) {
   if (!STAGES.has(stage) || typeof passed !== 'boolean' || !Number.isSafeInteger(cases) || cases < 0 || cases > 32) refusal('INVALID_RECEIPT')
   const startup=startupProjection464(runtime.chromiumStartup), xvfbStartup=startupProjection464(runtime.xvfbStartup)
   const acceptanceOperation=acceptanceOperationProjection464(runtime), cleanupError=cleanupErrorProjection464(runtime)
+  const xvfbDisplay=displayStartupProjection464(runtime)
   return { schema: 1, stage, passed, cases, browserAcceptance: passed ? 'REAL_HOSTED_CHROMIUM' : 'NOT_PASSED',
     authBoundary: 'FIXTURE_PRIMITIVES_AND_PRODUCTION_PENDING', fullStartServer: false, reviewReady: false,
     ...(startup?{chromiumStartup:startup}:{}),
     ...(xvfbStartup?{xvfbStartup}:{}),
+    ...(xvfbDisplay?{xvfbDisplay}:{}),
     ...(acceptanceOperation?{acceptanceOperation}:{}),
     ...(cleanupError?{cleanupError}:{}),
-    ...Object.fromEntries(Object.keys(runtime).filter(k=>k!=='acceptanceOperation'&&k!=='cleanupError').map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'sourcePinSHA256', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions', 'profileMarkerMask', 'profileMarkerErrorMask', 'displayProbe'].includes(k) &&
+    ...Object.fromEntries(Object.keys(runtime).filter(k=>k!=='acceptanceOperation'&&k!=='cleanupError'&&k!=='xvfbDisplay').map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'sourcePinSHA256', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions', 'profileMarkerMask', 'profileMarkerErrorMask', 'displayProbe'].includes(k) &&
       (typeof v === 'string' && !['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) && (k !== 'displayProbe' || ['ACCEPTED', 'REFUSED', 'MISSING'].includes(v)) && v.length <= 200 && /^[A-Za-z0-9 ._:/+-]+$/.test(v) || typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && (!['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) || v <= 255)))) }
 }
 function deferred() { let resolve, reject; const promise = new Promise((a,b) => { resolve=a;reject=b }); return { promise, resolve, reject } }
@@ -209,7 +218,7 @@ async function stopped(child, deadline) {
 }
 export async function main() {
   const envInput=process.env, platform=process.platform
-  let stage='PREFLIGHT', cases=0, owned, supplier, chromium, chromiumStartup, xvfb, xvfbStartup, display, server, browser, peer, timer, esbuild, forward, buildTask, buildSettled=true, expired=false, profileRead=false, runtime={sourcePinSHA256:SOURCE_PIN_SHA256}, cleanupOkay=true
+  let stage='PREFLIGHT', cases=0, owned, supplier, chromium, chromiumStartup, xvfb, xvfbStartup, display, displayProof, server, browser, peer, timer, esbuild, forward, buildTask, buildSettled=true, expired=false, profileRead=false, runtime={sourcePinSHA256:SOURCE_PIN_SHA256}, cleanupOkay=true
   let operation='PREFLIGHT'
   const active = new Set(), sockets = new Set()
   let deadline
@@ -265,9 +274,11 @@ export async function main() {
     xvfbStartup=observeChromiumStartup464()
     xvfb=spawn('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],{env,stdio:['ignore','ignore','pipe','pipe']})
     xvfbStartup.track(xvfb);xvfbStartup.step('DISPLAY_FD')
-    let displayText='';const displayReady=deferred();xvfb.stdio[3].on('data',b=>{displayText+=b.toString();if(displayText.length>8){xvfbStartup.step('DISPLAY_INVALID');displayReady.reject(new Error('INVALID_DISPLAY'))}else if(/^\d+\n$/.test(displayText)){xvfbStartup.step('DISPLAY_READY');displayReady.resolve(':'+displayText.trim())}else xvfbStartup.step('DISPLAY_PARTIAL')});xvfb.on('error',()=>displayReady.reject(new Error('XVFB_START_FAILED')))
-    display=await limit(displayReady.promise,5000,'XVFB_START_TIMEOUT')
-    xvfbStartup.step('DISPLAY_READY');runtime.xvfbStartup=xvfbStartup.snapshot()
+    displayProof=observeDisplayReady(xvfb)
+    xvfb.stdio[3].on('data',()=>{const state=displayProof.snapshot().state;if(state==='PENDING')xvfbStartup.step('DISPLAY_PARTIAL');else if(state==='INVALID')xvfbStartup.step('DISPLAY_INVALID')})
+    display=await limit(displayProof.ready,5000,'XVFB_START_TIMEOUT')
+    if(!displayProof.isLive())refusal('XVFB_START_FAILED')
+    xvfbStartup.step('DISPLAY_READY');runtime.xvfbStartup=xvfbStartup.snapshot();runtime.xvfbDisplay=displayProof.snapshot()
     stage='CHROMIUM'
     operation='CHROMIUM_IDENTITY'
     chromiumStartup=observeChromiumStartup464()
@@ -427,7 +438,7 @@ export async function main() {
       runtime.chromiumStartup=chromiumStartup.snapshot()
       if(display){let budget;try{budget=Math.min(2000,remaining())}catch{}if(budget!==undefined)runtime.displayProbe=displayProbe464(display,budget)}
     }
-    if(xvfbStartup)runtime.xvfbStartup=xvfbStartup.snapshot()
+    if(xvfbStartup){runtime.xvfbStartup=xvfbStartup.snapshot();if(displayProof)runtime.xvfbDisplay=displayProof.snapshot()}
   }
   finally {
     // The same absolute120s bound remains armed through cleanup. Unknown closure
