@@ -764,6 +764,7 @@ try {
       return [pscustomobject]@{ handle = 99; pid = 42; className = '#32768'; visible = $true; owned = ($script:nativePid -eq 42); items = @('快速对话'); nativeItems = @($native); nativeError = '' }
     }
     function Capture-Desktop([string]$Path) {}
+    $script:selftestRealSendClick = ${function:Send-Click}
     function Send-Click([int]$X, [int]$Y, [bool]$Right) { $script:selftestClicks++ }
     function New-Test-Edit([string]$Id, [string]$Value, [string]$Name = '', [string]$ClassName = '') {
       $edit = [pscustomobject]@{ Current = [pscustomobject]@{ AutomationId = $Id; Value = $Value; Name = $Name; ClassName = $ClassName } }
@@ -836,6 +837,29 @@ try {
     if ($censusFlip -or $script:selftestClicks -ne 0 -or $censusFlipError -notmatch 'Quick chat did not reach') {
       throw "The census-identity control clicked a stale target or failed for another reason: $censusFlipError"
     }
+    ${function:Send-Click} = $script:selftestRealSendClick
+    function Send-Mouse([bool]$Right, [bool]$Down) {
+      if ($Down) { $script:selftestDowns++ } else { $script:selftestUps++ }
+    }
+    $pressPoint = [QuickChat917Native]::CursorPosition()
+    $script:selftestDowns = 0
+    $script:selftestUps = 0
+    Send-Click $pressPoint.X $pressPoint.Y $false ([Diagnostics.Stopwatch]::StartNew()) 1000
+    $pairedPress = "down=$($script:selftestDowns);up=$($script:selftestUps)"
+    if ($script:selftestDowns -ne 1 -or $script:selftestUps -ne 1) {
+      throw "The in-deadline press control did not pair exactly one down and up: $pairedPress"
+    }
+    $script:selftestDowns = 0
+    $script:selftestUps = 0
+    $expiredClock = [Diagnostics.Stopwatch]::StartNew()
+    Start-Sleep -Milliseconds 1050
+    $expiredPressError = ''
+    try { Send-Click $pressPoint.X $pressPoint.Y $false $expiredClock 1000 }
+    catch { $expiredPressError = $_.Exception.Message }
+    $expiredPressDowns = $script:selftestDowns
+    if ($script:selftestDowns -ne 0 -or $script:selftestUps -ne 0 -or $expiredPressError -notmatch 'the menu press') {
+      throw "The expired-press control pressed a button or failed for another reason: down=$($script:selftestDowns) up=$($script:selftestUps) $expiredPressError"
+    }
     $addressBar = New-Test-Edit 'view_1017' '127.0.0.1:23403' 'Address and search bar' 'OmniboxViewViews'
     $body = New-Test-Edit 'document-body' 'http://127.0.0.1:23403/'
     $root = Select-LoopbackAddress @($addressBar, $body) 'http://127.0.0.1:23403/'
@@ -855,6 +879,7 @@ try {
       addressRoot = 'accepted'; addressWrongPath = 'rejected'
       foregroundOnTime = 'accepted'; foregroundLate = 'rejected'; occludedClickCount = $script:selftestClicks
       censusIdentityClickCount = $script:selftestClicks
+      pressPairing = $pairedPress; expiredPressDowns = $expiredPressDowns
     } | ConvertTo-Json -Compress
   } elseif ($Action -eq 'screenshot') {
     Capture-Desktop $OutputFile
