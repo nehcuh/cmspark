@@ -39,3 +39,11 @@ jobs:
         env:
           CMSPARK_QUICK_CHAT_WINDOWS_917: '1'
         run: node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js
+      - name: Preserve the isolated desktop when the real entry fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quick-chat-windows-${{ github.sha }}
+          path: ${{ runner.temp }}\cmspark-quick-chat-917-*.png
+          if-no-files-found: ignore
+          retention-days: 3

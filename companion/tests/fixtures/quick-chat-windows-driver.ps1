@@ -1,8 +1,9 @@
 param(
-  [Parameter(Mandatory)][ValidateSet('open','measure','quit','close')][string]$Action,
+  [Parameter(Mandatory)][ValidateSet('open','measure','quit','close','screenshot')][string]$Action,
   [string]$Profile = '',
   [string]$ExcludeProfile = '',
-  [int]$TrayPid = 0
+  [int]$TrayPid = 0,
+  [string]$OutputFile = ''
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -166,7 +167,20 @@ function Quick-Window {
 }
 
 try {
-  if ($Action -eq 'measure') {
+  if ($Action -eq 'screenshot') {
+    if (-not $OutputFile) { throw 'A screenshot output path is required.' }
+    Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+    $bounds = [Windows.Forms.SystemInformation]::VirtualScreen
+    $bitmap = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try {
+      $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size, [Drawing.CopyPixelOperation]::SourceCopy)
+      $bitmap.Save($OutputFile, [Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+      $graphics.Dispose()
+      $bitmap.Dispose()
+    }
+  } elseif ($Action -eq 'measure') {
     $result = Poll { Quick-Window } 'an owned quick-chat browser window'
     $result | ConvertTo-Json -Compress
   } elseif ($Action -eq 'close') {

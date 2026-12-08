@@ -101,6 +101,7 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
   const profile = path.join(data, 'overlay-chrome')
   const trace = path.join(root, 'launches.json')
   const trayLog = path.join(root, 'tray.log')
+  const screenshot = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'cmspark-quick-chat-917-' + process.pid + '.png')
   const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
   let stage = 'CONFIG'
   let tray: ChildProcess | undefined
@@ -109,10 +110,11 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
   let completed = false
   let trayOutput = ''
 
-  const driver = async (action: 'open' | 'measure' | 'quit' | 'close', isolatedProfile = true) => {
+  const driver = async (action: 'open' | 'measure' | 'quit' | 'close' | 'screenshot', isolatedProfile = true) => {
     const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
       '-File', path.resolve('tests/fixtures/quick-chat-windows-driver.ps1'), '-Action', action]
-    if (isolatedProfile) args.push('-Profile', profile)
+    if (action === 'screenshot') args.push('-OutputFile', screenshot)
+    else if (isolatedProfile) args.push('-Profile', profile)
     else args.push('-ExcludeProfile', profile)
     if (action === 'open' || action === 'quit') {
       if (!tray?.pid) throw new Error('TRAY_PID_REQUIRED')
@@ -195,7 +197,13 @@ test('Windows tray quick chat opens a real focused app window, preserves draft w
     const threadsBefore = fs.existsSync(path.join(data, 'threads')) ? fs.readdirSync(path.join(data, 'threads')).sort() : []
 
     stage = 'REAL_TRAY_MENU'
-    const menu = await driver('open')
+    let menu
+    try {
+      menu = await driver('open')
+    } catch (error) {
+      await driver('screenshot').catch(snapshotError => console.error('SCREENSHOT_FAILURE', snapshotError))
+      throw error
+    }
     assert.equal(menu.menuItem, '快速对话')
     const launches = () => JSON.parse(fs.readFileSync(trace, 'utf8')) as any[]
     await waitFor(() => launches().length === 1)
