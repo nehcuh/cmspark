@@ -160,6 +160,20 @@ test("editing an unconfirmed draft mints a new submission id", async () => {
   assert.notEqual(posts[1].body.submission_id, first, "edited text is a new user action")
 })
 
+test("frames without a submission id never reach a draft and never throw", async () => {
+  const f = fixture()
+  f.type("不要被动到的草稿")
+  // Meeting / system events share the page handler: an id-less frame, an unknown
+  // thread and a null frame must all be inert (an earlier revision threw here and
+  // broke every later event in the page).
+  assert.equal(f.composer.receive({ type: "meeting.live.delta", thread_id: "t1" }), false)
+  assert.equal(f.composer.receive({ type: "run_status", thread_id: "t-other", status: "llm" }), false)
+  assert.equal(f.composer.receive({ type: "thread.updated", thread: { id: "t1" } }), false)
+  assert.equal(f.composer.receive(null as any), false)
+  assert.equal(f.controls.text.value, "不要被动到的草稿")
+  assert.equal(f.controls.sendGo.disabled, false)
+})
+
 test("a duplicate answer settles the retry without a second send", async () => {
   const f = fixture(path => path === "/api/chat"
     ? Promise.resolve({ type: "accepted", duplicate: true })

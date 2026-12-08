@@ -30,7 +30,7 @@ function createQuickChatComposer(options){
     paint();
   }
   function finish(owner, sent, message, delivered){
-    if (owner.pending !== sent && owner.unconfirmed !== sent) return;
+    if (!owner || (owner.pending !== sent && owner.unconfirmed !== sent)) return;
     clearTimeout(sent.timer);
     if (owner.pending === sent) owner.pending = null;
     // A delivery receipt ends the submission for good: a later resend of the same
@@ -47,7 +47,7 @@ function createQuickChatComposer(options){
   }
   /** Accepted by the server but never confirmed: keep it retryable under its own id. */
   function unconfirm(owner, sent, message){
-    if (owner.pending !== sent) return;
+    if (!owner || owner.pending !== sent) return;
     clearTimeout(sent.timer);
     owner.pending = null;
     owner.unconfirmed = sent;
@@ -55,13 +55,19 @@ function createQuickChatComposer(options){
     notice(owner, message);
   }
   function receive(event){
+    // Every SSE frame reaches this function, including meeting and system events
+    // that carry no submission id. An id-less frame belongs to no submission, and
+    // an unknown thread has no draft: neither may throw inside the page handler.
+    if (!event || typeof event !== "object") return false;
     const id = event.id || event.client_message_id;
+    if (!id) return false;
     const owner = event.thread_id ? drafts.get(event.thread_id) :
-      Array.from(drafts.values()).find(item => item.pending?.id === id || item.unconfirmed?.id === id);
+      Array.from(drafts.values()).find(item => item?.pending?.id === id || item?.unconfirmed?.id === id);
+    if (!owner) return false;
     // A late receipt still answers for the submission it names: the message did
     // land, so the draft must stop inviting a resend that would duplicate it.
-    const sent = owner?.pending?.id === id ? owner.pending
-      : owner?.unconfirmed?.id === id ? owner.unconfirmed : null;
+    const sent = owner.pending?.id === id ? owner.pending
+      : owner.unconfirmed?.id === id ? owner.unconfirmed : null;
     if (!sent) return false;
     if (event.type === "error" || event.type === "chat.error" || event.type === "file.upload_error"){
       finish(owner, sent, statusFromEvent(event), false);
