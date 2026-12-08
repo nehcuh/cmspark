@@ -214,6 +214,28 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     const secret = fs.readFileSync(path.join(data, 'ws_secret'), 'utf8').trim()
     assert.match(secret, /^[a-f0-9]{64}$/)
 
+    stage = 'MINI'
+    const { CompanionClient } = await import('../src/tray/companion-client')
+    client = new CompanionClient({ host: '127.0.0.1', port: 23401, reconnectInterval: 5000, maxReconnectAttempts: 0 })
+    await client.connect()
+    const { WindowsMini } = await import('../src/mini/windows-mini')
+    const { captureMiniRegion } = await import('../src/mini/region-capture')
+    const { isMiniCapture, openMiniAction } = await import('../src/mini/actions')
+    const run = async (action: DesktopMiniAction, signal: AbortSignal, timing?: { seconds: 3 | 5 | 10; region?: string }) => {
+      try {
+        if (action === 'chat') return
+        const image = isMiniCapture(action) ? await captureMiniRegion(signal, timing) : undefined
+        if (image === null || signal.aborted) return
+        await openMiniAction(client, action, image)
+      } catch (error) {
+        miniActionError = error
+        throw error
+      }
+    }
+    let miniVisible = false
+    mini = new WindowsMini(data, run, visible => { miniVisible = visible }, message => { miniActionError = message })
+    await mini.start()
+
     stage = 'BROWSER'
     const pin = supply.selectPin(admission)
     const archive = path.join(root, 'chrome-win64.zip')
@@ -273,29 +295,11 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     assert.equal(paired?.ok, true)
     await waitFor(async () => {
       const status = await cdp!.evaluate(pairingSession, `chrome.runtime.sendMessage({type:'getStatus'})`)
-      return status?.connectionState === 'connected'
+      const connected = status?.connectionState === 'connected'
+      // WindowsMini.start() launches PowerShell. WPF reports visibility after ContentRendered.
+      stage = connected ? 'MINI_RENDERED' : 'PAIR'
+      return connected && miniVisible
     }, 15_000)
-
-    stage = 'MINI'
-    const { CompanionClient } = await import('../src/tray/companion-client')
-    client = new CompanionClient({ host: '127.0.0.1', port: 23401, reconnectInterval: 5000, maxReconnectAttempts: 0 })
-    await client.connect()
-    const { WindowsMini } = await import('../src/mini/windows-mini')
-    const { captureMiniRegion } = await import('../src/mini/region-capture')
-    const { isMiniCapture, openMiniAction } = await import('../src/mini/actions')
-    const run = async (action: DesktopMiniAction, signal: AbortSignal, timing?: { seconds: 3 | 5 | 10; region?: string }) => {
-      try {
-        if (action === 'chat') return
-        const image = isMiniCapture(action) ? await captureMiniRegion(signal, timing) : undefined
-        if (image === null || signal.aborted) return
-        await openMiniAction(client, action, image)
-      } catch (error) {
-        miniActionError = error
-        throw error
-      }
-    }
-    mini = new WindowsMini(data, run, () => {}, message => { miniActionError = message })
-    await mini.start()
 
     const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
     const invoke = async (mode: 'quick' | 'capture') => {
