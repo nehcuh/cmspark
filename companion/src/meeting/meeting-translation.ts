@@ -33,18 +33,32 @@ export function validTranslationRequest(m: any): boolean {
     : only(...scope, "token"))
 }
 
+import type { ReasoningEffort } from "../llm/reasoning-effort"
+import type { StoredReasoningWireKind } from "../model-profiles"
+
 export type TranslationReceiver = {
   llm: LlmConfig
   profileId: string | null
   profileName: string | null
   revision: string
+  temperatureOverride?: number | "model_default"
+  reasoningEffortOverride?: ReasoningEffort | "model_default"
+  reasoningWire?: StoredReasoningWireKind
 }
 
 export function configuredTranslationReceiver(): TranslationReceiver | null {
   const snapshot = getConfigSnapshot()
   const resolved = resolveTranslationTextModel(snapshot)
   if (!resolved || assertLlmEndpointUrlAllowed(resolved.llm.base_url)) return null
-  return { llm: resolved.llm, profileId: resolved.profileId, profileName: resolved.profileName, revision: snapshot.revision }
+  return {
+    llm: resolved.llm,
+    profileId: resolved.profileId,
+    profileName: resolved.profileName,
+    revision: snapshot.revision,
+    temperatureOverride: resolved.temperatureOverride,
+    reasoningEffortOverride: resolved.reasoningEffortOverride,
+    reasoningWire: resolved.reasoningWire,
+  }
 }
 
 function segments(meetingId: string, dataDir?: string) {
@@ -120,11 +134,20 @@ export function createTranslationService(receiver = configuredTranslationReceive
         beforeSend?.()
         if (receiver()?.revision !== target.revision) throw changed
       }
+      const reasoningWireOverride = target.reasoningWire && target.reasoningWire !== "catalog" ? target.reasoningWire : undefined
       try {
         if (m.source_language !== undefined) {
           check()
-          const result = await structured({ systemPrompt: translationPrompt("text", m.source_language, m.language),
-            userContent: source, config: { ...target.llm, rejectRedirects: true }, beforeSend: check, signal: controller.signal })
+          const result = await structured({
+            systemPrompt: translationPrompt("text", m.source_language, m.language),
+            userContent: source,
+            config: { ...target.llm, rejectRedirects: true },
+            explicitTemperature: target.temperatureOverride,
+            explicitReasoningEffort: target.reasoningEffortOverride,
+            reasoningWireOverride,
+            beforeSend: check,
+            signal: controller.signal,
+          })
           check()
           if (!["stop", "end_turn"].includes(result.finish_reason ?? "")) return error("output_invalid", "译文未完整返回，请缩短文字后重试")
           const translation = parseTranslation(result.content, "text", m.source_language, m.language, source)
@@ -132,7 +155,13 @@ export function createTranslationService(receiver = configuredTranslationReceive
         }
         const text = (await extract({
           systemPrompt: `Translate the supplied text into ${m.language}. Preserve its meaning and formatting. Return only the translation.`,
-          userContent: source, config: { ...target.llm, rejectRedirects: true }, signal: controller.signal, beforeSend: check,
+          userContent: source,
+          config: { ...target.llm, rejectRedirects: true },
+          explicitTemperature: target.temperatureOverride,
+          explicitReasoningEffort: target.reasoningEffortOverride,
+          reasoningWireOverride,
+          signal: controller.signal,
+          beforeSend: check,
         })).trim()
         check()
         if (!text || text.length > 64_000) return error("output_invalid", "模型未返回有效译文，请重试")

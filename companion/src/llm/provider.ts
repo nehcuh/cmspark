@@ -119,6 +119,12 @@ export interface CompleteParams {
    */
   timeoutMs?: number
   reasoning_effort?: LlmConfig["reasoning_effort"]
+  /** When true, omit temperature on wire if `temperature` is undefined instead of falling back to config.temperature. */
+  omitDefaultTemperature?: boolean
+  /** When true, omit reasoning params on wire if `reasoning_effort` is undefined and never guess reasoning on unknown models. */
+  omitDefaultReasoning?: boolean
+  /** Verified wire parameter encoding for local/custom models when `reasoning_effort` is explicitly set. */
+  reasoningWireOverride?: "reasoning_effort" | "enable_thinking" | "thinking_switch"
 }
 
 export interface CompleteUsage {

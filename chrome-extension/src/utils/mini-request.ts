@@ -1,13 +1,13 @@
 import type { TranslationResult } from '../shared/mini/translation-contract'
 
-export type MiniTarget = { id: string; label: string; unavailable?: string }
+export type MiniTarget = { id: string; label: string; unavailable?: string; timeout_ms?: number }
 export type MiniSearchHit = { kind: 'knowledge' | 'message'; id: string; title: string; snippet: string; folder?: string;
   message_id?: string; role?: 'user' | 'assistant'; created_at?: string }
 type Highlight = { start: number; length: number }
 export type MiniDoc = { title: string; body: string; truncated?: boolean; highlight?: Highlight;
   matched_field?: { label: string; body: string; highlight?: Highlight };
   role?: 'user' | 'assistant'; created_at?: string }
-type MiniReply = { ok: boolean; translation?: TranslationResult; ocr_language?: string; error?: string; target?: MiniTarget; image_base64?: string; text?: string; model?: string; hits?: MiniSearchHit[]; has_more?: boolean; anchor?: string; stale?: boolean; doc?: MiniDoc }
+type MiniReply = { ok: boolean; translation?: TranslationResult; ocr_language?: string; error?: string; error_code?: string; timeout_ms?: number; target?: MiniTarget; image_base64?: string; text?: string; model?: string; hits?: MiniSearchHit[]; has_more?: boolean; anchor?: string; stale?: boolean; doc?: MiniDoc }
 
 export const MINI_PRIVATE_PORT = 'cmspark-mini-private-request'
 

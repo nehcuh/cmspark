@@ -1,15 +1,42 @@
+import type { LocalReasoningWireKind, ModelCapabilityInfo, ReasoningEffort } from "./reasoning-effort"
+
+export type StoredReasoningWireKind = Exclude<LocalReasoningWireKind, "none">
+export type TranslationInheritTarget = "chat" | "meeting_minutes"
+export type TranslationLayoutReceiver = "vision" | "local"
+export type { ModelCapabilityInfo }
+
 export type ModelProfile = { id: string; name: string; model_name: string; base_url: string; has_key: boolean }
 export type TranslationModelView = {
   mode: "inherit" | "profile" | "local" | "custom"
+  inherit_target?: TranslationInheritTarget
+  legacy_inherit_minutes?: boolean
   profile_id: string | null
-  local: { base_url: string; model_name: string } | null
-  custom: { model_name: string; base_url: string; protocol: "openai" | "anthropic"; has_key: boolean } | null
+  local: {
+    base_url: string
+    model_name: string
+    temperature?: number | null
+    reasoning_effort?: ReasoningEffort | null
+    reasoning_wire?: StoredReasoningWireKind | null
+  } | null
+  custom: {
+    model_name: string
+    base_url: string
+    protocol: "openai" | "anthropic"
+    has_key: boolean
+    temperature?: number | null
+    reasoning_effort?: ReasoningEffort | null
+  } | null
+  layout_receiver?: TranslationLayoutReceiver
+  layout_timeout_ms?: number | null
+  effective_layout_timeout_ms?: number
+  inherited_vision_timeout_ms?: number
 }
 export type ModelCenterView = {
   profiles: ModelProfile[]
   chat_profile_id: string | null
   meeting_visual_profile_id?: string | null
   configured_vision?: { model_name: string; base_url: string } | null
+  main_model?: { model_name: string; base_url: string; has_key: boolean; profile_name: string | null } | null
   meeting_minutes_profile_id: string | null
   translation?: TranslationModelView
 }
@@ -19,16 +46,40 @@ export type ModelCenterState = {
   config_revision: string
   model_center: ModelCenterView
 }
+type TranslationCommonAction = {
+  layout_receiver?: TranslationLayoutReceiver
+  layout_timeout_ms?: number | null
+}
 export type ModelCenterAction =
   | { kind: "save_current"; name: string }
   | { kind: "create"; name: string; provider: { protocol: "openai" | "anthropic"; base_url: string; model_name: string; api_key?: string } }
   | { kind: "rename"; profile_id: string; name: string }
   | { kind: "remove"; profile_id: string }
   | { kind: "bind"; scope: "chat" | "meeting_minutes" | "meeting_visual"; profile_id: string | null }
-  | { kind: "set_translation"; mode: "inherit" }
-  | { kind: "set_translation"; mode: "profile"; profile_id: string }
-  | { kind: "set_translation"; mode: "local"; base_url: string; model_name: string }
-  | { kind: "set_translation"; mode: "custom"; provider: { protocol: "openai" | "anthropic"; base_url: string; model_name: string; api_key: string } }
+  | ({ kind: "set_translation"; mode: "inherit"; inherit_target?: TranslationInheritTarget } & TranslationCommonAction)
+  | ({ kind: "set_translation"; mode: "profile"; profile_id: string } & TranslationCommonAction)
+  | ({
+      kind: "set_translation"
+      mode: "local"
+      base_url: string
+      model_name: string
+      temperature?: number | null
+      reasoning_effort?: ReasoningEffort | null
+      reasoning_wire?: StoredReasoningWireKind | null
+    } & TranslationCommonAction)
+  | ({
+      kind: "set_translation"
+      mode: "custom"
+      provider: {
+        protocol: "openai" | "anthropic"
+        base_url: string
+        model_name: string
+        api_key?: string
+        keep_saved_key?: boolean
+        temperature?: number | null
+        reasoning_effort?: ReasoningEffort | null
+      }
+    } & TranslationCommonAction)
 
 const errors: Record<string, string> = {
   CONFIG_REVISION_CONFLICT: "其他页面已修改配置。请刷新后重新核对。",
@@ -37,9 +88,21 @@ const errors: Record<string, string> = {
   MODEL_PROFILE_NOT_FOUND: "该配置已不存在。请刷新列表。",
   MODEL_NOT_CONFIGURED: "请输入可用的模型名称与服务密钥。",
   MODEL_ENDPOINT_INVALID: "服务地址不符合模型连接要求。",
+  MODEL_VISION_UNSUPPORTED: "该本地模型不支持图像输入，不能设为「保留版式」接收方。",
+  MODEL_REASONING_UNSUPPORTED: "当前服务或模型不支持所选的思考强度，请改选支持项或使用模型默认。",
+  MODEL_TEMPERATURE_UNSUPPORTED: "当前模型不支持自定义温度，请改为使用模型默认。",
 }
 
-export function requestLocalTranslationModels(baseUrl: string, signal: AbortSignal): Promise<string[]> {
+export type LocalTranslationDiscovery = {
+  models: string[]
+  capabilities: Record<string, ModelCapabilityInfo>
+}
+
+export function requestLocalTranslationModels(
+  baseUrl: string,
+  signal: AbortSignal,
+  modelName?: string,
+): Promise<LocalTranslationDiscovery> {
   return new Promise((resolve, reject) => {
     const id = "translation-models-" + crypto.randomUUID()
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -54,7 +117,11 @@ export function requestLocalTranslationModels(baseUrl: string, signal: AbortSign
       if (reply?.id !== id) return
       if (reply.type === "model.translation.models" && Array.isArray(reply.models)) {
         cleanup()
-        resolve(reply.models.filter((name: unknown) => typeof name === "string"))
+        const models = reply.models.filter((name: unknown) => typeof name === "string")
+        const rawCaps = reply.capabilities && typeof reply.capabilities === "object" && !Array.isArray(reply.capabilities)
+          ? reply.capabilities as Record<string, ModelCapabilityInfo>
+          : {}
+        resolve({ models, capabilities: rawCaps })
       } else if (reply.type === "error") fail(errors[reply.error] || "未能读取本机模型，仍可手动填写名称。")
     }
     if (signal.aborted) { cancel(); return }
@@ -62,7 +129,12 @@ export function requestLocalTranslationModels(baseUrl: string, signal: AbortSign
     signal.addEventListener("abort", cancel, { once: true })
     timer = setTimeout(() => fail("读取本机模型超时，仍可手动填写名称。"), 8_000)
     try {
-      chrome.runtime.sendMessage({ type: "model.translation.models", id, base_url: baseUrl }).then(reply => {
+      chrome.runtime.sendMessage({
+        type: "model.translation.models",
+        id,
+        base_url: baseUrl,
+        ...(modelName?.trim() ? { model_name: modelName.trim() } : {}),
+      }).then(reply => {
         if (reply?.ok === false) fail(reply.error || "未发送，请检查 Companion 连接。")
       }, () => fail("连接中断。"))
     } catch { fail("连接不可用。") }

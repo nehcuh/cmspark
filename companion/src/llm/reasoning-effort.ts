@@ -197,3 +197,85 @@ export function reasoningParams(support: ReasoningSupport, value: unknown, proto
   if (protocol === "anthropic" && effort === "none") return { thinking: { type: "disabled" } }
   return protocol === "anthropic" ? { output_config: { effort } } : { reasoning_effort: effort }
 }
+
+/** Whether the documented provider API accepts a caller-supplied `temperature` field. */
+export function supportsTemperature(protocol: unknown, baseUrl: unknown, model: unknown): boolean {
+  const spec = modelSpec(protocol, baseUrl, model)
+  if (!spec) return true
+  if (protocol === "anthropic") {
+    return spec.support !== "anthropic-46" && spec.support !== "anthropic-47"
+  }
+  return !((spec.provider === "OpenAI" && spec.support !== "unsupported") || spec.provider === "Kimi" || spec.provider === "MiniMax")
+}
+
+export type LocalReasoningWireKind = "catalog" | "reasoning_effort" | "enable_thinking" | "thinking_switch" | "none"
+
+export type ModelCapabilityInfo = {
+  model_name: string
+  vision: "supported" | "unsupported" | "unknown"
+  vision_source: "server" | "catalog" | "heuristic" | "unknown"
+  reasoning_mode: "levels" | "toggle" | "unsupported" | "unknown"
+  reasoning_levels: ReasoningEffort[]
+  reasoning_wire: LocalReasoningWireKind
+  reasoning_source: "server" | "catalog" | "unknown"
+  temperature_supported: boolean
+}
+
+export function remoteModelCapability(
+  protocol: "openai" | "anthropic",
+  baseUrl: string,
+  modelName: string,
+): ModelCapabilityInfo {
+  const trimmed = modelName.trim()
+  const spec = modelSpec(protocol, baseUrl, trimmed)
+  const temperature_supported = supportsTemperature(protocol, baseUrl, trimmed)
+  const visionSupported = spec?.imageInput ? true : likelyMultimodal(trimmed, baseUrl)
+  const vision_source = spec?.imageInput ? "catalog" : visionSupported ? "heuristic" : "unknown"
+  const vision = visionSupported ? "supported" : "unknown"
+  if (!spec) {
+    return {
+      model_name: trimmed,
+      vision,
+      vision_source,
+      reasoning_mode: "unknown",
+      reasoning_levels: [],
+      reasoning_wire: "none",
+      reasoning_source: "unknown",
+      temperature_supported,
+    }
+  }
+  if (spec.support === "unsupported") {
+    return {
+      model_name: trimmed,
+      vision,
+      vision_source,
+      reasoning_mode: "unsupported",
+      reasoning_levels: [],
+      reasoning_wire: "none",
+      reasoning_source: "catalog",
+      temperature_supported,
+    }
+  }
+  if (spec.support === "switch" || spec.support === "adaptive-switch") {
+    return {
+      model_name: trimmed,
+      vision,
+      vision_source,
+      reasoning_mode: "toggle",
+      reasoning_levels: ["none", "high"],
+      reasoning_wire: "catalog",
+      reasoning_source: "catalog",
+      temperature_supported,
+    }
+  }
+  return {
+    model_name: trimmed,
+    vision,
+    vision_source,
+    reasoning_mode: "levels",
+    reasoning_levels: [...effortLevels[spec.support]],
+    reasoning_wire: "catalog",
+    reasoning_source: "catalog",
+    temperature_supported,
+  }
+}

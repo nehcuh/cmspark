@@ -1,54 +1,279 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 import { useAgentStore } from "../store/agentStore"
-import { requestLocalTranslationModels, requestModelCenter, type ModelCenterAction, type ModelCenterState, type ModelProfile, type TranslationModelView } from "../utils/model-center"
+import {
+  requestLocalTranslationModels,
+  requestModelCenter,
+  type ModelCapabilityInfo,
+  type ModelCenterAction,
+  type ModelCenterState,
+  type ModelProfile,
+  type StoredReasoningWireKind,
+  type TranslationInheritTarget,
+  type TranslationLayoutReceiver,
+  type TranslationModelView,
+} from "../utils/model-center"
+import {
+  effortLevels,
+  likelyMultimodal,
+  modelSpec,
+  modelSuggestions,
+  remoteModelCapability,
+  supportsTemperature,
+  type ReasoningEffort,
+} from "../utils/reasoning-effort"
 import type { ModelCenterSyncReceipt } from "./ModelCenterControls"
 import { tokens } from "../ui/tokens"
 
+type DedicatedMode = "local" | "custom" | "profile"
+type TempMode = "default" | "custom"
+
+type CommonDraft = {
+  layout_receiver: TranslationLayoutReceiver
+  /** Empty string = inherit vision timeout; otherwise seconds string (10..300). */
+  layout_timeout_sec: string
+}
+
 type Draft =
-  | { mode: "inherit" }
-  | { mode: "profile"; profile_id: string }
-  | { mode: "local"; base_url: string; model_name: string }
-  | { mode: "custom"; protocol: "openai" | "anthropic"; base_url: string; model_name: string; api_key: string }
+  | ({ mode: "inherit"; inherit_target: TranslationInheritTarget } & CommonDraft)
+  | ({ mode: "profile"; profile_id: string } & CommonDraft)
+  | ({
+      mode: "local"
+      base_url: string
+      model_name: string
+      temperature_mode: TempMode
+      temperature_text: string
+      reasoning_effort: ReasoningEffort | ""
+      reasoning_wire: StoredReasoningWireKind | ""
+    } & CommonDraft)
+  | ({
+      mode: "custom"
+      protocol: "openai" | "anthropic"
+      base_url: string
+      model_name: string
+      api_key: string
+      temperature_mode: TempMode
+      temperature_text: string
+      reasoning_effort: ReasoningEffort | ""
+    } & CommonDraft)
 
 const localDefault = "http://127.0.0.1:11434/v1"
-const blankCustom = (): Draft => ({ mode: "custom", protocol: "openai", base_url: "", model_name: "", api_key: "" })
+const LAYOUT_TIMEOUT_MIN_SEC = 10
+const LAYOUT_TIMEOUT_MAX_SEC = 300
+const DEFAULT_VISION_TIMEOUT_MS = 30_000
+
+const EFFORT_LABELS: Record<ReasoningEffort, string> = {
+  none: "关闭",
+  minimal: "最低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  max: "最高",
+}
+
+function parseTemperature(mode: TempMode, text: string): { ok: true; value: number | null } | { ok: false } {
+  if (mode === "default") return { ok: true, value: null }
+  const trimmed = text.trim()
+  if (!trimmed) return { ok: false }
+  const num = Number(trimmed)
+  if (!Number.isFinite(num) || num < 0 || num > 2) return { ok: false }
+  return { ok: true, value: num }
+}
+
+function parseLayoutTimeoutMs(text: string): { ok: true; value: number | null } | { ok: false } {
+  const trimmed = text.trim()
+  if (!trimmed) return { ok: true, value: null }
+  const num = Number(trimmed)
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < LAYOUT_TIMEOUT_MIN_SEC || num > LAYOUT_TIMEOUT_MAX_SEC) {
+    return { ok: false }
+  }
+  return { ok: true, value: num * 1000 }
+}
+
+function formatTimeoutSec(ms: number | null | undefined): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return ""
+  return String(Math.round(ms / 1000))
+}
+
+function fallbackLocalCapability(baseUrl: string, modelName: string): ModelCapabilityInfo {
+  const trimmed = modelName.trim()
+  const spec = modelSpec("openai", baseUrl.trim(), trimmed)
+  const temperature_supported = supportsTemperature("openai", baseUrl.trim(), trimmed)
+  const visionSupported = spec?.imageInput ? true : likelyMultimodal(trimmed, baseUrl.trim())
+  const vision = visionSupported ? "supported" : "unsupported"
+  const vision_source = spec?.imageInput ? "catalog" : "heuristic"
+  if (spec) {
+    if (spec.support === "unsupported") {
+      return { model_name: trimmed, vision, vision_source, reasoning_mode: "unsupported", reasoning_levels: [], reasoning_wire: "none", reasoning_source: "catalog", temperature_supported }
+    }
+    if (spec.support === "switch" || spec.support === "adaptive-switch") {
+      return { model_name: trimmed, vision, vision_source, reasoning_mode: "toggle", reasoning_levels: ["none", "high"], reasoning_wire: "catalog", reasoning_source: "catalog", temperature_supported }
+    }
+    return { model_name: trimmed, vision, vision_source, reasoning_mode: "levels", reasoning_levels: [...effortLevels[spec.support]], reasoning_wire: "catalog", reasoning_source: "catalog", temperature_supported }
+  }
+  return {
+    model_name: trimmed,
+    vision,
+    vision_source,
+    reasoning_mode: "unknown",
+    reasoning_levels: [],
+    reasoning_wire: "none",
+    reasoning_source: "unknown",
+    temperature_supported,
+  }
+}
 
 function fromView(translation: TranslationModelView | undefined): Draft {
-  if (translation?.mode === "profile") return { mode: "profile", profile_id: translation.profile_id ?? "" }
-  if (translation?.mode === "local") return { mode: "local", base_url: translation.local?.base_url || localDefault, model_name: translation.local?.model_name || "" }
-  if (translation?.mode === "custom" && translation.custom) {
-    return { mode: "custom", protocol: translation.custom.protocol, base_url: translation.custom.base_url, model_name: translation.custom.model_name, api_key: "" }
+  const layout_timeout_sec = formatTimeoutSec(translation?.layout_timeout_ms)
+  const layout_receiver: TranslationLayoutReceiver = translation?.mode === "local" && translation.layout_receiver === "local" ? "local" : "vision"
+  if (translation?.mode === "profile") {
+    return { mode: "profile", profile_id: translation.profile_id ?? "", layout_receiver: "vision", layout_timeout_sec }
   }
-  return { mode: "inherit" }
+  if (translation?.mode === "local") {
+    const temp = translation.local?.temperature
+    const hasTemp = typeof temp === "number" && Number.isFinite(temp)
+    return {
+      mode: "local",
+      base_url: translation.local?.base_url || localDefault,
+      model_name: translation.local?.model_name || "",
+      temperature_mode: hasTemp ? "custom" : "default",
+      temperature_text: hasTemp ? String(temp) : "0",
+      reasoning_effort: translation.local?.reasoning_effort ?? "",
+      reasoning_wire: translation.local?.reasoning_wire ?? "",
+      layout_receiver,
+      layout_timeout_sec,
+    }
+  }
+  if (translation?.mode === "custom" && translation.custom) {
+    const temp = translation.custom.temperature
+    const hasTemp = typeof temp === "number" && Number.isFinite(temp)
+    return {
+      mode: "custom",
+      protocol: translation.custom.protocol,
+      base_url: translation.custom.base_url,
+      model_name: translation.custom.model_name,
+      api_key: "",
+      temperature_mode: hasTemp ? "custom" : "default",
+      temperature_text: hasTemp ? String(temp) : "0",
+      reasoning_effort: translation.custom.reasoning_effort ?? "",
+      layout_receiver: "vision",
+      layout_timeout_sec,
+    }
+  }
+  const inherit_target: TranslationInheritTarget = translation?.legacy_inherit_minutes
+    ? "meeting_minutes"
+    : (translation?.inherit_target ?? "chat")
+  return { mode: "inherit", inherit_target, layout_receiver: "vision", layout_timeout_sec }
 }
 
 function sameDraft(draft: Draft, saved: Draft): boolean {
   if (draft.mode !== saved.mode) return false
+  if (draft.layout_timeout_sec.trim() !== saved.layout_timeout_sec.trim()) return false
+  if (draft.layout_receiver !== saved.layout_receiver) return false
+  if (draft.mode === "inherit" && saved.mode === "inherit") return draft.inherit_target === saved.inherit_target
   if (draft.mode === "profile" && saved.mode === "profile") return draft.profile_id === saved.profile_id
-  if (draft.mode === "local" && saved.mode === "local") return draft.base_url.trim() === saved.base_url && draft.model_name.trim() === saved.model_name
-  if (draft.mode === "custom" && saved.mode === "custom") {
-    return !draft.api_key.trim() && draft.protocol === saved.protocol && draft.base_url.trim() === saved.base_url && draft.model_name.trim() === saved.model_name
+  if (draft.mode === "local" && saved.mode === "local") {
+    return draft.base_url.trim() === saved.base_url &&
+      draft.model_name.trim() === saved.model_name &&
+      draft.temperature_mode === saved.temperature_mode &&
+      (draft.temperature_mode === "default" || draft.temperature_text.trim() === saved.temperature_text.trim()) &&
+      draft.reasoning_effort === saved.reasoning_effort
   }
-  return draft.mode === "inherit"
+  if (draft.mode === "custom" && saved.mode === "custom") {
+    return !draft.api_key.trim() &&
+      draft.protocol === saved.protocol &&
+      draft.base_url.trim() === saved.base_url &&
+      draft.model_name.trim() === saved.model_name &&
+      draft.temperature_mode === saved.temperature_mode &&
+      (draft.temperature_mode === "default" || draft.temperature_text.trim() === saved.temperature_text.trim()) &&
+      draft.reasoning_effort === saved.reasoning_effort
+  }
+  return false
 }
 
-function toAction(draft: Draft, profiles: ModelProfile[]): ModelCenterAction | null {
-  if (draft.mode === "inherit") return { kind: "set_translation", mode: "inherit" }
+function toAction(
+  draft: Draft,
+  profiles: ModelProfile[],
+  savedView: TranslationModelView | undefined,
+  localCap?: ModelCapabilityInfo,
+): { action: ModelCenterAction } | { error: string } {
+  const parsedTimeout = parseLayoutTimeoutMs(draft.layout_timeout_sec)
+  if (!parsedTimeout.ok) {
+    return { error: `截图翻译超时请填写 ${LAYOUT_TIMEOUT_MIN_SEC} 到 ${LAYOUT_TIMEOUT_MAX_SEC} 之间的整数秒，或留空沿用看图超时。` }
+  }
+  const timeoutField = { layout_timeout_ms: parsedTimeout.value }
+  if (draft.mode === "inherit") {
+    return { action: { kind: "set_translation", mode: "inherit", inherit_target: draft.inherit_target, layout_receiver: "vision", ...timeoutField } }
+  }
   if (draft.mode === "profile") {
     return draft.profile_id && profiles.some(profile => profile.id === draft.profile_id)
-      ? { kind: "set_translation", mode: "profile", profile_id: draft.profile_id }
-      : null
+      ? { action: { kind: "set_translation", mode: "profile", profile_id: draft.profile_id, layout_receiver: "vision", ...timeoutField } }
+      : { error: "请选择一个已保存的模型配置。" }
   }
   if (draft.mode === "local") {
     const base_url = draft.base_url.trim()
     const model_name = draft.model_name.trim()
-    return base_url && model_name ? { kind: "set_translation", mode: "local", base_url, model_name } : null
+    if (!base_url || !model_name) return { error: "请填写本机地址和模型名称。" }
+    const cap = localCap ?? fallbackLocalCapability(base_url, model_name)
+    if (draft.layout_receiver === "local" && cap.vision !== "supported") {
+      return { error: "当前本地模型不支持图像输入，不能设为「保留版式」接收方。" }
+    }
+    const parsedTemp = cap.temperature_supported
+      ? parseTemperature(draft.temperature_mode, draft.temperature_text)
+      : { ok: true as const, value: null }
+    if (!parsedTemp.ok) return { error: "温度请输入 0 到 2 之间的数值。" }
+    const effort = draft.reasoning_effort && cap.reasoning_levels.includes(draft.reasoning_effort) && cap.reasoning_wire !== "none"
+      ? draft.reasoning_effort
+      : null
+    const wire = effort && cap.reasoning_wire !== "none" ? cap.reasoning_wire : null
+    return {
+      action: {
+        kind: "set_translation",
+        mode: "local",
+        base_url,
+        model_name,
+        temperature: parsedTemp.value,
+        reasoning_effort: effort,
+        reasoning_wire: wire,
+        layout_receiver: draft.layout_receiver,
+        ...timeoutField,
+      },
+    }
   }
-  const api_key = draft.api_key.trim()
   const base_url = draft.base_url.trim()
   const model_name = draft.model_name.trim()
-  if (!api_key || !base_url || !model_name) return null
-  return { kind: "set_translation", mode: "custom", provider: { protocol: draft.protocol, base_url, model_name, api_key } }
+  const api_key = draft.api_key.trim()
+  const canKeepSavedKey = !!savedView?.custom?.has_key &&
+    savedView.mode === "custom" &&
+    savedView.custom.base_url === base_url &&
+    savedView.custom.protocol === draft.protocol
+  if (!base_url || !model_name || (!api_key && !canKeepSavedKey)) {
+    return { error: "请填写模型名称、服务地址和密钥。" }
+  }
+  const cap = remoteModelCapability(draft.protocol, base_url, model_name)
+  const parsedTemp = cap.temperature_supported
+    ? parseTemperature(draft.temperature_mode, draft.temperature_text)
+    : { ok: true as const, value: null }
+  if (!parsedTemp.ok) return { error: "温度请输入 0 到 2 之间的数值。" }
+  const effort = draft.reasoning_effort && cap.reasoning_levels.includes(draft.reasoning_effort)
+    ? draft.reasoning_effort
+    : null
+  return {
+    action: {
+      kind: "set_translation",
+      mode: "custom",
+      provider: {
+        protocol: draft.protocol,
+        base_url,
+        model_name,
+        ...(api_key ? { api_key } : { keep_saved_key: true }),
+        temperature: parsedTemp.value,
+        reasoning_effort: effort,
+      },
+      layout_receiver: "vision",
+      ...timeoutField,
+    },
+  }
 }
 
 export type ConfigSaveReceipt = { baseRevision: string; appliedRevision: string }
@@ -65,12 +290,19 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
   const snapshotRef = useRef<ModelCenterState | null>(null)
   snapshotRef.current = snapshot
   const baseRevisionRef = useRef<string | null>(null)
-  const [draft, setDraft] = useState<Draft>({ mode: "inherit" })
+  const [draft, setDraft] = useState<Draft>({ mode: "inherit", inherit_target: "chat", layout_receiver: "vision", layout_timeout_sec: "" })
   const [error, setError] = useState("")
   const [status, setStatus] = useState("")
   const [busy, setBusy] = useState(false)
-  const [discovery, setDiscovery] = useState<{ models: string[]; message: string; failed?: boolean } | null>(null)
+  const [discovery, setDiscovery] = useState<{
+    models: string[]
+    capabilities: Record<string, ModelCapabilityInfo>
+    message: string
+    failed?: boolean
+  } | null>(null)
+  const [probingModel, setProbingModel] = useState(false)
   const discoveryRequest = useRef<AbortController | null>(null)
+  const probeRequest = useRef<AbortController | null>(null)
   const request = useRef<AbortController | null>(null)
   const view = snapshot?.model_center
   const saved = fromView(view?.translation)
@@ -79,17 +311,74 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
   const dirtyRef = useRef(false)
   dirtyRef.current = dirty
   const localAddress = draft.mode === "local" ? draft.base_url.trim() : null
+  const localModelName = draft.mode === "local" ? draft.model_name.trim() : null
 
-  const updateDraft = (next: Draft) => {
+  const updateDraft = (next: Draft, nextStatus = "") => {
     setDraft(next)
     setError("")
-    setStatus("")
+    setStatus(nextStatus)
   }
 
   useEffect(() => {
     setDiscovery(null)
-    return () => discoveryRequest.current?.abort()
+    return () => {
+      discoveryRequest.current?.abort()
+      probeRequest.current?.abort()
+    }
   }, [localAddress, active, connected])
+
+  // Auto-probe the exact selected local model's verifiable capabilities from the loopback server.
+  useEffect(() => {
+    if (!active || !connected || draft.mode !== "local" || !localAddress || !localModelName) return
+    if (discovery?.capabilities[localModelName]) return
+    const timer = setTimeout(() => {
+      probeRequest.current?.abort()
+      const controller = new AbortController()
+      probeRequest.current = controller
+      setProbingModel(true)
+      void requestLocalTranslationModels(localAddress, controller.signal, localModelName).then(result => {
+        if (controller.signal.aborted) return
+        setDiscovery(prev => ({
+          models: result.models.length ? result.models : (prev?.models ?? []),
+          capabilities: { ...(prev?.capabilities ?? {}), ...result.capabilities },
+          message: prev?.message ?? "",
+        }))
+        const cap = result.capabilities[localModelName]
+        if (cap) {
+          setDraft(prev => {
+            if (prev.mode !== "local" || prev.base_url.trim() !== localAddress || prev.model_name.trim() !== localModelName) return prev
+            let changed = false
+            let next = prev
+            if (prev.layout_receiver === "local" && cap.vision !== "supported") {
+              next = { ...next, layout_receiver: "vision" }
+              changed = true
+            }
+            if (prev.reasoning_effort && (!cap.reasoning_levels.includes(prev.reasoning_effort) || cap.reasoning_wire === "none")) {
+              next = { ...next, reasoning_effort: "", reasoning_wire: "" }
+              changed = true
+            } else if (prev.reasoning_effort && cap.reasoning_wire !== "none" && prev.reasoning_wire !== cap.reasoning_wire) {
+              next = { ...next, reasoning_wire: cap.reasoning_wire }
+            }
+            if (prev.temperature_mode === "custom" && !cap.temperature_supported) {
+              next = { ...next, temperature_mode: "default" }
+              changed = true
+            }
+            if (changed) setStatus("已按当前本地模型实测能力移除不兼容参数。")
+            return next
+          })
+        }
+      }).catch(() => { /* fallback capability handles unreachable servers */ }).finally(() => {
+        if (probeRequest.current === controller) {
+          probeRequest.current = null
+          setProbingModel(false)
+        }
+      })
+    }, 220)
+    return () => {
+      clearTimeout(timer)
+      probeRequest.current?.abort()
+    }
+  }, [active, connected, draft.mode, localAddress, localModelName, discovery])
 
   useEffect(() => {
     if (!syncedModelCenter || !snapshotRef.current) return
@@ -166,37 +455,72 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
   }, [active, connected, run, state.settingsOpen])
   useEffect(() => () => { request.current?.abort(); request.current = null }, [])
 
+  const activeLocalCap: ModelCapabilityInfo | undefined = draft.mode === "local" && draft.model_name.trim()
+    ? (discovery?.capabilities[draft.model_name.trim()] ?? fallbackLocalCapability(draft.base_url, draft.model_name))
+    : undefined
+
+  const activeCustomCap: ModelCapabilityInfo | undefined = draft.mode === "custom"
+    ? remoteModelCapability(draft.protocol, draft.base_url, draft.model_name)
+    : undefined
+
   const submit = async (receipt?: ConfigSaveReceipt): Promise<ModelCenterState | false> => {
     const profiles = snapshotRef.current?.model_center.profiles ?? []
-    const action = toAction(draft, profiles)
-    if (!action || !connected || busy || !snapshotRef.current) {
-      setError(draft.mode === "custom" ? "请填写模型名称、服务地址和密钥。" : draft.mode === "local" ? "请填写本机地址和模型名称。" : "请选择一个已保存的模型配置。")
+    const built = toAction(draft, profiles, snapshotRef.current?.model_center.translation, activeLocalCap)
+    if ("error" in built || !connected || busy || !snapshotRef.current) {
+      setError("error" in built ? built.error : "未确认配置结果。")
       return false
     }
-    return await run(action, receipt) ?? false
+    return await run(built.action, receipt) ?? false
   }
 
   useEffect(() => {
     if (!onFooterSave) return
     onFooterSave(dirty ? { dirty: true, busy: busy || !connected || !snapshot, error, save: submit } : null)
     return () => onFooterSave(null)
-  }, [onFooterSave, dirty, busy, connected, snapshot, error, draft])
+  }, [onFooterSave, dirty, busy, connected, snapshot, error, draft, activeLocalCap])
 
-  const loadLocal = async () => {
+  const loadLocal = async (targetModel?: string) => {
     if (localAddress === null) return
     discoveryRequest.current?.abort()
     const controller = new AbortController()
     discoveryRequest.current = controller
-    setDiscovery(null)
     try {
-      const models = await requestLocalTranslationModels(localAddress || localDefault, controller.signal)
-      if (!controller.signal.aborted) setDiscovery({ models, message: models.length ? `读到 ${models.length} 个本机模型。` : "没有读到模型列表，可以手动填写名称。" })
+      const result = await requestLocalTranslationModels(localAddress || localDefault, controller.signal, targetModel)
+      if (!controller.signal.aborted) {
+        setDiscovery(prev => ({
+          models: result.models,
+          capabilities: { ...(prev?.capabilities ?? {}), ...result.capabilities },
+          message: result.models.length ? `读到 ${result.models.length} 个本机模型。` : "没有读到模型列表，可以手动填写名称。",
+        }))
+      }
     } catch (cause) {
-      if (!controller.signal.aborted) setDiscovery({ models: [], message: cause instanceof Error ? cause.message : "未能读取本机模型。", failed: true })
+      if (!controller.signal.aborted) {
+        setDiscovery({
+          models: [],
+          capabilities: {},
+          message: cause instanceof Error ? cause.message : "未能读取本机模型。",
+          failed: true,
+        })
+      }
     } finally {
       if (discoveryRequest.current === controller) discoveryRequest.current = null
     }
   }
+
+  const mainModel = view?.main_model
+  const mainFallbackName = state.companionConfig?.model_name || state.config.model_name
+  const mainDisplay = mainModel
+    ? (mainModel.has_key
+        ? [mainModel.profile_name, mainModel.model_name, mainModel.base_url].filter(Boolean).join(" · ")
+        : "主对话模型未就绪")
+    : (mainFallbackName ? mainFallbackName : "主对话模型未配置")
+
+  const minutesProfile = view?.meeting_minutes_profile_id
+    ? view.profiles.find(profile => profile.id === view.meeting_minutes_profile_id)
+    : undefined
+  const legacyMinutesDisplay = minutesProfile?.has_key
+    ? [minutesProfile.name, minutesProfile.model_name, minutesProfile.base_url].filter(Boolean).join(" · ")
+    : "旧版会议纪要模型未就绪"
 
   const savedProfile = view?.translation?.mode === "profile"
     ? view.profiles.find(profile => profile.id === view.translation?.profile_id)
@@ -206,14 +530,251 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
     : view?.translation?.mode === "local"
       ? (view.translation.local?.base_url && view.translation.local?.model_name ? `本地模型 · ${view.translation.local.model_name}` : "本地模型未就绪")
     : view?.translation?.mode === "custom"
-      ? (view.translation.custom?.has_key && view.translation.custom.model_name ? `其他模型 · ${view.translation.custom.model_name}` : "其他模型未就绪")
-    : "复用当前文本模型"
+      ? (view.translation.custom?.has_key && view.translation.custom.model_name ? `远程模型 · ${view.translation.custom.model_name}` : "远程模型未就绪")
+    : view?.translation?.legacy_inherit_minutes
+      ? `沿用旧设置（会议纪要）· ${legacyMinutesDisplay}`
+    : `跟随主对话模型 · ${mainDisplay}`
+
   const selectedProfileId = draft.mode === "profile" && view?.profiles.some(profile => profile.id === draft.profile_id)
     ? draft.profile_id
     : ""
 
+  const topMode: "inherit" | "dedicated" = draft.mode === "inherit" ? "inherit" : "dedicated"
+  const dedicatedMode: DedicatedMode = draft.mode === "inherit" ? "local" : draft.mode
+  const configuredVision = view?.configured_vision
+  const visionLabel = configuredVision ? `${configuredVision.model_name} · ${configuredVision.base_url}` : ""
+  const localVisionSupported = draft.mode === "local" && !!draft.model_name.trim() && activeLocalCap?.vision === "supported"
+
+  const inheritedVisionTimeoutMs = view?.translation?.inherited_vision_timeout_ms ?? state.config.vision_timeout_ms ?? DEFAULT_VISION_TIMEOUT_MS
+  const inheritedVisionTimeoutSec = Math.max(1, Math.round(inheritedVisionTimeoutMs / 1000))
+  const parsedDraftTimeout = parseLayoutTimeoutMs(draft.layout_timeout_sec)
+  const effectiveTimeoutSec = parsedDraftTimeout.ok && parsedDraftTimeout.value !== null
+    ? Math.round(parsedDraftTimeout.value / 1000)
+    : inheritedVisionTimeoutSec
+
+  const switchTopMode = (nextTop: "inherit" | "dedicated") => {
+    const common: CommonDraft = { layout_receiver: "vision", layout_timeout_sec: draft.layout_timeout_sec }
+    if (nextTop === "inherit") {
+      const target: TranslationInheritTarget = view?.translation?.legacy_inherit_minutes && saved.mode === "inherit"
+        ? saved.inherit_target
+        : "chat"
+      updateDraft({ mode: "inherit", inherit_target: target, ...common })
+      return
+    }
+    // Switching to dedicated restores the previously saved dedicated mode if any, otherwise starts with local.
+    if (saved.mode !== "inherit") {
+      updateDraft({ ...saved, layout_timeout_sec: draft.layout_timeout_sec })
+    } else {
+      updateDraft({
+        mode: "local",
+        base_url: view?.translation?.local?.base_url || localDefault,
+        model_name: view?.translation?.local?.model_name || "",
+        temperature_mode: "default",
+        temperature_text: "0",
+        reasoning_effort: "",
+        reasoning_wire: "",
+        ...common,
+      })
+    }
+  }
+
+  const switchDedicatedMode = (nextSub: DedicatedMode) => {
+    const common: CommonDraft = { layout_receiver: "vision", layout_timeout_sec: draft.layout_timeout_sec }
+    if (nextSub === "profile") {
+      const savedId = view?.translation?.mode === "profile" && view.profiles.some(profile => profile.id === view.translation?.profile_id)
+        ? (view.translation.profile_id ?? "")
+        : ""
+      updateDraft({ mode: "profile", profile_id: savedId, ...common })
+    } else if (nextSub === "local") {
+      if (saved.mode === "local") {
+        updateDraft({ ...saved, layout_timeout_sec: draft.layout_timeout_sec })
+      } else {
+        updateDraft({
+          mode: "local",
+          base_url: view?.translation?.local?.base_url || localDefault,
+          model_name: view?.translation?.local?.model_name || "",
+          temperature_mode: "default",
+          temperature_text: "0",
+          reasoning_effort: "",
+          reasoning_wire: "",
+          ...common,
+        })
+      }
+    } else {
+      if (saved.mode === "custom") {
+        updateDraft({ ...saved, layout_timeout_sec: draft.layout_timeout_sec })
+      } else {
+        updateDraft({
+          mode: "custom",
+          protocol: "openai",
+          base_url: "",
+          model_name: "",
+          api_key: "",
+          temperature_mode: "default",
+          temperature_text: "0",
+          reasoning_effort: "",
+          ...common,
+        })
+      }
+    }
+  }
+
+  const updateLocalIdentity = (patch: { base_url?: string; model_name?: string }) => {
+    if (draft.mode !== "local") return
+    const nextUrl = patch.base_url ?? draft.base_url
+    const nextModel = patch.model_name ?? draft.model_name
+    const nextCap = (nextUrl.trim() === draft.base_url.trim() ? discovery?.capabilities[nextModel.trim()] : undefined) ??
+      fallbackLocalCapability(nextUrl, nextModel)
+    const stripped: string[] = []
+    let nextEffort: ReasoningEffort | "" = draft.reasoning_effort
+    let nextWire: StoredReasoningWireKind | "" = draft.reasoning_wire
+    if (nextEffort && (!nextCap.reasoning_levels.includes(nextEffort) || nextCap.reasoning_wire === "none")) {
+      nextEffort = ""
+      nextWire = ""
+      stripped.push("思考强度")
+    } else if (nextEffort && nextCap.reasoning_wire !== "none") {
+      nextWire = nextCap.reasoning_wire
+    }
+    let nextTempMode: TempMode = draft.temperature_mode
+    if (nextTempMode === "custom" && !nextCap.temperature_supported) {
+      nextTempMode = "default"
+      stripped.push("温度")
+    }
+    let nextLayout: TranslationLayoutReceiver = draft.layout_receiver
+    if (nextLayout === "local" && nextCap.vision !== "supported") {
+      nextLayout = "vision"
+      stripped.push("「保留版式」接收方")
+    }
+    updateDraft(
+      {
+        ...draft,
+        base_url: nextUrl,
+        model_name: nextModel,
+        reasoning_effort: nextEffort,
+        reasoning_wire: nextWire,
+        temperature_mode: nextTempMode,
+        layout_receiver: nextLayout,
+      },
+      stripped.length ? `切换模型后已重置不兼容项：${stripped.join("、")}。` : "",
+    )
+  }
+
+  const updateCustomIdentity = (patch: { protocol?: "openai" | "anthropic"; base_url?: string; model_name?: string }) => {
+    if (draft.mode !== "custom") return
+    const nextProtocol = patch.protocol ?? draft.protocol
+    const nextUrl = patch.base_url ?? draft.base_url
+    const nextModel = patch.model_name ?? draft.model_name
+    const nextCap = remoteModelCapability(nextProtocol, nextUrl, nextModel)
+    const stripped: string[] = []
+    let nextTempMode: TempMode = draft.temperature_mode
+    if (nextTempMode === "custom" && !nextCap.temperature_supported) {
+      nextTempMode = "default"
+      stripped.push("温度")
+    }
+    let nextEffort: ReasoningEffort | "" = draft.reasoning_effort
+    if (nextEffort && !nextCap.reasoning_levels.includes(nextEffort)) {
+      nextEffort = ""
+      stripped.push("思考强度")
+    }
+    updateDraft(
+      {
+        ...draft,
+        protocol: nextProtocol,
+        base_url: nextUrl,
+        model_name: nextModel,
+        temperature_mode: nextTempMode,
+        reasoning_effort: nextEffort,
+      },
+      stripped.length ? `切换模型后已重置不兼容项：${stripped.join("、")}。` : "",
+    )
+  }
+
+  const renderTuningControls = (
+    cap: ModelCapabilityInfo | undefined,
+    tempMode: TempMode,
+    tempText: string,
+    effort: ReasoningEffort | "",
+    onChangeTempMode: (mode: TempMode) => void,
+    onChangeTempText: (text: string) => void,
+    onChangeEffort: (value: ReasoningEffort | "") => void,
+    isLocal: boolean,
+  ) => {
+    const tempSupported = cap ? cap.temperature_supported : true
+    const reasoningMode = cap?.reasoning_mode ?? "unknown"
+    const reasoningLevels = cap?.reasoning_levels ?? []
+    const canTuneReasoning = (reasoningMode === "levels" || reasoningMode === "toggle") && reasoningLevels.length > 0
+    const toggleOnly = reasoningMode === "toggle"
+    return <>
+      <div style={styles.field}>
+        <label htmlFor={`translation-${isLocal ? "local" : "custom"}-temp-mode`}>温度</label>
+        <select
+          id={`translation-${isLocal ? "local" : "custom"}-temp-mode`}
+          style={styles.input}
+          value={tempSupported ? tempMode : "default"}
+          disabled={!tempSupported}
+          onChange={event => onChangeTempMode(event.target.value === "custom" ? "custom" : "default")}
+        >
+          <option value="default">使用模型默认</option>
+          {tempSupported && <option value="custom">自定义温度</option>}
+        </select>
+      </div>
+      {tempSupported && tempMode === "custom" && (
+        <div style={styles.field}>
+          <label htmlFor={`translation-${isLocal ? "local" : "custom"}-temp-value`}>温度数值</label>
+          <input
+            id={`translation-${isLocal ? "local" : "custom"}-temp-value`}
+            style={styles.input}
+            type="number"
+            min={0}
+            max={2}
+            step={0.1}
+            value={tempText}
+            onChange={event => onChangeTempText(event.target.value)}
+            placeholder="0"
+          />
+        </div>
+      )}
+      <p style={styles.note}>
+        {!tempSupported
+          ? "当前模型不支持自定义温度，请求不会发送 temperature 参数。"
+          : tempMode === "default"
+            ? "选择「使用模型默认」时不会发送 temperature 字段。"
+            : "支持设置 0 到 2（保留显式 0），仅用于翻译请求，不影响主对话或其他用途。"}
+      </p>
+
+      <div style={styles.field}>
+        <label htmlFor={`translation-${isLocal ? "local" : "custom"}-reasoning`}>思考强度</label>
+        <select
+          id={`translation-${isLocal ? "local" : "custom"}-reasoning`}
+          style={styles.input}
+          value={canTuneReasoning ? effort : ""}
+          disabled={!canTuneReasoning}
+          onChange={event => onChangeEffort((event.target.value || "") as ReasoningEffort | "")}
+        >
+          <option value="">{canTuneReasoning ? "使用模型默认" : "使用模型默认（不可调）"}</option>
+          {canTuneReasoning && reasoningLevels.map(level => (
+            <option key={level} value={level}>
+              {toggleOnly ? (level === "none" ? "关闭" : "开启") : EFFORT_LABELS[level]}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p style={styles.note}>
+        {reasoningMode === "toggle"
+          ? `${isLocal ? "本地服务" : "该模型"}仅证实支持开启或关闭思考；选择「使用模型默认」时不发送思考参数。`
+          : reasoningMode === "levels"
+            ? `支持档位：${reasoningLevels.map(l => EFFORT_LABELS[l]).join(" / ")}；选择「使用模型默认」时不发送思考参数。`
+            : reasoningMode === "unsupported"
+              ? "当前模型不支持可调思考强度，请求不会发送思考参数。"
+              : isLocal
+                ? (probingModel ? "正在向本地服务核对所选模型能力…" : "未从本地服务或模型资料证实该模型的思考能力，请求不会发送思考参数。")
+                : "当前服务或模型未证实支持的思考强度参数，请求不会发送思考参数。"}
+      </p>
+    </>
+  }
+
   return <div style={styles.root} data-model-center="translation">
-    <p style={styles.note}>文字翻译、快速翻译和会议分段翻译使用这里的模型。截图里的「保留版式」仍把图片发给看图模型。</p>
+    <p style={styles.note}>配置快速翻译、截图翻译与会议分段翻译使用的模型、参数及截图「保留版式」设置。</p>
     <p style={styles.note}>当前 {summary}</p>
     {!connected && <p role="status">连接 Companion 后可配置翻译模型。</p>}
     {connected && <button type="button" onClick={() => void run()} disabled={busy}>刷新配置</button>}
@@ -222,59 +783,262 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
     {status && <p role="status">{status}</p>}
     {view && <fieldset style={styles.group} disabled={busy || !connected}>
       <legend>翻译用什么模型</legend>
-      <label style={styles.field}>来源
-        <select style={styles.input} value={draft.mode} onChange={event => {
-          const mode = event.target.value
-          if (mode === "profile") {
-            const savedProfileId = view.translation?.mode === "profile" && view.profiles.some(profile => profile.id === view.translation?.profile_id)
-              ? view.translation.profile_id ?? ""
-              : ""
-            updateDraft({ mode: "profile", profile_id: savedProfileId })
-          }
-          else if (mode === "local") updateDraft({ mode: "local", base_url: view.translation?.local?.base_url || localDefault, model_name: view.translation?.local?.model_name || "" })
-          else if (mode === "custom") updateDraft(view.translation?.custom ? { ...fromView(view.translation), mode: "custom" } as Draft : blankCustom())
-          else updateDraft({ mode: "inherit" })
-        }}>
-          <option value="inherit">复用当前文本模型</option>
-          <option value="profile">复用已保存的模型配置</option>
-          <option value="local">本地模型</option>
-          <option value="custom">配置其他模型</option>
+      <div style={styles.field}>
+        <label htmlFor="translation-top-mode">翻译模型方式</label>
+        <select
+          id="translation-top-mode"
+          style={styles.input}
+          value={topMode}
+          onChange={event => switchTopMode(event.target.value === "dedicated" ? "dedicated" : "inherit")}
+        >
+          <option value="inherit">跟随主对话模型</option>
+          <option value="dedicated">单独设置翻译模型</option>
         </select>
+      </div>
+
+      {draft.mode === "inherit" && <>
+        <p style={styles.note}>当前主对话模型：{mainDisplay}。更换后只影响之后的翻译。</p>
+        {view.translation?.legacy_inherit_minutes && draft.inherit_target === "meeting_minutes" && (
+          <div style={styles.noticeBox} role="status">
+            <p style={styles.note}>
+              旧版配置兼容提示：当前实际接收方仍为会议纪要模型（{legacyMinutesDisplay}）。未点击保存前不会切换接收方。
+            </p>
+            <div style={styles.buttonRow}>
+              <button
+                type="button"
+                onClick={() => updateDraft({ ...draft, inherit_target: "chat" }, "已选择改为跟随主对话模型，点击保存后生效。")}
+              >
+                改为跟随主对话模型
+              </button>
+              {minutesProfile && (
+                <button
+                  type="button"
+                  onClick={() => updateDraft({
+                    mode: "profile",
+                    profile_id: minutesProfile.id,
+                    layout_receiver: "vision",
+                    layout_timeout_sec: draft.layout_timeout_sec,
+                  }, `已转为显式绑定「${minutesProfile.name}」，点击保存后生效。`)}
+                >
+                  转为显式绑定「{minutesProfile.name}」
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        {view.translation?.legacy_inherit_minutes && draft.inherit_target === "chat" && (
+          <div style={styles.noticeBox} role="status">
+            <p style={styles.note}>保存后将改为跟随主对话模型（{mainDisplay}），不再随会议纪要模型变化。</p>
+            <button
+              type="button"
+              onClick={() => updateDraft({ ...draft, inherit_target: "meeting_minutes" })}
+            >
+              保持原会议纪要接收方
+            </button>
+          </div>
+        )}
+      </>}
+
+      {draft.mode !== "inherit" && <>
+        <div style={styles.field}>
+          <label htmlFor="translation-dedicated-mode">单独设置方式</label>
+          <select
+            id="translation-dedicated-mode"
+            style={styles.input}
+            value={dedicatedMode}
+            onChange={event => switchDedicatedMode(event.target.value as DedicatedMode)}
+          >
+            <option value="local">本地模型</option>
+            <option value="custom">远程模型</option>
+            <option value="profile">从已保存的配置中选择</option>
+          </select>
+        </div>
+
+        {draft.mode === "profile" && <>
+          <div style={styles.field}>
+            <label htmlFor="translation-saved-profile">已保存的配置</label>
+            <select
+              id="translation-saved-profile"
+              style={styles.input}
+              value={selectedProfileId}
+              onChange={event => updateDraft({ ...draft, profile_id: event.target.value })}
+            >
+              <option value="">{view.profiles.length ? "请选择已保存的配置" : "还没有可复用的配置"}</option>
+              {view.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} · {profile.model_name}</option>)}
+            </select>
+          </div>
+          <p style={styles.note}>保留与已保存配置的引用关系，只用于翻译，不会改掉对话或纪要。</p>
+        </>}
+
+        {draft.mode === "local" && <>
+          <label style={styles.field}>本机服务地址
+            <input
+              style={styles.input}
+              type="url"
+              value={draft.base_url}
+              onChange={event => updateLocalIdentity({ base_url: event.target.value })}
+              placeholder={localDefault}
+            />
+          </label>
+          <label style={styles.field}>模型名称
+            <input
+              style={styles.input}
+              list="translation-local-models"
+              value={draft.model_name}
+              onChange={event => updateLocalIdentity({ model_name: event.target.value })}
+              placeholder="qwen2.5:7b"
+            />
+          </label>
+          <datalist id="translation-local-models">{discovery?.models.map(name => <option key={name} value={name} />)}</datalist>
+          <div style={styles.buttonRow}>
+            <button type="button" onClick={() => void loadLocal(draft.model_name.trim() || undefined)}>读取本机模型</button>
+          </div>
+          {discovery?.message && <p role={discovery.failed ? "alert" : "status"}>{discovery.message}</p>}
+          {activeLocalCap && (
+            <p style={styles.note} data-local-vision-capability={activeLocalCap.vision}>
+              图像输入能力：
+              {activeLocalCap.vision === "supported"
+                ? (activeLocalCap.vision_source === "server"
+                    ? "已由本地服务证实支持图像输入，可用于截图「保留版式」。"
+                    : "按模型名称识别为多模态，可用于截图「保留版式」（发送前由本地服务复核）。")
+                : (activeLocalCap.vision_source === "server"
+                    ? "本地服务证实为纯文本模型，不能接收截图用于「保留版式」。"
+                    : "未证实支持图像输入，不能接收截图用于「保留版式」。")}
+            </p>
+          )}
+          {renderTuningControls(
+            activeLocalCap,
+            draft.temperature_mode,
+            draft.temperature_text,
+            draft.reasoning_effort,
+            mode => updateDraft({ ...draft, temperature_mode: mode, temperature_text: mode === "custom" ? (draft.temperature_text || "0") : draft.temperature_text }),
+            text => updateDraft({ ...draft, temperature_text: text }),
+            value => updateDraft({
+              ...draft,
+              reasoning_effort: value,
+              reasoning_wire: value && activeLocalCap && activeLocalCap.reasoning_wire !== "none" ? activeLocalCap.reasoning_wire : "",
+            }),
+            true,
+          )}
+          <p style={styles.note}>只接受本机地址，例如 Ollama、LM Studio 或本机 OpenAI 兼容服务。密钥留在本机，不会写成云端密钥。</p>
+        </>}
+
+        {draft.mode === "custom" && <>
+          <div style={styles.field}>
+            <label htmlFor="translation-custom-protocol">协议</label>
+            <select
+              id="translation-custom-protocol"
+              style={styles.input}
+              value={draft.protocol}
+              onChange={event => updateCustomIdentity({ protocol: event.target.value === "anthropic" ? "anthropic" : "openai" })}
+            >
+              <option value="openai">OpenAI 兼容</option>
+              <option value="anthropic">Anthropic Messages</option>
+            </select>
+          </div>
+          <label style={styles.field}>服务地址
+            <input
+              style={styles.input}
+              type="url"
+              placeholder="https://…"
+              value={draft.base_url}
+              onChange={event => updateCustomIdentity({ base_url: event.target.value })}
+            />
+          </label>
+          <label style={styles.field}>模型名称
+            <input
+              style={styles.input}
+              list="translation-custom-models"
+              maxLength={160}
+              value={draft.model_name}
+              onChange={event => updateCustomIdentity({ model_name: event.target.value })}
+            />
+          </label>
+          <datalist id="translation-custom-models">
+            {modelSuggestions(draft.protocol, draft.base_url).map(model => <option key={model} value={model} />)}
+          </datalist>
+          <label style={styles.field}>API Key
+            <input
+              style={styles.input}
+              type="password"
+              autoComplete="off"
+              value={draft.api_key}
+              onChange={event => updateDraft({ ...draft, api_key: event.target.value })}
+              placeholder={
+                view.translation?.mode === "custom" &&
+                view.translation.custom?.has_key &&
+                view.translation.custom.base_url === draft.base_url.trim() &&
+                view.translation.custom.protocol === draft.protocol
+                  ? "留空则保留已保存的密钥"
+                  : ""
+              }
+            />
+          </label>
+          {renderTuningControls(
+            activeCustomCap,
+            draft.temperature_mode,
+            draft.temperature_text,
+            draft.reasoning_effort,
+            mode => updateDraft({ ...draft, temperature_mode: mode, temperature_text: mode === "custom" ? (draft.temperature_text || "0") : draft.temperature_text }),
+            text => updateDraft({ ...draft, temperature_text: text }),
+            value => updateDraft({ ...draft, reasoning_effort: value }),
+            false,
+          )}
+          <p style={styles.note}>这条配置只给翻译用，不会替换或影响主对话模型。修改服务地址或协议时须重新填写密钥。</p>
+        </>}
+      </>}
+    </fieldset>}
+
+    {view && <fieldset style={styles.group} disabled={busy || !connected}>
+      <legend>截图「保留版式」与超时</legend>
+      <div style={styles.field}>
+        <label htmlFor="translation-layout-receiver">「保留版式」接收方</label>
+        <select
+          id="translation-layout-receiver"
+          style={styles.input}
+          value={draft.mode === "local" && localVisionSupported ? draft.layout_receiver : "vision"}
+          onChange={event => updateDraft({ ...draft, layout_receiver: event.target.value === "local" ? "local" : "vision" })}
+        >
+          <option value="vision">
+            使用已配置的看图模型{visionLabel ? `（${visionLabel}）` : "（当前未启用）"}
+          </option>
+          <option value="local" disabled={draft.mode !== "local" || !localVisionSupported}>
+            使用当前本地多模态模型{draft.mode === "local" && draft.model_name.trim() ? `（${draft.model_name.trim()}）` : "（需先选择支持图像的本地模型）"}
+          </option>
+        </select>
+      </div>
+      <p style={styles.note}>
+        {draft.mode === "local" && draft.layout_receiver === "local" && localVisionSupported
+          ? `截图「保留版式」将直接发送给当前本地多模态模型（${draft.model_name.trim()}），不依赖「看图与截图」服务；失败时不会静默转给看图模型。`
+          : draft.mode === "local" && !localVisionSupported
+            ? "当前本地模型不支持图像输入，无法设为「保留版式」接收方；保留版式将继续使用「看图与截图」配置的看图模型，失败时不会静默切换。"
+            : "截图「保留版式」将把选区图片发给「看图与截图」配置的看图模型；失败时不会静默转给其他模型。"}
+      </p>
+
+      <label style={styles.field}>截图翻译超时（秒）
+        <input
+          style={styles.input}
+          type="number"
+          min={LAYOUT_TIMEOUT_MIN_SEC}
+          max={LAYOUT_TIMEOUT_MAX_SEC}
+          step={5}
+          value={draft.layout_timeout_sec}
+          onChange={event => updateDraft({ ...draft, layout_timeout_sec: event.target.value })}
+          placeholder={`沿用看图设置（${inheritedVisionTimeoutSec} 秒）`}
+        />
       </label>
-      {draft.mode === "inherit" && <p style={styles.note}>沿用会议纪要所用的文本模型。纪要没单独指定时，就是当前对话模型。更换后只影响之后的翻译。</p>}
-      {draft.mode === "profile" && <>
-        <label style={styles.field}>已保存的配置
-          <select style={styles.input} value={selectedProfileId} onChange={event => updateDraft({ mode: "profile", profile_id: event.target.value })}>
-            <option value="">{view.profiles.length ? "请选择已保存的配置" : "还没有可复用的配置"}</option>
-            {view.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} · {profile.model_name}</option>)}
-          </select>
-        </label>
-        <p style={styles.note}>只把这条配置用于翻译，不会改掉对话或纪要。</p>
-      </>}
-      {draft.mode === "local" && <>
-        <label style={styles.field}>本机服务地址
-          <input style={styles.input} type="url" value={draft.base_url} onChange={event => updateDraft({ ...draft, base_url: event.target.value })} placeholder={localDefault} />
-        </label>
-        <label style={styles.field}>模型名称
-          <input style={styles.input} list="translation-local-models" value={draft.model_name} onChange={event => updateDraft({ ...draft, model_name: event.target.value })} placeholder="qwen2.5:7b" />
-        </label>
-        <datalist id="translation-local-models">{discovery?.models.map(name => <option key={name} value={name} />)}</datalist>
-        <button type="button" onClick={() => void loadLocal()}>读取本机模型</button>
-        {discovery && <p role={discovery.failed ? "alert" : "status"}>{discovery.message}</p>}
-        <p style={styles.note}>只接受本机地址，例如 Ollama 或 LM Studio。密钥留在本机，不会写成云端密钥。</p>
-      </>}
-      {draft.mode === "custom" && <>
-        <label style={styles.field}>模型名称<input style={styles.input} maxLength={160} value={draft.model_name} onChange={event => updateDraft({ ...draft, model_name: event.target.value })} /></label>
-        <label style={styles.field}>服务地址<input style={styles.input} type="url" placeholder="https://…" value={draft.base_url} onChange={event => updateDraft({ ...draft, base_url: event.target.value })} /></label>
-        <label style={styles.field}>API Key<input style={styles.input} type="password" autoComplete="off" value={draft.api_key} onChange={event => updateDraft({ ...draft, api_key: event.target.value })} /></label>
-        <label style={styles.field}>协议
-          <select style={styles.input} value={draft.protocol} onChange={event => updateDraft({ ...draft, protocol: event.target.value === "anthropic" ? "anthropic" : "openai" })}>
-            <option value="openai">OpenAI 兼容</option>
-            <option value="anthropic">Anthropic Messages</option>
-          </select>
-        </label>
-        <p style={styles.note}>这条配置只给翻译用，不会替换当前对话模型。保存时需要重新填写密钥。</p>
-      </>}
+      {draft.layout_timeout_sec.trim() !== "" && (
+        <div style={styles.buttonRow}>
+          <button type="button" onClick={() => updateDraft({ ...draft, layout_timeout_sec: "" })}>
+            恢复沿用看图超时
+          </button>
+        </div>
+      )}
+      <p style={styles.note}>
+        {draft.layout_timeout_sec.trim() !== ""
+          ? `实际生效：${effectiveTimeoutSec} 秒（仅作用于 Mini 截图「保留版式」读图，包括本地多模态；不影响「看图与截图」通用超时 ${inheritedVisionTimeoutSec} 秒）。`
+          : `实际生效：${inheritedVisionTimeoutSec} 秒（当前沿用「看图与截图」通用超时；输入 ${LAYOUT_TIMEOUT_MIN_SEC}–${LAYOUT_TIMEOUT_MAX_SEC} 秒并保存后两处可独立修改）。`}
+      </p>
       <button type="button" disabled={!dirty} onClick={() => void submit()}>保存翻译模型</button>
     </fieldset>}
   </div>
@@ -286,4 +1050,6 @@ const styles: Record<string, CSSProperties> = {
   field: { display: "grid", gap: 5, marginBottom: 8, fontSize: 12 },
   input: { width: "100%", minWidth: 0, boxSizing: "border-box", padding: 6, border: `1px solid ${tokens.borderStrong}`, borderRadius: 5, background: tokens.bgElevated, color: tokens.text },
   note: { margin: "6px 0", color: tokens.textMuted, overflowWrap: "anywhere" },
+  noticeBox: { margin: "8px 0", padding: 8, border: `1px solid ${tokens.borderStrong}`, borderRadius: 6, background: tokens.bgElevated },
+  buttonRow: { display: "flex", flexWrap: "wrap", gap: 8, margin: "6px 0" },
 }

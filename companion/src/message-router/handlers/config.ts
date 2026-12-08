@@ -23,7 +23,7 @@ import { appendCapabilityAudit } from "../../packs/audit-log"
 import { redactConfigForWire } from "../../config-redact"
 import { validateAcpConcurrencyLimit } from "../../acp/types"
 import { normalizeLocalTerminalApp } from "../../acp/open-local-terminal"
-import { isModelCenterAction, listLoopbackTranslationModels, readModelCenter, saveModelCenter } from "../../model-center"
+import { isModelCenterAction, probeLoopbackModelCapability, probeLoopbackTranslationModels, readModelCenter, saveModelCenter } from "../../model-center"
 import { isChromeExtensionWsOrigin } from "../../ws/handshake-surface"
 import type { WorkspaceSession } from "./personal-workspace"
 
@@ -32,6 +32,7 @@ export { hasPrototypePollutionKey } from "../../security/object-keys"
 const MODEL_CENTER_ERRORS = new Set([
   "CONFIG_REVISION_CONFLICT", "INVALID_MODEL_CENTER_ACTION", "MODEL_PROFILE_NOT_FOUND", "MODEL_PROFILE_NAME_IN_USE",
   "MODEL_PROFILE_LIMIT", "MODEL_PROFILE_IN_USE", "MODEL_NOT_CONFIGURED", "MODEL_ENDPOINT_INVALID",
+  "MODEL_VISION_UNSUPPORTED", "MODEL_REASONING_UNSUPPORTED", "MODEL_TEMPERATURE_UNSUPPORTED",
 ])
 
 export function handlePairedModelCenterMessage(type: string, rest: any, session?: WorkspaceSession): Promise<any> {
@@ -78,8 +79,10 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
       return { type: "model.center.state", id: rest.id, ...readModelCenter() }
     case "model.translation.models": {
       const base = typeof rest.base_url === "string" ? rest.base_url : ""
+      const modelName = typeof rest.model_name === "string" && rest.model_name.trim() ? rest.model_name.trim() : undefined
       try {
-        return { type: "model.translation.models", id: rest.id, models: await listLoopbackTranslationModels(base) }
+        const result = await probeLoopbackTranslationModels(base, modelName)
+        return { type: "model.translation.models", id: rest.id, models: result.models, capabilities: result.capabilities }
       } catch (cause) {
         const error = cause instanceof Error ? cause.message : ""
         return { type: "error", id: rest.id, error: error === "MODEL_ENDPOINT_INVALID" ? error : "MODEL_ENDPOINT_INVALID" }
@@ -90,7 +93,12 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
       if (typeof rest.config_revision !== "string" || !rest.config_revision || rest.config_revision.length > 128) return fail("INVALID_CONFIG_REVISION")
       if (hasPrototypePollutionKey(rest.action) || !isModelCenterAction(rest.action)) return fail("INVALID_MODEL_CENTER_ACTION")
       try {
-        return { type: "model.center.state", id: rest.id, ...saveModelCenter(rest.action, rest.config_revision) }
+        const needsLocalProbe = rest.action.kind === "set_translation" && rest.action.mode === "local" &&
+          (rest.action.layout_receiver === "local" || (rest.action.reasoning_effort !== undefined && rest.action.reasoning_effort !== null))
+        const localCap = needsLocalProbe
+          ? await probeLoopbackModelCapability(rest.action.base_url, rest.action.model_name)
+          : undefined
+        return { type: "model.center.state", id: rest.id, ...saveModelCenter(rest.action, rest.config_revision, localCap) }
       } catch (cause) {
         const error = cause instanceof Error ? cause.message : ""
         return fail(MODEL_CENTER_ERRORS.has(error) ? error : "MODEL_CENTER_SAVE_FAILED")
