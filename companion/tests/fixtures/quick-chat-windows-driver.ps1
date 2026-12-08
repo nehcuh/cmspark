@@ -1,5 +1,5 @@
 ﻿param(
-  [Parameter(Mandatory)][ValidateSet('open','measure','quit','close','screenshot','process','selftest')][string]$Action,
+  [Parameter(Mandatory)][ValidateSet('open','measure','quit','close','screenshot','process','selftest','census')][string]$Action,
   [ValidateSet('left','right')][string]$Gesture = 'left',
   [string]$Profile = '',
   [string]$ExcludeProfile = '',
@@ -8,7 +8,8 @@
   [string]$OutputFile = '',
   [string]$EventLog = '',
   [string]$IconPng = '',
-  [string]$ExpectedAddress = ''
+  [string]$ExpectedAddress = '',
+  [long]$ExpectedHwnd = 0
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -528,6 +529,7 @@ function Quick-Window {
   $nativeWindows = @([QuickChat917Native]::WindowCensus($null))
   $matches = @($nativeWindows | Where-Object {
     $_.ClassName -ceq 'Chrome_WidgetWin_1' -and $_.Visible -and $_.TextRead -and
+    (-not $ExpectedHwnd -or $_.Handle.ToInt64() -eq $ExpectedHwnd) -and
     ($_.Text -ceq 'CMspark 快速对话' -or $_.Text.StartsWith('CMspark 快速对话 -')) -and
     (-not $expected -or $expected.ContainsKey([int]$_.ProcessId)) -and
     (-not $excluded.ContainsKey([int]$_.ProcessId))
@@ -645,6 +647,11 @@ try {
     [pscustomobject]@{ beforeDeadline = 'accepted'; afterDeadline = 'rejected'; afterTargetCount = $afterTargets } | ConvertTo-Json -Compress
   } elseif ($Action -eq 'screenshot') {
     Capture-Desktop $OutputFile
+  } elseif ($Action -eq 'census') {
+    $rows = @([QuickChat917Native]::WindowCensus($null) | Where-Object { $_.ClassName -ceq 'Chrome_WidgetWin_1' } | ForEach-Object {
+      [pscustomobject]@{ title = $_.Text; pid = $_.ProcessId; className = $_.ClassName; visible = $_.Visible; hwnd = $_.Handle.ToInt64(); bounds = $_.Bounds }
+    })
+    ConvertTo-Json -InputObject $rows -Depth 4 -Compress
   } elseif ($Action -eq 'process') {
     if ($OwnerPid -le 0) { throw 'A browser process ID is required.' }
     $rows = @([QuickChat917Native]::WindowCensus($null) | Where-Object { $_.ProcessId -eq $OwnerPid } | ForEach-Object {

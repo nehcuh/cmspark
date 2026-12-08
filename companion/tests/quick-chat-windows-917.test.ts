@@ -119,7 +119,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let trayOutput = ''
   let companionAutoStartAt = 0
 
-  const driver = async (action: 'open' | 'measure' | 'quit' | 'close' | 'screenshot', isolatedProfile = true) => {
+  const driver = async (action: 'open' | 'measure' | 'quit' | 'close' | 'screenshot' | 'census', isolatedProfile = true, expectedHwnd = 0) => {
     const sequence = ++driverSequence
     const base = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `cmspark-quick-chat-917-${process.pid}-${sequence}-${action}-${gesture}`)
     const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
@@ -133,7 +133,8 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       args.push('-TrayPid', String(tray.pid))
     }
     if (action === 'measure' && isolatedProfile && browserOwnerPid > 0) args.push('-OwnerPid', String(browserOwnerPid))
-    if (action === 'measure' && !isolatedProfile) args.push('-ExpectedAddress', 'http://127.0.0.1:23403/')
+    if ((action === 'measure' || action === 'close') && !isolatedProfile) args.push('-ExpectedAddress', 'http://127.0.0.1:23403/')
+    if (expectedHwnd > 0) args.push('-ExpectedHwnd', String(expectedHwnd))
     const { stdout } = await execFileAsync(powershell, args, { timeout: 25_000, windowsHide: true })
     return stdout.trim() ? JSON.parse(stdout.trim()) : undefined
   }
@@ -289,7 +290,12 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       console.error('SYSTEM_BROWSER_POLICY_CLEANUP_FAILURE', error)
     }
     if (!completed && fs.existsSync(trayLog)) console.error(fs.readFileSync(trayLog, 'utf8').slice(-8000))
-    fs.rmSync(root, { recursive: true, force: true })
+    try {
+      fs.rmSync(root, { recursive: true, force: true })
+    } catch (error) {
+      if (completed) throw error
+      console.error('ROOT_CLEANUP_FAILURE', error)
+    }
     if (completed && policyCleanupError) throw policyCleanupError
   })
 
@@ -433,6 +439,9 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
 
     stage = 'CONTROLLED_SYSTEM_BROWSER_FALLBACK'
     fallback = true
+    const baselineWindows = await driver('census', false)
+    assert.equal(Array.isArray(baselineWindows), true)
+    const baselineHwnd = new Set<number>(baselineWindows.map((row: any) => row.hwnd))
     await prepareSystemBrowser()
     fs.writeFileSync(trace, '[]')
     fs.writeFileSync(trayLog, '')
@@ -465,6 +474,12 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     console.log('NATIVE_WINDOW_917 fallback', JSON.stringify(tab))
     assert.match(tab.title, /^CMspark 快速对话(?: -|$)/)
     assert.equal(tab.address, 'http://127.0.0.1:23403/')
+    assert.equal(baselineHwnd.has(tab.hwnd), false, 'only a new test-owned browser window may be closed as a whole')
+    await driver('close', false, tab.hwnd)
+    await waitFor(() => {
+      try { process.kill(tab.pid, 0); return false }
+      catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' }
+    })
     await stopTray()
     tray = undefined
 
