@@ -261,6 +261,18 @@ export function validateWindowsCiFeedback750(text) {
   }
   doc.jobs['smoke-os'].steps = collapseNativeStages760(projectActivityFirst826(projectPickerEvidence476(projectMiniNative990(smokeSteps))))
   assert.equal(digest(omit(doc, ['jobs'])), baseline.workflowWithoutJobs)
+  assert.deepEqual(doc.jobs['github-comparison-acceptance'], {
+    name: 'Hosted GitHub comparison acceptance (#464)',
+    'runs-on': 'ubuntu-22.04',
+    steps: [
+      { uses: 'actions/checkout@v4' },
+      { uses: 'actions/setup-node@v4', with: { 'node-version': '22.23.4', cache: 'npm', 'cache-dependency-path': 'companion/package-lock.json\nchrome-extension/package-lock.json\n' } },
+      { name: 'Install dependencies', env: { ONNXRUNTIME_NODE_INSTALL: 'skip' }, run: 'cd companion && npm ci\ncd ../chrome-extension && npm ci\n' },
+      { name: 'Build companion', run: 'cd companion && npm run build' },
+      { name: 'Actual public comparison and production capture', run: 'node --test companion/scripts/tests/github-comparison-hosted-harness.test.mjs\nnode chrome-extension/scripts/accept-github-comparison-hosted.mjs\n' },
+    ],
+  }, '#464 hosted comparison job is exact and never weakens its browser or dependency gates')
+  delete doc.jobs['github-comparison-acceptance']
   assert.deepEqual(Object.keys(doc.jobs).sort(), ['acp-history-restart', 'activity-linux-x11', 'build', 'smoke-os'])
   assert.deepEqual(doc.jobs['activity-linux-x11'], activity758.linuxJob, '#758 owned X11 job is exact, including dependencies and failure semantics')
   // #759 accepts only the exact reviewed security-pin delta; the historical
