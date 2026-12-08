@@ -80,9 +80,55 @@ export type SttServiceErrorCode =
   | "system_unavailable"
   | "system_lang_unsupported"
 
+/** Runner fact for a missing verified CPU component. Not a user-facing string. */
+export type SttCpuComponentDiagnostic = {
+  runnerCode: "backend_unavailable"
+  reason: string
+}
+
 export type SttServiceResult =
   | { ok: true; text?: string; ms?: number; modelId?: string }
-  | { ok: false; code: SttServiceErrorCode; message: string }
+  | {
+      ok: false
+      code: SttServiceErrorCode
+      message: string
+      diagnostic?: SttCpuComponentDiagnostic
+    }
+
+const CPU_COMPONENT_UNAVAILABLE_PREFIX = "verified CPU whisper binary unavailable"
+const CPU_COMPONENT_UNAVAILABLE_MESSAGE =
+  "独立的 CPU 听写组件不可用，请检查本机听写组件后重试"
+
+/** Only the verified-CPU miss. Windows GPU uses a different unavailable sentence. */
+function cpuComponentDiagnostic(error: unknown): SttCpuComponentDiagnostic | null {
+  if (!(error instanceof WhisperRunnerError) || error.code !== "backend_unavailable") return null
+  if (error.message === CPU_COMPONENT_UNAVAILABLE_PREFIX) {
+    return { runnerCode: "backend_unavailable", reason: "unspecified" }
+  }
+  const tagged = `${CPU_COMPONENT_UNAVAILABLE_PREFIX}: `
+  if (!error.message.startsWith(tagged)) return null
+  const reason = error.message.slice(tagged.length)
+  if (!/^[a-z0-9_]{1,64}$/.test(reason)) {
+    return { runnerCode: "backend_unavailable", reason: "unspecified" }
+  }
+  return { runnerCode: "backend_unavailable", reason }
+}
+
+async function recordCpuComponentUnavailable(diagnostic: SttCpuComponentDiagnostic): Promise<void> {
+  try {
+    const { logger } = await import("../logger")
+    logger.warn("voice.stt.cpu_component_unavailable", diagnostic)
+  } catch {
+    /* logger optional in tests */
+  }
+}
+
+function cpuComponentUnavailableResult(
+  code: "infer_failed" | "partial_skipped",
+  diagnostic: SttCpuComponentDiagnostic,
+): SttServiceResult {
+  return { ok: false, code, message: CPU_COMPONENT_UNAVAILABLE_MESSAGE, diagnostic }
+}
 
 export type SttStartRequest = SttSessionStart & { lang?: string }
 
@@ -443,6 +489,11 @@ export class SttSessionService {
       if (e instanceof WhisperRunnerError && e.code === "timeout") {
         return { ok: false, code: "partial_skipped", message: "partial timeout" }
       }
+      const cpuDiagnostic = cpuComponentDiagnostic(e)
+      if (cpuDiagnostic) {
+        await recordCpuComponentUnavailable(cpuDiagnostic)
+        return cpuComponentUnavailableResult("partial_skipped", cpuDiagnostic)
+      }
       return {
         ok: false,
         code: "partial_skipped",
@@ -615,6 +666,11 @@ export class SttSessionService {
       }
       if (e instanceof WhisperRunnerError && e.code === "timeout") {
         return { ok: false, code: "infer_timeout", message: e.message }
+      }
+      const cpuDiagnostic = cpuComponentDiagnostic(e)
+      if (cpuDiagnostic) {
+        await recordCpuComponentUnavailable(cpuDiagnostic)
+        return cpuComponentUnavailableResult("infer_failed", cpuDiagnostic)
       }
       const msg = e instanceof Error ? e.message : String(e)
       const lower = msg.toLowerCase()
