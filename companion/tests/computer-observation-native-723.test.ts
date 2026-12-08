@@ -26,10 +26,13 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
 import cp from "node:child_process"
+import { captureObservation, observationMarker } from "../src/computer/observation"
+import { assertHwndOwnedByEntry } from "../src/computer/policy"
+import { ComputerError } from "../src/computer/types"
 import { withSurface650 } from "./fixtures/native-surface-650"
 import { forcedFallback723, remaining723, waitReceipt723, cleanup723, type Child723 } from "./helpers/capture-native-723"
 import {
-  assertObservationD2_723, assertOcrProvenanceD2_723, assertUnchangedD2_723, finishObservationD2_723,
+  assertOcrProvenanceD2_723, assertScenarioGateD2_723, assertUnchangedD2_723, finishObservationD2_723,
   planOcr723, receiptD2_723, type CaptureD2_723, type OcrPlan723, type ObservationD2_723, type ReceiptD2_723, type Rect723,
 } from "./helpers/observation-723-assertions"
 
@@ -75,14 +78,6 @@ test("723 D2 OCR accounting distinguishes executed, no-language skip and enumera
   ].map(plan => `${plan.state}:${plan.reason}`))
   assert.equal(receipts.size, 3, "executed / skip / failure must stay three distinct receipts")
 })
-
-function entry(exePath: string) {
-  return {
-    token: "win.obs.test", kind: "gui" as const, display_name: "Observation Fixture", source: "user" as const,
-    policy: "manual" as const, enabled: true, added_at: "2026-12-08T00:00:00.000Z",
-    exe: { path: exePath, signer: "CN=Test", user_writable_dir: false },
-  }
-}
 
 type Observed = {
   before: ReceiptD2_723
@@ -136,13 +131,12 @@ async function withObservation723(t: TestContext, c: typeof CASES[number], part:
       assert.equal(before.foreground, before.hwnd, "D2_723_TARGET_FOREGROUND")
       lease.checkpoint()
       stage = "CAPTURE"
-      // Dynamic by necessity: these are the Windows-only production modules, and the
-      // existing #723 D1 acceptance loads them only after the fixture child, the
+      // Dynamic by necessity: these two are the Windows-only production modules, and
+      // the existing #723 D1 acceptance loads them only after the fixture child, the
       // desktop lease and the temp isolation are in place (a static import would pull
       // the win32 module graph into every platform's test process).
       const { PsScreenCapturer, PsLocator, PsWindowEnumerator } = await import("../src/computer/win-adapters")
       const { runPs, resolveWinScript, parsePsJson } = await import("../src/host-use/win/powershell")
-      const { captureObservation } = await import("../src/computer/observation")
       assert.ok(path.resolve(resolveWinScript("computer-capture.ps1")) === script, "D2_723_ACTUAL_PRODUCTION_SCRIPT_REQUIRED")
       if (c.force) fs.writeFileSync(variant, forcedFallback723(originalScript.toString("utf8")), { flag: "wx", mode: 0o600 })
       const capturer = c.force ? new PsScreenCapturer((_file, args, opts) => runPs(variant, args, opts)) : new PsScreenCapturer()
@@ -154,6 +148,14 @@ async function withObservation723(t: TestContext, c: typeof CASES[number], part:
         const windows = new PsWindowEnumerator()
         const realTarget = await windows.infoForHwnd(before.hwnd) as unknown as WindowInfo
         const realOther = await windows.infoForHwnd(before.other) as unknown as WindowInfo
+        // Scenario gate on this very frame, before any part runs: capture source,
+        // occlusion hint, full geometry, real overlap, Z order, locked occluder
+        // set and trusted identity. An OCR part cannot pass on a scenario its own
+        // capture never established, and recognition is never reached first.
+        assertScenarioGateD2_723({
+          c, before, meta, observation, realTarget, realOther,
+          identity: { owned: assertHwndOwnedByEntry, isComputerError: (error: unknown) => error instanceof ComputerError },
+        })
         console.log(`D2_723_RESULT ${JSON.stringify({ id: c.id, part, ocr: part === "ocr" ? "pending" : "not-run", method: meta.capture_method, quality: meta.observation_quality })}`)
         const result = await body({
           before, meta, observation, realTarget, realOther,
@@ -199,11 +201,9 @@ async function withObservation723(t: TestContext, c: typeof CASES[number], part:
 
 for (const c of CASES) {
   test(`723 D2 native observation ${c.id} base`, { skip: process.platform !== "win32", timeout: 45_000 }, async t => {
-    await withObservation723(t, c, "base", async ({ before, meta, observation, realTarget, realOther }) => {
-      const { assertHwndOwnedByEntry } = await import("../src/computer/policy")
-      const { observationMarker } = await import("../src/computer/observation")
-      const { ComputerError } = await import("../src/computer/types")
-      // 1) capture source + structured occlusion hint + fixed quality marker.
+    await withObservation723(t, c, "base", async ({ meta, observation }) => {
+      // 1) capture source + structured occlusion hint + fixed quality marker. The
+      //    shared flow already gated this frame's scenario, geometry and identity.
       assert.equal(meta.capture_method, c.method, "D2_723_CAPTURE_SOURCE")
       assert.equal(meta.observation_quality, c.quality, "D2_723_OBSERVATION_QUALITY")
       assert.equal(meta.fallbackUsed, c.method === "bitblt", "D2_723_FALLBACK_FLAG")
@@ -217,29 +217,6 @@ for (const c of CASES) {
         "D2_723_FIXED_MARKER",
       )
 
-      // 2) geometry basis against the real OS windows: full physical rects, real
-      //    overlap per scenario, Z order, locked occluder set, unexpected windows.
-      assertObservationD2_723({ c, before, meta, observation, realTarget, realOther })
-
-      // 3) trusted window identity: a title may only deny, the exe path anchors,
-      //    and a LOLBIN host is structurally denied even when the path matches.
-      assert.ok(typeof realTarget.exePath === "string" && realTarget.exePath.length > 0, "D2_723_REAL_EXE_IDENTITY")
-      const realExe = realTarget.exePath as string
-      assert.throws(
-        () => assertHwndOwnedByEntry({ ...realTarget, title: "CMspark Confirmation Cockpit [723]" }, entry(realExe)),
-        (error: unknown) => error instanceof ComputerError && error.code === "HWND_NOT_OWNED",
-        "D2_723_COCKPIT_TITLE_REFUSED",
-      )
-      assert.throws(
-        () => assertHwndOwnedByEntry(realTarget, entry("C:/Windows/System32/notepad.exe")),
-        (error: unknown) => error instanceof ComputerError && error.code === "HWND_NOT_OWNED",
-        "D2_723_FOREIGN_EXE_REFUSED",
-      )
-      assert.throws(
-        () => assertHwndOwnedByEntry(realTarget, entry(realExe)),
-        (error: unknown) => error instanceof ComputerError && error.code === "APP_COORDINATE_STRUCTURAL",
-        "D2_723_LOLBIN_HOST_STRUCTURALLY_DENIED",
-      )
     })
   })
 

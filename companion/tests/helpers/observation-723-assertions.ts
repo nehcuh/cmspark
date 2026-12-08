@@ -79,12 +79,22 @@ export function assertUnchangedD2_723(before: ReceiptD2_723, after: ReceiptD2_72
   }
 }
 
-const LANGUAGE_TAG_723 = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/
+const LANGUAGE_TAG_INVALID_723 = "D2_723_OCR_LANGUAGE_TAG_INVALID"
+/**
+ * RFC 5646 structure, checked by the runtime's own canonicalizer. A tag the
+ * platform cannot canonicalize (e.g. the two-digit region in "en-12") is not a
+ * language tag whatever pack list it arrived in, so every entry is validated
+ * before any language is selected.
+ */
+function languageTag723(entry: unknown): string | null {
+  if (typeof entry !== "string" || entry.length === 0 || entry.length > 64) return null
+  try { return Intl.getCanonicalLocales(entry)[0] ?? null } catch { return null }
+}
 /**
  * Closed-set OCR accounting. Only a successful enumeration whose language list
  * is validly empty may report "no pack"; a wrong envelope, an unexpected field,
- * a non-array list or an unusable tag stays a failure with its own reason, and
- * an enumeration exception is never a skip and never a pass.
+ * a non-array list or any structurally invalid tag stays a failure with its own
+ * reason, and an enumeration exception is never a skip and never a pass.
  */
 export function planOcr723(envelope: unknown, failure: unknown): OcrPlan723 {
   if (failure !== undefined) return { state: "fail", language: null, reason: "D2_723_OCR_ENUMERATION_FAILED" }
@@ -95,8 +105,9 @@ export function planOcr723(envelope: unknown, failure: unknown): OcrPlan723 {
   if (!Array.isArray(languages)) return { state: "fail", language: null, reason: "D2_723_OCR_LANGUAGES_NOT_ARRAY" }
   const tags: string[] = []
   for (const entry of languages) {
-    if (typeof entry !== "string" || !LANGUAGE_TAG_723.test(entry)) return { state: "fail", language: null, reason: "D2_723_OCR_LANGUAGE_TAG_INVALID" }
-    tags.push(entry)
+    const tag = languageTag723(entry)
+    if (tag === null) return { state: "fail", language: null, reason: LANGUAGE_TAG_INVALID_723 }
+    tags.push(tag)
   }
   if (tags.length === 0) return { state: "skip", language: null, reason: "D2_723_OCR_NO_LANGUAGE_PACK" }
   const usable = tags.find(tag => /^en-US$/i.test(tag)) ?? tags.find(tag => /^en(-|$)/i.test(tag)) ?? tags[0]
@@ -158,6 +169,77 @@ export function assertObservationD2_723(input: {
   assert.ok(sameRect723(row.rect, realOther.rect), "D2_723_OCCLUDER_RECT_FULL")
   assert.ok(sameRect723(row.rect, before.occluders[0].rect), "D2_723_OCCLUDER_RECT_FIXTURE_BASIS")
   assert.ok(intersects723(row.rect, meta.rect), "D2_723_OCCLUDER_INTERSECTS_TARGET")
+}
+
+export type IdentityInfo723 = { hwnd: number; pid: number; exePath: string | null; title: string; rect: Rect723; alive: boolean }
+export type Entry723 = {
+  token: string
+  kind: "gui"
+  display_name: string
+  source: "user"
+  policy: "manual"
+  enabled: boolean
+  added_at: string
+  exe: { path: string; signer: string; user_writable_dir: boolean }
+}
+export function entry723(exePath: string): Entry723 {
+  return {
+    token: "win.obs.test", kind: "gui", display_name: "Observation Fixture", source: "user",
+    policy: "manual", enabled: true, added_at: "2026-12-08T00:00:00.000Z",
+    exe: { path: exePath, signer: "CN=Test", user_writable_dir: false },
+  }
+}
+/**
+ * Trusted window identity on this frame: a title may only deny, the exe path
+ * anchors, and a LOLBIN host is structurally denied even when the path matches.
+ * The production policy is injected so the same assertions run in the Windows
+ * acceptance and in the cross-platform controls.
+ */
+export function assertIdentityD2_723(input: {
+  realTarget: IdentityInfo723
+  owned: (info: IdentityInfo723, entry: Entry723) => void
+  isComputerError: (error: unknown) => boolean
+}): void {
+  assert.ok(typeof input.realTarget.exePath === "string" && input.realTarget.exePath.length > 0, "D2_723_REAL_EXE_IDENTITY")
+  const realExe = input.realTarget.exePath as string
+  const code = (error: unknown): unknown => {
+    if (!input.isComputerError(error) || typeof error !== "object" || error === null || !("code" in error)) return undefined
+    return error.code
+  }
+  assert.throws(
+    () => input.owned({ ...input.realTarget, title: "CMspark Confirmation Cockpit [723]" }, entry723(realExe)),
+    (error: unknown) => code(error) === "HWND_NOT_OWNED",
+    "D2_723_COCKPIT_TITLE_REFUSED",
+  )
+  assert.throws(
+    () => input.owned(input.realTarget, entry723("C:/Windows/System32/notepad.exe")),
+    (error: unknown) => code(error) === "HWND_NOT_OWNED",
+    "D2_723_FOREIGN_EXE_REFUSED",
+  )
+  assert.throws(
+    () => input.owned(input.realTarget, entry723(realExe)),
+    (error: unknown) => code(error) === "APP_COORDINATE_STRUCTURAL",
+    "D2_723_LOLBIN_HOST_STRUCTURALLY_DENIED",
+  )
+}
+
+/**
+ * Scenario gate for one captured frame: capture source, occlusion hint, full
+ * geometry, real overlap, Z order, locked occluder set and trusted identity.
+ * The shared flow runs it on the very frame the part under test will use, so an
+ * OCR part cannot pass on a scenario its own capture never established.
+ */
+export function assertScenarioGateD2_723(input: {
+  c: CaseD2_723
+  before: ReceiptD2_723
+  meta: CaptureD2_723
+  observation: ObservationD2_723
+  realTarget: IdentityInfo723
+  realOther: { hwnd: number; rect: Rect723 }
+  identity: { owned: (info: IdentityInfo723, entry: Entry723) => void; isComputerError: (error: unknown) => boolean }
+}): void {
+  assertObservationD2_723(input)
+  assertIdentityD2_723({ realTarget: input.realTarget, owned: input.identity.owned, isComputerError: input.identity.isComputerError })
 }
 
 /** OCR provenance: only the two fixed fictional markers are ever read. */

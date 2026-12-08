@@ -9,10 +9,12 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { captureObservation } from "../src/computer/observation"
+import { assertHwndOwnedByEntry, isCompanionCockpitWindow } from "../src/computer/policy"
+import { ComputerError } from "../src/computer/types"
 import {
-  assertObservationD2_723, assertOcrProvenanceD2_723, assertUnchangedD2_723, finishObservationD2_723,
-  planOcr723, receiptD2_723, type CaseD2_723, type CaptureD2_723, type HintRow723, type ObservationD2_723,
-  type ReceiptD2_723, type Rect723,
+  assertIdentityD2_723, assertObservationD2_723, assertOcrProvenanceD2_723, assertScenarioGateD2_723,
+  assertUnchangedD2_723, finishObservationD2_723, planOcr723, receiptD2_723, type CaseD2_723, type CaptureD2_723,
+  type Entry723, type HintRow723, type IdentityInfo723, type ObservationD2_723, type ReceiptD2_723, type Rect723,
 } from "./helpers/observation-723-assertions"
 
 const testsRoot = path.resolve(__dirname, path.basename(path.dirname(__dirname)) === ".test-dist" ? "../../tests" : ".")
@@ -23,6 +25,22 @@ const acceptanceSource = fs.readFileSync(path.join(testsRoot, "computer-observat
 const TARGET: Rect723 = { x: 80, y: 80, width: 420, height: 240 }
 const OVERLAY_OCCLUDED: Rect723 = { x: 140, y: 140, width: 260, height: 120 }
 const OVERLAY_CLEAR: Rect723 = { x: 600, y: 400, width: 260, height: 120 }
+/** The real production policy on a fabricated owned target: the LOLBIN host the
+ * fixture actually runs under is structurally denied, exactly as on the lane. */
+const REAL_TARGET: IdentityInfo723 = {
+  hwnd: 1, pid: 4242, exePath: "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+  title: "CMspark fixed observation acceptance 723", rect: TARGET, alive: true,
+}
+const identity = {
+  // The acceptance runs on Windows; the cockpit refusal is pinned to that platform
+  // with production's own predicate, everything else is the real policy.
+  owned: (info: IdentityInfo723, entry: Entry723) => {
+    if (isCompanionCockpitWindow(info, "win32")) throw new ComputerError("HWND_NOT_OWNED", "computer: refusing the confirmation cockpit as an application target")
+    assertHwndOwnedByEntry(info, entry)
+  },
+  isComputerError: (error: unknown) => error instanceof ComputerError,
+}
+
 test("723 D2 controls stay tied to the fixture geometry", () => {
   assert.ok(fixtureSource.includes("w.Left=80; w.Top=80; w.Width=420; w.Height=240"))
   assert.ok(fixtureSource.includes('if (mode == "clear") { w.Left=600; w.Top=400; } else { w.Left=140; w.Top=140; }'))
@@ -200,6 +218,10 @@ test("723 D2 OCR envelope controls keep every wrong shape a failure", () => {
     ["unusable tag", { ok: true, languages: ["!!"] }, "D2_723_OCR_LANGUAGE_TAG_INVALID"],
     ["empty tag", { ok: true, languages: [""] }, "D2_723_OCR_LANGUAGE_TAG_INVALID"],
     ["non-string tag", { ok: true, languages: [1] }, "D2_723_OCR_LANGUAGE_TAG_INVALID"],
+    ["two-digit region", { ok: true, languages: ["en-12"] }, "D2_723_OCR_LANGUAGE_TAG_INVALID"],
+    ["invalid tag next to a valid one", { ok: true, languages: ["en-US", "en-12"] }, "D2_723_OCR_LANGUAGE_TAG_INVALID"],
+    ["private-use extension", { ok: true, languages: ["en-US-x1"] }, "D2_723_OCR_LANGUAGE_TAG_INVALID"],
+    ["grandfathered tag", { ok: true, languages: ["i-klingon"] }, "D2_723_OCR_LANGUAGE_TAG_INVALID"],
   ]
   for (const [name, envelope, reason] of failures) {
     const plan = planOcr723(envelope, envelope === undefined ? new Error("ps failed") : undefined)
@@ -208,6 +230,9 @@ test("723 D2 OCR envelope controls keep every wrong shape a failure", () => {
   // Only a successful enumeration with a validly empty list is a skip.
   assert.deepEqual(planOcr723({ ok: true, languages: [] }, undefined), { state: "skip", language: null, reason: "D2_723_OCR_NO_LANGUAGE_PACK" })
   assert.deepEqual(planOcr723({ ok: true, languages: ["en-US"] }, undefined), { state: "assert", language: "en-US", reason: "D2_723_OCR_ASSERT" })
+  // Legal baseline: every tag is structurally valid, so a usable one is selected.
+  assert.deepEqual(planOcr723({ ok: true, languages: ["zh-Hans-CN", "en-US"] }, undefined), { state: "assert", language: "en-US", reason: "D2_723_OCR_ASSERT" })
+  assert.deepEqual(planOcr723({ ok: true, languages: ["es-419", "sr-Cyrl-RS"] }, undefined), { state: "assert", language: "es-419", reason: "D2_723_OCR_ASSERT" })
 })
 
 test("723 D2 OCR provenance controls reject every marker mismatch", () => {
@@ -219,6 +244,58 @@ test("723 D2 OCR provenance controls reject every marker mismatch", () => {
   rejected("occluded-print-contaminated", () => assertOcrProvenanceD2_723({ target: true, overlay: false, words: ["TARGET723", "OVERLAY723"] }))
   rejected("clear-print-missing-target", () => assertOcrProvenanceD2_723({ target: true, overlay: false, words: [] }))
   rejected("clear-bitblt-contaminated", () => assertOcrProvenanceD2_723({ target: true, overlay: false, words: ["TARGET723", "OVERLAY723"] }))
+})
+
+test("723 D2 the OCR path gates its own frame before any recognition call", async () => {
+  // Healthy: the gate passes and recognition runs exactly once.
+  for (const c of CASES) {
+    let calls = 0
+    assertScenarioGateD2_723({ c, ...frame(c), realTarget: REAL_TARGET, identity })
+    calls++
+    assert.equal(calls, 1, `${c.id} healthy gate must reach recognition once`)
+  }
+  const broken: Array<[string, CaseD2_723, ReturnType<typeof frame>]> = [
+    // The occluded PrintWindow scenario with the owned overlay really parked clear.
+    ["occluded-printwindow-not-overlapping", caseOf("OCCLUDED_PRINTWINDOW"),
+      frame(caseOf("OCCLUDED_PRINTWINDOW"), { realOther: OVERLAY_CLEAR, before: receipt("clear") })],
+    // The windows overlap, but the overlay is below the target: no witness occluder.
+    ["overlay-below-target", caseOf("OCCLUDED_FALLBACK"), frame(caseOf("OCCLUDED_FALLBACK"), { before: receipt("clear") })],
+    // The witness carries a foreign window on the isolated desktop.
+    ["witness-foreign-window", caseOf("OCCLUDED_FALLBACK"),
+      frame(caseOf("OCCLUDED_FALLBACK"), { before: receipt("occluded", { occluders: [{ hwnd: 9, rect: OVERLAY_OCCLUDED, owned: false }] }) })],
+    // The witness was truncated: more windows than it published.
+    ["witness-truncated", caseOf("OCCLUDED_FALLBACK"),
+      frame(caseOf("OCCLUDED_FALLBACK"), { before: receipt("occluded", { occludersTruncated: true }) })],
+    // BitBlt with an extra foreign window on both sides, so the sets agree.
+    ["bitblt-both-sides-extra-foreign", caseOf("OCCLUDED_FALLBACK"),
+      frame(caseOf("OCCLUDED_FALLBACK"), {
+        before: receipt("occluded", { occluders: [{ hwnd: 2, rect: OVERLAY_OCCLUDED, owned: true }, { hwnd: 3, rect: OVERLAY_OCCLUDED, owned: false }] }),
+        rows: [
+          { hwnd: 2, rect: OVERLAY_OCCLUDED, className: "HwndWrapper" },
+          { hwnd: 3, rect: OVERLAY_OCCLUDED, className: "HwndWrapper" },
+        ],
+      })],
+  ]
+  for (const [name, c, f] of broken) {
+    let calls = 0
+    await assert.rejects(
+      async () => {
+        assertScenarioGateD2_723({ c, ...f, realTarget: REAL_TARGET, identity })
+        calls++
+      },
+      () => true,
+      `${name} must be rejected before recognition`,
+    )
+    assert.equal(calls, 0, `${name}: recognition must never be reached`)
+  }
+})
+
+test("723 D2 identity controls keep the real policy refusals mandatory", () => {
+  assertIdentityD2_723({ realTarget: REAL_TARGET, ...identity })
+  rejected("no real exe identity", () => assertIdentityD2_723({ realTarget: { ...REAL_TARGET, exePath: null }, ...identity }))
+  rejected("dead window is not an owned target", () => assertIdentityD2_723({ realTarget: { ...REAL_TARGET, alive: false }, ...identity }))
+  // A policy that stops refusing must fail the gate, not pass it.
+  rejected("identity not enforced", () => assertIdentityD2_723({ realTarget: REAL_TARGET, owned: () => {}, isComputerError: () => true }))
 })
 
 function runSkipOrderControl(stages: string, markSkipFirst = false): { code: number; output: string } {
@@ -265,6 +342,10 @@ test("723 D2 acceptance keeps skip-last ordering and OCR-only enumeration", () =
   const ocrStart = acceptanceSource.indexOf("test(`723 D2 native observation ${c.id} ocr`")
   assert.ok(baseStart > 0 && ocrStart > baseStart)
   assert.ok(!acceptanceSource.slice(baseStart, ocrStart).includes("enumerateOcr"), "the base part must never enumerate languages")
+  const gate = acceptanceSource.indexOf("assertScenarioGateD2_723({")
+  const bodyCall = acceptanceSource.indexOf("await body({")
+  assert.ok(gate > 0 && bodyCall > gate, "the scenario gate must run on this frame before any part body")
+  assert.ok(!acceptanceSource.slice(baseStart, ocrStart).includes("assertObservationD2_723"), "the base part must not re-verify a frame the shared gate already verified")
   const call = acceptanceSource.indexOf("finishObservationD2_723(t, outcome")
   assert.ok(call > 0, "the final receipt helper must be called")
   const tail = acceptanceSource.slice(call)
