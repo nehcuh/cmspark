@@ -510,24 +510,23 @@ function Quick-Window {
       return $null
     }
   }
-  $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll(
-    [Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition
-  )
-  $matches = @($windows | Where-Object {
-    ($_.Current.Name -ceq 'CMspark 快速对话' -or $_.Current.Name.StartsWith('CMspark 快速对话 -')) -and
-    (-not $expected -or $expected.ContainsKey($_.Current.ProcessId)) -and
-    (-not $excluded.ContainsKey($_.Current.ProcessId))
+  $nativeWindows = @([QuickChat917Native]::WindowCensus($null))
+  $matches = @($nativeWindows | Where-Object {
+    $_.ClassName -ceq 'Chrome_WidgetWin_1' -and $_.Visible -and $_.TextRead -and
+    ($_.Text -ceq 'CMspark 快速对话' -or $_.Text.StartsWith('CMspark 快速对话 -')) -and
+    (-not $expected -or $expected.ContainsKey([int]$_.ProcessId)) -and
+    (-not $excluded.ContainsKey([int]$_.ProcessId))
   })
   if ($matches.Count -gt 1) { throw 'More than one owned quick-chat window is visible.' }
   if ($matches.Count -ne 1) {
     $expectedPids = if ($expected) { @($expected.Keys) } else { @() }
     $candidateWindows = if ($expected) {
-      @([QuickChat917Native]::WindowCensus($null) | Where-Object { $expected.ContainsKey([int]$_.ProcessId) } | ForEach-Object {
+      @($nativeWindows | Where-Object { $expected.ContainsKey([int]$_.ProcessId) } | ForEach-Object {
         [pscustomobject]@{ title = $_.Text; pid = $_.ProcessId; className = $_.ClassName; visible = $_.Visible; bounds = $_.Bounds }
       })
     } else {
-      @($windows | Where-Object { $_.Current.Name.StartsWith('CMspark') } | ForEach-Object {
-        [pscustomobject]@{ title = $_.Current.Name; pid = $_.Current.ProcessId; className = $_.Current.ClassName }
+      @($nativeWindows | Where-Object { $_.ClassName -ceq 'Chrome_WidgetWin_1' } | ForEach-Object {
+        [pscustomobject]@{ title = $_.Text; pid = $_.ProcessId; className = $_.ClassName; visible = $_.Visible; bounds = $_.Bounds }
       })
     }
     $key = "$($expectedPids -join ',')|$($candidateWindows.title -join ',')|$($matches.Count)"
@@ -537,38 +536,44 @@ function Quick-Window {
     }
     return $null
   }
-  $window = $matches[0]
+  $native = $matches[0]
+  $window = [Windows.Automation.AutomationElement]::FromHandle($native.Handle)
   $script:quickWindow = $window
   $script:foreground = [QuickChat917Native]::GetForegroundWindow()
-  $bounds = $window.Current.BoundingRectangle
+  $bounds = $native.Bounds
   $address = @()
   if (-not $Profile) {
     $edits = $window.FindAll(
       [Windows.Automation.TreeScope]::Descendants,
       [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
     )
-    $address = @($edits | ForEach-Object {
+    $addressValues = @($edits | ForEach-Object {
       $pattern = $_.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
-      if ($pattern -and $pattern.Current.Value -match '^http://127\.0\.0\.1:\d+/$') { $pattern.Current.Value }
+      if ($pattern) { $pattern.Current.Value }
     })
-    if ($address.Count -ne 1) { return $null }
+    $address = @($addressValues | Where-Object { $_ -match '^http://127\.0\.0\.1:\d+/$' })
+    if ($address.Count -ne 1) {
+      $loopbackValues = @($addressValues | Where-Object { $_ -match '^(?:https?://)?(?:127\.0\.0\.1|localhost)(?::\d+)?(?:/|$)' })
+      Record-Event 'browser-address-probe' @{ title = $native.Text; pid = $native.ProcessId; hwnd = $native.Handle.ToInt64(); addressCount = $address.Count; values = $loopbackValues }
+      return $null
+    }
   }
-  $handle = [IntPtr]$window.Current.NativeWindowHandle
-  $foregroundRow = [QuickChat917Native]::WindowCensus($null) | Where-Object { $_.Handle -eq $script:foreground } | Select-Object -First 1
+  $handle = $native.Handle
+  $foregroundRow = $nativeWindows | Where-Object { $_.Handle -eq $script:foreground } | Select-Object -First 1
   $foregroundWindow = if ($foregroundRow) {
     [pscustomobject]@{ hwnd = $foregroundRow.Handle.ToInt64(); pid = $foregroundRow.ProcessId; title = $foregroundRow.Text; className = $foregroundRow.ClassName; visible = $foregroundRow.Visible }
   } else {
     [pscustomobject]@{ hwnd = $script:foreground.ToInt64(); pid = 0; title = ''; className = ''; visible = $false }
   }
   $result = [pscustomobject]@{
-    title = $window.Current.Name
+    title = $native.Text
     hwnd = $handle.ToInt64()
-    pid = $window.Current.ProcessId
-    visible = [QuickChat917Native]::IsWindowVisible($handle)
+    pid = $native.ProcessId
+    visible = $native.Visible
     foreground = $script:foreground -eq $handle
     foregroundWindow = $foregroundWindow
-    width = [Math]::Round($bounds.Width)
-    height = [Math]::Round($bounds.Height)
+    width = [Math]::Round($bounds.Right - $bounds.Left)
+    height = [Math]::Round($bounds.Bottom - $bounds.Top)
     address = if ($address.Count -eq 1) { $address[0] } else { '' }
   }
   Record-Event 'browser-window-measure' @{ result = $result }
