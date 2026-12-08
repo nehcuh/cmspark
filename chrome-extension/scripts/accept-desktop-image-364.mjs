@@ -10,7 +10,7 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import { classifyToolFollowup, estopRealScriptCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
+import { classifyToolFollowup, estopSameTempCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
 import { CDP, openNativePanel, devToolsPortSnapshot, manifestPaths, loadedExpression } from "./accept-acp-history-hosted-732.mjs"
 import { PIN } from "./cft-linux-supplier-732.mjs"
 
@@ -164,23 +164,21 @@ async function probeOcrLanguage(env) {
   } catch { return "OCR_LANG_UNKNOWN" }
 }
 /**
- * After a fresh fixture could create a directory, launch the real helper script
- * once for the same 12s. TEMP and TMP point at an empty child of the owned temp
- * so this probe cannot write the product marker. The ready line is counted and
- * discarded. Nothing else in the environment changes, and the refusal stands.
+ * After the real helper reached its ready line in a private temp, launch it
+ * once more for the same 12s on the daemon's own temp. A directory already
+ * there is late and is not launched over. The ready line is counted and
+ * discarded. The refusal stands.
  */
-async function probeEstopRealScript(env) {
+async function probeEstopSameTemp(env) {
   if (!env || typeof env.TEMP !== "string" || !env.TEMP) return ""
-  const probeTemp = path.join(env.TEMP, "estop-realscript")
-  const dir = path.join(probeTemp, "cmspark-computer")
+  const dir = path.join(env.TEMP, "cmspark-computer")
   let child
   try {
-    fs.rmSync(probeTemp, { recursive: true, force: true })
-    fs.mkdirSync(probeTemp, { recursive: true })
+    if (fs.existsSync(dir)) return estopSameTempCode({ late: true, stdoutSeen: false, dirSeen: true, exited: false })
     const { resolvePowerShellExe, resolveWinScript } = createRequire(path.join(ROOT, "companion/package.json"))(path.join(ROOT, "companion/dist/host-use/win/powershell.js"))
     let stdoutSeen = false
     child = spawn(resolvePowerShellExe(), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolveWinScript("computer-estop.ps1")], {
-      env: { ...env, TEMP: probeTemp, TMP: probeTemp },
+      env,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     })
@@ -197,12 +195,12 @@ async function probeEstopRealScript(env) {
       await sleep(400)
     }
     sample()
-    return estopRealScriptCode({ stdoutSeen, dirSeen, exited: child.exitCode !== null || !!child.signalCode })
+    return estopSameTempCode({ late: false, stdoutSeen, dirSeen, exited: child.exitCode !== null || !!child.signalCode })
   } catch {
     return ""
   } finally {
     if (child) try { child.kill() } catch { /* already gone */ }
-    try { fs.rmSync(probeTemp, { recursive: true, force: true }) } catch { /* already gone */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* already gone */ }
   }
 }
 /** OCR_ZH_ABSENT or OCR_LANG_UNKNOWN once probed after a failure, else nothing: whether the language the read path asks for is installed. */
@@ -1212,15 +1210,15 @@ if (direct) {
     if (FAIL_CODES.includes(facts.detail)) facts.codes.push(facts.detail)
     code = 1
     // The stage has already failed. Read the companion, ask the recognizer once,
-    // and only then time the real helper script. None of these changes the refusal.
+    // and only then time the helper on the daemon temp. None of these changes the refusal.
     if (chatSentAt && facts.detail !== "TIMEOUT") {
       try { await settleTail() } catch { /* observation only */ }
       try { ocrCodes = [await probeOcrLanguage(ownedEnv)].filter(Boolean) } catch { /* a probe that cannot run says nothing */ }
       try {
         const preview = failedReading({ failure: FAIL_CODES.includes(facts.detail) ? facts.detail : "", when: failedAfterMs >= 0 ? failedAfter(failedAfterMs) : "", sinceMs: chatSentAt, counts: sight, own: facts.codes, ocr: ocrCodes, ...companionFiles() })
         if (preview.includes("ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT")) {
-          const realScript = await probeEstopRealScript(ownedEnv)
-          if (realScript) facts.codes.push(realScript)
+          const sameTemp = await probeEstopSameTemp(ownedEnv)
+          if (sameTemp) facts.codes.push(sameTemp)
         }
       } catch { /* the fixture never changes the refusal */ }
     }

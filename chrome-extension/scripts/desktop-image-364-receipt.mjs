@@ -163,6 +163,19 @@ export function estopRealScriptCode({ stdoutSeen, dirSeen, exited } = {}) {
   if (stdoutSeen === false && dirSeen === false && exited === false) return "ESTOP_REALSCRIPT_NO_DIR_RUNNING"
   return ""
 }
+/**
+ * The same helper and the same temp after a private temp already reached the
+ * ready line. A directory that exists before this launch is late, not this
+ * launch's. The ready line outranks a directory. A non-boolean is not a result.
+ */
+export function estopSameTempCode({ late, stdoutSeen, dirSeen, exited } = {}) {
+  if (late === true) return "ESTOP_SAMETEMP_DIR_LATE"
+  if (stdoutSeen === true) return "ESTOP_SAMETEMP_STDOUT_SEEN"
+  if (dirSeen === true) return "ESTOP_SAMETEMP_DIR_SILENT"
+  if (exited === true) return "ESTOP_SAMETEMP_EXITED_NO_DIR"
+  if (late === false && stdoutSeen === false && dirSeen === false && exited === false) return "ESTOP_SAMETEMP_NO_DIR_RUNNING"
+  return ""
+}
 
 export function estopInitCode(text) {
   const body = typeof text === "string" ? text : ""
@@ -499,6 +512,7 @@ const CODES = [
   ...ESTOP_INIT.map(([, code]) => code), "ESTOP_INIT_OTHER",
   "ESTOP_FIXTURE_NOT_ENTERED", "ESTOP_FIXTURE_ENTERED", "ESTOP_FIXTURE_BEFORE_DIR", "ESTOP_FIXTURE_DIR_EXISTED",
   "ESTOP_REALSCRIPT_STDOUT_SEEN", "ESTOP_REALSCRIPT_DIR_SILENT", "ESTOP_REALSCRIPT_EXITED_NO_DIR", "ESTOP_REALSCRIPT_NO_DIR_RUNNING",
+  "ESTOP_SAMETEMP_DIR_LATE", "ESTOP_SAMETEMP_STDOUT_SEEN", "ESTOP_SAMETEMP_DIR_SILENT", "ESTOP_SAMETEMP_EXITED_NO_DIR", "ESTOP_SAMETEMP_NO_DIR_RUNNING",
   "OCR_ZH_ABSENT", "OCR_LANG_UNKNOWN",
 ]
 const PAIRING = ["FORM", "VALUE", "SUBMIT", "EMPTY", "REJECTED", "PAIRED", "CONNECTED", "SYNC"]
