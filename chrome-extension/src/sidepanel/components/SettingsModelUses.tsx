@@ -72,7 +72,7 @@ export function SettingsModelUses({ active, onOpen }: { active: boolean; onOpen:
   const visualId = currentBindings?.meeting_visual_profile_id
   const visual = visualId === "configured_vision" ? currentBindings?.configured_vision : currentBindings?.profiles.find(profile => profile.id === visualId)
   const meetingEngine = connected && meetingAsr?.mode === "external"
-    ? [meetingAsr.ready ? "导入用外部转写" : "外部转写未就绪", meetingAsr.model, modelEndpointLabel(meetingAsr.normalizedUrl)].filter(Boolean).join(" · ")
+    ? [meetingAsr.ready ? "麦克风与导入共用外部转写" : "外部转写未就绪", meetingAsr.model, modelEndpointLabel(meetingAsr.normalizedUrl)].filter(Boolean).join(" · ")
     : connected && meetingAsr ? "本机转写" : "录制音频在本机转写"
   const local = state.computerModel
   const rows: { id: SettingsDestinationId; title: string; current?: string; description: string }[] = [
@@ -80,7 +80,7 @@ export function SettingsModelUses({ active, onOpen }: { active: boolean; onOpen:
     { id: "model-vision", title: "看图与截图", current: chatVision, description: "选支持图片输入的模型。启用时将附图或截图发送给对应服务。" },
     { id: "input-asr-refiner", title: "听写纠错", current: state.asrRefinerEnabled ? `继承对话模型 · ${main}` : "已关闭", description: "启用后，按听写的确认流程发送转写文本。" },
     { id: "input-dictation-engine", title: "聊天听写", current: engine, description: voiceData },
-    { id: "model-meeting-transcribe", title: "会议转写", current: meetingEngine, description: "导入音频可选择外部转写，提交前核对本次音频和目标。" },
+    { id: "model-meeting-transcribe", title: "会议转写", current: meetingEngine, description: "会议麦克风和导入录音共用此设置。提交前核对本次音频和接收方。" },
     { id: "model-meeting-visual", title: "会议画面理解", current: !currentBindings ? "等待配置状态" : visual?.model_name ?? (visualId ? "所选服务未就绪" : "已关闭"), description: "确认后，向所选模型发送截图和相邻转写。" },
     { id: "model-meeting-minutes", title: "会议纪要", current: minutes, description: "长会议适合能稳定处理长文本并按模板输出的模型。确认后发送逐字稿、模板和所选参考笔记。" },
     { id: "model-translation", title: "翻译", current: translationCurrent, description: "文字翻译可复用当前文本模型、选用已保存配置、本机模型，或单独配置其他模型。截图保留版式仍使用看图模型。" },
