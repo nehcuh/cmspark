@@ -91,9 +91,11 @@ def read_export_tail(viewer, mp4):
         const target = video.duration - .25;
         video.currentTime = target;
         const [mediaTime] = await Promise.all([frame, seeked]);
+        // Compare at microsecond precision so an exact limit survives subtraction in seconds.
         // Allow one dropped fixture frame and 1 ms for container timestamp rounding.
-        const age = target - mediaTime;
-        if (!(age >= -.001 && age <= 2 / fps + .001)) {
+        const ageUs = Math.round((target - mediaTime) * 1_000_000);
+        const maxAgeUs = 2 * 1_000_000 / fps + 1000;
+        if (!(ageUs >= -1000 && ageUs <= maxAgeUs)) {
           throw Error(`Export tail frame outside seek window: target=${target}, mediaTime=${mediaTime}, fps=${fps}`);
         }
         return {duration: video.duration, audio: samples.duration, level, opening, target, mediaTime, pixel: pixel()};
@@ -313,8 +315,12 @@ def main():
                             red, green, blue, _ = tail["opening"]
                             assert red > max(green, blue) + 25, tail
                         if not native_tab and not monitor:
+                            fixtures = ROOT / "tests/fixtures"
+                            # The frame at 2.627 s covers the 2.708 s target, exactly 81 ms later.
+                            boundary = read_export_tail(viewer, (fixtures / "mini-meeting-tail-at-limit.mp4").read_bytes())
+                            assert round((boundary["target"] - boundary["mediaTime"]) * 1_000_000) == 81_000, boundary
                             # The last green frame is at 1.48 s, while audio continues to 3 s.
-                            short_video = ROOT / "tests/fixtures/mini-meeting-short-video.mp4"
+                            short_video = fixtures / "mini-meeting-short-video.mp4"
                             with TestCase().assertRaisesRegex(PlaywrightError, "Export tail frame outside seek window"):
                                 read_export_tail(viewer, short_video.read_bytes())
                     finally:
