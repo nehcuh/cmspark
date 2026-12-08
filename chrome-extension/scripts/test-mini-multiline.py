@@ -20,8 +20,16 @@ ui = import_module("test-mini-translation-ui")
 ROOT = Path(__file__).resolve().parents[2]
 FIRST = "Paper lanterns light the moon orchard."
 LAST = "Silver bells greet the night ferries."
-WORDS = {FIRST: "纸灯照亮月亮果园。", LAST: "银铃迎接夜航渡船。"}
+TRAIN = "The morning train arrives at platform three."
+TICKET = "Please keep your ticket ready."
+WORDS = {FIRST: "纸灯照亮月亮果园。", LAST: "银铃迎接夜航渡船。",
+         TRAIN: "早班列车停靠在三号站台。", TICKET: "请提前准备好车票。"}
+PHRASES = re.compile("(" + "|".join(map(re.escape, WORDS)) + ")")
 ERROR = "未能取得完整的文字译文，请核对原文或缩短范围后重试。"
+
+
+def translate(text):
+    return PHRASES.sub(lambda match: WORDS[match[0]], text)
 
 
 class Model(BaseHTTPRequestHandler):
@@ -39,15 +47,29 @@ class Model(BaseHTTPRequestHandler):
             if not line:
                 continue
             runs = []
-            for part in re.split(f"({re.escape(FIRST)}|{re.escape(LAST)})", line):
+            for part in PHRASES.split(line):
                 if part in WORDS:
                     runs.append({"s": part, "lang": "English", "t": WORDS[part]})
                 elif part:
                     runs.append({"s": part, "lang": "简体中文" if "青塔" in part else "neutral"})
             blocks.append({"type": "paragraph", "text": runs})
-        if mode == "explicit":
+        if mode in ("explicit", "echoed-break"):
+            separator = {"s": "\n", "lang": "neutral"}
+            if mode == "echoed-break":
+                separator["t"] = "\n"
             blocks = [{"type": "paragraph", "text": [
-                *blocks[0]["text"], {"s": "\n", "lang": "neutral"}, *blocks[1]["text"]]}]
+                *blocks[0]["text"], separator, *blocks[1]["text"]]}]
+        if mode in ("spanning", "missing-translation", "changed-marker", "dropped-blank", "changed-language"):
+            translation = translate(text)
+            if mode == "missing-translation":
+                translation = translation.split("\n")[0]
+            elif mode == "changed-marker":
+                translation = translation.replace("Q-17", "Q-18")
+            elif mode == "dropped-blank":
+                translation = translation.replace("\n\n", "\n")
+            elif mode == "changed-language":
+                translation = translation.replace("青塔", "白塔")
+            blocks = [{"type": "paragraph", "text": [{"s": text, "lang": "English", "t": translation}]}]
         doc = {"version": 1, "detected": "mixed" if "青塔" in text else "English", "blocks": blocks}
         finish = "length" if mode == "length" else "stop"
         content = json.dumps(doc, ensure_ascii=False)
@@ -107,10 +129,15 @@ miniPanelRequest(frame, {surface:'panel', origin:'chrome-extension://fixture', p
         return frame
 
     two = FIRST + "\n" + LAST
+    train = TRAIN + "\n" + TICKET
     cases = [("soft-wrap", FIRST + " " + LAST), ("LF", two), ("CRLF", FIRST + "\r\n" + LAST),
              ("blank", FIRST + "\n\n" + LAST), ("blanks", FIRST + "\n\n\n" + LAST),
              ("explicit", two), ("mixed", "青塔：" + FIRST + "\n" + LAST + " Q-17 {{dock}}"),
-             ("missing", two), ("length", two), ("screenshot-text", two)]
+             ("missing", two), ("length", two), ("screenshot-text", two),
+             ("spanning", train), ("echoed-break", train), ("missing-translation", train),
+             ("changed-marker", two + " Q-17"), ("dropped-blank", FIRST + "\n\n" + LAST),
+             ("changed-language", FIRST + "\n青塔：" + LAST)]
+    rejected = {"missing", "length", "missing-translation", "changed-marker", "dropped-blank", "changed-language"}
     failed = []
     for name, supplied in cases:
         screenshot = name == "screenshot-text"
@@ -124,7 +151,7 @@ miniPanelRequest(frame, {surface:'panel', origin:'chrome-extension://fixture', p
             exchange("translation_target")
             exchange("ocr", {"ok": True, "text": two, "ocr_language": "en-US"})
         page.get_by_role("combobox", name="译为", exact=True).select_option("简体中文")
-        if name == "mixed":
+        if name in ("mixed", "changed-language"):
             page.get_by_role("combobox", name="原文语言", exact=True).select_option("English")
         draft = page.get_by_role("textbox")
         if name == "CRLF":
@@ -159,10 +186,10 @@ miniPanelRequest(frame, {surface:'panel', origin:'chrome-extension://fixture', p
         print(json.dumps({"case": name, "supplied": supplied, "submitted": frame["text"], **model.calls[-1],
                           "display": display, "copy": copied}, ensure_ascii=False), flush=True)
         if ok:
-            assert display == copied == canonical.replace(FIRST, WORDS[FIRST]).replace(LAST, WORDS[LAST])
+            assert display == copied == translate(canonical)
         else:
             assert display == ERROR and ui.button(page, "复制译文").count() == 0
-        if ok != (name not in ("missing", "length")):
+        if ok != (name not in rejected):
             failed.append(name)
         page.goto("about:blank")
     assert not failed, failed

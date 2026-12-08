@@ -99,6 +99,30 @@ test('auto layout preserves the cell boundaries and protected text of both singl
   assert.throws(() => parseTranslation(doc([{type:'heading',level:0,text:[ready]}]), 'layout', 'auto', '简体中文'))
 })
 
+test('text runs spanning hard breaks keep every line, language boundary and protected literal', () => {
+  const read = (s: string, t: string) => parseTranslation(doc([paragraph([{s, t, lang:'English'}])]),
+    'text', 'English', '简体中文', s)
+  for (const gap of ['\n', '\r\n', '\n\n', '\n \t\n']) {
+    const s = 'Open X-72' + gap + 'Close K-14', t = '打开 X-72' + gap + '关闭 K-14'
+    assert.deepEqual(read(s, t).blocks, [paragraph(t)])
+    const echoed = [{s:'Open X-72', t:'打开 X-72', lang:'English'}, {s:gap,t:gap,lang:'neutral'},
+      {s:'Close K-14',t:'关闭 K-14',lang:'English'}]
+    assert.deepEqual(parseTranslation(doc([paragraph(echoed)]),'text','auto','简体中文',s).blocks,[paragraph(t)])
+  }
+  for (const t of ['打开 X-72', '打开 X-72\n', '打开 X-72\nK-14', '打开 X-72\n关闭 K-15',
+    '打开\n关闭 X-72 K-14', '打开 X-72\n\n关闭 K-14']) {
+    assert.throws(() => read('Open X-72\nClose K-14', t), /完整/)
+  }
+  assert.throws(() => read('Open\n\nClose', '打开\n关闭'), /完整/)
+  assert.throws(() => read('Open\n保留', '打开\n改写'), /完整/)
+  const newline = (s: string, t: string, lang: string) => parseTranslation(doc([paragraph([
+    {s:'Open',t:'打开',lang:'English'}, {s,t,lang}, {s:'Close',t:'关闭',lang:'English'},
+  ])]), 'text','English','简体中文','Open' + s + 'Close')
+  for (const [s,t,lang] of [['\n',' ','neutral'], ['\n','\n\n','neutral'], ['\n','\n','English']]) {
+    assert.throws(() => newline(s,t,lang), /完整/)
+  }
+})
+
 test('manual source selection preserves original boundary punctuation in both directions', () => {
   const zh = [{s:'注意：',lang:'简体中文',t:'Note:'}, {s:'Payment failed',lang:'English'},
     {s:'，请重试。订单号 ',lang:'简体中文',t:',please retry. Order number'}, {s:'A-1042。',lang:'neutral'}]
