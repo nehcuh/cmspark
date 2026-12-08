@@ -294,7 +294,8 @@ test('Windows native Mini quick translation focuses input and screenshot transla
         throw error
       }
     }
-    mini = new WindowsMini(data, run, () => {}, message => { miniActionError = message })
+    const hostStart = performance.now()
+    mini = new WindowsMini(data, run, value => console.error('MINI_VISIBLE', value, Math.round(performance.now() - hostStart)), message => { miniActionError = message })
     await mini.start()
 
     const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
@@ -306,6 +307,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
       let stderr = ''
       child.stderr!.on('data', chunk => { stderr = (stderr + chunk).slice(-3000) })
       const result = await exit(child)
+      console.error('MINI_UIA_EXIT', mode, Math.round(performance.now() - hostStart), stderr)
       assert.deepEqual(result, { code: 0, signal: null }, stderr)
     }
     const findPage = async (suffix: string) => {
