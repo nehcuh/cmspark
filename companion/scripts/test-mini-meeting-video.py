@@ -11,9 +11,11 @@ import tempfile
 import time
 import wave
 from pathlib import Path
-from playwright.sync_api import expect, sync_playwright
+from unittest import TestCase
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+FIXTURE_FPS = 25
 # Owned microphone and tab imagery/tones keep the fixture independent of installed devices.
 INPUTS = """
 const mkTone = async (hz) => {
@@ -30,8 +32,8 @@ if(!window.testNativeTab)Object.defineProperty(navigator.mediaDevices, "getDispl
     paint.fillStyle=window.testRecordingTail ? "rgb(20,140,60)" : "rgb(160,40,30)";
     paint.fillRect(0,0,240,120);paint.fillStyle="white";paint.fillText(String(frame++),90,60)
   }
-  draw();setInterval(draw,40);
-  const display=canvas.captureStream(25), track=display.getVideoTracks()[0], settings=track.getSettings.bind(track);
+  draw();setInterval(draw,1000 / window.testFrameRate);
+  const display=canvas.captureStream(window.testFrameRate), track=display.getVideoTracks()[0], settings=track.getSettings.bind(track);
   Object.defineProperty(track,"getSettings",{value:()=>({...settings(),displaySurface:"window"})});
   if(!window.testNoSharedAudio)display.addTrack((await mkTone(500)).getAudioTracks()[0]);
   return display;
@@ -58,7 +60,7 @@ def tone(samples, rate, frequency):
 
 
 def read_export_tail(viewer, mp4):
-    return viewer.evaluate("""async encoded => {
+    return viewer.evaluate("""async ({encoded, fps}) => {
       const bytes = Uint8Array.from(atob(encoded), s => s.charCodeAt(0));
       const audio = new AudioContext();
       const samples = await audio.decodeAudioData(bytes.buffer.slice(0));
@@ -86,9 +88,15 @@ def read_export_tail(viewer, mp4):
         // The opening frame has been presented. The next callback belongs to the paused seek.
         const frame = presented();
         const seeked = new Promise(resolve => video.addEventListener('seeked', resolve, {once: true}));
-        video.currentTime = video.duration - .25;
+        const target = video.duration - .25;
+        video.currentTime = target;
         const [mediaTime] = await Promise.all([frame, seeked]);
-        return {duration: video.duration, audio: samples.duration, level, opening, mediaTime, pixel: pixel()};
+        // Allow one dropped fixture frame and 1 ms for container timestamp rounding.
+        const age = target - mediaTime;
+        if (!(age >= -.001 && age <= 2 / fps + .001)) {
+          throw Error(`Export tail frame outside seek window: target=${target}, mediaTime=${mediaTime}, fps=${fps}`);
+        }
+        return {duration: video.duration, audio: samples.duration, level, opening, target, mediaTime, pixel: pixel()};
       }
       let timer;
       try {
@@ -104,7 +112,7 @@ def read_export_tail(viewer, mp4):
         video.load();
         URL.revokeObjectURL(url);
       }
-    }""", base64.b64encode(mp4).decode())
+    }""", {"encoded": base64.b64encode(mp4).decode(), "fps": FIXTURE_FPS})
 
 
 def main():
@@ -139,7 +147,7 @@ def main():
             )
             ctx = browser.new_context(accept_downloads=True)
             ctx.add_init_script(
-                "window.testNativeTab="
+                f"window.testFrameRate={FIXTURE_FPS};window.testNativeTab="
                 + json.dumps(native_tab)
                 + ";window.testNoSharedAudio="
                 + json.dumps(monitor)
@@ -156,7 +164,12 @@ def main():
                     ),
                 )
                 source.goto(base + "/fixture-source")
-                source.evaluate("""async ()=>{const ctx=new AudioContext(),gain=ctx.createGain(),osc=ctx.createOscillator();
+                # Keep the real tab producing frames at the same cadence as the canvas fixture.
+                source.evaluate("""async ()=>{
+                  document.body.animate([{textIndent:'0px'}, {textIndent:'100px'}], {
+                    duration:1000, iterations:Infinity, easing:`steps(${window.testFrameRate})`
+                  });
+                  const ctx=new AudioContext(),gain=ctx.createGain(),osc=ctx.createOscillator();
                   gain.gain.value=.8;osc.frequency.value=500;osc.connect(gain).connect(ctx.destination);osc.start();await ctx.resume();
                   window.tone=[ctx,gain,osc];}""")
             if monitor:
@@ -299,6 +312,11 @@ def main():
                         if not native_tab:
                             red, green, blue, _ = tail["opening"]
                             assert red > max(green, blue) + 25, tail
+                        if not native_tab and not monitor:
+                            # The last green frame is at 1.48 s, while audio continues to 3 s.
+                            short_video = ROOT / "tests/fixtures/mini-meeting-short-video.mp4"
+                            with TestCase().assertRaisesRegex(PlaywrightError, "Export tail frame outside seek window"):
+                                read_export_tail(viewer, short_video.read_bytes())
                     finally:
                         viewer.close()
             # Native Mini saves an existing MP4 through NSSavePanel. Exercise its web bridge contract.
