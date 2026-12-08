@@ -296,14 +296,14 @@ test('#70 entry identity refuses missing/unsupported metadata and accepts an act
 
 // Static/source and real JS producer controls only: hosted Desktop PS5.1 still
 // decides whether fixed module discovery and signature sampling succeed.
-test('#70 sampler fixes Utility/Security discovery without changing the 15s runner', () => {
+test('#70 sampler avoids Utility cmdlets and preserves Security discovery without changing the 15s runner', () => {
   const ps = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8')
   assert.ok(ps.includes("$compressionIdentity = 'System.IO.Compression, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'"))
   assert.ok(ps.includes('$compressionAssembly = [Reflection.Assembly]::Load($compressionIdentity)'))
   assert.ok(ps.includes('$compressionAssembly.FullName -cne $compressionIdentity'))
   assert.ok(ps.includes("[object]::ReferenceEquals($compressionAssembly.GetType('System.IO.Compression.ZipArchive', $true).Assembly, $compressionAssembly)"))
-  assert.doesNotMatch(ps, /Add-Type|LoadWithPartialName|LoadFrom|LoadFile/)
-  assert.ok(ps.includes('Microsoft.PowerShell.Utility\\ConvertTo-Json'))
+  assert.doesNotMatch(ps, /Add-Type|LoadWithPartialName|LoadFrom|LoadFile|Microsoft\.PowerShell\.Utility\\|\bConvertTo-Json\b|\bWrite-Output\b/)
+  assert.ok(ps.includes('[Console]::Out.WriteLine([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,'))
   assert.ok(ps.includes('$buffer = [byte[]]::new(65536)'))
   assert.doesNotMatch(ps, /\|\s*Where-Object|\bNew-Object\b/)
   assert.ok(ps.includes('Microsoft.PowerShell.Security\\Get-AuthenticodeSignature'))
@@ -386,23 +386,106 @@ test('#70 body observation precedes guards and clock but leaves original phase l
  const ps=fs.readFileSync(path.join(root,'scripts/fixtures/app-gallery-reference-70.ps1'),'utf8'),marker="[Console]::Error.WriteLine('GALLERY70_BODY_ENTERED=1')";assert.equal(ps.split(marker).length,2);assert.ok(ps.indexOf(marker)<ps.indexOf("$ErrorActionPreference = 'Stop'"));assert.ok(ps.indexOf(marker)<ps.indexOf('$phaseClock ='));assert.ok(ps.indexOf("'GALLERY70_PHASE=ENTERED:'")>ps.indexOf('$phaseClock ='));
 })
 
-// One bounded native binding experiment; CPU verifies whole-source equivalence,
-// not PowerShell execution or a historical timeout root cause.
-test('#70 explicit JSON input binding preserves the complete signed sampler inverse', () => {
+// Cmdlet-free direct Console JSON emission: CPU verifies whole-source inverse
+// equivalence and JSON wire projection; hosted Desktop PS5.1 still verifies
+// real signature sampling and native output.
+test('#70 cmdlet-free direct JSON emission preserves the complete signed sampler inverse', () => {
   const source = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8')
   const oldLine = "  [ordered]@{entry=$EntryName; exeBytes=$written; exeSHA256=$exeHash; signatureStatus=$signature.Status.ToString(); certificateSHA256DER=$certificateHash; subject=$signature.SignerCertificate.Subject; collectedAtUTC=[DateTime]::UtcNow.ToString('o'); psVersion=$PSVersionTable.PSVersion.ToString(); machine='x64'; fileVersion=$fileVersion} | Microsoft.PowerShell.Utility\\ConvertTo-Json -Compress"
-  const explicitLine = "  Microsoft.PowerShell.Utility\\ConvertTo-Json -Compress -InputObject ([ordered]@{entry=$EntryName; exeBytes=$written; exeSHA256=$exeHash; signatureStatus=$signature.Status.ToString(); certificateSHA256DER=$certificateHash; subject=$signature.SignerCertificate.Subject; collectedAtUTC=[DateTime]::UtcNow.ToString('o'); psVersion=$PSVersionTable.PSVersion.ToString(); machine='x64'; fileVersion=$fileVersion})"
+  const directLines = [
+    "  $jsonString = { param($v) if ($null -eq $v) { return 'null' }; $s = [string]$v; $sb = [Text.StringBuilder]::new($s.Length + 2); [void]$sb.Append('\"'); for ($i = 0; $i -lt $s.Length; $i++) { $ch = $s[$i]; $cp = [int]$ch; if ($cp -eq 34) { [void]$sb.Append('\\\"') } elseif ($cp -eq 92) { [void]$sb.Append('\\\\') } elseif ($cp -eq 8) { [void]$sb.Append('\\b') } elseif ($cp -eq 12) { [void]$sb.Append('\\f') } elseif ($cp -eq 10) { [void]$sb.Append('\\n') } elseif ($cp -eq 13) { [void]$sb.Append('\\r') } elseif ($cp -eq 9) { [void]$sb.Append('\\t') } elseif ($cp -lt 32 -or $cp -gt 126) { [void]$sb.Append('\\u' + $cp.ToString('x4', [System.Globalization.CultureInfo]::InvariantCulture)) } else { [void]$sb.Append($ch) } }; [void]$sb.Append('\"'); return $sb.ToString() }",
+    "  [Console]::Out.WriteLine([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{{\"entry\":{0},\"exeBytes\":{1},\"exeSHA256\":{2},\"signatureStatus\":{3},\"certificateSHA256DER\":{4},\"subject\":{5},\"collectedAtUTC\":{6},\"psVersion\":{7},\"machine\":\"x64\",\"fileVersion\":{8}}}', [object[]]@((& $jsonString $EntryName), $written, (& $jsonString $exeHash), (& $jsonString ($signature.Status.ToString())), (& $jsonString $certificateHash), (& $jsonString ($signature.SignerCertificate.Subject)), (& $jsonString ([DateTime]::UtcNow.ToString('o'))), (& $jsonString ($PSVersionTable.PSVersion.ToString())), (& $jsonString $fileVersion))))",
+  ].join('\n')
   const inverse = text => {
-    assert.equal(text.split(explicitLine).length, 2, 'one exact explicit binding of the original primitive object')
-    const restored = text.replace(explicitLine, oldLine).replace(/\r\n/g, '\n')
+    const lf = text.replace(/\r\n/g, '\n')
+    assert.equal(lf.split(directLines).length, 2, 'one exact cmdlet-free direct JSON emission replacing ConvertTo-Json')
+    const restored = lf.replace(directLines, oldLine)
     assert.equal(createHash('sha256').update(restored).digest('hex'), "a44c7353317649beb41c807121af8cfc8601dd86999a66074e88f3244e8520cf", 'all original fields, expressions, native guards, budget and cleanup remain exact')
   }
   inverse(source)
   inverse(source.replace(/\r?\n/g, '\r\n'))
-  assert.throws(() => inverse(source.replace('certificateSHA256DER=$certificateHash', 'certificateSHA256DER="changed"')))
-  assert.throws(() => inverse(source.replace("-cne 'Valid'", "-cne 'NotSigned'")))
-  assert.throws(() => inverse(source.replace('} finally {', '} # removed-finally {')))
-  assert.throws(() => inverse(source.replace(' -InputObject ', ' ')))
+  for (const mutated of [
+    source.replace('"certificateSHA256DER":{4}', '"certificateSHA256DER":"changed"'),
+    source.replace("-cne 'Valid'", "-cne 'NotSigned'"),
+    source.replace('} finally {', '} # removed-finally {'),
+    source.replace('[Console]::Out.WriteLine', 'Write-Output'),
+  ]) {
+    assert.notEqual(mutated, source)
+    assert.throws(() => inverse(mutated))
+  }
+})
+
+test('#70 direct JSON format template projects valid strict-wire JSON for pinned subjects and edge escapes', () => {
+  const source = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8')
+  const match = source.match(/\[Console\]::Out\.WriteLine\(\[string\]::Format\(\[System\.Globalization\.CultureInfo\]::InvariantCulture,\s*'([^'\r\n]+)',\s*\[object\[\]\]@\(/m)
+  assert.ok(match, 'direct Console JSON emission template must exist')
+  const template = match[1]
+  // Exact JS projection of the PS $jsonString escaper (ASCII-only RFC 8259).
+  const jsonString = v => {
+    if (v === null || v === undefined) return 'null'
+    const s = String(v)
+    let out = '"'
+    for (let i = 0; i < s.length; i++) {
+      const cp = s.charCodeAt(i)
+      if (cp === 34) out += '\\"'
+      else if (cp === 92) out += '\\\\'
+      else if (cp === 8) out += '\\b'
+      else if (cp === 12) out += '\\f'
+      else if (cp === 10) out += '\\n'
+      else if (cp === 13) out += '\\r'
+      else if (cp === 9) out += '\\t'
+      else if (cp < 32 || cp > 126) out += '\\u' + cp.toString(16).padStart(4, '0')
+      else out += s[i]
+    }
+    return out + '"'
+  }
+  const render = args => template.replace(/\{\{|\}\}|\{([0-8])\}/g, (lit, idx) => idx === undefined ? (lit === '{{' ? '{' : '}') : args[Number(idx)])
+  for (const app of catalog) {
+    const wire = render([
+      jsonString(app.reference.referenceEXERelativePath),
+      '8546288',
+      jsonString(app.reference.referenceEXESHA256),
+      jsonString('Valid'),
+      jsonString(app.reference.expectedCertificateSHA256DER),
+      jsonString(app.reference.observedSubject),
+      jsonString('2026-12-08T20:00:01.3133789Z'),
+      jsonString('5.1.26100.33822'),
+      jsonString(app.reference.release),
+    ])
+    assert.match(wire, /^[\x20-\x7e]+$/, 'emitted JSON must be pure 7-bit ASCII (codepage-safe)')
+    const parsed = parseSample(wire + '\r\n', app)
+    assert.equal(parsed.subject, app.reference.observedSubject)
+    assert.equal(parsed.entry, app.reference.referenceEXERelativePath)
+    assert.equal(parsed.certificateSHA256DER, app.reference.expectedCertificateSHA256DER)
+  }
+  // Escapes quotes, backslashes, control characters, and non-ASCII Unicode cleanly.
+  const edgeSubject = 'CN="Test \\ Co"\t\n\r\u0001 中文'
+  const edgeWire = render([
+    jsonString(catalog[0].reference.referenceEXERelativePath),
+    '8546288',
+    jsonString(catalog[0].reference.referenceEXESHA256),
+    jsonString('Valid'),
+    jsonString(catalog[0].reference.expectedCertificateSHA256DER),
+    jsonString(edgeSubject),
+    jsonString('2026-12-08T20:00:01.3133789Z'),
+    jsonString('5.1.26100.33822'),
+    jsonString(catalog[0].reference.release),
+  ])
+  assert.match(edgeWire, /^[\x20-\x7e]+$/)
+  assert.equal(parseSample(edgeWire, catalog[0]).subject, edgeSubject)
+  // Null fileVersion projects to JSON null and is still rejected by parseSample.
+  const nullVerWire = render([
+    jsonString(catalog[0].reference.referenceEXERelativePath),
+    '8546288',
+    jsonString(catalog[0].reference.referenceEXESHA256),
+    jsonString('Valid'),
+    jsonString(catalog[0].reference.expectedCertificateSHA256DER),
+    jsonString(catalog[0].reference.observedSubject),
+    jsonString('2026-12-08T20:00:01.3133789Z'),
+    jsonString('5.1.26100.33822'),
+    jsonString(null),
+  ])
+  assert.throws(() => parseSample(nullVerWire, catalog[0]), /SAMPLE_WIRE/)
 })
 
 // Exercise the finite-stage contract through the existing CI test entry.
