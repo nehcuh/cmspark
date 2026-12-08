@@ -44,6 +44,16 @@ export function compareProduced(actual, expected, parse) {
   assert.equal(actual.repository, 'https://github.com/nehcuh/cmspark')
   assert.equal(actual.file_count, 4); assert.equal(actual.additions, 33); assert.equal(actual.deletions, 4)
 }
+export function profileMarkers464(owned, lstat = fs.lstatSync) {
+  if (!path.isAbsolute(owned)) refusal('INVALID_OWNED')
+  const markers = [['profile', 1], ['profile/Local State', 2], ['profile/Default', 4], ['profile/Default/Preferences', 8], ['profile/First Run', 16]]
+  let profileMarkerMask = 0, profileMarkerErrorMask = 0
+  for (const [relative, bit] of markers) {
+    try { if (lstat(path.join(owned, relative)).isSymbolicLink()) profileMarkerErrorMask |= bit; else profileMarkerMask |= bit }
+    catch { profileMarkerErrorMask |= bit }
+  }
+  return { profileMarkerMask, profileMarkerErrorMask }
+}
 // Only finite constants are ever emitted, including on assertion/CDP/network failures.
 const STAGES = new Set(['PREFLIGHT', 'GIT', 'BUNDLE', 'XVFB', 'CHROMIUM', 'WORKER', 'AUTH', 'NAVIGATION', 'POSITIVE', 'NEGATIVES', 'CLEANUP', 'COMPLETE'])
 // Last-entered test operation only, never a failure cause or pass/authority input.
@@ -86,8 +96,8 @@ export function receipt(stage, passed, cases, runtime = {}) {
     ...(startup?{chromiumStartup:startup}:{}),
     ...(xvfbStartup?{xvfbStartup}:{}),
     ...(acceptanceOperation?{acceptanceOperation}:{}),
-    ...Object.fromEntries(Object.keys(runtime).filter(k=>k!=='acceptanceOperation').map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions'].includes(k) &&
-      (typeof v === 'string' && v.length <= 200 && /^[A-Za-z0-9 ._:/+-]+$/.test(v) || typeof v === 'number' && Number.isSafeInteger(v) && v >= 0))) }
+    ...Object.fromEntries(Object.keys(runtime).filter(k=>k!=='acceptanceOperation').map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions', 'profileMarkerMask', 'profileMarkerErrorMask'].includes(k) &&
+      (typeof v === 'string' && !['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) && v.length <= 200 && /^[A-Za-z0-9 ._:/+-]+$/.test(v) || typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && (!['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) || v <= 31)))) }
 }
 function deferred() { let resolve, reject; const promise = new Promise((a,b) => { resolve=a;reject=b }); return { promise, resolve, reject } }
 function limit(promise, ms, code) {
@@ -383,7 +393,7 @@ export async function main() {
     runtime.acceptanceOperation=operation
   } catch { /* Nothing from an untrusted page/transport exception is reflected. */
     runtime.acceptanceOperation=operation
-    if(chromiumStartup)runtime.chromiumStartup=chromiumStartup.snapshot()
+    if(chromiumStartup){Object.assign(runtime,profileMarkers464(owned));runtime.chromiumStartup=chromiumStartup.snapshot()}
     if(xvfbStartup)runtime.xvfbStartup=xvfbStartup.snapshot()
   }
   finally {

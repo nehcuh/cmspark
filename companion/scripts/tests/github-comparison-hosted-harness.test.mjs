@@ -6,7 +6,7 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { EventEmitter, once } from 'node:events'
-import { BASE, HEAD, PAGE, BOUNDS, preflight, childEnvironment, chromeArgs, compareProduced, receipt } from '../../../chrome-extension/scripts/accept-github-comparison-hosted.mjs'
+import { BASE, HEAD, PAGE, BOUNDS, preflight, childEnvironment, chromeArgs, compareProduced, profileMarkers464, receipt } from '../../../chrome-extension/scripts/accept-github-comparison-hosted.mjs'
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../..')
 const harness=fs.readFileSync(path.join(repo,'chrome-extension/scripts/accept-github-comparison-hosted.mjs'),'utf8')
 const worker=fs.readFileSync(path.join(repo,'chrome-extension/scripts/fixtures/github-comparison-hosted-worker.ts'),'utf8')
@@ -69,6 +69,21 @@ test('finite receipt refuses arbitrary errors/secrets/objects and does not grant
   assert.equal(r.reviewReady,false);assert.equal(r.fullStartServer,false);assert.equal(r.node,'22.23.2')
   assert.equal(JSON.stringify(r).includes('private'),false);assert.equal(JSON.stringify(r).includes('opaque'),false)
   assert.throws(()=>receipt('arbitrary-error',false,0));assert.throws(()=>receipt('AUTH',false,NaN))
+})
+test('owned startup profile observation emits only fixed marker and error bits',()=>{
+  const present=new Set(['profile','profile/Local State','profile/Default']),errors=new Set(['profile/Default/Preferences']),links=new Set(['profile/First Run']),calls=[]
+  const observed=profileMarkers464('/owned',file=>{
+    const relative=file.slice('/owned/'.length);calls.push(relative)
+    if(errors.has(relative))throw Error('private-io-error')
+    if(!present.has(relative)&&!links.has(relative))throw Error('private-absent')
+    return {isSymbolicLink:()=>links.has(relative)}
+  })
+  assert.deepEqual(observed,{profileMarkerMask:7,profileMarkerErrorMask:24})
+  assert.deepEqual(calls,['profile','profile/Local State','profile/Default','profile/Default/Preferences','profile/First Run'])
+  assert.throws(()=>profileMarkers464('relative',()=>{throw Error('private-must-not-read')}))
+  const r=receipt('CHROMIUM',false,0,observed);assert.equal(r.profileMarkerMask,7);assert.equal(r.profileMarkerErrorMask,24)
+  assert.equal(r.passed,false);assert.equal(JSON.stringify(r).includes('private'),false)
+  for(const key of ['profileMarkerMask','profileMarkerErrorMask'])for(const value of [-1,32,NaN,'private-marker'])assert.equal(receipt('CHROMIUM',false,0,{[key]:value})[key],undefined)
 })
 function actualWorker(){
   const effects={execute:0,send:[],configured:0,created:0}
@@ -193,6 +208,7 @@ async function actualChromiumPhase464({fail=false}={}) {
   let calls=0,port=false
   const c={stage:'CHROMIUM',chromiumStartup:undefined,xvfbStartup:undefined,observeChromiumStartup464:()=>observer,chromium:undefined,browser:undefined,portText:undefined,parts:undefined,
     path,fs:{statSync(){return{isFile:()=>true}}},refusal(){throw Error('REFUSED')},execFileSync(){return'Chromium 155.0.8059.0'},runtime:{},remaining(){return 10000},owned:'/owned',extension:'/owned/extension',env:{},display:':1',chromeArgs,childEnvironment,
+    profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),
     spawn(binary,args,options){calls++;assert.equal(binary,'/usr/bin/chromium');assert.equal(options.stdio[2],'pipe');return child},
     async waitForFile(){port=true;if(fail){child.stderr.emit('data',Buffer.from('Missing X server or $DISPLAY private-marker'));child.emit('exit',1,null);throw Error('STARTUP_FILE_MISSING')}return'12345\n/devtools/browser/a-b-c\n'},
     CDP:{async connect(){return{}}},WebSocket:class{},active:new Set()}
@@ -209,6 +225,7 @@ test('actual main Chromium failure snapshots before finally without changing lau
   const r=await actualChromiumPhase464({fail:true})
   assert.equal(r.passed,false);assert.equal(r.cases,0);assert.equal(r.chromiumStartup.step,'PORT_FILE')
   assert.equal(r.chromiumStartup.displayUnavailable,true);assert.equal(r.chromiumStartup.exitCode,1);assert.equal(r.chromiumStartup.signal,'NONE')
+  assert.equal(r.profileMarkerMask,19);assert.equal(r.profileMarkerErrorMask,4)
   assert.equal(JSON.stringify(r).includes('private-marker'),false)
 })
 test('actual main CDP-ready phase records connected without claiming the browser acceptance passed',async()=>{
