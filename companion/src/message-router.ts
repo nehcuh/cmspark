@@ -1103,27 +1103,6 @@ async function dispatchMessage(
         const thrGate = gateChatThread(services.threadManager, rest.thread_id, "chat")
         if (!thrGate.ok) return thrGate.response
       }
-      // A re-sent submission id is the same user action: answer it with the receipt
-      // of the message that already exists instead of writing the turn twice.
-      {
-        const submissionId = typeof rest.clientMessageId === "string" && rest.clientMessageId ? rest.clientMessageId : undefined
-        if (submissionId && !claimSubmission(rest.thread_id, submissionId)) {
-          // The index row carries no transcript; the canonical read is getMessages().
-          const transcript = services.threadManager.getMessages(rest.thread_id) as Array<Record<string, any>>
-          const lastUser = [...(transcript ?? [])].reverse().find(message => message?.role === "user")
-          if (lastUser) {
-            session.sendToExtension({
-              type: "chat.user",
-              thread_id: rest.thread_id,
-              message_id: lastUser.id,
-              client_message_id: submissionId,
-              content: lastUser.content,
-              ...(lastUser.attachments ? { attachments: lastUser.attachments } : {}),
-            })
-          }
-          return { type: "accepted", duplicate: true, thread_id: rest.thread_id, client_message_id: submissionId }
-        }
-      }
       {
         const leaseErr = gateChatCreateOnLease(rest.thread_id, stampedSurface)
         if (leaseErr) return leaseErr
@@ -1225,6 +1204,29 @@ async function dispatchMessage(
       // (chat.regenerate is the only superseding path; it aborts + drains
       // explicitly).
       if (session.nativeDialog && !session.nativeDialog.current()) return { type: "chat.error", thread_id: rest.thread_id, error: "DESKTOP_SESSION_STALE" }
+      // A re-sent submission id is the same user action: answer it with the receipt
+      // of the message that already exists instead of writing the turn twice. The
+      // claim sits with the run slot, so an enqueue (which only queues a turn) and
+      // a rejected run_active never consume the id the drain will later use.
+      {
+        const submissionId = typeof rest.clientMessageId === "string" && rest.clientMessageId ? rest.clientMessageId : undefined
+        if (submissionId && !claimSubmission(rest.thread_id, submissionId)) {
+          // The index row carries no transcript; the canonical read is getMessages().
+          const transcript = services.threadManager.getMessages(rest.thread_id) as Array<Record<string, any>>
+          const lastUser = [...(transcript ?? [])].reverse().find(message => message?.role === "user")
+          if (lastUser) {
+            session.sendToExtension({
+              type: "chat.user",
+              thread_id: rest.thread_id,
+              message_id: lastUser.id,
+              client_message_id: submissionId,
+              content: lastUser.content,
+              ...(lastUser.attachments ? { attachments: lastUser.attachments } : {}),
+            })
+          }
+          return { type: "accepted", duplicate: true, thread_id: rest.thread_id, client_message_id: submissionId }
+        }
+      }
       const { generation: myGeneration, controller } = claimThreadRun(rest.thread_id, session.panelId)
       const nativeOwner = session.nativeDialog
       const nativeRunCurrent = () => ownsThreadRun(rest.thread_id, controller) && isCurrentRunGeneration(rest.thread_id, myGeneration)
