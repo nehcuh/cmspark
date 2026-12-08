@@ -5,7 +5,8 @@
   [string]$ExcludeProfile = '',
   [int]$TrayPid = 0,
   [string]$OutputFile = '',
-  [string]$EventLog = ''
+  [string]$EventLog = '',
+  [string]$IconPng = ''
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -212,10 +213,33 @@ function Tooltip-Proof([IntPtr]$Scope = [IntPtr]::Zero, [int]$X = 0, [int]$Y = 0
   }
   return $result
 }
-function Icon-Result([bool]$Visible, [bool]$NeedsOverflow, [string]$Reason, [string]$Rect = '', [int]$X = 0, [int]$Y = 0, [int]$HitPid = 0, [string]$HitClass = '', [string]$HitName = '', [array]$Tooltips = @()) {
+function Icon-Pixels([QuickChat917Native+Rect]$Rect) {
+  if (-not $IconPng) { return 0 }
+  Add-Type -AssemblyName System.Drawing
+  $reference = [Drawing.Bitmap]::new($IconPng)
+  $bitmap = [Drawing.Bitmap]::new($Rect.Right - $Rect.Left, $Rect.Bottom - $Rect.Top)
+  $graphics = [Drawing.Graphics]::FromImage($bitmap)
+  try {
+    $graphics.CopyFromScreen($Rect.Left, $Rect.Top, 0, 0, $bitmap.Size, [Drawing.CopyPixelOperation]::SourceCopy)
+    $color = $reference.GetPixel(16, 16)
+    if ($color.A -ne 255) { return 0 }
+    $count = 0
+    for ($y = 0; $y -lt $bitmap.Height; $y++) {
+      for ($x = 0; $x -lt $bitmap.Width; $x++) {
+        if ($bitmap.GetPixel($x, $y).ToArgb() -eq $color.ToArgb()) { $count++ }
+      }
+    }
+    return $count
+  } finally {
+    $graphics.Dispose()
+    $bitmap.Dispose()
+    $reference.Dispose()
+  }
+}
+function Icon-Result([bool]$Visible, [bool]$NeedsOverflow, [string]$Reason, [string]$Rect = '', [int]$X = 0, [int]$Y = 0, [int]$HitPid = 0, [string]$HitClass = '', [string]$HitName = '', [array]$Tooltips = @(), [int]$MatchingPixels = 0) {
   $script:lastIconProbe = [pscustomobject]@{
     visible = $Visible; needsOverflow = $NeedsOverflow; reason = $Reason; rect = $Rect; x = $X; y = $Y
-    hitPid = $HitPid; hitClass = $HitClass; hitName = $HitName; tooltips = $Tooltips
+    hitPid = $HitPid; hitClass = $HitClass; hitName = $HitName; tooltips = $Tooltips; matchingPixels = $MatchingPixels
   }
   $key = "$Visible|$NeedsOverflow|$Reason|$Rect|$($Tooltips.text -join ',')"
   if ($script:lastIconProbeKey -ne $key) {
@@ -275,7 +299,8 @@ function Icon-Probe($Identity) {
   if ($cmSpark.Count -eq 1) {
     return Icon-Result $true $false '' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name $tooltips
   }
-  return Icon-Result $false $false 'tooltip-not-visible' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name (@($scoped) + @($tooltips))
+  $pixels = Icon-Pixels $rect
+  return Icon-Result ($pixels -ge 8) $false 'tooltip-not-visible' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name (@($scoped) + @($tooltips)) $pixels
 }
 function Menu-Census {
   $current = Native-Identity
@@ -389,7 +414,9 @@ function Open-Tray {
     throw 'The owned tray identity changed before the click.'
   }
   $script:iconRectText = $probe.rect
-  Record-Event 'icon-click' @{ gesture = $Gesture; rect = $probe.rect; hitPid = $probe.hitPid; hitClass = $probe.hitClass; hitName = $probe.hitName }
+  $beforeFile = $OutputFile -replace '-immediate\.png$', '-before.png'
+  Capture-Desktop $beforeFile
+  Record-Event 'icon-click' @{ gesture = $Gesture; rect = $probe.rect; hitPid = $probe.hitPid; hitClass = $probe.hitClass; hitName = $probe.hitName; matchingPixels = $probe.matchingPixels; before = [IO.Path]::GetFileName($beforeFile) }
   Send-Click $probe.x $probe.y ($Gesture -eq 'right')
   Capture-Desktop $OutputFile
   Record-Event 'immediate' @{ file = [IO.Path]::GetFileName($OutputFile); candidates = (Menu-Census) }

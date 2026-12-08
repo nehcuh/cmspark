@@ -116,7 +116,8 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const base = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `cmspark-quick-chat-917-${process.pid}-${sequence}-${action}-${gesture}`)
     const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
       '-File', path.resolve('tests/fixtures/quick-chat-windows-driver.ps1'), '-Action', action,
-      '-Gesture', gesture!, '-OutputFile', base + (action === 'screenshot' ? '.png' : '-immediate.png'), '-EventLog', base + '.jsonl']
+      '-Gesture', gesture!, '-OutputFile', base + (action === 'screenshot' ? '.png' : '-immediate.png'), '-EventLog', base + '.jsonl',
+      '-IconPng', path.resolve('assets/tray-icon-green.png')]
     if (action !== 'screenshot' && isolatedProfile) args.push('-Profile', profile)
     else if (action !== 'screenshot') args.push('-ExcludeProfile', profile)
     if (action === 'open' || action === 'quit') {
