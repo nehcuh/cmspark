@@ -183,8 +183,26 @@ function Overflow-Control {
   )
   return [Windows.Automation.AutomationElement]::FromHandle($taskbar).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
 }
-function Tooltip-Proof {
+function Tooltip-Proof([IntPtr]$Scope = [IntPtr]::Zero, [int]$X = 0, [int]$Y = 0) {
   $names = @('CMspark — 运行中', 'CMspark — 已停止', 'CMspark — 状态未知')
+  if ($Scope -ne [IntPtr]::Zero) {
+    try {
+      $conditions = @($names | ForEach-Object { [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $_) })
+      $children = [Windows.Automation.AutomationElement]::FromHandle($Scope).FindAll(
+        [Windows.Automation.TreeScope]::Descendants, [Windows.Automation.OrCondition]::new([Windows.Automation.Condition[]]$conditions)
+      )
+      $result = @()
+      foreach ($child in $children) {
+        $bounds = $child.Current.BoundingRectangle
+        if ($child.Current.IsOffscreen -or $bounds.IsEmpty) { continue }
+        if ($X -lt $bounds.Left -or $X -ge $bounds.Right -or $Y -lt $bounds.Top -or $Y -ge $bounds.Bottom) { continue }
+        $process = Get-Process -Id $child.Current.ProcessId -ErrorAction SilentlyContinue
+        if (-not $process -or $process.ProcessName -cne 'explorer') { continue }
+        $result += [pscustomobject]@{ text = $child.Current.Name; type = $child.Current.ControlType.ProgrammaticName; className = $child.Current.ClassName; bounds = $bounds.ToString() }
+      }
+      return $result
+    } catch { return @([pscustomobject]@{ text = ''; type = 'UIA_UNAVAILABLE'; className = ''; bounds = '' }) }
+  }
   $result = @()
   foreach ($row in [QuickChat917Native]::WindowCensus($null)) {
     if (-not $row.Visible -or -not $row.TextRead -or $names -notcontains $row.Text) { continue }
@@ -247,12 +265,17 @@ function Icon-Probe($Identity) {
       return Icon-Result $false $true 'overflow-chevron' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name
     }
   }
+  $scoped = @(Tooltip-Proof $hit $x $y)
+  $cmSpark = @($scoped | Where-Object { $_.text.StartsWith('CMspark') })
+  if ($cmSpark.Count -eq 1) {
+    return Icon-Result $true $false '' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name $scoped
+  }
   $tooltips = @(Tooltip-Proof)
   $cmSpark = @($tooltips | Where-Object { $_.text.StartsWith('CMspark') })
   if ($cmSpark.Count -eq 1) {
     return Icon-Result $true $false '' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name $tooltips
   }
-  return Icon-Result $false $false 'tooltip-not-visible' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name $tooltips
+  return Icon-Result $false $false 'tooltip-not-visible' "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)" $x $y $hitPid $class $name (@($scoped) + @($tooltips))
 }
 function Menu-Census {
   $current = Native-Identity
