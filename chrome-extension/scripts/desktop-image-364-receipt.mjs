@@ -176,6 +176,22 @@ export function estopSameTempCode({ late, stdoutSeen, dirSeen, exited } = {}) {
   if (late === false && stdoutSeen === false && dirSeen === false && exited === false) return "ESTOP_SAMETEMP_NO_DIR_RUNNING"
   return ""
 }
+const LATE_RANGES = [[5000, "LT5S"], [15000, "5TO15S"], [30000, "15TO30S"], [60000, "30TO60S"], [120000, "60TO120S"]]
+function lateRange(ms) {
+  if (!Number.isInteger(ms) || ms < 0) return ""
+  return (LATE_RANGES.find(([limit]) => ms < limit) ?? [0, "GE120S"])[1]
+}
+/**
+ * When the startup directory or a fresh ready file was first seen, counted
+ * from the chat marker. A ready file outranks a directory. Anything that is
+ * not a time is not a result.
+ */
+export function estopLateCode(readyAt = -1, dirAt = -1) {
+  const ready = lateRange(readyAt)
+  if (ready) return `ESTOP_READY_LATE_${ready}`
+  const dir = lateRange(dirAt)
+  return dir ? `ESTOP_DIR_LATE_${dir}` : ""
+}
 
 export function estopInitCode(text) {
   const body = typeof text === "string" ? text : ""
@@ -513,6 +529,8 @@ const CODES = [
   "ESTOP_FIXTURE_NOT_ENTERED", "ESTOP_FIXTURE_ENTERED", "ESTOP_FIXTURE_BEFORE_DIR", "ESTOP_FIXTURE_DIR_EXISTED",
   "ESTOP_REALSCRIPT_STDOUT_SEEN", "ESTOP_REALSCRIPT_DIR_SILENT", "ESTOP_REALSCRIPT_EXITED_NO_DIR", "ESTOP_REALSCRIPT_NO_DIR_RUNNING",
   "ESTOP_SAMETEMP_DIR_LATE", "ESTOP_SAMETEMP_STDOUT_SEEN", "ESTOP_SAMETEMP_DIR_SILENT", "ESTOP_SAMETEMP_EXITED_NO_DIR", "ESTOP_SAMETEMP_NO_DIR_RUNNING",
+  "ESTOP_READY_LATE_LT5S", "ESTOP_READY_LATE_5TO15S", "ESTOP_READY_LATE_15TO30S", "ESTOP_READY_LATE_30TO60S", "ESTOP_READY_LATE_60TO120S", "ESTOP_READY_LATE_GE120S",
+  "ESTOP_DIR_LATE_LT5S", "ESTOP_DIR_LATE_5TO15S", "ESTOP_DIR_LATE_15TO30S", "ESTOP_DIR_LATE_30TO60S", "ESTOP_DIR_LATE_60TO120S", "ESTOP_DIR_LATE_GE120S",
   "OCR_ZH_ABSENT", "OCR_LANG_UNKNOWN",
 ]
 const PAIRING = ["FORM", "VALUE", "SUBMIT", "EMPTY", "REJECTED", "PAIRED", "CONNECTED", "SYNC"]

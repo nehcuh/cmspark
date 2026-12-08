@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { classifyToolFollowup, companionFacts, crashCodes, estopInitCode, estopRealScriptCode, estopSameTempCode, estopStartupFixtureCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
+import { classifyToolFollowup, companionFacts, crashCodes, estopInitCode, estopLateCode, estopRealScriptCode, estopSameTempCode, estopStartupFixtureCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
 
 const complete = {
   stage: "COMPLETE",
@@ -327,7 +327,9 @@ test("codes stay a closed list of nine; nothing in codes can pass", () => {
     "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT", "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_PRESENT",
     "ESTOP_FIXTURE_NOT_ENTERED", "ESTOP_FIXTURE_ENTERED", "ESTOP_FIXTURE_BEFORE_DIR", "ESTOP_FIXTURE_DIR_EXISTED",
     "ESTOP_REALSCRIPT_STDOUT_SEEN", "ESTOP_REALSCRIPT_DIR_SILENT", "ESTOP_REALSCRIPT_EXITED_NO_DIR", "ESTOP_REALSCRIPT_NO_DIR_RUNNING",
-    "ESTOP_SAMETEMP_DIR_LATE", "ESTOP_SAMETEMP_STDOUT_SEEN", "ESTOP_SAMETEMP_DIR_SILENT", "ESTOP_SAMETEMP_EXITED_NO_DIR", "ESTOP_SAMETEMP_NO_DIR_RUNNING"]
+    "ESTOP_SAMETEMP_DIR_LATE", "ESTOP_SAMETEMP_STDOUT_SEEN", "ESTOP_SAMETEMP_DIR_SILENT", "ESTOP_SAMETEMP_EXITED_NO_DIR", "ESTOP_SAMETEMP_NO_DIR_RUNNING",
+    "ESTOP_READY_LATE_LT5S", "ESTOP_READY_LATE_5TO15S", "ESTOP_READY_LATE_15TO30S", "ESTOP_READY_LATE_30TO60S", "ESTOP_READY_LATE_60TO120S", "ESTOP_READY_LATE_GE120S",
+    "ESTOP_DIR_LATE_LT5S", "ESTOP_DIR_LATE_5TO15S", "ESTOP_DIR_LATE_15TO30S", "ESTOP_DIR_LATE_30TO60S", "ESTOP_DIR_LATE_60TO120S", "ESTOP_DIR_LATE_GE120S"]
   for (const code of closed) assert.deepEqual(projectReceipt({ ...complete, codes: [code] }).codes, [code])
   assert.equal(projectReceipt({ ...complete, codes: ["NOT_A_CODE", "TASK_CONFIRM_REQUESTED_AT_5TO10S", "TOOL_EXCEPTION", "REACHED_TOOL_START", "RX_CONFIRM_REQUEST",
     "COMPANION_CRASH_UNCAUGHT", "EXN_SITE_VENDOR", "LOG_LAST", "TASK_CONFIRM_REQUESTED_AT_LT6S", "TOOL_RESULT", "TOOL_RESULT_NOT_A_CLASS", "TOOL_RESULT_lower",
@@ -438,8 +440,14 @@ test("an emergency-stop refusal names which fixed init failure it was, and the p
   assert.equal(estopSameTempCode({ late: false, stdoutSeen: false, dirSeen: false, exited: false }), "ESTOP_SAMETEMP_NO_DIR_RUNNING")
   assert.equal(estopSameTempCode({ late: "D:\\Owned", stdoutSeen: false, dirSeen: false, exited: false }), "")
   assert.equal(estopSameTempCode({}), "")
-  const kept = telling({ failure: "CHAT_REJECT", when: "FAILED_AT_GE120S", own: ["CHAT_REJECT", "ESTOP_SAMETEMP_NO_DIR_RUNNING"], companion: ["TOKEN_ISSUED_AT_LT5S", "TOOL_FINISHED_AT_5TO15S", "TOOL_RESULT_EMERGENCY_STOP_UNAVAILABLE", "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT"], seen: ["TASK_ALLOW_CLICKED", "RX_CONFIRM_SEEN"], ocr: ["OCR_ZH_ABSENT"] })
-  assert.equal(kept.includes("ESTOP_SAMETEMP_NO_DIR_RUNNING"), true)
+  assert.equal(estopLateCode(20000, 10000), "ESTOP_READY_LATE_15TO30S")
+  assert.equal(estopLateCode(4999, -1), "ESTOP_READY_LATE_LT5S")
+  assert.equal(estopLateCode(120000, 1000), "ESTOP_READY_LATE_GE120S")
+  assert.equal(estopLateCode(-1, 45000), "ESTOP_DIR_LATE_30TO60S")
+  assert.equal(estopLateCode(-1, -1), "")
+  assert.equal(estopLateCode("D:\\Owned", -1), "")
+  const kept = telling({ failure: "CHAT_REJECT", when: "FAILED_AT_GE120S", own: ["CHAT_REJECT", "ESTOP_DIR_LATE_30TO60S"], companion: ["TOKEN_ISSUED_AT_LT5S", "TOOL_FINISHED_AT_5TO15S", "TOOL_RESULT_EMERGENCY_STOP_UNAVAILABLE", "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT"], seen: ["TASK_ALLOW_CLICKED", "RX_CONFIRM_SEEN"], ocr: ["OCR_ZH_ABSENT"] })
+  assert.equal(kept.includes("ESTOP_DIR_LATE_30TO60S"), true)
   assert.equal(kept.includes("ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT"), true)
   assert.equal(kept.includes("D:"), false)
   assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker absent after wait and child still running, stdout seen, temp differ")), "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_DIFFER")

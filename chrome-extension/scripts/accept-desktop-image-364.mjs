@@ -10,7 +10,7 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import { classifyToolFollowup, estopSameTempCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
+import { classifyToolFollowup, estopLateCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
 import { CDP, openNativePanel, devToolsPortSnapshot, manifestPaths, loadedExpression } from "./accept-acp-history-hosted-732.mjs"
 import { PIN } from "./cft-linux-supplier-732.mjs"
 
@@ -163,45 +163,20 @@ async function probeOcrLanguage(env) {
     return ocrLanguageCode(out)
   } catch { return "OCR_LANG_UNKNOWN" }
 }
-/**
- * After the real helper reached its ready line in a private temp, launch it
- * once more for the same 12s on the daemon's own temp. A directory already
- * there is late and is not launched over. The ready line is counted and
- * discarded. The refusal stands.
- */
-async function probeEstopSameTemp(env) {
-  if (!env || typeof env.TEMP !== "string" || !env.TEMP) return ""
-  const dir = path.join(env.TEMP, "cmspark-computer")
-  let child
+/** First time, after the chat marker, that the helper's directory or a fresh ready file was seen. Not a path. */
+let estopDirAt = -1
+let estopReadyAt = -1
+function noteEstopStartup() {
+  if (estopReadyAt >= 0 || !ownedEnv || typeof ownedEnv.TEMP !== "string" || !ownedEnv.TEMP || !chatSentAt) return
+  const elapsed = Date.now() - chatSentAt
+  const dir = path.join(ownedEnv.TEMP, "cmspark-computer")
   try {
-    if (fs.existsSync(dir)) return estopSameTempCode({ late: true, stdoutSeen: false, dirSeen: true, exited: false })
-    const { resolvePowerShellExe, resolveWinScript } = createRequire(path.join(ROOT, "companion/package.json"))(path.join(ROOT, "companion/dist/host-use/win/powershell.js"))
-    let stdoutSeen = false
-    child = spawn(resolvePowerShellExe(), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", resolveWinScript("computer-estop.ps1")], {
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    })
-    child.stdout?.on("data", () => { stdoutSeen = true })
-    child.stderr?.on("data", () => {})
-    child.on("error", () => {})
-    const end = Date.now() + 12000
-    let dirSeen = false
-    const sample = () => { if (fs.existsSync(dir)) dirSeen = true }
-    while (Date.now() < end) {
-      sample()
-      if (stdoutSeen) break
-      if (child.exitCode !== null || child.signalCode) break
-      await sleep(400)
-    }
-    sample()
-    return estopSameTempCode({ late: false, stdoutSeen, dirSeen, exited: child.exitCode !== null || !!child.signalCode })
-  } catch {
-    return ""
-  } finally {
-    if (child) try { child.kill() } catch { /* already gone */ }
-    try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* already gone */ }
-  }
+    if (estopDirAt < 0 && fs.existsSync(dir)) estopDirAt = elapsed
+  } catch { /* this sample says nothing */ }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, "estop-ready.json"), "utf8"))
+    if (parsed && parsed.hotkeyOk === true && typeof parsed.heartbeat === "number" && Date.now() - parsed.heartbeat < 3000) estopReadyAt = elapsed
+  } catch { /* not ready yet */ }
 }
 /** OCR_ZH_ABSENT or OCR_LANG_UNKNOWN once probed after a failure, else nothing: whether the language the read path asks for is installed. */
 let ocrCodes = []
@@ -1095,8 +1070,11 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
   const seen = receiver.received.length
   blocked = ""
   await sendMarker(panel)
+  estopDirAt = -1
+  estopReadyAt = -1
   const end = Date.now() + 120000
   while (Date.now() < end) {
+    noteEstopStartup()
     if (Date.now() > deadline) fail("TIMEOUT")
     if (blocked && facts.stage !== "REVOKE") fail(blocked)
     sight.turns += 1
@@ -1210,17 +1188,19 @@ if (direct) {
     if (FAIL_CODES.includes(facts.detail)) facts.codes.push(facts.detail)
     code = 1
     // The stage has already failed. Read the companion, ask the recognizer once,
-    // and only then time the helper on the daemon temp. None of these changes the refusal.
+    // and report when the helper's directory or ready file was first seen.
+    // None of these changes the refusal.
     if (chatSentAt && facts.detail !== "TIMEOUT") {
       try { await settleTail() } catch { /* observation only */ }
       try { ocrCodes = [await probeOcrLanguage(ownedEnv)].filter(Boolean) } catch { /* a probe that cannot run says nothing */ }
       try {
+        noteEstopStartup()
         const preview = failedReading({ failure: FAIL_CODES.includes(facts.detail) ? facts.detail : "", when: failedAfterMs >= 0 ? failedAfter(failedAfterMs) : "", sinceMs: chatSentAt, counts: sight, own: facts.codes, ocr: ocrCodes, ...companionFiles() })
         if (preview.includes("ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT")) {
-          const sameTemp = await probeEstopSameTemp(ownedEnv)
-          if (sameTemp) facts.codes.push(sameTemp)
+          const late = estopLateCode(estopReadyAt, estopDirAt)
+          if (late) facts.codes.push(late)
         }
-      } catch { /* the fixture never changes the refusal */ }
+      } catch { /* the sample never changes the refusal */ }
     }
   } finally {
     const failure = FAIL_CODES.includes(facts.detail) ? facts.detail : ""
