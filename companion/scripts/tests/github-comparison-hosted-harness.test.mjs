@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { EventEmitter, once } from 'node:events'
 import { BASE, HEAD, PAGE, BOUNDS, preflight, childEnvironment, chromeArgs, compareProduced, profileMarkers464, displayProbe464, receipt } from '../../../chrome-extension/scripts/accept-github-comparison-hosted.mjs'
+import { PIN, SOURCE_PIN_SHA256, SUPPLIER_ROLLBACK_FAILED, observeDisplayReady } from '../../../chrome-extension/scripts/cft-linux-supplier-732.mjs'
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../..')
 const harness=fs.readFileSync(path.join(repo,'chrome-extension/scripts/accept-github-comparison-hosted.mjs'),'utf8')
 const worker=fs.readFileSync(path.join(repo,'chrome-extension/scripts/fixtures/github-comparison-hosted-worker.ts'),'utf8')
@@ -18,10 +19,35 @@ test('actual main body refuses nonhosted context before any spawn/config/owned o
   let printed,spawned=0
   const forbidden=()=>{spawned++;throw Error('DENIED')}
   const body=harness.slice(harness.indexOf('async function stopped('),harness.indexOf("if(process.argv[1]"))
-  const context={process:{env:{},platform:'linux'},BOUNDS,preflight,receipt,clearTimeout,console:{log:x=>{printed=JSON.parse(x)}},spawn:forbidden,fs:{mkdtempSync:forbidden}}
+  const context={process:{env:{},platform:'linux'},BOUNDS,preflight,receipt,SOURCE_PIN_SHA256,clearTimeout,console:{log:x=>{printed=JSON.parse(x)}},spawn:forbidden,fs:{mkdtempSync:forbidden}}
   vm.createContext(context);vm.runInContext(body.replace('export async function','async function'),context)
   assert.equal(await context.main(),1);assert.equal(spawned,0)
   assert.equal(printed.stage,'PREFLIGHT');assert.equal(printed.browserAcceptance,'NOT_PASSED')
+})
+async function actualSupplyFailure464(rollback=false){
+  const body=harness.slice(harness.indexOf('async function stopped('),harness.indexOf("if(process.argv[1]"))
+  const calls=[];let printed
+  const context={process:{env:{},platform:'linux',arch:'x64',versions:{node:'22.23.4'}},BOUNDS,path,Date,receipt,clearTimeout,SOURCE_PIN_SHA256,SUPPLIER_ROLLBACK_FAILED,
+    childEnvironment(){calls.push('environment');return{HOME:'/owned/case/home',TMPDIR:'/owned/case/tmp',XDG_CONFIG_HOME:'/owned/case/config',XDG_CACHE_HOME:'/owned/case/cache',CMSPARK_DATA_DIR:'/owned/case/data'}},
+    preflight(){calls.push('preflight');return'/owned'},fs:{mkdtempSync(prefix){calls.push('owned');assert.equal(prefix,'/owned/cmspark-github-464-');return'/owned/case'},chmodSync(){},mkdirSync(){},rmSync(root){calls.push('remove');assert.equal(root,'/owned/case')}},
+    async supplyFixedCft(parent){calls.push('supply');assert.equal(parent,'/owned/case');throw Error(rollback?SUPPLIER_ROLLBACK_FAILED:'INERT_SUPPLY_REFUSED')},
+    createRequire(){calls.push('import');throw Error('IMPORT_MUST_NOT_RUN')},console:{log(text){printed=JSON.parse(text)}}}
+  vm.createContext(context);vm.runInContext(body.replace('export async function','async function'),context)
+  return{code:await context.main(),calls,printed}
+}
+test('actual entry supplies the fixed browser before imports and starts no business timer on refusal',async()=>{
+  const {code,calls,printed}=await actualSupplyFailure464()
+  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','supply','remove'],JSON.stringify(printed))
+  assert.equal(printed.stage,'SUPPLY');assert.equal(printed.acceptanceOperation,'SUPPLY_FIXED_CFT');assert.equal(printed.passed,false);assert.equal(printed.cases,0)
+  assert.equal(printed.sourcePinSHA256,SOURCE_PIN_SHA256);assert.equal(printed.cleanupError,undefined);assert.equal(JSON.stringify(printed).includes('INERT'),false)
+  const supply=harness.indexOf('supplier=await supplyFixedCft(owned)'),deadline=harness.indexOf('deadline=Date.now()+BOUNDS.outer'),imports=harness.indexOf("const require=createRequire(path.join(REPO,'companion/package.json'))")
+  assert.ok(supply>0&&supply<deadline&&deadline<imports)
+})
+test('actual rollback failure retains the owned parent and reports cleanup with the fixed pin',async()=>{
+  const {code,calls,printed}=await actualSupplyFailure464(true)
+  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','supply'],JSON.stringify(printed))
+  assert.equal(printed.stage,'CLEANUP');assert.equal(printed.acceptanceOperation,'SUPPLY_FIXED_CFT');assert.equal(printed.cleanupError,'SUPPLIER_ROLLBACK')
+  assert.equal(printed.sourcePinSHA256,SOURCE_PIN_SHA256);assert.equal(printed.passed,false);assert.equal(printed.cases,0);assert.equal(JSON.stringify(printed).includes('INERT'),false)
 })
 test('hosted preflight requires exact OS, actual owned nonsymlink temp and UID',()=>{
   const env={GITHUB_ACTIONS:'true',RUNNER_OS:'Linux',RUNNER_ENVIRONMENT:'github-hosted',ImageOS:'ubuntu22',RUNNER_TEMP:'/owned'}
@@ -136,25 +162,41 @@ test('actual preflight rejects self-hosted runner even with valid Linux owned te
 })
 
 // Actual cleanup body/receipt tail with inert clock/resources. No browser or IO.
-function actualCleanup464({closeMs=1,pendingBuild=false}={}){
+function actualCleanup464({closeMs=1,pendingBuild=false,disposeFails=false,removeError=false}={}){
  const start=harness.indexOf('  finally {',harness.indexOf('export async function main()')),end=harness.indexOf('\n}',start)
  assert.ok(start>0&&end>start)
  const actual=harness.slice(start+'  finally {'.length,end),bodyEnd=actual.indexOf('\n  }\n  const out=');assert.ok(bodyEnd>0)
  const receipts=harness.slice(harness.indexOf('const STAGES ='),harness.indexOf('\nfunction deferred()')).replace('export function','function')
  const helperStart=harness.indexOf('function cleanupRemaining('),helpers=helperStart<0?'':harness.slice(helperStart,harness.indexOf('export async function main()'))
- let now=119000,printed,deleted=false,timerCleared=false,closeBudget,clearedAtClose,resolveBuild
+ let now=119000,printed,deleted=false,timerCleared=false,closeBudget,clearedAtClose,resolveBuild,disposals=0
  const buildTask=pendingBuild?new Promise(r=>{resolveBuild=r}):undefined
  const browser={async call(method,params,ms){assert.equal(method,'Browser.close');closeBudget=ms;clearedAtClose=timerCleared;now+=closeMs;if(closeMs===60000)throw Error('INERT_CLOSE_TIMEOUT')},abort(){}}
  const c={Set,JSON,Error,Date:{now:()=>now},stage:'COMPLETE',cases:11,owned:'/OWNED_INERT',chromium:undefined,xvfb:undefined,server:undefined,browser,
   esbuild:{stop(){}},buildTask,buildSettled:!pendingBuild,forward:undefined,expired:false,profileRead:true,runtime:{},cleanupOkay:true,deadline:120000,timer:{},sockets:new Set(),active:new Set([browser]),
-  clearTimeout(){timerCleared=true},fs:{rmSync(){deleted=true}},stopped:async()=>{},limit(p,ms){if(p===buildTask)return Promise.reject(Error('INERT_BUILD_UNSETTLED'));return p},refusal(){throw Error('INERT_REFUSAL')},console:{log(s){printed=JSON.parse(s)}}}
+  supplier:{dispose(){disposals++;if(disposeFails)throw Error('INERT_DISPOSE_REFUSED')}},
+  clearTimeout(){timerCleared=true},fs:{rmSync(){deleted=true;if(removeError)throw Error('private-remove')}},stopped:async()=>{},limit(p,ms){if(p===buildTask)return Promise.reject(Error('INERT_BUILD_UNSETTLED'));return p},refusal(){throw Error('INERT_REFUSAL')},console:{log(s){printed=JSON.parse(s)}}}
  vm.createContext(c);const task=vm.runInContext(receipts+'\n'+helpers+'\nasync function actualCleanup(){'+actual.slice(0,bodyEnd)+actual.slice(bodyEnd+'\n  }'.length)+'}\nactualCleanup()',c)
- return {async finish(){const code=await task;return{code,receipt:printed,deleted,now,closeBudget,clearedAtClose}},async lateBuild(){resolveBuild?.();await Promise.resolve();return deleted}}
+ return {async finish(){const code=await task;return{code,receipt:printed,deleted,now,closeBudget,clearedAtClose,disposals}},async lateBuild(){resolveBuild?.();await Promise.resolve();return deleted}}
 }
 test('actual finally keeps absolute deadline armed and cannot pass after a late Browser.close',async()=>{
- const fast=await actualCleanup464().finish();assert.equal(fast.receipt.passed,true);assert.equal(fast.deleted,true)
- const late=await actualCleanup464({closeMs:60000}).finish();assert.equal(late.receipt.passed,false);assert.equal(late.receipt.stage,'CLEANUP');assert.equal(late.deleted,false)
- assert.equal(late.clearedAtClose,false);assert.ok(late.closeBudget>0&&late.closeBudget<=1000)
+ const fast=await actualCleanup464().finish();assert.equal(fast.receipt.passed,true);assert.equal(fast.deleted,true);assert.equal(fast.disposals,1)
+ const late=await actualCleanup464({closeMs:60000}).finish();assert.equal(late.receipt.passed,false);assert.equal(late.receipt.stage,'CLEANUP');assert.equal(late.receipt.cleanupError,'DEADLINE');assert.equal(late.deleted,false)
+ assert.equal(late.clearedAtClose,false);assert.ok(late.closeBudget>0&&late.closeBudget<=1000);assert.equal(late.disposals,0)
+})
+test('actual finally disposes the fixed bundle before deleting its parent and retains it on refusal',async()=>{
+ const refused=await actualCleanup464({disposeFails:true}).finish();assert.equal(refused.receipt.passed,false);assert.equal(refused.receipt.stage,'CLEANUP');assert.equal(refused.receipt.cleanupError,'SUPPLIER_DISPOSE')
+ assert.equal(refused.disposals,1);assert.equal(refused.deleted,false);assert.equal(refused.code,1)
+})
+test('actual cleanup reports a directory removal failure without private error bodies',async()=>{
+ const failed=await actualCleanup464({removeError:true}).finish()
+ assert.equal(failed.receipt.passed,false);assert.equal(failed.receipt.stage,'CLEANUP');assert.equal(failed.receipt.cleanupError,'DIRECTORY_REMOVE')
+ assert.equal(failed.deleted,true);assert.equal(JSON.stringify(failed.receipt).includes('private-remove'),false)
+})
+test('cleanup receipt admits only fixed error codes without invoking hostile accessors',()=>{
+ for(const cleanupError of ['FORWARD_REJECT','ESBUILD_STOP','BUILD_SETTLE','BUILD_UNSETTLED','SOCKET_TERMINATE','SERVER_CLOSE','CLIENT_ABORT','CHILD_CLOSE','SUPPLIER_ROLLBACK','SUPPLIER_DISPOSE','DIRECTORY_REMOVE','DEADLINE'])assert.equal(receipt('CLEANUP',false,11,{cleanupError}).cleanupError,cleanupError)
+ for(const cleanupError of ['PRIVATE',null,1,undefined])assert.equal(receipt('CLEANUP',false,11,{cleanupError}).cleanupError,undefined)
+ let getters=0;const fake=Object.defineProperty({},'cleanupError',{get(){getters++;return'DEADLINE'}})
+ assert.equal(receipt('CLEANUP',false,11,fake).cleanupError,undefined);assert.equal(getters,0)
 })
 test('actual CDP call uses supplied remaining budget and abort settles pending without waiting60s',async()=>{
  const code=harness.slice(harness.indexOf('class CDP {'),harness.indexOf('async function stopped('))
@@ -213,17 +255,18 @@ test('startup pipe continues draining after memory cap and reports only finite c
   assert.equal(receipt('CHROMIUM',false,0,{chromiumStartup:fake}).chromiumStartup,undefined)
   assert.equal(getters,0)
 })
-async function actualChromiumPhase464({fail=false,expired=false}={}) {
+async function actualChromiumPhase464({fail=false,expired=false,product=`Chrome/${PIN.version}`,supplierFails=false}={}) {
   const observer=actualStartupObserver464(),child=new EventEmitter();child.stderr=new EventEmitter()
   const start=harness.indexOf("    stage='CHROMIUM'"),end=harness.indexOf("    stage='WORKER'",start)
   assert.ok(start>0&&end>start)
-  let calls=0,port=false,probeCalls=0,expiredNow=false
-  const c={stage:'CHROMIUM',chromiumStartup:undefined,xvfbStartup:undefined,observeChromiumStartup464:()=>observer,chromium:undefined,browser:undefined,portText:undefined,parts:undefined,
-    path,fs:{statSync(){return{isFile:()=>true}}},refusal(){throw Error('REFUSED')},execFileSync(){return'Chromium 155.0.8059.0'},runtime:{},remaining(){if(expiredNow)throw Error('OUTER_TIMEOUT');return 10000},owned:'/owned',extension:'/owned/extension',env:{},display:':1',chromeArgs,childEnvironment,
+  let calls=0,port=false,probeCalls=0,expiredNow=false,supplierChecks=0,versionChecks=0
+  const c={stage:'CHROMIUM',chromiumStartup:undefined,xvfbStartup:undefined,observeChromiumStartup464:()=>observer,chromium:undefined,browser:undefined,portText:undefined,parts:undefined,PIN,
+    path,refusal(){throw Error('REFUSED')},execFileSync(binary){assert.equal(binary,'/owned/fixed/chrome');return`Google Chrome for Testing ${PIN.version}`},runtime:{},remaining(){if(expiredNow)throw Error('OUTER_TIMEOUT');return 10000},owned:'/owned',extension:'/owned/extension',env:{},display:':1',chromeArgs,childEnvironment,
+    supplier:{binary:'/owned/fixed/chrome',check(remaining){supplierChecks++;assert.equal(remaining,c.remaining);if(supplierFails)throw Error('INERT_PIN_REFUSED')}},
     profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),displayProbe464:()=>{probeCalls++;return'ACCEPTED'},
-    spawn(binary,args,options){calls++;assert.equal(binary,'/usr/bin/chromium');assert.equal(options.stdio[2],'pipe');return child},
+    spawn(binary,args,options){calls++;assert.equal(binary,'/owned/fixed/chrome');assert.equal(options.stdio[2],'pipe');return child},
     async waitForFile(){port=true;if(fail){if(expired)expiredNow=true;child.stderr.emit('data',Buffer.from('Missing X server or $DISPLAY private-marker'));child.emit('exit',1,null);throw Error('STARTUP_FILE_MISSING')}return'12345\n/devtools/browser/a-b-c\n'},
-    CDP:{async connect(){return{}}},WebSocket:class{},active:new Set()}
+    CDP:{async connect(){return{async call(method,params,ms){versionChecks++;assert.equal(method,'Browser.getVersion');assert.equal(ms,5000);return{product}}}}},WebSocket:class{},active:new Set()}
   vm.createContext(c)
   const catchStart=harness.indexOf('  } catch { /* Nothing from an untrusted page/transport exception'),catchEnd=harness.indexOf('\n  finally {',catchStart)
   assert.ok(catchStart>0&&catchEnd>catchStart)
@@ -231,16 +274,16 @@ async function actualChromiumPhase464({fail=false,expired=false}={}) {
   let thrown
   try{await vm.runInContext('async function phase(){try{'+harness.slice(start,end)+actualCatch+'}\nphase()',c)}catch(error){thrown=error}
   child.emit('exit',null,'SIGTERM')
-  assert.equal(calls,1);assert.equal(port,true)
+  assert.equal(calls,supplierFails?0:1);assert.equal(port,!supplierFails)
   const out=receipt('CHROMIUM',false,0,c.runtime)
-  return expired?{out,thrown,probeCalls}:out
+  return {out,thrown,probeCalls,supplierChecks,versionChecks}
 }
 test('actual main Chromium failure snapshots before finally without changing launch or pass policy',async()=>{
-  const r=await actualChromiumPhase464({fail:true})
+  const {out:r,supplierChecks,versionChecks}=await actualChromiumPhase464({fail:true})
   assert.equal(r.passed,false);assert.equal(r.cases,0);assert.equal(r.chromiumStartup.step,'PORT_FILE')
   assert.equal(r.chromiumStartup.displayUnavailable,true);assert.equal(r.chromiumStartup.exitCode,1);assert.equal(r.chromiumStartup.signal,'NONE')
   assert.equal(r.profileMarkerMask,19);assert.equal(r.profileMarkerErrorMask,4);assert.equal(r.displayProbe,'ACCEPTED')
-  assert.equal(JSON.stringify(r).includes('private-marker'),false)
+  assert.equal(JSON.stringify(r).includes('private-marker'),false);assert.equal(supplierChecks,1);assert.equal(versionChecks,0)
 })
 test('expired outer budget skips the display probe and preserves startup evidence without throwing past catch',async()=>{
   const {out,thrown,probeCalls}=await actualChromiumPhase464({fail:true,expired:true})
@@ -248,9 +291,20 @@ test('expired outer budget skips the display probe and preserves startup evidenc
   assert.equal(out.displayProbe,undefined);assert.equal(out.chromiumStartup.step,'PORT_FILE')
   assert.equal(out.profileMarkerMask,19);assert.equal(out.profileMarkerErrorMask,4)
 })
-test('actual main CDP-ready phase records connected without claiming the browser acceptance passed',async()=>{
-  const r=await actualChromiumPhase464()
+test('actual main CDP-ready phase verifies the exact pinned product without claiming acceptance passed',async()=>{
+  const {out:r,supplierChecks,versionChecks}=await actualChromiumPhase464()
   assert.equal(r.chromiumStartup.step,'CONNECTED');assert.equal(r.passed,false);assert.equal(r.chromiumStartup.exitObserved,false)
+  assert.equal(supplierChecks,1);assert.equal(versionChecks,1)
+})
+test('actual connected browser with a different product never reaches WORKER',async()=>{
+  const {out,versionChecks}=await actualChromiumPhase464({product:'Chromium 158.0.8127.0'})
+  assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.chromiumStartup.step,'CDP_CONNECT')
+  assert.equal(out.acceptanceOperation,'CHROMIUM_IDENTITY');assert.equal(versionChecks,1)
+})
+test('actual browser startup rechecks the fixed artifact before any spawn',async()=>{
+  const {out,supplierChecks,versionChecks}=await actualChromiumPhase464({supplierFails:true})
+  assert.equal(out.passed,false);assert.equal(out.chromiumStartup.step,'SPAWN');assert.equal(out.acceptanceOperation,'CHROMIUM_IDENTITY')
+  assert.equal(supplierChecks,1);assert.equal(versionChecks,0)
 })
 async function actualStartupFailureEntry464(mode){
   const chromiumObserver=actualStartupObserver464(),xvfbObserver=actualStartupObserver464()
@@ -259,9 +313,9 @@ async function actualStartupFailureEntry464(mode){
   const a=harness.indexOf('  finally {',harness.indexOf('export async function main()')),tail=harness.slice(a,harness.indexOf('\n}\nif(process.argv',a))
   const helpers=harness.slice(harness.indexOf('function cleanupRemaining('),harness.indexOf('async function stopped('))
   const outputs=[],budgets=[];let probes=0,stops=0,deleted=0,cleared=0
-  const c={stage:'CHROMIUM',cases:0,runtime:{},operation:'CHROMIUM_PORT',owned:'/INERT_ONLY',display:':1',chromiumStartup:chromiumObserver,xvfbStartup:xvfbObserver,
+  const c={stage:'CHROMIUM',cases:0,runtime:{},operation:'CHROMIUM_PORT',owned:'/INERT_ONLY',display:':1',displayProof:undefined,chromiumStartup:chromiumObserver,xvfbStartup:xvfbObserver,
    profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),remaining(){if(mode==='expired')throw Error('OUTER_TIMEOUT');return 5000},displayProbe464(display,budget){budgets.push(budget);probes++;return mode==='refused'?'REFUSED':'ACCEPTED'},
-   profileRead:false,cleanupOkay:true,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,sockets:new Set(),active:new Set(),deadline:mode==='expired'?1000:120000,expired:mode==='expired',timer:{},Date:{now:()=>1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},stopped:async()=>{stops++},console:{log(text){outputs.push(JSON.parse(text))}}}
+   profileRead:false,cleanupOkay:true,supplier:undefined,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,sockets:new Set(),active:new Set(),deadline:mode==='expired'?1000:120000,expired:mode==='expired',timer:{},Date:{now:()=>1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},stopped:async()=>{stops++},console:{log(text){outputs.push(JSON.parse(text))}}}
   vm.createContext(c);vm.runInContext(harness.slice(harness.indexOf('const STAGES ='),harness.indexOf('\nfunction deferred()')).replace('export function','function'),c)
   const code=await vm.runInContext(helpers+'\nasync function actual(){try{throw Error("STARTUP_FILE_MISSING")'+actualCatch+'\n'+tail+'};actual()',c)
   return{outputs,code,probes,stops,deleted,cleared,budgets}
@@ -271,7 +325,7 @@ test('actual startup failure entry always emits one bounded receipt with both st
    const r=await actualStartupFailureEntry464(mode);assert.equal(r.code,1);assert.equal(r.outputs.length,1)
    const out=r.outputs[0];assert.equal(out.stage,stage);assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.acceptanceOperation,'CHROMIUM_PORT')
    assert.equal(out.chromiumStartup.step,'PORT_FILE');assert.equal(out.xvfbStartup.step,'DISPLAY_READY');assert.equal(out.profileMarkerMask,19);assert.equal(out.profileMarkerErrorMask,4)
-   assert.equal(out.displayProbe,probe);assert.equal(r.probes,mode==='expired'?0:1);assert.deepEqual(r.budgets,mode==='expired'?[]:[2000])
+   assert.equal(out.displayProbe,probe);assert.equal(out.cleanupError,mode==='expired'?'DEADLINE':undefined);assert.equal(r.probes,mode==='expired'?0:1);assert.deepEqual(r.budgets,mode==='expired'?[]:[2000])
    assert.equal(r.stops,2);assert.equal(r.cleared,1);assert.equal(r.deleted,mode==='expired'?0:1);assert.equal(JSON.stringify(out).includes('OUTER_TIMEOUT'),false)
   }
 })
@@ -322,17 +376,26 @@ test('actual port polling observes closed IO categories without changing25ms dea
 
 // The actual main Xvfb block and catch execute with inert child/clock schedules.
 async function actualXvfbPhase464(kind) {
-  const child=new EventEmitter();child.stderr=new EventEmitter();child.stdio=[null,null,child.stderr,new EventEmitter()]
+  const child=new EventEmitter();child.stderr=new EventEmitter();child.stdio=[null,null,child.stderr,new EventEmitter()];child.stdio[3].resume=()=>{};child.exitCode=null;child.signalCode=null
   const start=harness.indexOf("    stage='XVFB';remaining()"),end=harness.indexOf("    stage='CHROMIUM'",start)
   const catchStart=harness.indexOf('  } catch { /* Nothing from an untrusted page/transport exception'),catchEnd=harness.indexOf('\n  finally {',catchStart)
   assert.ok(start>0&&end>start&&catchStart>0&&catchEnd>catchStart)
   let calls=0,budget,displayValue
-  const c={stage:'BUNDLE',xvfb:undefined,xvfbStartup:undefined,chromiumStartup:undefined,observeChromiumStartup464:actualStartupObserver464,
+  const c={stage:'BUNDLE',xvfb:undefined,xvfbStartup:undefined,displayProof:undefined,chromiumStartup:undefined,observeChromiumStartup464:actualStartupObserver464,observeDisplayReady,
     deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}},runtime:{},remaining(){return 10000},env:{FIXED:'INERT'},
     spawn(exe,args,options){calls++;if(kind==='spawnthrow')throw Error('INERT_PRIVATE_SYNC_ERROR');assert.equal(exe,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp']);assert.equal(options.env,c.env);assert.equal(options.stdio[3],'pipe');return child},
     limit(p,ms){budget=ms;assert.equal(ms,5000)
-      if(kind==='exit'||kind==='timeout'||kind==='partial')return Promise.resolve().then(()=>{if(kind==='exit')child.emit('exit',7,null);if(kind==='partial')child.stdio[3].emit('data',Buffer.from('27'));throw Error('INERT_XVFB_TIMEOUT')})
-      queueMicrotask(()=>{if(kind==='error'){child.stderr.emit('data',Buffer.from('INERT_PRIVATE_ERROR'));child.emit('error',new Error('INERT_PRIVATE_MESSAGE'))}else if(kind==='invalid')child.stdio[3].emit('data',Buffer.from('123456789'));else child.stdio[3].emit('data',Buffer.from('27\n'))});return p},
+      if(kind==='exit'||kind==='timeout'||kind==='partial')return Promise.resolve().then(()=>{if(kind==='exit'){child.exitCode=7;child.emit('exit',7,null)}if(kind==='partial')child.stdio[3].emit('data',Buffer.from('27'));throw Error('INERT_XVFB_TIMEOUT')})
+      queueMicrotask(()=>{
+        if(kind==='error'){child.stderr.emit('data',Buffer.from('INERT_PRIVATE_ERROR'));child.emit('error',new Error('INERT_PRIVATE_MESSAGE'))}
+        else if(kind==='invalid')child.stdio[3].emit('data',Buffer.from('123456789'))
+        else if(kind==='pipe-eof')child.stdio[3].emit('end')
+        else if(kind==='pipe-close')child.stdio[3].emit('close')
+        else if(kind==='pipe-error')child.stdio[3].emit('error',Error('INERT_PRIVATE_PIPE'))
+        else if(kind==='close'){child.exitCode=1;child.emit('exit',1,null);child.emit('close',1,null)}
+        else if(kind==='split'){child.stdio[3].emit('data',Buffer.from('2'));child.stdio[3].emit('data',Buffer.from('7\n'))}
+        else child.stdio[3].emit('data',Buffer.from('27\n'))
+      });return p},
     Buffer,Promise,Error}
   vm.createContext(c)
   await vm.runInContext('async function phase(){try{'+harness.slice(start,end)+'\nthis.actualDisplay=display;'+harness.slice(catchStart,catchEnd)+'}\nphase.call(this)',c)
@@ -345,18 +408,33 @@ test('actual Xvfb spawn-error observation remains false and excludes stderr/erro
  const {out,calls,budget}=await actualXvfbPhase464('error');assert.equal(calls,1);assert.equal(budget,5000)
  assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.xvfbStartup.step,'DISPLAY_FD');assert.equal(out.xvfbStartup.spawnError,true)
  const sync=await actualXvfbPhase464('spawnthrow');assert.equal(sync.calls,1);assert.equal(sync.budget,undefined);assert.equal(sync.out.passed,false);assert.equal(sync.out.xvfbStartup.step,'SPAWN');assert.equal(sync.out.xvfbStartup.spawnError,false);assert.equal(sync.out.xvfbStartup.exitObserved,false)
- assert.equal(out.xvfbStartup.stderrRetainedBytes,19);assert.equal(out.xvfbStartup.signal,'NONE');assert.equal(JSON.stringify(out).includes('INERT_PRIVATE'),false)
+ assert.equal(out.xvfbStartup.stderrRetainedBytes,19);assert.equal(out.xvfbStartup.signal,'NONE');assert.equal(out.xvfbDisplay.state,'CHILD_ERROR');assert.equal(sync.out.xvfbDisplay,undefined);assert.equal(JSON.stringify(out).includes('INERT_PRIVATE'),false)
 })
 test('actual Xvfb pre-ready exit and timeout retain original refusal without claiming readiness',async()=>{
- const exit=await actualXvfbPhase464('exit');assert.equal(exit.out.passed,false);assert.equal(exit.out.xvfbStartup.exitCode,7);assert.equal(exit.out.xvfbStartup.exitObserved,true);assert.equal(exit.out.xvfbStartup.signal,'NONE')
- const timeout=await actualXvfbPhase464('timeout');assert.equal(timeout.budget,5000);assert.equal(timeout.out.xvfbStartup.step,'DISPLAY_FD');assert.equal(timeout.out.xvfbStartup.exitObserved,false);assert.equal(timeout.out.passed,false)
- const partial=await actualXvfbPhase464('partial');assert.equal(partial.budget,5000);assert.equal(partial.out.xvfbStartup.step,'DISPLAY_PARTIAL');assert.equal(partial.out.passed,false)
+ const exit=await actualXvfbPhase464('exit');assert.equal(exit.out.passed,false);assert.equal(exit.out.xvfbStartup.exitCode,7);assert.equal(exit.out.xvfbStartup.exitObserved,true);assert.equal(exit.out.xvfbStartup.signal,'NONE');assert.equal(exit.out.xvfbDisplay.exitCode,7)
+ const timeout=await actualXvfbPhase464('timeout');assert.equal(timeout.budget,5000);assert.equal(timeout.out.xvfbStartup.step,'DISPLAY_FD');assert.equal(timeout.out.xvfbStartup.exitObserved,false);assert.equal(timeout.out.passed,false);assert.deepEqual(timeout.out.xvfbDisplay,{state:'PENDING',bytes:0,eof:false,closed:false,exitCode:null,signal:'NONE'})
+ const partial=await actualXvfbPhase464('partial');assert.equal(partial.budget,5000);assert.equal(partial.out.xvfbStartup.step,'DISPLAY_PARTIAL');assert.equal(partial.out.passed,false);assert.equal(partial.out.xvfbDisplay.state,'PENDING');assert.equal(partial.out.xvfbDisplay.bytes,2)
 })
 test('actual Xvfb invalid display FD remains refused with only closed lifecycle fields',async()=>{
- const {out,displayValue}=await actualXvfbPhase464('invalid');assert.equal(displayValue,undefined);assert.equal(out.passed,false);assert.equal(out.xvfbStartup.step,'DISPLAY_INVALID');assert.equal(JSON.stringify(out).includes('123456789'),false)
+ const {out,displayValue}=await actualXvfbPhase464('invalid');assert.equal(displayValue,undefined);assert.equal(out.passed,false);assert.equal(out.xvfbStartup.step,'DISPLAY_INVALID');assert.equal(out.xvfbDisplay.state,'INVALID');assert.equal(out.xvfbDisplay.bytes,9);assert.equal(JSON.stringify(out).includes('123456789'),false)
 })
 test('actual Xvfb display ready does not grant acceptance and late cleanup cannot replace snapshot',async()=>{
- const {out,displayValue}=await actualXvfbPhase464('ready');assert.equal(displayValue,':27');assert.equal(out.passed,false);assert.equal(out.xvfbStartup.step,'DISPLAY_READY');assert.equal(out.xvfbStartup.portFileRead,'NOT_ATTEMPTED');assert.equal(out.xvfbStartup.exitObserved,false);assert.equal(out.xvfbStartup.signal,'NONE')
+ for(const kind of ['ready','split']){
+  const {out,displayValue}=await actualXvfbPhase464(kind);assert.equal(displayValue,':27');assert.equal(out.passed,false);assert.equal(out.xvfbStartup.step,'DISPLAY_READY');assert.equal(out.xvfbStartup.portFileRead,'NOT_ATTEMPTED');assert.equal(out.xvfbStartup.exitObserved,false);assert.equal(out.xvfbStartup.signal,'NONE');assert.deepEqual(out.xvfbDisplay,{state:'READY',bytes:3,eof:false,closed:false,exitCode:null,signal:'NONE'})
+ }
+})
+test('actual Xvfb terminal pipe states refuse before Chromium with finite diagnostics',async()=>{
+ for(const [kind,state]of [['pipe-eof','PIPE_EOF'],['pipe-close','PIPE_CLOSED'],['pipe-error','PIPE_ERROR'],['close','CHILD_CLOSED']]){
+  const {out,budget,displayValue}=await actualXvfbPhase464(kind);assert.equal(displayValue,undefined);assert.equal(budget,5000)
+  assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.xvfbDisplay.state,state);assert.equal(out.xvfbDisplay.bytes,0)
+  assert.equal(out.xvfbDisplay.eof,kind==='pipe-eof');assert.equal(out.xvfbDisplay.closed,kind==='close');assert.equal(JSON.stringify(out).includes('INERT_PRIVATE'),false)
+ }
+})
+test('display receipt skips hostile accessors and emits no raw pipe contents',()=>{
+ let gets=0;const runtime=Object.defineProperty({},'xvfbDisplay',{get(){gets++;throw Error('INERT_PRIVATE_GETTER')}})
+ assert.equal(receipt('XVFB',false,0,runtime).xvfbDisplay,undefined);assert.equal(gets,0)
+ const out=receipt('XVFB',false,0,{xvfbDisplay:{state:'PIPE_ERROR',bytes:0,eof:false,closed:false,exitCode:null,signal:'NONE',private:'INERT_PRIVATE_BODY'}})
+ assert.deepEqual(out.xvfbDisplay,{state:'PIPE_ERROR',bytes:0,eof:false,closed:false,exitCode:null,signal:'NONE'});assert.equal(JSON.stringify(out).includes('INERT_PRIVATE'),false)
 })
 test('Xvfb optional DTO preserves capped drain/privacy and rejects accessors or invalid steps',()=>{
  const observer=actualStartupObserver464(),child=new EventEmitter();child.stderr=new EventEmitter();observer.track(child);observer.step('DISPLAY_FD');child.stderr.emit('data',Buffer.alloc(9000,120));const s=observer.snapshot()
@@ -536,7 +614,7 @@ function actualOperationProjection464(){
  const c={};vm.createContext(c);vm.runInContext(harness.slice(start,end).replace('export function','function')+'\nthis.api={receipt,project:acceptanceOperationProjection464,operations:[...ACCEPTANCE_OPERATIONS]}',c);return c.api
 }
 test('all fixed acceptance operations project as closed own-data scalars without readiness authority',()=>{
- const api=actualOperationProjection464();assert.equal(api.operations.length,54)
+ const api=actualOperationProjection464();assert.equal(api.operations.length,55)
  for(const acceptanceOperation of api.operations){const r=receipt('WORKER',false,0,{acceptanceOperation});assert.equal(r.acceptanceOperation,acceptanceOperation);assert.equal(r.passed,false);assert.equal(r.reviewReady,false);assert.equal(r.cases,0)}
  for(const value of ['PRIVATE_BODY_PATH',undefined,null,0,NaN,{},[],new String('WORKER_API'),'WORKER_API\nPRIVATE'])assert.equal(receipt('WORKER',false,0,{acceptanceOperation:value}).acceptanceOperation,undefined)
  assert.equal(receipt('WORKER',false,0,Object.create({acceptanceOperation:'WORKER_API'})).acceptanceOperation,undefined)
@@ -604,20 +682,20 @@ async function actualOperationCleanup464(late){
  const a=harness.indexOf('  finally {',harness.indexOf('export async function main()')),b=harness.indexOf('\n}',a),part=harness.slice(a+'  finally {'.length,b),split=part.indexOf('\n  }\n  const out=')
  const helpers=harness.slice(harness.indexOf('function cleanupRemaining('),harness.indexOf('export async function main()'))
  let deleted=0,cleared=0
- const c={stage:'COMPLETE',cases:11,runtime:{acceptanceOperation:'COMPLETE'},operation:'COMPLETE',profileRead:true,cleanupOkay:true,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,owned:'/INERT_ONLY',sockets:new Set(),active:new Set(),deadline:120000,expired:false,timer:{},Date:{now:()=>late?120000:1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},console:{log(text){c.out=JSON.parse(text)}}}
+ const c={stage:'COMPLETE',cases:11,runtime:{acceptanceOperation:'COMPLETE'},operation:'COMPLETE',profileRead:true,cleanupOkay:true,supplier:undefined,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,owned:'/INERT_ONLY',sockets:new Set(),active:new Set(),deadline:120000,expired:false,timer:{},Date:{now:()=>late?120000:1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},console:{log(text){c.out=JSON.parse(text)}}}
  vm.createContext(c);vm.runInContext(harness.slice(harness.indexOf('const STAGES ='),harness.indexOf('\nfunction deferred()')).replace('export function','function'),c)
  const code=await vm.runInContext(helpers+'\nasync function actual(){'+part.slice(0,split)+part.slice(split+'\n  }'.length)+'};actual()',c)
  return{out:c.out,code,operation:c.operation,deleted,cleared}
 }
 test('actual outer cleanup preserves operation snapshot and original pass/fail and directory retention decisions',async()=>{
  const fast=await actualOperationCleanup464(false);assert.equal(fast.out.passed,true);assert.equal(fast.code,0);assert.equal(fast.deleted,1);assert.equal(fast.out.acceptanceOperation,'COMPLETE')
- const late=await actualOperationCleanup464(true);assert.equal(late.out.passed,false);assert.equal(late.out.stage,'CLEANUP');assert.equal(late.code,1);assert.equal(late.deleted,0);assert.equal(late.out.acceptanceOperation,'COMPLETE')
+ const late=await actualOperationCleanup464(true);assert.equal(late.out.passed,false);assert.equal(late.out.stage,'CLEANUP');assert.equal(late.out.cleanupError,'DEADLINE');assert.equal(late.code,1);assert.equal(late.deleted,0);assert.equal(late.out.acceptanceOperation,'COMPLETE')
  assert.equal(fast.operation,'COMPLETE');assert.equal(late.operation,'COMPLETE');assert.equal(fast.cleared,1);assert.equal(late.cleared,1)
 })
 test('actual main preflight catch attaches finite operation without process or owned filesystem activity',async()=>{
  let printed,effects=0;const forbidden=()=>{effects++;throw Error('DENIED')}
  const a=harness.indexOf('async function stopped('),b=harness.indexOf('if(process.argv[1]')
- const c={process:{env:{},platform:'linux'},BOUNDS,preflight,receipt,clearTimeout,console:{log:s=>{printed=JSON.parse(s)}},spawn:forbidden,fs:{mkdtempSync:forbidden}}
+ const c={process:{env:{},platform:'linux'},BOUNDS,preflight,receipt,SOURCE_PIN_SHA256,clearTimeout,console:{log:s=>{printed=JSON.parse(s)}},spawn:forbidden,fs:{mkdtempSync:forbidden}}
  vm.createContext(c);vm.runInContext(harness.slice(a,b).replace('export async function','async function'),c)
  assert.equal(await c.main(),1);assert.equal(printed.acceptanceOperation,'PREFLIGHT');assert.equal(printed.passed,false);assert.equal(effects,0)
 })
