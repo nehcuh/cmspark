@@ -143,6 +143,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
   let cdp: Cdp | undefined
   let client: any
   let mini: any
+  let miniActionError: unknown
   let completed = false
 
   t.after(async () => {
@@ -283,12 +284,17 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     const { captureMiniRegion } = await import('../src/mini/region-capture')
     const { isMiniCapture, openMiniAction } = await import('../src/mini/actions')
     const run = async (action: DesktopMiniAction, signal: AbortSignal, timing?: { seconds: 3 | 5 | 10; region?: string }) => {
-      if (action === 'chat') return
-      const image = isMiniCapture(action) ? await captureMiniRegion(signal, timing) : undefined
-      if (image === null || signal.aborted) return
-      await openMiniAction(client, action, image)
+      try {
+        if (action === 'chat') return
+        const image = isMiniCapture(action) ? await captureMiniRegion(signal, timing) : undefined
+        if (image === null || signal.aborted) return
+        await openMiniAction(client, action, image)
+      } catch (error) {
+        miniActionError = error
+        throw error
+      }
     }
-    mini = new WindowsMini(data, run, () => {}, message => { throw new Error(message) })
+    mini = new WindowsMini(data, run, () => {}, message => { miniActionError = message })
     await mini.start()
 
     const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
@@ -303,11 +309,21 @@ test('Windows native Mini quick translation focuses input and screenshot transla
       assert.deepEqual(result, { code: 0, signal: null }, stderr)
     }
     const findPage = async (suffix: string) => {
-      const page = await waitFor(async () => {
-        const rows = await targets()
-        return rows.find(row => row.type === 'page' && row.url === `chrome-extension://${extensionId}/tabs/mini.html?${suffix}`)
-      }, 15_000)
-      return cdp!.attach(page.targetId)
+      try {
+        const page = await waitFor(async () => {
+          const rows = await targets()
+          return rows.find(row => row.type === 'page' && row.url === `chrome-extension://${extensionId}/tabs/mini.html?${suffix}`)
+        }, 15_000)
+        return cdp!.attach(page.targetId)
+      } catch (error) {
+        console.error('MINI_PAGE_DIAGNOSTIC', suffix, inspect({
+          miniActionError,
+          regionExit: region ? { code: region.exitCode, signal: region.signalCode } : undefined,
+          regionError,
+          targets: await targets(),
+        }))
+        throw error
+      }
     }
     const observed = () => fs.existsSync(events) ? fs.readFileSync(events, 'utf8').trim() : ''
     assert.equal(observed(), '')
@@ -327,6 +343,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
       '-OwnerPid', String(process.pid), '-Mode', 'select', '-Finished', finished,
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     let regionError = ''
+    region.stdout!.on('data', chunk => { regionError = (regionError + chunk).slice(-3000) })
     region.stderr!.on('data', chunk => { regionError = (regionError + chunk).slice(-3000) })
     await invoke('capture')
     const captureSession = await findPage('view=translate_image')
