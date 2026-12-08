@@ -2902,19 +2902,60 @@ try{
       setStatus("已请浏览器打开侧栏");
     }).catch(function(){setStatus("请点工具栏 C")});
   };
-  function showHistory(on){
+  const actions=$("quickActions"), more=$("moreActions");
+  function isVisibleFocusable(el){
+    if(!el || el.hidden || el.disabled) return false;
+    var view=document.defaultView;
+    for(var n=el;n&&n.nodeType===1;n=n.parentElement){
+      if(n.hidden) return false;
+      if(view && typeof view.getComputedStyle==="function"){
+        var style=view.getComputedStyle(n);
+        if(style && (style.display==="none" || style.visibility==="hidden")) return false;
+      }
+    }
+    return true;
+  }
+  function firstVisibleAction(){
+    var buttons=actions.querySelectorAll("button");
+    for(var i=0;i<buttons.length;i++){
+      if(isVisibleFocusable(buttons[i])) return buttons[i];
+    }
+    return null;
+  }
+  function focusHistoryEntry(){
+    var candidates=[$("threadSearch"),$("historyClose"),$("newThread")];
+    for(var i=0;i<candidates.length;i++){
+      if(isVisibleFocusable(candidates[i])){candidates[i].focus();return}
+    }
+  }
+  function focusInitialInput(){
+    if(opensInMeeting) return;
+    var hud=$("hud");
+    if(!actions.hidden || (hud && hud.classList.contains("history"))) return;
+    var active=document.activeElement;
+    if(active && active!==document.body && active!==document.documentElement && active!==$("text")) return;
+    var input=$("text");
+    if(isVisibleFocusable(input)) input.focus();
+  }
+  window.__cmsparkFocusInitialInput=focusInitialInput;
+  function showHistory(on,moveFocus){
     var hud=$("hud");
     if(!hud) return;
-    if(on){ hud.classList.add("history"); if(sec==="threads") refresh().catch(function(){setStatus("无法刷新对话列表")}); }
-    else hud.classList.remove("history");
+    if(on){
+      if(!actions.hidden) showActions(false,false);
+      hud.classList.add("history");
+      if(sec==="threads") refresh().catch(function(){setStatus("无法刷新对话列表")});
+      if(moveFocus) focusHistoryEntry();
+    } else {
+      hud.classList.remove("history");
+    }
     $("historyOpen").setAttribute("aria-expanded",String(on));
   }
-  const actions=$("quickActions"), more=$("moreActions");
   function showActions(open,restore){
     if(open && $("hud").classList.contains("history")) showHistory(false);
     actions.hidden=!open;
     more.setAttribute("aria-expanded",String(open));
-    if(open) $("meetingStart").focus();
+    if(open) (firstVisibleAction() || more).focus();
     else if(restore) more.focus();
   }
   more.onclick=function(){showActions(actions.hidden,true)};
@@ -2975,7 +3016,7 @@ try{
       }finally{pinButton.disabled=false}
     };
   }
-  $("historyOpen").onclick=function(){ showHistory(!$("hud").classList.contains("history")); };
+  $("historyOpen").onclick=function(){ var next=!$("hud").classList.contains("history"); showHistory(next,next); };
   $("threadSearch").oninput=function(){renderThreads()};
   $("threadView").onchange=function(){renderThreads()};
   document.addEventListener("keydown",quickChatKeydown);
@@ -2988,7 +3029,7 @@ try{
   });
   function quickChatKeydown(e){if(e.key!=="Escape" || e.isComposing || e.keyCode===229) return;
     if(!actions.hidden){e.preventDefault();showActions(false,true)}
-    else if($("hud").classList.contains("history")){closeNavigation()}}
+    else if($("hud").classList.contains("history")){e.preventDefault();closeNavigation()}}
   function closeNavigation(){showHistory(false);(document.defaultView.matchMedia("(min-width:760px)").matches?$("newChat"):$("historyOpen")).focus()}
   $("historyClose").onclick=closeNavigation;
   $("newChat").onclick=function(){ $("newThread").click(); };
@@ -3288,7 +3329,7 @@ try{
   }
   // Selecting a thread takes its composer lease. Wait for an explicit return
   // to chat when this window was opened for meeting records.
-  if(!opensInMeeting) initializeChat();
+  if(!opensInMeeting){ initializeChat(); focusInitialInput(); }
 })();
 }catch(e){try{var s=document.getElementById("status");if(s)s.textContent=String(e&&e.message||e)}catch(x){}}
 </script>

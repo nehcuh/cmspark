@@ -655,6 +655,7 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
       panel.isReleasedWhenClosed = false
       panel.delegate = self
       panel.contentView = view
+      panel.initialFirstResponder = view
       panel.center()
       window = panel
       page = view
@@ -662,9 +663,38 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
     address = url
     if page?.url == url { page?.reload() }
     else { page?.load(URLRequest(url: url)) }
-    window?.deminiaturize(nil)
-    window?.makeKeyAndOrderFront(nil)
+    activateAndFocusWindow()
+  }
+
+  private func isWebViewFocused(in window: NSWindow, page: WKWebView) -> Bool {
+    guard let responder = window.firstResponder as? NSView else { return false }
+    return responder === page || responder.isDescendant(of: page)
+  }
+
+  private func focusPageIfNeeded() {
+    guard let window, let page, !closing, window.isVisible else { return }
+    if !isWebViewFocused(in: window, page: page) {
+      window.makeFirstResponder(page)
+    }
+    page.evaluateJavaScript("window.__cmsparkFocusInitialInput && window.__cmsparkFocusInitialInput();") { _, _ in }
+  }
+
+  private func activateAndFocusWindow() {
+    guard let window, let page, !closing else { return }
+    window.deminiaturize(nil)
     NSApp.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
+    window.makeFirstResponder(page)
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard webView === page else { return }
+    focusPageIfNeeded()
+  }
+
+  func windowDidBecomeKey(_ notification: Notification) {
+    guard let window, (notification.object as? NSWindow) === window else { return }
+    focusPageIfNeeded()
   }
 
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
