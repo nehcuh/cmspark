@@ -31,9 +31,10 @@ const result = {
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)) }
 function ensure(dir) { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }) }
 function writeResult() { fs.writeFileSync(RESULT, JSON.stringify(result, null, 2)) }
-function shot(name) {
+function shot(name, area) {
   ensure(SHOTS)
-  try { execFileSync("scrot", ["-o", path.join(SHOTS, name + ".png")]) } catch { /* display may already be gone */ }
+  const args = area ? ["-a", area.join(","), "-o", path.join(SHOTS, name + ".png")] : ["-o", path.join(SHOTS, name + ".png")]
+  try { execFileSync("scrot", args) } catch { /* display may already be gone */ }
 }
 function fail(where, detail) {
   result.first_failure = { where, detail }
@@ -154,8 +155,8 @@ function geometry(id) {
 function search(args) {
   try { return xdo(["search", "--onlyvisible", ...args]).split("\n").map((s) => s.trim()).filter(Boolean) } catch { return [] }
 }
-function ocrBoxes() {
-  shot("ocr")
+function ocrBoxes(area) {
+  shot("ocr", area)
   const tsv = run("tesseract", [path.join(SHOTS, "ocr.png"), "stdout", "-l", "chi_sim+eng", "tsv"], { stdio: ["ignore", "pipe", "ignore"] })
   const boxes = []
   for (const line of tsv.split("\n").slice(1)) {
@@ -180,9 +181,32 @@ function ocrBoxes() {
     const top = Math.min(...group.map((box) => box.top))
     const right = Math.max(...group.map((box) => box.left + box.width))
     const bottom = Math.max(...group.map((box) => box.top + box.height))
-    joined.push({ text, x: (left + right) / 2, y: (top + bottom) / 2 })
+    const originX = area ? area[0] : 0
+    const originY = area ? area[1] : 0
+    joined.push({ text, x: originX + (left + right) / 2, y: originY + (top + bottom) / 2 })
   }
   return joined
+}
+function displaySize() {
+  const parts = xdo(["getdisplaygeometry"]).trim().split(/\s+/).map(Number)
+  return { w: parts[0] || 1280, h: parts[1] || 800 }
+}
+async function clickTrayAt(x, y, screen) {
+  xdo(["key", "Escape"])
+  await sleep(80)
+  xdo(["mousemove", String(Math.round(x)), String(Math.round(y))])
+  xdo(["click", "1"])
+  await sleep(500)
+  const left = Math.max(0, Math.round(x) - 280)
+  const top = Math.max(0, Math.round(y) - 460)
+  const width = Math.min(560, screen.w - left)
+  const height = Math.min(500, screen.h - top)
+  const hit = ocrBoxes([left, top, width, height]).find((box) => box.text.replace(/\s/g, "").includes("快速对话"))
+  if (!hit) return false
+  xdo(["mousemove", String(Math.round(hit.x)), String(Math.round(hit.y))])
+  xdo(["click", "1"])
+  result.entry = "tray-menu"
+  return true
 }
 
 let cdp = null
@@ -301,27 +325,27 @@ function setMode(mode) { fs.writeFileSync(path.join(ROOT, "mode.txt"), mode) }
 function setHold(text) { fs.writeFileSync(path.join(ROOT, "hold-match.txt"), text ? text + "\n" : "") }
 
 async function openFromTray() {
-  const panels = search(["--class", "xfce4-panel"])
-  if (!panels.length) fail("tray", "panel window missing")
-  const geo = geometry(panels[0])
-  const ys = Math.round(geo.Y + geo.HEIGHT / 2)
-  const xs = []
-  for (const dx of [18, 42, 66, 90, 114]) {
-    xs.push(Math.round(geo.X + geo.WIDTH - dx))
-    xs.push(Math.round(geo.X + dx))
+  const screen = displaySize()
+  const panels = search(["--class", "xfce4-panel"]).map((id) => ({ id, ...geometry(id) }))
+  result.panels = panels.map((geo) => ({ y: geo.Y, h: geo.HEIGHT, w: geo.WIDTH }))
+  const bottoms = panels.filter((geo) => geo.Y > screen.h / 2).sort((a, b) => b.Y - a.Y)
+  const spots = []
+  for (const geo of bottoms) {
+    const y = Math.round(geo.Y + geo.HEIGHT / 2)
+    const mid = geo.X + geo.WIDTH / 2
+    spots.push([mid, y])
+    for (let delta = 22; delta < geo.WIDTH / 2; delta += 22) spots.push([mid - delta, y], [mid + delta, y])
   }
-  for (const x of xs) {
-    xdo(["key", "Escape"])
-    await sleep(120)
-    xdo(["mousemove", String(x), String(ys)])
-    xdo(["click", "1"])
-    await sleep(700)
-    const hit = ocrBoxes().find((box) => box.text.replace(/\s/g, "").includes("快速对话"))
-    if (!hit) continue
-    xdo(["mousemove", String(Math.round(hit.x)), String(Math.round(hit.y))])
-    xdo(["click", "1"])
-    result.entry = "tray-menu"
-    return
+  const y = screen.h - 16
+  const mid = screen.w / 2
+  for (let delta = 0; delta <= 160; delta += 22) spots.push([mid - delta, y], [mid + delta, y])
+  const seen = new Set()
+  for (const [x, spotY] of spots) {
+    const key = Math.round(x / 10) + ":" + Math.round(spotY)
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (seen.size > 16) break
+    if (await clickTrayAt(x, spotY, screen)) return
   }
   shot("menu-miss")
   fail("tray", "menu item 快速对话 was not found")
