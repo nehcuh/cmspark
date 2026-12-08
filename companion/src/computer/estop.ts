@@ -167,6 +167,80 @@ export function getLastEstopSpawnDiag(): string | undefined {
 }
 
 /**
+ * Closed lifecycle of the last helper this process spawned. The stderr text is
+ * held only until it is reduced to a class; it is never logged and never put
+ * on a refusal. A pid and a numeric exit code are not part of this report.
+ */
+export type EstopChildLife = "not-spawned" | "running" | "exit0" | "exit-nonzero" | "spawn-error"
+export interface EstopChildObservation {
+  life: EstopChildLife
+  /** Present only for an injected observation. Production drops this before the refusal is built. */
+  stderr?: string
+}
+interface EstopChildReport {
+  life: EstopChildLife
+  stderr: string
+}
+let childToken: object | null = null
+let childReport: EstopChildReport = { life: "not-spawned", stderr: "" }
+const STDERR_CAP = 2048
+
+export type EstopStderrClass = "add-type" | "join-path" | "new-item" | "empty" | "other"
+
+/** Which fixed statement a helper's stderr names. The text is not returned. */
+export function estopStderrClass(text: string): EstopStderrClass {
+  const body = typeof text === "string" ? text : ""
+  if (!body.trim()) return "empty"
+  if (body.includes("Add-Type")) return "add-type"
+  if (body.includes("Join-Path")) return "join-path"
+  if (body.includes("New-Item")) return "new-item"
+  return "other"
+}
+
+export function reduceEstopChild(
+  report: EstopChildReport,
+  event: { type: "stderr"; text: string } | { type: "exit"; code: number | null } | { type: "error" },
+): EstopChildReport {
+  if (event.type === "stderr") {
+    if (report.stderr.length >= STDERR_CAP) return report
+    return { ...report, stderr: (report.stderr + event.text).slice(0, STDERR_CAP) }
+  }
+  if (event.type === "exit") return { life: event.code === 0 ? "exit0" : "exit-nonzero", stderr: report.stderr }
+  return { life: "spawn-error", stderr: report.stderr }
+}
+
+const ABSENCE_PHRASE: Record<string, string> = {
+  "absent|running": "estop marker absent after wait and child still running",
+  "absent|exit0": "estop marker absent after wait and child exited 0",
+  "absent|not-spawned": "estop marker absent after wait and child was not spawned",
+  "absent|spawn-error": "estop marker absent after wait and child spawn errored",
+  "absent|exit-nonzero|add-type": "estop marker absent after wait and child exited nonzero naming Add-Type",
+  "absent|exit-nonzero|join-path": "estop marker absent after wait and child exited nonzero naming Join-Path",
+  "absent|exit-nonzero|new-item": "estop marker absent after wait and child exited nonzero naming New-Item",
+  "absent|exit-nonzero|empty": "estop marker absent after wait and child exited nonzero with empty stderr",
+  "absent|exit-nonzero|other": "estop marker absent after wait and child exited nonzero with other stderr",
+  "lost|running": "estop marker seen then absent after wait and child still running",
+  "lost|exit0": "estop marker seen then absent after wait and child exited 0",
+  "lost|not-spawned": "estop marker seen then absent after wait and child was not spawned",
+  "lost|spawn-error": "estop marker seen then absent after wait and child spawn errored",
+  "lost|exit-nonzero|add-type": "estop marker seen then absent after wait and child exited nonzero naming Add-Type",
+  "lost|exit-nonzero|join-path": "estop marker seen then absent after wait and child exited nonzero naming Join-Path",
+  "lost|exit-nonzero|new-item": "estop marker seen then absent after wait and child exited nonzero naming New-Item",
+  "lost|exit-nonzero|empty": "estop marker seen then absent after wait and child exited nonzero with empty stderr",
+  "lost|exit-nonzero|other": "estop marker seen then absent after wait and child exited nonzero with other stderr",
+}
+const LIFECYCLE_UNKNOWN = "estop marker absent after wait and child lifecycle unknown"
+
+/** Fixed sentence for a wait that ended with no marker. It never contains the stderr text. */
+export function estopAbsencePhrase(markerSeen: boolean, observation: EstopChildObservation): string {
+  const marker = markerSeen ? "lost" : "absent"
+  const key = observation.life === "exit-nonzero"
+    ? `${marker}|exit-nonzero|${estopStderrClass(observation.stderr ?? "")}`
+    : `${marker}|${observation.life}`
+  return ABSENCE_PHRASE[key] ?? LIFECYCLE_UNKNOWN
+}
+
+/**
  * Production spawn: powershell running computer-estop.ps1.
  *
  * Windows note: `detached: true` makes `powershell -File computer-estop.ps1`
@@ -177,6 +251,9 @@ export function getLastEstopSpawnDiag(): string | undefined {
  */
 export function spawnEstopHelper(scriptPath: string = resolveWinScript("computer-estop.ps1")): void {
   lastSpawnDiag = undefined
+  const token = {}
+  childToken = token
+  childReport = { life: "not-spawned", stderr: "" }
   if (!fs.existsSync(scriptPath)) {
     // Packaged SEA without host-scripts-win/ next to the exe is the common
     // "ready file missing" root cause — surface the path, not only ENOENT later.
@@ -187,10 +264,19 @@ export function spawnEstopHelper(scriptPath: string = resolveWinScript("computer
   const ps = process.env.SystemRoot
     ? path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     : "powershell.exe"
+  // stdout stays ignored: the helper's ready line names file paths. stderr is
+  // piped only so a refusal can name which fixed statement it mentioned; the
+  // text is reduced and dropped, never logged.
   const child = spawn(ps, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath], {
     detached: false,
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
+  })
+  childReport = { life: "running", stderr: "" }
+  child.stderr?.on("data", (chunk: Buffer | string) => {
+    if (childToken !== token) return
+    const text = typeof chunk === "string" ? chunk : chunk.toString("utf8")
+    childReport = reduceEstopChild(childReport, { type: "stderr", text })
   })
   // Spawn failure (e.g. powershell.exe missing) is delivered ASYNCHRONOUSLY as
   // an 'error' event — the try/catch in ensureEstopHelper cannot see it, and
@@ -201,6 +287,12 @@ export function spawnEstopHelper(scriptPath: string = resolveWinScript("computer
   child.on("error", (err) => {
     lastSpawnDiag = `spawn failed: ${err.message} (script=${scriptPath})`
     console.error(`[estop] ${lastSpawnDiag}`)
+    if (childToken !== token) return
+    childReport = reduceEstopChild(childReport, { type: "error" })
+  })
+  child.on("exit", (code) => {
+    if (childToken !== token) return
+    childReport = reduceEstopChild(childReport, { type: "exit", code })
   })
   child.unref()
 }
@@ -208,6 +300,11 @@ export function spawnEstopHelper(scriptPath: string = resolveWinScript("computer
 export interface EnsureEstopDeps extends EstopCheckDeps {
   /** Injectable for tests; production default spawns the ps1 helper. */
   spawnHelper?: () => void
+  /**
+   * Injectable lifecycle of the helper under test. Production reads the last
+   * spawned child. Either way, only a closed phrase is attached to a refusal.
+   */
+  childObservation?: () => EstopChildObservation
   sleep?: (ms: number) => Promise<void>
   attempts?: number
   intervalMs?: number
@@ -238,9 +335,16 @@ export async function ensureEstopHelper(deps: EnsureEstopDeps = {}): Promise<Est
     /* fall through to polling — an instance may already be starting */
   }
   let last = first
+  // A marker counts as produced only after a spawn, and only when a poll could
+  // read something other than a missing file. The pre-spawn tombstone does not.
+  let markerSeen = false
+  const note = (status: EstopStatus): EstopStatus => {
+    if (status.ok || !String(status.reason ?? "").includes("ready file missing")) markerSeen = true
+    return status
+  }
   for (let i = 0; i < attempts; i++) {
     await sleep(intervalMs)
-    last = checkEstopReady(deps)
+    last = note(checkEstopReady(deps))
     if (last.ok) return last
   }
   // Last-ditch: one more spawn if still missing (first spawn may have raced
@@ -254,13 +358,22 @@ export async function ensureEstopHelper(deps: EnsureEstopDeps = {}): Promise<Est
     }
     for (let i = 0; i < 10; i++) {
       await sleep(intervalMs)
-      last = checkEstopReady(deps)
+      last = note(checkEstopReady(deps))
       if (last.ok) return last
     }
   }
   // Attach spawn diag so "script not found" is not masked as ready-file-missing.
-  if (!last.ok && lastSpawnDiag) {
+  // An injected observation is the lifecycle under test; a diag left by another
+  // spawn in this process must not replace it.
+  if (!last.ok && lastSpawnDiag && !deps.childObservation) {
     return { ...last, reason: `${last.reason ?? "estop helper not ready"}; ${lastSpawnDiag}` }
+  }
+  // The wait ended with no marker. Name whether one was read during the wait
+  // and the last child's closed lifecycle. This does not make the preflight pass.
+  if (!last.ok && String(last.reason ?? "").includes("ready file missing")) {
+    const observed = deps.childObservation?.() ?? { life: childReport.life, stderr: childReport.stderr }
+    childReport = { life: childReport.life, stderr: "" }
+    return { ...last, reason: `${last.reason}; ${estopAbsencePhrase(markerSeen, observed)}` }
   }
   return last
 }

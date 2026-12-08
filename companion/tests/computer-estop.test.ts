@@ -14,9 +14,12 @@ import {
   clearEstopReady,
   consumeEstopFlag,
   ensureEstopHelper,
+  estopAbsencePhrase,
   estopFlagPath,
   estopHeartbeatLost,
   estopReadyPath,
+  estopStderrClass,
+  reduceEstopChild,
   type EstopFsLike,
 } from "../src/computer/estop"
 
@@ -117,6 +120,104 @@ test("estop ensure: helper not ready -> spawn -> becomes ready -> ok", async () 
   })
   assert.ok(spawns >= 1)
   assert.equal(s.ok, true)
+})
+
+test("estop ensure: a marker that appears during the wait passes, and the child stream is not a reason", async () => {
+  const fs = new FakeEstopFs()
+  const secret = "Add-Type : failed at D:\\a\\_temp\\owned\\computer-estop.ps1:30"
+  const s = await ensureEstopHelper({
+    fs,
+    now: () => NOW,
+    dir: DIR,
+    isProcessAlive: () => true,
+    spawnHelper: () => { fs.files.set(estopReadyPath(DIR), readyFile()) },
+    childObservation: () => ({ life: "running", stderr: secret }),
+    sleep: async () => {},
+    attempts: 2,
+    intervalMs: 1,
+  })
+  assert.equal(s.ok, true)
+  assert.equal(s.reason, undefined)
+  assert.equal(JSON.stringify(s).includes("owned"), false)
+})
+
+test("estop ensure: no marker and a live child stays refused, without the stream text", async () => {
+  const fs = new FakeEstopFs()
+  const secret = "Add-Type : failed at D:\\a\\_temp\\owned\\computer-estop.ps1:30"
+  const s = await ensureEstopHelper({
+    fs,
+    now: () => NOW,
+    dir: DIR,
+    isProcessAlive: () => true,
+    spawnHelper: () => {},
+    childObservation: () => ({ life: "running", stderr: secret }),
+    sleep: async () => {},
+    attempts: 2,
+    intervalMs: 1,
+  })
+  assert.equal(s.ok, false)
+  assert.equal(s.reason, "estop helper ready file missing (helper not running); estop marker absent after wait and child still running")
+  assert.equal(/owned|_temp|D:|Add-Type/.test(s.reason ?? ""), false)
+})
+
+test("estop ensure: a child that exits nonzero names only the fixed statement, not the path", async () => {
+  const fs = new FakeEstopFs()
+  const secret = "At D:\\a\\_temp\\owned\\computer-estop.ps1:30 char:1\n+ Add-Type -TypeDefinition 'owned'\n"
+  const s = await ensureEstopHelper({
+    fs,
+    now: () => NOW,
+    dir: DIR,
+    isProcessAlive: () => true,
+    spawnHelper: () => {},
+    childObservation: () => ({ life: "exit-nonzero", stderr: secret }),
+    sleep: async () => {},
+    attempts: 2,
+    intervalMs: 1,
+  })
+  assert.equal(s.ok, false)
+  assert.match(s.reason ?? "", /estop marker absent after wait and child exited nonzero naming Add-Type$/)
+  assert.equal(/owned|_temp|D:/.test(s.reason ?? ""), false)
+})
+
+test("estop ensure: a marker read during the wait and gone at the end stays refused", async () => {
+  const fs = new FakeEstopFs()
+  let spawned = 0
+  const s = await ensureEstopHelper({
+    fs,
+    now: () => NOW,
+    dir: DIR,
+    isProcessAlive: () => true,
+    spawnHelper: () => {
+      spawned++
+      if (spawned === 1) fs.files.set(estopReadyPath(DIR), readyFile({ heartbeat: NOW - 99_000 }))
+    },
+    childObservation: () => ({ life: "exit0", stderr: "" }),
+    sleep: async () => {},
+    attempts: 2,
+    intervalMs: 1,
+  })
+  assert.equal(s.ok, false)
+  assert.match(s.reason ?? "", /estop marker seen then absent after wait and child exited 0$/)
+  assert.equal(fs.existsSync(estopReadyPath(DIR)), false)
+})
+
+test("estop child stream reduces to a class and a capped buffer, and the phrase drops the text", () => {
+  const secret = "Join-Path : Cannot find path D:\\a\\_temp\\owned"
+  assert.equal(estopStderrClass(secret), "join-path")
+  assert.equal(estopStderrClass("   "), "empty")
+  assert.equal(estopStderrClass("New-Item : access denied"), "new-item")
+  assert.equal(estopStderrClass("something else"), "other")
+  const capped = reduceEstopChild({ life: "running", stderr: "" }, { type: "stderr", text: secret.repeat(200) })
+  assert.equal(capped.stderr.length, 2048)
+  assert.equal(capped.life, "running")
+  const exited = reduceEstopChild(capped, { type: "exit", code: 1 })
+  assert.equal(exited.life, "exit-nonzero")
+  assert.equal(reduceEstopChild(exited, { type: "exit", code: 0 }).life, "exit0")
+  assert.equal(reduceEstopChild(exited, { type: "exit", code: null }).life, "exit-nonzero")
+  const phrase = estopAbsencePhrase(false, { life: "exit-nonzero", stderr: secret })
+  assert.equal(phrase, "estop marker absent after wait and child exited nonzero naming Join-Path")
+  assert.equal(phrase.includes("owned"), false)
+  assert.equal(estopAbsencePhrase(true, { life: "running" }), "estop marker seen then absent after wait and child still running")
 })
 
 test("estop ensure: helper never comes up -> not ok after bounded attempts", async () => {

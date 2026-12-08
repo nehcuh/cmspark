@@ -98,6 +98,27 @@ function resultClass({ error, code }) {
  * call's own finish text. The text itself, including any path or pid, is not
  * returned. Anything that is not that preflight's refusal is not classified.
  */
+const ESTOP_WAIT = [
+  ["estop marker seen then absent after wait and child exited nonzero naming Add-Type", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_ADD_TYPE"],
+  ["estop marker seen then absent after wait and child exited nonzero naming Join-Path", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_JOIN_PATH"],
+  ["estop marker seen then absent after wait and child exited nonzero naming New-Item", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_NEW_ITEM"],
+  ["estop marker seen then absent after wait and child exited nonzero with empty stderr", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_EMPTY"],
+  ["estop marker seen then absent after wait and child exited nonzero with other stderr", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_OTHER"],
+  ["estop marker seen then absent after wait and child still running", "ESTOP_WAIT_MARKER_LOST_RUNNING"],
+  ["estop marker seen then absent after wait and child exited 0", "ESTOP_WAIT_MARKER_LOST_EXIT_0"],
+  ["estop marker seen then absent after wait and child was not spawned", "ESTOP_WAIT_MARKER_LOST_NOT_SPAWNED"],
+  ["estop marker seen then absent after wait and child spawn errored", "ESTOP_WAIT_MARKER_LOST_SPAWN_ERROR"],
+  ["estop marker absent after wait and child exited nonzero naming Add-Type", "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_ADD_TYPE"],
+  ["estop marker absent after wait and child exited nonzero naming Join-Path", "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_JOIN_PATH"],
+  ["estop marker absent after wait and child exited nonzero naming New-Item", "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_NEW_ITEM"],
+  ["estop marker absent after wait and child exited nonzero with empty stderr", "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_EMPTY"],
+  ["estop marker absent after wait and child exited nonzero with other stderr", "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_OTHER"],
+  ["estop marker absent after wait and child still running", "ESTOP_WAIT_NO_MARKER_RUNNING"],
+  ["estop marker absent after wait and child exited 0", "ESTOP_WAIT_NO_MARKER_EXIT_0"],
+  ["estop marker absent after wait and child was not spawned", "ESTOP_WAIT_NO_MARKER_NOT_SPAWNED"],
+  ["estop marker absent after wait and child spawn errored", "ESTOP_WAIT_NO_MARKER_SPAWN_ERROR"],
+  ["estop marker absent after wait and child lifecycle unknown", "ESTOP_WAIT_LIFECYCLE_UNKNOWN"],
+]
 const ESTOP_INIT = [
   ["computer-estop.ps1 not found", "ESTOP_SCRIPT_MISSING"],
   ["spawn failed:", "ESTOP_SPAWN_FAILED"],
@@ -105,6 +126,7 @@ const ESTOP_INIT = [
   ["ready file is corrupt", "ESTOP_READY_CORRUPT"],
   ["process not running", "ESTOP_PROCESS_DEAD"],
   ["heartbeat stale", "ESTOP_HEARTBEAT_STALE"],
+  ...ESTOP_WAIT,
   ["ready file missing", "ESTOP_READY_MISSING"],
 ]
 export function estopInitCode(text) {

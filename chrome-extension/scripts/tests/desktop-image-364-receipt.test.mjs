@@ -314,7 +314,12 @@ test("codes stay a closed list of nine; nothing in codes can pass", () => {
     "COCKPIT_ABSENT", "PANEL_CARD_OTHER", "PANEL_CARD_NO_ALLOW", "PANEL_ALLOW_OTHER", "PANEL_NOT_CHAT", "PANEL_SETTINGS_OPEN",
     "ERROR_LEVEL_RECOVERABLE", "ERROR_LEVEL_NON_RECOVERABLE", "ERROR_LEVEL_SECURITY",
     "TOOL_RESULT_NO_ERROR", "TOOL_RESULT_APP_NOT_WHITELISTED", "TOOL_RESULT_OCR_LANGUAGE_MISSING", "TOOL_RESULT_TOOL_TEXT_UNCLASSIFIED",
-    "ESTOP_SCRIPT_MISSING", "ESTOP_SPAWN_FAILED", "ESTOP_HOTKEY_FAILED", "ESTOP_READY_CORRUPT", "ESTOP_PROCESS_DEAD", "ESTOP_HEARTBEAT_STALE", "ESTOP_READY_MISSING", "ESTOP_INIT_OTHER"]
+    "ESTOP_SCRIPT_MISSING", "ESTOP_SPAWN_FAILED", "ESTOP_HOTKEY_FAILED", "ESTOP_READY_CORRUPT", "ESTOP_PROCESS_DEAD", "ESTOP_HEARTBEAT_STALE", "ESTOP_READY_MISSING", "ESTOP_INIT_OTHER",
+    "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_ADD_TYPE", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_JOIN_PATH", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_NEW_ITEM",
+    "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_EMPTY", "ESTOP_WAIT_MARKER_LOST_EXIT_NONZERO_OTHER", "ESTOP_WAIT_MARKER_LOST_RUNNING", "ESTOP_WAIT_MARKER_LOST_EXIT_0",
+    "ESTOP_WAIT_MARKER_LOST_NOT_SPAWNED", "ESTOP_WAIT_MARKER_LOST_SPAWN_ERROR", "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_ADD_TYPE", "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_JOIN_PATH",
+    "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_NEW_ITEM", "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_EMPTY", "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_OTHER", "ESTOP_WAIT_NO_MARKER_RUNNING",
+    "ESTOP_WAIT_NO_MARKER_EXIT_0", "ESTOP_WAIT_NO_MARKER_NOT_SPAWNED", "ESTOP_WAIT_NO_MARKER_SPAWN_ERROR", "ESTOP_WAIT_LIFECYCLE_UNKNOWN"]
   for (const code of closed) assert.deepEqual(projectReceipt({ ...complete, codes: [code] }).codes, [code])
   assert.equal(projectReceipt({ ...complete, codes: ["NOT_A_CODE", "TASK_CONFIRM_REQUESTED_AT_5TO10S", "TOOL_EXCEPTION", "REACHED_TOOL_START", "RX_CONFIRM_REQUEST",
     "COMPANION_CRASH_UNCAUGHT", "EXN_SITE_VENDOR", "LOG_LAST", "TASK_CONFIRM_REQUESTED_AT_LT6S", "TOOL_RESULT", "TOOL_RESULT_NOT_A_CLASS", "TOOL_RESULT_lower",
@@ -400,8 +405,14 @@ test("an emergency-stop refusal names which fixed init failure it was, and the p
   assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); computer-estop.ps1 not found at D:\\a\\_temp\\owned\\computer-estop.ps1")), "ESTOP_SCRIPT_MISSING")
   assert.equal(estopInitCode(wrap("spawn failed: ENOENT (script=D:\\a\\_temp\\owned\\computer-estop.ps1)")), "ESTOP_SPAWN_FAILED")
   assert.equal(estopInitCode(wrap("owned private reason")), "ESTOP_INIT_OTHER")
+  // A missing marker now also names the wait and the child. The older missing sentence stays in the same refusal, and does not win.
+  assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker absent after wait and child still running")), "ESTOP_WAIT_NO_MARKER_RUNNING")
+  assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker seen then absent after wait and child exited 0")), "ESTOP_WAIT_MARKER_LOST_EXIT_0")
+  assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker absent after wait and child exited nonzero naming Add-Type")), "ESTOP_WAIT_NO_MARKER_EXIT_NONZERO_ADD_TYPE")
+  assert.equal(estopInitCode(wrap("estop marker absent after wait and child lifecycle unknown")), "ESTOP_WAIT_LIFECYCLE_UNKNOWN")
   // The same words outside this refusal are not an init failure.
   assert.equal(estopInitCode("ready file missing"), "")
+  assert.equal(estopInitCode("estop marker absent after wait and child still running"), "")
   const logged = [line(200, "tool.start", computer), line(8000, "tool.finish", { ...computer, success: false, error_code: "EMERGENCY_STOP_UNAVAILABLE",
     error: wrap("estop helper ready file missing (helper not running); computer-estop.ps1 not found at D:\\a\\_temp\\owned\\computer-estop.ps1") })]
   const codes = timeline(logged.join("\n"), SENT)
