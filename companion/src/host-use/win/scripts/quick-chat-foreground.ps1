@@ -72,11 +72,11 @@ public static class QuickChatForeground {
             if (target == IntPtr.Zero) { Thread.Sleep(25); continue; }
             // systray forwards WM_SYSCOMMAND to DefWindowProc. SC_HOTKEY activates the HWND
             // in lParam, or its last active popup. Accept only the requested window itself.
-            Console.WriteLine("ready=" + target + " popup=" + GetLastActivePopup(target) + " fg=" + GetForegroundWindow() + " selected=" + SelectionCurrent(selected)); if (QuickChat(target, browser.Id) && GetLastActivePopup(target) == target &&
+            if (QuickChat(target, browser.Id) && GetLastActivePopup(target) == target &&
                 OwnedWindow(source, tray.Id, "SystrayClass") && GetForegroundWindow() == source && SelectionCurrent(selected)) {
                 UIntPtr result;
-                IntPtr receipt = SendMessageTimeout(source, 0x0112 /* WM_SYSCOMMAND */, new UIntPtr(0xf150) /* SC_HOTKEY */,
-                    target, 0x22 /* SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT */, 250, out result); Console.WriteLine("receipt=" + receipt + " result=" + result + " fg=" + GetForegroundWindow());
+                SendMessageTimeout(source, 0x0112 /* WM_SYSCOMMAND */, new UIntPtr(0xf150) /* SC_HOTKEY */,
+                    target, 0x22 /* SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT */, 250, out result);
             }
             return;
         }

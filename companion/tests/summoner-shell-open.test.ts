@@ -172,12 +172,14 @@ for (const { platform, browserPath, command, windowsHide } of [
   test(`openLoopbackPage launches ${command} on ${platform} with windowsHide=${windowsHide}`, async t => {
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-shell-open-"))
     t.after(() => fs.rmSync(userDataDir, { recursive: true, force: true }))
-    const spawn = t.mock.fn<NonNullable<OpenLoopbackPageDeps["spawn"]>>(() => ({ unref() {} }))
-    const deps = { platform, browserPath, userDataDir, spawn }
+    const spawn = t.mock.fn<NonNullable<OpenLoopbackPageDeps["spawn"]>>(() => ({ pid: 1729, unref() {} }))
+    const onQuickChatWindowSpawned = t.mock.fn((_pid: number, _exe: string) => {})
+    const deps = { platform, browserPath, userDataDir, spawn, onQuickChatWindowSpawned }
     for (const rejected of ["http://evil.example/", TOKEN_Q]) {
       assert.equal(await openLoopbackPage(rejected, deps), false)
     }
     assert.equal(spawn.mock.callCount(), 0)
+    assert.equal(onQuickChatWindowSpawned.mock.callCount(), 0)
 
     const url = browserPath ? LOOP : LOOP + "?thread=abc123"
     assert.equal(await openLoopbackPage(url, deps), true)
@@ -197,6 +199,8 @@ for (const { platform, browserPath, command, windowsHide } of [
     assert.equal(opts.detached, true)
     assert.equal(opts.stdio, "ignore")
     assert.equal(opts.windowsHide, windowsHide)
+    assert.deepEqual(onQuickChatWindowSpawned.mock.calls.map(call => call.arguments),
+      platform === "win32" && browserPath ? [[1729, command]] : [])
   })
 }
 
@@ -215,6 +219,7 @@ async function exerciseMenuOpen(opts: {
   threadId?: string
   view?: "meeting"
   mini?: "orb" | "hidden-shortcut"
+  selectedWindow?: (pid: number, exe: string) => void
 }): Promise<MenuOpenExercise> {
   const menu = fs.readFileSync(srcFile("menu-bar-agent.ts"), "utf8")
   const start = menu.indexOf("async function openSummonerWebShell")
@@ -223,8 +228,11 @@ async function exerciseMenuOpen(opts: {
   const miniStart = menu.indexOf("async function runMiniAction")
   const miniEnd = menu.indexOf("\nasync function handleQuickAction", miniStart)
   assert.ok(miniStart >= 0 && miniEnd > miniStart)
-  const functions = menu.slice(start, end) + "\n" + menu.slice(miniStart, miniEnd)
-  const js = ts.transpileModule(functions + "\nmodule.exports = { openSummonerWebShell, runMiniAction }", {
+  const actionStart = menu.indexOf("async function handleAction(")
+  const actionEnd = menu.indexOf("\nfunction cleanup(", actionStart)
+  assert.ok(actionStart >= 0 && actionEnd > actionStart)
+  const functions = [menu.slice(start, end), menu.slice(miniStart, miniEnd), menu.slice(actionStart, actionEnd)].join("\n")
+  const js = ts.transpileModule(functions + "\nmodule.exports = { openSummonerWebShell, runMiniAction, handleAction }", {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
   const calls: MenuOpenExercise = {
@@ -246,7 +254,11 @@ async function exerciseMenuOpen(opts: {
     },
     summonerWebPageUrl(port: number, _token?: string) { return `http://127.0.0.1:${port}/` },
     revealSummonerMeeting() { return false },
-    async openLoopbackPage(url: string) { calls.browser.push(url); return true },
+    async openLoopbackPage(url: string, deps?: OpenLoopbackPageDeps) {
+      calls.browser.push(url)
+      deps?.onQuickChatWindowSpawned?.(73, "owned-chrome.exe")
+      return true
+    },
     noteSummonerWebNativeQuickChatOpen() { calls.nativeNotes += 1 },
   }
   const context: Record<string, any> = {
@@ -266,8 +278,10 @@ async function exerciseMenuOpen(opts: {
     },
   }
   vm.runInNewContext(js, context)
-  const { openSummonerWebShell, runMiniAction } = context.module.exports
-  if (opts.mini) {
+  const { openSummonerWebShell, runMiniAction, handleAction } = context.module.exports
+  if (opts.selectedWindow) {
+    await handleAction({ type: "summoner", onQuickChatWindowSpawned: opts.selectedWindow })
+  } else if (opts.mini) {
     let opened: Promise<void> | undefined
     const mini = new WindowsMini(os.tmpdir(), (action, signal, timing) => {
       opened = runMiniAction(action, signal, timing) as Promise<void>
@@ -313,6 +327,13 @@ test("menu open keeps Windows and Linux on the existing browser plan", async () 
     assert.deepEqual(calls.browser, [LOOP])
     assert.equal(calls.nativeNotes, 0)
   }
+})
+
+test("the selected Windows menu action passes its foreground handoff through server startup", async t => {
+  const selectedWindow = t.mock.fn((_pid: number, _exe: string) => {})
+  const calls = await exerciseMenuOpen({ platform: "win32", selectedWindow })
+  assert.deepEqual(calls.browser, [LOOP])
+  assert.deepEqual(selectedWindow.mock.calls.map(call => call.arguments), [[73, "owned-chrome.exe"]])
 })
 
 test("Windows Mini and its hidden-orb shortcut open the same quick-chat page as the tray", async () => {

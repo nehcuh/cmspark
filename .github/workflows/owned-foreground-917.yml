@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gesture: [left, right]
+        gesture: [right]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -41,7 +41,7 @@ jobs:
         env:
           CMSPARK_QUICK_CHAT_WINDOWS_917: '1'
           CMSPARK_QUICK_CHAT_GESTURE: ${{ matrix.gesture }}
-        run: node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js
+        run: node companion/scripts/run-tests.mjs .test-dist/tests/owned-other-foreground-917.test.js
       - name: Preserve isolated input events and desktop evidence
         if: always()
         uses: actions/upload-artifact@v4

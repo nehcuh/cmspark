@@ -1,0 +1,363 @@
+import assert from 'node:assert/strict'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { promisify } from 'node:util'
+import WebSocket from 'ws'
+
+const gesture = process.env.CMSPARK_QUICK_CHAT_GESTURE
+const enabled = process.platform === 'win32' && process.env.CMSPARK_QUICK_CHAT_WINDOWS_917 === '1' && (gesture === 'left' || gesture === 'right')
+const execFileAsync = promisify(execFile)
+
+class Cdp {
+  private sequence = 0
+  private pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>()
+  private failed = false
+
+  constructor(private socket: WebSocket) {
+    socket.on('message', raw => {
+      let value: any
+      try { value = JSON.parse(String(raw)) } catch { return }
+      if (!value.id) return
+      const entry = this.pending.get(value.id)
+      if (!entry) return
+      this.pending.delete(value.id)
+      clearTimeout(entry.timer)
+      value.error ? entry.reject(new Error(value.error.message || 'CDP_REJECTED')) : entry.resolve(value.result)
+    })
+    const close = () => {
+      if (this.failed) return
+      this.failed = true
+      for (const entry of this.pending.values()) {
+        clearTimeout(entry.timer)
+        entry.reject(new Error('CDP_CLOSED'))
+      }
+      this.pending.clear()
+    }
+    socket.on('close', close)
+    socket.on('error', close)
+  }
+
+  call(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> {
+    if (this.failed) return Promise.reject(new Error('CDP_CLOSED'))
+    const id = ++this.sequence
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error('CDP_TIMEOUT:' + method))
+      }, 15_000)
+      this.pending.set(id, { resolve, reject, timer })
+      this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
+    })
+  }
+
+  async attach(targetId: string): Promise<string> {
+    const result = await this.call('Target.attachToTarget', { targetId, flatten: true })
+    return result.sessionId
+  }
+
+  close(): void {
+    this.socket.terminate()
+  }
+
+  async evaluate(sessionId: string, expression: string): Promise<any> {
+    const result = await this.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)
+    if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails))
+    return result.result?.value
+  }
+}
+
+async function connect(url: string): Promise<Cdp> {
+  const socket = new WebSocket(url, { handshakeTimeout: 5000 })
+  await new Promise<void>((resolve, reject) => {
+    socket.once('open', resolve)
+    socket.once('error', reject)
+  })
+  return new Cdp(socket)
+}
+
+function exit(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve({ code: child.exitCode, signal: child.signalCode })
+  return new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('close', (code, signal) => resolve({ code, signal }))
+  })
+}
+
+async function waitFor<T>(probe: () => Promise<T | false> | T | false, timeoutMs = 15_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = await probe()
+    if (value) return value
+    if (Date.now() >= deadline) throw new Error('WAIT_TIMEOUT')
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+}
+
+test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary`, {
+  skip: !enabled,
+  timeout: 180_000,
+}, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmspark-quick917-'))
+  const data = path.join(root, 'data')
+  const temporary = path.join(root, 'tmp')
+  const profile = path.join(data, 'overlay-chrome')
+  const trace = path.join(root, 'launches.json')
+  const trayLog = path.join(root, 'tray.log')
+  let driverSequence = 0
+  const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
+  let stage = 'CONFIG'
+  let tray: ChildProcess | undefined
+  let cdp: Cdp | undefined
+  let browserOwnerPid = 0
+  const browserProcessIds: number[] = []
+  let fallback = false
+  let completed = false
+  let trayOutput = ''
+
+  const driver = async (action: 'open' | 'measure' | 'quit' | 'close' | 'screenshot', isolatedProfile = true) => {
+    const sequence = ++driverSequence
+    const base = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `cmspark-quick-chat-917-${process.pid}-${sequence}-${action}-${gesture}`)
+    const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+      '-File', path.resolve('tests/fixtures/quick-chat-windows-driver.ps1'), '-Action', action,
+      '-Gesture', gesture!, '-OutputFile', base + (action === 'screenshot' ? '.png' : '-immediate.png'), '-EventLog', base + '.jsonl',
+      '-IconPng', path.resolve('assets/tray-icon-green.png')]
+    if (action !== 'screenshot' && isolatedProfile) args.push('-Profile', profile)
+    else if (action !== 'screenshot') args.push('-ExcludeProfile', profile)
+    if (action === 'open' || action === 'quit') {
+      if (!tray?.pid) throw new Error('TRAY_PID_REQUIRED')
+      args.push('-TrayPid', String(tray.pid))
+    }
+    if (action === 'measure' && browserOwnerPid > 0) args.push('-OwnerPid', String(browserOwnerPid))
+    const { stdout } = await execFileAsync(powershell, args, { timeout: 25_000, windowsHide: true })
+    return stdout.trim() ? JSON.parse(stdout.trim()) : undefined
+  }
+  const env = (browserAbsent: boolean) => ({
+    ...process.env,
+    CMSPARK_DATA_DIR: data,
+    CMSPARK_SKIP_LOGIN_ENV: '1',
+    CMSPARK_917_ROOT: root,
+    CMSPARK_917_PROFILE: profile,
+    CMSPARK_917_TRACE: trace,
+    CMSPARK_917_BROWSER_ABSENT: browserAbsent ? '1' : '0',
+    NODE_OPTIONS: '--require=' + path.resolve('tests/fixtures/quick-chat-windows-observer.cjs'),
+    HOME: root,
+    USERPROFILE: root,
+    APPDATA: path.join(root, 'appdata'),
+    LOCALAPPDATA: path.join(root, 'local'),
+    TEMP: temporary,
+    TMP: temporary,
+    PATH: browserAbsent ? '' : process.env.PATH,
+    HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '127.0.0.1,localhost',
+    OPENAI_API_KEY: 'fixture-917', ANTHROPIC_API_KEY: 'fixture-917',
+  })
+  const health = async () => {
+    try {
+      const response = await fetch('http://127.0.0.1:23401/healthz', { signal: AbortSignal.timeout(1000) })
+      return response.ok
+    } catch { return false }
+  }
+  const trayReady = () => {
+    try {
+      const state = JSON.parse(fs.readFileSync(path.join(data, '.menu-bar-status.json'), 'utf8'))
+      return state.companionStatus === 'running' && state.wsConnected === true
+    } catch { return false }
+  }
+  const stopTray = async () => {
+    if (tray && tray.exitCode === null && tray.signalCode === null) {
+      try { await driver('quit') } catch { /* retain original failure */ }
+      const result = await Promise.race([
+        exit(tray),
+        new Promise<null>(resolve => setTimeout(() => resolve(null), 30_000)),
+      ])
+      if (result === null) {
+        tray.kill()
+        await exit(tray).catch(() => {})
+      }
+    }
+    await execFileAsync(process.execPath, ['dist/index.js', 'daemon', 'stop'], { cwd: path.resolve('.'), env: env(fallback), timeout: 20_000 }).catch(() => {})
+  }
+
+  t.after(async () => {
+    if (cdp) {
+      try { await cdp.call('Browser.close').catch(() => {}) } catch { /* retain the original result */ }
+      cdp.close()
+    }
+    try { await stopTray() } catch { /* best effort */ }
+    await waitFor(() => browserProcessIds.every(id => {
+      try { process.kill(id, 0); return false }
+      catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' }
+    }))
+    if (!completed && fs.existsSync(trayLog)) console.error(fs.readFileSync(trayLog, 'utf8').slice(-8000))
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  try {
+    fs.mkdirSync(data)
+    fs.mkdirSync(temporary)
+    process.env.CMSPARK_DATA_DIR = data
+    process.env.CMSPARK_SKIP_LOGIN_ENV = '1'
+    const config = await import('../src/config')
+    const current = config.getConfig()
+    config.saveConfig({
+      ...current,
+      llm: { ...current.llm, base_url: 'http://127.0.0.1:9/v1', api_key: 'fixture-917', model_name: 'fixture-917' },
+      vision: { ...current.vision!, enabled: false },
+      mcp: { ...current.mcp, enabled: false, servers: {} },
+    }, { llmKey: true })
+    assert.equal(current.port, 23401)
+    assert.equal(await health(), false, 'an existing Companion occupies the acceptance endpoint')
+
+    stage = 'TRAY_AND_COMPANION'
+    fs.writeFileSync(trace, '[]')
+    tray = spawn(process.execPath, ['dist/index.js', 'tray'], { cwd: path.resolve('.'), env: env(false), stdio: ['ignore', 'pipe', 'pipe'] })
+    tray.stdout!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
+    tray.stderr!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
+    await Promise.race([
+      waitFor(health),
+      exit(tray).then(result => { throw new Error('tray exited before Companion became ready: ' + JSON.stringify(result)) }),
+    ])
+    const threadsBefore = fs.existsSync(path.join(data, 'threads')) ? fs.readdirSync(path.join(data, 'threads')).sort() : []
+
+    stage = 'REAL_TRAY_MENU'
+    await waitFor(trayReady)
+    const menu = await driver('open')
+    console.log('TRAY_MENU_917', gesture, JSON.stringify(menu))
+    assert.equal(menu.menuItem, '快速对话')
+    assert.equal(menu.gesture, gesture)
+    const rect = menu.iconRect.split(',').map(Number)
+    const x = Math.trunc((rect[0] + rect[2]) / 2)
+    const y = Math.trunc((rect[1] + rect[3]) / 2)
+    const mouse = menu.events.filter((event: any) => event.kind === 'mouse' && event.x === x && event.y === y)
+    assert.deepEqual(mouse.map((event: any) => event.flag), gesture === 'left' ? [0x02, 0x04] : [0x08, 0x10])
+    assert.equal(menu.menuCandidates.some((candidate: any) => candidate.owned && candidate.items[0] === '快速对话'), true)
+    const launches = () => JSON.parse(fs.readFileSync(trace, 'utf8')) as any[]
+    await waitFor(() => launches().length === 1)
+    assert.equal(launches()[0].kind, 'app-window')
+    assert.equal(launches()[0].args.includes('--app=http://127.0.0.1:23403/'), true)
+    assert.equal(launches()[0].args.includes('--user-data-dir=' + profile), true)
+    assert.equal(launches()[0].args.some((value: string) => value.includes('token=')), false)
+    await waitFor(() => trayOutput.includes('[systray2] Mapped action: summoner'))
+
+    stage = 'COMPACT_WINDOW_AND_FOCUS'
+    console.log('BROWSER_LAUNCH', JSON.stringify(launches()[0]))
+    const portFile = path.join(profile, 'DevToolsActivePort')
+    const parts = await waitFor(() => {
+      try {
+        const lines = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/)
+        return lines.length === 2 && /^\d+$/.test(lines[0]) && lines[1].startsWith('/devtools/browser/') ? lines : false
+      } catch { return false }
+    })
+    cdp = await connect('ws://127.0.0.1:' + parts[0] + parts[1])
+    const target = await waitFor(async () => {
+      const rows = (await cdp!.call('Target.getTargets')).targetInfos as any[]
+      return rows.find(row => row.type === 'page' && row.url === 'http://127.0.0.1:23403/')
+    }).catch(async error => {
+      const rows = (await cdp!.call('Target.getTargets')).targetInfos as any[]
+      console.error('BROWSER_TARGETS', JSON.stringify(rows.map(row => ({ type: row.type, url: row.url, title: row.title }))))
+      throw error
+    })
+    const session = await cdp.attach(target.targetId)
+    await cdp.call('Runtime.enable', {}, session)
+    await waitFor(() => cdp!.evaluate(session, `document.readyState === 'complete' && document.hasFocus() && document.activeElement?.id === 'text'`))
+    const processInfo = await cdp.call('SystemInfo.getProcessInfo')
+    browserProcessIds.push(...processInfo.processInfo.map((entry: any) => entry.id))
+    const windowInfo = await cdp.call('Browser.getWindowForTarget', { targetId: target.targetId })
+    console.log('BROWSER_PROCESS_INFO', JSON.stringify(processInfo))
+    console.log('BROWSER_WINDOW_INFO', JSON.stringify(windowInfo))
+    const browserProcess = processInfo.processInfo.find((entry: any) => entry.type === 'browser' && Number.isInteger(entry.id) && entry.id > 0)
+    assert.ok(browserProcess, 'the actual browser process must be identifiable')
+    browserOwnerPid = browserProcess.id
+    const compact = await driver('measure')
+    console.log('NATIVE_WINDOW_917 compact', JSON.stringify(compact))
+    const compactSize = await cdp.evaluate(session, `[window.outerWidth, window.outerHeight, window.devicePixelRatio]`)
+    assert.deepEqual(compactSize.slice(0, 2), [520, 620])
+    assert.equal(compact.visible, true)
+    assert.equal(Math.round(compact.width / compactSize[2]), 520)
+    assert.equal(Math.round(compact.height / compactSize[2]), 620)
+    assert.equal(compact.foreground, true)
+
+    const click = async (id: string) => {
+      const center = await cdp!.evaluate(session, `(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`)
+      await cdp!.call('Input.dispatchMouseEvent', { type: 'mousePressed', x: center[0], y: center[1], button: 'left', clickCount: 1 }, session)
+      await cdp!.call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: center[0], y: center[1], button: 'left', clickCount: 1 }, session)
+    }
+    const draft = '917 fictitious draft Δ — keep while resizing'
+    await cdp.call('Input.insertText', { text: draft }, session)
+    assert.equal(await cdp.evaluate(session, `document.getElementById('text').value`), draft)
+    assert.deepEqual(fs.readdirSync(path.join(data, 'threads')).sort(), threadsBefore, 'a draft must not create a conversation')
+
+    stage = 'EXPAND_AND_KEYBOARD_FOCUS'
+    const available = await cdp.evaluate(session, '[screen.availWidth, screen.availHeight]')
+    const expandedSize = [Math.min(1040, available[0]), Math.min(760, available[1])]
+    await click('windowMode')
+    await waitFor(() => cdp!.evaluate(session, `window.outerWidth === ${expandedSize[0]} && window.outerHeight === ${expandedSize[1]} && document.getElementById('hud').classList.contains('history') && document.getElementById('sizeLabel').textContent === '收起'`))
+    const expanded = await driver('measure')
+    console.log('NATIVE_WINDOW_917 expanded', JSON.stringify(expanded))
+    assert.equal(expanded.visible, true)
+    assert.equal(Math.round(expanded.width / compactSize[2]), expandedSize[0])
+    assert.equal(Math.round(expanded.height / compactSize[2]), expandedSize[1])
+    assert.equal(await cdp.evaluate(session, `document.getElementById('secHead').textContent`), '历史会话')
+    assert.equal(await cdp.evaluate(session, `document.getElementById('text').value`), draft)
+    assert.equal(await cdp.evaluate(session, `document.activeElement?.id`), 'windowMode')
+    await click('moreActions')
+    await waitFor(() => cdp!.evaluate(session, `document.activeElement?.id === 'meetingStart' && document.getElementById('moreActions').getAttribute('aria-expanded') === 'true'`))
+    await cdp.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, session)
+    await cdp.call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, session)
+    await waitFor(() => cdp!.evaluate(session, `document.activeElement?.id === 'moreActions' && document.getElementById('moreActions').getAttribute('aria-expanded') === 'false'`))
+    assert.equal(await cdp.evaluate(session, `document.getElementById('text').value`), draft)
+    assert.deepEqual(fs.readdirSync(path.join(data, 'threads')).sort(), threadsBefore, 'focus and resize must not send a draft')
+
+    const menuOwner = menu.events.find((event: any) => event.kind === 'menu-click')?.pid
+    assert.ok(menuOwner > 0)
+    const witness = await execFileAsync(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+      '-File', path.resolve('tests/fixtures/owned-foreground-witness-917.ps1'), String(menuOwner), String(browserOwnerPid), String(expanded.hwnd)],
+      { windowsHide: true, timeout: 15000 })
+    console.log('OWNED_OTHER_FOREGROUND_917', witness.stdout.trim())
+    await cdp.call('Browser.close')
+    await stopTray()
+    tray = undefined
+
+    stage = 'CONTROLLED_SYSTEM_BROWSER_FALLBACK'
+    fallback = true
+    fs.writeFileSync(trace, '[]')
+    fs.writeFileSync(trayLog, '')
+    trayOutput = ''
+    tray = spawn(process.execPath, ['dist/index.js', 'tray'], { cwd: path.resolve('.'), env: env(true), stdio: ['ignore', 'pipe', 'pipe'] })
+    tray.stdout!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
+    tray.stderr!.on('data', chunk => { trayOutput = (trayOutput + chunk).slice(-16000); fs.appendFileSync(trayLog, chunk) })
+    await Promise.race([
+      waitFor(health),
+      exit(tray).then(result => { throw new Error('fallback tray exited before Companion became ready: ' + JSON.stringify(result)) }),
+    ])
+    await waitFor(trayReady)
+    console.log('TRAY_MENU_917', gesture, 'fallback', JSON.stringify(await driver('open')))
+    await waitFor(() => launches().length === 1)
+    assert.deepEqual(launches()[0], {
+      kind: 'browser-tab', executable: 'rundll32.exe',
+      args: ['url.dll,FileProtocolHandler', 'http://127.0.0.1:23403/'],
+    })
+    const tab = await driver('measure', false)
+    assert.match(tab.title, /^CMspark 快速对话(?: -|$)/)
+    assert.equal(tab.address, 'http://127.0.0.1:23403/')
+    await driver('close', false)
+    await stopTray()
+    tray = undefined
+
+    completed = true
+    console.log('QUICK_CHAT_WINDOWS_917 ' + JSON.stringify({
+      menu: menu.menuItem,
+      compact: { width: compact.width, height: compact.height, focus: 'text', draft: true },
+      expanded: { width: expanded.width, height: expanded.height, focus: 'windowMode', draft: true, secondaryEscapeFocus: 'moreActions' },
+      fallback: { dispatch: 'rundll32', title: tab.title, address: tab.address, foreground: tab.foreground },
+      sent: 0,
+    }))
+  } catch (error) {
+    await driver('screenshot').catch(snapshotError => console.error('SCREENSHOT_FAILURE', snapshotError))
+    console.error('ACCEPTANCE_FAILURE', stage, error)
+    console.error('TRAY_TAIL', trayOutput.slice(-6000))
+    throw new Error(`${stage}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+})

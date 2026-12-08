@@ -288,20 +288,20 @@ export class SysTray2Adapter implements UnifiedTray {
 
   private quickChatForegroundHandoff(instance: { process?: ChildProcess }): TrayMenuAction["onQuickChatWindowSpawned"] {
     const tray = instance.process
-    const trayPid = tray?.pid; console.log("FG_SOURCE", trayPid, this.systray === instance, Date.now())
+    const trayPid = tray?.pid
     if (!tray || !trayPid || this.systray !== instance) return
     // On Windows Node 22's uv_uptime reads GetTickCount64, the clock used by GetLastInputInfo.
     const selectionTick = Math.round(os.uptime() * 1000)
     let used = false
     return (browserPid, executable) => {
-      console.log("FG_SPAWN", browserPid, executable, this.systray === instance, tray.exitCode, tray.signalCode, selectionTick, Date.now()); if (used || this.systray !== instance || tray.exitCode !== null || tray.signalCode !== null) return
+      if (used || this.systray !== instance || tray.exitCode !== null || tray.signalCode !== null) return
       used = true
       const unavailable = () => console.warn("[systray2] Quick-chat foreground handoff unavailable")
       try {
         execFile(resolvePowerShellExe(), [
           "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", resolveWinScript("quick-chat-foreground.ps1"),
           String(trayPid), String(browserPid), executable, String(selectionTick), String(Date.now()),
-        ], { windowsHide: true, timeout: 10_000 }, (error, stdout, stderr) => { console.log("FG_RECEIPT", Date.now(), String(stdout).slice(-1600), String(stderr).slice(-500), error?.code); if (error) unavailable() })
+        ], { windowsHide: true, timeout: 10_000 }, error => { if (error) unavailable() })
       } catch {
         unavailable()
       }
