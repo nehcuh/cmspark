@@ -59,7 +59,7 @@ def tone(samples, rate, frequency):
     )
 
 
-def read_export_tail(viewer, mp4):
+def read_export_tail(viewer, mp4, *, native_tab=False):
     return viewer.evaluate("""async ({encoded, fps}) => {
       const bytes = Uint8Array.from(atob(encoded), s => s.charCodeAt(0));
       const audio = new AudioContext();
@@ -73,9 +73,9 @@ def read_export_tail(viewer, mp4):
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = 16;
       const ctx = canvas.getContext('2d');
-      function pixel() {
+      function pixel(source) {
         ctx.clearRect(0, 0, 16, 16);
-        ctx.drawImage(video, 0, 0, 16, 16);
+        ctx.drawImage(source, 0, 0, 16, 16);
         return Array.from(ctx.getImageData(6, 6, 1, 1).data);
       }
       const presented = () => new Promise(resolve =>
@@ -84,21 +84,29 @@ def read_export_tail(viewer, mp4):
         const first = presented();
         video.src = url;
         await first;
-        const opening = pixel();
+        const opening = pixel(video);
         // The opening frame has been presented. The next callback belongs to the paused seek.
         const frame = presented();
         const seeked = new Promise(resolve => video.addEventListener('seeked', resolve, {once: true}));
         const target = video.duration - .25;
         video.currentTime = target;
         const [mediaTime] = await Promise.all([frame, seeked]);
-        // Compare at microsecond precision so an exact limit survives subtraction in seconds.
-        // Allow one dropped fixture frame and 1 ms for container timestamp rounding.
-        const ageUs = Math.round((target - mediaTime) * 1_000_000);
-        const maxAgeUs = 2 * 1_000_000 / fps + 1000;
-        if (!(ageUs >= -1000 && ageUs <= maxAgeUs)) {
-          throw Error(`Export tail frame outside seek window: target=${target}, mediaTime=${mediaTime}, fps=${fps}`);
-        }
-        return {duration: video.duration, audio: samples.duration, level, opening, target, mediaTime, pixel: pixel()};
+        const sample = new VideoFrame(video);
+        try {
+          const durationUs = sample.duration;
+          if (!(durationUs > 0) || sample.timestamp !== Math.round(mediaTime * 1_000_000)) {
+            throw Error("Cannot identify the presented frame and its duration");
+          }
+          // Chrome encodes a real tab at a variable cadence. Allow 1 ms of timestamp rounding
+          // around the actual frame interval. The canvas also allows at most one dropped tick.
+          const ageUs = Math.round(target * 1_000_000) - sample.timestamp;
+          const maxAgeUs = fps === null ? durationUs : Math.min(durationUs, 2_000_000 / fps);
+          if (!(ageUs >= -1000 && ageUs <= maxAgeUs + 1000)) {
+            throw Error(`Export tail frame outside seek window: target=${target}, mediaTime=${mediaTime}, durationUs=${durationUs}, fps=${fps}`);
+          }
+          return {duration: video.duration, audio: samples.duration, level, opening, target,
+            mediaTime, frameDurationUs: durationUs, pixel: pixel(sample)};
+        } finally { sample.close() }
       }
       let timer;
       try {
@@ -114,7 +122,7 @@ def read_export_tail(viewer, mp4):
         video.load();
         URL.revokeObjectURL(url);
       }
-    }""", {"encoded": base64.b64encode(mp4).decode(), "fps": FIXTURE_FPS})
+    }""", {"encoded": base64.b64encode(mp4).decode(), "fps": None if native_tab else FIXTURE_FPS})
 
 
 def main():
@@ -166,7 +174,7 @@ def main():
                     ),
                 )
                 source.goto(base + "/fixture-source")
-                # Keep the real tab producing frames at the same cadence as the canvas fixture.
+                # Give the captured tab visible changes. Chrome chooses its encoded frame cadence.
                 source.evaluate("""async ()=>{
                   document.body.animate([{textIndent:'0px'}, {textIndent:'100px'}], {
                     duration:1000, iterations:Infinity, easing:`steps(${window.testFrameRate})`
@@ -308,21 +316,25 @@ def main():
                     # Decode the exported audio and sample the frame presented at the tail seek.
                     viewer = browser.new_page()
                     try:
-                        tail = read_export_tail(viewer, mp4)
+                        tail = read_export_tail(viewer, mp4, native_tab=native_tab)
                         assert abs(tail["duration"] - playback_seconds["video"]) < .5 and abs(tail["audio"] - tail["duration"]) < .5, tail
                         assert tail["level"] > .01 and tail["pixel"][1] > max(tail["pixel"][0], tail["pixel"][2]) + 25, tail
                         if not native_tab:
                             red, green, blue, _ = tail["opening"]
                             assert red > max(green, blue) + 25, tail
-                        if not native_tab and not monitor:
+                        if not monitor:
                             fixtures = ROOT / "tests/fixtures"
-                            # The frame at 2.627 s covers the 2.708 s target, exactly 81 ms later.
-                            boundary = read_export_tail(viewer, (fixtures / "mini-meeting-tail-at-limit.mp4").read_bytes())
-                            assert round((boundary["target"] - boundary["mediaTime"]) * 1_000_000) == 81_000, boundary
+                            # Fixed-rate boundary and a longer, valid variable-rate presentation.
+                            if native_tab:
+                                clip, age_us = "mini-meeting-tab-held-frame.mp4", 151_003
+                            else:
+                                clip, age_us = "mini-meeting-tail-at-limit.mp4", 81_000
+                            boundary = read_export_tail(viewer, (fixtures / clip).read_bytes(), native_tab=native_tab)
+                            assert round((boundary["target"] - boundary["mediaTime"]) * 1_000_000) == age_us, boundary
                             # The last green frame is at 1.48 s, while audio continues to 3 s.
                             short_video = fixtures / "mini-meeting-short-video.mp4"
                             with TestCase().assertRaisesRegex(PlaywrightError, "Export tail frame outside seek window"):
-                                read_export_tail(viewer, short_video.read_bytes())
+                                read_export_tail(viewer, short_video.read_bytes(), native_tab=native_tab)
                     finally:
                         viewer.close()
             # Native Mini saves an existing MP4 through NSSavePanel. Exercise its web bridge contract.
