@@ -516,13 +516,26 @@ function Quick-Window {
     })
     if ($address.Count -ne 1) { return $null }
   }
-  return [pscustomobject]@{
+  $handle = [IntPtr]$window.Current.NativeWindowHandle
+  $foregroundRow = [QuickChat917Native]::WindowCensus($null) | Where-Object { $_.Handle -eq $script:foreground } | Select-Object -First 1
+  $foregroundWindow = if ($foregroundRow) {
+    [pscustomobject]@{ hwnd = $foregroundRow.Handle.ToInt64(); pid = $foregroundRow.ProcessId; title = $foregroundRow.Text; className = $foregroundRow.ClassName; visible = $foregroundRow.Visible }
+  } else {
+    [pscustomobject]@{ hwnd = $script:foreground.ToInt64(); pid = 0; title = ''; className = ''; visible = $false }
+  }
+  $result = [pscustomobject]@{
     title = $window.Current.Name
-    foreground = $script:foreground -eq [IntPtr]$window.Current.NativeWindowHandle
+    hwnd = $handle.ToInt64()
+    pid = $window.Current.ProcessId
+    visible = [QuickChat917Native]::IsWindowVisible($handle)
+    foreground = $script:foreground -eq $handle
+    foregroundWindow = $foregroundWindow
     width = [Math]::Round($bounds.Width)
     height = [Math]::Round($bounds.Height)
     address = if ($address.Count -eq 1) { $address[0] } else { '' }
   }
+  Record-Event 'browser-window-measure' @{ result = $result }
+  return $result
 }
 
 try {
