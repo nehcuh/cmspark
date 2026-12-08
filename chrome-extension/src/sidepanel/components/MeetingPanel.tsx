@@ -2218,11 +2218,19 @@ export function MeetingPanel(props: {
 
     <MeetingPrivacyGate
       acked={ack}
-      retention={preRecordRetentionNotice(props.purpose, desktopInput)}
       onAck={acceptAck}
       detailsOpen={!props.purpose}
       buttonStyle={{ ...btnStyle(true), marginTop: 8, padding: "4px 10px", fontSize: 12 }}
-    />
+    >
+      <ul style={{ margin: 0, paddingLeft: 18 }}>
+        <li>会创建本地会话产物（转写 ± 可选音频）。</li>
+        <li>{preRecordRetentionNotice(props.purpose, desktopInput)}</li>
+        <li>生成纪要将把转写文本发给你已配置的 LLM。</li>
+        <li>默认设置下，会议录音在本机转写；不会自动开始录音。选用外部转写时，每次录制或导入前都需确认模型与音频接收地址。</li>
+        <li>多方录音法律合规由你负责。</li>
+      </ul>
+      <p>桌面录制的视频及所选声音保存在本机会议目录。打开这场会议的「会议回放」即可播放，删除会议时会一并清除。</p>
+    </MeetingPrivacyGate>
 
   </>
 
@@ -2281,16 +2289,16 @@ export function MeetingPanel(props: {
         onSelect={id => { void openListedMeeting(id) }} onDeleted={id => { if (meetingIdRef.current === id) forgetOpenMeeting() }} />}
       <section ref={assistantRoot} aria-label="会议资料与实时整理" />
       {hasCaptureControls && <div className="meeting-capture-actions" data-recording={capturing}>
-        {!capturing && <MeetingCaptureNotices
-          outbound={meetingOutboundNotice(liveTarget)}
-          retention={preRecordRetentionNotice(props.purpose, desktopInput)}
-          startDisabled={busy || !!startBlocker}
-          startLabel={desktopInput ? "准备桌面会议录制" : props.purpose === "transcribe" ? "开始转写" : "开始录制"}
-          startTitle={startBlocker || undefined}
-          startStyle={btnStyle(true)}
-          blocker={startBlocker}
-          onStart={() => void startLiveCapture()}
-        />}
+        {!capturing && MeetingCaptureNotices({
+          outbound: meetingOutboundNotice(liveTarget),
+          retention: preRecordRetentionNotice(props.purpose, desktopInput),
+          startDisabled: busy || !!startBlocker,
+          startLabel: desktopInput ? "准备桌面会议录制" : props.purpose === "transcribe" ? "开始转写" : "开始录制",
+          startTitle: startBlocker || undefined,
+          startStyle: btnStyle(true),
+          blocker: startBlocker,
+          onStart: () => void startLiveCapture(),
+        })}
         {capturing && <strong className="meeting-recording-status">
           <i aria-hidden="true" /><span role="status">{capturePhase === "starting" ? "准备采集" : capturePhase === "stopping" ? "正在结束" : "正在录制"}</span>
           <time>{formatElapsed(elapsedMs)}</time>

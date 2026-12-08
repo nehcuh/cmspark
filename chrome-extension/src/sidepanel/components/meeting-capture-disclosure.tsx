@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react"
+import type { CSSProperties, ReactNode } from "react"
 import { tokens } from "../ui/tokens"
 
 const noticeStyle: CSSProperties = {
@@ -12,24 +12,17 @@ const noticeStyle: CSSProperties = {
 /** Privacy acknowledgement, then the lines that must stay visible once recording can start. */
 export function MeetingPrivacyGate(props: {
   acked: boolean
-  retention: string
   onAck: () => void
   buttonStyle: CSSProperties
   detailsOpen?: boolean
+  children: ReactNode
 }) {
   if (props.acked) return null
   return (
     <div style={{ border: `1px solid ${tokens.border}`, borderRadius: 8, padding: 10, fontSize: 11, lineHeight: 1.45, color: tokens.textSecondary }}>
       <details open={props.detailsOpen || undefined}>
         <summary>会议隐私说明 · 转写保存在本机，生成纪要时向所选模型发送文字</summary>
-        <ul style={{ margin: 0, paddingLeft: 18 }}>
-          <li>会创建本地会话产物（转写 ± 可选音频）。</li>
-          <li>{props.retention}</li>
-          <li>生成纪要将把转写文本发给你已配置的 LLM。</li>
-          <li>默认设置下，会议录音在本机转写；不会自动开始录音。选用外部转写时，每次录制或导入前都需确认模型与音频接收地址。</li>
-          <li>多方录音法律合规由你负责。</li>
-        </ul>
-        <p>桌面录制的视频及所选声音保存在本机会议目录。打开这场会议的「会议回放」即可播放，删除会议时会一并清除。</p>
+        {props.children}
       </details>
       <button type="button" onClick={props.onAck} style={props.buttonStyle}>我已了解</button>
     </div>

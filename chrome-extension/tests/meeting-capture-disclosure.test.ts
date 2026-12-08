@@ -62,7 +62,7 @@ test("after 我已了解 the playback sentence stays and 开始录制 can be cli
   const retention = preRecordRetentionNotice("meeting", false)
   let acked = false
   let started = 0
-  const gate = () => MeetingPrivacyGate({ acked, retention, onAck: () => { acked = true }, buttonStyle: {} })
+  const gate = () => MeetingPrivacyGate({ acked, onAck: () => { acked = true }, buttonStyle: {}, children: retention })
   const before = renderToStaticMarkup(notices(acked, retention, () => { started += 1 }))
   assert.match(before, /可回放的录音/)
   assert.match(before, /识别用的临时音频不保留/)
@@ -93,7 +93,7 @@ test("opening an already acknowledged meeting still shows the real retention lin
     assert.match(html, expected)
     assert.match(html, /临时音频/)
     assert.ok(!html.includes("disabled"))
-    assert.equal(renderToStaticMarkup(MeetingPrivacyGate({ acked: true, retention, onAck: () => {}, buttonStyle: {} })), "")
+    assert.equal(renderToStaticMarkup(MeetingPrivacyGate({ acked: true, onAck: () => {}, buttonStyle: {}, children: retention })), "")
   }
 })
 
