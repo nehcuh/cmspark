@@ -22,6 +22,7 @@ import {
   operationsQuery,
   operationErrorCodeLabel,
   operationErrorTextLabel,
+  operationResultLabel,
   operationEvidenceLines,
   outcomeLabel,
   readBanner,
@@ -146,13 +147,18 @@ test("查询参数：只有「当前线程」才带 thread_id，止界取整分�
   assert.equal(eventsQuery({ ...DEFAULT_HISTORY_FILTERS, minAttempts: 3 }, "t1").min_attempts, 3)
 })
 
-test("事件链：先按 tool_call_id，再按执行+工具；旧行不猜归属", () => {
-  const events = [failureEvent()]
-  assert.equal(eventForOperation(events, operation({ tool_call_id: "call-1" }))?.event_id, "e1")
-  assert.equal(eventForOperation(events, operation({ tool_call_id: null, execution_id: "x1" }))?.event_id, "e1")
+test("事件链：按操作主键归属；无调用号的旧行不猜归属", () => {
+  const events = [failureEvent()] // 尝试 operation_id 1 / call-1
+  assert.equal(eventForOperation(events, operation({ id: 1, tool_call_id: "call-1" }))?.event_id, "e1")
+  // #944：没有 tool_call_id 就没有直接证据，不得按 thread+execution+tool 回退关联；
+  // 即使主键命中也不关联——缺失或不明旧数据保持 fail-closed。
+  assert.equal(eventForOperation(events, operation({ id: 1, tool_call_id: null, execution_id: "x1" })), null)
   assert.equal(eventForOperation(events, operation({ tool_call_id: null, execution_id: null })), null)
-  assert.equal(eventForOperation(events, operation({ tool_call_id: "call-9" })), null)
-  assert.equal(eventForOperation([failureEvent({ execution_id: "other" })], operation({ tool_call_id: null, execution_id: "x1" })), null)
+  // 主键不同、调用号也不在事件里：不关联。
+  assert.equal(eventForOperation(events, operation({ id: 9, tool_call_id: "call-9" })), null)
+  assert.equal(eventForOperation([failureEvent({ execution_id: "other" })], operation({ id: 9, tool_call_id: null, execution_id: "x1" })), null)
+  // 尝试带可比对主键却不等于本行主键：不属于它，不按调用号回退。
+  assert.equal(eventForOperation(events, operation({ id: 9, tool_call_id: "call-1" })), null)
 })
 
 test("旧数据与归属：缺关联列必须标出来", () => {
@@ -371,4 +377,106 @@ test("失败事件与操作列表共用「工具名筛选」：混合工具、�
   assert.deepEqual(filterEvents(events, { ...DEFAULT_HISTORY_FILTERS, tool: "no-such-tool" }), [])
   assert.equal(filterEvents(events, DEFAULT_HISTORY_FILTERS).length, 2, "清空筛选恢复全部事件")
   assert.equal(filterEvents(events, { ...DEFAULT_HISTORY_FILTERS, tool: "   " }).length, 2)
+})
+
+test("原始首个反例：成功行不得关联到只含失败调用的事件", () => {
+  // 真实父线程形状：同一 thread + execution + tool，一条成功与一条失败是两个不同调用。
+  const event = failureEvent({
+    event_id: "1cbc8e4961193119",
+    tool_name: "collect_handback",
+    execution_id: "bc8af5b0-0602-4a06-a379-b7e5fb36b33e",
+    attempt_count: 1,
+    attempts: [{ ...failureEvent().attempts[0], operation_id: 9, tool_call_id: "fleet-handback-dd62d6b8" }],
+  })
+  const success = operation({
+    id: 8, success: 1, tool_name: "collect_handback",
+    tool_call_id: "fleet-handback-8740c5c9", execution_id: "bc8af5b0-0602-4a06-a379-b7e5fb36b33e",
+  })
+  const failure = operation({
+    id: 9, success: 0, tool_name: "collect_handback",
+    tool_call_id: "fleet-handback-dd62d6b8", execution_id: "bc8af5b0-0602-4a06-a379-b7e5fb36b33e",
+  })
+  assert.equal(eventForOperation([event], success), null, "成功行不属于任何失败组")
+  assert.equal(eventForOperation([event], failure)?.event_id, "1cbc8e4961193119")
+  // 按行展开的交互回归：成功行的「结果」永远是成功，即使传入事件也不借用它的结果。
+  assert.equal(operationResultLabel(success, null), "成功")
+  assert.equal(operationResultLabel(success, event), "成功")
+  assert.equal(operationResultLabel(failure, event), outcomeLabel(event.outcome))
+  assert.equal(operationResultLabel(failure, null), "失败")
+})
+
+test("成功中断连续失败、多个相邻同上下文失败组与缺调用号的旧行", () => {
+  const base = failureEvent()
+  const confirmationGroup = failureEvent({
+    event_id: "e-confirm", stage: "confirmation", outcome: "denied",
+    attempts: [{ ...base.attempts[0], operation_id: 11, tool_call_id: "call-confirm-1", stage: "confirmation", outcome: "denied" }],
+  })
+  const executionGroup = failureEvent({
+    event_id: "e-exec", stage: "execution", outcome: "failed",
+    attempts: [{ ...base.attempts[0], operation_id: 12, tool_call_id: "call-exec-1", stage: "execution", outcome: "failed" }],
+  })
+  const groups = [confirmationGroup, executionGroup]
+
+  // 成功行（会关闭连续失败）不关联到任何一组。
+  assert.equal(eventForOperation(groups, operation({ id: 12, success: 1, tool_call_id: "call-exec-1" })), null)
+
+  // 多个相邻同上下文失败组：按自己的主键落到正确的一组，不落第一组。
+  assert.equal(eventForOperation(groups, operation({ id: 12, tool_call_id: "call-exec-1" }))?.event_id, "e-exec")
+  assert.equal(eventForOperation(groups, operation({ id: 11, tool_call_id: "call-confirm-1" }))?.event_id, "e-confirm")
+
+  // 调用号不在任何事件里（被阈值或筛选排除）不得回退关联。
+  assert.equal(eventForOperation(groups, operation({ id: 13, tool_call_id: "call-not-in-event" })), null)
+
+  // 旧记录缺调用号：没有直接证据，不关联。
+  assert.equal(eventForOperation(groups, operation({ id: 14, tool_call_id: null, execution_id: "x1" })), null)
+  assert.equal(eventForOperation(groups, operation({ id: 15, tool_call_id: null, execution_id: null })), null)
+})
+
+test("真实反例：同线程跨执行复用同一调用号时按操作主键归属", () => {
+  const base = failureEvent()
+  const superseded = failureEvent({
+    event_id: "7dcb7060f2cbb46f",
+    execution_id: "286d7dbb-d056-4ec9-94df-8e0ca7564025",
+    terminal_source: "execution_superseded",
+    attempt_count: 1,
+    attempts: [{ ...base.attempts[0], operation_id: 1, tool_call_id: "call-reuse-same", tab_id: "35500163" }],
+  })
+  const current = failureEvent({
+    event_id: "3c01c44f1661d126",
+    execution_id: "0a9b806b-52b1-4082-8d03-22df44caf434",
+    terminal_source: "current_execution",
+    attempt_count: 1,
+    attempts: [{ ...base.attempts[0], operation_id: 2, tool_call_id: "call-reuse-same", tab_id: "35500164" }],
+  })
+  // 面板实际顺序：较新的事件在前；两行都叫 call-reuse-same。
+  const events = [current, superseded]
+  const first = operation({ id: 1, tool_call_id: "call-reuse-same", execution_id: "286d7dbb-d056-4ec9-94df-8e0ca7564025", tab_id: "35500163" })
+  const second = operation({ id: 2, tool_call_id: "call-reuse-same", execution_id: "0a9b806b-52b1-4082-8d03-22df44caf434", tab_id: "35500164" })
+  assert.equal(eventForOperation(events, first)?.event_id, "7dcb7060f2cbb46f", "第一条执行归到它自己的事件")
+  assert.equal(eventForOperation(events, second)?.event_id, "3c01c44f1661d126", "第二条执行归到它自己的事件")
+  // 两次都不能借用对方的终态来源。
+  assert.equal(eventForOperation(events, first)?.terminal_source, "execution_superseded")
+  assert.equal(eventForOperation(events, second)?.terminal_source, "current_execution")
+})
+
+test("旧事件尝试没有可比对主键（后端写 0）：调用号唯一才关联，重复则不猜", () => {
+  const base = failureEvent()
+  const legacyAttempt = (callId: string) => ({ ...base.attempts[0], operation_id: 0, tool_call_id: callId })
+
+  // 唯一出现 → 关联，旧数据仍可用。
+  const single = failureEvent({ event_id: "e-legacy", attempts: [legacyAttempt("call-legacy-1")] })
+  assert.equal(eventForOperation([single], operation({ id: 7, tool_call_id: "call-legacy-1" }))?.event_id, "e-legacy")
+
+  // 同一调用号在两个无主键尝试里出现 → 无法分辨，不关联。
+  const dupA = failureEvent({ event_id: "e-a", attempts: [legacyAttempt("call-dup")] })
+  const dupB = failureEvent({ event_id: "e-b", attempts: [legacyAttempt("call-dup")] })
+  assert.equal(eventForOperation([dupA, dupB], operation({ id: 8, tool_call_id: "call-dup" })), null)
+
+  // 主键在多个事件里重复出现（异常数据）→ 不猜。
+  const pkA = failureEvent({ event_id: "e-pk-a", attempts: [{ ...base.attempts[0], operation_id: 5, tool_call_id: "call-5" }] })
+  const pkB = failureEvent({ event_id: "e-pk-b", attempts: [{ ...base.attempts[0], operation_id: 5, tool_call_id: "call-5" }] })
+  assert.equal(eventForOperation([pkA, pkB], operation({ id: 5, tool_call_id: "call-5" })), null)
+
+  // 主键命中但本行没有调用号：缺失或不明旧数据保持不关联。
+  assert.equal(eventForOperation([pkA], operation({ id: 5, tool_call_id: null })), null)
 })
