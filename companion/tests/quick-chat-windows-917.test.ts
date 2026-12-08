@@ -113,19 +113,24 @@ function appBrowserExitWaiter(ids: number[], probe: (id: number, signal: 0) => b
 
 test('app cleanup retires each observed exit even if another app child is still alive and Windows reuses the PID', async () => {
   const calls: number[][] = []
-  let firstPass = true
+  const live = new Set([11])
+  let accessDenied = true
   const waitForExit = appBrowserExitWaiter([11, 22, 33], (id, signal) => {
     calls.push([id, signal])
-    if (firstPass && id === 11) return true
-    if (firstPass && id === 33) throw Object.assign(new Error(), { code: 'EPERM' })
-    if (!firstPass && id === 22) return true // another process now has the retired PID
+    if (live.has(id)) return true
+    if (accessDenied && id === 33) throw Object.assign(new Error(), { code: 'EPERM' })
     throw Object.assign(new Error(), { code: 'ESRCH' })
   })
   const result = waitForExit()
-  firstPass = false
+  assert.deepEqual(calls, [[11, 0], [22, 0], [33, 0]])
+  live.delete(11)
+  live.add(22) // an unrelated process acquires the retired app PID
+  accessDenied = false
   await result
   assert.equal(waitForExit(), result, 'the after hook must reuse the original completion')
-  assert.deepEqual(calls, [[11, 0], [22, 0], [33, 0], [11, 0], [33, 0]])
+  const laterCalls = calls.slice(3)
+  assert.ok(laterCalls.every(([id]) => id !== 22), 'the reused PID must never be probed again')
+  assert.deepEqual(laterCalls, [[11, 0], [33, 0]])
 })
 
 test('an unconfirmed app exit fails at the original deadline and cleanup cannot start a second wait', async t => {
