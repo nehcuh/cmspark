@@ -459,6 +459,8 @@ function Open-Tray {
     Record-Event 'icon-target-changed' @{ before = $probe; current = $fresh }
     throw 'The owned icon target changed after the desktop capture.'
   }
+  $script:iconX = $fresh.x
+  $script:iconY = $fresh.y
   Record-Event 'icon-click' @{ gesture = $Gesture; rect = $fresh.rect; hitPid = $fresh.hitPid; hitClass = $fresh.hitClass; hitName = $fresh.hitName; matchingPixels = $fresh.matchingPixels; before = [IO.Path]::GetFileName($beforeFile) }
   Send-Click $fresh.x $fresh.y ($Gesture -eq 'right')
   Capture-Desktop $OutputFile
@@ -581,7 +583,7 @@ try {
     Record-Event 'menu-click' @{ name = $actual; x = $freshItem.x; y = $freshItem.y; file = [IO.Path]::GetFileName($menuFile) }
     Send-Click $freshItem.x $freshItem.y $false
     [pscustomobject]@{
-      menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; iconX = $fresh.x; iconY = $fresh.y; gesture = $Gesture
+      menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; iconX = $script:iconX; iconY = $script:iconY; gesture = $Gesture
       events = @($script:events); menuCandidates = @($script:menuCandidates)
     } | ConvertTo-Json -Depth 6 -Compress
   }
