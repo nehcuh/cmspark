@@ -4,7 +4,7 @@ function createQuickChatComposer(options){
   const onAccepted = options && options.onAccepted;
   const input = $("text"), picker = $("files"), sendButton = $("sendGo");
   const drafts = new Map();
-  const newDraft = () => ({ text: "", files: null, pending: null, unconfirmed: null, notice: "" });
+  const newDraft = () => ({ text: "", files: null, pending: null, unconfirmed: null, queued: [], queuedDelivered: 0, notice: "" });
   let draft = newDraft();
 
   function paint(){
@@ -54,6 +54,36 @@ function createQuickChatComposer(options){
     if (owner === draft) paint();
     notice(owner, message);
   }
+  /**
+   * One status slot, several queued turns: a later turn that is still waiting
+   * must stay recognisable, and only its own delivery may settle the queue.
+   */
+  function queueNotice(owner){
+    const remaining = owner.queued?.length || 0;
+    if (!remaining) return "已发送";
+    if (owner.queuedDelivered) return "已送达 " + owner.queuedDelivered + " 条，仍有 " + remaining + " 条排队中";
+    return remaining > 1 ? "已排队（" + remaining + " 条）" : "已排队";
+  }
+  /**
+   * Queued by the server, not delivered yet. The submission leaves the composer
+   * (the draft is cleared so the next question can be typed), but its id stays
+   * remembered: the turn that later drains must still be able to settle it.
+   */
+  function queued(owner, sent){
+    if (!owner || (owner.pending !== sent && owner.unconfirmed !== sent)) return;
+    clearTimeout(sent.timer);
+    if (owner.pending === sent) owner.pending = null;
+    if (owner.unconfirmed === sent) owner.unconfirmed = null;
+    owner.queued = [...(owner.queued || []), sent.id];
+    if (owner.text === sent.text) owner.text = "";
+    if (owner.files === sent.files) owner.files = null;
+    if (owner === draft){
+      input.value = owner.text;
+      if (!owner.files) picker.value = "";
+      paint();
+    }
+    notice(owner, queueNotice(owner));
+  }
   function receive(event){
     // Every SSE frame reaches this function, including meeting and system events
     // that carry no submission id. An id-less frame belongs to no submission, and
@@ -68,11 +98,34 @@ function createQuickChatComposer(options){
     // land, so the draft must stop inviting a resend that would duplicate it.
     const sent = owner.pending?.id === id ? owner.pending
       : owner.unconfirmed?.id === id ? owner.unconfirmed : null;
-    if (!sent) return false;
+    if (!sent) {
+      // A queued turn is no longer pending, but its delivery still changes what
+      // the user sees: 已排队 must not stay up after the turn landed. Only the
+      // status moves — the draft belongs to whatever the user is typing now.
+      if (!owner.queued?.includes(id)) return false;
+      if (["chat.user","chat.steered","file.uploaded"].includes(event.type)){
+        owner.queued = owner.queued.filter(item => item !== id);
+        // A finished batch starts the next one from zero: an old delivery count
+        // must not be read as part of a newly queued turn.
+        owner.queuedDelivered = owner.queued.length ? (owner.queuedDelivered || 0) + 1 : 0;
+        // Still queued behind this one: keep saying so until its own receipt lands.
+        if (!owner.pending) notice(owner, queueNotice(owner));
+        return true;
+      }
+      if (["error","chat.error","file.upload_error"].includes(event.type)){
+        owner.queued = owner.queued.filter(item => item !== id);
+        if (!owner.queued.length) owner.queuedDelivered = 0;
+        if (!owner.pending) notice(owner, statusFromEvent(event));
+        return true;
+      }
+      return false;
+    }
     if (event.type === "error" || event.type === "chat.error" || event.type === "file.upload_error"){
       finish(owner, sent, statusFromEvent(event), false);
-    } else if (["chat.user","chat.steered","chat.enqueued","file.uploaded"].includes(event.type)){
-      const label = event.type === "chat.enqueued" ? "已排队" : event.type === "chat.steered" ? "已追加指示" : "已发送";
+    } else if (event.type === "chat.enqueued"){
+      queued(owner, sent);
+    } else if (["chat.user","chat.steered","file.uploaded"].includes(event.type)){
+      const label = event.type === "chat.steered" ? "已追加指示" : "已发送";
       finish(owner, sent, label, true);
     }
     return true;
