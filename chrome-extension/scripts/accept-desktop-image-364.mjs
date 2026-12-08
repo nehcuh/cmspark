@@ -10,7 +10,7 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import { classifyToolFollowup, projectReceipt } from "./desktop-image-364-receipt.mjs"
+import { classifyToolFollowup, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
 import { CDP, openNativePanel, devToolsPortSnapshot, manifestPaths, loadedExpression } from "./accept-acp-history-hosted-732.mjs"
 import { PIN } from "./cft-linux-supplier-732.mjs"
 
@@ -57,6 +57,116 @@ const stderrBuckets = []
 let server
 let deadline = 0
 let blocked = ""
+let ownedDataDir = ""
+let ownedEnv = null
+let daemonChild
+/** When the last chat marker was sent. The companion's log is read against this moment. */
+let chatSentAt = 0
+/**
+ * What this script itself saw for the last chat marker: message types that
+ * reached, or left, the extension's own socket, cards it found, clicks it
+ * made, loop turns. Only the first type field of a frame is read and no
+ * payload is kept. A count says the script saw something. It does not say
+ * what a dialog was asked, that a click reached the companion, or what any
+ * answer was.
+ */
+const sight = {}
+const SIGHTS = ["frames", "confirmRequest", "toolStart", "toolResult", "chatError", "chatAborted", "taskCard", "taskAllow", "frameCard", "nonce", "turns", "answer",
+  "confirmExpired", "confirmMismatch", "nonceRetry", "nonceLocked", "cockpit", "panelCard", "panelCardTool", "panelAllow", "panelChat", "panelSettings"]
+function resetSight() {
+  for (const key of SIGHTS) sight[key] = 0
+}
+resetSight()
+/** Frame types this script counts, and the count each one feeds. */
+const FRAME_TYPES = {
+  "security.confirmation.request": "confirmRequest", "tool.start": "toolStart", "tool.result": "toolResult",
+  "chat.error": "chatError", "chat.aborted": "chatAborted",
+  "security.confirmation.expired": "confirmExpired", "security.confirmation.origin_mismatch_or_unknown": "confirmMismatch",
+  "security.confirmation.nonce_retry": "nonceRetry", "security.confirmation.nonce_locked": "nonceLocked",
+}
+/** The first type field is taken as the frame's own. Nothing after it is read. */
+function frameType(params) {
+  return /"type"\s*:\s*"([a-z._]+)"/.exec(String(params?.response?.payloadData ?? "").slice(0, 512))?.[1] ?? ""
+}
+
+function watchFrames(worker) {
+  worker.call("Network.enable", {}, 8000).catch(() => {})
+  worker.on("Network.webSocketFrameReceived", params => {
+    if (!chatSentAt) return
+    sight.frames += 1
+    const type = frameType(params)
+    const key = Object.hasOwn(FRAME_TYPES, type) ? FRAME_TYPES[type] : ""
+    if (key) sight[key] += 1
+  })
+  worker.on("Network.webSocketFrameSent", params => {
+    // Only that an answer frame left the socket is counted. Which answer is not read.
+    if (chatSentAt && frameType(params) === "security.confirmation.response") sight.answer += 1
+  })
+}
+
+/**
+ * The companion's own isolated log and crash file, read here on the runner and
+ * never kept, printed or uploaded. Only the fixed reading the receipt module
+ * makes of them returns. A stage line says the companion code reached it,
+ * never that a dialog was shown, answered or refused.
+ */
+function companionFiles() {
+  const files = { logText: "", crashText: "", exited: !!(daemonChild && (daemonChild.exitCode !== null || daemonChild.signalCode !== null)) }
+  if (!ownedDataDir) return files
+  const dir = path.join(ownedDataDir, "logs")
+  try {
+    for (const name of fs.readdirSync(dir).sort()) {
+      if (!/^companion-.*\.log$/.test(name)) continue
+      files.logText += fs.readFileSync(path.join(dir, name), "utf8") + "\n"
+    }
+  } catch { /* no log was written */ }
+  try { files.crashText = fs.readFileSync(path.join(dir, "crash.log"), "utf8") } catch { /* no crash file */ }
+  return files
+}
+
+/**
+ * The 120 s loop and its failure stand. After a chat marker has failed this
+ * only waits, up to one confirmation window (60 s) and without touching any
+ * control, for the companion to finish the call and the fixture to see the
+ * follow-up, so that a late fixed line is read instead of guessed. Nothing
+ * read here can pass a stage.
+ */
+async function settleTail() {
+  const end = Date.now() + 60000
+  let settledAt = 0
+  while (Date.now() < end) {
+    const { logText, crashText, exited } = companionFiles()
+    if (!settledAt && failedReading({ sinceMs: chatSentAt, logText, crashText, exited }).some(code => /^(TOOL_FINISHED|TOOL_EXCEPTION|RUN_ABORTED|COMPANION_)/.test(code))) settledAt = Date.now()
+    if (facts.model.follow > 0 || (settledAt && Date.now() - settledAt > 5000)) return
+    await sleep(500)
+  }
+}
+
+/**
+ * After a chat marker has failed, lists the runner's recognizer languages once,
+ * with the companion's own script and the companion's own environment: the
+ * frame step of a read asks for one of them. The listing is reduced to one
+ * closed answer at once and is not kept. A probe that cannot run is UNKNOWN;
+ * it never fails a stage, and a passing run never asks.
+ */
+async function probeOcrLanguage(env) {
+  try {
+    const { resolvePowerShellExe, resolveWinScript } = createRequire(path.join(ROOT, "companion/package.json"))(path.join(ROOT, "companion/dist/host-use/win/powershell.js"))
+    const out = await new Promise((resolve, reject) => {
+      const child = spawn(resolvePowerShellExe(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", resolveWinScript("computer-ocr.ps1"), "-ListLanguages"], { env, stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
+      const timer = setTimeout(() => { try { child.kill() } catch { /* already gone */ } reject(new Error("OWNED_TIMEOUT")) }, 20000)
+      let text = ""
+      child.stdout.on("data", chunk => { text += chunk; if (text.length > 65536) { try { child.kill() } catch { /* already gone */ } } })
+      child.on("error", error => { clearTimeout(timer); reject(error) })
+      child.on("close", code => { clearTimeout(timer); code === 0 ? resolve(text) : reject(new Error("OWNED_EXIT")) })
+    })
+    return ocrLanguageCode(out)
+  } catch { return "OCR_LANG_UNKNOWN" }
+}
+/** OCR_ZH_ABSENT or OCR_LANG_UNKNOWN once probed after a failure, else nothing: whether the language the read path asks for is installed. */
+let ocrCodes = []
+/** When the run failed, counted from the chat marker it was driving. Negative until then. */
+let failedAfterMs = -1
 
 function fail(code) {
   const error = new Error(code)
@@ -432,7 +542,11 @@ const READ_CONFIRM = `(() => {
   const img = document.querySelector('img[alt="标注截图"]')
   const nonce = [...document.querySelectorAll("input")].find(item => item.maxLength === 6 && !item.closest("[hidden]"))
   const allow = [...document.querySelectorAll("button")].filter(item => item.textContent.trim() === "允许" && !item.closest("[hidden]"))
-  return { tool: raised ? raised[1] : "", nonce: !!nonce, retention: text.includes("不承诺对方不留存"), target: text.includes(${JSON.stringify(APP_NAME)}), loopback: text.includes("127.0.0.1"), image: !!(img && img.complete && img.naturalWidth > 0), allowEnabled: allow.some(item => !item.disabled) }
+  const bars = [...document.querySelectorAll("[data-minimal-confirm]")].filter(item => !item.closest("[hidden]"))
+  const home = document.querySelector(".cm-settings-home")
+  return { tool: raised ? raised[1] : "", nonce: !!nonce, retention: text.includes("不承诺对方不留存"), target: text.includes(${JSON.stringify(APP_NAME)}), loopback: text.includes("127.0.0.1"), image: !!(img && img.complete && img.naturalWidth > 0), allowEnabled: allow.some(item => !item.disabled),
+    allow: allow.length, card: bars.length, cardTool: bars.some(item => (item.innerText || "").includes("host_computer")),
+    chat: !!document.querySelector('textarea[aria-label="消息内容"]'), settings: !!(home && !home.hidden) }
 })()`
 
 async function attachCockpit(worker, WebSocket, targets, targetSocket) {
@@ -505,7 +619,9 @@ async function main() {
   const temp = path.join(owned, "tmp")
   fs.mkdirSync(dataDir, { recursive: true })
   fs.mkdirSync(temp, { recursive: true })
+  ownedDataDir = dataDir
   const env = childEnv(dataDir, temp)
+  ownedEnv = env
   const require = createRequire(path.join(ROOT, "companion/package.json"))
   const { WebSocket } = require("ws")
 
@@ -516,6 +632,7 @@ async function main() {
   facts.stage = "DAEMON"
   if (await fetch("http://127.0.0.1:" + PORT + "/healthz").then(response => response.ok).catch(() => false)) fail("PORT_BUSY")
   const daemon = track(spawn(process.execPath, [path.join(ROOT, "companion/dist/index.js"), "daemon", "start"], { cwd: path.join(ROOT, "companion"), env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }))
+  daemonChild = daemon
   drain(daemon.stdout, false)
   drain(daemon.stderr, true)
   const healthy = await poll(async () => {
@@ -658,6 +775,7 @@ async function main() {
   const workerSocket = await poll(() => socketFor(workerInfo.targetId), 8000)
   if (!workerSocket) fail("BROWSER")
   const worker = await CDP.connect(WebSocket, workerSocket, 8000, clients)
+  watchFrames(worker)
   facts.gate = "TAB"
   const tab = await poll(() => read(worker, "chrome.tabs.create({url:'about:blank',active:true}).then(t=>Number.isSafeInteger(t.id)?t.id:null)").then(id => Number.isSafeInteger(id) ? id : null), 8000)
   if (!Number.isSafeInteger(tab)) fail("BROWSER")
@@ -834,6 +952,7 @@ async function main() {
     })()`)
     return selected ? true : null
   }
+
   facts.stage = "CHAT_REJECT"
   if (!await poll(composerReady, 15000)) fail("COMPOSER_DISABLED")
   const rejected = await sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, receiver, "reject")
@@ -926,6 +1045,8 @@ async function sendMarker(panel) {
     return input.value.includes(${JSON.stringify(MARKER)})
   })()`)
   if (!typed) fail("COMPOSER_DISABLED")
+  chatSentAt = Date.now()
+  resetSight()
   const sent = await read(panel, clickExpression(`el.getAttribute("title")==="发送" && !el.disabled`))
   if (!sent) fail("COMPOSER_DISABLED")
 }
@@ -938,14 +1059,24 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
   while (Date.now() < end) {
     if (Date.now() > deadline) fail("TIMEOUT")
     if (blocked && facts.stage !== "REVOKE") fail(blocked)
+    sight.turns += 1
     const cockpit = await attachCockpit(worker, WebSocket, targets, targetSocket)
     const state = cockpit ? await read(cockpit, READ_CONFIRM) : null
     const panelState = await read(panel, READ_CONFIRM)
+    // What else was on the pages this turn: a cockpit page, the side panel's confirmation bars and allow buttons. Counts only.
+    if (cockpit) sight.cockpit += 1
+    if (panelState?.card) sight.panelCard += 1
+    if (panelState?.cardTool) sight.panelCardTool += 1
+    if (panelState?.allow) sight.panelAllow += 1
+    if (panelState?.chat) sight.panelChat += 1
+    if (panelState?.settings) sight.panelSettings += 1
     if (state?.nonce && cockpit) {
+      sight.nonce += 1
       await finishNonce(panel, async () => cockpit, "global")
       continue
     }
     if (state && (state.retention || state.tool === "computer.share_window_image")) {
+      sight.frameCard += 1
       const preview = await previewDigest(cockpit)
       if (!preview?.image || !state.allowEnabled) { await sleep(200); continue }
       if (decision === "reject" && facts.counts.before === undefined) {
@@ -981,11 +1112,13 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
     })()`)
     const cockpitTask = state?.tool === "host_computer" && state.allowEnabled
     if (!cockpitTask && panelCard && !panelCard.allowEnabled) {
+      sight.taskCard += 1
       await read(panel, clickExpression(`el.textContent.trim()==="确认台"`))
       await sleep(300)
       continue
     }
     if (!cockpitTask && panelCard?.tool === "task" && panelCard.allowEnabled) {
+      sight.taskCard += 1
       const clicked = await read(panel, `(() => {
         const near = (el, needle) => {
           let node = el
@@ -1001,11 +1134,13 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
         return true
       })()`)
       if (!clicked) fail(facts.stage)
+      sight.taskAllow += 1
       await sleep(250)
       continue
     }
     const task = (state?.tool === "host_computer" && state.allowEnabled && state) || (panelState?.tool === "host_computer" && panelState.allowEnabled && panelState)
     if (task) {
+      sight.taskCard += 1
       await parkWindows(worker)
       if (cockpit) {
         await read(cockpit, `(() => { const label=[...document.querySelectorAll("label")].find(item => item.textContent.includes("本会话自动同意")); const box=label && label.querySelector('input[type=checkbox]'); if (box && box.checked) box.click(); return true })()`)
@@ -1013,6 +1148,7 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
       const where = state?.allowEnabled ? cockpit : panel
       const clicked = await read(where, clickExpression(`el.textContent.trim()==="允许"`))
       if (!clicked) fail(facts.stage)
+      sight.taskAllow += 1
       await sleep(250)
       continue
     }
@@ -1030,10 +1166,21 @@ if (direct) {
     code = facts.stage === "COMPLETE" ? 0 : 1
   } catch (error) {
     facts.detail = FAIL_CODES.includes(error?.code) ? error.code : (error?.message === "OWNED_ACCEPTANCE_REFUSED" && FAIL_CODES.includes(facts.stage) ? facts.stage : "FAILED")
+    if (chatSentAt) failedAfterMs = Date.now() - chatSentAt
     if (FAIL_CODES.includes(facts.detail)) facts.codes.push(facts.detail)
     code = 1
+    // The stage has already failed. Only read what the companion does next, then
+    // ask the recognizer once for its languages. Neither touches any control.
+    if (chatSentAt && facts.detail !== "TIMEOUT") {
+      try { await settleTail() } catch { /* observation only */ }
+      try { ocrCodes = [await probeOcrLanguage(ownedEnv)].filter(Boolean) } catch { /* a probe that cannot run says nothing */ }
+    }
   } finally {
-    facts.codes = [...new Set([...facts.codes, ...scanCodes()])]
+    const failure = FAIL_CODES.includes(facts.detail) ? facts.detail : ""
+    // A passing receipt stays what it was. Only a failed run carries the reading.
+    const reading = code === 0 ? [] : failedReading({ failure, when: failedAfterMs >= 0 ? failedAfter(failedAfterMs) : "", sinceMs: chatSentAt, counts: sight, own: facts.codes, ocr: ocrCodes,
+      ...companionFiles() })
+    facts.codes = [...new Set([...reading, ...scanCodes()])]
     for (const client of clients) try { client.abort() } catch { /* already closed */ }
     for (const socket of sockets) try { socket.destroy() } catch { /* already closed */ }
     if (server) server.close()

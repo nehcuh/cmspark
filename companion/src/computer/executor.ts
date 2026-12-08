@@ -454,7 +454,11 @@ export async function runComputerTask(
       throw new ComputerError("APP_NOT_WHITELISTED",
         `computer: no bundleId or exe path for "${entry.display_name}"`)
     }
-    const win = selectComputerWindow(await deps.windows.enumerateByExe(exeId))
+    // #364: only the count is logged. It says that this call's enumeration
+    // returned; no handle, title or path leaves this line.
+    const rows = await deps.windows.enumerateByExe(exeId)
+    log("computer.window.enumerated", { taskId, windows: rows.length })
+    const win = selectComputerWindow(rows)
     assertObservationCurrent()
     if (!win) {
       throw new ComputerError("COMPUTER_WINDOW_ABSENT", `computer: no visible window for "${entry.display_name}" — is it running?`)
@@ -809,6 +813,9 @@ export async function runComputerTask(
         deps.beforeReadCapture?.()
         const shot = await trackCapture(hwnd, true)
         assertReadCurrent()
+        // #364: the frame was captured. The action kind and counters only; no
+        // text, handle or path is on this line.
+        log("computer.read.captured", { taskId, seq, action: action.action })
         const observation = observationFields(shot)
         // R2: read-only frames go through the same credential-neighborhood
         // scan as injection frames — the evidence chain must never persist an
@@ -817,6 +824,8 @@ export async function runComputerTask(
         // closed, same as the injection paths.
         const ocrRes = await deps.locator.ocr(shot.path)
         assertReadCurrent()
+        // #364: the frame was read. Counters only.
+        log("computer.read.recognized", { taskId, seq })
         const wholeImg: RectPx = { x: 0, y: 0, width: shot.rect.width, height: shot.rect.height }
         const blur = scanDanger(ocrRes.words, wholeImg, REGION_CROP_SIZE).credentialRects
         deps.readScope?.credential(blur.length > 0)

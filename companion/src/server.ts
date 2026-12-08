@@ -300,9 +300,14 @@ function summarizeToolParams(params: any): Record<string, unknown> {
 
 function summarizeToolResult(result: any): Record<string, unknown> {
   const data = result?.data
+  const code = data?.error_code ?? result?.error_code
   return {
     success: result?.success === true,
     error: result?.error,
+    // #364: a typed failure keeps its fixed code on this line, so a run that
+    // ends before the model sees the result can still be read by its code.
+    // Anything not shaped like a code is not logged as one.
+    ...(typeof code === "string" && /^[A-Z][A-Z0-9_]{0,48}$/.test(code) ? { error_code: code } : {}),
     data_keys: data && typeof data === "object" && !Array.isArray(data) ? Object.keys(data).slice(0, 20) : undefined,
   }
 }

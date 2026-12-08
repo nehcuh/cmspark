@@ -560,3 +560,74 @@ test("D3 normal server→executor UIA probe retains read consent without persist
     } finally { f.restore() }
   }
 })
+
+// #364 — the readonly admission's own stage lines, with the real manager and the real token issuer.
+import { logger } from "../src/logger"
+function captureReadLines() {
+  const lines: string[] = [], original = logger.info
+  ;(logger as { info: unknown }).info = (event: string, fields?: Record<string, unknown>) => {
+    lines.push("log:" + event + " " + JSON.stringify(fields ?? {}))
+  }
+  return { lines, restore: () => { (logger as { info: unknown }).info = original } }
+}
+
+test("D3 #364 readonly admission writes the request line before the request and the token line only after a real approval", async () => {
+  const f = serverFixture(), captured = captureReadLines()
+  const seen = () => captured.lines.filter(line => /^(log:computer\.read\.|frame:)/.test(line))
+  try {
+    f.socket.on("confirmation", frame => captured.lines.push("frame:" + frame.type))
+    const denied = await f.pump(f.normalChat("denied", "host_computer", f.body), false)
+    assert.equal(denied.success, false)
+    assert.deepEqual(seen(), ["log:computer.read.confirm_requested {}", "frame:security.confirmation.request"])
+    assert.equal(f.tokens.length, 0)
+
+    const approved = await f.pump(f.normalChat("approved", "host_computer", f.body))
+    assert.equal(approved.success, true)
+    assert.deepEqual(seen().slice(2), ["log:computer.read.confirm_requested {}", "frame:security.confirmation.request", "log:computer.read.token_issued " + JSON.stringify({ reused: false })])
+    assert.equal(f.tokens.length, 1)
+
+    // The same subject keeps its human approval: a token is issued again, and no request is made.
+    assert.equal((await f.normalChat("reuse", "host_computer", f.body)).success, true)
+    assert.deepEqual(seen().slice(5), ["log:computer.read.token_issued " + JSON.stringify({ reused: true })])
+    assert.equal(f.tokens.length, 2)
+    assert.notEqual(f.tokens[0], f.tokens[1])
+  } finally { captured.restore(); f.restore() }
+})
+
+// #364 — the call's own finish line, from the server's two real functions.
+function finishLine(result: unknown) {
+  const file = path.join(COMPANION_ROOT, "src/server.ts")
+  const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true)
+  const wanted = ["summarizeToolResult", "logToolFinish"]
+  const functions = source.statements.filter(n => ts.isFunctionDeclaration(n) && n.name !== undefined && wanted.includes(n.name.text))
+  assert.equal(functions.length, 2)
+  const lines: Array<{ event: string; data: Record<string, unknown> }> = []
+  const logToolFinish = new Function("logger", ts.transpileModule(functions.map(fn => fn.getText(source)).join("\n") + "\nreturn logToolFinish;",
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)({
+    log: (_level: string, event: string, data: Record<string, unknown>) => lines.push({ event, data }) })
+  logToolFinish("call-364", "host_computer", Date.now(), result)
+  assert.equal(lines.length, 1)
+  assert.equal(lines[0].event, "tool.finish")
+  return lines[0].data
+}
+
+test("#364 the call's own finish line keeps a typed failure's fixed code, and nothing not shaped like one", () => {
+  // A failure with a typed code: the code is on the line, so a run that ends before the model sees the result can be read by it.
+  const typed = finishLine({ success: false, error: "computer: readonly subject is no longer current", error_code: "APP_NOT_WHITELISTED", data: { error_code: "APP_NOT_WHITELISTED" } })
+  assert.deepEqual(typed, { tool_call_id: "call-364", tool_name: "host_computer", duration_ms: typed.duration_ms, success: false,
+    error: "computer: readonly subject is no longer current", error_code: "APP_NOT_WHITELISTED", data_keys: ["error_code"] })
+  // A failure with no typed code carries none: its text is left to speak for itself.
+  const { duration_ms, ...sentence } = finishLine({ success: false, error: "computer: readonly human origin confirmation required" })
+  assert.deepEqual(sentence, { tool_call_id: "call-364", tool_name: "host_computer", success: false,
+    error: "computer: readonly human origin confirmation required", data_keys: undefined })
+  // A success carries no code.
+  assert.equal(Object.hasOwn(finishLine({ success: true, data: { completed: 1 } }), "error_code"), false)
+  // A typed code at the top level of a result is kept as well.
+  assert.equal(finishLine({ success: false, error: "owned", error_code: "TASK_ABORTED" }).error_code, "TASK_ABORTED")
+  // A value not shaped like a code is not logged as one: no path, sentence, case, empty string or overlong token.
+  for (const code of ["C:\\Owned\\private", "owned private text", "lower_case", "", "A".repeat(50), 7, null]) {
+    const line = finishLine({ success: false, error: "owned", data: { error_code: code } })
+    assert.equal(Object.hasOwn(line, "error_code"), false, String(code))
+    assert.equal(JSON.stringify(line).includes("Owned"), false)
+  }
+})

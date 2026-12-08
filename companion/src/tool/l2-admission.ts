@@ -332,6 +332,8 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
           actions: read.draft.actions, budget: Math.min(Math.max(1, Number(read.draft.budget) || 15), 30) })
         const disclosure = "本连接、当前对话和此应用：首次允许后仅复用查看、截图、等待；不授权点击或键入。断线、取消、失权或读取失败后需重新确认。"
         const approvalAuth = ctx.wsAuthGet(ctx.ws)
+        // #364: the request is about to be sent. It says nothing about any answer.
+        logger.info("computer.read.confirm_requested", {})
         const decision = await ctx.securityConfirmations.request(data => {
           try {
             if (data.type === "security.confirmation.request") read.assertCurrent()
@@ -344,6 +346,7 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
       read.assertCurrent()
       const params = { ...read.draft, ...(typeof ctx.finalParams.__thread_id === "string" ? { __thread_id: ctx.finalParams.__thread_id } : {}) }
       const approved = securityPolicy.issueTokenFor("host_computer", params)
+      logger.info("computer.read.token_issued", { reused: read.reuse === true })
       return { ok: true, finalParams: { ...params, security_token: approved.token } }
     } catch (error) {
       read.finish(false)
