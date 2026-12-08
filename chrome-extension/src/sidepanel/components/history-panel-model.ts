@@ -146,19 +146,43 @@ export function attemptErrorTextLabel(attempt: FailureAttempt): string {
 
 /** 事件链：一条操作行属于哪个连续失败事件。 */
 /**
- * 操作行 → 连续失败事件。只有**直接证据**才关联：这条操作自己的 tool_call_id 出现在
- * 事件的某次尝试里。
+ * 操作行 → 连续失败事件。只在有**直接证据**时关联：
  *
- * #944：成功行不关联——成功会关闭连续失败，它不属于任何失败组；没有 tool_call_id 的旧行、
- * 以及调用号不在任何事件里的行也不关联。此前按 thread+execution+tool 回退，会把同一执行里
- * 同工具的成功行、或相邻的另一个失败组错误地挂到事件上（真实反例：父线程成功的
- * collect_handback 被写成属于只含失败调用的那个事件）。
+ * 1. 主键证据（权威）：这条操作自己的 `id` 出现在事件的某次尝试 `operation_id` 里。
+ *    同一线程的不同执行可以复用同一个 `tool_call_id`（真实反例：两次 close_tab 都叫
+ *    `call-reuse-same`），此时只有主键能区分两个事件。
+ * 2. 旧数据：事件的尝试没有可比对的主键时，只有当该 `tool_call_id` 在同线程的事件尝试里
+ *    **唯一**出现才关联；出现多次说明无法分辨，不关联。
+ *
+ * 成功行不关联——成功会关闭连续失败，它不属于任何失败组；没有 `tool_call_id` 的旧行不关联
+ * （缺失或不明旧数据保持 fail-closed）；尝试带主键而本行也有主键却不匹配时不关联——那说明
+ * 这条操作属于别的事件，或它的事件不在当前列表里。
  */
 export function eventForOperation(events: FailureEvent[], op: OperationRecord): FailureEvent | null {
   if (op.success === 1) return null
   if (!op.tool_call_id) return null
-  return events.find(event => event.thread_id === op.thread_id &&
-    event.attempts.some(attempt => attempt.tool_call_id === op.tool_call_id)) ?? null
+  const attempts = events
+    .filter(event => event.thread_id === op.thread_id)
+    .flatMap(event => event.attempts.map(attempt => ({ event, attempt })))
+
+  if (hasPrimaryKey(op.id)) {
+    const byPrimaryKey = attempts.filter(({ attempt }) => attempt.operation_id === op.id)
+    if (byPrimaryKey.length === 1) return byPrimaryKey[0].event
+    // 同一主键出现在多个尝试里无法分辨归属，不猜。
+    if (byPrimaryKey.length > 1) return null
+  }
+
+  const byCallId = attempts.filter(({ attempt }) => attempt.tool_call_id === op.tool_call_id)
+  if (byCallId.length !== 1) return null
+  const only = byCallId[0]
+  // 尝试带可比对主键却不等于本行主键：不属于它。
+  if (hasPrimaryKey(op.id) && hasPrimaryKey(only.attempt.operation_id)) return null
+  return only.event
+}
+
+/** 只有正整数主键才可比对；后端对读不到主键的旧行写 0，缺省字段视为没有主键。 */
+function hasPrimaryKey(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0
 }
 
 /** 展开行的「结果」文案：成功行永远显示成功，不借用任何失败事件的结果。 */
