@@ -138,7 +138,12 @@ test("distinct tool follow-ups do not collapse into one empty class", () => {
   assert.equal(classifyToolFollowup(uninspected), "INSPECT_ABSENT")
   assert.equal(classifyToolFollowup(uninspected + "\n[No model observation. Use describe for local window text.]"), "NO_OBSERVATION")
   assert.equal(classifyToolFollowup("<untrusted-abcd source=\"tool\">\n" + JSON.stringify({ success: true, data: { steps: [{ untrustedText: uninspected }] } }) + "\n</untrusted-abcd>"), "INSPECT_ABSENT")
-  assert.equal(classifyToolFollowup("Desktop authorization ended"), "TOOL_TEXT_UNCLASSIFIED")
+  const estop = { success: false, error: "host_computer refused: emergency-stop unavailable (helper not running). The computer-estop.ps1 helper must be running with a working hotkey.", data: { error_code: "EMERGENCY_STOP_UNAVAILABLE" } }
+  const ocr = { success: false, error: "computer.ocr: language pack \"und\" not installed", data: { error_code: "OCR_LANGUAGE_MISSING" } }
+  assert.equal(classifyToolFollowup(JSON.stringify(estop)), "EMERGENCY_STOP_UNAVAILABLE")
+  assert.equal(classifyToolFollowup(JSON.stringify(ocr)), "OCR_LANGUAGE_MISSING")
+  assert.equal(classifyToolFollowup(JSON.stringify({ success: false, error: "Desktop authorization ended" })), "TOOL_TEXT_UNCLASSIFIED")
+  assert.equal(JSON.stringify(classifyToolFollowup(JSON.stringify(ocr))).includes("und"), false)
   assert.equal(classifyToolFollowup("[untrusted main-model window observation]\nsynthetic circle"), "TOOL_TEXT_UNCLASSIFIED")
   assert.equal(classifyToolFollowup(""), "")
   assert.equal(classifyToolFollowup(12), "")
