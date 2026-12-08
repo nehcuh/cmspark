@@ -803,9 +803,12 @@ export async function probeLoopbackTranslationModels(baseUrl: string, targetMode
   const names = new Set<string>()
   const hintMap = new Map<string, RawServerCapabilityHints>()
   let ollamaTagsResponded = false
+  let serverReachable = false
+  let exactShowResponded = false
   for (const relPath of primaryPaths) {
     try {
       const body = await readLimitedJson(new URL(relPath, base))
+      serverReachable = true
       if (relPath === "../api/tags" && body && typeof body === "object" && Array.isArray((body as { models?: unknown }).models)) {
         ollamaTagsResponded = true
       }
@@ -823,6 +826,8 @@ export async function probeLoopbackTranslationModels(baseUrl: string, targetMode
       try {
         const shown = await requestLimitedJson(new URL("../api/show", base), "POST", { model: exactTarget, name: exactTarget })
         if (shown && typeof shown === "object" && !Array.isArray(shown)) {
+          serverReachable = true
+          exactShowResponded = true
           hintMap.set(exactTarget, mergeHints(existing, parseServerModelRow(shown as Record<string, unknown>, exactTarget)))
         }
       } catch { /* ignore if /api/show is unavailable */ }
@@ -833,6 +838,7 @@ export async function probeLoopbackTranslationModels(baseUrl: string, targetMode
       for (const relPath of ["../api/v0/models", "../api/v1/models"]) {
         try {
           const body = await readLimitedJson(new URL(relPath, base))
+          serverReachable = true
           for (const entry of extractModelRows(body)) {
             names.add(entry.name)
             hintMap.set(entry.name, mergeHints(hintMap.get(entry.name) ?? {}, entry.hints))
@@ -849,10 +855,12 @@ export async function probeLoopbackTranslationModels(baseUrl: string, targetMode
       try {
         const props = await readLimitedJson(new URL("../props", base))
         if (props && typeof props === "object" && !Array.isArray(props)) {
+          serverReachable = true
           const rec = props as Record<string, unknown>
           const alias = typeof rec.model_alias === "string" ? rec.model_alias.trim() : ""
           const modalities = rec.modalities as Record<string, unknown> | undefined
           if ((!alias || alias === exactTarget) && modalities && typeof modalities.vision === "boolean") {
+            exactShowResponded = true
             hintMap.set(exactTarget, mergeHints(afterLmStudio, { vision: modalities.vision ? "supported" : "unsupported" }))
           }
         }
@@ -862,10 +870,18 @@ export async function probeLoopbackTranslationModels(baseUrl: string, targetMode
   const models = [...names].slice(0, 64)
   const capabilities: Record<string, ModelCapabilityInfo> = {}
   for (const name of models) {
-    capabilities[name] = finalizeLocalCapability(normalizedBase, name, hintMap.get(name))
+    capabilities[name] = {
+      ...finalizeLocalCapability(normalizedBase, name, hintMap.get(name)),
+      server_reachable: serverReachable,
+      model_listed: true,
+    }
   }
   if (exactTarget) {
-    capabilities[exactTarget] = finalizeLocalCapability(normalizedBase, exactTarget, hintMap.get(exactTarget))
+    capabilities[exactTarget] = {
+      ...finalizeLocalCapability(normalizedBase, exactTarget, hintMap.get(exactTarget)),
+      server_reachable: serverReachable,
+      model_listed: names.has(exactTarget) || exactShowResponded,
+    }
   }
   return { models, capabilities }
 }
@@ -874,9 +890,9 @@ export async function probeLoopbackModelCapability(baseUrl: string, modelName: s
   const trimmed = modelName.trim()
   try {
     const { capabilities } = await probeLoopbackTranslationModels(baseUrl, trimmed)
-    return capabilities[trimmed] ?? fallbackLocalModelCapability(baseUrl, trimmed)
+    return capabilities[trimmed] ?? { ...fallbackLocalModelCapability(baseUrl, trimmed), server_reachable: false, model_listed: false }
   } catch {
-    return fallbackLocalModelCapability(baseUrl, trimmed)
+    return { ...fallbackLocalModelCapability(baseUrl, trimmed), server_reachable: false, model_listed: false }
   }
 }
 
@@ -947,13 +963,22 @@ export function saveModelCenter(action: ModelCenterAction, expectedRevision: str
         const model_name = action.model_name.trim()
         if (!namedEndpointAllowed(base_url) || !isTranslationLoopback(base_url)) throw new Error("MODEL_ENDPOINT_INVALID")
         const cap = verifiedLocalCapability ?? fallbackLocalModelCapability(base_url, model_name)
+        const existingLocal = center.translation?.mode === "local" ? center.translation.local : null
+        const sameSavedLocal = !!existingLocal &&
+          displayModelEndpoint(existingLocal.base_url) === displayModelEndpoint(base_url) &&
+          existingLocal.model_name === model_name
+        const offlineUnrefuted = cap.server_reachable === false
         const layout_receiver: TranslationLayoutReceiver = action.layout_receiver === "local" ? "local" : "vision"
         if (layout_receiver === "local" && cap.vision !== "supported") {
-          throw new Error("MODEL_VISION_UNSUPPORTED")
+          if (!(offlineUnrefuted && sameSavedLocal && center.translation?.layout_receiver === "local")) {
+            throw new Error("MODEL_VISION_UNSUPPORTED")
+          }
         }
         const temperature = action.temperature === null || action.temperature === undefined ? undefined : action.temperature
         if (temperature !== undefined && !cap.temperature_supported) {
-          throw new Error("MODEL_TEMPERATURE_UNSUPPORTED")
+          if (!(offlineUnrefuted && sameSavedLocal && existingLocal?.temperature === temperature)) {
+            throw new Error("MODEL_TEMPERATURE_UNSUPPORTED")
+          }
         }
         let reasoning_effort: ReasoningEffort | undefined
         let reasoning_wire: StoredReasoningWireKind | undefined
@@ -961,6 +986,14 @@ export function saveModelCenter(action: ModelCenterAction, expectedRevision: str
           if (cap.reasoning_levels.includes(action.reasoning_effort) && cap.reasoning_wire !== "none") {
             reasoning_effort = action.reasoning_effort
             reasoning_wire = cap.reasoning_wire
+          } else if (
+            offlineUnrefuted &&
+            sameSavedLocal &&
+            existingLocal?.reasoning_effort === action.reasoning_effort &&
+            validStoredReasoningWire(existingLocal.reasoning_wire)
+          ) {
+            reasoning_effort = existingLocal.reasoning_effort
+            reasoning_wire = existingLocal.reasoning_wire
           } else {
             throw new Error("MODEL_REASONING_UNSUPPORTED")
           }

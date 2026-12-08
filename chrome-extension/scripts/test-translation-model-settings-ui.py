@@ -362,8 +362,9 @@ with tempfile.TemporaryDirectory() as out, sync_playwright() as playwright:
     assert page2.evaluate("window.center.translation.local.temperature") == 0
     assert page2.evaluate("window.center.translation.local.reasoning_effort") == "high"
 
-    # Close and reopen Settings -> verify saved temperature=0, reasoning_effort='high', layout_receiver='local', timeout=120s persist!
-    page2.evaluate("window.dispatchUI({type:'CLOSE_SETTINGS'})")
+    # Close and reopen Settings via the real close button -> verify saved temperature=0, reasoning_effort='high', layout_receiver='local', timeout=120s persist!
+    s2.get_by_role("button", name="关闭设置", exact=True).click()
+    expect(s2).to_have_count(0)
     page2.evaluate("window.dispatchUI({type:'OPEN_SETTINGS_SECTION', section:'model-translation'})")
     expect(top2).to_have_value("dedicated")
     expect(sub2).to_have_value("local")
@@ -440,5 +441,225 @@ with tempfile.TemporaryDirectory() as out, sync_playwright() as playwright:
     save2.click()
     page2.wait_for_function("window.center.translation.layout_timeout_ms === null")
 
+    # Scenario 3: Reopen echo & capability verification states (delayed probe, timeout-only save without re-reading,
+    # offline/unreachable server, replaced/incompatible server model, and switching back to model default).
+    page3 = browser.new_page()
+    page3.set_default_timeout(5000)
+    page3.goto((Path(out) / "index.html").as_uri())
+    page3.wait_for_function("Boolean(window.dispatchUI)")
+    page3.evaluate("""() => {
+        window.revision = 'fixture:1'
+        window.probeMode = 'hold' // 'hold' | 'live' | 'offline' | 'replaced'
+        window.pendingProbes = []
+        window.savedActions = []
+        window.center = {
+            profiles: [],
+            chat_profile_id: null,
+            meeting_minutes_profile_id: null,
+            main_model: { model_name: 'main-chat-model', base_url: 'https://chat.example.test/v1', has_key: true, profile_name: null },
+            configured_vision: { model_name: 'vision-cloud', base_url: 'https://vision.example.test/v1' },
+            translation: {
+                mode: 'local',
+                inherit_target: 'chat',
+                legacy_inherit_minutes: false,
+                custom: null,
+                local: {
+                    base_url: 'http://127.0.0.1:18080/v1',
+                    model_name: 'vl-levels',
+                    temperature: 0,
+                    reasoning_effort: 'high',
+                    reasoning_wire: 'reasoning_effort'
+                },
+                profile_id: null,
+                layout_receiver: 'local',
+                layout_timeout_ms: 120000,
+                effective_layout_timeout_ms: 120000,
+                inherited_vision_timeout_ms: 30000
+            }
+        }
+        window.makeProbeReply = (mode) => {
+            if (mode === 'live') {
+                return {
+                    models: ['vl-levels'],
+                    capabilities: {
+                        'vl-levels': {
+                            model_name: 'vl-levels', vision: 'supported', vision_source: 'server',
+                            reasoning_mode: 'levels', reasoning_levels: ['none', 'low', 'medium', 'high'],
+                            reasoning_wire: 'reasoning_effort', reasoning_source: 'server', temperature_supported: true,
+                            server_reachable: true, model_listed: true
+                        }
+                    }
+                }
+            }
+            if (mode === 'offline') {
+                return {
+                    models: [],
+                    capabilities: {
+                        'vl-levels': {
+                            model_name: 'vl-levels', vision: 'unknown', vision_source: 'unknown',
+                            reasoning_mode: 'unknown', reasoning_levels: [],
+                            reasoning_wire: 'none', reasoning_source: 'unknown', temperature_supported: true,
+                            server_reachable: false, model_listed: false
+                        }
+                    }
+                }
+            }
+            if (mode === 'replaced') {
+                return {
+                    models: ['other-plain-model'],
+                    capabilities: {
+                        'vl-levels': {
+                            model_name: 'vl-levels', vision: 'unsupported', vision_source: 'server',
+                            reasoning_mode: 'unsupported', reasoning_levels: [],
+                            reasoning_wire: 'none', reasoning_source: 'server', temperature_supported: false,
+                            server_reachable: true, model_listed: false
+                        }
+                    }
+                }
+            }
+            return null
+        }
+        window.flushProbes = (mode) => {
+            const reply = window.makeProbeReply(mode)
+            const list = window.pendingProbes.splice(0)
+            for (const req of list) {
+                window.emitRuntime({ type: 'model.translation.models', id: req.id, ...reply })
+            }
+        }
+        window.fixtureResponse = (request) => {
+            if (request.type === 'model.translation.models') {
+                if (window.probeMode === 'hold') {
+                    window.pendingProbes.push(request)
+                } else {
+                    const reply = window.makeProbeReply(window.probeMode)
+                    queueMicrotask(() => window.emitRuntime({ type: 'model.translation.models', id: request.id, ...reply }))
+                }
+                return Promise.resolve({ ok: true })
+            }
+            if (!['model.center.get', 'model.center.save'].includes(request.type)) return
+            if (request.type === 'model.center.save') {
+                window.savedActions.push(structuredClone(request.action))
+                const a = request.action
+                if (a.kind === 'set_translation' && a.mode === 'local') {
+                    const nextTimeout = a.layout_timeout_ms === undefined ? window.center.translation.layout_timeout_ms : a.layout_timeout_ms
+                    window.center.translation = {
+                        ...window.center.translation,
+                        mode: 'local',
+                        local: {
+                            base_url: a.base_url,
+                            model_name: a.model_name,
+                            temperature: a.temperature ?? null,
+                            reasoning_effort: a.reasoning_effort ?? null,
+                            reasoning_wire: a.reasoning_wire ?? null
+                        },
+                        layout_receiver: a.layout_receiver ?? 'vision',
+                        layout_timeout_ms: nextTimeout,
+                        effective_layout_timeout_ms: nextTimeout ?? 30000
+                    }
+                }
+                window.revision = 'fixture:' + (Number(window.revision.split(':')[1]) + 1)
+            }
+            queueMicrotask(() => window.emitRuntime({
+                type: 'model.center.state', id: request.id, config_revision: window.revision, model_center: structuredClone(window.center)
+            }))
+            return Promise.resolve({ ok: true })
+        }
+        window.dispatchUI({ type: 'SET_CONFIG_SNAPSHOT', revision: 'fixture:1', config: window.fixtureState.config })
+        window.dispatchUI({ type: 'SET_CONFIG_HYDRATED', hydrated: true })
+        window.dispatchUI({ type: 'OPEN_SETTINGS_SECTION', section: 'model-translation' })
+    }""")
+    s3 = page3.get_by_role("dialog", name="设置", exact=True)
+    t3 = s3.locator('[data-settings-destination="model-translation"]')
+    save3 = t3.get_by_role("button", name="保存翻译模型", exact=True)
+
+    # 3a) Before probe settles: reopening saved vl-levels immediately shows temp=0, reasoning='high' (with probing tag),
+    # layout_receiver='local', timeout=120 — NEVER blank '' or disabled!
+    expect(t3.get_by_label("温度", exact=True)).to_have_value("custom")
+    expect(t3.get_by_label("温度数值", exact=True)).to_have_value("0")
+    r3 = t3.get_by_label("思考强度", exact=True)
+    expect(r3).to_have_value("high")
+    expect(r3).to_be_enabled()
+    expect(r3).to_have_attribute("data-capability-status", "probing")
+    expect(r3.locator("option")).to_have_text(["使用模型默认", "高（已保存，核验能力中…）"])
+    expect(t3.get_by_label("「保留版式」接收方", exact=True)).to_have_value("local")
+    expect(t3.get_by_label("截图翻译超时（秒）", exact=True)).to_have_value("120")
+
+    # 3b) Editing ONLY timeout (120 -> 90) and saving before probe settles MUST preserve temp=0, reasoning='high', wire, layout_receiver='local'!
+    t3.get_by_label("截图翻译超时（秒）", exact=True).fill("90")
+    save3.click()
+    page3.wait_for_function("window.savedActions.length === 1")
+    first_save = page3.evaluate("window.savedActions[0]")
+    assert first_save["temperature"] == 0, first_save
+    assert first_save["reasoning_effort"] == "high", first_save
+    assert first_save["reasoning_wire"] == "reasoning_effort", first_save
+    assert first_save["layout_receiver"] == "local", first_save
+    assert first_save["layout_timeout_ms"] == 90000, first_save
+
+    # 3c) Once live probe settles, controls seamlessly transition to verified options with 'high' still selected.
+    page3.evaluate("window.probeMode = 'live'; window.flushProbes('live')")
+    expect(r3).to_have_attribute("data-capability-status", "verified")
+    expect(r3.locator("option")).to_have_text(["使用模型默认", "关闭", "低", "中", "高"])
+    expect(r3).to_have_value("high")
+
+    # 3d) Close and reopen while local server is offline/unreachable: shows saved 'high' with '暂未核验', and timeout-only save preserves all saved fields!
+    page3.evaluate("window.probeMode = 'offline'")
+    s3.get_by_role("button", name="关闭设置", exact=True).click()
+    expect(s3).to_have_count(0)
+    page3.evaluate("window.dispatchUI({ type: 'OPEN_SETTINGS_SECTION', section: 'model-translation' })")
+    expect(r3).to_have_attribute("data-capability-status", "unreachable")
+    expect(r3).to_have_value("high")
+    expect(r3.locator("option")).to_have_text(["使用模型默认", "高（已保存，暂未核验）"])
+    expect(t3.get_by_label("「保留版式」接收方", exact=True)).to_have_value("local")
+    t3.get_by_label("截图翻译超时（秒）", exact=True).fill("105")
+    save3.click()
+    page3.wait_for_function("window.savedActions.length === 2")
+    offline_save = page3.evaluate("window.savedActions[1]")
+    assert offline_save["temperature"] == 0, offline_save
+    assert offline_save["reasoning_effort"] == "high", offline_save
+    assert offline_save["reasoning_wire"] == "reasoning_effort", offline_save
+    assert offline_save["layout_receiver"] == "local", offline_save
+    assert offline_save["layout_timeout_ms"] == 105000, offline_save
+
+    # 3e) Close and reopen after server replaced the model (no longer supports vision/temp/reasoning):
+    # MUST NOT silently clear draft or rewrite saved config; displays saved values with alerts ('发送时将省略') and blocks saving stale fields!
+    page3.evaluate("window.probeMode = 'replaced'")
+    s3.get_by_role("button", name="关闭设置", exact=True).click()
+    expect(s3).to_have_count(0)
+    page3.evaluate("window.dispatchUI({ type: 'OPEN_SETTINGS_SECTION', section: 'model-translation' })")
+    expect(r3).to_have_attribute("data-capability-status", "verified")
+    expect(r3).to_have_value("high")
+    expect(r3.locator("option")).to_have_text(["使用模型默认", "高（已保存，当前服务不支持，发送时将省略）"])
+    expect(t3.get_by_label("温度", exact=True)).to_have_value("custom")
+    expect(t3.get_by_label("「保留版式」接收方", exact=True)).to_have_value("local")
+    expect(t3.get_by_role("alert").filter(has_text="发送时将省略").first).to_be_visible()
+    assert page3.evaluate("window.savedActions.length") == 2
+    # Attempting to save timeout change while stale incompatible fields remain is blocked fail-closed!
+    t3.get_by_label("截图翻译超时（秒）", exact=True).fill("110")
+    save3.click()
+    expect(t3.get_by_role("alert").filter(has_text="不支持图像输入").first).to_be_visible()
+    assert page3.evaluate("window.savedActions.length") == 2
+
+    # 3f) Switching back to "模型默认" (temperature=default, reasoning='', layout_receiver='vision') saves cleanly and reopens as model default!
+    t3.get_by_label("「保留版式」接收方", exact=True).select_option("vision")
+    t3.get_by_label("温度", exact=True).select_option("default")
+    r3.select_option("")
+    save3.click()
+    page3.wait_for_function("window.savedActions.length === 3")
+    default_save = page3.evaluate("window.savedActions[2]")
+    assert default_save["temperature"] is None, default_save
+    assert default_save["reasoning_effort"] is None, default_save
+    assert default_save["reasoning_wire"] is None, default_save
+    assert default_save["layout_receiver"] == "vision", default_save
+    assert default_save["layout_timeout_ms"] == 110000, default_save
+    # Reopen against live server -> shows model default cleanly.
+    page3.evaluate("window.probeMode = 'live'")
+    s3.get_by_role("button", name="关闭设置", exact=True).click()
+    expect(s3).to_have_count(0)
+    page3.evaluate("window.dispatchUI({ type: 'OPEN_SETTINGS_SECTION', section: 'model-translation' })")
+    expect(t3.get_by_label("温度", exact=True)).to_have_value("default")
+    expect(r3).to_have_value("")
+    expect(t3.get_by_label("「保留版式」接收方", exact=True)).to_have_value("vision")
+    expect(t3.get_by_label("截图翻译超时（秒）", exact=True)).to_have_value("110")
+
     browser.close()
-    print("PASS: translation model settings UI (2-tier, legacy migration, local/remote capabilities, layout receiver & independent timeout)")
+    print("PASS: translation model settings UI (2-tier, legacy migration, local/remote capabilities, reopen echo, offline/replaced guard, model default, layout receiver & independent timeout)")

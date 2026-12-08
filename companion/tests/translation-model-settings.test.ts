@@ -766,3 +766,224 @@ test("requirement 3: independent screenshot translation timeout works for vision
   assert.match(timedOutLocal.error, /翻译/)
   assert.match(timedOutLocal.error, /截图翻译超时/)
 })
+
+test("reopen echo & capability changes: timeout-only save (live/offline), replaced server model fail-closed, and model default omission", async t => {
+  const payloads: any[] = []
+  let serverMode: "live" | "replaced" = "live"
+  let activeServer: { base: string; close: () => Promise<void> } | null = null
+  const startMockLocal = (port?: number) => startFixtureServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json")
+    if (req.url === "/v1/models") {
+      if (serverMode === "live") {
+        res.end(JSON.stringify({
+          data: [{
+            id: "vl-levels",
+            capabilities: ["vision", "reasoning"],
+            reasoning_efforts: ["none", "low", "medium", "high"],
+            supports_temperature: true,
+          }],
+        }))
+      } else {
+        // Server replaced the model with a text-only, no-temperature, no-reasoning model!
+        res.end(JSON.stringify({
+          data: [{
+            id: "vl-levels",
+            capabilities: [],
+            supports_reasoning: false,
+            supports_temperature: false,
+          }],
+        }))
+      }
+      return
+    }
+    if (req.url?.startsWith("/api/") || req.url === "/props") { res.writeHead(404); res.end(); return }
+    const body = await readJsonBody(req)
+    payloads.push(body)
+    const isImage = Array.isArray(body.messages?.[1]?.content)
+    res.end(JSON.stringify({ choices: [{ message: { content: isImage ? validLayoutReply : validTextReply }, finish_reason: "stop" }] }))
+  })
+  activeServer = await startMockLocal()
+  const baseUrl = activeServer.base
+  t.after(async () => { if (activeServer) await activeServer.close() })
+
+  // 1) Save vl-levels with explicit temperature=0, reasoning_effort='high', layout_receiver='local', layout_timeout_ms=120_000.
+  const saved = await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: baseUrl,
+    model_name: "vl-levels",
+    temperature: 0,
+    reasoning_effort: "high",
+    reasoning_wire: "reasoning_effort",
+    layout_receiver: "local",
+    layout_timeout_ms: 120_000,
+  })
+  assert.equal(saved.model_center.translation.local.temperature, 0)
+  assert.equal(saved.model_center.translation.local.reasoning_effort, "high")
+  assert.equal(saved.model_center.translation.local.reasoning_wire, "reasoning_effort")
+  assert.equal(saved.model_center.translation.layout_receiver, "local")
+  assert.equal(saved.model_center.translation.layout_timeout_ms, 120_000)
+
+  // 2) Timeout-only update while live server supports vl-levels preserves 0/high/local and sends exact wire fields on BOTH text & layout!
+  const timeoutOnlyLive = await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: baseUrl,
+    model_name: "vl-levels",
+    temperature: 0,
+    reasoning_effort: "high",
+    reasoning_wire: "reasoning_effort",
+    layout_receiver: "local",
+    layout_timeout_ms: 90_000,
+  })
+  assert.equal(timeoutOnlyLive.model_center.translation.local.temperature, 0)
+  assert.equal(timeoutOnlyLive.model_center.translation.local.reasoning_effort, "high")
+  assert.equal(timeoutOnlyLive.model_center.translation.layout_timeout_ms, 90_000)
+
+  const mini = createMiniTranslations()
+  const runText = async () => {
+    const target = (await mini.handle({ id: "rt-1", document_id: "d-echo", op: "translation_target", mode: "text" }, "peer", () => true) as any).target
+    return mini.handle({
+      id: "rt-2", document_id: "d-echo", op: "translation_run", mode: "text",
+      source_language: "English", language: "简体中文", text: sampleText, expected_target: target.id,
+    }, "peer", () => true) as Promise<any>
+  }
+  const runLayout = async () => {
+    const target = (await mini.handle({ id: "rl-1", document_id: "d-echo", op: "translation_target", mode: "layout" }, "peer", () => true) as any).target
+    return mini.handle({
+      id: "rl-2", document_id: "d-echo", op: "translation_run", mode: "layout",
+      source_language: "English", language: "简体中文", image_base64: png, expected_target: target.id,
+    }, "peer", () => true) as Promise<any>
+  }
+
+  assert.equal((await runText()).ok, true)
+  assert.equal(payloads.at(-1).temperature, 0)
+  assert.equal(payloads.at(-1).reasoning_effort, "high")
+
+  assert.equal((await runLayout()).ok, true)
+  assert.equal(payloads.at(-1).temperature, 0)
+  assert.equal(payloads.at(-1).reasoning_effort, "high")
+
+  // 3) Replaced model on live server:
+  //    (a) Re-saving timeout with stale incompatible 0/high/local is REJECTED fail-closed;
+  //    (b) Even BEFORE user re-saves, actual text HTTP omits temperature & reasoning_effort and layout screenshot sends 0 requests!
+  serverMode = "replaced"
+  const replacedSave = await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: baseUrl,
+    model_name: "vl-levels",
+    temperature: 0,
+    reasoning_effort: "high",
+    reasoning_wire: "reasoning_effort",
+    layout_receiver: "local",
+    layout_timeout_ms: 80_000,
+  })
+  assert.equal(replacedSave.error, "MODEL_VISION_UNSUPPORTED")
+  const replacedSaveNoVision = await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: baseUrl,
+    model_name: "vl-levels",
+    temperature: 0,
+    reasoning_effort: "high",
+    reasoning_wire: "reasoning_effort",
+    layout_receiver: "vision",
+    layout_timeout_ms: 80_000,
+  })
+  assert.equal(replacedSaveNoVision.error, "MODEL_TEMPERATURE_UNSUPPORTED")
+  const replacedSaveNoTemp = await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: baseUrl,
+    model_name: "vl-levels",
+    temperature: null,
+    reasoning_effort: "high",
+    reasoning_wire: "reasoning_effort",
+    layout_receiver: "vision",
+    layout_timeout_ms: 80_000,
+  })
+  assert.equal(replacedSaveNoTemp.error, "MODEL_REASONING_UNSUPPORTED")
+
+  // Before re-saving, real HTTP traffic is still protected fail-closed!
+  assert.equal((await runText()).ok, true)
+  assert.equal("temperature" in payloads.at(-1), false)
+  assert.equal("reasoning_effort" in payloads.at(-1), false)
+
+  const beforeLayoutCount = payloads.length
+  const blockedLayout = await runLayout()
+  assert.equal(blockedLayout.ok, false)
+  assert.equal(payloads.length, beforeLayoutCount)
+
+  // 4) Model default on live server: switching vl-levels back to temperature=null, reasoning_effort=null persists null/null
+  //    and actual text & layout HTTP payloads OMIT both temperature and reasoning_effort!
+  serverMode = "live"
+  const modelDefaultSaved = await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: baseUrl,
+    model_name: "vl-levels",
+    temperature: null,
+    reasoning_effort: null,
+    reasoning_wire: null,
+    layout_receiver: "local",
+    layout_timeout_ms: 90_000,
+  })
+  assert.equal(modelDefaultSaved.model_center.translation.local.temperature, null)
+  assert.equal(modelDefaultSaved.model_center.translation.local.reasoning_effort, null)
+  assert.equal(modelDefaultSaved.model_center.translation.local.reasoning_wire, null)
+
+  assert.equal((await runText()).ok, true)
+  assert.equal("temperature" in payloads.at(-1), false)
+  assert.equal("reasoning_effort" in payloads.at(-1), false)
+
+  assert.equal((await runLayout()).ok, true)
+  assert.equal("temperature" in payloads.at(-1), false)
+  assert.equal("reasoning_effort" in payloads.at(-1), false)
+
+  // 5) Restore 0/high/local while live, then shut down local server (offline/unreachable):
+  //    Timeout-only save preserves saved 0/high/local, while changing to a NEW unproven effort ('low') is still rejected!
+  await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: baseUrl,
+    model_name: "vl-levels",
+    temperature: 0,
+    reasoning_effort: "high",
+    reasoning_wire: "reasoning_effort",
+    layout_receiver: "local",
+    layout_timeout_ms: 90_000,
+  })
+  await activeServer.close()
+  activeServer = null
+
+  const offlineTimeoutSave = await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: baseUrl,
+    model_name: "vl-levels",
+    temperature: 0,
+    reasoning_effort: "high",
+    reasoning_wire: "reasoning_effort",
+    layout_receiver: "local",
+    layout_timeout_ms: 105_000,
+  })
+  assert.equal(offlineTimeoutSave.model_center.translation.local.temperature, 0)
+  assert.equal(offlineTimeoutSave.model_center.translation.local.reasoning_effort, "high")
+  assert.equal(offlineTimeoutSave.model_center.translation.local.reasoning_wire, "reasoning_effort")
+  assert.equal(offlineTimeoutSave.model_center.translation.layout_receiver, "local")
+  assert.equal(offlineTimeoutSave.model_center.translation.layout_timeout_ms, 105_000)
+
+  const offlineNewEffort = await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: baseUrl,
+    model_name: "vl-levels",
+    temperature: 0,
+    reasoning_effort: "low",
+    reasoning_wire: "reasoning_effort",
+    layout_receiver: "local",
+    layout_timeout_ms: 105_000,
+  })
+  assert.equal(offlineNewEffort.error, "MODEL_REASONING_UNSUPPORTED")
+})

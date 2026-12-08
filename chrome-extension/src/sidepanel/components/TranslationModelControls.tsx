@@ -192,11 +192,19 @@ function sameDraft(draft: Draft, saved: Draft): boolean {
   return false
 }
 
+function sameLocalIdentity(draft: Draft, savedView: TranslationModelView | undefined): boolean {
+  if (draft.mode !== "local" || savedView?.mode !== "local" || !savedView.local) return false
+  return draft.base_url.trim() === savedView.local.base_url && draft.model_name.trim() === savedView.local.model_name
+}
+
+type LocalProbeState = "verified" | "probing" | "unreachable"
+
 function toAction(
   draft: Draft,
   profiles: ModelProfile[],
   savedView: TranslationModelView | undefined,
   localCap?: ModelCapabilityInfo,
+  localProbeState?: LocalProbeState,
 ): { action: ModelCenterAction } | { error: string } {
   const parsedTimeout = parseLayoutTimeoutMs(draft.layout_timeout_sec)
   if (!parsedTimeout.ok) {
@@ -216,17 +224,40 @@ function toAction(
     const model_name = draft.model_name.trim()
     if (!base_url || !model_name) return { error: "请填写本机地址和模型名称。" }
     const cap = localCap ?? fallbackLocalCapability(base_url, model_name)
-    if (draft.layout_receiver === "local" && cap.vision !== "supported") {
+    const sameSaved = sameLocalIdentity(draft, savedView)
+    const verified = localProbeState === "verified"
+    const preserveSavedLayout = !verified && sameSaved && savedView?.layout_receiver === "local"
+    if (draft.layout_receiver === "local" && cap.vision !== "supported" && !preserveSavedLayout) {
       return { error: "当前本地模型不支持图像输入，不能设为「保留版式」接收方。" }
     }
-    const parsedTemp = cap.temperature_supported
+    const preserveSavedTemp = !verified && sameSaved && typeof savedView?.local?.temperature === "number"
+    const parsedTemp = (cap.temperature_supported || preserveSavedTemp)
       ? parseTemperature(draft.temperature_mode, draft.temperature_text)
-      : { ok: true as const, value: null }
-    if (!parsedTemp.ok) return { error: "温度请输入 0 到 2 之间的数值。" }
-    const effort = draft.reasoning_effort && cap.reasoning_levels.includes(draft.reasoning_effort) && cap.reasoning_wire !== "none"
-      ? draft.reasoning_effort
-      : null
-    const wire = effort && cap.reasoning_wire !== "none" ? cap.reasoning_wire : null
+      : draft.temperature_mode === "custom"
+        ? { ok: false as const }
+        : { ok: true as const, value: null }
+    if (!parsedTemp.ok) {
+      return {
+        error: !cap.temperature_supported && !preserveSavedTemp
+          ? "当前本地模型不支持自定义温度，请先改选「使用模型默认」后再保存。"
+          : "温度请输入 0 到 2 之间的数值。",
+      }
+    }
+    let effort: ReasoningEffort | null = null
+    let wire: StoredReasoningWireKind | null = null
+    if (draft.reasoning_effort) {
+      if (cap.reasoning_levels.includes(draft.reasoning_effort) && cap.reasoning_wire !== "none") {
+        effort = draft.reasoning_effort
+        wire = cap.reasoning_wire
+      } else if (!verified && sameSaved && savedView?.local?.reasoning_effort === draft.reasoning_effort) {
+        // Keep the previously saved value intact when only editing timeout or while capability probe hasn't settled;
+        // Companion's live probe validates it authoritatively on save and strips unsupported params on send.
+        effort = draft.reasoning_effort
+        wire = (draft.reasoning_wire || savedView.local.reasoning_wire || null) as StoredReasoningWireKind | null
+      } else {
+        return { error: "已保存或所选的思考强度不被当前本地模型支持，请先改选「使用模型默认」或受支持的档位后再保存。" }
+      }
+    }
     return {
       action: {
         kind: "set_translation",
@@ -304,6 +335,7 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
   const [probingModel, setProbingModel] = useState(false)
   const discoveryRequest = useRef<AbortController | null>(null)
   const probeRequest = useRef<AbortController | null>(null)
+  const probedKeyRef = useRef<string | null>(null)
   const request = useRef<AbortController | null>(null)
   const view = snapshot?.model_center
   const saved = fromView(view?.translation)
@@ -313,6 +345,8 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
   dirtyRef.current = dirty
   const localAddress = draft.mode === "local" ? draft.base_url.trim() : null
   const localModelName = draft.mode === "local" ? draft.model_name.trim() : null
+  const sameSavedLocal = sameLocalIdentity(draft, view?.translation)
+  const visible = state.settingsOpen && active
 
   const updateDraft = (next: Draft, nextStatus = "") => {
     setDraft(next)
@@ -322,64 +356,58 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
 
   useEffect(() => {
     setDiscovery(null)
+    probedKeyRef.current = null
+    setProbingModel(false)
     return () => {
       discoveryRequest.current?.abort()
       probeRequest.current?.abort()
     }
-  }, [localAddress, active, connected])
+  }, [localAddress, visible, connected])
 
   // Auto-probe the exact selected local model's verifiable capabilities from the loopback server.
+  // Fires immediately (0ms) for the saved local target on open/reopen, and debounces (220ms) while editing.
   useEffect(() => {
-    if (!active || !connected || draft.mode !== "local" || !localAddress || !localModelName) return
-    if (discovery?.capabilities[localModelName]) return
+    if (!visible || !connected || draft.mode !== "local" || !localAddress || !localModelName) return
+    const key = `${localAddress}\0${localModelName}`
+    if (probedKeyRef.current === key) return
+    probedKeyRef.current = key
+    const delay = sameSavedLocal ? 0 : 220
+    setProbingModel(true)
     const timer = setTimeout(() => {
       probeRequest.current?.abort()
       const controller = new AbortController()
       probeRequest.current = controller
-      setProbingModel(true)
       void requestLocalTranslationModels(localAddress, controller.signal, localModelName).then(result => {
         if (controller.signal.aborted) return
         setDiscovery(prev => ({
           models: result.models.length ? result.models : (prev?.models ?? []),
           capabilities: { ...(prev?.capabilities ?? {}), ...result.capabilities },
           message: prev?.message ?? "",
+          failed: false,
         }))
-        const cap = result.capabilities[localModelName]
-        if (cap) {
-          setDraft(prev => {
-            if (prev.mode !== "local" || prev.base_url.trim() !== localAddress || prev.model_name.trim() !== localModelName) return prev
-            let changed = false
-            let next = prev
-            if (prev.layout_receiver === "local" && cap.vision !== "supported") {
-              next = { ...next, layout_receiver: "vision" }
-              changed = true
-            }
-            if (prev.reasoning_effort && (!cap.reasoning_levels.includes(prev.reasoning_effort) || cap.reasoning_wire === "none")) {
-              next = { ...next, reasoning_effort: "", reasoning_wire: "" }
-              changed = true
-            } else if (prev.reasoning_effort && cap.reasoning_wire !== "none" && prev.reasoning_wire !== cap.reasoning_wire) {
-              next = { ...next, reasoning_wire: cap.reasoning_wire }
-            }
-            if (prev.temperature_mode === "custom" && !cap.temperature_supported) {
-              next = { ...next, temperature_mode: "default" }
-              changed = true
-            }
-            if (changed) setStatus("已按当前本地模型实测能力移除不兼容参数。")
-            return next
-          })
-        }
-      }).catch(() => { /* fallback capability handles unreachable servers */ }).finally(() => {
+      }).catch(() => {
+        if (controller.signal.aborted) return
+        setDiscovery(prev => ({
+          models: prev?.models ?? [],
+          capabilities: prev?.capabilities ?? {},
+          message: prev?.message ?? "",
+          failed: true,
+        }))
+      }).finally(() => {
         if (probeRequest.current === controller) {
           probeRequest.current = null
           setProbingModel(false)
         }
       })
-    }, 220)
+    }, delay)
     return () => {
       clearTimeout(timer)
       probeRequest.current?.abort()
+      if (probedKeyRef.current === key && !discovery?.capabilities[localModelName]) {
+        probedKeyRef.current = null
+      }
     }
-  }, [active, connected, draft.mode, localAddress, localModelName, discovery])
+  }, [visible, connected, draft.mode, localAddress, localModelName, sameSavedLocal])
 
   useEffect(() => {
     if (!syncedModelCenter || !snapshotRef.current) return
@@ -456,8 +484,22 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
   }, [active, connected, run, state.settingsOpen])
   useEffect(() => () => { request.current?.abort(); request.current = null }, [])
 
+  const discoveredLocalCap: ModelCapabilityInfo | undefined = draft.mode === "local" && draft.model_name.trim()
+    ? discovery?.capabilities[draft.model_name.trim()]
+    : undefined
+
+  const localProbeState: LocalProbeState | undefined = draft.mode === "local" && draft.model_name.trim()
+    ? (discoveredLocalCap
+        ? (discoveredLocalCap.server_reachable === false ? "unreachable" : "verified")
+        : discovery?.failed
+          ? "unreachable"
+          : (probingModel || (visible && connected && !!localAddress))
+            ? "probing"
+            : "unreachable")
+    : undefined
+
   const activeLocalCap: ModelCapabilityInfo | undefined = draft.mode === "local" && draft.model_name.trim()
-    ? (discovery?.capabilities[draft.model_name.trim()] ?? fallbackLocalCapability(draft.base_url, draft.model_name))
+    ? (discoveredLocalCap ?? fallbackLocalCapability(draft.base_url, draft.model_name))
     : undefined
 
   const activeCustomCap: ModelCapabilityInfo | undefined = draft.mode === "custom"
@@ -466,7 +508,7 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
 
   const submit = async (receipt?: ConfigSaveReceipt): Promise<ModelCenterState | false> => {
     const profiles = snapshotRef.current?.model_center.profiles ?? []
-    const built = toAction(draft, profiles, snapshotRef.current?.model_center.translation, activeLocalCap)
+    const built = toAction(draft, profiles, snapshotRef.current?.model_center.translation, activeLocalCap, localProbeState)
     if ("error" in built || !connected || busy || !snapshotRef.current) {
       setError("error" in built ? built.error : "未确认配置结果。")
       return false
@@ -478,7 +520,7 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
     if (!onFooterSave) return
     onFooterSave(dirty ? { dirty: true, busy: busy || !connected || !snapshot, error, save: submit } : null)
     return () => onFooterSave(null)
-  }, [onFooterSave, dirty, busy, connected, snapshot, error, draft, activeLocalCap])
+  }, [onFooterSave, dirty, busy, connected, snapshot, error, draft, activeLocalCap, localProbeState])
 
   const loadLocal = async (targetModel?: string) => {
     if (localAddress === null) return
@@ -488,11 +530,13 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
     try {
       const result = await requestLocalTranslationModels(localAddress || localDefault, controller.signal, targetModel)
       if (!controller.signal.aborted) {
-        setDiscovery(prev => ({
+        if (targetModel?.trim()) probedKeyRef.current = `${localAddress}\0${targetModel.trim()}`
+        setDiscovery({
           models: result.models,
-          capabilities: { ...(prev?.capabilities ?? {}), ...result.capabilities },
+          capabilities: result.capabilities,
           message: result.models.length ? `读到 ${result.models.length} 个本机模型。` : "没有读到模型列表，可以手动填写名称。",
-        }))
+          failed: false,
+        })
       }
     } catch (cause) {
       if (!controller.signal.aborted) {
@@ -705,21 +749,41 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
     const reasoningLevels = cap?.reasoning_levels ?? []
     const canTuneReasoning = (reasoningMode === "levels" || reasoningMode === "toggle") && reasoningLevels.length > 0
     const toggleOnly = reasoningMode === "toggle"
+    const probeState: LocalProbeState | undefined = isLocal ? localProbeState : "verified"
+    const hasEffortValue = effort !== ""
+    const effortInVerifiedLevels = hasEffortValue && canTuneReasoning && reasoningLevels.includes(effort)
+    const effortRefutedByServer = isLocal && hasEffortValue && probeState === "verified" && !effortInVerifiedLevels
+    const effortPendingVerify = isLocal && hasEffortValue && probeState === "probing" && !effortInVerifiedLevels
+    const effortUnreachable = isLocal && hasEffortValue && probeState === "unreachable" && !effortInVerifiedLevels
+    const showSavedEffortFallback = hasEffortValue && !effortInVerifiedLevels
+    const reasoningSelectValue = effortInVerifiedLevels || showSavedEffortFallback ? effort : ""
+    const reasoningDisabled = !canTuneReasoning && !showSavedEffortFallback
+    const tempRefutedByServer = isLocal && tempMode === "custom" && probeState === "verified" && !tempSupported
+    const showSavedTemp = tempMode === "custom" && (tempSupported || tempRefutedByServer)
+    const savedEffortTag = effortPendingVerify
+      ? "已保存，核验能力中…"
+      : effortUnreachable
+        ? "已保存，暂未核验"
+        : "已保存，当前服务不支持，发送时将省略"
     return <>
       <div style={styles.field}>
         <label htmlFor={`translation-${isLocal ? "local" : "custom"}-temp-mode`}>温度</label>
         <select
           id={`translation-${isLocal ? "local" : "custom"}-temp-mode`}
           style={styles.input}
-          value={tempSupported ? tempMode : "default"}
-          disabled={!tempSupported}
+          value={showSavedTemp ? "custom" : (tempSupported ? tempMode : "default")}
+          disabled={!tempSupported && !tempRefutedByServer}
           onChange={event => onChangeTempMode(event.target.value === "custom" ? "custom" : "default")}
         >
           <option value="default">使用模型默认</option>
-          {tempSupported && <option value="custom">自定义温度</option>}
+          {(tempSupported || tempRefutedByServer) && (
+            <option value="custom">
+              {tempRefutedByServer ? "自定义温度（已保存，当前服务不支持，发送时将省略）" : "自定义温度"}
+            </option>
+          )}
         </select>
       </div>
-      {tempSupported && tempMode === "custom" && (
+      {showSavedTemp && (
         <div style={styles.field}>
           <label htmlFor={`translation-${isLocal ? "local" : "custom"}-temp-value`}>温度数值</label>
           <input
@@ -729,18 +793,21 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
             min={0}
             max={2}
             step={0.1}
+            disabled={tempRefutedByServer}
             value={tempText}
             onChange={event => onChangeTempText(event.target.value)}
             placeholder="0"
           />
         </div>
       )}
-      <p style={styles.note}>
-        {!tempSupported
-          ? "当前模型不支持自定义温度，请求不会发送 temperature 参数。"
-          : tempMode === "default"
-            ? "选择「使用模型默认」时不会发送 temperature 字段。"
-            : "支持设置 0 到 2（保留显式 0），仅用于翻译请求，不影响主对话或其他用途。"}
+      <p style={styles.note} role={tempRefutedByServer ? "alert" : undefined}>
+        {tempRefutedByServer
+          ? `已保存自定义温度 ${tempText || "0"}，但当前本地服务证实该模型不支持自定义温度；实际发送时将省略 temperature 字段，请改选「使用模型默认」后保存。`
+          : !tempSupported
+            ? "当前模型不支持自定义温度，请求不会发送 temperature 参数。"
+            : tempMode === "default"
+              ? "选择「使用模型默认」时不会发送 temperature 字段。"
+              : "支持设置 0 到 2（保留显式 0），仅用于翻译请求，不影响主对话或其他用途。"}
       </p>
 
       <div style={styles.field}>
@@ -748,11 +815,17 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
         <select
           id={`translation-${isLocal ? "local" : "custom"}-reasoning`}
           style={styles.input}
-          value={canTuneReasoning ? effort : ""}
-          disabled={!canTuneReasoning}
+          value={reasoningSelectValue}
+          disabled={reasoningDisabled}
+          data-capability-status={isLocal ? (probeState ?? "unknown") : "catalog"}
           onChange={event => onChangeEffort((event.target.value || "") as ReasoningEffort | "")}
         >
-          <option value="">{canTuneReasoning ? "使用模型默认" : "使用模型默认（不可调）"}</option>
+          <option value="">{canTuneReasoning || showSavedEffortFallback ? "使用模型默认" : "使用模型默认（不可调）"}</option>
+          {showSavedEffortFallback && (
+            <option value={effort}>
+              {EFFORT_LABELS[effort]}（{savedEffortTag}）
+            </option>
+          )}
           {canTuneReasoning && reasoningLevels.map(level => (
             <option key={level} value={level}>
               {toggleOnly ? (level === "none" ? "关闭" : "开启") : EFFORT_LABELS[level]}
@@ -760,16 +833,26 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
           ))}
         </select>
       </div>
-      <p style={styles.note}>
-        {reasoningMode === "toggle"
-          ? `${isLocal ? "本地服务" : "该模型"}仅证实支持开启或关闭思考；选择「使用模型默认」时不发送思考参数。`
-          : reasoningMode === "levels"
-            ? `支持档位：${reasoningLevels.map(l => EFFORT_LABELS[l]).join(" / ")}；选择「使用模型默认」时不发送思考参数。`
-            : reasoningMode === "unsupported"
-              ? "当前模型不支持可调思考强度，请求不会发送思考参数。"
-              : isLocal
-                ? (probingModel ? "正在向本地服务核对所选模型能力…" : "未从本地服务或模型资料证实该模型的思考能力，请求不会发送思考参数。")
-                : "当前服务或模型未证实支持的思考强度参数，请求不会发送思考参数。"}
+      <p style={styles.note} role={effortRefutedByServer ? "alert" : undefined} data-reasoning-verification={isLocal ? (probeState ?? "unknown") : "catalog"}>
+        {effortRefutedByServer
+          ? `已保存思考强度「${EFFORT_LABELS[effort]}」，但当前本地服务${cap?.model_listed === false ? "未提供该模型或已更换模型" : "未证实支持该档位"}；实际发送时将省略思考参数。请改选「使用模型默认」${canTuneReasoning ? "或受支持的档位" : ""}后保存。`
+          : effortPendingVerify
+            ? `已保存思考强度「${EFFORT_LABELS[effort]}」，正在向本地服务核验所选模型能力…`
+            : effortUnreachable
+              ? `已保存思考强度「${EFFORT_LABELS[effort]}」，暂未连接到本地服务核验；仅修改超时保存时将保留原值，实际发送前会按服务实时能力保护。`
+              : reasoningMode === "toggle"
+                ? `${isLocal ? "本地服务已核验：" : "该模型"}仅证实支持开启或关闭思考；选择「使用模型默认」时不发送思考参数。`
+                : reasoningMode === "levels"
+                  ? `${isLocal ? "本地服务已核验，" : ""}支持档位：${reasoningLevels.map(l => EFFORT_LABELS[l]).join(" / ")}；选择「使用模型默认」时不发送思考参数。`
+                  : reasoningMode === "unsupported"
+                    ? "当前模型不支持可调思考强度，请求不会发送思考参数。"
+                    : isLocal
+                      ? (probeState === "probing"
+                          ? "正在向本地服务核对所选模型能力…"
+                          : probeState === "unreachable"
+                            ? "暂未连接到本地服务，未能核验思考能力；请求不会发送思考参数。"
+                            : "未从本地服务或模型资料证实该模型的思考能力，请求不会发送思考参数。")
+                      : "当前服务或模型未证实支持的思考强度参数，请求不会发送思考参数。"}
       </p>
     </>
   }
@@ -926,9 +1009,13 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
                 ? (activeLocalCap.vision_source === "server"
                     ? "已由本地服务证实支持图像输入，可用于截图「保留版式」。"
                     : "按模型名称识别为多模态，可用于截图「保留版式」（发送前由本地服务复核）。")
-                : (activeLocalCap.vision_source === "server"
-                    ? "本地服务证实为纯文本模型，不能接收截图用于「保留版式」。"
-                    : "未证实支持图像输入，不能接收截图用于「保留版式」。")}
+                : (localProbeState === "probing"
+                    ? "正在向本地服务核验图像输入能力…"
+                    : localProbeState === "unreachable"
+                      ? "暂未连接到本地服务，未能核验图像输入能力。"
+                      : activeLocalCap.vision_source === "server"
+                        ? "本地服务证实为纯文本模型，不能接收截图用于「保留版式」。"
+                        : "未证实支持图像输入，不能接收截图用于「保留版式」。")}
             </p>
           )}
           {renderTuningControls(
@@ -1016,29 +1103,46 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
 
     {view && <fieldset style={styles.group} disabled={busy || !connected}>
       <legend>截图「保留版式」与超时</legend>
-      <div style={styles.field}>
-        <label htmlFor="translation-layout-receiver">「保留版式」接收方</label>
-        <select
-          id="translation-layout-receiver"
-          style={styles.input}
-          value={draft.mode === "local" && localVisionSupported ? draft.layout_receiver : "vision"}
-          onChange={event => updateDraft({ ...draft, layout_receiver: event.target.value === "local" ? "local" : "vision" })}
-        >
-          <option value="vision">
-            使用已配置的看图模型{visionLabel ? `（${visionLabel}）` : "（当前未启用）"}
-          </option>
-          <option value="local" disabled={draft.mode !== "local" || !localVisionSupported}>
-            使用当前本地多模态模型{draft.mode === "local" && draft.model_name.trim() ? `（${draft.model_name.trim()}）` : "（需先选择支持图像的本地模型）"}
-          </option>
-        </select>
-      </div>
-      <p style={styles.note}>
-        {draft.mode === "local" && draft.layout_receiver === "local" && localVisionSupported
-          ? `截图「保留版式」将直接发送给当前本地多模态模型（${draft.model_name.trim()}），不依赖「看图与截图」服务；失败时不会静默转给看图模型。`
-          : draft.mode === "local" && !localVisionSupported
-            ? "当前本地模型不支持图像输入，无法设为「保留版式」接收方；保留版式将继续使用「看图与截图」配置的看图模型，失败时不会静默切换。"
-            : "截图「保留版式」将把选区图片发给「看图与截图」配置的看图模型；失败时不会静默转给其他模型。"}
-      </p>
+      {(() => {
+        const savedLocalLayout = draft.mode === "local" && draft.layout_receiver === "local"
+        const layoutRefuted = savedLocalLayout && localProbeState === "verified" && !localVisionSupported
+        const layoutOptionEnabled = draft.mode === "local" && (localVisionSupported || savedLocalLayout)
+        const layoutValue = draft.mode === "local" && (localVisionSupported || savedLocalLayout) ? draft.layout_receiver : "vision"
+        return <>
+          <div style={styles.field}>
+            <label htmlFor="translation-layout-receiver">「保留版式」接收方</label>
+            <select
+              id="translation-layout-receiver"
+              style={styles.input}
+              value={layoutValue}
+              onChange={event => updateDraft({ ...draft, layout_receiver: event.target.value === "local" ? "local" : "vision" })}
+            >
+              <option value="vision">
+                使用已配置的看图模型{visionLabel ? `（${visionLabel}）` : "（当前未启用）"}
+              </option>
+              <option value="local" disabled={!layoutOptionEnabled}>
+                使用当前本地多模态模型
+                {draft.mode === "local" && draft.model_name.trim()
+                  ? `（${draft.model_name.trim()}${layoutRefuted ? "，当前服务不支持图像" : savedLocalLayout && localProbeState === "probing" ? "，核验中…" : savedLocalLayout && localProbeState === "unreachable" ? "，暂未核验" : ""}）`
+                  : "（需先选择支持图像的本地模型）"}
+              </option>
+            </select>
+          </div>
+          <p style={styles.note} role={layoutRefuted ? "alert" : undefined}>
+            {layoutRefuted
+              ? `已保存由本地模型（${draft.model_name.trim()}）处理截图「保留版式」，但当前本地服务证实其不支持图像输入；保留版式将拒绝发送图片，请改回看图模型或更换多模态模型后保存。`
+              : savedLocalLayout && localProbeState === "probing"
+                ? `已保存由本地多模态模型（${draft.model_name.trim()}）处理截图「保留版式」，正在核验图像输入能力…`
+                : savedLocalLayout && localProbeState === "unreachable"
+                  ? `已保存由本地多模态模型（${draft.model_name.trim()}）处理截图「保留版式」（暂未连上本地服务核验；发送前将再次复核，失败时不会静默转给看图模型）。`
+                  : draft.mode === "local" && draft.layout_receiver === "local" && localVisionSupported
+                    ? `截图「保留版式」将直接发送给当前本地多模态模型（${draft.model_name.trim()}），不依赖「看图与截图」服务；失败时不会静默转给看图模型。`
+                    : draft.mode === "local" && !localVisionSupported
+                      ? "当前本地模型不支持图像输入，无法设为「保留版式」接收方；保留版式将继续使用「看图与截图」配置的看图模型，失败时不会静默切换。"
+                      : "截图「保留版式」将把选区图片发给「看图与截图」配置的看图模型；失败时不会静默转给其他模型。"}
+          </p>
+        </>
+      })()}
 
       <label style={styles.field}>截图翻译超时（秒）
         <input

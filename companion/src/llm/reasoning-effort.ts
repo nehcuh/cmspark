@@ -219,6 +219,10 @@ export type ModelCapabilityInfo = {
   reasoning_wire: LocalReasoningWireKind
   reasoning_source: "server" | "catalog" | "unknown"
   temperature_supported: boolean
+  /** True when the loopback server answered at least one capability/listing route; false when unreachable. */
+  server_reachable?: boolean
+  /** True when the loopback server explicitly listed or described this exact model name. */
+  model_listed?: boolean
 }
 
 export function remoteModelCapability(
