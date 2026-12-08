@@ -221,15 +221,23 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     const { WindowsMini } = await import('../src/mini/windows-mini')
     const { captureMiniRegion } = await import('../src/mini/region-capture')
     const { isMiniCapture, openMiniAction } = await import('../src/mini/actions')
+    let quickDone = false
+    const actionTrace: string[] = []
     const run = async (action: DesktopMiniAction, signal: AbortSignal, timing?: { seconds: 3 | 5 | 10; region?: string }) => {
+      actionTrace.push(`${action}:start`)
       try {
         if (action === 'chat') return
         const image = isMiniCapture(action) ? await captureMiniRegion(signal, timing) : undefined
+        if (isMiniCapture(action)) actionTrace.push(image ? `${action}:captured(${image.length})` : `${action}:capture_null`)
         if (image === null || signal.aborted) return
         await openMiniAction(client, action, image)
+        actionTrace.push(`${action}:opened`)
       } catch (error) {
+        actionTrace.push(`${action}:error`)
         miniActionError = error
         throw error
+      } finally {
+        if (action === 'translate') quickDone = true
       }
     }
     let miniVisible = false
@@ -322,6 +330,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
       } catch (error) {
         console.error('MINI_PAGE_DIAGNOSTIC', suffix, inspect({
           miniActionError,
+          actionTrace,
           regionExit: region ? { code: region.exitCode, signal: region.signalCode } : undefined,
           regionError,
           regionOutput,
@@ -340,6 +349,9 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     await waitFor(() => cdp!.evaluate(quickSession,
       `document.hasFocus() && document.activeElement?.id === 'mini-translation-input'`), 15_000)
     assert.equal(observed(), '')
+    // Wait for WindowsMini.perform('translate') to settle so this.action is cleared before capture.
+    await waitFor(() => quickDone, 15_000)
+    await new Promise<void>(resolve => setImmediate(resolve))
 
     stage = 'CAPTURE_REGION'
     region = spawn(powershell, [
@@ -351,6 +363,15 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     let regionOutput = ''
     region.stdout!.on('data', chunk => { regionOutput = (regionOutput + chunk).slice(-3000) })
     region.stderr!.on('data', chunk => { regionError = (regionError + chunk).slice(-3000) })
+    const regionExit = exit(region)
+    // Wait for the TopMost driver canvas to finish ShowDialog/Activate (READY) before opening the picker,
+    // matching mini-region-native.test.ts so driver activation cannot deactivate and cancel MiniRegionPicker.
+    await Promise.race([
+      waitFor(() => /^READY\r?$/m.test(regionOutput), 15_000),
+      regionExit.then(result => {
+        throw new Error(`region driver exited before READY code=${result.code} signal=${result.signal} ${regionError}`.trim())
+      }),
+    ])
     await invoke('capture')
     const captureSession = await findPage('view=translate_image')
     await cdp.call('Runtime.enable', {}, captureSession)
@@ -367,7 +388,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     assert.equal(observed(), '')
     assert.equal(regionError, '')
     fs.writeFileSync(finished, '')
-    assert.deepEqual(await exit(region), { code: 0, signal: null }, regionError)
+    assert.deepEqual(await regionExit, { code: 0, signal: null }, regionError)
 
     completed = true
     console.log('MINI_WINDOWS_990 ' + JSON.stringify({ quickInputFocused: true, region: { width, height, ownedPixels: true }, translation_run: 0, ocr: 0 }))
