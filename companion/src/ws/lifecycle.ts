@@ -788,6 +788,8 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
     try { getActivityService().start() } catch { logger.warn("activity.start_failed") }
     httpServer.once("close", observeVoiceAccelerationExecution())
     scheduleWhisperPrewarm()
+    // Arm the Windows kill switch now. The request wait is unchanged and still fails closed.
+    void import("../computer/estop").then(mod => mod.warmEstopHelper()).catch(() => { /* the request preflight still fails closed */ })
     // P3a HUD spike: if tray is co-located in this process, run full in-process
     // open→hydrate→confirm→standby. Dual-process (normal tray + server) is driven
     // from menu-bar-agent when CMSPARK_HUD_SPIKE=1 on both sides.

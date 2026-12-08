@@ -365,6 +365,24 @@ export function spawnEstopHelper(scriptPath: string = resolveWinScript("computer
   child.unref()
 }
 
+/**
+ * Arm the Windows helper when the companion starts listening. A cold start can
+ * outlast the request's existing wait, so this does not wait and does not
+ * change that wait. A helper that is already ready is left alone. Any other
+ * platform does nothing, and a spawn failure stays on the request preflight.
+ */
+export function warmEstopHelper(deps: { platform?: string, ready?: () => boolean, spawn?: () => void } = {}): void {
+  if ((deps.platform ?? process.platform) !== "win32") return
+  const ready = deps.ready ?? (() => checkEstopReady().ok)
+  const spawn = deps.spawn ?? (() => spawnEstopHelper())
+  try {
+    if (ready()) return
+    spawn()
+  } catch {
+    /* the request preflight still fails closed */
+  }
+}
+
 export interface EnsureEstopDeps extends EstopCheckDeps {
   /** Injectable for tests; production default spawns the ps1 helper. */
   spawnHelper?: () => void

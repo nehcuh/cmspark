@@ -18,6 +18,7 @@ import {
   estopFlagPath,
   estopHeartbeatLost,
   estopReadyPath,
+  warmEstopHelper,
   estopStderrClass,
   estopTempAgreementOf,
   estopWaitStdout,
@@ -373,4 +374,15 @@ test("X1 watchdog: fresh heartbeat -> not lost (no spurious abort)", () => {
   // Boundary: exactly at the max age the heartbeat still counts as fresh.
   fs.files.set(estopReadyPath(DIR), readyFile({ heartbeat: NOW - 3000 }))
   assert.equal(estopHeartbeatLost({ fs, now: () => NOW, dir: DIR, ...alive }), false)
+})
+
+test("estop warm: only a Windows companion that is not ready spawns, and a throw stays inside", () => {
+  let spawned = 0
+  const spawn = () => { spawned += 1 }
+  warmEstopHelper({ platform: "darwin", ready: () => false, spawn })
+  warmEstopHelper({ platform: "win32", ready: () => true, spawn })
+  assert.equal(spawned, 0)
+  warmEstopHelper({ platform: "win32", ready: () => false, spawn })
+  assert.equal(spawned, 1)
+  assert.doesNotThrow(() => warmEstopHelper({ platform: "win32", ready: () => false, spawn: () => { throw new Error("owned") } }))
 })
