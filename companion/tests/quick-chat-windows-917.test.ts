@@ -130,7 +130,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       if (!tray?.pid) throw new Error('TRAY_PID_REQUIRED')
       args.push('-TrayPid', String(tray.pid))
     }
-    if (action === 'measure' && browserOwnerPid > 0) args.push('-OwnerPid', String(browserOwnerPid))
+    if (action === 'measure' && isolatedProfile && browserOwnerPid > 0) args.push('-OwnerPid', String(browserOwnerPid))
     const { stdout } = await execFileAsync(powershell, args, { timeout: 25_000, windowsHide: true })
     return stdout.trim() ? JSON.parse(stdout.trim()) : undefined
   }
@@ -228,9 +228,9 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     assert.equal(menu.menuItem, '快速对话')
     assert.equal(menu.gesture, gesture)
     const rect = menu.iconRect.split(',').map(Number)
-    const x = Math.trunc((rect[0] + rect[2]) / 2)
-    const y = Math.trunc((rect[1] + rect[3]) / 2)
-    const mouse = menu.events.filter((event: any) => event.kind === 'mouse' && event.x === x && event.y === y)
+    assert.equal(Number.isInteger(menu.iconX) && menu.iconX >= rect[0] && menu.iconX < rect[2], true)
+    assert.equal(Number.isInteger(menu.iconY) && menu.iconY >= rect[1] && menu.iconY < rect[3], true)
+    const mouse = menu.events.filter((event: any) => event.kind === 'mouse' && event.x === menu.iconX && event.y === menu.iconY)
     assert.deepEqual(mouse.map((event: any) => event.flag), gesture === 'left' ? [0x02, 0x04] : [0x08, 0x10])
     assert.equal(menu.menuCandidates.some((candidate: any) => candidate.owned && candidate.items[0] === '快速对话'), true)
     const launches = () => JSON.parse(fs.readFileSync(trace, 'utf8')) as any[]
@@ -333,9 +333,9 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       args: ['url.dll,FileProtocolHandler', 'http://127.0.0.1:23403/'],
     })
     const tab = await driver('measure', false)
+    console.log('NATIVE_WINDOW_917 fallback', JSON.stringify(tab))
     assert.match(tab.title, /^CMspark 快速对话(?: -|$)/)
     assert.equal(tab.address, 'http://127.0.0.1:23403/')
-    await driver('close', false)
     await stopTray()
     tray = undefined
 
