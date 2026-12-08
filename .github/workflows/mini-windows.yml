@@ -51,3 +51,29 @@ jobs:
         env:
           CMSPARK_MINI_NATIVE_TRANSLATION: '1'
         run: node companion/scripts/run-tests.mjs .test-dist/tests/mini-translation-windows-990.test.js
+
+  probe-apps825-timing:
+    name: PROBE #1046 Apps producer timing (throwaway)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: companion/package-lock.json
+      - name: Install companion dependencies
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          cd companion
+          npm ci
+      - name: Compile acceptance tests
+        run: |
+          cd companion
+          npx tsc -p tsconfig.test.json
+      - name: Probe Apps producer timing attribution
+        run: node companion/scripts/probe-apps825-timing.mjs
