@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { EventEmitter, once } from 'node:events'
 import { BASE, HEAD, PAGE, BOUNDS, preflight, childEnvironment, chromeArgs, compareProduced, profileMarkers464, displayProbe464, receipt } from '../../../chrome-extension/scripts/accept-github-comparison-hosted.mjs'
-import { PIN, SOURCE_PIN_SHA256 } from '../../../chrome-extension/scripts/cft-linux-supplier-732.mjs'
+import { PIN, SOURCE_PIN_SHA256, SUPPLIER_ROLLBACK_FAILED } from '../../../chrome-extension/scripts/cft-linux-supplier-732.mjs'
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../..')
 const harness=fs.readFileSync(path.join(repo,'chrome-extension/scripts/accept-github-comparison-hosted.mjs'),'utf8')
 const worker=fs.readFileSync(path.join(repo,'chrome-extension/scripts/fixtures/github-comparison-hosted-worker.ts'),'utf8')
@@ -19,26 +19,35 @@ test('actual main body refuses nonhosted context before any spawn/config/owned o
   let printed,spawned=0
   const forbidden=()=>{spawned++;throw Error('DENIED')}
   const body=harness.slice(harness.indexOf('async function stopped('),harness.indexOf("if(process.argv[1]"))
-  const context={process:{env:{},platform:'linux'},BOUNDS,preflight,receipt,clearTimeout,console:{log:x=>{printed=JSON.parse(x)}},spawn:forbidden,fs:{mkdtempSync:forbidden}}
+  const context={process:{env:{},platform:'linux'},BOUNDS,preflight,receipt,SOURCE_PIN_SHA256,clearTimeout,console:{log:x=>{printed=JSON.parse(x)}},spawn:forbidden,fs:{mkdtempSync:forbidden}}
   vm.createContext(context);vm.runInContext(body.replace('export async function','async function'),context)
   assert.equal(await context.main(),1);assert.equal(spawned,0)
   assert.equal(printed.stage,'PREFLIGHT');assert.equal(printed.browserAcceptance,'NOT_PASSED')
 })
-test('actual entry supplies the fixed browser before imports and starts no business timer on refusal',async()=>{
+async function actualSupplyFailure464(rollback=false){
   const body=harness.slice(harness.indexOf('async function stopped('),harness.indexOf("if(process.argv[1]"))
   const calls=[];let printed
-  const context={process:{env:{},platform:'linux',arch:'x64',versions:{node:'22.23.4'}},BOUNDS,path,Date,receipt,clearTimeout,
+  const context={process:{env:{},platform:'linux',arch:'x64',versions:{node:'22.23.4'}},BOUNDS,path,Date,receipt,clearTimeout,SOURCE_PIN_SHA256,SUPPLIER_ROLLBACK_FAILED,
     childEnvironment(){calls.push('environment');return{HOME:'/owned/case/home',TMPDIR:'/owned/case/tmp',XDG_CONFIG_HOME:'/owned/case/config',XDG_CACHE_HOME:'/owned/case/cache',CMSPARK_DATA_DIR:'/owned/case/data'}},
     preflight(){calls.push('preflight');return'/owned'},fs:{mkdtempSync(prefix){calls.push('owned');assert.equal(prefix,'/owned/cmspark-github-464-');return'/owned/case'},chmodSync(){},mkdirSync(){},rmSync(root){calls.push('remove');assert.equal(root,'/owned/case')}},
-    async supplyFixedCft(parent){calls.push('supply');assert.equal(parent,'/owned/case');throw Error('INERT_SUPPLY_REFUSED')},
+    async supplyFixedCft(parent){calls.push('supply');assert.equal(parent,'/owned/case');throw Error(rollback?SUPPLIER_ROLLBACK_FAILED:'INERT_SUPPLY_REFUSED')},
     createRequire(){calls.push('import');throw Error('IMPORT_MUST_NOT_RUN')},console:{log(text){printed=JSON.parse(text)}}}
   vm.createContext(context);vm.runInContext(body.replace('export async function','async function'),context)
-  assert.equal(await context.main(),1);assert.deepEqual(calls,['preflight','owned','environment','supply','remove'],JSON.stringify(printed))
+  return{code:await context.main(),calls,printed}
+}
+test('actual entry supplies the fixed browser before imports and starts no business timer on refusal',async()=>{
+  const {code,calls,printed}=await actualSupplyFailure464()
+  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','supply','remove'],JSON.stringify(printed))
   assert.equal(printed.stage,'SUPPLY');assert.equal(printed.acceptanceOperation,'SUPPLY_FIXED_CFT');assert.equal(printed.passed,false);assert.equal(printed.cases,0)
-  assert.equal(JSON.stringify(printed).includes('INERT'),false)
+  assert.equal(printed.sourcePinSHA256,SOURCE_PIN_SHA256);assert.equal(printed.cleanupError,undefined);assert.equal(JSON.stringify(printed).includes('INERT'),false)
   const supply=harness.indexOf('supplier=await supplyFixedCft(owned)'),deadline=harness.indexOf('deadline=Date.now()+BOUNDS.outer'),imports=harness.indexOf("const require=createRequire(path.join(REPO,'companion/package.json'))")
   assert.ok(supply>0&&supply<deadline&&deadline<imports)
-  assert.equal(receipt('SUPPLY',false,0,{sourcePinSHA256:SOURCE_PIN_SHA256}).sourcePinSHA256,SOURCE_PIN_SHA256)
+})
+test('actual rollback failure retains the owned parent and reports cleanup with the fixed pin',async()=>{
+  const {code,calls,printed}=await actualSupplyFailure464(true)
+  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','supply'],JSON.stringify(printed))
+  assert.equal(printed.stage,'CLEANUP');assert.equal(printed.acceptanceOperation,'SUPPLY_FIXED_CFT');assert.equal(printed.cleanupError,'SUPPLIER_ROLLBACK')
+  assert.equal(printed.sourcePinSHA256,SOURCE_PIN_SHA256);assert.equal(printed.passed,false);assert.equal(printed.cases,0);assert.equal(JSON.stringify(printed).includes('INERT'),false)
 })
 test('hosted preflight requires exact OS, actual owned nonsymlink temp and UID',()=>{
   const env={GITHUB_ACTIONS:'true',RUNNER_OS:'Linux',RUNNER_ENVIRONMENT:'github-hosted',ImageOS:'ubuntu22',RUNNER_TEMP:'/owned'}
@@ -184,7 +193,7 @@ test('actual cleanup reports a directory removal failure without private error b
  assert.equal(failed.deleted,true);assert.equal(JSON.stringify(failed.receipt).includes('private-remove'),false)
 })
 test('cleanup receipt admits only fixed error codes without invoking hostile accessors',()=>{
- for(const cleanupError of ['FORWARD_REJECT','ESBUILD_STOP','BUILD_SETTLE','BUILD_UNSETTLED','SOCKET_TERMINATE','SERVER_CLOSE','CLIENT_ABORT','CHILD_CLOSE','SUPPLIER_DISPOSE','DIRECTORY_REMOVE','DEADLINE'])assert.equal(receipt('CLEANUP',false,11,{cleanupError}).cleanupError,cleanupError)
+ for(const cleanupError of ['FORWARD_REJECT','ESBUILD_STOP','BUILD_SETTLE','BUILD_UNSETTLED','SOCKET_TERMINATE','SERVER_CLOSE','CLIENT_ABORT','CHILD_CLOSE','SUPPLIER_ROLLBACK','SUPPLIER_DISPOSE','DIRECTORY_REMOVE','DEADLINE'])assert.equal(receipt('CLEANUP',false,11,{cleanupError}).cleanupError,cleanupError)
  for(const cleanupError of ['PRIVATE',null,1,undefined])assert.equal(receipt('CLEANUP',false,11,{cleanupError}).cleanupError,undefined)
  let getters=0;const fake=Object.defineProperty({},'cleanupError',{get(){getters++;return'DEADLINE'}})
  assert.equal(receipt('CLEANUP',false,11,fake).cleanupError,undefined);assert.equal(getters,0)
@@ -662,7 +671,7 @@ test('actual outer cleanup preserves operation snapshot and original pass/fail a
 test('actual main preflight catch attaches finite operation without process or owned filesystem activity',async()=>{
  let printed,effects=0;const forbidden=()=>{effects++;throw Error('DENIED')}
  const a=harness.indexOf('async function stopped('),b=harness.indexOf('if(process.argv[1]')
- const c={process:{env:{},platform:'linux'},BOUNDS,preflight,receipt,clearTimeout,console:{log:s=>{printed=JSON.parse(s)}},spawn:forbidden,fs:{mkdtempSync:forbidden}}
+ const c={process:{env:{},platform:'linux'},BOUNDS,preflight,receipt,SOURCE_PIN_SHA256,clearTimeout,console:{log:s=>{printed=JSON.parse(s)}},spawn:forbidden,fs:{mkdtempSync:forbidden}}
  vm.createContext(c);vm.runInContext(harness.slice(a,b).replace('export async function','async function'),c)
  assert.equal(await c.main(),1);assert.equal(printed.acceptanceOperation,'PREFLIGHT');assert.equal(printed.passed,false);assert.equal(effects,0)
 })

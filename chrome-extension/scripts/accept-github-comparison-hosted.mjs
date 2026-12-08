@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { once } from 'node:events'
-import { PIN, SOURCE_PIN_SHA256, supplyFixedCft } from './cft-linux-supplier-732.mjs'
+import { PIN, SOURCE_PIN_SHA256, SUPPLIER_ROLLBACK_FAILED, supplyFixedCft } from './cft-linux-supplier-732.mjs'
 
 export const BASE = '30f4aa867ca1b9970f0fa4d72fc993a13af49972'
 export const HEAD = 'e40857d70c58cdd50ad52f0f78efbce35ffbac48'
@@ -85,7 +85,7 @@ function acceptanceOperationProjection464(runtime) {
     return d&&Object.hasOwn(d,'value')&&typeof d.value==='string'&&ACCEPTANCE_OPERATIONS.has(d.value)?d.value:undefined
   } catch { return undefined }
 }
-const CLEANUP_ERRORS = new Set(['FORWARD_REJECT','ESBUILD_STOP','BUILD_SETTLE','BUILD_UNSETTLED','SOCKET_TERMINATE','SERVER_CLOSE','CLIENT_ABORT','CHILD_CLOSE','SUPPLIER_DISPOSE','DIRECTORY_REMOVE','DEADLINE'])
+const CLEANUP_ERRORS = new Set(['FORWARD_REJECT','ESBUILD_STOP','BUILD_SETTLE','BUILD_UNSETTLED','SOCKET_TERMINATE','SERVER_CLOSE','CLIENT_ABORT','CHILD_CLOSE','SUPPLIER_ROLLBACK','SUPPLIER_DISPOSE','DIRECTORY_REMOVE','DEADLINE'])
 function cleanupErrorProjection464(runtime) {
   try {
     const d=Object.getOwnPropertyDescriptor(runtime,'cleanupError')
@@ -209,7 +209,7 @@ async function stopped(child, deadline) {
 }
 export async function main() {
   const envInput=process.env, platform=process.platform
-  let stage='PREFLIGHT', cases=0, owned, supplier, chromium, chromiumStartup, xvfb, xvfbStartup, display, server, browser, peer, timer, esbuild, forward, buildTask, buildSettled=true, expired=false, profileRead=false, runtime={}, cleanupOkay=true
+  let stage='PREFLIGHT', cases=0, owned, supplier, chromium, chromiumStartup, xvfb, xvfbStartup, display, server, browser, peer, timer, esbuild, forward, buildTask, buildSettled=true, expired=false, profileRead=false, runtime={sourcePinSHA256:SOURCE_PIN_SHA256}, cleanupOkay=true
   let operation='PREFLIGHT'
   const active = new Set(), sockets = new Set()
   let deadline
@@ -229,7 +229,7 @@ export async function main() {
     Object.assign(process.env,env)
     stage='SUPPLY'
     operation='SUPPLY_FIXED_CFT'
-    supplier=await supplyFixedCft(owned)
+    try{supplier=await supplyFixedCft(owned)}catch(error){if(error?.message===SUPPLIER_ROLLBACK_FAILED){runtime.cleanupError='SUPPLIER_ROLLBACK';cleanupOkay=false}throw error}
     deadline=Date.now()+BOUNDS.outer
     const require=createRequire(path.join(REPO,'companion/package.json'))
     const { WebSocket, WebSocketServer }=require('ws');esbuild=require('esbuild')
