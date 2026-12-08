@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { classifyToolFollowup, companionFacts, crashCodes, estopInitCode, estopStartupFixtureCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
+import { classifyToolFollowup, companionFacts, crashCodes, estopInitCode, estopRealScriptCode, estopStartupFixtureCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
 
 const complete = {
   stage: "COMPLETE",
@@ -325,7 +325,8 @@ test("codes stay a closed list of nine; nothing in codes can pass", () => {
     "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SILENT_TEMP_SAME", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SILENT_TEMP_DIFFER",
     "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_SAME", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_DIFFER",
     "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT", "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_PRESENT",
-    "ESTOP_FIXTURE_NOT_ENTERED", "ESTOP_FIXTURE_ENTERED", "ESTOP_FIXTURE_BEFORE_DIR", "ESTOP_FIXTURE_DIR_EXISTED"]
+    "ESTOP_FIXTURE_NOT_ENTERED", "ESTOP_FIXTURE_ENTERED", "ESTOP_FIXTURE_BEFORE_DIR", "ESTOP_FIXTURE_DIR_EXISTED",
+    "ESTOP_REALSCRIPT_STDOUT_SEEN", "ESTOP_REALSCRIPT_DIR_SILENT", "ESTOP_REALSCRIPT_EXITED_NO_DIR", "ESTOP_REALSCRIPT_NO_DIR_RUNNING"]
   for (const code of closed) assert.deepEqual(projectReceipt({ ...complete, codes: [code] }).codes, [code])
   assert.equal(projectReceipt({ ...complete, codes: ["NOT_A_CODE", "TASK_CONFIRM_REQUESTED_AT_5TO10S", "TOOL_EXCEPTION", "REACHED_TOOL_START", "RX_CONFIRM_REQUEST",
     "COMPANION_CRASH_UNCAUGHT", "EXN_SITE_VENDOR", "LOG_LAST", "TASK_CONFIRM_REQUESTED_AT_LT6S", "TOOL_RESULT", "TOOL_RESULT_NOT_A_CLASS", "TOOL_RESULT_lower",
@@ -423,8 +424,14 @@ test("an emergency-stop refusal names which fixed init failure it was, and the p
   assert.equal(estopStartupFixtureCode({ phase: "ENTERED", dirSeen: true }), "ESTOP_FIXTURE_DIR_EXISTED")
   assert.equal(estopStartupFixtureCode({ phase: "D:\\Owned", dirSeen: false }), "")
   assert.equal(estopStartupFixtureCode({}), "")
-  const kept = telling({ failure: "CHAT_REJECT", when: "FAILED_AT_GE120S", own: ["CHAT_REJECT", "ESTOP_FIXTURE_BEFORE_DIR"], companion: ["TOKEN_ISSUED_AT_LT5S", "TOOL_FINISHED_AT_5TO15S", "TOOL_RESULT_EMERGENCY_STOP_UNAVAILABLE", "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT"], seen: ["TASK_ALLOW_CLICKED", "RX_CONFIRM_SEEN"], ocr: ["OCR_ZH_ABSENT"] })
-  assert.equal(kept.includes("ESTOP_FIXTURE_BEFORE_DIR"), true)
+  assert.equal(estopRealScriptCode({ stdoutSeen: true, dirSeen: true, exited: false }), "ESTOP_REALSCRIPT_STDOUT_SEEN")
+  assert.equal(estopRealScriptCode({ stdoutSeen: false, dirSeen: true, exited: true }), "ESTOP_REALSCRIPT_DIR_SILENT")
+  assert.equal(estopRealScriptCode({ stdoutSeen: false, dirSeen: false, exited: true }), "ESTOP_REALSCRIPT_EXITED_NO_DIR")
+  assert.equal(estopRealScriptCode({ stdoutSeen: false, dirSeen: false, exited: false }), "ESTOP_REALSCRIPT_NO_DIR_RUNNING")
+  assert.equal(estopRealScriptCode({ stdoutSeen: "D:\\Owned", dirSeen: false, exited: false }), "")
+  assert.equal(estopRealScriptCode({}), "")
+  const kept = telling({ failure: "CHAT_REJECT", when: "FAILED_AT_GE120S", own: ["CHAT_REJECT", "ESTOP_REALSCRIPT_DIR_SILENT"], companion: ["TOKEN_ISSUED_AT_LT5S", "TOOL_FINISHED_AT_5TO15S", "TOOL_RESULT_EMERGENCY_STOP_UNAVAILABLE", "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT"], seen: ["TASK_ALLOW_CLICKED", "RX_CONFIRM_SEEN"], ocr: ["OCR_ZH_ABSENT"] })
+  assert.equal(kept.includes("ESTOP_REALSCRIPT_DIR_SILENT"), true)
   assert.equal(kept.includes("ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT"), true)
   assert.equal(kept.includes("D:"), false)
   assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker absent after wait and child still running, stdout seen, temp differ")), "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_DIFFER")

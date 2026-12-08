@@ -151,6 +151,18 @@ export function estopStartupFixtureCode({ phase = "", dirSeen = false } = {}) {
   if (phase === "NOT_ENTERED") return "ESTOP_FIXTURE_NOT_ENTERED"
   return ""
 }
+/**
+ * The real helper script, launched once after a fixture had already created a
+ * directory. The ready line outranks a directory, and a directory outranks an
+ * exit that never created one. A value that is not a boolean is not a result.
+ */
+export function estopRealScriptCode({ stdoutSeen, dirSeen, exited } = {}) {
+  if (stdoutSeen === true) return "ESTOP_REALSCRIPT_STDOUT_SEEN"
+  if (dirSeen === true) return "ESTOP_REALSCRIPT_DIR_SILENT"
+  if (exited === true) return "ESTOP_REALSCRIPT_EXITED_NO_DIR"
+  if (stdoutSeen === false && dirSeen === false && exited === false) return "ESTOP_REALSCRIPT_NO_DIR_RUNNING"
+  return ""
+}
 
 export function estopInitCode(text) {
   const body = typeof text === "string" ? text : ""
@@ -486,6 +498,7 @@ const CODES = [
   ...TOOL_CLASSES.map(code => `TOOL_RESULT_${code}`), "TOOL_RESULT_NO_ERROR",
   ...ESTOP_INIT.map(([, code]) => code), "ESTOP_INIT_OTHER",
   "ESTOP_FIXTURE_NOT_ENTERED", "ESTOP_FIXTURE_ENTERED", "ESTOP_FIXTURE_BEFORE_DIR", "ESTOP_FIXTURE_DIR_EXISTED",
+  "ESTOP_REALSCRIPT_STDOUT_SEEN", "ESTOP_REALSCRIPT_DIR_SILENT", "ESTOP_REALSCRIPT_EXITED_NO_DIR", "ESTOP_REALSCRIPT_NO_DIR_RUNNING",
   "OCR_ZH_ABSENT", "OCR_LANG_UNKNOWN",
 ]
 const PAIRING = ["FORM", "VALUE", "SUBMIT", "EMPTY", "REJECTED", "PAIRED", "CONNECTED", "SYNC"]
