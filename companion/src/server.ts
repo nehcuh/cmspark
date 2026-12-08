@@ -687,6 +687,13 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
     if (!pregate.ok) return pregate.result
     finalParams = pregate.finalParams
     const mutationHold = pregate.releaseMutationHold
+    // The chat loop copies a browser tab id onto every tool. It is not part of
+    // a desktop draft; an own tabId key makes readonlyComputerDraft reject the
+    // whole screenshot and skip ordinary-chat read admission.
+    if (toolName === "host_computer" && Object.prototype.hasOwnProperty.call(finalParams, "tabId")) {
+      const { tabId: _browserTab, ...desktopParams } = finalParams as Record<string, unknown>
+      finalParams = desktopParams
+    }
 
     let computerRead: ComputerReadOperation | undefined
     let computerReadSucceeded = false

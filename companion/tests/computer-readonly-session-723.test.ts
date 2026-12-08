@@ -50,6 +50,7 @@ import { EventEmitter } from "node:events"
 import { randomUUID } from "node:crypto"
 import ts from "typescript"
 import { readonlyComputerDraft, computerReadConnectionFor, retireComputerReadonlyThread } from "../src/computer/readonly-session"
+import { ComputerError } from "../src/computer/types"
 import { bindChatEvidenceScope } from "../src/business-evidence/chat-scope"
 import { ThreadManager } from "../src/threads/thread-manager"
 import * as configuration from "../src/config"
@@ -100,7 +101,7 @@ function serverFixture(executeTask?: (params: any, options: any) => Promise<any>
   let failure = false
   const dependencies: Record<string, any> = {
     exports: {}, securityConfirmations: manager, randomUUID, assertCoordinateAllowed, getComputerSessionTrust, resolveComputerTrustKey, getWsAuthState: (w: object) => authMap.get(w),
-    mcpSessionByWs: new WeakMap(), computerReadConnectionFor, readonlyComputerDraft,
+    mcpSessionByWs: new WeakMap(), computerReadConnectionFor, readonlyComputerDraft, ComputerError,
     contextReadParams: (_: string, p: any) => ({ ...p }), threadManager: threads, getConfig: configuration.getConfig,
     WebSocket: { OPEN: 1 }, isCompanionTool: (name: string) => name === "host_computer",
     isMcpNamespaced: () => false, logger: { warn() {}, info() {}, error() {} }, logToolFinish() {},
@@ -187,6 +188,30 @@ test("D3 real data-descriptor classification refuses accessor/mixed/unknown with
   assert.equal(readonlyComputerDraft({ ...read, actions: [{ action: "describe" }, { action: "click", x: 1, y: 1 }] }), undefined)
   assert.equal(readonlyComputerDraft({ ...read, read_only_observation: true }), undefined)
   assert.equal(calls, 0)
+})
+
+test("ordinary screenshot ceases to be a readonly draft at an injected browser tab id", () => {
+  const call = { task: "读取虚构记事本", app: "win.app.owned", actions: [{ action: "screenshot" }], __thread_id: "thread" }
+  assert.ok(readonlyComputerDraft(call))
+  assert.equal(readonlyComputerDraft({ ...call, tabId: undefined }), undefined)
+  assert.equal(readonlyComputerDraft({ ...call, tabId: 7 }), undefined)
+})
+
+test("ordinary producer drops the injected browser tab id before readonly admission", async () => {
+  const disclosure = "仅复用查看、截图、等待"
+  for (const tabId of [7, undefined]) {
+    const f = serverFixture()
+    try {
+      const seen: any[] = []
+      f.socket.on("confirmation", frame => seen.push(frame))
+      const body = { ...f.body, actions: [{ action: "screenshot" }], tabId }
+      const result = await f.pump(f.normalChat("tab", "host_computer", body))
+      assert.equal(result.success, true)
+      assert.equal(seen.length, 1)
+      assert.match(String(seen[0].code_preview), new RegExp(disclosure))
+      assert.deepEqual(f.executions, [[{ action: "screenshot" }]])
+    } finally { f.restore() }
+  }
 })
 
 import { runComputerTask, type ComputerExecutorDeps } from "../src/computer/executor"
