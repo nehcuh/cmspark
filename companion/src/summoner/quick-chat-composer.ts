@@ -4,7 +4,7 @@ function createQuickChatComposer(options){
   const onAccepted = options && options.onAccepted;
   const input = $("text"), picker = $("files"), sendButton = $("sendGo");
   const drafts = new Map();
-  const newDraft = () => ({ text: "", files: null, pending: null, unconfirmed: null, queued: [], notice: "" });
+  const newDraft = () => ({ text: "", files: null, pending: null, unconfirmed: null, queued: [], queuedDelivered: 0, notice: "" });
   let draft = newDraft();
 
   function paint(){
@@ -55,6 +55,16 @@ function createQuickChatComposer(options){
     notice(owner, message);
   }
   /**
+   * One status slot, several queued turns: a later turn that is still waiting
+   * must stay recognisable, and only its own delivery may settle the queue.
+   */
+  function queueNotice(owner){
+    const remaining = owner.queued?.length || 0;
+    if (!remaining) return "已发送";
+    if (owner.queuedDelivered) return "已送达 " + owner.queuedDelivered + " 条，仍有 " + remaining + " 条排队中";
+    return remaining > 1 ? "已排队（" + remaining + " 条）" : "已排队";
+  }
+  /**
    * Queued by the server, not delivered yet. The submission leaves the composer
    * (the draft is cleared so the next question can be typed), but its id stays
    * remembered: the turn that later drains must still be able to settle it.
@@ -72,7 +82,7 @@ function createQuickChatComposer(options){
       if (!owner.files) picker.value = "";
       paint();
     }
-    notice(owner, "已排队");
+    notice(owner, queueNotice(owner));
   }
   function receive(event){
     // Every SSE frame reaches this function, including meeting and system events
@@ -95,7 +105,9 @@ function createQuickChatComposer(options){
       if (!owner.queued?.includes(id)) return false;
       if (["chat.user","chat.steered","file.uploaded"].includes(event.type)){
         owner.queued = owner.queued.filter(item => item !== id);
-        if (!owner.pending) notice(owner, "已发送");
+        owner.queuedDelivered = (owner.queuedDelivered || 0) + 1;
+        // Still queued behind this one: keep saying so until its own receipt lands.
+        if (!owner.pending) notice(owner, queueNotice(owner));
         return true;
       }
       if (["error","chat.error","file.upload_error"].includes(event.type)){
