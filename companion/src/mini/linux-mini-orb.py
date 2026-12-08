@@ -93,6 +93,17 @@ class MiniOrb:
             self.button.set_can_focus(False)
         self.button.set_size_request(SIZE, SIZE)
         self.button.get_accessible().set_name("CMspark Mini 操作菜单")
+        self.margin_right = EDGE_X
+        self.margin_bottom = EDGE_Y
+        self.overlay_drag = None
+        self.overlay_expanded = False
+        self.ignore_click = False
+        self.home = (0, 0)
+        self.drag_point = None
+        # X11 moves with the window manager. The overlay covers the output while
+        # the button is held, then keeps the new spot as margins. A Wayland
+        # toplevel can still be dragged, but the compositor picks the spot after
+        # a remap. The hint matches the modes that actually follow the pointer.
         self.button.set_tooltip_text("单击或右键打开操作 · 长按快速对话 · 拖动移动")
         if os.path.exists(icon):
             self.window.set_icon_from_file(icon)
@@ -100,11 +111,20 @@ class MiniOrb:
         mark.set_size_request(26, 26)
         mark.connect("draw", self.draw_mark)
         self.button.add(mark)
-        self.window.add(self.button)
+        self.window.set_app_paintable(True)
+        self.fixed = Gtk.Fixed()
+        self.catcher = Gtk.DrawingArea()
+        self.catcher.set_name("mini-catcher")
+        self.catcher.connect("draw", lambda *_args: True)
+        self.fixed.put(self.catcher, 0, 0)
+        self.fixed.put(self.button, 0, 0)
+        self.window.add(self.fixed)
         style = Gtk.CssProvider()
         high_contrast = "highcontrast" in (Gtk.Settings.get_default().get_property("gtk-theme-name") or "").lower()
-        style.load_from_data(b"#cmspark-mini { background: transparent; }" if high_contrast else b"""
-            #cmspark-mini { background: transparent; }
+        style.load_from_data(b"""
+            #cmspark-mini, #mini-catcher { background: transparent; }
+        """ if high_contrast else b"""
+            #cmspark-mini, #mini-catcher { background: transparent; }
             #mini-orb { border-radius: 16px 22px 17px 22px; padding: 4px; border: 1px solid #6556c7; color: white;
                 background: #4c3ac0; box-shadow: none; }
             #mini-orb:hover, #mini-orb:focus { border: 2px solid #e6dfff; }
@@ -148,7 +168,7 @@ class MiniOrb:
         self.button.connect("button-press-event", self.press)
         self.button.connect("button-release-event", self.release)
         self.button.connect("motion-notify-event", self.motion)
-        self.button.connect("clicked", lambda *_: self.popup())
+        self.button.connect("clicked", self.clicked)
         self.button.connect("popup-menu", lambda *_: self.popup())
         self.window.connect("map-event", self.mapped)
         self.window.connect("configure-event", self.configured)
@@ -183,6 +203,12 @@ class MiniOrb:
             self.window.get_display().sync()
         print("action:" + action, flush=True)
 
+    def clicked(self, *_args):
+        if self.ignore_click:
+            self.ignore_click = False
+            return
+        self.popup()
+
     def popup(self, event=None):
         self.cancel_press()
         self.menu.popup_at_widget(self.button, Gdk.Gravity.NORTH_WEST, Gdk.Gravity.SOUTH_WEST, event)
@@ -204,30 +230,148 @@ class MiniOrb:
 
         def hold():
             self.hold_timer = 0
+            self.collapse_overlay(None)
             self.emit_action("chat")
             return False
 
         self.hold_timer = GLib.timeout_add(450, hold)
+        if self.wayland_overlay:
+            # Grow before the pointer leaves. Sway stops sending motion once the
+            # cursor exits the layer surface that was pressed.
+            self.expand_overlay()
         return True
 
     def motion(self, _button, event):
+        if self.overlay_drag:
+            self.track_overlay(event)
+            return True
         if not self.start or not event.state & Gdk.ModifierType.BUTTON1_MASK:
             return False
         x, y = self.start
-        if max(abs(event.x_root - x), abs(event.y_root - y)) >= 5:
-            self.cancel_press()
-            if not self.wayland_overlay:
-                self.window.begin_move_drag(1, int(event.x_root), int(event.y_root), event.time)
+        if max(abs(event.x_root - x), abs(event.y_root - y)) < 5:
+            return True
+        self.cancel_press()
+        self.ignore_click = True
+        if self.wayland_overlay:
+            if self.overlay_expanded:
+                self.overlay_drag = (x, y, *self.home)
+                self.track_overlay(event)
+            return True
+        self.window.begin_move_drag(1, int(event.x_root), int(event.y_root), event.time)
         return True
 
     def release(self, _button, event):
         if event.button != 1:
             return False
+        self.ignore_click = True
+        if self.overlay_expanded:
+            dragged = self.overlay_drag is not None
+            self.collapse_overlay(self.drag_point if dragged else None)
+            if not dragged and self.start:
+                self.popup(event)
+            self.cancel_press()
+            return True
         if self.start:
             self.popup(event)
         return True
 
+    def overlay_geometry(self):
+        display = self.window.get_display()
+        if display is None:
+            return None
+        monitor = None
+        gdk_window = self.window.get_window()
+        if gdk_window is not None:
+            monitor = display.get_monitor_at_window(gdk_window)
+        if monitor is None:
+            monitor = display.get_primary_monitor() or display.get_monitor(0)
+        return None if monitor is None else monitor.get_geometry()
+
+    def set_overlay_margins(self, right, bottom):
+        from gi.repository import GtkLayerShell
+        area = self.overlay_geometry()
+        if area is not None:
+            right = max(0, min(int(round(right)), max(0, area.width - SIZE)))
+            bottom = max(0, min(int(round(bottom)), max(0, area.height - SIZE)))
+        else:
+            right, bottom = max(0, int(round(right))), max(0, int(round(bottom)))
+        self.margin_right = right
+        self.margin_bottom = bottom
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.RIGHT, right)
+        GtkLayerShell.set_margin(self.window, GtkLayerShell.Edge.BOTTOM, bottom)
+
+    def expand_overlay(self):
+        if self.overlay_expanded:
+            return
+        area = self.overlay_geometry()
+        if area is None:
+            return
+        from gi.repository import GtkLayerShell
+        bx = area.x + area.width - SIZE - self.margin_right
+        by = area.y + area.height - SIZE - self.margin_bottom
+        self.home = (bx, by)
+        self.catcher.set_size_request(area.width, area.height)
+        for edge in (GtkLayerShell.Edge.TOP, GtkLayerShell.Edge.LEFT,
+                     GtkLayerShell.Edge.RIGHT, GtkLayerShell.Edge.BOTTOM):
+            GtkLayerShell.set_anchor(self.window, edge, True)
+            GtkLayerShell.set_margin(self.window, edge, 0)
+        self.fixed.move(self.button, bx - area.x, by - area.y)
+        self.catcher.show()
+        self.overlay_expanded = True
+
+    def track_overlay(self, event):
+        origin_x, origin_y, origin_button_x, origin_button_y = self.overlay_drag
+        area = self.overlay_geometry()
+        x = origin_button_x + (event.x_root - origin_x)
+        y = origin_button_y + (event.y_root - origin_y)
+        if area is not None:
+            x = max(area.x, min(x, area.x + area.width - SIZE))
+            y = max(area.y, min(y, area.y + area.height - SIZE))
+            self.fixed.move(self.button, int(round(x - area.x)), int(round(y - area.y)))
+        self.drag_point = (x, y)
+
+    def collapse_overlay(self, point):
+        if not self.overlay_expanded:
+            return
+        from gi.repository import GtkLayerShell
+        area = self.overlay_geometry()
+        self.overlay_expanded = False
+        self.overlay_drag = None
+        self.catcher.hide()
+        self.catcher.set_size_request(1, 1)
+        GtkLayerShell.set_anchor(self.window, GtkLayerShell.Edge.TOP, False)
+        GtkLayerShell.set_anchor(self.window, GtkLayerShell.Edge.LEFT, False)
+        self.fixed.move(self.button, 0, 0)
+        if point is None or area is None:
+            self.set_overlay_margins(self.margin_right, self.margin_bottom)
+            return
+        x = max(area.x, min(point[0], area.x + area.width - SIZE))
+        y = max(area.y, min(point[1], area.y + area.height - SIZE))
+        self.set_overlay_margins(area.x + area.width - SIZE - x, area.y + area.height - SIZE - y)
+        self.position = (int(round(x)), int(round(y)))
+        self.save()
+
+    def restore_overlay(self):
+        area = self.overlay_geometry()
+        right, bottom = EDGE_X, EDGE_Y
+        if area is not None:
+            x = area.x + area.width - SIZE - EDGE_X
+            y = area.y + area.height - SIZE - EDGE_Y
+            try:
+                saved = json.loads(self.position_file.read_text())
+                x, y = int(saved["x"]), int(saved["y"])
+            except (OSError, ValueError, KeyError, TypeError, OverflowError):
+                pass
+            x = max(area.x, min(x, area.x + area.width - SIZE))
+            y = max(area.y, min(y, area.y + area.height - SIZE))
+            right = area.x + area.width - SIZE - x
+            bottom = area.y + area.height - SIZE - y
+        self.set_overlay_margins(right, bottom)
+
     def restore(self):
+        if self.wayland_overlay:
+            self.restore_overlay()
+            return
         if not self.x11:
             return
         display = self.window.get_display()
@@ -278,7 +422,18 @@ class MiniOrb:
         print("shown", flush=True)
         return False
 
+    def present(self):
+        # show_all would map the fullscreen catcher and shove the orb off-screen.
+        self.button.show_all()
+        self.fixed.show()
+        self.catcher.hide()
+        if self.window.get_mapped():
+            print("shown", flush=True)
+        else:
+            self.window.show()
+
     def hide(self):
+        self.collapse_overlay(self.drag_point if self.overlay_drag else None)
         self.cancel_press()
         self.menu.popdown()
         self.window.hide()
@@ -292,10 +447,7 @@ class MiniOrb:
         while b"\n" in self.buffer:
             cmd, _, self.buffer = self.buffer.partition(b"\n")
             if cmd == b"show":
-                if self.window.get_mapped():
-                    print("shown", flush=True)
-                else:
-                    self.window.show_all()
+                self.present()
             elif cmd == b"hide":
                 self.hide()
             elif cmd == b"quit":
