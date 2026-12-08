@@ -103,6 +103,8 @@ const ESTOP_WAIT = [
   ["estop marker seen then absent after wait and child still running, stdout silent, temp differ", "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SILENT_TEMP_DIFFER"],
   ["estop marker seen then absent after wait and child still running, stdout seen, temp same", "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SEEN_TEMP_SAME"],
   ["estop marker seen then absent after wait and child still running, stdout seen, temp differ", "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SEEN_TEMP_DIFFER"],
+  ["estop marker absent after wait and child still running, stdout silent, temp same, startup dir absent", "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT"],
+  ["estop marker absent after wait and child still running, stdout silent, temp same, startup dir present", "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_PRESENT"],
   ["estop marker absent after wait and child still running, stdout silent, temp same", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SILENT_TEMP_SAME"],
   ["estop marker absent after wait and child still running, stdout silent, temp differ", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SILENT_TEMP_DIFFER"],
   ["estop marker absent after wait and child still running, stdout seen, temp same", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_SAME"],

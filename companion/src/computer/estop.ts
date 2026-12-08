@@ -183,7 +183,10 @@ export interface EstopChildObservation {
   stdout?: EstopStdout
   /** Injected. Production compares the temp dir with TEMP and TMP and returns only same or differ. */
   temp?: EstopTempAgreement
+  /** Injected. Production only checks whether the startup directory exists. */
+  startupDir?: EstopStartupDir
 }
+export type EstopStartupDir = "present" | "absent"
 interface EstopChildReport {
   life: EstopChildLife
   stderr: string
@@ -218,6 +221,15 @@ export function estopTempAgreement(): EstopTempAgreement {
   return estopTempAgreementOf(os.tmpdir(), process.env.TEMP, process.env.TMP, process.platform === "win32")
 }
 
+/** Whether the helper's startup directory exists. The path is not returned. */
+export function estopStartupDirNow(): EstopStartupDir {
+  try {
+    return fs.existsSync(computerTempDir()) ? "present" : "absent"
+  } catch {
+    return "absent"
+  }
+}
+
 export type EstopStderrClass = "add-type" | "join-path" | "new-item" | "empty" | "other"
 
 /** Which fixed statement a helper's stderr names. The text is not returned. */
@@ -243,6 +255,8 @@ export function reduceEstopChild(
 }
 
 const ABSENCE_PHRASE: Record<string, string> = {
+  "absent|running|silent|same|dir-absent": "estop marker absent after wait and child still running, stdout silent, temp same, startup dir absent",
+  "absent|running|silent|same|dir-present": "estop marker absent after wait and child still running, stdout silent, temp same, startup dir present",
   "absent|running|silent|same": "estop marker absent after wait and child still running, stdout silent, temp same",
   "absent|running|silent|differ": "estop marker absent after wait and child still running, stdout silent, temp differ",
   "absent|running|seen|same": "estop marker absent after wait and child still running, stdout seen, temp same",
@@ -278,6 +292,12 @@ export function estopAbsencePhrase(markerSeen: boolean, observation: EstopChildO
   if (observation.life === "running") {
     const stdout = observation.stdout === "seen" || observation.stdout === "silent" ? observation.stdout : estopWaitStdout()
     const temp = observation.temp === "same" || observation.temp === "differ" ? observation.temp : estopTempAgreement()
+    // Temps agree and the ready line was never written. One fact: whether startup
+    // created its directory. Stderr text is not part of this phrase.
+    if (!markerSeen && stdout === "silent" && temp === "same") {
+      const dir = observation.startupDir === "present" || observation.startupDir === "absent" ? observation.startupDir : estopStartupDirNow()
+      return ABSENCE_PHRASE[`absent|running|silent|same|dir-${dir}`] ?? LIFECYCLE_UNKNOWN
+    }
     return ABSENCE_PHRASE[`${marker}|running|${stdout}|${temp}`] ?? LIFECYCLE_UNKNOWN
   }
   const key = observation.life === "exit-nonzero"

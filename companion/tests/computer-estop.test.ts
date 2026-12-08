@@ -153,14 +153,31 @@ test("estop ensure: no marker and a live child stays refused, without the stream
     dir: DIR,
     isProcessAlive: () => true,
     spawnHelper: () => {},
-    childObservation: () => ({ life: "running", stderr: secret, stdout: "silent", temp: "same" }),
+    childObservation: () => ({ life: "running", stderr: secret, stdout: "silent", temp: "same", startupDir: "absent" }),
     sleep: async () => {},
     attempts: 2,
     intervalMs: 1,
   })
   assert.equal(s.ok, false)
-  assert.equal(s.reason, "estop helper ready file missing (helper not running); estop marker absent after wait and child still running, stdout silent, temp same")
-  assert.equal(/owned|_temp|D:|Add-Type/.test(s.reason ?? ""), false)
+  assert.equal(s.reason, "estop helper ready file missing (helper not running); estop marker absent after wait and child still running, stdout silent, temp same, startup dir absent")
+  assert.equal(/owned|_temp|D:|Add-Type|failed at/.test(s.reason ?? ""), false)
+})
+
+test("estop ensure: a silent live child that already created its startup directory stays refused", async () => {
+  const fs = new FakeEstopFs()
+  const s = await ensureEstopHelper({
+    fs,
+    now: () => NOW,
+    dir: DIR,
+    isProcessAlive: () => true,
+    spawnHelper: () => {},
+    childObservation: () => ({ life: "running", stdout: "silent", temp: "same", startupDir: "present" }),
+    sleep: async () => {},
+    attempts: 1,
+    intervalMs: 1,
+  })
+  assert.equal(s.ok, false)
+  assert.equal(s.reason, "estop helper ready file missing (helper not running); estop marker absent after wait and child still running, stdout silent, temp same, startup dir present")
 })
 
 test("estop ensure: a live child that already spoke and a temp mismatch stays refused without the directories", async () => {

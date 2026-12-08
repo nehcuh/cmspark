@@ -323,7 +323,8 @@ test("codes stay a closed list of nine; nothing in codes can pass", () => {
     "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SILENT_TEMP_SAME", "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SILENT_TEMP_DIFFER",
     "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SEEN_TEMP_SAME", "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SEEN_TEMP_DIFFER",
     "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SILENT_TEMP_SAME", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SILENT_TEMP_DIFFER",
-    "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_SAME", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_DIFFER"]
+    "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_SAME", "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_DIFFER",
+    "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT", "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_PRESENT"]
   for (const code of closed) assert.deepEqual(projectReceipt({ ...complete, codes: [code] }).codes, [code])
   assert.equal(projectReceipt({ ...complete, codes: ["NOT_A_CODE", "TASK_CONFIRM_REQUESTED_AT_5TO10S", "TOOL_EXCEPTION", "REACHED_TOOL_START", "RX_CONFIRM_REQUEST",
     "COMPANION_CRASH_UNCAUGHT", "EXN_SITE_VENDOR", "LOG_LAST", "TASK_CONFIRM_REQUESTED_AT_LT6S", "TOOL_RESULT", "TOOL_RESULT_NOT_A_CLASS", "TOOL_RESULT_lower",
@@ -412,6 +413,8 @@ test("an emergency-stop refusal names which fixed init failure it was, and the p
   // A missing marker now also names the wait and the child. The older missing sentence stays in the same refusal, and does not win.
   assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker absent after wait and child still running")), "ESTOP_WAIT_NO_MARKER_RUNNING")
   assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker absent after wait and child still running, stdout silent, temp same")), "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SILENT_TEMP_SAME")
+  assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker absent after wait and child still running, stdout silent, temp same, startup dir present")), "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_PRESENT")
+  assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker absent after wait and child still running, stdout silent, temp same, startup dir absent")), "ESTOP_WAIT_NO_MARKER_RUNNING_SILENT_SAME_DIR_ABSENT")
   assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker absent after wait and child still running, stdout seen, temp differ")), "ESTOP_WAIT_NO_MARKER_RUNNING_STDOUT_SEEN_TEMP_DIFFER")
   assert.equal(estopInitCode(wrap("estop marker seen then absent after wait and child still running, stdout seen, temp same")), "ESTOP_WAIT_MARKER_LOST_RUNNING_STDOUT_SEEN_TEMP_SAME")
   assert.equal(estopInitCode(wrap("estop helper ready file missing (helper not running); estop marker seen then absent after wait and child exited 0")), "ESTOP_WAIT_MARKER_LOST_EXIT_0")
