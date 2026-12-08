@@ -153,7 +153,7 @@ test('actual preflight rejects self-hosted runner even with valid Linux owned te
 })
 
 // Actual cleanup body/receipt tail with inert clock/resources. No browser or IO.
-function actualCleanup464({closeMs=1,pendingBuild=false,disposeFails=false}={}){
+function actualCleanup464({closeMs=1,pendingBuild=false,disposeFails=false,removeError=false}={}){
  const start=harness.indexOf('  finally {',harness.indexOf('export async function main()')),end=harness.indexOf('\n}',start)
  assert.ok(start>0&&end>start)
  const actual=harness.slice(start+'  finally {'.length,end),bodyEnd=actual.indexOf('\n  }\n  const out=');assert.ok(bodyEnd>0)
@@ -165,18 +165,29 @@ function actualCleanup464({closeMs=1,pendingBuild=false,disposeFails=false}={}){
  const c={Set,JSON,Error,Date:{now:()=>now},stage:'COMPLETE',cases:11,owned:'/OWNED_INERT',chromium:undefined,xvfb:undefined,server:undefined,browser,
   esbuild:{stop(){}},buildTask,buildSettled:!pendingBuild,forward:undefined,expired:false,profileRead:true,runtime:{},cleanupOkay:true,deadline:120000,timer:{},sockets:new Set(),active:new Set([browser]),
   supplier:{dispose(){disposals++;if(disposeFails)throw Error('INERT_DISPOSE_REFUSED')}},
-  clearTimeout(){timerCleared=true},fs:{rmSync(){deleted=true}},stopped:async()=>{},limit(p,ms){if(p===buildTask)return Promise.reject(Error('INERT_BUILD_UNSETTLED'));return p},refusal(){throw Error('INERT_REFUSAL')},console:{log(s){printed=JSON.parse(s)}}}
+  clearTimeout(){timerCleared=true},fs:{rmSync(){deleted=true;if(removeError)throw Error('private-remove')}},stopped:async()=>{},limit(p,ms){if(p===buildTask)return Promise.reject(Error('INERT_BUILD_UNSETTLED'));return p},refusal(){throw Error('INERT_REFUSAL')},console:{log(s){printed=JSON.parse(s)}}}
  vm.createContext(c);const task=vm.runInContext(receipts+'\n'+helpers+'\nasync function actualCleanup(){'+actual.slice(0,bodyEnd)+actual.slice(bodyEnd+'\n  }'.length)+'}\nactualCleanup()',c)
  return {async finish(){const code=await task;return{code,receipt:printed,deleted,now,closeBudget,clearedAtClose,disposals}},async lateBuild(){resolveBuild?.();await Promise.resolve();return deleted}}
 }
 test('actual finally keeps absolute deadline armed and cannot pass after a late Browser.close',async()=>{
  const fast=await actualCleanup464().finish();assert.equal(fast.receipt.passed,true);assert.equal(fast.deleted,true);assert.equal(fast.disposals,1)
- const late=await actualCleanup464({closeMs:60000}).finish();assert.equal(late.receipt.passed,false);assert.equal(late.receipt.stage,'CLEANUP');assert.equal(late.deleted,false)
+ const late=await actualCleanup464({closeMs:60000}).finish();assert.equal(late.receipt.passed,false);assert.equal(late.receipt.stage,'CLEANUP');assert.equal(late.receipt.cleanupError,'DEADLINE');assert.equal(late.deleted,false)
  assert.equal(late.clearedAtClose,false);assert.ok(late.closeBudget>0&&late.closeBudget<=1000);assert.equal(late.disposals,0)
 })
 test('actual finally disposes the fixed bundle before deleting its parent and retains it on refusal',async()=>{
- const refused=await actualCleanup464({disposeFails:true}).finish();assert.equal(refused.receipt.passed,false);assert.equal(refused.receipt.stage,'CLEANUP')
+ const refused=await actualCleanup464({disposeFails:true}).finish();assert.equal(refused.receipt.passed,false);assert.equal(refused.receipt.stage,'CLEANUP');assert.equal(refused.receipt.cleanupError,'SUPPLIER_DISPOSE')
  assert.equal(refused.disposals,1);assert.equal(refused.deleted,false);assert.equal(refused.code,1)
+})
+test('actual cleanup reports a directory removal failure without private error bodies',async()=>{
+ const failed=await actualCleanup464({removeError:true}).finish()
+ assert.equal(failed.receipt.passed,false);assert.equal(failed.receipt.stage,'CLEANUP');assert.equal(failed.receipt.cleanupError,'DIRECTORY_REMOVE')
+ assert.equal(failed.deleted,true);assert.equal(JSON.stringify(failed.receipt).includes('private-remove'),false)
+})
+test('cleanup receipt admits only fixed error codes without invoking hostile accessors',()=>{
+ for(const cleanupError of ['FORWARD_REJECT','ESBUILD_STOP','BUILD_SETTLE','BUILD_UNSETTLED','SOCKET_TERMINATE','SERVER_CLOSE','CLIENT_ABORT','CHILD_CLOSE','SUPPLIER_DISPOSE','DIRECTORY_REMOVE','DEADLINE'])assert.equal(receipt('CLEANUP',false,11,{cleanupError}).cleanupError,cleanupError)
+ for(const cleanupError of ['PRIVATE',null,1,undefined])assert.equal(receipt('CLEANUP',false,11,{cleanupError}).cleanupError,undefined)
+ let getters=0;const fake=Object.defineProperty({},'cleanupError',{get(){getters++;return'DEADLINE'}})
+ assert.equal(receipt('CLEANUP',false,11,fake).cleanupError,undefined);assert.equal(getters,0)
 })
 test('actual CDP call uses supplied remaining budget and abort settles pending without waiting60s',async()=>{
  const code=harness.slice(harness.indexOf('class CDP {'),harness.indexOf('async function stopped('))
@@ -305,7 +316,7 @@ test('actual startup failure entry always emits one bounded receipt with both st
    const r=await actualStartupFailureEntry464(mode);assert.equal(r.code,1);assert.equal(r.outputs.length,1)
    const out=r.outputs[0];assert.equal(out.stage,stage);assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.acceptanceOperation,'CHROMIUM_PORT')
    assert.equal(out.chromiumStartup.step,'PORT_FILE');assert.equal(out.xvfbStartup.step,'DISPLAY_READY');assert.equal(out.profileMarkerMask,19);assert.equal(out.profileMarkerErrorMask,4)
-   assert.equal(out.displayProbe,probe);assert.equal(r.probes,mode==='expired'?0:1);assert.deepEqual(r.budgets,mode==='expired'?[]:[2000])
+   assert.equal(out.displayProbe,probe);assert.equal(out.cleanupError,mode==='expired'?'DEADLINE':undefined);assert.equal(r.probes,mode==='expired'?0:1);assert.deepEqual(r.budgets,mode==='expired'?[]:[2000])
    assert.equal(r.stops,2);assert.equal(r.cleared,1);assert.equal(r.deleted,mode==='expired'?0:1);assert.equal(JSON.stringify(out).includes('OUTER_TIMEOUT'),false)
   }
 })
@@ -645,7 +656,7 @@ async function actualOperationCleanup464(late){
 }
 test('actual outer cleanup preserves operation snapshot and original pass/fail and directory retention decisions',async()=>{
  const fast=await actualOperationCleanup464(false);assert.equal(fast.out.passed,true);assert.equal(fast.code,0);assert.equal(fast.deleted,1);assert.equal(fast.out.acceptanceOperation,'COMPLETE')
- const late=await actualOperationCleanup464(true);assert.equal(late.out.passed,false);assert.equal(late.out.stage,'CLEANUP');assert.equal(late.code,1);assert.equal(late.deleted,0);assert.equal(late.out.acceptanceOperation,'COMPLETE')
+ const late=await actualOperationCleanup464(true);assert.equal(late.out.passed,false);assert.equal(late.out.stage,'CLEANUP');assert.equal(late.out.cleanupError,'DEADLINE');assert.equal(late.code,1);assert.equal(late.deleted,0);assert.equal(late.out.acceptanceOperation,'COMPLETE')
  assert.equal(fast.operation,'COMPLETE');assert.equal(late.operation,'COMPLETE');assert.equal(fast.cleared,1);assert.equal(late.cleared,1)
 })
 test('actual main preflight catch attaches finite operation without process or owned filesystem activity',async()=>{

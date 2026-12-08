@@ -16,7 +16,7 @@ import {
   planSummonerShellOpen,
   resolveSummonerBrowserPath,
 } from "../src/summoner/shell-open"
-import { openLoopbackPage } from "../src/summoner-web"
+import { openLoopbackPage, type OpenLoopbackPageDeps } from "../src/summoner-web"
 import { WindowsMini } from "../src/mini/windows-mini"
 
 const ROOT = path.resolve(__dirname, "..", "..")
@@ -163,38 +163,50 @@ test("openLoopbackPage uses the planner (not raw open only)", () => {
   assert.match(src, /var w=\$\{OVERLAY_WINDOW_SIZE\.w\},h=\$\{OVERLAY_WINDOW_SIZE\.h\}/)
 })
 
-test("openLoopbackPage spawns --app for loopback and skips evil URLs", async () => {
-  const calls: Array<{ command: string; args: string[]; shell?: boolean }> = []
-  const spawn = (command: string, args: string[], opts: { shell?: boolean }) => {
-    calls.push({ command, args, shell: opts.shell })
-    return { unref() {} }
-  }
-  assert.equal(
-    await openLoopbackPage("http://evil.example/?token=" + "ab".repeat(32), {
-      platform: "linux",
-      browserPath: "/usr/bin/google-chrome",
-      spawn,
-    }),
-    false,
-  )
-  assert.equal(calls.length, 0)
-  assert.equal(
-    await openLoopbackPage(LOOP, {
-      platform: "linux",
-      browserPath: "/usr/bin/google-chrome",
-      spawn,
-      userDataDir: "/tmp/cmspark-overlay-chrome-test",
-    }),
-    true,
-  )
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].command, "/usr/bin/google-chrome")
-  assert.ok(calls[0].args.includes(`--app=${LOOP}`))
-  assert.ok(calls[0].args.includes("--window-size=520,620"))
-  assert.equal(calls[0].args.some(a => a.startsWith("--window-position")), false)
-  assert.ok(calls[0].args.includes("--user-data-dir=/tmp/cmspark-overlay-chrome-test"))
-  assert.equal(calls[0].shell, undefined)
-})
+for (const { platform, browserPath, command, windowsHide } of [
+  { platform: "win32", browserPath: "chrome.exe", command: "chrome.exe", windowsHide: false },
+  { platform: "win32", browserPath: null, command: "rundll32.exe", windowsHide: false },
+  { platform: "linux", browserPath: "/usr/bin/google-chrome", command: "/usr/bin/google-chrome", windowsHide: true },
+  { platform: "darwin", browserPath: null, command: "open", windowsHide: true },
+] as const) {
+  test(`openLoopbackPage launches ${command} on ${platform} with windowsHide=${windowsHide}`, async t => {
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-shell-open-"))
+    t.after(() => fs.rmSync(userDataDir, { recursive: true, force: true }))
+    const spawn = t.mock.fn<NonNullable<OpenLoopbackPageDeps["spawn"]>>(() => ({ pid: 1729, unref() {} }))
+    const onQuickChatWindowSpawned = t.mock.fn((_pid: number, _exe: string, _startupTitle?: string) => {})
+    const deps = { platform, browserPath, userDataDir, spawn, onQuickChatWindowSpawned }
+    for (const rejected of ["http://evil.example/", TOKEN_Q]) {
+      assert.equal(await openLoopbackPage(rejected, deps), false)
+    }
+    assert.equal(spawn.mock.callCount(), 0)
+    assert.equal(onQuickChatWindowSpawned.mock.callCount(), 0)
+
+    const url = browserPath ? LOOP : LOOP + "?thread=abc123"
+    assert.equal(await openLoopbackPage(url, deps), true)
+    assert.equal(spawn.mock.callCount(), 1)
+    const [exe, args, opts] = spawn.mock.calls[0].arguments
+    assert.equal(exe, command)
+    assert.doesNotMatch(args.join(" "), /[?&]token=/)
+    if (browserPath) {
+      assert.ok(args.includes(`--app=${url}`))
+      assert.ok(args.includes("--window-size=520,620"))
+      assert.equal(args.some(a => a.startsWith("--window-position")), false)
+      assert.ok(args.includes(`--user-data-dir=${userDataDir}`))
+    } else {
+      assert.deepEqual(args, platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url])
+    }
+    assert.equal(opts.shell, undefined)
+    assert.equal(opts.detached, true)
+    assert.equal(opts.stdio, "ignore")
+    assert.equal(opts.windowsHide, windowsHide)
+    assert.deepEqual(onQuickChatWindowSpawned.mock.calls.map(call => call.arguments),
+      platform === "win32" && browserPath ? [[1729, command, "127.0.0.1_/"]] : [])
+    if (platform === "win32" && browserPath) {
+      assert.equal(await openLoopbackPage("http://localhost:23403/summoner?thread=abc123", deps), true)
+      assert.deepEqual(onQuickChatWindowSpawned.mock.calls[1].arguments, [1729, command, "localhost_/summoner"])
+    }
+  })
+}
 
 type MenuOpenExercise = {
   native: Array<{ port: number; threadId?: string }>
@@ -211,6 +223,7 @@ async function exerciseMenuOpen(opts: {
   threadId?: string
   view?: "meeting"
   mini?: "orb" | "hidden-shortcut"
+  selectedWindow?: (pid: number, exe: string) => void
 }): Promise<MenuOpenExercise> {
   const menu = fs.readFileSync(srcFile("menu-bar-agent.ts"), "utf8")
   const start = menu.indexOf("async function openSummonerWebShell")
@@ -219,8 +232,11 @@ async function exerciseMenuOpen(opts: {
   const miniStart = menu.indexOf("async function runMiniAction")
   const miniEnd = menu.indexOf("\nasync function handleQuickAction", miniStart)
   assert.ok(miniStart >= 0 && miniEnd > miniStart)
-  const functions = menu.slice(start, end) + "\n" + menu.slice(miniStart, miniEnd)
-  const js = ts.transpileModule(functions + "\nmodule.exports = { openSummonerWebShell, runMiniAction }", {
+  const actionStart = menu.indexOf("async function handleAction(")
+  const actionEnd = menu.indexOf("\nfunction cleanup(", actionStart)
+  assert.ok(actionStart >= 0 && actionEnd > actionStart)
+  const functions = [menu.slice(start, end), menu.slice(miniStart, miniEnd), menu.slice(actionStart, actionEnd)].join("\n")
+  const js = ts.transpileModule(functions + "\nmodule.exports = { openSummonerWebShell, runMiniAction, handleAction }", {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
   const calls: MenuOpenExercise = {
@@ -242,7 +258,11 @@ async function exerciseMenuOpen(opts: {
     },
     summonerWebPageUrl(port: number, _token?: string) { return `http://127.0.0.1:${port}/` },
     revealSummonerMeeting() { return false },
-    async openLoopbackPage(url: string) { calls.browser.push(url); return true },
+    async openLoopbackPage(url: string, deps?: OpenLoopbackPageDeps) {
+      calls.browser.push(url)
+      deps?.onQuickChatWindowSpawned?.(73, "owned-chrome.exe")
+      return true
+    },
     noteSummonerWebNativeQuickChatOpen() { calls.nativeNotes += 1 },
   }
   const context: Record<string, any> = {
@@ -262,8 +282,10 @@ async function exerciseMenuOpen(opts: {
     },
   }
   vm.runInNewContext(js, context)
-  const { openSummonerWebShell, runMiniAction } = context.module.exports
-  if (opts.mini) {
+  const { openSummonerWebShell, runMiniAction, handleAction } = context.module.exports
+  if (opts.selectedWindow) {
+    await handleAction({ type: "summoner", onQuickChatWindowSpawned: opts.selectedWindow })
+  } else if (opts.mini) {
     let opened: Promise<void> | undefined
     const mini = new WindowsMini(os.tmpdir(), (action, signal, timing) => {
       opened = runMiniAction(action, signal, timing) as Promise<void>
@@ -309,6 +331,13 @@ test("menu open keeps Windows and Linux on the existing browser plan", async () 
     assert.deepEqual(calls.browser, [LOOP])
     assert.equal(calls.nativeNotes, 0)
   }
+})
+
+test("the selected Windows menu action passes its foreground handoff through server startup", async t => {
+  const selectedWindow = t.mock.fn((_pid: number, _exe: string) => {})
+  const calls = await exerciseMenuOpen({ platform: "win32", selectedWindow })
+  assert.deepEqual(calls.browser, [LOOP])
+  assert.deepEqual(selectedWindow.mock.calls.map(call => call.arguments), [[73, "owned-chrome.exe"]])
 })
 
 test("Windows Mini and its hidden-orb shortcut open the same quick-chat page as the tray", async () => {

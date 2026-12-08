@@ -136,7 +136,7 @@ test("tray companionClient opens overlay.shell.open; summonerClient does not", (
     fn,
     /openLoopbackPage\(summonerWebPageUrl\(port, token\) \+ "&thread=" \+ encodeURIComponent\(threadId\)\)/,
   )
-  assert.match(fn, /await openLoopbackPage\(url\)/)
+  assert.match(fn, /await openLoopbackPage\(url, \{ onQuickChatWindowSpawned \}\)/)
   assert.match(fn, /无法打开快速对话/)
   assert.match(fn, /sendAppMessage\(\s*["']error["']/)
   assert.match(fn, /OVERLAY_SHELL_UNAVAILABLE/)
