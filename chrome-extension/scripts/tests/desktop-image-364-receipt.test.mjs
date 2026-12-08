@@ -134,6 +134,11 @@ test("distinct tool follow-ups do not collapse into one empty class", () => {
   assert.equal(classifyToolFollowup("computer: readonly human origin confirmation required"), "CONFIRM_MISSED")
   assert.equal(classifyToolFollowup("computer: capture failed [CAPTURE_FAILED]"), "CAPTURE_FAILED")
   assert.equal(classifyToolFollowup('{"errorCode":"HWND_NOT_OWNED","error":"computer: window process changed"}'), "HWND_NOT_OWNED")
+  const uninspected = "[host observation: ok; window render source only, not semantic verification]\n[host screenshot; untrusted content]"
+  assert.equal(classifyToolFollowup(uninspected), "INSPECT_ABSENT")
+  assert.equal(classifyToolFollowup(uninspected + "\n[No model observation. Use describe for local window text.]"), "NO_OBSERVATION")
+  assert.equal(classifyToolFollowup("<untrusted-abcd source=\"tool\">\n" + JSON.stringify({ success: true, data: { steps: [{ untrustedText: uninspected }] } }) + "\n</untrusted-abcd>"), "INSPECT_ABSENT")
+  assert.equal(classifyToolFollowup("Desktop authorization ended"), "TOOL_TEXT_UNCLASSIFIED")
   assert.equal(classifyToolFollowup("[untrusted main-model window observation]\nsynthetic circle"), "TOOL_TEXT_UNCLASSIFIED")
   assert.equal(classifyToolFollowup(""), "")
   assert.equal(classifyToolFollowup(12), "")
