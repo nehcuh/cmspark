@@ -5,6 +5,14 @@ export type TranslationInheritTarget = "chat" | "meeting_minutes"
 export type TranslationLayoutReceiver = "vision" | "local"
 export type { ModelCapabilityInfo }
 
+export type EffectiveTranslationWireParams = {
+  temperature: number | null
+  temperature_capped_from?: number
+  reasoning_effort: ReasoningEffort | null
+  reasoning_source: "auxiliary" | "omitted_unsupported" | "omitted_unknown"
+  auxiliary_setting: "none" | "low"
+}
+
 export type ModelProfile = { id: string; name: string; model_name: string; base_url: string; has_key: boolean }
 export type TranslationModelView = {
   mode: "inherit" | "profile" | "local" | "custom"
@@ -30,6 +38,8 @@ export type TranslationModelView = {
   layout_timeout_ms?: number | null
   effective_layout_timeout_ms?: number
   inherited_vision_timeout_ms?: number
+  main_translation_params?: EffectiveTranslationWireParams | null
+  profile_translation_params?: Record<string, EffectiveTranslationWireParams>
 }
 export type ModelCenterView = {
   profiles: ModelProfile[]

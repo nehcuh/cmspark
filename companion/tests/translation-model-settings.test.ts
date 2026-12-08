@@ -489,6 +489,162 @@ test("requirement 2 & handoff: local and remote temperature/reasoning honor veri
   assert.equal(getConfig().llm.reasoning_effort, "medium")
 })
 
+test("vl-notemp rejects temperature=0 on save, strips stale disk/switched params on send, and inherit/profile align display with actual HTTP payload", async t => {
+  const localPayloads: any[] = []
+  const localServer = await startFixtureServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json")
+    if (req.url === "/v1/models") {
+      res.end(JSON.stringify({
+        data: [
+          { id: "vl-notemp", capabilities: ["vision"], supports_temperature: false },
+          { id: "vl-temp-ok", capabilities: ["vision"], supports_temperature: true },
+        ],
+      }))
+      return
+    }
+    if (req.url?.startsWith("/api/") || req.url === "/props") { res.writeHead(404); res.end(); return }
+    const body = await readJsonBody(req)
+    localPayloads.push(body)
+    const isImage = Array.isArray(body.messages?.[0]?.content)
+    res.end(JSON.stringify({
+      choices: [{ message: { content: isImage ? validLayoutReply : validTextReply }, finish_reason: "stop" }],
+    }))
+  })
+  t.after(() => localServer.close())
+
+  // 1) First-round counterexample: vl-notemp probes temperature_supported=false -> saving temperature=0 with layout_receiver=vision MUST reject!
+  const cap = await probeLoopbackModelCapability(localServer.base, "vl-notemp")
+  assert.equal(cap.temperature_supported, false)
+  assert.equal(cap.vision, "supported")
+  assert.equal((await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: localServer.base,
+    model_name: "vl-notemp",
+    temperature: 0,
+    reasoning_effort: null,
+    layout_receiver: "vision",
+  })).error, "MODEL_TEMPERATURE_UNSUPPORTED")
+
+  // Saving vl-notemp with default (null) temperature succeeds and omits temperature on wire.
+  const savedNoTemp = await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: localServer.base,
+    model_name: "vl-notemp",
+    temperature: null,
+    reasoning_effort: null,
+    layout_receiver: "vision",
+  })
+  assert.equal(savedNoTemp.type, "model.center.state")
+  assert.equal(savedNoTemp.model_center.translation.local.temperature, null)
+
+  // Supported local model still preserves explicit temperature=0 and omits when default.
+  const savedTempOk = await change({
+    kind: "set_translation",
+    mode: "local",
+    base_url: localServer.base,
+    model_name: "vl-temp-ok",
+    temperature: 0,
+    reasoning_effort: null,
+    layout_receiver: "local",
+  })
+  assert.equal(savedTempOk.model_center.translation.local.temperature, 0)
+
+  const mini = createMiniTranslations()
+  const runText = async () => {
+    const target = (await mini.handle({ id: "t-nt", document_id: "d-nt", op: "translation_target", mode: "text" }, "peer", () => true) as any).target
+    return mini.handle({
+      id: "r-nt", document_id: "d-nt", op: "translation_run", mode: "text",
+      source_language: "English", language: "简体中文", text: sampleText, expected_target: target.id,
+    }, "peer", () => true) as Promise<any>
+  }
+  const runLayout = async () => {
+    const target = (await mini.handle({ id: "tl-nt", document_id: "d-nt", op: "translation_target", mode: "layout" }, "peer", () => true) as any).target
+    return mini.handle({
+      id: "rl-nt", document_id: "d-nt", op: "translation_run", mode: "layout",
+      source_language: "English", language: "简体中文", image_base_url: undefined, image_base64: png, expected_target: target.id,
+    }, "peer", () => true) as Promise<any>
+  }
+  assert.equal((await runText()).ok, true)
+  assert.equal(localPayloads.at(-1).temperature, 0)
+
+  // 2) Stale/legacy disk entry for vl-notemp carrying residual temperature=0 & reasoning_effort="high" MUST omit both on final HTTP send (text AND layout)!
+  const disk = path.join(getConfigDir(), "config.json")
+  const raw = JSON.parse(fs.readFileSync(disk, "utf8"))
+  raw.model_center.translation = {
+    mode: "local",
+    profile_id: null,
+    local: { base_url: localServer.base, model_name: "vl-notemp", temperature: 0, reasoning_effort: "high", reasoning_wire: "reasoning_effort" },
+    custom: null,
+    layout_receiver: "local",
+  }
+  fs.writeFileSync(disk, JSON.stringify(raw))
+  clearConfigCache()
+
+  assert.equal((await runText()).ok, true)
+  assert.equal(localPayloads.at(-1).model, "vl-notemp")
+  assert.equal("temperature" in localPayloads.at(-1), false)
+  assert.equal("reasoning_effort" in localPayloads.at(-1), false)
+
+  const layoutTarget = (await mini.handle({ id: "tl-stale", document_id: "d-nt", op: "translation_target", mode: "layout" }, "peer", () => true) as any).target
+  const layoutRes: any = await mini.handle({
+    id: "rl-stale", document_id: "d-nt", op: "translation_run", mode: "layout",
+    source_language: "English", language: "简体中文", image_base64: png, expected_target: layoutTarget.id,
+  }, "peer", () => true)
+  assert.equal(layoutRes.ok, true)
+  assert.equal(localPayloads.at(-1).model, "vl-notemp")
+  assert.equal("temperature" in localPayloads.at(-1), false)
+  assert.equal("reasoning_effort" in localPayloads.at(-1), false)
+
+  // 3) Explicit "跟随主对话模型" & "从已保存的配置中选择": display (translation_params), storage (main chat untouched), and final HTTP payload match 100%!
+  await handleConfigFamily("config.set", {
+    config: {
+      llm: {
+        protocol: "openai",
+        base_url: localServer.base,
+        model_name: "main-temp09-high",
+        api_key: "fixture-main-key",
+        temperature: 0.9,
+        reasoning_effort: "high",
+        auxiliary_reasoning_effort: "low",
+      },
+    },
+  })
+  const inheritedState = await change({ kind: "set_translation", mode: "inherit", inherit_target: "chat" })
+  const mainParams = inheritedState.model_center.translation.main_translation_params
+  assert.equal(mainParams.temperature, 0.3)
+  assert.equal(mainParams.temperature_capped_from, 0.9)
+  assert.equal(mainParams.reasoning_effort, null)
+  assert.equal(mainParams.reasoning_source, "omitted_unknown")
+
+  assert.equal((await runText()).ok, true)
+  assert.equal(localPayloads.at(-1).model, "main-temp09-high")
+  assert.equal(localPayloads.at(-1).temperature, 0.3)
+  assert.equal("reasoning_effort" in localPayloads.at(-1), false)
+
+  // Saved profile with temperature=0.9 / unknown model also aligns display & wire, without mutating main chat settings!
+  const savedProfileState = await change({
+    kind: "save_current",
+    name: "SavedTemp09",
+  })
+  const prof = savedProfileState.model_center.profiles.find((p: any) => p.name === "SavedTemp09")
+  const boundProfile = await change({ kind: "set_translation", mode: "profile", profile_id: prof.id })
+  const profParams = boundProfile.model_center.translation.profile_translation_params[prof.id]
+  assert.equal(profParams.temperature, 0.3)
+  assert.equal(profParams.temperature_capped_from, 0.9)
+  assert.equal(profParams.reasoning_effort, null)
+  assert.equal(profParams.reasoning_source, "omitted_unknown")
+
+  assert.equal((await runText()).ok, true)
+  assert.equal(localPayloads.at(-1).temperature, 0.3)
+  assert.equal("reasoning_effort" in localPayloads.at(-1), false)
+
+  // Main chat settings remain completely untouched (temperature=0.9, reasoning_effort="high").
+  assert.equal(getConfig().llm.temperature, 0.9)
+  assert.equal(getConfig().llm.reasoning_effort, "high")
+})
+
 test("requirement 3: independent screenshot translation timeout works for vision and local multimodal without coupling to general vision timeout", async t => {
   let delayMs = 260
   const delayedServer = await startFixtureServer(async (req, res) => {

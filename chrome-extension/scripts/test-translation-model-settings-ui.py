@@ -217,6 +217,11 @@ with tempfile.TemporaryDirectory() as out, sync_playwright() as playwright:
                 model_name: 'text-unknown', vision: 'unsupported', vision_source: 'server',
                 reasoning_mode: 'unknown', reasoning_levels: [],
                 reasoning_wire: 'none', reasoning_source: 'unknown', temperature_supported: true
+            },
+            'vl-notemp': {
+                model_name: 'vl-notemp', vision: 'supported', vision_source: 'server',
+                reasoning_mode: 'unsupported', reasoning_levels: [],
+                reasoning_wire: 'none', reasoning_source: 'server', temperature_supported: false
             }
         }
         window.center = {
@@ -238,7 +243,23 @@ with tempfile.TemporaryDirectory() as out, sync_playwright() as playwright:
                 layout_receiver: 'vision',
                 layout_timeout_ms: null,
                 effective_layout_timeout_ms: 45000,
-                inherited_vision_timeout_ms: 45000
+                inherited_vision_timeout_ms: 45000,
+                main_translation_params: {
+                    temperature: 0.3,
+                    temperature_capped_from: 0.9,
+                    reasoning_effort: 'low',
+                    reasoning_source: 'auxiliary',
+                    auxiliary_setting: 'low'
+                },
+                profile_translation_params: {
+                    'profile-minutes': {
+                        temperature: 0.3,
+                        temperature_capped_from: 0.7,
+                        reasoning_effort: null,
+                        reasoning_source: 'omitted_unknown',
+                        auxiliary_setting: 'low'
+                    }
+                }
             }
         }
         window.fixtureResponse = (request) => {
@@ -313,6 +334,8 @@ with tempfile.TemporaryDirectory() as out, sync_playwright() as playwright:
     save2.click()
     page2.wait_for_function("window.center.translation.legacy_inherit_minutes === false && window.center.translation.inherit_target === 'chat'")
     expect(t2.locator('[data-model-center="translation"] > p').nth(1)).to_contain_text("跟随主对话模型 · main-chat-model")
+    expect(t2.locator('[data-referenced-wire-params="true"]')).to_contain_text("温度：0.3（主对话模型为 0.9")
+    expect(t2.locator('[data-referenced-wire-params="true"]')).to_contain_text("思考强度：低")
 
     # Select dedicated -> local -> discover capabilities -> select vl-levels, temp=0, effort=high, layout_receiver=local, timeout=120s.
     top2.select_option("dedicated")
@@ -362,6 +385,11 @@ with tempfile.TemporaryDirectory() as out, sync_playwright() as playwright:
     t2.get_by_label("模型名称", exact=True).fill("text-unknown")
     expect(t2.get_by_label("思考强度", exact=True)).to_be_disabled()
     expect(t2.get_by_label("思考强度", exact=True)).to_have_value("")
+
+    # Switching to vl-notemp (temperature_supported=false) disables temperature and resets stale temperature=0!
+    t2.get_by_label("模型名称", exact=True).fill("vl-notemp")
+    expect(t2.get_by_label("温度", exact=True)).to_be_disabled()
+    expect(t2.get_by_label("温度", exact=True)).to_have_value("default")
 
     # Remote custom model: documented GLM-5.1 toggle-only & GPT-5.4 temperature-unsupported & explicit temp=0 save.
     sub2.select_option("custom")

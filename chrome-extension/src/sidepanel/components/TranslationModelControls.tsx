@@ -3,6 +3,7 @@ import { useAgentStore } from "../store/agentStore"
 import {
   requestLocalTranslationModels,
   requestModelCenter,
+  type EffectiveTranslationWireParams,
   type ModelCapabilityInfo,
   type ModelCenterAction,
   type ModelCenterState,
@@ -773,6 +774,23 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
     </>
   }
 
+  const renderReferencedWireParams = (params: EffectiveTranslationWireParams | null | undefined, sourceLabel: string) => {
+    if (!params) return null
+    const tempText = params.temperature === null
+      ? "温度：省略（当前模型不支持自定义温度）"
+      : params.temperature_capped_from !== undefined
+        ? `温度：${params.temperature}（${sourceLabel}为 ${params.temperature_capped_from}，翻译按上限 0.3 发送）`
+        : `温度：${params.temperature}（沿用${sourceLabel}，上限 0.3）`
+    const reasoningText = params.reasoning_effort !== null
+      ? `思考强度：${EFFORT_LABELS[params.reasoning_effort]}（沿用「普通任务思考强度」${params.auxiliary_setting === "none" ? "不思考" : "轻度"}，不沿用主对话高思考档位）`
+      : params.reasoning_source === "omitted_unsupported"
+        ? "思考强度：省略（当前模型不支持可调思考强度）"
+        : "思考强度：省略（当前服务/模型未证实思考参数，不发送）"
+    return <p style={styles.note} data-referenced-wire-params="true">
+      实际发送参数（仅沿用模型连接，不改变主对话设置）：{tempText}；{reasoningText}。如需独立调整温度或思考强度，请改用「单独设置翻译模型」里的本地或远程模型。
+    </p>
+  }
+
   return <div style={styles.root} data-model-center="translation">
     <p style={styles.note}>配置快速翻译、截图翻译与会议分段翻译使用的模型、参数及截图「保留版式」设置。</p>
     <p style={styles.note}>当前 {summary}</p>
@@ -798,6 +816,12 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
 
       {draft.mode === "inherit" && <>
         <p style={styles.note}>当前主对话模型：{mainDisplay}。更换后只影响之后的翻译。</p>
+        {renderReferencedWireParams(
+          view.translation?.legacy_inherit_minutes && draft.inherit_target === "meeting_minutes" && view.meeting_minutes_profile_id
+            ? view.translation.profile_translation_params?.[view.meeting_minutes_profile_id]
+            : view.translation?.main_translation_params,
+          view.translation?.legacy_inherit_minutes && draft.inherit_target === "meeting_minutes" ? "旧版会议纪要配置" : "主对话模型",
+        )}
         {view.translation?.legacy_inherit_minutes && draft.inherit_target === "meeting_minutes" && (
           <div style={styles.noticeBox} role="status">
             <p style={styles.note}>
@@ -868,6 +892,7 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
             </select>
           </div>
           <p style={styles.note}>保留与已保存配置的引用关系，只用于翻译，不会改掉对话或纪要。</p>
+          {selectedProfileId && renderReferencedWireParams(view.translation?.profile_translation_params?.[selectedProfileId], "已保存配置")}
         </>}
 
         {draft.mode === "local" && <>

@@ -31,10 +31,13 @@ import { normalizeVisionBaseUrl, resolveVisionLlmConfig } from "./llm/vision-con
 import { displayModelEndpoint } from "./llm/recipient"
 import { isLoopbackVisionHost, shouldBlockVisionRequest } from "./llm/vision-reuse-inherit"
 import {
+  auxiliaryReasoningEffort,
   effortLevels,
   isReasoningEffort,
   likelyMultimodal,
   modelSpec,
+  reasoningSupport,
+  reasoningWireEffort,
   remoteModelCapability,
   supportsTemperature,
   type ModelCapabilityInfo,
@@ -272,6 +275,52 @@ function isLegacyMinutesInherit(center: ModelCenterConfig): boolean {
     center.meeting_minutes_profile_id !== null
 }
 
+export type EffectiveTranslationWireParams = {
+  temperature: number | null
+  temperature_capped_from?: number
+  reasoning_effort: ReasoningEffort | null
+  reasoning_source: "auxiliary" | "omitted_unsupported" | "omitted_unknown"
+  auxiliary_setting: "none" | "low"
+}
+
+/**
+ * Authoritative wire parameters for referenced translation modes ("inherit" and "profile").
+ * Shared by both publicState (UI display) and resolveTranslationTextModel (HTTP send) so
+ * display, storage and final wire payload stay 100% aligned without mutating main chat settings.
+ */
+export function effectiveReferencedTranslationParams(
+  llm: LlmConfig,
+  auxiliarySetting: LlmConfig["auxiliary_reasoning_effort"],
+): EffectiveTranslationWireParams {
+  const protocol = llm.protocol === "anthropic" ? "anthropic" as const : "openai" as const
+  const cap = remoteModelCapability(protocol, llm.base_url, llm.model_name)
+  const aux = auxiliaryReasoningEffort(auxiliarySetting)
+  let temperature: number | null = null
+  let temperature_capped_from: number | undefined
+  if (cap.temperature_supported) {
+    const raw = typeof llm.temperature === "number" && Number.isFinite(llm.temperature) ? llm.temperature : 0.7
+    const effective = Math.min(raw, 0.3)
+    temperature = effective
+    if (raw > 0.3) temperature_capped_from = raw
+  }
+  let reasoning_effort: ReasoningEffort | null = null
+  let reasoning_source: EffectiveTranslationWireParams["reasoning_source"] = "omitted_unknown"
+  if (cap.reasoning_mode === "levels" || cap.reasoning_mode === "toggle") {
+    const wire = reasoningWireEffort(reasoningSupport(protocol, llm.base_url, llm.model_name), aux) ?? null
+    reasoning_effort = wire
+    reasoning_source = wire ? "auxiliary" : "omitted_unsupported"
+  } else if (cap.reasoning_mode === "unsupported") {
+    reasoning_source = "omitted_unsupported"
+  }
+  return {
+    temperature,
+    ...(temperature_capped_from !== undefined ? { temperature_capped_from } : {}),
+    reasoning_effort,
+    reasoning_source,
+    auxiliary_setting: aux,
+  }
+}
+
 type PublicModelCenter = {
   config_revision: string
   model_center: {
@@ -308,6 +357,8 @@ type PublicModelCenter = {
       layout_timeout_ms: number | null
       effective_layout_timeout_ms: number
       inherited_vision_timeout_ms: number
+      main_translation_params?: EffectiveTranslationWireParams | null
+      profile_translation_params?: Record<string, EffectiveTranslationWireParams>
     }
     configured_vision: { model_name: string; base_url: string } | null
     profiles: { id: string; name: string; model_name: string; base_url: string; has_key: boolean }[]
@@ -328,6 +379,13 @@ function publicState({ config, revision }: ReturnType<typeof getConfigSnapshot>)
         profile_name: chatProfile?.name ?? null,
       }
     : null
+  const mainTranslationParams = mainModel
+    ? effectiveReferencedTranslationParams(config.llm, config.llm.auxiliary_reasoning_effort)
+    : null
+  const profileTranslationParams: Record<string, EffectiveTranslationWireParams> = {}
+  for (const profile of center.profiles) {
+    profileTranslationParams[profile.id] = effectiveReferencedTranslationParams(profileLlm(profile), config.llm.auxiliary_reasoning_effort)
+  }
   const legacyMinutes = isLegacyMinutesInherit(center)
   const timeoutInfo = effectiveTranslationLayoutTimeout(config)
   return {
@@ -363,6 +421,8 @@ function publicState({ config, revision }: ReturnType<typeof getConfigSnapshot>)
         layout_timeout_ms: center.translation?.layout_timeout_ms ?? null,
         effective_layout_timeout_ms: timeoutInfo.timeout_ms,
         inherited_vision_timeout_ms: timeoutInfo.inherited_vision_timeout_ms,
+        main_translation_params: mainTranslationParams,
+        profile_translation_params: profileTranslationParams,
       },
       configured_vision: configuredVision && namedEndpointAllowed(configuredVision.base_url)
         ? { model_name: configuredVision.model_name, base_url: displayModelEndpoint(configuredVision.base_url) } : null,
@@ -429,25 +489,46 @@ export function resolveTranslationTextModel({ config }: ReturnType<typeof getCon
   if (selection.mode === "inherit") {
     if (isLegacyMinutesInherit(center)) {
       const inherited = resolveMeetingTextModel({ config, revision: "" })
-      return inherited
-        ? {
-            ...inherited,
-            profileName: inherited.profileName ? `${inherited.profileName}（旧版沿用会议纪要）` : "旧版沿用会议纪要",
-            sourceMode: "inherit",
-            legacyMinutesInherited: true,
-          }
-        : null
+      if (!inherited) return null
+      const wire = effectiveReferencedTranslationParams(inherited.llm, config.llm.auxiliary_reasoning_effort)
+      return {
+        ...inherited,
+        profileName: inherited.profileName ? `${inherited.profileName}（旧版沿用会议纪要）` : "旧版沿用会议纪要",
+        sourceMode: "inherit",
+        legacyMinutesInherited: true,
+        temperatureOverride: wire.temperature === null ? "model_default" : wire.temperature,
+        reasoningEffortOverride: wire.reasoning_effort === null ? "model_default" : wire.reasoning_effort,
+        reasoningWire: wire.reasoning_effort !== null ? "catalog" : undefined,
+      }
     }
     const chatProfile = center.profiles.find(item => item.id === center.chat_profile_id)
-    return usableLlm(config.llm)
-      ? { llm: config.llm, profileId: chatProfile?.id ?? null, profileName: chatProfile?.name ?? "主对话模型", sourceMode: "inherit" }
-      : null
+    if (!usableLlm(config.llm)) return null
+    const wire = effectiveReferencedTranslationParams(config.llm, config.llm.auxiliary_reasoning_effort)
+    return {
+      llm: config.llm,
+      profileId: chatProfile?.id ?? null,
+      profileName: chatProfile?.name ?? "主对话模型",
+      sourceMode: "inherit",
+      temperatureOverride: wire.temperature === null ? "model_default" : wire.temperature,
+      reasoningEffortOverride: wire.reasoning_effort === null ? "model_default" : wire.reasoning_effort,
+      reasoningWire: wire.reasoning_effort !== null ? "catalog" : undefined,
+    }
   }
   if (selection.mode === "profile") {
     const profile = center.profiles.find(item => item.id === selection.profile_id)
     if (!profile || !namedEndpointAllowed(profile.llm.base_url)) return null
     const llm = profileLlm(profile)
-    return usableLlm(llm) ? { llm, profileId: profile.id, profileName: profile.name, sourceMode: "profile" } : null
+    if (!usableLlm(llm)) return null
+    const wire = effectiveReferencedTranslationParams(llm, config.llm.auxiliary_reasoning_effort)
+    return {
+      llm,
+      profileId: profile.id,
+      profileName: profile.name,
+      sourceMode: "profile",
+      temperatureOverride: wire.temperature === null ? "model_default" : wire.temperature,
+      reasoningEffortOverride: wire.reasoning_effort === null ? "model_default" : wire.reasoning_effort,
+      reasoningWire: wire.reasoning_effort !== null ? "catalog" : undefined,
+    }
   }
   if (selection.mode === "local") {
     const local = selection.local

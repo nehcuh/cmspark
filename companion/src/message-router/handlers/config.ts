@@ -93,8 +93,11 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
       if (typeof rest.config_revision !== "string" || !rest.config_revision || rest.config_revision.length > 128) return fail("INVALID_CONFIG_REVISION")
       if (hasPrototypePollutionKey(rest.action) || !isModelCenterAction(rest.action)) return fail("INVALID_MODEL_CENTER_ACTION")
       try {
-        const needsLocalProbe = rest.action.kind === "set_translation" && rest.action.mode === "local" &&
-          (rest.action.layout_receiver === "local" || (rest.action.reasoning_effort !== undefined && rest.action.reasoning_effort !== null))
+        const needsLocalProbe = rest.action.kind === "set_translation" && rest.action.mode === "local" && (
+          rest.action.layout_receiver === "local" ||
+          (rest.action.reasoning_effort !== undefined && rest.action.reasoning_effort !== null) ||
+          (rest.action.temperature !== undefined && rest.action.temperature !== null)
+        )
         const localCap = needsLocalProbe
           ? await probeLoopbackModelCapability(rest.action.base_url, rest.action.model_name)
           : undefined
