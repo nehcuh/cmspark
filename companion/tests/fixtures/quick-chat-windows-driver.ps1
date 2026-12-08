@@ -47,21 +47,24 @@ function Click-At($Element, [bool]$Right) {
   [QuickChat917Native]::mouse_event($up, 0, 0, 0, [UIntPtr]::Zero)
 }
 function Open-Tray {
+  $script:iconKinds = @()
+  $script:overflowOpened = $false
+  $script:iconScopes = @()
   $findIcon = {
     $taskbar = [QuickChat917Native]::FindWindow('Shell_TrayWnd', $null)
     $overflowWindow = [QuickChat917Native]::FindWindow('NotifyIconOverflowWindow', $null)
     $scopes = @($taskbar, $overflowWindow) | Where-Object { $_ -ne [IntPtr]::Zero }
+    $script:iconScopes = @($scopes | ForEach-Object { $_.ToString() })
     $matches = @()
     foreach ($scope in $scopes) {
-      $buttons = [Windows.Automation.AutomationElement]::FromHandle($scope).FindAll(
-        [Windows.Automation.TreeScope]::Descendants,
-        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+      $elements = [Windows.Automation.AutomationElement]::FromHandle($scope).FindAll(
+        [Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition
       )
-      $matches += @($buttons | Where-Object {
-        $_.Current.Name.StartsWith('CMspark') -and
-        @('tray_windows_release', 'explorer') -contains (Get-Process -Id $_.Current.ProcessId).ProcessName
-      })
+      $owned = @($elements | Where-Object { $_.Current.Name.StartsWith('CMspark') -and -not $_.Current.BoundingRectangle.IsEmpty })
+      $script:iconKinds += @($owned | ForEach-Object { $_.Current.Name + ' / ' + $_.Current.ControlType.ProgrammaticName })
+      $matches += $owned
     }
+    if ($matches.Count -gt 1) { throw 'More than one CMspark notification icon is visible.' }
     if ($matches.Count -eq 1) { $matches[0] }
   }
   $icon = & $findIcon
@@ -74,9 +77,15 @@ function Open-Tray {
     )
     $overflow = [Windows.Automation.AutomationElement]::FromHandle($taskbar).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
     if (-not $overflow) { throw 'The notification overflow control is unavailable.' }
-    Invoke-Control $overflow
+    Click-At $overflow $false
+    $script:overflowOpened = $true
   }
-  $icon = Poll $findIcon 'the CMspark notification icon'
+  try {
+    $icon = Poll $findIcon 'the CMspark notification icon'
+  } catch {
+    $observed = @($script:iconKinds | Select-Object -Unique | Select-Object -First 16)
+    throw "Notification icon unavailable; overflowOpened=$script:overflowOpened scopes=$($script:iconScopes.Count) ownedLabels=$($observed -join '; '); $($_.Exception.Message)"
+  }
   Click-At $icon $true
 }
 function Menu-Item([string]$Name) {
