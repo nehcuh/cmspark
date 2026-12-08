@@ -17,6 +17,12 @@ function plan(args: string[]) {
   })
 }
 
+function canonicalDir(dir: string): string {
+  const trimmed = dir.startsWith("\\\\?\\") ? dir.slice(4) : dir
+  const resolved = fs.realpathSync(trimmed)
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved
+}
+
 test("the default plan stays the pinned CPU archive", () => {
   const result = plan(["arm64"])
   assert.equal(result.status, 0, result.stderr)
@@ -36,10 +42,11 @@ test("the Metal candidate is arm64 only and stays outside the repository", () =>
     assert.equal(value.metal, true)
     assert.equal(value.cmake_metal, "ON")
     assert.ok(value.libs.includes("libggml-metal.1.dylib"))
-    assert.equal(
-      value.output,
-      path.join(fs.realpathSync(outsideDir), "whisper-darwin-arm64-b5907-metal-candidate.zip"),
-    )
+    // Python and Node resolve the same temp directory to different strings on
+    // Windows. Compare the directory identity, not the two spellings.
+    const plannedName = "whisper-darwin-arm64-b5907-metal-candidate.zip"
+    assert.equal(path.basename(value.output), plannedName)
+    assert.equal(canonicalDir(path.dirname(value.output)), canonicalDir(outsideDir))
     const inside = plan(["arm64", "metal-candidate", path.join(repo, "companion/vendor/whisper")])
     assert.notEqual(inside.status, 0)
     assert.match(inside.stderr ?? "", /outside the repository/)
