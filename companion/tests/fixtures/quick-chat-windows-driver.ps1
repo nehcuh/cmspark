@@ -185,9 +185,10 @@ function Send-Mouse([bool]$Right, [bool]$Down) {
   $cursor = [QuickChat917Native]::CursorPosition()
   Record-Event 'mouse' @{ button = if ($Right) { 'right' } else { 'left' }; phase = if ($Down) { 'down' } else { 'up' }; flag = $flag; hex = ('0x{0:X2}' -f $flag); x = $cursor.X; y = $cursor.Y; tick = if ($Down) { 0 } else { $script:lastMouseUpTick } }
 }
-function Send-Click([int]$X, [int]$Y, [bool]$Right) {
+function Send-Click([int]$X, [int]$Y, [bool]$Right, $Clock = $null, [int]$DeadlineMs = 0) {
   if (-not [QuickChat917Native]::SetCursorPos($X, $Y)) { throw 'Could not position the pointer over the owned control.' }
   Record-Event 'pointer' @{ x = $X; y = $Y }
+  if ($Clock -and $DeadlineMs -gt 0 -and $Clock.ElapsedMilliseconds -ge $DeadlineMs) { throw 'Quick chat did not reach the menu press' }
   try {
     Send-Mouse $Right $true
   } finally {
@@ -455,7 +456,7 @@ function Invoke-MenuSelection([string]$Name, $Clock = $null, [int]$DeadlineMs = 
   Assert-MenuItemHit $freshItem
   if ($Clock.ElapsedMilliseconds -ge $DeadlineMs) { throw "Quick chat did not reach the $Name menu click" }
   Record-Event 'menu-click' @{ name = $actual; x = $freshItem.x; y = $freshItem.y; file = [IO.Path]::GetFileName($menuFile) }
-  Send-Click $freshItem.x $freshItem.y $false
+  Send-Click $freshItem.x $freshItem.y $false $Clock $DeadlineMs
   $script:menuSelectionTick = $script:lastMouseUpTick
   return [pscustomobject]@{
     menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; iconX = $script:iconX; iconY = $script:iconY; gesture = $Gesture
