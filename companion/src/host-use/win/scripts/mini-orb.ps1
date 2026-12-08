@@ -1,5 +1,12 @@
 ﻿$ErrorActionPreference = 'Stop'
+function Mark-MiniPhase([string]$name) {
+    if ($env:CMSPARK_MINI_ORB_PHASES -eq '1') {
+        [IO.File]::AppendAllText($env:CMSPARK_MINI_POSITION_FILE + ".host.$PID.mark", "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $name`n")
+    }
+}
+Mark-MiniPhase ENTRY
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Xaml,UIAutomationProvider,UIAutomationTypes
+Mark-MiniPhase ASSEMBLIES_LOADED
 $refs = @(
     [System.Windows.Window].Assembly.Location
     [System.Windows.Media.Brush].Assembly.Location
@@ -9,6 +16,7 @@ $refs = @(
     [System.Windows.Automation.Provider.IExpandCollapseProvider].Assembly.Location
     [System.Windows.Automation.ExpandCollapseState].Assembly.Location
 )
+Mark-MiniPhase COMPILE_BEGIN
 Add-Type -ReferencedAssemblies $refs -TypeDefinition @'
 using System;
 using System.Collections.Generic;
@@ -847,4 +855,5 @@ public class OrbWindow : Window {
 }
 }
 '@
+Mark-MiniPhase COMPILE_END
 [CMspark.Mini.OrbWindow]::Run()

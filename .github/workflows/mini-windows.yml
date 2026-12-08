@@ -1,53 +1,185 @@
-name: Mini Windows native
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
-
+name: Native Windows first ready observation
+on: workflow_dispatch
 permissions:
   contents: read
-
 jobs:
-  mini-windows:
-    runs-on: windows-latest
-    timeout-minutes: 20
+  smoke-os:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            lane: native
+            name: smoke (windows-native)
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+        with:
+          # #650: full Windows children must not inherit checkout credentials.
+          persist-credentials: ${{ matrix.os != 'windows-latest' }}
+
+      - name: Provision hosted WebView2 Runtime
+        if: matrix.os == 'windows-latest'
+        timeout-minutes: 6
+        shell: pwsh
+        run: ./scripts/ci/ensure-webview2.ps1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
+          cache: 'npm'
           cache-dependency-path: |
             companion/package-lock.json
             chrome-extension/package-lock.json
-      - name: Install companion dependencies
-        env:
-          ONNXRUNTIME_NODE_INSTALL: skip
-        run: |
-          cd companion
-          npm ci
-      - name: Install extension dependencies
+
+      - name: Install native-lane frontend dependencies (#750)
+        if: matrix.os == 'windows-latest' && matrix.lane == 'native'
         env:
           ONNXRUNTIME_NODE_INSTALL: skip
         run: |
           cd chrome-extension
           npm ci
-      - name: Build companion and stage Windows scripts
+
+      - name: Install + build companion
+        # Keep all npm lifecycle scripts; only optional external ORT GPU files are omitted.
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
         run: |
           cd companion
+          npm ci
           npm run build
+
+      - name: Pinned NSIS dependency transport and integrity (#633)
+        run: node --test scripts/tests/nsis-ci-setup.test.mjs scripts/tests/windows-ci-feedback-750.test.mjs scripts/tests/node-security-runtime-759.test.mjs scripts/tests/native-ci-stages-760.test.mjs
+
+      - name: Stage native-lane Windows scripts (#750)
+        if: matrix.os == 'windows-latest' && matrix.lane == 'native'
+        shell: bash
+        run: |
+          cd companion
           npm run stage:win-scripts
-      - name: Build extension
+
+      - name: "Fixed gallery collector CPU controls (#70; no native signature claim)"
+        run: node --test scripts/tests/app-gallery-reference-70.test.mjs
+
+      - name: "Read-only fixed-release gallery certificate sampling (#70)"
+        if: matrix.os == 'windows-latest' && matrix.lane == 'census'
+        # Exact two official ZIPs, streamed/pinned; sole root EXE metadata only.
+        # No app execution/install. A failed collection fails this job.
+        run: node scripts/collect-app-gallery-reference-70.mjs "${{ runner.temp }}/gallery70-reference-metadata.json"
+
+      - name: "Publish only gallery certificate metadata (#70)"
+        if: always() && matrix.os == 'windows-latest' && matrix.lane == 'census'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery70-reference-metadata
+          path: ${{ runner.temp }}/gallery70-reference-metadata.json
+          if-no-files-found: error
+
+      - name: Desktop build helper controls (#480)
+        run: node --test companion/scripts/tests/desktop-artifacts.test.mjs companion/scripts/tests/desktop-build-windows-480.test.mjs companion/scripts/tests/computer-uia-no-focus-build.test.mjs companion/scripts/tests/computer-uia-no-focus-resolver.test.mjs companion/scripts/tests/computer-uia-native-probe-572.test.mjs scripts/tests/uia-no-autofocus-572.test.mjs scripts/tests/metadata-key-phase-650.test.mjs
+
+      - name: Pinned runtime header controls (macOS)
+        if: matrix.os == 'macos-latest'
+        run: node --test companion/scripts/tests/desktop-runtime-headers-480.test.mjs
+
+      - name: Build fixed no-autofocus UIA DLL (#572)
+        if: matrix.os == 'windows-latest'
         run: |
-          cd chrome-extension
-          npm run build
-      - name: Compile acceptance tests
+          node companion/scripts/build-computer-uia-no-focus.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node companion/scripts/build-computer-uia-native-probe-572.mjs
+
+      - name: Build native desktop fixtures (#480)
+        if: matrix.os != 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd companion
+          node scripts/build-desktop-native.mjs --test-fixtures
+
+      - name: Compile native desktop acceptance tests (#480)
+        if: matrix.os != 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd companion
+          ./node_modules/.bin/tsc -p tsconfig.test.json
+
+      - name: "Actual passive activity capture and local OCR (#758)"
+        if: matrix.os == 'windows-latest' && matrix.lane == 'native'
+        shell: bash
+        env:
+          CMSPARK_ACTIVITY_NATIVE_758: '1'
+        run: |
+          cd companion
+          node scripts/run-tests.mjs .test-dist/tests/activity-platform-native-758.test.js .test-dist/tests/activity-apps-825.test.js .test-dist/tests/activity-scope825-native.test.js .test-dist/tests/activity-scope825-readiness.test.js .test-dist/tests/activity-failure-observation-826.test.js
+
+      - name: Native desktop bootstrap and process acceptance (#480)
+        if: matrix.os != 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd companion
+          node scripts/run-tests.mjs .test-dist/tests/desktop-native-macos-480.test.js .test-dist/tests/desktop-native-windows-480.test.js .test-dist/tests/desktop-native-mcp-476.test.js .test-dist/tests/desktop-mcp-snapshot-cpu-825.test.js
+
+      - name: Native desktop interaction acceptance (#476)
+        if: matrix.os != 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd companion
+          # The metadata key oracle owns the foreground; other native windows must exit first.
+          node scripts/run-tests.mjs .test-dist/tests/desktop-native-thread-metadata-476.test.js
+
+      - name: Upload picker failure evidence (#476)
+        if: always() && matrix.os == 'macos-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: picker-failure-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: companion/picker-failure-evidence/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Compile shared companion test inputs (#650)
+        id: windows-census-compile
+        shell: bash
         run: |
           cd companion
           npx tsc -p tsconfig.test.json
-      - name: Mini translation focus and interactive region capture
+
+      - name: "Windows cockpit Node scalar selection (#723)"
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          & scripts/tests/cockpit-bridge-node-selection.test.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/tests/cockpit-bridge-build-prerequisite.test.cjs scripts/tests/cockpit-bridge-first-evidence.test.mjs scripts/tests/cockpit-bridge-cdp-lifecycle.test.mjs scripts/tests/cockpit-bridge-prepared-build.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/tests/cockpit-bridge-build-prerequisite.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: "Actual owned PTY tail transport (#725; macOS)"
+        # Windows discovers this same file once in the complete canonical census below.
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          cd companion
+          node scripts/run-tests.mjs .test-dist/tests/integration/terminal-tail-native-725.test.js
+
+      - name: Native macOS Mini fan and translation routes (#990)
+        if: matrix.os == 'macos-latest'
+        working-directory: companion
         env:
-          CMSPARK_MINI_NATIVE_TRANSLATION: '1'
-        run: node companion/scripts/run-tests.mjs .test-dist/tests/mini-translation-windows-990.test.js
+          CMSPARK_MINI_NATIVE_ORB: '1'
+        run: node scripts/run-tests.mjs .test-dist/tests/mini-orb-macos.test.js
+
+      - name: Native Windows Mini WPF menu and translation routes (#990)
+        # The directed GUI VM exercises its owned HWND using UIA and physical gestures.
+        if: matrix.os == 'windows-latest' && matrix.lane == 'native'
+        working-directory: companion
+        env:
+          CMSPARK_MINI_NATIVE_ORB: '1'
+        run: node scripts/run-tests.mjs .test-dist/tests/mini-orb-native.test.js

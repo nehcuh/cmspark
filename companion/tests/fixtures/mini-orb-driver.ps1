@@ -66,9 +66,11 @@ $hwnd=[IntPtr]::Zero
 $stage='startup'
 function Check([bool]$ok,[string]$message){if(-not $ok){throw $message}}
 function Expect([string]$expected){
+    if ($expected -ceq 'ready') { [IO.File]::AppendAllText($PositionFile + ".host.$($child.Id).driver.mark", "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) WAIT_BEGIN`n") }
     $read=$child.StandardOutput.ReadLineAsync()
     Check ($read.Wait(7000)) "no receipt at $stage"
     Check ($read.Result -ceq $expected) "unexpected receipt at $stage"
+    if ($expected -ceq 'ready') { [IO.File]::AppendAllText($PositionFile + ".host.$($child.Id).driver.mark", "$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) READY_ACCEPTED`n") }
 }
 function Poll([scriptblock]$probe){
     $stop=[Diagnostics.Stopwatch]::StartNew()

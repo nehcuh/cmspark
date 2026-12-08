@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
@@ -20,9 +20,12 @@ test("Windows Mini dispatches quick chat from its menu, shortcut and physical ho
       "-File", path.resolve("tests/fixtures/mini-orb-driver.ps1"),
       "-HostScript", resolveWinScript("mini-orb.ps1"),
       "-PositionFile", path.join(dir, "position"),
-    ], { windowsHide: true, timeout: 50_000 })
+    ], { windowsHide: true, timeout: 50_000, env: { ...process.env, CMSPARK_MINI_ORB_PHASES: '1' } })
     assert.equal(stdout.trim(), "PASS")
   } finally {
+    for (const item of await readdir(dir)) {
+      if (/^position\.host\.\d+(?:\.driver)?\.mark$/.test(item)) console.log('ORB_PHASE', item, (await readFile(path.join(dir, item), 'utf8')).trim())
+    }
     await rm(dir, { recursive: true, force: true })
   }
 })
