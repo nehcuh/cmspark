@@ -98,8 +98,8 @@ function Open-Tray {
   if ($rect.Right -le $rect.Left -or $rect.Bottom -le $rect.Top) { throw 'The owned notification icon rectangle is empty.' }
   $script:iconRectText = "$($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)"
   if (-not [QuickChat917Native]::SetCursorPos([int](($rect.Left + $rect.Right) / 2), [int](($rect.Top + $rect.Bottom) / 2))) { throw 'Could not position the pointer over the owned tray icon.' }
-  [QuickChat917Native]::mouse_event(0x10, 0, 0, 0, [UIntPtr]::Zero)
-  [QuickChat917Native]::mouse_event(0x20, 0, 0, 0, [UIntPtr]::Zero)
+  [QuickChat917Native]::mouse_event(0x02, 0, 0, 0, [UIntPtr]::Zero)
+  [QuickChat917Native]::mouse_event(0x04, 0, 0, 0, [UIntPtr]::Zero)
 }
 function Menu-Item([string]$Name) {
   try { return Poll {
@@ -199,7 +199,7 @@ try {
     $item = Menu-Item $name
     $actual = $item.Current.Name
     Invoke-Control $item
-    [pscustomobject]@{ menuItem = $actual; invoked = $true; iconRect = $script:iconRectText } | ConvertTo-Json -Compress
+    [pscustomobject]@{ menuItem = $actual; invoked = $true; iconRect = $script:iconRectText; gesture = 'left-up' } | ConvertTo-Json -Compress
   }
 } finally {
   $lease.ReleaseMutex()
