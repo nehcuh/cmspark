@@ -215,12 +215,14 @@ async function main(){
   start(process.execPath,['dist/index.js','tray'],'tray')
   const native=()=>JSON.parse(read('sni.json'))
   const item=await wait('native SNI item',()=>{const s=native();return s.item&&s.button?s:null})
-  await delay(1500)
+  await delay(3000)
   assert.equal(await portOpen(9222),false)
-  xdo('mousemove',...item.button,'click','1')
+  const liveItem=native()
+  xdo('mousemove',...liveItem.button,'click','1')
+  r.native_pointer=xdo('getmouselocation','--shell')
   const menu=await wait('visible native menu item 快速对话',()=>{const s=native();return s.row?s:null})
   xdo('mousemove',...menu.row,'click','1')
-  r.entry={item:menu.item,menu_path:menu.menu_path,mouse:[item.button,menu.row],label:'快速对话'}
+  r.entry={item:menu.item,menu_path:menu.menu_path,mouse:[liveItem.button,menu.row],label:'快速对话',exported_labels:menu.labels}
   await wait('production summoner action',()=>read('tray.log').includes('Mapped action: summoner'))
   await wait('tray-opened Chrome',attach)
   const wid=await wait('X11 window',()=>xdo('search','--onlyvisible','--name','CMspark 快速对话').split('\n')[0])

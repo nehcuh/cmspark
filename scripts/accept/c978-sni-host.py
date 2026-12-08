@@ -9,8 +9,7 @@ from dbus.mainloop.glib import DBusGMainLoop
 import gi
 
 gi.require_version("Gtk", "3.0")
-gi.require_version("DbusmenuGtk3", "0.4")
-from gi.repository import DbusmenuGtk3, Gdk, GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk
 
 DBusGMainLoop(set_as_default=True)
 bus = dbus.SessionBus()
@@ -19,6 +18,7 @@ props = "org.freedesktop.DBus.Properties"
 root = Path(os.environ["FAKE_LLM_ROOT"])
 state = {"item": None, "menu_path": None, "button": None, "row": None}
 active_menu = None
+menu_endpoint = None
 
 class Watcher(dbus.service.Object):
     @dbus.service.method(iface, in_signature="s", out_signature="", sender_keyword="sender")
@@ -32,16 +32,14 @@ class Watcher(dbus.service.Object):
         GLib.timeout_add(150, self.connect_menu, dest, path)
 
     def connect_menu(self, dest, path):
-        global active_menu
+        global menu_endpoint
         try:
             item = bus.get_object(dest, path, introspect=False)
             data = item.GetAll("org.kde.StatusNotifierItem", dbus_interface=props, timeout=2)
             menu_path = str(data["Menu"])
-            current = DbusmenuGtk3.Menu.new(dest, menu_path)
-            button.set_popup(current)
             button.set_label(str(data.get("Title") or data.get("Id") or dest))
-            active_menu = current
-            state.update(item=str(data.get("Id") or dest), menu_path=menu_path)
+            menu_endpoint = dbus.Interface(bus.get_object(dest, menu_path, introspect=False), "com.canonical.dbusmenu")
+            state.update(item=str(data.get("Id") or dest), menu_path=menu_path, owner=dest)
             print("menu bound", dest, menu_path, flush=True)
             return False
         except Exception as exc:
@@ -83,12 +81,43 @@ def labels(widget):
         for child in widget.get_children():
             yield from labels(child)
 
+def open_menu(button, event):
+    global active_menu
+    if not menu_endpoint or event.button != 1:
+        return False
+    endpoint = menu_endpoint
+    layout = endpoint.GetLayout(0, 1, ["label", "enabled", "visible", "type"], signature="iias")[1]
+    menu = Gtk.Menu()
+    state["opened"] = state.get("opened", 0) + 1
+    state["labels"] = []
+    def activate(row, item_id, label):
+        state["clicked_label"] = label
+        endpoint.Event(dbus.Int32(item_id), "clicked", dbus.Int32(0, variant_level=1),
+                       dbus.UInt32(Gtk.get_current_event_time()), signature="isvu")
+    for item_id, item, _ in layout[2]:
+        if not bool(item.get("visible", True)):
+            continue
+        label = str(item.get("label", ""))
+        state["labels"].append(label)
+        if item.get("type") == "separator":
+            row = Gtk.SeparatorMenuItem()
+        else:
+            row = Gtk.MenuItem.new_with_label(label)
+            row.set_sensitive(bool(item.get("enabled", True)))
+            row.connect("activate", activate, int(item_id), label)
+        menu.append(row)
+    active_menu = menu
+    menu.attach_to_widget(button, None)
+    menu.show_all()
+    menu.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, event)
+    return True
+
 def sample():
     state["button"] = center(button)
     state["row"] = None
     if active_menu and active_menu.get_mapped():
         for item in active_menu.get_children():
-            if "快速对话" in list(labels(item)) and item.get_sensitive():
+            if any(label.replace("_", "").strip() == "快速对话" for label in labels(item)) and item.get_sensitive():
                 state["row"] = center(item)
                 break
     tmp = root / "sni.tmp"
@@ -103,8 +132,9 @@ window.set_type_hint(Gdk.WindowTypeHint.DOCK)
 window.set_decorated(False)
 window.set_default_size(160, 32)
 window.move(0, 0)
-button = Gtk.MenuButton()
+button = Gtk.Button()
 button.set_label("Status area")
+button.connect("button-press-event", open_menu)
 window.add(button)
 window.show_all()
 GLib.timeout_add(80, sample)
