@@ -10,21 +10,24 @@ if (process.platform !== 'win32' || !process.env.CMSPARK_917_ROOT || !trace.star
   throw new Error('QUICK_CHAT_917_OBSERVER_SCOPE')
 }
 const launches = []
-let browserLaunch = 0
-const http = require('node:http')
-const originalEnd = http.ServerResponse.prototype.end
-http.ServerResponse.prototype.end = function(body, ...args) {
-  if (!fallback && browserLaunch && this.req?.method === 'GET' && this.req.url === '/' &&
-    typeof body === 'string' && body.includes('CMspark 快速对话')) {
-    const wait = Math.max(0, browserLaunch + 11500 - Date.now())
-    console.log('FG_STAGE html', Date.now() - browserLaunch, 'delay', wait)
-    setTimeout(() => { console.log('FG_STAGE release', Date.now() - browserLaunch); originalEnd.call(this, body, ...args) }, wait)
-    return this
-  }
-  return originalEnd.call(this, body, ...args)
-}
 const originalExists = fs.existsSync
 const originalSpawn = childProcess.spawn
+// Opt in on the isolated Windows runner to keep the Chromium startup caption visible
+// past the ten-second foreground budget. The real tray, window, and input remain in charge.
+function delayFirstAppDocument(appUrl) {
+  const { ServerResponse } = require('node:http')
+  const releaseAt = Date.now() + 11_500
+  const end = ServerResponse.prototype.end
+  ServerResponse.prototype.end = function (body, ...args) {
+    if (this.req?.method === 'GET' && this.req.headers.host === appUrl.host &&
+        this.req.url === appUrl.pathname + appUrl.search && typeof body === 'string' && body.includes('<title>CMspark 快速对话</title>')) {
+      ServerResponse.prototype.end = end
+      setTimeout(() => end.call(this, body, ...args), Math.max(0, releaseAt - Date.now()))
+      return this
+    }
+    return end.call(this, body, ...args)
+  }
+}
 const browserExecutable = value => /^(?:chrome|msedge)\.exe$/i.test(path.basename(String(value)))
 const browserCandidate = value => {
   if (process.platform !== 'win32') return false
@@ -45,8 +48,10 @@ childProcess.spawn = function (command, args, options, ...rest) {
     if (fallback || values.some(value => value.includes('token=')) || !values.includes('--user-data-dir=' + profile)) {
       throw new Error('QUICK_CHAT_917_APP_SCOPE')
     }
-    browserLaunch = Date.now()
     const actual = [...values, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']
+    if (process.env.CMSPARK_917_SLOW_DOCUMENT === '1') {
+      delayFirstAppDocument(new URL(values.find(value => value.startsWith('--app=')).slice('--app='.length)))
+    }
     launches.push({ kind: 'app-window', executable: path.basename(command), args: actual })
     fs.writeFileSync(trace, JSON.stringify(launches))
     return originalSpawn.call(this, command, actual, options, ...rest)

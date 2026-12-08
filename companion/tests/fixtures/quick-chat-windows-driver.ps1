@@ -454,9 +454,31 @@ function Open-Tray {
   $script:iconRectText = $probe.rect
   $beforeFile = $OutputFile -replace '-immediate\.png$', '-before.png'
   Capture-Desktop $beforeFile
-  $fresh = Icon-Probe (Native-Identity)
+  $currentIdentity = Native-Identity
+  $fresh = Icon-Probe $currentIdentity
+  if (-not $fresh.visible) {
+    $pendingFile = $beforeFile -replace '-before\.png$', '-pending.png'
+    Copy-Item -LiteralPath $beforeFile -Destination $pendingFile
+    Record-Event 'icon-target-pending' @{ before = $probe; current = $fresh; identity = $currentIdentity; file = [IO.Path]::GetFileName($pendingFile) }
+    $stable = Wait-StableIdentity
+    $probe = Poll {
+      $candidate = Icon-Probe $stable
+      if ($candidate.visible) { return $candidate }
+      return $false
+    } 'a visible owned icon after tray reconstruction'
+    Record-Event 'icon-stable' @{ probe = $probe }
+    $before = Native-Identity
+    if (-not $before.ready -or $before.pid -ne $stable.pid -or $before.hwnd -ne $stable.hwnd) {
+      Record-Event 'identity-changed-before-click' @{ before = $before; stable = $stable }
+      throw 'The owned tray identity changed before the click.'
+    }
+    $script:iconRectText = $probe.rect
+    Capture-Desktop $beforeFile
+    $currentIdentity = Native-Identity
+    $fresh = Icon-Probe $currentIdentity
+  }
   if (-not $fresh.visible -or $fresh.rect -ne $probe.rect -or $fresh.x -ne $probe.x -or $fresh.y -ne $probe.y -or $fresh.hitPid -ne $probe.hitPid -or $fresh.hitClass -cne $probe.hitClass) {
-    Record-Event 'icon-target-changed' @{ before = $probe; current = $fresh }
+    Record-Event 'icon-target-changed' @{ before = $probe; current = $fresh; identity = $currentIdentity }
     throw 'The owned icon target changed after the desktop capture.'
   }
   $script:iconX = $fresh.x
