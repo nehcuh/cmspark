@@ -3925,7 +3925,7 @@ export function SettingsSlideout() {
                 <strong>场景</strong>（侧栏「场景」）：本对话模板；可能<em>限制</em>可用工具。
               </li>
               <li>
-                <strong>本机能力</strong>（场景页）：工作区 / 扫描 / 命令等电源是否启用。
+                <strong>本机能力</strong>（场景页）：工作区 / 扫描等电源是否启用（shell 随下方 enterprise 能力档提供，无单独电源）。
               </li>
               <li>
                 <strong>运行自主度</strong>（隐私与权限 → 运行自主度）：危险操作要不要每次确认；

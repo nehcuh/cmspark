@@ -73,7 +73,7 @@ test('#825 Apps producer extraction preserves real-source LF and CRLF bytes', ()
 })
 
 test('#825 Windows PowerShell Apps producer keeps 201/4096 identities, excludes foreign/protected paths and refuses 4097', {
-  skip: process.platform !== 'win32', timeout: 30_000,
+  skip: process.platform !== 'win32', timeout: 120_000,
 }, async t => {
   // Execute the actual identity/name/Apps code with inert native/process leaves.
   // This consumes genuine producer JSON, rather than pinning a handwritten DTO.
@@ -82,7 +82,7 @@ test('#825 Windows PowerShell Apps producer keeps 201/4096 identities, excludes 
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cmspark-apps825-producer-'))
   try {
     const script = path.join(directory, 'producer.ps1')
-    fs.writeFileSync(script, `param([string]$Root)
+    fs.writeFileSync(script, `param([string]$Root,[int]$Count)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
 Add-Type -TypeDefinition 'using System; public class ActivityWindows758 { public static IntPtr[] Windows(){return new IntPtr[0];} public static string Desktop(){return "Default";} }'
@@ -94,7 +94,7 @@ function Invoke-Apps825 {
 ${body}
 }
 $results=@()
-foreach ($count in @(201,4096,4097,7)) {
+foreach ($count in @($Count)) {
   $fixtureList825=New-Object 'System.Collections.Generic.List[object]'
   for ($index=0;$index -lt $count;$index++) {
     $name=if($index -eq ($count-1)){'AChat'}else{'ZBackground'+$index}
@@ -112,21 +112,34 @@ foreach ($count in @(201,4096,4097,7)) {
 }
 ConvertTo-Json -Depth 4 -Compress -InputObject @($results)
 `, { flag: 'wx' })
-    let stdout: string
-    try { stdout = await runPs(script, ['-Root', directory]) }
-    catch (error: any) {
-      try { t.diagnostic('D825_PRODUCER_PROCESS ' + JSON.stringify({
-        code: Number.isSafeInteger(error?.code) ? error.code : null,
-        killed: typeof error?.killed === 'boolean' ? error.killed : null,
-        signal: error?.signal === 'SIGTERM' || error?.signal === 'SIGKILL' ? error.signal : null,
-      })) } catch { /* Keep the original invocation failure. */ }
-      throw error
+    const outputs: Array<{ count: number; raw: string | null; error: string | null }> = []
+    const elapsed: number[] = []
+    // One process per scale, each on the unmodified production budget: a single
+    // enumeration legitimately reaches the 4096 boundary, so PS_DEFAULT_TIMEOUT_MS
+    // must still bound every launch here exactly as it bounds a real Apps call.
+    // Only the four launches' combined wall time is accounted separately.
+    for (const count of [201, 4096, 4097, 7]) {
+      let stdout: string
+      const started = Date.now()
+      try { stdout = await runPs(script, ['-Root', directory, '-Count', String(count)]) }
+      catch (error: any) {
+        try { t.diagnostic('D825_PRODUCER_PROCESS ' + JSON.stringify({
+          count,
+          code: Number.isSafeInteger(error?.code) ? error.code : null,
+          killed: typeof error?.killed === 'boolean' ? error.killed : null,
+          signal: error?.signal === 'SIGTERM' || error?.signal === 'SIGKILL' ? error.signal : null,
+        })) } catch { /* Keep the original invocation failure. */ }
+        throw error
+      }
+      elapsed.push(Date.now() - started)
+      outputs.push(...JSON.parse(stdout))
     }
-    const outputs = JSON.parse(stdout)
+    t.diagnostic('D825_PRODUCER_ELAPSED ' + JSON.stringify({ elapsed_ms: elapsed, total_ms: elapsed.reduce((total, value) => total + value, 0) }))
     assert.deepEqual(outputs.map((row: { count: number }) => row.count), [201, 4096, 4097, 7])
     for (const result of outputs) {
       if (result.count === 4097) { assert.equal(result.error, 'APP_LIST_LIMIT_EXCEEDED'); assert.equal(result.raw, null); continue }
       assert.equal(result.error, null)
+      assert.ok(result.raw !== null)
       const payload = JSON.parse(result.raw), apps = decodeWindowsActivityApps(payload)
       assert.equal(apps.length, result.count); assert.equal(apps[0].app_name, 'AChat')
       assert.equal(apps.every(item => item.window_state === 'none'), true)

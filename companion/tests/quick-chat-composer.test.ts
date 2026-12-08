@@ -197,3 +197,161 @@ test("an interrupted post stays retryable under the same submission id", async (
   f.composer.receive({ type: "chat.user", thread_id: "t1", client_message_id: "quick-8cff4381-2161-4823-a860-122fd5ba3e2c" })
   assert.equal(f.controls.text.value, "", "the interrupted submission did land, so nothing is left to resend")
 })
+
+test("a queued turn that drains settles the composer as 已发送", async () => {
+  const f = fixture(undefined, ["quick-11111111-2222-4333-8444-555555555555"])
+  f.type("排队这条")
+  await f.composer.submit("enqueue")
+  await settle()
+  const queued = f.requests.find(r => r.path === "/api/chat")
+  assert.equal(queued?.body?.mode, "enqueue")
+  const submissionId = queued?.body?.submission_id
+  assert.ok(submissionId, "the queued send carries its submission id")
+
+  // The server accepted it as a queued turn, not as a delivered message. Online
+  // shape: the enqueue frame carries the submission id in `id`.
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", id: submissionId })
+  assert.equal(f.controls.status.textContent, "已排队")
+  assert.equal(f.controls.text.value, "", "the queued draft is cleared")
+
+  // The user keeps typing the next question while the queue drains.
+  f.type("下一篇草稿")
+
+  // The drain delivers that same submission: one chat.user receipt, same id.
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m1",
+    client_message_id: submissionId, content: "排队这条",
+  })
+  assert.equal(f.controls.status.textContent, "已发送", "a delivered queued turn must stop saying 已排队")
+  assert.equal(f.controls.text.value, "下一篇草稿", "the next draft must survive the late receipt")
+  assert.equal(f.requests.filter(r => r.path === "/api/chat").length, 1, "the receipt must not trigger a resend")
+})
+
+test("a queued delivery never overwrites a newer pending send", async () => {
+  const f = fixture(undefined, [
+    "quick-11111111-2222-4333-8444-555555555555",
+    "quick-66666666-7777-4888-8999-aaaaaaaaaaaa",
+  ])
+  f.type("排队这条")
+  await f.composer.submit("enqueue")
+  await settle()
+  const submissionId = f.requests.find(r => r.path === "/api/chat")?.body?.submission_id
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", id: submissionId })
+
+  // A newer send is already waiting for its own receipt when the queue drains.
+  f.type("新的一条")
+  await f.composer.submit("create")
+  await settle()
+  assert.equal(f.controls.status.textContent, "等待接收…")
+
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m1",
+    client_message_id: submissionId, content: "排队这条",
+  })
+  assert.equal(f.controls.status.textContent, "等待接收…", "the newer send keeps its own status")
+  assert.equal(f.controls.text.value, "新的一条", "the newer draft is untouched")
+})
+
+test("a first queued delivery must not hide the turn still queued behind it", async () => {
+  const f = fixture(undefined, [
+    "quick-11111111-2222-4333-8444-555555555555",
+    "quick-66666666-7777-4888-8999-aaaaaaaaaaaa",
+  ])
+
+  // Two real Shift+Enter presses while the thread is busy.
+  f.type("排队丙一")
+  await f.composer.submit("enqueue")
+  await settle()
+  const first = f.requests.find(r => r.path === "/api/chat")?.body?.submission_id
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", id: first })
+  assert.equal(f.controls.status.textContent, "已排队")
+
+  f.type("排队丙二")
+  await f.composer.submit("enqueue")
+  await settle()
+  const second = f.requests.filter(r => r.path === "/api/chat")[1]?.body?.submission_id
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", id: second })
+  assert.equal(f.controls.status.textContent, "已排队（2 条）", "the second queued turn must be recognisable")
+
+  // The user keeps typing while both are queued.
+  f.type("草稿丙九千四十")
+
+  // Only the first queued turn drains: its chat.user names its own id.
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m1",
+    client_message_id: first, content: "排队丙一",
+  })
+  assert.notEqual(f.controls.status.textContent, "已发送", "a turn is still queued — the status must not claim everything was sent")
+  assert.match(f.controls.status.textContent, /仍有 1 条排队中/)
+  assert.equal(f.controls.text.value, "草稿丙九千四十", "the new draft survives the first delivery")
+  assert.equal(f.requests.filter(r => r.path === "/api/chat").length, 2, "no resend")
+
+  // The second one drains on its own and settles the queue.
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m2",
+    client_message_id: second, content: "排队丙二",
+  })
+  assert.equal(f.controls.status.textContent, "已发送")
+  assert.equal(f.controls.text.value, "草稿丙九千四十", "the new draft survives the last delivery")
+})
+
+test("an error for a queued turn stays visible and the rest of the queue still settles", async () => {
+  const f = fixture(undefined, [
+    "quick-11111111-2222-4333-8444-555555555555",
+    "quick-66666666-7777-4888-8999-aaaaaaaaaaaa",
+  ])
+  f.type("排队戊一")
+  await f.composer.submit("enqueue")
+  await settle()
+  const first = f.requests.find(r => r.path === "/api/chat")?.body?.submission_id
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", id: first })
+  f.type("排队戊二")
+  await f.composer.submit("enqueue")
+  await settle()
+  const second = f.requests.filter(r => r.path === "/api/chat")[1]?.body?.submission_id
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", id: second })
+  f.type("草稿戊九千四十")
+
+  f.composer.receive({
+    type: "chat.error", thread_id: "t1", id: first,
+    client_message_id: first, error: "500 controlled-fail",
+  })
+  assert.equal(f.controls.status.textContent, "500 controlled-fail", "a real error must stay visible")
+  assert.equal(f.controls.text.value, "草稿戊九千四十")
+
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m2",
+    client_message_id: second, content: "排队戊二",
+  })
+  assert.equal(f.controls.status.textContent, "已发送", "the queued turn behind the failure still settles")
+})
+
+test("a fresh batch after a completed one starts clean", async () => {
+  const f = fixture(undefined, [
+    "quick-11111111-2222-4333-8444-555555555555",
+    "quick-66666666-7777-4888-8999-aaaaaaaaaaaa",
+  ])
+  f.type("排队己一")
+  await f.composer.submit("enqueue")
+  await settle()
+  const first = f.requests.find(r => r.path === "/api/chat")?.body?.submission_id
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", id: first })
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m1",
+    client_message_id: first, content: "排队己一",
+  })
+  assert.equal(f.controls.status.textContent, "已发送")
+
+  // The next queued turn is a new batch: no stale delivery count.
+  f.type("排队己二")
+  await f.composer.submit("enqueue")
+  await settle()
+  const second = f.requests.filter(r => r.path === "/api/chat")[1]?.body?.submission_id
+  f.composer.receive({ type: "chat.enqueued", thread_id: "t1", id: second })
+  assert.equal(f.controls.status.textContent, "已排队")
+  f.composer.receive({
+    type: "chat.user", thread_id: "t1", message_id: "m2",
+    client_message_id: second, content: "排队己二",
+  })
+  assert.equal(f.controls.status.textContent, "已发送")
+})
