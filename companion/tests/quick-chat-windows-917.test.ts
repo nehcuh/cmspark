@@ -115,6 +115,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   const browserProcessIds: number[] = []
   let fallback = false
   let completed = false
+  let previousHideFirstRun: number | null | undefined
   let trayOutput = ''
 
   const driver = async (action: 'open' | 'measure' | 'quit' | 'close' | 'screenshot', isolatedProfile = true) => {
@@ -182,8 +183,33 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     await execFileAsync(process.execPath, ['dist/index.js', 'daemon', 'stop'], { cwd: path.resolve('.'), env: env(fallback), timeout: 20_000 }).catch(() => {})
   }
 
+  const systemReg = () => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
+  const edgePolicyKey = 'HKCU\\Software\\Policies\\Microsoft\\Edge'
+  const readHideFirstRun = async (): Promise<number | null> => {
+    try {
+      const { stdout } = await execFileAsync(systemReg(), ['query', edgePolicyKey, '/v', 'HideFirstRunExperience'], { timeout: 15_000, windowsHide: true })
+      const match = stdout.match(/HideFirstRunExperience\s+REG_DWORD\s+0x([0-9a-f]+)/i)
+      assert.ok(match, 'HideFirstRunExperience must be a DWORD when present')
+      return Number.parseInt(match[1], 16)
+    } catch (error: any) {
+      const detail = `${error?.stdout || ''}\n${error?.stderr || ''}\n${error?.message || error}`
+      if (error?.code === 1 && /unable to find the specified registry key or value/i.test(detail)) return null
+      throw error
+    }
+  }
+  const writeHideFirstRun = async (value: number | null) => {
+    const args = value === null
+      ? ['delete', edgePolicyKey, '/v', 'HideFirstRunExperience', '/f']
+      : ['add', edgePolicyKey, '/v', 'HideFirstRunExperience', '/t', 'REG_DWORD', '/d', String(value), '/f']
+    await execFileAsync(systemReg(), args, { timeout: 15_000, windowsHide: true })
+    assert.equal(await readHideFirstRun(), value)
+  }
+
   const prepareSystemBrowser = async () => {
-    const reg = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
+    previousHideFirstRun = await readHideFirstRun()
+    if (previousHideFirstRun !== 1) await writeHideFirstRun(1)
+    assert.equal(await readHideFirstRun(), 1)
+    const reg = systemReg()
     const association = 'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice'
     const { stdout } = await execFileAsync(reg, ['query', association, '/v', 'ProgId'], { timeout: 15_000, windowsHide: true })
     const progId = stdout.match(/ProgId\s+REG_SZ\s+([A-Za-z0-9_.-]+)/)?.[1]
@@ -245,8 +271,22 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       try { process.kill(id, 0); return false }
       catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' }
     }))
+    let policyCleanupError: unknown
+    try {
+      if (previousHideFirstRun !== undefined) {
+        const current = await readHideFirstRun()
+        if (current !== previousHideFirstRun) {
+          await writeHideFirstRun(previousHideFirstRun)
+          console.log('SYSTEM_BROWSER_POLICY_RESTORED_917', JSON.stringify({ from: current, to: previousHideFirstRun }))
+        }
+      }
+    } catch (error) {
+      policyCleanupError = error
+      console.error('SYSTEM_BROWSER_POLICY_CLEANUP_FAILURE', error)
+    }
     if (!completed && fs.existsSync(trayLog)) console.error(fs.readFileSync(trayLog, 'utf8').slice(-8000))
     fs.rmSync(root, { recursive: true, force: true })
+    if (completed && policyCleanupError) throw policyCleanupError
   })
 
   try {
