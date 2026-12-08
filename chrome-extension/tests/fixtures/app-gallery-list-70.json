@@ -2,6 +2,7 @@
   "type": "apps.list",
   "enabled": true,
   "entries": [],
+  "coordinate_modes": {},
   "presets": [
     {
       "token": "win.app.cloudmusic",
@@ -22,9 +23,9 @@
         "referenceEXERelativePath": "notepad++.exe",
         "referenceEXESHA256": "c52c9ed2ec6d0b5b3f243b29f2124f98db56b6ba92bb42a9af2665709464b3cf",
         "expectedCertificateSHA256DER": "5ce5facb7718ea2dec009f2f0974b7b4336cd40ad0fe21e2c7986747ae7ccfef",
-        "observedSubject": "E=don.h@free.fr, CN=\"NOTEPAD++\", O=\"NOTEPAD++\", L=Paris, S=Ile-de-France, C=FR",
+        "observedSubject": "E=don.h@free.fr, CN=\"NOTEPAD++\", O=\"NOTEPAD++\", L=Paris, S=Île-de-France, C=FR",
         "observedSignatureStatus": "Valid",
-        "collectedAtUTC": "2026-10-17T05:44:56.3817978Z",
+        "collectedAtUTC": "2026-12-08T20:55:21.1763135Z",
         "pathEvidence": [
           "https://github.com/notepad-plus-plus/notepad-plus-plus/blob/dd40fe45598791e9aa38f3aeb200e10fb3d6338a/PowerEditor/installer/nsisInclude/globalDef.nsh#L70",
           "https://npp-user-manual.org/docs/config-files/"
@@ -50,7 +51,7 @@
         "expectedCertificateSHA256DER": "c30b441672c82883d92eddac6d24cb57e9960bda4486c7fb5865e74157f35850",
         "observedSubject": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
         "observedSignatureStatus": "Valid",
-        "collectedAtUTC": "2026-10-17T05:45:03.0220112Z",
+        "collectedAtUTC": "2026-12-08T20:55:30.2414136Z",
         "pathEvidence": [
           "https://code.visualstudio.com/docs/setup/windows",
           "https://code.visualstudio.com/docs/setup/portable"

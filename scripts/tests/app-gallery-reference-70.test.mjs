@@ -386,9 +386,9 @@ test('#70 body observation precedes guards and clock but leaves original phase l
  const ps=fs.readFileSync(path.join(root,'scripts/fixtures/app-gallery-reference-70.ps1'),'utf8'),marker="[Console]::Error.WriteLine('GALLERY70_BODY_ENTERED=1')";assert.equal(ps.split(marker).length,2);assert.ok(ps.indexOf(marker)<ps.indexOf("$ErrorActionPreference = 'Stop'"));assert.ok(ps.indexOf(marker)<ps.indexOf('$phaseClock ='));assert.ok(ps.indexOf("'GALLERY70_PHASE=ENTERED:'")>ps.indexOf('$phaseClock ='));
 })
 
-// Cmdlet-free direct Console JSON emission: CPU verifies whole-source inverse
-// equivalence and JSON wire projection; hosted Desktop PS5.1 still verifies
-// real signature sampling and native output.
+// Whole-source inverse anchor: verifies that lines 1–79 and 81–84 restore
+// byte-for-byte to the pre-a3ecd5f2 (0de4976d) SHA-256 while pinning the exact
+// literal emitter lines 80–81. This is a source anchor only, not PowerShell execution.
 test('#70 cmdlet-free direct JSON emission preserves the complete signed sampler inverse', () => {
   const source = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8')
   const oldLine = "  [ordered]@{entry=$EntryName; exeBytes=$written; exeSHA256=$exeHash; signatureStatus=$signature.Status.ToString(); certificateSHA256DER=$certificateHash; subject=$signature.SignerCertificate.Subject; collectedAtUTC=[DateTime]::UtcNow.ToString('o'); psVersion=$PSVersionTable.PSVersion.ToString(); machine='x64'; fileVersion=$fileVersion} | Microsoft.PowerShell.Utility\\ConvertTo-Json -Compress"
@@ -415,77 +415,40 @@ test('#70 cmdlet-free direct JSON emission preserves the complete signed sampler
   }
 })
 
-test('#70 direct JSON format template projects valid strict-wire JSON for pinned subjects and edge escapes', () => {
-  const source = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8')
-  const match = source.match(/\[Console\]::Out\.WriteLine\(\[string\]::Format\(\[System\.Globalization\.CultureInfo\]::InvariantCulture,\s*'([^'\r\n]+)',\s*\[object\[\]\]@\(/m)
-  assert.ok(match, 'direct Console JSON emission template must exist')
-  const template = match[1]
-  // Exact JS projection of the PS $jsonString escaper (ASCII-only RFC 8259).
-  const jsonString = v => {
-    if (v === null || v === undefined) return 'null'
-    const s = String(v)
-    let out = '"'
-    for (let i = 0; i < s.length; i++) {
-      const cp = s.charCodeAt(i)
-      if (cp === 34) out += '\\"'
-      else if (cp === 92) out += '\\\\'
-      else if (cp === 8) out += '\\b'
-      else if (cp === 12) out += '\\f'
-      else if (cp === 10) out += '\\n'
-      else if (cp === 13) out += '\\r'
-      else if (cp === 9) out += '\\t'
-      else if (cp < 32 || cp > 126) out += '\\u' + cp.toString(16).padStart(4, '0')
-      else out += s[i]
-    }
-    return out + '"'
-  }
-  const render = args => template.replace(/\{\{|\}\}|\{([0-8])\}/g, (lit, idx) => idx === undefined ? (lit === '{{' ? '{' : '}') : args[Number(idx)])
-  for (const app of catalog) {
-    const wire = render([
-      jsonString(app.reference.referenceEXERelativePath),
-      '8546288',
-      jsonString(app.reference.referenceEXESHA256),
-      jsonString('Valid'),
-      jsonString(app.reference.expectedCertificateSHA256DER),
-      jsonString(app.reference.observedSubject),
-      jsonString('2026-12-08T20:00:01.3133789Z'),
-      jsonString('5.1.26100.33822'),
-      jsonString(app.reference.release),
-    ])
-    assert.match(wire, /^[\x20-\x7e]+$/, 'emitted JSON must be pure 7-bit ASCII (codepage-safe)')
-    const parsed = parseSample(wire + '\r\n', app)
-    assert.equal(parsed.subject, app.reference.observedSubject)
-    assert.equal(parsed.entry, app.reference.referenceEXERelativePath)
+// Production parseSample drift check against the actual checked-in hosted Windows
+// witness (never a self-roundtrip of catalog strings) plus null-field rejection controls.
+test('#70 actual hosted Windows witness parses via production parseSample and matches catalog without subject drift', () => {
+  const witness = JSON.parse(fs.readFileSync(path.join(root, 'docs/evidence/app-gallery-reference-70/hosted-windows-reference.json'), 'utf8'))
+  assert.equal(witness.samples.length, catalog.length)
+  for (let i = 0; i < catalog.length; i++) {
+    const app = catalog[i]
+    const sample = witness.samples[i]
+    assert.equal(sample.token, app.token)
+    assert.match(sample.nativeStdout, /^[\x0a\x0d\x20-\x7e]+$/, 'hosted nativeStdout must remain pure 7-bit ASCII on the wire')
+    const parsed = parseSample(sample.nativeStdout, app)
+    assert.equal(parsed.subject, sample.subject)
+    assert.equal(parsed.subject, app.reference.observedSubject, `${app.token} catalog subject must match actual hosted witness`)
     assert.equal(parsed.certificateSHA256DER, app.reference.expectedCertificateSHA256DER)
+    assert.equal(parsed.exeSHA256, app.reference.referenceEXESHA256)
+    assert.equal(sample.packageSHA256, app.reference.packageSHA256)
+    assert.equal(parsed.collectedAtUTC, app.reference.collectedAtUTC)
   }
-  // Escapes quotes, backslashes, control characters, and non-ASCII Unicode cleanly.
-  const edgeSubject = 'CN="Test \\ Co"\t\n\r\u0001 中文'
-  const edgeWire = render([
-    jsonString(catalog[0].reference.referenceEXERelativePath),
-    '8546288',
-    jsonString(catalog[0].reference.referenceEXESHA256),
-    jsonString('Valid'),
-    jsonString(catalog[0].reference.expectedCertificateSHA256DER),
-    jsonString(edgeSubject),
-    jsonString('2026-12-08T20:00:01.3133789Z'),
-    jsonString('5.1.26100.33822'),
-    jsonString(catalog[0].reference.release),
-  ])
-  assert.match(edgeWire, /^[\x20-\x7e]+$/)
-  assert.equal(parseSample(edgeWire, catalog[0]).subject, edgeSubject)
-  // Null fileVersion projects to JSON null and is still rejected by parseSample.
-  const nullVerWire = render([
-    jsonString(catalog[0].reference.referenceEXERelativePath),
-    '8546288',
-    jsonString(catalog[0].reference.referenceEXESHA256),
-    jsonString('Valid'),
-    jsonString(catalog[0].reference.expectedCertificateSHA256DER),
-    jsonString(catalog[0].reference.observedSubject),
-    jsonString('2026-12-08T20:00:01.3133789Z'),
-    jsonString('5.1.26100.33822'),
-    jsonString(null),
-  ])
-  assert.throws(() => parseSample(nullVerWire, catalog[0]), /SAMPLE_WIRE/)
+  // Notepad++ true X.509 ST=Île-de-France must stay escaped as \u00ce on the wire
+  // and never regress to CP437-corrupted ASCII S=Ile-de-France.
+  const nppSample = witness.samples[0]
+  assert.ok(nppSample.nativeStdout.includes('S=\\u00cele-de-France'), 'wire JSON must escape non-ASCII Î as \\u00ce')
+  const nppParsed = parseSample(nppSample.nativeStdout, catalog[0])
+  assert.ok(nppParsed.subject.includes('S=Île-de-France'))
+  assert.equal(nppParsed.subject.includes('S=Ile-de-France'), false)
+  // Drift negative control: CP437-transliterated nativeStdout would diverge from catalog.
+  const cp437Corrupted = nppSample.nativeStdout.replace('S=\\u00cele-de-France', 'S=Ile-de-France')
+  assert.notEqual(parseSample(cp437Corrupted, catalog[0]).subject, catalog[0].reference.observedSubject)
+  // Null certificate/metadata field rejection controls through production parseSample.
+  const baseObj = JSON.parse(nppSample.nativeStdout)
+  for (const field of ['subject', 'fileVersion', 'certificateSHA256DER', 'signatureStatus']) {
+    const mutated = JSON.stringify({ ...baseObj, [field]: null })
+    assert.throws(() => parseSample(mutated, catalog[0]), /SAMPLE_WIRE/, `null ${field} must be rejected by parseSample`)
+  }
 })
 
 // Exercise the finite-stage contract through the existing CI test entry.
