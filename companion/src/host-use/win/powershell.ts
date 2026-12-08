@@ -11,11 +11,8 @@
 
 import * as path from "path"
 import * as fs from "fs"
-import { promisify } from "util"
-import { execFile } from "child_process"
+import { execFile, type ExecFileException } from "child_process"
 import { WinAppNotAvailable } from "../types"
-
-const execFileAsync = promisify(execFile)
 
 export const PS_DEFAULT_TIMEOUT_MS = 15000
 export const PS_HELLO_TIMEOUT_MS = 60000 // 60s for user to interact with Hello dialog (darwin parity)
@@ -133,33 +130,84 @@ export function resolveComputerUiaNoFocusDll(): string {
  * exit 0; rejects with the execFile error (carries .code exit code and
  * .stderr) otherwise.
  */
+/**
+ * `execFile`'s timeout kills the child and then waits for `close`. A Windows
+ * PowerShell stuck in `GetWindowText` can ignore that kill, so the promise
+ * never settles and the tool result is never posted. This timer rejects at
+ * `timeoutMs` even when `close` does not arrive. The limit itself is unchanged.
+ */
+export function runBoundedFile(file: string, args: string[], opts: {
+  timeoutMs?: number
+  env?: NodeJS.ProcessEnv
+  maxBuffer?: number
+  windowsHide?: boolean
+}): Promise<string> {
+  const timeoutMs = opts.timeoutMs ?? PS_DEFAULT_TIMEOUT_MS
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn()
+    }
+    const child = execFile(file, args, {
+      encoding: "utf-8",
+      env: opts.env,
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+      maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
+      windowsHide: opts.windowsHide !== false,
+    }, (err: ExecFileException | null, stdout, stderr) => {
+      finish(() => {
+        if (err) {
+          const error = err as ExecFileException & { stdout?: string; stderr?: string }
+          error.stdout = stdout
+          error.stderr = stderr
+          reject(error)
+        } else resolve(String(stdout))
+      })
+    })
+    const timer = setTimeout(() => {
+      finish(() => {
+        try { child.kill("SIGKILL") } catch { /* already gone */ }
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+        const error = new Error("powershell timed out") as NodeJS.ErrnoException & { killed?: boolean; stdout?: string; stderr?: string }
+        error.code = "ETIMEDOUT"
+        error.killed = true
+        error.stdout = ""
+        error.stderr = ""
+        reject(error)
+      })
+    }, timeoutMs)
+    timer.unref?.()
+  })
+}
+
 export const runPs: PsRunner = async (script, args, opts) => {
   // PS7 -> Node -> Windows PowerShell inherits PS7 module search paths. Let
   // Windows PowerShell rebuild its own defaults; never mutate the parent env.
   const env = { ...process.env }
   for (const key of Object.keys(env)) if (key.toUpperCase() === "PSMODULEPATH") delete env[key]
-  const result = await execFileAsync(
-    resolvePowerShellExe(),
-    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, ...args],
-    {
-      encoding: "utf-8",
-      env,
-      timeout: opts?.timeoutMs ?? PS_DEFAULT_TIMEOUT_MS,
-      // Y6 (WP3): execFile's default maxBuffer is 1MB — a dense full-window
-      // OCR JSON (4K, CJK per-char words) can exceed it, and truncation
-      // surfaces as a misleading JSON.parse crash. 16MB is bounded headroom;
-      // a runaway script still dies at the timeout with a bounded buffer.
-      maxBuffer: 16 * 1024 * 1024,
-      // W8-windows: suppress the PowerShell console window on every ps1 call.
-      // Without this, each spawn briefly shows a console window that:
-      //   (a) is visible to the user (bad UX), and
-      //   (b) steals the foreground — the post-injection foregroundHwnd()
-      //       check then sees a PowerShell HWND instead of the target app,
-      //       triggering a false-positive "foreground hijacked" task pause.
-      windowsHide: true,
-    },
-  )
-  return String(result.stdout)
+  return runBoundedFile(resolvePowerShellExe(), [
+    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, ...args,
+  ], {
+    timeoutMs: opts?.timeoutMs ?? PS_DEFAULT_TIMEOUT_MS,
+    env,
+    // Y6 (WP3): execFile's default maxBuffer is 1MB — a dense full-window
+    // OCR JSON (4K, CJK per-char words) can exceed it, and truncation
+    // surfaces as a misleading JSON.parse crash. 16MB is bounded headroom;
+    // a runaway script still dies at the timeout with a bounded buffer.
+    maxBuffer: 16 * 1024 * 1024,
+    // W8-windows: suppress the PowerShell console window on every ps1 call.
+    // Without this, each spawn briefly shows a console window that:
+    //   (a) is visible to the user (bad UX), and
+    //   (b) steals the foreground — the post-injection foregroundHwnd()
+    //       check then sees a PowerShell HWND instead of the target app,
+    //       triggering a false-positive "foreground hijacked" task pause.
+    windowsHide: true,
+  })
 }
 
 /**
