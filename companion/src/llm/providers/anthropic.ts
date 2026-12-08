@@ -5,7 +5,7 @@
 
 import type { LlmConfig } from "../../config"
 import { logger } from "../../logger"
-import { isCompatibilityGateway, reasoningSupport, reasoningParams } from "../reasoning-effort"
+import { isCompatibilityGateway, reasoningSupport, reasoningParams, supportsTemperature } from "../reasoning-effort"
 import { providerModelLimits } from "../output-budget"
 import { throwIfLlmEndpointBlocked } from "../../security"
 import type {
@@ -85,7 +85,7 @@ export class AnthropicProvider implements LlmProvider {
           : this.config.context_window,
       messages: params.messages,
       tools: params.tools,
-      temperature: support === "anthropic-47" || support === "anthropic-46" ? undefined : temperature,
+      temperature: supportsTemperature("anthropic", this.config.base_url, model) ? temperature : undefined,
       stream: true,
       maxTokens: streamMax,
       maxTokenCeiling: providerModelLimits(this.config, model, params.reasoning_effort ?? this.config.reasoning_effort)?.output,
@@ -123,7 +123,12 @@ export class AnthropicProvider implements LlmProvider {
   async complete(params: CompleteParams): Promise<CompleteResult> {
     await throwIfLlmEndpointBlocked(this.config.base_url)
     const model = params.model ?? this.config.model_name
-    const temperature = params.temperature ?? this.config.temperature
+    const temperature = params.omitDefaultTemperature
+      ? params.temperature
+      : (params.temperature ?? this.config.temperature)
+    const effort = params.omitDefaultReasoning
+      ? params.reasoning_effort
+      : (params.reasoning_effort ?? this.config.reasoning_effort)
     const url = resolveAnthropicMessagesUrl(this.config.base_url)
     const headers = this.buildHeaders()
     this.logRequestMeta(url, headers)
@@ -141,13 +146,15 @@ export class AnthropicProvider implements LlmProvider {
       model,
       contextWindow: Math.max(this.config.context_window, recapMax * 2),
       messages: params.messages,
-      temperature: support === "anthropic-47" || support === "anthropic-46" ? undefined : temperature,
+      temperature: temperature !== undefined && supportsTemperature("anthropic", this.config.base_url, model) ? temperature : undefined,
       stream: false,
       maxTokens: completeMax,
-      maxTokenCeiling: providerModelLimits(this.config, model, params.reasoning_effort ?? this.config.reasoning_effort)?.output,
+      maxTokenCeiling: providerModelLimits(this.config, model, effort)?.output,
     })
 
-    Object.assign(body, reasoningParams(support, params.reasoning_effort ?? this.config.reasoning_effort, "anthropic"))
+    if (effort !== undefined) {
+      Object.assign(body, reasoningParams(support, effort, "anthropic"))
+    }
 
     params.beforeSend?.()
     const response = await fetch(url, {

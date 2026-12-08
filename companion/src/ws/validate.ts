@@ -1666,7 +1666,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     "model.center.get": () => ({ valid: true }),
     "model.center.save": (m) => typeof m.config_revision === "string" && m.config_revision.length > 0 && m.config_revision.length <= 128 && isModelCenterAction(m.action)
       ? { valid: true } : { valid: false, error: "Invalid model center save" },
-    "model.translation.models": (m) => typeof m.base_url === "string" && m.base_url.length > 0 && m.base_url.length <= 2048
+    "model.translation.models": (m) => typeof m.base_url === "string" && m.base_url.length > 0 && m.base_url.length <= 2048 &&
+      (m.model_name === undefined || (typeof m.model_name === "string" && m.model_name.length <= 256))
       ? { valid: true } : { valid: false, error: "Invalid local translation model query" },
     "config.test": () => ({ valid: true }),
     "config.testVision": () => ({ valid: true }),

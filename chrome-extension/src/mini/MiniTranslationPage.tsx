@@ -36,6 +36,7 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<TranslationResult>()
   const [runError, setRunError] = useState('')
+  const [runErrorCode, setRunErrorCode] = useState('')
   const [notice, setNotice] = useState('')
   const runRef = useRef<AbortController>()
   const claimRef = useRef<AbortController>()
@@ -50,6 +51,7 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
     setBusy(false)
     setResult(undefined)
     setRunError('')
+    setRunErrorCode('')
     setNotice('')
   }
 
@@ -145,13 +147,17 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
     setBusy(true)
     setResult(undefined)
     setRunError('')
+    setRunErrorCode('')
     setNotice('')
     try {
       const reply = await requestMini('translation_run', { mode, source_language: from, language: to, expected_target: receiver.id,
         ...(mode === 'text' ? { text: draft } : { image_base64: image }) }, control.signal)
       if (control.signal.aborted) return
       if (reply.target) setReceiver(reply.target)
-      if (!reply.ok || !reply.translation) throw new Error(reply.error || '未收到完整译文，请重试')
+      if (!reply.ok || !reply.translation) {
+        setRunErrorCode(reply.error_code || '')
+        throw new Error(reply.error || '未收到完整译文，请重试')
+      }
       setResult(reply.translation)
     } catch (err) { if (!control.signal.aborted) setRunError(explain(err)) }
     finally {
@@ -223,7 +229,7 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
       {draft.length > 16000 && <p role="alert">原文超过 16,000 个字符，请分段翻译或缩小选区。</p>}
     </>}
     {receiver && !receiver.unavailable
-      ? (mode !== 'layout' || !claimError) && <p className="mini-model">{mode === 'layout' ? '将把当前选区图片发送到' : '仅将上方文字发送到'} {receiver.label}</p>
+      ? (mode !== 'layout' || !claimError) && <p className="mini-model">{mode === 'layout' ? '将把当前选区图片发送到' : '仅将上方文字发送到'} {receiver.label}{mode === 'layout' && typeof receiver.timeout_ms === 'number' && receiver.timeout_ms > 0 ? `（超时 ${Math.max(1, Math.round(receiver.timeout_ms / 1000))} 秒）` : ''}</p>
       : !receiver && !receiverError && <p className="mini-model" role="status">正在读取接收模型…</p>}
     {(receiver?.unavailable || receiverError) && <p role="alert">{receiver?.unavailable || receiverError} <button type="button"
       onClick={() => { invalidate(); setReceiverRetry(value => value + 1) }}>重新读取接收方</button></p>}
@@ -231,7 +237,11 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
       <button type="button" className="mini-primary" disabled={!canSubmit} onClick={() => void submit()}>翻译为{labels[to]}</button>
       {busy && <button type="button" onClick={() => { invalidate(); setNotice('已停止翻译。') }}>停止翻译</button>}
     </div>
-    {busy && <p role="status">正在翻译…</p>}{runError && <p role="alert">{runError}</p>}
+    {busy && <p role="status">正在翻译…</p>}
+    {runError && <p role="alert">
+      {runError}
+      {runErrorCode === 'timeout' && canSubmit && <> <button type="button" onClick={() => void submit()}>重试翻译</button></>}
+    </p>}
     {notice && <p role="status">{notice}</p>}
     {result && result.status !== 'translated' && <MiniTranslationNotice translation={result} sourceLabel={from === 'auto' ? '原文' : labels[from]} layout={mode === 'layout'} />}
     {result?.status === 'translated' && <MiniTranslationResult translation={result} layout={mode === 'layout'} />}

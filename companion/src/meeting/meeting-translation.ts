@@ -3,7 +3,7 @@ import { getConfigSnapshot, type LlmConfig } from "../config"
 import { llmExtract, llmExtractWithMeta } from "../llm/llm-extract"
 import { TRANSLATION_SOURCES, TRANSLATION_TARGETS } from "../mini/translation-contract"
 import { parseTranslation, translationPrompt } from "../mini/translation-output"
-import { displayModelEndpoint, resolveTranslationTextModel } from "../model-center"
+import { displayModelEndpoint, probeLoopbackModelCapability, resolveTranslationTextModel } from "../model-center"
 import { assertLlmEndpointUrlAllowed } from "../security"
 import { isSafeMeetingId } from "./meeting-paths"
 import { loadMeeting, readMeetingTranslations, writeMeetingTranslations, type SavedTranslation } from "./meeting-store"
@@ -33,18 +33,34 @@ export function validTranslationRequest(m: any): boolean {
     : only(...scope, "token"))
 }
 
+import type { ReasoningEffort } from "../llm/reasoning-effort"
+import type { StoredReasoningWireKind } from "../model-profiles"
+
 export type TranslationReceiver = {
   llm: LlmConfig
   profileId: string | null
   profileName: string | null
   revision: string
+  sourceMode?: "inherit" | "profile" | "local" | "custom"
+  temperatureOverride?: number | "model_default"
+  reasoningEffortOverride?: ReasoningEffort | "model_default"
+  reasoningWire?: StoredReasoningWireKind
 }
 
 export function configuredTranslationReceiver(): TranslationReceiver | null {
   const snapshot = getConfigSnapshot()
   const resolved = resolveTranslationTextModel(snapshot)
   if (!resolved || assertLlmEndpointUrlAllowed(resolved.llm.base_url)) return null
-  return { llm: resolved.llm, profileId: resolved.profileId, profileName: resolved.profileName, revision: snapshot.revision }
+  return {
+    llm: resolved.llm,
+    profileId: resolved.profileId,
+    profileName: resolved.profileName,
+    revision: snapshot.revision,
+    sourceMode: resolved.sourceMode,
+    temperatureOverride: resolved.temperatureOverride,
+    reasoningEffortOverride: resolved.reasoningEffortOverride,
+    reasoningWire: resolved.reasoningWire,
+  }
 }
 
 function segments(meetingId: string, dataDir?: string) {
@@ -62,7 +78,13 @@ function segments(meetingId: string, dataDir?: string) {
 
 type Permit = { peer: string; scope: string; expires: number; busy?: AbortController }
 
-export function createTranslationService(receiver = configuredTranslationReceiver, extract = llmExtract, dataDir?: string, structured = llmExtractWithMeta) {
+export function createTranslationService(
+  receiver = configuredTranslationReceiver,
+  extract = llmExtract,
+  dataDir?: string,
+  structured = llmExtractWithMeta,
+  probeLocal = probeLoopbackModelCapability,
+) {
   const permits = new Map<string, Permit>()
   function revoke(token: string) {
     permits.get(token)?.busy?.abort()
@@ -120,11 +142,39 @@ export function createTranslationService(receiver = configuredTranslationReceive
         beforeSend?.()
         if (receiver()?.revision !== target.revision) throw changed
       }
+      let explicitTemperature = target.temperatureOverride
+      let explicitReasoningEffort = target.reasoningEffortOverride
+      let reasoningWireOverride = target.reasoningWire && target.reasoningWire !== "catalog" ? target.reasoningWire : undefined
+      // Re-verify explicit local tuning parameters against live server capabilities so stale/legacy
+      // disk entries or swapped local models never send unsupported temperature or reasoning fields.
+      if (
+        target.sourceMode === "local" &&
+        (typeof explicitTemperature === "number" || (explicitReasoningEffort !== undefined && explicitReasoningEffort !== "model_default"))
+      ) {
+        const cap = await probeLocal(target.llm.base_url, target.llm.model_name)
+        if (!cap.temperature_supported) explicitTemperature = "model_default"
+        if (explicitReasoningEffort !== undefined && explicitReasoningEffort !== "model_default") {
+          if (cap.reasoning_levels.includes(explicitReasoningEffort) && cap.reasoning_wire !== "none") {
+            reasoningWireOverride = cap.reasoning_wire === "catalog" ? undefined : cap.reasoning_wire
+          } else {
+            explicitReasoningEffort = "model_default"
+            reasoningWireOverride = undefined
+          }
+        }
+      }
       try {
         if (m.source_language !== undefined) {
           check()
-          const result = await structured({ systemPrompt: translationPrompt("text", m.source_language, m.language),
-            userContent: source, config: { ...target.llm, rejectRedirects: true }, beforeSend: check, signal: controller.signal })
+          const result = await structured({
+            systemPrompt: translationPrompt("text", m.source_language, m.language),
+            userContent: source,
+            config: { ...target.llm, rejectRedirects: true },
+            explicitTemperature,
+            explicitReasoningEffort,
+            reasoningWireOverride,
+            beforeSend: check,
+            signal: controller.signal,
+          })
           check()
           if (!["stop", "end_turn"].includes(result.finish_reason ?? "")) return error("output_invalid", "译文未完整返回，请缩短文字后重试")
           const translation = parseTranslation(result.content, "text", m.source_language, m.language, source)
@@ -132,7 +182,13 @@ export function createTranslationService(receiver = configuredTranslationReceive
         }
         const text = (await extract({
           systemPrompt: `Translate the supplied text into ${m.language}. Preserve its meaning and formatting. Return only the translation.`,
-          userContent: source, config: { ...target.llm, rejectRedirects: true }, signal: controller.signal, beforeSend: check,
+          userContent: source,
+          config: { ...target.llm, rejectRedirects: true },
+          explicitTemperature,
+          explicitReasoningEffort,
+          reasoningWireOverride,
+          signal: controller.signal,
+          beforeSend: check,
         })).trim()
         check()
         if (!text || text.length > 64_000) return error("output_invalid", "模型未返回有效译文，请重试")

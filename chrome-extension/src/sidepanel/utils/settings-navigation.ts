@@ -17,7 +17,7 @@ export const SETTINGS_DESTINATIONS = {
   "model-meeting-transcribe": { category: "models", section: "model", title: "会议转写", description: "本机转写与导入音频的外部转写服务" },
   "model-meeting-visual": { category: "models", section: "model", title: "会议画面理解", description: "选择识别会议截图的模型服务" },
   "model-meeting-minutes": { category: "models", section: "model", title: "会议纪要", description: "继承对话模型或指定文本模型" },
-  "model-translation": { category: "models", section: "model", title: "翻译", description: "复用已有配置、本机模型，或单独配置翻译模型" },
+  "model-translation": { category: "models", section: "model", title: "翻译", description: "跟随主对话或单独配置翻译模型、保留版式接收方与截图翻译超时" },
   "model-activity": { category: "models", section: "model", title: "活动提取", description: "活动记录的 OCR、视觉与本机模型" },
   "model-local": { category: "models", section: "experimental", title: "本机模型", description: "本地视觉定位的下载、许可与启用" },
   "model-background": { category: "models", section: "model", title: "后台任务", description: "对话压缩、会话要点与标签提取" },

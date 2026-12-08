@@ -5,6 +5,9 @@ self.claimError = ''
 self.unavailable = { text: false, layout: false }
 self.ocrMode = 'ok'
 self.targetVersion = 1
+self.layoutLabel = ''
+self.layoutTimeoutMs = 0
+self.layoutTimeoutOnce = false
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1XsAAAAASUVORK5CYII='
 const source = [{ type: 'table', rows: [['注意', 'Payment failed'], ['请重试', 'A-1042']] }]
 const translated = [{ type: 'table', rows: [['注意', '支付失败'], ['请重试', 'A-1042']] }]
@@ -16,7 +19,12 @@ function currentTarget(mode) {
       : { id: '', label: '文本模型未配置', unavailable: '请在模型与服务中配置翻译模型。' }
   }
   const suffix = self.targetVersion > 1 ? ':' + self.targetVersion : ''
-  return { id: mode + suffix, label: 'Fixture ' + mode + suffix }
+  const base = {
+    id: mode + suffix,
+    label: (mode === 'layout' && self.layoutLabel ? self.layoutLabel : 'Fixture ' + mode) + suffix,
+  }
+  if (mode === 'layout' && self.layoutTimeoutMs > 0) base.timeout_ms = self.layoutTimeoutMs
+  return base
 }
 
 function answer(frame) {
@@ -36,6 +44,16 @@ function answer(frame) {
         return { ok: false, target, error: '接收模型或配置已变化，请核对后再次提交。' }
       }
       const layout = frame.mode === 'layout'
+      if (layout && self.layoutTimeoutOnce) {
+        self.layoutTimeoutOnce = false
+        const secs = Math.max(1, Math.round((self.layoutTimeoutMs || 30000) / 1000))
+        return {
+          ok: false,
+          error_code: 'timeout',
+          timeout_ms: self.layoutTimeoutMs || 30000,
+          error: `截图翻译在 ${secs} 秒时限内未完成。可重试或缩小选区，或在「模型与服务 → 翻译」调整「截图翻译超时」。`,
+        }
+      }
       const uncertain = layout && self.uncertain
       return { ok: true, translation: {
         status: uncertain ? 'no_match' : 'translated', detected: 'English',

@@ -1,6 +1,6 @@
 // Vision pipeline — local vision model integration for screenshot/image analysis
 
-import { createProvider } from "./provider"
+import { createProvider, type CompleteParams } from "./provider"
 import type { LlmConfig, VisionConfig } from "../config"
 import { resolveVisionLlmConfig } from "./vision-config"
 export { normalizeVisionBaseUrl, resolveVisionLlmConfig } from "./vision-config"
@@ -8,7 +8,7 @@ import * as crypto from "crypto"
 import { logger } from "../logger"
 import { sniffRasterImage } from "./image-sniff"
 import { shouldBlockVisionRequest } from "./vision-reuse-inherit"
-import { reasoningSupport, reasoningWireEffort } from "./reasoning-effort"
+import { reasoningSupport, reasoningWireEffort, type ReasoningEffort } from "./reasoning-effort"
 import { formatProbeHttpError } from "./connection-test"
 
 const DEFAULT_VISION_PROMPT =
@@ -49,6 +49,12 @@ interface VisionAnalysisOptions {
   requireComplete?: boolean
   disableReasoning?: boolean
   temperature?: number
+  /** When true, omit temperature on wire when `temperature` is undefined instead of using 0.3. */
+  omitDefaultTemperature?: boolean
+  /** Explicit reasoning effort ("model_default" omits reasoning params on wire). */
+  reasoningEffort?: ReasoningEffort | "model_default"
+  /** Verified wire parameter encoding for local/custom reasoning effort. */
+  reasoningWireOverride?: CompleteParams["reasoningWireOverride"]
   /** Bind the user's click to one transport snapshot through both asynchronous endpoint checks. */
   consent?: { main: LlmConfig; current(): boolean }
 }
@@ -154,7 +160,7 @@ export async function analyzeImage(
   const providerConfig = resolveVisionLlmConfig(config, options?.consent?.main)
   providerConfig.temperature = options?.temperature ?? providerConfig.temperature
   const key = hashBase64(JSON.stringify([providerConfig, customPrompt || config.prompt || DEFAULT_VISION_PROMPT, config.max_tokens,
-    options?.requireComplete, options?.disableReasoning, !!options?.consent, image.base64]))
+    options?.requireComplete, options?.disableReasoning, options?.omitDefaultTemperature, options?.reasoningEffort, options?.reasoningWireOverride, !!options?.consent, image.base64]))
 
   // Check cache
   const cached = config.cache_ttl_seconds > 0 ? getCached(key, config.cache_ttl_seconds) : null
@@ -229,7 +235,11 @@ async function doAnalyze(
     timeout = AbortSignal.timeout(config.timeout_ms)
     const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
     const support = reasoningSupport(providerConfig.protocol, providerConfig.base_url, config.model_name)
+    const explicitReasoning = options?.reasoningEffort !== undefined
     const disableReasoning = options?.disableReasoning || reasoningWireEffort(support, "none") === "none"
+    const reasoningEffort = explicitReasoning
+      ? (options.reasoningEffort === "model_default" ? undefined : options.reasoningEffort)
+      : (disableReasoning ? "none" : undefined)
     const response = await createProvider(providerConfig).complete({
       model: config.model_name,
       messages: [{ role: "user", content: [
@@ -237,8 +247,12 @@ async function doAnalyze(
         { type: "text", text: prompt },
       ] }],
       max_tokens: config.max_tokens,
-      reasoning_effort: disableReasoning ? "none" : undefined,
-      temperature: providerConfig.temperature,
+      reasoning_effort: reasoningEffort,
+      omitDefaultReasoning: explicitReasoning,
+      reasoningWireOverride: options?.reasoningWireOverride,
+      temperature: options?.omitDefaultTemperature ? options.temperature : providerConfig.temperature,
+      omitDefaultTemperature: options?.omitDefaultTemperature,
+      timeoutMs: config.timeout_ms,
       signal: requestSignal,
       rejectRedirects: !!options?.consent,
       beforeSend: () => {

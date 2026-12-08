@@ -63,12 +63,18 @@ export function SettingsModelUses({ active, onOpen }: { active: boolean; onOpen:
     : "独立纪要模型未就绪"
   const translation = currentBindings?.translation
   const translationProfile = translation?.mode === "profile" ? currentBindings?.profiles.find(profile => profile.id === translation.profile_id) : undefined
+  const translationMain = currentBindings?.main_model
+    ? (currentBindings.main_model.has_key
+        ? [currentBindings.main_model.profile_name, currentBindings.main_model.model_name, modelEndpointLabel(currentBindings.main_model.base_url)].filter(Boolean).join(" · ")
+        : "主对话模型未就绪")
+    : main
   const translationCurrent = !currentBindings ? "等待配置状态"
-    : !translation || translation.mode === "inherit" ? `复用当前文本模型 · ${minutes}`
+    : !translation || translation.mode === "inherit"
+      ? (translation?.legacy_inherit_minutes ? `沿用旧设置（会议纪要）· ${minutes}` : `跟随主对话模型 · ${translationMain}`)
     : translation.mode === "profile" ? (translationProfile?.has_key ? [translationProfile.name, translationProfile.model_name, modelEndpointLabel(translationProfile.base_url)].filter(Boolean).join(" · ") : "所选翻译配置未就绪")
-    : translation.mode === "local" ? ["本地模型", translation.local?.model_name, modelEndpointLabel(translation.local?.base_url)].filter(Boolean).join(" · ")
-    : translation.custom?.has_key ? ["其他模型", translation.custom.model_name, modelEndpointLabel(translation.custom.base_url)].filter(Boolean).join(" · ")
-    : "其他翻译模型未就绪"
+    : translation.mode === "local" ? ["本地模型", translation.local?.model_name, modelEndpointLabel(translation.local?.base_url), translation.layout_receiver === "local" ? "保留版式用本地" : undefined].filter(Boolean).join(" · ")
+    : translation.custom?.has_key ? ["远程模型", translation.custom.model_name, modelEndpointLabel(translation.custom.base_url)].filter(Boolean).join(" · ")
+    : "远程翻译模型未就绪"
   const visualId = currentBindings?.meeting_visual_profile_id
   const visual = visualId === "configured_vision" ? currentBindings?.configured_vision : currentBindings?.profiles.find(profile => profile.id === visualId)
   const meetingEngine = connected && meetingAsr?.mode === "external"
@@ -83,7 +89,7 @@ export function SettingsModelUses({ active, onOpen }: { active: boolean; onOpen:
     { id: "model-meeting-transcribe", title: "会议转写", current: meetingEngine, description: "会议麦克风和导入录音共用此设置。提交前核对本次音频和接收方。" },
     { id: "model-meeting-visual", title: "会议画面理解", current: !currentBindings ? "等待配置状态" : visual?.model_name ?? (visualId ? "所选服务未就绪" : "已关闭"), description: "确认后，向所选模型发送截图和相邻转写。" },
     { id: "model-meeting-minutes", title: "会议纪要", current: minutes, description: "长会议适合能稳定处理长文本并按模板输出的模型。确认后发送逐字稿、模板和所选参考笔记。" },
-    { id: "model-translation", title: "翻译", current: translationCurrent, description: "文字翻译可复用当前文本模型、选用已保存配置、本机模型，或单独配置其他模型。截图保留版式仍使用看图模型。" },
+    { id: "model-translation", title: "翻译", current: translationCurrent, description: "可跟随主对话模型或单独设置本地/远程/已保存模型，配置温度、思考强度、截图「保留版式」接收方与截图翻译超时。" },
     { id: "model-activity", title: "活动提取", current: activityTarget ?? "打开活动记录核对目标", description: "取决于活动设置，可使用本机 OCR、文本模型或视觉模型。" },
     { id: "model-local", title: "本机模型", current: local ? `Qwen3-VL ${local.variant}` : "等待本机状态", description: "管理工作中心本机图像处理所用的模型和运行环境。" },
     { id: "model-background", title: "后台任务", current: `继承对话模型 · ${main}`, description: "摘要与标签适合低延迟、结构化输出稳定的模型，处理相应会话文本。" },
