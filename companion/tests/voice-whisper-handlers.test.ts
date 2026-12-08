@@ -124,11 +124,12 @@ test("validateWsMessage: invalid modelId rejected", () => {
   )
 })
 
-test("binary download validation permits only optional CUDA or Vulkan", () => {
+test("binary download validation permits CUDA, Vulkan, and the unpublished Metal candidate", () => {
   const msg = { type: "voice.binary.download", source: "settings" }
   assert.equal(validateWsMessage(msg).valid, true)
   assert.equal(validateWsMessage({ ...msg, backend: "cuda" }).valid, true)
   assert.equal(validateWsMessage({ ...msg, backend: "vulkan" }).valid, true)
+  assert.equal(validateWsMessage({ ...msg, backend: "metal" }).valid, true)
   for (const backend of ["cpu", "DML", null, { arch: "win-x64-cuda" }]) {
     assert.equal(validateWsMessage({ ...msg, backend }).valid, false)
   }
@@ -150,6 +151,16 @@ test("binary cancel belt rejects an invalid backend", async () => {
     { type: "voice.binary.cancel", source: "settings", backend: "win-x64-cuda" }, EXT_CTX,
   )
   assert.equal(result.code, "INVALID_BACKEND")
+})
+
+test("Metal download is refused before any installer runs", async () => {
+  const result = await handleVoiceModelMessageRaw(
+    { type: "voice.binary.download", source: "settings", backend: "metal" },
+    EXT_CTX,
+    { downloadBinaryImpl: async () => { assert.fail("unpublished Metal candidate reached the installer") } },
+  )
+  assert.equal(result.code, "CANDIDATE_UNPUBLISHED")
+  assert.match(result.error, /尚未随公开包发布/)
 })
 
 test("binary download belt rejects invalid backends and GPU requests on unsupported platforms", async () => {
@@ -248,6 +259,13 @@ test("get_state: shape includes models/binary/budget/whisperRoot", async () => {
   assert.equal(typeof r.diskUsedMB, "number")
   assert.equal(typeof r.whisperRoot, "string")
   assert.ok(r.whisperRoot.includes("whisper") || r.whisperRoot.length > 0)
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    assert.deepEqual(r.metalCandidate, {
+      candidate: true, published: false, selected: false, reason: "unpublished",
+    })
+  } else {
+    assert.equal(r.metalCandidate, undefined)
+  }
 })
 
 // --- set_engine gates ---------------------------------------------------------

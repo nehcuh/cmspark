@@ -10,6 +10,7 @@ import { useEffect, useRef } from "react"
 import { normalizeChatDictationLanguage } from "../voice/detect"
 import {
   boundedVoiceLabel,
+  parseMetalCandidate,
   parseVoiceBinaryBackend,
   parseVoiceBinaryProgress,
   parseWhisperAcceleration,
@@ -1613,6 +1614,7 @@ export function useWebSocket() {
           const localModelId = typeof msg.localModelId === "string" ? msg.localModelId : "medium"
           const hw = msg.hardware as { cpu?: unknown; logicalCores?: unknown; memoryGB?: unknown } | undefined
           const acceleration = parseWhisperAcceleration(msg.acceleration)
+          const metalCandidate = parseMetalCandidate(msg.metalCandidate)
           const modelState = {
             sttEngine: sttEngine as "browser" | "local" | "system" | "external",
             localModelId,
@@ -1621,6 +1623,7 @@ export function useWebSocket() {
             ...(hw && typeof hw.cpu === "string" && typeof hw.logicalCores === "number" && typeof hw.memoryGB === "number"
               ? { hardware: { cpu: hw.cpu, logicalCores: hw.logicalCores, memoryGB: hw.memoryGB } } : {}),
             ...(acceleration ? { acceleration } : {}),
+            ...(metalCandidate ? { metalCandidate } : {}),
             models,
             binary: {
               status: typeof binaryObj.status === "string" ? binaryObj.status : "not_found",

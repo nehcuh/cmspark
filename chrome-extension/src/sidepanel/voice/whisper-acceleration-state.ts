@@ -1,5 +1,6 @@
 import type {
   VoiceBinaryProgress,
+  VoiceMetalCandidate,
   VoiceWhisperAcceleration,
   VoiceWhisperAdapter,
   VoiceWhisperAvailabilityReason,
@@ -95,6 +96,13 @@ export function parseWhisperExecution(value: unknown): VoiceWhisperExecution | u
   }
   const fallbackReason = member(FALLBACK_REASONS, execution.fallbackReason)
   return { backend, ms, at, ...(fallbackReason ? { fallbackReason } : {}) }
+}
+
+export function parseMetalCandidate(value: unknown): VoiceMetalCandidate | undefined {
+  const row = record(value)
+  if (!row || row.candidate !== true || row.published !== false || row.selected !== false) return undefined
+  if (row.reason !== "unpublished") return undefined
+  return { candidate: true, published: false, selected: false, reason: "unpublished" }
 }
 
 export function parseWhisperAcceleration(value: unknown): VoiceWhisperAcceleration | undefined {

@@ -7,6 +7,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -20,7 +22,11 @@ import {
 } from "../src/voice/stt-session-service"
 import { voiceSttTmpRoot } from "../src/voice/stt-tmp"
 import type { WhisperManifest } from "../src/voice/whisper-manifest"
+import { MAC_METAL_CANDIDATE_PUBLISHED } from "../src/voice/whisper-acceleration"
 import { WhisperRunnerError } from "../src/voice/whisper-runner"
+
+const CPU_COMPONENT_UNAVAILABLE_COPY =
+  "独立的 CPU 听写组件不可用，请检查本机听写组件后重试"
 
 function sha256(buf: Buffer): string {
   return createHash("sha256").update(buf).digest("hex")
@@ -529,6 +535,151 @@ test("end maps generic runner errors to infer_failed not resource_conflict", asy
     assert.equal(end.code, "infer_failed")
     assert.match(end.message, /decode|mel/i)
   }
+})
+
+async function endRunnerError(sessionId: string, error: Error) {
+  const dataDir = tempDataDir()
+  const whisperRoot = path.join(dataDir, "models", "whisper")
+  plantReadyModel(whisperRoot)
+  const svc = makeService({
+    dataDir,
+    whisperRoot,
+    runWhisper: async () => {
+      throw error
+    },
+  })
+  assert.equal(
+    svc.start(
+      {
+        sessionId,
+        modelId: "small",
+        format: "wav",
+        sampleRate: 16000,
+        channels: 1,
+      },
+      "p",
+    ).ok,
+    true,
+  )
+  svc.chunk(sessionId, 0, Buffer.from("RIFF...."), "p")
+  const previous = process.env.CMSPARK_DATA_DIR
+  process.env.CMSPARK_DATA_DIR = dataDir
+  let end: Awaited<ReturnType<SttSessionService["end"]>>
+  try {
+    end = await svc.end(sessionId, 1, "p")
+  } finally {
+    if (previous === undefined) delete process.env.CMSPARK_DATA_DIR
+    else process.env.CMSPARK_DATA_DIR = previous
+  }
+  return { dataDir, end }
+}
+
+function cpuUnavailableLog(dataDir: string): string {
+  const logsDir = path.join(dataDir, "logs")
+  if (!existsSync(logsDir)) return ""
+  return readdirSync(logsDir)
+    .map((name) => readFileSync(path.join(logsDir, name), "utf8"))
+    .join("\n")
+}
+
+test("end keeps a qualified CPU miss as infer_failed without the English reason", async () => {
+  assert.equal(MAC_METAL_CANDIDATE_PUBLISHED, false)
+  const seen = await endRunnerError(
+    "cpu-missing",
+    new WhisperRunnerError(
+      "backend_unavailable",
+      "verified CPU whisper binary unavailable: not_found",
+    ),
+  )
+  assert.equal(seen.end.ok, false)
+  if (!seen.end.ok) {
+    assert.equal(seen.end.code, "infer_failed")
+    assert.equal(seen.end.message, CPU_COMPONENT_UNAVAILABLE_COPY)
+    assert.equal(seen.end.diagnostic?.runnerCode, "backend_unavailable")
+    assert.equal(seen.end.diagnostic?.reason, "not_found")
+    assert.doesNotMatch(seen.end.message, /verified|not_found|hash_mismatch|unavailable/i)
+  }
+  assert.equal(existsSync(path.join(seen.dataDir, "config.json")), false)
+  const log = cpuUnavailableLog(seen.dataDir)
+  assert.match(log, /voice\.stt\.cpu_component_unavailable/)
+  assert.match(log, /"runnerCode":"backend_unavailable"/)
+  assert.match(log, /"reason":"not_found"/)
+  assert.doesNotMatch(log, /verified CPU/)
+
+  const bare = await endRunnerError(
+    "cpu-bare",
+    new WhisperRunnerError("backend_unavailable", "verified CPU whisper binary unavailable"),
+  )
+  assert.equal(bare.end.ok, false)
+  if (!bare.end.ok) {
+    assert.equal(bare.end.code, "infer_failed")
+    assert.equal(bare.end.message, CPU_COMPONENT_UNAVAILABLE_COPY)
+    assert.equal(bare.end.diagnostic?.reason, "unspecified")
+  }
+})
+
+test("end does not relabel a non-CPU backend miss as the CPU component", async () => {
+  const seen = await endRunnerError(
+    "cuda-miss",
+    new WhisperRunnerError("backend_unavailable", "verified Whisper cuda runtime unavailable"),
+  )
+  assert.equal(seen.end.ok, false)
+  if (!seen.end.ok) {
+    assert.equal(seen.end.code, "infer_failed")
+    assert.equal(seen.end.message, "verified Whisper cuda runtime unavailable")
+    assert.equal(seen.end.diagnostic, undefined)
+  }
+})
+
+test("partial CPU component miss stays partial_skipped and keeps the session", async () => {
+  const dataDir = tempDataDir()
+  const whisperRoot = path.join(dataDir, "models", "whisper")
+  plantReadyModel(whisperRoot)
+  let calls = 0
+  const svc = makeService({
+    dataDir,
+    whisperRoot,
+    runWhisper: async () => {
+      calls += 1
+      if (calls === 1) {
+        throw new WhisperRunnerError(
+          "backend_unavailable",
+          "verified CPU whisper binary unavailable: hash_mismatch",
+        )
+      }
+      return { text: "仍在听", ms: 3 }
+    },
+  })
+  assert.equal(
+    svc.start(
+      {
+        sessionId: "cpu-partial",
+        modelId: "small",
+        format: "pcm_s16le",
+        sampleRate: 16000,
+        channels: 1,
+      },
+      "p",
+    ).ok,
+    true,
+  )
+  const pcm = Buffer.alloc(Math.ceil(16_000 * 2 * 0.9))
+  assert.equal(svc.chunk("cpu-partial", 0, pcm, "p").ok, true)
+  const partial = await svc.partial("cpu-partial", "p")
+  assert.equal(partial.ok, false)
+  if (!partial.ok) {
+    assert.equal(partial.code, "partial_skipped")
+    assert.equal(partial.message, CPU_COMPONENT_UNAVAILABLE_COPY)
+    assert.equal(partial.diagnostic?.runnerCode, "backend_unavailable")
+    assert.equal(partial.diagnostic?.reason, "hash_mismatch")
+    assert.doesNotMatch(partial.message, /verified|hash_mismatch|unavailable/i)
+  }
+  assert.equal(svc.getActive()?.phase, "receiving")
+  assert.equal(svc.getActive()?.modelId, "small")
+  const end = await svc.end("cpu-partial", 1, "p")
+  assert.equal(end.ok, true)
+  if (end.ok) assert.equal(end.text, "仍在听")
+  assert.equal(existsSync(path.join(dataDir, "config.json")), false)
 })
 
 test("end maps dyld/spawn runner errors to binary_broken", async () => {

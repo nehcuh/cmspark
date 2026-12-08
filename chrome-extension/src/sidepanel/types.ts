@@ -1128,12 +1128,21 @@ export interface VoiceBinaryError {
   message: string
 }
 
+export interface VoiceMetalCandidate {
+  candidate: true
+  published: false
+  selected: false
+  reason: "unpublished"
+}
+
 export interface VoiceModelState {
   sttEngine: "browser" | "local" | "system" | "external"
   localModelId: string
   recommendedModelId: string
   hardware?: { cpu: string; logicalCores: number; memoryGB: number }
   acceleration?: VoiceWhisperAcceleration
+  /** Unpublished macOS Metal candidate. Absent on older companions. */
+  metalCandidate?: VoiceMetalCandidate
   models: Record<string, { status: VoiceModelStatus; bytesOnDisk?: number; error?: string }>
   binary: { status: string; path?: string; message?: string }
   diskBudgetMB: number
