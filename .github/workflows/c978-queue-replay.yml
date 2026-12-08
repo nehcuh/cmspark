@@ -1,0 +1,91 @@
+name: c978 queue replay
+on:
+  push:
+    branches:
+      - accept/c978-queue-replay
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Product blobs match the fixed head
+        run: |
+          set -eu
+          base=c978390de008e784e640bb8634ff42f902aeb7c9
+          git cat-file -e "$base^{commit}"
+          python3 - << 'PY'
+          import subprocess
+          base = "c978390de008e784e640bb8634ff42f902aeb7c9"
+          allowed = {
+              ".github/workflows/c978-queue-replay.yml",
+              "scripts/accept/c978-queue-replay.mjs",
+              "scripts/accept/c978-fake-llm.mjs",
+          }
+          diff = subprocess.check_output(["git", "diff", "--name-only", base, "HEAD"], text=True).split()
+          extra = sorted(set(diff) - allowed)
+          missing = sorted(allowed - set(diff))
+          print("diff", diff)
+          if extra or missing:
+              raise SystemExit(f"blob gate failed extra={extra} missing={missing}")
+          paths = [
+              "companion/src/summoner/quick-chat-composer.ts",
+              "companion/src/summoner-web.ts",
+              "companion/package.json",
+          ]
+          for path in paths:
+              a = subprocess.check_output(["git", "rev-parse", f"{base}:{path}"], text=True).strip()
+              b = subprocess.check_output(["git", "rev-parse", f"HEAD:{path}"], text=True).strip()
+              print(path, a == b, a)
+              if a != b:
+                  raise SystemExit(f"blob mismatch {path}")
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: companion/package-lock.json
+      - name: Install desktop, tray, and browser
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb openbox xfce4-panel xfce4-statusnotifier-plugin dbus-x11 scrot xdotool xclip \
+            tesseract-ocr tesseract-ocr-chi-sim fonts-noto-cjk \
+            libdbusmenu-glib4 libdbusmenu-gtk3-4 ca-certificates curl
+          sudo apt-get install -y libayatana-appindicator3-1 || sudo apt-get install -y libappindicator3-1
+          curl -fsSL -o /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo apt-get install -y /tmp/chrome.deb
+          sudo tee /usr/local/bin/google-chrome >/dev/null << 'EOF'
+          #!/bin/sh
+          exec /usr/bin/google-chrome-stable --remote-debugging-port=9222 --remote-allow-origins=* --no-sandbox --disable-gpu --disable-dev-shm-usage "$@"
+          EOF
+          sudo chmod 755 /usr/local/bin/google-chrome
+      - name: Build companion
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          cd companion
+          npm ci
+          ldd node_modules/systray2/traybin/tray_linux_release | tee /tmp/ldd.txt
+          if grep -q 'not found' /tmp/ldd.txt; then
+            echo 'tray library missing'
+            exit 1
+          fi
+          npm run build
+      - name: Tray menu replay
+        env:
+          LANG: C.UTF-8
+          LC_ALL: C.UTF-8
+        run: xvfb-run -a -s '-screen 0 1280x800x24' node scripts/accept/c978-queue-replay.mjs
+      - name: Upload synthetic result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: c978-queue-replay
+          path: |
+            /tmp/c978-queue-result.json
+            /tmp/c978-queue-shots
+          if-no-files-found: warn
