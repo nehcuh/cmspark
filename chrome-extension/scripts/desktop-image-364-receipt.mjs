@@ -3,7 +3,8 @@ const CODES = [
   "DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED",
   "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED", "PORT_BUSY",
   "EXTENSION_NOT_LOADED", "CHROME_MISSING", "CFT_UNAVAILABLE", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED",
-  "APP_COORDINATE_DENIED", "APP_COORDINATE_STRUCTURAL", "COMPUTER_TASK_BUSY", "RATE_LIMITED", "DESKTOP_CONFIRMATION_UNAVAILABLE", "CONFIRM_MISSED",
+  "APP_COORDINATE_DENIED", "APP_COORDINATE_STRUCTURAL", "COMPUTER_TASK_BUSY", "RATE_LIMITED", "DESKTOP_CONFIRMATION_UNAVAILABLE", "CONFIRM_MISSED", "HWND_NOT_OWNED", "HWND_DEAD",
+  "OBSERVATION_OCCLUDED", "OBSERVATION_PARTIAL", "OBSERVATION_UNKNOWN", "NO_OBSERVATION", "TOOL_TEXT_UNCLASSIFIED",
   "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED",
   "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP",
   "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT",
@@ -32,6 +33,27 @@ const EXTENSION_PAGES = ["OPEN", "FAILED"]
 const EXTENSION_WORKERS = ["RUNNING", "STARTED", "ABSENT", "REGISTER_FAILED", "MISSING"]
 const EXTENSION_REASONS = ["USER", "PERMISSIONS", "RELOAD", "REQUIREMENT", "WIPEOUT", "SYNC", "NOT_VERIFIED", "GREYLIST", "CORRUPTED", "REMOTE", "EXTERNAL", "POLICY_UPDATE", "CUSTODIAN", "POLICY", "REINSTALL", "OTHER"]
 const BROWSER_SUPPLY = ["HTTP", "SIZE", "HASH", "LIST", "EXTRACT", "VERSION"]
+const TOOL_CLASSES = ["CONFIRM_MISSED", "OBSERVATION_OCCLUDED", "OBSERVATION_PARTIAL", "OBSERVATION_UNKNOWN", "NO_OBSERVATION", "TOOL_TEXT_UNCLASSIFIED",
+  "DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED", "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED",
+  "APP_COORDINATE_DENIED", "APP_COORDINATE_STRUCTURAL", "COMPUTER_TASK_BUSY", "RATE_LIMITED", "DESKTOP_CONFIRMATION_UNAVAILABLE", "HWND_NOT_OWNED", "HWND_DEAD"]
+const OBSERVATION_MARK = {
+  "[host observation: occluded;": "OBSERVATION_OCCLUDED",
+  "[host observation: partial;": "OBSERVATION_PARTIAL",
+  "[host observation: unknown;": "OBSERVATION_UNKNOWN",
+}
+
+/** Closed class of a tool-role follow-up. The text itself is never returned. */
+export function classifyToolFollowup(text) {
+  const body = typeof text === "string" ? text : ""
+  if (!body) return ""
+  if (body.includes("User confirmation timed out.") || body.includes("readonly human origin confirmation required")) return "CONFIRM_MISSED"
+  for (const mark of Object.keys(OBSERVATION_MARK)) {
+    if (body.includes(mark)) return OBSERVATION_MARK[mark]
+  }
+  if (body.includes("[No model observation. Use describe for local window text.]")) return "NO_OBSERVATION"
+  const code = TOOL_CLASSES.find(item => item !== "CONFIRM_MISSED" && item !== "NO_OBSERVATION" && item !== "TOOL_TEXT_UNCLASSIFIED" && !item.startsWith("OBSERVATION_") && body.includes(item))
+  return code || "TOOL_TEXT_UNCLASSIFIED"
+}
 const PAIRING = ["FORM", "VALUE", "SUBMIT", "EMPTY", "REJECTED", "PAIRED", "CONNECTED", "SYNC"]
 const GATES = ["SOCKET", "TAB", "TARGET"]
 function projectExtension(value = {}) {
@@ -114,6 +136,7 @@ export function projectReceipt(facts = {}) {
       idle: num(model.idle),
       follow: num(model.follow),
     },
+    toolClass: TOOL_CLASSES.includes(facts.toolClass) ? facts.toolClass : null,
     standins: ["loopback-model", "owned-wpf-window"],
     real: ["settings-pairing", "ordinary-chat", "cockpit-confirmation", "window-capture"],
     codes: Array.isArray(facts.codes) ? facts.codes.filter(code => CODES.includes(code)).slice(0, 6) : [],

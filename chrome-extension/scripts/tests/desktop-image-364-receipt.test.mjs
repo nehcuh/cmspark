@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { projectReceipt } from "../desktop-image-364-receipt.mjs"
+import { classifyToolFollowup, projectReceipt } from "../desktop-image-364-receipt.mjs"
 
 const complete = {
   stage: "COMPLETE",
@@ -119,4 +119,30 @@ test("receipt drops paths, keys and long hex", () => {
   assert.equal(gate.gate, null)
   assert.equal(JSON.stringify(gate).includes("devtools"), false)
   assert.equal(projectReceipt({ ...complete, gate: "TAB" }).gate, "TAB")
+})
+
+test("distinct tool follow-ups do not collapse into one empty class", () => {
+  const noObservation = "[host observation: ok; window render source only, not semantic verification]\n[No model observation. Use describe for local window text.]"
+  const occluded = "[host observation: occluded; screen text is not verified target-page content]\n[No model observation. Use describe for local window text.]"
+  const partial = "[host observation: partial; screen text is not verified target-page content]\n[No model observation. Use describe for local window text.]"
+  const unknown = "[host observation: unknown; capture-source quality unavailable]\n[No model observation. Use describe for local window text.]"
+  assert.equal(classifyToolFollowup(noObservation), "NO_OBSERVATION")
+  assert.equal(classifyToolFollowup(occluded), "OBSERVATION_OCCLUDED")
+  assert.equal(classifyToolFollowup(partial), "OBSERVATION_PARTIAL")
+  assert.equal(classifyToolFollowup(unknown), "OBSERVATION_UNKNOWN")
+  assert.equal(classifyToolFollowup("User confirmation timed out."), "CONFIRM_MISSED")
+  assert.equal(classifyToolFollowup("computer: readonly human origin confirmation required"), "CONFIRM_MISSED")
+  assert.equal(classifyToolFollowup("computer: capture failed [CAPTURE_FAILED]"), "CAPTURE_FAILED")
+  assert.equal(classifyToolFollowup('{"errorCode":"HWND_NOT_OWNED","error":"computer: window process changed"}'), "HWND_NOT_OWNED")
+  assert.equal(classifyToolFollowup("[untrusted main-model window observation]\nsynthetic circle"), "TOOL_TEXT_UNCLASSIFIED")
+  assert.equal(classifyToolFollowup(""), "")
+  assert.equal(classifyToolFollowup(12), "")
+  const projected = projectReceipt({ stage: "CHAT_REJECT", toolClass: "NO_OBSERVATION", codes: ["NO_OBSERVATION"] })
+  assert.equal(projected.toolClass, "NO_OBSERVATION")
+  assert.deepEqual(projected.codes, ["NO_OBSERVATION"])
+  assert.equal(projected.passed, false)
+  const leaked = projectReceipt({ stage: "CHAT_REJECT", toolClass: "C:\\Owned\\window title " + "ab".repeat(20) })
+  assert.equal(leaked.toolClass, null)
+  assert.equal(JSON.stringify(leaked).includes("Owned"), false)
+  assert.equal(JSON.stringify(leaked).includes("ab".repeat(20)), false)
 })
