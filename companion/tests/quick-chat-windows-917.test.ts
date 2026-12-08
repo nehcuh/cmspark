@@ -152,8 +152,8 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     USERPROFILE: root,
     APPDATA: path.join(root, 'appdata'),
     LOCALAPPDATA: path.join(root, 'local'),
-    TEMP: temporary,
-    TMP: temporary,
+    TEMP: retainedProfile ? path.join(retainedProfile, 'tmp') : temporary,
+    TMP: retainedProfile ? path.join(retainedProfile, 'tmp') : temporary,
     PATH: browserAbsent ? '' : process.env.PATH,
     HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '127.0.0.1,localhost',
     OPENAI_API_KEY: 'fixture-917', ANTHROPIC_API_KEY: 'fixture-917',
@@ -223,6 +223,11 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const command = await execFileAsync(reg, ['query', `HKCR\\${progId}\\shell\\open\\command`, '/ve'], { timeout: 15_000, windowsHide: true })
     const executable = command.stdout.match(/"([^"]*(?:msedge|chrome)\.exe)"/i)?.[1]
     assert.ok(executable && fs.existsSync(executable), 'the registered Chromium browser must have an owned executable')
+    const profilePath = path.basename(executable).toLowerCase() === 'msedge.exe'
+      ? path.join(root, 'local', 'Microsoft', 'Edge', 'User Data')
+      : path.join(root, 'local', 'Google', 'Chrome', 'User Data')
+    retainedProfile = profilePath
+    fs.mkdirSync(path.join(profilePath, 'tmp'), { recursive: true })
     const child = spawn(executable, [
       '--no-first-run', '--no-default-browser-check',
       '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=23407', 'about:blank',
@@ -255,9 +260,6 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       ])
       assert.ok(closed, 'the setup browser must close after profile initialization')
       console.log('SYSTEM_BROWSER_INIT_917', JSON.stringify({ progId, executable: path.basename(executable), closed: true }))
-      const profilePath = path.basename(executable).toLowerCase() === 'msedge.exe'
-        ? path.join(root, 'local', 'Microsoft', 'Edge', 'User Data')
-        : path.join(root, 'local', 'Google', 'Chrome', 'User Data')
       return { progId, executable, profilePath }
     } finally {
       setupCdp?.close()

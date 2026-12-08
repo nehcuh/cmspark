@@ -529,7 +529,9 @@ function Select-LoopbackAddress($Edits, [string]$ExpectedAddress) {
   $displayAddress = if ($expectedUri -and $expectedUri.Scheme -eq 'http' -and $expectedUri.Host -eq '127.0.0.1' -and $expectedUri.AbsolutePath -eq '/' -and -not $expectedUri.Query) {
     "$($expectedUri.Host):$($expectedUri.Port)"
   } else { '' }
-  $addressBarValues = @($Edits | Where-Object { $_.Current.AutomationId -ceq 'address and search bar' } | ForEach-Object {
+  $addressBarValues = @($Edits | Where-Object {
+    $_.Current.AutomationId -ceq 'view_1017' -and $_.Current.Name -ceq 'Address and search bar' -and $_.Current.ClassName -ceq 'OmniboxViewViews'
+  } | ForEach-Object {
     $pattern = $_.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     if ($pattern) { $pattern.Current.Value }
   })
@@ -634,7 +636,7 @@ function Quick-Window {
     width = [Math]::Round($bounds.Right - $bounds.Left)
     height = [Math]::Round($bounds.Bottom - $bounds.Top)
     address = if ($address.Count -eq 1) { $address[0] } else { '' }
-    addressSource = if ($address.Count -eq 1) { 'address and search bar' } else { '' }
+    addressSource = if ($address.Count -eq 1) { 'OmniboxViewViews/view_1017' } else { '' }
   }
   Record-Event 'browser-window-measure' @{ result = $result }
   return $result
@@ -718,8 +720,8 @@ try {
     }
     function Capture-Desktop([string]$Path) {}
     function Send-Click([int]$X, [int]$Y, [bool]$Right) { $script:selftestClicks++ }
-    function New-Test-Edit([string]$Id, [string]$Value) {
-      $edit = [pscustomobject]@{ Current = [pscustomobject]@{ AutomationId = $Id; Value = $Value } }
+    function New-Test-Edit([string]$Id, [string]$Value, [string]$Name = '', [string]$ClassName = '') {
+      $edit = [pscustomobject]@{ Current = [pscustomobject]@{ AutomationId = $Id; Value = $Value; Name = $Name; ClassName = $ClassName } }
       $edit | Add-Member -MemberType ScriptMethod -Name GetCurrentPattern -Value {
         param($Pattern)
         return [pscustomobject]@{ Current = [pscustomobject]@{ Value = $this.Current.Value } }
@@ -734,30 +736,30 @@ try {
     $script:selftestDelay = 0
     $script:selftestLookups = 0
     $script:selftestClicks = 0
-    $before = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 250
+    $before = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 1000
     if (-not $before -or $script:selftestClicks -ne 1) { throw 'The pre-deadline control did not click its valid target exactly once.' }
 
     $script:events.Clear()
     $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
     $script:identityChangedDuringMenu = $true
     $script:menuIdentityRebound = $false
-    $script:selftestDelay = 400
+    $script:selftestDelay = 1500
     $script:selftestLookups = 0
     $script:selftestClicks = 0
     $late = $null
     $lateError = ''
-    try { $late = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 250 }
+    try { $late = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 1000 }
     catch { $lateError = $_.Exception.Message }
     if ($late -or $script:selftestClicks -ne 0 -or $lateError -notmatch 'Quick chat did not reach') {
       throw "The post-deadline control clicked a target or failed for another reason: $lateError"
     }
-    $addressBar = New-Test-Edit 'address and search bar' '127.0.0.1:23403'
+    $addressBar = New-Test-Edit 'view_1017' '127.0.0.1:23403' 'Address and search bar' 'OmniboxViewViews'
     $body = New-Test-Edit 'document-body' 'http://127.0.0.1:23403/'
     $root = Select-LoopbackAddress @($addressBar, $body) 'http://127.0.0.1:23403/'
     if (@($root.accepted).Count -ne 1 -or $root.accepted[0] -cne 'http://127.0.0.1:23403/') {
       throw 'The root address-bar control did not accept the expected navigation.'
     }
-    $wrongPath = New-Test-Edit 'address and search bar' 'http://127.0.0.1:23403/wrong'
+    $wrongPath = New-Test-Edit 'view_1017' 'http://127.0.0.1:23403/wrong' 'Address and search bar' 'OmniboxViewViews'
     $wrong = Select-LoopbackAddress @($wrongPath, $body) 'http://127.0.0.1:23403/'
     if (@($wrong.accepted).Count -ne 0) { throw 'A body edit spoofed the expected navigation.' }
     [pscustomobject]@{
