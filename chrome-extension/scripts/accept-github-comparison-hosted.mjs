@@ -408,7 +408,7 @@ export async function main() {
     if(chromiumStartup){
       Object.assign(runtime,profileMarkers464(owned))
       runtime.chromiumStartup=chromiumStartup.snapshot()
-      if(display)runtime.displayProbe=displayProbe464(display,Math.min(2000,remaining()))
+      if(display){let budget;try{budget=Math.min(2000,remaining())}catch{}if(budget!==undefined)runtime.displayProbe=displayProbe464(display,budget)}
     }
     if(xvfbStartup)runtime.xvfbStartup=xvfbStartup.snapshot()
   }

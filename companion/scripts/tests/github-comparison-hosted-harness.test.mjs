@@ -242,15 +242,38 @@ test('actual main Chromium failure snapshots before finally without changing lau
   assert.equal(r.profileMarkerMask,19);assert.equal(r.profileMarkerErrorMask,4);assert.equal(r.displayProbe,'ACCEPTED')
   assert.equal(JSON.stringify(r).includes('private-marker'),false)
 })
-test('expired outer budget skips the display probe and preserves startup evidence',async()=>{
+test('expired outer budget skips the display probe and preserves startup evidence without throwing past catch',async()=>{
   const {out,thrown,probeCalls}=await actualChromiumPhase464({fail:true,expired:true})
-  assert.match(thrown.message,/OUTER_TIMEOUT/);assert.equal(probeCalls,0)
+  assert.equal(thrown,undefined);assert.equal(probeCalls,0)
   assert.equal(out.displayProbe,undefined);assert.equal(out.chromiumStartup.step,'PORT_FILE')
   assert.equal(out.profileMarkerMask,19);assert.equal(out.profileMarkerErrorMask,4)
 })
 test('actual main CDP-ready phase records connected without claiming the browser acceptance passed',async()=>{
   const r=await actualChromiumPhase464()
   assert.equal(r.chromiumStartup.step,'CONNECTED');assert.equal(r.passed,false);assert.equal(r.chromiumStartup.exitObserved,false)
+})
+async function actualStartupFailureEntry464(mode){
+  const chromiumObserver=actualStartupObserver464(),xvfbObserver=actualStartupObserver464()
+  chromiumObserver.step('PORT_FILE');xvfbObserver.step('DISPLAY_READY')
+  const ca=harness.indexOf('  } catch { /* Nothing from an untrusted page/transport exception'),cb=harness.indexOf('\n  finally {',ca),actualCatch=harness.slice(ca,cb)
+  const a=harness.indexOf('  finally {',harness.indexOf('export async function main()')),tail=harness.slice(a,harness.indexOf('\n}\nif(process.argv',a))
+  const helpers=harness.slice(harness.indexOf('function cleanupRemaining('),harness.indexOf('async function stopped('))
+  const outputs=[],budgets=[];let probes=0,stops=0,deleted=0,cleared=0
+  const c={stage:'CHROMIUM',cases:0,runtime:{},operation:'CHROMIUM_PORT',owned:'/INERT_ONLY',display:':1',chromiumStartup:chromiumObserver,xvfbStartup:xvfbObserver,
+   profileMarkers464:()=>({profileMarkerMask:19,profileMarkerErrorMask:4}),remaining(){if(mode==='expired')throw Error('OUTER_TIMEOUT');return 5000},displayProbe464(display,budget){budgets.push(budget);probes++;return mode==='refused'?'REFUSED':'ACCEPTED'},
+   profileRead:false,cleanupOkay:true,forward:undefined,esbuild:undefined,buildTask:undefined,buildSettled:true,server:undefined,browser:undefined,chromium:undefined,xvfb:undefined,sockets:new Set(),active:new Set(),deadline:mode==='expired'?1000:120000,expired:mode==='expired',timer:{},Date:{now:()=>1000},fs:{rmSync(){deleted++}},clearTimeout(){cleared++},refusal(){throw Error('INERT_DEADLINE')},stopped:async()=>{stops++},console:{log(text){outputs.push(JSON.parse(text))}}}
+  vm.createContext(c);vm.runInContext(harness.slice(harness.indexOf('const STAGES ='),harness.indexOf('\nfunction deferred()')).replace('export function','function'),c)
+  const code=await vm.runInContext(helpers+'\nasync function actual(){try{throw Error("STARTUP_FILE_MISSING")'+actualCatch+'\n'+tail+'};actual()',c)
+  return{outputs,code,probes,stops,deleted,cleared,budgets}
+}
+test('actual startup failure entry always emits one bounded receipt with both startup snapshots',async()=>{
+  for(const [mode,stage,probe]of [['available','CHROMIUM','ACCEPTED'],['expired','CLEANUP',undefined],['refused','CHROMIUM','REFUSED']]){
+   const r=await actualStartupFailureEntry464(mode);assert.equal(r.code,1);assert.equal(r.outputs.length,1)
+   const out=r.outputs[0];assert.equal(out.stage,stage);assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.acceptanceOperation,'CHROMIUM_PORT')
+   assert.equal(out.chromiumStartup.step,'PORT_FILE');assert.equal(out.xvfbStartup.step,'DISPLAY_READY');assert.equal(out.profileMarkerMask,19);assert.equal(out.profileMarkerErrorMask,4)
+   assert.equal(out.displayProbe,probe);assert.equal(r.probes,mode==='expired'?0:1);assert.deepEqual(r.budgets,mode==='expired'?[]:[2000])
+   assert.equal(r.stops,2);assert.equal(r.cleared,1);assert.equal(r.deleted,mode==='expired'?0:1);assert.equal(JSON.stringify(out).includes('OUTER_TIMEOUT'),false)
+  }
 })
 
 test('hosted acceptance uses an isolated Ubuntu22 job without changing existing native OS selections or sandbox flags',()=>{
