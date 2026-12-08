@@ -1,5 +1,6 @@
 import { uint8ToBase64, type AudioSegmentWav } from "./meeting-audio-import"
 import { formatMeetingElapsed } from "./meeting-caps"
+import { MEETING_RECIPIENT_IS_ITS_OWN } from "./meeting-recording-copy"
 
 export type MeetingAsrDelivery = "not_sent" | "unknown" | "sent"
 type Delivery = MeetingAsrDelivery
@@ -37,7 +38,7 @@ export function meetingExternalConfirmation(fileName: string, target: Pick<Meeti
     `发送「${fileName}」的音频（${formatMeetingElapsed(durationSec * 1000)}，共 ${count} 段）？`,
     `接收地址：${target.normalizedUrl}`,
     `转写模型：${target.model}`,
-    "这是会议转写自己的接收方，不读取聊天的外部转写设置。地址与聊天外部转写相同，也仍是这次确认的会议接收方。",
+    MEETING_RECIPIENT_IS_ITS_OWN,
     "音频会转为单声道 WAV 后逐段发送。取消会停止后续发送，已发送的音频无法撤回。",
   ].join("\n\n")
 }

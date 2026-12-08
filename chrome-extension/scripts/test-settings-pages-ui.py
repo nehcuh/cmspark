@@ -155,7 +155,7 @@ with tempfile.TemporaryDirectory() as out:
         assert 'fixture-password' not in model_center.inner_text() and 'fixture-query' not in model_center.inner_text()
         settings.get_by_role('button', name='返回设置首页', exact=True).click()
         home.get_by_role('button', name='模型与服务', exact=True).click()
-        model_center.get_by_text('导入用外部转写 · fixture-asr · asr.example.test', exact=True).wait_for()
+        model_center.get_by_text('麦克风与导入共用外部转写 · fixture-asr · asr.example.test', exact=True).wait_for()
         page.evaluate("""() => {
             window.dictationFixture = {
                 sttEngine:'local', localModelId:'large-v3-turbo', recommendedModelId:'small',

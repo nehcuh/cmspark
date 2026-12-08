@@ -30,6 +30,39 @@ export function endedRecordingStatus(status: string, audioDeleted: boolean, save
   return `${status} · 音频已按默认策略删除`
 }
 
+/** The line the user still sees after the meeting status itself is restored. */
+export function endedRetentionNotice(audioDeleted: boolean, savedPlayback: boolean): string | null {
+  if (savedPlayback) return "结束不会删掉可回放的录音"
+  if (audioDeleted) return "音频已按默认策略删除"
+  return null
+}
+
+export type EndedRetention = { meetingId: string; text: string }
+
+export type MeetingStatusSnapshot = {
+  status: string
+  endedRetention: EndedRetention | null
+}
+
+/**
+ * meeting.ended records the playback result. A later meeting.updated restores the
+ * raw meeting status and must not wipe that line.
+ */
+export function meetingStatusAfterEvent(
+  current: MeetingStatusSnapshot,
+  event: { type: "meeting.ended" | "meeting.updated"; meetingId: string; status: string; audioDeleted?: boolean },
+  savedPlayback: boolean,
+): MeetingStatusSnapshot {
+  if (event.type === "meeting.updated") {
+    return { status: event.status, endedRetention: current.endedRetention }
+  }
+  const text = endedRetentionNotice(event.audioDeleted === true, savedPlayback)
+  return {
+    status: endedRecordingStatus(event.status, event.audioDeleted === true, savedPlayback),
+    endedRetention: text ? { meetingId: event.meetingId, text } : null,
+  }
+}
+
 /** #860: meeting transcription is not the chat external setting. */
 export const MEETING_SETTINGS_ARE_SEPARATE = "会议转写使用单独的设置。"
 /** Shown only when this entry is actually using on-device recognition. */
@@ -38,7 +71,11 @@ export const MEETING_STAYS_ON_DEVICE = "这段会议音频在本机识别，不�
  * #879 confirmation. Still true when the meeting recipient happens to equal
  * the chat external address: the send follows this confirmation, not the chat setting.
  */
-export const MEETING_RECIPIENT_IS_ITS_OWN = "这是会议转写自己的接收方，不读取聊天的外部转写设置。地址与聊天外部转写相同，也仍是这次确认的会议接收方。"
+export const MEETING_RECIPIENT_IS_ITS_OWN = "这是会议转写自己的接收方，不读取聊天的外部转写设置。和聊天外部转写填成同一个地址时，发送仍按这次确认的会议接收方。"
+
+export function meetingLiveConfirmation(audioScope: string, url: string, model: string): string {
+  return `将本次会议的${audioScope}按段发送到 ${url}，模型 ${model}。${MEETING_RECIPIENT_IS_ITS_OWN}停止后处理已收音频，取消会停止后续发送。`
+}
 
 export function meetingOutboundNotice(target: { mode: "local" | "external"; normalizedUrl: string } | null): string {
   if (!target) return MEETING_SETTINGS_ARE_SEPARATE

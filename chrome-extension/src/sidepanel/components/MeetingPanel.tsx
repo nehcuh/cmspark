@@ -16,7 +16,8 @@ import { tokens } from "../ui/tokens"
 import { meetingSourceRangeLabel, meetingCaptureErrorMessage, meetingCaptureStopLabel } from "../voice/meeting-continuous-pcm"
 import { mountMeetingAssistant } from "../voice/meeting-assistant"
 import { createPanelMeetingCapture } from "../voice/meeting-panel-continuous"
-import { endedRecordingStatus, MEETING_RECIPIENT_IS_ITS_OWN, meetingOutboundNotice, preRecordRetentionNotice, savesPlaybackRecording } from "../voice/meeting-recording-copy"
+import { meetingLiveConfirmation, meetingOutboundNotice, meetingStatusAfterEvent, preRecordRetentionNotice, savesPlaybackRecording } from "../voice/meeting-recording-copy"
+import { MeetingCaptureNotices, MeetingEndedLine, MeetingPrivacyGate, MeetingSendConfirm } from "./meeting-capture-disclosure"
 import { MeetingMinutesDocument, turnTime, type MeetingTurn } from "./MeetingMinutesDocument"
 import { MeetingMinutesEditor } from "./MeetingMinutesEditor"
 import { meetingReaderStyles } from "./meeting-reader-styles"
@@ -264,6 +265,7 @@ export function MeetingPanel(props: {
   useEffect(() => { props.onMeetingSelected?.(!!meetingId) }, [meetingId, props.onMeetingSelected])
   useEffect(() => { setFrameFocus(null); setFrameStatus(null) }, [meetingId])
   const [status, setStatus] = useState<string>("")
+  const [endedRetention, setEndedRetention] = useState<{ meetingId: string; text: string } | null>(null)
   const [taskBusy, setBusy] = useState(false)
   const [loadingMeeting, setLoadingMeeting] = useState(false)
   const busy = taskBusy || loadingMeeting
@@ -1027,6 +1029,7 @@ export function MeetingPanel(props: {
       return owner.syncing
     }
     savedPlaybackRef.current = savesPlaybackRecording(props.purpose, desktopInput)
+    setEndedRetention(null)
     owner.actor = createPanelMeetingCapture({ meetingId: id, modelId: activeModelId, lang: liveLang, speaker, liveAsr,
       saveRecording: savesPlaybackRecording(props.purpose, desktopInput),
       desktop: desktopInput ? {
@@ -1206,13 +1209,25 @@ export function MeetingPanel(props: {
       }
       if (msg.type === "meeting.ended" && msg.meeting) {
         setMeetingId(msg.meeting.id)
-        let st = msg.meeting.status || "ready"
-        setStatus(endedRecordingStatus(st, msg.audio_deleted === true, savedPlaybackRef.current))
+        const raw = msg.meeting.status || "ready"
+        const next = meetingStatusAfterEvent(
+          { status: raw, endedRetention: null },
+          { type: "meeting.ended", meetingId: msg.meeting.id, status: raw, audioDeleted: msg.audio_deleted === true },
+          savedPlaybackRef.current,
+        )
+        setStatus(next.status)
+        setEndedRetention(next.endedRetention)
       }
       if (msg.type === "meeting.updated" && msg.meeting) {
         if (msg.meeting.id !== meetingIdRef.current) return
         setMeetingId(msg.meeting.id)
-        setStatus(msg.meeting.status)
+        const nextStatus = msg.meeting.status
+        setEndedRetention(current => meetingStatusAfterEvent(
+          { status: typeof nextStatus === "string" ? nextStatus : "", endedRetention: current },
+          { type: "meeting.updated", meetingId: msg.meeting.id, status: typeof nextStatus === "string" ? nextStatus : "" },
+          savedPlaybackRef.current,
+        ).endedRetention)
+        setStatus(nextStatus)
         // Only push server transcript when explicit cut/import ops or textarea not dirty.
         // During live capture, local appends own the textarea — a stale
         // meeting.updated (append N-1 arriving after local N) used to flicker
@@ -2108,6 +2123,7 @@ export function MeetingPanel(props: {
     setReferenceNotes("")
     setReferenceName("")
     setStatus("")
+    setEndedRetention(null)
     setConfirmDelete(false)
     setDesktopMessage("这场会议已删除。")
   }
@@ -2200,37 +2216,13 @@ export function MeetingPanel(props: {
       </div>
     )}
 
-    {!ack && (
-      <div
-        style={{
-          border: `1px solid ${tokens.border}`,
-          borderRadius: 8,
-          padding: 10,
-          fontSize: 11,
-          lineHeight: 1.45,
-          color: tokens.textSecondary,
-        }}
-      >
-        <details open={props.purpose ? undefined : true}>
-        <summary>会议隐私说明 · 转写保存在本机，生成纪要时向所选模型发送文字</summary>
-        <ul style={{ margin: 0, paddingLeft: 18 }}>
-          <li>会创建本地会话产物（转写 ± 可选音频）。</li>
-          <li>{preRecordRetentionNotice(props.purpose, desktopInput)}</li>
-          <li>生成纪要将把转写文本发给你已配置的 LLM。</li>
-          <li>默认设置下，会议录音在本机转写；不会自动开始录音。选用外部转写时，每次录制或导入前都需确认模型与音频接收地址。</li>
-          <li>多方录音法律合规由你负责。</li>
-        </ul>
-        <p>桌面录制的视频及所选声音保存在本机会议目录。打开这场会议的「会议回放」即可播放，删除会议时会一并清除。</p>
-        </details>
-        <button
-          type="button"
-          onClick={acceptAck}
-          style={{ ...btnStyle(true), marginTop: 8, padding: "4px 10px", fontSize: 12 }}
-        >
-          我已了解
-        </button>
-      </div>
-    )}
+    <MeetingPrivacyGate
+      acked={ack}
+      retention={preRecordRetentionNotice(props.purpose, desktopInput)}
+      onAck={acceptAck}
+      detailsOpen={!props.purpose}
+      buttonStyle={{ ...btnStyle(true), marginTop: 8, padding: "4px 10px", fontSize: 12 }}
+    />
 
   </>
 
@@ -2284,32 +2276,27 @@ export function MeetingPanel(props: {
           : <button type="button" className="cm-p-link" disabled={busy} onClick={() => setConfirmDelete(true)}>删除这场会议</button>)}
       </header>
       {meetingId && !capturing && !loadingMeeting && <MeetingLocalRecordings key={meetingId} meetingId={meetingId} connected={companionConnected} active={props.active} />}
+      {!capturing && !loadingMeeting && <MeetingEndedLine text={endedRetention && endedRetention.meetingId === meetingId ? endedRetention.text : null} />}
       {props.purpose === "meeting" && <RecentWorkbenchMeetings connected={companionConnected} active={props.active} recording={capturing} limit={null} title="历史会议"
         onSelect={id => { void openListedMeeting(id) }} onDeleted={id => { if (meetingIdRef.current === id) forgetOpenMeeting() }} />}
       <section ref={assistantRoot} aria-label="会议资料与实时整理" />
       {hasCaptureControls && <div className="meeting-capture-actions" data-recording={capturing}>
-        {!capturing && <p data-testid="meeting-outbound-notice" style={{ margin: 0, flexBasis: "100%", fontSize: 12, lineHeight: 1.45, color: tokens.textSecondary }}>
-          {meetingOutboundNotice(liveTarget)}
-        </p>}
-        {capturing ? <strong className="meeting-recording-status">
+        {!capturing && <MeetingCaptureNotices
+          outbound={meetingOutboundNotice(liveTarget)}
+          retention={preRecordRetentionNotice(props.purpose, desktopInput)}
+          startDisabled={busy || !!startBlocker}
+          startLabel={desktopInput ? "准备桌面会议录制" : props.purpose === "transcribe" ? "开始转写" : "开始录制"}
+          startTitle={startBlocker || undefined}
+          startStyle={btnStyle(true)}
+          blocker={startBlocker}
+          onStart={() => void startLiveCapture()}
+        />}
+        {capturing && <strong className="meeting-recording-status">
           <i aria-hidden="true" /><span role="status">{capturePhase === "starting" ? "准备采集" : capturePhase === "stopping" ? "正在结束" : "正在录制"}</span>
           <time>{formatElapsed(elapsedMs)}</time>
           {refinePending > 0 && <small>AI 纠错中（{refinePending}）</small>}
-        </strong> : startBlocker ? <span className="meeting-start-blocker">{startBlocker}</span> : null}
-        <div className="meeting-action-buttons">
-        {!capturing ? (
-          <button
-            type="button"
-            data-testid="meeting-start-capture"
-            disabled={busy || !!startBlocker}
-            onClick={() => void startLiveCapture()}
-            style={btnStyle(true)}
-            title={startBlocker || undefined}
-          >
-            {desktopInput ? "准备桌面会议录制" : props.purpose === "transcribe" ? "开始转写" : "开始录制"}
-          </button>
-        ) : (
-          <>
+        </strong>}
+        {capturing && <div className="meeting-action-buttons">
             {props.purpose !== "transcribe" && <button
               type="button"
               data-testid="meeting-stop-and-generate"
@@ -2329,9 +2316,7 @@ export function MeetingPanel(props: {
             <button type="button" data-testid="meeting-cancel-unprocessed" onClick={() => { wantGenerateRef.current = false; setPhase("stopping"); adapterRef.current?.abort() }} style={btnStyle(false)}>
               取消未处理音频
             </button>
-          </>
-        )}
-        </div>
+        </div>}
       </div>}
       <nav className="meeting-views" aria-label="会议内容">
         {([["transcript","转写"],["minutes","AI 纪要"],["chapters","章节"],["materials","材料与设置"]] as const).filter(([key]) => key !== "chapters" || chapters.length > 0 || view === key).map(([key,label]) =>
@@ -2475,11 +2460,15 @@ export function MeetingPanel(props: {
           }}>取消重选</button>
         </div>
       </section>}
-      {pendingTarget && externalLive && <section aria-label="确认实时会议转写">
-        <p>将本次会议的{audioScope}按段发送到 {liveTarget?.normalizedUrl}，模型 {liveTarget?.model}。{MEETING_RECIPIENT_IS_ITS_OWN}停止后处理已收音频，取消会停止后续发送。</p>
-        <button type="button" style={btnStyle(true)} onClick={() => void startLiveCapture(true)}>确认发送{audioScope}并开始</button>
-        <button type="button" style={linkBtn} onClick={() => setPendingTarget(null)}>取消</button>
-      </section>}
+      {pendingTarget && externalLive && <MeetingSendConfirm
+        label="确认实时会议转写"
+        copy={meetingLiveConfirmation(audioScope, liveTarget?.normalizedUrl || "", liveTarget?.model || "")}
+        confirmLabel={`确认发送${audioScope}并开始`}
+        confirmStyle={btnStyle(true)}
+        cancelStyle={linkBtn}
+        onConfirm={() => void startLiveCapture(true)}
+        onCancel={() => setPendingTarget(null)}
+      />}
       {captureBusy && <button type="button" style={linkBtn} onClick={focusWorkbenchCaptureOwner}>返回正在录制的工作台</button>}
       {continuousStatus && <details><summary>{capturing ? "转写进度" : "录制详情"}</summary><div role="status" aria-live="polite" data-testid="meeting-queue-status" style={{ fontSize: 12, color: tokens.textSecondary }}>
         {capturePhase === "recording" ? "采集中" : continuousStatus.phase === "finished" || continuousStatus.phase === "failed" ? "采集已停止" : "已停采，正在排空"}
@@ -2526,11 +2515,16 @@ export function MeetingPanel(props: {
         <div data-testid="meeting-reference-status" role="status" style={{ fontSize: 11, color: tokens.textSecondary }}>
           {referenceName ? `来源：${referenceName} · ` : referenceNotes ? "来源：手动笔记 · " : ""}{referenceStatus}
         </div>
-        {importApproval && <section aria-label="确认发送导入录音" style={{ marginTop: 8, fontSize: 12 }}>
-          <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{importApproval.copy}</p>
-          <button type="button" style={btnStyle(true)} onClick={() => importApproval.finish(true)}>确认发送并转写</button>{" "}
-          <button type="button" style={btnStyle(false)} onClick={() => importApproval.finish(false)}>取消</button>
-        </section>}
+        {importApproval && <MeetingSendConfirm
+          label="确认发送导入录音"
+          copy={importApproval.copy}
+          confirmLabel="确认发送并转写"
+          confirmStyle={btnStyle(true)}
+          cancelStyle={btnStyle(false)}
+          sectionStyle={{ marginTop: 8, fontSize: 12 }}
+          onConfirm={() => importApproval.finish(true)}
+          onCancel={() => importApproval.finish(false)}
+        />}
         {importStatus && <div data-testid="meeting-import-status" role="status" style={{ fontSize: 11, marginTop: 6 }}>{importStatus}</div>}
         <input ref={referenceFileRef} data-testid="meeting-reference-file" type="file" accept=".txt,.md,.docx" style={{ display: "none" }} onChange={event => {
           const file = event.target.files?.[0] || null; event.target.value = ""; void onImportReferenceFile(file)
