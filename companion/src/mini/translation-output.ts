@@ -34,7 +34,7 @@ export function translationPrompt(mode: TranslationMode, from: TranslationSource
     'For English to 日本語, a cell "说明：Upload complete，保留 X-72" becomes runs [{"s":"说明：","lang":"简体中文"},{"s":"Upload complete","lang":"English","t":"アップロード完了"},{"s":"，保留 ","lang":"简体中文"},{"s":"X-72","lang":"neutral"}]. Keep distinct cells separate. Never leave the translated phrase alongside the source as a parenthesis or bilingual gloss.',
     'Keep numbers, units, URLs, email, code, placeholders, identifiers, tabs/newlines and adjacent separator punctuation as separate verbatim runs without t. Mark ambiguous short words, leave them verbatim. Do not introduce facts, currencies or numbers.',
     mode === 'text'
-      ? 'Return exactly one block {"type":"paragraph","text":RUNS}. The ORIGINAL runs concatenated must equal the entire user input, including leading/trailing whitespace.'
+      ? 'Return one {"type":"paragraph","text":RUNS} whose original runs concatenate to the exact input, including whitespace. For multiline text with up to 128 nonblank lines, you may instead return one paragraph per nonblank line in order. Its original runs must reproduce that entire line exactly, excluding the line break.'
       : layoutRule + ' Blocks: {"type":"paragraph"|"footnote"|"code","text":RUNS}, {"type":"heading","level":1..6,"text":RUNS}, {"type":"list","ordered":boolean,"items":[RUNS]}, {"type":"table","headers"?:[RUNS],"rows":[[RUNS]]}. Use level 1 for the top title and levels 2 through 6 for subheadings. Never use level 0. All rows the same width; [] means an empty cell. Every cell, including a one-run cell, is a runs array. Example table block (English to 简体中文): {"type":"table","rows":[[[{"s":"Mon","lang":"English","t":"周一"}],[{"s":"08:30 UTC","lang":"neutral"}]]]}. Keep visible times, timezone abbreviations and identifiers together verbatim; do not translate or expand UTC. Weekday names and abbreviations are words in the source language; translate them even next to a clock time. Omit headers for a headerless table. For ambiguous layout use grouped paragraphs with optional "uncertainty":"layout". Empty image: detected=unknown, blocks=[].',
   ].join('\n')
 }
@@ -185,7 +185,7 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
     return { original, translated }
   }
 
-  function textField(raw: unknown, location: string, unchanged = false, expected?: string): Pair<string> {
+  function textField(raw: unknown, location: string, unchanged = false): Pair<string> {
     if (quoted) return quotedField(raw, location, unchanged)
     const runs = array(raw, 2048).map(entry => {
       const v = record(entry, ['s', 'lang', 't', 'uncertain'])
@@ -205,9 +205,8 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
     runCount += runs.length
     if (runCount > 4096) throw invalid()
     const original = runs.map(r => r.original).join('')
-    if (expected !== undefined && original !== expected) throw invalid()
     if (inspectOnly) return { original, translated: original }
-    let at = 0, translated = ''
+    let translated = ''
     // A language domain ends at any foreign/ambiguous span or a hard line break.
     // Within a domain target syntax may place a verb after an immutable number.
     let domainSource = '', domainTarget = '', domainChanged = false
@@ -222,9 +221,7 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
       domainChanged = false
     }
     for (const run of runs) {
-      const end = at + run.original.length
-      const literal = (expected ?? original).slice(at, end)
-      at = end
+      const literal = run.original
       const chosen = targetNames.includes(run.lang) && selected(run.lang, source, detected)
       if (chosen && (run.lang === target || run.replacement !== undefined)) matched = true
       const neutralAnchor = run.lang === 'neutral' && !literal.replace(protectedText, '').trim() && !/[\r\n\t]/.test(literal)
@@ -246,7 +243,7 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
     finishDomain()
     // A model may split a protected identifier across language boundaries.
     if (!anchorsIntact(original, translated)) throw invalid()
-    return { original: expected ?? original, translated }
+    return { original, translated }
   }
 
   function block(raw: unknown, index: number): Pair<TranslationBlock> {
@@ -257,10 +254,10 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
     const b = record(raw, ['type', 'uncertainty', ...keys])
     if (b.uncertainty !== undefined && b.uncertainty !== 'layout') throw invalid()
     if (b.uncertainty) warnings.add(loc + '：此处排版待核对')
-    if (mode === 'text' && (index !== 0 || type !== 'paragraph')) throw invalid()
+    if (mode === 'text' && type !== 'paragraph') throw invalid()
     switch (type) {
       case 'paragraph': case 'code': case 'footnote': case 'heading': {
-        const p = textField(b.text, loc, type === 'code', mode === 'text' ? exactInput : undefined)
+        const p = textField(b.text, loc, type === 'code')
         if (type === 'heading') {
           const level = b.level
           if (typeof level !== 'number' || !Number.isInteger(level) || level < 1 || level > 6) throw invalid()
@@ -291,18 +288,39 @@ export function parseTranslation(content: string, mode: TranslationMode, source:
     }
   }
   const rawBlocks = array(doc.blocks, 128)
-  if (mode === 'text' && (exactInput === undefined || rawBlocks.length !== 1)) throw invalid()
+  function readBlocks(): Pair<TranslationBlock[]> {
+    const pair = project(rawBlocks.map(block))
+    if (mode !== 'text') return pair
+    if (exactInput === undefined || !rawBlocks.length) throw invalid()
+    const first = pair.original[0]
+    if (rawBlocks.length === 1 && first.type === 'paragraph' && first.text === exactInput) return pair
+
+    // Some models use paragraph boundaries for hard breaks. Match every source line in order
+    // and carry its separators from the input. Providers may include or omit blank paragraphs.
+    const parts = exactInput.split(/(\r\n|[\r\n])/)
+    const includesBlanks = rawBlocks.length === (parts.length + 1) / 2
+    let index = 0
+    const translated = parts.map((part, i) => {
+      if (i % 2 || (!includesBlanks && !part.trim())) return part
+      const original = pair.original[index], replacement = pair.translated[index]
+      index++
+      if (original?.type !== 'paragraph' || original.text !== part || replacement.type !== 'paragraph') throw invalid()
+      return replacement.text
+    }).join('')
+    if (index !== rawBlocks.length || !anchorsIntact(exactInput, translated)) throw invalid()
+    return { original: [{type: 'paragraph', text: exactInput}], translated: [{type: 'paragraph', text: translated}] }
+  }
   if (inspectOnly) {
     // Determine scope across all fields before considering any model-supplied replacements.
     // An auto/mixed reply can include an unsolicited translation; show only the source.
-    const { original } = project(rawBlocks.map(block))
+    const { original } = readBlocks()
     if (detected === 'mixed' || seen.size > 1) {
       return {status: 'mixed', detected: 'mixed', source_blocks: original, blocks: [], warnings: [...warnings]}
     }
     runCount = 0
     inspectOnly = false
   }
-  const pair = project(rawBlocks.map(block))
+  const pair = readBlocks()
   const status = !rawBlocks.length ? 'unreadable' : !matched ? 'no_match' : 'translated'
   return { status, detected, source_blocks: pair.original,
     blocks: status === 'translated' ? pair.translated : [], warnings: [...warnings] }
