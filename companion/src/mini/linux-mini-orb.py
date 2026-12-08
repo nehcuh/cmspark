@@ -15,6 +15,10 @@ except (ImportError, ValueError):
     sys.exit("Linux Mini 需要 GTK 3 和系统 Python 的 PyGObject、Cairo 组件。")
 
 SIZE = 48
+# X11 places the orb this far inside the workarea. Wayland cannot move a
+# toplevel, so the overlay uses the same insets as anchors.
+EDGE_X = 30
+EDGE_Y = 72
 CAPTURES = {
     "todo": "抽取待办",
     "ask": "询问图片",
@@ -22,6 +26,43 @@ CAPTURES = {
     "ocr": "OCR 识别",
     "capture": "仅截图",
 }
+
+
+def enable_wayland_overlay(window):
+    """Keep the restored orb clickable without taking the keyboard.
+
+    Sway focuses a newly mapped xdg_toplevel. The orb is hidden during the
+    portal and crop, then shown again after Chrome opens the result. A native
+    Wayland popup can take that focus back; an XWayland popup cannot, so the
+    document never receives the keyboard. A layer-shell overlay with keyboard
+    mode none is still a pointer target and is not the seat focus.
+    """
+    display = window.get_display()
+    if display is None or "X11" in display.__gtype__.name:
+        return False
+    try:
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import GtkLayerShell
+    except (ImportError, ValueError):
+        print("Linux Mini: GtkLayerShell 不可用，Wayland 浮球恢复时可能抢走截图窗口焦点。", file=sys.stderr, flush=True)
+        return False
+    if not GtkLayerShell.is_supported():
+        print("Linux Mini: 当前合成器不支持 layer-shell，Wayland 浮球恢复时可能抢走截图窗口焦点。", file=sys.stderr, flush=True)
+        return False
+    GtkLayerShell.init_for_window(window)
+    GtkLayerShell.set_layer(window, GtkLayerShell.Layer.OVERLAY)
+    GtkLayerShell.set_namespace(window, "cmspark-mini")
+    GtkLayerShell.set_exclusive_zone(window, 0)
+    mode = getattr(getattr(GtkLayerShell, "KeyboardMode", None), "NONE", None)
+    if mode is not None and hasattr(GtkLayerShell, "set_keyboard_mode"):
+        GtkLayerShell.set_keyboard_mode(window, mode)
+    else:
+        GtkLayerShell.set_keyboard_interactivity(window, False)
+    GtkLayerShell.set_anchor(window, GtkLayerShell.Edge.RIGHT, True)
+    GtkLayerShell.set_anchor(window, GtkLayerShell.Edge.BOTTOM, True)
+    GtkLayerShell.set_margin(window, GtkLayerShell.Edge.RIGHT, EDGE_X)
+    GtkLayerShell.set_margin(window, GtkLayerShell.Edge.BOTTOM, EDGE_Y)
+    return True
 
 
 class MiniOrb:
@@ -32,20 +73,24 @@ class MiniOrb:
         self.window.set_role("cmspark-mini")
         self.window.set_decorated(False)
         self.window.set_resizable(False)
-        self.window.set_keep_above(True)
-        self.window.stick()
         self.window.set_skip_taskbar_hint(True)
         self.window.set_skip_pager_hint(True)
         self.window.set_focus_on_map(False)
-        self.window.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        self.x11 = "X11" in self.window.get_display().__gtype__.name
+        self.wayland_overlay = False if self.x11 else enable_wayland_overlay(self.window)
+        if not self.wayland_overlay:
+            self.window.set_keep_above(True)
+            self.window.stick()
+            self.window.set_type_hint(Gdk.WindowTypeHint.UTILITY)
         self.window.get_accessible().set_name("CMspark Mini")
         screen = self.window.get_screen()
         visual = screen.get_rgba_visual()
         if visual:
             self.window.set_visual(visual)
-        self.x11 = "X11" in self.window.get_display().__gtype__.name
         self.button = Gtk.Button()
         self.button.set_name("mini-orb")
+        if self.wayland_overlay:
+            self.button.set_can_focus(False)
         self.button.set_size_request(SIZE, SIZE)
         self.button.get_accessible().set_name("CMspark Mini 操作菜单")
         self.button.set_tooltip_text("单击或右键打开操作 · 长按快速对话 · 拖动移动")
@@ -171,7 +216,8 @@ class MiniOrb:
         x, y = self.start
         if max(abs(event.x_root - x), abs(event.y_root - y)) >= 5:
             self.cancel_press()
-            self.window.begin_move_drag(1, int(event.x_root), int(event.y_root), event.time)
+            if not self.wayland_overlay:
+                self.window.begin_move_drag(1, int(event.x_root), int(event.y_root), event.time)
         return True
 
     def release(self, _button, event):
