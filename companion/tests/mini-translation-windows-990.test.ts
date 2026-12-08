@@ -320,6 +320,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
           miniActionError,
           regionExit: region ? { code: region.exitCode, signal: region.signalCode } : undefined,
           regionError,
+          regionOutput,
           targets: await targets(),
         }))
         throw error
@@ -343,7 +344,8 @@ test('Windows native Mini quick translation focuses input and screenshot transla
       '-OwnerPid', String(process.pid), '-Mode', 'select', '-Finished', finished,
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     let regionError = ''
-    region.stdout!.on('data', chunk => { regionError = (regionError + chunk).slice(-3000) })
+    let regionOutput = ''
+    region.stdout!.on('data', chunk => { regionOutput = (regionOutput + chunk).slice(-3000) })
     region.stderr!.on('data', chunk => { regionError = (regionError + chunk).slice(-3000) })
     await invoke('capture')
     const captureSession = await findPage('view=translate_image')
