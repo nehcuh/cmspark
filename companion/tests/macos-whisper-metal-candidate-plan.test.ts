@@ -17,10 +17,18 @@ function plan(args: string[]) {
   })
 }
 
+function withoutExtendedPrefix(dir: string): string {
+  if (dir.startsWith("\\\\?\\UNC\\")) return `\\\\${dir.slice(8)}`
+  if (dir.startsWith("\\\\?\\")) return dir.slice(4)
+  return dir
+}
+
 function canonicalDir(dir: string): string {
-  const trimmed = dir.startsWith("\\\\?\\") ? dir.slice(4) : dir
-  const resolved = fs.realpathSync(trimmed)
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved
+  // Windows TEMP is often an 8.3 path. The JS realpath keeps that short name,
+  // while Python's resolved directory is the long path. Native realpath matches them.
+  const resolved = fs.realpathSync.native(withoutExtendedPrefix(dir))
+  const plain = withoutExtendedPrefix(resolved)
+  return process.platform === "win32" ? plain.toLowerCase() : plain
 }
 
 test("the default plan stays the pinned CPU archive", () => {
@@ -33,8 +41,8 @@ test("the default plan stays the pinned CPU archive", () => {
   assert.equal(value.output, path.join(repo, "companion/vendor/whisper/whisper-darwin-arm64-b5907.zip"))
 })
 
-test("the Metal candidate is arm64 only and stays outside the repository", () => {
-  const outsideDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "cmspark-metal-plan-"))
+test("the Metal candidate plan uses the requested outside directory", () => {
+  const outsideDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "cmspark-metal-plan-"))
   try {
     const outside = plan(["arm64", "metal-candidate", outsideDir])
     assert.equal(outside.status, 0, outside.stderr)
@@ -42,14 +50,23 @@ test("the Metal candidate is arm64 only and stays outside the repository", () =>
     assert.equal(value.metal, true)
     assert.equal(value.cmake_metal, "ON")
     assert.ok(value.libs.includes("libggml-metal.1.dylib"))
-    // Python and Node resolve the same temp directory to different strings on
-    // Windows. Compare the directory identity, not the two spellings.
     const plannedName = "whisper-darwin-arm64-b5907-metal-candidate.zip"
     assert.equal(path.basename(value.output), plannedName)
     assert.equal(canonicalDir(path.dirname(value.output)), canonicalDir(outsideDir))
-    const inside = plan(["arm64", "metal-candidate", path.join(repo, "companion/vendor/whisper")])
-    assert.notEqual(inside.status, 0)
-    assert.match(inside.stderr ?? "", /outside the repository/)
+  } finally {
+    fs.rmSync(outsideDir, { recursive: true, force: true })
+  }
+})
+
+test("the Metal candidate plan rejects a repository output directory", () => {
+  const inside = plan(["arm64", "metal-candidate", path.join(repo, "companion/vendor/whisper")])
+  assert.notEqual(inside.status, 0)
+  assert.match(inside.stderr ?? "", /outside the repository/)
+})
+
+test("the Metal candidate plan rejects x64", () => {
+  const outsideDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "cmspark-metal-plan-"))
+  try {
     const intel = plan(["x64", "metal-candidate", outsideDir])
     assert.notEqual(intel.status, 0)
     assert.match(intel.stderr ?? "", /arm64 only/)

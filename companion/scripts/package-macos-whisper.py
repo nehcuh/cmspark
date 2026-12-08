@@ -22,6 +22,26 @@ revision = "5eaee0cc9024eb9e9a99469199920c8b7f5cb9ec"
 CPU_LIBS = ["libwhisper.1.dylib", "libggml.1.dylib", "libggml-cpu.1.dylib", "libggml-base.1.dylib"]
 
 
+def _plain(path: Path) -> Path:
+    """Drop the Windows extended-length prefix so containment matches Node paths."""
+    text = str(path)
+    if os.name == "nt":
+        if text.startswith("\\\\?\\UNC\\"):
+            text = "\\\\" + text[8:]
+        elif text.startswith("\\\\?\\"):
+            text = text[4:]
+    return Path(text)
+
+
+def _nested(child: Path, parent: Path) -> bool:
+    child_text = os.path.normcase(os.path.normpath(str(child)))
+    parent_text = os.path.normcase(os.path.normpath(str(parent)))
+    try:
+        return os.path.commonpath([child_text, parent_text]) == parent_text
+    except ValueError:
+        return False
+
+
 def candidate_plan(arch: str, mode: str, output_dir: Path | None, vendor_dir: Path) -> dict:
     """Describe the CPU package or a separate unpublished Metal candidate.
 
@@ -45,9 +65,11 @@ def candidate_plan(arch: str, mode: str, output_dir: Path | None, vendor_dir: Pa
         raise ValueError("metal candidate is arm64 only")
     if output_dir is None:
         raise ValueError("metal candidate requires an output directory outside the repository")
-    output = (output_dir / f"whisper-darwin-{arch}-b5907-metal-candidate.zip").resolve()
-    repo = project.resolve()
-    if output == repo or repo in output.parents or vendor in output.parents or output.parent == vendor:
+    directory = _plain(Path(output_dir).resolve())
+    output = directory / f"whisper-darwin-{arch}-b5907-metal-candidate.zip"
+    repo = _plain(project.resolve())
+    vendor = _plain(vendor)
+    if _nested(output, repo) or _nested(output, vendor):
         raise ValueError("metal candidate must be written outside the repository")
     return {
         "metal": True,
