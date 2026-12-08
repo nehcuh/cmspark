@@ -168,8 +168,10 @@ export class SttSessionService {
       ...opts,
       acceleration: {
         dataDir: this.deps.dataDir,
-        // The public package has no Metal binary. Keep this off so the default
-        // child is the CPU build and never initializes the optional backend.
+        // MAC_METAL_CANDIDATE_PUBLISHED is the unpublished switch, not a saved
+        // user choice. It stays false, so the default child is the CPU binary.
+        // Publishing has to read an explicit saved choice. Turning this constant
+        // on would try Metal for every Apple Silicon user.
         ...(MAC_METAL_CANDIDATE_PUBLISHED ? { explicitBackend: "metal" as const } : {}),
       },
     })

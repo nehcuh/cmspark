@@ -6,6 +6,8 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 import * as os from "node:os"
 
+import { expectedWhisperSha256 } from "./whisper-binary-pins"
+
 export type WhisperArch =
   | "darwin-arm64"
   | "darwin-x64"
@@ -225,6 +227,66 @@ export function resolveWhisperBinary(opts: ResolveWhisperBinaryOpts): ResolveWhi
     arch,
     message: `cmspark-whisper not found under: ${opts.searchRoots.join(", ")}`,
   }
+}
+
+/**
+ * CPU component for Metal recovery. Accepts a file only when its digest is
+ * the arch pin. A self-consistent install manifest under the same
+ * `darwin-arm64` name is not that pin, and unpinned lookup is ignored.
+ */
+export function resolvePinnedCpuWhisperBinary(opts?: {
+  dataDir?: string
+  platform?: NodeJS.Platform
+  arch?: string
+  companionRoots?: string[]
+  /** Empty string skips the executable directory. Production omits this. */
+  execPath?: string
+}): ResolveWhisperBinaryResult {
+  const platform = opts?.platform ?? process.platform
+  const arch = opts?.arch ?? process.arch
+  const warch = resolveWhisperArch(platform, arch)
+  if (warch === "unsupported") {
+    return {
+      ok: false,
+      reason: "unsupported_arch",
+      arch: warch,
+      message: `whisper binary not shipped for ${platform}/${arch}`,
+    }
+  }
+  const pin = expectedWhisperSha256(warch)
+  if (!pin) {
+    return {
+      ok: false,
+      reason: "hash_mismatch",
+      arch: warch,
+      message: `no CPU pin for ${warch}`,
+    }
+  }
+  const roots = allWhisperSearchRoots({
+    companionRoots: opts?.companionRoots ?? [path.join(__dirname, "..", "..")],
+    arch: warch,
+    dataDir: opts?.dataDir,
+    userInstallDir: opts?.dataDir ? defaultWhisperBinaryInstallDir(warch, opts.dataDir) : null,
+    ...(opts && "execPath" in opts ? { execPath: opts.execPath } : {}),
+  })
+  const found = resolveWhisperBinary({
+    platform,
+    arch,
+    searchRoots: roots,
+    expectedSha256: pin,
+    allowUnpinned: false,
+  })
+  if (found.ok && !found.pinned) {
+    return {
+      ok: false,
+      reason: "hash_mismatch",
+      arch: warch,
+      path: found.path,
+      sha256: found.sha256,
+      message: `CPU pin required for ${found.path}`,
+    }
+  }
+  return found
 }
 
 /** Default search roots relative to companion package (dev layout). */

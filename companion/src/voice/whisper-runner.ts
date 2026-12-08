@@ -25,6 +25,7 @@ import {
   type WhisperFallbackReason,
   type WhisperRuntimeChoice,
 } from "./whisper-acceleration"
+import { resolvePinnedCpuWhisperBinary } from "./binary-resolve"
 import { windowsSystemDirectory } from "./whisper-windows-hardware"
 
 export type WhisperRunResult = { text: string; ms: number; execution?: WhisperExecution }
@@ -64,7 +65,14 @@ export type RunWhisperTranscribeOpts = {
      * the packaged CPU binary only. `-ng` is not a substitute for that choice.
      */
     explicitBackend?: "metal"
+    /**
+     * Test double for an already verified CPU binary. Production omits this
+     * and resolves the pinned CPU component. Undefined means it was not obtained.
+     */
+    resolveCpuBinary?: () => Promise<string | undefined>
   }
+  /** Test double for the parent environment. Production uses process.env. */
+  parentEnv?: NodeJS.ProcessEnv
 }
 
 export type WhisperRunnerErrorCode =
@@ -229,7 +237,30 @@ export async function runWhisperTranscribe(opts: RunWhisperTranscribeOpts): Prom
     }
   }
 
-  const { text } = await runWhisperAttempt(opts, opts.binaryPath, "cpu", remaining(), true)
+  let cpuBinary = opts.binaryPath
+  let recoverFromMetal = false
+  if (runtime.backend === "metal") {
+    recoverFromMetal = true
+    const metalPath = runtime.binaryPath
+    cpuBinary = await selectWithinDeadline(async (signal) => {
+      signal.throwIfAborted()
+      if (opts.acceleration?.resolveCpuBinary) {
+        const selected = await opts.acceleration.resolveCpuBinary()
+        if (!selected || path.resolve(selected) === path.resolve(metalPath)) {
+          throw new WhisperRunnerError("backend_unavailable", "verified CPU whisper binary unavailable")
+        }
+        return selected
+      }
+      const found = resolvePinnedCpuWhisperBinary({ dataDir: opts.acceleration?.dataDir })
+      if (!found.ok || path.resolve(found.path) === path.resolve(metalPath)) {
+        const reason = found.ok ? "same_binary" : found.reason
+        throw new WhisperRunnerError("backend_unavailable", `verified CPU whisper binary unavailable: ${reason}`)
+      }
+      return found.path
+    }, remaining(), timeoutMs, opts.signal)
+  }
+
+  const { text } = await runWhisperAttempt(opts, cpuBinary, "cpu", remaining(), true, recoverFromMetal)
   return finish(text, "cpu", undefined, fallbackReason)
 }
 
@@ -289,6 +320,7 @@ function runWhisperAttempt(
   backend: WhisperBackend | "metal",
   timeoutMs: number,
   checkInput: boolean,
+  isolateLibraries = false,
 ): Promise<WhisperAttempt> {
   const lang = opts.lang ?? "zh"
   const execFile = opts.execFileImpl ?? (defaultExecFile as ExecFileImpl)
@@ -302,15 +334,16 @@ function runWhisperAttempt(
   // Windows loads whisper/ggml DLLs from the directory of the *executable*.
   // Explicit cwd keeps sibling DLLs resolvable even if process.cwd is elsewhere.
   const binaryDir = path.dirname(path.resolve(binaryPath))
-  const metalCandidate = backend === "metal"
+  const isolateExternalLibraries = backend === "metal" || isolateLibraries
   const windowsGpu = process.platform === "win32" && backend !== "cpu"
   // Win32 accepts case-insensitive environment keys. Drop all forms before setting PATH.
-  // The Metal candidate must not inherit a Homebrew or external backend path.
-  const parentEnv = metalCandidate
-    ? Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:DYLD_LIBRARY_PATH|DYLD_FALLBACK_LIBRARY_PATH|GGML_BACKEND_PATH)$/i.test(key)))
+  // Metal, and the CPU binary that replaces it, must not inherit Homebrew or an external backend.
+  const sourceEnv = opts.parentEnv ?? process.env
+  const parentEnv = isolateExternalLibraries
+    ? Object.fromEntries(Object.entries(sourceEnv).filter(([key]) => !/^(?:DYLD_LIBRARY_PATH|DYLD_FALLBACK_LIBRARY_PATH|GGML_BACKEND_PATH)$/i.test(key)))
     : windowsGpu
-      ? Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:PATH|GGML_BACKEND_PATH)$/i.test(key)))
-      : process.env
+      ? Object.fromEntries(Object.entries(sourceEnv).filter(([key]) => !/^(?:PATH|GGML_BACKEND_PATH)$/i.test(key)))
+      : sourceEnv
 
   if (opts.signal?.aborted) {
     throw new WhisperRunnerError("aborted", "whisper aborted before start")
@@ -385,13 +418,13 @@ function runWhisperAttempt(
                   DYLD_LIBRARY_PATH: [
                     binaryDir,
                     path.join(binaryDir, "..", "lib"),
-                    metalCandidate ? undefined : process.env.DYLD_LIBRARY_PATH,
+                    isolateExternalLibraries ? undefined : sourceEnv.DYLD_LIBRARY_PATH,
                   ].filter(Boolean).join(path.delimiter),
                   DYLD_FALLBACK_LIBRARY_PATH: [
                     binaryDir,
                     path.join(binaryDir, "..", "lib"),
-                    ...(metalCandidate ? [] : ["/opt/homebrew/lib", "/usr/local/lib"]),
-                    metalCandidate ? undefined : process.env.DYLD_FALLBACK_LIBRARY_PATH,
+                    ...(isolateExternalLibraries ? [] : ["/opt/homebrew/lib", "/usr/local/lib"]),
+                    isolateExternalLibraries ? undefined : sourceEnv.DYLD_FALLBACK_LIBRARY_PATH,
                   ].filter(Boolean).join(path.delimiter),
                 }
               : {}),
