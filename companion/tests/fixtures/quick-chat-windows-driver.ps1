@@ -749,6 +749,8 @@ function Close-Quick-Tab {
 
 try {
   if ($Action -eq 'selftest') {
+    function Write-SelftestPhase([string]$Name) { [Console]::Error.WriteLine("SELFTEST_PHASE $Name") }
+    Write-SelftestPhase 'startup'
     function Native-Identity {
       return $script:selftestIdentity
     }
@@ -788,6 +790,7 @@ try {
     $script:selftestHit = [pscustomobject]@{ handle = 99; pid = 42; className = '#32768'; visible = $true }
     $before = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 1000
     if (-not $before -or $script:selftestClicks -ne 1) { throw 'The pre-deadline control did not click its valid target exactly once.' }
+    Write-SelftestPhase 'control-before-deadline'
 
     $script:events.Clear()
     $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
@@ -803,6 +806,7 @@ try {
     if ($late -or $script:selftestClicks -ne 0 -or $lateError -notmatch 'Quick chat did not reach') {
       throw "The post-deadline control clicked a target or failed for another reason: $lateError"
     }
+    Write-SelftestPhase 'control-after-deadline'
     $script:events.Clear()
     $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
     $script:identityChangedDuringMenu = $true
@@ -818,6 +822,7 @@ try {
     if ($occluded -or $script:selftestClicks -ne 0 -or $occludedError -notmatch 'occluded') {
       throw "The occlusion control clicked a target or failed for another reason: $occludedError"
     }
+    Write-SelftestPhase 'control-occlusion'
     $script:events.Clear()
     $script:nativePid = 42
     $script:nativeWindow = [IntPtr]42
@@ -838,6 +843,7 @@ try {
     if ($censusFlip -or $script:selftestClicks -ne 0 -or $censusFlipError -notmatch 'Quick chat did not reach') {
       throw "The census-identity control clicked a stale target or failed for another reason: $censusFlipError"
     }
+    Write-SelftestPhase 'control-census-identity'
     ${function:Send-Click} = $script:selftestRealSendClick
     function Send-Mouse([bool]$Right, [bool]$Down) {
       if ($Down) { $script:selftestDowns++ } else { $script:selftestUps++ }
@@ -850,6 +856,7 @@ try {
     if ($script:selftestDowns -ne 1 -or $script:selftestUps -ne 1) {
       throw "The in-deadline press control did not pair exactly one down and up: $pairedPress"
     }
+    Write-SelftestPhase 'control-press-pairing'
     $script:selftestDowns = 0
     $script:selftestUps = 0
     $expiredClock = [Diagnostics.Stopwatch]::StartNew()
@@ -861,6 +868,7 @@ try {
     if ($script:selftestDowns -ne 0 -or $script:selftestUps -ne 0 -or $expiredPressError -notmatch 'the menu press') {
       throw "The expired-press control pressed a button or failed for another reason: down=$($script:selftestDowns) up=$($script:selftestUps) $expiredPressError"
     }
+    Write-SelftestPhase 'control-expired-press'
     $addressBar = New-Test-Edit 'view_1017' '127.0.0.1:23403' 'Address and search bar' 'OmniboxViewViews'
     $body = New-Test-Edit 'document-body' 'http://127.0.0.1:23403/'
     $root = Select-LoopbackAddress @($addressBar, $body) 'http://127.0.0.1:23403/'
@@ -870,11 +878,13 @@ try {
     $wrongPath = New-Test-Edit 'view_1017' 'http://127.0.0.1:23403/wrong' 'Address and search bar' 'OmniboxViewViews'
     $wrong = Select-LoopbackAddress @($wrongPath, $body) 'http://127.0.0.1:23403/'
     if (@($wrong.accepted).Count -ne 0) { throw 'A body edit spoofed the expected navigation.' }
+    Write-SelftestPhase 'control-address'
     $ForegroundDeadlineTick = 10000
     Assert-ForegroundDeadline 10000
     $foregroundLateError = ''
     try { Assert-ForegroundDeadline 10001 } catch { $foregroundLateError = $_.Exception.Message }
     if ($foregroundLateError -notmatch 'exceeded the menu selection deadline') { throw 'The late foreground control did not reject its sample.' }
+    Write-SelftestPhase 'control-foreground'
     [pscustomobject]@{
       beforeDeadline = 'accepted'; afterDeadline = 'rejected'; afterClickCount = $script:selftestClicks
       addressRoot = 'accepted'; addressWrongPath = 'rejected'
