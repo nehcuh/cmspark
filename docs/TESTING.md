@@ -385,7 +385,7 @@ uv run --no-project --with playwright python companion/scripts/test-web-surfaces
 
 隔离 app 验收同时开启 `CMSPARK_917_HANDOFF_RECEIPT=1`。已绑定的 helper 以 `GetTickCount64` 记录进入移交函数和首次返回，只写固定的阶段及原因。子进程记录在 stdout 关闭后区分缺失、仅进入、无效与完整回执。完整回执给出是否调用 `SendMessageTimeout`；返回零表示交付未获确认，非零表示 API 调用成功。前台和输入焦点仍分别以原生观察和页面采样判定。
 
-回退清理先保存目标标签的 UIA runtime ID。见证导航后，同一次枚举须给出唯一的原目标与唯一的 `about:blank`。确认目标被选中、原 HWND/PID 仍在前台且地址栏精确匹配后才发出关闭键；这些检查共享原见证等待的 15 秒。合成树在原清理入口覆盖暂缺后恢复、持续缺失、同名替换、重复目标、错误地址、失去前台与仍选中见证页。
+回退清理以精确页名绑定原目标，见证导航后在同一次枚举中绑定唯一的原目标和唯一的 `about:blank`。发出关闭键前，在原前台 HWND/PID 下复核两个 runtime ID 各出现一次，精确 Omnibox 地址匹配，原目标元素确实选中，见证仍在且未选中。共享的 15 秒截止同时约束等待和实际发送。上述条件均成立时，`ready-name-changed` 记录原目标的可访问名称已变化。合成树覆盖改名后的原目标、同名替换、原元素失效、错误地址、第三个标签被选中及发送前切换。
 
 前台观察器在原采样轮次记录自有可见启动标题 `127.0.0.1_/` 与最终标题各自的候选数，唯一匹配时记录其 HWND/PID，同时读取当前前台 HWND/PID 和本轮 tick。观察结束后一次写入 `foreground-samples`，最多 128 轮，`incomplete` 标示记录不完整。启动标题只用于观察；通过仍要求原截止前采到最终标题的自有前台窗口，随后与 CDP 和实际紧凑窗口核对。
 
@@ -429,6 +429,8 @@ The unshipped acceptance host built with `CMSPARK_AX571_DIAGNOSTICS` may attach 
 ## #476 浏览器任务纵向切片
 
 `desktop-browser-task-476.test.ts` 使用 stock renderer、真实 HMAC/channel、canonical run 注册、真实 adapter 和 ThreadManager 保存／reload，配合受控 provider／Chrome API 接口，验证选择不是执行、15秒内绑定后模型延迟不续期／不丢同一运行限制、精确 peer/tab 和零背景激活。实际工厂与原 pending-map／BrowserBridge 的 CDP／scripting 读取闭包另核，不能把受控 API 当浏览器证据。永久负控覆盖同名／错 peer、旧 ACK、A/B/A、失权、导航观察、错误租约、已有确认、64容量与取消后挂起调用。
+
+真实扩展源码经 Owned 加载器加载：读取、转译和编译模块及其相对依赖都在计时运行之前完成，原 1000ms 时限只约束脚本执行，没有放宽。源码边界、受控页面、后台标签身份和求值顺序都不变。永久负控另含计时运行期间读取依赖源码的次数为 0、每次运行的时限都是 1000ms，以及永不让出的脚本仍按原 1000ms 报 `ERR_SCRIPT_EXECUTION_TIMEOUT`。
 
 本批源验证不启动真实浏览器或本机原生 host。后续精确 head 的 Windows/macOS native 与真实已认证扩展证据仍为验收门，旧归档／MCP／资源／对话原生回调也必须保留；没有为本片伪造新 native PASS 或改变原预算、测试列表和平台 skip。背景读取不允许 image phase1／phase2 或 unknown 分支绕过矩阵；非 native 路径保留原语义。方法表实际 v8/read11/renderer25/native27，controller-only retire 与 confirmation 决策均不进 renderer 表。
 

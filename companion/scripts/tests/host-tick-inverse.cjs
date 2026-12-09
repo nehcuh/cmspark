@@ -11,6 +11,7 @@ const pairs = [
 function restoreHostTick(raw) {
   if (typeof raw !== 'string') throw new Error('HOST_TICK_SOURCE_REQUIRED')
   if (!raw.includes('hostTicks') && !raw.includes('D476_WS_HOST_TICK')) return raw
+  raw = require('./local-acp-phase-inverse.cjs').restoreLocalAcpPhase476(raw)
   const eol = raw.includes('\r\n') ? '\r\n' : '\n'
   let value = raw.replace(/\r\n/g, '\n')
   for (const [current, prior] of pairs) {
