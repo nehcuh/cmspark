@@ -383,6 +383,8 @@ uv run --no-project --with playwright python companion/scripts/test-web-surfaces
 
 定位启动延迟时，用菜单放开的 `menuSelectionTick` 对齐驱动的 HWND 采样、`QUICK_CHAT_CHILDREN_917` 与 `QUICK_CHAT_PHASES_917`。三个入口在 Windows 上共用开机单调毫秒。子进程记录区分自有 app 和向该 PID 移交前台的 PowerShell 的实际 spawn、异步错误及 exit。helper 成功退出仍须核窗口的真实前台。JS 记录专用端口文件缺失、不可读、内容不符或两行通过，以及同一次 DOM 采样中的文档完成、页面焦点和输入框焦点。每个状态保存首次、末次观察和次数，首次观察是上界。托管作业在安装依赖前建立专用 home、应用数据与缓存目录。
 
+回退清理先保存目标标签的 UIA runtime ID。见证导航后，同一次枚举须给出唯一的原目标与唯一的 `about:blank`。确认目标被选中、原 HWND/PID 仍在前台且地址栏精确匹配后才发出关闭键；这些检查共享原见证等待的 15 秒。合成树在原清理入口覆盖暂缺后恢复、持续缺失、同名替换、重复目标、错误地址、失去前台与仍选中见证页。
+
 前台观察器在原采样轮次记录自有可见启动标题 `127.0.0.1_/` 与最终标题各自的候选数，唯一匹配时记录其 HWND/PID，同时读取当前前台 HWND/PID 和本轮 tick。观察结束后一次写入 `foreground-samples`，最多 128 轮，`incomplete` 标示记录不完整。启动标题只用于观察；通过仍要求原截止前采到最终标题的自有前台窗口，随后与 CDP 和实际紧凑窗口核对。
 
 ## #473 对话管理

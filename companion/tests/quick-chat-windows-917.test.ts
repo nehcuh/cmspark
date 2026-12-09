@@ -213,6 +213,13 @@ test('an unconfirmed app exit fails at the original deadline and cleanup cannot 
   assert.equal(waitForExit(), result)
 })
 
+test('Windows fallback cleanup closes only the original selected tab when UIA enumerations change', { skip: !enabled }, async () => {
+  const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
+  const { stdout } = await execFileAsync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.resolve('tests/fixtures/quick-chat-tab-cleanup-control.ps1')], { windowsHide: true, timeout: 15_000 })
+  assert.equal(stdout.trim(), 'tab cleanup controls passed')
+})
+
 test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary`, {
   skip: !enabled,
   timeout: 180_000,

@@ -752,6 +752,28 @@ function All-Quick-Tabs {
     [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
   ))
 }
+function Tab-Identity($Tab) {
+  $id = $Tab.GetRuntimeId()
+  if (-not $id -or $id.Count -eq 0) { throw 'The browser tab has no UIA runtime identity.' }
+  return ($id -join ',')
+}
+function Cleanup-TabPair($Tabs, [string]$TargetId) {
+  $target = $witness = $null
+  foreach ($tab in $Tabs) {
+    switch -CaseSensitive ($tab.Current.Name) {
+      'CMspark 快速对话' {
+        if ($target -or (Tab-Identity $tab) -cne $TargetId) { throw 'The original quick-chat tab is ambiguous or was replaced.' }
+        $target = $tab
+      }
+      'about:blank' {
+        if ($witness) { throw 'The blank witness tab is ambiguous.' }
+        $witness = $tab
+      }
+    }
+  }
+  if ($target -and $witness) { return [pscustomobject]@{ target = $target; witness = $witness } }
+  return $false
+}
 function Record-Quick-Tabs {
   Record-Event 'browser-tab-candidates' @{ tabs = @(All-Quick-Tabs | ForEach-Object {
     [pscustomobject]@{ name = $_.Current.Name; offscreen = $_.Current.IsOffscreen; bounds = $_.Current.BoundingRectangle.ToString() }
@@ -769,7 +791,7 @@ function Send-BrowserKeys([string]$Keys) {
   if ([QuickChat917Native]::GetForegroundWindow() -ne [IntPtr]$script:quickWindow.Current.NativeWindowHandle) {
     throw 'Refusing to send browser cleanup keys to another foreground window.'
   }
-  Record-Event 'browser-keys' @{ keys = $Keys }
+  Record-Event 'browser-keys' @{ keySequence = $Keys }
   [Windows.Forms.SendKeys]::SendWait($Keys)
 }
 function Close-Quick-Tab {
@@ -778,6 +800,7 @@ function Close-Quick-Tab {
   Record-Quick-Tabs
   $target = @(Quick-Tab 'CMspark 快速对话')
   if ($target.Count -ne 1) { throw 'The exact quick-chat tab could not be identified.' }
+  $targetId = Tab-Identity $target[0]
   Select-Quick-Tab $target[0]
   $initialCount = (All-Quick-Tabs).Count
   Send-BrowserKeys '^t'
@@ -785,18 +808,19 @@ function Close-Quick-Tab {
   Send-BrowserKeys '^l'
   Send-BrowserKeys 'about:blank'
   Send-BrowserKeys '{ENTER}'
-  $witness = Poll {
-    $tabs = @(Quick-Tab 'about:blank')
-    if ($tabs.Count -eq 1) { return $tabs[0] }
-    return $false
-  } 'the blank witness tab'
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $pair = Poll { Cleanup-TabPair @(All-Quick-Tabs) $targetId } 'the original tab and blank witness in one enumeration' $clock
   $script:quickWindowPid = $script:quickWindow.Current.ProcessId
   $script:quickWindowHwnd = $script:quickWindow.Current.NativeWindowHandle
-  Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $witness.Current.Name }
-  Record-Quick-Tabs
-  $target = @(Quick-Tab 'CMspark 快速对话')
-  if ($target.Count -ne 1) { throw 'The quick-chat tab changed before cleanup.' }
-  Select-Quick-Tab $target[0]
+  Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $pair.witness.Current.Name }
+  Select-Quick-Tab $pair.target
+  $null = Poll {
+    $active = Quick-Window
+    if (-not $active -or -not $active.foreground -or $active.hwnd -ne $script:quickWindowHwnd -or
+        $active.pid -ne $script:quickWindowPid -or $active.address -cne $ExpectedAddress) { return $false }
+    $selection = $pair.target.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+    return $selection.Current.IsSelected
+  } 'the selected original tab at its exact address before closing' $clock
   Send-BrowserKeys '^w'
   $null = Poll {
     if ((@(Quick-Tab 'CMspark 快速对话')).Count -eq 0 -and (@(Quick-Tab 'about:blank')).Count -eq 1) { return $true }
