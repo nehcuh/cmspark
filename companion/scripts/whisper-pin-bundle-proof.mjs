@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-const modules = ['whisper-binary-pins', 'whisper-binary-download', 'whisper-prewarm', 'whisper-state', 'stt-session-service'];
+// binary-resolve uses the pin to select the verified CPU executable for fallback.
+const modules = ['whisper-binary-pins', 'binary-resolve', 'whisper-binary-download', 'whisper-prewarm', 'whisper-state', 'stt-session-service'];
 // Pin extraction below relies on these two functions' exact semantics. A change
 // to either requires reviewing and updating this contract alongside its tests.
 const contracts = {
