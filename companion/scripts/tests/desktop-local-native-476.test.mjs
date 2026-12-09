@@ -7,6 +7,7 @@ import {desktopLocalFixture} from '../desktop-mcp-fixture.mjs'
 import {restoreCloseObservation476} from './observation-788-inverse.mjs'
 import {restoreHostTick} from './host-tick-inverse.cjs'
 import {restoreSuccessTiming476} from './success-timing-inverse.cjs'
+import {pairs as localAcpPhasePairs} from './local-acp-phase-inverse.cjs'
 const root=new URL('../../',import.meta.url),read=rel=>fs.readFileSync(new URL(rel,root),'utf8')
 const methods=['desktop.local.state','desktop.terminal.open','desktop.terminal.input','desktop.terminal.resize','desktop.terminal.ack','desktop.terminal.ping','desktop.terminal.close','desktop.terminal.return','desktop.agent.start','desktop.agent.prompt','desktop.agent.cancel']
 test('both native finite method grammars agree with exactly eleven approved local methods',()=>{
@@ -295,13 +296,13 @@ function actualAcpObserver808(){
  const source=read('tests/fixtures/local-acp-observation-795.ts');const js=ts705.transpileModule(source,{compilerOptions:{module:ts705.ModuleKind.CommonJS,target:ts705.ScriptTarget.ES2022}}).outputText;const exports={};vm.runInNewContext('(function(exports,require){'+js+'\n})',{Number,Math,Object})(exports,name=>{assert.equal(name,'node:util');return {types:observationTypes772}});return exports.createLocalAcpObservation795
 }
 test('ACP observer preserves original promise and safely projects fixed rejection and abort buckets',async()=>{
- const make=actualAcpObserver808();let n=1000,calls=0;const f=make(true,()=>{calls++;return n});n=1750;const error=Object.assign(new Error('OWNED_PRIVATE'),{code:'EPIPE'});await assert.rejects(f.track(Promise.reject(error)),e=>e===error);n=2000;f.markAbort();assert.deepEqual(JSON.parse(JSON.stringify(f.snapshot())),{schema:1,attempts:1,outcome:'THREW'});assert.deepEqual(JSON.parse(JSON.stringify(f.detail())),{schema:1,attempts:1,outcome:'THREW',rejectionBucket:3,abortBucket:4,errorClass:'EPIPE',messageClass:'OTHER'});assert.equal(JSON.stringify(f.detail()).includes('OWNED_PRIVATE'),false);assert.ok(calls>=3)
+ const make=actualAcpObserver808();let n=1000,calls=0;const f=make(true,()=>{calls++;return n});n=1750;const error=Object.assign(new Error('OWNED_PRIVATE'),{code:'EPIPE'});await assert.rejects(f.track(Promise.reject(error)),e=>e===error);n=2000;f.markAbort();assert.deepEqual(JSON.parse(JSON.stringify(f.snapshot())),{schema:1,attempts:1,outcome:'THREW'});assert.deepEqual(JSON.parse(JSON.stringify(f.detail())),{schema:1,attempts:1,outcome:'THREW',rejectionBucket:3,abortBucket:4,errorClass:'EPIPE',messageClass:'OTHER',phase:'THREW'});assert.equal(JSON.stringify(f.detail()).includes('OWNED_PRIVATE'),false);assert.ok(calls>=3)
  const disabled=make(false,()=>{throw Error('must not read clock')}),raw=Promise.resolve(7);assert.equal(disabled.track(raw),raw);disabled.markAbort();assert.equal(await raw,7)
 });
 test('ACP observer handles traps, clock failure and overlapping attempts without altering rejection',async()=>{
  const make=actualAcpObserver808();let traps=0;const trap=new Proxy({},{getOwnPropertyDescriptor(){traps++;throw Error('PRIVATE')}}),f=make(true,()=>1);await assert.rejects(f.track(Promise.reject(trap)),e=>e===trap);assert.equal(f.detail().errorClass,'UNKNOWN');assert.equal(traps,0)
  const clock=make(true,()=>{throw Error('PRIVATE')}),error=Error('owned');await assert.rejects(clock.track(Promise.reject(error)),e=>e===error);clock.markAbort();assert.equal(clock.detail().rejectionBucket,null);assert.equal(clock.detail().abortBucket,null)
- const multi=make(true,()=>1);await Promise.all([multi.track(Promise.resolve({})),multi.track(Promise.resolve(null))]);assert.equal(multi.snapshot().outcome,'AMBIGUOUS');assert.equal(multi.detail().rejectionBucket,null);assert.equal(multi.detail().errorClass,null);assert.equal(multi.detail().messageClass,null)
+ const multi=make(true,()=>1);await Promise.all([multi.track(Promise.resolve({})),multi.track(Promise.resolve(null))]);assert.equal(multi.snapshot().outcome,'AMBIGUOUS');assert.equal(multi.detail().phase,'AMBIGUOUS');assert.equal(multi.detail().rejectionBucket,null);assert.equal(multi.detail().errorClass,null);assert.equal(multi.detail().messageClass,null)
 });
 function reachReopen808(form,logFault=false){
  const f=fixture(form,logFault);f.node('local-feedback').textContent='已选择';data(f,1);ack(f,'ack-1');f.receive({type:'desktop.terminal.resize.result',ok:true});f.receive({type:'desktop.terminal.close.result',ok:true});f.handlers.keyup({key:'Enter',target:{id:'local-select'},isTrusted:true});f.receive({type:'desktop.terminal.return.result',status:'saved'});assert.equal(has(f,'D476_LOCAL_SAVED'),1);return f
@@ -332,6 +333,7 @@ test('host observation source consumer rejects missing duplicated and altered cl
  for(const eol of ['\n','\r\n']){
   const source=actual.replace(/\n/g,eol),begin=source.indexOf(marker),finish=source.indexOf(end,begin);assert.ok(begin>=0&&finish>begin)
   assert.doesNotThrow(()=>hostObservationSource808(file,source))
+  if(eol==='\n')assert.throws(()=>hostObservationSource808(file,source.replace(localAcpPhasePairs[0][0],localAcpPhasePairs[0][1])),/LOCAL_ACP_PHASE_ONCE/)
   for(const bad of [source.slice(0,begin)+source.slice(finish+end.length),source.replace(marker,marker+marker),source.replace(marker,'/*OBS475_CLOSE_BEGIN*/'),source+eol])assert.throws(()=>hostObservationSource808(file,bad),{code:'ERR_ASSERTION'})
   assert.equal(hostObservationSource808('tests/fixtures/desktop-476/local-acceptance.cpp',source),source,'other consumer paths remain unchanged')
  }

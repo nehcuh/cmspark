@@ -8,6 +8,7 @@ import test from 'node:test'
 import { inspect } from 'node:util'
 import WebSocket from 'ws'
 import type { DesktopMiniAction } from '../src/mini/desktop-mini'
+import { CdpHandshakeError, connectCdpSocket, parseDevToolsActivePort, type ChildExit } from './helpers/mini-cdp-connect'
 
 const enabled = process.platform === 'win32' && process.env.CMSPARK_MINI_NATIVE_TRANSLATION === '1'
 const supply = require(path.resolve('../scripts/tests/cockpit-bridge-browser-supply.cjs'))
@@ -92,20 +93,19 @@ class Cdp {
   }
 }
 
-async function connect(url: string): Promise<Cdp> {
+async function connect(url: string, chromeExit?: Promise<ChildExit>): Promise<Cdp> {
   console.error('CDP_CONNECT', url)
-  const ws = new WebSocket(url, { handshakeTimeout: 5000 })
-  ws.on('unexpected-response', (_request, response) => {
-    console.error('CDP_UNEXPECTED_RESPONSE', response.statusCode, response.statusMessage)
-  })
-  await new Promise<void>((resolve, reject) => {
-    ws.once('open', () => resolve())
-    ws.once('error', error => {
-      console.error('CDP_CONNECT_ERROR', inspect(error))
-      reject(error)
-    })
-  })
-  return new Cdp(ws)
+  try {
+    const { ws, diagnostic } = await connectCdpSocket(url, { handshakeTimeoutMs: 5000, chromeExit })
+    console.error('CDP_CONNECT_OPEN', JSON.stringify(diagnostic))
+    return new Cdp(ws)
+  } catch (error) {
+    if (error instanceof CdpHandshakeError) {
+      console.error('CDP_HANDSHAKE_DIAGNOSTIC', JSON.stringify(error.diagnostic))
+    }
+    console.error('CDP_CONNECT_ERROR', inspect(error))
+    throw error
+  }
 }
 
 function exit(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
@@ -277,7 +277,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     mini = new WindowsMini(data, run, visible => { miniVisible = visible }, message => { miniActionError = message })
     await mini.start()
 
-    stage = 'BROWSER'
+    stage = 'BROWSER_LAUNCH'
     const pin = supply.selectPin(admission)
     const archive = path.join(root, 'chrome-win64.zip')
     await supply.download(pin, archive)
@@ -299,20 +299,22 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     chrome.stdout!.on('data', chunk => fs.appendFileSync(chromeLog, chunk))
     chrome.stderr!.on('data', chunk => fs.appendFileSync(chromeLog, chunk))
     const chromeExit = exit(chrome)
+    stage = 'BROWSER_PORT'
     const portFile = path.join(profile, 'DevToolsActivePort')
-    const lines = await Promise.race([
+    const endpoint = await Promise.race([
       waitFor(() => {
-      try {
-        const parts = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/)
-        return parts.length === 2 && /^\d+$/.test(parts[0]) && parts[1].startsWith('/devtools/browser/') ? parts : false
-      } catch { return false }
+        try {
+          return parseDevToolsActivePort(fs.readFileSync(portFile, 'utf8')) ?? false
+        } catch { return false }
       }, 15_000),
       chromeExit.then(result => {
         throw new Error(`chrome exited code=${result.code} signal=${result.signal}`)
       }),
     ])
-    const socketBase = 'ws://127.0.0.1:' + lines[0]
-    cdp = await connect(socketBase + lines[1])
+    stage = 'BROWSER_HANDSHAKE'
+    const socketBase = 'ws://127.0.0.1:' + endpoint.port
+    cdp = await connect(socketBase + endpoint.wsPath, chromeExit)
+    stage = 'BROWSER_WORKER'
     const targets = async () => (await cdp!.call('Target.getTargets')).targetInfos as any[]
     const worker = await waitFor(async () => {
       const rows = await targets()

@@ -2108,6 +2108,7 @@ export function useWebSocket() {
             dispatch({
               type: "SET_VOICE_MODEL_ERROR",
               error: typeof msg.error === "string" && msg.error ? msg.error : "Unknown voice.model error",
+              owner: typeof msg.id === "string" && msg.id ? msg.id : null,
             })
             break
           }
