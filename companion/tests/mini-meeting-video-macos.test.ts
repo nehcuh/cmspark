@@ -21,7 +21,7 @@ test("macOS Mini meeting source parser, picker modes and filter style contract",
     assert.match(stdout, /PASS Mini meeting source preference, filter style and strict message keys/)
     assert.match(stdout, /PASS Mini exports the existing MP4 and preserves both files on failure/)
     assert.match(stdout, /PASS Mini meeting window recording projection, strict rejection and level restore/)
-    assert.match(stdout, /PASS Mini meeting video stop watchdog replies without a recording delegate/)
+    assert.match(stdout, /PASS Mini meeting video stop watchdog keeps ownership, retries and restarts after confirmation/)
   } finally {
     await rm(owned, { recursive: true, force: true })
   }

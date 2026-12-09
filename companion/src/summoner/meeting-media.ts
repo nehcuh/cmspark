@@ -250,12 +250,24 @@ export const SUMMONER_MEETING_MEDIA_JS = MEETING_FORMAT_JS + String.raw`
   };
   function stopMeetingVideo(s) {
     if (s.mode !== "video") return Promise.resolve();
-    if (!s.videoStop) {
+    if (!s.stoppingVideo) {
       s.stoppingVideo=true;
       s.mic?.getTracks().forEach(t => t.stop());
       s.mix?.close().catch(() => {});
-      s.videoStop = videoCommand(s, "stop").catch(error => { s.videoError = error });
     }
-    return s.videoStop;
+    if (!s.videoStop) {
+      const attempt = () => videoCommand(s, "stop").then(function(){
+        if(s.videoStopError && s.videoError===s.videoStopError)s.videoError=null;
+        s.videoStopError=null;
+      }).catch(error => { s.videoStopError=error; s.videoError=error });
+      s.videoStop = (async function(){
+        await attempt();
+        // One bounded retry belongs to every normal end, abort and disconnect path.
+        // Two failures stay visible and leave the native owner available for a later stop.
+        if(s.videoStopError)await attempt();
+        if(s.videoStopError)s.videoStop=null;
+      })();
+    }
+    return s.videoStop || Promise.resolve();
   }
 `

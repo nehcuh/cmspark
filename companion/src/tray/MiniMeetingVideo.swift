@@ -228,10 +228,12 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
   private var output: SCRecordingOutput?
   private var file: URL?
   private var temporary: URL?
+  private var recordingFailure: String?
   private var stopping = false
   private var stopWatchdog: DispatchWorkItem?
   private var stopStandIn: MiniMeetingStopCapture?
   private var activeStop: MiniMeetingStopCapture?
+  private var stopAttempt = 0
   private var samples = Data()
   private let picker = SCContentSharingPicker.shared
 
@@ -346,30 +348,49 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
     }
     guard let source else { finish(nil); return }
     activeStop = source
-    // One deadline for the whole stop. stopCapture succeeding only proves the
-    // capture halted; the file is closed by recordingOutputDidFinishRecording,
-    // so the deadline stays armed until that delegate (or a timeout) lands.
-    // It is never treated as success: a timed-out movie is discarded, not moved.
+    stopAttempt += 1
+    let attempt = stopAttempt
+    // A reply deadline is not proof that ScreenCaptureKit stopped. Keep the stream,
+    // output and hidden movie owned so a repeated stop can retry the same capture.
     armStopWatchdog(miniMeetingVideoStopTimeout)
     source.stopCapture { [weak self] error in
       DispatchQueue.main.async {
-        guard let self, self.activeStop === source else { return }
-        if error != nil || self.stopStandIn != nil { self.finish(error?.localizedDescription); return }
+        guard let self, self.activeStop === source, self.stopAttempt == attempt else { return }
+        if let error { self.stopFailed("视频停止未确认：" + error.localizedDescription); return }
+        if self.stopStandIn != nil || self.recordingFailure != nil { self.finish(self.recordingFailure); return }
       }
     }
   }
 
+  private func stopFailed(_ reason: String) {
+    stopWatchdog?.cancel()
+    stopWatchdog = nil
+    activeStop = nil
+    stopping = false
+    let replies = stopReplies
+    stopReplies.removeAll()
+    for reply in replies { reply(nil, reason) }
+  }
+
   private func armStopWatchdog(_ delay: Double) {
-    let watchdog = DispatchWorkItem { [weak self] in self?.finish("视频停止超时") }
+    let watchdog = DispatchWorkItem { [weak self] in
+      self?.stopFailed("视频停止超时；系统尚未确认停止，请再次结束录制或关闭会议窗口")
+    }
     stopWatchdog?.cancel()
     stopWatchdog = watchdog
     DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: watchdog)
   }
 
   /// Test seam: stop against a stand-in that never delivers SCStream delegates.
-  func testingBeginStop(capture id: String, standIn: MiniMeetingStopCapture, reply: @escaping Reply) {
+  func testingBeginStop(capture id: String, standIn: MiniMeetingStopCapture, directory: URL? = nil,
+                        recordingFailure: String? = nil, reply: @escaping Reply) {
     capture = id
     stopStandIn = standIn
+    self.recordingFailure = recordingFailure
+    if let directory {
+      file = directory.appendingPathComponent(id + ".mp4")
+      temporary = directory.appendingPathComponent("." + id + ".mp4")
+    }
     stop(reply)
   }
 
@@ -390,7 +411,10 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
   func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
     DispatchQueue.main.async {
       guard self.output === recordingOutput else { return }
-      self.stream?.stopCapture(completionHandler: { _ in }); self.finish(error.localizedDescription)
+      // The writer has failed, but its stream may still capture. Discard the movie
+      // only after that same stream confirms stopping; a timeout remains retryable.
+      self.recordingFailure = error.localizedDescription
+      self.stop(nil)
     }
   }
   func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -426,7 +450,7 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
     output = nil
     stopStandIn = nil
     stopping = false
-    var error = failure
+    var error = failure ?? recordingFailure
     if error == nil, let temporary, let file {
       do { try FileManager.default.moveItem(at: temporary, to: file) }
       catch let cause { error = cause.localizedDescription }
@@ -441,7 +465,7 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
     pendingStart?(nil, reason ?? "视频录制已停止")
     for reply in replies { reply(reason == nil ? true : nil, reason) }
     picker.isActive = false
-    selection = nil; requestedSource = nil; temporary = nil; file = nil
+    selection = nil; requestedSource = nil; temporary = nil; file = nil; recordingFailure = nil
     samples.removeAll()
   }
 }
