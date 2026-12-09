@@ -28,6 +28,8 @@ test('fictional ACP phases stay distinct from denial, and an unannotated null st
   const detail=current.detail();assert.equal(JSON.stringify(detail).includes('owned'),false);assert.ok(Buffer.byteLength(JSON.stringify(detail),'utf8')<512)
   return detail.phase
  }
+ // Direct protocol start prepares Windows process ownership first, the same prerequisite the manager uses before spawn.
+ if(process.platform==='win32'){const {prepareWindowsJob}=await import('../src/process/windows-job');await prepareWindowsJob()}
  const quiet=box.note;box.note=()=>{}
  assert.equal(await run(process.execPath,['-e','process.exit(0)'],false),'UNKNOWN')
  box.note=quiet
