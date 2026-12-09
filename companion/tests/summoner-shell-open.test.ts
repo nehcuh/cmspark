@@ -483,7 +483,10 @@ test("Mini long press keeps recovery after failed navigation and same-port servi
   const tray = new SwiftTrayAdapter()
   const thread = { id: "fictional-recovery", title: "Fictional Recovery" }
   const messages = [{ id: "history", role: "user", content: "Fictional history" }]
-  const sends: Array<[string, string, string, boolean]> = [], creates: unknown[] = [], tokens: string[] = []
+  const sends: Array<[string, string, string, boolean]> = [], creates: unknown[] = []
+  // The credential of every service request and who asked. The product asks once per long
+  // press and gets the running service back; the harness asks when it brings the service back.
+  const credentials: Array<{ from: "press" | "harness", token: string }> = []
   let serverOptions: Parameters<typeof webShell.startSummonerWebServer>[0] | undefined, dropFirstService = true
   let miniOpens = 0, documentRequests = 0, refused = 0
   // The lease and chat posts are the submission path; their statuses show which session reached it.
@@ -501,9 +504,9 @@ test("Mini long press keeps recovery after failed navigation and same-port servi
   }
   subscribe("http.server.request.start", onRequest)
   subscribe("http.server.response.finish", onResponse)
-  const startService = async (opts: Parameters<typeof webShell.startSummonerWebServer>[0]) => {
+  const startService = async (opts: Parameters<typeof webShell.startSummonerWebServer>[0], from: "press" | "harness" = "press") => {
     const service = await webShell.startSummonerWebServer({ ...opts, preferredPort: port })
-    tokens.push(service.token)
+    credentials.push({ from, token: service.token })
     if (dropFirstService) {
       dropFirstService = false
       webShell.stopSummonerWebServer()
@@ -566,7 +569,7 @@ test("Mini long press keeps recovery after failed navigation and same-port servi
       if (event.request === "recover-first-load") {
         assert.equal(documentRequests, 0)
         assert.ok(serverOptions)
-        await startService(serverOptions!)
+        await startService(serverOptions!, "harness")
         fs.writeFileSync(path.join(dir, "first-load-recovered"), "ready")
       }
       if (event.phase === "first-load recovery restored the document on the same port") {
@@ -580,14 +583,16 @@ test("Mini long press keeps recovery after failed navigation and same-port servi
         assert.equal(documentRequests, 1)
         assert.deepEqual(sends, [["chat.create", thread.id, "before-restart", true]])
         assert.equal(refused, 0)
+        assert.equal(new Set(credentials.map(entry => entry.token)).size, 2, "a healthy long press must not rotate the session")
       }
       if (event.request === "restart-service") {
         // The same port comes back with a rotated session credential, as after a service restart.
         webShell.stopSummonerWebServer()
         assert.ok(serverOptions)
-        const rotated = await startService(serverOptions!)
+        const previous = credentials[credentials.length - 1].token
+        const rotated = await startService(serverOptions!, "harness")
         assert.equal(rotated.port, port)
-        assert.notEqual(rotated.token, tokens[tokens.length - 2])
+        assert.notEqual(rotated.token, previous)
         fs.writeFileSync(path.join(dir, "service-restarted"), "rotated")
       }
       if (event.phase === "same-port restart recovered the original authentication flow") {
@@ -605,8 +610,11 @@ test("Mini long press keeps recovery after failed navigation and same-port servi
     assert.equal(miniOpens, 5)
     assert.equal(documentRequests, 2)
     assert.deepEqual(submissions.filter(([route]) => route === "/api/chat"), [["/api/chat", 200], ["/api/chat", 200]])
-    assert.equal(tokens.length, 3)
-    assert.equal(new Set(tokens).size, 3)
+    // Three services existed in turn: the dropped one the press started, the one the harness
+    // brought back, and the rotated one. No later press started a service of its own.
+    const services = credentials.filter((entry, index) => index === 0 || entry.token !== credentials[index - 1].token)
+    assert.deepEqual(services.map(entry => entry.from), ["press", "harness", "harness"])
+    assert.equal(new Set(services.map(entry => entry.token)).size, 3)
     assert.deepEqual(creates, [])
     assert.deepEqual(sends, [
       ["chat.create", thread.id, "before-restart", true],
