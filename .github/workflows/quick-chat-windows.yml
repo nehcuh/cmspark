@@ -1,0 +1,57 @@
+name: Quick Chat Windows native
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quick-chat-windows:
+    name: quick-chat-windows (${{ matrix.gesture }})
+    strategy:
+      fail-fast: false
+      matrix:
+        gesture: [left, right]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: companion/package-lock.json
+      - name: Install companion dependencies
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          cd companion
+          npm ci
+      - name: Build companion and stage Windows scripts
+        run: |
+          cd companion
+          npm run build
+          npm run stage:win-scripts
+      - name: Compile acceptance tests
+        run: |
+          cd companion
+          npx tsc -p tsconfig.test.json
+      - name: Real tray, quick-chat window and controlled system-browser fallback
+        env:
+          CMSPARK_QUICK_CHAT_WINDOWS_917: '1'
+          CMSPARK_QUICK_CHAT_GESTURE: ${{ matrix.gesture }}
+        run: node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js
+      - name: Preserve isolated input events and desktop evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quick-chat-windows-${{ matrix.gesture }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}\cmspark-quick-chat-917-*.png
+            ${{ runner.temp }}\cmspark-quick-chat-917-*.jsonl
+          if-no-files-found: ignore
+          retention-days: 3
