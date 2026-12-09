@@ -26,7 +26,8 @@ public class QuickChat917Native {
   public static int foreground = 71, owner = 12;
   public static System.IntPtr GetForegroundWindow() { return new System.IntPtr(foreground); }
   public static int OwnerPid(System.IntPtr handle) { return owner; }
-  public static ulong GetTickCount64() { return 1000; }
+  public static ulong tick = 1000;
+  public static ulong GetTickCount64() { return tick; }
   public static bool IsWindow(long handle) { return handle == 71; }
   public static bool IsWindowVisible(long handle) { return handle == 71; }
 }
@@ -51,6 +52,12 @@ function Poll($Probe, $Stage, $Clock) {
     $value = & $Probe
     if ($value) {
       if ($Stage -like '*before closing') {
+        if ($scenario -in 'renamed-at-send','renamed-and-switched-at-send') {
+          # #1075 recorded ready, then a different label 47 ms later at the key guard.
+          [QuickChat917Native]::tick += 47
+          $original.Current.Name = 'controlled changed label'
+          if ($scenario -eq 'renamed-and-switched-at-send') { $script:selected = $blank.Id }
+        }
         if ($scenario -eq 'switched-at-send') { $script:selected = $blank.Id }
         if ($scenario -eq 'switch-during-name-read') {
           $original.Current | Add-Member ScriptProperty Name {
@@ -69,7 +76,7 @@ function Poll($Probe, $Stage, $Clock) {
 function Quick-Tab($Name) { return @(All-Quick-Tabs | Where-Object { $_.Current.Name -ceq $Name }) }
 function Record-Quick-Tabs { $null = @(All-Quick-Tabs) }
 function Record-Event($Kind, $Fields) {
-  if ($Kind -ceq 'browser-close-selection') { $script:states = @($Fields.firstObserved.Keys) }
+  if ($Kind -ceq 'browser-close-selection') { $script:observed = $Fields.firstObserved }
 }
 function Select-Quick-Tab($Tab) {
   if ($scenario -ne 'witness-selected' -or -not $script:navigated) { $script:selected = $Tab.Id }
@@ -109,7 +116,8 @@ function Send-BrowserKeyInput($Keys) {
 $scenarios = @(
   'separate-lookup','transient','renamed-selected','renamed-unselected','target-replaced-after-click','witness-replaced-after-click',
   'original-unavailable','other-selected','missing','replaced','duplicate','two-witnesses','wrong-address','wrong-owner',
-  'background','witness-selected','switched-at-send','switch-during-name-read','replaced-at-send','expired-at-send'
+  'background','witness-selected','switched-at-send','switch-during-name-read','replaced-at-send','expired-at-send',
+  'renamed-at-send','renamed-and-switched-at-send'
 )
 $expectedRefusals = @{
   'renamed-unselected' = 'witness-selection-unconfirmed'
@@ -122,22 +130,30 @@ $expectedRefusals = @{
 foreach ($scenario in $scenarios) {
   $script:closed = $script:selected = $script:pairReads = $script:closeKeys = 0
   $script:newTab = $script:navigated = $script:reselected = $script:replaceAtSend = $false
-  $script:states = @()
+  $script:observed = @{}
   $original = New-Tab 1 'CMspark 快速对话'
   [QuickChat917Native]::foreground = 71
   [QuickChat917Native]::owner = 12
+  [QuickChat917Native]::tick = 1000
   $result = $reason = $null
   try { $result = Close-Quick-Tab }
   catch { $reason = $_.Exception.Message }
-  if ($scenario -in 'transient','separate-lookup','renamed-selected') {
+  $states = @($script:observed.Keys)
+  if ($scenario -in 'renamed-at-send','renamed-and-switched-at-send') {
+    $atSend = if ($scenario -eq 'renamed-at-send') { 'ready-name-changed' } else { 'witness-selection-unconfirmed' }
+    if ($script:observed.Count -ne 2 -or $script:observed['ready'] -ne 1000 -or $script:observed[$atSend] -ne 1047) {
+      throw "$scenario failed (states=$states, closeKeys=$script:closeKeys): $reason"
+    }
+  }
+  if ($scenario -in 'transient','separate-lookup','renamed-selected','renamed-at-send') {
     $expectedReads = if ($scenario -eq 'transient') { 2 } else { 1 }
     $expectedState = if ($scenario -eq 'renamed-selected') { 'ready-name-changed' } else { 'ready' }
     if (-not $result.targetClosed -or -not $result.witnessAlive -or $script:closed -ne $original.Id -or $script:closeKeys -ne 1 -or
-      $script:pairReads -ne $expectedReads -or $script:states -cnotcontains $expectedState) { throw "$scenario failed (states=$script:states, closeKeys=$script:closeKeys): $reason" }
+      $script:pairReads -ne $expectedReads -or $states -cnotcontains $expectedState) { throw "$scenario failed (states=$states, closeKeys=$script:closeKeys): $reason" }
   } elseif ($script:closeKeys -ne 0 -or $reason -notmatch 'Control deadline|ambiguous|changed or expired|Control stale element') {
-    throw "$scenario failed (states=$script:states, closeKeys=$script:closeKeys, closed=$script:closed): $reason"
+    throw "$scenario failed (states=$states, closeKeys=$script:closeKeys, closed=$script:closed): $reason"
   }
-  if ($expectedRefusals.ContainsKey($scenario) -and $script:states -cnotcontains $expectedRefusals[$scenario]) { throw "$scenario observed $script:states" }
+  if ($expectedRefusals.ContainsKey($scenario) -and $states -cnotcontains $expectedRefusals[$scenario]) { throw "$scenario observed $states" }
   if ($scenario -eq 'original-unavailable' -and $reason -notmatch 'Control stale element') { throw "$scenario failed: $reason" }
 }
 'tab cleanup controls passed'
