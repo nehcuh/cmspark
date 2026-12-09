@@ -661,7 +661,7 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
       pendingOpen = (port, threadId)
       return
     }
-    if detached, threadId == nil, address?.port == port {
+    if window != nil, threadId == nil, address?.port == port {
       activateAndFocusWindow()
       return
     }
