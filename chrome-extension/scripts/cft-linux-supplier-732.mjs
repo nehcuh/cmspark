@@ -7,6 +7,7 @@ import zlib from 'node:zlib'
 import { Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 export const SOURCE_PIN_SHA256='7496428019bcdc725c39148c4ddb031e5300ab880b346c96b23bdc013e14632c'
+export const SUPPLIER_ROLLBACK_FAILED='SUPPLIER_ROLLBACK_FAILED'
 const pinBytes=fs.readFileSync(new URL('./fixtures/cft-linux64-732.json',import.meta.url))
 const refuse=()=>{throw new Error('PINNED_SUPPLIER_REFUSED')}
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex')
@@ -122,7 +123,14 @@ export async function downloadFixedArchive(ledger,remaining,request=https.get){
 }
 export async function supplyFixedCft(parent){
   const deadline=Date.now()+120000,remaining=()=>{const n=deadline-Date.now();if(n<=0)refuse();return n},download=createOwnedLedger(parent,'cmspark-cft-download732-');let bundle
-  try{const archive=await downloadFixedArchive(download,remaining);bundle=await extractFixedArchive(archive,parent,remaining);bundle.check(remaining);download.dispose();return bundle}catch(e){try{bundle?.dispose()}finally{download.dispose()}throw e}
+  try{const archive=await downloadFixedArchive(download,remaining);bundle=await extractFixedArchive(archive,parent,remaining);bundle.check(remaining);download.dispose();return bundle}
+  catch(e){
+    let rollbackFailed=false
+    try{bundle?.dispose()}catch{rollbackFailed=true}
+    try{download.dispose()}catch{rollbackFailed=true}
+    if(rollbackFailed)throw new Error(SUPPLIER_ROLLBACK_FAILED)
+    throw e
+  }
 }
 export function supplierReceipt(phase,facts={}){
   if(!['PREFLIGHT','XVFB','BROWSER','PORT_FILE','CDP','VERSION','CLEANUP','COMPLETE'].includes(phase))refuse()
