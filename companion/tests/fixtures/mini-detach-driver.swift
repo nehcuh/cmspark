@@ -1,0 +1,157 @@
+import AppKit
+import WebKit
+
+// Runs only in a fresh hosted macOS login session. JavaScript observes the real
+// page and seeds a draft/selection. Quartz delivers both halves of each key.
+@main
+struct MiniDetachDriver {
+  static func main() {
+    guard ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted",
+          ProcessInfo.processInfo.environment["CMSPARK_MINI_DETACH_DESKTOP"] == "1" else { exit(2) }
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let delegate = TrayDelegate()
+    delegate.setup()
+    startStdinReader(delegate: delegate)
+    Task { @MainActor in
+      do {
+        try await exercise()
+        jsonLine(["phase": "complete"])
+        exit(0)
+      } catch {
+        FileHandle.standardError.write(Data("Mini acceptance: \(error)\n".utf8))
+        exit(1)
+      }
+    }
+    jsonLine(["type": "ready"])
+    app.run()
+  }
+
+  struct Refusal: Error, CustomStringConvertible { let description: String }
+
+  @MainActor static func until(_ description: String, _ condition: () async throws -> Bool) async throws {
+    let limit = Date().addingTimeInterval(6)
+    while Date() < limit {
+      if try await condition() { return }
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    throw Refusal(description: description)
+  }
+
+  @MainActor static func exercise() async throws {
+    let app = NSApplication.shared, me = NSRunningApplication.current
+    func named(_ title: String) -> NSWindow? { app.windows.first { $0.title == title && $0.isVisible } }
+    try await until("Mini not displayed") { named("CMspark Mini") != nil }
+    let orb = named("CMspark Mini")!
+    func mouse(_ type: NSEvent.EventType) {
+      let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: 23, y: 23), modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: orb.windowNumber, context: nil,
+        eventNumber: 0, clickCount: 1, pressure: 1)!
+      app.sendEvent(event)
+    }
+    guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
+      throw Refusal(description: "Finder unavailable")
+    }
+    func activate(_ application: NSRunningApplication) async throws {
+      application.activate(options: [.activateIgnoringOtherApps])
+      try await until("frontmost PID did not switch") {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier
+      }
+    }
+    try await activate(me)
+    mouse(.leftMouseDown); mouse(.leftMouseUp)
+    try await until("temporary fan missing") { named("CMspark Mini 操作")?.isKeyWindow == true }
+    try await activate(finder)
+    try await until("temporary fan did not dismiss") { named("CMspark Mini 操作") == nil }
+    jsonLine(["phase": "temporary fan dismissed on switch"])
+
+    mouse(.leftMouseDown)
+    try await Task.sleep(nanoseconds: 550_000_000)
+    mouse(.leftMouseUp)
+    try await until("Mini long press did not open WKWebView") { named("CMspark快速对话")?.isKeyWindow == true }
+    let window = named("CMspark快速对话")!
+    guard let web = window.contentView as? WKWebView else { throw Refusal(description: "unexpected host") }
+    func js(_ expression: String) async throws -> String {
+      let value = try await web.evaluateJavaScript("String(" + expression + ")")
+      return value as? String ?? ""
+    }
+    func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) throws {
+      guard window.isKeyWindow, NSWorkspace.shared.frontmostApplication?.processIdentifier == me.processIdentifier else {
+        throw Refusal(description: "key would not reach active chat")
+      }
+      for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+        event.flags = flags
+        event.postToPid(me.processIdentifier)
+      }
+    }
+    func seed(_ value: String) async throws {
+      let literal = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+      _ = try await js("(text.focus(), text.value=\(literal), text.dispatchEvent(new Event('input',{bubbles:true})))")
+    }
+    try await until("fictional thread not selected") {
+      try await js("document.activeElement === text && log.textContent.includes('Fictional history')") == "true"
+    }
+    try await seed("queue")
+    try key(36, .maskShift)
+    try await until("queue receipt missing") { try await js("document.getElementById('status').textContent") == "已排队" }
+    jsonLine(["phase": "stream"])
+    try await until("stream missing") { try await js("log.textContent.includes('Fictional stream')") == "true" }
+    try await seed("前旧后")
+    _ = try await js("(window.inputEvents=0,text.addEventListener('input',()=>window.inputEvents++),text.setSelectionRange(1,2))")
+    let board = NSPasteboard.general
+    defer { board.clearContents() }
+    board.clearContents()
+    board.setString("测试\n草稿", forType: .string)
+    try key(9, .maskCommand)
+    var pastePassed = true
+    do {
+      try await until("temporary paste did not replace selection once") {
+        try await js("text.value==='前测试\\n草稿后' && window.inputEvents===1") == "true"
+      }
+    } catch { pastePassed = false }
+    jsonLine(["phase": pastePassed ? "temporary paste passed" : "temporary paste failed"])
+    let detachedAction = window.titlebarAccessoryViewControllers.compactMap { $0.view as? NSButton }
+      .first { $0.title == "分离为独立窗口" }
+    guard let button = detachedAction, !button.keyEquivalent.isEmpty else { throw Refusal(description: "detach action unavailable") }
+    try key(2, [.maskCommand, .maskShift])
+    try await until("detachment did not enter app switcher") { app.activationPolicy() == .regular }
+    // A second activation (including a queued click) must be idempotent.
+    button.performClick(nil)
+    guard window.level == .normal, window.contentView === web else { throw Refusal(description: "detachment replaced window or page") }
+    try await activate(finder)
+    jsonLine(["phase": "away"])
+    try await Task.sleep(nanoseconds: 3_000_000_000)
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == finder.processIdentifier,
+          window.isVisible, !window.isKeyWindow else { throw Refusal(description: "detached window failed switch-away") }
+    try await activate(me)
+    try await until("chat did not regain focus") { window.isKeyWindow }
+    try await until("lost stream, history or queue during switch") {
+      try await js("log.textContent.includes('Fictional history') && log.textContent.includes('continued') && document.getElementById('status').textContent==='已排队'") == "true"
+    }
+    guard pastePassed, try await js("text.value") == "前测试\n草稿后" else { throw Refusal(description: "draft not retained") }
+    try key(0, .maskCommand)
+    try await until("select all") { try await js("text.selectionStart===0 && text.selectionEnd===text.value.length") == "true" }
+    try key(8, .maskCommand)
+    try await until("copy selection") { board.string(forType: .string) == "前测试\n草稿后" }
+    board.clearContents(); board.setString("中\n文", forType: .string)
+    _ = try await js("text.setSelectionRange(1,6)")
+    try key(9, .maskCommand)
+    try await until("detached paste did not replace selection once") {
+      try await js("text.value==='前中\\n文后' && window.inputEvents===2") == "true"
+    }
+    window.performMiniaturize(nil)
+    try await until("ordinary minimize failed") { window.isMiniaturized }
+    window.deminiaturize(nil)
+    try await until("restore failed") { window.isVisible && !window.isMiniaturized }
+    jsonLine(["phase": "deliver"])
+    try await until("queued delivery not received") {
+      try await js("document.getElementById('status').textContent==='已发送' && stopGo.hidden && text.value==='前中\\n文后'") == "true"
+    }
+    try await seed("继续")
+    try key(36)
+    try await until("continuation not received") { try await js("text.value===''") == "true" }
+    window.performClose(nil)
+    try await until("window did not close or release Dock presence") { !window.isVisible && app.activationPolicy() == .accessory }
+  }
+}
