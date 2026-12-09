@@ -1,0 +1,79 @@
+const { channel } = require('node:diagnostics_channel')
+const { errorMonitor } = require('node:events')
+const os = require('node:os')
+
+// Node 22 on Windows reads GetTickCount64 for os.uptime(), including in another process.
+const uptimeTick = () => Math.round(os.uptime() * 1000)
+
+const selectionRefusals = ['before-selection', 'expired', 'input-unavailable', 'new-input']
+const handoffReasons = new Map([
+  ['identity', ['process-handle', 'process-start', 'browser-executable']],
+  ['source', ['no-source', 'source-identity', 'source-visible']],
+  ['wait', [...selectionRefusals, 'source-changed', 'process-exited']],
+  ['recheck', [...selectionRefusals, 'target-changed', 'target-popup', 'source-identity', 'source-changed']],
+  ['send', ['send-zero', 'send-nonzero']],
+])
+
+function parseHandoffReceipt(output) {
+  if (output === '') return { receipt: 'missing' }
+  if (typeof output !== 'string' || output.length > 128) return { receipt: 'invalid' }
+  const match = /^QC917 (\d+) entry\r?\n(?:QC917 (\d+) ([a-z]+) ([a-z-]+)\r?\n)?$/.exec(output)
+  if (!match || match[0] !== output) return { receipt: 'invalid' }
+  const [, entry, returned, stage, reason] = match
+  const entryTick = Number(entry)
+  if (!Number.isSafeInteger(entryTick)) return { receipt: 'invalid' }
+  if (!returned) return { receipt: 'entry-only', entryTick }
+  const returnTick = Number(returned)
+  if (!Number.isSafeInteger(returnTick) || returnTick < entryTick || !handoffReasons.get(stage)?.includes(reason)) {
+    return { receipt: 'invalid' }
+  }
+  const attempted = stage === 'send'
+  return { receipt: 'complete', entryTick, returnTick, stage, reason, attempted }
+}
+
+function observeQuickChatChildren({ profile, isBrowser, helperExe, helperScript }, record) {
+  let app
+  let helperSeen = false
+  function identify(child) {
+    const args = child.spawnargs || []
+    if (!app && isBrowser(child.spawnfile) && args.includes('--app=http://127.0.0.1:23403/') &&
+        args.includes('--user-data-dir=' + profile)) {
+      app = child
+      return { role: 'app' }
+    }
+    const file = args.indexOf('-File')
+    if (helperSeen || !app?.pid || child.spawnfile !== helperExe || file < 0 || args[file + 1] !== helperScript ||
+        args[file + 3] !== String(app.pid) || args[file + 4] !== app.spawnfile) return
+    helperSeen = true
+    return { role: 'helper', trayPid: Number(args[file + 2]), appPid: app.pid, selectionTick: Number(args[file + 5]) }
+  }
+  function created({ process: child }) {
+    const publish = (owner, event, fields) => record({ ...owner, event, tick: uptimeTick(), parentPid: process.pid, pid: child.pid || 0, ...fields })
+    // errorMonitor observes ENOENT without consuming the caller's error event.
+    const failed = error => {
+      const owner = identify(child)
+      if (owner) publish(owner, 'error', { reason: error.code === 'ENOENT' ? 'missing' : 'other' })
+    }
+    child.once(errorMonitor, failed)
+    child.once('spawn', () => {
+      child.off(errorMonitor, failed)
+      const owner = identify(child)
+      if (!owner) return
+      publish(owner, 'spawn')
+      child.once('exit', (code, signal) => publish(owner, 'exit', { code, signal, killed: child.killed }))
+      if (owner.role === 'helper') {
+        let output = ''
+        child.stdout?.on('data', chunk => {
+          if (output !== null) output = output.length + chunk.length <= 128 ? output + chunk : null
+        })
+        // close follows the stdout drain. An exit code alone conveys no handoff result.
+        child.once('close', () => publish(owner, 'handoff', parseHandoffReceipt(output)))
+      }
+    })
+  }
+  const children = channel('child_process')
+  children.subscribe(created)
+  return () => children.unsubscribe(created)
+}
+
+module.exports = { observeQuickChatChildren, parseHandoffReceipt, uptimeTick }

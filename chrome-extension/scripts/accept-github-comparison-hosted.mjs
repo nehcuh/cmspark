@@ -7,6 +7,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { once } from 'node:events'
+import { PIN, SOURCE_PIN_SHA256, SUPPLIER_ROLLBACK_FAILED, supplyFixedCft, displayReadyProjection, observeDisplayReady } from './cft-linux-supplier-732.mjs'
 
 export const BASE = '30f4aa867ca1b9970f0fa4d72fc993a13af49972'
 export const HEAD = 'e40857d70c58cdd50ad52f0f78efbce35ffbac48'
@@ -67,10 +68,10 @@ export function displayProbe464(display, ms = 2000, run = execFileSync) {
   }
 }
 // Only finite constants are ever emitted, including on assertion/CDP/network failures.
-const STAGES = new Set(['PREFLIGHT', 'GIT', 'BUNDLE', 'XVFB', 'CHROMIUM', 'WORKER', 'AUTH', 'NAVIGATION', 'POSITIVE', 'NEGATIVES', 'CLEANUP', 'COMPLETE'])
+const STAGES = new Set(['PREFLIGHT', 'SUPPLY', 'GIT', 'BUNDLE', 'XVFB', 'CHROMIUM', 'WORKER', 'AUTH', 'NAVIGATION', 'POSITIVE', 'NEGATIVES', 'CLEANUP', 'COMPLETE'])
 // Last-entered test operation only, never a failure cause or pass/authority input.
 const ACCEPTANCE_OPERATIONS = new Set([
-  'PREFLIGHT','GIT_EXPECTATION','BUNDLE','XVFB_READY','CHROMIUM_IDENTITY','CHROMIUM_PORT','CHROMIUM_CONNECT',
+  'PREFLIGHT','SUPPLY_FIXED_CFT','GIT_EXPECTATION','BUNDLE','XVFB_READY','CHROMIUM_IDENTITY','CHROMIUM_PORT','CHROMIUM_CONNECT',
   'WORKER_DISCOVER_FETCH','WORKER_DISCOVER_PARSE','WORKER_FOUND','WORKER_CONNECT','WORKER_API','WORKER_CREATE','WORKER_TAB_ID','WORKER_TARGET','WORKER_TARGET_ID',
   'AUTH_LISTEN','AUTH_BAD_PROOF','AUTH_PREAUTH_RESULT','AUTH_CONFIGURE','AUTH_CONNECTED',
   'NAV_LOAD','NAV_CONNECT','NAV_DOM_READY',
@@ -82,6 +83,20 @@ function acceptanceOperationProjection464(runtime) {
   try {
     const d=Object.getOwnPropertyDescriptor(runtime,'acceptanceOperation')
     return d&&Object.hasOwn(d,'value')&&typeof d.value==='string'&&ACCEPTANCE_OPERATIONS.has(d.value)?d.value:undefined
+  } catch { return undefined }
+}
+const CLEANUP_ERRORS = new Set(['FORWARD_REJECT','ESBUILD_STOP','BUILD_SETTLE','BUILD_UNSETTLED','SOCKET_TERMINATE','SERVER_CLOSE','CLIENT_ABORT','CHILD_CLOSE','SUPPLIER_ROLLBACK','SUPPLIER_DISPOSE','DIRECTORY_REMOVE','DEADLINE'])
+function cleanupErrorProjection464(runtime) {
+  try {
+    const d=Object.getOwnPropertyDescriptor(runtime,'cleanupError')
+    return d&&Object.hasOwn(d,'value')&&typeof d.value==='string'&&CLEANUP_ERRORS.has(d.value)?d.value:undefined
+  } catch { return undefined }
+}
+
+function displayStartupProjection464(runtime) {
+  try {
+    const d=Object.getOwnPropertyDescriptor(runtime,'xvfbDisplay')
+    return d&&Object.hasOwn(d,'value')&&d.value&&typeof d.value==='object'?displayReadyProjection(d.value):undefined
   } catch { return undefined }
 }
 
@@ -102,13 +117,16 @@ function startupProjection464(value) {
 export function receipt(stage, passed, cases, runtime = {}) {
   if (!STAGES.has(stage) || typeof passed !== 'boolean' || !Number.isSafeInteger(cases) || cases < 0 || cases > 32) refusal('INVALID_RECEIPT')
   const startup=startupProjection464(runtime.chromiumStartup), xvfbStartup=startupProjection464(runtime.xvfbStartup)
-  const acceptanceOperation=acceptanceOperationProjection464(runtime)
+  const acceptanceOperation=acceptanceOperationProjection464(runtime), cleanupError=cleanupErrorProjection464(runtime)
+  const xvfbDisplay=displayStartupProjection464(runtime)
   return { schema: 1, stage, passed, cases, browserAcceptance: passed ? 'REAL_HOSTED_CHROMIUM' : 'NOT_PASSED',
     authBoundary: 'FIXTURE_PRIMITIVES_AND_PRODUCTION_PENDING', fullStartServer: false, reviewReady: false,
     ...(startup?{chromiumStartup:startup}:{}),
     ...(xvfbStartup?{xvfbStartup}:{}),
+    ...(xvfbDisplay?{xvfbDisplay}:{}),
     ...(acceptanceOperation?{acceptanceOperation}:{}),
-    ...Object.fromEntries(Object.keys(runtime).filter(k=>k!=='acceptanceOperation').map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions', 'profileMarkerMask', 'profileMarkerErrorMask', 'displayProbe'].includes(k) &&
+    ...(cleanupError?{cleanupError}:{}),
+    ...Object.fromEntries(Object.keys(runtime).filter(k=>k!=='acceptanceOperation'&&k!=='cleanupError'&&k!=='xvfbDisplay').map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'sourcePinSHA256', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions', 'profileMarkerMask', 'profileMarkerErrorMask', 'displayProbe'].includes(k) &&
       (typeof v === 'string' && !['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) && (k !== 'displayProbe' || ['ACCEPTED', 'REFUSED', 'MISSING'].includes(v)) && v.length <= 200 && /^[A-Za-z0-9 ._:/+-]+$/.test(v) || typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && (!['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) || v <= 255)))) }
 }
 function deferred() { let resolve, reject; const promise = new Promise((a,b) => { resolve=a;reject=b }); return { promise, resolve, reject } }
@@ -200,14 +218,15 @@ async function stopped(child, deadline) {
 }
 export async function main() {
   const envInput=process.env, platform=process.platform
-  let stage='PREFLIGHT', cases=0, owned, chromium, chromiumStartup, xvfb, xvfbStartup, display, server, browser, peer, timer, esbuild, forward, buildTask, buildSettled=true, expired=false, profileRead=false, runtime={}, cleanupOkay=true
+  let stage='PREFLIGHT', cases=0, owned, supplier, chromium, chromiumStartup, xvfb, xvfbStartup, display, displayProof, server, browser, peer, timer, esbuild, forward, buildTask, buildSettled=true, expired=false, profileRead=false, runtime={sourcePinSHA256:SOURCE_PIN_SHA256}, cleanupOkay=true
   let operation='PREFLIGHT'
   const active = new Set(), sockets = new Set()
-  const deadline=Date.now()+BOUNDS.outer
-  const remaining=()=>{const n=deadline-Date.now();if(n<=0||expired)refusal('OUTER_TIMEOUT');return n}
+  let deadline
+  const remaining=()=>{const n=deadline-Date.now();if(deadline===undefined||n<=0||expired)refusal('OUTER_TIMEOUT');return n}
   try {
     const runnerTemp=preflight(envInput,platform)
     if (process.versions.node.split('.')[0] !== '22') refusal('NODE_22_REQUIRED')
+    if (process.arch !== 'x64') refusal('LINUX_X64_REQUIRED')
     owned=fs.mkdtempSync(path.join(runnerTemp,'cmspark-github-464-'));fs.chmodSync(owned,0o700)
     const imageVersion=String(envInput.ImageVersion||'UNKNOWN')
     const env=childEnvironment(owned,envInput)
@@ -217,6 +236,10 @@ export async function main() {
     // reaches a backend import, bundler subprocess or browser child.
     for(const key of Object.keys(process.env)) delete process.env[key]
     Object.assign(process.env,env)
+    stage='SUPPLY'
+    operation='SUPPLY_FIXED_CFT'
+    try{supplier=await supplyFixedCft(owned)}catch(error){if(error?.message===SUPPLIER_ROLLBACK_FAILED){runtime.cleanupError='SUPPLIER_ROLLBACK';cleanupOkay=false}throw error}
+    deadline=Date.now()+BOUNDS.outer
     const require=createRequire(path.join(REPO,'companion/package.json'))
     const { WebSocket, WebSocketServer }=require('ws');esbuild=require('esbuild')
     const auth=require(path.join(REPO,'companion/dist/ws-auth.js'))
@@ -236,7 +259,7 @@ export async function main() {
     assert.equal(git('rev-parse',BASE+'^{commit}').trim(),BASE);assert.equal(git('rev-parse',HEAD+'^{commit}').trim(),HEAD)
     const expected=git('diff','--no-ext-diff','--no-textconv','--no-color','--unified=3',BASE,HEAD,'--').normalize('NFC')
     const expectedFiles=parseUnifiedDiff(expected);assert.equal(expectedFiles.length,4)
-    runtime={node:process.versions.node,image:imageVersion,source:git('rev-parse','HEAD').trim(),base:BASE,head:HEAD,expectedDiffSHA256:hash(expected)}
+    runtime={node:process.versions.node,image:imageVersion,source:git('rev-parse','HEAD').trim(),sourcePinSHA256:SOURCE_PIN_SHA256,base:BASE,head:HEAD,expectedDiffSHA256:hash(expected)}
     stage='BUNDLE'
     operation='BUNDLE'
     const extension=path.join(owned,'extension');fs.mkdirSync(extension)
@@ -251,16 +274,18 @@ export async function main() {
     xvfbStartup=observeChromiumStartup464()
     xvfb=spawn('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],{env,stdio:['ignore','ignore','pipe','pipe']})
     xvfbStartup.track(xvfb);xvfbStartup.step('DISPLAY_FD')
-    let displayText='';const displayReady=deferred();xvfb.stdio[3].on('data',b=>{displayText+=b.toString();if(displayText.length>8){xvfbStartup.step('DISPLAY_INVALID');displayReady.reject(new Error('INVALID_DISPLAY'))}else if(/^\d+\n$/.test(displayText)){xvfbStartup.step('DISPLAY_READY');displayReady.resolve(':'+displayText.trim())}else xvfbStartup.step('DISPLAY_PARTIAL')});xvfb.on('error',()=>displayReady.reject(new Error('XVFB_START_FAILED')))
-    display=await limit(displayReady.promise,5000,'XVFB_START_TIMEOUT')
-    xvfbStartup.step('DISPLAY_READY');runtime.xvfbStartup=xvfbStartup.snapshot()
+    displayProof=observeDisplayReady(xvfb)
+    xvfb.stdio[3].on('data',()=>{const state=displayProof.snapshot().state;if(state==='PENDING')xvfbStartup.step('DISPLAY_PARTIAL');else if(state==='INVALID')xvfbStartup.step('DISPLAY_INVALID')})
+    display=await limit(displayProof.ready,5000,'XVFB_START_TIMEOUT')
+    if(!displayProof.isLive())refusal('XVFB_START_FAILED')
+    xvfbStartup.step('DISPLAY_READY');runtime.xvfbStartup=xvfbStartup.snapshot();runtime.xvfbDisplay=displayProof.snapshot()
     stage='CHROMIUM'
     operation='CHROMIUM_IDENTITY'
     chromiumStartup=observeChromiumStartup464()
-    const binary=['/usr/bin/chromium','/usr/bin/chromium-browser'].find(x=>{try{return fs.statSync(x).isFile()}catch{return false}})
-    if(!binary)refusal('CHROMIUM_MISSING')
+    supplier.check(remaining)
+    const binary=supplier.binary
     const version=execFileSync(binary,['--version'],{env,encoding:'utf8',timeout:5000,stdio:['ignore','pipe','ignore']}).trim()
-    if(!/^Chromium [0-9.]+(?: [A-Za-z0-9 ._-]+)?$/.test(version))refusal('CHROMIUM_IDENTITY_REFUSED')
+    if(version!==`Google Chrome for Testing ${PIN.version}`)refusal('CHROMIUM_IDENTITY_REFUSED')
     runtime.chromium=version
     remaining();chromium=spawn(binary,chromeArgs(owned,extension),{env:childEnvironment(owned,env,display),stdio:['ignore','ignore','pipe']})
     operation='CHROMIUM_PORT'
@@ -272,6 +297,9 @@ export async function main() {
     operation='CHROMIUM_CONNECT'
     chromiumStartup.step('CDP_CONNECT')
     browser=await CDP.connect(WebSocket,'ws://127.0.0.1:'+parts[0]+parts[1]);active.add(browser)
+    operation='CHROMIUM_IDENTITY'
+    const identity=await browser.call('Browser.getVersion',{},Math.min(5000,remaining()))
+    if(identity?.product!==`Chrome/${PIN.version}`)refusal('CHROMIUM_IDENTITY_REFUSED')
     chromiumStartup.step('CONNECTED');runtime.chromiumStartup=chromiumStartup.snapshot()
     stage='WORKER'
     let workerInfo
@@ -410,23 +438,24 @@ export async function main() {
       runtime.chromiumStartup=chromiumStartup.snapshot()
       if(display){let budget;try{budget=Math.min(2000,remaining())}catch{}if(budget!==undefined)runtime.displayProbe=displayProbe464(display,budget)}
     }
-    if(xvfbStartup)runtime.xvfbStartup=xvfbStartup.snapshot()
+    if(xvfbStartup){runtime.xvfbStartup=xvfbStartup.snapshot();if(displayProof)runtime.xvfbDisplay=displayProof.snapshot()}
   }
   finally {
     // The same absolute120s bound remains armed through cleanup. Unknown closure
     // retains the owned directory; a late build/child may never touch a deleted root.
-    if(forward)try{forward.rejectPendingForThread('owned-hosted464','OWNED_ACCEPTANCE_CLOSED')}catch{cleanupOkay=false}
-    if(esbuild)try{esbuild.stop()}catch{cleanupOkay=false}
-    if(buildTask&&!buildSettled)try{await limit(buildTask,cleanupRemaining(deadline),'BUILD_SETTLE')}catch{if(!buildSettled)cleanupOkay=false}
-    for(const s of sockets){try{s.terminate()}catch{cleanupOkay=false}}
-    if(server)try{const closing=new Promise(resolve=>server.close(resolve));await limit(closing,cleanupRemaining(deadline),'SERVER_CLOSE')}catch{cleanupOkay=false}
-    for(const c of active){try{if(c!==browser)c.abort()}catch{cleanupOkay=false}}
+    if(forward)try{forward.rejectPendingForThread('owned-hosted464','OWNED_ACCEPTANCE_CLOSED')}catch{if(!runtime.cleanupError)runtime.cleanupError='FORWARD_REJECT';cleanupOkay=false}
+    if(esbuild)try{esbuild.stop()}catch{if(!runtime.cleanupError)runtime.cleanupError='ESBUILD_STOP';cleanupOkay=false}
+    if(buildTask&&!buildSettled)try{await limit(buildTask,cleanupRemaining(deadline),'BUILD_SETTLE')}catch{if(!buildSettled){if(!runtime.cleanupError)runtime.cleanupError='BUILD_SETTLE';cleanupOkay=false}}
+    for(const s of sockets){try{s.terminate()}catch{if(!runtime.cleanupError)runtime.cleanupError='SOCKET_TERMINATE';cleanupOkay=false}}
+    if(server)try{const closing=new Promise(resolve=>server.close(resolve));await limit(closing,cleanupRemaining(deadline),'SERVER_CLOSE')}catch{if(!runtime.cleanupError)runtime.cleanupError='SERVER_CLOSE';cleanupOkay=false}
+    for(const c of active){try{if(c!==browser)c.abort()}catch{if(!runtime.cleanupError)runtime.cleanupError='CLIENT_ABORT';cleanupOkay=false}}
     if(browser)try{await browser.call('Browser.close',{},cleanupRemaining(deadline))}catch{/* Actual child termination below is still required; no late ACK can grant success. */}
-    for(const c of active)try{c.abort()}catch{cleanupOkay=false}
-    for(const child of [chromium,xvfb])try{await stopped(child,deadline)}catch{cleanupOkay=false}
-    if(Date.now()>=deadline||expired||!buildSettled)cleanupOkay=false
-    if(owned&&cleanupOkay)try{fs.rmSync(owned,{recursive:true,force:true})}catch{cleanupOkay=false}
-    if(Date.now()>=deadline||expired)cleanupOkay=false
+    for(const c of active)try{c.abort()}catch{if(!runtime.cleanupError)runtime.cleanupError='CLIENT_ABORT';cleanupOkay=false}
+    for(const child of [chromium,xvfb])try{await stopped(child,deadline)}catch{if(!runtime.cleanupError)runtime.cleanupError='CHILD_CLOSE';cleanupOkay=false}
+    if(Date.now()>=deadline||expired||!buildSettled){if(!runtime.cleanupError)runtime.cleanupError=!buildSettled?'BUILD_UNSETTLED':'DEADLINE';cleanupOkay=false}
+    if(supplier&&cleanupOkay)try{supplier.dispose()}catch{if(!runtime.cleanupError)runtime.cleanupError='SUPPLIER_DISPOSE';cleanupOkay=false}
+    if(owned&&cleanupOkay)try{fs.rmSync(owned,{recursive:true,force:true})}catch{if(!runtime.cleanupError)runtime.cleanupError='DIRECTORY_REMOVE';cleanupOkay=false}
+    if(Date.now()>=deadline||expired){if(!runtime.cleanupError)runtime.cleanupError='DEADLINE';cleanupOkay=false}
     if(!cleanupOkay)stage='CLEANUP'
     clearTimeout(timer)
   }
