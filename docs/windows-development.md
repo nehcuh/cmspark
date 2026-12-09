@@ -97,8 +97,11 @@ Windows 终端原生夹具须将首次表单安装与同一 HWND、GWLP_USERDATA
 | 8.3 短名与原生返回长名落在不同断言域 | [#726 原生 picker 回归源](https://github.com/nehcuh/cmspark/blob/a4bbb5754b1264dc1f9627dba168d1d873328cb1/companion/tests/workspace-picker-windows-native-726.test.ts) | 已核该次真实 OK／绑定后严格路径断言失败；不能把 `fs.realpathSync` 等同 native canonicalization 或放松最终同根断言 |
 | fake 缺新增角色查询，首错污染后续 token 计数 | [postauth dispatcher 回归](../companion/tests/acp-postauth-id-563.test.ts) | 补真实只读接口，保 worker/foreign/replay 与单次 token 断言 |
 | 文件正常但管道解码不可判定 | [#731 字节 producer](../companion/tests/shell-output-encoding-731.test.ts) | 精确声明才解码，不明就标注；CPU 字节 seam 不能冒真实 Windows echo/type |
+| 列档程序随 runner 镜像更换，条目路径分隔符不同 | [Windows ZIP 断言回归](../scripts/tests/release-zip-listing-windows.test.mjs) | 同一归档、同一列档程序只换分隔符即复现首败；缺资源、读不到列档、没有列档程序各列其名，77ab19f5 的首败文本逐字保留 |
 
 Registry／#732 已认识过 8.3 差异，但未把这个已证类别升级为共享路径预检，#726 再次遗漏；修单个 fixture 后还须检查同类实际消费者。本例是已认证的强证据，不解释 #725 worker 长 pending 或 #735 原生未知原因，也不声称所有 Windows 失败同根。
+
+[Release 48328688590](https://github.com/nehcuh/cmspark/actions/runs/48328688590/job/148395850005)（77ab19f5）的 Windows ZIP 断言只打印一行 `Checking` 后退出 1，归档本身完整（36 个 `host-scripts-win/*.ps1` 与根目录 `qwen-vl-worker.py`）。镜像 20261207.335.1 的 Git for Windows 2.56.1.windows.2 不再带 `usr/bin/unzip.exe`，断言改由 7-Zip 列档，而 `7z l` 在 Windows 打印反斜杠路径。同一归档、同一 7-Zip 26.06，只切换分隔符这一个变量，旧文本在反斜杠下退出 1、正斜杠下通过。旧文本对缺资源与列档失败输出相同；修正后三类分别报错，两类资源的断言要求不变。回归由 `test-package-gates.sh` 在 ubuntu 运行（替身列档程序，加上该主机已有的真实列档程序），并在 Release 的 Windows 打包任务上对该 runner 的真实列档程序运行。
 
 ## 收敛与交付边界
 
