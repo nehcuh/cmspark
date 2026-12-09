@@ -370,6 +370,7 @@ export type OpenLoopbackPageDeps = {
   platform?: NodeJS.Platform
   browserPath?: string | null
   userDataDir?: string
+  onQuickChatWindowSpawned?: (browserPid: number, executable: string, startupTitle?: string) => void
   spawn?: (
     command: string,
     args: string[],
@@ -656,13 +657,23 @@ export async function openLoopbackPage(url: string, deps: OpenLoopbackPageDeps =
     }
     return child
   })
-  const child = await spawn(plan.command, plan.args, { detached: true, stdio: "ignore", windowsHide: true })
+  const child = await spawn(plan.command, plan.args, {
+    detached: true,
+    stdio: "ignore",
+    // On Windows both the app window and the default URL handler must launch visibly.
+    windowsHide: platform !== "win32",
+  })
   overlayLaunchAt = Date.now()
   overlayCloseRequested = false
   clearOverlayShellCloseTimer()
   child.unref()
   overlayShellPid = plan.kind === "app-window" && typeof child.pid === "number" && child.pid > 0 ? child.pid : 0
   overlayShellPlatform = platform
+  if (platform === "win32" && overlayShellPid && deps.onQuickChatWindowSpawned) {
+    // Chromium's GenerateApplicationNameFromURL names the --app window before navigation commits.
+    const { hostname, pathname } = new URL(url)
+    deps.onQuickChatWindowSpawned(overlayShellPid, plan.command, hostname + "_" + pathname)
+  }
   return true
 }
 
