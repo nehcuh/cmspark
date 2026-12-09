@@ -1,5 +1,5 @@
 const { channel } = require('node:diagnostics_channel')
-const { errorMonitor } = require('node:events')
+const { errorMonitor, once } = require('node:events')
 const os = require('node:os')
 
 // Node 22 on Windows reads GetTickCount64 for os.uptime(), including in another process.
@@ -31,14 +31,13 @@ function parseHandoffReceipt(output) {
   return { receipt: 'complete', entryTick, returnTick, stage, reason, attempted }
 }
 
-function observeQuickChatChildren({ profile, isBrowser, helperExe, helperScript }, record) {
+function observeQuickChatChildren({ profile, isBrowser, matchesAppLaunch, helperExe, helperScript }, record) {
   let app
   let helperSeen = false
   function identify(child) {
     const args = child.spawnargs || []
     if (!app && isBrowser(child.spawnfile) && args.includes('--app=http://127.0.0.1:23403/') &&
         args.includes('--user-data-dir=' + profile)) {
-      app = child
       return { role: 'app' }
     }
     const file = args.indexOf('-File')
@@ -59,6 +58,7 @@ function observeQuickChatChildren({ profile, isBrowser, helperExe, helperScript 
       child.off(errorMonitor, failed)
       const owner = identify(child)
       if (!owner) return
+      if (owner.role === 'app') app = child
       publish(owner, 'spawn')
       child.once('exit', (code, signal) => publish(owner, 'exit', { code, signal, killed: child.killed }))
       if (owner.role === 'helper') {
@@ -73,7 +73,17 @@ function observeQuickChatChildren({ profile, isBrowser, helperExe, helperScript 
   }
   const children = channel('child_process')
   children.subscribe(created)
-  return () => children.unsubscribe(created)
+  return {
+    stop: () => children.unsubscribe(created),
+    async reapApp() {
+      if (!app || !matchesAppLaunch?.(app)) return 'unowned'
+      if (app.exitCode !== null || app.signalCode !== null) return 'already-exited'
+      // On Windows ChildProcess.kill uses the original process HANDLE.
+      if (!app.kill()) return 'unconfirmed'
+      await once(app, 'exit')
+      return 'reaped'
+    },
+  }
 }
 
 module.exports = { observeQuickChatChildren, parseHandoffReceipt, uptimeTick }

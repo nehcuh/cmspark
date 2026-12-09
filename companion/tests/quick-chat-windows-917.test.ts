@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
+import { channel } from 'node:diagnostics_channel'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import WebSocket from 'ws'
 
 const gesture = process.env.CMSPARK_QUICK_CHAT_GESTURE
@@ -112,6 +114,21 @@ function appBrowserExitWaiter(ids: number[], probe: (id: number, signal: 0) => b
   })
 }
 
+async function requestAppCleanup(tray: ChildProcess) {
+  if (!tray.connected) return 'unconfirmed'
+  let result: string | undefined
+  const onReply = (reply: unknown) => {
+    result = reply === 'reaped' || reply === 'already-exited' || reply === 'unowned' ? reply : 'unconfirmed'
+  }
+  tray.once('message', onReply)
+  try {
+    tray.send('reap-quick-chat-app', error => { if (error) result = 'unconfirmed' })
+    return await waitFor(() => result || (!tray.connected && 'unconfirmed'))
+  } finally {
+    tray.off('message', onReply)
+  }
+}
+
 function readAppPort(file: string, observe: (state: string) => void) {
   try {
     const lines = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/)
@@ -145,7 +162,7 @@ test('child receipts bind actual asynchronous spawn and exit to the app and its 
   const rows: Array<{ role: string; event: string; pid: number; tick: number; code?: number; appPid?: number;
     receipt?: string; reason?: string; attempted?: boolean }> = []
   t.after(observeQuickChatChildren({ profile, isBrowser: (file: string) => file === exe, helperExe: exe, helperScript: script },
-    (row: typeof rows[number]) => rows.push(row)))
+    (row: typeof rows[number]) => rows.push(row)).stop)
   // The pipe keeps this particular child alive until both execFile calls finish.
   const app = spawn(exe, ['-e', 'process.stdin.resume()', '--', '--app=http://127.0.0.1:23403/', '--user-data-dir=' + profile],
     { stdio: ['pipe', 'ignore', 'ignore'] })
@@ -189,11 +206,58 @@ test('an asynchronous app launch error has neither a spawned PID nor an exit rec
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const missing = path.join(dir, 'missing.exe')
   const rows: Array<{ event: string; pid: number; reason: string }> = []
-  t.after(observeQuickChatChildren({ profile: dir, isBrowser: (file: string) => file === missing },
-    (row: typeof rows[number]) => rows.push(row)))
+  const observer = observeQuickChatChildren({ profile: dir, isBrowser: (file: string) => file === missing, matchesAppLaunch: () => true },
+    (row: typeof rows[number]) => rows.push(row))
+  t.after(observer.stop)
   const child = spawn(missing, ['--app=http://127.0.0.1:23403/', '--user-data-dir=' + dir])
   await assert.rejects(exit(child), { code: 'ENOENT' })
   assert.deepEqual(rows.map(row => [row.event, row.pid, row.reason]), [['error', 0, 'missing']])
+  assert.equal(await observer.reapApp(), 'unowned')
+})
+
+test('a reused app PID, mismatched launch or missing ownership cannot signal a replacement', async t => {
+  const profile = 'synthetic-profile'
+  const args = ['chrome.exe', '--app=http://127.0.0.1:23403/', '--user-data-dir=' + profile]
+  const signal = t.mock.fn(() => { throw new Error('unexpected signal') })
+  t.mock.method(process, 'kill', signal)
+  const child = () => Object.assign(new EventEmitter(), {
+    spawnfile: args[0], spawnargs: [...args], pid: 417, exitCode: null as number | null, signalCode: null, kill: signal,
+  })
+  for (const matchesAppLaunch of [undefined, () => false, () => true]) {
+    const observer = observeQuickChatChildren({ profile, isBrowser: (file: string) => file === args[0], matchesAppLaunch }, () => {})
+    try {
+      assert.equal(await observer.reapApp(), 'unowned')
+      const original = child()
+      channel('child_process').publish({ process: original })
+      original.emit('spawn')
+      if (matchesAppLaunch?.()) {
+        original.exitCode = 0
+        original.emit('exit', 0, null)
+        const replacement = child()
+        replacement.spawnargs = ['chrome.exe']
+        channel('child_process').publish({ process: replacement })
+        replacement.emit('spawn')
+        assert.equal(await observer.reapApp(), 'already-exited')
+      } else {
+        assert.equal(await observer.reapApp(), 'unowned')
+      }
+    } finally { observer.stop() }
+  }
+  assert.equal(signal.mock.callCount(), 0)
+})
+
+test('the app owner reaps its own live test child and confirms exit on that same handle', async t => {
+  const args = ['-e', 'setTimeout(() => {}, 5000)', '--', '--app=http://127.0.0.1:23403/', '--user-data-dir=synthetic']
+  const observer = observeQuickChatChildren({
+    profile: 'synthetic', isBrowser: (file: string) => file === process.execPath,
+    matchesAppLaunch: (child: ChildProcess) => isDeepStrictEqual(child.spawnargs, [process.execPath, ...args]),
+  }, () => {})
+  t.after(observer.stop)
+  const child = spawn(process.execPath, args, { stdio: 'ignore' })
+  await once(child, 'spawn')
+  assert.equal(await observer.reapApp(), 'reaped')
+  assert.equal(child.signalCode, 'SIGTERM')
+  assert.equal(await observer.reapApp(), 'already-exited')
 })
 
 test('app cleanup retires each observed exit even if another app child is still alive and Windows reuses the PID', async () => {
@@ -226,6 +290,78 @@ test('an unconfirmed app exit fails at the original deadline and cleanup cannot 
   t.mock.timers.tick(15_000)
   await assert.rejects(result, /WAIT_TIMEOUT/)
   assert.equal(waitForExit(), result)
+})
+
+test('Windows tray cleanup releases a private lock through its original browser handle before root removal', { skip: !enabled }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quick-chat-owned-'))
+  const profile = path.join(root, 'profile')
+  const file = path.join(root, 'held')
+  const ownerScript = path.join(root, 'owner.cjs')
+  const exe = path.join(root, 'chrome.exe')
+  const source = path.join(root, 'holder.cs')
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  fs.writeFileSync(source, `using System;
+using System.IO;
+class Holder {
+  static void Main() {
+    string root = Environment.GetEnvironmentVariable("CMSPARK_917_ROOT");
+    using (File.Create(Path.Combine(root, "held"))) {
+      File.WriteAllText(Path.Combine(root, "ready"), "");
+      var clock = System.Diagnostics.Stopwatch.StartNew();
+      while (!File.Exists(Path.Combine(root, "release")) && clock.ElapsedMilliseconds < 8000)
+        System.Threading.Thread.Sleep(25);
+    }
+  }
+}`)
+  const compiler = path.join(process.env.SystemRoot!, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
+  await execFileAsync(compiler, ['/noconfig', '/nologo', '/reference:' + path.join(path.dirname(compiler), 'System.dll'), '/out:' + exe, source], { windowsHide: true, timeout: 10_000 })
+  const planner = path.resolve('dist/summoner/shell-open.js')
+  fs.writeFileSync(ownerScript, `
+    const { planSummonerShellOpen } = require(${JSON.stringify(planner)})
+    const plan = planSummonerShellOpen('http://127.0.0.1:23403/', {
+      platform: 'win32', browserPath: process.argv[3], userDataDir: process.env.CMSPARK_917_PROFILE
+    })
+    if (process.argv[4] === 'ambiguous') plan.args.push('--user-data-dir=unowned')
+    const child = require('node:child_process').spawn(plan.command, plan.args, { detached: true, stdio: 'ignore' })
+    if (process.argv[4] === 'ambiguous') child.kill = () => {
+      require('node:fs').writeFileSync(process.env.CMSPARK_917_ROOT + '/unexpected-signal', '')
+      return false
+    }
+    process.channel.ref()
+  `)
+  for (const mode of ['live', 'ambiguous']) {
+    const tray = spawn(process.execPath, ['--require', path.resolve('tests/fixtures/quick-chat-windows-observer.cjs'), ownerScript, 'tray', exe, mode], {
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true,
+      env: { ...process.env, CMSPARK_917_ROOT: root, CMSPARK_917_PROFILE: profile, CMSPARK_917_TRACE: path.join(root, 'trace'),
+        CMSPARK_917_BROWSER_ABSENT: '0', CMSPARK_917_SLOW_DOCUMENT: '0' },
+    })
+    // On Node 22, a parent-initiated IPC disconnect can leave 'close' pending after 'exit'.
+    const stopped = once(tray, 'exit')
+    try {
+      await waitFor(() => fs.existsSync(path.join(root, 'ready')))
+      const locked = () => assert.throws(() => fs.unlinkSync(file),
+        (error: NodeJS.ErrnoException) => ['EBUSY', 'EPERM', 'EACCES'].includes(error.code!))
+      locked()
+      const result = await requestAppCleanup(tray)
+      assert.equal(result, mode === 'live' ? 'reaped' : 'unowned')
+      if (mode === 'live') fs.unlinkSync(file)
+      else {
+        locked()
+        assert.equal(fs.existsSync(path.join(root, 'unexpected-signal')), false)
+      }
+      t.diagnostic(JSON.stringify({ mode, result, lockedAfterReply: mode === 'ambiguous' }))
+    } finally {
+      fs.writeFileSync(path.join(root, 'release'), '')
+      if (tray.connected) tray.disconnect()
+      assert.deepEqual(await stopped, [0, null])
+    }
+    const log = path.join(root, 'app-children.jsonl')
+    const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.deepEqual(rows.map(row => [row.role, row.event, row.pid, row.killed]), [
+      ['app', 'spawn', rows[0].pid, undefined], ['app', 'exit', rows[0].pid, mode === 'live'],
+    ])
+    for (const name of ['ready', 'release', 'app-children.jsonl']) fs.unlinkSync(path.join(root, name))
+  }
 })
 
 test('Windows fallback cleanup closes only the original selected tab when UIA enumerations change', { skip: !enabled }, async () => {
@@ -469,6 +605,10 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       try { await cdp.call('Browser.close').catch(() => {}) } catch { /* retain the original result */ }
       cdp.close()
     }
+    if (!waitForAppBrowserExit && !fallback && tray) {
+      const result = await requestAppCleanup(tray).catch(() => 'unconfirmed')
+      console.log('APP_BROWSER_CLEANUP_917', result)
+    }
     try { await stopTray() } catch { /* best effort */ }
     const children = path.join(root, 'app-children.jsonl')
     const phaseSummary = Object.fromEntries(phases)
@@ -535,7 +675,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
 
     stage = 'TRAY_AND_COMPANION'
     fs.writeFileSync(trace, '[]')
-    tray = spawn(process.execPath, ['dist/index.js', 'tray'], { cwd: path.resolve('.'), env: env(false), stdio: ['ignore', 'pipe', 'pipe'] })
+    tray = spawn(process.execPath, ['dist/index.js', 'tray'], { cwd: path.resolve('.'), env: env(false), stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
     fs.rmSync(miniReadyFile(), { force: true })
     tray.stdout!.on('data', chunk => {
       if (String(chunk).includes('[tray] Companion not running — auto-starting daemon')) companionAutoStartAt = Date.now()

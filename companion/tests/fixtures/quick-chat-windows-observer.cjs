@@ -1,4 +1,5 @@
 const fs = require('node:fs')
+const { isDeepStrictEqual } = require('node:util')
 const path = require('node:path')
 const childProcess = require('node:child_process')
 const { observeQuickChatChildren } = require('./quick-chat-windows-children.cjs')
@@ -10,6 +11,7 @@ const fallback = process.env.CMSPARK_917_BROWSER_ABSENT === '1'
 if (process.platform !== 'win32' || !process.env.CMSPARK_917_ROOT || !trace.startsWith(root + path.sep) || !profile.startsWith(root + path.sep)) {
   throw new Error('QUICK_CHAT_917_OBSERVER_SCOPE')
 }
+const debugArgs = ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']
 const launches = []
 const originalExists = fs.existsSync
 const originalSpawn = childProcess.spawn
@@ -39,14 +41,30 @@ if (!fallback) {
     try { fs.appendFileSync(path.join(root, 'app-children.jsonl'), pending.splice(0).join('\n') + '\n') }
     catch { console.error('QUICK_CHAT_CHILD_TRACE_WRITE_FAILED') }
   }
-  const stop = observeQuickChatChildren({
+  const { stop, reapApp } = observeQuickChatChildren({
     profile, isBrowser: browserExecutable,
+    matchesAppLaunch(child) {
+      const { planSummonerShellOpen } = require(path.resolve('dist/summoner/shell-open.js'))
+      const plan = planSummonerShellOpen('http://127.0.0.1:23403/', {
+        platform: 'win32', browserPath: child.spawnfile, userDataDir: profile,
+      })
+      return plan.kind === 'app-window' && isDeepStrictEqual(
+        child.spawnargs, [plan.command, ...plan.args, ...debugArgs])
+    },
     helperExe: path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     helperScript: path.resolve('dist/host-scripts-win/quick-chat-foreground.ps1'),
   }, row => {
     pending.push(JSON.stringify(row))
     if (!scheduled) { scheduled = true; setImmediate(flush) }
   })
+  if (typeof process.send === 'function' && process.argv[2] === 'tray') {
+    process.once('message', async message => {
+      if (message !== 'reap-quick-chat-app') return
+      const result = await reapApp().catch(() => 'unconfirmed')
+      if (process.connected) process.send(result, () => {})
+    })
+    process.channel.unref()
+  }
   process.once('exit', () => { stop(); flush() })
 }
 const browserCandidate = value => {
@@ -68,7 +86,7 @@ childProcess.spawn = function (command, args, options, ...rest) {
     if (fallback || values.some(value => value.includes('token=')) || !values.includes('--user-data-dir=' + profile)) {
       throw new Error('QUICK_CHAT_917_APP_SCOPE')
     }
-    const actual = [...values, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0']
+    const actual = [...values, ...debugArgs]
     if (process.env.CMSPARK_917_SLOW_DOCUMENT === '1') {
       delayFirstAppDocument(new URL(values.find(value => value.startsWith('--app=')).slice('--app='.length)))
     }
