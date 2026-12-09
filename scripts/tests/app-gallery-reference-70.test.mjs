@@ -296,14 +296,14 @@ test('#70 entry identity refuses missing/unsupported metadata and accepts an act
 
 // Static/source and real JS producer controls only: hosted Desktop PS5.1 still
 // decides whether fixed module discovery and signature sampling succeed.
-test('#70 sampler fixes Utility/Security discovery without changing the 15s runner', () => {
+test('#70 sampler avoids Utility cmdlets and preserves Security discovery without changing the 15s runner', () => {
   const ps = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8')
   assert.ok(ps.includes("$compressionIdentity = 'System.IO.Compression, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'"))
   assert.ok(ps.includes('$compressionAssembly = [Reflection.Assembly]::Load($compressionIdentity)'))
   assert.ok(ps.includes('$compressionAssembly.FullName -cne $compressionIdentity'))
   assert.ok(ps.includes("[object]::ReferenceEquals($compressionAssembly.GetType('System.IO.Compression.ZipArchive', $true).Assembly, $compressionAssembly)"))
-  assert.doesNotMatch(ps, /Add-Type|LoadWithPartialName|LoadFrom|LoadFile/)
-  assert.ok(ps.includes('Microsoft.PowerShell.Utility\\ConvertTo-Json'))
+  assert.doesNotMatch(ps, /Add-Type|LoadWithPartialName|LoadFrom|LoadFile|Microsoft\.PowerShell\.Utility\\|\bConvertTo-Json\b|\bWrite-Output\b/)
+  assert.ok(ps.includes('[Console]::Out.WriteLine([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,'))
   assert.ok(ps.includes('$buffer = [byte[]]::new(65536)'))
   assert.doesNotMatch(ps, /\|\s*Where-Object|\bNew-Object\b/)
   assert.ok(ps.includes('Microsoft.PowerShell.Security\\Get-AuthenticodeSignature'))
@@ -386,23 +386,146 @@ test('#70 body observation precedes guards and clock but leaves original phase l
  const ps=fs.readFileSync(path.join(root,'scripts/fixtures/app-gallery-reference-70.ps1'),'utf8'),marker="[Console]::Error.WriteLine('GALLERY70_BODY_ENTERED=1')";assert.equal(ps.split(marker).length,2);assert.ok(ps.indexOf(marker)<ps.indexOf("$ErrorActionPreference = 'Stop'"));assert.ok(ps.indexOf(marker)<ps.indexOf('$phaseClock ='));assert.ok(ps.indexOf("'GALLERY70_PHASE=ENTERED:'")>ps.indexOf('$phaseClock ='));
 })
 
-// One bounded native binding experiment; CPU verifies whole-source equivalence,
-// not PowerShell execution or a historical timeout root cause.
-test('#70 explicit JSON input binding preserves the complete signed sampler inverse', () => {
+// Whole-source inverse anchor: verifies that lines 1–79 and 82–85 restore
+// byte-for-byte to lines 1–79 and 81–84 of pre-a3ecd5f2 (0de4976d) SHA-256
+// while pinning the exact literal emitter lines 80–81. Source anchor only, not PowerShell execution.
+test('#70 cmdlet-free direct JSON emission preserves the complete signed sampler inverse', () => {
   const source = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8')
   const oldLine = "  [ordered]@{entry=$EntryName; exeBytes=$written; exeSHA256=$exeHash; signatureStatus=$signature.Status.ToString(); certificateSHA256DER=$certificateHash; subject=$signature.SignerCertificate.Subject; collectedAtUTC=[DateTime]::UtcNow.ToString('o'); psVersion=$PSVersionTable.PSVersion.ToString(); machine='x64'; fileVersion=$fileVersion} | Microsoft.PowerShell.Utility\\ConvertTo-Json -Compress"
-  const explicitLine = "  Microsoft.PowerShell.Utility\\ConvertTo-Json -Compress -InputObject ([ordered]@{entry=$EntryName; exeBytes=$written; exeSHA256=$exeHash; signatureStatus=$signature.Status.ToString(); certificateSHA256DER=$certificateHash; subject=$signature.SignerCertificate.Subject; collectedAtUTC=[DateTime]::UtcNow.ToString('o'); psVersion=$PSVersionTable.PSVersion.ToString(); machine='x64'; fileVersion=$fileVersion})"
+  const directLines = [
+    "  $jsonString = { param($v) if ($null -eq $v) { return 'null' }; $s = [string]$v; $sb = [Text.StringBuilder]::new($s.Length + 2); [void]$sb.Append('\"'); for ($i = 0; $i -lt $s.Length; $i++) { $ch = $s[$i]; $cp = [int]$ch; if ($cp -eq 34) { [void]$sb.Append('\\\"') } elseif ($cp -eq 92) { [void]$sb.Append('\\\\') } elseif ($cp -eq 8) { [void]$sb.Append('\\b') } elseif ($cp -eq 12) { [void]$sb.Append('\\f') } elseif ($cp -eq 10) { [void]$sb.Append('\\n') } elseif ($cp -eq 13) { [void]$sb.Append('\\r') } elseif ($cp -eq 9) { [void]$sb.Append('\\t') } elseif ($cp -lt 32 -or $cp -gt 126) { [void]$sb.Append('\\u' + $cp.ToString('x4', [System.Globalization.CultureInfo]::InvariantCulture)) } else { [void]$sb.Append($ch) } }; [void]$sb.Append('\"'); return $sb.ToString() }",
+    "  [Console]::Out.WriteLine([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{{\"entry\":{0},\"exeBytes\":{1},\"exeSHA256\":{2},\"signatureStatus\":{3},\"certificateSHA256DER\":{4},\"subject\":{5},\"collectedAtUTC\":{6},\"psVersion\":{7},\"machine\":\"x64\",\"fileVersion\":{8}}}', [object[]]@((& $jsonString $EntryName), $written, (& $jsonString $exeHash), (& $jsonString ($signature.Status.ToString())), (& $jsonString $certificateHash), (& $jsonString ($signature.SignerCertificate.Subject)), (& $jsonString ([DateTime]::UtcNow.ToString('o'))), (& $jsonString ($PSVersionTable.PSVersion.ToString())), (& $jsonString $fileVersion))))",
+  ].join('\n')
   const inverse = text => {
-    assert.equal(text.split(explicitLine).length, 2, 'one exact explicit binding of the original primitive object')
-    const restored = text.replace(explicitLine, oldLine).replace(/\r\n/g, '\n')
+    const lf = text.replace(/\r\n/g, '\n')
+    assert.equal(lf.split(directLines).length, 2, 'one exact cmdlet-free direct JSON emission replacing ConvertTo-Json')
+    const restored = lf.replace(directLines, oldLine)
     assert.equal(createHash('sha256').update(restored).digest('hex'), "a44c7353317649beb41c807121af8cfc8601dd86999a66074e88f3244e8520cf", 'all original fields, expressions, native guards, budget and cleanup remain exact')
   }
   inverse(source)
   inverse(source.replace(/\r?\n/g, '\r\n'))
-  assert.throws(() => inverse(source.replace('certificateSHA256DER=$certificateHash', 'certificateSHA256DER="changed"')))
-  assert.throws(() => inverse(source.replace("-cne 'Valid'", "-cne 'NotSigned'")))
-  assert.throws(() => inverse(source.replace('} finally {', '} # removed-finally {')))
-  assert.throws(() => inverse(source.replace(' -InputObject ', ' ')))
+  for (const mutated of [
+    source.replace('"certificateSHA256DER":{4}', '"certificateSHA256DER":"changed"'),
+    source.replace("-cne 'Valid'", "-cne 'NotSigned'"),
+    source.replace('} finally {', '} # removed-finally {'),
+    source.replace('[Console]::Out.WriteLine', 'Write-Output'),
+  ]) {
+    assert.notEqual(mutated, source)
+    assert.throws(() => inverse(mutated))
+  }
+})
+
+// Production parseSample drift check against the actual checked-in hosted Windows
+// witness (never a self-roundtrip of catalog strings) plus serialization edge & null controls.
+test('#70 actual hosted Windows witness parses via production parseSample and matches catalog without subject drift', () => {
+  const witness = JSON.parse(fs.readFileSync(path.join(root, 'docs/evidence/app-gallery-reference-70/hosted-windows-reference.json'), 'utf8'))
+  assert.equal(witness.samples.length, catalog.length)
+  for (let i = 0; i < catalog.length; i++) {
+    const app = catalog[i]
+    const sample = witness.samples[i]
+    assert.equal(sample.token, app.token)
+    assert.match(sample.nativeStdout, /^[\x0a\x0d\x20-\x7e]+$/, 'hosted nativeStdout must remain pure 7-bit ASCII on the wire')
+    const parsed = parseSample(sample.nativeStdout, app)
+    assert.equal(parsed.subject, sample.subject)
+    assert.equal(parsed.subject, app.reference.observedSubject, `${app.token} catalog subject must match actual hosted witness`)
+    assert.equal(parsed.certificateSHA256DER, app.reference.expectedCertificateSHA256DER)
+    assert.equal(parsed.exeSHA256, app.reference.referenceEXESHA256)
+    assert.equal(sample.packageSHA256, app.reference.packageSHA256)
+    assert.equal(parsed.collectedAtUTC, sample.collectedAtUTC)
+  }
+  // Notepad++ true X.509 ST=Île-de-France must stay escaped as \u00ce on the wire
+  // and never drift back to ASCII S=Ile-de-France.
+  const nppSample = witness.samples[0]
+  assert.ok(nppSample.nativeStdout.includes('S=\\u00cele-de-France'), 'wire JSON must escape non-ASCII Î as \\u00ce')
+  const nppParsed = parseSample(nppSample.nativeStdout, catalog[0])
+  assert.ok(nppParsed.subject.includes('S=Île-de-France'))
+  assert.equal(nppParsed.subject.includes('S=Ile-de-France'), false)
+  // Drift negative control: prior ASCII S=Ile-de-France would diverge from catalog.
+  const asciiDrifted = nppSample.nativeStdout.replace('S=\\u00cele-de-France', 'S=Ile-de-France')
+  assert.notEqual(parseSample(asciiDrifted, catalog[0]).subject, catalog[0].reference.observedSubject)
+  // Production parseSample accepts valid ASCII-escaped backslash, controls, DEL, BMP, and surrogate pair,
+  // and rejects null certificate/metadata fields with SAMPLE_WIRE.
+  const baseObj = JSON.parse(nppSample.nativeStdout)
+  const expectedEdgeSubject = 'CN="Test \\ Co" \b\f\n\r\t\u0000\u0001\u001f\u007f S=Île-de-France 中文 😀'
+  const edgeWire = nppSample.nativeStdout.replace(
+    `"subject":"E=don.h@free.fr, CN=\\"NOTEPAD++\\", O=\\"NOTEPAD++\\", L=Paris, S=\\u00cele-de-France, C=FR"`,
+    `"subject":"CN=\\"Test \\\\ Co\\" \\b\\f\\n\\r\\t\\u0000\\u0001\\u001f\\u007f S=\\u00cele-de-France \\u4e2d\\u6587 \\ud83d\\ude00"`,
+  )
+  assert.notEqual(edgeWire, nppSample.nativeStdout)
+  assert.match(edgeWire, /^[\x0a\x0d\x20-\x7e]+$/)
+  assert.equal(parseSample(edgeWire, catalog[0]).subject, expectedEdgeSubject)
+  for (const field of ['subject', 'fileVersion', 'certificateSHA256DER', 'signatureStatus']) {
+    const mutated = JSON.stringify({ ...baseObj, [field]: null })
+    assert.throws(() => parseSample(mutated, catalog[0]), /SAMPLE_WIRE/, `null ${field} must be rejected by parseSample`)
+  }
+})
+
+// Isolated hosted Windows PS 5.1 behavioral test executing the exact extracted
+// $jsonString helper (line 80) and Console::Out.WriteLine emitter (line 81) from
+// app-gallery-reference-70.ps1 with no network, binary download, or signature claim.
+test('#70 hosted Windows PS 5.1 executes actual $jsonString emitter across backslash, controls, DEL, surrogate pair, and null', {
+  skip: process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true'
+    ? 'actual hosted Windows PowerShell 5.1 required'
+    : false,
+}, () => {
+  const psLines = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8').split(/\r?\n/)
+  const jsonStringLine = psLines.find(line => line.trimStart().startsWith('$jsonString = '))
+  const emitLine = psLines.find(line => line.includes('[Console]::Out.WriteLine([string]::Format('))
+  assert.ok(jsonStringLine && emitLine, 'actual emitter lines 80-81 must exist in app-gallery-reference-70.ps1')
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "if ($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'PS51_REQUIRED' }",
+    jsonStringLine.trim(),
+    "$cases = @(",
+    "  ('CN=\"Test \\ Co\"'),",
+    "  (([string][char]8) + ([char]12) + ([char]10) + ([char]13) + ([char]9) + ([char]0) + ([char]1) + ([char]31)),",
+    "  ([string][char]127),",
+    "  ('S=' + [char]0x00CE + 'le-de-France ' + [char]0x4E2D + [char]0x6587),",
+    "  (([string][char]0xD83D) + ([char]0xDE00)),",
+    "  (''),",
+    "  ($null)",
+    ")",
+    "foreach ($c in $cases) { [Console]::Out.WriteLine((& $jsonString $c)) }",
+    `$EntryName = '${catalog[0].reference.referenceEXERelativePath}'`,
+    "[long]$written = 8546288",
+    `$exeHash = '${catalog[0].reference.referenceEXESHA256}'`,
+    `$certificateHash = '${catalog[0].reference.expectedCertificateSHA256DER}'`,
+    "$edgeSubject = 'CN=\"Test \\ Co\" ' + ([char]8) + ([char]12) + ([char]10) + ([char]13) + ([char]9) + ([char]0) + ([char]1) + ([char]31) + ([char]127) + ' S=' + ([char]0x00CE) + 'le-de-France ' + ([char]0x4E2D) + ([char]0x6587) + ' ' + ([char]0xD83D) + ([char]0xDE00)",
+    "$signature = [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = $edgeSubject } }",
+    `$fileVersion = '${catalog[0].reference.release}'`,
+    emitLine.trim(),
+    "$fileVersion = $null",
+    emitLine.trim(),
+    `$fileVersion = '${catalog[0].reference.release}'`,
+    "$signature = [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = $null } }",
+    emitLine.trim(),
+  ].join('\n')
+  const env = {}
+  for (const key of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH']) if (typeof process.env[key] === 'string') env[key] = process.env[key]
+  const actual = spawnSync(
+    path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    { env, encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 65536 },
+  )
+  assert.equal(actual.error, undefined)
+  assert.equal(actual.status, 0, actual.stderr)
+  assert.equal(actual.stderr, '')
+  const lines = actual.stdout.trimEnd().split(/\r?\n/)
+  assert.equal(lines.length, 10)
+  for (const line of lines) assert.match(line, /^[\x20-\x7e]+$/, 'PS 5.1 emitter must output pure 7-bit ASCII')
+  assert.equal(lines[0], '"CN=\\"Test \\\\ Co\\""')
+  assert.equal(lines[1], '"\\b\\f\\n\\r\\t\\u0000\\u0001\\u001f"')
+  assert.equal(lines[2], '"\\u007f"')
+  assert.equal(lines[3], '"S=\\u00cele-de-France \\u4e2d\\u6587"')
+  assert.equal(lines[4], '"\\ud83d\\ude00"')
+  assert.equal(lines[5], '""')
+  assert.equal(lines[6], 'null')
+  const expectedEdgeSubject = 'CN="Test \\ Co" \b\f\n\r\t\u0000\u0001\u001f\u007f S=Île-de-France 中文 😀'
+  assert.equal(parseSample(lines[7], catalog[0]).subject, expectedEdgeSubject)
+  assert.ok(lines[8].includes('"fileVersion":null'))
+  assert.throws(() => parseSample(lines[8], catalog[0]), /SAMPLE_WIRE/)
+  assert.ok(lines[9].includes('"subject":null'))
+  assert.throws(() => parseSample(lines[9], catalog[0]), /SAMPLE_WIRE/)
 })
 
 // Exercise the finite-stage contract through the existing CI test entry.

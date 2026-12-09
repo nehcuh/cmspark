@@ -14,12 +14,12 @@
       "exeSHA256": "c52c9ed2ec6d0b5b3f243b29f2124f98db56b6ba92bb42a9af2665709464b3cf",
       "signatureStatus": "Valid",
       "certificateSHA256DER": "5ce5facb7718ea2dec009f2f0974b7b4336cd40ad0fe21e2c7986747ae7ccfef",
-      "subject": "E=don.h@free.fr, CN=\"NOTEPAD++\", O=\"NOTEPAD++\", L=Paris, S=Ile-de-France, C=FR",
-      "collectedAtUTC": "2026-10-17T05:44:56.3817978Z",
-      "psVersion": "5.1.26100.33438",
+      "subject": "E=don.h@free.fr, CN=\"NOTEPAD++\", O=\"NOTEPAD++\", L=Paris, S=Île-de-France, C=FR",
+      "collectedAtUTC": "2026-12-08T20:55:21.1763135Z",
+      "psVersion": "5.1.26100.33822",
       "machine": "x64",
       "fileVersion": "8.9.8.1",
-      "nativeStdout": "{\"entry\":\"notepad++.exe\",\"exeBytes\":8546288,\"exeSHA256\":\"c52c9ed2ec6d0b5b3f243b29f2124f98db56b6ba92bb42a9af2665709464b3cf\",\"signatureStatus\":\"Valid\",\"certificateSHA256DER\":\"5ce5facb7718ea2dec009f2f0974b7b4336cd40ad0fe21e2c7986747ae7ccfef\",\"subject\":\"E=don.h@free.fr, CN=\\\"NOTEPAD++\\\", O=\\\"NOTEPAD++\\\", L=Paris, S=Ile-de-France, C=FR\",\"collectedAtUTC\":\"2026-10-17T05:44:56.3817978Z\",\"psVersion\":\"5.1.26100.33438\",\"machine\":\"x64\",\"fileVersion\":\"8.9.8.1\"}\r\n"
+      "nativeStdout": "{\"entry\":\"notepad++.exe\",\"exeBytes\":8546288,\"exeSHA256\":\"c52c9ed2ec6d0b5b3f243b29f2124f98db56b6ba92bb42a9af2665709464b3cf\",\"signatureStatus\":\"Valid\",\"certificateSHA256DER\":\"5ce5facb7718ea2dec009f2f0974b7b4336cd40ad0fe21e2c7986747ae7ccfef\",\"subject\":\"E=don.h@free.fr, CN=\\\"NOTEPAD++\\\", O=\\\"NOTEPAD++\\\", L=Paris, S=\\u00cele-de-France, C=FR\",\"collectedAtUTC\":\"2026-12-08T20:55:21.1763135Z\",\"psVersion\":\"5.1.26100.33822\",\"machine\":\"x64\",\"fileVersion\":\"8.9.8.1\"}\r\n"
     },
     {
       "token": "win.app.vscode",
@@ -34,11 +34,11 @@
       "signatureStatus": "Valid",
       "certificateSHA256DER": "c30b441672c82883d92eddac6d24cb57e9960bda4486c7fb5865e74157f35850",
       "subject": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
-      "collectedAtUTC": "2026-10-17T05:45:03.0220112Z",
-      "psVersion": "5.1.26100.33438",
+      "collectedAtUTC": "2026-12-08T20:55:30.2414136Z",
+      "psVersion": "5.1.26100.33822",
       "machine": "x64",
       "fileVersion": "1.142.0",
-      "nativeStdout": "{\"entry\":\"Code.exe\",\"exeBytes\":238247784,\"exeSHA256\":\"5ca701a1facb91fec1ac6bbae11fc837821a1da34ddebb91a0bad7e87ab88144\",\"signatureStatus\":\"Valid\",\"certificateSHA256DER\":\"c30b441672c82883d92eddac6d24cb57e9960bda4486c7fb5865e74157f35850\",\"subject\":\"CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US\",\"collectedAtUTC\":\"2026-10-17T05:45:03.0220112Z\",\"psVersion\":\"5.1.26100.33438\",\"machine\":\"x64\",\"fileVersion\":\"1.142.0\"}\r\n"
+      "nativeStdout": "{\"entry\":\"Code.exe\",\"exeBytes\":238247784,\"exeSHA256\":\"5ca701a1facb91fec1ac6bbae11fc837821a1da34ddebb91a0bad7e87ab88144\",\"signatureStatus\":\"Valid\",\"certificateSHA256DER\":\"c30b441672c82883d92eddac6d24cb57e9960bda4486c7fb5865e74157f35850\",\"subject\":\"CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US\",\"collectedAtUTC\":\"2026-12-08T20:55:30.2414136Z\",\"psVersion\":\"5.1.26100.33822\",\"machine\":\"x64\",\"fileVersion\":\"1.142.0\"}\r\n"
     }
   ]
 }

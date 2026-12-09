@@ -23,7 +23,10 @@ test("#70 actual apps.list payload renders recorded release references without a
   for (const p of fixture.presets.slice(1)) {
     assert.ok(html.includes(p.reference.expectedCertificateSHA256DER))
     assert.ok(html.includes(p.reference.collectedAtUTC))
+    assert.ok(html.includes(p.reference.observedSubject.replace(/"/g, "&quot;")))
   }
+  assert.ok(html.includes("S=Île-de-France"))
+  assert.equal(html.includes("S=Ile-de-France"), false)
   assert.equal((html.match(/采样签名状态：Valid/g) || []).length, 2)
   assert.ok(html.includes("%ProgramFiles%")); assert.ok(html.includes("手动策略"))
   assert.equal(html.includes("签名匹配"), false); assert.equal(html.includes("已验证本机"), false)
