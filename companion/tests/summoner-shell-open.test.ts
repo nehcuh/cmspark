@@ -434,6 +434,9 @@ test("Mini long press keeps the conversation and native editing through detachme
       if (event.type === "ready") await mini.start()
       if (event.type === "click") tray["handleClick"](event)
       if (event.phase) console.log("Mini acceptance", event.phase)
+      if (event.phase === "temporary caret paste passed" || event.phase === "detached caret paste passed") {
+        assert.deepEqual(sends, [["chat.create", thread.id, "queue", true]], event.phase + " must not send")
+      }
       if (event.phase === "stream") webShell.pushSummonerWebEvent({ type: "chat.token", content: "Fictional stream", thread_id: thread.id })
       if (event.phase === "away") {
         webShell.pushSummonerWebEvent({ type: "chat.token", content: " continued", thread_id: thread.id })

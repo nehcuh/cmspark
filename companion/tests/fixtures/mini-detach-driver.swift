@@ -118,6 +118,24 @@ struct MiniDetachDriver {
     _ = try await js("(window.inputEvents=0,text.addEventListener('input',()=>window.inputEvents++),text.setSelectionRange(1,2))")
     let board = NSPasteboard.general
     defer { board.clearContents() }
+    func pasteAtCaret(_ offset: Int, contents: String, expected: String, phase: String) async throws {
+      _ = try await js("text.setSelectionRange(\(offset),\(offset))")
+      let atCaret = try await js("""
+        document.activeElement===text && text.selectionStart===\(offset) && text.selectionEnd===\(offset) &&
+        text.selectionStart>0 && text.selectionEnd<text.value.length
+        """)
+      guard atCaret == "true",
+            let before = Int(try await js("window.inputEvents")) else { throw Refusal(description: "\(phase) caret not in draft") }
+      board.clearContents()
+      board.setString(contents, forType: .string)
+      try key(9, .maskCommand)
+      try await until("\(phase) paste did not insert at the caret exactly once") {
+        let value = try await js("text.value")
+        let events = try await js("window.inputEvents")
+        return value == expected && events == String(before + 1)
+      }
+      jsonLine(["phase": "\(phase) caret paste passed"])
+    }
     board.clearContents()
     board.setString("测试\n草稿", forType: .string)
     try key(9, .maskCommand)
@@ -128,6 +146,10 @@ struct MiniDetachDriver {
       }
     } catch { pastePassed = false }
     jsonLine(["phase": pastePassed ? "temporary paste passed" : "temporary paste failed"])
+    let temporaryDraft = "前临时\n插入测试\n草稿后"
+    if pastePassed {
+      try await pasteAtCaret(1, contents: "临时\n插入", expected: temporaryDraft, phase: "temporary")
+    }
     let detachedAction = window.titlebarAccessoryViewControllers.compactMap { $0.view as? NSButton }
       .first { $0.title == "分离为独立窗口" }
     guard let button = detachedAction, !button.keyEquivalent.isEmpty else { throw Refusal(description: "detach action unavailable") }
@@ -149,17 +171,20 @@ struct MiniDetachDriver {
     try await until("lost stream, history or queue during switch") {
       try await js("log.textContent.includes('Fictional history') && log.textContent.includes('continued') && document.getElementById('status').textContent==='已排队'") == "true"
     }
-    guard pastePassed, try await js("text.value") == "前测试\n草稿后" else { throw Refusal(description: "draft not retained") }
+    guard pastePassed, try await js("text.value") == temporaryDraft else { throw Refusal(description: "draft not retained") }
     try key(0, .maskCommand)
     try await until("select all") { try await js("text.selectionStart===0 && text.selectionEnd===text.value.length") == "true" }
     try key(8, .maskCommand)
-    try await until("copy selection") { board.string(forType: .string) == "前测试\n草稿后" }
+    try await until("copy selection") { board.string(forType: .string) == temporaryDraft }
     board.clearContents(); board.setString("中\n文", forType: .string)
-    _ = try await js("text.setSelectionRange(1,6)")
+    _ = try await js("text.setSelectionRange(1,text.value.length-1)")
     try key(9, .maskCommand)
     try await until("detached paste did not replace selection once") {
-      try await js("text.value==='前中\\n文后' && window.inputEvents===2") == "true"
+      try await js("text.value==='前中\\n文后' && window.inputEvents===3") == "true"
     }
+    jsonLine(["phase": "detached selection paste passed"])
+    let detachedDraft = "前中\n文独立\n插入后"
+    try await pasteAtCaret(4, contents: "独立\n插入", expected: detachedDraft, phase: "detached")
     let pairing = try await showPairing()
     pairing.performClose(nil)
     try await until("closing pairing demoted detached chat") { app.activationPolicy() == .regular && window.isKeyWindow }
@@ -169,7 +194,9 @@ struct MiniDetachDriver {
     try await until("restore failed") { window.isVisible && !window.isMiniaturized }
     jsonLine(["phase": "deliver"])
     try await until("queued delivery not received") {
-      try await js("document.getElementById('status').textContent==='已发送' && stopGo.hidden && text.value==='前中\\n文后'") == "true"
+      let delivered = try await js("document.getElementById('status').textContent==='已发送' && stopGo.hidden")
+      let draft = try await js("text.value")
+      return delivered == "true" && draft == detachedDraft
     }
     try await seed("继续")
     try key(36)
