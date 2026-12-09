@@ -813,11 +813,14 @@ function Cleanup-Selection($Target, [string]$TargetId, $Witness, [string]$Witnes
   if ($TargetId -ceq $WitnessId -or @($present -ceq $TargetId).Count -ne 1 -or @($present -ceq $WitnessId).Count -ne 1 -or
       (Tab-Identity $Target) -cne $TargetId -or (Tab-Identity $Witness) -cne $WitnessId) { return 'tab-pair-changed' }
   if ($Witness.Current.Name -cne 'about:blank') { return 'witness-changed' }
+  # Reading a UIA name can yield to the browser. Sample it before the final
+  # selection checks so a switch during that read cannot authorize Ctrl+W.
+  $nameChanged = $Target.Current.Name -cne 'CMspark 快速对话'
   $witnessSelection = $Witness.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
   if ($witnessSelection.Current.IsSelected -ne $false) { return 'witness-selection-unconfirmed' }
   $selection = $Target.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
   if (-not $selection.Current.IsSelected) { return 'tab-unselected' }
-  if ($Target.Current.Name -cne 'CMspark 快速对话') { return 'ready-name-changed' }
+  if ($nameChanged) { return 'ready-name-changed' }
   return 'ready'
 }
 function Close-Quick-Tab {

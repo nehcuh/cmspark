@@ -35,7 +35,6 @@ function Add-Type {} # The control sends no Windows Forms input.
 function Get-Process([int]$Id) { if ($Id -ne 12) { throw 'Unexpected process lookup' } }
 $ExpectedAddress = 'http://127.0.0.1:23403/'
 $script:quickWindow = [pscustomobject]@{ Current = @{ NativeWindowHandle = 71; ProcessId = 12 } }
-$original = New-Tab 1 'CMspark 快速对话'
 $blank = New-Tab 2 'about:blank'
 $replacement = New-Tab 3 'CMspark 快速对话'
 function Quick-Window { return @{ foreground = $true; pid = 12; hwnd = 71; address = $ExpectedAddress } }
@@ -53,6 +52,12 @@ function Poll($Probe, $Stage, $Clock) {
     if ($value) {
       if ($Stage -like '*before closing') {
         if ($scenario -eq 'switched-at-send') { $script:selected = $blank.Id }
+        if ($scenario -eq 'switch-during-name-read') {
+          $original.Current | Add-Member ScriptProperty Name {
+            $script:selected = $blank.Id
+            return 'CMspark 快速对话'
+          } -Force
+        }
         if ($scenario -eq 'replaced-at-send') { $script:replaceAtSend = $true }
         if ($scenario -eq 'expired-at-send') { $Clock | Add-Member NoteProperty ElapsedMilliseconds 15000 -Force }
       }
@@ -104,10 +109,11 @@ function Send-BrowserKeyInput($Keys) {
 $scenarios = @(
   'separate-lookup','transient','renamed-selected','renamed-unselected','target-replaced-after-click','witness-replaced-after-click',
   'original-unavailable','other-selected','missing','replaced','duplicate','two-witnesses','wrong-address','wrong-owner',
-  'background','witness-selected','switched-at-send','replaced-at-send','expired-at-send'
+  'background','witness-selected','switched-at-send','switch-during-name-read','replaced-at-send','expired-at-send'
 )
 $expectedRefusals = @{
   'renamed-unselected' = 'witness-selection-unconfirmed'
+  'switch-during-name-read' = 'witness-selection-unconfirmed'
   'other-selected' = 'tab-unselected'
   'target-replaced-after-click' = 'tab-pair-changed'
   'witness-replaced-after-click' = 'tab-pair-changed'
@@ -117,7 +123,7 @@ foreach ($scenario in $scenarios) {
   $script:closed = $script:selected = $script:pairReads = $script:closeKeys = 0
   $script:newTab = $script:navigated = $script:reselected = $script:replaceAtSend = $false
   $script:states = @()
-  $original.Current.Name = 'CMspark 快速对话'
+  $original = New-Tab 1 'CMspark 快速对话'
   [QuickChat917Native]::foreground = 71
   [QuickChat917Native]::owner = 12
   $result = $reason = $null
@@ -128,7 +134,9 @@ foreach ($scenario in $scenarios) {
     $expectedState = if ($scenario -eq 'renamed-selected') { 'ready-name-changed' } else { 'ready' }
     if (-not $result.targetClosed -or -not $result.witnessAlive -or $script:closed -ne $original.Id -or $script:closeKeys -ne 1 -or
       $script:pairReads -ne $expectedReads -or $script:states -cnotcontains $expectedState) { throw "$scenario failed (states=$script:states, closeKeys=$script:closeKeys): $reason" }
-  } elseif ($script:closeKeys -ne 0 -or $reason -notmatch 'Control deadline|ambiguous|changed or expired|Control stale element') { throw "$scenario failed: $reason" }
+  } elseif ($script:closeKeys -ne 0 -or $reason -notmatch 'Control deadline|ambiguous|changed or expired|Control stale element') {
+    throw "$scenario failed (states=$script:states, closeKeys=$script:closeKeys, closed=$script:closed): $reason"
+  }
   if ($expectedRefusals.ContainsKey($scenario) -and $script:states -cnotcontains $expectedRefusals[$scenario]) { throw "$scenario observed $script:states" }
   if ($scenario -eq 'original-unavailable' -and $reason -notmatch 'Control stale element') { throw "$scenario failed: $reason" }
 }
