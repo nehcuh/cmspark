@@ -138,17 +138,28 @@ import path from "node:path"
 import vm from "node:vm"
 import ts from "typescript"
 const companionRoot = path.resolve(__dirname, "../.."), repoRoot = path.dirname(companionRoot)
+const ownedExtensionRun = (script: vm.Script, sandbox: any) => script.runInNewContext(sandbox, { timeout: 1000 })
 function extensionModule(name: string, chrome: any) {
-  const cache = new Map<string, any>(), base = path.join(repoRoot, "chrome-extension/src/background")
+  const cache = new Map<string, any>(), scripts = new Map<string, vm.Script>(), base = path.join(repoRoot, "chrome-extension/src/background")
   const imageContract = path.resolve(base, "../shared/image-data-url.ts")
   const captureGuard = path.resolve(base, "../sidepanel/voice/desktop-capture-guard.ts")
+  const owned = (file: string) => file.startsWith(base + path.sep) || file === imageContract || file === captureGuard
+  const imported = (file: string, id: string) => { const next = path.resolve(path.dirname(file), id); return next.endsWith(".ts") ? next : next + ".ts" }
+  // Read, transpile and compile a module and its relative requires before any timed run. On a loaded
+  // host this harness work alone crossed the 1000ms bound, which is for the extension script.
+  const prepare = (file: string): vm.Script => {
+    const ready = scripts.get(file); if (ready) return ready
+    const source = fs.readFileSync(file, "utf8"), result = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } })
+    const script = new vm.Script(result.outputText, { filename: file }); scripts.set(file, script)
+    for (const match of result.outputText.matchAll(/\brequire\((["'])(\.{1,2}\/[^"']+)\1\)/g)) { const next = imported(file, match[2]); if (owned(next) && fs.existsSync(next)) prepare(next) }
+    return script
+  }
   const load = (file: string): any => {
     file = file.endsWith(".ts") ? file : file + ".ts"
-    if (!file.startsWith(base + path.sep) && file !== imageContract && file !== captureGuard) throw Error("OWNED_EXTENSION_SOURCE_OUTSIDE")
+    if (!owned(file)) throw Error("OWNED_EXTENSION_SOURCE_OUTSIDE")
     if (cache.has(file)) return cache.get(file).exports
     const mod = { exports: {} }; cache.set(file, mod)
-    const source = fs.readFileSync(file, "utf8"), result = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } })
-    vm.runInNewContext(result.outputText, { module: mod, exports: mod.exports, require: (id: string) => { if (!id.startsWith(".")) throw Error("OWNED_EXTENSION_IMPORT_DENIED"); return load(path.resolve(path.dirname(file), id)) }, chrome, crypto: globalThis.crypto, URL, TextEncoder, TextDecoder, performance, setTimeout, clearTimeout, console }, { filename: file, timeout: 1000 })
+    ownedExtensionRun(prepare(file), { module: mod, exports: mod.exports, require: (id: string) => { if (!id.startsWith(".")) throw Error("OWNED_EXTENSION_IMPORT_DENIED"); return load(imported(file, id)) }, chrome, crypto: globalThis.crypto, URL, TextEncoder, TextDecoder, performance, setTimeout, clearTimeout, console })
     return mod.exports
   }
   return load(path.join(base, name))
@@ -227,6 +238,20 @@ test("real BrowserBridge get_page_text stays on exact background tab through CDP
     assert.equal(result.data.provenance.channel, fallback ? "isolated" : "cdp"); assert(seen.length > 0); assert(seen.every(x => x[1] === 901))
     assert.equal(f.effects.tabs, 0); assert.equal(f.effects.windows, 0); assert.equal(f.t.active, false)
   }
+})
+
+test("owned extension loader readies its imports before any timed run and keeps 1000ms on every run", t => {
+  const f = chromeMetadata(), readFileSync = fs.readFileSync as (...args: any[]) => any, runInContext = vm.Script.prototype.runInContext as (...args: any[]) => any
+  const timeouts = new Set<any>(); let running = 0, runs = 0, sourceReads = 0, readsInsideRun = 0
+  t.mock.method(vm.Script.prototype, "runInContext", function (this: vm.Script, ...args: any[]) { runs++; running++; timeouts.add(args[1]?.timeout); try { return runInContext.apply(this, args) } finally { running-- } })
+  t.mock.method(fs, "readFileSync", (...args: any[]) => { if (String(args[0]).endsWith(".ts")) { sourceReads++; if (running) readsInsideRun++ } return readFileSync(...args) })
+  const exported = extensionModule("browser-bridge", f.chrome)
+  assert.equal(typeof exported.BrowserBridge, "function")
+  assert(runs > 1); assert(sourceReads > 1); assert.equal(readsInsideRun, 0)
+  assert.deepEqual([...timeouts], [1000]); assert.equal(f.effects.tabs, 0); assert.equal(f.effects.windows, 0)
+})
+test("owned extension run still stops a script that never yields at the original 1000ms bound", () => {
+  assert.throws(() => ownedExtensionRun(new vm.Script("for(;;);"), {}), { code: "ERR_SCRIPT_EXECUTION_TIMEOUT", message: "Script execution timed out after 1000ms" })
 })
 
 import { desktopBrowserPeer, handleDesktopBrowserPeerResult } from "../src/desktop/browser-peer"
