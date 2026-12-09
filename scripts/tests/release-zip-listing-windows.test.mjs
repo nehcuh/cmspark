@@ -18,7 +18,9 @@ import { fileURLToPath } from 'node:url';
 // the assert fell through to `7z l`; on Windows 7-Zip prints entry paths with
 // backslashes, `grep 'host-scripts-win/.*\.ps1'` matched nothing, and pipefail
 // reported that as exit 1 — the same output it gives for a missing resource
-// and for a listing that could not be read.
+// and for a listing that could not be read. On the previous image
+// (20261129.326.1, Git 2.56.1.windows.1) the same text lists with unzip and
+// passes; runners hand out both.
 //
 // What this file keeps:
 //   - the step text that failed, byte-exact (fixtures/*-77ab19f5.sh);
@@ -26,6 +28,9 @@ import { fileURLToPath } from 'node:url';
 //     representation decides the pre-fix result;
 //   - both required resources and "the listing could not be read" stay
 //     mandatory, and each is now named in the failure.
+// The step's PATH is built per scenario: the lister it sees is chosen here,
+// and every other tool is the host's own, so the same scenarios run on ubuntu,
+// on macOS and on the Windows runner's real listers.
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const fixtures = path.join(root, 'scripts/tests/fixtures');
@@ -167,6 +172,7 @@ const toolPath = Object.fromEntries(TOOLS.map(tool => {
   assert.equal(found.status, 0, `${tool} is on the bash PATH`);
   return [tool, found.stdout.trim()];
 }));
+for (const tool of TOOLS) assert.ok(toolPath[tool].startsWith('/'), `${tool} is found by absolute path`);
 
 function findReal(names) {
   for (const name of names) {
@@ -178,30 +184,60 @@ function findReal(names) {
 const realUnzip = findReal(['unzip']);
 const realSevenZip = findReal(['7z', '7zz', '7za']);
 
-// POSIX runs the step on a PATH made only of this test's tools. Windows keeps
-// its own PATH: there a real lister is hidden by dropping its directory. If
-// the lister sits next to the Git core tools the step needs (unzip in
-// usr/bin), that cannot be done, and the scenario is skipped with that reason.
+// The step's PATH is built here and assigned inside bash, not handed to it: a
+// bash that a native parent starts on the Windows runner finds the Git core
+// tools under /usr/bin whatever PATH it is given, so a lister kept there
+// (unzip on image 20261129.326.1) cannot be hidden through the environment.
+// Every host starts a scenario from the PATH a bash step really starts with,
+// minus the directories holding a lister the step must not be offered.
 const LISTER_FILES = { unzip: ['unzip', 'unzip.exe'], '7z': ['7z', '7z.exe', '7zz', '7zz.exe', '7za', '7za.exe'] };
-function buildPath({ bin, tools, hide = [], add = [] }) {
-  if (!win32) return [bin, tools, ...add].join(path.delimiter);
-  const files = hide.flatMap(tool => LISTER_FILES[tool]);
-  const kept = (process.env.PATH || '').split(path.delimiter)
-    .filter(entry => entry && !files.some(file => fs.existsSync(path.join(entry, file))));
-  return [bin, ...kept].join(path.delimiter);
+const LISTER_NAMES = ['unzip', '7z', '7zz', '7za'];
+const stepPathProbe = spawnSync(bashCommand, ['--noprofile', '--norc', '-c', 'printf %s "$PATH"'], { encoding: 'utf8' });
+assert.equal(stepPathProbe.status, 0, stepPathProbe.stderr);
+const hostPathEntries = stepPathProbe.stdout.split(':');
+// The entries of a PATH, without those that hold any of the given files.
+function withoutListerDirectories(entries, files) {
+  const probe = spawnSync(bashCommand, ['--noprofile', '--norc', '-c', [
+    'files=(); while [ "$1" != -- ]; do files+=("$1"); shift; done; shift',
+    'for entry in "$@"; do',
+    '  [ -n "${entry}" ] || continue',
+    '  for file in "${files[@]}"; do [ -e "${entry}/${file}" ] && { entry=; break; }; done',
+    '  [ -n "${entry}" ] && printf \'%s\\n\' "${entry}"',
+    'done; true',
+  ].join('\n'), 'bash', ...files, '--', ...entries], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, probe.stderr);
+  return probe.stdout.split('\n').filter(Boolean);
 }
+// Run bash under a given PATH. The outer bash is what gets a PATH handed to
+// it; the inner one runs with the PATH assigned and starts like the runner
+// starts a `shell: bash` step.
+function underStepPath(stepPathValue, args, options) {
+  return spawnSync(bashCommand, ['--noprofile', '--norc', '-c', 'PATH="$1"; export PATH; shift; exec "$@"',
+    'bash', stepPathValue, 'bash', ...args], options);
+}
+const STEP_START = ['--noprofile', '--norc', '-e', '-o', 'pipefail'];
 // What a step would see besides this test's own wrappers: the same PATH
 // without the wrapper directory, one "<name>=<path>" line per name, or
 // "<name>=absent".
-function visible(childEnv, names) {
-  const env = { ...childEnv, PATH: childEnv.PATH.split(path.delimiter).slice(1).join(path.delimiter) };
-  const probe = spawnSync(bashCommand, ['-c', 'for name in "$@"; do path="$(command -v "${name}")" || path=absent; printf \'%s=%s\\n\' "${name}" "${path}"; done', 'bash', ...names],
+function visible(stepPathValue, env, names) {
+  const probe = underStepPath(stepPathValue.split(':').slice(1).join(':'),
+    [...STEP_START, '-c', 'for name in "$@"; do path="$(command -v "${name}")" || path=absent; printf \'%s=%s\\n\' "${name}" "${path}"; done', 'bash', ...names],
     { encoding: 'utf8', env });
   assert.equal(probe.status, 0, probe.stderr);
   return Object.fromEntries(probe.stdout.trimEnd().split('\n').map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
 }
+// How bash spells a directory of this test (Git Bash reports D:\x as /d/x).
+function bashSpelling(hostDir) {
+  if (!win32) return hostDir;
+  const probe = spawnSync(bashCommand, ['--noprofile', '--norc', '-c', 'cd "$1" && pwd', 'bash', hostDir], { encoding: 'utf8' });
+  assert.equal(probe.status, 0, `bash enters ${hostDir}: ${probe.stderr}`);
+  assert.ok(probe.stdout.trim().startsWith('/'), `${hostDir} is spelled as a POSIX path by bash`);
+  return probe.stdout.trim();
+}
+// The interpreter is named absolutely: the `bash` of the step's PATH is itself
+// one of these wrappers, so `#!/usr/bin/env bash` would start it again and again.
 function writeWrapper(file, body) {
-  fs.writeFileSync(file, `#!/usr/bin/env bash\n${body}\n`, { mode: 0o700 });
+  fs.writeFileSync(file, `#!${toolPath.bash}\n${body}\n`, { mode: 0o700 });
 }
 // Windows can still hold a handle for a moment after the child has exited.
 const remove = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -215,23 +251,21 @@ function execute({ script = step.run, variant = 'complete', listers = null, real
     const bin = path.join(dir, 'bin');
     const tools = path.join(dir, 'tools');
     const scratch = path.join(dir, 'scratch');
-    for (const made of [work, bin, scratch]) fs.mkdirSync(made);
+    for (const made of [work, bin, tools, scratch]) fs.mkdirSync(made);
     fs.mkdirSync(path.join(work, 'dist-package'));
     result.zipPath = path.join(work, 'dist-package', ZIP_NAME);
     fs.writeFileSync(result.zipPath, archiveBytes[variant]);
     fs.writeFileSync(path.join(work, 'dist-package/CMspark-Setup-v1.17.0-windows-x64.exe'), 'inert fixture; not opened');
     fs.writeFileSync(path.join(dir, 'actual-run.sh'), script);
-    if (!win32) {
-      fs.mkdirSync(tools);
-      for (const tool of TOOLS) fs.symlinkSync(toolPath[tool], path.join(tools, tool));
-    }
+    // Every tool the step names is this host's own binary, reached by absolute
+    // path: hiding a lister cannot take a tool with it, on any PATH layout.
+    for (const tool of TOOLS) writeWrapper(path.join(tools, tool), `exec ${quote(toolPath[tool])} "$@"`);
 
     const receipt = path.join(dir, 'lister.receipt');
     const env = { TMPDIR: shell(scratch), STANDIN_RECEIPT: shell(receipt) };
-    let hide = [];
-    let add = [];
+    let hidden = [];
     if (listers) {
-      hide = ['unzip', '7z'];
+      hidden = [...LISTER_FILES.unzip, ...LISTER_FILES['7z']];
       for (const standin of listers) {
         const config = { entries: variants[variant], eol: '\n', ...standin };
         delete config.tool;
@@ -262,9 +296,9 @@ function execute({ script = step.run, variant = 'complete', listers = null, real
         ].join('\n'));
       }
     } else if (real.tool === 'unzip' && realUnzip) {
-      add = win32 ? [] : [path.dirname(realUnzip.at)];
+      // Nothing hidden: the step's own choice, unzip first, is what runs.
     } else if (real.tool === '7z' && realSevenZip) {
-      hide = ['unzip'];
+      hidden = LISTER_FILES.unzip;
       const forced = real.separator === '\\' ? '-slsl-' : real.separator === '/' ? '-slsl' : '';
       // 7-Zip's -slsl / -slsl- switch forces the list separator; it is the one
       // changed variable when this host already prints the wanted separator.
@@ -272,34 +306,33 @@ function execute({ script = step.run, variant = 'complete', listers = null, real
         ? `subcommand="$1"; shift\nexec ${quote(realSevenZip.at)} "$subcommand" ${forced} "$@"`
         : `exec ${quote(realSevenZip.at)} "$@"`);
     }
-    env.PATH = buildPath({ bin, tools, hide, add });
+    const kept = withoutListerDirectories(hostPathEntries, hidden);
+    const stepPath = [bashSpelling(bin), bashSpelling(tools), ...kept].join(':');
     const childEnv = win32 ? { ...process.env, ...env } : env;
     for (const name of ['BASH_ENV', 'ENV', 'GREP_OPTIONS']) delete childEnv[name];
-    result.visible = visible(childEnv, ['unzip', '7z', ...TOOLS]);
-    const lost = TOOLS.filter(tool => result.visible[tool] === 'absent');
-    const listerSeen = ['unzip', '7z'].filter(tool => result.visible[tool] !== 'absent');
+    result.visible = visible(stepPath, childEnv, [...LISTER_NAMES, ...TOOLS]);
     if (real?.tool === 'unzip' && !realUnzip) {
       result.unconstructible = 'no real unzip on this host';
-    } else if (real?.tool === '7z' && !realSevenZip) {
-      result.unconstructible = 'no real 7-Zip (7z, 7zz or 7za) on this host';
-    } else if (lost.length) {
-      // Windows: the lister to hide ships in the Git core tools directory.
-      result.unconstructible = hide.length
-        ? `hiding ${hide.join(' and ')} on this host also removes ${lost.join(', ')} from the PATH of a bash step, so the scenario cannot be built`
-        : `the PATH of a bash step on this host has no ${lost.join(', ')}`;
-    } else if (listers && listerSeen.length) {
-      result.unconstructible = `a bash step on this host still finds a real ${listerSeen.join(' and ')} next to the Git core tools, so the stand-in scenario cannot choose its own lister`;
+      return result;
     }
-    if (result.unconstructible) return result;
+    if (real?.tool === '7z' && !realSevenZip) {
+      result.unconstructible = 'no real 7-Zip (7z, 7zz or 7za) on this host';
+      return result;
+    }
+    for (const tool of TOOLS) assert.notEqual(result.visible[tool], 'absent', `${tool} is on the PATH of a bash step`);
+    if (listers) {
+      for (const lister of LISTER_NAMES) assert.equal(result.visible[lister], 'absent', `a real ${lister} is not on the PATH of the stand-in scenario`);
+    }
 
     // Where this host's mktemp hands out a file in the step's environment
-    // (macOS ignores TMPDIR; Linux and Git Bash use it).
-    const probe = spawnSync(bashCommand, ['-c', 'listing="$(mktemp)"; printf \'%s\\n\' "${listing}"; ' + `${quote(toolPath.rm)} -f -- ` + '"${listing}"'],
+    // (macOS ignores TMPDIR; Linux and Git Bash use it). This is also the
+    // first run of a wrapper script, so a bash that cannot start them fails
+    // here, by name.
+    const probe = underStepPath(stepPath, [...STEP_START, '-c', 'listing="$(mktemp)"; printf \'%s\\n\' "${listing}"; ' + `${quote(toolPath.rm)} -f -- ` + '"${listing}"'],
       { encoding: 'utf8', env: childEnv });
-    assert.equal(probe.status, 0, probe.stderr);
+    assert.equal(probe.status, 0, `this host's bash runs the test's wrapper scripts: ${probe.stderr}`);
     result.mktempDir = path.dirname(probe.stdout.trim());
-    // The runner starts a `shell: bash` step with --noprofile --norc.
-    const child = spawnSync(bashCommand, ['--noprofile', '--norc', shell(path.join(dir, 'actual-run.sh'))],
+    const child = underStepPath(stepPath, [...STEP_START, shell(path.join(dir, 'actual-run.sh'))],
       { cwd: work, env: childEnv, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
     // Save child bytes before asserting anything; failed roots are retained.
     fs.writeFileSync(path.join(dir, 'stdout'), child.stdout ?? '');
@@ -387,19 +420,26 @@ test('lister census for a bash step on this host', t => {
     return shown.stdout.split('\n').map(line => line.trim()).find(line => /^(unzip|7-Zip)/i.test(line)) ?? `exit ${shown.status}`;
   };
   t.diagnostic(`platform ${process.platform} ${os.release()}, node ${process.version}, bash ${bashProbe.stdout.trim()}`);
+  t.diagnostic(`a bash step starts with ${hostPathEntries.length} PATH entries, beginning ${hostPathEntries.slice(0, 3).join(':')}`);
   t.diagnostic(`unzip: ${realUnzip ? `${realUnzip.at} — ${version(realUnzip, ['-v'])}` : 'absent from the bash PATH'}`);
   t.diagnostic(`7-Zip: ${realSevenZip ? `${realSevenZip.at} — ${version(realSevenZip, [])}` : 'absent from the bash PATH'}`);
   // Where the step's `mktemp` listing lands under an owned TMPDIR (macOS
   // ignores TMPDIR; Linux and Git Bash use it) — observed, not assumed.
   const owned = fs.mkdtempSync(path.join(os.tmpdir(), 'cmspark-release-zip-mktemp-'));
-  const scratch = shell(path.join(owned, 'scratch'));
-  fs.mkdirSync(scratch);
-  const made = spawnSync(bashCommand, ['-c', 'listing="$(mktemp)"; printf \'%s\\n\' "${listing}"; rm -f -- "${listing}"'],
-    { encoding: 'utf8', env: { ...(win32 ? process.env : {}), PATH: process.env.PATH, TMPDIR: scratch } });
-  assert.equal(made.status, 0, made.stderr);
-  const mktempUsesTmpdir = path.dirname(made.stdout.trim()) === shell(scratch);
-  t.diagnostic(`mktemp with an owned TMPDIR: ${mktempUsesTmpdir ? 'creates the listing there' : `ignores TMPDIR and uses ${path.dirname(made.stdout.trim())}`}`);
-  remove(owned);
+  try {
+    const scratchDir = path.join(owned, 'scratch');
+    fs.mkdirSync(scratchDir);
+    const made = spawnSync(bashCommand, ['-c', 'listing="$(mktemp)"; printf \'%s\\n\' "${listing}"; test -e "${listing}" && printf \'created\\n\''],
+      { encoding: 'utf8', env: { ...(win32 ? process.env : {}), PATH: process.env.PATH, TMPDIR: shell(scratchDir) } });
+    assert.equal(made.status, 0, made.stderr);
+    // bash may spell the owned directory its own way (Git Bash: /tmp/...).
+    const [listing, created] = made.stdout.trimEnd().split('\n');
+    assert.equal(created, 'created');
+    const honoured = fs.existsSync(path.join(scratchDir, path.basename(listing)));
+    t.diagnostic(`mktemp with an owned TMPDIR: ${honoured ? `creates the listing there, spelled ${path.dirname(listing)}` : `ignores TMPDIR and uses ${path.dirname(listing)}`}`);
+  } finally {
+    remove(owned);
+  }
 });
 for (const [tool, style] of styles) {
   test(`current step: ${style} listing of the complete ZIP passes`, t => {
