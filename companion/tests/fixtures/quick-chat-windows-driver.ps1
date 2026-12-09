@@ -796,12 +796,12 @@ try {
     $script:identityChangedAt = [DateTime]::UtcNow.AddSeconds(-3)
     $script:identityChangedDuringMenu = $true
     $script:menuIdentityRebound = $false
-    $script:selftestDelay = 1500
+    $script:selftestDelay = 600
     $script:selftestLookups = 0
     $script:selftestClicks = 0
     $late = $null
     $lateError = ''
-    try { $late = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 1000 }
+    try { $late = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 400 }
     catch { $lateError = $_.Exception.Message }
     if ($late -or $script:selftestClicks -ne 0 -or $lateError -notmatch 'Quick chat did not reach') {
       throw "The post-deadline control clicked a target or failed for another reason: $lateError"
@@ -838,7 +838,7 @@ try {
     $script:selftestHit = [pscustomobject]@{ handle = 99; pid = 42; className = '#32768'; visible = $true }
     $censusFlip = $null
     $censusFlipError = ''
-    try { $censusFlip = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 1000 }
+    try { $censusFlip = Invoke-MenuSelection '快速对话' ([Diagnostics.Stopwatch]::StartNew()) 400 }
     catch { $censusFlipError = $_.Exception.Message }
     if ($censusFlip -or $script:selftestClicks -ne 0 -or $censusFlipError -notmatch 'Quick chat did not reach') {
       throw "The census-identity control clicked a stale target or failed for another reason: $censusFlipError"
@@ -851,7 +851,7 @@ try {
     $pressPoint = [QuickChat917Native]::CursorPosition()
     $script:selftestDowns = 0
     $script:selftestUps = 0
-    Send-Click $pressPoint.X $pressPoint.Y $false ([Diagnostics.Stopwatch]::StartNew()) 1000
+    Send-Click $pressPoint.X $pressPoint.Y $false ([Diagnostics.Stopwatch]::StartNew()) 200
     $pairedPress = "down=$($script:selftestDowns);up=$($script:selftestUps)"
     if ($script:selftestDowns -ne 1 -or $script:selftestUps -ne 1) {
       throw "The in-deadline press control did not pair exactly one down and up: $pairedPress"
@@ -859,10 +859,9 @@ try {
     Write-SelftestPhase 'control-press-pairing'
     $script:selftestDowns = 0
     $script:selftestUps = 0
-    $expiredClock = [Diagnostics.Stopwatch]::StartNew()
-    Start-Sleep -Milliseconds 1050
+    $expiredClock = [pscustomobject]@{ ElapsedMilliseconds = 250 }
     $expiredPressError = ''
-    try { Send-Click $pressPoint.X $pressPoint.Y $false $expiredClock 1000 }
+    try { Send-Click $pressPoint.X $pressPoint.Y $false $expiredClock 200 }
     catch { $expiredPressError = $_.Exception.Message }
     $expiredPressDowns = $script:selftestDowns
     if ($script:selftestDowns -ne 0 -or $script:selftestUps -ne 0 -or $expiredPressError -notmatch 'the menu press') {
