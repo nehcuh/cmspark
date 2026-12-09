@@ -465,10 +465,18 @@ export async function handleMeetingMessage(
   if (type === "meeting.set_reference") {
     const id = resolveMeetingId(msg)
     if (!id) return err("invalid_id", "meeting.set_reference requires meeting_id")
-    if (typeof msg.reference_notes !== "string" || msg.reference_notes.length > MEETING_REFERENCE_MAX_CHARS) {
+    // A field-level update (reference_partial) writes only the fields it names and leaves
+    // the others as stored, so one edited field never replaces what another writer saved.
+    const partial = msg.reference_partial === true
+    const hasNotes = msg.reference_notes !== undefined, hasName = msg.reference_name !== undefined
+    if (hasNotes && (typeof msg.reference_notes !== "string" || msg.reference_notes.length > MEETING_REFERENCE_MAX_CHARS)) {
       return err("invalid_reference", "参考笔记必须为文本，且不能超过 100000 字", { id })
     }
-    if (msg.reference_name !== undefined && (typeof msg.reference_name !== "string" || msg.reference_name.length > MEETING_REFERENCE_MAX_NAME_CHARS)) {
+    // Without that mark the notes are the write, as every earlier caller sent them.
+    if (!hasNotes && (!partial || !hasName)) {
+      return err("invalid_reference", "参考笔记必须为文本，且不能超过 100000 字", { id })
+    }
+    if (hasName && (typeof msg.reference_name !== "string" || msg.reference_name.length > MEETING_REFERENCE_MAX_NAME_CHARS)) {
       return err("invalid_reference", "参考文件名必须为文本，且不能超过 255 字", { id })
     }
     try {
@@ -477,8 +485,11 @@ export async function handleMeetingMessage(
       if (msg.expected_revision !== undefined && msg.expected_revision !== (existing.minutes?.revision ?? null)) {
         return err("minutes_revision_conflict", "纪要已有新版本，请读取最新会议后再保存材料", { id })
       }
-      const name = msg.reference_name ?? (msg.reference_notes ? existing.reference_name || "" : "")
-      const meeting = setReference(id, msg.reference_notes, name)
+      const notes = hasNotes ? msg.reference_notes : existing.reference_notes ?? ""
+      const name = hasName ? msg.reference_name
+        : partial ? existing.reference_name ?? ""
+        : msg.reference_notes ? existing.reference_name || "" : ""
+      const meeting = setReference(id, notes, name)
       if (!meeting) return err("not_found", "meeting not found", { id })
       return { type: "meeting.updated", v: 1, meeting }
     } catch {

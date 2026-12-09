@@ -22,6 +22,7 @@ const sourceSlice = (startMarker: string, endMarker: string) => {
 const recordingUi = sourceSlice("  function setRecordingUi(on){", "  function selectMeetingView(")
 const recordHandler = sourceSlice('  $("meetingRec").onclick=function(){', '  $("meetingHistToggle").onclick')
 const closeHandler = sourceSlice("  window.finishMiniMeeting = async function(){", '  $("meetingStart").onclick')
+const pageHideHandler = sourceSlice('  window.addEventListener("pagehide", function(){', "  function statusFromEvent(d){")
 const wait = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms))
 async function until(predicate: () => boolean, label: string, turns = 2600) {
   for (let turn = 0; turn < turns; turn++) { if (predicate()) return; await wait(5) }
@@ -42,6 +43,9 @@ type HarnessOptions = {
   read?: (id: string) => any
   reference?: (body: any) => any
   end?: (body: any) => any
+  /** Minutes consent sheet reply; generating minutes itself stays an unexpected request. */
+  prepare?: (body: any) => any
+  importReference?: (body: any) => any
 }
 function harness(mode: Mode, pending?: { meeting: string; capture: string; error?: string; stopped?: string }, options: HarnessOptions = {}) {
   const OWNER = "mtg_fictional"
@@ -91,6 +95,10 @@ function harness(mode: Mode, pending?: { meeting: string; capture: string; error
     }
     if (url === "/api/meeting/reference") return options.reference ? options.reference(body) :
       { meeting: { ...meeting, reference_notes: body.reference_notes, reference_name: body.reference_name } }
+    if (url === "/api/meeting/reference/import") return options.importReference ? options.importReference(body) :
+      { reference: { name: "fictional.txt", text: "imported fictional notes" } }
+    if (url === "/api/meeting/minutes/prepare") return options.prepare ? options.prepare(body) :
+      { type: "meeting.minutes_prepared", consent_token: "fictional-consent", target: { model_name: "fictional", base_url: "fictional" }, material: { transcript_chars: 7 } }
     if (url.startsWith("/api/meeting/recordings?")) return { recordings: [] }
     const status = { queue_contract: 1, capture_id: body.sessionId, meeting_id: OWNER, capture_epoch: 1, credits: [], committed_end: 0,
       server_received_end: 0, processed_end: 0, inflight_segment: null, saved_text_segments: 0, eta_seconds: null }
@@ -139,7 +147,8 @@ function harness(mode: Mode, pending?: { meeting: string; capture: string; error
   if (options.browser) delete messageHandlers.meetingVideo
   if (pending) window.__cmsparkMeetingVideoPending = { ...pending }
   const context = vm.createContext({
-    $, api, AbortController, AudioContext: FictionalAudioContext, crypto: { randomUUID }, setTimeout, clearTimeout, setInterval, clearInterval,
+    $, api, AbortController, uint8ToB64: (bytes: Uint8Array) => Buffer.from(bytes).toString("base64"),
+    AudioContext: FictionalAudioContext, crypto: { randomUUID }, setTimeout, clearTimeout, setInterval, clearInterval,
     document: { currentScript: null, querySelectorAll: () => [], createElement: () => ({}) },
     navigator: { mediaDevices: { getUserMedia: async () => {
       micOpens++; const track = { stop() { micStops++ } }
@@ -338,6 +347,7 @@ test("closing the page during an unconfirmed stop ends the meeting and keeps the
   h.$("meetingRec").onclick()
   await until(() => released(h), "original capture stops after a deferred close")
   assert.equal(h.stops(capture), before + 3); assert.equal(h.file, "published")
+  assert.equal(h.ended.length, 1, "the close already ended the meeting; the confirmed stop does not end it again")
 })
 
 test("closing after an unconfirmed emergency stop ends the meeting and keeps the original capture", async () => {
@@ -604,4 +614,422 @@ test("closing a restored page keeps stored reference notes and file name, and an
       }
     }
   }
+})
+
+/** The product's meeting store and handlers on fictional meetings only. */
+async function realMeetingFixture() {
+  const store = await import("../src/meeting/meeting-store")
+  const { handleMeetingMessage } = await import("../src/meeting/meeting-handlers")
+  const origin = { origin: "cmspark-tray://local", surface: "summoner" } as any
+  const call = (type: string, body: any) => handleMeetingMessage({ type, v: 1, ...body }, origin,
+    { sttService: { getMeetingCapture: () => null } } as any)
+  /** A stored reference behind a reopened page whose capture already finished with a failure. */
+  const restored = async (options: HarnessOptions = {}) => {
+    const meeting = store.createMeeting({ title: "entirely synthetic test meeting" })
+    assert.equal((await call("meeting.set_reference", {
+      id: meeting.id, reference_notes: "fictional meeting decision 247", reference_name: "fictional-input.txt",
+    })).type, "meeting.updated")
+    await call("meeting.end", { id: meeting.id })
+    const file = path.join(MEETING_TEST_DATA_DIR, "meetings", meeting.id, "reference.json")
+    const writes: any[] = []
+    const h = harness("recover", { meeting: meeting.id, capture: randomUUID(), stopped: "true", error: "视频保存失败：fictional" }, {
+      fresh: true,
+      read: (id: string) => call("meeting.get", { id }),
+      reference: (body: any) => { writes.push(body); return call("meeting.set_reference", body) },
+      end: (body: any) => call("meeting.end", body),
+      ...options,
+    })
+    return { id: meeting.id, h, writes, disk: () => JSON.parse(fs.readFileSync(file, "utf8")) }
+  }
+  return { call, restored, store }
+}
+
+const plain = (body: any) => JSON.parse(JSON.stringify(body))
+const stored = (notes: string, name: string) => ({ notes, name, materials: [] })
+const NOTE_ONLY = (id: string) => [{ id, reference_partial: true, reference_notes: "fictional new annotation" }]
+
+test("an unedited reopened page leaves a reference that another writer updated untouched", async () => {
+  const { call, restored } = await realMeetingFixture()
+  const { id, h, writes, disk } = await restored()
+  await until(() => h.$("meetingReferenceNotes").value === "fictional meeting decision 247", "reopened page shows the stored notes")
+  assert.equal(h.$("meetingReferenceName").textContent, "fictional-input.txt")
+  // Another writer, for example the sidebar, replaces both fields after this page read them.
+  await call("meeting.set_reference", { id, reference_notes: "fictional updated decision 248", reference_name: "fictional-updated.txt" })
+  h.$("meetingReferenceSave").onclick()
+  await until(() => !h.context.meetingWorkBusy, "explicit save settles")
+  assert.deepEqual(writes, [], "saving an unedited form writes nothing")
+  assert.equal(await h.context.window.finishMiniMeeting(), true)
+  assert.deepEqual(writes, [], "closing an unedited form writes nothing")
+  assert.deepEqual(disk(), stored("fictional updated decision 248", "fictional-updated.txt"))
+  // An edit is written, alone: the other writer's file name is kept.
+  h.$("meetingReferenceNotes").value = "fictional new annotation"; h.$("meetingReferenceNotes").oninput()
+  assert.equal(await h.context.window.finishMiniMeeting(), true)
+  assert.deepEqual(writes.map(plain), NOTE_ONLY(id))
+  assert.deepEqual(disk(), stored("fictional new annotation", "fictional-updated.txt"))
+})
+
+test("an edited note is saved alone and keeps the stored file name however the reopen read ended", async () => {
+  const { call, restored } = await realMeetingFixture()
+  for (const read of ["finished", "pending", "failed"] as const) {
+    for (const action of ["close", "minutes"] as const) {
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      const { id, h, writes, disk } = await restored({ read: async (meeting: string) => {
+        if (read === "failed") throw new Error("fictional read unavailable")
+        if (read === "pending") await gate
+        return call("meeting.get", { id: meeting })
+      } })
+      const label = read + " read, " + action
+      await wait(20)
+      assert.equal(h.$("meetingReferenceNotes").value, read === "finished" ? "fictional meeting decision 247" : "", label + ": the form shows what was read")
+      h.$("meetingReferenceNotes").value = "fictional new annotation"; h.$("meetingReferenceNotes").oninput()
+      if (read === "pending") { release(); await wait(20) }
+      if (action === "minutes") {
+        const request = h.context.requestMeetingMinutes()
+        await until(() => !!h.$("meetingMinutesCancel").onclick, label + ": minutes ask before sending")
+        h.$("meetingMinutesCancel").onclick()
+        await request
+        assert.match(h.$("meetingWorkflowStatus").textContent, /已取消发送会议材料/, label)
+      } else assert.equal(await h.context.window.finishMiniMeeting(), true, label)
+      assert.deepEqual(writes.map(plain), NOTE_ONLY(id), label)
+      assert.deepEqual(disk(), stored("fictional new annotation", "fictional-input.txt"), label)
+      assert.equal(h.apiCalls.filter(url => url === "/api/meeting/minutes").length, 0, label + ": no model is called")
+    }
+  }
+})
+
+test("a reply to a read that began before the save does not put older notes back into the form", async () => {
+  const { call, restored } = await realMeetingFixture()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const { id, h, writes, disk } = await restored({ read: async (meeting: string) => { await gate; return call("meeting.get", { id: meeting }) } })
+  await wait(20)
+  h.$("meetingReferenceNotes").value = "fictional new annotation"; h.$("meetingReferenceNotes").oninput()
+  assert.equal(await h.context.window.finishMiniMeeting(), true, "closing saves the note while the read is still pending")
+  assert.deepEqual(disk(), stored("fictional new annotation", "fictional-input.txt"))
+  release(); await wait(30)
+  assert.equal(h.$("meetingReferenceNotes").value, "fictional new annotation", "the older reply does not bring back the notes it was started for")
+  assert.equal(h.$("meetingReferenceName").textContent, "fictional-input.txt", "the stored file name is still shown")
+  assert.equal(await h.context.window.finishMiniMeeting(), true)
+  assert.deepEqual(writes.map(plain), NOTE_ONLY(id), "nothing further is written")
+  assert.deepEqual(disk(), stored("fictional new annotation", "fictional-input.txt"))
+})
+
+test("a later refresh keeps an unsaved note, takes the server's file name and shows another meeting's reference", () => {
+  const h = harness("recover")
+  const apply = (meeting: string, referenceNotes: string, referenceName: string) => vm.runInContext(
+    `applyMeetingReference({id:${JSON.stringify(meeting)},reference_notes:${JSON.stringify(referenceNotes)},reference_name:${JSON.stringify(referenceName)}})`, h.context)
+  const shown = () => [h.$("meetingReferenceNotes").value, h.$("meetingReferenceName").textContent]
+  const edited = () => vm.runInContext("meetingReferenceEdited()", h.context)
+  apply("mtg_fictional", "fictional stored notes", "fictional-stored.txt")
+  assert.deepEqual(shown(), ["fictional stored notes", "fictional-stored.txt"]); assert.equal(edited(), false)
+  h.$("meetingReferenceNotes").value = "fictional typed note"; h.$("meetingReferenceNotes").oninput()
+  // Another writer replaces both fields; the next transcript refresh shows what the server has.
+  apply("mtg_fictional", "fictional newer notes", "fictional-newer.txt")
+  assert.deepEqual(shown(), ["fictional typed note", "fictional-newer.txt"], "an unsaved edit is kept and the file name follows the server")
+  assert.equal(h.context.meetingMaterialDirty, true); assert.equal(edited(), true)
+  // Back at the last saved text there is nothing left to write.
+  h.$("meetingReferenceNotes").value = "fictional stored notes"; h.$("meetingReferenceNotes").oninput()
+  assert.equal(edited(), false)
+  // Selecting another meeting shows that meeting's reference, not this one's.
+  apply("mtg_another", "another meeting notes", "another.txt")
+  assert.deepEqual(shown(), ["another meeting notes", "another.txt"]); assert.equal(edited(), false)
+})
+
+test("an emptied form is not an edit of reference fields this page never read", async () => {
+  const { restored } = await realMeetingFixture()
+  const { h, writes, disk } = await restored({ read: async () => { throw new Error("fictional read unavailable") } })
+  await wait(20)
+  h.$("meetingReferenceNotes").value = "x"; h.$("meetingReferenceNotes").oninput()
+  h.$("meetingReferenceNotes").value = ""; h.$("meetingReferenceNotes").oninput()
+  assert.equal(vm.runInContext("meetingReferenceEdited()", h.context), false, "typing and deleting leaves an unknown stored note untouched")
+  assert.equal(await h.context.window.finishMiniMeeting(), true)
+  await h.context.requestMeetingMinutes()
+  assert.match(h.$("meetingHint").textContent, /尚未读取该会议的参考材料/)
+  assert.deepEqual(writes, [], "nothing is written over content this page never saw")
+  assert.deepEqual(disk(), stored("fictional meeting decision 247", "fictional-input.txt"))
+})
+
+test("an imported reference file still saves its name and notes together", async () => {
+  const writes: any[] = []
+  const h = harness("recover", undefined, { reference: (body: any) => {
+    writes.push(body); return { meeting: { id: body.id, reference_notes: body.reference_notes, reference_name: body.reference_name } }
+  } })
+  await h.$("meetingReferenceFile").onchange.call({
+    files: [{ name: "fictional.txt", type: "text/plain", size: 16, arrayBuffer: async () => new ArrayBuffer(16) }], value: "",
+  })
+  assert.deepEqual(writes.map(plain), [{ id: "mtg_fictional", reference_partial: true, reference_notes: "imported fictional notes", reference_name: "fictional.txt" }])
+})
+
+test("a reopened page ends the meeting once after two timed-out stops and a confirmed original capture", async () => {
+  const { call, store } = await realMeetingFixture()
+  for (const confirm of ["explicit retry", "late receipt"] as const) {
+    // The product's store on a fictional meeting that is still recording.
+    const meeting = store.createMeeting({ title: "entirely synthetic reopened page" })
+    store.startMeetingRecording(meeting.id)
+    const capture = randomUUID(), ends: any[] = []
+    const h = harness("unconfirmed", { meeting: meeting.id, capture }, {
+      fresh: true, read: (id: string) => call("meeting.get", { id }),
+      end: (body: any) => { ends.push(body); return call("meeting.end", body) },
+    })
+    h.$("meetingRetry").onclick()
+    await until(() => stopSettled(h), "two timed-out stops on the reopened page")
+    assert.equal(h.stops(capture), 2); assert.equal(h.snapshot().session, capture)
+    assert.match(h.snapshot().hint, /视频停止超时/)
+    assert.doesNotMatch(h.snapshot().hint, /原录制尚未确认停止/, "the notice shown before any stop was attempted is not an earlier failure")
+    assert.equal(h.context.meetingContinuous.failureBeforeVideoStop, undefined)
+    assert.equal(store.loadMeeting(meeting.id)!.status, "recording")
+    h.release()
+    if (confirm === "explicit retry") h.$("meetingRetry").onclick()
+    else { late(h, capture, ""); late(h, capture, "") }
+    await until(() => released(h), "the confirmed original capture ends the reopened meeting")
+    assert.equal(h.stops(capture), 3, "every stop addresses the original capture")
+    assert.deepEqual(ends.map(plain).map(body => body.id), [meeting.id], "ended once: neither never nor twice")
+    assert.equal(store.loadMeeting(meeting.id)!.status, "ready", confirm)
+    const done = h.snapshot()
+    assert.equal(done.hint, "已结束 · 可生成纪要"); assert.equal(done.status, "录制已结束，转写已保存"); assert.equal(done.error, null)
+    assert.equal(done.retryHidden, true); assert.equal(done.pressed, "false"); assert.equal(done.session, null)
+    assert.equal(h.file, "published"); assert.equal(h.owner, null)
+  }
+})
+
+test("a meeting ended by a close that deferred its video stop is not ended a second time", async () => {
+  for (const page of ["same", "reopened"] as const) {
+    const ends: string[] = []
+    const end = (body: any) => { ends.push(body.id); return { meeting: { id: body.id } } }
+    const first = harness("always", undefined, { end })
+    const capture = await begin(first)
+    await stop(first, "normal")
+    assert.equal(await first.context.window.finishMiniMeeting(), true)
+    assert.deepEqual(ends, ["mtg_fictional"], page + ": closing ends the meeting once")
+    if (page === "same") {
+      first.release(); first.$("meetingRec").onclick()
+      await until(() => released(first), "the deferred capture stops on the same page")
+    } else {
+      // The next page restores the same capture; its first read finds the meeting no longer
+      // recording, whether it is only ended or already has its minutes. A second end would
+      // reset a finished meeting, so the read's answer is taken for both.
+      for (const status of ["ready", "done"]) {
+        const next = harness("unconfirmed", { meeting: "mtg_fictional", capture }, {
+          fresh: true, end, read: () => ({ meeting: { id: "mtg_fictional", status } }),
+        })
+        await wait(20)
+        next.$("meetingRetry").onclick()
+        await until(() => stopSettled(next), "two timed-out stops on the reopened page")
+        next.release(); next.$("meetingRetry").onclick()
+        await until(() => released(next), "the deferred capture stops on the reopened page")
+        assert.equal(next.stops(capture), 3)
+        assert.match(next.snapshot().hint, /已结束/)
+        assert.deepEqual(ends, ["mtg_fictional"], page + " (" + status + "): the confirmed stop does not end the meeting again")
+      }
+    }
+    assert.deepEqual(ends, ["mtg_fictional"], page + ": the confirmed stop does not end the meeting again")
+  }
+})
+
+/** The page's own unload handler on a harness page, with the beacon it sends captured. */
+function unloading(h: ReturnType<typeof harness>) {
+  const beacons: { url: string; body: any }[] = [], handlers: Record<string, () => void> = {}
+  let leases = 0
+  class FictionalBlob { parts: any[]; constructor(parts: any[]) { this.parts = parts } }
+  Object.assign(h.context, { sttLive: false, Blob: FictionalBlob, url: (path: string) => path, releaseLease() { leases++ } })
+  h.context.summonerVoice = { cancel() {} }
+  h.context.navigator.sendBeacon = (url: string, body: FictionalBlob) => {
+    beacons.push({ url, body: JSON.parse(body.parts[0]) }); return true
+  }
+  h.context.window.addEventListener = (type: string, handler: () => void) => { handlers[type] = handler }
+  vm.runInContext(pageHideHandler, h.context)
+  return { beacons, hide() { handlers.pagehide() }, leases: () => leases }
+}
+
+test("a transcript refresh that began before a save does not put older notes back into the form", async () => {
+  let release!: () => void, armed = false
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let served = "fictional meeting decision 247"
+  const reads: string[] = []
+  const meeting = (id: string, notes: string) => ({ meeting: { id, capture_epoch: 1, reference_notes: notes, reference_name: "fictional-input.txt" } })
+  const h = harness("recover", undefined, {
+    read: async (id: string) => {
+      const notes = served; reads.push(notes)
+      if (armed) await gate
+      return meeting(id, notes)
+    },
+    reference: (body: any) => { served = body.reference_notes; return meeting(body.id, body.reference_notes) },
+  })
+  // Each refresh commits one more segment, as the capture's own status events do.
+  let tick = 0
+  const refresh = () => vm.runInContext(`continuousMeetingStatus(meetingContinuous,{committed_end:${++tick}})`, h.context)
+  await begin(h)
+  refresh()
+  await until(() => h.$("meetingReferenceNotes").value === "fictional meeting decision 247", "a refresh shows the stored notes")
+  h.$("meetingReferenceNotes").value = "fictional new annotation"; h.$("meetingReferenceNotes").oninput()
+  // A refresh during recording keeps what the user typed and has not saved yet.
+  const before = reads.length
+  refresh()
+  await until(() => reads.length > before, "the refresh is read")
+  await wait(20)
+  assert.equal(h.$("meetingReferenceNotes").value, "fictional new annotation", "an unsaved edit is kept")
+  assert.equal(h.context.meetingContinuous?.lost, false, "the fictional capture is still recording")
+  // The next refresh is answered from before the save; the user saves while it is in flight.
+  armed = true; refresh()
+  await until(() => reads.length > before + 1, "the held refresh is read")
+  h.$("meetingReferenceSave").onclick()
+  await until(() => !h.context.meetingWorkBusy, "the explicit save settles")
+  assert.match(h.$("meetingWorkflowStatus").textContent, /参考笔记已保存/)
+  release(); await wait(40)
+  assert.equal(h.$("meetingReferenceNotes").value, "fictional new annotation", "the older refresh does not bring back the notes it was started for")
+  assert.equal(h.$("meetingReferenceName").textContent, "fictional-input.txt")
+  assert.equal(vm.runInContext("meetingReferenceEdited()", h.context), false, "nothing is left to write")
+})
+
+test("a save whose receipt does not confirm the field it saved keeps that edit unsaved", async () => {
+  const h = harness("recover", undefined, { reference: async (body: any) => ({
+    meeting: { id: body.id, reference_notes: "fictional other value", reference_name: "fictional-other.txt" },
+  }) })
+  vm.runInContext('applyMeetingReference({id:"mtg_fictional",reference_notes:"fictional stored notes",reference_name:"fictional-stored.txt"})', h.context)
+  h.$("meetingReferenceNotes").value = "fictional new annotation"; h.$("meetingReferenceNotes").oninput()
+  h.$("meetingReferenceSave").onclick()
+  await until(() => !h.context.meetingWorkBusy, "the save settles")
+  assert.match(h.$("meetingWorkflowStatus").textContent, /参考笔记保存回执不匹配/)
+  assert.equal(h.$("meetingReferenceNotes").value, "fictional new annotation", "the typed text is kept")
+  assert.equal(vm.runInContext("meetingReferenceDirty('notes')", h.context), true, "the edit still counts as unsaved")
+  assert.equal(h.$("meetingReferenceName").textContent, "fictional-stored.txt", "a receipt that disagrees changes nothing else")
+})
+
+test("an edit made while its save is in flight stays unsaved and is written by the next save", async () => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const writes: any[] = []
+  const h = harness("recover", undefined, { reference: async (body: any) => {
+    writes.push(body)
+    if (writes.length === 1) await gate
+    return { meeting: { id: body.id, reference_notes: body.reference_notes, reference_name: "fictional-input.txt" } }
+  } })
+  h.$("meetingReferenceNotes").value = "fictional first draft"; h.$("meetingReferenceNotes").oninput()
+  h.$("meetingReferenceSave").onclick()
+  await until(() => writes.length === 1, "the first save is in flight")
+  h.$("meetingReferenceNotes").value = "fictional second draft"; h.$("meetingReferenceNotes").oninput()
+  release()
+  await until(() => !h.context.meetingWorkBusy, "the first save settles")
+  assert.equal(h.$("meetingReferenceNotes").value, "fictional second draft", "the later edit is kept")
+  assert.equal(vm.runInContext("meetingReferenceDirty('notes')", h.context), true, "the later edit still counts as unsaved")
+  h.$("meetingReferenceSave").onclick()
+  await until(() => !h.context.meetingWorkBusy, "the second save settles")
+  assert.deepEqual(writes.map(plain).map(body => body.reference_notes), ["fictional first draft", "fictional second draft"])
+  assert.equal(vm.runInContext("meetingReferenceEdited()", h.context), false)
+})
+
+test("a reply that carries one reference field fills that field and leaves the other unknown", async () => {
+  const { restored } = await realMeetingFixture()
+  const { h, writes, disk } = await restored({
+    read: async (meeting: string) => ({ meeting: { id: meeting, reference_name: "fictional-only-name.txt" } }),
+  })
+  await wait(20)
+  assert.equal(h.$("meetingReferenceName").textContent, "fictional-only-name.txt")
+  assert.equal(h.$("meetingReferenceNotes").value, "")
+  assert.equal(await h.context.window.finishMiniMeeting(), true)
+  assert.deepEqual(writes, [], "nothing is written over notes this page never read")
+  assert.deepEqual(disk(), stored("fictional meeting decision 247", "fictional-input.txt"))
+})
+
+test("a connection lost while the end waits for its read leaves the meeting to the lost-connection rule", async () => {
+  let answer!: (meeting: any) => void
+  const reading = new Promise<any>(resolve => { answer = resolve })
+  const ends: string[] = []
+  const h = harness("recover", { meeting: "mtg_fictional", capture: randomUUID() }, {
+    fresh: true, read: () => reading, end: (body: any) => { ends.push(body.id); return { meeting: { id: body.id } } },
+  })
+  await wait(20)
+  h.$("meetingRetry").onclick()
+  await wait(40)
+  assert.equal(h.nativeActions.filter(row => row.action === "stop").length, 1, "the original capture stopped and was confirmed")
+  assert.equal(h.context.meetingContinuous.lost, false)
+  vm.runInContext("continuousMeetingLost(meetingContinuous,new Error('fictional lost connection'))", h.context)
+  await until(() => !h.context.meetingContinuous, "the lost page releases its capture once the native stop confirms")
+  assert.equal(!!h.context.meetingEnding, true, "the end is still waiting for its read")
+  answer({ meeting: { id: "mtg_fictional", status: "recording" } })
+  await until(() => !h.context.meetingEnding, "the end that waited for the read settles")
+  assert.deepEqual(ends, [], "a page that lost its connection does not end the meeting afterwards")
+  assert.match(h.snapshot().hint, /采集已停止/)
+})
+
+test("unloading the meeting page never ends a meeting a second time", async () => {
+  // A close that left only the video stop unconfirmed already ended the meeting.
+  const closed = harness("always"), capture = await begin(closed)
+  await stop(closed, "normal")
+  assert.equal(await closed.context.window.finishMiniMeeting(), true)
+  assert.equal(closed.ended.length, 1)
+  const closedUnload = unloading(closed)
+  closedUnload.hide(); closedUnload.hide()
+  assert.equal(closedUnload.beacons.length, 0, "the unload after that close sends no second end")
+  assert.equal(closedUnload.leases(), 2, "the unload still releases the page's lease")
+  // The same page, after a later retry confirmed its deferred capture.
+  closed.release(); closed.$("meetingRec").onclick()
+  await until(() => released(closed), "the deferred capture stops on the same page")
+  closedUnload.hide()
+  assert.equal(closedUnload.beacons.length, 0, "nothing is ended again after the retry")
+  // The next page restores that capture; its first read finds the meeting no longer recording.
+  const next = harness("unconfirmed", { meeting: "mtg_fictional", capture }, {
+    fresh: true, read: () => ({ meeting: { id: "mtg_fictional", status: "ready" } }),
+  })
+  await wait(20)
+  next.$("meetingRetry").onclick()
+  await until(() => stopSettled(next), "two timed-out stops on the reopened page")
+  next.release(); next.$("meetingRetry").onclick()
+  await until(() => released(next), "the deferred capture stops on the reopened page")
+  const nextUnload = unloading(next)
+  nextUnload.hide()
+  assert.equal(nextUnload.beacons.length, 0, "a meeting an earlier page ended is not ended by an unload")
+  assert.equal(next.ended.length, 0)
+  // A page torn down while it still records still ends the meeting from its unload.
+  const live = harness("recover")
+  await begin(live)
+  const liveUnload = unloading(live)
+  liveUnload.hide()
+  assert.deepEqual(liveUnload.beacons, [{ url: "/api/meeting/end", body: { id: "mtg_fictional" } }])
+  // So does a page whose close could not end the meeting and did not defer it to a stop.
+  const refused = harness("saveFailed"), kept = await begin(refused)
+  await stop(refused, "normal")
+  assert.equal(await refused.context.window.finishMiniMeeting(), false)
+  assert.equal(refused.ended.length, 0)
+  const refusedStops = refused.stops(kept)
+  const refusedUnload = unloading(refused)
+  refusedUnload.hide()
+  assert.deepEqual(refusedUnload.beacons.map(row => row.body), [{ id: "mtg_fictional" }])
+  assert.equal(refused.stops(kept), refusedStops, "the unload itself addresses no capture")
+})
+
+test("a reopened page waits for its first read before ending", async () => {
+  let answer!: (meeting: any) => void
+  const reading = new Promise<any>(resolve => { answer = resolve })
+  const ends: string[] = [], capture = randomUUID()
+  const h = harness("recover", { meeting: "mtg_fictional", capture }, {
+    fresh: true, read: () => reading, end: (body: any) => { ends.push(body.id); return { meeting: { id: body.id } } },
+  })
+  await wait(20)
+  h.$("meetingRetry").onclick()
+  await wait(40)
+  assert.equal(h.stops(capture), 1, "the original capture was stopped and confirmed")
+  assert.equal(h.snapshot().session, capture, "the page keeps the capture until it knows whether the meeting still records")
+  assert.deepEqual(ends, [], "the end waits for the read that tells whether an earlier page already ended the meeting")
+  answer({ meeting: { id: "mtg_fictional", status: "ready" } })
+  await until(() => released(h), "the reopened page finishes after its read")
+  assert.deepEqual(ends, [], "a meeting an earlier page ended is not ended again")
+  assert.match(h.snapshot().hint, /已结束/)
+})
+
+test("a reopened page with a known movie failure still reports it and never ends the meeting", async () => {
+  const reason = "视频保存失败：fictional writer failure"
+  const h = harness("unconfirmed", { meeting: "mtg_fictional", capture: randomUUID(), error: reason }, { fresh: true })
+  const capture = h.context.meetingContinuous.sid
+  assert.equal(h.context.meetingContinuous.videoError.message, reason)
+  h.$("meetingRetry").onclick()
+  await until(() => stopSettled(h), "two timed-out stops on a page that knows the movie failure")
+  assert.equal(h.context.meetingContinuous.failureBeforeVideoStop.message, reason, "a failure the page knows remains the reason the meeting cannot end")
+  h.fail(capture, reason); h.release()
+  h.$("meetingRetry").onclick()
+  await until(() => released(h), "the failed movie is confirmed stopped")
+  assert.equal(h.stops(capture), 3); assert.equal(h.ended.length, 0)
+  assert.match(h.snapshot().hint + h.snapshot().status, /视频保存失败：fictional writer failure/)
+  assert.doesNotMatch(h.snapshot().hint + h.snapshot().status, /已结束|转写已保存/)
 })

@@ -1364,6 +1364,8 @@ async function handleRequest(
       jsonResponse(res, await dispatchAllowed("meeting.set_reference", {
         v: 1, id: typeof body.id === "string" ? body.id : "",
         reference_notes: body.reference_notes, reference_name: body.reference_name,
+        // Only the fields sent are written; the page sets this for a field-level save.
+        ...(body.reference_partial === true ? { reference_partial: true } : {}),
       }))
       return
     }
@@ -3214,7 +3216,10 @@ try{
     summonerVoice.cancel();
     if(meetingContinuous&&meetingContinuous.capture)meetingContinuous.capture.destroy();
     if(sttLive) stopStt(true);
-    if(meetingId){
+    // A close that left only the video stop unconfirmed already ended the meeting, and so
+    // did an earlier page when this one restored a meeting that is no longer recording.
+    // A second end would reset a meeting that is already finished.
+    if(meetingId && !(meetingContinuous && meetingContinuous.meetingEnded)){
       try{
         var body=new Blob([JSON.stringify({id:meetingId})],{type:"application/json"});
         navigator.sendBeacon(url("/api/meeting/end"), body);

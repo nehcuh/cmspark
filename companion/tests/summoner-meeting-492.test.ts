@@ -254,12 +254,12 @@ test("native minutes UI says generation may take 1–3 minutes while the request
 
 test("Mini reconciles a lost minutes reply and reopens the saved result on retry without sending materials again", async () => {
   for (const savedAtReadback of [false, true]) {
-    let generations = 0, confirmations = 0, reads = 0, committed = false
+    let generations = 0, confirmations = 0, reads = 0, referenceWrites = 0, committed = false
     const id = "mtg_retry_minutes"
     const meeting = () => ({ id, status: committed ? "done" : "generating", reference_notes: "", reference_name: "",
       minutes: committed ? { raw_md: "已保存的草稿", revision: "revision", stale: false, include_visual: true } : null })
     const context = workflowContext(async route => {
-      if (route === "/api/meeting/reference") return { meeting: meeting() }
+      if (route === "/api/meeting/reference") { referenceWrites++; return { meeting: meeting() } }
       if (route === "/api/meeting/minutes/prepare") return { consent_token: "token", material: {} }
       if (route === "/api/meeting/minutes") {
         generations++
@@ -269,7 +269,8 @@ test("Mini reconciles a lost minutes reply and reopens the saved result on retry
       if (route === "/api/meeting?id=" + id) { reads++; return { meeting: meeting() } }
       throw new Error("unexpected request " + route)
     })
-    // This page has read the meeting's materials, so minutes generation saves the form.
+    // This page holds the meeting's unedited form: minutes generation reads the meeting as
+    // it is now and never writes the reference back.
     context.lastMeetingId = id
     context.meetingReferenceMeeting = id
     context.meetingAck = context.voiceAck = true
@@ -278,12 +279,14 @@ test("Mini reconciles a lost minutes reply and reopens the saved result on retry
     let rendered = ""
     context.displayMeetingMinutes = (md: string) => { rendered = md }
     await vm.runInContext("requestMeetingMinutes()", context)
-    assert.equal(reads, 1)
+    // One read before preparing, one to reconcile the lost reply.
+    assert.equal(reads, 2)
     if (!savedAtReadback) {
       assert.match(context.$("meetingHint").textContent, /未收到生成结果/)
       committed = true
       await vm.runInContext("requestMeetingMinutes()", context)
     }
+    assert.equal(referenceWrites, 0, "an unedited form is never written back")
     assert.equal(rendered, "已保存的草稿")
     assert.equal(context.$("meetingMinutesBtn").textContent, "纪要已是最新")
     assert.equal(generations, 1)
@@ -458,6 +461,16 @@ test("#492 native reference HTTP uses actual handlers, bounded files and exact A
     assert.equal(saved.data.type, "meeting.updated")
     assert.equal(loadMeeting(id)?.reference_notes, "Python 用于本项目")
     assert.equal(dispatched.at(-1)?.tool, undefined)
+    // A field-level save reaches the handler only when the page marks it, and writes only
+    // the field it sends: the stored file name stays.
+    const noteOnly = await post("/api/meeting/reference", { id, reference_partial: true, reference_notes: "fictional new annotation" })
+    assert.equal(noteOnly.data.type, "meeting.updated")
+    assert.equal(dispatched.at(-1)?.reference_partial, true)
+    assert.equal(loadMeeting(id)?.reference_notes, "fictional new annotation")
+    assert.equal(loadMeeting(id)?.reference_name, "notes.md")
+    const unmarked = await post("/api/meeting/reference", { id, reference_notes: "Python 用于本项目", reference_name: "notes.md", reference_partial: "true" })
+    assert.equal(unmarked.data.type, "meeting.updated")
+    assert.equal("reference_partial" in dispatched.at(-1)!, false, "any other value is not the mark")
     const invalid = await post("/api/meeting/reference/import", { file: { name: "notes.docx", type: "text/plain", content: Buffer.from("corrupt").toString("base64") } })
     assert.equal(invalid.data.type, "meeting.error")
     const large = await post("/api/meeting/reference/import", { file: { name: "notes.txt", content: Buffer.alloc(7 * 1024 * 1024 + 1, 65).toString("base64") } })
