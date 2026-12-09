@@ -66,7 +66,7 @@ const packagedDigest = typeof buildTrayPin === "string" && buildTrayPin.startsWi
   ? buildTrayPin.slice(trayPinPrefix.length) : ""
 const SWIFT_TRAY_SHA256 = packagedTray
   ? (/^[0-9a-f]{64}$/.test(packagedDigest) ? packagedDigest : "INVALID_PACKAGED_TRAY_PIN")
-  : "a407cac64a6e2765ed0b8e65c51a0999e5a1f46827472030bcf3768e2c3d3eae"
+  : "8454ea49713a60b22a95dd0dc0cc809f654af2e4c6e5fee6a7d5143dc8d0c77b"
 
 function getSwiftTrayBinPath(): string {
   const { getSwiftTrayPath } = require("../paths")
