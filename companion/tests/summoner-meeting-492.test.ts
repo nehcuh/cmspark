@@ -224,7 +224,7 @@ test("native minutes UI says generation may take 1–3 minutes while the request
     throw new Error("unexpected request " + path)
   })
   vm.runInContext(`
-    meetingAck=true;voiceAck=true;lastMeetingId="mtg_slow_model";
+    meetingAck=true;voiceAck=true;lastMeetingId="mtg_slow_model";meetingReferenceMeeting="mtg_slow_model";
     endMeetingCapture=async function(){};
     saveMeetingReference=async function(){return {reference_notes:"",reference_name:""}};
     confirmMeetingMinutes=async function(){return true};
@@ -269,7 +269,9 @@ test("Mini reconciles a lost minutes reply and reopens the saved result on retry
       if (route === "/api/meeting?id=" + id) { reads++; return { meeting: meeting() } }
       throw new Error("unexpected request " + route)
     })
+    // This page has read the meeting's materials, so minutes generation saves the form.
     context.lastMeetingId = id
+    context.meetingReferenceMeeting = id
     context.meetingAck = context.voiceAck = true
     context.endMeetingCapture = async () => {}
     context.confirmMeetingMinutes = async () => { confirmations++; return true }
@@ -300,6 +302,7 @@ test("Mini shows the backend reason or missing minutes body and keeps generation
       assert.fail("unexpected request " + route)
     })
     context.lastMeetingId = "mtg_fixture"
+    context.meetingReferenceMeeting = "mtg_fixture"
     context.meetingAck = context.voiceAck = true
     context.endMeetingCapture = async () => {}
     context.saveMeetingReference = async () => ({ reference_notes: "", reference_name: "" })
@@ -330,7 +333,7 @@ test("native minutes checkbox flows the same include_visual snapshot through pre
     throw new Error("unexpected request " + path)
   })
   vm.runInContext(`
-    meetingAck=true;voiceAck=true;lastMeetingId="mtg_native_option";
+    meetingAck=true;voiceAck=true;lastMeetingId="mtg_native_option";meetingReferenceMeeting="mtg_native_option";
     endMeetingCapture=async function(){};
     saveMeetingReference=async function(){return {reference_notes:"",reference_name:""}};
     confirmMeetingMinutes=async function(){return true};

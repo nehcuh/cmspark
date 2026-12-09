@@ -519,6 +519,11 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
     streamStopped = true
     page?.callAsyncJavaScript("window.miniMeetingVideoEnded?.(id, reason)", arguments:
       ["id": id, "reason": reason], in: nil, in: .page, completionHandler: nil)
+    // The movie's terminal state may already be known: its callback requested this stop,
+    // so stop(nil) below would return at once and nothing would settle again. This delegate
+    // is the stream's own acknowledgement, so both facts are now known — do not wait for a
+    // stopCapture completion to answer the same question, or for the watchdog.
+    if fileFinished || recordingFailure != nil { finish(recordingFailure); return }
     stop(nil)
   }
 

@@ -378,4 +378,8 @@ test("MiniMeetingWindow wires the strict projection and restores .normal on clos
   assert.match(swift, /didSet \{ if #available\(macOS 15, \*\) \{ \(video as\? MiniMeetingVideo\)\?\.page = page \} \}/,
     "a late receipt follows the page that owns the meeting")
   assert.match(swift, /let miniMeetingVideoStopTimeout: TimeInterval = 1\.8/, "the native stop deadline is unchanged")
+  const systemStop = swift.slice(swift.indexOf("fileprivate func systemStopped"), swift.indexOf("private func finish(_ failure"))
+  assert.match(systemStop, /streamStopped = true/)
+  assert.match(systemStop, /if fileFinished \|\| recordingFailure != nil \{ finish\(recordingFailure\); return \}/,
+    "a system stop settles a movie whose terminal state is already known, without another completion")
 })

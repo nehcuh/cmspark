@@ -395,6 +395,64 @@ enum MiniMeetingVideoContractTest {
                    "the movie confirmation publishes after the system stop")
       precondition((try? Data(contentsOf: publishedSystem)) == syntheticMovie)
 
+      // The movie's terminal state can arrive first, and the system delegate then confirms
+      // the stream without any stopCapture completion. Both facts are known: the capture
+      // must settle from that pair, not from a watchdog that asks the system again.
+      let earlyMovie = MiniMeetingControlledStop(), earlyWriter = SCRecordingOutput()
+      let earlyFolder = folder.appendingPathComponent("movie-then-system", isDirectory: true)
+      try files.createDirectory(at: earlyFolder, withIntermediateDirectories: false)
+      let earlyHidden = earlyFolder.appendingPathComponent(".cap-movie-then-system.mp4")
+      try syntheticMovie.write(to: earlyHidden)
+      var earlyReplies = 0
+      hung.testingBeginStop(capture: "cap-movie-then-system", standIn: earlyMovie, directory: earlyFolder,
+                            output: earlyWriter, waitsForMovie: true) { value, error in
+        earlyReplies += 1
+        precondition(value as? Bool == true && error == nil, "a finished movie plus a stopped stream publishes")
+      }
+      hung.recordingOutputDidFinishRecording(earlyWriter)
+      _ = pumpUntil({ false }, timeout: 0.05)
+      precondition(hung.capture == "cap-movie-then-system" && earlyReplies == 0 && earlyMovie.calls == 1,
+                   "the movie alone keeps the owner while its stream stop is requested")
+      hung.testingSystemStop(reason: "fictional system stop")
+      precondition(pumpUntil({ earlyReplies == 1 && hung.capture == nil }, timeout: 1),
+                   "the system's own stop settles an already finished movie before the 1.8s watchdog")
+      precondition(earlyMovie.calls == 1, "no second stop request answers the same question")
+      precondition(!files.fileExists(atPath: earlyHidden.path) &&
+                   (try? Data(contentsOf: earlyFolder.appendingPathComponent("cap-movie-then-system.mp4"))) == syntheticMovie,
+                   "the finished movie is published once")
+      precondition(hung.pendingReport() == nil, "a published movie leaves no pending descriptor")
+
+      // The same order with a failed writer is a permanent failure, not a pending stop.
+      let earlyFailure = MiniMeetingControlledStop(), earlyFailedWriter = SCRecordingOutput()
+      let earlyFailedFolder = folder.appendingPathComponent("writer-then-system", isDirectory: true)
+      try files.createDirectory(at: earlyFailedFolder, withIntermediateDirectories: false)
+      let earlyFailedHidden = earlyFailedFolder.appendingPathComponent(".cap-writer-then-system.mp4")
+      try syntheticMovie.write(to: earlyFailedHidden)
+      let earlyReason = "视频保存失败：" + CocoaError(.fileWriteUnknown).localizedDescription
+      var earlyFailedReplies = 0
+      hung.testingBeginStop(capture: "cap-writer-then-system", standIn: earlyFailure, directory: earlyFailedFolder,
+                            output: earlyFailedWriter, waitsForMovie: true) { value, error in
+        earlyFailedReplies += 1
+        precondition((value as? [String: Any])?["stopped"] as? Bool == true)
+        precondition((value as? [String: Any])?["error"] as? String == earlyReason)
+        precondition(error == nil, "a confirmed stop with a discarded movie is a structured receipt")
+      }
+      hung.recordingOutput(earlyFailedWriter, didFailWithError: CocoaError(.fileWriteUnknown))
+      _ = pumpUntil({ false }, timeout: 0.05)
+      precondition(hung.capture == "cap-writer-then-system" && earlyFailedReplies == 0 &&
+                   files.fileExists(atPath: earlyFailedHidden.path),
+                   "a failed movie still waits for the stream acknowledgement")
+      hung.testingSystemStop(reason: "fictional system stop")
+      precondition(pumpUntil({ earlyFailedReplies == 1 && hung.capture == nil }, timeout: 1),
+                   "the system's own stop settles the known writer failure without another completion")
+      precondition(earlyFailure.calls == 1)
+      precondition(!files.fileExists(atPath: earlyFailedHidden.path) &&
+                   !files.fileExists(atPath: earlyFailedFolder.appendingPathComponent("cap-writer-then-system.mp4").path),
+                   "the failed movie is discarded, never published")
+      precondition(hung.stoppedReply(capture: "cap-writer-then-system")?["stopped"] as? Bool == true &&
+                   hung.pendingReport()?["stopped"] == "true" && hung.pendingReport()?["error"] == earlyReason,
+                   "a reopened page still sees the permanent write failure")
+
       // A writer failure during a recording reaches the page at once, without a waiter.
       // The hidden movie is discarded only after the stream confirms that it stopped.
       let writerPage = FictionalPage()
