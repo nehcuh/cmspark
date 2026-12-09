@@ -102,6 +102,24 @@ function flow(overrides={}){const calls=[],bundle={check(){calls.push('check')},
 test('actual pipeline orders one supply/witness/business and disposes exactly once',async()=>{const s=flow();assert.equal(await runPinnedPipeline(s.io),0);assert.deepEqual(s.calls,['supply','witness','business','dispose'])})
 for(const point of ['supply','witness','business'])test('failed '+point+' refuses downstream and preserves cleanup',async()=>{const s=flow();s.io[point]=async()=>{s.calls.push(point);throw Error('PRIVATE')};assert.equal(await runPinnedPipeline(s.io),1);assert.equal(s.calls.filter(x=>x===point).length,1);if(point!=='business')assert.equal(s.calls.includes('business'),false);assert.equal(s.calls.includes('dispose'),point!=='supply')})
 test('false witness or failed bundle cleanup can never pass business',async()=>{const a=flow({witness:async()=>false});assert.equal(await runPinnedPipeline(a.io),1);assert.equal(a.calls.includes('business'),false);const b=flow();b.bundle.dispose=()=>{throw Error('PRIVATE')};assert.equal(await runPinnedPipeline(b.io),1)})
+async function actualSupplyFailure732(mode){
+ const text=fs.readFileSync(new URL('../cft-linux-supplier-732.mjs',import.meta.url),'utf8'),start=text.indexOf('export async function supplyFixedCft('),end=text.indexOf('\nexport function supplierReceipt',start)
+ assert.ok(start>0&&end>start)
+ const calls=[],bundle={check(){calls.push('check');throw Error('INERT_CHECK')},dispose(){calls.push('bundle-dispose');throw Error('INERT_BUNDLE_DISPOSE')}}
+ const context={Date:{now:()=>0},SUPPLIER_ROLLBACK_FAILED:supplier.SUPPLIER_ROLLBACK_FAILED,
+  createOwnedLedger(){return{dispose(){calls.push('download-dispose');if(mode==='rollback')throw Error('INERT_DOWNLOAD_DISPOSE')}}},
+  async downloadFixedArchive(){calls.push('download');if(mode==='ordinary')throw Error('INERT_SUPPLY');return'/owned/archive'},
+  async extractFixedArchive(){calls.push('extract');return bundle}}
+ const promise=vm.runInNewContext('(async()=>{'+text.slice(start,end).replace('export async function','async function')+';return supplyFixedCft("/owned")})()',context)
+ return{calls,promise}
+}
+test('actual supply ordinary refusal preserves its error after successful rollback',async()=>{
+ const actual=await actualSupplyFailure732('ordinary');await assert.rejects(actual.promise,/INERT_SUPPLY/);assert.deepEqual(actual.calls,['download','download-dispose'])
+})
+test('actual supply marks rollback failure and still attempts both ledgers',async()=>{
+ const actual=await actualSupplyFailure732('rollback');await assert.rejects(actual.promise,error=>error.message===supplier.SUPPLIER_ROLLBACK_FAILED)
+ assert.deepEqual(actual.calls,['download','extract','check','bundle-dispose','download-dispose'])
+})
 function scratch(){const p=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'owned-cft732-cpu-')));fs.chmodSync(p,0o700);return p}
 test('owned ledger exclusively creates and removes its complete declared tree',()=>{const p=scratch();try{const l=createOwnedLedger(p);l.mkdir('child');const a=l.open('child/data');fs.writeSync(a.fd,'inert');l.finalize(a.file,a.fd,0o400);fs.closeSync(a.fd);assert.equal(l.inventory(),true);assert.throws(()=>l.open('child/data'));assert.throws(()=>l.open('../escape'));l.dispose();assert.equal(fs.existsSync(l.root),false);l.dispose()}finally{fs.rmdirSync(p)}})
 test('unknown extra file makes cleanup refuse without deleting it or owned bytes',()=>{const p=scratch();try{const l=createOwnedLedger(p),a=l.open('data');fs.closeSync(a.fd);fs.writeFileSync(path.join(l.root,'foreign'),'foreign');assert.throws(()=>l.dispose());assert.equal(fs.existsSync(a.file),true);assert.equal(fs.existsSync(path.join(l.root,'foreign')),true);fs.unlinkSync(path.join(l.root,'foreign'));l.dispose()}finally{fs.rmdirSync(p)}})
