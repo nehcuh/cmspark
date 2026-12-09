@@ -125,6 +125,9 @@ struct MiniDetachDriver {
     // A second activation (including a queued click) must be idempotent.
     button.performClick(nil)
     guard window.level == .normal, window.contentView === web else { throw Refusal(description: "detachment replaced window or page") }
+    mouse(.leftMouseDown)
+    try await Task.sleep(nanoseconds: 550_000_000)
+    mouse(.leftMouseUp)
     try await activate(finder)
     jsonLine(["phase": "away"])
     try await Task.sleep(nanoseconds: 3_000_000_000)

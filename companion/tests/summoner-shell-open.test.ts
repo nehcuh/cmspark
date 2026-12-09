@@ -388,7 +388,7 @@ test("Mini long press keeps the conversation and native editing through detachme
   const messages = [{ id: "history", role: "user", content: "Fictional history" }]
   const sends: unknown[] = [], creates: unknown[] = []
   const thread = { id: "fictional-mini", title: "Fictional Mini" }
-  let queued = "", running = true
+  let queued = "", running = true, miniOpens = 0
   const context: Record<string, any> = {
     console, parseMiniInvocation, trayInstance: tray, summonerClient: { getMeetingPcmObservation: () => null },
     getPlatform: () => "darwin", pollUnattendedCruiseChip: async () => {}, handleSummonerClosed: () => {},
@@ -422,7 +422,11 @@ test("Mini long press keeps the conversation and native editing through detachme
     const task = run(binary, { timeout: 55_000 })
     task.catch(() => {}) // The close result is checked after reading the streamed phases.
     tray["proc"] = task.child
-    tray.onAction(action => { void handleAction(action) })
+    tray.onAction(action => {
+      assert.deepEqual(action, { type: "mini-action", payload: { id: "chat" } })
+      miniOpens++
+      void handleAction(action)
+    })
     const lines = createInterface({ input: task.child.stdout! })
     for await (const line of lines) {
       if (!line.startsWith("{")) continue
@@ -443,6 +447,7 @@ test("Mini long press keeps the conversation and native editing through detachme
     }
     const { stdout } = await task
     assert.match(stdout, /"phase":"complete"/)
+    assert.equal(miniOpens, 2)
     assert.deepEqual(creates, [])
     assert.deepEqual(sends, [["chat.create", thread.id, "queue", true], ["chat.create", thread.id, "继续", false]])
   } finally {
