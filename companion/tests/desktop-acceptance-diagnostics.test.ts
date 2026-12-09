@@ -1,14 +1,213 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { acceptanceDiagnostic,observeAcceptanceResponses } from "./fixtures/desktop-480/native-acceptance-controller"
-import {EventEmitter} from "node:events"
+import { acceptanceDiagnostic,observeAcceptanceResponses,acceptancePaceCheckpoints,acceptancePaceBucket,createAcceptancePace } from "./fixtures/desktop-480/native-acceptance-controller"
+import {EventEmitter,once} from "node:events"
 import {createHmac} from "node:crypto"
 import {DesktopIdentityRegistry} from "../src/desktop/identity"
-import {createDesktopChannel} from "../src/desktop/channel"
+import {attachDesktopUpgrade,createDesktopChannel} from "../src/desktop/channel"
 import fs from "node:fs"
+import http from "node:http"
 import path from "node:path"
 import vm from "node:vm"
+import {WebSocket,WebSocketServer} from "ws"
+import {DESKTOP_NATIVE_ORIGIN} from "../src/desktop/capabilities"
 import {nativePhaseNames,observeNativePhaseResponses} from "./fixtures/desktop-480/native-phase-observation"
+
+test("480 coordinator pace keeps one bounded 250 ms domain over a fixed checkpoint set", () => {
+  assert.deepEqual([...acceptancePaceCheckpoints], ["leased", "launched", "opened", "metadata", "released", "relaunched", "reauthed", "complete"])
+  assert.equal(Object.isFrozen(acceptancePaceCheckpoints), true)
+  // Same closed numeric domain as the native first-hook buckets; no raw millisecond value.
+  for (const [elapsed, bucket] of [[0, 0], [249.999, 0], [250, 1], [17749.999, 70], [17750, 71], [19999.999, 79], [20000, 80], [89999.999, 359], [90000, 361], [1e12, 361]] as const) assert.equal(acceptancePaceBucket(elapsed), bucket)
+  for (const elapsed of [-1, -0.001, NaN, Infinity, -Infinity]) assert.equal(acceptancePaceBucket(elapsed), null)
+})
+
+test("480 coordinator pace records each checkpoint once, in checkpoint order, since the action was entered", () => {
+  let clock = 1000
+  const pace = createAcceptancePace(() => clock)
+  assert.deepEqual(pace.snapshot(), {})
+  clock = 1249.999; pace.mark("leased")
+  clock = 18000; pace.mark("launched")          // 17 s after entry: the launch call itself returned late
+  clock = 18249.999; pace.mark("opened")
+  pace.mark("launched")                          // first occurrence only
+  pace.mark("reauthed")                          // checkpoint order, not arrival order, fixes the output
+  clock = 18250; pace.mark("metadata")
+  const early = pace.snapshot()
+  assert.deepEqual(early, { leased: 0, launched: 68, opened: 68, reauthed: 68, metadata: 69 })
+  assert.deepEqual(Object.keys(early), ["leased", "launched", "opened", "metadata", "reauthed"])
+  assert.doesNotMatch(JSON.stringify(early), /\d{4,}|[A-Za-z]{20,}/)
+  clock = 91000.5; pace.mark("released")
+  pace.mark("launched"); pace.mark("opened"); pace.mark("metadata") // a later repeat lands in another bucket and is still ignored
+  assert.deepEqual(early, { leased: 0, launched: 68, opened: 68, reauthed: 68, metadata: 69 }, "an issued snapshot is not rewritten by later checkpoints")
+  assert.deepEqual(pace.snapshot(), { leased: 0, launched: 68, opened: 68, metadata: 69, released: 361, reauthed: 68 })
+})
+
+test("480 coordinator pace ignores unknown checkpoints, unreadable clocks and backwards readings", () => {
+  const pace = createAcceptancePace(() => NaN)
+  pace.mark("leased"); pace.mark("complete")
+  assert.deepEqual(pace.snapshot(), {})
+  let clock = 50
+  const backwards = createAcceptancePace(() => clock)
+  clock = 49; backwards.mark("leased")
+  clock = NaN; backwards.mark("launched")
+  assert.deepEqual(backwards.snapshot(), {})
+  clock = 300; backwards.mark("launched")
+  backwards.mark("unknown" as never)
+  clock = 260; backwards.mark("leased")
+  assert.deepEqual(backwards.snapshot(), { leased: 0, launched: 1 })
+  // The default clock is the Node monotonic clock: immediate checkpoints land in bucket 0.
+  const immediate = createAcceptancePace()
+  immediate.mark("leased"); immediate.mark("complete")
+  assert.deepEqual(immediate.snapshot(), { leased: 0, complete: 0 })
+})
+
+test("480 coordinator transit counts only the fixed inbound handshake attempts this channel saw", () => {
+  const registry = new DesktopIdentityRegistry(), owned = registry.issue("owned-transit-observer"), receipts: unknown[] = []
+  let observer!: ReturnType<typeof observeAcceptanceResponses>
+  const channel = createDesktopChannel({ registry, maxPayload: 10240, services: { threads: {}, skills: {}, mcp: {} } as any, onAuthenticated: host => { observer.authenticated(host) } })
+  observer = observeAcceptanceResponses(channel.wss, () => ({ host: "owned-transit-observer", capabilityId: owned.capabilityId }), registry, r => receipts.push(r), () => {})
+  // Fake sockets carry only what the actual channel uses: connection, message, patched send and close.
+  const open = () => {
+    const ws: any = new EventEmitter(), sent: any[] = []
+    ws.readyState = 1
+    ws.send = (raw: string) => { sent.push(JSON.parse(raw)); return "original-send" }
+    ws.close = ws.terminate = () => { if (ws.readyState === 3) return; ws.readyState = 3; ws.emit("close") }
+    const emit = (frame: unknown) => ws.emit("message", Buffer.from(typeof frame === "string" ? frame : JSON.stringify(frame)))
+    channel.wss.emit("connection", ws); assert.equal(sent.shift().type, "desktop.challenge.request")
+    return { ws, emit, sent }
+  }
+  const hello = { type: "desktop.hello", capability_id: owned.capabilityId, protocol_version: 1 }
+  const authenticate = (connection: ReturnType<typeof open>) => {
+    connection.emit(hello); const challenge = connection.sent.shift(); assert.equal(challenge.type, "desktop.challenge")
+    connection.emit({ type: "desktop.authenticate", capability_id: owned.capabilityId, protocol_version: 1, proof: createHmac("sha256", Buffer.from(owned.secret, "hex")).update(JSON.stringify(["cmspark.desktop.auth.v1", owned.capabilityId, challenge.connection_id, 1, challenge.nonce])).digest("hex") })
+    assert.equal(connection.sent.shift().type, "desktop.ready")
+  }
+  try {
+    assert.deepEqual(observer.transit(), { connections: 0, hello: 0, authenticate: 0 })
+    // Noise, non-object JSON and every other frame stay uncounted; the actual channel closes each probe.
+    for (const frame of ["not json", "null", "[1,2]", "42", { type: "desktop.view" }, { type: "system.ping", id: "D480A_AUTH_2" }]) { const noise = open(); noise.emit(frame); assert.equal(noise.ws.readyState, 3) }
+    assert.deepEqual(observer.transit(), { connections: 6, hello: 0, authenticate: 0 }); assert.deepEqual(receipts, [])
+    const first = open(); authenticate(first)
+    assert.deepEqual(observer.transit(), { connections: 7, hello: 1, authenticate: 1 }); assert.equal(observer.currentSocket(), first.ws)
+    first.emit({ type: "system.ping", id: "D480A_AUTH_1" })
+    assert.deepEqual(observer.transit(), { connections: 7, hello: 1, authenticate: 1 }); assert.deepEqual(receipts, [{ kind: "fixed", name: "AUTH_1" }])
+    // The coordinator drops the owned socket and nothing rejoins: a deadline reads "never came back".
+    first.ws.terminate(); assert.equal(observer.currentSocket(), undefined)
+    assert.deepEqual(observer.transit(), { connections: 7, hello: 1, authenticate: 1 })
+    const rejoined = open()
+    assert.deepEqual(observer.transit(), { connections: 8, hello: 1, authenticate: 1 }, "rejoined without hello")
+    rejoined.emit({ ...hello, capability_id: "0".repeat(32) })
+    assert.equal(rejoined.ws.readyState, 3); assert.deepEqual(observer.transit(), { connections: 8, hello: 2, authenticate: 1 }, "an unknown capability is still one attempt")
+    const replay = open(); replay.emit({ type: "desktop.authenticate", capability_id: owned.capabilityId, protocol_version: 1, proof: "0".repeat(64) })
+    assert.equal(replay.ws.readyState, 3); assert.deepEqual(observer.transit(), { connections: 9, hello: 2, authenticate: 2 }, "authenticate without hello is refused after being counted")
+    const renewed = open(); authenticate(renewed)
+    assert.deepEqual(observer.transit(), { connections: 10, hello: 3, authenticate: 3 }); assert.notEqual(observer.currentSocket(), first.ws)
+    // Closed bounded domain: a count past the bound is null, never a raw number.
+    for (let i = 0; i < 998; i++) { const probe = open(); probe.emit({ ...hello, capability_id: "0".repeat(32) }) }
+    assert.deepEqual(observer.transit(), { connections: null, hello: null, authenticate: 3 })
+    assert.deepEqual(receipts, [{ kind: "fixed", name: "AUTH_1" }])
+  } finally { registry.revokeAll(); for (const ws of channel.wss.clients) ws.terminate(); channel.wss.emit("close") }
+})
+
+test("480 coordinator transit counts an actual dropped and rejoined owned socket on the real desktop channel", { timeout: 10000 }, async t => {
+  const registry = new DesktopIdentityRegistry(), owned = registry.issue("owned-transit-socket")
+  let observer!: ReturnType<typeof observeAcceptanceResponses>
+  const channel = createDesktopChannel({ registry, maxPayload: 10240, services: { threads: {}, skills: {}, mcp: {} } as any, onAuthenticated: host => { observer.authenticated(host) } })
+  observer = observeAcceptanceResponses(channel.wss, () => ({ host: "owned-transit-socket", capabilityId: owned.capabilityId }), registry, () => {}, () => {})
+  const legacy = new WebSocketServer({ noServer: true }), server = http.createServer(), sockets = new Set<WebSocket>(), waiters = new Set<() => void>()
+  attachDesktopUpgrade(server, legacy, channel.wss, () => false)
+  const until = (predicate: () => boolean) => new Promise<void>((resolve, reject) => {
+    const wake = () => { if (!predicate()) return; waiters.delete(wake); t.signal.removeEventListener("abort", abort); resolve() }
+    const abort = () => { waiters.delete(wake); reject(t.signal.reason) }
+    waiters.add(wake); t.signal.addEventListener("abort", abort, { once: true }); if (t.signal.aborted) abort(); else wake()
+  })
+  try {
+    server.listen(0, "127.0.0.1"); await once(server, "listening", { signal: t.signal })
+    const endpoint = `ws://127.0.0.1:${(server.address() as any).port}/desktop`
+    // Only the fixed native answers to the actual channel: hello on challenge.request, and the kept challenge.
+    const connect = (answerHello: boolean) => {
+      const client = new WebSocket(endpoint, { origin: DESKTOP_NATIVE_ORIGIN }), frames: any[] = []
+      sockets.add(client); client.on("error", () => {}); client.on("open", () => { for (const wake of waiters) wake() })
+      client.on("message", bytes => {
+        frames.push(JSON.parse(String(bytes)))
+        if (answerHello && frames.at(-1).type === "desktop.challenge.request") client.send(JSON.stringify({ type: "desktop.hello", capability_id: owned.capabilityId, protocol_version: 1 }))
+        for (const wake of waiters) wake()
+      })
+      return { client, challenge: () => frames.find(f => f.type === "desktop.challenge") }
+    }
+    const authenticate = (challenge: any) => ({ type: "desktop.authenticate", capability_id: owned.capabilityId, protocol_version: 1, proof: createHmac("sha256", Buffer.from(owned.secret, "hex")).update(JSON.stringify(["cmspark.desktop.auth.v1", owned.capabilityId, challenge.connection_id, 1, challenge.nonce])).digest("hex") })
+    const first = connect(true)
+    await until(() => observer.transit().hello === 1 && !!first.challenge())
+    assert.deepEqual(observer.transit(), { connections: 1, hello: 1, authenticate: 0 })
+    first.client.send(JSON.stringify(authenticate(first.challenge())))
+    await until(() => observer.currentSocket() !== undefined)
+    assert.deepEqual(observer.transit(), { connections: 1, hello: 1, authenticate: 1 })
+    // The coordinator's reconnect step: the server side drops the owned socket.
+    const ownedSocket = observer.currentSocket()!, closed = once(first.client, "close", { signal: t.signal })
+    ownedSocket.terminate(); await closed
+    assert.equal(observer.currentSocket(), undefined); assert.deepEqual(observer.transit(), { connections: 1, hello: 1, authenticate: 1 })
+    const second = connect(false)
+    await until(() => observer.transit().connections === 2)
+    assert.deepEqual(observer.transit(), { connections: 2, hello: 1, authenticate: 1 }, "rejoined without hello")
+    second.client.send(JSON.stringify({ type: "desktop.hello", capability_id: owned.capabilityId, protocol_version: 1 }))
+    await until(() => !!second.challenge())
+    assert.deepEqual(observer.transit(), { connections: 2, hello: 2, authenticate: 1 })
+    second.client.send(JSON.stringify(authenticate(second.challenge())))
+    await until(() => observer.currentSocket() !== undefined)
+    assert.deepEqual(observer.transit(), { connections: 2, hello: 2, authenticate: 2 }); assert.notEqual(observer.currentSocket(), ownedSocket)
+  } finally {
+    registry.revokeAll(); for (const ws of [...sockets, ...channel.wss.clients, ...legacy.clients]) ws.terminate()
+    await Promise.all([new Promise<void>(r => channel.wss.close(() => r())), new Promise<void>(r => legacy.close(() => r())), new Promise<void>(r => server.close(() => r()))])
+  }
+})
+
+test("480 deadline projection separates timelines that the existing receipt alone reports identically", () => {
+  const source = fs.readFileSync(path.resolve("tests/fixtures/desktop-480/native-acceptance-controller.ts"), "utf8").replace(/\r\n/g, "\n")
+  const deadline = /DESKTOP_480_ACCEPTANCE_PHASE " \+ JSON\.stringify\((\{.*\})\) \+ "\\n"\)/.exec(source), success = /console\.log\("DESKTOP_480_ACCEPTANCE " \+ JSON\.stringify\((\{.*\})\)\)/.exec(source)
+  assert.ok(deadline && success, "both actual projections are required")
+  const names = ["acceptanceDiagnostic", "reason", "diagnosticPhase", "mode", "auths", "issues", "launches", "exits", "listReads", "lastExitCode", "observations", "observer", "pace"]
+  // The success projection keeps one TypeScript-only cast; only that cast is lowered for evaluation.
+  const cast = "(r as { name: string }).name"
+  assert.equal(success[1].split(cast).length, 2); assert.equal(deadline[1].includes(" as "), false)
+  const atDeadline = new Function(...names, "return " + deadline[1]), atSuccess = new Function(...names, "return " + success[1].replace(cast, "r.name"))
+  const paced = (marks: Record<string, number>) => { let clock = 0; const pace = createAcceptancePace(() => clock); for (const [checkpoint, time] of Object.entries(marks)) { clock = time; pace.mark(checkpoint as never) } return pace }
+  // The receipt both 20 s reconnect deadlines printed: one authenticated process, alive, no second authentication.
+  const lifetime = { scope: "mode-union" as const, producerScope: "process-lifetime-once" as const, reconnectEpochAttributed: false, processInstanceAttributed: false, phases: [...nativePhaseNames], navigation: null }
+  type Transit = ReturnType<ReturnType<typeof observeAcceptanceResponses>["transit"]>
+  const observer = (transit: Transit) => ({ nativeLifetime: () => lifetime, transit: () => transit, bootstrapObservation773: () => { assert.fail("a reconnect deadline projects no native rows") } })
+  const observations: any[] = [{ kind: "fixed", name: "AUTH_1" }, { kind: "window", view: "compact" }, { kind: "window", view: "compact" }]
+  const report = (marks: Record<string, number>, transit: Transit) => atDeadline(acceptanceDiagnostic, "deadline", "waiting-reconnect-auth", "reconnect", 1, 1, 1, 0, 1, null, observations, observer(transit), paced(marks))
+  const slowFirstLifecycle = report({ leased: 0, launched: 11000, opened: 11050, metadata: 14500, released: 14510 }, { connections: 1, hello: 1, authenticate: 1 })
+  const neverRejoined = report({ leased: 0, launched: 300, opened: 900, metadata: 1300, released: 1310 }, { connections: 1, hello: 1, authenticate: 1 })
+  const rejoinedUnauthenticated = report({ leased: 0, launched: 300, opened: 900, metadata: 1300, released: 1310 }, { connections: 2, hello: 2, authenticate: 1 })
+  const existing = (value: any) => { const { pace, transit, ...receipt } = value; return receipt }
+  const printed = { ...acceptanceDiagnostic("deadline", "waiting-reconnect-auth", "reconnect", { auths: 1, issues: 1, launches: 1, exits: 0, listReads: 1 }, observations), nativeLifetime: lifetime, bootstrap773: null }
+  for (const value of [slowFirstLifecycle, neverRejoined, rejoinedUnauthenticated]) {
+    assert.deepEqual(existing(value), printed, "the original receipt fields are unchanged")
+    assert.deepEqual(Object.keys(value), ["reason", "phase", "mode", "auths", "issues", "launches", "exits", "listReads", "lastExitCode", "fixed", "inheritance", "identity", "windows", "nativeLifetime", "bootstrap773", "pace", "transit"])
+    assert.doesNotMatch(JSON.stringify(value), /\d{4,}/, "no raw millisecond, path or text")
+  }
+  // Same printed receipt; the first lifecycle and the rejoin state now read differently.
+  assert.deepEqual(slowFirstLifecycle.pace, { clock: "coordinator-250ms", leased: 0, launched: 44, opened: 44, metadata: 58, released: 58 })
+  assert.deepEqual(neverRejoined.pace, { clock: "coordinator-250ms", leased: 0, launched: 1, opened: 3, metadata: 5, released: 5 })
+  assert.deepEqual(rejoinedUnauthenticated.pace, neverRejoined.pace); assert.deepEqual(slowFirstLifecycle.transit, neverRejoined.transit)
+  assert.deepEqual(rejoinedUnauthenticated.transit, { connections: 2, hello: 2, authenticate: 1 })
+  // The success receipt carries the same two bounded projections.
+  const done = atSuccess(acceptanceDiagnostic, "cleanup", "complete", "reconnect", 2, 1, 1, 0, 2, null, [{ kind: "fixed", name: "AUTH_1" }, { kind: "fixed", name: "AUTH_2" }], observer({ connections: 3, hello: 3, authenticate: 3 }), paced({ leased: 0, launched: 300, opened: 900, metadata: 1300, released: 1310, reauthed: 6900, complete: 7100 }))
+  assert.deepEqual(Object.keys(done), ["mode", "auths", "issues", "launches", "actualStoreReads", "nativeLifetime", "bootstrap773", "pace", "transit", "fixed", "windows"])
+  assert.deepEqual(done.pace, { clock: "coordinator-250ms", leased: 0, launched: 1, opened: 3, metadata: 5, released: 5, reauthed: 27, complete: 28 }); assert.deepEqual(done.transit, { connections: 3, hello: 3, authenticate: 3 })
+  // Each checkpoint stays attached to its original statement; no wait, limit, identity or rejection is added.
+  for (const statement of [
+    'pace.mark("leased")',
+    'pace.mark(auths === 1 ? "opened" : "reauthed")',
+    'launches++; pace.mark(launches === 1 ? "launched" : "relaunched"); return child',
+    'await until(() => has("AUTH_1") && listReads > 0)\n    pace.mark("metadata")',
+    'old.terminate(); pace.mark("released")',
+    'launcher.close(); pace.mark("released"); await until(() => exits === 1)',
+    'diagnosticPhase = "complete"; pace.mark("complete")',
+  ]) assert.equal(source.split(statement).length, 2, statement)
+  // Pacing adds no timer: the only one is the existing cleanup guard.
+  assert.equal(source.split("setTimeout").length, 2); assert.equal(source.includes("setInterval"), false)
+})
 
 test("native acceptance diagnostics admit only fixed phases, names and bounded counts", () => {
   const counts = { auths: 1, issues: 1, launches: 1, exits: 0, listReads: 4 }
