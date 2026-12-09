@@ -91,6 +91,11 @@ struct MiniDetachDriver {
         event.postToPid(me.processIdentifier)
       }
     }
+    func showPairing() async throws -> NSWindow {
+      pairingController.show(secret: "fictional-pairing-value", paired: true)
+      try await until("pairing did not take focus") { named("🔑 CMspark 配对码")?.isKeyWindow == true }
+      return named("🔑 CMspark 配对码")!
+    }
     func seed(_ value: String) async throws {
       let literal = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
       _ = try await js("(text.focus(), text.value=\(literal), text.dispatchEvent(new Event('input',{bubbles:true})))")
@@ -104,6 +109,12 @@ struct MiniDetachDriver {
     jsonLine(["phase": "stream"])
     try await until("stream missing") { try await js("log.textContent.includes('Fictional stream')") == "true" }
     try await seed("前旧后")
+    try await activate(finder)
+    try await Task.sleep(nanoseconds: 3_000_000_000)
+    guard app.activationPolicy() == .accessory, !window.isKeyWindow else { throw Refusal(description: "temporary chat did not lose focus") }
+    jsonLine(["phase": window.isVisible ? "temporary chat visible behind Finder, accessory" : "temporary chat hidden, accessory"])
+    try await activate(me)
+    try await until("temporary chat did not regain focus") { window.isKeyWindow }
     _ = try await js("(window.inputEvents=0,text.addEventListener('input',()=>window.inputEvents++),text.setSelectionRange(1,2))")
     let board = NSPasteboard.general
     defer { board.clearContents() }
@@ -149,7 +160,10 @@ struct MiniDetachDriver {
     try await until("detached paste did not replace selection once") {
       try await js("text.value==='前中\\n文后' && window.inputEvents===2") == "true"
     }
-    window.performMiniaturize(nil)
+    let pairing = try await showPairing()
+    pairing.performClose(nil)
+    try await until("closing pairing demoted detached chat") { app.activationPolicy() == .regular && window.isKeyWindow }
+    try key(46, .maskCommand)
     try await until("ordinary minimize failed") { window.isMiniaturized }
     window.deminiaturize(nil)
     try await until("restore failed") { window.isVisible && !window.isMiniaturized }
@@ -160,7 +174,11 @@ struct MiniDetachDriver {
     try await seed("继续")
     try key(36)
     try await until("continuation not received") { try await js("text.value===''") == "true" }
+    let remaining = try await showPairing()
     window.performClose(nil)
-    try await until("window did not close or release Dock presence") { !window.isVisible && app.activationPolicy() == .accessory }
+    try await until("closing chat demoted pairing") { !window.isVisible && remaining.isKeyWindow && app.activationPolicy() == .regular }
+    remaining.performClose(nil)
+    try await until("last window did not release Dock presence") { !remaining.isVisible && app.activationPolicy() == .accessory }
+    jsonLine(["phase": "both pairing and chat close orders passed"])
   }
 }
