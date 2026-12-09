@@ -114,6 +114,11 @@ struct MiniDetachDriver {
           """)
         return value as? String ?? ""
       }
+      func health(_ web: WKWebView) async throws -> Int {
+        let status = try await web.callAsyncJavaScript(
+          "return (await fetch('/api/health',{credentials:'include',cache:'no-store'})).status", arguments: [:], in: nil, contentWorld: .page)
+        return (status as? NSNumber)?.intValue ?? 0
+      }
       func signal(_ name: String) -> Bool {
         FileManager.default.fileExists(atPath: path + "/" + name)
       }
@@ -127,15 +132,19 @@ struct MiniDetachDriver {
       let path = ProcessInfo.processInfo.environment["CMSPARK_MINI_RECOVERY_DIR"] ?? ""
       guard !path.isEmpty else { throw Refusal(description: "recovery signal directory unavailable") }
 
-      let failed = try await openChat()
-      let failedPage = try view(failed)
-      try await Task.sleep(nanoseconds: 900_000_000)
-      try await until("initial navigation did not stop") { !failedPage.isLoading }
-      guard try await evaluate(failedPage, "!!document.getElementById('text')") != "1" else {
-        throw Refusal(description: "initial navigation did not fail")
+      // The long press above opened this window while nothing listened on its port. The
+      // service stays down until that navigation has ended without a document.
+      let failed = window, failedPage = web
+      try await until("first navigation did not stop") { !failedPage.isLoading }
+      guard try await evaluate(failedPage, "!!document.getElementById('text')") != "true" else {
+        throw Refusal(description: "first navigation loaded a document without the service")
       }
+      jsonLine(["phase": "first navigation failed without a document"])
       jsonLine(["request": "recover-first-load"])
       try await until("first-load service recovery unavailable") { signal("first-load-recovered") }
+      _ = try await openChat()
+      // Pressing again while the recovery navigation runs, or right after it, must not
+      // fetch the document a second time.
       let recovered = try await openChat()
       try await until("first-load recovery did not restore the document") {
         try await evaluate(try view(recovered),
@@ -146,9 +155,8 @@ struct MiniDetachDriver {
       }
       jsonLine(["phase": "first-load recovery restored the document on the same port"])
 
-      _ = try await evaluate(failedPage, "(text.focus(),text.value='before-restart',text.dispatchEvent(new Event('input',{bubbles:true})),'')")
-      _ = try await evaluate(failedPage,
-        "text.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true})),'')")
+      try await seed("before-restart")
+      try key(36, .maskShift)
       try await until("recovery queue receipt missing") {
         try await evaluate(failedPage, "document.getElementById('status').textContent") == "已排队"
       }
@@ -156,19 +164,24 @@ struct MiniDetachDriver {
       try await until("recovery stream missing") {
         try await evaluate(failedPage, "log.textContent.includes('Fictional stream')") == "true"
       }
+      try await seed("unsent-restart")
       _ = try await evaluate(failedPage, "window.recoveryMark='healthy-document',''")
       let healthy = try await openChat()
       let healthyState = try await evaluate(try view(healthy), """
         JSON.stringify([window.recoveryMark,text.value,document.getElementById('status').textContent,
           log.textContent.includes('Fictional stream'),!document.getElementById('stopGo').hidden])
         """)
-      guard healthy === failed, healthyState == "[\"healthy-document\",\"before-restart\",\"已排队\",true,true]" else {
+      guard healthy === failed, healthyState == "[\"healthy-document\",\"unsent-restart\",\"已排队\",true,true]" else {
         throw Refusal(description: "healthy re-invoke changed the document: " + healthyState)
       }
       jsonLine(["phase": "healthy re-invoke preserved draft stream and queue"])
 
       jsonLine(["request": "restart-service"])
-      try await until("same-port service stop unavailable") { signal("service-stopped") }
+      try await until("same-port service restart unavailable") { signal("service-restarted") }
+      let stale = try await health(failedPage)
+      guard stale == 403 else {
+        throw Refusal(description: "service restart kept the previous session: http=\(stale)")
+      }
       let restarted = try await openChat()
       let restartedPage = try view(restarted)
       do {
@@ -178,24 +191,27 @@ struct MiniDetachDriver {
         }
       } catch {
         let marker = try await evaluate(restartedPage, "window.recoveryMark||''")
-        let status = try await restartedPage.callAsyncJavaScript(
-          "return (await fetch('/api/health',{credentials:'include'})).status", arguments: [:], in: nil, contentWorld: .page)
-        throw Refusal(description: "stale document after restart: marker=\(marker) http=\(String(describing:status))")
+        throw Refusal(description: "stale document after restart: marker=\(marker) http=\(try await health(restartedPage))")
       }
-      let status = try await restartedPage.callAsyncJavaScript(
-        "return (await fetch('/api/health',{credentials:'include'})).status", arguments: [:], in: nil, contentWorld: .page)
-      guard restarted === failed, restartedPage === failedPage, (status as? NSNumber)?.intValue == 200 else {
+      let status = try await health(restartedPage)
+      guard restarted === failed, restartedPage === failedPage, status == 200 else {
         throw Refusal(description: "restart recovery did not use the original authenticated document")
       }
       jsonLine(["phase": "same-port restart recovered the original authentication flow"])
 
+      // One queue action, activated twice in the same tick: the second activation must find
+      // the submission already in flight and submit nothing.
       _ = try await evaluate(restartedPage, """
         (() => {
-          text.value='restart-once'; text.dispatchEvent(new Event('input',{bubbles:true}));
-          document.getElementById('queue').click(); return '';
+          const queue = document.getElementById('queue');
+          text.focus(); text.value='restart-once'; text.dispatchEvent(new Event('input',{bubbles:true}));
+          queue.click(); queue.click(); return '';
         })()
         """)
-      try await Task.sleep(nanoseconds: 700_000_000)
+      try await until("restart queue receipt missing") {
+        try await evaluate(restartedPage, "document.getElementById('status').textContent") == "已排队"
+      }
+      try await Task.sleep(nanoseconds: 1_200_000_000)
       jsonLine(["request": "confirm-restart-queue"])
       try await until("restart queue was not confirmed at the backend") { signal("queue-confirmed") }
       jsonLine(["phase": "one restart queue action reached the backend once"])

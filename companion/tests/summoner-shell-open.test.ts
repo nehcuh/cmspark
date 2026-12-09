@@ -486,13 +486,18 @@ test("Mini long press keeps recovery after failed navigation and same-port servi
   const sends: Array<[string, string, string, boolean]> = [], creates: unknown[] = [], tokens: string[] = []
   let serverOptions: Parameters<typeof webShell.startSummonerWebServer>[0] | undefined, dropFirstService = true
   let miniOpens = 0, documentRequests = 0, refused = 0
+  // The lease and chat posts are the submission path; their statuses show which session reached it.
+  const submissions: Array<[string, number]> = []
   const onRequest = (message: unknown) => {
     const { request } = message as { request: any }
     if (request.socket.localPort === port && request.method === "GET" && request.url.split("?")[0] === "/") documentRequests++
   }
   const onResponse = (message: unknown) => {
     const { request, response } = message as { request: any, response: any }
-    if (request.socket.localPort === port && request.url.startsWith("/api/") && response.statusCode === 403) refused++
+    if (request.socket.localPort !== port) return
+    if (request.url.startsWith("/api/") && response.statusCode === 403) refused++
+    const route = request.url.split("?")[0]
+    if (request.method === "POST" && (route === "/api/lease" || route === "/api/chat")) submissions.push([route, response.statusCode])
   }
   subscribe("http.server.request.start", onRequest)
   subscribe("http.server.response.finish", onResponse)
@@ -566,31 +571,40 @@ test("Mini long press keeps recovery after failed navigation and same-port servi
       }
       if (event.phase === "first-load recovery restored the document on the same port") {
         assert.equal(documentRequests, 1)
+        assert.deepEqual(sends, [], "a recovery press must not submit anything")
       }
       if (event.phase === "recovery stream") {
         webShell.pushSummonerWebEvent({ type: "chat.token", content: "Fictional stream", thread_id: thread.id })
       }
       if (event.phase === "healthy re-invoke preserved draft stream and queue") {
         assert.equal(documentRequests, 1)
+        assert.deepEqual(sends, [["chat.create", thread.id, "before-restart", true]])
+        assert.equal(refused, 0)
       }
       if (event.request === "restart-service") {
+        // The same port comes back with a rotated session credential, as after a service restart.
         webShell.stopSummonerWebServer()
-        fs.writeFileSync(path.join(dir, "service-stopped"), "stopped")
+        assert.ok(serverOptions)
+        const rotated = await startService(serverOptions!)
+        assert.equal(rotated.port, port)
+        assert.notEqual(rotated.token, tokens[tokens.length - 2])
+        fs.writeFileSync(path.join(dir, "service-restarted"), "rotated")
       }
       if (event.phase === "same-port restart recovered the original authentication flow") {
         assert.equal(documentRequests, 2)
+        assert.deepEqual(sends, [["chat.create", thread.id, "before-restart", true]], "the restart must not submit the queued turn again")
       }
       if (event.request === "confirm-restart-queue") {
-        assert.equal(sends.filter(send => send[2] === "restart-once").length, 1)
-        assert.equal(refused, 0)
+        assert.deepEqual(sends.filter(send => send[2] === "restart-once"), [["chat.create", thread.id, "restart-once", true]])
+        assert.deepEqual(submissions.slice(-2), [["/api/lease", 200], ["/api/chat", 200]])
         fs.writeFileSync(path.join(dir, "queue-confirmed"), "once")
       }
     }
     const { stdout } = await task
     assert.match(stdout, /"phase":"complete"/)
-    assert.equal(miniOpens, 4)
+    assert.equal(miniOpens, 5)
     assert.equal(documentRequests, 2)
-    assert.equal(refused, 0)
+    assert.deepEqual(submissions.filter(([route]) => route === "/api/chat"), [["/api/chat", 200], ["/api/chat", 200]])
     assert.equal(tokens.length, 3)
     assert.equal(new Set(tokens).size, 3)
     assert.deepEqual(creates, [])
