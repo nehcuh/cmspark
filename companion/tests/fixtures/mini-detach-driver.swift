@@ -100,6 +100,119 @@ struct MiniDetachDriver {
       let literal = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
       _ = try await js("(text.focus(), text.value=\(literal), text.dispatchEvent(new Event('input',{bubbles:true})))")
     }
+    if ProcessInfo.processInfo.environment["CMSPARK_MINI_RECOVERY"] == "1" {
+      func view(_ target: NSWindow) throws -> WKWebView {
+        guard let web = target.contentView as? WKWebView else { throw Refusal(description: "unexpected recovery host") }
+        return web
+      }
+      func evaluate(_ web: WKWebView, _ expression: String) async throws -> String {
+        let value = try await web.evaluateJavaScript("""
+          (() => {
+            const text = document.getElementById('text'), log = document.getElementById('log');
+            return String(\(expression));
+          })()
+          """)
+        return value as? String ?? ""
+      }
+      func signal(_ name: String) -> Bool {
+        FileManager.default.fileExists(atPath: path + "/" + name)
+      }
+      func openChat() async throws -> NSWindow {
+        mouse(.leftMouseDown)
+        try await Task.sleep(nanoseconds: 550_000_000)
+        mouse(.leftMouseUp)
+        try await until("recovery chat did not open") { named("CMspark快速对话")?.isKeyWindow == true }
+        return named("CMspark快速对话")!
+      }
+      let path = ProcessInfo.processInfo.environment["CMSPARK_MINI_RECOVERY_DIR"] ?? ""
+      guard !path.isEmpty else { throw Refusal(description: "recovery signal directory unavailable") }
+
+      let failed = try await openChat()
+      let failedPage = try view(failed)
+      try await Task.sleep(nanoseconds: 900_000_000)
+      guard failedPage.url == nil, !failedPage.isLoading,
+            try await evaluate(failedPage, "!!document.getElementById('text')") != "1" else {
+        throw Refusal(description: "initial navigation did not fail")
+      }
+      jsonLine(["request": "recover-first-load"])
+      try await until("first-load service recovery unavailable") { signal("first-load-recovered") }
+      let recovered = try await openChat()
+      try await until("first-load recovery did not restore the document") {
+        try await evaluate(try view(recovered),
+          "document.readyState==='complete' && document.activeElement===text && log.textContent.includes('Fictional history')") == "true"
+      }
+      guard recovered === failed, try view(recovered) === failedPage else {
+        throw Refusal(description: "first-load recovery replaced the native window or webview")
+      }
+      jsonLine(["phase": "first-load recovery restored the document on the same port"])
+
+      _ = try await evaluate(failedPage, "(text.focus(),text.value='before-restart',text.dispatchEvent(new Event('input',{bubbles:true})),'')")
+      _ = try await evaluate(failedPage,
+        "text.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true})),'')")
+      try await until("recovery queue receipt missing") {
+        try await evaluate(failedPage, "document.getElementById('status').textContent") == "已排队"
+      }
+      jsonLine(["phase": "recovery stream"])
+      try await until("recovery stream missing") {
+        try await evaluate(failedPage, "log.textContent.includes('Fictional stream')") == "true"
+      }
+      _ = try await evaluate(failedPage, "window.recoveryMark='healthy-document',''")
+      let healthy = try await openChat()
+      let healthyState = try await evaluate(try view(healthy), """
+        JSON.stringify([window.recoveryMark,text.value,document.getElementById('status').textContent,
+          log.textContent.includes('Fictional stream'),!document.getElementById('stopGo').hidden])
+        """)
+      guard healthy === failed, healthyState == "[\"healthy-document\",\"before-restart\",\"已排队\",true,true]" else {
+        throw Refusal(description: "healthy re-invoke changed the document: " + healthyState)
+      }
+      jsonLine(["phase": "healthy re-invoke preserved draft stream and queue"])
+
+      jsonLine(["request": "restart-service"])
+      try await until("same-port service stop unavailable") { signal("service-stopped") }
+      let restarted = try await openChat()
+      let restartedPage = try view(restarted)
+      do {
+        try await until("same-port restart did not replace the stale document") {
+          try await evaluate(restartedPage,
+            "document.readyState==='complete' && !(window.recoveryMark||'') && log.textContent.includes('Fictional history')") == "true"
+        }
+      } catch {
+        let marker = try await evaluate(restartedPage, "window.recoveryMark||''")
+        let status = try await restartedPage.callAsyncJavaScript(
+          "return (await fetch('/api/health',{credentials:'include'})).status", arguments: [:], in: nil, contentWorld: .page)
+        throw Refusal(description: "stale document after restart: marker=\(marker) http=\(String(describing:status))")
+      }
+      let status = try await restartedPage.callAsyncJavaScript(
+        "return (await fetch('/api/health',{credentials:'include'})).status", arguments: [:], in: nil, contentWorld: .page)
+      guard restarted === failed, restartedPage === failedPage, (status as? NSNumber)?.intValue == 200 else {
+        throw Refusal(description: "restart recovery did not use the original authenticated document")
+      }
+      jsonLine(["phase": "same-port restart recovered the original authentication flow"])
+
+      _ = try await evaluate(restartedPage, """
+        (() => {
+          text.value='restart-once'; text.dispatchEvent(new Event('input',{bubbles:true}));
+          document.getElementById('queue').click(); return '';
+        })()
+        """)
+      try await Task.sleep(nanoseconds: 700_000_000)
+      jsonLine(["request": "confirm-restart-queue"])
+      try await until("restart queue was not confirmed at the backend") { signal("queue-confirmed") }
+      jsonLine(["phase": "one restart queue action reached the backend once"])
+
+      let sibling = try await showPairing()
+      guard let close = failed.standardWindowButton(.closeButton) else { throw Refusal(description: "recovery close unavailable") }
+      close.performClick(nil)
+      try await until("recovery close failed or closed its sibling") {
+        !failed.isVisible && sibling.isKeyWindow && app.activationPolicy() == .regular
+      }
+      sibling.performClose(nil)
+      try await until("recovery sibling did not restore the tray") {
+        !sibling.isVisible && app.activationPolicy() == .accessory
+      }
+      jsonLine(["phase": "recovery red close preserved sibling and tray"])
+      return
+    }
     try await until("fictional thread not selected") {
       try await js("!!text && document.activeElement === text && log.textContent.includes('Fictional history')") == "true"
     }
