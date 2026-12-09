@@ -49,6 +49,54 @@ struct MiniDetachDriver {
         eventNumber: 0, clickCount: 1, pressure: 1)!
       app.sendEvent(event)
     }
+    // The desktop reports a screen-parameter change shortly after a window is minimized,
+    // detached or closed and after each app switch. The orb drops a gesture that is in
+    // progress when such a report arrives (on every tree under comparison), so a press only
+    // starts once the reports have been quiet. A report inside the hold is named here
+    // instead of being read as a conversation that failed to come back.
+    final class ScreenReports: NSObject {
+      var times: [Date] = []
+      @objc func reported(_ note: Notification) {
+        times.append(Date())
+        if times.count > 16 { times.removeFirst(times.count - 16) }
+      }
+    }
+    let reports = ScreenReports()
+    NotificationCenter.default.addObserver(reports, selector: #selector(ScreenReports.reported(_:)),
+                                           name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    func press(hold: Bool = false) async throws {
+      for attempt in 1...4 {
+        let limit = Date().addingTimeInterval(6)
+        while Date().timeIntervalSince(reports.times.last ?? .distantPast) < 0.8 {
+          guard Date() < limit else { throw Refusal(description: "screen parameter reports did not become quiet") }
+          try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let start = Date()
+        mouse(.leftMouseDown)
+        if hold {
+          try await Task.sleep(nanoseconds: 550_000_000)
+          let during = reports.times.filter { $0 >= start }
+          // Only a report before the hold timer's 450 ms deadline can cancel the gesture;
+          // a later one is usually caused by the conversation the long press just opened.
+          if let first = during.first, first <= start.addingTimeInterval(0.45) {
+            // The gesture was cancelled before any action existed. Release and press again
+            // once the reports are quiet instead of reporting a lost conversation.
+            mouse(.leftMouseUp)
+            jsonLine(["phase": "screen parameter report cancelled the long press at +\(Int(first.timeIntervalSince(start) * 1000)) ms (attempt \(attempt))"])
+            guard attempt < 4 else { throw Refusal(description: "screen parameter reports kept cancelling the long press") }
+            continue
+          }
+          if let first = during.first {
+            jsonLine(["phase": "screen parameter report late in the long press at +\(Int(first.timeIntervalSince(start) * 1000)) ms"])
+          }
+        }
+        mouse(.leftMouseUp)
+        guard !hold || named("CMspark Mini 操作") == nil else {
+          throw Refusal(description: "the orb took the long press as a short one")
+        }
+        return
+      }
+    }
     guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
       throw Refusal(description: "Finder unavailable")
     }
@@ -59,15 +107,13 @@ struct MiniDetachDriver {
       }
     }
     try await activate(me)
-    mouse(.leftMouseDown); mouse(.leftMouseUp)
+    try await press()
     try await until("temporary fan missing") { named("CMspark Mini 操作")?.isKeyWindow == true }
     try await activate(finder)
     try await until("temporary fan did not dismiss") { named("CMspark Mini 操作") == nil }
     jsonLine(["phase": "temporary fan dismissed on switch"])
 
-    mouse(.leftMouseDown)
-    try await Task.sleep(nanoseconds: 550_000_000)
-    mouse(.leftMouseUp)
+    try await press(hold: true)
     try await until("Mini long press did not open WKWebView") { named("CMspark快速对话")?.isKeyWindow == true }
     let window = named("CMspark快速对话")!
     guard let web = window.contentView as? WKWebView else { throw Refusal(description: "unexpected host") }
@@ -123,9 +169,7 @@ struct MiniDetachDriver {
         FileManager.default.fileExists(atPath: path + "/" + name)
       }
       func openChat() async throws -> NSWindow {
-        mouse(.leftMouseDown)
-        try await Task.sleep(nanoseconds: 550_000_000)
-        mouse(.leftMouseUp)
+        try await press(hold: true)
         try await until("recovery chat did not open") { named("CMspark快速对话")?.isKeyWindow == true }
         return named("CMspark快速对话")!
       }
@@ -282,9 +326,7 @@ struct MiniDetachDriver {
     let draftBeforeReinvoke = try await js("text.value")
     try key(46, .maskCommand)
     try await until("temporary minimize failed") { window.isMiniaturized }
-    mouse(.leftMouseDown)
-    try await Task.sleep(nanoseconds: 550_000_000)
-    mouse(.leftMouseUp)
+    try await press(hold: true)
     try await until("temporary re-invoke did not restore the conversation") {
       guard window.isKeyWindow && !window.isMiniaturized else { return false }
       return try await js("document.readyState==='complete' && document.activeElement===text && log.textContent.includes('Fictional history')") == "true"
@@ -304,9 +346,7 @@ struct MiniDetachDriver {
     // A second activation (including a queued click) must be idempotent.
     button.performClick(nil)
     guard window.level == .normal, window.contentView === web else { throw Refusal(description: "detachment replaced window or page") }
-    mouse(.leftMouseDown)
-    try await Task.sleep(nanoseconds: 550_000_000)
-    mouse(.leftMouseUp)
+    try await press(hold: true)
     try await activate(finder)
     jsonLine(["phase": "away"])
     try await Task.sleep(nanoseconds: 3_000_000_000)
@@ -354,9 +394,7 @@ struct MiniDetachDriver {
     try await until("last window did not release Dock presence") { !remaining.isVisible && app.activationPolicy() == .accessory }
     jsonLine(["phase": "both pairing and detached chat close orders passed"])
 
-    mouse(.leftMouseDown)
-    try await Task.sleep(nanoseconds: 550_000_000)
-    mouse(.leftMouseUp)
+    try await press(hold: true)
     guard let original = named("CMspark快速对话") else { throw Refusal(description: "original chat did not reopen") }
     try await until("original chat did not take focus") { original.isKeyWindow }
     let originalSibling = try await showPairing()
