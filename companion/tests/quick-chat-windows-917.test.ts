@@ -10,7 +10,7 @@ import WebSocket from 'ws'
 const gesture = process.env.CMSPARK_QUICK_CHAT_GESTURE
 const enabled = process.platform === 'win32' && process.env.CMSPARK_QUICK_CHAT_WINDOWS_917 === '1' && (gesture === 'left' || gesture === 'right')
 const execFileAsync = promisify(execFile)
-const { observeQuickChatChildren, uptimeTick } = require(path.resolve('tests/fixtures/quick-chat-windows-children.cjs'))
+const { observeQuickChatChildren, parseHandoffReceipt, uptimeTick } = require(path.resolve('tests/fixtures/quick-chat-windows-children.cjs'))
 
 class Cdp {
   private sequence = 0
@@ -142,7 +142,8 @@ test('child receipts bind actual asynchronous spawn and exit to the app and its 
   const exe = process.execPath
   const script = 'fixture-handoff.ps1'
   const profile = 'fixture-profile'
-  const rows: Array<{ role: string; event: string; pid: number; tick: number; code?: number; appPid?: number }> = []
+  const rows: Array<{ role: string; event: string; pid: number; tick: number; code?: number; appPid?: number;
+    receipt?: string; reason?: string; attempted?: boolean }> = []
   t.after(observeQuickChatChildren({ profile, isBrowser: (file: string) => file === exe, helperExe: exe, helperScript: script },
     (row: typeof rows[number]) => rows.push(row)))
   // The pipe keeps this particular child alive until both execFile calls finish.
@@ -151,9 +152,11 @@ test('child receipts bind actual asynchronous spawn and exit to the app and its 
   const done = exit(app)
   try {
     await new Promise<void>((resolve, reject) => { app.once('spawn', resolve); app.once('error', reject) })
-    const helperArgs = ['-e', 'process.exitCode = 7', '--', '-File', script, '41', String(app.pid), exe, '100']
+    const payload = "process.stdout.write('QC917 101 entry\\n'); setImmediate(() => process.stdout.write('QC917 102 wait new-input\\n')); process.exitCode = 7"
+    const helperArgs = ['-e', payload, '--', '-File', script, '41', String(app.pid), exe, '100']
     const unrelated = [...helperArgs]
     unrelated[6] = '0'
+    unrelated[1] = "process.stdout.write('QC917 101 entry\\nQC917 102 send send-nonzero\\n'); process.exitCode = 7"
     await assert.rejects(execFileAsync(exe, unrelated), { code: 7 })
     await assert.rejects(execFileAsync(exe, helperArgs), { code: 7 })
   } finally {
@@ -161,12 +164,24 @@ test('child receipts bind actual asynchronous spawn and exit to the app and its 
     await done
   }
   assert.deepEqual(rows.map(row => [row.role, row.event, row.code]), [
-    ['app', 'spawn', undefined], ['helper', 'spawn', undefined], ['helper', 'exit', 7], ['app', 'exit', 0],
+    ['app', 'spawn', undefined], ['helper', 'spawn', undefined], ['helper', 'exit', 7], ['helper', 'handoff', undefined], ['app', 'exit', 0],
   ])
   assert.equal(rows[0].pid, app.pid)
   assert.equal(rows[1].appPid, app.pid)
   assert.equal(rows[1].pid, rows[2].pid)
+  assert.equal(rows[3].pid, rows[1].pid)
+  assert.deepEqual([rows[3].receipt, rows[3].reason, rows[3].attempted], ['complete', 'new-input', false])
   assert.ok(rows.every((row, i) => i === 0 || row.tick >= rows[i - 1].tick))
+})
+
+test('handoff evidence distinguishes absent, interrupted and out-of-schema stdout', () => {
+  const entry = 'QC917 101 entry\r\n'
+  assert.deepEqual(parseHandoffReceipt(''), { receipt: 'missing' })
+  assert.deepEqual(parseHandoffReceipt(entry), { receipt: 'entry-only', entryTick: 101 })
+  for (const invalid of [null, entry + entry, entry + 'QC917 100 wait expired\n', entry + 'QC917 101 wait send-zero\n',
+    entry + 'arbitrary text\n', entry + '\n', 'QC917 9007199254740992 entry\n', 'x'.repeat(129)]) {
+    assert.deepEqual(parseHandoffReceipt(invalid), { receipt: 'invalid' })
+  }
 })
 
 test('an asynchronous app launch error has neither a spawned PID nor an exit receipt', async t => {
@@ -218,6 +233,31 @@ test('Windows fallback cleanup closes only the original selected tab when UIA en
   const { stdout } = await execFileAsync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', path.resolve('tests/fixtures/quick-chat-tab-cleanup-control.ps1')], { windowsHide: true, timeout: 15_000 })
   assert.equal(stdout.trim(), 'tab cleanup controls passed')
+})
+
+test('the staged foreground helper reports its first refusal or native send result only with both acceptance flags', { skip: !enabled }, async () => {
+  const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
+  const { stdout } = await execFileAsync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.resolve('tests/fixtures/quick-chat-handoff-control.ps1'),
+    '-Helper', path.resolve('dist/host-scripts-win/quick-chat-foreground.ps1'), '-ParentPid', String(process.pid)],
+  { windowsHide: true, timeout: 15_000 })
+  const rows: Array<{scenario: string; output: string; attempts: number}> = JSON.parse(stdout)
+  assert.deepEqual(rows.map(row => {
+    const evidence = parseHandoffReceipt(row.output)
+    return [row.scenario, row.attempts, evidence.receipt, evidence.stage, evidence.reason, evidence.attempted,
+      evidence.entryTick, evidence.returnTick]
+  }), [
+    ['wrong-exe', 0, 'complete', 'identity', 'browser-executable', false, 1453, 1453],
+    ['no-source', 0, 'complete', 'source', 'no-source', false, 1453, 1453],
+    ['new-input', 0, 'complete', 'wait', 'new-input', false, 1453, 1453],
+    ['late', 0, 'complete', 'wait', 'expired', false, 11001, 11001],
+    ['recheck-input', 0, 'complete', 'recheck', 'new-input', false, 1453, 1453],
+    ['send-zero', 1, 'complete', 'send', 'send-zero', true, 1453, 1453],
+    ['valid', 1, 'complete', 'send', 'send-nonzero', true, 1453, 1453],
+    ['exact', 1, 'complete', 'send', 'send-nonzero', true, 11000, 11000],
+    ['disabled', 1, 'missing', undefined, undefined, undefined, undefined, undefined],
+    ['no-opt-in', 1, 'missing', undefined, undefined, undefined, undefined, undefined],
+  ])
 })
 
 test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary`, {
@@ -278,6 +318,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     CMSPARK_917_PROFILE: profile,
     CMSPARK_917_TRACE: trace,
     CMSPARK_917_BROWSER_ABSENT: browserAbsent ? '1' : '0',
+    CMSPARK_917_HANDOFF_RECEIPT: browserAbsent ? '0' : '1',
     NODE_OPTIONS: '--require=' + path.resolve('tests/fixtures/quick-chat-windows-observer.cjs'),
     HOME: root,
     USERPROFILE: root,

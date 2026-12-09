@@ -31,12 +31,14 @@ public static class QuickChatForeground {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(
         IntPtr hwnd, uint message, UIntPtr command, IntPtr target, uint flags, uint timeout, out UIntPtr result);
 
-    static bool SelectionCurrent(ulong selected) {
+    static string SelectionRefusal(ulong selected) {
         var input = new LastInput { size = (uint)Marshal.SizeOf(typeof(LastInput)) };
         ulong now = GetTickCount64();
-        if (now < selected || now - selected > 10000 || !GetLastInputInfo(ref input)) return false;
+        if (now < selected) return "before-selection";
+        if (now - selected > 10000) return "expired";
+        if (!GetLastInputInfo(ref input)) return "input-unavailable";
         // LASTINPUTINFO uses the low 32 bits of the same uptime clock.
-        return now - selected <= unchecked((uint)now - input.tick);
+        return now - selected <= unchecked((uint)now - input.tick) ? null : "new-input";
     }
     static bool OwnedWindow(IntPtr hwnd, int owner, string className) {
         uint actual;
@@ -62,27 +64,52 @@ public static class QuickChatForeground {
         }, IntPtr.Zero);
         return complete ? found : IntPtr.Zero;
     }
-    public static void Handoff(Process tray, Process browser, string exe, ulong selected, long spawnedAt, string startupTitle) {
+    static string Attempt(Process tray, Process browser, string exe, ulong selected, long spawnedAt, string startupTitle, out string stage) {
+        stage = "identity";
         // Hold process handles during discovery and reject a PID reused before the helper started.
-        if (tray.Handle == IntPtr.Zero || browser.Handle == IntPtr.Zero || tray.Id == browser.Id) return;
+        if (tray.Handle == IntPtr.Zero || browser.Handle == IntPtr.Zero || tray.Id == browser.Id) return "process-handle";
         var cutoff = DateTimeOffset.FromUnixTimeMilliseconds(spawnedAt + 1).UtcDateTime;
-        if (tray.StartTime.ToUniversalTime() >= cutoff || browser.StartTime.ToUniversalTime() >= cutoff ||
-            !String.Equals(browser.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) return;
+        if (tray.StartTime.ToUniversalTime() >= cutoff || browser.StartTime.ToUniversalTime() >= cutoff) return "process-start";
+        if (!String.Equals(browser.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) return "browser-executable";
+        stage = "source";
         IntPtr source = GetForegroundWindow();
-        if (!OwnedWindow(source, tray.Id, "SystrayClass") || IsWindowVisible(source)) return;
-        while (!tray.HasExited && !browser.HasExited && SelectionCurrent(selected) && GetForegroundWindow() == source) {
+        if (source == IntPtr.Zero) return "no-source";
+        if (!OwnedWindow(source, tray.Id, "SystrayClass")) return "source-identity";
+        if (IsWindowVisible(source)) return "source-visible";
+        stage = "wait";
+        while (!tray.HasExited && !browser.HasExited) {
+            string refusal = SelectionRefusal(selected);
+            if (refusal != null) return refusal;
+            if (GetForegroundWindow() != source) return "source-changed";
             IntPtr target = ReadyWindow(browser.Id, startupTitle);
             if (target == IntPtr.Zero) { Thread.Sleep(25); continue; }
             // systray forwards WM_SYSCOMMAND to DefWindowProc. SC_HOTKEY activates the HWND
             // in lParam, or its last active popup. Accept only the requested window itself.
-            if (QuickChat(target, browser.Id, startupTitle) && GetLastActivePopup(target) == target &&
-                OwnedWindow(source, tray.Id, "SystrayClass") && GetForegroundWindow() == source && SelectionCurrent(selected)) {
-                UIntPtr result;
-                SendMessageTimeout(source, 0x0112 /* WM_SYSCOMMAND */, new UIntPtr(0xf150) /* SC_HOTKEY */,
-                    target, 0x22 /* SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT */, 250, out result);
-            }
-            return;
+            stage = "recheck";
+            if (!QuickChat(target, browser.Id, startupTitle)) return "target-changed";
+            if (GetLastActivePopup(target) != target) return "target-popup";
+            if (!OwnedWindow(source, tray.Id, "SystrayClass")) return "source-identity";
+            if (GetForegroundWindow() != source) return "source-changed";
+            refusal = SelectionRefusal(selected);
+            if (refusal != null) return refusal;
+            UIntPtr result;
+            stage = "send";
+            IntPtr sent = SendMessageTimeout(source, 0x0112 /* WM_SYSCOMMAND */, new UIntPtr(0xf150) /* SC_HOTKEY */,
+                target, 0x22 /* SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT */, 250, out result);
+            return sent == IntPtr.Zero ? "send-zero" : "send-nonzero";
         }
+        return "process-exited";
+    }
+    static void Receipt(string state) {
+        try { Console.WriteLine("QC917 {0} {1}", GetTickCount64(), state); }
+        catch (System.IO.IOException) { }
+        catch (ObjectDisposedException) { }
+    }
+    public static void Handoff(Process tray, Process browser, string exe, ulong selected, long spawnedAt, string startupTitle, bool observe) {
+        if (observe) Receipt("entry");
+        string stage;
+        string outcome = Attempt(tray, browser, exe, selected, spawnedAt, startupTitle, out stage);
+        if (observe) Receipt(stage + " " + outcome);
     }
 }
 '@
@@ -90,7 +117,8 @@ $tray = $browser = $null
 try {
   $tray = [Diagnostics.Process]::GetProcessById($TrayPid)
   $browser = [Diagnostics.Process]::GetProcessById($BrowserPid)
-  [QuickChatForeground]::Handoff($tray, $browser, $BrowserExe, $SelectionTick, $SpawnedAtMs, $StartupTitle)
+  $observe = $env:CMSPARK_QUICK_CHAT_WINDOWS_917 -ceq '1' -and $env:CMSPARK_917_HANDOFF_RECEIPT -ceq '1'
+  [QuickChatForeground]::Handoff($tray, $browser, $BrowserExe, $SelectionTick, $SpawnedAtMs, $StartupTitle, $observe)
 } finally {
   if ($browser) { $browser.Dispose() }
   if ($tray) { $tray.Dispose() }

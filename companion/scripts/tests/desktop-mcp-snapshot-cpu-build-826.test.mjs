@@ -12,6 +12,7 @@ import {currentMcpSnapshotCpu825,MCP_SNAPSHOT_CPU_DIRECTORY_825} from '../deskto
 import {desktopMcpFixture} from '../desktop-mcp-fixture.mjs'
 import {desktopMcpBootstrapObservationFixture773} from '../desktop-bootstrap-observation-fixture.mjs'
 const root=path.resolve(import.meta.dirname,'../..'),require=createRequire(path.join(root,'package.json')),ts=require('typescript'),read=name=>fs.readFileSync(path.join(root,name),'utf8')
+const {compilerProcessFields}=require('./tests/helpers/activity-compiler-observation-758.ts')
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex')
 function load(file,ports={},processPort=process){
  const source=read(file).replace("path.resolve(import.meta.dirname,'..')",JSON.stringify(root)).replace('require=createRequire','runtimeRequire=createRequire').replace("ts=require('typescript')","ts=runtimeRequire('typescript')").replace(':require(id),clock)',':runtimeRequire(id),clock)'),exports={}
@@ -22,6 +23,19 @@ function load(file,ports={},processPort=process){
 const windows={...process,platform:'win32',arch:'x64',version:'v22.23.4',stderr:{write(){}}}
 function artifact(fsPort=fs,processPort=windows){return load('scripts/desktop-mcp-snapshot-cpu-artifact-825.mjs',{'node:fs':fsPort,'./desktop-mcp-snapshot-cpu-driver-825.mjs':driver},processPort)}
 function actualChecked(spawnSync){const source=read('scripts/build-desktop-windows.mjs'),ast=ts.createSourceFile('builder.mjs',source,ts.ScriptTarget.Latest,true),fn=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='checked');assert.equal(fn.length,1);return vm.runInNewContext('('+fn[0].getText(ast)+')',{spawnSync,process:windows,Error})}
+
+function reportCompilerFailure(result, write = fs.writeSync) {
+ try {
+  if (!result.error && result.status === 0) return
+  const {code, spawnCode, signal} = compilerProcessFields(result.status, result.error?.code, result.signal)
+  const fields = {
+   status: code,
+   spawnCode: spawnCode ?? (result.error ? 'OTHER' : null),
+   signal: signal ?? (result.signal == null ? null : 'OTHER'),
+  }
+  write(2, 'MCP_SNAPSHOT_CPU_826_COMPILER_FAILURE ' + JSON.stringify(fields) + '\n')
+ } catch { /* An unavailable diagnostic must preserve the original checked failure. */ }
+}
 
 test('826 pure driver equals the sealed actual 0666 producer under all source EOL profiles without test registration',()=>{
  const fixture=fs.readFileSync(path.join(root,'scripts/tests/fixtures/mcp-snapshot-cpu-0666.json'));assert.ok(['39f4eeafa730078eb0986c094c06f494d981b70bdf0142c26ffa382242a2096f','814df1c82a4485b69cbe9f975a1abc82039611d0c52c41845fbd97e51c853c1b'].includes(digest(fixture)))
@@ -49,7 +63,10 @@ test('826 real private artifact producer/consumer binds generated inputs and ope
    // early handoff control uses a controlled compiler leaf there, avoiding a
    // second in-test MSVC compilation. Other hosts compile the real shared TU.
    if(process.platform==='win32'){const system=process.env.SystemRoot||process.env.SYSTEMROOT;assert.ok(system);fs.copyFileSync(path.join(system,'System32/whoami.exe'),binary);actualBinary=fs.readFileSync(binary);return{status:0}}
-   const result=cp.spawnSync(process.platform==='darwin'?'/usr/bin/clang++':'/usr/bin/c++',['-std=c++20','-pthread',source,'-o',binary],{...options,timeout:20000});if(result.status===0)actualBinary=fs.readFileSync(binary);return result
+   const result=cp.spawnSync(process.platform==='darwin'?'/usr/bin/clang++':'/usr/bin/c++',['-std=c++20','-pthread',source,'-o',binary],{...options,timeout:20000})
+   reportCompilerFailure(result)
+   if (result.status === 0) actualBinary = fs.readFileSync(binary)
+   return result
   })
   const produced=api.buildMcpSnapshotCpu825({root,dest:native,output,cl:'owned-compiler',env:process.env,checked});assert.equal(invocations,1)
   const directory=path.join(native,'acceptance',MCP_SNAPSHOT_CPU_DIRECTORY_825),manifest=path.join(directory,'manifest.json'),binary=path.join(directory,'probe.exe'),original=fs.readFileSync(manifest)
@@ -126,4 +143,32 @@ test('826 explicit compiled entry registers one Windows runtime consumer and pre
  }
  const early=read('scripts/tests/desktop-mcp-snapshot-825.test.mjs');assert.match(early,/if\(process\.platform!=='win32'\)test\(/);assert.doesNotMatch(early,/skip:/)
  const runtime=read('scripts/desktop-mcp-snapshot-cpu-runtime-825.mjs');assert.ok(runtime.indexOf("if(process.platform==='win32')binary=consumeMcpSnapshotCpu825")<runtime.indexOf('else{'));assert.equal((runtime.match(/timeout:6000/g)||[]).length,2)
+})
+
+test('826 compiler failure reports only the child status, bounded spawn code and signal', () => {
+ const records = []
+ const collect = (fd, line) => {
+  assert.equal(fd, 2)
+  records.push(line)
+ }
+ const privateText = 'INERT_PRIVATE_COMPILER_TEXT'
+ for (const missing of [null, undefined]) reportCompilerFailure(missing, collect)
+ assert.deepEqual(records, [])
+ for (const [result, expected] of [
+  [{status: 0, signal: null}, null],
+  [{status: 1, signal: null}, {status: 1, spawnCode: null, signal: null}],
+  [{status: null, signal: 'SIGKILL'}, {status: null, spawnCode: null, signal: 'SIGKILL'}],
+  [{status: null, signal: 'SIGTERM', error: {code: 'ETIMEDOUT'}}, {status: null, spawnCode: 'ETIMEDOUT', signal: 'SIGTERM'}],
+  [{status: 7, signal: null, error: {code: 'ETIMEDOUT'}}, {status: 7, spawnCode: 'ETIMEDOUT', signal: null}],
+  [{status: null, signal: privateText, error: {code: privateText}}, {status: null, spawnCode: 'OTHER', signal: 'OTHER'}],
+ ]) {
+  reportCompilerFailure({...result, spawnargs: [privateText], stdout: privateText, stderr: privateText}, collect)
+  assert.deepEqual(records.splice(0), expected ? ['MCP_SNAPSHOT_CPU_826_COMPILER_FAILURE ' + JSON.stringify(expected) + '\n'] : [])
+ }
+ const failure = {status: 1, signal: null}
+ const checked = actualChecked(() => {
+  reportCompilerFailure(failure, () => { throw Error('unavailable diagnostic') })
+  return failure
+ })
+ assert.throws(() => checked('owned-compiler', []), {message: 'DESKTOP_NATIVE_BUILD_COMMAND_FAILED'})
 })

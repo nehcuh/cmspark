@@ -5,6 +5,32 @@ const os = require('node:os')
 // Node 22 on Windows reads GetTickCount64 for os.uptime(), including in another process.
 const uptimeTick = () => Math.round(os.uptime() * 1000)
 
+const selectionRefusals = ['before-selection', 'expired', 'input-unavailable', 'new-input']
+const handoffReasons = new Map([
+  ['identity', ['process-handle', 'process-start', 'browser-executable']],
+  ['source', ['no-source', 'source-identity', 'source-visible']],
+  ['wait', [...selectionRefusals, 'source-changed', 'process-exited']],
+  ['recheck', [...selectionRefusals, 'target-changed', 'target-popup', 'source-identity', 'source-changed']],
+  ['send', ['send-zero', 'send-nonzero']],
+])
+
+function parseHandoffReceipt(output) {
+  if (output === '') return { receipt: 'missing' }
+  if (typeof output !== 'string' || output.length > 128) return { receipt: 'invalid' }
+  const match = /^QC917 (\d+) entry\r?\n(?:QC917 (\d+) ([a-z]+) ([a-z-]+)\r?\n)?$/.exec(output)
+  if (!match || match[0] !== output) return { receipt: 'invalid' }
+  const [, entry, returned, stage, reason] = match
+  const entryTick = Number(entry)
+  if (!Number.isSafeInteger(entryTick)) return { receipt: 'invalid' }
+  if (!returned) return { receipt: 'entry-only', entryTick }
+  const returnTick = Number(returned)
+  if (!Number.isSafeInteger(returnTick) || returnTick < entryTick || !handoffReasons.get(stage)?.includes(reason)) {
+    return { receipt: 'invalid' }
+  }
+  const attempted = stage === 'send'
+  return { receipt: 'complete', entryTick, returnTick, stage, reason, attempted }
+}
+
 function observeQuickChatChildren({ profile, isBrowser, helperExe, helperScript }, record) {
   let app
   let helperSeen = false
@@ -35,6 +61,14 @@ function observeQuickChatChildren({ profile, isBrowser, helperExe, helperScript 
       if (!owner) return
       publish(owner, 'spawn')
       child.once('exit', (code, signal) => publish(owner, 'exit', { code, signal, killed: child.killed }))
+      if (owner.role === 'helper') {
+        let output = ''
+        child.stdout?.on('data', chunk => {
+          if (output !== null) output = output.length + chunk.length <= 128 ? output + chunk : null
+        })
+        // close follows the stdout drain. An exit code alone conveys no handoff result.
+        child.once('close', () => publish(owner, 'handoff', parseHandoffReceipt(output)))
+      }
     })
   }
   const children = channel('child_process')
@@ -42,4 +76,4 @@ function observeQuickChatChildren({ profile, isBrowser, helperExe, helperScript 
   return () => children.unsubscribe(created)
 }
 
-module.exports = { observeQuickChatChildren, uptimeTick }
+module.exports = { observeQuickChatChildren, parseHandoffReceipt, uptimeTick }
