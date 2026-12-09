@@ -632,7 +632,182 @@ def main() -> None:
 
             assert not errors, f"unexpected page errors: {errors}"
             browser.close()
-            print("PASS: all 6 #798 footer multi-save real-Chrome scenarios passed")
+
+    # Scenario 7: real useWebSocket hook (--real-hook) + family:"voice.model" arrival orders
+    # after 15s timeout -> revert -> retry with new id B:
+    #   (a) pending: A's late NO_READY_MODEL arrives while B is waiting -> must NOT appear in body or footer; B's refusal then renders cleanly.
+    #   (b) finished: B's SELECTED_MODEL_NOT_READY arrives first, then A's late NO_READY_MODEL arrives -> must NOT overwrite B in body or footer.
+    #   (c) unrelated voice.model op with the exact SAME text as A (different id or no id) stays visible.
+    NO_READY_MSG = "请先下载本机模型后再切换到本机转写。"
+    SELECTED_MISSING_MSG = "当前所选本机模型 medium 未就绪，请先下载或切换到已就绪模型。"
+
+    def run_real_hook_order(order: str) -> None:
+        with tempfile.TemporaryDirectory() as real_out:
+            subprocess.run(
+                ["node", "scripts/render-workspace-fixture.cjs", real_out, "--real-hook"],
+                cwd=root,
+                check=True,
+            )
+            with sync_playwright() as p:
+                browser = p.chromium.launch(channel="chrome", headless=True)
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.route("http://**/*", lambda route: route.abort())
+                page.route("https://**/*", lambda route: route.abort())
+                page.set_default_timeout(6000)
+                page.clock.install()
+                hook_errors: list[str] = []
+                page.on("pageerror", lambda err: hook_errors.append(str(err)))
+
+                page.goto((Path(real_out) / "index.html").as_uri())
+                page.wait_for_function("Boolean(window.dispatchUI && window.fixtureState && window.runtimeListeners.size > 0)")
+                page.evaluate(
+                    """() => {
+                    window.dispatchUI({ type: 'SET_CONNECTION', state: 'connected' });
+                    window.dispatchUI({
+                        type: 'SET_CONFIG_SNAPSHOT',
+                        config: {
+                            protocol: 'openai',
+                            base_url: 'https://fixture-a.example/v1',
+                            model_name: 'fixture-model',
+                            api_key: '',
+                            vision_model_name: '',
+                            vision_base_url: '',
+                            vision_api_key: '',
+                        },
+                        revision: 'fixture:1',
+                    });
+                    window.dispatchUI({ type: 'SET_CONFIG_HYDRATED', hydrated: true });
+                    window.dispatchUI({ type: 'SET_USER_ENV', userEnv: { keys: [] } });
+                    window.dispatchUI({
+                        type: 'SET_VOICE_MODEL_STATE',
+                        modelState: {
+                            sttEngine: 'external',
+                            localModelId: 'medium',
+                            autoFallbackToBrowser: true,
+                            prewarmOnStart: false,
+                            modelDownloadEndpoint: 'https://mirror-a.example',
+                            models: { medium: { status: 'ready' } },
+                            external: {
+                                style: 'deepseek',
+                                baseUrl: 'https://asr-a.example/v1',
+                                model: 'whisper-1',
+                                keyConfigured: true,
+                            },
+                        },
+                    });
+                    window.fixtureResponse = (message, callback) => {
+                        if (['config.set', 'config.get', 'user_env.list', 'voice.model.set_engine'].includes(message.type)) {
+                            const ack = { ok: true, id: message.id };
+                            callback?.(ack);
+                            return Promise.resolve(ack);
+                        }
+                    };
+                }"""
+                )
+
+                open_destination(page, "input-dictation-engine")
+                engine_panel = page.locator('[data-settings-destination="input-dictation-engine"]')
+                footer = page.locator(".cm-settings-footer")
+                local_radio = engine_panel.locator("label", has_text="本机转写").locator("input[type=radio]")
+                external_radio = engine_panel.locator("label", has_text="外部转写").locator("input[type=radio]")
+                consent = engine_panel.locator("label", has_text="同意启用所选听写引擎").locator("input")
+                save_btn = page.locator("button.cm-settings-save")
+                close_btn = page.get_by_role("button", name="关闭设置")
+
+                def count_visible(container, needle: str) -> int:
+                    loc = container.locator(f"text={needle}")
+                    return sum(1 for i in range(loc.count()) if loc.nth(i).is_visible())
+
+                # Submit A -> hold until real 15s timeout -> unknown receipt, close unlocked, draft retained.
+                page.evaluate("window.sent.length = 0")
+                local_radio.click()
+                consent.check()
+                save_btn.click()
+                page.wait_for_function("window.sent.some(m => m.type === 'voice.model.set_engine')")
+                req_a = page.evaluate("window.sent.find(m => m.type === 'voice.model.set_engine').id")
+                assert close_btn.is_disabled()
+                page.clock.run_for(15050)
+                page.wait_for_function("document.querySelector('.cm-settings-footer').innerText.includes('结果未知')")
+                assert close_btn.is_enabled()
+                assert local_radio.is_checked()
+
+                # Revert to committed external, re-select local + consent, submit B with new id.
+                external_radio.click()
+                page.wait_for_function("!document.querySelector('.cm-settings-footer').innerText.includes('结果未知')")
+                assert count_visible(engine_panel, "结果未知") == 0
+                local_radio.click()
+                consent.check()
+                save_btn.click()
+                page.wait_for_function("window.sent.filter(m => m.type === 'voice.model.set_engine').length === 2")
+                req_b = page.evaluate("window.sent.filter(m => m.type === 'voice.model.set_engine')[1].id")
+                assert req_a != req_b
+                assert close_btn.is_disabled()
+
+                late_a = {
+                    "type": "error",
+                    "family": "voice.model",
+                    "code": "NO_READY_MODEL",
+                    "id": req_a,
+                    "error": NO_READY_MSG,
+                }
+                reply_b = {
+                    "type": "error",
+                    "family": "voice.model",
+                    "code": "SELECTED_MODEL_NOT_READY",
+                    "id": req_b,
+                    "error": SELECTED_MISSING_MSG,
+                }
+
+                if order == "pending":
+                    # Order 1: A arrives while B is still pending -> MUST NOT appear in body or footer; close remains locked.
+                    page.evaluate("(m) => window.emitRuntime(m)", late_a)
+                    page.clock.run_for(250)
+                    assert count_visible(engine_panel, NO_READY_MSG) == 0, "late A must not appear in engine body while B is pending"
+                    assert count_visible(footer, NO_READY_MSG) == 0, "late A must not appear in footer while B is pending"
+                    assert close_btn.is_disabled(), "late A must not unlock close while B is pending"
+                    # B then returns SELECTED_MODEL_NOT_READY -> visible in body & footer, draft & retry intact.
+                    page.evaluate("(m) => window.emitRuntime(m)", reply_b)
+                    page.wait_for_function(
+                        f"document.querySelector('.cm-settings-footer').innerText.includes({SELECTED_MISSING_MSG!r})"
+                    )
+                    assert count_visible(engine_panel, SELECTED_MISSING_MSG) > 0
+                    assert count_visible(footer, SELECTED_MISSING_MSG) > 0
+                    assert count_visible(engine_panel, NO_READY_MSG) == 0
+                    assert close_btn.is_enabled()
+                    assert local_radio.is_checked()
+                    assert save_btn.is_enabled()
+                else:
+                    # Order 2: B fails first with SELECTED_MODEL_NOT_READY, then A arrives late -> MUST NOT overwrite B.
+                    page.evaluate("(m) => window.emitRuntime(m)", reply_b)
+                    page.wait_for_function(
+                        f"document.querySelector('.cm-settings-footer').innerText.includes({SELECTED_MISSING_MSG!r})"
+                    )
+                    assert count_visible(engine_panel, SELECTED_MISSING_MSG) > 0
+                    assert count_visible(footer, SELECTED_MISSING_MSG) > 0
+                    assert close_btn.is_enabled()
+                    page.evaluate("(m) => window.emitRuntime(m)", late_a)
+                    page.clock.run_for(250)
+                    assert count_visible(engine_panel, NO_READY_MSG) == 0, "late A must not overwrite B in engine body"
+                    assert count_visible(footer, NO_READY_MSG) == 0, "late A must not overwrite B in footer"
+                    assert count_visible(engine_panel, SELECTED_MISSING_MSG) > 0, "B reason must remain visible in engine body"
+                    assert count_visible(footer, SELECTED_MISSING_MSG) > 0, "B reason must remain visible in footer"
+                    assert local_radio.is_checked()
+                    assert save_btn.is_enabled()
+
+                    # Unrelated voice operation with the EXACT SAME text as A (new id) must remain visible.
+                    page.evaluate(
+                        "(m) => window.emitRuntime(m)",
+                        {"type": "error", "family": "voice.model", "id": "voice-unrelated-op:1", "error": NO_READY_MSG},
+                    )
+                    page.clock.run_for(150)
+                    assert count_visible(engine_panel, NO_READY_MSG) > 0, "unrelated voice op with same text must stay visible"
+
+                assert not hook_errors, f"unexpected real-hook page errors ({order}): {hook_errors}"
+                browser.close()
+
+    run_real_hook_order("pending")
+    run_real_hook_order("finished")
+    print("PASS: all 7 #798 footer multi-save real-Chrome scenarios passed (including real-hook late family:voice.model orders)")
 
 
 if __name__ == "__main__":

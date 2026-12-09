@@ -439,8 +439,10 @@ export interface AgentState {
   voiceBinaryError: VoiceBinaryError | null
   /** 最后一条 voice.model.* 错误(family:"voice.model" 路由)。 */
   voiceModelError: string | null
-  /** 可选的写请求归属 ID（例如本次听写引擎切换 id），供设置页只隐藏用户放弃的该次失败提示。 */
+  /** 可选的写请求归属 ID（例如本次听写引擎切换 id），供设置页绑定与淘汰已放弃/超时的请求回执。 */
   voiceModelErrorOwner: string | null
+  /** 已超时、断连、已结清或用户放弃的语音写请求归属 ID（有界队列），拦截其迟到 family:"voice.model" 错误覆盖共享错位。 */
+  retiredVoiceModelErrorOwners: string[]
   /** UI Mode P0: last browser CDP tool activity timestamp (ms) for L1 quiescence. */
   lastBrowserToolAt: number | null
   /** UI Mode P0: user pin; blocks auto-down only (never blocks up). */
@@ -728,6 +730,7 @@ export type AgentAction =
   | { type: "CLEAR_VOICE_BINARY_PROGRESS"; backend: VoiceBinaryProgress["backend"] }
   | { type: "SET_VOICE_BINARY_ERROR"; error: VoiceBinaryError | null }
   | { type: "SET_VOICE_MODEL_ERROR"; error: string | null; owner?: string | null }
+  | { type: "RETIRE_VOICE_MODEL_ERROR_OWNER"; owner: string }
   | { type: "SET_MODE_PIN"; pin: CapabilityLevel | null }
   | { type: "SET_FLEET"; fleet: FleetSnapshot | null }
   | { type: "SET_THREAD_BUSY"; threadId: string; busy: boolean }
@@ -928,6 +931,7 @@ export const initialState: AgentState = {
   voiceBinaryError: null,
   voiceModelError: null,
   voiceModelErrorOwner: null,
+  retiredVoiceModelErrorOwners: [],
   lastBrowserToolAt: null,
   modePin: null,
   fleet: null,
@@ -2080,11 +2084,21 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         voiceBinaryProgress: action.error?.backend === state.voiceBinaryProgress?.backend ? null : state.voiceBinaryProgress,
       }
     case "SET_VOICE_MODEL_ERROR":
+      if (action.error && action.owner && state.retiredVoiceModelErrorOwners.includes(action.owner)) {
+        return state
+      }
       return {
         ...state,
         voiceModelError: action.error,
         voiceModelErrorOwner: action.error ? (action.owner ?? null) : null,
       }
+    case "RETIRE_VOICE_MODEL_ERROR_OWNER": {
+      if (!action.owner || state.retiredVoiceModelErrorOwners.includes(action.owner)) return state
+      return {
+        ...state,
+        retiredVoiceModelErrorOwners: [...state.retiredVoiceModelErrorOwners, action.owner].slice(-64),
+      }
+    }
     case "SET_MODE_PIN":
       return { ...state, modePin: action.pin }
     case "SET_FLEET":

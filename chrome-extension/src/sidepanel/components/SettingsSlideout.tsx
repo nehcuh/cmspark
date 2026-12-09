@@ -229,9 +229,13 @@ export function SettingsSlideout() {
   const [enginePrivacyAck, setEnginePrivacyAck] = useState(false)
   const [enginePending, setEnginePending] = useState(false)
   const [engineSaveFailed, setEngineSaveFailed] = useState(false)
-  const [dismissedEngineErrorOwner, setDismissedEngineErrorOwner] = useState<string | null>(null)
   const engineSaveFailedRef = useRef(false)
   const engineLastErrorOwnerRef = useRef<string | null>(null)
+  const voicePrefsLastErrorOwnerRef = useRef<string | null>(null)
+  const externalLastErrorOwnerRef = useRef<string | null>(null)
+  const retireVoiceErrorOwner = useCallback((owner: string | null | undefined) => {
+    if (owner) dispatch({ type: "RETIRE_VOICE_MODEL_ERROR_OWNER", owner })
+  }, [dispatch])
   const engineSaveRef = useRef<{ id: string; engine: "browser" | "local" | "system" | "external"; resolve: (outcome: FooterLaneOutcome) => void } | null>(null)
   const committedEngine = state.voiceModel?.sttEngine
   const engineDraft = engineSelection ?? committedEngine ?? "browser"
@@ -454,14 +458,16 @@ export function SettingsSlideout() {
 
   const prevVoiceModelErrorRef = useRef<string | null>(null)
   useEffect(() => {
-    const prev = prevVoiceModelErrorRef.current
-    prevVoiceModelErrorRef.current = state.voiceModelError
-    if (dismissedEngineErrorOwner && state.voiceModelErrorOwner !== dismissedEngineErrorOwner) {
-      setDismissedEngineErrorOwner(null)
-    }
-    if (
+    const activeError =
       state.voiceModelError &&
-      state.voiceModelError !== prev &&
+      (!state.voiceModelErrorOwner || !state.retiredVoiceModelErrorOwners.includes(state.voiceModelErrorOwner))
+        ? state.voiceModelError
+        : null
+    const prev = prevVoiceModelErrorRef.current
+    prevVoiceModelErrorRef.current = activeError
+    if (
+      activeError &&
+      activeError !== prev &&
       !engineSaveFailedRef.current &&
       !engineSaveRef.current &&
       engineSelection === "browser" &&
@@ -470,17 +476,17 @@ export function SettingsSlideout() {
     ) {
       setEngineDraft(null)
     }
-  }, [state.voiceModelError, state.voiceModelErrorOwner, engineSelection, committedEngine, dismissedEngineErrorOwner])
+  }, [state.voiceModelError, state.voiceModelErrorOwner, state.retiredVoiceModelErrorOwners, engineSelection, committedEngine])
 
   useEffect(() => {
     const hasEdits = engineSelection !== null && engineSelection !== committedEngine
     if (!hasEdits && !enginePending && engineSaveFailedRef.current) {
       engineSaveFailedRef.current = false
       setEngineSaveFailed(false)
-      if (engineLastErrorOwnerRef.current) setDismissedEngineErrorOwner(engineLastErrorOwnerRef.current)
+      retireVoiceErrorOwner(engineLastErrorOwnerRef.current)
       engineLastErrorOwnerRef.current = null
     }
-  }, [engineSelection, committedEngine, enginePending])
+  }, [engineSelection, committedEngine, enginePending, retireVoiceErrorOwner])
 
   // Clear local pending-download once companion reports downloading/ready or progress.
   useEffect(() => {
@@ -607,8 +613,9 @@ export function SettingsSlideout() {
     setFooterBatch(null)
     engineSaveFailedRef.current = false
     engineLastErrorOwnerRef.current = null
+    voicePrefsLastErrorOwnerRef.current = null
+    externalLastErrorOwnerRef.current = null
     setEngineSaveFailed(false)
-    setDismissedEngineErrorOwner(null)
   }, [state.settingsOpen])
 
   useEffect(() => {
@@ -619,11 +626,12 @@ export function SettingsSlideout() {
       engineSaveRef.current = null
       setEnginePending(false)
       const detail = "连接已断开，听写引擎切换结果未知，请核对当前配置。"
+      const unknownOwner = `voice-engine-unknown:${pending.id}`
+      retireVoiceErrorOwner(pending.id)
       engineSaveFailedRef.current = true
-      engineLastErrorOwnerRef.current = pending.id
+      engineLastErrorOwnerRef.current = unknownOwner
       setEngineSaveFailed(true)
-      setDismissedEngineErrorOwner(null)
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: pending.id })
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
       pending.resolve({ status: "unknown", detail })
     }
     if (voicePrefsRef.current) {
@@ -631,7 +639,10 @@ export function SettingsSlideout() {
       voicePrefsRef.current = null
       setVoicePrefsPending(false)
       const detail = "连接已断开，本机听写设置保存结果未知，草稿已保留。"
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
+      const unknownOwner = `voice-prefs-unknown:${pending.id}`
+      retireVoiceErrorOwner(pending.id)
+      voicePrefsLastErrorOwnerRef.current = unknownOwner
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
       pending.resolve({ status: "unknown", detail })
     }
     if (externalSaveRef.current) {
@@ -639,10 +650,13 @@ export function SettingsSlideout() {
       externalSaveRef.current = null
       setExternalPending(false)
       const detail = "连接已断开，外部转写配置保存结果未知，草稿已保留。"
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
+      const unknownOwner = `voice-external-unknown:${pending.id}`
+      retireVoiceErrorOwner(pending.id)
+      externalLastErrorOwnerRef.current = unknownOwner
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
       pending.resolve({ status: "unknown", detail })
     }
-  }, [state.connectionState, dispatch])
+  }, [state.connectionState, dispatch, retireVoiceErrorOwner])
 
   useEffect(() => {
     if (state.settingsOpen && state.configHydratedFromCompanion) dispatch({ type: "BEGIN_SETTINGS_DRAFT" })
@@ -663,7 +677,6 @@ export function SettingsSlideout() {
           engineSaveFailedRef.current = true
           engineLastErrorOwnerRef.current = pendingEngine.id
           setEngineSaveFailed(true)
-          setDismissedEngineErrorOwner(null)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: pendingEngine.id })
           pendingEngine.resolve({ status: "failed", detail })
         } else if (engineSaveReceiptMatches(message, pendingEngine.engine)) {
@@ -672,7 +685,7 @@ export function SettingsSlideout() {
           engineSaveFailedRef.current = false
           engineLastErrorOwnerRef.current = null
           setEngineSaveFailed(false)
-          setDismissedEngineErrorOwner(null)
+          retireVoiceErrorOwner(pendingEngine.id)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
           pendingEngine.resolve({ status: "saved" })
         } else {
@@ -686,7 +699,8 @@ export function SettingsSlideout() {
           const detail = message.error || "本机听写设置没有保存。"
           voicePrefsRef.current = null
           setVoicePrefsPending(false)
-          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
+          voicePrefsLastErrorOwnerRef.current = prefs.id
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: prefs.id })
           prefs.resolve({ status: "failed", detail })
         } else if (voicePrefsSaveReceiptMatches(message, {
           prefs: prefs.prefs,
@@ -694,6 +708,8 @@ export function SettingsSlideout() {
         })) {
           voicePrefsRef.current = null
           setVoicePrefsPending(false)
+          voicePrefsLastErrorOwnerRef.current = null
+          retireVoiceErrorOwner(prefs.id)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
           setVoicePrefsDraft(current => {
             const next = { ...current }
@@ -718,6 +734,8 @@ export function SettingsSlideout() {
         }
         externalSaveRef.current = null
         setExternalPending(false)
+        externalLastErrorOwnerRef.current = null
+        retireVoiceErrorOwner(pending.id)
         dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
         setExternalStyleDraft(value => value === pending.style ? null : value)
         setExternalBaseDraft(value => value === pending.base ? null : value)
@@ -729,13 +747,14 @@ export function SettingsSlideout() {
         const detail = message.error || "外部转写配置没有保存，请重试。"
         externalSaveRef.current = null
         setExternalPending(false)
-        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
+        externalLastErrorOwnerRef.current = pending.id
+        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: pending.id })
         pending.resolve({ status: "failed", detail })
       }
     }
     chrome.runtime.onMessage.addListener(onMessage)
     return () => chrome.runtime.onMessage.removeListener(onMessage)
-  }, [dispatch])
+  }, [dispatch, retireVoiceErrorOwner])
 
   useEffect(() => {
     const queue = footerQueueRef.current
@@ -790,18 +809,18 @@ export function SettingsSlideout() {
     if (!enginePending) return
     return scheduleSaveWatchdog(() => {
       const pending = engineSaveRef.current
-      const owner = pending?.id ?? `voice-engine-timeout:${crypto.randomUUID()}`
       engineSaveRef.current = null
       setEnginePending(false)
       const detail = "听写引擎切换结果未知，请核对当前配置。"
+      if (pending?.id) retireVoiceErrorOwner(pending.id)
+      const unknownOwner = pending?.id ? `voice-engine-unknown:${pending.id}` : `voice-engine-timeout:${crypto.randomUUID()}`
       engineSaveFailedRef.current = true
-      engineLastErrorOwnerRef.current = owner
+      engineLastErrorOwnerRef.current = unknownOwner
       setEngineSaveFailed(true)
-      setDismissedEngineErrorOwner(null)
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner })
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
       pending?.resolve({ status: "unknown", detail })
     }, SETTINGS_SAVE_TIMEOUT_MS)
-  }, [enginePending, dispatch])
+  }, [enginePending, dispatch, retireVoiceErrorOwner])
 
   useEffect(() => {
     if (!voicePrefsPending) return
@@ -810,10 +829,13 @@ export function SettingsSlideout() {
       voicePrefsRef.current = null
       setVoicePrefsPending(false)
       const detail = "本机听写设置保存结果未知，草稿已保留。"
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
+      if (pending?.id) retireVoiceErrorOwner(pending.id)
+      const unknownOwner = pending?.id ? `voice-prefs-unknown:${pending.id}` : `voice-prefs-timeout:${crypto.randomUUID()}`
+      voicePrefsLastErrorOwnerRef.current = unknownOwner
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
       pending?.resolve({ status: "unknown", detail })
     }, SETTINGS_SAVE_TIMEOUT_MS)
-  }, [voicePrefsPending, dispatch])
+  }, [voicePrefsPending, dispatch, retireVoiceErrorOwner])
 
   useEffect(() => {
     if (!externalPending) return
@@ -822,10 +844,13 @@ export function SettingsSlideout() {
       externalSaveRef.current = null
       setExternalPending(false)
       const detail = "保存结果未知，草稿已保留。请核对当前配置后重试。"
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
+      if (pending?.id) retireVoiceErrorOwner(pending.id)
+      const unknownOwner = pending?.id ? `voice-external-unknown:${pending.id}` : `voice-external-timeout:${crypto.randomUUID()}`
+      externalLastErrorOwnerRef.current = unknownOwner
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
       pending?.resolve({ status: "unknown", detail })
     }, SETTINGS_SAVE_TIMEOUT_MS)
-  }, [externalPending, dispatch])
+  }, [externalPending, dispatch, retireVoiceErrorOwner])
 
   const immediateSave = state.immediateSave
   const immediateConfigRef = useRef(state.config)
@@ -893,7 +918,8 @@ export function SettingsSlideout() {
   const voicePrefsHasEdits = voiceEndpointDraft !== null || Object.keys(voicePrefsDraft).length > 0
   const engineHasEdits = engineSelection !== null && engineSelection !== committedEngine
   const visibleVoiceModelError =
-    state.voiceModelError && (!dismissedEngineErrorOwner || state.voiceModelErrorOwner !== dismissedEngineErrorOwner)
+    state.voiceModelError &&
+    (!state.voiceModelErrorOwner || !state.retiredVoiceModelErrorOwners.includes(state.voiceModelErrorOwner))
       ? state.voiceModelError
       : null
 
@@ -929,7 +955,8 @@ export function SettingsSlideout() {
       }
       setExternalPending(true)
       setExternalSaved(false)
-      setDismissedEngineErrorOwner(null)
+      retireVoiceErrorOwner(externalLastErrorOwnerRef.current)
+      externalLastErrorOwnerRef.current = null
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
       try {
         chrome.runtime.sendMessage({
@@ -946,7 +973,10 @@ export function SettingsSlideout() {
           if (parsed.ok === false && externalSaveRef.current?.id === id) {
             externalSaveRef.current = null
             setExternalPending(false)
-            dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error })
+            const sendOwner = `voice-external-send:${id}`
+            retireVoiceErrorOwner(id)
+            externalLastErrorOwnerRef.current = sendOwner
+            dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error, owner: sendOwner })
             resolve({ status: "failed", detail: parsed.error })
           }
         })
@@ -954,7 +984,10 @@ export function SettingsSlideout() {
         const detail = error instanceof Error ? error.message : String(error)
         externalSaveRef.current = null
         setExternalPending(false)
-        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
+        const sendOwner = `voice-external-send:${id}`
+        retireVoiceErrorOwner(id)
+        externalLastErrorOwnerRef.current = sendOwner
+        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: sendOwner })
         resolve({ status: "failed", detail })
       }
     })
@@ -1093,7 +1126,8 @@ export function SettingsSlideout() {
       const submitted = { id, prefs: { ...voicePrefsDraft }, endpoint: voiceEndpointDraft, resolve }
       voicePrefsRef.current = submitted
       setVoicePrefsPending(true)
-      setDismissedEngineErrorOwner(null)
+      retireVoiceErrorOwner(voicePrefsLastErrorOwnerRef.current)
+      voicePrefsLastErrorOwnerRef.current = null
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
       try {
         chrome.runtime.sendMessage({ type: "voice.model.set_prefs", source: "settings", id, ...submitted.prefs,
@@ -1102,7 +1136,10 @@ export function SettingsSlideout() {
           if (parsed.ok === false && voicePrefsRef.current?.id === id) {
             voicePrefsRef.current = null
             setVoicePrefsPending(false)
-            dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error })
+            const sendOwner = `voice-prefs-send:${id}`
+            retireVoiceErrorOwner(id)
+            voicePrefsLastErrorOwnerRef.current = sendOwner
+            dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error, owner: sendOwner })
             resolve({ status: "failed", detail: parsed.error })
           }
         })
@@ -1110,7 +1147,10 @@ export function SettingsSlideout() {
         const detail = error instanceof Error ? error.message : String(error)
         voicePrefsRef.current = null
         setVoicePrefsPending(false)
-        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
+        const sendOwner = `voice-prefs-send:${id}`
+        retireVoiceErrorOwner(id)
+        voicePrefsLastErrorOwnerRef.current = sendOwner
+        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: sendOwner })
         resolve({ status: "failed", detail })
       }
     })
@@ -1128,10 +1168,10 @@ export function SettingsSlideout() {
     if (connectionStateRef.current !== "connected") {
       const id = `voice-engine-save:${crypto.randomUUID()}`
       const detail = "Companion 未连接，听写引擎切换未提交。"
+      retireVoiceErrorOwner(engineLastErrorOwnerRef.current)
       engineSaveFailedRef.current = true
       engineLastErrorOwnerRef.current = id
       setEngineSaveFailed(true)
-      setDismissedEngineErrorOwner(null)
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: id })
       return Promise.resolve({ status: "failed", detail })
     }
@@ -1143,9 +1183,9 @@ export function SettingsSlideout() {
       engineSaveRef.current = { id, engine: engineSelection, resolve }
       setEnginePending(true)
       engineSaveFailedRef.current = false
+      retireVoiceErrorOwner(engineLastErrorOwnerRef.current)
       engineLastErrorOwnerRef.current = null
       setEngineSaveFailed(false)
-      setDismissedEngineErrorOwner(null)
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
       try {
         chrome.runtime.sendMessage({ type: "voice.model.set_engine", source: "settings", id, engine: engineSelection,
@@ -1154,11 +1194,12 @@ export function SettingsSlideout() {
           if (parsed.ok === false && engineSaveRef.current?.id === id) {
             engineSaveRef.current = null
             setEnginePending(false)
+            const sendOwner = `voice-engine-send:${id}`
+            retireVoiceErrorOwner(id)
             engineSaveFailedRef.current = true
-            engineLastErrorOwnerRef.current = id
+            engineLastErrorOwnerRef.current = sendOwner
             setEngineSaveFailed(true)
-            setDismissedEngineErrorOwner(null)
-            dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error, owner: id })
+            dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error, owner: sendOwner })
             resolve({ status: "failed", detail: parsed.error })
           }
         })
@@ -1166,11 +1207,12 @@ export function SettingsSlideout() {
         const detail = error instanceof Error ? error.message : String(error)
         engineSaveRef.current = null
         setEnginePending(false)
+        const sendOwner = `voice-engine-send:${id}`
+        retireVoiceErrorOwner(id)
         engineSaveFailedRef.current = true
-        engineLastErrorOwnerRef.current = id
+        engineLastErrorOwnerRef.current = sendOwner
         setEngineSaveFailed(true)
-        setDismissedEngineErrorOwner(null)
-        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: id })
+        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: sendOwner })
         resolve({ status: "failed", detail })
       }
     })
