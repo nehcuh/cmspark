@@ -1,0 +1,50 @@
+name: Mini quick chat macOS
+on:
+  pull_request:
+    paths:
+      - "companion/src/tray/**"
+      - "companion/src/mini/**"
+      - "companion/src/menu-bar-agent.ts"
+      - "companion/src/summoner*/**"
+      - "companion/src/summoner-web.ts"
+      - "companion/tests/summoner-shell-open.test.ts"
+      - "companion/tests/fixtures/mini-detach-driver.swift"
+      - ".github/workflows/mini-quick-chat-macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  detach:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Isolate build and desktop data
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/mini-detach.XXXXXXXX")
+          mkdir -p "$root"/{home,data,cache,config,tmp}
+          cat >> "$GITHUB_ENV" <<EOF
+          HOME=$root/home
+          CFFIXED_USER_HOME=$root/home
+          CMSPARK_DATA_DIR=$root/data
+          XDG_CONFIG_HOME=$root/config
+          XDG_CACHE_HOME=$root/cache
+          XDG_DATA_HOME=$root/data
+          npm_config_cache=$root/cache/npm
+          CLANG_MODULE_CACHE_PATH=$root/cache/clang
+          SWIFT_MODULECACHE_PATH=$root/cache/swift
+          TMPDIR=$root/tmp
+          EOF
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Install and exercise the Mini route on the hosted desktop
+        working-directory: companion
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+          CMSPARK_MINI_DETACH_DESKTOP: '1'
+        run: |
+          npm ci
+          node --import tsx --test --test-name-pattern="Mini long press keeps" tests/summoner-shell-open.test.ts

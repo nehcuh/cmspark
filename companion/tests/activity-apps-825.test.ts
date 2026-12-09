@@ -85,7 +85,15 @@ test('#825 Windows PowerShell Apps producer keeps 201/4096 identities, excludes 
     fs.writeFileSync(script, `param([string]$Root,[int]$Count)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
-Add-Type -TypeDefinition 'using System; public class ActivityWindows758 { public static IntPtr[] Windows(){return new IntPtr[0];} public static string Desktop(){return "Default";} }'
+[Console]::Error.WriteLine('D825_STAGE SCRIPT_ENTER')
+# These two inert leaves need no native calls or external C# compiler.
+class ActivityWindows758 {
+  static [IntPtr[]] Windows() { return [IntPtr[]]::new(0) }
+  static [string] Desktop() {
+    [Console]::Error.WriteLine('D825_STAGE BEFORE_APPS_JSON')
+    return 'Default'
+  }
+}
 $ownSession=825
 $Mode='Apps'
 ${functions}
@@ -107,10 +115,13 @@ foreach ($count in @($Count)) {
   $fixtureList825.Add([pscustomobject]@{Id=5002;SessionId=825;Path='';ProcessName='Unresolved'})
   $fixtureList825.Add([pscustomobject]@{Id=5003;SessionId=825;Path=$fixtureList825[0].Path;ProcessName=$fixtureList825[0].ProcessName})
   $script:fixtureRows=$fixtureList825.ToArray()
+  [Console]::Error.WriteLine('D825_STAGE ROWS_READY')
   try { $raw=Invoke-Apps825; $results += [ordered]@{count=$count;raw=[string]$raw;error=$null} }
   catch { $results += [ordered]@{count=$count;raw=$null;error=[string]$_.Exception.Message} }
 }
+[Console]::Error.WriteLine('D825_STAGE RESULT_READY')
 ConvertTo-Json -Depth 4 -Compress -InputObject @($results)
+[Console]::Error.WriteLine('D825_STAGE OUTPUT_RETURNED')
 `, { flag: 'wx' })
     const outputs: Array<{ count: number; raw: string | null; error: string | null }> = []
     const elapsed: number[] = []
