@@ -4,6 +4,10 @@ import Foundation
 @main
 enum MiniNativeTest {
   static func main() {
+    func phase(_ name: String) {
+      FileHandle.standardOutput.write(Data("MINI_DRIVER \(name)\n".utf8))
+    }
+    phase("launch")
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     app.finishLaunching()
@@ -17,8 +21,10 @@ enum MiniNativeTest {
     let panel = app.windows.first { $0.title == "CMspark Mini" } as! NSPanel
     let button = panel.contentView as! NSButton
     if CommandLine.arguments.contains("--restored-position") {
+      phase("restore-visible")
       precondition(panel.isVisible)
       delegate.shutdown()
+      phase("shutdown-complete")
       return
     }
     precondition(panel.isVisible && panel.level == .floating && panel.collectionBehavior.contains(.canJoinAllSpaces))
@@ -41,18 +47,22 @@ enum MiniNativeTest {
         windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
         isARepeat: false, keyCode: 53)!)
     }
+    phase("click-escape")
     keyEscape(clickOrb())
+    phase("long-press")
     app.sendEvent(event(.leftMouseDown, 23, 23))
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.55))
     precondition(fan() == nil)
     app.sendEvent(event(.leftMouseUp, 23, 23))
     precondition(fan() == nil)
+    phase("drag")
     let before = panel.frame.origin
     app.sendEvent(event(.leftMouseDown, 22, 22))
     app.sendEvent(event(.leftMouseDragged, -24, 42))
     app.sendEvent(event(.leftMouseUp, 22, 22))
     let after = panel.frame.origin
     precondition(after != before && fan() == nil)
+    phase("show-saved-position")
     visible(false); precondition(!panel.isVisible)
     visible(true); precondition(hypot(after.x-panel.frame.minX, after.y-panel.frame.minY) < 2)
     let sx: CGFloat = panel.frame.midX < panel.screen!.visibleFrame.midX ? 1 : -1
@@ -64,13 +74,18 @@ enum MiniNativeTest {
           windowNumber:window.windowNumber, context:nil, eventNumber:0, clickCount:1, pressure:1)!)
       }
     }
-    for (x,y,capture) in [(244,203,true),(113,7,false),(72,125,false),(58,164,false),(44,203,false),(244,164,true),(244,125,true),(244,86,true),(244,47,true)] {
+    for (x,y,capture,stage) in [(244,203,true,"fan-todo"),(113,7,false,"fan-chat"),
+      (72,125,false,"fan-search"),(58,164,false,"fan-translate"),(44,203,false,"fan-meeting"),
+      (244,164,true,"fan-ask"),(244,125,true,"fan-translate-image"),(244,86,true,"fan-ocr"),
+      (244,47,true,"fan-capture")] {
+      phase(stage)
       let open = clickOrb()
       if capture { click(open,108,64); precondition(open.isVisible) }
       click(open,CGFloat(x),CGFloat(y))
       precondition(!open.isVisible && panel.isVisible != capture)
       visible(true)
     }
+    phase("fan-center")
     let returned = clickOrb()
     click(returned,0,0)
     precondition(!returned.isVisible && panel.isVisible)
@@ -106,8 +121,10 @@ enum MiniNativeTest {
       }
     let timeout = Timer(timeInterval: 5, repeats: false) { _ in fatalError("Mini menu tracking timed out") }
     RunLoop.main.add(timeout, forMode: .common)
+    phase("menu-select")
     button.rightMouseDown(with: event(.rightMouseDown, 22, 22))
     action = nil
+    phase("menu-cancel")
     button.rightMouseDown(with: event(.rightMouseDown, 22, 22))
     precondition(visits == 2 && panel.isVisible)
     delayed = true
@@ -119,9 +136,12 @@ enum MiniNativeTest {
       precondition(!panel.isVisible && !open.isVisible)
       return picker
     }
+    phase("picker-cancel")
     keyEscape(openPicker())
     precondition(panel.isVisible)
+    phase("picker-select")
     let picker = openPicker()
+    phase("picker-drag")
     let v = picker.contentView!
     for (type,p) in [(NSEvent.EventType.leftMouseDown, NSPoint(x: 32,y: 32)),(.leftMouseDragged,NSPoint(x: 83,y: 67)),(.leftMouseUp,NSPoint(x: 83,y: 67))] {
       let e = NSEvent.mouseEvent(with:type,location:p,modifierFlags:[],timestamp:0,windowNumber:picker.windowNumber,
@@ -130,10 +150,12 @@ enum MiniNativeTest {
     }
     precondition(!picker.isVisible && !panel.isVisible)
     visible(true)
+    phase("shutdown")
     NotificationCenter.default.removeObserver(tracking)
     timeout.invalidate()
     delegate.shutdown()
     precondition(!panel.isVisible)
+    phase("shutdown-complete")
     print("PASS macOS Mini click, drag/restore, long press, native menu actions, cancel and quit")
   }
 }

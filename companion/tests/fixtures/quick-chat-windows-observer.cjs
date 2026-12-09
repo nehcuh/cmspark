@@ -1,6 +1,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const childProcess = require('node:child_process')
+const { observeQuickChatChildren } = require('./quick-chat-windows-children.cjs')
 
 const root = path.resolve(process.env.CMSPARK_917_ROOT || '')
 const profile = path.resolve(process.env.CMSPARK_917_PROFILE || '')
@@ -29,6 +30,25 @@ function delayFirstAppDocument(appUrl) {
   }
 }
 const browserExecutable = value => /^(?:chrome|msedge)\.exe$/i.test(path.basename(String(value)))
+if (!fallback) {
+  const pending = []
+  let scheduled = false
+  function flush() {
+    scheduled = false
+    if (!pending.length) return
+    try { fs.appendFileSync(path.join(root, 'app-children.jsonl'), pending.splice(0).join('\n') + '\n') }
+    catch { console.error('QUICK_CHAT_CHILD_TRACE_WRITE_FAILED') }
+  }
+  const stop = observeQuickChatChildren({
+    profile, isBrowser: browserExecutable,
+    helperExe: path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    helperScript: path.resolve('dist/host-scripts-win/quick-chat-foreground.ps1'),
+  }, row => {
+    pending.push(JSON.stringify(row))
+    if (!scheduled) { scheduled = true; setImmediate(flush) }
+  })
+  process.once('exit', () => { stop(); flush() })
+}
 const browserCandidate = value => {
   if (process.platform !== 'win32') return false
   const normalized = path.win32.normalize(String(value)).toLowerCase()
