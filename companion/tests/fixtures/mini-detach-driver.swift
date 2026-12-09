@@ -150,6 +150,23 @@ struct MiniDetachDriver {
     if pastePassed {
       try await pasteAtCaret(1, contents: "临时\n插入", expected: temporaryDraft, phase: "temporary")
     }
+    let draftBeforeReinvoke = try await js("text.value")
+    try key(46, .maskCommand)
+    try await until("temporary minimize failed") { window.isMiniaturized }
+    mouse(.leftMouseDown)
+    try await Task.sleep(nanoseconds: 550_000_000)
+    mouse(.leftMouseUp)
+    try await until("temporary re-invoke did not restore the conversation") {
+      guard window.isKeyWindow && !window.isMiniaturized else { return false }
+      return try await js("document.readyState==='complete' && document.activeElement===text && log.textContent.includes('Fictional history')") == "true"
+    }
+    guard try await js("text.value") == draftBeforeReinvoke else {
+      throw Refusal(description: "temporary re-invoke reloaded the unsent draft")
+    }
+    guard try await js("log.textContent.includes('Fictional stream') && document.getElementById('status').textContent==='已排队'") == "true" else {
+      throw Refusal(description: "temporary re-invoke reloaded the stream or queue")
+    }
+    jsonLine(["phase": "temporary re-invoke preserved draft, stream and queue"])
     let detachedAction = window.titlebarAccessoryViewControllers.compactMap { $0.view as? NSButton }
       .first { $0.title == "分离为独立窗口" }
     guard let button = detachedAction, !button.keyEquivalent.isEmpty else { throw Refusal(description: "detach action unavailable") }
@@ -206,6 +223,23 @@ struct MiniDetachDriver {
     try await until("closing chat demoted pairing") { !window.isVisible && remaining.isKeyWindow && app.activationPolicy() == .regular }
     remaining.performClose(nil)
     try await until("last window did not release Dock presence") { !remaining.isVisible && app.activationPolicy() == .accessory }
-    jsonLine(["phase": "both pairing and chat close orders passed"])
+    jsonLine(["phase": "both pairing and detached chat close orders passed"])
+
+    mouse(.leftMouseDown)
+    try await Task.sleep(nanoseconds: 550_000_000)
+    mouse(.leftMouseUp)
+    guard let original = named("CMspark快速对话") else { throw Refusal(description: "original chat did not reopen") }
+    try await until("original chat did not take focus") { original.isKeyWindow }
+    let originalSibling = try await showPairing()
+    guard let close = original.standardWindowButton(.closeButton) else { throw Refusal(description: "original red close unavailable") }
+    close.performClick(nil)
+    try await until("original red close failed or closed its sibling") {
+      !original.isVisible && originalSibling.isKeyWindow && app.activationPolicy() == .regular
+    }
+    originalSibling.performClose(nil)
+    try await until("original sibling close did not restore the tray") {
+      !originalSibling.isVisible && app.activationPolicy() == .accessory
+    }
+    jsonLine(["phase": "original red close preserved sibling and tray"])
   }
 }

@@ -375,7 +375,7 @@ test("P3 does not grow Swift SummonerOverlay", () => {
   assert.match(menu, /openLoopbackPage/)
 })
 
-test("Mini long press keeps the conversation and native editing through detachment on macOS", {
+test("Mini long press keeps the conversation and native editing through reinvocation and detachment on macOS", {
   skip: process.platform !== "darwin" || process.env.CMSPARK_MINI_DETACH_DESKTOP !== "1",
   timeout: 120_000,
 }, async () => {
@@ -450,7 +450,7 @@ test("Mini long press keeps the conversation and native editing through detachme
     }
     const { stdout } = await task
     assert.match(stdout, /"phase":"complete"/)
-    assert.equal(miniOpens, 2)
+    assert.equal(miniOpens, 4)
     assert.deepEqual(creates, [])
     assert.deepEqual(sends, [["chat.create", thread.id, "queue", true], ["chat.create", thread.id, "继续", false]])
   } finally {
