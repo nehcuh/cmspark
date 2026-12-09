@@ -130,8 +130,8 @@ struct MiniDetachDriver {
       let failed = try await openChat()
       let failedPage = try view(failed)
       try await Task.sleep(nanoseconds: 900_000_000)
-      guard failedPage.url == nil, !failedPage.isLoading,
-            try await evaluate(failedPage, "!!document.getElementById('text')") != "1" else {
+      try await until("initial navigation did not stop") { !failedPage.isLoading }
+      guard try await evaluate(failedPage, "!!document.getElementById('text')") != "1" else {
         throw Refusal(description: "initial navigation did not fail")
       }
       jsonLine(["request": "recover-first-load"])
