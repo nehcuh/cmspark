@@ -473,14 +473,22 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const children = path.join(root, 'app-children.jsonl')
     const phaseSummary = Object.fromEntries(phases)
     console.log('QUICK_CHAT_PHASES_917', JSON.stringify(phaseSummary))
+    let childEvents: any[] = []
     try {
-      const childEvents = fs.existsSync(children) ? fs.readFileSync(children, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+      childEvents = fs.existsSync(children) ? fs.readFileSync(children, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
       console.log('QUICK_CHAT_CHILDREN_917', JSON.stringify(childEvents))
       if (process.env.RUNNER_TEMP) {
         const output = path.join(process.env.RUNNER_TEMP, `cmspark-quick-chat-917-${process.pid}-startup-${gesture}.jsonl`)
         fs.writeFileSync(output, JSON.stringify({ kind: 'app-startup', phases: phaseSummary, children: childEvents }) + '\n')
       }
     } catch { console.error('QUICK_CHAT_STARTUP_TRACE_UNAVAILABLE') }
+    if (!waitForAppBrowserExit) {
+      const spawnedAppPids = childEvents.filter(event => event.role === 'app' && event.event === 'spawn').map(event => event.pid)
+      if (spawnedAppPids.length) {
+        for (const pid of spawnedAppPids) { try { process.kill(pid) } catch { /* the app browser already exited */ } }
+        waitForAppBrowserExit = appBrowserExitWaiter(spawnedAppPids)
+      }
+    }
     await waitForAppBrowserExit?.()
     let policyCleanupError: unknown
     try {
