@@ -72,7 +72,13 @@ struct MiniDetachDriver {
     let window = named("CMspark快速对话")!
     guard let web = window.contentView as? WKWebView else { throw Refusal(description: "unexpected host") }
     func js(_ expression: String) async throws -> String {
-      let value = try await web.evaluateJavaScript("String(" + expression + ")")
+      let value = try await web.evaluateJavaScript("""
+        (() => {
+          const text = document.getElementById('text'), log = document.getElementById('log');
+          const stopGo = document.getElementById('stopGo');
+          return String(\(expression));
+        })()
+        """)
       return value as? String ?? ""
     }
     func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) throws {
@@ -90,7 +96,7 @@ struct MiniDetachDriver {
       _ = try await js("(text.focus(), text.value=\(literal), text.dispatchEvent(new Event('input',{bubbles:true})))")
     }
     try await until("fictional thread not selected") {
-      try await js("document.activeElement === text && log.textContent.includes('Fictional history')") == "true"
+      try await js("!!text && document.activeElement === text && log.textContent.includes('Fictional history')") == "true"
     }
     try await seed("queue")
     try key(36, .maskShift)
