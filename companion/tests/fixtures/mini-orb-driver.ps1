@@ -65,10 +65,29 @@ $child.StandardInput.AutoFlush=$true
 $hwnd=[IntPtr]::Zero
 $stage='startup'
 function Check([bool]$ok,[string]$message){if(-not $ok){throw $message}}
+function Get-StartupSnapshot {
+    try {
+        $child.Refresh()
+        if($child.HasExited){return "host=exited exit=$($child.ExitCode)"}
+        # Sample only the owned Windows PowerShell child, after the failed read.
+        # The WPF graphics DLL can load before ContentRendered or emission of ready.
+        foreach($module in $child.Modules){
+            if($module.ModuleName -ieq 'wpfgfx_v0400.dll'){return 'host=running wpfgfx=loaded'}
+        }
+        return 'host=running wpfgfx=not-listed'
+    } catch {return 'host=unknown'}
+}
 function Expect([string]$expected){
     $read=$child.StandardOutput.ReadLineAsync()
-    Check ($read.Wait(7000)) "no receipt at $stage"
-    Check ($read.Result -ceq $expected) "unexpected receipt at $stage"
+    $inTime=$read.Wait(7000)
+    if($inTime -and $read.Result -ceq $expected){return}
+    $reason=if($inTime){'unexpected receipt'}else{'no receipt'}
+    $detail=''
+    if($expected -ceq 'ready'){
+        $kind=if(-not $inTime){'deadline'}elseif($null -eq $read.Result){'eof'}else{'other-line'}
+        $detail=" (read=$kind $(Get-StartupSnapshot))"
+    }
+    throw "$reason at $stage$detail"
 }
 function Poll([scriptblock]$probe){
     $stop=[Diagnostics.Stopwatch]::StartNew()

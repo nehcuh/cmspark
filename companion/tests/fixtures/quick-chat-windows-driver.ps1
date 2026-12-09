@@ -132,6 +132,8 @@ $script:lastAfterClickIdentity = ''
 $script:lastMenuJson = ''
 $script:lastIconProbeKey = ''
 $script:lastBrowserProbeKey = ''
+$script:watchSamples = [Collections.Generic.List[object]]::new()
+$script:watchIncomplete = $false
 
 function Record-Event([string]$Kind, [hashtable]$Fields = @{}) {
   $entry = [ordered]@{ kind = $Kind; at = [DateTime]::UtcNow.ToString('o'); pid = $script:nativePid; hwnd = $script:nativeWindow.ToInt64() }
@@ -547,6 +549,12 @@ function Open-Tray {
   Capture-Desktop $OutputFile
   Record-Event 'immediate' @{ file = [IO.Path]::GetFileName($OutputFile); candidates = (Menu-Census) }
 }
+function Browser-Edits($Window) {
+  return $Window.FindAll(
+    [Windows.Automation.TreeScope]::Descendants,
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+  )
+}
 function Select-LoopbackAddress($Edits, [string]$ExpectedAddress) {
   $expectedUri = if ($ExpectedAddress) { [Uri]$ExpectedAddress } else { $null }
   $displayAddress = if ($expectedUri -and $expectedUri.Scheme -eq 'http' -and $expectedUri.Host -eq '127.0.0.1' -and $expectedUri.AbsolutePath -eq '/' -and -not $expectedUri.Query) {
@@ -574,6 +582,51 @@ function Assert-ForegroundDeadline([UInt64]$SampleTick) {
   }
 }
 
+function Quick-WindowCandidates($Windows, $Expected, $Excluded, [long]$RequiredHwnd, [bool]$Watch) {
+  $eligible = @($Windows | Where-Object {
+    $_.ClassName -ceq 'Chrome_WidgetWin_1' -and $_.Visible -and $_.TextRead -and
+    (-not $RequiredHwnd -or $_.Handle.ToInt64() -eq $RequiredHwnd) -and
+    (-not $Expected -or $Expected.ContainsKey([int]$_.ProcessId)) -and
+    (-not $Excluded.ContainsKey([int]$_.ProcessId))
+  })
+  return [pscustomobject]@{
+    final = @($eligible | Where-Object { $_.Text -ceq 'CMspark 快速对话' -or $_.Text.StartsWith('CMspark 快速对话 -') })
+    startup = @(if ($Watch -and $Expected) { $eligible | Where-Object { $_.Text -ceq '127.0.0.1_/' } })
+  }
+}
+
+function Watch-Identity($Rows) {
+  # Multiple matches cannot identify one window. Keep only the count in that case.
+  return [ordered]@{
+    count = $Rows.Count
+    hwnd = if ($Rows.Count -eq 1) { $Rows[0].Handle.ToInt64() } else { 0 }
+    pid = if ($Rows.Count -eq 1) { [int]$Rows[0].ProcessId } else { 0 }
+  }
+}
+
+function Test-WatchCandidates {
+  function Row([int]$Handle, [int]$Owner, [string]$Title, [bool]$Visible = $true) {
+    [pscustomobject]@{ Handle = [IntPtr]$Handle; ProcessId = $Owner; Text = $Title; TextRead = $true; Visible = $Visible; ClassName = 'Chrome_WidgetWin_1' }
+  }
+  $windows = @((Row 100 7 '127.0.0.1_/'), (Row 101 8 'CMspark 快速对话'), (Row 102 7 'CMspark 快速对话' $false), (Row 103 7 '127.0.0.1_/wrong'))
+  $owned = @{ 7 = $true }
+  $before = Quick-WindowCandidates $windows $owned @{} 0 $true
+  $startup = Watch-Identity $before.startup
+  if ($before.final.Count -ne 0 -or $startup.count -ne 1 -or $startup.hwnd -ne 100 -or $startup.pid -ne 7) {
+    throw 'An owned startup caption must be observable without satisfying the final-title gate.'
+  }
+  $windows[0].Text = 'CMspark 快速对话'
+  $after = Quick-WindowCandidates $windows $owned @{} 100 $true
+  $final = Watch-Identity $after.final
+  if ($after.startup.Count -ne 0 -or $final.count -ne 1 -or $final.hwnd -ne 100 -or $final.pid -ne 7) {
+    throw 'The final caption must still identify the same owned window.'
+  }
+  $ambiguous = Watch-Identity @($windows[0], $windows[1])
+  if ($ambiguous.count -ne 2 -or $ambiguous.hwnd -ne 0 -or $ambiguous.pid -ne 0) {
+    throw 'Multiple candidates must not manufacture a unique identity.'
+  }
+}
+
 function Quick-Window {
   Assert-ForegroundDeadline ([QuickChat917Native]::GetTickCount64())
   $expected = if ($OwnerPid -gt 0) { @{ $OwnerPid = $true } } elseif ($Profile) { @{} } else { $null }
@@ -598,13 +651,33 @@ function Quick-Window {
     }
   }
   $nativeWindows = @([QuickChat917Native]::WindowCensus($null))
-  $matches = @($nativeWindows | Where-Object {
-    $_.ClassName -ceq 'Chrome_WidgetWin_1' -and $_.Visible -and $_.TextRead -and
-    (-not $ExpectedHwnd -or $_.Handle.ToInt64() -eq $ExpectedHwnd) -and
-    ($_.Text -ceq 'CMspark 快速对话' -or $_.Text.StartsWith('CMspark 快速对话 -')) -and
-    (-not $expected -or $expected.ContainsKey([int]$_.ProcessId)) -and
-    (-not $excluded.ContainsKey([int]$_.ProcessId))
-  })
+  $watch = $Action -eq 'watch'
+  $candidates = Quick-WindowCandidates $nativeWindows $expected $excluded $ExpectedHwnd $watch
+  $matches = $candidates.final
+  if ($matches.Count -eq 1) {
+    $native = $matches[0]
+    $window = [Windows.Automation.AutomationElement]::FromHandle($native.Handle)
+    $script:quickWindow = $window
+  }
+  if ($matches.Count -eq 1 -or $watch) {
+    $script:foreground = [QuickChat917Native]::GetForegroundWindow()
+    if ($watch) {
+      try { $foregroundPid = [QuickChat917Native]::OwnerPid($script:foreground) }
+      catch { $foregroundPid = 0; $script:watchIncomplete = $true }
+    }
+    $foregroundSampleTick = [QuickChat917Native]::GetTickCount64()
+    if ($watch) {
+      try {
+        if ($script:watchSamples.Count -lt 128) {
+          $script:watchSamples.Add([ordered]@{
+            sampleTick = $foregroundSampleTick; deadlineTick = $ForegroundDeadlineTick
+            foregroundHwnd = $script:foreground.ToInt64(); foregroundPid = $foregroundPid
+            startup = Watch-Identity $candidates.startup; final = Watch-Identity $matches
+          })
+        } else { $script:watchIncomplete = $true }
+      } catch { $script:watchIncomplete = $true }
+    }
+  }
   if ($matches.Count -gt 1) { throw 'More than one owned quick-chat window is visible.' }
   if ($matches.Count -ne 1) {
     $expectedPids = if ($expected) { @($expected.Keys) } else { @() }
@@ -624,19 +697,11 @@ function Quick-Window {
     }
     return $null
   }
-  $native = $matches[0]
-  $window = [Windows.Automation.AutomationElement]::FromHandle($native.Handle)
-  $script:quickWindow = $window
-  $script:foreground = [QuickChat917Native]::GetForegroundWindow()
-  $foregroundSampleTick = [QuickChat917Native]::GetTickCount64()
   Assert-ForegroundDeadline $foregroundSampleTick
   $bounds = $native.Bounds
   $address = @()
   if (-not $Profile) {
-    $edits = $window.FindAll(
-      [Windows.Automation.TreeScope]::Descendants,
-      [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
-    )
+    $edits = @(Browser-Edits $window)
     $selectedAddress = Select-LoopbackAddress $edits $ExpectedAddress
     $address = @($selectedAddress.accepted)
     if ($address.Count -ne 1) {
@@ -690,6 +755,28 @@ function All-Quick-Tabs {
     [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
   ))
 }
+function Tab-Identity($Tab) {
+  $id = $Tab.GetRuntimeId()
+  if (-not $id -or $id.Count -eq 0) { throw 'The browser tab has no UIA runtime identity.' }
+  return ($id -join ',')
+}
+function Cleanup-TabPair($Tabs, [string]$TargetId) {
+  $target = $witness = $null
+  foreach ($tab in $Tabs) {
+    switch -CaseSensitive ($tab.Current.Name) {
+      'CMspark 快速对话' {
+        if ($target -or (Tab-Identity $tab) -cne $TargetId) { throw 'The original quick-chat tab is ambiguous or was replaced.' }
+        $target = $tab
+      }
+      'about:blank' {
+        if ($witness) { throw 'The blank witness tab is ambiguous.' }
+        $witness = $tab
+      }
+    }
+  }
+  if ($target -and $witness) { return [pscustomobject]@{ target = $target; witness = $witness } }
+  return $false
+}
 function Record-Quick-Tabs {
   Record-Event 'browser-tab-candidates' @{ tabs = @(All-Quick-Tabs | ForEach-Object {
     [pscustomobject]@{ name = $_.Current.Name; offscreen = $_.Current.IsOffscreen; bounds = $_.Current.BoundingRectangle.ToString() }
@@ -703,42 +790,69 @@ function Select-Quick-Tab($Tab) {
     throw 'The system browser did not reach the foreground for tab cleanup.'
   }
 }
-function Send-BrowserKeys([string]$Keys) {
+function Send-BrowserKeyInput([string]$Keys) { [Windows.Forms.SendKeys]::SendWait($Keys) }
+function Send-BrowserKeys([string]$Keys, [scriptblock]$AllowClose) {
+  if ($Keys -ceq '^w' -and (-not $AllowClose -or -not (& $AllowClose))) {
+    throw 'Refusing to close a changed or expired browser tab.'
+  }
   if ([QuickChat917Native]::GetForegroundWindow() -ne [IntPtr]$script:quickWindow.Current.NativeWindowHandle) {
     throw 'Refusing to send browser cleanup keys to another foreground window.'
   }
-  Record-Event 'browser-keys' @{ keys = $Keys }
-  [Windows.Forms.SendKeys]::SendWait($Keys)
+  Send-BrowserKeyInput $Keys
+  Record-Event 'browser-keys' @{ keySequence = $Keys }
+}
+function Cleanup-Selection($Tab) {
+  $handle = [IntPtr]$script:quickWindowHwnd
+  if ([QuickChat917Native]::GetForegroundWindow() -ne $handle) { return 'other-foreground' }
+  if ([QuickChat917Native]::OwnerPid($handle) -ne $script:quickWindowPid) { return 'other-owner' }
+  $address = Select-LoopbackAddress @(Browser-Edits $script:quickWindow) $ExpectedAddress
+  if ($address.accepted.Count -ne 1) { return 'address-unconfirmed' }
+  if ($Tab.Current.Name -cne 'CMspark 快速对话') { return 'tab-name-changed' }
+  $selection = $Tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+  if (-not $selection.Current.IsSelected) { return 'tab-unselected' }
+  return 'ready'
 }
 function Close-Quick-Tab {
-  $null = Poll { Quick-Window } 'the quick-chat browser tab to close'
+  $originalWindow = Poll { Quick-Window } 'the quick-chat browser tab to close'
+  $script:quickWindowPid = $originalWindow.pid
+  $script:quickWindowHwnd = $originalWindow.hwnd
   Add-Type -AssemblyName System.Windows.Forms
   Record-Quick-Tabs
   $target = @(Quick-Tab 'CMspark 快速对话')
   if ($target.Count -ne 1) { throw 'The exact quick-chat tab could not be identified.' }
+  $targetId = Tab-Identity $target[0]
   Select-Quick-Tab $target[0]
-  $initialCount = (All-Quick-Tabs).Count
+  $initialCount = @(All-Quick-Tabs).Count
   Send-BrowserKeys '^t'
-  $null = Poll { if ((All-Quick-Tabs).Count -eq $initialCount + 1) { return $true } return $false } 'a witness tab'
+  $null = Poll { if (@(All-Quick-Tabs).Count -eq $initialCount + 1) { return $true } return $false } 'a witness tab'
   Send-BrowserKeys '^l'
   Send-BrowserKeys 'about:blank'
   Send-BrowserKeys '{ENTER}'
-  $witness = Poll {
-    $tabs = @(Quick-Tab 'about:blank')
-    if ($tabs.Count -eq 1) { return $tabs[0] }
-    return $false
-  } 'the blank witness tab'
-  $script:quickWindowPid = $script:quickWindow.Current.ProcessId
-  $script:quickWindowHwnd = $script:quickWindow.Current.NativeWindowHandle
-  Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $witness.Current.Name }
-  Record-Quick-Tabs
-  $target = @(Quick-Tab 'CMspark 快速对话')
-  if ($target.Count -ne 1) { throw 'The quick-chat tab changed before cleanup.' }
-  Select-Quick-Tab $target[0]
-  Send-BrowserKeys '^w'
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $pair = Poll { Cleanup-TabPair @(All-Quick-Tabs) $targetId } 'the original tab and blank witness in one enumeration' $clock
+  $witnessId = Tab-Identity $pair.witness
+  Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $pair.witness.Current.Name }
+  Select-Quick-Tab $pair.target
+  # Edge adds the tab count to the top-level caption. The bound tab and omnibox
+  # identify the selected page inside the already measured window.
+  $firstObserved = @{}
+  $selectedTarget = {
+    $state = Cleanup-Selection $pair.target
+    if (-not $firstObserved.ContainsKey($state)) { $firstObserved[$state] = [QuickChat917Native]::GetTickCount64() }
+    return $state -ceq 'ready'
+  }
+  try {
+    $null = Poll $selectedTarget 'the selected original tab at its exact address before closing' $clock
+    Send-BrowserKeys '^w' { (& $selectedTarget) -and $clock.ElapsedMilliseconds -lt 15000 }
+  } finally {
+    try { Record-Event 'browser-close-selection' @{ firstObserved = $firstObserved; pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd } }
+    catch { [Console]::Error.WriteLine('BROWSER_CLOSE_SELECTION_TRACE_FAILED') }
+  }
   $null = Poll {
-    if ((@(Quick-Tab 'CMspark 快速对话')).Count -eq 0 -and (@(Quick-Tab 'about:blank')).Count -eq 1) { return $true }
-    return $false
+    $tabs = @(All-Quick-Tabs)
+    $witness = @($tabs | Where-Object { $_.Current.Name -ceq 'about:blank' })
+    return $tabs.Count -eq $initialCount -and $witness.Count -eq 1 -and (Tab-Identity $witness[0]) -ceq $witnessId -and
+      -not @($tabs | Where-Object { (Tab-Identity $_) -ceq $targetId -or $_.Current.Name -ceq 'CMspark 快速对话' }).Count
   } 'the target tab to close while preserving the witness'
   if (-not [QuickChat917Native]::IsWindow($script:quickWindowHwnd) -or -not [QuickChat917Native]::IsWindowVisible($script:quickWindowHwnd)) {
     throw 'The witness browser window did not remain visible.'
@@ -878,6 +992,8 @@ try {
     $wrong = Select-LoopbackAddress @($wrongPath, $body) 'http://127.0.0.1:23403/'
     if (@($wrong.accepted).Count -ne 0) { throw 'A body edit spoofed the expected navigation.' }
     Write-SelftestPhase 'control-address'
+    Test-WatchCandidates
+    Write-SelftestPhase 'control-watch-candidates'
     $ForegroundDeadlineTick = 10000
     Assert-ForegroundDeadline 10000
     $foregroundLateError = ''
@@ -905,11 +1021,16 @@ try {
     })
     ConvertTo-Json -InputObject $rows -Depth 4 -Compress
   } elseif ($Action -eq 'watch') {
-    $result = Poll {
-      $candidate = Quick-Window
-      if ($candidate -and $candidate.foreground) { return $candidate }
-      return $false
-    } 'a timely owned foreground window'
+    try {
+      $result = Poll {
+        $candidate = Quick-Window
+        if ($candidate -and $candidate.foreground) { return $candidate }
+        return $false
+      } 'a timely owned foreground window'
+    } finally {
+      try { Record-Event 'foreground-samples' @{ samples = $script:watchSamples.ToArray(); incomplete = $script:watchIncomplete } }
+      catch { <# The evidence sink cannot override the watch result. #> }
+    }
     $result | ConvertTo-Json -Compress
   } elseif ($Action -eq 'measure') {
     $result = Poll { Quick-Window } 'an owned quick-chat browser window'
