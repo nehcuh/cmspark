@@ -170,6 +170,13 @@ function inverse(text: string, kind: 'scope' | 'gui' | 'apps') {
     replace("import { buildOwnedApps825 } from './helpers/activity-native-fixture-758'", "import { buildOwnedWpf758, runOwnedCompiler758 } from './helpers/activity-native-fixture-758'")
     replace('  try {\n    const binary = await buildOwnedApps825(directory, owned.signal)',
       "  const from = path.resolve('tests/fixtures/activity-windows-758.cs'), to = path.resolve('tests/fixtures/activity-apps-windows-825.cs')\n  try {\n    const binary = await buildOwnedWpf758(directory, owned.signal, (file, args, options) => runOwnedCompiler758(file, args.map(arg => arg === from ? to : arg), options))")
+    // Restore the former inert C# type and remove the synthetic producer's stderr checkpoints.
+    replace("[Console]::Error.WriteLine('D825_STAGE SCRIPT_ENTER')\n# These two inert leaves need no native calls or external C# compiler.\nclass ActivityWindows758 {\n  static [IntPtr[]] Windows() { return [IntPtr[]]::new(0) }\n  static [string] Desktop() {\n    [Console]::Error.WriteLine('D825_STAGE BEFORE_APPS_JSON')\n    return 'Default'\n  }\n}",
+      "Add-Type -TypeDefinition 'using System; public class ActivityWindows758 { public static IntPtr[] Windows(){return new IntPtr[0];} public static string Desktop(){return \"Default\";} }'")
+    replace("  $script:fixtureRows=$fixtureList825.ToArray()\n  [Console]::Error.WriteLine('D825_STAGE ROWS_READY')",
+      "  $script:fixtureRows=$fixtureList825.ToArray()")
+    replace("[Console]::Error.WriteLine('D825_STAGE RESULT_READY')\nConvertTo-Json -Depth 4 -Compress -InputObject @($results)\n[Console]::Error.WriteLine('D825_STAGE OUTPUT_RETURNED')",
+      "ConvertTo-Json -Depth 4 -Compress -InputObject @($results)")
     // Restore the fixture-only builder/projection change before the original d94 seal.
     replace("    if ($count -eq 7 -and $index -lt 6) { $name=@('Suite','Suite','suite','SuiteX',('Suite'+[char]0+'X'),('Suite'+[char]0x4e2d))[$index] }\n", "")
     replace("    assert.deepEqual(outputs.map((row: { count: number }) => row.count), [201, 4096, 4097, 7])\n", "")
