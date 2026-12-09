@@ -2859,7 +2859,9 @@ try{
     // Tell the native window we are alive so a long drain is not torn down; the
     // watchdog only closes the window when these heartbeats stop arriving.
     var beat=setInterval(function(){try{window.webkit.messageHandlers.miniMeeting.postMessage({action:"heartbeat"})}catch(e){}},400);
-    try{await prepareMeetingSwitch();return true}catch(e){meetingProblem(e);return false}finally{clearInterval(beat)}
+    // Closing may leave only the native video stop unconfirmed; the recorder keeps that
+    // capture, so endMeetingCapture lets the meeting end and the next page offers the stop.
+    try{await prepareMeetingSwitch(true);return true}catch(e){meetingProblem(e);return false}finally{clearInterval(beat)}
   };
   $("meetingStart").onclick=function(){
     if(!meetingAck){

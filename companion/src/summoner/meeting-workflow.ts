@@ -35,6 +35,46 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     $("meetingVideoSourceStatus").textContent=actual?"实际画面来源："+meetingVideoSourceLabel(actual):
       "本次请求："+meetingVideoSourceLabel(source)+"；仍需在系统选择器中确认，不会跳过系统授权。";
   }
+  function meetingVideoStopUnconfirmed(s){
+    return !!(s && s.mode==="video" && s.videoStopError && !s.videoStopped);
+  }
+  function retainMeetingVideoStop(s,continueWith){
+    // Remember what the page was finishing before the stop failed. A delayed native
+    // receipt then ends the session the way an on-time confirmation would have.
+    if(meetingFailure&&meetingFailure!==s.videoStopError&&!s.videoStopFailures?.has(meetingFailure))s.failureBeforeVideoStop=meetingFailure;
+    if(continueWith)s.videoStopContinue=continueWith;
+    meetingFailure=s.videoStopError||meetingFailure;
+    meetingWindowRecording(true);setRecordingUi(true);
+    $("meetingCancel").hidden=false;$("meetingRetry").hidden=false;$("meetingRetry").textContent="重试停止视频";
+    stopRecClock();$("meetingHint").textContent=meetingFailure.message+(s.failureBeforeVideoStop?"；"+s.failureBeforeVideoStop.message:"");
+    $("meetingQueue").textContent="视频停止未确认；原录制仍可请求停止";
+    meetingSay(meetingFailure.message);
+  }
+  function continueMeetingVideoStop(s){
+    if(meetingContinuous!==s||meetingVideoStopUnconfirmed(s)||meetingEnding)return;
+    const next=s.videoStopContinue;s.videoStopContinue=null;
+    if(next)next();
+  }
+  function meetingVideoStopCloseSafe(){
+    var s=meetingContinuous;
+    // Only the native stop may be outstanding: this page's own capture has settled
+    // without a save failure, or was restored without one. A lost session never waits here.
+    return !!(s&&meetingVideoStopUnconfirmed(s)&&(s.videoOnly||s.pageSettled));
+  }
+  function clearMeetingVideoRetry(){
+    $("meetingRetry").textContent="重试保存 / 继续录制";
+  }
+  function makeVideoOnlyCapture(s){
+    // After disconnect or a window reopen there is no PCM graph to drain. The next
+    // explicit stop still needs the original capture ID and a settled promise.
+    s.done=new Promise(function(resolve,reject){s.resolve=resolve;s.reject=reject});s.done.catch(function(){});
+    const stop=()=>stopMeetingVideo(s).then(function(){
+      if(s.videoStopError){s.reject(s.videoStopError);throw s.videoStopError}
+      s.resolve({completion:{outcome:"complete"},code:"ok"});
+    });
+    s.capture={stop:stop,abort:stop,destroy(){},handleStatus(){}};
+    s.videoOnly=true;
+  }
   function continuousMeetingRequest(message){
     var route={"voice.stt.start":"/api/stt/start","voice.stt.chunk":"/api/stt/chunk","voice.stt.end":"/api/stt/end","voice.stt.abort":"/api/stt/abort"}[message.type];
     if(!route)return Promise.reject(new Error("连续录制消息无效"));
@@ -44,11 +84,23 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   function continuousMeetingLost(s,e){
     if(meetingContinuous!==s || s.lost)return;
     meetingAssistant?.stopped();
-    s.lost=true;meetingFailure=e;meetingWindowRecording(false);
-    if(s.mode==="video")stopMeetingVideo(s).then(function(){if(lastMeetingId===s.owner)loadRecordingFiles(s.owner)});
-    else loadRecordingFiles(s.owner);stopRecClock();s.capture&&s.capture.destroy();
-    s.reject(e);meetingContinuous=null;meetingId="";setRecordingUi(false);meetingControls(meetingWorkBusy);
-    $("meetingCancel").hidden=true;$("meetingHint").textContent=s.started?"采集已停止；服务端未确认范围不属于完整转写":"录制未开始";meetingProblem(e);
+    s.lost=true;meetingFailure=e;stopRecClock();s.capture&&s.capture.destroy();s.reject(e);
+    function finishLost(){
+      if(meetingContinuous!==s)return;
+      if(meetingVideoStopUnconfirmed(s)){
+        makeVideoOnlyCapture(s);retainMeetingVideoStop(s,finishLost);return;
+      }
+      meetingFailure=s.videoError||meetingFailure;
+      meetingWindowRecording(false);
+      meetingContinuous=null;meetingId="";setRecordingUi(false);meetingControls(meetingWorkBusy);clearMeetingVideoRetry();
+      $("meetingCancel").hidden=true;$("meetingHint").textContent=s.started?"采集已停止；服务端未确认范围不属于完整转写":"录制未开始";meetingProblem(meetingFailure);
+      if(lastMeetingId===s.owner)loadRecordingFiles(s.owner);
+    }
+    if(s.mode==="video"&&(s.capture||s.stoppingVideo||s.videoStop)){
+      // A lost page connection says nothing about ScreenCaptureKit. Keep the original
+      // stop request and its owner until the native stream confirms otherwise.
+      meetingWindowRecording(true);beginMeetingVideoStop(s).then(finishLost);
+    } else finishLost();
   }
   var meetingSseGrace=null, MEETING_SSE_RECONNECT_GRACE_MS=8000;
   function noteMeetingSseOpen(){
@@ -134,24 +186,37 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       s.capture=CMsparkMeetingPcm.createMeetingContinuousCapture({meetingId:s.owner,captureId:s.sid,epoch:s.epoch,engine:voiceSettings.sttEngine==="system"?"system":undefined,modelId:voiceSettings.localModelId||"medium",lang:$("meetingLanguage").value || "system",request:continuousMeetingRequest,
         acquireAudio:s.mode==="video"?function(){return acquireMeetingVideoAudio(s)}:undefined,
         onStart:function(){if(meetingContinuous!==s)return;s.started=true;s.active=true;meetingAssistant?.started(s.owner,s.epoch);meetingAssistant?.update(s.seen.size);setRecordingUi(true);meetingWindowRecording(true);$("meetingRec").disabled=false;$("meetingMinutesBtn").disabled=false;startRecClock();$("meetingHint").textContent="持续采集中"+(s.mode==="video"&&s.surface?" · 实际来源："+meetingVideoSourceLabel(s.surface):"")},
-        onStopped:function(){if(meetingContinuous!==s)return;meetingAssistant?.stopped();meetingWindowRecording(false);if(s.mode==="video")stopMeetingVideo(s);s.active=false;stopRecClock();$("meetingRec").disabled=true;$("meetingHint").textContent="已停止采集，正在排空此前音频"},
+        onStopped:function(){if(meetingContinuous!==s)return;meetingAssistant?.stopped();if(s.mode!=="video")meetingWindowRecording(false);if(s.mode==="video")stopMeetingVideo(s);s.active=false;stopRecClock();$("meetingRec").disabled=true;$("meetingHint").textContent="已停止采集，正在排空此前音频"},
         onStatus:function(value){continuousMeetingStatus(s,value)},
-        onError:function(code){continuousMeetingLost(s,s.videoError||new Error(CMsparkMeetingPcm.meetingCaptureErrorMessage(code)))},
+        // A failed drain keeps its own reason; an unconfirmed video stop is reported beside it.
+        onError:function(code){continuousMeetingLost(s,s.videoError&&s.videoError!==s.videoStopError?s.videoError:new Error(CMsparkMeetingPcm.meetingCaptureErrorMessage(code)))},
         onEnd:function(value){
-          if(meetingContinuous!==s)return;meetingAssistant?.stopped();s.active=false;meetingWindowRecording(false);stopRecClock();s.wanted=Math.max(s.wanted,value.committed_end||0);
+          if(meetingContinuous!==s)return;meetingAssistant?.stopped();s.active=false;
+          if(s.mode!=="video")meetingWindowRecording(false);
+          stopRecClock();s.wanted=Math.max(s.wanted,value.committed_end||0);
           Promise.all([syncContinuousMeeting(s),s.mode==="video"?stopMeetingVideo(s):null]).then(function(){
             if(meetingContinuous!==s)return;
-            $("meetingCancel").hidden=true;$("meetingQueue").textContent=value.completion&&value.completion.outcome==="complete"?"已保存全部采集前缀":"已保存部分前缀；未处理范围已取消或录制提前停止";
-            if(!value.completion || value.completion.outcome!=="complete")meetingFailure=new Error("录制提前停止或取消；未处理范围不属于完整转写");
-            if(value.code==="save_failed")meetingFailure=new Error("录制文件或转写未能保存，请检查本机磁盘空间");
-            if(s.videoError)meetingFailure=s.videoError;
+            s.endValue=value;s.pageSettled=value.code!=="save_failed";
             loadRecordingFiles(s.owner);
             s.resolve(value);
-            if(!meetingEnding){meetingContinuous=null;meetingId="";setRecordingUi(false);meetingControls(meetingWorkBusy);meetingSay(meetingFailure?meetingFailure.message:"录制已结束，转写已保存");loadMeetingHistory()}
+            finishStoppedMeeting(s);
           }).catch(function(e){continuousMeetingLost(s,e)});
         }});
       await s.capture.start();
     }catch(e){continuousMeetingLost(s,e)}
+  }
+  function finishStoppedMeeting(s){
+    var value=s.endValue;
+    if(!value.completion || value.completion.outcome!=="complete")meetingFailure=new Error("录制提前停止或取消；未处理范围不属于完整转写");
+    if(value.code==="save_failed")meetingFailure=new Error("录制文件或转写未能保存，请检查本机磁盘空间");
+    // An unconfirmed stop is not an outcome of the capture; it is reported separately.
+    if(s.videoError && s.videoError!==s.videoStopError)meetingFailure=s.videoError;
+    if(meetingEnding)return;
+    if(meetingVideoStopUnconfirmed(s)){retainMeetingVideoStop(s,function(){finishStoppedMeeting(s)});return}
+    meetingContinuous=null;meetingId="";setRecordingUi(false);meetingControls(meetingWorkBusy);clearMeetingVideoRetry();
+    if(s.mode==="video")meetingWindowRecording(false);
+    $("meetingCancel").hidden=true;$("meetingQueue").textContent=value.completion&&value.completion.outcome==="complete"?"已保存全部采集前缀":"已保存部分前缀；未处理范围已取消或录制提前停止";
+    $("meetingHint").textContent=meetingFailure?meetingFailure.message:"录制已结束，转写已保存";meetingSay(meetingFailure?meetingFailure.message:"录制已结束，转写已保存");loadMeetingHistory();
   }
   async function startMeetingCapture(){
     if(explainMeetingStartBlocked())return;
@@ -180,8 +245,8 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     }catch(e){meetingProblem(e)}finally{meetingWorkBusy=false;meetingControls(false)}
   }
   $("meetingNew").onclick=createNewMeeting;
-  async function prepareMeetingSwitch(){
-    await endMeetingCapture();
+  async function prepareMeetingSwitch(closing){
+    await endMeetingCapture(closing);
     if(lastMeetingId || $("meetingReferenceNotes").value){await saveMeetingReference(await ensureMeeting())}
   }
   function meetingSay(text){$("meetingWorkflowStatus").textContent=text||"";setStatus(text)}
@@ -267,6 +332,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     if(pendingMeetingSegment===s)pendingMeetingSegment=null;
   }
   $("meetingRetry").onclick=async function(){
+    if(meetingVideoStopUnconfirmed(meetingContinuous)){endMeetingCapture().catch(function(){});return}
     if(meetingWorkBusy || meetingEnding)return;meetingWorkBusy=true;meetingControls(true);
     try{
       var s=pendingMeetingSegment;
@@ -319,20 +385,49 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     return s.finishing;
   }
   function startStt(){return beginContinuousMeeting()}
-  function endMeetingCapture(){
+  function endMeetingCapture(closing){
     if(meetingEnding)return meetingEnding;
     if(!meetingId)return Promise.resolve();
-    var id=meetingId;stopRecClock();meetingControls(true);
+    var id=meetingId,pending=meetingContinuous,deferred=false;stopRecClock();meetingControls(true);
     $("meetingHint").textContent="正在保存最后一段…";
     // Assign before stopping: final callbacks must not start another capture window.
-    meetingEnding=Promise.resolve().then(function(){return stopStt(false)}).then(function(){
-      if(meetingFailure)throw meetingFailure;
+    meetingEnding=Promise.resolve().then(async function(){
+      if(pending&&pending.lost&&pending.videoStop)await pending.videoStop;
+      if(pending&&pending.lost&&meetingContinuous!==pending)throw meetingFailure||new Error("原录制已结束");
+      if(pending&&meetingContinuous===pending&&pending.mode==="video")await beginMeetingVideoStop(pending);
+      // A lost or restored session has no page capture left to drain.
+      if(closing&&pending&&meetingContinuous===pending&&(pending.lost||pending.videoOnly))return null;
+      return stopStt(false)
+    }).then(function(){
+      var current=meetingContinuous;
+      // A lost connection already ended this page's capture without ending the meeting.
+      // Closing then waits for nothing on the server, whether or not the video confirmed.
+      if(closing&&current&&current.lost)return null;
+      // Closing may leave only the native video stop unconfirmed. The recorder keeps that
+      // capture and the next page offers the same stop, so the meeting itself can end.
+      if(closing&&meetingVideoStopCloseSafe())deferred=true;
+      else if(current&&meetingVideoStopUnconfirmed(current))throw current.videoStopError;
+      else if(meetingFailure)throw meetingFailure;
       return meetingPost("/api/meeting/end",{id:id});
     }).then(function(d){
+      if(!d)return;
       if(!d.meeting || d.meeting.id!==id)throw new Error("结束会议回执不匹配");
-      lastMeetingId=id;meetingId="";setRecordingUi(false);
+      lastMeetingId=id;if(!deferred)meetingId="";setRecordingUi(false);
       $("meetingHint").textContent="已结束 · 可生成纪要";meetingSay("录制已结束，转写已保存");loadMeetingHistory();
-    }).catch(function(e){if(meetingContinuous){meetingId="";setRecordingUi(false)}meetingProblem(e);throw e}).finally(function(){meetingContinuous=null;$("meetingCancel").hidden=true;meetingEnding=null;meetingControls(meetingWorkBusy)});
+    }).catch(function(e){
+      var s=meetingContinuous;
+      if(s&&!meetingVideoStopUnconfirmed(s)){meetingId="";meetingWindowRecording(false)}
+      // An unconfirmed stop is reported by retainMeetingVideoStop, which keeps the
+      // failure this page already had beside it instead of replacing it.
+      else if(s)meetingFailure=meetingFailure||e;
+      meetingProblem(meetingFailure||e);throw e;
+    }).finally(function(){
+      var s=meetingContinuous;meetingEnding=null;
+      if(s&&meetingVideoStopUnconfirmed(s)){retainMeetingVideoStop(s,function(){endMeetingCapture().catch(function(){})});meetingControls(meetingWorkBusy);return}
+      if(s){meetingContinuous=null;meetingId="";setRecordingUi(false);clearMeetingVideoRetry();if(s.mode==="video")meetingWindowRecording(false)}
+      $("meetingCancel").hidden=true;meetingControls(meetingWorkBusy);
+      if(s)$("meetingHint").textContent=meetingFailure?meetingFailure.message:"已结束 · 可生成纪要";
+    });
     meetingEnding.catch(function(){});return meetingEnding;
   }
   async function ensureMeeting(){
@@ -423,7 +518,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     }catch(e){meetingProblem(e);$("meetingHint").textContent=$("meetingWorkflowStatus").textContent}
     finally{meetingWorkBusy=false;meetingControls(false)}
   }
-  $("meetingCancel").onclick=function(){meetingWindowRecording(false);var s=meetingContinuous;if(!s)return;if(!s.capture){continuousMeetingLost(s,new Error("开始已取消"));return}s.active=false;stopRecClock();s.capture.abort()};
+  $("meetingCancel").onclick=function(){var s=meetingContinuous;if(!s)return;if(!s.capture){continuousMeetingLost(s,new Error("开始已取消"));return}if(s.mode==="video"){meetingWindowRecording(true);beginMeetingVideoStop(s)}else meetingWindowRecording(false);s.active=false;stopRecClock();s.capture.abort()};
   $("meetingReferenceImport").onclick=function(){if(!meetingWorkBusy)$("meetingReferenceFile").click()};
   $("meetingReferenceFile").onchange=async function(){
     var file=this.files&&this.files[0];this.value="";if(!file || meetingWorkBusy)return;
@@ -477,4 +572,19 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       if(s){await s.queue.catch(function(){});await meetingPost("/api/stt/abort",{sessionId:s.sid}).catch(function(){})}
     }finally{meetingCapture=null;if(ctx)await ctx.close().catch(function(){});meetingWorkBusy=false;meetingControls(false);setRecordingUi(false)}
   };
+  function restorePendingMeetingVideo(){
+    const pending=typeof window==="undefined"?null:window.__cmsparkMeetingVideoPending;if(typeof window!=="undefined")window.__cmsparkMeetingVideoPending=null;
+    if(!pending||typeof pending.meeting!=="string"||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{7,63}$/.test(pending.meeting))return;
+    lastMeetingId=pending.meeting;
+    if(pending.stopped==="true"||!pending.capture){
+      if(typeof pending.error==="string"){meetingFailure=new Error(pending.error);meetingProblem(meetingFailure);$("meetingHint").textContent=meetingFailure.message;loadRecordingFiles(pending.meeting)}
+      return;
+    }
+    const s={owner:pending.meeting,mode:"video",source:"monitor",surface:null,sid:pending.capture,epoch:null,started:true,active:false,lost:false,capture:null,wanted:0,synced:-1,syncing:null,seen:new Set(),resolve:null,reject:null};
+    makeVideoOnlyCapture(s);
+    if(typeof pending.error==="string"){s.videoError=s.videoStopError=new Error(pending.error)}else{s.videoError=s.videoStopError=new Error("视频停止未确认；原录制尚未确认停止")}
+    s.videoStopped=false;meetingFailure=s.videoStopError;
+    meetingContinuous=s;meetingId=s.owner;retainMeetingVideoStop(s,function(){endMeetingCapture().catch(function(){})});meetingControls(false);
+  }
+  restorePendingMeetingVideo();
 `

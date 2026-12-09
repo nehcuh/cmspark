@@ -243,11 +243,26 @@ export const SUMMONER_MEETING_MEDIA_JS = MEETING_FORMAT_JS + String.raw`
   };
   window.miniMeetingVideoEnded = function(id, reason) {
     const s = meetingContinuous;
+    if (s && s.sid === id && meetingVideoStopUnconfirmed(s)) {
+      // A late native receipt (confirmed stop or permanent failure) reconciles through
+      // the same idempotent stop; the page never infers the outcome from the callback.
+      beginMeetingVideoStop(s).then(function(){continueMeetingVideoStop(s)});
+      return;
+    }
     if (s && s.sid === id && !s.stoppingVideo && !s.lost) {
       s.videoError = new Error(reason);
       if(s.capture)s.capture.stop("permission_revoked");else continuousMeetingLost(s,s.videoError);
     }
   };
+  function beginMeetingVideoStop(s) {
+    // A new user/disconnect/close intent may retry an unconfirmed cycle. Callbacks
+    // from the same draining stop share it instead of adding two more attempts.
+    if (s.videoStop && s.videoStop.unconfirmed) {
+      s.videoStop = null;
+      if (s.videoOnly) makeVideoOnlyCapture(s);
+    }
+    return stopMeetingVideo(s);
+  }
   function stopMeetingVideo(s) {
     if (s.mode !== "video") return Promise.resolve();
     if (!s.stoppingVideo) {
@@ -256,16 +271,28 @@ export const SUMMONER_MEETING_MEDIA_JS = MEETING_FORMAT_JS + String.raw`
       s.mix?.close().catch(() => {});
     }
     if (!s.videoStop) {
-      const attempt = () => videoCommand(s, "stop").then(function(){
-        if(s.videoStopError && s.videoError===s.videoStopError)s.videoError=null;
-        s.videoStopError=null;
-      }).catch(error => { s.videoStopError=error; s.videoError=error });
+      const attempt = () => videoCommand(s, "stop").then(function(result){
+        if (result && result.stopped === true && result.error) {
+          const error = new Error(result.error); error.videoStopped = true; throw error;
+        }
+        // A confirmed stop leaves only the failure the page had before this stop failed.
+        if(s.videoStopError&&(meetingFailure===s.videoStopError||s.videoStopFailures?.has(meetingFailure)))meetingFailure=s.failureBeforeVideoStop||null;
+        if(s.videoStopError&&s.videoError===s.videoStopError)s.videoError=null;
+        s.videoStopError=null;s.videoStopped=true;
+      }).catch(error => {
+        error.videoStopped=error.videoStopped===true;
+        // An unconfirmed stop does not replace a movie failure the page already knows.
+        if(error.videoStopped || !s.videoError || s.videoStopFailures?.has(s.videoError))s.videoError=error;
+        s.videoStopError=error; s.videoStopped=error.videoStopped;
+        if(!s.videoStopFailures)s.videoStopFailures=new Set();s.videoStopFailures.add(error);
+        if(error.videoStopped)meetingFailure=error;
+      });
       s.videoStop = (async function(){
         await attempt();
-        // One bounded retry belongs to every normal end, abort and disconnect path.
-        // Two failures stay visible and leave the native owner available for a later stop.
-        if(s.videoStopError)await attempt();
-        if(s.videoStopError)s.videoStop=null;
+        // One bounded retry belongs to this stop cycle, even when onStopped and a
+        // slow onEnd both request it. Two failures stay open for an explicit retry.
+        if(s.videoStopError && !s.videoStopped)await attempt();
+        if(s.videoStopError && !s.videoStopped)s.videoStop.unconfirmed=true;
       })();
     }
     return s.videoStop || Promise.resolve();

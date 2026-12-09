@@ -363,6 +363,11 @@ test("MiniMeetingWindow wires the strict projection and restores .normal on clos
 
   const reload = tray.slice(tray.indexOf("if address != url"), tray.indexOf("window?.deminiaturize"))
   assert.match(reload, /windowLevel\.reset\(\)/)
+  // The recorder outlives the page (meeting-stop-recovery.test.ts drives the page side and
+  // mini-meeting-video-macos.test.ts the Swift side; these pin the two call orders).
+  assert.match(reload, /if let page \{ files\.publishPending\(to: page\.configuration\.userContentController\) \}\s*page\?\.load\(URLRequest\(url: url\)\)/,
+    "a document loads against the recorder as it is now, never an earlier capture")
+  assert.match(finishBody, /files\.page = nil\s*files\.close\(\)/, "a closing page is detached before its stop is requested")
 
   const swift = fs.readFileSync(srcFile("tray", "MiniMeetingVideo.swift"), "utf8")
   assert.match(swift, /userContentController\.add\(self, contentWorld: \.page, name: "meetingWindow"\)/)
@@ -370,4 +375,7 @@ test("MiniMeetingWindow wires the strict projection and restores .normal on clos
   assert.match(swift, /action == "recording"/)
   assert.match(swift, /CFGetTypeID\(on\) == CFBooleanGetTypeID\(\)/)
   assert.match(swift, /recording \? \.floating : \.normal/)
+  assert.match(swift, /didSet \{ if #available\(macOS 15, \*\) \{ \(video as\? MiniMeetingVideo\)\?\.page = page \} \}/,
+    "a late receipt follows the page that owns the meeting")
+  assert.match(swift, /let miniMeetingVideoStopTimeout: TimeInterval = 1\.8/, "the native stop deadline is unchanged")
 })
