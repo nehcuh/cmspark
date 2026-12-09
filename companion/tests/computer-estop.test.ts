@@ -385,4 +385,13 @@ test("estop warm: only a Windows companion that is not ready spawns, and a throw
   warmEstopHelper({ platform: "win32", ready: () => false, spawn })
   assert.equal(spawned, 1)
   assert.doesNotThrow(() => warmEstopHelper({ platform: "win32", ready: () => false, spawn: () => { throw new Error("owned") } }))
+  const previous = process.env.CMSPARK_ESTOP_WARM
+  process.env.CMSPARK_ESTOP_WARM = "0"
+  try {
+    warmEstopHelper({ platform: "win32", ready: () => false, spawn })
+    assert.equal(spawned, 1)
+  } finally {
+    if (previous === undefined) delete process.env.CMSPARK_ESTOP_WARM
+    else process.env.CMSPARK_ESTOP_WARM = previous
+  }
 })

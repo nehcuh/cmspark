@@ -372,6 +372,8 @@ export function spawnEstopHelper(scriptPath: string = resolveWinScript("computer
  * platform does nothing, and a spawn failure stays on the request preflight.
  */
 export function warmEstopHelper(deps: { platform?: string, ready?: () => boolean, spawn?: () => void } = {}): void {
+  // A fixture that counts every process spawn can set this. The request preflight still runs.
+  if (process.env.CMSPARK_ESTOP_WARM === "0") return
   if ((deps.platform ?? process.platform) !== "win32") return
   const ready = deps.ready ?? (() => checkEstopReady().ok)
   const spawn = deps.spawn ?? (() => spawnEstopHelper())
