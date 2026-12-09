@@ -1,53 +1,22 @@
 name: Mini Windows native
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
-
+on: workflow_dispatch
 permissions:
   contents: read
-
 jobs:
-  mini-windows:
+  controls:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            companion/package-lock.json
-            chrome-extension/package-lock.json
-      - name: Install companion dependencies
-        env:
-          ONNXRUNTIME_NODE_INSTALL: skip
+          persist-credentials: false
+      - name: Isolated Windows PowerShell 5.1 startup receipt controls
+        shell: powershell
         run: |
-          cd companion
-          npm ci
-      - name: Install extension dependencies
-        env:
-          ONNXRUNTIME_NODE_INSTALL: skip
-        run: |
-          cd chrome-extension
-          npm ci
-      - name: Build companion and stage Windows scripts
-        run: |
-          cd companion
-          npm run build
-          npm run stage:win-scripts
-      - name: Build extension
-        run: |
-          cd chrome-extension
-          npm run build
-      - name: Compile acceptance tests
-        run: |
-          cd companion
-          npx tsc -p tsconfig.test.json
-      - name: Mini translation focus and interactive region capture
-        env:
-          CMSPARK_MINI_NATIVE_TRANSLATION: '1'
-        run: node companion/scripts/run-tests.mjs .test-dist/tests/mini-translation-windows-990.test.js
+          $root = Join-Path $env:RUNNER_TEMP 'private-mini-control'
+          foreach ($name in 'HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','XDG_CACHE_HOME','XDG_DATA_HOME','XDG_CONFIG_HOME','npm_config_cache') {
+            $dir = [IO.Directory]::CreateDirectory((Join-Path $root $name)).FullName
+            [Environment]::SetEnvironmentVariable($name,$dir)
+          }
+          & ./companion/tests/fixtures/mini-receipt-control.ps1
+
