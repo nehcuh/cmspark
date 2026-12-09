@@ -19,6 +19,19 @@ type LocalSettingKey = "asrRefinerEnabled" | "sendShortcut" | "conversationFontS
 type LocalSettingsDraft = Partial<Pick<AgentState, LocalSettingKey>>
 type ComputerDraft = { pythonMode?: "isolated" | "system"; downloadSource?: "auto" | "modelscope" | "hf-mirror" | "huggingface"; variant?: QwenVlVariant }
 type FooterControl = { dirty: boolean; busy: boolean; save: (known?: ModelCenterState) => void | Promise<boolean | ModelCenterState>; error?: string }
+type EnvFooterControl = { dirty: boolean; busy: boolean; saving: boolean; save: () => Promise<FooterLaneOutcome>; error?: string }
+import {
+  classifyFooterFailure,
+  createFooterBatch,
+  footerBatchHasIssue,
+  footerItemStatusLabel,
+  resolveFooterBatchItemDisplay,
+  setFooterBatchItem,
+  skipRemainingFooterBatchItems,
+  type FooterBatchState,
+  type FooterLaneOutcome,
+  type FooterSaveLaneId,
+} from "../utils/settings-footer-batch"
 import { Modal } from "./ui/Modal"
 import { isVisibleFocusTarget, restoreFocusReturn } from "../navigation/focus-return"
 import { connectionLabel, tokens } from "../ui/tokens"
@@ -215,7 +228,15 @@ export function SettingsSlideout() {
   const [engineSelection, setEngineDraft] = useState<"browser" | "local" | "system" | "external" | null>(null)
   const [enginePrivacyAck, setEnginePrivacyAck] = useState(false)
   const [enginePending, setEnginePending] = useState(false)
-  const engineSaveRef = useRef<{ id: string; engine: "browser" | "local" | "system" | "external" } | null>(null)
+  const [engineSaveFailed, setEngineSaveFailed] = useState(false)
+  const engineSaveFailedRef = useRef(false)
+  const engineLastErrorOwnerRef = useRef<string | null>(null)
+  const voicePrefsLastErrorOwnerRef = useRef<string | null>(null)
+  const externalLastErrorOwnerRef = useRef<string | null>(null)
+  const retireVoiceErrorOwner = useCallback((owner: string | null | undefined) => {
+    if (owner) dispatch({ type: "RETIRE_VOICE_MODEL_ERROR_OWNER", owner })
+  }, [dispatch])
+  const engineSaveRef = useRef<{ id: string; engine: "browser" | "local" | "system" | "external"; resolve: (outcome: FooterLaneOutcome) => void } | null>(null)
   const committedEngine = state.voiceModel?.sttEngine
   const engineDraft = engineSelection ?? committedEngine ?? "browser"
   const [externalPrivacyAck, setExternalPrivacyAck] = useState(false)
@@ -230,13 +251,18 @@ export function SettingsSlideout() {
   const [localSaveError, setLocalSaveError] = useState<string | null>(null)
   const [localSaved, setLocalSaved] = useState(false)
   const [footerNotice, setFooterNotice] = useState<string | null>(null)
+  const [footerBatch, setFooterBatch] = useState<FooterBatchState | null>(null)
+  const footerBatchRef = useRef<FooterBatchState | null>(null)
   const localSavingRef = useRef(false)
   const [footerWaiting, setFooterWaiting] = useState(false)
   const [footerRunning, setFooterRunning] = useState(false)
   const footerRunningRef = useRef(false)
   const [footerAckTick, setFooterAckTick] = useState(0)
-  const footerQueueRef = useRef<{ id: string; baseRevision: string; ackRevision: string | null } | null>(null)
+  const footerQueueRef = useRef<{ id: string; baseRevision: string; ackRevision: string | null; error?: string } | null>(null)
   const afterConfigRef = useRef<(receipt: ConfigSaveReceipt) => void>(() => {})
+  const connectionStateRef = useRef(state.connectionState)
+  connectionStateRef.current = state.connectionState
+  const disconnectListenersRef = useRef<Set<() => void>>(new Set())
   const [meetingFooter, setMeetingFooter] = useState<FooterControl | null>(null)
   const reportMeetingFooter = useCallback((control: FooterControl | null) => setMeetingFooter(control), [])
   const [profileFooter, setProfileFooter] = useState<FooterControl | null>(null)
@@ -250,8 +276,8 @@ export function SettingsSlideout() {
   const reportModelCenterSaved = useCallback((receipt: ModelCenterSyncReceipt) => setModelCenterSync(receipt), [])
   const [microphoneFooter, setMicrophoneFooter] = useState<FooterControl | null>(null)
   const reportMicrophoneFooter = useCallback((control: FooterControl | null) => setMicrophoneFooter(control), [])
-  const [envFooter, setEnvFooter] = useState<FooterControl | null>(null)
-  const reportEnvFooter = useCallback((control: FooterControl | null) => setEnvFooter(control), [])
+  const [envFooter, setEnvFooter] = useState<EnvFooterControl | null>(null)
+  const reportEnvFooter = useCallback((control: EnvFooterControl | null) => setEnvFooter(control), [])
   const [externalPending, setExternalPending] = useState(false)
   const [externalSaved, setExternalSaved] = useState(false)
   const externalSaveRef = useRef<{
@@ -262,6 +288,7 @@ export function SettingsSlideout() {
     key: string
     enable: boolean
     target: ExternalSaveTarget
+    resolve: (outcome: FooterLaneOutcome) => void
   } | null>(null)
   const [otherWhisperOpen, setOtherWhisperOpen] = useState(false)
   /** Local-only: modelId user clicked download on, until companion state/progress arrives. */
@@ -272,7 +299,7 @@ export function SettingsSlideout() {
   const [voiceEndpointDraft, setVoiceEndpointDraft] = useState<string | null>(null)
   const [voicePrefsDraft, setVoicePrefsDraft] = useState<VoicePrefsDraft>({})
   const [voicePrefsPending, setVoicePrefsPending] = useState(false)
-  const voicePrefsRef = useRef<{ id: string; prefs: VoicePrefsDraft; endpoint: string | null } | null>(null)
+  const voicePrefsRef = useRef<{ id: string; prefs: VoicePrefsDraft; endpoint: string | null; resolve: (outcome: FooterLaneOutcome) => void } | null>(null)
   const [settingsRoute, setSettingsRoute] = useState<SettingsRoute>({ view: "home" })
   const activeCategory = settingsRoute.view === "home" ? undefined : settingsRoute.category
   const activeDestination = settingsRoute.view === "destination" ? settingsRoute.destination : undefined
@@ -429,11 +456,37 @@ export function SettingsSlideout() {
 
   useEffect(() => { setEnginePrivacyAck(false) }, [engineSelection])
 
+  const prevVoiceModelErrorRef = useRef<string | null>(null)
   useEffect(() => {
-    if (state.voiceModelError && !engineSaveRef.current && engineSelection === "browser" && committedEngine && committedEngine !== "browser") {
+    const activeError =
+      state.voiceModelError &&
+      (!state.voiceModelErrorOwner || !state.retiredVoiceModelErrorOwners.includes(state.voiceModelErrorOwner))
+        ? state.voiceModelError
+        : null
+    const prev = prevVoiceModelErrorRef.current
+    prevVoiceModelErrorRef.current = activeError
+    if (
+      activeError &&
+      activeError !== prev &&
+      !engineSaveFailedRef.current &&
+      !engineSaveRef.current &&
+      engineSelection === "browser" &&
+      committedEngine &&
+      committedEngine !== "browser"
+    ) {
       setEngineDraft(null)
     }
-  }, [state.voiceModelError, engineSelection, committedEngine])
+  }, [state.voiceModelError, state.voiceModelErrorOwner, state.retiredVoiceModelErrorOwners, engineSelection, committedEngine])
+
+  useEffect(() => {
+    const hasEdits = engineSelection !== null && engineSelection !== committedEngine
+    if (!hasEdits && !enginePending && engineSaveFailedRef.current) {
+      engineSaveFailedRef.current = false
+      setEngineSaveFailed(false)
+      retireVoiceErrorOwner(engineLastErrorOwnerRef.current)
+      engineLastErrorOwnerRef.current = null
+    }
+  }, [engineSelection, committedEngine, enginePending, retireVoiceErrorOwner])
 
   // Clear local pending-download once companion reports downloading/ready or progress.
   useEffect(() => {
@@ -538,6 +591,73 @@ export function SettingsSlideout() {
     [dispatch, host],
   )
 
+  const updateFooterBatch = useCallback((updater: (current: FooterBatchState | null) => FooterBatchState | null) => {
+    const next = updater(footerBatchRef.current)
+    footerBatchRef.current = next
+    setFooterBatch(next)
+  }, [])
+
+  const failFooterConfigQueue = useCallback((status: "failed" | "unknown", detail: string, localMessage: string) => {
+    footerQueueRef.current = null
+    setFooterWaiting(false)
+    setLocalSaveError(localMessage)
+    const skipReason = status === "unknown"
+      ? "前序配置保存结果未知，未提交，草稿已保留"
+      : "前序配置未保存，未提交，草稿已保留"
+    updateFooterBatch(batch => skipRemainingFooterBatchItems(setFooterBatchItem(batch, "config", status, detail), skipReason))
+  }, [updateFooterBatch])
+
+  useEffect(() => {
+    if (state.settingsOpen) return
+    footerBatchRef.current = null
+    setFooterBatch(null)
+    engineSaveFailedRef.current = false
+    engineLastErrorOwnerRef.current = null
+    voicePrefsLastErrorOwnerRef.current = null
+    externalLastErrorOwnerRef.current = null
+    setEngineSaveFailed(false)
+  }, [state.settingsOpen])
+
+  useEffect(() => {
+    if (state.connectionState === "connected") return
+    for (const notify of Array.from(disconnectListenersRef.current)) notify()
+    if (engineSaveRef.current) {
+      const pending = engineSaveRef.current
+      engineSaveRef.current = null
+      setEnginePending(false)
+      const detail = "连接已断开，听写引擎切换结果未知，请核对当前配置。"
+      const unknownOwner = `voice-engine-unknown:${pending.id}`
+      retireVoiceErrorOwner(pending.id)
+      engineSaveFailedRef.current = true
+      engineLastErrorOwnerRef.current = unknownOwner
+      setEngineSaveFailed(true)
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
+      pending.resolve({ status: "unknown", detail })
+    }
+    if (voicePrefsRef.current) {
+      const pending = voicePrefsRef.current
+      voicePrefsRef.current = null
+      setVoicePrefsPending(false)
+      const detail = "连接已断开，本机听写设置保存结果未知，草稿已保留。"
+      const unknownOwner = `voice-prefs-unknown:${pending.id}`
+      retireVoiceErrorOwner(pending.id)
+      voicePrefsLastErrorOwnerRef.current = unknownOwner
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
+      pending.resolve({ status: "unknown", detail })
+    }
+    if (externalSaveRef.current) {
+      const pending = externalSaveRef.current
+      externalSaveRef.current = null
+      setExternalPending(false)
+      const detail = "连接已断开，外部转写配置保存结果未知，草稿已保留。"
+      const unknownOwner = `voice-external-unknown:${pending.id}`
+      retireVoiceErrorOwner(pending.id)
+      externalLastErrorOwnerRef.current = unknownOwner
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
+      pending.resolve({ status: "unknown", detail })
+    }
+  }, [state.connectionState, dispatch, retireVoiceErrorOwner])
+
   useEffect(() => {
     if (state.settingsOpen && state.configHydratedFromCompanion) dispatch({ type: "BEGIN_SETTINGS_DRAFT" })
   }, [state.settingsOpen, state.configHydratedFromCompanion, dispatch])
@@ -551,13 +671,23 @@ export function SettingsSlideout() {
       const pendingEngine = engineSaveRef.current
       if (pendingEngine && message.id === pendingEngine.id && (message.type === "voice.model.state" || message.type === "error")) {
         if (message.type === "error") {
+          const detail = message.error || "听写引擎没有切换。"
           engineSaveRef.current = null
           setEnginePending(false)
-          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: message.error || "听写引擎没有切换。" })
+          engineSaveFailedRef.current = true
+          engineLastErrorOwnerRef.current = pendingEngine.id
+          setEngineSaveFailed(true)
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: pendingEngine.id })
+          pendingEngine.resolve({ status: "failed", detail })
         } else if (engineSaveReceiptMatches(message, pendingEngine.engine)) {
           engineSaveRef.current = null
           setEnginePending(false)
+          engineSaveFailedRef.current = false
+          engineLastErrorOwnerRef.current = null
+          setEngineSaveFailed(false)
+          retireVoiceErrorOwner(pendingEngine.id)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
+          pendingEngine.resolve({ status: "saved" })
         } else {
           // Keep pending until a matching same-id receipt arrives or the 15s watchdog expires (#962).
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
@@ -566,15 +696,20 @@ export function SettingsSlideout() {
       const prefs = voicePrefsRef.current
       if (prefs && message.id === prefs.id && (message.type === "voice.model.state" || message.type === "error")) {
         if (message.type === "error") {
+          const detail = message.error || "本机听写设置没有保存。"
           voicePrefsRef.current = null
           setVoicePrefsPending(false)
-          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: message.error || "本机听写设置没有保存。" })
+          voicePrefsLastErrorOwnerRef.current = prefs.id
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: prefs.id })
+          prefs.resolve({ status: "failed", detail })
         } else if (voicePrefsSaveReceiptMatches(message, {
           prefs: prefs.prefs,
           modelDownloadEndpoint: prefs.endpoint === null ? null : prefs.endpoint.trim(),
         })) {
           voicePrefsRef.current = null
           setVoicePrefsPending(false)
+          voicePrefsLastErrorOwnerRef.current = null
+          retireVoiceErrorOwner(prefs.id)
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
           setVoicePrefsDraft(current => {
             const next = { ...current }
@@ -582,6 +717,7 @@ export function SettingsSlideout() {
             return next
           })
           setVoiceEndpointDraft(value => value === prefs.endpoint ? null : value)
+          prefs.resolve({ status: "saved" })
         } else {
           // Keep pending until a matching same-id receipt arrives or the 15s watchdog expires (#962).
           dispatch({ type: "SET_VOICE_MODEL_ERROR", error: VOICE_SAVE_RECEIPT_MISMATCH })
@@ -598,21 +734,27 @@ export function SettingsSlideout() {
         }
         externalSaveRef.current = null
         setExternalPending(false)
+        externalLastErrorOwnerRef.current = null
+        retireVoiceErrorOwner(pending.id)
         dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
         setExternalStyleDraft(value => value === pending.style ? null : value)
         setExternalBaseDraft(value => value === pending.base ? null : value)
         setExternalModelDraft(value => value === pending.model ? null : value)
         setExternalKeyDraft(value => value === pending.key ? "" : value)
         setExternalSaved(true)
+        pending.resolve({ status: "saved" })
       } else if (message.type === "voice.model.error" || message.type === "error") {
+        const detail = message.error || "外部转写配置没有保存，请重试。"
         externalSaveRef.current = null
         setExternalPending(false)
-        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: message.error || "外部转写配置没有保存，请重试。" })
+        externalLastErrorOwnerRef.current = pending.id
+        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: pending.id })
+        pending.resolve({ status: "failed", detail })
       }
     }
     chrome.runtime.onMessage.addListener(onMessage)
     return () => chrome.runtime.onMessage.removeListener(onMessage)
-  }, [dispatch])
+  }, [dispatch, retireVoiceErrorOwner])
 
   useEffect(() => {
     const queue = footerQueueRef.current
@@ -620,13 +762,25 @@ export function SettingsSlideout() {
     if (queue.ackRevision && queue.ackRevision === state.configRevision && state.settingsSave.status === "saved") {
       footerQueueRef.current = null
       setFooterWaiting(false)
+      updateFooterBatch(batch => setFooterBatchItem(batch, "config", "saved"))
       afterConfigRef.current({ baseRevision: queue.baseRevision, appliedRevision: queue.ackRevision })
     } else if (["unknown", "conflict", "review"].includes(state.settingsSave.status)) {
-      footerQueueRef.current = null
-      setFooterWaiting(false)
-      setLocalSaveError("部分设置尚未保存，请先处理配置回执或冲突，再重新保存。")
+      const status = state.settingsSave.status === "unknown" ? "unknown" : "failed"
+      const detail = queue.error || (
+        state.settingsSave.status === "conflict"
+          ? "配置已在别处更改，请核对草稿后再保存。"
+          : state.settingsSave.status === "review"
+            ? "部分草稿仍需确认。"
+            : state.connectionState !== "connected"
+              ? "连接已断开，配置保存结果未知，草稿已保留。"
+              : "配置保存结果未知，草稿已保留。"
+      )
+      const localMsg = status === "unknown"
+        ? "配置保存结果未知，其余设置未提交，草稿已保留。"
+        : "配置未保存，其余设置未提交，请先处理冲突或确认草稿后再重新保存。"
+      failFooterConfigQueue(status, detail, localMsg)
     }
-  }, [footerWaiting, footerAckTick, state.settingsSave, state.configRevision])
+  }, [footerWaiting, footerAckTick, state.settingsSave, state.configRevision, state.connectionState, updateFooterBatch, failFooterConfigQueue])
 
   const pendingSettingsSaveId = state.settingsSave.status === "pending" ? state.settingsSave.pending?.id ?? null : null
   useEffect(() => {
@@ -634,52 +788,69 @@ export function SettingsSlideout() {
     return scheduleSaveWatchdog(() => {
       const queue = footerQueueRef.current
       if (queue && queue.id === pendingSettingsSaveId) {
-        footerQueueRef.current = null
-        setFooterWaiting(false)
-        setLocalSaveError("配置保存结果未知，其余设置草稿已保留。")
+        failFooterConfigQueue("unknown", "等待配置保存回执超时", "配置保存结果未知，其余设置未提交，草稿已保留。")
       }
       dispatch({ type: "SETTINGS_SAVE_UNKNOWN", id: pendingSettingsSaveId, error: "等待配置保存回执超时" })
     }, SETTINGS_SAVE_TIMEOUT_MS)
-  }, [pendingSettingsSaveId, dispatch])
+  }, [pendingSettingsSaveId, dispatch, failFooterConfigQueue])
 
   useEffect(() => {
     if (!footerWaiting) return
     return scheduleSaveWatchdog(() => {
       const queue = footerQueueRef.current
       if (!queue) return
-      footerQueueRef.current = null
-      setFooterWaiting(false)
-      dispatch({ type: "SETTINGS_SAVE_UNKNOWN", id: queue.id, error: "等待配置保存回执超时" })
-      setLocalSaveError("配置保存结果未知，其余设置草稿已保留。")
+      const id = queue.id
+      failFooterConfigQueue("unknown", "等待配置保存回执超时", "配置保存结果未知，其余设置未提交，草稿已保留。")
+      dispatch({ type: "SETTINGS_SAVE_UNKNOWN", id, error: "等待配置保存回执超时" })
     }, SETTINGS_SAVE_TIMEOUT_MS)
-  }, [footerWaiting, dispatch])
+  }, [footerWaiting, dispatch, failFooterConfigQueue])
 
   useEffect(() => {
     if (!enginePending) return
     return scheduleSaveWatchdog(() => {
+      const pending = engineSaveRef.current
       engineSaveRef.current = null
       setEnginePending(false)
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: "听写引擎切换结果未知，请核对当前配置。" })
+      const detail = "听写引擎切换结果未知，请核对当前配置。"
+      if (pending?.id) retireVoiceErrorOwner(pending.id)
+      const unknownOwner = pending?.id ? `voice-engine-unknown:${pending.id}` : `voice-engine-timeout:${crypto.randomUUID()}`
+      engineSaveFailedRef.current = true
+      engineLastErrorOwnerRef.current = unknownOwner
+      setEngineSaveFailed(true)
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
+      pending?.resolve({ status: "unknown", detail })
     }, SETTINGS_SAVE_TIMEOUT_MS)
-  }, [enginePending, dispatch])
+  }, [enginePending, dispatch, retireVoiceErrorOwner])
 
   useEffect(() => {
     if (!voicePrefsPending) return
     return scheduleSaveWatchdog(() => {
+      const pending = voicePrefsRef.current
       voicePrefsRef.current = null
       setVoicePrefsPending(false)
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: "本机听写设置保存结果未知，草稿已保留。" })
+      const detail = "本机听写设置保存结果未知，草稿已保留。"
+      if (pending?.id) retireVoiceErrorOwner(pending.id)
+      const unknownOwner = pending?.id ? `voice-prefs-unknown:${pending.id}` : `voice-prefs-timeout:${crypto.randomUUID()}`
+      voicePrefsLastErrorOwnerRef.current = unknownOwner
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
+      pending?.resolve({ status: "unknown", detail })
     }, SETTINGS_SAVE_TIMEOUT_MS)
-  }, [voicePrefsPending, dispatch])
+  }, [voicePrefsPending, dispatch, retireVoiceErrorOwner])
 
   useEffect(() => {
     if (!externalPending) return
     return scheduleSaveWatchdog(() => {
+      const pending = externalSaveRef.current
       externalSaveRef.current = null
       setExternalPending(false)
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: "保存结果未知，草稿已保留。请核对当前配置后重试。" })
+      const detail = "保存结果未知，草稿已保留。请核对当前配置后重试。"
+      if (pending?.id) retireVoiceErrorOwner(pending.id)
+      const unknownOwner = pending?.id ? `voice-external-unknown:${pending.id}` : `voice-external-timeout:${crypto.randomUUID()}`
+      externalLastErrorOwnerRef.current = unknownOwner
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: unknownOwner })
+      pending?.resolve({ status: "unknown", detail })
     }, SETTINGS_SAVE_TIMEOUT_MS)
-  }, [externalPending, dispatch])
+  }, [externalPending, dispatch, retireVoiceErrorOwner])
 
   const immediateSave = state.immediateSave
   const immediateConfigRef = useRef(state.config)
@@ -746,59 +917,85 @@ export function SettingsSlideout() {
     externalModelDraft !== null || externalKeyDraft.length > 0
   const voicePrefsHasEdits = voiceEndpointDraft !== null || Object.keys(voicePrefsDraft).length > 0
   const engineHasEdits = engineSelection !== null && engineSelection !== committedEngine
+  const visibleVoiceModelError =
+    state.voiceModelError &&
+    (!state.voiceModelErrorOwner || !state.retiredVoiceModelErrorOwners.includes(state.voiceModelErrorOwner))
+      ? state.voiceModelError
+      : null
 
   const enableExternalOnSave = engineSelection === "external" && engineHasEdits && externalPrivacyAck
-  const handleSaveExternal = () => {
-    if (externalSaveRef.current || state.connectionState !== "connected" || !externalHasEdits) return
+  const handleSaveExternal = (): Promise<FooterLaneOutcome> => {
+    if (externalSaveRef.current) return Promise.resolve({ status: "failed", detail: "外部转写配置正在保存中，请稍候。" })
+    if (connectionStateRef.current !== "connected") {
+      const detail = "Companion 未连接，外部转写配置草稿已保留。"
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
+      return Promise.resolve({ status: "failed", detail })
+    }
+    if (!externalHasEdits) return Promise.resolve({ status: "saved" })
     const external = state.voiceModel?.external
     const style = externalStyleDraft ?? external?.style ?? "deepseek"
     const baseUrl = externalBaseDraft ?? external?.baseUrl ?? ""
     const model = style === "openai" ? externalModelDraft ?? external?.model ?? "whisper-1" : external?.model ?? "whisper-1"
     const id = `voice-external-save:${crypto.randomUUID()}`
-    externalSaveRef.current = {
-      id,
-      style: externalStyleDraft,
-      base: externalBaseDraft,
-      model: externalModelDraft,
-      key: externalKeyDraft,
-      enable: enableExternalOnSave,
-      target: {
-        style,
-        baseUrl,
-        model,
-        keyConfigured: external?.keyConfigured === true || (externalKeyDraft.trim() !== "" && externalKeyDraft.trim() !== "***"),
-      },
-    }
-    setExternalPending(true)
-    setExternalSaved(false)
-    dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
-    try {
-      chrome.runtime.sendMessage({
-        type: "voice.external.set",
-        ...(enableExternalOnSave ? { enable: true, privacy_ack_external_v1: true } : {}),
+    return new Promise<FooterLaneOutcome>(resolve => {
+      externalSaveRef.current = {
         id,
-        source: "settings",
-        style,
-        baseUrl,
-        ...(style === "openai" ? { model } : {}),
-        ...(externalKeyDraft ? { apiKey: externalKeyDraft } : {}),
-      }, (response: unknown) => {
-        const parsed = parseVoiceSettingsSendResponse(response, chrome.runtime.lastError?.message ?? null)
-        if (parsed.ok === false && externalSaveRef.current?.id === id) {
-          externalSaveRef.current = null
-          setExternalPending(false)
-          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error })
-        }
-      })
-    } catch (error) {
-      externalSaveRef.current = null
-      setExternalPending(false)
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: error instanceof Error ? error.message : String(error) })
-    }
+        style: externalStyleDraft,
+        base: externalBaseDraft,
+        model: externalModelDraft,
+        key: externalKeyDraft,
+        enable: enableExternalOnSave,
+        target: {
+          style,
+          baseUrl,
+          model,
+          keyConfigured: external?.keyConfigured === true || (externalKeyDraft.trim() !== "" && externalKeyDraft.trim() !== "***"),
+        },
+        resolve,
+      }
+      setExternalPending(true)
+      setExternalSaved(false)
+      retireVoiceErrorOwner(externalLastErrorOwnerRef.current)
+      externalLastErrorOwnerRef.current = null
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
+      try {
+        chrome.runtime.sendMessage({
+          type: "voice.external.set",
+          ...(enableExternalOnSave ? { enable: true, privacy_ack_external_v1: true } : {}),
+          id,
+          source: "settings",
+          style,
+          baseUrl,
+          ...(style === "openai" ? { model } : {}),
+          ...(externalKeyDraft ? { apiKey: externalKeyDraft } : {}),
+        }, (response: unknown) => {
+          const parsed = parseVoiceSettingsSendResponse(response, chrome.runtime.lastError?.message ?? null)
+          if (parsed.ok === false && externalSaveRef.current?.id === id) {
+            externalSaveRef.current = null
+            setExternalPending(false)
+            const sendOwner = `voice-external-send:${id}`
+            retireVoiceErrorOwner(id)
+            externalLastErrorOwnerRef.current = sendOwner
+            dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error, owner: sendOwner })
+            resolve({ status: "failed", detail: parsed.error })
+          }
+        })
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        externalSaveRef.current = null
+        setExternalPending(false)
+        const sendOwner = `voice-external-send:${id}`
+        retireVoiceErrorOwner(id)
+        externalLastErrorOwnerRef.current = sendOwner
+        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: sendOwner })
+        resolve({ status: "failed", detail })
+      }
+    })
   }
 
-  const handleSaveLocal = async () => {
-    if (!localHasEdits || localSavingRef.current) return
+  const handleSaveLocal = async (): Promise<FooterLaneOutcome> => {
+    if (!localHasEdits) return { status: "saved" }
+    if (localSavingRef.current) return { status: "failed", detail: "本机设置正在保存中，请稍候。" }
     const submitted = { ...localDraft }
     const summonerPatch: {
       send_shortcut?: AgentState["sendShortcut"]
@@ -824,16 +1021,18 @@ export function SettingsSlideout() {
     setLocalSaved(false)
     try {
       if (hasCompanionSettings) {
-        if (state.connectionState !== "connected") throw new Error("Companion 未连接，对话设置草稿已保留。")
+        if (connectionStateRef.current !== "connected") throw new Error("Companion 未连接，对话设置草稿已保留。")
         const revision = await new Promise<string>((resolve, reject) => {
           const id = `shortcut-config-get:${crypto.randomUUID()}`
           let done = false
+          const onDisconnect = () => finish(undefined, "连接已断开，对话设置保存结果未知，草稿已保留。")
           const finish = (revision?: string, error?: string) => {
             if (done) return
             done = true
             window.clearTimeout(timer)
             chrome.runtime.onMessage.removeListener(listener)
-            revision ? resolve(revision) : reject(new Error(error || "无法读取当前配置版本，对话设置草稿已保留。"))
+            disconnectListenersRef.current.delete(onDisconnect)
+            revision ? resolve(revision) : reject(new Error(error || "无法读取当前配置版本，对话设置保存结果未知，草稿已保留。"))
           }
           const listener = (message: { id?: string; type?: string; config_revision?: string; error?: string }) => {
             if (message.id !== id) return
@@ -842,6 +1041,7 @@ export function SettingsSlideout() {
           }
           const timer = window.setTimeout(() => finish(), 15000)
           chrome.runtime.onMessage.addListener(listener)
+          disconnectListenersRef.current.add(onDisconnect)
           try {
             chrome.runtime.sendMessage({ type: "config.get", id }, response => {
               const error = chrome.runtime.lastError?.message || (response?.ok === false ? response.error : "")
@@ -852,11 +1052,13 @@ export function SettingsSlideout() {
         const id = `settings-save:${crypto.randomUUID()}`
         await new Promise<void>((resolve, reject) => {
           let done = false
+          const onDisconnect = () => finish("连接已断开，对话设置保存结果未知，草稿已保留。")
           const finish = (error?: string) => {
             if (done) return
             done = true
             window.clearTimeout(timer)
             chrome.runtime.onMessage.removeListener(listener)
+            disconnectListenersRef.current.delete(onDisconnect)
             error ? reject(new Error(error)) : resolve()
           }
           const listener = (message: { id?: string; type?: string; error?: string; config_applied_revision?: string; config_revision?: string; config?: { summoner?: { send_shortcut?: string; conversation_font_size?: string } } }) => {
@@ -872,6 +1074,7 @@ export function SettingsSlideout() {
           }
           const timer = window.setTimeout(() => finish("对话设置保存结果未知，请核对后重试。"), 15000)
           chrome.runtime.onMessage.addListener(listener)
+          disconnectListenersRef.current.add(onDisconnect)
           try {
             chrome.runtime.sendMessage({ type: "config.set", id, config_revision: revision, config: { summoner: summonerPatch } }, response => {
               const error = chrome.runtime.lastError?.message || (response?.ok === false ? response.error : "")
@@ -899,36 +1102,58 @@ export function SettingsSlideout() {
         return next
       })
       setLocalSaved(true)
+      return { status: "saved" }
     } catch (error) {
-      setLocalSaveError(error instanceof Error && hasCompanionSettings ? error.message : "本机设置未保存，草稿已保留，请重试。")
+      const detail = error instanceof Error && hasCompanionSettings ? error.message : "本机设置未保存，草稿已保留，请重试。"
+      setLocalSaveError(detail)
+      return { status: classifyFooterFailure(detail), detail }
     } finally {
       localSavingRef.current = false
       setLocalSaving(false)
     }
   }
 
-  const handleSaveVoicePrefs = () => {
-    if (voicePrefsRef.current || !voicePrefsHasEdits || state.connectionState !== "connected") return
-    const id = `voice-prefs-save:${crypto.randomUUID()}`
-    const submitted = { id, prefs: { ...voicePrefsDraft }, endpoint: voiceEndpointDraft }
-    voicePrefsRef.current = submitted
-    setVoicePrefsPending(true)
-    dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
-    try {
-      chrome.runtime.sendMessage({ type: "voice.model.set_prefs", source: "settings", id, ...submitted.prefs,
-        ...(submitted.endpoint !== null ? { modelDownloadEndpoint: submitted.endpoint.trim() } : {}) }, (response: unknown) => {
-        const parsed = parseVoiceSettingsSendResponse(response, chrome.runtime.lastError?.message ?? null)
-        if (parsed.ok === false && voicePrefsRef.current?.id === id) {
-          voicePrefsRef.current = null
-          setVoicePrefsPending(false)
-          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error })
-        }
-      })
-    } catch (error) {
-      voicePrefsRef.current = null
-      setVoicePrefsPending(false)
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: error instanceof Error ? error.message : String(error) })
+  const handleSaveVoicePrefs = (): Promise<FooterLaneOutcome> => {
+    if (voicePrefsRef.current) return Promise.resolve({ status: "failed", detail: "本机听写设置正在保存中，请稍候。" })
+    if (!voicePrefsHasEdits) return Promise.resolve({ status: "saved" })
+    if (connectionStateRef.current !== "connected") {
+      const detail = "Companion 未连接，本机听写设置草稿已保留。"
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail })
+      return Promise.resolve({ status: "failed", detail })
     }
+    const id = `voice-prefs-save:${crypto.randomUUID()}`
+    return new Promise<FooterLaneOutcome>(resolve => {
+      const submitted = { id, prefs: { ...voicePrefsDraft }, endpoint: voiceEndpointDraft, resolve }
+      voicePrefsRef.current = submitted
+      setVoicePrefsPending(true)
+      retireVoiceErrorOwner(voicePrefsLastErrorOwnerRef.current)
+      voicePrefsLastErrorOwnerRef.current = null
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
+      try {
+        chrome.runtime.sendMessage({ type: "voice.model.set_prefs", source: "settings", id, ...submitted.prefs,
+          ...(submitted.endpoint !== null ? { modelDownloadEndpoint: submitted.endpoint.trim() } : {}) }, (response: unknown) => {
+          const parsed = parseVoiceSettingsSendResponse(response, chrome.runtime.lastError?.message ?? null)
+          if (parsed.ok === false && voicePrefsRef.current?.id === id) {
+            voicePrefsRef.current = null
+            setVoicePrefsPending(false)
+            const sendOwner = `voice-prefs-send:${id}`
+            retireVoiceErrorOwner(id)
+            voicePrefsLastErrorOwnerRef.current = sendOwner
+            dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error, owner: sendOwner })
+            resolve({ status: "failed", detail: parsed.error })
+          }
+        })
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        voicePrefsRef.current = null
+        setVoicePrefsPending(false)
+        const sendOwner = `voice-prefs-send:${id}`
+        retireVoiceErrorOwner(id)
+        voicePrefsLastErrorOwnerRef.current = sendOwner
+        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: sendOwner })
+        resolve({ status: "failed", detail })
+      }
+    })
   }
 
   const modelState = state.voiceModel
@@ -937,28 +1162,60 @@ export function SettingsSlideout() {
   const engineReady = engineSelection === "browser" || (engineSelection === "local" && selectedModelReady) ||
     (engineSelection === "system" && systemReady) ||
     (engineSelection === "external" && externalPrivacyAck && modelState?.external?.keyConfigured === true && !externalHasEdits)
-  const handleSaveEngine = (explicitEnable = false) => {
-    if (!engineSelection || !engineReady || !engineHasEdits || engineSaveRef.current || state.connectionState !== "connected") return
-    if (!explicitEnable && (engineSelection === "local" || engineSelection === "system") && !enginePrivacyAck) return
-    const id = `voice-engine-save:${crypto.randomUUID()}`
-    engineSaveRef.current = { id, engine: engineSelection }
-    setEnginePending(true)
-    dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
-    try {
-      chrome.runtime.sendMessage({ type: "voice.model.set_engine", source: "settings", id, engine: engineSelection,
-        ...(engineSelection === "external" ? { privacy_ack_external_v1: true } : engineSelection === "local" || engineSelection === "system" ? { privacy_ack_v2: true } : {}) }, (response: unknown) => {
-        const parsed = parseVoiceSettingsSendResponse(response, chrome.runtime.lastError?.message ?? null)
-        if (parsed.ok === false && engineSaveRef.current?.id === id) {
-          engineSaveRef.current = null
-          setEnginePending(false)
-          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error })
-        }
-      })
-    } catch (error) {
-      engineSaveRef.current = null
-      setEnginePending(false)
-      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: error instanceof Error ? error.message : String(error) })
+  const handleSaveEngine = (explicitEnable = false): Promise<FooterLaneOutcome> => {
+    if (engineSaveRef.current) return Promise.resolve({ status: "failed", detail: "听写引擎正在切换中，请稍候。" })
+    if (!engineSelection || !engineHasEdits) return Promise.resolve({ status: "saved" })
+    if (connectionStateRef.current !== "connected") {
+      const id = `voice-engine-save:${crypto.randomUUID()}`
+      const detail = "Companion 未连接，听写引擎切换未提交。"
+      retireVoiceErrorOwner(engineLastErrorOwnerRef.current)
+      engineSaveFailedRef.current = true
+      engineLastErrorOwnerRef.current = id
+      setEngineSaveFailed(true)
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: id })
+      return Promise.resolve({ status: "failed", detail })
     }
+    if (!engineReady || (!explicitEnable && (engineSelection === "local" || engineSelection === "system") && !enginePrivacyAck)) {
+      return Promise.resolve({ status: "failed", detail: "听写引擎尚未满足启用条件，请先完成确认。" })
+    }
+    const id = `voice-engine-save:${crypto.randomUUID()}`
+    return new Promise<FooterLaneOutcome>(resolve => {
+      engineSaveRef.current = { id, engine: engineSelection, resolve }
+      setEnginePending(true)
+      engineSaveFailedRef.current = false
+      retireVoiceErrorOwner(engineLastErrorOwnerRef.current)
+      engineLastErrorOwnerRef.current = null
+      setEngineSaveFailed(false)
+      dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
+      try {
+        chrome.runtime.sendMessage({ type: "voice.model.set_engine", source: "settings", id, engine: engineSelection,
+          ...(engineSelection === "external" ? { privacy_ack_external_v1: true } : engineSelection === "local" || engineSelection === "system" ? { privacy_ack_v2: true } : {}) }, (response: unknown) => {
+          const parsed = parseVoiceSettingsSendResponse(response, chrome.runtime.lastError?.message ?? null)
+          if (parsed.ok === false && engineSaveRef.current?.id === id) {
+            engineSaveRef.current = null
+            setEnginePending(false)
+            const sendOwner = `voice-engine-send:${id}`
+            retireVoiceErrorOwner(id)
+            engineSaveFailedRef.current = true
+            engineLastErrorOwnerRef.current = sendOwner
+            setEngineSaveFailed(true)
+            dispatch({ type: "SET_VOICE_MODEL_ERROR", error: parsed.error, owner: sendOwner })
+            resolve({ status: "failed", detail: parsed.error })
+          }
+        })
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        engineSaveRef.current = null
+        setEnginePending(false)
+        const sendOwner = `voice-engine-send:${id}`
+        retireVoiceErrorOwner(id)
+        engineSaveFailedRef.current = true
+        engineLastErrorOwnerRef.current = sendOwner
+        setEngineSaveFailed(true)
+        dispatch({ type: "SET_VOICE_MODEL_ERROR", error: detail, owner: sendOwner })
+        resolve({ status: "failed", detail })
+      }
+    })
   }
 
   const handleSave = (queueRest = false) => {
@@ -969,7 +1226,11 @@ export function SettingsSlideout() {
     dispatch({ type: "BEGIN_SETTINGS_SAVE", submission })
     chrome.runtime.sendMessage({ type: "config.set", id, config_revision: submission.revision, config: submission.patch }, (response) => {
       // This callback only reports transport admission, never persistence.
-      if (chrome.runtime.lastError || !response?.ok) dispatch({ type: "SETTINGS_SAVE_UNKNOWN", id, error: chrome.runtime.lastError?.message || response?.error })
+      if (chrome.runtime.lastError || !response?.ok) {
+        const error = chrome.runtime.lastError?.message || response?.error
+        if (footerQueueRef.current?.id === id && error) footerQueueRef.current.error = error
+        dispatch({ type: "SETTINGS_SAVE_UNKNOWN", id, error })
+      }
     })
   }
 
@@ -986,7 +1247,12 @@ export function SettingsSlideout() {
   }
   const computerHasEdits = Object.keys(computerDraft).length > 0
   const canSaveComputer = computerHasEdits && state.connectionState === "connected" && state.computerModel?.modelStatus !== "downloading"
-  const saveComputerDraft = async (): Promise<boolean> => {
+  const saveComputerDraft = async (): Promise<FooterLaneOutcome> => {
+    if (connectionStateRef.current !== "connected") {
+      const detail = "Companion 未连接，本机视觉模型设置草稿已保留。"
+      setLocalSaveError(detail)
+      return { status: "failed", detail }
+    }
     const entries = Object.entries(computerDraft) as Array<[keyof ComputerDraft, string]>
     for (const [key, value] of entries) {
       const id = `computer-settings:${crypto.randomUUID()}`
@@ -995,11 +1261,13 @@ export function SettingsSlideout() {
       try {
         await new Promise<void>((resolve, reject) => {
           let done = false
+          const onDisconnect = () => finish("连接已断开，本机视觉模型设置保存结果未知，草稿已保留。")
           const finish = (error?: string) => {
             if (done) return
             done = true
             window.clearTimeout(timer)
             chrome.runtime.onMessage.removeListener(listener)
+            disconnectListenersRef.current.delete(onDisconnect)
             error ? reject(new Error(error)) : resolve()
           }
           const listener = (message: { id?: string; type?: string; error?: string; [key: string]: unknown }) => {
@@ -1012,6 +1280,7 @@ export function SettingsSlideout() {
           }
           const timer = window.setTimeout(() => finish("本机模型设置保存结果未知，请核对后重试。"), 15000)
           chrome.runtime.onMessage.addListener(listener)
+          disconnectListenersRef.current.add(onDisconnect)
           try {
             chrome.runtime.sendMessage({ type, source: "settings", id, [field]: value }, response => {
               const error = chrome.runtime.lastError?.message || (response?.ok === false ? response.error : "")
@@ -1024,12 +1293,13 @@ export function SettingsSlideout() {
           const next = { ...current }; delete next[key]; return next
         })
       } catch (error) {
-        setLocalSaveError(error instanceof Error ? error.message : String(error))
-        return false
+        const detail = error instanceof Error ? error.message : String(error)
+        setLocalSaveError(detail)
+        return { status: classifyFooterFailure(detail), detail }
       }
     }
     setFooterNotice("本机视觉模型设置已保存。")
-    return true
+    return { status: "saved" }
   }
   const canSaveConfig = hasEdits && !saveBlocked && draft?.revision === state.configRevision
   const canSaveExternal = externalHasEdits && state.connectionState === "connected" && !externalPending
@@ -1044,45 +1314,148 @@ export function SettingsSlideout() {
   const canSaveVoicePrefs = voicePrefsHasEdits && state.connectionState === "connected" && !voicePrefsPending
   const canSaveEngine = !!modelState && engineHasEdits && engineReady && state.connectionState === "connected" && !enginePending &&
     (engineSelection !== "local" && engineSelection !== "system" || enginePrivacyAck)
-  const footerDisabled = footerWaiting || footerRunning || localSaving || externalPending || voicePrefsPending || enginePending || !(canSaveConfig || canSaveComputer || canSaveExternal || canSaveLocal || canSaveMeeting || canSaveProfile || canSaveMinutes || canSaveTranslation || canSaveVisual || canSaveEnv || canSaveMicrophone || canSaveVoicePrefs || canSaveEngine)
+  const footerBusy = footerWaiting || footerRunning || localSaving || externalPending || voicePrefsPending || enginePending || !!envFooter?.saving
+  const footerDisabled = footerBusy || !(canSaveConfig || canSaveComputer || canSaveExternal || canSaveLocal || canSaveMeeting || canSaveProfile || canSaveMinutes || canSaveTranslation || canSaveVisual || canSaveEnv || canSaveMicrophone || canSaveVoicePrefs || canSaveEngine)
+  const recordFooterOutcome = (lane: FooterSaveLaneId, outcome: FooterLaneOutcome): boolean => {
+    updateFooterBatch(batch => setFooterBatchItem(batch, lane, outcome.status, outcome.detail))
+    if (outcome.status === "saved") return true
+    const skipReason = outcome.status === "unknown"
+      ? "前序项保存结果未知，未提交，草稿已保留"
+      : "前序项未保存，未提交，草稿已保留"
+    updateFooterBatch(batch => skipRemainingFooterBatchItems(batch, skipReason))
+    return false
+  }
   const saveRemaining = async (receipt?: ConfigSaveReceipt) => {
     if (footerRunningRef.current) return
     footerRunningRef.current = true
     setFooterRunning(true)
     try {
       const translationResult = canSaveTranslation ? await translationFooter?.save(receipt) : undefined
-      if (translationResult === false) return
-      const profileResult = canSaveProfile ? await profileFooter?.save(translationResult) : undefined
-      if (profileResult === false) return
-      const known = profileResult && typeof profileResult === "object" ? profileResult : translationResult
+      if (canSaveTranslation) {
+        if (translationResult === false) {
+          const detail = translationFooter?.error || undefined
+          recordFooterOutcome("translation", { status: classifyFooterFailure(detail), detail })
+          return
+        }
+        recordFooterOutcome("translation", { status: "saved" })
+      }
+      const translationKnown = translationResult && typeof translationResult === "object" ? translationResult : undefined
+      const profileResult = canSaveProfile ? await profileFooter?.save(translationKnown) : undefined
+      if (canSaveProfile) {
+        if (profileResult === false) {
+          const detail = profileFooter?.error || undefined
+          recordFooterOutcome("profile", { status: classifyFooterFailure(detail), detail })
+          return
+        }
+        recordFooterOutcome("profile", { status: "saved" })
+      }
+      const known = profileResult && typeof profileResult === "object" ? profileResult : translationKnown
       const minutesResult = canSaveMinutes ? await minutesFooter?.save(known) : undefined
-      if (minutesResult === false) return
+      if (canSaveMinutes) {
+        if (minutesResult === false) {
+          const detail = minutesFooter?.error || undefined
+          recordFooterOutcome("minutes", { status: classifyFooterFailure(detail), detail })
+          return
+        }
+        recordFooterOutcome("minutes", { status: "saved" })
+      }
       const afterMinutes = minutesResult && typeof minutesResult === "object" ? minutesResult : known
-      if (canSaveVisual && (await visualFooter?.save(afterMinutes)) === false) return
+      if (canSaveVisual) {
+        if ((await visualFooter?.save(afterMinutes)) === false) {
+          const detail = visualFooter?.error || undefined
+          recordFooterOutcome("visual", { status: classifyFooterFailure(detail), detail })
+          return
+        }
+        recordFooterOutcome("visual", { status: "saved" })
+      }
       if (canSaveProfile || canSaveMinutes || canSaveTranslation || canSaveVisual) setFooterNotice("模型配置已保存并核对。")
-      if (canSaveComputer && !(await saveComputerDraft())) return
-      if (canSaveExternal) handleSaveExternal()
-      if (canSaveLocal) await handleSaveLocal()
+      if (canSaveComputer) {
+        const outcome = await saveComputerDraft()
+        if (!recordFooterOutcome("computer", outcome)) return
+      }
+      if (canSaveExternal) {
+        const outcome = await handleSaveExternal()
+        if (!recordFooterOutcome("external", outcome)) return
+      }
+      if (canSaveLocal) {
+        const outcome = await handleSaveLocal()
+        if (!recordFooterOutcome("local", outcome)) return
+      }
       if (canSaveMeeting) {
-        if ((await meetingFooter?.save()) === false) return
+        if ((await meetingFooter?.save()) === false) {
+          const detail = meetingFooter?.error || undefined
+          recordFooterOutcome("meeting", { status: classifyFooterFailure(detail), detail })
+          return
+        }
+        recordFooterOutcome("meeting", { status: "saved" })
         setFooterNotice("会议转写设置已保存并核对。")
       }
-      if (canSaveEnv) envFooter?.save()
-      if (canSaveMicrophone && (await microphoneFooter?.save()) === false) return
-      if (canSaveVoicePrefs) handleSaveVoicePrefs()
-      if (canSaveEngine) handleSaveEngine()
+      if (canSaveEnv) {
+        const outcome = envFooter ? await envFooter.save() : { status: "failed" as const, detail: "环境变量保存器不可用，草稿已保留。" }
+        if (!recordFooterOutcome("env", outcome)) return
+      }
+      if (canSaveMicrophone) {
+        if ((await microphoneFooter?.save()) === false) {
+          const detail = microphoneFooter?.error || undefined
+          recordFooterOutcome("microphone", { status: classifyFooterFailure(detail), detail })
+          return
+        }
+        recordFooterOutcome("microphone", { status: "saved" })
+      }
+      if (canSaveVoicePrefs) {
+        const outcome = await handleSaveVoicePrefs()
+        if (!recordFooterOutcome("voicePrefs", outcome)) return
+      }
+      if (canSaveEngine) {
+        const outcome = await handleSaveEngine()
+        if (!recordFooterOutcome("engine", outcome)) return
+      }
+      updateFooterBatch(batch => skipRemainingFooterBatchItems(
+        batch,
+        connectionStateRef.current !== "connected"
+          ? "Companion 已断开，未提交，草稿已保留"
+          : "当前项未满足保存条件，未提交，草稿已保留",
+      ))
     } finally {
       footerRunningRef.current = false
       setFooterRunning(false)
     }
   }
   afterConfigRef.current = (receipt) => { void saveRemaining(receipt) }
+  const collectActiveFooterLanes = (): FooterSaveLaneId[] => {
+    const lanes: FooterSaveLaneId[] = []
+    if (canSaveConfig) lanes.push("config")
+    if (canSaveTranslation) lanes.push("translation")
+    if (canSaveProfile) lanes.push("profile")
+    if (canSaveMinutes) lanes.push("minutes")
+    if (canSaveVisual) lanes.push("visual")
+    if (canSaveComputer) lanes.push("computer")
+    if (canSaveExternal) lanes.push("external")
+    if (canSaveLocal) lanes.push("local")
+    if (canSaveMeeting) lanes.push("meeting")
+    if (canSaveEnv) lanes.push("env")
+    if (canSaveMicrophone) lanes.push("microphone")
+    if (canSaveVoicePrefs) lanes.push("voicePrefs")
+    if (canSaveEngine) lanes.push("engine")
+    return lanes
+  }
   const handleFooterSave = () => {
     setFooterNotice(null)
+    setLocalSaveError(null)
+    const activeLanes = collectActiveFooterLanes()
+    if (!activeLanes.length) return
+    const nextBatch = activeLanes.length >= 2 ? createFooterBatch(`footer-batch:${crypto.randomUUID()}`, activeLanes) : null
+    footerBatchRef.current = nextBatch
+    setFooterBatch(nextBatch)
     if (canSaveConfig) {
-      const other = canSaveComputer || canSaveExternal || canSaveLocal || canSaveMeeting || canSaveProfile || canSaveMinutes || canSaveTranslation || canSaveVisual || canSaveEnv || canSaveMicrophone || canSaveVoicePrefs || canSaveEngine
-      handleSave(other)
+      handleSave(activeLanes.length > 1)
       return
+    }
+    if (activeLanes.length === 1) {
+      const only = activeLanes[0]
+      if (only === "external") { void handleSaveExternal(); return }
+      if (only === "voicePrefs") { void handleSaveVoicePrefs(); return }
+      if (only === "engine") { void handleSaveEngine(); return }
     }
     void saveRemaining()
   }
@@ -1450,7 +1823,7 @@ export function SettingsSlideout() {
   return (
     <Modal
       open={state.settingsOpen}
-      onClose={() => { if (!footerWaiting && !footerRunning) dispatch({ type: "TOGGLE_SETTINGS" }) }}
+      onClose={() => { if (!footerBusy) dispatch({ type: "TOGGLE_SETTINGS" }) }}
       overlayStyle={styles.backdrop}
       panelStyle={styles.panel}
       panelClassName="cm-settings-panel"
@@ -1459,7 +1832,7 @@ export function SettingsSlideout() {
         <div className="cm-settings-content" onFocusCapture={event => { lastSettingsFocus.current = event.target as HTMLElement }} {...(licenseDoorShouldOpen(state.computerModelLicenseDoor) ? { inert: "" } : {})}>
         <div className="cm-settings-header" style={styles.header}>
           <h3 style={{ margin: 0, fontSize: 15 }}>设置</h3>
-          <button type="button" aria-label="关闭设置" className="cm-icon-button" style={styles.closeBtn} disabled={footerWaiting || footerRunning} onClick={() => dispatch({ type: "TOGGLE_SETTINGS" })}>✕</button>
+          <button type="button" aria-label="关闭设置" className="cm-icon-button" style={styles.closeBtn} disabled={footerBusy} onClick={() => dispatch({ type: "TOGGLE_SETTINGS" })}>✕</button>
         </div>
 
         <div className="cm-settings-status">
@@ -1473,7 +1846,7 @@ export function SettingsSlideout() {
             {settingsCategories.map(category => <button type="button" key={category} aria-current={activeCategory === category ? "page" : undefined}
               onClick={() => selectSettingsCategory(category)}>{SETTINGS_CATEGORIES[category].title}</button>)}
           </nav>
-          <div ref={settingsBody} className="cm-settings-body" style={styles.body} {...(footerWaiting || footerRunning ? { inert: "" } : {})}>
+          <div ref={settingsBody} className="cm-settings-body" style={styles.body} {...(footerBusy ? { inert: "" } : {})}>
             {settingsRoute.view !== "home" && <button type="button" className="cm-settings-back" onClick={goBackInSettings}>
               <span aria-hidden="true">‹</span> {settingsRoute.view === "category" ? "返回设置首页" : `返回${SETTINGS_CATEGORIES[settingsRoute.category].title}`}
             </button>}
@@ -2708,7 +3081,7 @@ export function SettingsSlideout() {
                         <button
                           type="button"
                           style={styles.secondaryBtn}
-                          onClick={handleSaveExternal}
+                          onClick={() => { void handleSaveExternal() }}
                           disabled={externalPending || state.connectionState !== "connected" || !externalHasEdits}
                         >
                           {enableExternalOnSave ? "保存外部转写并启用" : "保存外部转写"}
@@ -3261,9 +3634,9 @@ export function SettingsSlideout() {
                     我已阅读上述音频处理说明，同意启用所选听写引擎。
                   </label>}
 
-                  {state.voiceModelError && (
+                  {visibleVoiceModelError && (
                     <div style={{ ...styles.helpText, color: tokens.danger, marginTop: 4 }}>
-                      {modelProbeErrorLabel(state.voiceModelError) || state.voiceModelError}
+                      {modelProbeErrorLabel(visibleVoiceModelError) || visibleVoiceModelError}
                     </div>
                   )}
                 </>
@@ -4849,9 +5222,80 @@ export function SettingsSlideout() {
             {enableExternalOnSave && externalHasEdits && <span role="status">保存后将使用此服务进行聊天听写。</span>}
             {engineHasEdits && engineSelection === "external" && !externalPrivacyAck && <span role="status">启用外部转写前，请先勾选音频发送说明。</span>}
             {engineHasEdits && engineSelection === "external" && !externalHasEdits && externalPrivacyAck && modelState?.external?.keyConfigured && <span role="status">外部转写配置已保存，点击保存启用该引擎。</span>}
-            {(savingExternal || externalHasEdits || voicePrefsHasEdits) && state.voiceModelError && <span role="alert">{modelProbeErrorLabel(state.voiceModelError) || state.voiceModelError}</span>}
+            {(savingExternal || externalHasEdits || voicePrefsHasEdits || engineHasEdits || enginePending || engineSaveFailed) && visibleVoiceModelError && <span role="alert">{modelProbeErrorLabel(visibleVoiceModelError) || visibleVoiceModelError}</span>}
             {localSaveError && <span role="alert">{localSaveError}</span>}
             {[meetingFooter, profileFooter, minutesFooter, translationFooter, visualFooter, envFooter, microphoneFooter].map((control, index) => control?.error ? <span role="alert" key={index}>{control.error}</span> : null)}
+            {footerBatch && footerBatch.items.length >= 2 && (() => {
+              const liveDetailForLane = (lane: FooterSaveLaneId): string | undefined => {
+                switch (lane) {
+                  case "translation": return translationFooter?.error || undefined
+                  case "profile": return profileFooter?.error || undefined
+                  case "minutes": return minutesFooter?.error || undefined
+                  case "visual": return visualFooter?.error || undefined
+                  case "meeting": return meetingFooter?.error || undefined
+                  case "env": return envFooter?.error || undefined
+                  case "microphone": return microphoneFooter?.error || undefined
+                  case "external":
+                  case "voicePrefs":
+                  case "engine":
+                    return visibleVoiceModelError ? (modelProbeErrorLabel(visibleVoiceModelError) || visibleVoiceModelError) : undefined
+                  case "local":
+                  case "computer":
+                    return localSaveError || undefined
+                  default:
+                    return undefined
+                }
+              }
+              const hasIssue = footerBatchHasIssue(footerBatch, liveDetailForLane)
+              const hasPending = footerBatch.items.some(item => item.status === "pending")
+              return (
+                <div
+                  data-testid="settings-footer-batch"
+                  role={hasIssue ? "alert" : "status"}
+                  aria-live={hasIssue ? "assertive" : "polite"}
+                  style={{
+                    marginTop: 4,
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    border: `1px solid ${hasIssue ? tokens.danger : tokens.border}`,
+                    background: tokens.bgElevated,
+                    fontSize: 11,
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <div style={{ fontWeight: 600, color: hasIssue ? tokens.danger : tokens.text, marginBottom: 2 }}>
+                    {hasPending
+                      ? "多项保存回执 · 正在按顺序保存…"
+                      : hasIssue
+                        ? "多项保存回执 · 部分项未完成，草稿已保留"
+                        : "多项保存回执 · 全部已保存"}
+                  </div>
+                  <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 2 }}>
+                    {footerBatch.items.map(item => {
+                      const resolved = resolveFooterBatchItemDisplay(item, liveDetailForLane(item.lane))
+                      const color = resolved.status === "saved"
+                        ? tokens.success
+                        : resolved.status === "failed"
+                          ? tokens.danger
+                          : resolved.status === "pending"
+                            ? tokens.textMuted
+                            : tokens.warning
+                      return (
+                        <li
+                          key={item.lane}
+                          data-testid={`settings-footer-batch-item-${item.lane}`}
+                          data-status={resolved.status}
+                          style={{ color }}
+                        >
+                          <strong>{item.label}</strong>：{footerItemStatusLabel(resolved.status)}
+                          {resolved.detail ? ` — ${resolved.detail}` : ""}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
+              )
+            })()}
             {localSaving && <span role="status">正在保存本机设置…</span>}
             {footerWaiting && <span role="status">正在按顺序保存设置，请等待配置回执…</span>}
             {footerRunning && <span role="status">正在提交其余设置…</span>}
