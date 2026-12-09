@@ -23,12 +23,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: companion/package-lock.json
       - name: Install companion dependencies
         env:
           ONNXRUNTIME_NODE_INSTALL: skip
         run: |
+          $root = Join-Path $env:RUNNER_TEMP "cmspark-917-job"
+          $dirs = @{ HOME = 'home'; USERPROFILE = 'home'; APPDATA = 'roaming'; LOCALAPPDATA = 'local'; CMSPARK_DATA_DIR = 'data'; XDG_CACHE_HOME = 'cache'; NPM_CONFIG_CACHE = 'npm-cache' }
+          foreach ($entry in $dirs.GetEnumerator()) {
+            $dir = Join-Path $root $entry.Value
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [Environment]::SetEnvironmentVariable($entry.Key, $dir, 'Process')
+            "$($entry.Key)=$dir" >> $env:GITHUB_ENV
+          }
           cd companion
           npm ci
       - name: Build companion and stage Windows scripts

@@ -10,6 +10,7 @@ import WebSocket from 'ws'
 const gesture = process.env.CMSPARK_QUICK_CHAT_GESTURE
 const enabled = process.platform === 'win32' && process.env.CMSPARK_QUICK_CHAT_WINDOWS_917 === '1' && (gesture === 'left' || gesture === 'right')
 const execFileAsync = promisify(execFile)
+const { observeQuickChatChildren, uptimeTick } = require(path.resolve('tests/fixtures/quick-chat-windows-children.cjs'))
 
 class Cdp {
   private sequence = 0
@@ -96,6 +97,129 @@ async function waitFor<T>(probe: () => Promise<T | false> | T | false, timeoutMs
   }
 }
 
+function appBrowserExitWaiter(ids: number[], probe: (id: number, signal: 0) => boolean = process.kill) {
+  assert.ok(ids.length && ids.every(id => Number.isSafeInteger(id) && id > 0), 'expected positive app browser process IDs')
+  const pending = new Set(ids)
+  let completion: Promise<true> | undefined
+  return () => completion ??= waitFor<true>(() => {
+    for (const id of pending) {
+      try { probe(id, 0) }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') pending.delete(id)
+      }
+    }
+    return pending.size === 0
+  })
+}
+
+function readAppPort(file: string, observe: (state: string) => void) {
+  try {
+    const lines = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/)
+    const valid = lines.length === 2 && /^\d+$/.test(lines[0]) && lines[1].startsWith('/devtools/browser/')
+    observe(valid ? 'port-valid' : 'port-invalid')
+    return valid && lines
+  } catch (error) {
+    observe((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'port-missing' : 'port-unreadable')
+    return false
+  }
+}
+
+test('the app port probe distinguishes a missing, incomplete and valid dedicated file', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quick-chat-port-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'DevToolsActivePort')
+  const states: string[] = []
+  const probe = () => readAppPort(file, value => states.push(value))
+  assert.equal(probe(), false)
+  fs.writeFileSync(file, '23407\n')
+  assert.equal(probe(), false)
+  fs.writeFileSync(file, '23407\r\n/devtools/browser/fixture')
+  assert.deepEqual(probe(), ['23407', '/devtools/browser/fixture'])
+  assert.deepEqual(states, ['port-missing', 'port-invalid', 'port-valid'])
+})
+
+test('child receipts bind actual asynchronous spawn and exit to the app and its own helper', async t => {
+  const exe = process.execPath
+  const script = 'fixture-handoff.ps1'
+  const profile = 'fixture-profile'
+  const rows: Array<{ role: string; event: string; pid: number; tick: number; code?: number; appPid?: number }> = []
+  t.after(observeQuickChatChildren({ profile, isBrowser: (file: string) => file === exe, helperExe: exe, helperScript: script },
+    (row: typeof rows[number]) => rows.push(row)))
+  // The pipe keeps this particular child alive until both execFile calls finish.
+  const app = spawn(exe, ['-e', 'process.stdin.resume()', '--', '--app=http://127.0.0.1:23403/', '--user-data-dir=' + profile],
+    { stdio: ['pipe', 'ignore', 'ignore'] })
+  const done = exit(app)
+  try {
+    await new Promise<void>((resolve, reject) => { app.once('spawn', resolve); app.once('error', reject) })
+    const helperArgs = ['-e', 'process.exitCode = 7', '--', '-File', script, '41', String(app.pid), exe, '100']
+    const unrelated = [...helperArgs]
+    unrelated[6] = '0'
+    await assert.rejects(execFileAsync(exe, unrelated), { code: 7 })
+    await assert.rejects(execFileAsync(exe, helperArgs), { code: 7 })
+  } finally {
+    app.stdin!.end()
+    await done
+  }
+  assert.deepEqual(rows.map(row => [row.role, row.event, row.code]), [
+    ['app', 'spawn', undefined], ['helper', 'spawn', undefined], ['helper', 'exit', 7], ['app', 'exit', 0],
+  ])
+  assert.equal(rows[0].pid, app.pid)
+  assert.equal(rows[1].appPid, app.pid)
+  assert.equal(rows[1].pid, rows[2].pid)
+  assert.ok(rows.every((row, i) => i === 0 || row.tick >= rows[i - 1].tick))
+})
+
+test('an asynchronous app launch error has neither a spawned PID nor an exit receipt', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quick-chat-spawn-error-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const missing = path.join(dir, 'missing.exe')
+  const rows: Array<{ event: string; pid: number; reason: string }> = []
+  t.after(observeQuickChatChildren({ profile: dir, isBrowser: (file: string) => file === missing },
+    (row: typeof rows[number]) => rows.push(row)))
+  const child = spawn(missing, ['--app=http://127.0.0.1:23403/', '--user-data-dir=' + dir])
+  await assert.rejects(exit(child), { code: 'ENOENT' })
+  assert.deepEqual(rows.map(row => [row.event, row.pid, row.reason]), [['error', 0, 'missing']])
+})
+
+test('app cleanup retires each observed exit even if another app child is still alive and Windows reuses the PID', async () => {
+  const calls: number[][] = []
+  const live = new Set([11])
+  let accessDenied = true
+  const waitForExit = appBrowserExitWaiter([11, 22, 33], (id, signal) => {
+    calls.push([id, signal])
+    if (live.has(id)) return true
+    if (accessDenied && id === 33) throw Object.assign(new Error(), { code: 'EPERM' })
+    throw Object.assign(new Error(), { code: 'ESRCH' })
+  })
+  const result = waitForExit()
+  assert.deepEqual(calls, [[11, 0], [22, 0], [33, 0]])
+  live.delete(11)
+  live.add(22) // an unrelated process acquires the retired app PID
+  accessDenied = false
+  await result
+  assert.equal(waitForExit(), result, 'the after hook must reuse the original completion')
+  const laterCalls = calls.slice(3)
+  assert.ok(laterCalls.every(([id]) => id !== 22), 'the reused PID must never be probed again')
+  assert.deepEqual(laterCalls, [[11, 0], [33, 0]])
+})
+
+test('an unconfirmed app exit fails at the original deadline and cleanup cannot start a second wait', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const waitForExit = appBrowserExitWaiter([11], () => true)
+  const result = waitForExit()
+  await Promise.resolve() // let waitFor schedule its first poll
+  t.mock.timers.tick(15_000)
+  await assert.rejects(result, /WAIT_TIMEOUT/)
+  assert.equal(waitForExit(), result)
+})
+
+test('Windows fallback cleanup closes only the original selected tab when UIA enumerations change', { skip: !enabled }, async () => {
+  const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
+  const { stdout } = await execFileAsync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.resolve('tests/fixtures/quick-chat-tab-cleanup-control.ps1')], { windowsHide: true, timeout: 15_000 })
+  assert.equal(stdout.trim(), 'tab cleanup controls passed')
+})
+
 test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary`, {
   skip: !enabled,
   timeout: 180_000,
@@ -112,13 +236,19 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let tray: ChildProcess | undefined
   let cdp: Cdp | undefined
   let browserOwnerPid = 0
-  const browserProcessIds: number[] = []
+  let waitForAppBrowserExit: ReturnType<typeof appBrowserExitWaiter> | undefined
   let fallback = false
   let completed = false
   let previousHideFirstRun: number | null | undefined
   let trayOutput = ''
   let companionAutoStartAt = 0
   let retainedProfile = ''
+  const phases = new Map<string, { firstTick: number; lastTick: number; count: number }>()
+  const observe = (phase: string, tick: number = uptimeTick()) => {
+    const prior = phases.get(phase)
+    if (prior) { prior.lastTick = tick; prior.count++ }
+    else phases.set(phase, { firstTick: tick, lastTick: tick, count: 1 })
+  }
 
   const driver = async (action: 'open' | 'measure' | 'watch' | 'quit' | 'close' | 'screenshot' | 'census', isolatedProfile = true, expectedHwnd = 0, foregroundDeadlineTick = 0) => {
     const sequence = ++driverSequence
@@ -299,10 +429,18 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       cdp.close()
     }
     try { await stopTray() } catch { /* best effort */ }
-    await waitFor(() => browserProcessIds.every(id => {
-      try { process.kill(id, 0); return false }
-      catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' }
-    }))
+    const children = path.join(root, 'app-children.jsonl')
+    const phaseSummary = Object.fromEntries(phases)
+    console.log('QUICK_CHAT_PHASES_917', JSON.stringify(phaseSummary))
+    try {
+      const childEvents = fs.existsSync(children) ? fs.readFileSync(children, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+      console.log('QUICK_CHAT_CHILDREN_917', JSON.stringify(childEvents))
+      if (process.env.RUNNER_TEMP) {
+        const output = path.join(process.env.RUNNER_TEMP, `cmspark-quick-chat-917-${process.pid}-startup-${gesture}.jsonl`)
+        fs.writeFileSync(output, JSON.stringify({ kind: 'app-startup', phases: phaseSummary, children: childEvents }) + '\n')
+      }
+    } catch { console.error('QUICK_CHAT_STARTUP_TRACE_UNAVAILABLE') }
+    await waitForAppBrowserExit?.()
     let policyCleanupError: unknown
     try {
       if (previousHideFirstRun !== undefined) {
@@ -387,6 +525,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     assert.deepEqual(mouse.map((event: any) => event.flag), gesture === 'left' ? [0x02, 0x04] : [0x08, 0x10])
     assert.equal(menu.menuCandidates.some((candidate: any) => candidate.owned && candidate.items[0] === '快速对话'), true)
     assert.equal(Number.isInteger(menu.menuSelectionTick), true)
+    observe('menu-release', menu.menuSelectionTick)
     const foregroundWatch = driver('watch', true, 0, menu.menuSelectionTick + 10000)
       .then(value => ({ value }), error => ({ error }))
     const launches = () => JSON.parse(fs.readFileSync(trace, 'utf8')) as any[]
@@ -397,19 +536,19 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     assert.equal(launches()[0].args.some((value: string) => value.includes('token=')), false)
     await waitFor(() => trayOutput.includes('[systray2] Mapped action: summoner'))
 
-    stage = 'COMPACT_WINDOW_AND_FOCUS'
+    stage = 'APP_DEBUG_PORT'
     console.log('BROWSER_LAUNCH', JSON.stringify(launches()[0]))
     const portFile = path.join(profile, 'DevToolsActivePort')
-    const parts = await waitFor(() => {
-      try {
-        const lines = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/)
-        return lines.length === 2 && /^\d+$/.test(lines[0]) && lines[1].startsWith('/devtools/browser/') ? lines : false
-      } catch { return false }
-    })
+    const parts = await waitFor(() => readAppPort(portFile, observe))
+    stage = 'APP_CDP_CONNECT'
     cdp = await connect('ws://127.0.0.1:' + parts[0] + parts[1])
+    observe('cdp-connected')
+    stage = 'APP_PAGE'
     const target = await waitFor(async () => {
       const rows = (await cdp!.call('Target.getTargets')).targetInfos as any[]
-      return rows.find(row => row.type === 'page' && row.url === 'http://127.0.0.1:23403/')
+      const page = rows.find(row => row.type === 'page' && row.url === 'http://127.0.0.1:23403/')
+      observe(page ? 'page-found' : 'page-missing')
+      return page
     }).catch(async error => {
       const rows = (await cdp!.call('Target.getTargets')).targetInfos as any[]
       console.error('BROWSER_TARGETS', JSON.stringify(rows.map(row => ({ type: row.type, url: row.url, title: row.title }))))
@@ -417,9 +556,16 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     })
     const session = await cdp.attach(target.targetId)
     await cdp.call('Runtime.enable', {}, session)
-    await waitFor(() => cdp!.evaluate(session, `document.readyState === 'complete' && document.hasFocus() && document.activeElement?.id === 'text'`))
+    stage = 'APP_DOM_AND_INPUT_FOCUS'
+    await waitFor(async () => {
+      const [complete, focus, input] = await cdp!.evaluate(session,
+        `[document.readyState === 'complete', document.hasFocus(), document.activeElement?.id === 'text']`)
+      observe(`dom-complete-${+complete}-focus-${+focus}-input-${+input}`)
+      return complete && focus && input
+    })
     const processInfo = await cdp.call('SystemInfo.getProcessInfo')
-    browserProcessIds.push(...processInfo.processInfo.map((entry: any) => entry.id))
+    stage = 'COMPACT_WINDOW_AND_FOCUS'
+    waitForAppBrowserExit = appBrowserExitWaiter(processInfo.processInfo.map((entry: any) => entry.id))
     const windowInfo = await cdp.call('Browser.getWindowForTarget', { targetId: target.targetId })
     console.log('BROWSER_PROCESS_INFO', JSON.stringify(processInfo))
     console.log('BROWSER_WINDOW_INFO', JSON.stringify(windowInfo))
@@ -473,7 +619,13 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     await waitFor(() => cdp!.evaluate(session, `document.activeElement?.id === 'moreActions' && document.getElementById('moreActions').getAttribute('aria-expanded') === 'false'`))
     assert.equal(await cdp.evaluate(session, `document.getElementById('text').value`), draft)
     assert.deepEqual(fs.readdirSync(path.join(data, 'threads')).sort(), threadsBefore, 'focus and resize must not send a draft')
+    stage = 'APP_BROWSER_EXIT'
     await cdp.call('Browser.close')
+    cdp.close()
+    cdp = undefined
+    // The default browser and its witness may reuse any PID from the app snapshot.
+    await waitForAppBrowserExit()
+    console.log('APP_BROWSER_EXIT_917', JSON.stringify({ exited: processInfo.processInfo.length }))
     await stopTray()
     tray = undefined
 
