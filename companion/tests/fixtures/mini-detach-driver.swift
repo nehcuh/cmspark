@@ -71,10 +71,15 @@ struct MiniDetachDriver {
           guard Date() < limit else { throw Refusal(description: "screen parameter reports did not become quiet") }
           try await Task.sleep(nanoseconds: 50_000_000)
         }
+        if hold, named("CMspark Mini 操作") != nil {
+          // The previous hold ended before the orb's timer fired and left the fan open.
+          mouse(.leftMouseDown); mouse(.leftMouseUp)
+          try await until("the fan left by a short press did not dismiss") { named("CMspark Mini 操作") == nil }
+        }
         let start = Date()
         mouse(.leftMouseDown)
         if hold {
-          try await Task.sleep(nanoseconds: 550_000_000)
+          try await Task.sleep(nanoseconds: UInt64(550 + 250 * (attempt - 1)) * 1_000_000)
           let during = reports.times.filter { $0 >= start }
           // Only a report before the hold timer's 450 ms deadline can cancel the gesture;
           // a later one is usually caused by the conversation the long press just opened.
@@ -91,8 +96,12 @@ struct MiniDetachDriver {
           }
         }
         mouse(.leftMouseUp)
-        guard !hold || named("CMspark Mini 操作") == nil else {
-          throw Refusal(description: "the orb took the long press as a short one")
+        if hold, named("CMspark Mini 操作") != nil {
+          // The release reached the orb before its 450 ms timer had been serviced, so this
+          // was a short press and no chat action exists. Press again, holding longer.
+          jsonLine(["phase": "the orb took the long press as a short one (attempt \(attempt))"])
+          guard attempt < 4 else { throw Refusal(description: "the orb took every long press as a short one") }
+          continue
         }
         return
       }
