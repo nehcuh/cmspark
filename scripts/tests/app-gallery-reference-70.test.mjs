@@ -460,21 +460,242 @@ test('#70 actual hosted Windows witness parses via production parseSample and ma
   }
 })
 
+// Safe Windows system/profile env allowlist for isolated PS 5.1 emitter tests:
+// excludes PSModulePath (so PS7 paths never leak into PS 5.1) and all CI/auth secrets.
+const EMITTER_PS51_SAFE_ENV_KEYS = new Set([
+  'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'OS',
+  'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
+  'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)',
+])
+
+function buildEmitterPs51Env(sourceEnv = process.env) {
+  const env = {}
+  for (const [key, value] of Object.entries(sourceEnv || {})) {
+    if (typeof value !== 'string') continue
+    const upper = key.toUpperCase()
+    if (upper === 'PSMODULEPATH' || !EMITTER_PS51_SAFE_ENV_KEYS.has(upper)) continue
+    env[key] = value
+  }
+  return env
+}
+
+function buildEmitterPs51Argv(scriptPath) {
+  return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath]
+}
+
+// Bounded, redacted failure/completion observation for the isolated PS 5.1 emitter test.
+// Distinguishes pre-body startup timeouts, mid-script stalls, and post-complete teardown
+// stalls without echoing raw stdout, raw stderr, argv, paths, or env values.
+function projectEmitterPs51Observation(result, elapsedMs) {
+  const order = ['ENTERED', 'CASES_EMITTED', 'RECORDS_EMITTED', 'COMPLETE']
+  const bodyMarker = 'GALLERY70_EMITTER_BODY_ENTERED=1'
+  const rawStderr = result?.stderr
+  const rawStdout = result?.stdout
+  const stderrAvailable = typeof rawStderr === 'string' && rawStderr.length <= 65536
+  const stdoutAvailable = typeof rawStdout === 'string' && rawStdout.length <= 65536
+  let phaseState = rawStderr == null ? 'STDERR_MISSING'
+    : typeof rawStderr !== 'string' ? 'STDERR_NONSTRING'
+    : !stderrAvailable ? 'STDERR_LIMIT' : 'NO_PHASE_MARKERS'
+  let bodyState = stderrAvailable ? 'NOT_OBSERVED' : 'UNAVAILABLE'
+  const phases = []
+  let last = -1, lastElapsed = -1, unexpectedStderrLines = 0
+  if (stderrAvailable) {
+    for (const line of rawStderr.split(/\r?\n/)) {
+      if (line === '') continue
+      if (line.includes('GALLERY70_EMITTER_BODY_ENTERED=')) {
+        bodyState = line === bodyMarker && bodyState === 'NOT_OBSERVED'
+          ? 'OBSERVED' : 'INVALID_BODY_MARKER'
+        if (bodyState !== 'OBSERVED') unexpectedStderrLines++
+        continue
+      }
+      if (line.includes('GALLERY70_EMITTER_PHASE=')) {
+        const match = /^GALLERY70_EMITTER_PHASE=([A-Z_]+):(0|[1-9]\d{0,8})$/.exec(line)
+        const index = match ? order.indexOf(match[1]) : -1
+        const elapsed = match ? Number(match[2]) : -1
+        if (phaseState === 'INVALID_PHASE_CHAIN' || index !== last + 1 || elapsed < lastElapsed) {
+          phases.length = 0; phaseState = 'INVALID_PHASE_CHAIN'; unexpectedStderrLines++; continue
+        }
+        phases.push({ phase: order[index], elapsed_ms: elapsed })
+        phaseState = 'VALID_PHASE_PREFIX'
+        last = index; lastElapsed = elapsed
+        continue
+      }
+      unexpectedStderrLines++
+    }
+  }
+  const errCode = result?.error?.code
+  const status = result?.status
+  const signal = result?.signal
+  const stdoutLines = stdoutAvailable
+    ? (rawStdout.trimEnd() === '' ? 0 : rawStdout.trimEnd().split(/\r?\n/).length)
+    : null
+  return {
+    kind: 'GALLERY70_EMITTER_TEST_OBSERVATION',
+    bodyState,
+    phaseState,
+    phases,
+    unexpectedStderrLines: stderrAvailable ? unexpectedStderrLines : null,
+    stdoutLineCount: stdoutLines,
+    stdoutCodeUnits: stdoutAvailable ? rawStdout.length : null,
+    stderrCodeUnits: stderrAvailable ? rawStderr.length : null,
+    errorCode: ['ETIMEDOUT', 'ENOENT', 'EACCES', 'EPERM', 'ENOBUFS', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(errCode) ? errCode : null,
+    status: Number.isInteger(status) && status >= -2147483648 && status <= 4294967295 ? status : null,
+    signal: ['SIGTERM', 'SIGKILL', 'SIGINT'].includes(signal) ? signal : null,
+    elapsedMs: Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.min(Math.round(elapsedMs), 3_600_000) : null,
+  }
+}
+
+test('#70 PS 5.1 emitter test uses real -File argv, safe non-secret Windows env, and redacted phase boundaries', () => {
+  const secret = 'SENTINEL_SECRET_VALUE_987654'
+  const filteredEnv = buildEmitterPs51Env({
+    SystemRoot: 'C:\\Windows',
+    Path: 'C:\\Windows\\System32',
+    USERPROFILE: 'C:\\Users\\runneradmin',
+    LOCALAPPDATA: 'C:\\Users\\runneradmin\\AppData\\Local',
+    PSModulePath: 'C:\\Program Files\\PowerShell\\7\\Modules',
+    PSMODULEPATH: 'C:\\other',
+    GITHUB_TOKEN: secret,
+    ACTIONS_RUNTIME_TOKEN: secret,
+    CUSTOM_SECRET: secret,
+  })
+  assert.equal(filteredEnv.SystemRoot, 'C:\\Windows')
+  assert.equal(filteredEnv.USERPROFILE, 'C:\\Users\\runneradmin')
+  assert.equal(filteredEnv.LOCALAPPDATA, 'C:\\Users\\runneradmin\\AppData\\Local')
+  assert.equal('PSModulePath' in filteredEnv, false)
+  assert.equal('PSMODULEPATH' in filteredEnv, false)
+  assert.equal(JSON.stringify(filteredEnv).includes(secret), false)
+
+  const argv = buildEmitterPs51Argv('C:\\temp\\emitter-test.ps1')
+  assert.deepEqual(argv, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\temp\\emitter-test.ps1'])
+  assert.equal(argv.includes('-EncodedCommand'), false)
+  assert.equal(argv.includes('-Command'), false)
+
+  // Positive control: full 4-phase completion with CRLF or LF and zero unexpected stderr.
+  for (const eol of ['\n', '\r\n']) {
+    const ok = projectEmitterPs51Observation({
+      status: 0,
+      signal: null,
+      stdout: Array.from({ length: 10 }, (_, i) => `line-${i}`).join(eol) + eol,
+      stderr: [
+        'GALLERY70_EMITTER_BODY_ENTERED=1',
+        'GALLERY70_EMITTER_PHASE=ENTERED:1',
+        'GALLERY70_EMITTER_PHASE=CASES_EMITTED:3',
+        'GALLERY70_EMITTER_PHASE=RECORDS_EMITTED:5',
+        'GALLERY70_EMITTER_PHASE=COMPLETE:6',
+      ].join(eol) + eol,
+    }, 2017.4)
+    assert.equal(ok.bodyState, 'OBSERVED')
+    assert.equal(ok.phaseState, 'VALID_PHASE_PREFIX')
+    assert.equal(ok.phases.length, 4)
+    assert.equal(ok.phases[3].phase, 'COMPLETE')
+    assert.equal(ok.unexpectedStderrLines, 0)
+    assert.equal(ok.stdoutLineCount, 10)
+    assert.equal(ok.errorCode, null)
+    assert.equal(ok.status, 0)
+    assert.equal(ok.elapsedMs, 2017)
+  }
+
+  // Negative controls: distinguish pre-body, mid-script, and post-complete ETIMEDOUT and never leak raw text.
+  const preBody = projectEmitterPs51Observation({
+    error: Object.assign(new Error(`spawnSync ${secret} ETIMEDOUT`), { code: 'ETIMEDOUT', path: secret, spawnargs: [secret] }),
+    status: null,
+    signal: 'SIGTERM',
+    stdout: '',
+    stderr: '',
+  }, 15155)
+  assert.equal(preBody.bodyState, 'NOT_OBSERVED')
+  assert.equal(preBody.phaseState, 'NO_PHASE_MARKERS')
+  assert.deepEqual(preBody.phases, [])
+  assert.equal(preBody.stdoutLineCount, 0)
+  assert.equal(preBody.errorCode, 'ETIMEDOUT')
+  assert.equal(preBody.signal, 'SIGTERM')
+  assert.equal(JSON.stringify(preBody).includes(secret), false)
+
+  const midScript = projectEmitterPs51Observation({
+    error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+    status: null,
+    signal: 'SIGTERM',
+    stdout: Array.from({ length: 7 }, () => secret).join('\n') + '\n',
+    stderr: `GALLERY70_EMITTER_BODY_ENTERED=1\r\nGALLERY70_EMITTER_PHASE=ENTERED:12\r\nGALLERY70_EMITTER_PHASE=CASES_EMITTED:24\r\n${secret}\r\n`,
+  }, 15002)
+  assert.equal(midScript.bodyState, 'OBSERVED')
+  assert.equal(midScript.phaseState, 'VALID_PHASE_PREFIX')
+  assert.deepEqual(midScript.phases.map(p => p.phase), ['ENTERED', 'CASES_EMITTED'])
+  assert.equal(midScript.unexpectedStderrLines, 1)
+  assert.equal(midScript.stdoutLineCount, 7)
+  assert.equal(JSON.stringify(midScript).includes(secret), false)
+
+  const postComplete = projectEmitterPs51Observation({
+    error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+    status: null,
+    signal: 'SIGTERM',
+    stdout: Array.from({ length: 10 }, (_, i) => `ok-${i}`).join('\n') + '\n',
+    stderr: [
+      'GALLERY70_EMITTER_BODY_ENTERED=1',
+      'GALLERY70_EMITTER_PHASE=ENTERED:5',
+      'GALLERY70_EMITTER_PHASE=CASES_EMITTED:10',
+      'GALLERY70_EMITTER_PHASE=RECORDS_EMITTED:15',
+      'GALLERY70_EMITTER_PHASE=COMPLETE:16',
+    ].join('\n') + '\n',
+  }, 15010)
+  assert.equal(postComplete.bodyState, 'OBSERVED')
+  assert.equal(postComplete.phases.length, 4)
+  assert.equal(postComplete.phases[3].phase, 'COMPLETE')
+  assert.equal(postComplete.stdoutLineCount, 10)
+  assert.equal(postComplete.errorCode, 'ETIMEDOUT')
+
+  // Malformed/out-of-order/non-monotonic/duplicate/BOM markers and oversized streams reject cleanly.
+  const badChain = projectEmitterPs51Observation({
+    status: 0,
+    stdout: '',
+    stderr: 'GALLERY70_EMITTER_BODY_ENTERED=1\nGALLERY70_EMITTER_PHASE=COMPLETE:0\n',
+  }, 10)
+  assert.equal(badChain.phaseState, 'INVALID_PHASE_CHAIN')
+  assert.deepEqual(badChain.phases, [])
+  assert.equal(badChain.unexpectedStderrLines, 1)
+
+  const nonMonotonic = projectEmitterPs51Observation({
+    status: 0,
+    stdout: '',
+    stderr: 'GALLERY70_EMITTER_BODY_ENTERED=1\nGALLERY70_EMITTER_PHASE=ENTERED:5\nGALLERY70_EMITTER_PHASE=CASES_EMITTED:4\n',
+  }, 10)
+  assert.equal(nonMonotonic.phaseState, 'INVALID_PHASE_CHAIN')
+  assert.deepEqual(nonMonotonic.phases, [])
+
+  for (const badBody of [
+    '\uFEFFGALLERY70_EMITTER_BODY_ENTERED=1\n',
+    'GALLERY70_EMITTER_BODY_ENTERED=1\nGALLERY70_EMITTER_BODY_ENTERED=1\n',
+  ]) {
+    const res = projectEmitterPs51Observation({ status: 0, stdout: '', stderr: badBody }, 10)
+    assert.equal(res.bodyState, 'INVALID_BODY_MARKER')
+    assert.ok(res.unexpectedStderrLines >= 1)
+  }
+
+  const oversized = projectEmitterPs51Observation({ status: 0, stdout: 'x'.repeat(65537), stderr: 'y'.repeat(65537) }, 10)
+  assert.equal(oversized.phaseState, 'STDERR_LIMIT')
+  assert.equal(oversized.bodyState, 'UNAVAILABLE')
+  assert.equal(oversized.stdoutLineCount, null)
+})
+
 // Isolated hosted Windows PS 5.1 behavioral test executing the exact extracted
 // $jsonString helper (line 80) and Console::Out.WriteLine emitter (line 81) from
-// app-gallery-reference-70.ps1 with no network, binary download, or signature claim.
+// app-gallery-reference-70.ps1 via the real -File entry with no network, binary
+// download, or signature claim, preserving the 15s timeout and redacted phase bounds.
 test('#70 hosted Windows PS 5.1 executes actual $jsonString emitter across backslash, controls, DEL, surrogate pair, and null', {
   skip: process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true'
     ? 'actual hosted Windows PowerShell 5.1 required'
     : false,
-}, () => {
+}, t => {
   const psLines = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8').split(/\r?\n/)
   const jsonStringLine = psLines.find(line => line.trimStart().startsWith('$jsonString = '))
   const emitLine = psLines.find(line => line.includes('[Console]::Out.WriteLine([string]::Format('))
   assert.ok(jsonStringLine && emitLine, 'actual emitter lines 80-81 must exist in app-gallery-reference-70.ps1')
   const script = [
+    "[Console]::Error.WriteLine('GALLERY70_EMITTER_BODY_ENTERED=1')",
     "$ErrorActionPreference = 'Stop'",
     "if ($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'PS51_REQUIRED' }",
+    "$phaseClock = [System.Diagnostics.Stopwatch]::StartNew()",
+    "[Console]::Error.WriteLine('GALLERY70_EMITTER_PHASE=ENTERED:' + $phaseClock.ElapsedMilliseconds)",
     jsonStringLine.trim(),
     "$cases = @(",
     "  ('CN=\"Test \\ Co\"'),",
@@ -486,6 +707,7 @@ test('#70 hosted Windows PS 5.1 executes actual $jsonString emitter across backs
     "  ($null)",
     ")",
     "foreach ($c in $cases) { [Console]::Out.WriteLine((& $jsonString $c)) }",
+    "[Console]::Error.WriteLine('GALLERY70_EMITTER_PHASE=CASES_EMITTED:' + $phaseClock.ElapsedMilliseconds)",
     `$EntryName = '${catalog[0].reference.referenceEXERelativePath}'`,
     "[long]$written = 8546288",
     `$exeHash = '${catalog[0].reference.referenceEXESHA256}'`,
@@ -499,17 +721,26 @@ test('#70 hosted Windows PS 5.1 executes actual $jsonString emitter across backs
     `$fileVersion = '${catalog[0].reference.release}'`,
     "$signature = [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = $null } }",
     emitLine.trim(),
-  ].join('\n')
-  const env = {}
-  for (const key of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATH']) if (typeof process.env[key] === 'string') env[key] = process.env[key]
+    "[Console]::Error.WriteLine('GALLERY70_EMITTER_PHASE=RECORDS_EMITTED:' + $phaseClock.ElapsedMilliseconds)",
+    "[Console]::Error.WriteLine('GALLERY70_EMITTER_PHASE=COMPLETE:' + $phaseClock.ElapsedMilliseconds)",
+  ].join('\r\n') + '\r\n'
+  assert.match(script, /^[\r\n\x20-\x7e]+$/, 'synthesized PS 5.1 test file must remain pure 7-bit ASCII')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmspark-gallery70-emitter-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const scriptPath = path.join(dir, 'emitter-test.ps1')
+  fs.writeFileSync(scriptPath, script, { flag: 'wx', mode: 0o600, encoding: 'utf8' })
+  const env = buildEmitterPs51Env(process.env)
+  const startedAt = Date.now()
   const actual = spawnSync(
-    path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { env, encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 65536 },
+    path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    buildEmitterPs51Argv(scriptPath),
+    { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 15000, maxBuffer: 65536 },
   )
-  assert.equal(actual.error, undefined)
-  assert.equal(actual.status, 0, actual.stderr)
-  assert.equal(actual.stderr, '')
+  const obs = projectEmitterPs51Observation(actual, Date.now() - startedAt)
+  if (actual.error !== undefined || actual.status !== 0 || obs.bodyState !== 'OBSERVED' ||
+      obs.phaseState !== 'VALID_PHASE_PREFIX' || obs.phases.length !== 4 || obs.unexpectedStderrLines !== 0) {
+    assert.fail('GALLERY70_EMITTER_PS51_FAILED ' + JSON.stringify(obs))
+  }
   const lines = actual.stdout.trimEnd().split(/\r?\n/)
   assert.equal(lines.length, 10)
   for (const line of lines) assert.match(line, /^[\x20-\x7e]+$/, 'PS 5.1 emitter must output pure 7-bit ASCII')
