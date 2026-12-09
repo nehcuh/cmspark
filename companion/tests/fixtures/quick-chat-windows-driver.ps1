@@ -801,15 +801,23 @@ function Send-BrowserKeys([string]$Keys, [scriptblock]$AllowClose) {
   Send-BrowserKeyInput $Keys
   Record-Event 'browser-keys' @{ keySequence = $Keys }
 }
-function Cleanup-Selection($Tab) {
+function Cleanup-Selection($Target, [string]$TargetId, $Witness, [string]$WitnessId) {
   $handle = [IntPtr]$script:quickWindowHwnd
   if ([QuickChat917Native]::GetForegroundWindow() -ne $handle) { return 'other-foreground' }
   if ([QuickChat917Native]::OwnerPid($handle) -ne $script:quickWindowPid) { return 'other-owner' }
   $address = Select-LoopbackAddress @(Browser-Edits $script:quickWindow) $ExpectedAddress
   if ($address.accepted.Count -ne 1) { return 'address-unconfirmed' }
-  if ($Tab.Current.Name -cne 'CMspark 快速对话') { return 'tab-name-changed' }
-  $selection = $Tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+  # Recheck membership in the original window. Keep using the live elements
+  # bound before the click for selection; never adopt a replacement by name.
+  $present = @(All-Quick-Tabs | ForEach-Object { Tab-Identity $_ })
+  if ($TargetId -ceq $WitnessId -or @($present -ceq $TargetId).Count -ne 1 -or @($present -ceq $WitnessId).Count -ne 1 -or
+      (Tab-Identity $Target) -cne $TargetId -or (Tab-Identity $Witness) -cne $WitnessId) { return 'tab-pair-changed' }
+  if ($Witness.Current.Name -cne 'about:blank') { return 'witness-changed' }
+  $witnessSelection = $Witness.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+  if ($witnessSelection.Current.IsSelected -ne $false) { return 'witness-selection-unconfirmed' }
+  $selection = $Target.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
   if (-not $selection.Current.IsSelected) { return 'tab-unselected' }
+  if ($Target.Current.Name -cne 'CMspark 快速对话') { return 'ready-name-changed' }
   return 'ready'
 }
 function Close-Quick-Tab {
@@ -837,9 +845,9 @@ function Close-Quick-Tab {
   # identify the selected page inside the already measured window.
   $firstObserved = @{}
   $selectedTarget = {
-    $state = Cleanup-Selection $pair.target
+    $state = Cleanup-Selection $target[0] $targetId $pair.witness $witnessId
     if (-not $firstObserved.ContainsKey($state)) { $firstObserved[$state] = [QuickChat917Native]::GetTickCount64() }
-    return $state -ceq 'ready'
+    return $state -cin 'ready','ready-name-changed'
   }
   try {
     $null = Poll $selectedTarget 'the selected original tab at its exact address before closing' $clock

@@ -10,7 +10,10 @@ foreach ($name in @('Tab-Identity', 'Cleanup-TabPair', 'Select-LoopbackAddress',
 function New-Tab([int]$Id, [string]$Title) {
   $tab = [pscustomobject]@{ Id = $Id; Count = $null; Current = [pscustomobject]@{ Name = $Title } }
   $tab | Add-Member ScriptMethod GetRuntimeId { @(42, $this.Id) }
-  $tab | Add-Member ScriptMethod GetCurrentPattern { [pscustomobject]@{ Current = @{ IsSelected = ($script:selected -eq $this.Id) } } }
+  $tab | Add-Member ScriptMethod GetCurrentPattern {
+    if ($script:reselected -and $scenario -eq 'original-unavailable' -and $this.Id -eq 1) { throw 'Control stale element' }
+    return [pscustomobject]@{ Current = @{ IsSelected = ($script:selected -eq $this.Id) } }
+  }
   return $tab
 }
 if ($env:OS -eq 'Windows_NT') {
@@ -50,6 +53,7 @@ function Poll($Probe, $Stage, $Clock) {
     if ($value) {
       if ($Stage -like '*before closing') {
         if ($scenario -eq 'switched-at-send') { $script:selected = $blank.Id }
+        if ($scenario -eq 'replaced-at-send') { $script:replaceAtSend = $true }
         if ($scenario -eq 'expired-at-send') { $Clock | Add-Member NoteProperty ElapsedMilliseconds 15000 -Force }
       }
       return $value
@@ -59,16 +63,28 @@ function Poll($Probe, $Stage, $Clock) {
 }
 function Quick-Tab($Name) { return @(All-Quick-Tabs | Where-Object { $_.Current.Name -ceq $Name }) }
 function Record-Quick-Tabs { $null = @(All-Quick-Tabs) }
-function Record-Event {}
+function Record-Event($Kind, $Fields) {
+  if ($Kind -ceq 'browser-close-selection') { $script:states = @($Fields.firstObserved.Keys) }
+}
 function Select-Quick-Tab($Tab) {
   if ($scenario -ne 'witness-selected' -or -not $script:navigated) { $script:selected = $Tab.Id }
+  if ($script:navigated) {
+    $script:reselected = $true
+    if ($scenario -in 'renamed-selected','renamed-unselected') { $original.Current.Name = 'controlled changed label' }
+    if ($scenario -eq 'renamed-unselected') { $script:selected = $blank.Id }
+    if ($scenario -eq 'other-selected') { $script:selected = $replacement.Id }
+  }
   if ($script:navigated -and $scenario -eq 'wrong-owner') { [QuickChat917Native]::owner = 13 }
   if ($script:navigated -and $scenario -eq 'background') { [QuickChat917Native]::foreground = 72 }
 }
 function All-Quick-Tabs {
   if ($script:closed) { return $blank }
   if (-not $script:newTab) { return $original }
-  if ($script:navigated) {
+  if ($script:reselected) {
+    if ($scenario -eq 'target-replaced-after-click' -or $script:replaceAtSend) { return @($replacement, $blank) }
+    if ($scenario -eq 'witness-replaced-after-click') { return @($original, (New-Tab 4 'about:blank')) }
+    if ($scenario -eq 'other-selected') { return @($original, $blank, $replacement) }
+  } elseif ($script:navigated) {
     $script:pairReads++
     if ($scenario -eq 'missing' -or ($scenario -eq 'transient' -and $script:pairReads -eq 1)) { return $blank }
     if ($scenario -eq 'separate-lookup' -and $script:pairReads -eq 3) { return $blank }
@@ -82,20 +98,38 @@ function Send-BrowserKeyInput($Keys) {
   switch -CaseSensitive ($Keys) {
     '^t' { $script:newTab = $true; $script:selected = $blank.Id }
     '{ENTER}' { $script:navigated = $true }
-    '^w' { $script:closed = $script:selected }
+    '^w' { $script:closeKeys++; $script:closed = $script:selected }
   }
 }
-foreach ($scenario in 'separate-lookup','transient','missing','replaced','duplicate','two-witnesses','wrong-address','wrong-owner','background','witness-selected','switched-at-send','expired-at-send') {
-  $script:closed = $script:selected = $script:pairReads = 0
-  $script:newTab = $script:navigated = $false
+$scenarios = @(
+  'separate-lookup','transient','renamed-selected','renamed-unselected','target-replaced-after-click','witness-replaced-after-click',
+  'original-unavailable','other-selected','missing','replaced','duplicate','two-witnesses','wrong-address','wrong-owner',
+  'background','witness-selected','switched-at-send','replaced-at-send','expired-at-send'
+)
+$expectedRefusals = @{
+  'renamed-unselected' = 'witness-selection-unconfirmed'
+  'other-selected' = 'tab-unselected'
+  'target-replaced-after-click' = 'tab-pair-changed'
+  'witness-replaced-after-click' = 'tab-pair-changed'
+  'replaced-at-send' = 'tab-pair-changed'
+}
+foreach ($scenario in $scenarios) {
+  $script:closed = $script:selected = $script:pairReads = $script:closeKeys = 0
+  $script:newTab = $script:navigated = $script:reselected = $script:replaceAtSend = $false
+  $script:states = @()
+  $original.Current.Name = 'CMspark 快速对话'
   [QuickChat917Native]::foreground = 71
   [QuickChat917Native]::owner = 12
   $result = $reason = $null
   try { $result = Close-Quick-Tab }
   catch { $reason = $_.Exception.Message }
-  if ($scenario -in 'transient','separate-lookup') {
+  if ($scenario -in 'transient','separate-lookup','renamed-selected') {
     $expectedReads = if ($scenario -eq 'transient') { 2 } else { 1 }
-    if (-not $result.targetClosed -or -not $result.witnessAlive -or $script:closed -ne $original.Id -or $script:pairReads -ne $expectedReads) { throw "$scenario failed: $reason" }
-  } elseif ($script:closed -ne 0 -or $reason -notmatch 'Control deadline|ambiguous|changed or expired') { throw "$scenario failed: $reason" }
+    $expectedState = if ($scenario -eq 'renamed-selected') { 'ready-name-changed' } else { 'ready' }
+    if (-not $result.targetClosed -or -not $result.witnessAlive -or $script:closed -ne $original.Id -or $script:closeKeys -ne 1 -or
+      $script:pairReads -ne $expectedReads -or $script:states -cnotcontains $expectedState) { throw "$scenario failed (states=$script:states, closeKeys=$script:closeKeys): $reason" }
+  } elseif ($script:closeKeys -ne 0 -or $reason -notmatch 'Control deadline|ambiguous|changed or expired|Control stale element') { throw "$scenario failed: $reason" }
+  if ($expectedRefusals.ContainsKey($scenario) -and $script:states -cnotcontains $expectedRefusals[$scenario]) { throw "$scenario observed $script:states" }
+  if ($scenario -eq 'original-unavailable' -and $reason -notmatch 'Control stale element') { throw "$scenario failed: $reason" }
 }
 'tab cleanup controls passed'
