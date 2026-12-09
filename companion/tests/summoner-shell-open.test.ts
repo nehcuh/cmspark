@@ -9,6 +9,14 @@ import * as path from "node:path"
 import * as os from "node:os"
 import * as vm from "node:vm"
 import * as ts from "typescript"
+import { execFile } from "node:child_process"
+import { createInterface } from "node:readline"
+import { promisify } from "node:util"
+import { DesktopMini } from "../src/mini/desktop-mini"
+import { parseMiniInvocation } from "../src/mini/actions"
+import { SwiftTrayAdapter } from "../src/tray/swift-tray-bridge"
+import { handleComposerLeaseFamily } from "../src/ws/composer-lease"
+import * as webShell from "../src/summoner-web"
 import {
   isSummonerLoopbackUrl,
   OVERLAY_WINDOW_SIZE,
@@ -217,14 +225,7 @@ type MenuOpenExercise = {
   notifications: unknown[]
 }
 
-async function exerciseMenuOpen(opts: {
-  platform: NodeJS.Platform
-  native?: boolean | "missing"
-  threadId?: string
-  view?: "meeting"
-  mini?: "orb" | "hidden-shortcut"
-  selectedWindow?: (pid: number, exe: string) => void
-}): Promise<MenuOpenExercise> {
+function loadMenuActions(context: Record<string, any>) {
   const menu = fs.readFileSync(srcFile("menu-bar-agent.ts"), "utf8")
   const start = menu.indexOf("async function openSummonerWebShell")
   const end = menu.indexOf("\nasync function toggleSummonerWebShell", start + 1)
@@ -239,6 +240,19 @@ async function exerciseMenuOpen(opts: {
   const js = ts.transpileModule(functions + "\nmodule.exports = { openSummonerWebShell, runMiniAction, handleAction }", {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
+  context.module = { exports: {} }
+  vm.runInNewContext(js, context)
+  return context.module.exports
+}
+
+async function exerciseMenuOpen(opts: {
+  platform: NodeJS.Platform
+  native?: boolean | "missing"
+  threadId?: string
+  view?: "meeting"
+  mini?: "orb" | "hidden-shortcut"
+  selectedWindow?: (pid: number, exe: string) => void
+}): Promise<MenuOpenExercise> {
   const calls: MenuOpenExercise = {
     native: [], browser: [], meetings: [], nativeNotes: 0, serverStarts: 0, notifications: [],
   }
@@ -266,7 +280,6 @@ async function exerciseMenuOpen(opts: {
     noteSummonerWebNativeQuickChatOpen() { calls.nativeNotes += 1 },
   }
   const context: Record<string, any> = {
-    module: { exports: {} },
     summonerClient: {},
     companionClient: null,
     trayInstance: tray,
@@ -281,8 +294,7 @@ async function exerciseMenuOpen(opts: {
       return web
     },
   }
-  vm.runInNewContext(js, context)
-  const { openSummonerWebShell, runMiniAction, handleAction } = context.module.exports
+  const { openSummonerWebShell, runMiniAction, handleAction } = loadMenuActions(context)
   if (opts.selectedWindow) {
     await handleAction({ type: "summoner", onQuickChatWindowSpawned: opts.selectedWindow })
   } else if (opts.mini) {
@@ -361,4 +373,89 @@ test("P3 does not grow Swift SummonerOverlay", () => {
   assert.doesNotMatch(overlay, /WKWebView/)
   const menu = fs.readFileSync(srcFile("menu-bar-agent.ts"), "utf8")
   assert.match(menu, /openLoopbackPage/)
+})
+
+test("Mini long press keeps the conversation and native editing through detachment on macOS", {
+  skip: process.platform !== "darwin" || process.env.CMSPARK_MINI_DETACH_DESKTOP !== "1",
+  timeout: 120_000,
+}, async () => {
+  // The general pasteboard and foreground app are shared by a login session.
+  assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted")
+  assert.equal(process.env.RUNNER_OS, "macOS")
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mini-detach-"))
+  const run = promisify(execFile)
+  const tray = new SwiftTrayAdapter()
+  const messages = [{ id: "history", role: "user", content: "Fictional history" }]
+  const sends: unknown[] = [], creates: unknown[] = []
+  const thread = { id: "fictional-mini", title: "Fictional Mini" }
+  let queued = "", running = true, miniOpens = 0
+  const context: Record<string, any> = {
+    console, parseMiniInvocation, trayInstance: tray, summonerClient: { getMeetingPcmObservation: () => null },
+    getPlatform: () => "darwin", pollUnattendedCruiseChip: async () => {}, handleSummonerClosed: () => {},
+    require: () => webShell,
+    dispatchSummonerWeb: async (_client: unknown, msg: Record<string, any>) => {
+      if (msg.type === "thread.list") return { threads: [thread] }
+      if (msg.type === "thread.create") creates.push(msg)
+      if (msg.type === "thread.select") return { thread, messages, run_status: running ? "llm" : "idle" }
+      if (msg.type.startsWith("composer.lease.")) return handleComposerLeaseFamily(msg.type, msg, undefined, "summoner")
+      if (msg.type === "chat.create" || msg.type === "chat.steer") {
+        sends.push([msg.type, msg.thread_id, msg.message, msg.enqueue === true])
+        if (msg.enqueue) queued = msg.id
+        webShell.pushSummonerWebEvent({ type: msg.enqueue ? "chat.enqueued" : "chat.user", thread_id: thread.id, id: msg.id })
+        return { type: "accepted" }
+      }
+      return {}
+    },
+  }
+  const { handleAction, runMiniAction } = loadMenuActions(context)
+  const mini = new DesktopMini(dir, { show: async () => tray.setMiniVisible(true), hide() {}, async stop() {} },
+    runMiniAction, () => {}, message => { throw new Error(message) })
+  context.desktopMini = mini
+  try {
+    const source = fs.readFileSync(srcFile("tray", "Tray.swift"), "utf8")
+    const entry = path.join(dir, "Tray.swift"), binary = path.join(dir, "mini-driver")
+    assert.equal(source.match(/^@main$/gm)?.length, 1)
+    fs.writeFileSync(entry, source.replace(/^@main$/m, ""))
+    await run("swiftc", [entry, ...["MiniActionFan", "MiniMeetingVideo", "SummonerOverlay"].map(n => srcFile("tray", n + ".swift")),
+      "tests/fixtures/mini-detach-driver.swift", "-o", binary, "-framework", "AppKit", "-framework", "WebKit", "-framework", "Carbon",
+      "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "tests/fixtures/mini-quick-chat-native-Info.plist"])
+    const task = run(binary, { timeout: 55_000 })
+    task.catch(() => {}) // The close result is checked after reading the streamed phases.
+    tray["proc"] = task.child
+    tray.onAction(action => {
+      assert.deepEqual(action, { type: "mini-action", payload: { id: "chat" } })
+      miniOpens++
+      void handleAction(action)
+    })
+    const lines = createInterface({ input: task.child.stdout! })
+    for await (const line of lines) {
+      if (!line.startsWith("{")) continue
+      const event = JSON.parse(line)
+      if (event.type === "ready") await mini.start()
+      if (event.type === "click") tray["handleClick"](event)
+      if (event.phase) console.log("Mini acceptance", event.phase)
+      if (event.phase === "temporary caret paste passed" || event.phase === "detached caret paste passed") {
+        assert.deepEqual(sends, [["chat.create", thread.id, "queue", true]], event.phase + " must not send")
+      }
+      if (event.phase === "stream") webShell.pushSummonerWebEvent({ type: "chat.token", content: "Fictional stream", thread_id: thread.id })
+      if (event.phase === "away") {
+        webShell.pushSummonerWebEvent({ type: "chat.token", content: " continued", thread_id: thread.id })
+      }
+      if (event.phase === "deliver") {
+        running = false
+        messages.push({ id: "reply", role: "assistant", content: "Fictional stream continued" })
+        webShell.pushSummonerWebEvent({ type: "chat.user", id: queued, thread_id: thread.id })
+        webShell.pushSummonerWebEvent({ type: "chat.done", thread_id: thread.id })
+      }
+    }
+    const { stdout } = await task
+    assert.match(stdout, /"phase":"complete"/)
+    assert.equal(miniOpens, 2)
+    assert.deepEqual(creates, [])
+    assert.deepEqual(sends, [["chat.create", thread.id, "queue", true], ["chat.create", thread.id, "继续", false]])
+  } finally {
+    webShell.stopSummonerWebServer()
+    await mini.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

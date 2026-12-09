@@ -573,6 +573,29 @@ private let miniMeetingWindow = MiniMeetingWindow()
 
 /// Quick chat owns only a loopback WKWebView. Meeting capture and files stay in MiniMeetingWindow.
 private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate {
+  // An accessory app has no Edit menu supplying these key equivalents. Let
+  // WebKit's focused responder perform the standard AppKit editing action.
+  private final class ChatWindow: NSWindow {
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+      if isKeyWindow, attachedSheet == nil,
+         event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+         let key = event.charactersIgnoringModifiers?.lowercased() {
+        let action: Selector
+        switch key {
+        case "a": action = #selector(NSText.selectAll(_:))
+        case "c": action = #selector(NSText.copy(_:))
+        case "v": action = #selector(NSText.paste(_:))
+        case "x": action = #selector(NSText.cut(_:))
+        case "m": performMiniaturize(nil); return true
+        case "w": performClose(nil); return true
+        default: return super.performKeyEquivalent(with: event)
+        }
+        if firstResponder?.tryToPerform(action, with: self) == true { return true }
+      }
+      return super.performKeyEquivalent(with: event)
+    }
+  }
+
   private static let closeHandler = "miniQuickChatClose"
   private static let resizeHandler = "miniQuickChatResize"
   // Compact quick chat and the expanded conversation. The page asks for one of
@@ -596,6 +619,7 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
   private var closing = false
   private var closeWatchdog: DispatchWorkItem?
   private var pendingOpen: (port: Int, threadId: String?)?
+  private var detached = false
 
   private static func validQuery(_ components: URLComponents) -> Bool {
     let items = components.queryItems ?? []
@@ -637,6 +661,10 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
       pendingOpen = (port, threadId)
       return
     }
+    if detached, threadId == nil, address?.port == port {
+      activateAndFocusWindow()
+      return
+    }
     if window == nil {
       let config = WKWebViewConfiguration()
       config.websiteDataStore = .nonPersistent()
@@ -647,7 +675,7 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
       let view = WKWebView(frame: .zero, configuration: config)
       view.navigationDelegate = self
       view.uiDelegate = self
-      let panel = NSWindow(contentRect: NSRect(origin: .zero, size: Self.compactSize),
+      let panel = ChatWindow(contentRect: NSRect(origin: .zero, size: Self.compactSize),
                            styleMask: [.titled, .closable, .miniaturizable, .resizable],
                            backing: .buffered, defer: false)
       panel.title = "CMspark快速对话"
@@ -656,6 +684,16 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
       panel.delegate = self
       panel.contentView = view
       panel.initialFirstResponder = view
+      let detach = NSButton(title: "分离为独立窗口", target: self, action: #selector(detachWindow))
+      detach.bezelStyle = .texturedRounded
+      detach.keyEquivalent = "d"
+      detach.keyEquivalentModifierMask = [.command, .shift]
+      detach.toolTip = "分离为独立窗口 (⇧⌘D)"
+      detach.sizeToFit()
+      let accessory = NSTitlebarAccessoryViewController()
+      accessory.layoutAttribute = .right
+      accessory.view = detach
+      panel.addTitlebarAccessoryViewController(accessory)
       panel.center()
       window = panel
       page = view
@@ -663,6 +701,13 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
     address = url
     if page?.url == url { page?.reload() }
     else { page?.load(URLRequest(url: url)) }
+    activateAndFocusWindow()
+  }
+
+  @objc private func detachWindow() {
+    guard let window, !closing, !detached, TrayRegularWindows.present(window) else { return }
+    detached = true
+    window.removeTitlebarAccessoryViewController(at: 0)
     activateAndFocusWindow()
   }
 
@@ -786,10 +831,32 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
     window = nil
     address = nil
     closing = false
+    if detached {
+      detached = false
+      TrayRegularWindows.dismiss(target)
+    }
     target.close()
     if let pending = pendingOpen {
       pendingOpen = nil
       show(port: pending.port, threadId: pending.threadId)
+    }
+  }
+}
+
+// A detached chat and the pairing window can overlap. The last owner to
+// close returns the tray to its normal menu-bar-only activation policy.
+private enum TrayRegularWindows {
+  private static var windows = Set<ObjectIdentifier>()
+
+  @discardableResult static func present(_ window: NSWindow) -> Bool {
+    guard NSApp.activationPolicy() == .regular || NSApp.setActivationPolicy(.regular) else { return false }
+    windows.insert(ObjectIdentifier(window))
+    return true
+  }
+
+  static func dismiss(_ window: NSWindow) {
+    if windows.remove(ObjectIdentifier(window)) != nil && windows.isEmpty {
+      NSApp.setActivationPolicy(.accessory)
     }
   }
 }
@@ -1389,7 +1456,7 @@ class PairingController: NSObject, NSWindowDelegate {
     // is a no-op and a plain NSWindow often stays invisible behind the frontmost app.
     // Temporarily promote to .regular, float the window onto the active Space, then
     // restore .accessory when the window closes (windowWillClose).
-    NSApp.setActivationPolicy(.regular)
+    TrayRegularWindows.present(window)
     if #available(macOS 14.0, *) {
       NSApp.activate()
     } else {
@@ -1409,8 +1476,8 @@ class PairingController: NSObject, NSWindowDelegate {
     // Dock space after the user dismisses the pairing window.
     if let window = notification.object as? NSWindow {
       window.level = .normal
+      TrayRegularWindows.dismiss(window)
     }
-    NSApp.setActivationPolicy(.accessory)
   }
 
   private func makeWindow() -> NSWindow? {
