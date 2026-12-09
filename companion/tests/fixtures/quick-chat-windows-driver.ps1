@@ -549,6 +549,12 @@ function Open-Tray {
   Capture-Desktop $OutputFile
   Record-Event 'immediate' @{ file = [IO.Path]::GetFileName($OutputFile); candidates = (Menu-Census) }
 }
+function Browser-Edits($Window) {
+  return $Window.FindAll(
+    [Windows.Automation.TreeScope]::Descendants,
+    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
+  )
+}
 function Select-LoopbackAddress($Edits, [string]$ExpectedAddress) {
   $expectedUri = if ($ExpectedAddress) { [Uri]$ExpectedAddress } else { $null }
   $displayAddress = if ($expectedUri -and $expectedUri.Scheme -eq 'http' -and $expectedUri.Host -eq '127.0.0.1' -and $expectedUri.AbsolutePath -eq '/' -and -not $expectedUri.Query) {
@@ -695,10 +701,7 @@ function Quick-Window {
   $bounds = $native.Bounds
   $address = @()
   if (-not $Profile) {
-    $edits = $window.FindAll(
-      [Windows.Automation.TreeScope]::Descendants,
-      [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Edit)
-    )
+    $edits = @(Browser-Edits $window)
     $selectedAddress = Select-LoopbackAddress $edits $ExpectedAddress
     $address = @($selectedAddress.accepted)
     if ($address.Count -ne 1) {
@@ -787,44 +790,69 @@ function Select-Quick-Tab($Tab) {
     throw 'The system browser did not reach the foreground for tab cleanup.'
   }
 }
-function Send-BrowserKeys([string]$Keys) {
+function Send-BrowserKeyInput([string]$Keys) { [Windows.Forms.SendKeys]::SendWait($Keys) }
+function Send-BrowserKeys([string]$Keys, [scriptblock]$AllowClose) {
+  if ($Keys -ceq '^w' -and (-not $AllowClose -or -not (& $AllowClose))) {
+    throw 'Refusing to close a changed or expired browser tab.'
+  }
   if ([QuickChat917Native]::GetForegroundWindow() -ne [IntPtr]$script:quickWindow.Current.NativeWindowHandle) {
     throw 'Refusing to send browser cleanup keys to another foreground window.'
   }
+  Send-BrowserKeyInput $Keys
   Record-Event 'browser-keys' @{ keySequence = $Keys }
-  [Windows.Forms.SendKeys]::SendWait($Keys)
+}
+function Cleanup-Selection($Tab) {
+  $handle = [IntPtr]$script:quickWindowHwnd
+  if ([QuickChat917Native]::GetForegroundWindow() -ne $handle) { return 'other-foreground' }
+  if ([QuickChat917Native]::OwnerPid($handle) -ne $script:quickWindowPid) { return 'other-owner' }
+  $address = Select-LoopbackAddress @(Browser-Edits $script:quickWindow) $ExpectedAddress
+  if ($address.accepted.Count -ne 1) { return 'address-unconfirmed' }
+  if ($Tab.Current.Name -cne 'CMspark 快速对话') { return 'tab-name-changed' }
+  $selection = $Tab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+  if (-not $selection.Current.IsSelected) { return 'tab-unselected' }
+  return 'ready'
 }
 function Close-Quick-Tab {
-  $null = Poll { Quick-Window } 'the quick-chat browser tab to close'
+  $originalWindow = Poll { Quick-Window } 'the quick-chat browser tab to close'
+  $script:quickWindowPid = $originalWindow.pid
+  $script:quickWindowHwnd = $originalWindow.hwnd
   Add-Type -AssemblyName System.Windows.Forms
   Record-Quick-Tabs
   $target = @(Quick-Tab 'CMspark 快速对话')
   if ($target.Count -ne 1) { throw 'The exact quick-chat tab could not be identified.' }
   $targetId = Tab-Identity $target[0]
   Select-Quick-Tab $target[0]
-  $initialCount = (All-Quick-Tabs).Count
+  $initialCount = @(All-Quick-Tabs).Count
   Send-BrowserKeys '^t'
-  $null = Poll { if ((All-Quick-Tabs).Count -eq $initialCount + 1) { return $true } return $false } 'a witness tab'
+  $null = Poll { if (@(All-Quick-Tabs).Count -eq $initialCount + 1) { return $true } return $false } 'a witness tab'
   Send-BrowserKeys '^l'
   Send-BrowserKeys 'about:blank'
   Send-BrowserKeys '{ENTER}'
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $pair = Poll { Cleanup-TabPair @(All-Quick-Tabs) $targetId } 'the original tab and blank witness in one enumeration' $clock
-  $script:quickWindowPid = $script:quickWindow.Current.ProcessId
-  $script:quickWindowHwnd = $script:quickWindow.Current.NativeWindowHandle
+  $witnessId = Tab-Identity $pair.witness
   Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $pair.witness.Current.Name }
   Select-Quick-Tab $pair.target
+  # Edge adds the tab count to the top-level caption. The bound tab and omnibox
+  # identify the selected page inside the already measured window.
+  $firstObserved = @{}
+  $selectedTarget = {
+    $state = Cleanup-Selection $pair.target
+    if (-not $firstObserved.ContainsKey($state)) { $firstObserved[$state] = [QuickChat917Native]::GetTickCount64() }
+    return $state -ceq 'ready'
+  }
+  try {
+    $null = Poll $selectedTarget 'the selected original tab at its exact address before closing' $clock
+    Send-BrowserKeys '^w' { (& $selectedTarget) -and $clock.ElapsedMilliseconds -lt 15000 }
+  } finally {
+    try { Record-Event 'browser-close-selection' @{ firstObserved = $firstObserved; pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd } }
+    catch { [Console]::Error.WriteLine('BROWSER_CLOSE_SELECTION_TRACE_FAILED') }
+  }
   $null = Poll {
-    $active = Quick-Window
-    if (-not $active -or -not $active.foreground -or $active.hwnd -ne $script:quickWindowHwnd -or
-        $active.pid -ne $script:quickWindowPid -or $active.address -cne $ExpectedAddress) { return $false }
-    $selection = $pair.target.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
-    return $selection.Current.IsSelected
-  } 'the selected original tab at its exact address before closing' $clock
-  Send-BrowserKeys '^w'
-  $null = Poll {
-    if ((@(Quick-Tab 'CMspark 快速对话')).Count -eq 0 -and (@(Quick-Tab 'about:blank')).Count -eq 1) { return $true }
-    return $false
+    $tabs = @(All-Quick-Tabs)
+    $witness = @($tabs | Where-Object { $_.Current.Name -ceq 'about:blank' })
+    return $tabs.Count -eq $initialCount -and $witness.Count -eq 1 -and (Tab-Identity $witness[0]) -ceq $witnessId -and
+      -not @($tabs | Where-Object { (Tab-Identity $_) -ceq $targetId -or $_.Current.Name -ceq 'CMspark 快速对话' }).Count
   } 'the target tab to close while preserving the witness'
   if (-not [QuickChat917Native]::IsWindow($script:quickWindowHwnd) -or -not [QuickChat917Native]::IsWindowVisible($script:quickWindowHwnd)) {
     throw 'The witness browser window did not remain visible.'
