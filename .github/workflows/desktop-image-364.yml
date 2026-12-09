@@ -42,6 +42,23 @@ jobs:
           ONNXRUNTIME_NODE_INSTALL: skip
         run: npm ci
 
+      - name: Install the runner OCR language the read already requires
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            $caps = @(Get-WindowsCapability -Online | Where-Object { $_.Name -like 'Language.OCR*zh-CN*' -or $_.Name -like 'Language.OCR*zh-Hans*' })
+            if ($caps.Count -eq 0) { Write-Output 'OCR_CAP_ABSENT'; exit 0 }
+            if (@($caps | Where-Object { $_.State -eq 'Installed' }).Count -gt 0) { Write-Output 'OCR_CAP_PRESENT'; exit 0 }
+            $added = Add-WindowsCapability -Online -Name $caps[0].Name
+            if ($added.RestartNeeded) { Write-Output 'OCR_CAP_RESTART'; exit 0 }
+            Write-Output 'OCR_CAP_INSTALLED'
+          } catch {
+            Write-Output 'OCR_CAP_FAILED'
+            exit 0
+          }
+
       - name: Ordinary chat desktop image confirmation (#364)
         timeout-minutes: 30
         shell: bash
