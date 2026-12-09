@@ -2799,9 +2799,14 @@ try{
     if(meetingWorkBusy) return;
     var viewRev=++meetingViewRev;
     meetingWorkBusy=true;meetingControls(true);
-    prepareMeetingSwitch().then(function(){ return meetingRequest("/api/meeting?id="+encodeURIComponent(id)); }).then(function(d){
+    prepareMeetingSwitch().then(function(){
+      // Ordered with every other read of a meeting by the moment it is issued: a reply to
+      // the restore read of this page that arrives later is older than this one.
+      var seq=++meetingReadIssued;
+      return meetingRequest("/api/meeting?id="+encodeURIComponent(id)).then(function(d){ return {reply:d,seq:seq}; });
+    }).then(function(read){
       if(viewRev!==meetingViewRev)return;
-      var m=d&&d.meeting;
+      var d=read&&read.reply,m=d&&d.meeting;
       if(!m||!m.id){ setStatus("打不开这场会议"); return; }
       lastMeetingId=m.id;
       loadRecordingFiles(m.id);
@@ -2809,7 +2814,7 @@ try{
       meetingFeats=[];
       showMeetingHistory(false);
       paintTranscript(m.transcript||[]);
-      applyMeetingMaterials(m);
+      applyMeetingMaterials(m,undefined,read.seq);
       displayMeetingMinutes(m.minutes&&(m.minutes.raw_md||m.minutes.md),m.title,m.minutes&&m.minutes.generated_at,m.original_transcript);
       var hint=$("meetingHint");
       if(hint) hint.textContent=(m.title||"会议")+" · "+(m.status||"历史");
@@ -3217,8 +3222,8 @@ try{
     if(meetingContinuous&&meetingContinuous.capture)meetingContinuous.capture.destroy();
     if(sttLive) stopStt(true);
     // A close that left only the video stop unconfirmed already ended the meeting, and so
-    // did an earlier page when this one restored a meeting that is no longer recording.
-    // A second end would reset a meeting that is already finished.
+    // did an earlier page when this one restored a meeting that its read found no longer
+    // recording. A second end would reset a meeting that is already finished.
     if(meetingId && !(meetingContinuous && meetingContinuous.meetingEnded)){
       try{
         var body=new Blob([JSON.stringify({id:meetingId})],{type:"application/json"});

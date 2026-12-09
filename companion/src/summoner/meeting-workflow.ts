@@ -19,6 +19,15 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   // save advances meetingReferenceRev, so a read that began earlier cannot put its older
   // values back into the form.
   var meetingReferenceName="",meetingReferenceMeeting="",meetingReferenceRev=0,meetingReferenceNotesBase,meetingReferenceNameBase,meetingReferenceNotesEdited=false,meetingReferenceNameEdited=false;
+  // Reads of a meeting are ordered by when this page issued them. The store keeps no version
+  // for a reference, so a reply to a read issued before the newest read of that meeting whose
+  // reply this page adopted is older than what the page shows (a restore read delivered after
+  // a later history open of the same meeting) and is not applied. Only an adopted reply
+  // advances the order.
+  var meetingReadIssued=0,meetingReadOf="",meetingReadApplied=0;
+  // A close unloads the page once it answers true. The reference note is then saved and
+  // frozen so that nothing typed is left unstored; meetingClosing keeps it frozen.
+  var meetingClosing=false,MEETING_CLOSE_SAVE_ROUNDS=5;
   var meetingCapture=null,meetingConsentResume=null,pendingMeetingSegment=null,meetingViewRev=0;
   function meetingReferenceDirty(field){
     // Until the server gave this field, an empty form is not an edit of it: nothing known
@@ -164,12 +173,12 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     s.syncing=Promise.resolve().then(async function(){
       do{
         // A refresh that began before this page's last save is older than the form.
-        var target=s.wanted,rev=meetingReferenceRev,d=await meetingRequest("/api/meeting?id="+encodeURIComponent(s.owner)),m=d.meeting;
+        var target=s.wanted,rev=meetingReferenceRev,seq=++meetingReadIssued,d=await meetingRequest("/api/meeting?id="+encodeURIComponent(s.owner)),m=d.meeting;
         if(meetingContinuous!==s || s.lost || meetingId!==s.owner)return;
         if(!m || m.id!==s.owner || m.capture_epoch!==s.epoch)throw new Error("原稿读取回执不匹配");
         (m.original_transcript||[]).forEach(function(line){if(line.segment_id && !s.seen.has(line.segment_id)){s.seen.add(line.segment_id);appendMeetingLive(line.text,line.speaker||"",line.t0)}});
         meetingAssistant?.update((m.original_transcript||[]).length);
-        applyMeetingMaterials(m,rev);s.synced=target;
+        applyMeetingMaterials(m,rev,seq);s.synced=target;
       }while(meetingContinuous===s && !s.lost && s.synced<s.wanted);
     }).finally(function(){s.syncing=null});return s.syncing;
   }
@@ -284,7 +293,22 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     // Only an edited field is written back, and only that field. A form nobody edited
     // never replaces what another writer stored since this page read it, and a page
     // that could not read the stored materials never writes its untouched form over them.
-    if(meetingReferenceEdited())await saveMeetingReference(meetingReferenceMeeting||await ensureMeeting());
+    if(!closing){
+      if(meetingReferenceEdited())await saveMeetingReference(meetingReferenceMeeting||await ensureMeeting());
+      return;
+    }
+    // A close unloads the page once it answers true, so nothing typed may be unstored by
+    // then. The note stays editable while the close waits: a draft typed while a save is in
+    // flight is written by the next round. A form still edited after the last round, or a
+    // save that fails, keeps the window open with the reason visible instead of unloading it.
+    for(var round=0;meetingReferenceEdited();round++){
+      if(round>=MEETING_CLOSE_SAVE_ROUNDS)throw new Error("参考笔记仍在修改，已取消关闭；请停止输入后再关闭窗口");
+      await saveMeetingReference(meetingReferenceMeeting||await ensureMeeting());
+    }
+    // Text arriving between that check and the unload would be lost with no save after it,
+    // so from here the note takes no further input. The stop controls keep their own state:
+    // a close that left its video stop unconfirmed leaves that capture retryable.
+    meetingClosing=true;$("meetingReferenceNotes").disabled=true;
   }
   function meetingSay(text){$("meetingWorkflowStatus").textContent=text||"";setStatus(text)}
   function meetingProblem(e){meetingSay(e&&e.message||String(e)||"会议操作失败")}
@@ -316,19 +340,31 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   function meetingControls(disabled){
     ["meetingRecordingMode","meetingVideoSource","meetingLanguage","meetingRec","meetingIncludeVisual","meetingAudioImport","meetingReferenceImport","meetingReferenceSave","meetingHistToggle","meetingNew"].forEach(function(id){$(id).disabled=disabled});
     refreshMinutesButton(disabled);
-    $("meetingReferenceNotes").disabled=disabled;paintMeetingVideoSource();
+    $("meetingReferenceNotes").disabled=disabled||meetingClosing;paintMeetingVideoSource();
   }
-  function applyMeetingMaterials(m,rev){
+  // Whether a read of a meeting may be applied: no read of that meeting issued after it was
+  // adopted. A read without a ticket, or of another meeting, is not ordered by this page.
+  function meetingReadNewest(m,seq){
+    if(seq===undefined)return true;
+    if(m.id===meetingReadOf&&seq<meetingReadApplied)return false;
+    meetingReadOf=m.id;meetingReadApplied=seq;return true;
+  }
+  function applyMeetingMaterials(m,rev,seq){
+    // A reply to a read issued before the newest read of this meeting the page adopted is
+    // older than the view it shows, transcript and minutes included, not only its reference.
+    if(!meetingReadNewest(m,seq))return false;
     meetingAssistant?.selectMeeting(m.id);
     meetingHasMinutes=!!(m.minutes&&m.minutes.raw_md);meetingMinutesServerFresh=!!(m.minutes&&m.minutes.raw_md&&!m.minutes.stale);
-    applyMeetingReference(m,rev);
+    applyMeetingReference(m,rev,seq);
     visualAtMinutes=m.minutes?(m.minutes.include_visual!==false):($("meetingIncludeVisual").checked!==false);syncMinutesFresh();
     var original=(m.original_transcript||[]).map(function(l){return l.text||""}).join("\n");
     $("meetingOriginal").hidden=!original;$("meetingOriginalText").textContent=original;
     $("meetingSourceRange").textContent=CMsparkMeetingPcm.meetingSourceRangeLabel(m.capture_summary);
     renderMeetingEvidence(m.minutes);
+    return true;
   }
-  function applyMeetingReference(m,rev){
+  function applyMeetingReference(m,rev,seq){
+    if(!meetingReadNewest(m,seq))return;
     // The reference is two independently saved fields. A field the user edited keeps the
     // edit until it is saved; every other field takes what the server holds now. A reply to
     // a read that began before this page's last save is older than the form and is not
@@ -459,13 +495,13 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       else if(current&&meetingVideoStopUnconfirmed(current))throw current.videoStopError;
       else if(meetingFailure)throw meetingFailure;
       // One end per recording. The server would accept a second one and reset a meeting
-      // that is already finished, so this page remembers the end it deferred to a close,
-      // and a reopened page takes the answer of the read it started with: a meeting that
-      // is no longer recording was already ended by an earlier page or by its unload.
-      var read=null;
-      if(current&&current.materialsRead)read=await current.materialsRead;
+      // that is already finished, so the session remembers that its meeting is ended: by a
+      // close on this page that deferred its video stop, or by an earlier page or its unload
+      // when the read this page started with says so. That read is awaited first, within its
+      // own deadline, so its answer is known before an end is sent.
+      if(current&&current.materialsRead)await current.materialsRead;
       if(current&&current.lost)return null;
-      if(current&&(current.meetingEnded||(read&&read.status&&read.status!=="recording")))return {meeting:{id:id}};
+      if(current&&current.meetingEnded)return {meeting:{id:id}};
       return meetingPost("/api/meeting/end",{id:id});
     }).then(function(d){
       if(!d)return;
@@ -571,12 +607,15 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       // told to reopen the meeting instead of generating from an empty reference.
       var saved=await saveMeetingReference(id);
       if(!saved){
+        // This read is newer than the one the page started with: a reply to that one which
+        // is still on its way must not replace what the minutes are about to be made from.
+        var seq=++meetingReadIssued;
         var m=await meetingRequest("/api/meeting?id="+encodeURIComponent(id)).then(function(d){return d&&d.meeting}).catch(function(e){
           throw meetingReferenceKnown()?e:new Error("本页尚未读取该会议的参考材料；请在历史列表重新打开该会议后再生成纪要")
         });
         if(!m||m.id!==id)throw new Error("会议读取回执不匹配");
         if(!meetingReferenceKnown()&&(typeof m.reference_notes!=="string"||typeof m.reference_name!=="string"))throw new Error("本页尚未读取该会议的参考材料；请在历史列表重新打开该会议后再生成纪要");
-        applyMeetingReference(m);saved=m;
+        applyMeetingReference(m,undefined,seq);saved=m;
       }
       if(showSavedMeetingMinutes(saved,id,includeVisual))return;
       var revision=saved.minutes&&saved.minutes.edited_at?{expected_revision:saved.minutes.revision}:{};
@@ -664,12 +703,12 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     // that actually carries a reference field counts as read: absent is not empty. A
     // field edited before the reply arrives keeps the edit and the other field is still
     // filled, so an edited note never clears a file name this page has now read.
-    var rev=meetingReferenceRev;
+    var rev=meetingReferenceRev,seq=++meetingReadIssued;
     return meetingRequest("/api/meeting?id="+encodeURIComponent(id)).then(function(d){
       var m=d&&d.meeting;
       if(!m||m.id!==id||lastMeetingId!==id)return null;
       if(typeof m.reference_notes!=="string"&&typeof m.reference_name!=="string")return m;
-      applyMeetingMaterials(m,rev);return m;
+      applyMeetingMaterials(m,rev,seq);return m;
     }).catch(function(){return null});
   }
   function restorePendingMeetingVideo(){
@@ -681,7 +720,13 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       if(typeof pending.error==="string"){meetingFailure=new Error(pending.error);meetingProblem(meetingFailure);$("meetingHint").textContent=meetingFailure.message;loadRecordingFiles(pending.meeting)}
       return;
     }
-    const s={owner:pending.meeting,mode:"video",source:"monitor",surface:null,sid:pending.capture,epoch:null,started:true,active:false,lost:false,capture:null,wanted:0,synced:-1,syncing:null,seen:new Set(),resolve:null,reject:null,materialsRead:read};
+    const s={owner:pending.meeting,mode:"video",source:"monitor",surface:null,sid:pending.capture,epoch:null,started:true,active:false,lost:false,capture:null,wanted:0,synced:-1,syncing:null,seen:new Set(),resolve:null,reject:null,materialsRead:null};
+    // The read this page started with says whether an earlier page or its unload already
+    // ended the meeting. The answer stays with this capture, so neither a confirmed stop
+    // nor the unload of this page ends that meeting a second time. A reply without a
+    // status, a failed read or one later than the read deadline says nothing: the meeting
+    // is then ended as before.
+    s.materialsRead=read.then(function(m){if(m&&m.status&&m.status!=="recording")s.meetingEnded=true;return m});
     makeVideoOnlyCapture(s);
     if(typeof pending.error==="string"){s.videoError=s.videoStopError=new Error(pending.error)}else{s.restoredStop=s.videoStopError=new Error("视频停止未确认；原录制尚未确认停止")}
     // Without a reported failure this is only the notice that no stop is confirmed yet.
