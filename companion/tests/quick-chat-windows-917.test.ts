@@ -335,7 +335,8 @@ class Holder {
       env: { ...process.env, CMSPARK_917_ROOT: root, CMSPARK_917_PROFILE: profile, CMSPARK_917_TRACE: path.join(root, 'trace'),
         CMSPARK_917_BROWSER_ABSENT: '0', CMSPARK_917_SLOW_DOCUMENT: '0' },
     })
-    const stopped = exit(tray)
+    // On Node 22, a parent-initiated IPC disconnect can leave 'close' pending after 'exit'.
+    const stopped = once(tray, 'exit')
     try {
       await waitFor(() => fs.existsSync(path.join(root, 'ready')))
       const locked = () => assert.throws(() => fs.unlinkSync(file),
@@ -352,7 +353,7 @@ class Holder {
     } finally {
       fs.writeFileSync(path.join(root, 'release'), '')
       if (tray.connected) tray.disconnect()
-      await stopped
+      assert.deepEqual(await stopped, [0, null])
     }
     const log = path.join(root, 'app-children.jsonl')
     const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
