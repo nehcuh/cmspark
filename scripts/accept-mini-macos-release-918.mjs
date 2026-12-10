@@ -112,7 +112,7 @@ async function startApp(suffix) {
     const rows = stdout.split('\n').map(line => line.trim().match(/^(\d+)\s+(.+)$/)).filter(Boolean)
     const matches = rows.filter(row => row[2] === trayExecutable)
     if (matches.length > 1) throw new Error('ambiguous packaged tray PIDs')
-    return matches.length === 1 ? Number(matches[1][1]) : null
+    return matches.length === 1 ? Number(matches[0][1]) : null
   }, 20000)
   appRun = { child, trayPid: pid, output }
   log('packaged-app-started', { invocation: suffix, trayPid: pid })
