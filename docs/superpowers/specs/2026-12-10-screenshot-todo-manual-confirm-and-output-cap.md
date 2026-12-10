@@ -27,7 +27,7 @@ GitHub: #1078
 | 字段 | 含义 |
 | --- | --- |
 | `model_receiver` | 当前接收方的人类可读标签（`model_target` 同义）；目标不可用时省略，不把原因当作接收方 |
-| `model_receiver_id` | 严格接收方指纹（64 位十六进制），目标不可用时仍提供，便于 UI 说明将核对哪个目标 |
+| `model_receiver_id` | 严格接收方指纹（64 位十六进制）；目标不可用时仍提供，但 UI 不展示确认 |
 | `model_unavailable` | 目标不可用的具体原因（如未开启视觉分析、未填端点）；可用时省略 |
 | `image_output_tokens_default` | 截图待办的活动图像输出上限默认值（十进制 8000） |
 
