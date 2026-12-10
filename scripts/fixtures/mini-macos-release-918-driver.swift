@@ -249,10 +249,10 @@ private enum MiniReleaseDriver {
 
   static func keyEscape(pid: pid_t? = nil) {
     let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .combinedSessionState), virtualKey: 53, keyDown: true)!
-    _ = pid
-    event.post(tap: .cghidEventTap)
+    if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
+    pause(0.05)
     let up = CGEvent(keyboardEventSource: CGEventSource(stateID: .combinedSessionState), virtualKey: 53, keyDown: false)!
-    up.post(tap: .cghidEventTap)
+    if let pid { up.postToPid(pid) } else { up.post(tap: .cghidEventTap) }
   }
 
   static func commandW() {
