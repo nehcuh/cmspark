@@ -271,6 +271,21 @@ private enum MiniReleaseDriver {
     try until("native window survived Command-W: \(title)", timeout: 8) { named(title, pid: trayPid) == nil }
   }
 
+  static func closeNativeWithButton(_ title: String) throws {
+    var window: AXUIElement?
+    walkAX(trayApp) { element, _ in
+      if window == nil, axRole(element) == "AXWindow", axTitle(element) == title { window = element }
+    }
+    guard let window else { throw Refusal(description: "native AX window absent: \(title)") }
+    var closeButtons: [AXUIElement] = []
+    walkAX(window) { element, _ in
+      if axRole(element) == "AXButton", axString(element, axSubroleAttribute) == "AXCloseButton" { closeButtons.append(element) }
+    }
+    guard closeButtons.count == 1 else { throw Refusal(description: "native close button count=\(closeButtons.count): \(title)") }
+    try axPress(closeButtons[0])
+    try until("native window survived close button: \(title)", timeout: 8) { named(title, pid: trayPid) == nil }
+  }
+
   static func makeTarget() throws -> CGRect {
     if target == nil {
       guard let primary = NSScreen.screens.first else { throw Refusal(description: "target has no screen") }
@@ -364,7 +379,7 @@ private enum MiniReleaseDriver {
       let window = named("CMspark · 会议记录", pid: trayPid)!
       emit(id: id, phase: "done", fields: ["command": command, "window": frameFields(window.frame)])
     case "meeting-close":
-      try closeNative("CMspark · 会议记录")
+      try closeNativeWithButton("CMspark · 会议记录")
       emit(id: id, phase: "done", fields: ["command": command, "closed": true])
     case "search":
       try openFan(); try choose(72, 125)
