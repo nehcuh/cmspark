@@ -235,7 +235,7 @@ async function startChrome() {
   const chrome = spawnOwned(executable, [
     `--user-data-dir=${path.join(root, 'profile')}`,
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
-    `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
+    '--enable-unsafe-extension-debugging',
     '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--no-service-autorun', '--password-store=basic',
     '--enable-logging=stderr', '--log-level=0', '--vmodule=*/extensions/*=2', 'about:blank',
@@ -254,8 +254,24 @@ async function startChrome() {
   const version = await browserCdp.call('Browser.getVersion')
   log('isolated-chrome-started', { product: version.product, worker: manifest.background.service_worker, workerBytes: fs.statSync(workerPath).size })
   let workerTarget
+  let extensionId
   try {
-    workerTarget = await targetWhere('packaged extension worker missing', row => row.type === 'service_worker' && row.url.startsWith('chrome-extension://') && row.url.endsWith('/' + manifest.background.service_worker), 20000)
+    const settingsCreated = await browserCdp.call('Target.createTarget', { url: 'chrome://extensions' })
+    const settingsTarget = await targetWhere('extension settings page missing', row => row.id === settingsCreated.targetId, 5000)
+    const settingsPage = await connectTarget(settingsTarget)
+    await poll('Chrome developerPrivate API missing', () => settingsPage.evaluate("typeof chrome.developerPrivate?.getProfileConfiguration === 'function'"), 5000)
+    const profile = () => settingsPage.evaluate('chrome.developerPrivate.getProfileConfiguration().then(p=>({inDeveloperMode:p.inDeveloperMode,controlled:p.isDeveloperModeControlledByPolicy,canLoadUnpacked:p.canLoadUnpacked}))')
+    const before = await profile()
+    assert.equal(before.controlled, false, 'isolated Chrome developer mode is policy controlled')
+    assert.equal(before.canLoadUnpacked, true, 'isolated Chrome refuses unpacked extensions')
+    if (!before.inDeveloperMode) await settingsPage.evaluate('chrome.developerPrivate.updateProfileConfiguration({inDeveloperMode:true}).then(()=>true)')
+    assert.equal((await profile()).inDeveloperMode, true)
+    await closePage(settingsPage, settingsTarget)
+    const loaded = await browserCdp.call('Extensions.loadUnpacked', { path: fs.realpathSync(extension) })
+    assert.match(loaded.id, /^[a-p]{32}$/)
+    extensionId = loaded.id
+    log('packaged-extension-loaded', { api: 'Extensions.loadUnpacked', id: extensionId })
+    workerTarget = await targetWhere('packaged extension worker missing', row => row.type === 'service_worker' && row.url.startsWith(`chrome-extension://${extensionId}/`) && row.url.endsWith('/' + manifest.background.service_worker), 20000)
   } catch (error) {
     await diagnoseExtensionLoad()
     throw error
