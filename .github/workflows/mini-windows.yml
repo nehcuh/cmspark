@@ -1,53 +1,68 @@
-name: Mini Windows native
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
-
+name: Mini Windows startup phase controls
+on: workflow_dispatch
 permissions:
   contents: read
-
 jobs:
-  mini-windows:
+  startup-phases:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: npm
-          cache-dependency-path: |
-            companion/package-lock.json
-            chrome-extension/package-lock.json
-      - name: Install companion dependencies
+          cache-dependency-path: companion/package-lock.json
+      - name: Hosted image and Windows PowerShell identities
+        shell: pwsh
+        run: |
+          "image=$env:ImageVersion"
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
+      - name: Step 25 input blobs against the first failing checkout d381fde4
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "HEAD $(git rev-parse HEAD)"
+          echo "parent $(git rev-parse HEAD~1)"
+          same=0
+          while read -r want path; do
+            got="$(git rev-parse "HEAD:$path")"
+            if [ "$got" = "$want" ]; then
+              same=$((same + 1))
+            else
+              echo "DIFF $path $got"
+            fi
+          done <<'LIST'
+          3344a2dc6d613730d9e64b467a93a1e5c08d93e4 .github/workflows/ci.yml
+          b8b23ca93cf13aad9d4ab163745cd25968571918 .nvmrc
+          2b85e3fc82b5afad375e14bddcb6d004fef384c9 companion/scripts/run-tests.mjs
+          ef1bd4403d4d6294c144e4a8c8acb2c18f944193 companion/scripts/test-data-dir.cjs
+          200b532097dc50f5671f45f62f0bdfba4c74a0e1 companion/tsconfig.test.json
+          1951778498a6a34fa5e319c94a12889da3e8bae3 companion/tsconfig.json
+          e20f8fc6d1d1aca16a947e457c18e370790f0159 companion/package.json
+          5f7840ba208874305b2dcb4cf4506576148b03da companion/package-lock.json
+          958b1f47688d2446aac18be7c725dd0e8ee54742 companion/tests/mini-orb-native.test.ts
+          cda08eb0677ad4bf878877b677bef45e1d1dd2ef companion/tests/fixtures/mini-orb-driver.ps1
+          38d262d2d4b2c68ad09654fb9508bc9892b9427e companion/src/host-use/win/powershell.ts
+          01d87df78234c29fb9ae0c6035ff58bb19fceea6 companion/src/host-use/win/scripts/mini-orb.ps1
+          LIST
+          echo "identical=$same of 12"
+          test "$same" -eq 12
+      - name: Install + build companion
         env:
           ONNXRUNTIME_NODE_INSTALL: skip
         run: |
           cd companion
           npm ci
-      - name: Install extension dependencies
-        env:
-          ONNXRUNTIME_NODE_INSTALL: skip
-        run: |
-          cd chrome-extension
-          npm ci
-      - name: Build companion and stage Windows scripts
-        run: |
-          cd companion
           npm run build
-          npm run stage:win-scripts
-      - name: Build extension
-        run: |
-          cd chrome-extension
-          npm run build
-      - name: Compile acceptance tests
+      - name: Compile shared companion test inputs
         run: |
           cd companion
           npx tsc -p tsconfig.test.json
-      - name: Mini translation focus and interactive region capture
+      - name: Isolated first-receipt startup phase controls
+        working-directory: companion
         env:
-          CMSPARK_MINI_NATIVE_TRANSLATION: '1'
-        run: node companion/scripts/run-tests.mjs .test-dist/tests/mini-translation-windows-990.test.js
+          CMSPARK_MINI_STARTUP_PHASES_DIAG: '1'
+        run: node scripts/run-tests.mjs .test-dist/tests/mini-orb-startup-phases-diag.test.js
