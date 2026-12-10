@@ -279,7 +279,7 @@ async function startChrome() {
   workerCdp = await connectTarget(workerTarget)
   await workerCdp.call('Runtime.enable')
   await poll('packaged extension worker context was not ready', () => workerCdp.evaluate('chrome.runtime.id'))
-  const extensionOrigin = new URL(workerTarget.url).origin
+  const extensionOrigin = `chrome-extension://${extensionId}`
   const pairingUrl = `${extensionOrigin}/${manifest.side_panel.default_path}`
   await workerCdp.evaluate(`chrome.tabs.create({url:${JSON.stringify(pairingUrl)},active:true}).then(tab=>tab.id)`)
   const pairingTarget = await targetWhere('owned pairing page missing', row => row.type === 'page' && row.url === pairingUrl)
