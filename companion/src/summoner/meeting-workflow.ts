@@ -11,7 +11,59 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     refreshMinutesButton(meetingWorkBusy);
   }
   function meetingMinutesUpToDate(){return meetingMinutesFresh && (typeof meetingId==="undefined" || !meetingId) && !!(typeof lastMeetingId!=="undefined" && lastMeetingId);}
-  var meetingReferenceName="",meetingCapture=null,meetingConsentResume=null,pendingMeetingSegment=null,meetingViewRev=0;
+  // The reference form holds two separately saved fields. Each remembers the value the
+  // server last gave or confirmed for the selected meeting (undefined until then), and
+  // whether the user edited it since. Only an edited field is written back, alone: an
+  // untouched form must not replace what another writer stored after this page read it,
+  // and an edited note must not clear a file name this page never read. Every verified
+  // save advances meetingReferenceRev, so a read that began earlier cannot put its older
+  // values back into the form.
+  var meetingReferenceName="",meetingReferenceMeeting="",meetingReferenceRev=0,meetingReferenceNotesBase,meetingReferenceNameBase,meetingReferenceNotesEdited=false,meetingReferenceNameEdited=false;
+  // Reads of a meeting are ordered by when this page issued them. The store keeps no version
+  // for a reference, so a reply to a read issued before the newest read of that meeting whose
+  // reply this page adopted is older than what the page shows (a restore read delivered after
+  // a later history open of the same meeting) and is not applied. Only an adopted reply
+  // advances the order.
+  var meetingReadIssued=0,meetingReadOf="",meetingReadApplied=0;
+  // A close unloads the page once it answers true. The reference note is then saved and
+  // frozen so that nothing typed is left unstored; meetingClosing keeps it frozen.
+  var meetingClosing=false,MEETING_CLOSE_SAVE_ROUNDS=5;
+  // A reference file this page has accepted and not finished importing: set when the
+  // selection is accepted, cleared once both of its fields are stored or it has failed.
+  // A close waits for it, so the page never unloads while an accepted file is still being
+  // parsed or written, nor after one failed to store.
+  var meetingReferenceImport=null;
+  // The failure of the latest reference file this page accepted, from the moment it failed
+  // until another file is accepted. A close reads it at the head of each of its rounds,
+  // whatever it was waiting for just then: a file that fails while the close waits for that
+  // file, or for the receipt of its own save, fails that close, whichever of the two replies
+  // came first, and the page stays up with the reason. The file is cleared from the variable
+  // above in the same step, so that variable alone would let the close be granted over it.
+  var meetingReferenceFailure=null;
+  // A recording file this page has accepted and is still transcribing, and the failure of the
+  // latest recording import. Transcribing is long, so a close does not wait for a recording
+  // import the way it waits for a reference file: a close that finds one in flight, or finds
+  // that one failed while the close was waiting, is cancelled with the reason visible. The
+  // window stays, the import finishes or reports in it, and a later close succeeds.
+  var meetingRecordingImport=false,meetingRecordingFailure=null;
+  // Reference saves run one at a time. A save requested while another is in flight (an
+  // import during a closing save) is sent after the earlier reply was applied, so no
+  // older reply can overwrite what a newer one put into the form.
+  var meetingReferenceSaveChain=Promise.resolve();
+  var meetingCapture=null,meetingConsentResume=null,pendingMeetingSegment=null,meetingViewRev=0;
+  function meetingReferenceDirty(field){
+    // Until the server gave this field, an empty form is not an edit of it: nothing known
+    // was changed, and an empty value must not replace content this page never saw.
+    const notes=field==="notes",edited=notes?meetingReferenceNotesEdited:meetingReferenceNameEdited;
+    const value=notes?$("meetingReferenceNotes").value:meetingReferenceName,base=notes?meetingReferenceNotesBase:meetingReferenceNameBase;
+    return edited&&value!==base&&(base!==undefined||value!=="");
+  }
+  function meetingReferenceEdited(){
+    return meetingReferenceDirty("notes")||meetingReferenceDirty("name");
+  }
+  function meetingReferenceKnown(){
+    return meetingReferenceNotesBase!==undefined&&meetingReferenceNameBase!==undefined;
+  }
   var cancelMeetingMinutesConfirmation=null;
   var assistantRoot=$("meetingAssistant");
   var meetingAssistant=assistantRoot && typeof assistantRoot.querySelector==="function" && typeof CMsparkMeetingPcm!=="undefined" && CMsparkMeetingPcm.mountMeetingAssistant
@@ -35,6 +87,54 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     $("meetingVideoSourceStatus").textContent=actual?"实际画面来源："+meetingVideoSourceLabel(actual):
       "本次请求："+meetingVideoSourceLabel(source)+"；仍需在系统选择器中确认，不会跳过系统授权。";
   }
+  function meetingVideoStopUnconfirmed(s){
+    return !!(s && s.mode==="video" && s.videoStopError && !s.videoStopped);
+  }
+  function retainMeetingVideoStop(s,continueWith){
+    // Remember what the page was finishing before the stop failed. A delayed native
+    // receipt then ends the session the way an on-time confirmation would have. The
+    // notice a reopened page shows before any stop was attempted (s.restoredStop) only
+    // says the stop is not confirmed yet: it is not an earlier failure to end with.
+    if(meetingFailure&&meetingFailure!==s.videoStopError&&meetingFailure!==s.restoredStop&&!s.videoStopFailures?.has(meetingFailure))s.failureBeforeVideoStop=meetingFailure;
+    if(continueWith)s.videoStopContinue=continueWith;
+    meetingFailure=s.videoStopError||meetingFailure;
+    meetingWindowRecording(true);setRecordingUi(true);
+    $("meetingCancel").hidden=false;$("meetingRetry").hidden=false;$("meetingRetry").textContent="重试停止视频";
+    stopRecClock();$("meetingHint").textContent=meetingFailure.message+(s.failureBeforeVideoStop?"；"+s.failureBeforeVideoStop.message:"");
+    $("meetingQueue").textContent="视频停止未确认；原录制仍可请求停止";
+    meetingSay(meetingFailure.message);
+  }
+  function continueMeetingVideoStop(s){
+    if(meetingContinuous!==s||meetingVideoStopUnconfirmed(s)||meetingEnding)return;
+    const next=s.videoStopContinue;s.videoStopContinue=null;
+    if(next)next();
+  }
+  function meetingVideoStopCloseSafe(){
+    var s=meetingContinuous;
+    // Only the native stop may be outstanding: this page's own capture has settled
+    // without a save failure, or was restored without one. A lost session never waits here.
+    return !!(s&&meetingVideoStopUnconfirmed(s)&&(s.videoOnly||s.pageSettled));
+  }
+  function clearMeetingVideoRetry(){
+    // The button returns to the legacy save retry: visible only while that failure is
+    // outstanding. A settled video stop leaves no retry control behind. (typeof guards:
+    // callers sliced out of this script do not carry its variable declarations.)
+    var legacy=(typeof pendingMeetingSegment!=="undefined"&&pendingMeetingSegment&&pendingMeetingSegment.failed)
+      ||(typeof meetingCapture!=="undefined"&&meetingCapture&&meetingCapture.failed);
+    $("meetingRetry").textContent="重试保存 / 继续录制";
+    $("meetingRetry").hidden=!legacy;
+  }
+  function makeVideoOnlyCapture(s){
+    // After disconnect or a window reopen there is no PCM graph to drain. The next
+    // explicit stop still needs the original capture ID and a settled promise.
+    s.done=new Promise(function(resolve,reject){s.resolve=resolve;s.reject=reject});s.done.catch(function(){});
+    const stop=()=>stopMeetingVideo(s).then(function(){
+      if(s.videoStopError){s.reject(s.videoStopError);throw s.videoStopError}
+      s.resolve({completion:{outcome:"complete"},code:"ok"});
+    });
+    s.capture={stop:stop,abort:stop,destroy(){},handleStatus(){}};
+    s.videoOnly=true;
+  }
   function continuousMeetingRequest(message){
     var route={"voice.stt.start":"/api/stt/start","voice.stt.chunk":"/api/stt/chunk","voice.stt.end":"/api/stt/end","voice.stt.abort":"/api/stt/abort"}[message.type];
     if(!route)return Promise.reject(new Error("连续录制消息无效"));
@@ -44,11 +144,26 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   function continuousMeetingLost(s,e){
     if(meetingContinuous!==s || s.lost)return;
     meetingAssistant?.stopped();
-    s.lost=true;meetingFailure=e;meetingWindowRecording(false);
-    if(s.mode==="video")stopMeetingVideo(s).then(function(){if(lastMeetingId===s.owner)loadRecordingFiles(s.owner)});
-    else loadRecordingFiles(s.owner);stopRecClock();s.capture&&s.capture.destroy();
-    s.reject(e);meetingContinuous=null;meetingId="";setRecordingUi(false);meetingControls(meetingWorkBusy);
-    $("meetingCancel").hidden=true;$("meetingHint").textContent=s.started?"采集已停止；服务端未确认范围不属于完整转写":"录制未开始";meetingProblem(e);
+    s.lost=true;meetingFailure=e;stopRecClock();s.capture&&s.capture.destroy();s.reject(e);
+    function finishLost(){
+      if(meetingContinuous!==s)return;
+      if(meetingVideoStopUnconfirmed(s)){
+        makeVideoOnlyCapture(s);retainMeetingVideoStop(s,finishLost);return;
+      }
+      meetingFailure=s.videoError||meetingFailure;
+      meetingWindowRecording(false);
+      meetingContinuous=null;meetingId="";setRecordingUi(false);meetingControls(meetingWorkBusy);clearMeetingVideoRetry();
+      $("meetingCancel").hidden=true;$("meetingHint").textContent=s.started?"采集已停止；服务端未确认范围不属于完整转写":"录制未开始";meetingProblem(meetingFailure);
+      if(lastMeetingId===s.owner)loadRecordingFiles(s.owner);
+    }
+    if(s.mode==="video"){
+      // A lost page connection says nothing about ScreenCaptureKit. Keep the original
+      // stop request and its owner until the native stream confirms otherwise. This also
+      // covers preparation: choose already reserved the native selection, and the browser
+      // path already owns its tracks, mix and lock before the PCM controller exists. Only
+      // the same stop releases them; a session that never reached start confirms at once.
+      meetingWindowRecording(true);beginMeetingVideoStop(s).then(finishLost);
+    } else finishLost();
   }
   var meetingSseGrace=null, MEETING_SSE_RECONNECT_GRACE_MS=8000;
   function noteMeetingSseOpen(){
@@ -79,12 +194,13 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     if(s.syncing)return s.syncing;
     s.syncing=Promise.resolve().then(async function(){
       do{
-        var target=s.wanted,d=await meetingRequest("/api/meeting?id="+encodeURIComponent(s.owner)),m=d.meeting;
+        // A refresh that began before this page's last save is older than the form.
+        var target=s.wanted,rev=meetingReferenceRev,seq=++meetingReadIssued,d=await meetingRequest("/api/meeting?id="+encodeURIComponent(s.owner)),m=d.meeting;
         if(meetingContinuous!==s || s.lost || meetingId!==s.owner)return;
         if(!m || m.id!==s.owner || m.capture_epoch!==s.epoch)throw new Error("原稿读取回执不匹配");
         (m.original_transcript||[]).forEach(function(line){if(line.segment_id && !s.seen.has(line.segment_id)){s.seen.add(line.segment_id);appendMeetingLive(line.text,line.speaker||"",line.t0)}});
         meetingAssistant?.update((m.original_transcript||[]).length);
-        applyMeetingMaterials(m);s.synced=target;
+        applyMeetingMaterials(m,rev,seq);s.synced=target;
       }while(meetingContinuous===s && !s.lost && s.synced<s.wanted);
     }).finally(function(){s.syncing=null});return s.syncing;
   }
@@ -134,24 +250,37 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       s.capture=CMsparkMeetingPcm.createMeetingContinuousCapture({meetingId:s.owner,captureId:s.sid,epoch:s.epoch,engine:voiceSettings.sttEngine==="system"?"system":undefined,modelId:voiceSettings.localModelId||"medium",lang:$("meetingLanguage").value || "system",request:continuousMeetingRequest,
         acquireAudio:s.mode==="video"?function(){return acquireMeetingVideoAudio(s)}:undefined,
         onStart:function(){if(meetingContinuous!==s)return;s.started=true;s.active=true;meetingAssistant?.started(s.owner,s.epoch);meetingAssistant?.update(s.seen.size);setRecordingUi(true);meetingWindowRecording(true);$("meetingRec").disabled=false;$("meetingMinutesBtn").disabled=false;startRecClock();$("meetingHint").textContent="持续采集中"+(s.mode==="video"&&s.surface?" · 实际来源："+meetingVideoSourceLabel(s.surface):"")},
-        onStopped:function(){if(meetingContinuous!==s)return;meetingAssistant?.stopped();meetingWindowRecording(false);if(s.mode==="video")stopMeetingVideo(s);s.active=false;stopRecClock();$("meetingRec").disabled=true;$("meetingHint").textContent="已停止采集，正在排空此前音频"},
+        onStopped:function(){if(meetingContinuous!==s)return;meetingAssistant?.stopped();if(s.mode!=="video")meetingWindowRecording(false);if(s.mode==="video")stopMeetingVideo(s);s.active=false;stopRecClock();$("meetingRec").disabled=true;$("meetingHint").textContent="已停止采集，正在排空此前音频"},
         onStatus:function(value){continuousMeetingStatus(s,value)},
-        onError:function(code){continuousMeetingLost(s,s.videoError||new Error(CMsparkMeetingPcm.meetingCaptureErrorMessage(code)))},
+        // A failed drain keeps its own reason; an unconfirmed video stop is reported beside it.
+        onError:function(code){continuousMeetingLost(s,s.videoError&&s.videoError!==s.videoStopError?s.videoError:new Error(CMsparkMeetingPcm.meetingCaptureErrorMessage(code)))},
         onEnd:function(value){
-          if(meetingContinuous!==s)return;meetingAssistant?.stopped();s.active=false;meetingWindowRecording(false);stopRecClock();s.wanted=Math.max(s.wanted,value.committed_end||0);
+          if(meetingContinuous!==s)return;meetingAssistant?.stopped();s.active=false;
+          if(s.mode!=="video")meetingWindowRecording(false);
+          stopRecClock();s.wanted=Math.max(s.wanted,value.committed_end||0);
           Promise.all([syncContinuousMeeting(s),s.mode==="video"?stopMeetingVideo(s):null]).then(function(){
             if(meetingContinuous!==s)return;
-            $("meetingCancel").hidden=true;$("meetingQueue").textContent=value.completion&&value.completion.outcome==="complete"?"已保存全部采集前缀":"已保存部分前缀；未处理范围已取消或录制提前停止";
-            if(!value.completion || value.completion.outcome!=="complete")meetingFailure=new Error("录制提前停止或取消；未处理范围不属于完整转写");
-            if(value.code==="save_failed")meetingFailure=new Error("录制文件或转写未能保存，请检查本机磁盘空间");
-            if(s.videoError)meetingFailure=s.videoError;
+            s.endValue=value;s.pageSettled=value.code!=="save_failed";
             loadRecordingFiles(s.owner);
             s.resolve(value);
-            if(!meetingEnding){meetingContinuous=null;meetingId="";setRecordingUi(false);meetingControls(meetingWorkBusy);meetingSay(meetingFailure?meetingFailure.message:"录制已结束，转写已保存");loadMeetingHistory()}
+            finishStoppedMeeting(s);
           }).catch(function(e){continuousMeetingLost(s,e)});
         }});
       await s.capture.start();
     }catch(e){continuousMeetingLost(s,e)}
+  }
+  function finishStoppedMeeting(s){
+    var value=s.endValue;
+    if(!value.completion || value.completion.outcome!=="complete")meetingFailure=new Error("录制提前停止或取消；未处理范围不属于完整转写");
+    if(value.code==="save_failed")meetingFailure=new Error("录制文件或转写未能保存，请检查本机磁盘空间");
+    // An unconfirmed stop is not an outcome of the capture; it is reported separately.
+    if(s.videoError && s.videoError!==s.videoStopError)meetingFailure=s.videoError;
+    if(meetingEnding)return;
+    if(meetingVideoStopUnconfirmed(s)){retainMeetingVideoStop(s,function(){finishStoppedMeeting(s)});return}
+    meetingContinuous=null;meetingId="";setRecordingUi(false);meetingControls(meetingWorkBusy);clearMeetingVideoRetry();
+    if(s.mode==="video")meetingWindowRecording(false);
+    $("meetingCancel").hidden=true;$("meetingQueue").textContent=value.completion&&value.completion.outcome==="complete"?"已保存全部采集前缀":"已保存部分前缀；未处理范围已取消或录制提前停止";
+    $("meetingHint").textContent=meetingFailure?meetingFailure.message:"录制已结束，转写已保存";meetingSay(meetingFailure?meetingFailure.message:"录制已结束，转写已保存");loadMeetingHistory();
   }
   async function startMeetingCapture(){
     if(explainMeetingStartBlocked())return;
@@ -173,16 +302,57 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       var created=await meetingPost("/api/meeting/create",{title:"新会议"});
       if(viewRev!==meetingViewRev || meetingContinuous || meetingId)return;
       if(!created.meeting || typeof created.meeting.id!=="string" || created.meeting.id.indexOf("mtg_")!==0)throw new Error("新会议创建回执不匹配");
-      lastMeetingId=created.meeting.id;meetingAssistant?.selectMeeting(lastMeetingId);meetingHasMinutes=false;meetingMinutesServerFresh=false;meetingMaterialDirty=false;syncMinutesFresh();loadRecordingFiles(null);meetingReferenceName="";meetingFailure=null;pendingMeetingSegment=null;
+      // A new meeting has an empty reference; the form starts as that known empty state.
+      lastMeetingId=created.meeting.id;meetingReferenceMeeting=lastMeetingId;meetingReferenceNotesBase=meetingReferenceNameBase="";meetingReferenceNotesEdited=meetingReferenceNameEdited=false;meetingAssistant?.selectMeeting(lastMeetingId);meetingHasMinutes=false;meetingMinutesServerFresh=false;meetingMaterialDirty=false;syncMinutesFresh();loadRecordingFiles(null);meetingReferenceName="";meetingFailure=null;pendingMeetingSegment=null;
       $("meetingReferenceName").textContent="";$("meetingReferenceNotes").value="";paintTranscript([]);
       $("meetingMinutes").hidden=true;$("meetingEvidence").hidden=true;$("meetingOriginal").hidden=true;$("meetingRetry").hidden=true;
       setRecordingUi(false);$("meetingQueue").textContent="";$("meetingSourceRange").textContent="";$("meetingProgress").hidden=true;meetingSay("新会议已创建：可开始录制或导入材料");loadMeetingHistory();
     }catch(e){meetingProblem(e)}finally{meetingWorkBusy=false;meetingControls(false)}
   }
   $("meetingNew").onclick=createNewMeeting;
-  async function prepareMeetingSwitch(){
-    await endMeetingCapture();
-    if(lastMeetingId || $("meetingReferenceNotes").value){await saveMeetingReference(await ensureMeeting())}
+  async function prepareMeetingSwitch(closing){
+    // A recording import, or a reference file, that fails from here on failed while this switch was waiting.
+    var failedBefore=meetingRecordingFailure,fileFailedBefore=meetingReferenceFailure;
+    await endMeetingCapture(closing);
+    // Only an edited field is written back, and only that field. A form nobody edited
+    // never replaces what another writer stored since this page read it, and a page
+    // that could not read the stored materials never writes its untouched form over them.
+    if(!closing){
+      if(meetingReferenceEdited())await saveMeetingReference(meetingReferenceMeeting||await ensureMeeting());
+      return;
+    }
+    // A close unloads the page once it answers true, so nothing typed may be unstored by
+    // then. The note stays editable while the close waits: a draft typed while a save is in
+    // flight is written by the next round. A form still edited after the last round, or a
+    // save that fails, keeps the window open with the reason visible instead of unloading it.
+    // A reference file accepted at any point of the close, before it or while it waits, is
+    // waited for the same way: the close answers only once the file is parsed and both of
+    // its fields are confirmed stored. A file that fails is the close's failure, so the
+    // reason stays visible and the imported text stays in the form to be saved again. That
+    // holds whichever reply comes first: a close that is waiting for a save when the file
+    // fails is refused the same way as one that is found waiting for the file, instead of
+    // being granted because the file is no longer in flight. The failure belongs to the
+    // closes that began before it; one asked afterwards, with the reason already seen, is
+    // not refused for it again, and a file accepted afterwards answers for itself.
+    // A recording import is not waited for, in either order. One still transcribing cancels
+    // the close at once, and so does one that failed since the close began: the page then
+    // stays up with that failure, instead of unloading it unseen.
+    for(var round=0;meetingReferenceEdited()||meetingReferenceImport||meetingReferenceFailure&&meetingReferenceFailure!==fileFailedBefore||meetingRecordingImport||meetingRecordingFailure!==failedBefore;round++){
+      if(meetingRecordingFailure!==failedBefore)throw meetingRecordingFailure;
+      if(meetingRecordingImport){var busy=new Error("录音仍在导入，已取消关闭；请等待导入完成后再关闭窗口");$("meetingHint").textContent=busy.message;throw busy}
+      if(meetingReferenceFailure&&meetingReferenceFailure!==fileFailedBefore)throw meetingReferenceFailure;
+      if(round>=MEETING_CLOSE_SAVE_ROUNDS)throw new Error(meetingReferenceImport?"参考笔记仍在导入，已取消关闭；请等待导入完成后再关闭窗口":"参考笔记仍在修改，已取消关闭；请停止输入后再关闭窗口");
+      // Wait for an accepted file, or save the edited note. A file waited for here ends the
+      // loop once it is stored; once it has failed, the head of the next round above refuses
+      // the close with its reason, the same as a file that failed while a save was waited for.
+      if(meetingReferenceImport)await meetingReferenceImport;
+      else await saveMeetingReference(meetingReferenceMeeting||await ensureMeeting());
+    }
+    // Text arriving between that check and the unload would be lost with no save after it,
+    // so from here the note takes no further input, and no file is imported on either entry.
+    // The stop controls keep their own state: a close that left its video stop unconfirmed
+    // leaves that capture retryable.
+    meetingClosing=true;$("meetingReferenceNotes").disabled=true;$("meetingReferenceImport").disabled=true;$("meetingAudioImport").disabled=true;
   }
   function meetingSay(text){$("meetingWorkflowStatus").textContent=text||"";setStatus(text)}
   function meetingProblem(e){meetingSay(e&&e.message||String(e)||"会议操作失败")}
@@ -214,19 +384,46 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   function meetingControls(disabled){
     ["meetingRecordingMode","meetingVideoSource","meetingLanguage","meetingRec","meetingIncludeVisual","meetingAudioImport","meetingReferenceImport","meetingReferenceSave","meetingHistToggle","meetingNew"].forEach(function(id){$(id).disabled=disabled});
     refreshMinutesButton(disabled);
-    $("meetingReferenceNotes").disabled=disabled;paintMeetingVideoSource();
+    // From the moment a close is frozen the page takes no further note and no file, on either
+    // import entry.
+    $("meetingReferenceNotes").disabled=disabled||meetingClosing;$("meetingReferenceImport").disabled=disabled||meetingClosing;$("meetingAudioImport").disabled=disabled||meetingClosing;paintMeetingVideoSource();
   }
-  function applyMeetingMaterials(m){
+  // Whether a read of a meeting may be applied: no read of that meeting issued after it was
+  // adopted. A read without a ticket, or of another meeting, is not ordered by this page.
+  function meetingReadNewest(m,seq){
+    if(seq===undefined)return true;
+    if(m.id===meetingReadOf&&seq<meetingReadApplied)return false;
+    meetingReadOf=m.id;meetingReadApplied=seq;return true;
+  }
+  function applyMeetingMaterials(m,rev,seq){
+    // A reply to a read issued before the newest read of this meeting the page adopted is
+    // older than the view it shows, transcript and minutes included, not only its reference.
+    if(!meetingReadNewest(m,seq))return false;
     meetingAssistant?.selectMeeting(m.id);
-    meetingHasMinutes=!!(m.minutes&&m.minutes.raw_md);meetingMinutesServerFresh=!!(m.minutes&&m.minutes.raw_md&&!m.minutes.stale);meetingMaterialDirty=false;
+    meetingHasMinutes=!!(m.minutes&&m.minutes.raw_md);meetingMinutesServerFresh=!!(m.minutes&&m.minutes.raw_md&&!m.minutes.stale);
+    applyMeetingReference(m,rev,seq);
     visualAtMinutes=m.minutes?(m.minutes.include_visual!==false):($("meetingIncludeVisual").checked!==false);syncMinutesFresh();
-    meetingReferenceName=m.reference_name||"";
-    $("meetingReferenceName").textContent=meetingReferenceName;
-    $("meetingReferenceNotes").value=m.reference_notes||"";
     var original=(m.original_transcript||[]).map(function(l){return l.text||""}).join("\n");
     $("meetingOriginal").hidden=!original;$("meetingOriginalText").textContent=original;
     $("meetingSourceRange").textContent=CMsparkMeetingPcm.meetingSourceRangeLabel(m.capture_summary);
     renderMeetingEvidence(m.minutes);
+    return true;
+  }
+  function applyMeetingReference(m,rev,seq){
+    if(!meetingReadNewest(m,seq))return;
+    // The reference is two independently saved fields. A field the user edited keeps the
+    // edit until it is saved; every other field takes what the server holds now. A reply to
+    // a read that began before this page's last save is older than the form and is not
+    // applied. A form moving to another meeting leaves its unedited fields behind.
+    if(rev!==undefined&&rev!==meetingReferenceRev)return;
+    if(m.id!==meetingReferenceMeeting){
+      if(!meetingReferenceDirty("notes")){$("meetingReferenceNotes").value="";meetingReferenceNotesEdited=false}
+      if(!meetingReferenceDirty("name")){meetingReferenceName="";$("meetingReferenceName").textContent="";meetingReferenceNameEdited=false}
+      meetingReferenceNotesBase=meetingReferenceNameBase=undefined;
+    }
+    if(typeof m.reference_notes==="string"&&!meetingReferenceDirty("notes")){$("meetingReferenceNotes").value=m.reference_notes;meetingReferenceNotesBase=m.reference_notes;meetingReferenceNotesEdited=false}
+    if(typeof m.reference_name==="string"&&!meetingReferenceDirty("name")){meetingReferenceName=m.reference_name;$("meetingReferenceName").textContent=meetingReferenceName;meetingReferenceNameBase=m.reference_name;meetingReferenceNameEdited=false}
+    meetingReferenceMeeting=m.id;meetingMaterialDirty=meetingReferenceEdited();
   }
   function renderMeetingEvidence(minutes){
     var box=$("meetingEvidence");box.innerHTML="";box.hidden=!minutes;
@@ -267,6 +464,7 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     if(pendingMeetingSegment===s)pendingMeetingSegment=null;
   }
   $("meetingRetry").onclick=async function(){
+    if(meetingVideoStopUnconfirmed(meetingContinuous)){endMeetingCapture().catch(function(){});return}
     if(meetingWorkBusy || meetingEnding)return;meetingWorkBusy=true;meetingControls(true);
     try{
       var s=pendingMeetingSegment;
@@ -319,34 +517,93 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     return s.finishing;
   }
   function startStt(){return beginContinuousMeeting()}
-  function endMeetingCapture(){
+  function endMeetingCapture(closing){
     if(meetingEnding)return meetingEnding;
     if(!meetingId)return Promise.resolve();
-    var id=meetingId;stopRecClock();meetingControls(true);
+    var id=meetingId,pending=meetingContinuous,deferred=false,session=null;stopRecClock();meetingControls(true);
     $("meetingHint").textContent="正在保存最后一段…";
     // Assign before stopping: final callbacks must not start another capture window.
-    meetingEnding=Promise.resolve().then(function(){return stopStt(false)}).then(function(){
-      if(meetingFailure)throw meetingFailure;
+    meetingEnding=Promise.resolve().then(async function(){
+      if(pending&&pending.lost&&pending.videoStop)await pending.videoStop;
+      if(pending&&pending.lost&&meetingContinuous!==pending)throw meetingFailure||new Error("原录制已结束");
+      if(pending&&meetingContinuous===pending&&pending.mode==="video")await beginMeetingVideoStop(pending);
+      // A lost or restored session has no page capture left to drain.
+      if(closing&&pending&&meetingContinuous===pending&&(pending.lost||pending.videoOnly))return null;
+      return stopStt(false)
+    }).then(async function(){
+      var current=meetingContinuous;session=current;
+      // A lost connection already ended this page's capture without ending the meeting.
+      // Closing then waits for nothing on the server, whether or not the video confirmed.
+      if(closing&&current&&current.lost)return null;
+      // Closing may leave only the native video stop unconfirmed. The recorder keeps that
+      // capture and the next page offers the same stop, so the meeting itself can end.
+      if(closing&&meetingVideoStopCloseSafe())deferred=true;
+      else if(current&&meetingVideoStopUnconfirmed(current))throw current.videoStopError;
+      else if(meetingFailure)throw meetingFailure;
+      // One end per recording. The server would accept a second one and reset a meeting
+      // that is already finished, so the session remembers that its meeting is ended: by a
+      // close on this page that deferred its video stop, or by an earlier page or its unload
+      // when the read this page started with says so. That read is awaited first, within its
+      // own deadline, so its answer is known before an end is sent.
+      if(current&&current.materialsRead)await current.materialsRead;
+      if(current&&current.lost)return null;
+      if(current&&current.meetingEnded)return {meeting:{id:id}};
       return meetingPost("/api/meeting/end",{id:id});
     }).then(function(d){
+      if(!d)return;
       if(!d.meeting || d.meeting.id!==id)throw new Error("结束会议回执不匹配");
-      lastMeetingId=id;meetingId="";setRecordingUi(false);
+      if(deferred&&session)session.meetingEnded=true;
+      lastMeetingId=id;if(!deferred)meetingId="";setRecordingUi(false);
       $("meetingHint").textContent="已结束 · 可生成纪要";meetingSay("录制已结束，转写已保存");loadMeetingHistory();
-    }).catch(function(e){if(meetingContinuous){meetingId="";setRecordingUi(false)}meetingProblem(e);throw e}).finally(function(){meetingContinuous=null;$("meetingCancel").hidden=true;meetingEnding=null;meetingControls(meetingWorkBusy)});
+    }).catch(function(e){
+      var s=meetingContinuous;
+      if(s&&!meetingVideoStopUnconfirmed(s)){meetingId="";meetingWindowRecording(false)}
+      // An unconfirmed stop is reported by retainMeetingVideoStop, which keeps the
+      // failure this page already had beside it instead of replacing it.
+      else if(s)meetingFailure=meetingFailure||e;
+      meetingProblem(meetingFailure||e);throw e;
+    }).finally(function(){
+      var s=meetingContinuous;meetingEnding=null;
+      if(s&&meetingVideoStopUnconfirmed(s)){retainMeetingVideoStop(s,function(){endMeetingCapture().catch(function(){})});meetingControls(meetingWorkBusy);return}
+      if(s){meetingContinuous=null;meetingId="";setRecordingUi(false);clearMeetingVideoRetry();if(s.mode==="video")meetingWindowRecording(false)}
+      $("meetingCancel").hidden=true;meetingControls(meetingWorkBusy);
+      if(s)$("meetingHint").textContent=meetingFailure?meetingFailure.message:"已结束 · 可生成纪要";
+    });
     meetingEnding.catch(function(){});return meetingEnding;
   }
   async function ensureMeeting(){
     var id=meetingId||lastMeetingId;if(id)return id;
     var d=await meetingPost("/api/meeting/create",{title:"导入会议"});
     if(!d.meeting || !d.meeting.id)throw new Error("创建会议失败");
-    lastMeetingId=d.meeting.id;setRecordingUi(false);return lastMeetingId;
+    // A meeting created here starts with an empty reference; the form belongs to it.
+    lastMeetingId=d.meeting.id;meetingReferenceMeeting=lastMeetingId;meetingReferenceNotesBase=meetingReferenceNameBase="";setRecordingUi(false);return lastMeetingId;
   }
-  async function saveMeetingReference(id){
-    var notes=$("meetingReferenceNotes").value,name=meetingReferenceName;
-    if(notes.length>100000)throw new Error("参考笔记不能超过 100000 字符");
-    var d=await meetingPost("/api/meeting/reference",{id:id,reference_notes:notes,reference_name:name});
-    if(!d.meeting || d.meeting.id!==id || d.meeting.reference_notes!==notes || d.meeting.reference_name!==name)throw new Error("参考笔记保存回执不匹配");
-    renderMeetingEvidence(d.meeting.minutes);return d.meeting;
+  function saveMeetingReference(id){
+    // One save at a time: this one is sent once every save requested before it has had its
+    // reply applied. What is edited is read when it runs, not when it was requested.
+    var run=meetingReferenceSaveChain.then(function(){return saveMeetingReferenceNow(id)});
+    meetingReferenceSaveChain=run.catch(function(){});
+    return run;
+  }
+  async function saveMeetingReferenceNow(id){
+    // Each field is saved alone and only when it was edited. Sending both would write the
+    // page's copy of an unedited field over what another writer stored since it was read,
+    // and an empty file name this page never read over the stored one.
+    var notes=$("meetingReferenceNotes").value,name=meetingReferenceName,sendNotes=meetingReferenceDirty("notes"),sendName=meetingReferenceDirty("name");
+    if(!sendNotes&&!sendName)return null;
+    if(sendNotes&&notes.length>100000)throw new Error("参考笔记不能超过 100000 字符");
+    var d=await meetingPost("/api/meeting/reference",Object.assign({id:id,reference_partial:true},sendNotes?{reference_notes:notes}:{},sendName?{reference_name:name}:{})),m=d.meeting;
+    if(!m||m.id!==id)throw new Error("参考笔记保存回执不匹配");
+    // Each field this page sent must be confirmed as saved. A field it did not send is
+    // this page's stored value when the reply carries it, and unknown when it does not;
+    // an edit made while the request was in flight is kept instead.
+    if(sendNotes&&m.reference_notes!==notes||sendName&&m.reference_name!==name)throw new Error("参考笔记保存回执不匹配");
+    meetingReferenceRev++;meetingReferenceMeeting=id;
+    if(sendNotes){meetingReferenceNotesBase=notes;if($("meetingReferenceNotes").value===notes)meetingReferenceNotesEdited=false}
+    if(sendName){meetingReferenceNameBase=name;if(meetingReferenceName===name)meetingReferenceNameEdited=false}
+    if(!sendNotes&&typeof m.reference_notes==="string"&&!meetingReferenceDirty("notes")){$("meetingReferenceNotes").value=m.reference_notes;meetingReferenceNotesBase=m.reference_notes}
+    if(!sendName&&typeof m.reference_name==="string"&&!meetingReferenceDirty("name")){meetingReferenceName=m.reference_name;$("meetingReferenceName").textContent=meetingReferenceName;meetingReferenceNameBase=m.reference_name}
+    renderMeetingEvidence(m.minutes);return m;
   }
   function confirmMeetingMinutes(prepared, replacesEdited){
     if(prepared.type!=="meeting.minutes_prepared" || !prepared.consent_token || !prepared.target || !prepared.material)throw new Error("纪要确认回执无效");
@@ -397,12 +654,27 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       await endMeetingCapture();
       var id=lastMeetingId;if(!id)throw new Error("请先录制或导入录音");
       var includeVisual=$("meetingIncludeVisual").checked!==false;
+      // Only an edited field is saved before generating, alone. A form nobody edited is
+      // never written back: the meeting is read as it is now, which is also what the
+      // minutes are generated from. A page that still cannot read the stored materials is
+      // told to reopen the meeting instead of generating from an empty reference.
       var saved=await saveMeetingReference(id);
+      if(!saved){
+        // This read is newer than the one the page started with: a reply to that one which
+        // is still on its way must not replace what the minutes are about to be made from.
+        var seq=++meetingReadIssued;
+        var m=await meetingRequest("/api/meeting?id="+encodeURIComponent(id)).then(function(d){return d&&d.meeting}).catch(function(e){
+          throw meetingReferenceKnown()?e:new Error("本页尚未读取该会议的参考材料；请在历史列表重新打开该会议后再生成纪要")
+        });
+        if(!m||m.id!==id)throw new Error("会议读取回执不匹配");
+        if(!meetingReferenceKnown()&&(typeof m.reference_notes!=="string"||typeof m.reference_name!=="string"))throw new Error("本页尚未读取该会议的参考材料；请在历史列表重新打开该会议后再生成纪要");
+        applyMeetingReference(m,undefined,seq);saved=m;
+      }
       if(showSavedMeetingMinutes(saved,id,includeVisual))return;
       var revision=saved.minutes&&saved.minutes.edited_at?{expected_revision:saved.minutes.revision}:{};
       var prepared=await meetingPost("/api/meeting/minutes/prepare",{id:id,privacy_ack_v1:true,include_visual:includeVisual,...revision});
       if(!await confirmMeetingMinutes(prepared,!!revision.expected_revision)){meetingSay("已取消发送会议材料");$("meetingHint").textContent="会议材料已保存";return}
-      if($("meetingReferenceNotes").value!==saved.reference_notes || meetingReferenceName!==saved.reference_name)throw new Error("参考笔记已修改，请重新核对并确认");
+      if(typeof saved.reference_notes==="string"&&$("meetingReferenceNotes").value!==saved.reference_notes||typeof saved.reference_name==="string"&&meetingReferenceName!==saved.reference_name)throw new Error("参考笔记已修改，请重新核对并确认");
       if(($("meetingIncludeVisual").checked!==false)!==includeVisual)throw new Error("画面材料选择已变化，请重新核对并确认");
       // High reasoning models legitimately take 1–3 minutes; say so instead of looking stuck.
       // No automatic resubmission: the user decides whether to retry.
@@ -423,11 +695,27 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     }catch(e){meetingProblem(e);$("meetingHint").textContent=$("meetingWorkflowStatus").textContent}
     finally{meetingWorkBusy=false;meetingControls(false)}
   }
-  $("meetingCancel").onclick=function(){meetingWindowRecording(false);var s=meetingContinuous;if(!s)return;if(!s.capture){continuousMeetingLost(s,new Error("开始已取消"));return}s.active=false;stopRecClock();s.capture.abort()};
-  $("meetingReferenceImport").onclick=function(){if(!meetingWorkBusy)$("meetingReferenceFile").click()};
+  $("meetingCancel").onclick=function(){var s=meetingContinuous;if(!s)return;if(!s.capture){continuousMeetingLost(s,new Error("开始已取消"));return}if(s.mode==="video"){meetingWindowRecording(true);beginMeetingVideoStop(s)}else meetingWindowRecording(false);s.active=false;stopRecClock();s.capture.abort()};
+  // The one state all four import entries obey, the two buttons and the two file inputs. Once
+  // a close is frozen the page is about to unload, so a file offered then is not imported;
+  // the reason is shown before the file would be accepted. Until then a file is accepted
+  // whenever the page is idle, during a close as well, and that close answers for it.
+  function meetingImportRefused(){
+    if(!meetingClosing)return false;
+    meetingSay("窗口正在关闭，没有导入所选文件；重新打开会议后可再次导入");return true;
+  }
+  $("meetingReferenceImport").onclick=function(){if(!meetingWorkBusy&&!meetingImportRefused())$("meetingReferenceFile").click()};
   $("meetingReferenceFile").onchange=async function(){
-    var file=this.files&&this.files[0];this.value="";if(!file || meetingWorkBusy)return;
+    var file=this.files&&this.files[0];this.value="";
+    if(!file || meetingWorkBusy || meetingImportRefused())return;
     meetingWorkBusy=true;meetingControls(true);
+    // From here this file answers for itself: a failure of the file before it is not the
+    // failure of this one, nor of a close that is waiting for this file now.
+    meetingReferenceFailure=null;
+    // What a close waits for: it ends once the file is stored and this page has settled, or
+    // once the file has failed. The failure itself is kept in the variable above, for a close
+    // to read.
+    var finish;meetingReferenceImport=new Promise(function(resolve){finish=resolve});
     try{
       if(!/\.(docx|md|txt)$/i.test(file.name))throw new Error("请选择 Word（DOCX）、MD 或 TXT 文件");
       if(file.size>7*1024*1024)throw new Error("参考文件不能超过 7 MiB");
@@ -435,20 +723,23 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       if(!d.reference || typeof d.reference.text!=="string")throw new Error("参考文件解析失败");
       meetingReferenceName=d.reference.name;$("meetingReferenceName").textContent=meetingReferenceName;$("meetingReferenceNotes").value=d.reference.text;$("meetingReferenceSection").open=true;
       meetingMaterialDirty=true;syncMinutesFresh(); // imported notes replace the material the minutes were based on
+      meetingReferenceNameEdited=meetingReferenceNotesEdited=true; // the file replaces both stored fields
       await saveMeetingReference(await ensureMeeting());meetingSay("参考笔记已保存；生成时会保留原始转写并列出校正依据");
-    }catch(e){meetingProblem(e)}finally{meetingWorkBusy=false;meetingControls(false)}
+    }catch(e){meetingReferenceFailure=e;meetingProblem(e)}
+    finally{try{meetingWorkBusy=false;meetingControls(false)}finally{meetingReferenceImport=null;finish()}}
   };
   $("meetingReferenceSave").onclick=async function(){
     if(meetingWorkBusy)return;meetingWorkBusy=true;meetingControls(true);
     try{await saveMeetingReference(await ensureMeeting());meetingSay("参考笔记已保存")}catch(e){meetingProblem(e)}finally{meetingWorkBusy=false;meetingControls(false)}
   };
-  $("meetingReferenceNotes").oninput=function(){meetingMaterialDirty=true;syncMinutesFresh();meetingSay("参考笔记有未保存修改；生成纪要前会先保存")};
+  $("meetingReferenceNotes").oninput=function(){meetingMaterialDirty=true;syncMinutesFresh();meetingReferenceNotesEdited=true;meetingSay("参考笔记有未保存修改；生成纪要前会先保存")};
   $("meetingIncludeVisual").onchange=function(){syncMinutesFresh()};
-  $("meetingAudioImport").onclick=function(){if(meetingWorkBusy)return;if(!meetingAck || !voiceAck){requestMeetingConsent(function(){$("meetingAudioFile").click()});return}$("meetingAudioFile").click()};
+  $("meetingAudioImport").onclick=function(){if(meetingWorkBusy || meetingImportRefused())return;if(!meetingAck || !voiceAck){requestMeetingConsent(function(){$("meetingAudioFile").click()});return}$("meetingAudioFile").click()};
   $("meetingAudioFile").onchange=async function(){
-    var file=this.files&&this.files[0];this.value="";if(!file || meetingWorkBusy)return;
+    var file=this.files&&this.files[0];this.value="";if(!file || meetingWorkBusy || meetingImportRefused())return;
     if(!meetingAck || !voiceAck){meetingSay("请先阅读并确认会议及语音说明，再导入录音");return}
-    meetingWorkBusy=true;meetingControls(true);var ctx=null,s=null;
+    // From its acceptance until the page has settled after it, a close finds this import.
+    meetingWorkBusy=true;meetingControls(true);meetingRecordingImport=true;var ctx=null,s=null;
     try{
       await endMeetingCapture();await loadVoiceSettings();
       if(voiceSettings.sttEngine!=="local")throw new Error("请在侧栏设置 → 输入与语音中启用本机转写并下载组件和模型");
@@ -473,8 +764,48 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       }
       await saveMeetingReference(id);meetingMaterialDirty=true;syncMinutesFresh();selectMeetingView(false);meetingSay("录音转写已保存，可生成会议纪要");$("meetingHint").textContent="录音已导入";loadMeetingHistory();
     }catch(e){
-      meetingProblem(e);
+      // A close that has been waiting since before this import failed is cancelled with it.
+      meetingRecordingFailure=e;meetingProblem(e);
       if(s){await s.queue.catch(function(){});await meetingPost("/api/stt/abort",{sessionId:s.sid}).catch(function(){})}
-    }finally{meetingCapture=null;if(ctx)await ctx.close().catch(function(){});meetingWorkBusy=false;meetingControls(false);setRecordingUi(false)}
+    }finally{meetingCapture=null;if(ctx)await ctx.close().catch(function(){});try{meetingWorkBusy=false;meetingControls(false);setRecordingUi(false)}finally{meetingRecordingImport=false}}
   };
+  function loadRestoredMeetingMaterials(id){
+    // Restoring a capture selects its meeting without reading that meeting's materials.
+    // Read them so this page shows the stored notes instead of an empty form. Only a reply
+    // that actually carries a reference field counts as read: absent is not empty. A
+    // field edited before the reply arrives keeps the edit and the other field is still
+    // filled, so an edited note never clears a file name this page has now read.
+    var rev=meetingReferenceRev,seq=++meetingReadIssued;
+    return meetingRequest("/api/meeting?id="+encodeURIComponent(id)).then(function(d){
+      var m=d&&d.meeting;
+      if(!m||m.id!==id||lastMeetingId!==id)return null;
+      if(typeof m.reference_notes!=="string"&&typeof m.reference_name!=="string")return m;
+      applyMeetingMaterials(m,rev,seq);return m;
+    }).catch(function(){return null});
+  }
+  function restorePendingMeetingVideo(){
+    const pending=typeof window==="undefined"?null:window.__cmsparkMeetingVideoPending;if(typeof window!=="undefined")window.__cmsparkMeetingVideoPending=null;
+    if(!pending||typeof pending.meeting!=="string"||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{7,63}$/.test(pending.meeting))return;
+    lastMeetingId=pending.meeting;meetingReferenceMeeting=pending.meeting;
+    const read=loadRestoredMeetingMaterials(pending.meeting);
+    if(pending.stopped==="true"||!pending.capture){
+      if(typeof pending.error==="string"){meetingFailure=new Error(pending.error);meetingProblem(meetingFailure);$("meetingHint").textContent=meetingFailure.message;loadRecordingFiles(pending.meeting)}
+      return;
+    }
+    const s={owner:pending.meeting,mode:"video",source:"monitor",surface:null,sid:pending.capture,epoch:null,started:true,active:false,lost:false,capture:null,wanted:0,synced:-1,syncing:null,seen:new Set(),resolve:null,reject:null,materialsRead:null};
+    // The read this page started with says whether an earlier page or its unload already
+    // ended the meeting. The answer stays with this capture, so neither a confirmed stop
+    // nor the unload of this page ends that meeting a second time. A reply without a
+    // status, a failed read or one later than the read deadline says nothing: the meeting
+    // is then ended as before.
+    s.materialsRead=read.then(function(m){if(m&&m.status&&m.status!=="recording")s.meetingEnded=true;return m});
+    makeVideoOnlyCapture(s);
+    if(typeof pending.error==="string"){s.videoError=s.videoStopError=new Error(pending.error)}else{s.restoredStop=s.videoStopError=new Error("视频停止未确认；原录制尚未确认停止")}
+    // Without a reported failure this is only the notice that no stop is confirmed yet.
+    // It must not pass for a movie failure the page knows and block a later confirmed stop;
+    // a failure the recorder did report keeps that meaning.
+    s.videoStopped=false;meetingFailure=s.videoStopError;
+    meetingContinuous=s;meetingId=s.owner;retainMeetingVideoStop(s,function(){endMeetingCapture().catch(function(){})});meetingControls(false);
+  }
+  restorePendingMeetingVideo();
 `

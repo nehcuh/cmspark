@@ -1364,6 +1364,8 @@ async function handleRequest(
       jsonResponse(res, await dispatchAllowed("meeting.set_reference", {
         v: 1, id: typeof body.id === "string" ? body.id : "",
         reference_notes: body.reference_notes, reference_name: body.reference_name,
+        // Only the fields sent are written; the page sets this for a field-level save.
+        ...(body.reference_partial === true ? { reference_partial: true } : {}),
       }))
       return
     }
@@ -2797,9 +2799,14 @@ try{
     if(meetingWorkBusy) return;
     var viewRev=++meetingViewRev;
     meetingWorkBusy=true;meetingControls(true);
-    prepareMeetingSwitch().then(function(){ return meetingRequest("/api/meeting?id="+encodeURIComponent(id)); }).then(function(d){
+    prepareMeetingSwitch().then(function(){
+      // Ordered with every other read of a meeting by the moment it is issued: a reply to
+      // the restore read of this page that arrives later is older than this one.
+      var seq=++meetingReadIssued;
+      return meetingRequest("/api/meeting?id="+encodeURIComponent(id)).then(function(d){ return {reply:d,seq:seq}; });
+    }).then(function(read){
       if(viewRev!==meetingViewRev)return;
-      var m=d&&d.meeting;
+      var d=read&&read.reply,m=d&&d.meeting;
       if(!m||!m.id){ setStatus("打不开这场会议"); return; }
       lastMeetingId=m.id;
       loadRecordingFiles(m.id);
@@ -2807,7 +2814,7 @@ try{
       meetingFeats=[];
       showMeetingHistory(false);
       paintTranscript(m.transcript||[]);
-      applyMeetingMaterials(m);
+      applyMeetingMaterials(m,undefined,read.seq);
       displayMeetingMinutes(m.minutes&&(m.minutes.raw_md||m.minutes.md),m.title,m.minutes&&m.minutes.generated_at,m.original_transcript);
       var hint=$("meetingHint");
       if(hint) hint.textContent=(m.title||"会议")+" · "+(m.status||"历史");
@@ -2855,11 +2862,17 @@ try{
   paintMeetingVideoSource();
   if(opensInMeeting)showMeetingDesk(true);
   window.finishMiniMeeting = async function(){
-    if(meetingWorkBusy || meetingEnding || (meetingContinuous && !meetingId)){meetingSay("请等待当前会议操作完成");return false}
+    // A reference file this page has accepted and is still importing does not refuse the
+    // close: prepareMeetingSwitch waits for it, so the window closes only once the file is
+    // stored, and stays open with the reason when it is not. Any other running work, a
+    // recording import included, refuses the close until it has finished.
+    if((meetingWorkBusy&&!meetingReferenceImport) || meetingEnding || (meetingContinuous && !meetingId)){meetingSay("请等待当前会议操作完成");return false}
     // Tell the native window we are alive so a long drain is not torn down; the
     // watchdog only closes the window when these heartbeats stop arriving.
     var beat=setInterval(function(){try{window.webkit.messageHandlers.miniMeeting.postMessage({action:"heartbeat"})}catch(e){}},400);
-    try{await prepareMeetingSwitch();return true}catch(e){meetingProblem(e);return false}finally{clearInterval(beat)}
+    // Closing may leave only the native video stop unconfirmed; the recorder keeps that
+    // capture, so endMeetingCapture lets the meeting end and the next page offers the stop.
+    try{await prepareMeetingSwitch(true);return true}catch(e){meetingProblem(e);return false}finally{clearInterval(beat)}
   };
   $("meetingStart").onclick=function(){
     if(!meetingAck){
@@ -3212,7 +3225,10 @@ try{
     summonerVoice.cancel();
     if(meetingContinuous&&meetingContinuous.capture)meetingContinuous.capture.destroy();
     if(sttLive) stopStt(true);
-    if(meetingId){
+    // A close that left only the video stop unconfirmed already ended the meeting, and so
+    // did an earlier page when this one restored a meeting that its read found no longer
+    // recording. A second end would reset a meeting that is already finished.
+    if(meetingId && !(meetingContinuous && meetingContinuous.meetingEnded)){
       try{
         var body=new Blob([JSON.stringify({id:meetingId})],{type:"application/json"});
         navigator.sendBeacon(url("/api/meeting/end"), body);

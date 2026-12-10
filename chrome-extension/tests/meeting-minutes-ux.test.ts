@@ -82,7 +82,12 @@ test("Summoner meeting page locks fresh minutes the same way", () => {
   assert.match(workflow, /minutesLive=!!\(\(typeof sttLive!=="undefined" && sttLive\) \|\| \(meetingContinuous&&meetingContinuous\.active\)\)/)
   assert.match(workflow, /var meetingMinutesServerFresh=false,meetingMaterialDirty=false,visualAtMinutes=true;/)
   assert.match(workflow, /function syncMinutesFresh\(\)\{\s*\n\s*meetingMinutesFresh=meetingMinutesServerFresh&&!meetingMaterialDirty&&\(\(\$\("meetingIncludeVisual"\)\.checked!==false\)===visualAtMinutes\);\s*\n\s*refreshMinutesButton\(meetingWorkBusy\);/)
-  assert.match(workflow, /meetingHasMinutes=!!\(m\.minutes&&m\.minutes\.raw_md\);meetingMinutesServerFresh=!!\(m\.minutes&&m\.minutes\.raw_md&&!m\.minutes\.stale\);meetingMaterialDirty=false;\s*\n\s*visualAtMinutes=m\.minutes\?\(m\.minutes\.include_visual!==false\):\(\$\("meetingIncludeVisual"\)\.checked!==false\);syncMinutesFresh\(\);/)
+  // A read of the meeting's materials leaves the material flag to the reference form: an
+  // unsaved reference edit still unlocks regeneration after a transcript refresh, and a
+  // form nobody edited leaves the minutes as fresh as the server says they are. The read's
+  // ticket travels with the reference: a refused reply leaves the material flags alone too.
+  assert.match(workflow, /meetingHasMinutes=!!\(m\.minutes&&m\.minutes\.raw_md\);meetingMinutesServerFresh=!!\(m\.minutes&&m\.minutes\.raw_md&&!m\.minutes\.stale\);\s*\n\s*applyMeetingReference\(m,rev,seq\);\s*\n\s*visualAtMinutes=m\.minutes\?\(m\.minutes\.include_visual!==false\):\(\$\("meetingIncludeVisual"\)\.checked!==false\);syncMinutesFresh\(\);/)
+  assert.match(workflow, /meetingReferenceMeeting=m\.id;meetingMaterialDirty=meetingReferenceEdited\(\);/)
   assert.match(workflow, /\$\("meetingReferenceNotes"\)\.oninput=function\(\)\{meetingMaterialDirty=true;syncMinutesFresh\(\);/)
   assert.match(workflow, /\$\("meetingIncludeVisual"\)\.onchange=function\(\)\{syncMinutesFresh\(\)\};/)
   // Imports bypass oninput; every material change must unlock regeneration.

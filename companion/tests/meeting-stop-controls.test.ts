@@ -13,6 +13,7 @@ import path from "node:path"
 import vm from "node:vm"
 import { randomUUID } from "node:crypto"
 import { SUMMONER_MEETING_WORKFLOW_JS } from "../src/summoner/meeting-workflow"
+import { SUMMONER_MEETING_MEDIA_JS } from "../src/summoner/meeting-media"
 
 const ROOT = path.resolve(__dirname, "..", "..")
 
@@ -127,16 +128,31 @@ test("projection is a silent no-op on Chrome/Windows and never throws", () => {
   assert.doesNotThrow(() => vm.runInContext("meetingWindowRecording(true)", context))
 })
 
-/** Drives the real beginContinuousMeeting workflow with a fake capture and HTTP API. */
-function lifecycleContext() {
+/** Drives the real beginContinuousMeeting workflow with fake capture, media and HTTP APIs. */
+function lifecycleContext(video = false) {
   const OWNER = "mtg_stopcontrols"
-  const messages: any[] = []
+  const messages: any[] = [], nativeActions: any[] = []
   const elements = new Map<string, any>()
-  let epoch = 0
+  let epoch = 0, micOpens = 0, micStops = 0, contextCloses = 0
   let callbacks: any = null
+  const micTrack = { stop: () => { micStops++ }, onended: null }
+  const mic = { getTracks: () => [micTrack], getAudioTracks: () => [micTrack] }
+  const destination = { stream: { getTracks: () => [] } }
+  class FakeAudioContext {
+    currentTime = 0
+    createMediaStreamDestination() { return destination }
+    createMediaStreamSource() { return { connect() {} } }
+    async resume() {}
+    async close() { contextCloses++ }
+  }
   const capture = {
-    start: async () => { callbacks.onStart() },
-    stop: () => Promise.resolve(),
+    start: async () => { if (video) await callbacks.acquireAudio(); callbacks.onStart() },
+    stop: async () => {
+      if (video) {
+        callbacks.onStopped()
+        callbacks.onEnd({ committed_end: 0, completion: { outcome: "complete" }, code: "ok" })
+      }
+    },
     abort: () => Promise.resolve(),
     destroy: () => {},
     handleStatus: () => {},
@@ -154,15 +170,32 @@ function lifecycleContext() {
         continuous_capture: { capture_id: body.capture_id, meeting_id: OWNER, queue_contract: 1, capture_epoch: epoch },
       }
     }
+    if (url === "/api/meeting/end") return { meeting: { id: OWNER } }
+    if (url.startsWith("/api/meeting/recordings?")) return { recordings: [] }
     throw new Error("unexpected API call: " + url)
   }
+  const messageHandlers: any = { meetingWindow: { postMessage: (m: any) => { messages.push({ ...m }) } } }
+  if (video) messageHandlers.meetingVideo = { postMessage: async (message: any) => {
+    nativeActions.push(message)
+    if (message.action === "choose") return { ok: true, surface: message.source }
+    if (message.action === "start") return true
+    if (message.action === "stop" && nativeActions.filter(m => m.action === "stop").length === 1) {
+      throw new Error("视频停止超时；系统尚未确认停止")
+    }
+    return true
+  } }
   const context = vm.createContext({
     $: (id: string) => {
-      if (!elements.has(id)) elements.set(id, { value: "", textContent: "", hidden: false, disabled: false, innerHTML: "", appendChild() {} })
+      if (!elements.has(id)) elements.set(id, {
+        value: "", textContent: "", hidden: false, disabled: false, innerHTML: "",
+        appendChild() {}, replaceChildren() {},
+      })
       return elements.get(id)
     },
-    document: { createElement: () => ({ textContent: "", appendChild() {} }), querySelectorAll: () => [] },
-    window: { webkit: { messageHandlers: { meetingWindow: { postMessage: (m: any) => { messages.push({ ...m }) } } } } },
+    document: { currentScript: null, createElement: () => ({ textContent: "", appendChild() {} }), querySelectorAll: () => [] },
+    window: { webkit: { messageHandlers } },
+    navigator: { mediaDevices: { getUserMedia: async () => { micOpens++; return mic } } },
+    AudioContext: FakeAudioContext,
     api, AbortController, setTimeout, clearTimeout, setStatus() {},
     crypto: { randomUUID },
     meetingAck: true, voiceAck: true, summonerVoice: null,
@@ -178,9 +211,14 @@ function lifecycleContext() {
       meetingCaptureStopLabel: (code: string) => String(code),
     },
   })
-  vm.runInContext(SUMMONER_MEETING_WORKFLOW_JS, context)
-  context.$("meetingRecordingMode").value = "audio"
-  return { context, messages, callbacks: () => callbacks }
+  vm.runInContext(video ? SUMMONER_MEETING_MEDIA_JS + SUMMONER_MEETING_WORKFLOW_JS : SUMMONER_MEETING_WORKFLOW_JS, context)
+  context.$("meetingRecordingMode").value = video ? "video" : "audio"
+  if (video) context.$("meetingVideoSource").value = "monitor"
+  const recHandler = pageSource.indexOf('$("meetingRec").onclick=function(){')
+  const recHandlerEnd = pageSource.indexOf("\n  };", recHandler) + 5
+  assert.ok(recHandler >= 0 && recHandlerEnd > recHandler)
+  vm.runInContext(pageSource.slice(recHandler, recHandlerEnd), context)
+  return { context, messages, nativeActions, callbacks: () => callbacks, counts: () => ({ micOpens, micStops, contextCloses }) }
 }
 
 test("onStart projects recording true; onStopped and onEnd project false through the real workflow", async () => {
@@ -198,6 +236,52 @@ test("onStart projects recording true; onStopped and onEnd project false through
   assert.deepEqual(messages.at(-1), { action: "recording", on: false })
   assert.deepEqual(messages.map(m => m.on), [true, false, false])
   assert.equal(context.meetingContinuous, null)
+})
+
+test("normal Mini video end retries an unconfirmed native stop once and restarts with balanced resources", async () => {
+  const { context, nativeActions, counts } = lifecycleContext(true)
+  const settle = async (predicate: () => boolean) => {
+    for (let turn = 0; turn < 200 && !predicate(); turn++) await new Promise(resolve => setTimeout(resolve, 0))
+    assert.ok(predicate(), "normal meeting button workflow did not settle: " + JSON.stringify({
+      failure: context.meetingFailure?.message, hint: context.$("meetingHint").textContent,
+      actions: nativeActions.map(m => m.action), counts: counts(),
+    }))
+  }
+  context.$("meetingRec").onclick()
+  await settle(() => context.meetingContinuous?.started === true)
+  assert.deepEqual(counts(), { micOpens: 1, micStops: 0, contextCloses: 0 })
+  assert.deepEqual(nativeActions.map(m => m.action), ["choose", "start"])
+
+  context.$("meetingRec").onclick()
+  await settle(() => context.meetingContinuous === null && !context.meetingEnding)
+  assert.deepEqual(nativeActions.map(m => m.action), ["choose", "start", "stop", "stop"])
+  assert.deepEqual(counts(), { micOpens: 1, micStops: 1, contextCloses: 1 })
+  assert.equal(context.meetingFailure, null, "a confirmed retry clears only the recovered stop error")
+  assert.equal(context.$("meetingHint").textContent, "已结束 · 可生成纪要")
+
+  context.$("meetingRec").onclick()
+  await settle(() => context.meetingContinuous?.started === true)
+  context.$("meetingRec").onclick()
+  await settle(() => context.meetingContinuous === null && !context.meetingEnding)
+  assert.deepEqual(nativeActions.map(m => m.action), ["choose", "start", "stop", "stop", "choose", "start", "stop"])
+  assert.deepEqual(counts(), { micOpens: 2, micStops: 2, contextCloses: 2 })
+})
+
+test("video disconnect uses the same bounded native stop retry and releases its microphone once", async () => {
+  const { context, nativeActions, counts } = lifecycleContext(true)
+  context.$("meetingRec").onclick()
+  for (let turn = 0; turn < 200 && context.meetingContinuous?.started !== true; turn++) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  assert.equal(context.meetingContinuous?.started, true)
+  vm.runInContext('continuousMeetingLost(meetingContinuous,new Error("synthetic disconnect"))', context)
+  for (let turn = 0; turn < 200 && nativeActions.filter(m => m.action === "stop").length < 2; turn++) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  assert.deepEqual(nativeActions.map(m => m.action), ["choose", "start", "stop", "stop"])
+  assert.deepEqual(counts(), { micOpens: 1, micStops: 1, contextCloses: 1 })
+  assert.equal(context.meetingContinuous, null)
+  assert.equal(context.meetingFailure.message, "synthetic disconnect")
 })
 
 test("continuousMeetingLost projects false so a lost capture never leaves the window floating", async () => {
@@ -279,6 +363,11 @@ test("MiniMeetingWindow wires the strict projection and restores .normal on clos
 
   const reload = tray.slice(tray.indexOf("if address != url"), tray.indexOf("window?.deminiaturize"))
   assert.match(reload, /windowLevel\.reset\(\)/)
+  // The recorder outlives the page (meeting-stop-recovery.test.ts drives the page side and
+  // mini-meeting-video-macos.test.ts the Swift side; these pin the two call orders).
+  assert.match(reload, /if let page \{ files\.publishPending\(to: page\.configuration\.userContentController\) \}\s*page\?\.load\(URLRequest\(url: url\)\)/,
+    "a document loads against the recorder as it is now, never an earlier capture")
+  assert.match(finishBody, /files\.page = nil\s*files\.close\(\)/, "a closing page is detached before its stop is requested")
 
   const swift = fs.readFileSync(srcFile("tray", "MiniMeetingVideo.swift"), "utf8")
   assert.match(swift, /userContentController\.add\(self, contentWorld: \.page, name: "meetingWindow"\)/)
@@ -286,4 +375,11 @@ test("MiniMeetingWindow wires the strict projection and restores .normal on clos
   assert.match(swift, /action == "recording"/)
   assert.match(swift, /CFGetTypeID\(on\) == CFBooleanGetTypeID\(\)/)
   assert.match(swift, /recording \? \.floating : \.normal/)
+  assert.match(swift, /didSet \{ if #available\(macOS 15, \*\) \{ \(video as\? MiniMeetingVideo\)\?\.page = page \} \}/,
+    "a late receipt follows the page that owns the meeting")
+  assert.match(swift, /let miniMeetingVideoStopTimeout: TimeInterval = 1\.8/, "the native stop deadline is unchanged")
+  const systemStop = swift.slice(swift.indexOf("fileprivate func systemStopped"), swift.indexOf("private func finish(_ failure"))
+  assert.match(systemStop, /streamStopped = true/)
+  assert.match(systemStop, /if fileFinished \|\| recordingFailure != nil \{ finish\(recordingFailure\); return \}/,
+    "a system stop settles a movie whose terminal state is already known, without another completion")
 })

@@ -122,6 +122,45 @@ test("#492 reference save/get/clear is independent of transcript", async () => {
   assert.equal(cleared.meeting.transcript[0].text, raw)
 })
 
+test("a field-level reference update writes only the field it names and leaves the other stored", async () => {
+  const m = meeting()
+  const send = (body: Record<string, unknown>) => handleMeetingMessage({ type: "meeting.set_reference", id: m.id, ...body }, origin)
+  const stored = () => store.loadMeeting(m.id)!
+  await send({ reference_notes: notes, reference_name: "notes.docx" })
+  // A page that edited only the note keeps the stored file name, and the other way round.
+  const noteOnly = await send({ reference_partial: true, reference_notes: "fictional new annotation" })
+  assert.equal(noteOnly.type, "meeting.updated")
+  assert.equal(noteOnly.meeting.reference_notes, "fictional new annotation")
+  assert.equal(noteOnly.meeting.reference_name, "notes.docx")
+  const nameOnly = await send({ reference_partial: true, reference_name: "updated.txt" })
+  assert.equal(nameOnly.meeting.reference_name, "updated.txt")
+  assert.equal(nameOnly.meeting.reference_notes, "fictional new annotation")
+  // An empty string is a value: clearing one field leaves the other one stored.
+  const emptied = await send({ reference_partial: true, reference_notes: "" })
+  assert.equal(emptied.meeting.reference_notes, "")
+  assert.equal(emptied.meeting.reference_name, "updated.txt")
+  // Nothing named, a mark that is not the boolean true, or an invalid value writes nothing.
+  // A mark of another type is no mark: without it the notes are still required.
+  for (const body of [
+    { reference_partial: true }, { reference_partial: "true" }, { reference_partial: 1 },
+    { reference_partial: "true", reference_name: "loose.txt" }, { reference_partial: 1, reference_name: "loose.txt" },
+    { reference_partial: true, reference_name: 7 },
+  ]) {
+    assert.equal((await send(body)).code, "invalid_reference", JSON.stringify(body))
+    assert.equal(stored().reference_notes, "")
+    assert.equal(stored().reference_name, "updated.txt")
+  }
+  // Messages without the mark keep their meaning: the notes are the write, a name left out
+  // keeps the stored one, and empty notes without a name clear it.
+  const legacy = await send({ reference_notes: "legacy notes" })
+  assert.equal(legacy.meeting.reference_name, "updated.txt")
+  await send({ reference_notes: notes, reference_name: "notes.docx" })
+  assert.equal((await send({ reference_notes: "" })).meeting.reference_name, "")
+  // With the mark every named field is written, an empty one included.
+  const both = await send({ reference_partial: true, reference_notes: "", reference_name: "" })
+  assert.deepEqual([both.meeting.reference_notes, both.meeting.reference_name], ["", ""])
+})
+
 test("#492 reference generation validates evidence and preserves original transcript", async () => {
   const m = meeting()
   store.setTranscript(m.id, [{ text: "旧稿不能遮蔽新快照", source: "stt" }])

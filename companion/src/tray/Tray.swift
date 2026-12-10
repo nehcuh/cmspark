@@ -458,6 +458,8 @@ private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDeleg
       files.port = port
       windowLevel.port = port
       address = url
+      // The same WKWebView loads a new document: describe the recorder as it is now.
+      if let page { files.publishPending(to: page.configuration.userContentController) }
       page?.load(URLRequest(url: url))
     } else {
       page?.evaluateJavaScript("document.getElementById('meetingOpen')?.click()")
@@ -554,6 +556,8 @@ private final class MiniMeetingWindow: NSObject, WKNavigationDelegate, WKUIDeleg
     closeWatchdog?.cancel()
     closeWatchdog = nil
     page?.configuration.userContentController.removeScriptMessageHandler(forName: "miniMeeting")
+    // Detach before this stop: its receipt belongs to the next page, not a closed one.
+    files.page = nil
     files.close()
     windowLevel.reset()
     let reopen = pendingOpen

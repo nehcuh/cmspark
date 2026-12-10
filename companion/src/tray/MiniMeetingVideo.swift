@@ -123,7 +123,10 @@ final class MiniMeetingWindowLevel: NSObject, WKScriptMessageHandler {
 
 // The page supplies meeting and capture identifiers. All file locations are derived here.
 final class MiniMeetingFiles: NSObject, WKScriptMessageHandlerWithReply {
-  weak var page: WKWebView?
+  weak var page: WKWebView? {
+    // A late native receipt must reach the page that can act on it, not a closed one.
+    didSet { if #available(macOS 15, *) { (video as? MiniMeetingVideo)?.page = page } }
+  }
   var port: Int?
   var video: AnyObject?
 
@@ -131,9 +134,24 @@ final class MiniMeetingFiles: NSObject, WKScriptMessageHandlerWithReply {
     let controller = config.userContentController
     controller.addScriptMessageHandler(self, contentWorld: .page, name: "meetingFiles")
     if #available(macOS 15, *) {
-      video = MiniMeetingVideo()
+      // The recorder, not the WKWebView, owns an unconfirmed capture. Reopening the
+      // Mini window must keep that owner and expose its original stop request.
+      if video == nil { video = MiniMeetingVideo() }
       controller.addScriptMessageHandler(self, contentWorld: .page, name: "meetingVideo")
+      publishPending(to: controller)
     }
+  }
+
+  /// The document-start descriptor must describe the recorder when a document loads.
+  /// One left from an earlier load would restore a capture that has since stopped.
+  /// This controller carries no other user script.
+  func publishPending(to controller: WKUserContentController) {
+    controller.removeAllUserScripts()
+    guard #available(macOS 15, *), let pending = (video as? MiniMeetingVideo)?.pendingReport(),
+          let data = try? JSONSerialization.data(withJSONObject: pending),
+          let json = String(data: data, encoding: .utf8) else { return }
+    let source = "window.__cmsparkMeetingVideoPending=" + json + ";"
+    controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
   }
 
   func close() {
@@ -195,10 +213,17 @@ final class MiniMeetingFiles: NSObject, WKScriptMessageHandlerWithReply {
         guard let source = miniMeetingRequestedSource(body["source"]) else {
           replyHandler(nil, "不支持的会议画面来源"); return
         }
-        recorder.choose(capture, source: source, page: page, reply: replyHandler); return
+        recorder.choose(capture, meeting: body["meeting"] ?? "", source: source, page: page, reply: replyHandler); return
       case "stop":
-        guard recorder.capture == capture else { replyHandler(true, nil); return }
-        recorder.stop(replyHandler); return
+        if recorder.capture == capture {
+          recorder.page = page
+          recorder.stop(replyHandler); return
+        }
+        if let failure = recorder.stoppedReply(capture: capture) {
+          // A confirmed stream stop and a discarded movie are not a successful no-op.
+          replyHandler(failure, nil); return
+        }
+        replyHandler(true, nil); return
       case "start":
         let meta = try? Data(contentsOf: meeting.appendingPathComponent("meta.json"))
         let json = meta.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -206,6 +231,7 @@ final class MiniMeetingFiles: NSObject, WKScriptMessageHandlerWithReply {
               (json?["capture_summary"] as? [String: Any])?["last_capture_id"] as? String == capture else {
           replyHandler(nil, "当前会议录制已变更"); return
         }
+        recorder.page = page
         recorder.start(capture, directory: directory, reply: replyHandler); return
       default: break
       }
@@ -218,7 +244,7 @@ final class MiniMeetingFiles: NSObject, WKScriptMessageHandlerWithReply {
 final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecordingOutputDelegate, SCStreamDelegate, SCStreamOutput {
   typealias Reply = (Any?, String?) -> Void
   private(set) var capture: String?
-  private weak var page: WKWebView?
+  fileprivate weak var page: WKWebView?
   private var selection: SCContentFilter?
   private var requestedSource: MiniMeetingVideoSource?
   private var pickerReply: Reply?
@@ -228,16 +254,43 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
   private var output: SCRecordingOutput?
   private var file: URL?
   private var temporary: URL?
+  private var recordingFailure: String?
   private var stopping = false
   private var stopWatchdog: DispatchWorkItem?
   private var stopStandIn: MiniMeetingStopCapture?
   private var activeStop: MiniMeetingStopCapture?
+  private var stopAttempt = 0
+  private var streamStopped = false
+  private var fileFinished = false
+  private var requiresMovieConfirmation = false
+  fileprivate var failedReport: (id: String, reason: String)?
+  private var meeting: String?
   private var samples = Data()
   private let picker = SCContentSharingPicker.shared
 
-  func choose(_ id: String, source: MiniMeetingVideoSource, page: WKWebView, reply: @escaping Reply) {
+  func stoppedReply(capture id: String) -> [String: Any]? {
+    guard let failedReport, failedReport.id == id else { return nil }
+    return ["stopped": true, "error": failedReport.reason]
+  }
+
+  func pendingReport() -> [String: String]? {
+    if let id = capture {
+      var report = ["capture": id]
+      if let meeting { report["meeting"] = meeting }
+      if let recordingFailure { report["error"] = "视频保存失败：" + recordingFailure }
+      return report
+    }
+    guard let failedReport else { return nil }
+    var report = ["capture": failedReport.id, "error": failedReport.reason, "stopped": "true"]
+    if let meeting { report["meeting"] = meeting }
+    return report
+  }
+
+  func choose(_ id: String, meeting: String, source: MiniMeetingVideoSource, page: WKWebView, reply: @escaping Reply) {
     guard capture == nil else { reply(nil, "另一场视频正在录制或保存"); return }
-    capture = id; requestedSource = source; selection = nil; self.page = page; pickerReply = reply
+    failedReport = nil
+    capture = id; self.meeting = meeting; requestedSource = source; selection = nil; self.page = page; pickerReply = reply
+    recordingFailure = nil; streamStopped = false; fileFinished = false
     var config = SCContentSharingPickerConfiguration()
     config.allowedPickerModes = source.pickerModes
     config.allowsChangingSelectedContent = false
@@ -305,6 +358,7 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
       let recorder = SCRecordingOutput(configuration: movie, delegate: self)
       let source = SCStream(filter: filter, configuration: config, delegate: self)
       stream = source; output = recorder
+      streamStopped = false; fileFinished = false
       try source.addRecordingOutput(recorder)
       try source.addStreamOutput(self, type: .audio, sampleHandlerQueue: .main)
       source.startCapture { error in
@@ -345,35 +399,79 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
       source = nil
     }
     guard let source else { finish(nil); return }
+    let id = capture
     activeStop = source
-    // One deadline for the whole stop. stopCapture succeeding only proves the
-    // capture halted; the file is closed by recordingOutputDidFinishRecording,
-    // so the deadline stays armed until that delegate (or a timeout) lands.
-    // It is never treated as success: a timed-out movie is discarded, not moved.
+    stopAttempt += 1
+    let attempt = stopAttempt
+    // A reply deadline is not proof that ScreenCaptureKit stopped. Keep the stream,
+    // output and hidden movie owned so a repeated stop can retry the same capture.
     armStopWatchdog(miniMeetingVideoStopTimeout)
     source.stopCapture { [weak self] error in
       DispatchQueue.main.async {
-        guard let self, self.activeStop === source else { return }
-        if error != nil || self.stopStandIn != nil { self.finish(error?.localizedDescription); return }
+        guard let self, let id, self.capture == id else { return }
+        if let error, !self.streamStopped {
+          // Only the attempt that owns the reply may report it unconfirmed. An error
+          // from an attempt that already timed out says nothing about this stream.
+          guard self.activeStop === source, self.stopAttempt == attempt else { return }
+          self.stopFailed("视频停止未确认：" + error.localizedDescription); return
+        }
+        // ScreenCaptureKit confirmed this stream stopped, whichever attempt asked and
+        // however late: an unconfirmed capture is never released, so it is the same stream.
+        // This acknowledges the stream only. The movie may still be finalizing.
+        self.streamStopped = true
+        if self.recordingFailure != nil || (self.stopStandIn != nil && !self.requiresMovieConfirmation) { self.finish(self.recordingFailure); return }
+        if self.fileFinished { self.finish(nil) }
       }
     }
   }
 
+  private func stopFailed(_ reason: String) {
+    stopWatchdog?.cancel()
+    stopWatchdog = nil
+    activeStop = nil
+    stopping = false
+    let replies = stopReplies
+    stopReplies.removeAll()
+    for reply in replies { reply(nil, reason) }
+  }
+
   private func armStopWatchdog(_ delay: Double) {
-    let watchdog = DispatchWorkItem { [weak self] in self?.finish("视频停止超时") }
+    let watchdog = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.stopFailed(self.streamStopped ? "视频文件尚未确认完成；请再次结束录制或关闭会议窗口" :
+        "视频停止超时；系统尚未确认停止，请再次结束录制或关闭会议窗口")
+    }
     stopWatchdog?.cancel()
     stopWatchdog = watchdog
     DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: watchdog)
   }
 
   /// Test seam: stop against a stand-in that never delivers SCStream delegates.
-  func testingBeginStop(capture id: String, standIn: MiniMeetingStopCapture, reply: @escaping Reply) {
+  func testingBeginStop(capture id: String, standIn: MiniMeetingStopCapture, directory: URL? = nil,
+                        recordingFailure: String? = nil, meeting: String? = nil,
+                        output: SCRecordingOutput? = nil, startStop: Bool = true,
+                        waitsForMovie: Bool = false, page: WKWebView? = nil,
+                        reply: @escaping Reply) {
     capture = id
     stopStandIn = standIn
-    stop(reply)
+    self.recordingFailure = recordingFailure
+    self.meeting = meeting
+    self.output = output
+    self.page = page
+    requiresMovieConfirmation = waitsForMovie
+    failedReport = nil
+    streamStopped = false; fileFinished = false
+    if let directory {
+      file = directory.appendingPathComponent(id + ".mp4")
+      temporary = directory.appendingPathComponent("." + id + ".mp4")
+    }
+    if startStop { stop(reply) }
   }
 
   func testingFinish(_ failure: String?) { finish(failure) }
+
+  /// Test seam: the stream delegate reports a stop with an error.
+  func testingSystemStop(reason: String) { systemStopped(id: capture ?? "", reason: reason) }
 
   func recordingOutputDidStartRecording(_ recordingOutput: SCRecordingOutput) {
     DispatchQueue.main.async {
@@ -384,26 +482,54 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
   func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
     DispatchQueue.main.async {
       guard self.output === recordingOutput else { return }
-      self.finish(nil)
+      // The delegate confirms the movie, not SCStream.stopCapture. Publish only
+      // after both acknowledgements; an early movie callback keeps the owner.
+      self.fileFinished = true
+      if self.streamStopped { self.finish(nil); return }
+      if !self.stopping {
+        self.page?.callAsyncJavaScript("window.miniMeetingVideoEnded?.(id, reason)", arguments:
+          ["id": self.capture ?? "", "reason": "录制文件已提前结束"], in: nil, in: .page, completionHandler: nil)
+        self.stop(nil)
+      }
     }
   }
   func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
     DispatchQueue.main.async {
       guard self.output === recordingOutput else { return }
-      self.stream?.stopCapture(completionHandler: { _ in }); self.finish(error.localizedDescription)
+      // The writer has failed, but its stream may still capture. Make the permanent
+      // error visible now; discard the movie only after the stream confirms stopping.
+      self.recordingFailure = error.localizedDescription
+      self.page?.callAsyncJavaScript("window.miniMeetingVideoEnded?.(id, reason)", arguments:
+        ["id": self.capture ?? "", "reason": "视频保存失败：" + error.localizedDescription], in: nil, in: .page, completionHandler: nil)
+      self.stop(nil)
+      // The stream had already confirmed stopping, so the failed movie is final.
+      if self.streamStopped { self.finish(self.recordingFailure) }
     }
   }
   func stream(_ stream: SCStream, didStopWithError error: Error) {
     DispatchQueue.main.async {
-      guard self.stream === stream, !self.stopping, let id = self.capture else { return }
-      self.page?.callAsyncJavaScript("window.miniMeetingVideoEnded?.(id, reason)", arguments:
-        ["id": id, "reason": error.localizedDescription], in: nil, in: .page, completionHandler: nil)
+      guard self.stream === stream, let id = self.capture else { return }
+      self.systemStopped(id: id, reason: error.localizedDescription)
     }
   }
 
+  /// ScreenCaptureKit itself reported this stream stopped, with or without a stop request.
+  /// That is its stream acknowledgement: only the movie may still be pending.
+  fileprivate func systemStopped(id: String, reason: String) {
+    streamStopped = true
+    page?.callAsyncJavaScript("window.miniMeetingVideoEnded?.(id, reason)", arguments:
+      ["id": id, "reason": reason], in: nil, in: .page, completionHandler: nil)
+    // The movie's terminal state may already be known: its callback requested this stop,
+    // so stop(nil) below would return at once and nothing would settle again. This delegate
+    // is the stream's own acknowledgement, so both facts are now known — do not wait for a
+    // stopCapture completion to answer the same question, or for the watchdog.
+    if fileFinished || recordingFailure != nil { finish(recordingFailure); return }
+    stop(nil)
+  }
+
   private func finish(_ failure: String?) {
-    // didFinish, stopCapture and the 1.8s watchdog can all land. Once the
-    // capture and stream are gone, a second entry must not reply again.
+    // Movie completion, stream confirmation and the watchdog can all land. Only
+    // the first valid pair settles a capture; later entries cannot reply again.
     if stream == nil && capture == nil && stopStandIn == nil {
       stopWatchdog?.cancel()
       stopWatchdog = nil
@@ -419,29 +545,39 @@ final class MiniMeetingVideo: NSObject, SCContentSharingPickerObserver, SCRecord
     let pendingStart = startReply
     startReply = nil
     let endedId = capture
-    let hadStream = stream != nil
+    // A capture that was running may have no waiter left: its page learned the outcome
+    // from nobody. The stand-in stands for a running stream in contract tests.
+    let hadCapture = stream != nil || stopStandIn != nil
     let wasStopping = stopping
     capture = nil
     stream = nil
     output = nil
     stopStandIn = nil
     stopping = false
-    var error = failure
+    var error = failure ?? recordingFailure
     if error == nil, let temporary, let file {
       do { try FileManager.default.moveItem(at: temporary, to: file) }
       catch let cause { error = cause.localizedDescription }
     }
     if error != nil, let temporary { try? FileManager.default.removeItem(at: temporary) }
     let reason = error.map { "视频保存失败：" + $0 }
-    if let endedId, hadStream, !wasStopping {
+    if let endedId, let reason { failedReport = (endedId, reason) }
+    // A reply carries the outcome to its caller. Without a waiter the page needs the
+    // receipt: after a watchdog, a window close, or a writer failure it may not have seen.
+    if let endedId, hadCapture, replies.isEmpty {
+      let pageReason = reason ?? (wasStopping ? "" : "所选会议画面已停止共享")
       page?.callAsyncJavaScript("window.miniMeetingVideoEnded?.(id, reason)", arguments:
-        ["id": endedId, "reason": reason ?? "所选会议画面已停止共享"], in: nil, in: .page, completionHandler: nil)
+        ["id": endedId, "reason": pageReason], in: nil, in: .page, completionHandler: nil)
     }
     endPicker(nil, "已取消选择会议画面")
     pendingStart?(nil, reason ?? "视频录制已停止")
-    for reply in replies { reply(reason == nil ? true : nil, reason) }
+    for reply in replies {
+      if let reason, wasStopping && streamStopped { reply(["stopped": true, "error": reason], nil) }
+      else { reply(reason == nil ? true : nil, reason) }
+    }
     picker.isActive = false
-    selection = nil; requestedSource = nil; temporary = nil; file = nil
+    selection = nil; requestedSource = nil; temporary = nil; file = nil; recordingFailure = nil
+    streamStopped = false; fileFinished = false; requiresMovieConfirmation = false
     samples.removeAll()
   }
 }

@@ -150,6 +150,9 @@ test("#933 late native monitor choose cannot repaint a replacement window sessio
   const pending = vm.runInContext('videoCommand(previous,"choose")', context)
   vm.runInContext('continuousMeetingLost(previous,new Error("old capture lost"))', context)
   assert.equal(context.previous.lost, true)
+  // A lost video session releases its reserved selection before the page forgets it.
+  await vm.runInContext("previous.videoStop", context)
+  await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(context.meetingContinuous, null)
 
   context.next = videoSession("window", "new-window")
