@@ -67,7 +67,11 @@ const psJson = async command => {
   const raw = await ps(command)
   return raw.trim() ? JSON.parse(raw) : []
 }
-const clipText = async () => (await ps('$t = Get-Clipboard -Raw; if ($null -ne $t) { [Console]::Out.Write([string]$t) }')).replace(/\r\n/g, '\n')
+// Base64 read-back: the PowerShell console code page would otherwise turn CJK into '?'.
+const clipText = async () => {
+  const b64 = (await ps('$t = Get-Clipboard -Raw; if ($null -eq $t) { "" } else { [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes([string]$t)) }')).trim()
+  return Buffer.from(b64, 'base64').toString('utf8').replace(/\r\n/g, '\n')
+}
 
 // ---------------------------------------------------------------- loopback model receiver
 const DICT = { alpha: '甲', bravo: '乙', charlie: '丙', delta: '丁', echo: '戊', golf: '己', hotel: '庚', india: '辛' }
