@@ -7,6 +7,7 @@ import path from "node:path"
 import http from "node:http"
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import { once } from "node:events"
+import { performance } from "node:perf_hooks"
 import type { TestContext } from "node:test"
 import { WebSocket, WebSocketServer } from "ws"
 import { DesktopHostLauncher, type DesktopNativeBinding } from "../../../src/desktop/host-launcher"
@@ -63,6 +64,11 @@ export function observeAcceptanceResponses(wss: WebSocketServer, owned: () => { 
   const nativePhases=new Set<string>(),nativeNavigation:{value?:NativeNavigationObservation}={}
   // #773 observes only real responses on the current HMAC-owned channel. No receipt authority.
   const bootstrapRows773:number[][]=[],bootstrapSeen773=new Set<string>()
+  // Coordinator-side handshake transit: attempts this channel saw, not admissions. Counts
+  // the fixed inbound steps so a deadline can tell "never came back" from "came back but
+  // was not authenticated"; it carries no frame, proof, capability or endpoint text.
+  let connections=0,hellos=0,authenticates=0
+  const finite=(n:number)=>Number.isSafeInteger(n)&&n>=0&&n<=1000?n:null
 
   let ready: { ws: WebSocket; proof: string } | undefined
   let current: { ws: WebSocket; host: string; capabilityId: string } | undefined
@@ -70,10 +76,12 @@ export function observeAcceptanceResponses(wss: WebSocketServer, owned: () => { 
   const unbind = registry.onRevoke(id => { if (current?.capabilityId === id) current = undefined })
   wss.once("close", unbind)
   wss.on("connection", ws => {
+    connections++
     let candidateProof = ""
     ws.prependListener("message", raw => {
       let frame: any; try { frame = JSON.parse(String(raw)) } catch { return }
-      if (frame?.type === "desktop.authenticate" && typeof frame.proof === "string" && /^[0-9a-f]{64}$/i.test(frame.proof)) candidateProof = frame.proof
+      if (frame?.type === "desktop.hello") hellos++
+      if (frame?.type === "desktop.authenticate") { authenticates++; if (typeof frame.proof === "string" && /^[0-9a-f]{64}$/i.test(frame.proof)) candidateProof = frame.proof }
     })
     const send = ws.send
     ws.send = function (this: WebSocket, ...args: any[]) {
@@ -95,6 +103,7 @@ export function observeAcceptanceResponses(wss: WebSocketServer, owned: () => { 
   })
   return {
     currentSocket,
+    transit:()=>({connections:finite(connections),hello:finite(hellos),authenticate:finite(authenticates)}),
     bootstrapObservation773:()=>({clock:"native-first-hook-250ms" as const,processInstanceAttributed:false,rows:bootstrapRows773.map(row=>[...row])}),
     nativeLifetime:()=>({scope:"mode-union" as const,producerScope:"process-lifetime-once" as const,reconnectEpochAttributed:false,processInstanceAttributed:false,phases:nativePhaseNames.filter(name=>nativePhases.has(name)),navigation:nativeNavigation.value?{...nativeNavigation.value}:null}),
     authenticated(host: string): boolean {
@@ -121,6 +130,41 @@ export function acceptanceDiagnostic(reason: string, phase: string, mode: string
     inheritance: observations.filter(r => r.kind === "inheritance").slice(0, 1),
     identity: observations.filter(r => r.kind === "identity").slice(0, 1),
     windows: finiteCount(observations.filter(r => r.kind === "window").length),
+  }
+}
+
+// Fixed test-only coordinator pacing. One Node monotonic clock starts when the owned
+// acceptance action is entered; a checkpoint keeps its first occurrence only and is
+// projected as a 250 ms bucket since that entry, in the order of the fixed set:
+// leased = desktop lease acquired; launched / relaunched = first / second native launch
+// returned; opened / reauthed = first / second authentication accepted; metadata = first
+// AUTH and store read observed; released = coordinator dropped the socket (reconnect) or
+// closed the launcher (relaunch); complete = mode branch finished. One clock domain:
+// never subtract the native #773 rows from it. Observation only, never a success
+// receipt; the original 20 s, identity and every rejection are unchanged.
+export const acceptancePaceCheckpoints = Object.freeze(["leased", "launched", "opened", "metadata", "released", "relaunched", "reauthed", "complete"] as const)
+export type AcceptancePace = Partial<Record<(typeof acceptancePaceCheckpoints)[number], number>>
+// Same bounded domain as the native first-hook buckets: 0..359, then 361 for 90 s and beyond.
+export function acceptancePaceBucket(elapsed: number): number | null {
+  return Number.isFinite(elapsed) && elapsed >= 0 && elapsed < 90000 ? Math.floor(elapsed / 250) : Number.isFinite(elapsed) && elapsed >= 90000 ? 361 : null
+}
+export function createAcceptancePace(now: () => number = () => performance.now()) {
+  const start = now(), elapsed: number[] = []
+  return {
+    mark(checkpoint: (typeof acceptancePaceCheckpoints)[number]): void {
+      const index = acceptancePaceCheckpoints.indexOf(checkpoint)
+      if (index < 0 || elapsed[index] !== undefined || !Number.isFinite(start)) return
+      const value = now() - start
+      if (Number.isFinite(value) && value >= 0) elapsed[index] = value
+    },
+    snapshot(): AcceptancePace {
+      const pace: AcceptancePace = {}
+      acceptancePaceCheckpoints.forEach((checkpoint, index) => {
+        const bucket = elapsed[index] === undefined ? null : acceptancePaceBucket(elapsed[index])
+        if (bucket !== null) pace[checkpoint] = bucket
+      })
+      return pace
+    },
   }
 }
 
@@ -159,7 +203,9 @@ function ownDataRoot(): string {
 }
 export async function nativeAcceptance(t: TestContext, mode: "visual" | "hostile" | "reconnect" | "relaunch" | "inheritance" | "parent", parentCase?: string, borrowed?: SurfaceBorrow650): Promise<void> {
  if ((mode === "parent") !== !!borrowed) throw Error("OWNED_PARENT_SURFACE_BORROW_INVALID")
+ const pace = createAcceptancePace()
  return withSurface650(t, async (t, surfaceLease) => {
+  pace.mark("leased")
   const data = ownDataRoot(), native = path.resolve("dist/desktop-native"), variant = mode === "hostile" ? "hostile" : mode === "inheritance" ? "inheritance" : mode === "parent" ? "parent" : "visual"
   let artifactRoot = path.join(native, "acceptance", variant), ownedClone: string | undefined, cloneIdentity: ReturnType<typeof ownedDirectoryIdentity> | undefined
   if (mode === "inheritance") {
@@ -188,7 +234,7 @@ export async function nativeAcceptance(t: TestContext, mode: "visual" | "hostile
   const server = http.createServer(), legacy = new WebSocketServer({ noServer: true })
   let launcher!: DesktopHostLauncher
   let observer!: ReturnType<typeof observeAcceptanceResponses>
-  const channel = createDesktopChannel({ registry, services, maxPayload: 10 * 1024 * 1024, onAuthenticated: host => { if (observer.authenticated(host)) { auths++; launcher.authenticated(host) } } })
+  const channel = createDesktopChannel({ registry, services, maxPayload: 10 * 1024 * 1024, onAuthenticated: host => { if (observer.authenticated(host)) { auths++; pace.mark(auths === 1 ? "opened" : "reauthed"); launcher.authenticated(host) } } })
   attachDesktopUpgrade(server, legacy, channel.wss, () => false)
   const observations: AcceptanceReceipt[] = [], waiters = new Set<() => void>()
   let observedFailure: Error | undefined
@@ -210,7 +256,7 @@ export async function nativeAcceptance(t: TestContext, mode: "visual" | "hostile
   const has = (name: string) => observations.some(r => r.kind === "fixed" && r.name === name)
   let diagnosticPhase = "starting"
   const diagnostic = (reason: "deadline" | "cleanup") => {
-    try { fs.writeSync(1, "DESKTOP_480_ACCEPTANCE_PHASE " + JSON.stringify({...acceptanceDiagnostic(reason, diagnosticPhase, mode, { auths, issues, launches, exits, listReads, lastExitCode }, observations),nativeLifetime:observer.nativeLifetime(),bootstrap773:mode==="inheritance"||mode==="relaunch"?observer.bootstrapObservation773():null}) + "\n") }
+    try { fs.writeSync(1, "DESKTOP_480_ACCEPTANCE_PHASE " + JSON.stringify({...acceptanceDiagnostic(reason, diagnosticPhase, mode, { auths, issues, launches, exits, listReads, lastExitCode }, observations),nativeLifetime:observer.nativeLifetime(),bootstrap773:mode==="inheritance"||mode==="relaunch"?observer.bootstrapObservation773():null,pace:{clock:"coordinator-250ms",...pace.snapshot()},transit:observer.transit()}) + "\n") }
     catch { /* Observation must not replace the original test failure. */ }
   }
   const deadlineDiagnostic = () => diagnostic("deadline")
@@ -219,12 +265,13 @@ export async function nativeAcceptance(t: TestContext, mode: "visual" | "hostile
     server.listen(0, "127.0.0.1"); await once(server, "listening", { signal: t.signal })
     const endpoint = `ws://127.0.0.1:${(server.address() as any).port}/desktop`
     launcher = new DesktopHostLauncher(registry, endpoint, (host, view) => channel.window(host, view), () => ({ binary, binding: {
-      launch: (file, cap, key, url, onExit) => { surfaceLease.checkpoint(); const child = addon.launch(file, cap, key, url, code => { lastExitCode = code; exits++; onExit(code); for (const wake of waiters) wake() }); launches++; return child },
+      launch: (file, cap, key, url, onExit) => { surfaceLease.checkpoint(); const child = addon.launch(file, cap, key, url, code => { lastExitCode = code; exits++; onExit(code); for (const wake of waiters) wake() }); launches++; pace.mark(launches === 1 ? "launched" : "relaunched"); return child },
     } }))
     const a = launcher.open("compact"), b = launcher.open("compact")
     await bounded(Promise.all([a, b]).then(results => { for (const result of results) assert.equal(result.ok, true) }), t.signal)
     diagnosticPhase = "waiting-auth-metadata"
     await until(() => has("AUTH_1") && listReads > 0)
+    pace.mark("metadata")
     assert.equal(issues, 1); assert.equal(launches, 1); assert.equal(legacy.clients.size, 0)
     if (mode === "visual") {
       await until(() => observations.some(r => r.kind === "window" && r.view === "compact"))
@@ -247,7 +294,7 @@ export async function nativeAcceptance(t: TestContext, mode: "visual" | "hostile
       await until(() => has("CONSUMED_HANDLES_DENIED")); requireInheritanceIdentity(observations); assert.equal(issues, 1); assert.equal(launches, 1)
     } else if (mode === "reconnect") {
       diagnosticPhase = "waiting-reconnect-auth"
-      const old = observer.currentSocket(); assert.ok(old, "Owned authenticated current socket required"); old.terminate()
+      const old = observer.currentSocket(); assert.ok(old, "Owned authenticated current socket required"); old.terminate(); pace.mark("released")
       await until(() => has("AUTH_2") && auths === 2)
       assert.equal(issues, 1); assert.equal(launches, 1)
       diagnosticPhase = "waiting-replay-close"
@@ -260,16 +307,16 @@ export async function nativeAcceptance(t: TestContext, mode: "visual" | "hostile
       } finally { replay.terminate() }
     } else {
       diagnosticPhase = "waiting-relaunch"
-      launcher.close(); await until(() => exits === 1)
+      launcher.close(); pace.mark("released"); await until(() => exits === 1)
       observations.length = 0
       assert.equal((await bounded(launcher.open("compact"), t.signal)).ok, true)
       await until(() => has("AUTH_1") && auths === 2)
       assert.equal(issues, 2); assert.equal(launches, 2)
     }
-    diagnosticPhase = "complete"
+    diagnosticPhase = "complete"; pace.mark("complete")
     // A token is never returned, logged or persisted. Keep only finite scoped counts.
     assert.equal(secret.length, 64)
-    console.log("DESKTOP_480_ACCEPTANCE " + JSON.stringify({ mode, auths, issues, launches, actualStoreReads: listReads, nativeLifetime:observer.nativeLifetime(),bootstrap773:mode==="inheritance"||mode==="relaunch"?observer.bootstrapObservation773():null, fixed: observations.filter(r => r.kind === "fixed").map(r => (r as { name: string }).name), windows: observations.filter(r => r.kind === "window") }))
+    console.log("DESKTOP_480_ACCEPTANCE " + JSON.stringify({ mode, auths, issues, launches, actualStoreReads: listReads, nativeLifetime:observer.nativeLifetime(),bootstrap773:mode==="inheritance"||mode==="relaunch"?observer.bootstrapObservation773():null, pace:{clock:"coordinator-250ms",...pace.snapshot()}, transit:observer.transit(), fixed: observations.filter(r => r.kind === "fixed").map(r => (r as { name: string }).name), windows: observations.filter(r => r.kind === "window") }))
   } finally {
     surfaceLease.retain()
     diagnostic("cleanup")

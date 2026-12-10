@@ -37,6 +37,8 @@ import {
   VOICE_DEFAULT_LANG,
   type VoiceDictationMode,
 } from "./detect"
+import { readStoredExternalPrivacyAck } from "./external-asr-ui"
+import { classifyMicrophoneOpenError } from "./microphone-device"
 
 export type LocalSttSend = (msg: Record<string, unknown>) => void
 
@@ -66,6 +68,11 @@ export type LocalSttAdapterDeps = {
    * waiting was a no-op until the missing ACK.
    */
   stopGraceMs?: number
+  /**
+   * Latest external grant. Defaults to chrome.storage. A missing or false
+   * value must be read again before capture and before any voice.stt send.
+   */
+  readExternalPrivacyAck?: () => Promise<boolean> | boolean
 }
 
 /** Client wait for companion infer ACK (server STT_INFER_MAX_MS = 90s). */
@@ -409,19 +416,41 @@ export function createLocalSttAdapter(
     unsub = deps.onMessage(onWs)
   }
 
+  const readExternalAck = async (): Promise<boolean> => {
+    try {
+      const read = deps.readExternalPrivacyAck ?? readStoredExternalPrivacyAck
+      return (await read()) === true
+    } catch {
+      return false
+    }
+  }
+
   const uploadAndWait = (
     sid: string,
     wav: Uint8Array,
     maxMs: number,
   ): Promise<{ ok: true; text: string; postprocessed?: boolean } | { ok: false; code: string }> => {
     return new Promise((resolve) => {
-      if (!sid || dead) {
+      void (async () => {
+      try {
+      if (!sid || dead || aborted) {
         resolve({ ok: false, code: "aborted" })
         return
       }
       if (deps.engineKind === "external" && !externalTarget?.isCurrent()) {
         resolve({ ok: false, code: "external_configuration_changed" })
         return
+      }
+      if (deps.engineKind === "external") {
+        const granted = await readExternalAck()
+        if (dead || aborted || sessionId !== sid) {
+          resolve({ ok: false, code: "aborted" })
+          return
+        }
+        if (!granted) {
+          resolve({ ok: false, code: "need_privacy_ack" })
+          return
+        }
       }
       phase = "uploading"
       handlers.onCaptureStopped?.()
@@ -466,6 +495,10 @@ export function createLocalSttAdapter(
         sessionId: sid,
         totalSeq: chunks.length,
       })
+      } catch {
+        resolve({ ok: false, code: "aborted" })
+      }
+      })()
     })
   }
 
@@ -551,6 +584,16 @@ export function createLocalSttAdapter(
 
   const runClassic = async (gen: number) => {
     try {
+      if (deps.engineKind === "external") {
+        const granted = await readExternalAck()
+        if (dead || aborted || gen !== loopGen || !wantListening) return
+        if (!granted) {
+          handlers.onError("need_privacy_ack")
+          handlers.onEnd()
+          reset()
+          return
+        }
+      }
       const handle = await beginCapture({
         maxMs: deps.engineKind === "external" ? hardCapMs : LOCAL_STT_MAX_RECORD_MS,
         onLevel: handlers.onLevel,
@@ -574,15 +617,9 @@ export function createLocalSttAdapter(
         return
       }
       handlers.onStart()
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (dead || aborted || gen !== loopGen) return
-      const code =
-        e?.code === "aborted"
-          ? "aborted"
-          : e?.name === "NotAllowedError" || e?.name === "PermissionDeniedError"
-            ? "not-allowed"
-            : "audio-capture"
-      handlers.onError(code)
+      handlers.onError(classifyMicrophoneOpenError(e))
       handlers.onEnd()
       reset()
     }
@@ -663,7 +700,7 @@ export function createLocalSttAdapter(
           pcmStream = handle
         } catch (e: any) {
           if (dead || gen !== loopGen) return
-          handlers.onError(e?.code === "aborted" ? "aborted" : "audio-capture")
+          handlers.onError(classifyMicrophoneOpenError(e))
           handlers.onEnd()
           reset()
           return
@@ -909,7 +946,7 @@ export function createLocalSttAdapter(
           })
         } catch (e: any) {
           if (dead || gen !== loopGen) return
-          handlers.onError(e?.code === "aborted" ? "aborted" : "audio-capture")
+          handlers.onError(classifyMicrophoneOpenError(e))
           handlers.onEnd()
           reset()
           return
@@ -1197,9 +1234,9 @@ export function createLocalSttAdapter(
           handlers.onEnd()
           reset()
         })
-        .catch((e: any) => {
+        .catch((e: unknown) => {
           if (aborted || dead || genAtStop !== loopGen) return
-          handlers.onError(e?.code === "aborted" ? "aborted" : "audio-capture")
+          handlers.onError(classifyMicrophoneOpenError(e))
           handlers.onEnd()
           reset()
         })
@@ -1230,7 +1267,8 @@ export function createLocalSttAdapter(
         }
         pcmStream = null
       }
-      const externalSent = deps.engineKind === "external" && (phase === "uploading" || phase === "waiting")
+      // voice.stt.end is the first point Companion may POST. Earlier chunks are not a send.
+      const externalSent = deps.engineKind === "external" && phase === "waiting"
       if (sid) {
         try {
           deps.send({ type: "voice.stt.abort", v: 1, sessionId: sid })

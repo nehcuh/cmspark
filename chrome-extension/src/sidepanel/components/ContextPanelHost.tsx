@@ -81,7 +81,6 @@ export function contextPanelLabel(id: ContextPanelId): string {
 
 export function loadPanelData(
   id: ContextPanelId,
-  activeThreadId: string | null,
   dispatch: ReturnType<typeof useAgentStore>["dispatch"],
 ) {
   if (id === "tabs") {
@@ -89,9 +88,8 @@ export function loadPanelData(
       dispatch({ type: "SET_TAB_LIST", tabs })
     })
   }
-  if (id === "history") {
-    chrome.runtime.sendMessage({ type: "history.query", limit: 50, thread_id: activeThreadId })
-  }
+  // #944: 历史面板自己发带筛选的查询（operations + failure events）；
+  // 宿主不再代发，避免两条请求的回执互相覆盖。
   if (id === "skills") {
     // Force rescan when opening Skills — picks up Finder drops / external edits
     // even if mtime fingerprint was edge-case stale; cheap after ensureFresh path.
@@ -187,14 +185,14 @@ export function ContextPanelHostProvider({
     transitionVersion.current += 1
     if (transitionRef.current) return transitionRef.current
     if (activePanelRef.current === id) {
-      if (id) loadPanelData(id, activeThreadRef.current, dispatch)
+      if (id) loadPanelData(id, dispatch)
       return Promise.resolve(true)
     }
     const apply = () => {
       const target = targetRef.current
       activePanelRef.current = target
       setActivePanel(target)
-      if (target) loadPanelData(target, activeThreadRef.current, dispatch)
+      if (target) loadPanelData(target, dispatch)
     }
     const guard = beforeCloseRef.current
     if (!guard) { apply(); return Promise.resolve(true) }

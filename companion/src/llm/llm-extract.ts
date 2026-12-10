@@ -10,7 +10,7 @@ import type {
   LlmConfig,
   LlmProtocol,
 } from "../config"
-import { createProvider, type CompleteUsage } from "./provider"
+import { createProvider, type CompleteParams, type CompleteUsage } from "./provider"
 import { auxiliaryReasoningEffort, type ReasoningEffort } from "./reasoning-effort"
 import { stripLoneSurrogates } from "./text-sanitize"
 
@@ -44,6 +44,12 @@ export interface LlmExtractParams {
   timeout?: number
   /** Explicit override. Ordinary tasks otherwise use auxiliary_reasoning_effort, default low. */
   reasoningEffort?: ReasoningEffort
+  /** Explicit translation temperature override ("model_default" omits temperature on wire; preserves 0). */
+  explicitTemperature?: number | "model_default"
+  /** Explicit translation reasoning effort override ("model_default" omits reasoning params on wire). */
+  explicitReasoningEffort?: ReasoningEffort | "model_default"
+  /** Verified wire parameter encoding when `explicitReasoningEffort` is set for a local model. */
+  reasoningWireOverride?: CompleteParams["reasoningWireOverride"]
   /** Recheck the caller and approved recipient after asynchronous endpoint validation. */
   beforeSend?: () => void
   /** Optional parent abort (chat.stop) — combined with timeout when available. */
@@ -126,9 +132,20 @@ export async function llmExtractWithMeta(params: LlmExtractParams): Promise<LlmE
       : parentSignal?.aborted
         ? parentSignal
         : timeoutSignal
+  const omitDefaultTemperature = params.explicitTemperature !== undefined
+  const temperature = omitDefaultTemperature
+    ? (params.explicitTemperature === "model_default" ? undefined : params.explicitTemperature)
+    : Math.min(config.temperature, temperatureCap)
+  const omitDefaultReasoning = params.explicitReasoningEffort !== undefined
+  const reasoningEffort = omitDefaultReasoning
+    ? (params.explicitReasoningEffort === "model_default" ? undefined : params.explicitReasoningEffort)
+    : (params.reasoningEffort ?? auxiliaryReasoningEffort(config.auxiliary_reasoning_effort))
   const result = await provider.complete({
-    reasoning_effort: params.reasoningEffort ?? auxiliaryReasoningEffort(config.auxiliary_reasoning_effort),
-    temperature: Math.min(config.temperature, temperatureCap),
+    reasoning_effort: reasoningEffort,
+    omitDefaultReasoning,
+    reasoningWireOverride: params.reasoningWireOverride,
+    temperature,
+    omitDefaultTemperature,
     model: config.model_name,
     signal,
     // The openai SDK enforces its own client timeout (120s) on top of the abort signal; a

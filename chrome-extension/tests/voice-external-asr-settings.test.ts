@@ -3,6 +3,7 @@
  */
 import test from "node:test"
 import assert from "node:assert/strict"
+import { EXTERNAL_PRIVACY_ACK_STORAGE_KEY } from "../src/sidepanel/voice/external-asr-ui"
 import fs from "node:fs"
 import path from "node:path"
 import vm from "node:vm"
@@ -60,7 +61,15 @@ function harness() {
     },
   }
   const runtime = { jsx: (type: any, props: any) => ({ type, props }), jsxs: (type: any, props: any) => ({ type, props }), Fragment: "fragment" }
-  const chromeValue = { runtime: {
+  const privacyStore: Record<string, unknown> = {}
+  const chromeValue = { storage: { local: {
+    get(key: string, cb?: (result: Record<string, unknown>) => void) {
+      const result = Object.prototype.hasOwnProperty.call(privacyStore, key) ? { [key]: privacyStore[key] } : {}
+      if (typeof cb === "function") cb(result)
+      return Promise.resolve(result)
+    },
+    set(items: Record<string, unknown>) { Object.assign(privacyStore, items) },
+  } }, runtime: {
     lastError: undefined,
     getURL: (value: string) => "chrome-extension://owned/" + value,
     sendMessage: (message: any) => { messages.push(message); return Promise.resolve(undefined) },
@@ -129,7 +138,17 @@ function harness() {
     flushEffects()
     return ui
   }
-  return { dispatch, messages, renderSlideout, rows, state: () => state, emit: (message: any) => listeners.forEach(fn => fn(message)) }
+  /**
+   * A real reopen: App keeps the slideout mounted while it is closed, so every
+   * hook slot survives. Dropping the slots would remount and re-read storage,
+   * which is not what a user's reopen does.
+   */
+  const reopenInPlace = () => {
+    dispatch({ type: "SET_SETTINGS_OPEN", open: false })
+    renderSlideout()
+    dispatch({ type: "SET_SETTINGS_OPEN", open: true })
+  }
+  return { dispatch, messages, renderSlideout, rows, privacyStore, reopenInPlace, state: () => state, emit: (message: any) => listeners.forEach(fn => fn(message)) }
 }
 
 const externalState = {
@@ -193,6 +212,51 @@ function externalPanel(rows: (node: any) => any[], ui: any) {
 function modelLabels(rows: (node: any) => any[], panel: any) {
   return rows(panel).filter((node) => node.type === "label" && textOf(node).startsWith("模型"))
 }
+
+test("external privacy acknowledgement persists across reopen and a revoke does not change the engine", async () => {
+  const ui = harness()
+  ui.dispatch({ type: "SET_CONNECTION", state: "connected" })
+  ui.dispatch({ type: "SET_VOICE_MODEL_STATE", modelState: externalState })
+  const box = async () => {
+    ui.renderSlideout()
+    await Promise.resolve()
+    const rendered = ui.renderSlideout()
+    return ui.rows(externalPanel(ui.rows, rendered)).find((node) => node.type === "input" && node.props.type === "checkbox")
+  }
+  assert.equal((await box()).props.checked, false)
+  ;(await box()).props.onChange({ target: { checked: true } })
+  assert.equal(ui.privacyStore[EXTERNAL_PRIVACY_ACK_STORAGE_KEY], true)
+  ui.reopenInPlace()
+  const granted = await box()
+  assert.equal(granted.props.checked, true, "reopen shows the grant chat dictation will read")
+  // One click is a revoke; no second click is needed to reach the stored value.
+  granted.props.onChange({ target: { checked: false } })
+  assert.equal(ui.privacyStore[EXTERNAL_PRIVACY_ACK_STORAGE_KEY], false)
+  assert.equal(ui.rows(ui.renderSlideout()).find((node) => node.type === "label" && textOf(node).startsWith("外部转写")).props.children[0].props.checked, true)
+  assert.equal(ui.messages.some((message) => message.type === "voice.model.set_engine"), false)
+  ui.reopenInPlace()
+  const reopened = ui.renderSlideout()
+  const unchecked = ui.rows(externalPanel(ui.rows, reopened)).find((node) => node.type === "input" && node.props.type === "checkbox")
+  assert.equal(unchecked.props.checked, false)
+  const externalLabel = ui.rows(reopened).find((node) => node.type === "label" && textOf(node).startsWith("外部转写"))
+  assert.equal(externalLabel.props.children[0].props.checked, true)
+  assert.equal(ui.messages.some((message) => message.type === "voice.model.set_engine"), false)
+})
+
+test("a click during the reopen read wins over the stored grant", async () => {
+  const ui = harness()
+  ui.dispatch({ type: "SET_CONNECTION", state: "connected" })
+  ui.dispatch({ type: "SET_VOICE_MODEL_STATE", modelState: externalState })
+  ui.privacyStore[EXTERNAL_PRIVACY_ACK_STORAGE_KEY] = true
+  let rendered = ui.renderSlideout()
+  const box = () => ui.rows(externalPanel(ui.rows, rendered)).find((node) => node.type === "input" && node.props.type === "checkbox")
+  // The user revokes before the stored value has arrived.
+  box().props.onChange({ target: { checked: false } })
+  await Promise.resolve()
+  rendered = ui.renderSlideout()
+  assert.equal(box().props.checked, false, "a late read must not undo the revoke")
+  assert.equal(ui.privacyStore[EXTERNAL_PRIVACY_ACK_STORAGE_KEY], false)
+})
 
 test("DeepSeek settings hide the model field and do not send one", () => {
   const ui = harness()

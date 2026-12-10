@@ -11,6 +11,12 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 
+def pixel_bounds(ax, ay, bx, by):
+    """Pixels the preview keeps: floor the near edges, ceil the far edges."""
+    x, y = math.floor(min(ax, bx)), math.floor(min(ay, by))
+    return x, y, math.ceil(max(ax, bx)) - x, math.ceil(max(ay, by)) - y
+
+
 def portal_image():
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     name = "org.freedesktop.portal.Desktop"
@@ -96,13 +102,18 @@ def select_region(source, delay=0):
         Gdk.cairo_set_source_pixbuf(cr, source, 0, 0)
         cr.paint()
         if len(drag) == 2:
-            (x1, y1), (x2, y2) = drag
-            cr.rectangle(min(x1, x2), min(y1, y2), abs(x1 - x2), abs(y1 - y2))
+            # Fill the same pixels the preview will contain. The 2px stroke
+            # sits inside that rectangle, so its outer edge is the crop edge.
+            x, y, w, h = pixel_bounds(*drag[0], *drag[1])
+            cr.rectangle(x, y, w, h)
             cr.set_source_rgba(.12, .56, .9, .18)
-            cr.fill_preserve()
-            cr.set_source_rgb(.12, .56, .9)
-            cr.set_line_width(2 / scale)
-            cr.stroke()
+            cr.fill()
+            pad = 1 / scale
+            if w > 2 * pad and h > 2 * pad:
+                cr.rectangle(x + pad, y + pad, w - 2 * pad, h - 2 * pad)
+                cr.set_source_rgb(.12, .56, .9)
+                cr.set_line_width(2 / scale)
+                cr.stroke()
 
     def press(_widget, event):
         if event.button == 1:
@@ -119,8 +130,7 @@ def select_region(source, delay=0):
             return
         (ax, ay), (bx, by) = drag[0], point(event)
         drag.clear()
-        x, y = math.floor(min(ax, bx)), math.floor(min(ay, by))
-        w, h = math.ceil(max(ax, bx)) - x, math.ceil(max(ay, by)) - y
+        x, y, w, h = pixel_bounds(ax, ay, bx, by)
         if w >= 2 and h >= 2:
             if w > 8192 or h > 8192 or w * h > 16777216:
                 result.append("MINI_REGION_TOO_LARGE")

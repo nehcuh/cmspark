@@ -19,7 +19,7 @@ const TASK_STATUS_LABELS: Record<string, string> = {
   completed: "已交还结果", partial: "部分结果", round_limit: "轮数已达上限", interrupted: "已中断",
   external_effect_unconfirmed: "外部效果待核对",
   external_effect_reviewed: "已核对外部效果",
-  aborted: "已取消", error: "出错", failed: "未完成", security_halt: "安全阻断", circuit_breaker: "重复失败后停止", closed: "已回收",
+  aborted: "已取消", error: "出错", failed: "未完成", security_halt: "安全阻断", circuit_breaker: "重复失败后停止", timeout: "已超时", closed: "已回收",
 }
 
 function statusLabel(status: string | undefined, llmActive?: boolean, mapBusy?: boolean, taskStatus?: string): string {

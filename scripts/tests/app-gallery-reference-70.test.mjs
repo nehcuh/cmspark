@@ -296,14 +296,14 @@ test('#70 entry identity refuses missing/unsupported metadata and accepts an act
 
 // Static/source and real JS producer controls only: hosted Desktop PS5.1 still
 // decides whether fixed module discovery and signature sampling succeed.
-test('#70 sampler fixes Utility/Security discovery without changing the 15s runner', () => {
+test('#70 sampler avoids Utility cmdlets and preserves Security discovery without changing the 15s runner', () => {
   const ps = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8')
   assert.ok(ps.includes("$compressionIdentity = 'System.IO.Compression, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089'"))
   assert.ok(ps.includes('$compressionAssembly = [Reflection.Assembly]::Load($compressionIdentity)'))
   assert.ok(ps.includes('$compressionAssembly.FullName -cne $compressionIdentity'))
   assert.ok(ps.includes("[object]::ReferenceEquals($compressionAssembly.GetType('System.IO.Compression.ZipArchive', $true).Assembly, $compressionAssembly)"))
-  assert.doesNotMatch(ps, /Add-Type|LoadWithPartialName|LoadFrom|LoadFile/)
-  assert.ok(ps.includes('Microsoft.PowerShell.Utility\\ConvertTo-Json'))
+  assert.doesNotMatch(ps, /Add-Type|LoadWithPartialName|LoadFrom|LoadFile|Microsoft\.PowerShell\.Utility\\|\bConvertTo-Json\b|\bWrite-Output\b/)
+  assert.ok(ps.includes('[Console]::Out.WriteLine([string]::Format([System.Globalization.CultureInfo]::InvariantCulture,'))
   assert.ok(ps.includes('$buffer = [byte[]]::new(65536)'))
   assert.doesNotMatch(ps, /\|\s*Where-Object|\bNew-Object\b/)
   assert.ok(ps.includes('Microsoft.PowerShell.Security\\Get-AuthenticodeSignature'))
@@ -386,23 +386,377 @@ test('#70 body observation precedes guards and clock but leaves original phase l
  const ps=fs.readFileSync(path.join(root,'scripts/fixtures/app-gallery-reference-70.ps1'),'utf8'),marker="[Console]::Error.WriteLine('GALLERY70_BODY_ENTERED=1')";assert.equal(ps.split(marker).length,2);assert.ok(ps.indexOf(marker)<ps.indexOf("$ErrorActionPreference = 'Stop'"));assert.ok(ps.indexOf(marker)<ps.indexOf('$phaseClock ='));assert.ok(ps.indexOf("'GALLERY70_PHASE=ENTERED:'")>ps.indexOf('$phaseClock ='));
 })
 
-// One bounded native binding experiment; CPU verifies whole-source equivalence,
-// not PowerShell execution or a historical timeout root cause.
-test('#70 explicit JSON input binding preserves the complete signed sampler inverse', () => {
+// Whole-source inverse anchor: verifies that lines 1–79 and 82–85 restore
+// byte-for-byte to lines 1–79 and 81–84 of pre-a3ecd5f2 (0de4976d) SHA-256
+// while pinning the exact literal emitter lines 80–81. Source anchor only, not PowerShell execution.
+test('#70 cmdlet-free direct JSON emission preserves the complete signed sampler inverse', () => {
   const source = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8')
   const oldLine = "  [ordered]@{entry=$EntryName; exeBytes=$written; exeSHA256=$exeHash; signatureStatus=$signature.Status.ToString(); certificateSHA256DER=$certificateHash; subject=$signature.SignerCertificate.Subject; collectedAtUTC=[DateTime]::UtcNow.ToString('o'); psVersion=$PSVersionTable.PSVersion.ToString(); machine='x64'; fileVersion=$fileVersion} | Microsoft.PowerShell.Utility\\ConvertTo-Json -Compress"
-  const explicitLine = "  Microsoft.PowerShell.Utility\\ConvertTo-Json -Compress -InputObject ([ordered]@{entry=$EntryName; exeBytes=$written; exeSHA256=$exeHash; signatureStatus=$signature.Status.ToString(); certificateSHA256DER=$certificateHash; subject=$signature.SignerCertificate.Subject; collectedAtUTC=[DateTime]::UtcNow.ToString('o'); psVersion=$PSVersionTable.PSVersion.ToString(); machine='x64'; fileVersion=$fileVersion})"
+  const directLines = [
+    "  $jsonString = { param($v) if ($null -eq $v) { return 'null' }; $s = [string]$v; $sb = [Text.StringBuilder]::new($s.Length + 2); [void]$sb.Append('\"'); for ($i = 0; $i -lt $s.Length; $i++) { $ch = $s[$i]; $cp = [int]$ch; if ($cp -eq 34) { [void]$sb.Append('\\\"') } elseif ($cp -eq 92) { [void]$sb.Append('\\\\') } elseif ($cp -eq 8) { [void]$sb.Append('\\b') } elseif ($cp -eq 12) { [void]$sb.Append('\\f') } elseif ($cp -eq 10) { [void]$sb.Append('\\n') } elseif ($cp -eq 13) { [void]$sb.Append('\\r') } elseif ($cp -eq 9) { [void]$sb.Append('\\t') } elseif ($cp -lt 32 -or $cp -gt 126) { [void]$sb.Append('\\u' + $cp.ToString('x4', [System.Globalization.CultureInfo]::InvariantCulture)) } else { [void]$sb.Append($ch) } }; [void]$sb.Append('\"'); return $sb.ToString() }",
+    "  [Console]::Out.WriteLine([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{{\"entry\":{0},\"exeBytes\":{1},\"exeSHA256\":{2},\"signatureStatus\":{3},\"certificateSHA256DER\":{4},\"subject\":{5},\"collectedAtUTC\":{6},\"psVersion\":{7},\"machine\":\"x64\",\"fileVersion\":{8}}}', [object[]]@((& $jsonString $EntryName), $written, (& $jsonString $exeHash), (& $jsonString ($signature.Status.ToString())), (& $jsonString $certificateHash), (& $jsonString ($signature.SignerCertificate.Subject)), (& $jsonString ([DateTime]::UtcNow.ToString('o'))), (& $jsonString ($PSVersionTable.PSVersion.ToString())), (& $jsonString $fileVersion))))",
+  ].join('\n')
   const inverse = text => {
-    assert.equal(text.split(explicitLine).length, 2, 'one exact explicit binding of the original primitive object')
-    const restored = text.replace(explicitLine, oldLine).replace(/\r\n/g, '\n')
+    const lf = text.replace(/\r\n/g, '\n')
+    assert.equal(lf.split(directLines).length, 2, 'one exact cmdlet-free direct JSON emission replacing ConvertTo-Json')
+    const restored = lf.replace(directLines, oldLine)
     assert.equal(createHash('sha256').update(restored).digest('hex'), "a44c7353317649beb41c807121af8cfc8601dd86999a66074e88f3244e8520cf", 'all original fields, expressions, native guards, budget and cleanup remain exact')
   }
   inverse(source)
   inverse(source.replace(/\r?\n/g, '\r\n'))
-  assert.throws(() => inverse(source.replace('certificateSHA256DER=$certificateHash', 'certificateSHA256DER="changed"')))
-  assert.throws(() => inverse(source.replace("-cne 'Valid'", "-cne 'NotSigned'")))
-  assert.throws(() => inverse(source.replace('} finally {', '} # removed-finally {')))
-  assert.throws(() => inverse(source.replace(' -InputObject ', ' ')))
+  for (const mutated of [
+    source.replace('"certificateSHA256DER":{4}', '"certificateSHA256DER":"changed"'),
+    source.replace("-cne 'Valid'", "-cne 'NotSigned'"),
+    source.replace('} finally {', '} # removed-finally {'),
+    source.replace('[Console]::Out.WriteLine', 'Write-Output'),
+  ]) {
+    assert.notEqual(mutated, source)
+    assert.throws(() => inverse(mutated))
+  }
+})
+
+// Production parseSample drift check against the actual checked-in hosted Windows
+// witness (never a self-roundtrip of catalog strings) plus serialization edge & null controls.
+test('#70 actual hosted Windows witness parses via production parseSample and matches catalog without subject drift', () => {
+  const witness = JSON.parse(fs.readFileSync(path.join(root, 'docs/evidence/app-gallery-reference-70/hosted-windows-reference.json'), 'utf8'))
+  assert.equal(witness.samples.length, catalog.length)
+  for (let i = 0; i < catalog.length; i++) {
+    const app = catalog[i]
+    const sample = witness.samples[i]
+    assert.equal(sample.token, app.token)
+    assert.match(sample.nativeStdout, /^[\x0a\x0d\x20-\x7e]+$/, 'hosted nativeStdout must remain pure 7-bit ASCII on the wire')
+    const parsed = parseSample(sample.nativeStdout, app)
+    assert.equal(parsed.subject, sample.subject)
+    assert.equal(parsed.subject, app.reference.observedSubject, `${app.token} catalog subject must match actual hosted witness`)
+    assert.equal(parsed.certificateSHA256DER, app.reference.expectedCertificateSHA256DER)
+    assert.equal(parsed.exeSHA256, app.reference.referenceEXESHA256)
+    assert.equal(sample.packageSHA256, app.reference.packageSHA256)
+    assert.equal(parsed.collectedAtUTC, sample.collectedAtUTC)
+  }
+  // Notepad++ true X.509 ST=Île-de-France must stay escaped as \u00ce on the wire
+  // and never drift back to ASCII S=Ile-de-France.
+  const nppSample = witness.samples[0]
+  assert.ok(nppSample.nativeStdout.includes('S=\\u00cele-de-France'), 'wire JSON must escape non-ASCII Î as \\u00ce')
+  const nppParsed = parseSample(nppSample.nativeStdout, catalog[0])
+  assert.ok(nppParsed.subject.includes('S=Île-de-France'))
+  assert.equal(nppParsed.subject.includes('S=Ile-de-France'), false)
+  // Drift negative control: prior ASCII S=Ile-de-France would diverge from catalog.
+  const asciiDrifted = nppSample.nativeStdout.replace('S=\\u00cele-de-France', 'S=Ile-de-France')
+  assert.notEqual(parseSample(asciiDrifted, catalog[0]).subject, catalog[0].reference.observedSubject)
+  // Production parseSample accepts valid ASCII-escaped backslash, controls, DEL, BMP, and surrogate pair,
+  // and rejects null certificate/metadata fields with SAMPLE_WIRE.
+  const baseObj = JSON.parse(nppSample.nativeStdout)
+  const expectedEdgeSubject = 'CN="Test \\ Co" \b\f\n\r\t\u0000\u0001\u001f\u007f S=Île-de-France 中文 😀'
+  const edgeWire = nppSample.nativeStdout.replace(
+    `"subject":"E=don.h@free.fr, CN=\\"NOTEPAD++\\", O=\\"NOTEPAD++\\", L=Paris, S=\\u00cele-de-France, C=FR"`,
+    `"subject":"CN=\\"Test \\\\ Co\\" \\b\\f\\n\\r\\t\\u0000\\u0001\\u001f\\u007f S=\\u00cele-de-France \\u4e2d\\u6587 \\ud83d\\ude00"`,
+  )
+  assert.notEqual(edgeWire, nppSample.nativeStdout)
+  assert.match(edgeWire, /^[\x0a\x0d\x20-\x7e]+$/)
+  assert.equal(parseSample(edgeWire, catalog[0]).subject, expectedEdgeSubject)
+  for (const field of ['subject', 'fileVersion', 'certificateSHA256DER', 'signatureStatus']) {
+    const mutated = JSON.stringify({ ...baseObj, [field]: null })
+    assert.throws(() => parseSample(mutated, catalog[0]), /SAMPLE_WIRE/, `null ${field} must be rejected by parseSample`)
+  }
+})
+
+// Safe Windows system/profile env allowlist for isolated PS 5.1 emitter tests:
+// excludes PSModulePath (so PS7 paths never leak into PS 5.1) and all CI/auth secrets.
+const EMITTER_PS51_SAFE_ENV_KEYS = new Set([
+  'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'OS',
+  'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
+  'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)',
+])
+
+function buildEmitterPs51Env(sourceEnv = process.env) {
+  const env = {}
+  for (const [key, value] of Object.entries(sourceEnv || {})) {
+    if (typeof value !== 'string') continue
+    const upper = key.toUpperCase()
+    if (upper === 'PSMODULEPATH' || !EMITTER_PS51_SAFE_ENV_KEYS.has(upper)) continue
+    env[key] = value
+  }
+  return env
+}
+
+function buildEmitterPs51Argv(scriptPath) {
+  return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath]
+}
+
+// Bounded, redacted failure/completion observation for the isolated PS 5.1 emitter test.
+// Distinguishes pre-body startup timeouts, mid-script stalls, and post-complete teardown
+// stalls without echoing raw stdout, raw stderr, argv, paths, or env values.
+function projectEmitterPs51Observation(result, elapsedMs) {
+  const order = ['ENTERED', 'CASES_EMITTED', 'RECORDS_EMITTED', 'COMPLETE']
+  const bodyMarker = 'GALLERY70_EMITTER_BODY_ENTERED=1'
+  const rawStderr = result?.stderr
+  const rawStdout = result?.stdout
+  const stderrAvailable = typeof rawStderr === 'string' && rawStderr.length <= 65536
+  const stdoutAvailable = typeof rawStdout === 'string' && rawStdout.length <= 65536
+  let phaseState = rawStderr == null ? 'STDERR_MISSING'
+    : typeof rawStderr !== 'string' ? 'STDERR_NONSTRING'
+    : !stderrAvailable ? 'STDERR_LIMIT' : 'NO_PHASE_MARKERS'
+  let bodyState = stderrAvailable ? 'NOT_OBSERVED' : 'UNAVAILABLE'
+  const phases = []
+  let last = -1, lastElapsed = -1, unexpectedStderrLines = 0
+  if (stderrAvailable) {
+    for (const line of rawStderr.split(/\r?\n/)) {
+      if (line === '') continue
+      if (line.includes('GALLERY70_EMITTER_BODY_ENTERED=')) {
+        bodyState = line === bodyMarker && bodyState === 'NOT_OBSERVED'
+          ? 'OBSERVED' : 'INVALID_BODY_MARKER'
+        if (bodyState !== 'OBSERVED') unexpectedStderrLines++
+        continue
+      }
+      if (line.includes('GALLERY70_EMITTER_PHASE=')) {
+        const match = /^GALLERY70_EMITTER_PHASE=([A-Z_]+):(0|[1-9]\d{0,8})$/.exec(line)
+        const index = match ? order.indexOf(match[1]) : -1
+        const elapsed = match ? Number(match[2]) : -1
+        if (phaseState === 'INVALID_PHASE_CHAIN' || index !== last + 1 || elapsed < lastElapsed) {
+          phases.length = 0; phaseState = 'INVALID_PHASE_CHAIN'; unexpectedStderrLines++; continue
+        }
+        phases.push({ phase: order[index], elapsed_ms: elapsed })
+        phaseState = 'VALID_PHASE_PREFIX'
+        last = index; lastElapsed = elapsed
+        continue
+      }
+      unexpectedStderrLines++
+    }
+  }
+  const errCode = result?.error?.code
+  const status = result?.status
+  const signal = result?.signal
+  const stdoutLines = stdoutAvailable
+    ? (rawStdout.trimEnd() === '' ? 0 : rawStdout.trimEnd().split(/\r?\n/).length)
+    : null
+  return {
+    kind: 'GALLERY70_EMITTER_TEST_OBSERVATION',
+    bodyState,
+    phaseState,
+    phases,
+    unexpectedStderrLines: stderrAvailable ? unexpectedStderrLines : null,
+    stdoutLineCount: stdoutLines,
+    stdoutCodeUnits: stdoutAvailable ? rawStdout.length : null,
+    stderrCodeUnits: stderrAvailable ? rawStderr.length : null,
+    errorCode: ['ETIMEDOUT', 'ENOENT', 'EACCES', 'EPERM', 'ENOBUFS', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(errCode) ? errCode : null,
+    status: Number.isInteger(status) && status >= -2147483648 && status <= 4294967295 ? status : null,
+    signal: ['SIGTERM', 'SIGKILL', 'SIGINT'].includes(signal) ? signal : null,
+    elapsedMs: Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.min(Math.round(elapsedMs), 3_600_000) : null,
+  }
+}
+
+test('#70 PS 5.1 emitter test uses real -File argv, safe non-secret Windows env, and redacted phase boundaries', () => {
+  const secret = 'SENTINEL_SECRET_VALUE_987654'
+  const filteredEnv = buildEmitterPs51Env({
+    SystemRoot: 'C:\\Windows',
+    Path: 'C:\\Windows\\System32',
+    USERPROFILE: 'C:\\Users\\runneradmin',
+    LOCALAPPDATA: 'C:\\Users\\runneradmin\\AppData\\Local',
+    PSModulePath: 'C:\\Program Files\\PowerShell\\7\\Modules',
+    PSMODULEPATH: 'C:\\other',
+    GITHUB_TOKEN: secret,
+    ACTIONS_RUNTIME_TOKEN: secret,
+    CUSTOM_SECRET: secret,
+  })
+  assert.equal(filteredEnv.SystemRoot, 'C:\\Windows')
+  assert.equal(filteredEnv.USERPROFILE, 'C:\\Users\\runneradmin')
+  assert.equal(filteredEnv.LOCALAPPDATA, 'C:\\Users\\runneradmin\\AppData\\Local')
+  assert.equal('PSModulePath' in filteredEnv, false)
+  assert.equal('PSMODULEPATH' in filteredEnv, false)
+  assert.equal(JSON.stringify(filteredEnv).includes(secret), false)
+
+  const argv = buildEmitterPs51Argv('C:\\temp\\emitter-test.ps1')
+  assert.deepEqual(argv, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\temp\\emitter-test.ps1'])
+  assert.equal(argv.includes('-EncodedCommand'), false)
+  assert.equal(argv.includes('-Command'), false)
+
+  // Positive control: full 4-phase completion with CRLF or LF and zero unexpected stderr.
+  for (const eol of ['\n', '\r\n']) {
+    const ok = projectEmitterPs51Observation({
+      status: 0,
+      signal: null,
+      stdout: Array.from({ length: 10 }, (_, i) => `line-${i}`).join(eol) + eol,
+      stderr: [
+        'GALLERY70_EMITTER_BODY_ENTERED=1',
+        'GALLERY70_EMITTER_PHASE=ENTERED:1',
+        'GALLERY70_EMITTER_PHASE=CASES_EMITTED:3',
+        'GALLERY70_EMITTER_PHASE=RECORDS_EMITTED:5',
+        'GALLERY70_EMITTER_PHASE=COMPLETE:6',
+      ].join(eol) + eol,
+    }, 2017.4)
+    assert.equal(ok.bodyState, 'OBSERVED')
+    assert.equal(ok.phaseState, 'VALID_PHASE_PREFIX')
+    assert.equal(ok.phases.length, 4)
+    assert.equal(ok.phases[3].phase, 'COMPLETE')
+    assert.equal(ok.unexpectedStderrLines, 0)
+    assert.equal(ok.stdoutLineCount, 10)
+    assert.equal(ok.errorCode, null)
+    assert.equal(ok.status, 0)
+    assert.equal(ok.elapsedMs, 2017)
+  }
+
+  // Negative controls: distinguish pre-body, mid-script, and post-complete ETIMEDOUT and never leak raw text.
+  const preBody = projectEmitterPs51Observation({
+    error: Object.assign(new Error(`spawnSync ${secret} ETIMEDOUT`), { code: 'ETIMEDOUT', path: secret, spawnargs: [secret] }),
+    status: null,
+    signal: 'SIGTERM',
+    stdout: '',
+    stderr: '',
+  }, 15155)
+  assert.equal(preBody.bodyState, 'NOT_OBSERVED')
+  assert.equal(preBody.phaseState, 'NO_PHASE_MARKERS')
+  assert.deepEqual(preBody.phases, [])
+  assert.equal(preBody.stdoutLineCount, 0)
+  assert.equal(preBody.errorCode, 'ETIMEDOUT')
+  assert.equal(preBody.signal, 'SIGTERM')
+  assert.equal(JSON.stringify(preBody).includes(secret), false)
+
+  const midScript = projectEmitterPs51Observation({
+    error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+    status: null,
+    signal: 'SIGTERM',
+    stdout: Array.from({ length: 7 }, () => secret).join('\n') + '\n',
+    stderr: `GALLERY70_EMITTER_BODY_ENTERED=1\r\nGALLERY70_EMITTER_PHASE=ENTERED:12\r\nGALLERY70_EMITTER_PHASE=CASES_EMITTED:24\r\n${secret}\r\n`,
+  }, 15002)
+  assert.equal(midScript.bodyState, 'OBSERVED')
+  assert.equal(midScript.phaseState, 'VALID_PHASE_PREFIX')
+  assert.deepEqual(midScript.phases.map(p => p.phase), ['ENTERED', 'CASES_EMITTED'])
+  assert.equal(midScript.unexpectedStderrLines, 1)
+  assert.equal(midScript.stdoutLineCount, 7)
+  assert.equal(JSON.stringify(midScript).includes(secret), false)
+
+  const postComplete = projectEmitterPs51Observation({
+    error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+    status: null,
+    signal: 'SIGTERM',
+    stdout: Array.from({ length: 10 }, (_, i) => `ok-${i}`).join('\n') + '\n',
+    stderr: [
+      'GALLERY70_EMITTER_BODY_ENTERED=1',
+      'GALLERY70_EMITTER_PHASE=ENTERED:5',
+      'GALLERY70_EMITTER_PHASE=CASES_EMITTED:10',
+      'GALLERY70_EMITTER_PHASE=RECORDS_EMITTED:15',
+      'GALLERY70_EMITTER_PHASE=COMPLETE:16',
+    ].join('\n') + '\n',
+  }, 15010)
+  assert.equal(postComplete.bodyState, 'OBSERVED')
+  assert.equal(postComplete.phases.length, 4)
+  assert.equal(postComplete.phases[3].phase, 'COMPLETE')
+  assert.equal(postComplete.stdoutLineCount, 10)
+  assert.equal(postComplete.errorCode, 'ETIMEDOUT')
+
+  // Malformed/out-of-order/non-monotonic/duplicate/BOM markers and oversized streams reject cleanly.
+  const badChain = projectEmitterPs51Observation({
+    status: 0,
+    stdout: '',
+    stderr: 'GALLERY70_EMITTER_BODY_ENTERED=1\nGALLERY70_EMITTER_PHASE=COMPLETE:0\n',
+  }, 10)
+  assert.equal(badChain.phaseState, 'INVALID_PHASE_CHAIN')
+  assert.deepEqual(badChain.phases, [])
+  assert.equal(badChain.unexpectedStderrLines, 1)
+
+  const nonMonotonic = projectEmitterPs51Observation({
+    status: 0,
+    stdout: '',
+    stderr: 'GALLERY70_EMITTER_BODY_ENTERED=1\nGALLERY70_EMITTER_PHASE=ENTERED:5\nGALLERY70_EMITTER_PHASE=CASES_EMITTED:4\n',
+  }, 10)
+  assert.equal(nonMonotonic.phaseState, 'INVALID_PHASE_CHAIN')
+  assert.deepEqual(nonMonotonic.phases, [])
+
+  for (const badBody of [
+    '\uFEFFGALLERY70_EMITTER_BODY_ENTERED=1\n',
+    'GALLERY70_EMITTER_BODY_ENTERED=1\nGALLERY70_EMITTER_BODY_ENTERED=1\n',
+  ]) {
+    const res = projectEmitterPs51Observation({ status: 0, stdout: '', stderr: badBody }, 10)
+    assert.equal(res.bodyState, 'INVALID_BODY_MARKER')
+    assert.ok(res.unexpectedStderrLines >= 1)
+  }
+
+  const oversized = projectEmitterPs51Observation({ status: 0, stdout: 'x'.repeat(65537), stderr: 'y'.repeat(65537) }, 10)
+  assert.equal(oversized.phaseState, 'STDERR_LIMIT')
+  assert.equal(oversized.bodyState, 'UNAVAILABLE')
+  assert.equal(oversized.stdoutLineCount, null)
+})
+
+// Isolated hosted Windows PS 5.1 behavioral test executing the exact extracted
+// $jsonString helper (line 80) and Console::Out.WriteLine emitter (line 81) from
+// app-gallery-reference-70.ps1 via the real -File entry with no network, binary
+// download, or signature claim, preserving the 15s timeout and redacted phase bounds.
+test('#70 hosted Windows PS 5.1 executes actual $jsonString emitter across backslash, controls, DEL, surrogate pair, and null', {
+  skip: process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true'
+    ? 'actual hosted Windows PowerShell 5.1 required'
+    : false,
+}, t => {
+  const psLines = fs.readFileSync(path.join(root, 'scripts/fixtures/app-gallery-reference-70.ps1'), 'utf8').split(/\r?\n/)
+  const jsonStringLine = psLines.find(line => line.trimStart().startsWith('$jsonString = '))
+  const emitLine = psLines.find(line => line.includes('[Console]::Out.WriteLine([string]::Format('))
+  assert.ok(jsonStringLine && emitLine, 'actual emitter lines 80-81 must exist in app-gallery-reference-70.ps1')
+  const script = [
+    "[Console]::Error.WriteLine('GALLERY70_EMITTER_BODY_ENTERED=1')",
+    "$ErrorActionPreference = 'Stop'",
+    "if ($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'PS51_REQUIRED' }",
+    "$phaseClock = [System.Diagnostics.Stopwatch]::StartNew()",
+    "[Console]::Error.WriteLine('GALLERY70_EMITTER_PHASE=ENTERED:' + $phaseClock.ElapsedMilliseconds)",
+    jsonStringLine.trim(),
+    "$cases = @(",
+    "  ('CN=\"Test \\ Co\"'),",
+    "  (([string][char]8) + ([char]12) + ([char]10) + ([char]13) + ([char]9) + ([char]0) + ([char]1) + ([char]31)),",
+    "  ([string][char]127),",
+    "  ('S=' + [char]0x00CE + 'le-de-France ' + [char]0x4E2D + [char]0x6587),",
+    "  (([string][char]0xD83D) + ([char]0xDE00)),",
+    "  (''),",
+    "  ($null)",
+    ")",
+    "foreach ($c in $cases) { [Console]::Out.WriteLine((& $jsonString $c)) }",
+    "[Console]::Error.WriteLine('GALLERY70_EMITTER_PHASE=CASES_EMITTED:' + $phaseClock.ElapsedMilliseconds)",
+    `$EntryName = '${catalog[0].reference.referenceEXERelativePath}'`,
+    "[long]$written = 8546288",
+    `$exeHash = '${catalog[0].reference.referenceEXESHA256}'`,
+    `$certificateHash = '${catalog[0].reference.expectedCertificateSHA256DER}'`,
+    "$edgeSubject = 'CN=\"Test \\ Co\" ' + ([char]8) + ([char]12) + ([char]10) + ([char]13) + ([char]9) + ([char]0) + ([char]1) + ([char]31) + ([char]127) + ' S=' + ([char]0x00CE) + 'le-de-France ' + ([char]0x4E2D) + ([char]0x6587) + ' ' + ([char]0xD83D) + ([char]0xDE00)",
+    "$signature = [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = $edgeSubject } }",
+    `$fileVersion = '${catalog[0].reference.release}'`,
+    emitLine.trim(),
+    "$fileVersion = $null",
+    emitLine.trim(),
+    `$fileVersion = '${catalog[0].reference.release}'`,
+    "$signature = [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Subject = $null } }",
+    emitLine.trim(),
+    "[Console]::Error.WriteLine('GALLERY70_EMITTER_PHASE=RECORDS_EMITTED:' + $phaseClock.ElapsedMilliseconds)",
+    "[Console]::Error.WriteLine('GALLERY70_EMITTER_PHASE=COMPLETE:' + $phaseClock.ElapsedMilliseconds)",
+  ].join('\r\n') + '\r\n'
+  assert.match(script, /^[\r\n\x20-\x7e]+$/, 'synthesized PS 5.1 test file must remain pure 7-bit ASCII')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmspark-gallery70-emitter-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const scriptPath = path.join(dir, 'emitter-test.ps1')
+  fs.writeFileSync(scriptPath, script, { flag: 'wx', mode: 0o600, encoding: 'utf8' })
+  const env = buildEmitterPs51Env(process.env)
+  const startedAt = Date.now()
+  const actual = spawnSync(
+    path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    buildEmitterPs51Argv(scriptPath),
+    { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 15000, maxBuffer: 65536 },
+  )
+  const obs = projectEmitterPs51Observation(actual, Date.now() - startedAt)
+  if (actual.error !== undefined || actual.status !== 0 || obs.bodyState !== 'OBSERVED' ||
+      obs.phaseState !== 'VALID_PHASE_PREFIX' || obs.phases.length !== 4 || obs.unexpectedStderrLines !== 0) {
+    assert.fail('GALLERY70_EMITTER_PS51_FAILED ' + JSON.stringify(obs))
+  }
+  const lines = actual.stdout.trimEnd().split(/\r?\n/)
+  assert.equal(lines.length, 10)
+  for (const line of lines) assert.match(line, /^[\x20-\x7e]+$/, 'PS 5.1 emitter must output pure 7-bit ASCII')
+  assert.equal(lines[0], '"CN=\\"Test \\\\ Co\\""')
+  assert.equal(lines[1], '"\\b\\f\\n\\r\\t\\u0000\\u0001\\u001f"')
+  assert.equal(lines[2], '"\\u007f"')
+  assert.equal(lines[3], '"S=\\u00cele-de-France \\u4e2d\\u6587"')
+  assert.equal(lines[4], '"\\ud83d\\ude00"')
+  assert.equal(lines[5], '""')
+  assert.equal(lines[6], 'null')
+  const expectedEdgeSubject = 'CN="Test \\ Co" \b\f\n\r\t\u0000\u0001\u001f\u007f S=Île-de-France 中文 😀'
+  assert.equal(parseSample(lines[7], catalog[0]).subject, expectedEdgeSubject)
+  assert.ok(lines[8].includes('"fileVersion":null'))
+  assert.throws(() => parseSample(lines[8], catalog[0]), /SAMPLE_WIRE/)
+  assert.ok(lines[9].includes('"subject":null'))
+  assert.throws(() => parseSample(lines[9], catalog[0]), /SAMPLE_WIRE/)
 })
 
 // Exercise the finite-stage contract through the existing CI test entry.

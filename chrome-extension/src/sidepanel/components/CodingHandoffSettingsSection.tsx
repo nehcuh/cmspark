@@ -47,6 +47,18 @@ type Props = {
   onChangeLocalTerminalApp?: (v: string) => void
 }
 
+let acpListReqSeq = 0
+
+function nextAcpListRequestId(type: "acp.rediscover" | "acp.adopt_discovered"): string {
+  const uuid = globalThis.crypto?.randomUUID?.()
+  const prefix = type === "acp.rediscover" ? "acp-rediscover" : "acp-adopt"
+  if (uuid) return `${prefix}-${uuid}`
+  acpListReqSeq += 1
+  return `${prefix}-${acpListReqSeq}-${Date.now()}`
+}
+
+type FlashNotice = { text: string; tone: "status" | "alert" }
+
 export function CodingHandoffSettingsSection({
   acpEnabled = false,
   maxConcurrentSessions = 1,
@@ -63,19 +75,70 @@ export function CodingHandoffSettingsSection({
   onChangeLocalTerminalApp,
 }: Props) {
   const [busy, setBusy] = useState<"none" | "rediscover" | "adopt">("none")
-  const [flash, setFlash] = useState("")
+  const [flash, setFlash] = useState<FlashNotice | null>(null)
 
   const runList = (type: "acp.rediscover" | "acp.adopt_discovered", label: string) => {
+    if (busy !== "none") return
+    const reqId = nextAcpListRequestId(type)
     setBusy(type === "acp.rediscover" ? "rediscover" : "adopt")
-    setFlash("")
-    chrome.runtime.sendMessage({ type }, () => {
-      void chrome.runtime.lastError
+    setFlash(null)
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const cleanup = () => {
+      if (timer != null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      chrome.runtime?.onMessage?.removeListener?.(onMessage)
+    }
+    const finish = (text: string, tone: FlashNotice["tone"]) => {
+      if (settled) return
+      settled = true
+      cleanup()
       setBusy("none")
-      // Companion pushes acp.list → store; flash after short delay for store update
-      window.setTimeout(() => {
-        setFlash(label)
-      }, 200)
-    })
+      setFlash({ text, tone })
+    }
+    const onMessage = (msg: any) => {
+      if (settled || !msg || typeof msg !== "object") return
+      if (msg.type === "thread.mutation.connection" && msg.state !== "connected") {
+        finish("连接已断开，操作结果未知，请重连后刷新核对", "alert")
+        return
+      }
+      const msgId = typeof msg.id === "string" && msg.id.length > 0 ? msg.id : null
+      if (msgId && msgId !== reqId) return
+      if (msg.type === "acp.list") {
+        if (type === "acp.adopt_discovered") {
+          const adopted = typeof msg.adopted === "number" ? msg.adopted : null
+          finish(
+            adopted === null ? label : adopted > 0 ? `已写入 ${adopted} 项配置` : "未发现需新增写入的编程助手",
+            "status",
+          )
+        } else {
+          finish(label, "status")
+        }
+        return
+      }
+      if (msg.type === "error") {
+        const owned = msgId === reqId || (!msgId && (msg.request_type === type || (!msg.request_type && msg.family === "acp")))
+        if (owned) {
+          finish(typeof msg.error === "string" && msg.error ? msg.error : "操作失败，请稍后重试", "alert")
+        }
+      }
+    }
+    chrome.runtime?.onMessage?.addListener?.(onMessage)
+    timer = setTimeout(() => {
+      finish("操作结果未知，请检查 Companion 连接后刷新核对", "alert")
+    }, 10000)
+    try {
+      chrome.runtime.sendMessage({ type, id: reqId }, (resp?: { ok?: boolean; error?: string }) => {
+        const channel = chrome.runtime?.lastError?.message
+        if (channel || resp?.ok === false) {
+          finish(channel || resp?.error || "请求未送达，请检查 Companion 连接", "alert")
+        }
+      })
+    } catch (err) {
+      finish(err instanceof Error ? err.message : "请求未送达，请检查 Companion 连接", "alert")
+    }
   }
 
   return (
@@ -240,7 +303,15 @@ export function CodingHandoffSettingsSection({
       >
         {busy === "adopt" ? "写入中…" : codingHandoffCopy.adoptConfig}
       </button>
-      {flash ? <p style={styles.flash}>{flash}</p> : null}
+      {flash ? (
+        <p
+          role={flash.tone === "alert" ? "alert" : "status"}
+          aria-live={flash.tone === "alert" ? "assertive" : "polite"}
+          style={flash.tone === "alert" ? styles.flashAlert : styles.flash}
+        >
+          {flash.text}
+        </p>
+      ) : null}
       <p style={styles.hint}>
         开启 ACP 后可用列表中的 claude / gemini / codex / pi / grok / kimi / opencode
         启动会话；也可「写入 config」持久化路径。
@@ -336,6 +407,11 @@ const styles: Record<string, CSSProperties> = {
   flash: {
     fontSize: 11,
     color: tokens.accent || "#0b6bcb",
+    margin: "0 0 8px",
+  },
+  flashAlert: {
+    fontSize: 11,
+    color: tokens.danger,
     margin: "0 0 8px",
   },
 }

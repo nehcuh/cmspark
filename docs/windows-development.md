@@ -42,6 +42,8 @@ Windows OCR 原生预检 (#780) 仅在原来那一次调用上使用可逐字节
 
 Windows #480 的额外观察只编入未分发的 inheritance 与 visual 测试宿主；reconnect/relaunch 实际共用 visual 二进制，只有 inheritance/relaunch 用例投影这些行。同一 native 首 hook 时钟以 250ms bucket 记录原 checker、WebView2 API 与回调的有界 entry/return，使用原已认证通道发送。relaunch 两个进程的行可能合并、去重，不能归属某次进程；等待首次 metadata 的失败也不能写成重启清理失败。返回 HRESULT、收到回执或缺失阶段均不能替代 metadata、完整用例或真实进程清理；不跨钟域相减，原 20 秒保持。Linux #758 的测试副本仅投影真实窗口栈与逐窗口拒绝类别；空应用列表本身不能区分空栈和全部拒绝。
 
+#480 验收协调器（仅测试夹具，Windows 与 macOS 共用，无原生改动）另记协调器侧节奏：进入受控验收动作即启动单一 Node 单调时钟，把租约取得、首次/第二次启动返回、首次/第二次认证、首次 AUTH 与 store 读取、协调器主动断开或关闭、分支完成这组固定检查点的首次出现各投影为 250ms bucket；截止与成功回执同时附协调器通道看到的连接、hello、authenticate 尝试次数（有界计数，不含帧、proof、能力或端点）。两份 20 秒 reconnect 截止回执字段完全相同：[48224812157](https://github.com/nehcuh/cmspark/actions/runs/48224812157/job/148033753560) 之前的 visual 用例 19.19 秒，[48232237836](https://github.com/nehcuh/cmspark/actions/runs/48232237836/job/148058663876) 之后的 relaunch 用例 11.39 秒且其 native 行里 Navigate 之后的首个资源请求落在 bucket 44（已保存日志的常规范围 5–17）。现有回执分不清首段生命周期过慢与重连后未认证；该观察只区分这两类，不与 native 首 hook 行相减，不是成功回执，也不能据此认定某个 API、引擎或安全软件原因。原 20 秒、身份、授权、拒绝条件与清理断言不变。
+
 原生确认验收的有限观察只编入未分发的 Windows local/terminal 测试宿主。每个原确认请求序号分别记录首次固定阶段/原拒绝谓词及各自时钟的 250ms bucket；server-send 返回不是 native 收帧，确认窗创建不是 foreground/用户决定，跨两个钟域不能相减。测试夹具可逆还原完整生产源码，原断言、权限与 45 秒截止不变。Windows census 将 `D476_NATIVE_CONFIRMATION_PHASE` 按原测试 title hash/注册位置/唯一诊断关联，未观测、歧义及未覆盖阶段仍为 UNKNOWN；新增观察本身不证明修复了历史超时。
 
 Windows 原生宿主的 owner-death 是异常孤儿回收路径：在原 SYNCHRONIZE parent HANDLE 已实际 signaled 后，只终止当前宿主并保留 exit1。未知其它线程状态时，`ExitProcess` 的 DLL detach 可能争用被终止线程持有的锁；该路径使用 `TerminateProcess(GetCurrentProcess(),1)`，避免执行 DLL detach。正常 UI 关闭流程不变。测试仍须等待同一 native HANDLE signaled、核 exit1 和原文件锁/字节，不能把调用终止 API 当作已退出；pending I/O 仍可能影响退出。源码模型不证明历史超时就是 DLL 死锁。接口依据：[ExitProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-exitprocess)、[TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess)。
@@ -95,8 +97,11 @@ Windows 终端原生夹具须将首次表单安装与同一 HWND、GWLP_USERDATA
 | 8.3 短名与原生返回长名落在不同断言域 | [#726 原生 picker 回归源](https://github.com/nehcuh/cmspark/blob/a4bbb5754b1264dc1f9627dba168d1d873328cb1/companion/tests/workspace-picker-windows-native-726.test.ts) | 已核该次真实 OK／绑定后严格路径断言失败；不能把 `fs.realpathSync` 等同 native canonicalization 或放松最终同根断言 |
 | fake 缺新增角色查询，首错污染后续 token 计数 | [postauth dispatcher 回归](../companion/tests/acp-postauth-id-563.test.ts) | 补真实只读接口，保 worker/foreign/replay 与单次 token 断言 |
 | 文件正常但管道解码不可判定 | [#731 字节 producer](../companion/tests/shell-output-encoding-731.test.ts) | 精确声明才解码，不明就标注；CPU 字节 seam 不能冒真实 Windows echo/type |
+| 列档程序随 runner 镜像更换，条目路径分隔符不同 | [Windows ZIP 断言回归](../scripts/tests/release-zip-listing-windows.test.mjs) | 同一归档、同一列档程序只换分隔符即复现首败；缺资源、读不到列档、没有列档程序各列其名，77ab19f5 的首败文本逐字保留 |
 
 Registry／#732 已认识过 8.3 差异，但未把这个已证类别升级为共享路径预检，#726 再次遗漏；修单个 fixture 后还须检查同类实际消费者。本例是已认证的强证据，不解释 #725 worker 长 pending 或 #735 原生未知原因，也不声称所有 Windows 失败同根。
+
+[Release 48328688590](https://github.com/nehcuh/cmspark/actions/runs/48328688590/job/148395850005)（77ab19f5）的 Windows ZIP 断言只打印一行 `Checking` 后退出 1；同一提交 Build installers 的 Windows x64 归档（artifact 16297863978）并不缺资源，含 36 个 `host-scripts-win/*.ps1` 与根目录 `qwen-vl-worker.py`。镜像 20261207.335.1 的 Git for Windows 2.56.1.windows.2 不再带 `usr/bin/unzip.exe`，断言改由 7-Zip 列档，而 `7z l` 在 Windows 打印反斜杠路径（[48363656303](https://github.com/nehcuh/cmspark/actions/runs/48363656303) 的列档普查在真实 Windows 上读到 CRLF 行、反斜杠路径）。runner 当时还同时分发上一版镜像 20261129.326.1（Git 2.56.1.windows.1，带 unzip），旧文本在那上面通过，同一提交因此时过时不过。同一归档、同一 7-Zip 26.06，只切换分隔符这一个变量，旧文本在反斜杠下退出 1、正斜杠下通过。旧文本对缺资源与列档失败输出相同；修正后三类分别报错，两类资源的断言要求不变。回归由 CI 的 ubuntu `build` 任务经 `test-package-gates.sh` 运行（替身列档程序，加上该主机已有的真实列档程序），并在 Release 的 Windows 打包任务上对该 runner 的真实列档程序运行。
 
 ## 收敛与交付边界
 

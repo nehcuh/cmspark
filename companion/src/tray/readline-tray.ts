@@ -3,6 +3,7 @@
 // Presents an interactive CLI menu with numbered options.
 
 import * as readline from "readline"
+import type { Readable, Writable } from "stream"
 
 import {
   UnifiedTray,
@@ -12,6 +13,16 @@ import {
   QuickActionItem,
   RecentThreadItem,
 } from "./tray-adapter"
+
+/**
+ * Ctrl-D on an interactive terminal closes stdin and means quit.
+ * The desktop entry is Terminal=false, and the tray unit leaves StandardInput
+ * at its default (null), so a graphical launch already has EOF. That startup
+ * EOF is not a user quitting.
+ */
+export function terminalCloseQuits(input: { isTTY?: boolean }): boolean {
+  return input.isTTY === true
+}
 
 // ---------------------------------------------------------------------------
 // Wayland hint
@@ -50,11 +61,15 @@ export class ReadlineTrayAdapter implements UnifiedTray {
 
   async start(_config: TrayConfig): Promise<void> {
     printWaylandHint()
-    this.rl = readline.createInterface({ input: process.stdin, output: process.stdout })
+    this.openMenu(process.stdin, process.stdout)
+  }
+
+  openMenu(input: Readable & { isTTY?: boolean }, output: Writable): void {
+    this.rl = readline.createInterface({ input, output })
     this.printMenu()
 
-    this.rl.on("line", (input) => this.handleInput(input.trim()))
-    this.rl.on("close", () => this.emit("quit"))
+    this.rl.on("line", (line) => this.handleInput(line.trim()))
+    if (terminalCloseQuits(input)) this.rl.on("close", () => this.emit("quit"))
   }
 
   updateStatus(status: "running" | "stopped" | "unknown", wsConnected: boolean, pid: number | null): void {

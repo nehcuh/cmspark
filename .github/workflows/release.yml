@@ -120,6 +120,15 @@ jobs:
           }
           Add-Content -Path $env:GITHUB_PATH -Value $nsis
 
+      # The ZIP assert below lists with whatever this image offers: 20261207.335
+      # has no unzip in Git Bash, so 7-Zip lists with backslash paths. Run the
+      # assert's regression against the runner's real listers first; it also
+      # prints the lister census for this job.
+      - name: Windows ZIP assert regression (windows-x64)
+        if: matrix.platform == 'windows-x64'
+        shell: bash
+        run: node --test scripts/tests/release-zip-listing-windows.test.mjs
+
       - name: Package (${{ matrix.platform }})
         # package.sh: builds both projects, esbuild-bundles the companion,
         # sha256-verifies + downloads the target Node runtime, strips the
@@ -171,15 +180,47 @@ jobs:
           set -euo pipefail
           ZIP="$(ls dist-package/cmspark-*-windows-x64.zip | head -1)"
           echo "Checking ${ZIP}..."
-          # 7z or unzip — windows-latest may lack unzip; package.sh already
-          # produced the zip with 7z. Prefer unzip, fall back to 7z l.
-          list_zip() {
-            if command -v unzip >/dev/null 2>&1; then unzip -l "$1"
-            else 7z l "$1"
+          # Which program lists depends on the image: 20261207.335 ships Git for
+          # Windows 2.56.1.windows.2 without usr/bin/unzip.exe, and `7z l` prints
+          # entry paths with backslashes on Windows where `unzip -l` prints the
+          # stored slash. Bind the lister once, complete its listing, normalize
+          # the separators, then match: a failed or empty listing is a failure,
+          # never "no match".
+          if command -v unzip >/dev/null 2>&1; then
+            LISTER=unzip
+            list_zip() { unzip -l "$1"; }
+          elif command -v 7z >/dev/null 2>&1; then
+            LISTER=7z
+            list_zip() { 7z l "$1"; }
+          else
+            echo "ERROR: neither unzip nor 7z available to list Windows package ZIP" >&2
+            exit 1
+          fi
+          echo "Listing ${ZIP} with ${LISTER} at $(command -v "${LISTER}")"
+          ZIP_LIST="$(mktemp)"
+          trap 'rm -f -- "${ZIP_LIST}"' EXIT
+          LIST_STATUS=0
+          list_zip "${ZIP}" | tr '\\' '/' > "${ZIP_LIST}" || LIST_STATUS=$?
+          echo "ZIP listing: ${LISTER} exit ${LIST_STATUS}, $(wc -l < "${ZIP_LIST}" | tr -d ' ') lines"
+          if [ "${LIST_STATUS}" -ne 0 ]; then
+            echo "ERROR: could not list Windows package ZIP with ${LISTER} (exit ${LIST_STATUS})" >&2
+            exit 1
+          elif [ ! -s "${ZIP_LIST}" ]; then
+            echo "ERROR: ${LISTER} printed no listing for Windows package ZIP" >&2
+            exit 1
+          fi
+          for REQUIRED in 'host-scripts-win/.*\.ps1' 'qwen-vl-worker\.py'; do
+            GREP_STATUS=0
+            grep -E "${REQUIRED}" "${ZIP_LIST}" || GREP_STATUS=$?
+            echo "ZIP assert ${REQUIRED}: grep exit ${GREP_STATUS}"
+            if [ "${GREP_STATUS}" -eq 1 ]; then
+              echo "ERROR: Windows package ZIP has no ${REQUIRED}" >&2
+              exit 1
+            elif [ "${GREP_STATUS}" -ne 0 ]; then
+              echo "ERROR: could not inspect Windows package ZIP listing (grep exit ${GREP_STATUS})" >&2
+              exit 1
             fi
-          }
-          list_zip "${ZIP}" | grep -E 'host-scripts-win/.*\.ps1'
-          list_zip "${ZIP}" | grep -E 'qwen-vl-worker\.py'
+          done
           echo "windows-x64 zip content assert OK"
 
       - name: Assert linux zip has ORT napi + qwen worker + systray2 binary
@@ -189,8 +230,8 @@ jobs:
           set -euo pipefail
           ZIP="$(ls dist-package/cmspark-*-linux-x64.zip | head -1)"
           echo "Checking ${ZIP}..."
-          # Same list_zip helper shape as the windows assert; linux runners
-          # always have unzip, but keep the fallback for symmetry.
+          # Same lister choice as the windows assert (unzip, else 7z); linux
+          # runners always have unzip, but keep the fallback for symmetry.
           list_zip() {
             if command -v unzip >/dev/null 2>&1; then unzip -l "$1"
             else 7z l "$1"

@@ -897,6 +897,12 @@ export async function handleVoiceModelMessage(
 
     case "voice.binary.download": {
       const requestedBackend: unknown = rest.backend
+      if (requestedBackend === "metal") {
+        return modelError(
+          "Metal 候选组件尚未随公开包发布。默认 CPU 组件不会加载它。同一 Metal 二进制即使加上 -ng 也会先初始化 Metal，不能当作没有 Metal 设备时的回退。",
+          { code: "CANDIDATE_UNPUBLISHED" },
+        )
+      }
       if (requestedBackend !== undefined && !isWhisperGpuBackend(requestedBackend)) {
         return modelError("本机组件下载仅支持可选的 cuda 或 vulkan 后端。", { code: "INVALID_BACKEND" })
       }

@@ -8,7 +8,11 @@ import { PROJECT_METHODS, validateProjectRequest } from "../threads/project-stor
  * Origin stays `cmspark-tray://local`. Summoner is a second tray-origin WS
  * that must not run trust-elevation / settings / pack / MCP mutate / confirm.
  * Overlay chat.create already sees companion MCP tools; `mcp.list` is read-only
- * so the overlay can show connected servers. `mcp.add` stays denied.
+ * so the overlay can show connected servers. `mcp.add` stays denied, and so do
+ * `mcp.toggle_server` / `skill.activate` / `skill.deactivate` (#230 overlay-acl):
+ * enabling a server or mounting a skill is a management action that belongs to the
+ * trusted side panel. The user's explicit `/技能名` message still goes through the
+ * normal honest gate, unchanged.
  * `pack.apply` is allowed but router forces allowTrust=false + overlay-eligible.
  * `thread.delete` / `thread.update` are overlay-safe only via
  * `applySummonerPayloadPolicy` (trash-only; name/tags/folder-only).
@@ -56,13 +60,10 @@ const SUMMONER_ALLOW = new Set([
   "meeting.list",
   "meeting.get",
   "mcp.list",
-  "mcp.toggle_server",
   "pack.list",
   "pack.apply",
   "task_loop.arm",
   "skill.list",
-  "skill.activate",
-  "skill.deactivate",
   "knowledge.list",
   "knowledge.search",
   "knowledge.set_active",

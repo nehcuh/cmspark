@@ -10,6 +10,12 @@ extension MiniQuickChatWindow {
   var probeAddress: URL? { address }
   var probeClosing: Bool { closing }
   var probePendingOpen: Bool { pendingOpen != nil }
+  var probeIsWebViewFocused: Bool {
+    guard let window, let page else { return false }
+    return isWebViewFocused(in: window, page: page)
+  }
+
+  func probeFocusPageIfNeeded() { focusPageIfNeeded() }
 
   func probeAllowed(_ url: String?, address: String?) -> Bool {
     Self.allowed(url.flatMap { URL(string: $0) }, address: address.flatMap { URL(string: $0) })
@@ -52,6 +58,39 @@ for bad in ["http://user:pass@127.0.0.1:\(port)/",
   precondition(!win.probeAllowed(bad, address: base), "userinfo must be rejected: \(bad)")
 }
 print("PASS userinfo-rejected")
+
+// Focus handoff: show() + webView(_:didFinish:) must make WKWebView first responder
+// and focus #text without relying on HTML autofocus, without stealing user focus later.
+win.show(port: port, threadId: nil)
+precondition(pump(until: { win.probePage?.url != nil && win.probePage?.isLoading == false }, timeout: 10),
+             "initial focus page must finish loading")
+precondition(pump(until: { win.probeIsWebViewFocused }, timeout: 5),
+             "WKWebView must become first responder on show/didFinish")
+var activeId = ""
+func readActiveId() -> String {
+  var done = false
+  var result = ""
+  win.probePage?.evaluateJavaScript("document.activeElement && document.activeElement.id || ''") { val, _ in
+    result = val as? String ?? ""
+    done = true
+  }
+  _ = pump(until: { done }, timeout: 3)
+  return result
+}
+precondition(pump(until: { activeId = readActiveId(); return activeId == "text" }, timeout: 5),
+             "didFinish focus handoff must focus #text, got '\(activeId)'")
+var movedToMore = false
+win.probePage?.evaluateJavaScript("document.getElementById('more').focus(); document.activeElement.id;") { _, _ in
+  movedToMore = true
+}
+precondition(pump(until: { movedToMore }, timeout: 3))
+precondition(readActiveId() == "more", "test fixture must focus #more")
+win.probeFocusPageIfNeeded()
+_ = pump(until: { false }, timeout: 0.2)
+precondition(readActiveId() == "more", "focusPageIfNeeded must not steal focus from #more")
+win.probeRequestClose()
+precondition(pump(until: { win.probeWindow == nil }, timeout: 5))
+print("PASS initial-focus-handoff")
 
 // The page asks the native window to grow; window.resizeTo is ignored by WKWebView.
 win.show(port: port, threadId: nil)

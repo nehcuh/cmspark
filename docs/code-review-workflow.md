@@ -81,7 +81,7 @@ GitHub typed comparison 只支持可核对的已展开 unified DOM：代码单�
 
 表格行仅跳过原 `thead.sr-only` 下固定三列辅助标题；changed/context 行必须是原 old/new/code 三个直接 TD，hunk（含末尾空 expander）必须是原 colspan=2 的行号 expander 与 hunk 两个直接 TD。未知行、混合非 TD 或同一行额外未知 TD 不生成完整比较观察，不能在材料中沿用 complete 覆盖。原 expander 的辅助链接不作为代码，合法代码高亮与单独 BR 空行仍按原规则读取。
 
-本叶真实浏览器证据：PR711 head `6b1f52a5` / run `39189613843` 已完成上述固定公开 GitHub 双点比较的真实 Chromium 11 case；该11 case结果只覆盖当时的旧 producer；本次新增表格行 guard 改变了 producer 字节，目前仅有受控 CPU 验证，不能由旧浏览器证据覆盖，精确新 head/main CI 待验收。后续 head `093de278` 的独立托管启动/清理失败保留为 UNKNOWN，并未改写为通过；其测试专用接线不随本产品叶合入。产品新 head 与合后 main 仍须通过现有全部 CI，#464 整票仍为 Partial。
+历史真实浏览器证据：PR711 head `6b1f52a5` / run `39189613843` 曾完成固定公开 GitHub 双点比较的真实 Chromium 11 case；该结果只覆盖当时的旧 producer，后续 head `093de278` 的独立托管启动/清理失败仍保留为 UNKNOWN。当前 `chrome-extension/scripts/accept-github-comparison-hosted.mjs` 只在 GitHub-hosted Linux 运行，使用独立浏览器/数据目录、真实 MV3、认证 WebSocket、生产 capture/store/service 和公开 Git 差异，不接受本机环境或匿名 HTTP DOM 冒充。每个候选 head 都必须重新取得该作业的通过回执，旧证据不覆盖新增表格行 guard 或其他 producer 变化；#464 的真实 Agent 与企业验收仍为 Partial。
 
 
 ## GitHub 发布页的当前观测关系（#464，开发中）

@@ -37,6 +37,33 @@ export function mapSpeechError(code: string, opts?: MapSpeechErrorOpts): VoiceUs
       return { severity: "error", message: "本段音频未发送，请核对接收方并重新开始听写。" }
     case "external_unconfigured":
       return { severity: "error", message: "无法核对外部转写接收方，请刷新「模型与服务」设置，核对地址和密钥后重新开始听写。" }
+    // External chat transcription (#860 §6.4). An HTTP status or body means the
+    // request reached the saved address; a failed connection cannot tell, so
+    // that one says the arrival is unknown and never claims nothing was sent.
+    case "external_unauthorized":
+      return { severity: "error", message: "转写服务拒绝了密钥。音频已发到你填写的地址，请核对密钥后重试。" }
+    case "external_endpoint":
+      return { severity: "error", message: "转写服务找不到转写接口。音频已发到你填写的地址，请核对接口风格和地址后重试。" }
+    case "external_too_large":
+      return { severity: "error", message: "这段音频超出转写服务的大小限制。音频已发到你填写的地址，请缩短后重试。" }
+    case "external_rate_limited":
+      return { severity: "error", message: "转写服务正在限流。音频已发到你填写的地址，请稍后重试。" }
+    case "external_unavailable":
+      return { severity: "error", message: "转写服务暂时不可用。音频已发到你填写的地址，请稍后重试。" }
+    case "external_rejected":
+      return { severity: "error", message: "转写服务没有接受这段音频。音频已发到你填写的地址。" }
+    case "external_empty":
+      return { severity: "error", message: "转写服务没有返回可用的转写文字。音频已发到你填写的地址。" }
+    case "external_bad_response":
+      return { severity: "error", message: "转写服务返回了无法读取的结果。音频已发到你填写的地址，文字没有填入。" }
+    case "external_timeout":
+      return { severity: "error", message: "等待转写服务超时。音频可能已经到达你填写的服务器。" }
+    case "external_unreachable":
+      return { severity: "error", message: "无法连接你填写的转写地址，音频是否到达对方无法确定。请检查地址和网络后重试。" }
+    case "external_redirect":
+      return { severity: "error", message: "转写地址返回了重定向。音频已发到你填写的地址，文字没有取回，请填写最终地址后重试。" }
+    case "external_idle":
+      return { severity: "error", message: "录音结束后等待过久，转写会话已断开。请重新听写。" }
     case "not-allowed":
     case "service-not-allowed": {
       const osHint = osMicPrivacyHint(opts?.userAgent)
@@ -54,6 +81,16 @@ export function mapSpeechError(code: string, opts?: MapSpeechErrorOpts): VoiceUs
       }
     case "aborted":
       return { severity: "silent", message: "" }
+    case "microphone-missing":
+      return {
+        severity: "error",
+        message: "所选麦克风不可用。已保留这项选择，没有改用其他麦克风。",
+      }
+    case "microphone-busy":
+      return {
+        severity: "error",
+        message: "无法捕获麦克风音频，请检查设备是否被占用",
+      }
     case "audio-capture":
       return {
         severity: "error",

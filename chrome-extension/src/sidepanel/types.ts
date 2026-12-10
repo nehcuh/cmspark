@@ -634,6 +634,116 @@ export interface OperationRecord {
   success: number
   duration_ms: number
   created_at: string
+  /** #944 关联列。旧库行没有这些字段，读取后为 null / 缺省。 */
+  tool_call_id?: string | null
+  execution_id?: string | null
+  run_id?: string | null
+  worker_id?: string | null
+  error_code?: string | null
+  tab_id?: string | null
+  /** #944: 面板展开视图只渲染这些安全字段——不渲染 error 原文，未知码也不当明文。 */
+  error_fingerprint?: string | null
+  error_code_known?: boolean
+  error_code_fingerprint?: string | null
+}
+
+/** #944: 一次连续失败事件里的一次尝试。不含 params、result 与错误原文。 */
+export interface FailureAttempt {
+  operation_id: number
+  tool_call_id: string | null
+  started_at: string
+  duration_ms: number
+  /** 只有已知诊断码闭集内的码才会导出。 */
+  error_code: string | null
+  error_code_known: boolean
+  error_code_fingerprint: string | null
+  error_fingerprint: string | null
+  outcome: FailureOutcome
+  failure_class: FailureClass
+  /** 确认通道（工具未执行）还是其余阶段。 */
+  stage: FailureStage
+  tab_id: string | null
+}
+
+/** #944: 同一 thread/execution/tool 的连续失败聚合成一个事件。 */
+export interface FailureEvent {
+  event_id: string
+  schema_version: 1
+  thread_id: string
+  worker_id: string | null
+  run_id: string | null
+  execution_id: string | null
+  tool_name: string
+  outcome: FailureOutcome
+  /** 确认阶段的连续失败不与执行阶段聚成一串。 */
+  stage: FailureStage
+  attempt_count: number
+  first_at: string
+  last_at: string
+  last_error_code: string | null
+  failure_class: FailureClass
+  attempts: FailureAttempt[]
+  /** `legacy_unattributed`：早于关联列的旧行，不猜归属。 */
+  attribution: "correlated" | "legacy_unattributed"
+  final_terminal: string | null
+  terminal_source: "current_execution" | "execution_superseded" | "unknown"
+  auto_retry: false
+  evidence: {
+    source: "history.db operations"
+    params_included: false
+    result_summary_included: false
+    error_text_included: false
+    error_fingerprint_only: true
+    retention_days: number
+  }
+}
+
+export type FailureOutcome = "failed" | "denied" | "cancelled"
+
+/** `confirmation` = 确认通道失败、工具未执行；`execution` = 其余（非确认通道失败）。 */
+export type FailureStage = "confirmation" | "execution"
+
+/** #944: 时间范围导出的一行。只含诊断列，不含 params / result_summary / 错误原文。 */
+export interface ExportedOperation {
+  id: number
+  thread_id: string
+  tool_name: string
+  success: boolean
+  duration_ms: number
+  created_at: string
+  tool_call_id: string | null
+  execution_id: string | null
+  run_id: string | null
+  worker_id: string | null
+  tab_id: string | null
+  outcome: FailureOutcome | "ok"
+  failure_class: FailureClass | null
+  stage: FailureStage | null
+  error_code: string | null
+  error_code_known: boolean
+  error_code_fingerprint: string | null
+  error_fingerprint: string | null
+  attribution: "correlated" | "legacy_unattributed"
+}
+
+export interface HistoryExportEvidence {
+  source: "history.db operations"
+  params_included: false
+  result_summary_included: false
+  error_text_included: false
+  error_fingerprint_only: true
+  retention_days: number
+}
+
+export type FailureClass =
+  | "denied" | "cancelled" | "permission" | "not_found" | "busy"
+  | "timeout" | "network" | "rate_limited" | "invalid_input" | "unavailable"
+  | "internal" | "mixed" | "unknown"
+
+/** #944: 读取状态——「没有记录」与「读不出来」必须可分辨。 */
+export type HistoryReadState = {
+  status: "idle" | "loading" | "ready" | "unreadable" | "error"
+  error?: string
 }
 
 export interface SecurityAuditEntry {
@@ -1018,12 +1128,21 @@ export interface VoiceBinaryError {
   message: string
 }
 
+export interface VoiceMetalCandidate {
+  candidate: true
+  published: false
+  selected: false
+  reason: "unpublished"
+}
+
 export interface VoiceModelState {
   sttEngine: "browser" | "local" | "system" | "external"
   localModelId: string
   recommendedModelId: string
   hardware?: { cpu: string; logicalCores: number; memoryGB: number }
   acceleration?: VoiceWhisperAcceleration
+  /** Unpublished macOS Metal candidate. Absent on older companions. */
+  metalCandidate?: VoiceMetalCandidate
   models: Record<string, { status: VoiceModelStatus; bytesOnDisk?: number; error?: string }>
   binary: { status: string; path?: string; message?: string }
   diskBudgetMB: number

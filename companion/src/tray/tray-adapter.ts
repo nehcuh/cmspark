@@ -30,6 +30,8 @@ export type TrayActionType =
 export interface TrayMenuAction {
   type: TrayActionType
   payload?: Record<string, any>
+  /** Present only on a Windows quick-chat menu selection, for the browser this selection starts. */
+  onQuickChatWindowSpawned?: (browserPid: number, executable: string, startupTitle?: string) => void
 }
 
 export interface QuickActionItem {
@@ -180,9 +182,9 @@ export function isSwiftTrayAvailable(): boolean {
  *
  * Never returns 'readline': the readline terminal menu is only reachable as
  * an automatic fallback in startMenuBarAgent's tryOrder (menu-bar-agent.ts)
- * when the selected backend throws on start (e.g. systray2 spawn ENOENT).
- * A crashing systray2 process (e.g. missing GTK/headless) self-restarts via
- * the bridge onExit handler instead of falling back.
+ * when the selected backend throws on start (e.g. systray2 spawn ENOENT, or
+ * the helper exits before it prints ready). A crash after ready still
+ * self-restarts via the bridge onExit handler instead of falling back.
  */
 export function detectTrayBackend(): TrayBackend {
   const platform = getPlatform()

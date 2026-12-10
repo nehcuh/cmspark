@@ -204,10 +204,28 @@ def verify(context, worker):
     expect(page.get_by_label("识别原文", exact=True)).to_have_value("注意：Payment failed。")
     expect(button(page, "重新识别")).to_have_count(0)
     assert len(frames(worker, "ocr")) == before_retry_ocrs + 2
+
+    # Issue 6: local multimodal layout receiver displays accurate model + effective timeout,
+    # and layout timeout surfaces explicit retry entry and settings guidance.
+    worker.evaluate("self.uncertain = false; self.layoutLabel = '本地多模态模型 · http://127.0.0.1:11434/v1 · qwen2.5-vl:7b'; self.layoutTimeoutMs = 90000; self.layoutTimeoutOnce = true")
+    page.goto("about:blank")
+    page.goto(base + "translate_image#b096dcdf-c069-41db-acf3-538d7f003a75")
+    expect(page.locator("p.mini-model")).to_have_text("将把当前选区图片发送到 本地多模态模型 · http://127.0.0.1:11434/v1 · qwen2.5-vl:7b（超时 90 秒）")
+    source.select_option("English")
+    target.select_option("简体中文")
+    submit.click()
+    timeout_alert = page.get_by_role("alert").filter(has_text="90 秒时限内未完成")
+    expect(timeout_alert).to_be_visible()
+    expect(timeout_alert).to_contain_text("截图翻译超时")
+    retry_btn = button(page, "重试翻译")
+    expect(retry_btn).to_be_visible()
+    retry_btn.click()
+    expect(result.get_by_role("table")).to_be_visible()
+    expect(timeout_alert).to_have_count(0)
     assert not errors, errors
 
 
-def main():
+def run_fixture(check=verify, build_worker=None):
     with tempfile.TemporaryDirectory(prefix="cmspark-mini-ui-") as temp, sync_playwright() as engine:
         extension = Path(temp) / "extension"
         tabs = extension / "tabs"
@@ -217,7 +235,10 @@ def main():
             raise SystemExit("Build chrome-extension first with npm run build")
         for asset in built.glob("mini.*"):
             shutil.copy2(asset, tabs)
-        shutil.copy2(SCRIPTS / "fixtures/mini-translation-worker.js", extension / "worker.js")
+        if build_worker:
+            build_worker(extension / "worker.js")
+        else:
+            shutil.copy2(SCRIPTS / "fixtures/mini-translation-worker.js", extension / "worker.js")
         (extension / "manifest.json").write_text(json.dumps({
             "manifest_version": 3, "name": "Mini translation fixture", "version": "1.0",
             "permissions": ["storage"], "background": {"service_worker": "worker.js"},
@@ -230,11 +251,11 @@ def main():
             worker = next(iter(context.service_workers), None) or context.wait_for_event("serviceworker")
             context.set_offline(True)
             context.add_init_script(CLIPBOARD)
-            verify(context, worker)
+            check(context, worker)
             print(f"PASS: built Mini translation, real MV3 ports, isolated clipboard (Chromium {context.browser.version})")
         finally:
             context.close()
 
 
 if __name__ == "__main__":
-    main()
+    run_fixture()

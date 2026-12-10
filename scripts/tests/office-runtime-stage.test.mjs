@@ -271,6 +271,20 @@ for (const mode of ['success', 'failure', 'cancel']) test(`Office lifecycle obse
   if (mode === 'cancel') assert.equal(observed.result.workerCode, 1)
 })
 
+test('Office lifecycle records only a reported boolean ok on worker messages', async () => {
+  for (const [fields, expected] of [[{ ok: true }, true], [{ ok: false }, false], [{}, null], [{ ok: 'false' }, null]]) {
+    const observer = createOfficeSmokeObserver()
+    try {
+      const worker = new Worker("const { parentPort, workerData } = require('node:worker_threads'); parentPort.postMessage(workerData)", {
+        eval: true, execArgv: [], env: {}, workerData: { kind: 'font-cache', entries: [], ...fields },
+      })
+      assert.deepEqual(await once(worker, 'exit'), [0])
+      const messages = observer.finish().events.filter(event => event.event === 'first-message')
+      assert.deepEqual(messages.map(event => [event.message_kind, event.ok]), [['font-cache', expected]])
+    } finally { observer.finish() }
+  }
+})
+
 test('Office lifecycle object overflow is bounded and disclosed after actual nine workers', {timeout:15_000}, async () => {
   const observer = createOfficeSmokeObserver()
   try {

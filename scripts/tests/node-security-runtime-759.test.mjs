@@ -38,7 +38,7 @@ test('every CI/release setup-node job and packaged runtime use exact patched Nod
       }
     }
   }
-  assert.equal(counts['ci.yml'], 4)
+  assert.equal(counts['ci.yml'], 5)
   assert.equal(counts['release.yml'], 2)
   assert.ok(read('scripts/package.sh').split(/\r?\n/).includes('NODE_VERSION="v$(<"${ROOT_DIR}/.nvmrc")"'))
 })

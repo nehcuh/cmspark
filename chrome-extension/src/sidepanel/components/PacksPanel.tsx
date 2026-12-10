@@ -877,7 +877,7 @@ export function PacksPanel() {
   }
 
   const openSettings = () => {
-    dispatch({ type: "SET_SETTINGS_OPEN", open: true })
+    dispatch({ type: "OPEN_SETTINGS_SECTION", section: "tools-network" })
   }
 
   const meetingPack = packs.find((p) => p.id === "meeting-minutes") || null

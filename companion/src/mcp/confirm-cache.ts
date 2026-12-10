@@ -134,6 +134,20 @@ export class McpConfirmCache {
     if (perServer) perServer.delete(key.serverName)
   }
 
+  /**
+   * #230 切片 A：只清**一个会话**里某个服务器的授权与整服信任。
+   * 与 clearServer(serverName)（跨所有会话）不同——用户撤销不得影响别的连接。
+   */
+  clearServerForSession(sessionId: string, serverName: string): void {
+    const perSession = this.approved.get(sessionId)
+    if (perSession) {
+      for (const entry of Array.from(perSession.keys())) {
+        if (entry.startsWith(serverName + "/")) perSession.delete(entry)
+      }
+    }
+    this.trustedServers.get(sessionId)?.delete(serverName)
+  }
+
   clearSession(sessionId: string): void {
     this.approved.delete(sessionId)
     this.trustedServers.delete(sessionId)

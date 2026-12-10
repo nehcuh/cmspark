@@ -6,11 +6,15 @@ import os from "node:os"
 import path from "node:path"
 
 import {
+  MAC_METAL_CANDIDATE_PUBLISHED,
   inspectWhisperAcceleration,
+  metalCandidateState,
   observeWhisperExecution,
   parseWhisperBackendEvidence,
+  parseWhisperMetalEvidence,
   parseWindowsWhisperAdapters,
   recordWhisperExecution,
+  selectExplicitMetalRuntime,
   selectWindowsWhisperRuntime,
 } from "../src/voice/whisper-acceleration"
 import type { WhisperBinaryManifest } from "../src/voice/whisper-binary-manifest"
@@ -144,4 +148,42 @@ test("Whisper observers receive an immutable record containing only execution me
   stop()
   recordWhisperExecution({ backend: "cpu", ms: 30, at: 2 })
   assert.equal(seen.length, 1)
+})
+
+const metalProved = [
+  "whisper_init_with_params_no_state: use gpu    = 1",
+  "ggml_metal_device_init: GPU name:   MTL0 (Apple M5 Max)",
+  "whisper_backend_init_gpu: using MTL0 backend",
+  "whisper_model_load:         MTL0 total size =  1533.14 MB",
+].join("\n")
+
+const metalFlagStillInitializes = [
+  "whisper_init_with_params_no_state: use gpu    = 0",
+  "ggml_metal_device_init: GPU name:   MTL0 (Apple M5 Max)",
+  "ggml_metal_library_init: using embedded metal library",
+  "whisper_backend_init_gpu: no GPU found",
+  "whisper_model_load:         CPU total size =  1533.14 MB",
+].join("\n")
+
+test("Metal evidence requires the device, its model buffer, and GPU use", () => {
+  assert.deepEqual(parseWhisperMetalEvidence(metalProved), { device: "Apple M5 Max" })
+  assert.equal(parseWhisperMetalEvidence(metalFlagStillInitializes), undefined)
+  assert.equal(parseWhisperMetalEvidence(metalProved.replace("use gpu    = 1", "use gpu    = 0")), undefined)
+  assert.equal(parseWhisperMetalEvidence(metalProved.replace("MTL0 total size =  1533.14 MB", "MTL1 total size =  1533.14 MB")), undefined)
+  assert.equal(parseWhisperMetalEvidence(metalProved.replace(/whisper_model_load:.*\n?/, "")), undefined)
+})
+
+test("the macOS Metal candidate is unpublished and selects no binary", async () => {
+  assert.equal(MAC_METAL_CANDIDATE_PUBLISHED, false)
+  const unpublished = {
+    candidate: true as const,
+    published: false as const,
+    selected: false as const,
+    reason: "unpublished" as const,
+  }
+  assert.deepEqual(metalCandidateState("darwin", "arm64"), unpublished)
+  assert.equal(metalCandidateState("darwin", "x64"), undefined)
+  assert.equal(metalCandidateState("win32", "x64"), undefined)
+  assert.equal(metalCandidateState("linux", "arm64"), undefined)
+  assert.deepEqual(await selectExplicitMetalRuntime(), { backend: "cpu" })
 })

@@ -338,9 +338,10 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
         runs_used: state.runs_used,
       })
     }
-    if (stats.terminal === "circuit_breaker" || stats.terminal === "error") {
+    if (stats.terminal === "circuit_breaker" || stats.terminal === "error" || stats.terminal === "timeout") {
       // Failure / API / structural breakers keep their semantics: no
-      // auto-continue. The loop stays armed — a user-driven run resumes it.
+      // auto-continue. #939: a timeout is a deadline ending — the loop stays
+      // armed and a user-driven run resumes it; it never auto-retries.
       // Event is `paused`, not `stopped`: the loop STATE did not stop (NIT-2 —
       // replay must distinguish "this run not continued" from a state stop).
       audit(args.audit, {

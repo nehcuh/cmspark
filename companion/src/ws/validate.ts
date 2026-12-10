@@ -478,6 +478,7 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     },
     "history.query": () => ({ valid: true }),
     "history.export": () => ({ valid: true }),
+    "history.failure_events": () => ({ valid: true }),
     "security.confirmation.response": (m) => {
       if (typeof m.confirmation_id !== "string" || !m.confirmation_id) return { valid: false, error: "confirmation_id required" }
       if (typeof m.approved !== "boolean") return { valid: false, error: "approved must be a boolean" }
@@ -799,8 +800,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       if (m.source !== "settings") {
         return { valid: false, error: 'voice.binary.download requires source:"settings" (settings-page only)' }
       }
-      if (m.backend !== undefined && m.backend !== "cuda" && m.backend !== "vulkan") {
-        return { valid: false, error: 'voice.binary.download accepts optional backend:"cuda" or "vulkan"' }
+      if (m.backend !== undefined && m.backend !== "cuda" && m.backend !== "vulkan" && m.backend !== "metal") {
+        return { valid: false, error: 'voice.binary.download accepts optional backend:"cuda", "vulkan", or unpublished "metal"' }
       }
       return { valid: true }
     },
@@ -1312,6 +1313,15 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       if (typeof m.thread_id !== "string" || !m.thread_id) return { valid: false, error: "mcp.set_selection requires thread_id" }
       return { valid: true }
     },
+    // #230 切片 A：撤销只作用于当前已认证连接派生的会话，请求不得携带会话字段。
+    "mcp.confirm.revoke": (m) => {
+      if (typeof m.server !== "string" || !m.server) return { valid: false, error: "mcp.confirm.revoke requires server" }
+      if (m.tool !== undefined && typeof m.tool !== "string") return { valid: false, error: "mcp.confirm.revoke tool must be a string" }
+      if (m.session !== undefined || m.session_id !== undefined) {
+        return { valid: false, error: "mcp.confirm.revoke cannot select a session" }
+      }
+      return { valid: true }
+    },
     // Mission Pack / enterprise modules
     "pack.list": () => ({ valid: true }),
     "pack.install": (m) => {
@@ -1656,7 +1666,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     "model.center.get": () => ({ valid: true }),
     "model.center.save": (m) => typeof m.config_revision === "string" && m.config_revision.length > 0 && m.config_revision.length <= 128 && isModelCenterAction(m.action)
       ? { valid: true } : { valid: false, error: "Invalid model center save" },
-    "model.translation.models": (m) => typeof m.base_url === "string" && m.base_url.length > 0 && m.base_url.length <= 2048
+    "model.translation.models": (m) => typeof m.base_url === "string" && m.base_url.length > 0 && m.base_url.length <= 2048 &&
+      (m.model_name === undefined || (typeof m.model_name === "string" && m.model_name.length <= 256))
       ? { valid: true } : { valid: false, error: "Invalid local translation model query" },
     "config.test": () => ({ valid: true }),
     "config.testVision": () => ({ valid: true }),

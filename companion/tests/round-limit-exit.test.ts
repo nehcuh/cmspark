@@ -45,10 +45,18 @@ test("adapter: same-tool and continuous-failure breakers stay circuit_breaker", 
   // Same-tool stop, transient transport limit, and the generic API failure
   // limit. A locator miss pivots instead of adding another stop site.
   // G1 must not flip these to round_limit.
+  // #939 keeps the same three breaker sites and the same circuit_breaker
+  // outcome for every non-timeout streak; the two limit sites only add a
+  // `timeout` branch for a streak made entirely of deadline endings. The
+  // unconditional site is the same-tool stop.
   const breakers = src.match(/runStats\.terminal = "circuit_breaker"/g) ?? []
-  assert.equal(breakers.length, 3, `expected 3 circuit_breaker sites, got ${breakers.length}`)
+  assert.equal(breakers.length, 1, `expected 1 unconditional circuit_breaker site, got ${breakers.length}`)
+  const timeoutAware = src.match(/runStats\.terminal = timeoutFailures >= continuousFailures \? "timeout" : "circuit_breaker"/g) ?? []
+  assert.equal(timeoutAware.length, 2, `expected 2 timeout-aware breaker sites, got ${timeoutAware.length}`)
   const roundLimits = src.match(/runStats\.terminal = "round_limit"/g) ?? []
   assert.equal(roundLimits.length, 1, `expected 1 round_limit site, got ${roundLimits.length}`)
+  // No breaker site may resolve to round_limit.
+  assert.doesNotMatch(src, /terminal = [^;\n]*"round_limit"[^;\n]*"circuit_breaker"/)
 })
 
 test("adapter: the 100-round exit does not emit chat.error", () => {

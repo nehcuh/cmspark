@@ -178,6 +178,7 @@ test("external adapter start omits the local 45s maxMs and privacy_ack_v2", asyn
       send: (msg) => sent.push(msg),
       onMessage: () => () => {},
       engineKind: "external",
+      readExternalPrivacyAck: async () => true,
       pendingTimeoutMs: 190_000,
       startCapture: async () => ({
         stop: async () => {
@@ -211,6 +212,130 @@ test("external adapter start omits the local 45s maxMs and privacy_ack_v2", asyn
   adapter.destroy()
 })
 
+test("external recording does not open capture or send when the latest grant is missing", async () => {
+  const sent: Array<Record<string, unknown>> = []
+  const errors: string[] = []
+  let captures = 0
+  let ended!: () => void
+  const finished = new Promise<void>((resolve) => { ended = resolve })
+  const adapter = createLocalSttAdapter(
+    { onStart() {}, onResult() {}, onError: (code) => errors.push(code), onEnd: ended },
+    {
+      send: (msg) => sent.push(msg),
+      onMessage: () => () => {},
+      engineKind: "external",
+      readExternalPrivacyAck: async () => false,
+      startCapture: async () => {
+        captures += 1
+        return { stop: async () => new Uint8Array(), abort() {} }
+      },
+    },
+  )
+  adapter.start({ sessionId: "ext-no-ack", lang: "zh-CN", externalTarget: { isCurrent: () => true } })
+  await finished
+  adapter.destroy()
+  assert.deepEqual(errors, ["need_privacy_ack"])
+  assert.equal(captures, 0)
+  assert.deepEqual(sent, [])
+})
+
+test("revoking the external grant before upload sends no audio", async () => {
+  let granted = true
+  const sent: Array<Record<string, unknown>> = []
+  const errors: string[] = []
+  let started!: () => void
+  let ended!: () => void
+  const recording = new Promise<void>((resolve) => { started = resolve })
+  const finished = new Promise<void>((resolve) => { ended = resolve })
+  const adapter = createLocalSttAdapter(
+    { onStart: started, onResult() {}, onError: (code) => errors.push(code), onEnd: ended },
+    {
+      send: (msg) => sent.push(msg),
+      onMessage: () => () => {},
+      engineKind: "external",
+      readExternalPrivacyAck: async () => granted,
+      startCapture: async () => ({ stop: async () => Uint8Array.of(1, 2, 3, 4), abort() {} }),
+    },
+  )
+  adapter.start({ sessionId: "ext-revoke", externalTarget: { isCurrent: () => true } })
+  await recording
+  granted = false
+  adapter.stop()
+  await finished
+  adapter.destroy()
+  assert.deepEqual(errors, ["need_privacy_ack"])
+  assert.deepEqual(sent.filter((msg) => msg.type === "voice.stt.start" || msg.type === "voice.stt.chunk" || msg.type === "voice.stt.end"), [])
+})
+
+test("cancel during external recording says audio was not sent", async () => {
+  const sent: Array<Record<string, unknown>> = []
+  const errors: string[] = []
+  let started!: () => void
+  const recording = new Promise<void>((resolve) => { started = resolve })
+  const adapter = createLocalSttAdapter(
+    { onStart: started, onResult() {}, onError: (code) => errors.push(code), onEnd() {} },
+    {
+      send: (msg) => sent.push(msg),
+      onMessage: () => () => {},
+      engineKind: "external",
+      readExternalPrivacyAck: async () => true,
+      startCapture: async () => ({ stop: async () => Uint8Array.of(1, 2), abort() {} }),
+    },
+  )
+  adapter.start({ sessionId: "ext-rec-cancel", externalTarget: { isCurrent: () => true } })
+  await recording
+  adapter.abort()
+  adapter.destroy()
+  assert.deepEqual(errors, ["aborted"])
+  assert.deepEqual(sent.filter((msg) => msg.type === "voice.stt.start" || msg.type === "voice.stt.chunk" || msg.type === "voice.stt.end"), [])
+})
+
+test("cancel after external end says audio may have arrived and drops a late result", async () => {
+  const sent: Array<Record<string, unknown>> = []
+  const errors: string[] = []
+  const results: string[] = []
+  let onWs: (msg: Record<string, unknown>) => void = () => {}
+  let started!: () => void
+  const recording = new Promise<void>((resolve) => { started = resolve })
+  const adapter = createLocalSttAdapter(
+    {
+      onStart: started,
+      onEnd() {},
+      onError: (code) => errors.push(code),
+      onResult: (result) => results.push(result.finalChunk),
+    },
+    {
+      send: (msg) => sent.push(msg),
+      onMessage: (handler) => { onWs = handler; return () => {} },
+      engineKind: "external",
+      readExternalPrivacyAck: async () => true,
+      startCapture: async () => ({
+        stop: async () => {
+          const wav = new Uint8Array(48)
+          wav[0] = 0x52
+          wav[1] = 0x49
+          wav[2] = 0x46
+          wav[3] = 0x46
+          return wav
+        },
+        abort() {},
+      }),
+    },
+  )
+  adapter.start({ sessionId: "ext-sent-cancel", externalTarget: { isCurrent: () => true } })
+  await recording
+  adapter.stop()
+  for (let i = 0; i < 20 && !sent.some((msg) => msg.type === "voice.stt.end"); i += 1) await Promise.resolve()
+  const end = sent.find((msg) => msg.type === "voice.stt.end")
+  assert.ok(end)
+  adapter.abort()
+  onWs({ type: "voice.stt.result", sessionId: end!.sessionId, text: "迟到" })
+  adapter.destroy()
+  assert.deepEqual(results, [])
+  assert.ok(errors.includes("external_cancel_sent"))
+  assert.equal(errors.includes("aborted"), false)
+})
+
 for (const change of ["during recording", "during busy retry", "server rejected", "no change"] as const) {
   test(`external chat recording keeps the recipient chosen at capture start: ${change}`, async () => {
     const first = "a".repeat(64)
@@ -228,6 +353,7 @@ for (const change of ["during recording", "during busy retry", "server rejected"
       handlers: { onStart: started, onEnd: ended, onError: code => errors.push(code), onResult: result => results.push(result.finalChunk) },
       local: {
         onMessage: handler => { onWs = handler; return () => {} },
+        readExternalPrivacyAck: async () => true,
         startCapture: async () => ({ stop: async () => Uint8Array.of(3, 4), abort() {} }),
         pendingTimeoutMs: 1_000,
         send: msg => {
@@ -259,3 +385,130 @@ for (const change of ["during recording", "during busy retry", "server rejected"
     assert.deepEqual(results, change === "no change" ? ["test"] : [])
   })
 }
+
+function wait(ms = 30) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+test("classic and external chat capture report a missing device once and do not open another", async () => {
+  const originalChrome = (globalThis as { chrome?: unknown }).chrome
+  let writes = 0
+  ;(globalThis as { chrome?: unknown }).chrome = {
+    storage: { local: { set: async () => { writes += 1 } } },
+  }
+  try {
+    for (const engineKind of [undefined, "external"] as const) {
+      const errors: string[] = []
+      let opens = 0
+      const adapter = createLocalSttAdapter(
+        {
+          onStart() {},
+          onResult() {},
+          onError(code) { errors.push(code) },
+          onEnd() {},
+        },
+        {
+          send() {},
+          onMessage: () => () => {},
+          modelId: "small",
+          ...(engineKind ? { engineKind, readExternalPrivacyAck: async () => true } : {}),
+          startCapture: async () => {
+            opens += 1
+            throw new DOMException("", "OverconstrainedError")
+          },
+        },
+      )
+      adapter.start({
+        sessionId: engineKind ?? "local",
+        modelId: "small",
+        ...(engineKind ? { externalTarget: { isCurrent: () => true } } : {}),
+      })
+      await wait()
+      adapter.destroy()
+      assert.deepEqual(errors, ["microphone-missing"])
+      assert.equal(opens, 1)
+    }
+    assert.equal(writes, 0)
+  } finally {
+    ;(globalThis as { chrome?: unknown }).chrome = originalChrome
+  }
+})
+
+test("streaming and continuous capture distinguish authorization from a missing device", async () => {
+  const streaming: string[] = []
+  let streamOpens = 0
+  const stream = createLocalSttAdapter(
+    {
+      onStart() {},
+      onResult() {},
+      onError(code) { streaming.push(code) },
+      onEnd() {},
+    },
+    {
+      send() {},
+      onMessage: () => () => {},
+      modelId: "small",
+      startPcmStreamCapture: async () => {
+        streamOpens += 1
+        throw new DOMException("", "NotAllowedError")
+      },
+    },
+  )
+  stream.start({ sessionId: "stream", modelId: "small", mode: "continuous", streamPartial: true, segmentMs: 200 })
+  await wait()
+  stream.destroy()
+  assert.deepEqual(streaming, ["not-allowed"])
+  assert.equal(streamOpens, 1)
+
+  const continuous: string[] = []
+  let segmentOpens = 0
+  const segments = createLocalSttAdapter(
+    {
+      onStart() {},
+      onResult() {},
+      onError(code) { continuous.push(code) },
+      onEnd() {},
+    },
+    {
+      send() {},
+      onMessage: () => () => {},
+      modelId: "small",
+      startCapture: async () => {
+        segmentOpens += 1
+        throw new DOMException("", "NotFoundError")
+      },
+    },
+  )
+  segments.start({ sessionId: "segments", modelId: "small", mode: "continuous", segmentMs: 200 })
+  await wait()
+  segments.destroy()
+  assert.deepEqual(continuous, ["microphone-missing"])
+  assert.equal(segmentOpens, 1)
+})
+
+test("a busy device while stopping classic capture stays an occupation error", async () => {
+  const errors: string[] = []
+  const adapter = createLocalSttAdapter(
+    {
+      onStart() {},
+      onResult() {},
+      onError(code) { errors.push(code) },
+      onEnd() {},
+    },
+    {
+      send() {},
+      onMessage: () => () => {},
+      modelId: "small",
+      startCapture: async () => ({
+        stop: async () => { throw new DOMException("", "NotReadableError") },
+        abort() {},
+      }),
+    },
+  )
+  adapter.start({ sessionId: "stop-busy", modelId: "small" })
+  await wait()
+  adapter.stop()
+  await wait()
+  assert.deepEqual(errors, ["microphone-busy"])
+  adapter.destroy()
+})

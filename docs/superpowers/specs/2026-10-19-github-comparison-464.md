@@ -1,6 +1,6 @@
 # #464 GitHub 完整双点比较切片：合同候选
 
-状态：root 已批准有限实施；源码待两非作者评审，真实浏览器验收 NOT_RUN。沿用原 Issue #464 / 2026-09-07 spec 的网页独立路径；不建新 Issue，不触及可选 Agent 人工确认 JSON 回传。此合同只补一个有限平台的 comparison 身份和完整变更范围来源，不能关闭 #464 或企业双场景。
+状态：有限实现已合入主线；真实浏览器验收由 hosted CI 按当前 head 重新执行，旧 run 不覆盖新 producer。沿用原 Issue #464 / 2026-09-07 spec 的网页独立路径；不建新 Issue，不触及可选 Agent 人工确认 JSON 回传。此合同只补一个有限平台的 comparison 身份和完整变更范围来源，不能关闭 #464 或企业双场景。
 
 ## 1. 单一可实施范围
 
@@ -68,4 +68,4 @@ server只保存严格归一化成功extension及canonical SHA；失败返回有�
 
 ## 已有原生证据与有限交付分拆（2026-10-19）
 
-固定 public two-dot 形状已在 PR711 head6b1f52a5 / CI39189613843 取得真实 Chromium 11case；产品9文件及原 harness 两文件与093de278逐字相同。最新093的独立启动/清理红仍 UNKNOWN、原 PR/源/日志保留。本产品叶只叠当前主线的既有产品/测试/文档，保 main 全部四项 CI/原生/安全门，测试专用 harness/workflow 留原未合分支；不将旧 pass 冒新 head 全 CI 或 whole464 完成，不修改本合同权限、界限、readiness、Agent/企业余项。
+固定 public two-dot 形状曾在 PR711 head6b1f52a5 / CI39189613843 取得真实 Chromium 11case；093de278 的独立启动/清理红仍为 UNKNOWN，原 PR/源/日志保留。当前验收器恢复为独立 hosted CI 接线，保留原认证、浏览器、属主和清理门，并只适配当前受支持 runner 与 shallow checkout 的精确提交 fetch；不将旧 pass 冒新 head 全 CI 或 whole464 完成，不修改本合同权限、界限、readiness、Agent/企业余项。

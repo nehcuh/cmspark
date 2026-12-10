@@ -101,6 +101,10 @@ test("MiniQuickChatWindow is independent, loopback-scoped and closes through pag
   assert.match(native, /components\.path == "\/"/)
   assert.match(native, /items\[0\]\.name == "thread"/)
   assert.match(native, /panel\.title = "CMspark快速对话"/)
+  assert.match(native, /panel\.initialFirstResponder = view/)
+  assert.match(native, /window\.makeFirstResponder\(page\)/)
+  assert.match(native, /func webView\(_ webView: WKWebView, didFinish navigation: WKNavigation!\)/)
+  assert.match(native, /func windowDidBecomeKey\(_ notification: Notification\)/)
   assert.match(native, /window\.close = function\(\)/)
   assert.match(native, /miniQuickChatClose\.postMessage/)
   assert.match(native, /windowShouldClose[\s\S]*requestClose\(sender\)/)
@@ -261,7 +265,17 @@ test("macOS MiniQuickChatWindow behavior: hang watchdog, queued reopen, crash in
   // extension, then drive it against a loopback page whose pagehide never returns.
   const klass = quickChatClassSource()
   const driver = fs.readFileSync(fixtureFile("mini-quick-chat-native-driver.swift"), "utf8")
-  const html = "<!doctype html><meta charset=\"utf-8\"><script>addEventListener('pagehide', function () { for (;;) {} });</script>"
+  const html =
+    "<!doctype html><meta charset=\"utf-8\">" +
+    "<textarea id=\"text\"></textarea><button id=\"more\" type=\"button\">更多</button>" +
+    "<script>" +
+    "window.__cmsparkFocusInitialInput = function () { " +
+    "  var a = document.activeElement; " +
+    "  if (a && a !== document.body && a !== document.documentElement && a !== document.getElementById('text')) return; " +
+    "  document.getElementById('text').focus(); " +
+    "}; " +
+    "addEventListener('pagehide', function () { for (;;) {} });" +
+    "</script>"
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
     res.end(html)
@@ -281,6 +295,7 @@ test("macOS MiniQuickChatWindow behavior: hang watchdog, queued reopen, crash in
     const { stdout } = await run(binary, [String(port)], { timeout: 60_000 })
     for (const marker of [
       "PASS userinfo-rejected",
+      "PASS initial-focus-handoff",
       "PASS resize",
       "PASS hang-watchdog",
       "PASS reopen-while-closing",

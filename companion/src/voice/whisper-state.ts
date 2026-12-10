@@ -6,7 +6,7 @@ import { detectWhisperHardware, recommendWhisper, type WhisperHardware } from ".
 
 import { getConfig, DATA_DIR } from "../config"
 import { defaultVoiceExternal, externalStateView } from "./external-asr-config"
-import { inspectWhisperAcceleration, type WhisperAccelerationState } from "./whisper-acceleration"
+import { inspectWhisperAcceleration, metalCandidateState, type MetalCandidateState, type WhisperAccelerationState } from "./whisper-acceleration"
 import {
   allWhisperSearchRoots,
   resolveWhisperArch,
@@ -55,6 +55,8 @@ export interface VoiceModelStatePayload {
   diarizeModel: { modelId: string; status: WhisperModelProbeStatus; bytesOnDisk?: number; error?: string }
   binary: { status: VoiceModelBinaryStatus; path?: string; message?: string }
   acceleration?: WhisperAccelerationState
+  /** Present only on arm64 macOS. The candidate stays unpublished. */
+  metalCandidate?: MetalCandidateState
   /** SHARED budget across whisper root + diarize root (#260). */
   diskBudgetMB: number
   diskUsedMB: number
@@ -244,6 +246,7 @@ export async function buildVoiceModelState(
 
   const hardware = detectWhisperHardware()
   const acceleration = await inspectWhisperAcceleration()
+  const metalCandidate = metalCandidateState()
   return {
     type: "voice.model.state",
     sttEngine,
@@ -254,6 +257,7 @@ export async function buildVoiceModelState(
     diarizeModel,
     binary: opts.binary ?? resolveBinaryForState({ companionRoots: opts.companionRoots }),
     acceleration,
+    ...(metalCandidate ? { metalCandidate } : {}),
     diskBudgetMB: budgetMB,
     diskUsedMB: Math.round((occupied / (1024 * 1024)) * 10) / 10,
     whisperRoot: rootDir,

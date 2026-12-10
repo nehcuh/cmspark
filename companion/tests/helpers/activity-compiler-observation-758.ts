@@ -1,3 +1,11 @@
+export function compilerProcessFields(exitStatus: unknown, errorCode: unknown, signalName: unknown) {
+  return {
+    code: typeof exitStatus === 'number' && Number.isSafeInteger(exitStatus) && exitStatus >= -2147483648 && exitStatus <= 4294967295 ? exitStatus : null,
+    spawnCode: typeof errorCode === 'string' && ['ENOENT', 'EACCES', 'EPERM', 'ETIMEDOUT', 'ABORT_ERR', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(errorCode) ? errorCode : null,
+    signal: signalName === 'SIGTERM' || signalName === 'SIGKILL' ? signalName : null,
+  }
+}
+
 /** Failure-only finite projection for the fixed owned compiler. No paths or raw output. */
 export function compilerFailureObservation758(error: unknown) {
   try {
@@ -8,9 +16,7 @@ export function compilerFailureObservation758(error: unknown) {
       return entry && 'value' in entry ? entry.value : undefined
     }
     const rawCode = value('code'), rawSignal = value('signal'), rawKilled = value('killed')
-    const code = typeof rawCode === 'number' && Number.isSafeInteger(rawCode) && rawCode >= -2147483648 && rawCode <= 4294967295 ? rawCode : null
-    const spawnCode = typeof rawCode === 'string' && ['ENOENT', 'EACCES', 'EPERM', 'ETIMEDOUT', 'ABORT_ERR', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(rawCode) ? rawCode : null
-    const signal = rawSignal === 'SIGTERM' || rawSignal === 'SIGKILL' ? rawSignal : null
+    const { code, spawnCode, signal } = compilerProcessFields(rawCode, rawCode, rawSignal)
     const killed = typeof rawKilled === 'boolean' ? rawKilled : null
     const codes = new Set<string>()
     let outputState: 'UNAVAILABLE' | 'EMPTY' | 'PRESENT' | 'TOO_LARGE' = 'UNAVAILABLE'

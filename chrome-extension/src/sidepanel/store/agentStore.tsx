@@ -12,7 +12,7 @@ import { registrySummaryFromMessage, type RegistryDiscoverySummary } from "../ut
 // Global state store for the agent
 
 import { createContext, useContext, useReducer, type ReactNode, type Dispatch } from "react"
-import type { ConnectionState, Thread, Message, SkillMeta, OperationRecord, LLMConfig, SendShortcut, SecurityConfirmationRequest, LogEntry, KnowledgeMeta, KnowledgeDocView, KnowledgeFolderMeta, KnowledgeDistribution, SkillSelectionMode, SecurityAuditEntry, McpServerMeta, McpSelectionMode, AppEntry, AppPresetStatus, AppEnumerateCandidate, AppAddWarning, ComputerTaskEventView, ComputerTaskState, ComputerModelState, ComputerModelProgress, ComputerModelLicenseDoor, VoiceBinaryError, VoiceBinaryProgress, VoiceModelState, VoiceModelProgress, VoiceSystemState, VoiceWhisperExecution, CapabilityLevel, FleetSnapshot, UserEnvPublic, LoopStatusView } from "../types"
+import type { ConnectionState, Thread, Message, SkillMeta, OperationRecord, FailureEvent, HistoryReadState, LLMConfig, SendShortcut, SecurityConfirmationRequest, LogEntry, KnowledgeMeta, KnowledgeDocView, KnowledgeFolderMeta, KnowledgeDistribution, SkillSelectionMode, SecurityAuditEntry, McpServerMeta, McpSelectionMode, AppEntry, AppPresetStatus, AppEnumerateCandidate, AppAddWarning, ComputerTaskEventView, ComputerTaskState, ComputerModelState, ComputerModelProgress, ComputerModelLicenseDoor, VoiceBinaryError, VoiceBinaryProgress, VoiceModelState, VoiceModelProgress, VoiceSystemState, VoiceWhisperExecution, CapabilityLevel, FleetSnapshot, UserEnvPublic, LoopStatusView } from "../types"
 import { reduceComputerTaskEvent } from "../utils/computer-utils"
 import type { KnowledgeDraftSuggestion } from "../utils/knowledge-preview"
 import { normalizeDocumentWarning } from "../utils/document-warning"
@@ -215,6 +215,10 @@ export interface AgentState {
   skills: SkillMeta[]
   activeSkillIds: string[]
   operations: OperationRecord[]
+  /** #944: 聚合后的连续失败事件。已脱敏，不含 params / result / 错误原文。 */
+  failureEvents: FailureEvent[]
+  /** #944: 读取状态——「没有记录」与「读不出来」必须可分辨。 */
+  historyRead: { operations: HistoryReadState; events: HistoryReadState }
   config: LLMConfig
   configRevision: string | null
   configEpochInvalid: boolean
@@ -435,6 +439,10 @@ export interface AgentState {
   voiceBinaryError: VoiceBinaryError | null
   /** 最后一条 voice.model.* 错误(family:"voice.model" 路由)。 */
   voiceModelError: string | null
+  /** 可选的写请求归属 ID（例如本次听写引擎切换 id），供设置页绑定与淘汰已放弃/超时的请求回执。 */
+  voiceModelErrorOwner: string | null
+  /** 已超时、断连、已结清或用户放弃的语音写请求归属 ID（有界队列），拦截其迟到 family:"voice.model" 错误覆盖共享错位。 */
+  retiredVoiceModelErrorOwners: string[]
   /** UI Mode P0: last browser CDP tool activity timestamp (ms) for L1 quiescence. */
   lastBrowserToolAt: number | null
   /** UI Mode P0: user pin; blocks auto-down only (never blocks up). */
@@ -552,7 +560,9 @@ export type AgentAction =
   | { type: "UPDATE_TOOL_CALL"; threadId: string; browserAt?: number; messageId: string; toolCallId: string; updates: any }
   | { type: "SET_SKILLS"; skills: SkillMeta[] }
   | { type: "TOGGLE_SKILL"; skillId: string }
-  | { type: "SET_OPERATIONS"; operations: OperationRecord[] }
+  | { type: "SET_OPERATIONS"; operations: OperationRecord[]; read?: HistoryReadState }
+  | { type: "SET_FAILURE_EVENTS"; events: FailureEvent[]; read?: HistoryReadState }
+  | { type: "SET_HISTORY_READ"; section: "operations" | "events"; read: HistoryReadState }
   | { type: "SET_CONFIG"; config: Partial<LLMConfig> }
   | { type: "SET_CONFIG_SNAPSHOT"; config: Partial<LLMConfig>; revision: string | null; id?: string; conflict?: boolean; appliedRevision?: string; confirmedSecrets?: Array<"api_key" | "vision_api_key">; conversationFontSize?: ConversationFontSize }
   | { type: "BEGIN_SETTINGS_SAVE"; submission: SettingsSubmission<LLMConfig> }
@@ -719,7 +729,8 @@ export type AgentAction =
   | { type: "SET_VOICE_BINARY_PROGRESS"; progress: VoiceBinaryProgress }
   | { type: "CLEAR_VOICE_BINARY_PROGRESS"; backend: VoiceBinaryProgress["backend"] }
   | { type: "SET_VOICE_BINARY_ERROR"; error: VoiceBinaryError | null }
-  | { type: "SET_VOICE_MODEL_ERROR"; error: string | null }
+  | { type: "SET_VOICE_MODEL_ERROR"; error: string | null; owner?: string | null }
+  | { type: "RETIRE_VOICE_MODEL_ERROR_OWNER"; owner: string }
   | { type: "SET_MODE_PIN"; pin: CapabilityLevel | null }
   | { type: "SET_FLEET"; fleet: FleetSnapshot | null }
   | { type: "SET_THREAD_BUSY"; threadId: string; busy: boolean }
@@ -801,6 +812,8 @@ export const initialState: AgentState = {
   skills: [],
   activeSkillIds: [],
   operations: [],
+  failureEvents: [],
+  historyRead: { operations: { status: "idle" }, events: { status: "idle" } },
   config: {
     base_url: "https://api.deepseek.com/v1",
     api_key: "",
@@ -917,6 +930,8 @@ export const initialState: AgentState = {
   voiceBinaryProgress: null,
   voiceBinaryError: null,
   voiceModelError: null,
+  voiceModelErrorOwner: null,
+  retiredVoiceModelErrorOwners: [],
   lastBrowserToolAt: null,
   modePin: null,
   fleet: null,
@@ -1010,8 +1025,11 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           pendingThreadFork: null,
         }
       }
+      // A short reconnect can land between two status polls, so the broadcast
+      // is the only trace of it: the revision baseline has to drop there too,
+      // or the restarted Companion's first snapshot reads as a foreign epoch.
       return { ...state, connectionState: action.state, codingHistoryConnectionRevision,
-        ...(action.type === "SET_CONNECTION" && action.state !== "connected" ? {
+        ...(action.state !== "connected" ? {
           configRevision: null, configEpochInvalid: false,
           ...savesAfterConnectionDrop(state),
         } : {}),
@@ -1200,7 +1218,13 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           : [...state.activeSkillIds, action.skillId],
       }
     case "SET_OPERATIONS":
-      return { ...state, operations: action.operations }
+      return { ...state, operations: action.operations,
+        historyRead: { ...state.historyRead, operations: action.read ?? { status: "ready" } } }
+    case "SET_FAILURE_EVENTS":
+      return { ...state, failureEvents: action.events,
+        historyRead: { ...state.historyRead, events: action.read ?? { status: "ready" } } }
+    case "SET_HISTORY_READ":
+      return { ...state, historyRead: { ...state.historyRead, [action.section]: action.read } }
     case "SET_CONFIG":
       return { ...state, config: { ...state.config, ...action.config } }
     case "SET_CONFIG_SNAPSHOT": {
@@ -2060,7 +2084,21 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         voiceBinaryProgress: action.error?.backend === state.voiceBinaryProgress?.backend ? null : state.voiceBinaryProgress,
       }
     case "SET_VOICE_MODEL_ERROR":
-      return { ...state, voiceModelError: action.error }
+      if (action.error && action.owner && state.retiredVoiceModelErrorOwners.includes(action.owner)) {
+        return state
+      }
+      return {
+        ...state,
+        voiceModelError: action.error,
+        voiceModelErrorOwner: action.error ? (action.owner ?? null) : null,
+      }
+    case "RETIRE_VOICE_MODEL_ERROR_OWNER": {
+      if (!action.owner || state.retiredVoiceModelErrorOwners.includes(action.owner)) return state
+      return {
+        ...state,
+        retiredVoiceModelErrorOwners: [...state.retiredVoiceModelErrorOwners, action.owner].slice(-64),
+      }
+    }
     case "SET_MODE_PIN":
       return { ...state, modePin: action.pin }
     case "SET_FLEET":

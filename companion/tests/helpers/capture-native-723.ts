@@ -58,11 +58,12 @@ export async function cleanup723(children: Child723[], removeOwned: () => void, 
   if (primary !== undefined) throw primary
   if (error !== undefined) throw error
 }
-/** Initial snapshot plus event notifications, never polling/retrying a capture. */
-export function waitReceipt723(file: string, owner: Child723, deadline: number, signal: AbortSignal): Promise<Receipt723> {
-  return new Promise((resolve, reject) => {
+/** Initial snapshot plus event notifications, never polling/retrying a capture.
+ * `parse` lets a newer receipt shape reuse the same waiter; the D1 shape stays default. */
+export function waitReceipt723<T = Receipt723>(file: string, owner: Child723, deadline: number, signal: AbortSignal, parse: (text: string) => T = receipt723 as unknown as (text: string) => T): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
     let settled = false
-    const finish = (error?: unknown, value?: Receipt723) => {
+    const finish = (error?: unknown, value?: T) => {
       if (settled) return
       settled = true; clearTimeout(timer); watcher.close(); signal.removeEventListener("abort", abort)
       if (error !== undefined) reject(error); else resolve(value!)
@@ -74,7 +75,7 @@ export function waitReceipt723(file: string, owner: Child723, deadline: number, 
         if (fs.existsSync(file)) {
           const stat = fs.lstatSync(file)
           assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size <= 1024)
-          finish(undefined, receipt723(fs.readFileSync(file, "utf8")))
+          finish(undefined, parse(fs.readFileSync(file, "utf8")))
         }
       } catch (e) { finish(e) }
     }

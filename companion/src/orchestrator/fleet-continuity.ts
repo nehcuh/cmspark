@@ -76,7 +76,7 @@ type FleetState = ReturnType<typeof fleetWorkerStates>[number]
 const statusLabel: Record<string, string> = {
   external_effect_unconfirmed: "外部操作结果待核对", external_effect_reviewed: "外部操作已人工核对",
   collection_unavailable: "报告暂不可读，等待重收", collection_review: "报告待核对，可手动重新收取",
-  completed: "已完成", partial: "部分完成", round_limit: "达到工具轮数上限", error: "执行出错",
+  completed: "已完成", partial: "部分完成", round_limit: "达到工具轮数上限", error: "执行出错", timeout: "已超时",
   aborted: "已取消", security_halt: "安全阻断", interrupted: "已中断", running: "运行中", queued: "排队中",
   paused: "已暂停", needs_collection: "已结束，待收集", not_started: "尚未启动", closed: "已回收", failed: "未完成",
 }

@@ -92,8 +92,6 @@ export const SUMMONER_WEB_DISPATCH_ALLOW = new Set([
   "pack.list",
   "pack.apply",
   "skill.list",
-  "skill.activate",
-  "skill.deactivate",
   "knowledge.list",
   "knowledge.set_active",
   "file.upload",
@@ -372,6 +370,7 @@ export type OpenLoopbackPageDeps = {
   platform?: NodeJS.Platform
   browserPath?: string | null
   userDataDir?: string
+  onQuickChatWindowSpawned?: (browserPid: number, executable: string, startupTitle?: string) => void
   spawn?: (
     command: string,
     args: string[],
@@ -658,13 +657,23 @@ export async function openLoopbackPage(url: string, deps: OpenLoopbackPageDeps =
     }
     return child
   })
-  const child = await spawn(plan.command, plan.args, { detached: true, stdio: "ignore", windowsHide: true })
+  const child = await spawn(plan.command, plan.args, {
+    detached: true,
+    stdio: "ignore",
+    // On Windows both the app window and the default URL handler must launch visibly.
+    windowsHide: platform !== "win32",
+  })
   overlayLaunchAt = Date.now()
   overlayCloseRequested = false
   clearOverlayShellCloseTimer()
   child.unref()
   overlayShellPid = plan.kind === "app-window" && typeof child.pid === "number" && child.pid > 0 ? child.pid : 0
   overlayShellPlatform = platform
+  if (platform === "win32" && overlayShellPid && deps.onQuickChatWindowSpawned) {
+    // Chromium's GenerateApplicationNameFromURL names the --app window before navigation commits.
+    const { hostname, pathname } = new URL(url)
+    deps.onQuickChatWindowSpawned(overlayShellPid, plan.command, hostname + "_" + pathname)
+  }
   return true
 }
 
@@ -992,7 +1001,7 @@ async function handleRequest(
     }
 
     if (pathOnly === "/api/mcp/toggle") {
-      jsonResponse(res, { type: "error", error: "mcp toggle is not available on overlay" }, 404)
+      jsonResponse(res, { type: "error", error: "请在侧栏操作", error_code: "SUMMONER_ACL" }, 404)
       return
     }
 
@@ -1001,19 +1010,12 @@ async function handleRequest(
       return
     }
 
-    if (pathOnly === "/api/skills/toggle" && req.method === "POST") {
-      const body = JSON.parse(await readBody(req, JSON_BODY_MAX))
-      const thread_id = typeof body.thread_id === "string" ? body.thread_id : ""
-      const skill_name = typeof body.skill_name === "string" ? body.skill_name : ""
-      const on = body.on !== false
-      if (!thread_id || !skill_name) {
-        jsonResponse(res, { type: "error", error: "thread_id and skill_name required" }, 400)
-        return
-      }
-      jsonResponse(
-        res,
-        await dispatchAllowed(on ? "skill.activate" : "skill.deactivate", { thread_id, skill_name }),
-      )
+    // #230 overlay-acl：挂/摘技能是管理动作，只在可信侧栏做。浮窗保留只读列表，
+    // 用户显式输入 /技能名 仍走正常诚实门（chat.create），不受这里影响。
+    if (pathOnly === "/api/skills/toggle") {
+      // #230 B4：拒绝可辨别，且把用户可读文本直接放进既有的 error 字段——
+      // 旧缓存页面没有 api() 的按码映射，它渲染的就是 d.error。
+      jsonResponse(res, { type: "error", error: "请在侧栏操作", error_code: "SUMMONER_ACL" }, 404)
       return
     }
 
@@ -2144,7 +2146,11 @@ try{
     var headers=Object.assign({"X-CMspark-Overlay-Token":"%%OVERLAY_SESSION%%"},opts.headers||{});
     return fetch(url(path),Object.assign({},opts,{credentials:"include",headers:headers})).then(function(r){
       return r.text().then(function(t){
-        try{return JSON.parse(t)}catch(e){return {error:(t&&t.replace(/^Forbidden:\\s*/,"").trim())||r.statusText}}
+        var d;
+        try{d=JSON.parse(t)}catch(e){d={error:(t&&t.replace(/^Forbidden:\\s*/,"").trim())||r.statusText}}
+        // #230 B4：被拒的管理动作按 error_code 显示侧栏引导，不显示通用失败。
+        if(d&&d.error_code==="SUMMONER_ACL"){d=Object.assign({},d,{error:"请在侧栏操作"})}
+        return d;
       });
     });
   }
@@ -2544,7 +2550,9 @@ try{
     });
   }
   ${QUICK_CHAT_COMPOSER_JS}
-  var composer=createQuickChatComposer();
+  // An accepted send must show up even when the receipt stream is interrupted:
+  // start the poll on acceptance so the thread renders without chat.user.
+  var composer=createQuickChatComposer({onAccepted:function(){applyBusy(true)}});
   function regenerateMessage(messageId,text){return quickChatRun.regenerate(messageId,text)}
   function forkMessage(messageId){return quickChatRun.fork(messageId)}
   function send(mode){return composer.submit(mode)}
@@ -2905,19 +2913,60 @@ try{
       setStatus("已请浏览器打开侧栏");
     }).catch(function(){setStatus("请点工具栏 C")});
   };
-  function showHistory(on){
+  const actions=$("quickActions"), more=$("moreActions");
+  function isVisibleFocusable(el){
+    if(!el || el.hidden || el.disabled) return false;
+    var view=document.defaultView;
+    for(var n=el;n&&n.nodeType===1;n=n.parentElement){
+      if(n.hidden) return false;
+      if(view && typeof view.getComputedStyle==="function"){
+        var style=view.getComputedStyle(n);
+        if(style && (style.display==="none" || style.visibility==="hidden")) return false;
+      }
+    }
+    return true;
+  }
+  function firstVisibleAction(){
+    var buttons=actions.querySelectorAll("button");
+    for(var i=0;i<buttons.length;i++){
+      if(isVisibleFocusable(buttons[i])) return buttons[i];
+    }
+    return null;
+  }
+  function focusHistoryEntry(){
+    var candidates=[$("threadSearch"),$("historyClose"),$("newThread")];
+    for(var i=0;i<candidates.length;i++){
+      if(isVisibleFocusable(candidates[i])){candidates[i].focus();return}
+    }
+  }
+  function focusInitialInput(){
+    if(opensInMeeting) return;
+    var hud=$("hud");
+    if(!actions.hidden || (hud && hud.classList.contains("history"))) return;
+    var active=document.activeElement;
+    if(active && active!==document.body && active!==document.documentElement && active!==$("text")) return;
+    var input=$("text");
+    if(isVisibleFocusable(input)) input.focus();
+  }
+  window.__cmsparkFocusInitialInput=focusInitialInput;
+  function showHistory(on,moveFocus){
     var hud=$("hud");
     if(!hud) return;
-    if(on){ hud.classList.add("history"); if(sec==="threads") refresh().catch(function(){setStatus("无法刷新对话列表")}); }
-    else hud.classList.remove("history");
+    if(on){
+      if(!actions.hidden) showActions(false,false);
+      hud.classList.add("history");
+      if(sec==="threads") refresh().catch(function(){setStatus("无法刷新对话列表")});
+      if(moveFocus) focusHistoryEntry();
+    } else {
+      hud.classList.remove("history");
+    }
     $("historyOpen").setAttribute("aria-expanded",String(on));
   }
-  const actions=$("quickActions"), more=$("moreActions");
   function showActions(open,restore){
     if(open && $("hud").classList.contains("history")) showHistory(false);
     actions.hidden=!open;
     more.setAttribute("aria-expanded",String(open));
-    if(open) $("meetingStart").focus();
+    if(open) (firstVisibleAction() || more).focus();
     else if(restore) more.focus();
   }
   more.onclick=function(){showActions(actions.hidden,true)};
@@ -2978,7 +3027,7 @@ try{
       }finally{pinButton.disabled=false}
     };
   }
-  $("historyOpen").onclick=function(){ showHistory(!$("hud").classList.contains("history")); };
+  $("historyOpen").onclick=function(){ var next=!$("hud").classList.contains("history"); showHistory(next,next); };
   $("threadSearch").oninput=function(){renderThreads()};
   $("threadView").onchange=function(){renderThreads()};
   document.addEventListener("keydown",quickChatKeydown);
@@ -2991,7 +3040,7 @@ try{
   });
   function quickChatKeydown(e){if(e.key!=="Escape" || e.isComposing || e.keyCode===229) return;
     if(!actions.hidden){e.preventDefault();showActions(false,true)}
-    else if($("hud").classList.contains("history")){closeNavigation()}}
+    else if($("hud").classList.contains("history")){e.preventDefault();closeNavigation()}}
   function closeNavigation(){showHistory(false);(document.defaultView.matchMedia("(min-width:760px)").matches?$("newChat"):$("historyOpen")).focus()}
   $("historyClose").onclick=closeNavigation;
   $("newChat").onclick=function(){ $("newThread").click(); };
@@ -3101,17 +3150,21 @@ try{
     if(name==="skills"){
       return Promise.all([api("/api/skills"), threadId?api("/api/thread",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:threadId})}):Promise.resolve({})]).then(function(pair){
         var ids=pair[1].active_skill_ids||[];
+        // #230 overlay-acl：只读列表 + 入口说明；不再提供挂/摘按钮。
+        // 文案只写已核实的行为：/技能名 只把技能挂到当前对话（pinSlashSkill 只增不删），
+        // 停用走侧栏技能列表的勾选（ContextPanelBody → thread.update active_skill_ids）。
+        var hint=document.createElement("div");
+        hint.className="row";
+        hint.style.cursor="default";
+        hint.innerHTML="<small>输入 /技能名 可把该技能挂到当前对话；停用请在侧栏技能列表取消勾选</small>";
+        box.appendChild(hint);
         (pair[0].skills||[]).forEach(function(s){
           var on=ids.indexOf(s.name)>=0;
-          var b=document.createElement("button");
-          b.className="row";
-          b.innerHTML="<strong>"+esc(s.title||s.name)+"</strong><small>"+(on?"已用于本对话":"未用")+"</small>";
-          b.onclick=function(){
-            if(threadId!==ownerThread){loadCompose(name);return}
-            if(!threadId){setStatus("没有当前对话");return}
-            api("/api/skills/toggle",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({thread_id:threadId,skill_name:s.name,on:!on})}).then(function(d){if(d.error||d.type==="error") throw new Error(d.error||"保存失败");loadCompose("skills")}).catch(function(e){setStatus(String(e&&e.message||e))});
-          };
-          box.appendChild(b);
+          var row=document.createElement("div");
+          row.className="row";
+          row.style.cursor="default";
+          row.innerHTML="<strong>"+esc(s.title||s.name)+"</strong><small>"+(on?"已用于本对话":"未用")+"</small>";
+          box.appendChild(row);
         });
       }).catch(function(e){setStatus(String(e&&e.message||e))}).then(markEmpty);
     }
@@ -3287,7 +3340,7 @@ try{
   }
   // Selecting a thread takes its composer lease. Wait for an explicit return
   // to chat when this window was opened for meeting records.
-  if(!opensInMeeting) initializeChat();
+  if(!opensInMeeting){ initializeChat(); focusInitialInput(); }
 })();
 }catch(e){try{var s=document.getElementById("status");if(s)s.textContent=String(e&&e.message||e)}catch(x){}}
 </script>

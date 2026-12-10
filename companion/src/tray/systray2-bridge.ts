@@ -5,6 +5,9 @@
 
 import * as path from "path"
 import * as fs from "fs"
+import * as os from "os"
+import { execFile, type ChildProcess } from "node:child_process"
+import { resolvePowerShellExe, resolveWinScript } from "../host-use/win/powershell"
 
 import {
   UnifiedTray,
@@ -14,6 +17,68 @@ import {
   QuickActionItem,
   RecentThreadItem,
 } from "./tray-adapter"
+import { ignoreBrokenPipe } from "./linux-service"
+
+type TrayHelper = {
+  exitCode: number | null
+  signalCode: NodeJS.Signals | null
+  once(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown
+  off(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown
+}
+
+/**
+ * systray2's ready() resolves only after a `{type:"ready"}` line and rejects
+ * only on the spawn `error` event. A helper that exits before that line does
+ * neither, so the process can fall off the event loop with status 0 and never
+ * reach the readline fallback. Stop the watcher once ready resolves: a later
+ * crash still belongs to onExit.
+ */
+export function helperExitBeforeReady(
+  current: () => TrayHelper | null | undefined,
+): { promise: Promise<never>; stop: () => void } {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let helper: TrayHelper | null = null
+  let stopped = false
+  let rejectPromise: (error: Error) => void = () => {}
+  const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (stopped) return
+    stopped = true
+    rejectPromise(new Error(
+      `systray2 helper exited before ready (code ${code ?? "null"}, signal ${signal ?? "null"})`,
+    ))
+  }
+  const watch = () => {
+    if (stopped) return
+    const child = current()
+    if (!child) {
+      // Keep the loop alive until the helper exists. An unref'd poll lets Node
+      // exit 0 in the gap before the child is observable, which is the bug.
+      timer = setTimeout(watch, 15)
+      return
+    }
+    helper = child
+    if (child.exitCode !== null || child.signalCode !== null) {
+      onExit(child.exitCode, child.signalCode)
+      return
+    }
+    child.once("exit", onExit)
+  }
+  const promise = new Promise<never>((_, reject) => {
+    rejectPromise = reject
+    watch()
+  })
+  return {
+    promise,
+    stop() {
+      stopped = true
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      helper?.off("exit", onExit)
+    },
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Icon loading (base64 for systray2) — ICO → PNG → inline fallback
@@ -68,6 +133,7 @@ export class SysTray2Adapter implements UnifiedTray {
   private actionCallback: ((action: TrayMenuAction) => void) | null = null
   private dataProvider: TrayDataProvider | null = null
   private shuttingDown = false
+  private respawnTimer: ReturnType<typeof setTimeout> | null = null
 
   // Cached state
   private status: string = "unknown"
@@ -89,7 +155,13 @@ export class SysTray2Adapter implements UnifiedTray {
     const menu = this.buildMenu()
 
     const instance = new Tray({ menu, debug: !!process.env.CMSPARK_DEBUG, copyDir: process.platform !== "linux" })
-    await instance.ready()
+    const early = helperExitBeforeReady(() => instance._process)
+    try {
+      await Promise.race([instance.ready(), early.promise])
+    } finally {
+      early.stop()
+    }
+    ignoreBrokenPipe(instance._process?.stdin)
     console.log("[tray] Started with systray2 backend")
     console.log("[tray] Platform:", process.platform, "Arch:", process.arch)
 
@@ -103,7 +175,9 @@ export class SysTray2Adapter implements UnifiedTray {
       const mapped = this.seqMap[seqId]
       console.log("[systray2] Mapped action:", mapped?.type)
       if (mapped && this.actionCallback) {
-        this.actionCallback(mapped)
+        const onQuickChatWindowSpawned = process.platform === "win32" && mapped.type === "summoner"
+          ? this.quickChatForegroundHandoff(instance) : undefined
+        this.actionCallback(onQuickChatWindowSpawned ? { ...mapped, onQuickChatWindowSpawned } : mapped)
       }
       if (mapped?.type === "quit") {
         this.shuttingDown = true
@@ -117,7 +191,7 @@ export class SysTray2Adapter implements UnifiedTray {
       this.systray = null
       if (this.shuttingDown) return
       console.warn("[systray2] Tray process exited unexpectedly, attempting restart in 3s...")
-      setTimeout(async () => {
+      this.respawnTimer = setTimeout(async () => {
         if (this.shuttingDown) return
         try {
           await this.start({} as TrayConfig)
@@ -187,6 +261,20 @@ export class SysTray2Adapter implements UnifiedTray {
   }
   hydrateSummoner(_payload: import("../summoner/protocol").SummonerHydratePayload): void { /* no-op */ }
 
+  /** Service-manager teardown: the child is already being killed. Do not write to it. */
+  abandon(): void {
+    this.shuttingDown = true
+    if (this.respawnTimer) {
+      clearTimeout(this.respawnTimer)
+      this.respawnTimer = null
+    }
+    if (this.rebuildTimer) {
+      clearTimeout(this.rebuildTimer)
+      this.rebuildTimer = null
+    }
+    this.systray = null
+  }
+
   async stop(): Promise<void> {
     this.shuttingDown = true
     if (this.systray) {
@@ -197,6 +285,29 @@ export class SysTray2Adapter implements UnifiedTray {
   }
 
   // --- Internals ---
+
+  private quickChatForegroundHandoff(instance: { process?: ChildProcess }): TrayMenuAction["onQuickChatWindowSpawned"] {
+    const tray = instance.process
+    const trayPid = tray?.pid
+    if (!tray || !trayPid || this.systray !== instance) return
+    // On Windows Node 22's uv_uptime reads GetTickCount64, the clock used by GetLastInputInfo.
+    const selectionTick = Math.round(os.uptime() * 1000)
+    let used = false
+    return (browserPid, executable, startupTitle) => {
+      if (used || this.systray !== instance || tray.exitCode !== null || tray.signalCode !== null) return
+      used = true
+      const unavailable = () => console.warn("[systray2] Quick-chat foreground handoff unavailable")
+      try {
+        execFile(resolvePowerShellExe(), [
+          "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", resolveWinScript("quick-chat-foreground.ps1"),
+          String(trayPid), String(browserPid), executable, String(selectionTick), String(Date.now()),
+          ...(startupTitle ? [startupTitle] : []),
+        ], { windowsHide: true, timeout: 10_000 }, error => { if (error) unavailable() })
+      } catch {
+        unavailable()
+      }
+    }
+  }
 
   private buildMenu() {
     this.seqMap = []

@@ -1,0 +1,159 @@
+﻿param([string]$Driver = (Join-Path $PSScriptRoot 'quick-chat-windows-driver.ps1'))
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile($Driver, [ref]$null, [ref]$null)
+foreach ($name in @('Tab-Identity', 'Cleanup-TabPair', 'Select-LoopbackAddress', 'Cleanup-Selection', 'Send-BrowserKeys', 'Close-Quick-Tab')) {
+  $function = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name }, $true)
+  . ([scriptblock]::Create($function.Extent.Text))
+}
+
+# Drive the real key guard and postcondition against this synthetic desktop.
+function New-Tab([int]$Id, [string]$Title) {
+  $tab = [pscustomobject]@{ Id = $Id; Count = $null; Current = [pscustomobject]@{ Name = $Title } }
+  $tab | Add-Member ScriptMethod GetRuntimeId { @(42, $this.Id) }
+  $tab | Add-Member ScriptMethod GetCurrentPattern {
+    if ($script:reselected -and $scenario -eq 'original-unavailable' -and $this.Id -eq 1) { throw 'Control stale element' }
+    return [pscustomobject]@{ Current = @{ IsSelected = ($script:selected -eq $this.Id) } }
+  }
+  return $tab
+}
+if ($env:OS -eq 'Windows_NT') {
+  Add-Type -AssemblyName UIAutomationClient
+} else {
+  Add-Type 'namespace Windows.Automation { public class SelectionItemPattern { public static object Pattern; } public class ValuePattern { public static object Pattern; } }'
+}
+Add-Type @'
+public class QuickChat917Native {
+  public static int foreground = 71, owner = 12;
+  public static System.IntPtr GetForegroundWindow() { return new System.IntPtr(foreground); }
+  public static int OwnerPid(System.IntPtr handle) { return owner; }
+  public static ulong tick = 1000;
+  public static ulong GetTickCount64() { return tick; }
+  public static bool IsWindow(long handle) { return handle == 71; }
+  public static bool IsWindowVisible(long handle) { return handle == 71; }
+}
+'@
+function Add-Type {} # The control sends no Windows Forms input.
+function Get-Process([int]$Id) { if ($Id -ne 12) { throw 'Unexpected process lookup' } }
+$ExpectedAddress = 'http://127.0.0.1:23403/'
+$script:quickWindow = [pscustomobject]@{ Current = @{ NativeWindowHandle = 71; ProcessId = 12 } }
+$blank = New-Tab 2 'about:blank'
+$replacement = New-Tab 3 'CMspark 快速对话'
+function Quick-Window { return @{ foreground = $true; pid = 12; hwnd = 71; address = $ExpectedAddress } }
+function Browser-Edits($Window) {
+  $edit = [pscustomobject]@{ Current = @{ Name = 'Address and search bar'; AutomationId = 'view_1017'; ClassName = 'OmniboxViewViews' } }
+  $edit | Add-Member ScriptMethod GetCurrentPattern {
+    $url = if ($scenario -eq 'wrong-address') { 'http://127.0.0.1:23403/other' } else { $ExpectedAddress }
+    return @{ Current = @{ Value = $url } }
+  }
+  return $edit
+}
+function Poll($Probe, $Stage, $Clock) {
+  for ($i = 0; $i -lt 3; $i++) {
+    $value = & $Probe
+    if ($value) {
+      if ($Stage -like '*before closing') {
+        if ($scenario -in 'renamed-at-send','renamed-and-switched-at-send') {
+          # #1075 recorded ready, then a different label 47 ms later at the key guard.
+          [QuickChat917Native]::tick += 47
+          $original.Current.Name = 'controlled changed label'
+          if ($scenario -eq 'renamed-and-switched-at-send') { $script:selected = $blank.Id }
+        }
+        if ($scenario -eq 'switched-at-send') { $script:selected = $blank.Id }
+        if ($scenario -eq 'switch-during-name-read') {
+          $original.Current | Add-Member ScriptProperty Name {
+            $script:selected = $blank.Id
+            return 'CMspark 快速对话'
+          } -Force
+        }
+        if ($scenario -eq 'replaced-at-send') { $script:replaceAtSend = $true }
+        if ($scenario -eq 'expired-at-send') { $Clock | Add-Member NoteProperty ElapsedMilliseconds 15000 -Force }
+      }
+      return $value
+    }
+  }
+  throw "Control deadline: $Stage"
+}
+function Quick-Tab($Name) { return @(All-Quick-Tabs | Where-Object { $_.Current.Name -ceq $Name }) }
+function Record-Quick-Tabs { $null = @(All-Quick-Tabs) }
+function Record-Event($Kind, $Fields) {
+  if ($Kind -ceq 'browser-close-selection') { $script:observed = $Fields.firstObserved }
+}
+function Select-Quick-Tab($Tab) {
+  if ($scenario -ne 'witness-selected' -or -not $script:navigated) { $script:selected = $Tab.Id }
+  if ($script:navigated) {
+    $script:reselected = $true
+    if ($scenario -in 'renamed-selected','renamed-unselected') { $original.Current.Name = 'controlled changed label' }
+    if ($scenario -eq 'renamed-unselected') { $script:selected = $blank.Id }
+    if ($scenario -eq 'other-selected') { $script:selected = $replacement.Id }
+  }
+  if ($script:navigated -and $scenario -eq 'wrong-owner') { [QuickChat917Native]::owner = 13 }
+  if ($script:navigated -and $scenario -eq 'background') { [QuickChat917Native]::foreground = 72 }
+}
+function All-Quick-Tabs {
+  if ($script:closed) { return $blank }
+  if (-not $script:newTab) { return $original }
+  if ($script:reselected) {
+    if ($scenario -eq 'target-replaced-after-click' -or $script:replaceAtSend) { return @($replacement, $blank) }
+    if ($scenario -eq 'witness-replaced-after-click') { return @($original, (New-Tab 4 'about:blank')) }
+    if ($scenario -eq 'other-selected') { return @($original, $blank, $replacement) }
+  } elseif ($script:navigated) {
+    $script:pairReads++
+    if ($scenario -eq 'missing' -or ($scenario -eq 'transient' -and $script:pairReads -eq 1)) { return $blank }
+    if ($scenario -eq 'separate-lookup' -and $script:pairReads -eq 3) { return $blank }
+    if ($scenario -eq 'replaced') { return @($replacement, $blank) }
+    if ($scenario -eq 'duplicate') { return @($original, $replacement, $blank) }
+    if ($scenario -eq 'two-witnesses') { return @($original, $blank, (New-Tab 4 'about:blank')) }
+  }
+  return @($original, $blank)
+}
+function Send-BrowserKeyInput($Keys) {
+  switch -CaseSensitive ($Keys) {
+    '^t' { $script:newTab = $true; $script:selected = $blank.Id }
+    '{ENTER}' { $script:navigated = $true }
+    '^w' { $script:closeKeys++; $script:closed = $script:selected }
+  }
+}
+$scenarios = @(
+  'separate-lookup','transient','renamed-selected','renamed-unselected','target-replaced-after-click','witness-replaced-after-click',
+  'original-unavailable','other-selected','missing','replaced','duplicate','two-witnesses','wrong-address','wrong-owner',
+  'background','witness-selected','switched-at-send','switch-during-name-read','replaced-at-send','expired-at-send',
+  'renamed-at-send','renamed-and-switched-at-send'
+)
+$expectedRefusals = @{
+  'renamed-unselected' = 'witness-selection-unconfirmed'
+  'switch-during-name-read' = 'witness-selection-unconfirmed'
+  'other-selected' = 'tab-unselected'
+  'target-replaced-after-click' = 'tab-pair-changed'
+  'witness-replaced-after-click' = 'tab-pair-changed'
+  'replaced-at-send' = 'tab-pair-changed'
+}
+foreach ($scenario in $scenarios) {
+  $script:closed = $script:selected = $script:pairReads = $script:closeKeys = 0
+  $script:newTab = $script:navigated = $script:reselected = $script:replaceAtSend = $false
+  $script:observed = @{}
+  $original = New-Tab 1 'CMspark 快速对话'
+  [QuickChat917Native]::foreground = 71
+  [QuickChat917Native]::owner = 12
+  [QuickChat917Native]::tick = 1000
+  $result = $reason = $null
+  try { $result = Close-Quick-Tab }
+  catch { $reason = $_.Exception.Message }
+  $states = @($script:observed.Keys)
+  if ($scenario -in 'renamed-at-send','renamed-and-switched-at-send') {
+    $atSend = if ($scenario -eq 'renamed-at-send') { 'ready-name-changed' } else { 'witness-selection-unconfirmed' }
+    if ($script:observed.Count -ne 2 -or $script:observed['ready'] -ne 1000 -or $script:observed[$atSend] -ne 1047) {
+      throw "$scenario failed (states=$states, closeKeys=$script:closeKeys): $reason"
+    }
+  }
+  if ($scenario -in 'transient','separate-lookup','renamed-selected','renamed-at-send') {
+    $expectedReads = if ($scenario -eq 'transient') { 2 } else { 1 }
+    $expectedState = if ($scenario -eq 'renamed-selected') { 'ready-name-changed' } else { 'ready' }
+    if (-not $result.targetClosed -or -not $result.witnessAlive -or $script:closed -ne $original.Id -or $script:closeKeys -ne 1 -or
+      $script:pairReads -ne $expectedReads -or $states -cnotcontains $expectedState) { throw "$scenario failed (states=$states, closeKeys=$script:closeKeys): $reason" }
+  } elseif ($script:closeKeys -ne 0 -or $reason -notmatch 'Control deadline|ambiguous|changed or expired|Control stale element') {
+    throw "$scenario failed (states=$states, closeKeys=$script:closeKeys, closed=$script:closed): $reason"
+  }
+  if ($expectedRefusals.ContainsKey($scenario) -and $states -cnotcontains $expectedRefusals[$scenario]) { throw "$scenario observed $states" }
+  if ($scenario -eq 'original-unavailable' -and $reason -notmatch 'Control stale element') { throw "$scenario failed: $reason" }
+}
+'tab cleanup controls passed'

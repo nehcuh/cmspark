@@ -10,6 +10,7 @@ import { useEffect, useRef } from "react"
 import { normalizeChatDictationLanguage } from "../voice/detect"
 import {
   boundedVoiceLabel,
+  parseMetalCandidate,
   parseVoiceBinaryBackend,
   parseVoiceBinaryProgress,
   parseWhisperAcceleration,
@@ -22,6 +23,8 @@ import { codingControlAction } from "../utils/coding-control-message"
 import type { ComputerTaskEventView, LLMConfig, Message, MessageAttachment, VoiceExternalState } from "../types"
 import { appEntriesForPanel, isAppsErrorMessage } from "../utils/apps-utils"
 import { isComputerModelErrorMessage } from "../components/model-switch-logic"
+import { deliverHistoryExport, deliverHistoryRangeExport } from "../components/history-export-channel"
+import { readStateFromMessage } from "../components/history-panel-model"
 import { isBrowserTool } from "../mode/mode-controller"
 import { isUserEnvErrorMessage, mapUserEnvError, normalizeUserEnvPublic } from "../utils/user-env-utils"
 import { rememberNativeVisionProbe } from "../components/vision-reuse-logic"
@@ -1611,6 +1614,7 @@ export function useWebSocket() {
           const localModelId = typeof msg.localModelId === "string" ? msg.localModelId : "medium"
           const hw = msg.hardware as { cpu?: unknown; logicalCores?: unknown; memoryGB?: unknown } | undefined
           const acceleration = parseWhisperAcceleration(msg.acceleration)
+          const metalCandidate = parseMetalCandidate(msg.metalCandidate)
           const modelState = {
             sttEngine: sttEngine as "browser" | "local" | "system" | "external",
             localModelId,
@@ -1619,6 +1623,7 @@ export function useWebSocket() {
             ...(hw && typeof hw.cpu === "string" && typeof hw.logicalCores === "number" && typeof hw.memoryGB === "number"
               ? { hardware: { cpu: hw.cpu, logicalCores: hw.logicalCores, memoryGB: hw.memoryGB } } : {}),
             ...(acceleration ? { acceleration } : {}),
+            ...(metalCandidate ? { metalCandidate } : {}),
             models,
             binary: {
               status: typeof binaryObj.status === "string" ? binaryObj.status : "not_found",
@@ -2103,6 +2108,7 @@ export function useWebSocket() {
             dispatch({
               type: "SET_VOICE_MODEL_ERROR",
               error: typeof msg.error === "string" && msg.error ? msg.error : "Unknown voice.model error",
+              owner: typeof msg.id === "string" && msg.id ? msg.id : null,
             })
             break
           }
@@ -2162,7 +2168,26 @@ export function useWebSocket() {
         }
 
         case "history.result":
-          dispatch({ type: "SET_OPERATIONS", operations: msg.operations })
+          dispatch({
+            type: "SET_OPERATIONS",
+            operations: Array.isArray(msg.operations) ? msg.operations : [],
+            read: readStateFromMessage(msg),
+          })
+          break
+
+        case "history.exported":
+          // #944: 时间范围导出回执只交给等待中的导出；没有等待者时不做任何状态变更。
+          deliverHistoryRangeExport(msg)
+          break
+
+        case "history.failure_events":
+          // #944: 单事件导出与列表刷新共用同一个回执；先交给等待中的导出，其余当列表。
+          if (deliverHistoryExport(msg)) break
+          dispatch({
+            type: "SET_FAILURE_EVENTS",
+            events: Array.isArray(msg.events) ? msg.events : [],
+            read: readStateFromMessage(msg),
+          })
           break
 
         case "connected": {

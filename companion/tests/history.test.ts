@@ -419,28 +419,28 @@ test("HistoryStore.query() combines multiple filters", async () => {
 
 // --- Export Operations ---
 
-test("HistoryStore.exportJSON() exports all records when no filters", async () => {
+test("HistoryStore.exportOperations() exports all records when no filters", async () => {
   const store = new HistoryStore()
   await store.waitReady()
 
   await store.record(createTestRecord({ tool_name: "tool_a", thread_id: "t1" }))
   await store.record(createTestRecord({ tool_name: "tool_b", thread_id: "t2" }))
 
-  const results = await store.exportJSON({})
+  const results = await store.exportOperations({})
   assert.ok(Array.isArray(results), "Export should return array")
   assert.ok(results.length >= 2, "Should export at least 2 records")
 
   store.close()
 })
 
-test("HistoryStore.exportJSON() filters by thread_id", async () => {
+test("HistoryStore.exportOperations() filters by thread_id", async () => {
   const store = new HistoryStore()
   await store.waitReady()
 
   await store.record(createTestRecord({ thread_id: "thread-1", tool_name: "op1" }))
   await store.record(createTestRecord({ thread_id: "thread-2", tool_name: "op2" }))
 
-  const results = await store.exportJSON({ thread_id: "thread-1" })
+  const results = await store.exportOperations({ thread_id: "thread-1" })
   assert.ok(Array.isArray(results), "Export should return array")
 
   // All results should have the correct thread_id
@@ -451,7 +451,7 @@ test("HistoryStore.exportJSON() filters by thread_id", async () => {
   store.close()
 })
 
-test("HistoryStore.exportJSON() filters by date range (from)", async () => {
+test("HistoryStore.exportOperations() filters by date range (from)", async () => {
   const store = new HistoryStore()
   await store.waitReady()
 
@@ -467,13 +467,13 @@ test("HistoryStore.exportJSON() filters by date range (from)", async () => {
     thread_id: "new",
   }))
 
-  const results = await store.exportJSON({ from: now.toISOString() })
+  const results = await store.exportOperations({ from: now.toISOString() })
   assert.ok(Array.isArray(results), "Export should return array")
 
   store.close()
 })
 
-test("HistoryStore.exportJSON() filters by date range (to)", async () => {
+test("HistoryStore.exportOperations() filters by date range (to)", async () => {
   const store = new HistoryStore()
   await store.waitReady()
 
@@ -489,18 +489,18 @@ test("HistoryStore.exportJSON() filters by date range (to)", async () => {
     thread_id: "new",
   }))
 
-  const results = await store.exportJSON({ to: yesterday.toISOString() })
+  const results = await store.exportOperations({ to: yesterday.toISOString() })
   assert.ok(Array.isArray(results), "Export should return array")
 
   store.close()
 })
 
-test("HistoryStore.exportJSON() returns empty array when no db", async () => {
+test("HistoryStore.exportOperations() returns empty array when no db", async () => {
   const store = new HistoryStore()
   await store.waitReady()
   store.close()
 
-  const results = await store.exportJSON({})
+  const results = await store.exportOperations({})
   assert.deepEqual(results, [], "Should return empty array when db is null")
 })
 

@@ -1,5 +1,7 @@
 /** Pure Settings copy + Save-guard helpers for llm.context_window (B0 / #268). */
 
+import type { ConnectionState } from "../types"
+
 const TINY = 16000
 const FLOOR = 128000
 const HUGE = 1_000_000
@@ -42,4 +44,20 @@ export function settingsSaveDisabled(hydratedFromCompanion: boolean): boolean {
 
 export function settingsSaveDisabledTitle(hydratedFromCompanion: boolean): string | undefined {
   return hydratedFromCompanion ? undefined : "等待 Companion 配置同步后再保存"
+}
+
+/**
+ * What the settings footer says about the Companion's configuration revision (#865). A Companion
+ * that is connected but sends no revision is an old one. While the Companion is not connected
+ * there is nothing to upgrade, so the footer says that the draft is kept instead.
+ */
+export function settingsRevisionNotice(state: {
+  configEpochInvalid: boolean
+  configRevision: string | null
+  connectionState: ConnectionState
+}): { tone: "alert" | "status"; text: string } | null {
+  if (state.configEpochInvalid) return { tone: "alert", text: "配置版本无法确认，请重新连接 Companion；草稿已保留。" }
+  if (state.configRevision) return null
+  if (state.connectionState === "connected") return { tone: "status", text: "当前 Companion 未提供配置版本，请升级后保存草稿。" }
+  return { tone: "status", text: "尚未连接到 Companion，草稿已保留，连接后才能保存。" }
 }

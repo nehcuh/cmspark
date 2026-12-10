@@ -17,6 +17,7 @@ export {
 
 import { handleSiteCounterMessage, noteSiteCounterThreadSelection } from "./message-router/handlers/site-counter"
 import { meetingPcmPong } from "./voice/meeting-pcm-contract"
+import { claimSubmission, findSubmittedUserMessage, releaseSubmission } from "./ws/submission-dedupe"
 import os from "os"
 import { handleProjectMessage, projectReplyProjection } from "./message-router/handlers/projects"
 import { handlePersonalWorkspaceMessage } from "./message-router/handlers/personal-workspace"
@@ -62,6 +63,8 @@ import { pickFolderNative, pickFileNative, WORKSPACE_FOLDER_PROMPT } from "./obs
 import { pinSlashSkill, type SkillEngine } from "./skills/skill-engine"
 import { isSymlinkOrJunction, isUnsafePathComponent } from "./skills/doc-identity"
 import { normalizeHostname } from "./skills/site-matcher"
+import { renderFailureEventsMarkdown, HistoryUnreadableError } from "./history/store"
+import { eventTerminalLookup } from "./history/event-terminal"
 import type { HistoryStore } from "./history/store"
 import { getConfig, saveConfig, isMaskedApiKey, getConfigDir } from "./config"
 import { getModulesConfigSnapshot } from "./capability/module-snapshot"
@@ -121,6 +124,7 @@ import { securityPolicy } from "./security-policy"
 import { OSASCRIPT_MACOS_ONLY_ERROR } from "./bridge/tool-definitions"
 import { getMcpManager } from "./mcp"
 import { logger } from "./logger"
+import { isCancelFailure } from "./llm/transport-error"
 import { handleAppsMessage } from "./apps/handlers"
 import { handleComputerMessage } from "./computer/handlers"
 import { handleComputerModelMessage } from "./computer/model-handlers"
@@ -220,18 +224,23 @@ async function drainThreadOnSupersede(threadId: string, reason: string): Promise
   }
 }
 
-interface Services {
+export interface Services {
   threadManager: ThreadManager
   skillEngine: SkillEngine
   historyStore: HistoryStore
 }
 
-interface SessionCallbacks {
+export interface SessionCallbacks {
   /** #476 private native owner and actual canonical run binding; never JSON fields. */
   nativeDialog?: { current(): boolean; messageId: string; browserTarget?(): number | undefined; started(run: Readonly<{ id?: string; current(): boolean; stop(): boolean }>): void }
 
   /** #689 current originating socket/auth identity, not caller-controlled. */
   desktopPanelPeer?: object
+  /**
+   * #230 切片 A：当前**已认证连接**派生的 MCP 会话 id（惰性：首次 MCP 工具执行时才创建）。
+   * 撤销类方法只能用它，不得由请求指定会话。
+   */
+  getMcpSessionId?: () => string | undefined
   appsOwnerCurrent?: () => boolean
   sendToExtension: (data: any) => void
   executeTool: (toolCallId: string, toolName: string, params: any, signal?: AbortSignal, options?: { siteContextTabId?: number; siteContextRequireActive?: boolean }) => Promise<{ success: boolean; data?: any; error?: string }>
@@ -1204,6 +1213,50 @@ async function dispatchMessage(
       // (chat.regenerate is the only superseding path; it aborts + drains
       // explicitly).
       if (session.nativeDialog && !session.nativeDialog.current()) return { type: "chat.error", thread_id: rest.thread_id, error: "DESKTOP_SESSION_STALE" }
+      // One user action writes at most one message. A re-sent submission id is
+      // the same action: answer with the receipt of the row it already wrote
+      // instead of running the turn again. The transcript row is the durable
+      // claim — it survives a Companion restart, which an in-memory table never
+      // does — and the in-memory claim only covers the window before that row
+      // exists. The claim sits with the run slot, so an enqueue (which only
+      // queues a turn) and a rejected run_active never consume the id the
+      // drain will later use.
+      const submissionId = typeof rest.clientMessageId === "string" && rest.clientMessageId ? rest.clientMessageId : undefined
+      const submittedRow = (submissionId: string) =>
+        findSubmittedUserMessage(services.threadManager.getMessages(rest.thread_id), submissionId)
+      if (submissionId) {
+        const written = submittedRow(submissionId)
+        if (written) {
+          // Replay the receipt of the row this submission already wrote: the
+          // original window settles without a second turn.
+          session.sendToExtension({
+            type: "chat.user",
+            thread_id: rest.thread_id,
+            message_id: written.id,
+            client_message_id: submissionId,
+            content: written.content,
+            ...(written.attachments ? { attachments: written.attachments } : {}),
+            ...(written.files ? { files: written.files } : {}),
+          })
+          return { type: "accepted", duplicate: true, thread_id: rest.thread_id, client_message_id: submissionId }
+        }
+        const history = services.threadManager.readThreadHistory(rest.thread_id)
+        if (!history.ok && history.reason !== "missing" && !services.threadManager.getMessages(rest.thread_id).length) {
+          // The transcript cannot be read, so "already written?" is unknown.
+          // Refuse instead of risking a second row for the same action.
+          return { type: "error", error: "thread_unreadable", thread_id: rest.thread_id }
+        }
+        if (!claimSubmission(rest.thread_id, submissionId)) {
+          // In flight in this process and not on disk yet: the running turn
+          // owns the receipt. Never settle from an unrelated row.
+          return { type: "accepted", duplicate: true, thread_id: rest.thread_id, client_message_id: submissionId }
+        }
+      }
+      // A turn that ends without its row must not leave the id claimed, or the
+      // retry would be answered as a duplicate of a message that never existed.
+      const reconcileSubmission = () => {
+        if (submissionId && !submittedRow(submissionId)) releaseSubmission(rest.thread_id, submissionId)
+      }
       const { generation: myGeneration, controller } = claimThreadRun(rest.thread_id, session.panelId)
       const nativeOwner = session.nativeDialog
       const nativeRunCurrent = () => ownsThreadRun(rest.thread_id, controller) && isCurrentRunGeneration(rest.thread_id, myGeneration)
@@ -1240,11 +1293,12 @@ async function dispatchMessage(
       // ADR-015: cap concurrent multi-agent LLM loops (workers + orchestrators)
       const threadForLlmCap = services.threadManager.get(rest.thread_id)
       const { tryAcquireMultiAgentLlmLoop } = await import("./orchestrator/llm-loop-gate")
-      if (nativeOwner && !nativeOwner.current()) { stopNativeRun(); await nativeStopCleanup; return { type: "chat.error", thread_id: rest.thread_id, error: "DESKTOP_SESSION_STALE" } }
+      if (nativeOwner && !nativeOwner.current()) { stopNativeRun(); await nativeStopCleanup; reconcileSubmission(); return { type: "chat.error", thread_id: rest.thread_id, error: "DESKTOP_SESSION_STALE" } }
       const loopGate = tryAcquireMultiAgentLlmLoop(threadForLlmCap, rest.thread_id)
       if (!loopGate.ok) {
         // Release the slot we just claimed
         releaseRunController(rest.thread_id, controller)
+        reconcileSubmission()
         return {
           type: "chat.error",
           thread_id: rest.thread_id,
@@ -1366,14 +1420,17 @@ async function dispatchMessage(
           runStats,
         })
       } catch (e: any) {
-        if (e.name === "AbortError" || controller.signal.aborted) {
+        // #939: 与适配器同一取消身份（name 或 ABORT_ERR / ERR_CANCELED，跨 cause 链）。
+        // 只看 name / signal 时，只有取消码的错误会让存储落 aborted 而界面收到 chat.error。
+        const cancelled = isCancelFailure(e) || controller.signal.aborted
+        if (cancelled) {
           runStats.terminal = "aborted"
         } else if (!runStats.terminal) {
           runStats.terminal = "error"
         }
         // Only emit aborted UI if this generation is still current (SEC-D)
         if (isCurrentRunGeneration(rest.thread_id, myGeneration)) {
-          if (e.name === "AbortError" || controller.signal.aborted) {
+          if (cancelled) {
             session.sendToExtension({ type: "chat.aborted", thread_id: rest.thread_id })
           } else {
             session.sendToExtension({ type: "chat.error", thread_id: rest.thread_id, error: e.message })
@@ -1383,6 +1440,8 @@ async function dispatchMessage(
         if (nativeStopCleanup) await nativeStopCleanup
         // SEC-D generation CAS: predecessor must not free successor controller/gate
         finishThreadRun(rest.thread_id, myGeneration, controller)
+        // Whatever ended this turn, an id without a row must stay sendable.
+        reconcileSubmission()
       }
       // Only the generation that still owns the thread may drain nextRun.
       // A superseded/aborted predecessor must not steal the queue and
@@ -1504,6 +1563,25 @@ async function dispatchMessage(
       }
       if (isThreadRunActive(thread_id)) {
         return { type: "error", error: "run_active", thread_id }
+      }
+      // One user action writes at most one message, across restarts: this
+      // submission already wrote its user row, so replay that row's receipt to
+      // the window instead of uploading and writing the turn again.
+      const uploadSubmissionId = typeof rest.clientMessageId === "string" && rest.clientMessageId ? rest.clientMessageId : undefined
+      if (uploadSubmissionId) {
+        const written = findSubmittedUserMessage(services.threadManager.getMessages(thread_id), uploadSubmissionId)
+        if (written) {
+          session.sendToExtension({
+            type: "chat.user",
+            thread_id,
+            message_id: written.id,
+            client_message_id: uploadSubmissionId,
+            content: written.content,
+            ...(written.attachments ? { attachments: written.attachments } : {}),
+            ...(written.files ? { files: written.files } : {}),
+          })
+          return { type: "file.uploaded", thread_id, files: [], duplicate: true }
+        }
       }
       // Reserve the run before parsing or vision analysis yields to another request.
       const { generation: uploadGeneration, controller: uploadController } =
@@ -2334,7 +2412,8 @@ async function dispatchMessage(
         })
       } catch (e: any) {
         if (isCurrentRunGeneration(thread_id, myGeneration)) {
-          if (e.name === "AbortError" || controller.signal.aborted) {
+          // #939: 与适配器同一取消身份；否则只有取消码的错误会让存储落 aborted 而界面收到 chat.error。
+          if (isCancelFailure(e) || controller.signal.aborted) {
             session.sendToExtension({ type: "chat.aborted", thread_id })
           } else {
             session.sendToExtension({ type: "chat.error", thread_id, error: e.message })
@@ -3226,9 +3305,11 @@ async function dispatchMessage(
     case "mcp.update":
     case "mcp.delete":
     case "mcp.toggle_server":
-    case "mcp.set_selection": {
+    case "mcp.set_selection":
+    case "mcp.confirm.revoke": {
       const { handleMcpFamily } = await import("./message-router/handlers/mcp")
-      return handleMcpFamily(type, rest, session, threadManager)
+      // stripCmsparkSurface 返回 unknown；只把字符串表面传下去。
+      return handleMcpFamily(type, rest, session, threadManager, typeof stampedSurface === "string" ? stampedSurface : undefined)
     }
 
 // --- Apps (App tab, WP2) — delegated to apps/handlers.ts so gate/fs deps
@@ -5619,15 +5700,66 @@ async function dispatchMessage(
 
     // --- History ---
     case "history.query":
-      return {
-        type: "history.result",
-        operations: await historyStore.query(rest),
+      try {
+        return {
+          type: "history.result",
+          operations: await historyStore.query(rest),
+        }
+      } catch (error) {
+        // #944: an unreadable history.db is a visible read failure, not "no history".
+        if (error instanceof HistoryUnreadableError) return { type: "history.result", operations: [], error: error.message, unreadable: true }
+        throw error
       }
     case "history.export":
-      return {
-        type: "history.exported",
-        data: await historyStore.exportJSON(rest),
+      try {
+        // #944: 面向用户的时间范围导出——只给诊断列，不复用原始整行；
+        // params / result_summary / 错误原文与未知错误码都不出库。
+        return {
+          type: "history.exported",
+          ...(await historyStore.exportOperationsEnvelope({
+            thread_id: typeof rest.thread_id === "string" ? rest.thread_id : undefined,
+            from: typeof rest.from === "string" ? rest.from : undefined,
+            to: typeof rest.to === "string" ? rest.to : undefined,
+            format: rest.format === "markdown" ? "markdown" : "json",
+          })),
+        }
+      } catch (error) {
+        if (error instanceof HistoryUnreadableError) {
+          return { type: "history.exported", schema_version: 1, format: "json", data: [], error: error.message, unreadable: true }
+        }
+        throw error
       }
+    case "history.failure_events": {
+      // #944: per-event redacted support package. Terminals come from the live
+      // thread state and only when the event's execution is still the current
+      // one, so a late row from a superseded run cannot borrow a newer terminal.
+      try {
+      const events = await historyStore.exportFailureEvents(
+        {
+          thread_id: typeof rest.thread_id === "string" ? rest.thread_id : undefined,
+          from: typeof rest.from === "string" ? rest.from : undefined,
+          to: typeof rest.to === "string" ? rest.to : undefined,
+          event_id: typeof rest.event_id === "string" ? rest.event_id : undefined,
+          tool_name: typeof rest.tool_name === "string" ? rest.tool_name : undefined,
+          min_attempts: typeof rest.min_attempts === "number" ? rest.min_attempts : undefined,
+          limit: typeof rest.limit === "number" ? rest.limit : undefined,
+        },
+        eventTerminalLookup(threadId => threadManager.get(threadId)),
+      )
+      return {
+        type: "history.failure_events",
+        schema_version: 1,
+        format: rest.format === "markdown" ? "markdown" : "json",
+        events,
+        ...(rest.format === "markdown" ? { markdown: renderFailureEventsMarkdown(events) } : {}),
+      }
+      } catch (error) {
+        if (error instanceof HistoryUnreadableError) {
+          return { type: "history.failure_events", schema_version: 1, format: "json", events: [], error: error.message, unreadable: true }
+        }
+        throw error
+      }
+    }
 
     // --- System ---
 

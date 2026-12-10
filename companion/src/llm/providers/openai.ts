@@ -21,7 +21,7 @@ import { isBenignStreamTailClose } from "../transport-error"
 import { cleanCompanionUserAgent } from "./headers"
 import { SEARCH_MCP, supportsMcpSearch } from "../deferred-mcp"
 import { streamOpenAIResponses } from "./openai-responses"
-import { reasoningParams, reasoningWireEffort } from "../reasoning-effort"
+import { reasoningParams, reasoningWireEffort, supportsTemperature } from "../reasoning-effort"
 import { LLM_MAX_TOKENS_DEFAULT } from "./anthropic-convert"
 import { providerModelLimits } from "../output-budget"
 
@@ -81,7 +81,7 @@ export class OpenAIProvider implements LlmProvider {
       model,
       ...(spec?.provider === "MiniMax" ? { reasoning_split: true } : {}),
       messages,
-      ...((spec?.provider === "OpenAI" && support !== "unsupported") || spec?.provider === "Kimi" || spec?.provider === "MiniMax" ? {} : { temperature }),
+      ...(supportsTemperature(this.config.protocol ?? "openai", this.config.base_url, model) && temperature !== undefined ? { temperature } : {}),
       stream: true,
       stream_options: { include_usage: true },
     }
@@ -167,22 +167,38 @@ export class OpenAIProvider implements LlmProvider {
   async complete(params: CompleteParams): Promise<CompleteResult> {
     await throwIfLlmEndpointBlocked(this.config.base_url)
     const model = params.model ?? this.config.model_name
-    const temperature = params.temperature ?? this.config.temperature
-    const spec = providerModelLimits(this.config, model, params.reasoning_effort ?? this.config.reasoning_effort)
+    const temperature = params.omitDefaultTemperature
+      ? params.temperature
+      : (params.temperature ?? this.config.temperature)
+    const effort = params.omitDefaultReasoning
+      ? params.reasoning_effort
+      : (params.reasoning_effort ?? this.config.reasoning_effort)
+    const spec = providerModelLimits(this.config, model, effort)
     const support = spec?.support ?? "unsupported"
-    const effort = params.reasoning_effort ?? this.config.reasoning_effort
     const messages = toWireMessages(params.messages)
+    const sendTemperature = temperature !== undefined && supportsTemperature(this.config.protocol ?? "openai", this.config.base_url, model)
 
     const createParams: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
       model,
       ...(spec?.provider === "MiniMax" ? { reasoning_split: true } : {}),
-      ...((spec?.provider === "OpenAI" && support !== "unsupported") || spec?.provider === "Kimi" || spec?.provider === "MiniMax" ? {} : { temperature }),
+      ...(sendTemperature ? { temperature } : {}),
       messages,
     }
-    Object.assign(createParams, reasoningParams(support, effort, "openai"))
-    // The explicit non-chat vision probe also serves legacy compatible gateways.
-    if (params.reasoning_effort === "none" && !spec) Object.assign(createParams, { reasoning_effort: "none" })
-    else if (params.reasoning_effort === "low" && !spec) Object.assign(createParams, { reasoning_effort: "low" })
+    if (effort !== undefined) {
+      if (params.reasoningWireOverride === "enable_thinking") {
+        Object.assign(createParams, { enable_thinking: effort !== "none" })
+      } else if (params.reasoningWireOverride === "thinking_switch") {
+        Object.assign(createParams, { thinking: { type: effort === "none" ? "disabled" : "enabled" } })
+      } else if (params.reasoningWireOverride === "reasoning_effort") {
+        Object.assign(createParams, { reasoning_effort: effort })
+      } else if (spec) {
+        Object.assign(createParams, reasoningParams(support, effort, "openai"))
+      } else if (!params.omitDefaultReasoning) {
+        // The explicit non-chat vision probe also serves legacy compatible gateways.
+        if (params.reasoning_effort === "none") Object.assign(createParams, { reasoning_effort: "none" })
+        else if (params.reasoning_effort === "low") Object.assign(createParams, { reasoning_effort: "low" })
+      }
+    }
     // Same policy as streamChat: send a cap only when explicitly requested.
     const completeMax = params.max_tokens ?? (this.config.max_tokens === 0 ? LLM_MAX_TOKENS_DEFAULT : this.config.max_tokens)
     if (typeof completeMax === "number" && completeMax > 0) {

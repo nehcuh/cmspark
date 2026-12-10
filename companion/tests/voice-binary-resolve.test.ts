@@ -9,10 +9,12 @@ import * as path from "node:path"
 import {
   allWhisperSearchRoots,
   defaultWhisperSearchRoots,
+  resolvePinnedCpuWhisperBinary,
   resolveWhisperArch,
   resolveWhisperBinary,
   sha256FileSync,
   whisperBinaryBasenames,
+  writeUserWhisperInstallManifest,
 } from "../src/voice/binary-resolve"
 import {
   expectedWhisperSha256,
@@ -87,6 +89,54 @@ test("hash_mismatch when pin wrong", () => {
     if (!r.ok) assert.equal(r.reason, "hash_mismatch")
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("pinned CPU recovery rejects a file that is not the CPU pin", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-cpu-pin-"))
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-cpu-data-"))
+  try {
+    const installDir = path.join(dataDir, "bin", "whisper", "darwin-arm64")
+    fs.mkdirSync(installDir, { recursive: true })
+    fs.writeFileSync(path.join(installDir, "cmspark-whisper-darwin-arm64"), "metal-archive-bytes")
+    writeUserWhisperInstallManifest(installDir, "cmspark-whisper-darwin-arm64", "candidate")
+    const found = resolvePinnedCpuWhisperBinary({
+      platform: "darwin",
+      arch: "arm64",
+      companionRoots: [root],
+      dataDir,
+      execPath: "",
+    })
+    assert.equal(found.ok, false)
+    if (!found.ok) {
+      assert.equal(found.reason, "hash_mismatch")
+      assert.equal(found.message?.includes(os.homedir()), false)
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test("pinned CPU recovery reports not_found without searching the home directory", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-cpu-empty-"))
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-cpu-empty-data-"))
+  try {
+    const found = resolvePinnedCpuWhisperBinary({
+      platform: "darwin",
+      arch: "arm64",
+      companionRoots: [root],
+      dataDir,
+      execPath: "",
+    })
+    assert.equal(found.ok, false)
+    if (!found.ok) {
+      assert.equal(found.reason, "not_found")
+      assert.equal(found.message?.includes(os.homedir()), false)
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+    fs.rmSync(dataDir, { recursive: true, force: true })
   }
 })
 
