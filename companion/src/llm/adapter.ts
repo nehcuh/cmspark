@@ -2831,6 +2831,19 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             break
           }
 
+          // The side panel closes a tool row only on its result. This call threw
+          // past the tool's own result path, but it ends here with a persisted
+          // failed row, so the extension is told that same outcome before the
+          // terminal error. Without it the row stays "running" and the composer
+          // never comes back (the side panel derives its busy state from
+          // running tool rows).
+          sendToExtension({
+            type: "tool.result",
+            tool_call_id: tc.id,
+            thread_id: threadId,
+            tool_name: toolName,
+            result,
+          })
           sendToExtension({
             type: "chat.error",
             thread_id: threadId,
