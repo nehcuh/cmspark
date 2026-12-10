@@ -256,6 +256,36 @@ test('a failed manual image extraction retries with one confirmation and the ori
   }
 })
 
+test('the runtime names an unavailable target instead of presenting its reason as the receiver', async () => {
+  const directory = fresh(), original = structuredClone(getConfig())
+  const service = new ActivityService({ dataDir: directory, recorder: { capture: async () => null } })
+  try {
+    saveConfig({ vision: { ...original.vision!, enabled: false } }, { visionKey: true })
+    const configured = await service.handle({ type: 'activity.configure', expected_revision: service.store.revision(), patch: { extraction_mode: 'vision' } })
+    assert.equal(configured.ok, true, String(configured.error))
+    const state = service.state(), reason = '请先在「看图与截图」开启截图视觉分析'
+    // Cast keeps this counterexample runnable on the previous head, where the field is absent.
+    assert.equal((state.runtime as any).model_unavailable, reason)
+    assert.equal((state.runtime as any).model_receiver, undefined, 'the unavailable reason is not a receiver label')
+    assert.equal(state.runtime.model_target, reason)
+    assert.match(String(state.runtime.model_receiver_id), /^[a-f0-9]{64}$/)
+
+    const source = service.store.addSource({ app_id: 'manual.screenshot', app_name: '用户导入截图（应用未核实）', window_title: '',
+      origin: 'manual_import', ocr_text: '', captured_at: new Date().toISOString(),
+      recognition: { status: 'failed', code: 'VISION_OUTPUT_LIMIT', reason: '模型输出被截断', completed_at: new Date().toISOString() } }, png(51))!
+    const retry = await service.handle({ type: 'activity.analyze', source_id: source.id, queue_only: true, once: true,
+      expected_model_target: String(state.runtime.model_receiver_id) })
+    assert.equal(retry.ok, false)
+    assert.equal(retry.error_code, 'MODEL_UNAVAILABLE')
+    assert.equal(service.state().sources.find(item => item.id === source.id)?.recognition?.status, 'failed', 'a refused retry leaves the saved row unchanged')
+    assert.equal(service.state().candidates.length, 0)
+  } finally {
+    await service.stop()
+    saveConfig({ llm: original.llm, vision: original.vision }, { llmKey: true, visionKey: true })
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 test('one-time confirmation is a closed protocol: boolean true, strict receiver fingerprint, manual sources only', () => {
   const image = png(41).toString('base64'), receiver = 'a'.repeat(64)
   assert.equal(validateActivityMessage({ type: 'activity.import', image_base64: image, expected_model_target: receiver, once: true }), true)
