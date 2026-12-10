@@ -5,13 +5,26 @@ import type { ActivityConfig } from './types'
 import { resolveVisionLlmConfig } from '../llm/vision-config'
 import { visionConfigForAnalyze } from '../llm/likely-multimodal'
 
-export function activityModelTarget(config: ActivityConfig, snapshot?: CompanionConfig): { id: string; label: string; unavailable?: string } {
+/**
+ * Activity screenshots-to-todo need room for a full, long chat capture. The
+ * generic vision default (often a legacy 1024) must not squeeze candidates into
+ * a truncation. Explicit `image_output_tokens` still wins, and provider hard
+ * caps remain in the adapters.
+ */
+export const ACTIVITY_IMAGE_OUTPUT_TOKENS_DEFAULT = 8000
+
+export interface ActivityModelTarget { id: string; label: string; unavailable?: string; receiver: string }
+
+export function activityModelTarget(config: ActivityConfig, snapshot?: CompanionConfig): ActivityModelTarget {
   const mode = config.extraction_mode || 'ocr'
-  if (mode === 'ocr') return { id: 'ocr', label: 'OCR 文本 → 主对话模型' }
   const app = snapshot ?? getConfig()
+  // OCR keeps its historical mode-level id, but the strict receiver is the
+  // current main model: a queued job must not follow a changed endpoint.
+  if (mode === 'ocr') return { id: 'ocr', label: 'OCR 文本 → 主对话模型', receiver: modelRecipient('ocr', app.llm) }
   if (mode === 'qwen') {
     const variant = app.computer?.modelVariant || '2b'
-    return { id: createHash('sha256').update(JSON.stringify([mode, variant, app.computer?.modelRootDir, app.computer?.pythonMode, app.computer?.pythonPath])).digest('hex'), label: `本机 Qwen3-VL ${variant} · 内容不离机` }
+    const id = createHash('sha256').update(JSON.stringify([mode, variant, app.computer?.modelRootDir, app.computer?.pythonMode, app.computer?.pythonPath])).digest('hex')
+    return { id, label: `本机 Qwen3-VL ${variant} · 内容不离机`, receiver: id }
   }
   const model = activityVisionConfig(config, app)
   // Include effective gateway auth in the binding without exposing it to the renderer.
@@ -19,9 +32,9 @@ export function activityModelTarget(config: ActivityConfig, snapshot?: Companion
   const id = activityVisionRecipientId(mode, model, auth)
   const unavailable = !model.enabled ? '请先在「看图与截图」开启截图视觉分析' :
     !model.base_url || !model.model_name ? '请先填写所选图像模型的服务地址和模型名称' : undefined
-  if (unavailable) return { id, label: unavailable, unavailable }
+  if (unavailable) return { id, label: unavailable, unavailable, receiver: id }
   const endpoint = displayModelEndpoint(auth.base_url) || '未配置端点'
-  return { id, label: `${mode === 'dedicated' ? '专用图像模型' : '复用视觉配置'} · ${endpoint} · ${model.model_name} · ${model.protocol || 'openai'}` }
+  return { id, receiver: id, label: `${mode === 'dedicated' ? '专用图像模型' : '复用视觉配置'} · ${endpoint} · ${model.model_name} · ${model.protocol || 'openai'}` }
 }
 
 function consentMatches(config: ActivityConfig, consent: string | undefined, snapshot?: CompanionConfig): boolean {
@@ -41,15 +54,18 @@ export function hasActivityImageConsent(config: ActivityConfig, snapshot?: Compa
 
 // Persist only a fingerprint. A queued OCR job must not follow a changed main endpoint.
 export function recognitionTarget(config: ActivityConfig): string {
-  if ((config.extraction_mode || 'ocr') !== 'ocr') return activityModelTarget(config).id
-  return modelRecipient('ocr', getConfig().llm)
+  return activityModelTarget(config).receiver
 }
 
-export function activityVisionConfig(config: ActivityConfig, app = getConfig()): VisionConfig {
+export function activityVisionConfig(config: ActivityConfig, app = getConfig(), fallbackMaxTokens?: number): VisionConfig {
   const dedicated = config.extraction_mode === 'dedicated'
   const model = dedicated ? config.dedicated_vision : visionConfigForAnalyze(app.llm, app.vision)
+  // The purpose fallback (screenshot -> todo) is deliberately applied after the
+  // inherited model settings so a legacy generic 1024 cannot truncate intake.
+  // An explicit activity value, including an explicit 1024, still wins.
+  const budget = config.image_output_tokens || fallbackMaxTokens
   return {
     enabled: dedicated || !!model, base_url: '', model_name: '', api_key: '', timeout_ms: 120_000,
-    max_tokens: 4000, cache_ttl_seconds: 0, ...model, ...(config.image_output_tokens ? { max_tokens: config.image_output_tokens } : {}), fallback: 'error',
+    max_tokens: 4000, cache_ttl_seconds: 0, ...model, ...(budget ? { max_tokens: budget } : {}), fallback: 'error',
   }
 }

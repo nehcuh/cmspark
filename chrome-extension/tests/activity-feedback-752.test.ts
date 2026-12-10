@@ -34,6 +34,7 @@ function harness(platform: 'win32' | 'darwin' = 'win32', separated = false) {
     if (id === './WindowScreenshotImport') return { WindowScreenshotImport: () => null }
     if (id === './ChatScopeEditor') return { ChatScopeEditor: () => null }
     if (id === './RecentActivitySources') return { RecentActivitySources: () => null }
+    if (id === './OneTimeConfirm') return { oneTimeConfirm: () => null, unavailableTargetMessage: (reason: string) => reason }
     if (id === './activity-request') return { formatTaskTime: () => '—', requestActivity: async (type: string) => { if (type === 'activity.state') return { state: controller.snapshot }; assert.equal(type, 'activity.apps'); return { apps } } }
     throw Error('unexpected import: ' + id)
   }

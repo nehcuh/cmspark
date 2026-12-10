@@ -6,7 +6,7 @@ import { ActivityError, COVERAGE, type ActivityApp, type ActivityConfig, type Ac
 import { createRecorder, platformSupport } from './platform'
 import { languageOf, validatePng, type LocalLanguage } from './image'
 import { ActivityScopeSkip, imageSize, type ChatTitleCheck } from './chat-scope'
-import { activityModelTarget, hasActivityImageConsent, hasActivityTitleConsent, recognitionTarget } from './model-config'
+import { activityModelTarget, hasActivityImageConsent, hasActivityTitleConsent, recognitionTarget, ACTIVITY_IMAGE_OUTPUT_TOKENS_DEFAULT } from './model-config'
 import type { extractActivityImage } from './model-extract'
 import { validateActivityMessage } from './validation'
 export interface ActivityDependencies {
@@ -68,16 +68,21 @@ export class ActivityService {
     state.config.image_ai_enabled = hasActivityImageConsent(config)
     state.config.title_ai_enabled = hasActivityTitleConsent(config)
     const targets = (["ocr", "vision", "dedicated", "qwen"] as const).map(mode => [mode, activityModelTarget({ ...config, extraction_mode: mode })] as const)
-    return { ...state, runtime: { ...this.runtime, fixed_window_status: { ...this.runtime.fixed_window_status }, ...(config.fixed_windows?.length ? { coverage: '仅记录已固定、完整可见且通过允许对话核对的窗口。失焦后仍会检查，最小化、遮挡和锁屏时暂停。' } : {}), model_target: target.label, model_target_id: target.id, model_targets: Object.fromEntries(targets.map(([mode, value]) => [mode, value.label])), model_target_ids: Object.fromEntries(targets.map(([mode, value]) => [mode, value.id])) } }
+    return { ...state, runtime: { ...this.runtime, fixed_window_status: { ...this.runtime.fixed_window_status }, ...(config.fixed_windows?.length ? { coverage: '仅记录已固定、完整可见且通过允许对话核对的窗口。失焦后仍会检查，最小化、遮挡和锁屏时暂停。' } : {}), model_target: target.label, model_target_id: target.id, model_unavailable: target.unavailable, model_receiver: target.unavailable ? undefined : target.label, model_receiver_id: target.receiver, image_output_tokens_default: ACTIVITY_IMAGE_OUTPUT_TOKENS_DEFAULT, model_targets: Object.fromEntries(targets.map(([mode, value]) => [mode, value.label])), model_target_ids: Object.fromEntries(targets.map(([mode, value]) => [mode, value.id])) } }
   }
   private canExtract(): boolean {
-    const config = this.store.config()
-    return (config.extraction_mode || 'ocr') === 'ocr' ? config.ocr_ai_enabled : hasActivityImageConsent(config)
+    return this.extractionAllowed(this.store.config())
   }
-  private async extractSource(source: ActivitySource, signal: AbortSignal, current: () => boolean, target: string): Promise<void> {
+  /** Durable consent, or the strict receiver of one confirmed manual request. */
+  private extractionAllowed(config: ActivityConfig, grant?: string): boolean {
+    if (grant === undefined) return (config.extraction_mode || 'ocr') === 'ocr' ? config.ocr_ai_enabled : hasActivityImageConsent(config)
+    const target = activityModelTarget(config)
+    return !target.unavailable && target.receiver === grant
+  }
+  private async extractSource(source: ActivitySource, signal: AbortSignal, current: () => boolean, target: string, grant?: string): Promise<void> {
     const config = this.store.config(), localOnly = target === 'local-ocr'
     const imageMode = (config.extraction_mode || 'ocr') !== 'ocr'
-    if (!localOnly && !this.canExtract()) throw new ActivityError(imageMode ? 'IMAGE_CONSENT_REQUIRED' : 'SEMANTIC_CONSENT_REQUIRED', '请核对处理目标并允许所选模型处理聊天内容')
+    if (!localOnly && !this.extractionAllowed(config, grant)) throw new ActivityError(imageMode ? 'IMAGE_CONSENT_REQUIRED' : 'SEMANTIC_CONSENT_REQUIRED', '请核对处理目标并允许所选模型处理聊天内容')
     if (!imageMode) {
       if (!source.ocr_text.trim()) {
         if (!this.recorder.ocrImage) throw new ActivityError('OCR_UNAVAILABLE', '这张截图没有可用的本机识别文字')
@@ -105,8 +110,8 @@ export class ActivityService {
     const result = await extract(source, Buffer.from(data.slice(data.indexOf(',') + 1), 'base64'), config, this.store.root, signal, transcript => {
       if (!current()) throw new ActivityError('CANCELLED', '本次识别已取消')
       source = this.store.saveVisualTranscript(source, transcript)
-    })
-    if (!current() || signal.aborted || activityModelTarget(this.store.config()).id !== target || !this.canExtract()) throw new ActivityError('CANCELLED', '处理目标或来源已变化，此次抽取已取消')
+    }, grant === undefined ? undefined : () => this.extractionAllowed(this.store.config(), grant))
+    if (!current() || signal.aborted || activityModelTarget(this.store.config()).id !== target || !this.extractionAllowed(this.store.config(), grant)) throw new ActivityError('CANCELLED', '处理目标或来源已变化，此次抽取已取消')
     const updated = this.store.saveVisualTranscript(source, result.transcript)
     this.store.addCandidates(updated, result.entries, { target, completed_at: new Date(this.now()).toISOString() })
   }
@@ -126,14 +131,14 @@ export class ActivityService {
     return done
   }
 
-  private recognize(sourceId: string, target: string, requestCurrent: () => boolean): Promise<void> {
+  private recognize(sourceId: string, target: string, requestCurrent: () => boolean, grant?: string): Promise<void> {
     const existing = this.jobs.get(sourceId)
     if (existing) return existing
     const signal = this.modelAbort.signal
     const localOnly = target === 'local-ocr'
     const current = () => !signal.aborted && requestCurrent() && (localOnly
       ? (this.store.config().extraction_mode || 'ocr') === 'ocr'
-      : this.canExtract() && recognitionTarget(this.store.config()) === target)
+      : this.extractionAllowed(this.store.config(), grant) && recognitionTarget(this.store.config()) === target)
     const work = async () => {
       let started = false
       try {
@@ -143,7 +148,7 @@ export class ActivityService {
         if (receipt?.status !== 'queued' || receipt.target !== target) throw new ActivityError('CANCELLED', '此项识别已取消')
         this.store.setRecognition(sourceId, { ...receipt, status: 'running' })
         started = true
-        await this.extractSource(source, signal, current, target)
+        await this.extractSource(source, signal, current, target, grant)
       } catch (error) {
         const failure = error instanceof ActivityError ? error : new ActivityError('EXTRACTION_FAILED', '识别失败，请核对模型服务、输出格式后重试')
         // Unclaimed automatic work survives a clean shutdown. In-flight delivery is ambiguous.
@@ -447,32 +452,45 @@ export class ActivityService {
     await this.pending
     if (!automatic) await recognition
   }
-  async analyze(sourceId: string, requestCurrent: () => boolean = () => true, queueOnly = false): Promise<void> {
+  async analyze(sourceId: string, requestCurrent: () => boolean = () => true, queueOnly = false, grant?: string): Promise<void> {
+    const config = this.store.config()
     const source = this.store.sourceMetadata(sourceId)
-    const localOnly = !this.canExtract() && (this.store.config().extraction_mode || 'ocr') === 'ocr' &&
+    if (grant !== undefined) {
+      // The manual entry confirms one saved screenshot. Automatic sources keep
+      // requiring the durable activity consent.
+      if (source.origin !== 'manual_import') throw new ActivityError('INVALID_REQUEST', '一次性确认仅适用于手动导入的截图')
+      const target = activityModelTarget(config)
+      if (target.unavailable) throw new ActivityError('MODEL_UNAVAILABLE', target.unavailable)
+      if (target.receiver !== grant) throw new ActivityError('MODEL_TARGET_CHANGED', '处理目标已变化，本次未发送；请重新核对后重试')
+    }
+    const localOnly = grant === undefined && !this.canExtract() && (config.extraction_mode || 'ocr') === 'ocr' &&
       !source.ocr_text.trim() && !!this.recorder.ocrImage
-    if (!localOnly && !this.canExtract()) throw new ActivityError('SEMANTIC_CONSENT_REQUIRED', '请先允许所选模型处理聊天内容')
+    if (grant === undefined && !localOnly && !this.canExtract()) throw new ActivityError('SEMANTIC_CONSENT_REQUIRED', '请先允许所选模型处理聊天内容')
     const job = this.jobs.get(sourceId)
     if (job) { if (!queueOnly) await job; return }
-    const target = localOnly ? 'local-ocr' : recognitionTarget(this.store.config())
+    const target = localOnly ? 'local-ocr' : recognitionTarget(config)
     this.store.setRecognition(sourceId, { status: 'queued', target })
-    const result = this.recognize(sourceId, target, queueOnly ? () => true : requestCurrent)
+    const result = this.recognize(sourceId, target, queueOnly ? () => true : requestCurrent, grant)
     if (!queueOnly) await result
   }
-  async importImage(encoded: string, requestCurrent: () => boolean, expectedTarget?: string): Promise<string | void> {
+  async importImage(encoded: string, requestCurrent: () => boolean, expectedTarget?: string, once = false): Promise<string | void> {
     const imageMode = (this.store.config().extraction_mode || 'ocr') !== 'ocr'
     const image = Buffer.from(encoded, 'base64'); if (image.toString('base64') !== encoded) throw new ActivityError('INVALID_IMAGE', '截图编码无效'); validatePng(image)
     const metadata = { app_id: 'manual.screenshot', app_name: '用户导入截图（应用未核实）', window_title: '', origin: 'manual_import' as const }
     if (expectedTarget !== undefined) {
-      const config = this.store.config()
-      if (activityModelTarget(config).id !== expectedTarget || !this.canExtract())
-        throw new ActivityError('MODEL_TARGET_CHANGED', '请核对当前处理目标与授权后重试')
+      const config = this.store.config(), model = activityModelTarget(config)
+      // A one-time confirmation binds the strict receiver fingerprint; the
+      // durable path keeps the historical mode-level target.
+      if ((once ? model.receiver : model.id) !== expectedTarget) throw new ActivityError('MODEL_TARGET_CHANGED', '请核对当前处理目标与授权后重试')
+      if (model.unavailable) throw new ActivityError('MODEL_UNAVAILABLE', model.unavailable)
+      const grant = once && !this.canExtract() ? expectedTarget : undefined
+      if (grant === undefined && !this.canExtract()) throw new ActivityError('MODEL_TARGET_CHANGED', '请核对当前处理目标与授权后重试')
       const target = recognitionTarget(config)
       this.store.prune(this.now())
       const source = this.store.addSource({ ...metadata, captured_at: new Date(this.now()).toISOString(), ocr_text: '',
         recognition: { status: 'queued', automatic: false, target } }, image, true)!
       if (source.recognition?.status !== 'complete' || source.last_completed_target !== target)
-        await this.analyze(source.id, requestCurrent, true)
+        await this.analyze(source.id, requestCurrent, true, grant)
       this.store.prune(this.now())
       return source.id
     }
@@ -563,12 +581,12 @@ export class ActivityService {
           break
         }
         case 'activity.import': {
-          const sourceId = await this.importImage(String(message.image_base64), current, message.expected_model_target as string | undefined)
+          const sourceId = await this.importImage(String(message.image_base64), current, message.expected_model_target as string | undefined, message.once === true)
           if (!current()) throw new ActivityError('SESSION_CLOSED', '原请求连接已关闭')
           return { type: 'activity.result', id, ok: true, ...(sourceId ? { source_id: sourceId } : {}), state: this.state() }
         }
         case 'activity.scan': await this.scan(current); break
-        case 'activity.analyze': await this.analyze(String(message.source_id), current, message.queue_only === true); break
+        case 'activity.analyze': await this.analyze(String(message.source_id), current, message.queue_only === true, message.once === true ? String(message.expected_model_target) : undefined); break
         case 'activity.source': return { type: 'activity.result', id, ok: true, source: this.store.source(String(message.source_id)) }
         case 'activity.delete': this.fence(); this.store.deleteSources(message.source_id as string | undefined); break
         case 'todo.create': this.store.create(String(message.source_id), Number(message.expected_revision), message.task, now); break

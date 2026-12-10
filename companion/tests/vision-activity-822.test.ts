@@ -54,7 +54,9 @@ test('local Gemma extraction disables reasoning and a truncated response keeps i
     assert.equal(service.state().config.image_ai_enabled, true)
     assert.equal((await service.handle({ type: 'activity.analyze', source_id: sourceId })).ok, true)
     assert.equal(service.state().candidates.length, 1)
-    assert.deepEqual(requests.map(body => [body.reasoning_effort, body.max_tokens]), [['none', 2048], ['none', 4096]])
+    // #1078: an unset activity cap defaults to 8000, overriding the legacy generic
+    // 1024; the local Gemma floor stays a floor, and an explicit 4096 still wins.
+    assert.deepEqual(requests.map(body => [body.reasoning_effort, body.max_tokens]), [['none', 8000], ['none', 4096]])
     const [original, customized] = requests.map(body => body.messages[0].content.find(part => part.type === 'text')?.text)
     assert.equal(original, ACTIVITY_IMAGE_PROMPT)
     assert.ok(customized?.includes(customPrompt))

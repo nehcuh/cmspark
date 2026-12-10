@@ -26,13 +26,13 @@ function loadHarness() {
   const fixtureFile = path.join(root, 'tests/helpers/activity-bulk-753.ts')
   const fixtureSource = fs.readFileSync(fixtureFile, 'utf8')
   const fixtureModule = exportedModule(fixtureSource, fixtureFile)
-  const uiFile = path.join(root, 'tests/activity-bulk-753-ui.test.ts')
+  const uiFile = path.join(root, 'tests/helpers/activity-ui-753.ts')
   let uiSource = fs.readFileSync(uiFile, 'utf8')
   uiSource = uiSource.replace('  const configurationCalls:', '  const stateRequests: any[] = [];\n  const configurationCalls:')
     .replace('        sendMessage: (message: any) => {', "        sendMessage: (message: any) => {\n          if (message.type === 'activity.state') { stateRequests.push(message); return Promise.resolve({ ok: true }) }")
     .replace('    controller, calls, configurationCalls,', '    stateRequests, deliver(message: any) { for (const listener of [...chromeListeners]) listener(message) }, controller, calls, configurationCalls,')
   const realRequire = createRequire(uiFile)
-  const uiModule = exportedModule(uiSource + '\nexport { uiHarness };', uiFile, (id: string) => id === 'node:test' ? () => {} : id === './helpers/activity-bulk-753' ? fixtureModule : realRequire(id))
+  const uiModule = exportedModule(uiSource, uiFile, (id: string) => id === './activity-bulk-753' ? fixtureModule : realRequire(id))
   return { createFixture: fixtureModule.createActivityFixture, uiHarness: uiModule.uiHarness }
 }
 const harness = loadHarness()

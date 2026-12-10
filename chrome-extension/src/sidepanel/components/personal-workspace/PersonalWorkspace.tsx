@@ -5,6 +5,7 @@ import type { ActivityBulkAction, ActivityBulkItem, ActivityBulkResult, Activity
 import { RecentActivitySources, pendingCandidateCount, recognitionLabel } from './RecentActivitySources'
 import { WindowScreenshotImport } from './WindowScreenshotImport'
 import { ScreenshotTodoEntry } from './ScreenshotTodoEntry'
+import { unavailableTargetMessage } from './OneTimeConfirm'
 import { ChatScopeEditor } from './ChatScopeEditor'
 
 /** Aliases help users find a process; only app_id grants the existing capture scope. */
@@ -252,6 +253,9 @@ function ActivityPanel({ controller, connected }: { controller: ActivityControll
   const [editing, setEditing] = useState(false), [deleteConfirm, setDeleteConfirm] = useState(false)
   const [sourceId, setSourceId] = useState<string | null>(null)
   const [visibleSources, setVisibleSources] = useState(30)
+  // One confirmed retry for a saved manual screenshot, bound to the receiver the user saw.
+  const [retryFor, setRetryFor] = useState<string | null>(null), [seenReceiver, setSeenReceiver] = useState('')
+  const [retryNotice, setRetryNotice] = useState('')
   const sourceDetail = useRef<HTMLElement | null>(null)
   useEffect(() => { sourceDetail.current?.scrollIntoView?.({ block: 'nearest' }) }, [sourceId])
   const [loadedSource, setLoadedSource] = useState<ActivityReply['source']>(), [manual, setManual] = useState(false)
@@ -260,7 +264,34 @@ function ActivityPanel({ controller, connected }: { controller: ActivityControll
   const bindable = (config.chat_scopes || []).filter(scope => scope.profiles.length && config.allowed_apps.includes(scope.app_id))
   const imageMode = (config.extraction_mode || 'ocr') !== 'ocr'
   const extractionAllowed = imageMode ? config.image_ai_enabled : config.ocr_ai_enabled
+  const receiver = runtime.model_receiver_id, targetUnavailable = runtime.model_unavailable
   const source = snapshot!.sources.find(item => item.id === sourceId)
+  useEffect(() => {
+    if (!retryFor) return
+    if (receiver !== seenReceiver) {
+      setRetryFor(null)
+      setRetryNotice(receiver ? '处理目标已变化，本次未发送。请核对后重新确认。' : '处理目标已不可用，本次未发送。')
+    }
+  }, [retryFor, receiver, seenReceiver])
+  useEffect(() => {
+    if (!retryFor || !targetUnavailable) return
+    setRetryFor(null)
+    setRetryNotice('处理目标已不可用，本次未发送。')
+  }, [retryFor, targetUnavailable])
+  function startManualRetry(id: string) {
+    setRetryNotice('')
+    if (targetUnavailable) { setRetryNotice(unavailableTargetMessage(targetUnavailable)); return }
+    if (!receiver) { setRetryNotice('当前 Companion 未提供处理目标指纹，无法在来源列表内确认。请更新 Companion，或前往应用与隐私设置授权待办识别。'); return }
+    setSeenReceiver(receiver); setRetryFor(id)
+  }
+  function cancelManualRetry() {
+    setRetryFor(null); setRetryNotice('已取消，本次未发送。')
+  }
+  async function confirmManualRetry(id: string) {
+    setRetryFor(null); setRetryNotice('')
+    const saved = await mutate('activity.analyze', { source_id: id, queue_only: true, expected_model_target: seenReceiver, once: true }, '已重新提交识别。')
+    if (!saved) setRetryNotice('本次重试未确认提交，请核对处理目标后重试。')
+  }
   const status = !controller.snapshotCurrent ? '采集状态待确认' : !runtime.supported ? '当前环境仅支持主动导入截图' : runtime.scanning ? '正在检查窗口' : config.enabled && !runtime.running ? '采集后台未运行' : config.enabled ? '采集已开启' : '采集已暂停'
   return <>
     <div className="cm-personal-config"><div className="cm-personal-section-title"><h2>{status}</h2><button type="button" className="cm-p-button" disabled={!connected || busy || !runtime.supported || !config.enabled && !config.allowed_apps.length} onClick={() => void mutate('activity.configure', { expected_revision: snapshot!.revision, patch: { enabled: !config.enabled } }, config.enabled ? '已暂停后续采集。' : '采集已开启，请核对当前采集范围。')}>{config.enabled ? '暂停采集' : '开启采集'}</button></div>
@@ -290,11 +321,13 @@ function ActivityPanel({ controller, connected }: { controller: ActivityControll
         {runtime.fixed_window_supported && bindable.map(scope => <button key={scope.app_id} className="cm-p-button" disabled={!connected || busy || bindings.length >= 8}
           onClick={() => void mutate('activity.bind_window', { app_id: scope.app_id }, '已固定所选窗口。')}>选择并固定窗口 · {scope.profiles[0].allowed_titles[0]}</button>)}
       </section>}
-      {editing && <ActivityConfigEditor modelTargetIds={runtime.model_target_ids} modelTargets={runtime.model_targets} platform={runtime.platform} autoSupported={runtime.supported} scopeSupported={runtime.chat_scope_supported ?? (runtime.platform === 'win32' && runtime.supported)} config={config} revision={snapshot!.revision} busy={busy || !connected} onSave={async (patch, expected_model_target, expectedRevision) => { if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('未取得最新设置版本，请重新保存。'); const saved = await mutate('activity.configure', { expected_revision: expectedRevision, patch, ...(expected_model_target ? { expected_model_target } : {}) }, '采集设置已保存。'); if (saved) setEditing(false) }} />}
+      {editing && <ActivityConfigEditor outputTokensDefault={runtime.image_output_tokens_default} modelTargetIds={runtime.model_target_ids} modelTargets={runtime.model_targets} platform={runtime.platform} autoSupported={runtime.supported} scopeSupported={runtime.chat_scope_supported ?? (runtime.platform === 'win32' && runtime.supported)} config={config} revision={snapshot!.revision} busy={busy || !connected} onSave={async (patch, expected_model_target, expectedRevision) => { if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('未取得最新设置版本，请重新保存。'); const saved = await mutate('activity.configure', { expected_revision: expectedRevision, patch, ...(expected_model_target ? { expected_model_target } : {}) }, '采集设置已保存。'); if (saved) setEditing(false) }} />}
       <section className="cm-personal-config-section"><h2>保留与清理</h2><p className="cm-personal-fieldnote" style={{ margin: '12px 0' }}>来源最多保留 {config.retention_days} 天，容量上限 {config.max_storage_mb} MiB；清理截图与 OCR 后，已确认事项保留，引用原文也会移除。</p><p className="cm-personal-fieldnote">OCR 文本、来源信息和事项共享独立的 16 MiB 元数据上限；达到后会拒绝超额操作（QUOTA_EXCEEDED）。可先清理来源，再重试编辑或提醒，已确认事项会保留。</p>{deleteConfirm ? <div className="cm-personal-actions"><span className="cm-personal-fieldnote">删除全部截图、OCR 和未确认候选？此操作不可撤销。</span><button className="cm-p-button cm-p-danger" type="button" disabled={busy || !connected} onClick={async () => { if (await mutate('activity.delete', {}, '来源与未确认候选已清理；已确认事项保留。')) setDeleteConfirm(false) }}>确认清理来源</button><button className="cm-p-button" type="button" onClick={() => setDeleteConfirm(false)}>取消</button></div> : <button className="cm-p-button cm-p-danger" type="button" disabled={!connected || busy} onClick={() => setDeleteConfirm(true)}>清理全部来源</button>}</section>
     </div>
     <ImportScreenshot windowPicker={runtime.platform === 'win32' || runtime.platform === 'linux'} busy={busy || !connected} imageMode={imageMode} authorized={!!extractionAllowed} onImport={image_base64 => mutate('activity.import', { image_base64 }, imageMode ? extractionAllowed ? '截图抽取完成，请到待整理中核对候选。' : '截图已保存在本机。核对处理目标并授权后可抽取待办。' : '截图已在本机 OCR；未发送模型。请核对来源后整理待办，或单独点击抽取。')} />
     <RecentActivitySources localRetryOnly={!extractionAllowed} sources={snapshot!.sources} candidates={snapshot!.candidates} visibleCount={visibleSources} onMore={() => setVisibleSources(count => count + 30)}
+      manualRetry={extractionAllowed ? undefined : { confirming: retryFor, receiver: runtime.model_target, busy, notice: retryNotice,
+        onStart: startManualRetry, onConfirm: id => { void confirmManualRetry(id) }, onCancel: cancelManualRetry }}
       onAnalyze={connected && !busy && (extractionAllowed || !imageMode) ? id => { void mutate('activity.analyze', { source_id: id, queue_only: true }, '已提交识别，可在来源列表查看进度。') } : undefined} onSelect={id => { if (id === sourceId) { sourceDetail.current?.scrollIntoView?.({ block: 'nearest' }); return }; setSourceId(id); setLoadedSource(undefined); setManual(false) }} />
     {source && <section className="cm-personal-detail" ref={sourceDetail} key={source.id} style={{ maxWidth: 900, marginTop: 20 }}><div className="cm-personal-detail-top"><h2>采集来源</h2><span>{recognitionLabel(source.recognition, pendingCandidateCount(snapshot!.candidates, source.id))}</span><button className="cm-p-link" type="button" onClick={() => setSourceId(null)}>关闭来源</button></div><SourceEvidence appName={source.app_name} connected={connected} onSource={setLoadedSource} autoLoad resultVersion={source.recognition && ('completed_at' in source.recognition ? source.recognition.completed_at : source.recognition.status === 'saved' ? source.recognition.reason : undefined)} evidence={{ source_id: source.id, app_id: source.app_id, group: '', sender: '', message_time: '', quote: '' }} />
       <div className="cm-personal-actions" style={{ marginTop: 16 }}><button type="button" className="cm-p-button" disabled={busy || !connected || !loadedSource} onClick={() => setManual(value => !value)}>{manual ? '收起待办草稿' : '手动整理为待办'}</button><button type="button" className="cm-p-button" disabled={busy || !connected || !extractionAllowed} onClick={() => void mutate('activity.analyze', { source_id: source.id, queue_only: true }, '已提交识别，可在来源列表查看进度。')}>抽取待办</button></div>
@@ -334,7 +367,7 @@ function ImportScreenshot({ busy, onImport, windowPicker, imageMode = false, aut
   </section>
 }
 
-function ActivityConfigEditor({ config, revision, busy, onSave, platform = 'darwin', autoSupported = true, scopeSupported = false, modelTargets, modelTargetIds }: { modelTargetIds?: Record<string, string>; modelTargets?: Record<string, string>; platform?: string; autoSupported?: boolean; scopeSupported?: boolean; config: ActivityConfig; revision: number; busy: boolean; onSave: (patch: Partial<ActivityConfig>, expectedModelTarget: string | undefined, expectedRevision: number) => Promise<void> }) {
+function ActivityConfigEditor({ config, revision, busy, onSave, platform = 'darwin', autoSupported = true, scopeSupported = false, modelTargets, modelTargetIds, outputTokensDefault }: { modelTargetIds?: Record<string, string>; modelTargets?: Record<string, string>; platform?: string; autoSupported?: boolean; scopeSupported?: boolean; outputTokensDefault?: number; config: ActivityConfig; revision: number; busy: boolean; onSave: (patch: Partial<ActivityConfig>, expectedModelTarget: string | undefined, expectedRevision: number) => Promise<void> }) {
   const baseline = useRef(JSON.stringify([config, modelTargetIds]))
   const saveRequest = useRef<AbortController | null>(null), live = useRef(true), saving = useRef(false)
   const busyNow = useRef(busy); busyNow.current = busy
@@ -410,7 +443,7 @@ function ActivityConfigEditor({ config, revision, busy, onSave, platform = 'darw
       <textarea value={extractionPrompt} onChange={e => setExtractionPrompt(e.target.value)} maxLength={2000} rows={3} disabled={busy || checking} placeholder="例如：我在群里的昵称是小林。只提取明确交给我的任务，优先关注需要在群里反馈结果的事项。" />
       <span className="cm-personal-fieldnote">最多 2000 字符。抽取时随请求交给所选模型，留空使用默认规则。</span>
     </label>
-    {(mode === 'vision' || mode === 'dedicated') && <label>图像输出上限（Token）<input type="number" min={1} max={128000} step={1} value={outputTokens || ''} placeholder="沿用模型设置" onChange={e => setOutputTokens(Number(e.target.value))} disabled={busy || checking} /></label>}
+    {(mode === 'vision' || mode === 'dedicated') && <label>图像输出上限（Token）<input type="number" min={1} max={128000} step={1} value={outputTokens || ''} placeholder={`留空时按截图待办默认 ${outputTokensDefault || 8000}`} onChange={e => setOutputTokens(Number(e.target.value))} disabled={busy || checking} /></label>}
     {mode === 'dedicated' && <><label>图像模型协议<select value={modelProtocol} onChange={e => { setModelProtocol(e.target.value as typeof modelProtocol); setImageAi(false); setTitleAi(false) }} disabled={busy || checking}><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic Messages</option></select></label><label>模型名称<input required value={modelName} onChange={e => { setModelName(e.target.value); setImageAi(false); setTitleAi(false) }} disabled={busy || checking} /></label><label className="cm-personal-wide">服务地址<input type="url" required value={modelUrl} onChange={e => { setModelUrl(e.target.value); setImageAi(false); setTitleAi(false) }} placeholder="https://模型服务地址/v1" disabled={busy || checking} /></label><label className="cm-personal-wide">专用 API Key<input type="password" autoComplete="new-password" value={modelKey} onChange={e => { setModelKey(e.target.value); setImageAi(false); setTitleAi(false) }} placeholder={config.dedicated_vision?.api_key_set ? '已配置，留空保持不变' : '本机服务可留空；云端请填写'} disabled={busy || checking} /></label></>}
     {mode !== 'ocr' && <><p className="cm-personal-fieldnote cm-personal-wide">{mode === 'qwen' ? `${displayedTargets.current.labels?.qwen || '本机 Qwen3-VL'}。截图、识别文字与待办抽取均在本机处理，使用已下载权重和 Python 环境；无需开启电脑点击定位。` : mode === 'dedicated' ? `截图将交给 ${modelUrl || '待配置端点'} 的 ${modelName || '待配置模型'} 处理。` : `截图处理目标：${displayedTargets.current.labels?.vision || '请先保存并核对图像识别配置'}。`}模型失败时保留来源供重试，不自动切换云端。</p><label className="cm-personal-check cm-personal-wide"><input type="checkbox" checked={imageAi} onChange={e => setImageAi(e.target.checked)} disabled={busy || checking} />允许所选图像模型读取聊天截图并提出待办候选。截图可能包含个人或企业信息；更换处理目标后需重新授权。</label></>}
     {scopeSupported && (mode === 'vision' || mode === 'dedicated') && <label className="cm-personal-check cm-personal-wide"><input type="checkbox" checked={titleAi} onChange={e => setTitleAi(e.target.checked)} disabled={busy || checking} />允许所选图像模型辅助核验聊天标题。本机 OCR 无法匹配时，仅发送框选的标题图片，其中可能出现其他群或联系人的名字。请只框标题文字。正文识别需另行授权。</label>}

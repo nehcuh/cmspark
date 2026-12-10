@@ -135,6 +135,13 @@ export interface ActivityRuntime {
   model_targets?: Record<string, string>
   model_target?: string
   model_target_id?: string
+  /** Current processing receiver, and its strict fingerprint for one-time confirmation. */
+  model_receiver?: string
+  model_receiver_id?: string
+  /** Why the current target cannot receive anything; never a receiver label. */
+  model_unavailable?: string
+  /** Purpose default for the activity image output cap when no explicit value is set. */
+  image_output_tokens_default?: number
   coverage: string
 }
 export type ActivityWireState = Omit<ActivityState, 'sources'> & { sources: Array<Omit<ActivitySource, 'ocr_text'>>; runtime: ActivityRuntime }

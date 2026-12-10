@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { tokens } from '../../ui/tokens'
 import { recognitionLabel } from './RecentActivitySources'
 import { selectWindowFrame } from './WindowScreenshotImport'
+import { oneTimeConfirm, unavailableTargetMessage } from './OneTimeConfirm'
 import type { ActivityController } from './useActivity'
 import { requestMini } from '../../../utils/mini-request'
 
@@ -21,6 +22,8 @@ export function ScreenshotTodoEntry({ controller, connected, active, review, con
   const [expanded, setExpanded] = useState(() => typeof location !== 'undefined' && new URLSearchParams(location.search).get('capture') === 'todo')
   const [preview, setPreview] = useState(''), [sourceId, setSourceId] = useState('')
   const [error, setError] = useState(''), [selecting, setSelecting] = useState(false)
+  const [confirming, setConfirming] = useState<'' | 'import' | 'retry'>('')
+  const [seenReceiver, setSeenReceiver] = useState(''), [notice, setNotice] = useState('')
   const [floating, setFloating] = useState<Window | null>(null)
   const popup = useRef<Window | null>(null), capture = useRef<AbortController | null>(null), alive = useRef(false)
   const panel = useRef<HTMLElement>(null)
@@ -46,7 +49,7 @@ export function ScreenshotTodoEntry({ controller, connected, active, review, con
         if (!alive.current || claimed.current !== ticket) return
         if (!result.ok || !result.image_base64) throw new Error(result.error || '未取得截图')
         setPreview('data:image/png;base64,' + result.image_base64)
-        setSourceId('')
+        setSourceId(''); resetConfirmation()
       }).catch(error => { if (alive.current && claimed.current === ticket) setError(error.message) })
     }
     reopen()
@@ -58,8 +61,45 @@ export function ScreenshotTodoEntry({ controller, connected, active, review, con
   const candidates = snapshot?.candidates.filter(item => item.status === 'pending' && item.evidence?.source_id === sourceId) || []
   const imageMode = (snapshot?.config.extraction_mode ?? 'ocr') !== 'ocr'
   const authorized = imageMode ? snapshot?.config.image_ai_enabled : snapshot?.config.ocr_ai_enabled
+  const receiver = snapshot?.runtime.model_receiver_id
   const target = snapshot?.runtime.model_target_id
+  const targetUnavailable = snapshot?.runtime.model_unavailable
   const unavailable = !connected || !controller.snapshotCurrent || busy || selecting
+  // A confirmation is only valid for the receiver the user saw. Clearing the
+  // pending state here keeps a changed target from being sent by an old click.
+  useEffect(() => {
+    if (!confirming) return
+    if (receiver !== seenReceiver) {
+      setConfirming('')
+      setNotice(receiver ? '处理目标已变化，本次未发送。请核对后重新确认。' : '处理目标已不可用，本次未发送。')
+    }
+  }, [confirming, receiver, seenReceiver])
+  useEffect(() => {
+    if (!confirming || !targetUnavailable) return
+    setConfirming('')
+    setNotice('处理目标已不可用，本次未发送。')
+  }, [confirming, targetUnavailable])
+  useEffect(() => { if (authorized && confirming === 'import') setConfirming('') }, [authorized, confirming])
+  function startConfirm(action: 'import' | 'retry') {
+    setError(''); setNotice('')
+    if (targetUnavailable) {
+      setConfirming('')
+      setError(unavailableTargetMessage(targetUnavailable))
+      return
+    }
+    if (!receiver) {
+      setConfirming('')
+      setError('当前 Companion 未提供处理目标指纹，无法在入口内确认。请更新 Companion，或前往活动记录授权待办识别。')
+      return
+    }
+    setSeenReceiver(receiver); setConfirming(action)
+  }
+  function cancelConfirm() {
+    setConfirming(''); setNotice('已取消，截图未发送。')
+  }
+  function resetConfirmation() {
+    setConfirming(''); setSeenReceiver(''); setNotice('')
+  }
   function showPanel() {
     navigateToTodos(); setExpanded(true)
     requestAnimationFrame(() => { panel.current?.scrollIntoView?.({ block: 'nearest' }); panel.current?.focus() })
@@ -70,7 +110,7 @@ export function ScreenshotTodoEntry({ controller, connected, active, review, con
     capture.current = owner; setSelecting(true); setError('')
     try {
       const data = await read(owner.signal)
-      if (!owner.signal.aborted) { setPreview(data); setSourceId('') }
+      if (!owner.signal.aborted) { setPreview(data); setSourceId(''); resetConfirmation() }
     } catch (e) {
       if (!owner.signal.aborted) setError((e as Error).name === 'NotAllowedError' ? '选窗已取消。也可以使用系统截图后粘贴。' : (e as Error).message)
     } finally {
@@ -126,21 +166,42 @@ export function ScreenshotTodoEntry({ controller, connected, active, review, con
         <label className="cm-personal-fieldnote">导入 PNG <input type="file" accept="image/png" disabled={unavailable} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) readFile(file) }} /></label>
       </div>
       {error && <p role="alert">{error}</p>}
+      {notice && <p role="status" className="cm-personal-fieldnote">{notice}</p>}
       {preview && <div><img className="cm-personal-source-image" src={preview} alt="待识别的截图" />
-        <p className="cm-personal-fieldnote">{snapshot?.runtime.model_target}。{imageMode ? '确认后发送这张截图。' : '确认后在本机识别文字，再发送文字抽取待办。'}</p>
-        <button type="button" className="cm-p-button cm-p-primary" disabled={unavailable || !authorized || !target} onClick={async () => {
+        <p className="cm-personal-fieldnote">{targetUnavailable ? unavailableTargetMessage(targetUnavailable) :
+          <>{snapshot?.runtime.model_target}。{imageMode ? '确认后发送这张截图。' : '确认后在本机识别文字，再发送文字抽取待办。'}</>}</p>
+        {confirming === 'import' ? oneTimeConfirm({ receiver: snapshot?.runtime.model_target, note: '仅本次发送，不会授权后续上传。', confirmLabel: '确认并识别待办',
+          busy, disabled: unavailable, primary: true, onCancel: cancelConfirm, onConfirm: async () => {
+            setError('')
+            const saved = await mutate('activity.import', { image_base64: preview.slice(preview.indexOf(',') + 1), expected_model_target: seenReceiver, once: true }, '截图已提交。', reply => {
+              if (reply.source_id) { setSourceId(reply.source_id); setPreview(''); resetConfirmation() }
+              else setError('当前 Companion 未返回截图编号，请在活动记录核对并更新 Companion。')
+            })
+            if (!saved) setError('截图尚未确认提交，请核对处理目标后重试。')
+          } }) : <button type="button" className="cm-p-button cm-p-primary" disabled={unavailable || (authorized ? !target : false)} onClick={async () => {
+          if (!authorized) { startConfirm('import'); return }
           setError('')
           const saved = await mutate('activity.import', { image_base64: preview.slice(preview.indexOf(',') + 1), expected_model_target: target }, '截图已提交。', reply => {
-            if (reply.source_id) { setSourceId(reply.source_id); setPreview('') }
+            if (reply.source_id) { setSourceId(reply.source_id); setPreview(''); resetConfirmation() }
             else setError('当前 Companion 未返回截图编号，请在活动记录核对并更新 Companion。')
           })
           if (!saved) setError('截图尚未确认提交，请核对工作台提示后重试。')
-        }}>识别待办</button>
-        <button type="button" className="cm-p-link" disabled={busy} onClick={() => setPreview('')}>丢弃截图</button>
+        }}>识别待办</button>}
+        <button type="button" className="cm-p-link" disabled={busy} onClick={() => { setPreview(''); resetConfirmation() }}>丢弃截图</button>
       </div>}
       {!authorized && <button type="button" className="cm-p-link" onClick={configure}>前往活动记录授权待办识别</button>}
       {source && <div><p role="status">{recognitionLabel(source.recognition, candidates.length)}</p>
-        {(source.recognition?.status === 'failed' || source.recognition?.status === 'saved') && <button type="button" className="cm-p-button" disabled={unavailable || !authorized} onClick={() => void mutate('activity.analyze', { source_id: source.id, queue_only: true }, '已重新提交识别。')}>重试识别</button>}
+        {(source.recognition?.status === 'failed' || source.recognition?.status === 'saved') && (confirming === 'retry' ? oneTimeConfirm({
+          receiver: snapshot?.runtime.model_target, note: '仅本次重试，不会授权后续上传。', confirmLabel: '确认并重试',
+          busy, disabled: unavailable, onCancel: cancelConfirm, onConfirm: async () => {
+            const id = source.id
+            setConfirming(''); setError('')
+            const saved = await mutate('activity.analyze', { source_id: id, queue_only: true, expected_model_target: seenReceiver, once: true }, '已重新提交识别。')
+            if (!saved) setError('本次重试未确认提交，请核对处理目标后重试。')
+          } }) : <button type="button" className="cm-p-button" disabled={unavailable || !(authorized || (source.origin === 'manual_import' && !!receiver))} onClick={() => {
+          if (!authorized) { startConfirm('retry'); return }
+          void mutate('activity.analyze', { source_id: source.id, queue_only: true }, '已重新提交识别。')
+        }}>重试识别</button>)}
         {source.recognition?.status === 'complete' && candidates.map(candidate => <button className="cm-personal-row" type="button" key={candidate.id} onClick={() => review(candidate.id)}>{candidate.title} · 核对草稿</button>)}
         {manual(source.id)}
       </div>}

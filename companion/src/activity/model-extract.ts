@@ -4,7 +4,7 @@ import { QwenVlSession } from '../computer/qwen-vl-session'
 import { ModelRuntimeError } from '../computer/qwen-vl-runtime'
 import { withPendingImage } from './image'
 import { ACTION_EVIDENCE_RULES, activityExtractionPrompt, parseExtractedCandidates, type ExtractedCandidate } from './adapters'
-import { activityVisionConfig, hasActivityImageConsent } from './model-config'
+import { activityVisionConfig, hasActivityImageConsent, ACTIVITY_IMAGE_OUTPUT_TOKENS_DEFAULT } from './model-config'
 import { ActivityError, type ActivityConfig, type ActivitySource } from './types'
 
 export interface ActivityImageExtraction { transcript: string; entries: ExtractedCandidate[] }
@@ -22,9 +22,12 @@ export function parseActivityImage(raw: string, source: ActivitySource, onTransc
   return { transcript, entries }
 }
 
-export async function extractActivityImage(source: ActivitySource, image: Buffer, config: ActivityConfig, root: string, signal: AbortSignal, onTranscript?: (text: string) => void): Promise<ActivityImageExtraction> {
+export async function extractActivityImage(source: ActivitySource, image: Buffer, config: ActivityConfig, root: string, signal: AbortSignal, onTranscript?: (text: string) => void, permit?: () => boolean): Promise<ActivityImageExtraction> {
   const app = getConfig()
-  if (!hasActivityImageConsent(config, app)) throw new ActivityError('IMAGE_CONSENT_REQUIRED', '请核对处理目标并允许图像模型读取截图')
+  // `permit` is the service's request-scoped manual confirmation. It is checked
+  // on every boundary and never persisted; the durable switch path still applies.
+  const allowed = () => hasActivityImageConsent(config, app) || permit?.() === true
+  if (!allowed()) throw new ActivityError('IMAGE_CONSENT_REQUIRED', '请核对处理目标并允许图像模型读取截图')
   signal.throwIfAborted()
   const prompt = activityExtractionPrompt(ACTIVITY_IMAGE_PROMPT, config.extraction_prompt)
   let raw: string
@@ -50,7 +53,7 @@ export async function extractActivityImage(source: ActivitySource, image: Buffer
       throw new ActivityError('QWEN_FAILED', '本机 Qwen3-VL 推理失败，可打开已保存的截图并重试')
     } finally { signal.removeEventListener('abort', cancel); await session.dispose() }
   } else {
-    const model = activityVisionConfig(config, app)
+    const model = activityVisionConfig(config, app, ACTIVITY_IMAGE_OUTPUT_TOKENS_DEFAULT)
     if (!model.base_url || !model.model_name) throw new ActivityError('MODEL_UNAVAILABLE', '请先配置所选图像模型')
     const input = { base64: image.toString('base64'), width: 0, height: 0, title: '', url: '' }
     try {
@@ -59,12 +62,12 @@ export async function extractActivityImage(source: ActivitySource, image: Buffer
         /^(?:google\/)?gemma-4-/i.test(model.model_name)
       if (localGemma) model.max_tokens = Math.max(model.max_tokens, 2048)
       raw = (await analyzeImage(input, model, prompt, signal, { requireComplete: true, disableReasoning: localGemma,
-        consent: { main: app.llm, current: () => hasActivityImageConsent(config) } })).description
+        consent: { main: app.llm, current: allowed } })).description
     } catch (error) {
       signal.throwIfAborted()
       if (error instanceof VisionOutputError) {
         if (error.code === 'timeout') throw new ActivityError('VISION_TIMEOUT', '图像识别超过当前模型的超时设置，截图已保存。请核对超时时间或缩小范围后重试')
-        if (error.code === 'truncated') throw new ActivityError('VISION_OUTPUT_LIMIT', '图像模型已用完输出 Token，截图已保存。请在活动记录的「设置应用与隐私」提高图像输出上限后重试')
+        if (error.code === 'truncated') throw new ActivityError('VISION_OUTPUT_LIMIT', '图像模型已用完输出 Token，截图已保存。请在活动记录的「设置应用与隐私」提高图像输出上限（留空时为 8000）后重试')
         if (error.code === 'reasoning_only') throw new ActivityError('VISION_REASONING_ONLY', '图像模型只返回了推理过程，截图已保存。请调整图像输出上限或模型的思考设置后重试')
         throw new ActivityError('VISION_EMPTY_OUTPUT', '图像模型未返回可用正文，截图已保存。请核对模型服务的响应后重试')
       }

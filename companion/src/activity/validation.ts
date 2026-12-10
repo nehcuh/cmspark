@@ -72,12 +72,16 @@ export function validateActivityMessage(message: unknown): boolean {
     const extras: Record<string, string[]> = {
       'activity.state': [], 'activity.apps': [], 'activity.configure': ['expected_revision', 'expected_model_target', 'patch'], 'activity.scan': [],
       'activity.bind_window': ['app_id', 'binding_id'], 'activity.unbind_window': ['binding_id'], 'activity.pause_window': ['binding_id', 'paused'], 'activity.preview': ['app_id'], 'activity.preview_ocr': ['image_base64', 'rect', 'ocr_language'],
-      'activity.import': ['image_base64', 'expected_model_target'], 'activity.analyze': ['source_id', 'queue_only'], 'activity.source': ['source_id'], 'activity.delete': ['source_id'],
+      'activity.import': ['image_base64', 'expected_model_target', 'once'], 'activity.analyze': ['source_id', 'queue_only', 'once', 'expected_model_target'], 'activity.source': ['source_id'], 'activity.delete': ['source_id'],
       'todo.create': ['source_id', 'expected_revision', 'task'], 'todo.confirm': ['candidate_id', 'expected_revision', 'task'], 'todo.update': ['todo_id', 'expected_revision', 'patch'], 'todo.dismiss': ['candidate_id', 'expected_revision'],
     }
     if (!Object.hasOwn(extras, message.type)) return false
     checkObject(message, [...base, ...extras[message.type]])
     if (message.expected_model_target !== undefined && (typeof message.expected_model_target !== 'string' || !/^(?:ocr|[a-f0-9]{64})$/.test(message.expected_model_target))) return false
+    // A one-time confirmation binds exactly one request to one strict receiver.
+    // Mode names such as "ocr" are deliberately not enough.
+    if (message.once !== undefined && message.once !== true) return false
+    if (message.once === true && (typeof message.expected_model_target !== 'string' || !/^[a-f0-9]{64}$/.test(message.expected_model_target))) return false
     if (message.id !== undefined) text(message.id, 128, true)
     if ('expected_revision' in message && (!Number.isSafeInteger(message.expected_revision) || Number(message.expected_revision) < 0)) return false
     if (['activity.configure', 'todo.create', 'todo.confirm', 'todo.update', 'todo.dismiss'].includes(message.type) && !('expected_revision' in message)) return false
