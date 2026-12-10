@@ -237,6 +237,8 @@ const snapshotProcesses = async label => {
 try {
   // -------------------------------------------------- isolated configuration before first launch
   stage('ISOLATED_CONFIG')
+  // Disable the default first-run outbound MCP profile before the product ever starts.
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ mcp: { enabled: false, servers: {} } }, null, 2))
   fs.mkdirSync(path.join(data, 'personal-activity'), { recursive: true })
   fs.writeFileSync(path.join(data, 'personal-activity', 'state.json'), JSON.stringify({
     version: 1, revision: 0,
@@ -312,13 +314,14 @@ try {
   cdp = await Cdp.connect('ws://127.0.0.1:' + port + wsPath)
   const targets = async () => (await cdp.call('Target.getTargets')).targetInfos
   const worker = await waitFor(async () => (await targets()).find(t => t.type === 'service_worker' && new URL(t.url).pathname === '/' + manifest.background.service_worker), 20000, 'extension service worker')
-  const workerSession = await cdp.attach(worker.targetId)
-  const extensionId = await cdp.evaluate(workerSession, 'chrome.runtime.id')
+  const extensionId = new URL(worker.url).host
+  if (!/^[a-p]{32}$/.test(extensionId)) throw new Error('EXTENSION_ID ' + extensionId)
   record.extension_id = extensionId
   stage('PAIR')
   const pairing = await cdp.call('Target.createTarget', { url: `chrome-extension://${extensionId}/${manifest.side_panel.default_path}` })
   const pairingSession = await cdp.attach(pairing.targetId)
-  await waitFor(() => cdp.evaluate(pairingSession, `document.readyState === 'complete'`), 15000, 'pairing page')
+  await cdp.call('Runtime.enable', {}, pairingSession)
+  await waitFor(() => cdp.evaluate(pairingSession, `document.readyState === 'complete' && typeof chrome !== 'undefined' && !!chrome.runtime?.id`), 15000, 'pairing page')
   const secret = fs.readFileSync(path.join(data, 'ws_secret'), 'utf8').trim()
   const paired = await cdp.evaluate(pairingSession, `chrome.runtime.sendMessage({type:'ws.setSecret',secret:${JSON.stringify(secret)}})`)
   check('extension_paired', paired?.ok === true, paired)
@@ -530,6 +533,8 @@ try {
     }
     if (quickSession) await shot(quickSession, 'failure-quick')
     if (captureSession) await shot(captureSession, 'failure-capture')
+    const vbsLog = path.join(process.env.USERPROFILE || '', '.cmspark-agent', 'logs', 'vbs-launcher.log')
+    if (fs.existsSync(vbsLog)) fs.copyFileSync(vbsLog, path.join(OUT, 'vbs-launcher.log'))
     const logs = path.join(data, 'logs')
     if (fs.existsSync(logs)) for (const name of fs.readdirSync(logs)) {
       const file = path.join(logs, name)
