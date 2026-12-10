@@ -175,15 +175,23 @@ class CDP {
 async function targets() {
   const port = fs.readFileSync(path.join(root, 'profile', 'DevToolsActivePort'), 'utf8').trim().split('\n')[0]
   const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) })
-  return response.json()
+  const sockets = new Map((await response.json()).map(row => [row.id, row.webSocketDebuggerUrl]))
+  const infos = browserCdp ? (await browserCdp.call('Target.getTargets')).targetInfos : []
+  return infos.map(row => ({ ...row, id: row.targetId, webSocketDebuggerUrl: sockets.get(row.targetId) }))
 }
 async function targetWhere(description, predicate, timeout = 15000) {
-  return poll(description, async () => {
-    const rows = (await targets()).filter(row => row.webSocketDebuggerUrl)
-    const matches = rows.filter(predicate)
-    if (matches.length > 1) throw new Error(`${description}: ambiguous targets=${matches.length}`)
-    return matches[0]
-  }, timeout)
+  try {
+    return await poll(description, async () => {
+      const rows = (await targets()).filter(row => row.webSocketDebuggerUrl)
+      const matches = rows.filter(predicate)
+      if (matches.length > 1) throw new Error(`${description}: ambiguous targets=${matches.length}`)
+      return matches[0]
+    }, timeout)
+  } catch (error) {
+    const census = (await targets()).map(row => ({ id: row.id, type: row.type, url: row.url, hasSocket: !!row.webSocketDebuggerUrl }))
+    log('target-census', { description, targets: census })
+    throw error
+  }
 }
 async function connectTarget(target) { return new CDP(target.webSocketDebuggerUrl).connect() }
 async function closePage(cdp, target) {
@@ -220,11 +228,19 @@ async function startChrome() {
   browserCdp = await new CDP(browserWs).connect()
   const workerTarget = await targetWhere('packaged extension worker missing', row => row.type === 'service_worker' && row.url.startsWith('chrome-extension://') && row.url.endsWith('/' + manifest.background.service_worker), 20000)
   workerCdp = await connectTarget(workerTarget)
+  await workerCdp.call('Runtime.enable')
+  await poll('packaged extension worker context was not ready', () => workerCdp.evaluate('chrome.runtime.id'))
+  const extensionOrigin = new URL(workerTarget.url).origin
+  const pairingUrl = `${extensionOrigin}/${manifest.side_panel.default_path}`
+  await workerCdp.evaluate(`chrome.tabs.create({url:${JSON.stringify(pairingUrl)},active:true}).then(tab=>tab.id)`)
+  const pairingTarget = await targetWhere('owned pairing page missing', row => row.type === 'page' && row.url === pairingUrl)
+  const pairingPage = await connectTarget(pairingTarget)
   secret = (await fsp.readFile(secretFile, 'utf8')).trim()
   assert.match(secret, /^[a-f0-9]{64}$/)
-  const paired = await workerCdp.evaluate(`chrome.runtime.sendMessage({type:'ws.setSecret',secret:${JSON.stringify(secret)}})`)
+  const paired = await pairingPage.evaluate(`chrome.runtime.sendMessage({type:'ws.setSecret',secret:${JSON.stringify(secret)}})`)
   assert.equal(paired?.ok, true)
   await poll('packaged extension did not authenticate', async () => (await workerCdp.evaluate('chrome.action.getBadgeText({})')) === 'ON', 15000)
+  await closePage(pairingPage, pairingTarget)
   log('packaged-extension-authenticated', { manifestVersion: manifest.version, name: manifest.name })
 }
 class Driver {
