@@ -12,42 +12,34 @@ permissions:
 jobs:
   mini-windows:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            companion/package-lock.json
-            chrome-extension/package-lock.json
-      - name: Install companion dependencies
+      - name: Verify and install the public v1.17.1 x64 installer
+        shell: pwsh
+        run: scripts/accept990/install-public.ps1 -OutDir "$env:RUNNER_TEMP\accept990-out"
+      - name: Installed-product Mini translation acceptance (#990)
+        shell: pwsh
         env:
-          ONNXRUNTIME_NODE_INSTALL: skip
+          ACCEPT990_OUT: ${{ runner.temp }}/accept990-out
+          ACCEPT990_REPO: ${{ github.workspace }}
+        run: node scripts/accept990/installed-mini.mjs
+      - name: Stop installed agent and fixture processes
+        if: always()
+        continue-on-error: true
+        shell: pwsh
         run: |
-          cd companion
-          npm ci
-      - name: Install extension dependencies
-        env:
-          ONNXRUNTIME_NODE_INSTALL: skip
-        run: |
-          cd chrome-extension
-          npm ci
-      - name: Build companion and stage Windows scripts
-        run: |
-          cd companion
-          npm run build
-          npm run stage:win-scripts
-      - name: Build extension
-        run: |
-          cd chrome-extension
-          npm run build
-      - name: Compile acceptance tests
-        run: |
-          cd companion
-          npx tsc -p tsconfig.test.json
-      - name: Mini translation focus and interactive region capture
-        env:
-          CMSPARK_MINI_NATIVE_TRANSLATION: '1'
-        run: node companion/scripts/run-tests.mjs .test-dist/tests/mini-translation-windows-990.test.js
+          $env:CMSPARK_INSTALL_STOP_ROOT = Join-Path $env:LOCALAPPDATA 'CMspark'
+          if (Test-Path companion/stop-installed-agent.ps1) { & companion/stop-installed-agent.ps1 }
+          Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'accept990|mini-orb\.ps1|mini-region\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+      - name: Upload acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accept990-installed-mini
+          path: ${{ runner.temp }}/accept990-out
+          if-no-files-found: warn
+          retention-days: 14
