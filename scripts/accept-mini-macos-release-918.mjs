@@ -289,9 +289,26 @@ async function startChrome() {
   assert.match(secret, /^[a-f0-9]{64}$/)
   const paired = await pairingPage.evaluate(`chrome.runtime.sendMessage({type:'ws.setSecret',secret:${JSON.stringify(secret)}})`)
   assert.equal(paired?.ok, true)
-  await poll('packaged extension did not authenticate', async () => (await workerCdp.evaluate('chrome.action.getBadgeText({})')) === 'ON', 15000)
+  try {
+    await poll('packaged extension did not authenticate', async () => {
+      const state = await pairingPage.evaluate("chrome.runtime.sendMessage({type:'getStatus'})")
+      return state?.connectionState === 'connected'
+    }, 15000)
+  } catch (error) {
+    const state = await pairingPage.evaluate(`Promise.all([
+      chrome.runtime.sendMessage({type:'getStatus'}),
+      chrome.runtime.sendMessage({type:'ws.getPairingStatus'}),
+      chrome.action.getBadgeText({})
+    ]).then(([status,pairing,badge])=>({status,pairing,badge}))`)
+    log('packaged-extension-auth-state', state)
+    throw error
+  }
+  const authenticated = {
+    state: await pairingPage.evaluate("chrome.runtime.sendMessage({type:'getStatus'})"),
+    badge: await workerCdp.evaluate('chrome.action.getBadgeText({})'),
+  }
+  log('packaged-extension-authenticated', { ...authenticated, manifestVersion: manifest.version, name: manifest.name })
   await closePage(pairingPage, pairingTarget)
-  log('packaged-extension-authenticated', { manifestVersion: manifest.version, name: manifest.name })
 }
 class Driver {
   constructor(child) {
@@ -358,6 +375,23 @@ async function redactFile(source, destination) {
     await fsp.writeFile(destination, text, { mode: 0o600 })
   } catch {}
 }
+async function redactDaemonEvidence(destination) {
+  try {
+    const rows = []
+    for (const name of await fsp.readdir(path.join(data, 'logs'))) {
+      if (!name.endsWith('.log') && !name.endsWith('.jsonl')) continue
+      const text = await fsp.readFile(path.join(data, 'logs', name), 'utf8')
+      for (const line of text.split('\n')) {
+        if (!/auth|websocket|ws[-_ ]|23401|error/i.test(line)) continue
+        rows.push(`${name}: ${line}`)
+      }
+    }
+    let text = rows.join('\n') + '\n'
+    if (secret) text = text.split(secret).join('[redacted-owned-secret]')
+    text = text.replace(/\b[a-f0-9]{64}\b/gi, '[redacted-64hex]')
+    await fsp.writeFile(destination, text, { mode: 0o600 })
+  } catch {}
+}
 async function finishReceipt(error) {
   receipt.finishedAt = new Date().toISOString()
   if (error) receipt.error = error.message
@@ -367,6 +401,7 @@ async function finishReceipt(error) {
   await redactFile(path.join(root, 'app-1.log'), path.join(evidence, 'app-1.log'))
   await redactFile(path.join(root, 'app-2.log'), path.join(evidence, 'app-2.log'))
   await redactFile(path.join(root, 'chrome.log'), path.join(evidence, 'chrome.log'))
+  await redactDaemonEvidence(path.join(evidence, 'daemon-auth.log'))
 }
 
 try {
