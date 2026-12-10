@@ -1,8 +1,18 @@
 # 版本与交付状态
 
-源码开发版本 **1.17.0（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.17.1（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.17.0 发布准备
+## 1.17.1 发布准备
+
+macOS Mini 会议录制在「结束录制」后系统尚未确认停止时，会保留录制与隐藏影片，显示停止错误并保留重试；重试对原录制 ID 请求，正常结束、紧急停止和断连共用同一次有界重试。关窗会先保存参考笔记与已受理的参考文件，未读取过材料的恢复页不再把空表单写回，已结束的会议也不会因本页卸载信标退回录制中。验收使用隔离的受控服务端、虚构笔记与文件名，以及真实 WKWebView 与真实解析/存储处理器；托管 CI 不运行该 Swift 驱动，只以源码断言保留信号。未启动真实 ScreenCaptureKit 采集，服务端 `meeting.end` 仍不幂等，重复结束仍是独立工作项。[停止与关窗修复](https://github.com/nehcuh/cmspark/pull/1076) · [变更记录](../CHANGELOG.md)
+
+macOS 快速对话再次长按复用已打开窗口和当前草稿、流式内容与排队消息；首次加载失败或同一端口服务重启后，普通长按可恢复页面与登录会话；已关闭窗口不会被迟到的还原请求重新显示。托管 macOS 原生驱动在候选头 `5f042243` 六组全部通过，旧头与 `main` 的关闭组失败；PR 的 19 项检查全部通过。[快速对话修复](https://github.com/nehcuh/cmspark/pull/1075)
+
+截图录待办的两个手动入口（Mini 票据与工作台）可在预览处只确认本次接收方并直接识别，关闭重开工作台后可从「最近的采集来源」对失败或已保存的手动来源原图重试。一次性确认不写持久授权，接收方变化、取消或撤权时 0 请求；目标不可用会显示原因。活动图像输出上限默认 8000 tokens，显式值（含 1024）优先。上述路径已用真实 Chromium、真实 service-worker 中继与编译后的 Companion 链在隔离数据和回环模型替身上验收；本机 Companion 完整套件仍有同类既有原生/环境失败，活动相关用例全部通过。#1024 未完成同头非作者逐帧验收，不纳入本候选。[一次性确认与输出上限](https://github.com/nehcuh/cmspark/pull/1079) · [工作台说明](personal-workspace.md)
+
+## 1.17.0 正式发布
+
+北京时间 2026-12-10 发布，标签 `v1.17.0` 指向主线提交 `59d57011314499df12492542d62f2127818da9a3`，共 20 份公开附件。[正式安装包](https://github.com/nehcuh/cmspark/releases/tag/v1.17.0) · [安装器校验清单](https://github.com/nehcuh/cmspark/releases/download/v1.17.0/SHA256SUMS-INSTALLERS.txt)
 
 可在 macOS、Windows 和 Linux 的 Mini「快速翻译」中粘贴两段文字，中间留一个空白行，再核对译文及复制结果。截图「只译文字」也使用这条文字翻译路径。已合入的浏览器验收用受控模型分别返回完整多行、缺行和截断回包，覆盖实际输入框、译文显示与复制内容。Windows 托管原生验收另核对菜单开窗焦点和实际选区像素。Windows 触控笔和跨 DPI 多屏拖动仍待实机验证。[多行与空白行验收](https://github.com/nehcuh/cmspark/pull/1037) · [Windows 选区验收](https://github.com/nehcuh/cmspark/pull/1036)
 
