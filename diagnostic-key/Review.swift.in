@@ -1,0 +1,197 @@
+import AppKit
+import WebKit
+
+// Snapshot LLVM's unmodified product line counters after each individual event.
+@_silgen_name("__llvm_profile_get_size_for_buffer")
+func profileSize() -> UInt64
+@_silgen_name("__llvm_profile_write_buffer")
+func writeProfile(_ buffer: UnsafeMutablePointer<CChar>) -> Int32
+
+final class NotificationCount: NSObject {
+  var count = 0
+  @objc func increment(_ sender: Any?) { count += 1 }
+}
+
+@main struct ReviewKeys {
+  struct Failure: Error, CustomStringConvertible {
+    let description: String
+    init(_ why: String) { description = why }
+  }
+  static func main() {
+    let env = ProcessInfo.processInfo.environment
+    guard env["RUNNER_ENVIRONMENT"] == "github-hosted", env["RUNNER_OS"] == "macOS", env["REVIEW_OUT"] != nil else { exit(2) }
+    let app = NSApplication.shared
+    let delegate = TrayDelegate()
+    delegate.setup()
+    startStdinReader(delegate: delegate)
+    Task { @MainActor in
+      do { try await exercise(); jsonLine(["phase":"complete"]); exit(0) }
+      catch { jsonLine(["failure":String(describing:error)]); exit(1) }
+    }
+    jsonLine(["type":"ready"])
+    app.run()
+  }
+  @MainActor static func pause(_ ms: Int) async throws {
+    try await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
+  }
+  @MainActor static func wait(_ message: String, _ condition: () async throws -> Bool) async throws {
+    let limit = Date().addingTimeInterval(7)
+    while Date() < limit {
+      if try await condition() { return }
+      try await pause(50)
+    }
+    throw Failure(message)
+  }
+  @MainActor static func exercise() async throws {
+    let app = NSApplication.shared, me = NSRunningApplication.current
+    let session = CGSessionCopyCurrentDictionary() as? [String:Any] ?? [:]
+    let console = session["kCGSSessionOnConsoleKey"] as? Bool
+    let logged = session["kCGSessionLoginDoneKey"] as? Bool
+    func phase(_ name: String, _ fields: [String:Any] = [:]) {
+      var result = fields; result["phase"] = name; jsonLine(result)
+    }
+    phase("gui-session", ["onConsole":console ?? false,"loginDone":logged ?? false,
+       "sessionUID":session["kCGSSessionUserIDKey"] ?? -1,"processUID":getuid(),
+       "screens":NSScreen.screens.count,"displayActive":CGDisplayIsActive(CGMainDisplayID()) != 0,
+       "launchServicesBundle":Bundle.main.bundleIdentifier ?? "", "pid":me.processIdentifier])
+    guard console == true, logged == true, (session["kCGSSessionUserIDKey"] as? NSNumber)?.uint32Value == getuid(),
+          !NSScreen.screens.isEmpty, CGDisplayIsActive(CGMainDisplayID()) != 0 else { throw Failure("not a logged-in console GUI") }
+    func named(_ title: String) -> NSWindow? { app.windows.first { $0.title == title && $0.isVisible } }
+    func focused(_ w: NSWindow) -> Bool {
+      w.isKeyWindow && app.keyWindow === w && w.isVisible && !w.isMiniaturized && app.isActive
+        && NSWorkspace.shared.frontmostApplication?.processIdentifier == me.processIdentifier
+    }
+    func focus(_ w: NSWindow, _ stage: String) async throws {
+      func facts() -> [String:Any] { ["stage":stage,"target":w.windowNumber,"canKey":w.canBecomeKey,
+        "isKey":w.isKeyWindow,"appKey":app.keyWindow?.windowNumber ?? -1,"appActive":app.isActive,
+        "frontmostSelf":NSWorkspace.shared.frontmostApplication?.processIdentifier == me.processIdentifier,
+        "sheet":w.attachedSheet != nil,"policy":app.activationPolicy().rawValue] }
+      w.makeKeyAndOrderFront(nil)
+      me.activate(options:[.activateIgnoringOtherApps])
+      for _ in 0..<40 { if focused(w) { phase("focus",facts()); return }; try await pause(50) }
+      phase("focus-before-LaunchServices-reactivation",facts())
+      let options = NSWorkspace.OpenConfiguration()
+      options.activates = true
+      options.createsNewApplicationInstance = false
+      _ = try await NSWorkspace.shared.openApplication(at:Bundle.main.bundleURL, configuration:options)
+      w.makeKeyAndOrderFront(nil)
+      for _ in 0..<40 { if focused(w) { phase("focus",facts()); return }; try await pause(50) }
+      phase("focus-after-LaunchServices-reactivation",facts())
+      throw Failure("genuine key unavailable: "+stage)
+    }
+    func watch(_ w: NSWindow) -> NotificationCount {
+      let counter = NotificationCount()
+      NotificationCenter.default.addObserver(counter,selector:#selector(NotificationCount.increment(_:)),
+        name:NSWindow.willCloseNotification,object:w)
+      return counter
+    }
+    func snapshot(_ stage: String) throws {
+      let count = Int(profileSize())
+      let buffer = UnsafeMutablePointer<CChar>.allocate(capacity:count)
+      defer { buffer.deallocate() }
+      guard writeProfile(buffer)==0 else { throw Failure("profile snapshot "+stage) }
+      let out = URL(fileURLWithPath:ProcessInfo.processInfo.environment["REVIEW_OUT"]!)
+      try Data(bytes:buffer,count:count).write(to:out.appendingPathComponent(stage+".profraw"))
+    }
+    struct Delivery {
+      let keyWindow: Int
+      let eventWindow: Int
+      let active: Bool
+      let modifiers: UInt
+      let letter: String
+    }
+    var deliveries: [Delivery] = []
+    let monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { e in
+      if e.keyCode == 13 {
+        let d = Delivery(keyWindow:app.keyWindow?.windowNumber ?? -1,eventWindow:e.window?.windowNumber ?? -1,
+          active:app.isActive,modifiers:e.modifierFlags.intersection([.command,.option,.control,.shift]).rawValue,
+          letter:e.charactersIgnoringModifiers?.lowercased() ?? "")
+        deliveries.append(d)
+        phase("event-at-AppKit",["keyWindow":d.keyWindow,"eventWindow":d.eventWindow,"keyCode":e.keyCode,
+          "letter":d.letter,"commandOnly":d.modifiers == NSEvent.ModifierFlags.command.rawValue,
+          "active":d.active,"downNumber":deliveries.count,"isRepeat":e.isARepeat])
+      }
+      return e
+    }
+    defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+    func commandW(_ w: NSWindow, _ peer: NSWindow?, _ label: String) async throws {
+      let id = w.windowNumber, start = deliveries.count
+      guard focused(w), w.attachedSheet == nil, peer !== w,
+            peer.map({ $0.isVisible && !$0.isKeyWindow }) ?? true else { throw Failure("pre-key guard: "+label) }
+      phase("before-W",["mode":label,"target":id,"class":NSStringFromClass(type(of:w)),
+        "isKey":w.isKeyWindow,"appKey":app.keyWindow?.windowNumber ?? -1,
+        "frontmostSelf":true,"peer":peer?.windowNumber ?? -1,"peerKey":peer?.isKeyWindow ?? false,
+        "peerVisible":peer?.isVisible ?? false])
+      guard let down = CGEvent(keyboardEventSource:nil,virtualKey:13,keyDown:true),
+            let up = CGEvent(keyboardEventSource:nil,virtualKey:13,keyDown:false) else { throw Failure("key event construction") }
+      down.flags = .maskCommand; up.flags = .maskCommand
+      down.postToPid(me.processIdentifier); up.postToPid(me.processIdentifier)
+      phase("posted",["mode":label,"downs":1,"ups":1,"destinationPID":me.processIdentifier])
+      try await wait("W did not enter app for "+label) { deliveries.count > start }
+      let key = deliveries[start]
+      guard deliveries.count == start+1, key.active, key.keyWindow == id,
+            (key.eventWindow == -1 || key.eventWindow == id), key.letter == "w",
+            key.modifiers == NSEvent.ModifierFlags.command.rawValue else { throw Failure("W reached wrong window: "+label) }
+    }
+    // LaunchServices started a regular GUI application; prove the event route on an ordinary NSWindow.
+    guard app.setActivationPolicy(.regular) else { throw Failure("could not request regular policy for fixture control") }
+    let ctrl = NSWindow(contentRect:NSRect(x:110,y:110,width:280,height:160),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+    ctrl.isReleasedWhenClosed = false
+    let hits = NotificationCount()
+    let b = NSButton(title:"Fixture W",target:hits,action:#selector(NotificationCount.increment(_:)))
+    b.frame=NSRect(x:20,y:30,width:190,height:40); b.keyEquivalent="w"; b.keyEquivalentModifierMask=[.command]
+    ctrl.contentView?.addSubview(b)
+    try await focus(ctrl,"control"); try await commandW(ctrl,nil,"control")
+    try await wait("ordinary window button did not receive W") { hits.count == 1 }
+    phase("control-received",["hits":hits.count,"stillKey":ctrl.isKeyWindow])
+    try snapshot("control"); ctrl.close()
+    guard app.setActivationPolicy(.accessory) else { throw Failure("could not restore production tray policy") }
+    try await wait("missing Mini orb") { named("CMspark Mini") != nil }
+    let orb = named("CMspark Mini")!, orbClose = watch(orb)
+    // INSERT_PRODUCT_PRESS
+    func openChat() async throws -> (NSWindow,WKWebView) {
+      try await press(hold:true)
+      try await wait("Mini did not open chat") { named("CMspark快速对话") != nil }
+      guard let w=named("CMspark快速对话"), let v=w.contentView as? WKWebView else { throw Failure("no product chat page") }
+      try await wait("fictional chat did not hydrate") {
+        let value = try? await v.evaluateJavaScript("document.readyState==='complete' && !!document.getElementById('log')?.textContent.includes('Fictional key history')")
+        return (value as? NSNumber)?.boolValue == true
+      }
+      return (w,v)
+    }
+    var (chat,page) = try await openChat()
+    var retainedPeer: NSWindow?
+    for mode in ["original","detached"] {
+      guard let detach = chat.titlebarAccessoryViewControllers.compactMap({ $0.view as? NSButton }).first(where:{ $0.title=="分离为独立窗口" }) else { throw Failure("not a fresh original chat") }
+      if mode=="detached" {
+        detach.performClick(nil)
+        try await wait("detach command did not take effect") {
+          chat.titlebarAccessoryViewControllers.isEmpty && app.activationPolicy() == .regular && chat.level == .normal && chat.contentView === page
+        }
+      }
+      pairingController.show(secret:"fictional-key-test",paired:true)
+      try await wait("pairing missing") { named("🔑 CMspark 配对码") != nil }
+      let peer = named("🔑 CMspark 配对码")!
+      if let prior = retainedPeer, prior !== peer { throw Failure("pairing window identity changed") }
+      retainedPeer = peer
+      let peerClose=watch(peer), targetClose=watch(chat), oldID=chat.windowNumber, peerID=peer.windowNumber
+      try await focus(chat,mode)
+      try await commandW(chat,peer,mode)
+      try await wait("target did not close once: "+mode) { targetClose.count==1 && !chat.isVisible && !chat.isMiniaturized }
+      try await pause(2050)
+      guard named("CMspark快速对话")==nil, targetClose.count==1, peer.isVisible, peerClose.count==0,
+            orb.isVisible, orbClose.count==0 else { throw Failure("spontaneous reopen or wrong close: "+mode) }
+      phase("closed",["mode":mode,"target":oldID,"targetWillClose":targetClose.count,"visible":chat.isVisible,
+        "minimized":chat.isMiniaturized,"peer":peerID,"peerWillClose":peerClose.count,"peerVisible":peer.isVisible,
+        "orb":orb.windowNumber,"orbWillClose":orbClose.count,"orbVisible":orb.isVisible,"spontaneousChat":false])
+      let (fresh,newPage) = try await openChat()
+      guard fresh !== chat, newPage !== page, peer.isVisible, peerClose.count==0, targetClose.count==1,
+            orb === named("CMspark Mini"), orbClose.count==0 else { throw Failure("deliberate reopen after "+mode) }
+      phase("deliberate-reopen",["mode":mode,"previous":oldID,"fresh":fresh.windowNumber,"newWindow":true,
+        "newWebView":true,"peer":peerID,"peerVisible":peer.isVisible,"peerWillClose":peerClose.count,
+        "orb":orb.windowNumber,"orbVisible":orb.isVisible,"postKeyCount":deliveries.count])
+      try snapshot(mode); chat=fresh; page=newPage
+    }
+    guard deliveries.count==3, hits.count==1 else { throw Failure("unexpected W event count") }
+  }
+}

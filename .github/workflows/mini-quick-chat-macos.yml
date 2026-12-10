@@ -1,50 +1,69 @@
-name: Mini quick chat macOS
+name: "PR 1075 isolated GUI Command-W diagnosis"
 on:
-  pull_request:
-    paths:
-      - "companion/src/tray/**"
-      - "companion/src/mini/**"
-      - "companion/src/menu-bar-agent.ts"
-      - "companion/src/summoner*/**"
-      - "companion/src/summoner-web.ts"
-      - "companion/tests/summoner-shell-open.test.ts"
-      - "companion/tests/fixtures/mini-detach-driver.swift"
-      - ".github/workflows/mini-quick-chat-macos.yml"
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
-  detach:
+  direct-w:
     runs-on: macos-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Isolate build and desktop data
+        with:
+          path: diagnostic
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 44d4b323458781e11accd7cca1bccc48cf31600b
+          path: product
+          persist-credentials: false
+      - name: Check dedicated console session and WindowServer
+        shell: bash
         run: |
-          root=$(mktemp -d "$RUNNER_TEMP/mini-detach.XXXXXXXX")
-          mkdir -p "$root"/{home,data,cache,config,tmp}
-          cat >> "$GITHUB_ENV" <<EOF
-          HOME=$root/home
-          CFFIXED_USER_HOME=$root/home
-          CMSPARK_DATA_DIR=$root/data
-          XDG_CONFIG_HOME=$root/config
-          XDG_CACHE_HOME=$root/cache
-          XDG_DATA_HOME=$root/data
-          npm_config_cache=$root/cache/npm
-          CLANG_MODULE_CACHE_PATH=$root/cache/clang
-          SWIFT_MODULECACHE_PATH=$root/cache/swift
-          TMPDIR=$root/tmp
-          EOF
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = "github-hosted"
+          test "$RUNNER_OS" = "macOS"
+          echo "runner=$RUNNER_ENVIRONMENT workflow=$GITHUB_SHA product=$(git -C product rev-parse HEAD) tree=$(git -C product rev-parse 'HEAD^{tree}')"
+          sw_vers
+          uid=$(id -u)
+          console=$(stat -f %u /dev/console)
+          echo "uid=$uid consoleUID=$console"
+          test "$console" = "$uid"
+          pgrep -x WindowServer | sed 's/^/WindowServer pid=/'
+          launchctl print "gui/$uid" >/dev/null
+          echo "GUI launchd domain present"
+          root=$(mktemp -d "$RUNNER_TEMP/key1075.XXXXXXXX")
+          mkdir -p "$root"/{build,out,home,data,cache,tmp,config}
+          for pair in "REVIEW_ROOT=$root" "REVIEW_OUT=$root/out" "CMSPARK_DATA_DIR=$root/data" "XDG_CACHE_HOME=$root/cache" "XDG_CONFIG_HOME=$root/config" "XDG_DATA_HOME=$root/data" "CLANG_MODULE_CACHE_PATH=$root/cache/clang" "LLVM_PROFILE_FILE=$root/build/exit.profraw"; do echo "$pair" >> "$GITHUB_ENV"; done
       - uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc
-      - name: Install and exercise the Mini route on the hosted desktop
-        working-directory: companion
+          node-version-file: product/.nvmrc
+      - name: Install dependencies in the pinned checkout
+        working-directory: product/companion
         env:
           ONNXRUNTIME_NODE_INSTALL: skip
-          CMSPARK_MINI_DETACH_DESKTOP: '1'
+        run: npm ci
+      - name: Verify product files and build the signed AppKit fixture
         run: |
-          npm ci
-          node --import tsx --test --test-name-pattern="Mini long press keeps" tests/summoner-shell-open.test.ts
+          set -o pipefail
+          bash diagnostic/diagnostic-key/build.sh product "$REVIEW_ROOT/build" 2>&1 | tee "$REVIEW_OUT/build.log"
+      - name: Launch via LaunchServices and exercise real key windows
+        working-directory: product/companion
+        run: |
+          set -euo pipefail
+          export HOME="$REVIEW_ROOT/home" CFFIXED_USER_HOME="$REVIEW_ROOT/home" TMPDIR="$REVIEW_ROOT/tmp"
+          node --import tsx "$GITHUB_WORKSPACE/diagnostic/diagnostic-key/runner.cjs" "$REVIEW_ROOT/build/ReviewKey1075.app" 2>&1 | tee "$REVIEW_OUT/events.log"
+      - name: Verify product Command-W line execution after each event
+        run: |
+          set -o pipefail
+          bash diagnostic/diagnostic-key/coverage.sh "$REVIEW_ROOT/build" "$REVIEW_OUT" | tee "$REVIEW_OUT/coverage.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-head-key-receipts
+          path: |
+            ${{ env.REVIEW_OUT }}/*.log
+            ${{ env.REVIEW_OUT }}/*.stdout
+            ${{ env.REVIEW_OUT }}/*.stderr
+            ${{ env.REVIEW_OUT }}/*.profraw
+          if-no-files-found: warn
