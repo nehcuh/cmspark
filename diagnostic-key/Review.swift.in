@@ -205,9 +205,11 @@ final class NotificationCount: NSObject {
           "firstResponder":chat.firstResponder.map { NSStringFromClass(type(of:$0)) } ?? "",
           "targetWillClose":targetClose.count,"targetVisible":chat.isVisible,"targetMini":chat.isMiniaturized,
           "peer":peerID,"peerKey":peer.isKeyWindow,"peerWillClose":peerClose.count,"peerVisible":peer.isVisible,
-          "orbVisible":orb.isVisible,"orbWillClose":orbClose.count,"sheet":chat.attachedSheet != nil])
+          "orbVisible":orb.isVisible,"orbWillClose":orbClose.count,"sheet":chat.attachedSheet != nil,
+          "closeButtonEnabled":chat.standardWindowButton(.closeButton)?.isEnabled ?? false,
+          "main":chat.isMainWindow,"frontmostSelf":NSWorkspace.shared.frontmostApplication?.processIdentifier==me.processIdentifier])
       }
-      state("at-key")
+      if settled { state("at-key") }
       try await commandW(chat,peer,mode)
       do {
         try await wait("target did not close once: "+mode) { targetClose.count==1 && !chat.isVisible && !chat.isMiniaturized }

@@ -47,38 +47,25 @@ jobs:
         run: |
           set -o pipefail
           bash diagnostic/diagnostic-key/build.sh product "$REVIEW_ROOT/build" 2>&1 | tee "$REVIEW_OUT/build.log"
-      - name: Observe immediate return from the pairing window
-        id: quick
+      - name: Reproduce immediate refocus with failure-only state capture
         working-directory: product/companion
-        env:
-          REVIEW_SWITCH: quick
         run: |
           set -euo pipefail
-          export HOME="$REVIEW_ROOT/home" CFFIXED_USER_HOME="$REVIEW_ROOT/home" TMPDIR="$REVIEW_ROOT/tmp"
-          export REVIEW_OUT="$REVIEW_ROOT/out/quick"
-          mkdir -p "$REVIEW_OUT"
-          node --import tsx "$GITHUB_WORKSPACE/diagnostic/diagnostic-key/runner.cjs" "$REVIEW_ROOT/build/ReviewKey1075.app" 2>&1 | tee "$REVIEW_OUT/events.log"
-      - name: Observe a settled handoff from pairing to chat
-        if: ${{ !cancelled() && steps.quick.outcome != 'skipped' }}
-        working-directory: product/companion
-        env:
-          REVIEW_SWITCH: settled
-        run: |
-          set -euo pipefail
-          export HOME="$REVIEW_ROOT/home-settled" CFFIXED_USER_HOME="$REVIEW_ROOT/home-settled" TMPDIR="$REVIEW_ROOT/tmp-settled"
-          export CMSPARK_DATA_DIR="$REVIEW_ROOT/data-settled" XDG_CONFIG_HOME="$REVIEW_ROOT/config-settled" XDG_CACHE_HOME="$REVIEW_ROOT/cache-settled" XDG_DATA_HOME="$REVIEW_ROOT/data-settled"
-          export REVIEW_OUT="$REVIEW_ROOT/out/settled"
-          mkdir -p "$HOME" "$TMPDIR" "$CMSPARK_DATA_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$REVIEW_OUT"
-          node --import tsx "$GITHUB_WORKSPACE/diagnostic/diagnostic-key/runner.cjs" "$REVIEW_ROOT/build/ReviewKey1075.app" 2>&1 | tee "$REVIEW_OUT/events.log"
-      - name: Read actual product Command-W line execution for both paths
-        if: ${{ !cancelled() && steps.quick.outcome != 'skipped' }}
-        run: |
-          set -o pipefail
-          fail=0
-          for path in quick settled; do
-            bash diagnostic/diagnostic-key/coverage.sh "$REVIEW_ROOT/build" "$REVIEW_OUT/$path" | tee "$REVIEW_OUT/$path/coverage.log" || fail=1
+          app="$REVIEW_ROOT/build/ReviewKey1075.app"
+          first_failure=0
+          for number in 1 2 3 4 5 6; do
+            export REVIEW_SWITCH=quick
+            export REVIEW_OUT="$REVIEW_ROOT/out/quick-$number"
+            profile="$REVIEW_ROOT/profile-$number"
+            export HOME="$profile/home" CFFIXED_USER_HOME="$profile/home" TMPDIR="$profile/tmp"
+            export CMSPARK_DATA_DIR="$profile/data" XDG_CONFIG_HOME="$profile/config" XDG_CACHE_HOME="$profile/cache" XDG_DATA_HOME="$profile/data"
+            mkdir -p "$HOME" "$TMPDIR" "$CMSPARK_DATA_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$REVIEW_OUT"
+            echo "independent instance $number"
+            node --import tsx "$GITHUB_WORKSPACE/diagnostic/diagnostic-key/runner.cjs" "$app" 2>&1 | tee "$REVIEW_OUT/events.log" || first_failure=1
+            bash "$GITHUB_WORKSPACE/diagnostic/diagnostic-key/coverage.sh" "$REVIEW_ROOT/build" "$REVIEW_OUT" | tee "$REVIEW_OUT/coverage.log" || first_failure=1
+            if test "$first_failure" = 1; then break; fi
           done
-          exit "$fail"
+          exit "$first_failure"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
