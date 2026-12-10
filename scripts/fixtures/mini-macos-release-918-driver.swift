@@ -158,18 +158,35 @@ private enum MiniReleaseDriver {
 
   static func trayMenuItem(_ title: String) throws -> AXUIElement {
     let item = try statusItem()
-    try axPress(item)
+    do {
+      try axPress(item)
+    } catch {
+      _ = AXUIElementPerformAction(item, "AXShowMenu" as CFString)
+    }
+    // NSMenu items can remain in the AX tree while the menu is closed. Give the
+    // real status menu a tracking turn before pressing the item.
+    pause(0.35)
     do {
       try until("tray menu item did not appear: \(title)", timeout: 2) { menuItem(title) != nil }
     } catch {
       _ = AXUIElementPerformAction(item, "AXShowMenu" as CFString)
+      pause(0.35)
       try until("tray menu item did not appear after AXShowMenu: \(title)") { menuItem(title) != nil }
     }
     return menuItem(title)!
   }
 
   static func trayAction(_ title: String) throws {
-    try axPress(try trayMenuItem(title))
+    let status = try statusItem()
+    let item = try trayMenuItem(title)
+    do {
+      try axPress(item)
+    } catch {
+      _ = AXUIElementPerformAction(status, "AXShowMenu" as CFString)
+      pause(0.35)
+      guard let reopened = menuItem(title) else { throw Refusal(description: "menu item absent after AXShowMenu: \(title)") }
+      try axPress(reopened)
+    }
     pause(0.2)
   }
 
