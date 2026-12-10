@@ -292,6 +292,7 @@ private enum MiniReleaseDriver {
       let frame = NSRect(x: 160, y: primary.frame.maxY - 420, width: 480, height: 260)
       let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
       window.title = "CMspark Owned Synthetic 918"
+      window.backgroundColor = NSColor(deviceRed: 32.0 / 255.0, green: 192.0 / 255.0, blue: 96.0 / 255.0, alpha: 1)
       window.level = .floating
       window.isReleasedWhenClosed = false
       let label = NSTextField(wrappingLabelWithString: "OWNED MINI 918\n虚构靶窗 / SYNTHETIC ONLY\nNo online data")
