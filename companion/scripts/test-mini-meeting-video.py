@@ -129,6 +129,12 @@ def main():
     native_tab = "--tab" in sys.argv
     monitor = "--monitor" in sys.argv
     tone_process = None
+    playback_seconds = {}
+    failure_status = {
+        "source": "tab" if native_tab else "monitor" if monitor else "mixed",
+        "page_error": False,
+        "history_seconds": playback_seconds,
+    }
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as play:
         data = Path(tmp)
         server = subprocess.Popen(
@@ -199,7 +205,7 @@ def main():
                     ["paplay", "--device=cmspark_test", str(signal_file)]
                 )
             page = ctx.new_page()
-            page.on("pageerror", lambda e: print("browser error", e, flush=True))
+            page.on("pageerror", lambda _: failure_status.update(page_error=True))
             # Local development on a Mac exercises the browser branch; CI runs the real platform choices.
             if sys.platform == "darwin":
 
@@ -245,7 +251,6 @@ def main():
             page.reload()
             page.locator("#meetingHistToggle").click()
             page.locator("#meetingHistList button").first.click()
-            playback_seconds = {}
             for tag in ["audio", "video"]:
                 player = page.locator("#meetingRecordings " + tag)
                 player.wait_for(state="attached")
@@ -317,7 +322,11 @@ def main():
                     viewer = browser.new_page()
                     try:
                         tail = read_export_tail(viewer, mp4, native_tab=native_tab)
-                        assert abs(tail["duration"] - playback_seconds["video"]) < .5 and abs(tail["audio"] - tail["duration"]) < .5, tail
+                        assert abs(tail["duration"] - playback_seconds["video"]) < .5 and abs(tail["audio"] - tail["duration"]) < .5, {
+                            "webm_video_s": playback_seconds["video"],
+                            "mp4_duration_s": tail["duration"],
+                            "mp4_audio_s": tail["audio"],
+                        }
                         assert tail["level"] > .01 and tail["pixel"][1] > max(tail["pixel"][0], tail["pixel"][2]) + 25, tail
                         if not native_tab:
                             red, green, blue, _ = tail["opening"]
@@ -390,13 +399,10 @@ def main():
             )
             browser.close()
         except Exception:
-            if "page" in locals() and not page.is_closed():
-                print(
-                    "Mini status:", page.url,
-                    page.locator("#meetingHint").all_text_contents(),
-                    page.locator("#meetingWorkflowStatus").all_text_contents(),
-                    page.locator("#meetingRecordings [role=status]").all_text_contents(),
-                )
+            try:
+                print("Mini failure:", json.dumps(failure_status, ensure_ascii=True), file=sys.stderr)
+            except (OSError, ValueError):
+                pass  # Preserve the original failure if the diagnostic stream is unavailable.
             raise
         finally:
             if tone_process is not None:

@@ -80,14 +80,18 @@ export async function recordScreenTracks(
   let writeFailed = false
   let limitStop = false
   const byteLimit = 32 * 1024 * 1024
-  const started = performance.now()
+  let stoppedElapsedMs: number | undefined
   let sampler: ReturnType<typeof startMeetingFrameSampler> | undefined
   let frameStatus: ScreenRecording["frameStatus"]
   const stop = (message: string, interrupted: boolean) => {
     sampler?.stop()
     if (interrupted || !detail) detail = message
     partial ||= interrupted
-    if (recorder.state !== "inactive") recorder.stop()
+    if (recorder.state !== "inactive") {
+      // A final dataavailable callback can run long after capture has ended.
+      if (!partial) stoppedElapsedMs ??= Math.round(performance.now() - started)
+      recorder.stop()
+    }
     tracks.forEach(track => track.stop())
     report("finishing", detail)
   }
@@ -104,7 +108,7 @@ export async function recordScreenTracks(
   recorder.onerror = () => stop("浏览器录制失败", true)
   recorder.ondataavailable = ({ data }) => {
     if (!data.size || discard) return
-    const elapsed = Math.round(performance.now() - started)
+    const elapsed = stoppedElapsedMs ?? Math.round(performance.now() - started)
     pendingBytes += data.size
     const over = pendingBytes > byteLimit
     // The chunk that crosses the cap, and the final blob from stop(), are still
@@ -127,6 +131,7 @@ export async function recordScreenTracks(
   const sourceEnded = () => { if (!signal.aborted) stop("共享来源已停止", Boolean(meetingId)) }
   tracks.forEach(track => track.addEventListener("ended", sourceEnded))
   signal.addEventListener("abort", abort, { once: true })
+  const started = performance.now()
   try {
     try { recorder.start(1000) }
     catch (error) { await store.remove(row.id); throw error }
@@ -146,7 +151,11 @@ export async function recordScreenTracks(
       partial = true
       detail = detail ? `${detail}，没有写入视频分块` : "没有写入视频分块"
     }
-    row = { ...row, state: partial ? "partial" : "complete", detail: detail || "浏览器已结束录屏" }
+    row = {
+      ...row, state: partial ? "partial" : "complete", detail: detail || "浏览器已结束录屏",
+      // An empty final blob does not update the last committed chunk's time.
+      elapsedMs: partial ? row.elapsedMs : stoppedElapsedMs ?? row.elapsedMs,
+    }
     try {
       await store.save(row)
     } catch (error) {
