@@ -21,22 +21,31 @@ function signal() {
   return { resolve, promise }
 }
 
-for (const first of ["PCM", "MediaRecorder"]) {
-  test(`workbench publishes the complete playable WebM when ${first} finishes first`, async t => {
+for (const { first, tailBytes } of [
+  { first: "PCM", tailBytes: 32 },
+  { first: "MediaRecorder", tailBytes: 32 },
+  { first: "PCM", tailBytes: 0 },
+]) {
+  test(`workbench publishes the complete playable WebM when ${first} finishes first with a late ${tailBytes}-byte tail`, async t => {
     const meeting = createMeeting({})
     t.after(() => { meetingVideoUpload.close(); deleteMeeting(meeting.id) })
     // FFmpeg-generated 32×32 black VP8 video and silent Opus audio (0.408 s).
     const webm = fs.readFileSync("tests/fixtures/meeting-stop-tail.webm")
-    const prefix = webm.subarray(0, -32), tail = webm.subarray(-32)
+    const split = webm.length - tailBytes
+    const prefix = webm.subarray(0, split), tail = webm.subarray(split)
     const prefixWritten = signal(), videoFinished = signal(), panelEnded = signal()
     let identity: Record<string, any> = {}
     const errors: string[] = []
+    const finishDurations: number[] = []
     const listeners = new Set<(msg: object) => void>()
     async function reply(frame: any) {
       if (frame.type.startsWith("meeting.video.")) {
         const response = acceptMeetingVideo(frame, () => ({ capture_ids: [identity.capture_id] }))
         if (frame.type === "meeting.video.append" && frame.offset === 0) prefixWritten.resolve()
-        if (frame.type === "meeting.video.finish") videoFinished.resolve()
+        if (frame.type === "meeting.video.finish") {
+          finishDurations.push(frame.elapsed_ms)
+          videoFinished.resolve()
+        }
         return response
       }
       switch (frame.type) {
@@ -109,16 +118,20 @@ for (const first of ["PCM", "MediaRecorder"]) {
     })
     try {
       await actor.start()
+      clock = 350
       recorder.ondataavailable({ data: new Blob([prefix]) })
       await prefixWritten.promise
-      const stopping = actor.stop()
-      if (first === "PCM") await stopping
       clock = 408
+      const stopping = actor.stop()
+      assert.equal(recorder.state, "inactive")
+      if (first === "PCM") await stopping
+      clock += 900 // Delivery runs after capture stopped; no packets were added in this interval.
       recorder.ondataavailable({ data: new Blob([tail]) })
       recorder.onstop()
       await stopping
       await panelEnded.promise
       assert.deepEqual(errors, [])
+      assert.deepEqual(finishDurations, [408])
       assert.equal(track.readyState, "ended")
       const files = listMeetingRecordings(meeting.id)
       assert.deepEqual(files.map(f => [f.name, f.bytes]), [[identity.capture_id + ".webm", webm.length]])
