@@ -33,6 +33,13 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   // A close waits for it, so the page never unloads while an accepted file is still being
   // parsed or written, nor after one failed to store.
   var meetingReferenceImport=null;
+  // The failure of the latest reference file this page accepted, from the moment it failed
+  // until another file is accepted. A close reads it at the head of each of its rounds,
+  // whatever it was waiting for just then: a file that fails while the close waits for that
+  // file, or for the receipt of its own save, fails that close, whichever of the two replies
+  // came first, and the page stays up with the reason. The file is cleared from the variable
+  // above in the same step, so that variable alone would let the close be granted over it.
+  var meetingReferenceFailure=null;
   // A recording file this page has accepted and is still transcribing, and the failure of the
   // latest recording import. Transcribing is long, so a close does not wait for a recording
   // import the way it waits for a reference file: a close that finds one in flight, or finds
@@ -304,8 +311,8 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   }
   $("meetingNew").onclick=createNewMeeting;
   async function prepareMeetingSwitch(closing){
-    // A recording import that fails from here on failed while this switch was waiting.
-    var failedBefore=meetingRecordingFailure;
+    // A recording import, or a reference file, that fails from here on failed while this switch was waiting.
+    var failedBefore=meetingRecordingFailure,fileFailedBefore=meetingReferenceFailure;
     await endMeetingCapture(closing);
     // Only an edited field is written back, and only that field. A form nobody edited
     // never replaces what another writer stored since this page read it, and a page
@@ -321,15 +328,24 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     // A reference file accepted at any point of the close, before it or while it waits, is
     // waited for the same way: the close answers only once the file is parsed and both of
     // its fields are confirmed stored. A file that fails is the close's failure, so the
-    // reason stays visible and the imported text stays in the form to be saved again.
+    // reason stays visible and the imported text stays in the form to be saved again. That
+    // holds whichever reply comes first: a close that is waiting for a save when the file
+    // fails is refused the same way as one that is found waiting for the file, instead of
+    // being granted because the file is no longer in flight. The failure belongs to the
+    // closes that began before it; one asked afterwards, with the reason already seen, is
+    // not refused for it again, and a file accepted afterwards answers for itself.
     // A recording import is not waited for, in either order. One still transcribing cancels
     // the close at once, and so does one that failed since the close began: the page then
     // stays up with that failure, instead of unloading it unseen.
-    for(var round=0;meetingReferenceEdited()||meetingReferenceImport||meetingRecordingImport||meetingRecordingFailure!==failedBefore;round++){
+    for(var round=0;meetingReferenceEdited()||meetingReferenceImport||meetingReferenceFailure&&meetingReferenceFailure!==fileFailedBefore||meetingRecordingImport||meetingRecordingFailure!==failedBefore;round++){
       if(meetingRecordingFailure!==failedBefore)throw meetingRecordingFailure;
       if(meetingRecordingImport){var busy=new Error("录音仍在导入，已取消关闭；请等待导入完成后再关闭窗口");$("meetingHint").textContent=busy.message;throw busy}
+      if(meetingReferenceFailure&&meetingReferenceFailure!==fileFailedBefore)throw meetingReferenceFailure;
       if(round>=MEETING_CLOSE_SAVE_ROUNDS)throw new Error(meetingReferenceImport?"参考笔记仍在导入，已取消关闭；请等待导入完成后再关闭窗口":"参考笔记仍在修改，已取消关闭；请停止输入后再关闭窗口");
-      if(meetingReferenceImport){var failure=await meetingReferenceImport;if(failure)throw failure}
+      // Wait for an accepted file, or save the edited note. A file waited for here ends the
+      // loop once it is stored; once it has failed, the head of the next round above refuses
+      // the close with its reason, the same as a file that failed while a save was waited for.
+      if(meetingReferenceImport)await meetingReferenceImport;
       else await saveMeetingReference(meetingReferenceMeeting||await ensureMeeting());
     }
     // Text arriving between that check and the unload would be lost with no save after it,
@@ -693,9 +709,13 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     var file=this.files&&this.files[0];this.value="";
     if(!file || meetingWorkBusy || meetingImportRefused())return;
     meetingWorkBusy=true;meetingControls(true);
-    // What a close waits for. It answers with nothing once the file is stored and this page
-    // has settled, or with the import's error, and only after either.
-    var failure=null,finish;meetingReferenceImport=new Promise(function(resolve){finish=resolve});
+    // From here this file answers for itself: a failure of the file before it is not the
+    // failure of this one, nor of a close that is waiting for this file now.
+    meetingReferenceFailure=null;
+    // What a close waits for: it ends once the file is stored and this page has settled, or
+    // once the file has failed. The failure itself is kept in the variable above, for a close
+    // to read.
+    var finish;meetingReferenceImport=new Promise(function(resolve){finish=resolve});
     try{
       if(!/\.(docx|md|txt)$/i.test(file.name))throw new Error("请选择 Word（DOCX）、MD 或 TXT 文件");
       if(file.size>7*1024*1024)throw new Error("参考文件不能超过 7 MiB");
@@ -705,8 +725,8 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       meetingMaterialDirty=true;syncMinutesFresh(); // imported notes replace the material the minutes were based on
       meetingReferenceNameEdited=meetingReferenceNotesEdited=true; // the file replaces both stored fields
       await saveMeetingReference(await ensureMeeting());meetingSay("参考笔记已保存；生成时会保留原始转写并列出校正依据");
-    }catch(e){failure=e;meetingProblem(e)}
-    finally{try{meetingWorkBusy=false;meetingControls(false)}finally{meetingReferenceImport=null;finish(failure)}}
+    }catch(e){meetingReferenceFailure=e;meetingProblem(e)}
+    finally{try{meetingWorkBusy=false;meetingControls(false)}finally{meetingReferenceImport=null;finish()}}
   };
   $("meetingReferenceSave").onclick=async function(){
     if(meetingWorkBusy)return;meetingWorkBusy=true;meetingControls(true);
