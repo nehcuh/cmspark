@@ -1,7 +1,7 @@
 # Fabricated multi-line target window + drag on the INSTALLED product's own region picker.
 # Adapted from companion/tests/fixtures/mini-region-driver.ps1 (v1.17.1): no system-wide input
 # injection, only PostMessage to a picker whose parent is the installed tray process.
-param([Parameter(Mandatory)][int]$TrayPid, [Parameter(Mandatory)][string]$Finished)
+param([Parameter(Mandatory)][int]$TrayPid, [Parameter(Mandatory)][string]$Finished, [ValidateSet('english','mixed')][string]$Variant = 'english')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -TypeDefinition @'
@@ -40,8 +40,15 @@ $label.Size = New-Object Drawing.Size(540,190)
 $label.BackColor = [Drawing.Color]::White
 $label.ForeColor = [Drawing.Color]::Black
 $label.Font = New-Object Drawing.Font('Consolas',34,[Drawing.FontStyle]::Regular,[Drawing.GraphicsUnit]::Pixel)
-# Entirely fictional acceptance content: two text lines around one blank line, then a fourth line.
-$label.Text = "Alpha Bravo Charlie`n`nDelta Echo 42`nGolf Hotel India"
+# Entirely fictional acceptance content. Chinese is built from code points so this file
+# stays pure ASCII (Windows PowerShell 5.1 would misread BOM-less UTF-8 as ANSI).
+if ($Variant -eq 'mixed') {
+  $zhNote = -join ([char[]](0x6CE8,0x610F,0xFF1A))
+  $zhKeep = -join ([char[]](0x4FDD,0x7559,0x539F,0x6587,0x3002))
+  $label.Text = $zhNote + 'Payment failed 42' + "`n" + $zhKeep + "`n" + 'Alpha Bravo Charlie'
+} else {
+  $label.Text = "Alpha Bravo Charlie`n`nDelta Echo 42`nGolf Hotel India"
+}
 $form.Controls.Add($label)
 $watch = [Diagnostics.Stopwatch]::StartNew()
 $clock = New-Object Windows.Forms.Timer
