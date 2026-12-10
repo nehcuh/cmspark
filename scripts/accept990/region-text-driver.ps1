@@ -51,7 +51,8 @@ $failure = $null
 $form.Add_Shown({
   $form.Refresh()
   $form.Activate()
-  $spot = $form.PointToScreen([Drawing.Point]::new(60,70))
+  # Probe bare form area: the Label child control has its own HWND.
+  $spot = $form.PointToScreen([Drawing.Point]::new(20,20))
   if ([Accept990RegionDriver]::WindowFromPoint($spot) -ne $form.Handle) {
     $script:failure = 'fabricated window is not visible'
     $form.Close()
