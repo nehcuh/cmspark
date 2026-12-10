@@ -208,6 +208,10 @@ test("a turn's refusal is read from that turn only, never from the turn before",
   // The acceptance script classifies through this turn scope and nothing else.
   const acceptance = fs.readFileSync(new URL("../accept-desktop-image-364.mjs", import.meta.url), "utf8")
   assert.equal(acceptance.includes("classifyToolFollowup(currentTurnToolText(messages, MARKER))"), true)
+  // A sent turn leaves the composer empty, which disables the send button, so
+  // its enabled state is not an idle signal. The finished turn is its title.
+  assert.equal(acceptance.includes("const SEND_IDLE"), true)
+  assert.equal(acceptance.includes("!send.disabled"), false)
 })
 
 const SENT = Date.parse("2026-12-09T17:00:00.000Z")

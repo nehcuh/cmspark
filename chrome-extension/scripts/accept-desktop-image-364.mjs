@@ -554,6 +554,12 @@ function readAudit(dataDir, port) {
   }
 }
 
+// A finished turn shows the send button again. The button is disabled while the
+// composer is empty — which it always is right after a send — so its enabled
+// state cannot say the turn ended. Its title can: a running computer task, a
+// busy thread and a dropped connection each replace "发送" with their own text.
+const SEND_IDLE = `(() => !!document.querySelector('button[title="发送"]'))()`
+
 const READ_CONFIRM = `(() => {
   const text = document.body ? document.body.innerText : ""
   const raised = text.match(/确认抬升 · ([^\\s·]+)/)
@@ -995,7 +1001,7 @@ async function main() {
   facts.receivedBytes = receiver.received[0]?.bytes ?? null
   if (!allowed.retention || !allowed.image || !facts.previewMatch) fail("PREVIEW_MISMATCH")
   if (receiver.received.length !== 1 || audit.count !== 1 || !audit.hostLoopback || audit.pixels || audit.key) fail("AUDIT_MISMATCH")
-  if (!await poll(() => read(panel, `(() => { const send=document.querySelector('button[title="发送"]'); return !!(send && !send.disabled) })()`).then(value => value || null), 30000)) fail("CHAT_ALLOW")
+  if (!await poll(() => read(panel, SEND_IDLE).then(value => value || null), 30000)) fail("CHAT_ALLOW")
 
   facts.stage = "REVOKE"
   await openApps(panel, click, settingsHome)
@@ -1017,7 +1023,7 @@ async function main() {
     const cockpit = await attachCockpit(worker, WebSocket, targets, targetSocket)
     const image = await read(cockpit, READ_CONFIRM)
     if (image?.retention || image?.tool === "computer.share_window_image") fail("REVOKE")
-    const idle = await read(panel, `(() => { const send=document.querySelector('button[title="发送"]'); return !!(send && !send.disabled) })()`)
+    const idle = await read(panel, SEND_IDLE)
     return idle && facts.model.tool + facts.model.idle > mark && facts.model.vision === 1 ? true : null
   }, 40000)
   if (!quiet || receiver.received.length !== 1) fail("REVOKE")
@@ -1111,7 +1117,7 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
         const arrived = await poll(() => Promise.resolve(receiver.received.length > seen ? true : null), 20000)
         if (!arrived) fail("AUDIT_MISMATCH")
       } else {
-        await poll(() => read(panel, `(() => { const send=document.querySelector('button[title="发送"]'); return !!(send && !send.disabled) })()`).then(value => value || null), 30000)
+        await poll(() => read(panel, SEND_IDLE).then(value => value || null), 30000)
       }
       return preview
     }
