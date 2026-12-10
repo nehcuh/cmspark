@@ -80,10 +80,10 @@ final class NotificationCount: NSObject {
       phase("focus-after-LaunchServices-reactivation",facts())
       throw Failure("genuine key unavailable: "+stage)
     }
-    func watch(_ w: NSWindow) -> NotificationCount {
+    func watch(_ w: NSWindow, _ name: Notification.Name = NSWindow.willCloseNotification) -> NotificationCount {
       let counter = NotificationCount()
       NotificationCenter.default.addObserver(counter,selector:#selector(NotificationCount.increment(_:)),
-        name:NSWindow.willCloseNotification,object:w)
+        name:name,object:w)
       return counter
     }
     func snapshot(_ stage: String) throws {
@@ -188,6 +188,14 @@ final class NotificationCount: NSObject {
       if let prior = retainedPeer, prior !== peer { throw Failure("pairing window identity changed") }
       retainedPeer = peer
       let peerClose=watch(peer), targetClose=watch(chat), oldID=chat.windowNumber, peerID=peer.windowNumber
+      let keyEvents=watch(chat, NSWindow.didBecomeKeyNotification), mainEvents=watch(chat, NSWindow.didBecomeMainNotification)
+      func windowServer(_ number: Int) throws -> (registered: Bool, onScreen: Bool) {
+        guard let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(number)) as? [[String:Any]]
+          else { throw Failure("WindowServer lookup failed") }
+        let own = rows.first { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == me.processIdentifier }
+        return (own != nil, (own?[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? false)
+      }
+      guard try windowServer(oldID).onScreen else { throw Failure("WindowServer did not see the live fixture chat") }
       let route = ProcessInfo.processInfo.environment["REVIEW_SWITCH"] ?? "quick"
       let settled = route == "settled"
       if settled || route == "mini" {
@@ -225,9 +233,22 @@ final class NotificationCount: NSObject {
           "main":chat.isMainWindow,"frontmostSelf":NSWorkspace.shared.frontmostApplication?.processIdentifier==me.processIdentifier])
       }
       if settled { state("at-key") }
+      let started = ProcessInfo.processInfo.systemUptime
       try await commandW(chat,peer,mode)
+      var closeMs = 0
       do {
-        try await wait("target did not close once: "+mode) { targetClose.count==1 && !chat.isVisible && !chat.isMiniaturized }
+        while true {
+          let server = try windowServer(oldID)
+          let elapsed = ProcessInfo.processInfo.systemUptime-started
+          guard elapsed <= 7 else { throw Failure("target did not leave WindowServer within 7 s: "+mode) }
+          if targetClose.count==1 && !chat.isVisible && !chat.isMiniaturized && !server.onScreen && !chat.isKeyWindow && !chat.isMainWindow {
+            closeMs = Int(elapsed*1000)
+            phase("first-offscreen",["mode":mode,"target":oldID,"afterMs":closeMs,"registered":server.registered,
+              "onScreen":server.onScreen,"visible":chat.isVisible,"key":chat.isKeyWindow,"main":chat.isMainWindow,"willClose":targetClose.count])
+            break
+          }
+          try await pause(40)
+        }
       } catch {
         state("after-7s"); try snapshot(mode)
         try await press(hold:true)
@@ -241,18 +262,55 @@ final class NotificationCount: NSObject {
           "orbVisible":orb.isVisible,"orbWillClose":orbClose.count,"targetWillClose":targetClose.count])
         throw error
       }
-      try await pause(2050)
+      let baseKey=keyEvents.count, baseMain=mainEvents.count
+      func assertGone(_ when: String) throws {
+        let server = try windowServer(oldID)
+        guard !server.onScreen, !chat.isVisible, !chat.isMiniaturized, !chat.isKeyWindow, !chat.isMainWindow,
+              targetClose.count==1, keyEvents.count==baseKey, mainEvents.count==baseMain,
+              peerClose.count==0, peer.isVisible, orbClose.count==0, orb.isVisible else {
+          state(when); throw Failure("closed window or companion changed state: "+when+" "+mode)
+        }
+      }
+      func stable(_ label: String, _ seconds: Double) async throws {
+        let from=ProcessInfo.processInfo.systemUptime
+        var samples=0
+        while true {
+          try assertGone(label)
+          samples += 1
+          if ProcessInfo.processInfo.systemUptime-from >= seconds { break }
+          try await pause(40)
+        }
+        phase(label,["mode":mode,"target":oldID,"durationMs":Int((ProcessInfo.processInfo.systemUptime-from)*1000),
+          "samples":samples,"rekeys":keyEvents.count-baseKey,"remains":mainEvents.count-baseMain,
+          "onScreen":try windowServer(oldID).onScreen,"key":chat.isKeyWindow,"main":chat.isMainWindow])
+      }
+      try await stable("post-close-stable",2.05)
       guard named("CMspark快速对话")==nil, targetClose.count==1, peer.isVisible, peerClose.count==0,
             orb.isVisible, orbClose.count==0 else { throw Failure("spontaneous reopen or wrong close: "+mode) }
       phase("closed",["mode":mode,"target":oldID,"targetWillClose":targetClose.count,"visible":chat.isVisible,
         "minimized":chat.isMiniaturized,"peer":peerID,"peerWillClose":peerClose.count,"peerVisible":peer.isVisible,
         "orb":orb.windowNumber,"orbWillClose":orbClose.count,"orbVisible":orb.isVisible,"spontaneousChat":false])
+      // Replay the five normal AppKit calls on the retained original object after closure.
+      // This is separate from the single W that actually closed the target.
+      let calls: [(String, () -> Void)] = [("makeKeyAndOrderFront",{chat.makeKeyAndOrderFront(nil)}),
+        ("orderFront",{chat.orderFront(nil)}),("orderFrontRegardless",{chat.orderFrontRegardless()}),
+        ("makeKey",{chat.makeKey()}),("makeMain",{chat.makeMain()})]
+      for (name, action) in calls {
+        action()
+        try assertGone(name)
+      }
+      phase("late-restore-requests",["mode":mode,"target":oldID,"calls":calls.map{$0.0}])
+      try await stable("after-late-restore",0.5)
       let (fresh,newPage) = try await openChat()
+      let visible = app.windows.filter { $0.title=="CMspark快速对话" && $0.isVisible }
+      try assertGone("after-deliberate-reopen")
+      guard visible.count==1, visible.first === fresh, try windowServer(fresh.windowNumber).onScreen else { throw Failure("reopen did not produce one on-screen window") }
       guard fresh !== chat, newPage !== page, peer.isVisible, peerClose.count==0, targetClose.count==1,
             orb === named("CMspark Mini"), orbClose.count==0 else { throw Failure("deliberate reopen after "+mode) }
       phase("deliberate-reopen",["mode":mode,"previous":oldID,"fresh":fresh.windowNumber,"newWindow":true,
         "newWebView":true,"peer":peerID,"peerVisible":peer.isVisible,"peerWillClose":peerClose.count,
-        "orb":orb.windowNumber,"orbVisible":orb.isVisible,"postKeyCount":deliveries.count])
+        "orb":orb.windowNumber,"orbVisible":orb.isVisible,"postKeyCount":deliveries.count,"visibleChats":visible.map{$0.windowNumber},
+        "oldOnScreen":try windowServer(oldID).onScreen,"newOnScreen":try windowServer(fresh.windowNumber).onScreen])
       try snapshot(mode); chat=fresh; page=newPage
     }
     guard deliveries.count==3, hits.count==1 else { throw Failure("unexpected W event count") }

@@ -3,9 +3,9 @@ set -euo pipefail
 kit=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$1" && pwd -P)
 root=$2
-pin=44d4b323458781e11accd7cca1bccc48cf31600b
+pin=5f042243dde73719cf24f9061a67f7a6e6c2d684
 test "$(git -C "$repo" rev-parse HEAD)" = "$pin"
-test "$(git -C "$repo" rev-parse 'HEAD^{tree}')" = 3052c812641f5454f469b55245d245c3141cc84c
+test "$(git -C "$repo" rev-parse 'HEAD^{tree}')" = 8aafe75916586b747fb23b40b0d728ea1ee0bc6f
 app="$root/ReviewKey1075.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$kit/Info.plist" "$app/Contents/Info.plist"
@@ -17,8 +17,11 @@ for file in src/tray/{Tray,MiniActionFan,MiniMeetingVideo,SummonerOverlay}.swift
 done
 test "$(grep -c '^@main$' "$src/Tray.swift")" = 1
 sed '/^@main$/s/^@main$/\/\/ @main supplied by the isolated test driver/' "$src/Tray.swift" > "$root/Tray.swift"
-# Reuse just the pinned official gesture, including genuine press cancellation handling.
-awk '/^    func mouse\(_ type: NSEvent.EventType\)/ {copy=1} /^    guard let finder =/ {copy=0} copy {print}' "$repo/companion/tests/fixtures/mini-detach-driver.swift" |
+# Keep precisely the gesture from the earlier independent six-instance run.
+gestureSource="$kit/../companion/tests/fixtures/mini-detach-driver.swift"
+test "$(git hash-object "$gestureSource")" = 2e8dd466f2f9a69685ee6ad3c080e14ed1e2495b
+echo "control gesture 2e8dd466f2f9a69685ee6ad3c080e14ed1e2495b"
+awk '/^    func mouse\(_ type: NSEvent.EventType\)/ {copy=1} /^    guard let finder =/ {copy=0} copy {print}' "$gestureSource" |
   sed -e 's/Refusal(description: /Failure(/g' -e 's/try await until(/try await wait(/g' > "$root/gesture.swift"
 grep -q 'func press(hold:' "$root/gesture.swift"
 awk -v gesture="$root/gesture.swift" '/\/\/ INSERT_PRODUCT_PRESS/ { while ((getline line < gesture) > 0) print line; close(gesture); next } {print}' "$kit/Review.swift.in" > "$root/Review.swift"

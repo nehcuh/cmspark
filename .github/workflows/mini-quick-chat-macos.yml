@@ -14,7 +14,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 44d4b323458781e11accd7cca1bccc48cf31600b
+          ref: 5f042243dde73719cf24f9061a67f7a6e6c2d684
           path: product
           persist-credentials: false
       - name: Check dedicated console session and WindowServer
@@ -65,6 +65,9 @@ jobs:
             bash "$GITHUB_WORKSPACE/diagnostic/diagnostic-key/coverage.sh" "$REVIEW_ROOT/build" "$REVIEW_OUT" | tee "$REVIEW_OUT/coverage.log" || any_failure=1
           done
           exit "$any_failure"
+      - name: Replay the independent first-load and same-port fixtures on the exact product
+        if: ${{ !cancelled() }}
+        run: bash diagnostic/diagnostic-key/recovery.sh "$GITHUB_WORKSPACE/product" "$REVIEW_ROOT"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
