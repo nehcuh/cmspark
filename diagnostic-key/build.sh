@@ -3,9 +3,9 @@ set -euo pipefail
 kit=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$1" && pwd -P)
 root=$2
-pin=5f042243dde73719cf24f9061a67f7a6e6c2d684
+pin=e09243e2f8130d890016af91b96d50e487f59b6b
 test "$(git -C "$repo" rev-parse HEAD)" = "$pin"
-test "$(git -C "$repo" rev-parse 'HEAD^{tree}')" = 8aafe75916586b747fb23b40b0d728ea1ee0bc6f
+test "$(git -C "$repo" rev-parse 'HEAD^{tree}')" = 7df68847e02192715553c3ff4148b0ba7384179d
 app="$root/ReviewKey1075.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$kit/Info.plist" "$app/Contents/Info.plist"
