@@ -218,6 +218,21 @@ test("MiniQuickChatWindow source pins the close watchdog, queued reopen and user
   assert.match(native, /components\.user == nil && components\.password == nil/)
 })
 
+test("MiniQuickChatWindow source pins the guarded restore request and the released window", () => {
+  const native = quickChatClassSource()
+  // Only a conversation that sits in the Dock asks the window manager to restore it. The
+  // reply orders the window in again later, which took the focus back from a window shown
+  // in between, and it names the window even after the window was closed.
+  assert.match(native, /if window\.isMiniaturized \{ window\.deminiaturize\(nil\) \}\s*NSApp\.activate\(ignoringOtherApps: true\)/)
+  assert.doesNotMatch(native, /^\s*window\??\.deminiaturize\(nil\)$/m)
+  // The owner releases the window right before it closes, and a released window ignores
+  // every call that would order it in or make it key or main again.
+  assert.match(native, /\(target as\? ChatWindow\)\?\.released = true\s*target\.close\(\)/)
+  for (const call of ["makeKeyAndOrderFront", "orderFront", "orderFrontRegardless", "makeKey", "makeMain"]) {
+    assert.match(native, new RegExp(`override func ${call}\\([^)]*\\) \\{\\s*guard !released else \\{ return \\}\\s*super\\.${call}\\(`), call)
+  }
+})
+
 test("native reopen during the deferred close cancels it and keeps the launch grace", async () => {
   let closed = 0
   const { port, token } = await startSummonerWebServer({

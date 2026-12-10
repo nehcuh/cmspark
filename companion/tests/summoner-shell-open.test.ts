@@ -379,7 +379,7 @@ test("P3 does not grow Swift SummonerOverlay", () => {
 
 test("Mini long press keeps the conversation and native editing through reinvocation and detachment on macOS", {
   skip: process.platform !== "darwin" || process.env.CMSPARK_MINI_DETACH_DESKTOP !== "1",
-  timeout: 120_000,
+  timeout: 150_000,
 }, async () => {
   // The general pasteboard and foreground app are shared by a login session.
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted")
@@ -421,7 +421,7 @@ test("Mini long press keeps the conversation and native editing through reinvoca
     await run("swiftc", [entry, ...["MiniActionFan", "MiniMeetingVideo", "SummonerOverlay"].map(n => srcFile("tray", n + ".swift")),
       "tests/fixtures/mini-detach-driver.swift", "-o", binary, "-framework", "AppKit", "-framework", "WebKit", "-framework", "Carbon",
       "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "tests/fixtures/mini-quick-chat-native-Info.plist"])
-    const task = run(binary, { timeout: 55_000 })
+    const task = run(binary, { timeout: 80_000 })
     task.catch(() => {}) // The close result is checked after reading the streamed phases.
     tray["proc"] = task.child
     tray.onAction(action => {
@@ -452,7 +452,7 @@ test("Mini long press keeps the conversation and native editing through reinvoca
     }
     const { stdout } = await task
     assert.match(stdout, /"phase":"complete"/)
-    assert.equal(miniOpens, 4)
+    assert.equal(miniOpens, 7)
     assert.deepEqual(creates, [])
     assert.deepEqual(sends, [["chat.create", thread.id, "queue", true], ["chat.create", thread.id, "继续", false]])
   } finally {

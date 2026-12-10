@@ -576,6 +576,37 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
   // An accessory app has no Edit menu supplying these key equivalents. Let
   // WebKit's focused responder perform the standard AppKit editing action.
   private final class ChatWindow: NSWindow {
+    // Set right before the owner closes the window and drops it. deminiaturize is a request
+    // to the window manager whose reply calls makeKeyAndOrderFront on the window it names,
+    // also when that window was closed while the reply was on its way. The reply would put
+    // a conversation nobody owns back on screen, so a released window stays out.
+    fileprivate(set) var released = false
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+      guard !released else { return }
+      super.makeKeyAndOrderFront(sender)
+    }
+
+    override func orderFront(_ sender: Any?) {
+      guard !released else { return }
+      super.orderFront(sender)
+    }
+
+    override func orderFrontRegardless() {
+      guard !released else { return }
+      super.orderFrontRegardless()
+    }
+
+    override func makeKey() {
+      guard !released else { return }
+      super.makeKey()
+    }
+
+    override func makeMain() {
+      guard !released else { return }
+      super.makeMain()
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
       if isKeyWindow, attachedSheet == nil,
          event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
@@ -783,7 +814,11 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
 
   private func activateAndFocusWindow() {
     guard let window, let page, !closing else { return }
-    window.deminiaturize(nil)
+    // Only a conversation sitting in the Dock asks the window manager to restore it. The
+    // request is not a no-op on a window that is already restored: its reply brings the
+    // window to the front and makes it key again some time later, which also took the
+    // focus back from a window shown in between.
+    if window.isMiniaturized { window.deminiaturize(nil) }
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(page)
@@ -896,6 +931,7 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
       detached = false
       TrayRegularWindows.dismiss(target)
     }
+    (target as? ChatWindow)?.released = true
     target.close()
     if let pending = pendingOpen {
       pendingOpen = nil

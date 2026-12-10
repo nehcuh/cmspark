@@ -29,8 +29,8 @@ struct MiniDetachDriver {
 
   struct Refusal: Error, CustomStringConvertible { let description: String }
 
-  @MainActor static func until(_ description: String, _ condition: () async throws -> Bool) async throws {
-    let limit = Date().addingTimeInterval(6)
+  @MainActor static func until(_ description: String, for seconds: TimeInterval = 6, _ condition: () async throws -> Bool) async throws {
+    let limit = Date().addingTimeInterval(seconds)
     while Date() < limit {
       if try await condition() { return }
       try await Task.sleep(nanoseconds: 50_000_000)
@@ -64,7 +64,18 @@ struct MiniDetachDriver {
     let reports = ScreenReports()
     NotificationCenter.default.addObserver(reports, selector: #selector(ScreenReports.reported(_:)),
                                            name: NSApplication.didChangeScreenParametersNotification, object: nil)
-    func press(hold: Bool = false) async throws {
+    func waits(for seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
+      let limit = Date().addingTimeInterval(seconds)
+      while Date() < limit {
+        if condition() { return true }
+        try await Task.sleep(nanoseconds: 50_000_000)
+      }
+      return condition()
+    }
+    // `opens` names what a hold is expected to produce. It tells a hold the orb dropped
+    // over a screen parameter report from one that was serviced, without which the caller
+    // would read the dropped gesture as a conversation that failed to come back.
+    func press(hold: Bool = false, opens: (() -> Bool)? = nil) async throws {
       for attempt in 1...4 {
         let limit = Date().addingTimeInterval(6)
         while Date().timeIntervalSince(reports.times.last ?? .distantPast) < 0.8 {
@@ -78,9 +89,11 @@ struct MiniDetachDriver {
         }
         let start = Date()
         mouse(.leftMouseDown)
+        var reported = false
         if hold {
           try await Task.sleep(nanoseconds: UInt64(550 + 250 * (attempt - 1)) * 1_000_000)
           let during = reports.times.filter { $0 >= start }
+          reported = !during.isEmpty
           // Only a report before the hold timer's 450 ms deadline can cancel the gesture;
           // a later one is usually caused by the conversation the long press just opened.
           if let first = during.first, first <= start.addingTimeInterval(0.45) {
@@ -102,6 +115,19 @@ struct MiniDetachDriver {
           jsonLine(["phase": "the orb took the long press as a short one (attempt \(attempt))"])
           guard attempt < 4 else { throw Refusal(description: "the orb took every long press as a short one") }
           continue
+        }
+        if hold, reported, let opens {
+          // The orb drops a gesture when a report reaches it before its 450 ms timer has
+          // been serviced; the report can still be timestamped after that deadline, so a
+          // late report alone proves nothing. Nothing at all appearing does, so that hold
+          // is pressed again once the reports are quiet. A hold that produced any window
+          // is never pressed again: what came back is then the caller's to judge.
+          let opened = try await waits(for: 2, opens)
+          if !opened {
+            jsonLine(["phase": "the long press opened nothing over a screen parameter report (attempt \(attempt))"])
+            guard attempt < 4 else { return }
+            continue
+          }
         }
         return
       }
@@ -136,8 +162,9 @@ struct MiniDetachDriver {
         """)
       return value as? String ?? ""
     }
-    func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) throws {
-      guard window.isKeyWindow, NSWorkspace.shared.frontmostApplication?.processIdentifier == me.processIdentifier else {
+    func key(_ code: CGKeyCode, _ flags: CGEventFlags = [], to target: NSWindow? = nil) throws {
+      let target = target ?? window
+      guard target.isKeyWindow, NSWorkspace.shared.frontmostApplication?.processIdentifier == me.processIdentifier else {
         throw Refusal(description: "key would not reach active chat")
       }
       for down in [true, false] {
@@ -403,9 +430,137 @@ struct MiniDetachDriver {
     try await until("last window did not release Dock presence") { !remaining.isVisible && app.activationPolicy() == .accessory }
     jsonLine(["phase": "both pairing and detached chat close orders passed"])
 
-    try await press(hold: true)
-    guard let original = named("CMspark快速对话") else { throw Refusal(description: "original chat did not reopen") }
-    try await until("original chat did not take focus") { original.isKeyWindow }
+    // A close is read from three places: AppKit reports willClose, the window says whether
+    // it is ordered in, and the WindowServer says whether anything is drawn. They disagree
+    // briefly around every close, so a conversation is gone only once all three agree.
+    final class Closes {
+      var count = 0
+      @objc func note(_ notification: Notification) { count += 1 }
+    }
+    func closes(of target: NSWindow) -> Closes {
+      let counter = Closes()
+      NotificationCenter.default.addObserver(counter, selector: #selector(Closes.note(_:)),
+                                             name: NSWindow.willCloseNotification, object: target)
+      return counter
+    }
+    func onScreen(_ target: NSWindow) -> Bool {
+      let own = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(target.windowNumber)) as? [[String: Any]]
+      let entry = own?.first { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == me.processIdentifier }
+      return (entry?[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? false
+    }
+    func hydrated(_ target: NSWindow) async throws -> WKWebView {
+      guard let page = target.contentView as? WKWebView else { throw Refusal(description: "unexpected conversation host") }
+      try await until("reopened conversation did not load the thread") {
+        let value = try await page.evaluateJavaScript("""
+          String(document.readyState==='complete' && document.activeElement===document.getElementById('text') &&
+            document.getElementById('log').textContent.includes('Fictional history'))
+          """)
+        return value as? String == "true"
+      }
+      return page
+    }
+    var closedWindows: [NSWindow] = [], closedPages: [WKWebView] = []
+    func facts(_ target: NSWindow, _ own: Closes, _ sibling: NSWindow, _ siblingOwn: Closes, _ orbOwn: Closes) -> String {
+      let visible = app.windows.filter { $0.title == "CMspark快速对话" && $0.isVisible }.count
+      return "closes=\(own.count) visible=\(target.isVisible) onScreen=\(onScreen(target)) key=\(target.isKeyWindow) " +
+        "main=\(target.isMainWindow) minimized=\(target.isMiniaturized) visibleConversations=\(visible) " +
+        "pairingVisible=\(sibling.isVisible) pairingKey=\(sibling.isKeyWindow) pairingCloses=\(siblingOwn.count) " +
+        "orbVisible=\(orb.isVisible) orbCloses=\(orbOwn.count) policy=\(app.activationPolicy().rawValue) window=\(target.windowNumber)"
+    }
+    // One Command-W reaches the conversation while it is the key window, shortly after the
+    // product brought it forward, with the pairing window open beside it. The conversation
+    // must close exactly once, leave the WindowServer within the observation period and
+    // stay away, while the pairing window and the orb stay open.
+    func commandW(_ target: NSWindow, beside sibling: NSWindow, _ phase: String) async throws {
+      let own = closes(of: target)
+      let siblingOwn = closes(of: sibling), orbOwn = closes(of: orb)
+      defer { [own, siblingOwn, orbOwn].forEach { NotificationCenter.default.removeObserver($0) } }
+      func gone() -> Bool { own.count == 1 && !target.isVisible && !target.isMiniaturized && !onScreen(target) }
+      func settled() -> Bool {
+        gone() && !target.isKeyWindow && !target.isMainWindow && named("CMspark快速对话") == nil &&
+          sibling.isVisible && sibling.isKeyWindow && siblingOwn.count == 0 &&
+          orb.isVisible && orbOwn.count == 0 && app.activationPolicy() == .regular
+      }
+      guard target.isKeyWindow, !sibling.isKeyWindow else {
+        throw Refusal(description: "\(phase) conversation is not the key window beside the pairing window")
+      }
+      try key(13, .maskCommand, to: target)
+      try await until("\(phase) Command-W did not close the conversation once and for all", for: 7, gone)
+      try await Task.sleep(nanoseconds: 2_050_000_000)
+      guard settled() else {
+        throw Refusal(description: "\(phase) conversation came back or closed a sibling after Command-W: " +
+          facts(target, own, sibling, siblingOwn, orbOwn))
+      }
+      jsonLine(["phase": "\(phase) conversation closed once from Command-W and left the WindowServer",
+                "window": target.windowNumber, "closed": own.count])
+      // The window manager answers a restore request through these calls on the window it
+      // names, also when that window was closed while the answer was on its way. Whether
+      // such an answer met the Command-W above depends on the desktop, so each call is made
+      // once more on the released conversation: it must stay closed.
+      target.makeKeyAndOrderFront(nil)
+      target.orderFront(nil)
+      target.orderFrontRegardless()
+      target.makeKey()
+      target.makeMain()
+      try await Task.sleep(nanoseconds: 500_000_000)
+      guard settled() else {
+        throw Refusal(description: "\(phase) released conversation came back when a late restore was replayed: " +
+          facts(target, own, sibling, siblingOwn, orbOwn))
+      }
+      jsonLine(["phase": "\(phase) released conversation ignored a late restore"])
+      sibling.performClose(nil)
+      try await until("\(phase) pairing close did not restore the tray") {
+        !sibling.isVisible && app.activationPolicy() == .accessory
+      }
+    }
+    // The next long press must bring one new conversation with a new web view, not one of
+    // those that were closed.
+    func reopened(_ phase: String) async throws -> (NSWindow, WKWebView) {
+      try await press(hold: true, opens: { named("CMspark快速对话") != nil })
+      try await until("\(phase) conversation did not reopen") { named("CMspark快速对话")?.isKeyWindow == true }
+      let fresh = named("CMspark快速对话")!
+      let page = try await hydrated(fresh)
+      let visible = app.windows.filter { $0.title == "CMspark快速对话" && $0.isVisible }
+      let sameWindow = closedWindows.contains { $0 === fresh }, samePage = closedPages.contains { $0 === page }
+      guard visible.count == 1, visible[0] === fresh, !sameWindow, !samePage else {
+        throw Refusal(description: "\(phase) long press did not replace the closed conversation: visible=\(visible.count) " +
+          "closedWindowAgain=\(sameWindow) closedPageAgain=\(samePage) " +
+          "window=\(fresh.windowNumber) closed=\(closedWindows.map(\.windowNumber))")
+      }
+      jsonLine(["phase": "\(phase) long press opened one new conversation with a new web view",
+                "window": fresh.windowNumber, "closed": closedWindows.map(\.windowNumber)])
+      return (fresh, page)
+    }
+
+    // Detached again. The detach brings the conversation forward; the pairing window takes
+    // the focus and the conversation takes it back, then Command-W arrives.
+    let (detachedAgain, detachedAgainPage) = try await reopened("detached Command-W")
+    try key(2, [.maskCommand, .maskShift], to: detachedAgain)
+    try await until("second detachment did not take effect") {
+      detachedAgain.titlebarAccessoryViewControllers.isEmpty && app.activationPolicy() == .regular
+    }
+    let detachedPeer = try await showPairing()
+    detachedAgain.makeKeyAndOrderFront(nil)
+    try await until("detached conversation did not take focus back from the pairing window") {
+      detachedAgain.isKeyWindow && !detachedPeer.isKeyWindow
+    }
+    try await commandW(detachedAgain, beside: detachedPeer, "detached")
+    closedWindows.append(detachedAgain)
+    closedPages.append(detachedAgainPage)
+
+    // The original conversation. The pairing window takes the focus, a long press on the
+    // same service brings the conversation forward again, then Command-W arrives.
+    let (originalAgain, originalAgainPage) = try await reopened("original Command-W")
+    let originalPeer = try await showPairing()
+    try await press(hold: true, opens: { originalAgain.isKeyWindow })
+    try await until("the long press did not bring the open conversation forward") {
+      originalAgain.isKeyWindow && !originalPeer.isKeyWindow
+    }
+    try await commandW(originalAgain, beside: originalPeer, "original")
+    closedWindows.append(originalAgain)
+    closedPages.append(originalAgainPage)
+
+    let original = try await reopened("original red close").0
     let originalSibling = try await showPairing()
     guard let close = original.standardWindowButton(.closeButton) else { throw Refusal(description: "original red close unavailable") }
     close.performClick(nil)
