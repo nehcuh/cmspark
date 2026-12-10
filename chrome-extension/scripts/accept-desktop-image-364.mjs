@@ -1023,8 +1023,22 @@ async function main() {
     const cockpit = await attachCockpit(worker, WebSocket, targets, targetSocket)
     const image = await read(cockpit, READ_CONFIRM)
     if (image?.retention || image?.tool === "computer.share_window_image") fail("REVOKE")
-    const idle = await read(panel, SEND_IDLE)
-    return idle && facts.model.tool + facts.model.idle > mark && facts.model.vision === 1 ? true : null
+    const panelState = await read(panel, READ_CONFIRM)
+    // Counts of what was on the pages this turn, so a quiet that never came
+    // names the page state instead of saying nothing.
+    if (cockpit) sight.cockpit += 1
+    if (panelState?.card) sight.panelCard += 1
+    if (panelState?.cardTool) sight.panelCardTool += 1
+    if (panelState?.allow) sight.panelAllow += 1
+    if (panelState?.chat) sight.panelChat += 1
+    if (panelState?.settings) sight.panelSettings += 1
+    if (panelState?.retention || panelState?.tool === "computer.share_window_image") sight.frameCard += 1
+    // A refused read ends the turn with a terminal chat.error: the companion's
+    // own end-of-turn frame, seen on the socket, is as good as an idle composer.
+    // The panel's idle state stays the other signal; both leave the frame and
+    // receiver checks above untouched.
+    const ended = (await read(panel, SEND_IDLE)) || sight.chatError > 0
+    return ended && facts.model.tool + facts.model.idle > mark && facts.model.vision === 1 ? true : null
   }, 40000)
   if (!quiet || receiver.received.length !== 1) fail("REVOKE")
   facts.counts.afterRevoke = receiver.received.length

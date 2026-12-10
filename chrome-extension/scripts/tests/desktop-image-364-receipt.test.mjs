@@ -212,6 +212,9 @@ test("a turn's refusal is read from that turn only, never from the turn before",
   // its enabled state is not an idle signal. The finished turn is its title.
   assert.equal(acceptance.includes("const SEND_IDLE"), true)
   assert.equal(acceptance.includes("!send.disabled"), false)
+  // A refused read ends the turn with a terminal chat.error, so the revoke
+  // stage accepts that socket frame as the turn's end beside an idle composer.
+  assert.equal(acceptance.includes("|| sight.chatError > 0"), true)
 })
 
 const SENT = Date.parse("2026-12-09T17:00:00.000Z")
