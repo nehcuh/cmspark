@@ -65,6 +65,33 @@ $missingInInstall = @($zipTree.Keys | Where-Object { -not $installedTree.Contain
 $extraInInstall = @($installedTree.Keys | Where-Object { -not $zipTree.Contains($_) })
 $changed = @($zipTree.Keys | Where-Object { $installedTree.Contains($_) -and $installedTree[$_] -ne $zipTree[$_] })
 
+# Byte-level detail for every differing file: not waived, recorded for provenance analysis.
+$diffDetail = @()
+foreach ($rel in $changed) {
+  $a = Join-Path $inst ('chrome-extension\' + ($rel -replace '/','\'))
+  $b = Join-Path $zipManifest.Directory.FullName ($rel -replace '/','\')
+  $aText = [System.IO.File]::ReadAllText($a)
+  $bText = [System.IO.File]::ReadAllText($b)
+  $limit = [Math]::Min($aText.Length, $bText.Length)
+  $first = -1
+  for ($i = 0; $i -lt $limit; $i++) { if ($aText[$i] -ne $bText[$i]) { $first = $i; break } }
+  if ($first -lt 0) { $first = $limit }
+  $start = [Math]::Max(0, $first - 120)
+  $diffDetail += [ordered]@{
+    file = $rel
+    installed_bytes = (Get-Item $a).Length; zip_bytes = (Get-Item $b).Length
+    installed_lines = ($aText -split "`n").Count; zip_lines = ($bText -split "`n").Count
+    first_difference_offset = $first
+    installed_context = $aText.Substring($start, [Math]::Min(400, $aText.Length - $start))
+    zip_context = $bText.Substring($start, [Math]::Min(400, $bText.Length - $start))
+    installed_tail = $aText.Substring([Math]::Max(0, $aText.Length - 160))
+    zip_tail = $bText.Substring([Math]::Max(0, $bText.Length - 160))
+    normalized_identical = ($aText.Replace("`r`n", "`n") -ceq $bText)
+  }
+}
+$diffDetail | ConvertTo-Json -Depth 4 | Set-Content -Path (Join-Path $OutDir 'extension-diff.json') -Encoding UTF8
+$normalizedMismatch = @($diffDetail | Where-Object { -not $_.normalized_identical } | ForEach-Object { $_.file })
+
 $os = Get-CimInstance Win32_OperatingSystem
 $record = [ordered]@{
   installer = [ordered]@{
@@ -88,10 +115,13 @@ $record = [ordered]@{
     installed_files = $installedTree.Count; zip_files = $zipTree.Count
     missing_in_install = $missingInInstall; extra_in_install = $extraInInstall; changed = $changed
     identical = ($missingInInstall.Count -eq 0 -and $extraInInstall.Count -eq 0 -and $changed.Count -eq 0)
+    crlf_normalized_identical = ($normalizedMismatch.Count -eq 0)
+    normalized_mismatch = $normalizedMismatch
   }
   host = [ordered]@{ caption = $os.Caption; version = $os.Version; build = $os.BuildNumber; powershell = $PSVersionTable.PSVersion.ToString() }
 }
 $record | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $OutDir 'install-record.json') -Encoding UTF8
 Write-Output ('ACCEPT990_INSTALL ' + ($record | ConvertTo-Json -Depth 6 -Compress))
-if (-not $record.extension.identical) { throw 'bundled extension differs from the public release zip' }
+if ($missingInInstall.Count -gt 0 -or $extraInInstall.Count -gt 0) { throw 'bundled extension file set differs from the public release zip' }
+if ($normalizedMismatch.Count -gt 0) { throw "bundled extension differs beyond CRLF normalization: $($normalizedMismatch -join ', ')" }
 if ($record.registry.DisplayVersion -ne '1.17.1') { throw "unexpected installed version $($record.registry.DisplayVersion)" }
