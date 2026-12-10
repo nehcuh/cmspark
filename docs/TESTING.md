@@ -694,7 +694,7 @@ Companion `activity-752.test.ts`、`settings-assistant.test.ts`、`personal-work
 
 ### 截图录待办的一次性确认与 8000 输出上限（#1078）
 
-Companion `activity-manual-confirm-1078.test.ts` 用本机回环模型替身核实际线请求：未设置/清空时活动图像 `max_tokens` 为 8000（复用与专用两种模式，旧 `vision.max_tokens=1024` 不压低），显式 1024/64000 仍优先；一次性确认只绑定 64 位严格接收方，不写 `image_ai_enabled`/`ocr_ai_enabled`/consent，不带 `once` 的后续导入被拒，非手动来源被拒，接收方变化时迟到作业不提交，重试沿用同一原图，且标题核验与 Mini 询问图片仍取模型自身预算。扩展 `activity-screenshot-entry-1078-ui.test.ts` 用真实 `WorkspaceFrame → PersonalWorkspace → ScreenshotTodoEntry` 组件和实际 `ActivityService`（`tests/helpers/activity-ui-753.ts`）覆盖工作台入口与 Mini 票据入口的首次确认、已授权直接提交、取消/目标变化清理、旧 Companion 提示、失败重试与设置占位符。两者都不读现场应用目录、真实截图或凭据。
+Companion `activity-manual-confirm-1078.test.ts`（6 个用例）用本机回环模型替身核实际线请求：未设置/清空时活动图像 `max_tokens` 为 8000（复用与专用两种模式，旧 `vision.max_tokens=1024` 不压低），显式 1024/64000 仍优先；一次性确认只绑定 64 位严格接收方，不写 `image_ai_enabled`/`ocr_ai_enabled`/consent，不带 `once` 的后续导入被拒，非手动来源被拒，接收方变化时迟到作业不提交，重试沿用同一原图，目标不可用时 `model_unavailable` 提供原因且 `model_receiver` 不再冒充接收方、一次性请求以 `MODEL_UNAVAILABLE` 拒绝，且标题核验与 Mini 询问图片仍取模型自身预算。扩展 `activity-screenshot-entry-1078-ui.test.ts`（13 个用例）用真实 `WorkspaceFrame → PersonalWorkspace → ScreenshotTodoEntry/RecentActivitySources` 组件和实际 `ActivityService`（`tests/helpers/activity-ui-753.ts`）覆盖工作台入口与 Mini 票据入口的首次确认、已授权直接提交、取消/目标变化清理、旧 Companion 提示、失败重试、活动来源列表在重开工作台后的原行一次性重试（确认前 0 请求、同一 source id 与原图哈希、不新增来源）、自动来源不借用一次性确认、目标不可用时只显示原因以及设置占位符。两者都不读现场应用目录、真实截图或凭据。
 
 ## 活动记录平台适配（#758）
 
