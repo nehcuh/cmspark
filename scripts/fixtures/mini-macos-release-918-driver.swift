@@ -200,7 +200,11 @@ private enum MiniReleaseDriver {
   static func mouse(_ type: CGEventType, _ point: CGPoint, pid: pid_t? = nil) {
     let event = CGEvent(mouseEventSource: CGEventSource(stateID: .combinedSessionState), mouseType: type,
                         mouseCursorPosition: point, mouseButton: .left)!
-    if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
+    // Callers verify the target window belongs to pid before using its geometry.
+    // The dedicated hosted GUI has no live user desktop, so route real HID input
+    // through WindowServer rather than relying on postToPid's process queue.
+    _ = pid
+    event.post(tap: .cghidEventTap)
   }
 
   static func click(_ point: CGPoint, pid: pid_t? = nil) {
@@ -245,19 +249,20 @@ private enum MiniReleaseDriver {
 
   static func keyEscape(pid: pid_t? = nil) {
     let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .combinedSessionState), virtualKey: 53, keyDown: true)!
-    if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
+    _ = pid
+    event.post(tap: .cghidEventTap)
     let up = CGEvent(keyboardEventSource: CGEventSource(stateID: .combinedSessionState), virtualKey: 53, keyDown: false)!
-    if let pid { up.postToPid(pid) } else { up.post(tap: .cghidEventTap) }
+    up.post(tap: .cghidEventTap)
   }
 
   static func commandW() {
     let source = CGEventSource(stateID: .combinedSessionState)
     let down = CGEvent(keyboardEventSource: source, virtualKey: 13, keyDown: true)!
     down.flags = .maskCommand
-    down.postToPid(trayPid)
+    down.post(tap: .cghidEventTap)
     let up = CGEvent(keyboardEventSource: source, virtualKey: 13, keyDown: false)!
     up.flags = .maskCommand
-    up.postToPid(trayPid)
+    up.post(tap: .cghidEventTap)
   }
 
   static func closeNative(_ title: String) throws {
