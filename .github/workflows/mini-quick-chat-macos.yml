@@ -18,16 +18,25 @@ jobs:
       - name: Verify public release DMG and run isolated cross-entry acceptance
         env:
           MINI918_DMG_SHA256: df0184b0b1b192ec972aec2495a79af9fc7fd948e141a91373ed0a37c64a430f
+          MINI918_CFT_SHA256: 13b9e98ce56f5ce18e100a009f455c9285f399e7c9dc8a76fdf2f3a9755bb5f2
         run: |
           set -euo pipefail
           root=$(mktemp -d "$RUNNER_TEMP/mini918.XXXXXXXX")
-          mkdir -p "$root"/{download,mount,install,home,data,tmp,profile}
+          mkdir -p "$root"/{download,mount,install,home,data,tmp,profile,browser}
           echo "MINI918_ROOT=$root" >> "$GITHUB_ENV"
           dmg="$root/download/CMspark-v1.17.1-macOS-arm64.dmg"
           curl --fail --location --silent --show-error \
             "https://github.com/nehcuh/cmspark/releases/download/v1.17.1/CMspark-v1.17.1-macOS-arm64.dmg" \
             --output "$dmg"
           printf '%s  %s\n' "$MINI918_DMG_SHA256" "$dmg" | shasum -a 256 -c -
+          cft="$root/download/chrome-mac-arm64.zip"
+          curl --fail --location --silent --show-error \
+            "https://storage.googleapis.com/chrome-for-testing-public/155.0.8059.84/mac-arm64/chrome-mac-arm64.zip" \
+            --output "$cft"
+          printf '%s  %s\n' "$MINI918_CFT_SHA256" "$cft" | shasum -a 256 -c -
+          /usr/bin/ditto -x -k "$cft" "$root/browser"
+          chrome="$root/browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          codesign --verify --verbose "$root/browser/chrome-mac-arm64/Google Chrome for Testing.app"
           cleanup() {
             if [ -d "$root/mount/CMspark.app" ]; then hdiutil detach "$root/mount" -quiet || true; fi
           }
@@ -42,7 +51,7 @@ jobs:
           swiftc -parse-as-library scripts/fixtures/mini-macos-release-918-driver.swift \
             -o "$root/mini918-driver" -framework AppKit -framework ApplicationServices
           node scripts/accept-mini-macos-release-918.mjs \
-            --root "$root" --app "$root/install/CMspark.app" --driver "$root/mini918-driver"
+            --root "$root" --app "$root/install/CMspark.app" --driver "$root/mini918-driver" --chrome "$chrome"
       - name: Preserve structured acceptance receipts
         if: always()
         uses: actions/upload-artifact@v4

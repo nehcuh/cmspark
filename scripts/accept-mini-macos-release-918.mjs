@@ -21,10 +21,12 @@ assert.equal(process.env.RUNNER_OS, 'macOS')
 const root = path.resolve(args.root || '')
 const app = path.resolve(args.app || '')
 const driverBinary = path.resolve(args.driver || '')
+const chromeBinary = args.chrome ? path.resolve(args.chrome) : ''
 const runnerTemp = path.resolve(process.env.RUNNER_TEMP || '')
 assert.ok(root.startsWith(runnerTemp + path.sep), 'owned root must be below RUNNER_TEMP')
 assert.ok(app.startsWith(root + path.sep) && app.endsWith('/CMspark.app'))
 assert.ok(driverBinary.startsWith(root + path.sep))
+assert.ok(!chromeBinary || chromeBinary.startsWith(root + path.sep))
 const data = path.join(root, 'data')
 const home = path.join(root, 'home')
 const tmp = path.join(root, 'tmp')
@@ -222,7 +224,7 @@ async function closePage(cdp, target) {
   await poll('owned Chrome page did not close', async () => !(await targets()).some(row => row.id === target.id), 10000).catch(() => {})
 }
 async function startChrome() {
-  const candidates = [
+  const candidates = chromeBinary ? [chromeBinary] : [
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
   ]
@@ -252,6 +254,7 @@ async function startChrome() {
   browserCdp = await new CDP(browserWs).connect()
   const workerPath = path.join(extension, manifest.background.service_worker)
   const version = await browserCdp.call('Browser.getVersion')
+  receipt.platform.browser = version.product
   log('isolated-chrome-started', { product: version.product, worker: manifest.background.service_worker, workerBytes: fs.statSync(workerPath).size })
   let workerTarget
   let extensionId
