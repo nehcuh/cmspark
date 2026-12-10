@@ -311,6 +311,9 @@ async function startChrome() {
   const pairingTarget = await targetWhere('owned pairing page missing', row => row.type === 'page' && row.url === pairingUrl)
   const pairingPage = await connectTarget(pairingTarget)
   await poll('pairing page extension API was not ready', () => pairingPage.evaluate("document.readyState === 'complete' && typeof chrome.runtime?.sendMessage === 'function'"), 15000)
+  // Let the initial unpaired socket finish before setSecret replaces it; immediate
+  // replacement otherwise creates a second CONNECTING socket in the same turn.
+  await sleep(1500)
   secret = (await fsp.readFile(secretFile, 'utf8')).trim()
   assert.match(secret, /^[a-f0-9]{64}$/)
   const paired = await pairingPage.evaluate(`chrome.runtime.sendMessage({type:'ws.setSecret',secret:${JSON.stringify(secret)}})`)
@@ -441,7 +444,6 @@ try {
   log('release-artifact-accepted', { version: '1.17.1', copiedFromReadOnlyDmg: true })
 
   await startApp('1')
-  await startChrome()
   const nativeReady = await startDriver()
   await driver.command('enable')
   assert.equal(fs.existsSync(hiddenFile), false, 'tray enable did not clear the hidden preference')
@@ -455,6 +457,20 @@ try {
   await driver.command('meeting-close')
   receipt.entries.meeting = 'real fan action opened CMspark · 会议记录; no microphone or recording was requested'
 
+  await driver.command('cancel')
+  receipt.entries.fanCancel = 'Escape dismissed the real fan and left the orb visible'
+
+  await driver.command('drag')
+  const savedPosition = JSON.parse(await fsp.readFile(positionFile, 'utf8'))
+  assert.equal(typeof savedPosition.x, 'number')
+  assert.equal(typeof savedPosition.y, 'number')
+  await driver.command('hide')
+  assert.equal(fs.existsSync(hiddenFile), true, 'tray hide did not persist the hidden preference')
+  const shown = await driver.command('show')
+  assert.equal(fs.existsSync(hiddenFile), false)
+  receipt.placement = { dragged: true, positionFile: savedPosition, hideShowRestored: shown.frame }
+
+  await startChrome()
   await driver.command('search')
   const searchTarget = await targetWhere('real extension search popup missing', row => row.type === 'page' && row.url.includes('/tabs/mini.html?view=search'), 20000)
   const searchPage = await connectTarget(searchTarget)
@@ -464,9 +480,6 @@ try {
   await poll('real search did not return its controlled empty result', () => searchPage.evaluate(`document.body.innerText.includes(${JSON.stringify(query)}) && document.body.innerText.includes('没有找到')`), 15000)
   receipt.entries.search = { popup: searchTarget.url, query, result: 'real extension UI returned controlled no-match result' }
   await closePage(searchPage, searchTarget)
-
-  await driver.command('cancel')
-  receipt.entries.fanCancel = 'Escape dismissed the real fan and left the orb visible'
 
   if (nativeReady.screenCapture === true) {
     await driver.command('todo-cancel')
@@ -484,16 +497,6 @@ try {
     receipt.entries.screenshotTodo = { status: 'environment-limited', reason: 'CGPreflightScreenCaptureAccess was false; no permission request or bypass was made' }
     receipt.limitations.push('Hosted screen-recording permission was absent; actual screenshot review was not claimed.')
   }
-
-  await driver.command('drag')
-  const savedPosition = JSON.parse(await fsp.readFile(positionFile, 'utf8'))
-  assert.equal(typeof savedPosition.x, 'number')
-  assert.equal(typeof savedPosition.y, 'number')
-  await driver.command('hide')
-  assert.equal(fs.existsSync(hiddenFile), true, 'tray hide did not persist the hidden preference')
-  const shown = await driver.command('show')
-  assert.equal(fs.existsSync(hiddenFile), false)
-  receipt.placement = { dragged: true, positionFile: savedPosition, hideShowRestored: shown.frame }
 
   await driver.command('quit')
   await stopDriver()
