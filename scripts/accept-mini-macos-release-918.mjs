@@ -194,6 +194,29 @@ async function targetWhere(description, predicate, timeout = 15000) {
   }
 }
 async function connectTarget(target) { return new CDP(target.webSocketDebuggerUrl).connect() }
+async function diagnoseExtensionLoad() {
+  let page
+  try {
+    const created = await browserCdp.call('Target.createTarget', { url: 'chrome://extensions' })
+    const target = await targetWhere('extension diagnostics page missing', row => row.id === created.targetId, 5000)
+    page = await connectTarget(target)
+    const diagnostics = await poll('extension diagnostics did not render', () => page.evaluate(`(()=>{
+      const manager=document.querySelector('extensions-manager')
+      const list=manager?.shadowRoot?.querySelector('extensions-item-list')
+      if(!list?.shadowRoot)return null
+      return [...list.shadowRoot.querySelectorAll('extensions-item')].map(item=>({
+        id:item.data?.id,name:item.data?.name,path:item.data?.path,state:item.data?.state,
+        manifestErrors:item.data?.manifestErrors,runtimeErrors:item.data?.runtimeErrors,
+        installWarnings:item.data?.installWarnings
+      }))
+    })()`), 5000)
+    log('chrome-extension-load-diagnostics', { items: diagnostics })
+    await closePage(page, target)
+  } catch (error) {
+    log('chrome-extension-load-diagnostics-unavailable', { error: error.message })
+    page?.close()
+  }
+}
 async function closePage(cdp, target) {
   if (cdp) { try { await cdp.call('Page.close') } catch {} cdp.close() }
   await poll('owned Chrome page did not close', async () => !(await targets()).some(row => row.id === target.id), 10000).catch(() => {})
@@ -214,7 +237,8 @@ async function startChrome() {
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
     `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
     '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-    '--disable-component-update', '--no-service-autorun', '--password-store=basic', 'about:blank',
+    '--disable-component-update', '--no-service-autorun', '--password-store=basic',
+    '--enable-logging=stderr', '--log-level=0', '--vmodule=*/extensions/*=2', 'about:blank',
   ], { env: childEnv, stdio: ['ignore', 'ignore', 'pipe'] })
   chrome.stderr.pipe(chromeLog, { end: false })
   chrome.logStream = chromeLog
@@ -226,7 +250,16 @@ async function startChrome() {
   })
   const browserWs = `ws://127.0.0.1:${parts[0]}${parts[1]}`
   browserCdp = await new CDP(browserWs).connect()
-  const workerTarget = await targetWhere('packaged extension worker missing', row => row.type === 'service_worker' && row.url.startsWith('chrome-extension://') && row.url.endsWith('/' + manifest.background.service_worker), 20000)
+  const workerPath = path.join(extension, manifest.background.service_worker)
+  const version = await browserCdp.call('Browser.getVersion')
+  log('isolated-chrome-started', { product: version.product, worker: manifest.background.service_worker, workerBytes: fs.statSync(workerPath).size })
+  let workerTarget
+  try {
+    workerTarget = await targetWhere('packaged extension worker missing', row => row.type === 'service_worker' && row.url.startsWith('chrome-extension://') && row.url.endsWith('/' + manifest.background.service_worker), 20000)
+  } catch (error) {
+    await diagnoseExtensionLoad()
+    throw error
+  }
   workerCdp = await connectTarget(workerTarget)
   await workerCdp.call('Runtime.enable')
   await poll('packaged extension worker context was not ready', () => workerCdp.evaluate('chrome.runtime.id'))
