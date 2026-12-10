@@ -58,7 +58,7 @@ async function main() {
     }
     const [code] = await ended
     assert.equal(code,0)
-    assert.equal(opens,3)
+    assert.equal(opens,process.env.REVIEW_SWITCH === 'mini' ? 5 : 3)
     console.log(JSON.stringify({miniChatActions:opens}))
   } finally { web.stopSummonerWebServer(); await mini.stop() }
 }

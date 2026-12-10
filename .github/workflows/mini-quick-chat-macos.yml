@@ -47,25 +47,24 @@ jobs:
         run: |
           set -o pipefail
           bash diagnostic/diagnostic-key/build.sh product "$REVIEW_ROOT/build" 2>&1 | tee "$REVIEW_OUT/build.log"
-      - name: Reproduce immediate refocus with failure-only state capture
+      - name: Compare native Mini focus, ordinary fronting, and rapid activation
         working-directory: product/companion
         run: |
           set -euo pipefail
           app="$REVIEW_ROOT/build/ReviewKey1075.app"
-          first_failure=0
-          for number in 1 2 3 4 5 6; do
-            export REVIEW_SWITCH=quick
-            export REVIEW_OUT="$REVIEW_ROOT/out/quick-$number"
-            profile="$REVIEW_ROOT/profile-$number"
+          any_failure=0
+          for path in mini-1 mini-2 front-1 quick-1 quick-2 quick-3; do
+            export REVIEW_SWITCH="${path%-*}"
+            export REVIEW_OUT="$REVIEW_ROOT/out/$path"
+            profile="$REVIEW_ROOT/profile-$path"
             export HOME="$profile/home" CFFIXED_USER_HOME="$profile/home" TMPDIR="$profile/tmp"
             export CMSPARK_DATA_DIR="$profile/data" XDG_CONFIG_HOME="$profile/config" XDG_CACHE_HOME="$profile/cache" XDG_DATA_HOME="$profile/data"
             mkdir -p "$HOME" "$TMPDIR" "$CMSPARK_DATA_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$REVIEW_OUT"
-            echo "independent instance $number"
-            node --import tsx "$GITHUB_WORKSPACE/diagnostic/diagnostic-key/runner.cjs" "$app" 2>&1 | tee "$REVIEW_OUT/events.log" || first_failure=1
-            bash "$GITHUB_WORKSPACE/diagnostic/diagnostic-key/coverage.sh" "$REVIEW_ROOT/build" "$REVIEW_OUT" | tee "$REVIEW_OUT/coverage.log" || first_failure=1
-            if test "$first_failure" = 1; then break; fi
+            echo "independent path $path"
+            node --import tsx "$GITHUB_WORKSPACE/diagnostic/diagnostic-key/runner.cjs" "$app" 2>&1 | tee "$REVIEW_OUT/events.log" || any_failure=1
+            bash "$GITHUB_WORKSPACE/diagnostic/diagnostic-key/coverage.sh" "$REVIEW_ROOT/build" "$REVIEW_OUT" | tee "$REVIEW_OUT/coverage.log" || any_failure=1
           done
-          exit "$first_failure"
+          exit "$any_failure"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

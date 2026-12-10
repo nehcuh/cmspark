@@ -188,12 +188,23 @@ final class NotificationCount: NSObject {
       if let prior = retainedPeer, prior !== peer { throw Failure("pairing window identity changed") }
       retainedPeer = peer
       let peerClose=watch(peer), targetClose=watch(chat), oldID=chat.windowNumber, peerID=peer.windowNumber
-      let settled = ProcessInfo.processInfo.environment["REVIEW_SWITCH"] == "settled"
-      if settled {
+      let route = ProcessInfo.processInfo.environment["REVIEW_SWITCH"] ?? "quick"
+      let settled = route == "settled"
+      if settled || route == "mini" {
         try await wait("pairing did not take key before returning to chat") { focused(peer) }
         phase("pair-has-key",["mode":mode,"peer":peerID,"targetKey":chat.isKeyWindow])
       }
-      try await focus(chat,mode)
+      if route == "mini" {
+        try await press(hold:true)
+        try await wait("Mini did not return focus to existing "+mode) { focused(chat) && !peer.isKeyWindow }
+        phase("product-Mini-returned-key",["mode":mode,"target":chat.windowNumber,"peer":peer.windowNumber])
+      } else if route == "front" {
+        guard app.isActive, NSWorkspace.shared.frontmostApplication?.processIdentifier == me.processIdentifier else { throw Failure("frontmost app changed") }
+        chat.makeKeyAndOrderFront(nil)
+        try await wait("fronted window is not key") { focused(chat) }
+      } else {
+        try await focus(chat,mode)
+      }
       if settled {
         for _ in 0..<10 {
           try await pause(50)
@@ -201,7 +212,11 @@ final class NotificationCount: NSObject {
         }
       }
       func state(_ checkpoint: String) {
+        let info = CGWindowListCopyWindowInfo(.optionIncludingWindow,CGWindowID(oldID)) as? [[String:Any]]
+        let own = info?.first(where:{ ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == me.processIdentifier })
         phase(checkpoint,["mode":mode,"target":oldID,"isKey":chat.isKeyWindow,"appKey":app.keyWindow?.windowNumber ?? -1,
+          "inAppWindowList":app.windows.contains(where:{$0 === chat}),"inWindowServer":own != nil,
+          "onScreen":(own?[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? false,
           "firstResponder":chat.firstResponder.map { NSStringFromClass(type(of:$0)) } ?? "",
           "targetWillClose":targetClose.count,"targetVisible":chat.isVisible,"targetMini":chat.isMiniaturized,
           "peer":peerID,"peerKey":peer.isKeyWindow,"peerWillClose":peerClose.count,"peerVisible":peer.isVisible,
@@ -214,7 +229,17 @@ final class NotificationCount: NSObject {
       do {
         try await wait("target did not close once: "+mode) { targetClose.count==1 && !chat.isVisible && !chat.isMiniaturized }
       } catch {
-        state("after-7s"); try snapshot(mode); throw error
+        state("after-7s"); try snapshot(mode)
+        try await press(hold:true)
+        try await pause(2400)
+        let visible = app.windows.filter { $0.title == "CMspark快速对话" && $0.isVisible }
+        let fresh = visible.first(where:{$0 !== chat})
+        phase("intentional-Mini-after-failure",["mode":mode,"previous":oldID,"oldVisible":chat.isVisible,
+          "visibleChats":visible.map{$0.windowNumber},"newWindow":fresh != nil,
+          "newWebView":fresh.map{$0.contentView is WKWebView && $0.contentView !== page} ?? false,
+          "newNumber":fresh?.windowNumber ?? -1,"peerVisible":peer.isVisible,"peerWillClose":peerClose.count,
+          "orbVisible":orb.isVisible,"orbWillClose":orbClose.count,"targetWillClose":targetClose.count])
+        throw error
       }
       try await pause(2050)
       guard named("CMspark快速对话")==nil, targetClose.count==1, peer.isVisible, peerClose.count==0,
