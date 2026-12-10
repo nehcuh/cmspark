@@ -16,8 +16,9 @@ stdout.touch(mode=0o600)
 stderr.touch(mode=0o600)
 
 def forward():
-    for line in sys.stdin.buffer:
-        os.write(fd, line)
+    while data := os.read(0, 65536):
+        while data:
+            data = data[os.write(fd, data):]
 
 threading.Thread(target=forward, daemon=True).start()
 params = ["/usr/bin/open", "-n", "-W", "--stdin", str(fifo), "--stdout", str(stdout), "--stderr", str(stderr)]

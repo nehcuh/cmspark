@@ -134,7 +134,14 @@ final class NotificationCount: NSObject {
             key.modifiers == NSEvent.ModifierFlags.command.rawValue else { throw Failure("W reached wrong window: "+label) }
     }
     // LaunchServices started a regular GUI application; prove the event route on an ordinary NSWindow.
-    guard app.setActivationPolicy(.regular) else { throw Failure("could not request regular policy for fixture control") }
+    func requirePolicy(_ wanted: NSApplication.ActivationPolicy, _ label: String) async throws {
+      let initial = app.activationPolicy()
+      if initial != wanted { _ = app.setActivationPolicy(wanted) }
+      phase("activation-policy",["stage":label,"initial":initial.rawValue,
+        "requested":wanted.rawValue,"actual":app.activationPolicy().rawValue])
+      try await wait("wrong activation policy: "+label) { app.activationPolicy() == wanted }
+    }
+    try await requirePolicy(.regular,"fixture control")
     let ctrl = NSWindow(contentRect:NSRect(x:110,y:110,width:280,height:160),styleMask:[.titled,.closable],backing:.buffered,defer:false)
     ctrl.isReleasedWhenClosed = false
     let hits = NotificationCount()
@@ -145,7 +152,7 @@ final class NotificationCount: NSObject {
     try await wait("ordinary window button did not receive W") { hits.count == 1 }
     phase("control-received",["hits":hits.count,"stillKey":ctrl.isKeyWindow])
     try snapshot("control"); ctrl.close()
-    guard app.setActivationPolicy(.accessory) else { throw Failure("could not restore production tray policy") }
+    try await requirePolicy(.accessory,"production tray")
     try await wait("missing Mini orb") { named("CMspark Mini") != nil }
     let orb = named("CMspark Mini")!, orbClose = watch(orb)
     // INSERT_PRODUCT_PRESS
