@@ -25,6 +25,8 @@ const closeHandler = sourceSlice("  window.finishMiniMeeting = async function(){
 const pageHideHandler = sourceSlice('  window.addEventListener("pagehide", function(){', "  function statusFromEvent(d){")
 // What a history-list item runs for the meeting it names: the page's own open of a saved meeting.
 const pastMeetingHandler = sourceSlice("  function openPastMeeting(id){", "  function paintDiarized(d){")
+// The page's PCM helpers, which a recording import reads from the scope around the workflow.
+const pcmHelpers = sourceSlice("  var STT_RATE=16000;", "  var STT_DICTATION_MS") + sourceSlice("  function floatToS16(input){", "  function teardownStt(){")
 const wait = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms))
 async function until(predicate: () => boolean, label: string, turns = 2600) {
   for (let turn = 0; turn < turns; turn++) { if (predicate()) return; await wait(5) }
@@ -61,6 +63,8 @@ type HarnessOptions = {
   /** Minutes consent sheet reply; generating minutes itself stays an unexpected request. */
   prepare?: (body: any) => any
   importReference?: (body: any) => any
+  /** A recording import's final reply from the transcriber, where a hold stands between them. */
+  sttEnd?: (body: any) => any
 }
 function harness(mode: Mode, pending?: { meeting: string; capture: string; error?: string; stopped?: string }, options: HarnessOptions = {}) {
   const OWNER = "mtg_fictional"
@@ -69,6 +73,7 @@ function harness(mode: Mode, pending?: { meeting: string; capture: string; error
   const terminal = new Map<string, string>()
   let owner: string | null = pending?.capture ?? null, file = "unopened", released = false, endDown = false
   let micOpens = 0, micStops = 0, mixStops = 0, contexts = 0, contextCloses = 0
+  const appended: any[] = []
   const $ = (id: string) => {
     if (!elements.has(id)) elements.set(id, {
       value: "", textContent: "", hidden: ["meetingMinutes", "meetingRetry", "meetingCancel"].includes(id), disabled: false,
@@ -83,6 +88,8 @@ function harness(mode: Mode, pending?: { meeting: string; capture: string; error
   class FictionalAudioContext {
     currentTime = 0; sampleRate = 16000; destination = {}
     constructor() { contexts++ }
+    // A recording import decodes its file into one fictional second of silence.
+    async decodeAudioData() { return { length: 16000, duration: 1, sampleRate: 16000, numberOfChannels: 1, getChannelData: () => new Float32Array(16000) } }
     createGain() { return { ...connection(), gain: { value: 0 } } }
     createMediaStreamSource() { return connection() }
     createScriptProcessor() { return connection() }
@@ -115,9 +122,16 @@ function harness(mode: Mode, pending?: { meeting: string; capture: string; error
     if (url === "/api/meeting/minutes/prepare") return options.prepare ? options.prepare(body) :
       { type: "meeting.minutes_prepared", consent_token: "fictional-consent", target: { model_name: "fictional", base_url: "fictional" }, material: { transcript_chars: 7 } }
     if (url.startsWith("/api/meeting/recordings?")) return { recordings: [] }
+    // A transcript line of a recording import, as the store answers the append of it.
+    if (url === "/api/meeting/append") {
+      appended.push(body)
+      return { meeting: { ...meeting, id: body.id, original_transcript: [{ segment_id: body.segment_id, text: body.text, source: "stt" }] } }
+    }
     const status = { queue_contract: 1, capture_id: body.sessionId, meeting_id: OWNER, capture_epoch: 1, credits: [], committed_end: 0,
       server_received_end: 0, processed_end: 0, inflight_segment: null, saved_text_segments: 0, eta_seconds: null }
     if (url === "/api/stt/start") return { ...status, type: "voice.stt.partial", input_open: true, status: "receiving" }
+    if (url === "/api/stt/chunk") return { ...status, type: "voice.stt.partial", input_open: true, status: "receiving" }
+    if (url === "/api/stt/end" && options.sttEnd) return options.sttEnd(body)
     if (mode === "slowDrain" && url === "/api/stt/end") await wait(3950)
     if (mode === "drainFail" && url === "/api/stt/end") throw new Error("fictional drain failure")
     if (url === "/api/stt/end" || url === "/api/stt/abort") return {
@@ -172,12 +186,12 @@ function harness(mode: Mode, pending?: { meeting: string; capture: string; error
     window, lastMeetingId: options.fresh ? "" : OWNER, meetingId: "", meetingAck: true, voiceAck: true, summonerVoice: null,
     voiceSettings: { sttEngine: "local", localModelId: "medium" }, loadVoiceSettings: options.settings ?? (async () => true),
     miniPlatform: "macos", setStatus() {}, showMeetingDesk() {}, selectMeetingView() {}, setMeetingUi() {},
-    renderMeetingEvidence() {}, startRecClock() {}, stopRecClock() {}, loadMeetingHistory() {}, paintTranscript() {},
+    renderMeetingEvidence() {}, startRecClock() {}, stopRecClock() {}, loadMeetingHistory() {}, paintTranscript() {}, appendMeetingLive() {},
     loadRecordingFiles() {}, showMeetingHistory() {}, displayMeetingMinutes() {},
   })
   vm.runInContext(MEETING_PCM_BROWSER_JS + SUMMONER_MEETING_MEDIA_JS + SUMMONER_MEETING_WORKFLOW_JS + recordingUi + recordHandler + closeHandler + pastMeetingHandler, context)
   return {
-    context, $, nativeActions, projections, ended, apiCalls,
+    context, $, nativeActions, projections, ended, apiCalls, appended,
     // The system confirms later stops, or reports a permanent movie failure late.
     release() { released = true },
     takeServerDown() { endDown = true },
@@ -655,7 +669,7 @@ async function realMeetingFixture() {
       end: (body: any) => call("meeting.end", body),
       ...options,
     })
-    return { id: meeting.id, h, writes, disk: () => JSON.parse(fs.readFileSync(file, "utf8")) }
+    return { id: meeting.id, h, writes, appended: h.appended, disk: () => JSON.parse(fs.readFileSync(file, "utf8")) }
   }
   return { call, restored, store }
 }
@@ -1221,6 +1235,486 @@ test("a closing save that fails keeps the window open with the reason visible an
   assert.equal(await h.context.window.finishMiniMeeting(), true)
   assert.deepEqual(disk(), stored("fictional second draft", "fictional-input.txt"))
   assert.deepEqual(writes.map(plain), [DRAFT("first"), DRAFT("second"), DRAFT("second")])
+})
+
+// A reference file and a close. The independent review's fictional inputs: a stored
+// `fictional meeting decision 247` / `fictional-input.txt`, a typed first draft, and the
+// selected UTF-8 file `fictional-selected.txt` holding `fictional imported decision 249`.
+const IMPORTED = "fictional imported decision 249"
+/** The selected file as the page's file input hands it over; the product's own parser reads it. */
+function selectedFile() {
+  const bytes = Buffer.from(IMPORTED, "utf8")
+  return { name: "fictional-selected.txt", type: "text/plain", size: bytes.length,
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer }
+}
+const IMPORTED_WRITE = (id: string) => ({ id, reference_partial: true, reference_notes: IMPORTED, reference_name: "fictional-selected.txt" })
+/** The page's own entry, as a chooser answers it: the button opens the file input and the
+ *  input's change carries the file. `importing` settles once the page has settled after it. */
+function selectReference(h: ReturnType<typeof harness>, file = selectedFile()) {
+  let opened = 0
+  h.$("meetingReferenceFile").click = () => { opened++ }
+  h.$("meetingReferenceImport").onclick()
+  return { opened, importing: h.$("meetingReferenceFile").onchange.call({ files: [file], value: "" }) }
+}
+/** The store's write of the reference cannot reach the disk: its file is replaced by a
+ *  directory of the same name, so the store's own atomic write fails where it renames.
+ *  `restore` puts back what was stored, unchanged. */
+function unwritableReference(id: string) {
+  const file = path.join(MEETING_TEST_DATA_DIR, "meetings", id, "reference.json")
+  const storedBytes = fs.readFileSync(file)
+  fs.rmSync(file); fs.mkdirSync(file)
+  return () => { fs.rmSync(file, { recursive: true }); fs.writeFileSync(file, storedBytes, { mode: 0o600 }) }
+}
+/** A reopened page on the product's real store and real parser. `writes` is every reference
+ *  write the page sends and `results` what the store answered; the hooks stand between a
+ *  request and the store the way the review's HTTP server held its receipts. */
+async function importPage(route: {
+  write?: (body: any, call: (type: string, body: any) => Promise<any>, writes: any[]) => Promise<any>
+  parse?: (body: any, call: (type: string, body: any) => Promise<any>) => Promise<any>
+  settings?: () => Promise<boolean>
+  sttEnd?: (body: any) => any
+} = {}) {
+  const { call, restored } = await realMeetingFixture()
+  const writes: any[] = [], results: any[] = []
+  const page = await restored({
+    reference: async (body: any) => {
+      writes.push(body)
+      const reply = await (route.write ? route.write(body, call, writes) : call("meeting.set_reference", body))
+      results.push(reply.code === undefined ? { type: reply.type } : { type: reply.type, code: reply.code })
+      return reply
+    },
+    importReference: (body: any) => route.parse ? route.parse(body, call) : call("meeting.import_reference", body),
+    settings: route.settings, sttEnd: route.sttEnd,
+  })
+  await until(() => page.h.$("meetingReferenceNotes").value === "fictional meeting decision 247", "the stored notes are shown")
+  return { ...page, call, writes, results }
+}
+/** The same stored meeting opened by a later page, as after the window was reopened. */
+async function reopenedPage(call: (type: string, body: any) => Promise<any>, id: string, notes: string) {
+  const h = harness("recover", { meeting: id, capture: randomUUID(), stopped: "true", error: "视频保存失败：fictional" }, {
+    fresh: true, read: (meeting: string) => call("meeting.get", { id: meeting }),
+  })
+  await until(() => h.$("meetingReferenceNotes").value === notes, "a later page shows the stored notes")
+  return h
+}
+
+test("a reference file selected while a close waits for its save is parsed and stored before the page unloads", async () => {
+  // The independent review's order: the first draft is on the store's disk and its receipt is
+  // still on its way when the user selects a file. The parser has read the file, but its reply
+  // would come later than that receipt.
+  let receipt!: () => void, deliver!: () => void, parsed!: () => void
+  const receiptHeld = new Promise<void>(resolve => { receipt = resolve })
+  const parseHeld = new Promise<void>(resolve => { deliver = resolve })
+  const parsing = new Promise<void>(resolve => { parsed = resolve })
+  let reads = 0
+  const { id, call, h, writes, results, disk } = await importPage({
+    write: async (body, call, writes) => {
+      const reply = await call("meeting.set_reference", body)
+      if (writes.length === 1) await receiptHeld
+      return reply
+    },
+    parse: async (body, call) => { reads++; const reply = await call("meeting.import_reference", body); parsed(); await parseHeld; return reply },
+  })
+  const file = selectedFile()
+  type(h, "fictional draft 1")
+  let settled = false
+  const closing = h.context.window.finishMiniMeeting().then((value: boolean) => { settled = true; return value })
+  await until(() => writes.length === 1, "the first draft is on the store's disk, its receipt held")
+  assert.equal(h.$("meetingReferenceImport").disabled, false, "the page takes a file while the close waits")
+  const { opened, importing } = selectReference(h, file)
+  assert.equal(opened, 1, "the import button opens the file input")
+  await parsing
+  assert.equal(reads, 1, "the parser read the selected file")
+  receipt()
+  await until(() => vm.runInContext("meetingReferenceDirty('notes')", h.context) === false || settled, "the first draft's receipt reaches the page")
+  await wait(40)
+  const answeredWhileParsing = settled
+  // A page that was already granted its close has unloaded: a reply sent to it now arrives nowhere.
+  if (!settled) deliver()
+  const closed = await answered(closing, "the close answers")
+  assert.equal(Buffer.from(await file.arrayBuffer()).toString("utf8"), IMPORTED, "the selected file is still the user's own file, whichever way the close went")
+  assert.deepEqual(writes.map(plain), [
+    { id, reference_partial: true, reference_notes: "fictional draft 1" }, IMPORTED_WRITE(id),
+  ], answeredWhileParsing
+    ? "the close was granted while the file was still being parsed, so its text and name were never written to the meeting (writes " + writes.length + ", stored " + JSON.stringify(disk()) + ")"
+    : "the page that accepted the file stored it")
+  assert.equal(closed, true, "the close is granted")
+  assert.equal(answeredWhileParsing, false, "only after the file was parsed and its reply stored")
+  assert.deepEqual(results, [{ type: "meeting.updated" }, { type: "meeting.updated" }], "both writes are the store's own confirmations")
+  assert.equal(h.$("meetingReferenceName").textContent, "fictional-selected.txt")
+  assert.equal(h.$("meetingReferenceImport").disabled, true, "a page about to unload takes no further file")
+  // The unload that follows the granted close stores nothing more.
+  const page = unloading(h, (body: any) => call("meeting.end", body))
+  page.hide(); page.hide()
+  await page.settled()
+  assert.deepEqual(page.beacons, [])
+  assert.equal(writes.length, 2)
+  assert.deepEqual(disk(), stored(IMPORTED, "fictional-selected.txt"), "the meeting's own material holds the file's text and name")
+  assert.equal(h.context.meetingReferenceImport, null, "the import had finished before the page froze")
+  await importing
+  // What a reopened window shows is the stored reference, not what the closed page last displayed.
+  const again = await reopenedPage(call, id, IMPORTED)
+  assert.deepEqual(shown(again), [IMPORTED, "fictional-selected.txt"], "a later page shows the imported text and its file name")
+})
+
+test("a reference file parsed at once while a close waits is stored, and the page keeps showing its name", async () => {
+  // The control for the late order: the parse answers before the first draft's receipt does.
+  let receipt!: () => void
+  const held = new Promise<void>(resolve => { receipt = resolve })
+  const { id, h, writes, results, disk } = await importPage({
+    write: async (body, call, writes) => {
+      const reply = await call("meeting.set_reference", body)
+      if (writes.length === 1) await held
+      return reply
+    },
+  })
+  type(h, "fictional draft 1")
+  let settled = false
+  const closing = h.context.window.finishMiniMeeting().then((value: boolean) => { settled = true; return value })
+  await until(() => writes.length === 1, "the first draft is on the store's disk, its receipt held")
+  const { importing } = selectReference(h)
+  await until(() => h.$("meetingReferenceNotes").value === IMPORTED, "the imported text is in the form")
+  assert.equal(settled, false, "the close is still waiting for its own save")
+  const writtenBeforeTheReceipt = writes.length
+  receipt()
+  assert.equal(await answered(closing, "the close answers"), true)
+  await importing
+  assert.deepEqual(writes.map(plain), [{ id, reference_partial: true, reference_notes: "fictional draft 1" }, IMPORTED_WRITE(id)])
+  assert.deepEqual(results, [{ type: "meeting.updated" }, { type: "meeting.updated" }])
+  assert.deepEqual(disk(), stored(IMPORTED, "fictional-selected.txt"))
+  // The first draft's late receipt carries the file name that was stored before the import.
+  assert.equal(h.$("meetingReferenceName").textContent, "fictional-selected.txt", "a late receipt does not put the old file name back into the page")
+  assert.equal(writtenBeforeTheReceipt, 1, "one reference write is in flight at a time: the file's own write follows the closing save")
+  assert.equal(h.$("meetingReferenceNotes").value, IMPORTED)
+  assert.equal(h.$("meetingReferenceNotes").disabled, true)
+  assert.equal(h.$("meetingReferenceImport").disabled, true)
+})
+
+test("a close asked while an accepted reference file is still being parsed waits for it, then unloads with the file stored", async () => {
+  // The other order: the file is selected first and the close is asked while the parser's
+  // reply is still on its way.
+  let deliver!: () => void, parsed!: () => void
+  const parseHeld = new Promise<void>(resolve => { deliver = resolve })
+  const parsing = new Promise<void>(resolve => { parsed = resolve })
+  const { id, h, writes, disk } = await importPage({
+    parse: async (body, call) => { const reply = await call("meeting.import_reference", body); parsed(); await parseHeld; return reply },
+  })
+  type(h, "fictional draft 1")
+  const { opened, importing } = selectReference(h)
+  assert.equal(opened, 1)
+  await parsing
+  assert.equal(h.$("meetingReferenceNotes").value, "fictional draft 1", "the parser has read the file; the page has not received it yet")
+  let settled = false, reason = ""
+  const closing = h.context.window.finishMiniMeeting().then((value: boolean) => { settled = true; reason = h.$("meetingWorkflowStatus").textContent; return value })
+  await wait(40)
+  const answeredWhileParsing = settled
+  deliver()
+  const closed = await answered(closing, "the close answers")
+  assert.equal(closed, true, answeredWhileParsing
+    ? "the close was refused while the accepted file was still being parsed (" + reason + ")"
+    : "the close is granted after the accepted file is stored")
+  assert.equal(answeredWhileParsing, false, "the close does not answer while the accepted file is unfinished")
+  await importing
+  // An import replaces the note, as every import does: the file is the one write.
+  assert.deepEqual(writes.map(plain), [IMPORTED_WRITE(id)])
+  assert.deepEqual(disk(), stored(IMPORTED, "fictional-selected.txt"))
+  assert.deepEqual(shown(h), [IMPORTED, "fictional-selected.txt"])
+  assert.equal(h.$("meetingReferenceNotes").disabled, true, "the page is frozen behind the granted close")
+  assert.equal(h.$("meetingReferenceImport").disabled, true)
+})
+
+test("a reference file whose real write fails during a close keeps the window open with the reason, and the next close stores it", async () => {
+  // The review's fault: a write of the imported text cannot reach the disk. The first draft's
+  // receipt is late, so the file is selected while the close waits for it.
+  let receipt!: () => void, unwritable = true
+  const held = new Promise<void>(resolve => { receipt = resolve })
+  const { id, h, writes, results, disk } = await importPage({
+    write: async (body, call, writes) => {
+      if (!unwritable || !String(body.reference_notes).includes("imported decision")) {
+        const reply = await call("meeting.set_reference", body)
+        if (writes.length === 1) await held
+        return reply
+      }
+      const restore = unwritableReference(body.id)
+      try { return await call("meeting.set_reference", body) } finally { restore() }
+    },
+  })
+  type(h, "fictional draft 1")
+  const closing = h.context.window.finishMiniMeeting()
+  await until(() => writes.length === 1, "the first draft is on the store's disk, its receipt held")
+  const { importing } = selectReference(h)
+  await until(() => h.$("meetingReferenceNotes").value === IMPORTED, "the imported text is in the form")
+  receipt()
+  assert.equal(await answered(closing, "the close answers"), false, "a file that could not be stored does not leave with the page")
+  await importing
+  assert.deepEqual(results, [
+    { type: "meeting.updated" }, { type: "meeting.error", code: "reference_save_failed" },
+  ], "the store's own refusal of the imported write; the close sends no second attempt on its own")
+  assert.match(h.$("meetingWorkflowStatus").textContent, /参考笔记保存失败，原稿仍在面板中，请重试/, "the reason stays visible")
+  assert.deepEqual(shown(h), [IMPORTED, "fictional-selected.txt"], "the imported text and name are still in the form")
+  assert.equal(h.$("meetingReferenceNotes").disabled, false, "the window stays usable")
+  assert.equal(h.$("meetingReferenceImport").disabled, false)
+  assert.deepEqual(disk(), stored("fictional draft 1", "fictional-input.txt"), "the earlier draft is still what the meeting holds")
+  // The store takes writes again. The retry is the user's: a later close stores the text that stayed in the form.
+  unwritable = false
+  assert.equal(await h.context.window.finishMiniMeeting(), true)
+  assert.deepEqual(writes.map(plain).at(-1), { id, reference_partial: true, reference_notes: IMPORTED, reference_name: "fictional-selected.txt" })
+  assert.deepEqual(disk(), stored(IMPORTED, "fictional-selected.txt"))
+  assert.equal(writes.length, 3)
+})
+
+test("a close asked during an import whose real write fails is refused with that failure as its reason", async () => {
+  let deliver!: () => void, parsed!: () => void, unwritable = true
+  const parseHeld = new Promise<void>(resolve => { deliver = resolve })
+  const parsing = new Promise<void>(resolve => { parsed = resolve })
+  const { h, writes, disk } = await importPage({
+    parse: async (body, call) => { const reply = await call("meeting.import_reference", body); parsed(); await parseHeld; return reply },
+    write: async (body, call) => {
+      if (!unwritable || !String(body.reference_notes).includes("imported decision")) return call("meeting.set_reference", body)
+      const restore = unwritableReference(body.id)
+      try { return await call("meeting.set_reference", body) } finally { restore() }
+    },
+  })
+  type(h, "fictional draft 1")
+  const { importing } = selectReference(h)
+  await parsing
+  let reason = ""
+  const closing = h.context.window.finishMiniMeeting().then((value: boolean) => { reason = h.$("meetingWorkflowStatus").textContent; return value })
+  deliver()
+  assert.equal(await answered(closing, "the close answers"), false, "the file is not stored, so the page does not unload")
+  await importing
+  assert.match(reason, /参考笔记保存失败，原稿仍在面板中，请重试/, "what the page says when it refuses the close")
+  assert.deepEqual(writes.map(plain), [IMPORTED_WRITE(writes[0].id)], "one write, the file's, and it failed")
+  assert.deepEqual(disk(), stored("fictional meeting decision 247", "fictional-input.txt"), "nothing replaced the stored reference")
+  assert.deepEqual(shown(h), [IMPORTED, "fictional-selected.txt"], "the imported text is still in the form to be saved again")
+  assert.equal(h.$("meetingReferenceNotes").disabled, false)
+  unwritable = false
+  assert.equal(await h.context.window.finishMiniMeeting(), true)
+  assert.deepEqual(disk(), stored(IMPORTED, "fictional-selected.txt"))
+})
+
+test("a page frozen by a granted close takes no reference file on either entry and says so", async () => {
+  let receipt!: () => void
+  const held = new Promise<void>(resolve => { receipt = resolve })
+  const { h, writes, disk } = await importPage({
+    write: async (body, call) => { const reply = await call("meeting.set_reference", body); await held; return reply },
+  })
+  type(h, "fictional draft 1")
+  const closing = h.context.window.finishMiniMeeting()
+  await until(() => writes.length === 1, "the first draft is being saved")
+  receipt()
+  assert.equal(await answered(closing, "the close answers"), true)
+  assert.equal(h.$("meetingReferenceImport").disabled, true, "the import button is disabled as soon as the close is granted")
+  let opened = 0
+  h.$("meetingReferenceFile").click = () => { opened++ }
+  h.$("meetingReferenceImport").onclick()
+  assert.equal(opened, 0, "the import button opens no file chooser once the close is granted")
+  assert.match(h.$("meetingWorkflowStatus").textContent, /窗口正在关闭，没有导入所选文件/)
+  // A file that reaches the input anyway, from a chooser opened before the close was granted.
+  await h.$("meetingReferenceFile").onchange.call({ files: [selectedFile()], value: "" })
+  assert.equal(h.apiCalls.filter(url => url === "/api/meeting/reference/import").length, 0, "it is not sent to the parser")
+  assert.match(h.$("meetingWorkflowStatus").textContent, /窗口正在关闭，没有导入所选文件/, "the reason is shown for this entry too")
+  assert.equal(h.$("meetingReferenceNotes").value, "fictional draft 1")
+  assert.equal(writes.length, 1)
+  assert.deepEqual(disk(), stored("fictional draft 1", "fictional-input.txt"))
+  vm.runInContext("meetingControls(false)", h.context)
+  assert.equal(h.$("meetingReferenceImport").disabled, true, "and no later repaint reopens it")
+})
+
+test("a file still being parsed after the last closing save keeps the window open, and its own import stores it", async () => {
+  const receipts: (() => void)[] = []
+  let held = true
+  let deliver!: () => void, parsed!: () => void
+  const parseHeld = new Promise<void>(resolve => { deliver = resolve })
+  const parsing = new Promise<void>(resolve => { parsed = resolve })
+  const { h, writes, disk } = await importPage({
+    write: async (body, call) => {
+      const reply = await call("meeting.set_reference", body)
+      if (held) await new Promise<void>(resolve => { receipts.push(resolve) })
+      return reply
+    },
+    parse: async (body, call) => { const reply = await call("meeting.import_reference", body); parsed(); await parseHeld; return reply },
+  })
+  const rounds: number = h.context.MEETING_CLOSE_SAVE_ROUNDS ?? 5
+  type(h, "fictional draft 1")
+  let settled = false
+  const closing = h.context.window.finishMiniMeeting().then((value: boolean) => { settled = true; return value })
+  const drafts = (count: number) => Array.from({ length: count }, (_, index) => "fictional draft " + (index + 1))
+  for (let round = 1; round < rounds; round++) {
+    await until(() => (writes.length >= round && receipts.length >= round) || settled, "save " + round + " is in flight")
+    if (settled) break
+    type(h, "fictional draft " + (round + 1))
+    receipts[round - 1]()
+  }
+  // The last save is in flight: the user types one more draft and selects a file.
+  await until(() => (writes.length >= rounds && receipts.length >= rounds) || settled, "the last save is in flight")
+  type(h, "fictional draft " + (rounds + 1))
+  const { importing } = selectReference(h)
+  await parsing
+  for (const release of receipts) release()
+  assert.equal(await answered(closing, "the bounded closing saves answer"), false, "the close gives up instead of unloading with a file unfinished")
+  assert.match(h.$("meetingWorkflowStatus").textContent, /参考笔记仍在导入，已取消关闭/, "the reason names the import")
+  assert.equal(h.$("meetingReferenceNotes").value, "fictional draft " + (rounds + 1), "the form is as the user left it")
+  assert.deepEqual(writes.map(plain).map(body => body.reference_notes), drafts(rounds))
+  held = false
+  deliver()
+  await importing
+  // The import the page had accepted finishes on its own, and replaces the note as every import does.
+  assert.deepEqual(disk(), stored(IMPORTED, "fictional-selected.txt"), "the accepted file is stored although the close was refused")
+  assert.equal(await h.context.window.finishMiniMeeting(), true)
+  assert.deepEqual(disk(), stored(IMPORTED, "fictional-selected.txt"))
+})
+
+// The page's other import entry, on a fictional recording file. The browser decodes it into one
+// silent second; what the transcriber makes of it is the fixture's to say.
+const RECORDING_BYTES = 32044
+function recordingFile() {
+  return { name: "fictional-recording.wav", type: "audio/wav", size: RECORDING_BYTES,
+    arrayBuffer: async () => new ArrayBuffer(RECORDING_BYTES) }
+}
+/** The recording entry, as a chooser answers it: the button opens the file input and the
+ *  input's change carries the file. `importing` settles once the page has settled after it. */
+function selectRecording(h: ReturnType<typeof harness>) {
+  vm.runInContext(pcmHelpers, h.context)
+  h.context.window.AudioContext = h.context.AudioContext
+  let opened = 0
+  h.$("meetingAudioFile").click = () => { opened++ }
+  h.$("meetingAudioImport").onclick()
+  return { opened, importing: h.$("meetingAudioFile").onchange.call({ files: [recordingFile()], value: "" }) }
+}
+const TRANSCRIBED = "fictional imported line 250"
+
+test("a recording file accepted while a close waits cancels that close, finishes in the window, and a later close succeeds", async () => {
+  // The review's order on the other entry: the first draft's receipt is held and a recording is
+  // selected while the close waits for it. Transcribing is long, so the close is not held open
+  // until it is done: it is cancelled with the reason, and the window stays for the import.
+  let receipt!: () => void, decode!: (ready: boolean) => void, transcribing!: () => void, answer!: () => void
+  const held = new Promise<void>(resolve => { receipt = resolve })
+  const decoding = new Promise<boolean>(resolve => { decode = resolve })
+  const reached = new Promise<void>(resolve => { transcribing = resolve })
+  const reply = new Promise<void>(resolve => { answer = resolve })
+  const { id, h, writes, appended, disk } = await importPage({
+    write: async (body, call, writes) => {
+      const reply = await call("meeting.set_reference", body)
+      if (writes.length === 1) await held
+      return reply
+    },
+    settings: () => decoding,
+    sttEnd: async (body: any) => { transcribing(); await reply; return { type: "voice.stt.result", sessionId: body.sessionId, text: TRANSCRIBED } },
+  })
+  type(h, "fictional draft 1")
+  let settled = false, reason = "", hint = ""
+  const closing = h.context.window.finishMiniMeeting().then((value: boolean) => {
+    settled = true; reason = h.$("meetingWorkflowStatus").textContent; hint = h.$("meetingHint").textContent; return value
+  })
+  await until(() => writes.length === 1, "the first draft is on the store's disk, its receipt held")
+  assert.equal(h.$("meetingAudioImport").disabled, false, "the page takes a recording file while the close waits")
+  const { opened, importing } = selectRecording(h)
+  assert.equal(opened, 1, "the import button opens the file input")
+  receipt()
+  const closed = await answered(closing, "the close answers")
+  assert.equal(closed, false, settled && closed
+    ? "the close was granted while the accepted recording was still being imported, so the page would have unloaded under it"
+    : "the close is cancelled, not granted over an unfinished import")
+  assert.match(reason, /录音仍在导入，已取消关闭；请等待导入完成后再关闭窗口/, "what the page says when it cancels the close")
+  assert.equal(hint, "录音仍在导入，已取消关闭；请等待导入完成后再关闭窗口", "the reason also stays in the hint, which the import's progress does not overwrite")
+  // The other order for the same entry: asked while the import is still transcribing.
+  decode(true)
+  await reached
+  assert.equal(h.apiCalls.filter(url => url === "/api/stt/end").length, 1, "the transcriber has the recording's audio and its reply is held")
+  assert.equal(await h.context.window.finishMiniMeeting(), false, "a close asked while an accepted recording is still transcribing is refused too")
+  assert.match(h.$("meetingWorkflowStatus").textContent, /请等待当前会议操作完成/)
+  answer()
+  await importing
+  assert.deepEqual(appended.map((line: any) => ({ id: line.id, text: line.text })), [{ id, text: TRANSCRIBED }], "the import stored its transcript line in the meeting")
+  assert.match(h.$("meetingWorkflowStatus").textContent, /录音转写已保存/, "and said so")
+  assert.equal(h.$("meetingHint").textContent, "录音已导入")
+  assert.equal(h.apiCalls.filter(url => url === "/api/stt/abort").length, 0, "neither close interrupted the import")
+  assert.equal(Buffer.from(await recordingFile().arrayBuffer()).byteLength, RECORDING_BYTES, "the recording is still the user's own file; what the meeting holds is the line the import stored")
+  // Neither cancelled nor refused close froze the page: once the import has settled, the page
+  // takes input again.
+  assert.equal(h.$("meetingAudioImport").disabled, false)
+  assert.equal(h.$("meetingReferenceImport").disabled, false)
+  assert.equal(h.$("meetingReferenceNotes").disabled, false)
+  // The draft was written once. The import's own save found nothing left to store.
+  assert.deepEqual(writes.map(plain), [{ id, reference_partial: true, reference_notes: "fictional draft 1" }])
+  assert.deepEqual(disk(), stored("fictional draft 1", "fictional-input.txt"))
+  assert.equal(await h.context.window.finishMiniMeeting(), true, "with the import finished, the close is granted")
+  assert.equal(h.$("meetingReferenceNotes").disabled, true, "the page is frozen behind the granted close")
+  assert.deepEqual(disk(), stored("fictional draft 1", "fictional-input.txt"))
+})
+
+test("a recording file that fails while a close waits cancels the close with its failure, and that failure cancels no later close", async () => {
+  let receipt!: () => void
+  const held = new Promise<void>(resolve => { receipt = resolve })
+  const { id, h, writes, appended, disk } = await importPage({
+    write: async (body, call, writes) => {
+      const reply = await call("meeting.set_reference", body)
+      if (writes.length === 1) await held
+      return reply
+    },
+  })
+  type(h, "fictional draft 1")
+  let settled = false, reason = ""
+  const closing = h.context.window.finishMiniMeeting().then((value: boolean) => {
+    settled = true; reason = h.$("meetingWorkflowStatus").textContent; return value
+  })
+  await until(() => writes.length === 1, "the first draft is on the store's disk, its receipt held")
+  // The note is put back to its stored text while that receipt is on its way, so the import has
+  // nothing to wait the page's save out for. This page has no local transcriber: the import
+  // reports at once and stores nothing, before the close comes round to look for it.
+  type(h, "fictional meeting decision 247")
+  h.context.voiceSettings.sttEngine = "browser"
+  await selectRecording(h).importing
+  assert.match(h.$("meetingWorkflowStatus").textContent, /启用本机转写/, "the import's own report")
+  receipt()
+  assert.equal(await answered(closing, "the close answers"), false, settled
+    ? "the close was granted after the accepted recording had failed, and the page would have unloaded with that failure unseen"
+    : "the page does not unload with the import's failure unseen")
+  assert.match(reason, /请在侧栏设置 → 输入与语音中启用本机转写并下载组件和模型/, "the cancelled close shows the import's own failure")
+  assert.equal(h.$("meetingReferenceNotes").disabled, false, "the window stays usable")
+  assert.equal(h.$("meetingAudioImport").disabled, false)
+  assert.equal(h.apiCalls.filter(url => url.startsWith("/api/stt/")).length, 0, "nothing reached the transcriber")
+  assert.deepEqual(appended, [], "the meeting holds no transcript of the recording")
+  assert.deepEqual(disk(), stored("fictional draft 1", "fictional-input.txt"), "the draft is what the meeting holds")
+  assert.equal(h.$("meetingReferenceNotes").value, "fictional meeting decision 247", "and the note in the form is still to be saved")
+  // That failure belonged to the close that was waiting when it happened.
+  assert.equal(await h.context.window.finishMiniMeeting(), true, "a later close is not cancelled again by the earlier failure")
+  assert.deepEqual(writes.map(plain), [
+    { id, reference_partial: true, reference_notes: "fictional draft 1" }, { id, reference_partial: true, reference_notes: "fictional meeting decision 247" },
+  ], "it stores the note the form still held")
+  assert.deepEqual(disk(), stored("fictional meeting decision 247", "fictional-input.txt"))
+})
+
+test("a page frozen by a granted close takes no recording file on either entry and says so", async () => {
+  let receipt!: () => void
+  const held = new Promise<void>(resolve => { receipt = resolve })
+  const { h, writes, disk } = await importPage({
+    write: async (body, call) => { const reply = await call("meeting.set_reference", body); await held; return reply },
+  })
+  type(h, "fictional draft 1")
+  const closing = h.context.window.finishMiniMeeting()
+  await until(() => writes.length === 1, "the first draft is being saved")
+  receipt()
+  assert.equal(await answered(closing, "the close answers"), true)
+  assert.equal(h.$("meetingAudioImport").disabled, true, "the recording import button is disabled as soon as the close is granted")
+  let opened = 0
+  h.$("meetingAudioFile").click = () => { opened++ }
+  h.$("meetingAudioImport").onclick()
+  assert.equal(opened, 0, "the recording import button opens no file chooser once the close is granted")
+  assert.match(h.$("meetingWorkflowStatus").textContent, /窗口正在关闭，没有导入所选文件/)
+  // A recording that reaches the input anyway, from a chooser opened before the close was granted.
+  vm.runInContext(pcmHelpers, h.context)
+  h.context.window.AudioContext = h.context.AudioContext
+  await h.$("meetingAudioFile").onchange.call({ files: [recordingFile()], value: "" })
+  assert.equal(h.apiCalls.filter(url => url.startsWith("/api/stt/")).length, 0, "it is not sent to the transcriber")
+  assert.equal(h.counts().contexts, 0, "and not even decoded")
+  assert.match(h.$("meetingWorkflowStatus").textContent, /窗口正在关闭，没有导入所选文件/, "the reason is shown for this entry too")
+  assert.equal(h.$("meetingReferenceNotes").value, "fictional draft 1")
+  assert.equal(writes.length, 1)
+  assert.deepEqual(disk(), stored("fictional draft 1", "fictional-input.txt"))
+  vm.runInContext("meetingControls(false)", h.context)
+  assert.equal(h.$("meetingAudioImport").disabled, true, "and no later repaint reopens it")
 })
 
 test("a connection lost while the end waits for its read leaves the meeting to the lost-connection rule", async () => {

@@ -28,6 +28,21 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   // A close unloads the page once it answers true. The reference note is then saved and
   // frozen so that nothing typed is left unstored; meetingClosing keeps it frozen.
   var meetingClosing=false,MEETING_CLOSE_SAVE_ROUNDS=5;
+  // A reference file this page has accepted and not finished importing: set when the
+  // selection is accepted, cleared once both of its fields are stored or it has failed.
+  // A close waits for it, so the page never unloads while an accepted file is still being
+  // parsed or written, nor after one failed to store.
+  var meetingReferenceImport=null;
+  // A recording file this page has accepted and is still transcribing, and the failure of the
+  // latest recording import. Transcribing is long, so a close does not wait for a recording
+  // import the way it waits for a reference file: a close that finds one in flight, or finds
+  // that one failed while the close was waiting, is cancelled with the reason visible. The
+  // window stays, the import finishes or reports in it, and a later close succeeds.
+  var meetingRecordingImport=false,meetingRecordingFailure=null;
+  // Reference saves run one at a time. A save requested while another is in flight (an
+  // import during a closing save) is sent after the earlier reply was applied, so no
+  // older reply can overwrite what a newer one put into the form.
+  var meetingReferenceSaveChain=Promise.resolve();
   var meetingCapture=null,meetingConsentResume=null,pendingMeetingSegment=null,meetingViewRev=0;
   function meetingReferenceDirty(field){
     // Until the server gave this field, an empty form is not an edit of it: nothing known
@@ -289,6 +304,8 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   }
   $("meetingNew").onclick=createNewMeeting;
   async function prepareMeetingSwitch(closing){
+    // A recording import that fails from here on failed while this switch was waiting.
+    var failedBefore=meetingRecordingFailure;
     await endMeetingCapture(closing);
     // Only an edited field is written back, and only that field. A form nobody edited
     // never replaces what another writer stored since this page read it, and a page
@@ -301,14 +318,25 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     // then. The note stays editable while the close waits: a draft typed while a save is in
     // flight is written by the next round. A form still edited after the last round, or a
     // save that fails, keeps the window open with the reason visible instead of unloading it.
-    for(var round=0;meetingReferenceEdited();round++){
-      if(round>=MEETING_CLOSE_SAVE_ROUNDS)throw new Error("参考笔记仍在修改，已取消关闭；请停止输入后再关闭窗口");
-      await saveMeetingReference(meetingReferenceMeeting||await ensureMeeting());
+    // A reference file accepted at any point of the close, before it or while it waits, is
+    // waited for the same way: the close answers only once the file is parsed and both of
+    // its fields are confirmed stored. A file that fails is the close's failure, so the
+    // reason stays visible and the imported text stays in the form to be saved again.
+    // A recording import is not waited for, in either order. One still transcribing cancels
+    // the close at once, and so does one that failed since the close began: the page then
+    // stays up with that failure, instead of unloading it unseen.
+    for(var round=0;meetingReferenceEdited()||meetingReferenceImport||meetingRecordingImport||meetingRecordingFailure!==failedBefore;round++){
+      if(meetingRecordingFailure!==failedBefore)throw meetingRecordingFailure;
+      if(meetingRecordingImport){var busy=new Error("录音仍在导入，已取消关闭；请等待导入完成后再关闭窗口");$("meetingHint").textContent=busy.message;throw busy}
+      if(round>=MEETING_CLOSE_SAVE_ROUNDS)throw new Error(meetingReferenceImport?"参考笔记仍在导入，已取消关闭；请等待导入完成后再关闭窗口":"参考笔记仍在修改，已取消关闭；请停止输入后再关闭窗口");
+      if(meetingReferenceImport){var failure=await meetingReferenceImport;if(failure)throw failure}
+      else await saveMeetingReference(meetingReferenceMeeting||await ensureMeeting());
     }
     // Text arriving between that check and the unload would be lost with no save after it,
-    // so from here the note takes no further input. The stop controls keep their own state:
-    // a close that left its video stop unconfirmed leaves that capture retryable.
-    meetingClosing=true;$("meetingReferenceNotes").disabled=true;
+    // so from here the note takes no further input, and no file is imported on either entry.
+    // The stop controls keep their own state: a close that left its video stop unconfirmed
+    // leaves that capture retryable.
+    meetingClosing=true;$("meetingReferenceNotes").disabled=true;$("meetingReferenceImport").disabled=true;$("meetingAudioImport").disabled=true;
   }
   function meetingSay(text){$("meetingWorkflowStatus").textContent=text||"";setStatus(text)}
   function meetingProblem(e){meetingSay(e&&e.message||String(e)||"会议操作失败")}
@@ -340,7 +368,9 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   function meetingControls(disabled){
     ["meetingRecordingMode","meetingVideoSource","meetingLanguage","meetingRec","meetingIncludeVisual","meetingAudioImport","meetingReferenceImport","meetingReferenceSave","meetingHistToggle","meetingNew"].forEach(function(id){$(id).disabled=disabled});
     refreshMinutesButton(disabled);
-    $("meetingReferenceNotes").disabled=disabled||meetingClosing;paintMeetingVideoSource();
+    // From the moment a close is frozen the page takes no further note and no file, on either
+    // import entry.
+    $("meetingReferenceNotes").disabled=disabled||meetingClosing;$("meetingReferenceImport").disabled=disabled||meetingClosing;$("meetingAudioImport").disabled=disabled||meetingClosing;paintMeetingVideoSource();
   }
   // Whether a read of a meeting may be applied: no read of that meeting issued after it was
   // adopted. A read without a ticket, or of another meeting, is not ordered by this page.
@@ -532,7 +562,14 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     // A meeting created here starts with an empty reference; the form belongs to it.
     lastMeetingId=d.meeting.id;meetingReferenceMeeting=lastMeetingId;meetingReferenceNotesBase=meetingReferenceNameBase="";setRecordingUi(false);return lastMeetingId;
   }
-  async function saveMeetingReference(id){
+  function saveMeetingReference(id){
+    // One save at a time: this one is sent once every save requested before it has had its
+    // reply applied. What is edited is read when it runs, not when it was requested.
+    var run=meetingReferenceSaveChain.then(function(){return saveMeetingReferenceNow(id)});
+    meetingReferenceSaveChain=run.catch(function(){});
+    return run;
+  }
+  async function saveMeetingReferenceNow(id){
     // Each field is saved alone and only when it was edited. Sending both would write the
     // page's copy of an unedited field over what another writer stored since it was read,
     // and an empty file name this page never read over the stored one.
@@ -643,10 +680,22 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
     finally{meetingWorkBusy=false;meetingControls(false)}
   }
   $("meetingCancel").onclick=function(){var s=meetingContinuous;if(!s)return;if(!s.capture){continuousMeetingLost(s,new Error("开始已取消"));return}if(s.mode==="video"){meetingWindowRecording(true);beginMeetingVideoStop(s)}else meetingWindowRecording(false);s.active=false;stopRecClock();s.capture.abort()};
-  $("meetingReferenceImport").onclick=function(){if(!meetingWorkBusy)$("meetingReferenceFile").click()};
+  // The one state all four import entries obey, the two buttons and the two file inputs. Once
+  // a close is frozen the page is about to unload, so a file offered then is not imported;
+  // the reason is shown before the file would be accepted. Until then a file is accepted
+  // whenever the page is idle, during a close as well, and that close answers for it.
+  function meetingImportRefused(){
+    if(!meetingClosing)return false;
+    meetingSay("窗口正在关闭，没有导入所选文件；重新打开会议后可再次导入");return true;
+  }
+  $("meetingReferenceImport").onclick=function(){if(!meetingWorkBusy&&!meetingImportRefused())$("meetingReferenceFile").click()};
   $("meetingReferenceFile").onchange=async function(){
-    var file=this.files&&this.files[0];this.value="";if(!file || meetingWorkBusy)return;
+    var file=this.files&&this.files[0];this.value="";
+    if(!file || meetingWorkBusy || meetingImportRefused())return;
     meetingWorkBusy=true;meetingControls(true);
+    // What a close waits for. It answers with nothing once the file is stored and this page
+    // has settled, or with the import's error, and only after either.
+    var failure=null,finish;meetingReferenceImport=new Promise(function(resolve){finish=resolve});
     try{
       if(!/\.(docx|md|txt)$/i.test(file.name))throw new Error("请选择 Word（DOCX）、MD 或 TXT 文件");
       if(file.size>7*1024*1024)throw new Error("参考文件不能超过 7 MiB");
@@ -656,7 +705,8 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       meetingMaterialDirty=true;syncMinutesFresh(); // imported notes replace the material the minutes were based on
       meetingReferenceNameEdited=meetingReferenceNotesEdited=true; // the file replaces both stored fields
       await saveMeetingReference(await ensureMeeting());meetingSay("参考笔记已保存；生成时会保留原始转写并列出校正依据");
-    }catch(e){meetingProblem(e)}finally{meetingWorkBusy=false;meetingControls(false)}
+    }catch(e){failure=e;meetingProblem(e)}
+    finally{try{meetingWorkBusy=false;meetingControls(false)}finally{meetingReferenceImport=null;finish(failure)}}
   };
   $("meetingReferenceSave").onclick=async function(){
     if(meetingWorkBusy)return;meetingWorkBusy=true;meetingControls(true);
@@ -664,11 +714,12 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
   };
   $("meetingReferenceNotes").oninput=function(){meetingMaterialDirty=true;syncMinutesFresh();meetingReferenceNotesEdited=true;meetingSay("参考笔记有未保存修改；生成纪要前会先保存")};
   $("meetingIncludeVisual").onchange=function(){syncMinutesFresh()};
-  $("meetingAudioImport").onclick=function(){if(meetingWorkBusy)return;if(!meetingAck || !voiceAck){requestMeetingConsent(function(){$("meetingAudioFile").click()});return}$("meetingAudioFile").click()};
+  $("meetingAudioImport").onclick=function(){if(meetingWorkBusy || meetingImportRefused())return;if(!meetingAck || !voiceAck){requestMeetingConsent(function(){$("meetingAudioFile").click()});return}$("meetingAudioFile").click()};
   $("meetingAudioFile").onchange=async function(){
-    var file=this.files&&this.files[0];this.value="";if(!file || meetingWorkBusy)return;
+    var file=this.files&&this.files[0];this.value="";if(!file || meetingWorkBusy || meetingImportRefused())return;
     if(!meetingAck || !voiceAck){meetingSay("请先阅读并确认会议及语音说明，再导入录音");return}
-    meetingWorkBusy=true;meetingControls(true);var ctx=null,s=null;
+    // From its acceptance until the page has settled after it, a close finds this import.
+    meetingWorkBusy=true;meetingControls(true);meetingRecordingImport=true;var ctx=null,s=null;
     try{
       await endMeetingCapture();await loadVoiceSettings();
       if(voiceSettings.sttEngine!=="local")throw new Error("请在侧栏设置 → 输入与语音中启用本机转写并下载组件和模型");
@@ -693,9 +744,10 @@ export const SUMMONER_MEETING_WORKFLOW_JS = String.raw`
       }
       await saveMeetingReference(id);meetingMaterialDirty=true;syncMinutesFresh();selectMeetingView(false);meetingSay("录音转写已保存，可生成会议纪要");$("meetingHint").textContent="录音已导入";loadMeetingHistory();
     }catch(e){
-      meetingProblem(e);
+      // A close that has been waiting since before this import failed is cancelled with it.
+      meetingRecordingFailure=e;meetingProblem(e);
       if(s){await s.queue.catch(function(){});await meetingPost("/api/stt/abort",{sessionId:s.sid}).catch(function(){})}
-    }finally{meetingCapture=null;if(ctx)await ctx.close().catch(function(){});meetingWorkBusy=false;meetingControls(false);setRecordingUi(false)}
+    }finally{meetingCapture=null;if(ctx)await ctx.close().catch(function(){});try{meetingWorkBusy=false;meetingControls(false);setRecordingUi(false)}finally{meetingRecordingImport=false}}
   };
   function loadRestoredMeetingMaterials(id){
     // Restoring a capture selects its meeting without reading that meeting's materials.

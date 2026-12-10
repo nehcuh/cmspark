@@ -2862,7 +2862,11 @@ try{
   paintMeetingVideoSource();
   if(opensInMeeting)showMeetingDesk(true);
   window.finishMiniMeeting = async function(){
-    if(meetingWorkBusy || meetingEnding || (meetingContinuous && !meetingId)){meetingSay("请等待当前会议操作完成");return false}
+    // A reference file this page has accepted and is still importing does not refuse the
+    // close: prepareMeetingSwitch waits for it, so the window closes only once the file is
+    // stored, and stays open with the reason when it is not. Any other running work, a
+    // recording import included, refuses the close until it has finished.
+    if((meetingWorkBusy&&!meetingReferenceImport) || meetingEnding || (meetingContinuous && !meetingId)){meetingSay("请等待当前会议操作完成");return false}
     // Tell the native window we are alive so a long drain is not torn down; the
     // watchdog only closes the window when these heartbeats stop arriving.
     var beat=setInterval(function(){try{window.webkit.messageHandlers.miniMeeting.postMessage({action:"heartbeat"})}catch(e){}},400);
