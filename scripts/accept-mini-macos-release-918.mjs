@@ -483,29 +483,48 @@ try {
   assert.equal(fs.existsSync(hiddenFile), false)
   receipt.placement = { dragged: true, positionFile: savedPosition, hideShowRestored: shown.frame }
 
-  await startChrome()
-  await driver.command('search')
-  const searchTarget = await targetWhere('real extension search popup missing', row => row.type === 'page' && row.url.includes('/tabs/mini.html?view=search'), 20000)
-  const searchPage = await connectTarget(searchTarget)
-  await poll('search UI did not render', () => searchPage.evaluate("document.querySelector('h1')?.textContent === '资料搜索' && !!document.querySelector('#mini-query')"))
-  const query = `OWNED918-${Date.now()}`
-  await searchPage.evaluate(`(()=>{const input=document.querySelector('#mini-query');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(query)});input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('form').requestSubmit();return true})()`)
-  await poll('real search did not return its controlled empty result', () => searchPage.evaluate(`document.body.innerText.includes(${JSON.stringify(query)}) && document.body.innerText.includes('没有找到')`), 15000)
-  receipt.entries.search = { popup: searchTarget.url, query, result: 'real extension UI returned controlled no-match result' }
-  await closePage(searchPage, searchTarget)
+  let browserReady = true
+  let browserError
+  try {
+    await startChrome()
+  } catch (error) {
+    browserReady = false
+    browserError = error
+    receipt.entries.browserConnection = { status: 'environment-limited', reason: error.message }
+    receipt.entries.search = { status: 'environment-limited', reason: 'The isolated browser could not reach Companion over loopback; no real search UI was claimed.' }
+    receipt.limitations.push('Hosted Chrome loopback HTTP and WebSocket both timed out; real browser search/review was not claimed and no permission or network security check was bypassed.')
+    log('browser-consumer-unavailable', { error: error.message })
+  }
+  if (browserReady) {
+    await driver.command('search')
+    const searchTarget = await targetWhere('real extension search popup missing', row => row.type === 'page' && row.url.includes('/tabs/mini.html?view=search'), 20000)
+    const searchPage = await connectTarget(searchTarget)
+    await poll('search UI did not render', () => searchPage.evaluate("document.querySelector('h1')?.textContent === '资料搜索' && !!document.querySelector('#mini-query')"))
+    const query = `OWNED918-${Date.now()}`
+    await searchPage.evaluate(`(()=>{const input=document.querySelector('#mini-query');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(query)});input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('form').requestSubmit();return true})()`)
+    await poll('real search did not return its controlled empty result', () => searchPage.evaluate(`document.body.innerText.includes(${JSON.stringify(query)}) && document.body.innerText.includes('没有找到')`), 15000)
+    receipt.entries.search = { popup: searchTarget.url, query, result: 'real extension UI returned controlled no-match result' }
+    await closePage(searchPage, searchTarget)
+  }
 
   if (nativeReady.screenCapture === true) {
     await driver.command('todo-cancel')
     await sleep(400)
-    assert.equal((await targets()).some(row => row.url.includes('#todos/capture/mini/')), false, 'cancel unexpectedly opened a review')
-    receipt.entries.screenshotCancel = 'system selection was cancelled; orb returned and no review opened'
+    if (browserReady) assert.equal((await targets()).some(row => row.url.includes('#todos/capture/mini/')), false, 'cancel unexpectedly opened a review')
+    receipt.entries.screenshotCancel = browserReady
+      ? 'system selection was cancelled; orb returned and no review opened'
+      : 'native system selection was cancelled and the orb returned; no browser review was claimed'
 
-    await driver.command('todo')
-    const reviewTarget = await targetWhere('real screenshot todo review missing', row => row.type === 'page' && row.url.includes('/tabs/workspace.html') && row.url.includes('#todos/capture/mini/'), 25000)
-    const reviewPage = await connectTarget(reviewTarget)
-    const preview = await poll('screenshot review preview did not load', () => reviewPage.evaluate(`(()=>{const img=document.querySelector('img[alt="待识别的截图"]');if(!img||!img.complete||img.naturalWidth<100||img.naturalHeight<50||!img.src.startsWith('data:image/png;base64,'))return null;const button=[...document.querySelectorAll('button')].find(b=>b.textContent==='识别待办');return button?{width:img.naturalWidth,height:img.naturalHeight,bytes:Math.floor(img.src.length*3/4),hasReviewButton:true}:null})()`), 30000)
-    receipt.entries.screenshotTodo = { review: 'real packaged extension preview and 识别待办 control', preview, modelSubmitted: false }
-    await closePage(reviewPage, reviewTarget)
+    if (browserReady) {
+      await driver.command('todo')
+      const reviewTarget = await targetWhere('real screenshot todo review missing', row => row.type === 'page' && row.url.includes('/tabs/workspace.html') && row.url.includes('#todos/capture/mini/'), 25000)
+      const reviewPage = await connectTarget(reviewTarget)
+      const preview = await poll('screenshot review preview did not load', () => reviewPage.evaluate(`(()=>{const img=document.querySelector('img[alt="待识别的截图"]');if(!img||!img.complete||img.naturalWidth<100||img.naturalHeight<50||!img.src.startsWith('data:image/png;base64,'))return null;const button=[...document.querySelectorAll('button')].find(b=>b.textContent==='识别待办');return button?{width:img.naturalWidth,height:img.naturalHeight,bytes:Math.floor(img.src.length*3/4),hasReviewButton:true}:null})()`), 30000)
+      receipt.entries.screenshotTodo = { review: 'real packaged extension preview and 识别待办 control', preview, modelSubmitted: false }
+      await closePage(reviewPage, reviewTarget)
+    } else {
+      receipt.entries.screenshotTodo = { status: 'environment-limited', reason: 'Real browser review was unavailable; only the separate native cancellation action was executed.' }
+    }
   } else {
     receipt.entries.screenshotTodo = { status: 'environment-limited', reason: 'CGPreflightScreenCaptureAccess was false; no permission request or bypass was made' }
     receipt.limitations.push('Hosted screen-recording permission was absent; actual screenshot review was not claimed.')
@@ -526,7 +545,8 @@ try {
   await stopDriver()
   await stopAppNormally()
   receipt.quit.second = 'second product quit also stopped packaged tray and Companion'
-  receipt.passed = true
+  receipt.passed = browserReady
+  if (!browserReady) throw new Error(`native acceptance completed; real browser consumer unavailable: ${browserError.message}`)
   await finishReceipt()
   finished = true
   console.log('MINI918_RESULT ' + JSON.stringify(receipt))
