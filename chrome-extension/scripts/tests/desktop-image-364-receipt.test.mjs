@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { classifyToolFollowup, companionFacts, crashCodes, estopInitCode, estopLateCode, estopRealScriptCode, estopSameTempCode, estopStartupFixtureCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
+import fs from "node:fs"
+import { classifyToolFollowup, companionFacts, crashCodes, currentTurnToolText, estopInitCode, estopLateCode, estopRealScriptCode, estopSameTempCode, estopStartupFixtureCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
 
 const complete = {
   stage: "COMPLETE",
@@ -179,6 +180,34 @@ test("distinct tool follow-ups do not collapse into one empty class", () => {
   assert.equal(leaked.toolClass, null)
   assert.equal(JSON.stringify(leaked).includes("Owned"), false)
   assert.equal(JSON.stringify(leaked).includes("ab".repeat(20)), false)
+})
+
+test("a turn's refusal is read from that turn only, never from the turn before", () => {
+  const rejected = "[host screenshot; untrusted content]\n[No model observation. Use describe for local window text.]"
+  const marker = "CMSPARK_FIXTURE_WINDOW_364"
+  const asked = turn => ({ role: "user", content: "请读取虚构记事本窗口 " + marker + (turn > 1 ? " #" + turn : "") })
+  const called = turn => ({ role: "assistant", content: "", tool_calls: [{ id: "call_364_" + turn }] })
+  const answered = text => ({ role: "tool", content: text })
+  // The second turn starts and has no result yet: the first turn's correct
+  // refusal (the user rejected that frame) is history, not this turn's answer.
+  assert.equal(currentTurnToolText([{ role: "system", content: "s" }, asked(1), called(1), answered(rejected), asked(2)], marker), "")
+  assert.equal(classifyToolFollowup(currentTurnToolText([asked(1), called(1), answered(rejected), asked(2)], marker)), "")
+  // This turn's own refusal still reads, whatever the earlier turn said.
+  const denied = JSON.stringify({ success: false, error: "User denied execution." })
+  assert.equal(classifyToolFollowup(currentTurnToolText([asked(1), answered(rejected), asked(2), called(2), answered(denied)], marker)), "CONFIRM_DENIED")
+  assert.equal(classifyToolFollowup(currentTurnToolText([asked(1), answered(rejected), asked(2), answered(rejected)], marker)), "NO_OBSERVATION")
+  // Content-part messages are read the same way.
+  const parts = [{ role: "user", content: [{ type: "text", text: "请读取虚构记事本窗口 " + marker }] },
+    { role: "tool", content: [{ type: "text", text: denied }] }]
+  assert.equal(classifyToolFollowup(currentTurnToolText(parts, marker)), "CONFIRM_DENIED")
+  // A request with no marker (the picture call) has no turn to attribute.
+  assert.equal(currentTurnToolText([answered(rejected)], marker), "")
+  assert.equal(currentTurnToolText([asked(1), answered(rejected)], ""), "")
+  assert.equal(currentTurnToolText("not an array", marker), "")
+  assert.equal(currentTurnToolText(undefined, marker), "")
+  // The acceptance script classifies through this turn scope and nothing else.
+  const acceptance = fs.readFileSync(new URL("../accept-desktop-image-364.mjs", import.meta.url), "utf8")
+  assert.equal(acceptance.includes("classifyToolFollowup(currentTurnToolText(messages, MARKER))"), true)
 })
 
 const SENT = Date.parse("2026-12-09T17:00:00.000Z")

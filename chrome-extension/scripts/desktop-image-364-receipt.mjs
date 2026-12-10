@@ -504,6 +504,31 @@ export function classifyToolFollowup(text) {
   return code || "TOOL_TEXT_UNCLASSIFIED"
 }
 
+/**
+ * The tool text of the turn that the last marker user message starts. A tool
+ * result answers the turn that produced it, and only that turn's card can be
+ * still to come. The frame a user rejects fails closed, so its result reads
+ * "no model observation" by design; a later turn that scanned the whole thread
+ * would take that correct refusal for its own and fail before its own card
+ * could appear. A request without the marker has no identifiable turn and
+ * answers nothing. The text is returned to the caller; it is never printed.
+ */
+export function currentTurnToolText(messages, marker) {
+  if (!Array.isArray(messages) || typeof marker !== "string" || !marker) return ""
+  const text = message => {
+    if (typeof message?.content === "string") return message.content
+    if (!Array.isArray(message?.content)) return ""
+    return message.content.map(part => typeof part?.text === "string" ? part.text : "").join("\n")
+  }
+  let start = -1
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]
+    if (message?.role === "user" && text(message).includes(marker)) start = index + 1
+  }
+  if (start < 0) return ""
+  return messages.slice(start).filter(message => message?.role === "tool").map(text).join("\n")
+}
+
 const CODES = [
   "DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED",
   "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED", "PORT_BUSY",

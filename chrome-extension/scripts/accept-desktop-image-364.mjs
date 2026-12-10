@@ -10,7 +10,7 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import { classifyToolFollowup, estopLateCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
+import { classifyToolFollowup, currentTurnToolText, estopLateCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
 import { CDP, openNativePanel, devToolsPortSnapshot, manifestPaths, loadedExpression } from "./accept-acp-history-hosted-732.mjs"
 import { PIN } from "./cft-linux-supplier-732.mjs"
 
@@ -446,8 +446,11 @@ function decide(body) {
   return { kind: "idle" }
 }
 function refusalFrom(messages) {
-  const text = messages.filter(message => message?.role === "tool").map(messageText).join("\n")
-  return classifyToolFollowup(text)
+  // Only this turn's tool result: the rejected frame of the turn before reads
+  // "no model observation" because the image was never sent, and that refusal
+  // is what the reject stage asks for. Reading the whole thread would fail the
+  // allow turn on it before the allow turn's own card could appear.
+  return classifyToolFollowup(currentTurnToolText(messages, MARKER))
 }
 function sse(chunks) {
   return chunks.map(chunk => "data: " + JSON.stringify(chunk) + "\n\n").join("") + "data: [DONE]\n\n"
