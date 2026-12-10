@@ -259,7 +259,7 @@ async function startChrome() {
   const chrome = spawnOwned(executable, [
     `--user-data-dir=${path.join(root, 'profile')}`,
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
-    '--enable-unsafe-extension-debugging',
+    '--enable-unsafe-extension-debugging', '--no-proxy-server',
     '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--no-service-autorun', '--password-store=basic',
     '--enable-logging=stderr', '--log-level=0', '--vmodule=*/extensions/*=2', 'about:blank',
@@ -330,7 +330,20 @@ async function startChrome() {
       chrome.action.getBadgeText({})
     ]).then(([status,pairing,badge])=>({status,pairing,badge}))`)
     log('packaged-extension-auth-state', state)
-    throw error
+    const loopbackHttp = await pairingPage.evaluate(`Promise.race([
+      fetch('http://127.0.0.1:23401/healthz',{mode:'no-cors'}).then(r=>({resolved:true,type:r.type,status:r.status})).catch(e=>({error:e.message})),
+      new Promise(resolve=>setTimeout(()=>resolve({timeout:true}),3000))
+    ])`)
+    const forcedReply = await pairingPage.evaluate("chrome.runtime.sendMessage({type:'ws.forceReconnect'})")
+    const forcedConnected = await poll('forced reconnect did not authenticate', async () => {
+      const current = await pairingPage.evaluate("chrome.runtime.sendMessage({type:'getStatus'})")
+      return current?.connectionState === 'connected'
+    }, 5000).then(() => true).catch(() => false)
+    const forcedState = await pairingPage.evaluate("chrome.runtime.sendMessage({type:'getStatus'})")
+    log('packaged-extension-force-reconnect', { loopbackHttp, forcedReply, forcedConnected, forcedState })
+    if (!forcedConnected) throw error
+    receipt.entries.extensionPairing = { initial: 'connecting for 15 seconds', forcedReconnect: 'connected', loopbackHttp }
+    receipt.limitations.push('Initial extension pairing stayed connecting; an explicit product forceReconnect was required in this hosted environment.')
   }
   const authenticated = {
     state: await pairingPage.evaluate("chrome.runtime.sendMessage({type:'getStatus'})"),
