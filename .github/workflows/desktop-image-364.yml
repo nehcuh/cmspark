@@ -42,55 +42,15 @@ jobs:
           ONNXRUNTIME_NODE_INSTALL: skip
         run: npm ci
 
-      - name: Install the runner OCR language the read already requires
-        shell: pwsh
-        timeout-minutes: 15
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $allowed = @('OCR_CAP_ABSENT','OCR_CAP_PRESENT','OCR_CAP_RESTART','OCR_CAP_INSTALLED','OCR_CAP_FAILED')
-          $script = Join-Path $env:RUNNER_TEMP ('ocr-cap-' + [guid]::NewGuid().ToString('n') + '.ps1')
-          $child = @(
-            '$ErrorActionPreference = ''Stop'''
-            'try {'
-            '  $caps = @(Get-WindowsCapability -Online | Where-Object { $_.Name -like ''Language.OCR*zh-CN*'' -or $_.Name -like ''Language.OCR*zh-Hans*'' })'
-            '  if ($caps.Count -eq 0) { ''OCR_CAP_ABSENT''; exit 0 }'
-            '  if (@($caps | Where-Object { $_.State -eq ''Installed'' }).Count -gt 0) { ''OCR_CAP_PRESENT''; exit 0 }'
-            '  $added = Add-WindowsCapability -Online -Name $caps[0].Name'
-            '  if ($added.RestartNeeded) { ''OCR_CAP_RESTART''; exit 0 }'
-            '  ''OCR_CAP_INSTALLED'''
-            '  exit 0'
-            '} catch { ''OCR_CAP_FAILED''; exit 0 }'
-          )
-          Set-Content -LiteralPath $script -Encoding ascii -Value $child
-          $token = 'OCR_CAP_FAILED'
-          try {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script`""
-            $psi.RedirectStandardOutput = $true
-            $psi.RedirectStandardError = $true
-            $psi.UseShellExecute = $false
-            $psi.CreateNoWindow = $true
-            $p = New-Object System.Diagnostics.Process
-            $p.StartInfo = $psi
-            $stdout = New-Object System.Text.StringBuilder
-            $p.add_OutputDataReceived({ param($s, $e) if ($e.Data) { [void]$stdout.AppendLine($e.Data) } })
-            $p.add_ErrorDataReceived({ })
-            [void]$p.Start()
-            $p.BeginOutputReadLine()
-            $p.BeginErrorReadLine()
-            if ($p.WaitForExit(720000)) {
-              $p.WaitForExit()
-              foreach ($line in ($stdout.ToString() -split "`r?`n")) {
-                $text = $line.Trim()
-                if ($allowed -contains $text) { $token = $text }
-              }
-            } else {
-              try { $p.Kill($true) } catch { try { $p.Kill() } catch {} }
-            }
-          } catch { $token = 'OCR_CAP_FAILED' }
-          Write-Output $token
-          exit 0
+      # Runner preparation only. The hosted image offers en-US only to Windows.Media.Ocr
+      # while the read requires zh-Hans. The script installs Microsoft's own capability
+      # with a bounded child, then proves the language through the product's own script
+      # (-ListLanguages, and a real read of a rendered fictional Chinese window). A failed
+      # proof fails this step, so the acceptance below never runs on an unproven desktop.
+      - name: Provision hosted zh-Hans OCR language (#364)
+        timeout-minutes: 24
+        shell: powershell
+        run: ./scripts/ci/ensure-ocr-zh-hans.ps1
 
       - name: Ordinary chat desktop image confirmation (#364)
         timeout-minutes: 30

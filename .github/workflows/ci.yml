@@ -178,6 +178,16 @@ jobs:
         shell: pwsh
         run: ./scripts/ci/ensure-webview2.ps1
 
+      # #364: the ordinary-chat read runs its OCR layer in zh-Hans and fails closed
+      # without it; the hosted image offers en-US only. Microsoft's own capability is
+      # installed on the directed desktop lane before any gate, then proved with the
+      # product's own script. The sealed #364 step itself is unchanged.
+      - name: Provision hosted zh-Hans OCR language (#364)
+        if: matrix.os == 'windows-latest' && matrix.lane == 'native'
+        timeout-minutes: 24
+        shell: powershell
+        run: ./scripts/ci/ensure-ocr-zh-hans.ps1
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

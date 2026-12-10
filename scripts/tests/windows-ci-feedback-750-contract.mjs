@@ -259,9 +259,35 @@ export function projectMiniNative990(steps) {
   return [...steps.slice(0, first), ...steps.slice(first + expected.length)]
 }
 
+// #364: the ordinary-chat read fails closed without the zh-Hans recognizer that the
+// hosted image does not carry. Check the provisioning step completely (command, lane,
+// position, failure semantics), then remove only that object. Every historical oracle
+// still sees the unchanged schedule, and the sealed #364 acceptance step is untouched.
+export const OCR_LANGUAGE_364_NAME = 'Provision hosted zh-Hans OCR language (#364)'
+export const OCR_LANGUAGE_364_STEP = Object.freeze({
+  name: OCR_LANGUAGE_364_NAME,
+  if: "matrix.os == 'windows-latest' && matrix.lane == 'native'",
+  'timeout-minutes': 24,
+  shell: 'powershell',
+  run: './scripts/ci/ensure-ocr-zh-hans.ps1',
+})
+export function projectOcrLanguage364(steps) {
+  const selected = steps.filter(step => step.name === OCR_LANGUAGE_364_NAME)
+  assert.equal(selected.length, 1, 'one exact #364 OCR language provisioning step')
+  assert.deepEqual(selected[0], OCR_LANGUAGE_364_STEP, '#364 OCR language command, lane, timeout and failure semantics are exact')
+  const at = steps.indexOf(selected[0])
+  assert.equal(steps[at - 1]?.name, 'Provision hosted WebView2 Runtime', '#364 OCR language follows the other hosted provision')
+  assert.equal(steps[at + 1]?.name, 'Setup Node.js', '#364 OCR language precedes every build and gate')
+  for (const matrix of MATRIX750) for (const status of ['success', 'failure', 'cancelled']) {
+    const context = { success: status === 'success', cancelled: status === 'cancelled', values: { 'matrix.os': matrix.os, 'matrix.lane': matrix.lane } }
+    assert.equal(condition750(selected[0].if, context), matrix.os === 'windows-latest' && matrix.lane === 'native' && status === 'success')
+  }
+  return steps.filter(step => step !== selected[0])
+}
+
 export function validateWindowsCiFeedback750(text) {
   const doc = yaml.load(text)
-  const smokeSteps = doc.jobs['smoke-os'].steps
+  const smokeSteps = projectOcrLanguage364(doc.jobs['smoke-os'].steps)
   const setupName = 'Provision hosted WebView2 Runtime'
   assert.equal(smokeSteps[0].uses, 'actions/checkout@v4')
   assert.equal(smokeSteps.filter(step => step.name === setupName).length, 1)
