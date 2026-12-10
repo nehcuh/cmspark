@@ -426,6 +426,9 @@ try {
   check('region_driver_clean', regionExit.code === 0, regionExit.err)
 
   stage('LAYOUT_TIMEOUT_THEN_RETRY')
+  // Fictional content is English: select it explicitly. With 自动识别 the product rightly
+  // rejects a version-2 layout document whose detected language cannot be verified.
+  await setSelect(captureSession, 0, 'English')
   const layoutTarget = await waitFor(async () => {
     const labels = await miniText(captureSession)
     return labels.find(t => t.includes('将把当前选区图片发送到')) || false
