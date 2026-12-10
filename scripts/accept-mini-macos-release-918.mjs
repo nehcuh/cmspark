@@ -284,6 +284,7 @@ async function startChrome() {
   await workerCdp.evaluate(`chrome.tabs.create({url:${JSON.stringify(pairingUrl)},active:true}).then(tab=>tab.id)`)
   const pairingTarget = await targetWhere('owned pairing page missing', row => row.type === 'page' && row.url === pairingUrl)
   const pairingPage = await connectTarget(pairingTarget)
+  await poll('pairing page extension API was not ready', () => pairingPage.evaluate("document.readyState === 'complete' && typeof chrome.runtime?.sendMessage === 'function'"), 15000)
   secret = (await fsp.readFile(secretFile, 'utf8')).trim()
   assert.match(secret, /^[a-f0-9]{64}$/)
   const paired = await pairingPage.evaluate(`chrome.runtime.sendMessage({type:'ws.setSecret',secret:${JSON.stringify(secret)}})`)
