@@ -68,7 +68,7 @@ export class ActivityService {
     state.config.image_ai_enabled = hasActivityImageConsent(config)
     state.config.title_ai_enabled = hasActivityTitleConsent(config)
     const targets = (["ocr", "vision", "dedicated", "qwen"] as const).map(mode => [mode, activityModelTarget({ ...config, extraction_mode: mode })] as const)
-    return { ...state, runtime: { ...this.runtime, fixed_window_status: { ...this.runtime.fixed_window_status }, ...(config.fixed_windows?.length ? { coverage: '仅记录已固定、完整可见且通过允许对话核对的窗口。失焦后仍会检查，最小化、遮挡和锁屏时暂停。' } : {}), model_target: target.label, model_target_id: target.id, model_receiver: target.label, model_receiver_id: target.receiver, image_output_tokens_default: ACTIVITY_IMAGE_OUTPUT_TOKENS_DEFAULT, model_targets: Object.fromEntries(targets.map(([mode, value]) => [mode, value.label])), model_target_ids: Object.fromEntries(targets.map(([mode, value]) => [mode, value.id])) } }
+    return { ...state, runtime: { ...this.runtime, fixed_window_status: { ...this.runtime.fixed_window_status }, ...(config.fixed_windows?.length ? { coverage: '仅记录已固定、完整可见且通过允许对话核对的窗口。失焦后仍会检查，最小化、遮挡和锁屏时暂停。' } : {}), model_target: target.label, model_target_id: target.id, model_unavailable: target.unavailable, model_receiver: target.unavailable ? undefined : target.label, model_receiver_id: target.receiver, image_output_tokens_default: ACTIVITY_IMAGE_OUTPUT_TOKENS_DEFAULT, model_targets: Object.fromEntries(targets.map(([mode, value]) => [mode, value.label])), model_target_ids: Object.fromEntries(targets.map(([mode, value]) => [mode, value.id])) } }
   }
   private canExtract(): boolean {
     return this.extractionAllowed(this.store.config())

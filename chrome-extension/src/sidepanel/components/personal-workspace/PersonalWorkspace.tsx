@@ -5,6 +5,7 @@ import type { ActivityBulkAction, ActivityBulkItem, ActivityBulkResult, Activity
 import { RecentActivitySources, pendingCandidateCount, recognitionLabel } from './RecentActivitySources'
 import { WindowScreenshotImport } from './WindowScreenshotImport'
 import { ScreenshotTodoEntry } from './ScreenshotTodoEntry'
+import { unavailableTargetMessage } from './OneTimeConfirm'
 import { ChatScopeEditor } from './ChatScopeEditor'
 
 /** Aliases help users find a process; only app_id grants the existing capture scope. */
@@ -252,6 +253,9 @@ function ActivityPanel({ controller, connected }: { controller: ActivityControll
   const [editing, setEditing] = useState(false), [deleteConfirm, setDeleteConfirm] = useState(false)
   const [sourceId, setSourceId] = useState<string | null>(null)
   const [visibleSources, setVisibleSources] = useState(30)
+  // One confirmed retry for a saved manual screenshot, bound to the receiver the user saw.
+  const [retryFor, setRetryFor] = useState<string | null>(null), [seenReceiver, setSeenReceiver] = useState('')
+  const [retryNotice, setRetryNotice] = useState('')
   const sourceDetail = useRef<HTMLElement | null>(null)
   useEffect(() => { sourceDetail.current?.scrollIntoView?.({ block: 'nearest' }) }, [sourceId])
   const [loadedSource, setLoadedSource] = useState<ActivityReply['source']>(), [manual, setManual] = useState(false)
@@ -260,7 +264,34 @@ function ActivityPanel({ controller, connected }: { controller: ActivityControll
   const bindable = (config.chat_scopes || []).filter(scope => scope.profiles.length && config.allowed_apps.includes(scope.app_id))
   const imageMode = (config.extraction_mode || 'ocr') !== 'ocr'
   const extractionAllowed = imageMode ? config.image_ai_enabled : config.ocr_ai_enabled
+  const receiver = runtime.model_receiver_id, targetUnavailable = runtime.model_unavailable
   const source = snapshot!.sources.find(item => item.id === sourceId)
+  useEffect(() => {
+    if (!retryFor) return
+    if (receiver !== seenReceiver) {
+      setRetryFor(null)
+      setRetryNotice(receiver ? '处理目标已变化，本次未发送。请核对后重新确认。' : '处理目标已不可用，本次未发送。')
+    }
+  }, [retryFor, receiver, seenReceiver])
+  useEffect(() => {
+    if (!retryFor || !targetUnavailable) return
+    setRetryFor(null)
+    setRetryNotice('处理目标已不可用，本次未发送。')
+  }, [retryFor, targetUnavailable])
+  function startManualRetry(id: string) {
+    setRetryNotice('')
+    if (targetUnavailable) { setRetryNotice(unavailableTargetMessage(targetUnavailable)); return }
+    if (!receiver) { setRetryNotice('当前 Companion 未提供处理目标指纹，无法在来源列表内确认。请更新 Companion，或前往应用与隐私设置授权待办识别。'); return }
+    setSeenReceiver(receiver); setRetryFor(id)
+  }
+  function cancelManualRetry() {
+    setRetryFor(null); setRetryNotice('已取消，本次未发送。')
+  }
+  async function confirmManualRetry(id: string) {
+    setRetryFor(null); setRetryNotice('')
+    const saved = await mutate('activity.analyze', { source_id: id, queue_only: true, expected_model_target: seenReceiver, once: true }, '已重新提交识别。')
+    if (!saved) setRetryNotice('本次重试未确认提交，请核对处理目标后重试。')
+  }
   const status = !controller.snapshotCurrent ? '采集状态待确认' : !runtime.supported ? '当前环境仅支持主动导入截图' : runtime.scanning ? '正在检查窗口' : config.enabled && !runtime.running ? '采集后台未运行' : config.enabled ? '采集已开启' : '采集已暂停'
   return <>
     <div className="cm-personal-config"><div className="cm-personal-section-title"><h2>{status}</h2><button type="button" className="cm-p-button" disabled={!connected || busy || !runtime.supported || !config.enabled && !config.allowed_apps.length} onClick={() => void mutate('activity.configure', { expected_revision: snapshot!.revision, patch: { enabled: !config.enabled } }, config.enabled ? '已暂停后续采集。' : '采集已开启，请核对当前采集范围。')}>{config.enabled ? '暂停采集' : '开启采集'}</button></div>
@@ -295,6 +326,8 @@ function ActivityPanel({ controller, connected }: { controller: ActivityControll
     </div>
     <ImportScreenshot windowPicker={runtime.platform === 'win32' || runtime.platform === 'linux'} busy={busy || !connected} imageMode={imageMode} authorized={!!extractionAllowed} onImport={image_base64 => mutate('activity.import', { image_base64 }, imageMode ? extractionAllowed ? '截图抽取完成，请到待整理中核对候选。' : '截图已保存在本机。核对处理目标并授权后可抽取待办。' : '截图已在本机 OCR；未发送模型。请核对来源后整理待办，或单独点击抽取。')} />
     <RecentActivitySources localRetryOnly={!extractionAllowed} sources={snapshot!.sources} candidates={snapshot!.candidates} visibleCount={visibleSources} onMore={() => setVisibleSources(count => count + 30)}
+      manualRetry={extractionAllowed ? undefined : { confirming: retryFor, receiver: runtime.model_target, busy, notice: retryNotice,
+        onStart: startManualRetry, onConfirm: id => { void confirmManualRetry(id) }, onCancel: cancelManualRetry }}
       onAnalyze={connected && !busy && (extractionAllowed || !imageMode) ? id => { void mutate('activity.analyze', { source_id: id, queue_only: true }, '已提交识别，可在来源列表查看进度。') } : undefined} onSelect={id => { if (id === sourceId) { sourceDetail.current?.scrollIntoView?.({ block: 'nearest' }); return }; setSourceId(id); setLoadedSource(undefined); setManual(false) }} />
     {source && <section className="cm-personal-detail" ref={sourceDetail} key={source.id} style={{ maxWidth: 900, marginTop: 20 }}><div className="cm-personal-detail-top"><h2>采集来源</h2><span>{recognitionLabel(source.recognition, pendingCandidateCount(snapshot!.candidates, source.id))}</span><button className="cm-p-link" type="button" onClick={() => setSourceId(null)}>关闭来源</button></div><SourceEvidence appName={source.app_name} connected={connected} onSource={setLoadedSource} autoLoad resultVersion={source.recognition && ('completed_at' in source.recognition ? source.recognition.completed_at : source.recognition.status === 'saved' ? source.recognition.reason : undefined)} evidence={{ source_id: source.id, app_id: source.app_id, group: '', sender: '', message_time: '', quote: '' }} />
       <div className="cm-personal-actions" style={{ marginTop: 16 }}><button type="button" className="cm-p-button" disabled={busy || !connected || !loadedSource} onClick={() => setManual(value => !value)}>{manual ? '收起待办草稿' : '手动整理为待办'}</button><button type="button" className="cm-p-button" disabled={busy || !connected || !extractionAllowed} onClick={() => void mutate('activity.analyze', { source_id: source.id, queue_only: true }, '已提交识别，可在来源列表查看进度。')}>抽取待办</button></div>
