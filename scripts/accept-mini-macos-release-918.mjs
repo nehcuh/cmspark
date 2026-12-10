@@ -134,13 +134,23 @@ async function stopAppNormally() {
 }
 
 class CDP {
-  constructor(url) { this.url = url; this.serial = 0; this.pending = new Map() }
+  constructor(url) { this.url = url; this.serial = 0; this.pending = new Map(); this.listeners = new Map() }
+  on(method, listener) {
+    const listeners = this.listeners.get(method) || []
+    listeners.push(listener)
+    this.listeners.set(method, listeners)
+  }
   async connect() {
     this.ws = new WebSocket(this.url)
     this.ws.addEventListener('message', event => {
       let frame
       try { frame = JSON.parse(String(event.data)) } catch { return }
-      if (!frame.id) return
+      if (!frame.id) {
+        for (const listener of this.listeners.get(frame.method) || []) {
+          try { listener(frame.params || {}) } catch {}
+        }
+        return
+      }
       const pending = this.pending.get(frame.id)
       if (!pending) return
       this.pending.delete(frame.id)
@@ -196,6 +206,18 @@ async function targetWhere(description, predicate, timeout = 15000) {
   }
 }
 async function connectTarget(target) { return new CDP(target.webSocketDebuggerUrl).connect() }
+async function observeExtensionWebSocket(cdp) {
+  const frameType = payload => {
+    try { return JSON.parse(payload).type || 'untyped' } catch { return 'non-json' }
+  }
+  cdp.on('Network.webSocketCreated', event => log('extension-ws-created', { url: event.url }))
+  cdp.on('Network.webSocketHandshakeResponseReceived', event => log('extension-ws-handshake', { status: event.response?.status }))
+  cdp.on('Network.webSocketFrameReceived', event => log('extension-ws-received', { type: frameType(event.response?.payloadData) }))
+  cdp.on('Network.webSocketFrameSent', event => log('extension-ws-sent', { type: frameType(event.response?.payloadData) }))
+  cdp.on('Network.webSocketFrameError', event => log('extension-ws-error', { error: event.errorMessage }))
+  cdp.on('Network.webSocketClosed', () => log('extension-ws-closed'))
+  await cdp.call('Network.enable')
+}
 async function diagnoseExtensionLoad() {
   let page
   try {
@@ -280,6 +302,7 @@ async function startChrome() {
     throw error
   }
   workerCdp = await connectTarget(workerTarget)
+  await observeExtensionWebSocket(workerCdp)
   await workerCdp.call('Runtime.enable')
   await poll('packaged extension worker context was not ready', () => workerCdp.evaluate('chrome.runtime.id'))
   const extensionOrigin = `chrome-extension://${extensionId}`
