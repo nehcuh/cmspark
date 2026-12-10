@@ -122,11 +122,16 @@ final class NotificationCount: NSObject {
         "isKey":w.isKeyWindow,"appKey":app.keyWindow?.windowNumber ?? -1,
         "frontmostSelf":true,"peer":peer?.windowNumber ?? -1,"peerKey":peer?.isKeyWindow ?? false,
         "peerVisible":peer?.isVisible ?? false])
-      guard let down = CGEvent(keyboardEventSource:nil,virtualKey:13,keyDown:true),
-            let up = CGEvent(keyboardEventSource:nil,virtualKey:13,keyDown:false) else { throw Failure("key event construction") }
-      down.flags = .maskCommand; up.flags = .maskCommand
-      down.postToPid(me.processIdentifier); up.postToPid(me.processIdentifier)
-      phase("posted",["mode":label,"downs":1,"ups":1,"destinationPID":me.processIdentifier])
+      func event(_ type: NSEvent.EventType) throws -> NSEvent {
+        guard let event = NSEvent.keyEvent(with:type,location:.zero,modifierFlags:.command,
+          timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:id,context:nil,
+          characters:"w",charactersIgnoringModifiers:"w",isARepeat:false,keyCode:13) else { throw Failure("key event construction") }
+        return event
+      }
+      let down=try event(.keyDown), up=try event(.keyUp)
+      app.postEvent(down,atStart:false); app.postEvent(up,atStart:false)
+      phase("posted",["mode":label,"downs":1,"ups":1,"destinationPID":me.processIdentifier,
+        "eventQueue":"NSApplication.postEvent","destinationWindow":id])
       try await wait("W did not enter app for "+label) { deliveries.count > start }
       let key = deliveries[start]
       guard deliveries.count == start+1, key.active, key.keyWindow == id,
