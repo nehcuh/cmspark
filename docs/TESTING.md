@@ -692,6 +692,10 @@ Companion `activity-752.test.ts`、`settings-assistant.test.ts`、`personal-work
 
 缺少 Windows 通知资源的回归使用实际独立打包产物；缺失路径必须返回 `NOTIFICATION_FAILED`，不把通知请求视为成功展示。这些 CPU 与打包检查不替代真实平台原生 CI。
 
+### 截图录待办的一次性确认与 8000 输出上限（#1078）
+
+Companion `activity-manual-confirm-1078.test.ts` 用本机回环模型替身核实际线请求：未设置/清空时活动图像 `max_tokens` 为 8000（复用与专用两种模式，旧 `vision.max_tokens=1024` 不压低），显式 1024/64000 仍优先；一次性确认只绑定 64 位严格接收方，不写 `image_ai_enabled`/`ocr_ai_enabled`/consent，不带 `once` 的后续导入被拒，非手动来源被拒，接收方变化时迟到作业不提交，重试沿用同一原图，且标题核验与 Mini 询问图片仍取模型自身预算。扩展 `activity-screenshot-entry-1078-ui.test.ts` 用真实 `WorkspaceFrame → PersonalWorkspace → ScreenshotTodoEntry` 组件和实际 `ActivityService`（`tests/helpers/activity-ui-753.ts`）覆盖工作台入口与 Mini 票据入口的首次确认、已授权直接提交、取消/目标变化清理、旧 Companion 提示、失败重试与设置占位符。两者都不读现场应用目录、真实截图或凭据。
+
 ## 活动记录平台适配（#758）
 
 `activity-platform-758.test.ts` 验证真实服务的适配器选择、PNG/WS 预算、导入权限和迟到结果、手动来源日期、Windows Passive 路径/身份/桌面/权限、固定 OCR 和系统通知退出状态。`activity-platform-native-758.test.ts` 仅在显式原生 driver 中启用，复用原 `native-surface-650` 桌面 lease；Windows hosted 自有 WPF 窗口验证实际 helper/WinRT OCR/不抢焦点/最小化拒绝和通知提交。Linux `cd companion && bash scripts/test-activity-x11-758.sh`总是创建私有 D-Bus 和 Xvfb，实际 XRes/焦点/像素/Tesseract、伪造 PID、遮挡、最小化、XScreenSaver 与通知提交均执行。桌面屏幕锁定 D-Bus 协议使用明确的受控服务，测试 true/false/服务退出后 unknown 拒绝；这不是实际 GNOME/KDE 锁屏的证明。原生 driver 依赖见 CI 新 Linux lane；不连接真实聊天、模型或现有安装配置。
