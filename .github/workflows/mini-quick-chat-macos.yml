@@ -36,7 +36,9 @@ jobs:
           printf '%s  %s\n' "$MINI918_CFT_SHA256" "$cft" | shasum -a 256 -c -
           /usr/bin/ditto -x -k "$cft" "$root/browser"
           chrome="$root/browser/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
-          codesign --verify --verbose "$root/browser/chrome-mac-arm64/Google Chrome for Testing.app"
+          # The pinned CFT main executable is adhoc/linker-signed and has no sealed resources.
+          # Its integrity gate is the exact SHA-256 above; do not alter Gatekeeper or claim a full bundle signature.
+          codesign -dv --verbose=2 "$root/browser/chrome-mac-arm64/Google Chrome for Testing.app"
           cleanup() {
             if [ -d "$root/mount/CMspark.app" ]; then hdiutil detach "$root/mount" -quiet || true; fi
           }
