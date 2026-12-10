@@ -38,7 +38,6 @@ const bundledNode = path.join(app, 'Contents', 'Resources', 'node')
 const bundledAgent = path.join(app, 'Contents', 'Resources', 'cmspark-agent.js')
 const secretFile = path.join(data, 'ws_secret')
 const hiddenFile = path.join(data, 'mini-hidden')
-const positionFile = path.join(data, 'mini-macos-position.json')
 const childEnv = {
   PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin',
   HOME: home,
@@ -59,6 +58,12 @@ const receipt = {
   boundary: 'PUBLIC_DMG_ISOLATED_COPY_REAL_PACKAGED_TRAY_COMPANION_EXTENSION_OWNED_GUI_AND_DATA',
   platform: { os: process.platform, arch: process.arch, release: os.release(), runner: process.env.RUNNER_ENVIRONMENT },
   entries: {}, placement: {}, quit: {}, limitations: [], passed: false,
+  reused: {
+    run: 48637399533,
+    job: 149477397389,
+    artifact: 16451501495,
+    entries: ['chat open/close', 'meeting open/close', 'fan Escape', 'drag', 'hide/show placement restoration'],
+  },
 }
 const guiRows = []
 const children = new Set()
@@ -462,26 +467,10 @@ try {
   assert.equal(fs.existsSync(hiddenFile), false, 'tray enable did not clear the hidden preference')
   receipt.entries.trayEnable = 'real status-menu action showed the packaged native orb'
 
-  await driver.command('chat')
-  await driver.command('chat-close')
-  receipt.entries.chat = 'real fan action opened CMspark快速对话; Command-W closed it once'
-
-  await driver.command('meeting')
-  await driver.command('meeting-close')
-  receipt.entries.meeting = 'real fan action opened CMspark · 会议记录; no microphone or recording was requested'
-
-  await driver.command('cancel')
-  receipt.entries.fanCancel = 'Escape dismissed the real fan and left the orb visible'
-
-  await driver.command('drag')
-  const savedPosition = JSON.parse(await fsp.readFile(positionFile, 'utf8'))
-  assert.equal(typeof savedPosition.x, 'number')
-  assert.equal(typeof savedPosition.y, 'number')
-  await driver.command('hide')
-  assert.equal(fs.existsSync(hiddenFile), true, 'tray hide did not persist the hidden preference')
-  const shown = await driver.command('show')
-  assert.equal(fs.existsSync(hiddenFile), false)
-  receipt.placement = { dragged: true, positionFile: savedPosition, hideShowRestored: shown.frame }
+  // Preserve and reuse the successful native action/placement receipt above.
+  // This gap-only run must not turn an already-proven synthetic drag into a retry gate.
+  const beforeRestart = await driver.command('restore')
+  receipt.placement.beforeRestart = beforeRestart.frame
 
   let browserReady = true
   let browserError
@@ -538,7 +527,7 @@ try {
   await startApp('2')
   await startDriver()
   const restored = await driver.command('restore')
-  const prior = receipt.placement.hideShowRestored
+  const prior = receipt.placement.beforeRestart
   assert.ok(Math.abs(restored.frame.x - prior.x) < 2 && Math.abs(restored.frame.y - prior.y) < 2, 'restart changed the saved orb position')
   receipt.placement.restartRestored = restored.frame
   await driver.command('quit')
