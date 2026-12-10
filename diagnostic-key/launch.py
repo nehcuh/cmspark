@@ -23,7 +23,7 @@ def forward():
 threading.Thread(target=forward, daemon=True).start()
 params = ["/usr/bin/open", "-n", "-W", "--stdin", str(fifo), "--stdout", str(stdout), "--stderr", str(stderr)]
 for name in ("RUNNER_ENVIRONMENT", "RUNNER_OS", "REVIEW_OUT", "HOME", "CFFIXED_USER_HOME",
-             "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CMSPARK_DATA_DIR", "TMPDIR", "LLVM_PROFILE_FILE"):
+             "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CMSPARK_DATA_DIR", "TMPDIR", "LLVM_PROFILE_FILE", "REVIEW_SWITCH"):
     params.extend(["--env", name + "=" + os.environ[name]])
 proc = subprocess.Popen(params + [sys.argv[1]])
 complete = False

@@ -53,7 +53,8 @@ final class NotificationCount: NSObject {
     phase("gui-session", ["onConsole":console ?? false,"loginDone":logged ?? false,
        "sessionUID":session["kCGSSessionUserIDKey"] ?? -1,"processUID":getuid(),
        "screens":NSScreen.screens.count,"displayActive":CGDisplayIsActive(CGMainDisplayID()) != 0,
-       "launchServicesBundle":Bundle.main.bundleIdentifier ?? "", "pid":me.processIdentifier])
+       "launchServicesBundle":Bundle.main.bundleIdentifier ?? "", "pid":me.processIdentifier,
+       "modeOfFocus":ProcessInfo.processInfo.environment["REVIEW_SWITCH"] ?? "quick"])
     guard console == true, logged == true, (session["kCGSSessionUserIDKey"] as? NSNumber)?.uint32Value == getuid(),
           !NSScreen.screens.isEmpty, CGDisplayIsActive(CGMainDisplayID()) != 0 else { throw Failure("not a logged-in console GUI") }
     func named(_ title: String) -> NSWindow? { app.windows.first { $0.title == title && $0.isVisible } }
@@ -187,9 +188,32 @@ final class NotificationCount: NSObject {
       if let prior = retainedPeer, prior !== peer { throw Failure("pairing window identity changed") }
       retainedPeer = peer
       let peerClose=watch(peer), targetClose=watch(chat), oldID=chat.windowNumber, peerID=peer.windowNumber
+      let settled = ProcessInfo.processInfo.environment["REVIEW_SWITCH"] == "settled"
+      if settled {
+        try await wait("pairing did not take key before returning to chat") { focused(peer) }
+        phase("pair-has-key",["mode":mode,"peer":peerID,"targetKey":chat.isKeyWindow])
+      }
       try await focus(chat,mode)
+      if settled {
+        for _ in 0..<10 {
+          try await pause(50)
+          guard focused(chat), !peer.isKeyWindow else { throw Failure("focus moved before sending W: "+mode) }
+        }
+      }
+      func state(_ checkpoint: String) {
+        phase(checkpoint,["mode":mode,"target":oldID,"isKey":chat.isKeyWindow,"appKey":app.keyWindow?.windowNumber ?? -1,
+          "firstResponder":chat.firstResponder.map { NSStringFromClass(type(of:$0)) } ?? "",
+          "targetWillClose":targetClose.count,"targetVisible":chat.isVisible,"targetMini":chat.isMiniaturized,
+          "peer":peerID,"peerKey":peer.isKeyWindow,"peerWillClose":peerClose.count,"peerVisible":peer.isVisible,
+          "orbVisible":orb.isVisible,"orbWillClose":orbClose.count,"sheet":chat.attachedSheet != nil])
+      }
+      state("at-key")
       try await commandW(chat,peer,mode)
-      try await wait("target did not close once: "+mode) { targetClose.count==1 && !chat.isVisible && !chat.isMiniaturized }
+      do {
+        try await wait("target did not close once: "+mode) { targetClose.count==1 && !chat.isVisible && !chat.isMiniaturized }
+      } catch {
+        state("after-7s"); try snapshot(mode); throw error
+      }
       try await pause(2050)
       guard named("CMspark快速对话")==nil, targetClose.count==1, peer.isVisible, peerClose.count==0,
             orb.isVisible, orbClose.count==0 else { throw Failure("spontaneous reopen or wrong close: "+mode) }
