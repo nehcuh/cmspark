@@ -11,9 +11,11 @@
 # The per-frame acceptance may run only after both proofs pass through the product's
 # own script:
 #   computer-ocr.ps1 -ListLanguages        lists zh-Hans or zh-Hans-*
-#   computer-ocr.ps1 -Language zh-Hans     reads a rendered fictional Chinese window
-# The exit code is 0 only when both hold. Every line printed here is a closed token
-# or a count: no OCR text, image, path or user data.
+#   computer-ocr.ps1 -Language zh-Hans     reads a drawn fictional Chinese window
+# The proof window is drawn first, with the system drawing stack the product's own
+# capture scripts use, so a drawing fault fails in seconds, before the long install.
+# The exit code is 0 only when both proofs hold. Every line printed here is a closed
+# token or a count: no OCR text, image, path or user data.
 param(
     [ValidateSet('Run', 'Add', 'Probe')] [string] $Mode = 'Run',
     [string] $Capability = 'Language.OCR~~~zh-CN~0.0.1.0',
@@ -40,6 +42,14 @@ function Get-OwnedToken([string] $Text, [string] $Pattern) {
         $trimmed = $line.Trim()
         if ($trimmed -cmatch $Pattern) { return $trimmed }
     }
+    return ''
+}
+
+# The failure code of the innermost exception: the only detail of a fault that leaves.
+function Get-FailureCode($ErrorRecord) {
+    $inner = $ErrorRecord.Exception
+    while ($inner -and $inner.InnerException) { $inner = $inner.InnerException }
+    if ($inner -and $inner.HResult) { return (' hresult=0x{0:x8}' -f $inner.HResult) }
     return ''
 }
 
@@ -113,65 +123,42 @@ function Invoke-Owned {
     }
 }
 
-# A real system typeface that has every fictional character. Chinese families are
-# tried first; any installed family with the glyphs is accepted. None is reported
-# as OCR_ZH_FONT_ABSENT instead of rendering placeholder boxes.
-function Test-FictionGlyphs($Face) {
-    [System.Windows.Media.GlyphTypeface] $glyphs = $null
+# Draws the fictional Chinese window: a white surface with the Chinese title and one
+# ASCII body line, in an installed Chinese family. Returns one closed token. A fault
+# names its stage and failure code, never the message.
+function Save-FictionalWindow([string] $Path) {
+    $stage = 'assembly'
+    $font = $null
+    $bitmap = $null
+    $graphics = $null
     try {
-        if (-not $Face.TryGetGlyphTypeface([ref] $glyphs)) { return $false }
-        foreach ($code in $Fiction.ToCharArray()) {
-            if (-not $glyphs.CharacterToGlyphMap.ContainsKey([int] $code)) { return $false }
+        Add-Type -AssemblyName System.Drawing
+        $stage = 'font'
+        foreach ($name in 'Microsoft YaHei', 'SimSun', 'DengXian', 'SimHei', 'KaiTi', 'FangSong') {
+            try {
+                $font = New-Object System.Drawing.Font($name, [single] 48, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+                break
+            } catch { }
         }
-        return $true
-    } catch { return $false }
-}
-
-function Find-FictionTypeface {
-    Add-Type -AssemblyName PresentationCore, WindowsBase
-    $preferred = 'Microsoft YaHei', 'Microsoft YaHei UI', 'SimSun', 'NSimSun', 'DengXian', 'SimHei', 'KaiTi', 'FangSong'
-    $installed = @([System.Windows.Media.Fonts]::SystemFontFamilies)
-    $ordered = @()
-    foreach ($name in $preferred) { $ordered += @($installed | Where-Object { $_.Source -eq $name }) }
-    $ordered += $installed
-    $seen = @{}
-    foreach ($family in $ordered) {
-        $key = [string] $family.Source
-        if ($seen.ContainsKey($key)) { continue }
-        $seen[$key] = $true
-        $face = New-Object System.Windows.Media.Typeface -ArgumentList @($family, [System.Windows.FontStyles]::Regular, [System.Windows.FontWeights]::Normal, [System.Windows.FontStretches]::Normal)
-        if (Test-FictionGlyphs $face) { return $face }
+        if (-not $font) { return 'OCR_ZH_FONT_ABSENT' }
+        $stage = 'bitmap'
+        $bitmap = New-Object System.Drawing.Bitmap(560, 190)
+        $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+        $stage = 'draw'
+        $graphics.Clear([System.Drawing.Color]::White)
+        $graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+        $graphics.DrawString($Fiction, $font, [System.Drawing.Brushes]::Black, [single] 40, [single] 18)
+        $graphics.DrawString('SYNTHETIC PAD 364', $font, [System.Drawing.Brushes]::Black, [single] 40, [single] 108)
+        $stage = 'save'
+        $bitmap.Save($Path, [System.Drawing.Imaging.ImageFormat]::Png)
+        return 'OCR_ZH_RENDERED'
+    } catch {
+        return 'OCR_ZH_RENDER_FAILED stage=' + $stage + (Get-FailureCode $_)
+    } finally {
+        if ($graphics) { $graphics.Dispose() }
+        if ($font) { $font.Dispose() }
+        if ($bitmap) { $bitmap.Dispose() }
     }
-    return $null
-}
-
-# Renders the fictional Chinese window: a framed white surface with the Chinese title
-# and one ASCII body line, the kind of frame the read OCRs in the acceptance.
-function Save-FictionalWindow($Face, [string] $Path) {
-    $culture = New-Object System.Globalization.CultureInfo 'zh-CN'
-    $black = [System.Windows.Media.Brushes]::Black
-    $white = [System.Windows.Media.Brushes]::White
-    $flow = [System.Windows.FlowDirection]::LeftToRight
-    $title = New-Object System.Windows.Media.FormattedText -ArgumentList @($Fiction, $culture, $flow, $Face, [double] 64, $black, [double] 1)
-    $body = New-Object System.Windows.Media.FormattedText -ArgumentList @('SYNTHETIC PAD 364', $culture, $flow, $Face, [double] 40, $black, [double] 1)
-    $margin = [double] 48
-    $width = [double][int][Math]::Ceiling($title.Width + 2 * $margin)
-    $height = [double][int][Math]::Ceiling($title.Height + $body.Height + 3 * $margin)
-    $frame = New-Object System.Windows.Rect -ArgumentList @([double] 0, [double] 0, $width, $height)
-    $titleAt = New-Object System.Windows.Point -ArgumentList @($margin, $margin)
-    $bodyAt = New-Object System.Windows.Point -ArgumentList @($margin, ($margin + $title.Height + $margin))
-    $visual = New-Object System.Windows.Media.DrawingVisual
-    $drawing = $visual.RenderOpen()
-    $drawing.DrawRectangle($white, $null, $frame)
-    $drawing.DrawText($title, $titleAt)
-    $drawing.DrawText($body, $bodyAt)
-    $drawing.Close()
-    $bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap -ArgumentList @([int] $width, [int] $height, [double] 96, [double] 96, [System.Windows.Media.PixelFormats]::Pbgra32)
-    $bitmap.Render($visual)
-    $encoder = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
-    $encoder.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
-    $stream = [System.IO.File]::Create($Path)
-    try { $encoder.Save($stream) } finally { $stream.Dispose() }
 }
 
 if ($Mode -eq 'Add') {
@@ -189,12 +176,7 @@ if ($Mode -eq 'Add') {
         Write-Output 'OCR_CAP_INSTALLED'
         exit 0
     } catch {
-        # The DISM failure code sits on the innermost exception; only that code leaves.
-        $detail = ''
-        $inner = $_.Exception
-        while ($inner -and $inner.InnerException) { $inner = $inner.InnerException }
-        if ($inner -and $inner.HResult) { $detail = (' hresult=0x{0:x8}' -f $inner.HResult) }
-        Write-Output ('OCR_CAP_FAILED' + $detail)
+        Write-Output ('OCR_CAP_FAILED' + (Get-FailureCode $_))
         exit 0
     }
 }
@@ -204,28 +186,22 @@ if ($Mode -eq 'Probe') {
     # outcome is one closed token; the product's text itself is never printed.
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
+    $stage = 'list'
     try {
         $reader = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $OcrScript)
         $host5 = Get-PowerShell5
         $list = Invoke-Owned -File $host5 -ChildArgs ($reader + '-ListLanguages') -Seconds 60
-        if ($list.ExitCode -ne 0) { Write-Output ('OCR_PROBE_LIST_FAILED exit=' + $list.ExitCode); exit 1 }
-        # Installed tags look like zh-Hans-CN: exact or prefix, as the product accepts them.
+        if ($list.TimedOut -or $list.ExitCode -ne 0) { Write-Output ('OCR_PROBE_LIST_FAILED exit=' + $list.ExitCode); exit 1 }
+        # Installed tags look like zh-Hans-CN: the product accepts exact or prefix.
         $languages = @((ConvertFrom-Json -InputObject $list.Out).languages)
-        $listed = @($languages | Where-Object { $_ -eq $Language -or $_ -like ($Language + '-*') }).Count -gt 0
-        if (-not $listed) { Write-Output 'OCR_ZH_ABSENT'; exit 1 }
-        Write-Output 'OCR_ZH_LISTED'
-        $face = $null
-        $renderFailed = $false
-        try {
-            $face = Find-FictionTypeface
-            if ($face) { Save-FictionalWindow -Face $face -Path $Image }
-        } catch { $face = $null; $renderFailed = $true }
-        if ($renderFailed) { Write-Output 'OCR_ZH_RENDER_FAILED'; exit 1 }
-        if (-not $face) { Write-Output 'OCR_ZH_FONT_ABSENT'; exit 1 }
-        Write-Output 'OCR_ZH_FONT_FOUND'
-        # The invocation the product's read uses for a captured frame.
+        $exact = @($languages | Where-Object { $_ -eq $Language }).Count -gt 0
+        $prefix = @($languages | Where-Object { $_ -like ($Language + '-*') }).Count -gt 0
+        if (-not $exact -and -not $prefix) { Write-Output 'OCR_ZH_ABSENT'; exit 1 }
+        Write-Output ('OCR_ZH_LISTED exact=' + [int] $exact + ' prefix=' + [int] $prefix)
+        # The invocation the product's read uses for a captured frame, on the drawn window.
+        $stage = 'read'
         $read = Invoke-Owned -File $host5 -ChildArgs ($reader + @('-ImagePath', $Image, '-Language', $Language)) -Seconds 120
-        if ($read.ExitCode -ne 0) { Write-Output ('OCR_PROBE_READ_FAILED exit=' + $read.ExitCode); exit 1 }
+        if ($read.TimedOut -or $read.ExitCode -ne 0) { Write-Output ('OCR_PROBE_READ_FAILED exit=' + $read.ExitCode); exit 1 }
         $words = @((ConvertFrom-Json -InputObject $read.Out).words)
         $text = ((-join @($words | ForEach-Object { [string] $_.text })) -replace '\s', '')
         $found = @($Fiction.ToCharArray() | Where-Object { $text.IndexOf([string] $_) -ge 0 }).Count
@@ -236,12 +212,13 @@ if ($Mode -eq 'Probe') {
         Write-Output ('OCR_ZH_MISREAD chars=' + $found + '/' + $Fiction.Length)
         exit 1
     } catch {
-        Write-Output 'OCR_PROBE_FAILED'
+        Write-Output ('OCR_PROBE_FAILED stage=' + $stage + (Get-FailureCode $_))
         exit 1
     }
 }
 
-# Mode Run: the workflow step. Provision, then prove; only then may the acceptance run.
+# Mode Run: the workflow step. Draw, provision, then prove; only then may the
+# acceptance run.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
@@ -259,6 +236,12 @@ $work = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'cmspark-ocr-
 try {
     # Owned scratch for the proof image only; removed below whatever happens.
     $null = New-Item -ItemType Directory -Path $work
+    $image = [System.IO.Path]::Combine($work, 'fictional-window.png')
+    # Drawn before the install: a drawing fault fails here in seconds.
+    $rendered = Save-FictionalWindow $image
+    Write-Output $rendered
+    if ($rendered -cne 'OCR_ZH_RENDERED') { exit 1 }
+
     $add = Invoke-Owned -File $host5 -ChildArgs ($own + @('-Mode', 'Add', '-Capability', $Capability)) -Seconds $InstallSeconds -WaitToken 'OCR_CAP_WAIT'
     $token = Get-OwnedToken $add.Out '^OCR_CAP_[A-Z]+( hresult=0x[0-9a-f]{8})?$'
     if ($add.TimedOut) { $token = 'OCR_CAP_TIMEOUT' }
@@ -266,11 +249,11 @@ try {
     Write-Output ($token + ' seconds=' + $add.Seconds)
 
     # The proof decides, whatever the install token said.
-    $probe = Invoke-Owned -File $host5 -ChildArgs ($own + @('-Mode', 'Probe', '-OcrScript', $ocrScript, '-Image', [System.IO.Path]::Combine($work, 'fictional-window.png'))) -Seconds 240
+    $probe = Invoke-Owned -File $host5 -ChildArgs ($own + @('-Mode', 'Probe', '-OcrScript', $ocrScript, '-Image', $image)) -Seconds 240
     $last = ''
     foreach ($line in ($probe.Out -split "`r?`n")) {
         $trimmed = $line.Trim()
-        if ($trimmed -cmatch '^OCR_(ZH|PROBE)_[A-Z_]+( chars=[0-9]+/[0-9]+| exit=-?[0-9]+)?$') { Write-Output $trimmed; $last = $trimmed }
+        if ($trimmed -cmatch '^OCR_(ZH|PROBE)_[A-Z_]+( chars=[0-9]+/[0-9]+| exit=-?[0-9]+| stage=[a-z]+( hresult=0x[0-9a-f]{8})?| exact=[01] prefix=[01])?$') { Write-Output $trimmed; $last = $trimmed }
     }
     if ($last -eq '') { Write-Output ('OCR_PROBE_FAILED exit=' + $probe.ExitCode); exit 1 }
     if ($last -cnotlike 'OCR_ZH_RECOGNIZED chars=*' -or $probe.ExitCode -ne 0 -or $probe.TimedOut) { exit 1 }
@@ -281,4 +264,3 @@ try {
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }
-

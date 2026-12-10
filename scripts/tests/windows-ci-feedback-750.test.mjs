@@ -272,12 +272,12 @@ test('#364 OCR language provision is one fully checked step of the directed lane
 const provisioning = fs.readFileSync(new URL('../../scripts/ci/ensure-ocr-zh-hans.ps1', import.meta.url), 'utf8')
 test('#364 OCR language script keeps the product language, the official capability, a bounded install and a closed token set', () => {
   assert.equal(/^[\x00-\x7F]*$/.test(provisioning), true, 'ASCII only: no host code page can change the proof text')
-  const tokens = [...new Set([...provisioning.matchAll(/'(OCR_[A-Z_]+)'|(OCR_[A-Z_]+) (?:chars|exit)=/g)].map(m => m[1] ?? m[2]))].sort()
+  const tokens = [...new Set([...provisioning.matchAll(/'(OCR_[A-Z_]+)'|(OCR_[A-Z_]+) (?:chars|exit|stage|exact)=/g)].map(m => m[1] ?? m[2]))].sort()
   assert.deepEqual(tokens, [
     'OCR_CAP_ABSENT', 'OCR_CAP_FAILED', 'OCR_CAP_INSTALLED', 'OCR_CAP_PRESENT', 'OCR_CAP_RESTART', 'OCR_CAP_TIMEOUT', 'OCR_CAP_WAIT',
     'OCR_HOST_UNSUPPORTED', 'OCR_PROBE_FAILED', 'OCR_PROBE_LIST_FAILED', 'OCR_PROBE_READ_FAILED', 'OCR_PROBE_SCRIPT_MISSING',
-    'OCR_STEP_FAILED', 'OCR_ZH_ABSENT', 'OCR_ZH_FONT_ABSENT', 'OCR_ZH_FONT_FOUND', 'OCR_ZH_LISTED', 'OCR_ZH_MISREAD',
-    'OCR_ZH_RECOGNIZED', 'OCR_ZH_RENDER_FAILED',
+    'OCR_STEP_FAILED', 'OCR_ZH_ABSENT', 'OCR_ZH_FONT_ABSENT', 'OCR_ZH_LISTED', 'OCR_ZH_MISREAD',
+    'OCR_ZH_RECOGNIZED', 'OCR_ZH_RENDERED', 'OCR_ZH_RENDER_FAILED',
   ])
   for (const kept of [
     "[string] $Capability = 'Language.OCR~~~zh-CN~0.0.1.0'",
@@ -288,13 +288,21 @@ test('#364 OCR language script keeps the product language, the official capabili
     "@('-ImagePath', $Image, '-Language', $Language)",
     "-Seconds $InstallSeconds -WaitToken 'OCR_CAP_WAIT'",
     "if ($last -cnotlike 'OCR_ZH_RECOGNIZED chars=*' -or $probe.ExitCode -ne 0 -or $probe.TimedOut) { exit 1 }",
+    'Add-Type -AssemblyName System.Drawing',
   ]) assert.equal(provisioning.includes(kept), true, kept)
+  // The proof window is drawn before the long install, and a drawing fault is fatal.
+  const drawAt = provisioning.indexOf('Save-FictionalWindow $image')
+  const installAt = provisioning.indexOf("-Mode', 'Add'")
+  assert.ok(drawAt > 0 && installAt > drawAt, 'the proof window is drawn before the install')
+  assert.equal(provisioning.includes("if ($rendered -cne 'OCR_ZH_RENDERED') { exit 1 }"), true, 'a drawing fault fails the step')
   // Refusals are about executable lines; a comment may still name what the image offers.
   const code = provisioning.split('\n').filter(line => !/^\s*#/.test(line)).join('\n')
   for (const refused of [
     'Restart-Computer', 'Set-Win', 'Install-Language', 'en-US', 'tesseract', 'Remove-WindowsCapability', '-ActivityText',
-    'Get-WindowsCapability -Online |', 'Invoke-WebRequest', 'Start-BitsTransfer', '$ErrorActionPreference = \'SilentlyContinue\'',
+    'Get-WindowsCapability -Online |', 'Invoke-WebRequest', 'Start-BitsTransfer', '$ErrorActionPreference = \'SilentlyContinue\'', 'PresentationCore',
   ]) assert.equal(code.includes(refused), false, refused)
+  // A fault leaves its closed stage and failure code only: never an exception message.
+  assert.deepEqual(code.match(/\$_\.Exception\.Message|\$Error\[\d+\]|\$_\.ToString\(\)/g), null)
   // The product's text never reaches the log: only closed tokens and counts are written.
   assert.deepEqual(code.match(/Write-(?:Output|Host) [^\n]*\$(?:list|read|add|probe)\.(?:Out|ErrorText)\b/g), null)
   assert.deepEqual(code.match(/Write-(?:Output|Host) [^\n]*\$text\b/g), null)
