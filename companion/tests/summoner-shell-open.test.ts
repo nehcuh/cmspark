@@ -8,6 +8,8 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 import * as os from "node:os"
 import * as vm from "node:vm"
+import * as net from "node:net"
+import { subscribe, unsubscribe } from "node:diagnostics_channel"
 import * as ts from "typescript"
 import { execFile } from "node:child_process"
 import { createInterface } from "node:readline"
@@ -375,9 +377,9 @@ test("P3 does not grow Swift SummonerOverlay", () => {
   assert.match(menu, /openLoopbackPage/)
 })
 
-test("Mini long press keeps the conversation and native editing through detachment on macOS", {
+test("Mini long press keeps the conversation and native editing through reinvocation and detachment on macOS", {
   skip: process.platform !== "darwin" || process.env.CMSPARK_MINI_DETACH_DESKTOP !== "1",
-  timeout: 120_000,
+  timeout: 150_000,
 }, async () => {
   // The general pasteboard and foreground app are shared by a login session.
   assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted")
@@ -419,7 +421,7 @@ test("Mini long press keeps the conversation and native editing through detachme
     await run("swiftc", [entry, ...["MiniActionFan", "MiniMeetingVideo", "SummonerOverlay"].map(n => srcFile("tray", n + ".swift")),
       "tests/fixtures/mini-detach-driver.swift", "-o", binary, "-framework", "AppKit", "-framework", "WebKit", "-framework", "Carbon",
       "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "tests/fixtures/mini-quick-chat-native-Info.plist"])
-    const task = run(binary, { timeout: 55_000 })
+    const task = run(binary, { timeout: 80_000 })
     task.catch(() => {}) // The close result is checked after reading the streamed phases.
     tray["proc"] = task.child
     tray.onAction(action => {
@@ -450,10 +452,177 @@ test("Mini long press keeps the conversation and native editing through detachme
     }
     const { stdout } = await task
     assert.match(stdout, /"phase":"complete"/)
-    assert.equal(miniOpens, 2)
+    assert.equal(miniOpens, 7)
     assert.deepEqual(creates, [])
     assert.deepEqual(sends, [["chat.create", thread.id, "queue", true], ["chat.create", thread.id, "继续", false]])
   } finally {
+    webShell.stopSummonerWebServer()
+    await mini.stop()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("Mini long press keeps recovery after failed navigation and same-port service restart on macOS", {
+  skip: process.platform !== "darwin" || process.env.CMSPARK_MINI_DETACH_DESKTOP !== "1",
+  timeout: 120_000,
+}, async () => {
+  assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted")
+  assert.equal(process.env.RUNNER_OS, "macOS")
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mini-recovery-"))
+  const run = promisify(execFile)
+  const port = await new Promise<number>((resolve, reject) => {
+    const probe = net.createServer()
+    probe.once("error", reject)
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address()
+      const selected = typeof address === "object" && address ? address.port : 0
+      probe.close(() => resolve(selected))
+    })
+  })
+  assert.ok(port > 0)
+  const tray = new SwiftTrayAdapter()
+  const thread = { id: "fictional-recovery", title: "Fictional Recovery" }
+  const messages = [{ id: "history", role: "user", content: "Fictional history" }]
+  const sends: Array<[string, string, string, boolean]> = [], creates: unknown[] = []
+  // The credential of every service request and who asked. The product asks once per long
+  // press and gets the running service back; the harness asks when it brings the service back.
+  const credentials: Array<{ from: "press" | "harness", token: string }> = []
+  let serverOptions: Parameters<typeof webShell.startSummonerWebServer>[0] | undefined, dropFirstService = true
+  let miniOpens = 0, documentRequests = 0, refused = 0
+  // The lease and chat posts are the submission path; their statuses show which session reached it.
+  const submissions: Array<[string, number]> = []
+  const onRequest = (message: unknown) => {
+    const { request } = message as { request: any }
+    if (request.socket.localPort === port && request.method === "GET" && request.url.split("?")[0] === "/") documentRequests++
+  }
+  const onResponse = (message: unknown) => {
+    const { request, response } = message as { request: any, response: any }
+    if (request.socket.localPort !== port) return
+    if (request.url.startsWith("/api/") && response.statusCode === 403) refused++
+    const route = request.url.split("?")[0]
+    if (request.method === "POST" && (route === "/api/lease" || route === "/api/chat")) submissions.push([route, response.statusCode])
+  }
+  subscribe("http.server.request.start", onRequest)
+  subscribe("http.server.response.finish", onResponse)
+  const startService = async (opts: Parameters<typeof webShell.startSummonerWebServer>[0], from: "press" | "harness" = "press") => {
+    const service = await webShell.startSummonerWebServer({ ...opts, preferredPort: port })
+    credentials.push({ from, token: service.token })
+    if (dropFirstService) {
+      dropFirstService = false
+      webShell.stopSummonerWebServer()
+    }
+    return service
+  }
+  const localWeb = {
+    ...webShell,
+    startSummonerWebServer: async (opts: Parameters<typeof webShell.startSummonerWebServer>[0]) => {
+      serverOptions = opts
+      return startService(opts)
+    },
+    openLoopbackPage: async () => { throw new Error("unexpected browser fallback") },
+  }
+  const context: Record<string, any> = {
+    console, parseMiniInvocation, trayInstance: tray,
+    summonerClient: { getMeetingPcmObservation: () => null },
+    getPlatform: () => "darwin", pollUnattendedCruiseChip: async () => {}, handleSummonerClosed: () => {},
+    require: () => localWeb,
+    dispatchSummonerWeb: async (_client: unknown, msg: Record<string, any>) => {
+      if (msg.type === "thread.list") return { threads: [thread] }
+      if (msg.type === "thread.create") creates.push(msg)
+      if (msg.type === "thread.select") return { thread, messages, run_status: "llm" }
+      if (msg.type.startsWith("composer.lease.")) return handleComposerLeaseFamily(msg.type, msg, undefined, "summoner")
+      if (msg.type === "chat.create" || msg.type === "chat.steer") {
+        sends.push([msg.type, msg.thread_id, msg.message, msg.enqueue === true])
+        webShell.pushSummonerWebEvent({ type: msg.enqueue ? "chat.enqueued" : "chat.user", thread_id: thread.id, id: msg.id })
+        return { type: "accepted" }
+      }
+      return {}
+    },
+  }
+  const { handleAction, runMiniAction } = loadMenuActions(context)
+  const mini = new DesktopMini(dir, { show: async () => tray.setMiniVisible(true), hide() {}, async stop() {} },
+    runMiniAction, () => {}, message => { throw new Error(message) })
+  context.desktopMini = mini
+  try {
+    const source = fs.readFileSync(srcFile("tray", "Tray.swift"), "utf8")
+    const entry = path.join(dir, "Tray.swift"), binary = path.join(dir, "mini-driver")
+    assert.equal(source.match(/^@main$/gm)?.length, 1)
+    fs.writeFileSync(entry, source.replace(/^@main$/m, ""))
+    await run("swiftc", [entry, ...["MiniActionFan", "MiniMeetingVideo", "SummonerOverlay"].map(n => srcFile("tray", n + ".swift")),
+      "tests/fixtures/mini-detach-driver.swift", "-o", binary, "-framework", "AppKit", "-framework", "WebKit", "-framework", "Carbon",
+      "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "tests/fixtures/mini-quick-chat-native-Info.plist"])
+    const task = run(binary, { timeout: 55_000, env: { ...process.env, CMSPARK_MINI_RECOVERY: "1", CMSPARK_MINI_RECOVERY_DIR: dir } })
+    task.catch(() => {})
+    tray["proc"] = task.child
+    tray.onAction(action => {
+      assert.deepEqual(action, { type: "mini-action", payload: { id: "chat" } })
+      miniOpens++
+      void handleAction(action)
+    })
+    const lines = createInterface({ input: task.child.stdout! })
+    for await (const line of lines) {
+      if (!line.startsWith("{")) continue
+      const event = JSON.parse(line)
+      if (event.type === "ready") await mini.start()
+      if (event.type === "click") tray["handleClick"](event)
+      if (event.phase) console.log("Mini recovery", event.phase)
+      if (event.request === "recover-first-load") {
+        assert.equal(documentRequests, 0)
+        assert.ok(serverOptions)
+        await startService(serverOptions!, "harness")
+        fs.writeFileSync(path.join(dir, "first-load-recovered"), "ready")
+      }
+      if (event.phase === "first-load recovery restored the document on the same port") {
+        assert.equal(documentRequests, 1)
+        assert.deepEqual(sends, [], "a recovery press must not submit anything")
+      }
+      if (event.phase === "recovery stream") {
+        webShell.pushSummonerWebEvent({ type: "chat.token", content: "Fictional stream", thread_id: thread.id })
+      }
+      if (event.phase === "healthy re-invoke preserved draft stream and queue") {
+        assert.equal(documentRequests, 1)
+        assert.deepEqual(sends, [["chat.create", thread.id, "before-restart", true]])
+        assert.equal(refused, 0)
+        assert.equal(new Set(credentials.map(entry => entry.token)).size, 2, "a healthy long press must not rotate the session")
+      }
+      if (event.request === "restart-service") {
+        // The same port comes back with a rotated session credential, as after a service restart.
+        webShell.stopSummonerWebServer()
+        assert.ok(serverOptions)
+        const previous = credentials[credentials.length - 1].token
+        const rotated = await startService(serverOptions!, "harness")
+        assert.equal(rotated.port, port)
+        assert.notEqual(rotated.token, previous)
+        fs.writeFileSync(path.join(dir, "service-restarted"), "rotated")
+      }
+      if (event.phase === "same-port restart recovered the original authentication flow") {
+        assert.equal(documentRequests, 2)
+        assert.deepEqual(sends, [["chat.create", thread.id, "before-restart", true]], "the restart must not submit the queued turn again")
+      }
+      if (event.request === "confirm-restart-queue") {
+        assert.deepEqual(sends.filter(send => send[2] === "restart-once"), [["chat.create", thread.id, "restart-once", true]])
+        assert.deepEqual(submissions.slice(-2), [["/api/lease", 200], ["/api/chat", 200]])
+        fs.writeFileSync(path.join(dir, "queue-confirmed"), "once")
+      }
+    }
+    const { stdout } = await task
+    assert.match(stdout, /"phase":"complete"/)
+    assert.equal(miniOpens, 5)
+    assert.equal(documentRequests, 2)
+    assert.deepEqual(submissions.filter(([route]) => route === "/api/chat"), [["/api/chat", 200], ["/api/chat", 200]])
+    // Three services existed in turn: the dropped one the press started, the one the harness
+    // brought back, and the rotated one. No later press started a service of its own.
+    const services = credentials.filter((entry, index) => index === 0 || entry.token !== credentials[index - 1].token)
+    assert.deepEqual(services.map(entry => entry.from), ["press", "harness", "harness"])
+    assert.equal(new Set(services.map(entry => entry.token)).size, 3)
+    assert.deepEqual(creates, [])
+    assert.deepEqual(sends, [
+      ["chat.create", thread.id, "before-restart", true],
+      ["chat.create", thread.id, "restart-once", true],
+    ])
+  } finally {
+    unsubscribe("http.server.request.start", onRequest)
+    unsubscribe("http.server.response.finish", onResponse)
     webShell.stopSummonerWebServer()
     await mini.stop()
     fs.rmSync(dir, { recursive: true, force: true })

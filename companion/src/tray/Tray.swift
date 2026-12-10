@@ -580,6 +580,37 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
   // An accessory app has no Edit menu supplying these key equivalents. Let
   // WebKit's focused responder perform the standard AppKit editing action.
   private final class ChatWindow: NSWindow {
+    // Set right before the owner closes the window and drops it. deminiaturize is a request
+    // to the window manager whose reply calls makeKeyAndOrderFront on the window it names,
+    // also when that window was closed while the reply was on its way. The reply would put
+    // a conversation nobody owns back on screen, so a released window stays out.
+    fileprivate(set) var released = false
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+      guard !released else { return }
+      super.makeKeyAndOrderFront(sender)
+    }
+
+    override func orderFront(_ sender: Any?) {
+      guard !released else { return }
+      super.orderFront(sender)
+    }
+
+    override func orderFrontRegardless() {
+      guard !released else { return }
+      super.orderFrontRegardless()
+    }
+
+    override func makeKey() {
+      guard !released else { return }
+      super.makeKey()
+    }
+
+    override func makeMain() {
+      guard !released else { return }
+      super.makeMain()
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
       if isKeyWindow, attachedSheet == nil,
          event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
@@ -624,6 +655,29 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
   private var closeWatchdog: DispatchWorkItem?
   private var pendingOpen: (port: Int, threadId: String?)?
   private var detached = false
+  // An allowed document finished loading for the current address. Until then the view
+  // holds nothing the user can type into.
+  private var documentReady = false
+  // Bumped by every navigation and teardown. A session probe or a finished load that
+  // belongs to an older generation no longer speaks for the conversation on screen.
+  private var generation = 0
+  // The generation whose session probe is still in flight.
+  private var probing: Int?
+
+  // Asks the page's own session whether the service still accepts it. The service answers
+  // 403 to a credential that a restart has rotated.
+  private static let sessionProbe = """
+    const control = new AbortController();
+    const timer = setTimeout(() => control.abort(), 1500);
+    try {
+      const response = await fetch("/api/health", { credentials: "include", cache: "no-store", signal: control.signal });
+      return response.status === 403 ? "stale" : "live";
+    } catch (error) {
+      return "unreachable";
+    } finally {
+      clearTimeout(timer);
+    }
+    """
 
   private static func validQuery(_ components: URLComponents) -> Bool {
     let items = components.queryItems ?? []
@@ -665,8 +719,18 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
       pendingOpen = (port, threadId)
       return
     }
-    if detached, threadId == nil, address?.port == port {
+    if window != nil, threadId == nil, address?.port == port, let page {
+      // The same conversation on the same service. Keep the document that is on screen with
+      // everything typed or streamed into it, unless it never arrived or the service no
+      // longer accepts its session.
       activateAndFocusWindow()
+      if !documentReady {
+        // A navigation still in flight lands on its own. One that ended without the
+        // document left an empty view that only a new request can replace.
+        if !page.isLoading { navigate(to: url, recover: true) }
+      } else if probing != generation {
+        revalidate(page)
+      }
       return
     }
     if window == nil {
@@ -702,10 +766,34 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
       window = panel
       page = view
     }
+    navigate(to: url)
+  }
+
+  private func navigate(to url: URL, recover: Bool = false) {
     address = url
-    if page?.url == url { page?.reload() }
-    else { page?.load(URLRequest(url: url)) }
+    documentReady = false
+    generation += 1
+    if let page, page.url == url, page.backForwardList.currentItem != nil {
+      // The committed document already is this address. A recovery skips the cache so the
+      // document request goes to the service and carries back its current session cookie.
+      if recover { page.reloadFromOrigin() } else { page.reload() }
+    } else {
+      page?.load(URLRequest(url: url))
+    }
     activateAndFocusWindow()
+  }
+
+  private func revalidate(_ page: WKWebView) {
+    guard let url = address else { return }
+    let probed = generation
+    probing = probed
+    page.callAsyncJavaScript(Self.sessionProbe, arguments: [:], in: nil, in: .page) { [weak self, weak page] result in
+      guard let self, let page, page === self.page, probed == self.generation, !self.closing else { return }
+      self.probing = nil
+      // An unreachable service leaves the typed draft on screen; the next summon asks again.
+      guard case .success(let value) = result, value as? String == "stale", self.address == url else { return }
+      self.navigate(to: url, recover: true)
+    }
   }
 
   @objc private func detachWindow() {
@@ -730,7 +818,11 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
 
   private func activateAndFocusWindow() {
     guard let window, let page, !closing else { return }
-    window.deminiaturize(nil)
+    // Only a conversation sitting in the Dock asks the window manager to restore it. The
+    // request is not a no-op on a window that is already restored: its reply brings the
+    // window to the front and makes it key again some time later, which also took the
+    // focus back from a window shown in between.
+    if window.isMiniaturized { window.deminiaturize(nil) }
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(page)
@@ -738,6 +830,7 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
     guard webView === page else { return }
+    documentReady = Self.allowed(webView.url, address: address)
     focusPageIfNeeded()
   }
 
@@ -834,11 +927,15 @@ private final class MiniQuickChatWindow: NSObject, WKNavigationDelegate, WKUIDel
     page = nil
     window = nil
     address = nil
+    documentReady = false
+    generation += 1
+    probing = nil
     closing = false
     if detached {
       detached = false
       TrayRegularWindows.dismiss(target)
     }
+    (target as? ChatWindow)?.released = true
     target.close()
     if let pending = pendingOpen {
       pendingOpen = nil
