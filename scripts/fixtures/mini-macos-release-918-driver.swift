@@ -327,11 +327,18 @@ private enum MiniReleaseDriver {
     let start = CGPoint(x: targetFrame.minX + 35, y: targetFrame.minY + 40)
     let end = CGPoint(x: targetFrame.minX + 425, y: targetFrame.minY + 205)
     mouse(.mouseMoved, start)
-    pause(0.15)
+    pause(0.25)
     mouse(.leftMouseDown, start)
-    pause(0.15)
-    mouse(.leftMouseDragged, end)
-    pause(0.15)
+    pause(0.25)
+    // The system selection UI needs a continuous drag trajectory, not one distant jump.
+    for step in 1...12 {
+      let progress = CGFloat(step) / 12.0
+      let point = CGPoint(x: start.x + (end.x - start.x) * progress,
+                          y: start.y + (end.y - start.y) * progress)
+      mouse(.leftMouseDragged, point)
+      pause(0.06)
+    }
+    pause(0.25)
     mouse(.leftMouseUp, end)
     emit(phase: "screenshot-dragged", fields: ["target": frameFields(targetFrame),
       "selection": ["x": start.x, "y": start.y, "width": end.x - start.x, "height": end.y - start.y]])
@@ -391,6 +398,12 @@ private enum MiniReleaseDriver {
     case "todo":
       try capture(cancel: false)
       emit(id: id, phase: "done", fields: ["command": command, "dragged": true])
+    case "capture-state":
+      emit(id: id, phase: "done", fields: ["command": command, "orbVisible": named("CMspark Mini", pid: trayPid) != nil])
+    case "capture-cancel":
+      keyEscape()
+      try until("orb did not return after incomplete capture cleanup") { named("CMspark Mini", pid: trayPid) != nil }
+      emit(id: id, phase: "done", fields: ["command": command, "cancelled": true])
     case "cancel":
       try openFan(); keyEscape(pid: trayPid)
       try until("Escape did not dismiss fan") { fan() == nil }

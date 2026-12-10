@@ -117,6 +117,17 @@ async function health(port) {
   try { return (await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(700) })).ok }
   catch { return false }
 }
+async function captureState() {
+  const { stdout } = await execFile('/bin/ps', ['-axo', 'pid=,comm='])
+  const screenCaptureProcesses = stdout.split('\n').filter(line => line.trim().endsWith('/usr/sbin/screencapture')).length
+  const captureDirectories = (await fsp.readdir(tmp)).filter(name => name.startsWith('cmspark-mini-'))
+  let regionBytes = 0
+  for (const name of captureDirectories) {
+    try { regionBytes += (await fsp.stat(path.join(tmp, name, 'region.png'))).size } catch {}
+  }
+  const native = await driver.command('capture-state')
+  return { screenCaptureProcesses, captureDirectories: captureDirectories.length, regionBytes, orbVisible: native.orbVisible }
+}
 function countType(direction, type) {
   if (typeof type !== 'string') return
   messageTypes[direction][type] = (messageTypes[direction][type] || 0) + 1
@@ -422,7 +433,21 @@ try {
   assert.ok(dragged.selection.x >= dragged.target.x && dragged.selection.y >= dragged.target.y)
   assert.ok(dragged.selection.x + dragged.selection.width <= dragged.target.x + dragged.target.width)
   assert.ok(dragged.selection.y + dragged.selection.height <= dragged.target.y + dragged.target.height)
-  await poll('official agent did not emit a completed selection', () => captureRequest, 15000)
+  let lastStateAt = 0
+  try {
+    await poll('official agent did not emit a completed selection', async () => {
+      if (captureRequest) return captureRequest
+      if (Date.now() - lastStateAt >= 2000) {
+        lastStateAt = Date.now()
+        log('capture-in-progress-state', await captureState())
+      }
+      return null
+    }, 15000)
+  } catch (error) {
+    log('capture-incomplete-cleanup', await captureState().catch(stateError => ({ error: stateError.message })))
+    await driver.command('capture-cancel').catch(cleanupError => log('capture-cleanup-error', { error: cleanupError.message }))
+    throw error
+  }
   await poll('real Companion did not reply to the selection request', () => companionReply, 10000)
   const image = captureRequest.inspection
   const scaleX = image.width / dragged.selection.width, scaleY = image.height / dragged.selection.height
