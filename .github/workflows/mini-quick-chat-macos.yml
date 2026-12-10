@@ -1,50 +1,53 @@
 name: Mini quick chat macOS
+
 on:
-  pull_request:
-    paths:
-      - "companion/src/tray/**"
-      - "companion/src/mini/**"
-      - "companion/src/menu-bar-agent.ts"
-      - "companion/src/summoner*/**"
-      - "companion/src/summoner-web.ts"
-      - "companion/tests/summoner-shell-open.test.ts"
-      - "companion/tests/fixtures/mini-detach-driver.swift"
-      - ".github/workflows/mini-quick-chat-macos.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  detach:
+  release-918-cross-entry:
     runs-on: macos-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Isolate build and desktop data
-        run: |
-          root=$(mktemp -d "$RUNNER_TEMP/mini-detach.XXXXXXXX")
-          mkdir -p "$root"/{home,data,cache,config,tmp}
-          cat >> "$GITHUB_ENV" <<EOF
-          HOME=$root/home
-          CFFIXED_USER_HOME=$root/home
-          CMSPARK_DATA_DIR=$root/data
-          XDG_CONFIG_HOME=$root/config
-          XDG_CACHE_HOME=$root/cache
-          XDG_DATA_HOME=$root/data
-          npm_config_cache=$root/cache/npm
-          CLANG_MODULE_CACHE_PATH=$root/cache/clang
-          SWIFT_MODULECACHE_PATH=$root/cache/swift
-          TMPDIR=$root/tmp
-          EOF
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      - name: Install and exercise the Mini route on the hosted desktop
-        working-directory: companion
+      - name: Verify public release DMG and run isolated cross-entry acceptance
         env:
-          ONNXRUNTIME_NODE_INSTALL: skip
-          CMSPARK_MINI_DETACH_DESKTOP: '1'
+          MINI918_DMG_SHA256: df0184b0b1b192ec972aec2495a79af9fc7fd948e141a91373ed0a37c64a430f
         run: |
-          npm ci
-          node --import tsx --test --test-name-pattern="Mini long press keeps" tests/summoner-shell-open.test.ts
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/mini918.XXXXXXXX")
+          mkdir -p "$root"/{download,mount,install,home,data,tmp,profile}
+          echo "MINI918_ROOT=$root" >> "$GITHUB_ENV"
+          dmg="$root/download/CMspark-v1.17.1-macOS-arm64.dmg"
+          curl --fail --location --silent --show-error \
+            "https://github.com/nehcuh/cmspark/releases/download/v1.17.1/CMspark-v1.17.1-macOS-arm64.dmg" \
+            --output "$dmg"
+          printf '%s  %s\n' "$MINI918_DMG_SHA256" "$dmg" | shasum -a 256 -c -
+          cleanup() {
+            if [ -d "$root/mount/CMspark.app" ]; then hdiutil detach "$root/mount" -quiet || true; fi
+          }
+          trap cleanup EXIT
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$root/mount"
+          cp -R "$root/mount/CMspark.app" "$root/install/CMspark.app"
+          codesign --verify --verbose "$root/install/CMspark.app"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$root/install/CMspark.app/Contents/Info.plist"
+          file "$root/install/CMspark.app/Contents/MacOS/CMspark"
+          hdiutil detach "$root/mount" -quiet
+          trap - EXIT
+          swiftc -parse-as-library scripts/fixtures/mini-macos-release-918-driver.swift \
+            -o "$root/mini918-driver" -framework AppKit -framework ApplicationServices
+          node scripts/accept-mini-macos-release-918.mjs \
+            --root "$root" --app "$root/install/CMspark.app" --driver "$root/mini918-driver"
+      - name: Preserve structured acceptance receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mini918-macos-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.MINI918_ROOT }}/evidence/
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,411 @@
+import assert from 'node:assert/strict'
+import { spawn, execFile as execFileCallback } from 'node:child_process'
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+// Temporary release acceptance for #918. This file is not part of the product.
+// It refuses every non-hosted environment so an invocation cannot address a live desktop.
+const execFile = promisify(execFileCallback)
+const args = {}
+for (let index = 0; index < process.argv.slice(2).length; index += 2) {
+  const values = process.argv.slice(2)
+  args[values[index].replace(/^--/, '')] = values[index + 1]
+}
+assert.equal(process.platform, 'darwin')
+assert.equal(process.env.GITHUB_ACTIONS, 'true')
+assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
+assert.equal(process.env.RUNNER_OS, 'macOS')
+const root = path.resolve(args.root || '')
+const app = path.resolve(args.app || '')
+const driverBinary = path.resolve(args.driver || '')
+const runnerTemp = path.resolve(process.env.RUNNER_TEMP || '')
+assert.ok(root.startsWith(runnerTemp + path.sep), 'owned root must be below RUNNER_TEMP')
+assert.ok(app.startsWith(root + path.sep) && app.endsWith('/CMspark.app'))
+assert.ok(driverBinary.startsWith(root + path.sep))
+const data = path.join(root, 'data')
+const home = path.join(root, 'home')
+const tmp = path.join(root, 'tmp')
+const evidence = path.join(root, 'evidence')
+const extension = path.join(app, 'Contents', 'Resources', 'chrome-extension')
+const appExecutable = path.join(app, 'Contents', 'MacOS', 'CMspark')
+const trayExecutable = path.join(app, 'Contents', 'Resources', 'cmspark-tray')
+const bundledNode = path.join(app, 'Contents', 'Resources', 'node')
+const bundledAgent = path.join(app, 'Contents', 'Resources', 'cmspark-agent.js')
+const secretFile = path.join(data, 'ws_secret')
+const hiddenFile = path.join(data, 'mini-hidden')
+const positionFile = path.join(data, 'mini-macos-position.json')
+const childEnv = {
+  PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin',
+  HOME: home,
+  CFFIXED_USER_HOME: home,
+  TMPDIR: tmp,
+  CMSPARK_DATA_DIR: data,
+  CMSPARK_SKIP_LOGIN_ENV: '1',
+  LANG: 'en_US.UTF-8',
+  TZ: 'UTC',
+}
+const receipt = {
+  schema: 1,
+  issue: 918,
+  release: 'v1.17.1',
+  commit: 'a3e51763f5338882eed78ed3ed80561676fff821',
+  artifact: 'CMspark-v1.17.1-macOS-arm64.dmg',
+  artifactSha256: 'df0184b0b1b192ec972aec2495a79af9fc7fd948e141a91373ed0a37c64a430f',
+  boundary: 'PUBLIC_DMG_ISOLATED_COPY_REAL_PACKAGED_TRAY_COMPANION_EXTENSION_OWNED_GUI_AND_DATA',
+  platform: { os: process.platform, arch: process.arch, release: os.release(), runner: process.env.RUNNER_ENVIRONMENT },
+  entries: {}, placement: {}, quit: {}, limitations: [], passed: false,
+}
+const guiRows = []
+const children = new Set()
+let browser, browserCdp, workerCdp, driver, appRun, secret
+let finished = false
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+async function poll(description, fn, timeout = 15000) {
+  const end = Date.now() + timeout
+  let last
+  while (Date.now() < end) {
+    try { const value = await fn(); if (value) return value } catch (error) { last = error }
+    await sleep(50)
+  }
+  throw new Error(`${description}${last ? `: ${last.message}` : ''}`)
+}
+function log(phase, fields = {}) {
+  const row = { phase, ...fields }
+  guiRows.push(row)
+  console.log('MINI918_NODE ' + JSON.stringify(row))
+}
+function spawnOwned(executable, argv, options = {}) {
+  const child = spawn(executable, argv, options)
+  child.spawned = new Promise((resolve, reject) => {
+    child.once('spawn', () => { child.didSpawn = true; children.add(child); resolve() })
+    child.once('error', reject)
+  })
+  child.closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })))
+  child.stderr?.on('error', () => {})
+  child.stdout?.on('error', () => {})
+  return child
+}
+async function stopOwned(child, signal = 'SIGTERM') {
+  if (!child?.didSpawn || child.exitCode !== null || child.signalCode !== null) return
+  try { process.kill(child.pid, signal) } catch (error) { if (error.code !== 'ESRCH') throw error }
+  await Promise.race([child.closed, sleep(5000)])
+}
+async function health() {
+  try { return (await fetch('http://127.0.0.1:23401/healthz', { signal: AbortSignal.timeout(700) })).ok }
+  catch { return false }
+}
+async function startApp(suffix) {
+  assert.equal(await health(), false, 'an unrelated Companion already owns the port')
+  const output = fs.createWriteStream(path.join(root, `app-${suffix}.log`), { flags: 'a', mode: 0o600 })
+  const child = spawnOwned(appExecutable, [], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] })
+  child.stdout.pipe(output, { end: false })
+  child.stderr.pipe(output, { end: false })
+  child.logStream = output
+  await child.spawned
+  await poll('packaged Companion did not become healthy', health, 30000)
+  const pid = await poll('packaged Swift tray process was not found', async () => {
+    const { stdout } = await execFile('/bin/ps', ['-axo', 'pid=,comm='])
+    const rows = stdout.split('\n').map(line => line.trim().match(/^(\d+)\s+(.+)$/)).filter(Boolean)
+    const matches = rows.filter(row => row[2] === trayExecutable)
+    if (matches.length > 1) throw new Error('ambiguous packaged tray PIDs')
+    return matches.length === 1 ? Number(matches[1][1]) : null
+  }, 20000)
+  appRun = { child, trayPid: pid, output }
+  log('packaged-app-started', { invocation: suffix, trayPid: pid })
+  return appRun
+}
+async function stopAppNormally() {
+  if (!appRun) return
+  const closing = appRun
+  await Promise.race([closing.child.closed, sleep(20000).then(() => { throw new Error('packaged app did not exit after tray quit') })])
+  await poll('Companion remained healthy after product quit', async () => !(await health()), 15000)
+  await poll('packaged tray survived product quit', async () => {
+    try { process.kill(closing.trayPid, 0); return false } catch (error) { return error.code === 'ESRCH' }
+  }, 10000)
+  closing.logStream.end()
+  log('packaged-app-quit', { trayPid: appRun.trayPid, companionStopped: true })
+  appRun = undefined
+}
+
+class CDP {
+  constructor(url) { this.url = url; this.serial = 0; this.pending = new Map() }
+  async connect() {
+    this.ws = new WebSocket(this.url)
+    this.ws.addEventListener('message', event => {
+      let frame
+      try { frame = JSON.parse(String(event.data)) } catch { return }
+      if (!frame.id) return
+      const pending = this.pending.get(frame.id)
+      if (!pending) return
+      this.pending.delete(frame.id)
+      clearTimeout(pending.timer)
+      if (frame.error) pending.reject(new Error(frame.error.message || 'CDP error'))
+      else pending.resolve(frame.result || {})
+    })
+    this.ws.addEventListener('close', () => {
+      for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error('CDP closed')) }
+      this.pending.clear()
+    })
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('CDP open timeout')), 5000)
+      this.ws.addEventListener('open', () => { clearTimeout(timer); resolve() }, { once: true })
+      this.ws.addEventListener('error', () => { clearTimeout(timer); reject(new Error('CDP socket error')) }, { once: true })
+    })
+    return this
+  }
+  call(method, params = {}, timeout = 10000) {
+    const id = ++this.serial
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP timeout: ${method}`)) }, timeout)
+      this.pending.set(id, { resolve, reject, timer })
+      this.ws.send(JSON.stringify({ id, method, params }))
+    })
+  }
+  async evaluate(expression, timeout = 10000) {
+    const result = await this.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, timeout)
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text || 'evaluation failed')
+    return result.result?.value
+  }
+  close() { try { this.ws?.close() } catch {} }
+}
+async function targets() {
+  const port = fs.readFileSync(path.join(root, 'profile', 'DevToolsActivePort'), 'utf8').trim().split('\n')[0]
+  const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) })
+  return response.json()
+}
+async function targetWhere(description, predicate, timeout = 15000) {
+  return poll(description, async () => {
+    const rows = (await targets()).filter(row => row.webSocketDebuggerUrl)
+    const matches = rows.filter(predicate)
+    if (matches.length > 1) throw new Error(`${description}: ambiguous targets=${matches.length}`)
+    return matches[0]
+  }, timeout)
+}
+async function connectTarget(target) { return new CDP(target.webSocketDebuggerUrl).connect() }
+async function closePage(cdp, target) {
+  if (cdp) { try { await cdp.call('Page.close') } catch {} cdp.close() }
+  await poll('owned Chrome page did not close', async () => !(await targets()).some(row => row.id === target.id), 10000).catch(() => {})
+}
+async function startChrome() {
+  const candidates = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ]
+  const executable = candidates.find(candidate => fs.existsSync(candidate))
+  assert.ok(executable, 'no isolated Chrome executable on hosted runner')
+  const manifest = JSON.parse(await fsp.readFile(path.join(extension, 'manifest.json'), 'utf8'))
+  assert.equal(manifest.manifest_version, 3)
+  assert.ok(manifest.background?.service_worker)
+  const chromeLog = fs.createWriteStream(path.join(root, 'chrome.log'), { flags: 'a', mode: 0o600 })
+  const chrome = spawnOwned(executable, [
+    `--user-data-dir=${path.join(root, 'profile')}`,
+    '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+    `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
+    '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--disable-component-update', '--no-service-autorun', '--password-store=basic', 'about:blank',
+  ], { env: childEnv, stdio: ['ignore', 'ignore', 'pipe'] })
+  chrome.stderr.pipe(chromeLog, { end: false })
+  chrome.logStream = chromeLog
+  await chrome.spawned
+  browser = chrome
+  const portFile = path.join(root, 'profile', 'DevToolsActivePort')
+  const parts = await poll('isolated Chrome DevTools port missing', () => {
+    try { const rows = fs.readFileSync(portFile, 'utf8').trim().split('\n'); return rows.length === 2 ? rows : null } catch { return null }
+  })
+  const browserWs = `ws://127.0.0.1:${parts[0]}${parts[1]}`
+  browserCdp = await new CDP(browserWs).connect()
+  const workerTarget = await targetWhere('packaged extension worker missing', row => row.type === 'service_worker' && row.url.startsWith('chrome-extension://') && row.url.endsWith('/' + manifest.background.service_worker), 20000)
+  workerCdp = await connectTarget(workerTarget)
+  secret = (await fsp.readFile(secretFile, 'utf8')).trim()
+  assert.match(secret, /^[a-f0-9]{64}$/)
+  const paired = await workerCdp.evaluate(`chrome.runtime.sendMessage({type:'ws.setSecret',secret:${JSON.stringify(secret)}})`)
+  assert.equal(paired?.ok, true)
+  await poll('packaged extension did not authenticate', async () => (await workerCdp.evaluate('chrome.action.getBadgeText({})')) === 'ON', 15000)
+  log('packaged-extension-authenticated', { manifestVersion: manifest.version, name: manifest.name })
+}
+class Driver {
+  constructor(child) {
+    this.child = child; this.pending = new Map(); this.serial = 0; this.rows = []
+    let buffer = ''
+    child.stdout.on('data', chunk => {
+      buffer += chunk.toString()
+      for (;;) {
+        const newline = buffer.indexOf('\n'); if (newline < 0) break
+        const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1)
+        if (line.startsWith('MINI918 ')) {
+          const row = JSON.parse(line.slice(8)); this.rows.push(row); guiRows.push(row)
+          console.log('MINI918_GUI ' + JSON.stringify(row))
+          if (row.phase === 'ready') { this.readyRow = row; this.readyResolve?.(row) }
+          if (row.id && (row.phase === 'done' || row.phase === 'error')) {
+            const pending = this.pending.get(row.id); if (!pending) continue
+            this.pending.delete(row.id); clearTimeout(pending.timer)
+            row.phase === 'done' ? pending.resolve(row) : pending.reject(new Error(row.error))
+          }
+        } else if (line.trim()) console.log('MINI918_GUI_RAW ' + line)
+      }
+    })
+    child.stderr.on('data', chunk => console.log('MINI918_GUI_STDERR ' + chunk.toString().trim()))
+    child.closed.then(result => {
+      for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error(`driver closed ${JSON.stringify(result)}`)) }
+      this.pending.clear()
+    })
+  }
+  async ready() {
+    if (this.readyRow) return this.readyRow
+    const promise = new Promise(resolve => { this.readyResolve = resolve })
+    return Promise.race([promise, sleep(10000).then(() => { throw new Error('driver ready timeout') })])
+  }
+  async command(command, timeout = 20000) {
+    const id = `c${++this.serial}`
+    const promise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`driver command timeout: ${command}`)) }, timeout)
+      this.pending.set(id, { resolve, reject, timer })
+    })
+    this.child.stdin.write(`${id} ${command}\n`)
+    return promise
+  }
+}
+async function startDriver() {
+  const child = spawnOwned(driverBinary, [String(appRun.trayPid)], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] })
+  await child.spawned
+  driver = new Driver(child)
+  const ready = await driver.ready()
+  assert.equal(ready.axTrusted, true, 'hosted GUI driver has no pre-existing accessibility trust')
+  log('native-driver-ready', ready)
+  return ready
+}
+async function stopDriver() {
+  if (!driver) return
+  driver.child.stdin.end()
+  await Promise.race([driver.child.closed, sleep(2000)])
+  if (driver.child.exitCode === null && driver.child.signalCode === null) await stopOwned(driver.child)
+  driver = undefined
+}
+async function redactFile(source, destination) {
+  try {
+    let text = await fsp.readFile(source, 'utf8')
+    if (secret) text = text.split(secret).join('[redacted-owned-secret]')
+    await fsp.writeFile(destination, text, { mode: 0o600 })
+  } catch {}
+}
+async function finishReceipt(error) {
+  receipt.finishedAt = new Date().toISOString()
+  if (error) receipt.error = error.message
+  await fsp.mkdir(evidence, { recursive: true, mode: 0o700 })
+  await fsp.writeFile(path.join(evidence, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 })
+  await fsp.writeFile(path.join(evidence, 'gui.jsonl'), guiRows.map(row => JSON.stringify(row)).join('\n') + '\n', { mode: 0o600 })
+  await redactFile(path.join(root, 'app-1.log'), path.join(evidence, 'app-1.log'))
+  await redactFile(path.join(root, 'app-2.log'), path.join(evidence, 'app-2.log'))
+  await redactFile(path.join(root, 'chrome.log'), path.join(evidence, 'chrome.log'))
+}
+
+try {
+  await fsp.mkdir(evidence, { recursive: true, mode: 0o700 })
+  for (const directory of [data, home, tmp, path.join(home, '.cmspark-agent', 'logs')]) await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+  await fsp.writeFile(hiddenFile, '', { mode: 0o600 })
+  await fsp.writeFile(path.join(data, '.paired'), '', { mode: 0o600 })
+  const version = await fsp.readFile(path.join(app, 'Contents', 'Info.plist'), 'utf8')
+  assert.match(version, /<key>CFBundleShortVersionString<\/key>\s*<string>1\.17\.1<\/string>/)
+  assert.ok(fs.existsSync(trayExecutable) && fs.existsSync(bundledNode) && fs.existsSync(bundledAgent))
+  log('release-artifact-accepted', { version: '1.17.1', copiedFromReadOnlyDmg: true })
+
+  await startApp('1')
+  await startChrome()
+  const nativeReady = await startDriver()
+  await driver.command('enable')
+  assert.equal(fs.existsSync(hiddenFile), false, 'tray enable did not clear the hidden preference')
+  receipt.entries.trayEnable = 'real status-menu action showed the packaged native orb'
+
+  await driver.command('chat')
+  await driver.command('chat-close')
+  receipt.entries.chat = 'real fan action opened CMspark快速对话; Command-W closed it once'
+
+  await driver.command('meeting')
+  await driver.command('meeting-close')
+  receipt.entries.meeting = 'real fan action opened CMspark · 会议记录; no microphone or recording was requested'
+
+  await driver.command('search')
+  const searchTarget = await targetWhere('real extension search popup missing', row => row.type === 'page' && row.url.includes('/tabs/mini.html?view=search'), 20000)
+  const searchPage = await connectTarget(searchTarget)
+  await poll('search UI did not render', () => searchPage.evaluate("document.querySelector('h1')?.textContent === '资料搜索' && !!document.querySelector('#mini-query')"))
+  const query = `OWNED918-${Date.now()}`
+  await searchPage.evaluate(`(()=>{const input=document.querySelector('#mini-query');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(query)});input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('form').requestSubmit();return true})()`)
+  await poll('real search did not return its controlled empty result', () => searchPage.evaluate(`document.body.innerText.includes(${JSON.stringify(query)}) && document.body.innerText.includes('没有找到')`), 15000)
+  receipt.entries.search = { popup: searchTarget.url, query, result: 'real extension UI returned controlled no-match result' }
+  await closePage(searchPage, searchTarget)
+
+  await driver.command('cancel')
+  receipt.entries.fanCancel = 'Escape dismissed the real fan and left the orb visible'
+
+  if (nativeReady.screenCapture === true) {
+    await driver.command('todo-cancel')
+    await sleep(400)
+    assert.equal((await targets()).some(row => row.url.includes('#todos/capture/mini/')), false, 'cancel unexpectedly opened a review')
+    receipt.entries.screenshotCancel = 'system selection was cancelled; orb returned and no review opened'
+
+    await driver.command('todo')
+    const reviewTarget = await targetWhere('real screenshot todo review missing', row => row.type === 'page' && row.url.includes('/tabs/workspace.html') && row.url.includes('#todos/capture/mini/'), 25000)
+    const reviewPage = await connectTarget(reviewTarget)
+    const preview = await poll('screenshot review preview did not load', () => reviewPage.evaluate(`(()=>{const img=document.querySelector('img[alt="待识别的截图"]');if(!img||!img.complete||img.naturalWidth<100||img.naturalHeight<50||!img.src.startsWith('data:image/png;base64,'))return null;const button=[...document.querySelectorAll('button')].find(b=>b.textContent==='识别待办');return button?{width:img.naturalWidth,height:img.naturalHeight,bytes:Math.floor(img.src.length*3/4),hasReviewButton:true}:null})()`), 30000)
+    receipt.entries.screenshotTodo = { review: 'real packaged extension preview and 识别待办 control', preview, modelSubmitted: false }
+    await closePage(reviewPage, reviewTarget)
+  } else {
+    receipt.entries.screenshotTodo = { status: 'environment-limited', reason: 'CGPreflightScreenCaptureAccess was false; no permission request or bypass was made' }
+    receipt.limitations.push('Hosted screen-recording permission was absent; actual screenshot review was not claimed.')
+  }
+
+  await driver.command('drag')
+  const savedPosition = JSON.parse(await fsp.readFile(positionFile, 'utf8'))
+  assert.equal(typeof savedPosition.x, 'number')
+  assert.equal(typeof savedPosition.y, 'number')
+  await driver.command('hide')
+  assert.equal(fs.existsSync(hiddenFile), true, 'tray hide did not persist the hidden preference')
+  const shown = await driver.command('show')
+  assert.equal(fs.existsSync(hiddenFile), false)
+  receipt.placement = { dragged: true, positionFile: savedPosition, hideShowRestored: shown.frame }
+
+  await driver.command('quit')
+  await stopDriver()
+  await stopAppNormally()
+  receipt.quit.first = 'real status-menu 退出（停止服务） stopped packaged tray and Companion'
+
+  await startApp('2')
+  await startDriver()
+  const restored = await driver.command('restore')
+  const prior = receipt.placement.hideShowRestored
+  assert.ok(Math.abs(restored.frame.x - prior.x) < 2 && Math.abs(restored.frame.y - prior.y) < 2, 'restart changed the saved orb position')
+  receipt.placement.restartRestored = restored.frame
+  await driver.command('quit')
+  await stopDriver()
+  await stopAppNormally()
+  receipt.quit.second = 'second product quit also stopped packaged tray and Companion'
+  receipt.passed = true
+  await finishReceipt()
+  finished = true
+  console.log('MINI918_RESULT ' + JSON.stringify(receipt))
+} catch (error) {
+  await finishReceipt(error)
+  throw error
+} finally {
+  workerCdp?.close(); browserCdp?.close()
+  await stopDriver()
+  if (browser?.didSpawn) {
+    try { await browserCdp?.call('Browser.close', {}, 2000) } catch {}
+    await stopOwned(browser)
+    browser.logStream?.end()
+  }
+  if (appRun) {
+    try {
+      const stop = spawnOwned(bundledNode, [bundledAgent, 'daemon', 'stop'], { env: childEnv, stdio: 'ignore' })
+      await stop.spawned; await Promise.race([stop.closed, sleep(5000)])
+    } catch {}
+    await stopOwned(appRun.child)
+    appRun.logStream?.end()
+  }
+  for (const child of children) await stopOwned(child).catch(() => {})
+  if (!finished && !fs.existsSync(path.join(evidence, 'receipt.json'))) await finishReceipt(new Error('unfinished acceptance'))
+}
