@@ -1,7 +1,12 @@
-// GitHub: #723. Two-frame common self-UI masking + the cockpit surface.
+// GitHub: #723. Two-frame self-UI proof for the dialog detector.
 // Inert production entry controls: no PowerShell/Win32 execution, fixed synthetic
 // frames only. The executor path runs with injected fakes and REAL PNG bytes, so
-// masking is exercised through the same decode/fill/encode the product uses.
+// the proof is exercised through the same decode/compare the product uses.
+//
+// The invariant under test: masking may only suppress the pixel channels when
+// the pair is PROVEN to differ solely inside our own registered self-UI, and it
+// must never make an existing pause, a re-confirm or the self-UI-yield recovery
+// easier than the unmasked detection.
 import test from "node:test"
 import type { TestContext } from "node:test"
 import assert from "node:assert/strict"
@@ -10,18 +15,18 @@ import * as fs from "node:fs"
 import * as path from "node:path"
 
 import { runComputerTask, type ComputerExecutorDeps, type ComputerTaskResult } from "../src/computer/executor"
-import { PsLocator, PsScreenCapturer } from "../src/computer/win-adapters"
+import { PsLocator } from "../src/computer/win-adapters"
 import {
-  applyCompanionUiRectEvent, assertClickClearsCompanionUi, clearCompanionUiRects,
-  getCompanionUiRects, screenPointHitsCompanionUi,
+  applyCompanionUiRectEvent, assertClickClearsCompanionUi, clearCompanionUiRects, COMPANION_UI_RECT_TTL_MS,
+  getCompanionUiRects, getTrustedCompanionUiRects, screenPointHitsCompanionUi,
 } from "../src/computer/companion-ui-rects"
-import { fillRects, imageRectsForFrame, maskCompanionUiFrames } from "../src/computer/companion-ui-mask"
+import { framesEqualOutsideSelfUi, selfUiOccluderRows } from "../src/computer/companion-ui-mask"
 import { decodePngToRgba } from "../src/computer/png-decode"
 import { encodePngRgba } from "../src/llm/image-preview"
 import {
   DIALOG_BLOB_THRESHOLD, DIALOG_DIFF_THRESHOLD, DIALOG_ZONE_THRESHOLD,
-  type CaptureMeta, type ComputerAction, type DiffMetrics, type InputInjector,
-  type Locator, type OcrResult, type OcrWord, type ScreenCapturer, type WindowEnumerator, type WindowInfo,
+  type CaptureMeta, type ComputerAction, type InputInjector, type Locator, type OcrResult, type ScreenCapturer,
+  type WindowEnumerator, type WindowInfo,
 } from "../src/computer/types"
 import type { EvidenceActionRecord, EvidenceSink } from "../src/computer/evidence"
 import type { CompanionConfig } from "../src/config"
@@ -30,17 +35,20 @@ import type { SecurityConfirmationDetails } from "../src/security-confirmation"
 const EXE = "C:\\Program Files\\TestApp\\app.exe"
 const HWND = 424242
 const FRAME = { x: 100, y: 100, width: 640, height: 480 }
-/** Registered cockpit rect in SCREEN pixels; the frame origin is FRAME.x/FRAME.y. */
-const COCKPIT_SCREEN = { surface: "cockpit" as const, x: 100, y: 100, width: 400, height: 300 }
-const COCKPIT_IMAGE = { x: COCKPIT_SCREEN.x - FRAME.x, y: COCKPIT_SCREEN.y - FRAME.y, width: COCKPIT_SCREEN.width, height: COCKPIT_SCREEN.height }
-const OUTSIDE_IMAGE = { x: 400, y: 0, width: 240, height: 480 }
+type Rect = { x: number; y: number; width: number; height: number }
+/** Our cockpit, registered in physical screen pixels with its measured scale. */
+const COCKPIT_BEFORE: Rect = { x: 100, y: 100, width: 400, height: 300 }
+const COCKPIT_AFTER: Rect = { x: 340, y: 280, width: 400, height: 300 }
+const FOREIGN: Rect = { x: 100, y: 100, width: 400, height: 300 }
+const image = (rect: Rect): Rect => ({ x: rect.x - FRAME.x, y: rect.y - FRAME.y, width: rect.width, height: rect.height })
 
-type Change = { rect: { x: number; y: number; width: number; height: number }; value: number }
-function frame(changes: Change | Change[] | null): Uint8Array {
+type Change = { rect: Rect; value: number }
+function frame(changes: Change[]): Uint8Array {
   const rgba = new Uint8Array(FRAME.width * FRAME.height * 4).fill(255)
-  for (const { rect, value } of changes === null ? [] : Array.isArray(changes) ? changes : [changes]) {
+  for (const { rect, value } of changes) {
     for (let y = rect.y; y < rect.y + rect.height; y++) {
       for (let x = rect.x; x < rect.x + rect.width; x++) {
+        if (x < 0 || y < 0 || x >= FRAME.width || y >= FRAME.height) continue
         const i = (y * FRAME.width + x) * 4
         rgba[i] = value
         rgba[i + 1] = value
@@ -55,7 +63,7 @@ function winInfo(overrides: Partial<WindowInfo> = {}): WindowInfo {
   return { hwnd: HWND, pid: 1234, exePath: EXE, title: "Test App", rect: FRAME, alive: true, ...overrides }
 }
 
-function testConfig(): CompanionConfig {
+function testConfig(selfUiBasenames?: string[]): CompanionConfig {
   return {
     apps: {
       enabled: true,
@@ -69,6 +77,7 @@ function testConfig(): CompanionConfig {
       },
     },
     computer: { coordinateEnabled: true },
+    ...(selfUiBasenames ? { security: { companion_ui_exe_basenames: selfUiBasenames } } : {}),
   } as unknown as CompanionConfig
 }
 
@@ -82,29 +91,33 @@ class FakeEvidence implements EvidenceSink {
   async finalize(): Promise<void> {}
 }
 
+type FrameScript = { content: Uint8Array; method: "printwindow" | "bitblt"; occluders: Rect[] }
+
 /** Real PNG frames on disk; `diff` compares the two paths it is handed. */
 class FrameCapturer implements ScreenCapturer {
   captures = 0
-  /** Set by the injector: every later frame carries the post-action content. */
   afterAction = false
   diffInputs: Array<[string, string]> = []
-  constructor(private readonly dir: string, private readonly after: Uint8Array) {}
+  constructor(private readonly dir: string, private readonly before: FrameScript, private readonly after: FrameScript) {}
   async captureWindow(): Promise<CaptureMeta> {
     this.captures += 1
+    const script = this.afterAction ? this.after : this.before
     const p = path.join(this.dir, `cap-${this.captures}.png`)
-    fs.writeFileSync(p, encodePngRgba(this.afterAction ? this.after : frame(null), FRAME.width, FRAME.height))
+    fs.writeFileSync(p, encodePngRgba(script.content, FRAME.width, FRAME.height))
+    const occluded = script.method === "bitblt" && script.occluders.length > 0
     return {
       hwnd: HWND, rect: FRAME, client: { x: 0, y: 0, width: FRAME.width, height: FRAME.height }, dpi: 96,
-      path: p, sha256: "deadbeef", black: false, fallbackUsed: false, osrBlackSuspected: false,
-      capture_method: "printwindow", observation_quality: "ok", occludedBy: [],
+      path: p, sha256: "deadbeef", black: false, fallbackUsed: script.method === "bitblt", osrBlackSuspected: false,
+      capture_method: script.method,
+      observation_quality: script.method === "printwindow" ? "ok" : occluded ? "occluded" : "partial",
+      occludedBy: script.method === "printwindow" ? [] : script.occluders.map((rect, index) => ({ hwnd: 900 + index, rect, className: "HwndWrapper" })),
     } as CaptureMeta
   }
   async crop(_s: string, _r: unknown, out: string): Promise<string> { return out }
-  async diff(aPath: string, bPath: string): Promise<DiffMetrics> {
+  async diff(aPath: string, bPath: string): Promise<{ diffRatio: number }> {
     this.diffInputs.push([aPath, bPath])
     const a = decodePngToRgba(fs.readFileSync(aPath))
     const b = decodePngToRgba(fs.readFileSync(bPath))
-    assert.equal(a.width, b.width); assert.equal(a.height, b.height)
     let changed = 0
     for (let i = 0; i < a.rgba.length; i += 4) if (a.rgba[i] !== b.rgba[i] || a.rgba[i + 1] !== b.rgba[i + 1] || a.rgba[i + 2] !== b.rgba[i + 2]) changed += 1
     return { diffRatio: changed / (a.width * a.height) }
@@ -115,9 +128,8 @@ class FrameCapturer implements ScreenCapturer {
 const realLocate = PsLocator.prototype.locate
 class FakeLocator implements Locator {
   async ensureLanguage(): Promise<void> {}
-  // Image coordinates outside the registered cockpit rect, so the click itself
-  // is allowed and only the post-action frame change is under test.
-  async ocr(): Promise<OcrResult> { return { language: "en-US", words: [{ text: "OK", x: 500, y: 400, w: 40, h: 20 }] as OcrWord[] } }
+  // Image coordinates outside every registered rect, so the click itself is allowed.
+  async ocr(): Promise<OcrResult> { return { language: "en-US", words: [{ text: "OK", x: 560, y: 430, w: 40, h: 20 }] } }
   locate(result: OcrResult, text: string) { return realLocate.call(this, result, text) }
 }
 
@@ -135,153 +147,201 @@ class FakeInjector implements InputInjector {
 }
 
 class FakeWindows implements WindowEnumerator {
-  async enumerateByExe(): Promise<WindowInfo[]> { return [winInfo()] }
-  async infoForHwnd(): Promise<WindowInfo> { return winInfo() }
+  constructor(private readonly rows: WindowInfo[]) {}
+  async enumerateByExe(): Promise<WindowInfo[]> { return this.rows }
+  async infoForHwnd(hwnd: number): Promise<WindowInfo> { return this.rows.find(row => row.hwnd === hwnd) ?? this.rows[0] }
 }
 
-const CLICK: ComputerAction = { action: "click", target: "OK" }
+const CLICK: ComputerAction[] = [{ action: "click", target: "OK" }]
 
-async function runClick(t: TestContext, opts: { register: boolean; after: Uint8Array; onAction?: () => void }): Promise<{
-  result: ComputerTaskResult
-  confirms: number
-  removed: string[]
-  diffInputs: Array<[string, string]>
-}> {
+async function runClick(t: TestContext, opts: {
+  before: FrameScript
+  after: FrameScript
+  register?: { rect: Rect; scale?: number; ageMs?: number }
+  onAction?: () => void
+  foreground?: number
+  rows?: WindowInfo[]
+  selfUiBasenames?: string[]
+}): Promise<{ result: ComputerTaskResult; confirms: number; removed: string[]; files: string[] }> {
   t.mock.method(nativeOs, "platform", () => "win32")
   clearCompanionUiRects()
-  if (opts.register) assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", ...COCKPIT_SCREEN }), true)
-  const dir = fs.mkdtempSync(path.join(nativeOs.tmpdir(), "selfui-mask-723-"))
-  t.after(() => { clearCompanionUiRects(); fs.rmSync(dir, { recursive: true, force: true }) })
-  const capturer = new FrameCapturer(dir, opts.after)
-  const injector = new FakeInjector(capturer, opts.onAction ?? (() => {}))
+  if (opts.register) {
+    const payload: Record<string, unknown> = { type: "companion.ui.rect", surface: "cockpit", ...opts.register.rect }
+    if (opts.register.scale !== undefined) payload.scale = opts.register.scale
+    assert.equal(applyCompanionUiRectEvent(payload), true)
+  }
+  const dir = fs.mkdtempSync(path.join(nativeOs.tmpdir(), "selfui-proof-723-"))
+  t.after(() => { clearCompanionUiRects(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) })
+  if (opts.register?.ageMs) {
+    // Age the registration past the TTL without waiting for wall-clock time.
+    const realNow = Date.now
+    t.mock.method(Date, "now", () => realNow() + (opts.register?.ageMs ?? 0))
+  }
+  const capturer = new FrameCapturer(dir, opts.before, opts.after)
   const removed: string[] = []
   let confirms = 0
   const deps: ComputerExecutorDeps = {
     capturer,
     locator: new FakeLocator(),
-    injector,
-    windows: new FakeWindows(),
+    injector: Object.assign(new FakeInjector(capturer, opts.onAction ?? (() => {})), { foreground: opts.foreground ?? HWND }),
+    windows: new FakeWindows(opts.rows ?? [winInfo()]),
     securityEnv: { assertInjectable: async () => {} },
     evidenceFactory: () => new FakeEvidence(),
-    // The executor asks only on re-L2 here; every ask is denied so a pause is
-    // observable as DIALOG_PAUSED_DENIED instead of a silent continue.
+    // Every ask is denied: a pause is observable as DIALOG_PAUSED_DENIED.
     confirm: async (_details: SecurityConfirmationDetails) => {
       confirms += 1
       return { confirmationId: `c${confirms}`, approved: false, reason: "denied" as const }
     },
-    config: testConfig(),
+    config: testConfig(opts.selfUiBasenames),
     now: () => 1000000,
     sleep: async () => {},
     removeFile: async (p: string) => { removed.push(p); await fs.promises.rm(p, { force: true }) },
   }
-  const result = await runComputerTask({ task: "click", app: "win.app.test", actions: [CLICK] }, deps)
-  return { result, confirms, removed, diffInputs: capturer.diffInputs }
+  const result = await runComputerTask({ task: "click", app: "win.app.test", actions: CLICK }, deps)
+  return { result, confirms, removed, files: fs.readdirSync(dir) }
 }
 
-test("#723 cockpit surface registers, clears and refuses clicks inside it", () => {
+const screenFrame = (content: Uint8Array, occluders: Rect[]): FrameScript => ({ content, method: "bitblt", occluders })
+const ownFrame = (content: Uint8Array): FrameScript => ({ content, method: "printwindow", occluders: [] })
+
+test("#723 registration basis, freshness and click guard", () => {
   clearCompanionUiRects()
   assert.deepEqual(getCompanionUiRects(), [])
-  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", ...COCKPIT_SCREEN }), true)
-  assert.deepEqual(getCompanionUiRects(), [COCKPIT_SCREEN])
-  assert.equal(screenPointHitsCompanionUi(COCKPIT_SCREEN.x + 1, COCKPIT_SCREEN.y + 1), "cockpit")
-  assert.equal(screenPointHitsCompanionUi(COCKPIT_SCREEN.x - 1, COCKPIT_SCREEN.y), null)
-  assert.throws(() => assertClickClearsCompanionUi(COCKPIT_SCREEN.x + 5, COCKPIT_SCREEN.y + 5), { code: "COMPANION_UI_CLICK_DENIED" })
-  assert.doesNotThrow(() => assertClickClearsCompanionUi(0, 0))
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...COCKPIT_BEFORE, scale: 1.5 }), true)
+  assert.deepEqual(getTrustedCompanionUiRects().map(r => r.scale), [1.5])
+  assert.equal(screenPointHitsCompanionUi(COCKPIT_BEFORE.x + 1, COCKPIT_BEFORE.y + 1), "cockpit")
+  assert.throws(() => assertClickClearsCompanionUi(COCKPIT_BEFORE.x + 5, COCKPIT_BEFORE.y + 5), { code: "COMPANION_UI_CLICK_DENIED" })
+  // No basis: usable for the click guard, never for masking.
+  clearCompanionUiRects()
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...COCKPIT_BEFORE }), true)
+  assert.deepEqual(getTrustedCompanionUiRects(), [])
+  // An implausible scale is refused outright.
+  clearCompanionUiRects()
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...COCKPIT_BEFORE, scale: 0 }), false)
+  assert.deepEqual(getCompanionUiRects(), [])
   // The summoner allow-list still only admits the overlay surface.
-  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", ...COCKPIT_SCREEN }, { allowSurfaces: new Set(["overlay"]) }), false)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...COCKPIT_BEFORE, scale: 1 }, { allowSurfaces: new Set(["overlay"]) }), false)
   assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", hidden: true }), true)
   assert.deepEqual(getCompanionUiRects(), [])
   clearCompanionUiRects()
 })
 
-test("#723 mask geometry clamps to the frame and fills one constant", () => {
-  assert.deepEqual(imageRectsForFrame(FRAME, [COCKPIT_SCREEN]), [COCKPIT_IMAGE])
-  assert.deepEqual(imageRectsForFrame(FRAME, [{ surface: "cockpit", x: 0, y: 0, width: 10, height: 10 }]), [])
-  const rgba = new Uint8Array(4 * 4 * 4).fill(255)
-  const filled = fillRects(rgba, 4, 4, [{ x: 1, y: 1, width: 2, height: 2 }])
-  assert.equal(filled, 4)
-  assert.deepEqual(Array.from(rgba.subarray(0, 4)), [255, 255, 255, 255])
-  assert.deepEqual(Array.from(rgba.subarray(20, 24)), [0, 0, 0, 255])
-  assert.equal(fillRects(rgba, 4, 4, [{ x: -5, y: -5, width: 2, height: 2 }]), 0)
+test("#723 only capture-reported occluders inside our registration count", () => {
+  const observation = { capture_method: "bitblt" as const, observation_quality: "occluded" as const, occludedBy: [
+    { hwnd: 1, rect: COCKPIT_BEFORE, className: "HwndWrapper" },
+    { hwnd: 2, rect: { x: 900, y: 900, width: 50, height: 50 }, className: "HwndWrapper" },
+  ] }
+  assert.deepEqual(selfUiOccluderRows(observation, [{ surface: "cockpit", ...COCKPIT_BEFORE, scale: 1 }]), [COCKPIT_BEFORE])
+  // A foreign occluder that merely touches our rect is not ours.
+  assert.deepEqual(selfUiOccluderRows(observation, [{ surface: "cockpit", x: 950, y: 950, width: 10, height: 10, scale: 1 }]), [])
+  assert.deepEqual(selfUiOccluderRows(null, [{ surface: "cockpit", ...COCKPIT_BEFORE, scale: 1 }]), [])
 })
 
-test("#723 masking is fail-safe and never touches the sealed frames", async () => {
-  const dir = fs.mkdtempSync(path.join(nativeOs.tmpdir(), "selfui-mask-unit-723-"))
+test("#723 the proof is in memory and refuses every unproven pair", async () => {
+  const dir = fs.mkdtempSync(path.join(nativeOs.tmpdir(), "selfui-proof-unit-723-"))
   try {
     const beforePath = path.join(dir, "before.png")
     const afterPath = path.join(dir, "after.png")
-    fs.writeFileSync(beforePath, encodePngRgba(frame(null), FRAME.width, FRAME.height))
-    fs.writeFileSync(afterPath, encodePngRgba(frame({ rect: COCKPIT_IMAGE, value: 0 }), FRAME.width, FRAME.height))
-    const before = fs.readFileSync(beforePath)
+    const beforeContent = frame([{ rect: image(COCKPIT_BEFORE), value: 0 }])
+    const afterContent = frame([{ rect: image(COCKPIT_AFTER), value: 0 }])
+    fs.writeFileSync(beforePath, encodePngRgba(beforeContent, FRAME.width, FRAME.height))
+    fs.writeFileSync(afterPath, encodePngRgba(afterContent, FRAME.width, FRAME.height))
+    const beforeBytes = fs.readFileSync(beforePath)
     const read = async (p: string) => fs.promises.readFile(p)
-    const write = async (tag: "before" | "after", bytes: Uint8Array) => {
-      const p = path.join(dir, `masked-${tag}.png`)
-      await fs.promises.writeFile(p, bytes)
-      return p
-    }
-    const frames = { before: { path: beforePath, rect: FRAME }, after: { path: afterPath, rect: FRAME } }
-    // No registered rect, no overlap, unreadable frame and a size mismatch all fall back.
-    assert.equal(await maskCompanionUiFrames({ ...frames, rects: [], read, write }), null)
-    assert.equal(await maskCompanionUiFrames({ ...frames, rects: [{ surface: "cockpit", x: 0, y: 0, width: 8, height: 8 }], read, write }), null)
-    assert.equal(await maskCompanionUiFrames({ ...frames, rects: [COCKPIT_SCREEN], read: async () => { throw new Error("unreadable") }, write }), null)
-    assert.equal(await maskCompanionUiFrames({
-      before: { path: beforePath, rect: { ...FRAME, width: FRAME.width - 1 } },
-      after: { path: afterPath, rect: FRAME },
-      rects: [COCKPIT_SCREEN], read, write,
-    }), null)
-    // A real overlap masks BOTH frames; the sealed originals stay byte-identical.
-    const masked = await maskCompanionUiFrames({ ...frames, rects: [COCKPIT_SCREEN], read, write })
-    assert.ok(masked)
-    assert.notEqual(masked.before, beforePath)
-    assert.notEqual(masked.after, afterPath)
-    assert.ok(before.equals(fs.readFileSync(beforePath)), "the sealed before frame must stay untouched")
-    const mb = decodePngToRgba(fs.readFileSync(masked.before))
-    const ma = decodePngToRgba(fs.readFileSync(masked.after))
-    assert.deepEqual(Buffer.from(mb.rgba), Buffer.from(ma.rgba), "a change confined to the self-UI rect must not survive masking")
+    const rectsBefore = [{ surface: "cockpit" as const, ...COCKPIT_BEFORE, scale: 1 }]
+    const rectsAfter = [{ surface: "cockpit" as const, ...COCKPIT_AFTER, scale: 1 }]
+    const observed = { capture_method: "bitblt" as const, observation_quality: "occluded" as const, occludedBy: [{ hwnd: 1, rect: COCKPIT_BEFORE, className: "HwndWrapper" }] }
+    const moved = { capture_method: "bitblt" as const, observation_quality: "occluded" as const, occludedBy: [{ hwnd: 1, rect: COCKPIT_AFTER, className: "HwndWrapper" }] }
+    const pair = { before: { path: beforePath, rect: FRAME, observation: observed }, after: { path: afterPath, rect: FRAME, observation: moved } }
+    assert.equal(await framesEqualOutsideSelfUi({ ...pair, rectsBefore, rectsAfter, read }), true)
+    // Nothing is written: the only files are the two frames we created.
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["after.png", "before.png"])
+    assert.ok(beforeBytes.equals(fs.readFileSync(beforePath)), "the sealed before frame must stay untouched")
+    // Target-rendered frames, untrusted rects, foreign occluders and unreadable
+    // frames all keep the original detection.
+    const own = { capture_method: "printwindow" as const, observation_quality: "ok" as const, occludedBy: [] }
+    assert.equal(await framesEqualOutsideSelfUi({ ...pair, before: { ...pair.before, observation: own }, rectsBefore, rectsAfter, read }), false)
+    assert.equal(await framesEqualOutsideSelfUi({ ...pair, rectsBefore: [], rectsAfter: [], read }), false)
+    assert.equal(await framesEqualOutsideSelfUi({ ...pair, rectsBefore: [{ surface: "cockpit", ...COCKPIT_BEFORE }], rectsAfter: [], read }), false)
+    assert.equal(await framesEqualOutsideSelfUi({
+      ...pair,
+      before: { ...pair.before, observation: { ...observed, occludedBy: [{ hwnd: 1, rect: FOREIGN, className: "HwndWrapper" }] } },
+      rectsBefore: [{ surface: "cockpit", x: 900, y: 900, width: 10, height: 10, scale: 1 }],
+      rectsAfter: [{ surface: "cockpit", x: 900, y: 900, width: 10, height: 10, scale: 1 }],
+      read,
+    }), false)
+    assert.equal(await framesEqualOutsideSelfUi({ ...pair, rectsBefore, rectsAfter, read: async () => { throw new Error("unreadable") } }), false)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("#723 a repainting cockpit no longer pauses the task once its rect is registered", async t => {
-  const inside = await runClick(t, { register: true, after: frame({ rect: COCKPIT_IMAGE, value: 0 }) })
-  assert.equal(inside.result.success, true, "a change confined to the registered cockpit rect must not raise a dialog")
-  assert.equal(inside.confirms, 0, "no re-L2 may be requested")
-  assert.equal(inside.diffInputs.length, 1)
-  assert.notEqual(inside.diffInputs[0][0], inside.diffInputs[0][1])
-  assert.ok(inside.removed.length >= 2, "masked copies must be swept")
-  for (const p of inside.removed) assert.ok(!fs.existsSync(p), `masked copy ${p} lingered`)
-})
-
-test("#723 a cockpit that moves and re-registers is masked on both sides", async t => {
-  // The before frame shows the cockpit at its old rect, the after frame at the
-  // new one; the extension re-registers the moved rect during the action.
-  // The move is large enough that the area left outside the stale rect alone
-  // exceeds the whole-window dialog threshold.
-  const moved = { surface: "cockpit" as const, x: COCKPIT_SCREEN.x + 240, y: COCKPIT_SCREEN.y + 180, width: COCKPIT_SCREEN.width, height: COCKPIT_SCREEN.height }
-  const movedImage = { x: moved.x - FRAME.x, y: moved.y - FRAME.y, width: moved.width, height: moved.height }
-  const after = frame([{ rect: COCKPIT_IMAGE, value: 0 }, { rect: movedImage, value: 0 }])
-  const masked = await runClick(t, {
-    register: true, after,
-    onAction: () => { assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", ...moved }), true) },
+test("#723 a proven self-UI move no longer pauses the task", async t => {
+  const run = await runClick(t, {
+    before: screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }]), [COCKPIT_BEFORE]),
+    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [COCKPIT_AFTER]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    onAction: () => { assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...COCKPIT_AFTER, scale: 1 }), true) },
   })
-  assert.equal(masked.result.success, true, "a move covered by both registered rects must not raise a dialog")
-  assert.equal(masked.confirms, 0)
-  const stale = await runClick(t, { register: true, after })
-  assert.equal(stale.result.errorCode, "DIALOG_PAUSED_DENIED", "a move the extension never re-registered must still pause")
-  assert.equal(stale.confirms, 1)
+  assert.equal(run.result.success, true, JSON.stringify(run.result).slice(0, 300))
+  assert.equal(run.confirms, 0, "a change proven to be our own self-UI must not re-L2")
+  assert.deepEqual(run.files.filter(name => name.includes("selfui")), [], "no extra frame copy may be written")
 })
 
-test("#723 an unregistered repaint and a change outside the rect still pause the task", async t => {
-  const unregistered = await runClick(t, { register: false, after: frame({ rect: COCKPIT_IMAGE, value: 0 }) })
-  assert.equal(unregistered.result.errorCode, "DIALOG_PAUSED_DENIED", "without a registered rect the pixel channel must still fire")
-  assert.equal(unregistered.confirms, 1)
-  const outside = await runClick(t, { register: true, after: frame({ rect: OUTSIDE_IMAGE, value: 0 }) })
-  assert.equal(outside.result.errorCode, "DIALOG_PAUSED_DENIED", "a change outside the self-UI rect must still fire")
-  assert.equal(outside.confirms, 1)
+test("#723 every unproven pair keeps the original pause and re-confirm", async t => {
+  const changed = [{ rect: image(COCKPIT_AFTER), value: 0 }]
+  const before = screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }]), [COCKPIT_BEFORE])
+  const after = screenFrame(frame(changed), [COCKPIT_AFTER])
+  // 1) The target renders itself: our cockpit cannot be in the frame.
+  const own = await runClick(t, {
+    before: ownFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }])),
+    after: ownFrame(frame(changed)),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+  })
+  assert.equal(own.result.errorCode, "DIALOG_PAUSED_DENIED", "a self-rendered frame pair must keep the original detection")
+  // 2) No registration at all.
+  const unregistered = await runClick(t, { before, after })
+  assert.equal(unregistered.result.errorCode, "DIALOG_PAUSED_DENIED")
+  // 3) A registration without a coordinate basis.
+  const noBasis = await runClick(t, { before, after, register: { rect: COCKPIT_BEFORE } })
+  assert.equal(noBasis.result.errorCode, "DIALOG_PAUSED_DENIED")
+  // 4) A registration that expired.
+  const expired = await runClick(t, { before, after, register: { rect: COCKPIT_BEFORE, scale: 1, ageMs: COMPANION_UI_RECT_TTL_MS + 1000 } })
+  assert.equal(expired.result.errorCode, "DIALOG_PAUSED_DENIED")
+  // 5) The capture reported no occluder of ours.
+  const noOccluder = await runClick(t, {
+    before: screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }]), []),
+    after: screenFrame(frame(changed), []),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+  })
+  assert.equal(noOccluder.result.errorCode, "DIALOG_PAUSED_DENIED")
+  // 6) The capture reported a foreign occluder, not ours.
+  const foreign = await runClick(t, {
+    before: screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }]), [{ x: 900, y: 900, width: 50, height: 50 }]),
+    after: screenFrame(frame(changed), [{ x: 900, y: 900, width: 50, height: 50 }]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+  })
+  assert.equal(foreign.result.errorCode, "DIALOG_PAUSED_DENIED")
+  for (const run of [own, unregistered, noBasis, expired, noOccluder, foreign]) assert.equal(run.confirms, 1)
 })
 
-test("#723 masking leaves every dialog threshold and channel in place", () => {
+test("#723 masking never makes the self-UI-yield recovery easier", async t => {
+  // Foreground yields to our own UI host AND the change is confined to proven
+  // self-UI: the raw metrics still gate the silent recovery, so a human decides.
+  const run = await runClick(t, {
+    before: screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }]), [COCKPIT_BEFORE]),
+    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [COCKPIT_AFTER]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    onAction: () => { applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...COCKPIT_AFTER, scale: 1 }) },
+    foreground: 777,
+    rows: [winInfo(), winInfo({ hwnd: 777, exePath: "C:\\Program Files\\CMspark\\chrome.exe", title: "CMspark" })],
+    selfUiBasenames: ["chrome.exe"],
+  })
+  assert.equal(run.result.errorCode, "DIALOG_PAUSED_DENIED", "a foreground yield must still reach a human")
+  assert.equal(run.confirms, 1)
+})
+
+test("#723 masking leaves every dialog threshold in place", () => {
   assert.equal(DIALOG_DIFF_THRESHOLD, 0.3)
   assert.equal(DIALOG_ZONE_THRESHOLD, 0.5)
   assert.equal(DIALOG_BLOB_THRESHOLD, 0.05)

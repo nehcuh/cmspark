@@ -10,7 +10,14 @@ export type CompanionUiRect = {
   y: number
   width: number
   height: number
+  /** Device pixel ratio the emitter measured; absent = not trusted for masking. */
+  scale?: number
+  /** Registration time; a rect that is not refreshed expires. */
+  updatedAt?: number
 }
+
+/** A registration is only usable for masking while it is fresh. */
+export const COMPANION_UI_RECT_TTL_MS = 90_000
 
 const rects = new Map<CompanionUiSurface, CompanionUiRect>()
 
@@ -43,7 +50,11 @@ export function applyCompanionUiRectEvent(
   const height = Number(o.height)
   if (![x, y, width, height].every((n) => Number.isFinite(n))) return false
   if (width > MAX_RECT_EDGE || height > MAX_RECT_EDGE) return false
-  setCompanionUiRect({ surface: s, x, y, width, height })
+  // The emitter must state the coordinate basis it measured in; a rect without
+  // one cannot be compared with capture geometry and is never trusted for masking.
+  const scale = o.scale === undefined ? undefined : Number(o.scale)
+  if (scale !== undefined && !(Number.isFinite(scale) && scale > 0.25 && scale < 8)) return false
+  setCompanionUiRect({ surface: s, x, y, width, height, scale, updatedAt: Date.now() })
   return true
 }
 
@@ -62,8 +73,25 @@ export function setCompanionUiRect(
   rects.set(r.surface, r)
 }
 
-export function getCompanionUiRects(): CompanionUiRect[] {
-  return [...rects.values()]
+export function getCompanionUiRects(now = Date.now()): CompanionUiRect[] {
+  const live: CompanionUiRect[] = []
+  for (const [surface, rect] of rects) {
+    if (rect.updatedAt !== undefined && now - rect.updatedAt > COMPANION_UI_RECT_TTL_MS) {
+      rects.delete(surface)
+      continue
+    }
+    live.push(rect)
+  }
+  return live
+}
+
+/**
+ * Registrations that may be used to mask a dialog frame pair: fresh, and
+ * carrying the coordinate basis the emitter measured. Anything else stays
+ * click-guard-only and never suppresses detection.
+ */
+export function getTrustedCompanionUiRects(now = Date.now()): CompanionUiRect[] {
+  return getCompanionUiRects(now).filter((rect) => rect.scale !== undefined)
 }
 
 export function screenPointHitsCompanionUi(x: number, y: number): CompanionUiSurface | null {

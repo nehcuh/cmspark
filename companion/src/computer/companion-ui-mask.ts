@@ -1,39 +1,62 @@
-/** #723: common self-UI masking for the dialog frame pair.
+/** #723: proof that a dialog frame pair differs only inside our own self-UI.
  *
- * The dialog detector diffs two frames of the same window. Our own UI — the
- * confirmation cockpit above all — repaints and moves while a human decides, so
- * an unmasked diff reports a large change that is not a task-induced dialog.
- * Masking fills every registered self-UI rect with one constant in BOTH frames
- * before the diff. The sealed frames are never touched, no threshold or channel
- * changes, and any failure falls back to the unmasked diff so detection never
- * gets weaker than today.
+ * The dialog detector keeps its original, unmasked decision. This module only
+ * answers one stricter question: after masking the occluders the CAPTURE itself
+ * reported for our registered self-UI, are the two frames identical? A "yes"
+ * needs every one of:
+ *   - both frames are screen captures (`bitblt`), never the target rendering
+ *     itself (`printwindow`), because a self-rendered frame cannot contain our
+ *     cockpit and must keep the original detection;
+ *   - the capture's own trusted occluder rows overlap a fresh, basis-tagged
+ *     self-UI registration — never a rect converted from another coordinate
+ *     space, and never a foreign occluder;
+ *   - the masked frames are byte-identical, so nothing outside our UI moved.
+ * Everything is computed in memory: no plaintext frame copy is written, so
+ * there is no unmanaged temporary resource to clean up.
  */
 import { decodePngToRgba } from "./png-decode"
-import { encodePngRgba } from "../llm/image-preview"
+import type { CaptureObservation } from "./observation"
 import type { RectPx } from "./types"
 import type { CompanionUiRect } from "./companion-ui-rects"
 
-/** Screen rects → image rects for one captured frame (clamped, non-empty only). */
-export function imageRectsForFrame(frame: RectPx, rects: readonly CompanionUiRect[]): RectPx[] {
-  const out: RectPx[] = []
-  for (const r of rects) {
-    const x0 = Math.max(0, Math.round(r.x - frame.x))
-    const y0 = Math.max(0, Math.round(r.y - frame.y))
-    const x1 = Math.min(frame.width, Math.round(r.x + r.width - frame.x))
-    const y1 = Math.min(frame.height, Math.round(r.y + r.height - frame.y))
-    if (x1 > x0 && y1 > y0) out.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 })
-  }
-  return out
+export type MaskFrame = { path: string; rect: RectPx; observation: CaptureObservation | null }
+
+function area(r: RectPx): number {
+  return Math.max(0, r.width) * Math.max(0, r.height)
+}
+function intersection(a: RectPx, b: RectPx): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+  return w > 0 && h > 0 ? w * h : 0
 }
 
-/** Fill every rect with one constant; returns the number of masked pixels. */
-export function fillRects(rgba: Uint8Array, width: number, height: number, rects: readonly RectPx[]): number {
-  let filled = 0
+/**
+ * Occluder rows the capture itself reported, in the capture's own coordinate
+ * space, that sit inside a trusted self-UI registration. A row only counts when
+ * at least half of it lies inside a registered rect.
+ */
+export function selfUiOccluderRows(observation: CaptureObservation | null, rects: readonly CompanionUiRect[]): RectPx[] {
+  if (!observation) return []
+  const rows: RectPx[] = []
+  for (const row of observation.occludedBy) {
+    const rowArea = area(row.rect)
+    if (rowArea <= 0) continue
+    for (const rect of rects) {
+      if (intersection(row.rect, rect) >= rowArea / 2) {
+        rows.push(row.rect)
+        break
+      }
+    }
+  }
+  return rows
+}
+
+function fillRects(rgba: Uint8Array, width: number, height: number, rects: readonly RectPx[]): void {
   for (const r of rects) {
-    const x0 = Math.max(0, r.x)
-    const y0 = Math.max(0, r.y)
-    const x1 = Math.min(width, r.x + r.width)
-    const y1 = Math.min(height, r.y + r.height)
+    const x0 = Math.max(0, Math.round(r.x))
+    const y0 = Math.max(0, Math.round(r.y))
+    const x1 = Math.min(width, Math.round(r.x + r.width))
+    const y1 = Math.min(height, Math.round(r.y + r.height))
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
         const i = (y * width + x) * 4
@@ -41,50 +64,46 @@ export function fillRects(rgba: Uint8Array, width: number, height: number, rects
         rgba[i + 1] = 0
         rgba[i + 2] = 0
         rgba[i + 3] = 255
-        filled++
       }
     }
   }
-  return filled
 }
 
-export type MaskedFramePair = { before: string; after: string }
-
 /**
- * Build masked copies of both frames. `null` means "use the originals": no
- * registered rect, no overlap with either frame, an unreadable frame, a size
- * that disagrees with the frame rect, or any I/O failure.
+ * True only when the pair is eligible and identical outside proven self-UI.
+ * Each frame's occluder rows are matched against the registrations that were
+ * live when that frame was captured, so a cockpit that moved during the action
+ * is proven on both sides without ever trusting a stale rect for a later frame.
  */
-export async function maskCompanionUiFrames(input: {
-  before: { path: string; rect: RectPx }
-  after: { path: string; rect: RectPx }
-  rects: readonly CompanionUiRect[]
+export async function framesEqualOutsideSelfUi(input: {
+  before: MaskFrame
+  after: MaskFrame
+  rectsBefore: readonly CompanionUiRect[]
+  rectsAfter: readonly CompanionUiRect[]
   read: (path: string) => Promise<Uint8Array>
-  write: (tag: "before" | "after", bytes: Uint8Array) => Promise<string>
-}): Promise<MaskedFramePair | null> {
-  if (input.rects.length === 0) return null
+}): Promise<boolean> {
   try {
-    const out: Partial<MaskedFramePair> = {}
-    let maskedAny = false
-    for (const tag of ["before", "after"] as const) {
-      const frame = input[tag]
-      const rects = imageRectsForFrame(frame.rect, input.rects)
-      if (rects.length === 0) {
-        // Nothing of ours inside this frame: the original already is the masked view.
-        out[tag] = frame.path
-        continue
-      }
-      maskedAny = true
-      const { rgba, width, height } = decodePngToRgba(await input.read(frame.path))
-      // A frame whose bitmap disagrees with its reported rect cannot be mapped
-      // safely; masking it could hide a real change, so fall back instead.
-      if (width !== frame.rect.width || height !== frame.rect.height) return null
-      fillRects(rgba, width, height, rects)
-      out[tag] = await input.write(tag, encodePngRgba(rgba, width, height))
+    const frames = [input.before, input.after]
+    // A frame that renders the target itself cannot contain our cockpit.
+    if (frames.some(frame => frame.observation?.capture_method !== "bitblt")) return false
+    const rows = [...selfUiOccluderRows(input.before.observation, input.rectsBefore), ...selfUiOccluderRows(input.after.observation, input.rectsAfter)]
+    if (rows.length === 0) return false
+    const decoded = await Promise.all(frames.map(async frame => decodePngToRgba(await input.read(frame.path))))
+    for (const [index, frame] of frames.entries()) {
+      const image = decoded[index]
+      if (image.width !== frame.rect.width || image.height !== frame.rect.height) return false
+      // Both frames are masked with the SAME screen-space rows, mapped through
+      // each frame's own trusted rect.
+      fillRects(image.rgba, image.width, image.height, rows.map(row => ({
+        x: row.x - frame.rect.x, y: row.y - frame.rect.y, width: row.width, height: row.height,
+      })))
     }
-    if (!maskedAny) return null
-    return { before: out.before!, after: out.after! }
+    const [a, b] = decoded
+    if (a.width !== b.width || a.height !== b.height) return false
+    for (let i = 0; i < a.rgba.length; i++) if (a.rgba[i] !== b.rgba[i]) return false
+    return true
   } catch {
-    return null
+    // Any doubt keeps the original detection.
+    return false
   }
 }

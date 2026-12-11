@@ -44,6 +44,8 @@ type Receipt = {
   targetRect: Rect
   cockpitRect: Rect
   dialogRect: Rect
+  /** The display scale the fixture measured its rects in. */
+  scale: number
 }
 
 class FakeEvidence implements EvidenceSink {
@@ -82,7 +84,8 @@ async function startFixture(t: TestContext, exe: string, dir: string, mode: "occ
   const verifyRequest = path.join(dir, `verify-${tag}.req`)
   const verified = path.join(dir, `verified-${tag}.json`)
   // No stdio pipes: an unkilled fixture must never keep the test runner alive.
-  const child = cp.spawn(exe, ["-Mode", mode, "-Ready", ready, "-Cmd", cmd, "-Ack", ack, "-VerifyRequest", verifyRequest, "-Verified", verified], { windowsHide: true, stdio: "ignore" })
+  // Product default: the cockpit popup is not topmost.
+  const child = cp.spawn(exe, ["-Mode", mode, "-Topmost", "0", "-Ready", ready, "-Cmd", cmd, "-Ack", ack, "-VerifyRequest", verifyRequest, "-Verified", verified], { windowsHide: true, stdio: "ignore" })
   child.unref()
   const kill = () => { try { child.kill() } catch { /* already gone */ } }
   spawned.push(kill)
@@ -231,7 +234,7 @@ const CLICK: ComputerAction[] = [{ action: "click", target: "PAGE723" }]
 /** The fixture moves its cockpit by this much, so the changed area really fires. */
 const MOVE = { dx: 200, dy: 100 }
 
-test("723 D2 native describe under a visible cockpit never passes cockpit text off as page text", { skip: NATIVE_SKIP, timeout: 180_000 }, async t => {
+test("723 D2 native describe under the product-default non-topmost cockpit never passes its text off as page text", { skip: NATIVE_SKIP, timeout: 180_000 }, async t => {
   const dir = workspace(t)
   const exe = buildFixture(dir)
   const occluded = await startFixture(t, exe, dir, "occluded")
@@ -281,12 +284,12 @@ test("723 D2 a cockpit that moves and re-registers no longer pauses the task", {
   t.after(() => clearCompanionUiRects())
   clearCompanionUiRects()
   const before = fixture.receipt.cockpitRect
-  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...before }), true)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...before, scale: fixture.receipt.scale }), true)
   const masked = await runTask(t, {
     exe, page: fixture.receipt.hwnd, actions: CLICK, forcedFallback: true, command: fixture.command, actionCommand: "cockpit-move",
     locator: new FixedLocator(),
     // The extension re-registers the moved rect on its bounds event.
-    onAction: () => { applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", x: before.x + MOVE.dx, y: before.y + MOVE.dy, width: before.width, height: before.height }) },
+    onAction: () => { applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", x: before.x + MOVE.dx, y: before.y + MOVE.dy, width: before.width, height: before.height, scale: fixture.receipt.scale }) },
   })
   assert.equal(masked.result.success, true, JSON.stringify(masked.result).slice(0, 400))
   assert.equal(masked.confirms, 0, "a move confined to registered self-UI rects must not re-L2")
@@ -310,7 +313,7 @@ test("723 D2 an unregistered move, a stale rect and a stable foreign dialog stil
 
   const stale = await startFixture(t, exe, dir, "occluded")
   clearCompanionUiRects()
-  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...stale.receipt.cockpitRect }), true)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...stale.receipt.cockpitRect, scale: stale.receipt.scale }), true)
   const stillPaused = await runTask(t, { exe, page: stale.receipt.hwnd, actions: CLICK, forcedFallback: true, command: stale.command, actionCommand: "cockpit-move", locator: new FixedLocator() })
   assert.equal(stillPaused.result.errorCode, "DIALOG_PAUSED_DENIED", "a move the extension never re-registered must still pause")
   stale.stop()
@@ -318,7 +321,7 @@ test("723 D2 an unregistered move, a stale rect and a stable foreign dialog stil
   const dialog = await startFixture(t, exe, dir, "occluded")
   clearCompanionUiRects()
   const rect = dialog.receipt.cockpitRect
-  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...rect }), true)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...rect, scale: dialog.receipt.scale }), true)
   const detected = await runTask(t, {
     exe, page: dialog.receipt.hwnd, actions: CLICK, forcedFallback: true, command: dialog.command, actionCommand: "dialog-open",
     locator: new FixedLocator(),

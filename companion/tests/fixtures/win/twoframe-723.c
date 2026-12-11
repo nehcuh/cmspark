@@ -19,6 +19,15 @@ static const wchar_t *k_dialog = L"DIALOG723";
 
 // UTF-8 bytes, published atomically: a reader never sees a partial receipt and
 // never has to guess the encoding (a wide stream would emit UTF-16).
+// The scale the companion must be told the registration was measured in.
+static double window_scale(HWND h) {
+  HDC dc = GetDC(h);
+  if (!dc) return 1.0;
+  int dpi = GetDeviceCaps(dc, LOGPIXELSX);
+  ReleaseDC(h, dc);
+  return dpi > 0 ? dpi / 96.0 : 1.0;
+}
+
 static void write_receipt(const wchar_t *path) {
   RECT t, c, d;
   GetWindowRect(g_page, &t);
@@ -31,12 +40,13 @@ static void write_receipt(const wchar_t *path) {
     L"{\"hwnd\":%lld,\"cockpit\":%lld,\"dialog\":%lld,\"foreground\":%lld,\"minimized\":%s,"
     L"\"targetRect\":{\"x\":%ld,\"y\":%ld,\"width\":%ld,\"height\":%ld},"
     L"\"cockpitRect\":{\"x\":%ld,\"y\":%ld,\"width\":%ld,\"height\":%ld},"
-    L"\"dialogRect\":{\"x\":%ld,\"y\":%ld,\"width\":%ld,\"height\":%ld}}",
+    L"\"dialogRect\":{\"x\":%ld,\"y\":%ld,\"width\":%ld,\"height\":%ld},\"scale\":%.4f}",
     (long long)(LONG_PTR)g_page, (long long)(LONG_PTR)g_cockpit, (long long)(LONG_PTR)g_dialog,
     (long long)(LONG_PTR)GetForegroundWindow(), IsIconic(g_page) ? L"true" : L"false",
     t.left, t.top, t.right - t.left, t.bottom - t.top,
     c.left, c.top, c.right - c.left, c.bottom - c.top,
-    d.left, d.top, d.right - d.left, d.bottom - d.top);
+    d.left, d.top, d.right - d.left, d.bottom - d.top,
+    window_scale(g_page));
   if (len <= 0 || len >= 1024) return;
   char utf8[4096];
   int bytes = WideCharToMultiByte(CP_UTF8, 0, json, len, utf8, (int)sizeof utf8, NULL, NULL);
@@ -138,8 +148,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 int wmain(int argc, wchar_t **argv) {
   int clear = 0;
+  // Product default: the cockpit popup is NOT topmost.
+  int topmost = 0;
   for (int i = 1; i < argc; i++) {
     if (!wcscmp(argv[i], L"-Mode") && i + 1 < argc) clear = !wcscmp(argv[i + 1], L"clear");
+    else if (!wcscmp(argv[i], L"-Topmost") && i + 1 < argc) topmost = !wcscmp(argv[i + 1], L"1");
     else if (!wcscmp(argv[i], L"-Ready") && i + 1 < argc) wcsncpy(g_ready, argv[++i], 1023);
     else if (!wcscmp(argv[i], L"-Cmd") && i + 1 < argc) wcsncpy(g_cmd, argv[++i], 1023);
     else if (!wcscmp(argv[i], L"-Ack") && i + 1 < argc) wcsncpy(g_cmd_ack, argv[++i], 1023);
@@ -161,7 +174,7 @@ int wmain(int argc, wchar_t **argv) {
   SetForegroundWindow(g_page);
   if (!clear) {
     // The owned cockpit covers part of the page client area.
-    g_cockpit = make_window(GetModuleHandleW(NULL), L"CMspark Confirmation Cockpit [723]", k_cockpit, 150, 150, 400, 300, 1, RGB(16, 16, 16));
+    g_cockpit = make_window(GetModuleHandleW(NULL), L"CMspark Confirmation Cockpit [723]", k_cockpit, 150, 150, 400, 300, topmost, RGB(16, 16, 16));
     if (!g_cockpit) return 5;
   }
   write_receipt(g_ready);

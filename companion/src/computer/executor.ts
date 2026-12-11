@@ -63,8 +63,8 @@ import {
   normalizeExePath,
 } from "./policy"
 import { isCompanionUiOwner } from "./self-ui"
-import { assertClickClearsCompanionUi, getCompanionUiRects } from "./companion-ui-rects"
-import { maskCompanionUiFrames } from "./companion-ui-mask"
+import { assertClickClearsCompanionUi, getTrustedCompanionUiRects } from "./companion-ui-rects"
+import { framesEqualOutsideSelfUi } from "./companion-ui-mask"
 import { getComputerSessionTrust, reL2ShouldPrompt } from "./session-trust"
 import { clientToImage, maybeAutoscaleImageToClient, rectDriftPx } from "./coords"
 import {
@@ -901,10 +901,10 @@ export async function runComputerTask(
         )
       }
 
-      // #723: self-UI rects as they stand BEFORE this action. The dialog frame
-      // pair is masked with the union of these and the rects at diff time, so a
-      // cockpit that moves during the action is masked on both sides.
-      const selfUiBefore = getCompanionUiRects()
+      // #723: registrations that were live when the BEFORE frame is taken. The
+      // after frame is matched against the registrations live at diff time, so
+      // a cockpit that moved during the action is proven on both sides.
+      const selfUiBefore = getTrustedCompanionUiRects()
 
       // Locate + base capture.
       let shot: CaptureMeta = await trackCapture(hwnd)
@@ -1633,39 +1633,29 @@ export async function runComputerTask(
           error: (err as Error).message,
         })
       }
-      // #723: common self-UI masking. Our own UI (the confirmation cockpit)
-      // repaints and moves while a human decides; masking every registered
-      // self-UI rect in BOTH frames keeps that out of the pixel channels without
-      // touching thresholds, channels or the sealed frames. Any failure falls
-      // back to the unmasked diff, so detection is never weaker than before.
-      const selfUiAfter = getCompanionUiRects()
-      const selfUiRects = [...selfUiBefore, ...selfUiAfter].filter((rect, index, all) =>
-        all.findIndex(other => other.surface === rect.surface && other.x === rect.x && other.y === rect.y &&
-          other.width === rect.width && other.height === rect.height) === index)
-      const maskedPair = selfUiRects.length > 0
-        ? await maskCompanionUiFrames({
-            before: { path: shot.path, rect: shot.rect },
-            after: { path: afterShot.path, rect: afterShot.rect },
-            rects: selfUiRects,
-            read: (p) => fs.promises.readFile(p),
-            write: async (tag, bytes) => {
-              const target = `${afterShot.path}.selfui-${tag}-${randomUUID()}.png`
-              await fs.promises.writeFile(target, bytes)
-              return target
-            },
-          })
-        : null
-      let diffMetrics: DiffMetrics
-      try {
-        diffMetrics = await deps.capturer.diff(maskedPair?.after ?? afterShot.path, maskedPair?.before ?? shot.path)
-      } finally {
-        if (maskedPair) {
-          for (const p of [maskedPair.before, maskedPair.after]) {
-            if (p !== shot.path && p !== afterShot.path) await removeRaw(p).catch(() => {})
-          }
-        }
-      }
-      const { diffRatio, maxZoneRatio, maxBlobRatio } = diffMetrics
+      // #723: the unmasked diff stays the decision input for every channel and
+      // for isSelfUiYield — masking may never make a pause or a re-confirm
+      // easier. Only the pixel channels of dialogSuspected may be suppressed,
+      // and only when the pair is proven to differ solely inside our own
+      // self-UI: screen-captured frames, occluder rows the capture itself
+      // reported inside a fresh basis-tagged registration, and byte-identical
+      // frames after masking. Everything is in memory; no frame copy is written.
+      const { diffRatio, maxZoneRatio, maxBlobRatio } = await deps.capturer.diff(afterShot.path, shot.path)
+      const pixelSuspectedRaw =
+        diffRatio > DIALOG_DIFF_THRESHOLD ||
+        (maxZoneRatio !== undefined && maxZoneRatio >= DIALOG_ZONE_THRESHOLD) ||
+        (maxBlobRatio !== undefined && maxBlobRatio >= DIALOG_BLOB_THRESHOLD)
+      const selfUiAfter = getTrustedCompanionUiRects()
+      const selfUiExplained =
+        pixelSuspectedRaw && (selfUiBefore.length > 0 || selfUiAfter.length > 0) &&
+        await framesEqualOutsideSelfUi({
+          before: { path: shot.path, rect: shot.rect, observation: captureObservation(shot) },
+          after: { path: afterShot.path, rect: afterShot.rect, observation: captureObservation(afterShot) },
+          rectsBefore: selfUiBefore,
+          rectsAfter: selfUiAfter,
+          read: (p) => fs.promises.readFile(p),
+        })
+      const pixelSuspected = pixelSuspectedRaw && !selfUiExplained
       const afterWinHwnds = await deps.windows.enumerateByExe(exeId).catch(() => [])
       const newTopLevel = afterWinHwnds.some((w) => !beforeWinHwnds.has(w.hwnd))
       // WP3 (<5% small-popup channel): drain the WindowOpened subscription —
@@ -1695,9 +1685,7 @@ export async function runComputerTask(
         foregroundUnexpected ||
         newTopLevel ||
         uiaOpened.length > 0 ||
-        diffRatio > DIALOG_DIFF_THRESHOLD ||
-        (maxZoneRatio !== undefined && maxZoneRatio >= DIALOG_ZONE_THRESHOLD) ||
-        (maxBlobRatio !== undefined && maxBlobRatio >= DIALOG_BLOB_THRESHOLD)
+        pixelSuspected
 
       // Seal both frames into the evidence chain (credential neighborhoods
       // pixelated BEFORE the bytes are encrypted; raws deleted by the sealer).
@@ -1857,6 +1845,7 @@ export async function runComputerTask(
           diffRatio,
           maxZoneRatio,
           maxBlobRatio,
+          selfUiExplained,
         })
         // UX-spike 2026-07-23 + macOS fix 2026-07-25 — FOREGROUND-YIELD self-UI
         // recovery. Product model: user authorizes in the Chrome side panel

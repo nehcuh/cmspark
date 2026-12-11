@@ -39,6 +39,8 @@ import {
   cockpitStatus,
   focusCockpit,
   openOrFocusCockpit,
+  reportCockpitPageRect,
+  republishCockpitRect,
   setCockpitRectSink,
 } from "./cockpit-window"
 import {
@@ -404,6 +406,9 @@ function handleStateChange(state: "connected" | "connecting" | "disconnected") {
     wsClient.send({ type: "config.get" })
     // #326: hydrate unattended-grant mirror (cruise flags arrive via config.get reply).
     wsClient.send({ type: "security.unattended.status" })
+    // #723: the companion drops self-UI registrations when a connection ends,
+    // so an open cockpit re-registers itself on every reconnect.
+    republishCockpitRect()
   }
 }
 
@@ -2191,6 +2196,15 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
           .then(() => sendResponse({ ok: true }))
           .catch(() => sendResponse({ ok: false }))
         return true
+      }
+      case "cockpit.self_rect": {
+        // The cockpit page is the only source of a trusted registration: it
+        // knows its own screen position and the display scale it measured in.
+        const rect = message as { x?: unknown; y?: unknown; width?: unknown; height?: unknown; scale?: unknown }
+        reportCockpitPageRect({
+          x: Number(rect.x), y: Number(rect.y), width: Number(rect.width), height: Number(rect.height), scale: Number(rect.scale),
+        })
+        return { ok: true }
       }
       case "cockpit.status":
         sendResponse(cockpitStatus())
