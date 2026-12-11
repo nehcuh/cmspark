@@ -63,11 +63,14 @@ static int read_command(wchar_t *out, int cap) {
   return MultiByteToWideChar(CP_UTF8, 0, buf, -1, out, cap) > 0;
 }
 
-static HWND make_window(HINSTANCE inst, const wchar_t *title, const wchar_t *text, int x, int y, int w, int h, int topmost) {
+static HWND make_window(HINSTANCE inst, const wchar_t *title, const wchar_t *text, int x, int y, int w, int h, int topmost, COLORREF bg) {
   HWND win = CreateWindowExW(topmost ? WS_EX_TOPMOST : 0, L"CmsparkFixture723", title,
     WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, x, y, w, h, NULL, NULL, inst, NULL);
   if (!win) return NULL;
   SetPropW(win, L"text", (HANDLE)text);
+  // Distinct flat backgrounds: a window moving over another must really change
+  // the captured pixels, not just a few glyphs of same-coloured text.
+  SetPropW(win, L"bg", (HANDLE)(LONG_PTR)bg);
   ShowWindow(win, SW_SHOWNOACTIVATE);
   UpdateWindow(win);
   return win;
@@ -95,7 +98,7 @@ static void poll_commands(void) {
     DestroyWindow(g_cockpit);
     g_cockpit = NULL;
   } else if (wcsstr(buf, L"dialog-open") && !g_dialog) {
-    g_dialog = make_window(GetModuleHandleW(NULL), L"Foreign stable dialog 723", k_dialog, 220, 220, 320, 220, 1);
+    g_dialog = make_window(GetModuleHandleW(NULL), L"Foreign stable dialog 723", k_dialog, 220, 220, 320, 220, 1, RGB(200, 230, 255));
   } else if (wcsstr(buf, L"quit")) {
     PostQuitMessage(0);
   }
@@ -113,7 +116,12 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       HDC dc = BeginPaint(h, &ps);
       RECT r;
       GetClientRect(h, &r);
+      COLORREF bg = (COLORREF)(LONG_PTR)GetPropW(h, L"bg");
+      HBRUSH brush = CreateSolidBrush(bg);
+      FillRect(dc, &r, brush);
+      DeleteObject(brush);
       SetBkMode(dc, TRANSPARENT);
+      SetTextColor(dc, RGB(255 - GetRValue(bg), 255 - GetGValue(bg), 255 - GetBValue(bg)));
       DrawTextW(dc, (const wchar_t *)GetPropW(h, L"text"), -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
       EndPaint(h, &ps);
       return 0;
@@ -148,12 +156,12 @@ int wmain(int argc, wchar_t **argv) {
   wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
   wc.lpszClassName = L"CmsparkFixture723";
   if (!RegisterClassExW(&wc)) return 3;
-  g_page = make_window(GetModuleHandleW(NULL), L"CMspark fixed page 723", k_page, 100, 100, 640, 480, 0);
+  g_page = make_window(GetModuleHandleW(NULL), L"CMspark fixed page 723", k_page, 100, 100, 640, 480, 0, RGB(255, 255, 255));
   if (!g_page) return 4;
   SetForegroundWindow(g_page);
   if (!clear) {
     // The owned cockpit covers part of the page client area.
-    g_cockpit = make_window(GetModuleHandleW(NULL), L"CMspark Confirmation Cockpit [723]", k_cockpit, 150, 150, 400, 300, 1);
+    g_cockpit = make_window(GetModuleHandleW(NULL), L"CMspark Confirmation Cockpit [723]", k_cockpit, 150, 150, 400, 300, 1, RGB(16, 16, 16));
     if (!g_cockpit) return 5;
   }
   write_receipt(g_ready);
