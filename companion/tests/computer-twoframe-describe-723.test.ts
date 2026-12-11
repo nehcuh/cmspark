@@ -152,12 +152,16 @@ async function runTask(t: TestContext, input: {
   if (input.forcedFallback) fs.writeFileSync(variant, forcedFallback723(fs.readFileSync(captureScript).toString("utf8")), { mode: 0o600 })
   t.after(() => fs.rmSync(variant, { force: true }))
   const capturer = input.forcedFallback ? new PsScreenCapturer((_file, args, opts) => runPs(variant, args, opts)) : new PsScreenCapturer()
+  const windows = new PsWindowEnumerator()
+  // The entry must carry the path the enumerator actually reports, not the path
+  // we compiled to; otherwise enumerateByExe finds nothing.
+  const info = await windows.infoForHwnd(input.page)
   let confirms = 0
   const deps: ComputerExecutorDeps = {
     capturer,
     locator: input.locator ?? new PsLocator(),
     injector: new CommandInjector(input.page, input.command, input.actionCommand, input.onAction ?? (() => {})),
-    windows: new PsWindowEnumerator(),
+    windows,
     securityEnv: { assertInjectable: async () => {} },
     evidenceFactory: () => new FakeEvidence(),
     // Every re-L2 ask is denied, so a pause is observable as DIALOG_PAUSED_DENIED.
@@ -165,7 +169,7 @@ async function runTask(t: TestContext, input: {
       confirms += 1
       return { confirmationId: `c${confirms}`, approved: false, reason: "denied" as const }
     },
-    config: configFor(input.exe),
+    config: configFor(info.exePath ?? input.exe),
     now: () => Date.now(),
     sleep: async () => {},
   }
