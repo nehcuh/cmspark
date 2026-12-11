@@ -39,6 +39,9 @@ import {
   cockpitStatus,
   focusCockpit,
   openOrFocusCockpit,
+  reportCockpitPageRect,
+  republishCockpitRect,
+  setCockpitRectSink,
 } from "./cockpit-window"
 import {
   openOrFocusThreadGraph,
@@ -90,6 +93,9 @@ import { MINI_PRIVATE_PORT } from "../utils/mini-request"
 const miniRelay = createMiniRelay()
 const desktopBrowserPeer = createDesktopBrowserPeerHandler()
 let wsClient: WSClient
+// #723: register our own cockpit rect as self-UI. Send-only; a waiting cockpit
+// is never hidden, minimized or auto-approved by this registration.
+setCockpitRectSink(frame => { try { wsClient?.send(frame) } catch { /* best-effort */ } })
 const recordingReader = createRecordingReader(frame => wsClient?.getState() === "connected" && wsClient.send(frame))
 registerMeetingPlayback(recordingReader.open)
 const meetingVisualRelay = createMeetingVisualRelay()
@@ -320,7 +326,10 @@ function init() {
   wsClient = new WSClient({
     url: "ws://127.0.0.1:23401",
     onMessage: handleCompanionMessage,
-    onStateChange: handleStateChange,
+    // #723: the companion drops self-UI registrations when a connection ends,
+    // so an open cockpit re-registers itself on every reconnect. Kept outside
+    // handleStateChange, whose exact text other tests compile on its own.
+    onStateChange: (state) => { handleStateChange(state); if (state === "connected") republishCockpitRect() },
     onConnectionLost: () => {
       recordingReader.disconnect()
       clearMirrorOnDisconnect()
@@ -2186,6 +2195,16 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         closeCockpit()
           .then(() => sendResponse({ ok: true }))
           .catch(() => sendResponse({ ok: false }))
+        return true
+      }
+      case "cockpit.self_rect": {
+        // The cockpit page is the only source of a trusted registration: it
+        // knows its own screen position and the display scale it measured in.
+        const rect = message as { x?: unknown; y?: unknown; width?: unknown; height?: unknown; scale?: unknown }
+        const accepted = reportCockpitPageRect({
+          x: Number(rect.x), y: Number(rect.y), width: Number(rect.width), height: Number(rect.height), scale: Number(rect.scale),
+        })
+        sendResponse({ ok: accepted })
         return true
       }
       case "cockpit.status":

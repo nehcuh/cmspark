@@ -15,6 +15,39 @@ let hydrateInFlight: Promise<void> | null = null
 let removing: { owner: Owner; promise: Promise<void> } | null = null
 let persistence: Promise<void> = Promise.resolve()
 
+/** #723: our own confirmation cockpit registers its screen rect as self-UI.
+ * Registration never changes visibility: a waiting cockpit stays visible.
+ *
+ * The rect comes from the cockpit PAGE, which knows its own screen position and
+ * the display scale it was measured in; the companion only trusts a rect that
+ * carries that basis. Closing the window clears the registration. */
+export type CockpitRectFrame =
+  | { type: "companion.ui.rect"; surface: "cockpit"; x: number; y: number; width: number; height: number; scale: number }
+  | { type: "companion.ui.rect"; surface: "cockpit"; hidden: true }
+type CockpitRectSink = (frame: CockpitRectFrame) => void
+let rectSink: CockpitRectSink | null = null
+let lastPageRect: Extract<CockpitRectFrame, { scale: number }> | null = null
+export function setCockpitRectSink(sink: CockpitRectSink | null): void { rectSink = sink }
+function publishHidden(): void {
+  lastPageRect = null
+  try { rectSink?.({ type: "companion.ui.rect", surface: "cockpit", hidden: true }) } catch { /* best-effort */ }
+}
+/** The cockpit page reports its own screen rect and the scale it measured in. */
+export function reportCockpitPageRect(rect: { x: number; y: number; width: number; height: number; scale: number }): boolean {
+  if (owner.id === null || removing) return false
+  const { x, y, width, height, scale } = rect
+  if (![x, y, width, height, scale].every(n => typeof n === "number" && Number.isFinite(n))) return false
+  if (!(width > 0 && height > 0) || !(scale > 0.25 && scale < 8)) return false
+  lastPageRect = { type: "companion.ui.rect", surface: "cockpit", x, y, width, height, scale }
+  try { rectSink?.(lastPageRect) } catch { /* best-effort */ }
+  return true
+}
+/** Re-send the current registration, e.g. after the socket reconnects. */
+export function republishCockpitRect(): void {
+  if (!lastPageRect) return
+  try { rectSink?.(lastPageRect) } catch { /* best-effort */ }
+}
+
 export function getCockpitWindowId(): number | null { return owner.id }
 export function cockpitUrl(): string { return chrome.runtime.getURL(COCKPIT_PATH) }
 export function isCockpitTabUrl(tabUrl: string | undefined, expectedBase: string): boolean {
@@ -37,7 +70,11 @@ function persistWindowId(id: number | null): void {
     else await chrome.storage.session.set({ [COCKPIT_SESSION_KEY]: id })
   }).catch(() => {})
 }
-function adopt(id: number | null): Owner { owner = { id }; persistWindowId(id); return owner }
+function adopt(id: number | null): Owner {
+  owner = { id }; persistWindowId(id)
+  if (id === null) publishHidden()
+  return owner
+}
 function ensureOnRemoved(): void {
   if (onRemovedHooked) return
   onRemovedHooked = true
@@ -212,4 +249,5 @@ export async function claimCockpitNativeDocument(sender: chrome.runtime.MessageS
 }
 export function _resetCockpitWindowStateForTests(): void {
   owner = { id: null }; operation = {}; idleIntent = {}; openInFlight = null; hydrateInFlight = null; removing = null; persistence = Promise.resolve(); onRemovedHooked = false
+  rectSink = null; lastPageRect = null
 }

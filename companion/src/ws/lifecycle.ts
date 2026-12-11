@@ -1,5 +1,6 @@
 import { withoutToolReply } from "../tool/delivery-outcome"
 import { revokeDesktopMaximum, desktopMaximumStatus } from "../computer/desktop-maximum"
+import { clearCompanionUiRects } from "../computer/companion-ui-rects"
 // WebSocket server lifecycle: origin gate, healthz, clients/auth maps, broadcast,
 // connection handlers, startServer. Extracted from server.ts (C10 Phase H2) —
 // zero intentional behavior change.
@@ -1605,6 +1606,10 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
     })
 
     ws.on("close", (code) => {
+      // #723: self-UI registrations belong to a live connection. Dropping them
+      // on close only ever returns the dialog detector to its original,
+      // unmasked decision; the extension re-registers on reconnect.
+      clearCompanionUiRects()
       revokeDesktopMaximum(ws)
       disconnectMiniTranslations(panelId)
       disconnectMeetingAsr(panelId)
