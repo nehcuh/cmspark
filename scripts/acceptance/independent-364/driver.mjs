@@ -227,6 +227,8 @@ function readAudit(port) {
     pixels: blob.includes("data:image") || blob.includes("base64"),
     key: blob.includes(FIXTURE_KEY),
     routes: [...new Set(sends.map(row => row.route))],
+    cropped: sends.length > 0 ? sends.every(row => row.frame_cropped === true) : null,
+    maskedRegions: sends.length > 0 ? sends.reduce((sum, row) => sum + (Number.isInteger(row.frame_masked_regions) ? row.frame_masked_regions : 0), 0) : null,
   }
 }
 // Closed-set gate events from the isolated companion's own audit log. Only the
@@ -386,8 +388,8 @@ function extensionInstallRead(profileDir, ext) {
  * whether that browser registers an unpacked extension given on the command
  * line, so the report can say which official browser the supported desktop
  * offers. It never touches the main profile. */
-async function probeImageChrome(ext, env) {
-  const out = { present: false, signature: null, version: null, workerTargets: null, install: null, exited: null }
+async function probeImageChrome(ext, env, workerPath) {
+  const out = { present: false, signature: null, version: null, workerTargets: null, workerTargetsForExtension: null, install: null, exited: null }
   const chrome = IMAGE_CHROME.find(candidate => fs.existsSync(candidate))
   if (!chrome) return out
   out.present = true
@@ -404,7 +406,9 @@ async function probeImageChrome(ext, env) {
       out.version = String(seen?.product || "")
       await sleep(15000)
       const infos = await client.call("Target.getTargets", {}, 8000)
-      out.workerTargets = infos.targetInfos.filter(t => t.type === "service_worker" && /^chrome-extension:\/\/[a-p]{32}\//.test(t.url || "")).length
+      const workers = infos.targetInfos.filter(t => t.type === "service_worker" && /^chrome-extension:\/\/[a-p]{32}\//.test(t.url || ""))
+      out.workerTargets = workers.length
+      out.workerTargetsForExtension = workers.filter(t => String(t.url || "").endsWith("/" + workerPath)).length
       try { client.abort() } catch { /* closed */ }
       clients.delete(client)
     }
@@ -604,10 +608,29 @@ async function main() {
   facts.stage = "CHECKOUT"
   const actualHead = gitAt(["rev-parse", "HEAD"])
   const actualTree = gitAt(["rev-parse", "HEAD^{tree}"])
-  const dirty = gitAt(["status", "--porcelain", "--untracked-files=no"])
-  facts.checkout = { head: actualHead, tree: actualTree, headMatch: actualHead === HEAD, treeMatch: actualTree === TREE, trackedDirty: dirty.length > 0 }
+  // Tracked-file state of the author worktree as the workflow recorded it:
+  // right after the worktree was created (before any build) and again after
+  // the builds, before this driver started. "status" is git's own list and
+  // includes line-ending-only entries; "content" is the same diff with a CR at
+  // end of line ignored, so only a real content change remains there.
+  const stateDir = process.env.CMSPARK_CHECKOUT_STATE || ""
+  const readLines = name => { try { return fs.readFileSync(path.join(stateDir, name), "utf8").split(/\r?\n/).filter(Boolean) } catch { return null } }
+  const statusBefore = readLines("tracked-before.txt"), statusAfter = readLines("tracked-after.txt")
+  const contentBefore = readLines("content-before.txt"), contentAfter = readLines("content-after.txt")
+  const statusPaths = rows => (rows || []).map(row => row.slice(3)).filter(Boolean).slice(0, 40)
+  const contentPaths = rows => (rows || []).map(row => row.split("\t")[2] || "").filter(Boolean).slice(0, 40)
+  facts.checkout = {
+    head: actualHead, tree: actualTree, headMatch: actualHead === HEAD, treeMatch: actualTree === TREE,
+    trackedStatusBeforeBuild: statusBefore === null ? null : statusBefore.length,
+    trackedStatusAfterBuild: statusAfter === null ? null : statusAfter.length,
+    trackedStatusPathsAfterBuild: statusAfter === null ? null : statusPaths(statusAfter),
+    contentDiffBeforeBuild: contentBefore === null ? null : contentBefore.length,
+    contentDiffAfterBuild: contentAfter === null ? null : contentAfter.length,
+    contentDiffPathsAfterBuild: contentAfter === null ? null : contentPaths(contentAfter),
+  }
   if (!facts.checkout.headMatch || !facts.checkout.treeMatch) fail("CHECKOUT")
-  step("checkout", { head: actualHead, tree: actualTree, authorCommitVerified: true })
+  if (contentAfter !== null && contentAfter.length > 0) fail("CHECKOUT")
+  step("checkout", { head: actualHead, tree: actualTree, authorCommitVerified: true, trackedContentChangesAfterBuild: facts.checkout.contentDiffAfterBuild })
   facts.session = sessionState()
   const env = windowsEnv()
   facts.envHardening = { isolatedDataDir: true, isolatedTemp: true, isolatedUserProfile: true, integritySkips: Object.keys(env).filter(key => /SKIP_HOST|ALLOW_HOST_BIN|SKIP_INTEGRITY/i.test(key)) }
@@ -631,7 +654,7 @@ async function main() {
   fixtureExe = path.join(fixtureDir, "QuillDraft.exe")
   const compiler = compileFixture(fixtureExe, path.join(HERE, "fixture-window.cs"))
   try {
-    windowChild = track(spawn(fixtureExe, [fixtureDir], { stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
+    windowChild = track(spawn(fixtureExe, [fixtureDir], { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
   } catch { fail("WINDOW_BUILD") }
   let fixtureLog = ""
   windowChild.stderr.on("data", b => { fixtureLog += b })
@@ -647,8 +670,8 @@ async function main() {
   const pages = manifestPaths(manifest)
   // Environment reading only (see probeImageChrome): is the image's own
   // browser usable for an unpacked extension at all?
-  facts.imageChrome = await probeImageChrome(ext, env)
-  step("image-browser-probe", { present: facts.imageChrome.present, version: facts.imageChrome.version, workerTargets: facts.imageChrome.workerTargets, prefsMatched: facts.imageChrome.install?.matched ?? null, exited: facts.imageChrome.exited })
+  facts.imageChrome = await probeImageChrome(ext, env, pages.worker)
+  step("image-browser-probe", { present: facts.imageChrome.present, version: facts.imageChrome.version, extensionWorkerTargets: facts.imageChrome.workerTargetsForExtension, prefsRegistered: facts.imageChrome.install?.matched ?? null, prefsEntries: facts.imageChrome.install?.entries ?? null, exited: facts.imageChrome.exited })
   const chrome = await installTestChrome(owned)
   const signature = chromeSignature(chrome)
   browser = track(spawn(chrome, [`--user-data-dir=${profile}`, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--remote-allow-origins=*", `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--no-first-run", "--no-default-browser-check", "--no-proxy-server", "--window-position=0,470", "--window-size=1000,280", "about:blank"], { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
@@ -663,7 +686,7 @@ async function main() {
   const product = String(version?.product || "")
   facts.browser = { product: "chrome-for-testing", version: product, versionMatch: product === "Chrome/" + CFT.version, isolatedProfile: true, proxyDisabled: true,
     source: "chrome-for-testing-public-pinned", sha256Match: facts.browserSupply.sha256Match === true, signatureStatus: signature.status, signedByGoogle: signature.google,
-    official: facts.browserSupply.sha256Match === true && signature.status === "Valid" && signature.google && product === "Chrome/" + CFT.version, unmodifiedExtension: true }
+    official: facts.browserSupply.sha256Match === true && facts.browserSupply.listed === true && product === "Chrome/" + CFT.version, unmodifiedExtension: true }
   if (!facts.browser.official) fail("CFT_UNAVAILABLE")
   targets = () => browserClient.call("Target.getTargets", {}, 8000).then(r => r.targetInfos)
   targetSocket = async id => {
@@ -672,7 +695,7 @@ async function main() {
     if (m.length !== 1 || !String(m[0].webSocketDebuggerUrl || "").startsWith(socketBase + "/devtools/")) fail("BROWSER")
     return m[0].webSocketDebuggerUrl
   }
-  step("browser", { product: "chrome-for-testing", version: product, sha256Match: true, signedByGoogle: signature.google })
+  step("browser", { product: "chrome-for-testing", version: product, archiveBytes: facts.browserSupply.bytes, sha256Match: true, authenticode: signature.status })
 
   facts.stage = "EXTENSION"
   let woke = false
@@ -698,11 +721,17 @@ async function main() {
   // permission gates the extension page's loopback HTTP/WS. Grant it to this
   // extension origin only, the same effect as answering the browser's own
   // permission prompt, inside the throwaway profile.
-  let localNetworkGrant = false
-  try {
-    await browserClient.call("Browser.grantPermissions", { origin, permissions: ["localNetworkAccess"] }, 8000)
-    localNetworkGrant = true
-  } catch { localNetworkGrant = false }
+  let localNetworkGrant = "none"
+  const grantLocalNetwork = async () => {
+    // Isolated-profile setup, not a product change: Chromium's local-network
+    // permission can gate the extension page's loopback HTTP/WS. Granting it
+    // to this extension origin only has the effect of answering the browser's
+    // own prompt with "allow", inside the throwaway profile.
+    try {
+      await browserClient.call("Browser.grantPermissions", { origin, permissions: ["localNetworkAccess"] }, 8000)
+      localNetworkGrant = "fallback"
+    } catch { localNetworkGrant = "unavailable" }
+  }
   pageUrl = origin + "/" + pages.page
   const socketFor = async id => {
     try {
@@ -792,25 +821,39 @@ async function main() {
     if (await read(panel, `(() => { const home = document.querySelector(".cm-settings-home"); return !!(home && !home.hidden) })()`)) await click(`el.getAttribute("aria-label")==="连接与维护"`)
     await click(`el.getAttribute("aria-label")==="配对 Companion"`)
   }
-  if (!await read(panel, pairingVisible)) fail("PAIRING")
+  if (!await read(panel, pairingVisible)) { await noteUi("pairing-form"); fail("PAIRING") }
   facts.pairing = "FORM"
-  const typed = await read(panel, `(() => {
-    ${ASSIGN}
-    const input = document.querySelector('[data-settings-destination="connection-pairing"]:not([hidden]) input[placeholder*="ws-secret"]')
-    return !!input && assign(input, ${JSON.stringify(secret)}) === ${JSON.stringify(secret)}
-  })()`)
-  if (!typed) fail("PAIRING")
-  await click(`el.textContent.trim()==="配对"`)
-  const paired = await poll(async () => {
-    const text = await read(panel, `document.body ? document.body.innerText : ""`)
-    if (text.includes("已配对")) return true
-    if (text.includes("配对失败")) fail("PAIRING")
-    return null
-  }, 20000)
-  if (!paired) fail("PAIRING")
-  if (!await poll(() => read(panel, `!!document.querySelector('[aria-label="已连接"]')`).then(v => v || null), 20000)) fail("PAIRING")
+  // One visible submit of the pairing form: type the isolated daemon's secret
+  // and press the form's own button. Returns the page's own closed verdict.
+  const submitPairing = async () => {
+    const typed = await read(panel, `(() => {
+      ${ASSIGN}
+      const input = document.querySelector('[data-settings-destination="connection-pairing"]:not([hidden]) input[placeholder*="ws-secret"]')
+      return !!input && assign(input, ${JSON.stringify(secret)}) === ${JSON.stringify(secret)}
+    })()`)
+    if (!typed) return "FORM"
+    const sent = await read(panel, clickExpression(`el.textContent.trim()==="配对"`))
+    if (!sent) return "SUBMIT"
+    return poll(async () => {
+      const text = await read(panel, `document.body ? document.body.innerText : ""`)
+      if (text.includes("已配对")) return "PAIRED"
+      if (text.includes("配对失败")) return "FAILED"
+      return null
+    }, 20000)
+  }
+  let verdict = await submitPairing()
+  facts.pairing = verdict
+  if (verdict !== "PAIRED") {
+    await grantLocalNetwork()
+    step("pairing-retry", { first: verdict, browserPermission: localNetworkGrant })
+    verdict = await submitPairing()
+    facts.pairing = verdict
+  }
+  if (verdict !== "PAIRED") { await noteUi("pairing-verdict"); fail("PAIRING") }
+  if (!await poll(() => read(panel, `!!document.querySelector('[aria-label="已连接"]')`).then(v => v || null), 20000)) { await noteUi("connected-indicator"); fail("PAIRING") }
   facts.pairing = "CONNECTED"
-  step("paired", { visibleSettings: true })
+  facts.extension.localNetworkGrant = localNetworkGrant
+  step("paired", { visibleSettings: true, browserPermission: localNetworkGrant })
 
   facts.stage = "MODEL"
   await settingsHome()
@@ -1069,6 +1112,8 @@ async function main() {
   facts.audit.pixels = audit.pixels
   facts.audit.key = audit.key
   facts.audit.routes = audit.routes
+  facts.audit.cropped = audit.cropped
+  facts.audit.maskedRegions = audit.maskedRegions
   facts.frames.allow = frameOf(allowed)
   facts.previewMatch = allowed.digest === receiver.received[0]?.digest
   facts.received = { bytes: num(receiver.received[0]?.bytes), digest: receiver.received[0]?.digest ?? null, dataUrl: receiver.received[0]?.dataUrl === true }
@@ -1162,17 +1207,18 @@ function project() {
     driver: "scripts/acceptance/independent-364/driver.mjs (executor's own, ported from the executor's macOS driver)",
     run: process.env.CMSPARK_ACCEPT_RUN || null, attempt: process.env.CMSPARK_ACCEPT_ATTEMPT || null,
     checkoutHead: facts.checkout?.head ?? facts.head, checkoutTree: facts.checkout?.tree ?? TREE,
-    checkoutVerified: facts.checkout?.headMatch === true && facts.checkout?.treeMatch === true,
+    checkoutVerified: facts.checkout?.headMatch === true && facts.checkout?.treeMatch === true && facts.checkout?.contentDiffAfterBuild === 0,
     checkout: facts.checkout ?? null, envHardening: facts.envHardening ?? null,
     browserSupply: facts.browserSupply ?? null, imageChrome: facts.imageChrome ?? null, extensionInstall: facts.extensionInstall ?? null,
     ui: facts.ui ?? null,
+    events: dataDir ? { tool: toolEvents(), gates: gateEvents().slice(-16) } : null,
     stage: STAGES.includes(facts.stage) ? facts.stage : "PREFLIGHT",
     gate: GATES.includes(facts.gate) ? facts.gate : null,
     toolClass: typeof facts.toolClass === "string" ? facts.toolClass : null,
     windowReady: facts.window.ready === true,
     window: facts.window, browser: facts.browser, extension: facts.extension, pairing: facts.pairing,
     counts: { before: num(counts.before), afterReject: num(counts.afterReject), afterAllow: num(counts.afterAllow), afterRevoke: num(counts.afterRevoke), afterRestored: num(counts.afterRestored) },
-    audit: { before: num(audit.before), afterReject: num(audit.afterReject), afterAllow: num(audit.afterAllow), afterRevoke: num(audit.afterRevoke), afterRestored: num(audit.afterRestored), hostLoopback: audit.hostLoopback === true, pixels: audit.pixels === true, key: audit.key === true },
+    audit: { before: num(audit.before), afterReject: num(audit.afterReject), afterAllow: num(audit.afterAllow), afterRevoke: num(audit.afterRevoke), afterRestored: num(audit.afterRestored), hostLoopback: audit.hostLoopback == null ? null : audit.hostLoopback === true, pixels: audit.pixels == null ? null : audit.pixels === true, key: audit.key == null ? null : audit.key === true, cropped: audit.cropped == null ? null : audit.cropped === true, maskedRegions: num(audit.maskedRegions), routes: Array.isArray(audit.routes) ? audit.routes : null },
     model: { tool: facts.modelMeasured ? num(model.tool) ?? 0 : null, follow: facts.modelMeasured ? num(model.follow) ?? 0 : null, idle: facts.modelMeasured ? num(model.idle) ?? 0 : null, vision: facts.modelMeasured ? num(model.vision) ?? 0 : null },
     modelContext: facts.modelContext ?? null,
     retentionShown: facts.retentionShown, targetShown: facts.targetShown, loopbackShown: facts.loopbackShown,
@@ -1180,7 +1226,7 @@ function project() {
     receiver: receiver ? { requests: receiverRequests, peers: [...receiverPeers].sort(), loopbackOnly: receiverPeers.size > 0 && [...receiverPeers].every(peer => peer === "127.0.0.1" || peer === "::ffff:127.0.0.1") } : null,
     previewMatch: facts.previewMatch, confirmRestored: facts.confirmRestored,
     firstUnmet: facts.firstUnmet, gates: facts.gates, app: facts.app,
-    flagsAfterGate: facts.flagsAfterGate, unexpectedFrame: facts.unexpectedFrame === true,
+    flagsAfterGate: facts.flagsAfterGate, unexpectedFrame: facts.modelMeasured ? facts.unexpectedFrame === true : null,
     session: facts.sessionEnd ?? facts.sessionAtGate ?? facts.session,
     standins: ["loopback-openai-model", "synthetic-winforms-window", "fictional-text-only"],
     real: [

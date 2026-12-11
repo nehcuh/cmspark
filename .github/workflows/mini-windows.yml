@@ -34,10 +34,20 @@ jobs:
           set -euo pipefail
           git cat-file -t "$CMSPARK_ACCEPT_HEAD"
           git worktree add --detach "$RUNNER_TEMP/author-product" "$CMSPARK_ACCEPT_HEAD"
-          test "$(git -C "$RUNNER_TEMP/author-product" rev-parse HEAD)" = "$CMSPARK_ACCEPT_HEAD"
-          git -C "$RUNNER_TEMP/author-product" rev-parse HEAD
-          git -C "$RUNNER_TEMP/author-product" rev-parse 'HEAD^{tree}'
-          echo "CMSPARK_PRODUCT_ROOT=$(cygpath -w "$RUNNER_TEMP/author-product")" >> "$GITHUB_ENV"
+          P="$RUNNER_TEMP/author-product"
+          test "$(git -C "$P" rev-parse HEAD)" = "$CMSPARK_ACCEPT_HEAD"
+          git -C "$P" rev-parse HEAD
+          git -C "$P" rev-parse 'HEAD^{tree}'
+          # Tracked-file state before anything is built. "content" ignores a CR
+          # at end of line, so a line-ending-only entry does not count as a change.
+          S="$RUNNER_TEMP/checkout-state"
+          mkdir -p "$S"
+          git -C "$P" status --porcelain --untracked-files=no > "$S/tracked-before.txt"
+          git -C "$P" diff --ignore-cr-at-eol --numstat > "$S/content-before.txt"
+          echo "autocrlf=$(git -C "$P" config --get core.autocrlf || echo unset)"
+          echo "tracked-status-before=$(wc -l < "$S/tracked-before.txt") content-diff-before=$(wc -l < "$S/content-before.txt")"
+          echo "CMSPARK_PRODUCT_ROOT=$(cygpath -w "$P")" >> "$GITHUB_ENV"
+          echo "CMSPARK_CHECKOUT_STATE=$(cygpath -w "$S")" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v4
         with:
@@ -81,6 +91,13 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          # The same reading after the builds: the product that was built must
+          # still be the author's committed content.
+          S="$RUNNER_TEMP/checkout-state"
+          git -C "$RUNNER_TEMP/author-product" status --porcelain --untracked-files=no > "$S/tracked-after.txt"
+          git -C "$RUNNER_TEMP/author-product" diff --ignore-cr-at-eol --numstat > "$S/content-after.txt"
+          echo "tracked-status-after=$(wc -l < "$S/tracked-after.txt") content-diff-after=$(wc -l < "$S/content-after.txt")"
+          cut -f3 "$S/content-after.txt" | head -20 || true
           mkdir -p "$GITHUB_WORKSPACE/acceptance-out"
           export CMSPARK_INDEPENDENT_OUT="$(cygpath -w "$GITHUB_WORKSPACE/acceptance-out")"
           node "$GITHUB_WORKSPACE/scripts/acceptance/independent-364/driver.mjs"
