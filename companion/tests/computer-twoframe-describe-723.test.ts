@@ -78,10 +78,11 @@ async function startFixture(t: TestContext, exe: string, dir: string, mode: "occ
   const tag = `${mode}-${Math.random().toString(36).slice(2)}`
   const ready = path.join(dir, `ready-${tag}.json`)
   const cmd = path.join(dir, `cmd-${tag}.txt`)
+  const ack = path.join(dir, `cmd-${tag}.ack`)
   const verifyRequest = path.join(dir, `verify-${tag}.req`)
   const verified = path.join(dir, `verified-${tag}.json`)
   // No stdio pipes: an unkilled fixture must never keep the test runner alive.
-  const child = cp.spawn(exe, ["-Mode", mode, "-Ready", ready, "-Cmd", cmd, "-VerifyRequest", verifyRequest, "-Verified", verified], { windowsHide: true, stdio: "ignore" })
+  const child = cp.spawn(exe, ["-Mode", mode, "-Ready", ready, "-Cmd", cmd, "-Ack", ack, "-VerifyRequest", verifyRequest, "-Verified", verified], { windowsHide: true, stdio: "ignore" })
   child.unref()
   const kill = () => { try { child.kill() } catch { /* already gone */ } }
   spawned.push(kill)
@@ -99,7 +100,17 @@ async function startFixture(t: TestContext, exe: string, dir: string, mode: "occ
   assert.equal(receipt.minimized, false)
   return {
     receipt,
-    command: (value: string) => fs.writeFileSync(cmd, value),
+    // The fixture polls its command file; the post-action capture must not race
+    // it, so every command waits for the fixture's own acknowledgement.
+    command: async (value: string) => {
+      fs.rmSync(ack, { force: true })
+      fs.writeFileSync(cmd, value)
+      const deadline = Date.now() + 15_000
+      while (!fs.existsSync(ack)) {
+        if (Date.now() > deadline) assert.fail("TWOFRAME_723_COMMAND_ACK_TIMEOUT")
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+    },
     stop: () => { try { fs.writeFileSync(cmd, "quit"); child.kill() } catch { /* best-effort */ } },
   }
 }
@@ -125,11 +136,11 @@ function configFor(exePath: string): CompanionConfig {
 class CommandInjector implements InputInjector {
   constructor(
     private readonly page: number,
-    private readonly command: (cmd: string) => void,
+    private readonly command: (cmd: string) => Promise<void>,
     private readonly actionCommand: string,
     private readonly onAction: () => void,
   ) {}
-  async click(): Promise<void> { this.onAction(); this.command(this.actionCommand) }
+  async click(): Promise<void> { this.onAction(); await this.command(this.actionCommand) }
   async typeText(): Promise<void> {}
   async keyChord(): Promise<void> {}
   async scroll(): Promise<void> {}
@@ -166,7 +177,7 @@ async function runTask(t: TestContext, input: {
   page: number
   actions: ComputerAction[]
   forcedFallback: boolean
-  command: (cmd: string) => void
+  command: (cmd: string) => Promise<void>
   actionCommand: string
   onAction?: () => void
   locator?: Locator

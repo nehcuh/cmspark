@@ -10,7 +10,7 @@
 #include <wchar.h>
 
 static HWND g_page = NULL, g_cockpit = NULL, g_dialog = NULL;
-static wchar_t g_ready[1024], g_cmd[1024], g_verify_req[1024], g_verified[1024];
+static wchar_t g_ready[1024], g_cmd[1024], g_cmd_ack[1024], g_verify_req[1024], g_verified[1024];
 static int g_verified_once = 0;
 static const wchar_t *k_page = L"PAGE723";
 static const wchar_t *k_cockpit = L"COCKPIT723";
@@ -99,6 +99,11 @@ static void poll_commands(void) {
   } else if (wcsstr(buf, L"quit")) {
     PostQuitMessage(0);
   }
+  // The command has been applied; the driver waits for this before capturing.
+  if (g_cmd_ack[0]) {
+    HANDLE a = CreateFileW(g_cmd_ack, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (a != INVALID_HANDLE_VALUE) CloseHandle(a);
+  }
 }
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -129,10 +134,11 @@ int wmain(int argc, wchar_t **argv) {
     if (!wcscmp(argv[i], L"-Mode") && i + 1 < argc) clear = !wcscmp(argv[i + 1], L"clear");
     else if (!wcscmp(argv[i], L"-Ready") && i + 1 < argc) wcsncpy(g_ready, argv[++i], 1023);
     else if (!wcscmp(argv[i], L"-Cmd") && i + 1 < argc) wcsncpy(g_cmd, argv[++i], 1023);
+    else if (!wcscmp(argv[i], L"-Ack") && i + 1 < argc) wcsncpy(g_cmd_ack, argv[++i], 1023);
     else if (!wcscmp(argv[i], L"-VerifyRequest") && i + 1 < argc) wcsncpy(g_verify_req, argv[++i], 1023);
     else if (!wcscmp(argv[i], L"-Verified") && i + 1 < argc) wcsncpy(g_verified, argv[++i], 1023);
   }
-  if (!g_ready[0] || !g_cmd[0] || !g_verify_req[0] || !g_verified[0]) return 2;
+  if (!g_ready[0] || !g_cmd[0] || !g_cmd_ack[0] || !g_verify_req[0] || !g_verified[0]) return 2;
   WNDCLASSEXW wc;
   ZeroMemory(&wc, sizeof wc);
   wc.cbSize = sizeof wc;
