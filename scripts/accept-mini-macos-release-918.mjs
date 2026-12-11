@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, execFile as execFileCallback } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
@@ -38,6 +39,8 @@ const bundledNode = path.join(app, 'Contents', 'Resources', 'node')
 const bundledAgent = path.join(app, 'Contents', 'Resources', 'cmspark-agent.js')
 const secretFile = path.join(data, 'ws_secret')
 const hiddenFile = path.join(data, 'mini-hidden')
+const syntheticQuery = 'MINI918-ZEBRA-7429'
+const syntheticTitle = 'Synthetic 918 Knowledge Marker'
 const childEnv = {
   PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin',
   HOME: home,
@@ -57,16 +60,12 @@ const receipt = {
   artifactSha256: 'df0184b0b1b192ec972aec2495a79af9fc7fd948e141a91373ed0a37c64a430f',
   boundary: 'PUBLIC_DMG_ISOLATED_COPY_REAL_PACKAGED_TRAY_COMPANION_EXTENSION_OWNED_GUI_AND_DATA',
   platform: { os: process.platform, arch: process.arch, release: os.release(), runner: process.env.RUNNER_ENVIRONMENT },
-  entries: {}, placement: {}, quit: {}, limitations: [], passed: false,
-  reused: {
-    run: 48637399533,
-    job: 149477397389,
-    artifact: 16451501495,
-    entries: ['chat open/close', 'meeting open/close', 'fan Escape', 'drag', 'hide/show placement restoration'],
-  },
+  entries: {}, stages: {}, limitations: [], passed: false,
 }
 const guiRows = []
 const children = new Set()
+const claimRequests = new Map()
+let claimResult
 let browser, browserCdp, workerCdp, driver, appRun, secret
 let finished = false
 
@@ -100,10 +99,28 @@ async function stopOwned(child, signal = 'SIGTERM') {
   if (!child?.didSpawn || child.exitCode !== null || child.signalCode !== null) return
   try { process.kill(child.pid, signal) } catch (error) { if (error.code !== 'ESRCH') throw error }
   await Promise.race([child.closed, sleep(5000)])
+  if (child.exitCode === null && child.signalCode === null) {
+    try { process.kill(child.pid, 'SIGKILL') } catch (error) { if (error.code !== 'ESRCH') throw error }
+    await Promise.race([child.closed, sleep(2000)])
+  }
 }
 async function health() {
   try { return (await fetch('http://127.0.0.1:23401/healthz', { signal: AbortSignal.timeout(700) })).ok }
   catch { return false }
+}
+async function recordCompanionListener() {
+  const { stdout } = await execFile('/usr/sbin/lsof', ['-nP', '-iTCP@127.0.0.1:23401', '-sTCP:LISTEN', '-Fpcn'])
+  const fields = stdout.split('\n').filter(Boolean)
+  const pidRow = fields.find(row => row.startsWith('p'))
+  const commandRow = fields.find(row => row.startsWith('c'))
+  const endpointRow = fields.find(row => row.startsWith('n'))
+  assert.ok(pidRow && commandRow && endpointRow, 'Companion listener identity unavailable')
+  const pid = Number(pidRow.slice(1))
+  const { stdout: executable } = await execFile('/bin/ps', ['-p', String(pid), '-o', 'comm='])
+  const listener = { pid, command: commandRow.slice(1), endpoint: endpointRow.slice(1), executable: executable.trim() }
+  assert.ok(listener.executable === bundledNode || listener.executable === appExecutable, 'listener is not the isolated packaged process')
+  receipt.stages.companionListener = { status: 'passed', ...listener }
+  log('companion-listener-verified', listener)
 }
 async function startApp(suffix) {
   assert.equal(await health(), false, 'an unrelated Companion already owns the port')
@@ -133,7 +150,7 @@ async function stopAppNormally() {
   await poll('packaged tray survived product quit', async () => {
     try { process.kill(closing.trayPid, 0); return false } catch (error) { return error.code === 'ESRCH' }
   }, 10000)
-  closing.output.end()
+  closing.logStream.end()
   log('packaged-app-quit', { trayPid: appRun.trayPid, companionStopped: true })
   appRun = undefined
 }
@@ -212,16 +229,53 @@ async function targetWhere(description, predicate, timeout = 15000) {
 }
 async function connectTarget(target) { return new CDP(target.webSocketDebuggerUrl).connect() }
 async function observeExtensionWebSocket(cdp) {
-  const frameType = payload => {
-    try { return JSON.parse(payload).type || 'untyped' } catch { return 'non-json' }
-  }
+  const frame = payload => { try { return JSON.parse(payload) } catch { return undefined } }
   cdp.on('Network.webSocketCreated', event => log('extension-ws-created', { url: event.url }))
   cdp.on('Network.webSocketHandshakeResponseReceived', event => log('extension-ws-handshake', { status: event.response?.status }))
-  cdp.on('Network.webSocketFrameReceived', event => log('extension-ws-received', { type: frameType(event.response?.payloadData) }))
-  cdp.on('Network.webSocketFrameSent', event => log('extension-ws-sent', { type: frameType(event.response?.payloadData) }))
+  cdp.on('Network.webSocketFrameReceived', event => {
+    const msg = frame(event.response?.payloadData)
+    if (msg?.type === 'mini.result' && claimRequests.has(msg.id)) {
+      const request = claimRequests.get(msg.id)
+      const png = msg.ok && typeof msg.image_base64 === 'string' ? Buffer.from(msg.image_base64, 'base64') : undefined
+      claimResult = {
+        id: msg.id, action: request.action, ok: msg.ok === true, error: msg.error,
+        ...(png ? { bytes: png.length, sha256: crypto.createHash('sha256').update(png).digest('hex'), width: png.readUInt32BE(16), height: png.readUInt32BE(20) } : {}),
+      }
+      log('extension-capture-claim-result', claimResult)
+    } else log('extension-ws-received', { type: msg?.type || 'non-json' })
+  })
+  cdp.on('Network.webSocketFrameSent', event => {
+    const msg = frame(event.response?.payloadData)
+    if (msg?.type === 'mini.request' && msg.op === 'claim') {
+      claimRequests.set(msg.id, { action: msg.action })
+      log('extension-capture-claim-sent', { id: msg.id, action: msg.action })
+    } else log('extension-ws-sent', { type: msg?.type || 'non-json', ...(msg?.type === 'mini.request' ? { op: msg.op } : {}) })
+  })
   cdp.on('Network.webSocketFrameError', event => log('extension-ws-error', { error: event.errorMessage }))
   cdp.on('Network.webSocketClosed', () => log('extension-ws-closed'))
   await cdp.call('Network.enable')
+}
+async function diagnoseNetLog() {
+  try {
+    const raw = JSON.parse(await fsp.readFile(path.join(root, 'chrome-netlog.json'), 'utf8'))
+    const names = raw.constants?.logEventTypes || {}
+    const byId = Object.fromEntries(Object.entries(names).map(([name, id]) => [id, name]))
+    const allowed = new Set(['net_error', 'error', 'error_code', 'address', 'port', 'host', 'url', 'status', 'status_line', 'result', 'load_state', 'description'])
+    const events = []
+    for (const event of raw.events || []) {
+      const type = byId[event.type] || String(event.type)
+      if (!/SOCKET|WEBSOCKET|HTTP_TRANSACTION|URL_REQUEST|HOST_RESOLVER/.test(type)) continue
+      const params = Object.fromEntries(Object.entries(event.params || {}).filter(([key]) => allowed.has(key)))
+      events.push({ type, source: event.source, params })
+    }
+    const summary = events.slice(-160)
+    const netErrors = [...new Set(summary.map(row => row.params.net_error).filter(value => value !== undefined))]
+    receipt.entries.netlog = { sanitizedEvents: summary.length, netErrors }
+    await fsp.writeFile(path.join(evidence, 'netlog-summary.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 })
+    log('browser-netlog-summary', receipt.entries.netlog)
+  } catch (error) {
+    receipt.entries.netlog = { status: 'unavailable', reason: error.message }
+  }
 }
 async function diagnoseExtensionLoad() {
   let page
@@ -264,10 +318,11 @@ async function startChrome() {
   const chrome = spawnOwned(executable, [
     `--user-data-dir=${path.join(root, 'profile')}`,
     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
-    '--enable-unsafe-extension-debugging', '--no-proxy-server',
-    '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--enable-unsafe-extension-debugging',
+    '--no-first-run', '--no-default-browser-check',
     '--disable-component-update', '--no-service-autorun', '--password-store=basic',
-    '--enable-logging=stderr', '--log-level=0', '--vmodule=*/extensions/*=2', 'about:blank',
+    '--enable-logging=stderr', '--log-level=0', '--vmodule=*/extensions/*=2',
+    `--log-net-log=${path.join(root, 'chrome-netlog.json')}`, '--net-log-capture-mode=Default', 'about:blank',
   ], { env: childEnv, stdio: ['ignore', 'ignore', 'pipe'] })
   chrome.stderr.pipe(chromeLog, { end: false })
   chrome.logStream = chromeLog
@@ -339,22 +394,27 @@ async function startChrome() {
       fetch('http://127.0.0.1:23401/healthz',{mode:'no-cors'}).then(r=>({resolved:true,type:r.type,status:r.status})).catch(e=>({error:e.message})),
       new Promise(resolve=>setTimeout(()=>resolve({timeout:true}),3000))
     ])`)
-    const forcedReply = await pairingPage.evaluate("chrome.runtime.sendMessage({type:'ws.forceReconnect'})")
-    const forcedConnected = await poll('forced reconnect did not authenticate', async () => {
-      const current = await pairingPage.evaluate("chrome.runtime.sendMessage({type:'getStatus'})")
-      return current?.connectionState === 'connected'
-    }, 5000).then(() => true).catch(() => false)
-    const forcedState = await pairingPage.evaluate("chrome.runtime.sendMessage({type:'getStatus'})")
-    log('packaged-extension-force-reconnect', { loopbackHttp, forcedReply, forcedConnected, forcedState })
-    if (!forcedConnected) throw error
-    receipt.entries.extensionPairing = { initial: 'connecting for 15 seconds', forcedReconnect: 'connected', loopbackHttp }
-    receipt.limitations.push('Initial extension pairing stayed connecting; an explicit product forceReconnect was required in this hosted environment.')
+    const loopbackWebSocket = await pairingPage.evaluate(`new Promise(resolve=>{
+      let settled=false
+      const finish=value=>{if(settled)return;settled=true;clearTimeout(timer);resolve(value)}
+      const timer=setTimeout(()=>{try{socket.close()}catch{};finish({timeout:true})},4000)
+      const socket=new WebSocket('ws://127.0.0.1:23401/')
+      socket.onopen=()=>{finish({opened:true});try{socket.close()}catch{}}
+      socket.onerror=()=>finish({error:true})
+      socket.onclose=event=>finish({opened:false,closed:true,code:event.code})
+    })`)
+    receipt.entries.browserConnection = { status: 'failed', connection: state.status, pairing: state.pairing, badge: state.badge, loopbackHttp, loopbackWebSocket }
+    log('browser-loopback-diagnostics', { loopbackHttp, loopbackWebSocket })
+    await diagnoseNetLog()
+    throw error
   }
   const authenticated = {
     state: await pairingPage.evaluate("chrome.runtime.sendMessage({type:'getStatus'})"),
     badge: await workerCdp.evaluate('chrome.action.getBadgeText({})'),
   }
   log('packaged-extension-authenticated', { ...authenticated, manifestVersion: manifest.version, name: manifest.name })
+  receipt.entries.browserConnection = { status: 'connected', ...authenticated }
+  receipt.stages.browserPairing = { status: 'passed', state: authenticated.state.connectionState }
   await closePage(pairingPage, pairingTarget)
 }
 class Driver {
@@ -453,73 +513,69 @@ async function finishReceipt(error) {
 
 try {
   await fsp.mkdir(evidence, { recursive: true, mode: 0o700 })
-  for (const directory of [data, home, tmp, path.join(home, '.cmspark-agent', 'logs')]) await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+  const knowledgeDir = path.join(data, 'knowledge', 'global')
+  for (const directory of [data, home, tmp, knowledgeDir, path.join(home, '.cmspark-agent', 'logs')]) await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
   await fsp.writeFile(hiddenFile, '', { mode: 0o600 })
   await fsp.writeFile(path.join(data, '.paired'), '', { mode: 0o600 })
+  await fsp.writeFile(path.join(knowledgeDir, 'mini918-synthetic.md'), `---\nid: mini918-synthetic\ntitle: ${syntheticTitle}\ndescription: ${syntheticQuery}\ntags: [synthetic, mini918]\n---\nOWNED MINI 918 synthetic search token ${syntheticQuery}. No real data.\n`, { mode: 0o600 })
   const version = await fsp.readFile(path.join(app, 'Contents', 'Info.plist'), 'utf8')
   assert.match(version, /<key>CFBundleShortVersionString<\/key>\s*<string>1\.17\.1<\/string>/)
   assert.ok(fs.existsSync(trayExecutable) && fs.existsSync(bundledNode) && fs.existsSync(bundledAgent))
   log('release-artifact-accepted', { version: '1.17.1', copiedFromReadOnlyDmg: true })
 
   await startApp('1')
-  await startDriver()
+  await recordCompanionListener()
+  const nativeReady = await startDriver()
+  assert.equal(nativeReady.screenCapture, true, 'screen capture is not already authorized; no request will be made')
   await driver.command('enable')
   assert.equal(fs.existsSync(hiddenFile), false, 'tray enable did not clear the hidden preference')
   receipt.entries.trayEnable = 'real status-menu action showed the packaged native orb'
 
-  // Preserve and reuse the successful native action/placement receipt above.
-  // This gap-only run must not turn an already-proven synthetic drag into a retry gate.
-  const beforeRestart = await driver.command('restore')
-  receipt.placement.beforeRestart = beforeRestart.frame
+  // Authentication is the gate for both remaining consumers; a failed gate records
+  // normal NetLog diagnostics and stops before another native selection.
+  await startChrome()
 
-  const browserReady = false
-  const browserError = new Error('reused environment-limited browser result from run 48641236636')
-  receipt.entries.browserConnection = { status: 'environment-limited', reusedFromRun: 48641236636, reason: 'packaged extension did not authenticate' }
-  receipt.entries.search = { status: 'environment-limited', reusedFromRun: 48641236636, reason: 'The isolated browser could not reach Companion over loopback; no real search UI was claimed.' }
-  receipt.limitations.push('Reused run 48641236636: hosted Chrome loopback HTTP and WebSocket both timed out; real browser search/review was not claimed and no permission or network security check was bypassed.')
-  if (browserReady) {
-    await driver.command('search')
-    const searchTarget = await targetWhere('real extension search popup missing', row => row.type === 'page' && row.url.includes('/tabs/mini.html?view=search'), 20000)
-    const searchPage = await connectTarget(searchTarget)
-    await poll('search UI did not render', () => searchPage.evaluate("document.querySelector('h1')?.textContent === '资料搜索' && !!document.querySelector('#mini-query')"))
-    const query = `OWNED918-${Date.now()}`
-    await searchPage.evaluate(`(()=>{const input=document.querySelector('#mini-query');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(query)});input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('form').requestSubmit();return true})()`)
-    await poll('real search did not return its controlled empty result', () => searchPage.evaluate(`document.body.innerText.includes(${JSON.stringify(query)}) && document.body.innerText.includes('没有找到')`), 15000)
-    receipt.entries.search = { popup: searchTarget.url, query, result: 'real extension UI returned controlled no-match result' }
-    await closePage(searchPage, searchTarget)
-  }
+  await driver.command('search')
+  const searchTarget = await targetWhere('real extension search popup missing', row => row.type === 'page' && row.url.includes('/tabs/mini.html?view=search'), 20000)
+  const searchPage = await connectTarget(searchTarget)
+  await poll('search UI did not render', () => searchPage.evaluate("document.querySelector('h1')?.textContent === '资料搜索' && !!document.querySelector('#mini-query')"))
+  await searchPage.evaluate(`(()=>{const input=document.querySelector('#mini-query');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(syntheticQuery)});input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('form').requestSubmit();return true})()`)
+  const hits = await poll('preseeded synthetic knowledge hit did not appear', () => searchPage.evaluate(`(()=>{const rows=[...document.querySelectorAll('.mini-hit')];if(!rows.length)return null;return{count:rows.length,marker:rows.some(row=>row.querySelector('strong')?.textContent===${JSON.stringify(syntheticTitle)})}})()`), 20000)
+  assert.equal(hits.marker, true, 'search results do not contain the preseeded synthetic entry')
+  await searchPage.evaluate(`(()=>{const row=[...document.querySelectorAll('.mini-hit')].find(row=>row.querySelector('strong')?.textContent===${JSON.stringify(syntheticTitle)});row.click();return true})()`)
+  await poll('synthetic knowledge result did not open its actual document', () => searchPage.evaluate(`(()=>{const article=document.querySelector('article');return article?.querySelector('h2')?.textContent===${JSON.stringify(syntheticTitle)}&&article.textContent.includes(${JSON.stringify(syntheticQuery)})?true:null})()`), 15000)
+  receipt.entries.search = { popup: 'tabs/mini.html?view=search', queryMarker: syntheticQuery, hitCount: hits.count, titleMatched: true, actualDocumentReadBack: true }
+  receipt.stages.miniSearch = { status: 'passed', hitCount: hits.count, readBack: true }
+  await closePage(searchPage, searchTarget)
 
-  receipt.entries.screenshotCancel = { status: 'passed', reusedFromRun: 48641236636, result: 'native system selection was cancelled and the orb returned; no browser review was claimed' }
-  receipt.entries.screenshotTodo = { status: 'environment-limited', reusedFromRun: 48641236636, reason: 'Real browser review was unavailable; only the separate native cancellation action was executed.' }
+  claimRequests.clear()
+  claimResult = undefined
+  await driver.command('todo')
+  const reviewTarget = await targetWhere('real screenshot todo review missing', row => row.type === 'page' && row.url.includes('/tabs/workspace.html') && row.url.includes('#todos/capture/mini/'), 25000)
+  const reviewPage = await connectTarget(reviewTarget)
+  const preview = await poll('screenshot review preview did not load', () => reviewPage.evaluate(`(async()=>{const img=document.querySelector('img[alt="待识别的截图"]');if(!img||!img.complete||img.naturalWidth<100||img.naturalHeight<50||!img.src.startsWith('data:image/png;base64,'))return null;const button=[...document.querySelectorAll('button')].find(b=>b.textContent==='识别待办');if(!button||button.getBoundingClientRect().width===0)return null;const encoded=img.src.slice(img.src.indexOf(',')+1);const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));const digest=await crypto.subtle.digest('SHA-256',bytes);const sha256=[...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('');return{width:img.naturalWidth,height:img.naturalHeight,bytes:bytes.length,sha256,hasReviewButton:true}})()`), 30000)
+  await poll('extension did not claim the staged Companion capture', () => claimResult, 10000)
+  assert.equal(claimResult.ok, true, claimResult.error || 'Companion capture claim failed')
+  assert.equal(claimResult.action, 'todo')
+  assert.equal(claimResult.sha256, preview.sha256, 'claimed bytes differ from the actual product preview')
+  receipt.entries.screenshotTodo = { review: 'tabs/workspace.html?view=todos&capture=todo', preview, claim: { ok: true, sha256: claimResult.sha256, bytes: claimResult.bytes }, modelSubmitted: false }
+  receipt.stages.captureClaim = { status: 'passed', bytes: claimResult.bytes, sha256: claimResult.sha256 }
+  receipt.stages.browserPreview = { status: 'passed', width: preview.width, height: preview.height, reviewButton: true }
+  await closePage(reviewPage, reviewTarget)
 
-  await driver.command('quit')
-  await stopDriver()
-  await stopAppNormally()
-  receipt.quit.first = 'real status-menu 退出（停止服务） stopped packaged tray and Companion'
-
-  await startApp('2')
-  await startDriver()
-  const restored = await driver.command('restore')
-  const prior = receipt.placement.beforeRestart
-  assert.ok(Math.abs(restored.frame.x - prior.x) < 2 && Math.abs(restored.frame.y - prior.y) < 2, 'restart changed the saved orb position')
-  receipt.placement.restartRestored = restored.frame
-  await driver.command('quit')
-  await stopDriver()
-  await stopAppNormally()
-  receipt.quit.second = 'second product quit also stopped packaged tray and Companion'
-  receipt.passed = browserReady
-  if (!browserReady) throw new Error(`native acceptance completed; real browser consumer unavailable: ${browserError.message}`)
+  receipt.passed = true
   await finishReceipt()
   finished = true
   console.log('MINI918_RESULT ' + JSON.stringify(receipt))
 } catch (error) {
+  console.error(error)
   await finishReceipt(error)
-  throw error
 } finally {
-  workerCdp?.close(); browserCdp?.close()
+  workerCdp?.close()
   await stopDriver()
   if (browser?.didSpawn) {
     try { await browserCdp?.call('Browser.close', {}, 2000) } catch {}
+    browserCdp?.close()
     await stopOwned(browser)
     browser.logStream?.end()
   }
@@ -529,8 +585,11 @@ try {
       await stop.spawned; await Promise.race([stop.closed, sleep(5000)])
     } catch {}
     await stopOwned(appRun.child)
-    appRun.logStream?.end()
+    try { process.kill(appRun.trayPid, 'SIGTERM') } catch {}
+    appRun.output.end()
   }
   for (const child of children) await stopOwned(child).catch(() => {})
   if (!finished && !fs.existsSync(path.join(evidence, 'receipt.json'))) await finishReceipt(new Error('unfinished acceptance'))
+  // Cleanup must not leave a successful evidence run pinned by an owned child handle.
+  process.exit(finished ? 0 : 1)
 }

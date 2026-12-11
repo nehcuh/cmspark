@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  release-918-region:
+  release-918-remaining-flows:
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-      - name: Verify public release DMG and capture one owned region
+      - name: Verify public release DMG and run remaining isolated Mini flows
         env:
           MINI918_DMG_SHA256: df0184b0b1b192ec972aec2495a79af9fc7fd948e141a91373ed0a37c64a430f
         run: |
@@ -41,7 +41,7 @@ jobs:
           trap - EXIT
           swiftc -parse-as-library scripts/fixtures/mini-macos-release-918-driver.swift \
             -o "$root/mini918-driver" -framework AppKit -framework ApplicationServices
-          node scripts/accept-mini-macos-region-918.mjs \
+          node scripts/accept-mini-macos-release-918.mjs \
             --root "$root" --app "$root/install/CMspark.app" --driver "$root/mini918-driver"
       - name: Preserve structured acceptance receipts
         if: always()
