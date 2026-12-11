@@ -39,6 +39,7 @@ import {
   cockpitStatus,
   focusCockpit,
   openOrFocusCockpit,
+  setCockpitRectSink,
 } from "./cockpit-window"
 import {
   openOrFocusThreadGraph,
@@ -90,6 +91,9 @@ import { MINI_PRIVATE_PORT } from "../utils/mini-request"
 const miniRelay = createMiniRelay()
 const desktopBrowserPeer = createDesktopBrowserPeerHandler()
 let wsClient: WSClient
+// #723: register our own cockpit rect as self-UI. Send-only; a waiting cockpit
+// is never hidden, minimized or auto-approved by this registration.
+setCockpitRectSink(frame => { try { wsClient?.send(frame) } catch { /* best-effort */ } })
 const recordingReader = createRecordingReader(frame => wsClient?.getState() === "connected" && wsClient.send(frame))
 registerMeetingPlayback(recordingReader.open)
 const meetingVisualRelay = createMeetingVisualRelay()

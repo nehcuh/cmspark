@@ -63,7 +63,8 @@ import {
   normalizeExePath,
 } from "./policy"
 import { isCompanionUiOwner } from "./self-ui"
-import { assertClickClearsCompanionUi } from "./companion-ui-rects"
+import { assertClickClearsCompanionUi, getCompanionUiRects } from "./companion-ui-rects"
+import { maskCompanionUiFrames } from "./companion-ui-mask"
 import { getComputerSessionTrust, reL2ShouldPrompt } from "./session-trust"
 import { clientToImage, maybeAutoscaleImageToClient, rectDriftPx } from "./coords"
 import {
@@ -83,6 +84,7 @@ import {
   UNCROSS_VERIFIED_SUB_BUDGET,
   type CaptureMeta,
   type ComputerAction,
+  type DiffMetrics,
   type ComputerTaskParams,
   type InputInjector,
   type LocateAttempt,
@@ -1626,7 +1628,36 @@ export async function runComputerTask(
           error: (err as Error).message,
         })
       }
-      const { diffRatio, maxZoneRatio, maxBlobRatio } = await deps.capturer.diff(afterShot.path, shot.path)
+      // #723: common self-UI masking. Our own UI (the confirmation cockpit)
+      // repaints and moves while a human decides; masking every registered
+      // self-UI rect in BOTH frames keeps that out of the pixel channels without
+      // touching thresholds, channels or the sealed frames. Any failure falls
+      // back to the unmasked diff, so detection is never weaker than before.
+      const selfUiRects = getCompanionUiRects()
+      const maskedPair = selfUiRects.length > 0
+        ? await maskCompanionUiFrames({
+            before: { path: shot.path, rect: shot.rect },
+            after: { path: afterShot.path, rect: afterShot.rect },
+            rects: selfUiRects,
+            read: (p) => fs.promises.readFile(p),
+            write: async (tag, bytes) => {
+              const target = `${afterShot.path}.selfui-${tag}-${randomUUID()}.png`
+              await fs.promises.writeFile(target, bytes)
+              return target
+            },
+          })
+        : null
+      let diffMetrics: DiffMetrics
+      try {
+        diffMetrics = await deps.capturer.diff(maskedPair?.after ?? afterShot.path, maskedPair?.before ?? shot.path)
+      } finally {
+        if (maskedPair) {
+          for (const p of [maskedPair.before, maskedPair.after]) {
+            if (p !== shot.path && p !== afterShot.path) await removeRaw(p).catch(() => {})
+          }
+        }
+      }
+      const { diffRatio, maxZoneRatio, maxBlobRatio } = diffMetrics
       const afterWinHwnds = await deps.windows.enumerateByExe(exeId).catch(() => [])
       const newTopLevel = afterWinHwnds.some((w) => !beforeWinHwnds.has(w.hwnd))
       // WP3 (<5% small-popup channel): drain the WindowOpened subscription —

@@ -15,6 +15,39 @@ let hydrateInFlight: Promise<void> | null = null
 let removing: { owner: Owner; promise: Promise<void> } | null = null
 let persistence: Promise<void> = Promise.resolve()
 
+/** #723: our own confirmation cockpit registers its screen rect as self-UI.
+ * Registration never changes visibility: a waiting cockpit stays visible. */
+export type CockpitRectFrame =
+  | { type: "companion.ui.rect"; surface: "cockpit"; x: number; y: number; width: number; height: number }
+  | { type: "companion.ui.rect"; surface: "cockpit"; hidden: true }
+type CockpitRectSink = (frame: CockpitRectFrame) => void
+let rectSink: CockpitRectSink | null = null
+let boundsHooked = false
+export function setCockpitRectSink(sink: CockpitRectSink | null): void { rectSink = sink }
+function publishHidden(): void {
+  try { rectSink?.({ type: "companion.ui.rect", surface: "cockpit", hidden: true }) } catch { /* best-effort */ }
+}
+async function publishOwnedRect(): Promise<void> {
+  const held = owner
+  if (!rectSink || held.id === null || removing) return
+  try {
+    const found = await getOwned(held.id)
+    if (!rectSink || owner !== held || removing || !found) return
+    const { left, top, width, height } = found
+    if (typeof left !== "number" || typeof top !== "number" || typeof width !== "number" || typeof height !== "number") return
+    if (![left, top, width, height].every(n => Number.isFinite(n)) || !(width > 0 && height > 0)) return
+    rectSink({ type: "companion.ui.rect", surface: "cockpit", x: left, y: top, width, height })
+  } catch { /* best-effort */ }
+}
+function ensureBoundsHooked(): void {
+  if (boundsHooked) return
+  // Feature-detected: older Chrome builds simply never report a move.
+  const bounds = (chrome.windows as unknown as { onBoundsChanged?: { addListener(cb: (w: chrome.windows.Window) => void): void } }).onBoundsChanged
+  if (!bounds?.addListener) return
+  boundsHooked = true
+  bounds.addListener(w => { if (owner.id !== null && w?.id === owner.id) void publishOwnedRect() })
+}
+
 export function getCockpitWindowId(): number | null { return owner.id }
 export function cockpitUrl(): string { return chrome.runtime.getURL(COCKPIT_PATH) }
 export function isCockpitTabUrl(tabUrl: string | undefined, expectedBase: string): boolean {
@@ -37,8 +70,13 @@ function persistWindowId(id: number | null): void {
     else await chrome.storage.session.set({ [COCKPIT_SESSION_KEY]: id })
   }).catch(() => {})
 }
-function adopt(id: number | null): Owner { owner = { id }; persistWindowId(id); return owner }
+function adopt(id: number | null): Owner {
+  owner = { id }; persistWindowId(id)
+  if (id === null) publishHidden(); else void publishOwnedRect()
+  return owner
+}
 function ensureOnRemoved(): void {
+  ensureBoundsHooked()
   if (onRemovedHooked) return
   onRemovedHooked = true
   chrome.windows.onRemoved.addListener(id => {
@@ -212,4 +250,5 @@ export async function claimCockpitNativeDocument(sender: chrome.runtime.MessageS
 }
 export function _resetCockpitWindowStateForTests(): void {
   owner = { id: null }; operation = {}; idleIntent = {}; openInFlight = null; hydrateInFlight = null; removing = null; persistence = Promise.resolve(); onRemovedHooked = false
+  rectSink = null; boundsHooked = false
 }
