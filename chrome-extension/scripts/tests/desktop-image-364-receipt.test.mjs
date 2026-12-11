@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import { biometricReading, classifyToolFollowup, companionFacts, crashCodes, currentTurnToolText, estopInitCode, estopLateCode, estopRealScriptCode, estopSameTempCode, estopStartupFixtureCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
+import { biometricReading, classifyToolFollowup, companionFacts, crashCodes, currentTurnToolText, estopInitCode, estopLateCode, estopRealScriptCode, estopSameTempCode, estopStartupFixtureCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, ownerStopped, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
 
 const complete = {
   stage: "COMPLETE",
@@ -107,6 +107,16 @@ test("the companion's biometric lines are read as counts and a method, never as 
   assert.equal(JSON.stringify(biometricReading(log)).includes("ABCDEF"), false)
   assert.deepEqual(biometricReading("", {}), { verified: 0, denied: 0, method: null, reason: null })
   assert.deepEqual(biometricReading(undefined), { verified: 0, denied: 0, method: null, reason: null })
+})
+
+test("only the owner's own settle is the designed stop; a broken channel fails the stage", () => {
+  assert.equal(ownerStopped({ outcome: "DENIED", reason: "TIMEOUT" }), true)
+  assert.equal(ownerStopped({ outcome: "DENIED", reason: "REFUSED" }), true)
+  assert.equal(ownerStopped({ outcome: "DENIED", reason: "DISCONNECT" }), false)
+  assert.equal(ownerStopped({ outcome: "DENIED", reason: null }), false)
+  assert.equal(ownerStopped({ outcome: "UNRESOLVED" }), false)
+  assert.equal(ownerStopped({ outcome: "APPROVED" }), false)
+  assert.equal(ownerStopped({}), false)
 })
 
 test("the acceptance waits at the device owner's controls and never answers them", () => {

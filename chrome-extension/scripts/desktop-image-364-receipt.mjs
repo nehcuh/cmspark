@@ -489,6 +489,15 @@ export function biometricReading(logText, { action = "", sinceMs = 0 } = {}) {
   return reading
 }
 
+/**
+ * A settle the device owner controls: the code expired unanswered, or the owner
+ * refused. Anything else — a dropped channel, a control that never settled, a
+ * gate error — is not an owner answer and fails the stage instead of stopping.
+ */
+export function ownerStopped({ outcome = "", reason = "" } = {}) {
+  return outcome === "DENIED" && (reason === "TIMEOUT" || reason === "REFUSED")
+}
+
 const COMPILERS = ["UNAVAILABLE", "REFERENCE", "BINARY", "REUSE", "COMPILE", "TIMEOUT"]
 const PHASES = ["SETUP", "SHOW_DIALOG", "CONTENT_RENDERED", "CONTROL", "UNKNOWN"]
 const EXTENSION_PAGES = ["OPEN", "FAILED"]

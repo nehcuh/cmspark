@@ -14,7 +14,7 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import { biometricReading, classifyToolFollowup, currentTurnToolText, estopLateCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
+import { biometricReading, classifyToolFollowup, currentTurnToolText, estopLateCode, failedAfter, failedReading, ocrLanguageCode, ownerStopped, projectReceipt } from "./desktop-image-364-receipt.mjs"
 import { CDP, openNativePanel, devToolsPortSnapshot, manifestPaths, loadedExpression } from "./accept-acp-history-hosted-732.mjs"
 import { PIN } from "./cft-linux-supplier-732.mjs"
 
@@ -650,9 +650,10 @@ async function requireOwnerGate(panel, expect) {
     reason: gate.reason,
   }
   if (gate.outcome === "APPROVED") return
-  // Engaged but never settled inside one window is a product anomaly, not the
-  // designed stop: it fails this stage.
-  if (gate.outcome === "UNRESOLVED") fail(facts.stage)
+  // Only a settle the owner controls is the designed stop: the code expired, or
+  // the owner refused. A dropped channel or a control that never settled is not
+  // an owner answer, so it fails this stage instead.
+  if (!ownerStopped(gate)) fail(facts.stage)
   facts.stop = "OWNER_GATE"
   const error = new Error("OWNER_GATE")
   error.code = "OWNER_GATE"
