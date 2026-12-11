@@ -66,7 +66,7 @@ const guiRows = []
 const children = new Set()
 const claimRequests = new Map()
 let claimResult
-let browser, browserCdp, workerCdp, driver, appRun, secret
+let browser, browserCdp, workerCdp, driver, appRun, secret, browserDevtoolsPort
 let finished = false
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -131,6 +131,7 @@ async function startApp(suffix) {
   child.logStream = output
   await child.spawned
   await poll('packaged Companion did not become healthy', health, 30000)
+  receipt.stages.companionLoopback = { status: 'passed', consumer: 'node-fetch', endpoint: 'http://127.0.0.1:23401/healthz' }
   const pid = await poll('packaged Swift tray process was not found', async () => {
     const { stdout } = await execFile('/bin/ps', ['-axo', 'pid=,comm='])
     const rows = stdout.split('\n').map(line => line.trim().match(/^(\d+)\s+(.+)$/)).filter(Boolean)
@@ -268,20 +269,31 @@ async function diagnoseNetLog() {
     }
     const names = raw.constants?.logEventTypes || {}
     const byId = Object.fromEntries(Object.entries(names).map(([name, id]) => [id, name]))
-    const allowed = new Set(['net_error', 'error', 'error_code', 'address', 'port', 'host', 'url', 'status', 'status_line', 'result', 'load_state', 'description', 'source_dependency'])
+    const phaseNames = raw.constants?.logEventPhase || {}
+    const phaseById = Object.fromEntries(Object.entries(phaseNames).map(([name, id]) => [id, name]))
+    const allowed = new Set(['net_error', 'error', 'error_code', 'address', 'port', 'host', 'url', 'status', 'status_line', 'result', 'load_state', 'description', 'source_dependency', 'proxy_string', 'proxy_list'])
     const rawEvents = raw.events || []
-    const isLocal = params => /^(ws|http):\/\/(127\.0\.0\.1|localhost):23401/.test(params?.url || '') || /^(127\.0\.0\.1|\[?::1\]?)/.test(params?.address || '')
+    const isLocal = params => {
+      const url = params?.url || ''
+      return /^(ws|http):\/\/(127\.0\.0\.1|localhost):23401/.test(url) || (browserDevtoolsPort && new RegExp(`^http://127\\.0\\.0\\.1:${browserDevtoolsPort}/`).test(url)) || /^(127\.0\.0\.1|\[?::1\]?)/.test(params?.address || '')
+    }
     const localSources = new Set(rawEvents.filter(event => isLocal(event.params)).map(event => event.source?.id))
-    for (let pass = 0; pass < 4; pass++) {
+    for (let pass = 0; pass < 8; pass++) {
       for (const event of rawEvents) if (localSources.has(event.params?.source_dependency?.id)) localSources.add(event.source?.id)
     }
     const events = []
     for (const event of rawEvents) {
       const type = byId[event.type] || String(event.type)
-      if (!/SOCKET|WEBSOCKET|HTTP_TRANSACTION|URL_REQUEST|HOST_RESOLVER|CONNECT_JOB|NETWORK_DELEGATE|PERMISSION|LOCAL_NETWORK/.test(type)) continue
-      if (!localSources.has(event.source?.id) && !isLocal(event.params) && !/PERMISSION|LOCAL_NETWORK/.test(type)) continue
-      const params = Object.fromEntries(Object.entries(event.params || {}).filter(([key]) => allowed.has(key)))
-      events.push({ type, source: event.source, params })
+      const networkEvent = /SOCKET|WEBSOCKET|HTTP_TRANSACTION|URL_REQUEST|HOST_RESOLVER|CONNECT_JOB|NETWORK_DELEGATE|PERMISSION|LOCAL_NETWORK|TRANSPORT/.test(type)
+      const proxyEvent = /PROXY|PAC|DHCP/.test(type)
+      if (!networkEvent && !proxyEvent) continue
+      const eventLocal = localSources.has(event.source?.id) || isLocal(event.params)
+      if (!eventLocal && !proxyEvent && !/PERMISSION|LOCAL_NETWORK/.test(type)) continue
+      const params = Object.fromEntries(Object.entries(event.params || {}).filter(([key]) => allowed.has(key) && (key !== 'url' || eventLocal)).map(([key, value]) => {
+        if (key === 'proxy_string' || key === 'proxy_list') return [key, /^\s*DIRECT\s*$/i.test(String(value)) ? 'DIRECT' : 'CONFIGURED_PROXY']
+        return [key, value]
+      }))
+      events.push({ type, phase: phaseById[event.phase] || event.phase, time: event.time, source: event.source, params })
     }
     const summary = events.slice(-400)
     const netErrors = [...new Set(summary.map(row => row.params.net_error).filter(value => value !== undefined))]
@@ -348,6 +360,7 @@ async function startChrome() {
     try { const rows = fs.readFileSync(portFile, 'utf8').trim().split('\n'); return rows.length === 2 ? rows : null } catch { return null }
   })
   const browserWs = `ws://127.0.0.1:${parts[0]}${parts[1]}`
+  browserDevtoolsPort = Number(parts[0])
   browserCdp = await new CDP(browserWs).connect()
   const workerPath = path.join(extension, manifest.background.service_worker)
   const version = await browserCdp.call('Browser.getVersion')
@@ -418,8 +431,12 @@ async function startChrome() {
       socket.onerror=()=>finish({error:true})
       socket.onclose=event=>finish({opened:false,closed:true,code:event.code})
     })`)
-    receipt.entries.browserConnection = { status: 'failed', connection: state.status, pairing: state.pairing, badge: state.badge, loopbackHttp, loopbackWebSocket }
-    log('browser-loopback-diagnostics', { loopbackHttp, loopbackWebSocket })
+    const loopbackDevtools = await pairingPage.evaluate(`Promise.race([
+      fetch('http://127.0.0.1:${parts[0]}/json/version',{mode:'no-cors'}).then(r=>({resolved:true,type:r.type,status:r.status})).catch(e=>({error:e.message})),
+      new Promise(resolve=>setTimeout(()=>resolve({timeout:true}),3000))
+    ])`)
+    receipt.entries.browserConnection = { status: 'failed', connection: state.status, pairing: state.pairing, badge: state.badge, loopbackHttp, loopbackWebSocket, loopbackDevtools }
+    log('browser-loopback-diagnostics', { loopbackHttp, loopbackWebSocket, loopbackDevtools })
     try {
       const localNetworkPermission = await browserCdp.call('Browser.getPermission', { permission: { name: 'local-network-access' } })
       receipt.entries.localNetworkPermission = localNetworkPermission
