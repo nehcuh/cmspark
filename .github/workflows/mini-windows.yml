@@ -10,122 +10,40 @@ permissions:
   contents: read
 
 jobs:
-  independent-window-mask-1082:
-    # Non-author independent re-review for #1082 (#723) on the fixed product
-    # head. The product is built in a separate worktree whose HEAD and tree
-    # must equal the fixed commit; this branch carries only the test driver
-    # (scripts/acceptance/independent-1082) and this job definition. The
-    # extension under test is the unmodified product build, loaded into a
-    # pinned Chrome for Testing and paired to a real companion built from the
-    # same commit; nothing registers a rect on the product's behalf and no
-    # style or zoom scaling stands in for the display scale.
-    name: Independent window mask real chain (#1082 non-author, ${{ matrix.scale }}%)
+  independent-window-mask-1082-diag:
+    # Diagnostic only, non-author driver bring-up for #1082 (#723): the first
+    # hosted run of the independent driver (48888211494) stopped in its own
+    # DISPLAY stage because the driver's PowerShell helpers did not run under
+    # Windows PowerShell 5.1. This job builds nothing of the product and runs
+    # only the driver's own display and window-fact scripts on a disposable
+    # hosted session, to locate that first failure. Manual dispatch only.
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    name: Driver PowerShell diagnostic (#1082 non-author, ${{ matrix.scale }}%)
     runs-on: windows-latest
-    timeout-minutes: 70
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         scale: [100, 125, 150]
     env:
-      CMSPARK_ACCEPT_HEAD: f0823b47beb5ee83bd0951e2b91ef631b0536bfb
-      CMSPARK_ACCEPT_TREE: 0f48736ba877ef5d097a9937d1fe840d36d5f362
       CMSPARK_SCALE: ${{ matrix.scale }}
-      CMSPARK_DRIVER_HEAD: ${{ github.sha }}
-      CMSPARK_DRIVER_ROOT: ${{ github.workspace }}
-      CMSPARK_ACCEPT_RUN: ${{ github.run_id }}
-      CMSPARK_ACCEPT_ATTEMPT: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Create and verify the fixed product worktree
-        shell: bash
-        run: |
-          set -euo pipefail
-          git cat-file -t "$CMSPARK_ACCEPT_HEAD"
-          git worktree add --detach "$RUNNER_TEMP/author-product" "$CMSPARK_ACCEPT_HEAD"
-          P="$RUNNER_TEMP/author-product"
-          test "$(git -C "$P" rev-parse HEAD)" = "$CMSPARK_ACCEPT_HEAD"
-          test "$(git -C "$P" rev-parse 'HEAD^{tree}')" = "$CMSPARK_ACCEPT_TREE"
-          git -C "$P" rev-parse HEAD
-          git -C "$P" rev-parse 'HEAD^{tree}'
-          # Tracked-file state before anything is built. "content" ignores a CR
-          # at end of line, so a line-ending-only entry does not count as a change.
-          S="$RUNNER_TEMP/checkout-state"
-          mkdir -p "$S"
-          git -C "$P" status --porcelain --untracked-files=no > "$S/tracked-before.txt"
-          git -C "$P" diff --ignore-cr-at-eol --numstat > "$S/content-before.txt"
-          echo "autocrlf=$(git -C "$P" config --get core.autocrlf || echo unset)"
-          echo "tracked-status-before=$(wc -l < "$S/tracked-before.txt") content-diff-before=$(wc -l < "$S/content-before.txt")"
-          echo "CMSPARK_PRODUCT_ROOT=$(cygpath -w "$P")" >> "$GITHUB_ENV"
-          echo "CMSPARK_CHECKOUT_STATE=$(cygpath -w "$S")" >> "$GITHUB_ENV"
+      # Prints versions, counts, codes, timings, numeric display facts and
+      # sanitized error text only (paths removed; no window title).
+      - name: Driver scripts under Windows PowerShell 5.1 (diagnostic)
+        shell: powershell
+        run: ./scripts/acceptance/independent-1082/diag-ps.ps1 -ScalePercent $env:CMSPARK_SCALE
 
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: |
-            companion/package-lock.json
-            chrome-extension/package-lock.json
 
-      - name: Install and build companion (product worktree)
-        shell: bash
-        env:
-          ONNXRUNTIME_NODE_INSTALL: skip
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/author-product/companion"
-          npm ci
-          npm run build
-          npm run stage:win-scripts
-
-      - name: Install and build extension (product worktree)
-        shell: bash
-        env:
-          ONNXRUNTIME_NODE_INSTALL: skip
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/author-product/chrome-extension"
-          npm ci
-          npm run build
-
-      - name: Geometry self-test of the driver
+      - name: Driver launch environment under Node (diagnostic)
         shell: bash
         run: |
-          set -euo pipefail
-          node "$GITHUB_WORKSPACE/scripts/acceptance/independent-1082/self-test-geometry.mjs" > "$RUNNER_TEMP/geometry-selftest.json"
-          node -e "const r=require(process.argv[1]);process.stdout.write('geometry self-test ok='+r.ok+' checks='+r.checks+' layouts='+r.layouts+'\n')" "$RUNNER_TEMP/geometry-selftest.json"
-          mkdir -p "$GITHUB_WORKSPACE/acceptance-out"
-          cp "$RUNNER_TEMP/geometry-selftest.json" "$GITHUB_WORKSPACE/acceptance-out/geometry-selftest-${{ matrix.scale }}.json"
-
-      - name: Independent window-mask real chain (#1082 non-author, ${{ matrix.scale }}%)
-        timeout-minutes: 46
-        shell: bash
-        run: |
-          set -uo pipefail
-          # The same reading after the builds: the product that was built must
-          # still be the fixed commit's content.
-          S="$RUNNER_TEMP/checkout-state"
-          git -C "$RUNNER_TEMP/author-product" status --porcelain --untracked-files=no > "$S/tracked-after.txt"
-          git -C "$RUNNER_TEMP/author-product" diff --ignore-cr-at-eol --numstat > "$S/content-after.txt"
-          echo "tracked-status-after=$(wc -l < "$S/tracked-after.txt") content-diff-after=$(wc -l < "$S/content-after.txt")"
           echo "image=${ImageVersion:-unknown} scale=${CMSPARK_SCALE}"
-          mkdir -p "$GITHUB_WORKSPACE/acceptance-out"
-          export CMSPARK_INDEPENDENT_OUT="$(cygpath -w "$GITHUB_WORKSPACE/acceptance-out")"
-          node "$GITHUB_WORKSPACE/scripts/acceptance/independent-1082/driver.mjs"
-          code=$?
-          echo "driver-exit=$code"
-          exit "$code"
-
-      # Sanitized only: codes, counts, booleans, latencies, numeric rectangles
-      # and digests. No image, window title, path, secret or raw text is uploaded.
-      - name: Upload sanitized independent receipt
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: independent-1082-receipt-${{ matrix.scale }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: acceptance-out/receipt-independent-${{ matrix.scale }}.json
-          if-no-files-found: warn
-          retention-days: 14
+          node "$GITHUB_WORKSPACE/scripts/acceptance/independent-1082/diag-env.mjs"
