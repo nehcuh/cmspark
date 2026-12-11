@@ -190,6 +190,12 @@ async function runTask(t: TestContext, input: {
   const capturer = input.forcedFallback
     ? new PsScreenCapturer((file, args, opts) => runPs(path.basename(String(file)) === "computer-capture.ps1" ? variant : file, args, opts))
     : new PsScreenCapturer()
+  const observedDiff = capturer.diff.bind(capturer)
+  capturer.diff = async (aPath: string, bPath: string, crop?: unknown) => {
+    const metrics = await observedDiff(aPath, bPath, crop as never)
+    console.log(`TWOFRAME_723_DIFF a=${path.basename(aPath)} b=${path.basename(bPath)} ratio=${metrics.diffRatio} zone=${String(metrics.maxZoneRatio)} blob=${String(metrics.maxBlobRatio)}`)
+    return metrics
+  }
   const windows = new PsWindowEnumerator()
   // The entry must carry the path the enumerator actually reports, not the path
   // we compiled to; otherwise enumerateByExe finds nothing.
@@ -295,6 +301,9 @@ test("723 D2 an unregistered move, a stale rect and a stable foreign dialog stil
   const unregistered = await startFixture(t, exe, dir, "occluded")
   clearCompanionUiRects()
   const paused = await runTask(t, { exe, page: unregistered.receipt.hwnd, actions: CLICK, forcedFallback: true, command: unregistered.command, actionCommand: "cockpit-move", locator: new FixedLocator() })
+  const movedInfo = await new PsWindowEnumerator().infoForHwnd(unregistered.receipt.cockpit)
+  console.log(`TWOFRAME_723_COCKPIT before=${JSON.stringify(unregistered.receipt.cockpitRect)} after=${JSON.stringify(movedInfo.rect)}`)
+  assert.notDeepEqual(movedInfo.rect, unregistered.receipt.cockpitRect, "the fixture must really have moved its cockpit")
   assert.equal(paused.result.errorCode, "DIALOG_PAUSED_DENIED", "without a registered rect the pixel channel must still fire")
   assert.equal(paused.confirms, 1)
   unregistered.stop()
