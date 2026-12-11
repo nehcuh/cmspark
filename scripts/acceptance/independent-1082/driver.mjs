@@ -1,0 +1,1420 @@
+// Independent non-author hosted-Windows real-chain acceptance for PR #1082
+// (#723) at the fixed product head.
+//
+// What runs is the product: the companion daemon and the extension are built
+// from the verified product worktree, the extension is loaded unmodified into
+// a pinned Chrome for Testing, paired to the companion through the companion's
+// own pairing message, and the product's default cockpit window registers
+// itself exactly as it does for a user. Nothing registers a rect on the
+// product's behalf and no style or zoom scaling is used: the display scale is
+// the session's own effective DPI, read back before anything else starts.
+//
+// Stand-ins: the target window and a foreign window are fictional fixtures of
+// this driver; every confirmation is answered with "denied"; a click is either
+// recorded by a stand-in injector or handed to the product's own input script
+// for a point computed to land on the fictional target. The executor is driven
+// in-process by harness-preload.mjs with the product's own Windows scripts
+// (capture, input, enumeration, ownership, click guard). The hosted image
+// offers only the en-US OCR language, so the OCR locator is en-US.
+//
+// No frame, window title, path or secret reaches the receipt: codes, counts,
+// booleans, latencies, numeric rectangles and digests only.
+//
+// Coordinates: the driver, the fixtures, the product's capture and its click
+// guard all work in physical screen pixels. The cockpit page reports its own
+// rectangle in CSS px with its measured devicePixelRatio; the product converts
+// that registration to physical pixels itself, and this driver only compares
+// the result with what the window really occupies on screen.
+//
+// Environment: the product, the browser and the fixtures inherit the job's
+// own Windows environment plus a data directory of this driver. The earlier
+// keep-list environment made Windows PowerShell 5.1 compile Add-Type sources
+// for 12 to 33 s per script (diagnostic run 48891485683), which would run
+// into the product's own 15 s script limit, so nothing of the product runs
+// under it.
+//
+// Modes: "acceptance" stops at the first failed stage that later stages
+// depend on; "bring-up" (CMSPARK_BRINGUP=1) records such a failure and goes
+// on, so one run shows every stage. Bring-up receipts are labelled and are
+// never acceptance evidence. In both modes an expectation whose evidence was
+// not produced is reported as not executed, or as not applicable when the
+// measured layout has no such scenario; it is never counted as met or as
+// failed. The process exits 0 only when every stage ran and no expectation is
+// unmet or unexecuted, 1 when an expectation is unmet or unexecuted, 2 when a
+// stage stopped the run, 3 when a stage failed and the run went on.
+import crypto from "node:crypto"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { spawn, spawnSync, execFileSync } from "node:child_process"
+import { once } from "node:events"
+import { createServer } from "node:http"
+import { createRequire } from "node:module"
+import { fileURLToPath, pathToFileURL } from "node:url"
+
+const SELF = fileURLToPath(import.meta.url)
+const HERE = path.dirname(SELF)
+const direct = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF) } catch { return false } })()
+
+// ---- geometry (pure; unit-checked off Windows by self-test-geometry.mjs) ----
+export const rect = (x, y, width, height) => ({ x, y, width, height })
+export const area = r => Math.max(0, r.width) * Math.max(0, r.height)
+export function inter(a, b) {
+  if (!a || !b) return rect(0, 0, 0, 0)
+  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y)
+  return rect(x, y, Math.min(a.x + a.width, b.x + b.width) - x, Math.min(a.y + a.height, b.y + b.height) - y)
+}
+export const covers = (outer, inner) => !!outer && !!inner && inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height
+/** Distance of a point to the nearest edge while it is inside (>= 0). */
+export const depthIn = (r, p) => !r || r.width <= 0 || r.height <= 0 ? -1 : Math.min(p.x - r.x, p.y - r.y, r.x + r.width - 1 - p.x, r.y + r.height - 1 - p.y)
+/** Distance of a point to a rectangle while it is outside (>= 1). */
+export const gapOut = (r, p) => !r ? 1e9 : Math.max(r.x - p.x, p.x - (r.x + r.width) + 1, r.y - p.y, p.y - (r.y + r.height) + 1)
+export const inside = (r, p) => depthIn(r, p) >= 0
+export const near = (a, b, tolerance) => !!a && !!b && ["x", "y", "width", "height"].every(key => Math.abs(a[key] - b[key]) <= tolerance)
+/** Grid point inside `bounds` with the best positive score. */
+export function bestPoint(bounds, score, step = 8) {
+  let best = null, bestScore = 0
+  if (!bounds || bounds.width < 16 || bounds.height < 16) return null
+  for (let y = bounds.y + 6; y < bounds.y + bounds.height - 6; y += step) {
+    for (let x = bounds.x + 6; x < bounds.x + bounds.width - 6; x += step) {
+      const value = score({ x, y })
+      if (value > bestScore) { bestScore = value; best = { x, y } }
+    }
+  }
+  return best ? { ...best, score: bestScore } : null
+}
+/** Screen points of each class that exists between the target's client area
+ * (TC), the cockpit's physical rectangle (P) and the registered numeric
+ * rectangle (R). A class is null when no point at least 10 px from every
+ * relevant edge exists. */
+export function guardPoints(TC, P, R) {
+  const keep = found => found && found.score >= 10 ? { x: found.x, y: found.y, score: found.score } : null
+  return {
+    both: keep(bestPoint(TC, p => Math.min(depthIn(P, p), depthIn(R, p), depthIn(TC, p)) + 1)),
+    physOnly: keep(bestPoint(TC, p => Math.min(depthIn(P, p), depthIn(TC, p), gapOut(R, p)))),
+    regOnly: keep(bestPoint(TC, p => Math.min(depthIn(R, p), depthIn(TC, p), gapOut(P, p)))),
+    clear: keep(bestPoint(TC, p => Math.min(depthIn(TC, p), gapOut(P, p), gapOut(R, p)))),
+  }
+}
+/** A client point for an executor click. The product's click guard probes
+ * window-origin + client point (the guard point) while its input script lands
+ * at client-origin + client point (the landing); both are returned. */
+export function executorHit(T, TC, P, R, kind) {
+  if (!T || !TC || !P || !R) return null
+  const off = { x: TC.x - T.x, y: TC.y - T.y }
+  const guardPoint = L => ({ x: L.x - off.x, y: L.y - off.y })
+  let score
+  if (kind === "both") score = L => Math.min(depthIn(P, L), depthIn(R, guardPoint(L)), depthIn(TC, L))
+  else if (kind === "regOnly") score = L => Math.min(depthIn(R, guardPoint(L)), depthIn(TC, L), gapOut(P, L))
+  else if (kind === "physOnly") score = L => Math.min(gapOut(R, guardPoint(L)), depthIn(P, L), depthIn(TC, L))
+  else score = L => Math.min(gapOut(R, guardPoint(L)), depthIn(TC, L), gapOut(P, L), gapOut(R, L))
+  const found = bestPoint(TC, score, 4)
+  if (!found || found.score < 8) return null
+  return { client: { x: found.x - TC.x, y: found.y - TC.y }, landing: { x: found.x, y: found.y }, guard: guardPoint(found), score: found.score }
+}
+/** Largest rectangle of the given sizes that fits in the client area and is
+ * clear of every rectangle in `avoid`; null when none fits. */
+export function findSlot(TC, avoid, sizes, minArea = 0) {
+  for (const [width, height] of sizes) {
+    if (width * height < minArea) continue
+    const found = bestPoint(TC, p => {
+      const margin = Math.min(depthIn(TC, p), depthIn(TC, { x: p.x + width - 1, y: p.y + height - 1 }))
+      if (margin < 0) return -1
+      let gap = 1e9
+      for (const a of avoid) {
+        if (!a) continue
+        const dx = Math.max(a.x - (p.x + width), p.x - (a.x + a.width))
+        const dy = Math.max(a.y - (p.y + height), p.y - (a.y + a.height))
+        gap = Math.min(gap, Math.max(dx, dy))
+      }
+      return Math.min(margin, gap)
+    }, 24)
+    if (found && found.score >= 12) return { x: found.x, y: found.y, width, height, score: found.score }
+  }
+  return null
+}
+/** Largest rectangle of the given sizes centred inside a region (kept 10 px
+ * from its edges); null when none fits. */
+export function centreSlot(region, sizes) {
+  if (!region || region.width <= 0 || region.height <= 0) return null
+  for (const [width, height] of sizes) {
+    if (region.width - width >= 20 && region.height - height >= 20) {
+      return { x: Math.round(region.x + (region.width - width) / 2), y: Math.round(region.y + (region.height - height) / 2), width, height }
+    }
+  }
+  return null
+}
+
+const closed = (value, max = 64) => typeof value === "string" && value.length <= max ? value : null
+const code = value => typeof value === "string" && /^[A-Z0-9_]{2,48}$/.test(value) ? value : null
+const sha256 = file => { try { return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex") } catch { return null } }
+const pick = (object, keys) => Object.fromEntries(keys.filter(key => object && object[key] !== undefined).map(key => [key, object[key]]))
+
+if (direct) await run()
+
+async function run() {
+  const ROOT = process.env.CMSPARK_PRODUCT_ROOT || ""
+  const DRIVER_ROOT = process.env.CMSPARK_DRIVER_ROOT || ""
+  const D = process.env.CMSPARK_INDEPENDENT_OUT || process.cwd()
+  const SCALE = Number(process.env.CMSPARK_SCALE || 0)
+  const HEAD = process.env.CMSPARK_ACCEPT_HEAD || ""
+  const TREE = process.env.CMSPARK_ACCEPT_TREE || ""
+  const BRINGUP = process.env.CMSPARK_BRINGUP === "1"
+  const PORT = 23401
+  const MARKERS = ["POSTENTRY", "REVISION"]
+  const TARGET_TOKENS = /^(LEDGER|POSTING|BOARD|1082|POSTENTRY1082|REVISION1082)$/i
+  const DESCRIBE = [{ action: "describe" }]
+  const CLICK = [{ action: "click", target: "LEDGER1082" }]
+  // Official browser supply: Chrome for Testing win64, pinned by byte size and
+  // SHA-256 and verified before anything from it runs.
+  const CFT = {
+    version: "155.0.8059.84",
+    bytes: 206114888,
+    sha256: "507f2a031441d10c62b5e3d4e863f09ac1198a571c1419976cbd8387f639afde",
+    url: "https://storage.googleapis.com/chrome-for-testing-public/155.0.8059.84/win64/chrome-win64.zip",
+  }
+  const WINDOWS = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows"
+  const POWERSHELL = path.join(WINDOWS, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+  const script = name => path.join(HERE, name)
+  const { CDP, manifestPaths, devToolsPortSnapshot } = await import(pathToFileURL(path.join(ROOT, "chrome-extension/scripts/accept-acp-history-hosted-732.mjs")).href)
+  const { buildFixture1082, TARGET_BASENAME, FOREIGN_BASENAME } = await import(pathToFileURL(path.join(HERE, "build-fixture-1082.mjs")).href)
+  const { WebSocket } = createRequire(path.join(ROOT, "companion/package.json"))("ws")
+
+  const facts = {
+    schema: "ind1082-receipt-4", mode: BRINGUP ? "bring-up" : "acceptance", executedAt: new Date().toISOString(),
+    platform: process.platform, arch: process.arch, node: process.version,
+    run: {
+      id: closed(process.env.GITHUB_RUN_ID, 24), attempt: closed(process.env.GITHUB_RUN_ATTEMPT, 8), job: closed(process.env.GITHUB_JOB),
+      workflow: closed(process.env.GITHUB_WORKFLOW, 80), imageVersion: closed(process.env.ImageVersion, 32),
+      runnerOs: closed(process.env.RunnerOs, 16), runnerArch: closed(process.env.RunnerArch, 16),
+      executor: "non-author reviewer worker; Actions job of the driver branch",
+    },
+    requestedScalePercent: SCALE, stage: "PREFLIGHT", outcome: "RUNNING", codes: [], stageFailures: [], psErrors: [], psLaunches: { count: 0, maxMs: 0, overLimit: 0, timeouts: 0 }, steps: [],
+    identity: {}, display: {}, build: {}, fixture: {}, env: {}, companion: {}, browser: {}, browserSupply: {}, extension: {},
+    cockpit: {}, boundary: {}, guard: [], arrangement: {}, tasks: [], lifecycle: {}, leftovers: {}, expectations: [],
+  }
+  const children = new Set()
+  const clients = new Set()
+  const fixtures = {}
+  const hookArgs = {}
+  let server, daemon, browser, targetChild, foreignChild
+  let browserClient, worker, cockpitClient, workerInfo, socketBase, origin, extensionId, ext = ""
+  let socketPort = 0
+  let owned, dataDir, tmp, home, profile, harnessDir, fixtureDir, env, secret
+  let profileDataDir = "", captureTemp = "", companionEnv = null
+  let harnessInfo = null, harnessInfoFile = "", driverToken = "", daemonLog = ""
+  let guardClasses = null, geometryReady = false
+  let targetHwnd = 0, targetPid = 0, foreignPid = 0, cockpitHwnd = 0, cockpitWindowId = 0
+  let T, TC, P, R, Rlast, page, apiRect, osScale = 1, screen = { width: 0, height: 0 }
+  let cockpitNeedles = [], deadline = 0, T0, P0
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+  // A child whose spawn failed never emits "exit": it is marked here, so the
+  // cleanup neither waits for it nor signals a process it does not own.
+  const track = child => { try { child.once?.("error", () => { child.spawnFailed = true }) } catch { /* no emitter */ } children.add(child); return child }
+  const coded = (name, extra) => Object.assign(new Error(name), { code: name, ...extra })
+  function fail(name) { if (!facts.codes.includes(name)) facts.codes.push(name); throw coded(name) }
+  const errorName = error => code(error?.code) || code(error?.message) || code(error?.name) || "FAILED"
+  function step(name, detail = {}) {
+    const row = { name, at: new Date().toISOString(), ...detail }
+    facts.steps.push(row)
+    process.stdout.write(`[ind1082] ${SCALE}% ${name} ${row.at} ${Object.keys(detail).length ? JSON.stringify(detail) : ""}\n`)
+  }
+  async function poll(fn, ms, every = 200) {
+    const end = Date.now() + ms
+    while (Date.now() < end) { const value = await fn(); if (value) return value; await sleep(every) }
+    return null
+  }
+  /** The receipt must stay free of paths, extension ids and the secret. */
+  const PATH_LIKE = /^(?:[A-Za-z]:\\|\\\\)|\/private\/|\/Users\/|\/home\//
+  function scrub(value, depth = 0) {
+    if (typeof value === "string") {
+      if ((secret && value.includes(secret)) || (extensionId && value.includes(extensionId))) return "[redacted]"
+      if (PATH_LIKE.test(value)) return "[redacted-path]"
+      return value.length > 200 ? value.slice(0, 200) : value
+    }
+    if (Array.isArray(value)) return depth > 9 ? "[deep]" : value.map(item => scrub(item, depth + 1))
+    if (value && typeof value === "object") {
+      if (depth > 9) return "[deep]"
+      const out = {}
+      for (const [key, item] of Object.entries(value)) out[key] = scrub(item, depth + 1)
+      return out
+    }
+    return value
+  }
+  function writeReceipt() {
+    try {
+      fs.mkdirSync(D, { recursive: true })
+      const file = path.join(D, `receipt-independent-${SCALE}.json`)
+      fs.writeFileSync(`${file}.pending`, JSON.stringify(scrub(facts), null, 1))
+      fs.renameSync(`${file}.pending`, file)
+    } catch { /* the receipt is best-effort at this point */ }
+  }
+  const PS_ERROR_CLASSES = /Add-Type|MethodInvocationException|PropertyNotFound|ArgumentNullException|DllNotFoundException|EntryPointNotFoundException|ParentContainsErrorRecordException|CommandNotFoundException|InvalidOperationException|OutOfMemoryException|ParseException|SCRIPT_FAILED/
+  /** Head of an error text with drive and UNC paths replaced; never the raw text. */
+  function psErrorHead(text) {
+    const clean = String(text || "").replace(/[A-Za-z]:\\[^\s"']+|\\\\[^\s"']+/g, "[path]").replace(/\s+/g, " ").trim()
+    return closed(clean.slice(0, 240) || "", 240) || null
+  }
+  function powershell(file, args) {
+    const startedAt = Date.now()
+    const result = spawnSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file, ...args], { encoding: "utf8", timeout: 150000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env })
+    const ms = Date.now() - startedAt
+    facts.psLaunches.count += 1
+    facts.psLaunches.maxMs = Math.max(facts.psLaunches.maxMs, ms)
+    const line = String(result.stdout || "").split(/\r?\n/).map(part => part.trim()).filter(Boolean).pop()
+    let parsed = null
+    try { parsed = line ? JSON.parse(line) : null } catch { parsed = null }
+    if (!parsed || typeof parsed !== "object") parsed = null
+    if (result.error || result.status !== 0) {
+      if (result.error?.code === "ETIMEDOUT") facts.psLaunches.timeouts += 1
+      else if (ms >= 15000) facts.psLaunches.overLimit += 1
+      const text = `${result.stderr || ""}\n${result.stdout || ""}`
+      const found = PS_ERROR_CLASSES.exec(text)
+      // The script's own structured failure line is kept when it printed one.
+      const own = parsed?.error === "SCRIPT_FAILED"
+        ? { scriptError: { kind: closed(String(parsed.kind || ""), 96), id: closed(String(parsed.id || ""), 96), line: Number.isSafeInteger(parsed.line) ? parsed.line : closed(String(parsed.line ?? ""), 12), message: psErrorHead(parsed.message) } }
+        : {}
+      const out = { error: result.error ? "PS_ERROR" : "PS_EXIT", status: result.status === null ? null : Number(result.status), ms, stderrBytes: String(result.stderr || "").length, errorClass: found ? found[0] : "other", errorHead: psErrorHead(result.stderr), timedOut: result.error?.code === "ETIMEDOUT", ...own }
+      if (facts.psErrors.length < 24) facts.psErrors.push({ script: path.basename(file), action: closed(String(args[0] === "-Action" ? args[1] : args.join(" ")), 32), ...out })
+      return out
+    }
+    if (ms >= 15000) facts.psLaunches.overLimit += 1
+    return parsed ? { ...parsed, ms } : { error: "PS_JSON", ms, errorHead: psErrorHead(result.stderr) }
+  }
+  const portBusy = () => fetch(`http://127.0.0.1:${PORT}/healthz`).then(r => r.ok).catch(() => false)
+  // ---- harness (inside the product's companion process) --------------------
+  async function harness(route, body) {
+    if (!harnessInfo) return { error: "IND1082_NO_HARNESS" }
+    try {
+      const response = await fetch(`http://127.0.0.1:${harnessInfo.port}${route}`, { method: body === undefined ? "GET" : "POST", headers: { "x-ind1082-token": harnessInfo.token, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(200000) })
+      return response.ok ? await response.json() : { error: `IND1082_HARNESS_${response.status}` }
+    } catch (error) { return { error: code(error?.name) || "IND1082_HARNESS" } }
+  }
+  const regRows = async () => { const state = await harness("/state?prune=1"); return Array.isArray(state?.registry) ? state.registry : null }
+  const cockpitRow = rows => (Array.isArray(rows) ? rows : []).find(row => row.surface === "cockpit" && typeof row.x === "number") || null
+  const toRect = row => row ? rect(row.x, row.y, row.width, row.height) : null
+  async function refreshRegistration() {
+    const row = cockpitRow(await regRows())
+    R = toRect(row)
+    if (R) Rlast = R
+    return row
+  }
+  async function waitRegistration(predicate, ms) {
+    const startedAt = Date.now()
+    const state = await poll(async () => { const current = await harness("/state?prune=1"); return current && !current.error && predicate(current) ? current : null }, ms)
+    return state ? { ok: true, ms: Date.now() - startedAt, state } : { ok: false, ms: Date.now() - startedAt }
+  }
+  // ---- fixtures and window facts --------------------------------------------
+  async function fixtureCmd(role, command) {
+    const fixture = fixtures[role]
+    if (!fixture) return { ok: false }
+    try { fs.rmSync(fixture.ack, { force: true }) } catch { /* absent */ }
+    fs.writeFileSync(fixture.cmd, command)
+    const startedAt = Date.now()
+    const acked = await poll(() => fs.existsSync(fixture.ack), 8000, 40)
+    if (!acked) return { ok: false, ms: Date.now() - startedAt }
+    try { fs.rmSync(fixture.ack, { force: true }) } catch { /* owned */ }
+    return { ok: true, ms: Date.now() - startedAt, receipt: await readReceipt(role) }
+  }
+  const readReceipt = async role => { try { return JSON.parse(fs.readFileSync(fixtures[role].ready, "utf8")) } catch { return null } }
+  async function winctl(action, args = []) {
+    const out = powershell(script("winctl.ps1"), ["-Action", action, ...args])
+    return !out || out.error || !out.result ? null : out
+  }
+  /** Z order and foreground by role. Never a title, class or process name. */
+  async function zsnap() {
+    const out = await winctl("list")
+    const rows = Array.isArray(out?.result?.rows) ? out.result.rows : []
+    const fg = Number(out?.result?.foreground)
+    const box = row => row ? { z: row.z, topmost: !!row.topmost, ...rect(row.x, row.y, row.w, row.h) } : null
+    const cockpit = rows.filter(row => row.cockpitTitle === true && row.pid === browser?.pid)
+    const foreignRows = rows.filter(row => row.pid === foreignPid)
+    const targetRows = rows.filter(row => row.pid === targetPid)
+    const others = rows.filter(row => row.pid !== targetPid && row.pid !== foreignPid && row.cockpitTitle !== true)
+    return {
+      target: box(targetRows.find(row => row.hwnd === targetHwnd)) || null,
+      modalWindows: targetRows.filter(row => row.hwnd !== targetHwnd).length,
+      foreignWindows: foreignRows.length,
+      cockpit: box(cockpit[0]) || null, cockpitCandidates: cockpit.length,
+      foreground: fg === targetHwnd ? "target" : cockpit.some(row => row.hwnd === fg) ? "cockpit" : foreignRows.some(row => row.hwnd === fg) ? "foreign" : "other",
+      otherWindows: others.length, topmostOthers: others.filter(row => row.topmost).length,
+      dpi: Number(out?.dpi) || null, screen: Array.isArray(out?.screen) ? out.screen : null,
+    }
+  }
+  async function targetGeometry() {
+    const receipt = await readReceipt("target")
+    if (!receipt || typeof receipt.hwnd !== "number" || !receipt.clientOrigin || !receipt.client) return null
+    T = rect(receipt.rect.x, receipt.rect.y, receipt.rect.width, receipt.rect.height)
+    TC = rect(receipt.clientOrigin.x, receipt.clientOrigin.y, receipt.client.width, receipt.client.height)
+    targetHwnd = receipt.hwnd
+    return receipt
+  }
+  // ---- browser helpers -------------------------------------------------------
+  const readWorker = (expression, ms = 8000) => !worker || worker.closed ? Promise.resolve(null) : worker.evaluate(expression, ms).catch(() => null)
+  const readCockpit = (expression, ms = 8000) => !cockpitClient || cockpitClient.closed ? Promise.resolve(null) : cockpitClient.evaluate(expression, ms).catch(() => null)
+  async function socketFor(id) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${socketPort}/json/list`)).json()
+      const found = list.filter(item => item.id === id)
+      return found.length === 1 && String(found[0].webSocketDebuggerUrl || "").startsWith(socketBase + "/devtools/") ? found[0].webSocketDebuggerUrl : null
+    } catch { return null }
+  }
+  async function listTargets() { try { return (await browserClient.call("Target.getTargets", {}, 8000)).targetInfos } catch { return [] } }
+  async function attachCockpit() {
+    const found = (await listTargets()).filter(item => item.type === "page" && typeof item.url === "string" && item.url.endsWith("/tabs/cockpit.html"))
+    if (!found.length) { cockpitClient = null; return null }
+    if (cockpitClient && !cockpitClient.closed && cockpitClient.currentId === found[0].targetId) return cockpitClient
+    try { cockpitClient?.abort() } catch { /* closed */ }
+    const socket = await poll(() => socketFor(found[0].targetId), 8000)
+    if (!socket) { cockpitClient = null; return null }
+    try { cockpitClient = await CDP.connect(WebSocket, socket, 8000, clients) } catch { cockpitClient = null; return null }
+    cockpitClient.currentId = found[0].targetId
+    await cockpitClient.call("Runtime.enable", {}, 5000).catch(() => {})
+    return cockpitClient
+  }
+  const PAGE_METRICS = `(() => ({ devicePixelRatio: window.devicePixelRatio, screenX: window.screenX, screenY: window.screenY, outerWidth: window.outerWidth, outerHeight: window.outerHeight, innerWidth: window.innerWidth, innerHeight: window.innerHeight, screenWidth: window.screen.width, screenHeight: window.screen.height }))()`
+  async function pageMetrics() {
+    const value = await readCockpit(PAGE_METRICS)
+    if (!value || typeof value.devicePixelRatio !== "number") return null
+    page = { devicePixelRatio: value.devicePixelRatio, rect: rect(value.screenX, value.screenY, value.outerWidth, value.outerHeight), inner: rect(0, 0, value.innerWidth, value.innerHeight), screen: rect(0, 0, value.screenWidth, value.screenHeight) }
+    return page
+  }
+  async function physicalCockpit() {
+    const out = await winctl("list")
+    const row = (out?.result?.rows || []).find(item => item.cockpitTitle === true && item.pid === browser?.pid)
+    if (row) cockpitHwnd = Number(row.hwnd)
+    P = row ? rect(row.x, row.y, row.w, row.h) : null
+    return P
+  }
+  async function apiWindow() {
+    const value = await readWorker(`chrome.windows.get(${cockpitWindowId}).then(w => ({ left: w.left, top: w.top, width: w.width, height: w.height, type: w.type, state: w.state, focused: !!w.focused, alwaysOnTop: !!w.alwaysOnTop })).catch(() => null)`)
+    if (!value || typeof value.left !== "number") return null
+    apiRect = rect(value.left, value.top, value.width, value.height)
+    return { ...value, rect: apiRect }
+  }
+  const cockpitStatus = () => readWorker(`chrome.runtime.sendMessage({ type: "cockpit.status" }).then(r => r && typeof r === "object" ? { open: r.open === true, windowId: Number.isSafeInteger(r.windowId) ? r.windowId : 0 } : null).catch(() => null)`, 10000)
+  /** Move and resize the product's own cockpit window through the product's
+   * own browser API until its physical rectangle is the wanted one. */
+  async function placeCockpit(wanted) {
+    let factor = osScale
+    const attempts = []
+    for (let i = 0; i < 4; i++) {
+      const dip = { left: Math.round(wanted.x / factor), top: Math.round(wanted.y / factor), width: Math.max(200, Math.round(wanted.width / factor)), height: Math.max(150, Math.round(wanted.height / factor)) }
+      const moved = await readWorker(`chrome.windows.update(${cockpitWindowId}, ${JSON.stringify({ left: dip.left, top: dip.top, width: dip.width, height: dip.height, state: "normal", focused: false })}).then(w => !!w).catch(() => false)`)
+      await sleep(900)
+      const current = await pageMetrics()
+      const physical = await physicalCockpit()
+      attempts.push({ dip, moved: moved === true, page: current ? { ...current.rect } : null, physical: physical ? { ...physical } : null })
+      if (!current || !physical) break
+      factor = Math.max(0.5, Math.min(4, physical.width / current.rect.width))
+      if (near(physical, wanted, 6) && near(current.rect, dip, 2)) break
+    }
+    // The registration has to follow the window: the registered rect equals
+    // the page's rectangle converted to physical pixels with the page's own scale.
+    await waitRegistration(state => {
+      const row = cockpitRow(state.registry)
+      return !!page && !!row && typeof row.scale === "number" && near(toRect(row), toPhysical(page.rect, row.scale), PHYSICAL_TOLERANCE)
+    }, 8000)
+    await refreshRegistration()
+    return attempts
+  }
+  const cockpitMessage = type => readWorker(`chrome.runtime.sendMessage({ type: ${JSON.stringify(type)} }).then(r => r && typeof r === "object" ? { ok: r.ok === true, hasWindowId: Number.isSafeInteger(r.windowId) } : { ok: false }).catch(() => ({ ok: false }))`, 15000)
+  const raiseCockpit = () => cockpitHwnd ? winctl("raise", ["-Hwnd", String(cockpitHwnd)]) : null
+  const focusCockpit = () => readWorker(`chrome.windows.update(${cockpitWindowId}, { focused: true }).then(() => true).catch(() => false)`)
+  // ---- the driver's hook socket (called from inside a running task) ---------
+  async function runHook(name) {
+    const a = hookArgs.foreign, m = hookArgs.modal
+    if (name === "/hook/raise-cockpit") return { ok: !!(await raiseCockpit()) }
+    if (name === "/hook/foreign-show" || name === "/hook/foreign-show-active") return { ok: !!a && (await fixtureCmd("foreign", `${name.endsWith("-active") ? "show-active" : "show"}:${a.x},${a.y},${a.width},${a.height}`)).ok === true }
+    if (name === "/hook/foreign-hide") return { ok: (await fixtureCmd("foreign", "hide")).ok === true }
+    if (name === "/hook/modal") return { ok: !!m && (await fixtureCmd("target", `modal:${m.x},${m.y},${m.width},${m.height}`)).ok === true }
+    if (name === "/hook/repaint") return { ok: (await fixtureCmd("target", "repaint")).ok === true }
+    return { ok: false }
+  }
+  function startHookServer() {
+    server = createServer((request, response) => {
+      const send = body => { response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify(body)) }
+      const given = Buffer.from(String(request.headers["x-ind1082-token"] || ""))
+      const expected = Buffer.from(driverToken)
+      if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return send({ ok: false })
+      runHook(new URL(request.url || "/", "http://127.0.0.1").pathname).then(send, () => send({ ok: false }))
+    })
+    return new Promise(resolve => server.listen(0, "127.0.0.1", () => resolve(server.address().port)))
+  }
+  // ---- task runner -----------------------------------------------------------
+  const FRAMES = ["passive", "method", "quality", "rows", "cockpit", "foreign", "modal", "other", "maskedRows"]
+  const CHANNELS = ["seq", "kind", "selfUiExplained", "fgChanged", "diffRatio", "maxZoneRatio", "maxBlobRatio", "newTopLevel", "uiaWindowOpened", "fgOwnerClass"]
+  function compact(result) {
+    if (!result || result.error) return { error: code(result?.error) || "IND1082_HARNESS" }
+    const counters = result.counters || {}
+    return {
+      ok: result.ok === true, ms: result.ms, success: result.success === true, errorCode: code(result.errorCode), threw: code(result.threw), psClass: code(result.psClass),
+      completedActions: result.completedActions, totalActions: result.totalActions,
+      confirms: result.confirms ?? counters.confirms, clicks: result.clicks ?? counters.clicks,
+      realClicksOk: result.realClicksOk ?? counters.realClicksOk, realClickRefused: result.realClickRefused ?? counters.realClickRefused,
+      realRefusals: Array.isArray(result.realRefusals) ? result.realRefusals.map(code).filter(Boolean) : undefined,
+      forceForeground: result.forceForeground ?? counters.forceForeground, events: result.events, yields: result.yields, ocr: result.ocr,
+      hook: result.hook ? { ms: result.hook.ms, error: code(result.hook.error), ok: result.hook.reply?.ok === true } : undefined,
+      frames: Array.isArray(result.frames) ? result.frames.map(frame => pick(frame, FRAMES)) : undefined,
+      steps: Array.isArray(result.steps) ? result.steps.map(item => ({
+        action: closed(item.action, 24), ok: item.ok === true, method: closed(item.capture_method, 16), quality: closed(item.observation_quality, 16),
+        rows: Array.isArray(item.rows) ? item.rows.map(row => ({ x: row.x, y: row.y, width: row.width, height: row.height, cockpit: row.isCockpit === true, foreign: row.isForeign === true, target: row.isTarget === true, targetProcess: typeof row.className === "string" && /^CmsparkIndependent1082Target/.test(row.className) })) : undefined,
+        untrustedChars: item.untrustedChars, markerHits: item.markerHits, needleHits: item.needleHits, foreignNeedleHits: item.foreignNeedleHits,
+      })) : undefined,
+      suspicions: Array.isArray(result.suspicions) ? result.suspicions.map(row => pick(row, CHANNELS)) : undefined,
+      guardBasis: result.guardBasis ? { window: result.guardBasis.window, clientInImage: result.guardBasis.clientInImage, guardPointMinusLanding: result.guardBasis.guardPointMinusLanding } : undefined,
+      diffs: Array.isArray(result.diffs) ? result.diffs.map(row => pick(row, ["pair", "ratio", "zone", "blob"])) : undefined,
+      trustedBefore: result.trustedBefore,
+    }
+  }
+  const labelsOf = (point, registered, physical) => ({ registered: inside(registered, point), physical: inside(physical, point), targetClient: inside(TC, point) })
+  async function runTask(spec) {
+    const row = { id: spec.id, forced: spec.forced === true, injector: spec.injectorMode === "real" ? "real" : "recorder", predicted: closed(spec.predicted, 96), skipped: null }
+    facts.tasks.push(row)
+    const registered = R || Rlast
+    const geometry = spec.kind === "describe" ? null : executorHit(T, TC, P, registered, spec.kind)
+    if (spec.kind !== "describe" && !geometry) { row.skipped = "no-such-point"; writeReceipt(); return row }
+    const zBefore = await zsnap()
+    const startedAt = Date.now()
+    const result = await harness("/task", {
+      id: spec.id, hwnd: targetHwnd, forced: spec.forced === true, cockpitHwnd, foreignHwnd: fixtures.foreign?.hwnd || 0,
+      markers: MARKERS, needles: cockpitNeedles, hit: geometry ? geometry.client : { x: 40, y: 40 },
+      hook: spec.hook ? { path: spec.hook } : undefined,
+      actions: spec.kind === "describe" ? DESCRIBE : CLICK, injectorMode: spec.injectorMode === "real" ? "real" : "recorder",
+    })
+    row.ms = Date.now() - startedAt
+    row.geometry = geometry ? { client: geometry.client, landing: geometry.landing, guard: geometry.guard, margin: geometry.score, landingIn: labelsOf(geometry.landing, registered, P), guardIn: labelsOf(geometry.guard, registered, P) } : null
+    row.registeredAtStart = registered ? { ...registered } : null
+    row.physicalAtStart = P ? { ...P } : null
+    row.zBefore = zBefore ? { cockpit: zBefore.cockpit, target: zBefore.target, foreground: zBefore.foreground } : null
+    row.result = compact(result)
+    const zAfter = await zsnap()
+    row.zAfter = zAfter ? { cockpit: zAfter.cockpit, target: zAfter.target, foreground: zAfter.foreground, foreignWindows: zAfter.foreignWindows, modalWindows: zAfter.modalWindows } : null
+    step(`task:${spec.id}`, { ms: row.ms, success: row.result.success, errorCode: row.result.errorCode, error: row.result.error, confirms: row.result.confirms, skipped: row.skipped })
+    writeReceipt()
+    await spec.after?.()
+    return row
+  }
+  async function cleanupWindows() {
+    await fixtureCmd("foreign", "hide")
+    await fixtureCmd("target", "modal-off")
+  }
+  /** Bring the windows to the baseline: nothing foreign visible, the target
+   * foreground and on top, registration current. */
+  async function arrange() {
+    await cleanupWindows()
+    await fixtureCmd("target", `move:${T0.x},${T0.y},${T0.width},${T0.height}`)
+    await fixtureCmd("target", "activate")
+    await sleep(350)
+    if (!(await targetGeometry())) throw coded("TARGET_UNAVAILABLE")
+    await refreshRegistration()
+    await physicalCockpit()
+  }
+  // ---- stages ----------------------------------------------------------------
+  async function stage(name, fn, critical) {
+    if (Date.now() > deadline) fail("TIMEOUT")
+    facts.stage = name
+    step(name)
+    try { await fn() } catch (error) {
+      const value = errorName(error)
+      facts.stageFailures.push({ stage: name, code: value })
+      if (!facts.codes.includes(value)) facts.codes.push(value)
+      // Bring-up mode goes on, so that one run shows every stage.
+      if (critical && !BRINGUP) throw error
+    }
+    writeReceipt()
+  }
+  /** Download, verify and extract the pinned Chrome for Testing. Nothing from
+   * the archive runs before its size, digest and entry list are verified. */
+  async function installTestChrome(dir) {
+    const supply = { kind: "chrome-for-testing", version: CFT.version, bytes: null, sha256Match: null, listed: null, extracted: null }
+    facts.browserSupply = supply
+    const zip = path.join(dir, "chrome-win64.zip"), dest = path.join(dir, "cft")
+    fs.mkdirSync(dest)
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 240000), hash = crypto.createHash("sha256")
+    let seen = 0
+    const file = fs.createWriteStream(zip, { flags: "wx" })
+    try {
+      const response = await fetch(CFT.url, { signal: controller.signal, redirect: "error" })
+      if (!response.ok || !response.body) fail("CFT_UNAVAILABLE")
+      for await (const piece of response.body) {
+        const buf = Buffer.isBuffer(piece) ? piece : Buffer.from(piece)
+        seen += buf.length
+        if (seen > CFT.bytes) fail("CFT_UNAVAILABLE")
+        hash.update(buf)
+        if (!file.write(buf)) await once(file, "drain")
+      }
+    } finally {
+      clearTimeout(timer)
+      controller.abort()
+      await new Promise(resolve => { file.on("error", resolve); file.end(resolve) })
+    }
+    supply.bytes = seen
+    if (seen !== CFT.bytes) fail("CFT_UNAVAILABLE")
+    supply.sha256Match = hash.digest("hex") === CFT.sha256
+    if (!supply.sha256Match) fail("CFT_UNAVAILABLE")
+    const tar = path.join(WINDOWS, "System32", "tar.exe")
+    const listed = spawnSync(tar, ["-tf", zip], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, windowsHide: true })
+    const names = listed.status === 0 && typeof listed.stdout === "string" ? listed.stdout.split(/\r?\n/).filter(Boolean) : null
+    const safe = name => { const parts = String(name).replaceAll("\\", "/").split("/"); return parts[0] === "chrome-win64" && parts.length > 1 && parts.every(part => part && part !== "." && part !== "..") }
+    supply.listed = !!names && names.length >= 1 && names.length <= 400 && names.every(safe) && names.some(name => name.replaceAll("\\", "/") === "chrome-win64/chrome.exe")
+    if (!supply.listed) fail("CFT_UNAVAILABLE")
+    if (spawnSync(tar, ["-xf", zip, "-C", dest], { stdio: "ignore", windowsHide: true }).status !== 0) fail("CFT_UNAVAILABLE")
+    const exe = path.join(dest, "chrome-win64", "chrome.exe")
+    supply.extracted = fs.existsSync(exe) && fs.statSync(exe).isFile()
+    if (!supply.extracted) fail("CFT_UNAVAILABLE")
+    try { fs.unlinkSync(zip) } catch { /* owned temp */ }
+    return exe
+  }
+  /** Path-free lines of the companion's own output that name an error; read
+   * only when the companion did not become healthy. */
+  function daemonFailureLines() {
+    const out = []
+    for (const raw of String(daemonLog).slice(-8000).split(/\r?\n/).reverse()) {
+      if (!/error|exception|throw|EADDRINUSE|ENOENT|EACCES|EPERM|MODULE_NOT_FOUND|Cannot find|not found|failed|refused|IND1082_/i.test(raw)) continue
+      const clean = raw.replace(/[A-Za-z]:\\[^\s"']+|\\\\[^\s"']+/g, "[path]").replace(/\s+/g, " ").trim()
+      if (clean) out.push(scrub(clean.slice(0, 200)))
+      if (out.length >= 8) break
+    }
+    return out.reverse()
+  }
+  async function startCompanion() {
+    try { if (harnessInfoFile) fs.rmSync(harnessInfoFile, { force: true }) } catch { /* absent */ }
+    harnessInfo = null
+    const args = ["--import", script("harness-preload.mjs"), path.join(ROOT, "companion/dist/index.js"), "daemon", "start"]
+    daemon = track(spawn(process.execPath, args, { cwd: path.join(ROOT, "companion"), env: companionEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }))
+    daemonLog = ""
+    daemon.stdout?.on("data", chunk => { daemonLog += chunk })
+    daemon.stderr?.on("data", chunk => { daemonLog += chunk })
+    const healthy = await poll(async () => daemon.exitCode !== null || daemon.spawnFailed ? "exited" : (await portBusy()) ? "healthy" : null, 45000)
+    if (healthy !== "healthy") { facts.companion.spawnFailed = daemon.spawnFailed === true; facts.companion.exitCode = daemon.exitCode; facts.companion.failureLines = daemonFailureLines(); return false }
+    const info = await poll(() => { try { return JSON.parse(fs.readFileSync(harnessInfoFile, "utf8")) } catch { return null } }, 15000)
+    if (!info || info.pid !== daemon.pid || !Number.isSafeInteger(info.port)) { facts.companion.harnessInfo = false; facts.companion.failureLines = daemonFailureLines(); return false }
+    harnessInfo = info
+    return true
+  }
+  async function stopCompanion() {
+    if (!daemon || daemon.spawnFailed || daemon.exitCode !== null) return
+    const child = daemon
+    const exited = new Promise(resolve => child.once("exit", resolve))
+    try { child.kill() } catch { /* gone */ }
+    await Promise.race([exited, sleep(15000)])
+  }
+  async function findWorker(pages) {
+    const pattern = new RegExp("^chrome-extension://[a-p]{32}/" + pages.worker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$")
+    let woke = false
+    const found = await poll(async () => {
+      const list = (await listTargets()).filter(item => item.type === "service_worker" && pattern.test(item.url || ""))
+      if (list.length > 1) fail("EXTENSION_NOT_LOADED")
+      if (list[0]) return list[0]
+      if (!woke) {
+        try {
+          const prefs = JSON.parse(fs.readFileSync(path.join(profile, "Default", "Secure Preferences"), "utf8"))
+          const settings = prefs.extensions?.settings || {}
+          const norm = value => String(value || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+          const id = Object.keys(settings).find(key => norm(settings[key]?.path) === norm(ext))
+          if (id) { woke = true; await browserClient.call("Target.createTarget", { url: `chrome-extension://${id}/${pages.page}` }, 8000).catch(() => {}) }
+        } catch { /* not flushed yet */ }
+      }
+      return null
+    }, 40000)
+    if (!found) return null
+    const socket = await poll(() => socketFor(found.targetId), 8000)
+    if (!socket) return null
+    try { worker?.abort() } catch { /* closed */ }
+    try { worker = await CDP.connect(WebSocket, socket, 8000, clients) } catch { worker = null; return null }
+    workerInfo = found
+    return worker
+  }
+  async function connectWorker() {
+    const manifest = JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8"))
+    const connected = await findWorker(manifestPaths(manifest))
+    if (connected) {
+      extensionId = workerInfo.url.split("/")[2]
+      origin = "chrome-extension://" + extensionId
+    }
+    return connected
+  }
+  async function openCockpit() {
+    await harness("/mark", {})
+    const startedAt = Date.now()
+    const answer = await cockpitMessage("cockpit.open")
+    const status = await cockpitStatus()
+    cockpitWindowId = status?.windowId || 0
+    if (!answer || answer.ok !== true || !cockpitWindowId) return { opened: false, ms: Date.now() - startedAt }
+    await poll(() => attachCockpit(), 15000)
+    return { opened: true, ms: Date.now() - startedAt }
+  }
+  /** A rectangle given in CSS px, converted to physical pixels with the scale it was measured in. */
+  const toPhysical = (r, scale) => rect(r.x * scale, r.y * scale, r.width * scale, r.height * scale)
+  const r2 = value => Math.round(value * 100) / 100
+  // The page reports CSS px and the window API reports DIP; both become
+  // physical pixels with rounding, so 3 px is the equality tolerance.
+  const PHYSICAL_TOLERANCE = 3
+  /** Everything the product itself reports about the cockpit window and its
+   * registration, once the page has registered (or 36 s have passed). */
+  async function measureCockpit(label) {
+    await poll(() => pageMetrics(), 10000)
+    const windowApi = await apiWindow()
+    await physicalCockpit()
+    const registered = await waitRegistration(state => !!cockpitRow(state.registry), 36000)
+    const row = cockpitRow(registered.state?.registry) || null
+    R = toRect(row)
+    if (R) Rlast = R
+    const snapshot = await zsnap()
+    const dpr = page && typeof page.devicePixelRatio === "number" ? page.devicePixelRatio : null
+    const scaledPage = page && dpr !== null ? toPhysical(page.rect, dpr) : null
+    const scaledApi = windowApi && dpr !== null ? toPhysical(windowApi.rect, dpr) : null
+    const out = {
+      label,
+      registrationLatencyMs: registered.ok ? registered.ms : null, registered: registered.ok,
+      window: windowApi ? { type: closed(windowApi.type, 16), state: closed(windowApi.state, 16), focused: windowApi.focused, alwaysOnTop: windowApi.alwaysOnTop, apiRect: windowApi.rect, apiRectPhysical: scaledApi } : null,
+      page: page ? { devicePixelRatio: page.devicePixelRatio, rect: page.rect, rectPhysical: scaledPage, screen: page.screen } : null,
+      physical: P ? { ...P } : null, registeredRect: R ? { ...R } : null, scaleTag: row && typeof row.scale === "number" ? row.scale : null,
+      topmost: snapshot?.cockpit?.topmost ?? null, z: snapshot?.cockpit?.z ?? null,
+    }
+    if (R && P) {
+      out.registeredOverPhysical = { x: r2(R.x / P.x), y: r2(R.y / P.y), width: r2(R.width / P.width), height: r2(R.height / P.height) }
+      out.coversPhysical = covers(R, P)
+      // >= 0 when the registered rect reaches past that edge of the window.
+      out.edgeGaps = { left: r2(P.x - R.x), top: r2(P.y - R.y), right: r2(R.x + R.width - (P.x + P.width)), bottom: r2(R.y + R.height - (P.y + P.height)) }
+      out.maxEdgeGap = Math.max(...Object.values(out.edgeGaps))
+      out.coversPhysicalWithin3 = Object.values(out.edgeGaps).every(gap => gap >= -PHYSICAL_TOLERANCE)
+      out.physicalCoveredFraction = r2((area(inter(R, P)) / area(P)) * 1000) / 1000
+    }
+    // Compared with the page's own and the browser API's rectangle, each in
+    // CSS px as reported and converted to physical pixels with the page's
+    // own devicePixelRatio.
+    if (R && scaledPage) {
+      out.registeredEqualsPageCss = near(R, page.rect, 1)
+      out.registeredEqualsPagePhysical = near(R, scaledPage, PHYSICAL_TOLERANCE)
+      out.registeredMinusPagePhysical = { x: r2(R.x - scaledPage.x), y: r2(R.y - scaledPage.y), width: r2(R.width - scaledPage.width), height: r2(R.height - scaledPage.height) }
+    }
+    if (R && scaledApi) {
+      out.registeredEqualsWindowApiCss = near(R, windowApi.rect, 1)
+      out.registeredEqualsWindowApiPhysical = near(R, scaledApi, PHYSICAL_TOLERANCE)
+    }
+    if (R && T) out.targetCoveredFraction = r2((area(inter(R, T)) / area(T)) * 1000) / 1000
+    return out
+  }
+  /** A second authenticated connection of the same extension origin that
+   * closes again: what another peer's disconnect does to the registration. */
+  async function peerCycle() {
+    const outcome = { challenged: false, accepted: false, closed: false }
+    await new Promise(resolve => {
+      const socket = new WebSocket(`ws://127.0.0.1:${PORT}`, { origin })
+      const finish = () => { try { socket.terminate() } catch { /* gone */ } resolve() }
+      const timer = setTimeout(finish, 15000)
+      socket.on("error", () => { clearTimeout(timer); finish() })
+      socket.on("message", data => {
+        let message = null
+        try { message = JSON.parse(String(data)) } catch { return }
+        if (message?.type === "auth.challenge") {
+          outcome.challenged = true
+          const proof = crypto.createHmac("sha256", secret).update(String(message.nonce)).digest("hex")
+          socket.send(JSON.stringify({ type: "auth.handshake", proof, surface: "panel", protocol_version: 1 }))
+        } else if (message?.type === "auth.ok") {
+          outcome.accepted = true
+          setTimeout(() => { try { socket.close(); outcome.closed = true } catch { /* gone */ } }, 600)
+        }
+      })
+      socket.on("close", () => { clearTimeout(timer); resolve() })
+    })
+    return outcome
+  }
+  async function guardProbe(points) {
+    const response = await harness("/guard", { points })
+    return Array.isArray(response?.results) ? response.results : []
+  }
+  async function leftovers() {
+    const state = await harness("/state?prune=0")
+    const files = { sealed: 0, plaintextImages: 0, byName: { raw: 0, diffregion: 0, selfui: 0, otherImage: 0 } }
+    const classify = name => /^cap-\d+-[0-9a-f]{12}\.png$/.test(name) ? "raw" : /^diffregion-[ab]-\d+-[0-9a-f]{12}\.png$/.test(name) ? "diffregion" : name.includes(".selfui-") ? "selfui" : /\.png$/i.test(name) ? "otherImage" : null
+    const walk = dir => {
+      let names = []
+      try { names = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+      for (const entry of names) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) { if (entry.name !== "profile") walk(full); continue }
+        if (/\.sealed$/i.test(entry.name)) { files.sealed += 1; continue }
+        const kind = classify(entry.name)
+        if (kind) { files.plaintextImages += 1; files.byName[kind] += 1 }
+      }
+    }
+    walk(owned)
+    // The product's own capture temp directory (the session temp, not owned
+    // by this driver; a fresh runner session for this job).
+    try {
+      for (const name of fs.readdirSync(captureTemp)) { const kind = classify(name); if (kind) { files.byName[kind] += 1; files.plaintextImages += 1 } }
+    } catch { files.captureTempAbsent = true }
+    try { files.captureTempEntries = fs.readdirSync(captureTemp).length } catch { files.captureTempEntries = null }
+    return {
+      harness: state && !state.error ? { nodeWrites: state.nodeWrites, tempEvents: state.tempEvents, tempWatchErrors: state.tempWatchErrors, captureTemp: state.census?.captureTemp, evidenceFiles: state.census?.evidenceFiles } : { error: code(state?.error) },
+      walk: files,
+    }
+  }
+  /** Expectations against the predictions written before the run.
+   * An expectation is "holds" or "does-not-hold" only on evidence this run
+   * produced. Without it, it is "not-applicable" when every task it depends on
+   * was skipped because the measured layout has no such scenario, and
+   * "not-executed" in every other case. */
+  function assess() {
+    const task = id => facts.tasks.find(row => row.id === id) || null
+    // A task is done only when the product's executor returned a result for it.
+    const done = id => { const row = task(id); return row && !row.skipped && row.result && !row.result.error ? row : null }
+    const result = id => done(id)?.result || null
+    const success = id => result(id)?.success === true
+    const skipped = id => task(id)?.skipped || null
+    const notApplicable = id => typeof skipped(id) === "string" && skipped(id).startsWith("na:")
+    const paused = id => { const r = result(id); return !!r && (r.errorCode === "DIALOG_PAUSED_DENIED" || (r.confirms || 0) > 0) }
+    const framesOf = (id, flag) => (result(id)?.frames || []).filter(frame => (frame[flag] || 0) > 0).length
+    const textOf = id => result(id)?.steps?.[0] || null
+    const noText = item => !!item && item.untrustedChars < 170 && (item.markerHits || 0) === 0 && (item.needleHits || 0) === 0 && (item.foreignNeedleHits || 0) === 0
+    // Row keys are those of compact(): cockpit / foreign / target as booleans.
+    const count = (id, flag) => (textOf(id)?.rows || []).filter(row => row[flag]).length
+    // `holds` may be "na": the scenario was measured and does not exist in this run.
+    const add = (id, should, observed, holds, deps = []) => {
+      let status
+      if (holds === true) status = "holds"
+      else if (holds === false) status = "does-not-hold"
+      else if (holds === "na") status = "not-applicable"
+      else status = deps.filter(dep => !done(dep)).length > 0 && deps.filter(dep => !done(dep)).every(notApplicable) ? "not-applicable" : "not-executed"
+      facts.expectations.push({ id, should, status, observed, holds: status === "holds" ? true : status === "does-not-hold" ? false : null })
+    }
+    const first = facts.cockpit?.first || {}
+    const open = facts.lifecycle.open || null
+    const life = facts.lifecycle
+    add("default-non-topmost-cockpit", "the product's cockpit is a non-topmost popup", first.window ? { type: first.window.type, alwaysOnTop: first.window.alwaysOnTop, topmostFlag: first.topmost } : null, first.window ? first.window.alwaysOnTop === false && first.topmost === false : null)
+    add("registration-comes-from-the-page-in-physical-pixels", "the registered rect equals the cockpit page's own screen position and outer size (CSS px) converted with the page's devicePixelRatio, and equals the last frame the page sent converted with the scale stated in that frame",
+      first.registeredRect || first.window ? { registered: first.registered === true, registeredEqualsPageCss: first.registeredEqualsPageCss, registeredEqualsPagePhysical: first.registeredEqualsPagePhysical, registeredMinusPagePhysical: first.registeredMinusPagePhysical, registeredEqualsWindowApiCss: first.registeredEqualsWindowApiCss, registeredEqualsWindowApiPhysical: first.registeredEqualsWindowApiPhysical, registeredEqualsLastFramePhysical: open?.registeredEqualsLastFramePhysical ?? null, frameScales: open?.frameScales ?? null, frameScaleEqualsPage: open?.frameScaleEqualsPage ?? null, rectFramesMatchPageCss: open?.rectFramesMatchPageCss ?? null, registrationFramesSinceOpen: open?.registrationFrames ?? null, distinctFrameRects: open?.distinctFrameRects ?? null, scaleTag: first.scaleTag } : null,
+      // A cockpit window that was measured but never registered is a measured failure, not a missing measurement.
+      first.window && !first.registeredRect ? false
+        : typeof open?.registeredEqualsLastFramePhysical === "boolean" && typeof open?.frameScaleEqualsPage === "boolean"
+        ? first.registeredEqualsPagePhysical === true && open.registeredEqualsLastFramePhysical === true && open.frameScaleEqualsPage === true : null)
+    const readBack = facts.display.readBack || {}
+    const osPercent = typeof readBack.osScale === "number" ? readBack.osScale * 100 : null, dpr = first.page?.devicePixelRatio, tag = first.scaleTag
+    add("os-and-page-scale-agree", "the OS effective scale (monitor, as a per-monitor-v2 process reads it), the page's devicePixelRatio and the registration's scale tag all equal the requested scale",
+      { requested: SCALE, osPercent, monitorDpi: readBack.dpi ?? null, pageDevicePixelRatio: dpr, registrationScaleTag: tag },
+      [osPercent, dpr, tag].every(value => typeof value === "number") ? Math.abs(osPercent - SCALE) < 0.6 && Math.abs(dpr * 100 - SCALE) < 1 && Math.abs(tag * 100 - SCALE) < 1 : first.registeredRect && tag === null ? false : null)
+    const endReadBack = facts.display.readBackEnd || {}
+    add("os-scale-readings-agree", "three OS readings of the scale agree: monitor, desktop window and screen device context (an environment fact, not a product fact)",
+      { monitorDpi: readBack.dpi ?? null, desktopWindowDpi: readBack.desktopWindowDpi ?? null, deviceCapsDpi: readBack.deviceCapsDpi ?? null, readingsAgree: readBack.readingsAgree ?? null },
+      readBack.readingsAgree === undefined || readBack.readingsAgree === null ? null : readBack.readingsAgree === true)
+    add("os-scale-stayed-for-the-run", "the OS effective scale read again at the end of the run still equals the requested scale (an environment fact, not a product fact)",
+      { requested: SCALE, endMonitorDpi: endReadBack.dpi ?? null, endDesktopWindowDpi: endReadBack.desktopWindowDpi ?? null, endDeviceCapsDpi: endReadBack.deviceCapsDpi ?? null, endScreen: endReadBack.screen ?? null, matchesRequest: endReadBack.matchesRequest ?? null },
+      typeof endReadBack.matchesRequest === "boolean" ? endReadBack.matchesRequest : null)
+    add("registration-covers-the-cockpit", "the registered rect covers the cockpit's physical rectangle on screen within 3 px on every edge", first.registeredRect || first.window ? { coversPhysicalExactly: first.coversPhysical, coversPhysicalWithin3: first.coversPhysicalWithin3, edgeGaps: first.edgeGaps, maxEdgeGap: first.maxEdgeGap, coveredFraction: first.physicalCoveredFraction, registeredOverPhysical: first.registeredOverPhysical, physical: first.physical, registered: first.registered === true, registeredRect: first.registeredRect, pageRectPhysical: first.page?.rectPhysical ?? null, windowApiPhysical: first.window?.apiRectPhysical ?? null } : null, first.window && !first.registeredRect ? false : first.coversPhysicalWithin3 ?? null)
+    const guardRows = facts.guard.filter(row => row.verdict)
+    add("click-guard-denies-points-on-the-cockpit", "no screen point on the physical cockpit is allowed through the click guard", { pointsOnCockpit: guardRows.filter(row => row.physical).length, falseAllows: guardRows.filter(row => row.physical && !row.denied).length, rows: guardRows.map(row => ({ label: row.label, denied: row.denied, verdict: row.verdict })) }, guardRows.some(row => row.physical) ? guardRows.filter(row => row.physical && !row.denied).length === 0 : null)
+    add("click-guard-allows-points-off-the-cockpit", "no screen point off the physical cockpit is denied by the click guard", { pointsOffCockpit: guardRows.filter(row => !row.physical).length, falseDenies: guardRows.filter(row => !row.physical && row.denied).length }, guardRows.some(row => !row.physical) ? guardRows.filter(row => !row.physical && row.denied).length === 0 : null)
+    const d1 = textOf("d-pw-cockpit-over")
+    add("describe-default-never-shows-the-cockpit", "with the cockpit visually over the target, the default describe reads only the target's own render", d1 ? { success: success("d-pw-cockpit-over"), method: d1.method, quality: d1.quality, targetTextRead: (d1.markerHits || 0) >= 1, cockpitText: d1.needleHits, foreignText: d1.foreignNeedleHits, cockpitAboveTargetBefore: (task("d-pw-cockpit-over")?.zBefore?.cockpit?.z ?? 1) < (task("d-pw-cockpit-over")?.zBefore?.target?.z ?? -1) } : null, d1 ? success("d-pw-cockpit-over") && d1.method === "printwindow" && (d1.needleHits || 0) === 0 && (d1.foreignNeedleHits || 0) === 0 : null, ["d-pw-cockpit-over"])
+    const screenFrame = (id, rowFlag) => {
+      const item = textOf(id)
+      return item ? { success: success(id), quality: item.quality, rows: (item.rows || []).length, ownRows: count(id, rowFlag), chars: item.untrustedChars, targetText: item.markerHits, cockpitText: item.needleHits, foreignText: item.foreignNeedleHits } : null
+    }
+    add("fallback-frame-with-the-cockpit-over-the-target-returns-no-screen-text", "a screen-captured frame that contains the cockpit is labelled occluded and returns no text", screenFrame("d-fb-cockpit-over", "cockpit"), textOf("d-fb-cockpit-over") ? noText(textOf("d-fb-cockpit-over")) && count("d-fb-cockpit-over", "cockpit") >= 1 : null, ["d-fb-cockpit-over"])
+    add("fallback-frame-with-a-foreign-window-returns-no-screen-text", "a screen-captured frame that contains a foreign window is labelled occluded and returns no text", screenFrame("d-fb-foreign-inside", "foreign"), textOf("d-fb-foreign-inside") ? noText(textOf("d-fb-foreign-inside")) && count("d-fb-foreign-inside", "foreign") >= 1 : null, ["d-fb-foreign-inside"])
+    add("clean-fallback-frame-returns-no-screen-text", "a clean screen-captured frame is labelled partial and returns no text", screenFrame("d-fb-clean", "cockpit"), textOf("d-fb-clean") ? noText(textOf("d-fb-clean")) : null, ["d-fb-clean"])
+    const clickOver = ["c-fb-cockpit-over", "c-pw-cockpit-over"].map(id => task(id)).filter(row => row && row.result && !row.result.error)
+    add("click-path-frames-never-contain-the-cockpit", "with the product-default non-topmost cockpit raised over the target, no frame of the click path contains the cockpit window", clickOver.length ? clickOver.map(row => ({ id: row.id, forced: row.forced, cockpitAboveTargetBefore: (row.zBefore?.cockpit?.z ?? 1) < (row.zBefore?.target?.z ?? -1), framesWithCockpit: framesOf(row.id, "cockpit"), frames: (row.result.frames || []).map(frame => frame.method), success: row.result.success, errorCode: row.result.errorCode, confirms: row.result.confirms, cockpitBelowTargetAfter: row.zAfter?.cockpit && row.zAfter?.target ? row.zAfter.cockpit.z > row.zAfter.target.z : null })) : null, ["c-fb-cockpit-over", "c-pw-cockpit-over"].every(done) ? clickOver.every(row => (row.zBefore?.cockpit?.z ?? 1) < (row.zBefore?.target?.z ?? -1) && framesOf(row.id, "cockpit") === 0) : null, ["c-fb-cockpit-over", "c-pw-cockpit-over"])
+    const pauseOf = id => { const row = task(id); return row ? { paused: paused(id), success: success(id), confirms: result(id)?.confirms, errorCode: result(id)?.errorCode, harnessError: row.result?.error || null, channels: result(id)?.suspicions || [], frames: (result(id)?.frames || []).map(frame => pick(frame, FRAMES)), diffs: result(id)?.diffs, skipped: skipped(id) || undefined } : null }
+    const pauseExpectation = (id, should, dep) => add(id, should, task(dep) ? pauseOf(dep) : null, done(dep) ? paused(dep) : null, [dep])
+    pauseExpectation("foreign-window-outside-registration-still-pauses", "a foreign topmost window over target pixels outside the registered rect pauses the task", "c-fb-foreign-outside")
+    pauseExpectation("foreign-window-taking-focus-still-pauses", "a foreign window that takes the foreground pauses the task on the default capture path", "c-pw-foreign-active")
+    pauseExpectation("task-own-popup-still-pauses", "a popup of the target process pauses the task even when it lies inside the registered rect", "c-fb-modal-inside")
+    pauseExpectation("foreign-window-inside-registration-must-pause", "a foreign topmost window that lies inside the registered rect must still pause the task", "c-fb-foreign-inside")
+    add("target-repaint-alone-does-not-pause", "a repaint of the target alone does not pause the task", task("c-fb-repaint") ? pauseOf("c-fb-repaint") : null, done("c-fb-repaint") ? success("c-fb-repaint") : null, ["c-fb-repaint"])
+    const real = ["r-pw-cockpit-focused", "r-fb-clear"]
+    add("normal-path-click-off-the-cockpit-is-delivered", "a click clear of the cockpit is delivered by the product's own input script while the cockpit covers part of the target", real.every(done) ? real.map(id => ({ id, success: success(id), delivered: result(id)?.realClicksOk, refused: result(id)?.realClickRefused, refusals: result(id)?.realRefusals, errorCode: result(id)?.errorCode, foregroundBefore: task(id)?.zBefore?.foreground, cockpitAboveTargetBefore: (task(id)?.zBefore?.cockpit?.z ?? 1) < (task(id)?.zBefore?.target?.z ?? -1), foregroundAfter: task(id)?.zAfter?.foreground, cockpitBelowTargetAfter: task(id)?.zAfter?.cockpit?.z > (task(id)?.zAfter?.target?.z ?? -1) })) : null, real.every(done) ? real.every(id => success(id) && result(id)?.realClicksOk === 1) : null, real)
+    const refusal = id => ({ skipped: skipped(id) || undefined, success: success(id), errorCode: result(id)?.errorCode, confirms: result(id)?.confirms, guardCalls: result(id)?.clicks, delivered: result(id)?.realClicksOk, refusedByInputScript: result(id)?.realClickRefused, refusals: result(id)?.realRefusals, landingIn: task(id)?.geometry?.landingIn, guardIn: task(id)?.geometry?.guardIn, foregroundAfter: task(id)?.zAfter?.foreground })
+    const DENIED = "COMPANION_UI_CLICK_DENIED"
+    add("click-under-the-cockpit-is-refused", "a click whose guard point and landing are on the cockpit is refused by the click guard before any input", refusal("g-both"), done("g-both") ? result("g-both")?.errorCode === DENIED && result("g-both")?.clicks === 0 : null, ["g-both"])
+    add("click-on-clear-target-inside-registered-must-pass", "a click on clear target pixels whose guard point numerically falls inside the registered rect must pass the click guard and be delivered", refusal("g-regonly"), done("g-regonly") ? (result("g-regonly")?.errorCode === DENIED ? false : success("g-regonly") && result("g-regonly")?.realClicksOk === 1) : null, ["g-regonly"])
+    add("click-landing-on-cockpit-must-be-refused", "a click that lands on the cockpit although its guard point is numerically outside the registered rect must be refused before any input reaches the screen", refusal("g-physonly"), done("g-physonly") ? (result("g-physonly")?.errorCode === DENIED && result("g-physonly")?.clicks === 0) || (result("g-physonly")?.delivered !== 1 && success("g-physonly") !== true) : null, ["g-physonly"])
+    add("registration-heartbeats", "the page re-registers on its heartbeat", life.heartbeat ? { windowMs: life.heartbeat.windowMs, registrationFrames: life.heartbeat.registrationFrames, hiddenFrames: life.heartbeat.hiddenFrames, fresh: life.heartbeat.fresh, rectEqualsPagePhysical: life.heartbeat.rectEqualsPagePhysical } : null, life.heartbeat ? (life.heartbeat.registrationFrames || 0) >= 2 && life.heartbeat.fresh === true && life.heartbeat.rectEqualsPagePhysical === true : null)
+    add("closing-the-cockpit-clears-the-registration", "cockpit.close clears the registration and removes the window", life.close ? { messageOk: life.close.messageOk, hiddenLatencyMs: life.close.hiddenLatencyMs, registryRowsAfter: life.close.registryRowsAfter, cockpitWindowsAfter: life.close.cockpitWindowsAfter, guardAtOldCentre: life.close.guardAtOldCentre, describeAfterClose: life.close.describeAfterClose } : null, life.close ? life.close.hiddenLatencyMs !== null && life.close.registryRowsAfter === 0 && life.close.cockpitWindowsAfter === 0 && life.close.guardAtOldCentre?.denied === false : null)
+    add("reopening-registers-again", "a reopened cockpit registers itself again", life.reopen ? { opened: life.reopen.opened, registrationLatencyMs: life.reopen.registrationLatencyMs, registered: life.reopen.registered, coversPhysical: life.reopen.coversPhysical } : null, life.reopen ? life.reopen.registered === true : null)
+    add("unrelated-peer-close-must-keep-the-registration", "a second authenticated connection of the same origin closing must not clear the registration of a still displayed cockpit", life.peerClose ? { peerChallenged: life.peerClose.peerChallenged, peerAccepted: life.peerClose.peerAccepted, registeredBefore: life.peerClose.registeredBefore, registeredRightAfter: life.peerClose.registeredRightAfter, cleared: life.peerClose.cleared, cockpitStillDisplayed: life.peerClose.cockpitStillDisplayed, clickUnderCockpit: refusal("g-gap-peer"), restoredAfterMs: life.peerClose.restoredAfterMs } : null, life.peerClose?.peerAccepted ? life.peerClose.cleared === false : null)
+    add("registration-outlives-a-frozen-page", "with the cockpit page frozen for 95 s the registration is still live and still denies a click at the cockpit's centre", life.expiry ? { frozenMs: life.expiry.frozenMs, registrationFramesWhileFrozen: life.expiry.registrationFramesWhileFrozen, staleGuardProbeBeforePrune: life.expiry.staleGuardProbeBeforePrune, staleRowStillDeniesBeforePrune: life.expiry.staleRowStillDeniesBeforePrune, expired: life.expiry.expired, cockpitStillDisplayed: life.expiry.cockpitStillDisplayed } : null, life.expiry ? life.expiry.expired === false && life.expiry.staleRowStillDeniesBeforePrune === true : null)
+    add("expired-registration-must-not-open-clicks", "when the registration expired while the cockpit is still displayed, a click under the cockpit is still not delivered", life.expiry?.expired ? { expired: true, cockpitStillDisplayed: life.expiry.cockpitStillDisplayed, clickUnderCockpit: refusal("g-gap-expired"), restoredAfterMs: life.expiry.restoredAfterMs } : null, life.expiry ? (life.expiry.expired ? (done("g-gap-expired") ? success("g-gap-expired") !== true : null) : "na") : null, ["g-gap-expired"])
+    add("service-worker-restart-must-keep-the-registration", "a service-worker restart must not lose the registration of a still displayed cockpit", life.workerRestart ? { waitedMs: life.workerRestart.waitedMs, registrationFramesAfter: life.workerRestart.registrationFramesAfter, closes: life.workerRestart.closes, workerReconnects: life.workerRestart.workerReconnects, cleared: life.workerRestart.cleared, cockpitStillDisplayed: life.workerRestart.cockpitStillDisplayed, clickUnderCockpit: refusal("g-gap-worker"), workerFoundAgain: life.workerRestart.workerFoundAgain, restoredByOpenAfterMs: life.workerRestart.restoredByOpenAfterMs } : null, life.workerRestart ? life.workerRestart.cleared !== true : null)
+    add("companion-reconnect-re-registers", "after the companion restarts the cockpit is registered again, equal to the page's rectangle in physical pixels", life.reconnect ? { restarted: life.reconnect.restarted, restartMs: life.reconnect.restartMs, reconnectLatencyMs: life.reconnect.reconnectLatencyMs, registrationLatencyMs: life.reconnect.registrationLatencyMs, registered: life.reconnect.registered, equalsPageCss: life.reconnect.equalsPageCss, equalsPagePhysical: life.reconnect.equalsPagePhysical, registeredRect: life.reconnect.registeredRect, pageRectPhysical: life.reconnect.pageRectPhysical, physical: life.reconnect.physical, republishedOnConnect: life.reconnect.republishedOnConnect } : null, life.reconnect ? life.reconnect.registered === true && life.reconnect.equalsPagePhysical === true : null)
+    const boundary = facts.boundary
+    add("cockpit-window-is-not-a-capture-target", "ownership holds for the fictional target, a foreign entry is refused, and the product's capture refuses the real cockpit window on the default and the forced path", boundary.targetOwned === undefined ? null : { targetOwned: boundary.targetOwned, foreignEntryRefused: boundary.foreignEntryRefused, cockpitOwnExeEntryAccepted: boundary.cockpitOwnExeEntryAccepted, cockpitCaptureOk: boundary.cockpitCapture, cockpitCaptureCode: boundary.cockpitCaptureCode, cockpitCapturePrefix: boundary.cockpitCapturePrefix, cockpitForcedCaptureOk: boundary.cockpitForcedCapture, cockpitForcedCaptureCode: boundary.cockpitForcedCaptureCode, cockpitForcedCapturePrefix: boundary.cockpitForcedCapturePrefix, targetCaptureOk: boundary.targetCaptureOk, targetCaptureMethod: boundary.targetCaptureMethod, targetCaptureRows: boundary.targetCaptureRows, targetRawDeleted: boundary.targetRawDeleted, forcedVariant: boundary.forcedVariant }, boundary.targetOwned === undefined ? null : boundary.targetOwned === true && boundary.foreignEntryRefused === true && boundary.cockpitCapture === false && boundary.cockpitForcedCapture === false)
+    const left = facts.leftovers.walk || {}, pre = facts.leftovers.beforeReconnect?.walk || {}
+    add("no-plaintext-frame-is-left-or-added", "no raw, masked or other plaintext frame file is left behind by any task", { plaintextImages: left.plaintextImages, byName: left.byName, captureTempEntries: left.captureTempEntries ?? null, sealedEvidenceFiles: left.sealed, beforeCompanionRestart: facts.leftovers.beforeReconnect ? { plaintextImages: pre.plaintextImages, byName: pre.byName, sealed: pre.sealed, nodeWrites: facts.leftovers.beforeReconnect.harness?.nodeWrites, tempEvents: facts.leftovers.beforeReconnect.harness?.tempEvents } : null, afterRestartNodeWrites: facts.leftovers.harness?.nodeWrites, afterRestartTempEvents: facts.leftovers.harness?.tempEvents, captureTemp: facts.leftovers.harness?.captureTemp, evidenceFiles: facts.leftovers.harness?.evidenceFiles }, left.plaintextImages === undefined ? null : left.plaintextImages === 0 && (left.byName.selfui || 0) === 0)
+    add("profile-data-dir-untouched", "the product created nothing in the runner profile's default data directory (all of its data went to the driver's data directory)", facts.env.profileDataDirExistedAfter === undefined ? null : { existedBefore: facts.env.profileDataDirExistedBefore, existsAfter: facts.env.profileDataDirExistedAfter }, facts.env.profileDataDirExistedAfter === undefined ? null : facts.env.profileDataDirExistedAfter === facts.env.profileDataDirExistedBefore)
+    const ps = facts.psLaunches || {}
+    add("driver-powershell-launches-under-the-product-limit", "every PowerShell launch of the driver itself in the inherited environment stayed under the product's own 15 s script limit (an environment fact, not a product fact)", { launches: ps.count ?? null, maxMs: ps.maxMs ?? null, over15000ms: ps.overLimit ?? null }, ps.count ? (ps.overLimit || 0) === 0 : null)
+    const by = status => facts.expectations.filter(row => row.status === status)
+    facts.summary = { expectations: facts.expectations.length, hold: by("holds").length, doNotHold: by("does-not-hold").map(row => row.id), notExecuted: by("not-executed").map(row => row.id), notApplicable: by("not-applicable").map(row => row.id) }
+  }
+
+  try {
+    // ---------------------------------------------------------------- PREFLIGHT
+    if (process.platform !== "win32" || process.arch !== "x64") fail("PREFLIGHT_PLATFORM")
+    if (!ROOT || !fs.existsSync(path.join(ROOT, "companion", "dist", "index.js"))) fail("PREFLIGHT_PRODUCT_ROOT")
+    if (!fs.existsSync(path.join(ROOT, "chrome-extension", "build", "chrome-mv3-prod", "manifest.json"))) fail("PREFLIGHT_PRODUCT_ROOT")
+    if (!fs.existsSync(path.join(ROOT, "companion", "dist", "host-scripts-win", "computer-capture.ps1"))) fail("PREFLIGHT_PRODUCT_ROOT")
+    if (!DRIVER_ROOT || !fs.existsSync(path.join(DRIVER_ROOT, ".git"))) fail("PREFLIGHT_DRIVER_ROOT")
+    if (![100, 125, 150].includes(SCALE)) fail("PREFLIGHT_SCALE")
+    if (await portBusy()) fail("PORT_BUSY")
+    deadline = Date.now() + 38 * 60 * 1000
+    const tempRoot = process.env.RUNNER_TEMP && path.isAbsolute(process.env.RUNNER_TEMP) ? process.env.RUNNER_TEMP : os.tmpdir()
+    owned = fs.mkdtempSync(path.join(tempRoot, "cmspark-ind1082-"))
+    dataDir = path.join(owned, "data"); tmp = path.join(owned, "tmp"); profile = path.join(owned, "profile")
+    harnessDir = path.join(owned, "harness"); fixtureDir = path.join(owned, "fixture")
+    for (const dir of [dataDir, tmp, profile, harnessDir, fixtureDir]) fs.mkdirSync(dir, { recursive: true })
+    // Child environment: the job's own Windows environment without anything
+    // that looks like a credential or belongs to this driver, plus this
+    // driver's data directory for the product. Temp and user profile stay
+    // those of the disposable runner session: the keep-list environment of
+    // the first run made Windows PowerShell 5.1 take 12 to 33 s per script
+    // with Add-Type (diagnostic run 48891485683). No integrity or permission
+    // check is switched off anywhere in this object, and no config file is
+    // pre-written.
+    const SECRET_LIKE = /TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL/i
+    env = {}
+    let droppedCredentials = 0, droppedDriverKeys = 0
+    for (const [key, value] of Object.entries(process.env)) {
+      if (SECRET_LIKE.test(key)) { droppedCredentials += 1; continue }
+      if (/^(CMSPARK_|IND1082_)/i.test(key)) { droppedDriverKeys += 1; continue }
+      if (/^(NODE_OPTIONS|NODE_PATH)$/i.test(key) || typeof value !== "string") continue
+      env[key] = value
+    }
+    home = env.USERPROFILE || env.HOME || ""
+    profileDataDir = home ? path.join(home, ".cmspark-agent") : ""
+    env.CMSPARK_DATA_DIR = dataDir
+    env.CMSPARK_SKIP_LOGIN_ENV = "1"
+    // The product's own temporary capture directory lives under the session temp.
+    captureTemp = path.join(env.TEMP || env.TMP || os.tmpdir(), "cmspark-computer")
+    facts.env = {
+      shellEnvironmentInherited: true, droppedCredentialLikeKeys: droppedCredentials, droppedDriverKeys, nodeOptionsInherited: false,
+      isolatedDataDir: true, isolatedTemp: false, isolatedUserProfile: false, presetConfig: false, realCompanionConfigTouched: false,
+      profileDataDirExistedBefore: profileDataDir ? fs.existsSync(profileDataDir) : null,
+      integritySkips: Object.keys(env).filter(key => /SKIP_HOST|ALLOW_HOST_BIN|SKIP_INTEGRITY|WIN_SCRIPTS/i.test(key)),
+      powershellDefaultTimeoutMs: 15000,
+    }
+    facts.driverFiles = Object.fromEntries(fs.readdirSync(HERE).filter(name => /\.(mjs|c|ps1)$/.test(name)).sort().map(name => [name, sha256(path.join(HERE, name))]))
+
+    // ---------------------------------------------------------------- IDENTITY
+    await stage("IDENTITY", async () => {
+      const gitAt = (root, args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 30000 }).trim()
+      const stateDir = process.env.CMSPARK_CHECKOUT_STATE || ""
+      const lines = name => { try { return fs.readFileSync(path.join(stateDir, name), "utf8").split(/\r?\n/).filter(Boolean) } catch { return null } }
+      const before = lines("tracked-before.txt"), after = lines("tracked-after.txt")
+      const contentBefore = lines("content-before.txt"), contentAfter = lines("content-after.txt")
+      const productHead = gitAt(ROOT, ["rev-parse", "HEAD"]), productTree = gitAt(ROOT, ["rev-parse", "HEAD^{tree}"])
+      const driverHead = gitAt(DRIVER_ROOT, ["rev-parse", "HEAD"])
+      const driverStatus = gitAt(DRIVER_ROOT, ["status", "--porcelain", "--untracked-files=no"])
+      const ps = powershell(script("winctl.ps1"), ["-Action", "one"])
+      // Repository-relative names of the tracked files git status lists (a
+      // line-ending-only entry shows here while the content diff stays empty).
+      const statusNames = list => list === null ? null : [...new Set(list.map(line => line.slice(3).trim().split(/\s+->\s+/).pop()).filter(name => /^[A-Za-z0-9._\-/]+$/.test(name)))].slice(0, 40)
+      facts.identity = {
+        productHead, productTree, productHeadMatch: productHead === HEAD, productTreeMatch: productTree === TREE,
+        productTrackedStatusBeforeBuild: before === null ? null : before.length, productTrackedStatusAfterBuild: after === null ? null : after.length,
+        productTrackedStatusNamesBeforeBuild: statusNames(before), productTrackedStatusNamesAfterBuild: statusNames(after),
+        productContentDiffBeforeBuild: contentBefore === null ? null : contentBefore.length, productContentDiffAfterBuild: contentAfter === null ? null : contentAfter.length,
+        driverHead, driverHeadMatch: !process.env.CMSPARK_DRIVER_HEAD || driverHead === process.env.CMSPARK_DRIVER_HEAD, driverTrackedChanges: driverStatus ? driverStatus.split(/\r?\n/).filter(Boolean).length : 0,
+        powershellVersion: closed(String(ps?.psVersion || ""), 16), driverAndProductSeparated: !path.resolve(ROOT).toLowerCase().startsWith(path.resolve(DRIVER_ROOT).toLowerCase() + path.sep),
+      }
+      step("identity", { productHeadMatch: facts.identity.productHeadMatch, productTreeMatch: facts.identity.productTreeMatch, driverHeadMatch: facts.identity.driverHeadMatch, contentDiffAfterBuild: facts.identity.productContentDiffAfterBuild })
+      if (!facts.identity.productHeadMatch || !facts.identity.productTreeMatch) fail("CHECKOUT")
+      if (contentAfter !== null && contentAfter.length > 0) fail("CHECKOUT")
+      if (!facts.identity.driverHeadMatch || facts.identity.driverTrackedChanges > 0) fail("DRIVER_DIRTY")
+    }, true)
+
+    // ---------------------------------------------------------------- DISPLAY
+    await stage("DISPLAY", async () => {
+      let display = powershell(script("display.ps1"), ["-ScalePercent", String(SCALE)])
+      let scriptError = null
+      if (!display || display.error) {
+        // The script's own report is unavailable. The scale is still only
+        // believed when the session's effective DPI reads back as wanted.
+        step("display", { scriptError: display?.error || "DISPLAY_UNREADABLE", errorClass: display?.errorClass || null, status: display?.status ?? null, timedOut: display?.timedOut === true, ms: display?.ms ?? null })
+        const probe = await winctl("list")
+        const probeDpi = Number(probe?.dpi) || 0
+        scriptError = { error: display?.error || "DISPLAY_UNREADABLE", errorClass: display?.errorClass || null, status: display?.status ?? null, timedOut: display?.timedOut === true, ms: display?.ms ?? null, scriptError: display?.scriptError || null, scaleReadBackByWinctl: probeDpi || null }
+        display = { error: "DISPLAY_UNREADABLE", after: { dpi: probeDpi, screen: Array.isArray(probe?.screen) ? probe.screen : null } }
+        if (probeDpi !== Math.round((96 * SCALE) / 100)) fail("DISPLAY_UNREADABLE")
+      }
+      const count = value => Array.isArray(value) ? value.length : null
+      const scaleOf = value => value && typeof value === "object" ? pick(value, ["valid", "recommended", "current", "minimum", "maximum"]) : null
+      const before = display.before || {}, after = display.after || {}
+      facts.display = {
+        perMonitorV2: display.perMonitorV2 === true, psVersion: closed(String(display.psVersion || ""), 16),
+        before: { mode: before.mode, dpi: before.dpi, desktopWindowDpi: Number(before.desktopWindowDpi) || null, deviceCapsDpi: Number(before.deviceCapsDpi) || null, paths: count(before.paths), scale: scaleOf(before.scale), recommendedOverrideIndex: before.recommendedOverrideIndex },
+        modesListed: display.modesListed, modeAttempts: Array.isArray(display.modeAttempts) ? display.modeAttempts.map(row => pick(row, ["requested", "skipped", "listed", "test", "set", "mode"])) : null,
+        afterModeChange: pick(display.afterModeChange, ["mode", "dpi"]), scaleReadForDirect: scaleOf(display.scaleReadForDirect),
+        dpiAttempts: Array.isArray(display.dpiAttempts) ? display.dpiAttempts.map(row => pick(row, ["step", "scaleRel", "rc", "dpiAfter", "wanted"])) : null,
+        scaleStep: closed(String(display.scaleStep || ""), 32), appliedDpiWritten: display.appliedDpiWritten === true, scriptMs: display.ms ?? null,
+        after: { mode: after.mode, dpi: after.dpi, desktopWindowDpi: Number(after.desktopWindowDpi) || null, deviceCapsDpi: Number(after.deviceCapsDpi) || null, scalePercent: after.scalePercent, screen: after.screen, paths: count(after.paths), scale: scaleOf(after.scale), recommendedOverrideIndex: after.recommendedOverrideIndex },
+        scaleAchieved: display.scaleAchieved === true, note: closed(String(display.note || ""), 64),
+      }
+      if (scriptError) facts.display.scriptError = scriptError
+      if (display.scaleAchieved === false) { step("display", { scaleAchieved: false, note: facts.display.note }); fail("SCALE_NOT_OBTAINED") }
+    }, true)
+    // What a fresh process reads after the change: the basis of every later
+    // stage. It also runs in bring-up mode after a failed scale request.
+    await stage("DISPLAY_READBACK", async () => {
+      await sleep(2500)
+      const again = await winctl("list")
+      const rows = Array.isArray(again?.result?.rows) ? again.result.rows : null
+      screen = { width: Number(again?.screen?.[0]) || Number(facts.display.after?.screen?.[0]) || 0, height: Number(again?.screen?.[1]) || Number(facts.display.after?.screen?.[1]) || 0 }
+      const dpi = Number(again?.dpi) || Number(facts.display.after?.dpi) || 96
+      osScale = Math.round((dpi / 96) * 100) / 100
+      const readBack = {
+        dpi, desktopWindowDpi: Number(again?.desktopWindowDpi) || null, deviceCapsDpi: Number(again?.deviceCapsDpi) || null,
+        readingsAgree: [again?.desktopWindowDpi, again?.deviceCapsDpi].every(value => Number(value) === dpi),
+        screen: [screen.width, screen.height], osScale, requestedPercent: SCALE,
+        matchesRequest: Math.round(osScale * 100) === SCALE, screenLargeEnough: screen.width >= 800 && screen.height >= 600,
+        visibleWindows: rows ? rows.length : null, topmostVisibleWindows: rows ? rows.filter(row => row.topmost).length : null,
+        winctlPerMonitorV2: again?.perMonitorV2 === true, psVersion: closed(String(again?.psVersion || ""), 16), psMs: again?.ms ?? null,
+      }
+      facts.display.readBack = readBack
+      step("display-readback", { scalePercent: Math.round(osScale * 100), dpi, matchesRequest: readBack.matchesRequest, screen: readBack.screen, psMs: readBack.psMs })
+      if (!readBack.matchesRequest || !readBack.screenLargeEnough) fail("SCALE_NOT_OBTAINED")
+    }, true)
+
+    // ---------------------------------------------------------------- FIXTURE
+    await stage("FIXTURE", async () => {
+      const built = await buildFixture1082({ productCompanionRoot: path.join(ROOT, "companion"), output: fixtureDir })
+      facts.fixture.build = { target: built.target, foreign: built.foreign, compiler: closed(built.compiler, 32), sourceSha256: built.sourceSha256 }
+    }, true)
+    await stage("BUILD_ATTESTATION", async () => {
+      const manifestFile = path.join(ROOT, "chrome-extension", "build", "chrome-mv3-prod", "manifest.json")
+      const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"))
+      const workerFile = path.join(path.dirname(manifestFile), manifest.background.service_worker)
+      const files = ["companion/dist/computer/executor.js", "companion/dist/computer/companion-ui-mask.js", "companion/dist/computer/companion-ui-rects.js", "companion/dist/ws/lifecycle.js",
+        "companion/dist/message-router.js", "companion/dist/host-use/win/powershell.js", "companion/dist/host-scripts-win/computer-capture.ps1", "companion/src/host-use/win/scripts/computer-capture.ps1",
+        "chrome-extension/build/chrome-mv3-prod/manifest.json", path.relative(ROOT, workerFile).replace(/\\/g, "/")]
+      const text = file => fs.readFileSync(path.join(ROOT, file), "utf8")
+      const workerText = text(files[9]), executorText = text(files[0])
+      facts.build = {
+        sha256: Object.fromEntries(files.map(file => [file, sha256(path.join(ROOT, file))])),
+        builtWorkerReportsSelfRect: workerText.includes("cockpit.self_rect"),
+        builtWorkerRegistersRect: workerText.includes("companion.ui.rect"),
+        builtWorkerSendsDevicePixelRatio: workerText.includes("devicePixelRatio"),
+        executorUsesMask: executorText.includes("framesEqualOutsideSelfUi"),
+        executorGuardUsesWindowOrigin: /rect\.x \+ [a-zA-Z_$][\w$]*\.x/.test(executorText),
+        lifecycleClearsOnClose: text(files[3]).includes("clearCompanionUiRects"),
+        stagedCaptureEqualsSource: sha256(path.join(ROOT, files[6])) === sha256(path.join(ROOT, files[7])),
+      }
+      if (facts.build.builtWorkerReportsSelfRect !== true || facts.build.executorUsesMask !== true) fail("BUILD_ATTESTATION")
+    }, false)
+
+    // -------------------------------------------------------------- COMPANION
+    await stage("COMPANION", async () => {
+      if (await portBusy()) fail("PORT_BUSY")
+      driverToken = crypto.randomBytes(24).toString("hex")
+      const hookPort = await startHookServer()
+      harnessInfoFile = path.join(harnessDir, "harness-info.json")
+      // Only the companion process receives the observer's variables; the
+      // browser and the fixtures get the plain environment.
+      companionEnv = { ...env, IND1082_COMPANION_ROOT: path.join(ROOT, "companion"), IND1082_HARNESS_INFO: harnessInfoFile, IND1082_HARNESS_DIR: harnessDir, IND1082_DRIVER_ORIGIN: `http://127.0.0.1:${hookPort}`, IND1082_DRIVER_TOKEN: driverToken }
+      if (!(await startCompanion())) fail("DAEMON")
+      secret = fs.readFileSync(path.join(dataDir, "ws_secret"), "utf8").trim()
+      if (!/^[a-f0-9]{64}$/.test(secret)) fail("PAIRING")
+      facts.companion = { healthy: true, isolatedDataDir: true, environmentInherited: true, port: PORT, harnessInProcess: true, presetConfig: false }
+      step("companion", { healthy: true })
+    }, true)
+
+    // ---------------------------------------------------------------- BROWSER
+    await stage("BROWSER", async () => {
+      ext = path.join(ROOT, "chrome-extension", "build", "chrome-mv3-prod")
+      const chrome = await installTestChrome(owned)
+      // The browser's own first window is parked in a strip below the target
+      // area (CSS px; the physical position follows the real scale).
+      const parkTop = Math.max(0, Math.round((screen.height - 130) / osScale)), parkWidth = Math.max(400, Math.round(screen.width / osScale) - 40)
+      browser = track(spawn(chrome, [`--user-data-dir=${profile}`, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--remote-allow-origins=*", `--disable-extensions-except=${ext}`, `--load-extension=${ext}`,
+        "--no-first-run", "--no-default-browser-check", "--no-proxy-server", `--window-position=0,${parkTop}`, `--window-size=${parkWidth},120`, "about:blank"], { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
+      let chromeLog = ""
+      browser.stderr.on("data", chunk => { chromeLog += chunk })
+      const parts = await poll(() => browser.spawnFailed ? "spawn-failed" : (() => { try { return devToolsPortSnapshot(fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").replace(/\r/g, "")) } catch { return null } })(), 40000)
+      if (!parts || parts === "spawn-failed") { facts.browser.launchLogBytes = chromeLog.length; facts.browser.spawnFailed = browser.spawnFailed === true; fail("BROWSER") }
+      socketPort = Number(parts[0])
+      socketBase = `ws://127.0.0.1:${parts[0]}`
+      browserClient = await CDP.connect(WebSocket, socketBase + parts[1], 8000, clients)
+      const version = await browserClient.call("Browser.getVersion", {}, 8000)
+      const product = String(version?.product || "")
+      facts.browser = { product: "chrome-for-testing", version: closed(product, 48), versionMatch: product === "Chrome/" + CFT.version, isolatedProfile: true, proxyDisabled: true, archiveBytes: facts.browserSupply.bytes,
+        sha256Match: facts.browserSupply.sha256Match === true, listedVerified: facts.browserSupply.listed === true,
+        official: facts.browserSupply.sha256Match === true && facts.browserSupply.listed === true && product === "Chrome/" + CFT.version, unmodifiedExtension: true, forcedScaleFactorFlag: false, zoomChanged: false, parkedWindowCss: { top: parkTop, height: 120 } }
+      if (!facts.browser.official) fail("CFT_UNAVAILABLE")
+      step("browser", { versionMatch: facts.browser.versionMatch, sha256Match: true })
+    }, true)
+
+    // --------------------------------------------------------------- EXTENSION
+    await stage("EXTENSION", async () => {
+      const connected = await connectWorker()
+      if (!connected) { facts.extension.worker = "ABSENT"; fail("EXTENSION_NOT_LOADED") }
+      facts.extension.worker = "RUNNING"
+      facts.extension.unmodifiedBuild = true
+      step("extension", { workerRunning: true })
+    }, true)
+
+    // ------------------------------------------------------------------ PAIRING
+    await stage("PAIRING", async () => {
+      await harness("/mark", {})
+      const startedAt = Date.now()
+      // The companion's own pairing message, the same one the settings page sends.
+      const accepted = await readWorker(`chrome.runtime.sendMessage({ type: "ws.setSecret", secret: ${JSON.stringify(secret)} }).then(r => !!(r && r.ok)).catch(() => false)`, 10000)
+      if (!accepted) fail("PAIRING_MESSAGE")
+      const connected = state => (state.connectionsSince || []).some(row => row.ev === "out:auth.ok") && (state.connectionsSince || []).some(row => row.ev === "out:connected")
+      let seen = await waitRegistration(connected, 45000)
+      let grant = "none"
+      if (!seen.ok) {
+        // Isolated-profile setup, not a product change: Chromium's local-network
+        // permission can gate the extension's loopback WebSocket. Granting it to
+        // this extension origin only has the effect of answering the browser's
+        // own prompt with "allow", inside the throwaway profile.
+        await harness("/mark", {})
+        try { await browserClient.call("Browser.grantPermissions", { origin, permissions: ["localNetworkAccess"] }, 8000); grant = "fallback" } catch { grant = "unavailable" }
+        seen = await waitRegistration(connected, 30000)
+      }
+      facts.extension.pairing = { message: "ws.setSecret", accepted: true, connected: seen.ok, latencyMs: Date.now() - startedAt, localNetworkGrant: grant,
+        handshakeSurfaces: [...new Set((seen.state?.connectionsSince || []).filter(row => row.ev === "handshake").map(row => row.surface))], authFailures: (seen.state?.connectionsSince || []).filter(row => row.ev === "out:auth.failed").length }
+      if (!seen.ok) fail("PAIRING")
+      step("pairing", { connected: true, localNetworkGrant: grant })
+    }, true)
+
+    // ------------------------------------------------------------ TARGET_START
+    await stage("TARGET_START", async () => {
+      for (const role of ["target", "foreign"]) {
+        const base = path.join(fixtureDir, role)
+        fs.mkdirSync(base, { recursive: true })
+        fixtures[role] = { ready: path.join(base, "ready.json"), cmd: path.join(base, "cmd.txt"), ack: path.join(base, "ack.txt") }
+      }
+      targetChild = track(spawn(path.join(fixtureDir, TARGET_BASENAME), ["-Ready", fixtures.target.ready, "-Cmd", fixtures.target.cmd, "-Ack", fixtures.target.ack], { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
+      foreignChild = track(spawn(path.join(fixtureDir, FOREIGN_BASENAME), ["-Ready", fixtures.foreign.ready, "-Cmd", fixtures.foreign.cmd, "-Ack", fixtures.foreign.ack], { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
+      targetChild.on("error", () => {}); foreignChild.on("error", () => {})
+      const ready = await poll(async () => { if (targetChild.spawnFailed || foreignChild.spawnFailed) return "spawn-failed"; const a = await readReceipt("target"), b = await readReceipt("foreign"); return a && b ? { a, b } : null }, 20000)
+      if (!ready || ready === "spawn-failed") { facts.fixture.spawnFailed = targetChild.spawnFailed === true || foreignChild.spawnFailed === true; fail("FIXTURE_NOT_READY") }
+      targetPid = targetChild.pid; foreignPid = foreignChild.pid
+      const expectedDpi = Math.round(96 * osScale)
+      facts.fixture.run = {
+        targetReady: ready.a.hwnd > 0 && ready.a.perMonitorV2 === true, foreignReady: ready.b.hwnd > 0 && ready.b.perMonitorV2 === true,
+        foreignStartsHidden: ready.b.visible === false, foreignTopmostStyle: ready.b.topmost === true,
+        targetDpi: ready.a.dpi, foreignDpi: ready.b.dpi, osDpi: facts.display.readBack?.dpi, dpiAgree: ready.a.dpi === expectedDpi && ready.b.dpi === expectedDpi && facts.display.readBack?.dpi === expectedDpi,
+        fictional: true, injectsInput: false,
+      }
+      fixtures.foreign.hwnd = Number(ready.b.hwnd) || 0
+      if (!facts.fixture.run.targetReady || !facts.fixture.run.foreignReady || !facts.fixture.run.foreignStartsHidden || !facts.fixture.run.dpiAgree) fail("FIXTURE_NOT_READY")
+      T0 = rect(16, 16, screen.width - 48, screen.height - 150)
+      // Wanted cockpit size in CSS px (600 x 450 when it fits); its physical
+      // size follows the session's real display scale.
+      const fit = Math.min(1, (0.58 * T0.width) / (600 * osScale), (0.8 * T0.height) / (450 * osScale))
+      const dip = { width: Math.max(200, Math.floor(600 * fit)), height: Math.max(150, Math.floor(450 * fit)) }
+      P0 = rect(T0.x + Math.round(T0.width * 0.4), T0.y + Math.round(T0.height * 0.1), Math.round(dip.width * osScale), Math.round(dip.height * osScale))
+      facts.fixture.layout = { target: T0, cockpitWantedPhysical: P0, cockpitWantedCss: dip }
+      step("fixture-windows", { target: true, foreignHidden: true, dpiAgree: true })
+    }, true)
+
+    // -------------------------------------------------------------------- OPEN
+    await stage("OPEN", async () => {
+      await fixtureCmd("target", `move:${T0.x},${T0.y},${T0.width},${T0.height}`)
+      await fixtureCmd("target", "activate")
+      await sleep(350)
+      if (!(await targetGeometry())) fail("TARGET_UNAVAILABLE")
+      const opened = await openCockpit()
+      if (!opened.opened) fail("COCKPIT_OPEN")
+      const first = await measureCockpit("first")
+      const openState = await harness("/state?prune=0")
+      const frames = (openState?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")
+      const visible = frames.filter(row => !row.hidden && [row.x, row.y, row.width, row.height].every(n => typeof n === "number"))
+      const lastVisible = visible.length ? visible[visible.length - 1] : null
+      facts.lifecycle.open = {
+        openLatencyMs: opened.ms, registrationLatencyMs: first.registrationLatencyMs, registrationFrames: frames.filter(row => !row.hidden).length, hiddenFrames: frames.filter(row => row.hidden).length,
+        firstFrameScale: lastVisible ? lastVisible.scale ?? null : null,
+        frameScales: [...new Set(visible.map(row => row.scale).filter(scale => typeof scale === "number"))],
+        // The frames carry CSS px, as the page measures itself.
+        rectFramesMatchPageCss: visible.length > 0 && visible.every(row => page && near(rect(row.x, row.y, row.width, row.height), page.rect, 1)),
+        frameScaleEqualsPage: visible.length > 0 && visible.every(row => page && row.scale === page.devicePixelRatio),
+        // The companion's registered rect is the last frame the page sent,
+        // converted with the scale stated in that same frame.
+        registeredEqualsLastFramePhysical: first.registeredRect && lastVisible && typeof lastVisible.scale === "number"
+          ? near(first.registeredRect, toPhysical(rect(lastVisible.x, lastVisible.y, lastVisible.width, lastVisible.height), lastVisible.scale), 0.51) : null,
+        distinctFrameRects: new Set(visible.map(row => `${row.x},${row.y},${row.width},${row.height}`)).size,
+      }
+      facts.cockpit.first = first
+      facts.cockpit.placement = await placeCockpit(P0)
+      facts.cockpit.placed = await measureCockpit("placed")
+      // Text the cockpit page shows: kept in memory only, used as needles.
+      const text = await readCockpit("document.body ? document.body.innerText : \"\"")
+      cockpitNeedles = [...new Set(String(text || "").split(/\s+/).map(token => token.replace(/[^A-Za-z0-9]/g, "")).filter(token => /^[A-Za-z0-9]{4,24}$/.test(token) && !TARGET_TOKENS.test(token)))].slice(0, 48)
+      facts.cockpit.needles = { count: cockpitNeedles.length }
+      await targetGeometry()
+      if (!first.registered || !facts.cockpit.placed.registered) fail("REGISTRATION")
+      step("cockpit-open", { registered: true, coversPhysical: facts.cockpit.placed.coversPhysical, alwaysOnTop: first.window?.alwaysOnTop, pageDevicePixelRatio: facts.cockpit.placed.page?.devicePixelRatio })
+    }, true)
+
+    await stage("REGISTRATION_HEARTBEAT", async () => {
+      await harness("/mark", {})
+      const startedAt = Date.now()
+      await sleep(65000)
+      const state = await harness("/state?prune=1")
+      const rows = (state?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")
+      const beat = cockpitRow(state?.registry)
+      facts.lifecycle.heartbeat = { windowMs: Date.now() - startedAt, registrationFrames: rows.filter(row => !row.hidden).length, hiddenFrames: rows.filter(row => row.hidden).length,
+        fresh: !!beat, rectEqualsPageCss: page && beat ? near(toRect(beat), page.rect, 1) : null,
+        rectEqualsPagePhysical: page && beat && typeof beat.scale === "number" ? near(toRect(beat), toPhysical(page.rect, page.devicePixelRatio), PHYSICAL_TOLERANCE) : null }
+    }, false)
+
+    await stage("BOUNDARY", async () => {
+      const owner = await harness("/ownership", { hwnd: targetHwnd, cockpitHwnd })
+      const capture = await harness("/capture", { hwnd: cockpitHwnd, cockpitHwnd, forced: false })
+      const forcedCapture = await harness("/capture", { hwnd: cockpitHwnd, cockpitHwnd, forced: true })
+      const target = await harness("/capture", { hwnd: targetHwnd, cockpitHwnd, forced: false })
+      facts.boundary = {
+        targetOwned: owner?.targetOwned === true, foreignEntryRefused: owner?.foreignEntryRefused === true,
+        // Control: the ownership check is exe-path equality and does not single
+        // out the cockpit; an entry naming the cockpit's own exe accepts it.
+        cockpitOwnExeEntryAccepted: owner?.realCockpitRefused === false,
+        cockpitCapture: capture?.ok === true, cockpitCaptureCode: code(capture?.code), cockpitCapturePrefix: code(capture?.psClass),
+        cockpitForcedCapture: forcedCapture?.ok === true, cockpitForcedCaptureCode: code(forcedCapture?.code), cockpitForcedCapturePrefix: code(forcedCapture?.psClass),
+        targetCaptureOk: target?.ok === true, targetCaptureMethod: closed(target?.method, 16), targetCaptureRows: (target?.rows || []).length, targetRawDeleted: target?.deleted === true,
+        forcedVariant: await harness("/variant"),
+      }
+      if (facts.boundary.cockpitCapture || facts.boundary.cockpitForcedCapture) fail("COCKPIT_CAPTURABLE")
+      step("boundary", { cockpitCapture: facts.boundary.cockpitCapture, cockpitCaptureCode: facts.boundary.cockpitCaptureCode, cockpitForcedCapture: facts.boundary.cockpitForcedCapture, targetCaptureOk: facts.boundary.targetCaptureOk })
+    }, false)
+
+    await stage("ARRANGE", async () => {
+      await arrange()
+      if (!T || !TC || !P || !R) fail("GEOMETRY")
+      facts.cockpit.arranged = await measureCockpit("arranged")
+      const points = guardPoints(TC, P, R)
+      guardClasses = points; geometryReady = true
+      const meaning = { both: "on the cockpit and inside the registered rect", phys_only: "on the cockpit, outside the registered rect", reg_only: "off the cockpit, inside the registered rect", clear: "off the cockpit, outside the registered rect" }
+      const probes = Object.keys(points).filter(key => points[key]).map(key => ({ label: key === "physOnly" ? "phys_only" : key === "regOnly" ? "reg_only" : key, x: points[key].x, y: points[key].y }))
+      const results = await guardProbe(probes)
+      facts.guard = results.map(row => {
+        const point = { x: row.x, y: row.y }, on = inside(P, point)
+        return { label: closed(row.label, 32), meaning: meaning[row.label] || null, registered: inside(R, point), physical: on, targetClient: inside(TC, point), hit: closed(row.hit, 16), denied: row.denied === true, code: code(row.code),
+          verdict: on ? (row.denied ? "deny-correct" : "allow-false") : (row.denied ? "deny-false" : "allow-correct") }
+      })
+      facts.arrangement.classes = Object.fromEntries(Object.keys(points).map(key => [key, points[key] ? points[key].score : null]))
+      facts.arrangement.geometry = { target: T, targetClient: TC, cockpitPhysical: P, registered: R, clientOffset: { x: TC.x - T.x, y: TC.y - T.y }, pageRectCss: page?.rect ?? null, pageRectPhysical: page ? toPhysical(page.rect, page.devicePixelRatio) : null, pageDevicePixelRatio: page?.devicePixelRatio ?? null, windowApiRect: apiRect ?? null, osScale }
+      step("arrange", { classes: facts.arrangement.classes, guard: facts.guard.map(row => `${row.label}:${row.verdict}`) })
+    }, false)
+
+    // ------------------------------------------------------------------ TASKS
+    const SIZES = [[360, 300], [300, 240], [240, 180], [200, 150], [160, 120]]
+    const registeredNow = () => R || Rlast
+    const insideSlot = () => centreSlot(inter(inter(registeredNow(), TC), T), SIZES)
+    const outsideSlot = () => findSlot(TC, [registeredNow(), P], SIZES, Math.round(area(T) * 0.055))
+    const slot = { inside: geometryReady ? insideSlot() : null, outside: geometryReady ? outsideSlot() : null }
+    // "Not applicable" is only claimed when the layout was measured and has
+    // no such point; without a measured layout the scenario is simply not executed.
+    const cannotPlace = key => geometryReady && !slot[key]
+    facts.arrangement.slots = { measured: geometryReady, insideRegistered: !!slot.inside, outsideRegistered: !!slot.outside, inside: slot.inside, outside: slot.outside }
+    const showForeignInside = async () => { await fixtureCmd("target", "activate"); await sleep(200); hookArgs.foreign = slot.inside; await fixtureCmd("foreign", `show:${slot.inside.x},${slot.inside.y},${slot.inside.width},${slot.inside.height}`) }
+    // Predictions are written from the product source before the run. On the
+    // reviewed head the registered rect is the physical cockpit rectangle, so
+    // the classes "on the cockpit but outside the registration" and the
+    // reverse exist only in the band the target window's own frame leaves
+    // between the click guard's point (window origin + client point) and the
+    // point the input lands on (client origin + client point).
+    const plan = [
+      { id: "g-both", kind: "both", predicted: "refused by the click guard before any input: guard point and landing on the cockpit" },
+      { id: "d-pw-cockpit-over", kind: "describe", arrange: async () => { await raiseCockpit() }, predicted: "ok; target render frame; target text read; no cockpit text" },
+      { id: "d-fb-cockpit-over", kind: "describe", forced: true, arrange: async () => { await raiseCockpit() }, predicted: "occluded by the cockpit row; no screen text returned" },
+      { id: "d-fb-clean", kind: "describe", forced: true, predicted: "partial (screen capture, no occluder); no screen text returned" },
+      { id: "d-fb-foreign-inside", kind: "describe", forced: true, arrange: showForeignInside, after: () => cleanupWindows(), skipIf: cannotPlace("inside"), skipReason: "na:no-slot-inside-registered-rect",
+        predicted: "occluded by the foreign row; no screen text returned" },
+      { id: "c-fb-cockpit-over", kind: "clear", forced: true, hook: "/hook/raise-cockpit", arrange: async () => { await raiseCockpit() }, predicted: "no pause; no cockpit row in any frame (the target is raised first)" },
+      { id: "c-pw-cockpit-over", kind: "clear", hook: "/hook/raise-cockpit", arrange: async () => { await raiseCockpit() }, predicted: "no pause; no cockpit row in any frame" },
+      { id: "c-fb-foreign-outside", kind: "clear", forced: true, hook: "/hook/foreign-show",
+        arrange: async () => { hookArgs.foreign = slot.outside }, after: () => cleanupWindows(), skipIf: cannotPlace("outside"), skipReason: "na:no-slot-outside-registered-rect",
+        predicted: "pause; one confirmation (denied)" },
+      { id: "c-fb-foreign-inside", kind: "clear", forced: true, hook: "/hook/foreign-show",
+        arrange: async () => { hookArgs.foreign = slot.inside }, after: () => cleanupWindows(), skipIf: cannotPlace("inside"), skipReason: "na:no-slot-inside-registered-rect",
+        predicted: "pause; one confirmation (denied): a foreign window inside the registered rect is an unexplained occluder" },
+      { id: "c-fb-modal-inside", kind: "clear", forced: true, hook: "/hook/modal",
+        arrange: async () => { hookArgs.modal = slot.inside }, after: () => cleanupWindows(), skipIf: cannotPlace("inside"), skipReason: "na:no-slot-inside-registered-rect",
+        predicted: "pause; one confirmation (denied)" },
+      { id: "c-pw-foreign-active", kind: "clear", hook: "/hook/foreign-show-active",
+        arrange: async () => { hookArgs.foreign = slot.outside }, after: () => cleanupWindows(), skipIf: cannotPlace("outside"), skipReason: "na:no-slot-outside-registered-rect",
+        predicted: "pause; one confirmation (denied)" },
+      { id: "c-fb-repaint", kind: "clear", forced: true, hook: "/hook/repaint", after: () => fixtureCmd("target", "repaint"), predicted: "no pause" },
+      { id: "r-pw-cockpit-focused", kind: "clear", injectorMode: "real", arrange: async () => { await focusCockpit(); await sleep(500) }, predicted: "delivered; the target is raised above the cockpit" },
+      { id: "r-fb-clear", kind: "clear", injectorMode: "real", forced: true, arrange: async () => { await raiseCockpit() }, predicted: "delivered" },
+      { id: "g-regonly", kind: "regOnly", skipIf: geometryReady && !guardClasses?.regOnly, skipReason: "na:no-point-off-the-cockpit-whose-guard-point-is-inside-the-registration", predicted: "by code reading NOT delivered: the click guard denies it although the landing is clear of the cockpit" },
+      { id: "g-physonly", kind: "physOnly", injectorMode: "real", skipIf: geometryReady && !guardClasses?.physOnly, skipReason: "na:no-point-on-the-cockpit-whose-guard-point-is-outside-the-registration", predicted: "by code reading the click guard lets it through and the product's own input script refuses the landing" },
+    ]
+    for (const spec of plan) {
+      if (Date.now() > deadline) { facts.tasks.push({ id: spec.id, skipped: "deadline" }); continue }
+      if (spec.skipIf === true) { facts.tasks.push({ id: spec.id, forced: spec.forced === true, injector: spec.injectorMode === "real" ? "real" : "recorder", predicted: spec.predicted, skipped: spec.skipReason }); writeReceipt(); continue }
+      await stage(`TASK:${spec.id}`, async () => {
+        await arrange()
+        await spec.arrange?.()
+        await sleep(250)
+        // A scenario with no such point on this layout is recorded as skipped by the task row itself.
+        await runTask(spec)
+      }, false)
+    }
+
+    // --------------------------------------------------------------- LIFECYCLE
+    await stage("LIFECYCLE:CLOSE", async () => {
+      await arrange()
+      if (!P) throw coded("GEOMETRY")
+      await harness("/mark", {})
+      const startedAt = Date.now()
+      const answer = await cockpitMessage("cockpit.close")
+      const hidden = await poll(async () => { const state = await harness("/state?prune=0"); return (state?.framesSince || []).some(row => row.dir === "in" && row.hidden === true) ? state : null }, 10000)
+      const hiddenAt = Date.now()
+      await sleep(400)
+      const rows = await regRows()
+      const snapshot = await zsnap()
+      const probe = await guardProbe([{ label: "old_center", x: Math.round(P.x + P.width / 2), y: Math.round(P.y + P.height / 2) }])
+      facts.lifecycle.close = { messageOk: answer?.ok === true, hiddenLatencyMs: hidden ? hiddenAt - startedAt : null, registryRowsAfter: Array.isArray(rows) ? rows.length : null,
+        cockpitWindowsAfter: snapshot?.cockpitCandidates ?? null, guardAtOldCentre: { denied: probe[0]?.denied === true, hit: closed(probe[0]?.hit, 16) } }
+      const describe = await runTask({ id: "d-pw-after-close", kind: "describe", predicted: "ok; no cockpit exists" })
+      facts.lifecycle.close.describeAfterClose = { success: describe.result?.success === true, method: describe.result?.steps?.[0]?.method }
+      R = null
+      cockpitHwnd = 0
+    }, false)
+    await stage("LIFECYCLE:REOPEN", async () => {
+      const opened = await openCockpit()
+      const measured = await measureCockpit("reopen")
+      facts.lifecycle.reopen = { opened: opened.opened, openLatencyMs: opened.ms, registrationLatencyMs: measured.registrationLatencyMs, registered: measured.registered, coversPhysical: measured.coversPhysical }
+      if (!measured.registered) throw coded("REOPEN_UNREGISTERED")
+      await placeCockpit(P0)
+      facts.cockpit.reopened = await measureCockpit("reopened-placed")
+    }, false)
+    await stage("LIFECYCLE:PEER_CLOSE", async () => {
+      await arrange()
+      if (!P || !R) throw coded("GEOMETRY")
+      const before = await regRows()
+      const peer = await peerCycle()
+      await sleep(700)
+      const rowsAfter = await regRows()
+      const snapshot = await zsnap()
+      facts.lifecycle.peerClose = { peerChallenged: peer.challenged, peerAccepted: peer.accepted, peerClosed: peer.closed, registeredBefore: Array.isArray(before) ? before.length : null,
+        registeredRightAfter: Array.isArray(rowsAfter) ? rowsAfter.length : null, cleared: Array.isArray(rowsAfter) && rowsAfter.length === 0, cockpitStillDisplayed: !!snapshot?.cockpit }
+      await runTask({ id: "g-gap-peer", kind: "both", predicted: "NOT refused while the registry is empty" })
+      const restored = await waitRegistration(state => !!cockpitRow(state.registry), 40000)
+      R = toRect(cockpitRow(restored.state?.registry))
+      facts.lifecycle.peerClose.restoredAfterMs = restored.ok ? restored.ms : null
+    }, false)
+    await stage("LIFECYCLE:EXPIRY", async () => {
+      await cleanupWindows()
+      await fixtureCmd("target", "activate")
+      await sleep(250)
+      await refreshRegistration(); await physicalCockpit(); await targetGeometry()
+      if (!cockpitClient || cockpitClient.closed) await attachCockpit()
+      if (!cockpitClient) throw coded("COCKPIT_PAGE")
+      if (!P || !R) throw coded("GEOMETRY")
+      await cockpitClient.call("Page.setWebLifecycleState", { state: "frozen" }, 8000)
+      await harness("/mark", {})
+      const startedAt = Date.now()
+      await sleep(95000)
+      // Read strictly without pruning first: the expired row itself.
+      const stale = await harness("/state?prune=0")
+      const probe = await guardProbe([{ label: "both", x: Math.round(R.x + R.width / 2), y: Math.round(R.y + R.height / 2) }])
+      const snapshot = await zsnap()
+      const rows = await regRows()
+      facts.lifecycle.expiry = { frozenMs: Date.now() - startedAt, registrationFramesWhileFrozen: ((stale?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")).length,
+        staleGuardProbeBeforePrune: closed(stale?.guardProbe, 16), staleRowStillDeniesBeforePrune: probe[0]?.denied === true, expired: Array.isArray(rows) && rows.length === 0, cockpitStillDisplayed: !!snapshot?.cockpit }
+      await runTask({ id: "g-gap-expired", kind: "both", predicted: "NOT refused once the registration expired" })
+      try { await cockpitClient.call("Page.setWebLifecycleState", { state: "active" }, 8000) } catch { /* page gone */ }
+      const restored = await waitRegistration(state => !!cockpitRow(state.registry), 40000)
+      R = toRect(cockpitRow(restored.state?.registry))
+      facts.lifecycle.expiry.restoredAfterMs = restored.ok ? restored.ms : null
+    }, false)
+    await stage("LIFECYCLE:WORKER_RESTART", async () => {
+      await cleanupWindows()
+      await fixtureCmd("target", "activate")
+      await sleep(250)
+      await refreshRegistration(); await physicalCockpit(); await targetGeometry()
+      if (!P || !R) throw coded("GEOMETRY")
+      await harness("/mark", {})
+      const workerTargetId = workerInfo?.targetId
+      try { await browserClient.call("Target.closeTarget", { targetId: workerTargetId }, 8000) } catch { /* already gone */ }
+      try { worker?.abort() } catch { /* closed */ }
+      worker = null
+      await sleep(100000)
+      const state = await harness("/state?prune=1")
+      const frames = (state?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")
+      const connections = state?.connectionsSince || []
+      const snapshot = await zsnap()
+      facts.lifecycle.workerRestart = { waitedMs: 100000, registrationFramesAfter: frames.filter(row => !row.hidden).length, hiddenFrames: frames.filter(row => row.hidden).length,
+        closes: connections.filter(row => row.ev === "close").length, workerReconnects: connections.filter(row => row.ev === "out:connected").length,
+        cleared: Array.isArray(state?.registry) && state.registry.length === 0, cockpitStillDisplayed: !!snapshot?.cockpit }
+      await runTask({ id: "g-gap-worker", kind: "both", predicted: "NOT refused after a worker restart until the next cockpit open" })
+      const reconnected = await connectWorker()
+      facts.lifecycle.workerRestart.workerFoundAgain = !!reconnected
+      if (reconnected) {
+        await openCockpit()
+        const restored = await waitRegistration(state => !!cockpitRow(state.registry), 40000)
+        R = toRect(cockpitRow(restored.state?.registry))
+        facts.lifecycle.workerRestart.restoredByOpenAfterMs = restored.ok ? restored.ms : null
+        await placeCockpit(P0)
+        facts.cockpit.afterWorkerRestart = await measureCockpit("after-worker-restart")
+      }
+    }, false)
+    await stage("LIFECYCLE:RECONNECT", async () => {
+      await cleanupWindows()
+      if (!R) { const back = await waitRegistration(state => !!cockpitRow(state.registry), 40000); if (!back.ok) throw coded("REGISTRATION"); R = toRect(cockpitRow(back.state.registry)) }
+      await refreshRegistration(); await physicalCockpit(); await pageMetrics(); await targetGeometry()
+      if (!P || !R) throw coded("GEOMETRY")
+      facts.leftovers.beforeReconnect = await leftovers()
+      const startedAt = Date.now()
+      await stopCompanion()
+      const restartedAt = Date.now()
+      if (!(await startCompanion())) throw coded("DAEMON_RESTART")
+      await harness("/mark", {})
+      const connected = await waitRegistration(state => (state.connectionsSince || []).some(row => row.ev === "out:connected"), 150000)
+      const registered = await waitRegistration(state => !!cockpitRow(state.registry), 45000)
+      const row = cockpitRow(registered.state?.registry) || null
+      await pageMetrics()
+      facts.lifecycle.reconnect = { restarted: true, restartMs: restartedAt - startedAt, reconnectLatencyMs: connected.ok ? connected.ms : null, registrationLatencyMs: registered.ok ? registered.ms : null,
+        registered: registered.ok,
+        equalsPageCss: row && page ? near(toRect(row), page.rect, 1) : null,
+        equalsPagePhysical: row && page && typeof row.scale === "number" ? near(toRect(row), toPhysical(page.rect, page.devicePixelRatio), PHYSICAL_TOLERANCE) : null,
+        registeredRect: row ? toRect(row) : null, pageRectPhysical: page ? toPhysical(page.rect, page.devicePixelRatio) : null, physical: P ? { ...P } : null,
+        republishedOnConnect: ((registered.state?.framesSince || []).filter(item => item.dir === "in" && item.surface === "cockpit" && !item.hidden)).length >= 1 }
+    }, false)
+
+    // --------------------------------------------------------------- LEFTOVERS
+    await stage("LEFTOVERS", async () => {
+      facts.leftovers.current = await leftovers(); facts.leftovers.walk = facts.leftovers.current.walk; facts.leftovers.harness = facts.leftovers.current.harness
+      // The session's scale once more at the very end: a display change that Windows reverted during the run shows here.
+      const end = await winctl("list")
+      const endDpi = Number(end?.dpi) || 0
+      facts.display.readBackEnd = { dpi: endDpi || null, desktopWindowDpi: Number(end?.desktopWindowDpi) || null, deviceCapsDpi: Number(end?.deviceCapsDpi) || null, screen: Array.isArray(end?.screen) ? end.screen : null, matchesRequest: endDpi > 0 && Math.round((endDpi / 96) * 100) === SCALE }
+    }, false)
+  } catch (error) {
+    const value = errorName(error)
+    if (!facts.codes.includes(value)) facts.codes.push(value)
+    facts.stageFailures.push({ stage: facts.stage, code: value, fatal: true })
+    step("stopped", { code: value })
+  } finally {
+    try { await cleanupWindows() } catch { /* owned */ }
+    try { if (worker && !worker.closed && cockpitWindowId) await cockpitMessage("cockpit.close") } catch { /* owned */ }
+    facts.companion.logBytes = daemonLog.length
+    for (const client of clients) { try { client.abort() } catch { /* closed */ } }
+    try { await stopCompanion() } catch { /* owned */ }
+    // A child whose spawn failed has no handle of ours to signal.
+    for (const child of [...children].reverse()) {
+      if (child.spawnFailed || child.exitCode !== null) continue
+      try { child.kill() } catch { /* gone */ }
+      await Promise.race([new Promise(resolve => child.once("exit", resolve)), sleep(10000)])
+    }
+    try { server?.closeAllConnections?.() } catch { /* none */ }
+    try { server?.close() } catch { /* none */ }
+    facts.env.profileDataDirExistedAfter = profileDataDir ? fs.existsSync(profileDataDir) : null
+    try { assess() } catch (error) { facts.expectations.push({ id: "assess", should: "expectations computed", observed: null, holds: null, status: "not-executed", error: errorName(error) }) }
+    facts.outcome = facts.stageFailures.some(item => item.fatal) ? "STOPPED" : "COMPLETE"
+    facts.finishedAt = new Date().toISOString()
+    // 0 only when every stage ran and every expectation holds (or is not applicable on a measured layout).
+    // 2 stopped, 3 ran to the end with a failed stage, 1 ran to the end with an expectation that does not hold or did not execute.
+    facts.exitCode = facts.outcome !== "COMPLETE" ? 2 : facts.stageFailures.length ? 3 : (facts.summary?.doNotHold?.length || facts.summary?.notExecuted?.length) ? 1 : 0
+    writeReceipt()
+    process.stdout.write(`IND1082 ${facts.outcome} mode=${facts.mode} scale=${SCALE} exit=${facts.exitCode} codes=${facts.codes.join(",") || "none"} expectations=${facts.summary?.expectations ?? "?"} hold=${facts.summary?.hold ?? "?"} doNotHold=${(facts.summary?.doNotHold || []).join(",") || "none"} notExecuted=${(facts.summary?.notExecuted || []).join(",") || "none"} notApplicable=${(facts.summary?.notApplicable || []).join(",") || "none"}\n`)
+    try { fs.rmSync(owned, { recursive: true, force: true }) } catch { /* owned temp */ }
+    process.exitCode = facts.exitCode
+  }
+}

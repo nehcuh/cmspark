@@ -5,16 +5,69 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      bringup:
+        description: "Bring-up mode: a failed critical stage is recorded and the run continues; receipts are labelled bring-up and are not acceptance evidence."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  mini-windows:
+  independent-window-mask-1082:
+    # Non-author independent re-review for #1082 (#723) on the fixed product
+    # head. The product is built in a separate worktree whose HEAD and tree
+    # must equal the fixed commit; this branch carries only the test driver
+    # (scripts/acceptance/independent-1082) and this job definition. The
+    # extension under test is the unmodified product build, loaded into a
+    # pinned Chrome for Testing and paired to a real companion built from the
+    # same commit; nothing registers a rect on the product's behalf and no
+    # style or zoom scaling stands in for the display scale.
+    name: Independent window mask real chain (#1082 non-author, ${{ matrix.scale }}%)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        scale: [100, 125, 150]
+    env:
+      CMSPARK_ACCEPT_HEAD: 3629b7544b7fc9b201b5b909da1afa1889be8767
+      CMSPARK_ACCEPT_TREE: b99964df3784370bfea2e1dd441d20f5c04b3ed9
+      CMSPARK_SCALE: ${{ matrix.scale }}
+      CMSPARK_BRINGUP: ${{ github.event_name == 'workflow_dispatch' && inputs.bringup && '1' || '0' }}
+      CMSPARK_DRIVER_HEAD: ${{ github.sha }}
+      CMSPARK_DRIVER_ROOT: ${{ github.workspace }}
+      CMSPARK_ACCEPT_RUN: ${{ github.run_id }}
+      CMSPARK_ACCEPT_ATTEMPT: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create and verify the fixed product worktree
+        shell: bash
+        run: |
+          set -euo pipefail
+          git cat-file -t "$CMSPARK_ACCEPT_HEAD"
+          git worktree add --detach "$RUNNER_TEMP/author-product" "$CMSPARK_ACCEPT_HEAD"
+          P="$RUNNER_TEMP/author-product"
+          test "$(git -C "$P" rev-parse HEAD)" = "$CMSPARK_ACCEPT_HEAD"
+          test "$(git -C "$P" rev-parse 'HEAD^{tree}')" = "$CMSPARK_ACCEPT_TREE"
+          git -C "$P" rev-parse HEAD
+          git -C "$P" rev-parse 'HEAD^{tree}'
+          # Tracked-file state before anything is built. "content" ignores a CR
+          # at end of line, so a line-ending-only entry does not count as a change.
+          S="$RUNNER_TEMP/checkout-state"
+          mkdir -p "$S"
+          git -C "$P" status --porcelain --untracked-files=no > "$S/tracked-before.txt"
+          git -C "$P" diff --ignore-cr-at-eol --numstat > "$S/content-before.txt"
+          echo "autocrlf=$(git -C "$P" config --get core.autocrlf || echo unset)"
+          echo "tracked-status-before=$(wc -l < "$S/tracked-before.txt") content-diff-before=$(wc -l < "$S/content-before.txt")"
+          echo "CMSPARK_PRODUCT_ROOT=$(cygpath -w "$P")" >> "$GITHUB_ENV"
+          echo "CMSPARK_CHECKOUT_STATE=$(cygpath -w "$S")" >> "$GITHUB_ENV"
+
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -22,32 +75,67 @@ jobs:
           cache-dependency-path: |
             companion/package-lock.json
             chrome-extension/package-lock.json
-      - name: Install companion dependencies
+
+      - name: Install and build companion (product worktree)
+        shell: bash
         env:
           ONNXRUNTIME_NODE_INSTALL: skip
         run: |
-          cd companion
+          set -euo pipefail
+          cd "$RUNNER_TEMP/author-product/companion"
           npm ci
-      - name: Install extension dependencies
-        env:
-          ONNXRUNTIME_NODE_INSTALL: skip
-        run: |
-          cd chrome-extension
-          npm ci
-      - name: Build companion and stage Windows scripts
-        run: |
-          cd companion
           npm run build
           npm run stage:win-scripts
-      - name: Build extension
-        run: |
-          cd chrome-extension
-          npm run build
-      - name: Compile acceptance tests
-        run: |
-          cd companion
-          npx tsc -p tsconfig.test.json
-      - name: Mini translation focus and interactive region capture
+
+      - name: Install and build extension (product worktree)
+        shell: bash
         env:
-          CMSPARK_MINI_NATIVE_TRANSLATION: '1'
-        run: node companion/scripts/run-tests.mjs .test-dist/tests/mini-translation-windows-990.test.js
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/author-product/chrome-extension"
+          npm ci
+          npm run build
+
+      - name: Geometry self-test of the driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          node "$GITHUB_WORKSPACE/scripts/acceptance/independent-1082/self-test-geometry.mjs" > "$RUNNER_TEMP/geometry-selftest.json"
+          node -e "const r=require(process.argv[1]);process.stdout.write('geometry self-test ok='+r.ok+' checks='+r.checks+' layouts='+r.layouts+'\n')" "$RUNNER_TEMP/geometry-selftest.json"
+          mkdir -p "$GITHUB_WORKSPACE/acceptance-out"
+          cp "$RUNNER_TEMP/geometry-selftest.json" "$GITHUB_WORKSPACE/acceptance-out/geometry-selftest-${{ matrix.scale }}.json"
+
+      - name: Independent window-mask real chain (#1082 non-author, ${{ matrix.scale }}%)
+        timeout-minutes: 46
+        shell: bash
+        run: |
+          set -uo pipefail
+          # The same reading after the builds: the product that was built must
+          # still be the fixed commit's content.
+          S="$RUNNER_TEMP/checkout-state"
+          git -C "$RUNNER_TEMP/author-product" status --porcelain --untracked-files=no > "$S/tracked-after.txt"
+          git -C "$RUNNER_TEMP/author-product" diff --ignore-cr-at-eol --numstat > "$S/content-after.txt"
+          echo "tracked-status-after=$(wc -l < "$S/tracked-after.txt") content-diff-after=$(wc -l < "$S/content-after.txt")"
+          echo "image=${ImageVersion:-unknown} scale=${CMSPARK_SCALE} bringup=${CMSPARK_BRINGUP}"
+          mkdir -p "$GITHUB_WORKSPACE/acceptance-out"
+          export CMSPARK_INDEPENDENT_OUT="$(cygpath -w "$GITHUB_WORKSPACE/acceptance-out")"
+          node "$GITHUB_WORKSPACE/scripts/acceptance/independent-1082/driver.mjs"
+          code=$?
+          echo "driver-exit=$code"
+          # 0 every stage ran and every expectation holds; 1 an expectation does
+          # not hold or did not execute; 2 stopped at a failed stage; 3 ran to
+          # the end with a failed stage. A bring-up run is never acceptance
+          # evidence, whatever its exit code.
+          exit "$code"
+
+      # Sanitized only: codes, counts, booleans, latencies, numeric rectangles
+      # and digests. No image, window title, path, secret or raw text is uploaded.
+      - name: Upload sanitized independent receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: independent-1082-receipt-${{ matrix.scale }}-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.bringup == true && '-bringup' || '' }}
+          path: acceptance-out/receipt-independent-${{ matrix.scale }}.json
+          if-no-files-found: warn
+          retention-days: 14
