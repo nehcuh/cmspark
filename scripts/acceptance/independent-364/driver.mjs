@@ -65,6 +65,10 @@ const facts = {
   confirmRestored: null, skip: false, detail: "", codes: [], steps: [],
   session: null, sessionAtGate: null, sessionEnd: null, app: null, gates: null,
   firstUnmet: null, flagsAfterGate: null, unexpectedFrame: null,
+  // Per chat turn: the closed class of the turn's tool text and the tool and
+  // frame counters as they stood when the turn had ended (cumulative counts,
+  // so the difference between two neighbouring turns is the turn's own).
+  turns: {}, turnClass: null,
 }
 const { WebSocket } = createRequire(path.join(ROOT, "companion/package.json"))("ws")
 
@@ -175,6 +179,7 @@ async function startReceiver() {
     if (messages.some(message => message?.role === "tool")) facts.model.follow = (facts.model.follow || 0) + 1
     const refusal = refusalFrom(messages)
     if (refusal) {
+      facts.turnClass = refusal
       if (refusal !== "NO_OBSERVATION" && refusal !== "TOOL_TEXT_UNCLASSIFIED") facts.toolClass = refusal
       if (HARD_REFUSALS.has(refusal)) blocked = refusal
     }
@@ -268,6 +273,65 @@ function toolEvents() {
     } catch { /* torn line */ }
   }
   return { starts, exceptions }
+}
+// Closed set of the product's own read / frame / tool-lifecycle events, with
+// their counts. Which of them the product logs is the product's behaviour;
+// an event that never appears simply counts 0.
+const FRAME_EVENTS = ["computer.read.captured", "computer.read.confirm_requested", "computer.read.token_issued", "computer.read.recognized",
+  "computer.desktop_image.confirm_requested", "computer.desktop_image.send", "tool.start", "llm.tool_self_cancel", "llm.tool_execution_exception"]
+// The last three are logged for every tool; only the computer tool's own are
+// counted, the same reading as events.tool.
+const HOST_ONLY = new Set(["tool.start", "llm.tool_self_cancel", "llm.tool_execution_exception"])
+function logRows() {
+  const base = path.join(dataDir, "logs")
+  let text = ""
+  try {
+    for (const name of fs.readdirSync(base).sort()) if (/^companion-.*\.log$/.test(name)) text += fs.readFileSync(path.join(base, name), "utf8") + "\n"
+  } catch { return null }
+  const rows = []
+  for (const line of text.split("\n")) {
+    const at = line.indexOf("{")
+    if (at < 0) continue
+    try { rows.push(JSON.parse(line.slice(at))) } catch { /* torn line */ }
+  }
+  return rows
+}
+function frameEvents() {
+  const rows = logRows()
+  const out = {}
+  for (const name of FRAME_EVENTS) out[name] = null
+  if (!rows) return out
+  for (const name of FRAME_EVENTS) out[name] = rows.filter(row => row.event === name && (!HOST_ONLY.has(name) || row.data?.tool_name === "host_computer")).length
+  return out
+}
+// Each host_computer execution exception, as a closed class: the product's
+// own error code when the logged message equals a literal ComputerError
+// message of the verified author commit, else null; plus the shared closed
+// classifier's class and the message length. The message itself is not kept.
+function toolThrows() {
+  const rows = logRows()
+  if (!rows) return null
+  const codes = new Map()
+  const walk = dir => {
+    let names = []
+    try { names = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const entry of names) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) { if (entry.name !== "tests" && entry.name !== "node_modules" && entry.name !== "dist") walk(full); continue }
+      if (!entry.name.endsWith(".ts") || entry.name.includes(".test.") || entry.name.includes(".spec.")) continue
+      let text = ""
+      try { text = fs.readFileSync(full, "utf8") } catch { continue }
+      for (const match of text.matchAll(/ComputerError\(\s*"([A-Z0-9_]+)"\s*,\s*"((?:[^"\\\n]|\\.)*)"/g)) {
+        try { codes.set(JSON.parse('"' + match[2] + '"'), match[1]) } catch { /* not a plain literal */ }
+      }
+    }
+  }
+  walk(path.join(ROOT, "companion", "src"))
+  return rows.filter(row => row.event === "llm.tool_execution_exception" && row.data?.tool_name === "host_computer").map(row => {
+    const message = typeof row.data?.error === "string" ? row.data.error : ""
+    const klass = classifyToolFollowup(message)
+    return { code: codes.get(message) ?? null, class: klass || "TOOL_TEXT_UNCLASSIFIED", messageLength: message.length }
+  })
 }
 function sessionState() {
   // No console-session probe is implemented for the hosted Windows desktop;
@@ -510,8 +574,20 @@ async function sendMarker() {
   if (!typed) fail("COMPOSER_DISABLED")
   chatSentAt = Date.now()
   sight = {}
+  facts.turnClass = null
   const sent = await read(panel, clickExpression(`el.getAttribute("title")==="发送" && !el.disabled`))
   if (!sent) fail("COMPOSER_DISABLED")
+}
+// Closed-set counters for one ended chat turn. Nothing from the log other
+// than event names, closed classes and counts is kept.
+function turnSnapshot(name) {
+  const tool = toolEvents()
+  facts.turns[name] = {
+    toolClass: typeof facts.turnClass === "string" && facts.turnClass ? facts.turnClass : null,
+    toolStarts: tool.starts, toolExceptions: tool.exceptions,
+    frames: frameEvents(),
+  }
+  return facts.turns[name]
 }
 async function sendAndConfirm(decision) {
   const seen = receiver.received.length
@@ -1102,6 +1178,7 @@ async function main() {
   if (!(facts.retentionShown && facts.targetShown && facts.loopbackShown && rejected.image)) fail("CHAT_REJECT")
   if (facts.counts.before !== 0 || facts.counts.afterReject !== 0 || facts.audit.before !== 0 || facts.audit.afterReject !== 0) fail("AUDIT_MISMATCH")
   step("reject", { received: 0, audit: 0, retention: true, target: true, loopback: true, preview: true })
+  turnSnapshot("reject")
 
   facts.stage = "CHAT_ALLOW"
   const allowed = await sendAndConfirm("allow")
@@ -1121,6 +1198,7 @@ async function main() {
   if (facts.counts.afterAllow !== 1 || audit.count !== 1 || !audit.hostLoopback || audit.pixels || audit.key) fail("AUDIT_MISMATCH")
   if (!await poll(() => read(panel, SEND_IDLE).then(v => v || null), 40000)) fail("CHAT_ALLOW")
   step("allow", { received: 1, audit: 1, previewMatch: true, retention: true, target: true, loopback: true, preview: true })
+  turnSnapshot("allow")
 
   facts.stage = "REVOKE"
   const openApps = async () => {
@@ -1164,6 +1242,7 @@ async function main() {
   facts.frames.revoke = { card: false, image: false, retention: false, target: false, loopback: false, previewBytes: null, previewDigest: null }
   facts.revoke.toolClass = facts.toolClass ?? null
   step("revoke", { received: 1, audit: 1, confirm: false, frameCard: false })
+  turnSnapshot("revoke")
 
   facts.stage = "CONFIRM_RESTORED"
   await openApps()
@@ -1195,13 +1274,14 @@ async function main() {
   facts.gate = null
   facts.stage = "COMPLETE"
   step("restored", { received: 1, audit: 1, confirm: true, frameCard: true })
+  turnSnapshot("restore")
 }
 
 function project() {
   const num = v => typeof v === "number" && Number.isFinite(v) ? v : null
   const counts = facts.counts || {}, audit = facts.audit || {}, model = facts.model || {}
   const out = {
-    schema: 1, issue: 364, executor: "non-author", dispatch: DISPATCH_ID, task: TASK_ID,
+    schema: 2, issue: 364, executor: "non-author", dispatch: DISPATCH_ID, task: TASK_ID,
     executedAt: facts.executedAt, platform: "windows-hosted-github",
     inputType: "synthetic-winforms-fictional-window",
     driver: "scripts/acceptance/independent-364/driver.mjs (executor's own, ported from the executor's macOS driver)",
@@ -1211,7 +1291,8 @@ function project() {
     checkout: facts.checkout ?? null, envHardening: facts.envHardening ?? null,
     browserSupply: facts.browserSupply ?? null, imageChrome: facts.imageChrome ?? null, extensionInstall: facts.extensionInstall ?? null,
     ui: facts.ui ?? null,
-    events: dataDir ? { tool: toolEvents(), gates: gateEvents().slice(-16) } : null,
+    events: dataDir ? { tool: toolEvents(), frames: frameEvents(), throws: toolThrows(), gates: gateEvents().slice(-16) } : null,
+    turns: facts.turns,
     stage: STAGES.includes(facts.stage) ? facts.stage : "PREFLIGHT",
     gate: GATES.includes(facts.gate) ? facts.gate : null,
     toolClass: typeof facts.toolClass === "string" ? facts.toolClass : null,
