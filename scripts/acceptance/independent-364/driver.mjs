@@ -18,7 +18,7 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { spawn, execFileSync } from "node:child_process"
+import { spawn, spawnSync, execFileSync } from "node:child_process"
 import { once } from "node:events"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
@@ -39,6 +39,16 @@ const MODEL_NAME = "quill-vision-fixture"
 const FIXTURE_KEY = "fixture-key-not-a-secret"
 const HEAD = process.env.CMSPARK_ACCEPT_HEAD || "23001aaa116614163413d740d948cc2b6e8f57c4"
 const TREE = "3fa3681e6ab900ff65a08486766811d5474877a1"
+// Official browser supply: Google's Chrome for Testing win64, pinned by byte
+// size and SHA256 (the project's supported desktop-acceptance browser). The
+// archive is verified before anything in it is executed.
+const CFT = {
+  version: "155.0.8059.84",
+  bytes: 206114888,
+  sha256: "507f2a031441d10c62b5e3d4e863f09ac1198a571c1419976cbd8387f639afde",
+  url: "https://storage.googleapis.com/chrome-for-testing-public/155.0.8059.84/win64/chrome-win64.zip",
+}
+const IMAGE_CHROME = ["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"]
 const TASK_ID = "task_8a98a7054b2e"
 const DISPATCH_ID = "ctx_9f5fab4e57ac"
 const STAGES = ["PREFLIGHT", "CHECKOUT", "RECEIVER", "DAEMON", "WINDOW", "BROWSER", "EXTENSION", "PANEL", "PAIRING", "MODEL", "APP", "COORDINATE", "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "CONFIRM_RESTORED", "COMPLETE"]
@@ -70,7 +80,7 @@ const track = c => { children.add(c); return c }
 function fail(code) { facts.codes.push(code); throw Object.assign(new Error(code), { code }) }
 function step(name, detail = {}) { facts.steps.push({ name, at: new Date().toISOString(), ...detail }) }
 async function poll(fn, ms) { const end = Date.now() + ms; while (Date.now() < end) { const v = await fn(); if (v) return v; await sleep(200) } return null }
-async function read(view, expression, ms = 8000) { return view.evaluate(expression, ms) }
+async function read(view, expression, ms = 8000) { return !view || view.closed ? null : view.evaluate(expression, ms) }
 const ASSIGN = `const assign = (input, value) => {
   const proto = input instanceof HTMLSelectElement ? HTMLSelectElement.prototype
     : input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
@@ -145,10 +155,14 @@ function decide(body) {
 function refusalFrom(messages) { return classifyToolFollowup(currentTurnToolText(messages, MARKER)) }
 function sse(chunks) { return chunks.map(chunk => "data: " + JSON.stringify(chunk) + "\n\n").join("") + "data: [DONE]\n\n" }
 function chunk(delta, finish) { return { id: "chatcmpl-364", object: "chat.completion.chunk", created: 1, model: MODEL_NAME, choices: [{ index: 0, delta, finish_reason: finish }] } }
+const receiverPeers = new Set()
+let receiverRequests = 0
 async function startReceiver() {
   const received = []
   server = createServer(async (req, res) => {
-    const remote = req.socket.remoteAddress
+    const remote = String(req.socket.remoteAddress || "")
+    receiverPeers.add(remote)
+    receiverRequests += 1
     if (remote !== "127.0.0.1" && remote !== "::ffff:127.0.0.1") { res.statusCode = 403; res.end(); return }
     if (req.method !== "POST") { res.statusCode = 405; res.end(); return }
     const chunks = []
@@ -165,7 +179,7 @@ async function startReceiver() {
       if (HARD_REFUSALS.has(refusal)) blocked = refusal
     }
     if (decision.kind === "vision") {
-      received.push({ digest: crypto.createHash("sha256").update(decision.image).digest("hex"), bytes: decision.image.length })
+      received.push({ digest: crypto.createHash("sha256").update(decision.image).digest("hex"), bytes: decision.image.length, dataUrl: decision.image.startsWith("data:image/") })
       facts.model.vision = (facts.model.vision || 0) + 1
       res.setHeader("Content-Type", "application/json")
       res.end(JSON.stringify({ id: "chatcmpl-364", object: "chat.completion", created: 1, model: MODEL_NAME, choices: [{ index: 0, message: { role: "assistant", content: "synthetic circle" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }))
@@ -224,7 +238,7 @@ function gateEvents() {
   try {
     for (const name of fs.readdirSync(base).sort()) if (/^companion-.*\.log$/.test(name)) text += fs.readFileSync(path.join(base, name), "utf8") + "\n"
   } catch { return [] }
-  const wanted = new Set(["apps.biometric.verified", "apps.biometric.denied", "apps.biometric.downgrade", "apps.coordinate_enable_denied", "apps.coordinate_enabled", "computer.coordinate_enable_denied", "computer.set_enabled"])
+  const wanted = new Set(["apps.biometric.verified", "apps.biometric.denied", "apps.biometric.downgrade", "apps.biometric.error", "apps.coordinate_enable_denied", "apps.coordinate_enabled", "computer.coordinate_enable_denied", "computer.set_enabled"])
   const rows = []
   for (const line of text.split("\n")) {
     if (!line.includes("apps.biometric") && !line.includes("coordinate_enable") && !line.includes("coordinate_enabled") && !line.includes("computer.set_enabled")) continue
@@ -272,8 +286,8 @@ function windowsEnv() {
   env.TMP = tmp
   env.HOME = home
   env.USERPROFILE = home
-  env.HOMEDRIVE = ""
-  env.HOMEPATH = ""
+  env.HOMEDRIVE = path.parse(home).root.replace(/[\\/]+$/, "")
+  env.HOMEPATH = home.slice(path.parse(home).root.length - 1)
   env.APPDATA = path.join(home, "AppData", "Roaming")
   env.LOCALAPPDATA = path.join(home, "AppData", "Local")
   env.CMSPARK_DATA_DIR = dataDir
@@ -296,8 +310,115 @@ function compileFixture(exe, source) {
   const csc = roots.map(dir => path.join(dir, "csc.exe")).find(candidate => fs.existsSync(candidate))
   if (!csc) fail("WINDOW_BUILD")
   const out = execFileSync(csc, ["/nologo", "/target:winexe", "/out:" + exe, "/r:System.dll", "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll", source], { encoding: "utf8", timeout: 90000 })
-  if (!fs.existsSync(exe)) { facts.detail = String(out).slice(-200); fail("WINDOW_BUILD") }
+  if (!fs.existsSync(exe)) { facts.detail = "fixture-not-compiled"; facts.compilerOutputBytes = String(out).length; fail("WINDOW_BUILD") }
   return csc
+}
+/** Download, verify and extract the pinned Chrome for Testing. Nothing from
+ * the archive runs before its size, digest and entry list are verified. */
+async function installTestChrome(dir) {
+  const supply = { kind: "chrome-for-testing", version: CFT.version, bytes: null, sha256Match: null, listed: null, extracted: null }
+  facts.browserSupply = supply
+  const zip = path.join(dir, "chrome-win64.zip")
+  const dest = path.join(dir, "cft")
+  fs.mkdirSync(dest)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 240000)
+  const hash = crypto.createHash("sha256")
+  let seen = 0
+  const file = fs.createWriteStream(zip, { flags: "wx" })
+  try {
+    const response = await fetch(CFT.url, { signal: controller.signal, redirect: "error" })
+    if (!response.ok || !response.body) fail("CFT_UNAVAILABLE")
+    for await (const piece of response.body) {
+      const buf = Buffer.isBuffer(piece) ? piece : Buffer.from(piece)
+      seen += buf.length
+      if (seen > CFT.bytes) fail("CFT_UNAVAILABLE")
+      hash.update(buf)
+      if (!file.write(buf)) await once(file, "drain")
+    }
+  } finally {
+    clearTimeout(timer)
+    controller.abort()
+    await new Promise(resolve => { file.on("error", resolve); file.end(resolve) })
+  }
+  supply.bytes = seen
+  if (seen !== CFT.bytes) fail("CFT_UNAVAILABLE")
+  supply.sha256Match = hash.digest("hex") === CFT.sha256
+  if (!supply.sha256Match) fail("CFT_UNAVAILABLE")
+  const tar = path.join(process.env.SystemRoot || process.env.WINDIR || "C:\\Windows", "System32", "tar.exe")
+  const listed = spawnSync(tar, ["-tf", zip], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, windowsHide: true })
+  const names = listed.status === 0 && typeof listed.stdout === "string" ? listed.stdout.split(/\r?\n/).filter(Boolean) : null
+  const safe = name => {
+    const slash = String(name).replaceAll("\\", "/")
+    const parts = slash.split("/")
+    return parts[0] === "chrome-win64" && parts.length > 1 && parts.every(part => part && part !== "." && part !== "..")
+  }
+  supply.listed = !!names && names.length >= 1 && names.length <= 400 && names.every(safe) && names.some(name => name.replaceAll("\\", "/") === "chrome-win64/chrome.exe")
+  if (!supply.listed) fail("CFT_UNAVAILABLE")
+  if (spawnSync(tar, ["-xf", zip, "-C", dest], { stdio: "ignore", windowsHide: true }).status !== 0) fail("CFT_UNAVAILABLE")
+  const exe = path.join(dest, "chrome-win64", "chrome.exe")
+  supply.extracted = fs.existsSync(exe) && fs.statSync(exe).isFile()
+  if (!supply.extracted) fail("CFT_UNAVAILABLE")
+  try { fs.unlinkSync(zip) } catch { /* owned temp */ }
+  return exe
+}
+/** What the browser's own profile records about unpacked extensions: counts
+ * and enumerated states only, never file contents. */
+function extensionInstallRead(profileDir, ext) {
+  const norm = value => String(value || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+  for (const name of ["Secure Preferences", "Preferences"]) {
+    let prefs
+    try { prefs = JSON.parse(fs.readFileSync(path.join(profileDir, "Default", name), "utf8")) } catch { continue }
+    const settings = prefs.extensions?.settings || {}
+    const keys = Object.keys(settings)
+    if (!keys.length) continue
+    const matched = keys.filter(key => norm(settings[key]?.path) === norm(ext))
+    return {
+      file: name === "Secure Preferences" ? "secure" : "plain", entries: keys.length, matched: matched.length,
+      states: matched.map(key => Number(settings[key].state)),
+      disableReasons: matched.map(key => Number(settings[key].disable_reasons)),
+    }
+  }
+  return { file: null, entries: 0, matched: 0, states: [], disableReasons: [] }
+}
+/** Run 1 of this driver used the runner image's preinstalled Google Chrome and
+ * the extension's worker never appeared. This probe records, as counts only,
+ * whether that browser registers an unpacked extension given on the command
+ * line, so the report can say which official browser the supported desktop
+ * offers. It never touches the main profile. */
+async function probeImageChrome(ext, env) {
+  const out = { present: false, signature: null, version: null, workerTargets: null, install: null, exited: null }
+  const chrome = IMAGE_CHROME.find(candidate => fs.existsSync(candidate))
+  if (!chrome) return out
+  out.present = true
+  const probeProfile = path.join(owned, "probe-profile")
+  fs.mkdirSync(probeProfile)
+  let child
+  try {
+    out.signature = chromeSignature(chrome)
+    child = track(spawn(chrome, [`--user-data-dir=${probeProfile}`, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--no-first-run", "--no-default-browser-check", "--no-proxy-server", "--window-position=2000,2000", "--window-size=240,160", "about:blank"], { env, stdio: "ignore", windowsHide: false }))
+    const parts = await poll(() => { try { return devToolsPortSnapshot(fs.readFileSync(path.join(probeProfile, "DevToolsActivePort"), "utf8").replace(/\r/g, "")) } catch { return null } }, 25000)
+    if (parts) {
+      const client = await CDP.connect(WebSocket, `ws://127.0.0.1:${parts[0]}${parts[1]}`, 8000, clients)
+      const seen = await client.call("Browser.getVersion", {}, 8000)
+      out.version = String(seen?.product || "")
+      await sleep(15000)
+      const infos = await client.call("Target.getTargets", {}, 8000)
+      out.workerTargets = infos.targetInfos.filter(t => t.type === "service_worker" && /^chrome-extension:\/\/[a-p]{32}\//.test(t.url || "")).length
+      try { client.abort() } catch { /* closed */ }
+      clients.delete(client)
+    }
+    out.install = extensionInstallRead(probeProfile, ext)
+  } catch { out.error = true }
+  finally {
+    if (child && child.exitCode === null) {
+      try { child.kill() } catch { /* gone */ }
+      out.exited = await new Promise(resolve => { const timer = setTimeout(() => resolve(false), 10000); child.once("exit", () => { clearTimeout(timer); resolve(true) }) })
+    } else out.exited = true
+  }
+  const later = extensionInstallRead(probeProfile, ext)
+  if ((out.install?.matched || 0) === 0 && later.matched > 0) out.install = later
+  return out
 }
 const SEND_IDLE = `(() => !!document.querySelector('button[title="发送"]'))()`
 const READ_CONFIRM = `(() => {
@@ -330,6 +451,8 @@ async function parkWindows() {
   })).then(() => true))`)
   await sleep(300)
 }
+/** Read-backs of the two persisted authorization bits, set by main(). */
+const gateDone = {}
 async function finishNonce(view, cockpitOf, expect) {
   const end = Date.now() + 120000
   while (Date.now() < end) {
@@ -337,10 +460,11 @@ async function finishNonce(view, cockpitOf, expect) {
     const cockpit = await cockpitOf()
     const challenge = cockpit ? await read(cockpit, `(() => { const match = (document.body.innerText || "").match(/输入确认码（手动输入，不可粘贴）：([ACDEFGHJKMNPQRTUVWXY34679]{6})/); return match ? match[1] : "" })()`) : ""
     if (!(challenge && cockpit)) {
-      const done = expect === "global"
+      const persisted = gateDone[expect] ? await gateDone[expect]() : false
+      const shown = expect === "global"
         ? await read(view, `(() => { const label=[...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]')); return !!(label && label.querySelector("input").checked) })()`)
         : await read(view, `!!document.querySelector('[title="已允许 agent 在此应用窗口内执行坐标操作"]')`)
-      if (done) return true
+      if (persisted || shown) return true
     }
     if (challenge && cockpit) {
       step("nonce-challenge", { expect })
@@ -517,14 +641,16 @@ async function main() {
   step("fixture-window", { title: WINDOW_TITLE, marker: MARKER })
 
   facts.stage = "BROWSER"
-  const chromeCandidates = ["C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"]
-  const chrome = chromeCandidates.find(candidate => fs.existsSync(candidate))
-  if (!chrome) fail("CHROME_MISSING")
-  const signature = chromeSignature(chrome)
   const ext = path.join(ROOT, "chrome-extension/build/chrome-mv3-prod")
-  const built = path.join(ROOT, "chrome-extension/build/chrome-mv3-prod")
+  const built = ext
   const manifest = JSON.parse(fs.readFileSync(path.join(built, "manifest.json"), "utf8"))
   const pages = manifestPaths(manifest)
+  // Environment reading only (see probeImageChrome): is the image's own
+  // browser usable for an unpacked extension at all?
+  facts.imageChrome = await probeImageChrome(ext, env)
+  step("image-browser-probe", { present: facts.imageChrome.present, version: facts.imageChrome.version, workerTargets: facts.imageChrome.workerTargets, prefsMatched: facts.imageChrome.install?.matched ?? null, exited: facts.imageChrome.exited })
+  const chrome = await installTestChrome(owned)
+  const signature = chromeSignature(chrome)
   browser = track(spawn(chrome, [`--user-data-dir=${profile}`, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--remote-allow-origins=*", `--disable-extensions-except=${ext}`, `--load-extension=${ext}`, "--no-first-run", "--no-default-browser-check", "--no-proxy-server", "--window-position=0,470", "--window-size=1000,280", "about:blank"], { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
   let chromeLog = ""
   browser.stderr.on("data", b => { chromeLog += b })
@@ -535,9 +661,10 @@ async function main() {
   const browserClient = await CDP.connect(WebSocket, socketBase + parts[1], 8000, clients)
   const version = await browserClient.call("Browser.getVersion", {}, 8000)
   const product = String(version?.product || "")
-  facts.browser = { product: "google-chrome", version: product, isolatedProfile: true, proxyDisabled: true,
-    source: "hosted-runner-image-preinstalled", signatureStatus: signature.status, signedByGoogle: signature.google,
-    official: signature.status === "Valid" && signature.google && product.startsWith("Chrome/"), unmodifiedExtension: true }
+  facts.browser = { product: "chrome-for-testing", version: product, versionMatch: product === "Chrome/" + CFT.version, isolatedProfile: true, proxyDisabled: true,
+    source: "chrome-for-testing-public-pinned", sha256Match: facts.browserSupply.sha256Match === true, signatureStatus: signature.status, signedByGoogle: signature.google,
+    official: facts.browserSupply.sha256Match === true && signature.status === "Valid" && signature.google && product === "Chrome/" + CFT.version, unmodifiedExtension: true }
+  if (!facts.browser.official) fail("CFT_UNAVAILABLE")
   targets = () => browserClient.call("Target.getTargets", {}, 8000).then(r => r.targetInfos)
   targetSocket = async id => {
     const list = await (await fetch(`http://127.0.0.1:${parts[0]}/json/list`)).json()
@@ -545,11 +672,13 @@ async function main() {
     if (m.length !== 1 || !String(m[0].webSocketDebuggerUrl || "").startsWith(socketBase + "/devtools/")) fail("BROWSER")
     return m[0].webSocketDebuggerUrl
   }
+  step("browser", { product: "chrome-for-testing", version: product, sha256Match: true, signedByGoogle: signature.google })
+
   facts.stage = "EXTENSION"
   let woke = false
   const workerInfo = await poll(async () => {
     const infos = await targets()
-    const list = infos.filter(t => t.type === "service_worker" && new RegExp("^chrome-extension://[a-p]{32}/" + pages.worker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$").test(t.url))
+    const list = infos.filter(t => t.type === "service_worker" && new RegExp("^chrome-extension://[a-p]{32}/" + pages.worker.replace(/[.*+?^${}()|[\\\]]/g, "\\$&") + "$").test(t.url))
     if (list.length > 1) fail("EXTENSION_NOT_LOADED")
     if (list[0]) return list[0]
     if (!woke) {
@@ -563,7 +692,7 @@ async function main() {
     }
     return null
   }, 30000)
-  if (!workerInfo) fail("EXTENSION_NOT_LOADED")
+  if (!workerInfo) { facts.extensionInstall = extensionInstallRead(profile, ext); fail("EXTENSION_NOT_LOADED") }
   const origin = "chrome-extension://" + workerInfo.url.split("/")[2]
   // Isolated-profile setup, not a product change: Chromium's local-network
   // permission gates the extension page's loopback HTTP/WS. Grant it to this
@@ -585,8 +714,8 @@ async function main() {
   const workerSocket = await poll(() => socketFor(workerInfo.targetId), 8000)
   if (!workerSocket) fail("BROWSER")
   worker = await CDP.connect(WebSocket, workerSocket, 8000, clients)
-  facts.extension = { worker: "RUNNING", page: "OPEN", localNetworkGrant }
-  step("extension", { id: origin.split("/")[2] })
+  facts.extension = { worker: "RUNNING", localNetworkGrant }
+  step("extension", { workerRunning: true, unmodifiedBuild: true })
 
   facts.stage = "PANEL"
   const tab = await poll(() => read(worker, "chrome.tabs.create({url:'about:blank',active:true}).then(t=>Number.isSafeInteger(t.id)?t.id:null)").then(id => Number.isSafeInteger(id) ? id : null), 8000)
@@ -609,13 +738,41 @@ async function main() {
     nonce: crypto.randomBytes(16).toString("hex"),
   })
   facts.gate = null
+  facts.extension.page = "OPEN"
+  step("panel-opened", { nativeSidePanel: true })
+  // Which product control a failed UI step was waiting for, as a closed name
+  // taken from the control's own label, and which page marks were present.
+  const actionLabel = target => {
+    const text = String(target)
+    const named = [/aria-label"\)===\"([^"\\]+)\"/, /textContent(?:\.trim\(\))?==?\"([^"\\]+)\"/, /class(?:Name)?=\"([^"\\]+)\"/].find(pattern => pattern.test(text))
+    return named ? named.exec(text)[1] : "unnamed-control"
+  }
+  const PANEL_MARKS = `(() => {
+    const text = document.body ? document.body.innerText : ""
+    return {
+      settingsHome: !!document.querySelector(".cm-settings-home:not([hidden])"),
+      settingsBack: !!document.querySelector("button.cm-settings-back"),
+      save: !!document.querySelector("button.cm-settings-save"),
+      pairingForm: !!document.querySelector('[data-settings-destination="connection-pairing"]:not([hidden])'),
+      modelChat: !!document.querySelector('[data-settings-destination="model-chat"]:not([hidden])'),
+      connected: !!document.querySelector('[aria-label="已连接"]'),
+      composer: !!document.querySelector('textarea[aria-label="消息内容"]'),
+      send: !!document.querySelector('button[title="发送"]'),
+      firstConversation: !!document.querySelector("button.cm-first-conversation"),
+      menuOpen: !!document.querySelector('[role="menu"]'),
+      chars: text.length,
+    }
+  })()`
+  const noteUi = async action => {
+    facts.ui = { stage: facts.stage, action, marks: await read(panel, PANEL_MARKS, 5000).catch(() => null) }
+  }
   const click = async predicate => {
     const clicked = await poll(() => read(panel, clickExpression(predicate)).then(v => v || null), 10000)
-    if (!clicked) fail(facts.stage)
+    if (!clicked) { await noteUi(actionLabel(predicate)); fail(facts.stage) }
   }
   const waitText = async text => {
     const found = await poll(() => read(panel, `document.body && document.body.innerText.includes(${JSON.stringify(text)})`).then(v => v || null), 20000)
-    if (!found) fail(facts.stage)
+    if (!found) { await noteUi("text:" + text); fail(facts.stage) }
   }
   const settingsHome = async () => {
     for (let i = 0; i < 4; i++) {
@@ -624,7 +781,7 @@ async function main() {
       if (!back) break
       await sleep(200)
     }
-    fail(facts.stage)
+    await noteUi("settings-home"); fail(facts.stage)
   }
 
   facts.stage = "PAIRING"
@@ -702,7 +859,20 @@ async function main() {
     try {
       const cfg = JSON.parse(fs.readFileSync(path.join(dataDir, "config.json"), "utf8"))
       const entries = cfg.apps?.entries ?? {}
-      const token = Object.keys(entries).find(key => String(entries[key]?.exe?.path || "").toLowerCase() === fixtureExe.toLowerCase()) ?? null
+      const normPath = value => String(value || "").replace(/\//g, "\\").toLowerCase().replace(/\\+$/, "")
+      const keys = Object.keys(entries)
+      // Read-back only: the product may normalise the path it stores, so the
+      // entry is matched by path, then by a unique file name, then by the
+      // display name this driver typed. Nothing is written to the config.
+      let token = keys.find(key => normPath(entries[key]?.exe?.path) === normPath(fixtureExe)) ?? null
+      if (!token) {
+        const byName = keys.filter(key => path.basename(normPath(entries[key]?.exe?.path)) === "quilldraft.exe")
+        if (byName.length === 1) token = byName[0]
+      }
+      if (!token) {
+        const byDisplay = keys.filter(key => entries[key]?.display_name === APP_NAME)
+        if (byDisplay.length === 1) token = byDisplay[0]
+      }
       return { coordinateEnabled: cfg.computer?.coordinateEnabled === true, token, appCoordinateAllowed: token ? entries[token]?.coordinateAllowed === true : null }
     } catch { return { coordinateEnabled: null, token: null, appCoordinateAllowed: null } }
   }
@@ -712,23 +882,34 @@ async function main() {
   async function attemptGate(clickExpr, enabledExpr, kind) {
     const from = gateEvents().length
     const clicked = await poll(() => read(panel, clickExpr).then(v => v || null), 12000)
-    if (!clicked) return { ok: false, code: "GATE_UI_ABSENT" }
-    const end = Date.now() + 90000
+    if (!clicked) { await noteUi(actionLabel(clickExpr)); return { ok: false, code: "GATE_UI_ABSENT", method: null, reason: null } }
+    const end = Date.now() + 170000
+    let nonceDriven = false
     while (Date.now() < end) {
-      const checked = await read(panel, enabledExpr).catch(() => false)
+      if (Date.now() > deadline) fail("TIMEOUT")
       const events = gateEvents().slice(from)
-      const denied = events.find(event => event.event === "apps.biometric.denied")
-      const verified = events.find(event => event.event === "apps.biometric.verified")
-      const downgrade = events.find(event => event.event === "apps.biometric.downgrade")
-      if (denied) return { ok: false, code: "BIOMETRIC_DENIED", method: denied.method, reason: denied.reason }
-      if (verified && checked) return { ok: true, method: verified.method }
-      if (downgrade && !verified && !denied) {
-        return { ok: await finishNonce(panel, cockpitOf, kind), method: "manual-nonce", code: "BIOMETRIC_DENIED" }
+      const first = name => events.find(event => event.event === name)
+      const persisted = kind === "global" ? configTokens().coordinateEnabled === true : configTokens().appCoordinateAllowed === true
+      const shown = await read(panel, enabledExpr).catch(() => false)
+      if (persisted && (shown || nonceDriven)) {
+        return { ok: true, method: first("apps.biometric.verified")?.method ?? (nonceDriven ? "manual-nonce" : null), downgrade: first("apps.biometric.downgrade")?.reason ?? null }
       }
-      await sleep(250)
+      if (!nonceDriven && first("apps.biometric.denied")) {
+        const denied = first("apps.biometric.denied")
+        return { ok: false, code: "BIOMETRIC_DENIED", method: denied.method, reason: denied.reason }
+      }
+      if (!nonceDriven && first("apps.biometric.error")) return { ok: false, code: "BIOMETRIC_ERROR", method: null, reason: "error" }
+      if (!nonceDriven && !first("apps.biometric.downgrade") && !persisted) { await sleep(250); continue }
+      // The gate announced a downgrade (or approved without persisting yet):
+      // answer the typed-code confirmation through the cockpit's own controls.
+      nonceDriven = true
+      step("nonce-downgrade", { expect: kind, reason: first("apps.biometric.downgrade")?.reason ?? null })
+      await finishNonce(panel, cockpitOf, kind)
     }
     return { ok: false, code: "GATE_TIMEOUT", method: null, reason: null }
   }
+  gateDone.global = async () => configTokens().coordinateEnabled === true
+  gateDone.app = async () => configTokens().appCoordinateAllowed === true
 
   facts.stage = "APP"
   await settingsHome()
@@ -746,13 +927,14 @@ async function main() {
     if (assign(nameInput, ${JSON.stringify(APP_NAME)}) !== ${JSON.stringify(APP_NAME)}) return false
     return true
   })()`)
-  if (!added) fail("APP")
-  await poll(() => read(panel, clickExpression(`el.textContent.trim()==="添加"`)).then(v => v || null), 10000)
+  if (!added) { await noteUi("app-path-and-name"); fail("APP") }
+  const submitted = await poll(() => read(panel, clickExpression(`el.textContent.trim()==="添加"`)).then(v => v || null), 10000)
+  if (!submitted) { await noteUi("app-add-submit"); fail("APP") }
   await waitText(APP_NAME)
   await read(panel, clickExpression(`el.textContent.trim()==="知道了"`))
   const addedApp = configTokens()
   facts.app = { displayName: APP_NAME, added: addedApp.token !== null, token: addedApp.token, coordinateAllowed: addedApp.appCoordinateAllowed }
-  step("app-added", { displayName: APP_NAME, listed: true, exeIdentified: addedApp.token !== null })
+  step("app-added", { displayName: APP_NAME, listed: true, persisted: addedApp.token !== null, coordinateAllowedBeforeGate: addedApp.appCoordinateAllowed })
 
   facts.stage = "COORDINATE"
   const globalGate = await attemptGate(
@@ -764,7 +946,7 @@ async function main() {
       return true
     })()`,
     `(() => {
-      const label = [...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector("input[type=checkbox]"))
+      const label = [...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]'))
       return !!(label && label.querySelector("input").checked)
     })()`,
     "global")
@@ -854,19 +1036,29 @@ async function main() {
   step("app-authorized", { displayName: APP_NAME, coordinate: true })
 
 
+  // What each confirmation card showed, as read from the product's own page:
+  // a rendered preview image, the target app's name, the loopback receiver
+  // address and the retention sentence. Only booleans, sizes and digests.
+  facts.frames = {}
+  const frameOf = preview => preview ? { image: preview.image === true, retention: preview.retention === true, target: preview.target === true, loopback: preview.loopback === true, previewBytes: num(preview.bytes), previewDigest: preview.digest } : null
+  function num(value) { return typeof value === "number" && Number.isFinite(value) ? value : null }
+
   facts.stage = "CHAT_REJECT"
   facts.gate = "CHAT"
   facts.modelMeasured = true
-  if (!await poll(composerReady, 20000)) fail("COMPOSER_DISABLED")
+  if (!await poll(composerReady, 20000)) { await noteUi("composer"); fail("COMPOSER_DISABLED") }
+  facts.counts.before = receiver.received.length
+  facts.audit.before = readAudit(receiver.port).count
   const rejected = await sendAndConfirm("reject")
   facts.counts.afterReject = receiver.received.length
   facts.audit.afterReject = readAudit(receiver.port).count
+  facts.frames.reject = frameOf(rejected)
   facts.retentionShown = rejected.retention === true
   facts.targetShown = rejected.target === true
   facts.loopbackShown = rejected.loopback === true
   if (!(facts.retentionShown && facts.targetShown && facts.loopbackShown && rejected.image)) fail("CHAT_REJECT")
-  if (facts.counts.afterReject !== 0 || facts.audit.afterReject !== 0) fail("AUDIT_MISMATCH")
-  step("reject", { received: 0, audit: 0, retention: true })
+  if (facts.counts.before !== 0 || facts.counts.afterReject !== 0 || facts.audit.before !== 0 || facts.audit.afterReject !== 0) fail("AUDIT_MISMATCH")
+  step("reject", { received: 0, audit: 0, retention: true, target: true, loopback: true, preview: true })
 
   facts.stage = "CHAT_ALLOW"
   const allowed = await sendAndConfirm("allow")
@@ -877,11 +1069,13 @@ async function main() {
   facts.audit.pixels = audit.pixels
   facts.audit.key = audit.key
   facts.audit.routes = audit.routes
+  facts.frames.allow = frameOf(allowed)
   facts.previewMatch = allowed.digest === receiver.received[0]?.digest
-  if (!(allowed.retention && allowed.image && facts.previewMatch)) fail("PREVIEW_MISMATCH")
+  facts.received = { bytes: num(receiver.received[0]?.bytes), digest: receiver.received[0]?.digest ?? null, dataUrl: receiver.received[0]?.dataUrl === true }
+  if (!(allowed.retention && allowed.target && allowed.loopback && allowed.image && facts.previewMatch)) fail("PREVIEW_MISMATCH")
   if (facts.counts.afterAllow !== 1 || audit.count !== 1 || !audit.hostLoopback || audit.pixels || audit.key) fail("AUDIT_MISMATCH")
   if (!await poll(() => read(panel, SEND_IDLE).then(v => v || null), 40000)) fail("CHAT_ALLOW")
-  step("allow", { received: 1, audit: 1, previewMatch: true })
+  step("allow", { received: 1, audit: 1, previewMatch: true, retention: true, target: true, loopback: true, preview: true })
 
   facts.stage = "REVOKE"
   const openApps = async () => {
@@ -900,9 +1094,12 @@ async function main() {
     box.click()
     return true
   })()`)
-  if (!unchecked) fail("REVOKE")
+  if (!unchecked) { await noteUi("coordinate-toggle-off"); fail("REVOKE") }
   const disabled = await poll(() => read(panel, `(() => { const label=[...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector("input")); return !!(label && !label.querySelector("input").checked) })()`).then(v => v || null), 10000)
-  if (!disabled) fail("REVOKE")
+  if (!disabled) { await noteUi("coordinate-toggle-off"); fail("REVOKE") }
+  const revoked = configTokens()
+  facts.revoke = { uiUnchecked: true, persistedGlobalOff: revoked.coordinateEnabled === false, appBitKept: revoked.appCoordinateAllowed }
+  if (!facts.revoke.persistedGlobalOff) fail("REVOKE")
   await click(`el.getAttribute("aria-label")==="收起面板"`)
   const mark = (facts.model.tool || 0) + (facts.model.idle || 0)
   blocked = ""
@@ -919,28 +1116,40 @@ async function main() {
   if (!quiet || receiver.received.length !== 1) fail("REVOKE")
   facts.counts.afterRevoke = receiver.received.length
   facts.audit.afterRevoke = readAudit(receiver.port).count
-  step("revoke", { received: 1, confirm: false })
+  facts.frames.revoke = { card: false, image: false, retention: false, target: false, loopback: false, previewBytes: null, previewDigest: null }
+  facts.revoke.toolClass = facts.toolClass ?? null
+  step("revoke", { received: 1, audit: 1, confirm: false, frameCard: false })
 
   facts.stage = "CONFIRM_RESTORED"
   await openApps()
-  const rechecked = await read(panel, `(() => {
-    const label = [...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]'))
-    const box = label && label.querySelector("input")
-    if (!box || box.disabled || box.checked) return false
-    box.click()
-    return true
-  })()`)
-  if (!rechecked) fail("CONFIRM_NOT_RESTORED")
-  if (!await finishNonce(panel, cockpitOf, "global")) fail("BIOMETRIC_DENIED")
+  // Re-enabling goes through the same biometric gate as the first time; the
+  // answer is again typed into the cockpit's own confirmation control.
+  const restoreGate = await attemptGate(
+    `(() => {
+      const label = [...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]'))
+      const box = label && label.querySelector("input")
+      if (!box || box.disabled || box.checked) return false
+      box.click()
+      return true
+    })()`,
+    `(() => {
+      const label = [...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]'))
+      return !!(label && label.querySelector("input").checked)
+    })()`,
+    "global")
+  facts.gates.restore = restoreGate
+  if (!restoreGate.ok) { facts.firstUnmet = { stage: "CONFIRM_RESTORED", code: restoreGate.code ?? "BIOMETRIC_DENIED", toggle: "computer.set_enabled", method: restoreGate.method ?? null, reason: restoreGate.reason ?? null }; fail(restoreGate.code ?? "CONFIRM_NOT_RESTORED") }
   await click(`el.getAttribute("aria-label")==="收起面板"`)
   const restored = await sendAndConfirm("reject")
-  facts.confirmRestored = restored.retention === true && restored.image === true && receiver.received.length === 1
+  facts.frames.restore = frameOf(restored)
+  facts.confirmRestored = restored.retention === true && restored.target === true && restored.loopback === true && restored.image === true && receiver.received.length === 1
   facts.counts.afterRestored = receiver.received.length
   facts.audit.afterRestored = readAudit(receiver.port).count
   if (!facts.confirmRestored) fail("CONFIRM_NOT_RESTORED")
+  facts.receiver = { requests: receiverRequests, peers: [...receiverPeers].sort(), loopbackOnly: receiverPeers.size > 0 && [...receiverPeers].every(peer => peer === "127.0.0.1" || peer === "::ffff:127.0.0.1") }
   facts.gate = null
   facts.stage = "COMPLETE"
-  step("restored", { received: 1, confirm: true })
+  step("restored", { received: 1, audit: 1, confirm: true, frameCard: true })
 }
 
 function project() {
@@ -954,7 +1163,9 @@ function project() {
     run: process.env.CMSPARK_ACCEPT_RUN || null, attempt: process.env.CMSPARK_ACCEPT_ATTEMPT || null,
     checkoutHead: facts.checkout?.head ?? facts.head, checkoutTree: facts.checkout?.tree ?? TREE,
     checkoutVerified: facts.checkout?.headMatch === true && facts.checkout?.treeMatch === true,
-    envHardening: facts.envHardening ?? null,
+    checkout: facts.checkout ?? null, envHardening: facts.envHardening ?? null,
+    browserSupply: facts.browserSupply ?? null, imageChrome: facts.imageChrome ?? null, extensionInstall: facts.extensionInstall ?? null,
+    ui: facts.ui ?? null,
     stage: STAGES.includes(facts.stage) ? facts.stage : "PREFLIGHT",
     gate: GATES.includes(facts.gate) ? facts.gate : null,
     toolClass: typeof facts.toolClass === "string" ? facts.toolClass : null,
@@ -965,6 +1176,8 @@ function project() {
     model: { tool: facts.modelMeasured ? num(model.tool) ?? 0 : null, follow: facts.modelMeasured ? num(model.follow) ?? 0 : null, idle: facts.modelMeasured ? num(model.idle) ?? 0 : null, vision: facts.modelMeasured ? num(model.vision) ?? 0 : null },
     modelContext: facts.modelContext ?? null,
     retentionShown: facts.retentionShown, targetShown: facts.targetShown, loopbackShown: facts.loopbackShown,
+    frames: facts.frames ?? null, received: facts.received ?? null, revoke: facts.revoke ?? null,
+    receiver: receiver ? { requests: receiverRequests, peers: [...receiverPeers].sort(), loopbackOnly: receiverPeers.size > 0 && [...receiverPeers].every(peer => peer === "127.0.0.1" || peer === "::ffff:127.0.0.1") } : null,
     previewMatch: facts.previewMatch, confirmRestored: facts.confirmRestored,
     firstUnmet: facts.firstUnmet, gates: facts.gates, app: facts.app,
     flagsAfterGate: facts.flagsAfterGate, unexpectedFrame: facts.unexpectedFrame === true,
@@ -990,7 +1203,8 @@ try {
   await main()
   code = facts.stage === "COMPLETE" ? 0 : 1
 } catch (error) {
-  facts.detail = String(error?.code || error?.message || error)
+  const raw = String(error?.code || error?.message || error)
+  facts.detail = /^[A-Z0-9_]{1,48}$/.test(raw) ? raw : "FAILED"
   code = 1
 } finally {
   for (const client of clients) try { client.abort() } catch { /* closed */ }
