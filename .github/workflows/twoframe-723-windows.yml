@@ -17,7 +17,7 @@ jobs:
   twoframe-723-windows:
     name: Windows two-frame + describe acceptance (#723 D2)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:

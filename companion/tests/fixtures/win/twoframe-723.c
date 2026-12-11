@@ -17,6 +17,8 @@ static const wchar_t *k_cockpit = L"COCKPIT723";
 static const wchar_t *k_cockpit_b = L"COCKPIT723B";
 static const wchar_t *k_dialog = L"DIALOG723";
 
+// UTF-8 bytes, published atomically: a reader never sees a partial receipt and
+// never has to guess the encoding (a wide stream would emit UTF-16).
 static void write_receipt(const wchar_t *path) {
   RECT t, c, d;
   GetWindowRect(g_page, &t);
@@ -24,9 +26,8 @@ static void write_receipt(const wchar_t *path) {
   ZeroMemory(&d, sizeof d);
   if (g_cockpit) GetWindowRect(g_cockpit, &c);
   if (g_dialog) GetWindowRect(g_dialog, &d);
-  FILE *f = _wfopen(path, L"wb");
-  if (!f) return;
-  fwprintf(f,
+  wchar_t json[1024];
+  int len = swprintf(json, 1024,
     L"{\"hwnd\":%lld,\"cockpit\":%lld,\"dialog\":%lld,\"foreground\":%lld,\"minimized\":%s,"
     L"\"targetRect\":{\"x\":%ld,\"y\":%ld,\"width\":%ld,\"height\":%ld},"
     L"\"cockpitRect\":{\"x\":%ld,\"y\":%ld,\"width\":%ld,\"height\":%ld},"
@@ -36,7 +37,30 @@ static void write_receipt(const wchar_t *path) {
     t.left, t.top, t.right - t.left, t.bottom - t.top,
     c.left, c.top, c.right - c.left, c.bottom - c.top,
     d.left, d.top, d.right - d.left, d.bottom - d.top);
-  fclose(f);
+  if (len <= 0 || len >= 1024) return;
+  char utf8[4096];
+  int bytes = WideCharToMultiByte(CP_UTF8, 0, json, len, utf8, (int)sizeof utf8, NULL, NULL);
+  if (bytes <= 0 || (size_t)bytes >= sizeof utf8) return;
+  wchar_t pending[1100];
+  swprintf(pending, 1100, L"%s.pending", path);
+  HANDLE h = CreateFileW(pending, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE) return;
+  DWORD written = 0;
+  WriteFile(h, utf8, (DWORD)bytes, &written, NULL);
+  CloseHandle(h);
+  MoveFileExW(pending, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
+// The command file is plain ASCII bytes written by the test.
+static int read_command(wchar_t *out, int cap) {
+  HANDLE h = CreateFileW(g_cmd, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  char buf[128];
+  DWORD read = 0;
+  ReadFile(h, buf, (DWORD)(sizeof buf - 1), &read, NULL);
+  CloseHandle(h);
+  buf[read] = 0;
+  return MultiByteToWideChar(CP_UTF8, 0, buf, -1, out, cap) > 0;
 }
 
 static HWND make_window(HINSTANCE inst, const wchar_t *title, const wchar_t *text, int x, int y, int w, int h, int topmost) {
@@ -54,13 +78,8 @@ static void poll_commands(void) {
     g_verified_once = 1;
     write_receipt(g_verified);
   }
-  if (GetFileAttributesW(g_cmd) == INVALID_FILE_ATTRIBUTES) return;
   wchar_t buf[64] = {0};
-  FILE *f = _wfopen(g_cmd, L"rb");
-  if (f) {
-    if (!fgetws(buf, 63, f)) buf[0] = 0;
-    fclose(f);
-  }
+  if (!read_command(buf, 64)) return;
   DeleteFileW(g_cmd);
   if (wcsstr(buf, L"cockpit-move") && g_cockpit) {
     RECT r;

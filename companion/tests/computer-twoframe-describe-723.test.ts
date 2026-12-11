@@ -74,14 +74,19 @@ async function startFixture(t: TestContext, exe: string, dir: string, mode: "occ
   const cmd = path.join(dir, `cmd-${tag}.txt`)
   const verifyRequest = path.join(dir, `verify-${tag}.req`)
   const verified = path.join(dir, `verified-${tag}.json`)
-  const child = cp.spawn(exe, ["-Mode", mode, "-Ready", ready, "-Cmd", cmd, "-VerifyRequest", verifyRequest, "-Verified", verified], { windowsHide: true })
-  t.after(() => { try { child.kill() } catch { /* already gone */ } })
+  // No stdio pipes: an unkilled fixture must never keep the test runner alive.
+  const child = cp.spawn(exe, ["-Mode", mode, "-Ready", ready, "-Cmd", cmd, "-VerifyRequest", verifyRequest, "-Verified", verified], { windowsHide: true, stdio: "ignore" })
+  child.unref()
+  const kill = () => { try { child.kill() } catch { /* already gone */ } }
+  t.after(kill)
+  process.once("exit", kill)
   const deadline = Date.now() + 30_000
   // A real child process publishes its receipt; there is no event to await here.
   while (!fs.existsSync(ready)) {
     if (Date.now() > deadline) assert.fail("TWOFRAME_723_READY_TIMEOUT")
     await new Promise(resolve => setTimeout(resolve, 100))
   }
+  // The fixture publishes atomically, so a complete UTF-8 receipt is always read.
   const receipt = JSON.parse(fs.readFileSync(ready, "utf8")) as Receipt
   assert.ok(receipt.hwnd > 0, "TWOFRAME_723_PAGE_WINDOW")
   assert.equal(receipt.minimized, false)
