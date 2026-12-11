@@ -73,7 +73,8 @@ jobs:
       - name: Provision hosted zh-Hans OCR language
         timeout-minutes: 24
         shell: powershell
-        run: & "$env:RUNNER_TEMP\author-product\scripts\ci\ensure-ocr-zh-hans.ps1"
+        run: |
+          & "$env:RUNNER_TEMP\author-product\scripts\ci\ensure-ocr-zh-hans.ps1"
 
       - name: Independent ordinary chat confirmation (#364 non-author)
         timeout-minutes: 32
