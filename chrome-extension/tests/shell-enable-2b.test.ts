@@ -108,9 +108,20 @@ test("a formatted enterprise gate chat.error still exposes navigation and preser
   assert.match(netsecMsg.content, /设置 → 工具与集成 → 网络授权/)
   assert.doesNotMatch(netsecMsg.content, /开启对应电源|侧栏.*场景/)
 
-  // Human-edited normalized explanation mentioning no separate power switch must be preserved verbatim.
+  // Human-edited normalized explanations must be preserved verbatim even when remarks mention
+  // phrases like "工具白名单", while true tool_not_allowed / scope refusals still map normally.
   const customNote = "本机能力未开启：无独立电源，请按团队规范在能力档确认。"
   assert.equal(humanizeSidepanelGateError(customNote), customNote)
+
+  const editedNetsecList = "网络扫描（NetSec）未开启。请到「设置 → 工具与集成 → 网络授权」核对。茉莉备注：本次只看状态，保留现有清单。"
+  const editedNetsecWhitelist = "网络扫描（NetSec）未开启。请到「设置 → 工具与集成 → 网络授权」核对。茉莉备注：本次只看状态，保留现有工具白名单。"
+  for (const note of [editedNetsecList, editedNetsecWhitelist]) {
+    const m = gateErrorChatMessage(note, "thread-a", "id-edited")
+    assert.equal(m.shellEnableNavigation, undefined)
+    assert.equal(m.content, note)
+  }
+  assert.match(humanizeSidepanelGateError("tool_not_allowed"), /本对话工具面已收窄/)
+  assert.match(humanizeSidepanelGateError("NETSEC_SCOPE target denied"), /设置 → 工具与集成 → 网络授权/)
 
   const other = gateErrorChatMessage(format("non_recoverable", "NETSEC_SCOPE target denied"), "thread-a", "id-other")
   assert.equal(other.shellEnableNavigation, undefined)

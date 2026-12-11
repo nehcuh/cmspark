@@ -77,6 +77,7 @@ function isOwnedNetsecError(msg: any, op: PendingNetsecOp): boolean {
 export function NetSecSettingsSection() {
   const { state, dispatch } = useAgentStore()
   const [modules, setModules] = useState<Record<string, ModuleStateView>>({})
+  const [modulesLoaded, setModulesLoaded] = useState(false)
   const [status, setStatus] = useState<NetsecStatus | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [newTarget, setNewTarget] = useState("")
@@ -93,8 +94,9 @@ export function NetSecSettingsSection() {
     | undefined
 
   const netsec = modules.netsec
-  const netsecUnavailable = netsec?.available === false
-  const netsecEnabled = !netsecUnavailable && netsec?.enabled === true
+  const netsecPending = !modulesLoaded
+  const netsecUnavailable = modulesLoaded && (!netsec || netsec.available === false)
+  const netsecEnabled = modulesLoaded && !netsecUnavailable && netsec?.enabled === true
   const allowlist = Array.isArray(netsec?.target_allowlist) ? netsec!.target_allowlist! : []
   const authTargets = threadAuth?.authorized ? threadAuth.targets || [] : []
 
@@ -178,11 +180,17 @@ export function NetSecSettingsSection() {
         const generation = modulesListGeneration(msg.id)
         if (generation == null || generation <= appliedList.current) return
         appliedList.current = generation
-        if (msg.modules) setModules(msg.modules)
+        if (msg.modules) {
+          setModules(msg.modules)
+          setModulesLoaded(true)
+        }
         return
       }
       if (msg?.type === "modules.updated") {
-        if (msg.modules) setModules(msg.modules)
+        if (msg.modules) {
+          setModules(msg.modules)
+          setModulesLoaded(true)
+        }
         if (msgId && retiredIdsRef.current.has(msgId)) return
         const op = pendingOpRef.current
         if (!op) return
@@ -271,7 +279,7 @@ export function NetSecSettingsSection() {
   }, [allowlist.join("\0")])
 
   const enableNetsec = () => {
-    if (pendingOpRef.current || netsecUnavailable) return
+    if (pendingOpRef.current || netsecPending || netsecUnavailable) return
     const id = nextNetsecRequestId("enable")
     setBusy("modules")
     setStatus(null)
@@ -462,7 +470,14 @@ export function NetSecSettingsSection() {
         </div>
       )}
 
-      {netsecUnavailable ? (
+      {netsecPending ? (
+        <div style={styles.banner} data-testid="netsec-loading-banner">
+          <span>正在核对本机「网络扫描」能力状态…</span>
+          <button type="button" style={styles.secondaryBtn} disabled>
+            核对中…
+          </button>
+        </div>
+      ) : netsecUnavailable ? (
         <div style={styles.banner} data-testid="netsec-unavailable-banner">
           <span>本机「网络扫描」能力不可用（当前安装通道或环境未提供该模块）</span>
           <button type="button" style={styles.secondaryBtn} disabled>

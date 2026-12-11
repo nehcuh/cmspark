@@ -15,6 +15,22 @@ export function humanizeSidepanelGateError(raw: string): string {
     .replace(/^❌\s*/u, "")
     .trim()
 
+  // Preserve already-normalized Companion or human-edited guidance that names a concrete
+  // current destination or shell/NetSec qualification without raw machine tokens, before
+  // generic Chinese keyword rules (e.g. "工具白名单") can rewrite it.
+  const hasRawGateToken =
+    /default_sandbox_unavailable|cannot create default sandbox|workspace_root not set|pick a folder first|tool_not_allowed|not in thread tool_whitelist|image_fetch_file_requires_cruise|file_requires_cruise|module_disabled|module_unavailable|module not available:|enterprise_profile|SHELL_PROVISION_RESULT_UNKNOWN|shell_switch_removed|NETSEC_SCOPE|allowlist|file: URL is invalid|WebSocket is not connected|scheme is not allowed|local path is not allowed|contains high-risk APIs|User denied/i.test(
+      body + e,
+    )
+  if (
+    !hasRawGateToken &&
+    /设置 → 工具与集成 →|不要去找 shell 电源|无独立电源|无单独电源|shell 随 enterprise 档提供|能力档确认|网络扫描（NetSec）|本机能力当前不可用/.test(
+      body,
+    )
+  ) {
+    return body
+  }
+
   // Create-fail hard-gate (default sandbox mkdir failed)
   if (/default_sandbox_unavailable|cannot create default sandbox|默认工作区沙箱不可用/i.test(body + e)) {
     return (
@@ -79,21 +95,6 @@ export function humanizeSidepanelGateError(raw: string): string {
       "不要去找 shell 电源。命令执行仍需单独授权。\n\n" +
       "_说明：这与确认弹窗 / 协议解锁不是同一道门。_"
     )
-  }
-
-  // Preserve already-normalized Companion or human-edited guidance that already names
-  // a concrete current destination or shell-qualification explanation without raw machine tokens.
-  const hasRawCapabilityToken =
-    /module_disabled|module_unavailable|module not available:|enterprise_profile|NETSEC_SCOPE|allowlist/i.test(
-      body + e,
-    )
-  if (
-    !hasRawCapabilityToken &&
-    /设置 → 工具与集成 →|不要去找 shell 电源|无独立电源|无单独电源|shell 随 enterprise 档提供|能力档确认|网络扫描（NetSec）|本机能力当前不可用/.test(
-      body,
-    )
-  ) {
-    return body
   }
 
   if (/module_unavailable|module not available:/i.test(body + e)) {

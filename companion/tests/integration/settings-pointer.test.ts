@@ -158,4 +158,9 @@ test("#798 formatChatErrorLine keeps netsec disabled/unavailable copy consistent
   assert.match(unavailableLine, /网络扫描（NetSec）当前不可用/)
   assert.match(unavailableLine, /设置 → 工具与集成 → 网络授权/)
   assert.doesNotMatch(unavailableLine, /开启对应电源|^不可恢复错误/)
+
+  // Human-edited normalized notes with "工具白名单" must not be hijacked as tool_not_allowed.
+  const editedWhitelist =
+    "网络扫描（NetSec）未开启。请到「设置 → 工具与集成 → 网络授权」核对。茉莉备注：本次只看状态，保留现有工具白名单。"
+  assert.equal(formatChatErrorLine("non_recoverable", editedWhitelist), editedWhitelist)
 })

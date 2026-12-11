@@ -199,21 +199,25 @@ test("NetSecSettingsSection isolates unrelated errors, preserves draft on failur
   const findAlert = (tree: any) => flatten(tree).find(n => n.props?.role === "alert")
   const findStatus = (tree: any) => flatten(tree).find(n => n.props?.role === "status")
 
-  // Initial mount requests modules.list
+  // Initial mount requests modules.list and MUST stay in pending/checking state (no clickable "开启") until reply
   let tree = render()
   assert.equal(sent[0].msg.type, "modules.list")
   const initialListId = sent[0].msg.id
+  assert.match(textOf(tree), /正在核对本机「网络扫描」能力状态/)
+  assert.doesNotMatch(textOf(tree), /本机「网络扫描」能力未开启/)
+  assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "开启"), undefined)
+  const loadingBtn = flatten(tree).find(n => n.type === "button" && textOf(n) === "核对中…")
+  assert.ok(loadingBtn)
+  assert.equal(loadingBtn.props.disabled, true)
 
-  // 1. Enable channel failure clears busy and reports error in role="alert" without fake progress text
-  nextResponse = { ok: false, error: "Companion 未连接" }
-  flatten(tree).find(n => n.type === "button" && textOf(n) === "开启").props.onClick()
-  tree = render()
-  assert.match(textOf(findAlert(tree)), /Companion 未连接/)
-  assert.doesNotMatch(textOf(tree), /已发送开启请求/)
-  assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "开启").props.disabled, false)
-
-  // 1b. available=false must render "不可用" with disabled control (never "未开启" or clickable "开启")
+  // 1a. available=false must render "不可用" with disabled control (never "未开启" or clickable "开启"),
+  // and duplicate modules.list receipts with the same id keep it unavailable.
   nextResponse = { ok: true }
+  emit({
+    type: "modules.list",
+    id: initialListId,
+    modules: { netsec: { available: false, enabled: false } },
+  })
   emit({
     type: "modules.list",
     id: initialListId,
@@ -236,7 +240,22 @@ test("NetSecSettingsSection isolates unrelated errors, preserves draft on failur
   assert.match(textOf(tree), /本机「网络扫描」能力不可用/)
   assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "添加"), undefined)
 
+  // 1b. Control: available=true, enabled=false renders "未开启" + enabled "开启"; channel failure clears busy
+  emit({
+    type: "modules.updated",
+    modules: { netsec: { available: true, enabled: false } },
+  })
+  tree = render()
+  assert.match(textOf(tree), /本机「网络扫描」能力未开启/)
+  nextResponse = { ok: false, error: "Companion 未连接" }
+  flatten(tree).find(n => n.type === "button" && textOf(n) === "开启").props.onClick()
+  tree = render()
+  assert.match(textOf(findAlert(tree)), /Companion 未连接/)
+  assert.doesNotMatch(textOf(tree), /已发送开启请求/)
+  assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "开启").props.disabled, false)
+
   // Hydrate enabled netsec module
+  nextResponse = { ok: true }
   emit({
     type: "modules.updated",
     modules: { netsec: { available: true, enabled: true, target_allowlist: [] } },

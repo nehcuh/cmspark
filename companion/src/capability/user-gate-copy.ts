@@ -67,6 +67,21 @@ export function humanizeChatErrorForUser(raw: string): string {
   if (mcpConfirmation === "disconnect") return "MCP 工具的确认连接已断开，未能获得有效批准，工具未执行。\n请重新连接后查看确认台；如需继续，请重新发起。"
   if (mcpConfirmation === "unavailable") return "MCP 工具需要安全确认，但确认通道不可用，工具未执行。\n请连接确认台后重新发起。"
 
+  // Keep lockstep with sidepanel gate-error-copy.ts: preserve already-normalized or human-edited
+  // guidance that names a concrete destination or shell/NetSec explanation without raw machine tokens.
+  const hasRawGateToken =
+    /default_sandbox_unavailable|cannot create default sandbox|workspace_root not set|pick a folder first|tool_not_allowed|not in thread tool_whitelist|image_fetch_file_requires_cruise|file_requires_cruise|module_disabled|module_unavailable|module not available:|enterprise_profile|SHELL_PROVISION_RESULT_UNKNOWN|shell_switch_removed|NETSEC_SCOPE|allowlist|file: URL is invalid|WebSocket is not connected|scheme is not allowed|local path is not allowed|contains high-risk APIs|User denied/i.test(
+      body + e,
+    )
+  if (
+    !hasRawGateToken &&
+    /设置 → 工具与集成 →|不要去找 shell 电源|无独立电源|无单独电源|shell 随 enterprise 档提供|能力档确认|网络扫描（NetSec）|本机能力当前不可用/.test(
+      body,
+    )
+  ) {
+    return body
+  }
+
   if (/default_sandbox_unavailable|cannot create default sandbox/i.test(body)) {
     return (
       "默认工作区沙箱不可用\n" +

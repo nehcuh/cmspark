@@ -160,6 +160,24 @@ def run_at_width(browser, fixture_dir: Path, width: int, gate_fixtures: dict) ->
     }""",
         gate_fixtures,
     )
+    expect(chat_content).to_contain_text("shell 随 enterprise 档提供")
+    # Deliver BOTH human-edited NetSec remarks ("保留现有清单" vs "保留现有工具白名单") with full
+    # current destination and no raw machine tokens — neither may be rewritten as "本对话工具面已收窄".
+    edited_list = "网络扫描（NetSec）未开启。请到「设置 → 工具与集成 → 网络授权」核对。茉莉备注：本次只看状态，保留现有清单。"
+    edited_whitelist = "网络扫描（NetSec）未开启。请到「设置 → 工具与集成 → 网络授权」核对。茉莉备注：本次只看状态，保留现有工具白名单。"
+    for remark in (edited_list, edited_whitelist):
+        page.wait_for_timeout(5)
+        page.evaluate(
+            """(text) => {
+            window.emitRuntime({
+                type: 'chat.error',
+                thread_id: 'demo-798',
+                error: text,
+            });
+        }""",
+            remark,
+        )
+        expect(chat_content).to_contain_text(remark)
 
     # -----------------------------------------------------------------
     # Case 1: Chat SETTINGS_REQUIRED pointer card + chat.error consistency (NetSec & Shell)
@@ -176,7 +194,9 @@ def run_at_width(browser, fixture_dir: Path, width: int, gate_fixtures: dict) ->
     chat_text = chat_content.inner_text()
     assert "本机与工具" not in chat_text, f"[{width}px] stale category leaked into chat: {chat_text}"
     assert "开启对应电源" not in chat_text, f"[{width}px] chat.error wrongly rewrote to scene power switch: {chat_text}"
-    # Only the shell chat.error (NOT the NetSec chat.error) renders shell navigation buttons.
+    assert "本对话工具面已收窄" not in chat_text, f"[{width}px] human-edited whitelist remark was hijacked: {chat_text}"
+    assert "恢复全工具" not in chat_text, f"[{width}px] human-edited whitelist remark was hijacked: {chat_text}"
+    # Only the shell chat.error (NOT the NetSec chat.error or edited remarks) renders shell navigation buttons.
     assert page.get_by_role("button", name="打开场景里的本机能力").count() == 1
     assert page.get_by_role("button", name="打开能力档").count() == 1
 
@@ -274,6 +294,19 @@ def run_at_width(browser, fixture_dir: Path, width: int, gate_fixtures: dict) ->
     netsec_row.get_by_role("button", name="前往网络授权").click()
     page.wait_for_function('document.activeElement?.id === "settings-destination-tools-network"')
     page.wait_for_function("window.sent.some(m => m.type === 'modules.list')")
+    # Hold the landing page's modules.list replies past 650ms: while waiting for confirmation,
+    # NetSecSettingsSection MUST NOT show "未开启" or an actionable "开启" button.
+    netsec_settings = page.get_by_test_id("netsec-settings")
+    loading_banner = netsec_settings.get_by_test_id("netsec-loading-banner")
+    expect(loading_banner).to_be_visible()
+    page.wait_for_timeout(650)
+    expect(loading_banner).to_be_visible()
+    assert "未开启" not in netsec_settings.inner_text()
+    assert netsec_settings.get_by_role("button", name="开启").count() == 0
+    expect(loading_banner.get_by_role("button", name="核对中…")).to_be_disabled()
+    assert_no_forbidden_writes(page, f"{width}px pending modules.list before reply")
+
+    # Release the SAME available=false snapshot (twice, to test duplicate receipt stability)
     reply_all_modules_list(
         "enterprise",
         "unavailable",
@@ -282,13 +315,49 @@ def run_at_width(browser, fixture_dir: Path, width: int, gate_fixtures: dict) ->
             "netsec": {"available": False, "enabled": False},
         },
     )
-    netsec_settings = page.get_by_test_id("netsec-settings")
+    reply_all_modules_list(
+        "enterprise",
+        "unavailable",
+        {
+            "shell": {"available": False, "enabled": False},
+            "netsec": {"available": False, "enabled": False},
+        },
+    )
     unavail_banner = netsec_settings.get_by_test_id("netsec-unavailable-banner")
     expect(unavail_banner).to_be_visible()
     expect(unavail_banner).to_contain_text("不可用")
     assert "未开启" not in netsec_settings.inner_text()
     assert netsec_settings.get_by_role("button", name="开启").count() == 0
     expect(unavail_banner.get_by_role("button", name="不可用")).to_be_disabled()
+
+    # Control: available=true, enabled=false displays "未开启" + enabled "开启" (never clicked — zero writes),
+    # then switching back to available=false restores disabled "不可用".
+    page.evaluate(
+        """() => {
+        window.emitRuntime({
+            type: 'modules.updated',
+            modules: {
+                shell: { available: true, enabled: false },
+                netsec: { available: true, enabled: false },
+            },
+        });
+    }"""
+    )
+    expect(netsec_settings).to_contain_text("本机「网络扫描」能力未开启")
+    expect(netsec_settings.get_by_role("button", name="开启")).to_be_enabled()
+    page.evaluate(
+        """() => {
+        window.emitRuntime({
+            type: 'modules.updated',
+            modules: {
+                shell: { available: false, enabled: false },
+                netsec: { available: false, enabled: false },
+            },
+        });
+    }"""
+    )
+    expect(unavail_banner).to_be_visible()
+    assert netsec_settings.get_by_role("button", name="开启").count() == 0
     assert_no_forbidden_writes(page, f"{width}px unavailable cross-page landing")
     page.get_by_role("button", name="关闭设置").click()
     expect(page.get_by_role("dialog", name="设置", exact=True)).to_be_hidden()
