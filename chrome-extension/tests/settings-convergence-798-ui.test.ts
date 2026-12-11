@@ -212,11 +212,33 @@ test("NetSecSettingsSection isolates unrelated errors, preserves draft on failur
   assert.doesNotMatch(textOf(tree), /已发送开启请求/)
   assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "开启").props.disabled, false)
 
-  // Hydrate enabled netsec module
+  // 1b. available=false must render "不可用" with disabled control (never "未开启" or clickable "开启")
   nextResponse = { ok: true }
   emit({
     type: "modules.list",
     id: initialListId,
+    modules: { netsec: { available: false, enabled: false } },
+  })
+  tree = render()
+  assert.match(textOf(tree), /本机「网络扫描」能力不可用/)
+  assert.doesNotMatch(textOf(tree), /本机「网络扫描」能力未开启/)
+  assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "开启"), undefined)
+  const unavailBtn = flatten(tree).find(n => n.type === "button" && textOf(n) === "不可用")
+  assert.ok(unavailBtn)
+  assert.equal(unavailBtn.props.disabled, true)
+
+  // Even if stale persisted enabled=true arrives with available=false, stay unavailable
+  emit({
+    type: "modules.updated",
+    modules: { netsec: { available: false, enabled: true, target_allowlist: ["198.51.100.1"] } },
+  })
+  tree = render()
+  assert.match(textOf(tree), /本机「网络扫描」能力不可用/)
+  assert.equal(flatten(tree).find(n => n.type === "button" && textOf(n) === "添加"), undefined)
+
+  // Hydrate enabled netsec module
+  emit({
+    type: "modules.updated",
     modules: { netsec: { available: true, enabled: true, target_allowlist: [] } },
   })
   tree = render()

@@ -93,7 +93,8 @@ export function NetSecSettingsSection() {
     | undefined
 
   const netsec = modules.netsec
-  const netsecEnabled = netsec?.enabled === true
+  const netsecUnavailable = netsec?.available === false
+  const netsecEnabled = !netsecUnavailable && netsec?.enabled === true
   const allowlist = Array.isArray(netsec?.target_allowlist) ? netsec!.target_allowlist! : []
   const authTargets = threadAuth?.authorized ? threadAuth.targets || [] : []
 
@@ -270,7 +271,7 @@ export function NetSecSettingsSection() {
   }, [allowlist.join("\0")])
 
   const enableNetsec = () => {
-    if (pendingOpRef.current) return
+    if (pendingOpRef.current || netsecUnavailable) return
     const id = nextNetsecRequestId("enable")
     setBusy("modules")
     setStatus(null)
@@ -461,7 +462,14 @@ export function NetSecSettingsSection() {
         </div>
       )}
 
-      {!netsecEnabled ? (
+      {netsecUnavailable ? (
+        <div style={styles.banner} data-testid="netsec-unavailable-banner">
+          <span>本机「网络扫描」能力不可用（当前安装通道或环境未提供该模块）</span>
+          <button type="button" style={styles.secondaryBtn} disabled>
+            不可用
+          </button>
+        </div>
+      ) : !netsecEnabled ? (
         <div style={styles.banner}>
           <span>本机「网络扫描」能力未开启</span>
           <button type="button" style={styles.primaryBtn} onClick={enableNetsec} disabled={!!busy}>

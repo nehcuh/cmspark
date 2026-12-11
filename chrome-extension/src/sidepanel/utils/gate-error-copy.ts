@@ -56,6 +56,22 @@ export function humanizeSidepanelGateError(raw: string): string {
     )
   }
 
+  if (/module_unavailable:netsec\b|module not available:\s*netsec\b/i.test(body + e)) {
+    return (
+      "📡 **网络扫描（NetSec）当前不可用**\n\n" +
+      "当前安装通道或本机环境未提供网络扫描模块，无法开启。可在 **设置 → 工具与集成 → 网络授权** 核对状态。\n\n" +
+      "_说明：这与确认弹窗 / 协议解锁不是同一道门。_"
+    )
+  }
+
+  if (/module_disabled:netsec\b/i.test(body + e)) {
+    return (
+      "📡 **网络扫描（NetSec）未开启**\n\n" +
+      "请到 **设置 → 工具与集成 → 网络授权** 开启网络扫描模块并配置允许目标（若当前为 community 档，请先在 **设置 → 工具与集成 → 本机能力** 切换到 enterprise 档）。\n\n" +
+      "_说明：这与确认弹窗 / 协议解锁不是同一道门。_"
+    )
+  }
+
   if (/enterprise_profile_required|module_disabled:shell|module not available: shell|SHELL_PROVISION_RESULT_UNKNOWN|shell_switch_removed/.test(body + e)) {
     return (
       "🔌 **本机能力未开启或当前安装通道不足**\n\n" +
@@ -65,7 +81,30 @@ export function humanizeSidepanelGateError(raw: string): string {
     )
   }
 
-  if (/module_disabled|module_unavailable|enterprise_profile|本机能力未开启/i.test(body + e)) {
+  // Preserve already-normalized Companion or human-edited guidance that already names
+  // a concrete current destination or shell-qualification explanation without raw machine tokens.
+  const hasRawCapabilityToken =
+    /module_disabled|module_unavailable|module not available:|enterprise_profile|NETSEC_SCOPE|allowlist/i.test(
+      body + e,
+    )
+  if (
+    !hasRawCapabilityToken &&
+    /设置 → 工具与集成 →|不要去找 shell 电源|无独立电源|无单独电源|shell 随 enterprise 档提供|能力档确认|网络扫描（NetSec）|本机能力当前不可用/.test(
+      body,
+    )
+  ) {
+    return body
+  }
+
+  if (/module_unavailable|module not available:/i.test(body + e)) {
+    return (
+      "🔌 **本机能力当前不可用**\n\n" +
+      "当前安装通道或本机环境未提供该能力模块，无法开启。\n\n" +
+      "_说明：这与确认弹窗 / 协议解锁不是同一道门。_"
+    )
+  }
+
+  if (/module_disabled|enterprise_profile|本机能力未开启/i.test(body + e)) {
     return (
       "🔌 **本机能力未开启**\n\n" +
       "侧栏 **「场景」** → **本机能力** 开启对应电源；若提示 enterprise_profile_required，" +

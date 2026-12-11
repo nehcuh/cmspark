@@ -84,7 +84,7 @@ test("the first shell_exec module failure renders navigation on the tool card", 
   assert.deepEqual(sent.filter(message => FORBIDDEN.includes(message?.type)), [])
 })
 
-test("a formatted enterprise gate chat.error still exposes navigation after the machine code is removed", async () => {
+test("a formatted enterprise gate chat.error still exposes navigation and preserves normalized shell/netsec guidance", async () => {
   const { gateErrorChatMessage } = await import("../src/sidepanel/utils/shell-enable-navigation")
   const format = loadFormatChatErrorLine()
   const formatted = format("non_recoverable", "enterprise_profile_required — set capability_profile=enterprise for shell/netsec")
@@ -92,9 +92,29 @@ test("a formatted enterprise gate chat.error still exposes navigation after the 
   assert.match(formatted, /本机能力未开启或当前安装通道不足/)
   const message = gateErrorChatMessage(formatted, "thread-a", "id-formatted")
   assert.deepEqual(message.shellEnableNavigation, { packs: true, settingsSection: "integrations" })
-  assert.match(message.content, /本机能力/)
+  assert.match(message.content, /shell 随 enterprise 档提供/)
+  assert.match(message.content, /设置 → 工具与集成 → 本机能力/)
+  assert.match(message.content, /不要去找 shell 电源/)
+  assert.doesNotMatch(message.content, /开启对应电源/)
+
+  // Companion-formatted NetSec disabled error must stay consistent with tools-network and never emit shell buttons.
+  const netsecFormatted = format(
+    "non_recoverable",
+    "module_disabled:netsec — enable in settings (modules.set_enabled) before use\nsettings_path: 设置 → 工具与集成 → 网络授权（NetSec）",
+  )
+  const netsecMsg = gateErrorChatMessage(netsecFormatted, "thread-a", "id-netsec-formatted")
+  assert.equal(netsecMsg.shellEnableNavigation, undefined)
+  assert.match(netsecMsg.content, /网络扫描（NetSec）未开启/)
+  assert.match(netsecMsg.content, /设置 → 工具与集成 → 网络授权/)
+  assert.doesNotMatch(netsecMsg.content, /开启对应电源|侧栏.*场景/)
+
+  // Human-edited normalized explanation mentioning no separate power switch must be preserved verbatim.
+  const customNote = "本机能力未开启：无独立电源，请按团队规范在能力档确认。"
+  assert.equal(humanizeSidepanelGateError(customNote), customNote)
+
   const other = gateErrorChatMessage(format("non_recoverable", "NETSEC_SCOPE target denied"), "thread-a", "id-other")
   assert.equal(other.shellEnableNavigation, undefined)
+  assert.match(other.content, /设置 → 工具与集成 → 网络授权/)
 })
 
 function latestList(ui: { messages: Array<{ type?: string; id?: unknown }> }) {

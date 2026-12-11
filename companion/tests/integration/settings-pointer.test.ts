@@ -139,3 +139,23 @@ test("settingsRequiredResult: fixed strings only — no arming phrase anywhere",
   assert.ok(!blob.includes("我了解风险"), "pointer payload must never quote the arming phrase")
   assert.equal(r?.data.settings_path, TOOL_SETTINGS_POINTERS["netsec_port_scan"].settings_path)
 })
+
+test("#798 formatChatErrorLine keeps netsec disabled/unavailable copy consistent with Settings tools-network", async () => {
+  const { formatChatErrorLine } = await import("../../src/capability/user-gate-copy")
+  const ptr = settingsRequiredResult(
+    "netsec_port_scan",
+    "module_disabled:netsec — enable in settings (modules.set_enabled) before use",
+    "module_disabled",
+  )
+  assert.ok(ptr)
+  const disabledLine = formatChatErrorLine("non_recoverable", ptr!.error)
+  assert.match(disabledLine, /网络扫描（NetSec）未开启/)
+  assert.match(disabledLine, /设置 → 工具与集成 → 网络授权/)
+  assert.doesNotMatch(disabledLine, /侧栏「场景」→「本机能力」开启对应电源|本机能力未开启或当前安装通道不足/)
+  assert.doesNotMatch(disabledLine, /^不可恢复错误/)
+
+  const unavailableLine = formatChatErrorLine("non_recoverable", "module_unavailable:netsec")
+  assert.match(unavailableLine, /网络扫描（NetSec）当前不可用/)
+  assert.match(unavailableLine, /设置 → 工具与集成 → 网络授权/)
+  assert.doesNotMatch(unavailableLine, /开启对应电源|^不可恢复错误/)
+})
