@@ -6,11 +6,12 @@ export type CompanionUiSurface = "overlay" | "hud" | "tray" | "pairing" | "mini"
 
 export type CompanionUiRect = {
   surface: CompanionUiSurface
+  /** Physical screen pixels; converted from the emitter's DIP at registration. */
   x: number
   y: number
   width: number
   height: number
-  /** Device pixel ratio the emitter measured; absent = not trusted for masking. */
+  /** Device pixel ratio the emitter measured the registration in; absent = unplaced. */
   scale?: number
   /** Registration time; a rect that is not refreshed expires. */
   updatedAt?: number
@@ -50,14 +51,28 @@ export function applyCompanionUiRectEvent(
   const height = Number(o.height)
   if (![x, y, width, height].every((n) => Number.isFinite(n))) return false
   if (width > MAX_RECT_EDGE || height > MAX_RECT_EDGE) return false
-  // The emitter must state the coordinate basis it measured in; a rect without
-  // one cannot be compared with capture geometry and is never trusted for masking.
+  // The emitter may state the coordinate basis it measured in. When it does, the
+  // registration arrives in device-independent pixels and every consumer (click
+  // guard, capture occluders) works in physical screen pixels, so it is converted
+  // here. The cockpit MUST state it: an unplaceable registration must never deny
+  // a legitimate click and must never let a protected one through. Existing
+  // summoner surfaces keep their historical scale-less wire shape.
   const scale = o.scale === undefined ? undefined : Number(o.scale)
   if (scale !== undefined && !(Number.isFinite(scale) && scale > 0.25 && scale < 8)) return false
-  setCompanionUiRect({ surface: s, x, y, width, height, scale, updatedAt: Date.now() })
+  if (s === "cockpit" && scale === undefined) return false
+  setCompanionUiRect({
+    surface: s,
+    x: scale === undefined ? x : x * scale,
+    y: scale === undefined ? y : y * scale,
+    width: scale === undefined ? width : width * scale,
+    height: scale === undefined ? height : height * scale,
+    scale,
+    updatedAt: Date.now(),
+  })
   return true
 }
 
+/** Stores an already-physical rect; `applyCompanionUiRectEvent` is the wire entry. */
 export function setCompanionUiRect(
   next: CompanionUiRect | { surface: CompanionUiSurface; hidden: true },
 ): void {
@@ -86,9 +101,9 @@ export function getCompanionUiRects(now = Date.now()): CompanionUiRect[] {
 }
 
 /**
- * Registrations that may be used to mask a dialog frame pair: fresh, and
- * carrying the coordinate basis the emitter measured. Anything else stays
- * click-guard-only and never suppresses detection.
+ * Registrations usable for the dialog frame-pair proof: live, and carrying the
+ * coordinate basis they were measured in. A scale-less registration cannot be
+ * placed against capture geometry, so it never suppresses detection.
  */
 export function getTrustedCompanionUiRects(now = Date.now()): CompanionUiRect[] {
   return getCompanionUiRects(now).filter((rect) => rect.scale !== undefined)

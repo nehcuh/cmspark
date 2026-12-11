@@ -29,20 +29,28 @@ function intersection(a: RectPx, b: RectPx): number {
   const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
   return w > 0 && h > 0 ? w * h : 0
 }
+function iou(a: RectPx, b: RectPx): number {
+  const inter = intersection(a, b)
+  if (inter <= 0) return 0
+  const union = area(a) + area(b) - inter
+  return union > 0 ? inter / union : 0
+}
 
 /**
- * Occluder rows the capture itself reported, in the capture's own coordinate
- * space, that sit inside a trusted self-UI registration. A row only counts when
- * at least half of it lies inside a registered rect.
+ * A capture occluder row only counts as ours when its geometry essentially
+ * coincides with a registration. Lying inside the registered area is NOT
+ * enough: a foreign window that opens wholly or mostly inside our cockpit's
+ * rect must keep the original pause and human confirmation.
  */
+export const SELF_UI_ROW_MATCH_IOU = 0.85
+
 export function selfUiOccluderRows(observation: CaptureObservation | null, rects: readonly CompanionUiRect[]): RectPx[] {
   if (!observation) return []
   const rows: RectPx[] = []
   for (const row of observation.occludedBy) {
-    const rowArea = area(row.rect)
-    if (rowArea <= 0) continue
+    if (area(row.rect) <= 0) continue
     for (const rect of rects) {
-      if (intersection(row.rect, rect) >= rowArea / 2) {
+      if (iou(row.rect, rect) >= SELF_UI_ROW_MATCH_IOU) {
         rows.push(row.rect)
         break
       }
@@ -86,8 +94,17 @@ export async function framesEqualOutsideSelfUi(input: {
     const frames = [input.before, input.after]
     // A frame that renders the target itself cannot contain our cockpit.
     if (frames.some(frame => frame.observation?.capture_method !== "bitblt")) return false
-    const rows = [...selfUiOccluderRows(input.before.observation, input.rectsBefore), ...selfUiOccluderRows(input.after.observation, input.rectsAfter)]
-    if (rows.length === 0) return false
+    const rowsBefore = selfUiOccluderRows(input.before.observation, input.rectsBefore)
+    const rowsAfter = selfUiOccluderRows(input.after.observation, input.rectsAfter)
+    if (rowsBefore.length === 0 && rowsAfter.length === 0) return false
+    // Every occluder the capture reported must be accounted for as ours. An
+    // unexplained occluder — including a foreign window that opened inside our
+    // registered rect — means ownership is uncertain, so the original detection
+    // and the human confirmation stay.
+    for (const [frame, rows] of [[input.before, rowsBefore], [input.after, rowsAfter]] as const) {
+      if (rows.length !== (frame.observation?.occludedBy.length ?? 0)) return false
+    }
+    const rows = [...rowsBefore, ...rowsAfter]
     const decoded = await Promise.all(frames.map(async frame => decodePngToRgba(await input.read(frame.path))))
     for (const [index, frame] of frames.entries()) {
       const image = decoded[index]

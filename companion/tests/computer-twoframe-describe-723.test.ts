@@ -118,6 +118,11 @@ async function startFixture(t: TestContext, exe: string, dir: string, mode: "occ
   }
 }
 
+/** Registrations travel in device-independent pixels plus the measured scale. */
+function dip(rect: Rect, scale: number): Rect {
+  return { x: rect.x / scale, y: rect.y / scale, width: rect.width / scale, height: rect.height / scale }
+}
+
 function configFor(exePath: string): CompanionConfig {
   return {
     apps: {
@@ -284,12 +289,12 @@ test("723 D2 a cockpit that moves and re-registers no longer pauses the task", {
   t.after(() => clearCompanionUiRects())
   clearCompanionUiRects()
   const before = fixture.receipt.cockpitRect
-  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...before, scale: fixture.receipt.scale }), true)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...dip(before, fixture.receipt.scale), scale: fixture.receipt.scale }), true)
   const masked = await runTask(t, {
     exe, page: fixture.receipt.hwnd, actions: CLICK, forcedFallback: true, command: fixture.command, actionCommand: "cockpit-move",
     locator: new FixedLocator(),
     // The extension re-registers the moved rect on its bounds event.
-    onAction: () => { applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", x: before.x + MOVE.dx, y: before.y + MOVE.dy, width: before.width, height: before.height, scale: fixture.receipt.scale }) },
+    onAction: () => { applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...dip({ x: before.x + MOVE.dx, y: before.y + MOVE.dy, width: before.width, height: before.height }, fixture.receipt.scale), scale: fixture.receipt.scale }) },
   })
   assert.equal(masked.result.success, true, JSON.stringify(masked.result).slice(0, 400))
   assert.equal(masked.confirms, 0, "a move confined to registered self-UI rects must not re-L2")
@@ -313,7 +318,7 @@ test("723 D2 an unregistered move, a stale rect and a stable foreign dialog stil
 
   const stale = await startFixture(t, exe, dir, "occluded")
   clearCompanionUiRects()
-  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...stale.receipt.cockpitRect, scale: stale.receipt.scale }), true)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...dip(stale.receipt.cockpitRect, stale.receipt.scale), scale: stale.receipt.scale }), true)
   const stillPaused = await runTask(t, { exe, page: stale.receipt.hwnd, actions: CLICK, forcedFallback: true, command: stale.command, actionCommand: "cockpit-move", locator: new FixedLocator() })
   assert.equal(stillPaused.result.errorCode, "DIALOG_PAUSED_DENIED", "a move the extension never re-registered must still pause")
   stale.stop()
@@ -321,7 +326,7 @@ test("723 D2 an unregistered move, a stale rect and a stable foreign dialog stil
   const dialog = await startFixture(t, exe, dir, "occluded")
   clearCompanionUiRects()
   const rect = dialog.receipt.cockpitRect
-  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...rect, scale: dialog.receipt.scale }), true)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...dip(rect, dialog.receipt.scale), scale: dialog.receipt.scale }), true)
   const detected = await runTask(t, {
     exe, page: dialog.receipt.hwnd, actions: CLICK, forcedFallback: true, command: dialog.command, actionCommand: "dialog-open",
     locator: new FixedLocator(),
