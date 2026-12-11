@@ -257,7 +257,15 @@ async function observeExtensionWebSocket(cdp) {
 }
 async function diagnoseNetLog() {
   try {
-    const raw = JSON.parse(await fsp.readFile(path.join(root, 'chrome-netlog.json'), 'utf8'))
+    const text = await fsp.readFile(path.join(root, 'chrome-netlog.json'), 'utf8')
+    let raw
+    try { raw = JSON.parse(text) } catch {
+      const netErrors = [...text.matchAll(/"net_error"\s*:\s*(-?\d+)/g)].map(match => Number(match[1]))
+      receipt.entries.netlog = { status: 'partial', netErrors: [...new Set(netErrors)] }
+      await fsp.writeFile(path.join(evidence, 'netlog-summary.json'), JSON.stringify(receipt.entries.netlog, null, 2) + '\n', { mode: 0o600 })
+      log('browser-netlog-summary', receipt.entries.netlog)
+      return
+    }
     const names = raw.constants?.logEventTypes || {}
     const byId = Object.fromEntries(Object.entries(names).map(([name, id]) => [id, name]))
     const allowed = new Set(['net_error', 'error', 'error_code', 'address', 'port', 'host', 'url', 'status', 'status_line', 'result', 'load_state', 'description'])
@@ -405,6 +413,15 @@ async function startChrome() {
     })`)
     receipt.entries.browserConnection = { status: 'failed', connection: state.status, pairing: state.pairing, badge: state.badge, loopbackHttp, loopbackWebSocket }
     log('browser-loopback-diagnostics', { loopbackHttp, loopbackWebSocket })
+    try {
+      const localNetworkPermission = await browserCdp.call('Browser.getPermission', { permission: { name: 'local-network-access' } })
+      receipt.entries.localNetworkPermission = localNetworkPermission
+      log('browser-local-network-permission', localNetworkPermission)
+    } catch (permissionError) {
+      receipt.entries.localNetworkPermission = { status: 'unavailable', reason: permissionError.message }
+    }
+    try { await browserCdp.call('Browser.close', {}, 2000) } catch {}
+    await Promise.race([browser.closed, sleep(3000)])
     await diagnoseNetLog()
     throw error
   }
