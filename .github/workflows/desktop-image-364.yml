@@ -64,4 +64,10 @@ jobs:
           node --test chrome-extension/scripts/tests/desktop-image-364-receipt.test.mjs
           cd chrome-extension && npm run build
           cd ..
-          node chrome-extension/scripts/accept-desktop-image-364.mjs
+          code=0
+          node chrome-extension/scripts/accept-desktop-image-364.mjs || code=$?
+          if [ "$code" = "3" ]; then
+            echo "::warning title=#364 device-owner control::The acceptance stopped at a control only the device owner may answer. The receipt records the per-frame confirmation as not observed; this job does not prove it."
+            exit 0
+          fi
+          exit "$code"

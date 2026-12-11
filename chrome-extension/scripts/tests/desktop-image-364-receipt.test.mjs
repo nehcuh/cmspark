@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import { classifyToolFollowup, companionFacts, crashCodes, currentTurnToolText, estopInitCode, estopLateCode, estopRealScriptCode, estopSameTempCode, estopStartupFixtureCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
+import { biometricReading, classifyToolFollowup, companionFacts, crashCodes, currentTurnToolText, estopInitCode, estopLateCode, estopRealScriptCode, estopSameTempCode, estopStartupFixtureCode, failedAfter, failedReading, NO_FACTS, ocrLanguageCode, projectReceipt, sightings, telling, timeline } from "../desktop-image-364-receipt.mjs"
 
 const complete = {
   stage: "COMPLETE",
@@ -10,6 +10,7 @@ const complete = {
   run: "47888351131",
   attempt: "1",
   runner: "Windows",
+  pairing: "SYNC",
   windowReady: true,
   counts: { before: 0, afterReject: 0, afterAllow: 1, afterRevoke: 1, afterRestored: 1 },
   audit: { afterReject: 0, afterAllow: 1, hostLoopback: true, pixels: false, key: false },
@@ -22,6 +23,7 @@ const complete = {
   previewBytes: 1200,
   receivedBytes: 1200,
   model: { vision: 1, tool: 4, idle: 2 },
+  ownerGate: { requested: 3, approved: 3, denied: 0, verified: 3, method: "manual-nonce", outcome: "APPROVED", reason: null },
 }
 
 test("a complete ordinary-chat receipt is the only #364 pass", () => {
@@ -29,6 +31,94 @@ test("a complete ordinary-chat receipt is the only #364 pass", () => {
   assert.equal(receipt.passed, true)
   assert.equal(receipt.counts.afterAllow, 1)
   assert.deepEqual(receipt.standins, ["loopback-model", "owned-wpf-window"])
+  assert.deepEqual(receipt.real, ["settings-pairing", "owner-authorization", "ordinary-chat", "cockpit-confirmation", "window-capture"])
+  assert.deepEqual(receipt.notObserved, [])
+  assert.equal(receipt.stop, null)
+})
+
+test("a complete pass needs the device owner's own authorization, verified in the companion", () => {
+  const missing = { ...complete }
+  delete missing.ownerGate
+  assert.equal(projectReceipt(missing).passed, false)
+  assert.equal(projectReceipt({ ...complete, ownerGate: { ...complete.ownerGate, outcome: "DENIED" } }).passed, false)
+  assert.equal(projectReceipt({ ...complete, ownerGate: { ...complete.ownerGate, outcome: "UNRESOLVED" } }).passed, false)
+  assert.equal(projectReceipt({ ...complete, ownerGate: { ...complete.ownerGate, verified: 0 } }).passed, false)
+  assert.equal(projectReceipt({ ...complete, ownerGate: { ...complete.ownerGate, denied: 1 } }).passed, false)
+  assert.equal(projectReceipt({ ...complete, ownerGate: { ...complete.ownerGate, requested: 2, approved: 2 } }).passed, false)
+  assert.equal(projectReceipt({ ...complete, stop: "OWNER_GATE" }).passed, false)
+  // Every gate this acceptance requests has to be approved, not just one.
+  assert.equal(projectReceipt({ ...complete, ownerGate: { ...complete.ownerGate, requested: 4, approved: 3 } }).passed, false)
+})
+
+test("a run that stopped at the device-owner control says what it did not observe", () => {
+  const stopped = {
+    stage: "COORDINATE",
+    runner: "Windows",
+    pairing: "SYNC",
+    windowReady: true,
+    window: complete.window,
+    browser: complete.browser,
+    stop: "OWNER_GATE",
+    ownerGate: { requested: 1, approved: 0, denied: 1, verified: 0, method: "manual-nonce", outcome: "DENIED", reason: "TIMEOUT" },
+  }
+  const receipt = projectReceipt(stopped)
+  assert.equal(receipt.passed, false)
+  assert.equal(receipt.stage, "COORDINATE")
+  assert.equal(receipt.stop, "OWNER_GATE")
+  // Not read is null, never a zero the run did not observe.
+  assert.deepEqual(receipt.counts, { before: null, afterReject: null, afterAllow: null, afterRevoke: null, afterRestored: null })
+  assert.deepEqual(receipt.audit, { afterReject: null, afterAllow: null, hostLoopback: false, pixels: false, key: false })
+  assert.deepEqual(receipt.real, ["settings-pairing"])
+  assert.deepEqual(receipt.notObserved, ["owner-authorization", "ordinary-chat", "cockpit-confirmation", "window-capture"])
+  assert.deepEqual(receipt.standins, ["loopback-model", "owned-wpf-window"])
+  assert.deepEqual(receipt.ownerGate, { requested: 1, approved: 0, denied: 1, verified: 0, method: "manual-nonce", outcome: "DENIED", reason: "TIMEOUT" })
+  // A stop before pairing claims nothing at all.
+  assert.deepEqual(projectReceipt({ ...stopped, stage: "PAIRING", pairing: "FORM" }).real, ["settings-pairing"])
+  assert.deepEqual(projectReceipt({ ...stopped, stage: "PREFLIGHT", pairing: null }).real, [])
+})
+
+test("the owner gate and the stop keep only closed tokens", () => {
+  const leaked = projectReceipt({
+    ...complete,
+    stop: "C:\\Users\\runner\\stop",
+    ownerGate: { requested: 1, approved: 0, denied: "C:\\Users\\runner", verified: 1, method: "C:\\Users\\runner\\code", outcome: "APPROVED", reason: "owned private reason" },
+  })
+  assert.deepEqual(leaked.ownerGate, { requested: 1, approved: 0, denied: null, verified: 1, method: null, outcome: "APPROVED", reason: null })
+  assert.equal(leaked.stop, null)
+  assert.equal(JSON.stringify(leaked).includes("Users"), false)
+  assert.equal(JSON.stringify(leaked).includes("owned private"), false)
+})
+
+test("the companion's biometric lines are read as counts and a method, never as the code", () => {
+  const at = offset => new Date(Date.parse("2026-12-09T17:00:00.000Z") + offset).toISOString()
+  const log = [
+    JSON.stringify({ ts: at(1000), level: "info", event: "apps.biometric.downgrade", data: { tool_name: "computer.set_enabled", reason: "windows_hello_unavailable" } }),
+    JSON.stringify({ ts: at(1000), level: "warn", event: "apps.biometric.denied", data: { tool_name: "computer.set_enabled", method: "manual-nonce", reason: "timeout" } }),
+    JSON.stringify({ ts: at(2000), level: "info", event: "apps.biometric.verified", data: { tool_name: "computer.set_enabled", method: "manual-nonce", nonce: "ABCDEF" } }),
+    JSON.stringify({ ts: at(3000), level: "info", event: "apps.biometric.verified", data: { tool_name: "apps.set_coordinate_allowed", method: "windows-hello" } }),
+    JSON.stringify({ ts: at(4000), level: "info", event: "apps.biometric.verified", data: { tool_name: "evaluate", method: "manual-nonce" } }),
+    JSON.stringify({ ts: at(5000), level: "info", event: "apps.coordinate_enabled", data: { method: "manual-nonce" } }),
+    "not json",
+  ].join("\n")
+  assert.deepEqual(biometricReading(log, { action: "computer.set_enabled" }), { verified: 1, denied: 1, method: "manual-nonce", reason: "TIMEOUT" })
+  assert.deepEqual(biometricReading(log), { verified: 2, denied: 1, method: "windows-hello", reason: "TIMEOUT" })
+  assert.deepEqual(biometricReading(log, { sinceMs: Date.parse(at(2000)) }), { verified: 2, denied: 0, method: "windows-hello", reason: null })
+  assert.deepEqual(biometricReading(log, { action: "apps.set_coordinate_allowed" }), { verified: 1, denied: 0, method: "windows-hello", reason: null })
+  assert.equal(JSON.stringify(biometricReading(log)).includes("ABCDEF"), false)
+  assert.deepEqual(biometricReading("", {}), { verified: 0, denied: 0, method: null, reason: null })
+  assert.deepEqual(biometricReading(undefined), { verified: 0, denied: 0, method: null, reason: null })
+})
+
+test("the acceptance waits at the device owner's controls and never answers them", () => {
+  const acceptance = fs.readFileSync(new URL("../accept-desktop-image-364.mjs", import.meta.url), "utf8")
+  // No reading of the challenge, no typing, no answer on the gate's behalf.
+  for (const refused of ["Input.dispatchKeyEvent", "输入确认码", "nonce_response", "nonceChallenge", "ACDEFGHJKMNPQRTUVWXY34679", "NONCE_UNREADABLE"]) {
+    assert.equal(acceptance.includes(refused), false, refused)
+  }
+  assert.equal(acceptance.includes("await requireOwnerGate("), true)
+  assert.equal(acceptance.includes("biometricReading(companionFiles().logText"), true)
+  assert.equal(acceptance.includes('facts.stop = "OWNER_GATE"'), true)
+  assert.equal(acceptance.includes("code = stopped ? 3 : 1"), true)
 })
 
 test("skip, a green native stand-in, or a mismatched preview is not a pass", () => {

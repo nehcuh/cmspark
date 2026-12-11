@@ -2,6 +2,10 @@
 // Visible settings, pairing, ordinary side-panel chat, and the cockpit
 // confirmation. The model and the target window are fixtures. Pixels and keys
 // stay on the runner; the receipt keeps counts and fixed judgments only.
+// The persistent-capability controls (global coordinate switch, an app's
+// coordinate bit) belong to the device owner: this script waits for the
+// product's own settled result and never answers them. Unattended, it stops
+// there (exit 3) and the receipt lists what was not observed.
 import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
@@ -10,7 +14,7 @@ import { once } from "node:events"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
-import { classifyToolFollowup, currentTurnToolText, estopLateCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
+import { biometricReading, classifyToolFollowup, currentTurnToolText, estopLateCode, failedAfter, failedReading, ocrLanguageCode, projectReceipt } from "./desktop-image-364-receipt.mjs"
 import { CDP, openNativePanel, devToolsPortSnapshot, manifestPaths, loadedExpression } from "./accept-acp-history-hosted-732.mjs"
 import { PIN } from "./cft-linux-supplier-732.mjs"
 
@@ -21,7 +25,7 @@ const MODEL_NAME = "vision-fixture"
 const FIXTURE_KEY = "fixture-key-364"
 const PORT = 23401
 const STDERR_CODES = ["DESKTOP_DENIED", "INTEGRITY_LEVEL_DENIED", "COMPUTER_WINDOW_ABSENT", "APP_NOT_WHITELISTED", "CAPTURE_FAILED", "BIOMETRIC_DENIED", "HELLO_UNAVAILABLE", "COMPUTER_DISABLED", "APP_COORDINATE_DENIED", "APP_COORDINATE_STRUCTURAL", "COMPUTER_TASK_BUSY", "RATE_LIMITED", "DESKTOP_CONFIRMATION_UNAVAILABLE", "CONFIRM_MISSED", "HWND_NOT_OWNED", "HWND_DEAD", "OBSERVATION_OCCLUDED", "OBSERVATION_PARTIAL", "OBSERVATION_UNKNOWN", "NO_OBSERVATION", "INSPECT_ABSENT", "TOOL_TEXT_UNCLASSIFIED", "EMERGENCY_STOP_UNAVAILABLE", "EMERGENCY_STOP_LOST", "OCR_LANGUAGE_MISSING", "OCR_FAILED", "COMPUTER_INPUT_INVALID", "SECURITY_TOKEN_INVALID", "DESKTOP_SESSION_STALE", "TASK_ABORTED", "CONFIRMATION_UNAVAILABLE", "APP_WINDOW_NOT_FOUND", "APP_EXE_DRIFT", "OUT_OF_BOUNDS", "CLICK_OCCLUDED", "COMPANION_UI_CLICK_DENIED", "FOCUS_LOST", "FOREGROUND_RAISE_FAILED", "ELEMENT_NOT_FOUND", "STALE_SCREENSHOT", "DANGER_HARD_DENY", "DANGER_DENIED_BY_USER", "DIALOG_PAUSED_DENIED", "BUDGET_DENIED", "UNCROSS_DENIED", "TYPE_TEXT_NOT_CONFIRMED", "TYPE_TEXT_TOO_LONG", "TYPE_NO_EFFECT", "SEND_NO_EFFECT", "INJECT_FAILED", "EVIDENCE_ERROR", "L2_ADMISSION_TIMEOUT", "CU_FOCUS_LEASE_QUEUED", "THREW_UNCODED", "TOKEN_REQUIRED", "CONFIRM_DENIED", "CONFIRM_UNAVAILABLE", "CONFIRM_DISCONNECT", "CONFIRM_CANCELLED", "ADMISSION_CANCELLED", "BODY_SHRUNK"]
-const FAIL_CODES = [...STDERR_CODES, "PORT_BUSY", "CHROME_MISSING", "CFT_UNAVAILABLE", "EXTENSION_NOT_LOADED", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED", "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED", "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP", "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT"]
+const FAIL_CODES = [...STDERR_CODES, "PORT_BUSY", "CHROME_MISSING", "CFT_UNAVAILABLE", "EXTENSION_NOT_LOADED", "SAVE_DISABLED", "COMPOSER_DISABLED", "TOOL_NOT_OFFERED", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED", "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP", "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT"]
 const CFT_VERSION = "155.0.8059.84"
 const CFT_HOST = "https://storage.googleapis.com/chrome-for-testing-public/"
 const CFT = {
@@ -49,6 +53,11 @@ const facts = {
   extension: { installed: null, page: null, worker: null, reason: null },
   pairing: null,
   gate: null,
+  // The device-owner controls this run met: how many were requested and
+  // approved, what the companion's own biometric lines say, and how the last
+  // one settled. A run that stops at one records it here instead of approving.
+  ownerGate: { requested: 0, approved: 0, denied: 0, verified: 0, method: null, outcome: null, reason: null },
+  stop: null,
 }
 const children = new Set()
 const clients = new Set()
@@ -595,33 +604,60 @@ async function parkWindows(worker) {
   await sleep(300)
 }
 
-async function finishNonce(panel, cockpitOf, expect) {
-  const end = Date.now() + 90000
-  while (Date.now() < end) {
+// A persistent capability — the global coordinate switch, an app's coordinate
+// bit — is the device owner's to grant. The script never reads the challenge,
+// never types it and never answers that confirmation: an authorized operator
+// answers it in the confirm center through the product's own flow (Windows
+// Hello, or the code typed by hand). The script only waits, bounded, for the
+// product's own settled state: the panel's switch, and the companion's closed
+// biometric lines. An unattended job therefore stops here instead of approving.
+// The bound covers a Hello attempt that runs to its own 60 s limit before the
+// manual code is offered, and that code's own confirmation window.
+const OWNER_SETTLED_MS = 180000
+const OWNER_ACTION = { global: "computer.set_enabled", app: "apps.set_coordinate_allowed", chat: "" }
+
+async function awaitOwnerGate(panel, expect) {
+  const startedAt = Date.now()
+  while (Date.now() < startedAt + OWNER_SETTLED_MS) {
     if (Date.now() > deadline) fail("TIMEOUT")
-    const cockpit = await cockpitOf()
-    const challenge = cockpit ? await read(cockpit, `(() => { const match = (document.body.innerText || "").match(/输入确认码（手动输入，不可粘贴）：([ACDEFGHJKMNPQRTUVWXY34679]{6})/); return match ? match[1] : "" })()`) : ""
-    if (!(challenge && cockpit)) {
-      const done = expect === "global"
-        ? await read(panel, `(() => { const label=[...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]')); return !!(label && label.querySelector("input").checked) })()`)
-        : await read(panel, `!!document.querySelector('[title="已允许 agent 在此应用窗口内执行坐标操作"]')`)
-      if (done) return true
+    const done = expect === "chat" ? false : await read(panel, expect === "global"
+      ? `(() => { const label=[...document.querySelectorAll("label")].find(item => item.textContent.includes("坐标操作") && item.querySelector('input[type=checkbox]')); return !!(label && label.querySelector("input").checked) })()`
+      : `!!document.querySelector('[title="已允许 agent 在此应用窗口内执行坐标操作"]')`)
+    const reading = biometricReading(companionFiles().logText, { action: OWNER_ACTION[expect], sinceMs: startedAt })
+    if (reading.verified > 0 && (expect === "chat" || done)) {
+      return { outcome: "APPROVED", verified: reading.verified, denied: reading.denied, method: reading.method, reason: null }
     }
-    if (challenge && cockpit) {
-      const focused = await read(cockpit, `(() => { const input=[...document.querySelectorAll("input")].find(item => item.maxLength === 6 && !item.closest("[hidden]")); if (!input) return false; input.focus(); return document.activeElement === input })()`)
-      if (!focused) { await sleep(200); continue }
-      for (const ch of challenge) {
-        await cockpit.call("Input.dispatchKeyEvent", { type: "keyDown", text: ch, key: ch, unmodifiedText: ch }, 3000)
-        await cockpit.call("Input.dispatchKeyEvent", { type: "keyUp", key: ch }, 3000)
-      }
-      const allowed = await poll(() => read(cockpit, clickExpression(`el.textContent.trim()==="允许"`)).then(value => value || null), 8000)
-      if (!allowed) return false
-      await sleep(400)
-      continue
+    if (reading.denied > 0 && reading.verified === 0 && !done) {
+      return { outcome: "DENIED", verified: 0, denied: reading.denied, method: reading.method, reason: reading.reason }
     }
-    await sleep(300)
+    await sleep(250)
   }
-  return false
+  // Either the control never engaged or it engaged and never settled: both are
+  // this stage's failure, never the designed owner stop.
+  return { outcome: "UNRESOLVED", verified: 0, denied: 0, method: null, reason: null }
+}
+
+async function requireOwnerGate(panel, expect) {
+  const gate = await awaitOwnerGate(panel, expect)
+  const before = facts.ownerGate
+  facts.ownerGate = {
+    requested: before.requested + 1,
+    approved: before.approved + (gate.outcome === "APPROVED" ? 1 : 0),
+    denied: before.denied + (gate.outcome === "APPROVED" ? 0 : 1),
+    verified: before.verified + gate.verified,
+    method: gate.method ?? before.method,
+    outcome: gate.outcome,
+    reason: gate.reason,
+  }
+  if (gate.outcome === "APPROVED") return
+  // Engaged but never settled inside one window is a product anomaly, not the
+  // designed stop: it fails this stage.
+  if (gate.outcome === "UNRESOLVED") fail(facts.stage)
+  facts.stop = "OWNER_GATE"
+  const error = new Error("OWNER_GATE")
+  error.code = "OWNER_GATE"
+  error.stop = true
+  throw error
 }
 
 async function previewDigest(view) {
@@ -942,7 +978,7 @@ async function main() {
   })()`).then(value => value || null), 10000)
   if (!globalClicked) fail("COORDINATE")
   const cockpitOf = () => attachCockpit(worker, WebSocket, targets, targetSocket)
-  if (!await finishNonce(panel, cockpitOf, "global")) fail("BIOMETRIC_DENIED")
+  await requireOwnerGate(panel, "global")
 
   facts.stage = "APP"
   await click(`el.textContent.includes("添加应用")`)
@@ -962,7 +998,7 @@ async function main() {
   await read(panel, clickExpression(`el.textContent.trim()==="知道了"`))
   await click(`el.getAttribute("title")==="更多操作"`)
   await click(`el.textContent.includes("允许坐标操作") && !el.textContent.includes("✓")`)
-  if (!await finishNonce(panel, cockpitOf, "app")) fail("BIOMETRIC_DENIED")
+  await requireOwnerGate(panel, "app")
   await click(`el.getAttribute("aria-label")==="收起面板"`)
   if (await read(panel, `!!document.querySelector('button[aria-label="关闭设置"]:not([disabled])')`)) await click(`el.getAttribute("aria-label")==="关闭设置"`)
 
@@ -1053,7 +1089,7 @@ async function main() {
     return true
   })()`)
   if (!rechecked) fail("CONFIRM_NOT_RESTORED")
-  if (!await finishNonce(panel, cockpitOf, "global")) fail("BIOMETRIC_DENIED")
+  await requireOwnerGate(panel, "global")
   await click(`el.getAttribute("aria-label")==="收起面板"`)
   const restored = await sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, receiver, "reject")
   facts.confirmRestored = restored.retention === true && restored.image === true && receiver.received.length === 1
@@ -1113,7 +1149,7 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
     if (panelState?.settings) sight.panelSettings += 1
     if (state?.nonce && cockpit) {
       sight.nonce += 1
-      await finishNonce(panel, async () => cockpit, "global")
+      await requireOwnerGate(panel, "chat")
       continue
     }
     if (state && (state.retention || state.tool === "computer.share_window_image")) {
@@ -1198,22 +1234,28 @@ async function sendAndConfirm(panel, worker, WebSocket, targets, targetSocket, r
   fail(facts.stage)
 }
 
+// Exit codes: 0 the acceptance completed and passed; 3 it stopped at a
+// device-owner control that was shown and settled as not granted (the receipt
+// records the rest as not observed); 1 any other failure. A stop is never a
+// pass: the receipt's stage is not COMPLETE and its `passed` is false.
 let direct = false
 try { direct = !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)) } catch { direct = false }
 if (direct) {
   let code = 1
+  let stopped = false
   try {
     await main()
     code = facts.stage === "COMPLETE" ? 0 : 1
   } catch (error) {
-    facts.detail = FAIL_CODES.includes(error?.code) ? error.code : (error?.message === "OWNED_ACCEPTANCE_REFUSED" && FAIL_CODES.includes(facts.stage) ? facts.stage : "FAILED")
+    stopped = error?.stop === true
+    facts.detail = stopped ? "OWNER_GATE" : FAIL_CODES.includes(error?.code) ? error.code : (error?.message === "OWNED_ACCEPTANCE_REFUSED" && FAIL_CODES.includes(facts.stage) ? facts.stage : "FAILED")
     if (chatSentAt) failedAfterMs = Date.now() - chatSentAt
-    if (FAIL_CODES.includes(facts.detail)) facts.codes.push(facts.detail)
-    code = 1
+    if (!stopped && FAIL_CODES.includes(facts.detail)) facts.codes.push(facts.detail)
+    code = stopped ? 3 : 1
     // The stage has already failed. Read the companion, ask the recognizer once,
     // and report when the helper's directory or ready file was first seen.
     // None of these changes the refusal.
-    if (chatSentAt && facts.detail !== "TIMEOUT") {
+    if (!stopped && chatSentAt && facts.detail !== "TIMEOUT") {
       try { await settleTail() } catch { /* observation only */ }
       try { ocrCodes = [await probeOcrLanguage(ownedEnv)].filter(Boolean) } catch { /* a probe that cannot run says nothing */ }
       try {
@@ -1226,11 +1268,12 @@ if (direct) {
       } catch { /* the sample never changes the refusal */ }
     }
   } finally {
-    const failure = FAIL_CODES.includes(facts.detail) ? facts.detail : ""
-    // A passing receipt stays what it was. Only a failed run carries the reading.
-    const reading = code === 0 ? [] : failedReading({ failure, when: failedAfterMs >= 0 ? failedAfter(failedAfterMs) : "", sinceMs: chatSentAt, counts: sight, own: facts.codes, ocr: ocrCodes,
+    const failure = !stopped && FAIL_CODES.includes(facts.detail) ? facts.detail : ""
+    // A passing receipt stays what it was. Only a failed run carries the reading;
+    // a stop at the device-owner control carries its own record instead.
+    const reading = code === 0 || stopped ? [] : failedReading({ failure, when: failedAfterMs >= 0 ? failedAfter(failedAfterMs) : "", sinceMs: chatSentAt, counts: sight, own: facts.codes, ocr: ocrCodes,
       ...companionFiles() })
-    facts.codes = [...new Set([...reading, ...scanCodes()])]
+    facts.codes = stopped ? [] : [...new Set([...reading, ...scanCodes()])]
     for (const client of clients) try { client.abort() } catch { /* already closed */ }
     for (const socket of sockets) try { socket.destroy() } catch { /* already closed */ }
     if (server) server.close()

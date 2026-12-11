@@ -125,6 +125,9 @@ export function validateCockpitSteps748(steps) {
   assert.equal(expected.run.split(oldTests).length, 2)
   expected.run = expected.run.replace(oldTests, oldTests.trimEnd() + ' scripts/tests/cockpit-bridge-cdp-lifecycle.test.mjs scripts/tests/cockpit-bridge-prepared-build.test.mjs\n')
   assert.deepEqual(selected[0], expected, 'scalar command/body/failure attributes remain exact')
+  // #364 stops honestly at the device-owner control: exit 0 completed, exit 3
+  // stopped there and the receipt says what it did not observe, anything else
+  // fails the step. `continue-on-error` may never waive the step itself.
   const image364Name = 'Ordinary chat desktop image confirmation (#364)'
   const image364 = steps.filter(step => step.name === image364Name)
   assert.equal(image364.length, 1, 'one exact #364 ordinary-chat window step')
@@ -139,7 +142,7 @@ export function validateCockpitSteps748(steps) {
       CMSPARK_ACCEPT_RUN: '${{ github.run_id }}',
       CMSPARK_ACCEPT_ATTEMPT: '${{ github.run_attempt }}',
     },
-    run: 'node --test chrome-extension/scripts/tests/desktop-image-364-receipt.test.mjs\ncd chrome-extension && npm run build\ncd ..\nnode chrome-extension/scripts/accept-desktop-image-364.mjs\n',
+    run: 'node --test chrome-extension/scripts/tests/desktop-image-364-receipt.test.mjs\ncd chrome-extension && npm run build\ncd ..\ncode=0\nnode chrome-extension/scripts/accept-desktop-image-364.mjs || code=$?\nif [ "$code" = "3" ]; then\n  echo "::warning title=#364 device-owner control::The acceptance stopped at a control only the device owner may answer. The receipt records the per-frame confirmation as not observed; this job does not prove it."\n  exit 0\nfi\nexit "$code"\n',
   }, '#364 command, lane, timeout and failure semantics are exact')
   const directed364 = steps.findIndex(step => step.name === 'Windows native 8.3 filesystem paths (#604)')
   const probe364 = steps.find(step => step.name === 'Post-census isolated module-scope diagnostic (#650)')

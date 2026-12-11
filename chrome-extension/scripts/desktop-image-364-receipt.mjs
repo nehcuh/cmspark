@@ -444,6 +444,51 @@ function num(value) {
   return Number.isInteger(value) && value >= 0 && value < 1000 ? value : null
 }
 
+/**
+ * Persistent-capability controls a device owner has to answer. The list is
+ * closed: a biometric line for any other action is not this acceptance's gate.
+ */
+const GATE_ACTIONS = ["computer.set_enabled", "apps.set_coordinate_allowed"]
+const GATE_METHODS = ["manual-nonce", "windows-hello"]
+const GATE_OUTCOMES = ["APPROVED", "DENIED", "UNRESOLVED"]
+const GATE_REASONS = ["TIMEOUT", "REFUSED", "DISCONNECT"]
+/**
+ * The surfaces this acceptance can really exercise. `real` and `notObserved`
+ * are each run's own split of this list; neither is a standing claim.
+ */
+const SURFACES = ["settings-pairing", "owner-authorization", "ordinary-chat", "cockpit-confirmation", "window-capture"]
+
+/**
+ * The companion's own biometric lines, as counts, a method and a reason. The
+ * challenge the owner types is never read, kept or returned; an action outside
+ * the closed list and a line that is not JSON contribute nothing. sinceMs, when
+ * given, keeps only lines at or after that moment.
+ */
+export function biometricReading(logText, { action = "", sinceMs = 0 } = {}) {
+  const reading = { verified: 0, denied: 0, method: null, reason: null }
+  const since = Number.isFinite(sinceMs) && sinceMs > 0 ? sinceMs : 0
+  for (const line of String(logText ?? "").split(/\r?\n/)) {
+    if (!line.includes('"apps.biometric.')) continue
+    let row
+    try { row = JSON.parse(line) } catch { continue }
+    if (row?.event !== "apps.biometric.verified" && row?.event !== "apps.biometric.denied") continue
+    const at = typeof row.ts === "string" ? Date.parse(row.ts) : NaN
+    if (since && !(at >= since)) continue
+    const data = row.data && typeof row.data === "object" ? row.data : {}
+    if (!GATE_ACTIONS.includes(data.tool_name)) continue
+    if (action && data.tool_name !== action) continue
+    if (row.event === "apps.biometric.verified") {
+      reading.verified += 1
+      if (GATE_METHODS.includes(data.method)) reading.method = data.method
+    } else {
+      reading.denied += 1
+      const reason = data.reason === "timeout" ? "TIMEOUT" : data.reason === "denied" || data.reason === "cancelled" ? "REFUSED" : data.reason === "disconnect" ? "DISCONNECT" : null
+      if (reason) reading.reason = reason
+    }
+  }
+  return reading
+}
+
 const COMPILERS = ["UNAVAILABLE", "REFERENCE", "BINARY", "REUSE", "COMPILE", "TIMEOUT"]
 const PHASES = ["SETUP", "SHOW_DIALOG", "CONTENT_RENDERED", "CONTROL", "UNKNOWN"]
 const EXTENSION_PAGES = ["OPEN", "FAILED"]
@@ -538,7 +583,7 @@ const CODES = [
   "EMERGENCY_STOP_UNAVAILABLE", "EMERGENCY_STOP_LOST", "OCR_LANGUAGE_MISSING", "OCR_FAILED", "COMPUTER_INPUT_INVALID", "SECURITY_TOKEN_INVALID", "DESKTOP_SESSION_STALE", "TASK_ABORTED", "CONFIRMATION_UNAVAILABLE", "APP_WINDOW_NOT_FOUND", "APP_EXE_DRIFT",
   "OUT_OF_BOUNDS", "CLICK_OCCLUDED", "COMPANION_UI_CLICK_DENIED", "FOCUS_LOST", "FOREGROUND_RAISE_FAILED", "ELEMENT_NOT_FOUND", "STALE_SCREENSHOT", "DANGER_HARD_DENY", "DANGER_DENIED_BY_USER", "DIALOG_PAUSED_DENIED", "BUDGET_DENIED", "UNCROSS_DENIED", "TYPE_TEXT_NOT_CONFIRMED", "TYPE_TEXT_TOO_LONG", "TYPE_NO_EFFECT", "SEND_NO_EFFECT", "INJECT_FAILED", "EVIDENCE_ERROR", "L2_ADMISSION_TIMEOUT", "CU_FOCUS_LEASE_QUEUED",
   "THREW_UNCODED", "TOKEN_REQUIRED", "CONFIRM_DENIED", "CONFIRM_UNAVAILABLE", "CONFIRM_DISCONNECT", "CONFIRM_CANCELLED", "ADMISSION_CANCELLED", "BODY_SHRUNK",
-  "NONCE_UNREADABLE", "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED",
+  "PREVIEW_MISMATCH", "AUDIT_MISMATCH", "CONFIRM_NOT_RESTORED",
   "FIXTURE_HELPER_MISSING", "WINDOW_BUILD", "PANEL", "PAIRING", "MODEL", "COORDINATE", "APP",
   "CHAT_REJECT", "CHAT_ALLOW", "REVOKE", "TIMEOUT", "EVAL", "RECEIVER", "DAEMON", "BROWSER", "PREFLIGHT",
   "TOOL_START_ABSENT", "LOG_SILENT", "COMPANION_EXITED", ...TIMED.flatMap(name => RANGES.map(([, range]) => `${name}_AT_${range}`)),
@@ -598,6 +643,7 @@ export function projectReceipt(facts = {}) {
   const counts = facts.counts ?? {}
   const audit = facts.audit ?? {}
   const model = facts.model ?? {}
+  const gate = facts.ownerGate && typeof facts.ownerGate === "object" ? facts.ownerGate : {}
   const projected = {
     schema: 1,
     issue: 364,
@@ -642,10 +688,32 @@ export function projectReceipt(facts = {}) {
     },
     toolClass: TOOL_CLASSES.includes(facts.toolClass) ? facts.toolClass : null,
     standins: ["loopback-model", "owned-wpf-window"],
-    real: ["settings-pairing", "ordinary-chat", "cockpit-confirmation", "window-capture"],
+    stop: facts.stop === "OWNER_GATE" ? "OWNER_GATE" : null,
+    ownerGate: {
+      requested: num(gate.requested),
+      approved: num(gate.approved),
+      denied: num(gate.denied),
+      verified: num(gate.verified),
+      method: GATE_METHODS.includes(gate.method) ? gate.method : null,
+      outcome: GATE_OUTCOMES.includes(gate.outcome) ? gate.outcome : null,
+      reason: GATE_REASONS.includes(gate.reason) ? gate.reason : null,
+    },
     codes: Array.isArray(facts.codes) ? facts.codes.filter(code => CODES.includes(code)).slice(0, CODE_ROOM) : [],
     detail: scrub(facts.detail),
   }
+  // What this run really exercised, and what it therefore did not. A run that
+  // stopped at the device-owner control claims the settings and pairing it
+  // reached; the chat, the per-frame confirmation and the window capture it
+  // never saw are listed as not observed instead of being claimed by default.
+  const exercised = {
+    "settings-pairing": PAIRING.includes(facts.pairing),
+    "owner-authorization": projected.ownerGate.outcome === "APPROVED" && Number.isInteger(projected.ownerGate.verified) && projected.ownerGate.verified > 0,
+    "ordinary-chat": projected.counts.afterReject !== null,
+    "cockpit-confirmation": projected.counts.before !== null || projected.counts.afterAllow !== null,
+    "window-capture": Number.isInteger(projected.audit.afterAllow) && projected.audit.afterAllow > 0,
+  }
+  projected.real = SURFACES.filter(surface => exercised[surface])
+  projected.notObserved = SURFACES.filter(surface => !exercised[surface])
   projected.passed = projected.stage === "COMPLETE"
     && projected.counts.before === 0
     && projected.counts.afterReject === 0
@@ -665,6 +733,12 @@ export function projectReceipt(facts = {}) {
     && projected.windowReady === true
     && projected.browser.product === "chrome-for-testing"
     && projected.browser.versionMatch === true
+    && projected.stop === null
+    && projected.ownerGate.outcome === "APPROVED"
+    && projected.ownerGate.denied === 0
+    && projected.ownerGate.verified !== null && projected.ownerGate.verified > 0
+    && projected.ownerGate.requested !== null && projected.ownerGate.requested >= 3
+    && projected.ownerGate.approved === projected.ownerGate.requested
     && facts.skip !== true
   return projected
 }
