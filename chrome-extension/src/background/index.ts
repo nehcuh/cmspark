@@ -326,7 +326,10 @@ function init() {
   wsClient = new WSClient({
     url: "ws://127.0.0.1:23401",
     onMessage: handleCompanionMessage,
-    onStateChange: handleStateChange,
+    // #723: the companion drops self-UI registrations when a connection ends,
+    // so an open cockpit re-registers itself on every reconnect. Kept outside
+    // handleStateChange, whose exact text other tests compile on its own.
+    onStateChange: (state) => { handleStateChange(state); if (state === "connected") republishCockpitRect() },
     onConnectionLost: () => {
       recordingReader.disconnect()
       clearMirrorOnDisconnect()
@@ -406,9 +409,6 @@ function handleStateChange(state: "connected" | "connecting" | "disconnected") {
     wsClient.send({ type: "config.get" })
     // #326: hydrate unattended-grant mirror (cruise flags arrive via config.get reply).
     wsClient.send({ type: "security.unattended.status" })
-    // #723: the companion drops self-UI registrations when a connection ends,
-    // so an open cockpit re-registers itself on every reconnect.
-    republishCockpitRect()
   }
 }
 
