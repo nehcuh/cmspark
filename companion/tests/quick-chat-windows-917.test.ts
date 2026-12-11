@@ -89,11 +89,17 @@ function exit(child: ChildProcess): Promise<{ code: number | null; signal: NodeJ
   })
 }
 
-async function waitFor<T>(probe: () => Promise<T | false> | T | false, timeoutMs = 15_000): Promise<T> {
+async function waitFor<T>(
+  probe: () => Promise<T | false> | T | false,
+  timeoutMs = 15_000,
+  onSample?: (value: T | false, deadlineDeltaMs: number) => void,
+): Promise<T> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const value = await probe()
-    if (Date.now() >= deadline) throw new Error('WAIT_TIMEOUT')
+    const deadlineDeltaMs = Date.now() - deadline
+    onSample?.(value, deadlineDeltaMs)
+    if (deadlineDeltaMs >= 0) throw new Error('WAIT_TIMEOUT')
     if (value) return value
     await new Promise(resolve => setTimeout(resolve, 50))
   }
@@ -396,6 +402,24 @@ test('the staged foreground helper reports its first refusal or native send resu
   ])
 })
 
+// null means the predicate did not observe that input.
+type TrayReadyRead = {
+  pidKnown: boolean
+  miniMarker: boolean | null
+  statusFile: 'missing' | 'read-error' | 'invalid-json' | 'parsed' | null
+  running: boolean | null
+  reachable: boolean | null
+  autoStartObserved: boolean | null
+  burstDeltaMs: number | 'invalid' | null
+}
+
+type TrayReadySample = TrayReadyRead & { ready: boolean; deadlineDeltaMs: number }
+
+// Keep signed differences only, saturated at the respective wait budget.
+function boundedDelta(delta: number, budget: number): number {
+  return Math.max(-budget, Math.min(budget, delta))
+}
+
 test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary`, {
   skip: !enabled,
   timeout: 180_000,
@@ -473,14 +497,60 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     } catch { return false }
   }
   const miniReadyFile = () => path.join(root, `mini-ready-${tray?.pid ?? 0}`)
-  const trayReady = () => {
-    if (!tray?.pid || !fs.existsSync(miniReadyFile())) return false
+  const trayReady = (read?: TrayReadyRead) => {
+    const pidKnown = Boolean(tray?.pid)
+    if (read) read.pidKnown = pidKnown
+    if (!pidKnown) return false
+    const miniMarker = fs.existsSync(miniReadyFile())
+    if (read) read.miniMarker = miniMarker
+    if (!miniMarker) return false
+    let contents: string
     try {
-      const state = JSON.parse(fs.readFileSync(path.join(data, '.menu-bar-status.json'), 'utf8'))
+      contents = fs.readFileSync(path.join(data, '.menu-bar-status.json'), 'utf8')
+    } catch (error) {
+      if (read) read.statusFile = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'read-error'
+      return false
+    }
+    try {
+      const state = JSON.parse(contents)
+      if (read) read.statusFile = 'parsed'
       const checkedAt = Date.parse(state.lastCheckedAt)
       const finalBurstObserved = !companionAutoStartAt || (Number.isFinite(checkedAt) && checkedAt >= companionAutoStartAt + 7000)
-      return state.companionStatus === 'running' && state.wsConnected === true && finalBurstObserved
-    } catch { return false }
+      if (read) {
+        read.autoStartObserved = Boolean(companionAutoStartAt)
+        if (companionAutoStartAt) {
+          read.burstDeltaMs = Number.isFinite(checkedAt)
+            ? boundedDelta(checkedAt - (companionAutoStartAt + 7000), 7000)
+            : 'invalid'
+        }
+      }
+      const running = state.companionStatus === 'running'
+      if (read) read.running = running
+      if (!running) return false
+      const reachable = state.wsConnected === true
+      if (read) read.reachable = reachable
+      return reachable && finalBurstObserved
+    } catch {
+      if (read && read.statusFile === null) read.statusFile = 'invalid-json'
+      return false
+    }
+  }
+  const initialTrayReady: { lastBeforeDeadline: TrayReadySample | null; terminal: TrayReadySample | null } = {
+    lastBeforeDeadline: null, terminal: null,
+  }
+  const waitForInitialTrayReady = () => {
+    let read: TrayReadyRead
+    return waitFor(() => {
+      read = {
+        pidKnown: false, miniMarker: null, statusFile: null, running: null,
+        reachable: null, autoStartObserved: null, burstDeltaMs: null,
+      }
+      return trayReady(read)
+    }, undefined, (ready, delta) => {
+      const sample = { ...read, ready, deadlineDeltaMs: boundedDelta(delta, 15_000) }
+      if (delta < 0) initialTrayReady.lastBeforeDeadline = sample
+      if (ready || delta >= 0) initialTrayReady.terminal = sample
+    })
   }
   const stopTray = async () => {
     if (tray && tray.exitCode === null && tray.signalCode === null) {
@@ -618,7 +688,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       console.log('QUICK_CHAT_CHILDREN_917', JSON.stringify(childEvents))
       if (process.env.RUNNER_TEMP) {
         const output = path.join(process.env.RUNNER_TEMP, `cmspark-quick-chat-917-${process.pid}-startup-${gesture}.jsonl`)
-        fs.writeFileSync(output, JSON.stringify({ kind: 'app-startup', phases: phaseSummary, children: childEvents }) + '\n')
+        fs.writeFileSync(output, JSON.stringify({ kind: 'app-startup', phases: phaseSummary, children: childEvents, initialTrayReady }) + '\n')
       }
     } catch { console.error('QUICK_CHAT_STARTUP_TRACE_UNAVAILABLE') }
     await waitForAppBrowserExit?.()
@@ -694,7 +764,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const threadsBefore = fs.existsSync(path.join(data, 'threads')) ? fs.readdirSync(path.join(data, 'threads')).sort() : []
 
     stage = 'REAL_TRAY_MENU'
-    await waitFor(trayReady)
+    await waitForInitialTrayReady()
     const menu = await driver('open')
     console.log('TRAY_MENU_917', gesture, JSON.stringify(menu))
     assert.equal(menu.menuItem, '快速对话')
