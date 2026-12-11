@@ -268,17 +268,24 @@ async function diagnoseNetLog() {
     }
     const names = raw.constants?.logEventTypes || {}
     const byId = Object.fromEntries(Object.entries(names).map(([name, id]) => [id, name]))
-    const allowed = new Set(['net_error', 'error', 'error_code', 'address', 'port', 'host', 'url', 'status', 'status_line', 'result', 'load_state', 'description'])
+    const allowed = new Set(['net_error', 'error', 'error_code', 'address', 'port', 'host', 'url', 'status', 'status_line', 'result', 'load_state', 'description', 'source_dependency'])
+    const rawEvents = raw.events || []
+    const isLocal = params => /^(ws|http):\/\/(127\.0\.0\.1|localhost):23401/.test(params?.url || '') || /^(127\.0\.0\.1|\[?::1\]?)/.test(params?.address || '')
+    const localSources = new Set(rawEvents.filter(event => isLocal(event.params)).map(event => event.source?.id))
+    for (let pass = 0; pass < 4; pass++) {
+      for (const event of rawEvents) if (localSources.has(event.params?.source_dependency?.id)) localSources.add(event.source?.id)
+    }
     const events = []
-    for (const event of raw.events || []) {
+    for (const event of rawEvents) {
       const type = byId[event.type] || String(event.type)
-      if (!/SOCKET|WEBSOCKET|HTTP_TRANSACTION|URL_REQUEST|HOST_RESOLVER/.test(type)) continue
+      if (!/SOCKET|WEBSOCKET|HTTP_TRANSACTION|URL_REQUEST|HOST_RESOLVER|CONNECT_JOB|NETWORK_DELEGATE|PERMISSION|LOCAL_NETWORK/.test(type)) continue
+      if (!localSources.has(event.source?.id) && !isLocal(event.params) && !/PERMISSION|LOCAL_NETWORK/.test(type)) continue
       const params = Object.fromEntries(Object.entries(event.params || {}).filter(([key]) => allowed.has(key)))
       events.push({ type, source: event.source, params })
     }
-    const summary = events.slice(-160)
+    const summary = events.slice(-400)
     const netErrors = [...new Set(summary.map(row => row.params.net_error).filter(value => value !== undefined))]
-    receipt.entries.netlog = { sanitizedEvents: summary.length, netErrors }
+    receipt.entries.netlog = { sanitizedEvents: summary.length, netErrors, localSourceIds: [...localSources] }
     await fsp.writeFile(path.join(evidence, 'netlog-summary.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 })
     log('browser-netlog-summary', receipt.entries.netlog)
   } catch (error) {
@@ -420,6 +427,9 @@ async function startChrome() {
     } catch (permissionError) {
       receipt.entries.localNetworkPermission = { status: 'unavailable', reason: permissionError.message }
     }
+    await diagnoseBrowserAX().catch(inspectionError => {
+      receipt.entries.browserPermissionPrompts = { status: 'unavailable', reason: inspectionError.message }
+    })
     try { await browserCdp.call('Browser.close', {}, 2000) } catch {}
     await Promise.race([browser.closed, sleep(3000)])
     await diagnoseNetLog()
@@ -491,6 +501,21 @@ async function stopDriver() {
   await Promise.race([driver.child.closed, sleep(2000)])
   if (driver.child.exitCode === null && driver.child.signalCode === null) await stopOwned(driver.child)
   driver = undefined
+}
+async function diagnoseBrowserAX() {
+  const child = spawnOwned(driverBinary, [String(appRun.trayPid), String(browser.pid)], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] })
+  const inspector = new Driver(child)
+  try {
+    await child.spawned
+    await inspector.ready()
+    const result = await inspector.command('browser-dialogs')
+    receipt.entries.browserPermissionPrompts = result.prompts
+    log('browser-permission-prompt-inspection', { prompts: result.prompts })
+  } finally {
+    inspector.child.stdin.end()
+    await Promise.race([inspector.child.closed, sleep(2000)])
+    await stopOwned(inspector.child)
+  }
 }
 async function redactFile(source, destination) {
   try {

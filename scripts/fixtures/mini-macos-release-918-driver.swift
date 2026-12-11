@@ -101,6 +101,7 @@ private enum MiniReleaseDriver {
   static let app = NSApplication.shared
   static var trayPid: pid_t = 0
   static var trayApp: AXUIElement!
+  static var browserApp: AXUIElement?
   static var draggedFrame: CGRect?
   static var target: NSWindow?
   static var commandSerial = 0
@@ -398,6 +399,20 @@ private enum MiniReleaseDriver {
     case "todo":
       try capture(cancel: false)
       emit(id: id, phase: "done", fields: ["command": command, "dragged": true])
+    case "browser-dialogs":
+      guard let browserApp else { throw Refusal(description: "isolated browser PID was not supplied") }
+      var rows: [[String: String]] = []
+      let needles = ["local network", "本地网络", "allow", "deny", "block", "允许", "阻止", "不允许"]
+      walkAX(browserApp) { element, _ in
+        let role = axRole(element)
+        let values = [axTitle(element), axString(element, axDescriptionAttribute),
+          axString(element, "AXValue"), axString(element, axHelpAttribute)]
+        let text = values.filter { !$0.isEmpty }.joined(separator: " / ")
+        let lower = text.lowercased()
+        guard needles.contains(where: { lower.contains($0) }) else { return }
+        rows.append(["role": role, "text": text])
+      }
+      emit(id: id, phase: "done", fields: ["command": command, "prompts": rows])
     case "capture-state":
       emit(id: id, phase: "done", fields: ["command": command, "orbVisible": named("CMspark Mini", pid: trayPid) != nil])
     case "capture-cancel":
@@ -440,13 +455,16 @@ private enum MiniReleaseDriver {
     do {
       app.setActivationPolicy(.accessory)
       app.finishLaunching()
-      guard CommandLine.arguments.count == 2, let pid = Int32(CommandLine.arguments[1]) else {
-        throw Refusal(description: "usage: driver <packaged-tray-pid>")
+      guard (CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3), let pid = Int32(CommandLine.arguments[1]) else {
+        throw Refusal(description: "usage: driver <packaged-tray-pid> [isolated-browser-pid]")
       }
       trayPid = pid
       trayApp = AXUIElementCreateApplication(pid)
+      if CommandLine.arguments.count == 3, let browserPid = Int32(CommandLine.arguments[2]) {
+        browserApp = AXUIElementCreateApplication(browserPid)
+      }
       emit(phase: "ready", fields: ["pid": pid, "axTrusted": AXIsProcessTrusted(),
-        "screenCapture": CGPreflightScreenCaptureAccess()])
+        "screenCapture": CGPreflightScreenCaptureAccess(), "browserBound": browserApp != nil])
       guard AXIsProcessTrusted() else { throw Refusal(description: "driver lacks pre-existing accessibility trust") }
       while let line = readLine(strippingNewline: true) {
         let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
