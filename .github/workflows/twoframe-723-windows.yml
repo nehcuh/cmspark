@@ -43,6 +43,8 @@ jobs:
           npx tsc -p tsconfig.test.json
       - name: "Directed two-frame + describe acceptance (#723 D2)"
         shell: pwsh
+        env:
+          CMSPARK_TWOFRAME_723: "1"
         run: |
           cd companion
           node scripts/run-tests.mjs .test-dist/tests/computer-twoframe-describe-723.test.js

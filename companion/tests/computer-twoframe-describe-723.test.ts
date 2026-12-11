@@ -21,7 +21,7 @@ import path from "node:path"
 import cp from "node:child_process"
 import { runComputerTask, type ComputerExecutorDeps, type ComputerStepResult, type ComputerTaskResult } from "../src/computer/executor"
 import { PsLocator, PsScreenCapturer, PsWindowEnumerator } from "../src/computer/win-adapters"
-import { runPs } from "../src/host-use/win/powershell"
+import { resolveWinScript, runPs } from "../src/host-use/win/powershell"
 import { assertHwndOwnedByEntry } from "../src/computer/policy"
 import { applyCompanionUiRectEvent, clearCompanionUiRects } from "../src/computer/companion-ui-rects"
 import { forcedFallback723 } from "./helpers/capture-native-723"
@@ -56,9 +56,15 @@ class FakeEvidence implements EvidenceSink {
   async finalize(): Promise<void> {}
 }
 
+const spawned: Array<() => void> = []
+
 function workspace(t: TestContext): string {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.CMSPARK_DATA_DIR ?? os.tmpdir()), "twoframe-723-"))
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  t.after(() => {
+    // A live fixture holds its own exe open; kill first, then remove.
+    for (const kill of spawned.splice(0)) kill()
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  })
   return dir
 }
 
@@ -78,6 +84,7 @@ async function startFixture(t: TestContext, exe: string, dir: string, mode: "occ
   const child = cp.spawn(exe, ["-Mode", mode, "-Ready", ready, "-Cmd", cmd, "-VerifyRequest", verifyRequest, "-Verified", verified], { windowsHide: true, stdio: "ignore" })
   child.unref()
   const kill = () => { try { child.kill() } catch { /* already gone */ } }
+  spawned.push(kill)
   t.after(kill)
   process.once("exit", kill)
   const deadline = Date.now() + 30_000
@@ -143,6 +150,17 @@ class FixedLocator implements Locator {
   }
 }
 
+/** The real OCR needs an installed pack; the D2 lane proved en-US on this image. */
+async function ocrLanguage(): Promise<string> {
+  try {
+    const parsed = JSON.parse(await runPs(resolveWinScript("computer-ocr.ps1"), ["-ListLanguages"])) as { languages?: unknown }
+    const list = Array.isArray(parsed.languages) ? parsed.languages.filter((tag): tag is string => typeof tag === "string") : []
+    return list.find(tag => /^en-US$/i.test(tag)) ?? list.find(tag => /^en(-|$)/i.test(tag)) ?? list[0] ?? "en-US"
+  } catch {
+    return "en-US"
+  }
+}
+
 async function runTask(t: TestContext, input: {
   exe: string
   page: number
@@ -156,7 +174,11 @@ async function runTask(t: TestContext, input: {
   const variant = path.join(path.dirname(captureScript), `.twoframe-forced-${process.pid}-${Math.random().toString(36).slice(2)}.ps1`)
   if (input.forcedFallback) fs.writeFileSync(variant, forcedFallback723(fs.readFileSync(captureScript).toString("utf8")), { mode: 0o600 })
   t.after(() => fs.rmSync(variant, { force: true }))
-  const capturer = input.forcedFallback ? new PsScreenCapturer((_file, args, opts) => runPs(variant, args, opts)) : new PsScreenCapturer()
+  // Only the capture script may be swapped: diff/crop/protect must keep running
+  // the real scripts, or the diff call would be handed capture arguments.
+  const capturer = input.forcedFallback
+    ? new PsScreenCapturer((file, args, opts) => runPs(path.basename(String(file)) === "computer-capture.ps1" ? variant : file, args, opts))
+    : new PsScreenCapturer()
   const windows = new PsWindowEnumerator()
   // The entry must carry the path the enumerator actually reports, not the path
   // we compiled to; otherwise enumerateByExe finds nothing.
@@ -164,7 +186,7 @@ async function runTask(t: TestContext, input: {
   let confirms = 0
   const deps: ComputerExecutorDeps = {
     capturer,
-    locator: input.locator ?? new PsLocator(),
+    locator: input.locator ?? new PsLocator(runPs, await ocrLanguage()),
     injector: new CommandInjector(input.page, input.command, input.actionCommand, input.onAction ?? (() => {})),
     windows,
     securityEnv: { assertInjectable: async () => {} },
@@ -182,12 +204,17 @@ async function runTask(t: TestContext, input: {
   return { result, confirms }
 }
 
+// Directed-only: the fixture creates and activates real windows, so it must not
+// run inside the shared Windows lanes where it would disturb focus-sensitive tests.
+const DIRECTED_ONLY = process.env.CMSPARK_TWOFRAME_723 === "1"
+const NATIVE_SKIP = process.platform !== "win32" ? "D2_723_REMOTE_WINDOWS_ONLY" : !DIRECTED_ONLY ? "D2_723_DIRECTED_WORKFLOW_ONLY" : false
+
 const DESCRIBE: ComputerAction[] = [{ action: "describe" }]
 const CLICK: ComputerAction[] = [{ action: "click", target: "PAGE723" }]
 /** The fixture moves its cockpit by this much, so the changed area really fires. */
 const MOVE = { dx: 200, dy: 100 }
 
-test("723 D2 native describe under a visible cockpit never passes cockpit text off as page text", { skip: process.platform !== "win32", timeout: 180_000 }, async t => {
+test("723 D2 native describe under a visible cockpit never passes cockpit text off as page text", { skip: NATIVE_SKIP, timeout: 180_000 }, async t => {
   const dir = workspace(t)
   const exe = buildFixture(dir)
   const occluded = await startFixture(t, exe, dir, "occluded")
@@ -202,7 +229,7 @@ test("723 D2 native describe under a visible cockpit never passes cockpit text o
   occluded.stop()
 })
 
-test("723 D2 native describe with the cockpit closed reads the page", { skip: process.platform !== "win32", timeout: 180_000 }, async t => {
+test("723 D2 native describe with the cockpit closed reads the page", { skip: NATIVE_SKIP, timeout: 180_000 }, async t => {
   const dir = workspace(t)
   const exe = buildFixture(dir)
   const clear = await startFixture(t, exe, dir, "clear")
@@ -216,7 +243,7 @@ test("723 D2 native describe with the cockpit closed reads the page", { skip: pr
   clear.stop()
 })
 
-test("723 D2 the cockpit is never an owned target and a foreign exe is refused", { skip: process.platform !== "win32", timeout: 180_000 }, async t => {
+test("723 D2 the cockpit is never an owned target and a foreign exe is refused", { skip: NATIVE_SKIP, timeout: 180_000 }, async t => {
   const dir = workspace(t)
   const exe = buildFixture(dir)
   const fixture = await startFixture(t, exe, dir, "occluded")
@@ -230,7 +257,7 @@ test("723 D2 the cockpit is never an owned target and a foreign exe is refused",
   fixture.stop()
 })
 
-test("723 D2 a cockpit that moves and re-registers no longer pauses the task", { skip: process.platform !== "win32", timeout: 240_000 }, async t => {
+test("723 D2 a cockpit that moves and re-registers no longer pauses the task", { skip: NATIVE_SKIP, timeout: 240_000 }, async t => {
   const dir = workspace(t)
   const exe = buildFixture(dir)
   const fixture = await startFixture(t, exe, dir, "occluded")
@@ -249,7 +276,7 @@ test("723 D2 a cockpit that moves and re-registers no longer pauses the task", {
   fixture.stop()
 })
 
-test("723 D2 an unregistered move, a stale rect and a stable foreign dialog still pause the task", { skip: process.platform !== "win32", timeout: 300_000 }, async t => {
+test("723 D2 an unregistered move, a stale rect and a stable foreign dialog still pause the task", { skip: NATIVE_SKIP, timeout: 300_000 }, async t => {
   const dir = workspace(t)
   const exe = buildFixture(dir)
   t.after(() => clearCompanionUiRects())
