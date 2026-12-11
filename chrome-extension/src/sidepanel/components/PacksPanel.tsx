@@ -1589,9 +1589,9 @@ export function PacksPanel() {
       {/* Zone: 本机能力 modules */}
       <section style={styles.zone}>
         <div style={styles.zoneTitle}>本机能力</div>
-        <div style={styles.hint}>电源开关：允许本机使用某类能力，不等于「用于本对话」。</div>
-        <ShellProvisionRow view={shellProvision} onOpenProfile={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "integrations" })} />
-        {(["appsec", "devsec-workspace", "netsec"] as const).map((mod) =>
+        <div style={styles.hint}>查看本机能力状态。允许本机使用某类能力，不等于「用于本对话」。</div>
+        <ShellProvisionRow view={shellProvision} onOpenProfile={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "tools-capabilities" })} />
+        {(["appsec", "devsec-workspace"] as const).map((mod) =>
           modules[mod] && modules[mod].enabled !== true ? (
             <div key={mod} style={styles.banner}>
               未开启：{moduleLabel[mod] || mod}
@@ -1605,9 +1605,32 @@ export function PacksPanel() {
             </div>
           ) : null,
         )}
-        <button type="button" style={{ ...styles.divert, marginTop: 8, marginBottom: 0 }} onClick={openSettings}>
-          网络扫描目标 / 本对话授权 → 设置
-        </button>
+        {modules.netsec?.available === false ? (
+          <div style={styles.banner} data-testid="packs-netsec-status">
+            不可用：{moduleLabel.netsec}
+            <button type="button" style={styles.secondaryBtn} onClick={openSettings}>
+              前往网络授权
+            </button>
+          </div>
+        ) : modules.netsec && modules.netsec.enabled !== true ? (
+          <div style={styles.banner} data-testid="packs-netsec-status">
+            未开启：{moduleLabel.netsec}
+            <button type="button" style={styles.secondaryBtn} onClick={openSettings}>
+              前往网络授权
+            </button>
+          </div>
+        ) : modules.netsec?.enabled === true ? (
+          <div style={styles.modOn} data-testid="packs-netsec-status">
+            ✓ {moduleLabel.netsec}
+            <button type="button" style={{ ...styles.divert, marginTop: 6, marginBottom: 0 }} onClick={openSettings}>
+              网络扫描目标 / 本对话授权 → 设置
+            </button>
+          </div>
+        ) : (
+          <button type="button" style={{ ...styles.divert, marginTop: 8, marginBottom: 0 }} onClick={openSettings}>
+            网络扫描目标 / 本对话授权 → 设置
+          </button>
+        )}
       </section>
         </>
       )}

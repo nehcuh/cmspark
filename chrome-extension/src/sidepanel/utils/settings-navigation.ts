@@ -38,7 +38,7 @@ export const SETTINGS_DESTINATIONS = {
   "privacy-trust": { category: "privacy", section: "security", title: "信任规则与审计", description: "信任域、自动批准、协议解锁与日志" },
   "privacy-activity": { category: "privacy", section: "security", title: "活动与站点统计", description: "活动采集范围、站点统计与保留规则" },
   "privacy-secrets": { category: "privacy", section: "secrets", title: "密钥与环境", description: "管理工具使用的密钥和环境变量" },
-  "tools-capabilities": { category: "tools", section: "integrations", title: "本机能力", description: "场景、本机工具、电源与工作区限制" },
+  "tools-capabilities": { category: "tools", section: "integrations", title: "本机能力", description: "能力档（enterprise 提供 shell）与场景、自主度三道门说明" },
   "tools-network": { category: "tools", section: "integrations", title: "网络授权", description: "网络与扫描工具的适用范围" },
   "tools-mcp": { category: "tools", section: "integrations", title: "出站 MCP 授权", description: "管理本机工具经 MCP 对外提供的授权" },
   "tools-desktop": { category: "tools", section: "integrations", title: "桌面操作", description: "macOS 与 Windows 原生应用授权和主模型看图" },

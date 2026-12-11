@@ -35,7 +35,7 @@ system_prompt_append: |
   1. **仅**在用户明确要求、且目标在允许范围内时调用 `netsec_port_scan`。
   2. 调用前用自然语言确认：目标主机/网段、端口范围、业务目的；勿扫未授权资产。
   3. 若工具返回 module_disabled / allowlist / 任务授权 / L2 拒绝：用人话解释下一步
-     （设置 → 网络扫描 配目标与本对话授权；场景页开启「网络扫描」本机能力；enterprise profile）。
+     （设置 → 工具与集成 → 网络授权 开启模块、配置目标与本对话授权；设置 → 工具与集成 → 本机能力 确认 enterprise 档）。
   4. **禁止**声称已扫描而未实际拿到 tool 结果；禁止编造开放端口。
   5. 不使用 shell_exec / evaluate / host_computer 绕过 NetSec 门禁。
   6. 扫描结果可能含内网拓扑信息：摘要给用户即可，勿建议对外公开完整原始 dump。

@@ -33,7 +33,7 @@ test("shell gate copy points at the profile and netsec keeps its own switch", ()
   const shell = humanizeSidepanelGateError("enterprise_profile_required — set capability_profile=enterprise for shell")
   const legacy = humanizeSidepanelGateError("module_disabled:shell — enable in settings (modules.set_enabled) before use")
   assert.doesNotMatch(shell + legacy, /开启对应电源|打开 shell 电源/)
-  assert.match(shell, /本机与工具|能力档/)
+  assert.match(shell, /工具与集成|能力档/)
   const netsec = humanizeSidepanelGateError("module_disabled:netsec — enable in settings (modules.set_enabled) before use")
   assert.match(netsec, /电源|网络扫描/)
 })
@@ -61,7 +61,7 @@ test("settings assistant navigation click sends no shell writes", async () => {
   const source = fs.readFileSync(path.resolve(process.cwd(), "src/sidepanel/components/SettingsIntentBar.tsx"), "utf8")
   const cells: any[] = [], calls: any[] = [], opened: string[] = [], effects: any[] = []
   let cursor = 0, effectCursor = 0
-  const proposal = { id: "controlled", expiresAt: Date.now() + 300000, intent: "如何开启shell", candidates: [{ id: "first", title: "查看 shell 资格", reason: "按当前档位说明", tradeoffs: "不会自动执行", changes: [{ id: "one", settingId: "shell.provision", label: "shell 资格", before: "shell 随 enterprise 档提供。请打开「本机与工具」，确认升档。命令执行仍需单独授权。", after: "review", reason: "打开确认页", scope: "manual", section: "integrations", prerequisites: [] }] }] }
+  const proposal = { id: "controlled", expiresAt: Date.now() + 300000, intent: "如何开启shell", candidates: [{ id: "first", title: "查看 shell 资格", reason: "按当前档位说明", tradeoffs: "不会自动执行", changes: [{ id: "one", settingId: "shell.provision", label: "shell 资格", before: "shell 随 enterprise 档提供。请打开「设置 → 工具与集成 → 本机能力」，确认升档。命令执行仍需单独授权。", after: "review", reason: "打开确认页", scope: "manual", section: "integrations", prerequisites: [] }] }] }
   const receipt = [{ settingId: "shell.provision", label: "shell 资格", status: "manual", message: proposal.candidates[0].changes[0].before, section: "integrations" }]
   const exports: any = {}
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, {

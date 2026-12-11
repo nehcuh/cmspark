@@ -26,7 +26,7 @@ function mockWs(): any {
   return ws
 }
 
-const NETSEC_PATH = "设置 → 本机与工具 → 网络扫描（NetSec）"
+const NETSEC_PATH = "设置 → 工具与集成 → 网络授权（NetSec）"
 
 beforeEach(() => {
   // Fresh throwaway config per test (CMSPARK_DATA_DIR is the temp dir from
@@ -45,6 +45,7 @@ test("#322 netsec_port_scan with module disabled → SETTINGS_REQUIRED + fixed p
   assert.equal(result.data?.error_code, "SETTINGS_REQUIRED")
   assert.equal(result.data?.settings_path, NETSEC_PATH, "path must be the fixed map string")
   assert.equal(result.data?.settings_section, "integrations")
+  assert.equal(result.data?.settings_destination, "tools-network")
   assert.equal(result.data?.reason, "module_disabled")
   // The model-facing error repeats the same fixed path (no free-form pointer).
   assert.ok((result.error || "").includes(`settings_path: ${NETSEC_PATH}`))

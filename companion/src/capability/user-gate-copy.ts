@@ -103,7 +103,7 @@ export function humanizeChatErrorForUser(raw: string): string {
   if (/enterprise_profile_required|module_disabled:shell|module not available: shell|SHELL_PROVISION_RESULT_UNKNOWN|shell_switch_removed/.test(body)) {
     return (
       "本机能力未开启或当前安装通道不足\n" +
-      "shell 随 enterprise 档提供。请打开设置 → 本机与工具 的能力档确认升档。不要去找 shell 电源。\n" +
+      "shell 随 enterprise 档提供。请打开设置 → 工具与集成 → 本机能力的能力档确认升档。不要去找 shell 电源。\n" +
       "说明：这与确认弹窗 / 协议解锁不是同一道门。"
     )
   }
@@ -119,7 +119,7 @@ export function humanizeChatErrorForUser(raw: string): string {
   if (/NETSEC_SCOPE|allowlist|任务授权|authorize/i.test(body)) {
     return (
       "网络扫描范围未授权\n" +
-      "请到「设置 → 网络扫描」配置允许的目标，并授权本对话后再试。"
+      "请到「设置 → 工具与集成 → 网络授权」配置允许的目标，并授权本对话后再试。"
     )
   }
 

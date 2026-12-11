@@ -103,10 +103,20 @@ function latestList(ui: { messages: Array<{ type?: string; id?: unknown }> }) {
   return { id: request!.id }
 }
 
-test("shell scene row follows provision and netsec keeps its power button", () => {
-  // Enterprise no longer has a shell power switch, so this row cannot send modules.set_enabled for shell.
+test("shell and netsec scene rows stay read-only navigation while unreviewed appsec keeps its existing button", () => {
+  // Enterprise no longer has a shell power switch, and netsec's single authoritative home is
+  // Settings tools-network (#798), so neither row sends modules.set_enabled from PacksPanel.
   const ui = packsPanel()
-  ui.deliver({ ...latestList(ui), type: "modules.list", shell_provision: "community", modules: { shell: { available: true, enabled: false }, netsec: { available: true, enabled: false } } })
+  ui.deliver({
+    ...latestList(ui),
+    type: "modules.list",
+    shell_provision: "community",
+    modules: {
+      shell: { available: true, enabled: false },
+      appsec: { available: true, enabled: false },
+      netsec: { available: true, enabled: false },
+    },
+  })
   const view = ui.render()
   const shown = ui.rows(view).map((node: any) => textOf(node)).join("")
   assert.match(shown, /确认升档后可用/)
@@ -114,8 +124,11 @@ test("shell scene row follows provision and netsec keeps its power button", () =
   const beforeProfile = ui.messages.length
   ui.button("前往能力档确认升档").props.onClick()
   assert.deepEqual(ui.messages.slice(beforeProfile).filter(message => FORBIDDEN.includes(message?.type)), [])
-  ui.buttonIn(view, "网络扫描", "开启").props.onClick()
-  assert.equal(JSON.stringify(ui.messages.filter(message => message.type === "modules.set_enabled").at(-1)), JSON.stringify({ type: "modules.set_enabled", module: "netsec", enabled: true }))
+  const beforeNetsecNav = ui.messages.length
+  ui.buttonIn(view, "网络扫描", "前往网络授权").props.onClick()
+  assert.deepEqual(ui.messages.slice(beforeNetsecNav).filter(message => FORBIDDEN.includes(message?.type)), [])
+  ui.buttonIn(view, "应用安全场景", "开启").props.onClick()
+  assert.equal(JSON.stringify(ui.messages.filter(message => message.type === "modules.set_enabled").at(-1)), JSON.stringify({ type: "modules.set_enabled", module: "appsec", enabled: true }))
   ui.deliver({ type: "error", error: "SHELL_PROVISION_RESULT_UNKNOWN" })
   const unknown = ui.render()
   assert.match(ui.rows(unknown).map((node: any) => textOf(node)).join(""), /提供状态未知/)
@@ -124,7 +137,16 @@ test("shell scene row follows provision and netsec keeps its power button", () =
   const refreshMessages = ui.messages.slice(beforeRefresh)
   assert.deepEqual(refreshMessages.map(message => message.type), ["modules.list"])
   assert.deepEqual(refreshMessages.filter(message => FORBIDDEN.includes(message.type)), [])
-  ui.deliver({ ...latestList(ui), type: "modules.list", shell_provision: "provided", modules: { shell: { available: true, enabled: true }, netsec: { available: true, enabled: true } } })
+  ui.deliver({
+    ...latestList(ui),
+    type: "modules.list",
+    shell_provision: "provided",
+    modules: {
+      shell: { available: true, enabled: true },
+      appsec: { available: true, enabled: true },
+      netsec: { available: true, enabled: true },
+    },
+  })
   const providedView = ui.render()
   const provided = ui.rows(providedView).map((node: any) => textOf(node)).join("")
   assert.match(provided, /已由 enterprise 档提供/)

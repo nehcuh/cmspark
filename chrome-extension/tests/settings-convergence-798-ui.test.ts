@@ -33,10 +33,32 @@ function textOf(node: any): string {
 test("PacksPanel deep-links NetSec shortcut to tools-network and SettingsSlideout reflects #853 shell qualification", () => {
   const packs = fs.readFileSync(path.join(root, "src/sidepanel/components/PacksPanel.tsx"), "utf8")
   assert.match(packs, /dispatch\(\{\s*type:\s*"OPEN_SETTINGS_SECTION",\s*section:\s*"tools-network"\s*\}\)/)
+  assert.doesNotMatch(packs, /\["appsec", "devsec-workspace", "netsec"\]/)
+  assert.match(packs, /data-testid="packs-netsec-status"/)
 
   const slideout = fs.readFileSync(path.join(root, "src/sidepanel/components/SettingsSlideout.tsx"), "utf8")
   assert.doesNotMatch(slideout, /工作区 \/ 扫描 \/ 命令等电源是否启用/)
   assert.match(slideout, /shell 随下方 enterprise 能力档提供，无单独电源/)
+
+  // Guard against stale pre-#877 category label "本机与工具" and flat legacy paths in sidepanel/cockpit/companion capability copy.
+  for (const rel of [
+    "src/sidepanel/utils/gate-error-copy.ts",
+    "src/sidepanel/utils/settings-pointer.ts",
+    "src/sidepanel/utils/settings-navigation.ts",
+    "src/cockpit/CockpitApp.tsx",
+    "../companion/src/capability/settings-pointer.ts",
+    "../companion/src/capability/shell-provision.ts",
+    "../companion/src/capability/user-gate-copy.ts",
+    "../companion/src/acp/capability-context.ts",
+    "../companion/src/settings-assistant/catalog.ts",
+    "../companion/src/packs/builtin/netsec-port-survey/pack.yaml",
+    "../companion/src/packs/builtin/netsec-port-survey/skills/port-scan-playbook.md",
+  ]) {
+    const content = fs.readFileSync(path.join(root, rel), "utf8")
+    assert.equal(content.includes("本机与工具"), false, `${rel} must not contain stale category name 本机与工具`)
+    assert.equal(content.includes("设置 → 网络扫描"), false, `${rel} must not contain stale flat path 设置 → 网络扫描`)
+    assert.equal(content.includes("设置 → 能力档"), false, `${rel} must not contain stale flat path 设置 → 能力档`)
+  }
 })
 
 test("localSettingsIntent maps #798 / #1038 offline search aliases to exact destinations without side effects", () => {
