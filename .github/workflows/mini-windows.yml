@@ -10,11 +10,35 @@ permissions:
   contents: read
 
 jobs:
-  mini-windows:
+  independent-ordinary-chat-364:
+    # Non-author independent acceptance for #364 on the fixed author commit.
+    # The product is built in a separate worktree whose HEAD and tree must
+    # equal the author's full commit; the executor's own driver and its own
+    # synthetic window live only in this branch's workspace.
+    name: Independent ordinary chat window image (#364 non-author)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 75
+    env:
+      CMSPARK_ACCEPT_HEAD: 23001aaa116614163413d740d948cc2b6e8f57c4
+      CMSPARK_ACCEPT_RUN: ${{ github.run_id }}
+      CMSPARK_ACCEPT_ATTEMPT: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Create and verify the author-commit product worktree
+        shell: bash
+        run: |
+          set -euo pipefail
+          git cat-file -t "$CMSPARK_ACCEPT_HEAD"
+          git worktree add --detach "$RUNNER_TEMP/author-product" "$CMSPARK_ACCEPT_HEAD"
+          test "$(git -C "$RUNNER_TEMP/author-product" rev-parse HEAD)" = "$CMSPARK_ACCEPT_HEAD"
+          git -C "$RUNNER_TEMP/author-product" rev-parse HEAD
+          git -C "$RUNNER_TEMP/author-product" rev-parse 'HEAD^{tree}'
+          echo "CMSPARK_PRODUCT_ROOT=$(cygpath -w "$RUNNER_TEMP/author-product")" >> "$GITHUB_ENV"
+
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -22,32 +46,51 @@ jobs:
           cache-dependency-path: |
             companion/package-lock.json
             chrome-extension/package-lock.json
-      - name: Install companion dependencies
+
+      - name: Install and build companion (author worktree)
+        shell: bash
         env:
           ONNXRUNTIME_NODE_INSTALL: skip
         run: |
-          cd companion
+          set -euo pipefail
+          cd "$RUNNER_TEMP/author-product/companion"
           npm ci
-      - name: Install extension dependencies
+          npm run build
+
+      - name: Install and build extension (author worktree)
+        shell: bash
         env:
           ONNXRUNTIME_NODE_INSTALL: skip
         run: |
-          cd chrome-extension
+          set -euo pipefail
+          cd "$RUNNER_TEMP/author-product/chrome-extension"
           npm ci
-      - name: Build companion and stage Windows scripts
-        run: |
-          cd companion
           npm run build
-          npm run stage:win-scripts
-      - name: Build extension
+
+      # Runner preparation only, with the product's own provisioning script
+      # from the verified author worktree: the hosted image offers en-US only
+      # to Windows.Media.Ocr while the product's read requires zh-Hans.
+      - name: Provision hosted zh-Hans OCR language
+        timeout-minutes: 24
+        shell: powershell
+        run: & "$env:RUNNER_TEMP\author-product\scripts\ci\ensure-ocr-zh-hans.ps1"
+
+      - name: Independent ordinary chat confirmation (#364 non-author)
+        timeout-minutes: 32
+        shell: bash
         run: |
-          cd chrome-extension
-          npm run build
-      - name: Compile acceptance tests
-        run: |
-          cd companion
-          npx tsc -p tsconfig.test.json
-      - name: Mini translation focus and interactive region capture
-        env:
-          CMSPARK_MINI_NATIVE_TRANSLATION: '1'
-        run: node companion/scripts/run-tests.mjs .test-dist/tests/mini-translation-windows-990.test.js
+          set -uo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/acceptance-out"
+          export CMSPARK_INDEPENDENT_OUT="$(cygpath -w "$GITHUB_WORKSPACE/acceptance-out")"
+          node "$GITHUB_WORKSPACE/scripts/acceptance/independent-364/driver.mjs"
+
+      # Sanitized only: closed-set stages, counts, digests and step names.
+      # No image, credential, window content or raw tool text is uploaded.
+      - name: Upload sanitized independent receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: independent-364-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: acceptance-out/receipt-independent.json
+          if-no-files-found: warn
+          retention-days: 14
