@@ -901,6 +901,11 @@ export async function runComputerTask(
         )
       }
 
+      // #723: self-UI rects as they stand BEFORE this action. The dialog frame
+      // pair is masked with the union of these and the rects at diff time, so a
+      // cockpit that moves during the action is masked on both sides.
+      const selfUiBefore = getCompanionUiRects()
+
       // Locate + base capture.
       let shot: CaptureMeta = await trackCapture(hwnd)
       let shotAt = now() // X3: age of the CURRENT shot frame (updated on every reassignment)
@@ -1633,7 +1638,10 @@ export async function runComputerTask(
       // self-UI rect in BOTH frames keeps that out of the pixel channels without
       // touching thresholds, channels or the sealed frames. Any failure falls
       // back to the unmasked diff, so detection is never weaker than before.
-      const selfUiRects = getCompanionUiRects()
+      const selfUiAfter = getCompanionUiRects()
+      const selfUiRects = [...selfUiBefore, ...selfUiAfter].filter((rect, index, all) =>
+        all.findIndex(other => other.surface === rect.surface && other.x === rect.x && other.y === rect.y &&
+          other.width === rect.width && other.height === rect.height) === index)
       const maskedPair = selfUiRects.length > 0
         ? await maskCompanionUiFrames({
             before: { path: shot.path, rect: shot.rect },

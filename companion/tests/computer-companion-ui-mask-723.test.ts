@@ -35,10 +35,10 @@ const COCKPIT_SCREEN = { surface: "cockpit" as const, x: 100, y: 100, width: 400
 const COCKPIT_IMAGE = { x: COCKPIT_SCREEN.x - FRAME.x, y: COCKPIT_SCREEN.y - FRAME.y, width: COCKPIT_SCREEN.width, height: COCKPIT_SCREEN.height }
 const OUTSIDE_IMAGE = { x: 400, y: 0, width: 240, height: 480 }
 
-function frame(changed: { rect: { x: number; y: number; width: number; height: number }; value: number } | null): Uint8Array {
+type Change = { rect: { x: number; y: number; width: number; height: number }; value: number }
+function frame(changes: Change | Change[] | null): Uint8Array {
   const rgba = new Uint8Array(FRAME.width * FRAME.height * 4).fill(255)
-  if (changed) {
-    const { rect, value } = changed
+  for (const { rect, value } of changes === null ? [] : Array.isArray(changes) ? changes : [changes]) {
     for (let y = rect.y; y < rect.y + rect.height; y++) {
       for (let x = rect.x; x < rect.x + rect.width; x++) {
         const i = (y * FRAME.width + x) * 4
@@ -123,8 +123,8 @@ class FakeLocator implements Locator {
 
 class FakeInjector implements InputInjector {
   foreground: number = HWND
-  constructor(private readonly capturer: FrameCapturer) {}
-  async click(): Promise<void> { this.capturer.afterAction = true }
+  constructor(private readonly capturer: FrameCapturer, private readonly onAction: () => void) {}
+  async click(): Promise<void> { this.onAction(); this.capturer.afterAction = true }
   async typeText(): Promise<void> {}
   async keyChord(): Promise<void> {}
   async scroll(): Promise<void> {}
@@ -141,7 +141,7 @@ class FakeWindows implements WindowEnumerator {
 
 const CLICK: ComputerAction = { action: "click", target: "OK" }
 
-async function runClick(t: TestContext, opts: { register: boolean; after: Uint8Array }): Promise<{
+async function runClick(t: TestContext, opts: { register: boolean; after: Uint8Array; onAction?: () => void }): Promise<{
   result: ComputerTaskResult
   confirms: number
   removed: string[]
@@ -153,7 +153,7 @@ async function runClick(t: TestContext, opts: { register: boolean; after: Uint8A
   const dir = fs.mkdtempSync(path.join(nativeOs.tmpdir(), "selfui-mask-723-"))
   t.after(() => { clearCompanionUiRects(); fs.rmSync(dir, { recursive: true, force: true }) })
   const capturer = new FrameCapturer(dir, opts.after)
-  const injector = new FakeInjector(capturer)
+  const injector = new FakeInjector(capturer, opts.onAction ?? (() => {}))
   const removed: string[] = []
   let confirms = 0
   const deps: ComputerExecutorDeps = {
@@ -251,6 +251,25 @@ test("#723 a repainting cockpit no longer pauses the task once its rect is regis
   assert.notEqual(inside.diffInputs[0][0], inside.diffInputs[0][1])
   assert.ok(inside.removed.length >= 2, "masked copies must be swept")
   for (const p of inside.removed) assert.ok(!fs.existsSync(p), `masked copy ${p} lingered`)
+})
+
+test("#723 a cockpit that moves and re-registers is masked on both sides", async t => {
+  // The before frame shows the cockpit at its old rect, the after frame at the
+  // new one; the extension re-registers the moved rect during the action.
+  // The move is large enough that the area left outside the stale rect alone
+  // exceeds the whole-window dialog threshold.
+  const moved = { surface: "cockpit" as const, x: COCKPIT_SCREEN.x + 240, y: COCKPIT_SCREEN.y + 180, width: COCKPIT_SCREEN.width, height: COCKPIT_SCREEN.height }
+  const movedImage = { x: moved.x - FRAME.x, y: moved.y - FRAME.y, width: moved.width, height: moved.height }
+  const after = frame([{ rect: COCKPIT_IMAGE, value: 0 }, { rect: movedImage, value: 0 }])
+  const masked = await runClick(t, {
+    register: true, after,
+    onAction: () => { assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", ...moved }), true) },
+  })
+  assert.equal(masked.result.success, true, "a move covered by both registered rects must not raise a dialog")
+  assert.equal(masked.confirms, 0)
+  const stale = await runClick(t, { register: true, after })
+  assert.equal(stale.result.errorCode, "DIALOG_PAUSED_DENIED", "a move the extension never re-registered must still pause")
+  assert.equal(stale.confirms, 1)
 })
 
 test("#723 an unregistered repaint and a change outside the rect still pause the task", async t => {
