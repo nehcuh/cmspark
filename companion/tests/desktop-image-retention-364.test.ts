@@ -205,3 +205,33 @@ test("最大权限授权范围回执带同一句留存披露", () => {
   assert.equal(reviewed.type, "computer.maximum.reviewed")
   assert.equal(reviewed.retention_disclosure, DESKTOP_IMAGE_RETENTION_DISCLOSURE)
 })
+
+test("逐帧请求行写在确认回调之前，只带固定路线；最大权限路径不写这一行", async () => {
+  await withModelEndpoint(async (base) => {
+    const model = { ...getConfig().llm, model_name: "vision-fixture", protocol: "openai" as const,
+      base_url: base + "/v1", api_key: "fixture-only" }
+    const { logged, restore } = captureLogs()
+    try {
+      const requested = () => logged.filter(entry => entry.event === "computer.desktop_image.confirm_requested")
+      const inspector = desktopFrameInspector({ model, current: () => true }, async () => {
+        logged.push({ event: "approve-called", fields: {} })
+        return { approved: false, confirmationId: "confirmation-fixture-id" }
+      })
+      assert.equal(await inspector.inspect(frame()), undefined)
+      assert.equal(requested().length, 1, "逐帧确认只请求一次，就写一行")
+      assert.deepEqual(requested()[0].fields, { route: "per_frame" })
+      assert.ok(logged.indexOf(requested()[0]) < logged.findIndex(entry => entry.event === "approve-called"), "请求行先于确认回调")
+      for (const privateValue of [SYNTHETIC_FRAME, SYNTHETIC_APP, model.api_key, model.base_url, "confirmation-fixture-id"]) {
+        assert.equal(JSON.stringify(requested()).includes(privateValue), false)
+      }
+
+      const permit: DesktopMaximumPermit = { current: () => true, allowsModel: candidate => candidate === model,
+        signal: new AbortController().signal, auditRef: () => "grant-fixture-ref" }
+      const automatic = desktopFrameInspector({ model, current: () => true }, async () => {
+        throw new Error("最大权限路径不得再弹逐帧确认")
+      }, undefined, permit)
+      assert.equal(await automatic.inspect(frame()), "synthetic circle")
+      assert.equal(requested().length, 1, "最大权限路径没有逐帧请求，也就没有这一行")
+    } finally { restore() }
+  })
+})

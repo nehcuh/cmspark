@@ -1,0 +1,73 @@
+name: Ordinary chat window image
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-ordinary-chat:
+    name: Ordinary chat desktop image confirmation (#364)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            companion/package-lock.json
+            chrome-extension/package-lock.json
+
+      - name: Install and build companion
+        working-directory: companion
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          npm ci
+          npm run build
+          npx tsc -p tsconfig.test.json
+
+      - name: Install extension dependencies
+        working-directory: chrome-extension
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: npm ci
+
+      # Runner preparation only. The hosted image offers en-US only to Windows.Media.Ocr
+      # while the read requires zh-Hans. The script installs Microsoft's own capability
+      # with a bounded child, then proves the language through the product's own script
+      # (-ListLanguages, and a real read of a rendered fictional Chinese window). A failed
+      # proof fails this step, so the acceptance below never runs on an unproven desktop.
+      - name: Provision hosted zh-Hans OCR language (#364)
+        timeout-minutes: 24
+        shell: powershell
+        run: ./scripts/ci/ensure-ocr-zh-hans.ps1
+
+      - name: Ordinary chat desktop image confirmation (#364)
+        timeout-minutes: 30
+        shell: bash
+        env:
+          CMSPARK_ACCEPT_HEAD: ${{ github.event.pull_request.head.sha }}
+          CMSPARK_ACCEPT_BASE: ${{ github.event.pull_request.base.sha }}
+          CMSPARK_ACCEPT_RUN: ${{ github.run_id }}
+          CMSPARK_ACCEPT_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          node --test chrome-extension/scripts/tests/desktop-image-364-receipt.test.mjs
+          cd chrome-extension && npm run build
+          cd ..
+          code=0
+          node chrome-extension/scripts/accept-desktop-image-364.mjs || code=$?
+          if [ "$code" = "3" ]; then
+            echo "::warning title=#364 device-owner control::The acceptance stopped at a control only the device owner may answer. The receipt records the per-frame confirmation as not observed; this job does not prove it."
+            exit 0
+          fi
+          exit "$code"

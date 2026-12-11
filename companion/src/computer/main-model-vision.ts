@@ -71,6 +71,8 @@ export function desktopFrameInspector(route: DesktopVisionRoute,
     // carries no authorization capability.
     let confirmationRef = maximum ? maximum.auditRef() : ""
     if (!maximum) {
+      // #364: the per-frame request is about to be sent. No answer is implied.
+      logger.info("computer.desktop_image.confirm_requested", { route: "per_frame" })
       const decision = await approve({ toolName: "computer.share_window_image", code, fullPreview: code,
         requireImageReview: true, previewImage: frame.image, previewCaption: "本次发送的窗口图", dangerousApis: ["computer.share_window_image"],
         criticalApis: ["computer.share_window_image"], riskLevel: "high", autoConfirmEligible: false }, requestSignal)

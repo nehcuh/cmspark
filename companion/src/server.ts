@@ -1,4 +1,5 @@
 import { desktopMaximumPermit } from "./computer/desktop-maximum"
+import { ComputerError } from "./computer/types"
 import { assertCoordinateAllowed } from "./computer/policy"
 import { getComputerSessionTrust, resolveComputerTrustKey } from "./computer/session-trust"
 import { computerReadConnectionFor, readonlyComputerDraft, type ComputerReadConnection, type ComputerReadOperation } from "./computer/readonly-session"
@@ -299,9 +300,14 @@ function summarizeToolParams(params: any): Record<string, unknown> {
 
 function summarizeToolResult(result: any): Record<string, unknown> {
   const data = result?.data
+  const code = data?.error_code ?? result?.error_code
   return {
     success: result?.success === true,
     error: result?.error,
+    // #364: a typed failure keeps its fixed code on this line, so a run that
+    // ends before the model sees the result can still be read by its code.
+    // Anything not shaped like a code is not logged as one.
+    ...(typeof code === "string" && /^[A-Z][A-Z0-9_]{0,48}$/.test(code) ? { error_code: code } : {}),
     data_keys: data && typeof data === "object" && !Array.isArray(data) ? Object.keys(data).slice(0, 20) : undefined,
   }
 }
@@ -686,6 +692,13 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
     if (!pregate.ok) return pregate.result
     finalParams = pregate.finalParams
     const mutationHold = pregate.releaseMutationHold
+    // The chat loop copies a browser tab id onto every tool. It is not part of
+    // a desktop draft; an own tabId key makes readonlyComputerDraft reject the
+    // whole screenshot and skip ordinary-chat read admission.
+    if (toolName === "host_computer" && Object.prototype.hasOwnProperty.call(finalParams, "tabId")) {
+      const { tabId: _browserTab, ...desktopParams } = finalParams as Record<string, unknown>
+      finalParams = desktopParams
+    }
 
     let computerRead: ComputerReadOperation | undefined
     let computerReadSucceeded = false
@@ -972,13 +985,25 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
             })
           },
         })
-        computerRead?.assertCurrent()
+        try {
+          computerRead?.assertCurrent()
+        } catch (stale) {
+          // A stale read subject must not return the dispatch payload. Keep its
+          // code; the message alone is what ordinary chat was classifying as empty.
+          if (stale instanceof ComputerError) {
+            const staleResult = { success: false as const, error: stale.message, error_code: stale.code, data: { error_code: stale.code } }
+            logToolFinish(toolCallId, toolName, startedAt, staleResult)
+            return staleResult
+          }
+          throw stale
+        }
         computerReadSucceeded = result.success === true
         logToolFinish(toolCallId, toolName, startedAt, result)
         return result
       } catch (err: any) {
+        const code = err instanceof ComputerError ? err.code : undefined
         const result = { success: false, error: toolName === "terminal_tail_read"
-          ? "Terminal tail read failed" : err.message }
+          ? "Terminal tail read failed" : err.message, ...(code ? { error_code: code, data: { error_code: code } } : {}) }
         logger.error("tool.exception", { tool_call_id: toolCallId, tool_name: toolName,
           error: toolName === "terminal_tail_read" ? "Terminal tail read failed" : err.message || String(err) })
         logToolFinish(toolCallId, toolName, startedAt, result)

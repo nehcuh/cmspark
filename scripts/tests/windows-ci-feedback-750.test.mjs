@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { validateWindowsCiFeedback750, condition750, parseWorkflow750, printWorkflow750, projectActivityFirst826, ACTIVITY826_NAME, ACTIVITY826_CONTROLS } from './windows-ci-feedback-750-contract.mjs'
+import { validateWindowsCiFeedback750, condition750, parseWorkflow750, printWorkflow750, projectActivityFirst826, ACTIVITY826_NAME, ACTIVITY826_CONTROLS, OCR_LANGUAGE_364_NAME, OCR_LANGUAGE_364_STEP, projectOcrLanguage364 } from './windows-ci-feedback-750-contract.mjs'
 
 const workflow = fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
 
@@ -230,6 +230,124 @@ test('#796 clean staged filesystem CI gate preserves exact command and failure b
     const source = printWorkflow750(doc)
     for (const value of [source, source.replaceAll('\n', '\r\n')]) {
       assert.throws(() => validateWindowsCiFeedback750(value), { code: 'ERR_ASSERTION' }, label)
+    }
+  }
+})
+
+// #364: the ordinary-chat read fails closed without the zh-Hans recognizer that the
+// hosted image does not carry. Both formal Windows lanes provision it through one
+// script and prove it before the sealed acceptance step may run. The genuine parsed
+// workflow is validated first; a rejection cannot be manufactured by a broken baseline.
+const ocrLanguage = OCR_LANGUAGE_364_NAME
+const ocrMutations = [
+  ['missing OCR language provision', d => { d.jobs['smoke-os'].steps = d.jobs['smoke-os'].steps.filter(s => s.name !== ocrLanguage) }],
+  ['duplicate OCR language provision', d => { d.jobs['smoke-os'].steps.push(structuredClone(find(d, ocrLanguage))) }],
+  ['OCR language provision before checkout', d => { const a = d.jobs['smoke-os'].steps; a.unshift(a.splice(a.findIndex(s => s.name === ocrLanguage), 1)[0]) }],
+  ['OCR language provision before the WebView2 provision', d => { const a = d.jobs['smoke-os'].steps; a.splice(1, 0, a.splice(a.findIndex(s => s.name === ocrLanguage), 1)[0]) }],
+  ['OCR language provision after a build', d => { const a = d.jobs['smoke-os'].steps; a.splice(a.findIndex(s => s.name === 'Setup Node.js') + 1, 0, a.splice(a.findIndex(s => s.name === ocrLanguage), 1)[0]) }],
+  ['OCR language provision on the census desktop', d => { find(d, ocrLanguage).if = "matrix.os == 'windows-latest'" }],
+  ['OCR language provision without its lane', d => { delete find(d, ocrLanguage).if }],
+  ['OCR language provision after failure', d => { find(d, ocrLanguage).if = "always() && matrix.os == 'windows-latest' && matrix.lane == 'native'" }],
+  ['OCR language provision longer timeout', d => { find(d, ocrLanguage)['timeout-minutes'] = 45 }],
+  ['OCR language provision without a timeout', d => { delete find(d, ocrLanguage)['timeout-minutes'] }],
+  ['OCR language provision other host', d => { find(d, ocrLanguage).shell = 'pwsh' }],
+  ['OCR language provision inline command', d => { find(d, ocrLanguage).run = 'Add-WindowsCapability -Online -Name Language.OCR~~~zh-CN~0.0.1.0' }],
+  ['OCR language provision other script', d => { find(d, ocrLanguage).run = './scripts/ci/ensure-webview2.ps1' }],
+  ['OCR language provision failure waived', d => { find(d, ocrLanguage)['continue-on-error'] = true }],
+  ['OCR language provision renamed', d => { find(d, ocrLanguage).name = 'Provision hosted OCR language' }],
+]
+test('#364 OCR language provision is one fully checked step of the directed lane', () => {
+  validateWindowsCiFeedback750(workflow)
+  assert.deepEqual(find(parseWorkflow750(workflow), ocrLanguage), OCR_LANGUAGE_364_STEP)
+  for (const [label, mutate] of ocrMutations) {
+    const doc = parseWorkflow750(workflow); mutate(doc)
+    const source = printWorkflow750(doc)
+    for (const value of [source, source.replaceAll('\n', '\r\n')]) assert.throws(() => validateWindowsCiFeedback750(value), { code: 'ERR_ASSERTION' }, label)
+  }
+  const doc = parseWorkflow750(workflow), projected = projectOcrLanguage364(doc.jobs['smoke-os'].steps)
+  assert.equal(projected.length, doc.jobs['smoke-os'].steps.length - 1)
+  assert.throws(() => projectOcrLanguage364(projected), { code: 'ERR_ASSERTION' }, 'projection removes one checked step and cannot adopt a historical form')
+})
+
+const provisioning = fs.readFileSync(new URL('../../scripts/ci/ensure-ocr-zh-hans.ps1', import.meta.url), 'utf8')
+test('#364 OCR language script keeps the product language, the official capability, a bounded install and a closed token set', () => {
+  assert.equal(/^[\x00-\x7F]*$/.test(provisioning), true, 'ASCII only: no host code page can change the proof text')
+  const tokens = [...new Set([...provisioning.matchAll(/'(OCR_[A-Z_]+)'|(OCR_[A-Z_]+) (?:chars|exit|stage|exact)=/g)].map(m => m[1] ?? m[2]))].sort()
+  assert.deepEqual(tokens, [
+    'OCR_CAP_ABSENT', 'OCR_CAP_FAILED', 'OCR_CAP_INSTALLED', 'OCR_CAP_PRESENT', 'OCR_CAP_RESTART', 'OCR_CAP_TIMEOUT', 'OCR_CAP_WAIT',
+    'OCR_HOST_UNSUPPORTED', 'OCR_PROBE_FAILED', 'OCR_PROBE_LIST_FAILED', 'OCR_PROBE_READ_FAILED', 'OCR_PROBE_SCRIPT_MISSING',
+    'OCR_STEP_FAILED', 'OCR_ZH_ABSENT', 'OCR_ZH_FONT_ABSENT', 'OCR_ZH_LISTED', 'OCR_ZH_MISREAD',
+    'OCR_ZH_RECOGNIZED', 'OCR_ZH_RENDERED', 'OCR_ZH_RENDER_FAILED',
+  ])
+  for (const kept of [
+    "[string] $Capability = 'Language.OCR~~~zh-CN~0.0.1.0'",
+    "[int] $InstallSeconds = 1200",
+    "$Language = 'zh-Hans'",
+    "'companion', 'src', 'host-use', 'win', 'scripts', 'computer-ocr.ps1'",
+    "($reader + '-ListLanguages')",
+    "@('-ImagePath', $Image, '-Language', $Language)",
+    "-Seconds $InstallSeconds -WaitToken 'OCR_CAP_WAIT'",
+    "if ($last -cnotlike 'OCR_ZH_RECOGNIZED chars=*' -or $probe.ExitCode -ne 0 -or $probe.TimedOut) { exit 1 }",
+    'Add-Type -AssemblyName System.Drawing',
+  ]) assert.equal(provisioning.includes(kept), true, kept)
+  // The proof window is drawn before the long install, and a drawing fault is fatal.
+  const drawAt = provisioning.indexOf('Save-FictionalWindow $image')
+  const installAt = provisioning.indexOf("-Mode', 'Add'")
+  assert.ok(drawAt > 0 && installAt > drawAt, 'the proof window is drawn before the install')
+  assert.equal(provisioning.includes("if ($rendered -cne 'OCR_ZH_RENDERED') { exit 1 }"), true, 'a drawing fault fails the step')
+  // Refusals are about executable lines; a comment may still name what the image offers.
+  const code = provisioning.split('\n').filter(line => !/^\s*#/.test(line)).join('\n')
+  for (const refused of [
+    'Restart-Computer', 'Set-Win', 'Install-Language', 'en-US', 'tesseract', 'Remove-WindowsCapability', '-ActivityText',
+    'Get-WindowsCapability -Online |', 'Invoke-WebRequest', 'Start-BitsTransfer', '$ErrorActionPreference = \'SilentlyContinue\'', 'PresentationCore',
+  ]) assert.equal(code.includes(refused), false, refused)
+  // A fault leaves its closed stage and failure code only: never an exception message.
+  assert.deepEqual(code.match(/\$_\.Exception\.Message|\$Error\[\d+\]|\$_\.ToString\(\)/g), null)
+  // The product's text never reaches the log: only closed tokens and counts are written.
+  assert.deepEqual(code.match(/Write-(?:Output|Host) [^\n]*\$(?:list|read|add|probe)\.(?:Out|ErrorText)\b/g), null)
+  assert.deepEqual(code.match(/Write-(?:Output|Host) [^\n]*\$text\b/g), null)
+})
+
+const special364 = fs.readFileSync(new URL('../../.github/workflows/desktop-image-364.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
+const checkSpecial364 = source => {
+  const doc = parseWorkflow750(source)
+  assert.deepEqual(Object.keys(doc.jobs), ['windows-ordinary-chat'], 'one special job')
+  assert.deepEqual(doc.on, { pull_request: { branches: ['main'] }, push: { branches: ['main'] } }, 'trigger is exact')
+  assert.deepEqual(doc.permissions, { contents: 'read' }, 'read only')
+  const job = doc.jobs['windows-ordinary-chat']
+  assert.equal(job.name, 'Ordinary chat desktop image confirmation (#364)')
+  assert.equal(job['runs-on'], 'windows-latest')
+  assert.equal(job['timeout-minutes'], 45)
+  assert.deepEqual(job.steps[0], { uses: 'actions/checkout@v4', with: { 'persist-credentials': false } }, 'no inherited checkout credentials')
+  const provision = structuredClone(OCR_LANGUAGE_364_STEP); delete provision.if
+  const acceptance = structuredClone(find(parseWorkflow750(workflow), 'Ordinary chat desktop image confirmation (#364)')); delete acceptance.if
+  assert.deepEqual(job.steps.slice(-2), [provision, acceptance], 'the special entry ends with the same provision and the sealed acceptance step')
+}
+test('#364 special entry provisions and proves the same language, then runs the sealed acceptance step unchanged', () => {
+  const provisionAt = d => d.jobs['windows-ordinary-chat'].steps.findIndex(s => s.name === ocrLanguage)
+  const refused = [
+    ['job renamed', d => { d.jobs['windows-ordinary-chat'].name = 'renamed' }],
+    ['other runner', d => { d.jobs['windows-ordinary-chat']['runs-on'] = 'windows-2022' }],
+    ['longer job timeout', d => { d.jobs['windows-ordinary-chat']['timeout-minutes'] = 90 }],
+    ['credentials persisted', d => { d.jobs['windows-ordinary-chat'].steps[0].with['persist-credentials'] = true }],
+    ['OCR language provision removed', d => { d.jobs['windows-ordinary-chat'].steps = d.jobs['windows-ordinary-chat'].steps.filter(s => s.name !== ocrLanguage) }],
+    ['OCR language provision duplicated', d => { const a = d.jobs['windows-ordinary-chat'].steps; a.push(structuredClone(a[provisionAt(d)])) }],
+    ['OCR language provision after the acceptance', d => { const a = d.jobs['windows-ordinary-chat'].steps; a.push(a.splice(provisionAt(d), 1)[0]) }],
+    ['OCR language provision waived', d => { d.jobs['windows-ordinary-chat'].steps[provisionAt(d)]['continue-on-error'] = true }],
+    ['OCR language provision skippable', d => { d.jobs['windows-ordinary-chat'].steps[provisionAt(d)].if = 'false' }],
+    ['OCR language provision longer timeout', d => { d.jobs['windows-ordinary-chat'].steps[provisionAt(d)]['timeout-minutes'] = 45 }],
+    ['acceptance step changed', d => { d.jobs['windows-ordinary-chat'].steps.at(-1).run += 'echo unreviewed\n' }],
+    ['acceptance timeout changed', d => { d.jobs['windows-ordinary-chat'].steps.at(-1)['timeout-minutes'] = 45 }],
+    ['acceptance waived', d => { d.jobs['windows-ordinary-chat'].steps.at(-1)['continue-on-error'] = true }],
+    ['acceptance runs after a failed proof', d => { d.jobs['windows-ordinary-chat'].steps.at(-1).if = 'always()' }],
+    ['trigger widened', d => { d.on.workflow_dispatch = {} }],
+    ['permissions widened', d => { d.permissions.contents = 'write' }],
+  ]
+  for (const source of [special364, special364.replaceAll('\n', '\r\n')]) {
+    assert.doesNotThrow(() => checkSpecial364(source))
+    for (const [label, mutate] of refused) {
+      const doc = parseWorkflow750(source); mutate(doc)
+      assert.throws(() => checkSpecial364(printWorkflow750(doc)), { code: 'ERR_ASSERTION' }, label)
     }
   }
 })

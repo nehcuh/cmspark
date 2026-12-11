@@ -59,11 +59,12 @@ static class Activity758Fixture {
         if (File.Exists(Path.Combine(DirectoryPath, "ready.json"))) return;
         Phase("CONTENT_RENDERED");
         try {
-          Window.Activate(); text.Focus(); // One initial activation of our owned fixture only.
           var handle = new WindowInteropHelper(Window).Handle;
           Record("ready.json", new { pid = Process.GetCurrentProcess().Id, hwnd = handle.ToInt64() });
           Observe("READY_WRITTEN");
-        } catch (Exception error) { Failure(error); app.Shutdown(1); }
+        } catch (Exception error) { Failure(error); app.Shutdown(1); return; }
+        try { Window.Activate(); text.Focus(); } // One initial activation of our owned fixture only.
+        catch (Exception error) { Failure(error); }
       };
       var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
       timer.Tick += delegate {

@@ -454,7 +454,11 @@ export async function runComputerTask(
       throw new ComputerError("APP_NOT_WHITELISTED",
         `computer: no bundleId or exe path for "${entry.display_name}"`)
     }
-    const win = selectComputerWindow(await deps.windows.enumerateByExe(exeId))
+    // #364: only the count is logged. It says that this call's enumeration
+    // returned; no handle, title or path leaves this line.
+    const rows = await deps.windows.enumerateByExe(exeId)
+    log("computer.window.enumerated", { taskId, windows: rows.length })
+    const win = selectComputerWindow(rows)
     assertObservationCurrent()
     if (!win) {
       throw new ComputerError("COMPUTER_WINDOW_ABSENT", `computer: no visible window for "${entry.display_name}" — is it running?`)
@@ -578,23 +582,29 @@ export async function runComputerTask(
   let uncrossLeft = UNCROSS_VERIFIED_SUB_BUDGET
 
   evidence = deps.evidenceFactory(taskId)
-  await evidence.init({
-    taskId,
-    app: entry.token,
-    displayName: entry.display_name,
-    hwnd,
-    corpusHash,
-    budget,
-    // WP2: hwnd binding evidence — the entry carried an add-time exe hash
-    // and it verified (assertExeNotDrifted passed by the time we are here).
-    exeSha256Verified: entry.exe?.sha256 ? true : false,
-    // WP3 (§K.5): UIA admission verdict effective for THIS task and its
-    // provenance ("entry" = preset/hand-set, "probe" = fresh lazy probe,
-    // "unknown" = probe unavailable/failed — nothing was written back).
-    uiaCapable,
-    uiaVerdictSource: entry.uiaCapable !== undefined ? "entry" : uiaFreshProbe ? "probe" : "unknown",
-    startedAt: new Date(now()).toISOString(),
-  })
+  try {
+    await evidence.init({
+      taskId,
+      app: entry.token,
+      displayName: entry.display_name,
+      hwnd,
+      corpusHash,
+      budget,
+      // WP2: hwnd binding evidence — the entry carried an add-time exe hash
+      // and it verified (assertExeNotDrifted passed by the time we are here).
+      exeSha256Verified: entry.exe?.sha256 ? true : false,
+      // WP3 (§K.5): UIA admission verdict effective for THIS task and its
+      // provenance ("entry" = preset/hand-set, "probe" = fresh lazy probe,
+      // "unknown" = probe unavailable/failed — nothing was written back).
+      uiaCapable,
+      uiaVerdictSource: entry.uiaCapable !== undefined ? "entry" : uiaFreshProbe ? "probe" : "unknown",
+      startedAt: new Date(now()).toISOString(),
+    })
+  } catch (err) {
+    // A throw here is before the action loop, so it never gets a frame notice.
+    // Return the typed failure instead of escaping as an uncoded host error.
+    return fail(err instanceof ComputerError ? err : new ComputerError("EVIDENCE_ERROR", "computer.evidence: init failed"))
+  }
   log("computer.task.started", { taskId, app: entry.token, hwnd, budget })
   // WP4: started 附 budget(任务条「已用/总量」分母)。
   emit({ event: "started", taskId, app: entry.display_name, task: params.task, total: params.actions.length, budget,
@@ -803,6 +813,9 @@ export async function runComputerTask(
         deps.beforeReadCapture?.()
         const shot = await trackCapture(hwnd, true)
         assertReadCurrent()
+        // #364: the frame was captured. The action kind and counters only; no
+        // text, handle or path is on this line.
+        log("computer.read.captured", { taskId, seq, action: action.action })
         const observation = observationFields(shot)
         // R2: read-only frames go through the same credential-neighborhood
         // scan as injection frames — the evidence chain must never persist an
@@ -811,6 +824,8 @@ export async function runComputerTask(
         // closed, same as the injection paths.
         const ocrRes = await deps.locator.ocr(shot.path)
         assertReadCurrent()
+        // #364: the frame was read. Counters only.
+        log("computer.read.recognized", { taskId, seq })
         const wholeImg: RectPx = { x: 0, y: 0, width: shot.rect.width, height: shot.rect.height }
         const blur = scanDanger(ocrRes.words, wholeImg, REGION_CROP_SIZE).credentialRects
         deps.readScope?.credential(blur.length > 0)

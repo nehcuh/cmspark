@@ -32,11 +32,15 @@ Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices; using System.Collections.Generic;
 public class CapW32 {
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder text, int count);
+  public const uint WM_GETTEXT = 0x000D;
+  public const uint SMTO_ABORTIFHUNG = 0x0002;
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, System.Text.StringBuilder lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
   // Spoofable protective refusal, never a permission or content-quality proof.
+  // Same bound as window enumeration: a hung target must not stall the capture.
   public static bool IsCockpitWindow(IntPtr h) {
     var text = new System.Text.StringBuilder(512);
-    if (GetWindowText(h, text, text.Capacity) <= 0) return false;
+    IntPtr result;
+    if (SendMessageTimeout(h, WM_GETTEXT, new IntPtr(text.Capacity), text, SMTO_ABORTIFHUNG, 200, out result) == IntPtr.Zero) return false;
     string title = text.ToString();
     const string marker = "CMspark Confirmation Cockpit [723]";
     return title == marker || title.StartsWith(marker + " - ", StringComparison.Ordinal);

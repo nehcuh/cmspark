@@ -156,16 +156,24 @@ export class ComputerEvidence implements EvidenceSink {
   private readonly baseDir: string
 
   async init(meta: Record<string, unknown>): Promise<void> {
-    // Y5: refuse reparse points BEFORE creating anything (symlinked base or
-    // pre-planted task dir redirects sealed evidence outside the sandbox).
-    assertNotReparsePath(this.baseDir)
-    assertNotReparsePath(this.dir)
-    fs.mkdirSync(this.dir, { recursive: true })
-    const tmp = path.join(this.dir, `.task-${process.pid}.tmp`)
-    fs.writeFileSync(tmp, JSON.stringify(meta, null, 2), "utf8")
-    await this.sealer.protect(tmp, path.join(this.dir, "task.json.sealed"), [])
-    // sealer deletes the raw tmp (production); belt cleanup for fake sealers.
-    try { fs.rmSync(tmp, { force: true }) } catch { /* best-effort */ }
+    try {
+      // Y5: refuse reparse points BEFORE creating anything (symlinked base or
+      // pre-planted task dir redirects sealed evidence outside the sandbox).
+      assertNotReparsePath(this.baseDir)
+      assertNotReparsePath(this.dir)
+      fs.mkdirSync(this.dir, { recursive: true })
+      const tmp = path.join(this.dir, `.task-${process.pid}.tmp`)
+      fs.writeFileSync(tmp, JSON.stringify(meta, null, 2), "utf8")
+      await this.sealer.protect(tmp, path.join(this.dir, "task.json.sealed"), [])
+      // sealer deletes the raw tmp (production); belt cleanup for fake sealers.
+      try { fs.rmSync(tmp, { force: true }) } catch { /* best-effort */ }
+    } catch (err) {
+      // sealScreenshot already types sealer failures. init is before any frame,
+      // and an untyped throw (empty PowerShell stderr included) never reaches
+      // that wrapper or the dispatch failure envelope.
+      if (err instanceof ComputerError) throw err
+      throw new ComputerError("EVIDENCE_ERROR", "computer.evidence: init failed")
+    }
   }
 
   async sealScreenshot(

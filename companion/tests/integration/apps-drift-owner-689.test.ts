@@ -16,7 +16,7 @@ test("689 actual HMAC owner socket is mandatory through Check and late D2", { ti
   const port = (reserve.address() as net.AddressInfo).port; await new Promise<void>(r => reserve.close(() => r()))
   const fd = fs.openSync(path.join(data, "server.log"), "wx", 0o600), sockets: WebSocket[] = []
   const child = fork(path.join(root, "tests/fixtures/apps-drift-server-689.cjs"), [], { execArgv: [],
-    env: { PATH: process.env.PATH, CMSPARK_SKIP_LOGIN_ENV: "1", CMSPARK_DATA_DIR: data, CMSPARK_689_COMPILED_ROOT: path.join(root, ".test-dist/src"), CMSPARK_689_PORT: String(port) }, stdio: ["ignore", fd, fd, "ipc"] }); fs.closeSync(fd)
+    env: { PATH: process.env.PATH, CMSPARK_SKIP_LOGIN_ENV: "1", CMSPARK_DATA_DIR: data, CMSPARK_689_COMPILED_ROOT: path.join(root, ".test-dist/src"), CMSPARK_689_PORT: String(port), CMSPARK_ESTOP_WARM: "0" }, stdio: ["ignore", fd, fd, "ipc"] }); fs.closeSync(fd)
   let serial = 0
   const ipc = (type: string, id?: string) => new Promise<any>((resolve, reject) => {
     const timer = setTimeout(() => { child.off("message", listener); reject(Error("OWNED_IPC_TIMEOUT")) }, 7000)

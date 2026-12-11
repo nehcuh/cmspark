@@ -2718,3 +2718,67 @@ for (const channel of ["revoke", "hotkey"] as const) test(`${channel} during loc
   assert.deepEqual(result.steps, [])
   assert.equal(events.some(event => event.event === "step"), false)
 })
+
+// #364 — stage lines of an ordinary-chat window read. A line says the code
+// reached it. None carries a handle, a title, a path or window text.
+function stageLog() {
+  const lines: Array<{ event: string; data: Record<string, unknown> }> = []
+  return { lines, names: () => lines.map(line => line.event),
+    log: (event: string, data: Record<string, unknown> = {}) => { lines.push({ event, data }) } }
+}
+const read364 = { app: "win.app.test", task: "observe", actions: [{ action: "screenshot" as const }], taskId: "task-364" }
+
+test("#364 a read writes the enumeration count, the captured frame and the read frame before the per-frame request", async () => {
+  const logs = stageLog(), order: string[] = []
+  const base = makeDeps({ previewBuilder: fakePreviewBuilder([]),
+    inspectDesktop: { current: () => true, inspect: async frame => { frame.assertCurrent(); order.push("inspect"); return "A red circle" } } })
+  const locator = Object.assign(Object.create(Object.getPrototypeOf(base.locator)), {
+    ocr: async (file: string) => { order.push("ocr"); return base.locator.ocr(file) },
+  })
+  const deps = { ...base, locator }
+  deps.log = (event, data) => {
+    logs.log(event, data)
+    if (event === "computer.task.started") order.push("started")
+    if (event === "computer.read.captured") order.push("captured")
+    if (event === "computer.read.recognized") order.push("recognized")
+  }
+  const result = await runComputerTask(read364, deps)
+  assert.equal(result.success, true, result.error)
+  assert.deepEqual(order, ["started", "captured", "ocr", "recognized", "inspect"])
+  assert.deepEqual(logs.lines.find(line => line.event === "computer.window.enumerated")?.data, { taskId: "task-364", windows: 1 })
+  assert.deepEqual(logs.lines.find(line => line.event === "computer.read.captured")?.data, { taskId: "task-364", seq: 1, action: "screenshot" })
+  assert.deepEqual(logs.lines.find(line => line.event === "computer.read.recognized")?.data, { taskId: "task-364", seq: 1 })
+  assert.ok(logs.names().indexOf("computer.window.enumerated") < logs.names().indexOf("computer.task.started"))
+})
+
+test("#364 a read that stops early writes only the lines it reached", async () => {
+  const threw = stageLog()
+  const failing = makeDeps({ windows: { enumerateByExe: async () => { throw new Error("OWNED_ENUMERATION_FAILURE") },
+    infoForHwnd: async () => winInfo() } as unknown as WindowEnumerator })
+  failing.log = threw.log
+  const first = await runComputerTask(read364, failing)
+  assert.equal(first.success, false)
+  assert.equal(first.errorCode, "APP_WINDOW_NOT_FOUND")
+  assert.deepEqual(threw.names(), ["computer.task.failed"])
+
+  const empty = stageLog()
+  const absent = makeDeps({ windows: { enumerateByExe: async () => [], infoForHwnd: async () => winInfo() } as unknown as WindowEnumerator })
+  absent.log = empty.log
+  const second = await runComputerTask(read364, absent)
+  assert.equal(second.success, false)
+  assert.equal(second.errorCode, "COMPUTER_WINDOW_ABSENT")
+  assert.deepEqual(empty.names(), ["computer.window.enumerated", "computer.task.failed"])
+  assert.deepEqual(empty.lines[0].data, { taskId: "task-364", windows: 0 })
+
+  const unread = stageLog()
+  const locator = new FakeLocator([])
+  locator.ocr = async () => { throw new ComputerError("OCR_FAILED", "owned: unreadable frame") }
+  const third = makeDeps({ locator })
+  third.log = unread.log
+  const result = await runComputerTask(read364, third)
+  assert.equal(result.success, false)
+  assert.equal(result.errorCode, "OCR_FAILED")
+  assert.ok(unread.names().includes("computer.task.started"))
+  assert.ok(unread.names().includes("computer.read.captured"), "the frame was captured before the read failed")
+  assert.equal(unread.names().includes("computer.read.recognized"), false, "an unread frame is not reported as read")
+})
