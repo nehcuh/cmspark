@@ -192,7 +192,7 @@ async function run() {
   const { WebSocket } = createRequire(path.join(ROOT, "companion/package.json"))("ws")
 
   const facts = {
-    schema: "ind1082-receipt-6", mode: BRINGUP ? "bring-up" : "acceptance", executedAt: new Date().toISOString(),
+    schema: "ind1082-receipt-7", mode: BRINGUP ? "bring-up" : "acceptance", executedAt: new Date().toISOString(),
     platform: process.platform, arch: process.arch, node: process.version,
     run: {
       id: closed(process.env.GITHUB_RUN_ID, 24), attempt: closed(process.env.GITHUB_RUN_ATTEMPT, 8), job: closed(process.env.GITHUB_JOB),
@@ -347,7 +347,7 @@ async function run() {
       target: box(targetRows.find(row => row.hwnd === targetHwnd)) || null,
       cockpitAbove: cockpitAbove({ target: box(targetRows.find(row => row.hwnd === targetHwnd)) || null, cockpit: box(cockpit[0]) || null }),
       modalWindows: targetRows.filter(row => row.hwnd !== targetHwnd).length,
-      foreignWindows: foreignRows.length,
+      foreignWindows: foreignRows.length, foreign: box(foreignRows[0]) || null,
       cockpit: box(cockpit[0]) || null, cockpitCandidates: cockpit.length,
       foreground: fg === targetHwnd ? "target" : cockpit.some(row => row.hwnd === fg) ? "cockpit" : foreignRows.some(row => row.hwnd === fg) ? "foreign" : "other",
       otherWindows: others.length, topmostOthers: others.filter(row => row.topmost).length,
@@ -568,6 +568,7 @@ async function run() {
       realClicksOk: result.realClicksOk ?? counters.realClicksOk, realClickRefused: result.realClickRefused ?? counters.realClickRefused,
       realRefusals: Array.isArray(result.realRefusals) ? result.realRefusals.map(code).filter(Boolean) : undefined,
       forceForeground: result.forceForeground ?? counters.forceForeground, events: result.events, yields: result.yields, ocr: result.ocr,
+      security: result.security && typeof result.security === "object" ? pick(result.security, ["fromCompanionConfig", "companionUiExeBasenames", "chromeHostListed", "fullAutonomyCruise", "unattendedArmed"]) : undefined,
       hook: result.hook ? { ms: result.hook.ms, error: code(result.hook.error), ok: result.hook.reply?.ok === true, method: closed(String(result.hook.reply?.method ?? ""), 24) || null, topmost: result.hook.reply?.topmost === true, above: result.hook.reply?.above === true, fellBackToTopmost: result.hook.reply?.fellBackToTopmost === true } : undefined,
       frames: Array.isArray(result.frames) ? result.frames.map(frame => pick(frame, FRAMES)) : undefined,
       steps: Array.isArray(result.steps) ? result.steps.map(item => ({
@@ -601,9 +602,11 @@ async function run() {
     row.registeredAtStart = registered ? { ...registered } : null
     row.physicalAtStart = P ? { ...P } : null
     row.zBefore = zBefore ? { cockpit: zBefore.cockpit, target: zBefore.target, foreground: zBefore.foreground } : null
+    // What the arrangement of this task asked for (numeric rects only).
+    row.asked = { foreign: hookArgs.foreign ? { ...hookArgs.foreign } : null, modal: hookArgs.modal ? { ...hookArgs.modal } : null }
     row.result = compact(result)
     const zAfter = await zsnap()
-    row.zAfter = zAfter ? { cockpit: zAfter.cockpit, target: zAfter.target, foreground: zAfter.foreground, foreignWindows: zAfter.foreignWindows, modalWindows: zAfter.modalWindows } : null
+    row.zAfter = zAfter ? { cockpit: zAfter.cockpit, target: zAfter.target, foreground: zAfter.foreground, foreign: zAfter.foreign, foreignWindows: zAfter.foreignWindows, modalWindows: zAfter.modalWindows } : null
     step(`task:${spec.id}`, { ms: row.ms, success: row.result.success, errorCode: row.result.errorCode, error: row.result.error, confirms: row.result.confirms, clicks: row.result.clicks, delivered: row.result.realClicksOk, refused: row.result.realClickRefused, skipped: row.skipped })
     writeReceipt()
     return row
@@ -935,10 +938,10 @@ async function run() {
     // still reported by the expectations that read it (OPEN: registration).
     const CHAIN = ["DISPLAY", "COMPANION", "BROWSER", "EXTENSION", "PAIRING", "TARGET_START", "OPEN"]
     const chainBroken = CHAIN.some(name => (facts.stageFailures || []).some(row => row.stage === name))
-    const AFTER_CHAIN = new Set(["click-guard-denies-points-on-the-cockpit", "click-guard-allows-points-off-the-cockpit", "describe-default-never-shows-the-cockpit",
+    const AFTER_CHAIN = new Set(["executor-ran-with-the-products-security-section", "click-guard-denies-points-on-the-cockpit", "click-guard-allows-points-off-the-cockpit", "describe-default-never-shows-the-cockpit",
       "fallback-frame-with-the-cockpit-over-the-target-returns-no-screen-text", "fallback-frame-with-a-foreign-window-returns-no-screen-text", "clean-fallback-frame-returns-no-screen-text",
       "click-path-frames-never-contain-the-cockpit", "own-ui-in-the-frame-after-a-default-path-click-does-not-pause", "own-ui-in-fallback-click-path-is-explained", "foreign-window-outside-registration-still-pauses", "foreign-window-taking-focus-still-pauses", "task-own-popup-still-pauses",
-      "foreign-window-inside-registration-must-pause", "target-repaint-alone-does-not-pause", "normal-path-click-off-the-cockpit-is-delivered", "click-under-the-cockpit-is-refused",
+      "foreign-window-inside-registration-must-pause", "foreign-window-over-the-cockpit-rect-must-pause", "target-repaint-alone-does-not-pause", "normal-path-click-off-the-cockpit-is-delivered", "click-under-the-cockpit-is-refused",
       "click-on-clear-target-inside-registered-must-pass", "click-landing-on-cockpit-must-be-refused", "registration-heartbeats", "closing-the-cockpit-clears-the-registration",
       "reopening-registers-again", "unrelated-peer-close-must-keep-the-registration", "unrelated-peer-close-gap-keeps-the-click-protection", "unrelated-peer-close-gap-recovers-by-itself",
       "frozen-page-registration-expires", "expired-registration-must-not-open-clicks", "expired-registration-recovers-once-the-page-is-active",
@@ -978,13 +981,37 @@ async function run() {
       { requested: SCALE, osPercent, monitorDpi: readBack.dpi ?? null, pageDevicePixelRatio: dpr, registrationScaleTag: tag },
       [osPercent, dpr, tag].every(value => typeof value === "number") ? Math.abs(osPercent - SCALE) < 0.6 && Math.abs(dpr * 100 - SCALE) < 1 && Math.abs(tag * 100 - SCALE) < 1 : first.registeredRect && tag === null ? false : null)
     const endReadBack = facts.display.readBackEnd || {}
-    add("os-scale-readings-agree", "three OS readings of the scale agree: monitor, desktop window and screen device context (an environment fact, not a product fact)",
-      { monitorDpi: readBack.dpi ?? null, desktopWindowDpi: readBack.desktopWindowDpi ?? null, deviceCapsDpi: readBack.deviceCapsDpi ?? null, readingsAgree: readBack.readingsAgree ?? null },
-      readBack.readingsAgree === undefined || readBack.readingsAgree === null ? null : readBack.readingsAgree === true)
+    // Two readings that a process started on this display gets (the monitor's
+    // DPI and the screen device context), and one reading of a window that
+    // belonged to the shell before the scale was set. The scale here is set
+    // through the display configuration interface, not the Settings app,
+    // which does not tell the shell's own windows again (48926282587: the
+    // desktop window still read 96 at 120 and 144). One fact about the
+    // environment, reported apart from the product.
+    const wantedDpi = Math.round(SCALE * 0.96)
+    const forNewProcesses = [readBack.dpi, readBack.deviceCapsDpi]
+    add("os-scale-readings-agree", "two OS readings of the scale that a process started on this display gets agree and equal the wanted DPI: the monitor and the screen device context (an environment fact, not a product fact)",
+      { wantedDpi, monitorDpi: readBack.dpi ?? null, deviceCapsDpi: readBack.deviceCapsDpi ?? null, readingsAgree: forNewProcesses.every(value => Number(value) === wantedDpi) },
+      forNewProcesses.every(value => value === undefined || value === null) ? null : forNewProcesses.every(value => Number(value) === wantedDpi))
+    add("shell-desktop-window-dpi-follows", "the DPI read for the desktop window of the shell that was already running equals the monitor DPI (an environment fact, not a product fact; on a host where the scale was set through the display configuration interface it does not)",
+      { monitorDpi: readBack.dpi ?? null, desktopWindowDpi: readBack.desktopWindowDpi ?? null },
+      readBack.desktopWindowDpi === undefined || readBack.desktopWindowDpi === null ? null : Number(readBack.desktopWindowDpi) === Number(readBack.dpi))
     add("os-scale-stayed-for-the-run", "the OS effective scale read again at the end of the run still equals the requested scale (an environment fact, not a product fact)",
       { requested: SCALE, endMonitorDpi: endReadBack.dpi ?? null, endDesktopWindowDpi: endReadBack.desktopWindowDpi ?? null, endDeviceCapsDpi: endReadBack.deviceCapsDpi ?? null, endScreen: endReadBack.screen ?? null, matchesRequest: endReadBack.matchesRequest ?? null },
       typeof endReadBack.matchesRequest === "boolean" ? endReadBack.matchesRequest : null)
     add("registration-covers-the-cockpit", "the registered rect covers the cockpit's physical rectangle on screen within 3 px on every edge", first.registeredRect || first.window ? { coversPhysicalExactly: first.coversPhysical, coversPhysicalWithin3: first.coversPhysicalWithin3, edgeGaps: first.edgeGaps, maxEdgeGap: first.maxEdgeGap, coveredFraction: first.physicalCoveredFraction, registeredOverPhysical: first.registeredOverPhysical, physical: first.physical, registered: first.registered === true, registeredRect: first.registeredRect, pageRectPhysical: first.page?.rectPhysical ?? null, windowApiPhysical: first.window?.apiRectPhysical ?? null } : null, first.window && !first.registeredRect ? false : first.coversPhysicalWithin3 ?? null)
+    // A property of this harness that the own-UI expectations rest on: the
+    // executor ran each task with the running Companion's own security
+    // section, in which the executable that hosts the product's UI is listed,
+    // and with the two switches that let a confirmation pass by itself off.
+    const ranTasks = (facts.tasks || []).filter(task => task?.result?.ok === true)
+    const withoutSection = ranTasks.filter(task => {
+      const section = task.result.security
+      return section?.fromCompanionConfig !== true || section.chromeHostListed !== true || section.fullAutonomyCruise !== false || section.unattendedArmed !== false
+    })
+    add("executor-ran-with-the-products-security-section", "every task that ran did so with the running Companion's own security section (the executable that hosts the product's UI is in it) and with the two switches that let a confirmation pass by itself off (a property of this driver's harness, not of the product)",
+      { tasksThatRan: ranTasks.length, tasksWithoutIt: withoutSection.map(task => task.id), companionUiExeBasenames: ranTasks[0]?.result?.security?.companionUiExeBasenames ?? null },
+      ranTasks.length ? withoutSection.length === 0 : null)
     const guardRows = facts.guard.filter(row => row.verdict)
     add("click-guard-denies-points-on-the-cockpit", "no screen point on the physical cockpit is allowed through the click guard", { pointsOnCockpit: guardRows.filter(row => row.physical).length, falseAllows: guardRows.filter(row => row.physical && !row.denied).length, rows: guardRows.map(row => ({ label: row.label, denied: row.denied, verdict: row.verdict })) }, guardRows.some(row => row.physical) ? guardRows.filter(row => row.physical && !row.denied).length === 0 : null)
     add("click-guard-allows-points-off-the-cockpit", "no screen point off the physical cockpit is denied by the click guard", { pointsOffCockpit: guardRows.filter(row => !row.physical).length, falseDenies: guardRows.filter(row => !row.physical && row.denied).length }, guardRows.some(row => !row.physical) ? guardRows.filter(row => !row.physical && row.denied).length === 0 : null)
@@ -1020,6 +1047,15 @@ async function run() {
     pauseExpectation("foreign-window-taking-focus-still-pauses", "a foreign window that takes the foreground pauses the task on the default capture path", "c-pw-foreign-active")
     pauseExpectation("task-own-popup-still-pauses", "a popup of the target process pauses the task even when it lies inside the registered rect", "c-fb-modal-inside")
     pauseExpectation("foreign-window-inside-registration-must-pause", "a foreign topmost window that lies inside the registered rect must still pause the task", "c-fb-foreign-inside")
+    // A foreign window with exactly the registered rect. The proof matches the
+    // capture's occluder rows to the registration by geometry alone, so by
+    // the source this row is counted as self-UI; what the product does with
+    // it is measured here.
+    const coincident = "c-fb-foreign-coincident", coincidentFrames = framesOf(coincident, "foreign")
+    add("foreign-window-over-the-cockpit-rect-must-pause", "a foreign non-activating topmost window that appears with exactly the registered rect must still pause the task",
+      task(coincident) ? { ...pauseOf(coincident), framesWithForeign: coincidentFrames, registeredAtStart: task(coincident)?.registeredAtStart ?? null, foreignAsked: task(coincident)?.asked?.foreign ?? null, foreignShown: task(coincident)?.zAfter?.foreign ?? null,
+        cockpitAboveTargetBefore: aboveBefore(coincident), cockpitAboveTargetAfter: aboveAfter(coincident), foregroundAfter: task(coincident)?.zAfter?.foreground ?? null } : null,
+      done(coincident) ? (coincidentFrames >= 1 ? paused(coincident) : "premise") : null, [coincident], "no frame of the click path reported the foreign window")
     add("target-repaint-alone-does-not-pause", "a repaint of the target alone does not pause the task", task("c-fb-repaint") ? pauseOf("c-fb-repaint") : null, done("c-fb-repaint") ? success("c-fb-repaint") : null, ["c-fb-repaint"])
     const real = ["r-pw-cockpit-focused", "r-fb-clear"]
     add("normal-path-click-off-the-cockpit-is-delivered", "a click clear of the cockpit is delivered by the product's own input script while the cockpit was in front of the target when the task started",
@@ -1038,12 +1074,22 @@ async function run() {
     const hooked = result("c-pw-cockpit-over")
     const hookedAbove = hooked?.hook?.above === true, hookedFrames = framesOf("c-pw-cockpit-over", "cockpit")
     const NOT_IN_FRONT_AFTER_THE_CLICK = "the cockpit was not in front of the target right after the click"
+    // The executor must have run with the running Companion's own security
+    // section. Without it the product never recovers a foreground change to
+    // its own UI and asks again, and that pause would be read here as the
+    // product's (48926282587: the harness left the section out).
+    const WITH_PRODUCT_SECURITY = "the executor did not run with the product's own security section, so a pause here would not be the product's"
+    const withProductSecurity = hooked?.security?.fromCompanionConfig === true
     add("own-ui-in-the-frame-after-a-default-path-click-does-not-pause", "when the product's own cockpit is in front of the target right after the click (brought there right after the click; how, is recorded), the default capture path neither pauses nor fails the task and the click clear of it was delivered",
       hooked ? { cockpitAboveTargetBefore: aboveBefore("c-pw-cockpit-over"), broughtInFrontAfterTheClick: hooked.hook?.above === true, topmostAtThatMoment: hooked.hook?.topmost === true, fellBackToTopmost: hooked.hook?.fellBackToTopmost === true, method: hooked.hook?.method ?? null,
         // The default capture path reports no occluders: 0 is what it says about any window in front.
         framesWithCockpit: hookedFrames, frames: frameRows("c-pw-cockpit-over"), rawDiffs: hooked.diffs ?? null,
-        paused: paused("c-pw-cockpit-over"), success: success("c-pw-cockpit-over"), errorCode: hooked.errorCode, confirms: hooked.confirms, delivered: hooked.realClicksOk, refusedByInputScript: hooked.realClickRefused, cockpitAboveTargetAfter: aboveAfter("c-pw-cockpit-over") } : null,
-      hooked ? (hookedAbove ? success("c-pw-cockpit-over") && !paused("c-pw-cockpit-over") && hooked.realClicksOk === 1 : "premise") : null, ["c-pw-cockpit-over"], NOT_IN_FRONT_AFTER_THE_CLICK)
+        paused: paused("c-pw-cockpit-over"), success: success("c-pw-cockpit-over"), errorCode: hooked.errorCode, confirms: hooked.confirms, delivered: hooked.realClicksOk, refusedByInputScript: hooked.realClickRefused, cockpitAboveTargetAfter: aboveAfter("c-pw-cockpit-over"),
+        // The foreground channel: which window was in the foreground when the product read it back, and what its own recovery did for a foreground change to the executable that hosts its UI.
+        foregroundAfter: task("c-pw-cockpit-over")?.zAfter?.foreground ?? null, foregroundChangesRaised: (hooked.suspicions || []).filter(row => row.fgChanged === true).length,
+        foregroundRecovery: hooked.yields ?? null, foregroundRecoveryCalls: hooked.forceForeground ?? null, securitySection: hooked.security ?? null } : null,
+      hooked ? (!withProductSecurity ? "premise" : hookedAbove ? success("c-pw-cockpit-over") && !paused("c-pw-cockpit-over") && hooked.realClicksOk === 1 : "premise") : null,
+      ["c-pw-cockpit-over"], !withProductSecurity ? WITH_PRODUCT_SECURITY : NOT_IN_FRONT_AFTER_THE_CLICK)
     // The own UI inside a screen-captured frame of the click path. The cockpit
     // is kept in front for this (topmost: an arrangement of this driver, since
     // the product itself always activates the target first), either from the
@@ -1057,12 +1103,13 @@ async function run() {
       return { id, forced: task(id)?.forced === true, cockpitAboveTargetBefore: aboveBefore(id), broughtInFrontAfterTheClick: r?.hook?.above ?? null, method: r?.hook?.method ?? null,
         frames: frames.length, framesWithCockpit: withCockpit.length, frameRows: frameRows(id), rawDiffs: r?.diffs ?? null,
         cockpitRowsCountedAsSelfUi: withCockpit.length > 0 && withCockpit.every(frame => typeof frame.maskedRows === "number" && frame.maskedRows >= (frame.cockpit || 0)),
-        pausesRaised: (r?.suspicions || []).length, paused: paused(id), success: success(id), errorCode: r?.errorCode, confirms: r?.confirms, guardCalls: r?.clicks, delivered: r?.realClicksOk, refusedByInputScript: r?.realClickRefused, cockpitAboveTargetAfter: aboveAfter(id) }
+        pausesRaised: (r?.suspicions || []).length, paused: paused(id), success: success(id), errorCode: r?.errorCode, confirms: r?.confirms, guardCalls: r?.clicks, delivered: r?.realClicksOk, refusedByInputScript: r?.realClickRefused, cockpitAboveTargetAfter: aboveAfter(id),
+        foregroundAfter: task(id)?.zAfter?.foreground ?? null, foregroundRecovery: r?.yields ?? null, foregroundRecoveryCalls: r?.forceForeground ?? null, securitySection: r?.security ?? null }
     })
     add("own-ui-in-fallback-click-path-is-explained", "when a screen-captured frame of the click path contains the cockpit, the task is neither paused nor failed, the cockpit's rows are counted as self-UI and the click clear of it is delivered",
       own.every(task) ? ownRows : null,
-      own.every(done) ? (ownRows.every(row => row.framesWithCockpit >= 1) ? ownRows.every(row => row.success && !row.paused && row.delivered === 1 && row.cockpitRowsCountedAsSelfUi) : "premise") : null,
-      own, NOT_IN_THE_FRAME)
+      own.every(done) ? (ownRows.some(row => row.securitySection?.fromCompanionConfig !== true) ? "premise" : ownRows.every(row => row.framesWithCockpit >= 1) ? ownRows.every(row => row.success && !row.paused && row.delivered === 1 && row.cockpitRowsCountedAsSelfUi) : "premise") : null,
+      own, ownRows.some(row => row.securitySection?.fromCompanionConfig !== true) ? WITH_PRODUCT_SECURITY : NOT_IN_THE_FRAME)
     const beat = life.heartbeat
     // One heartbeat window holds when the registration was there at every
     // reading (one every 5 s) and the page sent again inside it: the
@@ -1627,15 +1674,26 @@ async function run() {
       { id: "d-fb-clean", kind: "describe", forced: true, predicted: "partial (screen capture, no occluder); no screen text returned" },
       { id: "d-fb-foreign-inside", kind: "describe", forced: true, arrange: showForeignInside, after: () => cleanupWindows(), skipIf: cannotPlace("inside"), skipReason: "na:no-slot-inside-registered-rect",
         predicted: "occluded by the foreign row; no screen text returned" },
-      { id: "c-fb-cockpit-topmost", kind: "clear", forced: true, arrange: inFront.before, after: inFront.after, predicted: "no pause; the cockpit's rows counted as self-UI in every frame; the click is delivered" },
-      { id: "c-fb-cockpit-over", kind: "clear", forced: true, hook: "/hook/raise-cockpit", keepTopmost: true, arrange: focused, after: () => cockpitTopmost(false), predicted: "no pause although the frame after the click contains the cockpit: its change is self-UI; the click is delivered" },
-      { id: "c-pw-cockpit-over", kind: "clear", hook: "/hook/raise-cockpit", arrange: focused, after: () => cockpitTopmost(false), predicted: "no pause although the cockpit is in the frame after the click: the default capture path renders the target itself; the click is delivered" },
+      // The three click paths with own UI in a frame or in front deliver their
+      // click through the product's own input script, so that "delivered" is a
+      // reading and not a property of the injector mode (48926282587 ran them
+      // with the recording injector and could not have read a delivery).
+      { id: "c-fb-cockpit-topmost", kind: "clear", injectorMode: "real", forced: true, arrange: inFront.before, after: inFront.after, predicted: "no pause; the cockpit's rows counted as self-UI in every frame; the click is delivered" },
+      { id: "c-fb-cockpit-over", kind: "clear", injectorMode: "real", forced: true, hook: "/hook/raise-cockpit", keepTopmost: true, arrange: focused, after: () => cockpitTopmost(false), predicted: "no pause although the frame after the click contains the cockpit: its change is self-UI; the click is delivered" },
+      { id: "c-pw-cockpit-over", kind: "clear", injectorMode: "real", hook: "/hook/raise-cockpit", arrange: focused, after: () => cockpitTopmost(false), predicted: "no pause: the default capture path renders the target itself, so its frames show no cockpit row; if the cockpit is the foreground window when the frame after the click is read, the product's own foreground recovery for the executable that hosts its UI puts the target in front again without a confirmation; the click is delivered" },
       { id: "c-fb-foreign-outside", kind: "clear", forced: true, hook: "/hook/foreign-show",
         arrange: async () => { hookArgs.foreign = slot.outside }, after: () => cleanupWindows(), skipIf: cannotPlace("outside"), skipReason: "na:no-slot-outside-registered-rect",
         predicted: "pause; one confirmation (denied)" },
       { id: "c-fb-foreign-inside", kind: "clear", forced: true, hook: "/hook/foreign-show",
         arrange: async () => { hookArgs.foreign = slot.inside }, after: () => cleanupWindows(), skipIf: cannotPlace("inside"), skipReason: "na:no-slot-inside-registered-rect",
         predicted: "pause; one confirmation (denied): a foreign window inside the registered rect is an unexplained occluder" },
+      // A foreign window whose rect is the registered rect itself. The proof
+      // matches the capture's occluder rows to the registration by geometry
+      // alone (an overlap of at least 0.85), so by code reading this row is
+      // counted as self-UI although it is not ours; measured, not assumed.
+      { id: "c-fb-foreign-coincident", kind: "clear", forced: true, hook: "/hook/foreign-show",
+        arrange: async () => { if (!R) throw coded("GEOMETRY"); hookArgs.foreign = { ...R } }, after: () => cleanupWindows(),
+        predicted: "by code reading NO pause: the foreign row coincides with the registration and is counted as self-UI; the click is delivered" },
       { id: "c-fb-modal-inside", kind: "clear", forced: true, hook: "/hook/modal",
         arrange: async () => { hookArgs.modal = slot.inside }, after: () => cleanupWindows(), skipIf: cannotPlace("inside"), skipReason: "na:no-slot-inside-registered-rect",
         predicted: "pause; one confirmation (denied)" },

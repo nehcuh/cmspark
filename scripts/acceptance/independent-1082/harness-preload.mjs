@@ -324,7 +324,23 @@ async function runTask(input) {
       added_at: "2026-12-12T00:00:00.000Z", exe: { path: exePath, signer: "CN=Test", user_writable_dir: false }, coordinateAllowed: true,
       uiaCapable: true,
     })
-    const config = { apps: { enabled: true, entries: { "win.app.ind1082": entryFor(info.exePath) } }, computer: { coordinateEnabled: true } }
+    // The security section is the running Companion's own (the product's
+    // dispatcher passes `config: getConfig()`). It carries the list of
+    // executables that host the product's own UI, without which the executor
+    // never recovers a foreground change to that UI and asks again instead.
+    // Every hosted run before this harness revision left the section out and
+    // read such a pause (48926282587): a harness artefact, not the product.
+    // The two product switches that could let a re-confirmation pass by
+    // itself must be off, so every confirmation stays the harness's "denied".
+    const loaded = dist("config.js").getConfig()
+    const security = loaded?.security
+    if (!security || !Array.isArray(security.companion_ui_exe_basenames)) throw new Error("IND1082_SECURITY_SECTION_MISSING")
+    if (dist("security-arm.js").isFullAutonomyCruise(security) === true || dist("computer/unattended-grant.js").isUnattendedArmed() === true) throw new Error("IND1082_CONFIRMATIONS_NOT_MANUAL")
+    const securityFacts = {
+      fromCompanionConfig: true, companionUiExeBasenames: security.companion_ui_exe_basenames.length,
+      chromeHostListed: security.companion_ui_exe_basenames.includes("chrome"), fullAutonomyCruise: false, unattendedArmed: false,
+    }
+    const config = { apps: { enabled: true, entries: { "win.app.ind1082": entryFor(info.exePath) } }, computer: { coordinateEnabled: true }, security }
 
     const { capturer, timing } = makeCapturer(forced)
     frameIds = { ...ids }
@@ -412,6 +428,7 @@ async function runTask(input) {
       // Every re-L2 ask is denied: a pause is observable as DIALOG_PAUSED_DENIED.
       confirm: async () => { counters.confirms += 1; return { confirmationId: `ind1082-${counters.confirms}`, approved: false, reason: "denied" } },
       config,
+      currentSecurity: () => dist("config.js").getConfig().security,
       log: (event, data) => {
         if (typeof event !== "string") return
         events[event] = (events[event] || 0) + 1
@@ -448,7 +465,7 @@ async function runTask(input) {
       completedActions: result.completedActions, totalActions: result.totalActions,
       steps, confirms: counters.confirms, clicks: counters.clicks, forceForeground: counters.forceForeground, commands: counters.commands,
       realClicksOk: counters.realClicksOk, realClickRefused: counters.realClickRefused,
-      hooks: counters.hooks, hook: hookOut, diffs: timing.diffs, frames: timing.frames, captureMs: timing.captureMs, ocr, events, yields, suspicions, realRefusals,
+      hooks: counters.hooks, hook: hookOut, diffs: timing.diffs, frames: timing.frames, captureMs: timing.captureMs, ocr, events, yields, suspicions, realRefusals, security: securityFacts,
       trustedBefore: baseline.split("|").filter(Boolean).length, trustedAfter: trustedRows(),
       registryAtStart: baseline === "unavailable" ? "unavailable" : baseline.split("|").filter(Boolean).length,
       census: { before, after: census() },
