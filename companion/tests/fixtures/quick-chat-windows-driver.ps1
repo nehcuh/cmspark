@@ -840,16 +840,30 @@ function Close-Quick-Tab {
   Send-BrowserKeys 'about:blank'
   Send-BrowserKeys '{ENTER}'
   $clock = [Diagnostics.Stopwatch]::StartNew()
+  # Counted beside the stage's own probe for the failure record below. The loop, its interval
+  # and its deadline are the stage's and are not read here.
+  $pairStats = @{ probes = 0; slowestMs = 0; refused = $false }
+  $pairProbe = [Diagnostics.Stopwatch]::new()
   try {
-    $pair = Poll { Cleanup-TabPair @(All-Quick-Tabs) $targetId } 'the original tab and blank witness in one enumeration' $clock
+    $pair = Poll {
+      $pairStats.probes++
+      $pairProbe.Restart()
+      try { Cleanup-TabPair @(All-Quick-Tabs) $targetId } catch { $pairStats.refused = $true; throw }
+      $pairProbe.Stop()
+      if ($pairProbe.ElapsedMilliseconds -gt $pairStats.slowestMs) { $pairStats.slowestMs = $pairProbe.ElapsedMilliseconds }
+    } 'the original tab and blank witness in one enumeration' $clock
   } catch {
-    # Keep what the last enumeration showed when the pair was never seen in one of them: the
-    # names, whether each tab is the bound original, and the elapsed time. Nothing else changes.
-    try {
-      Record-Event 'browser-tab-pair-unreached' @{ elapsedMs = $clock.ElapsedMilliseconds; tabs = @(All-Quick-Tabs | ForEach-Object {
-        [pscustomobject]@{ name = $_.Current.Name; offscreen = $_.Current.IsOffscreen; bounds = [string]$_.Current.BoundingRectangle; original = (Tab-Identity $_) -ceq $targetId }
-      }) }
-    } catch { [Console]::Error.WriteLine('BROWSER_TAB_PAIR_TRACE_FAILED') }
+    # Keep what the last enumeration showed when the stage ended without the pair and its last
+    # enumeration did not refuse one: the names, whether each tab is the bound original, the
+    # elapsed time, and how many enumerations ran and how long the slowest one took. A refusal
+    # is reported by its own message. Nothing else changes.
+    if (-not $pairStats.refused) {
+      try {
+        Record-Event 'browser-tab-pair-unreached' @{ elapsedMs = $clock.ElapsedMilliseconds; probes = $pairStats.probes; slowestMs = $pairStats.slowestMs; tabs = @(All-Quick-Tabs | ForEach-Object {
+          [pscustomobject]@{ name = $_.Current.Name; offscreen = $_.Current.IsOffscreen; bounds = [string]$_.Current.BoundingRectangle; original = (Tab-Identity $_) -ceq $targetId }
+        }) }
+      } catch { [Console]::Error.WriteLine('BROWSER_TAB_PAIR_TRACE_FAILED') }
+    }
     throw
   }
   $witnessId = Tab-Identity $pair.witness

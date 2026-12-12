@@ -77,6 +77,7 @@ function Quick-Tab($Name) { return @(All-Quick-Tabs | Where-Object { $_.Current.
 function Record-Quick-Tabs { $null = @(All-Quick-Tabs) }
 function Record-Event($Kind, $Fields) {
   if ($Kind -ceq 'browser-close-selection') { $script:observed = $Fields.firstObserved }
+  if ($Kind -ceq 'browser-tab-pair-unreached') { $script:pairTrace = $Fields }
 }
 function Select-Quick-Tab($Tab) {
   if ($scenario -ne 'witness-selected' -or -not $script:navigated) { $script:selected = $Tab.Id }
@@ -98,6 +99,7 @@ function All-Quick-Tabs {
     if ($scenario -eq 'other-selected') { return @($original, $blank, $replacement) }
   } elseif ($script:navigated) {
     $script:pairReads++
+    if ($scenario -eq 'slow-enumeration') { Start-Sleep -Milliseconds 60; return $blank }
     if ($scenario -eq 'missing' -or ($scenario -eq 'transient' -and $script:pairReads -eq 1)) { return $blank }
     if ($scenario -eq 'separate-lookup' -and $script:pairReads -eq 3) { return $blank }
     if ($scenario -eq 'replaced') { return @($replacement, $blank) }
@@ -115,7 +117,7 @@ function Send-BrowserKeyInput($Keys) {
 }
 $scenarios = @(
   'separate-lookup','transient','renamed-selected','renamed-unselected','target-replaced-after-click','witness-replaced-after-click',
-  'original-unavailable','other-selected','missing','replaced','duplicate','two-witnesses','wrong-address','wrong-owner',
+  'original-unavailable','other-selected','missing','slow-enumeration','replaced','duplicate','two-witnesses','wrong-address','wrong-owner',
   'background','witness-selected','switched-at-send','switch-during-name-read','replaced-at-send','expired-at-send',
   'renamed-at-send','renamed-and-switched-at-send'
 )
@@ -131,6 +133,7 @@ foreach ($scenario in $scenarios) {
   $script:closed = $script:selected = $script:pairReads = $script:closeKeys = 0
   $script:newTab = $script:navigated = $script:reselected = $script:replaceAtSend = $false
   $script:observed = @{}
+  $script:pairTrace = $null
   $original = New-Tab 1 'CMspark 快速对话'
   [QuickChat917Native]::foreground = 71
   [QuickChat917Native]::owner = 12
@@ -155,5 +158,17 @@ foreach ($scenario in $scenarios) {
   }
   if ($expectedRefusals.ContainsKey($scenario) -and $states -cnotcontains $expectedRefusals[$scenario]) { throw "$scenario observed $states" }
   if ($scenario -eq 'original-unavailable' -and $reason -notmatch 'Control stale element') { throw "$scenario failed: $reason" }
+  # A stage that ends without the pair records its enumerations with the slowest one and its own
+  # clock, and the last enumeration by name without reading it as the bound original. A stage
+  # that ended with the pair or in a refusal records nothing.
+  $trace = $script:pairTrace
+  if ($scenario -in 'missing','slow-enumeration') {
+    $probeFloor = if ($scenario -eq 'slow-enumeration') { 30 } else { 0 }
+    $clockFloor = if ($scenario -eq 'slow-enumeration') { 180 } else { 0 }
+    if ($trace.probes -ne 3 -or $trace.slowestMs -lt $probeFloor -or $trace.elapsedMs -lt $clockFloor -or
+      @($trace.tabs).Count -ne 1 -or $trace.tabs[0].name -cne 'about:blank' -or $trace.tabs[0].original -ne $false) {
+      throw "$scenario trace: $($trace | ConvertTo-Json -Depth 4 -Compress)"
+    }
+  } elseif ($null -ne $trace) { throw "$scenario recorded the unreached pair" }
 }
 'tab cleanup controls passed'
