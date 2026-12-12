@@ -383,6 +383,8 @@ uv run --no-project --with playwright python companion/scripts/test-web-surfaces
 
 定位启动延迟时，用菜单放开的 `menuSelectionTick` 对齐驱动的 HWND 采样、`QUICK_CHAT_CHILDREN_917` 与 `QUICK_CHAT_PHASES_917`。三个入口在 Windows 上共用开机单调毫秒。子进程记录区分自有 app 和向该 PID 移交前台的 PowerShell 的实际 spawn、异步错误及 exit。helper 成功退出仍须核窗口的真实前台。JS 记录专用端口文件缺失、不可读、内容不符或两行通过，以及同一次 DOM 采样中的文档完成、页面焦点和输入框焦点。每个状态保存首次、末次观察和次数，首次观察是上界。托管作业在安装依赖前建立专用 home、应用数据与缓存目录。
 
+定位机器侧原因时，托管作业在启动托盘前另起脱敏的机器脉动 `tests/fixtures/quick-chat-windows-pulse.ps1`，输出 `cmspark-quick-chat-917-*-pulse-<gesture>.jsonl`，随第 8 步的隔离桌面证据保存。内容是系统 CPU、磁盘与内存计数，各进程按本轮序号的 CPU、缺页和读写增量，浏览器进程树的线程状态与等待原因直方图、新载入的模块名，以及该进程树连接的状态、远端端口和是否回环。首次见到 `chrome.exe` 或 `msedge.exe` 时写回此前 30 秒的环形缓冲，其后 20 秒约每 50 毫秒细采样，其余时间约每 250 毫秒粗采样。记录不含进程号、命令行、窗口标题、地址或路径，浏览器配置目录只保留基名与内层目录名。进程表的字段位置在启动时从实测数据自定位，`QUICK_CHAT_PULSE_917` 的 `start` 给出自检结果；脉动只用于诊断，缺席或出错不改变验收结果。app 窗口退出后，同一产品启动行再向全新隔离的 `warm-launch-*` 配置目录启动两次，`WARM_LAUNCH_CONTROL_917` 记录从启动到端口文件有效、到出现页面目标的毫秒数，用来区分本机首次启动的开销与每次启动都有的开销。
+
 隔离 app 验收同时开启 `CMSPARK_917_HANDOFF_RECEIPT=1`。已绑定的 helper 以 `GetTickCount64` 记录进入移交函数和首次返回，只写固定的阶段及原因。子进程记录在 stdout 关闭后区分缺失、仅进入、无效与完整回执。完整回执给出是否调用 `SendMessageTimeout`；返回零表示交付未获确认，非零表示 API 调用成功。前台和输入焦点仍分别以原生观察和页面采样判定。
 
 回退清理以精确页名绑定原目标，见证导航后在同一次枚举中绑定唯一的原目标和唯一的 `about:blank`。发出关闭键前，在原前台 HWND/PID 下复核两个 runtime ID 各出现一次，精确 Omnibox 地址匹配，原目标元素确实选中，见证仍在且未选中。共享的 15 秒截止同时约束等待和实际发送。上述条件均成立时，`ready-name-changed` 记录原目标的可访问名称已变化。合成树覆盖改名后的原目标、同名替换、原元素失效、错误地址、第三个标签被选中及发送前切换。

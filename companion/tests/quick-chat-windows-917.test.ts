@@ -8,6 +8,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import WebSocket from 'ws'
+import { planSummonerShellOpen, resolveSummonerBrowserPath } from '../src/summoner/shell-open'
 
 const gesture = process.env.CMSPARK_QUICK_CHAT_GESTURE
 const enabled = process.platform === 'win32' && process.env.CMSPARK_QUICK_CHAT_WINDOWS_917 === '1' && (gesture === 'left' || gesture === 'right')
@@ -443,6 +444,9 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let trayOutput = ''
   let companionAutoStartAt = 0
   let retainedProfile = ''
+  let pulse: ChildProcess | undefined
+  let pulseFile = ''
+  let pulseStop = ''
   const phases = new Map<string, { firstTick: number; lastTick: number; count: number }>()
   const observe = (phase: string, tick: number = uptimeTick()) => {
     const prior = phases.get(phase)
@@ -565,6 +569,96 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       }
     }
     await execFileAsync(process.execPath, ['dist/index.js', 'daemon', 'stop'], { cwd: path.resolve('.'), env: env(fallback), timeout: 20_000 }).catch(() => {})
+  }
+
+  // Diagnostic only: a de-identified machine pulse beside the acceptance. Its absence never
+  // changes the result; the saved rows go with the other isolated desktop evidence.
+  const pulseReceipt = () => {
+    let rows: any[]
+    try { rows = fs.readFileSync(pulseFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) } catch { return { available: false } }
+    const kinds: Record<string, number> = {}
+    for (const row of rows) kinds[String(row.k)] = (kinds[String(row.k)] ?? 0) + 1
+    const start = rows.find(row => row.k === 'start')
+    return {
+      available: true, kinds,
+      start: start ? { pidOffset: start.pidOffset, nameOffset: start.nameOffset, threadOffset: start.threadOffset, handles: start.handles, io: start.io, names: start.names, pdh: start.pdh, counters: start.counters, shape: start.shape } : null,
+      errors: rows.filter(row => row.k === 'error').slice(0, 5).map(row => ({ stage: row.stage, where: row.where, type: row.type, code: row.code, n: row.n, detail: typeof row.detail === 'string' ? row.detail.slice(0, 300) : undefined })),
+    }
+  }
+  const startPulse = async () => {
+    if (!process.env.RUNNER_TEMP) return
+    pulseFile = path.join(process.env.RUNNER_TEMP, `cmspark-quick-chat-917-${process.pid}-pulse-${gesture}.jsonl`)
+    pulseStop = path.join(root, 'pulse.stop')
+    const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', path.resolve('tests/fixtures/quick-chat-windows-pulse.ps1'),
+      '-OutputFile', pulseFile, '-StopFile', pulseStop, '-ReadyFile', path.join(root, 'pulse.ready'), '-Profile', profile],
+    { cwd: path.resolve('.'), env: env(false), stdio: 'ignore', windowsHide: true })
+    pulse = child
+    let gone = false
+    child.once('error', () => { gone = true })
+    child.once('exit', () => { gone = true })
+    const ready = await waitFor(() => fs.existsSync(path.join(root, 'pulse.ready')) || gone, 10_000).then(() => !gone, () => false)
+    console.log('QUICK_CHAT_PULSE_917', JSON.stringify({ started: true, ready }))
+  }
+  const stopPulse = async () => {
+    const child = pulse
+    if (!child) return
+    pulse = undefined
+    fs.writeFileSync(pulseStop, 'stop')
+    if (typeof child.pid === 'number') {
+      const closed = await Promise.race([
+        exit(child).then(() => true, () => true),
+        new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 30_000); timer.unref() }),
+      ])
+      if (closed === null) child.kill()
+    }
+    console.log('QUICK_CHAT_PULSE_917', JSON.stringify(pulseReceipt()))
+  }
+  // Diagnostic control: the same product launch line into a fresh isolated profile, after the
+  // app window is gone, to separate a first-launch cost of the machine from a per-launch one.
+  const warmLaunch = async (round: number) => {
+    const receipt: Record<string, unknown> = { round }
+    let spawnTick = 0
+    try {
+      if (!process.env.RUNNER_TEMP) { receipt.skipped = 'not-hosted'; return receipt }
+      if (fs.existsSync(path.join(profile, 'DevToolsActivePort'))) { receipt.skipped = 'app-window-alive'; return receipt }
+      const dataDir = path.join(data, `warm-launch-${round}`)
+      const childEnv = env(false)
+      const localAppData = process.env.LOCALAPPDATA
+      let browserPath: string | null
+      try { process.env.LOCALAPPDATA = childEnv.LOCALAPPDATA; browserPath = resolveSummonerBrowserPath('win32', undefined, childEnv.PATH || '') } finally { process.env.LOCALAPPDATA = localAppData }
+      const plan = planSummonerShellOpen('http://127.0.0.1:23403/', { platform: 'win32', browserPath, userDataDir: dataDir })
+      if ('error' in plan || plan.kind !== 'app-window') { receipt.skipped = 'no-app-browser'; return receipt }
+      spawnTick = uptimeTick()
+      const child = spawn(plan.command, [...plan.args, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], { env: childEnv, stdio: 'ignore', windowsHide: false })
+      await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
+      let warm: Cdp | undefined
+      try {
+        const parts = await waitFor(() => readAppPort(path.join(dataDir, 'DevToolsActivePort'), () => {}))
+        receipt.spawnToPortMs = uptimeTick() - spawnTick
+        warm = await connect('ws://127.0.0.1:' + parts[0] + parts[1])
+        await waitFor(async () => ((await warm!.call('Target.getTargets')).targetInfos as any[]).some(row => row.type === 'page'))
+        receipt.spawnToPageMs = uptimeTick() - spawnTick
+      } finally {
+        if (warm) { await warm.call('Browser.close').catch(() => {}); warm.close() }
+      }
+      const closed = await Promise.race([
+        exit(child).then(() => true),
+        new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 15_000); timer.unref() }),
+      ])
+      if (closed === null && typeof child.pid === 'number') {
+        child.kill()
+        await Promise.race([
+          exit(child).catch(() => null),
+          new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 5_000); timer.unref() }),
+        ])
+      }
+      receipt.closed = child.exitCode !== null || child.signalCode !== null
+      receipt.totalMs = uptimeTick() - spawnTick
+    } catch (error) {
+      receipt.failure = (error instanceof Error ? error.message : String(error)).slice(0, 200)
+    }
+    return receipt
   }
 
   const systemReg = () => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
@@ -705,6 +799,8 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       policyCleanupError = error
       console.error('SYSTEM_BROWSER_POLICY_CLEANUP_FAILURE', error)
     }
+    for (const round of [1, 2]) console.log('WARM_LAUNCH_CONTROL_917', JSON.stringify(await warmLaunch(round)))
+    await stopPulse().catch(error => console.error('QUICK_CHAT_PULSE_UNAVAILABLE', error instanceof Error ? error.message : String(error)))
     if (!completed && fs.existsSync(trayLog)) console.error(fs.readFileSync(trayLog, 'utf8').slice(-8000))
     try {
       removeIsolatedRoot()
@@ -742,6 +838,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     }, { llmKey: true })
     assert.equal(current.port, 23401)
     assert.equal(await health(), false, 'an existing Companion occupies the acceptance endpoint')
+    await startPulse().catch(error => console.error('QUICK_CHAT_PULSE_UNAVAILABLE', error instanceof Error ? error.message : String(error)))
 
     stage = 'TRAY_AND_COMPANION'
     fs.writeFileSync(trace, '[]')
