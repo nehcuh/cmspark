@@ -21,6 +21,7 @@ import { SlashCommandPopover } from "./components/SlashCommandPopover"
 import { AtThreadPopover } from "./components/AtThreadPopover"
 import { SkillCraftPanel } from "./components/SkillCraftPanel"
 import { NotebooklmImporterPanel } from "./components/NotebooklmImporterPanel"
+import { SelectedTabDialog } from "./components/SelectedTabDialog"
 import { StatusRail } from "./components/StatusRail"
 import { ComposerChips } from "./components/ComposerChips"
 import { ComposerCruisePicker } from "./components/ComposerCruisePicker"
@@ -144,6 +145,8 @@ export function App() {
 
 function AppContent() {
   const { connectionState } = useWebSocket()
+  const [tabOpen, setTabOpen] = useState(false)
+  const openTab = typeof location !== "undefined" && location.pathname === "/sidepanel.html" ? () => setTabOpen(true) : undefined
   const [craftOpen, setCraftOpen] = useState(false)
   const [nbImporterOpen, setNbImporterOpen] = useState(false)
   const [showLogs, setShowLogs] = useState(false)
@@ -232,6 +235,7 @@ function AppContent() {
           connectionState={connectionState}
           capabilityLevel={level}
           badgeLabel={badgeLabel}
+          onOpenTab={openTab}
           onCraft={() => setCraftOpen(true)}
           onToggleLogs={() => setShowLogs(!showLogs)}
           onOpenNotebooklmImporter={() => setNbImporterOpen(true)}
@@ -282,7 +286,9 @@ function AppContent() {
         <McpServerForm />
         {craftOpen && <SkillCraftPanel onClose={() => setCraftOpen(false)} />}
         {nbImporterOpen && <NotebooklmImporterPanel onClose={() => setNbImporterOpen(false)} />}
+        {tabOpen && <SelectedTabDialog onClose={() => setTabOpen(false)} />}
         <DisconnectedBanner
+          onOpenTab={openTab}
           visible={connectionState === "disconnected"}
           onRetry={() => {
             chrome.runtime.sendMessage({ type: "ws.forceReconnect" }, () => {
@@ -1192,7 +1198,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
   )
 }
 
-function DisconnectedBanner({ visible, onRetry }: { visible: boolean; onRetry: () => void }) {
+function DisconnectedBanner({ visible, onRetry, onOpenTab }: { visible: boolean; onRetry: () => void; onOpenTab?: () => void }) {
   const [hint, setHint] = useState("")
 
   useEffect(() => {
@@ -1233,6 +1239,7 @@ function DisconnectedBanner({ visible, onRetry }: { visible: boolean; onRetry: (
       icon={<IconAlert size={22} style={{ color: tokens.warning }} />}
       actions={
         <>
+          {onOpenTab && <button type="button" style={panelBannerBtnStyles.secondary} onClick={onOpenTab}>连接独立版</button>}
           <button type="button" style={panelBannerBtnStyles.primary} onClick={onRetry}>
             重新连接
           </button>

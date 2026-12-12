@@ -50,6 +50,7 @@ export function StatusRail({
   capabilityLevel,
   badgeLabel,
   onCraft,
+  onOpenTab,
   onToggleLogs,
   onOpenNotebooklmImporter,
   onToast,
@@ -64,6 +65,7 @@ export function StatusRail({
   capabilityLevel: CapabilityLevel
   badgeLabel: string
   onCraft: () => void
+  onOpenTab?: () => void
   onToggleLogs: () => void
   onOpenNotebooklmImporter: () => void
   onToast?: (msg: string) => void
@@ -511,6 +513,15 @@ export function StatusRail({
               {nbState === "warning" ? <IconAlert size={14} /> : <IconSave size={14} />}
               <span>离线导出当前页</span>
             </button>
+            {onOpenTab && (
+              <button type="button" role="menuitem" style={railStyles.menuItem} onClick={() => {
+                closeMenu()
+                onOpenTab()
+              }}>
+                <IconExternal size={14} />
+                <span>连接独立版</span>
+              </button>
+            )}
             <div role="presentation" style={railStyles.menuGroupLabel}>
               诊断
             </div>
