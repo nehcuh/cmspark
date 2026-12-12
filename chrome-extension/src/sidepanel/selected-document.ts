@@ -8,14 +8,16 @@ export type DocumentRequest =
   | { mode: "read"; url: string; links: boolean }
   | { mode: "open"; url: string; link: Link; expires: number }
 
-export function selectedDocument(req: DocumentRequest): Excerpt | boolean {
+export function selectedDocument(req: DocumentRequest): Excerpt | boolean | "credentials" {
   if (self !== top || document.hidden || document.readyState !== "complete" ||
       document.contentType !== "text/html" || !document.body || location.href !== req.url) return false
   const url = new URL(location.href)
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return false
   if (req.mode === "identify") return true
 
-  const start = performance.now()
+  // Reserve time for the first visible links even if layout checks exhaust
+  // the text pass. Keep the combined scan budget at 120 ms.
+  const textEnd = performance.now() + (req.mode === "read" && req.links ? 80 : 120)
   const clean = (s: string, limit: number) => s.slice(0, limit).replace(/[\ud800-\udfff]/gu, "\ufffd")
     .replace(/[\s\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/gu, " ").trim()
   const excluded = "script,noscript,template,style,iframe,object,embed,svg,canvas,form,input,select,option,textarea,[contenteditable],[role=textbox],[role=combobox],[role=searchbox],[data-private],[aria-hidden=true],[hidden],[inert]"
@@ -23,15 +25,16 @@ export function selectedDocument(req: DocumentRequest): Excerpt | boolean {
     e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
     getComputedStyle(e).getPropertyValue("-webkit-text-security") === "none" && e.getClientRects().length > 0
   // Do not share a credential page, including its surrounding text.
-  if (document.querySelector('input[type=password],input[autocomplete*="password" i],input[autocomplete*="one-time-code" i],input[autocomplete*="cc-" i]')) return false
+  if (document.querySelector('input[type=password],input[autocomplete*="password" i],input[autocomplete*="one-time-code" i],input[autocomplete*="cc-" i]')) return "credentials"
 
   const candidates = (): Link[] => {
     if (document.querySelector("base[target]")) return []
+    const linkEnd = performance.now() + (req.mode === "open" ? 120 : 40)
     const links: Link[] = []
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
     let visits = 0
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-      if (++visits > 5000 || performance.now() - start > 120 || links.length === 12) break
+      if (++visits > 5000 || performance.now() >= linkEnd || links.length === 12) break
       if (!(n instanceof HTMLAnchorElement) || !n.hasAttribute("href") ||
           n.matches("[download],[ping],[onclick],[aria-disabled=true],[role]") ||
           (n.target && n.target !== "_self") || n.querySelector(excluded) || !visible(n)) continue
@@ -62,7 +65,7 @@ export function selectedDocument(req: DocumentRequest): Excerpt | boolean {
   let text = "", truncated = false, visits = 0
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    if (++visits > 5000 || performance.now() - start > 120) { truncated = true; break }
+    if (++visits > 5000 || performance.now() >= textEnd) { truncated = true; break }
     const e = n.parentElement
     if (!e || !visible(e)) continue
     const raw = (n as Text).data

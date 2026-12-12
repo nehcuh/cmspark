@@ -7,16 +7,22 @@ export type View =
   | { stage: "pair"; note?: string }
   | { stage: "busy"; note: string }
   | { stage: "review"; origin: string; title: string }
-  | { stage: "shared"; count: number }
+  | { stage: "shared"; count: number; noLinks?: boolean }
   | { stage: "confirm"; link: Link }
 
+export const REVIEW_MS = 500
+const MAX_FRAME_BYTES = 32 * 1024
+const TOO_LARGE = "页面分享数据超过 32 KiB，未发送正文或链接。请重新连接后只分享正文，或选择较短的页面。"
 const CLOSED = "连接已结束，已撤销本次授权。"
 const CHANGED = "页面或标签已变化，请重新连接。"
-const FAILED = "连接未通过验证，或页面不支持分享。请核对独立版中的扩展 ID 和连接码。"
+const FAILED = "连接未通过验证。请核对独立版中的扩展 ID 和连接码。"
+const UNSUPPORTED = "当前页面暂时不能分享。请切回已加载的普通网页并检查站点访问权限。"
+const PRIVATE = "此页含密码、验证码或付款字段，包括隐藏字段。为保护隐私，本次未分享。"
 
 // Keep keyboard and assistive activation (detail 0). A queued gesture from
 // before a new decision became available must never carry over to it.
-export function freshConsent(event: Pick<MouseEvent, "isTrusted" | "detail" | "timeStamp">, readyAt: number) {
+type ConsentGesture = Pick<MouseEvent, "isTrusted" | "detail" | "timeStamp">
+export function freshConsent(event: ConsentGesture, readyAt: number) {
   return event.isTrusted && (event.detail === 0 || event.detail === 1) && event.timeStamp >= readyAt
 }
 
@@ -58,6 +64,7 @@ export class SelectedTab {
   private links: Link[] = []
   private index = -1
   private confirmedUntil = 0
+  private reviewAfter = Infinity
 
   constructor(raw: string, private update: (state: View) => void) {
     const id = chrome.runtime.id
@@ -67,7 +74,7 @@ export class SelectedTab {
     this.secret = key
     this.port = port
     this.socket = new WebSocket(`ws://127.0.0.1:${port}/cmspark/tab/v1`)
-    this.socket.onmessage = e => { void this.message(e.data).catch(() => this.stop(FAILED)) }
+    this.socket.onmessage = e => { void this.message(e.data).catch(() => this.stop(this.phase === "identifying" ? UNSUPPORTED : FAILED)) }
     this.socket.onerror = () => this.stop(FAILED)
     this.socket.onclose = () => this.stop(CLOSED)
     document.addEventListener("visibilitychange", this.visibility)
@@ -82,7 +89,26 @@ export class SelectedTab {
   }
   private check() {
     if (this.phase === "closed" || this.socket.readyState !== WebSocket.OPEN ||
-        document.hidden || Date.now() >= this.expires) throw new Error(CLOSED)
+        (document.hidden && this.phase !== "shared") || Date.now() >= this.expires) throw new Error(CLOSED)
+  }
+
+  private reviewed(event: ConsentGesture) {
+    const now = performance.now()
+    return !document.hidden && document.hasFocus() && now >= this.reviewAfter &&
+      event.timeStamp <= now && freshConsent(event, this.reviewAfter)
+  }
+
+  private send(frame: object) {
+    // Measure exactly what will be written, including JSON escaping and the
+    // envelope. UTF-16 string length does not predict the WebSocket byte count.
+    const wire = JSON.stringify(frame)
+    if (new TextEncoder().encode(wire).byteLength > MAX_FRAME_BYTES) {
+      try { this.socket.send('{"op":"too_large"}') }
+      finally { this.stop(TOO_LARGE) }
+      return false
+    }
+    this.socket.send(wire)
+    return true
   }
 
   private async message(raw: unknown) {
@@ -99,7 +125,7 @@ export class SelectedTab {
       this.secret = ""
       this.check()
       this.phase = "proof"
-      this.socket.send(JSON.stringify({ op: "auth", nonce, proof }))
+      this.send({ op: "auth", nonce, proof })
       return
     }
     if (this.phase === "proof" && exact(m, ["op", "proof"]) && m.op === "ready" && this.proof && m.proof === this.proof) {
@@ -109,11 +135,10 @@ export class SelectedTab {
       await this.identify()
       return
     }
-    if (this.phase === "shared" && exact(m, ["op", "index"]) && m.op === "propose" &&
+    if (this.phase === "shared" && this.index === -1 && exact(m, ["op", "index"]) && m.op === "propose" &&
         typeof m.index === "number" && Number.isInteger(m.index) && m.index >= 0 && m.index < this.links.length) {
       this.index = m.index
-      this.phase = "confirm"
-      this.update({ stage: "confirm", link: this.links[this.index] })
+      if (!document.hidden) this.showProposal()
       return
     }
     if (this.phase === "accepted" && exact(m, ["op", "index"]) && m.op === "release" &&
@@ -124,7 +149,25 @@ export class SelectedTab {
     throw new Error(FAILED)
   }
 
-  private visibility = () => { if (document.hidden) this.revoke() }
+  private showProposal() {
+    this.phase = "confirm"
+    this.reviewAfter = performance.now() + REVIEW_MS
+    this.update({ stage: "confirm", link: this.links[this.index] })
+  }
+  private visibility = () => {
+    // A covered or minimized Chrome window can wait for one proposal while
+    // the user inspects the desktop snapshot. Never extend the existing TTL.
+    if (document.hidden) {
+      if (this.phase === "confirm") {
+        this.phase = "shared"
+        this.reviewAfter = Infinity
+        this.update({ stage: "shared", count: this.links.length })
+      } else if (this.phase !== "shared") this.revoke()
+    } else if (this.phase === "shared") {
+      try { this.check() } catch { this.stop(CLOSED); return }
+      if (this.index >= 0) this.showProposal()
+    }
+  }
   private revoke = () => this.stop(CHANGED)
   private updated = (id: number, change: chrome.tabs.TabChangeInfo) => {
     if (id === this.target?.tab && (change.status === "loading" || Object.hasOwn(change, "url") || change.discarded)) this.revoke()
@@ -158,6 +201,7 @@ export class SelectedTab {
     this.target.documentId = probe.documentId
     await this.live()
     this.phase = "review"
+    this.reviewAfter = performance.now() + REVIEW_MS
     this.update({ stage: "review", origin: new URL(url).origin, title: (t.title || "").slice(0, 160) })
   }
 
@@ -184,27 +228,31 @@ export class SelectedTab {
     return result.result
   }
 
-  async share(withLinks: boolean) {
-    if (this.phase !== "review" || !this.target) return
+  async share(withLinks: boolean, event: ConsentGesture) {
+    if (this.phase !== "review" || !this.target || !this.reviewed(event)) return
     this.phase = "reading"
     this.update({ stage: "busy", note: "正在核对当前页面…" })
     try {
       const url = this.target.url
       const data = await this.inject({ mode: "read", url, links: withLinks })
-      if (!data || typeof data === "boolean") throw new Error(FAILED)
+      if (data === "credentials") return this.stop(PRIVATE)
+      if (!data || typeof data !== "object") return this.stop(UNSUPPORTED)
+      if (!data.text.trim() && !(withLinks && data.links.length)) {
+        return this.stop("没有可分享的正文或链接。为保护隐私，已跳过表单、输入区及隐藏内容。")
+      }
       await this.live()
       this.check()
       this.links = withLinks ? data.links : []
       this.phase = "shared"
       this.arm(this.links.length ? 30_000 : 90_000)
       const page = { origin: new URL(url).origin, title: data.title, text: data.text, truncated: data.truncated, links: this.links.map(l => l.label) }
-      this.socket.send(JSON.stringify({ op: "share", page }))
-      this.update({ stage: "shared", count: this.links.length })
-    } catch { this.stop(FAILED) }
+      if (!this.send({ op: "share", page })) return
+      this.update({ stage: "shared", count: this.links.length, noLinks: withLinks && !this.links.length })
+    } catch { this.stop(UNSUPPORTED) }
   }
-  async confirm() {
+  async confirm(event: ConsentGesture) {
     const link = this.links[this.index]
-    if (this.phase !== "confirm" || !this.target || !link) return
+    if (this.phase !== "confirm" || !this.target || !link || !this.reviewed(event)) return
     this.phase = "accepted"
     this.update({ stage: "busy", note: "正在核对目标地址…" })
     this.confirmedUntil = Math.min(this.expires, Date.now() + 2000)
@@ -212,7 +260,7 @@ export class SelectedTab {
       await this.live()
       this.check()
       if (Date.now() >= this.confirmedUntil) throw new Error(CLOSED)
-      this.socket.send(JSON.stringify({ op: "accept", index: this.index }))
+      this.send({ op: "accept", index: this.index })
     } catch { this.stop(CHANGED) }
   }
   private async issue() {
@@ -223,8 +271,9 @@ export class SelectedTab {
       const expires = this.confirmedUntil
       const issued = await this.inject({ mode: "open", url: this.target.url, link, expires })
       this.check()
+      if (issued === "credentials") return this.stop("页面已出现密码、验证码或付款字段，已取消导航。")
       if (issued !== true) throw new Error(CHANGED)
-      this.socket.send(JSON.stringify({ op: "issued", index: this.index }))
+      if (!this.send({ op: "issued", index: this.index })) return
       this.stop("导航请求已发出。请核对网页，本次授权已结束。")
     } catch { this.stop("页面已变化或无法确认结果，请核对网页。") }
   }
