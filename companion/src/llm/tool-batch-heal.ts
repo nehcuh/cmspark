@@ -254,6 +254,7 @@ export function replaceInterruptedFillerIfPresent(
   toolCallId: string,
   realRow: { content?: string | null; tool_calls?: unknown[]; effect_receipt?: DiskMessage["effect_receipt"] },
   assistantId?: string,
+  onReplaced?: (messageId: string) => void,
 ): boolean {
   const history = tm.getMessages(threadId) as DiskMessage[]
   let from = 0
@@ -281,5 +282,6 @@ export function replaceInterruptedFillerIfPresent(
   })
   if (persisted === false)
     throw new Error("Worker receipt replacement was not persisted")
+  onReplaced?.(filler.id)
   return true
 }

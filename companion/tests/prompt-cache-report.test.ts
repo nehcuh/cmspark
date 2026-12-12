@@ -45,3 +45,45 @@ test("reports weighted reads on known rows and separates routes, kinds and legac
   })
   assert.equal(rows.find(row => row.group === "fleet_assess")?.token_hit_rate_percent, null)
 })
+
+test("intervals use only prior chat usage on this route and thread, including pre-window rows", t => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cmspark-cache-gap-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const script = path.join(__dirname, "../../../scripts/prompt-cache-report.mjs")
+  const log = path.join(dir, "usage.log")
+  const row = (ts: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+    ts: "2026-12-05T" + ts + "Z", event: "llm.usage",
+    data: { thread_id: "never-expose", model: "A", kind: "chat", round: 1,
+      prompt_tokens: 1000, cached_input_tokens: 300, ...extra },
+  })
+  writeFileSync(log, [
+    row("02:30"), row("01:21"), row("00:15", { surface: "desktop", companion_version: "1.2.3", setup_change: "system" }), row("00:16", { model: "B" }),
+    row("00:20", { kind: "title" }), row("01:15", { cached_input_tokens: 0 }),
+    row("00:16", { thread_id: "another" }), row("00:10", { round: 2 }),
+    row("01:22", { cached_input_tokens: 1200, repeat_round: true }),
+  ].join("\n"))
+  const output = execFileSync(process.execPath, [script, "--by-gap", "--details", "--from",
+    "2026-12-05T08:15+08:00", "--until", "2026-12-05T02:30Z", log], { encoding: "utf8" })
+  assert.ok(!output.includes("never-expose"))
+  const rows: Array<Record<string, unknown>> = JSON.parse(output)
+  const get = (gap: string) => rows.find(r => r.model === "A" && r.group === "chat.round_1" && r.gap === gap)
+  assert.equal(rows.length, 5)
+  assert.equal(get("first_seen")?.reported_requests, 1)
+  assert.equal(get("0-5m")?.uncached_input_tokens, 700)
+  assert.equal(get("0-5m")?.coverage_percent, 50)
+  assert.equal(get("0-5m")?.repeated_round_requests, 1)
+  assert.equal(get("0-5m")?.unknown_repeat_requests, 1)
+  assert.equal(get("5-60m")?.request_hit_rate_percent, 50)
+  assert.equal(get("5-60m")?.token_hit_rate_percent, 15)
+  assert.equal(rows.find(r => r.model === "B")?.gap, "first_seen")
+  assert.equal(rows.find(r => r.group === "title")?.gap, "unknown")
+  const run = (...args: string[]) => execFileSync(process.execPath, [script, ...args, log], { stdio: "pipe" })
+  const detail: Array<Record<string, unknown>> = JSON.parse(run("--by-source", "--by-setup").toString())
+  const native = detail.find(r => r.surface === "desktop")
+  assert.equal(native?.companion_version, "1.2.3")
+  assert.equal(native?.setup_change, "system")
+  assert.equal(native?.reported_requests, 1)
+  assert.equal(detail.find(r => r.surface === "unknown")?.setup_change, "unknown")
+  assert.throws(() => run("--from=2026-12-05"), /timezone/)
+  assert.throws(() => run("--from=2026-12-06T00:00Z", "--until=2026-12-05T00:00Z"), /later/)
+})

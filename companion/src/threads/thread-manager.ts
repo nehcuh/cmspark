@@ -511,9 +511,11 @@ export function fallbackThreadManager(): ThreadManager {
 
 /** #504: same-process full-fidelity rows for rebuild (see ThreadManager.liveMirrors). */
 export type LiveThreadMirror = {
-  toolResults: Map<string, { result: unknown; tool_name?: string }>
+  /** Keyed by persisted tool message id. A provider call id can repeat across turns. */
+  toolResults: Map<string, LiveToolResult>
   assistantToolCalls: Map<string, Array<{ id: string; name: string; arguments: string }>>
 }
+type LiveToolResult = { tool_call_id: string; result: unknown; tool_name?: string }
 
 // Caps sized to cover the 1000-message disk window (MAX_MESSAGES_PER_THREAD)
 // plus headroom; entries beyond the cap evict oldest-first (insertion order).
@@ -796,6 +798,7 @@ export class ThreadManager {
 
     // Create messages file
     atomicWriteJSON(this.threadFilePath(thread.id), { messages: [] })
+    this.clearLiveMirror(thread.id)
 
     return thread
   }
@@ -938,7 +941,7 @@ export class ThreadManager {
   delete(threadId: string): void {
     // Still drop from index even if id is malicious (no FS if unsafe).
     this.index.threads = this.index.threads.filter(t => t.id !== threadId)
-    this.liveMirrors.delete(threadId)
+    this.clearLiveMirror(threadId)
     this.saveIndex()
     if (!ThreadManager.isSafeThreadId(threadId)) return
     try { fs.unlinkSync(this.threadFilePath(threadId)) } catch { /* ignore */ }
@@ -952,6 +955,7 @@ export class ThreadManager {
     if (thread.trashed_at) return thread
     this.computerReadOwners.delete(thread)
     thread.trashed_at = monotonicTimestamp()
+    this.clearLiveMirror(threadId)
     thread.updated_at = monotonicTimestamp()
     this.saveIndex()
     return thread
@@ -990,6 +994,7 @@ export class ThreadManager {
     this.index.threads = this.index.threads.filter((t) => !idSet.has(t.id))
     this.saveIndex()
     for (const id of ids) {
+      this.clearLiveMirror(id)
       try {
         fs.unlinkSync(this.threadFilePath(id))
       } catch {
@@ -1762,7 +1767,10 @@ export class ThreadManager {
 
     if (!isAppend || dropped.length) this.invalidateChangedSummary(threadId, data.messages)
     atomicWriteJSON(filePath, data)
-    if (dropped.length) deleteSidecarsForMessages(threadId, dropped)
+    if (dropped.length) {
+      for (const row of dropped) this.forgetLiveRow(threadId, row.id)
+      deleteSidecarsForMessages(threadId, dropped)
+    }
 
     const thread = this.index.threads.find(t => t.id === threadId)
     if (thread) {
@@ -1809,6 +1817,7 @@ export class ThreadManager {
       Object.assign(msg, updates)
       this.invalidateChangedSummary(threadId, data.messages)
       atomicWriteJSON(filePath, data)
+      this.forgetLiveRow(threadId, messageId)
       if (updates.effect_receipt === "acknowledged") {
         const thread = this.get(threadId)
         const completed = thread && acknowledgedWorkerEffects(thread, data.messages, msg)
@@ -1820,11 +1829,17 @@ export class ThreadManager {
 
   // ---- #504 live mirror (see field comment) ----
 
-  /** Full tool result keyed by tool_call id (matches disk rows' tool_calls[].id). */
-  rememberLiveToolResult(threadId: string, toolCallId: string, entry: { result: unknown; tool_name?: string }): void {
-    if (!toolCallId) return
+  private forgetLiveRow(threadId: string, messageId: string): void {
+    const mirror = this.liveMirrors.get(threadId)
+    mirror?.toolResults.delete(messageId)
+    mirror?.assistantToolCalls.delete(messageId)
+  }
+
+  rememberLiveToolResult(threadId: string, messageId: string, entry: LiveToolResult): void {
+    if (!messageId || !entry.tool_call_id) return
     const mirror = this.liveMirrorFor(threadId)
-    mirror.toolResults.set(toolCallId, entry)
+    if (!mirror) return
+    mirror.toolResults.set(messageId, entry)
     evictOldest(mirror.toolResults, LIVE_MIRROR_MAX_TOOL_RESULTS)
   }
 
@@ -1836,6 +1851,7 @@ export class ThreadManager {
   ): void {
     if (!assistantMessageId || calls.length === 0) return
     const mirror = this.liveMirrorFor(threadId)
+    if (!mirror) return
     mirror.assistantToolCalls.set(assistantMessageId, calls)
     evictOldest(mirror.assistantToolCalls, LIVE_MIRROR_MAX_ASSISTANT_ROWS)
   }
@@ -1845,17 +1861,21 @@ export class ThreadManager {
   }
 
   clearLiveMirror(threadId: string): void {
+    const mirror = this.liveMirrors.get(threadId)
+    mirror?.toolResults.clear()
+    mirror?.assistantToolCalls.clear()
     this.liveMirrors.delete(threadId)
   }
 
-  private liveMirrorFor(threadId: string): LiveThreadMirror {
+  private liveMirrorFor(threadId: string): LiveThreadMirror | undefined {
+    if (!this.index.threads.some(t => t.id === threadId && !t.trashed_at)) return undefined
     let mirror = this.liveMirrors.get(threadId)
     if (!mirror) {
       // Bound the number of mirrored threads (long sessions churn threads);
       // dropping the oldest entry only degrades rebuild fidelity to disk stubs.
-      evictOldest(this.liveMirrors, LIVE_MIRROR_MAX_THREADS)
       mirror = { toolResults: new Map(), assistantToolCalls: new Map() }
       this.liveMirrors.set(threadId, mirror)
+      evictOldest(this.liveMirrors, LIVE_MIRROR_MAX_THREADS)
     }
     return mirror
   }
@@ -1947,6 +1967,7 @@ export class ThreadManager {
       data.messages = messages.slice(0, idx)
       this.invalidateChangedSummary(threadId, data.messages)
       atomicWriteJSON(filePath, data)
+      for (const row of removed) this.forgetLiveRow(threadId, row.id)
       deleteSidecarsForMessages(threadId, removed)
       return true
     } catch {

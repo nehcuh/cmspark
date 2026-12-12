@@ -100,7 +100,9 @@ export async function buildSiteContext(engine: ContextEngine, request: SiteConte
     : ""
   return {
     snapshot,
-    prompt: [targetPrompt, built.prompt].filter(Boolean).join("\n\n"),
+    // The URL changes on navigation. Keep the freshly selected skills and
+    // knowledge ahead of it so unchanged material remains a reusable prefix.
+    prompt: [built.prompt, targetPrompt].filter(Boolean).join("\n\n"),
     retrieved_sources: built.retrieved_sources,
     ...(built.knowledge_routing ? { knowledge_routing: built.knowledge_routing } : {}),
   }
