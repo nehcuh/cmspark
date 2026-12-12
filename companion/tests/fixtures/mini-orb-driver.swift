@@ -182,8 +182,13 @@ enum MiniNativeTest {
       return picker
     }
     phase("picker-cancel")
-    keyEscape(openPicker())
-    precondition(panel.isVisible)
+    let cancelledPicker = openPicker()
+    // Exercise the menu handoff without waiting for the panel to become key.
+    precondition(cancelledPicker.firstResponder === cancelledPicker.contentView)
+    keyEscape(cancelledPicker)
+    precondition(!app.windows.contains { $0.isVisible && $0.title == "CMspark Mini 选区" },
+                 "Esc left a delayed capture picker visible")
+    precondition(panel.isVisible, "Esc did not restore Mini")
     phase("picker-select")
     let picker = openPicker()
     phase("picker-drag")

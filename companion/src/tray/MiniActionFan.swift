@@ -252,6 +252,16 @@ final class MiniRegionSelection {
 
   private final class RegionPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    // The delay menu can finish tracking after the picker becomes visible.
+    // During that handoff NSPanel can drop Esc before it reaches the first responder.
+    override func sendEvent(_ event: NSEvent) {
+      if event.type == .keyDown && event.keyCode == 53 {
+        contentView?.cancelOperation(nil)
+        return
+      }
+      super.sendEvent(event)
+    }
   }
   private final class RegionView: NSView {
     var seconds = 0
