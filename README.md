@@ -476,7 +476,7 @@ hostname 匹配是 **候选过滤 / 排序加权**，不是「匹配到的站点
 
 **Mission Pack** 把 skills、knowledge、`tool_whitelist`、`system_prompt_append` 等装配到当前线程（不是新 runtime）。**Module** 是安装级 opt-in：`appsec`、`devsec-workspace`（community 可开）、`shell` / `netsec`（需 `capability_profile: "enterprise"`）。
 
-Side Panel 底栏 → **任务包**：启用模块、选择工作区、NetSec 任务授权、应用 Pack。`workspace_*` 须先绑定本机目录；`shell_exec` / `netsec_port_scan` 另走 L2 确认与审计（`logs/capability-audit.jsonl`）。
+Side Panel → **场景与专家**：选择工作区、应用 Pack、启用社区场景模块（`appsec` / `devsec-workspace`），并只读查看 `shell` / `netsec` 状态与直达设置。**能力档**（`enterprise` 档提供 `shell`，无单独电源）统一在 **设置 → 工具与集成 → 本机能力**；**NetSec** 模块开启、允许扫描目标与本对话授权统一在 **设置 → 工具与集成 → 网络授权**。`workspace_*` 须先绑定本机目录；`shell_exec` / `netsec_port_scan` 另走 L2 确认与审计（`logs/capability-audit.jsonl`）。
 
 完整步骤与排错：[mission-pack-usage](docs/mission-pack-usage.md) · 设计 [ADR-014](docs/adr/014-mission-pack-enterprise-modules.md)。
 
