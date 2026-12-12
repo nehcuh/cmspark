@@ -840,7 +840,18 @@ function Close-Quick-Tab {
   Send-BrowserKeys 'about:blank'
   Send-BrowserKeys '{ENTER}'
   $clock = [Diagnostics.Stopwatch]::StartNew()
-  $pair = Poll { Cleanup-TabPair @(All-Quick-Tabs) $targetId } 'the original tab and blank witness in one enumeration' $clock
+  try {
+    $pair = Poll { Cleanup-TabPair @(All-Quick-Tabs) $targetId } 'the original tab and blank witness in one enumeration' $clock
+  } catch {
+    # Keep what the last enumeration showed when the pair was never seen in one of them: the
+    # names, whether each tab is the bound original, and the elapsed time. Nothing else changes.
+    try {
+      Record-Event 'browser-tab-pair-unreached' @{ elapsedMs = $clock.ElapsedMilliseconds; tabs = @(All-Quick-Tabs | ForEach-Object {
+        [pscustomobject]@{ name = $_.Current.Name; offscreen = $_.Current.IsOffscreen; bounds = [string]$_.Current.BoundingRectangle; original = (Tab-Identity $_) -ceq $targetId }
+      }) }
+    } catch { [Console]::Error.WriteLine('BROWSER_TAB_PAIR_TRACE_FAILED') }
+    throw
+  }
   $witnessId = Tab-Identity $pair.witness
   Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $pair.witness.Current.Name }
   Select-Quick-Tab $pair.target
