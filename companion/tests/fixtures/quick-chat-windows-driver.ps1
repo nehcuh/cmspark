@@ -742,12 +742,23 @@ function Quick-Window {
   return $result
 }
 
+# The accessible name of a tab is its page title. Edge also appends a line of its own to it:
+# the last enumeration of a stage that never saw the pair showed " - Memory usage - 34.9 MB"
+# after the bound original's title and " - Memory usage - 21.3 MB" after the witness's (run
+# 48971313731, right job 150622564913). When the browser adds the line is not established: at
+# the start of that stage, under a second earlier, the original's name was its title alone. A
+# name is the page's when it is the title or the title followed by that line; anything else is
+# another page.
+function Test-TabTitle([string]$Name, [string]$Title) {
+  if ($Name -ceq $Title) { return $true }
+  return [regex]::IsMatch($Name, '^' + [regex]::Escape($Title) + ' - Memory usage - \d+(?:,\d{3})*(?:\.\d+)? (?:B|KB|MB|GB)$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+}
 function Quick-Tab([string]$Name) {
   $tabs = $script:quickWindow.FindAll(
     [Windows.Automation.TreeScope]::Descendants,
     [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::TabItem)
   )
-  return @($tabs | Where-Object { $_.Current.Name -ceq $Name })
+  return @($tabs | Where-Object { Test-TabTitle $_.Current.Name $Name })
 }
 function All-Quick-Tabs {
   return @($script:quickWindow.FindAll(
@@ -763,15 +774,13 @@ function Tab-Identity($Tab) {
 function Cleanup-TabPair($Tabs, [string]$TargetId) {
   $target = $witness = $null
   foreach ($tab in $Tabs) {
-    switch -CaseSensitive ($tab.Current.Name) {
-      'CMspark 快速对话' {
-        if ($target -or (Tab-Identity $tab) -cne $TargetId) { throw 'The original quick-chat tab is ambiguous or was replaced.' }
-        $target = $tab
-      }
-      'about:blank' {
-        if ($witness) { throw 'The blank witness tab is ambiguous.' }
-        $witness = $tab
-      }
+    $name = $tab.Current.Name
+    if (Test-TabTitle $name 'CMspark 快速对话') {
+      if ($target -or (Tab-Identity $tab) -cne $TargetId) { throw 'The original quick-chat tab is ambiguous or was replaced.' }
+      $target = $tab
+    } elseif (Test-TabTitle $name 'about:blank') {
+      if ($witness) { throw 'The blank witness tab is ambiguous.' }
+      $witness = $tab
     }
   }
   if ($target -and $witness) { return [pscustomobject]@{ target = $target; witness = $witness } }
@@ -812,10 +821,10 @@ function Cleanup-Selection($Target, [string]$TargetId, $Witness, [string]$Witnes
   $present = @(All-Quick-Tabs | ForEach-Object { Tab-Identity $_ })
   if ($TargetId -ceq $WitnessId -or @($present -ceq $TargetId).Count -ne 1 -or @($present -ceq $WitnessId).Count -ne 1 -or
       (Tab-Identity $Target) -cne $TargetId -or (Tab-Identity $Witness) -cne $WitnessId) { return 'tab-pair-changed' }
-  if ($Witness.Current.Name -cne 'about:blank') { return 'witness-changed' }
+  if (-not (Test-TabTitle $Witness.Current.Name 'about:blank')) { return 'witness-changed' }
   # Reading a UIA name can yield to the browser. Sample it before the final
   # selection checks so a switch during that read cannot authorize Ctrl+W.
-  $nameChanged = $Target.Current.Name -cne 'CMspark 快速对话'
+  $nameChanged = -not (Test-TabTitle $Target.Current.Name 'CMspark 快速对话')
   $witnessSelection = $Witness.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
   if ($witnessSelection.Current.IsSelected -ne $false) { return 'witness-selection-unconfirmed' }
   $selection = $Target.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
@@ -867,7 +876,9 @@ function Close-Quick-Tab {
     throw
   }
   $witnessId = Tab-Identity $pair.witness
-  Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $pair.witness.Current.Name }
+  # Whether the names the pair was accepted with carried the browser's own line.
+  Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $pair.witness.Current.Name
+    targetDecorated = ($pair.target.Current.Name -cne 'CMspark 快速对话'); witnessDecorated = ($pair.witness.Current.Name -cne 'about:blank') }
   Select-Quick-Tab $pair.target
   # Edge adds the tab count to the top-level caption. The bound tab and omnibox
   # identify the selected page inside the already measured window.
@@ -886,9 +897,9 @@ function Close-Quick-Tab {
   }
   $null = Poll {
     $tabs = @(All-Quick-Tabs)
-    $witness = @($tabs | Where-Object { $_.Current.Name -ceq 'about:blank' })
+    $witness = @($tabs | Where-Object { Test-TabTitle $_.Current.Name 'about:blank' })
     return $tabs.Count -eq $initialCount -and $witness.Count -eq 1 -and (Tab-Identity $witness[0]) -ceq $witnessId -and
-      -not @($tabs | Where-Object { (Tab-Identity $_) -ceq $targetId -or $_.Current.Name -ceq 'CMspark 快速对话' }).Count
+      -not @($tabs | Where-Object { (Tab-Identity $_) -ceq $targetId -or (Test-TabTitle $_.Current.Name 'CMspark 快速对话') }).Count
   } 'the target tab to close while preserving the witness'
   if (-not [QuickChat917Native]::IsWindow($script:quickWindowHwnd) -or -not [QuickChat917Native]::IsWindowVisible($script:quickWindowHwnd)) {
     throw 'The witness browser window did not remain visible.'
