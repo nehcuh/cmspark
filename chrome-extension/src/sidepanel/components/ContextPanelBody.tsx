@@ -39,7 +39,7 @@ export function ContextPanelBody() {
   const closeEndsMeeting = activePanel === "meeting" && meetingCaptureActive
 
   return (
-    <div ref={panelRef} className="cm-context-panel" style={styles.panel} data-testid="context-panel-host">
+    <div ref={panelRef} className="cm-context-panel" data-panel={activePanel} style={styles.panel} data-testid="context-panel-host">
       <div style={styles.panelHeader}>
         <span style={styles.panelTitle}>{label}</span>
         {closeEndsMeeting ? (

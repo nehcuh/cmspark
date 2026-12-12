@@ -75,6 +75,14 @@ ${workspaceThemeCSS}
 .cm-settings-panel{width:min(780px,100vw - 32px)!important;max-height:88dvh!important;border-radius:${tokens.radiusSheet}px!important;box-shadow:${tokens.shadowLg}}
 .cm-settings-header{padding:20px 24px!important}
 .cm-settings-body{padding:8px 24px 24px!important}
+.cm-template-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,268px),1fr));gap:8px 16px;align-items:center;margin-bottom:8px}
+.cm-context-panel[data-panel=packs] .cm-template-filter[aria-pressed=false]{border-color:transparent!important}
+.cm-context-panel[data-panel=packs] .cm-template-filter[aria-pressed=true]{color:${tokens.accentText}!important;background:${tokens.bgElevated}!important}
+.cm-context-panel[data-panel=packs]{max-height:min(54dvh,530px,calc(100dvh - 295px))!important;background:${tokens.bgElevated}!important}
+@media(max-height:410px){.cm-context-panel[data-panel=packs]{max-height:26dvh!important}}
+.cm-context-panel[data-panel=packs] :is(button,summary):not(:disabled):hover{filter:brightness(.94)}
+.cm-context-panel[data-panel=packs] :is(button,summary):focus-visible{outline:2px solid ${tokens.accent};outline-offset:2px}
+.cm-context-panel[data-panel=packs] button:disabled{opacity:.6;cursor:default!important}
 .cm-context-panel{max-height:min(36dvh,360px)!important;margin:0 16px;border:1px solid ${tokens.border};border-radius:${tokens.radiusLg}px;box-shadow:${tokens.shadowSm}}
 .cm-history-group{flex:1;border:0;background:transparent;color:inherit;font:inherit;text-align:left;min-height:32px;cursor:pointer;padding:4px 0}
 .cm-workbench-launch{gap:5px;font-size:12px;white-space:nowrap;padding:0 5px}
@@ -93,11 +101,22 @@ ${workspaceThemeCSS}
 .cm-workspace-r3 .cm-sidebar-navigation{flex:none;min-height:0}
 .cm-workspace-r3 .cm-sidebar-navigation[hidden]{display:none}
 .cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation{max-height:28dvh;overflow:auto;border-bottom:1px solid ${tokens.border}}
-.cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-navigation{border-bottom:0;padding:8px 12px;gap:4px}
-.cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-nav-brand{padding:0 8px 4px}
-.cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-nav-new{margin-bottom:2px}
-.cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-projects{padding:4px 0}
-.cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-nav-search{padding-block:6px}
+.cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-navigation{border-bottom:0;padding:8px 12px;gap:4px 8px}
+/* Keep the project summary beside New Chat while its expanded controls use the full width. */
+@supports selector(details::details-content){
+  .cm-workspace-layered .cm-navigation{display:grid;grid-template-columns:minmax(0,1fr) auto}
+  .cm-workspace-layered .cm-navigation>:not(.cm-nav-new,.cm-projects),.cm-workspace-layered .cm-projects::details-content{grid-column:1/-1}
+  .cm-workspace-layered .cm-navigation>.cm-projects{display:contents}
+  .cm-workspace-layered .cm-navigation>.cm-projects>summary{align-self:center}
+}
+.cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-nav-brand{padding:0 8px}
+.cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-nav-new{margin-bottom:0}
+/* Fit search and both project filters above the recent rows in the 28dvh disclosure. */
+.cm-workspace-layered .cm-nav-conversation-body:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px}
+.cm-workspace-layered .cm-nav-conversation-body>:not(.cm-nav-search,.cm-nav-project-filter){grid-column:1/-1}
+.cm-workspace-layered .cm-nav-conversation-body .cm-nav-project-filter{padding:0}
+.cm-workspace-layered .cm-nav-conversation-body .cm-nav-project-filter button[aria-pressed=true]{background:${tokens.navSelected};color:${tokens.accentText};border-radius:${tokens.radiusMd}px}
+.cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-nav-search{min-width:0;padding-block:6px}
 .cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-nav-collapse,.cm-workspace-r3.cm-workspace-layered .cm-sidebar-navigation .cm-nav-thread{min-height:32px}
 .cm-workspace-r3 .cm-sidebar-navigation .cm-session-location{display:block;padding:0 8px}
 .cm-workspace-r3.cm-workspace-layered .cm-navigation{max-height:none}

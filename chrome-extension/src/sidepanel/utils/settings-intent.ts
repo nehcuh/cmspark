@@ -2,7 +2,8 @@
  * Lightweight NL intents for configuring CMspark via text / voice in Settings.
  * Pure — no side effects. Keep phrases Chinese-first + a few English aliases.
  */
-import { SETTINGS_DESTINATIONS } from "./settings-navigation"
+import type { PackSegment } from "../packs-panel-logic"
+import { SETTINGS_CATEGORIES, SETTINGS_DESTINATIONS, type SettingsDestinationId } from "./settings-navigation"
 
 export type SettingsIntent =
   | { type: "set_dictation_mode"; mode: "classic" | "continuous" }
@@ -11,7 +12,7 @@ export type SettingsIntent =
   | { type: "set_stt_engine"; engine: "browser" | "local" }
   | { type: "set_realtime_streaming"; enabled: boolean }
   | { type: "open_meeting" }
-  | { type: "open_packs" }
+  | { type: "open_packs"; packSegment?: PackSegment }
   | { type: "enable_hotkey_default" }
   | { type: "unknown"; reason: string }
 
@@ -23,7 +24,7 @@ export const REASONING_DISPLAY_NAMES: Record<ReasoningDisplay, string> = {
   always_open: "始终展开",
 }
 
-const LOCAL_SETTINGS_SEARCH = [
+const LOCAL_SETTINGS_SEARCH: Array<{ destination: SettingsDestinationId; label: string; aliases: string[] }> = [
   { destination: "model-profiles", label: "已连接的模型服务", aliases: ["模型", "模型配置", "添加模型", "模型服务", "api key", "服务地址"] },
   { destination: "model-chat", label: "默认对话模型、输出上限与思考强度", aliases: ["思考强度", "默认模型", "对话模型", "单次输出上限", "输出上限", "输出预算", "上下文"] },
   { destination: "model-vision", label: "看图模型", aliases: ["看图", "看图模型", "视觉模型"] },
@@ -31,9 +32,9 @@ const LOCAL_SETTINGS_SEARCH = [
   { destination: "model-meeting-visual", label: "会议画面理解", aliases: ["会议画面", "会议截图模型"] },
   { destination: "model-meeting-minutes", label: "会议纪要模型", aliases: ["纪要模型", "会议纪要模型", "摘要模型"] },
   { destination: "model-translation", label: "翻译模型", aliases: ["翻译", "翻译模型", "快速翻译", "翻译设置", "本地翻译", "截图翻译超时", "保留版式"] },
-  { destination: "model-local", label: "本机模型", aliases: ["本机模型", "下载模型", "whisper", "本机视觉"] },
+  { destination: "model-local", label: "本机模型", aliases: ["本机模型", "下载模型", "本机视觉"] },
   { destination: "input-font", label: "对话字体", aliases: ["字体", "字号", "对话字体"] },
-  { destination: "input-dictation-engine", label: "聊天听写引擎", aliases: ["听写引擎", "外部转写", "语音识别"] },
+  { destination: "input-dictation-engine", label: "聊天听写引擎", aliases: ["听写引擎", "外部转写", "语音识别", "whisper"] },
   { destination: "input-asr-refiner", label: "听写后纠错", aliases: ["语音纠错", "听写后纠错", "asr纠错"] },
   { destination: "input-display", label: "思考过程显示", aliases: ["思考过程", "思考过程显示", "显示思考过程", "回复显示"] },
   { destination: "input-shortcuts", label: "键盘与快捷键", aliases: ["快捷键", "发送键", "按住说话"] },
@@ -56,13 +57,40 @@ const LOCAL_SETTINGS_SEARCH = [
   { destination: "connection-maintenance", label: "诊断与维护", aliases: ["日志", "诊断", "版本"] },
 ]
 
+// Only static page metadata belongs in search. Never index a user's saved values.
+const term = (value: string) => value.toLowerCase().replace(/\s+/g, "")
+const pages = (Object.keys(SETTINGS_DESTINATIONS) as SettingsDestinationId[]).map(destination => {
+  const page = SETTINGS_DESTINATIONS[destination]
+  const extra = LOCAL_SETTINGS_SEARCH.find(row => row.destination === destination)
+  return {
+    destination, title: page.title, category: SETTINGS_CATEGORIES[page.category].title,
+    aliasLabel: extra?.label, names: [page.title, ...(extra?.aliases ?? [])].map(term),
+    description: term(page.description),
+  }
+})
+
+/** Exact rule actions are separate from suggestions. Always rank the exact action first. */
+export function searchSettings(raw: string) {
+  const query = term(raw).replace(/[。！？?!]$/, "").replace(/^(?:请)?(?:搜索|查找|打开|查看)/, "").replace(/(?:在哪里|在哪|怎么设置)$/, "")
+  if (!query) return []
+  return pages.flatMap(page => {
+    const { names, description } = page
+    const rank = names[0] === query ? 0
+      : names.includes(query) ? 1
+      : names.some(name => name.startsWith(query)) ? 2
+      : names.some(name => name.includes(query)) ? 3
+      : description.includes(query) ? 4 : -1
+    return rank < 0 ? [] : [{ ...page, rank }]
+  }).sort((a, b) => a.rank - b.rank)
+}
+
 export type LocalSettingsIntent =
   | { type: "search"; destination: string; label: string }
   | { type: "reasoning_display"; mode: ReasoningDisplay }
   | { type: "manual_knowledge" }
 
 /** Exact actions use local rules. Other sentences go through validated semantic proposals. */
-export function localSettingsIntent(raw: string): LocalSettingsIntent | null {
+export function localSettingsIntent(raw: string, matches = searchSettings(raw)): LocalSettingsIntent | null {
   const command = raw.trim().toLowerCase().replace(/[。！？?!]$/, "")
   if (/^(?:请\s*)?(?:把)?思考过程(?:收起来|折叠|默认折叠)$/.test(command)) {
     return { type: "reasoning_display", mode: "always_collapsed" }
@@ -76,11 +104,9 @@ export function localSettingsIntent(raw: string): LocalSettingsIntent | null {
   if (/^(?:请\s*)?(?:这次对话|当前对话|这个对话)(?:(?:别|不要|不再)自动(?:带入?|加上?)(?:不相关的)?知识|只用(?:已)?勾选(?:的)?知识)$/.test(command)) {
     return { type: "manual_knowledge" }
   }
-  const query = command.replace(/^(?:搜索|查找|打开|查看)\s*/, "").replace(/(?:在哪里|在哪|怎么设置)$/, "").trim()
-  const destination = Object.entries(SETTINGS_DESTINATIONS).find(([, item]) => item.title.toLowerCase() === query)
-  if (destination) return { type: "search", destination: destination[0], label: destination[1].title }
-  const result = LOCAL_SETTINGS_SEARCH.find(item => item.aliases.includes(query))
-  return result ? { type: "search", destination: result.destination, label: result.label } : null
+  const match = matches[0]
+  if (!match || match.rank > 1) return null
+  return { type: "search", destination: match.destination, label: match.rank === 0 ? match.title : match.aliasLabel ?? match.title }
 }
 
 function norm(s: string): string {
@@ -99,14 +125,14 @@ export function parseSettingsIntent(raw: string): SettingsIntent {
   const t = norm(raw)
   if (!t) return { type: "unknown", reason: "empty" }
 
-  if (
-    /打开会议|会议工作台|会议纪要|openmeeting|meetingworkbench/.test(t) ||
-    t === "会议" ||
-    t === "meeting"
-  ) {
+  if (/^(?:(?:请)?(?:打开|查看)?会议(?:工作台|纪要|记录)?|openmeeting|meetingworkbench|meeting)$/.test(t)) {
     return { type: "open_meeting" }
   }
-  if (/打开场景|场景面板|装配场景|openpacks|openscenes/.test(t)) {
+  const packs = /^(?:请?(?:打开|查看|装配)?(场景(?:[和与]专家)?|专家)(?:面板)?|open(packs|scenes|experts))$/.exec(t)
+  if (packs) {
+    const target = packs[1] ?? packs[2]
+    if (target === "场景" || target === "scenes") return { type: "open_packs", packSegment: "scene" }
+    if (target === "专家" || target === "experts") return { type: "open_packs", packSegment: "expert" }
     return { type: "open_packs" }
   }
 

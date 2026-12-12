@@ -5,6 +5,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { setImmediate } from 'node:timers'
 import ts from 'typescript'
+import * as toolGroups from '../src/sidepanel/navigation/tool-groups'
 import * as icons from '../src/sidepanel/ui/icons'
 
 // Actual PersonalWorkspace/ActivityPanel/ActivityConfigEditor source, with only
@@ -31,6 +32,7 @@ function harness(platform: 'win32' | 'darwin' = 'win32', separated = false) {
     if (id === 'react') return react
     if (id === 'react/jsx-runtime') return jsx
     if (id === '../../ui/icons') return icons
+    if (id === '../../navigation/tool-groups') return toolGroups
     if (id === '../ContextPanelHost') return { CONTEXT_PANEL_TABS: [] }
     if (id === './ScreenshotTodoEntry') return { ScreenshotTodoEntry: () => null }
     if (id === './WindowScreenshotImport') return { WindowScreenshotImport: () => null }

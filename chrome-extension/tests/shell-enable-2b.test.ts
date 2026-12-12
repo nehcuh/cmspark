@@ -293,6 +293,7 @@ function packsPanel() {
         if (id === "../utils/modules-list-epoch") return load(path.join(root, "utils/modules-list-epoch.ts"))
         throw new Error(`unexpected ${id}`)
       },
+      crypto: { randomUUID: () => "expert-request" },
       chrome: { runtime: {
         get lastError() { return lastError },
         sendMessage: (message: any, callback?: (response?: any) => void) => { messages.push(message); callbacks.push(callback); return Promise.resolve() },

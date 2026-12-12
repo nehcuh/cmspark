@@ -533,10 +533,7 @@ export function StatusRail({
               onClick={event => {
                 rememberFocusReturn(event.currentTarget, menuRef.current?.querySelector<HTMLElement>('button[aria-haspopup="menu"]') ?? null)
                 closeMenu()
-                dispatch({
-                  type: "OPEN_SETTINGS_SECTION",
-                  section: connectionState !== "connected" ? "connection" : "model",
-                })
+                dispatch({ type: "SET_SETTINGS_OPEN", open: true })
               }}
             >
               <IconSettings size={14} />
@@ -562,7 +559,7 @@ export function StatusRail({
               role="note"
               style={{ ...railStyles.menuItem, color: tokens.textMuted, fontSize: 11, cursor: "default" }}
             >
-              <span>装配：输入上方芯片或 /装配 · 任务板：/board</span>
+              <span>对话工具 /装配　·　任务板 /board</span>
             </div>
           </div>
         )}

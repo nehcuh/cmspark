@@ -45,6 +45,172 @@ def reject_returns_to_composer(page, field):
     assert page.evaluate("() => document.activeElement?.getAttribute('aria-label')") != "复制"
 
 
+def check_directory(page):
+    """Only the existing fixture transport is synthetic. Exercise the mounted workspace."""
+    page.set_viewport_size({"width": 1180, "height": 840})
+    page.emulate_media(color_scheme="light")
+    nav = page.get_by_role("navigation", name="主要功能")
+    nav.get_by_role("button", name="资料与工具").click()
+    directory = page.get_by_role("region", name="资料与工具工作区")
+    search = directory.get_by_role("searchbox")
+    expect(directory.locator(".cm-personal-material button")).to_have_count(9)
+    page.mouse.move(0, 0)
+    expect(page.get_by_text("已升级至网页", exact=False)).to_have_count(0)
+    shot(page, "directory")
+    page.locator(".cm-nav-settings").click()
+    page.get_by_role("button", name="关闭设置").click()
+    expect(directory).to_be_visible()
+    search.fill("纪要")
+    search.press("Enter")
+    expect(page.get_by_role("region", name="历史会议")).to_be_visible()
+    nav.get_by_role("button", name="资料与工具").click()
+    expect(search).to_have_value("纪要")
+    search.fill("专家")
+    expect(directory.locator(".cm-personal-material button")).to_have_count(1)
+    page.evaluate("""() => {
+      window.dispatchUI({type:'SET_ACTIVE_THREAD', threadId:'demo-0'})
+      window.dispatchUI({type:'UPSERT_THREAD', thread:{...demoThreads[0],mission_pack_id:'project-brief'}})
+    }""")
+    page.evaluate("""() => window.dispatchUI({type:'SET_MESSAGES',messages:[
+      {role:'user',id:'u-review',thread_id:'demo-0',content:'把这份周报改得更简洁。',created_at:'2026-11-27T10:00:00Z'}
+    ]})""")
+    search.press("Enter")
+    panel = page.get_by_test_id("context-panel-host")
+    expect(panel).to_be_visible()
+    page.evaluate("""() => {
+      const packs=[
+        {id:'project-brief',name:'项目周报',description:'从进度记录中提炼本周结果、风险和下一步。'},
+        {id:'meeting-minutes',name:'会议纪要',description:'整理讨论要点、决策与待办事项。'},
+        {id:'research',name:'资料调研',description:'对照多个来源，梳理关键差异并列出出处。'},
+        {id:'reviewer',kind:'expert',name:'文稿编辑',description:'检查逻辑、用词与结构，保留原文语气。'},
+        {id:'design',kind:'expert',name:'体验设计师',description:'检查任务路径和操作反馈，指出困惑点。',origin:'user'},
+        {id:'disabled',kind:'expert',name:'旧模板',disabled:true},
+        {id:'blocked',kind:'expert',name:'受限专家',apply_blocked:'需先配置本机能力'},
+        {id:'trust',name:'自定义模板',origin:'user',has_trust:true},
+      ]
+      window.emitRuntime({type:'pack.list',packs:packs.map(p=>({channel:'local',version:'1.0',origin:'builtin',...p}))})
+    }""")
+    expect(panel.get_by_test_id("pack-current")).to_contain_text("项目周报")
+    expect(panel.get_by_role("button", name="打开会议工作台")).to_have_count(1)
+    page.mouse.move(0, 0)
+    shot(page, "scenes")
+    panel.get_by_role("button", name="专家 ·").click()
+    expect(panel.get_by_test_id("pack-current")).to_contain_text("项目周报")
+    expert = panel.get_by_role("listitem").filter(has_text="文稿编辑")
+    apply = expert.get_by_role("button", name="用于本对话")
+    expect(apply).to_be_enabled()
+    expect(panel.get_by_text("即将推出", exact=False)).to_have_count(0)
+    expect(panel.get_by_role("listitem").filter(has_text="旧模板").get_by_role("button", name="用于本对话")).to_have_count(0)
+    expect(panel.get_by_role("listitem").filter(has_text="受限专家").get_by_role("button", name="用于本对话")).to_be_disabled()
+    old_id = page.evaluate("window.sent.filter(m=>m.type==='pack.expert_panel').at(-1).id")
+    page.evaluate("id=>window.emitRuntime({type:'pack.expert_panel',id,experts:[{id:'reviewer',effective_tools:['read_text']}]})", old_id)
+    expect(panel.get_by_test_id("expert-effective-reviewer")).to_contain_text("read_text")
+    page.mouse.move(0, 0)
+    shot(page, "experts")
+    apply.click()
+    confirm = page.get_by_role("dialog", name="确认用于本对话")
+    expect(confirm).to_contain_text("替换「项目周报」")
+    shot(page, "switch")
+    # A -> B -> A in one render must also invalidate an open confirmation.
+    page.evaluate("""() => ['demo-1','demo-0'].forEach(threadId=>window.dispatchUI({type:'SET_ACTIVE_THREAD',threadId}))""")
+    expect(confirm).to_have_count(0)
+    page.evaluate("id=>window.emitRuntime({type:'pack.expert_panel',id,experts:[{id:'reviewer',effective_tools:['wrong_parent']}]})", old_id)
+    panel.get_by_role("button", name="专家 ·").click()
+    expect(panel.get_by_test_id("expert-effective-reviewer")).not_to_contain_text("wrong_parent")
+    panel.get_by_role("button", name="场景 ·").click()
+    panel.get_by_role("listitem").filter(has_text="自定义模板").get_by_role("button", name="用于本对话").click()
+    expect(confirm).to_contain_text("全局安全配置")
+    expect(confirm.get_by_role("button", name="用于本对话")).to_be_disabled()
+    expect(confirm).to_be_visible()
+    confirm.get_by_role("button", name="取消").click()
+    assert not page.evaluate("window.sent.some(m=>['pack.apply','pack.save_user','modules.set_enabled'].includes(m.type))")
+    panel.get_by_role("button", name="专家 ·").click()
+    for width, height in [(390, 810), (320, 480), (760, 760)]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.emulate_media(color_scheme="dark")
+        assert panel.evaluate("el=>el.scrollWidth<=el.clientWidth"), width
+        assert page.get_by_role("textbox", name="消息内容").bounding_box()["y"] < height
+        if width == 390:
+            panel.evaluate("el=>el.scrollTop=0")
+            shot(page, "expert-narrow")
+    apply.click()
+    confirm.get_by_role("button", name="用于本对话").click()
+    applied, = page.evaluate("window.sent.filter(m=>m.type==='pack.apply')")
+    request_id = applied.pop("id")
+    assert applied == {"type":"pack.apply","thread_id":"demo-0","pack_id":"reviewer","user_gesture":True}
+    page.evaluate("id => window.emitRuntime({type:'pack.applied',id,thread:{...demoThreads[0],mission_pack_id:'reviewer'}})", request_id)
+    expect(panel.get_by_test_id("pack-current")).to_contain_text("当前专家")
+    # Another panel's broadcast must never open an editor here or change the requested target.
+    own = panel.get_by_role("listitem").filter(has_text="体验设计师")
+    edit_button = own.get_by_role("button", name="编辑")
+    # Simulate an unrelated module update, then a lost reply, with no wall-clock wait.
+    page.evaluate("""() => {
+      const timeout = window.setTimeout
+      window.setTimeout = (fn, ms, ...args) => {
+        if (ms === 20000) { window.lostReply = fn; return 0 }
+        return timeout(fn, ms, ...args)
+      }
+      window.restoreTimeout = () => { window.setTimeout = timeout }
+    }""")
+    edit_button.click()
+    lost = page.evaluate("window.sent.filter(m=>m.type==='pack.get').at(-1).id")
+    page.evaluate("() => window.emitRuntime({type:'modules.updated',modules:{}})")
+    expect(edit_button).to_be_disabled(timeout=1200)
+    page.evaluate("() => { window.restoreTimeout(); window.lostReply() }")
+    expect(edit_button).to_be_enabled()
+    expect(panel).to_contain_text("请求未确认")
+    edit_button.click()
+    get_id = page.evaluate("window.sent.filter(m=>m.type==='pack.get').at(-1).id")
+    editor = page.get_by_role("dialog", name="编辑", exact=True)
+    for received, pack in [(lost, "design"), ("other", "design"), (get_id, "other"), (get_id, "design")]:
+        page.evaluate("""([id, pack])=>window.emitRuntime({type:'pack.get',id,pack:{id:pack,kind:'expert',name:'体验设计师',system_prompt_append:'检查操作反馈。'}})""", [received, pack])
+        if received != get_id or pack != "design":
+            expect(editor).to_have_count(0)
+    expect(editor).to_be_visible()
+    # Another window's AI draft and count must not replace an unsaved edit.
+    page.evaluate("""() => {
+      window.emitRuntime({type:'pack.distill_preview',id:'foreign',draft:{name:'別窗草稿',system_prompt_append:'不要替换编辑内容'}})
+      window.emitRuntime({type:'pack.distill_all_count',id:'foreign',eligible:7})
+    }""")
+    expect(panel.get_by_role("dialog")).to_have_count(1)
+    expect(editor.get_by_placeholder("例如：投研助手")).to_have_value("体验设计师")
+    editor.get_by_role("button", name="保存", exact=True).click()
+    save = page.evaluate("window.sent.filter(m=>m.type==='pack.save_user').at(-1)")
+    assert save["id"] == "design" and save["request_id"] != get_id and save.get("apply_thread_id") is None, save
+    page.evaluate("() => window.emitRuntime({type:'pack.saved_user',request_id:'foreign',pack_id:'design',id:'design'})")
+    expect(editor).to_be_visible()
+    page.evaluate("id => window.emitRuntime({type:'pack.saved_user',request_id:id,pack_id:'design',id:'design'})", save["request_id"])
+    expect(editor).to_have_count(0)
+    assert page.evaluate("window.sent.filter(m=>m.type==='pack.apply').length") == 1
+    page.evaluate("""() => window.dispatchUI({type:'UPSERT_THREAD',thread:{...demoThreads[0],mission_pack_id:'reviewer',workspace_root:'/demo'}})""")
+    panel.locator("summary").filter(has_text="/demo").click()
+    panel.get_by_role("button", name="解除目录绑定").click()
+    clear = page.evaluate("window.sent.filter(m=>m.type==='workspace.clear').at(-1)")
+    assert clear["thread_id"] == "demo-0"
+    page.evaluate("id => window.emitRuntime({type:'workspace.clear_result',id,thread:{...demoThreads[0],mission_pack_id:'reviewer',workspace_root:null}})", clear["id"])
+    picker = panel.get_by_role("button", name="选择工作区")
+    expect(picker).to_be_enabled()
+    picker.click()
+    pick = page.evaluate("window.sent.filter(m=>m.type==='workspace.pick').at(-1)")
+    assert pick["id"].startswith("packs-picker:") and "request_id" not in pick
+    page.evaluate("() => window.emitRuntime({type:'workspace.pick_result',id:'packs-picker:foreign',cancelled:true})")
+    expect(picker).to_be_disabled()
+    page.evaluate("id => window.emitRuntime({type:'workspace.pick_result',id,cancelled:true})", pick["id"])
+    expect(picker).to_be_enabled()
+    expect(panel).to_contain_text("未选择工作目录")
+    panel.get_by_role("button", name="收起面板").click()
+    page.set_viewport_size({"width": 390, "height": 810})
+    page.get_by_test_id("composer-chip-compose").click()
+    expect(page.get_by_test_id("compose-section-packs")).to_be_visible()
+    page.mouse.move(0, 0)
+    shot(page, "drawer")
+    page.get_by_test_id("compose-section-packs").click()
+    expect(panel).to_be_visible()
+    panel.get_by_role("button", name="收起面板").click()
+    page.set_viewport_size({"width": 1000, "height": 740})
+    page.emulate_media(color_scheme="light")
+
+
 with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory:
     subprocess.run(["node", "scripts/render-workspace-fixture.cjs", directory], cwd=project, check=True)
     server = subprocess.Popen(["node", "scripts/personal-workspace-ui-fixture.cjs", directory],
@@ -105,6 +271,7 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             page.get_by_role("navigation", name="工作区").get_by_role("region", name="最近对话").get_by_role("button", name="发布 v2.8", exact=False).click()
             expect(work_field).to_have_attribute("placeholder", "描述任务，或粘贴截图…")
             reject_returns_to_composer(page, work_field)
+            check_directory(page)
             page.get_by_role("navigation", name="工作区").get_by_role("button", name="设置", exact=True).click()
             expect(page.get_by_role("dialog", name="设置")).to_be_visible()
             page.get_by_role("button", name="关闭设置").click()

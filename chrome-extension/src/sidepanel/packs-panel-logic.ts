@@ -39,8 +39,7 @@ export function isUserPack(p: Pick<SegmentPackLike, "origin" | "editable">): boo
  *   只读编辑器仍可打开（view）。
  */
 export type ExpertCardAction =
-  | "team" // 主 CTA：派到当前任务（组队）— #371 未落地，UI 渲染为 disabled+即将推出
-  | "apply" // 次 CTA：套到本对话
+  | "apply"
   | "view" // 只读查看（明文 prompt）
   | "edit"
   | "clone" // 另存为我的
@@ -55,44 +54,32 @@ export function expertCardActions(p: SegmentPackLike): ExpertCardAction[] {
     return user ? ["view", "enable", "delete"] : ["view"]
   }
   if (!user) {
-    return ["team", "apply", "view", "clone"]
+    return ["apply", "view", "clone"]
   }
-  return ["team", "apply", "view", "edit", "disable", "delete"]
+  return ["apply", "view", "edit", "disable", "delete"]
 }
 
 // --- 文案 SoT（测试断言锚点） ---
 
-export const PANEL_TITLE = "场景与专家"
-
-/** 空态（#356 教训：空态必须给下一步，不留死屏）。 */
 export const EXPERT_EMPTY_COPY =
-  "还没有可调度的专家。专家是带角色 prompt 与收窄工具面的角色模板：" +
-  "点「+ 新建专家」从零创建，或在任一模板上「另存为我的」定制。"
+  "还没有专家。可新建专家，也可以打开其他专家并选择「另存为我的」。"
 
 export const EXPERT_SEGMENT_HINT =
-  "专家可被派到任务（组队，即将推出）或套用到本对话；工具面展示的是 HARD_DENY 后计算出的有效面，不是愿望清单。"
+  "按角色回答，会替换现有模板。多人分工请在对话中提出组队要求，再到确认台核对。"
 
-/** 主 CTA = 组队/派到当前任务；#371 未落地 — 诚实做法：渲染但禁用，明示即将推出。 */
-export const EXPERT_PRIMARY_CTA_LABEL = "派到当前任务（组队）"
-export const EXPERT_PRIMARY_CTA_DISABLED_HINT =
-  "组队派出即将推出（#371 落地后开放）；现在可用「套到本对话」让专家接管当前对话"
-/** 次 CTA = 套到本对话（与主 CTA 文案明确区分，防心智分叉误点）。 */
-export const EXPERT_SECONDARY_CTA_LABEL = "套到本对话"
-
-/** 有效工具面行前缀：明示是计算结果。 */
-export const EXPERT_EFFECTIVE_TOOLS_PREFIX = "有效工具面（本对话 ∩ 允许，剔除高危禁项）"
+export const EXPERT_EFFECTIVE_TOOLS_PREFIX = "作为子任务时的工具上限"
 
 export function formatEffectiveToolsLine(tools: string[], max = 8): string {
-  if (tools.length === 0) return `${EXPERT_EFFECTIVE_TOOLS_PREFIX}：（空 — 收窄后无可用工具，请检查允许列表）`
+  if (tools.length === 0) return `${EXPERT_EFFECTIVE_TOOLS_PREFIX}为空，请检查允许列表。`
   const shown = tools.slice(0, max).join("、")
   const more = tools.length > max ? ` 等 ${tools.length} 个` : ""
-  return `${EXPERT_EFFECTIVE_TOOLS_PREFIX}：${shown}${more}`
+  return `${EXPERT_EFFECTIVE_TOOLS_PREFIX} · ${shown}${more}`
 }
 
 export function formatUsageLine(count: number, lastAt: string | null): string | null {
   if (count <= 0) return null
   const day = lastAt ? lastAt.slice(0, 10) : null
-  return `已被派出 ${count} 次${day ? `（最近 ${day}）` : ""}`
+  return `估计已派出 ${count} 次${day ? `（最近 ${day}）` : ""}`
 }
 
 // --- #370 I4: 从本对话归纳专家草稿（F-S-7 零破例 — 草稿不自动保存/生效） ---

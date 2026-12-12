@@ -448,8 +448,9 @@ export function CodingAgentPanel({
       error?: string
       cancelled?: boolean
       request_id?: string
+      id?: string
     }) => {
-      if (msg?.type !== "workspace.pick_result") return
+      if (msg?.type !== "workspace.pick_result" || (typeof msg.id === "string" && msg.id.startsWith("packs-picker:"))) return
       if (msg.request_id) {
         const pending = hintPickRef.current, selection = currentSelectionRef.current, view = hintViewRef.current
         if (!pending || pending.requestId !== msg.request_id || pending.threadId !== selection.threadId ||
@@ -464,7 +465,7 @@ export function CodingAgentPanel({
         if (startingRef.current) setStarting(false)
         setPickError(
           msg.cancelled
-            ? "未选择工作区。再次点击「在本面板启动」重试，或先在「装配 → 场景与专家」绑定工作区。"
+            ? "未选择工作区。再次点击「在本面板启动」重试，或先在「对话工具 → 场景与专家」绑定工作区。"
             : `工作区选择失败：${msg.error}。再次点击「在本面板启动」重试。`,
         )
         return

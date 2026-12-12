@@ -182,6 +182,13 @@ type SettingsRoute =
 const settingsCategories = Object.keys(SETTINGS_CATEGORIES) as SettingsCategoryId[]
 const settingsDestinations = Object.keys(SETTINGS_DESTINATIONS) as SettingsDestinationId[]
 
+/** A panel opened from Today is still hidden until the current workspace accepts the handoff. */
+function revealSettingsPanel() {
+  const event = new CustomEvent("cmspark:open-workspace-destination", { detail: { view: "chat" }, cancelable: true })
+  window.dispatchEvent(event)
+  return event.defaultPrevented
+}
+
 export function SettingsSlideout() {
   const { state, dispatch } = useAgentStore()
   const host = useContextPanelHostOptional()
@@ -306,6 +313,14 @@ export function SettingsSlideout() {
   const settingsInteractive = state.settingsOpen && !licenseDoorShouldOpen(state.computerModelLicenseDoor)
   const panelRoute = useRef<SettingsRoute | null>(null)
   panelRoute.current = settingsInteractive ? settingsRoute : null
+  // The host starts loading panel data immediately. Check before requesting it as well as at handoff.
+  const panelBlocked = useRef(false)
+  panelBlocked.current = state.pendingSecurityConfirmations.length > 0 || ["running", "paused"].includes(state.computerTask?.status ?? "")
+  const canOpenPanel = useCallback(() => {
+    if (!panelBlocked.current) return true
+    window.dispatchEvent(new CustomEvent("cmspark:toast", { detail: "先处理待确认操作或结束电脑执行，再切换工作区。" }))
+    return false
+  }, [])
   const settingsBody = useRef<HTMLDivElement>(null)
   const focusTarget = useRef<string | null>(null)
   const lastSettingsFocus = useRef<HTMLElement | null>(null)
@@ -577,18 +592,22 @@ export function SettingsSlideout() {
         case "open_meeting":
         case "open_packs": {
           if (!host) return "此处无法打开面板，请保留设置并从工作区导航打开。"
-          const opened = await host.openPanelForce(intent.type === "open_meeting" ? "meeting" : "packs")
+          if (!canOpenPanel()) return "暂时无法切换，请先完成当前操作。"
+          const opened = intent.type === "open_meeting"
+            ? await host.openPanelForce("meeting")
+            : await host.openPanelForce("packs", intent.packSegment)
           if (!isCurrent()) return "导航已取消，设置保持原状。"
           if (!opened) return "面板尚未打开，请先完成当前操作后再试。"
+          if (intent.type === "open_packs") return revealSettingsPanel() ? "已打开场景与专家" : "暂时无法切换到对话，请先完成当前操作。"
           dispatch({ type: "SET_SETTINGS_OPEN", open: false })
-          return intent.type === "open_meeting" ? "已打开会议工作台" : "已打开场景面板"
+          return "已打开会议工作台"
         }
         case "unknown":
         default:
-          return "未识别导航。请描述目标并生成设置候选，或输入「打开会议」「打开场景」使用规则导航。"
+          return "未找到对应页面。试试「打开会议」或「打开场景与专家」。"
       }
     },
-    [dispatch, host],
+    [dispatch, host, canOpenPanel],
   )
 
   const updateFooterBatch = useCallback((updater: (current: FooterBatchState | null) => FooterBatchState | null) => {
@@ -1802,13 +1821,12 @@ export function SettingsSlideout() {
 
   const openSettingsPanel = async (panel: "apps" | "knowledge") => {
     const destination = panel === "apps" ? "tools-desktop" : "data-knowledge"
-    if (!host || activeDestination !== destination || panelRoute.current !== settingsRoute) return
+    if (!host || activeDestination !== destination || panelRoute.current !== settingsRoute || !canOpenPanel()) return
     const label = panel === "apps" ? "应用" : "知识"
     try {
       const opened = await host.openPanelForce(panel)
       if (panelRoute.current !== settingsRoute) return
-      if (opened) dispatch({ type: "SET_SETTINGS_OPEN", open: false })
-      else setImmediateNotice(`${label}面板尚未打开，请完成当前操作后重试。`)
+      if (!opened || !revealSettingsPanel()) setImmediateNotice(`${label}面板尚未打开，请完成当前操作后重试。`)
     } catch {
       if (panelRoute.current === settingsRoute) setImmediateNotice(`无法打开${label}面板，请重试。`)
     }

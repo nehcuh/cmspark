@@ -19,11 +19,7 @@ import {
   DISTILL_RESTART_LOSS_NOTE,
   DISTILL_SUGGESTED_TOOLS_LABEL,
   EXPERT_EMPTY_COPY,
-  EXPERT_PRIMARY_CTA_DISABLED_HINT,
-  EXPERT_PRIMARY_CTA_LABEL,
-  EXPERT_SECONDARY_CTA_LABEL,
   EXPERT_SEGMENT_HINT,
-  PANEL_TITLE,
   distillAllConfirmBody,
   distillAllProgressLine,
   distillAllQueueLine,
@@ -33,6 +29,7 @@ import {
   expertCardActions,
   formatEffectiveToolsLine,
   formatUsageLine,
+  isExpertPack,
   isUserPack,
   normalizeDistillAllDrafts,
   normalizeDistillAllProgress,
@@ -219,6 +216,7 @@ export function PacksPanel() {
   const hostRef = useRef(host)
   hostRef.current = host
   const [packs, setPacks] = useState<PackListItem[]>([])
+  const [loaded, setLoaded] = useState(false)
   const [modules, setModules] = useState<Record<string, ModuleStateView>>({})
   const [shellProvision, setShellProvision] = useState<ShellProvisionRowView>("missing")
   const [status, setStatus] = useState("")
@@ -229,7 +227,9 @@ export function PacksPanel() {
     busyRef.current = value
     setBusyState(value)
   }
-  const [confirmPack, setConfirmPack] = useState<PackListItem | null>(null)
+  const [confirmation, setConfirmPack] = useState<{
+    pack: PackListItem; threadId: string; revision: number; previous: string | null
+  } | null>(null)
   const [trustPhrase, setTrustPhrase] = useState("")
   const [trustConflict, setTrustConflict] = useState<TrustConflictState | null>(null)
   const [editor, setEditor] = useState<SceneEditorState | null>(null)
@@ -237,8 +237,17 @@ export function PacksPanel() {
   const [editorTrustPhrase, setEditorTrustPhrase] = useState("")
   const [skillOptions, setSkillOptions] = useState<SkillOption[]>([])
   const [mcpOptions, setMcpOptions] = useState<McpOption[]>([])
-  /** After pack.saved_user, apply to this thread (also sent as apply_thread_id). */
-  const pendingApplyThreadRef = useRef<string | null>(null)
+  // All extension windows receive the same replies. Only the requester owns follow-up UI.
+  const action = useRef<{ id: string; type: string; packId?: string; revision: number } | null>(null)
+  const receiptTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const retireAction = () => {
+    action.current = null
+    clearTimeout(receiptTimer.current)
+    receiptTimer.current = undefined
+  }
+  const selection = useRef(state.activeThreadSelectionRevision)
+  selection.current = state.activeThreadSelectionRevision
   /** Last pack.apply target — used to open Trust conflict dialog with names. */
   const pendingApplyRef = useRef<{ packId: string; packName: string; threadId: string } | null>(
     null,
@@ -246,7 +255,9 @@ export function PacksPanel() {
   /** pack.get mode: edit existing user pack vs clone builtin into new user scene. */
   const packGetModeRef = useRef<"edit" | "clone" | "view" | "toggle-disabled">("edit")
   /** #369: 分段（场景 | 专家）与专家面板数据（有效工具面 + 用量）。 */
-  const [segment, setSegment] = useState<PackSegment>("scene")
+  const [filter, setFilter] = useState<PackSegment | null>(null)
+  const [query, setQuery] = useState("")
+  const expertRequest = useRef<string | null>(null)
   const [expertInfo, setExpertInfo] = useState<
     Record<string, { effective_tools: string[]; spawn_count: number; last_spawn_at: string | null }>
   >({})
@@ -292,12 +303,51 @@ export function PacksPanel() {
     setConfirmPack(null)
   }
 
-  const activeThread = (state.threads || []).find((t: any) => t.id === state.activeThreadId)
-  const workspaceRoot = (activeThread as any)?.workspace_root as string | undefined
+  const activeThread = state.threads?.find(t => t.id === state.activeThreadId)
+  const workspaceRoot = activeThread?.workspace_root
+  const activePackId = activeThread?.mission_pack_id || null
+  const activePack = packs.find(p => p.id === activePackId)
+  const confirmPack = confirmation && confirmation.threadId === state.activeThreadId &&
+    confirmation.revision === state.activeThreadSelectionRevision && confirmation.previous === activePackId
+    ? packs.find(p => p.id === confirmation.pack.id && p.version === confirmation.pack.version &&
+        p.has_trust === confirmation.pack.has_trust && p.trust_skip_l2 === confirmation.pack.trust_skip_l2 &&
+        !p.disabled && !p.apply_blocked)
+    : undefined
 
   const flash = (msg: string, ms = 3500) => {
     setStatus(msg)
-    setTimeout(() => setStatus(""), ms)
+    clearTimeout(statusTimer.current)
+    statusTimer.current = setTimeout(() => setStatus(""), ms)
+  }
+
+  const sendAction = (message: { type: string; [key: string]: unknown }) => {
+    const id = message.type === "workspace.pick" ? `packs-picker:${crypto.randomUUID()}` : crypto.randomUUID()
+    const save = message.type === "pack.save_user"
+    const target = save ? message.id : message.type === "pack.suggest_config" ? undefined : message.pack_id
+    const owner = { id, type: message.type, packId: typeof target === "string" ? target : undefined, revision: selection.current }
+    retireAction()
+    action.current = owner
+    const failed = () => {
+      if (action.current !== owner) return
+      retireAction()
+      pendingApplyRef.current = null
+      setBusy(null)
+      setDistillAllProgress(null)
+      flash("请求未确认，请先刷新核对。")
+    }
+    // A transport ACK alone does not mean the action completed. Never replay a write.
+    const interactive = message.type === "workspace.pick" || message.type === "pack.suggest_config"
+    const distilling = message.type.startsWith("pack.distill_") && !message.count_only
+    receiptTimer.current = setTimeout(failed, distilling ? 600_000 : interactive ? 120_000 : 20_000)
+    // Save uses id for the template itself. Other actions use the standard WS echo.
+    void chrome.runtime.sendMessage({ ...message, ...(save ? { request_id: id } : { id }) })
+      .then((receipt: any) => { if (receipt?.ok === false) failed() }, failed)
+  }
+
+  const requestExpertInfo = () => {
+    const id = crypto.randomUUID()
+    expertRequest.current = id
+    chrome.runtime.sendMessage({ type: "pack.expert_panel", id, thread_id: activeThreadRef.current || undefined })
   }
 
   const refresh = () => {
@@ -305,22 +355,32 @@ export function PacksPanel() {
     chrome.runtime.sendMessage({ type: "modules.list", id: issueModulesListId() })
     chrome.runtime.sendMessage({ type: "skill.list" })
     chrome.runtime.sendMessage({ type: "mcp.list" })
-    // #369: 有效工具面相对当前对话计算；无对话时 companion 以 null parent 计算
-    chrome.runtime.sendMessage({
-      type: "pack.expert_panel",
-      thread_id: activeThreadRef.current || undefined,
-    })
     // #370: 队列状态只读拉取（无 gesture 要求；armed 默认 off 由服务端保证）
     chrome.runtime.sendMessage({ type: "pack.distill_status" })
   }
 
   useEffect(() => {
-    refresh()
     const handler = (msg: any) => {
+      const pending = action.current
+      const owned = pending && pending.revision === selection.current &&
+        (pending.type === "pack.save_user" ? msg?.request_id : msg?.id) === pending.id
+      const consume = (type: string, packId?: string) => {
+        if (!owned || pending.type !== type || (pending.packId && packId !== pending.packId)) return false
+        retireAction()
+        return true
+      }
+      if (pending?.type === "pack.save_user" && (msg?.type === "pack.saved_user" || msg?.type === "error") &&
+          !msg.request_id && msg.id === pending.packId) {
+        retireAction()
+        pendingApplyRef.current = null
+        setBusy(null)
+        flash("未能确认保存来源，请刷新核对模板。", 5000)
+      }
       if (msg?.type === "pack.list" && Array.isArray(msg.packs)) {
+        setLoaded(true)
         setPacks(msg.packs)
       }
-      if (msg?.type === "pack.expert_panel" && Array.isArray(msg.experts)) {
+      if (msg?.type === "pack.expert_panel" && msg.id === expertRequest.current && Array.isArray(msg.experts)) {
         const next: Record<
           string,
           { effective_tools: string[]; spawn_count: number; last_spawn_at: string | null }
@@ -339,74 +399,39 @@ export function PacksPanel() {
         if (Array.isArray(msg.packs)) setPacks(msg.packs)
         else refresh()
         if (msg?.type === "pack.saved_user") {
+          if (msg.applied && msg.thread?.id) dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
+          if (!consume("pack.save_user", msg.pack_id)) return
+          const original = pendingApplyRef.current
+          pendingApplyRef.current = null
           setBusy(null)
           setEditor(null)
           setSuggestNote("")
           setDistillMeta(null)
-          if (msg.applied && msg.thread?.id) {
-            dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
-            flash(msg.id ? `已保存并用于本对话：${msg.id}` : "已保存并用于本对话", 3000)
-            pendingApplyThreadRef.current = null
-            pendingApplyRef.current = null
-          } else if (msg.apply_error) {
-            pendingApplyThreadRef.current = null
-            const holders = Array.isArray(msg.holders) ? (msg.holders as TrustHolderInfo[]) : []
-            if (
-              msg.apply_code === "trust_holder_conflict" &&
-              holders.length > 0 &&
-              msg.id &&
-              pendingApplyRef.current
-            ) {
-              const pend = pendingApplyRef.current
-              pendingApplyRef.current = null
-              openTrustConflict(
-                msg.id,
-                pend.packName || msg.id,
-                pend.threadId,
-                holders,
-                String(msg.apply_error),
-              )
-            } else {
-              pendingApplyRef.current = null
-              flash(`场景已保存，但应用失败：${msg.apply_error}`, 5000)
-            }
-          } else if (pendingApplyThreadRef.current && msg.id) {
-            // Fallback if server ignored apply_thread_id
-            const tid = pendingApplyThreadRef.current
-            pendingApplyThreadRef.current = null
-            const pend = pendingApplyRef.current
-            pendingApplyRef.current = {
-              packId: msg.id,
-              packName: pend?.packName || msg.id,
-              threadId: tid,
-            }
-            chrome.runtime.sendMessage({
-              type: "pack.apply",
-              pack_id: msg.id,
-              thread_id: tid,
-              user_gesture: true,
-            })
-            flash(msg.id ? `场景已保存，正在用于本对话…` : "场景已保存", 2500)
+          if (!original) flash("模板已保存")
+          else if (msg.applied && msg.thread?.id === original.threadId && original.threadId === activeThreadRef.current) {
+            flash("已保存并用于本对话")
+          } else if (msg.apply_code === "trust_holder_conflict" && Array.isArray(msg.holders) &&
+              msg.holders.length && msg.pack_id && original.threadId === activeThreadRef.current) {
+            openTrustConflict(msg.pack_id, original.packName, original.threadId, msg.holders, String(msg.apply_error))
           } else {
-            pendingApplyRef.current = null
-            flash(msg.id ? `场景已保存：${msg.id}` : "场景已保存", 2500)
+            flash(msg.apply_error ? `模板已保存，但应用失败：${msg.apply_error}` : "已保存，请刷新核对应用结果。", 5000)
           }
         }
-        if (msg?.type === "pack.deleted_user") {
-          flash("已删除用户场景", 2500)
+        if (msg?.type === "pack.deleted_user" && consume("pack.delete_user", msg.pack_id)) {
+          flash("已删除模板", 2500)
           setBusy(null)
-          setEditor(null)
         }
       }
       if (msg?.type === "pack.get" && msg.pack) {
         const p = msg.pack
+        if (!consume("pack.get", p.id)) return
         const mode = packGetModeRef.current
         packGetModeRef.current = "edit"
         if (mode === "toggle-disabled") {
           // #369: 停用/启用 = pack.save_user 只翻转 disabled（其余字段原样回写；
           // save_user 对省略字段保留，但 name/prompt 必填故带上原值）。
           const t = p.tools || { mode: "unchanged", allow: [], deny: [] }
-          chrome.runtime.sendMessage({
+          sendAction({
             type: "pack.save_user",
             user_gesture: true,
             id: p.id,
@@ -425,8 +450,8 @@ export function PacksPanel() {
             },
             trust: p.trust === null || p.trust === undefined ? undefined : p.trust,
           })
-          setBusy(null)
           flash(p.disabled === true ? "正在启用…" : "正在停用…", 2000)
+          return
         } else if (mode === "clone") {
           // 另存为我的：default 不收窄工具；用户可勾「保留工具限制」
           const refs = Array.isArray(p.skill_refs) ? p.skill_refs : []
@@ -485,7 +510,7 @@ export function PacksPanel() {
         }
         setBusy(null)
       }
-      if (msg?.type === "pack.suggest_config" && msg.suggestion) {
+      if (msg?.type === "pack.suggest_config" && msg.suggestion && consume("pack.suggest_config")) {
         const s = msg.suggestion
         const smode = s.mode || "recommend"
         setEditor((prev) => {
@@ -522,7 +547,8 @@ export function PacksPanel() {
         )
         setBusy(null)
       }
-      if (msg?.type === "pack.distill_preview") {
+      if (msg?.type === "pack.distill_preview" &&
+          consume(msg.drained === true ? "pack.distill_drain" : "pack.distill_expert")) {
         // #370: 草稿只进编辑器（用户改后手动 pack.save_user）——绝不自动保存。
         const norm = normalizeDistillPreview(msg)
         setBusy(null)
@@ -553,7 +579,7 @@ export function PacksPanel() {
           tools_allow: [],
         })
       }
-      if (msg?.type === "pack.distill_all_count") {
+      if (msg?.type === "pack.distill_all_count" && consume("pack.distill_all_scan")) {
         // #411: 预点数回包（零 LLM）→ 打开一次性确认弹窗。
         setBusy(null)
         const eligible = typeof msg.eligible === "number" ? msg.eligible : 0
@@ -570,12 +596,12 @@ export function PacksPanel() {
           prev ? { ...prev, ...next } : { ...next, since: "all", keyword: "" },
         )
       }
-      if (msg?.type === "pack.distill_all_progress") {
+      if (msg?.type === "pack.distill_all_progress" && owned && pending.type === "pack.distill_all_scan") {
         // #418: per-batch 进度推送（薄实现：一行文字，坏形状直接丢弃）。
         setDistillAllProgress(normalizeDistillAllProgress(msg))
         return
       }
-      if (msg?.type === "pack.distill_all_result") {
+      if (msg?.type === "pack.distill_all_result" && consume("pack.distill_all_scan")) {
         // #411: K≤5 份草稿 → 内存队列，第 1 份进同一编辑器（逐份审阅）。
         setBusy(null)
         setDistillAllProgress(null)
@@ -621,7 +647,7 @@ export function PacksPanel() {
         if (typeof msg.restart_note === "string" && msg.restart_note) {
           setDistillRestartNote(msg.restart_note)
         }
-        if (msg?.type === "pack.distill_armed") {
+        if (msg?.type === "pack.distill_armed" && (consume("pack.distill_arm") || consume("pack.distill_disarm"))) {
           setBusy(null)
           flash(
             msg.armed === true
@@ -657,6 +683,10 @@ export function PacksPanel() {
               : typeof msg.thread?.mission_pack_id === "string"
                 ? msg.thread.mission_pack_id
                 : pendingApplyRef.current?.packId || null
+        const ownApply = pendingApplyRef.current
+        if (msg.thread?.id) dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
+        if (!ownApply || msg.thread?.id !== activeThreadRef.current || ownApply.threadId !== msg.thread?.id ||
+            appliedId !== ownApply.packId || !consume("pack.apply", appliedId ?? undefined)) return
         flash(
           appliedId === "meeting-minutes"
             ? "已应用会议场景，正在打开会议工作台…"
@@ -667,7 +697,6 @@ export function PacksPanel() {
         setConfirmPack(null)
         setTrustConflict(null)
         pendingApplyRef.current = null
-        if (msg.thread?.id) dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
         // Holder thread may have been unapplied on force_takeover — refresh list meta.
         chrome.runtime.sendMessage({ type: "thread.list" })
         // Hierarchy: 装配 › 场景 › 会议 — surface workbench after apply.
@@ -676,9 +705,10 @@ export function PacksPanel() {
         }
       }
       if (msg?.type === "pack.unapplied") {
-        flash("已退出场景，回到通用助手", 2500)
-        setBusy(null)
         if (msg.thread?.id) dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
+        if (msg.thread?.id !== activeThreadRef.current || !consume("pack.unapply")) return
+        flash("已退出模板，回到通用助手", 2500)
+        setBusy(null)
       }
       if (msg && typeof msg === "object") observeProfileMessage(msg)
       if (msg?.type === "modules.updated" && profileSwitchRetired(msg.id)) return
@@ -691,33 +721,27 @@ export function PacksPanel() {
         if (msg.modules) setModules(msg.modules)
         if (msg.shell_provision === "provided" || msg.shell_provision === "community" || msg.shell_provision === "unavailable") setShellProvision(msg.shell_provision)
         else setShellProvision("unknown")
-        if (msg.type === "modules.updated" || (msg.type === "modules.list" && busyRef.current === "modules")) setBusy(null)
+        if (busyRef.current === "modules") setBusy(null)
       }
-      if (msg?.type === "workspace.pick_result") {
-        if (msg.error && !msg.bound) {
-          flash(msg.error)
-        } else if (msg.path) {
-          flash(msg.bound ? `工作区已绑定: ${msg.path}` : `已选择: ${msg.path}（绑定中…）`, 5000)
-          if (msg.thread?.id) {
-            dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
-          } else if (!msg.bound && activeThreadRef.current) {
-            chrome.runtime.sendMessage({
-              type: "workspace.set",
-              thread_id: activeThreadRef.current,
-              path: msg.path,
-            })
-          }
+      if (msg?.type === "workspace.pick_result" && consume("workspace.pick")) {
+        setBusy(null)
+        if (msg.error) flash(msg.error)
+        else if (msg.cancelled) flash("未选择工作目录")
+        else if (msg.bound && msg.thread?.id === activeThreadRef.current) {
+          dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
+          flash("已绑定工作目录")
         }
       }
-      if (msg?.type === "workspace.set_result" && msg.thread) {
-        dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
-        flash(`工作区已绑定: ${msg.thread.workspace_root || ""}`, 4000)
-      }
-      if (msg?.type === "workspace.clear_result" && msg.thread) {
-        dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
-        flash("已清除工作区绑定", 2500)
+      if (msg?.type === "workspace.clear_result" && consume("workspace.clear")) {
+        setBusy(null)
+        if (msg.thread?.id === activeThreadRef.current) {
+          dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
+          flash("已解除目录绑定")
+        }
       }
       if (msg?.type === "error") {
+        if (pending && !owned) return
+        if (owned) retireAction()
         const holders = Array.isArray(msg.holders) ? (msg.holders as TrustHolderInfo[]) : []
         if (msg.code === "trust_holder_conflict" && holders.length > 0 && pendingApplyRef.current) {
           const pend = pendingApplyRef.current
@@ -740,8 +764,38 @@ export function PacksPanel() {
       }
     }
     chrome.runtime.onMessage.addListener(handler)
-    return () => chrome.runtime.onMessage.removeListener(handler)
+    refresh()
+    return () => {
+      retireAction()
+      clearTimeout(statusTimer.current)
+      chrome.runtime.onMessage.removeListener(handler)
+    }
   }, [dispatch])
+
+  // Recalculate the subtask ceiling when the parent, its allowlist or the catalogue changes.
+  const whitelistKey = JSON.stringify(activeThread?.tool_whitelist)
+  useEffect(() => {
+    setExpertInfo({})
+    requestExpertInfo()
+    return () => { expertRequest.current = null }
+  }, [state.activeThreadId, state.activeThreadSelectionRevision, whitelistKey, packs])
+
+  useEffect(() => {
+    setFilter(hostRef.current?.packSegment ?? null)
+    setStatus("")
+    setConfirmPack(null)
+    setTrustPhrase("")
+    setTrustConflict(null)
+    if (action.current || pendingApplyRef.current) setBusy(null)
+    setDistillAllProgress(null)
+    setDistillAllConfirm(null)
+    retireAction()
+    pendingApplyRef.current = null
+  }, [state.activeThreadId, state.activeThreadSelectionRevision])
+
+  useEffect(() => {
+    if (host?.packSegment) { setFilter(host.packSegment); setQuery("") }
+  }, [host?.packSegment])
 
   const enableModule = (mod: string) => {
     setBusy("modules")
@@ -761,7 +815,8 @@ export function PacksPanel() {
       flash("请先选择对话")
       return
     }
-    chrome.runtime.sendMessage({
+    setBusy("ws-pick")
+    sendAction({
       type: "workspace.pick",
       thread_id: state.activeThreadId,
     })
@@ -772,12 +827,13 @@ export function PacksPanel() {
       flash("请先选择或创建对话")
       return
     }
+    setStatus("")
     setTrustPhrase("")
-    setConfirmPack(p)
+    setConfirmPack({ pack: p, threadId: state.activeThreadId, revision: state.activeThreadSelectionRevision, previous: activePackId })
   }
 
   const confirmApply = () => {
-    if (!confirmPack || !state.activeThreadId) return
+    if (!confirmPack || !state.activeThreadId || confirmPack.disabled || confirmPack.apply_blocked) return
     if (packNeedsTrustPhrase(confirmPack)) {
       if (trustPhrase.trim() !== SECURITY_ARM_CONFIRM_PHRASE) {
         flash(`Trust 写入巡航旗需输入「${SECURITY_ARM_CONFIRM_PHRASE}」（≠ 无人值守武装）`)
@@ -790,7 +846,7 @@ export function PacksPanel() {
       packName: confirmPack.name,
       threadId: state.activeThreadId,
     }
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.apply",
       pack_id: confirmPack.id,
       thread_id: state.activeThreadId,
@@ -805,7 +861,7 @@ export function PacksPanel() {
 
   /** After Trust conflict: release other holders' scenes and apply here. */
   const confirmTrustTakeover = () => {
-    if (!trustConflict) return
+    if (!trustConflict || trustConflict.threadId !== state.activeThreadId) return
     // Re-use apply confirm flow when phrase needed — force_takeover still requires phrase on server.
     const phrase =
       trustPhrase.trim() === SECURITY_ARM_CONFIRM_PHRASE
@@ -825,7 +881,7 @@ export function PacksPanel() {
       packName: trustConflict.packName,
       threadId: trustConflict.threadId,
     }
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.apply",
       pack_id: trustConflict.packId,
       thread_id: trustConflict.threadId,
@@ -843,7 +899,7 @@ export function PacksPanel() {
       return
     }
     setBusy("unapply")
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.unapply",
       thread_id: state.activeThreadId,
       user_gesture: true,
@@ -860,7 +916,7 @@ export function PacksPanel() {
       return
     }
     setBusy("ws-clear")
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "workspace.clear",
       thread_id: state.activeThreadId,
       user_gesture: true,
@@ -902,7 +958,7 @@ export function PacksPanel() {
     chrome.runtime.sendMessage({ type: "skill.list" })
     chrome.runtime.sendMessage({ type: "knowledge.list" })
     chrome.runtime.sendMessage({ type: "mcp.list" })
-    chrome.runtime.sendMessage({ type: "pack.get", pack_id: p.id })
+    sendAction({ type: "pack.get", pack_id: p.id })
   }
 
   const openCloneEditor = (p: PackListItem) => {
@@ -912,7 +968,7 @@ export function PacksPanel() {
     chrome.runtime.sendMessage({ type: "skill.list" })
     chrome.runtime.sendMessage({ type: "knowledge.list" })
     chrome.runtime.sendMessage({ type: "mcp.list" })
-    chrome.runtime.sendMessage({ type: "pack.get", pack_id: p.id })
+    sendAction({ type: "pack.get", pack_id: p.id })
   }
 
   /** #369: builtin/停用包 — 只读查看（明文 prompt 完整可见）。 */
@@ -920,7 +976,7 @@ export function PacksPanel() {
     packGetModeRef.current = "view"
     setBusy("view")
     setDistillMeta(null)
-    chrome.runtime.sendMessage({ type: "pack.get", pack_id: p.id })
+    sendAction({ type: "pack.get", pack_id: p.id })
   }
 
   /** #369: 停用/启用 — pack.get 原样回写并翻转 disabled（详见 toggle-disabled 分支）。 */
@@ -931,7 +987,7 @@ export function PacksPanel() {
     }
     packGetModeRef.current = "toggle-disabled"
     setBusy("toggle-disabled")
-    chrome.runtime.sendMessage({ type: "pack.get", pack_id: p.id })
+    sendAction({ type: "pack.get", pack_id: p.id })
   }
 
   const toggleSkill = (name: string) => {
@@ -989,7 +1045,7 @@ export function PacksPanel() {
     setSuggestNote(
       mode === "generate" ? "正在生成场景…" : mode === "optimize" ? "正在优化 prompt…" : "正在推荐…",
     )
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.suggest_config",
       user_gesture: true,
       mode,
@@ -1016,7 +1072,7 @@ export function PacksPanel() {
     }
     setBusy("distill")
     flash("正在归纳本对话…", 2500)
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.distill_expert",
       thread_id: tid,
       user_gesture: true,
@@ -1039,7 +1095,7 @@ export function PacksPanel() {
       return
     }
     setBusy("distill-arm")
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.distill_arm",
       thread_id: tid,
       user_gesture: true,
@@ -1049,7 +1105,7 @@ export function PacksPanel() {
   const disarmDistill = () => {
     if (!window.confirm("关闭空闲续跑队列？将清空待归纳指针（不影响已保存的专家）。")) return
     setBusy("distill-disarm")
-    chrome.runtime.sendMessage({ type: "pack.distill_disarm", user_gesture: true })
+    sendAction({ type: "pack.distill_disarm", user_gesture: true })
   }
 
   /** #370: 续跑 = 一次手点一条（无定时器/批量）。 */
@@ -1062,7 +1118,7 @@ export function PacksPanel() {
       return
     }
     setBusy("distill-drain")
-    chrome.runtime.sendMessage({ type: "pack.distill_drain", user_gesture: true })
+    sendAction({ type: "pack.distill_drain", user_gesture: true })
   }
 
   // --- #411: 全历史归纳（方案 A 两级聚类；一次性手点，无定时器） ---
@@ -1098,7 +1154,7 @@ export function PacksPanel() {
   const requestDistillAll = () => {
     if (busy) return
     setBusy("distill-all")
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.distill_all_scan",
       count_only: true,
       user_gesture: true,
@@ -1109,7 +1165,7 @@ export function PacksPanel() {
   const recountDistillAll = (since: string, keyword: string) => {
     setDistillAllConfirm((prev) => (prev ? { ...prev, since, keyword } : prev))
     setBusy("distill-all")
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.distill_all_scan",
       count_only: true,
       user_gesture: true,
@@ -1125,7 +1181,7 @@ export function PacksPanel() {
     setBusy("distill-all")
     setDistillAllProgress(null)
     flash("正在全历史归纳…（分批聚类 + 归并，可能需要一两分钟）", 4000)
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.distill_all_scan",
       user_gesture: true,
       exclude: distillAllExclude(c.since, c.keyword),
@@ -1292,7 +1348,6 @@ export function PacksPanel() {
     }
 
     setBusy(andApply ? "save-apply" : "save")
-    pendingApplyThreadRef.current = andApply ? state.activeThreadId || null : null
     if (andApply && state.activeThreadId) {
       pendingApplyRef.current = {
         packId: editor.id || "",
@@ -1302,7 +1357,7 @@ export function PacksPanel() {
     } else {
       pendingApplyRef.current = null
     }
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.save_user",
       user_gesture: true,
       id: editor.id || undefined,
@@ -1322,22 +1377,24 @@ export function PacksPanel() {
     setEditorTrustPhrase("")
   }
 
-  const deleteUserScene = (p: PackListItem) => {
+  const deleteUserPack = (p: PackListItem) => {
     if (!p.editable && p.origin !== "user") return
-    if (!window.confirm(`删除用户场景「${p.name}」？正在使用该场景的对话会退出场景。`)) return
+    if (!window.confirm(`删除${isExpertPack(p) ? "专家" : "场景"}「${p.name}」？所有正在使用它的对话都会退出此模板。`)) return
     setBusy("delete")
-    chrome.runtime.sendMessage({
+    sendAction({
       type: "pack.delete_user",
       pack_id: p.id,
       user_gesture: true,
     })
   }
 
-  const activePackId =
-    (state.threads || []).find((t: any) => t.id === state.activeThreadId)?.mission_pack_id || null
-  const activePack = packs.find((p) => p.id === activePackId) || null
-  // #369: 场景段只列 kind≠expert；专家段只列 kind=expert
-  const { scenes, experts } = segmentPacks(packs)
+  const segment = filter ?? (activePack && isExpertPack(activePack) ? "expert" : "scene")
+  const term = query.trim().toLocaleLowerCase()
+  const { scenes, experts } = segmentPacks(packs.filter(p =>
+    !term || [p.name, p.description, p.suitable_for, p.id].some(value => value?.toLocaleLowerCase().includes(term))))
+  const results = segment === "scene" ? scenes : experts
+  const currentName = activePack?.name || activePackId || "通用助手"
+  const noun = segment === "scene" ? "场景" : "专家"
 
   const moduleLabel: Record<string, string> = {
     appsec: "应用安全场景",
@@ -1349,282 +1406,127 @@ export function PacksPanel() {
   return (
     <div style={styles.wrap}>
       <div style={styles.header}>
-        <div>
-          <div style={styles.breadcrumb}>装配 › {PANEL_TITLE}</div>
-          <div style={styles.title}>{PANEL_TITLE}</div>
-          <div style={styles.subtitle}>场景为本对话选用模板；专家是可派出的角色（builtin 只读，可另存定制）</div>
-        </div>
-        <button type="button" style={styles.linkBtn} onClick={refresh}>
-          刷新
-        </button>
+        <span style={styles.current} data-testid="pack-current">
+          <span style={styles.meta}>{!state.activeThreadId ? "未选择对话" : activePack ? (isExpertPack(activePack) ? "当前专家" : "当前场景") : "当前对话"}</span>
+          {state.activeThreadId && <strong>{currentName}</strong>}
+        </span>
+        {activePackId && <button type="button" style={styles.linkBtn} onClick={unapply} disabled={!!busy}>
+          {busy === "unapply" ? "退出中…" : "退出模板"}
+        </button>}
+        <button type="button" style={styles.linkBtn} onClick={refresh}>刷新</button>
       </div>
-
-      {/* #369: 分段「场景 | 专家」（分段解决可发现性，不加第十面板） */}
-      <div style={styles.segmentBar} role="tablist" aria-label="场景与专家分段">
-        {(
-          [
-            ["scene", "场景"],
-            ["expert", "专家"],
-          ] as Array<[PackSegment, string]>
-        ).map(([seg, label]) => (
-          <button
-            key={seg}
-            type="button"
-            role="tab"
-            aria-selected={segment === seg}
-            style={{
-              ...styles.segmentBtn,
-              ...(segment === seg ? styles.segmentBtnActive : null),
-            }}
-            onClick={() => setSegment(seg)}
-          >
-            {label}
+      <details style={styles.directory}>
+        <summary style={styles.summary}>工作目录 · {workspaceRoot || "使用默认目录"}</summary>
+        <div style={styles.actions}>
+          <button type="button" style={styles.secondaryBtn} onClick={pickWorkspace} disabled={!!busy}>
+            {workspaceRoot ? "更换工作区" : "选择工作区"}
+          </button>
+          {workspaceRoot && <button type="button" style={styles.secondaryBtn} onClick={clearWorkspace}
+            disabled={!!busy} title="仅解除绑定，不删除磁盘文件">
+            {busy === "ws-clear" ? "清除中…" : "解除目录绑定"}
+          </button>}
+        </div>
+      </details>
+      {status && <div style={styles.status} role="status">{status}<ShellFailureNavigation text={status} /></div>}
+      <div className="cm-template-controls">
+      <div style={styles.segmentBar} role="group" aria-label="选择模板类型">
+        {(["scene", "expert"] as const).map(seg => (
+          <button key={seg} type="button" aria-pressed={segment === seg} className="cm-template-filter"
+            style={{ ...styles.segmentBtn, ...(segment === seg ? styles.segmentBtnActive : null) }}
+            onClick={() => setFilter(seg)}>
+            {seg === "scene" ? `场景 · ${scenes.length}` : `专家 · ${experts.length}`}
           </button>
         ))}
       </div>
-
-      <button type="button" style={styles.divert} onClick={openSkills}>
-        要安装技能？→ 打开 Skills 导入
-      </button>
-
-      {status && <div style={styles.status}>{status}<ShellFailureNavigation text={status} /></div>}
-
-      {segment === "scene" && (
-        <>
-      {/* Zone: 会议 — 装配 › 场景 › 会议（独立工作台，非仅 /meeting） */}
-      <section style={styles.zone} data-testid="scene-meeting-zone">
-        <div style={styles.zoneTitle}>会议</div>
-        <div
-          style={{
-            ...styles.meetingCard,
-            ...(activePackId === "meeting-minutes" ? styles.meetingCardActive : null),
-          }}
-        >
-          <div style={styles.meetingTitle}>会议记录工作台</div>
-          <div style={styles.desc}>
-            粘贴转写或本机录制 → 可编辑转写 → 结构化纪要（TL;DR / 决议 / 待办）。应用场景不会自动开麦。
-          </div>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
-            <button type="button" style={styles.primaryBtn} onClick={openMeetingWorkbench}>
-              打开会议工作台
-            </button>
-            {meetingPack && activePackId !== "meeting-minutes" ? (
-              <button
-                type="button"
-                style={styles.secondaryBtn}
-                disabled={!!busy || !!meetingPack.apply_blocked}
-                onClick={() => requestApply(meetingPack)}
-                title="写入会议纪要 system prompt 与技能；录音仍须在工作台手动开始"
-              >
-                {busy === "meeting-minutes" ? "应用中…" : "应用「会议记录」场景"}
-              </button>
-            ) : activePackId === "meeting-minutes" ? (
-              <span style={styles.modOn}>✓ 本对话已用会议场景</span>
-            ) : null}
-          </div>
-        </div>
-      </section>
-
-      {/* Zone: 本对话状态 */}
-      <section style={styles.zone}>
-        <div style={styles.zoneTitle}>本对话状态</div>
-        <div style={styles.stateCard}>
-          <div>
-            当前：
-            <strong>{activePack ? `场景 · ${activePack.name}` : "通用助手"}</strong>
-          </div>
-          <div style={styles.stateMeta}>
-            {workspaceRoot ? (
-              <>
-                工作区：<code style={{ fontSize: 10 }}>{workspaceRoot}</code>
-              </>
-            ) : (
-              "工作区：默认目录 ~/CMspark-project（可绑定真实项目）"
-            )}
-          </div>
-          <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
-            {activePackId ? (
-              <button type="button" style={styles.primaryBtn} onClick={unapply} disabled={!!busy}>
-                {busy === "unapply" ? "退出中…" : "退出场景，回到通用助手"}
-              </button>
-            ) : null}
-            <button type="button" style={styles.secondaryBtn} onClick={pickWorkspace} disabled={!!busy}>
-              {workspaceRoot ? "更换工作区" : "选择工作区"}
-            </button>
-            {/* Clear only when explicit workspace_root is bound — not for default sandbox */}
-            {workspaceRoot ? (
-              <button
-                type="button"
-                style={styles.secondaryBtn}
-                onClick={clearWorkspace}
-                disabled={!!busy}
-                title="仅解除绑定，不删除磁盘文件"
-              >
-                {busy === "ws-clear" ? "清除中…" : "清除工作区"}
-              </button>
-            ) : null}
-          </div>
-        </div>
-      </section>
-
-      {/* Zone: 场景模板 */}
-      <section style={styles.zone}>
-        <div style={{ ...styles.zoneTitle, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>开始一个场景</span>
-          <button type="button" style={styles.linkBtn} onClick={() => openCreateEditor("mission")} disabled={!!busy}>
-            + 新建场景
-          </button>
-        </div>
-        <div style={styles.hint}>
-          用户场景可配置 system prompt、技能、知识库与 MCP；应用后优先使用勾选项（不额外收窄工具）。
-        </div>
-        {scenes.length === 0 && <div style={styles.empty}>暂无已安装场景模板</div>}
+      <div style={styles.search}>
+        <input type="search" aria-label="搜索场景与专家" placeholder="搜索场景与专家" value={query}
+          onChange={e => setQuery(e.target.value)} style={{ ...styles.input, flex: 1, minWidth: 0 }} />
+        <button type="button" style={styles.linkBtn} onClick={() => openCreateEditor(segment === "scene" ? "mission" : "expert")} disabled={!!busy}>
+          + 新建{noun}
+        </button>
+      </div>
+      </div>
+      <div style={styles.hint}>
+        {segment === "scene" ? "按任务预设步骤和工具。每段对话只用一个场景或专家。" : EXPERT_SEGMENT_HINT}
+      </div>
+      <section aria-label={`${noun}列表`} data-testid={segment === "expert" ? "expert-zone" : "scene-zone"}>
+        {!loaded && <div role="status" style={styles.empty}>{state.connectionState === "connected" ? "正在读取模板…" : "连接本机服务后可查看模板。"}</div>}
+        {loaded && results.length === 0 && <div style={styles.empty} role="status">
+          {term ? <>没有匹配的{noun}。{(segment === "scene" ? experts : scenes).length > 0 &&
+            <button type="button" style={styles.linkBtn} onClick={() => setFilter(segment === "scene" ? "expert" : "scene")}>
+              查看匹配的{segment === "scene" ? "专家" : "场景"}
+            </button>}
+          </> : segment === "expert" ? <span data-testid="expert-empty">{EXPERT_EMPTY_COPY}</span> : "暂无场景，可以新建一个。"}
+        </div>}
         <ul style={styles.list}>
-          {scenes.map((p) => {
-            const blocked = p.apply_blocked
+          {results.map(p => {
             const isActive = activePackId === p.id
             const copy = sceneCopy(p)
-            const isUser = p.editable || p.origin === "user"
+            const user = isUserPack(p)
+            const expert = isExpertPack(p)
+            const actions = expert ? expertCardActions(p) : null
+            const info = expert && expertInfo[p.id]
+            const usageLine = info ? formatUsageLine(info.spawn_count, info.last_spawn_at) : null
+            const meeting = p.id === "meeting-minutes"
             return (
-              <li
-                key={p.id}
-                style={{
-                  ...styles.item,
-                  ...(isActive ? styles.itemActive : null),
-                }}
-              >
+              <li key={p.id} style={{
+                ...styles.item,
+                ...(meeting ? styles.meetingCard : null),
+                ...(isActive ? styles.itemActive : null),
+              }}>
                 <div style={styles.row}>
-                  <strong style={styles.name}>
-                    {p.name}
-                    {isUser ? " · 我的" : ""}
-                    {p.has_trust ? " · ⚠️ Trust" : ""}
-                    {isActive ? " · 本对话使用中" : ""}
-                  </strong>
-                  <span style={styles.meta}>
-                    {p.channel} · v{p.version}
-                  </span>
+                  <strong style={styles.name}>{p.name}</strong>
+                  <span style={styles.meta}>{user ? "我的" : p.origin === "installed" ? "已安装" : "内置"}{isActive && " · 使用中"}</span>
                 </div>
-                {p.description && <div style={styles.desc}>{p.description}</div>}
-                {p.has_trust ? (
-                  <div style={{ ...styles.toolsLine, color: tokens.warning }}>
-                    应用时将写入全局安全配置
-                    {p.trust_skip_l2 ? "（含跳过 L2 / 三旗巡航）" : ""}
-                    ；退出/切换/删除场景会尽量恢复
-                  </div>
-                ) : null}
-                {isUser && (p.skill_refs?.length || p.mcp_servers?.length) ? (
-                  <div style={styles.toolsLine}>
-                    技能 {p.skill_refs?.length || 0} · MCP {p.mcp_servers?.length || 0}
-                  </div>
-                ) : null}
-                {copy && (
-                  <div style={styles.copyBlock}>
-                    <div>
-                      <span style={styles.copyLabel}>适合</span> {copy.suitable}
-                    </div>
-                    <div>
-                      <span style={styles.copyLabelBad}>不适合</span> {copy.unsuitable}
-                    </div>
-                    <div style={styles.toolsLine}>将允许：{copy.tools}</div>
-                  </div>
-                )}
-                {blocked && <div style={styles.blocked}>{blocked}</div>}
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
-                  {isActive ? (
-                    <button type="button" style={styles.primaryBtn} onClick={unapply} disabled={!!busy}>
-                      退出场景
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      style={styles.primaryBtn}
-                      disabled={!!busy || !!blocked}
-                      title={
-                        isUser
-                          ? "应用用户场景：写入 system prompt，并优先使用勾选的技能与 MCP"
-                          : "与开启本机能力不同 — 专业场景可能限制本对话可用工具"
-                      }
-                      onClick={() => requestApply(p)}
-                    >
+                {(p.description || copy?.suitable) && <div style={styles.desc}>{p.description || copy?.suitable}</div>}
+                {meeting && <div style={styles.hint}>应用后打开会议工作台，录音需手动开始。</div>}
+                {packNeedsTrustPhrase(p) && <div style={styles.blocked}>
+                  将持久写入全局安全配置{p.trust_skip_l2 ? "（含跳过 L2 / 三旗巡航）" : ""}。退出、切换或删除模板时会尝试恢复。
+                </div>}
+                {p.disabled && <div style={styles.blocked}>已停用，无法应用或派出。</div>}
+                {p.apply_blocked && <div style={styles.blocked}>{p.apply_blocked}</div>}
+                <div style={styles.actions}>
+                  {isActive ? null
+                    : (!expert || actions?.includes("apply")) && <button type="button" style={styles.primaryBtn}
+                      disabled={!!busy || !!p.apply_blocked || !!p.disabled || !state.activeThreadId}
+                      onClick={() => requestApply(p)}>
                       {busy === p.id ? "应用中…" : "用于本对话"}
-                    </button>
-                  )}
-                  {p.id === "meeting-minutes" ? (
-                    <button
-                      type="button"
-                      style={styles.secondaryBtn}
-                      onClick={openMeetingWorkbench}
-                      title="装配 › 场景 › 会议工作台"
-                    >
-                      打开会议工作台
-                    </button>
-                  ) : null}
-                  {isUser ? (
-                    <>
-                      <button type="button" style={styles.secondaryBtn} onClick={() => openEditEditor(p)} disabled={!!busy}>
-                        编辑
-                      </button>
-                      <button type="button" style={styles.secondaryBtn} onClick={() => deleteUserScene(p)} disabled={!!busy}>
-                        删除
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      style={styles.secondaryBtn}
-                      onClick={() => openCloneEditor(p)}
-                      disabled={!!busy}
-                      title="复制为可编辑的用户场景（默认不收窄工具）"
-                    >
-                      另存为我的
-                    </button>
-                  )}
+                    </button>}
+                  {meeting && <button type="button" style={styles.secondaryBtn} onClick={openMeetingWorkbench}>打开会议工作台</button>}
+                  {actions?.includes("view") && <button type="button" style={styles.secondaryBtn} onClick={() => openViewEditor(p)} disabled={!!busy}>查看</button>}
+                  {(!expert ? user : actions?.includes("edit")) && <button type="button" style={styles.secondaryBtn} onClick={() => openEditEditor(p)} disabled={!!busy}>编辑</button>}
+                  {(!expert ? !user : actions?.includes("clone")) && <button type="button" style={styles.secondaryBtn} onClick={() => openCloneEditor(p)} disabled={!!busy}>另存为我的</button>}
+                  {actions?.includes("enable") && <button type="button" style={styles.primaryBtn} onClick={() => togglePackDisabled(p)} disabled={!!busy}>
+                    {busy === "toggle-disabled" ? "处理中…" : "启用"}
+                  </button>}
                 </div>
+                <details>
+                  <summary style={styles.summary}>{user ? "详情与管理" : "使用范围"}</summary>
+                  {copy?.suitable && <div style={styles.desc}>适合 · {copy.suitable}</div>}
+                  {copy?.unsuitable && <div style={styles.desc}>不适合 · {copy.unsuitable}</div>}
+                  {copy?.tools && <div style={styles.toolsLine}>模板工具 · {copy.tools}</div>}
+                  {!!(p.skill_refs?.length || p.mcp_servers?.length) &&
+                    <div style={styles.toolsLine}>技能 {p.skill_refs?.length || 0} · MCP {p.mcp_servers?.length || 0}</div>}
+                  {expert && <div style={styles.toolsLine} data-testid={`expert-effective-${p.id}`}>
+                    {info ? formatEffectiveToolsLine(info.effective_tools) : "子任务工具范围尚未确认"}
+                  </div>}
+                  {usageLine && <div style={styles.toolsLine} title="按子任务角色名称匹配，可能存在误差">{usageLine}</div>}
+                  <div style={styles.meta}>{p.channel} · v{p.version}</div>
+                  {user && <div style={styles.actions}>
+                    {actions?.includes("disable") && <button type="button" style={styles.secondaryBtn} onClick={() => togglePackDisabled(p)} disabled={!!busy}>
+                      {busy === "toggle-disabled" ? "处理中…" : "停用"}
+                    </button>}
+                    {(!expert || actions?.includes("delete")) && <button type="button" style={{ ...styles.secondaryBtn, color: tokens.danger }} onClick={() => deleteUserPack(p)} disabled={!!busy}>删除</button>}
+                  </div>}
+                </details>
               </li>
             )
           })}
         </ul>
       </section>
-
-      {/* Zone: 本机能力 modules */}
-      <section style={styles.zone}>
-        <div style={styles.zoneTitle}>本机能力</div>
-        <div style={styles.hint}>电源开关：允许本机使用某类能力，不等于「用于本对话」。</div>
-        <ShellProvisionRow view={shellProvision} onOpenProfile={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "integrations" })} />
-        {(["appsec", "devsec-workspace", "netsec"] as const).map((mod) =>
-          modules[mod] && modules[mod].enabled !== true ? (
-            <div key={mod} style={styles.banner}>
-              未开启：{moduleLabel[mod] || mod}
-              <button type="button" style={styles.primaryBtn} onClick={() => enableModule(mod)}>
-                开启
-              </button>
-            </div>
-          ) : modules[mod]?.enabled === true ? (
-            <div key={mod} style={styles.modOn}>
-              ✓ {moduleLabel[mod] || mod}
-            </div>
-          ) : null,
-        )}
-        <button type="button" style={{ ...styles.divert, marginTop: 8, marginBottom: 0 }} onClick={openSettings}>
-          网络扫描目标 / 本对话授权 → 设置
-        </button>
-      </section>
-        </>
-      )}
-
-      {/* #369 Zone: 专家 — kind=expert 的 pack；builtin 只读，用户专家 CRUD */}
       {segment === "expert" && (
-      <section style={styles.zone} data-testid="expert-zone">
-        <div style={{ ...styles.zoneTitle, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>专家（可派出的角色）</span>
-          <button type="button" style={styles.linkBtn} onClick={() => openCreateEditor("expert")} disabled={!!busy}>
-            + 新建专家
-          </button>
-        </div>
-        <div style={styles.hint}>{EXPERT_SEGMENT_HINT}</div>
-        {/* #370 I4: 从本对话归纳专家草稿 — 手点 user_gesture；草稿不自动保存 */}
-        <div style={styles.distillCard} data-testid="distill-card">
-          <div style={styles.distillTitle}>{DISTILL_ENTRY_LABEL}</div>
+        <details style={styles.distillCard} data-testid="distill-card">
+          <summary style={styles.summary}>从对话归纳专家{distillStatus?.armed ? " · 已开启队列" : ""}</summary>
           <div style={styles.hint}>
             从当前对话归纳一份专家草稿（名称 / 提示词 / 保守工具建议 / 对话证据）。
             正文先自动脱敏；{DISTILL_LLM_NOTICE}。草稿只在面板里等你看，不会自动保存。
@@ -1637,7 +1539,7 @@ export function PacksPanel() {
               disabled={!!busy}
               data-testid="distill-entry-btn"
             >
-              {busy === "distill" ? "归纳中…" : `✨ ${DISTILL_ENTRY_LABEL}`}
+              {busy === "distill" ? "归纳中…" : DISTILL_ENTRY_LABEL}
             </button>
             <button
               type="button"
@@ -1656,7 +1558,7 @@ export function PacksPanel() {
               title="扫描全部历史对话（一次性手点；浅层画像分批聚类，深读 ≤20 条）"
               data-testid="distill-all-entry-btn"
             >
-              {busy === "distill-all" ? "归纳中…" : `📚 ${DISTILL_ALL_ENTRY_LABEL}`}
+              {busy === "distill-all" ? "归纳中…" : DISTILL_ALL_ENTRY_LABEL}
             </button>
           </div>
           {/* #418: 扫描期 per-batch 进度 — 一行文字，回包/失败即清 */}
@@ -1729,138 +1631,32 @@ export function PacksPanel() {
             ) : null}
           </div>
           <div style={{ ...styles.hint, marginBottom: 0, marginTop: 4 }}>{distillRestartNote}</div>
-        </div>
-        {experts.length === 0 && (
-          <div style={styles.empty} data-testid="expert-empty">
-            {EXPERT_EMPTY_COPY}
-          </div>
-        )}
-        <ul style={styles.list}>
-          {experts.map((p) => {
-            const isActive = activePackId === p.id
-            const copy = sceneCopy(p)
-            const user = isUserPack(p)
-            const actions = expertCardActions(p)
-            const info = expertInfo[p.id]
-            const usageLine = info ? formatUsageLine(info.spawn_count, info.last_spawn_at) : null
-            return (
-              <li
-                key={p.id}
-                style={{
-                  ...styles.item,
-                  ...(isActive ? styles.itemActive : null),
-                  ...(p.disabled ? styles.itemDisabled : null),
-                }}
-              >
-                <div style={styles.row}>
-                  <strong style={styles.name}>
-                    {p.name}
-                    {user ? " · 我的" : ""}
-                    {!user ? " · 内置" : ""}
-                    {p.disabled ? " · 已停用" : ""}
-                    {isActive ? " · 本对话使用中" : ""}
-                  </strong>
-                  <span style={styles.meta}>
-                    {p.channel} · v{p.version}
-                  </span>
-                </div>
-                {p.description && <div style={styles.desc}>{p.description}</div>}
-                {copy && (
-                  <div style={styles.copyBlock}>
-                    <div>
-                      <span style={styles.copyLabel}>适合</span> {copy.suitable}
-                    </div>
-                    <div>
-                      <span style={styles.copyLabelBad}>不适合</span> {copy.unsuitable}
-                    </div>
-                  </div>
-                )}
-                <div style={styles.toolsLine} data-testid={`expert-effective-${p.id}`}>
-                  {info
-                    ? formatEffectiveToolsLine(info.effective_tools)
-                    : "有效工具面：计算中…"}
-                </div>
-                {usageLine ? (
-                  <div
-                    style={styles.toolsLine}
-                    title="按 spawn 的 role_label 与专家 id/name 匹配统计（启发式，非权威口径）"
-                  >
-                    {usageLine}
-                  </div>
-                ) : null}
-                {p.disabled ? (
-                  <div style={styles.blocked}>已停用：不可派出/套用；编辑器只读可打开，启用后恢复</div>
-                ) : null}
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
-                  {actions.includes("team") && (
-                    <button
-                      type="button"
-                      style={styles.primaryBtn}
-                      disabled
-                      title={EXPERT_PRIMARY_CTA_DISABLED_HINT}
-                    >
-                      {EXPERT_PRIMARY_CTA_LABEL}·即将推出
-                    </button>
-                  )}
-                  {actions.includes("apply") &&
-                    (isActive ? (
-                      <button type="button" style={styles.primaryBtn} onClick={unapply} disabled={!!busy}>
-                        退出场景
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        style={styles.secondaryBtn}
-                        disabled={!!busy || !!p.apply_blocked}
-                        title="将专家角色与工具面套用到当前对话（不是派出 worker）"
-                        onClick={() => requestApply(p)}
-                      >
-                        {busy === p.id ? "应用中…" : EXPERT_SECONDARY_CTA_LABEL}
-                      </button>
-                    ))}
-                  {actions.includes("view") && (
-                    <button type="button" style={styles.secondaryBtn} onClick={() => openViewEditor(p)} disabled={!!busy}>
-                      查看
-                    </button>
-                  )}
-                  {actions.includes("edit") && (
-                    <button type="button" style={styles.secondaryBtn} onClick={() => openEditEditor(p)} disabled={!!busy}>
-                      编辑
-                    </button>
-                  )}
-                  {actions.includes("clone") && (
-                    <button
-                      type="button"
-                      style={styles.secondaryBtn}
-                      onClick={() => openCloneEditor(p)}
-                      disabled={!!busy}
-                      title="复制为可编辑的我的专家（默认不收窄工具）"
-                    >
-                      另存为我的
-                    </button>
-                  )}
-                  {actions.includes("disable") && (
-                    <button type="button" style={styles.secondaryBtn} onClick={() => togglePackDisabled(p)} disabled={!!busy}>
-                      {busy === "toggle-disabled" ? "处理中…" : "停用"}
-                    </button>
-                  )}
-                  {actions.includes("enable") && (
-                    <button type="button" style={styles.primaryBtn} onClick={() => togglePackDisabled(p)} disabled={!!busy}>
-                      {busy === "toggle-disabled" ? "处理中…" : "启用"}
-                    </button>
-                  )}
-                  {actions.includes("delete") && (
-                    <button type="button" style={styles.secondaryBtn} onClick={() => deleteUserScene(p)} disabled={!!busy}>
-                      删除
-                    </button>
-                  )}
-                </div>
-              </li>
-            )
-          })}
-        </ul>
-      </section>
+        </details>
       )}
+      <div style={styles.actions}>
+        <button type="button" style={styles.linkBtn} onClick={openSkills}>管理技能</button>
+        {!meetingPack && <button type="button" style={styles.linkBtn} onClick={openMeetingWorkbench}>打开会议工作台</button>}
+        <button type="button" style={styles.linkBtn} onClick={openSettings}>网络扫描目标 / 本对话授权 → 设置</button>
+      </div>
+      <details style={styles.directory}>
+        <summary style={styles.summary}>本机能力 · 影响所有对话</summary>
+        <div style={styles.hint}>开启后仍需满足对话的工具限制与授权要求。</div>
+        <ShellProvisionRow view={shellProvision} onOpenProfile={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "integrations" })} />
+        {(["appsec", "devsec-workspace", "netsec"] as const).map((mod) =>
+          modules[mod] && modules[mod].enabled !== true ? (
+            <div key={mod} style={styles.banner}>
+              未开启：{moduleLabel[mod] || mod}
+              <button type="button" style={styles.primaryBtn} onClick={() => enableModule(mod)}>
+                开启
+              </button>
+            </div>
+          ) : modules[mod]?.enabled === true ? (
+            <div key={mod} style={styles.modOn}>
+              ✓ {moduleLabel[mod] || mod}
+            </div>
+          ) : null,
+        )}
+      </details>
 
       {/* #411: 全历史归纳一次性确认（N 条摘要发 LLM 必须写明 + 排除项） */}
       {distillAllConfirm && (
@@ -1983,6 +1779,9 @@ export function PacksPanel() {
         <div style={styles.modalOverlay} role="dialog" aria-modal="true" aria-label="确认用于本对话">
           <div style={styles.modal}>
             <div style={styles.modalTitle}>将「{confirmPack.name}」用于本对话？</div>
+            <p style={styles.modalP}>将{activePackId ? `替换「${currentName}」` : "切换通用助手的工作方式"}，可能改变本对话的提示词、技能、知识和可用工具。工作目录保持不变。</p>
+            {confirmPack.kind === "expert" && <p style={styles.modalP}>专家将在本对话中回答，不会派出子任务。</p>}
+            {confirmPack.id === "meeting-minutes" && <p style={styles.modalP}>随后打开会议工作台，录音需手动开始。</p>}
             {sceneCopy(confirmPack) ? (
               <>
                 <p style={styles.modalP}>
@@ -1995,15 +1794,15 @@ export function PacksPanel() {
                 </p>
                 <p style={styles.modalP}>
                   <strong>将会：</strong>
-                  切换助手角色；工具变为「{sceneCopy(confirmPack)!.tools}」。可随时退出场景。
+                  {sceneCopy(confirmPack)!.tools || "可随时退出模板。"}
                 </p>
               </>
             ) : (
               <p style={styles.modalP}>
-                {confirmPack.description || "将应用该场景模板到当前对话（可能限制可用工具）。"}
+                {confirmPack.description || "可随时退出模板。"}
               </p>
             )}
-            {confirmPack.has_trust ? (
+            {packNeedsTrustPhrase(confirmPack) ? (
               <p style={{ ...styles.modalP, color: tokens.warning, fontWeight: 600 }}>
                 ⚠️ Trust：此场景应用后会<strong>持久写入</strong>全局安全配置
                 {confirmPack.trust_skip_l2
@@ -2045,11 +1844,12 @@ export function PacksPanel() {
                 onClick={() => {
                   setConfirmPack(null)
                   setTrustPhrase("")
+                  setStatus("")
                 }}
               >
                 取消
               </button>
-              <button type="button" style={styles.primaryBtn} onClick={confirmApply} disabled={!!busy}>
+              <button type="button" style={styles.primaryBtn} onClick={confirmApply} disabled={!!busy || (packNeedsTrustPhrase(confirmPack) && trustPhrase.trim() !== SECURITY_ARM_CONFIRM_PHRASE)}>
                 用于本对话
               </button>
             </div>
@@ -2130,7 +1930,7 @@ export function PacksPanel() {
               </div>
             ) : null}
             <fieldset disabled={editor.readOnly} style={{ border: "none", margin: 0, padding: 0, minWidth: 0 }}>
-            <label style={styles.fieldLabel}>场景描述（可先写一句话，再 AI 生成）</label>
+            <label style={styles.fieldLabel}>{editor.kind === "expert" ? "专家" : "场景"}描述（可先写一句话，再 AI 生成）</label>
             <input
               style={styles.input}
               value={editor.description}
@@ -2145,7 +1945,7 @@ export function PacksPanel() {
                 disabled={!!busy}
                 title="根据描述生成 prompt 并推荐技能/MCP"
               >
-                {busy === "suggest" ? "生成中…" : "✨ AI 生成场景"}
+                {busy === "suggest" ? "生成中…" : "AI 生成模板"}
               </button>
               <button
                 type="button"
@@ -2177,7 +1977,7 @@ export function PacksPanel() {
               style={styles.textarea}
               value={editor.system_prompt_append}
               onChange={(e) => setEditor({ ...editor, system_prompt_append: e.target.value })}
-              placeholder="该场景下助手的角色与输出要求…"
+              placeholder="助手的角色与输出要求…"
               rows={5}
             />
             {!editor.id && cloneToolsRef.current?.mode === "allowlist" ? (
@@ -2434,9 +2234,11 @@ export function PacksPanel() {
               </div>
             )}
             <div style={{ ...styles.hint, marginTop: 8 }}>
-              AI 只预填，不会自动保存。勾选 Trust 巡航旗后「保存并用于本对话」会改全局安全配置并要求短语确认。
+              AI 只预填，不会自动保存。启用 Trust 后，保存并应用会改动全局安全配置，需要输入确认短语。
             </div>
             </fieldset>
+            {!editor.readOnly && activePackId && <p style={styles.modalP}>保存并应用将替换本对话中的「{currentName}」。</p>}
+            {status && <div role="status" style={styles.status}>{status}</div>}
             <div style={{ ...styles.modalActions, flexWrap: "wrap" }}>
               <button
                 type="button"
@@ -2446,7 +2248,6 @@ export function PacksPanel() {
                   setSuggestNote("")
                   setDistillMeta(null)
                   cloneToolsRef.current = null
-                  pendingApplyThreadRef.current = null
                 }}
                 disabled={busy === "save" || busy === "save-apply"}
               >
@@ -2471,97 +2272,20 @@ export function PacksPanel() {
 }
 
 const styles: Record<string, import("react").CSSProperties> = {
-  wrap: { padding: "8px 10px", fontSize: 12, color: tokens.text, position: "relative" },
-  header: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 8 },
-  breadcrumb: {
-    fontSize: 10,
-    color: tokens.textMuted,
-    letterSpacing: "0.02em",
-    marginBottom: 2,
-  },
-  title: { fontWeight: 600, fontSize: 15, letterSpacing: "-0.01em" },
-  subtitle: { fontSize: 10, color: tokens.textMuted, marginTop: 2, lineHeight: 1.35 },
-  meetingCard: {
-    border: `1px solid ${tokens.border}`,
-    borderRadius: tokens.radiusMd,
-    padding: 10,
-    background: tokens.bg,
-  },
-  meetingCardActive: {
-    background: tokens.accentSoft,
-  },
-  itemActive: {
-    background: tokens.accentSoft,
-    border: `1px solid ${tokens.borderStrong}`,
-  },
-  meetingTitle: { fontWeight: 650, fontSize: 12, marginBottom: 4 },
-  linkBtn: {
-    border: "none",
-    background: "transparent",
-    color: tokens.accent,
-    cursor: "pointer",
-    fontSize: 11,
-  },
-  divert: {
-    width: "100%",
-    textAlign: "left",
-    border: `1px solid ${tokens.border}`,
-    background: tokens.accentSoft,
-    color: tokens.accentText,
-    borderRadius: tokens.radiusMd,
-    padding: "6px 8px",
-    fontSize: 11,
-    fontWeight: 600,
-    cursor: "pointer",
-    marginBottom: 8,
-    fontFamily: tokens.font,
-  },
-  status: { fontSize: 11, color: tokens.accent, marginBottom: 6 },
-  segmentBar: {
-    display: "flex",
-    gap: 4,
-    marginBottom: 10,
-    border: `1px solid ${tokens.border}`,
-    borderRadius: tokens.radiusMd,
-    padding: 2,
-    background: tokens.bg,
-  },
-  segmentBtn: {
-    flex: 1,
-    fontSize: 11,
-    fontWeight: 600,
-    padding: "4px 0",
-    border: "none",
-    borderRadius: tokens.radiusSm,
-    background: "transparent",
-    color: tokens.textMuted,
-    cursor: "pointer",
-    fontFamily: tokens.font,
-  },
-  segmentBtnActive: {
-    background: tokens.bgActive,
-    color: tokens.accent,
-  },
-  itemDisabled: {
-    opacity: 0.72,
-  },
-  zone: { marginBottom: 12 },
-  zoneTitle: {
-    fontSize: 10,
-    fontWeight: 650,
-    color: tokens.textMuted,
-    letterSpacing: "0.04em",
-    textTransform: "uppercase",
-    marginBottom: 6,
-  },
-  stateCard: {
-    border: `1px solid ${tokens.border}`,
-    borderRadius: tokens.radiusMd,
-    padding: 8,
-    background: tokens.bg,
-    fontSize: 11,
-  },
-  stateMeta: { fontSize: 10, color: tokens.textMuted, marginTop: 4 },
+  wrap: { padding: "10px 14px 14px", fontSize: 13, fontFamily: tokens.font, color: tokens.text, lineHeight: 1.5, overflowWrap: "anywhere" },
+  header: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 },
+  current: { display: "flex", alignItems: "baseline", gap: 8, flex: "1 1 126px", minWidth: 0 },
+  directory: { marginBottom: 8 },
+  actions: { display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", marginBlock: 6 },
+  search: { display: "flex", minWidth: 0, gap: 10, alignItems: "center" },
+  summary: { cursor: "pointer", paddingBlock: 4, fontSize: 12, color: tokens.textSecondary },
+  meetingCard: { background: tokens.bg },
+  itemActive: { background: tokens.accentSoft, borderColor: tokens.accent },
+  linkBtn: { border: "none", background: "transparent", color: tokens.accentText, cursor: "pointer", fontFamily: tokens.font, fontSize: 12, padding: "5px 2px", fontWeight: 500 },
+  status: { fontSize: 12, color: tokens.accentText, marginBottom: 6 },
+  segmentBar: { display: "flex", gap: 3, borderRadius: 11, padding: 3, background: tokens.bgMuted },
+  segmentBtn: { flex: 1, fontSize: 13, fontWeight: 550, padding: "6px 0", border: "1px solid transparent", borderRadius: 9, background: "transparent", color: tokens.textSecondary, cursor: "pointer", fontFamily: tokens.font },
+  segmentBtnActive: { background: tokens.bgElevated, borderColor: tokens.border, boxShadow: tokens.shadowSm, color: tokens.accentText },
   banner: {
     display: "flex",
     justifyContent: "space-between",
@@ -2574,43 +2298,25 @@ const styles: Record<string, import("react").CSSProperties> = {
     fontSize: 11,
   },
   modOn: { fontSize: 11, color: tokens.textSecondary, marginBottom: 4 },
-  hint: { fontSize: 10, color: tokens.textMuted, marginBottom: 6, lineHeight: 1.35 },
-  empty: { color: tokens.textSecondary, fontSize: 11, padding: "4px 0" },
-  list: { listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: 8 },
-  item: {
-    border: `1px solid ${tokens.border}`,
-    borderRadius: 8,
-    padding: 8,
-    background: tokens.bgElevated,
-  },
-  row: { display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 4 },
-  name: { fontSize: 12 },
-  meta: { fontSize: 10, color: tokens.textMuted },
-  desc: { fontSize: 11, color: tokens.textSecondary, marginBottom: 6 },
-  copyBlock: { fontSize: 10, color: tokens.textSecondary, marginBottom: 6, lineHeight: 1.4 },
+  hint: { fontSize: 12, color: tokens.textSecondary, marginBottom: 6, lineHeight: 1.5 },
+  empty: { color: tokens.textSecondary, fontSize: 13, padding: "12px 0" },
+  list: { listStyle: "none", margin: "12px 0 0", padding: 0, display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(265px,100%),1fr))", gap: 10, alignItems: "start" },
+  item: { border: `1px solid ${tokens.border}`, borderRadius: 13, padding: "12px 13px 7px", background: tokens.bgElevated },
+  row: { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8, marginBottom: 4 },
+  name: { fontSize: 14, fontWeight: 600 },
+  meta: { fontSize: 12, color: tokens.textMuted, flexShrink: 0 },
+  desc: { fontSize: 13, color: tokens.textSecondary, marginBottom: 8 },
   copyLabel: { color: tokens.success, fontWeight: 700, marginRight: 4 },
-  copyLabelBad: { color: tokens.warning, fontWeight: 700, marginRight: 4 },
-  toolsLine: { marginTop: 4, color: tokens.textMuted },
-  blocked: { fontSize: 10, color: tokens.warning, marginBottom: 6 },
+  copyLabelBad: { color: tokens.warningText, fontWeight: 700, marginRight: 4 },
+  toolsLine: { marginBlock: 6, fontSize: 12, color: tokens.textSecondary },
+  blocked: { fontSize: 12, color: tokens.warningText, padding: 8, background: tokens.warningSoft, borderRadius: 8, marginBottom: 8 },
   primaryBtn: {
-    fontSize: 11,
-    padding: "4px 8px",
-    borderRadius: 6,
-    border: `1px solid ${tokens.borderStrong}`,
-    background: tokens.bgActive,
-    color: tokens.accent,
-    cursor: "pointer",
-    fontFamily: tokens.font,
+    fontSize: 12, fontWeight: 550, padding: "6px 10px", borderRadius: 9, border: "1px solid transparent",
+    background: tokens.actionPrimary, color: tokens.actionInk, cursor: "pointer", fontFamily: tokens.font,
   },
   secondaryBtn: {
-    fontSize: 11,
-    padding: "4px 8px",
-    borderRadius: 6,
-    border: `1px solid ${tokens.borderStrong}`,
-    background: tokens.bgElevated,
-    color: tokens.text,
-    cursor: "pointer",
-    fontFamily: tokens.font,
+    fontSize: 12, padding: "6px 10px", borderRadius: 9, border: `1px solid ${tokens.border}`,
+    background: tokens.bgElevated, color: tokens.text, cursor: "pointer", fontFamily: tokens.font,
   },
   modalOverlay: {
     position: "fixed",
@@ -2627,17 +2333,20 @@ const styles: Record<string, import("react").CSSProperties> = {
     borderRadius: tokens.radiusLg,
     boxShadow: tokens.shadowLg,
     padding: 14,
-    maxWidth: 320,
+    maxWidth: 390,
+    maxHeight: "90dvh",
+    boxSizing: "border-box",
+    overflowY: "auto",
     width: "100%",
     fontFamily: tokens.font,
   },
-  modalTitle: { fontWeight: 650, fontSize: 13, marginBottom: 8 },
-  modalP: { fontSize: 11, color: tokens.textSecondary, lineHeight: 1.45, margin: "0 0 8px" },
+  modalTitle: { fontWeight: 650, fontSize: 15, marginBottom: 8 },
+  modalP: { fontSize: 13, color: tokens.textSecondary, lineHeight: 1.45, margin: "0 0 8px" },
   modalActions: { display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 8 },
   fieldLabel: {
     display: "block",
-    fontSize: 10,
-    fontWeight: 650,
+    fontSize: 12,
+    fontWeight: 600,
     color: tokens.textMuted,
     margin: "8px 0 4px",
   },
@@ -2646,8 +2355,8 @@ const styles: Record<string, import("react").CSSProperties> = {
     boxSizing: "border-box",
     fontSize: 12,
     padding: "6px 8px",
-    borderRadius: 6,
-    border: `1px solid ${tokens.borderStrong}`,
+    borderRadius: 9,
+    border: `1px solid ${tokens.border}`,
     fontFamily: tokens.font,
     background: tokens.bg,
     color: tokens.text,
@@ -2657,8 +2366,8 @@ const styles: Record<string, import("react").CSSProperties> = {
     boxSizing: "border-box",
     fontSize: 12,
     padding: "6px 8px",
-    borderRadius: 6,
-    border: `1px solid ${tokens.borderStrong}`,
+    borderRadius: 9,
+    border: `1px solid ${tokens.border}`,
     fontFamily: tokens.font,
     background: tokens.bg,
     color: tokens.text,
@@ -2674,13 +2383,13 @@ const styles: Record<string, import("react").CSSProperties> = {
     background: tokens.bg,
   },
   distillCard: {
+    marginTop: 10,
     border: `1px solid ${tokens.border}`,
     borderRadius: tokens.radiusMd,
     padding: 8,
     background: tokens.bg,
     marginBottom: 8,
   },
-  distillTitle: { fontWeight: 650, fontSize: 12, marginBottom: 4 },
   distillBanner: {
     border: `1px solid ${tokens.accent}`,
     borderRadius: 6,

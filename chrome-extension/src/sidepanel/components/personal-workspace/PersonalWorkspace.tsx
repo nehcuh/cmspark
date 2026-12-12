@@ -1,4 +1,5 @@
-import { IconList, IconChat, IconRefresh } from '../../ui/icons'
+import { resourceDirectory } from '../../navigation/tool-groups'
+import { IconList, IconChat, IconRefresh, IconSearch, IconChevronRight } from '../../ui/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { CONTEXT_PANEL_TABS, type ContextPanelId } from '../ContextPanelHost'
 import { datetimeInput, taskDatePatch, dueToday, formatTaskTime, requestActivity, taskComplete, type ActivityApp, type ActivityConfig, type ActivityReply, type PersonalTodo, type TaskEvidence, type TodoCandidate } from './activity-request'
@@ -21,7 +22,7 @@ const appWindowLabels = { visible: '有可见窗口', minimized: '窗口已最�
 
 export type WorkspaceDestination = 'meeting' | 'recording' | 'translation' | 'transcribe' | 'today' | 'todos' | 'chat' | 'materials' | 'activity'
 export const WORKSPACE_DESTINATIONS: Array<{ id: Exclude<WorkspaceDestination, "recording" | "translation" | "transcribe">; label: string }> = [
-  { id: 'today', label: '今日' }, { id: 'todos', label: '待办' }, { id: 'chat', label: '对话' }, { id: 'meeting', label: '会议' }, { id: 'materials', label: '资料' }, { id: 'activity', label: '活动记录' },
+  { id: 'today', label: '今日' }, { id: 'todos', label: '待办' }, { id: 'chat', label: '对话' }, { id: 'meeting', label: '会议' }, { id: 'materials', label: '资料与工具' }, { id: 'activity', label: '活动记录' },
 ]
 const reminderLabels: Record<PersonalTodo['reminder']['status'], string> = { none: '未设置提醒', scheduled: '已排程', attempting: '正在提交系统通知', submitted: '已提交系统通知（不代表已读）', failed: '提醒提交失败', unknown: '提醒结果未知，请核实' }
 type EvidenceInput = TaskEvidence | null | undefined
@@ -48,17 +49,17 @@ export function PersonalWorkspace({ destination, controller, connected, active, 
   const descriptions = {
     today: new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date()),
     todos: '跟进已确认的事项，核对聊天中发现的待办。',
-    materials: '查找会议记录、知识与对话资料。',
+    materials: '按用途查找。打开工具后，再选择要使用的内容。',
     activity: '只采集你指定的前台应用可见内容。先核对范围，再明确开启。',
   }
   return <section className="cm-personal" data-destination={destination} aria-label={`${title}工作区`}>
     <header className="cm-personal-head"><div>{destination === 'today' ? <><p>{descriptions.today}</p><h1>今日工作台</h1></> : <><h1>{title}</h1><p>{descriptions[destination]}</p></>}</div>
       {actions}
-      <div className="cm-personal-actions cm-personal-sync"><span className="cm-personal-count cm-connection-label" data-connected={connected}>{connected ? '本机 Companion 已连接' : '本机服务未连接'}</span><button className="cm-p-button" type="button" disabled={!connected || loading || busy} onClick={() => void refresh()}>{destination === 'today' && <IconRefresh size={14} />}{loading ? '刷新中…' : '刷新'}</button></div>
+      {destination !== 'materials' && <div className="cm-personal-actions cm-personal-sync"><span className="cm-personal-count cm-connection-label" data-connected={connected}>{connected ? '本机 Companion 已连接' : '本机服务未连接'}</span><button className="cm-p-button" type="button" disabled={!connected || loading || busy} onClick={() => void refresh()}>{destination === 'today' && <IconRefresh size={14} />}{loading ? '刷新中…' : '刷新'}</button></div>}
     </header>
     {!connected && <div className="cm-personal-banner" role="alert">Companion 未连接。当前信息可能过期；连接恢复后才能保存或接收提醒。</div>}
-    {error && <div className="cm-personal-banner" role="alert">{error}</div>}
-    {notice && <div className="cm-personal-banner" role="status">{notice}</div>}
+    {destination !== 'materials' && error && <div className="cm-personal-banner" role="alert">{error}</div>}
+    {destination !== 'materials' && notice && <div className="cm-personal-banner" role="status">{notice}</div>}
     <div className="cm-personal-body">
       {destination === 'materials' ? <MaterialsPanel openResource={openResource} /> : !snapshot ? <div className="cm-personal-empty"><h2>{loading ? '正在读取本机记录' : '还没有读取到工作记录'}</h2><p>{connected ? '点击刷新获取本机 Companion 的待办与采集状态。读取失败不会生成示例事项。' : '请先连接本机 Companion；待办与来源由同一后台服务保管。'}</p></div> : destination === 'activity' ? <ActivityPanel controller={controller} connected={connected} /> : <TodoPanel today={destination === 'today'} controller={controller} connected={connected} active={active} navigationOwner={navigationOwner} navigate={navigate} />}
       {recent}
@@ -452,11 +453,34 @@ function ActivityConfigEditor({ config, revision, busy, onSave, platform = 'darw
 }
 
 function MaterialsPanel({ openResource }: { openResource: (panel: ContextPanelId) => void }) {
-  const groups: Array<{ title: string; description: string; ids: ContextPanelId[] }> = [
-    { title: '工作材料', description: '查找知识、会议记录和浏览器页面。已有导入、图谱和会议流程仍在原面板中。', ids: ['knowledge', 'meeting', 'tabs'] },
-    { title: '对话执行记录', description: '查看当前对话的历史与 Agent 任务板；这里的执行事实与个人待办分开保留。', ids: ['history', 'board'] },
-    { title: '技能与场景', description: '选择本次对话的能力，继续管理已安装的技能、场景与专家。', ids: ['skills', 'packs'] },
-    { title: '连接与应用', description: '打开现有 MCP 与应用管理，核对连接和授权；菜单整理不改变原有权限。', ids: ['mcp', 'apps'] },
-  ]
-  return <div className="cm-personal-materials">{groups.map(group => <section key={group.title} className="cm-personal-material"><h2>{group.title}</h2><p>{group.description}</p><div className="cm-personal-actions">{group.ids.map(id => { const tab = CONTEXT_PANEL_TABS.find(item => item.id === id)!; return <button type="button" className="cm-p-button" key={id} onClick={() => openResource(id)}><tab.Icon size={15} />{id === 'board' ? 'Agent 执行记录' : tab.label}</button> })}</div></section>)}</div>
+  const [query, setQuery] = useState('')
+  const groups = resourceDirectory(query)
+  return <>
+    <label className="cm-directory-search">
+      <IconSearch size={17} />
+      <input type="search" value={query} onChange={e => setQuery(e.target.value)}
+        aria-label="查找资料与工具" placeholder="查找工具，例如专家、纪要、日志…"
+        onKeyDown={e => {
+          if (e.nativeEvent.isComposing) return
+          if (e.key === 'Enter' && groups.length === 1 && groups[0].ids.length === 1) {
+            e.preventDefault()
+            openResource(groups[0].ids[0])
+          }
+        }} />
+    </label>
+    {groups.length === 0 && <p role="status">没有匹配的工具。<button type="button" className="cm-p-link" onClick={() => setQuery('')}>显示全部</button></p>}
+    <div className="cm-personal-materials">{groups.map(group =>
+      <section key={group.title} className="cm-personal-material" aria-label={group.title}>
+        <h2>{group.title}</h2>
+        {group.ids.map(id => {
+          const tab = CONTEXT_PANEL_TABS.find(item => item.id === id)!
+          return <button type="button" key={id} onClick={() => openResource(id)} aria-label={tab.label} aria-describedby={`tool-hint-${id}`}>
+            <span className="cm-directory-icon"><tab.Icon size={18} /></span>
+            <span><strong>{tab.label}</strong><small id={`tool-hint-${id}`}>{tab.hint}</small></span>
+            <IconChevronRight size={15} />
+          </button>
+        })}
+      </section>)}
+    </div>
+  </>
 }

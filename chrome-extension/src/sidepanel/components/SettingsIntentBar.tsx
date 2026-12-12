@@ -1,6 +1,6 @@
 /** AI semantic proposals; speech recognition only fills a draft. Writes require explicit review. */
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
-import { localSettingsIntent, parseSettingsIntent, REASONING_DISPLAY_NAMES, REASONING_DISPLAY_STORAGE_KEY, type ReasoningDisplay, type SettingsIntent } from "../utils/settings-intent"
+import { localSettingsIntent, parseSettingsIntent, searchSettings, REASONING_DISPLAY_NAMES, REASONING_DISPLAY_STORAGE_KEY, type ReasoningDisplay, type SettingsIntent } from "../utils/settings-intent"
 import { applyManualKnowledge, requestSemanticSettings, sameKnowledgeScope, semanticValue, type KnowledgeScopePreview, type SemanticProposal, type SemanticReceiptItem } from "../utils/semantic-settings"
 import { getSpeechRecognitionCtor, VOICE_DEFAULT_LANG } from "../voice/detect"
 import { tokens } from "../ui/tokens"
@@ -19,6 +19,7 @@ export type SettingsIntentBarProps = {
 }
 export function SettingsIntentBar({ onIntent, onOpenSection, onOpenDestination, disabled, active = true, connected = true, reasoningDisplay, onReasoningDisplay, knowledgeScope }: SettingsIntentBarProps) {
   const [text, setText] = useState("")
+  const [composing, setComposing] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
   const [busy, setBusy] = useState<"propose" | "apply" | "navigate" | null>(null)
@@ -51,20 +52,34 @@ export function SettingsIntentBar({ onIntent, onOpenSection, onOpenDestination, 
     }
     if (!active || disabled) {
       if (requestRef.current) setError(busy === "apply" ? "已离开保存操作，结果尚未确认。请在原设置核对，不会自动重试。" : "理解请求已取消，输入已保留。")
-      cancel(); setListening(false); setBusy(null); setStatus(previous => previous === "请描述希望改善的体验…" ? "语音输入已取消" : previous)
+      cancel(); setListening(false); setComposing(false); setBusy(null); setStatus(previous => previous === "请描述希望改善的体验…" ? "语音输入已取消" : previous)
     }
     return cancel
   }, [active, disabled])
 
-  const propose = useCallback(async () => {
-    if (!text.trim() || disabled || !active || busy) return
+  const matches = searchSettings(text)
+  const local = localSettingsIntent(text, matches)
+  const rule = parseSettingsIntent(text)
+  const isVoiceRule = rule.type === "set_dictation_mode" || rule.type === "set_hotkey_enabled" || rule.type === "set_asr_refiner" || rule.type === "set_stt_engine" || rule.type === "set_realtime_streaming" || rule.type === "enable_hotkey_default"
+  const canNavigateRule = !local && (rule.type === "open_meeting" || rule.type === "open_packs" || (isVoiceRule && !!onOpenSection))
+  const navigationLabel = rule.type === "open_meeting" ? "打开会议"
+    : rule.type !== "open_packs" ? "打开语音设置"
+    : rule.packSegment === "expert" ? "打开专家" : rule.packSegment === "scene" ? "打开场景" : "打开场景与专家"
+  const showMatches = !!onOpenSection && matches.length > 0 && !listening && !composing
+  const unavailable = !!disabled || !active || !!busy || listening || composing
+  const owner = navigationOwnerRef.current
+  const openMatch = (destination: string) => {
+    if (!unavailable && owner === navigationOwnerRef.current) onOpenSection?.(destination)
+  }
+  const propose = async () => {
+    if (!text.trim() || unavailable || owner !== navigationOwnerRef.current || canNavigateRule) return
     setError(""); setStatus(null); setProposal(null); setReceipt(null); setDisplayChange(null); setKnowledgeChange(null)
-    const local = localSettingsIntent(text)
-    if (local?.type === "search" && onOpenSection) {
-      onOpenSection(local.destination)
+    if (showMatches || local?.type === "search") {
+      if (showMatches) openMatch(matches[0].destination)
       return
     }
-    if (local?.type === "reasoning_display" && reasoningDisplay && onReasoningDisplay) {
+    if (local?.type === "reasoning_display") {
+      if (!reasoningDisplay || !onReasoningDisplay) { setError("请在「思考过程展示」核对显示方式。"); return }
       if (reasoningDisplay === local.mode) setStatus("思考过程已使用该显示方式。")
       else setDisplayChange({ before: reasoningDisplay, after: local.mode })
       return
@@ -89,7 +104,7 @@ export function SettingsIntentBar({ onIntent, onOpenSection, onOpenDestination, 
       setCandidateId(first?.id || ""); setSelected(first?.changes.map(change => change.id) || [])
     } catch (e) { if (!controller.signal.aborted) setError((e as Error).message) }
     finally { if (requestRef.current === controller) { requestRef.current = null; setBusy(null) } }
-  }, [text, disabled, active, busy, connected, onOpenSection, reasoningDisplay, onReasoningDisplay, knowledgeScope])
+  }
 
   const confirmDisplay = async () => {
     if (!displayChange || !onReasoningDisplay || !active || disabled || busy) return
@@ -167,13 +182,13 @@ export function SettingsIntentBar({ onIntent, onOpenSection, onOpenDestination, 
     r.onend = () => {
       if (generation !== generationRef.current) return
       setListening(false); recRef.current = null
-      setStatus("语音已填入草稿。请检查文字，再点「生成候选」。")
+      setStatus("语音已填入草稿。请先核对文字。")
     }
     recRef.current = r; setListening(true); setStatus("请描述希望改善的体验…")
     try { r.start() } catch { setListening(false); recRef.current = null; setStatus("无法启动麦克风") }
   }, [disabled, active, listening, busy])
   const navigateRule = async () => {
-    if (disabled || !active || busy || !navigationOwnerRef.current.active || navigationOwnerRef.current.disabled) return
+    if (unavailable || owner !== navigationOwnerRef.current) return
     const generation = ++generationRef.current
     const isCurrent = () => generation === generationRef.current
     setBusy("navigate"); setError(""); setStatus(null)
@@ -189,20 +204,37 @@ export function SettingsIntentBar({ onIntent, onOpenSection, onOpenDestination, 
     finally { if (isCurrent()) setBusy(null) }
   }
   const candidate = proposal?.candidates.find(item => item.id === candidateId)
-  const local = localSettingsIntent(text)
-  const rule = parseSettingsIntent(text)
-  const isVoiceRule = rule.type === "set_dictation_mode" || rule.type === "set_hotkey_enabled" || rule.type === "set_asr_refiner" || rule.type === "set_stt_engine" || rule.type === "set_realtime_streaming" || rule.type === "enable_hotkey_default"
-  const canNavigateRule = rule.type === "open_meeting" || rule.type === "open_packs" || (isVoiceRule && !!onOpenSection)
   return <div style={styles.wrap} data-testid="settings-intent-bar" aria-busy={!!busy}>
-    <div style={styles.title}>搜索设置或说出你想改什么</div>
-    <p style={styles.hint}>例如「会议纪要模型」或「把思考过程收起来」。复杂目标使用当前模型理解。请勿输入密钥。</p>
     <div style={styles.row}>
-      <input aria-label="描述设置目标" type="text" maxLength={2000} value={text} disabled={disabled || !!busy} placeholder="设置名或一句话" onChange={e => { setText(e.target.value); setDisplayChange(null); setKnowledgeChange(null); setProposal(null); setReceipt(null); setStatus(null); setError("") }} onKeyDown={e => { if (e.key === "Enter" && text.trim() && !listening) { e.preventDefault(); void propose() } }} style={styles.input} />
-      <button type="button" disabled={disabled || !!busy || listening || !text.trim()} style={styles.btn} onClick={() => void propose()}>{busy === "propose" ? "理解中…" : local?.type === "search" && onOpenSection ? "打开设置" : local ? "预览变更" : "生成候选"}</button>
+      <input aria-label="描述设置目标" type="text" maxLength={2000} value={text} disabled={disabled || !!busy} placeholder="搜索设置或描述目标"
+        onChange={e => { setText(e.target.value); setDisplayChange(null); setKnowledgeChange(null); setProposal(null); setReceipt(null); setStatus(null); setError("") }}
+        onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+        onKeyDownCapture={e => {
+          if (e.key === "Escape" && (composing || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)) e.stopPropagation()
+        }}
+        onKeyDown={e => {
+          if (unavailable || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229 || e.key !== "Enter" || !text.trim()) return
+          e.preventDefault()
+          // Enter only navigates or previews locally. Sending the draft requires the explicit action.
+          if (canNavigateRule) void navigateRule()
+          else if (local || showMatches) void propose()
+        }} style={styles.input} />
+      {canNavigateRule
+        ? <button type="button" data-settings-rule={rule.type} style={styles.btn} disabled={unavailable} onClick={() => void navigateRule()}>{navigationLabel}</button>
+        : <button type="button" disabled={unavailable || !text.trim()} style={styles.btn} onClick={() => void propose()}>{busy === "propose" ? "理解中…" : showMatches ? "打开设置" : local ? "预览变更" : "生成候选"}</button>}
       <button type="button" disabled={disabled || !!busy} style={{ ...styles.btn, ...(listening ? styles.btnLive : {}) }} onClick={() => listening ? stopVoice() : startVoice()} title="语音只填写描述，不自动修改设置">{listening ? "停止" : "语音"}</button>
     </div>
-    {local?.type === "search" && <p style={styles.hint}>找到 {local.label}</p>}
-    {!local && canNavigateRule && <button type="button" style={styles.btn} disabled={disabled || !!busy} onClick={() => void navigateRule()}>规则导航：{isVoiceRule ? "打开语音设置" : rule.type === "open_meeting" ? "打开会议" : "打开场景"}</button>}
+    <p style={styles.hint} role="status">{showMatches
+      ? "本地匹配 " + matches.length + " 项" + (canNavigateRule ? "，也可以直接打开下方设置。" : "，按回车打开第一项。")
+      : local || canNavigateRule ? "在本机处理，打开页面或预览不会修改设置。"
+      : "在本机查找。点「生成候选」才会将描述发给当前模型，请勿输入密钥。"}</p>
+    {showMatches && <div role="group" aria-label="匹配的设置" style={styles.matches}>
+      {matches.map(match => <button type="button" key={match.destination} data-settings-match={match.destination}
+        disabled={unavailable} style={styles.match} className="cm-settings-nav-row" onClick={() => openMatch(match.destination)}>
+        <strong>{match.title}</strong>
+        <span style={styles.category}>{match.category} <span aria-hidden="true">›</span></span>
+      </button>)}
+    </div>}
     {displayChange && <div style={styles.change}>
       <strong>思考过程显示</strong>
       <p style={styles.hint}>{REASONING_DISPLAY_NAMES[displayChange.before]} → {REASONING_DISPLAY_NAMES[displayChange.after]}。仅改变本浏览器的回复显示。</p>
@@ -240,12 +272,15 @@ export function SettingsIntentBar({ onIntent, onOpenSection, onOpenDestination, 
   </div>
 }
 const styles: Record<string, CSSProperties> = {
-  wrap: { marginBottom: 14, padding: 10, borderRadius: 8, border: `1px solid ${tokens.border}`, background: tokens.bgMuted },
-  title: { fontSize: 12, fontWeight: 600, color: tokens.text, marginBottom: 4, overflowWrap: "anywhere" },
-  hint: { fontSize: 11, color: tokens.textMuted, lineHeight: 1.5, margin: "5px 0", overflowWrap: "anywhere" },
+  wrap: { marginBottom: 16 },
+  title: { fontSize: 13, fontWeight: 600, color: tokens.text, marginBottom: 8, overflowWrap: "anywhere" },
+  hint: { fontSize: 12, color: tokens.textMuted, lineHeight: 1.5, margin: "6px 0", overflowWrap: "anywhere" },
+  matches: { display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%, 290px),1fr))", gap: 6, padding: 5, maxHeight: 240, overflowY: "auto" },
+  match: { border: 0, padding: "6px 12px" },
+  category: { fontSize: 11, color: tokens.textSecondary, flexShrink: 0 },
   row: { display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" },
-  input: { flex: "1 1 180px", minWidth: 0, fontSize: 12, padding: "6px 8px", borderRadius: 6, border: `1px solid ${tokens.borderStrong}`, background: tokens.bgElevated, color: tokens.text },
-  btn: { fontSize: 11, padding: "6px 8px", borderRadius: 6, border: `1px solid ${tokens.borderStrong}`, background: tokens.bgElevated, color: tokens.text, cursor: "pointer", whiteSpace: "normal" },
+  input: { flex: "1 1 148px", minWidth: 0, fontSize: 13, padding: "8px 11px", borderRadius: 8, border: `1px solid ${tokens.borderStrong}`, background: tokens.bgElevated, color: tokens.text },
+  btn: { fontSize: 12, padding: "7px 9px", borderRadius: 8, border: `1px solid ${tokens.border}`, background: tokens.bgMuted, color: tokens.text, cursor: "pointer", whiteSpace: "normal" },
   btnLive: { background: tokens.warningSoft, borderColor: tokens.warning },
   status: { marginTop: 6, fontSize: 11, color: tokens.accent, lineHeight: 1.5 },
   error: { marginTop: 6, fontSize: 11, color: tokens.danger, lineHeight: 1.5, overflowWrap: "anywhere" },

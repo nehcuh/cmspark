@@ -1255,6 +1255,15 @@ export function useWebSocket() {
           })
           break
 
+        case "pack.deleted_user":
+        case "pack.uninstalled":
+          if (Array.isArray(msg.restored_threads) && msg.restored_threads.length > 0) {
+            chrome.runtime.sendMessage({ type: "thread.list" })
+          }
+          break
+        case "pack.saved_user":
+          if (msg.applied && msg.thread?.id) dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
+          break
         case "pack.applied":
         case "pack.unapplied":
         case "workspace.clear_result":
@@ -1262,7 +1271,7 @@ export function useWebSocket() {
         case "workspace.pick_result":
           // Correlated hints may truthfully bind original A after a UI switch.
           // Update its record, but let the requesting panel own late/ABA feedback.
-          if (msg.type === "workspace.pick_result" && msg.request_id) {
+          if (msg.type === "workspace.pick_result" && (msg.request_id || (typeof msg.id === "string" && msg.id.startsWith("packs-picker:")))) {
             if (msg.thread?.id) dispatch({ type: "UPSERT_THREAD", thread: msg.thread })
             break
           }
