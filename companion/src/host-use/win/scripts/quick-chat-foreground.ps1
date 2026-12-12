@@ -68,11 +68,11 @@ public static class QuickChatForeground {
         stage = "identity";
         // Hold process handles during discovery and reject a PID reused before the helper started.
         if (tray.Handle == IntPtr.Zero || browser.Handle == IntPtr.Zero || tray.Id == browser.Id) return "process-handle";
-        // The browser's kernel creation time can land a few milliseconds after the wall clock of
-        // the spawn callback (observed on a hosted runner: creation 8 ms after the recorded
-        // spawn), so the cutoff allows one second. A genuinely reused identifier is still refused
-        // here, and the executable path plus the exact quick-chat window identity below remain
-        // the operative proof of which process owns the target window.
+        // The browser's kernel creation time can be later than the wall clock read in the
+        // spawn callback (observed on a hosted runner), so the cutoff allows one second.
+        // A genuinely reused identifier is still refused here, and the executable path plus
+        // the exact quick-chat window identity below remain the operative proof of which
+        // process owns the target window.
         var cutoff = DateTimeOffset.FromUnixTimeMilliseconds(spawnedAt + 1000).UtcDateTime;
         if (tray.StartTime.ToUniversalTime() >= cutoff || browser.StartTime.ToUniversalTime() >= cutoff) return "process-start";
         if (!String.Equals(browser.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) return "browser-executable";
