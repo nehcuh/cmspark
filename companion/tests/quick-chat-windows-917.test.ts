@@ -423,6 +423,8 @@ test('the staged foreground helper reports its first refusal or native send resu
     ['send-zero', 1, 'complete', 'send', 'send-zero', true, 1453, 1453],
     ['valid', 1, 'complete', 'send', 'send-nonzero', true, 1453, 1453],
     ['exact', 1, 'complete', 'send', 'send-nonzero', true, 11000, 11000],
+    ['fresh-spawn', 1, 'complete', 'send', 'send-nonzero', true, 1453, 1453],
+    ['reused-pid', 0, 'complete', 'identity', 'process-start', false, 1453, 1453],
     ['disabled', 1, 'missing', undefined, undefined, undefined, undefined, undefined],
     ['no-opt-in', 1, 'missing', undefined, undefined, undefined, undefined, undefined],
   ])
