@@ -618,7 +618,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const end = rows.find(row => row?.k === 'end')
     return {
       available: rows.length > 0, rows: rows.length, unparsable, ended: Boolean(end), kinds,
-      start: start ? { pidOffset: start.pidOffset, nameOffset: start.nameOffset, threadOffset: start.threadOffset, handles: start.handles, io: start.io, wsOffset: start.wsOffset, names: start.names, pdh: start.pdh, counters: start.counters, shape: start.shape, slots: Array.isArray(start.slots) ? start.slots.length : null, probe: start.probe } : null,
+      start: start ? { pidOffset: start.pidOffset, nameOffset: start.nameOffset, threadOffset: start.threadOffset, handles: start.handles, io: start.io, wsOffset: start.wsOffset, names: start.names, pdh: start.pdh, counters: start.counters, shape: start.shape, slots: Array.isArray(start.slots) ? start.slots.length : null, probe: start.probe, counterProbe: start.counterProbe } : null,
       errors: rows.filter(row => row?.k === 'error').slice(0, 5).map(row => ({ stage: row.stage, where: row.where, type: row.type, code: row.code, n: row.n, detail: typeof row.detail === 'string' ? row.detail.slice(0, 300) : undefined })),
     }
   }

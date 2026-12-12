@@ -26,24 +26,37 @@ $source = @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
 public static class QuickChat917DiskLoad {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct FindData {
+    public uint Attributes;
+    public uint CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+    public uint SizeHigh, SizeLow, Reserved0, Reserved1;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string Alternate;
+  }
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr FindFirstFileW(string name, out FindData data);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool FindNextFileW(IntPtr find, out FindData data);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern bool FindClose(IntPtr find);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr templateFile);
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool ReadFile(IntPtr file, IntPtr buffer, int length, out int read, IntPtr overlapped);
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr handle);
   [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr VirtualAlloc(IntPtr address, UIntPtr size, uint type, uint protect);
 
-  const int Block = 1 << 20, Alignment = 4096, Minimum = 16 << 20;
+  const int Block = 1 << 20, Alignment = 4096, Minimum = 16 << 20, Folder = 0x10, Link = 0x400;
   static readonly List<string> Files = new List<string>();
   static readonly List<long> Sizes = new List<long>();
   static readonly object _gate = new object();
-  static int _next, _done, _refused;
+  static int _next, _done, _refused, _directories;
   static long _bytes, _reads, _nanos, _slowest;
   static volatile bool _stop;
+  static readonly IntPtr None = new IntPtr(-1);
 
   static string Q(string value) {
     var b = new StringBuilder("\"");
@@ -53,29 +66,32 @@ public static class QuickChat917DiskLoad {
     }
     return b.Append("\"").ToString();
   }
-  // The directories are walked without following links, so that every file is read once and the
+  static string Iso() { return DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'"); }
+  // One pass over each directory gives its names and sizes, so that a cold machine is not asked
+  // for the attributes of every file. Links are not followed, so every file is read once and the
   // walk stays inside the given roots. The names never leave this process.
   static void Collect(string directory, string exclude, int depth) {
+    FindData data;
+    _directories++;
+    IntPtr find = FindFirstFileW(directory.TrimEnd('\\') + "\\*", out data);
+    if (find == None) return;
+    var deeper = new List<string>();
     try {
-      foreach (string file in Directory.GetFiles(directory)) {
-        try {
-          var info = new FileInfo(file);
-          if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length < Minimum) continue;
-          if (exclude.Length > 0 && file.StartsWith(exclude, StringComparison.OrdinalIgnoreCase)) continue;
-          lock (Files) { Files.Add(file); Sizes.Add(info.Length); }
-        } catch { }
+      for (;;) {
+        if ((data.Attributes & Link) != 0 || data.Name == "." || data.Name == "..") { }
+        else {
+          string child = directory.TrimEnd('\\') + "\\" + data.Name;
+          if ((data.Attributes & Folder) != 0) {
+            if (depth < 16 && (exclude.Length == 0 || !child.StartsWith(exclude, StringComparison.OrdinalIgnoreCase))) deeper.Add(child);
+          } else {
+            long size = ((long)data.SizeHigh << 32) | data.SizeLow;
+            if (size >= Minimum && (exclude.Length == 0 || !child.StartsWith(exclude, StringComparison.OrdinalIgnoreCase))) lock (Files) { Files.Add(child); Sizes.Add(size); }
+          }
+        }
+        if (!FindNextFileW(find, out data)) break;
       }
-    } catch { }
-    if (depth >= 16) return;
-    try {
-      foreach (string child in Directory.GetDirectories(directory)) {
-        try {
-          if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
-          if (exclude.Length > 0 && child.StartsWith(exclude, StringComparison.OrdinalIgnoreCase)) continue;
-          Collect(child, exclude, depth + 1);
-        } catch { }
-      }
-    } catch { }
+    } finally { FindClose(find); }
+    foreach (string child in deeper) Collect(child, exclude, depth + 1);
   }
   // One reader keeps one unbuffered read of a megabyte outstanding at a time.
   static void Reader() {
@@ -87,7 +103,7 @@ public static class QuickChat917DiskLoad {
       index %= Files.Count;
       // Generic read, all sharing, open existing, no buffering and a sequential scan hint.
       IntPtr file = CreateFileW(Files[index], 0x80000000u, 7u, IntPtr.Zero, 3u, 0x28000000u, IntPtr.Zero);
-      if (file == new IntPtr(-1)) { Interlocked.Increment(ref _refused); continue; }
+      if (file == None) { Interlocked.Increment(ref _refused); continue; }
       try {
         long left = Sizes[index] / Alignment * Alignment;
         while (left > 0 && !_stop) {
@@ -117,6 +133,7 @@ public static class QuickChat917DiskLoad {
       var watch = Stopwatch.StartNew();
       threads = Math.Max(1, Math.Min(16, threads));
       for (int i = 0; roots != null && i < roots.Length; i++) if (roots[i] != null && roots[i].Length > 0 && Directory.Exists(roots[i])) Collect(roots[i], exclude ?? "", 0);
+      long walkMs = watch.ElapsedMilliseconds;
       var order = new List<int>();
       long total = 0, largest = 0;
       for (int i = 0; i < Files.Count; i++) { order.Add(i); total += Sizes[i]; if (Sizes[i] > largest) largest = Sizes[i]; }
@@ -127,8 +144,8 @@ public static class QuickChat917DiskLoad {
       foreach (int i in order) { files.Add(Files[i]); sizes.Add(Sizes[i]); }
       Files.Clear(); Files.AddRange(files);
       Sizes.Clear(); Sizes.AddRange(sizes);
-      string started = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
-      output.WriteLine("{\"k\":\"start\",\"t\":0,\"at\":" + Q(started) + ",\"threads\":" + threads + ",\"files\":" + Files.Count + ",\"bytes\":" + total + ",\"largest\":" + largest + ",\"roots\":" + (roots == null ? 0 : roots.Length) + "}");
+      output.WriteLine("{\"k\":\"start\",\"t\":0,\"at\":" + Q(Iso()) + ",\"threads\":" + threads + ",\"files\":" + Files.Count + ",\"bytes\":" + total + ",\"largest\":" + largest
+        + ",\"directories\":" + _directories + ",\"walkMs\":" + walkMs + ",\"roots\":" + (roots == null ? 0 : roots.Length) + "}");
       output.Flush();
       if (Files.Count == 0) return "no-readable-file";
       for (int i = 0; i < threads; i++) {
@@ -138,7 +155,7 @@ public static class QuickChat917DiskLoad {
         reader.Start();
       }
       if (readyFile != null && readyFile.Length > 0) File.WriteAllText(readyFile, "ready");
-      long next = 1000, seenBytes = 0, seenReads = 0, seenNanos = 0, seenDone = 0, seenRefused = 0;
+      long next = 1000, seenBytes = 0, seenReads = 0, seenNanos = 0;
       int index = 0;
       for (;;) {
         long now = watch.ElapsedMilliseconds;
@@ -148,19 +165,19 @@ public static class QuickChat917DiskLoad {
         int done, refused;
         lock (_gate) { bytes = _bytes; reads = _reads; nanos = _nanos; slowest = _slowest; done = _done; refused = _refused; }
         double seconds = (now - (next - 1000)) / 1000.0;
-        output.WriteLine("{\"k\":\"load\",\"i\":" + index++ + ",\"t\":" + now + ",\"at\":" + Q(DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'"))
-          + ",\"mb\":" + ((bytes - seenBytes) / 1048576.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
-          + ",\"mbps\":" + ((bytes - seenBytes) / 1048576.0 / seconds).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)
+        output.WriteLine("{\"k\":\"load\",\"i\":" + index++ + ",\"t\":" + now + ",\"at\":" + Q(Iso())
+          + ",\"mb\":" + ((bytes - seenBytes) / 1048576.0).ToString("0.###", CultureInfo.InvariantCulture)
+          + ",\"mbps\":" + ((bytes - seenBytes) / 1048576.0 / seconds).ToString("0.#", CultureInfo.InvariantCulture)
           + ",\"reads\":" + (reads - seenReads)
-          + ",\"ms\":" + (reads > seenReads ? ((nanos - seenNanos) / 10000.0 / (reads - seenReads)).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "null")
+          + ",\"ms\":" + (reads > seenReads ? ((nanos - seenNanos) / 10000.0 / (reads - seenReads)).ToString("0.#", CultureInfo.InvariantCulture) : "null")
           + ",\"slow\":" + slowest + ",\"files\":" + done + ",\"refused\":" + refused + "}");
         output.Flush();
-        seenBytes = bytes; seenReads = reads; seenNanos = nanos; seenDone = done; seenRefused = refused;
+        seenBytes = bytes; seenReads = reads; seenNanos = nanos;
         next += 1000;
       }
       _stop = true;
       Thread.Sleep(150);
-      output.WriteLine("{\"k\":\"end\",\"t\":" + watch.ElapsedMilliseconds + ",\"at\":" + Q(DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")) + "}");
+      output.WriteLine("{\"k\":\"end\",\"t\":" + watch.ElapsedMilliseconds + ",\"at\":" + Q(Iso()) + "}");
       output.Flush();
       return null;
     } catch (Exception ex) {
@@ -187,12 +204,7 @@ $roots = @(
   $(if ($env:SystemDrive) { Join-Path $env:SystemDrive 'hostedtoolcache\windows' }),
   $env:ProgramFiles,
   ${env:ProgramFiles(x86)},
-  $env:ProgramData,
-  $(if ($env:SystemRoot) { Join-Path $env:SystemRoot 'Microsoft.NET' }),
-  $(if ($env:SystemRoot) { Join-Path $env:SystemRoot 'assembly' }),
-  $(if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32' }),
-  $(if ($env:SystemRoot) { Join-Path $env:SystemRoot 'SystemApps' }),
-  $(if ($env:SystemRoot) { Join-Path $env:SystemRoot 'WinSxS' })
+  $env:ProgramData
 ) | Where-Object { $_ }
 try {
   $failure = [QuickChat917DiskLoad]::Run($OutputFile, $StopFile, $ReadyFile, [string[]]$roots, $ExcludeDirectory, $Threads, $MaxMs)

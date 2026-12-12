@@ -239,28 +239,35 @@ public static class QuickChat917Pulse {
     }
     return entries > 1 && matched == entries - 1 ? 1 : 2;
   }
-  // Working set, page faults and I/O counters form one block: page faults, the working set under
-  // its peak, four quota values, page file use under its peak, private pages and six I/O counts, in
-  // that order. Its position is accepted where every entry holds each value below its peak and
-  // non-negative I/O counts, and at least half of the entries a working set.
-  static bool CountersAt(byte[] b, int used, int ws) {
+  // Page faults, the working set under its peak, four quota values, page file use under its
+  // peak, private pages and six I/O counts form one block behind the address-space sizes. Its
+  // position is accepted where every entry holds its sizes in order (peak virtual, virtual, peak
+  // working set, working set), its page file use under its peak and non-negative quota and I/O
+  // values, and at least half of the entries a working set. A quota limit of zero means no limit,
+  // so usage above it is no contradiction. `record` keeps the first failed condition of one
+  // position, so that an unseen release can be read offline.
+  static string _counterProbe = "";
+  static bool CountersAt(byte[] b, int used, int ws, bool record) {
     int off = 0, entries = 0, live = 0;
+    string verdict = "";
     for (;;) {
       int next = (int)I32(b, off);
       if (I64(b, off + _pidOffset) != 0) {
-        long peak = I64(b, off + ws - 8), set = I64(b, off + ws);
-        if (set < 0 || set > peak || peak > (1L << 40) || I32(b, off + ws - 16) > 0x7fffffffu) return false;
-        if (I64(b, off + ws + 8) < I64(b, off + ws + 16) || I64(b, off + ws + 16) < 0) return false;
-        if (I64(b, off + ws + 24) < I64(b, off + ws + 32) || I64(b, off + ws + 32) < 0) return false;
-        if (I64(b, off + ws + 40) < I64(b, off + ws + 48) || I64(b, off + ws + 48) < 0) return false;
-        for (int k = 56; k <= 104; k += 8) if (I64(b, off + ws + k) < 0) return false;
+        long peakVirtual = I64(b, off + ws - 32), virtualSize = I64(b, off + ws - 24), peak = I64(b, off + ws - 8), set = I64(b, off + ws);
+        long file = I64(b, off + ws + 40), filePeak = I64(b, off + ws + 48);
+        if (peakVirtual < virtualSize || virtualSize < peak) verdict = "sizes e" + entries;
+        else if (set < 0 || set > peak || peak > (1L << 40) || I32(b, off + ws - 16) > 0x7fffffffu) verdict = "set e" + entries;
+        else if (file < 0 || file > filePeak) verdict = "page-file e" + entries;
+        else for (int k = 8; k <= 104; k += 8) if (I64(b, off + ws + k) < 0) { verdict = "negative +" + k + " e" + entries; break; }
+        if (verdict.Length > 0) { if (record) _counterProbe = verdict; return false; }
         if (set >= 65536) live++;
         entries++;
       }
       if (next == 0) break;
       off += next;
     }
-    return entries > 0 && live * 2 >= entries;
+    if (entries == 0 || live * 2 < entries) { if (record) _counterProbe = "live " + live + " of " + entries; return false; }
+    return true;
   }
   // Magnitude class of every 8-byte slot of the leading entries, for a release whose layout is not
   // the classic one, so that the layout can be read offline. No value leaves the machine.
@@ -335,12 +342,22 @@ public static class QuickChat917Pulse {
     _handles = HandleState(b, used);
     int found = 0;
     for (int ws = _nameOffset + 40; ws <= _threadOffset - 104; ws += 8) {
-      if (!CountersAt(b, used, ws)) continue;
+      if (!CountersAt(b, used, ws, false)) continue;
       found++;
       _wsOffset = ws;
     }
     _io = found == 1 ? 1 : 0;
-    if (_io != 1) _wsOffset = 0;
+    _counterProbe = "";
+    // Why the block was not located: how many positions passed, and when none did, the first
+    // condition that failed at the classic position.
+    if (_io != 1) {
+      _wsOffset = 0;
+      _counterProbe = found == 0 ? "none" : "many " + found;
+      if (found == 0) {
+        CountersAt(b, used, _nameOffset + 88, true);
+        _counterProbe = "none " + _counterProbe;
+      }
+    }
     if (_threadOffset != _nameOffset + 200 || _io != 1 || _wsOffset != _nameOffset + 88) _slots = Slots(b, used, (_threadOffset - _nameOffset + 48) / 8);
   }
   static string OpenCounters() {
@@ -756,7 +773,7 @@ public static class QuickChat917Pulse {
       for (int i = 0; i < _counter.Length; i++) if (_counter[i] == IntPtr.Zero) failed.Add(i.ToString(CultureInfo.InvariantCulture));
       Emit("{\"k\":\"start\",\"t\":" + started + ",\"at\":" + Iso(startedUtc) + ",\"interval\":" + intervalMs + ",\"fine\":" + fineMs + ",\"ring\":" + ringMs
         + ",\"cpu\":" + Environment.ProcessorCount + ",\"pidOffset\":" + _pidOffset + ",\"nameOffset\":" + _nameOffset + ",\"threadOffset\":" + _threadOffset + ",\"stride\":" + _stride
-        + ",\"handles\":" + _handles + ",\"io\":" + _io + ",\"names\":" + _names + ",\"wsOffset\":" + _wsOffset + ",\"counters\":[" + string.Join(",", failed.ToArray()) + "],\"pdh\":" + (counters == null ? "null" : Q(counters)) + ",\"shape\":[" + _shape + "],\"slots\":" + _slots + ",\"probe\":" + Q(_probe) + "}");
+        + ",\"handles\":" + _handles + ",\"io\":" + _io + ",\"names\":" + _names + ",\"wsOffset\":" + _wsOffset + ",\"counters\":[" + string.Join(",", failed.ToArray()) + "],\"pdh\":" + (counters == null ? "null" : Q(counters)) + ",\"shape\":[" + _shape + "],\"slots\":" + _slots + ",\"probe\":" + Q(_probe) + ",\"counterProbe\":" + Q(_counterProbe) + "}");
       lock (_gate) { _out.Flush(); }
       if (readyFile != null && readyFile.Length > 0) File.WriteAllText(readyFile, "ready");
       Thread modules = new Thread(ModuleLoop);
