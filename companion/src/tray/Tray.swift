@@ -1026,6 +1026,12 @@ enum MenuTag: Int {
 // Menu construction
 // ---------------------------------------------------------------------------
 
+#if CMSPARK_RUST_DESKTOP
+let desktopWorkbenchName = "原生工作台"
+#else
+let desktopWorkbenchName = "只读工作台"
+#endif
+
 func buildMenu(target: AnyObject?, action: Selector?) -> NSMenu {
   let menu = NSMenu()
   let running = currentStatus == .running
@@ -1035,7 +1041,7 @@ func buildMenu(target: AnyObject?, action: Selector?) -> NSMenu {
   summonerItem.tag = MenuTag.summoner.rawValue
   menu.addItem(summonerItem)
 
-  let desktopItem = NSMenuItem(title: "只读工作台…", action: action, keyEquivalent: "")
+  let desktopItem = NSMenuItem(title: "\(desktopWorkbenchName)…", action: action, keyEquivalent: "")
   desktopItem.target = target
   desktopItem.tag = MenuTag.desktop.rawValue
   menu.addItem(desktopItem)

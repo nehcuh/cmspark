@@ -13,6 +13,11 @@ const generated = path.join(dest, "generated")
 const target=process.argv.find(v=>v.startsWith("--target="))?.slice(9)
 const actual=`${process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : process.platform}-${process.arch}`
 if(target && target!==actual)throw new Error("DESKTOP_NATIVE_CROSS_BUILD_UNSUPPORTED")
+const rustDesktop = process.argv.includes("--rust-desktop")
+if (rustDesktop && process.platform !== "darwin") throw new Error("DESKTOP_RUST_MACOS_ONLY")
+if (rustDesktop && process.argv.includes("--test-fixtures")) {
+  throw new Error("DESKTOP_RUST_FIXTURES_UNSUPPORTED: --rust-desktop and --test-fixtures are incompatible")
+}
 function directory(dir) {
   try { fs.mkdirSync(dir, { recursive: true }) } catch (error) { if (error.code !== "EEXIST") throw error }
   const stat=fs.lstatSync(dir);if(!stat.isDirectory()||stat.isSymbolicLink())throw new Error("DESKTOP_BUILD_REDIRECT")
@@ -42,9 +47,23 @@ if(process.platform === "win32") {
 } else {
 replacement(path.join(dest,"desktop-launcher.node"));replacement(path.join(dest,"cmspark-desktop"))
 run("/usr/bin/clang", ["-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-undefined", "dynamic_lookup", "-I", headers, path.join(root, "src/desktop/native/launcher.c"), "-o", path.join(dest, "desktop-launcher.node")])
-// Swift top-level executable statements require the main.swift filename for a multi-file build.
-const main=path.join(generated,"main.swift");replacement(main);fs.copyFileSync(path.join(root,"src/desktop/native/DesktopHost.swift"),main)
-run("/usr/bin/swiftc", ["-O", main, path.join(generated,"DesktopCapabilities.swift"), "-framework", "AppKit", "-framework", "WebKit", "-framework", "CryptoKit", "-o", path.join(dest,"cmspark-desktop")])
+if (rustDesktop) {
+  const crate = path.resolve(root, "../rust/desktop")
+  const targetDir = path.join(crate, "target")
+  const release = path.join(targetDir, "release")
+  directory(targetDir)
+  directory(release)
+  run("cargo", ["build", "--release", "--locked", "--bin", "cmspark-native",
+    "--manifest-path", path.join(crate, "Cargo.toml"), "--target-dir", targetDir])
+  const binary = path.join(release, "cmspark-native")
+  if (!fs.lstatSync(binary).isFile()) throw new Error("DESKTOP_BUILD_REDIRECT")
+  // Cargo can hard-link the build output into deps. Sign only a private copy.
+  fs.copyFileSync(binary, path.join(dest, "cmspark-desktop"), fs.constants.COPYFILE_EXCL)
+} else {
+  // Swift top-level executable statements require the main.swift filename for a multi-file build.
+  const main=path.join(generated,"main.swift");replacement(main);fs.copyFileSync(path.join(root,"src/desktop/native/DesktopHost.swift"),main)
+  run("/usr/bin/swiftc", ["-O", main, path.join(generated,"DesktopCapabilities.swift"), "-framework", "AppKit", "-framework", "WebKit", "-framework", "CryptoKit", "-o", path.join(dest,"cmspark-desktop")])
+}
 // Sign the final native bytes before the daemon embeds their expected hashes.
 run("/usr/bin/codesign", ["--force", "--sign", "-", path.join(dest,"desktop-launcher.node")])
 run("/usr/bin/codesign", ["--force", "--sign", "-", path.join(dest,"cmspark-desktop")])
