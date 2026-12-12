@@ -62,6 +62,12 @@ PR735 的真实 hosted Linux 场景已完成正常 daemon 重启、既有页面�
 
 Xvfb 显示号就绪由供应正证与历史业务共享同一个消费者：保留最多 8 字节、1–5 位十进制数字加 LF 的帧与原 5 秒就绪期限；帧前的 fd3 EOF/关闭/错误、子进程错误/真实关闭立即拒绝。`exit` 可能先于末尾管道数据，故不据此丢弃尚在传输的帧；但帧就绪后仍须核原子进程存活，才可启动 Chrome。帧后的正常 fd3 EOF 不使仍存活的显示服务器失败。原 120 秒、浏览器启动参数、完整历史断言及 owned close/EOF 清理不变。
 
+### #1085 托管验收间歇失败的有限脱敏观测
+
+`accept-github-comparison-hosted.mjs` 回执新增三个有限字段，均在 `github-comparison-hosted-harness.test.mjs` 点名：`xvfbReadyMs`（spawn 到显示号帧的毫秒，0–10000，成功与失败都记录）、`xvfbWait`（仅就绪被拒时：`procState`、CPU tick、线程数、子进程数与其状态、wchan 类别、描述符计数与已等待毫秒，全部为固定枚举或饱和整数，不含 pid、原始 wchan、路径或管道正文）、`xvfbLate`（就绪被拒后一次 1500ms 有界排空后的显示状态与毫秒，只用于区分「帧迟到」与「永不产帧」，不改变原 5 秒就绪期限与拒绝结论）。测试名：`actual Xvfb PENDING timeout projects owned proc wait facts before cleanup without PIDs or raw wchan`、`actual Xvfb terminal states still drain once and keep the refusal as the final display fact`、`owned Xvfb proc reader handles comm spaces/parens, missing proc, and never leaks child identifiers`、`xvfbWait receipt projection is closed, bounded and getter-safe`、`xvfb timing and late-drain projections are closed, bounded and never pass through raw runtime keys`。
+
+`accept-acp-history-hosted-732.mjs` 仅在 RECONNECT 被拒时附加 `reconnect`：子阶段（SECRET/SPAWN/HEALTH/AUTH_CALL/AUTH_WAIT/DONE）、daemon 退出码与信号类别、固定 stderr 标记类别与饱和字节数、认证终态与有限 close 码；由 `reconnectProjection` 封闭投影，回执上限由 1024 字节提到 1536 字节（最宽 RECONNECT 回执实测 1019 字节）。测试名：`reconnect receipt projection is closed, bounded and getter-safe within the 1536-byte receipt`、`actual RECONNECT second records secret, health and auth substeps while preserving original refusal`、`actual RECONNECT start classifies only fixed daemon stderr markers and caps retained byte count`、`actual main finally snapshots RECONNECT failure before cleanup signals can rewrite daemon exit`。原就绪期限、断言与通过谓词一律不变。
+
 历史供应有限回执增加 `display`：固定 `state`、饱和到 9 的字节计数、EOF/close 布尔、有限退出码与信号类别，均在清理前快照；不输出管道、stderr、错误正文或路径，当时不参与原通过谓词。当前单业务候选的 schema2 将真实精确版本、清理前 READY／存活快照及两个 supplier 子进程的 close／双 EOF／无错误事实共同作为成功条件；缺失或未知仍拒绝，零子进程不得成为 allClosed 正证。`PENDING` 只表示未观察到帧或已知终态，不证明具体底层原因。run `39800748286` 的旧 `XVFB/childCount:1/cleanup:true` 缺少这些观察，实际物理原因仍为 UNKNOWN；不能把源码生命周期反例当作该次 runner 的实测根因。
 
 `accept-acp-history-hosted-732.mjs` 仅在 Node22、Linux x64、GitHub-hosted Ubuntu22 的正常 build artifact 身份核对后运行：一次官方 CFT155.0.8059.84 固定包供应 → 唯一真实业务浏览器上的端口及精确 `Browser.getVersion` 核对 → 原完整原生 SidePanel／正常 daemon 重启／历史／reload 业务。独立 supplier 浏览器启动不再是生产入口，不把旧 utility 的受控正例或失败正证记作当前业务成功。包199014491字节与309成员的 SHA256、CRC、布局、普通文件身份及只读模式全部固定；无系统安装、外部解包工具、缓存、重定向、重试或任意 executable override。

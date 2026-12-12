@@ -43,7 +43,7 @@ export function businessSupplierProjection(value){
   const passed=versionObserved&&validDisplay&&allClosed&&bothEOF&&childError===false
   return {schema:1,versionObserved,display,childCount,children,allClosed,bothEOF,childError,passed}
 }
-export function finiteReceipt(stage,checks,startup,supplierFacts,panel) {
+export function finiteReceipt(stage,checks,startup,supplierFacts,panel,reconnect) {
   const stages=['PREFLIGHT','ARTIFACT','DAEMON','BROWSER','PANEL','START','DURABLE','CRASH','RECONNECT','EXISTING_DOCUMENT','RELOAD','TERMINAL','CLEANUP','COMPLETE']
   if(!stages.includes(stage))fail()
   const output={}
@@ -54,8 +54,25 @@ export function finiteReceipt(stage,checks,startup,supplierFacts,panel) {
   const panelSteps=['native','identity','recent','owner','session']
   const panelStep=typeof panel==='string'&&panelSteps.includes(panel)?panel:null
   const supplier=businessSupplierProjection(supplierFacts),out={schema:2,stage,boundary:'REAL_DAEMON_PRODUCTION_EXTENSION_TRUE_SIDEPANEL_SYNTHETIC_ACP',checks:output,passed:stage==='COMPLETE'&&Object.values(output).every(Boolean)&&supplier.passed,...browserStartupProjection(startup),supplier,panel:panelStep}
-  if(Buffer.byteLength(JSON.stringify(out))>1024)fail()
+  if(reconnect!==undefined)out.reconnect=reconnectProjection(reconnect)
+  // Bounded receipt: the original 1024-byte cap left no room for the RECONNECT
+  // substep observation on the largest supplier block, so the bound is 1536.
+  if(Buffer.byteLength(JSON.stringify(out))>1536)fail()
   return out
+}
+const RECONNECT_STEPS=['SECRET','SPAWN','HEALTH','AUTH_CALL','AUTH_WAIT','DONE']
+const RECONNECT_STDERR=['NONE','LOCK_REFUSED','ALREADY_RUNNING','ADDR_IN_USE','MODULE_MISSING','OTHER']
+const RECONNECT_AUTH=['NONE','CHALLENGE','OK','CLOSE','ERROR','TIMEOUT']
+export function reconnectProjection(value){
+  const own=k=>{try{const d=Object.getOwnPropertyDescriptor(value,k);return d&&Object.hasOwn(d,'value')?d.value:undefined}catch{return undefined}}
+  const step=own('step'),exit=own('exit'),signal=own('signal'),stderr=own('stderr'),stderrBytes=own('stderrBytes'),auth=own('auth'),close=own('close')
+  return {step:RECONNECT_STEPS.includes(step)?step:null,
+    exit:Number.isInteger(exit)&&exit>=-2147483648&&exit<=2147483647?exit:null,
+    signal:['NONE','SIGTERM','SIGKILL','OTHER'].includes(signal)?signal:'NONE',
+    stderr:RECONNECT_STDERR.includes(stderr)?stderr:'NONE',
+    stderrBytes:Number.isInteger(stderrBytes)&&stderrBytes>=0&&stderrBytes<=65536?stderrBytes:0,
+    auth:RECONNECT_AUTH.includes(auth)?auth:'NONE',
+    close:Number.isInteger(close)&&close>=1000&&close<=4999?close:null}
 }
 export function preflight(env,platform,stat=fs.lstatSync,realpath=fs.realpathSync,uid=process.getuid?.()) {
   if(platform!=='linux'||env.GITHUB_ACTIONS!=='true'||env.RUNNER_OS!=='Linux'||env.RUNNER_ENVIRONMENT!=='github-hosted'||env.ImageOS!=='ubuntu22'||!path.isAbsolute(env.RUNNER_TEMP||''))fail()
@@ -432,7 +449,7 @@ export function sameOwnedRoot(root,identity,stat=fs.lstatSync,realpath=fs.realpa
 }
 export async function main() {
   if(!activeSupplier)fail()
-  let stage='PREFLIGHT',panelStep,browserPhase=null,browserStartup,versionObserved=false,display,displayProof,supplierProof,owned,ownedIdentity,daemon,browser,worker,view,observer,xvfb,chromium,timer,secret,peerIdentity,session,thread
+  let stage='PREFLIGHT',panelStep,browserPhase=null,browserStartup,versionObserved=false,display,displayProof,supplierProof,owned,ownedIdentity,daemon,browser,worker,view,observer,xvfb,chromium,timer,secret,peerIdentity,session,thread,reconnectTrace,reconnectFailure
   const checks={},children=new Set(),supplierStates=new Map(),clients=new Set(),observers=new Set(),deadline=Date.now()+BOUNDS.outer,abort=new AbortController()
   const remaining=()=>{const n=deadline-Date.now();if(n<=0||abort.signal.aborted)fail();return n}
   let navigationDeadline;const nav=()=>{const n=Math.min(remaining(),(navigationDeadline??deadline)-Date.now());if(n<=0)fail();return n}
@@ -464,7 +481,14 @@ export async function main() {
     if(!fs.lstatSync(path.join(extension,paths.worker)).isFile()||!fs.lstatSync(path.join(extension,paths.page)).isFile())fail()
     const health=async()=>{try{const r=await fetch('http://127.0.0.1:23401/healthz',{signal:AbortSignal.timeout(Math.min(1000,remaining()))});return r.ok}catch{return false}}
     if(await health())fail()
-    const start=async()=>{daemon=child(process.execPath,[path.join(ROOT,'companion/dist/index.js'),'daemon','start'],env);await poll(async()=>{if(daemon.exitCode!==null||daemon.signalCode!==null)fail();return health()},BOUNDS.auth);return daemon}
+    const start=async()=>{
+      const trace=stage==='RECONNECT'?reconnectTrace:undefined
+      if(trace)trace.step='SPAWN'
+      daemon=child(process.execPath,[path.join(ROOT,'companion/dist/index.js'),'daemon','start'],env)
+      if(trace){trace.daemon=daemon;daemon.stderr?.on('data',b=>{if(!Buffer.isBuffer(b))return;trace.stderrBytes=Math.min(65536,trace.stderrBytes+b.length);const s=b.toString('utf8');if(s.includes('Another instance is already running'))trace.stderr='LOCK_REFUSED';else if(s.includes('Daemon already running'))trace.stderr='ALREADY_RUNNING';else if(s.includes('EADDRINUSE'))trace.stderr='ADDR_IN_USE';else if(s.includes('Cannot find module'))trace.stderr='MODULE_MISSING';else if(trace.stderr==='NONE')trace.stderr='OTHER'})}
+      if(trace)trace.step='HEALTH'
+      await poll(async()=>{if(daemon.exitCode!==null||daemon.signalCode!==null)fail();return health()},BOUNDS.auth);return daemon
+    }
     stage='DAEMON';await start();secret=privateRead(env.CMSPARK_DATA_DIR,'ws_secret',256).trim();if(!/^[a-f0-9]{64}$/.test(secret))fail()
     stage='BROWSER';browserPhase='XVFB_REQUEST';xvfb=supplierChild('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],env,['ignore','pipe','pipe','pipe']);display=observeDisplayReady(xvfb);const screen=await limit(display.ready,Math.min(5000,remaining()));if(!display.isLive())fail();browserPhase='DISPLAY_OBSERVED'
     if(!activeSupplier)fail();activeSupplier.check(remaining);const binary=activeSupplier.binary;browserPhase='BINARY_SELECTED'
@@ -505,13 +529,14 @@ export async function main() {
     await poll(()=>{try{return fs.readFileSync(path.join(owned,'peer.stage'),'utf8')==='prompt'}catch{return false}},BOUNDS.tool)
     const pid=Number(fs.readFileSync(path.join(owned,'peer.pid'),'utf8'));if(!Number.isSafeInteger(pid)||pid<=0)fail();const proc=()=>{try{return fs.readFileSync('/proc/'+pid+'/stat','utf8').split(') ')[1].split(' ')[19]}catch{return null}};peerIdentity=proc();if(!peerIdentity)fail()
     const history=async()=>{const h=await request({type:'acp.sessions.list',thread_id:thread,request_id:crypto.randomUUID()});if(h.thread_id!==thread||!Array.isArray(h.rows)||h.rows.length>32||Buffer.byteLength(JSON.stringify(h.rows))>65536||h.rows.some(r=>r.thread_id!==thread||r.agent_id!=='owned732'||r.mode!=='review_readonly'))fail();return h}
-    await restartSequence({first:async()=>daemon,durable:async()=>{stage='DURABLE';const h=await history();if(h.status!=='ok'||h.rows.length!==1||h.rows[0].source!=='live'||h.rows[0].history_status!=='running')fail();session=h.rows[0].session_id;privateRead(env.CMSPARK_DATA_DIR,'acp-history.json');checks.durable=true},crash:async c=>{stage='CRASH';c.kill('SIGKILL')},closed:async c=>{await limit(c.closed,remaining());await poll(async()=>!(await health()),BOUNDS.auth);checks.crashClosed=true},peerClosed:async()=>{await poll(()=>proc()!==peerIdentity,BOUNDS.auth);checks.peerClosed=true},second:async()=>{stage='RECONNECT';const value=privateRead(env.CMSPARK_DATA_DIR,'ws_secret',256).trim();if(value!==secret)fail();await start();observer.terminate();await auth();checks.sameData=true;return daemon},existing:async()=>{stage='EXISTING_DOCUMENT';const h=await history();if(h.status!=='ok'||h.rows.length!==1||h.rows[0].session_id!==session||h.rows[0].source!=='history'||h.rows[0].history_status!=='interrupted')fail();const o=await waitDOM(`(()=>{const r=${historyObservationExpression(session)};return r.interrupted&&r.noGhost?r:false})()`);checks.existingInterrupted=o.interrupted;checks.noGhost=o.noGhost},reload:async()=>{stage='RELOAD';checks.freshDocument=await reloadDocument(view,nav)},fresh:async()=>{await waitDOM(seededThreadSelectionExpression('restored'));
+    await restartSequence({first:async()=>daemon,durable:async()=>{stage='DURABLE';const h=await history();if(h.status!=='ok'||h.rows.length!==1||h.rows[0].source!=='live'||h.rows[0].history_status!=='running')fail();session=h.rows[0].session_id;privateRead(env.CMSPARK_DATA_DIR,'acp-history.json');checks.durable=true},crash:async c=>{stage='CRASH';c.kill('SIGKILL')},closed:async c=>{await limit(c.closed,remaining());await poll(async()=>!(await health()),BOUNDS.auth);checks.crashClosed=true},peerClosed:async()=>{await poll(()=>proc()!==peerIdentity,BOUNDS.auth);checks.peerClosed=true},second:async()=>{stage='RECONNECT';reconnectTrace={step:'SECRET',daemon:undefined,stderr:'NONE',stderrBytes:0,auth:'NONE',close:null};const value=privateRead(env.CMSPARK_DATA_DIR,'ws_secret',256).trim();if(value!==secret)fail();await start();observer.terminate();reconnectTrace.step='AUTH_CALL';const previous=observer,pendingAuth=auth(),observed=observer;if(observed!==previous){reconnectTrace.step='AUTH_WAIT';observed.on('error',()=>{if(reconnectTrace&&reconnectTrace.auth!=='OK')reconnectTrace.auth='ERROR'});observed.on('close',code=>{if(reconnectTrace&&reconnectTrace.auth!=='OK'&&reconnectTrace.auth!=='ERROR'){reconnectTrace.auth='CLOSE';reconnectTrace.close=Number.isInteger(code)?code:null}});observed.on('message',b=>{if(!reconnectTrace)return;let r;try{r=JSON.parse(b.toString())}catch{return}if(r.type==='auth.challenge'&&reconnectTrace.auth==='NONE')reconnectTrace.auth='CHALLENGE';if(r.type==='auth.ok')reconnectTrace.auth='OK'})}try{await pendingAuth}catch(e){if(observed!==previous&&reconnectTrace&&(reconnectTrace.auth==='NONE'||reconnectTrace.auth==='CHALLENGE'))reconnectTrace.auth='TIMEOUT';throw e}reconnectTrace.step='DONE';checks.sameData=true;return daemon},existing:async()=>{stage='EXISTING_DOCUMENT';const h=await history();if(h.status!=='ok'||h.rows.length!==1||h.rows[0].session_id!==session||h.rows[0].source!=='history'||h.rows[0].history_status!=='interrupted')fail();const o=await waitDOM(`(()=>{const r=${historyObservationExpression(session)};return r.interrupted&&r.noGhost?r:false})()`);checks.existingInterrupted=o.interrupted;checks.noGhost=o.noGhost},reload:async()=>{stage='RELOAD';checks.freshDocument=await reloadDocument(view,nav)},fresh:async()=>{await waitDOM(seededThreadSelectionExpression('restored'));
 await openPanel();const o=await waitDOM(`(()=>{const r=${historyObservationExpression(session)};return r.interrupted&&r.noGhost?r:false})()`);checks.reloadedInterrupted=o.interrupted&&o.noGhost},terminal:async()=>{stage='TERMINAL';await startUI();const secondSession=await poll(async()=>{const h=await history();return h.status==='ok'&&h.rows.find(r=>r.session_id!==session&&r.source==='live'&&r.history_status==='running')?.session_id},BOUNDS.tool);await waitDOM("[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='停止编程会话'&&!b.disabled)");await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='停止编程会话'&&!b.disabled).click();true");await poll(async()=>{const h=await history();return h.status==='ok'&&h.rows.some(r=>r.session_id===secondSession&&r.terminal_kind==='cancelled'&&r.history_status==='closed')},BOUNDS.tool);await closeOwnedChild(daemon,remaining);const records=JSON.parse(privateRead(env.CMSPARK_DATA_DIR,'acp-history.json')).records;checks.terminalPreserved=Array.isArray(records)&&records.some(r=>r.session_id===secondSession&&r.terminal_kind==='cancelled')&&records.some(r=>r.session_id===session&&r.observed_state==='running')}})
     stage='COMPLETE'
   }catch{/* Fixed receipt only; no protocol, IDs, paths, titles, errors or secrets. */}
   finally {
     // Snapshot before cleanup termination can change either exitCode.
     browserStartup=observeBrowserStartup(browserPhase,chromium,xvfb)
+    if(reconnectTrace&&checks.sameData!==true)reconnectFailure={step:reconnectTrace.step,exit:reconnectTrace.daemon?.exitCode??null,signal:reconnectTrace.daemon?.signalCode==null?'NONE':['SIGTERM','SIGKILL'].includes(reconnectTrace.daemon.signalCode)?reconnectTrace.daemon.signalCode:'OTHER',stderr:reconnectTrace.stderr,stderrBytes:reconnectTrace.stderrBytes,auth:reconnectTrace.auth,close:reconnectTrace.close}
     try{displayProof=display?.snapshot()}catch{displayProof=undefined}
     let clean=true
     for(const socket of observers)socket.terminate()
@@ -525,7 +550,7 @@ await openPanel();const o=await waitDOM(`(()=>{const r=${historyObservationExpre
     checks.cleanup=clean;if(!clean)stage='CLEANUP'
     supplierProof={versionObserved,display:displayProof,xvfb:supplierStates.get(xvfb),browser:supplierStates.get(chromium)}
   }
-  Object.assign(console,originalConsole);const out=finiteReceipt(stage,checks,browserStartup,supplierProof,panelStep);console.log(JSON.stringify(out));return out.passed?0:1
+  Object.assign(console,originalConsole);const out=finiteReceipt(stage,checks,browserStartup,supplierProof,panelStep,reconnectFailure);console.log(JSON.stringify(out));return out.passed?0:1
 }
 let directEntry=false
 try{directEntry=!!process.argv[1]&&fs.realpathSync(process.argv[1])===fs.realpathSync(fileURLToPath(import.meta.url))}catch{}
