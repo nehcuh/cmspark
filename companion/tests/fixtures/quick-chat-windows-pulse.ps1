@@ -255,9 +255,9 @@ public static class QuickChat917Pulse {
       if (I64(b, off + _pidOffset) != 0) {
         long peakVirtual = I64(b, off + ws - 32), virtualSize = I64(b, off + ws - 24), peak = I64(b, off + ws - 8), set = I64(b, off + ws);
         long file = I64(b, off + ws + 40), filePeak = I64(b, off + ws + 48);
-        if (peakVirtual < virtualSize || virtualSize < peak) verdict = "sizes e" + entries;
-        else if (set < 0 || set > peak || peak > (1L << 40) || I32(b, off + ws - 16) > 0x7fffffffu) verdict = "set e" + entries;
-        else if (file < 0 || file > filePeak) verdict = "page-file e" + entries;
+        if (peakVirtual < virtualSize || virtualSize < peak) verdict = "sizes e" + entries + " pv " + peakVirtual + " v " + virtualSize + " p " + peak;
+        else if (set < 0 || set > peak || peak > (1L << 40) || I32(b, off + ws - 16) > 0x7fffffffu) verdict = "set e" + entries + " ws " + set + " peak " + peak + " faults " + I32(b, off + ws - 16);
+        else if (file < 0 || file > filePeak) verdict = "page-file e" + entries + " use " + file + " peak " + filePeak;
         else for (int k = 8; k <= 104; k += 8) if (I64(b, off + ws + k) < 0) { verdict = "negative +" + k + " e" + entries; break; }
         if (verdict.Length > 0) { if (record) _counterProbe = verdict; return false; }
         if (set >= 65536) live++;

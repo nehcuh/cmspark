@@ -49,14 +49,17 @@ public static class QuickChat917DiskLoad {
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr handle);
   [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr VirtualAlloc(IntPtr address, UIntPtr size, uint type, uint protect);
 
-  const int Block = 1 << 20, Alignment = 4096, Minimum = 16 << 20, Folder = 0x10, Link = 0x400;
+  const int Block = 1 << 20, Alignment = 4096, Minimum = 16 << 20, Folder = 0x10, Link = 0x400, WalkMs = 20000;
   static readonly List<string> Files = new List<string>();
   static readonly List<long> Sizes = new List<long>();
   static readonly object _gate = new object();
   static int _next, _done, _refused, _directories;
   static long _bytes, _reads, _nanos, _slowest;
   static volatile bool _stop;
+  static bool _walkStop;
   static readonly IntPtr None = new IntPtr(-1);
+  static StreamWriter _progress;
+  static Stopwatch _watch;
 
   static string Q(string value) {
     var b = new StringBuilder("\"");
@@ -70,14 +73,22 @@ public static class QuickChat917DiskLoad {
   // One pass over each directory gives its names and sizes, so that a cold machine is not asked
   // for the attributes of every file. Links are not followed, so every file is read once and the
   // walk stays inside the given roots. The names never leave this process.
+  // The walk itself pays the cold metadata cost of the image, so it is bounded: the readers
+  // start with whatever the first seconds found instead of waiting for the whole tree.
   static void Collect(string directory, string exclude, int depth) {
+    if (_walkStop || (_watch != null && _watch.ElapsedMilliseconds > WalkMs)) { _walkStop = true; return; }
     FindData data;
     _directories++;
+    if (_progress != null && _directories % 2000 == 0) {
+      _progress.WriteLine("{\"k\":\"stage\",\"where\":\"walk\",\"ms\":" + _watch.ElapsedMilliseconds + ",\"directories\":" + _directories + ",\"files\":" + Files.Count + "}");
+      _progress.Flush();
+    }
     IntPtr find = FindFirstFileW(directory.TrimEnd('\\') + "\\*", out data);
     if (find == None) return;
     var deeper = new List<string>();
     try {
       for (;;) {
+        if (_walkStop || (_watch != null && _watch.ElapsedMilliseconds > WalkMs)) { _walkStop = true; break; }
         if ((data.Attributes & Link) != 0 || data.Name == "." || data.Name == "..") { }
         else {
           string child = directory.TrimEnd('\\') + "\\" + data.Name;
@@ -131,8 +142,14 @@ public static class QuickChat917DiskLoad {
       if (IntPtr.Size != 8) return "unsupported-bitness";
       output = new StreamWriter(outputFile, false, new UTF8Encoding(false));
       var watch = Stopwatch.StartNew();
+      _progress = output;
+      _watch = watch;
       threads = Math.Max(1, Math.Min(16, threads));
-      for (int i = 0; roots != null && i < roots.Length; i++) if (roots[i] != null && roots[i].Length > 0 && Directory.Exists(roots[i])) Collect(roots[i], exclude ?? "", 0);
+      for (int i = 0; roots != null && i < roots.Length; i++) if (roots[i] != null && roots[i].Length > 0 && Directory.Exists(roots[i])) {
+        Collect(roots[i], exclude ?? "", 0);
+        output.WriteLine("{\"k\":\"stage\",\"where\":\"root\",\"i\":" + i + ",\"ms\":" + watch.ElapsedMilliseconds + ",\"directories\":" + _directories + ",\"files\":" + Files.Count + "}");
+        output.Flush();
+      }
       long walkMs = watch.ElapsedMilliseconds;
       var order = new List<int>();
       long total = 0, largest = 0;
@@ -193,6 +210,7 @@ public static class QuickChat917DiskLoad {
   }
 }
 '@
+Write-LoadLine '{"k":"stage","where":"begin"}'
 try { Add-Type -TypeDefinition $source -ErrorAction Stop }
 catch {
   $detail = [string]$_.Exception.Message
@@ -206,6 +224,7 @@ $roots = @(
   ${env:ProgramFiles(x86)},
   $env:ProgramData
 ) | Where-Object { $_ }
+Write-LoadLine ('{"k":"stage","where":"compiled","roots":' + $roots.Count + '}')
 try {
   $failure = [QuickChat917DiskLoad]::Run($OutputFile, $StopFile, $ReadyFile, [string[]]$roots, $ExcludeDirectory, $Threads, $MaxMs)
   if ($failure) { Write-LoadFailure 'run' ([string]$failure) }
