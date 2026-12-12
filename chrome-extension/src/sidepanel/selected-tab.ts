@@ -14,6 +14,12 @@ const CLOSED = "连接已结束，已撤销本次授权。"
 const CHANGED = "页面或标签已变化，请重新连接。"
 const FAILED = "连接未通过验证，或页面不支持分享。请核对独立版中的扩展 ID 和连接码。"
 
+// Keep keyboard and assistive activation (detail 0). A queued gesture from
+// before a new decision became available must never carry over to it.
+export function freshConsent(event: Pick<MouseEvent, "isTrusted" | "detail" | "timeStamp">, readyAt: number) {
+  return event.isTrusted && (event.detail === 0 || event.detail === 1) && event.timeStamp >= readyAt
+}
+
 export function parseCode(raw: string) {
   const m = /^CM1-([1-9]\d{3,4})-([a-f0-9]{32})$/.exec(raw)
   if (!m || m[0] !== raw || Number(m[1]) < 1024 || Number(m[1]) > 65535) throw new Error(FAILED)

@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { makeProof, parseCode, SelectedTab, tabURL, type View } from "../src/sidepanel/selected-tab"
+import { freshConsent, makeProof, parseCode, SelectedTab, tabURL, type View } from "../src/sidepanel/selected-tab"
 
 type Cleanup = { after(fn: () => void): void }
 function inSession(name: string, run: (t: Cleanup) => Promise<void>) {
@@ -22,6 +22,16 @@ const tab = {
   id: 7, windowId: 11, status: "complete", url: "https://site.test/path?SYNTHETIC#private",
   title: "Synthetic", active: true, incognito: false,
 } as chrome.tabs.Tab
+
+test("consent rejects double clicks, synthetic input and stale gestures queued before review", () => {
+  const single = { isTrusted: true, detail: 1, timeStamp: 1000 }
+  assert.ok(freshConsent(single, 999))
+  assert.ok(freshConsent({ ...single, detail: 0 }, 999))
+  assert.equal(freshConsent(single, Infinity), false)
+  assert.equal(freshConsent(single, 1001), false)
+  assert.equal(freshConsent({ ...single, detail: 2 }, 999), false)
+  assert.equal(freshConsent({ ...single, isTrusted: false }, 999), false)
+})
 
 test("one-time code never accepts a host, path or extra material", () => {
   assert.deepEqual(parseCode(code), { port: 43210, key })

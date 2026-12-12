@@ -1,12 +1,29 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react"
 import { createPortal } from "react-dom"
 import { useModalDialog } from "../hooks/useModalDialog"
-import { SelectedTab, type View } from "../selected-tab"
+import { freshConsent, SelectedTab, type View } from "../selected-tab"
 import { panelBannerBtnStyles as button } from "../ui/PanelBanner"
 import { tokens } from "../ui/tokens"
 
 function trusted(e: MouseEvent) {
   return e.isTrusted && navigator.userActivation.isActive && document.hasFocus() && !document.hidden
+}
+
+function ConsentButton({ children, approve, confirm, secondary }: {
+  children: string; approve: () => void; confirm?: boolean; secondary?: boolean
+}) {
+  const [readyAt, setReadyAt] = useState(Infinity)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setReadyAt(performance.now()), 500)
+    return () => window.clearTimeout(timer)
+  }, [])
+  const ready = Number.isFinite(readyAt)
+  return <button type="button" aria-disabled={!ready}
+    style={{ ...(secondary ? button.secondary : button.primary), justifySelf: confirm ? "end" : "start",
+      maxWidth: "49%", opacity: ready ? 1 : 0.6, cursor: ready ? "pointer" : "default" }}
+    onClick={e => { if (trusted(e) && freshConsent(e, readyAt)) approve() }}>
+    {children}
+  </button>
 }
 
 export function SelectedTabDialog({ onClose }: { onClose: () => void }) {
@@ -65,7 +82,7 @@ export function SelectedTabDialog({ onClose }: { onClose: () => void }) {
             spellCheck={false} maxLength={48} placeholder="一次性连接码"
             style={{ color: tokens.text, background: tokens.bg, minWidth: 0, padding: 10,
               borderRadius: tokens.radiusMd, border: `1px solid ${tokens.borderStrong}` }} />
-          <button type="button" style={button.primary} onClick={pair}>连接并核对当前页</button>
+          <button type="button" style={{ ...button.primary, justifySelf: "end", maxWidth: "49%" }} onClick={pair}>连接并核对当前页</button>
           {view.note && <span role="status" style={{ color: tokens.textSecondary }}>{view.note}</span>}
         </>}
         {view.stage === "busy" && <span role="status">{view.note}</span>}
@@ -73,9 +90,9 @@ export function SelectedTabDialog({ onClose }: { onClose: () => void }) {
           <strong dir="ltr">{view.origin}</strong>
           <bdi>{view.title}</bdi>
           <span>仅将此页的站点、标题和最多 4,096 字正文交给本机独立版。正文可能包含隐私，请先核对。内容不保存、不发给模型。</span>
-          <button type="button" style={button.primary} onClick={e => { if (trusted(e)) void session.current?.share(false) }}>仅分享一次正文</button>
+          <ConsentButton approve={() => void session.current?.share(false)}>仅分享一次正文</ConsentButton>
           <span>也可附带最多 12 个同站链接的名称。桌面端可请求打开一个链接，须在这里再次确认。</span>
-          <button type="button" style={button.secondary} onClick={e => { if (trusted(e)) void session.current?.share(true) }}>分享正文并允许询问链接</button>
+          <ConsentButton secondary approve={() => void session.current?.share(true)}>分享并允许询问链接</ConsentButton>
         </>}
         {view.stage === "shared" && <span role="status">{view.count
           ? `已分享正文及 ${view.count} 个同站链接名称。请回到桌面查看，30 秒内可以请求一次导航。`
@@ -85,7 +102,7 @@ export function SelectedTabDialog({ onClose }: { onClose: () => void }) {
           <bdi>{view.link.label}</bdi>
           <code dir="ltr" style={{ color: tokens.textSecondary, whiteSpace: "normal" }}>{view.link.href}</code>
           <span>将使用你当前的登录身份。请核对完整地址，确认后立即结束授权。</span>
-          <button type="button" style={button.primary} onClick={e => { if (trusted(e)) void session.current?.confirm() }}>确认打开一次</button>
+          <ConsentButton confirm approve={() => void session.current?.confirm()}>确认打开一次</ConsentButton>
         </>}
         <button ref={cancel} type="button" style={button.secondary} onClick={close}>
           {view.stage === "pair" ? "关闭" : view.stage === "confirm" ? "拒绝并断开" : "断开并撤销授权"}
