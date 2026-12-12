@@ -496,6 +496,17 @@ test('xvfbWait receipt projection is closed, bounded and getter-safe',()=>{
   const out=receipt('XVFB',false,0,{xvfbWait:{...valid,...patch}});assert.equal(out.xvfbWait,undefined,JSON.stringify(patch));assert.equal(JSON.stringify(out).includes('PRIVATE'),false)
  }
 })
+test('the X server observation facts survive every later runtime rebuild',()=>{
+  const xvfbStage=harness.indexOf("    stage='XVFB'")
+  assert.ok(xvfbStage>0)
+  // A wholesale runtime reassignment after the X server block would drop
+  // xvfbStartup/xvfbDisplay/xvfbReadyMs from the success receipt.
+  const later=harness.slice(xvfbStage)
+  const rebuilds=[...later.matchAll(/runtime=\{/g)]
+  assert.ok(rebuilds.length>0)
+  for(const m of rebuilds)assert.ok(later.startsWith('runtime={...runtime',m.index),'a runtime rebuild after the X server block must spread the existing facts')
+  assert.ok(later.includes('Object.assign(runtime,{node:process.versions.node'))
+})
 test('xvfb timing and late-drain projections are closed, bounded and never pass through raw runtime keys',()=>{
  assert.equal(receipt('XVFB',false,0,{xvfbReadyMs:123}).xvfbReadyMs,123)
  for(const value of [-1,10001,1.5,'123',null,undefined])assert.equal(receipt('XVFB',false,0,{xvfbReadyMs:value}).xvfbReadyMs,undefined,JSON.stringify(value))

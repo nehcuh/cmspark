@@ -350,7 +350,8 @@ export async function main() {
     assert.equal(git('rev-parse',BASE+'^{commit}').trim(),BASE);assert.equal(git('rev-parse',HEAD+'^{commit}').trim(),HEAD)
     const expected=git('diff','--no-ext-diff','--no-textconv','--no-color','--unified=3',BASE,HEAD,'--').normalize('NFC')
     const expectedFiles=parseUnifiedDiff(expected);assert.equal(expectedFiles.length,4)
-    runtime={node:process.versions.node,image:imageVersion,source:git('rev-parse','HEAD').trim(),sourcePinSHA256:SOURCE_PIN_SHA256,base:BASE,head:HEAD,expectedDiffSHA256:hash(expected)}
+    // Merge, never replace: the X server observation facts are already in runtime.
+    Object.assign(runtime,{node:process.versions.node,image:imageVersion,source:git('rev-parse','HEAD').trim(),sourcePinSHA256:SOURCE_PIN_SHA256,base:BASE,head:HEAD,expectedDiffSHA256:hash(expected)})
     stage='BUNDLE'
     operation='BUNDLE'
     const extension=path.join(owned,'extension');fs.mkdirSync(extension)
