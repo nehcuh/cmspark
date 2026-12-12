@@ -72,21 +72,26 @@ test('display diagnostics project only fixed scalars without executing getters o
 test('actual private supplier display producer uses the shared readiness lifecycle',async()=>{
   // The independent producer was retired. Consume the real main factory and its
   // display -> liveness -> pinned binary startup segment, not a deleted marker.
-  const text=fs.readFileSync(source,'utf8'),factoryStart=text.indexOf('  const child='),factoryEnd=text.indexOf('\n  const connect=',factoryStart),start=text.indexOf("    stage='BROWSER';"),end=text.indexOf('    const parts=await poll',start)
-  assert.ok(factoryStart>0&&factoryEnd>factoryStart&&start>factoryEnd&&end>start)
-  const factory=text.slice(factoryStart,factoryEnd),segment=text.slice(start,end)
+  const text=fs.readFileSync(source,'utf8'),factoryStart=text.indexOf('  const child='),factoryEnd=text.indexOf('\n  const connect=',factoryStart)
+  // The X server block now runs before the prepared child, the extension copy and
+  // the daemon; the browser segment below it is unchanged.
+  const xvfbBegin=text.indexOf("    execFileSync('/usr/bin/Xvfb',['-help']"),xvfbEnd=text.indexOf('\n',text.indexOf("browserPhase='DISPLAY_OBSERVED'",xvfbBegin))
+  const start=text.indexOf("    stage='BROWSER';if(!activeSupplier)"),end=text.indexOf('    const parts=await poll',start)
+  assert.ok(factoryStart>0&&factoryEnd>factoryStart&&xvfbBegin>factoryEnd&&xvfbEnd>xvfbBegin&&start>xvfbEnd&&end>start)
+  const factory=text.slice(factoryStart,factoryEnd),segment=text.slice(xvfbBegin,xvfbEnd)+'\n'+text.slice(start,end)
   function actual(mode){
     const display=displayChild(),chrome=Object.assign(new EventEmitter(),{exitCode:null,signalCode:null})
     for(const c of [display,chrome])for(const key of ['stdout','stderr']){c[key]=new EventEmitter();c[key].resume=()=>{}}
-    const order=[],states=new Map(),env={},remaining=()=>100;let observed
+    const order=[],states=new Map(),env={},remaining=()=>100;let observed,warmups=0
     const context={path,env,remaining,owned:'/owned',extension:'/owned/extension',input:{},stage:'PREFLIGHT',browserPhase:null,xvfb:undefined,chromium:undefined,display:undefined,children:new Set(),supplierStates:states,observeSupplierChild,awaitSupplierChildClosed:supplier.awaitSupplierChildClosed,observeDisplayReady(child){observed=observeDisplayReady(child);return observed},limit,chromeArgs,childEnvironment,
+      execFileSync(binary,args,options){warmups++;assert.equal(binary,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-help']);assert.equal(options.timeout,5000);return''},
       fail(){throw Error('OWNED_ACCEPTANCE_REFUSED')},activeSupplier:{binary:'/owned/fixed/chrome',check(value){assert.equal(value,remaining);order.push('pin');if(mode==='pin')throw Error('INERT_PIN_REFUSED')}},
       spawn(exe,args,options){
         if(exe==='/usr/bin/Xvfb'){order.push('display');assert.deepEqual(Array.from(args),['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp']);assert.equal(options.env,env);assert.deepEqual(Array.from(options.stdio),['ignore','pipe','pipe','pipe']);return display}
         order.push('browser');assert.equal(exe,'/owned/fixed/chrome');assert.deepEqual(Array.from(args),chromeArgs('/owned','/owned/extension'));assert.equal(options.env.HOME,undefined);assert.equal(options.env.DISPLAY,':23');assert.deepEqual(Array.from(options.stdio),['ignore','pipe','pipe']);return chrome
       }}
     const pending=vm.runInNewContext(`(async()=>{${factory}\n${segment};return {xvfb,chromium,screen,browserPhase}})()`,context)
-    return {display,chrome,order,states,pending,observed:()=>observed}
+    return {display,chrome,order,states,pending,observed:()=>observed,warmups:()=>warmups}
   }
   const ended=actual('end'),rejected=assert.rejects(ended.pending,{message:'DISPLAY_REFUSED'})
   ended.display.stdio[3].emit('end');await rejected;assert.equal(ended.observed().isLive(),false);assert.equal(ended.states.get(ended.display).child,ended.display);assert.deepEqual(ended.order,['display'])
@@ -94,8 +99,9 @@ test('actual private supplier display producer uses the shared readiness lifecyc
   dead.display.exitCode=0;dead.display.emit('exit',0,null);dead.display.stdio[3].emit('data',Buffer.from('23\n'));await notLive;assert.equal(dead.observed().isLive(),false);assert.deepEqual(dead.order,['display'])
   const pin=actual('pin'),pinRejected=assert.rejects(pin.pending,{message:'INERT_PIN_REFUSED'})
   pin.display.stdio[3].emit('data',Buffer.from('23\n'));await pinRejected;assert.deepEqual(pin.order,['display','pin'])
-  const ready=actual('ready');for(const b of ['2','3','\n'])ready.display.stdio[3].emit('data',Buffer.from(b))
-  const result=await ready.pending;assert.equal(result.xvfb,ready.display);assert.equal(result.chromium,ready.chrome);assert.equal(result.screen,':23');assert.equal(ready.observed().isLive(),true);assert.deepEqual(ready.order,['display','pin','browser']);assert.equal(ready.states.size,2)
+  const ready2=actual('ready');assert.equal(ready2.warmups(),1,'exactly one bounded preparation execution before the measured start')
+  for(const b of ['2','3','\n'])ready2.display.stdio[3].emit('data',Buffer.from(b))
+  const result=await ready2.pending;assert.equal(result.xvfb,ready2.display);assert.equal(result.chromium,ready2.chrome);assert.equal(result.screen,':23');assert.equal(ready2.observed().isLive(),true);assert.deepEqual(ready2.order,['display','pin','browser']);assert.equal(ready2.states.size,2)
 })
 
 function flow(overrides={}){const calls=[],bundle={check(){calls.push('check')},dispose(){calls.push('dispose')}},io={supply:async()=>{calls.push('supply');return bundle},witness:async b=>{assert.equal(b,bundle);calls.push('witness');return true},business:async b=>{assert.equal(b,bundle);calls.push('business');return 0},...overrides};return {calls,bundle,io}}
