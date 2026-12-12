@@ -197,7 +197,9 @@ function recipientCheckout() {
   const directory = fs.mkdtempSync(path.join(retained, 'recipient-checkout-'))
   const seed = path.join(directory, 'seed'), checkout = path.join(directory, 'checkout')
   const emptyConfig = path.join(directory, 'empty.gitconfig'), hooks = path.join(directory, 'hooks'), template = path.join(directory, 'template')
-  fs.mkdirSync(seed); fs.mkdirSync(hooks); fs.mkdirSync(template); fs.writeFileSync(emptyConfig, '', { flag: 'wx', mode: 0o600 })
+  // The checkout directory exists before Git writes into it: Git for Windows creates the folders below a
+  // backslash prefix but not the prefix directory itself (exit 128, "cannot create directory").
+  fs.mkdirSync(seed); fs.mkdirSync(checkout); fs.mkdirSync(hooks); fs.mkdirSync(template); fs.writeFileSync(emptyConfig, '', { flag: 'wx', mode: 0o600 })
   const env = { ...childEnvironment(process.env, directory, directory), GIT_ATTR_NOSYSTEM: '1' }
   const launches = {}
   const git = (name, cwd, args) => {
@@ -216,8 +218,9 @@ function recipientCheckout() {
   fs.writeFileSync(path.join(seed, 'unrelated.txt'), 'Unpinned owned fixture\n')
   git('init', seed, ['init', '--quiet', '--template=' + template])
   git('add', seed, ['-c', 'core.autocrlf=false', 'add', '--', ...files, 'unrelated.txt'])
-  git('commit', seed, ['-c', 'user.name=Owned fixture', '-c', 'user.email=fixture@invalid', 'commit', '--quiet', '-m', 'owned public recipient checkout'])
-  git('clone', directory, ['-c', 'core.autocrlf=true', 'clone', '--quiet', '--no-local', '--template=' + template, seed, checkout])
+  // Git writes the working tree from the index, through autocrlf and .gitattributes; a commit and a
+  // clone add nothing to that conversion. One launch, and the recipient control's assertions below are the oracle.
+  git('checkout', seed, ['-c', 'core.autocrlf=true', 'checkout-index', '-a', '--prefix=' + checkout + path.sep])
   return { directory, seed, checkout, files, launches }
 }
 
