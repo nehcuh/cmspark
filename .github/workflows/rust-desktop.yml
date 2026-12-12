@@ -36,7 +36,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld pkg-config libxkbcommon-x11-dev libxkbcommon-dev libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libxrandr-dev libvulkan-dev libssl-dev libasound2-dev xvfb xauth mesa-vulkan-drivers
+          sudo apt-get install -y clang lld pkg-config libxkbcommon-x11-dev libxkbcommon-dev libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libxrandr-dev libvulkan-dev libssl-dev libasound2-dev xvfb xauth mesa-vulkan-drivers xdotool sqlite3 procps util-linux
       - name: Run portable tests
         if: runner.os == 'Linux'
         working-directory: rust/desktop
@@ -69,3 +69,12 @@ jobs:
               Where-Object { $_.FullName -like '*gpui-pre-d3d11*' -and $_.Length -gt 0 })
           if ($shaders.Count -lt 16) { throw 'Missing compiled GPUI shader variants' }
           Get-FileHash rust/desktop/target/release/cmspark-native.exe
+      - name: Start the Linux release under Xvfb
+        if: runner.os == 'Linux'
+        working-directory: rust/desktop
+        run: xvfb-run -a bash tests/standalone-linux.sh target/release/cmspark-native
+      - name: Start the Windows release and close its main window
+        if: runner.os == 'Windows'
+        working-directory: rust/desktop
+        shell: pwsh
+        run: ./tests/standalone-windows.ps1 -Binary ./target/release/cmspark-native.exe
