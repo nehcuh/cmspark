@@ -7,6 +7,7 @@ on:
       - '.nvmrc'
       - 'companion/src/ws/composer-lease.ts'
       - 'rust/lease/**'
+      - 'rust/verification/**'
   workflow_dispatch:
 
 permissions:
@@ -22,6 +23,8 @@ jobs:
         with:
           node-version-file: .nvmrc
       - run: node scripts/version-lockstep.mjs --check
+      - name: Check saved Anneal receipts against the Rust and Lean sources
+        run: bash rust/verification/check.sh --check-receipts
       - name: Check Rust candidate and replay Companion lease behavior
         working-directory: rust/lease
         run: |
