@@ -640,11 +640,11 @@ test('actual X server readiness is awaited before the prepared child, the extens
 })
 test('reconnect receipt projection is closed, bounded and getter-safe within the 1536-byte receipt',()=>{
   assert.equal(typeof reconnectProjection,'function')
-  const trace={step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null,daemon:{pid:9876},raw:'PRIVATE_PATH'}
-  assert.deepEqual(reconnectProjection(trace),{step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null})
+  const trace={step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null,healthMs:5000,authMs:null,daemon:{pid:9876},raw:'PRIVATE_PATH'}
+  assert.deepEqual(reconnectProjection(trace),{step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null,healthMs:5000,authMs:null})
   let gets=0;const hostile={...trace};Object.defineProperty(hostile,'step',{get(){gets++;return'SECRET'}})
   assert.equal(reconnectProjection(hostile).step,null);assert.equal(gets,0);assert.equal(JSON.stringify(reconnectProjection(hostile)).includes('SECRET'),false)
-  for(const patch of [{step:'PRIVATE'},{exit:2147483648},{signal:'SIGUSR1'},{stderr:'EADDRINUSE: /private'},{stderrBytes:65537},{auth:'ws://127.0.0.1'},{close:99999}]){
+  for(const patch of [{step:'PRIVATE'},{exit:2147483648},{signal:'SIGUSR1'},{stderr:'EADDRINUSE: /private'},{stderrBytes:65537},{auth:'ws://127.0.0.1'},{close:99999},{healthMs:10001},{healthMs:-1},{authMs:1.5},{authMs:'5000'}]){
     const projected=reconnectProjection({...trace,...patch}),json=JSON.stringify(projected)
     assert.equal(json.includes('PRIVATE'),false);assert.equal(json.includes('/private'),false);assert.equal(json.includes('127.0.0.1'),false)
   }
@@ -652,12 +652,12 @@ test('reconnect receipt projection is closed, bounded and getter-safe within the
   const passed=finiteReceipt('COMPLETE',all,undefined,completeBusinessFacts(),'session')
   assert.equal(passed.passed,true);assert.equal(Object.hasOwn(passed,'reconnect'),false)
   const failed=finiteReceipt('RECONNECT',{durable:true,crashClosed:true,peerClosed:true},{browserPhase:'AUTH_DONE'},undefined,'session',trace)
-  assert.equal(failed.passed,false);assert.deepEqual(failed.reconnect,{step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null})
+  assert.equal(failed.passed,false);assert.deepEqual(failed.reconnect,{step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null,healthMs:5000,authMs:null})
   assert.ok(Buffer.byteLength(JSON.stringify(failed))<=1536)
   // Worst case: full supplier block plus the widest fixed RECONNECT projection.
   const widest=finiteReceipt('RECONNECT',{durable:true,crashClosed:true,peerClosed:true,sameData:false},{browserPhase:'AUTH_DONE',browserPresent:true,browserExitCode:null,xvfbPresent:true,xvfbExitCode:null},
     {versionObserved:true,display:{state:'READY',bytes:2,eof:true,closed:false,exitCode:null,signal:'NONE'},xvfb:{closed:true,stdoutEOF:true,stderrEOF:true,error:false},browser:{closed:true,stdoutEOF:true,stderrEOF:true,error:false}},
-    'session',{step:'AUTH_WAIT',exit:null,signal:'NONE',stderr:'OTHER',stderrBytes:65536,auth:'TIMEOUT',close:4999})
+    'session',{step:'AUTH_WAIT',exit:null,signal:'NONE',stderr:'OTHER',stderrBytes:65536,auth:'TIMEOUT',close:4999,healthMs:5000,authMs:5000})
   assert.ok(Buffer.byteLength(JSON.stringify(widest))<=1536)
   // The widest observed RECONNECT receipt is 1019 bytes: five bytes under the
   // original 1024 cap, which is why the bound is raised rather than left to luck.
@@ -743,10 +743,10 @@ test('actual main finally snapshots RECONNECT failure before cleanup signals can
   const daemon={exitCode:null,signalCode:null}
   const s=actualFinally({
     stage:'RECONNECT',checks:{durable:true,crashClosed:true,peerClosed:true},children:new Set([daemon]),
-    reconnectTrace:{step:'HEALTH',daemon,stderr:'NONE',stderrBytes:0,auth:'NONE',close:null},
+    reconnectTrace:{step:'HEALTH',daemon,stderr:'NONE',stderrBytes:0,auth:'NONE',close:null,healthMs:null,authMs:null},
     closeOwnedChild:async c=>{c.exitCode=null;c.signalCode='SIGTERM'},
   })
   const r=await s.run()
-  assert.deepEqual(JSON.parse(JSON.stringify(r.reconnectFailure)),{step:'HEALTH',exit:null,signal:'NONE',stderr:'NONE',stderrBytes:0,auth:'NONE',close:null})
+  assert.deepEqual(JSON.parse(JSON.stringify(r.reconnectFailure)),{step:'HEALTH',exit:null,signal:'NONE',stderr:'NONE',stderrBytes:0,auth:'NONE',close:null,healthMs:null,authMs:null})
   assert.equal(daemon.signalCode,'SIGTERM')
 })

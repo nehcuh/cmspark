@@ -34,6 +34,7 @@ async function actualSupplyFailure464(rollback=false){
     createRequire(){calls.push('import');throw Error('IMPORT_MUST_NOT_RUN')},console:{log(text){printed=JSON.parse(text)}},
     // The X server now starts before the supply; keep that ordered start inert.
     observeChromiumStartup464:()=>({track(){},step(){},snapshot(){return{step:'DISPLAY_READY',spawnError:false,exitObserved:false,exitCode:null,signal:'NONE',sandboxUnavailable:false,namespaceDenied:false,displayUnavailable:false,stderrTruncated:false,stderrRetainedBytes:0,devToolsListening:false,portFileRead:'NOT_ATTEMPTED',stderrSiteMask:0,stderrSeverityMask:0}}}),
+    execFileSync(binary,args,options){calls.push('xvfb-warmup');assert.equal(binary,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-help']);assert.equal(options.timeout,5000);assert.deepEqual(Array.from(options.stdio),['ignore','ignore','ignore']);return''},
     spawn(){calls.push('xvfb');return{stdio:[null,null,null,{on(){}}]}},
     observeDisplayReady:()=>({ready:Promise.resolve(':27'),isLive:()=>true,snapshot:()=>({state:'READY',bytes:3,eof:false,closed:false,exitCode:null,signal:'NONE'})}),
     limit:async p=>p}
@@ -42,7 +43,7 @@ async function actualSupplyFailure464(rollback=false){
 }
 test('actual entry supplies the fixed browser before imports and starts no business timer on refusal',async()=>{
   const {code,calls,printed}=await actualSupplyFailure464()
-  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','xvfb','supply','remove'],JSON.stringify(printed))
+  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','xvfb-warmup','xvfb','supply','remove'],JSON.stringify(printed))
   assert.equal(printed.stage,'SUPPLY');assert.equal(printed.acceptanceOperation,'SUPPLY_FIXED_CFT');assert.equal(printed.passed,false);assert.equal(printed.cases,0)
   assert.equal(printed.sourcePinSHA256,SOURCE_PIN_SHA256);assert.equal(printed.cleanupError,undefined);assert.equal(JSON.stringify(printed).includes('INERT'),false)
   const supply=harness.indexOf('supplier=await supplyFixedCft(owned)'),deadline=harness.indexOf('deadline=Date.now()+BOUNDS.outer'),imports=harness.indexOf("const require=createRequire(path.join(REPO,'companion/package.json'))")
@@ -54,7 +55,7 @@ test('actual entry supplies the fixed browser before imports and starts no busin
 })
 test('actual rollback failure retains the owned parent and reports cleanup with the fixed pin',async()=>{
   const {code,calls,printed}=await actualSupplyFailure464(true)
-  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','xvfb','supply'],JSON.stringify(printed))
+  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','xvfb-warmup','xvfb','supply'],JSON.stringify(printed))
   assert.equal(printed.stage,'CLEANUP');assert.equal(printed.acceptanceOperation,'SUPPLY_FIXED_CFT');assert.equal(printed.cleanupError,'SUPPLIER_ROLLBACK')
   assert.equal(printed.sourcePinSHA256,SOURCE_PIN_SHA256);assert.equal(printed.passed,false);assert.equal(printed.cases,0);assert.equal(JSON.stringify(printed).includes('INERT'),false)
 })
@@ -403,9 +404,10 @@ async function actualXvfbPhase464(kind) {
   const start=harness.indexOf("    stage='XVFB'"),end=harness.indexOf("    stage='SUPPLY'",start)
   const catchStart=harness.indexOf('  } catch { /* Nothing from an untrusted page/transport exception'),catchEnd=harness.indexOf('\n  finally {',catchStart)
   assert.ok(start>0&&end>start&&catchStart>0&&catchEnd>catchStart)
-  let calls=0,budget,displayValue,lateWaits=0
+  let calls=0,budget,displayValue,lateWaits=0,warmups=0
   const c={stage:'BUNDLE',xvfb:undefined,xvfbStartup:undefined,xvfbSpawnedAt:undefined,displayProof:undefined,chromiumStartup:undefined,observeChromiumStartup464:actualStartupObserver464,observeDisplayReady,Date,
     setTimeout(fn,ms){lateWaits++;assert.equal(ms,1500);queueMicrotask(fn);return 0},
+    execFileSync(binary,args,options){warmups++;assert.equal(binary,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-help']);assert.equal(options.timeout,5000);return''},
     observeXvfbWait464:actualXvfbWaitReader464({'/proc/4242/stat':statLine464(4242,'Xvfb','S'),'/proc/4242/task/4242/children':'4243\n','/proc/4243/stat':statLine464(4243,'xkbcomp','D'),'/proc/4242/wchan':'do_wait'},{'/proc/4242/fd':['0','1','2','3','4','5','6','7']}),
     deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}},runtime:{},remaining(){return 10000},env:{FIXED:'INERT'},
     spawn(exe,args,options){calls++;if(kind==='spawnthrow')throw Error('INERT_PRIVATE_SYNC_ERROR');assert.equal(exe,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp']);assert.equal(options.env,c.env);assert.equal(options.stdio[3],'pipe');return child},
@@ -427,10 +429,11 @@ async function actualXvfbPhase464(kind) {
   displayValue=c.actualDisplay
   const out=receipt('XVFB',false,0,c.runtime)
   child.emit('exit',null,'SIGTERM') // After catch/success snapshot: cleanup cannot rewrite it.
-  return{out,calls,budget,displayValue,child,c,lateWaits}
+  return{out,calls,budget,displayValue,child,c,lateWaits,warmups}
 }
 test('actual Xvfb spawn-error observation remains false and excludes stderr/error bodies',async()=>{
- const {out,calls,budget}=await actualXvfbPhase464('error');assert.equal(calls,1);assert.equal(budget,5000)
+ const {out,calls,budget,warmups}=await actualXvfbPhase464('error');assert.equal(calls,1);assert.equal(budget,5000);assert.equal(warmups,1,'one bounded preparation execution per measured start')
+ const noSpawn=await actualXvfbPhase464('spawnthrow');assert.equal(noSpawn.warmups,1);assert.equal(noSpawn.calls,1)
  assert.equal(out.passed,false);assert.equal(out.cases,0);assert.equal(out.xvfbStartup.step,'DISPLAY_FD');assert.equal(out.xvfbStartup.spawnError,true)
  const sync=await actualXvfbPhase464('spawnthrow');assert.equal(sync.calls,1);assert.equal(sync.budget,undefined);assert.equal(sync.out.passed,false);assert.equal(sync.out.xvfbStartup.step,'SPAWN');assert.equal(sync.out.xvfbStartup.spawnError,false);assert.equal(sync.out.xvfbStartup.exitObserved,false)
  assert.equal(out.xvfbStartup.stderrRetainedBytes,19);assert.equal(out.xvfbStartup.signal,'NONE');assert.equal(out.xvfbDisplay.state,'CHILD_ERROR');assert.equal(sync.out.xvfbDisplay,undefined);assert.equal(JSON.stringify(out).includes('INERT_PRIVATE'),false)

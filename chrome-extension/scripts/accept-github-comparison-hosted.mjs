@@ -317,6 +317,11 @@ export async function main() {
     // are unchanged; only the order of the surrounding work moved.
     stage='XVFB'
     operation='XVFB_READY'
+    // Preparation, not a readiness attempt: one bounded execution of the same
+    // binary pages in its own image and every linked library, so the fixed 5s
+    // window below measures the X server instead of the host's cold cache. It
+    // publishes no display, opens no socket and is not a retry.
+    execFileSync('/usr/bin/Xvfb',['-help'],{env,stdio:['ignore','ignore','ignore'],timeout:5000})
     xvfbStartup=observeChromiumStartup464()
     xvfbSpawnedAt=Date.now()
     xvfb=spawn('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],{env,stdio:['ignore','ignore','pipe','pipe']})
