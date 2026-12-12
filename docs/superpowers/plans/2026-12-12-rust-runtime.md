@@ -23,8 +23,8 @@ GitHub: [#1095](https://github.com/nehcuh/cmspark/issues/1095)
 | --- | --- | --- |
 | Chrome 的 `background/ws-client.ts` 和桌面宿主 | `tabs` 单次配对、只读快照、可选同站链接逐次确认 | `companion/src/ws/lifecycle.ts`、`ws-auth.ts` 和 `message-router/handlers/config.ts` 还负责原有身份、配置写入及撤销。需使用两个真实客户端验证抢占、断开、凭证轮换与迟到回执 |
 | 已登录标签与并发对话 | 临时 Chrome 执行，已登录页逐页授权。旧会话离线迁入独立副本 | `ws/tool-forward.ts`、`ws/composer-lease.ts`、`orchestrator/tab-lease.ts` 的原协议、全量工具和在线历史同步尚未由独立版接管 |
-| 菜单栏与后台执行 | 隐藏到菜单栏可继续，文字任务可逐步起草、停止、重开后手动续写，工具按次批准 | `menu-bar-agent.ts`、`daemon.ts`、`loop/loop-kernel.ts`、`computer/unattended-grant.ts` 和 `threads/stop-thread-work.ts` 的登录启动、授权失效、跨线程取消及持续自动化尚未等价。HTTP MCP 和共享长会话另需验证 |
-| 会议侧栏、会议助手与关闭流程 | macOS 本地录制、离线转写、校阅、有引用纪要及导入 | 需验证真实麦克风、系统选择器、断流和静音。原 `meeting/meeting-handlers.ts` 与扩展 `sidepanel/voice/meeting-assistant.ts` 的实时助手、翻译、视觉复核、跨端归属与知识导出同意仍需迁移 |
+| 菜单栏与后台执行 | macOS 登录项由用户选择，隐藏到菜单栏可继续，文字任务可逐步起草、停止、重开后手动续写，工具按次批准 | `menu-bar-agent.ts`、`daemon.ts`、`loop/loop-kernel.ts`、`computer/unattended-grant.ts` 和 `threads/stop-thread-work.ts` 的后台守护、授权失效、跨线程取消及持续自动化尚未等价。已用 SDK 验证匿名 Streamable HTTP MCP，持久鉴权和共享长会话仍缺失 |
+| 会议侧栏、会议助手与关闭流程 | macOS 本地录制、离线转写、校阅、单段翻译、引用问答、有引用纪要及导入 | 需验证真实麦克风、系统选择器、断流和静音。原 `meeting/meeting-handlers.ts` 与扩展 `sidepanel/voice/meeting-assistant.ts` 的实时助手、边录边译、视觉复核、跨端归属与知识导出同意仍需迁移 |
 | Windows 与 Linux | 对话、模型和历史、单页授权、文字任务和查询版本 | 原生采集和工具等未齐。需要 Windows 原生可见窗口实测。Wine 测试及已配置的 CI 不作此证明 |
 
 只有相应消费者的旧协议和授权恢复测试均通过才切换。独立应用的临时配对不能当作原客户端的长期身份。保留原版的期间，禁止在重启时自动重放中断的网页或工具动作。
