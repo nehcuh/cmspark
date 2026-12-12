@@ -447,6 +447,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let pulse: ChildProcess | undefined
   let pulseFile = ''
   let pulseStop = ''
+  let appBrowserGoneAt = 0
   const phases = new Map<string, { firstTick: number; lastTick: number; count: number }>()
   const observe = (phase: string, tick: number = uptimeTick()) => {
     const prior = phases.get(phase)
@@ -574,15 +575,22 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   // Diagnostic only: a de-identified machine pulse beside the acceptance. Its absence never
   // changes the result; the saved rows go with the other isolated desktop evidence.
   const pulseReceipt = () => {
-    let rows: any[]
-    try { rows = fs.readFileSync(pulseFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) } catch { return { available: false } }
+    let text: string
+    try { text = fs.readFileSync(pulseFile, 'utf8') } catch { return { available: false } }
+    const rows: any[] = []
+    let unparsable = 0
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue
+      try { rows.push(JSON.parse(line)) } catch { unparsable++ }
+    }
     const kinds: Record<string, number> = {}
-    for (const row of rows) kinds[String(row.k)] = (kinds[String(row.k)] ?? 0) + 1
-    const start = rows.find(row => row.k === 'start')
+    for (const row of rows) kinds[String(row?.k)] = (kinds[String(row?.k)] ?? 0) + 1
+    const start = rows.find(row => row?.k === 'start')
+    const end = rows.find(row => row?.k === 'end')
     return {
-      available: true, kinds,
-      start: start ? { pidOffset: start.pidOffset, nameOffset: start.nameOffset, threadOffset: start.threadOffset, handles: start.handles, io: start.io, names: start.names, pdh: start.pdh, counters: start.counters, shape: start.shape } : null,
-      errors: rows.filter(row => row.k === 'error').slice(0, 5).map(row => ({ stage: row.stage, where: row.where, type: row.type, code: row.code, n: row.n, detail: typeof row.detail === 'string' ? row.detail.slice(0, 300) : undefined })),
+      available: rows.length > 0, rows: rows.length, unparsable, ended: Boolean(end), kinds,
+      start: start ? { pidOffset: start.pidOffset, nameOffset: start.nameOffset, threadOffset: start.threadOffset, handles: start.handles, io: start.io, wsOffset: start.wsOffset, names: start.names, pdh: start.pdh, counters: start.counters, shape: start.shape, slots: Array.isArray(start.slots) ? start.slots.length : null } : null,
+      errors: rows.filter(row => row?.k === 'error').slice(0, 5).map(row => ({ stage: row.stage, where: row.where, type: row.type, code: row.code, n: row.n, detail: typeof row.detail === 'string' ? row.detail.slice(0, 300) : undefined })),
     }
   }
   const startPulse = async () => {
@@ -614,31 +622,62 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     }
     console.log('QUICK_CHAT_PULSE_917', JSON.stringify(pulseReceipt()))
   }
-  // Diagnostic control: the same product launch line into a fresh isolated profile, after the
-  // app window is gone, to separate a first-launch cost of the machine from a per-launch one.
+  // The browser the product would start under the isolated environment; its path never leaves the job.
+  const isolatedBrowserPath = () => {
+    const childEnv = env(false)
+    const localAppData = process.env.LOCALAPPDATA
+    try { process.env.LOCALAPPDATA = childEnv.LOCALAPPDATA; return resolveSummonerBrowserPath('win32', undefined, childEnv.PATH || '') } finally { process.env.LOCALAPPDATA = localAppData }
+  }
+  // Diagnostic only: sizes of that browser's own files by name relative to its application
+  // directory, to compare with what the machine read from disk while starting it.
+  const browserFileSizes = () => {
+    try {
+      const browserPath = isolatedBrowserPath()
+      if (!browserPath) return { unavailable: 'no-browser' }
+      const base = path.dirname(browserPath)
+      const files: [string, number][] = []
+      const walk = (dir: string, depth: number) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) { if (depth < 2) walk(full, depth + 1) } else if (entry.isFile()) files.push([path.relative(base, full).replace(/\\/g, '/'), fs.statSync(full).size])
+        }
+      }
+      walk(base, 0)
+      const megabytes = (chosen: [string, number][]) => Math.round(chosen.reduce((sum, file) => sum + file[1], 0) / 1048576)
+      return {
+        files: files.length, totalMb: megabytes(files), localesMb: megabytes(files.filter(file => file[0].startsWith('Locales/'))),
+        largest: files.sort((left, right) => right[1] - left[1]).slice(0, 12).map(([name, size]) => [name, Math.round(size / 104857.6) / 10]),
+      }
+    } catch { return { unavailable: 'unreadable' } }
+  }
+  // Diagnostic control: the same product launch line into a fresh isolated profile, once the app
+  // window is known to be gone, to separate a first-launch cost of the machine from a per-launch one.
   const warmLaunch = async (round: number) => {
     const receipt: Record<string, unknown> = { round }
     let spawnTick = 0
     try {
       if (!process.env.RUNNER_TEMP) { receipt.skipped = 'not-hosted'; return receipt }
-      if (fs.existsSync(path.join(profile, 'DevToolsActivePort'))) { receipt.skipped = 'app-window-alive'; return receipt }
+      if (!appBrowserGoneAt) { receipt.skipped = 'app-window-unconfirmed'; return receipt }
+      receipt.sinceExitMs = uptimeTick() - appBrowserGoneAt
       const dataDir = path.join(data, `warm-launch-${round}`)
       const childEnv = env(false)
-      const localAppData = process.env.LOCALAPPDATA
-      let browserPath: string | null
-      try { process.env.LOCALAPPDATA = childEnv.LOCALAPPDATA; browserPath = resolveSummonerBrowserPath('win32', undefined, childEnv.PATH || '') } finally { process.env.LOCALAPPDATA = localAppData }
+      const browserPath = isolatedBrowserPath()
+      if (!browserPath) { receipt.skipped = 'no-browser'; return receipt }
       const plan = planSummonerShellOpen('http://127.0.0.1:23403/', { platform: 'win32', browserPath, userDataDir: dataDir })
       if ('error' in plan || plan.kind !== 'app-window') { receipt.skipped = 'no-app-browser'; return receipt }
       spawnTick = uptimeTick()
+      receipt.spawnTick = spawnTick
       const child = spawn(plan.command, [...plan.args, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], { env: childEnv, stdio: 'ignore', windowsHide: false })
       await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
       let warm: Cdp | undefined
       try {
         const parts = await waitFor(() => readAppPort(path.join(dataDir, 'DevToolsActivePort'), () => {}))
         receipt.spawnToPortMs = uptimeTick() - spawnTick
+        receipt.portTick = uptimeTick()
         warm = await connect('ws://127.0.0.1:' + parts[0] + parts[1])
         await waitFor(async () => ((await warm!.call('Target.getTargets')).targetInfos as any[]).some(row => row.type === 'page'))
         receipt.spawnToPageMs = uptimeTick() - spawnTick
+        receipt.pageTick = uptimeTick()
       } finally {
         if (warm) { await warm.call('Browser.close').catch(() => {}); warm.close() }
       }
@@ -772,7 +811,8 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     if (!waitForAppBrowserExit && !fallback && tray) {
       const result = await requestAppCleanup(tray).catch(() => 'unconfirmed')
       console.log('APP_BROWSER_CLEANUP_917', result)
-    }
+      if (result === 'reaped' || result === 'already-exited') appBrowserGoneAt = uptimeTick()
+    } else if (fallback || !tray) appBrowserGoneAt = uptimeTick()
     try { await stopTray() } catch { /* best effort */ }
     const children = path.join(root, 'app-children.jsonl')
     const phaseSummary = Object.fromEntries(phases)
@@ -786,6 +826,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       }
     } catch { console.error('QUICK_CHAT_STARTUP_TRACE_UNAVAILABLE') }
     await waitForAppBrowserExit?.()
+    if (waitForAppBrowserExit) appBrowserGoneAt = uptimeTick()
     let policyCleanupError: unknown
     try {
       if (previousHideFirstRun !== undefined) {
@@ -799,6 +840,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       policyCleanupError = error
       console.error('SYSTEM_BROWSER_POLICY_CLEANUP_FAILURE', error)
     }
+    console.log('BROWSER_FILES_917', JSON.stringify(browserFileSizes()))
     for (const round of [1, 2]) console.log('WARM_LAUNCH_CONTROL_917', JSON.stringify(await warmLaunch(round)))
     await stopPulse().catch(error => console.error('QUICK_CHAT_PULSE_UNAVAILABLE', error instanceof Error ? error.message : String(error)))
     if (!completed && fs.existsSync(trayLog)) console.error(fs.readFileSync(trayLog, 'utf8').slice(-8000))

@@ -50,11 +50,12 @@ public static class QuickChat917Pulse {
   [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int informationClass, byte[] information, int length, out int returnLength);
   [DllImport("kernel32.dll")] public static extern ulong GetTickCount64();
   [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
-  [DllImport("psapi.dll")] static extern bool GetPerformanceInfo(out PerfInfo information, uint size);
+  // The unprefixed names live in psapi.dll as forwarders only; kernel32.dll exports the K32 names.
+  [DllImport("kernel32.dll", EntryPoint = "K32GetPerformanceInfo")] static extern bool GetPerformanceInfo(out PerfInfo information, uint size);
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-  [DllImport("kernel32.dll", SetLastError = true)] static extern bool EnumProcessModulesEx(IntPtr process, IntPtr modules, int size, out int needed, uint filter);
-  [DllImport("psapi.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)] static extern uint GetModuleBaseNameW(IntPtr process, IntPtr module, StringBuilder name, int size);
+  [DllImport("kernel32.dll", EntryPoint = "K32EnumProcessModulesEx", SetLastError = true)] static extern bool EnumProcessModulesEx(IntPtr process, IntPtr modules, int size, out int needed, uint filter);
+  [DllImport("kernel32.dll", EntryPoint = "K32GetModuleBaseNameW", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)] static extern uint GetModuleBaseNameW(IntPtr process, IntPtr module, StringBuilder name, int size);
   [DllImport("iphlpapi.dll")] static extern uint GetExtendedTcpTable(byte[] table, ref int size, bool order, int family, int tableClass, uint reserved);
   [DllImport("pdh.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] static extern uint PdhOpenQueryW(string source, IntPtr userData, out IntPtr query);
   [DllImport("pdh.dll", CharSet = CharSet.Unicode, ExactSpelling = true)] static extern uint PdhAddEnglishCounterW(IntPtr query, string path, IntPtr userData, out IntPtr counter);
@@ -71,13 +72,15 @@ public static class QuickChat917Pulse {
     @"\Memory\Pages Input/sec", @"\Memory\Pages Output/sec", @"\Memory\Page Faults/sec",
     @"\Memory\Cache Faults/sec", @"\Memory\Available MBytes",
     @"\Processor Information(_Total)\% of Maximum Frequency", @"\Processor Information(_Total)\% Processor Performance",
-    @"\Processor Information(_Total)\% Processor Utility"
+    @"\Processor Information(_Total)\% Processor Utility", @"\Memory\Page Reads/sec",
+    @"\PhysicalDisk(_Total)\Avg. Disk Bytes/Read", @"\Memory\Standby Cache Normal Priority Bytes", @"\Memory\Modified Page List Bytes",
+    @"\System\File Read Bytes/sec", @"\System\File Read Operations/sec", @"\Memory\Cache Bytes"
   };
   sealed class Proc {
     public uint Pid, Parent, Handles;
     public int Tag, EntryOffset, ThreadCount, CoThreads;
     public string Name = "";
-    public long Created, User, Kernel, Faults, ReadOps, WriteOps, ReadBytes, WriteBytes, WorkingSet;
+    public long Created, User, Kernel, Faults, ReadOps, WriteOps, ReadBytes, WriteBytes, WorkingSet, HardFaults;
     public long CoUser, CoKernel, CoFaults, CoReadOps, CoWriteOps, CoReadBytes, CoWriteBytes, CoWorkingSet;
     public bool Seen, Watched, CoNew, HasHandles;
     public IntPtr Handle = IntPtr.Zero;
@@ -92,8 +95,8 @@ public static class QuickChat917Pulse {
   static List<string> _coExits = new List<string>();
   static Dictionary<string, int> _errors = new Dictionary<string, int>();
   static Queue<string> _ring = new Queue<string>();
-  static int _ringMax, _nextTag, _pidOffset = 80, _nameOffset = 56, _threadOffset = -1, _stride = 80, _handles = 0, _io = 1, _names = 1, _samples;
-  static string _shape = "";
+  static int _ringMax, _nextTag, _pidOffset = 80, _nameOffset = 56, _threadOffset = -1, _stride = 80, _wsOffset, _handles = 0, _io = 1, _names = 1, _samples;
+  static string _shape = "", _slots = "[]";
   static string[] _watched = new string[0];
   static string _tcpState = "";
   static StreamWriter _out;
@@ -135,7 +138,9 @@ public static class QuickChat917Pulse {
     _errors[stage] = seen;
     if (seen != 1 && seen % 100 != 0) return;
     string message = ex.Message ?? "";
-    Emit("{\"k\":\"error\",\"stage\":" + Q(stage) + ",\"t\":" + tick + ",\"type\":" + Q(ex.GetType().Name) + ",\"hresult\":\"0x" + Marshal.GetHRForException(ex).ToString("X8") + "\",\"code\":" + Q(message.StartsWith("NT_") || message.StartsWith("TCP_") ? message : "") + ",\"n\":" + seen + "}");
+    // An entry point or library that is missing names only the function and its library.
+    bool plain = message.StartsWith("NT_") || message.StartsWith("TCP_") || ex is EntryPointNotFoundException || ex is DllNotFoundException;
+    Emit("{\"k\":\"error\",\"stage\":" + Q(stage) + ",\"t\":" + tick + ",\"type\":" + Q(ex.GetType().Name) + ",\"hresult\":\"0x" + Marshal.GetHRForException(ex).ToString("X8") + "\",\"code\":" + Q(plain ? message : "") + ",\"n\":" + seen + "}");
   }
   static string Name(byte[] b, int used, int o, long baseAddress) {
     int length = I16(b, o);
@@ -221,13 +226,60 @@ public static class QuickChat917Pulse {
     }
     return entries > 1 && matched == entries - 1 ? 1 : 2;
   }
+  // Working set, page faults and I/O counters form one block: page faults, the working set under
+  // its peak, four quota values, page file use under its peak, private pages and six I/O counts, in
+  // that order. Its position is accepted where every entry holds each value below its peak and
+  // non-negative I/O counts, and at least half of the entries a working set.
+  static bool CountersAt(byte[] b, int used, int ws) {
+    int off = 0, entries = 0, live = 0;
+    for (;;) {
+      int next = (int)I32(b, off);
+      if (I64(b, off + _pidOffset) != 0) {
+        long peak = I64(b, off + ws - 8), set = I64(b, off + ws);
+        if (set < 0 || set > peak || peak > (1L << 40) || I32(b, off + ws - 16) > 0x7fffffffu) return false;
+        if (I64(b, off + ws + 8) < I64(b, off + ws + 16) || I64(b, off + ws + 16) < 0) return false;
+        if (I64(b, off + ws + 24) < I64(b, off + ws + 32) || I64(b, off + ws + 32) < 0) return false;
+        if (I64(b, off + ws + 40) < I64(b, off + ws + 48) || I64(b, off + ws + 48) < 0) return false;
+        for (int k = 56; k <= 104; k += 8) if (I64(b, off + ws + k) < 0) return false;
+        if (set >= 65536) live++;
+        entries++;
+      }
+      if (next == 0) break;
+      off += next;
+    }
+    return entries > 0 && live * 2 >= entries;
+  }
+  // Magnitude class of every 8-byte slot of the leading entries, for a release whose layout is not
+  // the classic one, so that the layout can be read offline. No value leaves the machine.
+  static string Slots(byte[] b, int used, int span) {
+    var text = new StringBuilder(4096);
+    int off = 0, shown = 0;
+    text.Append('[');
+    for (;;) {
+      int next = (int)I32(b, off);
+      var row = new StringBuilder(96);
+      for (int slot = 0; slot < span; slot++) {
+        int at = off + _nameOffset - 48 + slot * 8;
+        long value = at + 8 <= used ? I64(b, at) : 0;
+        row.Append(value == 0 ? '0' : value < 0 ? 'k' : value < 0x100 ? 'a' : value < 0x10000 ? 'b' : value < 0x100000000L ? 'c'
+          : value < (1L << 40) ? 'd' : value < (1L << 48) ? 'e' : value < (1L << 56) ? 'f' : 'g');
+      }
+      if (shown > 0) text.Append(',');
+      text.Append(Q(row.ToString()));
+      shown++;
+      if (next == 0 || shown >= 40) break;
+      off += next;
+    }
+    return text.Append(']').ToString();
+  }
   static void Probe(byte[] b, int used) {
     long baseAddress = _pin.AddrOfPinnedObject().ToInt64();
     _threadOffset = -1;
     _pidOffset = -1;
+    _wsOffset = 0;
     foreach (int stride in new int[] { 80, 96 }) {
       foreach (int pidOffset in new int[] { 80, 88 }) {
-        for (int start = 184; start <= 320 && _threadOffset < 0; start += 8) {
+        for (int start = 184; start <= 768 && _threadOffset < 0; start += 8) {
           if (!ThreadsMatch(b, used, pidOffset, start, stride)) continue;
           _pidOffset = pidOffset;
           _threadOffset = start;
@@ -243,6 +295,7 @@ public static class QuickChat917Pulse {
       _handles = 0;
       _io = 0;
       _names = 0;
+      _slots = Slots(b, used, 80);
       // Sizes of the leading entries only, to recognise the layout of an unseen release.
       var sizes = new StringBuilder(128);
       int at = 0;
@@ -266,16 +319,15 @@ public static class QuickChat917Pulse {
     }
     if (_nameOffset < 0) _nameOffset = _pidOffset - 24;
     _handles = HandleState(b, used);
-    // Working set, page faults and I/O counters sit at fixed distances before the thread array.
-    int violations = 0;
-    int off = 0;
-    for (;;) {
-      int next = (int)I32(b, off);
-      if (off > 0 && (I64(b, off + _threadOffset - 112) > I64(b, off + _threadOffset - 120) || I64(b, off + _threadOffset - 24) < 0)) violations++;
-      if (next == 0) break;
-      off += next;
+    int found = 0;
+    for (int ws = _nameOffset + 40; ws <= _threadOffset - 104; ws += 8) {
+      if (!CountersAt(b, used, ws)) continue;
+      found++;
+      _wsOffset = ws;
     }
-    _io = violations == 0 ? 1 : 2;
+    _io = found == 1 ? 1 : 0;
+    if (_io != 1) _wsOffset = 0;
+    if (_threadOffset != _nameOffset + 200 || _io != 1 || _wsOffset != _nameOffset + 88) _slots = Slots(b, used, (_threadOffset - _nameOffset + 48) / 8);
   }
   static string OpenCounters() {
     uint status;
@@ -505,31 +557,35 @@ public static class QuickChat917Pulse {
         _born.Add(proc);
         if (proc.Watched) trigger = true;
       }
-      long userTime = I64(_buffer, off + _nameOffset - 16), kernelTime = I64(_buffer, off + _nameOffset - 8);
+      // The leading idle entry carries the system idle time where a process keeps its own times.
+      long userTime = pid == 0 ? 0 : I64(_buffer, off + _nameOffset - 16), kernelTime = pid == 0 ? 0 : I64(_buffer, off + _nameOffset - 8);
+      long hardFaults = _wsOffset > 0 ? (long)I32(_buffer, off + _nameOffset - 40) : 0;
       long workingSet = 0, faults = 0, readOps = 0, writeOps = 0, readBytes = 0, writeBytes = 0;
-      if (_threadOffset >= 0 && _io == 1) {
-        workingSet = I64(_buffer, off + _threadOffset - 112);
-        faults = (long)I32(_buffer, off + _threadOffset - 128);
-        readOps = I64(_buffer, off + _threadOffset - 48);
-        writeOps = I64(_buffer, off + _threadOffset - 40);
-        readBytes = I64(_buffer, off + _threadOffset - 24);
-        writeBytes = I64(_buffer, off + _threadOffset - 16);
+      if (_wsOffset > 0) {
+        workingSet = I64(_buffer, off + _wsOffset);
+        faults = (long)I32(_buffer, off + _wsOffset - 16);
+        readOps = I64(_buffer, off + _wsOffset + 64);
+        writeOps = I64(_buffer, off + _wsOffset + 72);
+        readBytes = I64(_buffer, off + _wsOffset + 88);
+        writeBytes = I64(_buffer, off + _wsOffset + 96);
       }
       long userDelta = Math.Max(0, userTime - proc.User), kernelDelta = Math.Max(0, kernelTime - proc.Kernel), setDelta = Math.Max(0, workingSet - proc.WorkingSet);
       long faultDelta = Math.Max(0, faults - proc.Faults), readDelta = Math.Max(0, readBytes - proc.ReadBytes), writeDelta = Math.Max(0, writeBytes - proc.WriteBytes);
+      long hardDelta = Math.Max(0, hardFaults - proc.HardFaults);
       long readOpsDelta = Math.Max(0, readOps - proc.ReadOps), writeOpsDelta = Math.Max(0, writeOps - proc.WriteOps);
       proc.Parent = parent;
-      proc.User = userTime; proc.Kernel = kernelTime; proc.WorkingSet = workingSet; proc.Faults = faults;
+      proc.User = userTime; proc.Kernel = kernelTime; proc.WorkingSet = workingSet; proc.Faults = faults; proc.HardFaults = hardFaults;
       proc.ReadOps = readOps; proc.WriteOps = writeOps; proc.ReadBytes = readBytes; proc.WriteBytes = writeBytes;
       proc.ThreadCount = threads; proc.EntryOffset = off; proc.Seen = true;
       if (_handles == 1) { proc.Handles = I32(_buffer, off + _nameOffset + 40); proc.HasHandles = true; }
       _order.Add(proc);
-      if (!fresh && (userDelta != 0 || kernelDelta != 0 || faultDelta != 0 || readDelta != 0 || writeDelta != 0 || setDelta != 0)) {
+      if (!fresh && (userDelta != 0 || kernelDelta != 0 || faultDelta != 0 || hardDelta != 0 || readDelta != 0 || writeDelta != 0 || setDelta != 0)) {
         b.Length = 0;
         b.Append("{\"k\":\"p\",\"t\":").Append(tick).Append(",\"p\":").Append(proc.Tag);
         if (userDelta != 0) b.Append(",\"u\":").Append(Ms(userDelta));
         if (kernelDelta != 0) b.Append(",\"ke\":").Append(Ms(kernelDelta));
         if (faultDelta != 0) b.Append(",\"f\":").Append(faultDelta);
+        if (hardDelta != 0) b.Append(",\"hf\":").Append(hardDelta);
         b.Append(",\"th\":").Append(threads).Append(",\"ws\":").Append(workingSet >> 10);
         if (proc.HasHandles) b.Append(",\"h\":").Append(proc.Handles);
         if (readDelta != 0 || writeDelta != 0 || readOpsDelta != 0 || writeOpsDelta != 0)
@@ -569,7 +625,7 @@ public static class QuickChat917Pulse {
       _out.Flush();
       SyncCoarse();
     } else {
-      _ring.Enqueue(system + "\n" + string.Join("\n", pending.ToArray()));
+      _ring.Enqueue(pending.Count == 0 ? system : system + "\n" + string.Join("\n", pending.ToArray()));
       while (_ring.Count > _ringMax) _ring.Dequeue();
     }
     _samples++;
@@ -686,7 +742,7 @@ public static class QuickChat917Pulse {
       for (int i = 0; i < _counter.Length; i++) if (_counter[i] == IntPtr.Zero) failed.Add(i.ToString(CultureInfo.InvariantCulture));
       Emit("{\"k\":\"start\",\"t\":" + started + ",\"at\":" + Iso(startedUtc) + ",\"interval\":" + intervalMs + ",\"fine\":" + fineMs + ",\"ring\":" + ringMs
         + ",\"cpu\":" + Environment.ProcessorCount + ",\"pidOffset\":" + _pidOffset + ",\"nameOffset\":" + _nameOffset + ",\"threadOffset\":" + _threadOffset + ",\"stride\":" + _stride
-        + ",\"handles\":" + _handles + ",\"io\":" + _io + ",\"names\":" + _names + ",\"counters\":[" + string.Join(",", failed.ToArray()) + "],\"pdh\":" + (counters == null ? "null" : Q(counters)) + ",\"shape\":[" + _shape + "]}");
+        + ",\"handles\":" + _handles + ",\"io\":" + _io + ",\"names\":" + _names + ",\"wsOffset\":" + _wsOffset + ",\"counters\":[" + string.Join(",", failed.ToArray()) + "],\"pdh\":" + (counters == null ? "null" : Q(counters)) + ",\"shape\":[" + _shape + "],\"slots\":" + _slots + "}");
       lock (_gate) { _out.Flush(); }
       if (readyFile != null && readyFile.Length > 0) File.WriteAllText(readyFile, "ready");
       Thread modules = new Thread(ModuleLoop);
@@ -736,16 +792,23 @@ try {
 }
 catch { Write-PulseFailure 'run' ([string]$_.Exception.Message) }
 try {
-  $computer = Get-CimInstance -ClassName Win32_ComputerSystem -Property TotalPhysicalMemory -ErrorAction Stop
-  $processors = @(Get-CimInstance -ClassName Win32_Processor -Property NumberOfLogicalProcessors, MaxClockSpeed -ErrorAction Stop)
+  $computer = Get-CimInstance -ClassName Win32_ComputerSystem -Property TotalPhysicalMemory, Manufacturer, Model, HypervisorPresent -ErrorAction Stop
+  $processors = @(Get-CimInstance -ClassName Win32_Processor -Property NumberOfLogicalProcessors, MaxClockSpeed, Name -ErrorAction Stop)
   Write-PulseLine (([ordered]@{
     k = 'machine'; at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'); os = [Environment]::OSVersion.VersionString
     cpus = [Environment]::ProcessorCount; memoryMb = [int]($computer.TotalPhysicalMemory / 1MB)
     logical = [int]($processors | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum
     maxClock = [int]($processors | Measure-Object -Property MaxClockSpeed -Maximum).Maximum
+    manufacturer = [string]$computer.Manufacturer; model = [string]$computer.Model; hypervisor = [bool]$computer.HypervisorPresent
+    processor = [string]($processors | Select-Object -First 1 -ExpandProperty Name)
   } | ConvertTo-Json -Compress))
 }
 catch { Write-PulseFailure 'machine' ([string]$_.Exception.Message) }
+try {
+  $disks = @(Get-PhysicalDisk -ErrorAction Stop | ForEach-Object { @([string]$_.MediaType, [string]$_.BusType, [int]($_.Size / 1GB), [int]$_.LogicalSectorSize) })
+  Write-PulseLine (([ordered]@{ k = 'disks'; at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'); d = $disks } | ConvertTo-Json -Compress -Depth 4))
+}
+catch { Write-PulseFailure 'disks' ([string]$_.Exception.Message) }
 try {
   $status = Get-MpComputerStatus -ErrorAction Stop
   $fields = 'AMServiceEnabled', 'AntispywareEnabled', 'AntivirusEnabled', 'BehaviorMonitorEnabled', 'IoavProtectionEnabled', 'NISEnabled',
