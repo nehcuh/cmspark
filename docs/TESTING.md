@@ -1,5 +1,11 @@
 # TESTING
 
+## #1086、#1087 租约、原生样机与视觉回归
+
+按 [租约实验](../rust/lease/README.md) 跑 Rust 单测、差分重放和错误变异。[Anneal](../rust/verification/README.md) 的 `--check-receipts` 只核对已有回执，重新证明需要独立 x86-64 Linux 环境。原生样机的 [GPUI Kit 测试](../rust/desktop/README.md) 使用本地模拟消息，原生截图需要图形会话。
+
+先按 `.nvmrc` 切换 Node 并构建 Companion，再在 `chrome-extension` 中执行 `uv run --no-project --with playwright python scripts/test-workspace-appearance.py --screenshots /tmp/cmspark-ui`。它启动隔离的本机夹具，使用实际 React 页面，核对工作台重排、更多菜单、单行气泡、输入法事件、主题和滚动位置。快速对话的标题、菜单、窗口提示和对比度由 `companion/tests/summoner-web.test.ts` 覆盖。见[界面对照](design/desktop-1087/index.html)。
+
 ## #904 截图视觉模型复用
 
 `companion/tests/vision-reuse-toggle-904.test.ts` 覆盖截图总开关、独立模型选择、主模型切换、配置保存与重载时的专用凭据保留；`vision-reuse-probe-904.test.ts` 通过真实本机 HTTP 设置路由及 WebSocket handler 验证测试连接选用的 Key 和鉴权头。通过 `companion/scripts/run-tests.mjs` 运行，数据目录与真实安装隔离。

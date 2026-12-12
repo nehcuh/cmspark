@@ -121,8 +121,14 @@ FocusBand's confirmation/stop priority is authoritative. Cockpit confirmation
 DOM/handlers are outside this visual batch. Resizing never grants desktop privileges.
 
 ## Visual language
+[Workspace and Quick Chat refresh #1087](docs/design/desktop-1087/index.html)
+keeps the brand mark and indigo actions. Use cool neutral surfaces, slate text
+and pale indigo for selected destinations and user messages. The Today heading
+scales from 26 to 34px. Keep the meeting action and the local connection state
+visible. Group secondary tools without removing their accessible labels.
+
 `chrome-extension/src/sidepanel/ui/tokens.ts` owns new React colors; Companion HTML
-mirrors the palette without a new bundler. Use pale violet surface, white reading
+mirrors the palette without a new bundler. Use a white reading
 surface, dark ink and accessible indigo primary/on-primary pairs. System sans,
 14–16px body, 12–14px control labels and a larger responsive headline for the
 active meeting or today. Use 4/8/12/16/24/32px spacing, rounded primary actions,
@@ -149,7 +155,8 @@ respects reduced motion. Automated checks are not a conformance certification.
 ## Responsive behavior
 320–759px: full-width conversation, no fixed wide columns; nonmodal navigation
 bounded to 36dvh (28dvh below 560px height), independently scrollable. At 760px+:
-persistent 220px navigation; conversation reading width up to 780px. ContextPanelHost
+persistent 220px navigation (244px in the full workspace from 1200px);
+conversation reading width up to 780px. ContextPanelHost
 is bounded to min(36dvh, 360px), or 28dvh at short height, and yields to confirmation.
 Wide settings use a bounded centered dialog. Only message/supporting content shrinks;
 composer/stop remain reachable. Long titles wrap/truncate without hiding actions.
