@@ -3,6 +3,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { channel } from 'node:diagnostics_channel'
 import fs from 'node:fs'
+import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -736,23 +737,37 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       }
     } catch { return { unavailable: 'unreadable' } }
   }
-  // A loopback address that nothing listens on, so that a control page never reaches the product's
-  // own server while the tray is up.
-  const inertAddress = async () => {
-    const server = net.createServer()
+  // A loopback page of this test for a control launch: one static document with a marker
+  // element, served only for the time of that launch, so that a control page never reaches
+  // the product's own server.
+  const controlPage = async () => {
+    const document = '<!doctype html><meta charset="utf-8"><title>control</title><h1>control</h1><p id="control-marker">control</p>'
+    const server = http.createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      response.end(document)
+    })
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
-    const port = (server.address() as net.AddressInfo).port
-    await new Promise<void>(resolve => server.close(() => resolve()))
-    return 'http://127.0.0.1:' + port + '/'
+    return {
+      address: 'http://127.0.0.1:' + (server.address() as net.AddressInfo).port + '/',
+      close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections() }),
+    }
   }
-  // Diagnostic control: the same product launch line into a fresh isolated profile, timed until
-  // its page has loaded. Round 0 runs before any app window exists, opens an inert address, and
-  // measures what a first launch of the app browser costs on this machine; later rounds run once
-  // the app window is known to be gone and separate a first-launch cost of the machine from a
-  // per-launch one.
+  // Diagnostic control: the same product launch line into a fresh isolated profile, timed
+  // until the page it asked for has loaded. Round 0 measures what a first launch of the app
+  // browser costs on this machine; later rounds run once the app window is known to be gone
+  // and separate a first-launch cost of the machine from a per-launch one. The launch is
+  // ended on every path, over CDP when it was reached and otherwise where it stands, so that
+  // nothing of it outlives its receipt.
   const launchControl = async (round: number, afterExit: boolean, budgetMs: number) => {
     const receipt: Record<string, unknown> = { round }
+    let page: Awaited<ReturnType<typeof controlPage>> | undefined
+    let child: ChildProcess | undefined
+    let warm: Cdp | undefined
     let spawnTick = 0
+    // One budget for the whole launch: each step gets what the steps before it left, so that
+    // a launch which is too slow ends, and is recorded, within its budget.
+    const begunAt = Date.now()
+    const left = () => Math.max(0, budgetMs - (Date.now() - begunAt))
     try {
       if (!process.env.RUNNER_TEMP) { receipt.skipped = 'not-hosted'; return receipt }
       if (afterExit) {
@@ -763,44 +778,50 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       const childEnv = env(false)
       const browserPath = isolatedBrowserPath()
       if (!browserPath) { receipt.skipped = 'no-browser'; return receipt }
-      const plan = planSummonerShellOpen(round === 0 ? await inertAddress() : 'http://127.0.0.1:23403/', { platform: 'win32', browserPath, userDataDir: dataDir })
+      page = await controlPage()
+      const plan = planSummonerShellOpen(page.address, { platform: 'win32', browserPath, userDataDir: dataDir })
       if ('error' in plan || plan.kind !== 'app-window') { receipt.skipped = 'no-app-browser'; return receipt }
       spawnTick = uptimeTick()
       receipt.spawnTick = spawnTick
-      const child = spawn(plan.command, [...plan.args, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], { env: childEnv, stdio: 'ignore', windowsHide: false })
-      await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
-      let warm: Cdp | undefined
-      try {
-        const parts = await waitFor(() => readAppPort(path.join(dataDir, 'DevToolsActivePort'), () => {}), budgetMs)
-        receipt.spawnToPortMs = uptimeTick() - spawnTick
-        receipt.portTick = uptimeTick()
-        warm = await connect('ws://127.0.0.1:' + parts[0] + parts[1])
-        const target = await waitFor(async () => ((await warm!.call('Target.getTargets')).targetInfos as any[]).find(row => row.type === 'page')?.targetId, budgetMs)
-        receipt.spawnToPageMs = uptimeTick() - spawnTick
-        receipt.pageTick = uptimeTick()
-        // Everything a page needs the first time, the fonts and the renderer code included.
-        const session = await warm.attach(target)
-        await waitFor(() => warm!.evaluate(session, 'document.readyState === "complete"'), budgetMs)
-        receipt.spawnToReadyMs = uptimeTick() - spawnTick
-        receipt.readyTick = uptimeTick()
-      } finally {
-        if (warm) { await warm.call('Browser.close').catch(() => {}); warm.close() }
-      }
-      const closed = await Promise.race([
-        exit(child).then(() => true),
-        new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 15_000); timer.unref() }),
-      ])
-      if (closed === null && typeof child.pid === 'number') {
-        child.kill()
-        await Promise.race([
-          exit(child).catch(() => null),
-          new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 5_000); timer.unref() }),
-        ])
-      }
-      receipt.closed = child.exitCode !== null || child.signalCode !== null
-      receipt.totalMs = uptimeTick() - spawnTick
+      child = spawn(plan.command, [...plan.args, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], { env: childEnv, stdio: 'ignore', windowsHide: false })
+      await new Promise<void>((resolve, reject) => { child!.once('spawn', resolve); child!.once('error', reject) })
+      const parts = await waitFor(() => readAppPort(path.join(dataDir, 'DevToolsActivePort'), () => {}), left())
+      receipt.spawnToPortMs = uptimeTick() - spawnTick
+      receipt.portTick = uptimeTick()
+      warm = await connect('ws://127.0.0.1:' + parts[0] + parts[1])
+      const target = await waitFor(async () => ((await warm!.call('Target.getTargets')).targetInfos as any[]).find(row => row.type === 'page')?.targetId, left())
+      receipt.spawnToPageMs = uptimeTick() - spawnTick
+      receipt.pageTick = uptimeTick()
+      // A new page target reports its document complete while it still shows the initial
+      // empty one, so what counts is the document the launch asked for: its marker exists
+      // only after the first navigation has committed, in the first renderer. Everything a
+      // page needs the first time, the fonts and the renderer code included, happens there.
+      const session = await warm.attach(target)
+      await waitFor(() => warm!.evaluate(session,
+        `location.href === ${JSON.stringify(page!.address)} && document.readyState === 'complete' && document.getElementById('control-marker') !== null`), left())
+      receipt.spawnToDocumentMs = uptimeTick() - spawnTick
+      receipt.documentTick = uptimeTick()
     } catch (error) {
       receipt.failure = (error instanceof Error ? error.message : String(error)).slice(0, 200)
+    } finally {
+      if (warm) { await warm.call('Browser.close').catch(() => {}); warm.close() }
+      else if (child && typeof child.pid === 'number') child.kill()
+      if (child && spawnTick) {
+        const closed = await Promise.race([
+          exit(child).then(() => true, () => true),
+          new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 15_000); timer.unref() }),
+        ])
+        if (closed === null && typeof child.pid === 'number') {
+          child.kill()
+          await Promise.race([
+            exit(child).then(() => true, () => true),
+            new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 5_000); timer.unref() }),
+          ])
+        }
+        receipt.closed = child.exitCode !== null || child.signalCode !== null
+        receipt.totalMs = uptimeTick() - spawnTick
+      }
+      if (page) await page.close().catch(() => {})
     }
     return receipt
   }
