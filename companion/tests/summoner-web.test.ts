@@ -7,6 +7,7 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as http from "node:http"
 import * as child_process from "node:child_process"
+import { runInNewContext } from "node:vm"
 import * as path from "node:path"
 import {
   startSummonerWebServer,
@@ -159,6 +160,67 @@ describe("summoner-web server", { concurrency: 1 }, () => {
       req.end()
     })
     assert.equal(r.status, 403)
+  })
+
+  test("#1087 compact header retains actionable buttons, live size label and focus", async () => {
+    const { body } = await request({ method: "GET", port, path: "/" })
+    const css = body.match(/<style>([\s\S]*?)<\/style>/)?.[1]
+    assert.ok(css)
+    assert.match(body, /id="windowMode"[^>]*>[\s\S]*?id="sizeLabel" class="brand-label"/)
+    // The live button must not depend on a resize notification from the native host.
+    const button = { title: "", onclick: () => {} }
+    const caption = { textContent: "" }
+    const resize = body.slice(body.indexOf("var windowExpanded="), body.indexOf("const pinButton="))
+    runInNewContext(resize, {
+      window: { matchMedia: () => ({ matches: false }) },
+      $: (id: string) => id === "windowMode" ? button : caption,
+      placeWindow() {}, showHistory() {}, setStatus() {},
+    })
+    for (const expected of ["展开", "收起", "展开"]) {
+      assert.equal(caption.textContent, expected)
+      assert.equal(button.title, caption.textContent)
+      button.onclick()
+    }
+    assert.match(css, /\.field:focus-within\{[^}]*border-color:var\(--accent\)/)
+    assert.doesNotMatch(css, /\.thread-heading[^{}]*\{[^}]*background:/)
+
+    // At narrow widths hiding the button or its accessible name breaks keyboard resizing.
+    const compact = [...css.matchAll(/@media\s*\(max-width:\s*(\d+)px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)]
+      .filter(([, width]) => Number(width) >= 320)
+      .map(([, , block]) => block).join("\n")
+    assert.match(compact, /#windowMode \.brand-label\s*\{[^}]*position:\s*absolute/)
+    assert.doesNotMatch(compact, /#(?:historyOpen|windowMode|newChat|meetingOpen|moreActions)[^{]*\{[^}]*display:\s*none/)
+  })
+
+  test("#1087 text, message actions and send controls retain contrast on both chat surfaces", async () => {
+    const { body } = await request({ method: "GET", port, path: "/" })
+    const css = body.match(/<style>([\s\S]*?)<\/style>/)?.[1]
+    assert.ok(css)
+    const palettes = [...css.matchAll(/\.body\s*,\s*\.composer\s*\{([^}]*)\}/g)]
+    assert.equal(palettes.length, 2, "expected light and dark chat palettes")
+    function luminance(hex: string) {
+      const digits = hex.length === 3 ? hex.replace(/./g, "$&$&") : hex
+      const linear = (i: number) => {
+        const channel = Number.parseInt(digits.slice(i, i + 2), 16) / 255
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+      }
+      return 0.2126 * linear(0) + 0.7152 * linear(2) + 0.0722 * linear(4)
+    }
+    for (const [, block] of palettes) {
+      const colors = new Map([...block.matchAll(/--([\w-]+):\s*#([\da-f]{3}|[\da-f]{6})\s*;/gi)]
+        .map(([, name, hex]) => [name, luminance(hex)]))
+      const legible = (fg: string, bg: string) => {
+        const a = colors.get(fg), b = colors.get(bg)
+        assert.ok(a !== undefined && b !== undefined, `missing ${fg} or ${bg}`)
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5
+      }
+      for (const [fg, bg] of [["text", "desk"], ["text", "tint"], ["secondary", "desk"],
+        ["faint", "desk"], ["faint", "paper"], ["accent", "tint"], ["accent-ink", "accent"]]) {
+        assert.ok(legible(fg, bg), `${fg} on ${bg} must reach 4.5:1`)
+      }
+      colors.set("accent-ink", colors.get("accent")!)
+      assert.equal(legible("accent-ink", "accent"), false)
+    }
   })
 
   test("GET / with token → 200 HTML workbench", async () => {

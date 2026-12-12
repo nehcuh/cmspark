@@ -2995,7 +2995,11 @@ try{
   // Remember the requested size ourselves. matchMedia lags behind the native
   // window animation, so reading it here made a second click expand again.
   var windowExpanded=window.matchMedia("(min-width:760px)").matches;
-  function updateWindowMode(){$("sizeLabel").textContent=windowExpanded?"收起":"展开"}
+  function updateWindowMode(){
+    var label=windowExpanded?"收起":"展开";
+    $("sizeLabel").textContent=label;
+    $("windowMode").title=label;
+  }
   updateWindowMode();
   $("windowMode").onclick=function(){
     windowExpanded=!windowExpanded;
