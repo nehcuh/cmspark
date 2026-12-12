@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      experiment:
+        description: 'Diagnostic conditions beside the acceptance, empty for the plain run: cold-control, load-<readers>, or cold-control+load-<readers>'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -50,6 +55,7 @@ jobs:
         env:
           CMSPARK_QUICK_CHAT_WINDOWS_917: '1'
           CMSPARK_QUICK_CHAT_GESTURE: ${{ matrix.gesture }}
+          CMSPARK_917_EXPERIMENT: ${{ inputs.experiment }}
         run: node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js
       - name: Preserve isolated input events and desktop evidence
         if: always()

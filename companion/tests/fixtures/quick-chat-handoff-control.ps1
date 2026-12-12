@@ -53,15 +53,18 @@ $self = [Diagnostics.Process]::GetCurrentProcess()
 try {
   $exe = $self.MainModule.FileName
   $spawned = [DateTimeOffset]::new($self.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
-  $rows = foreach ($case in 'wrong-exe','no-source','new-input','late','recheck-input','send-zero','valid','exact','disabled','no-opt-in') {
+  $rows = foreach ($case in 'wrong-exe','no-source','new-input','late','recheck-input','send-zero','valid','exact','fresh-spawn','reused-pid','disabled','no-opt-in') {
     $env:CMSPARK_QUICK_CHAT_WINDOWS_917 = if ($case -eq 'no-opt-in') { '0' } else { '1' }
     $env:CMSPARK_917_HANDOFF_RECEIPT = if ($case -eq 'disabled') { '0' } else { '1' }
     $expectedExe = if ($case -eq 'wrong-exe') { 'other-controlled-executable' } else { $exe }
+    # A browser whose creation time lands a few milliseconds after the recorded spawn is the
+    # process just started, not a reused identifier; one created a minute later is not.
+    $recorded = $spawned - $(if ($case -eq 'fresh-spawn') { 8 } elseif ($case -eq 'reused-pid') { 60000 } else { 0 })
     $buffer = [IO.StringWriter]::new()
     $original = [Console]::Out
     try {
       [Console]::SetOut($buffer)
-      & $invoke $ParentPid $PID $expectedExe 1000 $spawned '127.0.0.1_/'
+      & $invoke $ParentPid $PID $expectedExe 1000 $recorded '127.0.0.1_/'
     } finally { [Console]::SetOut($original); $buffer.Dispose() }
     [pscustomobject]@{ scenario = $case; output = $buffer.ToString(); attempts = [QuickChatForeground]::Attempts }
   }

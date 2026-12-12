@@ -3,11 +3,14 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { channel } from 'node:diagnostics_channel'
 import fs from 'node:fs'
+import http from 'node:http'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import WebSocket from 'ws'
+import { planSummonerShellOpen, resolveSummonerBrowserPath } from '../src/summoner/shell-open'
 
 const gesture = process.env.CMSPARK_QUICK_CHAT_GESTURE
 const enabled = process.platform === 'win32' && process.env.CMSPARK_QUICK_CHAT_WINDOWS_917 === '1' && (gesture === 'left' || gesture === 'right')
@@ -89,11 +92,17 @@ function exit(child: ChildProcess): Promise<{ code: number | null; signal: NodeJ
   })
 }
 
-async function waitFor<T>(probe: () => Promise<T | false> | T | false, timeoutMs = 15_000): Promise<T> {
+async function waitFor<T>(
+  probe: () => Promise<T | false> | T | false,
+  timeoutMs = 15_000,
+  onSample?: (value: T | false, deadlineDeltaMs: number) => void,
+): Promise<T> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const value = await probe()
-    if (Date.now() >= deadline) throw new Error('WAIT_TIMEOUT')
+    const deadlineDeltaMs = Date.now() - deadline
+    onSample?.(value, deadlineDeltaMs)
+    if (deadlineDeltaMs >= 0) throw new Error('WAIT_TIMEOUT')
     if (value) return value
     await new Promise(resolve => setTimeout(resolve, 50))
   }
@@ -129,6 +138,20 @@ async function requestAppCleanup(tray: ChildProcess) {
   }
 }
 
+// Conditions that only a dispatched experiment adds beside the acceptance's own flow: a first
+// launch of the app browser timed before the gesture, and readers that keep the disk busy.
+// A push or pull request run carries neither, and a name that is not one of these is refused, so
+// that no run is read as an experiment it did not run.
+function parseQuickChatExperiment(value: string): { coldControl: boolean; loadThreads: number } {
+  const parts = value ? value.split('+') : []
+  const coldControl = parts.includes('cold-control')
+  const loads = parts.filter(part => /^load-\d{1,2}$/.test(part))
+  if (parts.some(part => part !== 'cold-control' && !/^load-\d{1,2}$/.test(part)) || parts.length !== Number(coldControl) + loads.length || loads.length > 1) {
+    throw new Error('UNKNOWN_QUICK_CHAT_EXPERIMENT:' + value)
+  }
+  return { coldControl, loadThreads: loads.length ? Number(loads[0].slice(5)) : 0 }
+}
+
 function readAppPort(file: string, observe: (state: string) => void) {
   try {
     const lines = fs.readFileSync(file, 'utf8').trim().split(/\r?\n/)
@@ -153,6 +176,16 @@ test('the app port probe distinguishes a missing, incomplete and valid dedicated
   fs.writeFileSync(file, '23407\r\n/devtools/browser/fixture')
   assert.deepEqual(probe(), ['23407', '/devtools/browser/fixture'])
   assert.deepEqual(states, ['port-missing', 'port-invalid', 'port-valid'])
+})
+
+test('a dispatched quick-chat experiment names only a first-launch control and one disk load', () => {
+  assert.deepEqual(parseQuickChatExperiment(''), { coldControl: false, loadThreads: 0 })
+  assert.deepEqual(parseQuickChatExperiment('cold-control'), { coldControl: true, loadThreads: 0 })
+  assert.deepEqual(parseQuickChatExperiment('load-4'), { coldControl: false, loadThreads: 4 })
+  assert.deepEqual(parseQuickChatExperiment('cold-control+load-2'), { coldControl: true, loadThreads: 2 })
+  for (const unknown of ['none', 'cold-control+cold-control', 'load-2+load-4', 'load-', 'load-123', 'warm', ' cold-control', 'cold-control+', '+load-2']) {
+    assert.throws(() => parseQuickChatExperiment(unknown), /UNKNOWN_QUICK_CHAT_EXPERIMENT:/, unknown)
+  }
 })
 
 test('child receipts bind actual asynchronous spawn and exit to the app and its own helper', async t => {
@@ -391,10 +424,30 @@ test('the staged foreground helper reports its first refusal or native send resu
     ['send-zero', 1, 'complete', 'send', 'send-zero', true, 1453, 1453],
     ['valid', 1, 'complete', 'send', 'send-nonzero', true, 1453, 1453],
     ['exact', 1, 'complete', 'send', 'send-nonzero', true, 11000, 11000],
+    ['fresh-spawn', 1, 'complete', 'send', 'send-nonzero', true, 1453, 1453],
+    ['reused-pid', 0, 'complete', 'identity', 'process-start', false, 1453, 1453],
     ['disabled', 1, 'missing', undefined, undefined, undefined, undefined, undefined],
     ['no-opt-in', 1, 'missing', undefined, undefined, undefined, undefined, undefined],
   ])
 })
+
+// null means the predicate did not observe that input.
+type TrayReadyRead = {
+  pidKnown: boolean
+  miniMarker: boolean | null
+  statusFile: 'missing' | 'read-error' | 'invalid-json' | 'parsed' | null
+  running: boolean | null
+  reachable: boolean | null
+  autoStartObserved: boolean | null
+  burstDeltaMs: number | 'invalid' | null
+}
+
+type TrayReadySample = TrayReadyRead & { ready: boolean; deadlineDeltaMs: number }
+
+// Keep signed differences only, saturated at the respective wait budget.
+function boundedDelta(delta: number, budget: number): number {
+  return Math.max(-budget, Math.min(budget, delta))
+}
 
 test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary`, {
   skip: !enabled,
@@ -419,6 +472,14 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   let trayOutput = ''
   let companionAutoStartAt = 0
   let retainedProfile = ''
+  let pulse: ChildProcess | undefined
+  let pulseFile = ''
+  let pulseStop = ''
+  let diskLoad: ChildProcess | undefined
+  let diskLoadFile = ''
+  let diskLoadStop = ''
+  const experiment = parseQuickChatExperiment(String(process.env.CMSPARK_917_EXPERIMENT || ''))
+  let appBrowserGoneAt = 0
   const phases = new Map<string, { firstTick: number; lastTick: number; count: number }>()
   const observe = (phase: string, tick: number = uptimeTick()) => {
     const prior = phases.get(phase)
@@ -473,14 +534,60 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     } catch { return false }
   }
   const miniReadyFile = () => path.join(root, `mini-ready-${tray?.pid ?? 0}`)
-  const trayReady = () => {
-    if (!tray?.pid || !fs.existsSync(miniReadyFile())) return false
+  const trayReady = (read?: TrayReadyRead) => {
+    const pidKnown = Boolean(tray?.pid)
+    if (read) read.pidKnown = pidKnown
+    if (!pidKnown) return false
+    const miniMarker = fs.existsSync(miniReadyFile())
+    if (read) read.miniMarker = miniMarker
+    if (!miniMarker) return false
+    let contents: string
     try {
-      const state = JSON.parse(fs.readFileSync(path.join(data, '.menu-bar-status.json'), 'utf8'))
+      contents = fs.readFileSync(path.join(data, '.menu-bar-status.json'), 'utf8')
+    } catch (error) {
+      if (read) read.statusFile = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'read-error'
+      return false
+    }
+    try {
+      const state = JSON.parse(contents)
+      if (read) read.statusFile = 'parsed'
       const checkedAt = Date.parse(state.lastCheckedAt)
       const finalBurstObserved = !companionAutoStartAt || (Number.isFinite(checkedAt) && checkedAt >= companionAutoStartAt + 7000)
-      return state.companionStatus === 'running' && state.wsConnected === true && finalBurstObserved
-    } catch { return false }
+      if (read) {
+        read.autoStartObserved = Boolean(companionAutoStartAt)
+        if (companionAutoStartAt) {
+          read.burstDeltaMs = Number.isFinite(checkedAt)
+            ? boundedDelta(checkedAt - (companionAutoStartAt + 7000), 7000)
+            : 'invalid'
+        }
+      }
+      const running = state.companionStatus === 'running'
+      if (read) read.running = running
+      if (!running) return false
+      const reachable = state.wsConnected === true
+      if (read) read.reachable = reachable
+      return reachable && finalBurstObserved
+    } catch {
+      if (read && read.statusFile === null) read.statusFile = 'invalid-json'
+      return false
+    }
+  }
+  const initialTrayReady: { lastBeforeDeadline: TrayReadySample | null; terminal: TrayReadySample | null } = {
+    lastBeforeDeadline: null, terminal: null,
+  }
+  const waitForInitialTrayReady = () => {
+    let read: TrayReadyRead
+    return waitFor(() => {
+      read = {
+        pidKnown: false, miniMarker: null, statusFile: null, running: null,
+        reachable: null, autoStartObserved: null, burstDeltaMs: null,
+      }
+      return trayReady(read)
+    }, undefined, (ready, delta) => {
+      const sample = { ...read, ready, deadlineDeltaMs: boundedDelta(delta, 15_000) }
+      if (delta < 0) initialTrayReady.lastBeforeDeadline = sample
+      if (ready || delta >= 0) initialTrayReady.terminal = sample
+    })
   }
   const stopTray = async () => {
     if (tray && tray.exitCode === null && tray.signalCode === null) {
@@ -495,6 +602,228 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       }
     }
     await execFileAsync(process.execPath, ['dist/index.js', 'daemon', 'stop'], { cwd: path.resolve('.'), env: env(fallback), timeout: 20_000 }).catch(() => {})
+  }
+
+  // Diagnostic only: a de-identified machine pulse beside the acceptance. Its absence never
+  // changes the result; the saved rows go with the other isolated desktop evidence.
+  const pulseReceipt = () => {
+    let text: string
+    try { text = fs.readFileSync(pulseFile, 'utf8') } catch { return { available: false } }
+    const rows: any[] = []
+    let unparsable = 0
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue
+      try { rows.push(JSON.parse(line)) } catch { unparsable++ }
+    }
+    const kinds: Record<string, number> = {}
+    for (const row of rows) kinds[String(row?.k)] = (kinds[String(row?.k)] ?? 0) + 1
+    const start = rows.find(row => row?.k === 'start')
+    const end = rows.find(row => row?.k === 'end')
+    return {
+      available: rows.length > 0, rows: rows.length, unparsable, ended: Boolean(end), kinds,
+      start: start ? { pidOffset: start.pidOffset, nameOffset: start.nameOffset, threadOffset: start.threadOffset, handles: start.handles, io: start.io, wsOffset: start.wsOffset, names: start.names, pdh: start.pdh, counters: start.counters, shape: start.shape, slots: Array.isArray(start.slots) ? start.slots.length : null, probe: start.probe, counterProbe: start.counterProbe } : null,
+      errors: rows.filter(row => row?.k === 'error').slice(0, 5).map(row => ({ stage: row.stage, where: row.where, type: row.type, code: row.code, n: row.n, detail: typeof row.detail === 'string' ? row.detail.slice(0, 300) : undefined })),
+    }
+  }
+  const startPulse = async () => {
+    if (!process.env.RUNNER_TEMP) return
+    pulseFile = path.join(process.env.RUNNER_TEMP, `cmspark-quick-chat-917-${process.pid}-pulse-${gesture}.jsonl`)
+    pulseStop = path.join(root, 'pulse.stop')
+    const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', path.resolve('tests/fixtures/quick-chat-windows-pulse.ps1'),
+      '-OutputFile', pulseFile, '-StopFile', pulseStop, '-ReadyFile', path.join(root, 'pulse.ready'), '-Profile', profile],
+    { cwd: path.resolve('.'), env: env(false), stdio: 'ignore', windowsHide: true })
+    pulse = child
+    let gone = false
+    child.once('error', () => { gone = true })
+    child.once('exit', () => { gone = true })
+    const ready = await waitFor(() => fs.existsSync(path.join(root, 'pulse.ready')) || gone, 10_000).then(() => !gone, () => false)
+    console.log('QUICK_CHAT_PULSE_917', JSON.stringify({ started: true, ready }))
+  }
+  const stopPulse = async () => {
+    const child = pulse
+    if (!child) return
+    pulse = undefined
+    fs.writeFileSync(pulseStop, 'stop')
+    if (typeof child.pid === 'number') {
+      const closed = await Promise.race([
+        exit(child).then(() => true, () => true),
+        new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 30_000); timer.unref() }),
+      ])
+      if (closed === null) child.kill()
+    }
+    console.log('QUICK_CHAT_PULSE_917', JSON.stringify(pulseReceipt()))
+  }
+  // Diagnostic load of a dispatched experiment only: readers of other large files of the image
+  // keep the disk busy while the acceptance starts the app browser. Their counts are saved beside
+  // the pulse and never change the result.
+  const diskLoadReceipt = () => {
+    let text: string
+    try { text = fs.readFileSync(diskLoadFile, 'utf8') } catch { return { available: false } }
+    const rows: any[] = []
+    let unparsable = 0
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue
+      try { rows.push(JSON.parse(line)) } catch { unparsable++ }
+    }
+    const start = rows.find(row => row?.k === 'start')
+    const loads = rows.filter(row => row?.k === 'load')
+    const last = loads[loads.length - 1]
+    return {
+      available: rows.length > 0, unparsable, ended: rows.some(row => row?.k === 'end'),
+      start: start ? { threads: start.threads, files: start.files, gigabytes: Math.round(start.bytes / 1e8) / 10, largestMb: Math.round(start.largest / 1e5) / 10 } : null,
+      seconds: loads.length, megabytesPerSecond: loads.map(row => row.mbps), millisecondsPerRead: loads.map(row => row.ms),
+      slowestReadMs: last ? last.slow : null, filesRead: last ? last.files : null, refused: last ? last.refused : null,
+      errors: rows.filter(row => row?.k === 'error').slice(0, 5),
+    }
+  }
+  const startDiskLoad = async () => {
+    const browserPath = isolatedBrowserPath()
+    diskLoadFile = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `cmspark-quick-chat-917-${process.pid}-load-${gesture}.jsonl`)
+    diskLoadStop = path.join(root, 'load.stop')
+    const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', path.resolve('tests/fixtures/quick-chat-windows-diskload.ps1'),
+      '-OutputFile', diskLoadFile, '-StopFile', diskLoadStop, '-ReadyFile', path.join(root, 'load.ready'), '-Threads', String(experiment.loadThreads),
+      '-ExcludeDirectory', browserPath ? path.dirname(browserPath) : ''],
+    { cwd: path.resolve('.'), env: env(false), stdio: 'ignore', windowsHide: true })
+    diskLoad = child
+    let gone = false
+    child.once('error', () => { gone = true })
+    child.once('exit', () => { gone = true })
+    // The readers start once the large files of the image are known, which is the load's own cold walk.
+    const ready = await waitFor(() => fs.existsSync(path.join(root, 'load.ready')) || gone, 60_000).then(() => !gone, () => false)
+    console.log('DISK_LOAD_917', JSON.stringify({ started: true, ready }))
+    assert.equal(ready, true, 'the disk load of the experiment must be running before the gesture')
+  }
+  const stopDiskLoad = async () => {
+    const child = diskLoad
+    if (!child) return
+    diskLoad = undefined
+    fs.writeFileSync(diskLoadStop, 'stop')
+    if (typeof child.pid === 'number') {
+      const closed = await Promise.race([
+        exit(child).then(() => true, () => true),
+        new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 30_000); timer.unref() }),
+      ])
+      if (closed === null) child.kill()
+    }
+    console.log('DISK_LOAD_917', JSON.stringify(diskLoadReceipt()))
+  }
+  // The browser the product would start under the isolated environment; its path never leaves the job.
+  const isolatedBrowserPath = () => {
+    const childEnv = env(false)
+    const localAppData = process.env.LOCALAPPDATA
+    try { process.env.LOCALAPPDATA = childEnv.LOCALAPPDATA; return resolveSummonerBrowserPath('win32', undefined, childEnv.PATH || '') } finally { process.env.LOCALAPPDATA = localAppData }
+  }
+  // Diagnostic only: sizes of that browser's own files by name relative to its application
+  // directory, to compare with what the machine read from disk while starting it.
+  const browserFileSizes = () => {
+    try {
+      const browserPath = isolatedBrowserPath()
+      if (!browserPath) return { unavailable: 'no-browser' }
+      const base = path.dirname(browserPath)
+      const files: [string, number][] = []
+      const walk = (dir: string, depth: number) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) { if (depth < 2) walk(full, depth + 1) } else if (entry.isFile()) files.push([path.relative(base, full).replace(/\\/g, '/'), fs.statSync(full).size])
+        }
+      }
+      walk(base, 0)
+      const megabytes = (chosen: [string, number][]) => Math.round(chosen.reduce((sum, file) => sum + file[1], 0) / 1048576)
+      return {
+        files: files.length, totalMb: megabytes(files), localesMb: megabytes(files.filter(file => file[0].startsWith('Locales/'))),
+        largest: files.sort((left, right) => right[1] - left[1]).slice(0, 12).map(([name, size]) => [name, Math.round(size / 104857.6) / 10]),
+      }
+    } catch { return { unavailable: 'unreadable' } }
+  }
+  // A loopback page of this test for a control launch: one static document with a marker
+  // element, served only for the time of that launch, so that a control page never reaches
+  // the product's own server.
+  const controlPage = async () => {
+    const document = '<!doctype html><meta charset="utf-8"><title>control</title><h1>control</h1><p id="control-marker">control</p>'
+    const server = http.createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      response.end(document)
+    })
+    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
+    return {
+      address: 'http://127.0.0.1:' + (server.address() as net.AddressInfo).port + '/',
+      close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections() }),
+    }
+  }
+  // Diagnostic control: the same product launch line into a fresh isolated profile, timed
+  // until the page it asked for has loaded. Round 0 measures what a first launch of the app
+  // browser costs on this machine; later rounds run once the app window is known to be gone
+  // and separate a first-launch cost of the machine from a per-launch one. The launch is
+  // ended on every path, over CDP when it was reached and otherwise where it stands, so that
+  // nothing of it outlives its receipt.
+  const launchControl = async (round: number, afterExit: boolean, budgetMs: number) => {
+    const receipt: Record<string, unknown> = { round }
+    let page: Awaited<ReturnType<typeof controlPage>> | undefined
+    let child: ChildProcess | undefined
+    let warm: Cdp | undefined
+    let spawnTick = 0
+    // One budget for the whole launch: each step gets what the steps before it left, so that
+    // a launch which is too slow ends, and is recorded, within its budget.
+    const begunAt = Date.now()
+    const left = () => Math.max(0, budgetMs - (Date.now() - begunAt))
+    try {
+      if (!process.env.RUNNER_TEMP) { receipt.skipped = 'not-hosted'; return receipt }
+      if (afterExit) {
+        if (!appBrowserGoneAt) { receipt.skipped = 'app-window-unconfirmed'; return receipt }
+        receipt.sinceExitMs = uptimeTick() - appBrowserGoneAt
+      }
+      const dataDir = path.join(data, `warm-launch-${round}`)
+      const childEnv = env(false)
+      const browserPath = isolatedBrowserPath()
+      if (!browserPath) { receipt.skipped = 'no-browser'; return receipt }
+      page = await controlPage()
+      const plan = planSummonerShellOpen(page.address, { platform: 'win32', browserPath, userDataDir: dataDir })
+      if ('error' in plan || plan.kind !== 'app-window') { receipt.skipped = 'no-app-browser'; return receipt }
+      spawnTick = uptimeTick()
+      receipt.spawnTick = spawnTick
+      child = spawn(plan.command, [...plan.args, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], { env: childEnv, stdio: 'ignore', windowsHide: false })
+      await new Promise<void>((resolve, reject) => { child!.once('spawn', resolve); child!.once('error', reject) })
+      const parts = await waitFor(() => readAppPort(path.join(dataDir, 'DevToolsActivePort'), () => {}), left())
+      receipt.spawnToPortMs = uptimeTick() - spawnTick
+      receipt.portTick = uptimeTick()
+      warm = await connect('ws://127.0.0.1:' + parts[0] + parts[1])
+      const target = await waitFor(async () => ((await warm!.call('Target.getTargets')).targetInfos as any[]).find(row => row.type === 'page')?.targetId, left())
+      receipt.spawnToPageMs = uptimeTick() - spawnTick
+      receipt.pageTick = uptimeTick()
+      // A new page target reports its document complete while it still shows the initial
+      // empty one, so what counts is the document the launch asked for: its marker exists
+      // only after the first navigation has committed, in the first renderer. Everything a
+      // page needs the first time, the fonts and the renderer code included, happens there.
+      const session = await warm.attach(target)
+      await waitFor(() => warm!.evaluate(session,
+        `location.href === ${JSON.stringify(page!.address)} && document.readyState === 'complete' && document.getElementById('control-marker') !== null`), left())
+      receipt.spawnToDocumentMs = uptimeTick() - spawnTick
+      receipt.documentTick = uptimeTick()
+    } catch (error) {
+      receipt.failure = (error instanceof Error ? error.message : String(error)).slice(0, 200)
+    } finally {
+      if (warm) { await warm.call('Browser.close').catch(() => {}); warm.close() }
+      else if (child && typeof child.pid === 'number') child.kill()
+      if (child && spawnTick) {
+        const closed = await Promise.race([
+          exit(child).then(() => true, () => true),
+          new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 15_000); timer.unref() }),
+        ])
+        if (closed === null && typeof child.pid === 'number') {
+          child.kill()
+          await Promise.race([
+            exit(child).then(() => true, () => true),
+            new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 5_000); timer.unref() }),
+          ])
+        }
+        receipt.closed = child.exitCode !== null || child.signalCode !== null
+        receipt.totalMs = uptimeTick() - spawnTick
+      }
+      if (page) await page.close().catch(() => {})
+    }
+    return receipt
   }
 
   const systemReg = () => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
@@ -601,6 +930,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   }
 
   t.after(async () => {
+    await stopDiskLoad().catch(error => console.error('DISK_LOAD_UNAVAILABLE', error instanceof Error ? error.message : String(error)))
     if (cdp) {
       try { await cdp.call('Browser.close').catch(() => {}) } catch { /* retain the original result */ }
       cdp.close()
@@ -608,7 +938,8 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     if (!waitForAppBrowserExit && !fallback && tray) {
       const result = await requestAppCleanup(tray).catch(() => 'unconfirmed')
       console.log('APP_BROWSER_CLEANUP_917', result)
-    }
+      if (result === 'reaped' || result === 'already-exited') appBrowserGoneAt = uptimeTick()
+    } else if (fallback || !tray) appBrowserGoneAt = uptimeTick()
     try { await stopTray() } catch { /* best effort */ }
     const children = path.join(root, 'app-children.jsonl')
     const phaseSummary = Object.fromEntries(phases)
@@ -618,10 +949,11 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       console.log('QUICK_CHAT_CHILDREN_917', JSON.stringify(childEvents))
       if (process.env.RUNNER_TEMP) {
         const output = path.join(process.env.RUNNER_TEMP, `cmspark-quick-chat-917-${process.pid}-startup-${gesture}.jsonl`)
-        fs.writeFileSync(output, JSON.stringify({ kind: 'app-startup', phases: phaseSummary, children: childEvents }) + '\n')
+        fs.writeFileSync(output, JSON.stringify({ kind: 'app-startup', phases: phaseSummary, children: childEvents, initialTrayReady }) + '\n')
       }
     } catch { console.error('QUICK_CHAT_STARTUP_TRACE_UNAVAILABLE') }
     await waitForAppBrowserExit?.()
+    if (waitForAppBrowserExit) appBrowserGoneAt = uptimeTick()
     let policyCleanupError: unknown
     try {
       if (previousHideFirstRun !== undefined) {
@@ -635,6 +967,9 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       policyCleanupError = error
       console.error('SYSTEM_BROWSER_POLICY_CLEANUP_FAILURE', error)
     }
+    console.log('BROWSER_FILES_917', JSON.stringify(browserFileSizes()))
+    for (const round of [1, 2]) console.log('WARM_LAUNCH_CONTROL_917', JSON.stringify(await launchControl(round, true, 15_000)))
+    await stopPulse().catch(error => console.error('QUICK_CHAT_PULSE_UNAVAILABLE', error instanceof Error ? error.message : String(error)))
     if (!completed && fs.existsSync(trayLog)) console.error(fs.readFileSync(trayLog, 'utf8').slice(-8000))
     try {
       removeIsolatedRoot()
@@ -672,6 +1007,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     }, { llmKey: true })
     assert.equal(current.port, 23401)
     assert.equal(await health(), false, 'an existing Companion occupies the acceptance endpoint')
+    await startPulse().catch(error => console.error('QUICK_CHAT_PULSE_UNAVAILABLE', error instanceof Error ? error.message : String(error)))
 
     stage = 'TRAY_AND_COMPANION'
     fs.writeFileSync(trace, '[]')
@@ -694,7 +1030,17 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const threadsBefore = fs.existsSync(path.join(data, 'threads')) ? fs.readdirSync(path.join(data, 'threads')).sort() : []
 
     stage = 'REAL_TRAY_MENU'
-    await waitFor(trayReady)
+    await waitForInitialTrayReady()
+    // Both only in a dispatched experiment: a disk that is busy, and a first launch of the app
+    // browser timed on its own before the gesture.
+    if (experiment.loadThreads) await startDiskLoad()
+    if (experiment.coldControl) {
+      stage = 'APP_BROWSER_FIRST_LAUNCH'
+      const first = await launchControl(0, false, 60_000)
+      console.log('COLD_LAUNCH_CONTROL_917', JSON.stringify(first))
+      assert.equal(first.failure, undefined, 'the first launch of the app browser must finish on this machine')
+      assert.equal(first.closed, true, 'the first launch must be closed before the gesture')
+    }
     const menu = await driver('open')
     console.log('TRAY_MENU_917', gesture, JSON.stringify(menu))
     assert.equal(menu.menuItem, '快速对话')
@@ -769,6 +1115,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     assert.equal(Math.round(compact.width / compactSize[2]), 520)
     assert.equal(Math.round(compact.height / compactSize[2]), 620)
     assert.equal(compact.foreground, true)
+    await stopDiskLoad()
 
     const click = async (id: string) => {
       const center = await cdp!.evaluate(session, `(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] })()`)
