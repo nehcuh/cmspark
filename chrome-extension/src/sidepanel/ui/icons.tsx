@@ -195,6 +195,15 @@ export function IconChevronDown(p: IconProps) {
   )
 }
 
+export function IconSearch(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle cx="10.5" cy="10.5" r="6.75" />
+      <path d="m16 16 5 5" />
+    </Svg>
+  )
+}
+
 export function IconList(p: IconProps) {
   return (
     <Svg {...p}>

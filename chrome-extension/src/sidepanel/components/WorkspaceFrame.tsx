@@ -8,7 +8,7 @@ import {
   threadRecency,
   workerBelongTitle,
 } from "../utils/thread-timeline"
-import { CompanionMark, IconApps, IconChat, IconChevronDown, IconHistory, IconKnowledge, IconList, IconMic, IconNewChat, IconSettings } from "../ui/icons"
+import { CompanionMark, IconApps, IconChat, IconChevronDown, IconHistory, IconKnowledge, IconList, IconMic, IconNewChat, IconSearch, IconSettings } from "../ui/icons"
 import { CONTEXT_PANEL_TABS, useContextPanelHost } from "./ContextPanelHost"
 import { createBlankThread } from "./ThreadList"
 import { ProjectPanel } from "./ProjectPanel"
@@ -328,20 +328,20 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     <input className="cm-nav-search" aria-label="筛选最近对话" placeholder="查找对话…"
       value={query} onChange={event => { setQuery(event.target.value); setConversationsOpen(true) }} />
   )
-  return <nav className="cm-navigation" aria-label="工作区">
+  return <nav className="cm-navigation" aria-label="工作区" data-destination={full ? destination : undefined}>
     <div className="cm-nav-brand"><CompanionMark size={26} /><strong>CMspark</strong>
       {onClose && <button type="button" className="cm-icon-button" aria-label="关闭导航" onClick={onClose}>×</button>}
     </div>
     {full && <nav className="cm-workspace-destinations" aria-label="主要功能">{WORKSPACE_DESTINATIONS.map(item => {
       const Icon = destinationIcons[item.id]
-      return <button type="button" className="cm-nav-item" key={item.id} aria-current={destination === item.id ? "page" : undefined} onClick={() => { onView(item.id); onNavigate() }}><Icon size={16} />{item.label}</button>
+      return <button type="button" className="cm-nav-item" key={item.id} aria-current={destination === item.id ? "page" : undefined} onClick={() => { onView(item.id); onNavigate() }}><Icon size={19} />{item.label}</button>
     })}</nav>}
     <button type="button" className="cm-nav-new" onClick={onNewThread}><IconNewChat size={17} />新对话</button>
     <ProjectPanel filter={projectFilter} onFilter={setProjectFilter} onSnapshot={onSnapshot}
       onOpenProject={id => { setProjectFilter(id); onOpenProject?.(id); setConversationsOpen(true) }} />
     {!compact && <>
       {resources}
-      <label className="cm-nav-search-label">查找对话{search}</label>
+      <label className="cm-nav-search-label"><IconSearch size={16} />{search}</label>
     </>}
     <section className="cm-nav-conversations" data-collapsed={!conversationsOpen} aria-label="最近对话">
     <div className="cm-nav-section"><button type="button" className="cm-nav-collapse" aria-expanded={conversationsOpen} aria-controls={conversationsId} onClick={() => setConversationsOpen(value => !value)}><IconChevronDown size={14} /><span>最近对话</span></button><button type="button" className="cm-nav-manage" data-open-thread-manager disabled={state.pendingSecurityConfirmations.length > 0} onClick={event => {

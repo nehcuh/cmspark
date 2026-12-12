@@ -36,23 +36,46 @@ export const personalWorkspaceCSS = `
 .cm-workbench-more>div button{color:${t.text};font:14px/1.5 ${t.font};background:transparent;border:0;border-radius:9px;text-align:left;padding:9px 12px;cursor:pointer}
 .cm-workbench-more button:hover,.cm-workbench-more button:focus-visible{background:${t.bgHover}}
 .cm-workbench-actions{justify-content:space-between;padding-block:6px}
-.cm-personal[data-destination=today] .cm-personal-head{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding:clamp(20px,3.5vw,46px);gap:8px 20px;border:0}
-.cm-personal[data-destination=today] .cm-personal-head h1{font-size:clamp(34px,4vw,54px);margin:5px 0 0;line-height:1.15}
-.cm-personal[data-destination=today] .cm-personal-sync{grid-column:1/-1;justify-self:end}
-.cm-personal[data-destination=today] .cm-personal-sync button{min-height:32px;background:transparent;border:0;color:${t.accent}}
-.cm-personal[data-destination=today] .cm-personal-body{padding:0 clamp(16px,3.5vw,46px) 28px}
-.cm-personal .cm-today-actions .cm-p-primary{padding:10px 18px;min-height:42px;border-radius:24px;font-weight:600}
-.cm-personal[data-destination=today] .cm-personal-split[data-detail=false] .cm-personal-list{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:12px;align-items:start}
-.cm-personal[data-destination=today] :is(.cm-todo-ledger-section,.cm-candidates-section,.cm-workbench-recent){min-width:0;padding:clamp(15px,2vw,24px);border-radius:24px;background:${t.bgElevated}}
-.cm-personal[data-destination=today] .cm-candidates-section{background:${t.bgMuted}}
-.cm-personal[data-destination=today] .cm-personal-section-title h2{font-size:20px}
-.cm-personal[data-destination=today] .cm-personal-empty{border:0;padding:12px 0}
-.cm-personal[data-destination=today] .cm-personal-split[data-detail=true] .cm-candidates-section{margin-top:16px}
-@media(max-width:900px){.cm-personal[data-destination=today] .cm-personal-split[data-detail=false] .cm-personal-list{grid-template-columns:1fr}}
+.cm-personal[data-destination=today]{--today-gutter:clamp(16px,3.6vw,52px);--today-gap:clamp(16px,1.8vw,24px)}
+.cm-personal[data-destination=today] :is(.cm-personal-head,.cm-personal-body){width:100%;max-width:1220px;margin-inline:auto;padding-inline:var(--today-gutter)}
+.cm-personal[data-destination=today] .cm-personal-head{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding-block:clamp(24px,3vw,40px) 24px;gap:2px 16px;border:0}
+.cm-personal[data-destination=today] .cm-personal-head>div:first-child{grid-row:1/3}
+.cm-personal[data-destination=today] .cm-personal-head h1{font-size:clamp(26px,2.6vw,34px);margin:4px 0 0;line-height:1.3;letter-spacing:-.025em}
+.cm-personal[data-destination=today] .cm-personal-head p{font-size:13px;font-weight:500;color:${t.textSecondary}}
+.cm-personal[data-destination=today] .cm-personal-sync{grid-column:2;grid-row:2;justify-self:end;gap:14px}
+.cm-personal[data-destination=today] .cm-personal-sync button{min-height:32px;background:transparent;border:0;padding:4px;color:${t.textSecondary}}
+.cm-personal[data-destination=today] .cm-personal-body{padding-block:0 32px}
+.cm-personal .cm-today-actions{gap:10px}
+.cm-personal .cm-today-actions .cm-p-primary{padding:9px 16px;min-height:40px;border-radius:12px;font-weight:600;gap:8px;box-shadow:${t.shadowSm}}
+.cm-personal .cm-today-actions .cm-p-primary:hover{background:${t.accentHover}}
+.cm-today-actions .cm-workbench-more summary{border-radius:12px;background:${t.bgElevated};border:1px solid ${t.border};min-height:40px;font-weight:500}
+.cm-today-actions .cm-workbench-more summary:hover{background:${t.bgHover}}
+.cm-personal[data-destination=today] .cm-personal-split[data-detail=false] .cm-personal-list{display:grid;grid-template-columns:minmax(0,1.26fr) minmax(0,1fr);gap:var(--today-gap)}
+.cm-personal[data-destination=today] :is(.cm-todo-ledger-section,.cm-candidates-section,.cm-workbench-recent){
+  min-width:0;padding:clamp(16px,2vw,24px);border-radius:18px;background:${t.bgElevated};border:1px solid ${t.border};
+}
+.cm-personal[data-destination=today] .cm-personal-section-title{gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.cm-personal[data-destination=today] .cm-personal-section-title h2{font-size:17px;display:flex;align-items:center;gap:10px;line-height:1.45;margin-right:auto}
+.cm-personal[data-destination=today] .cm-personal-section-title h2 svg{color:${t.actionPrimary}}
+.cm-personal[data-destination=today] .cm-personal-section-title .cm-personal-count{font-variant-numeric:tabular-nums;padding:4px 9px;border-radius:12px;background:${t.bgMuted}}
+.cm-personal[data-destination=today] .cm-candidates-section .cm-personal-count{color:${t.accentText};background:${t.accentSoft}}
+.cm-personal[data-destination=today] .cm-personal-row{border:0;padding:16px 0 4px;gap:12px}
+.cm-personal[data-destination=today] .cm-personal-selectable+.cm-personal-selectable{margin-top:12px;border-top:1px solid ${t.border}}
+.cm-personal[data-destination=today] .cm-personal-row-title{font-size:15px;font-weight:600}
+.cm-personal[data-destination=today] .cm-personal-row-status{font-variant-numeric:tabular-nums;color:${t.textSecondary}}
+.cm-personal[data-destination=today] .cm-personal-fieldnote{font-size:13px}
+.cm-personal[data-destination=today] .cm-personal-candidate .cm-personal-tag{flex:none;background:transparent;color:${t.accent};padding-inline:0}
+.cm-personal[data-destination=today] .cm-personal-empty{border:0;padding:16px 0 0}
+.cm-personal[data-destination=today] .cm-workbench-recent{margin-top:var(--today-gap)}
+.cm-personal[data-destination=today] .cm-workbench-recent .cm-p-link{display:inline-flex;align-items:center;gap:6px;font-size:13px;overflow-wrap:anywhere}
+.cm-personal[data-destination=today] .cm-workbench-recent [role=status]:not(:empty){padding:18px 0 6px;border-top:1px solid ${t.border};color:${t.textMuted};font-size:13px}
+.cm-personal[data-destination=today] .cm-recent-meeting-row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;border-top:1px solid ${t.border};padding-block:8px}
+.cm-personal[data-destination=today] .cm-recent-meeting-row button:first-child{margin-right:auto;color:${t.text};font-size:14px}
+.cm-personal[data-destination=today] .cm-personal-split[data-detail=true] .cm-candidates-section{margin-top:var(--today-gap)}
+@media(max-width:960px){.cm-personal[data-destination=today] .cm-personal-split[data-detail=false] .cm-personal-list{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:650px){
-  .cm-personal[data-destination=today] .cm-personal-head{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}
-  .cm-personal[data-destination=today] .cm-personal-sync{margin-left:auto}
-  .cm-workbench-more>div{left:0;right:auto}
-  .cm-workbench-actions .cm-workbench-more>div{left:auto;right:0}
+  .cm-personal[data-destination=today] .cm-personal-head{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;padding-block:18px}
+  .cm-personal[data-destination=today] .cm-personal-sync{flex-basis:100%;justify-content:space-between}
+  .cm-workbench-more>div{right:0;left:auto}
 }
 `

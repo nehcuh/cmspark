@@ -2174,6 +2174,10 @@ const markdownCSS = `
   .markdown-body h1 { font-size: calc(var(--cm-conversation-font-size, 15px) + 1px); border-bottom: 1px solid ${tokens.border}; padding-bottom: 4px; }
   .markdown-body h2 { font-size: var(--cm-conversation-font-size, 15px); }
   .markdown-body h3 { font-size: var(--cm-conversation-font-size, 15px); }
+  /* Ignore whitespace between generated HTML blocks while preserving the
+     user's spacing inside paragraphs and the renderer's code-block rules. */
+  .cmspark-msg-row[data-role="user"] .markdown-body { white-space: normal; }
+  .cmspark-msg-row[data-role="user"] .markdown-body :is(p, li) { white-space: pre-wrap; }
   .markdown-body p { margin: 0 0 .65em; line-height: 1.75; }
   .markdown-body > :last-child { margin-bottom: 0; }
   .cmspark-msg-row[data-role="user"] > div { max-width: 86% !important; }

@@ -2,7 +2,7 @@
 
 Build companion first. Run from chrome-extension via
 uv run --no-project --with playwright python scripts/test-workspace-appearance.py
-Pass --screenshots DIR to save the three preview images.
+Pass --screenshots DIR to save workspace and conversation previews.
 """
 import argparse
 import subprocess
@@ -65,6 +65,23 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             expect(page.get_by_role("banner", name="状态栏")).to_contain_text("个人工作台")
             expect(page.get_by_role("region", name="最近会议")).to_contain_text("暂无会议记录")
             shot(page, "extension-workspace")
+            for width, theme in [(1440, "light"), (1000, "dark"), (760, "light"), (390, "dark"), (320, "light")]:
+                page.set_viewport_size({"width": width, "height": 800})
+                page.emulate_media(color_scheme=theme)
+                today = page.get_by_role("region", name="今日工作区")
+                expect(today.get_by_role("button", name="开始会议")).to_be_visible()
+                expect(today.locator(".cm-personal-section-title h2 svg")).to_have_count(3)
+                assert today.evaluate("el => el.scrollWidth <= el.clientWidth"), (width, theme)
+                more = today.locator(".cm-workbench-more summary")
+                more.focus()
+                page.keyboard.press("Enter")
+                tools = today.locator(".cm-workbench-more[open] > div")
+                expect(tools).to_be_visible()
+                assert tools.evaluate("el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth")
+                page.keyboard.press("Enter")
+                expect(tools).to_have_count(0)
+                shot(page, f"today-{width}-{theme}")
+            page.set_viewport_size({"width": 1000, "height": 740})
             nav = page.get_by_role("navigation", name="主要功能")
             nav.get_by_role("button", name="会议", exact=True).click()
             history = page.get_by_role("region", name="历史会议")
@@ -110,6 +127,8 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             update = "msgs=>window.dispatchUI({type:'SET_MESSAGES',messages:msgs})"
             page.evaluate(update, messages)
             expect(page.get_by_role("heading", name="周五上线评审")).to_be_visible()
+            user_text = page.locator('.cmspark-msg-row[data-role="user"] .markdown-body')
+            assert user_text.evaluate("el => el.offsetHeight <= el.querySelector('p').offsetHeight + 1"), "extra line in single-paragraph user bubble"
             reject_returns_to_composer(page, field)
             menu = page.get_by_role("button", name="更多工具与设置")
             menu.focus()
@@ -129,7 +148,7 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             field.dispatch_event("keydown", {"key":"Enter", "isComposing":True})
             expect(field).to_have_value("再把时间和负责人列出来。")
             assert not page.evaluate("window.sent.some(m=>m.type==='chat.create')")
-            for mode, background in [("light", "rgb(246, 244, 255)"), ("dark", "rgb(25, 24, 33)")]:
+            for mode, background in [("light", "rgb(248, 249, 252)"), ("dark", "rgb(22, 24, 30)")]:
                 page.emulate_media(color_scheme=mode, reduced_motion="reduce")
                 expect(page.locator(".cm-workspace")).to_have_css("background-color", background)
                 shot(page, "extension-chat-" + mode)

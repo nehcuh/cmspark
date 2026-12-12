@@ -1,3 +1,4 @@
+import { IconMic, IconRefresh } from "../ui/icons"
 import { useEffect, useRef, useState } from "react"
 import { createMeetingRuntimeChannel } from "../voice/meeting-runtime-channel"
 import { deleteWorkbenchMeeting } from "../voice/meeting-local-delete"
@@ -78,12 +79,12 @@ export function RecentWorkbenchMeetings({ connected, active = true, recording, o
     }
   }
   return <section className="cm-workbench-recent" aria-label={title}>
-    <div className="cm-personal-section-title"><h2>{title}</h2>
+    <div className="cm-personal-section-title"><h2>{onShowAll && <IconMic size={19} />}{title}</h2>
       {onShowAll && <button type="button" className="cm-p-link" onClick={onShowAll}>全部</button>}
-      <button className="cm-p-link" disabled={!connected} onClick={() => refresh(v => v + 1)}>刷新</button>
+      <button className="cm-p-link" disabled={!connected} onClick={() => refresh(v => v + 1)}>{onShowAll && <IconRefresh size={14} />}刷新</button>
     </div>
     <div role="status">{connected ? message : "连接 Companion 后查看最近会议"}</div>
-    {connected && rows.map(row => <div key={row.id}>
+    {connected && rows.map(row => <div className="cm-recent-meeting-row" key={row.id}>
       <button className="cm-p-link" disabled={recording} onClick={() => onSelect(row.id)}>{row.title} · {new Date(row.started_at).toLocaleString()}</button>
       {armed === row.id
         ? <>
