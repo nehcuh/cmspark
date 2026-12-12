@@ -373,6 +373,8 @@ uv run --no-project --with playwright python companion/scripts/test-web-surfaces
 
 在 `nvm use 22` 后，从仓库根运行 `uv run --no-project --with playwright python chrome-extension/scripts/test-settings-pages-ui.py` 与 `uv run --no-project --with playwright python companion/scripts/test-summoner-workspace-ui.py`。使用本机 Chrome headless、真实 React/HTML 和隔离传输，覆盖四档宽度、分类草稿与深链、语音迟到回调取消、隐藏快捷键录制、许可焦点隔离及召唤器输入操作顺序；不会改写已安装程序或真实配置。
 
+设置入口与能力指引收敛（#798）在先编译 Companion（`npm --prefix companion run build`）后，从仓库根运行 `uv run --no-project --with playwright python chrome-extension/scripts/test-settings-798-migration-ui.py`（配合 `chrome-extension/scripts/test-settings-convergence-798-ui.py`）。脚本在 420px 与 1260px 两种宽度下以真实 `useWebSocket`（`--real-hook`）与 Companion 生产格式化函数验证：`SETTINGS_REQUIRED` 指针直达 `tools-network`、NetSec/shell `chat.error` 与已规范/人工备注原样保留、`NetSecSettingsSection` 首份 `modules.list` 到达前的待核对态与跨页 `available=false` 不可用态、`PacksPanel` NetSec 只读去重、shell 四态只读引导与取消确认、键盘逐级返回及普通设置迁移一致性；全程隔离零写入、零工具执行。配套单测与集成测试位于 `chrome-extension/tests/settings-convergence-798-ui.test.ts`、`settings-pointer.test.ts`、`shell-enable-2b.test.ts`、`shell-provision-ui-3.test.ts` 与 `companion/tests/integration/settings-pointer.test.ts`、`shell-provision-3-assistant.test.ts`。
+
 模型中心回归覆盖命名连接、不同用途选择、旧模型继承、配置版本冲突和密钥脱敏。会议用例覆盖准备接收方、取消、显式确认和权限失效。先编译 Companion 测试产物，再运行 `uv run --no-project --with playwright python chrome-extension/scripts/test-meeting-workflow-ui.py --external-asr --artifacts <目录>`，可核对实际浏览器的导入、分段、取消、HTTP 429 与已完成段保留。转写服务是受控夹具。真实服务的识别准确率需要单独验收。
 
 ## #917 Windows 托盘快速对话

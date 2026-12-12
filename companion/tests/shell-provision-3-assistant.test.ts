@@ -11,7 +11,7 @@ process.env.CMSPARK_DATA_DIR = root
 delete process.env.DEEPSEEK_API_KEY
 
 const FORBIDDEN = ["config.set", "modules.set_enabled", "modules.set_profile", "pack.apply"]
-const communityCopy = "shell 随 enterprise 档提供。请打开「本机与工具」，确认升档。命令执行仍需单独授权。"
+const communityCopy = "shell 随 enterprise 档提供。请打开「设置 → 工具与集成 → 本机能力」，确认升档。命令执行仍需单独授权。"
 const providedCopy = "shell 已由 enterprise 档提供，没有单独电源。命令仍需策略和 L2 授权。"
 const unknownCopy = "shell 提供状态未知。请刷新本机能力列表，不要再次切换相同档位。"
 

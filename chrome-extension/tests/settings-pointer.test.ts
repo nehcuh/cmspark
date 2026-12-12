@@ -16,25 +16,41 @@ import {
   extractSettingsPointer,
   settingsPointerLine,
 } from "../src/sidepanel/utils/settings-pointer"
+import { SETTINGS_DESTINATIONS } from "../src/sidepanel/utils/settings-navigation"
 import { SETTINGS_SECTION_IDS } from "../src/sidepanel/utils/settings-sections"
 import { agentReducer, initialState } from "../src/sidepanel/store/agentStore"
 
 const FRAME = {
   success: false,
-  error: "module_disabled:netsec — enable in settings (modules.set_enabled) before use\nsettings_path: 设置 → 本机与工具 → 网络扫描（NetSec）",
+  error: "module_disabled:netsec — enable in settings (modules.set_enabled) before use\nsettings_path: 设置 → 工具与集成 → 网络授权（NetSec）",
   data: {
     error_code: "SETTINGS_REQUIRED",
     reason: "module_disabled",
     settings_section: "integrations",
-    settings_path: "设置 → 本机与工具 → 网络扫描（NetSec）",
+    settings_destination: "tools-network",
+    settings_path: "设置 → 工具与集成 → 网络授权（NetSec）",
   },
 }
 
-test("extractSettingsPointer: valid frame → view with whitelisted section", () => {
-  const view = extractSettingsPointer(FRAME)
-  assert.deepEqual(view, {
+const LEGACY_FRAME = {
+  success: false,
+  error: "module_disabled:netsec — enable in settings (modules.set_enabled) before use\nsettings_path: 设置 → 工具与集成 → 网络授权（NetSec）",
+  data: {
+    error_code: "SETTINGS_REQUIRED",
+    reason: "module_disabled",
     settings_section: "integrations",
-    settings_path: "设置 → 本机与工具 → 网络扫描（NetSec）",
+    settings_path: "设置 → 工具与集成 → 网络授权（NetSec）",
+  },
+}
+
+test("extractSettingsPointer: valid frame resolves exact settings_destination when present and keeps legacy fallback", () => {
+  assert.deepEqual(extractSettingsPointer(FRAME), {
+    settings_section: "tools-network",
+    settings_path: "设置 → 工具与集成 → 网络授权（NetSec）",
+  })
+  assert.deepEqual(extractSettingsPointer(LEGACY_FRAME), {
+    settings_section: "integrations",
+    settings_path: "设置 → 工具与集成 → 网络授权（NetSec）",
   })
 })
 
@@ -46,13 +62,22 @@ test("extractSettingsPointer: fail-closed on shape deviations", () => {
     extractSettingsPointer({ success: false, data: { ...FRAME.data, error_code: "NETSEC_SCOPE_DENIED" } }),
     null,
   )
-  // section not in SETTINGS_SECTION_IDS — deep-link must never land elsewhere
+  // section not in SETTINGS_SECTION_IDS or SETTINGS_DESTINATIONS — deep-link must never land elsewhere
   assert.equal(
     extractSettingsPointer({ success: false, data: { ...FRAME.data, settings_section: "evil" } }),
     null,
   )
   assert.equal(
     extractSettingsPointer({ success: false, data: { ...FRAME.data, settings_section: "constructor" } }),
+    null,
+  )
+  // non-whitelisted settings_destination must fail closed even when legacy section is valid
+  assert.equal(
+    extractSettingsPointer({ success: false, data: { ...FRAME.data, settings_destination: "evil" } }),
+    null,
+  )
+  assert.equal(
+    extractSettingsPointer({ success: false, data: { ...FRAME.data, settings_destination: "toString" } }),
     null,
   )
   // missing / non-string / oversized path
@@ -72,7 +97,7 @@ test("settingsPointerLine: template = fixed label + static path (no model free t
   const view = extractSettingsPointer(FRAME)!
   assert.equal(
     settingsPointerLine(view),
-    "此能力需要先在设置中开启：设置 → 本机与工具 → 网络扫描（NetSec）",
+    "此能力需要先在设置中开启：设置 → 工具与集成 → 网络授权（NetSec）",
   )
 })
 
@@ -85,12 +110,13 @@ test("template copy never quotes or explains the arming phrase", () => {
   assert.ok(!settingsPointerLine(view).includes("我了解风险"))
 })
 
-test("deep-link: OPEN_SETTINGS_SECTION lands settings open + integrations focus", () => {
-  const next = agentReducer(initialState, { type: "OPEN_SETTINGS_SECTION", section: "integrations" })
+test("deep-link: OPEN_SETTINGS_SECTION lands settings open + exact tools-network focus", () => {
+  const next = agentReducer(initialState, { type: "OPEN_SETTINGS_SECTION", section: "tools-network" })
   assert.equal(next.settingsOpen, true)
-  assert.equal(next.settingsFocusSection, "integrations")
+  assert.equal(next.settingsFocusSection, "tools-network")
 })
 
-test("deep-link target must be a canonical section id (integrations exists)", () => {
+test("deep-link targets exist in canonical section/destination maps", () => {
   assert.ok((SETTINGS_SECTION_IDS as readonly string[]).includes("integrations"))
+  assert.ok(Object.hasOwn(SETTINGS_DESTINATIONS, "tools-network"))
 })

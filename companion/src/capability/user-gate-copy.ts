@@ -67,6 +67,21 @@ export function humanizeChatErrorForUser(raw: string): string {
   if (mcpConfirmation === "disconnect") return "MCP 工具的确认连接已断开，未能获得有效批准，工具未执行。\n请重新连接后查看确认台；如需继续，请重新发起。"
   if (mcpConfirmation === "unavailable") return "MCP 工具需要安全确认，但确认通道不可用，工具未执行。\n请连接确认台后重新发起。"
 
+  // Keep lockstep with sidepanel gate-error-copy.ts: preserve already-normalized or human-edited
+  // guidance that names a concrete destination or shell/NetSec explanation without raw machine tokens.
+  const hasRawGateToken =
+    /default_sandbox_unavailable|cannot create default sandbox|workspace_root not set|pick a folder first|tool_not_allowed|not in thread tool_whitelist|image_fetch_file_requires_cruise|file_requires_cruise|module_disabled|module_unavailable|module not available:|enterprise_profile|SHELL_PROVISION_RESULT_UNKNOWN|shell_switch_removed|NETSEC_SCOPE|allowlist|file: URL is invalid|WebSocket is not connected|scheme is not allowed|local path is not allowed|contains high-risk APIs|User denied/i.test(
+      body + e,
+    )
+  if (
+    !hasRawGateToken &&
+    /设置 → 工具与集成 →|不要去找 shell 电源|无独立电源|无单独电源|shell 随 enterprise 档提供|能力档确认|网络扫描（NetSec）|本机能力当前不可用/.test(
+      body,
+    )
+  ) {
+    return body
+  }
+
   if (/default_sandbox_unavailable|cannot create default sandbox/i.test(body)) {
     return (
       "默认工作区沙箱不可用\n" +
@@ -100,15 +115,39 @@ export function humanizeChatErrorForUser(raw: string): string {
     )
   }
 
-  if (/enterprise_profile_required|module_disabled:shell|module not available: shell|SHELL_PROVISION_RESULT_UNKNOWN|shell_switch_removed/.test(body)) {
+  if (/module_unavailable:netsec\b|module not available:\s*netsec\b/i.test(body)) {
     return (
-      "本机能力未开启或当前安装通道不足\n" +
-      "shell 随 enterprise 档提供。请打开设置 → 本机与工具 的能力档确认升档。不要去找 shell 电源。\n" +
+      "网络扫描（NetSec）当前不可用\n" +
+      "当前安装通道或本机环境未提供网络扫描模块，无法开启。可在「设置 → 工具与集成 → 网络授权」核对状态。\n" +
       "说明：这与确认弹窗 / 协议解锁不是同一道门。"
     )
   }
 
-  if (/module_disabled|module_unavailable|enterprise_profile/i.test(body)) {
+  if (/module_disabled:netsec\b/i.test(body)) {
+    return (
+      "网络扫描（NetSec）未开启\n" +
+      "请到「设置 → 工具与集成 → 网络授权」开启网络扫描模块并配置允许目标（若当前为 community 档，请先在「设置 → 工具与集成 → 本机能力」切换到 enterprise 档）。\n" +
+      "说明：这与确认弹窗 / 协议解锁不是同一道门。"
+    )
+  }
+
+  if (/enterprise_profile_required|module_disabled:shell|module not available: shell|SHELL_PROVISION_RESULT_UNKNOWN|shell_switch_removed/.test(body)) {
+    return (
+      "本机能力未开启或当前安装通道不足\n" +
+      "shell 随 enterprise 档提供。请打开设置 → 工具与集成 → 本机能力的能力档确认升档。不要去找 shell 电源。\n" +
+      "说明：这与确认弹窗 / 协议解锁不是同一道门。"
+    )
+  }
+
+  if (/module_unavailable|module not available:/i.test(body)) {
+    return (
+      "本机能力当前不可用\n" +
+      "当前安装通道或本机环境未提供该能力模块，无法开启。\n" +
+      "说明：这与确认弹窗 / 协议解锁不是同一道门。"
+    )
+  }
+
+  if (/module_disabled|enterprise_profile/i.test(body)) {
     return (
       "本机能力未开启或当前安装通道不足\n" +
       "请到侧栏「场景」→「本机能力」开启对应电源；企业能力还需 enterprise 配置。\n" +
@@ -119,7 +158,7 @@ export function humanizeChatErrorForUser(raw: string): string {
   if (/NETSEC_SCOPE|allowlist|任务授权|authorize/i.test(body)) {
     return (
       "网络扫描范围未授权\n" +
-      "请到「设置 → 网络扫描」配置允许的目标，并授权本对话后再试。"
+      "请到「设置 → 工具与集成 → 网络授权」配置允许的目标，并授权本对话后再试。"
     )
   }
 
@@ -190,7 +229,7 @@ export function formatChatErrorLine(
   const human = humanizeChatErrorForUser(rawError)
   // Setup gates: never brand as 安全阻断 / 不可恢复
   if (
-    /需要先绑定工作区|默认使用沙箱|本机读写可用默认沙箱|默认工作区沙箱不可用|工具面已收窄|当前场景限制|本机能力未开启|网络扫描范围未授权|三旗全自动巡航|不能拉取 file:|这不是确认弹窗/.test(
+    /需要先绑定工作区|默认使用沙箱|本机读写可用默认沙箱|默认工作区沙箱不可用|工具面已收窄|当前场景限制|本机能力未开启|本机能力当前不可用|网络扫描（NetSec）未开启|网络扫描（NetSec）当前不可用|网络扫描范围未授权|三旗全自动巡航|不能拉取 file:|这不是确认弹窗/.test(
       human,
     )
   ) {
