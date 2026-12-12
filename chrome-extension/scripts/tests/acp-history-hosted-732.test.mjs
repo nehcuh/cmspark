@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { PIN,observeSupplierChild,observeDisplayReady } from '../cft-linux-supplier-732.mjs'
 import * as supplierLifecycle from '../cft-linux-supplier-732.mjs'
 const {awaitSupplierChildClosed}=supplierLifecycle
-import { BOUNDS,preflight,childEnvironment,chromeArgs,manifestPaths,choosePanel,finiteReceipt,CDP,reloadDocument,restartSequence,historyObservationExpression,closeOwnedChild,loadedExpression,privateRead,limit,observeBrowserStartup,businessSupplierProjection } from '../accept-acp-history-hosted-732.mjs'
+import { BOUNDS,preflight,childEnvironment,chromeArgs,manifestPaths,choosePanel,finiteReceipt,CDP,reloadDocument,restartSequence,historyObservationExpression,closeOwnedChild,loadedExpression,privateRead,limit,observeBrowserStartup,businessSupplierProjection,reconnectProjection } from '../accept-acp-history-hosted-732.mjs'
 const root='/owned',url='chrome-extension://'+'a'.repeat(32)+'/sidepanel.html'
 const defer=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}}
 const hosted={GITHUB_ACTIONS:'true',RUNNER_OS:'Linux',RUNNER_ENVIRONMENT:'github-hosted',ImageOS:'ubuntu22',RUNNER_TEMP:root}
@@ -78,9 +78,9 @@ function actualFinally(overrides={},source=fs.readFileSync(fileURLToPath(new URL
   let deletes=0,aborts=0
   const sameOwnedRoot=source.includes('export function sameOwnedRoot(')?vm.runInNewContext('('+source.slice(source.indexOf('export function sameOwnedRoot(')+'export '.length,source.indexOf('export async function main()',source.indexOf('export function sameOwnedRoot('))).trim()+')',{fs:{},process:{getuid:()=>1000}}):()=>{throw Error('ABSENT_ROOT_FENCE')}
   const rootStat={dev:1,ino:2,uid:1000,mode:0o40700,isDirectory:()=>true,isSymbolicLink:()=>false}
-  const context={versionObserved:false,display:undefined,displayProof:undefined,supplierProof:undefined,supplierStates:new Map(),activeSupplier:undefined,browserPhase:'PORT_FILE',browserStartup:undefined,chromium:{exitCode:65},xvfb:{exitCode:null},observeBrowserStartup,ownedIdentity:rootStat,sameOwnedRoot:(r,i)=>sameOwnedRoot(r,i,()=>({...rootStat,mtimeMs:999,...overrides.currentRootStat}),x=>overrides.rootRealpath??x,1000),observer:{terminate(){aborts++}},observers:new Set([{terminate(){aborts++},closed:Promise.resolve()}]),clients:new Set([{abort(){aborts++},settled:Promise.resolve()}]),pending:new Set(),children:new Set(),remaining:()=>10,deadline:Date.now()+1000,abort:{signal:{aborted:false}},timer:undefined,secret:'PRIVATE',owned:'/owned',fs:{rmSync(){deletes++}},checks:{},stage:'COMPLETE',closeOwnedChild,limit,clearTimeout,Date,Promise,...overrides}
+  const context={versionObserved:false,display:undefined,displayProof:undefined,supplierProof:undefined,supplierStates:new Map(),activeSupplier:undefined,browserPhase:'PORT_FILE',browserStartup:undefined,chromium:{exitCode:65},xvfb:{exitCode:null},observeBrowserStartup,ownedIdentity:rootStat,sameOwnedRoot:(r,i)=>sameOwnedRoot(r,i,()=>({...rootStat,mtimeMs:999,...overrides.currentRootStat}),x=>overrides.rootRealpath??x,1000),observer:{terminate(){aborts++}},observers:new Set([{terminate(){aborts++},closed:Promise.resolve()}]),clients:new Set([{abort(){aborts++},settled:Promise.resolve()}]),pending:new Set(),children:new Set(),remaining:()=>10,deadline:Date.now()+1000,abort:{signal:{aborted:false}},timer:undefined,secret:'PRIVATE',owned:'/owned',fs:{rmSync(){deletes++}},checks:{},stage:'COMPLETE',reconnectTrace:undefined,reconnectFailure:undefined,closeOwnedChild,limit,clearTimeout,Date,Promise,...overrides}
   if(overrides.pending)context.clients=new Set([{abort(){},settled:Promise.allSettled([...overrides.pending])}])
-  return {run:()=>vm.runInNewContext(`(async()=>{${finallyBlock};return {checks,stage,secret,browserStartup}})()`,context),deletes:()=>deletes,aborts:()=>aborts}
+  return {run:()=>vm.runInNewContext(`(async()=>{${finallyBlock};return {checks,stage,secret,browserStartup,reconnectFailure}})()`,context),deletes:()=>deletes,aborts:()=>aborts}
 }
 test('actual main finally closes owned endpoints and clears secret before deleting scratch',async()=>{
   const s=actualFinally(),r=await s.run();assert.equal(r.checks.cleanup,true);assert.equal(r.secret,undefined);assert.equal(s.deletes(),1);assert.equal(s.aborts(),2)
@@ -149,7 +149,7 @@ for(const mode of ['timeout','open-error','success-no-close','success-close'])te
   try {
     const connect=vm.runInNewContext(`(()=>{${declaration};return connect})()`,{CDP,WebSocket:OwnedSocket,clients,BOUNDS,remaining:()=>2})
     try{await connect('ws://owned-inert')}catch{rejected=true}
-    const context={versionObserved:false,display:undefined,displayProof:undefined,supplierProof:undefined,supplierStates:new Map(),activeSupplier:undefined,browserPhase:'PORT_FILE',browserStartup:undefined,chromium:{exitCode:65},xvfb:{exitCode:null},observeBrowserStartup,observers:new Set(),clients,children:new Set(),remaining:()=>5,deadline:Date.now()+100,abort:{signal:{aborted:false}},timer:undefined,secret:'PUBLIC',owned:'/owned',ownedIdentity:{},sameOwnedRoot:()=>true,fs:{rmSync(){deleted++}},checks:{},stage:'BROWSER',closeOwnedChild,limit,clearTimeout,Date,Promise}
+    const context={versionObserved:false,display:undefined,displayProof:undefined,supplierProof:undefined,supplierStates:new Map(),activeSupplier:undefined,browserPhase:'PORT_FILE',browserStartup:undefined,chromium:{exitCode:65},xvfb:{exitCode:null},observeBrowserStartup,observers:new Set(),clients,children:new Set(),remaining:()=>5,deadline:Date.now()+100,abort:{signal:{aborted:false}},timer:undefined,secret:'PUBLIC',owned:'/owned',ownedIdentity:{},sameOwnedRoot:()=>true,fs:{rmSync(){deleted++}},checks:{},stage:'BROWSER',reconnectTrace:undefined,reconnectFailure:undefined,closeOwnedChild,limit,clearTimeout,Date,Promise}
     const result=await vm.runInNewContext(`(async()=>{${body};return checks.cleanup})()`,context)
     assert.equal(rejected,mode==='timeout'||mode==='open-error')
     assert.equal(clients.size,1,'every already-created client must be retained, including failed open')
@@ -164,11 +164,15 @@ for(const mode of ['timeout','open-error','success-no-close','success-close'])te
 import * as startupHarness from '../accept-acp-history-hosted-732.mjs'
 const hostedSource=()=>fs.readFileSync(fileURLToPath(new URL('../accept-acp-history-hosted-732.mjs',import.meta.url)),'utf8')
 function browserSegment(fault='none',source=hostedSource()) {
-  const begin=source.indexOf("    stage='BROWSER';"),end=source.indexOf("stage='PANEL';",begin)
-  assert.ok(begin>0&&end>begin)
-  const body=source.slice(begin,end),cleanup=source.slice(source.indexOf('  finally {\n',end),source.indexOf('    let clean=true',end))
+  // The X server block now runs before the prepared child, the extension copy and
+  // the daemon; the browser segment below it is unchanged.
+  const xvfbBegin=source.indexOf("    stage='BROWSER';browserPhase='XVFB_REQUEST';")
+  const xvfbEnd=source.indexOf('\n',source.indexOf("browserPhase='DISPLAY_OBSERVED'",xvfbBegin))
+  const begin=source.indexOf("    stage='BROWSER';if(!activeSupplier)"),end=source.indexOf("stage='PANEL';",begin)
+  assert.ok(xvfbBegin>0&&xvfbEnd>xvfbBegin&&begin>xvfbEnd&&end>begin)
+  const body=source.slice(xvfbBegin,xvfbEnd)+'\n'+source.slice(begin,end),cleanup=source.slice(source.indexOf('  finally {\n',end),source.indexOf('    let clean=true',end))
   const capture=cleanup.includes('browserStartup=observeBrowserStartup(browserPhase,chromium,xvfb)')?'browserStartup=observeBrowserStartup(browserPhase,chromium,xvfb)':''
-  const receiptCall=source.match(/const out=(finiteReceipt\(stage,checks(?:,browserStartup)?(?:,supplierProof)?(?:,panelStep)?\));/)
+  const receiptCall=source.match(/const out=(finiteReceipt\(stage,checks(?:,browserStartup)?(?:,supplierProof)?(?:,panelStep)?(?:,reconnectFailure)?\));/)
   assert.ok(receiptCall)
   const marker='OWNED_ERROR_DO_NOT_REFLECT_PATH_PID_BODY',fail=()=>{throw Error(marker)}
   const origin='chrome-extension://'+'a'.repeat(32),workerPath='static/background/index.js'
@@ -199,6 +203,8 @@ function browserSegment(fault='none',source=hostedSource()) {
     WebSocket:Socket,observers:new Set(),crypto:{createHmac:()=>({update:()=>({digest:()=> 'PUBLIC_PROOF'})})},AbortSignal,loadedExpression:()=> 'OWNED_NAVIGATION_EXPRESSION',Math,Date,path,fail,
     observeBrowserStartup:startupHarness.observeBrowserStartup,finiteReceipt:startupHarness.finiteReceipt,devToolsPortSnapshot:startupHarness.devToolsPortSnapshot,
   }
+  context.reconnectFailure=undefined
+  context.prepareXvfbWarm=async()=>({settled:'FRAME',state:'READY'})
   return vm.runInNewContext(`(async()=>{let startupError=false;try{${body}}catch{startupError=true} ${capture}; const checks={cleanup:true};return {receipt:${receiptCall[1]},startupError,browserCalls,versionObserved}})()`,context)
 }
 test('#735 actual browser awaits report only the last observed fixed phase and never pass a failed startup',async()=>{
@@ -224,7 +230,7 @@ test('#735 actual main snapshots before cleanup and exit observations cannot bec
 
 async function activePortPublication(parts,mutateAfterRead=false) {
   const source=fs.readFileSync(fileURLToPath(new URL('../accept-acp-history-hosted-732.mjs',import.meta.url)),'utf8')
-  const begin=source.indexOf("    if(!activeSupplier)fail();activeSupplier.check(remaining);"),end=source.indexOf('    const socketBase=',begin)
+  const begin=source.indexOf("    stage='BROWSER';if(!activeSupplier)fail();activeSupplier.check(remaining);"),end=source.indexOf('    const socketBase=',begin)
   const poll=source.split('\n').find(line=>line.startsWith('  const poll=async'))
   assert.ok(begin>0&&end>begin&&poll)
   const owned=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'owned-port732-'))),profile=path.join(owned,'profile'),file=path.join(profile,'DevToolsActivePort')
@@ -273,7 +279,7 @@ test('panel substep is a short enum and cannot enter stage or browserPhase',()=>
   for(const step of ['native','identity','recent','owner','session'])assert.equal(finiteReceipt('PANEL',{},undefined,undefined,step).panel,step)
   assert.equal(finiteReceipt('PANEL',{},undefined,undefined,'ready').panel,null)
   const full=finiteReceipt('COMPLETE',Object.fromEntries(Object.keys(finiteReceipt('COMPLETE',{}).checks).map(k=>[k,true])),{browserPhase:'AUTH_DONE',browserPresent:true,browserExitCode:0,xvfbPresent:true,xvfbExitCode:0},completeBusinessFacts(),'session')
-  assert.equal(full.passed,true);assert.equal(full.panel,'session');assert.ok(Buffer.byteLength(JSON.stringify(full))<=1024)
+  assert.equal(full.passed,true);assert.equal(full.panel,'session');assert.ok(Buffer.byteLength(JSON.stringify(full))<=1536)
 })
 test('first navigation proves the project layer before recent or owner; reload only observes the restored session',()=>{
   const source=fs.readFileSync(fileURLToPath(new URL('../accept-acp-history-hosted-732.mjs',import.meta.url)),'utf8')
@@ -613,7 +619,7 @@ test('actual main keeps generic close paths and only joins supplier EOF in final
 })
 test('schema2 requires version, precleanup display and two distinct real observer close/EOF/error facts',()=>{
   const all=Object.fromEntries(Object.keys(finiteReceipt('COMPLETE',{}).checks).map(k=>[k,true])),facts=completeBusinessFacts(),r=finiteReceipt('COMPLETE',all,undefined,facts)
-  assert.equal(r.schema,2);assert.equal(r.passed,true);assert.equal(r.supplier.versionObserved,true);assert.equal(r.supplier.childCount,2);assert.equal(r.supplier.display.state,'READY');assert.equal(r.supplier.display.closed,false);assert.ok(r.supplier.children.every(c=>c.closed&&c.stdoutEOF&&c.stderrEOF&&c.error===false));assert.ok(Buffer.byteLength(JSON.stringify(r))<=1024)
+  assert.equal(r.schema,2);assert.equal(r.passed,true);assert.equal(r.supplier.versionObserved,true);assert.equal(r.supplier.childCount,2);assert.equal(r.supplier.display.state,'READY');assert.equal(r.supplier.display.closed,false);assert.ok(r.supplier.children.every(c=>c.closed&&c.stdoutEOF&&c.stderrEOF&&c.error===false));assert.ok(Buffer.byteLength(JSON.stringify(r))<=1536)
   for(const bad of [undefined,{}, {...facts,versionObserved:false},{...facts,browser:undefined},{...facts,browser:facts.xvfb},{...facts,display:{...facts.display,exitCode:undefined}},{...facts,display:{...facts.display,state:'PENDING'}}])assert.equal(finiteReceipt('COMPLETE',all,undefined,bad).passed,false)
   for(const role of ['xvfb','browser'])for(const patch of [{closed:false},{stdoutEOF:false},{stderrEOF:false},{error:true},{error:undefined}])assert.equal(finiteReceipt('COMPLETE',all,undefined,{...facts,[role]:{...facts[role],...patch}}).passed,false)
 })
@@ -621,4 +627,127 @@ test('supplier attestation is closed and getter-safe with unknown facts never be
   let reads=0;const facts={private:'SECRET'};Object.defineProperty(facts,'versionObserved',{get(){reads++;throw Error('SECRET')}})
   const r=businessSupplierProjection(facts);assert.equal(reads,0);assert.equal(r.passed,false);assert.equal(r.childCount,0);assert.equal(r.allClosed,false);assert.equal(r.bothEOF,false);assert.equal(r.childError,null);assert.equal(JSON.stringify(r).includes('SECRET'),false)
   const proxy=businessSupplierProjection(new Proxy({},{getOwnPropertyDescriptor(){throw Error('SECRET')}}));assert.equal(proxy.passed,false);assert.equal(proxy.childCount,0)
+})
+
+test('actual X server readiness is awaited before the prepared child, the extension copy and the daemon start',()=>{
+  const source=hostedSource()
+  const xvfb=source.indexOf("    stage='BROWSER';browserPhase='XVFB_REQUEST';"),awaited=source.indexOf("const screen=await limit(display.ready,Math.min(5000,remaining()))")
+  const prepared=source.indexOf('const prepared=child('),copy=source.indexOf('fs.cpSync(built,extension'),daemon=source.indexOf("stage='DAEMON';await start()")
+  assert.ok(xvfb>0&&awaited>xvfb,'the readiness wait must belong to the X server block')
+  for(const [name,at] of [['prepared',prepared],['extension copy',copy],['daemon start',daemon]])assert.ok(at>awaited,name+' must run after the X server readiness wait')
+  assert.equal(source.indexOf("stage='BROWSER';browserPhase='XVFB_REQUEST';",awaited+1),-1,'the X server block must exist once')
+  // The fixed window is unchanged: 5s, or the remaining outer budget when smaller.
+  assert.ok(source.includes('await limit(display.ready,Math.min(5000,remaining()))'))
+})
+test('reconnect receipt projection is closed, bounded and getter-safe within the 1536-byte receipt',()=>{
+  assert.equal(typeof reconnectProjection,'function')
+  const trace={step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null,healthMs:5000,authMs:null,daemon:{pid:9876},raw:'PRIVATE_PATH'}
+  assert.deepEqual(reconnectProjection(trace),{step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null,healthMs:5000,authMs:null})
+  let gets=0;const hostile={...trace};Object.defineProperty(hostile,'step',{get(){gets++;return'SECRET'}})
+  assert.equal(reconnectProjection(hostile).step,null);assert.equal(gets,0);assert.equal(JSON.stringify(reconnectProjection(hostile)).includes('SECRET'),false)
+  for(const patch of [{step:'PRIVATE'},{exit:2147483648},{signal:'SIGUSR1'},{stderr:'EADDRINUSE: /private'},{stderrBytes:65537},{auth:'ws://127.0.0.1'},{close:99999},{healthMs:10001},{healthMs:-1},{authMs:1.5},{authMs:'5000'}]){
+    const projected=reconnectProjection({...trace,...patch}),json=JSON.stringify(projected)
+    assert.equal(json.includes('PRIVATE'),false);assert.equal(json.includes('/private'),false);assert.equal(json.includes('127.0.0.1'),false)
+  }
+  const all=Object.fromEntries(Object.keys(finiteReceipt('COMPLETE',{}).checks).map(k=>[k,true]))
+  const passed=finiteReceipt('COMPLETE',all,undefined,completeBusinessFacts(),'session')
+  assert.equal(passed.passed,true);assert.equal(Object.hasOwn(passed,'reconnect'),false)
+  const failed=finiteReceipt('RECONNECT',{durable:true,crashClosed:true,peerClosed:true},{browserPhase:'AUTH_DONE'},undefined,'session',trace)
+  assert.equal(failed.passed,false);assert.deepEqual(failed.reconnect,{step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null,healthMs:5000,authMs:null})
+  assert.ok(Buffer.byteLength(JSON.stringify(failed))<=1536)
+  // Worst case: full supplier block plus the widest fixed RECONNECT projection.
+  const widest=finiteReceipt('RECONNECT',{durable:true,crashClosed:true,peerClosed:true,sameData:false},{browserPhase:'AUTH_DONE',browserPresent:true,browserExitCode:null,xvfbPresent:true,xvfbExitCode:null},
+    {versionObserved:true,display:{state:'READY',bytes:2,eof:true,closed:false,exitCode:null,signal:'NONE'},xvfb:{closed:true,stdoutEOF:true,stderrEOF:true,error:false},browser:{closed:true,stdoutEOF:true,stderrEOF:true,error:false}},
+    'session',{step:'AUTH_WAIT',exit:null,signal:'NONE',stderr:'OTHER',stderrBytes:65536,auth:'TIMEOUT',close:4999,healthMs:5000,authMs:5000})
+  assert.ok(Buffer.byteLength(JSON.stringify(widest))<=1536)
+  // The widest observed RECONNECT receipt is 1019 bytes: five bytes under the
+  // original 1024 cap, which is why the bound is raised rather than left to luck.
+  assert.ok(Buffer.byteLength(JSON.stringify(widest))>1000)
+})
+
+function ownedArrowSource(source, marker) {
+  const at=source.indexOf(marker);assert.ok(at>0,marker)
+  let depth=0
+  for(let i=at+marker.length-1;i<source.length;i++){
+    if(source[i]==='{')depth++
+    else if(source[i]==='}'){depth--;if(depth===0)return source.slice(at+marker.indexOf(':')+1,i+1)}
+  }
+  throw Error('UNBALANCED_OWNED_ARROW')
+}
+async function actualReconnectSecond464(mode) {
+  const source=hostedSource(),startBegin=source.indexOf('    const start=async()=>'),startEnd=source.indexOf("    stage='DAEMON';",startBegin)
+  assert.ok(startBegin>0&&startEnd>startBegin)
+  const second=ownedArrowSource(source,'second:async()=>{')
+  const daemon=Object.assign(new EventEmitter(),{exitCode:null,signalCode:null,stderr:new EventEmitter(),kill(){}})
+  const oldObserver=Object.assign(new EventEmitter(),{readyState:3,terminate(){}})
+  let nextObserver
+  const context={
+    stage:'START',reconnectTrace:undefined,reconnectFailure:undefined,daemon,checks:{},BOUNDS,
+    process:{execPath:'/usr/bin/node'},ROOT:'/owned',path,env:{CMSPARK_DATA_DIR:'/owned/data'},Buffer,
+    child(){if(mode==='spawn-abort')throw Error('OWNED_ACCEPTANCE_REFUSED');return daemon},
+    poll:async(fn)=>{const v=await fn();if(mode==='health-timeout'||!v)throw Error('OWNED_ACCEPTANCE_REFUSED');return v},
+    health:async()=>mode!=='health-timeout',
+    fail(){throw Error('OWNED_ACCEPTANCE_REFUSED')},
+    privateRead:()=>mode==='secret-mismatch'?'DIFFERENT':'PUBLIC',secret:'PUBLIC',
+    observer:oldObserver,
+    auth(){
+      if(mode==='auth-call-abort')return Promise.reject(Error('OWNED_ACCEPTANCE_REFUSED'))
+      const s=Object.assign(new EventEmitter(),{readyState:1,terminate(){}});context.observer=s;nextObserver=s
+      queueMicrotask(()=>{
+        if(mode==='auth-close')s.emit('close',1006)
+        else if(mode==='auth-error')s.emit('error',Error('PRIVATE_WS_ERROR'))
+        else if(mode==='auth-timeout'){}
+        else{s.emit('message',JSON.stringify({type:'auth.challenge',nonce:'public'}));s.emit('message',JSON.stringify({type:'auth.ok'}))}
+      })
+      // The real auth settles through its own bounded wait: only a completed
+      // handshake resolves, every terminal transport state rejects.
+      return mode==='ok'?Promise.resolve(true):new Promise((_,reject)=>queueMicrotask(()=>reject(Error('OWNED_TIMEOUT'))))
+    },
+  }
+  let thrown=false
+  try{await vm.runInNewContext(`(async()=>{${source.slice(startBegin,startEnd)}\nconst second=${second};await second()})()`,context)}catch{thrown=true}
+  return {thrown,context,get trace(){return context.reconnectTrace},get checks(){return context.checks},get daemon(){return daemon},get nextObserver(){return nextObserver}}
+}
+
+test('actual RECONNECT second records secret, health and auth substeps while preserving original refusal',async()=>{
+  for(const [mode,step,auth] of [
+    ['secret-mismatch','SECRET','NONE'],
+    ['spawn-abort','SPAWN','NONE'],
+    ['health-timeout','HEALTH','NONE'],
+    ['auth-call-abort','AUTH_CALL','NONE'],
+    ['auth-close','AUTH_WAIT','CLOSE'],
+    ['auth-error','AUTH_WAIT','ERROR'],
+    ['auth-timeout','AUTH_WAIT','TIMEOUT'],
+  ]){
+    const r=await actualReconnectSecond464(mode)
+    assert.equal(r.thrown,true,mode);assert.equal(r.trace.step,step,mode);assert.equal(r.trace.auth,auth,mode)
+    assert.equal(r.checks.sameData,undefined,mode);assert.equal(r.context.stage,'RECONNECT',mode)
+    if(mode==='auth-close')assert.equal(r.trace.close,1006)
+    if(mode==='auth-call-abort')assert.equal(r.nextObserver,undefined,'an aborted call must not install an observer')
+  }
+  const ok=await actualReconnectSecond464('ok')
+  assert.equal(ok.thrown,false);assert.equal(ok.checks.sameData,true);assert.equal(ok.trace.step,'DONE');assert.equal(ok.trace.auth,'OK')
+  assert.ok(ok.nextObserver instanceof EventEmitter);assert.equal(ok.nextObserver.readyState,1)
+})
+
+test('actual RECONNECT start classifies only fixed daemon stderr markers and caps retained byte count',async()=>{
+  const r=await actualReconnectSecond464('health-timeout')
+  r.daemon.stderr.emit('data',Buffer.from('EADDRINUSE /private/path '+'x'.repeat(70000)))
+  assert.equal(r.trace.stderr,'ADDR_IN_USE');assert.equal(r.trace.stderrBytes,65536)
+  assert.equal(JSON.stringify(r.trace).includes('/private/path'),false)
+  const other=await actualReconnectSecond464('health-timeout')
+  other.daemon.stderr.emit('data',Buffer.from('PRIVATE_UNCLASSIFIED_BODY'))
+  assert.equal(other.trace.stderr,'OTHER');assert.equal(JSON.stringify(other.trace).includes('PRIVATE_UNCLASSIFIED_BODY'),false)
+})
+
+test('actual main finally snapshots RECONNECT failure before cleanup signals can rewrite daemon exit',async()=>{
+  const daemon={exitCode:null,signalCode:null}
+  const s=actualFinally({
+    stage:'RECONNECT',checks:{durable:true,crashClosed:true,peerClosed:true},children:new Set([daemon]),
+    reconnectTrace:{step:'HEALTH',daemon,stderr:'NONE',stderrBytes:0,auth:'NONE',close:null,healthMs:null,authMs:null},
+    closeOwnedChild:async c=>{c.exitCode=null;c.signalCode='SIGTERM'},
+  })
+  const r=await s.run()
+  assert.deepEqual(JSON.parse(JSON.stringify(r.reconnectFailure)),{step:'HEALTH',exit:null,signal:'NONE',stderr:'NONE',stderrBytes:0,auth:'NONE',close:null,healthMs:null,authMs:null})
+  assert.equal(daemon.signalCode,'SIGTERM')
 })

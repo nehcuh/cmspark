@@ -197,6 +197,22 @@ export function observeDisplayReady(child){
     signal:child.signalCode===null?'NONE':['SIGTERM','SIGKILL'].includes(child.signalCode)?child.signalCode:'OTHER'})
   return {ready,isLive,snapshot}
 }
+// One discarded X server start, bounded by the caller's own readiness window.
+// It pages in the server image, its libraries, the GL driver, the font path and
+// the XKB data so the measured start is warm; its frame is never accepted and it
+// is killed before the caller spawns the measured server. No bound is added.
+export async function prepareXvfbWarm({ spawn, limit, once, env, stdio, timeout = 5000, killGraceMs = 1000 }) {
+  if (typeof spawn !== 'function' || typeof limit !== 'function' || typeof once !== 'function' || !Array.isArray(stdio) || !(timeout > 0)) refuse()
+  const warm = spawn('/usr/bin/Xvfb', ['-displayfd', '3', '-screen', '0', '1280x800x24', '-nolisten', 'tcp'], { env, stdio })
+  warm.stderr?.on('data', () => {}); warm.on('error', () => {})
+  const proof = observeDisplayReady(warm); proof.ready.then(() => true, () => false)
+  let settled = 'TIMEOUT'
+  try { await limit(proof.ready, timeout); settled = 'FRAME' } catch {}
+  try { warm.kill('SIGTERM') } catch {}
+  await Promise.race([once(warm, 'exit').then(() => true, () => false), new Promise(resolve => setTimeout(resolve, killGraceMs))])
+  try { warm.kill('SIGKILL') } catch {}
+  return { settled, state: proof.snapshot().state }
+}
 export function observeSupplierChild(child){
   let closed,stdout,stderr
   const state={child,close:new Promise(r=>{closed=r}),stdoutEnd:new Promise(r=>{stdout=r}),stderrEnd:new Promise(r=>{stderr=r}),closed:false,error:false,stdoutEOF:false,stderrEOF:false}
