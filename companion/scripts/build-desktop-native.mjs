@@ -53,7 +53,8 @@ if (rustDesktop) {
   const release = path.join(targetDir, "release")
   directory(targetDir)
   directory(release)
-  run("cargo", ["build", "--release", "--locked", "--bin", "cmspark-native",
+  // The authenticated client uses the installed Companion services only.
+  run("cargo", ["build", "--release", "--locked", "--no-default-features", "--bin", "cmspark-native",
     "--manifest-path", path.join(crate, "Cargo.toml"), "--target-dir", targetDir])
   const binary = path.join(release, "cmspark-native")
   if (!fs.lstatSync(binary).isFile()) throw new Error("DESKTOP_BUILD_REDIRECT")
