@@ -45,6 +45,31 @@ function fixture(t, withOmp = true) {
 }
 function ready(f) { seal(f.gen, 'darwin-arm64'); publish(f.gen, f.store, f.current, 'darwin-arm64'); }
 
+test('only macOS drops the Windows Vulkan archive, preserving other assets byte for byte', t => {
+  const { root } = fixture(t);
+  const begin = source.indexOf('if [ -d companion/assets ]; then');
+  const stop = source.indexOf('node companion/scripts/stage-markdown-assets.mjs ', begin);
+  assert.ok(begin >= 0 && stop > begin, 'actual asset staging block exists');
+  const assets = path.join(root, 'companion/assets');
+  fs.cpSync(path.join(repo, 'companion/assets'), assets, { recursive: true });
+  const archive = 'whisper-vulkan-win-x64.zip';
+  const inventory = dir => fs.readdirSync(dir, { recursive: true }).sort()
+    .filter(file => fs.statSync(path.join(dir, file)).isFile())
+    .map(file => [file, crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, file))).digest('hex')]);
+  const all = inventory(assets);
+  assert.ok(all.some(([file]) => file === archive), 'Windows offline archive required in the source tree');
+  const mac = all.filter(([file]) => file !== archive);
+  for (const platform of ['macos-arm64', 'macos-x64', 'windows-x64', 'windows-arm64', 'linux-x64', 'linux-arm64']) {
+    const out = path.join(root, platform);
+    fs.mkdirSync(out);
+    const r = spawnSync('/bin/bash', ['-c', 'set -euo pipefail\n' + source.slice(begin, stop)], {
+      cwd: root, env: { ...process.env, PLATFORM: platform, STAGING: out }, encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(inventory(path.join(out, 'assets')), platform.startsWith('macos-') ? mac : all, platform);
+  }
+});
+
 test('real package block stages a sealed generation and retains the closure gate', t => {
   const f = fixture(t); ready(f); const r = f.run();
   assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /Verified 1 staged whisper Mach-O objects/);

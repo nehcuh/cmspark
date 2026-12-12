@@ -249,9 +249,21 @@ if [ -f companion/models.manifest.json ]; then
   cp companion/models.manifest.json "${STAGING}/"
 fi
 
-# Assets (tray icons)
+# Shared assets, including offline speech resources.
 if [ -d companion/assets ]; then
-  cp -r companion/assets "${STAGING}/"
+  if [[ "${PLATFORM}" == macos-* ]]; then
+    # Only win-x64-vulkan installs this archive. Keep the shared manifests and notices.
+    mkdir -p "${STAGING}/assets"
+    (
+      shopt -s dotglob nullglob
+      for asset in companion/assets/*; do
+        [[ "$asset" == companion/assets/whisper-vulkan-win-x64.zip ]] && continue
+        cp -r "$asset" "${STAGING}/assets/"
+      done
+    )
+  else
+    cp -r companion/assets "${STAGING}/"
+  fi
 fi
 
 node companion/scripts/stage-markdown-assets.mjs "${STAGING}/assets"
