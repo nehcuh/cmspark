@@ -11,6 +11,12 @@ GitHub: #935
 
 ## 已完成
 
+### macOS 分发包的冗余 Windows 资源（34e9eb21）
+
+`scripts/package.sh` 原样拷贝 `companion/assets`，其中 Windows Vulkan 离线归档只由 `win-x64-vulkan` 读取。两个 Mac 目标跳过该文件，其他平台的拷贝不变。删除这个过滤会让两个 Mac 目标多出 7,090,825 字节。真实拷贝段逐文件哈希对比覆盖六种目标配置。删除过滤、所有平台过滤、只过滤 ARM 和误删共享声明四个变异均失败。打包测试 14 项和共享快速质量门通过。
+
+同一设备上的 arm64 本机试用 DMG 从 154,917,964 字节降至 147,958,804 字节。只读挂载后验证镜像校验和、应用严格深度签名、宿主 CDHash 与同批 Chrome 扩展逐文件一致。Windows 和 Linux 未原生构建。仍随包交付文档处理、Node 与说话人分离运行库。此次没有切换生产运行时。
+
 ### 界面入口、回执归属与 Mini（#1092，基线 b275489b）
 
 [交互范围](../superpowers/specs/2026-12-12-workspace-navigation.md) · [同尺寸图与原生渲染](../design/workspace-1092/index.html)。不更改既有治理批次编号。
