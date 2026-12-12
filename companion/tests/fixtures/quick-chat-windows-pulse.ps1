@@ -239,13 +239,15 @@ public static class QuickChat917Pulse {
     }
     return entries > 1 && matched == entries - 1 ? 1 : 2;
   }
-  // Page faults, the working set under its peak, four quota values, page file use under its
-  // peak, private pages and six I/O counts form one block behind the address-space sizes. Its
-  // position is accepted where every entry holds its sizes in order (peak virtual, virtual, peak
-  // working set, working set), its page file use under its peak and non-negative quota and I/O
-  // values, and at least half of the entries a working set. A quota limit of zero means no limit,
-  // so usage above it is no contradiction. `record` keeps the first failed condition of one
-  // position, so that an unseen release can be read offline.
+  // Page faults, the working set, four quota values, page file use under its peak, private pages
+  // and six I/O counts form one block behind the address-space sizes. Its position is accepted
+  // where every entry holds its address-space sizes in order, its working set and its peak are
+  // page aligned and within the machine's sizes, its page file use under its peak and
+  // non-negative quota and I/O values, and at least half of the entries a working set. The peak
+  // is not required to cover the current set: the kernel's own entries report a small peak beside
+  // a large set (observed on the hosted build: set 54992896, peak 118784). A quota limit of zero
+  // means no limit, so usage above it is no contradiction. `record` keeps the first failed
+  // condition of one position, so that an unseen release can be read offline.
   static string _counterProbe = "";
   static bool CountersAt(byte[] b, int used, int ws, bool record) {
     int off = 0, entries = 0, live = 0;
@@ -256,7 +258,7 @@ public static class QuickChat917Pulse {
         long peakVirtual = I64(b, off + ws - 32), virtualSize = I64(b, off + ws - 24), peak = I64(b, off + ws - 8), set = I64(b, off + ws);
         long file = I64(b, off + ws + 40), filePeak = I64(b, off + ws + 48);
         if (peakVirtual < virtualSize || virtualSize < peak) verdict = "sizes e" + entries + " pv " + peakVirtual + " v " + virtualSize + " p " + peak;
-        else if (set < 0 || set > peak || peak > (1L << 40) || I32(b, off + ws - 16) > 0x7fffffffu) verdict = "set e" + entries + " ws " + set + " peak " + peak + " faults " + I32(b, off + ws - 16);
+        else if (set < 0 || set > (1L << 36) || peak > (1L << 40) || (set & 4095) != 0 || (peak & 4095) != 0 || I32(b, off + ws - 16) > 0x7fffffffu) verdict = "set e" + entries + " ws " + set + " peak " + peak + " faults " + I32(b, off + ws - 16);
         else if (file < 0 || file > filePeak) verdict = "page-file e" + entries + " use " + file + " peak " + filePeak;
         else for (int k = 8; k <= 104; k += 8) if (I64(b, off + ws + k) < 0) { verdict = "negative +" + k + " e" + entries; break; }
         if (verdict.Length > 0) { if (record) _counterProbe = verdict; return false; }

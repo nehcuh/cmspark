@@ -49,7 +49,7 @@ public static class QuickChat917DiskLoad {
   [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr handle);
   [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr VirtualAlloc(IntPtr address, UIntPtr size, uint type, uint protect);
 
-  const int Block = 1 << 20, Alignment = 4096, Minimum = 16 << 20, Folder = 0x10, Link = 0x400, WalkMs = 20000;
+  const int Block = 1 << 20, Alignment = 4096, Minimum = 4 << 20, Folder = 0x10, Link = 0x400, WalkMs = 20000;
   static readonly List<string> Files = new List<string>();
   static readonly List<long> Sizes = new List<long>();
   static readonly object _gate = new object();
