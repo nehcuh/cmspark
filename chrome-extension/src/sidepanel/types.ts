@@ -112,10 +112,12 @@ export interface Thread {
     status:
       | "active"
       | "completed"
+      | "paused"
       | "stopped_budget"
       | "stopped_user"
       | "halt_security"
       | "stopped_no_checklist"
+    pause_reason?: "grant_ttl" | "deny_storm" | "closing_tool_calls"
     runs_used?: number
     budget_stop?: "runs" | "wall_clock" | "tokens"
   } | null
