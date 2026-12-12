@@ -164,9 +164,13 @@ for(const mode of ['timeout','open-error','success-no-close','success-close'])te
 import * as startupHarness from '../accept-acp-history-hosted-732.mjs'
 const hostedSource=()=>fs.readFileSync(fileURLToPath(new URL('../accept-acp-history-hosted-732.mjs',import.meta.url)),'utf8')
 function browserSegment(fault='none',source=hostedSource()) {
-  const begin=source.indexOf("    stage='BROWSER';"),end=source.indexOf("stage='PANEL';",begin)
-  assert.ok(begin>0&&end>begin)
-  const body=source.slice(begin,end),cleanup=source.slice(source.indexOf('  finally {\n',end),source.indexOf('    let clean=true',end))
+  // The X server block now runs before the prepared child, the extension copy and
+  // the daemon; the browser segment below it is unchanged.
+  const xvfbBegin=source.indexOf("    stage='BROWSER';browserPhase='XVFB_REQUEST';")
+  const xvfbEnd=source.indexOf('\n',source.indexOf("browserPhase='DISPLAY_OBSERVED'",xvfbBegin))
+  const begin=source.indexOf("    stage='BROWSER';if(!activeSupplier)"),end=source.indexOf("stage='PANEL';",begin)
+  assert.ok(xvfbBegin>0&&xvfbEnd>xvfbBegin&&begin>xvfbEnd&&end>begin)
+  const body=source.slice(xvfbBegin,xvfbEnd)+'\n'+source.slice(begin,end),cleanup=source.slice(source.indexOf('  finally {\n',end),source.indexOf('    let clean=true',end))
   const capture=cleanup.includes('browserStartup=observeBrowserStartup(browserPhase,chromium,xvfb)')?'browserStartup=observeBrowserStartup(browserPhase,chromium,xvfb)':''
   const receiptCall=source.match(/const out=(finiteReceipt\(stage,checks(?:,browserStartup)?(?:,supplierProof)?(?:,panelStep)?(?:,reconnectFailure)?\));/)
   assert.ok(receiptCall)
@@ -225,7 +229,7 @@ test('#735 actual main snapshots before cleanup and exit observations cannot bec
 
 async function activePortPublication(parts,mutateAfterRead=false) {
   const source=fs.readFileSync(fileURLToPath(new URL('../accept-acp-history-hosted-732.mjs',import.meta.url)),'utf8')
-  const begin=source.indexOf("    if(!activeSupplier)fail();activeSupplier.check(remaining);"),end=source.indexOf('    const socketBase=',begin)
+  const begin=source.indexOf("    stage='BROWSER';if(!activeSupplier)fail();activeSupplier.check(remaining);"),end=source.indexOf('    const socketBase=',begin)
   const poll=source.split('\n').find(line=>line.startsWith('  const poll=async'))
   assert.ok(begin>0&&end>begin&&poll)
   const owned=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'owned-port732-'))),profile=path.join(owned,'profile'),file=path.join(profile,'DevToolsActivePort')
@@ -624,6 +628,16 @@ test('supplier attestation is closed and getter-safe with unknown facts never be
   const proxy=businessSupplierProjection(new Proxy({},{getOwnPropertyDescriptor(){throw Error('SECRET')}}));assert.equal(proxy.passed,false);assert.equal(proxy.childCount,0)
 })
 
+test('actual X server readiness is awaited before the prepared child, the extension copy and the daemon start',()=>{
+  const source=hostedSource()
+  const xvfb=source.indexOf("    stage='BROWSER';browserPhase='XVFB_REQUEST';"),awaited=source.indexOf("const screen=await limit(display.ready,Math.min(5000,remaining()))")
+  const prepared=source.indexOf('const prepared=child('),copy=source.indexOf('fs.cpSync(built,extension'),daemon=source.indexOf("stage='DAEMON';await start()")
+  assert.ok(xvfb>0&&awaited>xvfb,'the readiness wait must belong to the X server block')
+  for(const [name,at] of [['prepared',prepared],['extension copy',copy],['daemon start',daemon]])assert.ok(at>awaited,name+' must run after the X server readiness wait')
+  assert.equal(source.indexOf("stage='BROWSER';browserPhase='XVFB_REQUEST';",awaited+1),-1,'the X server block must exist once')
+  // The fixed window is unchanged: 5s, or the remaining outer budget when smaller.
+  assert.ok(source.includes('await limit(display.ready,Math.min(5000,remaining()))'))
+})
 test('reconnect receipt projection is closed, bounded and getter-safe within the 1536-byte receipt',()=>{
   assert.equal(typeof reconnectProjection,'function')
   const trace={step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null,daemon:{pid:9876},raw:'PRIVATE_PATH'}

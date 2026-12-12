@@ -470,6 +470,12 @@ export async function main() {
     for(const key of Object.keys(process.env))delete process.env[key]
     Object.assign(process.env,env)
     for(const key of Object.keys(originalConsole))console[key]=()=>{}
+    // The X server readiness is the one bounded cold start in this acceptance.
+    // It is started before the prepared child, the extension copy and the daemon
+    // write anything heavy, so the fixed 5s window measures the server instead of
+    // the host's write-back queue. The window, the observation and the receipt
+    // facts are unchanged; only the order of the surrounding work moved.
+    stage='BROWSER';browserPhase='XVFB_REQUEST';xvfb=supplierChild('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],env,['ignore','pipe','pipe','pipe']);display=observeDisplayReady(xvfb);const screen=await limit(display.ready,Math.min(5000,remaining()));if(!display.isLive())fail();browserPhase='DISPLAY_OBSERVED'
     const require=createRequire(path.join(ROOT,'companion/package.json'));({WebSocket}=require('ws'))
     timer=setTimeout(()=>{abort.abort();for(const c of clients)c.abort();observer?.terminate();for(const c of children)if(c.exitCode===null&&c.signalCode===null)c.kill('SIGKILL')},remaining())
     const cfg={port:23401,llm:{api_key:''},vision:{api_key:''},voice:{modelPrewarm:false},embedded_terminal:{enabled:false},coding_handoff:{open_local_terminal:false},mcp:{enabled:false,servers:{}},acp:{enabled:true,servers:{owned732:{enabled:true,display_name:'Owned history fixture',transport:'stdio',protocol:'acp',command:process.execPath,args:[path.join(ROOT,'companion/tests/fixtures/acp-lifecycle.cjs')],env:{FIXTURE_MODE:'hang-prompt',FIXTURE_PID_FILE:path.join(owned,'peer.pid'),FIXTURE_STAGE_FILE:path.join(owned,'peer.stage')},policy:{profile:'review_readonly',allow_write:false,allow_exec:false}}},policy:{require_workspace:true,force_confirm_session_start:true,default_profile:'review_readonly'}}}
@@ -490,8 +496,7 @@ export async function main() {
       await poll(async()=>{if(daemon.exitCode!==null||daemon.signalCode!==null)fail();return health()},BOUNDS.auth);return daemon
     }
     stage='DAEMON';await start();secret=privateRead(env.CMSPARK_DATA_DIR,'ws_secret',256).trim();if(!/^[a-f0-9]{64}$/.test(secret))fail()
-    stage='BROWSER';browserPhase='XVFB_REQUEST';xvfb=supplierChild('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],env,['ignore','pipe','pipe','pipe']);display=observeDisplayReady(xvfb);const screen=await limit(display.ready,Math.min(5000,remaining()));if(!display.isLive())fail();browserPhase='DISPLAY_OBSERVED'
-    if(!activeSupplier)fail();activeSupplier.check(remaining);const binary=activeSupplier.binary;browserPhase='BINARY_SELECTED'
+    stage='BROWSER';if(!activeSupplier)fail();activeSupplier.check(remaining);const binary=activeSupplier.binary;browserPhase='BINARY_SELECTED'
     chromium=supplierChild(binary,chromeArgs(owned,extension),childEnvironment(owned,input,screen));const portFile=path.join(owned,'profile/DevToolsActivePort')
     const parts=await poll(()=>{try{return devToolsPortSnapshot(fs.readFileSync(portFile,'utf8'))}catch{return false}},10000);browserPhase='PORT_FILE'
     const socketBase='ws://127.0.0.1:'+parts[0];browser=await connect(socketBase+parts[1]);browserPhase='CDP_CONNECTED';const version=await browser.call('Browser.getVersion',{},Math.min(BOUNDS.auth,remaining()));if(version?.product!=='Chrome/'+PIN.version)fail();versionObserved=true;const targets=()=>browser.call('Target.getTargets',{},remaining()).then(r=>r.targetInfos)
