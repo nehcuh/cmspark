@@ -148,7 +148,7 @@ private final class MiniOrbButton: NSButton {
   var openFan: (() -> MiniActionFan?)?
   var held: (() -> Void)?
   var closedFan: (() -> Void)?
-  private var fan: MiniActionFan?
+  private var fan: MiniActionFan? { didSet { updateExpression() } }
   var visibleMenu: NSWindow? { fan }
   var moved: ((NSPoint, NSPoint) -> Void)?
   var finishedMove: (() -> Void)?
@@ -156,6 +156,46 @@ private final class MiniOrbButton: NSButton {
   private var startPointer: NSPoint?
   private var startOrigin = NSPoint.zero
   private var dragging = false
+
+  private var idleImage: NSImage?
+  private var smilingImage: NSImage?
+  private var hovering = false
+
+  func configureArtwork() {
+    imagePosition = .imageOnly
+    imageScaling = .scaleNone
+    wantsLayer = true
+    layer?.cornerRadius = 18
+    addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+                                   owner: self, userInfo: nil))
+    NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshArtwork),
+      name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+    refreshArtwork()
+  }
+
+  @objc private func refreshArtwork() {
+    let workspace = NSWorkspace.shared
+    let opaque = workspace.accessibilityDisplayShouldIncreaseContrast || workspace.accessibilityDisplayShouldReduceTransparency
+    idleImage = MiniAppearance.cat(smiling: false, opaque: opaque)
+    smilingImage = MiniAppearance.cat(smiling: true, opaque: opaque)
+    // Fully clear pixels on a nonopaque NSPanel can pass through clicks. Retain the
+    // original rounded hit target even outside the SVG; never change window alpha.
+    if idleImage != nil {
+      layer?.backgroundColor = NSColor.black.withAlphaComponent(0.01).cgColor
+    } else {
+      layer?.backgroundColor = MiniAppearance.primary.cgColor
+      idleImage = makeStatusIcon(.running, size: NSSize(width: 26, height: 26), tint: MiniAppearance.onPrimary)
+      smilingImage = nil
+    }
+    updateExpression()
+  }
+
+  private func updateExpression() {
+    image = hovering || fan != nil ? smilingImage ?? idleImage : idleImage
+  }
+
+  override func mouseEntered(with event: NSEvent) { hovering = true; updateExpression() }
+  override func mouseExited(with event: NSEvent) { hovering = false; updateExpression() }
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -268,14 +308,8 @@ private final class DesktopMini: NSObject {
     let control = MiniOrbButton(frame: frame)
     control.isBordered = false
     control.title = ""
-    control.image = makeStatusIcon(.running, size: NSSize(width: 26, height: 26),
-                                   tint: MiniAppearance.onPrimary)
-    control.imagePosition = .imageOnly
-    control.imageScaling = .scaleNone
-    control.wantsLayer = true
-    control.layer?.backgroundColor = MiniAppearance.primary.cgColor
-    control.layer?.cornerRadius = 18
-    control.toolTip = "CMspark Mini · 单击展开操作菜单，长按打开快速对话，拖动移动"
+    control.configureArtwork()
+    control.toolTip = "CMspark Mini · 单击展开操作，长按快速对话，右键打开菜单，拖动移动"
     control.setAccessibilityLabel("CMspark Mini")
     control.setAccessibilityHelp(control.toolTip)
     control.target = control
@@ -1006,7 +1040,7 @@ func buildMenu(target: AnyObject?, action: Selector?) -> NSMenu {
   desktopItem.tag = MenuTag.desktop.rawValue
   menu.addItem(desktopItem)
 
-  let miniItem = NSMenuItem(title: "显示 Mini 桌面小球", action: action, keyEquivalent: "")
+  let miniItem = NSMenuItem(title: "显示 Mini 桌面浮窗", action: action, keyEquivalent: "")
   miniItem.target = target
   miniItem.tag = MenuTag.miniToggle.rawValue
   miniItem.state = desktopMini.enabled ? .on : .off
