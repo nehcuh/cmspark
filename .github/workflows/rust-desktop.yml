@@ -1,0 +1,71 @@
+name: Rust desktop platform checks
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/rust-desktop.yml'
+      - '.nvmrc'
+      - 'rust/desktop/**'
+      - 'rust/lease/src/revision.rs'
+      - 'rust/verification/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Verify the product version
+        shell: bash
+        run: |
+          node scripts/version-lockstep.mjs --check
+          echo "CMSPARK_NATIVE_VERSION=$(node -p "require('./companion/package.json').version")" >> "$GITHUB_ENV"
+          rustc --version
+      - name: Install GPUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld pkg-config libxkbcommon-x11-dev libxkbcommon-dev libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libxrandr-dev libvulkan-dev libssl-dev libasound2-dev xvfb xauth mesa-vulkan-drivers
+      - name: Run portable tests
+        if: runner.os == 'Linux'
+        working-directory: rust/desktop
+        run: xvfb-run -a cargo test --locked --all-targets --features standalone
+      - name: Locate the actual Windows SDK shader compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $compiler = Get-ChildItem -Path "$sdk\*\x64\fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $compiler) { throw 'Missing fxc.exe in the Windows SDK' }
+          Add-Content -Path $env:GITHUB_ENV -Value "GPUI_FXC_PATH=$($compiler.FullName)"
+      - name: Configure CMake for local transcription
+        if: runner.os == 'macOS'
+        run: |
+          brew list uv >/dev/null 2>&1 || brew install uv
+          uv run --no-project --with 'cmake>=3.25,<4' python -c 'import cmake; print(cmake.CMAKE_BIN_DIR)' >> "$GITHUB_PATH"
+      - name: Run native host tests
+        if: runner.os != 'Linux'
+        working-directory: rust/desktop
+        run: cargo test --locked --all-targets --features standalone
+      - name: Build a release with platform assets
+        working-directory: rust/desktop
+        run: cargo build --locked --release --features standalone --bin cmspark-native
+      - name: Verify Windows shader output
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $shaders = @(Get-ChildItem -Path rust/desktop/target/release/build -Filter '*.cso' -Recurse |
+              Where-Object { $_.FullName -like '*gpui-pre-d3d11*' -and $_.Length -gt 0 })
+          if ($shaders.Count -lt 16) { throw 'Missing compiled GPUI shader variants' }
+          Get-FileHash rust/desktop/target/release/cmspark-native.exe
