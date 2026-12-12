@@ -376,7 +376,9 @@ describe("summoner-web server", { concurrency: 1 }, () => {
     assert.match(r.body, /Shift\+Enter 排队/)
     assert.match(r.body, /id="sendHint"/)
     assert.match(r.body, /id="settings"/)
-    assert.match(r.body, /快捷提问/)
+    // #1092: quick creation moved from a second captioned row into the history header.
+    assert.match(r.body, /<button id="newThread"[^>]+aria-label="新对话"[^>]*><svg/)
+    assert.match(r.body, /data-sec="packs"[^>]+aria-label="场景与专家"/)
     assert.match(r.body, /重命名/)
     assert.match(r.body, /移到回收站/)
     assert.doesNotMatch(r.body, /Raycast|uTools|启动器|第二大脑|图谱|双链/)
