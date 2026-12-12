@@ -551,10 +551,11 @@ async function handle(request, response) {
   if (!authorized(request)) return send(response, 403, { error: "IND1082_TOKEN" })
   if (route === "GET /state") return send(response, 200, state(url.searchParams.get("prune") === "1"))
   if (route === "POST /mark") { S.framesMark = S.frames.length; S.markAt = clock(); return send(response, 200, { now: clock(), frames: S.frames.length, marked: S.framesMark }) }
-  if (route === "POST /guard") return send(response, 200, guard(await readJson(request)))
-  if (route === "POST /ownership") return send(response, 200, ownership(await readJson(request)))
-  if (route === "POST /capture") return send(response, 200, capture(await readJson(request)))
-  if (route === "POST /task") return send(response, 200, runTask(await readJson(request)))
+  // The four probes are async: their answer is awaited, or the socket would answer "{}".
+  if (route === "POST /guard") return send(response, 200, await guard(await readJson(request)))
+  if (route === "POST /ownership") return send(response, 200, await ownership(await readJson(request)))
+  if (route === "POST /capture") return send(response, 200, await capture(await readJson(request)))
+  if (route === "POST /task") return send(response, 200, await runTask(await readJson(request)))
   if (route === "GET /variant") return send(response, 200, forcedVariant ? forcedVariant.receipt : null)
   return send(response, 404, { error: "IND1082_ROUTE" })
 }

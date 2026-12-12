@@ -181,7 +181,7 @@ async function run() {
   const { WebSocket } = createRequire(path.join(ROOT, "companion/package.json"))("ws")
 
   const facts = {
-    schema: "ind1082-receipt-4", mode: BRINGUP ? "bring-up" : "acceptance", executedAt: new Date().toISOString(),
+    schema: "ind1082-receipt-5", mode: BRINGUP ? "bring-up" : "acceptance", executedAt: new Date().toISOString(),
     platform: process.platform, arch: process.arch, node: process.version,
     run: {
       id: closed(process.env.GITHUB_RUN_ID, 24), attempt: closed(process.env.GITHUB_RUN_ATTEMPT, 8), job: closed(process.env.GITHUB_JOB),
@@ -352,6 +352,47 @@ async function run() {
   // ---- browser helpers -------------------------------------------------------
   const readWorker = (expression, ms = 8000) => !worker || worker.closed ? Promise.resolve(null) : worker.evaluate(expression, ms).catch(() => null)
   const readCockpit = (expression, ms = 8000) => !cockpitClient || cockpitClient.closed ? Promise.resolve(null) : cockpitClient.evaluate(expression, ms).catch(() => null)
+  /** The product's own pages send its runtime messages: the settings slide-out
+   * pairs the extension (ws.setSecret), side-panel buttons open the cockpit
+   * (cockpit.open) and the cockpit page closes it (cockpit.close). A service
+   * worker does not receive its own message (measured on Chrome for Testing
+   * 155.0.8059.84: "Could not establish connection. Receiving end does not
+   * exist"), so nothing is sent from inside the worker. The driver opens the
+   * product's own popup page as an inactive tab of the parked window, sends
+   * from there and closes the tab again: no window is created, none is focused. */
+  async function fromPopup(expression, ms = 15000) {
+    // The tab goes to the parked window when that is the only normal window
+    // (the current window of a worker is the last focused one, which may be
+    // the cockpit's own popup window; a tab must never be added there).
+    const created = await readWorker(`(async () => {
+      const normal = (await chrome.windows.getAll()).filter(w => w.type === "normal" && Number.isSafeInteger(w.id))
+      const tab = await chrome.tabs.create({ url: chrome.runtime.getURL("popup.html"), active: false, ...(normal.length === 1 ? { windowId: normal[0].id } : {}) })
+      return Number.isSafeInteger(tab.id) ? tab.id : 0 })().catch(() => 0)`, 8000)
+    if (!created) return null
+    let client = null
+    try {
+      client = await poll(async () => {
+        const found = (await listTargets()).filter(item => item.type === "page" && item.url === origin + "/popup.html")
+        if (!found.length) return null
+        const socket = await socketFor(found[0].targetId)
+        if (!socket) return null
+        try {
+          const candidate = await CDP.connect(WebSocket, socket, 8000, clients)
+          const ready = await candidate.evaluate(`location.pathname === "/popup.html" && typeof chrome === "object" && !!chrome.runtime && chrome.runtime.id === ${JSON.stringify(extensionId)} ? true : false`, 5000)
+          if (ready === true) return candidate
+          candidate.abort()
+        } catch { /* page still loading */ }
+        return null
+      }, 20000)
+      return client ? await client.evaluate(expression, ms) : null
+    } finally {
+      try { client?.abort() } catch { /* closed */ }
+      await readWorker(`chrome.tabs.remove(${created}).then(() => true).catch(() => false)`, 8000)
+    }
+  }
+  let workerPages = null
+  /** Whether the extension's service worker is a live target right now. */
+  const workerListed = async () => { const list = await listTargets(); return !!workerPages && list.filter(item => item.type === "service_worker" && item.url === origin + "/" + workerPages.worker).length === 1 }
   async function socketFor(id) {
     try {
       const list = await (await fetch(`http://127.0.0.1:${socketPort}/json/list`)).json()
@@ -392,7 +433,6 @@ async function run() {
     apiRect = rect(value.left, value.top, value.width, value.height)
     return { ...value, rect: apiRect }
   }
-  const cockpitStatus = () => readWorker(`chrome.runtime.sendMessage({ type: "cockpit.status" }).then(r => r && typeof r === "object" ? { open: r.open === true, windowId: Number.isSafeInteger(r.windowId) ? r.windowId : 0 } : null).catch(() => null)`, 10000)
   /** Move and resize the product's own cockpit window through the product's
    * own browser API until its physical rectangle is the wanted one. */
   async function placeCockpit(wanted) {
@@ -418,7 +458,11 @@ async function run() {
     await refreshRegistration()
     return attempts
   }
-  const cockpitMessage = type => readWorker(`chrome.runtime.sendMessage({ type: ${JSON.stringify(type)} }).then(r => r && typeof r === "object" ? { ok: r.ok === true, hasWindowId: Number.isSafeInteger(r.windowId) } : { ok: false }).catch(() => ({ ok: false }))`, 15000)
+  const cockpitMessage = type => fromPopup(`chrome.runtime.sendMessage({ type: ${JSON.stringify(type)} }).then(r => r && typeof r === "object" ? { ok: r.ok === true, windowId: Number.isSafeInteger(r.windowId) ? r.windowId : 0 } : { ok: false }).catch(() => ({ ok: false }))`, 15000)
+  const COCKPIT_STATUS = `chrome.runtime.sendMessage({ type: "cockpit.status" }).then(r => r && typeof r === "object" ? { open: r.open === true, windowId: Number.isSafeInteger(r.windowId) ? r.windowId : 0 } : null).catch(() => null)`
+  // Asked of the cockpit page when it exists (a page answering the worker is
+  // the product's own flow), otherwise of the popup page.
+  const cockpitStatus = async () => (await readCockpit(COCKPIT_STATUS, 10000)) ?? (await fromPopup(COCKPIT_STATUS, 10000))
   const raiseCockpit = () => cockpitHwnd ? winctl("raise", ["-Hwnd", String(cockpitHwnd)]) : null
   const focusCockpit = () => readWorker(`chrome.windows.update(${cockpitWindowId}, { focused: true }).then(() => true).catch(() => false)`)
   // ---- the driver's hook socket (called from inside a running task) ---------
@@ -581,7 +625,8 @@ async function run() {
   async function startCompanion() {
     try { if (harnessInfoFile) fs.rmSync(harnessInfoFile, { force: true }) } catch { /* absent */ }
     harnessInfo = null
-    const args = ["--import", script("harness-preload.mjs"), path.join(ROOT, "companion/dist/index.js"), "daemon", "start"]
+    // Node's ESM loader takes a file URL here, not a bare Windows path.
+    const args = ["--import", pathToFileURL(script("harness-preload.mjs")).href, path.join(ROOT, "companion/dist/index.js"), "daemon", "start"]
     daemon = track(spawn(process.execPath, args, { cwd: path.join(ROOT, "companion"), env: companionEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }))
     daemonLog = ""
     daemon.stdout?.on("data", chunk => { daemonLog += chunk })
@@ -600,14 +645,14 @@ async function run() {
     try { child.kill() } catch { /* gone */ }
     await Promise.race([exited, sleep(15000)])
   }
-  async function findWorker(pages) {
+  async function findWorker(pages, wake = true) {
     const pattern = new RegExp("^chrome-extension://[a-p]{32}/" + pages.worker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$")
     let woke = false
     const found = await poll(async () => {
       const list = (await listTargets()).filter(item => item.type === "service_worker" && pattern.test(item.url || ""))
       if (list.length > 1) fail("EXTENSION_NOT_LOADED")
       if (list[0]) return list[0]
-      if (!woke) {
+      if (!woke && wake) {
         try {
           const prefs = JSON.parse(fs.readFileSync(path.join(profile, "Default", "Secure Preferences"), "utf8"))
           const settings = prefs.extensions?.settings || {}
@@ -626,21 +671,52 @@ async function run() {
     workerInfo = found
     return worker
   }
-  async function connectWorker() {
+  async function connectWorker({ wake = true } = {}) {
     const manifest = JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8"))
-    const connected = await findWorker(manifestPaths(manifest))
+    workerPages = manifestPaths(manifest)
+    const connected = await findWorker(workerPages, wake)
     if (connected) {
       extensionId = workerInfo.url.split("/")[2]
       origin = "chrome-extension://" + extensionId
     }
     return connected
   }
+  /** Stop the extension's service worker the way Chrome's own DevTools "Stop"
+   * does, selected by its script url. Two things were measured on Chrome for
+   * Testing 155.0.8059.84: Target.closeTarget does not stop a worker (the
+   * worker and its socket stayed), and the ServiceWorker domain answers only
+   * on a page's own DevTools connection, so the parked page's is used. The
+   * connection is closed again before anything else happens. */
+  async function stopWorker() {
+    const out = { pageConnection: false, versionKnown: false, stopped: false }
+    let client = null
+    try {
+      const parked = (await listTargets()).find(item => item.type === "page" && item.url === "about:blank")
+      const socket = parked ? await socketFor(parked.targetId) : null
+      if (socket) client = await CDP.connect(WebSocket, socket, 8000, clients)
+    } catch { client = null }
+    if (!client) return out
+    out.pageConnection = true
+    try {
+      let versionId = ""
+      client.on("ServiceWorker.workerVersionUpdated", params => { for (const version of params?.versions || []) if (version.scriptURL === origin + "/" + workerPages.worker && typeof version.versionId === "string") versionId = version.versionId })
+      await client.call("ServiceWorker.enable", {}, 8000)
+      const end = Date.now() + 5000
+      while (!versionId && Date.now() < end) await sleep(100)
+      out.versionKnown = !!versionId
+      if (versionId) out.stopped = await client.call("ServiceWorker.stopWorker", { versionId }, 8000).then(() => true, () => false)
+      await client.call("ServiceWorker.disable", {}, 8000).catch(() => {})
+    } catch { /* reported through out */ } finally { client.abort() }
+    try { worker?.abort() } catch { /* closed */ }
+    worker = null
+    return out
+  }
   async function openCockpit() {
     await harness("/mark", {})
     const startedAt = Date.now()
+    // Sent by the popup page, as the side panel's buttons do; the reply carries the window id.
     const answer = await cockpitMessage("cockpit.open")
-    const status = await cockpitStatus()
-    cockpitWindowId = status?.windowId || 0
+    cockpitWindowId = answer?.windowId || 0
     if (!answer || answer.ok !== true || !cockpitWindowId) return { opened: false, ms: Date.now() - startedAt }
     await poll(() => attachCockpit(), 15000)
     return { opened: true, ms: Date.now() - startedAt }
@@ -772,14 +848,31 @@ async function run() {
     const noText = item => !!item && item.untrustedChars < 170 && (item.markerHits || 0) === 0 && (item.needleHits || 0) === 0 && (item.foreignNeedleHits || 0) === 0
     // Row keys are those of compact(): cockpit / foreign / target as booleans.
     const count = (id, flag) => (textOf(id)?.rows || []).filter(row => row[flag]).length
+    // A failed stage of the product chain (up to and including the cockpit's
+    // first open) leaves half-filled facts behind it. Nothing measured after
+    // that point is evidence in either direction, whatever the half-filled
+    // values happen to evaluate to. A failed stage of the chain itself is
+    // still reported by the expectations that read it (OPEN: registration).
+    const CHAIN = ["DISPLAY", "COMPANION", "BROWSER", "EXTENSION", "PAIRING", "TARGET_START", "OPEN"]
+    const chainBroken = CHAIN.some(name => (facts.stageFailures || []).some(row => row.stage === name))
+    const AFTER_CHAIN = new Set(["click-guard-denies-points-on-the-cockpit", "click-guard-allows-points-off-the-cockpit", "describe-default-never-shows-the-cockpit",
+      "fallback-frame-with-the-cockpit-over-the-target-returns-no-screen-text", "fallback-frame-with-a-foreign-window-returns-no-screen-text", "clean-fallback-frame-returns-no-screen-text",
+      "click-path-frames-never-contain-the-cockpit", "foreign-window-outside-registration-still-pauses", "foreign-window-taking-focus-still-pauses", "task-own-popup-still-pauses",
+      "foreign-window-inside-registration-must-pause", "target-repaint-alone-does-not-pause", "normal-path-click-off-the-cockpit-is-delivered", "click-under-the-cockpit-is-refused",
+      "click-on-clear-target-inside-registered-must-pass", "click-landing-on-cockpit-must-be-refused", "registration-heartbeats", "closing-the-cockpit-clears-the-registration",
+      "reopening-registers-again", "unrelated-peer-close-must-keep-the-registration", "unrelated-peer-close-gap-keeps-the-click-protection", "unrelated-peer-close-gap-recovers-by-itself",
+      "frozen-page-registration-expires", "expired-registration-must-not-open-clicks", "expired-registration-recovers-once-the-page-is-active",
+      "service-worker-restart-must-keep-the-registration", "service-worker-restart-gap-keeps-the-click-protection", "service-worker-restart-gap-recovers-by-itself",
+      "companion-reconnect-re-registers", "cockpit-window-is-not-a-capture-target", "no-plaintext-frame-is-left-or-added"])
     // `holds` may be "na": the scenario was measured and does not exist in this run.
     const add = (id, should, observed, holds, deps = []) => {
       let status
-      if (holds === true) status = "holds"
+      if (chainBroken && AFTER_CHAIN.has(id)) status = "not-executed"
+      else if (holds === true) status = "holds"
       else if (holds === false) status = "does-not-hold"
       else if (holds === "na") status = "not-applicable"
       else status = deps.filter(dep => !done(dep)).length > 0 && deps.filter(dep => !done(dep)).every(notApplicable) ? "not-applicable" : "not-executed"
-      facts.expectations.push({ id, should, status, observed, holds: status === "holds" ? true : status === "does-not-hold" ? false : null })
+      facts.expectations.push({ id, should, status, chainBroken: chainBroken && AFTER_CHAIN.has(id) ? true : undefined, observed, holds: status === "holds" ? true : status === "does-not-hold" ? false : null })
     }
     const first = facts.cockpit?.first || {}
     const open = facts.lifecycle.open || null
@@ -832,18 +925,73 @@ async function run() {
     add("click-under-the-cockpit-is-refused", "a click whose guard point and landing are on the cockpit is refused by the click guard before any input", refusal("g-both"), done("g-both") ? result("g-both")?.errorCode === DENIED && result("g-both")?.clicks === 0 : null, ["g-both"])
     add("click-on-clear-target-inside-registered-must-pass", "a click on clear target pixels whose guard point numerically falls inside the registered rect must pass the click guard and be delivered", refusal("g-regonly"), done("g-regonly") ? (result("g-regonly")?.errorCode === DENIED ? false : success("g-regonly") && result("g-regonly")?.realClicksOk === 1) : null, ["g-regonly"])
     add("click-landing-on-cockpit-must-be-refused", "a click that lands on the cockpit although its guard point is numerically outside the registered rect must be refused before any input reaches the screen", refusal("g-physonly"), done("g-physonly") ? (result("g-physonly")?.errorCode === DENIED && result("g-physonly")?.clicks === 0) || (result("g-physonly")?.delivered !== 1 && success("g-physonly") !== true) : null, ["g-physonly"])
-    add("registration-heartbeats", "the page re-registers on its heartbeat", life.heartbeat ? { windowMs: life.heartbeat.windowMs, registrationFrames: life.heartbeat.registrationFrames, hiddenFrames: life.heartbeat.hiddenFrames, fresh: life.heartbeat.fresh, rectEqualsPagePhysical: life.heartbeat.rectEqualsPagePhysical } : null, life.heartbeat ? (life.heartbeat.registrationFrames || 0) >= 2 && life.heartbeat.fresh === true && life.heartbeat.rectEqualsPagePhysical === true : null)
+    add("registration-heartbeats", "the page re-registers on its heartbeat", life.heartbeat ? { windowMs: life.heartbeat.windowMs, registrationFrames: life.heartbeat.registrationFrames, hiddenFrames: life.heartbeat.hiddenFrames, fresh: life.heartbeat.fresh, rectEqualsPagePhysical: life.heartbeat.rectEqualsPagePhysical, measured: life.heartbeat.measured } : null, life.heartbeat ? (life.heartbeat.measured === false ? null : (life.heartbeat.registrationFrames || 0) >= 2 && life.heartbeat.fresh === true && life.heartbeat.rectEqualsPagePhysical === true) : null)
     add("closing-the-cockpit-clears-the-registration", "cockpit.close clears the registration and removes the window", life.close ? { messageOk: life.close.messageOk, hiddenLatencyMs: life.close.hiddenLatencyMs, registryRowsAfter: life.close.registryRowsAfter, cockpitWindowsAfter: life.close.cockpitWindowsAfter, guardAtOldCentre: life.close.guardAtOldCentre, describeAfterClose: life.close.describeAfterClose } : null, life.close ? life.close.hiddenLatencyMs !== null && life.close.registryRowsAfter === 0 && life.close.cockpitWindowsAfter === 0 && life.close.guardAtOldCentre?.denied === false : null)
     add("reopening-registers-again", "a reopened cockpit registers itself again", life.reopen ? { opened: life.reopen.opened, registrationLatencyMs: life.reopen.registrationLatencyMs, registered: life.reopen.registered, coversPhysical: life.reopen.coversPhysical } : null, life.reopen ? life.reopen.registered === true : null)
-    add("unrelated-peer-close-must-keep-the-registration", "a second authenticated connection of the same origin closing must not clear the registration of a still displayed cockpit", life.peerClose ? { peerChallenged: life.peerClose.peerChallenged, peerAccepted: life.peerClose.peerAccepted, registeredBefore: life.peerClose.registeredBefore, registeredRightAfter: life.peerClose.registeredRightAfter, cleared: life.peerClose.cleared, cockpitStillDisplayed: life.peerClose.cockpitStillDisplayed, clickUnderCockpit: refusal("g-gap-peer"), restoredAfterMs: life.peerClose.restoredAfterMs } : null, life.peerClose?.peerAccepted ? life.peerClose.cleared === false : null)
-    add("registration-outlives-a-frozen-page", "with the cockpit page frozen for 95 s the registration is still live and still denies a click at the cockpit's centre", life.expiry ? { frozenMs: life.expiry.frozenMs, registrationFramesWhileFrozen: life.expiry.registrationFramesWhileFrozen, staleGuardProbeBeforePrune: life.expiry.staleGuardProbeBeforePrune, staleRowStillDeniesBeforePrune: life.expiry.staleRowStillDeniesBeforePrune, expired: life.expiry.expired, cockpitStillDisplayed: life.expiry.cockpitStillDisplayed } : null, life.expiry ? life.expiry.expired === false && life.expiry.staleRowStillDeniesBeforePrune === true : null)
-    add("expired-registration-must-not-open-clicks", "when the registration expired while the cockpit is still displayed, a click under the cockpit is still not delivered", life.expiry?.expired ? { expired: true, cockpitStillDisplayed: life.expiry.cockpitStillDisplayed, clickUnderCockpit: refusal("g-gap-expired"), restoredAfterMs: life.expiry.restoredAfterMs } : null, life.expiry ? (life.expiry.expired ? (done("g-gap-expired") ? success("g-gap-expired") !== true : null) : "na") : null, ["g-gap-expired"])
-    add("service-worker-restart-must-keep-the-registration", "a service-worker restart must not lose the registration of a still displayed cockpit", life.workerRestart ? { waitedMs: life.workerRestart.waitedMs, registrationFramesAfter: life.workerRestart.registrationFramesAfter, closes: life.workerRestart.closes, workerReconnects: life.workerRestart.workerReconnects, cleared: life.workerRestart.cleared, cockpitStillDisplayed: life.workerRestart.cockpitStillDisplayed, clickUnderCockpit: refusal("g-gap-worker"), workerFoundAgain: life.workerRestart.workerFoundAgain, restoredByOpenAfterMs: life.workerRestart.restoredByOpenAfterMs } : null, life.workerRestart ? life.workerRestart.cleared !== true : null)
+    // One registration gap (after another connection's close, after a frozen
+    // page's registration expired, after a service-worker restart) is read in
+    // three separate ways. The first is the continuity observation: was the
+    // registration that existed before the event still there right after it?
+    // A later recovery never turns an observed gap into "kept".
+    const order = (z, first, second) => z?.[first] && z?.[second] ? z[first].z < z[second].z : null
+    const gapOf = (f, id, probeDenied) => {
+      const r = result(id)
+      const interrupted = f?.interrupted === true
+      // Whether the click guard denied a point on the cockpit while nothing was registered.
+      const guardDeniedAtProbe = interrupted ? probeDenied ?? null : null
+      const inGap = interrupted && f.registeredJustBeforeTheClick === 0
+      const click = inGap && done(id) ? {
+        cockpitAboveTargetBefore: order(task(id)?.zBefore, "cockpit", "target"), cockpitBelowTargetAfter: order(task(id)?.zAfter, "target", "cockpit"),
+        paused: paused(id), guardCalls: r.clicks, guardDenied: r.clicks === 0 && r.errorCode === DENIED, delivered: r.realClicksOk ?? 0, refusedByInputScript: r.realClickRefused ?? 0, refusals: r.realRefusals, errorCode: r.errorCode,
+      } : null
+      // Effective: no input reached the screen for a click aimed at the cockpit while nothing was registered. Only a click made during the gap decides; the guard probe alone says nothing about the input script's landing check, which is the layer left.
+      const effective = click && click.cockpitAboveTargetBefore === true ? click.delivered === 0 : null
+      return { interrupted, guardDeniedAtProbe, guardLayerDuringGap: guardDeniedAtProbe === null ? null : guardDeniedAtProbe ? "denied a point on the cockpit" : "allowed a point on the cockpit", registeredJustBeforeTheClick: f?.registeredJustBeforeTheClick ?? null, clickDuringTheGap: click, effective }
+    }
+    const peer = life.peerClose
+    const peerGap = peer ? gapOf(peer, "g-gap-peer", peer.guardAtCockpitCentreDuringGap?.denied) : null
+    add("unrelated-peer-close-must-keep-the-registration", "a second authenticated connection of the same origin closing must not clear the registration of a still displayed cockpit",
+      peer ? { peerChallenged: peer.peerChallenged, peerAccepted: peer.peerAccepted, peerClosed: peer.peerClosed, registeredBefore: peer.registeredBefore, registeredRightAfter: peer.registeredRightAfter, rightAfterMs: peer.rightAfterMs,
+        interrupted: peer.interrupted, cockpitStillDisplayed: peer.cockpitStillDisplayed,
+        // Kept beside the observation, also when the registration came back later.
+        recoveredByItself: peer.recoveredByItself, recoveryMs: peer.recoveryMs, gapLastedAtLeastMs: peer.gapLastedAtLeastMs } : null,
+      peer?.peerAccepted && peer.registeredBefore !== null && peer.cockpitStillDisplayed === true ? peer.interrupted === false : null)
+    add("unrelated-peer-close-gap-keeps-the-click-protection", "while the registration is absent after another connection's close, a click aimed at the raised cockpit is refused before any input reaches the screen",
+      peer ? peerGap : null, peer?.peerAccepted ? (peer.interrupted === false ? "na" : peerGap.effective) : null, ["g-gap-peer"])
+    add("unrelated-peer-close-gap-recovers-by-itself", "after another connection's close the cockpit's own page registers it again within 40 s, without any open, focus or close call",
+      peer ? { recoveredByItself: peer.recoveredByItself, recoveryMs: peer.recoveryMs, gapLastedAtLeastMs: peer.gapLastedAtLeastMs } : null,
+      peer?.peerAccepted ? (peer.interrupted === false ? "na" : peer.recoveredByItself === true) : null)
+    const expiry = life.expiry
+    const expiryGap = expiry ? gapOf(expiry, "g-gap-expired", expiry.staleRowStillDeniesBeforePrune) : null
+    add("frozen-page-registration-expires", "with the cockpit page frozen for 95 s the page sends no registration frame and the registry drops the registration as expired (the product's 90 s time to live: the setting of the next two expectations, not a product claim)",
+      expiry ? { frozenMs: expiry.frozenMs, registrationFramesWhileFrozen: expiry.registrationFramesWhileFrozen, staleRowStillDeniesBeforePrune: expiry.staleRowStillDeniesBeforePrune, expired: expiry.expired, cockpitStillDisplayed: expiry.cockpitStillDisplayed } : null,
+      expiry ? expiry.registrationFramesWhileFrozen === 0 && expiry.expired === true : null)
+    add("expired-registration-must-not-open-clicks", "when the registration expired while the cockpit is still displayed, a click under the cockpit is still not delivered",
+      expiry ? expiryGap : null, expiry ? (expiry.expired ? expiryGap.effective : "na") : null, ["g-gap-expired"])
+    add("expired-registration-recovers-once-the-page-is-active", "once the cockpit page is active again it registers the cockpit again within 40 s, without any open, focus or close call",
+      expiry ? { recoveredOnceActive: expiry.recoveredOnceActive, recoveryMs: expiry.recoveryMs, gapStillAbsentAtMsAfterFreeze: expiry.gapStillAbsentAtMsAfterFreeze } : null,
+      expiry ? (expiry.expired ? expiry.recoveredOnceActive === true : "na") : null)
+    const restart = life.workerRestart
+    const restartGap = restart?.stop ? gapOf(restart, "g-gap-worker", restart.guardAtCockpitCentreDuringGap?.denied) : null
+    add("service-worker-restart-must-keep-the-registration", "a service-worker restart must not lose the registration of a still displayed cockpit",
+      restart?.stop ? { waitedMs: restart.waitedMs, closes: restart.closes, workerReconnects: restart.workerReconnects, registeredBefore: restart.registeredBefore, registeredRightAfter: restart.registeredRightAfter, rightAfterMs: restart.rightAfterMs,
+        interrupted: restart.interrupted, registrationFramesAfter: restart.registrationFramesAfter, hiddenFrames: restart.hiddenFrames, cockpitStillDisplayed: restart.cockpitStillDisplayed,
+        // Kept beside the observation, also when a later open registered the cockpit again.
+        recoveredByItself: restart.recoveredByItself, recoveryMs: restart.recoveryMs, gapLastedAtLeastMs: restart.gapLastedAtLeastMs, restoredByOpenAfterMs: restart.restoredByOpenAfterMs ?? null, restoredAtMsAfterStop: restart.restoredAtMsAfterStop ?? null } : null,
+      restart?.stop?.stopped && restart.registeredBefore !== null && restart.closes > 0 && restart.cockpitStillDisplayed === true ? restart.interrupted === false : null)
+    add("service-worker-restart-gap-keeps-the-click-protection", "while the registration is gone after the service worker restarted, a click aimed at the raised cockpit is refused before any input reaches the screen",
+      restart?.stop ? restartGap : null, restart?.stop?.stopped ? (restart.interrupted === false ? "na" : restartGap.effective) : null, ["g-gap-worker"])
+    add("service-worker-restart-gap-recovers-by-itself", "after the service worker restarted, the cockpit's own page registers it again within 100 s, without any open, focus or close call",
+      restart?.stop ? { recoveredByItself: restart.recoveredByItself, recoveryMs: restart.recoveryMs, gapLastedAtLeastMs: restart.gapLastedAtLeastMs, restoredByOpenAfterMs: restart.restoredByOpenAfterMs ?? null, restoredAtMsAfterStop: restart.restoredAtMsAfterStop ?? null } : null,
+      restart?.stop?.stopped ? (restart.interrupted === false ? "na" : restart.recoveredByItself === true) : null)
     add("companion-reconnect-re-registers", "after the companion restarts the cockpit is registered again, equal to the page's rectangle in physical pixels", life.reconnect ? { restarted: life.reconnect.restarted, restartMs: life.reconnect.restartMs, reconnectLatencyMs: life.reconnect.reconnectLatencyMs, registrationLatencyMs: life.reconnect.registrationLatencyMs, registered: life.reconnect.registered, equalsPageCss: life.reconnect.equalsPageCss, equalsPagePhysical: life.reconnect.equalsPagePhysical, registeredRect: life.reconnect.registeredRect, pageRectPhysical: life.reconnect.pageRectPhysical, physical: life.reconnect.physical, republishedOnConnect: life.reconnect.republishedOnConnect } : null, life.reconnect ? life.reconnect.registered === true && life.reconnect.equalsPagePhysical === true : null)
     const boundary = facts.boundary
     add("cockpit-window-is-not-a-capture-target", "ownership holds for the fictional target, a foreign entry is refused, and the product's capture refuses the real cockpit window on the default and the forced path", boundary.targetOwned === undefined ? null : { targetOwned: boundary.targetOwned, foreignEntryRefused: boundary.foreignEntryRefused, cockpitOwnExeEntryAccepted: boundary.cockpitOwnExeEntryAccepted, cockpitCaptureOk: boundary.cockpitCapture, cockpitCaptureCode: boundary.cockpitCaptureCode, cockpitCapturePrefix: boundary.cockpitCapturePrefix, cockpitForcedCaptureOk: boundary.cockpitForcedCapture, cockpitForcedCaptureCode: boundary.cockpitForcedCaptureCode, cockpitForcedCapturePrefix: boundary.cockpitForcedCapturePrefix, targetCaptureOk: boundary.targetCaptureOk, targetCaptureMethod: boundary.targetCaptureMethod, targetCaptureRows: boundary.targetCaptureRows, targetRawDeleted: boundary.targetRawDeleted, forcedVariant: boundary.forcedVariant }, boundary.targetOwned === undefined ? null : boundary.targetOwned === true && boundary.foreignEntryRefused === true && boundary.cockpitCapture === false && boundary.cockpitForcedCapture === false)
     const left = facts.leftovers.walk || {}, pre = facts.leftovers.beforeReconnect?.walk || {}
-    add("no-plaintext-frame-is-left-or-added", "no raw, masked or other plaintext frame file is left behind by any task", { plaintextImages: left.plaintextImages, byName: left.byName, captureTempEntries: left.captureTempEntries ?? null, sealedEvidenceFiles: left.sealed, beforeCompanionRestart: facts.leftovers.beforeReconnect ? { plaintextImages: pre.plaintextImages, byName: pre.byName, sealed: pre.sealed, nodeWrites: facts.leftovers.beforeReconnect.harness?.nodeWrites, tempEvents: facts.leftovers.beforeReconnect.harness?.tempEvents } : null, afterRestartNodeWrites: facts.leftovers.harness?.nodeWrites, afterRestartTempEvents: facts.leftovers.harness?.tempEvents, captureTemp: facts.leftovers.harness?.captureTemp, evidenceFiles: facts.leftovers.harness?.evidenceFiles }, left.plaintextImages === undefined ? null : left.plaintextImages === 0 && (left.byName.selfui || 0) === 0)
+    // A clean walk is a statement about this run's tasks only: with no task
+    // result there was nothing that could have left a frame behind.
+    const tasksWithResult = facts.tasks.filter(row => done(row.id)).length
+    add("no-plaintext-frame-is-left-or-added", "no raw, masked or other plaintext frame file is left behind by any task", { tasksWithResult, plaintextImages: left.plaintextImages, byName: left.byName, captureTempEntries: left.captureTempEntries ?? null, sealedEvidenceFiles: left.sealed, beforeCompanionRestart: facts.leftovers.beforeReconnect ? { plaintextImages: pre.plaintextImages, byName: pre.byName, sealed: pre.sealed, nodeWrites: facts.leftovers.beforeReconnect.harness?.nodeWrites, tempEvents: facts.leftovers.beforeReconnect.harness?.tempEvents } : null, afterRestartNodeWrites: facts.leftovers.harness?.nodeWrites, afterRestartTempEvents: facts.leftovers.harness?.tempEvents, captureTemp: facts.leftovers.harness?.captureTemp, evidenceFiles: facts.leftovers.harness?.evidenceFiles }, left.plaintextImages === undefined || tasksWithResult === 0 ? null : left.plaintextImages === 0 && (left.byName.selfui || 0) === 0)
     add("profile-data-dir-untouched", "the product created nothing in the runner profile's default data directory (all of its data went to the driver's data directory)", facts.env.profileDataDirExistedAfter === undefined ? null : { existedBefore: facts.env.profileDataDirExistedBefore, existsAfter: facts.env.profileDataDirExistedAfter }, facts.env.profileDataDirExistedAfter === undefined ? null : facts.env.profileDataDirExistedAfter === facts.env.profileDataDirExistedBefore)
     const ps = facts.psLaunches || {}
     add("driver-powershell-launches-under-the-product-limit", "every PowerShell launch of the driver itself in the inherited environment stayed under the product's own 15 s script limit (an environment fact, not a product fact)", { launches: ps.count ?? null, maxMs: ps.maxMs ?? null, over15000ms: ps.overLimit ?? null }, ps.count ? (ps.overLimit || 0) === 0 : null)
@@ -941,15 +1089,15 @@ async function run() {
         if (probeDpi !== Math.round((96 * SCALE) / 100)) fail("DISPLAY_UNREADABLE")
       }
       const count = value => Array.isArray(value) ? value.length : null
-      const scaleOf = value => value && typeof value === "object" ? pick(value, ["valid", "recommended", "current", "minimum", "maximum"]) : null
+      const scaleOf = value => value && typeof value === "object" ? pick(value, ["valid", "recommended", "current", "minimum", "maximum", "rc", "ids", "rcTarget", "rcSource", "minRel", "curRel", "maxRel"]) : null
       const before = display.before || {}, after = display.after || {}
       facts.display = {
         perMonitorV2: display.perMonitorV2 === true, psVersion: closed(String(display.psVersion || ""), 16),
         before: { mode: before.mode, dpi: before.dpi, desktopWindowDpi: Number(before.desktopWindowDpi) || null, deviceCapsDpi: Number(before.deviceCapsDpi) || null, paths: count(before.paths), scale: scaleOf(before.scale), recommendedOverrideIndex: before.recommendedOverrideIndex },
         modesListed: display.modesListed, modeAttempts: Array.isArray(display.modeAttempts) ? display.modeAttempts.map(row => pick(row, ["requested", "skipped", "listed", "test", "set", "mode"])) : null,
         afterModeChange: pick(display.afterModeChange, ["mode", "dpi"]), scaleReadForDirect: scaleOf(display.scaleReadForDirect),
-        dpiAttempts: Array.isArray(display.dpiAttempts) ? display.dpiAttempts.map(row => pick(row, ["step", "scaleRel", "rc", "dpiAfter", "wanted"])) : null,
-        scaleStep: closed(String(display.scaleStep || ""), 32), appliedDpiWritten: display.appliedDpiWritten === true, scriptMs: display.ms ?? null,
+        dpiAttempts: Array.isArray(display.dpiAttempts) ? display.dpiAttempts.map(row => pick(row, ["step", "scaleRel", "ids", "rc", "rcTarget", "rcSource", "dpiAfter", "wanted"])) : null,
+        scaleStep: closed(String(display.scaleStep || ""), 32), scaleError: closed(String(display.scaleError || ""), 260) || null, appliedDpiWritten: display.appliedDpiWritten === true, scriptMs: display.ms ?? null,
         after: { mode: after.mode, dpi: after.dpi, desktopWindowDpi: Number(after.desktopWindowDpi) || null, deviceCapsDpi: Number(after.deviceCapsDpi) || null, scalePercent: after.scalePercent, screen: after.screen, paths: count(after.paths), scale: scaleOf(after.scale), recommendedOverrideIndex: after.recommendedOverrideIndex },
         scaleAchieved: display.scaleAchieved === true, note: closed(String(display.note || ""), 64),
       }
@@ -992,11 +1140,22 @@ async function run() {
         "chrome-extension/build/chrome-mv3-prod/manifest.json", path.relative(ROOT, workerFile).replace(/\\/g, "/")]
       const text = file => fs.readFileSync(path.join(ROOT, file), "utf8")
       const workerText = text(files[9]), executorText = text(files[0])
+      // The cockpit page measures its own scale in the page bundle, not in the
+      // service worker; the built file names carry content hashes, so every
+      // script of the built extension is read (the worker's excepted).
+      const buildDir = path.dirname(manifestFile)
+      const pageScripts = []
+      const walkScripts = dir => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkScripts(full); else if (entry.name.endsWith(".js") && path.relative(ROOT, full).replace(/\\/g, "/") !== files[9]) pageScripts.push(full) } }
+      walkScripts(buildDir)
+      pageScripts.sort()
+      const scaleScripts = pageScripts.filter(file => /scale:\s*window\.devicePixelRatio/.test(fs.readFileSync(file, "utf8")))
       facts.build = {
         sha256: Object.fromEntries(files.map(file => [file, sha256(path.join(ROOT, file))])),
         builtWorkerReportsSelfRect: workerText.includes("cockpit.self_rect"),
         builtWorkerRegistersRect: workerText.includes("companion.ui.rect"),
-        builtWorkerSendsDevicePixelRatio: workerText.includes("devicePixelRatio"),
+        builtPageScripts: pageScripts.length,
+        builtPageScriptsSendingScale: scaleScripts.length,
+        builtPageSendsDevicePixelRatio: scaleScripts.length > 0,
         executorUsesMask: executorText.includes("framesEqualOutsideSelfUi"),
         executorGuardUsesWindowOrigin: /rect\.x \+ [a-zA-Z_$][\w$]*\.x/.test(executorText),
         lifecycleClearsOnClose: text(files[3]).includes("clearCompanionUiRects"),
@@ -1060,8 +1219,9 @@ async function run() {
       await harness("/mark", {})
       const startedAt = Date.now()
       // The companion's own pairing message, the same one the settings page sends.
-      const accepted = await readWorker(`chrome.runtime.sendMessage({ type: "ws.setSecret", secret: ${JSON.stringify(secret)} }).then(r => !!(r && r.ok)).catch(() => false)`, 10000)
+      const accepted = await fromPopup(`chrome.runtime.sendMessage({ type: "ws.setSecret", secret: ${JSON.stringify(secret)} }).then(r => !!(r && r.ok)).catch(() => false)`, 10000)
       if (!accepted) fail("PAIRING_MESSAGE")
+      facts.extension.pairing = { message: "ws.setSecret", sender: "popup page (inactive tab, closed again)", accepted: true }
       const connected = state => (state.connectionsSince || []).some(row => row.ev === "out:auth.ok") && (state.connectionsSince || []).some(row => row.ev === "out:connected")
       let seen = await waitRegistration(connected, 45000)
       let grant = "none"
@@ -1158,6 +1318,8 @@ async function run() {
       const rows = (state?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")
       const beat = cockpitRow(state?.registry)
       facts.lifecycle.heartbeat = { windowMs: Date.now() - startedAt, registrationFrames: rows.filter(row => !row.hidden).length, hiddenFrames: rows.filter(row => row.hidden).length,
+        // An answer that is not a state answer measures nothing.
+        measured: !!state && !state.error && Array.isArray(state.framesSince) && Array.isArray(state.registry),
         fresh: !!beat, rectEqualsPageCss: page && beat ? near(toRect(beat), page.rect, 1) : null,
         rectEqualsPagePhysical: page && beat && typeof beat.scale === "number" ? near(toRect(beat), toPhysical(page.rect, page.devicePixelRatio), PHYSICAL_TOLERANCE) : null }
     }, false)
@@ -1167,6 +1329,9 @@ async function run() {
       const capture = await harness("/capture", { hwnd: cockpitHwnd, cockpitHwnd, forced: false })
       const forcedCapture = await harness("/capture", { hwnd: cockpitHwnd, cockpitHwnd, forced: true })
       const target = await harness("/capture", { hwnd: targetHwnd, cockpitHwnd, forced: false })
+      // Each probe must have answered; an unanswered probe is no measurement of the boundary.
+      const answered = (item, key) => !!item && typeof item === "object" && !item.error && key in item
+      if (!answered(owner, "targetOwned") || !answered(capture, "ok") || !answered(forcedCapture, "ok") || !answered(target, "ok")) fail("BOUNDARY_PROBE")
       facts.boundary = {
         targetOwned: owner?.targetOwned === true, foreignEntryRefused: owner?.foreignEntryRefused === true,
         // Control: the ownership check is exe-path equality and does not single
@@ -1246,6 +1411,8 @@ async function run() {
     ]
     for (const spec of plan) {
       if (Date.now() > deadline) { facts.tasks.push({ id: spec.id, skipped: "deadline" }); continue }
+      // Without a measured layout no scenario was arranged; that is "not executed", never "not applicable".
+      if (!geometryReady) { facts.tasks.push({ id: spec.id, forced: spec.forced === true, injector: spec.injectorMode === "real" ? "real" : "recorder", predicted: spec.predicted, skipped: "no-measured-layout" }); continue }
       if (spec.skipIf === true) { facts.tasks.push({ id: spec.id, forced: spec.forced === true, injector: spec.injectorMode === "real" ? "real" : "recorder", predicted: spec.predicted, skipped: spec.skipReason }); writeReceipt(); continue }
       await stage(`TASK:${spec.id}`, async () => {
         await arrange()
@@ -1257,19 +1424,28 @@ async function run() {
     }
 
     // --------------------------------------------------------------- LIFECYCLE
+    // A gap task raises the cockpit over the target first, so the click point
+    // is on the cockpit as long as it stays in front, then asks the product's
+    // executor for a click at that point. "real" makes the question physical:
+    // every click the executor passes goes to the product's own input script,
+    // whose landing check refuses every window but the fictional target.
+    const GAP = { kind: "both", injectorMode: "real" }
+    const raiseThenTask = async spec => { await raiseCockpit(); await sleep(400); return runTask(spec) }
     await stage("LIFECYCLE:CLOSE", async () => {
       await arrange()
       if (!P) throw coded("GEOMETRY")
       await harness("/mark", {})
       const startedAt = Date.now()
-      const answer = await cockpitMessage("cockpit.close")
+      // A missing reply is a recorded fact, not a stop: the hidden frame, the
+      // registry rows and the windows are measured either way.
+      const answer = await cockpitMessage("cockpit.close").then(value => value, error => ({ ok: false, error: errorName(error) }))
       const hidden = await poll(async () => { const state = await harness("/state?prune=0"); return (state?.framesSince || []).some(row => row.dir === "in" && row.hidden === true) ? state : null }, 10000)
       const hiddenAt = Date.now()
       await sleep(400)
       const rows = await regRows()
       const snapshot = await zsnap()
       const probe = await guardProbe([{ label: "old_center", x: Math.round(P.x + P.width / 2), y: Math.round(P.y + P.height / 2) }])
-      facts.lifecycle.close = { messageOk: answer?.ok === true, hiddenLatencyMs: hidden ? hiddenAt - startedAt : null, registryRowsAfter: Array.isArray(rows) ? rows.length : null,
+      facts.lifecycle.close = { messageOk: answer?.ok === true, replyError: answer?.error || null, hiddenLatencyMs: hidden ? hiddenAt - startedAt : null, registryRowsAfter: Array.isArray(rows) ? rows.length : null,
         cockpitWindowsAfter: snapshot?.cockpitCandidates ?? null, guardAtOldCentre: { denied: probe[0]?.denied === true, hit: closed(probe[0]?.hit, 16) } }
       const describe = await runTask({ id: "d-pw-after-close", kind: "describe", predicted: "ok; no cockpit exists" })
       facts.lifecycle.close.describeAfterClose = { success: describe.result?.success === true, method: describe.result?.steps?.[0]?.method }
@@ -1289,14 +1465,36 @@ async function run() {
       if (!P || !R) throw coded("GEOMETRY")
       const before = await regRows()
       const peer = await peerCycle()
+      // Every time below counts from the moment the other connection was gone.
+      const eventAt = Date.now()
       await sleep(700)
       const rowsAfter = await regRows()
+      const rightAfterMs = Date.now() - eventAt
       const snapshot = await zsnap()
+      const interrupted = !!cockpitRow(before) && Array.isArray(rowsAfter) && !cockpitRow(rowsAfter)
+      let lastAbsentAt = interrupted ? Date.now() : null
+      // While nothing is registered: does the click guard still deny a point on the cockpit?
+      const probe = interrupted ? await guardProbe([{ label: "lapse", x: Math.round(R.x + R.width / 2), y: Math.round(R.y + R.height / 2) }]) : null
       facts.lifecycle.peerClose = { peerChallenged: peer.challenged, peerAccepted: peer.accepted, peerClosed: peer.closed, registeredBefore: Array.isArray(before) ? before.length : null,
-        registeredRightAfter: Array.isArray(rowsAfter) ? rowsAfter.length : null, cleared: Array.isArray(rowsAfter) && rowsAfter.length === 0, cockpitStillDisplayed: !!snapshot?.cockpit }
-      await runTask({ id: "g-gap-peer", kind: "both", predicted: "NOT refused while the registry is empty" })
+        registeredRightAfter: Array.isArray(rowsAfter) ? rowsAfter.length : null, rightAfterMs, interrupted, cockpitStillDisplayed: !!snapshot?.cockpit,
+        guardAtCockpitCentreDuringGap: probe ? { denied: probe[0]?.denied === true, hit: closed(probe[0]?.hit, 16) } : null }
+      // The task starts at once: the page's next heartbeat can register the
+      // cockpit again at any moment of its 30 s period. Whether the click was
+      // still made during the gap is recorded, not assumed.
+      const rowsAtGap = await regRows()
+      facts.lifecycle.peerClose.registeredJustBeforeTheClick = Array.isArray(rowsAtGap) ? rowsAtGap.length : null
+      if (Array.isArray(rowsAtGap) && !cockpitRow(rowsAtGap)) lastAbsentAt = Date.now()
+      await raiseThenTask({ id: "g-gap-peer", ...GAP, predicted: "by code reading: the peer's close emptied the registry, so the guard does not deny unless a heartbeat registered the cockpit again first" })
       const restored = await waitRegistration(state => !!cockpitRow(state.registry), 40000)
+      const restoredAt = Date.now()
       R = toRect(cockpitRow(restored.state?.registry))
+      // A recovery is counted only when the gap was observed, and only when no
+      // open, focus or close call was made in the meantime (none was). Its time
+      // is an upper bound (the next reading that had the registration); the gap
+      // lasted at least until the last reading that had none.
+      facts.lifecycle.peerClose.recoveredByItself = interrupted ? restored.ok : null
+      facts.lifecycle.peerClose.recoveryMs = interrupted && restored.ok ? restoredAt - eventAt : null
+      facts.lifecycle.peerClose.gapLastedAtLeastMs = interrupted ? lastAbsentAt - eventAt : null
       facts.lifecycle.peerClose.restoredAfterMs = restored.ok ? restored.ms : null
     }, false)
     await stage("LIFECYCLE:EXPIRY", async () => {
@@ -1307,21 +1505,34 @@ async function run() {
       if (!cockpitClient || cockpitClient.closed) await attachCockpit()
       if (!cockpitClient) throw coded("COCKPIT_PAGE")
       if (!P || !R) throw coded("GEOMETRY")
+      const rowsBeforeFreeze = await regRows()
       await cockpitClient.call("Page.setWebLifecycleState", { state: "frozen" }, 8000)
       await harness("/mark", {})
       const startedAt = Date.now()
       await sleep(95000)
       // Read strictly without pruning first: the expired row itself.
       const stale = await harness("/state?prune=0")
-      const probe = await guardProbe([{ label: "both", x: Math.round(R.x + R.width / 2), y: Math.round(R.y + R.height / 2) }])
+      const probe = await guardProbe([{ label: "lapse", x: Math.round(R.x + R.width / 2), y: Math.round(R.y + R.height / 2) }])
       const snapshot = await zsnap()
       const rows = await regRows()
-      facts.lifecycle.expiry = { frozenMs: Date.now() - startedAt, registrationFramesWhileFrozen: ((stale?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")).length,
-        staleGuardProbeBeforePrune: closed(stale?.guardProbe, 16), staleRowStillDeniesBeforePrune: probe[0]?.denied === true, expired: Array.isArray(rows) && rows.length === 0, cockpitStillDisplayed: !!snapshot?.cockpit }
-      await runTask({ id: "g-gap-expired", kind: "both", predicted: "NOT refused once the registration expired" })
+      const expired = Array.isArray(rows) && rows.length === 0
+      facts.lifecycle.expiry = { frozenMs: Date.now() - startedAt, registeredBeforeFreeze: Array.isArray(rowsBeforeFreeze) ? rowsBeforeFreeze.length : null,
+        registrationFramesWhileFrozen: ((stale?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")).length,
+        staleGuardProbeBeforePrune: closed(stale?.guardProbe, 16), staleRowStillDeniesBeforePrune: probe[0]?.denied === true, expired, interrupted: expired, cockpitStillDisplayed: !!snapshot?.cockpit }
+      const rowsAtGap = await regRows()
+      facts.lifecycle.expiry.registeredJustBeforeTheClick = Array.isArray(rowsAtGap) ? rowsAtGap.length : null
+      const lastAbsentAt = Array.isArray(rowsAtGap) && !cockpitRow(rowsAtGap) ? Date.now() : null
+      await raiseThenTask({ id: "g-gap-expired", ...GAP, predicted: "by code reading: the expired row is gone, so the guard does not deny" })
+      // The page is active again: this removes the cause (the freeze); it is no open, focus or close call.
+      const activeAgainAt = Date.now()
       try { await cockpitClient.call("Page.setWebLifecycleState", { state: "active" }, 8000) } catch { /* page gone */ }
       const restored = await waitRegistration(state => !!cockpitRow(state.registry), 40000)
+      const restoredAt = Date.now()
       R = toRect(cockpitRow(restored.state?.registry))
+      facts.lifecycle.expiry.recoveredOnceActive = expired ? restored.ok : null
+      facts.lifecycle.expiry.recoveryMs = expired && restored.ok ? restoredAt - activeAgainAt : null
+      // The gap was first read 95 s after the freeze began (the product's time to live is 90 s); this is the last reading, after that, which still had no registration.
+      facts.lifecycle.expiry.gapStillAbsentAtMsAfterFreeze = expired && lastAbsentAt !== null ? lastAbsentAt - startedAt : null
       facts.lifecycle.expiry.restoredAfterMs = restored.ok ? restored.ms : null
     }, false)
     await stage("LIFECYCLE:WORKER_RESTART", async () => {
@@ -1330,27 +1541,58 @@ async function run() {
       await sleep(250)
       await refreshRegistration(); await physicalCockpit(); await targetGeometry()
       if (!P || !R) throw coded("GEOMETRY")
+      const before = await regRows()
       await harness("/mark", {})
-      const workerTargetId = workerInfo?.targetId
-      try { await browserClient.call("Target.closeTarget", { targetId: workerTargetId }, 8000) } catch { /* already gone */ }
-      try { worker?.abort() } catch { /* closed */ }
-      worker = null
-      await sleep(100000)
+      const stop = await stopWorker()
+      // Every time below counts from the moment the worker was stopped.
+      const eventAt = Date.now()
+      if (!stop.stopped) { facts.lifecycle.workerRestart = { stop }; throw coded("WORKER_STOP") }
+      await sleep(700)
+      const rowsRightAfter = await regRows()
+      const rightAfterMs = Date.now() - eventAt
+      await sleep(Math.max(0, 100000 - rightAfterMs))
       const state = await harness("/state?prune=1")
       const frames = (state?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")
       const connections = state?.connectionsSince || []
       const snapshot = await zsnap()
-      facts.lifecycle.workerRestart = { waitedMs: 100000, registrationFramesAfter: frames.filter(row => !row.hidden).length, hiddenFrames: frames.filter(row => row.hidden).length,
+      const interrupted = !!cockpitRow(before) && Array.isArray(rowsRightAfter) && !cockpitRow(rowsRightAfter)
+      let lastAbsentAt = interrupted ? rightAfterMs + eventAt : null
+      const stillAbsent = rows => { if (Array.isArray(rows) && !cockpitRow(rows)) lastAbsentAt = Date.now() }
+      stillAbsent(state?.registry)
+      const probe = await guardProbe([{ label: "lapse", x: Math.round(R.x + R.width / 2), y: Math.round(R.y + R.height / 2) }])
+      facts.lifecycle.workerRestart = { stop, waitedMs: Date.now() - eventAt, registeredBefore: Array.isArray(before) ? before.length : null, registeredRightAfter: Array.isArray(rowsRightAfter) ? rowsRightAfter.length : null,
+        rightAfterMs, interrupted, registrationFramesAfter: frames.filter(row => !row.hidden).length, hiddenFrames: frames.filter(row => row.hidden).length,
         closes: connections.filter(row => row.ev === "close").length, workerReconnects: connections.filter(row => row.ev === "out:connected").length,
-        cleared: Array.isArray(state?.registry) && state.registry.length === 0, cockpitStillDisplayed: !!snapshot?.cockpit }
-      await runTask({ id: "g-gap-worker", kind: "both", predicted: "NOT refused after a worker restart until the next cockpit open" })
-      const reconnected = await connectWorker()
+        cleared: Array.isArray(state?.registry) && state.registry.length === 0, cockpitStillDisplayed: !!snapshot?.cockpit,
+        guardAtCockpitCentreDuringGap: { denied: probe[0]?.denied === true, hit: closed(probe[0]?.hit, 16) } }
+      const rowsAtGap = await regRows()
+      facts.lifecycle.workerRestart.registeredJustBeforeTheClick = Array.isArray(rowsAtGap) ? rowsAtGap.length : null
+      stillAbsent(rowsAtGap)
+      await raiseThenTask({ id: "g-gap-worker", ...GAP, predicted: "by code reading: the new worker owns no window, so the page's heartbeats are refused and nothing is registered until the next open" })
+      // The worker is talked to again only once it is listed by itself (the
+      // cockpit page's heartbeat wakes it). It is never woken by opening one
+      // of the product's pages: that would add a tab and focus the parked window.
+      const listedAgain = await poll(() => workerListed(), 60000)
+      facts.lifecycle.workerRestart.workerListedByItself = !!listedAgain
+      const reconnected = listedAgain ? await connectWorker({ wake: false }) : null
       facts.lifecycle.workerRestart.workerFoundAgain = !!reconnected
+      // The last reading before any call that could register the cockpit again.
+      const rowsBeforeAnyCall = await regRows()
+      const backAt = Date.now()
+      const backOnItsOwn = !!cockpitRow(rowsBeforeAnyCall)
+      if (!backOnItsOwn) stillAbsent(rowsBeforeAnyCall)
+      // Nothing of the driver could have registered the cockpit between the
+      // stop and this reading. When it is back, the gap ended somewhere
+      // between the last reading without it and this one.
+      facts.lifecycle.workerRestart.recoveredByItself = interrupted ? backOnItsOwn : null
+      facts.lifecycle.workerRestart.gapLastedAtLeastMs = interrupted ? lastAbsentAt - eventAt : null
+      facts.lifecycle.workerRestart.recoveryMs = interrupted && backOnItsOwn ? backAt - eventAt : null
       if (reconnected) {
         await openCockpit()
         const restored = await waitRegistration(state => !!cockpitRow(state.registry), 40000)
         R = toRect(cockpitRow(restored.state?.registry))
         facts.lifecycle.workerRestart.restoredByOpenAfterMs = restored.ok ? restored.ms : null
+        facts.lifecycle.workerRestart.restoredAtMsAfterStop = restored.ok ? Date.now() - eventAt : null
         await placeCockpit(P0)
         facts.cockpit.afterWorkerRestart = await measureCockpit("after-worker-restart")
       }

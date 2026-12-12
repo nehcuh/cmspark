@@ -59,9 +59,14 @@ namespace Ind1082 {
   public class PathRow { public long adapter; public uint sourceId; public uint targetId; public uint width; public uint height; public int x; public int y; public uint outputTechnology; }
   public class ScaleRead {
     public int rc, minRel, curRel, maxRel, recommended, current, minimum, maximum, structSize;
+    // rcTarget, rcSource: the result of the request with the target's and with
+    // the source's identifier; ids: which one the session answered ("target",
+    // "source"), else "none".
+    public int rcTarget, rcSource;
+    public string ids = "none";
     public bool valid;
   }
-  public class ScaleAttempt { public string step; public int scaleRel; public int rc; public int dpiAfter; public bool wanted; }
+  public class ScaleAttempt { public string step; public int scaleRel; public int rc; public int dpiAfter; public bool wanted; public int rcTarget, rcSource; public string ids = "none"; }
   public static class Disp {
     // The Settings slider, in order.
     static readonly int[] Steps = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
@@ -152,12 +157,26 @@ namespace Ind1082 {
       PATH_INFO[] paths; MODE_INFO[] modes; int code;
       ScaleRead r = new ScaleRead(); r.rc = -2;
       r.structSize = Marshal.SizeOf(typeof(DPI_SCALE_GET));
-      if (Query(out paths, out modes, out code) != 0 || paths.Length == 0) { r.rc = -3; return r; }
+      int q = Query(out paths, out modes, out code);
+      // -1000 - code when the display configuration could not be read.
+      if (q != 0) { r.rc = -1000 - code; return r; }
+      if (paths.Length == 0) { r.rc = -3; return r; }
       PATH_INFO p = paths[Pick(paths, modes)];
+      // The request is made with the target's identifier first and, when that
+      // is refused, with the source's; which one the session answers is kept.
       DPI_SCALE_GET req = new DPI_SCALE_GET();
       req.header.type = -3; req.header.size = (uint)r.structSize;
-      req.header.adapterId = p.source.adapterId; req.header.id = p.source.id;
-      try { r.rc = DisplayConfigGetDeviceInfo(ref req); } catch (Exception) { r.rc = -1; return r; }
+      req.header.adapterId = p.target.adapterId; req.header.id = p.target.id;
+      try { r.rc = DisplayConfigGetDeviceInfo(ref req); } catch (Exception) { r.rc = -1; }
+      r.rcTarget = r.rc;
+      if (r.rc != 0) {
+        req = new DPI_SCALE_GET();
+        req.header.type = -3; req.header.size = (uint)r.structSize;
+        req.header.adapterId = p.source.adapterId; req.header.id = p.source.id;
+        try { r.rc = DisplayConfigGetDeviceInfo(ref req); } catch (Exception) { r.rc = -1; }
+      }
+      r.rcSource = r.rc;
+      r.ids = r.rc == 0 ? (r.rcTarget == 0 ? "target" : "source") : "none";
       r.minRel = req.minScaleRel; r.curRel = req.curScaleRel; r.maxRel = req.maxScaleRel;
       int rec = Math.Abs(r.minRel);
       if (r.rc == 0 && rec < Steps.Length && rec + r.curRel >= 0 && rec + r.curRel < Steps.Length && rec + r.maxRel < Steps.Length) {
@@ -166,17 +185,29 @@ namespace Ind1082 {
       }
       return r;
     }
-    // One step index relative to the recommended scale, on the source.
-    public static ScaleAttempt SetScale(int scaleRel) {
+    // One step index relative to the recommended scale. ids is the identifier
+    // the read succeeded with ("target" or "source"); when the read was
+    // refused for both ("none"), each set tries the target's, then the source's.
+    public static ScaleAttempt SetScale(int scaleRel, string ids) {
       PATH_INFO[] paths; MODE_INFO[] modes; int code;
       ScaleAttempt a = new ScaleAttempt(); a.scaleRel = scaleRel; a.rc = -2;
-      if (Query(out paths, out modes, out code) != 0 || paths.Length == 0) return a;
+      int q = Query(out paths, out modes, out code);
+      if (q != 0) { a.rc = -1000 - code; return a; }
+      if (paths.Length == 0) { a.rc = -3; return a; }
       PATH_INFO p = paths[Pick(paths, modes)];
-      DPI_SCALE_SET req = new DPI_SCALE_SET();
-      req.header.type = -4; req.header.size = (uint)Marshal.SizeOf(typeof(DPI_SCALE_SET));
-      req.header.adapterId = p.source.adapterId; req.header.id = p.source.id;
-      req.scaleRel = scaleRel;
-      try { a.rc = DisplayConfigSetDeviceInfo(ref req); } catch (Exception) { a.rc = -1; }
+      bool targetFirst = ids != "source";
+      bool both = ids != "target" && ids != "source";
+      for (int i = 0; i < (both ? 2 : 1); i++) {
+        bool useTarget = both ? (i == 0 ? targetFirst : !targetFirst) : targetFirst;
+        DPI_SCALE_SET req = new DPI_SCALE_SET();
+        req.header.type = -4; req.header.size = (uint)Marshal.SizeOf(typeof(DPI_SCALE_SET));
+        req.header.adapterId = useTarget ? p.target.adapterId : p.source.adapterId;
+        req.header.id = useTarget ? p.target.id : p.source.id;
+        req.scaleRel = scaleRel;
+        try { a.rc = DisplayConfigSetDeviceInfo(ref req); } catch (Exception) { a.rc = -1; }
+        if (useTarget) a.rcTarget = a.rc; else a.rcSource = a.rc;
+        if (a.rc == 0) { a.ids = useTarget ? "target" : "source"; return a; }
+      }
       return a;
     }
     // Index of the recommended scale, negated (0 = recommended), as the
@@ -230,7 +261,7 @@ function PathRows {
   return ,$out
 }
 function ReadOf($r) {
-  return @{ rc = $r.rc; minRel = $r.minRel; curRel = $r.curRel; maxRel = $r.maxRel; recommended = $r.recommended; current = $r.current; minimum = $r.minimum; maximum = $r.maximum; valid = [bool]$r.valid; structSize = $r.structSize }
+  return @{ rc = $r.rc; rcTarget = $r.rcTarget; rcSource = $r.rcSource; ids = [string]$r.ids; minRel = $r.minRel; curRel = $r.curRel; maxRel = $r.maxRel; recommended = $r.recommended; current = $r.current; minimum = $r.minimum; maximum = $r.maximum; valid = [bool]$r.valid; structSize = $r.structSize }
 }
 # The monitor's effective DPI, read back until it is non-zero.
 function ReadDpi {
@@ -280,47 +311,64 @@ try {
   $appliedDpiWritten = $false
   $scaleStep = 'none'
   $dpiFinal = $dpiAfterMode
+  $scaleError = $null
+  $readForDirect = $null
+  $scaleIds = 'none'
   if ($ScalePercent -gt 0) {
-    $wanted = [int](96 * $ScalePercent / 100)
-    $idxWanted = [Ind1082.Disp]::StepIndex($ScalePercent)
-    $direct = @()
-    $read = [Ind1082.Disp]::ReadScale()
-    $readForDirect = ReadOf $read
-    if ($read.valid) {
-      $idxRec = [Ind1082.Disp]::StepIndex($read.recommended)
-      if ($idxWanted -ge 0 -and $idxRec -ge 0) { $direct += ,@('recommended-from-read', $idxWanted - $idxRec) }
-    }
-    $idxOverride = [Ind1082.Disp]::RecommendedOverride()
-    if ($idxOverride -ge 0 -and $idxWanted -ge 0) { $direct += ,@('recommended-from-override', $idxWanted - $idxOverride) }
-    $order = @()
-    foreach ($d in $direct) { $order += ,$d }
-    foreach ($rel in @(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -1, -2, -3, -4, -5, -6, -7, -8)) { $order += ,@('sweep', $rel) }
-    $seen = @{}
-    foreach ($o in $order) {
-      $key = [string]$o[1]
-      if ($seen.ContainsKey($key)) { continue }
-      $seen[$key] = $true
-      $a = [Ind1082.Disp]::SetScale([int]$o[1])
-      $after = 0
-      $hit = $false
-      if ($a.rc -eq 0) {
-        $after = WaitDpi $wanted 4000
-        $hit = ($after -eq $wanted)
-      } else { $after = [Ind1082.Disp]::Dpi() }
-      $dpiAttempts += @{ step = [string]$o[0]; scaleRel = $a.scaleRel; rc = $a.rc; dpiAfter = $after; wanted = $hit }
-      if ($hit) { $scaleStep = [string]$o[0]; $dpiFinal = $after; break }
-      if ($a.rc -eq 0) { Start-Sleep -Milliseconds 600 }
-    }
-    Start-Sleep -Milliseconds 2000
-    $dpiFinal = [Ind1082.Disp]::Dpi()
-    if ($dpiFinal -eq $wanted) {
-      # The primary display's scale as legacy readers expect it (the public
-      # sample does the same); this session is disposable.
-      try {
-        $key = 'HKCU:\Control Panel\Desktop\WindowMetrics'
-        Set-ItemProperty -Path $key -Name 'AppliedDPI' -Value ([int]($ScalePercent * 0.96)) -Type DWord -ErrorAction Stop
-        $appliedDpiWritten = $true
-      } catch { $appliedDpiWritten = $false }
+    # A fault in this section is a recorded fact; the readings taken after
+    # it are still printed. The raw error text can name paths.
+    try {
+      $wanted = [int](96 * $ScalePercent / 100)
+      $idxWanted = [Ind1082.Disp]::StepIndex($ScalePercent)
+      $direct = @()
+      $read = [Ind1082.Disp]::ReadScale()
+      $readForDirect = ReadOf $read
+      $scaleIds = [string]$read.ids
+      # The comma binds tighter than the minus in PowerShell: each pair is built
+      # from a string and one parenthesised difference.
+      if ($read.valid) {
+        $idxRec = [Ind1082.Disp]::StepIndex($read.recommended)
+        if ($idxWanted -ge 0 -and $idxRec -ge 0) { $direct += ,@('recommended-from-read', ($idxWanted - $idxRec)) }
+      }
+      $idxOverride = [Ind1082.Disp]::RecommendedOverride()
+      if ($idxOverride -ge 0 -and $idxWanted -ge 0) { $direct += ,@('recommended-from-override', ($idxWanted - $idxOverride)) }
+      $order = @()
+      foreach ($d in $direct) { $order += ,$d }
+      foreach ($rel in @(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -1, -2, -3, -4, -5, -6, -7, -8)) { $order += ,@('sweep', $rel) }
+      $seen = @{}
+      foreach ($o in $order) {
+        $key = [string]$o[1]
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        $a = [Ind1082.Disp]::SetScale([int]$o[1], $scaleIds)
+        $after = 0
+        $hit = $false
+        if ($a.rc -eq 0) {
+          $after = WaitDpi $wanted 4000
+          $hit = ($after -eq $wanted)
+        } else { $after = [Ind1082.Disp]::Dpi() }
+        $dpiAttempts += @{ step = [string]$o[0]; scaleRel = $a.scaleRel; ids = [string]$a.ids; rc = $a.rc; rcTarget = $a.rcTarget; rcSource = $a.rcSource; dpiAfter = $after; wanted = $hit }
+        if ($hit) { $scaleStep = [string]$o[0]; $dpiFinal = $after; break }
+        if ($a.rc -eq 0) { Start-Sleep -Milliseconds 600 }
+      }
+      Start-Sleep -Milliseconds 2000
+      $dpiFinal = [Ind1082.Disp]::Dpi()
+      if ($dpiFinal -eq $wanted) {
+        # The primary display's scale as legacy readers expect it (the public
+        # sample does the same); this session is disposable.
+        try {
+          $key = 'HKCU:\Control Panel\Desktop\WindowMetrics'
+          Set-ItemProperty -Path $key -Name 'AppliedDPI' -Value ([int]($ScalePercent * 0.96)) -Type DWord -ErrorAction Stop
+          $appliedDpiWritten = $true
+        } catch { $appliedDpiWritten = $false }
+      }
+    } catch {
+      $scaleMessage = [string]$_.Exception.Message -replace '[A-Za-z]:\\[^\s"'']+', '[path]'
+      $scaleMessage = $scaleMessage -replace '\s+', ' '
+      if ($scaleMessage.Length -gt 200) { $scaleMessage = $scaleMessage.Substring(0, 200) }
+      $scaleKind = [string]$_.Exception.GetType().FullName
+      if ($_.Exception.InnerException) { $scaleKind += ' / ' + [string]$_.Exception.InnerException.GetType().FullName }
+      $scaleError = 'SCALE_SECTION_FAILED ' + $scaleKind + ' line ' + [string]$_.InvocationInfo.ScriptLineNumber + ' ' + $scaleMessage
     }
   }
   $dpiFinal = [Ind1082.Disp]::Dpi()
@@ -334,8 +382,7 @@ try {
   $achieved = $true
   $note = 'none'
   if ($ScalePercent -gt 0 -and $dpiFinal -ne [int](96 * $ScalePercent / 100)) { $achieved = $false; $note = 'wanted effective DPI was not read back' }
-  $scaleReadForDirect = $null
-  if ($ScalePercent -gt 0) { $scaleReadForDirect = $readForDirect }
+  $scaleReadForDirect = $readForDirect
   [ordered]@{
     perMonitorV2 = [bool]$perMonitor
     psVersion = [string]$PSVersionTable.PSVersion
@@ -347,6 +394,7 @@ try {
     scaleReadForDirect = $scaleReadForDirect
     dpiAttempts = @($dpiAttempts)
     scaleStep = $scaleStep
+    scaleError = $scaleError
     appliedDpiWritten = $appliedDpiWritten
     after = @{ mode = @($modeFinal); dpi = $dpiFinal; desktopWindowDpi = $otherAfter[0]; deviceCapsDpi = $otherAfter[1]; scalePercent = $scaleReadBack; screen = @([Ind1082.Disp]::Screen()); paths = @($pathsAfter); scale = $scaleAfter; recommendedOverrideIndex = $overrideAfter }
     scaleAchieved = $achieved
