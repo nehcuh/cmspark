@@ -1,5 +1,9 @@
 # TESTING
 
+## #1094 Rust 原生客户端
+
+[运行与打包](../rust/desktop/README.md)涵盖独立模型、SQLite、原生布局和桌面认证。先跑 Cargo 全目标测试，再执行独立的 `--dialog` 验收补齐真实 TS 通道。两种宿主 smoke 分别覆盖直接管道与原 C 启动器。运行 `companion/scripts/run-tests.mjs` 选择已编译的 desktop-hotkey-480、desktop-launcher-480、summoner-web、summoner-shell-open，用隔离数据目录验证普通包与 Rust 包的入口。只在 macOS 图形会话验证实际窗口。
+
 ## #1086、#1087 租约、原生样机与视觉回归
 
 按 [租约实验](../rust/lease/README.md) 跑 Rust 单测、差分重放和错误变异。[Anneal](../rust/verification/README.md) 的 `--check-receipts` 只核对已有回执，重新证明需要独立 x86-64 Linux 环境。原生样机的 [GPUI Kit 测试](../rust/desktop/README.md) 使用本地模拟消息，原生截图需要图形会话。
