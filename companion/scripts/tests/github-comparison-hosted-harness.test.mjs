@@ -31,21 +31,30 @@ async function actualSupplyFailure464(rollback=false){
     childEnvironment(){calls.push('environment');return{HOME:'/owned/case/home',TMPDIR:'/owned/case/tmp',XDG_CONFIG_HOME:'/owned/case/config',XDG_CACHE_HOME:'/owned/case/cache',CMSPARK_DATA_DIR:'/owned/case/data'}},
     preflight(){calls.push('preflight');return'/owned'},fs:{mkdtempSync(prefix){calls.push('owned');assert.equal(prefix,'/owned/cmspark-github-464-');return'/owned/case'},chmodSync(){},mkdirSync(){},rmSync(root){calls.push('remove');assert.equal(root,'/owned/case')}},
     async supplyFixedCft(parent){calls.push('supply');assert.equal(parent,'/owned/case');throw Error(rollback?SUPPLIER_ROLLBACK_FAILED:'INERT_SUPPLY_REFUSED')},
-    createRequire(){calls.push('import');throw Error('IMPORT_MUST_NOT_RUN')},console:{log(text){printed=JSON.parse(text)}}}
+    createRequire(){calls.push('import');throw Error('IMPORT_MUST_NOT_RUN')},console:{log(text){printed=JSON.parse(text)}},
+    // The X server now starts before the supply; keep that ordered start inert.
+    observeChromiumStartup464:()=>({track(){},step(){},snapshot(){return{step:'DISPLAY_READY',spawnError:false,exitObserved:false,exitCode:null,signal:'NONE',sandboxUnavailable:false,namespaceDenied:false,displayUnavailable:false,stderrTruncated:false,stderrRetainedBytes:0,devToolsListening:false,portFileRead:'NOT_ATTEMPTED',stderrSiteMask:0,stderrSeverityMask:0}}}),
+    spawn(){calls.push('xvfb');return{stdio:[null,null,null,{on(){}}]}},
+    observeDisplayReady:()=>({ready:Promise.resolve(':27'),isLive:()=>true,snapshot:()=>({state:'READY',bytes:3,eof:false,closed:false,exitCode:null,signal:'NONE'})}),
+    limit:async p=>p}
   vm.createContext(context);vm.runInContext(body.replace('export async function','async function'),context)
   return{code:await context.main(),calls,printed}
 }
 test('actual entry supplies the fixed browser before imports and starts no business timer on refusal',async()=>{
   const {code,calls,printed}=await actualSupplyFailure464()
-  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','supply','remove'],JSON.stringify(printed))
+  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','xvfb','supply','remove'],JSON.stringify(printed))
   assert.equal(printed.stage,'SUPPLY');assert.equal(printed.acceptanceOperation,'SUPPLY_FIXED_CFT');assert.equal(printed.passed,false);assert.equal(printed.cases,0)
   assert.equal(printed.sourcePinSHA256,SOURCE_PIN_SHA256);assert.equal(printed.cleanupError,undefined);assert.equal(JSON.stringify(printed).includes('INERT'),false)
   const supply=harness.indexOf('supplier=await supplyFixedCft(owned)'),deadline=harness.indexOf('deadline=Date.now()+BOUNDS.outer'),imports=harness.indexOf("const require=createRequire(path.join(REPO,'companion/package.json'))")
   assert.ok(supply>0&&supply<deadline&&deadline<imports)
+  // The X server readiness deadline must precede every heavy harness write.
+  const xvfbStage=harness.indexOf("    stage='XVFB'"),xvfbAwait=harness.indexOf("display=await limit(displayProof.ready,5000,'XVFB_START_TIMEOUT')"),bundle=harness.indexOf("    stage='BUNDLE'")
+  assert.ok(xvfbStage>0&&xvfbStage<xvfbAwait&&xvfbAwait<supply&&supply<bundle,'Xvfb readiness must be awaited before the fixed supply, git fetch and bundle')
+  assert.equal(harness.indexOf("    stage='XVFB';remaining()"),-1,'the readiness window must not depend on the post-supply business deadline')
 })
 test('actual rollback failure retains the owned parent and reports cleanup with the fixed pin',async()=>{
   const {code,calls,printed}=await actualSupplyFailure464(true)
-  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','supply'],JSON.stringify(printed))
+  assert.equal(code,1);assert.deepEqual(calls,['preflight','owned','environment','xvfb','supply'],JSON.stringify(printed))
   assert.equal(printed.stage,'CLEANUP');assert.equal(printed.acceptanceOperation,'SUPPLY_FIXED_CFT');assert.equal(printed.cleanupError,'SUPPLIER_ROLLBACK')
   assert.equal(printed.sourcePinSHA256,SOURCE_PIN_SHA256);assert.equal(printed.passed,false);assert.equal(printed.cases,0);assert.equal(JSON.stringify(printed).includes('INERT'),false)
 })
@@ -391,7 +400,7 @@ function statLine464(pid,comm,state,utime=12,stime=34,threads=3) {
 }
 async function actualXvfbPhase464(kind) {
   const child=new EventEmitter();child.pid=4242;child.stderr=new EventEmitter();child.stdio=[null,null,child.stderr,new EventEmitter()];child.stdio[3].resume=()=>{};child.exitCode=null;child.signalCode=null
-  const start=harness.indexOf("    stage='XVFB';remaining()"),end=harness.indexOf("    stage='CHROMIUM'",start)
+  const start=harness.indexOf("    stage='XVFB'"),end=harness.indexOf("    stage='SUPPLY'",start)
   const catchStart=harness.indexOf('  } catch { /* Nothing from an untrusted page/transport exception'),catchEnd=harness.indexOf('\n  finally {',catchStart)
   assert.ok(start>0&&end>start&&catchStart>0&&catchEnd>catchStart)
   let calls=0,budget,displayValue,lateWaits=0

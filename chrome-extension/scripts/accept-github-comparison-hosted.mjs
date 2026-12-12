@@ -310,6 +310,23 @@ export async function main() {
     // reaches a backend import, bundler subprocess or browser child.
     for(const key of Object.keys(process.env)) delete process.env[key]
     Object.assign(process.env,env)
+    // The X server is the one cold start whose readiness is bounded by a fixed
+    // deadline, and it is started before the harness writes anything heavy
+    // (fixed CFT supply, git fetch, bundle) so the deadline measures the server
+    // rather than the host's write-back queue. The deadline and the observation
+    // are unchanged; only the order of the surrounding work moved.
+    stage='XVFB'
+    operation='XVFB_READY'
+    xvfbStartup=observeChromiumStartup464()
+    xvfbSpawnedAt=Date.now()
+    xvfb=spawn('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],{env,stdio:['ignore','ignore','pipe','pipe']})
+    xvfbStartup.track(xvfb);xvfbStartup.step('DISPLAY_FD')
+    displayProof=observeDisplayReady(xvfb)
+    xvfb.stdio[3].on('data',()=>{const state=displayProof.snapshot().state;if(state==='PENDING')xvfbStartup.step('DISPLAY_PARTIAL');else if(state==='INVALID')xvfbStartup.step('DISPLAY_INVALID')})
+    display=await limit(displayProof.ready,5000,'XVFB_START_TIMEOUT')
+    if(!displayProof.isLive())refusal('XVFB_START_FAILED')
+    runtime.xvfbReadyMs=Math.min(10000,Math.max(0,Date.now()-xvfbSpawnedAt))
+    xvfbStartup.step('DISPLAY_READY');runtime.xvfbStartup=xvfbStartup.snapshot();runtime.xvfbDisplay=displayProof.snapshot()
     stage='SUPPLY'
     operation='SUPPLY_FIXED_CFT'
     try{supplier=await supplyFixedCft(owned)}catch(error){if(error?.message===SUPPLIER_ROLLBACK_FAILED){runtime.cleanupError='SUPPLIER_ROLLBACK';cleanupOkay=false}throw error}
@@ -343,18 +360,6 @@ export async function main() {
     await limit(buildTask,remaining(),'BUNDLE_TIMEOUT')
     fs.writeFileSync(path.join(extension,'manifest.json'),JSON.stringify({manifest_version:3,name:'Owned comparison acceptance',version:'1.0.0',
       background:{service_worker:'worker.js'},permissions:['tabs','debugger','scripting','storage','alarms'],host_permissions:['https://github.com/*','http://127.0.0.1/*']}))
-    stage='XVFB';remaining()
-    operation='XVFB_READY'
-    xvfbStartup=observeChromiumStartup464()
-    xvfbSpawnedAt=Date.now()
-    xvfb=spawn('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],{env,stdio:['ignore','ignore','pipe','pipe']})
-    xvfbStartup.track(xvfb);xvfbStartup.step('DISPLAY_FD')
-    displayProof=observeDisplayReady(xvfb)
-    xvfb.stdio[3].on('data',()=>{const state=displayProof.snapshot().state;if(state==='PENDING')xvfbStartup.step('DISPLAY_PARTIAL');else if(state==='INVALID')xvfbStartup.step('DISPLAY_INVALID')})
-    display=await limit(displayProof.ready,5000,'XVFB_START_TIMEOUT')
-    if(!displayProof.isLive())refusal('XVFB_START_FAILED')
-    runtime.xvfbReadyMs=Math.min(10000,Math.max(0,Date.now()-xvfbSpawnedAt))
-    xvfbStartup.step('DISPLAY_READY');runtime.xvfbStartup=xvfbStartup.snapshot();runtime.xvfbDisplay=displayProof.snapshot()
     stage='CHROMIUM'
     operation='CHROMIUM_IDENTITY'
     chromiumStartup=observeChromiumStartup464()
