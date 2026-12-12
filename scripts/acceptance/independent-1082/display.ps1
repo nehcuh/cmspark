@@ -22,6 +22,7 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 namespace Ind1082 {
   [StructLayout(LayoutKind.Sequential)] public struct LUID { public uint LowPart; public int HighPart; }
   [StructLayout(LayoutKind.Sequential)] public struct RATIONAL { public uint Numerator; public uint Denominator; }
@@ -57,6 +58,8 @@ namespace Ind1082 {
     public int dmICMMethod; public int dmICMIntent; public int dmMediaType; public int dmDitherType; public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
   }
   public class PathRow { public long adapter; public uint sourceId; public uint targetId; public uint width; public uint height; public int x; public int y; public uint outputTechnology; }
+  // One flag set tried in the documented call order: buffer sizes, then the arrays.
+  public class QueryRow { public uint flags; public int sizesRc, queryRc, paths, modes, retries; public bool ok; }
   public class ScaleRead {
     public int rc, minRel, curRel, maxRel, recommended, current, minimum, maximum, structSize;
     // rcTarget, rcSource: the result of the request with the target's and with
@@ -65,8 +68,18 @@ namespace Ind1082 {
     public int rcTarget, rcSource;
     public string ids = "none";
     public bool valid;
+    // How the display configuration was read: the flag set that answered and
+    // what its two calls returned.
+    public uint flags; public int sizesRc, queryRc, paths, modes;
   }
   public class ScaleAttempt { public string step; public int scaleRel; public int rc; public int dpiAfter; public bool wanted; public int rcTarget, rcSource; public string ids = "none"; }
+  // Where the display request is made: the interactive session or not. The
+  // input desktop is reduced to its being the default one; the session lock
+  // state has no documented single-field read, so it is not reported.
+  public class EnvRow {
+    public int sessionId = -1, remoteSession = -1, connectState = -1;
+    public string inputDesktop = "unavailable";
+  }
   public static class Disp {
     // The Settings slider, in order.
     static readonly int[] Steps = { 100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500 };
@@ -74,6 +87,7 @@ namespace Ind1082 {
     [DllImport("user32.dll")] public static extern IntPtr GetThreadDpiAwarenessContext();
     [DllImport("user32.dll")] public static extern int GetAwarenessFromDpiAwarenessContext(IntPtr ctx);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n);
+    [DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPaths, out uint numModes);
     [DllImport("user32.dll")] static extern int QueryDisplayConfig(uint flags, ref uint numPaths, [Out] PATH_INFO[] paths, ref uint numModes, [Out] MODE_INFO[] modes, IntPtr topology);
     [DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(ref DPI_SCALE_GET request);
     [DllImport("user32.dll")] static extern int DisplayConfigSetDeviceInfo(ref DPI_SCALE_SET request);
@@ -88,6 +102,37 @@ namespace Ind1082 {
     [DllImport("user32.dll")] static extern bool SystemParametersInfo(int action, int param, ref int value, int winIni);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device, int modeNum, ref DEVMODE dm);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsExW(string device, ref DEVMODE dm, IntPtr hwnd, uint flags, IntPtr param);
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)] static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int infoClass, out IntPtr buffer, out uint bytes);
+    [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr buffer);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetUserObjectInformationW(IntPtr handle, int index, StringBuilder info, uint length, out uint needed);
+    [DllImport("kernel32.dll")] static extern bool ProcessIdToSessionId(IntPtr process, out int session);
+
+    public static EnvRow Environment() {
+      EnvRow e = new EnvRow();
+      try { int s; if (ProcessIdToSessionId(System.Diagnostics.Process.GetCurrentProcess().Handle, out s)) e.sessionId = s; } catch (Exception) { }
+      try { e.remoteSession = GetSystemMetrics(0x1000); } catch (Exception) { }
+      // WTS_CURRENT_SERVER_HANDLE, the current session, WTSSessionInfoEx (25):
+      // the connect state follows the level, the reserved field and the session id.
+      try {
+        IntPtr buffer; uint bytes;
+        if (WTSQuerySessionInformationW(IntPtr.Zero, -1, 25, out buffer, out bytes)) {
+          if (bytes >= 20) e.connectState = Marshal.ReadInt32(buffer, 16);
+          WTSFreeMemory(buffer);
+        }
+      } catch (Exception) { }
+      // DESKTOP_READOBJECTS and UOI_NAME.
+      try {
+        IntPtr desktop = OpenInputDesktop(0, false, 0x1);
+        if (desktop != IntPtr.Zero) {
+          StringBuilder name = new StringBuilder(256); uint needed;
+          if (GetUserObjectInformationW(desktop, 2, name, 512, out needed)) e.inputDesktop = name.ToString() == "Default" ? "Default" : "not-default";
+          CloseDesktop(desktop);
+        }
+      } catch (Exception) { }
+      return e;
+    }
 
     public static bool PhysicalContext() { return GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) == 2; }
     public static bool EnterPerMonitorV2() {
@@ -115,18 +160,57 @@ namespace Ind1082 {
       } catch (Exception) { }
       return r;
     }
+    // The documented call order: buffer sizes first, then the arrays. The flag
+    // sets are tried in turn; the first that answers is used and every result
+    // is kept. (-1000 - code when the display configuration could not be read;
+    // -4 when no flag set answered at all.)
+    static readonly uint[] FlagSets = { 0x12, 0x2, 0x11, 0x1 };
+    public static List<QueryRow> Queries = new List<QueryRow>();
+    public static int QueryCalls = 0;
+    public static int LegacyNullArrayRc = -99;
+    // The row of the flag set that answered the last read.
+    public static QueryRow Answered = null;
     static int Query(out PATH_INFO[] paths, out MODE_INFO[] modes, out int code) {
       paths = new PATH_INFO[0]; modes = new MODE_INFO[0];
-      uint n = 0, m = 0;
-      code = QueryDisplayConfig(2, ref n, null, ref m, null, IntPtr.Zero);
-      if (code != 0 && code != 122) return code;
-      paths = new PATH_INFO[n]; modes = new MODE_INFO[m];
-      code = QueryDisplayConfig(2, ref n, paths, ref m, modes, IntPtr.Zero);
-      if (code != 0) return code;
-      if (paths.Length > n) { PATH_INFO[] t = new PATH_INFO[n]; Array.Copy(paths, t, n); paths = t; }
-      if (modes.Length > m) { MODE_INFO[] t = new MODE_INFO[m]; Array.Copy(modes, t, m); modes = t; }
-      return 0;
+      code = -4;
+      Answered = null;
+      QueryCalls += 1;
+      bool first = QueryCalls == 1;
+      foreach (uint flags in FlagSets) {
+        QueryRow row = new QueryRow(); row.flags = flags;
+        if (first) Queries.Add(row);
+        uint n = 0, m = 0;
+        try { row.sizesRc = GetDisplayConfigBufferSizes(flags, out n, out m); } catch (Exception) { row.sizesRc = -1; }
+        if (row.sizesRc != 0) { if (code == -4) code = -1000 - row.sizesRc; continue; }
+        for (int attempt = 0; attempt < 4; attempt++) {
+          PATH_INFO[] p = new PATH_INFO[n]; MODE_INFO[] q = new MODE_INFO[m];
+          uint pn = n, qm = m;
+          try { row.queryRc = QueryDisplayConfig(flags, ref pn, p, ref qm, q, IntPtr.Zero); } catch (Exception) { row.queryRc = -1; }
+          row.retries = attempt + 1;
+          if (row.queryRc != 0) {
+            if (row.queryRc != 122) break;
+            try { row.sizesRc = GetDisplayConfigBufferSizes(flags, out n, out m); } catch (Exception) { row.sizesRc = -1; }
+            if (row.sizesRc != 0) break;
+            continue;
+          }
+          if (pn > p.Length || qm > q.Length) { row.queryRc = -2; break; }
+          paths = new PATH_INFO[pn]; Array.Copy(p, paths, pn);
+          modes = new MODE_INFO[qm]; Array.Copy(q, modes, qm);
+          row.paths = (int)pn; row.modes = (int)qm; row.ok = true;
+          Answered = row;
+          return 0;
+        }
+        if (code == -4) code = -1000 - (row.sizesRc != 0 ? row.sizesRc : row.queryRc);
+      }
+      return code;
     }
+    // The undocumented form used by the third-round driver (sizes asked from
+    // QueryDisplayConfig itself with empty arrays); recorded once, never relied on.
+    public static int LegacyNullArrayQuery() {
+      uint n = 0, m = 0;
+      try { return QueryDisplayConfig(2, ref n, null, ref m, null, IntPtr.Zero); } catch (Exception) { return -1; }
+    }
+    public static QueryRow[] QueryRows() { return Queries.ToArray(); }
     static bool At(PATH_INFO p, MODE_INFO[] modes, int x, int y) {
       if (p.source.modeInfoIdx >= modes.Length) return false;
       MODE_INFO s = modes[p.source.modeInfoIdx];
@@ -158,8 +242,9 @@ namespace Ind1082 {
       ScaleRead r = new ScaleRead(); r.rc = -2;
       r.structSize = Marshal.SizeOf(typeof(DPI_SCALE_GET));
       int q = Query(out paths, out modes, out code);
-      // -1000 - code when the display configuration could not be read.
-      if (q != 0) { r.rc = -1000 - code; return r; }
+      // The row of the flag set that answered (or nothing, when none did).
+      if (Answered != null) { r.flags = Answered.flags; r.sizesRc = Answered.sizesRc; r.queryRc = Answered.queryRc; r.paths = Answered.paths; r.modes = Answered.modes; }
+      if (q != 0) { r.rc = code; return r; }
       if (paths.Length == 0) { r.rc = -3; return r; }
       PATH_INFO p = paths[Pick(paths, modes)];
       // The request is made with the target's identifier first and, when that
@@ -192,7 +277,7 @@ namespace Ind1082 {
       PATH_INFO[] paths; MODE_INFO[] modes; int code;
       ScaleAttempt a = new ScaleAttempt(); a.scaleRel = scaleRel; a.rc = -2;
       int q = Query(out paths, out modes, out code);
-      if (q != 0) { a.rc = -1000 - code; return a; }
+      if (q != 0) { a.rc = code; return a; }
       if (paths.Length == 0) { a.rc = -3; return a; }
       PATH_INFO p = paths[Pick(paths, modes)];
       bool targetFirst = ids != "source";
@@ -261,7 +346,25 @@ function PathRows {
   return ,$out
 }
 function ReadOf($r) {
-  return @{ rc = $r.rc; rcTarget = $r.rcTarget; rcSource = $r.rcSource; ids = [string]$r.ids; minRel = $r.minRel; curRel = $r.curRel; maxRel = $r.maxRel; recommended = $r.recommended; current = $r.current; minimum = $r.minimum; maximum = $r.maximum; valid = [bool]$r.valid; structSize = $r.structSize }
+  return @{ rc = $r.rc; rcTarget = $r.rcTarget; rcSource = $r.rcSource; ids = [string]$r.ids; minRel = $r.minRel; curRel = $r.curRel; maxRel = $r.maxRel; recommended = $r.recommended; current = $r.current; minimum = $r.minimum; maximum = $r.maximum; valid = [bool]$r.valid; structSize = $r.structSize; flags = $r.flags; sizesRc = $r.sizesRc; queryRc = $r.queryRc; paths = $r.paths; modes = $r.modes }
+}
+function QueryRows {
+  $out = @()
+  foreach ($q in [Ind1082.Disp]::QueryRows()) {
+    $out += @{ flags = $q.flags; sizesRc = $q.sizesRc; queryRc = $q.queryRc; retries = $q.retries; paths = $q.paths; modes = $q.modes; ok = [bool]$q.ok }
+  }
+  return ,$out
+}
+# Display adapter facts of the disposable session (name and driver version
+# are system facts); an empty row when the query fails or is slow.
+function VideoRows {
+  $out = @()
+  try {
+    foreach ($v in (Get-CimInstance -ClassName Win32_VideoController -OperationTimeoutSec 10 -ErrorAction Stop)) {
+      $out += @{ name = [string]$v.Name; driverVersion = [string]$v.DriverVersion; width = [int]$v.CurrentHorizontalResolution; height = [int]$v.CurrentVerticalResolution }
+    }
+  } catch { $out = @() }
+  return ,$out
 }
 # The monitor's effective DPI, read back until it is non-zero.
 function ReadDpi {
@@ -286,6 +389,12 @@ try {
   $overrideBefore = [Ind1082.Disp]::RecommendedOverride()
   $otherBefore = [Ind1082.Disp]::OtherDpi()
   $modesListed = [Ind1082.Disp]::ModeCount()
+  # The undocumented sizing form of the third-round driver, asked once so the
+  # receipt shows what the session answers to it.
+  $legacyNullArrayRc = [Ind1082.Disp]::LegacyNullArrayQuery()
+  $environment = [Ind1082.Disp]::Environment()
+  $videoControllers = VideoRows
+  $queryRows = QueryRows
 
   # --- mode -------------------------------------------------------------------
   $modeAttempts = @()
@@ -314,6 +423,8 @@ try {
   $scaleError = $null
   $readForDirect = $null
   $scaleIds = 'none'
+  $scaleCapped = $false
+  $acceptedButIneffective = 0
   if ($ScalePercent -gt 0) {
     # A fault in this section is a recorded fact; the readings taken after
     # it are still printed. The raw error text can name paths.
@@ -349,7 +460,13 @@ try {
         } else { $after = [Ind1082.Disp]::Dpi() }
         $dpiAttempts += @{ step = [string]$o[0]; scaleRel = $a.scaleRel; ids = [string]$a.ids; rc = $a.rc; rcTarget = $a.rcTarget; rcSource = $a.rcSource; dpiAfter = $after; wanted = $hit }
         if ($hit) { $scaleStep = [string]$o[0]; $dpiFinal = $after; break }
-        if ($a.rc -eq 0) { Start-Sleep -Milliseconds 600 }
+        if ($a.rc -eq 0) {
+          $acceptedButIneffective += 1
+          # A request the session accepts without reaching the wanted scale
+          # is tried four times at most; each one waits for the read-back.
+          if ($acceptedButIneffective -ge 4) { $scaleCapped = $true; break }
+          Start-Sleep -Milliseconds 600
+        }
       }
       Start-Sleep -Milliseconds 2000
       $dpiFinal = [Ind1082.Disp]::Dpi()
@@ -382,11 +499,16 @@ try {
   $achieved = $true
   $note = 'none'
   if ($ScalePercent -gt 0 -and $dpiFinal -ne [int](96 * $ScalePercent / 100)) { $achieved = $false; $note = 'wanted effective DPI was not read back' }
+  if ($scaleCapped -and -not $achieved) { $note = 'wanted effective DPI was not read back; requests the session accepted but that did not reach it were capped' }
   $scaleReadForDirect = $readForDirect
   [ordered]@{
     perMonitorV2 = [bool]$perMonitor
     psVersion = [string]$PSVersionTable.PSVersion
     requested = @{ scalePercent = $ScalePercent; width = $Width; height = $Height }
+    environment = @{ sessionId = $environment.sessionId; remoteSession = $environment.remoteSession; connectState = $environment.connectState; inputDesktop = [string]$environment.inputDesktop; videoControllers = @($videoControllers) }
+    # The display configuration read: what the session answered to each flag set
+    # of the first read, and to the undocumented sizing form.
+    queries = @{ calls = [Ind1082.Disp]::QueryCalls; firstRead = @($queryRows); legacyNullArrayRc = $legacyNullArrayRc }
     before = @{ mode = @($modeBefore); dpi = $dpiBefore; desktopWindowDpi = $otherBefore[0]; deviceCapsDpi = $otherBefore[1]; paths = @($pathsBefore); scale = $scaleBefore; recommendedOverrideIndex = $overrideBefore }
     modesListed = $modesListed
     modeAttempts = @($modeAttempts)
@@ -395,6 +517,8 @@ try {
     dpiAttempts = @($dpiAttempts)
     scaleStep = $scaleStep
     scaleError = $scaleError
+    scaleCapped = $scaleCapped
+    acceptedButIneffective = $acceptedButIneffective
     appliedDpiWritten = $appliedDpiWritten
     after = @{ mode = @($modeFinal); dpi = $dpiFinal; desktopWindowDpi = $otherAfter[0]; deviceCapsDpi = $otherAfter[1]; scalePercent = $scaleReadBack; screen = @([Ind1082.Disp]::Screen()); paths = @($pathsAfter); scale = $scaleAfter; recommendedOverrideIndex = $overrideAfter }
     scaleAchieved = $achieved

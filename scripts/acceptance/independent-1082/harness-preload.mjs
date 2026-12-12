@@ -268,10 +268,12 @@ function state(prune) {
     now: clock(), pid: process.pid,
     frames: S.frames.length, lastFrame: last ?? null, lastFrameAt: last ? last.at : null,
     // Rows after the driver's last mark: numeric registration fields only.
-    framesSince: S.frames.filter(row => row.at >= since).slice(-60),
-    connectionsSince: S.connections.filter(row => row.at >= since).slice(-60),
+    framesSince: S.frames.filter(row => row.at >= since).slice(-120),
+    // Connection events by name for the whole life of this companion process
+    // (at: ms since it started); the stage windows are cut from these.
+    connectionsSince: S.connections.filter(row => row.at >= since).slice(-200),
     registry, guardProbe, guardProbeCss,
-    connections: S.connections.slice(-80),
+    connections: S.connections.slice(-400),
     nodeWrites: { ...S.nodeWrites }, tempEvents: { ...S.tempEvents }, tempWatchErrors: S.tempWatchErrors, tempNames: [...S.tempNames],
     registryModulesLoaded: Object.keys(req.cache || {}).filter(k => /[\\/]companion-ui-rects\.js$/.test(k)).length,
     tasks: S.tasks.length, captures: S.captures.length, census: census(),
@@ -359,7 +361,8 @@ async function runTask(input) {
       counters.hooks += 1
       const t = Date.now()
       try {
-        const response = await fetch(`${DRIVER_ORIGIN}${hook.path}`, { method: "POST", headers: { "content-type": "application/json", "x-ind1082-token": DRIVER_TOKEN }, body: JSON.stringify({ task: id }), signal: AbortSignal.timeout(25000) })
+        // keepTopmost: the driver's own arrangement for this task (the cockpit stays in front for the rest of the task).
+        const response = await fetch(`${DRIVER_ORIGIN}${hook.path}`, { method: "POST", headers: { "content-type": "application/json", "x-ind1082-token": DRIVER_TOKEN }, body: JSON.stringify({ task: id, keepTopmost: hook.keepTopmost === true }), signal: AbortSignal.timeout(25000) })
         hookOut.reply = response.ok ? await response.json() : null
         hookOut.error = response.ok ? null : `IND1082_HOOK_${response.status}`
       } catch (error) { hookOut.error = codeOf(error) }

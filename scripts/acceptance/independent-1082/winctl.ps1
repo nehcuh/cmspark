@@ -1,5 +1,7 @@
-# Independent non-author acceptance for PR #1082 (#723): window facts and two
-# z-order/placement nudges for windows this driver owns.
+# Independent non-author acceptance for PR #1082 (#723): window facts and
+# z-order/placement nudges for windows this driver owns and for the product's
+# own cockpit window (brought in front, made topmost and back; never moved by
+# a foreign handle, never resized by a style or a scale factor).
 # Output: one JSON line on stdout. C# 5 only (Windows PowerShell 5.1 host).
 # Titles never leave this script: only the product's own cockpit-title token
 # is reduced to a boolean.
@@ -7,6 +9,9 @@ param(
   [string]$Action = 'list',
   [long]$Hwnd = 0,
   [long]$Below = 0,
+  [long]$Above = 0,
+  [switch]$KeepTopmost,
+  [switch]$On,
   [int]$X = 0,
   [int]$Y = 0,
   [int]$W = 0,
@@ -24,6 +29,15 @@ namespace Ind1082 {
   public class WinRow {
     public long hwnd; public uint pid; public string exe; public string cls;
     public int x, y, w, h, z; public bool topmost, iconic, cockpitTitle;
+  }
+  // How a window was brought in front of a reference window, read back from
+  // the z order rather than from the call's own return value.
+  public class RaiseOutcome {
+    // hwnd_top: HWND_TOP was enough; topmost_kept: made topmost and left so;
+    // topmost_toggle: made topmost and then not topmost again; none: neither put it in front.
+    public string method = "none";
+    public bool above, foregroundUnchanged, topmost, call1, call2, call3;
+    public int zWindow = -1, zReference = -1;
   }
   public static class Win {
     delegate bool EnumProc(IntPtr h, IntPtr l);
@@ -117,10 +131,52 @@ namespace Ind1082 {
       return Row(new IntPtr(hwnd), -1);
     }
     public static long ForegroundHwnd() { return GetForegroundWindow().ToInt64(); }
-    // HWND_TOP without activation: the only upward nudge this driver applies,
-    // and only to a window the driver owns or the product's own cockpit.
-    public static bool Raise(long hwnd) {
-      return SetWindowPos(new IntPtr(hwnd), IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+    // Position of one window in the z order (EnumWindows yields top-level
+    // windows from the top), and whether it carries WS_EX_TOPMOST.
+    static int ZOf(long hwnd, out bool topmost) {
+      int found = -1, z = 0; bool top = false;
+      EnumWindows(delegate(IntPtr h, IntPtr l) {
+        if (h.ToInt64() == hwnd) { found = z; top = (GetWindowLongPtr(h, -20).ToInt64() & 0x8) != 0; }
+        z++;
+        return found < 0;
+      }, IntPtr.Zero);
+      topmost = top;
+      return found;
+    }
+    // Bring a window in front of a reference window without activating it, and
+    // read the z order back. First HWND_TOP alone. When another process's
+    // foreground window stays in front of it, the window is made topmost and,
+    // unless it is to stay so, not topmost again: both changes work from
+    // another process and leave the foreground window alone.
+    public static RaiseOutcome Raise(long hwnd, long reference, bool keepTopmost) {
+      RaiseOutcome o = new RaiseOutcome();
+      IntPtr h = new IntPtr(hwnd);
+      IntPtr fgBefore = GetForegroundWindow();
+      bool topWindow, topReference;
+      o.call1 = SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+      System.Threading.Thread.Sleep(200);
+      o.zWindow = ZOf(hwnd, out topWindow); o.zReference = reference != 0 ? ZOf(reference, out topReference) : -1;
+      o.topmost = topWindow;
+      if (o.zWindow >= 0 && (o.zReference < 0 || o.zWindow < o.zReference)) { o.method = "hwnd_top"; }
+      else {
+        o.call2 = SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+        if (!keepTopmost) o.call3 = SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+        o.method = keepTopmost ? "topmost_kept" : "topmost_toggle";
+        System.Threading.Thread.Sleep(200);
+        o.zWindow = ZOf(hwnd, out topWindow); o.zReference = reference != 0 ? ZOf(reference, out topReference) : -1;
+        o.topmost = topWindow;
+      }
+      o.above = o.zWindow >= 0 && (o.zReference < 0 || o.zWindow < o.zReference);
+      o.foregroundUnchanged = GetForegroundWindow() == fgBefore;
+      return o;
+    }
+    // WS_EX_TOPMOST on or off, read back from the window's own extended style.
+    public static bool Topmost(long hwnd, bool on) {
+      IntPtr h = new IntPtr(hwnd);
+      SetWindowPos(h, new IntPtr(on ? -1 : -2), 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+      bool topmost;
+      ZOf(hwnd, out topmost);
+      return topmost;
     }
     public static bool Move(long hwnd, int x, int y, int w, int h) {
       return SetWindowPos(new IntPtr(hwnd), IntPtr.Zero, x, y, w, h, 0x10 | 0x4);
@@ -144,7 +200,12 @@ try {
       $result = @{ rows = $rows; topLevel = [Ind1082.Win]::Count(); foreground = [Ind1082.Win]::ForegroundHwnd() }
     }
     'one' { $result = @{ row = (RowOf ([Ind1082.Win]::One($Hwnd))) } }
-    'raise' { $result = @{ raised = [bool]([Ind1082.Win]::Raise($Hwnd)) } }
+    'raise' {
+      # Above is the reference window (the target); without it only the z position is read.
+      $r = [Ind1082.Win]::Raise($Hwnd, $Above, $KeepTopmost.IsPresent)
+      $result = @{ raise = @{ method = [string]$r.method; above = [bool]$r.above; topmost = [bool]$r.topmost; foregroundUnchanged = [bool]$r.foregroundUnchanged; zWindow = $r.zWindow; zReference = $r.zReference; call1 = [bool]$r.call1; call2 = [bool]$r.call2; call3 = [bool]$r.call3 } }
+    }
+    'topmost' { $result = @{ topmost = [bool]([Ind1082.Win]::Topmost($Hwnd, $On.IsPresent)) } }
     'move' { $result = @{ moved = [bool]([Ind1082.Win]::Move($Hwnd, $X, $Y, $W, $H)) } }
     default { $result = @{ error = 'unknown action' } }
   }

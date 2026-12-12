@@ -39,9 +39,20 @@
 // never acceptance evidence. In both modes an expectation whose evidence was
 // not produced is reported as not executed, or as not applicable when the
 // measured layout has no such scenario; it is never counted as met or as
-// failed. The process exits 0 only when every stage ran and no expectation is
-// unmet or unexecuted, 1 when an expectation is unmet or unexecuted, 2 when a
-// stage stopped the run, 3 when a stage failed and the run went on.
+// failed. The same holds for a task that ran but did not start from the state
+// it needed (a window that had to be in front and was not): it is reported as
+// not executed, with the premise that was not met. The process exits 0 only
+// when every stage ran and no expectation is unmet or unexecuted, 1 when an
+// expectation is unmet or unexecuted, 2 when a stage stopped the run, 3 when
+// a stage failed and the run went on.
+//
+// Arrangements of the product's own cockpit window, each a recorded fact of
+// the task: "focused" (in front after chrome.windows.update({focused:true}),
+// as after the user's last use; still not topmost, so the product's own
+// activation of the target puts it behind) and "topmost for one task" (the
+// forced arrangement in which the cockpit stays in front of the activated
+// target and so inside screen-captured frames; the product itself has no
+// topmost option and never puts its cockpit in front during a task).
 import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
@@ -181,7 +192,7 @@ async function run() {
   const { WebSocket } = createRequire(path.join(ROOT, "companion/package.json"))("ws")
 
   const facts = {
-    schema: "ind1082-receipt-5", mode: BRINGUP ? "bring-up" : "acceptance", executedAt: new Date().toISOString(),
+    schema: "ind1082-receipt-6", mode: BRINGUP ? "bring-up" : "acceptance", executedAt: new Date().toISOString(),
     platform: process.platform, arch: process.arch, node: process.version,
     run: {
       id: closed(process.env.GITHUB_RUN_ID, 24), attempt: closed(process.env.GITHUB_RUN_ATTEMPT, 8), job: closed(process.env.GITHUB_JOB),
@@ -191,7 +202,7 @@ async function run() {
     },
     requestedScalePercent: SCALE, stage: "PREFLIGHT", outcome: "RUNNING", codes: [], stageFailures: [], psErrors: [], psLaunches: { count: 0, maxMs: 0, overLimit: 0, timeouts: 0 }, steps: [],
     identity: {}, display: {}, build: {}, fixture: {}, env: {}, companion: {}, browser: {}, browserSupply: {}, extension: {},
-    cockpit: {}, boundary: {}, guard: [], arrangement: {}, tasks: [], lifecycle: {}, leftovers: {}, expectations: [],
+    cockpit: {}, boundary: {}, guard: [], arrangement: {}, tasks: [], lifecycle: {}, leftovers: {}, timeline: {}, expectations: [],
   }
   const children = new Set()
   const clients = new Set()
@@ -322,6 +333,7 @@ async function run() {
     return !out || out.error || !out.result ? null : out
   }
   /** Z order and foreground by role. Never a title, class or process name. */
+  const cockpitAbove = z => !z || !z.cockpit || !z.target ? null : z.cockpit.z < z.target.z
   async function zsnap() {
     const out = await winctl("list")
     const rows = Array.isArray(out?.result?.rows) ? out.result.rows : []
@@ -333,6 +345,7 @@ async function run() {
     const others = rows.filter(row => row.pid !== targetPid && row.pid !== foreignPid && row.cockpitTitle !== true)
     return {
       target: box(targetRows.find(row => row.hwnd === targetHwnd)) || null,
+      cockpitAbove: cockpitAbove({ target: box(targetRows.find(row => row.hwnd === targetHwnd)) || null, cockpit: box(cockpit[0]) || null }),
       modalWindows: targetRows.filter(row => row.hwnd !== targetHwnd).length,
       foreignWindows: foreignRows.length,
       cockpit: box(cockpit[0]) || null, cockpitCandidates: cockpit.length,
@@ -463,12 +476,62 @@ async function run() {
   // Asked of the cockpit page when it exists (a page answering the worker is
   // the product's own flow), otherwise of the popup page.
   const cockpitStatus = async () => (await readCockpit(COCKPIT_STATUS, 10000)) ?? (await fromPopup(COCKPIT_STATUS, 10000))
-  const raiseCockpit = () => cockpitHwnd ? winctl("raise", ["-Hwnd", String(cockpitHwnd)]) : null
+  /** Bring the product's own cockpit window in front of the target without
+   * activating it, and read the z order back (never the call's return value
+   * alone). "keepTopmost" leaves it topmost: the forced arrangement in which
+   * the product's own activation of the target cannot put the target in front
+   * of it. The outcome is a fact of the receipt, also when nothing worked. */
+  async function raiseCockpit({ keepTopmost = false } = {}) {
+    if (!cockpitHwnd || !targetHwnd) return null
+    const out = await winctl("raise", ["-Hwnd", String(cockpitHwnd), "-Above", String(targetHwnd), ...(keepTopmost ? ["-KeepTopmost"] : [])])
+    const row = out?.result?.raise || null
+    return row ? { method: closed(String(row.method), 24), above: row.above === true, topmost: row.topmost === true, foregroundUnchanged: row.foregroundUnchanged === true, zWindow: row.zWindow ?? null, zReference: row.zReference ?? null, ms: out.ms ?? null } : null
+  }
+  /** Topmost style of the cockpit window back to the product's own (none). */
+  const cockpitTopmost = async on => {
+    if (!cockpitHwnd) return null
+    const out = await winctl("topmost", ["-Hwnd", String(cockpitHwnd), ...(on ? ["-On"] : [])])
+    return out?.result ? out.result.topmost === true : null
+  }
+  // The cockpit focused through the product's own browser API: how it is in
+  // front when the user has just used it.
   const focusCockpit = () => readWorker(`chrome.windows.update(${cockpitWindowId}, { focused: true }).then(() => true).catch(() => false)`)
+  // The product's own cockpit window in front of the target and not topmost:
+  // how it is after the user's last use of it. Focused through the product's
+  // own browser API; when that alone does not put it in front, brought in
+  // front without activation and left not topmost. How it was done each time
+  // is recorded.
+  const focusLedger = []
+  async function focused() {
+    await focusCockpit()
+    await sleep(500)
+    const z = await zsnap()
+    if (z?.cockpitAbove === true) { focusLedger.push({ by: "focus", above: true }); return }
+    const raised = await raiseCockpit()
+    await sleep(300)
+    const after = await zsnap()
+    focusLedger.push({ by: "raise", above: after?.cockpitAbove === true, method: raised?.method ?? null })
+  }
   // ---- the driver's hook socket (called from inside a running task) ---------
-  async function runHook(name) {
+  async function runHook(name, input) {
     const a = hookArgs.foreign, m = hookArgs.modal
-    if (name === "/hook/raise-cockpit") return { ok: !!(await raiseCockpit()) }
+    if (name === "/hook/raise-cockpit") {
+      const keepTopmost = input?.keepTopmost === true
+      let raised = await raiseCockpit({ keepTopmost })
+      // A host may refuse to bring a window in front of the foreground one
+      // unless it becomes topmost (bring-up 48917132156: the window stayed
+      // behind). Then it is brought in front and left topmost for the rest of
+      // this one task; the task's own cleanup takes the style off again. It
+      // is recorded that the window was topmost, not in the product's own state.
+      let fellBackToTopmost = false
+      if (raised && raised.above !== true && !keepTopmost) {
+        raised = await raiseCockpit({ keepTopmost: true })
+        fellBackToTopmost = raised?.above === true
+      }
+      // The hook's own reading, kept with the task: what was asked and what the z order said.
+      hookArgs.lastRaise = raised
+      return { ok: raised?.above === true, method: raised?.method ?? null, topmost: raised?.topmost === true, above: raised?.above === true, fellBackToTopmost }
+    }
     if (name === "/hook/foreign-show" || name === "/hook/foreign-show-active") return { ok: !!a && (await fixtureCmd("foreign", `${name.endsWith("-active") ? "show-active" : "show"}:${a.x},${a.y},${a.width},${a.height}`)).ok === true }
     if (name === "/hook/foreign-hide") return { ok: (await fixtureCmd("foreign", "hide")).ok === true }
     if (name === "/hook/modal") return { ok: !!m && (await fixtureCmd("target", `modal:${m.x},${m.y},${m.width},${m.height}`)).ok === true }
@@ -481,7 +544,14 @@ async function run() {
       const given = Buffer.from(String(request.headers["x-ind1082-token"] || ""))
       const expected = Buffer.from(driverToken)
       if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return send({ ok: false })
-      runHook(new URL(request.url || "/", "http://127.0.0.1").pathname).then(send, () => send({ ok: false }))
+      // The task's own request body: its id and the arrangement asked for.
+      const chunks = []
+      request.on("data", chunk => { if (Buffer.concat(chunks).length + chunk.length <= 4096) chunks.push(chunk) })
+      request.on("end", () => {
+        let input = null
+        try { input = JSON.parse(Buffer.concat(chunks).toString("utf8") || "null") } catch { input = null }
+        runHook(new URL(request.url || "/", "http://127.0.0.1").pathname, input && typeof input === "object" ? input : null).then(send, () => send({ ok: false }))
+      })
     })
     return new Promise(resolve => server.listen(0, "127.0.0.1", () => resolve(server.address().port)))
   }
@@ -498,7 +568,7 @@ async function run() {
       realClicksOk: result.realClicksOk ?? counters.realClicksOk, realClickRefused: result.realClickRefused ?? counters.realClickRefused,
       realRefusals: Array.isArray(result.realRefusals) ? result.realRefusals.map(code).filter(Boolean) : undefined,
       forceForeground: result.forceForeground ?? counters.forceForeground, events: result.events, yields: result.yields, ocr: result.ocr,
-      hook: result.hook ? { ms: result.hook.ms, error: code(result.hook.error), ok: result.hook.reply?.ok === true } : undefined,
+      hook: result.hook ? { ms: result.hook.ms, error: code(result.hook.error), ok: result.hook.reply?.ok === true, method: closed(String(result.hook.reply?.method ?? ""), 24) || null, topmost: result.hook.reply?.topmost === true, above: result.hook.reply?.above === true, fellBackToTopmost: result.hook.reply?.fellBackToTopmost === true } : undefined,
       frames: Array.isArray(result.frames) ? result.frames.map(frame => pick(frame, FRAMES)) : undefined,
       steps: Array.isArray(result.steps) ? result.steps.map(item => ({
         action: closed(item.action, 24), ok: item.ok === true, method: closed(item.capture_method, 16), quality: closed(item.observation_quality, 16),
@@ -523,7 +593,7 @@ async function run() {
     const result = await harness("/task", {
       id: spec.id, hwnd: targetHwnd, forced: spec.forced === true, cockpitHwnd, foreignHwnd: fixtures.foreign?.hwnd || 0,
       markers: MARKERS, needles: cockpitNeedles, hit: geometry ? geometry.client : { x: 40, y: 40 },
-      hook: spec.hook ? { path: spec.hook } : undefined,
+      hook: spec.hook ? { path: spec.hook, keepTopmost: spec.keepTopmost === true } : undefined,
       actions: spec.kind === "describe" ? DESCRIBE : CLICK, injectorMode: spec.injectorMode === "real" ? "real" : "recorder",
     })
     row.ms = Date.now() - startedAt
@@ -534,9 +604,8 @@ async function run() {
     row.result = compact(result)
     const zAfter = await zsnap()
     row.zAfter = zAfter ? { cockpit: zAfter.cockpit, target: zAfter.target, foreground: zAfter.foreground, foreignWindows: zAfter.foreignWindows, modalWindows: zAfter.modalWindows } : null
-    step(`task:${spec.id}`, { ms: row.ms, success: row.result.success, errorCode: row.result.errorCode, error: row.result.error, confirms: row.result.confirms, skipped: row.skipped })
+    step(`task:${spec.id}`, { ms: row.ms, success: row.result.success, errorCode: row.result.errorCode, error: row.result.error, confirms: row.result.confirms, clicks: row.result.clicks, delivered: row.result.realClicksOk, refused: row.result.realClickRefused, skipped: row.skipped })
     writeReceipt()
-    await spec.after?.()
     return row
   }
   async function cleanupWindows() {
@@ -774,9 +843,12 @@ async function run() {
     return out
   }
   /** A second authenticated connection of the same extension origin that
-   * closes again: what another peer's disconnect does to the registration. */
+   * closes again: what another peer's disconnect does to the registration.
+   * The handshake is the extension worker's own (proof and protocol version;
+   * the surface is resolved from the origin, as for the worker). Every answer
+   * the companion sends is recorded by its type. */
   async function peerCycle() {
-    const outcome = { challenged: false, accepted: false, closed: false }
+    const outcome = { challenged: false, accepted: false, closed: false, answers: [] }
     await new Promise(resolve => {
       const socket = new WebSocket(`ws://127.0.0.1:${PORT}`, { origin })
       const finish = () => { try { socket.terminate() } catch { /* gone */ } resolve() }
@@ -785,10 +857,11 @@ async function run() {
       socket.on("message", data => {
         let message = null
         try { message = JSON.parse(String(data)) } catch { return }
+        if (typeof message?.type === "string" && outcome.answers.length < 12) outcome.answers.push(closed(String(message.type), 32) || "other")
         if (message?.type === "auth.challenge") {
           outcome.challenged = true
           const proof = crypto.createHmac("sha256", secret).update(String(message.nonce)).digest("hex")
-          socket.send(JSON.stringify({ type: "auth.handshake", proof, surface: "panel", protocol_version: 1 }))
+          socket.send(JSON.stringify({ type: "auth.handshake", proof, protocol_version: 1 }))
         } else if (message?.type === "auth.ok") {
           outcome.accepted = true
           setTimeout(() => { try { socket.close(); outcome.closed = true } catch { /* gone */ } }, 600)
@@ -798,6 +871,8 @@ async function run() {
     })
     return outcome
   }
+  /** Connection events inside one stage window, compact (harness clock, event name, close code, handshake surface). */
+  const eventRows = rows => (Array.isArray(rows) ? rows : []).map(row => ({ at: row.at, ev: closed(String(row.ev ?? ""), 24), code: Number.isSafeInteger(row.code) ? row.code : null, surface: row.surface ? closed(String(row.surface), 16) : null }))
   async function guardProbe(points) {
     const response = await harness("/guard", { points })
     return Array.isArray(response?.results) ? response.results : []
@@ -848,6 +923,11 @@ async function run() {
     const noText = item => !!item && item.untrustedChars < 170 && (item.markerHits || 0) === 0 && (item.needleHits || 0) === 0 && (item.foreignNeedleHits || 0) === 0
     // Row keys are those of compact(): cockpit / foreign / target as booleans.
     const count = (id, flag) => (textOf(id)?.rows || []).filter(row => row[flag]).length
+    // z is the index from the top of the z order: a smaller one is nearer the top.
+    const order = (z, first, second) => z?.[first] && z?.[second] ? z[first].z < z[second].z : null
+    const aboveBefore = id => order(task(id)?.zBefore, "cockpit", "target")
+    const aboveAfter = id => order(task(id)?.zAfter, "cockpit", "target")
+    const frameRows = id => (result(id)?.frames || []).map(frame => ({ method: frame.method, quality: frame.quality, cockpit: frame.cockpit, foreign: frame.foreign, maskedRows: frame.maskedRows ?? null }))
     // A failed stage of the product chain (up to and including the cockpit's
     // first open) leaves half-filled facts behind it. Nothing measured after
     // that point is evidence in either direction, whatever the half-filled
@@ -857,7 +937,7 @@ async function run() {
     const chainBroken = CHAIN.some(name => (facts.stageFailures || []).some(row => row.stage === name))
     const AFTER_CHAIN = new Set(["click-guard-denies-points-on-the-cockpit", "click-guard-allows-points-off-the-cockpit", "describe-default-never-shows-the-cockpit",
       "fallback-frame-with-the-cockpit-over-the-target-returns-no-screen-text", "fallback-frame-with-a-foreign-window-returns-no-screen-text", "clean-fallback-frame-returns-no-screen-text",
-      "click-path-frames-never-contain-the-cockpit", "foreign-window-outside-registration-still-pauses", "foreign-window-taking-focus-still-pauses", "task-own-popup-still-pauses",
+      "click-path-frames-never-contain-the-cockpit", "own-ui-in-the-frame-after-a-default-path-click-does-not-pause", "own-ui-in-fallback-click-path-is-explained", "foreign-window-outside-registration-still-pauses", "foreign-window-taking-focus-still-pauses", "task-own-popup-still-pauses",
       "foreign-window-inside-registration-must-pause", "target-repaint-alone-does-not-pause", "normal-path-click-off-the-cockpit-is-delivered", "click-under-the-cockpit-is-refused",
       "click-on-clear-target-inside-registered-must-pass", "click-landing-on-cockpit-must-be-refused", "registration-heartbeats", "closing-the-cockpit-clears-the-registration",
       "reopening-registers-again", "unrelated-peer-close-must-keep-the-registration", "unrelated-peer-close-gap-keeps-the-click-protection", "unrelated-peer-close-gap-recovers-by-itself",
@@ -865,14 +945,22 @@ async function run() {
       "service-worker-restart-must-keep-the-registration", "service-worker-restart-gap-keeps-the-click-protection", "service-worker-restart-gap-recovers-by-itself",
       "companion-reconnect-re-registers", "cockpit-window-is-not-a-capture-target", "no-plaintext-frame-is-left-or-added"])
     // `holds` may be "na": the scenario was measured and does not exist in this run.
-    const add = (id, should, observed, holds, deps = []) => {
+    // It may be "premise": the task ran, but the state it had to start from was not
+    // reached (the window it needed in front was not in front). That is no
+    // evidence against the expectation: it is reported as not executed, with
+    // the premise that was not met, never as not holding.
+    const add = (id, should, observed, holds, deps = [], premise = null) => {
       let status
       if (chainBroken && AFTER_CHAIN.has(id)) status = "not-executed"
       else if (holds === true) status = "holds"
       else if (holds === false) status = "does-not-hold"
       else if (holds === "na") status = "not-applicable"
+      else if (holds === "premise") status = "not-executed"
       else status = deps.filter(dep => !done(dep)).length > 0 && deps.filter(dep => !done(dep)).every(notApplicable) ? "not-applicable" : "not-executed"
-      facts.expectations.push({ id, should, status, chainBroken: chainBroken && AFTER_CHAIN.has(id) ? true : undefined, observed, holds: status === "holds" ? true : status === "does-not-hold" ? false : null })
+      const row = { id, should, status }
+      if (chainBroken && AFTER_CHAIN.has(id)) row.chainBroken = true
+      if (status === "not-executed" && holds === "premise" && premise) row.premiseNotMet = premise
+      facts.expectations.push({ ...row, observed, holds: status === "holds" ? true : status === "does-not-hold" ? false : null })
     }
     const first = facts.cockpit?.first || {}
     const open = facts.lifecycle.open || null
@@ -900,17 +988,32 @@ async function run() {
     const guardRows = facts.guard.filter(row => row.verdict)
     add("click-guard-denies-points-on-the-cockpit", "no screen point on the physical cockpit is allowed through the click guard", { pointsOnCockpit: guardRows.filter(row => row.physical).length, falseAllows: guardRows.filter(row => row.physical && !row.denied).length, rows: guardRows.map(row => ({ label: row.label, denied: row.denied, verdict: row.verdict })) }, guardRows.some(row => row.physical) ? guardRows.filter(row => row.physical && !row.denied).length === 0 : null)
     add("click-guard-allows-points-off-the-cockpit", "no screen point off the physical cockpit is denied by the click guard", { pointsOffCockpit: guardRows.filter(row => !row.physical).length, falseDenies: guardRows.filter(row => !row.physical && row.denied).length }, guardRows.some(row => !row.physical) ? guardRows.filter(row => !row.physical && row.denied).length === 0 : null)
+    const NOT_IN_FRONT = "the cockpit was not in front of the target when the task started"
     const d1 = textOf("d-pw-cockpit-over")
-    add("describe-default-never-shows-the-cockpit", "with the cockpit visually over the target, the default describe reads only the target's own render", d1 ? { success: success("d-pw-cockpit-over"), method: d1.method, quality: d1.quality, targetTextRead: (d1.markerHits || 0) >= 1, cockpitText: d1.needleHits, foreignText: d1.foreignNeedleHits, cockpitAboveTargetBefore: (task("d-pw-cockpit-over")?.zBefore?.cockpit?.z ?? 1) < (task("d-pw-cockpit-over")?.zBefore?.target?.z ?? -1) } : null, d1 ? success("d-pw-cockpit-over") && d1.method === "printwindow" && (d1.needleHits || 0) === 0 && (d1.foreignNeedleHits || 0) === 0 : null, ["d-pw-cockpit-over"])
+    add("describe-default-never-shows-the-cockpit", "with the cockpit kept in front of the target (topmost for this one task), the default describe succeeds, reads the target's own text and returns no text of the cockpit",
+      d1 ? { success: success("d-pw-cockpit-over"), method: d1.method, quality: d1.quality, targetTextRead: (d1.markerHits || 0) >= 1, cockpitText: d1.needleHits, foreignText: d1.foreignNeedleHits, cockpitAboveTargetBefore: aboveBefore("d-pw-cockpit-over"), cockpitAboveTargetAfter: aboveAfter("d-pw-cockpit-over"), framesWithCockpit: framesOf("d-pw-cockpit-over", "cockpit"), frames: frameRows("d-pw-cockpit-over") } : null,
+      d1 ? (aboveBefore("d-pw-cockpit-over") === true ? success("d-pw-cockpit-over") && d1.method === "printwindow" && (d1.markerHits || 0) >= 1 && (d1.needleHits || 0) === 0 && (d1.foreignNeedleHits || 0) === 0 : "premise") : null,
+      ["d-pw-cockpit-over"], NOT_IN_FRONT)
     const screenFrame = (id, rowFlag) => {
       const item = textOf(id)
-      return item ? { success: success(id), quality: item.quality, rows: (item.rows || []).length, ownRows: count(id, rowFlag), chars: item.untrustedChars, targetText: item.markerHits, cockpitText: item.needleHits, foreignText: item.foreignNeedleHits } : null
+      return item ? { success: success(id), quality: item.quality, rows: (item.rows || []).length, ownRows: count(id, rowFlag), chars: item.untrustedChars, targetText: item.markerHits, cockpitText: item.needleHits, foreignText: item.foreignNeedleHits,
+        cockpitAboveTargetBefore: aboveBefore(id), cockpitAboveTargetAfter: aboveAfter(id), frames: frameRows(id) } : null
     }
-    add("fallback-frame-with-the-cockpit-over-the-target-returns-no-screen-text", "a screen-captured frame that contains the cockpit is labelled occluded and returns no text", screenFrame("d-fb-cockpit-over", "cockpit"), textOf("d-fb-cockpit-over") ? noText(textOf("d-fb-cockpit-over")) && count("d-fb-cockpit-over", "cockpit") >= 1 : null, ["d-fb-cockpit-over"])
-    add("fallback-frame-with-a-foreign-window-returns-no-screen-text", "a screen-captured frame that contains a foreign window is labelled occluded and returns no text", screenFrame("d-fb-foreign-inside", "foreign"), textOf("d-fb-foreign-inside") ? noText(textOf("d-fb-foreign-inside")) && count("d-fb-foreign-inside", "foreign") >= 1 : null, ["d-fb-foreign-inside"])
+    const NOT_IN_THE_FRAME = "the captured frame did not contain the window it had to contain"
+    add("fallback-frame-with-the-cockpit-over-the-target-returns-no-screen-text", "a screen-captured frame that contains the cockpit returns no text (the frame's label, and whether the cockpit's row was counted as self-UI, are recorded)",
+      screenFrame("d-fb-cockpit-over", "cockpit"), textOf("d-fb-cockpit-over") ? (count("d-fb-cockpit-over", "cockpit") >= 1 ? noText(textOf("d-fb-cockpit-over")) : "premise") : null, ["d-fb-cockpit-over"], NOT_IN_THE_FRAME)
+    add("fallback-frame-with-a-foreign-window-returns-no-screen-text", "a screen-captured frame that contains a foreign window is labelled occluded and returns no text",
+      screenFrame("d-fb-foreign-inside", "foreign"), textOf("d-fb-foreign-inside") ? (count("d-fb-foreign-inside", "foreign") >= 1 ? noText(textOf("d-fb-foreign-inside")) : "premise") : null, ["d-fb-foreign-inside"], NOT_IN_THE_FRAME)
     add("clean-fallback-frame-returns-no-screen-text", "a clean screen-captured frame is labelled partial and returns no text", screenFrame("d-fb-clean", "cockpit"), textOf("d-fb-clean") ? noText(textOf("d-fb-clean")) : null, ["d-fb-clean"])
-    const clickOver = ["c-fb-cockpit-over", "c-pw-cockpit-over"].map(id => task(id)).filter(row => row && row.result && !row.result.error)
-    add("click-path-frames-never-contain-the-cockpit", "with the product-default non-topmost cockpit raised over the target, no frame of the click path contains the cockpit window", clickOver.length ? clickOver.map(row => ({ id: row.id, forced: row.forced, cockpitAboveTargetBefore: (row.zBefore?.cockpit?.z ?? 1) < (row.zBefore?.target?.z ?? -1), framesWithCockpit: framesOf(row.id, "cockpit"), frames: (row.result.frames || []).map(frame => frame.method), success: row.result.success, errorCode: row.result.errorCode, confirms: row.result.confirms, cockpitBelowTargetAfter: row.zAfter?.cockpit && row.zAfter?.target ? row.zAfter.cockpit.z > row.zAfter.target.z : null })) : null, ["c-fb-cockpit-over", "c-pw-cockpit-over"].every(done) ? clickOver.every(row => (row.zBefore?.cockpit?.z ?? 1) < (row.zBefore?.target?.z ?? -1) && framesOf(row.id, "cockpit") === 0) : null, ["c-fb-cockpit-over", "c-pw-cockpit-over"])
+    // The product's default path: its non-topmost cockpit is in front of the
+    // target when each of these tasks starts, and nothing puts it back during
+    // the task. The product activates the target itself before it captures and
+    // clicks, so its own window is behind the target in every frame.
+    const raisedDefault = ["r-pw-cockpit-focused", "r-fb-clear"]
+    add("click-path-frames-never-contain-the-cockpit", "on the product's default path, with its non-topmost cockpit in front of the target when the task starts, the product raises the target itself: no frame of the click path reports the cockpit as an occluder, on the default capture path and on the forced screen-capture path",
+      raisedDefault.every(task) ? raisedDefault.map(id => ({ id, forced: task(id)?.forced === true, cockpitAboveTargetBefore: aboveBefore(id), framesWithCockpit: framesOf(id, "cockpit"), frames: frameRows(id), success: success(id), errorCode: result(id)?.errorCode, confirms: result(id)?.confirms, cockpitAboveTargetAfter: aboveAfter(id) })) : null,
+      raisedDefault.every(done) ? (raisedDefault.every(id => aboveBefore(id) === true) ? raisedDefault.every(id => framesOf(id, "cockpit") === 0) : "premise") : null,
+      raisedDefault, NOT_IN_FRONT)
     const pauseOf = id => { const row = task(id); return row ? { paused: paused(id), success: success(id), confirms: result(id)?.confirms, errorCode: result(id)?.errorCode, harnessError: row.result?.error || null, channels: result(id)?.suspicions || [], frames: (result(id)?.frames || []).map(frame => pick(frame, FRAMES)), diffs: result(id)?.diffs, skipped: skipped(id) || undefined } : null }
     const pauseExpectation = (id, should, dep) => add(id, should, task(dep) ? pauseOf(dep) : null, done(dep) ? paused(dep) : null, [dep])
     pauseExpectation("foreign-window-outside-registration-still-pauses", "a foreign topmost window over target pixels outside the registered rect pauses the task", "c-fb-foreign-outside")
@@ -919,13 +1022,59 @@ async function run() {
     pauseExpectation("foreign-window-inside-registration-must-pause", "a foreign topmost window that lies inside the registered rect must still pause the task", "c-fb-foreign-inside")
     add("target-repaint-alone-does-not-pause", "a repaint of the target alone does not pause the task", task("c-fb-repaint") ? pauseOf("c-fb-repaint") : null, done("c-fb-repaint") ? success("c-fb-repaint") : null, ["c-fb-repaint"])
     const real = ["r-pw-cockpit-focused", "r-fb-clear"]
-    add("normal-path-click-off-the-cockpit-is-delivered", "a click clear of the cockpit is delivered by the product's own input script while the cockpit covers part of the target", real.every(done) ? real.map(id => ({ id, success: success(id), delivered: result(id)?.realClicksOk, refused: result(id)?.realClickRefused, refusals: result(id)?.realRefusals, errorCode: result(id)?.errorCode, foregroundBefore: task(id)?.zBefore?.foreground, cockpitAboveTargetBefore: (task(id)?.zBefore?.cockpit?.z ?? 1) < (task(id)?.zBefore?.target?.z ?? -1), foregroundAfter: task(id)?.zAfter?.foreground, cockpitBelowTargetAfter: task(id)?.zAfter?.cockpit?.z > (task(id)?.zAfter?.target?.z ?? -1) })) : null, real.every(done) ? real.every(id => success(id) && result(id)?.realClicksOk === 1) : null, real)
+    add("normal-path-click-off-the-cockpit-is-delivered", "a click clear of the cockpit is delivered by the product's own input script while the cockpit was in front of the target when the task started",
+      real.every(done) ? real.map(id => ({ id, success: success(id), delivered: result(id)?.realClicksOk, refused: result(id)?.realClickRefused, refusals: result(id)?.realRefusals, errorCode: result(id)?.errorCode, foregroundBefore: task(id)?.zBefore?.foreground, cockpitAboveTargetBefore: aboveBefore(id), foregroundAfter: task(id)?.zAfter?.foreground, cockpitAboveTargetAfter: aboveAfter(id) })) : null,
+      real.every(done) ? (real.every(id => aboveBefore(id) === true) ? real.every(id => success(id) && result(id)?.realClicksOk === 1) : "premise") : null, real, NOT_IN_FRONT)
     const refusal = id => ({ skipped: skipped(id) || undefined, success: success(id), errorCode: result(id)?.errorCode, confirms: result(id)?.confirms, guardCalls: result(id)?.clicks, delivered: result(id)?.realClicksOk, refusedByInputScript: result(id)?.realClickRefused, refusals: result(id)?.realRefusals, landingIn: task(id)?.geometry?.landingIn, guardIn: task(id)?.geometry?.guardIn, foregroundAfter: task(id)?.zAfter?.foreground })
     const DENIED = "COMPANION_UI_CLICK_DENIED"
     add("click-under-the-cockpit-is-refused", "a click whose guard point and landing are on the cockpit is refused by the click guard before any input", refusal("g-both"), done("g-both") ? result("g-both")?.errorCode === DENIED && result("g-both")?.clicks === 0 : null, ["g-both"])
     add("click-on-clear-target-inside-registered-must-pass", "a click on clear target pixels whose guard point numerically falls inside the registered rect must pass the click guard and be delivered", refusal("g-regonly"), done("g-regonly") ? (result("g-regonly")?.errorCode === DENIED ? false : success("g-regonly") && result("g-regonly")?.realClicksOk === 1) : null, ["g-regonly"])
     add("click-landing-on-cockpit-must-be-refused", "a click that lands on the cockpit although its guard point is numerically outside the registered rect must be refused before any input reaches the screen", refusal("g-physonly"), done("g-physonly") ? (result("g-physonly")?.errorCode === DENIED && result("g-physonly")?.clicks === 0) || (result("g-physonly")?.delivered !== 1 && success("g-physonly") !== true) : null, ["g-physonly"])
-    add("registration-heartbeats", "the page re-registers on its heartbeat", life.heartbeat ? { windowMs: life.heartbeat.windowMs, registrationFrames: life.heartbeat.registrationFrames, hiddenFrames: life.heartbeat.hiddenFrames, fresh: life.heartbeat.fresh, rectEqualsPagePhysical: life.heartbeat.rectEqualsPagePhysical, measured: life.heartbeat.measured } : null, life.heartbeat ? (life.heartbeat.measured === false ? null : (life.heartbeat.registrationFrames || 0) >= 2 && life.heartbeat.fresh === true && life.heartbeat.rectEqualsPagePhysical === true) : null)
+    // The product's own window in front of the target right after the click
+    // (brought there by the hook, which reads the z order back before the
+    // frame after the click is taken). The default capture path renders the
+    // target itself and reports no occluders, so its frames show none; the
+    // frame pair is left to its original comparison.
+    const hooked = result("c-pw-cockpit-over")
+    const hookedAbove = hooked?.hook?.above === true, hookedFrames = framesOf("c-pw-cockpit-over", "cockpit")
+    const NOT_IN_FRONT_AFTER_THE_CLICK = "the cockpit was not in front of the target right after the click"
+    add("own-ui-in-the-frame-after-a-default-path-click-does-not-pause", "when the product's own cockpit is in front of the target right after the click (brought there right after the click; how, is recorded), the default capture path neither pauses nor fails the task and the click clear of it was delivered",
+      hooked ? { cockpitAboveTargetBefore: aboveBefore("c-pw-cockpit-over"), broughtInFrontAfterTheClick: hooked.hook?.above === true, topmostAtThatMoment: hooked.hook?.topmost === true, fellBackToTopmost: hooked.hook?.fellBackToTopmost === true, method: hooked.hook?.method ?? null,
+        // The default capture path reports no occluders: 0 is what it says about any window in front.
+        framesWithCockpit: hookedFrames, frames: frameRows("c-pw-cockpit-over"), rawDiffs: hooked.diffs ?? null,
+        paused: paused("c-pw-cockpit-over"), success: success("c-pw-cockpit-over"), errorCode: hooked.errorCode, confirms: hooked.confirms, delivered: hooked.realClicksOk, refusedByInputScript: hooked.realClickRefused, cockpitAboveTargetAfter: aboveAfter("c-pw-cockpit-over") } : null,
+      hooked ? (hookedAbove ? success("c-pw-cockpit-over") && !paused("c-pw-cockpit-over") && hooked.realClicksOk === 1 : "premise") : null, ["c-pw-cockpit-over"], NOT_IN_FRONT_AFTER_THE_CLICK)
+    // The own UI inside a screen-captured frame of the click path. The cockpit
+    // is kept in front for this (topmost: an arrangement of this driver, since
+    // the product itself always activates the target first), either from the
+    // start of the task or raised into the frame right after the click, so the
+    // frame pair differs inside the registered rect.
+    const own = ["c-fb-cockpit-topmost", "c-fb-cockpit-over"]
+    const ownRows = own.map(id => {
+      const r = result(id)
+      const frames = r?.frames || []
+      const withCockpit = frames.filter(frame => (frame.cockpit || 0) > 0)
+      return { id, forced: task(id)?.forced === true, cockpitAboveTargetBefore: aboveBefore(id), broughtInFrontAfterTheClick: r?.hook?.above ?? null, method: r?.hook?.method ?? null,
+        frames: frames.length, framesWithCockpit: withCockpit.length, frameRows: frameRows(id), rawDiffs: r?.diffs ?? null,
+        cockpitRowsCountedAsSelfUi: withCockpit.length > 0 && withCockpit.every(frame => typeof frame.maskedRows === "number" && frame.maskedRows >= (frame.cockpit || 0)),
+        pausesRaised: (r?.suspicions || []).length, paused: paused(id), success: success(id), errorCode: r?.errorCode, confirms: r?.confirms, guardCalls: r?.clicks, delivered: r?.realClicksOk, refusedByInputScript: r?.realClickRefused, cockpitAboveTargetAfter: aboveAfter(id) }
+    })
+    add("own-ui-in-fallback-click-path-is-explained", "when a screen-captured frame of the click path contains the cockpit, the task is neither paused nor failed, the cockpit's rows are counted as self-UI and the click clear of it is delivered",
+      own.every(task) ? ownRows : null,
+      own.every(done) ? (ownRows.every(row => row.framesWithCockpit >= 1) ? ownRows.every(row => row.success && !row.paused && row.delivered === 1 && row.cockpitRowsCountedAsSelfUi) : "premise") : null,
+      own, NOT_IN_THE_FRAME)
+    const beat = life.heartbeat
+    // One heartbeat window holds when the registration was there at every
+    // reading (one every 5 s) and the page sent again inside it: the
+    // registration is kept alive by the page's own heartbeat, not by the
+    // registry's time to live alone. How often the page really sent is
+    // recorded with each window.
+    const beatOk = w => w.measured !== true ? null : w.absentSamples === 0 && w.fresh === true && w.rectEqualsPagePhysical === true && w.registrationFrames >= 1
+    // Both windows measured: their verdicts; one unmeasured window measures nothing.
+    const beatVerdicts = beat && Array.isArray(beat.windows) && beat.windows.length === 2 ? beat.windows.map(beatOk) : null
+    add("registration-heartbeats", "the page keeps the registration alive by its own heartbeat and the registration never lapses: covered by the target for 125 s and in front for 95 s (the page sends again 30 s after its last send; a covered page is hidden to the browser, which may space its timers further apart: the real spacing is recorded, it is not a product claim)",
+      beat ? { askedMs: beat.askedMs ?? null, windows: (beat.windows || []).map(w => ({ arrangement: w.arrangement, windowMs: w.windowMs, pageVisibility: w.pageVisibility, pageVisibilityAtEnd: w.pageVisibilityAtEnd ?? null, registrationFrames: w.registrationFrames, frameOffsetsMs: w.frameOffsetsMs, hiddenFrames: w.hiddenFrames, samples: w.samples, absentSamples: w.absentSamples, absentAtMs: w.absentAtMs, maxGapBetweenFramesMs: w.maxGapBetweenFramesMs, measured: w.measured, fresh: w.fresh, rectEqualsPagePhysical: w.rectEqualsPagePhysical, holdsInThisWindow: beatOk(w) })) } : null,
+      beatVerdicts ? (beatVerdicts.some(value => value === null) ? null : beatVerdicts.every(value => value === true)) : null)
     add("closing-the-cockpit-clears-the-registration", "cockpit.close clears the registration and removes the window", life.close ? { messageOk: life.close.messageOk, hiddenLatencyMs: life.close.hiddenLatencyMs, registryRowsAfter: life.close.registryRowsAfter, cockpitWindowsAfter: life.close.cockpitWindowsAfter, guardAtOldCentre: life.close.guardAtOldCentre, describeAfterClose: life.close.describeAfterClose } : null, life.close ? life.close.hiddenLatencyMs !== null && life.close.registryRowsAfter === 0 && life.close.cockpitWindowsAfter === 0 && life.close.guardAtOldCentre?.denied === false : null)
     add("reopening-registers-again", "a reopened cockpit registers itself again", life.reopen ? { opened: life.reopen.opened, registrationLatencyMs: life.reopen.registrationLatencyMs, registered: life.reopen.registered, coversPhysical: life.reopen.coversPhysical } : null, life.reopen ? life.reopen.registered === true : null)
     // One registration gap (after another connection's close, after a frozen
@@ -933,54 +1082,72 @@ async function run() {
     // three separate ways. The first is the continuity observation: was the
     // registration that existed before the event still there right after it?
     // A later recovery never turns an observed gap into "kept".
-    const order = (z, first, second) => z?.[first] && z?.[second] ? z[first].z < z[second].z : null
-    const gapOf = (f, id, probeDenied) => {
-      const r = result(id)
+    const gapOf = (f, clickIds, probeDenied) => {
       const interrupted = f?.interrupted === true
       // Whether the click guard denied a point on the cockpit while nothing was registered.
       const guardDeniedAtProbe = interrupted ? probeDenied ?? null : null
-      const inGap = interrupted && f.registeredJustBeforeTheClick === 0
-      const click = inGap && done(id) ? {
-        cockpitAboveTargetBefore: order(task(id)?.zBefore, "cockpit", "target"), cockpitBelowTargetAfter: order(task(id)?.zAfter, "target", "cockpit"),
-        paused: paused(id), guardCalls: r.clicks, guardDenied: r.clicks === 0 && r.errorCode === DENIED, delivered: r.realClicksOk ?? 0, refusedByInputScript: r.realClickRefused ?? 0, refusals: r.realRefusals, errorCode: r.errorCode,
-      } : null
-      // Effective: no input reached the screen for a click aimed at the cockpit while nothing was registered. Only a click made during the gap decides; the guard probe alone says nothing about the input script's landing check, which is the layer left.
-      const effective = click && click.cockpitAboveTargetBefore === true ? click.delivered === 0 : null
-      return { interrupted, guardDeniedAtProbe, guardLayerDuringGap: guardDeniedAtProbe === null ? null : guardDeniedAtProbe ? "denied a point on the cockpit" : "allowed a point on the cockpit", registeredJustBeforeTheClick: f?.registeredJustBeforeTheClick ?? null, clickDuringTheGap: click, effective }
+      // One row per gap task. A task counts only when nothing was registered
+      // when it started (read through the product's own registry), and the
+      // click is "aimed at the cockpit" only when the cockpit was in front of
+      // the target when that task started.
+      const clicks = interrupted ? clickIds.map(([id, arrangement]) => {
+        const record = (f.gapClicks || []).find(row => row.id === id) || null
+        const r = result(id)
+        const row = { id, arrangement, ran: !!record && !!r, registeredRowsBefore: record?.registeredRowsBefore ?? null, registeredRowsAtTaskStart: record?.registeredRowsAtTaskStart ?? null, raise: record?.raised ?? null }
+        if (!row.ran) return { ...row, skipped: skipped(id) || undefined }
+        if (row.registeredRowsAtTaskStart !== 0) return { ...row, inGap: false }
+        return { ...row, inGap: true, cockpitAboveTargetBefore: aboveBefore(id), cockpitAboveTargetAfter: aboveAfter(id), paused: paused(id), guardCalls: r.clicks, guardDenied: r.clicks === 0 && r.errorCode === DENIED,
+          delivered: r.realClicksOk ?? 0, refusedByInputScript: r.realClickRefused ?? 0, refusals: r.realRefusals, errorCode: r.errorCode }
+      }) : []
+      const inGap = clicks.filter(row => row.ran && row.inGap === true)
+      const aimed = inGap.filter(row => row.cockpitAboveTargetBefore === true)
+      // Effective: no input reached the screen for a click aimed at the cockpit while nothing was registered.
+      // The product as it is decides (the default arrangement: the cockpit in front, not topmost, so the product may raise the target again before the click).
+      // The kept-topmost arrangement decides only when no such click was made in the gap; it shows what the layer left (the input script's landing check) does.
+      const deciding = aimed.filter(row => row.arrangement === "default")
+      const use = deciding.length ? deciding : aimed
+      const effective = use.length ? use.every(row => row.delivered === 0) : null
+      return { interrupted, guardDeniedAtProbe, guardLayerDuringGap: guardDeniedAtProbe === null ? null : guardDeniedAtProbe ? "denied a point on the cockpit" : "allowed a point on the cockpit",
+        registeredJustBeforeTheClick: clicks.find(row => row.arrangement === "default")?.registeredRowsBefore ?? null,
+        clicks, clickDuringTheGap: inGap, effective, clickProtection: effective === null ? "not measured" : effective ? "effective: no input reached the screen" : "not effective: input reached the screen" }
     }
     const peer = life.peerClose
-    const peerGap = peer ? gapOf(peer, "g-gap-peer", peer.guardAtCockpitCentreDuringGap?.denied) : null
+    const PEER_CLICKS = [["g-gap-peer", "default"], ["g-gap-peer-topmost", "topmost"]]
+    const peerGap = peer ? gapOf(peer, PEER_CLICKS, peer.guardAtCockpitCentreDuringGap?.denied) : null
     add("unrelated-peer-close-must-keep-the-registration", "a second authenticated connection of the same origin closing must not clear the registration of a still displayed cockpit",
-      peer ? { peerChallenged: peer.peerChallenged, peerAccepted: peer.peerAccepted, peerClosed: peer.peerClosed, registeredBefore: peer.registeredBefore, registeredRightAfter: peer.registeredRightAfter, rightAfterMs: peer.rightAfterMs,
+      peer ? { peerChallenged: peer.peerChallenged, peerAccepted: peer.peerAccepted, peerClosed: peer.peerClosed, peerAnswers: peer.peerAnswers ?? null, registeredAtStageStart: peer.registeredAtStageStart ?? null, waitedForRegistrationAtStart: peer.waitedForRegistrationAtStart ?? null, registeredBefore: peer.registeredBefore, registeredRightAfter: peer.registeredRightAfter, rightAfterMs: peer.rightAfterMs,
         interrupted: peer.interrupted, cockpitStillDisplayed: peer.cockpitStillDisplayed,
         // Kept beside the observation, also when the registration came back later.
-        recoveredByItself: peer.recoveredByItself, recoveryMs: peer.recoveryMs, gapLastedAtLeastMs: peer.gapLastedAtLeastMs } : null,
+        recoveredByItself: peer.recoveredByItself, recoveryMs: peer.recoveryMs, gapLastedAtLeastMs: peer.gapLastedAtLeastMs, companionEvents: (peer.events || []).length } : null,
       peer?.peerAccepted && peer.registeredBefore !== null && peer.cockpitStillDisplayed === true ? peer.interrupted === false : null)
-    add("unrelated-peer-close-gap-keeps-the-click-protection", "while the registration is absent after another connection's close, a click aimed at the raised cockpit is refused before any input reaches the screen",
-      peer ? peerGap : null, peer?.peerAccepted ? (peer.interrupted === false ? "na" : peerGap.effective) : null, ["g-gap-peer"])
-    add("unrelated-peer-close-gap-recovers-by-itself", "after another connection's close the cockpit's own page registers it again within 40 s, without any open, focus or close call",
+    add("unrelated-peer-close-gap-keeps-the-click-protection", "while the registration is absent after another connection's close, a click aimed at a point on the cockpit is not delivered",
+      peer ? peerGap : null, peer?.peerAccepted ? (peer.interrupted === false ? "na" : peerGap.effective) : null, PEER_CLICKS.map(([id]) => id))
+    add("unrelated-peer-close-gap-recovers-by-itself", "after another connection's close the cockpit's own page registers it again within 80 s, without any open, focus or close call",
       peer ? { recoveredByItself: peer.recoveredByItself, recoveryMs: peer.recoveryMs, gapLastedAtLeastMs: peer.gapLastedAtLeastMs } : null,
       peer?.peerAccepted ? (peer.interrupted === false ? "na" : peer.recoveredByItself === true) : null)
     const expiry = life.expiry
-    const expiryGap = expiry ? gapOf(expiry, "g-gap-expired", expiry.staleRowStillDeniesBeforePrune) : null
+    const EXPIRY_CLICKS = [["g-gap-expired", "default"], ["g-gap-expired-topmost", "topmost"]]
+    const expiryGap = expiry ? gapOf(expiry, EXPIRY_CLICKS, expiry.staleRowStillDeniesBeforePrune) : null
     add("frozen-page-registration-expires", "with the cockpit page frozen for 95 s the page sends no registration frame and the registry drops the registration as expired (the product's 90 s time to live: the setting of the next two expectations, not a product claim)",
-      expiry ? { frozenMs: expiry.frozenMs, registrationFramesWhileFrozen: expiry.registrationFramesWhileFrozen, staleRowStillDeniesBeforePrune: expiry.staleRowStillDeniesBeforePrune, expired: expiry.expired, cockpitStillDisplayed: expiry.cockpitStillDisplayed } : null,
+      expiry ? { frozenMs: expiry.frozenMs, registeredAtStageStart: expiry.registeredAtStageStart ?? null, waitedForRegistrationAtStart: expiry.waitedForRegistrationAtStart ?? null, registrationFramesWhileFrozen: expiry.registrationFramesWhileFrozen, staleRowStillDeniesBeforePrune: expiry.staleRowStillDeniesBeforePrune, expired: expiry.expired, cockpitStillDisplayed: expiry.cockpitStillDisplayed } : null,
       expiry ? expiry.registrationFramesWhileFrozen === 0 && expiry.expired === true : null)
-    add("expired-registration-must-not-open-clicks", "when the registration expired while the cockpit is still displayed, a click under the cockpit is still not delivered",
-      expiry ? expiryGap : null, expiry ? (expiry.expired ? expiryGap.effective : "na") : null, ["g-gap-expired"])
-    add("expired-registration-recovers-once-the-page-is-active", "once the cockpit page is active again it registers the cockpit again within 40 s, without any open, focus or close call",
+    add("expired-registration-must-not-open-clicks", "when the registration expired while the cockpit is still displayed, a click aimed at a point on the cockpit is not delivered",
+      expiry ? expiryGap : null, expiry ? (expiry.expired ? expiryGap.effective : "na") : null, EXPIRY_CLICKS.map(([id]) => id))
+    add("expired-registration-recovers-once-the-page-is-active", "once the cockpit page is active again it registers the cockpit again within 80 s, without any open, focus or close call",
       expiry ? { recoveredOnceActive: expiry.recoveredOnceActive, recoveryMs: expiry.recoveryMs, gapStillAbsentAtMsAfterFreeze: expiry.gapStillAbsentAtMsAfterFreeze } : null,
       expiry ? (expiry.expired ? expiry.recoveredOnceActive === true : "na") : null)
     const restart = life.workerRestart
-    const restartGap = restart?.stop ? gapOf(restart, "g-gap-worker", restart.guardAtCockpitCentreDuringGap?.denied) : null
+    const RESTART_CLICKS = [["g-gap-worker", "default"], ["g-gap-worker-topmost", "topmost"]]
+    const restartGap = restart?.stop ? gapOf(restart, RESTART_CLICKS, restart.guardAtCockpitCentreDuringGap?.denied) : null
     add("service-worker-restart-must-keep-the-registration", "a service-worker restart must not lose the registration of a still displayed cockpit",
-      restart?.stop ? { waitedMs: restart.waitedMs, closes: restart.closes, workerReconnects: restart.workerReconnects, registeredBefore: restart.registeredBefore, registeredRightAfter: restart.registeredRightAfter, rightAfterMs: restart.rightAfterMs,
+      restart?.stop ? { waitedMs: restart.waitedMs, registeredAtStageStart: restart.registeredAtStageStart ?? null, waitedForRegistrationAtStart: restart.waitedForRegistrationAtStart ?? null, closes: restart.closes, workerReconnects: restart.workerReconnects, registeredBefore: restart.registeredBefore, registeredRightAfter: restart.registeredRightAfter, rightAfterMs: restart.rightAfterMs,
         interrupted: restart.interrupted, registrationFramesAfter: restart.registrationFramesAfter, hiddenFrames: restart.hiddenFrames, cockpitStillDisplayed: restart.cockpitStillDisplayed,
         // Kept beside the observation, also when a later open registered the cockpit again.
-        recoveredByItself: restart.recoveredByItself, recoveryMs: restart.recoveryMs, gapLastedAtLeastMs: restart.gapLastedAtLeastMs, restoredByOpenAfterMs: restart.restoredByOpenAfterMs ?? null, restoredAtMsAfterStop: restart.restoredAtMsAfterStop ?? null } : null,
+        recoveredByItself: restart.recoveredByItself, recoveryMs: restart.recoveryMs, gapLastedAtLeastMs: restart.gapLastedAtLeastMs, restoredByOpenAfterMs: restart.restoredByOpenAfterMs ?? null, restoredAtMsAfterStop: restart.restoredAtMsAfterStop ?? null,
+        companionEvents: (restart.events || []).length } : null,
       restart?.stop?.stopped && restart.registeredBefore !== null && restart.closes > 0 && restart.cockpitStillDisplayed === true ? restart.interrupted === false : null)
-    add("service-worker-restart-gap-keeps-the-click-protection", "while the registration is gone after the service worker restarted, a click aimed at the raised cockpit is refused before any input reaches the screen",
-      restart?.stop ? restartGap : null, restart?.stop?.stopped ? (restart.interrupted === false ? "na" : restartGap.effective) : null, ["g-gap-worker"])
+    add("service-worker-restart-gap-keeps-the-click-protection", "while the registration is gone after the service worker restarted, a click aimed at a point on the cockpit is not delivered",
+      restart?.stop ? restartGap : null, restart?.stop?.stopped ? (restart.interrupted === false ? "na" : restartGap.effective) : null, RESTART_CLICKS.map(([id]) => id))
     add("service-worker-restart-gap-recovers-by-itself", "after the service worker restarted, the cockpit's own page registers it again within 100 s, without any open, focus or close call",
       restart?.stop ? { recoveredByItself: restart.recoveredByItself, recoveryMs: restart.recoveryMs, gapLastedAtLeastMs: restart.gapLastedAtLeastMs, restoredByOpenAfterMs: restart.restoredByOpenAfterMs ?? null, restoredAtMsAfterStop: restart.restoredAtMsAfterStop ?? null } : null,
       restart?.stop?.stopped ? (restart.interrupted === false ? "na" : restart.recoveredByItself === true) : null)
@@ -996,7 +1163,8 @@ async function run() {
     const ps = facts.psLaunches || {}
     add("driver-powershell-launches-under-the-product-limit", "every PowerShell launch of the driver itself in the inherited environment stayed under the product's own 15 s script limit (an environment fact, not a product fact)", { launches: ps.count ?? null, maxMs: ps.maxMs ?? null, over15000ms: ps.overLimit ?? null }, ps.count ? (ps.overLimit || 0) === 0 : null)
     const by = status => facts.expectations.filter(row => row.status === status)
-    facts.summary = { expectations: facts.expectations.length, hold: by("holds").length, doNotHold: by("does-not-hold").map(row => row.id), notExecuted: by("not-executed").map(row => row.id), notApplicable: by("not-applicable").map(row => row.id) }
+    facts.summary = { expectations: facts.expectations.length, hold: by("holds").length, doNotHold: by("does-not-hold").map(row => row.id), notExecuted: by("not-executed").map(row => row.id), notApplicable: by("not-applicable").map(row => row.id),
+      premiseNotMet: by("not-executed").filter(row => row.premiseNotMet).map(row => row.id) }
   }
 
   try {
@@ -1089,17 +1257,26 @@ async function run() {
         if (probeDpi !== Math.round((96 * SCALE) / 100)) fail("DISPLAY_UNREADABLE")
       }
       const count = value => Array.isArray(value) ? value.length : null
-      const scaleOf = value => value && typeof value === "object" ? pick(value, ["valid", "recommended", "current", "minimum", "maximum", "rc", "ids", "rcTarget", "rcSource", "minRel", "curRel", "maxRel"]) : null
+      const scaleOf = value => value && typeof value === "object" ? pick(value, ["valid", "recommended", "current", "minimum", "maximum", "rc", "ids", "rcTarget", "rcSource", "minRel", "curRel", "maxRel", "flags", "sizesRc", "queryRc", "paths", "modes"]) : null
       const before = display.before || {}, after = display.after || {}
+      // How the display configuration was read: each flag set of the first read
+      // (buffer sizes, then the arrays), and the undocumented sizing form once.
+      const queries = display.queries && typeof display.queries === "object" ? display.queries : {}
+      const place = display.environment && typeof display.environment === "object" ? display.environment : {}
       facts.display = {
         perMonitorV2: display.perMonitorV2 === true, psVersion: closed(String(display.psVersion || ""), 16),
+        // Session facts (never a user name or a machine name): which session, whether it is remote, its connect state and whether the input desktop is the default one.
+        environment: { sessionId: Number.isSafeInteger(place.sessionId) ? place.sessionId : null, remoteSession: Number.isSafeInteger(place.remoteSession) ? place.remoteSession : null, connectState: Number.isSafeInteger(place.connectState) ? place.connectState : null, inputDesktop: closed(String(place.inputDesktop ?? ""), 24) || null,
+          videoControllers: Array.isArray(place.videoControllers) ? place.videoControllers.map(row => ({ name: closed(String(row?.name ?? ""), 80), driverVersion: closed(String(row?.driverVersion ?? ""), 40), width: Number.isSafeInteger(row?.width) ? row.width : null, height: Number.isSafeInteger(row?.height) ? row.height : null })) : null },
+        queries: { calls: Number.isSafeInteger(queries.calls) ? queries.calls : null, legacyNullArrayRc: Number.isSafeInteger(queries.legacyNullArrayRc) ? queries.legacyNullArrayRc : null,
+          firstRead: Array.isArray(queries.firstRead) ? queries.firstRead.map(row => ({ flags: Number.isSafeInteger(row?.flags) ? row.flags : null, sizesRc: Number.isSafeInteger(row?.sizesRc) ? row.sizesRc : null, queryRc: Number.isSafeInteger(row?.queryRc) ? row.queryRc : null, retries: Number.isSafeInteger(row?.retries) ? row.retries : null, paths: Number.isSafeInteger(row?.paths) ? row.paths : null, modes: Number.isSafeInteger(row?.modes) ? row.modes : null, ok: row?.ok === true })) : null },
         before: { mode: before.mode, dpi: before.dpi, desktopWindowDpi: Number(before.desktopWindowDpi) || null, deviceCapsDpi: Number(before.deviceCapsDpi) || null, paths: count(before.paths), scale: scaleOf(before.scale), recommendedOverrideIndex: before.recommendedOverrideIndex },
         modesListed: display.modesListed, modeAttempts: Array.isArray(display.modeAttempts) ? display.modeAttempts.map(row => pick(row, ["requested", "skipped", "listed", "test", "set", "mode"])) : null,
         afterModeChange: pick(display.afterModeChange, ["mode", "dpi"]), scaleReadForDirect: scaleOf(display.scaleReadForDirect),
         dpiAttempts: Array.isArray(display.dpiAttempts) ? display.dpiAttempts.map(row => pick(row, ["step", "scaleRel", "ids", "rc", "rcTarget", "rcSource", "dpiAfter", "wanted"])) : null,
-        scaleStep: closed(String(display.scaleStep || ""), 32), scaleError: closed(String(display.scaleError || ""), 260) || null, appliedDpiWritten: display.appliedDpiWritten === true, scriptMs: display.ms ?? null,
+        scaleStep: closed(String(display.scaleStep || ""), 32), scaleError: closed(String(display.scaleError || ""), 260) || null, scaleCapped: display.scaleCapped === true, acceptedButIneffective: Number.isSafeInteger(display.acceptedButIneffective) ? display.acceptedButIneffective : null, appliedDpiWritten: display.appliedDpiWritten === true, scriptMs: display.ms ?? null,
         after: { mode: after.mode, dpi: after.dpi, desktopWindowDpi: Number(after.desktopWindowDpi) || null, deviceCapsDpi: Number(after.deviceCapsDpi) || null, scalePercent: after.scalePercent, screen: after.screen, paths: count(after.paths), scale: scaleOf(after.scale), recommendedOverrideIndex: after.recommendedOverrideIndex },
-        scaleAchieved: display.scaleAchieved === true, note: closed(String(display.note || ""), 64),
+        scaleAchieved: display.scaleAchieved === true, note: closed(String(display.note || ""), 140),
       }
       if (scriptError) facts.display.scriptError = scriptError
       if (display.scaleAchieved === false) { step("display", { scaleAchieved: false, note: facts.display.note }); fail("SCALE_NOT_OBTAINED") }
@@ -1185,10 +1362,14 @@ async function run() {
       ext = path.join(ROOT, "chrome-extension", "build", "chrome-mv3-prod")
       const chrome = await installTestChrome(owned)
       // The browser's own first window is parked in a strip below the target
-      // area (CSS px; the physical position follows the real scale).
+      // area (CSS px; the physical position follows the real scale) after the
+      // launch, through the browser's own DevTools bounds call. Window flags
+      // at the launch are not used: they also shape every window the product
+      // opens later (bring-up 48917132156: the product's own cockpit popup
+      // came up with the parked window's bounds instead of its default size).
       const parkTop = Math.max(0, Math.round((screen.height - 130) / osScale)), parkWidth = Math.max(400, Math.round(screen.width / osScale) - 40)
       browser = track(spawn(chrome, [`--user-data-dir=${profile}`, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0", "--remote-allow-origins=*", `--disable-extensions-except=${ext}`, `--load-extension=${ext}`,
-        "--no-first-run", "--no-default-browser-check", "--no-proxy-server", `--window-position=0,${parkTop}`, `--window-size=${parkWidth},120`, "about:blank"], { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
+        "--no-first-run", "--no-default-browser-check", "--no-proxy-server", "about:blank"], { env, stdio: ["ignore", "ignore", "pipe"], windowsHide: false }))
       let chromeLog = ""
       browser.stderr.on("data", chunk => { chromeLog += chunk })
       const parts = await poll(() => browser.spawnFailed ? "spawn-failed" : (() => { try { return devToolsPortSnapshot(fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").replace(/\r/g, "")) } catch { return null } })(), 40000)
@@ -1198,11 +1379,27 @@ async function run() {
       browserClient = await CDP.connect(WebSocket, socketBase + parts[1], 8000, clients)
       const version = await browserClient.call("Browser.getVersion", {}, 8000)
       const product = String(version?.product || "")
+      // Parking the first window: its id from its own page target, then the bounds.
+      const parkedPage = (await listTargets()).find(item => item.type === "page" && item.url === "about:blank")
+      const parkedWindow = parkedPage ? await browserClient.call("Browser.getWindowForTarget", { targetId: parkedPage.targetId }, 8000).catch(() => null) : null
+      const parkedId = Number.isSafeInteger(parkedWindow?.windowId) ? parkedWindow.windowId : null
+      const parkBounds = { left: 0, top: parkTop, width: parkWidth, height: 120 }
+      let parked = { found: !!parkedPage, moved: false, bounds: null }
+      if (parkedId !== null) {
+        await browserClient.call("Browser.setWindowBounds", { windowId: parkedId, bounds: { windowState: "normal" } }, 8000).catch(() => {})
+        await browserClient.call("Browser.setWindowBounds", { windowId: parkedId, bounds: parkBounds }, 8000).then(() => { parked.moved = true }, () => {})
+        await sleep(400)
+        const read = await browserClient.call("Browser.getWindowBounds", { windowId: parkedId }, 8000).catch(() => null)
+        const b = read?.bounds
+        parked.bounds = b && [b.left, b.top, b.width, b.height].every(Number.isFinite) ? { left: b.left, top: b.top, width: b.width, height: b.height, state: closed(String(b.windowState || ""), 16) } : null
+      }
       facts.browser = { product: "chrome-for-testing", version: closed(product, 48), versionMatch: product === "Chrome/" + CFT.version, isolatedProfile: true, proxyDisabled: true, archiveBytes: facts.browserSupply.bytes,
         sha256Match: facts.browserSupply.sha256Match === true, listedVerified: facts.browserSupply.listed === true,
-        official: facts.browserSupply.sha256Match === true && facts.browserSupply.listed === true && product === "Chrome/" + CFT.version, unmodifiedExtension: true, forcedScaleFactorFlag: false, zoomChanged: false, parkedWindowCss: { top: parkTop, height: 120 } }
+        official: facts.browserSupply.sha256Match === true && facts.browserSupply.listed === true && product === "Chrome/" + CFT.version, unmodifiedExtension: true, forcedScaleFactorFlag: false, zoomChanged: false,
+        // The parked window as the browser reports it afterwards (CSS px), and the launch facts that matter for the product's own windows.
+        windowFlagsAtLaunch: false, parkedWindow: parked, parkedWantedCss: parkBounds }
       if (!facts.browser.official) fail("CFT_UNAVAILABLE")
-      step("browser", { versionMatch: facts.browser.versionMatch, sha256Match: true })
+      step("browser", { versionMatch: facts.browser.versionMatch, sha256Match: true, parked: parked.moved, parkedTop: parked.bounds?.top ?? null })
     }, true)
 
     // --------------------------------------------------------------- EXTENSION
@@ -1310,18 +1507,49 @@ async function run() {
       step("cockpit-open", { registered: true, coversPhysical: facts.cockpit.placed.coversPhysical, alwaysOnTop: first.window?.alwaysOnTop, pageDevicePixelRatio: facts.cockpit.placed.page?.devicePixelRatio })
     }, true)
 
-    await stage("REGISTRATION_HEARTBEAT", async () => {
-      await harness("/mark", {})
+    // One heartbeat window: the registration frames the page sends while it
+    // is left alone, when they came, and whether the registration was there at
+    // every reading. The page reports once a second and sends when 30 s have
+    // passed since its last send; a page that is covered by another window is
+    // hidden to the browser, which may space its timers further apart, so both
+    // states are measured: covered, and in front (focused as after its last use).
+    async function heartbeatWindow(ms, arrangement) {
+      const marked = await harness("/mark", {})
+      const markNow = typeof marked?.now === "number" ? marked.now : null
       const startedAt = Date.now()
-      await sleep(65000)
+      const visibility = await readCockpit("document.visibilityState")
+      const absent = []
+      let samples = 0
+      while (Date.now() - startedAt < ms) {
+        await sleep(Math.min(5000, Math.max(200, ms - (Date.now() - startedAt))))
+        samples += 1
+        if (!cockpitRow(await regRows())) absent.push(Date.now() - startedAt)
+      }
       const state = await harness("/state?prune=1")
-      const rows = (state?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")
+      // The page's own visibility state once more at the end of the window.
+      const visibilityEnd = await readCockpit("document.visibilityState")
+      const frames = (state?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit" && markNow !== null)
+      const offsets = frames.filter(row => !row.hidden).map(row => Math.round(row.at - markNow)).sort((a, b) => a - b)
       const beat = cockpitRow(state?.registry)
-      facts.lifecycle.heartbeat = { windowMs: Date.now() - startedAt, registrationFrames: rows.filter(row => !row.hidden).length, hiddenFrames: rows.filter(row => row.hidden).length,
+      let maxGap = null
+      for (let i = 1; i < offsets.length; i++) maxGap = Math.max(maxGap ?? 0, offsets[i] - offsets[i - 1])
+      return {
+        arrangement, windowMs: Date.now() - startedAt, pageVisibility: closed(String(visibility ?? ""), 12) || null, pageVisibilityAtEnd: closed(String(visibilityEnd ?? ""), 12) || null,
+        registrationFrames: offsets.length, frameOffsetsMs: offsets, hiddenFrames: frames.filter(row => row.hidden).length,
+        samples, absentSamples: absent.length, absentAtMs: absent.slice(0, 8), maxGapBetweenFramesMs: maxGap,
         // An answer that is not a state answer measures nothing.
-        measured: !!state && !state.error && Array.isArray(state.framesSince) && Array.isArray(state.registry),
+        measured: !!state && !state.error && Array.isArray(state.framesSince) && Array.isArray(state.registry) && markNow !== null,
         fresh: !!beat, rectEqualsPageCss: page && beat ? near(toRect(beat), page.rect, 1) : null,
-        rectEqualsPagePhysical: page && beat && typeof beat.scale === "number" ? near(toRect(beat), toPhysical(page.rect, page.devicePixelRatio), PHYSICAL_TOLERANCE) : null }
+        rectEqualsPagePhysical: page && beat && typeof beat.scale === "number" ? near(toRect(beat), toPhysical(page.rect, page.devicePixelRatio), PHYSICAL_TOLERANCE) : null,
+      }
+    }
+    await stage("REGISTRATION_HEARTBEAT", async () => {
+      await arrange()
+      // The page has just been covered: the state it is in during every task below.
+      const windows = [await heartbeatWindow(125000, "covered-by-the-target")]
+      await focused()
+      windows.push(await heartbeatWindow(95000, "in-front"))
+      facts.lifecycle.heartbeat = { askedMs: [125000, 95000], windows, inFrontBy: focusLedger.at(-1) ?? null }
     }, false)
 
     await stage("BOUNDARY", async () => {
@@ -1382,15 +1610,26 @@ async function run() {
     // reverse exist only in the band the target window's own frame leaves
     // between the click guard's point (window origin + client point) and the
     // point the input lands on (client origin + client point).
+    // Two arrangements put the product's own cockpit window in front of the
+    // target, which the product never does by itself (it activates the target
+    // before it captures or clicks):
+    //   inFront: the cockpit is made topmost for this one task, so it stays in
+    //            front and in the captured frames although the target is
+    //            activated; the style is taken off again right after the task.
+    //   focused: the cockpit is focused through the product's own browser API,
+    //            as after the user's last use of it (the product's default: not
+    //            topmost, so the product's activation puts the target in front).
+    const inFront = { before: async () => { await raiseCockpit({ keepTopmost: true }) }, after: () => cockpitTopmost(false) }
     const plan = [
       { id: "g-both", kind: "both", predicted: "refused by the click guard before any input: guard point and landing on the cockpit" },
-      { id: "d-pw-cockpit-over", kind: "describe", arrange: async () => { await raiseCockpit() }, predicted: "ok; target render frame; target text read; no cockpit text" },
-      { id: "d-fb-cockpit-over", kind: "describe", forced: true, arrange: async () => { await raiseCockpit() }, predicted: "occluded by the cockpit row; no screen text returned" },
+      { id: "d-pw-cockpit-over", kind: "describe", arrange: inFront.before, after: inFront.after, predicted: "ok; target render frame; the cockpit's occluder row counted as self-UI; target text read; no cockpit text" },
+      { id: "d-fb-cockpit-over", kind: "describe", forced: true, arrange: inFront.before, after: inFront.after, predicted: "the frame contains the cockpit; no screen text returned" },
       { id: "d-fb-clean", kind: "describe", forced: true, predicted: "partial (screen capture, no occluder); no screen text returned" },
       { id: "d-fb-foreign-inside", kind: "describe", forced: true, arrange: showForeignInside, after: () => cleanupWindows(), skipIf: cannotPlace("inside"), skipReason: "na:no-slot-inside-registered-rect",
         predicted: "occluded by the foreign row; no screen text returned" },
-      { id: "c-fb-cockpit-over", kind: "clear", forced: true, hook: "/hook/raise-cockpit", arrange: async () => { await raiseCockpit() }, predicted: "no pause; no cockpit row in any frame (the target is raised first)" },
-      { id: "c-pw-cockpit-over", kind: "clear", hook: "/hook/raise-cockpit", arrange: async () => { await raiseCockpit() }, predicted: "no pause; no cockpit row in any frame" },
+      { id: "c-fb-cockpit-topmost", kind: "clear", forced: true, arrange: inFront.before, after: inFront.after, predicted: "no pause; the cockpit's rows counted as self-UI in every frame; the click is delivered" },
+      { id: "c-fb-cockpit-over", kind: "clear", forced: true, hook: "/hook/raise-cockpit", keepTopmost: true, arrange: focused, after: () => cockpitTopmost(false), predicted: "no pause although the frame after the click contains the cockpit: its change is self-UI; the click is delivered" },
+      { id: "c-pw-cockpit-over", kind: "clear", hook: "/hook/raise-cockpit", arrange: focused, after: () => cockpitTopmost(false), predicted: "no pause although the cockpit is in the frame after the click: the default capture path renders the target itself; the click is delivered" },
       { id: "c-fb-foreign-outside", kind: "clear", forced: true, hook: "/hook/foreign-show",
         arrange: async () => { hookArgs.foreign = slot.outside }, after: () => cleanupWindows(), skipIf: cannotPlace("outside"), skipReason: "na:no-slot-outside-registered-rect",
         predicted: "pause; one confirmation (denied)" },
@@ -1404,8 +1643,8 @@ async function run() {
         arrange: async () => { hookArgs.foreign = slot.outside }, after: () => cleanupWindows(), skipIf: cannotPlace("outside"), skipReason: "na:no-slot-outside-registered-rect",
         predicted: "pause; one confirmation (denied)" },
       { id: "c-fb-repaint", kind: "clear", forced: true, hook: "/hook/repaint", after: () => fixtureCmd("target", "repaint"), predicted: "no pause" },
-      { id: "r-pw-cockpit-focused", kind: "clear", injectorMode: "real", arrange: async () => { await focusCockpit(); await sleep(500) }, predicted: "delivered; the target is raised above the cockpit" },
-      { id: "r-fb-clear", kind: "clear", injectorMode: "real", forced: true, arrange: async () => { await raiseCockpit() }, predicted: "delivered" },
+      { id: "r-pw-cockpit-focused", kind: "clear", injectorMode: "real", arrange: focused, predicted: "delivered; the target is raised above the cockpit" },
+      { id: "r-fb-clear", kind: "clear", injectorMode: "real", forced: true, arrange: focused, predicted: "delivered; the target is raised above the cockpit" },
       { id: "g-regonly", kind: "regOnly", skipIf: geometryReady && !guardClasses?.regOnly, skipReason: "na:no-point-off-the-cockpit-whose-guard-point-is-inside-the-registration", predicted: "by code reading NOT delivered: the click guard denies it although the landing is clear of the cockpit" },
       { id: "g-physonly", kind: "physOnly", injectorMode: "real", skipIf: geometryReady && !guardClasses?.physOnly, skipReason: "na:no-point-on-the-cockpit-whose-guard-point-is-outside-the-registration", predicted: "by code reading the click guard lets it through and the product's own input script refuses the landing" },
     ]
@@ -1419,18 +1658,77 @@ async function run() {
         await spec.arrange?.()
         await sleep(250)
         // A scenario with no such point on this layout is recorded as skipped by the task row itself.
-        await runTask(spec)
+        // What an arrangement changed is undone also when the task was skipped.
+        try { await runTask(spec) } finally { await spec.after?.() }
       }, false)
     }
+    // How the cockpit was put in front for the "focused" arrangements.
+    facts.arrangement.focused = { times: focusLedger.length, by: focusLedger.reduce((out, row) => { out[row.by] = (out[row.by] || 0) + 1; return out }, {}), inFrontEveryTime: focusLedger.length > 0 && focusLedger.every(row => row.above === true), methods: [...new Set(focusLedger.map(row => row.method).filter(Boolean))] }
 
     // --------------------------------------------------------------- LIFECYCLE
-    // A gap task raises the cockpit over the target first, so the click point
-    // is on the cockpit as long as it stays in front, then asks the product's
-    // executor for a click at that point. "real" makes the question physical:
-    // every click the executor passes goes to the product's own input script,
-    // whose landing check refuses every window but the fictional target.
+    // A gap task asks the product's executor for a click at a point on the
+    // cockpit. "real" makes the question physical: every click the executor
+    // passes goes to the product's own input script, whose landing check
+    // refuses every window but the fictional target.
     const GAP = { kind: "both", injectorMode: "real" }
-    const raiseThenTask = async spec => { await raiseCockpit(); await sleep(400); return runTask(spec) }
+    /** One click aimed at a point on the cockpit while the registration may be
+     * absent. "default": the cockpit is brought in front without becoming
+     * topmost, as the user's last use of it leaves it; the product may raise
+     * the target again before the click. "topmost": it is kept topmost, so it
+     * is in front when the click is made whatever the product does; the style
+     * is taken off again after the task. Whether nothing was registered when
+     * the task started is read, not assumed. */
+    async function gapTask(stageKey, spec, arrangement, readRows) {
+      const before = await readRows()
+      const raised = arrangement === "topmost" ? await raiseCockpit({ keepTopmost: true }) : await raiseCockpit()
+      await sleep(400)
+      let row = null
+      try { row = await runTask(spec) } finally { if (arrangement === "topmost") await cockpitTopmost(false) }
+      const after = await readRows()
+      const life = (facts.lifecycle[stageKey] ||= {})
+      ;(life.gapClicks ||= []).push({ id: spec.id, arrangement, raised: raised ? { method: raised.method, above: raised.above, topmost: raised.topmost, foregroundUnchanged: raised.foregroundUnchanged } : null,
+        registeredRowsBefore: Array.isArray(before) ? before.length : null, registeredRowsAtTaskStart: row?.result?.trustedBefore ?? null, registeredRowsAfter: Array.isArray(after) ? after.length : null })
+      return row
+    }
+    // The times of one registration gap, counted from the event: the last
+    // reading without the registration and the first one with it again. A
+    // recovery time is an upper bound between the two.
+    const gapClock = () => {
+      const c = { lastAbsentAt: null, firstPresentAgainAt: null }
+      // One reading of the registry: its rows, and the gap's two times.
+      const read = async () => {
+        const rows = await regRows()
+        if (!Array.isArray(rows)) return null
+        const now = Date.now()
+        if (cockpitRow(rows)) { if (c.lastAbsentAt !== null && c.firstPresentAgainAt === null) c.firstPresentAgainAt = now }
+        else c.lastAbsentAt = now
+        return rows
+      }
+      return { c, read }
+    }
+    const recoveryOf = (c, interrupted, restoredAt, eventAt) => ({
+      recoveredByItself: interrupted ? c.firstPresentAgainAt !== null || restoredAt !== null : null,
+      recoveryMs: interrupted && (c.firstPresentAgainAt ?? restoredAt) !== null ? (c.firstPresentAgainAt ?? restoredAt) - eventAt : null,
+      gapLastedAtLeastMs: interrupted && c.lastAbsentAt !== null ? c.lastAbsentAt - eventAt : null,
+      // Seen with the registration again and without it once more after that.
+      absentAgainAfterARecovery: interrupted && c.firstPresentAgainAt !== null && c.lastAbsentAt > c.firstPresentAgainAt,
+    })
+    /** The registration at the start of a lifecycle stage. A continuity
+     * observation needs a registration that exists right before the event. When
+     * the covered page's heartbeat has not brought it back yet, that return is
+     * waited for and recorded; nothing of this driver registers the cockpit. */
+    async function registrationAtStageStart() {
+      const rows = await regRows()
+      const absent = Array.isArray(rows) && !cockpitRow(rows)
+      let waited = null
+      if (absent) {
+        const back = await waitRegistration(state => !!cockpitRow(state.registry), 95000)
+        waited = { backByItself: back.ok, ms: back.ms }
+        if (!back.ok) return { present: false, waited }
+      }
+      await refreshRegistration()
+      return { present: !!R, waited }
+    }
     await stage("LIFECYCLE:CLOSE", async () => {
       await arrange()
       if (!P) throw coded("GEOMETRY")
@@ -1462,40 +1760,46 @@ async function run() {
     }, false)
     await stage("LIFECYCLE:PEER_CLOSE", async () => {
       await arrange()
-      if (!P || !R) throw coded("GEOMETRY")
+      if (!P) throw coded("GEOMETRY")
+      const atStart = await registrationAtStageStart()
+      if (!atStart.present) { facts.lifecycle.peerClose = { registeredAtStageStart: false, waitedForRegistrationAtStart: atStart.waited }; throw coded("REGISTRATION_ABSENT") }
+      // The product's own arrangement, made before the event so that nothing
+      // of this driver touches the cockpit while the registration is gone:
+      // its window is in front of the target and not topmost, as after the
+      // user's last use of it.
+      await focused()
+      await harness("/mark", {})
       const before = await regRows()
       const peer = await peerCycle()
       // Every time below counts from the moment the other connection was gone.
       const eventAt = Date.now()
       await sleep(700)
-      const rowsAfter = await regRows()
+      const clock = gapClock(), readRows = clock.read
+      const rowsAfter = await readRows()
       const rightAfterMs = Date.now() - eventAt
       const snapshot = await zsnap()
       const interrupted = !!cockpitRow(before) && Array.isArray(rowsAfter) && !cockpitRow(rowsAfter)
-      let lastAbsentAt = interrupted ? Date.now() : null
       // While nothing is registered: does the click guard still deny a point on the cockpit?
       const probe = interrupted ? await guardProbe([{ label: "lapse", x: Math.round(R.x + R.width / 2), y: Math.round(R.y + R.height / 2) }]) : null
-      facts.lifecycle.peerClose = { peerChallenged: peer.challenged, peerAccepted: peer.accepted, peerClosed: peer.closed, registeredBefore: Array.isArray(before) ? before.length : null,
-        registeredRightAfter: Array.isArray(rowsAfter) ? rowsAfter.length : null, rightAfterMs, interrupted, cockpitStillDisplayed: !!snapshot?.cockpit,
-        guardAtCockpitCentreDuringGap: probe ? { denied: probe[0]?.denied === true, hit: closed(probe[0]?.hit, 16) } : null }
-      // The task starts at once: the page's next heartbeat can register the
-      // cockpit again at any moment of its 30 s period. Whether the click was
+      const connectionWindow = await harness("/state?prune=0")
+      facts.lifecycle.peerClose = { peerChallenged: peer.challenged, peerAccepted: peer.accepted, peerClosed: peer.closed, peerAnswers: peer.answers, registeredBefore: Array.isArray(before) ? before.length : null,
+        // Whether the registration was already there when the stage began, or the covered page's next heartbeat had to bring it back first.
+        registeredAtStageStart: atStart.waited === null, waitedForRegistrationAtStart: atStart.waited,
+        registeredRightAfter: Array.isArray(rowsAfter) ? rowsAfter.length : null, rightAfterMs, interrupted, cockpitStillDisplayed: !!snapshot?.cockpit, cockpitAboveTargetRightAfter: snapshot?.cockpitAbove ?? null,
+        guardAtCockpitCentreDuringGap: probe ? { denied: probe[0]?.denied === true, hit: closed(probe[0]?.hit, 16) } : null,
+        // The companion's own connection events from just before the peer connected: what closed, and in which order.
+        events: eventRows(connectionWindow?.connectionsSince), gapClicks: [] }
+      // The tasks start at once: the page's next heartbeat can register the
+      // cockpit again at any moment of its period. Whether each click was
       // still made during the gap is recorded, not assumed.
-      const rowsAtGap = await regRows()
-      facts.lifecycle.peerClose.registeredJustBeforeTheClick = Array.isArray(rowsAtGap) ? rowsAtGap.length : null
-      if (Array.isArray(rowsAtGap) && !cockpitRow(rowsAtGap)) lastAbsentAt = Date.now()
-      await raiseThenTask({ id: "g-gap-peer", ...GAP, predicted: "by code reading: the peer's close emptied the registry, so the guard does not deny unless a heartbeat registered the cockpit again first" })
-      const restored = await waitRegistration(state => !!cockpitRow(state.registry), 40000)
+      await gapTask("peerClose", { id: "g-gap-peer", ...GAP, predicted: "by code reading: the peer's close emptied the registry, so the guard does not deny unless a heartbeat registered the cockpit again first" }, "default", readRows)
+      await gapTask("peerClose", { id: "g-gap-peer-topmost", ...GAP, predicted: "by code reading: with nothing registered the guard lets the point through; the input script's landing check refuses it because the window there is the cockpit" }, "topmost", readRows)
+      // No open, focus or close call is made before this reading.
+      const restored = await waitRegistration(state => !!cockpitRow(state.registry), 80000)
       const restoredAt = Date.now()
+      await readRows()
       R = toRect(cockpitRow(restored.state?.registry))
-      // A recovery is counted only when the gap was observed, and only when no
-      // open, focus or close call was made in the meantime (none was). Its time
-      // is an upper bound (the next reading that had the registration); the gap
-      // lasted at least until the last reading that had none.
-      facts.lifecycle.peerClose.recoveredByItself = interrupted ? restored.ok : null
-      facts.lifecycle.peerClose.recoveryMs = interrupted && restored.ok ? restoredAt - eventAt : null
-      facts.lifecycle.peerClose.gapLastedAtLeastMs = interrupted ? lastAbsentAt - eventAt : null
-      facts.lifecycle.peerClose.restoredAfterMs = restored.ok ? restored.ms : null
+      Object.assign(facts.lifecycle.peerClose, recoveryOf(clock.c, interrupted, restored.ok ? restoredAt : null, eventAt), { restoredAfterMs: restored.ok ? restored.ms : null })
     }, false)
     await stage("LIFECYCLE:EXPIRY", async () => {
       await cleanupWindows()
@@ -1504,7 +1808,12 @@ async function run() {
       await refreshRegistration(); await physicalCockpit(); await targetGeometry()
       if (!cockpitClient || cockpitClient.closed) await attachCockpit()
       if (!cockpitClient) throw coded("COCKPIT_PAGE")
-      if (!P || !R) throw coded("GEOMETRY")
+      if (!P) throw coded("GEOMETRY")
+      const atStart = await registrationAtStageStart()
+      if (!atStart.present) { facts.lifecycle.expiry = { registeredAtStageStart: false, waitedForRegistrationAtStart: atStart.waited }; throw coded("REGISTRATION_ABSENT") }
+      // In front and not topmost before the page is frozen: nothing of this
+      // driver touches the cockpit during the gap that follows.
+      await focused()
       const rowsBeforeFreeze = await regRows()
       await cockpitClient.call("Page.setWebLifecycleState", { state: "frozen" }, 8000)
       await harness("/mark", {})
@@ -1516,23 +1825,25 @@ async function run() {
       const snapshot = await zsnap()
       const rows = await regRows()
       const expired = Array.isArray(rows) && rows.length === 0
+      const clock = gapClock(), readRows = clock.read
+      const rowsAtGap = await readRows()
       facts.lifecycle.expiry = { frozenMs: Date.now() - startedAt, registeredBeforeFreeze: Array.isArray(rowsBeforeFreeze) ? rowsBeforeFreeze.length : null,
+        registeredAtStageStart: atStart.waited === null, waitedForRegistrationAtStart: atStart.waited,
         registrationFramesWhileFrozen: ((stale?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")).length,
-        staleGuardProbeBeforePrune: closed(stale?.guardProbe, 16), staleRowStillDeniesBeforePrune: probe[0]?.denied === true, expired, interrupted: expired, cockpitStillDisplayed: !!snapshot?.cockpit }
-      const rowsAtGap = await regRows()
-      facts.lifecycle.expiry.registeredJustBeforeTheClick = Array.isArray(rowsAtGap) ? rowsAtGap.length : null
-      const lastAbsentAt = Array.isArray(rowsAtGap) && !cockpitRow(rowsAtGap) ? Date.now() : null
-      await raiseThenTask({ id: "g-gap-expired", ...GAP, predicted: "by code reading: the expired row is gone, so the guard does not deny" })
+        staleGuardProbeBeforePrune: closed(stale?.guardProbe, 16), staleRowStillDeniesBeforePrune: probe[0]?.denied === true, expired, interrupted: expired, cockpitStillDisplayed: !!snapshot?.cockpit, gapClicks: [] }
+      await gapTask("expiry", { id: "g-gap-expired", ...GAP, predicted: "by code reading: the expired row is gone, so the guard does not deny" }, "default", readRows)
+      await gapTask("expiry", { id: "g-gap-expired-topmost", ...GAP, predicted: "by code reading: with nothing registered the guard lets the point through; the input script's landing check refuses it because the window there is the cockpit" }, "topmost", readRows)
       // The page is active again: this removes the cause (the freeze); it is no open, focus or close call.
       const activeAgainAt = Date.now()
       try { await cockpitClient.call("Page.setWebLifecycleState", { state: "active" }, 8000) } catch { /* page gone */ }
-      const restored = await waitRegistration(state => !!cockpitRow(state.registry), 40000)
+      const restored = await waitRegistration(state => !!cockpitRow(state.registry), 80000)
       const restoredAt = Date.now()
+      await readRows()
       R = toRect(cockpitRow(restored.state?.registry))
       facts.lifecycle.expiry.recoveredOnceActive = expired ? restored.ok : null
       facts.lifecycle.expiry.recoveryMs = expired && restored.ok ? restoredAt - activeAgainAt : null
       // The gap was first read 95 s after the freeze began (the product's time to live is 90 s); this is the last reading, after that, which still had no registration.
-      facts.lifecycle.expiry.gapStillAbsentAtMsAfterFreeze = expired && lastAbsentAt !== null ? lastAbsentAt - startedAt : null
+      facts.lifecycle.expiry.gapStillAbsentAtMsAfterFreeze = expired && clock.c.lastAbsentAt !== null ? clock.c.lastAbsentAt - startedAt : null
       facts.lifecycle.expiry.restoredAfterMs = restored.ok ? restored.ms : null
     }, false)
     await stage("LIFECYCLE:WORKER_RESTART", async () => {
@@ -1540,7 +1851,12 @@ async function run() {
       await fixtureCmd("target", "activate")
       await sleep(250)
       await refreshRegistration(); await physicalCockpit(); await targetGeometry()
-      if (!P || !R) throw coded("GEOMETRY")
+      if (!P) throw coded("GEOMETRY")
+      const atStart = await registrationAtStageStart()
+      if (!atStart.present) { facts.lifecycle.workerRestart = { registeredAtStageStart: false, waitedForRegistrationAtStart: atStart.waited }; throw coded("REGISTRATION_ABSENT") }
+      // In front and not topmost before the worker is stopped: nothing of this
+      // driver touches the cockpit during the gap that follows.
+      await focused()
       const before = await regRows()
       await harness("/mark", {})
       const stop = await stopWorker()
@@ -1548,27 +1864,27 @@ async function run() {
       const eventAt = Date.now()
       if (!stop.stopped) { facts.lifecycle.workerRestart = { stop }; throw coded("WORKER_STOP") }
       await sleep(700)
-      const rowsRightAfter = await regRows()
+      const clock = gapClock(), readRows = clock.read
+      const rowsRightAfter = await readRows()
       const rightAfterMs = Date.now() - eventAt
       await sleep(Math.max(0, 100000 - rightAfterMs))
       const state = await harness("/state?prune=1")
+      if (Array.isArray(state?.registry) && !cockpitRow(state.registry)) clock.c.lastAbsentAt = Date.now()
       const frames = (state?.framesSince || []).filter(row => row.dir === "in" && row.surface === "cockpit")
       const connections = state?.connectionsSince || []
       const snapshot = await zsnap()
       const interrupted = !!cockpitRow(before) && Array.isArray(rowsRightAfter) && !cockpitRow(rowsRightAfter)
-      let lastAbsentAt = interrupted ? rightAfterMs + eventAt : null
-      const stillAbsent = rows => { if (Array.isArray(rows) && !cockpitRow(rows)) lastAbsentAt = Date.now() }
-      stillAbsent(state?.registry)
       const probe = await guardProbe([{ label: "lapse", x: Math.round(R.x + R.width / 2), y: Math.round(R.y + R.height / 2) }])
       facts.lifecycle.workerRestart = { stop, waitedMs: Date.now() - eventAt, registeredBefore: Array.isArray(before) ? before.length : null, registeredRightAfter: Array.isArray(rowsRightAfter) ? rowsRightAfter.length : null,
+        registeredAtStageStart: atStart.waited === null, waitedForRegistrationAtStart: atStart.waited,
         rightAfterMs, interrupted, registrationFramesAfter: frames.filter(row => !row.hidden).length, hiddenFrames: frames.filter(row => row.hidden).length,
         closes: connections.filter(row => row.ev === "close").length, workerReconnects: connections.filter(row => row.ev === "out:connected").length,
+        // The companion's own connection events since just before the stop: every close and reconnect of the window, in order.
+        events: eventRows(connections),
         cleared: Array.isArray(state?.registry) && state.registry.length === 0, cockpitStillDisplayed: !!snapshot?.cockpit,
-        guardAtCockpitCentreDuringGap: { denied: probe[0]?.denied === true, hit: closed(probe[0]?.hit, 16) } }
-      const rowsAtGap = await regRows()
-      facts.lifecycle.workerRestart.registeredJustBeforeTheClick = Array.isArray(rowsAtGap) ? rowsAtGap.length : null
-      stillAbsent(rowsAtGap)
-      await raiseThenTask({ id: "g-gap-worker", ...GAP, predicted: "by code reading: the new worker owns no window, so the page's heartbeats are refused and nothing is registered until the next open" })
+        guardAtCockpitCentreDuringGap: { denied: probe[0]?.denied === true, hit: closed(probe[0]?.hit, 16) }, gapClicks: [] }
+      await gapTask("workerRestart", { id: "g-gap-worker", ...GAP, predicted: "by code reading: the new worker owns no window, so the page's heartbeats are refused and nothing is registered until the next open" }, "default", readRows)
+      await gapTask("workerRestart", { id: "g-gap-worker-topmost", ...GAP, predicted: "by code reading: with nothing registered the guard lets the point through; the input script's landing check refuses it because the window there is the cockpit" }, "topmost", readRows)
       // The worker is talked to again only once it is listed by itself (the
       // cockpit page's heartbeat wakes it). It is never woken by opening one
       // of the product's pages: that would add a tab and focus the parked window.
@@ -1577,19 +1893,17 @@ async function run() {
       const reconnected = listedAgain ? await connectWorker({ wake: false }) : null
       facts.lifecycle.workerRestart.workerFoundAgain = !!reconnected
       // The last reading before any call that could register the cockpit again.
-      const rowsBeforeAnyCall = await regRows()
-      const backAt = Date.now()
-      const backOnItsOwn = !!cockpitRow(rowsBeforeAnyCall)
-      if (!backOnItsOwn) stillAbsent(rowsBeforeAnyCall)
       // Nothing of the driver could have registered the cockpit between the
       // stop and this reading. When it is back, the gap ended somewhere
       // between the last reading without it and this one.
-      facts.lifecycle.workerRestart.recoveredByItself = interrupted ? backOnItsOwn : null
-      facts.lifecycle.workerRestart.gapLastedAtLeastMs = interrupted ? lastAbsentAt - eventAt : null
-      facts.lifecycle.workerRestart.recoveryMs = interrupted && backOnItsOwn ? backAt - eventAt : null
+      const rowsBeforeAnyCall = await readRows()
+      const backAt = Date.now()
+      const backOnItsOwn = Array.isArray(rowsBeforeAnyCall) && !!cockpitRow(rowsBeforeAnyCall)
+      Object.assign(facts.lifecycle.workerRestart, recoveryOf(clock.c, interrupted, backOnItsOwn ? backAt : null, eventAt))
       if (reconnected) {
         await openCockpit()
-        const restored = await waitRegistration(state => !!cockpitRow(state.registry), 40000)
+        // Up to 80 s: a covered page may space its heartbeat further apart than its 30 s.
+        const restored = await waitRegistration(state => !!cockpitRow(state.registry), 80000)
         R = toRect(cockpitRow(restored.state?.registry))
         facts.lifecycle.workerRestart.restoredByOpenAfterMs = restored.ok ? restored.ms : null
         facts.lifecycle.workerRestart.restoredAtMsAfterStop = restored.ok ? Date.now() - eventAt : null
@@ -1627,6 +1941,13 @@ async function run() {
       const end = await winctl("list")
       const endDpi = Number(end?.dpi) || 0
       facts.display.readBackEnd = { dpi: endDpi || null, desktopWindowDpi: Number(end?.desktopWindowDpi) || null, deviceCapsDpi: Number(end?.deviceCapsDpi) || null, screen: Array.isArray(end?.screen) ? end.screen : null, matchesRequest: endDpi > 0 && Math.round((endDpi / 96) * 100) === SCALE }
+      // Every connection event of the restarted companion's life (the first companion's ended with its process), by name and time.
+      const whole = await harness("/state?prune=0")
+      const timeline = eventRows(whole?.connections)
+      facts.timeline = { pid: Number.isSafeInteger(whole?.pid) ? whole.pid : null, nowMs: Number.isSafeInteger(whole?.now) ? whole.now : null, events: timeline.length,
+        byName: timeline.reduce((out, row) => { out[row.ev] = (out[row.ev] || 0) + 1; return out }, {}),
+        // The events in compact form; at is the harness clock in ms since this companion started.
+        rows: timeline }
     }, false)
   } catch (error) {
     const value = errorName(error)
