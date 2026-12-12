@@ -96,7 +96,7 @@ public static class QuickChat917Pulse {
   static Dictionary<string, int> _errors = new Dictionary<string, int>();
   static Queue<string> _ring = new Queue<string>();
   static int _ringMax, _nextTag, _pidOffset = 80, _nameOffset = 56, _threadOffset = -1, _stride = 80, _wsOffset, _handles = 0, _io = 1, _names = 1, _samples;
-  static string _shape = "", _slots = "[]";
+  static string _shape = "", _slots = "[]", _probe = "";
   static string[] _watched = new string[0];
   static string _tcpState = "";
   static StreamWriter _out;
@@ -128,6 +128,11 @@ public static class QuickChat917Pulse {
     return b.Append("\"").ToString();
   }
   static string N(double value) { return double.IsNaN(value) || double.IsInfinity(value) ? "null" : value.ToString("0.###", CultureInfo.InvariantCulture); }
+  // Magnitude class of a value: only its order of size leaves the machine.
+  static string Class(long value) {
+    return value == 0 ? "0" : value < 0 ? "k" : value < 0x100 ? "a" : value < 0x10000 ? "b" : value < 0x100000000L ? "c"
+      : value < (1L << 40) ? "d" : value < (1L << 48) ? "e" : value < (1L << 56) ? "f" : "g";
+  }
   static long Ms(long fileTime) { return fileTime <= 0 ? 0 : (fileTime + 5000) / 10000; }
   static uint Port(uint raw) { return ((raw & 0xff) << 8) | ((raw >> 8) & 0xff); }
   static void Emit(string row) { try { lock (_gate) { _out.WriteLine(row); } } catch { } }
@@ -172,17 +177,23 @@ public static class QuickChat917Pulse {
       int end = next == 0 ? used : off + next;
       int count = (int)I32(b, off + 4);
       int span = end - off - start;
-      if (next != 0 && next < 256 || end > used) return false;
+      if (next != 0 && next < 256 || end > used) { _probe = "size e" + entries; return false; }
       // The leading idle entry carries system totals in place of its own counts.
       long pid = I64(b, off + pidOffset);
       if (pid != 0) {
         // The image name is appended after the threads, inside the same entry.
-        if (count > 4096 || span < count * stride || span - count * stride > 2048) return false;
+        if (count > 4096 || span < count * stride || span - count * stride > 2048) { _probe = "span e" + entries + " n" + count + " s" + span; return false; }
         for (int i = 0; i < count; i++) {
           int t = off + start + i * stride;
+          // Threads of the earliest system processes carry a small creation time; zero and small
+          // values are kept, only a value beyond a calendar date is refused.
           long created = I64(b, t + 16);
-          if (I64(b, t + 40) != pid || I32(b, t + 68) > 8 || I32(b, t + 72) > 64) return false;
-          if (created != 0 && (created < 120000000000000000L || created > 150000000000000000L)) return false;
+          bool owner = I64(b, t + 40) == pid;
+          int state = (int)I32(b, t + 68), wait = (int)I32(b, t + 72);
+          if (!owner || state < 0 || state > 8 || wait < 0 || wait > 64 || created > 150000000000000000L) {
+            _probe = "thread e" + entries + " t" + i + " p" + (owner ? 1 : 0) + " s" + state + " w" + wait + " c" + Class(created);
+            return false;
+          }
           threads++;
         }
       }
@@ -190,7 +201,9 @@ public static class QuickChat917Pulse {
       if (next == 0) break;
       off += next;
     }
-    return entries >= 5 && threads >= 20;
+    if (entries < 5 || threads < 20) { _probe = "short e" + entries + " t" + threads; return false; }
+    _probe = "";
+    return true;
   }
   static bool NamesMatch(byte[] b, int used, int o, long baseAddress) {
     int off = 0, entries = 0, named = 0, timed = 0;
@@ -261,8 +274,7 @@ public static class QuickChat917Pulse {
       for (int slot = 0; slot < span; slot++) {
         int at = off + _nameOffset - 48 + slot * 8;
         long value = at + 8 <= used ? I64(b, at) : 0;
-        row.Append(value == 0 ? '0' : value < 0 ? 'k' : value < 0x100 ? 'a' : value < 0x10000 ? 'b' : value < 0x100000000L ? 'c'
-          : value < (1L << 40) ? 'd' : value < (1L << 48) ? 'e' : value < (1L << 56) ? 'f' : 'g');
+        row.Append(Class(value));
       }
       if (shown > 0) text.Append(',');
       text.Append(Q(row.ToString()));
@@ -296,6 +308,8 @@ public static class QuickChat917Pulse {
       _io = 0;
       _names = 0;
       _slots = Slots(b, used, 80);
+      // Which condition of the classic position failed, so that an unseen release can be read offline.
+      ThreadsMatch(b, used, 80, 256, 80);
       // Sizes of the leading entries only, to recognise the layout of an unseen release.
       var sizes = new StringBuilder(128);
       int at = 0;
@@ -742,7 +756,7 @@ public static class QuickChat917Pulse {
       for (int i = 0; i < _counter.Length; i++) if (_counter[i] == IntPtr.Zero) failed.Add(i.ToString(CultureInfo.InvariantCulture));
       Emit("{\"k\":\"start\",\"t\":" + started + ",\"at\":" + Iso(startedUtc) + ",\"interval\":" + intervalMs + ",\"fine\":" + fineMs + ",\"ring\":" + ringMs
         + ",\"cpu\":" + Environment.ProcessorCount + ",\"pidOffset\":" + _pidOffset + ",\"nameOffset\":" + _nameOffset + ",\"threadOffset\":" + _threadOffset + ",\"stride\":" + _stride
-        + ",\"handles\":" + _handles + ",\"io\":" + _io + ",\"names\":" + _names + ",\"wsOffset\":" + _wsOffset + ",\"counters\":[" + string.Join(",", failed.ToArray()) + "],\"pdh\":" + (counters == null ? "null" : Q(counters)) + ",\"shape\":[" + _shape + "],\"slots\":" + _slots + "}");
+        + ",\"handles\":" + _handles + ",\"io\":" + _io + ",\"names\":" + _names + ",\"wsOffset\":" + _wsOffset + ",\"counters\":[" + string.Join(",", failed.ToArray()) + "],\"pdh\":" + (counters == null ? "null" : Q(counters)) + ",\"shape\":[" + _shape + "],\"slots\":" + _slots + ",\"probe\":" + Q(_probe) + "}");
       lock (_gate) { _out.Flush(); }
       if (readyFile != null && readyFile.Length > 0) File.WriteAllText(readyFile, "ready");
       Thread modules = new Thread(ModuleLoop);

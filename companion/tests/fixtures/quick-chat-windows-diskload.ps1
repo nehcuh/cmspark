@@ -1,0 +1,202 @@
+param(
+  [Parameter(Mandatory)][string]$OutputFile,
+  [Parameter(Mandatory)][string]$StopFile,
+  [Parameter(Mandatory)][string]$ReadyFile,
+  [Parameter(Mandatory)][int]$Threads,
+  [string]$ExcludeDirectory = '',
+  [int]$MaxMs = 240000
+)
+# Diagnostic load for the Quick Chat Windows acceptance (#917), selected only by a dispatched
+# experiment. It keeps the machine's disk busy beside the acceptance by reading large files of the
+# runner image without buffering, so that they are not cached and nothing else is evicted. Only
+# counts leave the job: per second how much was read and how long a read waited. No file name, path
+# or identifier is written. The app browser's own directory is not read, so that its first launch
+# on this machine stays as cold as it would be without the load.
+$ErrorActionPreference = 'Stop'
+$utf8 = [Text.UTF8Encoding]::new($false)
+function Write-LoadLine([string]$Line) { [IO.File]::AppendAllText($OutputFile, $Line + "`n", $utf8) }
+function ConvertTo-LoadExcerpt([string]$Text) {
+  $reduced = $Text -replace '(?i)[a-z]:\\[^\s"]*', '<path>' -replace '[\r\n]+', ' | '
+  return $reduced.Substring(0, [Math]::Min(1200, $reduced.Length))
+}
+function Write-LoadFailure([string]$Stage, [string]$Detail) {
+  try { Write-LoadLine ('{"k":"error","stage":"load","where":' + (ConvertTo-Json -InputObject $Stage -Compress) + ',"detail":' + (ConvertTo-Json -InputObject (ConvertTo-LoadExcerpt $Detail) -Compress) + '}') } catch { }
+}
+$source = @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class QuickChat917DiskLoad {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr templateFile);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern bool ReadFile(IntPtr file, IntPtr buffer, int length, out int read, IntPtr overlapped);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr VirtualAlloc(IntPtr address, UIntPtr size, uint type, uint protect);
+
+  const int Block = 1 << 20, Alignment = 4096, Minimum = 16 << 20;
+  static readonly List<string> Files = new List<string>();
+  static readonly List<long> Sizes = new List<long>();
+  static readonly object _gate = new object();
+  static int _next, _done, _refused;
+  static long _bytes, _reads, _nanos, _slowest;
+  static volatile bool _stop;
+
+  static string Q(string value) {
+    var b = new StringBuilder("\"");
+    foreach (char c in value) {
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' || c == ' ' || c == ':') b.Append(c);
+      else b.Append("\\u").Append(((int)c).ToString("x4"));
+    }
+    return b.Append("\"").ToString();
+  }
+  // The directories are walked without following links, so that every file is read once and the
+  // walk stays inside the given roots. The names never leave this process.
+  static void Collect(string directory, string exclude, int depth) {
+    try {
+      foreach (string file in Directory.GetFiles(directory)) {
+        try {
+          var info = new FileInfo(file);
+          if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length < Minimum) continue;
+          if (exclude.Length > 0 && file.StartsWith(exclude, StringComparison.OrdinalIgnoreCase)) continue;
+          lock (Files) { Files.Add(file); Sizes.Add(info.Length); }
+        } catch { }
+      }
+    } catch { }
+    if (depth >= 16) return;
+    try {
+      foreach (string child in Directory.GetDirectories(directory)) {
+        try {
+          if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+          if (exclude.Length > 0 && child.StartsWith(exclude, StringComparison.OrdinalIgnoreCase)) continue;
+          Collect(child, exclude, depth + 1);
+        } catch { }
+      }
+    } catch { }
+  }
+  // One reader keeps one unbuffered read of a megabyte outstanding at a time.
+  static void Reader() {
+    IntPtr block = VirtualAlloc(IntPtr.Zero, (UIntPtr)Block, 0x3000, 0x04);
+    if (block == IntPtr.Zero) { Interlocked.Increment(ref _refused); return; }
+    var watch = new Stopwatch();
+    while (!_stop) {
+      int index = Interlocked.Increment(ref _next) - 1;
+      index %= Files.Count;
+      // Generic read, all sharing, open existing, no buffering and a sequential scan hint.
+      IntPtr file = CreateFileW(Files[index], 0x80000000u, 7u, IntPtr.Zero, 3u, 0x28000000u, IntPtr.Zero);
+      if (file == new IntPtr(-1)) { Interlocked.Increment(ref _refused); continue; }
+      try {
+        long left = Sizes[index] / Alignment * Alignment;
+        while (left > 0 && !_stop) {
+          int read;
+          watch.Restart();
+          bool ok = ReadFile(file, block, (int)Math.Min(Block, left), out read, IntPtr.Zero);
+          watch.Stop();
+          if (!ok || read <= 0) break;
+          left -= read;
+          lock (_gate) {
+            _bytes += read;
+            _reads++;
+            _nanos += watch.Elapsed.Ticks;
+            if (watch.ElapsedMilliseconds > _slowest) _slowest = watch.ElapsedMilliseconds;
+          }
+        }
+      } finally { CloseHandle(file); }
+      Interlocked.Increment(ref _done);
+    }
+  }
+  // Returns null when the load ran to its stop; otherwise a short path-free failure code.
+  public static string Run(string outputFile, string stopFile, string readyFile, string[] roots, string exclude, int threads, int maxMs) {
+    StreamWriter output = null;
+    try {
+      if (IntPtr.Size != 8) return "unsupported-bitness";
+      output = new StreamWriter(outputFile, false, new UTF8Encoding(false));
+      var watch = Stopwatch.StartNew();
+      threads = Math.Max(1, Math.Min(16, threads));
+      for (int i = 0; roots != null && i < roots.Length; i++) if (roots[i] != null && roots[i].Length > 0 && Directory.Exists(roots[i])) Collect(roots[i], exclude ?? "", 0);
+      var order = new List<int>();
+      long total = 0, largest = 0;
+      for (int i = 0; i < Files.Count; i++) { order.Add(i); total += Sizes[i]; if (Sizes[i] > largest) largest = Sizes[i]; }
+      // Largest first, so that the readers stay busy on the disk for the whole run.
+      order.Sort(delegate(int a, int b) { return Sizes[b].CompareTo(Sizes[a]); });
+      var files = new List<string>();
+      var sizes = new List<long>();
+      foreach (int i in order) { files.Add(Files[i]); sizes.Add(Sizes[i]); }
+      Files.Clear(); Files.AddRange(files);
+      Sizes.Clear(); Sizes.AddRange(sizes);
+      string started = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+      output.WriteLine("{\"k\":\"start\",\"t\":0,\"at\":" + Q(started) + ",\"threads\":" + threads + ",\"files\":" + Files.Count + ",\"bytes\":" + total + ",\"largest\":" + largest + ",\"roots\":" + (roots == null ? 0 : roots.Length) + "}");
+      output.Flush();
+      if (Files.Count == 0) return "no-readable-file";
+      for (int i = 0; i < threads; i++) {
+        Thread reader = new Thread(Reader);
+        reader.IsBackground = true;
+        reader.Priority = ThreadPriority.BelowNormal;
+        reader.Start();
+      }
+      if (readyFile != null && readyFile.Length > 0) File.WriteAllText(readyFile, "ready");
+      long next = 1000, seenBytes = 0, seenReads = 0, seenNanos = 0, seenDone = 0, seenRefused = 0;
+      int index = 0;
+      for (;;) {
+        long now = watch.ElapsedMilliseconds;
+        if ((stopFile != null && File.Exists(stopFile)) || now > Math.Max(1000, maxMs)) break;
+        if (now < next) { Thread.Sleep(20); continue; }
+        long bytes, reads, nanos, slowest;
+        int done, refused;
+        lock (_gate) { bytes = _bytes; reads = _reads; nanos = _nanos; slowest = _slowest; done = _done; refused = _refused; }
+        double seconds = (now - (next - 1000)) / 1000.0;
+        output.WriteLine("{\"k\":\"load\",\"i\":" + index++ + ",\"t\":" + now + ",\"at\":" + Q(DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'"))
+          + ",\"mb\":" + ((bytes - seenBytes) / 1048576.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
+          + ",\"mbps\":" + ((bytes - seenBytes) / 1048576.0 / seconds).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)
+          + ",\"reads\":" + (reads - seenReads)
+          + ",\"ms\":" + (reads > seenReads ? ((nanos - seenNanos) / 10000.0 / (reads - seenReads)).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "null")
+          + ",\"slow\":" + slowest + ",\"files\":" + done + ",\"refused\":" + refused + "}");
+        output.Flush();
+        seenBytes = bytes; seenReads = reads; seenNanos = nanos; seenDone = done; seenRefused = refused;
+        next += 1000;
+      }
+      _stop = true;
+      Thread.Sleep(150);
+      output.WriteLine("{\"k\":\"end\",\"t\":" + watch.ElapsedMilliseconds + ",\"at\":" + Q(DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")) + "}");
+      output.Flush();
+      return null;
+    } catch (Exception ex) {
+      try {
+        if (output == null) return ex.GetType().Name + ":0x" + Marshal.GetHRForException(ex).ToString("X8");
+        output.WriteLine("{\"k\":\"error\",\"stage\":\"load\",\"where\":\"run\",\"type\":" + Q(ex.GetType().Name) + ",\"hresult\":\"0x" + Marshal.GetHRForException(ex).ToString("X8") + "\"}");
+        output.Flush();
+      } catch { }
+      return ex.GetType().Name + ":0x" + Marshal.GetHRForException(ex).ToString("X8");
+    } finally {
+      try { if (output != null) output.Close(); } catch { }
+    }
+  }
+}
+'@
+try { Add-Type -TypeDefinition $source -ErrorAction Stop }
+catch {
+  $detail = [string]$_.Exception.Message
+  if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $detail = [string]$_.ErrorDetails.Message }
+  Write-LoadFailure 'compile' $detail
+  exit 0
+}
+$roots = @(
+  $(if ($env:SystemDrive) { Join-Path $env:SystemDrive 'hostedtoolcache\windows' }),
+  $env:ProgramFiles,
+  ${env:ProgramFiles(x86)},
+  $env:ProgramData,
+  $(if ($env:SystemRoot) { Join-Path $env:SystemRoot 'Microsoft.NET' }),
+  $(if ($env:SystemRoot) { Join-Path $env:SystemRoot 'assembly' }),
+  $(if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32' }),
+  $(if ($env:SystemRoot) { Join-Path $env:SystemRoot 'SystemApps' }),
+  $(if ($env:SystemRoot) { Join-Path $env:SystemRoot 'WinSxS' })
+) | Where-Object { $_ }
+try {
+  $failure = [QuickChat917DiskLoad]::Run($OutputFile, $StopFile, $ReadyFile, [string[]]$roots, $ExcludeDirectory, $Threads, $MaxMs)
+  if ($failure) { Write-LoadFailure 'run' ([string]$failure) }
+}
+catch { Write-LoadFailure 'run' ([string]$_.Exception.Message) }
+exit 0
