@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { once } from 'node:events'
-import { PIN, SOURCE_PIN_SHA256, SUPPLIER_ROLLBACK_FAILED, supplyFixedCft, displayReadyProjection, observeDisplayReady } from './cft-linux-supplier-732.mjs'
+import { PIN, SOURCE_PIN_SHA256, SUPPLIER_ROLLBACK_FAILED, supplyFixedCft, displayReadyProjection, observeDisplayReady, prepareXvfbWarm } from './cft-linux-supplier-732.mjs'
 
 export const BASE = '30f4aa867ca1b9970f0fa4d72fc993a13af49972'
 export const HEAD = 'e40857d70c58cdd50ad52f0f78efbce35ffbac48'
@@ -317,11 +317,11 @@ export async function main() {
     // are unchanged; only the order of the surrounding work moved.
     stage='XVFB'
     operation='XVFB_READY'
-    // Preparation, not a readiness attempt: one bounded execution of the same
-    // binary pages in its own image and every linked library, so the fixed 5s
-    // window below measures the X server instead of the host's cold cache. It
-    // publishes no display, opens no socket and is not a retry.
-    execFileSync('/usr/bin/Xvfb',['-help'],{env,stdio:['ignore','ignore','ignore'],timeout:5000})
+    // Preparation, not a readiness attempt: one discarded start of the same
+    // server, bounded by the same 5s window, pages in its image, libraries, GL
+    // driver, font path and XKB data so the measured start below is warm. Its
+    // frame is never accepted and no bound is added or relaxed.
+    await prepareXvfbWarm({spawn,limit,once,env,stdio:['ignore','ignore','pipe','pipe']})
     xvfbStartup=observeChromiumStartup464()
     xvfbSpawnedAt=Date.now()
     xvfb=spawn('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],{env,stdio:['ignore','ignore','pipe','pipe']})

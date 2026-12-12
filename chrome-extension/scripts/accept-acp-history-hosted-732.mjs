@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
-import { PIN,supplyFixedCft,runPinnedBusiness,observeSupplierChild,awaitSupplierChildClosed,observeDisplayReady,displayReadyProjection,supplierReceipt } from './cft-linux-supplier-732.mjs'
+import { PIN,supplyFixedCft,runPinnedBusiness,observeSupplierChild,awaitSupplierChildClosed,observeDisplayReady,displayReadyProjection,supplierReceipt,prepareXvfbWarm } from './cft-linux-supplier-732.mjs'
 let activeSupplier
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..')
 export const BOUNDS=Object.freeze({outer:120000,navigation:60000,auth:5000,tool:15000})
@@ -477,11 +477,11 @@ export async function main() {
     // write anything heavy, so the fixed 5s window measures the server instead of
     // the host's write-back queue. The window, the observation and the receipt
     // facts are unchanged; only the order of the surrounding work moved.
-    // Preparation, not a readiness attempt: one bounded execution of the same
-    // binary pages in its own image and every linked library, so the fixed 5s
-    // window below measures the X server instead of the host's cold cache. It
-    // publishes no display, opens no socket and is not a retry.
-    execFileSync('/usr/bin/Xvfb',['-help'],{env,stdio:['ignore','ignore','ignore'],timeout:5000})
+    // Preparation, not a readiness attempt: one discarded start of the same
+    // server, bounded by the same 5s window, pages in its image, libraries, GL
+    // driver, font path and XKB data so the measured start below is warm. Its
+    // frame is never accepted and no bound is added or relaxed.
+    await prepareXvfbWarm({spawn,limit,once,env,stdio:['ignore','pipe','pipe','pipe'],timeout:Math.min(5000,remaining())})
     stage='BROWSER';browserPhase='XVFB_REQUEST';xvfb=supplierChild('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],env,['ignore','pipe','pipe','pipe']);display=observeDisplayReady(xvfb);const screen=await limit(display.ready,Math.min(5000,remaining()));if(!display.isLive())fail();browserPhase='DISPLAY_OBSERVED'
     const require=createRequire(path.join(ROOT,'companion/package.json'));({WebSocket}=require('ws'))
     timer=setTimeout(()=>{abort.abort();for(const c of clients)c.abort();observer?.terminate();for(const c of children)if(c.exitCode===null&&c.signalCode===null)c.kill('SIGKILL')},remaining())

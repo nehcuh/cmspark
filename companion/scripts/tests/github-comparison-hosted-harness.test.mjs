@@ -34,7 +34,8 @@ async function actualSupplyFailure464(rollback=false){
     createRequire(){calls.push('import');throw Error('IMPORT_MUST_NOT_RUN')},console:{log(text){printed=JSON.parse(text)}},
     // The X server now starts before the supply; keep that ordered start inert.
     observeChromiumStartup464:()=>({track(){},step(){},snapshot(){return{step:'DISPLAY_READY',spawnError:false,exitObserved:false,exitCode:null,signal:'NONE',sandboxUnavailable:false,namespaceDenied:false,displayUnavailable:false,stderrTruncated:false,stderrRetainedBytes:0,devToolsListening:false,portFileRead:'NOT_ATTEMPTED',stderrSiteMask:0,stderrSeverityMask:0}}}),
-    execFileSync(binary,args,options){calls.push('xvfb-warmup');assert.equal(binary,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-help']);assert.equal(options.timeout,5000);assert.deepEqual(Array.from(options.stdio),['ignore','ignore','ignore']);return''},
+    once:()=>new Promise(()=>{}),
+    async prepareXvfbWarm(io){calls.push('xvfb-warmup');assert.equal(io.timeout,undefined);assert.deepEqual(Array.from(io.stdio),['ignore','ignore','pipe','pipe']);return{settled:'FRAME',state:'READY'}},
     spawn(){calls.push('xvfb');return{stdio:[null,null,null,{on(){}}]}},
     observeDisplayReady:()=>({ready:Promise.resolve(':27'),isLive:()=>true,snapshot:()=>({state:'READY',bytes:3,eof:false,closed:false,exitCode:null,signal:'NONE'})}),
     limit:async p=>p}
@@ -407,7 +408,8 @@ async function actualXvfbPhase464(kind) {
   let calls=0,budget,displayValue,lateWaits=0,warmups=0
   const c={stage:'BUNDLE',xvfb:undefined,xvfbStartup:undefined,xvfbSpawnedAt:undefined,displayProof:undefined,chromiumStartup:undefined,observeChromiumStartup464:actualStartupObserver464,observeDisplayReady,Date,
     setTimeout(fn,ms){lateWaits++;assert.equal(ms,1500);queueMicrotask(fn);return 0},
-    execFileSync(binary,args,options){warmups++;assert.equal(binary,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-help']);assert.equal(options.timeout,5000);return''},
+    once:()=>new Promise(()=>{}),
+    async prepareXvfbWarm(io){warmups++;assert.deepEqual(Array.from(io.stdio),['ignore','ignore','pipe','pipe']);return{settled:'FRAME',state:'READY'}},
     observeXvfbWait464:actualXvfbWaitReader464({'/proc/4242/stat':statLine464(4242,'Xvfb','S'),'/proc/4242/task/4242/children':'4243\n','/proc/4243/stat':statLine464(4243,'xkbcomp','D'),'/proc/4242/wchan':'do_wait'},{'/proc/4242/fd':['0','1','2','3','4','5','6','7']}),
     deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}},runtime:{},remaining(){return 10000},env:{FIXED:'INERT'},
     spawn(exe,args,options){calls++;if(kind==='spawnthrow')throw Error('INERT_PRIVATE_SYNC_ERROR');assert.equal(exe,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp']);assert.equal(options.env,c.env);assert.equal(options.stdio[3],'pipe');return child},

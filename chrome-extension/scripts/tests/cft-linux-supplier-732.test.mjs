@@ -1,5 +1,6 @@
 import test from 'node:test'
 import * as supplier from '../cft-linux-supplier-732.mjs'
+import { prepareXvfbWarm } from '../cft-linux-supplier-732.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -69,13 +70,32 @@ test('display diagnostics project only fixed scalars without executing getters o
   const receipt=supplierReceipt('XVFB',{display:{state:'READY',bytes:3,eof:true,exitCode:0,closed:true,signal:'NONE'}})
   assert.equal(receipt.passed,false);assert.equal(receipt.display.state,'READY');assert.ok(Buffer.byteLength(JSON.stringify(receipt))<1024)
 })
+test('the discarded preparation start is bounded, never accepts its frame and is killed before the measured spawn',async()=>{
+  for(const mode of ['frame','timeout','spawn-error']){
+    const child=displayChild(),order=[]
+    child.kill=signal=>{order.push('kill:'+signal);if(signal==='SIGTERM'&&mode!=='frame')queueMicrotask(()=>child.emit('exit',null,'SIGTERM'));return true}
+    const io={spawn(exe,args,options){order.push('spawn');if(mode==='spawn-error')throw Error('INERT_PRIVATE_SPAWN');assert.equal(exe,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp']);assert.deepEqual(Array.from(options.stdio),['ignore','pipe','pipe','pipe']);return child},
+      limit:async(promise,ms)=>{order.push('limit:'+ms);if(mode==='timeout')throw Error('OWNED_TIMEOUT');return promise},
+      once:(emitter,event)=>{const p=new Promise(resolve=>emitter.once(event,resolve));return p},env:{FIXED:'INERT'},stdio:['ignore','pipe','pipe','pipe'],timeout:5000,killGraceMs:1}
+    if(mode==='frame')queueMicrotask(()=>child.stdio[3].emit('data',Buffer.from('23\n')))
+    if(mode==='spawn-error'){await assert.rejects(()=>prepareXvfbWarm(io),{message:'INERT_PRIVATE_SPAWN'});continue}
+    const r=await prepareXvfbWarm(io)
+    assert.deepEqual(order.filter(x=>x.startsWith('limit')),['limit:5000'],mode)
+    assert.ok(order.includes('spawn'),mode);assert.ok(order.includes('kill:SIGTERM'),mode);assert.ok(order.includes('kill:SIGKILL'),mode)
+    assert.equal(r.settled,mode==='frame'?'FRAME':mode==='timeout'?'TIMEOUT':'TIMEOUT',mode)
+    assert.equal(JSON.stringify(r).includes('23'),false,'the preparation frame must never leave the boundary')
+  }
+  for(const bad of [{},{spawn(){},limit(){},once(){}},{spawn(){},limit(){},once(){},stdio:'pipe'},{spawn(){},limit(){},once(){},stdio:[],timeout:0}]){
+    await assert.rejects(()=>prepareXvfbWarm(bad),{message:'PINNED_SUPPLIER_REFUSED'})
+  }
+})
 test('actual private supplier display producer uses the shared readiness lifecycle',async()=>{
   // The independent producer was retired. Consume the real main factory and its
   // display -> liveness -> pinned binary startup segment, not a deleted marker.
   const text=fs.readFileSync(source,'utf8'),factoryStart=text.indexOf('  const child='),factoryEnd=text.indexOf('\n  const connect=',factoryStart)
   // The X server block now runs before the prepared child, the extension copy and
   // the daemon; the browser segment below it is unchanged.
-  const xvfbBegin=text.indexOf("    execFileSync('/usr/bin/Xvfb',['-help']"),xvfbEnd=text.indexOf('\n',text.indexOf("browserPhase='DISPLAY_OBSERVED'",xvfbBegin))
+  const xvfbBegin=text.indexOf("    stage='BROWSER';browserPhase='XVFB_REQUEST';"),xvfbEnd=text.indexOf('\n',text.indexOf("browserPhase='DISPLAY_OBSERVED'",xvfbBegin))
   const start=text.indexOf("    stage='BROWSER';if(!activeSupplier)"),end=text.indexOf('    const parts=await poll',start)
   assert.ok(factoryStart>0&&factoryEnd>factoryStart&&xvfbBegin>factoryEnd&&xvfbEnd>xvfbBegin&&start>xvfbEnd&&end>start)
   const factory=text.slice(factoryStart,factoryEnd),segment=text.slice(xvfbBegin,xvfbEnd)+'\n'+text.slice(start,end)
@@ -84,7 +104,6 @@ test('actual private supplier display producer uses the shared readiness lifecyc
     for(const c of [display,chrome])for(const key of ['stdout','stderr']){c[key]=new EventEmitter();c[key].resume=()=>{}}
     const order=[],states=new Map(),env={},remaining=()=>100;let observed,warmups=0
     const context={path,env,remaining,owned:'/owned',extension:'/owned/extension',input:{},stage:'PREFLIGHT',browserPhase:null,xvfb:undefined,chromium:undefined,display:undefined,children:new Set(),supplierStates:states,observeSupplierChild,awaitSupplierChildClosed:supplier.awaitSupplierChildClosed,observeDisplayReady(child){observed=observeDisplayReady(child);return observed},limit,chromeArgs,childEnvironment,
-      execFileSync(binary,args,options){warmups++;assert.equal(binary,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-help']);assert.equal(options.timeout,5000);return''},
       fail(){throw Error('OWNED_ACCEPTANCE_REFUSED')},activeSupplier:{binary:'/owned/fixed/chrome',check(value){assert.equal(value,remaining);order.push('pin');if(mode==='pin')throw Error('INERT_PIN_REFUSED')}},
       spawn(exe,args,options){
         if(exe==='/usr/bin/Xvfb'){order.push('display');assert.deepEqual(Array.from(args),['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp']);assert.equal(options.env,env);assert.deepEqual(Array.from(options.stdio),['ignore','pipe','pipe','pipe']);return display}
@@ -99,8 +118,7 @@ test('actual private supplier display producer uses the shared readiness lifecyc
   dead.display.exitCode=0;dead.display.emit('exit',0,null);dead.display.stdio[3].emit('data',Buffer.from('23\n'));await notLive;assert.equal(dead.observed().isLive(),false);assert.deepEqual(dead.order,['display'])
   const pin=actual('pin'),pinRejected=assert.rejects(pin.pending,{message:'INERT_PIN_REFUSED'})
   pin.display.stdio[3].emit('data',Buffer.from('23\n'));await pinRejected;assert.deepEqual(pin.order,['display','pin'])
-  const ready2=actual('ready');assert.equal(ready2.warmups(),1,'exactly one bounded preparation execution before the measured start')
-  for(const b of ['2','3','\n'])ready2.display.stdio[3].emit('data',Buffer.from(b))
+  const ready2=actual('ready');for(const b of ['2','3','\n'])ready2.display.stdio[3].emit('data',Buffer.from(b))
   const result=await ready2.pending;assert.equal(result.xvfb,ready2.display);assert.equal(result.chromium,ready2.chrome);assert.equal(result.screen,':23');assert.equal(ready2.observed().isLive(),true);assert.deepEqual(ready2.order,['display','pin','browser']);assert.equal(ready2.states.size,2)
 })
 

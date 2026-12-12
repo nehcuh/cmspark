@@ -204,6 +204,7 @@ function browserSegment(fault='none',source=hostedSource()) {
     observeBrowserStartup:startupHarness.observeBrowserStartup,finiteReceipt:startupHarness.finiteReceipt,devToolsPortSnapshot:startupHarness.devToolsPortSnapshot,
   }
   context.reconnectFailure=undefined
+  context.prepareXvfbWarm=async()=>({settled:'FRAME',state:'READY'})
   return vm.runInNewContext(`(async()=>{let startupError=false;try{${body}}catch{startupError=true} ${capture}; const checks={cleanup:true};return {receipt:${receiptCall[1]},startupError,browserCalls,versionObserved}})()`,context)
 }
 test('#735 actual browser awaits report only the last observed fixed phase and never pass a failed startup',async()=>{
