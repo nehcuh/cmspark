@@ -3,7 +3,7 @@ import { SnapshotRefusal, type SnapshotRow } from "./interactive-snapshot-cache"
 /** Fixed isolated-world function. All helpers are lexical: its serialized source
  * accepts data only, never model code, CSS or an arbitrary function argument. */
 export function interactiveSnapshotInWorld(this: Element | undefined, request: {
-  mode: "collect" | "act"; action?: "click" | "type"; value?: string;
+  mode: "collect" | "act"; action?: "click" | "type" | "hover" | "dblclick" | "select_option"; value?: string;
   expected?: { index: number; signature: string }
 }, expectedDocument?: Document): any {
   const start = performance.now()
@@ -60,9 +60,20 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
     return labelLimit(label)
   }
   const sensitive = (el: Element) => {
-    if (!(el instanceof HTMLInputElement)) return false
+    if (!(el instanceof HTMLInputElement) && !(el instanceof HTMLSelectElement)) return false
     const autocomplete = attr(el, "autocomplete")
     return /^(hidden|password|file)$/.test(el.type) || autocomplete.length > 256 || /(?:^|\s)(?:one-time-code|current-password|new-password|username|cc-[a-z-]+)(?:\s|$)/i.test(autocomplete)
+  }
+  // Keep option values within the isolated-world identity check. They are never part of the model snapshot.
+  const optionsOf = (element: Element) => {
+    if (!(element instanceof HTMLSelectElement) || element.multiple || element.options.length > 64) return null
+    const options = []
+    for (const option of Array.from(element.options)) {
+      if (!budget() || option.label.length > 128 || option.value.length > 256) return null
+      options.push([option.label, option.value, option.matches(":disabled"), option.hidden,
+        !!option.closest("[hidden]"), option.selected])
+    }
+    return options
   }
   const roleOf = (el: Element): string | undefined => {
     if (sensitive(el)) return
@@ -109,7 +120,8 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
     const counts = new Map<string, number>()
     for (const row of rows) if (row.label) counts.set(row.label, (counts.get(row.label) || 0) + 1)
     for (const row of rows) row.ambiguous = !!row.label && (counts.get(row.label) || 0) > 1
-    return { rows, nodes, rects, complete, signature: JSON.stringify(rows.map((row, i) => [row, rects[i]])), documentType: document.contentType }
+    const signature = JSON.stringify(rows.map((row, i) => [row, rects[i], optionsOf(nodes[i])]))
+    return { rows, nodes, rects, complete, signature, documentType: document.contentType }
   }
   try {
     if (!["text/html", "application/xhtml+xml"].includes(document.contentType)) return { refused: "SNAPSHOT_UNSUPPORTED_DOCUMENT" }
@@ -124,6 +136,36 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
     if (current.nodes[expected.index] !== target || current.signature !== expected.signature) return { refused: "SNAPSHOT_STALE" }
     const row = current.rows[expected.index]
     if (row.ambiguous) return { refused: "ELEMENT_AMBIGUOUS" }
+    if (request.action === "select_option") {
+      if (!(target instanceof HTMLSelectElement) || !row.label || row.role !== "combobox" || row.state !== "ready" ||
+          !optionsOf(target) || typeof request.value !== "string" || !request.value.trim() ||
+          request.value.length > 128 || target.matches(":disabled") || sensitive(target)) {
+        return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
+      }
+      const matches = Array.from(target.options).filter(o => o.label.trim() === request.value)
+      if (matches.length !== 1) return { refused: "ELEMENT_AMBIGUOUS" }
+      const option = matches[0]
+      if (option.matches(":disabled") || option.closest("[hidden]") || option.hidden ||
+          getComputedStyle(option).display === "none" || getComputedStyle(option).visibility !== "visible") {
+        return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
+      }
+      const index = option.index
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex")!.set!.call(target, index)
+      target.dispatchEvent(new Event("input", { bubbles: true }))
+      target.dispatchEvent(new Event("change", { bubbles: true }))
+      if (!target.isConnected || target.selectedIndex !== index || target.options[index] !== option ||
+          option.label.trim() !== request.value) return { refused: "SNAPSHOT_FAILED" }
+      return { selected: true, locator_kind: "snapshot" }
+    }
+    if (request.action === "hover" || request.action === "dblclick") {
+      if (!row.can_click || !(target instanceof HTMLElement)) return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
+      const hover = request.action === "hover"
+      target.dispatchEvent(new MouseEvent(hover ? "mouseover" : "dblclick", {
+        bubbles: true, cancelable: true, view: window, detail: hover ? 0 : 2,
+        clientX: rect[0] + rect[2] / 2, clientY: rect[1] + rect[3] / 2,
+      }))
+      return { dispatched: request.action, locator_kind: "snapshot", effect_verified: false }
+    }
     if (request.action === "click") {
       if (!row.can_click) return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) HTMLElement.prototype.focus.call(target)

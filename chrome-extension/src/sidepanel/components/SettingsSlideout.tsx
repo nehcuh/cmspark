@@ -3694,7 +3694,7 @@ export function SettingsSlideout() {
                   background: tokens.dangerSoft,
                 }}>有开关已开</span>
               ) : null}>
-          <button type="button" onClick={() => setDesktopMaximumDialog(true)}>桌面最大权限{state.desktopMaximumExpiresAt ? "（已开启）" : ""}</button>
+          <button type="button" onClick={() => setDesktopMaximumDialog(true)}>{state.desktopLaunchOnly ? "启动应用" : "桌面最大权限"}{state.desktopMaximumExpiresAt ? "（已开启）" : ""}</button>
           {desktopMaximumDialog && <DesktopMaximumDialog onClose={() => setDesktopMaximumDialog(false)} />}
           {/* --- 运行自主度 (Trust packaging / Autopilot + ADR-021 unattended) --- */}
           {(() => {
@@ -3704,6 +3704,12 @@ export function SettingsSlideout() {
               allow_all_schemes: config.allow_all_schemes === true,
             }
             const unattendedArmed = state.unattended?.armed === true
+            if (state.desktopLaunchOnly) {
+              return <div style={styles.helpText}>
+                在独立版的浏览器扩展设置里启用工具并选择应用，然后在这里申请启动权限。授权仅对当前连接生效，网页操作仍逐项确认。
+                {unattendedArmed && <button type="button" onClick={() => chrome.runtime.sendMessage({type:"security.unattended.disarm",clear_cruise:false})}>撤销启动权限</button>}
+              </div>
+            }
             const tier = deriveDisplayTier(armFlags, unattendedArmed)
             const chip = trustStatusChip(armFlags, unattendedArmed)
             const anyArmed = tier !== "off" || unattendedArmed

@@ -53,7 +53,10 @@ export function ComposerCruisePicker() {
   const flags = liveFlags(state.config)
   const unattendedArmed = state.unattended?.armed === true
   const maximum = (state.desktopMaximumExpiresAt ?? 0) > Date.now()
-  const chipLabel = maximum ? "桌面最大权限" : composerCruiseChipLabel(flags, unattendedArmed)
+  const launchOnly = state.desktopLaunchOnly === true
+  const permission = launchOnly ? "启动应用" : "桌面最大权限"
+  const scopeNote = launchOnly ? "仅启动桌面端批准的应用。网页操作仍逐项确认。" : COMPOSER_CRUISE_SCOPE_NOTE
+  const chipLabel = maximum ? permission : composerCruiseChipLabel(flags, unattendedArmed)
   const [desktopDialog, setDesktopDialog] = useState(false)
   useEffect(() => {
     if (state.connectionState !== "connected") return
@@ -158,8 +161,8 @@ export function ComposerCruisePicker() {
         data-testid="composer-cruise-chip"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        aria-label={`巡航档位 ${chipLabel}，${COMPOSER_CRUISE_SCOPE_NOTE}`}
-        title={`${chipLabel} · ${COMPOSER_CRUISE_SCOPE_NOTE}`}
+        aria-label={`巡航档位 ${chipLabel}，${scopeNote}`}
+        title={`${chipLabel} · ${scopeNote}`}
         style={{
           ...styles.chip,
           ...(chipLabel !== "每次确认" ? styles.chipArmed : null),
@@ -175,11 +178,11 @@ export function ComposerCruisePicker() {
           data-testid="composer-cruise-menu"
           style={{ ...popupMenuStyles.menu, ...styles.menu }}
         >
-          <div style={styles.scope}>{COMPOSER_CRUISE_SCOPE_NOTE}</div>
+          <div style={styles.scope}>{scopeNote}</div>
           <button type="button" role="menuitem" style={popupMenuStyles.menuItem} onClick={() => { setMenuOpen(false); setDesktopDialog(true) }}>
-            桌面最大权限{maximum ? " ✓" : ""}
+            {permission}{maximum ? " ✓" : ""}
           </button>
-          {COMPOSER_CRUISE_SLOTS.map((slot) => {
+          {!launchOnly && COMPOSER_CRUISE_SLOTS.map((slot) => {
             const label = tierShortLabel(slot)
             const selected = label === chipLabel
             return (

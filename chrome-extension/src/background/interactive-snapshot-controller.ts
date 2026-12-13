@@ -96,9 +96,16 @@ export class InteractiveSnapshotController {
     catch (e) { await this.cache.finish(s); throw e }
     return output
   }
-  async act(owner: SnapshotOwner, tabId: number, action: "click" | "type", params: Record<string, any>) {
+  async act(owner: SnapshotOwner, tabId: number, action: "click" | "type" | "hover" | "dblclick" | "select_option", params: Record<string, any>) {
     if (typeof params.snapshot_id !== "string" || !uuid.test(params.snapshot_id) || !Number.isInteger(params.element_id) || params.element_id < 1 || params.element_id > 64 || ["selector", "text", "exact"].some(k => Object.hasOwn(params, k))) throw new SnapshotRefusal("SNAPSHOT_STALE")
     if (action === "type" && (typeof params.value !== "string" || new TextEncoder().encode(params.value).length > 16384)) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
+    if (["hover","dblclick","select_option"].includes(action)) {
+      const allowed = ["tabId","snapshot_id","element_id","__thread_id", ...(action === "select_option" ? ["value"] : [])]
+      if (Object.keys(params).some(k => !allowed.includes(k)) ||
+          (action === "select_option" && (typeof params.value !== "string" || !params.value.trim() || params.value.length > 128))) {
+        throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
+      }
+    }
     const s = this.cache.reserve(owner, tabId, params.snapshot_id), group = s.claim.group
     let groupStarted = false
     try {
@@ -110,9 +117,11 @@ export class InteractiveSnapshotController {
       const doc = await this.cdp(tabId, "DOM.resolveNode", { backendNodeId: binding.documentId, executionContextId: binding.contextId, objectGroup: group }); this.cache.check(s)
       if (typeof target?.object?.objectId !== "string" || typeof doc?.object?.objectId !== "string") throw new SnapshotRefusal("SNAPSHOT_STALE")
       await this.verify(s, binding); this.cache.check(s)
-      const reply = await this.cdp(tabId, "Runtime.callFunctionOn", { objectId: target.object.objectId, functionDeclaration: interactiveSnapshotInWorld.toString(), arguments: [{ value: { mode: "act", action, ...(action === "type" ? { value: params.value } : {}), expected: { index: params.element_id - 1, signature: binding.signature } } }, { objectId: doc.object.objectId }], returnByValue: true, awaitPromise: false })
+      const reply = await this.cdp(tabId, "Runtime.callFunctionOn", { objectId: target.object.objectId, functionDeclaration: interactiveSnapshotInWorld.toString(), arguments: [{ value: { mode: "act", action, ...(action === "type" || action === "select_option" ? { value: params.value } : {}), expected: { index: params.element_id - 1, signature: binding.signature } } }, { objectId: doc.object.objectId }], returnByValue: true, awaitPromise: false })
       const data = this.value(reply)
-      if (action === "click" ? data?.clicked !== true || data.locator_kind !== "snapshot" : data?.typed !== true || data.locator_kind !== "snapshot") throw new SnapshotRefusal("SNAPSHOT_FAILED")
+      const acknowledged = action === "click" ? data?.clicked === true : action === "type" ? data?.typed === true :
+        action === "select_option" ? data?.selected === true : data?.dispatched === action && data.effect_verified === false
+      if (!acknowledged || data?.locator_kind !== "snapshot") throw new SnapshotRefusal("SNAPSHOT_FAILED")
       return { success: true as const, data }
     } catch (e) { throw e instanceof SnapshotRefusal ? e : new SnapshotRefusal("SNAPSHOT_FAILED") }
     finally {

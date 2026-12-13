@@ -279,7 +279,7 @@ test("shared audio never offers the mic-only fallback through the chooser", asyn
 })
 
 /** Drive the real panel actor up to a failing desktop selection and collect the onError code. */
-async function panelSelectionError(selectError: unknown) {
+async function panelSelectionError(selectError: unknown, desktop_video_allowed?: boolean) {
   const restore: Array<() => void> = []
   function replace(target: object, name: string, value: unknown) {
     const descriptor = Object.getOwnPropertyDescriptor(target, name)
@@ -287,7 +287,7 @@ async function panelSelectionError(selectError: unknown) {
     restore.push(() => { if (descriptor) Object.defineProperty(target, name, descriptor); else Reflect.deleteProperty(target, name) })
   }
   const listeners = new Set<(reply: any) => void>()
-  const meeting = { id: "desktop-error", capture_epoch: 0 }
+  const meeting = { id: "desktop-error", capture_epoch: 0, desktop_video_allowed }
   function replyTo(frame: any) {
     switch (frame.type) {
       case "system.ping": return { type: "system.pong", meeting_pcm_contract: 1 }
@@ -304,17 +304,23 @@ async function panelSelectionError(selectError: unknown) {
   } })
   replace(navigator, "locks", { request: async (_name: string, _options: object, own: (lock: object) => Promise<void>) => own({}) })
   const errors: string[] = []
+  let selections = 0
   const actor = createPanelMeetingCapture({ meetingId: meeting.id, modelId: "", liveAsr: "local",
-    desktop: { select: () => Promise.reject(selectError), report() {} },
+    desktop: { select: () => { selections++; return Promise.reject(selectError) }, report() {} },
     onStarted() {}, onStart() {}, onStopped() {}, onStatus() {}, onError: code => errors.push(code), onEnd() {},
   })
   try {
     await actor.start()
     // Stop and destroy must remain reachable after any selection failure (no hang, no throw).
     await actor.stop()
+    assert.equal(selections, desktop_video_allowed === false ? 0 : 1)
     return errors
   } finally { actor.destroy(); restore.reverse().forEach(reset => reset()) }
 }
+
+test("desktop recording needs an explicit host grant before opening the picker", async () => {
+  assert.deepEqual(await panelSelectionError(new Error("unexpected picker"), false), ["desktop_permission_denied"])
+})
 
 test("panel keeps every typed selection cause instead of one generic desktop_selection_failed", async () => {
   assert.deepEqual(await panelSelectionError(new DesktopMeetingCaptureError("denied", "未获权限")), ["desktop_permission_denied"])

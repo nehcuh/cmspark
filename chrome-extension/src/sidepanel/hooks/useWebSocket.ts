@@ -720,7 +720,7 @@ export function useWebSocket() {
           break
 
         case "computer.maximum.status": {
-          dispatch({ type: "SET_DESKTOP_MAXIMUM", expiresAt: typeof msg.expiresAt === "number" ? msg.expiresAt : null })
+          dispatch({ type: "SET_DESKTOP_MAXIMUM", launchOnly: msg.scope === "launch_only", expiresAt: typeof msg.expiresAt === "number" ? msg.expiresAt : null })
           break
         }
         case "security.unattended.status": {

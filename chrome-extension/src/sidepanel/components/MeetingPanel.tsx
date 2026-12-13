@@ -1109,7 +1109,8 @@ export function MeetingPanel(props: {
         setMicrophoneFallback(null)
         if (desktopInput) updateDesktopSurface(null)
         setCaptureBusy(code === "capture_busy")
-        setError(code.startsWith("external_") ? meetingAsrError(code) : meetingCaptureErrorMessage(code))
+        setError(code === "recording_not_approved" ? "请在桌面会议页单独允许保存本次麦克风录音，或选择仅转写。" :
+          code.startsWith("external_") ? meetingAsrError(code) : meetingCaptureErrorMessage(code))
         if (desktopInput && code === "capture_cancelled") {
           setDesktopMessage(fallbackDeclinedRef.current ? "已取消本次选择。请重新选择共享来源并勾选共享声音，或改用仅麦克风。" : "")
           fallbackDeclinedRef.current = false

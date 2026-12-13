@@ -188,12 +188,12 @@ export class BrowserBridge {
   }
 
   private async executeInner(toolName: string, params: Record<string, any>, owner?: SnapshotOwner, observation?: SnapshotSlot, taskOwner?: TaskTabOwner): Promise<ToolResult> {
-    const numbered = (toolName === "click" || toolName === "type") && hasSnapshotLocator(params)
+    const numbered = ["click", "type", "hover", "dblclick", "select_option"].includes(toolName) && hasSnapshotLocator(params)
     if (toolName === "get_interactive_snapshot" || numbered) {
       try {
         if (!owner || params.__enterprise_guard !== undefined) throw new SnapshotRefusal("SNAPSHOT_SCOPE_REQUIRED")
         if (!Number.isSafeInteger(params.tabId) || params.tabId <= 0) throw new SnapshotRefusal("SNAPSHOT_STALE")
-        if (numbered) return await this.snapshots.act(owner, params.tabId, toolName as "click" | "type", params)
+        if (numbered) return await this.snapshots.act(owner, params.tabId, toolName as "click" | "type" | "hover" | "dblclick" | "select_option", params)
         if (!this.snapshotEventsReady || Object.keys(params).some(k => !["tabId", "__thread_id"].includes(k))) throw new SnapshotRefusal("SNAPSHOT_FAILED")
         if (!observation) throw new SnapshotRefusal("SNAPSHOT_FAILED")
         this.snapshots.cache.check(observation)

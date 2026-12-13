@@ -175,6 +175,7 @@ export type ImmediateSave = {
 
 export interface AgentState {
   workspaceHints: WorkspaceHintView | null
+  desktopLaunchOnly?: boolean
   desktopMaximumExpiresAt: number | null
   connectionState: ConnectionState
   /** UI history observation only; survives batched disconnect/reconnect, never wire authority. */
@@ -538,7 +539,7 @@ export interface AgentState {
 
 export type AgentAction =
   | { type: "SET_WORKSPACE_HINTS"; view: WorkspaceHintView | null }
-  | { type: "SET_DESKTOP_MAXIMUM"; expiresAt: number | null }
+  | { type: "SET_DESKTOP_MAXIMUM"; expiresAt: number | null; launchOnly?: boolean }
   | { type: "SET_CONNECTION"; state: ConnectionState }
   | { type: "OBSERVE_CODING_HISTORY_CONNECTION"; state: ConnectionState }
   | { type: "SET_THREADS"; threads: Thread[]; listScope?: "active" | "trash" | "all" }
@@ -1003,6 +1004,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           workspaceHints: null,
           connectionState: action.state,
           desktopMaximumExpiresAt: null,
+          desktopLaunchOnly: false,
           computerCoordinateEnabled: null,
           appsPlatform: null,
           appEntries: [],
@@ -1036,7 +1038,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         codingHistory: action.state === "connected" ? state.codingHistory : null,
         workspaceHints: action.state === "connected" ? state.workspaceHints : null }
     }
-    case "SET_DESKTOP_MAXIMUM": return { ...state, desktopMaximumExpiresAt: action.expiresAt }
+    case "SET_DESKTOP_MAXIMUM": return { ...state, desktopMaximumExpiresAt: action.expiresAt, desktopLaunchOnly: action.launchOnly === true }
     case "SET_THREADS":
       return updateThreadList(state, Array.isArray(action.threads) ? action.threads : [], action.listScope)
     case "COMMIT_NAVIGATION": {

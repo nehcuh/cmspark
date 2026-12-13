@@ -647,3 +647,11 @@ Gemini 在 `af69b9a8` 找到一处可重复执行外部操作的产品路径。w
 - [联调入口](../../rust/desktop/tests/paired-host.mjs)另行覆盖真实 WSClient、Chrome 159 临时资料、隔离 SQLite、MCP/ACP SDK、合成媒体。会议通过合成中文 WAV、已安装的 Whisper medium 和回环模型测试。验证逐段翻译、伪造引文拒绝、撤销助手断开模型、保存尾帧与知识去重。未在用户真实录音或账号上执行。
 - 负例覆盖同一附件编号替换、128 KiB 原文边界、发起者之外的连接取消分片、队首失效、模型伪造完成、错误凭证、界面事件队列占满、未响应的界面与监听套接字继承。Deletion Test 在索引副本移除变量提交前的授权检查，已撤销的删除操作生效，`revoked_writer_cannot_commit_or_replace_an_existing_value` 按预期失败。保留检查的原测试通过。另在隔离副本移除清理筛选，候选由 1 增至 3。
 - Windows 的阻塞写超时曾引发部分帧重发。在 Wine 复现后对已认证连接改用非阻塞传输。Linux ARM64 虚拟机、Wine 和 macOS 通过慢读与心跳回归。系统级真机签收范围单列，Wine 不计入 Windows 原生窗口验收。
+
+### #1095 · 第四、五轮复核与跨平台工作区（2026-12-13）
+
+- agy 第五轮重新读取修复后的主窗口、配对宿主、路由、浮窗及任务授权，确认第四轮五个问题已修复。其新指出的归档删除与浮窗冲突、扩展排队进入桌面轮次已另行修复。完整替换仍未获认可。待核范围见[第六组](../superpowers/plans/2026-12-12-rust-runtime.md)。
+- 在 Git 索引单独导出副本，`cargo test --locked --features standalone --all-targets` 主程序 500 项、布局 2 项通过，38 项按运行条件跳过。无默认特性 85 项通过、1 项按条件跳过。全特性全目标 Clippy 警告视为错误通过。Chrome 扩展 2,388 项通过，生产构建成功。
+- [联调入口](../../rust/desktop/tests/paired-host.mjs)另跑真实 Chrome 159 的隔离资料、两个已配对客户端、MCP/ACP SDK、Whisper medium、合成中文 WAV、WebM 和回环模型。验证浮窗交还再停止、最后断连收尾、只读切换、会话覆盖变更、回执计数、授权撤销、知识索引不含正文和下拉框的隐藏值不会回给模型。合成 2 小时 45 分钟 WebM 另通过分块封存和校验，未测个人设备。
+- 真正的工作区所有者包括迁移和录音工作线程。子进程初始化时可暂时继承旧文件描述符。Deletion Test 在上述副本删除最后一个所有者的显式解锁调用，`inherited_descriptor_does_not_own_the_reopened_store` 在重开时稳定失败。保留真实所有者时第二次打开仍会拒绝。
+- Linux ARM64 虚拟机完成跨进程 Secret Service 重开、跨目录拒绝、离线拒绝和真实 SDK 会话。Windows DPAPI 跨目录复制、进程树清理和 Whisper 语音推理通过 Wine 运行，未计作 Windows 原生界面验收。macOS 麦克风、屏幕选择器、设备拔出、开发者签名与公证仍待验。
