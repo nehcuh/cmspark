@@ -1,7 +1,8 @@
 // GitHub: #723. The confirmation cockpit registers its own screen rect as
 // self-UI so the dialog frame pair can prove a change belongs to us. Only the
 // cockpit PAGE may register (it knows the display scale it measured in), the
-// registration is re-published on reconnect, and closing clears it. Sending a
+// registration is re-published on reconnect, and closing clears it. Who else is
+// refused is in cockpit-rect-sender-723.test.ts. Sending a
 // registration never hides, minimizes or approves a waiting cockpit.
 import test from "node:test"
 import assert from "node:assert/strict"
@@ -14,7 +15,7 @@ function stubChrome() {
   const updates: Array<{ id: number; info: unknown }> = []
   const base = "chrome-extension://test/"
   ;(globalThis as unknown as { chrome: unknown }).chrome = {
-    runtime: { getURL: (p: string) => base + p },
+    runtime: { id: "test", getURL: (p: string) => base + p },
     storage: { session: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
     windows: {
       create: async () => {
@@ -33,6 +34,8 @@ function stubChrome() {
 }
 
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setTimeout(resolve, 0)) }
+/** The cockpit page in the window the background opened: the only sender that is heard (#723). */
+const page = { id: "test", url: "chrome-extension://test/tabs/cockpit.html", tab: { id: 3, windowId: 7 } }
 
 test("#723 only the cockpit page registers a basis-tagged rect; reconnect republishes, close clears", async () => {
   const { updates } = stubChrome()
@@ -47,10 +50,10 @@ test("#723 only the cockpit page registers a basis-tagged rect; reconnect republ
   // The background alone has no trusted coordinate basis: nothing is registered.
   assert.deepEqual(frames, [])
 
-  assert.equal(mod.reportCockpitPageRect({ x: 10, y: 20, width: 720, height: 560, scale: 1.5 }), true)
+  assert.equal(await mod.reportCockpitPageRect({ x: 10, y: 20, width: 720, height: 560, scale: 1.5 }, page), true)
   assert.deepEqual(frames.at(-1), { type: "companion.ui.rect", surface: "cockpit", x: 10, y: 20, width: 720, height: 560, scale: 1.5 })
 
-  assert.equal(mod.reportCockpitPageRect({ x: 300, y: 400, width: 720, height: 560, scale: 1.5 }), true)
+  assert.equal(await mod.reportCockpitPageRect({ x: 300, y: 400, width: 720, height: 560, scale: 1.5 }, page), true)
   const moved = { type: "companion.ui.rect", surface: "cockpit", x: 300, y: 400, width: 720, height: 560, scale: 1.5 }
   assert.deepEqual(frames.at(-1), moved)
 
@@ -60,8 +63,8 @@ test("#723 only the cockpit page registers a basis-tagged rect; reconnect republ
   assert.deepEqual(frames, [moved])
 
   // An unusable rect or scale is refused, and the previous registration stands.
-  assert.equal(mod.reportCockpitPageRect({ x: 0, y: 0, width: 0, height: 10, scale: 1.5 }), false)
-  assert.equal(mod.reportCockpitPageRect({ x: 0, y: 0, width: 10, height: 10, scale: 0 }), false)
+  assert.equal(await mod.reportCockpitPageRect({ x: 0, y: 0, width: 0, height: 10, scale: 1.5 }, page), false)
+  assert.equal(await mod.reportCockpitPageRect({ x: 0, y: 0, width: 10, height: 10, scale: 0 }, page), false)
   frames.length = 0
   mod.republishCockpitRect()
   assert.deepEqual(frames, [moved])

@@ -32,9 +32,44 @@ function publishHidden(): void {
   lastPageRect = null
   try { rectSink?.({ type: "companion.ui.rect", surface: "cockpit", hidden: true }) } catch { /* best-effort */ }
 }
-/** The cockpit page reports its own screen rect and the scale it measured in. */
-export function reportCockpitPageRect(rect: { x: number; y: number; width: number; height: number; scale: number }): boolean {
-  if (owner.id === null || removing) return false
+/** Who sent a runtime message, as far as the rect is concerned. */
+export type CockpitPageSender = { id?: string; url?: string; tab?: { id?: number; windowId?: number } }
+/**
+ * The tab a message came from when its sender is our own cockpit page, else
+ * null (#723). Chrome sets the id and the url of every sender, so a content
+ * script, another page of this extension, another extension, and the same
+ * address in another window are all told apart here.
+ */
+function cockpitPageTab(sender: CockpitPageSender | undefined): number | null {
+  const tabId = sender?.tab?.id
+  if (!sender || sender.id !== chrome.runtime.id || !Number.isSafeInteger(tabId) || tabId! < 0 || !isCockpitTabUrl(sender.url, cockpitUrl())) return null
+  return tabId!
+}
+/**
+ * The cockpit page reports its own screen rect and the scale it measured in
+ * (#723). Only that page, in the window this worker owns, is heard: the rect
+ * it places denies clicks and can stand in for a human confirmation.
+ *
+ * A worker that Chrome restarted while the cockpit stayed open holds no owner
+ * at first. It takes the window back here, so the page is heard again without
+ * an open, a focus or a close.
+ */
+export async function reportCockpitPageRect(
+  rect: { x: number; y: number; width: number; height: number; scale: number },
+  sender: CockpitPageSender | undefined,
+): Promise<boolean> {
+  if (removing || cockpitPageTab(sender) === null) return false
+  // Chrome can run the new page before windows.create has answered, so the
+  // first report can arrive while the opening has not adopted its window yet.
+  // That adoption is the opener's: wait for it, never race it.
+  const opening = openInFlight
+  if (opening) { try { await opening.promise } catch { return false } }
+  if (removing) return false
+  if (owner.id === null) {
+    await ensureHydrated()
+    if (removing) return false
+  }
+  if (owner.id === null || sender!.tab!.windowId !== owner.id) return false
   const { x, y, width, height, scale } = rect
   if (![x, y, width, height, scale].every(n => typeof n === "number" && Number.isFinite(n))) return false
   if (!(width > 0 && height > 0) || !(scale > 0.25 && scale < 8)) return false
@@ -73,6 +108,10 @@ function persistWindowId(id: number | null): void {
 function adopt(id: number | null): Owner {
   owner = { id }; persistWindowId(id)
   if (id === null) publishHidden()
+  // #723: a window is adopted by an opening, by a focus or a close after a
+  // restart, by the page's report or by a wake-up. From whichever way, a close
+  // must be seen from then on, or the rect outlives its window.
+  else ensureOnRemoved()
   return owner
 }
 function ensureOnRemoved(): void {

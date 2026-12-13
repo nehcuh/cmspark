@@ -2200,11 +2200,13 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "cockpit.self_rect": {
         // The cockpit page is the only source of a trusted registration: it
         // knows its own screen position and the display scale it measured in.
+        // #723: it is heard only from that page, in the window this worker
+        // owns. Every other sender of this message is refused.
         const rect = message as { x?: unknown; y?: unknown; width?: unknown; height?: unknown; scale?: unknown }
-        const accepted = reportCockpitPageRect({
+        reportCockpitPageRect({
           x: Number(rect.x), y: Number(rect.y), width: Number(rect.width), height: Number(rect.height), scale: Number(rect.scale),
-        })
-        sendResponse({ ok: accepted })
+        }, sender)
+          .then(accepted => sendResponse({ ok: accepted }), () => sendResponse({ ok: false }))
         return true
       }
       case "cockpit.status":
