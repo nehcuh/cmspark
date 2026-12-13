@@ -172,7 +172,7 @@ function browserSegment(fault='none',source=hostedSource()) {
   assert.ok(xvfbBegin>0&&xvfbEnd>xvfbBegin&&begin>xvfbEnd&&end>begin)
   const body=source.slice(xvfbBegin,xvfbEnd)+'\n'+source.slice(begin,end),cleanup=source.slice(source.indexOf('  finally {\n',end),source.indexOf('    let clean=true',end))
   const capture=cleanup.includes('browserStartup=observeBrowserStartup(browserPhase,chromium,xvfb)')?'browserStartup=observeBrowserStartup(browserPhase,chromium,xvfb)':''
-  const receiptCall=source.match(/const out=(finiteReceipt\(stage,checks(?:,browserStartup)?(?:,supplierProof)?(?:,panelStep)?(?:,reconnectFailure)?\));/)
+  const receiptCall=source.match(/const out=(finiteReceipt\(stage,checks(?:,browserStartup)?(?:,supplierProof)?(?:,panelStep)?(?:,reconnectFailure)?(?:,xvfbWarm)?\));/)
   assert.ok(receiptCall)
   const marker='OWNED_ERROR_DO_NOT_REFLECT_PATH_PID_BODY',fail=()=>{throw Error(marker)}
   const origin='chrome-extension://'+'a'.repeat(32),workerPath='static/background/index.js'
@@ -204,7 +204,8 @@ function browserSegment(fault='none',source=hostedSource()) {
     observeBrowserStartup:startupHarness.observeBrowserStartup,finiteReceipt:startupHarness.finiteReceipt,devToolsPortSnapshot:startupHarness.devToolsPortSnapshot,
   }
   context.reconnectFailure=undefined
-  context.prepareXvfbWarm=async()=>({settled:'FRAME',state:'READY'})
+  context.xvfbWarm={settled:'FRAME',state:'READY',ms:12}
+  context.prepareXvfbWarm=async()=>({settled:'FRAME',state:'READY',ms:12})
   return vm.runInNewContext(`(async()=>{let startupError=false;try{${body}}catch{startupError=true} ${capture}; const checks={cleanup:true};return {receipt:${receiptCall[1]},startupError,browserCalls,versionObserved}})()`,context)
 }
 test('#735 actual browser awaits report only the last observed fixed phase and never pass a failed startup',async()=>{
@@ -639,6 +640,23 @@ test('actual X server readiness is awaited before the prepared child, the extens
   // The fixed window is unchanged: 5s, or the remaining outer budget when smaller.
   assert.ok(source.includes('await limit(display.ready,Math.min(5000,remaining()))'))
 })
+test('the ACP preparation start is awaited before the measured X server spawn and its facts reach the receipt',()=>{
+  const source=hostedSource()
+  const warm=source.indexOf('xvfbWarm=await prepareXvfbWarm(')
+  const measured=source.indexOf("xvfb=supplierChild('/usr/bin/Xvfb',")
+  assert.ok(warm>0,'the preparation start must be awaited, never fire-and-forget')
+  assert.ok(measured>warm,'the preparation start must precede the measured X server spawn')
+  assert.equal(source.indexOf('prepareXvfbWarm(',warm+'xvfbWarm=await prepareXvfbWarm('.length),-1,'exactly one preparation start')
+  assert.ok(source.includes("xvfbWarm=await prepareXvfbWarm({spawn,limit,once,env,stdio:['ignore','pipe','pipe','pipe'],timeout:Math.min(5000,remaining())})"))
+  assert.ok(source.includes('finiteReceipt(stage,checks,browserStartup,supplierProof,panelStep,reconnectFailure,xvfbWarm)'))
+  // The measured spawn must still be the only one that can produce the display.
+  assert.equal(source.split("supplierChild('/usr/bin/Xvfb',").length-1,1)
+  const receipt=finiteReceipt('BROWSER',{}, {browserPhase:'XVFB_REQUEST'},undefined,undefined,undefined,{settled:'TIMEOUT',state:'PENDING',ms:5000})
+  assert.deepEqual(receipt.xvfbWarm,{settled:'TIMEOUT',ms:5000})
+  for(const bad of [{settled:'PRIVATE',ms:1},{settled:'FRAME',ms:10001},{settled:'FRAME',ms:-1},{settled:'FRAME',ms:1.5},{settled:'FRAME',ms:'1'},null,undefined,{},new Proxy({},{getOwnPropertyDescriptor(){throw Error('PRIVATE')}})]){
+    assert.equal(Object.hasOwn(finiteReceipt('BROWSER',{},undefined,undefined,undefined,undefined,bad),'xvfbWarm'),false,JSON.stringify(bad))
+  }
+})
 test('reconnect receipt projection is closed, bounded and getter-safe within the 1536-byte receipt',()=>{
   assert.equal(typeof reconnectProjection,'function')
   const trace={step:'HEALTH',exit:1,signal:'NONE',stderr:'ADDR_IN_USE',stderrBytes:42,auth:'NONE',close:null,healthMs:5000,authMs:null,daemon:{pid:9876},raw:'PRIVATE_PATH'}
@@ -697,6 +715,7 @@ async function actualReconnectSecond464(mode) {
         if(mode==='auth-close')s.emit('close',1006)
         else if(mode==='auth-error')s.emit('error',Error('PRIVATE_WS_ERROR'))
         else if(mode==='auth-timeout'){}
+        else if(mode==='auth-timeout-after-challenge')s.emit('message',JSON.stringify({type:'auth.challenge',nonce:'public'}))
         else{s.emit('message',JSON.stringify({type:'auth.challenge',nonce:'public'}));s.emit('message',JSON.stringify({type:'auth.ok'}))}
       })
       // The real auth settles through its own bounded wait: only a completed
@@ -718,6 +737,7 @@ test('actual RECONNECT second records secret, health and auth substeps while pre
     ['auth-close','AUTH_WAIT','CLOSE'],
     ['auth-error','AUTH_WAIT','ERROR'],
     ['auth-timeout','AUTH_WAIT','TIMEOUT'],
+    ['auth-timeout-after-challenge','AUTH_WAIT','CHALLENGE'],
   ]){
     const r=await actualReconnectSecond464(mode)
     assert.equal(r.thrown,true,mode);assert.equal(r.trace.step,step,mode);assert.equal(r.trace.auth,auth,mode)

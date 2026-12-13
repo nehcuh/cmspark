@@ -512,6 +512,68 @@ test('the X server observation facts survive every later runtime rebuild',()=>{
   for(const m of rebuilds)assert.ok(later.startsWith('runtime={...runtime',m.index),'a runtime rebuild after the X server block must spread the existing facts')
   assert.ok(later.includes('Object.assign(runtime,{node:process.versions.node'))
 })
+// The X server stage and the fixed supply run before the business deadline
+// exists. A refusal there must keep the original stage, send only SIGTERM,
+// report no CHILD_CLOSE and still remove the owned directory.
+function processShapedXvfbChild464(){
+  const child=new EventEmitter()
+  child.pid=4242;child.stderr=new EventEmitter();child.stdio=[null,null,child.stderr,new EventEmitter()];child.stdio[3].resume=()=>{}
+  child.exitCode=null;child.signalCode=null;child.signals=[]
+  child.kill=signal=>{child.signals.push(signal);setTimeout(()=>{if(child.exitCode===null&&child.signalCode===null){child.signalCode=signal;child.emit('exit',null,signal)}},signal==='SIGKILL'?3:20);return true}
+  return child
+}
+async function actualPreDeadlineRefusal464({ready}){
+  const between=(from,to)=>harness.slice(harness.indexOf(from),harness.indexOf(to))
+  const helpers=between('function limit(promise, ms, code) {','async function waitForFile(')+'\n'
+    +between('function refusal(code)','export function preflight(')+'\n'
+    +between('function cleanupRemaining(deadline) {','function observeXvfbWait464(')+'\n'
+    +between('function observeXvfbWait464(','export async function main() {')+'\n'
+    +'this.limit=limit;this.refusal=refusal;this.stopped=stopped;this.cleanupRemaining=cleanupRemaining;this.observeXvfbWait464=observeXvfbWait464'
+  const calls=[],child=processShapedXvfbChild464();let printed
+  const context={process:{env:{},platform:'linux',arch:'x64',versions:{node:'22.23.4'}},BOUNDS,path,Date,Math,Number,Promise,Object,JSON,Error,Buffer,
+    receipt,SOURCE_PIN_SHA256,SUPPLIER_ROLLBACK_FAILED:'SUPPLIER_ROLLBACK_FAILED',clearTimeout,
+    setTimeout(fn,ms){return setTimeout(fn,ms===1500?20:ms)},
+    childEnvironment(){calls.push('environment');return{HOME:'/owned/case/home',TMPDIR:'/owned/case/tmp',XDG_CONFIG_HOME:'/owned/case/config',XDG_CACHE_HOME:'/owned/case/cache',CMSPARK_DATA_DIR:'/owned/case/data'}},
+    preflight(){calls.push('preflight');return'/owned'},
+    fs:{mkdtempSync(){calls.push('owned');return'/owned/case'},chmodSync(){},mkdirSync(){},rmSync(){calls.push('remove')},readFileSync:fs.readFileSync,readdirSync:fs.readdirSync},
+    async supplyFixedCft(){calls.push('supply');throw Error('INERT_SUPPLY_REFUSED')},
+    createRequire(){calls.push('import');throw Error('IMPORT_MUST_NOT_RUN')},console:{log(text){printed=JSON.parse(text)}},
+    observeChromiumStartup464:()=>({track(){},step(){},snapshot(){return{step:'DISPLAY_FD',spawnError:false,exitObserved:false,exitCode:null,signal:'NONE'}}}),
+    once:(emitter,event)=>new Promise(resolve=>emitter.once(event,resolve)),
+    async prepareXvfbWarm(){calls.push('xvfb-warmup');return{settled:'FRAME',state:'READY',ms:12}},
+    spawn(){calls.push('xvfb');return child},
+    observeDisplayReady:()=>({ready:ready?Promise.resolve(':27'):new Promise(()=>{}),isLive:()=>ready,snapshot:()=>({state:ready?'READY':'PENDING',bytes:ready?3:0,eof:false,closed:false,exitCode:null,signal:'NONE'})}),
+  }
+  vm.createContext(context);vm.runInContext(helpers,context)
+  vm.runInContext(harness.slice(harness.indexOf('export async function main() {'),harness.indexOf('if(process.argv[1]')).replace('export async function','async function'),context)
+  const code=await context.main()
+  return{code,calls,printed,child}
+}
+test('a refusal before the business deadline keeps its stage, sends only SIGTERM and removes the owned directory',async()=>{
+  const supply=await actualPreDeadlineRefusal464({ready:true})
+  assert.equal(supply.code,1);assert.equal(supply.printed.stage,'SUPPLY');assert.equal(supply.printed.acceptanceOperation,'SUPPLY_FIXED_CFT')
+  assert.equal(supply.printed.cleanupError,undefined);assert.deepEqual(supply.child.signals,['SIGTERM'])
+  assert.ok(supply.calls.includes('remove'),'the owned directory must still be removed')
+  const refused=await actualPreDeadlineRefusal464({ready:false})
+  assert.equal(refused.code,1);assert.equal(refused.printed.stage,'XVFB');assert.equal(refused.printed.acceptanceOperation,'XVFB_READY')
+  assert.equal(refused.printed.cleanupError,undefined);assert.deepEqual(refused.child.signals,['SIGTERM'])
+  assert.ok(refused.calls.includes('remove'),'the owned directory must still be removed')
+  assert.equal(refused.printed.xvfbDisplay.state,'PENDING');assert.ok(refused.printed.xvfbWait);assert.ok(refused.printed.xvfbLate)
+  assert.equal(refused.printed.xvfbWarm.settled,'FRAME')
+})
+test('xvfbWarm receipt projection is closed, bounded and never passes through raw runtime keys',()=>{
+  assert.deepEqual(receipt('XVFB',false,0,{xvfbWarm:{settled:'FRAME',ms:0}}).xvfbWarm,{settled:'FRAME',ms:0})
+  assert.deepEqual(receipt('XVFB',false,0,{xvfbWarm:{settled:'SPAWN_REFUSED',ms:10000}}).xvfbWarm,{settled:'SPAWN_REFUSED',ms:10000})
+  for(const patch of [{settled:'PRIVATE'},{settled:'4242'},{ms:-1},{ms:10001},{ms:1.5},{ms:'1'},{ms:null}]){
+    assert.equal(receipt('XVFB',false,0,{xvfbWarm:{settled:'FRAME',ms:1,...patch}}).xvfbWarm,undefined,JSON.stringify(patch))
+  }
+  // Unknown keys are dropped, never passed through.
+  assert.deepEqual(receipt('XVFB',false,0,{xvfbWarm:{settled:'FRAME',ms:1,state:'READY',display:':27'}}).xvfbWarm,{settled:'FRAME',ms:1})
+  let gets=0;const hostile=Object.defineProperty({},'xvfbWarm',{get(){gets++;return{settled:'FRAME',ms:1}}})
+  assert.equal(receipt('XVFB',false,0,hostile).xvfbWarm,undefined);assert.equal(gets,0)
+  const leaking=receipt('XVFB',false,0,{xvfbWarm:{settled:'FRAME',ms:1,private:'INERT_PRIVATE_BODY'},xvfbWarmRaw:'INERT_PRIVATE'})
+  assert.equal(JSON.stringify(leaking).includes('INERT_PRIVATE'),false);assert.equal(Object.hasOwn(leaking,'xvfbWarmRaw'),false)
+})
 test('xvfb timing and late-drain projections are closed, bounded and never pass through raw runtime keys',()=>{
  assert.equal(receipt('XVFB',false,0,{xvfbReadyMs:123}).xvfbReadyMs,123)
  for(const value of [-1,10001,1.5,'123',null,undefined])assert.equal(receipt('XVFB',false,0,{xvfbReadyMs:value}).xvfbReadyMs,undefined,JSON.stringify(value))

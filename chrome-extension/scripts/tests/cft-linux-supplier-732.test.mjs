@@ -71,23 +71,50 @@ test('display diagnostics project only fixed scalars without executing getters o
   assert.equal(receipt.passed,false);assert.equal(receipt.display.state,'READY');assert.ok(Buffer.byteLength(JSON.stringify(receipt))<1024)
 })
 test('the discarded preparation start is bounded, never accepts its frame and is killed before the measured spawn',async()=>{
-  for(const mode of ['frame','timeout','spawn-error']){
+  for(const mode of ['frame','timeout','stubborn','spawn-error']){
     const child=displayChild(),order=[]
-    child.kill=signal=>{order.push('kill:'+signal);if(signal==='SIGTERM'&&mode!=='frame')queueMicrotask(()=>child.emit('exit',null,'SIGTERM'));return true}
+    child.exitCode=null;child.signalCode=null
+    child.kill=signal=>{
+      order.push('kill:'+signal)
+      if(signal==='SIGTERM'&&mode==='stubborn')return true
+      queueMicrotask(()=>{if(child.signalCode===null){child.signalCode=signal;child.emit('exit',null,signal)}})
+      return true
+    }
     const io={spawn(exe,args,options){order.push('spawn');if(mode==='spawn-error')throw Error('INERT_PRIVATE_SPAWN');assert.equal(exe,'/usr/bin/Xvfb');assert.deepEqual(Array.from(args),['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp']);assert.deepEqual(Array.from(options.stdio),['ignore','pipe','pipe','pipe']);return child},
-      limit:async(promise,ms)=>{order.push('limit:'+ms);if(mode==='timeout')throw Error('OWNED_TIMEOUT');return promise},
-      once:(emitter,event)=>{const p=new Promise(resolve=>emitter.once(event,resolve));return p},env:{FIXED:'INERT'},stdio:['ignore','pipe','pipe','pipe'],timeout:5000,killGraceMs:1}
+      limit:async(promise,ms)=>{order.push('limit:'+ms);if(mode==='timeout'||mode==='stubborn')throw Error('OWNED_TIMEOUT');return promise},
+      once:(emitter,event)=>new Promise(resolve=>emitter.once(event,resolve)),env:{FIXED:'INERT'},stdio:['ignore','pipe','pipe','pipe'],timeout:5000,killGraceMs:1}
     if(mode==='frame')queueMicrotask(()=>child.stdio[3].emit('data',Buffer.from('23\n')))
-    if(mode==='spawn-error'){await assert.rejects(()=>prepareXvfbWarm(io),{message:'INERT_PRIVATE_SPAWN'});continue}
+    if(mode==='spawn-error'){
+      const r=await prepareXvfbWarm(io)
+      assert.equal(r.settled,'SPAWN_REFUSED');assert.equal(r.state,'PENDING');assert.ok(Number.isInteger(r.ms)&&r.ms>=0&&r.ms<=10000)
+      assert.deepEqual(order,['spawn'],'a refused spawn must not signal or wait');continue
+    }
     const r=await prepareXvfbWarm(io)
     assert.deepEqual(order.filter(x=>x.startsWith('limit')),['limit:5000'],mode)
-    assert.ok(order.includes('spawn'),mode);assert.ok(order.includes('kill:SIGTERM'),mode);assert.ok(order.includes('kill:SIGKILL'),mode)
-    assert.equal(r.settled,mode==='frame'?'FRAME':mode==='timeout'?'TIMEOUT':'TIMEOUT',mode)
+    assert.ok(order.includes('spawn'),mode);assert.ok(order.includes('kill:SIGTERM'),mode)
+    assert.equal(order.includes('kill:SIGKILL'),mode==='stubborn','only a child that ignores SIGTERM escalates',mode)
+    assert.equal(r.settled,mode==='frame'?'FRAME':'TIMEOUT',mode)
+    assert.ok(Number.isInteger(r.ms)&&r.ms>=0&&r.ms<=10000,mode)
     assert.equal(JSON.stringify(r).includes('23'),false,'the preparation frame must never leave the boundary')
+    assert.notEqual(child.signalCode,null,'the preparation child must have exited before returning',mode)
   }
-  for(const bad of [{},{spawn(){},limit(){},once(){}},{spawn(){},limit(){},once(){},stdio:'pipe'},{spawn(){},limit(){},once(){},stdio:[],timeout:0}]){
+  for(const bad of [{},{spawn(){},limit(){},once(){}},{spawn(){},limit(){},once(){},stdio:'pipe'},{spawn(){},limit(){},once(){},stdio:[],timeout:0},{spawn(){},limit(){},once(){},stdio:[],killGraceMs:0}]){
     await assert.rejects(()=>prepareXvfbWarm(bad),{message:'PINNED_SUPPLIER_REFUSED'})
   }
+})
+test('the preparation start defaults to the 5000ms readiness window and a 1000ms exit grace and waits for exit',async()=>{
+  const child=displayChild(),order=[]
+  child.exitCode=null;child.signalCode=null
+  child.kill=signal=>{order.push('kill:'+signal);if(signal==='SIGKILL')queueMicrotask(()=>{if(child.signalCode===null){child.signalCode=signal;child.emit('exit',null,signal)}});return true}
+  const io={spawn(){order.push('spawn');return child},limit:async(promise,ms)=>{order.push('limit:'+ms);throw Error('OWNED_TIMEOUT')},
+    once:(emitter,event)=>new Promise(resolve=>emitter.once(event,resolve)),env:{FIXED:'INERT'},stdio:['ignore','pipe','pipe','pipe']}
+  const started=Date.now()
+  const r=await prepareXvfbWarm(io)
+  const elapsed=Date.now()-started
+  assert.deepEqual(order,['spawn','limit:5000','kill:SIGTERM','kill:SIGKILL'],'the default window is the 5000ms readiness window')
+  assert.equal(child.signalCode,'SIGKILL','the helper must wait for the real exit before returning')
+  assert.ok(elapsed>=900&&elapsed<2500,'the default exit grace is 1000ms, measured '+elapsed)
+  assert.equal(r.settled,'TIMEOUT');assert.ok(Number.isInteger(r.ms)&&r.ms>=0&&r.ms<=10000)
 })
 test('actual private supplier display producer uses the shared readiness lifecycle',async()=>{
   // The independent producer was retired. Consume the real main factory and its

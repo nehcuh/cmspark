@@ -43,7 +43,16 @@ export function businessSupplierProjection(value){
   const passed=versionObserved&&validDisplay&&allClosed&&bothEOF&&childError===false
   return {schema:1,versionObserved,display,childCount,children,allClosed,bothEOF,childError,passed}
 }
-export function finiteReceipt(stage,checks,startup,supplierFacts,panel,reconnect) {
+const WARM_STATES=['FRAME','TIMEOUT','SPAWN_REFUSED']
+export function warmProjection(value){
+  try{
+    const own=k=>{const d=Object.getOwnPropertyDescriptor(value,k);return d&&Object.hasOwn(d,'value')?d.value:undefined}
+    const settled=own('settled'),ms=own('ms')
+    if(!value||typeof value!=='object'||!WARM_STATES.includes(settled)||!Number.isInteger(ms)||ms<0||ms>10000)return undefined
+    return {settled,ms}
+  }catch{return undefined}
+}
+export function finiteReceipt(stage,checks,startup,supplierFacts,panel,reconnect,warm) {
   const stages=['PREFLIGHT','ARTIFACT','DAEMON','BROWSER','PANEL','START','DURABLE','CRASH','RECONNECT','EXISTING_DOCUMENT','RELOAD','TERMINAL','CLEANUP','COMPLETE']
   if(!stages.includes(stage))fail()
   const output={}
@@ -55,13 +64,16 @@ export function finiteReceipt(stage,checks,startup,supplierFacts,panel,reconnect
   const panelStep=typeof panel==='string'&&panelSteps.includes(panel)?panel:null
   const supplier=businessSupplierProjection(supplierFacts),out={schema:2,stage,boundary:'REAL_DAEMON_PRODUCTION_EXTENSION_TRUE_SIDEPANEL_SYNTHETIC_ACP',checks:output,passed:stage==='COMPLETE'&&Object.values(output).every(Boolean)&&supplier.passed,...browserStartupProjection(startup),supplier,panel:panelStep}
   if(reconnect!==undefined)out.reconnect=reconnectProjection(reconnect)
+  const warmFacts=warmProjection(warm);if(warmFacts!==undefined)out.xvfbWarm=warmFacts
   // Bounded receipt: the original 1024-byte cap left no room for the RECONNECT
   // substep observation on the largest supplier block, so the bound is 1536.
   if(Buffer.byteLength(JSON.stringify(out))>1536)fail()
   return out
 }
 const RECONNECT_STEPS=['SECRET','SPAWN','HEALTH','AUTH_CALL','AUTH_WAIT','DONE']
-const RECONNECT_STDERR=['NONE','LOCK_REFUSED','ALREADY_RUNNING','ADDR_IN_USE','MODULE_MISSING','OTHER']
+// "Daemon already running" is printed on stdout (companion/src/index.ts), which
+// this harness discards, so it can never be observed here and is not a category.
+const RECONNECT_STDERR=['NONE','LOCK_REFUSED','ADDR_IN_USE','MODULE_MISSING','OTHER']
 const RECONNECT_AUTH=['NONE','CHALLENGE','OK','CLOSE','ERROR','TIMEOUT']
 const boundedMs=v=>Number.isInteger(v)&&v>=0&&v<=10000?v:null
 export function reconnectProjection(value){
@@ -451,7 +463,7 @@ export function sameOwnedRoot(root,identity,stat=fs.lstatSync,realpath=fs.realpa
 }
 export async function main() {
   if(!activeSupplier)fail()
-  let stage='PREFLIGHT',panelStep,browserPhase=null,browserStartup,versionObserved=false,display,displayProof,supplierProof,owned,ownedIdentity,daemon,browser,worker,view,observer,xvfb,chromium,timer,secret,peerIdentity,session,thread,reconnectTrace,reconnectFailure
+  let stage='PREFLIGHT',panelStep,browserPhase=null,browserStartup,versionObserved=false,display,displayProof,supplierProof,owned,ownedIdentity,daemon,browser,worker,view,observer,xvfb,chromium,timer,secret,peerIdentity,session,thread,reconnectTrace,reconnectFailure,xvfbWarm
   const checks={},children=new Set(),supplierStates=new Map(),clients=new Set(),observers=new Set(),deadline=Date.now()+BOUNDS.outer,abort=new AbortController()
   const remaining=()=>{const n=deadline-Date.now();if(n<=0||abort.signal.aborted)fail();return n}
   let navigationDeadline;const nav=()=>{const n=Math.min(remaining(),(navigationDeadline??deadline)-Date.now());if(n<=0)fail();return n}
@@ -481,7 +493,7 @@ export async function main() {
     // server, bounded by the same 5s window, pages in its image, libraries, GL
     // driver, font path and XKB data so the measured start below is warm. Its
     // frame is never accepted and no bound is added or relaxed.
-    await prepareXvfbWarm({spawn,limit,once,env,stdio:['ignore','pipe','pipe','pipe'],timeout:Math.min(5000,remaining())})
+    xvfbWarm=await prepareXvfbWarm({spawn,limit,once,env,stdio:['ignore','pipe','pipe','pipe'],timeout:Math.min(5000,remaining())})
     stage='BROWSER';browserPhase='XVFB_REQUEST';xvfb=supplierChild('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],env,['ignore','pipe','pipe','pipe']);display=observeDisplayReady(xvfb);const screen=await limit(display.ready,Math.min(5000,remaining()));if(!display.isLive())fail();browserPhase='DISPLAY_OBSERVED'
     const require=createRequire(path.join(ROOT,'companion/package.json'));({WebSocket}=require('ws'))
     timer=setTimeout(()=>{abort.abort();for(const c of clients)c.abort();observer?.terminate();for(const c of children)if(c.exitCode===null&&c.signalCode===null)c.kill('SIGKILL')},remaining())
@@ -498,7 +510,7 @@ export async function main() {
       const trace=stage==='RECONNECT'?reconnectTrace:undefined
       if(trace)trace.step='SPAWN'
       daemon=child(process.execPath,[path.join(ROOT,'companion/dist/index.js'),'daemon','start'],env)
-      if(trace){trace.daemon=daemon;daemon.stderr?.on('data',b=>{if(!Buffer.isBuffer(b))return;trace.stderrBytes=Math.min(65536,trace.stderrBytes+b.length);const s=b.toString('utf8');if(s.includes('Another instance is already running'))trace.stderr='LOCK_REFUSED';else if(s.includes('Daemon already running'))trace.stderr='ALREADY_RUNNING';else if(s.includes('EADDRINUSE'))trace.stderr='ADDR_IN_USE';else if(s.includes('Cannot find module'))trace.stderr='MODULE_MISSING';else if(trace.stderr==='NONE')trace.stderr='OTHER'})}
+      if(trace){trace.daemon=daemon;daemon.stderr?.on('data',b=>{if(!Buffer.isBuffer(b))return;trace.stderrBytes=Math.min(65536,trace.stderrBytes+b.length);const s=b.toString('utf8');if(s.includes('Another instance is already running'))trace.stderr='LOCK_REFUSED';else if(s.includes('EADDRINUSE'))trace.stderr='ADDR_IN_USE';else if(s.includes('Cannot find module'))trace.stderr='MODULE_MISSING';else if(trace.stderr==='NONE')trace.stderr='OTHER'})}
       if(trace)trace.step='HEALTH'
       const healthStart=Date.now()
       await poll(async()=>{if(daemon.exitCode!==null||daemon.signalCode!==null)fail();return health()},BOUNDS.auth)
@@ -545,7 +557,10 @@ export async function main() {
     const pid=Number(fs.readFileSync(path.join(owned,'peer.pid'),'utf8'));if(!Number.isSafeInteger(pid)||pid<=0)fail();const proc=()=>{try{return fs.readFileSync('/proc/'+pid+'/stat','utf8').split(') ')[1].split(' ')[19]}catch{return null}};peerIdentity=proc();if(!peerIdentity)fail()
     const history=async()=>{const h=await request({type:'acp.sessions.list',thread_id:thread,request_id:crypto.randomUUID()});if(h.thread_id!==thread||!Array.isArray(h.rows)||h.rows.length>32||Buffer.byteLength(JSON.stringify(h.rows))>65536||h.rows.some(r=>r.thread_id!==thread||r.agent_id!=='owned732'||r.mode!=='review_readonly'))fail();return h}
     await restartSequence({first:async()=>daemon,durable:async()=>{stage='DURABLE';const h=await history();if(h.status!=='ok'||h.rows.length!==1||h.rows[0].source!=='live'||h.rows[0].history_status!=='running')fail();session=h.rows[0].session_id;privateRead(env.CMSPARK_DATA_DIR,'acp-history.json');checks.durable=true},crash:async c=>{stage='CRASH';c.kill('SIGKILL')},closed:async c=>{await limit(c.closed,remaining());await poll(async()=>!(await health()),BOUNDS.auth);checks.crashClosed=true},peerClosed:async()=>{await poll(()=>proc()!==peerIdentity,BOUNDS.auth);checks.peerClosed=true},second:async()=>{stage='RECONNECT';reconnectTrace={step:'SECRET',daemon:undefined,stderr:'NONE',stderrBytes:0,auth:'NONE',close:null,healthMs:null,authMs:null};const value=privateRead(env.CMSPARK_DATA_DIR,'ws_secret',256).trim();if(value!==secret)fail();await start();observer.terminate();reconnectTrace.step='AUTH_CALL';const previous=observer,pendingAuth=auth(),observed=observer;if(observed!==previous){reconnectTrace.step='AUTH_WAIT';observed.on('error',()=>{if(reconnectTrace&&reconnectTrace.auth!=='OK')reconnectTrace.auth='ERROR'});observed.on('close',code=>{if(reconnectTrace&&reconnectTrace.auth!=='OK'&&reconnectTrace.auth!=='ERROR'){reconnectTrace.auth='CLOSE';reconnectTrace.close=Number.isInteger(code)?code:null}});observed.on('message',b=>{if(!reconnectTrace)return;let r;try{r=JSON.parse(b.toString())}catch{return}if(r.type==='auth.challenge'&&reconnectTrace.auth==='NONE')reconnectTrace.auth='CHALLENGE';if(r.type==='auth.ok')reconnectTrace.auth='OK'})}const authStart=Date.now()
-try{await pendingAuth}catch(e){if(observed!==previous&&reconnectTrace&&(reconnectTrace.auth==='NONE'||reconnectTrace.auth==='CHALLENGE'))reconnectTrace.auth='TIMEOUT';reconnectTrace.authMs=Math.min(10000,Math.max(0,Date.now()-authStart));throw e}
+// A timeout keeps the last observed auth fact: TIMEOUT only when no challenge was
+// seen, CHALLENGE when the handshake was sent and auth.ok never arrived. authMs
+// carries the elapsed window in both cases.
+try{await pendingAuth}catch(e){if(observed!==previous&&reconnectTrace&&reconnectTrace.auth==='NONE')reconnectTrace.auth='TIMEOUT';reconnectTrace.authMs=Math.min(10000,Math.max(0,Date.now()-authStart));throw e}
 reconnectTrace.authMs=Math.min(10000,Math.max(0,Date.now()-authStart));reconnectTrace.step='DONE';checks.sameData=true;return daemon},existing:async()=>{stage='EXISTING_DOCUMENT';const h=await history();if(h.status!=='ok'||h.rows.length!==1||h.rows[0].session_id!==session||h.rows[0].source!=='history'||h.rows[0].history_status!=='interrupted')fail();const o=await waitDOM(`(()=>{const r=${historyObservationExpression(session)};return r.interrupted&&r.noGhost?r:false})()`);checks.existingInterrupted=o.interrupted;checks.noGhost=o.noGhost},reload:async()=>{stage='RELOAD';checks.freshDocument=await reloadDocument(view,nav)},fresh:async()=>{await waitDOM(seededThreadSelectionExpression('restored'));
 await openPanel();const o=await waitDOM(`(()=>{const r=${historyObservationExpression(session)};return r.interrupted&&r.noGhost?r:false})()`);checks.reloadedInterrupted=o.interrupted&&o.noGhost},terminal:async()=>{stage='TERMINAL';await startUI();const secondSession=await poll(async()=>{const h=await history();return h.status==='ok'&&h.rows.find(r=>r.session_id!==session&&r.source==='live'&&r.history_status==='running')?.session_id},BOUNDS.tool);await waitDOM("[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='停止编程会话'&&!b.disabled)");await evaluate("[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='停止编程会话'&&!b.disabled).click();true");await poll(async()=>{const h=await history();return h.status==='ok'&&h.rows.some(r=>r.session_id===secondSession&&r.terminal_kind==='cancelled'&&r.history_status==='closed')},BOUNDS.tool);await closeOwnedChild(daemon,remaining);const records=JSON.parse(privateRead(env.CMSPARK_DATA_DIR,'acp-history.json')).records;checks.terminalPreserved=Array.isArray(records)&&records.some(r=>r.session_id===secondSession&&r.terminal_kind==='cancelled')&&records.some(r=>r.session_id===session&&r.observed_state==='running')}})
     stage='COMPLETE'
@@ -567,7 +582,7 @@ await openPanel();const o=await waitDOM(`(()=>{const r=${historyObservationExpre
     checks.cleanup=clean;if(!clean)stage='CLEANUP'
     supplierProof={versionObserved,display:displayProof,xvfb:supplierStates.get(xvfb),browser:supplierStates.get(chromium)}
   }
-  Object.assign(console,originalConsole);const out=finiteReceipt(stage,checks,browserStartup,supplierProof,panelStep,reconnectFailure);console.log(JSON.stringify(out));return out.passed?0:1
+  Object.assign(console,originalConsole);const out=finiteReceipt(stage,checks,browserStartup,supplierProof,panelStep,reconnectFailure,xvfbWarm);console.log(JSON.stringify(out));return out.passed?0:1
 }
 let directEntry=false
 try{directEntry=!!process.argv[1]&&fs.realpathSync(process.argv[1])===fs.realpathSync(fileURLToPath(import.meta.url))}catch{}

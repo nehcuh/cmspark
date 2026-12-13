@@ -127,6 +127,17 @@ function xvfbTimingProjection464(runtime,key) {
     return d.value
   } catch { return undefined }
 }
+const WARM_STATES = ['FRAME','TIMEOUT','SPAWN_REFUSED']
+function xvfbWarmProjection464(runtime) {
+  try {
+    const d=Object.getOwnPropertyDescriptor(runtime,'xvfbWarm')
+    if(!d||!Object.hasOwn(d,'value')||!d.value||typeof d.value!=='object')return undefined
+    const own=k=>{const p=Object.getOwnPropertyDescriptor(d.value,k);return p&&Object.hasOwn(p,'value')?p.value:undefined}
+    const settled=own('settled'),ms=own('ms')
+    if(!WARM_STATES.includes(settled)||!Number.isInteger(ms)||ms<0||ms>10000)return undefined
+    return {settled,ms}
+  } catch { return undefined }
+}
 function xvfbLateProjection464(runtime) {
   try {
     const d=Object.getOwnPropertyDescriptor(runtime,'xvfbLate')
@@ -157,7 +168,7 @@ export function receipt(stage, passed, cases, runtime = {}) {
   const startup=startupProjection464(runtime.chromiumStartup), xvfbStartup=startupProjection464(runtime.xvfbStartup)
   const acceptanceOperation=acceptanceOperationProjection464(runtime), cleanupError=cleanupErrorProjection464(runtime)
   const xvfbDisplay=displayStartupProjection464(runtime), xvfbWait=xvfbWaitProjection464(runtime)
-  const xvfbReadyMs=xvfbTimingProjection464(runtime,'xvfbReadyMs'), xvfbLate=xvfbLateProjection464(runtime)
+  const xvfbReadyMs=xvfbTimingProjection464(runtime,'xvfbReadyMs'), xvfbLate=xvfbLateProjection464(runtime), xvfbWarm=xvfbWarmProjection464(runtime)
   return { schema: 1, stage, passed, cases, browserAcceptance: passed ? 'REAL_HOSTED_CHROMIUM' : 'NOT_PASSED',
     authBoundary: 'FIXTURE_PRIMITIVES_AND_PRODUCTION_PENDING', fullStartServer: false, reviewReady: false,
     ...(startup?{chromiumStartup:startup}:{}),
@@ -166,9 +177,10 @@ export function receipt(stage, passed, cases, runtime = {}) {
     ...(xvfbWait?{xvfbWait}:{}),
     ...(xvfbReadyMs===undefined?{}:{xvfbReadyMs}),
     ...(xvfbLate?{xvfbLate}:{}),
+    ...(xvfbWarm?{xvfbWarm}:{}),
     ...(acceptanceOperation?{acceptanceOperation}:{}),
     ...(cleanupError?{cleanupError}:{}),
-    ...Object.fromEntries(Object.keys(runtime).filter(k=>!['acceptanceOperation','cleanupError','xvfbDisplay','xvfbWait','xvfbReadyMs','xvfbLate'].includes(k)).map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'sourcePinSHA256', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions', 'profileMarkerMask', 'profileMarkerErrorMask', 'displayProbe'].includes(k) &&
+    ...Object.fromEntries(Object.keys(runtime).filter(k=>!['acceptanceOperation','cleanupError','xvfbDisplay','xvfbWait','xvfbReadyMs','xvfbLate','xvfbWarm'].includes(k)).map(k=>[k,runtime[k]]).filter(([k,v]) => ['node', 'chromium', 'image', 'source', 'sourcePinSHA256', 'base', 'head', 'expectedDiffSHA256', 'producedDiffSHA256', 'fileCount', 'additions', 'deletions', 'profileMarkerMask', 'profileMarkerErrorMask', 'displayProbe'].includes(k) &&
       (typeof v === 'string' && !['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) && (k !== 'displayProbe' || ['ACCEPTED', 'REFUSED', 'MISSING'].includes(v)) && v.length <= 200 && /^[A-Za-z0-9 ._:/+-]+$/.test(v) || typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && (!['profileMarkerMask', 'profileMarkerErrorMask'].includes(k) || v <= 255)))) }
 }
 function deferred() { let resolve, reject; const promise = new Promise((a,b) => { resolve=a;reject=b }); return { promise, resolve, reject } }
@@ -250,6 +262,9 @@ class CDP {
   }
 }
 function cleanupRemaining(deadline) {
+  // The X server stage and the fixed supply run before the business deadline
+  // exists. Their cleanup keeps a fixed 5s bound instead of an NaN one.
+  if(deadline===undefined)return 5000
   const n=deadline-Date.now();if(n<=0)refusal('OUTER_TIMEOUT');return n
 }
 function observeXvfbWait464(child, readFile = fs.readFileSync, readdir = fs.readdirSync) {
@@ -321,7 +336,7 @@ export async function main() {
     // server, bounded by the same 5s window, pages in its image, libraries, GL
     // driver, font path and XKB data so the measured start below is warm. Its
     // frame is never accepted and no bound is added or relaxed.
-    await prepareXvfbWarm({spawn,limit,once,env,stdio:['ignore','ignore','pipe','pipe']})
+    runtime.xvfbWarm=await prepareXvfbWarm({spawn,limit,once,env,stdio:['ignore','ignore','pipe','pipe']})
     xvfbStartup=observeChromiumStartup464()
     xvfbSpawnedAt=Date.now()
     xvfb=spawn('/usr/bin/Xvfb',['-displayfd','3','-screen','0','1280x800x24','-nolisten','tcp'],{env,stdio:['ignore','ignore','pipe','pipe']})
@@ -538,7 +553,8 @@ export async function main() {
     }
   }
   finally {
-    // The same absolute120s bound remains armed through cleanup. Unknown closure
+    // Cleanup is bounded by the absolute 120s deadline once it exists, and by a
+    // fixed 5s before it does (X server stage, fixed supply). Unknown closure
     // retains the owned directory; a late build/child may never touch a deleted root.
     if(forward)try{forward.rejectPendingForThread('owned-hosted464','OWNED_ACCEPTANCE_CLOSED')}catch{if(!runtime.cleanupError)runtime.cleanupError='FORWARD_REJECT';cleanupOkay=false}
     if(esbuild)try{esbuild.stop()}catch{if(!runtime.cleanupError)runtime.cleanupError='ESBUILD_STOP';cleanupOkay=false}
