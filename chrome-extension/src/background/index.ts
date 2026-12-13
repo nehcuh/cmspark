@@ -335,8 +335,10 @@ function init() {
   wsClient = new WSClient({
     url: "ws://127.0.0.1:23401",
     onMessage: handleCompanionMessage,
-    // #723: the companion drops self-UI registrations when a connection ends,
-    // so an open cockpit re-registers itself on every reconnect: what the
+    // #723: a cockpit registration survives this worker's reconnect; the other
+    // self-UI registrations leave with the connection that sent them. The open
+    // cockpit still re-registers on every reconnect, because a companion restart
+    // empties the in-memory table and the page's rect may have changed: what the
     // worker already knows goes at once, and the page is asked for its current
     // rect right after. Kept outside handleStateChange, whose exact text other
     // tests compile on its own.

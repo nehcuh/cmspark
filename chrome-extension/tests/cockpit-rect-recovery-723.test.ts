@@ -211,6 +211,35 @@ test("#723 a hidden report that could not go out is repeated on the first authen
   mod._resetCockpitWindowStateForTests()
 })
 
+test("#723 a rect accepted before a pending hidden report goes out cancels that hidden report", async () => {
+  // The window was closed while no worker was listening; its hidden report
+  // cannot leave before the socket is authenticated.
+  stubChrome({ open: [{ id: 8, type: "normal", url: "https://example.invalid/" }], stored: 7 })
+  const { mod } = await cockpit()
+  const sent: unknown[] = [], dropped: unknown[] = []
+  let authenticated = false
+  mod.setCockpitRectSink((frame: unknown) => {
+    if (!authenticated) { dropped.push(frame); return false }
+    sent.push(frame); return true
+  })
+  assert.equal(await mod.refreshCockpitRect(), false)
+  assert.deepEqual(dropped, [HIDDEN])
+  assert.deepEqual(sent, [])
+  // The cockpit is reopened and its page's rect is accepted before the
+  // pending hidden report goes out.
+  assert.equal(await mod.openOrFocusCockpit(), 7)
+  await settle()
+  assert.equal(await mod.reportCockpitPageRect(RECT, page()), true)
+  assert.deepEqual(dropped, [HIDDEN, placed()], "the rect is accepted while the socket is still unauthenticated")
+  assert.deepEqual(sent, [])
+  authenticated = true
+  mod.republishCockpitRect()
+  assert.deepEqual(sent, [placed()], "only the live rect goes out; the pending hidden report is not sent")
+  mod.republishCockpitRect()
+  assert.deepEqual(sent, [placed(), placed()], "the cancelled hidden report stays cancelled on a later reconnect")
+  mod._resetCockpitWindowStateForTests()
+})
+
 test("#723 with no cockpit open a wake-up reads the stored id and nothing else", async () => {
   const chrome = stubChrome({ open: [{ id: 1, type: "normal", url: "https://example.invalid/" }, { id: 2, type: "normal", url: "https://example.invalid/" }, { id: 3, type: "normal", url: "https://example.invalid/" }] })
   const { mod, frames, requests } = await cockpit()
