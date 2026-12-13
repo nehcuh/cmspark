@@ -73,6 +73,7 @@ export function pairingCodeKind(code: string): "native" | "legacy" | null {
 function authenticate(socket: WebSocket, url: string, load: () => Promise<string | null>,
   current: () => boolean, ready: (auth: Auth) => void) {
   let receipt: NativeReceipt | undefined
+  let enrollment: { expected: string; proof: string } | undefined
   let challenged = false
   let expected: string | null | undefined
   const live = () => current() && socket.readyState === WebSocket.OPEN
@@ -86,11 +87,14 @@ function authenticate(socket: WebSocket, url: string, load: () => Promise<string
     if (port ? native !== 1 || url !== "ws://127.0.0.1:" + port : native !== undefined || !legacyCode(secret)) return reject()
     const clientNonce = port ? crypto.randomUUID().replaceAll("-", "") : ""
     const transcript = (role: string) => ["CMspark/ws/v1", role, port, chrome.runtime.id, nonce, clientNonce].join("|")
-    const [proof, desktop] = await Promise.all([
+    const [proof, desktop, enroll, confirm] = await Promise.all([
       hmacSha256Hex(secret, port ? transcript("extension") : nonce),
       port ? hmacSha256Hex(secret, transcript("desktop")) : null,
+      port ? hmacSha256Hex(secret, transcript("enroll")) : null,
+      port ? hmacSha256Hex(secret, transcript("confirm")) : null,
     ])
     if (!live()) return
+    if (enroll && confirm) enrollment = { expected: enroll, proof: confirm }
     if (desktop) receipt = { transcript: transcript("desktop"), proof: desktop }
     expected = desktop
     socket.send(JSON.stringify({ type: "auth.handshake", proof, protocol_version: 1,
@@ -105,6 +109,13 @@ function authenticate(socket: WebSocket, url: string, load: () => Promise<string
     if (msg?.type === "auth.challenge" && !challenged) {
       challenged = true
       void answer(msg.nonce, msg.native_auth).catch(reject)
+      return
+    }
+    if (msg?.type === "auth.enroll") {
+      if (msg.native_auth !== 1 || !enrollment || !matchesProof(enrollment.expected, msg.proof)) return reject()
+      const proof = enrollment.proof
+      enrollment = undefined
+      socket.send(JSON.stringify({ type: "auth.confirm", proof }))
       return
     }
     if (msg?.type !== "auth.ok" || expected === undefined || (expected !== null

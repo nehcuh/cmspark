@@ -22,8 +22,9 @@ function valid(ticket: string) {
   if (entry && entry.current() && performance.now() < entry.expires) return entry
   staged.delete(ticket)
 }
-export function discardPictures(tabId?:number) {
-  for (const [id,stage] of staged) if (tabId == null || tabId === stage.tabId) staged.delete(id)
+export function discardPictures(tabId?:number, windowId?:number) {
+  for (const [id,stage] of staged) if ((tabId == null || tabId === stage.tabId) &&
+    (windowId == null || stage.windowId===windowId)) staged.delete(id)
 }
 
 function cockpit(sender?:chrome.runtime.MessageSender) {
@@ -64,7 +65,7 @@ export function reviewCapable(tab:chrome.tabs.Tab) {
     typeof chrome.scripting?.executeScript === "function" && typeof chrome.debugger?.sendCommand === "function"
 }
 
-async function active(tabId:number, windowId?:number) {
+export async function active(tabId:number, windowId?:number) {
   try {
     const [tab,win] = await Promise.all([chrome.tabs.get(tabId),chrome.windows.getLastFocused({windowTypes:["normal"]})])
     if (tab.id === tabId && reviewCapable(tab) && win.type==="normal" && win.state!=="minimized" &&

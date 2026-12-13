@@ -6,6 +6,7 @@ import { isReasoningEffort, type ReasoningEffort } from "../sidepanel/utils/reas
 
 import { forwardSiteCounterSettings, noteSiteCounterUiSelection } from "./site-counter-settings"
 import { WSClient } from "./ws-client"
+import { discardDownloads } from "./native-download"
 import { consentPicture, readPicture, discardPictures } from "./native-picture"
 import { nativeNavigationSignal, runConnectedTool } from "./native-browser-guard"
 import { forgetBrowserDocument } from "./browser-site-target"
@@ -331,6 +332,7 @@ function init() {
     onConnectionLost: () => {
       enterpriseTrust.disconnect()
       discardPictures()
+      discardDownloads()
       notesRelay.disconnect()
       recordingReader.disconnect()
       clearMirrorOnDisconnect()
@@ -406,6 +408,7 @@ function handleStateChange(state: "connected" | "connecting" | "disconnected") {
   if (state === "disconnected") {
     enterpriseTrust.disconnect()
     discardPictures()
+    discardDownloads()
     notesRelay.disconnect()
     miniRelay.disconnect()
     meetingVisualRelay.disconnect()
@@ -2377,6 +2380,12 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   } catch {
     // Cache-sync must never affect extension behavior.
   }
+})
+// A staged preview or file belongs to this foreground selection. Returning
+// to the original tab must not revive a decision after switching tabs.
+chrome.tabs.onActivated?.addListener(info => {
+  discardPictures(undefined,info.windowId)
+  discardDownloads(undefined,info.windowId)
 })
 chrome.tabs.onRemoved?.addListener(tabId => {
   forgetBrowserDocument(tabId)

@@ -1,3 +1,4 @@
+import { nativeDownload, discardDownloads, directCapable } from "./native-download"
 import { nativePicture, reviewCapable, discardPictures } from "./native-picture"
 import { browserSiteTarget } from "./browser-site-target"
 
@@ -32,6 +33,7 @@ async function expecting(connection:ToolConnection, tabId:number|undefined, url:
 // reviewed URL solely when matching an in-flight navigation receipt.
 export function nativeNavigationSignal(tabId:number, url?:string) {
   discardPictures(tabId)
+  discardDownloads(tabId)
   for (const dest of destinations) {
     if (url === dest.url && (dest.tabId === undefined || dest.tabId === tabId) && dest.current()) {
       return {type:"tab.navigated",tabId,url:dest.url}
@@ -110,6 +112,7 @@ export async function withToolConnection(connection: ToolConnection | undefined,
       // The keyed fingerprint covers query and fragment. Neither leaves
       // the worker. Rust retains the fingerprint locally, outside the model.
       data.push({id:tab.id, url:site.url, title:tab.title, active:tab.active, navigation_key:site.navigation_key,
+        ...(directCapable(tab) ? { direct_text: true } : {}),
         ...(reviewCapable(tab) ? { picture_review:true } : {}),
         horizontal_scroll:typeof chrome.scripting?.executeScript === "function"})
       if (data.length === 64) break
@@ -118,6 +121,13 @@ export async function withToolConnection(connection: ToolConnection | undefined,
   }
   if (params.__enterprise_guard !== undefined) return changed
   if (tool === "list_tabs") return run()
+  if (tool==="browser_download" || tool==="downloads_find") {
+    if (!await matches(params.tabId,connection.navigationKey) || !connection.current()) return changed
+    // Only BrowserBridge's real pre-queue download lock may start this path.
+    const {__downloadBusyPreAcquired,...request}=params
+    if ((tool==="browser_download") !== (__downloadBusyPreAcquired===true)) return changed
+    return nativeDownload(connection,tool,request,()=>matches(params.tabId,connection.navigationKey))
+  }
   if (tool==="screenshot" || tool==="analyze_image") {
     if (!attach || !await matches(params.tabId,connection.navigationKey) || !connection.current()) return changed
     return nativePicture(connection,tool,params,()=>matches(params.tabId,connection.navigationKey),attach)
