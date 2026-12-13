@@ -58,11 +58,65 @@ async function hmacSha256Hex(secret: string, message: string): Promise<string> {
     .join("")
 }
 
+type Auth = { fileUploadParts: boolean; chatContextControls: boolean }
+const HANDSHAKE_MS = 8000
+const legacyCode = (s: string) => s.length === 64 && /^[a-f0-9]+$/.test(s)
+
+/** Both reconnects and Settings use the very same handshake. The provisional
+ *  socket never receives application handlers or a queue of outgoing frames. */
+function authenticate(socket: WebSocket, url: string, load: () => Promise<string | null>,
+  current: () => boolean, ready: (auth: Auth) => void) {
+  let challenged = false
+  let expected: string | null | undefined
+  const live = () => current() && socket.readyState === WebSocket.OPEN
+  const reject = () => { if (live()) socket.close() }
+
+  async function answer(nonce: unknown, native: unknown) {
+    const secret = await load()
+    if (!live()) return
+    if (!secret || typeof nonce !== "string" || nonce.length !== 32 || !/^[0-9a-f]+$/.test(nonce)) return reject()
+    const port = nativePort(secret)
+    if (port ? native !== 1 || url !== "ws://127.0.0.1:" + port : native !== undefined || !legacyCode(secret)) return reject()
+    const clientNonce = port ? crypto.randomUUID().replaceAll("-", "") : ""
+    const transcript = (role: string) => ["CMspark/ws/v1", role, port, chrome.runtime.id, nonce, clientNonce].join("|")
+    const [proof, desktop] = await Promise.all([
+      hmacSha256Hex(secret, port ? transcript("extension") : nonce),
+      port ? hmacSha256Hex(secret, transcript("desktop")) : null,
+    ])
+    if (!live()) return
+    expected = desktop
+    socket.send(JSON.stringify({ type: "auth.handshake", proof, protocol_version: 1,
+      ...(port && { native_auth: 1, client_nonce: clientNonce }) }))
+  }
+
+  socket.onmessage = event => {
+    if (!live()) return
+    if (typeof event.data !== "string" || event.data.length > 16_384) return reject()
+    let msg
+    try { msg = JSON.parse(event.data) } catch { return reject() }
+    if (msg?.type === "auth.challenge" && !challenged) {
+      challenged = true
+      void answer(msg.nonce, msg.native_auth).catch(reject)
+      return
+    }
+    if (msg?.type !== "auth.ok" || expected === undefined || (expected !== null
+      ? msg.native_auth !== 1 || !matchesProof(expected, msg.proof)
+      : msg.native_auth !== undefined)) return reject()
+    // Legacy Companion can omit the version. Newer peers negotiate v1.
+    const version = msg.negotiated_protocol_version ?? msg.protocol_version
+    if (version != null && version !== 1) return reject()
+    ready({ fileUploadParts: msg.file_upload_parts === 1, chatContextControls: msg.chat_context_controls === 1 })
+  }
+}
+
 export class WSClient {
   private readonly defaultUrl: string
   private url: string
   private pairingChange = 0
   private changing = false
+  private pairing = false
+  private storageUnavailable = false
+  private handshakeStarted = 0
   private ws: WebSocket | null = null
   private state: ConnectionState = "disconnected"
   private reconnectAttempts = 0
@@ -120,6 +174,7 @@ export class WSClient {
 
   /** On service-worker wake, select only an explicit loopback port from the saved code. */
   async connectStored() {
+    if (this.pairing) return
     const change = ++this.pairingChange
     this.changing = true
     if (this.ws) {
@@ -128,13 +183,15 @@ export class WSClient {
     }
     const code = await this.loadSecret()
     if (this.pairingChange !== change) return
-    this.applyPairing(code)
+    this.storageUnavailable = code === undefined
+    if (this.storageUnavailable) this.scheduleReconnect()
+    this.applyPairing(code ?? null)
   }
 
   private applyPairing(code: string | null) {
     const port = nativePort(code ?? "")
     this.changing = false
-    this.unpaired = !code || (!port && !/^[a-f0-9]{64}$/.test(code))
+    this.unpaired = !code || (!port && !legacyCode(code))
     if (this.unpaired) {
       this.setState("disconnected")
       return
@@ -162,78 +219,28 @@ export class WSClient {
       return
     }
 
-    const socket = this.ws
+    this.attach(this.ws)
+  }
+
+  private attach(socket: WebSocket, verified?: Auth) {
     const gen = ++this.generation
-    let challenged = false
-    // Undefined until a challenge is answered. Null selects legacy Companion.
-    let expected: string | null | undefined
+    this.handshakeStarted = Date.now()
     // Stale-event guard: after any reconnect, events from the previous socket
     // (queued while the worker was suspended) must be ignored (#290).
     const stale = () => gen !== this.generation || this.ws !== socket
 
-    socket.onopen = () => {
-      if (stale()) return
-      // Stay "connecting" — the companion sends auth.challenge immediately; we
-      // promote to "connected" only after auth.ok. (No proactive send here: any
-      // pre-auth message is terminated by the companion.)
-      this.reconnectAttempts = 0
-      this.clearReconnectAlarm()
-    }
-
-    socket.onmessage = (event) => {
-      if (stale()) return
-      let msg: any
-      try {
-        msg = JSON.parse(event.data)
-      } catch {
-        return // ignore malformed messages
-      }
-
-      // Auth handshake messages are handled inline, never forwarded to the app.
-      if (msg.type === "auth.challenge") {
-        if (challenged) { socket.close(); return }
-        challenged = true
+    const receive = (event: MessageEvent) => {
+      if (stale() || !this.authenticated) return
+      let msg
+      try { msg = JSON.parse(event.data) } catch { return }
+      if (typeof msg?.type !== "string") return
+      if (msg.type.startsWith("auth.")) {
         this.authenticated = false
         this.invalidateCockpitIdle()
         this.invalidateMeetingPcm()
-        void this.handleChallenge(msg, socket, gen, proof => { expected = proof })
+        socket.close()
         return
       }
-      if (msg.type === "auth.ok") {
-        if (expected === undefined || (expected !== null
-          ? msg.native_auth !== 1 || !matchesProof(expected, msg.proof)
-          : msg.native_auth !== undefined)) {
-          socket.close()
-          return
-        }
-        expected = undefined
-        this.invalidateCockpitIdle()
-        this.invalidateMeetingPcm()
-        // Lock-step with companion/src/protocol.ts PROTOCOL_VERSION. Missing = accept (MIN).
-        const advertised = msg.negotiated_protocol_version ?? msg.protocol_version
-        if (advertised !== undefined && advertised !== null && advertised !== 1) {
-          try { socket.close() } catch { /* closing */ }
-          return
-        }
-        this.authenticated = true
-        this.fileUploadParts = msg.file_upload_parts === 1
-        this.chatContextControls = msg.chat_context_controls === 1
-        this.setState("connected")
-        this.flushPending()
-        return
-      }
-      if (msg.type === "auth.failed") {
-        expected = undefined
-        // Companion terminates the socket after this; onclose handles state.
-        this.authenticated = false
-        this.invalidateCockpitIdle()
-        this.invalidateMeetingPcm()
-        return
-      }
-
-      // App-level message. Defense-in-depth: the companion only emits app
-      // messages after auth.ok, but never trust wire state alone.
-      if (!this.authenticated) return
       if (msg.type === "security.confirmation.request" || msg.type === "security.confirmation.resolved" ||
           msg.type === "security.confirmation.expired" || msg.type === "computer.task.event") this.invalidateCockpitIdle()
       if (msg.type === "error" && this.cockpitIdle?.id === msg.id) this.invalidateCockpitIdle()
@@ -290,89 +297,110 @@ export class WSClient {
       this.invalidateMeetingPcm()
       // onclose will fire after this
     }
+
+    const activate = (auth: Auth) => {
+      this.invalidateCockpitIdle()
+      this.invalidateMeetingPcm()
+      this.authenticated = true
+      this.fileUploadParts = auth.fileUploadParts
+      this.chatContextControls = auth.chatContextControls
+      this.reconnectAttempts = 0
+      this.clearReconnectAlarm()
+      socket.onmessage = receive
+      this.setState("connected")
+      this.flushPending()
+    }
+    if (verified) activate(verified)
+    else authenticate(socket, this.url, async () => {
+      const secret = await this.loadSecret()
+      if (secret === null && !stale()) this.unpaired = true
+      // A concurrent storage change must never redirect a legacy proof to
+      // a formerly paired native port. Native proofs also bind the port.
+      if (!secret || (legacyCode(secret) && this.url !== this.defaultUrl)) return null
+      return secret
+    }, () => !stale(), activate)
   }
 
-  /** Respond to the companion's challenge with proof = HMAC(secret, nonce).
-   *  If no secret is stored yet, close and mark unpaired (first-run pairing).
-   *  The proof is only ever sent on the socket that received the challenge,
-   *  and only while that socket is still the current generation (#290). */
-  private async handleChallenge(
-    challenge: { nonce: unknown; native_auth?: unknown }, socket: WebSocket, gen: number,
-    expect: (proof: string | null) => void,
-  ) {
-    const stale = () => gen !== this.generation || this.ws !== socket
-    const secret = await this.loadSecret()
-    if (stale()) return
-    if (!secret) {
-      this.unpaired = true
-      this.authenticated = false
-      try { socket.close() } catch { /* closing */ }
-      return
-    }
-    this.unpaired = false
-    try {
-      const nonce = challenge.nonce
-      const port = nativePort(secret)
-      if (typeof nonce !== "string" || !/^[0-9a-f]{32}$/.test(nonce) ||
-          (port ? challenge.native_auth !== 1 || this.url !== "ws://127.0.0.1:" + port
-            : challenge.native_auth !== undefined || !/^[a-f0-9]{64}$/.test(secret))) {
-        socket.close()
-        return
-      }
-      const clientNonce = port ? crypto.randomUUID().replaceAll("-", "") : ""
-      const transcript = (role: string) => ["CMspark/ws/v1", role, port, chrome.runtime.id, nonce, clientNonce].join("|")
-      const [proof, desktop] = await Promise.all([
-        hmacSha256Hex(secret, port ? transcript("extension") : nonce),
-        port ? hmacSha256Hex(secret, transcript("desktop")) : null,
-      ])
-      if (stale()) return
-      if (socket.readyState === WebSocket.OPEN) {
-        expect(desktop)
-        // protocol_version: keep in lock-step with companion/src/protocol.ts PROTOCOL_VERSION
-        socket.send(
-          JSON.stringify({ type: "auth.handshake", proof, protocol_version: 1,
-            ...(port && { native_auth: 1, client_nonce: clientNonce }) }),
-        )
-      }
-    } catch {
-      if (!stale()) socket.close()
-    }
-  }
-
-  private loadSecret(): Promise<string | null> {
+  /** null means absent. undefined means temporary storage failure. */
+  private loadSecret(): Promise<string | null | undefined> {
     return new Promise((resolve) => {
       try {
         chrome.storage.local.get([WS_SECRET_KEY], (result) => {
+          if (chrome.runtime?.lastError || !result) { resolve(undefined); return }
           const s = result[WS_SECRET_KEY]
           resolve(typeof s === "string" && s ? s : null)
         })
       } catch {
-        resolve(null)
+        resolve(undefined)
       }
     })
   }
 
-  /** Store the pairing secret (from Settings) and (re)connect to authenticate. */
+  /** Verify first. Failed pairing (including a failed storage write) must not
+   *  replace a working connection or its saved credentials. One writer at a time. */
   setSecret(secret: string, saved?: (ok: boolean) => void) {
-    if (!nativePort(secret) && !/^[a-f0-9]{64}$/.test(secret)) {
+    const port = nativePort(secret)
+    if (this.pairing || this.changing || (!port && !legacyCode(secret))) {
       saved?.(false)
       return
     }
-    const change = ++this.pairingChange
-    this.changing = true
-    this.discardSocket()
-    this.setState("disconnected")
-    chrome.storage.local.set({ [WS_SECRET_KEY]: secret }, () => {
-      const failed = chrome.runtime?.lastError
-      if (change !== this.pairingChange) { saved?.(false); return }
-      this.applyPairing(failed ? null : secret)
-      saved?.(!failed)
+    const url = port ? "ws://127.0.0.1:" + port : this.defaultUrl
+    let socket: WebSocket
+    try { socket = new WebSocket(url) } catch { saved?.(false); return }
+    this.pairing = true
+    let waiting = true
+    const fail = () => {
+      if (!waiting) return
+      waiting = false
+      this.pairing = false
+      clearTimeout(timer)
+      try { socket.close() } catch { /* closed */ }
+      saved?.(false)
+    }
+    const timer = setTimeout(fail, HANDSHAKE_MS)
+    socket.onclose = socket.onerror = fail
+    authenticate(socket, url, async () => secret, () => waiting, auth => {
+      // A verified desktop can send its initial snapshot immediately. Never
+      // broadcast it while another desktop still owns the application state.
+      const queue: MessageEvent[] = []
+      let bytes = 0
+      socket.onmessage = event => {
+        if (typeof event.data !== "string" || queue.length >= 32 || (bytes += event.data.length) > 1_048_576) socket.close()
+        else queue.push(event)
+      }
+      clearTimeout(timer)
+      socket.onclose = socket.onerror = null
+      const commit = () => {
+        if (chrome.runtime?.lastError) return fail()
+        waiting = false
+        this.changing = true
+        this.discardSocket()
+        this.setState("disconnected")
+        this.url = url
+        this.storageUnavailable = false
+        this.changing = this.unpaired = this.pairing = false
+        if (socket.readyState === WebSocket.OPEN) {
+          this.ws = socket
+          this.attach(socket, auth)
+          for (const event of queue) {
+            if (this.ws !== socket) break
+            socket.onmessage?.(event)
+          }
+        } else this.connect()
+        saved?.(true)
+      }
+      try { chrome.storage.local.set({ [WS_SECRET_KEY]: secret }, commit) }
+      catch { fail() }
     })
   }
 
-  /** Whether a pairing secret is currently stored (for the Settings UI status). */
-  hasSecret(): Promise<boolean> {
-    return this.loadSecret().then((s) => s !== null)
+  /** Only public connection metadata goes back to Settings. */
+  async pairingStatus() {
+    const code = await this.loadSecret()
+    if (code === undefined) return { unavailable: true }
+    const port = nativePort(code ?? "")
+    if (port) return { paired: true, desktop: "rust", port }
+    return code && legacyCode(code) ? { paired: true, desktop: "legacy" } : { paired: false }
   }
 
   private flushPending() {
@@ -496,13 +524,18 @@ export class WSClient {
    * Checks if the WebSocket is still alive; reconnects if dead.
    */
   checkAndReconnect() {
+    if (this.storageUnavailable && !this.changing) { void this.connectStored(); return }
     // No secret stored — nothing to reconnect with; wait for setSecret().
-    if (this.unpaired) return
+    if (this.unpaired || this.changing) return
+    if (this.ws && !this.authenticated && Date.now() - this.handshakeStarted >= HANDSHAKE_MS) {
+      this.discardSocket()
+      this.setState("disconnected")
+      this.connect(true)
+      return
+    }
     if (this.ws?.readyState === WebSocket.OPEN || this.ws?.readyState === WebSocket.CONNECTING) {
-      // Live connection (#290): OPEN or still handshaking after the worker
-      // woke — never discard it, just verify liveness. Ping is a no-op while
-      // CONNECTING (send() refuses to touch a pre-auth socket).
-      this.ping()
+      // Keep an in-flight handshake intact without buffering pre-auth pings.
+      if (this.authenticated) this.ping()
       return
     }
 
@@ -520,6 +553,7 @@ export class WSClient {
    * Resets backoff and forces a fresh socket even if mid-retry.
    */
   forceReconnect() {
+    if (this.storageUnavailable && !this.changing) { void this.connectStored(); return }
     if (this.unpaired) return
     this.discardSocket()
     this.reconnectAttempts = 0

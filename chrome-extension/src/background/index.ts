@@ -1205,6 +1205,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         return true
 
       // Only the extension settings UI can replace the remembered endpoint.
+      case "ws.getPairingStatus":
       case "ws.setSecret": {
         const url = sender?.url?.split(/[?#]/)[0]
         if (sender?.id !== chrome.runtime.id || (sender.frameId != null && sender.frameId !== 0) ||
@@ -1212,21 +1213,19 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
           sendResponse({ ok: false, error: "请从扩展设置配对" })
           return false
         }
+        if (message.type === "ws.getPairingStatus") {
+          wsClient.pairingStatus().then(sendResponse)
+          return true
+        }
         const secret = typeof message.secret === "string" ? message.secret.trim() : ""
         if (!secret) {
           sendResponse({ ok: false, error: "密钥不能为空" })
           return true
         }
         wsClient.setSecret(secret, ok => {
-          sendResponse(ok ? { ok } : { ok: false, error: "未保存，请检查完整配对码和扩展存储权限" })
+          sendResponse(ok ? { ok } : { ok: false, error: "未更改配对。请确认桌面端已开启连接、扩展 ID 和配对码完整，且允许保存在本机。" })
         })
         return true
-      }
-
-      // Whether a pairing secret is already stored (for the Settings UI status).
-      case "ws.getPairingStatus": {
-        wsClient.hasSecret().then((paired) => sendResponse({ paired }))
-        return true // keep the channel open for the async response
       }
 
       case "security.confirmation.response":
@@ -1854,6 +1853,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "acp.sessions.list":
       case "acp.rediscover":
       case "acp.adopt_discovered":
+      case "acp.toggle_enabled":
       case "acp.session.prepare_manual_entry":
       case "acp.session.cancel":
       case "acp.session.followup":

@@ -3,9 +3,10 @@ import { SnapshotRefusal, type SnapshotRow } from "./interactive-snapshot-cache"
 /** Fixed isolated-world function. All helpers are lexical: its serialized source
  * accepts data only, never model code, CSS or an arbitrary function argument. */
 export function interactiveSnapshotInWorld(this: Element | undefined, request: {
-  mode: "collect" | "act"; action?: "click" | "type" | "hover" | "dblclick" | "select_option"; value?: string;
+  mode: "collect" | "act"; action?: "click" | "type" | "hover" | "dblclick" | "select_option" | "fill_form" | "drag_and_drop" | "navigate"; value?: string;
+  fields?: Array<{element_id: number; value: string}>; destination?: number; url?: string;
   expected?: { index: number; signature: string }
-}, expectedDocument?: Document): any {
+}, expectedDocument?: Document, ...siblings: Element[]): any {
   const start = performance.now()
   let visits = 0, complete = true
   const budget = () => { if (++visits > 5000 || performance.now() - start > 100) { complete = false; return false } return true }
@@ -136,6 +137,59 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
     if (current.nodes[expected.index] !== target || current.signature !== expected.signature) return { refused: "SNAPSHOT_STALE" }
     const row = current.rows[expected.index]
     if (row.ambiguous) return { refused: "ELEMENT_AMBIGUOUS" }
+    if (request.action === "navigate") {
+      if (!row.can_click || row.role !== "link" || !(target instanceof HTMLAnchorElement) ||
+          target.hasAttribute("download") || target.hasAttribute("ping") || target.href !== request.url ||
+          target.origin !== location.origin || !["http:", "https:"].includes(target.protocol) ||
+          target.username || target.password || target.search || target.hash) return { refused: "SNAPSHOT_STALE" }
+      const url = target.href
+      location.assign(url)
+      return { dispatched: "navigate", target_url: url, locator_kind: "snapshot", effect_verified: false }
+    }
+    if (request.action === "fill_form") {
+      const fields = request.fields, elements = [target, ...siblings]
+      if (!fields || fields.length !== elements.length || fields.length > 8 || new Set(elements).size !== elements.length) return { refused: "SNAPSHOT_STALE" }
+      const writes = []
+      for (const [i, field] of fields.entries()) {
+        const node = elements[i], metadata = current.rows[field.element_id - 1]
+        if (current.nodes[field.element_id - 1] !== node || !metadata?.can_type || metadata.ambiguous ||
+            (!(node instanceof HTMLInputElement) && !(node instanceof HTMLTextAreaElement)) || sensitive(node) ||
+            typeof field.value !== "string" || !field.value.trim() || Array.from(field.value).length > 256 ||
+            /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(field.value) ||
+            (node.maxLength >= 0 && field.value.length > node.maxLength)) return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
+        writes.push({ node, value: field.value, prototype: node instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype })
+      }
+      // Bind and validate the whole set before a single mutation. Set all
+      // values before dispatching input handlers that may replace DOM nodes.
+      for (const write of writes) Object.getOwnPropertyDescriptor(write.prototype, "value")!.set!.call(write.node, write.value)
+      for (const {node, value} of writes) {
+        if (!node.isConnected || node.ownerDocument !== document || sensitive(node) || node.value !== value) return { refused: "SNAPSHOT_STALE" }
+        node.dispatchEvent(new Event("input", { bubbles: true }))
+        if (!node.isConnected || node.ownerDocument !== document || sensitive(node)) return { refused: "SNAPSHOT_STALE" }
+        node.dispatchEvent(new Event("change", { bubbles: true }))
+      }
+      return { filled: writes.length, locator_kind: "snapshot", effect_verified: false }
+    }
+    if (request.action === "drag_and_drop") {
+      const dest = request.destination, drop = siblings[0]
+      if (dest === undefined || !drop || siblings.length !== 1 || drop === target || current.nodes[dest] !== drop ||
+          !current.rows[dest]?.can_click || current.rows[dest].ambiguous || current.rows[dest].state !== "ready" ||
+          !row.can_click || row.state !== "ready" || attr(target, "draggable") !== "true") return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
+      const transfer = new DataTransfer()
+      const fire = (el: Element, type: string) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }))
+      if (!fire(target, "dragstart")) return { refused: "SNAPSHOT_FAILED" }
+      try {
+        for (const event of ["dragenter","dragover","drop"]) {
+          const next = gather()
+          if (!next.complete || next.signature !== expected.signature || next.nodes[dest] !== drop || next.nodes[expected.index] !== target) return { refused: "SNAPSHOT_STALE" }
+          const allowed = fire(drop, event)
+          if (event === "dragover" && allowed) return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
+        }
+      } finally {
+        if (target.isConnected && target.ownerDocument === document) fire(target, "dragend")
+      }
+      return { dispatched: "drag_and_drop", locator_kind: "snapshot", effect_verified: false }
+    }
     if (request.action === "select_option") {
       if (!(target instanceof HTMLSelectElement) || !row.label || row.role !== "combobox" || row.state !== "ready" ||
           !optionsOf(target) || typeof request.value !== "string" || !request.value.trim() ||

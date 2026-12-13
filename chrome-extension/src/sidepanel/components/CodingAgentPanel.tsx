@@ -221,9 +221,9 @@ export function CodingAgentPanel({
     const timer = window.setTimeout(() => dispatch({ type: "ACP_MANUAL_ENTRY_RESULT",
       sessionId: captured.sessionId, threadId: captured.threadId, requestId: captured.requestId,
       threadRevision: captured.threadRevision, selectionRevision: captured.selectionRevision,
-      error: "未收到交互入口准备回执，请重试。" }), 10_000)
+      error: "未收到交互入口准备回执，请重试。" }), session?.manualEntrySupported ? 95_000 : 10_000)
     return () => window.clearTimeout(timer)
-  }, [manualEntry, dispatch])
+  }, [manualEntry, session?.manualEntrySupported, dispatch])
   useEffect(() => {
     setControlError("")
     setStatus("")
@@ -273,8 +273,9 @@ export function CodingAgentPanel({
   }, [clearEnablePollTimers])
 
   const readyAgents = useMemo(
-    () => acpAgents.filter((a) => a.enabled !== false && a.command),
-    [acpAgents],
+    () => acpAgents.filter((a) => a.enabled !== false &&
+      (state.acpNative ? a.source === "config" && !!a.id : !!a.command)),
+    [acpAgents, state.acpNative],
   )
 
   // Prefer first ready agent when list arrives / changes
@@ -487,7 +488,7 @@ export function CodingAgentPanel({
    * (true today), so we label under 工作区 as agent workspace status.
    */
   useEffect(() => {
-    if (!open || !effectiveWorkspace) {
+    if (!open || !effectiveWorkspace || state.acpNative) {
       setGitStatusLine(null)
       return
     }
@@ -507,7 +508,7 @@ export function CodingAgentPanel({
       )
     } catch { finish?.(false) }
     return () => { finish?.(false) }
-  }, [open, effectiveWorkspace, threadId])
+  }, [open, effectiveWorkspace, threadId, state.acpNative])
 
   useEffect(() => {
     if (!open) return
@@ -558,7 +559,7 @@ export function CodingAgentPanel({
       setStarting(false)
       return
     }
-    flash("正在启动…请在下方确认条点「允许」")
+    flash(state.acpNative ? "请在桌面的「程序与工具」核对本次启动。" : "正在启动…请在下方确认条点「允许」")
     const page_context = formatPageContext({
       pageUrl,
       pageTitle,
@@ -569,8 +570,9 @@ export function CodingAgentPanel({
       currentSelectionRef.current.revision === capture.threadRevision && currentSelectionRef.current.selectionRevision === capture.selectionRevision
     const sent = sendCodingOperation({ sessionId: "", threadId }, dispatch, {
       type: "acp.ui_start", agent_id: agentId, goal: goal.trim(), workspace_root: ws, mode,
-      cloud_disclosure_accepted: true, page_context, page_url: pageUrl || undefined,
-      page_title: pageTitle || undefined, repo_hint: repoHint ? `${repoHint.owner}/${repoHint.name}` : undefined,
+      cloud_disclosure_accepted: true,
+      ...(state.acpNative ? {} : { page_context, page_url: pageUrl || undefined,
+        page_title: pageTitle || undefined, repo_hint: repoHint ? `${repoHint.owner}/${repoHint.name}` : undefined }),
     }, capture, current, error => {
       if (error) {
         flash(error, 6000)
@@ -587,6 +589,7 @@ export function CodingAgentPanel({
     })
     if (!sent) setStarting(false)
   }, [
+    state.acpNative,
     threadId,
     state.activeThreadId,
     state.activeThreadSelectionRevision,
@@ -1032,9 +1035,9 @@ export function CodingAgentPanel({
         {!live ? (
           <div style={styles.setup}>
             {readyAgents.length > 0 ? (
-              <p style={styles.footnote}>{codingHandoffCopy.firstRunNote}</p>
+              <p style={styles.footnote}>{state.acpNative ? "请选择在桌面分享的工作区。任务会交给你核对的本机程序。" : codingHandoffCopy.firstRunNote}</p>
             ) : (
-              <div style={styles.banner}>{codingHandoffCopy.agentNotFoundBody}</div>
+              <div style={styles.banner}>{state.acpNative ? "请在桌面的「程序与工具」保存并分享 ACP 连接。" : codingHandoffCopy.agentNotFoundBody}</div>
             )}
 
             <label style={styles.field}>
@@ -1089,20 +1092,23 @@ export function CodingAgentPanel({
                   />
                   {codingHandoffCopy.disclosureCheckbox}
                 </label>
-                <label style={styles.check} title={codingHandoffCopy.settingsOpenLocalTerminalHint}>
+                {state.acpNative ? (
+                  <p style={styles.footnote}>请在桌面核对启动与文件改动。程序输出只在桌面显示。</p>
+                ) : <label style={styles.check} title={codingHandoffCopy.settingsOpenLocalTerminalHint}>
                   <input
                     type="checkbox"
                     checked={configOpenLocalTerminal}
                     onChange={(e) => toggleOpenLocalTerminal(e.target.checked)}
                   />
                   {codingHandoffCopy.panelOpenLocalTerminal}
-                </label>
+                </label>}
                 {terminalNotice ? <p role="status" style={styles.footnote}>{terminalNotice}</p> : null}
                 {terminalReceiptError(state.immediateSave) ? <p role="status" style={styles.footnote}>{terminalReceiptError(state.immediateSave)}</p> : null}
                 {(() => {
                   // Disable while starting OR any pending L2 confirm (avoid double ui_start)
                   const ctaDisabled =
                     starting ||
+                    (state.acpNative === true && !storeAcpEnabled) ||
                     // Workspace missing: still enable CTA — doStart opens picker then auto-continues
                     pendingConfirm ||
                     !goal.trim() ||
@@ -1133,6 +1139,8 @@ export function CodingAgentPanel({
                       >
                         {starting
                           ? "启动中…"
+                          : state.acpNative && !storeAcpEnabled
+                            ? "请先在设置中开启编程接力"
                           : !(storeAcpEnabled || acpEnabled)
                             ? codingHandoffCopy.ctaEnableAndStart
                             : mode === "propose_diff"
@@ -1148,7 +1156,7 @@ export function CodingAgentPanel({
                     </>
                   )
                 })()}
-                {!(storeAcpEnabled || acpEnabled) ? (
+                {!state.acpNative && !(storeAcpEnabled || acpEnabled) ? (
                   <p style={styles.footnote}>{codingHandoffCopy.discoveredNeedEnable}</p>
                 ) : null}
               </>
@@ -1187,7 +1195,7 @@ export function CodingAgentPanel({
             </select>
           </label>
         ) : null}
-        {session ? <p style={styles.footnote}>受管 bridge：{session.executionPhase === "preparing" ? "准备中（已占位）" : session.executionPhase === "running" ? "已启动（不证明 CLI 登录或模型可用）" : session.executionPhase === "closing" ? "关闭中（仍占位）" : session.executionPhase === "released" ? "占位已释放" : "执行状态未确认（旧回执未提供）"}</p> : null}
+        {session && !state.acpNative ? <p style={styles.footnote}>受管 bridge：{session.executionPhase === "preparing" ? "准备中（已占位）" : session.executionPhase === "running" ? "已启动（不证明 CLI 登录或模型可用）" : session.executionPhase === "closing" ? "关闭中（仍占位）" : session.executionPhase === "released" ? "占位已释放" : "执行状态未确认（旧回执未提供）"}</p> : null}
         {/* Live session shell (main surface) */}
         {session ? (
           <div style={styles.session}>
@@ -1266,7 +1274,7 @@ export function CodingAgentPanel({
               </div>
             </div>
 
-            {session.state === "offered" ? <div style={styles.composerCol}>
+            {session.state === "offered" && !state.acpNative ? <div style={styles.composerCol}>
               <label style={styles.footnote}><input type="checkbox" checked={cloudDisclosure}
                 onChange={e => setCloudDisclosure(e.target.checked)} />{codingHandoffCopy.disclosureCheckbox}</label>
               <button type="button" style={styles.secondary} disabled={!cloudDisclosure || pendingConfirm || starting}
@@ -1309,12 +1317,13 @@ export function CodingAgentPanel({
               </div>
             ) : null}
 
-            {session.transport === "cli" ? (
+            {session.transport === "cli" || session.manualEntrySupported ? (
               <div style={styles.transportNote}>
                 <button type="button" style={styles.secondary} onClick={prepareManualEntry} disabled={manualEntry?.pending === true}>
                   {manualEntry?.pending ? "正在准备交互启动命令…" : "准备交互启动命令"}
                 </button>
                 <p style={styles.footnote}>这是新开交互 Agent 的手动入口，不会恢复或切换到监视中的会话，也不会自动执行。</p>
+                {session.manualEntrySupported && <p style={styles.footnote}>请在桌面的「程序与工具」核对并批准分享启动路径。</p>}
                 {manualEntry?.error ? <p role="alert" style={styles.err}>{manualEntry.error}</p> : null}
                 {manualEntry?.commandLine && manualEntry.shell ? <>
                   <p style={styles.footnote}>请在 {manualEntry.shell} 中手动执行。任务内容可另用「复制任务包」粘贴。</p>

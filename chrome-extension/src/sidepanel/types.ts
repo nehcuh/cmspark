@@ -459,6 +459,7 @@ export interface SecurityConfirmationRequest {
 
 /** ADR-015 FleetStrip snapshot from companion fleet.status */
 export interface FleetWorkerView {
+  single_shot?: boolean
   id: string
   alias: string
   worker_role_label?: string | null

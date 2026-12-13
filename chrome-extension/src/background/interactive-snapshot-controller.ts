@@ -96,8 +96,33 @@ export class InteractiveSnapshotController {
     catch (e) { await this.cache.finish(s); throw e }
     return output
   }
-  async act(owner: SnapshotOwner, tabId: number, action: "click" | "type" | "hover" | "dblclick" | "select_option", params: Record<string, any>) {
-    if (typeof params.snapshot_id !== "string" || !uuid.test(params.snapshot_id) || !Number.isInteger(params.element_id) || params.element_id < 1 || params.element_id > 64 || ["selector", "text", "exact"].some(k => Object.hasOwn(params, k))) throw new SnapshotRefusal("SNAPSHOT_STALE")
+  async act(owner: SnapshotOwner, tabId: number, action: "click" | "type" | "hover" | "dblclick" | "select_option" | "fill_form" | "drag_and_drop" | "navigate", params: Record<string, any>) {
+    const validId = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 64
+    const bindingIds: number[] = []
+    const extra: Record<string, unknown> = {}
+    if (action === "fill_form" || action === "drag_and_drop" || action === "navigate") {
+      const keys = action === "fill_form" ? ["fields"] : ["element_id", action === "navigate" ? "target_url" : "to_element_id"]
+      if (Object.keys(params).some(k => !["tabId","snapshot_id","__thread_id",...keys].includes(k))) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
+      if (action === "fill_form") {
+        if (!Array.isArray(params.fields) || params.fields.length < 1 || params.fields.length > 8) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
+        for (const field of params.fields) {
+          if (!field || typeof field !== "object" || Object.keys(field).length !== 2 || !validId(field.element_id) ||
+              bindingIds.includes(field.element_id) || typeof field.value !== "string" || !field.value.trim() ||
+              Array.from(field.value).length > 256) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
+          bindingIds.push(field.element_id)
+        }
+        extra.fields = params.fields
+      } else if (action === "drag_and_drop") {
+        if (!validId(params.to_element_id) || params.to_element_id === params.element_id) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
+        bindingIds.push(params.element_id, params.to_element_id)
+        extra.destination = params.to_element_id - 1
+      } else {
+        if (typeof params.target_url !== "string" || params.target_url.length > 2048) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
+        extra.url = params.target_url
+      }
+    }
+    const element = bindingIds[0] ?? params.element_id
+    if (typeof params.snapshot_id !== "string" || !uuid.test(params.snapshot_id) || !validId(element) || ["selector", "text", "exact"].some(k => Object.hasOwn(params, k))) throw new SnapshotRefusal("SNAPSHOT_STALE")
     if (action === "type" && (typeof params.value !== "string" || new TextEncoder().encode(params.value).length > 16384)) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
     if (["hover","dblclick","select_option"].includes(action)) {
       const allowed = ["tabId","snapshot_id","element_id","__thread_id", ...(action === "select_option" ? ["value"] : [])]
@@ -109,17 +134,28 @@ export class InteractiveSnapshotController {
     const s = this.cache.reserve(owner, tabId, params.snapshot_id), group = s.claim.group
     let groupStarted = false
     try {
-      const binding = s.binding, record = s.records[params.element_id - 1]
+      const binding = s.binding, record = s.records[element - 1]
       if (!binding || !record) throw new SnapshotRefusal("SNAPSHOT_STALE")
       await this.verify(s, binding); this.cache.check(s)
       groupStarted = true
       const target = await this.cdp(tabId, "DOM.resolveNode", { backendNodeId: record.backendId, executionContextId: binding.contextId, objectGroup: group }); this.cache.check(s)
+      const siblings = []
+      for (const index of bindingIds.slice(1)) {
+        const other = s.records[index - 1]
+        if (!other) throw new SnapshotRefusal("SNAPSHOT_STALE")
+        const resolved = await this.cdp(tabId, "DOM.resolveNode", { backendNodeId: other.backendId, executionContextId: binding.contextId, objectGroup: group })
+        this.cache.check(s)
+        if (typeof resolved?.object?.objectId !== "string") throw new SnapshotRefusal("SNAPSHOT_STALE")
+        siblings.push({ objectId: resolved.object.objectId })
+      }
       const doc = await this.cdp(tabId, "DOM.resolveNode", { backendNodeId: binding.documentId, executionContextId: binding.contextId, objectGroup: group }); this.cache.check(s)
       if (typeof target?.object?.objectId !== "string" || typeof doc?.object?.objectId !== "string") throw new SnapshotRefusal("SNAPSHOT_STALE")
       await this.verify(s, binding); this.cache.check(s)
-      const reply = await this.cdp(tabId, "Runtime.callFunctionOn", { objectId: target.object.objectId, functionDeclaration: interactiveSnapshotInWorld.toString(), arguments: [{ value: { mode: "act", action, ...(action === "type" || action === "select_option" ? { value: params.value } : {}), expected: { index: params.element_id - 1, signature: binding.signature } } }, { objectId: doc.object.objectId }], returnByValue: true, awaitPromise: false })
+      const reply = await this.cdp(tabId, "Runtime.callFunctionOn", { objectId: target.object.objectId, functionDeclaration: interactiveSnapshotInWorld.toString(), arguments: [{ value: { mode: "act", action, ...extra, ...(action === "type" || action === "select_option" ? { value: params.value } : {}), expected: { index: element - 1, signature: binding.signature } } }, { objectId: doc.object.objectId }, ...siblings], returnByValue: true, awaitPromise: false })
       const data = this.value(reply)
       const acknowledged = action === "click" ? data?.clicked === true : action === "type" ? data?.typed === true :
+        action === "fill_form" ? data?.filled === bindingIds.length && data?.effect_verified === false :
+        action === "navigate" ? data?.dispatched === action && data.effect_verified === false && data.target_url === params.target_url :
         action === "select_option" ? data?.selected === true : data?.dispatched === action && data.effect_verified === false
       if (!acknowledged || data?.locator_kind !== "snapshot") throw new SnapshotRefusal("SNAPSHOT_FAILED")
       return { success: true as const, data }

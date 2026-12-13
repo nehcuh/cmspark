@@ -198,6 +198,8 @@ export function SettingsSlideout() {
   const [autoApprovedConfirm, setAutoApprovedConfirm] = useState(false)
   const [wsSecretInput, setWsSecretInput] = useState("")
   const [wsPaired, setWsPaired] = useState<boolean | null>(null)
+  const [wsDesktop, setWsDesktop] = useState("")
+  const [wsPairingBusy, setWsPairingBusy] = useState(false)
   const [wsPairingMsg, setWsPairingMsg] = useState<{ ok: boolean; text: string } | null>(null)
   // PR-B God-mode: the typed-confirmation sub-panel + its input + feedback.
   const [godmodeConfirm, setGodmodeConfirm] = useState(false)
@@ -424,15 +426,32 @@ export function SettingsSlideout() {
     setExternalModelDraft(null)
     // #259: Windows SAPI probe (win32 → helper/System.Speech rows; other → no-op).
     chrome.runtime.sendMessage({ type: "voice.system.state" })
-    chrome.runtime.sendMessage({ type: "ws.getPairingStatus" }, (resp: { paired?: boolean } | undefined) => {
-      const paired = !!resp?.paired
-      setWsPaired(paired)
-    })
     // Coding agents: list even when acp.enabled=false (discovery ≠ feature gate)
     chrome.runtime.sendMessage({ type: "acp.list" }, () => {
       void chrome.runtime.lastError
     })
   }, [state.settingsOpen])
+
+  useEffect(() => {
+    if (!state.settingsOpen) {
+      setWsSecretInput("")
+      setWsPairingMsg(null)
+      return
+    }
+    let active = true
+    chrome.runtime.sendMessage({ type: "ws.getPairingStatus" }, (resp?: { paired?: boolean; desktop?: string; port?: number; unavailable?: boolean }) => {
+      const error = chrome.runtime.lastError
+      if (!active) return
+      if (error || resp?.unavailable) {
+        setWsDesktop("暂时无法读取本机配对")
+        setWsPaired(null)
+        return
+      }
+      setWsPaired(!!resp?.paired)
+      setWsDesktop(resp?.desktop === "rust" ? `Rust 独立版 · 端口 ${resp.port}` : resp?.desktop === "legacy" ? "旧版 Companion" : "")
+    })
+    return () => { active = false }
+  }, [state.settingsOpen, state.connectionState, wsPairingBusy])
 
   // #860 §7: the checkbox is bound to the stored grant, which chat dictation
   // reads before every recording. It is not a per-visit draft. The slideout
@@ -1498,19 +1517,21 @@ export function SettingsSlideout() {
     })
   }
 
-  // Saving a pairing code and completing the handshake are separate states.
   const handleWsPair = () => {
+    if (wsPairingBusy) return
     const secret = wsSecretInput.trim()
     if (!secret) {
       setWsPairingMsg({ ok: false, text: "请粘贴完整配对码" })
       return
     }
-    setWsPairingMsg({ ok: true, text: "配对中，正在重连…" })
+    setWsPairingBusy(true)
+    setWsPairingMsg(null)
     chrome.runtime.sendMessage({ type: "ws.setSecret", secret }, (resp: { ok?: boolean; error?: string }) => {
-      if (resp?.ok) {
+      setWsPairingBusy(false)
+      if (!chrome.runtime.lastError && resp?.ok) {
         setWsPaired(true)
         setWsSecretInput("")
-        setWsPairingMsg({ ok: true, text: "配对码已保存" })
+        setWsPairingMsg({ ok: true, text: "配对成功。下次打开扩展时会自动重连。" })
       } else {
         setWsPairingMsg({ ok: false, text: resp?.error || "配对失败" })
       }
@@ -1910,7 +1931,7 @@ export function SettingsSlideout() {
           {/* --- Connection (P0-2B WS pairing) --- */}
           <div style={styles.field}>
             <label style={styles.label}>
-              WS 配对密钥{" "}
+              {wsDesktop || "本机配对"}{" "}
               <span style={{
                 fontSize: 10,
                 fontWeight: 400,
@@ -1927,18 +1948,24 @@ export function SettingsSlideout() {
                 style={{ ...styles.input, flex: 1 }}
                 type="password"
                 value={wsSecretInput}
+                disabled={wsPairingBusy}
+                aria-label="配对码"
                 onChange={e => setWsSecretInput(e.target.value)}
                 placeholder="粘贴独立版配对码或旧版密钥"
                 autoComplete="off"
                 spellCheck={false}
               />
-              <button style={styles.toggleBtn} onClick={handleWsPair}>配对</button>
+              <button type="button" style={styles.toggleBtn} disabled={wsPairingBusy} onClick={handleWsPair}>
+                {wsPairingBusy ? "验证中…" : wsPaired ? "验证并切换" : "配对"}
+              </button>
             </div>
             <div style={styles.helpText}>
-              请在独立版中填入此扩展 ID <code>{chrome.runtime.id}</code>，启动扩展服务并复制完整配对码。配对会替换已保存的密钥和端口。使用旧版时可运行 <code>cmspark-agent settings --ws-secret</code> 查看密钥。
+              在 Rust 独立版填入扩展 ID <code>{chrome.runtime.id}</code>，开启本机连接，再把完整配对码粘贴到这里。旧版仍在运行时请选择备用端口。
+              <br />验证和保存成功后才切换，已有任务不会迁移。请先结束录制和进行中的任务。
+              <br />如需切回旧版，请启动原来的 Companion 并用 <code>cmspark-agent settings --ws-secret</code> 查看密钥。
             </div>
             {wsPairingMsg && (
-              <div style={{ ...styles.helpText, color: wsPairingMsg.ok ? tokens.success : tokens.danger, marginTop: 4 }}>
+              <div role="status" style={{ ...styles.helpText, color: wsPairingMsg.ok ? tokens.success : tokens.danger, marginTop: 4 }}>
                 {wsPairingMsg.text}
               </div>
             )}
@@ -1947,7 +1974,7 @@ export function SettingsSlideout() {
 
           <SettingsPage id="connection-maintenance" active={activeDestination === "connection-maintenance"}>
             <dl className="cm-settings-connection-details">
-              <dt>Companion 连接</dt><dd>{connectionLabel(state.connectionState)}</dd>
+              <dt>{wsDesktop || "桌面端连接"}</dt><dd>{connectionLabel(state.connectionState)}</dd>
               <dt>配对状态</dt><dd>{wsPaired === null ? "检测中" : !wsPaired ? "尚未配对" : state.connectionState === "connected" ? "已配对" : "已保存，未连接"}</dd>
               <dt>配置版本</dt><dd>{state.configRevision && !state.configEpochInvalid ? "已同步" : "暂无法确认"}</dd>
             </dl>
@@ -4357,7 +4384,8 @@ export function SettingsSlideout() {
 
           <SettingsPage id="tools-coding" active={activeDestination === "tools-coding"}>
           <CodingHandoffSettingsSection
-            acpEnabled={!!(config as { acp?: { enabled?: boolean } }).acp?.enabled}
+            nativeReview={state.acpNative}
+            acpEnabled={state.acpNative ? state.acpEnabled : !!(config as { acp?: { enabled?: boolean } }).acp?.enabled}
             maxConcurrentSessions={(config as { acp?: { max_concurrent_sessions?: 1 | 2 | 3 | 4 } }).acp?.max_concurrent_sessions ?? 1}
             onChangeMaxConcurrentSessions={value => {
               stageNested("acp", { max_concurrent_sessions: value })

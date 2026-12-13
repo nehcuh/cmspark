@@ -49,6 +49,7 @@ export function createPanelMeetingCapture(options: {
       if (loaded.meeting.privacy?.audio_retained) throw new Error("audio_retention_unsupported")
       if (options.saveRecording && loaded.meeting.desktop_wave_allowed === false) throw new Error("recording_not_approved")
       if (desktop) {
+        if (loaded.meeting.desktop_video_supported === false) throw new Error("desktop_recording_unsupported")
         if (loaded.meeting.desktop_video_allowed === false) {
           options.desktop!.report("请先在桌面会议页允许本次录屏与声音保存。")
           throw new Error("desktop_permission_denied")

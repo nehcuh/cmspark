@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/rust-desktop.yml'
       - '.nvmrc'
+      - 'companion/package.json'
+      - 'companion/assets/cmspark.png'
+      - 'companion/assets/cmspark.ico'
       - 'rust/desktop/**'
       - 'rust/lease/**'
       - 'rust/verification/**'
@@ -76,6 +79,25 @@ jobs:
       - name: Build a release with platform assets
         working-directory: rust/desktop
         run: cargo build --locked --release --features standalone --bin cmspark-native
+      - name: Verify embedded audio license notices before opening the application
+        shell: bash
+        working-directory: rust/desktop
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { readFileSync } from 'node:fs';
+          import { strictEqual } from 'node:assert';
+          const app = './target/release/cmspark-native' + (process.platform === 'win32' ? '.exe' : '');
+          const read = path => readFileSync(path, 'utf8');
+          let notices = read('whisper-licenses.txt');
+          if (process.platform !== 'darwin') {
+            notices += '\nopus-pure\n\n' + read('licenses/opus-pure/LICENSE') + '\n' + read('licenses/opus-pure/ATTRIBUTION.md');
+            notices += '\ncpal and dasp_sample\n\n' + read('licenses/cpal/LICENSE');
+            notices += '\nalsa (Linux only)\n\n' + read('licenses/alsa/LICENSE-MIT');
+            notices += '\nalsa-sys (Linux only)\n\n' + read('licenses/alsa-sys/LICENSE');
+          }
+          strictEqual(execFileSync(app, ['--licenses'], {encoding: 'utf8', timeout: 10000}), notices);
+          NODE
       - name: Verify Windows shader output
         if: runner.os == 'Windows'
         shell: pwsh
@@ -84,6 +106,16 @@ jobs:
               Where-Object { $_.FullName -like '*gpui-pre-d3d11*' -and $_.Length -gt 0 })
           if ($shaders.Count -lt 16) { throw 'Missing compiled GPUI shader variants' }
           Get-FileHash rust/desktop/target/release/cmspark-native.exe
+      - name: Package the standalone desktop and test a temporary user installation
+        if: runner.os != 'macOS'
+        working-directory: rust/desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=target/release/cmspark-native
+          if [[ "$RUNNER_OS" = Windows ]]; then bin="$bin.exe"; fi
+          archive=$(cargo run --quiet --release --locked --features standalone --example package-native -- "$bin")
+          node tests/package-native.mjs "$bin" "${archive%$'\r'}"
       - name: Start the Linux release under Xvfb
         if: runner.os == 'Linux'
         working-directory: rust/desktop

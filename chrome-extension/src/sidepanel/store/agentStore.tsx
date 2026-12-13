@@ -64,6 +64,7 @@ export type CodingSessionState = {
   mode?: string
   hasPendingDiff?: boolean
   transport?: "acp" | "cli" | string
+  manualEntrySupported?: boolean
   timeline?: Array<{
     id?: string
     kind?: string
@@ -104,6 +105,7 @@ export type CodingSessionEvent = {
   partial?: boolean
   mode?: string
   pending_diffs?: unknown[]
+  manual_entry_supported?: boolean
   transport?: string
   timeline?: CodingSessionState["timeline"]
   open_local_terminal?: boolean
@@ -416,6 +418,7 @@ export interface AgentState {
   /** Last acp.list payload (agents + enabled flag). */
   acpAgents: AcpAgentInfo[]
   acpEnabled: boolean
+  acpNative?: boolean
   /** computer.state 只读镜像(null = 尚未查询;WP4 不做面板内全局开关切换)。 */
   computerCoordinateEnabled: boolean | null
   // WP5-I4 实验层模型切片——全部只读镜像,无乐观更新(设置页实验区消费):
@@ -704,7 +707,7 @@ export type AgentAction =
   | { type: "ACP_HISTORY_REQUEST"; threadId: string; requestId: string; selectionRevision: number }
   | { type: "ACP_HISTORY_RESULT"; message: unknown }
   | { type: "ACP_HISTORY_INVALIDATE" }
-  | { type: "SET_ACP_LIST"; enabled: boolean; agents: AcpAgentInfo[] }
+  | { type: "SET_ACP_LIST"; enabled: boolean; agents: AcpAgentInfo[]; nativeReview?: boolean }
   | { type: "CLEAR_CODING_SESSION"; sessionId: string; threadRevision?: number; selectionRevision?: number }
   | { type: "ACP_CANCEL_RECEIPT"; sessionId: string; threadId: string }
   | { type: "ACP_CONTROL_ERROR"; sessionId: string; threadId: string; error: string }
@@ -1869,6 +1872,10 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           ? pending.some((d: any) => d && d.applyable === true)
           : previous?.hasPendingDiff,
         transport: e.transport ?? previous?.transport,
+        manualEntrySupported: (e.transport ?? previous?.transport) === "acp" &&
+          (e.state ?? previous?.state) === "closed" &&
+          (e.manual_entry_supported === true ||
+            (e.manual_entry_supported === undefined && previous?.manualEntrySupported === true)),
         timeline: Array.isArray(e.timeline) ? e.timeline : previous?.timeline,
         openLocalTerminal: e.open_local_terminal ?? previous?.openLocalTerminal,
         localTerminal: e.local_terminal ?? previous?.localTerminal,
@@ -1982,6 +1989,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       return {
         ...state,
         acpEnabled: action.enabled === true,
+        acpNative: action.nativeReview ?? state.acpNative,
         ...(action.enabled === true ? {} : { codingHistory: null }),
         acpAgents: Array.isArray(action.agents) ? action.agents : [],
       }

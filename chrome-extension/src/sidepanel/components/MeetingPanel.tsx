@@ -169,7 +169,7 @@ function desktopAudioLabel(source: DesktopMeetingMedia["audioSource"]): string {
 /** Every desktop selection failure returns the panel to idle so stop/generate stay reachable. */
 const DESKTOP_SELECTION_FAILURE_CODES = [
   "capture_cancelled", "desktop_permission_denied", "desktop_no_shared_audio",
-  "desktop_no_media", "desktop_selection_failed", "desktop_source_lost",
+  "desktop_no_media", "desktop_selection_failed", "desktop_source_lost", "desktop_recording_unsupported",
 ]
 
 export function MeetingPanel(props: {
@@ -1109,8 +1109,9 @@ export function MeetingPanel(props: {
         setMicrophoneFallback(null)
         if (desktopInput) updateDesktopSurface(null)
         setCaptureBusy(code === "capture_busy")
-        setError(code === "recording_not_approved" ? "请在桌面会议页单独允许保存本次麦克风录音，或选择仅转写。" :
-          code.startsWith("external_") ? meetingAsrError(code) : meetingCaptureErrorMessage(code))
+        if (code === "recording_not_approved") setError("请在桌面会议页单独允许保存本次麦克风录音，或选择仅转写。")
+        else if (code === "desktop_recording_unsupported") setError("当前桌面版暂不支持保存扩展录屏，请改用麦克风录音或仅转写。")
+        else setError(code.startsWith("external_") ? meetingAsrError(code) : meetingCaptureErrorMessage(code))
         if (desktopInput && code === "capture_cancelled") {
           setDesktopMessage(fallbackDeclinedRef.current ? "已取消本次选择。请重新选择共享来源并勾选共享声音，或改用仅麦克风。" : "")
           fallbackDeclinedRef.current = false

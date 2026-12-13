@@ -136,19 +136,95 @@ test("socket replacement ends the old terminal even on silent wake/reconnect pat
     if (cause === "wake") { old.readyState = MockWebSocket.CLOSING; client.checkAndReconnect() }
     if (cause === "send") { old.readyState = MockWebSocket.CLOSING; client.send({ type: "system.ping" }) }
     if (cause === "force") client.forceReconnect()
-    if (cause === "pairing") client.setSecret("de".repeat(32))
+    if (cause === "pairing") {
+      client.setSecret("de".repeat(32))
+      const staged = MockWebSocket.instances.at(-1)!
+      staged.simulateOpen()
+      assert.equal(old.closeCalls, 0, "retain the working connection until proof")
+      await staged.authenticate()
+    }
     await flush()
     assert.equal(delivered.at(-1)?.code, "disconnected", cause)
     assert.equal(delivered.filter(frame => frame.code === "disconnected").length, 1, "notify once")
     if (cause === "close") client.connect()
     const current = MockWebSocket.instances.at(-1)!
-    current.simulateOpen()
-    await current.authenticate()
+    if (cause !== "pairing") {
+      current.simulateOpen()
+      await current.authenticate()
+    }
     onPortMessage({ type: "terminal.input", id: "old-pty", b64: "eA==" })
     onPortMessage({ type: "terminal.ping", id: "old-pty" })
     current.simulateMessage({ type: "terminal.heartbeat", id: "old-pty" })
     assert.deepEqual(current.sent, [], "old terminal must never send into replacement socket")
   }
+})
+
+test("storage failure on wake does not fall back to the old Companion or park forever", async () => {
+  installGlobals("cmspark-rust-v1." + "cd".repeat(32) + ".31249")
+  const { client } = makeClient()
+  const runtime: { lastError?: object } = { lastError: { message: "temporarily unavailable" } }
+  ;(globalThis as any).chrome.runtime = runtime
+  await client.connectStored()
+  assert.equal(MockWebSocket.instances.length, 0)
+  assert.deepEqual(await client.pairingStatus(), { unavailable: true })
+  delete runtime.lastError
+  client.checkAndReconnect()
+  await flush()
+  assert.equal(MockWebSocket.instances.length, 1)
+  assert.equal(MockWebSocket.instances[0].url, "ws://127.0.0.1:31249")
+  assert.deepEqual(await client.pairingStatus(), { paired: true, desktop: "rust", port: 31249 })
+})
+
+test("a stalled handshake expires on wake and never replays its application queue", async () => {
+  installGlobals("cmspark-rust-v1." + "cd".repeat(32) + ".31249")
+  const { client } = makeClient()
+  const now = Date.now
+  await client.connectStored()
+  const first = MockWebSocket.instances[0]
+  first.simulateOpen()
+  client.checkAndReconnect()
+  assert.equal(client.getDiag().pending, 0, "no heartbeat queued before auth")
+  assert.equal(client.send({ type: "config.get" }), true)
+  try {
+    Date.now = () => now() + 30_000
+    client.checkAndReconnect()
+  } finally { Date.now = now }
+  assert.equal(first.closeCalls, 1)
+  assert.equal(client.getDiag().pending, 0)
+  assert.equal(MockWebSocket.instances[1].url, first.url)
+  await flush()
+  assert.equal(client.getState(), "connecting")
+})
+
+test("stored legacy credentials cannot answer a former native port after a storage change", async () => {
+  installGlobals("cmspark-rust-v1." + "cd".repeat(32) + ".31249")
+  const { client } = makeClient()
+  await client.connectStored()
+  const first = MockWebSocket.instances[0]
+  first.simulateOpen()
+  ;(globalThis as any).chrome.storage.local.get = (_k: unknown, cb: Function) => cb({ wsSharedSecret: "ab".repeat(32) })
+  first.simulateMessage({ type: "auth.challenge", nonce: "ab".repeat(16) })
+  await flush()
+  assert.equal(first.closeCalls, 1)
+  assert.deepEqual(first.sent, [])
+})
+
+test("a rejected pairing cannot claim meeting state or close the previous socket", async () => {
+  installGlobals()
+  const { client } = makeClient()
+  await client.connectStored()
+  const before = MockWebSocket.instances[0]
+  before.simulateOpen()
+  await before.authenticate()
+  const same = client.desktopBrowserConnectionCurrent()
+  const paired = new Promise<boolean>(resolve => client.setSecret("cmspark-rust-v1." + "cd".repeat(32) + ".31249", resolve))
+  const staged = MockWebSocket.instances[1]
+  staged.simulateOpen()
+  staged.simulateMessage({ type: "auth.ok" })
+  assert.equal(await paired, false)
+  assert.equal(same() && client.getState() === "connected", true)
+  assert.equal(before.closeCalls, 0)
+  assert.equal(client.getDiag().pending, 0)
 })
 
 test("checkAndReconnect treats a CONNECTING socket as alive: no close, no new socket", () => {

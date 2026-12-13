@@ -1414,6 +1414,7 @@ export function useWebSocket() {
           dispatch({
             type: "SET_ACP_LIST",
             enabled: msg.enabled === true,
+            nativeReview: msg.native_review === true,
             agents: Array.isArray(msg.agents) ? msg.agents : [],
           })
           break

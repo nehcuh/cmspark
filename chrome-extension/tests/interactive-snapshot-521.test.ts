@@ -31,6 +31,16 @@ test("#521 real Bridge refuses params-supplied owner and malformed pair before e
   const raw = { tabId: 7, snapshot_id: recorded.data.snapshot_id, element_id: 1, value: "OWNED", locator_scope: { scope_id: "a".repeat(64), thread_id: "owned" } }
   assert.equal((await bridge.execute("type", raw)).data.error_code, "SNAPSHOT_SCOPE_REQUIRED")
   const owner = { scope_id: "a".repeat(64), thread_id: "owned" }
+  for (const tool of ["navigate","fill_form","drag_and_drop"]) {
+    assert.equal((await bridge.execute(tool, raw)).data.error_code, "SNAPSHOT_SCOPE_REQUIRED")
+    assert.equal((await bridge.execute(tool, raw, owner)).data.error_code, "SNAPSHOT_UNSUPPORTED_CONTROL")
+  }
+  const base = { tabId: 7, snapshot_id: recorded.data.snapshot_id }
+  const field = { element_id: 1, value: "test" }
+  for(const fields of [[],[field,field],[{...field,selector:"input"}],[{...field,element_id:0}]]) {
+    assert.equal((await bridge.execute("fill_form",{...base,fields},owner)).data.error_code,"SNAPSHOT_UNSUPPORTED_CONTROL")
+  }
+  assert.equal((await bridge.execute("drag_and_drop",{...base,element_id:1,to_element_id:1},owner)).data.error_code,"SNAPSHOT_UNSUPPORTED_CONTROL")
   assert.equal((await bridge.execute("type", { ...raw, snapshot_id: "" }, owner)).data.error_code, "SNAPSHOT_STALE")
   assert.equal((await bridge.execute("click", { tabId: 7, snapshot_id: recorded.data.snapshot_id, element_id: 1 }, owner)).data.error_code, "SNAPSHOT_STALE")
   assert.deepEqual({ cdp, attach, fallback }, { cdp: 0, attach: 0, fallback: 0 })
