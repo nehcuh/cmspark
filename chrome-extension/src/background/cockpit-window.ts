@@ -83,6 +83,50 @@ export function republishCockpitRect(): void {
   try { rectSink?.(lastPageRect) } catch { /* best-effort */ }
 }
 
+/** #723: how the worker asks the open cockpit page for its rect. The page answers through the same verified report. */
+type CockpitRectRequester = (tabId: number) => void
+let rectRequester: CockpitRectRequester | null = null
+export function setCockpitRectRequester(fn: CockpitRectRequester | null): void { rectRequester = fn }
+/**
+ * Asks the open cockpit page for its rect (#723). The worker calls this when
+ * it starts, when its socket reconnects, and on each of its own wake-ups.
+ *
+ * A covered page has its timers throttled, so it cannot be the only one that
+ * keeps the registration fresh; a message to it is not delayed. The worker's
+ * wake-up period, not the page's, then bounds the time a registration can go
+ * without a refresh.
+ *
+ * A worker with no owner reads the stored id and nothing more: a cockpit that
+ * was never recorded is left to the open, focus and close paths, and to the
+ * page's own report. Returns whether a page was asked.
+ */
+export async function refreshCockpitRect(): Promise<boolean> {
+  if (removing || !rectRequester) return false
+  // Never take a window away from an opening that is running.
+  const opening = openInFlight
+  if (opening) { try { await opening.promise } catch { return false } }
+  if (removing || openInFlight) return false
+  const held = owner
+  let id = held.id
+  if (id === null) {
+    let stored: unknown
+    try { stored = (await chrome.storage.session.get(COCKPIT_SESSION_KEY))?.[COCKPIT_SESSION_KEY] } catch { return false }
+    if (removing || openInFlight || owner !== held) return false
+    if (typeof stored !== "number" || !Number.isSafeInteger(stored) || stored < 0) return false
+    id = stored
+  }
+  const found = await getOwned(id)
+  // Meanwhile an opening may have started, or another path may have adopted.
+  if (removing || openInFlight || owner !== held) return false
+  // Closed while no worker was listening: record that, so no wake-up looks again.
+  if (!found) { adopt(null); return false }
+  if (held.id === null) adopt(id)
+  const tabId = found.tabs?.[0]?.id
+  if (!Number.isSafeInteger(tabId)) return false
+  try { rectRequester(tabId!) } catch { /* best-effort */ }
+  return true
+}
+
 export function getCockpitWindowId(): number | null { return owner.id }
 export function cockpitUrl(): string { return chrome.runtime.getURL(COCKPIT_PATH) }
 export function isCockpitTabUrl(tabUrl: string | undefined, expectedBase: string): boolean {
@@ -288,5 +332,5 @@ export async function claimCockpitNativeDocument(sender: chrome.runtime.MessageS
 }
 export function _resetCockpitWindowStateForTests(): void {
   owner = { id: null }; operation = {}; idleIntent = {}; openInFlight = null; hydrateInFlight = null; removing = null; persistence = Promise.resolve(); onRemovedHooked = false
-  rectSink = null; lastPageRect = null
+  rectSink = null; lastPageRect = null; rectRequester = null
 }

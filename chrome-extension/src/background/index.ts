@@ -39,8 +39,10 @@ import {
   cockpitStatus,
   focusCockpit,
   openOrFocusCockpit,
+  refreshCockpitRect,
   reportCockpitPageRect,
   republishCockpitRect,
+  setCockpitRectRequester,
   setCockpitRectSink,
 } from "./cockpit-window"
 import {
@@ -96,6 +98,11 @@ let wsClient: WSClient
 // #723: register our own cockpit rect as self-UI. Send-only; a waiting cockpit
 // is never hidden, minimized or auto-approved by this registration.
 setCockpitRectSink(frame => { try { wsClient?.send(frame) } catch { /* best-effort */ } })
+// #723: the cockpit module asks the open cockpit page for its rect through the
+// page's tab. The page answers with its ordinary cockpit.self_rect report.
+setCockpitRectRequester(tabId => {
+  try { chrome.tabs.sendMessage(tabId, { type: "cockpit.rect.request" }).catch(() => {}) } catch { /* best-effort */ }
+})
 const recordingReader = createRecordingReader(frame => wsClient?.getState() === "connected" && wsClient.send(frame))
 registerMeetingPlayback(recordingReader.open)
 const meetingVisualRelay = createMeetingVisualRelay()
@@ -327,9 +334,14 @@ function init() {
     url: "ws://127.0.0.1:23401",
     onMessage: handleCompanionMessage,
     // #723: the companion drops self-UI registrations when a connection ends,
-    // so an open cockpit re-registers itself on every reconnect. Kept outside
-    // handleStateChange, whose exact text other tests compile on its own.
-    onStateChange: (state) => { handleStateChange(state); if (state === "connected") republishCockpitRect() },
+    // so an open cockpit re-registers itself on every reconnect: what the
+    // worker already knows goes at once, and the page is asked for its current
+    // rect right after. Kept outside handleStateChange, whose exact text other
+    // tests compile on its own.
+    onStateChange: (state) => {
+      handleStateChange(state)
+      if (state === "connected") { republishCockpitRect(); void refreshCockpitRect() }
+    },
     onConnectionLost: () => {
       recordingReader.disconnect()
       clearMirrorOnDisconnect()
@@ -341,7 +353,10 @@ function init() {
   })
 
   wsClient.connect()
-  keepAlive.start(() => wsClient.checkAndReconnect())
+  // #723: every keep-alive wake-up also asks the open cockpit page for its
+  // rect. A covered page has its timers throttled; the worker's alarm is the
+  // clock that keeps the registration fresh.
+  keepAlive.start(() => { wsClient.checkAndReconnect(); void refreshCockpitRect() })
   setupMessageHandlers()
 
   // Long-lived ports keep the service worker alive while UI surfaces are open
@@ -388,6 +403,10 @@ function init() {
       })
     }
   })
+  // #723: a worker that starts while the cockpit is already open (Chrome
+  // terminated and restarted it) takes the window back and asks its page for
+  // the rect, instead of dropping every report until an open, focus or close.
+  void refreshCockpitRect()
 }
 
 function handleStateChange(state: "connected" | "connecting" | "disconnected") {
