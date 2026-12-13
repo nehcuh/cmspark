@@ -1,5 +1,6 @@
 import { InteractiveSnapshotCache, SnapshotRefusal, type SnapshotOwner, type SnapshotSlot, type SnapshotBinding, type SnapshotRecord, type SnapshotCode, SnapshotCleanup } from "./interactive-snapshot-cache"
 import { interactiveSnapshotInWorld, snapshotMetadata, snapshotOutput } from "./interactive-snapshot"
+import { articlePattern } from "./native-article"
 
 type Cdp = (tabId: number, method: string, params?: any) => Promise<any>
 const refused = new Set<SnapshotCode>(["SNAPSHOT_SCOPE_REQUIRED", "SNAPSHOT_STALE", "SNAPSHOT_INCOMPLETE", "SNAPSHOT_CAPACITY", "SNAPSHOT_UNSUPPORTED_DOCUMENT", "SNAPSHOT_UNSUPPORTED_CONTROL", "ELEMENT_OCCLUDED", "SNAPSHOT_FAILED", "ELEMENT_AMBIGUOUS"])
@@ -47,7 +48,7 @@ export class InteractiveSnapshotController {
     try { await this.cdp(s.tabId, "Runtime.releaseObjectGroup", { objectGroup: group }); return true }
     catch { this.cache.holdFailedCleanup(s); return false }
   }
-  async collect(owner: SnapshotOwner, tabId: number, existing?: SnapshotSlot, native = false) {
+  async collect(owner: SnapshotOwner, tabId: number, existing?: SnapshotSlot, native = false, articles = false) {
     const s = existing ?? await this.cache.begin(owner, tabId), group = s.claim.group
     this.cache.check(s)
     if (s.owner.scope_id !== owner.scope_id || s.owner.thread_id !== owner.thread_id || s.tabId !== tabId) throw new SnapshotRefusal("SNAPSHOT_STALE")
@@ -59,11 +60,11 @@ export class InteractiveSnapshotController {
       const world = await this.cdp(tabId, "Page.createIsolatedWorld", { frameId: first.frameId, worldName: "cmspark-numbered-controls-v1" }); this.cache.check(s)
       if (!Number.isSafeInteger(world?.executionContextId) || world.executionContextId <= 0) throw new SnapshotRefusal("SNAPSHOT_FAILED")
       s.initializing = false
-      binding = { ...first, contextId: world.executionContextId, signature: "" }
+      binding = { ...first, contextId: world.executionContextId, signature: "", articles: native && articles }
       s.binding = binding
       await this.verify(s, binding); this.cache.check(s)
       groupStarted = true
-      const collect = await this.cdp(tabId, "Runtime.callFunctionOn", { functionDeclaration: interactiveSnapshotInWorld.toString(), executionContextId: binding.contextId, arguments: [{ value: { mode: "collect" } }], objectGroup: group, returnByValue: false, awaitPromise: false })
+      const collect = await this.cdp(tabId, "Runtime.callFunctionOn", { functionDeclaration: interactiveSnapshotInWorld.toString(), executionContextId: binding.contextId, arguments: [{ value: { mode: "collect", ...(binding.articles ? {articlePattern} : {}) } }], objectGroup: group, returnByValue: false, awaitPromise: false })
       this.cache.check(s)
       if (collect?.exceptionDetails || typeof collect?.result?.objectId !== "string") throw new SnapshotRefusal("SNAPSHOT_FAILED")
       const objectId = collect.result.objectId
@@ -96,12 +97,12 @@ export class InteractiveSnapshotController {
     catch (e) { await this.cache.finish(s); throw e }
     return output
   }
-  async act(owner: SnapshotOwner, tabId: number, action: "get_element_info" | "click" | "type" | "hover" | "dblclick" | "select_option" | "fill_form" | "drag_and_drop" | "navigate", params: Record<string, any>) {
+  async act(owner: SnapshotOwner, tabId: number, action: "get_element_info" | "click" | "type" | "hover" | "dblclick" | "select_option" | "fill_form" | "drag_and_drop" | "navigate" | "review_article", params: Record<string, any>) {
     const validId = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 64
     const bindingIds: number[] = []
     const extra: Record<string, unknown> = {}
-    if (action === "fill_form" || action === "drag_and_drop" || action === "navigate") {
-      const keys = action === "fill_form" ? ["fields"] : ["element_id", action === "navigate" ? "target_url" : "to_element_id"]
+    if (action === "fill_form" || action === "drag_and_drop" || action === "navigate" || action === "review_article") {
+      const keys = action === "fill_form" ? ["fields"] : ["element_id", action === "drag_and_drop" ? "to_element_id" : "target_url"]
       if (Object.keys(params).some(k => !["tabId","snapshot_id","__thread_id",...keys].includes(k))) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
       if (action === "fill_form") {
         if (!Array.isArray(params.fields) || params.fields.length < 1 || params.fields.length > 8) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
@@ -136,6 +137,10 @@ export class InteractiveSnapshotController {
     try {
       const binding = s.binding, record = s.records[element - 1]
       if (!binding || !record) throw new SnapshotRefusal("SNAPSHOT_STALE")
+      if (binding.articles) extra.articlePattern = articlePattern
+      if (action === "review_article" && (!binding.articles || record.row.article_url !== params.target_url)) {
+        throw new SnapshotRefusal("SNAPSHOT_STALE")
+      }
       await this.verify(s, binding); this.cache.check(s)
       groupStarted = true
       const target = await this.cdp(tabId, "DOM.resolveNode", { backendNodeId: record.backendId, executionContextId: binding.contextId, objectGroup: group }); this.cache.check(s)
@@ -153,6 +158,11 @@ export class InteractiveSnapshotController {
       await this.verify(s, binding); this.cache.check(s)
       const reply = await this.cdp(tabId, "Runtime.callFunctionOn", { objectId: target.object.objectId, functionDeclaration: interactiveSnapshotInWorld.toString(), arguments: [{ value: { mode: "act", action, ...extra, ...(action === "type" || action === "select_option" ? { value: params.value } : {}), expected: { index: element - 1, signature: binding.signature } } }, { objectId: doc.object.objectId }, ...siblings], returnByValue: true, awaitPromise: false })
       const data = this.value(reply)
+      if (action === "review_article") {
+        if (data?.reviewed_article !== params.target_url || data?.locator_kind !== "snapshot") throw new SnapshotRefusal("SNAPSHOT_STALE")
+        await this.verify(s, binding); this.cache.check(s)
+        return { success:true as const, data:{reviewed_article:params.target_url,locator_kind:"snapshot"} }
+      }
       if (action === "get_element_info") {
         const row = record.row
         const tags = row.role === "button" ? ["button"] : row.role === "link" ? ["a"]

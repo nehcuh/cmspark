@@ -1,9 +1,11 @@
 import { SnapshotRefusal, type SnapshotRow } from "./interactive-snapshot-cache"
+import { articleOrigin } from "./native-article"
 
 /** Fixed isolated-world function. All helpers are lexical: its serialized source
  * accepts data only, never model code, CSS or an arbitrary function argument. */
 export function interactiveSnapshotInWorld(this: Element | undefined, request: {
-  mode: "collect" | "act" | "structure"; origin?: string; action?: "get_element_info" | "click" | "type" | "hover" | "dblclick" | "select_option" | "fill_form" | "drag_and_drop" | "navigate"; value?: string;
+  mode: "collect" | "act" | "structure"; origin?: string; action?: "get_element_info" | "click" | "type" | "hover" | "dblclick" | "select_option" | "fill_form" | "drag_and_drop" | "navigate" | "review_article"; value?: string;
+  articlePattern?: string;
   fields?: Array<{element_id: number; value: string}>; destination?: number; url?: string;
   expected?: { index: number; signature: string }
 }, expectedDocument?: Document, ...siblings: Element[]): any {
@@ -108,6 +110,8 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
     return !!at && (at === el || Node.prototype.contains.call(el, at))
   }
   const gather = () => {
+    const documents = request.articlePattern ? new RegExp(request.articlePattern) : undefined
+    const source = documents && window === top && location.href.length <= 192 && documents.test(location.href)
     const rows: SnapshotRow[] = [], nodes: Element[] = [], rects: number[][] = []
     const walker = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_ELEMENT)
     for (let node = walker.currentNode as Element | null; node; node = walker.nextNode() as Element | null) {
@@ -133,6 +137,17 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
     const counts = new Map<string, number>()
     for (const row of rows) if (row.label) counts.set(row.label, (counts.get(row.label) || 0) + 1)
     for (const row of rows) row.ambiguous = !!row.label && (counts.get(row.label) || 0) > 1
+    if (complete && source && documents) {
+      for (const [i, row] of rows.entries()) {
+        const a = nodes[i]
+        if (!(a instanceof HTMLAnchorElement) || row.role !== "link" || !row.exact_label ||
+            row.ambiguous || !row.can_click || row.state !== "ready" ||
+            a.hasAttribute("download") || a.hasAttribute("ping") || a.hasAttribute("onclick") ||
+            a.hasAttribute("attributionsrc") || a.closest("form,[contenteditable],[aria-hidden=true],[hidden]")) continue
+        const raw = attr(a, "href")
+        if (raw.length <= 192 && documents.test(raw) && a.href === raw && a.origin !== location.origin) row.article_url = raw
+      }
+    }
     const signature = JSON.stringify(rows.map((row, i) => [row, rects[i], optionsOf(nodes[i])]))
     return { rows, nodes, rects, complete, signature, documentType: document.contentType }
   }
@@ -174,6 +189,11 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
         target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement || target.localName === "summary"
       if (!row.label || (!select && !(row.can_click && standard))) return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
       return { locator_kind: "snapshot", tag: target.localName, visible: true, width: rect[2], height: rect[3] }
+    }
+    if (request.action === "review_article") {
+      // Only bind the live anchor. Never click it or navigate the source.
+      if (!row.article_url || row.article_url !== request.url) return { refused: "SNAPSHOT_STALE" }
+      return { reviewed_article: row.article_url, locator_kind: "snapshot" }
     }
     if (request.action === "navigate") {
       if (!row.can_click || row.role !== "link" || !(target instanceof HTMLAnchorElement) ||
@@ -286,7 +306,8 @@ export function snapshotMetadata(raw: any, native = false): { rows: SnapshotRow[
   const rows = raw.rows.map((v: any, i: number) => {
     if (!v || v.id !== i + 1 || !roles.has(v.role) || !states.has(v.state) || typeof v.label !== "string" || Array.from(v.label).length > 64 || new TextEncoder().encode(v.label).length > 128 || [v.can_click, v.can_type, v.ambiguous].some(x => typeof x !== "boolean")) throw new SnapshotRefusal("SNAPSHOT_FAILED")
     return { id: v.id, role: v.role, label: v.label, state: v.state, can_click: v.can_click, can_type: v.can_type, ambiguous: v.ambiguous,
-      ...(native && v.exact_label === true ? { exact_label: true } : {}) }
+      ...(native && v.exact_label === true ? { exact_label: true } : {}),
+      ...(native && raw.complete && articleOrigin(v.article_url) ? { article_url:v.article_url } : {}) }
   })
   const rects = raw.rects.map((v: any) => { if (!Array.isArray(v) || v.length !== 8 || !v.every((x: any) => typeof x === "number" && Number.isFinite(x))) throw new SnapshotRefusal("SNAPSHOT_FAILED"); return [...v] })
   return { rows, rects, complete: raw.complete, signature: raw.signature }
@@ -299,5 +320,6 @@ export function snapshotOutput(id: string, ttl: number, rows: SnapshotRow[], com
     if (data.rows.length === 0) throw new SnapshotRefusal("SNAPSHOT_FAILED")
     data.complete = false; data.rows.pop(); data.table = table()
   }
+  if (!data.complete) data.rows = data.rows.map(({article_url, ...row}) => row)
   return { success: true as const, data }
 }

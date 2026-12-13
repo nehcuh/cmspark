@@ -1,6 +1,7 @@
 import { nativeDownload, discardDownloads, directCapable } from "./native-download"
 import { nativePicture, reviewCapable, discardPictures } from "./native-picture"
 import { browserSiteTarget } from "./browser-site-target"
+import { articleOrigin } from "./native-article"
 
 type Result = { success: boolean; error?: string; data?: any }
 type Client = {
@@ -94,11 +95,66 @@ async function activeComparison(tabId:number) {
   } catch { return false }
 }
 
+export type ArticleReview = (id: number) => Promise<boolean>
+type CreateArticle = (url: string, windowId: number, review: ArticleReview) => Promise<Result>
+
+// Require the same foreground source in the last normal window, including
+// after live snapshot verification. The Cockpit itself may be a popup.
+async function articleSource(id: number, destination: string, key: unknown) {
+  const [tab, win] = await Promise.all([chrome.tabs.get(id), chrome.windows.getLastFocused({windowTypes:["normal"]})])
+  const source = articleOrigin(tab.url)
+  if (!source || source === destination || !tab.active || tab.discarded ||
+      tab.windowId !== win.id || win.type !== "normal" || win.state === "minimized" ||
+      !await matches(id, key)) return
+  return tab.windowId
+}
+
+async function openArticle(connection: ToolConnection, params: Record<string, any>,
+  review: () => Promise<Result>, create?: CreateArticle): Promise<Result> {
+  const {tabId, target_url:url} = params
+  const pending = {success:false,error:"TASK_TAB_NOT_STARTED"}
+  const destination = articleOrigin(url)
+  if (!destination || !create || params.open_article !== true ||
+      Object.keys(params).length !== 5 || !Object.hasOwn(params, "element_id")) return pending
+  try {
+    const windowId = await articleSource(tabId, destination, connection.navigationKey)
+    if (windowId === undefined || !connection.current()) return pending
+    const verified = await review()
+    if (!verified.success || verified.data?.locator_kind !== "snapshot" || verified.data?.reviewed_article !== url ||
+        !connection.current() || await articleSource(tabId, destination, connection.navigationKey) !== windowId ||
+        !connection.current()) return pending
+    return await expecting(connection, undefined, url, async () => {
+      // BrowserBridge retains its creation claim while we recheck both tabs.
+      // Only it can hand off or safely retire a tab after a failed recheck.
+      let checked: number | undefined
+      const created = await create(url, windowId, async id => {
+        if (!Number.isSafeInteger(id) || id <= 0 || id === tabId || !connection.current() ||
+            await articleSource(tabId, destination, connection.navigationKey) !== windowId) return false
+        const tab = await chrome.tabs.get(id)
+        if (!connection.current() || tab.id !== id || tab.url !== url || tab.status !== "complete" || tab.active ||
+            tab.incognito || tab.pendingUrl || tab.discarded || tab.windowId !== windowId) return false
+        checked = id
+        return true
+      })
+      const id = created.data?.id
+      if (created.success !== true) {
+        if (created.error === "TASK_TAB_ROLLED_BACK") return {success:false,error:"TASK_TAB_ROLLED_BACK"}
+        return created.error === "TASK_TAB_RETAINED" ? {success:false,error:"TASK_TAB_RETAINED"} : changed
+      }
+      if (!connection.current() || checked === undefined || id !== checked || created.data?.url !== url) return changed
+      // Only attest the address Chrome reports. No content inspection or task
+      // claim, and no title, redirected address or navigation key in the result.
+      return {success:true,data:{id,target_url:url,status:"complete",locator_kind:"snapshot",opened_background:true}}
+    })
+  } catch { return changed }
+}
+
 // Run after TabQueue, not before. This is an additional guard for native
 // calls. Numbered actions still require the live isolated-world document,
 // backend node, one-use lease, layout, accessibility and occlusion checks.
 export async function withToolConnection(connection: ToolConnection | undefined, tool: string,
-  params: Record<string, any>, run: () => Promise<Result>, attach?:()=>Promise<void>): Promise<Result> {
+  params: Record<string, any>, run: () => Promise<Result>, attach?:()=>Promise<void>,
+  createArticle?: CreateArticle): Promise<Result> {
   if (!connection) return run()
   if (!connection.current()) return changed
   if (!connection.native) return run()
@@ -112,6 +168,7 @@ export async function withToolConnection(connection: ToolConnection | undefined,
       // The keyed fingerprint covers query and fragment. Neither leaves
       // the worker. Rust retains the fingerprint locally, outside the model.
       data.push({id:tab.id, url:site.url, title:tab.title, active:tab.active, navigation_key:site.navigation_key,
+        ...(tab.active && !tab.discarded && articleOrigin(tab.url) ? {article_source:true} : {}),
         ...(directCapable(tab) ? { direct_text: true } : {}),
         ...(reviewCapable(tab) ? { picture_review:true } : {}),
         horizontal_scroll:typeof chrome.scripting?.executeScript === "function"})
@@ -164,6 +221,9 @@ export async function withToolConnection(connection: ToolConnection | undefined,
   }
   if ((!reads.has(tool) && !actions.has(tool)) || !await matches(params.tabId,connection.navigationKey) ||
       !connection.current()) return changed
+  if (tool === "navigate" && Object.hasOwn(params, "open_article")) {
+    return openArticle(connection, params, run, createArticle)
+  }
   const comparison=tool==="get_page_text" && params.review_comparison===true
   if (comparison && (Object.keys(params).some(k=>!["tabId","review_comparison","__thread_id"].includes(k)) ||
       !await activeComparison(params.tabId) || !connection.current())) return changed
