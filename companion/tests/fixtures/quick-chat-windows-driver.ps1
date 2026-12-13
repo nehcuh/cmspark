@@ -753,6 +753,21 @@ function Test-TabTitle([string]$Name, [string]$Title) {
   if ($Name -ceq $Title) { return $true }
   return [regex]::IsMatch($Name, '^' + [regex]::Escape($Title) + ' - Memory usage - \d+(?:,\d{3})*(?:\.\d+)? (?:B|KB|MB|GB)$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 }
+# What a ledger says of a tab's accessible name: which of the two names this stage works with it
+# is, with or without the browser's line, and how long the name is. The name itself, which is
+# whatever pages the browser has open, stays on the machine.
+function Get-TabNameShape([string]$Name) {
+  if ($Name -ceq 'CMspark 快速对话') { return 'page' }
+  if ($Name -ceq 'about:blank') { return 'blank' }
+  if (Test-TabTitle $Name 'CMspark 快速对话') { return 'page+line' }
+  if (Test-TabTitle $Name 'about:blank') { return 'blank+line' }
+  return 'other'
+}
+function Get-TabNameRecord($Tab) {
+  # One read of the name, for both of its facts.
+  $name = [string]$Tab.Current.Name
+  return [pscustomobject]@{ shape = (Get-TabNameShape $name); length = [Math]::Min(4096, $name.Length) }
+}
 function Quick-Tab([string]$Name) {
   $tabs = $script:quickWindow.FindAll(
     [Windows.Automation.TreeScope]::Descendants,
@@ -788,7 +803,8 @@ function Cleanup-TabPair($Tabs, [string]$TargetId) {
 }
 function Record-Quick-Tabs {
   Record-Event 'browser-tab-candidates' @{ tabs = @(All-Quick-Tabs | ForEach-Object {
-    [pscustomobject]@{ name = $_.Current.Name; offscreen = $_.Current.IsOffscreen; bounds = $_.Current.BoundingRectangle.ToString() }
+    $record = Get-TabNameRecord $_
+    [pscustomobject]@{ shape = $record.shape; length = $record.length; offscreen = $_.Current.IsOffscreen; bounds = $_.Current.BoundingRectangle.ToString() }
   }) }
 }
 function Select-Quick-Tab($Tab) {
@@ -863,13 +879,14 @@ function Close-Quick-Tab {
     } 'the original tab and blank witness in one enumeration' $clock
   } catch {
     # Keep what the last enumeration showed when the stage ended without the pair and its last
-    # enumeration did not refuse one: the names, whether each tab is the bound original, the
-    # elapsed time, and how many enumerations ran and how long the slowest one took. A refusal
-    # is reported by its own message. Nothing else changes.
+    # enumeration did not refuse one: of each tab which name it is and how long that name is,
+    # whether it is the bound original, the elapsed time, and how many enumerations ran and how
+    # long the slowest one took. A refusal is reported by its own message. Nothing else changes.
     if (-not $pairStats.refused) {
       try {
         Record-Event 'browser-tab-pair-unreached' @{ elapsedMs = $clock.ElapsedMilliseconds; probes = $pairStats.probes; slowestMs = $pairStats.slowestMs; tabs = @(All-Quick-Tabs | ForEach-Object {
-          [pscustomobject]@{ name = $_.Current.Name; offscreen = $_.Current.IsOffscreen; bounds = [string]$_.Current.BoundingRectangle; original = (Tab-Identity $_) -ceq $targetId }
+          $record = Get-TabNameRecord $_
+          [pscustomobject]@{ shape = $record.shape; length = $record.length; offscreen = $_.Current.IsOffscreen; bounds = $_.Current.BoundingRectangle.ToString(); original = (Tab-Identity $_) -ceq $targetId }
         }) }
       } catch { [Console]::Error.WriteLine('BROWSER_TAB_PAIR_TRACE_FAILED') }
     }
@@ -877,7 +894,7 @@ function Close-Quick-Tab {
   }
   $witnessId = Tab-Identity $pair.witness
   # Whether the names the pair was accepted with carried the browser's own line.
-  Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; title = $pair.witness.Current.Name
+  Record-Event 'browser-witness' @{ pid = $script:quickWindowPid; hwnd = $script:quickWindowHwnd; witnessShape = (Get-TabNameShape $pair.witness.Current.Name)
     targetDecorated = ($pair.target.Current.Name -cne 'CMspark 快速对话'); witnessDecorated = ($pair.witness.Current.Name -cne 'about:blank') }
   Select-Quick-Tab $pair.target
   # Edge adds the tab count to the top-level caption. The bound tab and omnibox

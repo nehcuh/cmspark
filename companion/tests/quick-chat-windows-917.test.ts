@@ -47,21 +47,23 @@ class Cdp {
     socket.on('error', close)
   }
 
-  call(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> {
+  // A call ends by its own timeout, 15 s unless its caller, which keeps one budget for several
+  // calls, gives it less.
+  call(method: string, params: Record<string, unknown> = {}, sessionId?: string, timeoutMs = 15_000): Promise<any> {
     if (this.failed) return Promise.reject(new Error('CDP_CLOSED'))
     const id = ++this.sequence
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         reject(new Error('CDP_TIMEOUT:' + method))
-      }, 15_000)
+      }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
       this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
     })
   }
 
-  async attach(targetId: string): Promise<string> {
-    const result = await this.call('Target.attachToTarget', { targetId, flatten: true })
+  async attach(targetId: string, timeoutMs = 15_000): Promise<string> {
+    const result = await this.call('Target.attachToTarget', { targetId, flatten: true }, undefined, timeoutMs)
     return result.sessionId
   }
 
@@ -69,15 +71,15 @@ class Cdp {
     this.socket.terminate()
   }
 
-  async evaluate(sessionId: string, expression: string): Promise<any> {
-    const result = await this.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)
+  async evaluate(sessionId: string, expression: string, timeoutMs = 15_000): Promise<any> {
+    const result = await this.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId, timeoutMs)
     if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails))
     return result.result?.value
   }
 }
 
-async function connect(url: string): Promise<Cdp> {
-  const socket = new WebSocket(url, { handshakeTimeout: 5000 })
+async function connect(url: string, handshakeTimeoutMs = 5000): Promise<Cdp> {
+  const socket = new WebSocket(url, { handshakeTimeout: handshakeTimeoutMs })
   await new Promise<void>((resolve, reject) => {
     socket.once('open', resolve)
     socket.once('error', reject)
@@ -170,20 +172,66 @@ async function requestAppCleanup(tray: ChildProcess) {
 // that keep the disk busy, and leaving out the first launch of the app browser that every other
 // run takes ahead of the real gesture, so that the gesture itself meets that cold launch.
 // A push or pull request run carries neither, and a name that is not one of these is refused, so
-// that no run is read as an experiment it did not run.
+// that no run is read as an experiment it did not run. A load names one reader at the least: a
+// name for no reader is not an experiment and is refused like any other unknown name.
 type QuickChatExperiment = { loadThreads: number; timedCold: boolean }
 function parseQuickChatExperiment(value: string): QuickChatExperiment {
   const parts = value ? value.split('+') : []
   const timedCold = parts.filter(part => part === 'timed-cold').length
-  const loads = parts.filter(part => /^load-\d{1,2}$/.test(part))
-  if (parts.some(part => part !== 'timed-cold' && !/^load-\d{1,2}$/.test(part)) || parts.length !== timedCold + loads.length || timedCold > 1 || loads.length > 1) {
+  const loads = parts.filter(part => /^load-[1-9]\d?$/.test(part))
+  if (parts.some(part => part !== 'timed-cold' && !/^load-[1-9]\d?$/.test(part)) || parts.length !== timedCold + loads.length || timedCold > 1 || loads.length > 1) {
     throw new Error('UNKNOWN_QUICK_CHAT_EXPERIMENT:' + value)
   }
   return { loadThreads: loads.length ? Number(loads[0].slice(5)) : 0, timedCold: timedCold === 1 }
 }
 
+// The launch rounds a dispatched experiment takes after the acceptance's own first launch, which
+// round 0 is. They separate what the machine spends on a first launch from what it spends on
+// every launch, which is a diagnostic and not a condition of the result: a run without an
+// experiment takes none, so that nothing which is not the acceptance runs beside a plain one.
+function warmLaunchRounds(experiment: QuickChatExperiment): number[] {
+  return experiment.loadThreads || experiment.timedCold ? [1, 2] : []
+}
+
+// The step of a control launch, by the order it takes them.
+type LaunchStep = 'start' | 'port' | 'connect' | 'page' | 'attach' | 'document' | 'processes'
+// What a launch that did not finish reports of its error: a code, and where that code needs one,
+// a name this test or the runtime owns. Never the text of the error, which can name a path of
+// the machine. A call is never given more time than the launch has left, so a call that timed
+// out with nothing left is the launch's budget ending.
+function failureCode(error: unknown, budgetEnded = false): { code: string; detail?: string } {
+  const text = error instanceof Error ? error.message : ''
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code
+  if (text === 'WAIT_TIMEOUT' || text === 'CDP_CLOSED' || text === 'CDP_REJECTED') return { code: text }
+  if (text === 'Opening handshake has timed out') return { code: budgetEnded ? 'WAIT_TIMEOUT' : 'CONNECT_TIMEOUT' }
+  // The method is one this test calls; the identifier is one of the runtime's own.
+  const timeout = /^CDP_TIMEOUT:([A-Za-z]+(?:\.[A-Za-z]+)?)$/.exec(text)
+  if (timeout) return budgetEnded ? { code: 'WAIT_TIMEOUT' } : { code: 'CDP_TIMEOUT', detail: timeout[1] }
+  if (code === 'ERR_ASSERTION') return { code: 'ASSERTION' }
+  if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,31}$/.test(code)) return { code: 'SYSTEM', detail: code }
+  return { code: 'OTHER' }
+}
+
 // What a launch of the app browser ahead of the real gesture reports about itself.
-type FirstLaunchReceipt = { skipped?: string; failure?: string; closed?: boolean }
+type FirstLaunchReceipt = {
+  skipped?: string
+  failure?: { code: string; step: LaunchStep; afterMs: number; detail?: string }
+  closed?: boolean
+}
+
+// A failure row of the machine pulse's or the disk load's ledger, as the log repeats it: the
+// steps and types by name, and numbers within their bounds. Whatever else a row might hold is
+// not repeated.
+function ledgerError(row: any) {
+  const word = (value: unknown, pattern: string) => (typeof value === 'string' && new RegExp(pattern).test(value) ? value : undefined)
+  const within = (value: unknown, most: number) => (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= most ? value : undefined)
+  return {
+    stage: word(row?.stage, '^[a-z-]{1,24}$') ?? 'other', where: word(row?.where, '^[a-z-]{1,24}$'),
+    category: word(row?.category, '^[A-Za-z]{1,40}$'), type: word(row?.type, '^[A-Za-z]{1,40}$') ?? 'other', innerType: word(row?.innerType, '^[A-Za-z]{1,40}$'),
+    code: word(row?.code, '^(?:NT_[0-9A-F]{8}|TCP_[0-9A-F]{8})$'), hresult: word(row?.hresult, '^0x[0-9A-F]{8}$'),
+    native: within(row?.native, 65535), length: within(row?.length, 100000), line: within(row?.line, 100000), n: within(row?.n, 1000000),
+  }
+}
 
 // The first launch of the app browser on a machine spends time that is the machine's, not the
 // gesture's: it pages its own files in from the disk, about 320 MB before its port file exists,
@@ -209,7 +257,7 @@ async function menuAfterFirstLaunch<T>(experiment: QuickChatExperiment, steps: {
     const first = await steps.firstLaunch()
     steps.note('COLD_LAUNCH_CONTROL_917 ' + JSON.stringify(first))
     assert.equal(first.skipped, undefined, 'the first launch must run before the gesture: ' + first.skipped)
-    assert.equal(first.failure, undefined, 'the first launch of the app browser must finish on this machine: ' + first.failure)
+    assert.equal(first.failure, undefined, 'the first launch of the app browser must finish on this machine: ' + JSON.stringify(first.failure))
     if (first.closed !== true) steps.stage('APP_BROWSER_FIRST_LAUNCH_EXIT')
     assert.equal(first.closed, true, 'the first launch must be closed, with nothing of it left, before the gesture')
     steps.stage(steps.menuStage)
@@ -250,9 +298,68 @@ test('a dispatched quick-chat experiment names one disk load and, to leave out t
   assert.deepEqual(parseQuickChatExperiment('timed-cold+load-8'), { loadThreads: 8, timedCold: true })
   assert.deepEqual(parseQuickChatExperiment('load-2+timed-cold'), { loadThreads: 2, timedCold: true })
   for (const unknown of ['none', 'cold-control', 'cold-control+load-2', 'timed-cold+timed-cold', 'timed-cold+cold-control', 'load-2+load-4',
-    'load-', 'load-123', 'warm', ' timed-cold', 'timed-cold+', '+load-2', 'Timed-Cold']) {
+    'load-', 'load-0', 'load-00', 'load-01', 'load-123', 'warm', ' timed-cold', 'timed-cold+', '+load-2', 'Timed-Cold']) {
     assert.throws(() => parseQuickChatExperiment(unknown), /UNKNOWN_QUICK_CHAT_EXPERIMENT:/, unknown)
   }
+})
+
+test('the diagnostic launch rounds after the first one belong to a dispatched experiment only', () => {
+  // A plain run, a push, a pull request or a dispatch without an input, takes none of them.
+  assert.deepEqual(warmLaunchRounds(parseQuickChatExperiment('')), [])
+  assert.deepEqual(warmLaunchRounds(parseQuickChatExperiment('load-8')), [1, 2])
+  assert.deepEqual(warmLaunchRounds(parseQuickChatExperiment('timed-cold')), [1, 2])
+  assert.deepEqual(warmLaunchRounds(parseQuickChatExperiment('timed-cold+load-8')), [1, 2])
+})
+
+test('a launch that did not finish reports a code and names of its own, never the text of its error', () => {
+  const path = 'C:\\controlled\\' + 'private\\browser.exe'
+  const reported = (error: unknown) => JSON.stringify(failureCode(error))
+  assert.deepEqual(failureCode(new Error('WAIT_TIMEOUT')), { code: 'WAIT_TIMEOUT' })
+  assert.deepEqual(failureCode(new Error('CDP_CLOSED')), { code: 'CDP_CLOSED' })
+  assert.deepEqual(failureCode(new Error('CDP_REJECTED')), { code: 'CDP_REJECTED' })
+  assert.deepEqual(failureCode(new Error('Opening handshake has timed out')), { code: 'CONNECT_TIMEOUT' })
+  assert.deepEqual(failureCode(new Error('CDP_TIMEOUT:Target.getTargets')), { code: 'CDP_TIMEOUT', detail: 'Target.getTargets' })
+  assert.deepEqual(failureCode(new Error('CDP_TIMEOUT:Runtime.evaluate')), { code: 'CDP_TIMEOUT', detail: 'Runtime.evaluate' })
+  // A call gets no more time than the launch has left: one that timed out with nothing left
+  // is the launch's budget ending, wherever the launch stood.
+  for (const error of [new Error('Opening handshake has timed out'), new Error('CDP_TIMEOUT:Target.getTargets'),
+    new Error('CDP_TIMEOUT:Runtime.evaluate'), new Error('CDP_TIMEOUT:SystemInfo.getProcessInfo')]) {
+    assert.deepEqual(failureCode(error, true), { code: 'WAIT_TIMEOUT' }, error.message)
+  }
+  assert.deepEqual(failureCode(new Error('CDP_CLOSED'), true), { code: 'CDP_CLOSED' })
+  assert.deepEqual(failureCode(Object.assign(new Error('spawn ' + path + ' ENOENT'), { code: 'ENOENT' })), { code: 'SYSTEM', detail: 'ENOENT' })
+  assert.deepEqual(failureCode(Object.assign(new Error(path), { code: 'ERR_ASSERTION' })), { code: 'ASSERTION' })
+  // A message is never the code: neither a timeout of some other text, nor a message that
+  // merely contains one, nor an identifier with anything but capital letters in it.
+  for (const error of [new Error('CDP_TIMEOUT:' + path), new Error('x WAIT_TIMEOUT'), new Error('WAIT_TIMEOUT ' + path),
+    new Error('CDP_TIMEOUT:Target.getTargets ' + path), new Error(JSON.stringify({ exception: { description: 'Error: ' + path } })),
+    Object.assign(new Error(path), { code: path }), Object.assign(new Error(path), { code: 'no such code' }), path, undefined]) {
+    assert.deepEqual(failureCode(error), { code: 'OTHER' }, String(error))
+  }
+  for (const error of [new Error('WAIT_TIMEOUT'), new Error('CDP_TIMEOUT:SystemInfo.getProcessInfo'),
+    Object.assign(new Error(path), { code: 'ENOENT' }), new Error(path)]) {
+    assert.equal(reported(error).includes('controlled'), false, 'the report of a failure carries no path')
+  }
+})
+
+test('a failure row of the pulse or the load ledger is repeated with names and bounded numbers only', () => {
+  const repeated = (row: unknown) => JSON.parse(JSON.stringify(ledgerError(row)))
+  const path = 'C:\\controlled\\' + 'private\\pulse.jsonl'
+  // What the ledgers write for a failure, and what such a row must not be able to add.
+  assert.deepEqual(repeated({
+    k: 'error', stage: 'pulse', where: 'defender-events', category: 'ObjectNotFound', type: 'ItemNotFoundException', innerType: 'ItemNotFoundException',
+    hresult: '0x80070002', native: null, length: 57, line: 214, message: path, script: path,
+  }), {
+    stage: 'pulse', where: 'defender-events', category: 'ObjectNotFound', type: 'ItemNotFoundException', innerType: 'ItemNotFoundException',
+    hresult: '0x80070002', length: 57, line: 214,
+  })
+  // A name outside its shape, and a number outside its bound, is left out or named as other.
+  assert.deepEqual(repeated({
+    stage: path, where: 7, type: 'a'.repeat(41), category: 'not a name', innerType: path, code: 'TCP_1234ZZ', hresult: '0x8007000',
+    native: 70000, length: -1, line: 1.5, n: Number.NaN, message: path,
+  }), { stage: 'other', type: 'other' })
+  assert.deepEqual(repeated(null), { stage: 'other', type: 'other' })
+  assert.equal(JSON.stringify(ledgerError({ stage: path, message: path, where: path })).includes('controlled'), false)
 })
 
 test('the first launch of the app browser runs ahead of the real menu gesture in every run but a dispatched timed-cold experiment', async () => {
@@ -273,13 +380,17 @@ test('the first launch of the app browser runs ahead of the real menu gesture in
   await menuAfterFirstLaunch(parseQuickChatExperiment('load-8'), steps(closed))
   assert.deepEqual(calls, ['load', 'stage:APP_BROWSER_FIRST_LAUNCH', 'first-launch', 'COLD_LAUNCH_CONTROL_917', 'stage:REAL_TRAY_MENU', 'open-menu'])
   // A first launch that did not run, did not finish or was not closed ends the run before the
-  // menu, with the last stage it recorded as its failure code.
+  // menu, with the last stage it recorded as its failure code. Every way a step of the launch
+  // can stop is a receipt of one shape: a code, the step and a bounded number.
+  const stopped = (step: LaunchStep, code: string, afterMs: number, detail?: string) => ({ code, step, afterMs, ...(detail ? { detail } : {}) })
   for (const [first, code] of [
     [{ skipped: 'no-browser' }, 'APP_BROWSER_FIRST_LAUNCH'],
     [{ skipped: 'not-hosted', closed: true }, 'APP_BROWSER_FIRST_LAUNCH'],
-    [{ failure: 'WAIT_TIMEOUT' }, 'APP_BROWSER_FIRST_LAUNCH'],
-    [{ failure: 'WAIT_TIMEOUT', closed: true }, 'APP_BROWSER_FIRST_LAUNCH'],
-    [{ failure: 'CDP_TIMEOUT:Browser.close', closed: false }, 'APP_BROWSER_FIRST_LAUNCH'],
+    [{ skipped: 'no-app-browser' }, 'APP_BROWSER_FIRST_LAUNCH'],
+    [{ failure: stopped('port', 'WAIT_TIMEOUT', 60000) }, 'APP_BROWSER_FIRST_LAUNCH'],
+    [{ failure: stopped('start', 'SYSTEM', 3, 'ENOENT'), closed: true }, 'APP_BROWSER_FIRST_LAUNCH'],
+    [{ failure: stopped('document', 'CDP_TIMEOUT', 45000, 'Runtime.evaluate'), closed: false }, 'APP_BROWSER_FIRST_LAUNCH'],
+    [{ failure: stopped('processes', 'ASSERTION', 5810) }, 'APP_BROWSER_FIRST_LAUNCH'],
     [{ closed: false }, 'APP_BROWSER_FIRST_LAUNCH_EXIT'],
     [{}, 'APP_BROWSER_FIRST_LAUNCH_EXIT'],
   ] as Array<[FirstLaunchReceipt, string]>) {
@@ -415,11 +526,25 @@ test('child receipts bind actual asynchronous spawn and exit to the app and its 
 
 test('handoff evidence distinguishes absent, interrupted and out-of-schema stdout', () => {
   const entry = 'QC917 101 entry\r\n'
+  const complete = { receipt: 'complete', entryTick: 101, returnTick: 102, stage: 'identity', reason: 'process-start', attempted: false }
   assert.deepEqual(parseHandoffReceipt(''), { receipt: 'missing' })
   assert.deepEqual(parseHandoffReceipt(entry), { receipt: 'entry-only', entryTick: 101 })
+  // The distance of the browser's creation time from the recorded spawn is one signed number
+  // of at most five digits on the second line, and nothing else is.
+  assert.deepEqual(parseHandoffReceipt(entry + 'QC917 102 identity process-start d=3\r\n'), { ...complete, startDelta: 3 })
+  assert.deepEqual(parseHandoffReceipt(entry + 'QC917 102 identity process-start d=-3\n'), { ...complete, startDelta: -3 })
+  assert.deepEqual(parseHandoffReceipt(entry + 'QC917 102 identity process-start d=99999\n'), { ...complete, startDelta: 99999 })
+  assert.deepEqual(parseHandoffReceipt(entry + 'QC917 102 identity process-start d=-99999\n'), { ...complete, startDelta: -99999 })
+  assert.deepEqual(parseHandoffReceipt(entry + 'QC917 102 send send-nonzero d=0\n'),
+    { receipt: 'complete', entryTick: 101, returnTick: 102, stage: 'send', reason: 'send-nonzero', attempted: true, startDelta: 0 })
   for (const invalid of [null, entry + entry, entry + 'QC917 100 wait expired\n', entry + 'QC917 101 wait send-zero\n',
-    entry + 'arbitrary text\n', entry + '\n', 'QC917 9007199254740992 entry\n', 'x'.repeat(129)]) {
-    assert.deepEqual(parseHandoffReceipt(invalid), { receipt: 'invalid' })
+    entry + 'arbitrary text\n', entry + '\n', 'QC917 9007199254740992 entry\n', 'x'.repeat(129),
+    entry + 'QC917 102 identity process-start d=100000\n', entry + 'QC917 102 identity process-start d=-100000\n',
+    entry + 'QC917 102 identity process-start d=+3\n', entry + 'QC917 102 identity process-start d=3 ms\n',
+    entry + 'QC917 102 identity process-start d=\n', entry + 'QC917 102 identity process-start d=3 extra\n',
+    entry + 'QC917 102 identity process-start d=3 d=4\n', entry + 'QC917 102 identity process-start d=1.5\n',
+    entry + 'QC917 102 identity process-start D=3\n', entry + 'QC917 102 identity process-start d=C:\\controlled\n']) {
+    assert.deepEqual(parseHandoffReceipt(invalid), { receipt: 'invalid' }, String(invalid))
   }
 })
 
@@ -593,6 +718,13 @@ test('Windows fallback cleanup closes only the original selected tab when UIA en
   assert.equal(stdout.trim(), 'tab cleanup controls passed')
 })
 
+test('the pulse and load ledgers report a failure of their own as a category and numbers, never the message', { skip: !enabled }, async () => {
+  const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
+  const { stdout } = await execFileAsync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.resolve('tests/fixtures/quick-chat-ledger-failure-control.ps1')], { windowsHide: true, timeout: 15_000 })
+  assert.equal(stdout.trim(), 'ledger failure controls passed')
+})
+
 test('the staged foreground helper reports its first refusal or native send result only with both acceptance flags', { skip: !enabled }, async () => {
   const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
   const { stdout } = await execFileAsync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
@@ -600,24 +732,34 @@ test('the staged foreground helper reports its first refusal or native send resu
     '-Helper', path.resolve('dist/host-scripts-win/quick-chat-foreground.ps1'), '-ParentPid', String(process.pid)],
   { windowsHide: true, timeout: 15_000 })
   const rows: Array<{scenario: string; output: string; attempts: number}> = JSON.parse(stdout)
+  // The last number of a row is the receipt's distance of the browser's creation time from the
+  // recorded spawn: none before both clocks were read, else what the scenario staged, saturated.
   assert.deepEqual(rows.map(row => {
     const evidence = parseHandoffReceipt(row.output)
     return [row.scenario, row.attempts, evidence.receipt, evidence.stage, evidence.reason, evidence.attempted,
-      evidence.entryTick, evidence.returnTick]
+      evidence.entryTick, evidence.returnTick, evidence.startDelta]
   }), [
-    ['wrong-exe', 0, 'complete', 'identity', 'browser-executable', false, 1453, 1453],
-    ['no-source', 0, 'complete', 'source', 'no-source', false, 1453, 1453],
-    ['new-input', 0, 'complete', 'wait', 'new-input', false, 1453, 1453],
-    ['late', 0, 'complete', 'wait', 'expired', false, 11001, 11001],
-    ['recheck-input', 0, 'complete', 'recheck', 'new-input', false, 1453, 1453],
-    ['send-zero', 1, 'complete', 'send', 'send-zero', true, 1453, 1453],
-    ['valid', 1, 'complete', 'send', 'send-nonzero', true, 1453, 1453],
-    ['exact', 1, 'complete', 'send', 'send-nonzero', true, 11000, 11000],
-    ['fresh-spawn', 1, 'complete', 'send', 'send-nonzero', true, 1453, 1453],
-    ['reused-pid', 0, 'complete', 'identity', 'process-start', false, 1453, 1453],
-    ['disabled', 1, 'missing', undefined, undefined, undefined, undefined, undefined],
-    ['no-opt-in', 1, 'missing', undefined, undefined, undefined, undefined, undefined],
+    ['wrong-exe', 0, 'complete', 'identity', 'browser-executable', false, 1453, 1453, 0],
+    ['no-source', 0, 'complete', 'source', 'no-source', false, 1453, 1453, 0],
+    ['new-input', 0, 'complete', 'wait', 'new-input', false, 1453, 1453, 0],
+    ['late', 0, 'complete', 'wait', 'expired', false, 11001, 11001, 0],
+    ['recheck-input', 0, 'complete', 'recheck', 'new-input', false, 1453, 1453, 0],
+    ['send-zero', 1, 'complete', 'send', 'send-zero', true, 1453, 1453, 0],
+    ['valid', 1, 'complete', 'send', 'send-nonzero', true, 1453, 1453, 0],
+    ['exact', 1, 'complete', 'send', 'send-nonzero', true, 11000, 11000, 0],
+    ['fresh-spawn', 1, 'complete', 'send', 'send-nonzero', true, 1453, 1453, 8],
+    ['reused-pid', 0, 'complete', 'identity', 'process-start', false, 1453, 1453, 60000],
+    ['reused-pid-hour', 0, 'complete', 'identity', 'process-start', false, 1453, 1453, 99999],
+    ['disabled', 1, 'missing', undefined, undefined, undefined, undefined, undefined, undefined],
+    ['no-opt-in', 1, 'missing', undefined, undefined, undefined, undefined, undefined, undefined],
   ])
+  // Every receipt fits what its reader keeps, with the number on its second line.
+  for (const row of rows) {
+    assert.equal(row.output.length <= 128, true, row.scenario)
+    if (row.scenario !== 'disabled' && row.scenario !== 'no-opt-in') {
+      assert.match(row.output, /^QC917 \d+ entry\r?\nQC917 \d+ [a-z]+ [a-z-]+ d=-?\d{1,5}\r?\n$/, row.scenario)
+    }
+  }
 })
 
 // null means the predicate did not observe that input.
@@ -640,10 +782,10 @@ function boundedDelta(delta: number, budget: number): number {
 
 test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary`, {
   skip: !enabled,
-  // The first launch ahead of the gesture can take at most 110 s of its own: a budget of 60 s,
-  // 15 s for a call still in flight when the budget ends, 15 s to close, 15 s to await the exit
-  // and 5 s after a kill. The runner's limit grew by that, so that a slow first launch ends at
-  // its own code and never at the runner's.
+  // The first launch ahead of the gesture takes at most 95 s of its own: a budget of 60 s to
+  // which every wait of the launch answers, 15 s for the closing call, 15 s to await the exit
+  // and 5 s after a kill. The runner's limit grew by 120 s, more than that, so that a slow first
+  // launch ends at its own code and never at the runner's.
   timeout: 300_000,
 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmspark-quick917-'))
@@ -815,7 +957,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     return {
       available: rows.length > 0, rows: rows.length, unparsable, ended: Boolean(end), kinds,
       start: start ? { pidOffset: start.pidOffset, nameOffset: start.nameOffset, threadOffset: start.threadOffset, handles: start.handles, io: start.io, wsOffset: start.wsOffset, names: start.names, pdh: start.pdh, counters: start.counters, shape: start.shape, slots: Array.isArray(start.slots) ? start.slots.length : null, probe: start.probe, counterProbe: start.counterProbe } : null,
-      errors: rows.filter(row => row?.k === 'error').slice(0, 5).map(row => ({ stage: row.stage, where: row.where, type: row.type, code: row.code, n: row.n, detail: typeof row.detail === 'string' ? row.detail.slice(0, 300) : undefined })),
+      errors: rows.filter(row => row?.k === 'error').slice(0, 5).map(ledgerError),
     }
   }
   const startPulse = async () => {
@@ -867,7 +1009,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       start: start ? { threads: start.threads, files: start.files, gigabytes: Math.round(start.bytes / 1e8) / 10, largestMb: Math.round(start.largest / 1e5) / 10 } : null,
       seconds: loads.length, megabytesPerSecond: loads.map(row => row.mbps), millisecondsPerRead: loads.map(row => row.ms),
       slowestReadMs: last ? last.slow : null, filesRead: last ? last.files : null, refused: last ? last.refused : null,
-      errors: rows.filter(row => row?.k === 'error').slice(0, 5),
+      errors: rows.filter(row => row?.k === 'error').slice(0, 5).map(ledgerError),
     }
   }
   const startDiskLoad = async () => {
@@ -947,11 +1089,13 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   // for has loaded and closed with its exit confirmed. Round 0 is the acceptance's own first
   // launch, taken ahead of the real gesture (see menuAfterFirstLaunch); its profile is a fresh
   // directory beside the product's data directory, so that the launch writes nothing of the
-  // product's own. Later rounds are diagnostic only: they run once the app window is known to be
-  // gone and separate a first-launch cost of the machine from a per-launch one. The launch is
-  // ended on every path, over CDP when it was reached and otherwise where it stands, and its
-  // closing is confirmed for the process and for every process it owned, so that nothing of it
-  // outlives its receipt.
+  // product's own. Rounds 1 and 2 belong to a dispatched experiment only (see warmLaunchRounds):
+  // they run once the app window is known to be gone and separate what the machine spends on a
+  // first launch from what it spends on every launch. The launch is ended on every path, over
+  // CDP when it was reached and otherwise where it stands, and its closing is confirmed for the
+  // process and for every process it owned, so that nothing of it outlives its receipt. The
+  // whole of it, the closing included, takes at most 95 s: the budget of 60 s that its waits
+  // answer to, 15 s for the closing call, 15 s to await the exit and 5 s after a kill.
   const launchControl = async (round: number, afterExit: boolean, budgetMs: number) => {
     const receipt: Record<string, unknown> = { round }
     let page: Awaited<ReturnType<typeof controlPage>> | undefined
@@ -959,10 +1103,22 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     let warm: Cdp | undefined
     let spawnTick = 0
     let ownedExit: ReturnType<typeof appBrowserExitWaiter> | undefined
-    // One budget for the whole launch: each step gets what the steps before it left, so that
-    // a launch which is too slow ends, and is recorded, within its budget.
-    const begunAt = Date.now()
-    const left = () => Math.max(0, budgetMs - (Date.now() - begunAt))
+    let step: LaunchStep = 'start'
+    // One budget for the whole launch, and every wait of it answers to that budget: a poll is
+    // asked whether anything is left before it asks the machine anything, and a call to the
+    // browser gets what is left and never more than fifteen seconds, so that a launch which is
+    // too slow, or which stops answering, ends and is recorded within its budget. Both are read
+    // from the machine's uptime, which no change of the wall clock shortens or lengthens. The
+    // limit of the polling itself counts by the wall clock and lies beyond the budget, so it can
+    // only end a launch early, never late.
+    const begunTick = uptimeTick()
+    const left = () => Math.max(0, budgetMs - (uptimeTick() - begunTick))
+    const within = () => {
+      const remaining = budgetMs - (uptimeTick() - begunTick)
+      if (remaining <= 0) throw new Error('WAIT_TIMEOUT')
+      return Math.ceil(Math.min(15_000, remaining))
+    }
+    const poll = <T>(probe: () => T | false | Promise<T | false>) => waitFor<T>(() => { within(); return probe() }, budgetMs + 15_000)
     try {
       if (afterExit) {
         if (!process.env.RUNNER_TEMP) { receipt.skipped = 'not-hosted'; return receipt }
@@ -980,28 +1136,37 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       receipt.spawnTick = spawnTick
       child = spawn(plan.command, [...plan.args, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], { env: childEnv, stdio: 'ignore', windowsHide: false })
       await new Promise<void>((resolve, reject) => { child!.once('spawn', resolve); child!.once('error', reject) })
-      const parts = await waitFor(() => readAppPort(path.join(dataDir, 'DevToolsActivePort'), () => {}), left())
+      step = 'port'
+      const parts = await poll(() => readAppPort(path.join(dataDir, 'DevToolsActivePort'), () => {}))
       receipt.spawnToPortMs = uptimeTick() - spawnTick
       receipt.portTick = uptimeTick()
-      warm = await connect('ws://127.0.0.1:' + parts[0] + parts[1])
-      const target = await waitFor(async () => ((await warm!.call('Target.getTargets')).targetInfos as any[]).find(row => row.type === 'page')?.targetId, left())
+      step = 'connect'
+      warm = await connect('ws://127.0.0.1:' + parts[0] + parts[1], Math.min(5_000, within()))
+      step = 'page'
+      const target = await poll(async () => ((await warm!.call('Target.getTargets', {}, undefined, within())).targetInfos as any[]).find(row => row.type === 'page')?.targetId)
       receipt.spawnToPageMs = uptimeTick() - spawnTick
       receipt.pageTick = uptimeTick()
       // A new page target reports its document complete while it still shows the initial
       // empty one, so what counts is the document the launch asked for: its marker exists
       // only after the first navigation has committed, in the first renderer. Everything a
       // page needs the first time, the fonts and the renderer code included, happens there.
-      const session = await warm.attach(target)
-      await waitFor(() => warm!.evaluate(session,
-        `location.href === ${JSON.stringify(page!.address)} && document.readyState === 'complete' && document.getElementById('control-marker') !== null`), left())
+      step = 'attach'
+      const session = await warm.attach(target, within())
+      step = 'document'
+      await poll(() => warm!.evaluate(session,
+        `location.href === ${JSON.stringify(page!.address)} && document.readyState === 'complete' && document.getElementById('control-marker') !== null`, within()))
       receipt.spawnToDocumentMs = uptimeTick() - spawnTick
       receipt.documentTick = uptimeTick()
       // The processes this launch owns now, so that its closing is confirmed for all of them.
-      const owned = ((await warm.call('SystemInfo.getProcessInfo')).processInfo as any[]).map(entry => entry.id)
+      step = 'processes'
+      const owned = ((await warm.call('SystemInfo.getProcessInfo', {}, undefined, within())).processInfo as any[]).map(entry => entry.id)
       receipt.processes = owned.length
       ownedExit = appBrowserExitWaiter(owned)
     } catch (error) {
-      receipt.failure = (error instanceof Error ? error.message : String(error)).slice(0, 200)
+      // What the launch was doing when it stopped, how long it had taken and a code. The text
+      // of the error stays on the machine: it can name a path.
+      const { code, detail } = failureCode(error, left() <= 0)
+      receipt.failure = { code, step, afterMs: Math.min(99_999, Math.ceil(uptimeTick() - begunTick)), ...(detail ? { detail } : {}) }
     } finally {
       if (warm) { await warm.call('Browser.close').catch(() => {}); warm.close() }
       else if (child && typeof child.pid === 'number') child.kill()
@@ -1132,7 +1297,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
   }
 
   t.after(async () => {
-    await stopDiskLoad().catch(error => console.error('DISK_LOAD_UNAVAILABLE', error instanceof Error ? error.message : String(error)))
+    await stopDiskLoad().catch(error => console.error('DISK_LOAD_UNAVAILABLE', failureCode(error).code))
     if (cdp) {
       try { await cdp.call('Browser.close').catch(() => {}) } catch { /* retain the original result */ }
       cdp.close()
@@ -1170,14 +1335,28 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       console.error('SYSTEM_BROWSER_POLICY_CLEANUP_FAILURE', error)
     }
     console.log('BROWSER_FILES_917', JSON.stringify(browserFileSizes()))
-    for (const round of [1, 2]) console.log('WARM_LAUNCH_CONTROL_917', JSON.stringify(await launchControl(round, true, 15_000)))
-    await stopPulse().catch(error => console.error('QUICK_CHAT_PULSE_UNAVAILABLE', error instanceof Error ? error.message : String(error)))
+    // The diagnostic rounds of a dispatched experiment only; see warmLaunchRounds. A result is
+    // in by now, so nothing of them reaches out of this hook: what fails here is one line, and
+    // a profile one of them left open keeps its files without failing the acceptance.
+    let roundLeftOpen = false
+    for (const round of warmLaunchRounds(experiment)) {
+      try {
+        const later = await launchControl(round, true, 15_000)
+        if (later.closed !== true && later.skipped === undefined) roundLeftOpen = true
+        console.log('WARM_LAUNCH_CONTROL_917', JSON.stringify(later))
+      } catch (error) {
+        roundLeftOpen = true
+        console.error('WARM_LAUNCH_CONTROL_917', JSON.stringify({ round, hook: failureCode(error) }))
+      }
+    }
+    await stopPulse().catch(error => console.error('QUICK_CHAT_PULSE_UNAVAILABLE', failureCode(error).code))
     if (!completed && fs.existsSync(trayLog)) console.error(fs.readFileSync(trayLog, 'utf8').slice(-8000))
     try {
       removeIsolatedRoot()
     } catch (error) {
-      if (completed) throw error
-      console.error('ROOT_CLEANUP_FAILURE', error)
+      if (completed && !roundLeftOpen) throw error
+      if (completed) console.error('ROOT_CLEANUP_FAILURE', failureCode(error).code)
+      else console.error('ROOT_CLEANUP_FAILURE', error)
     }
     if (completed && policyCleanupError) throw policyCleanupError
   })
@@ -1209,7 +1388,7 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     }, { llmKey: true })
     assert.equal(current.port, 23401)
     assert.equal(await health(), false, 'an existing Companion occupies the acceptance endpoint')
-    await startPulse().catch(error => console.error('QUICK_CHAT_PULSE_UNAVAILABLE', error instanceof Error ? error.message : String(error)))
+    await startPulse().catch(error => console.error('QUICK_CHAT_PULSE_UNAVAILABLE', failureCode(error).code))
 
     stage = 'TRAY_AND_COMPANION'
     fs.writeFileSync(trace, '[]')

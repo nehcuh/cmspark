@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       experiment:
-        description: 'Diagnostic conditions beside the acceptance, empty for the plain run: load-<readers> for a busy disk, with timed-cold to leave out the first launch ahead of the gesture'
+        description: 'Diagnostic conditions beside the acceptance, empty for the plain run: load-<readers> (1 to 99) for a busy disk, with timed-cold to leave out the first launch ahead of the gesture; an input other than empty also takes two diagnostic launches after the acceptance'
         type: string
         default: ''
 

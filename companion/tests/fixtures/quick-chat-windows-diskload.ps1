@@ -23,12 +23,58 @@ $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $clock = [Diagnostics.Stopwatch]::StartNew()
 function Write-LoadLine([string]$Line) { [IO.File]::AppendAllText($OutputFile, $Line + "`n", $utf8) }
-function ConvertTo-LoadExcerpt([string]$Text) {
-  $reduced = $Text -replace '(?i)[a-z]:\\[^\s"]*', '<path>' -replace '[\r\n]+', ' | '
-  return $reduced.Substring(0, [Math]::Min(1200, $reduced.Length))
+# What the script says of a failure of its own, as the pulse script does: the step it stopped at,
+# the category and the type of the error by fixed names, and numbers. The message of the error is
+# not written. The failure is the error record of a catch block of this script, or what its
+# reader returned, which is the name of an exception and its code.
+$script:loadErrorTypes = [Collections.Generic.HashSet[string]]::new([string[]]@(
+  'ArgumentException', 'ArgumentNullException', 'ArgumentOutOfRangeException', 'InvalidOperationException', 'IOException',
+  'FileNotFoundException', 'DirectoryNotFoundException', 'PathTooLongException', 'UnauthorizedAccessException', 'Win32Exception',
+  'NotSupportedException', 'OverflowException', 'FormatException', 'KeyNotFoundException', 'IndexOutOfRangeException',
+  'NullReferenceException', 'OutOfMemoryException', 'TimeoutException', 'PipelineStoppedException', 'CmdletInvocationException',
+  'RuntimeException', 'MethodInvocationException', 'ItemNotFoundException', 'CommandNotFoundException',
+  'DllNotFoundException', 'EntryPointNotFoundException'
+), [StringComparer]::Ordinal)
+function Get-LoadErrorName([string]$Name) {
+  if ($script:loadErrorTypes.Contains($Name)) { return $Name }
+  return 'other'
 }
-function Write-LoadFailure([string]$Stage, [string]$Detail) {
-  try { Write-LoadLine ('{"k":"error","stage":"load","where":' + (ConvertTo-Json -InputObject $Stage -Compress) + ',"detail":' + (ConvertTo-Json -InputObject (ConvertTo-LoadExcerpt $Detail) -Compress) + '}') } catch { }
+function Get-LoadErrorType($Exception) {
+  if ($null -eq $Exception) { return '' }
+  return Get-LoadErrorName $Exception.GetType().Name
+}
+function ConvertTo-LoadFailure($Failure) {
+  if ($Failure -is [string]) {
+    # What the reader returned: an exception's name and its facility code, nothing else.
+    $matched = [regex]::Match($Failure, '^([A-Za-z]{1,64}):0x([0-9A-F]{8})$')
+    return [ordered]@{
+      category = 'reader'; type = (Get-LoadErrorName $matched.Groups[1].Value)
+      innerType = ''; hresult = $(if ($matched.Success) { '0x' + $matched.Groups[2].Value } else { '' })
+      native = $null; length = [Math]::Min(100000, $Failure.Length); line = 0
+    }
+  }
+  $record = if ($Failure -is [Management.Automation.ErrorRecord]) { $Failure } else { $null }
+  $exception = if ($record) { $record.Exception } else { $null }
+  $inner = $exception
+  while ($inner -and $inner.InnerException) { $inner = $inner.InnerException }
+  $native = $null
+  if ($inner -is [ComponentModel.Win32Exception]) { $native = [Math]::Min(65535, $inner.NativeErrorCode) }
+  $line = if ($record.InvocationInfo) { [int]$record.InvocationInfo.ScriptLineNumber } else { 0 }
+  return [ordered]@{
+    category = $(if ($record) { [string]$record.CategoryInfo.Category } else { 'none' })
+    type = (Get-LoadErrorType $exception)
+    innerType = (Get-LoadErrorType $inner)
+    hresult = $(if ($inner) { '0x{0:X8}' -f $inner.HResult } else { '' })
+    native = $native
+    length = [Math]::Min(100000, $(if ($inner) { ([string]$inner.Message).Length } else { 0 }))
+    line = [Math]::Min(100000, [Math]::Max(0, $line))
+  }
+}
+function Write-LoadFailure([string]$Stage, $Failure) {
+  try {
+    $fields = (ConvertTo-LoadFailure $Failure) | ConvertTo-Json -Compress
+    Write-LoadLine ('{"k":"error","stage":"load","where":' + (ConvertTo-Json -InputObject $Stage -Compress) + ',' + $fields.TrimStart('{').TrimEnd('}') + '}')
+  } catch { }
 }
 $source = @'
 using System;
@@ -223,12 +269,7 @@ public static class QuickChat917DiskLoad {
 '@
 Write-LoadLine '{"k":"stage","where":"begin"}'
 try { Add-Type -TypeDefinition $source -ErrorAction Stop }
-catch {
-  $detail = [string]$_.Exception.Message
-  if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $detail = [string]$_.ErrorDetails.Message }
-  Write-LoadFailure 'compile' $detail
-  exit 0
-}
+catch { Write-LoadFailure 'compile' $_; exit 0 }
 if ($Root.Count) { $roots = [string[]]$Root }
 else {
   $roots = @(
@@ -246,5 +287,5 @@ try {
   $failure = [QuickChat917DiskLoad]::Run($OutputFile, $StopFile, $ReadyFile, [string[]]$roots, $ExcludeDirectory, $Threads, $budget)
   if ($failure) { Write-LoadFailure 'run' ([string]$failure) }
 }
-catch { Write-LoadFailure 'run' ([string]$_.Exception.Message) }
+catch { Write-LoadFailure 'run' $_ }
 exit 0

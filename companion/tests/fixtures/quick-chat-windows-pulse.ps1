@@ -18,12 +18,58 @@ $ErrorActionPreference = 'Stop'
 $script:startedUtc = [DateTime]::UtcNow
 $utf8 = [Text.UTF8Encoding]::new($false)
 function Write-PulseLine([string]$Line) { [IO.File]::AppendAllText($OutputFile, $Line + "`n", $utf8) }
-function ConvertTo-PulseExcerpt([string]$Text) {
-  $reduced = $Text -replace '(?i)[a-z]:\\[^\s"]*', '<path>' -replace '[\r\n]+', ' | '
-  return $reduced.Substring(0, [Math]::Min(1200, $reduced.Length))
+# What the script says of a failure of its own: the step it stopped at, the category and the type
+# of the error by fixed names, and numbers. The message of the error is not written: it can name
+# a path, an account or a file of the machine. The failure is the error record of a catch block
+# of this script, or what its reader returned, which is the name of an exception and its code.
+$script:pulseErrorTypes = [Collections.Generic.HashSet[string]]::new([string[]]@(
+  'ArgumentException', 'ArgumentNullException', 'ArgumentOutOfRangeException', 'InvalidOperationException', 'IOException',
+  'FileNotFoundException', 'DirectoryNotFoundException', 'PathTooLongException', 'UnauthorizedAccessException', 'Win32Exception',
+  'NotSupportedException', 'OverflowException', 'FormatException', 'KeyNotFoundException', 'IndexOutOfRangeException',
+  'NullReferenceException', 'OutOfMemoryException', 'TimeoutException', 'PipelineStoppedException', 'CmdletInvocationException',
+  'RuntimeException', 'MethodInvocationException', 'ItemNotFoundException', 'CommandNotFoundException',
+  'DllNotFoundException', 'EntryPointNotFoundException'
+), [StringComparer]::Ordinal)
+function Get-PulseErrorName([string]$Name) {
+  if ($script:pulseErrorTypes.Contains($Name)) { return $Name }
+  return 'other'
 }
-function Write-PulseFailure([string]$Stage, [string]$Detail) {
-  try { Write-PulseLine ('{"k":"error","stage":"pulse","where":' + (ConvertTo-Json -InputObject $Stage -Compress) + ',"detail":' + (ConvertTo-Json -InputObject (ConvertTo-PulseExcerpt $Detail) -Compress) + '}') } catch { }
+function Get-PulseErrorType($Exception) {
+  if ($null -eq $Exception) { return '' }
+  return Get-PulseErrorName $Exception.GetType().Name
+}
+function ConvertTo-PulseFailure($Failure) {
+  if ($Failure -is [string]) {
+    # What the reader returned: an exception's name and its facility code, nothing else.
+    $matched = [regex]::Match($Failure, '^([A-Za-z]{1,64}):0x([0-9A-F]{8})$')
+    return [ordered]@{
+      category = 'reader'; type = (Get-PulseErrorName $matched.Groups[1].Value)
+      innerType = ''; hresult = $(if ($matched.Success) { '0x' + $matched.Groups[2].Value } else { '' })
+      native = $null; length = [Math]::Min(100000, $Failure.Length); line = 0
+    }
+  }
+  $record = if ($Failure -is [Management.Automation.ErrorRecord]) { $Failure } else { $null }
+  $exception = if ($record) { $record.Exception } else { $null }
+  $inner = $exception
+  while ($inner -and $inner.InnerException) { $inner = $inner.InnerException }
+  $native = $null
+  if ($inner -is [ComponentModel.Win32Exception]) { $native = [Math]::Min(65535, $inner.NativeErrorCode) }
+  $line = if ($record.InvocationInfo) { [int]$record.InvocationInfo.ScriptLineNumber } else { 0 }
+  return [ordered]@{
+    category = $(if ($record) { [string]$record.CategoryInfo.Category } else { 'none' })
+    type = (Get-PulseErrorType $exception)
+    innerType = (Get-PulseErrorType $inner)
+    hresult = $(if ($inner) { '0x{0:X8}' -f $inner.HResult } else { '' })
+    native = $native
+    length = [Math]::Min(100000, $(if ($inner) { ([string]$inner.Message).Length } else { 0 }))
+    line = [Math]::Min(100000, [Math]::Max(0, $line))
+  }
+}
+function Write-PulseFailure([string]$Stage, $Failure) {
+  try {
+    $fields = (ConvertTo-PulseFailure $Failure) | ConvertTo-Json -Compress
+    Write-PulseLine ('{"k":"error","stage":"pulse","where":' + (ConvertTo-Json -InputObject $Stage -Compress) + ',' + $fields.TrimStart('{').TrimEnd('}') + '}')
+  } catch { }
 }
 $source = @'
 using System;
@@ -813,17 +859,12 @@ public static class QuickChat917Pulse {
 }
 '@
 try { Add-Type -TypeDefinition $source -ErrorAction Stop }
-catch {
-  $detail = [string]$_.Exception.Message
-  if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $detail = [string]$_.ErrorDetails.Message }
-  Write-PulseFailure 'compile' $detail
-  exit 0
-}
+catch { Write-PulseFailure 'compile' $_; exit 0 }
 try {
   $failure = [QuickChat917Pulse]::Run($OutputFile, $StopFile, $ReadyFile, $Profile, [string[]]$Watched, $IntervalMs, $RingMs, $FineMs, $MaxMs)
   if ($failure) { Write-PulseFailure 'run' ([string]$failure) }
 }
-catch { Write-PulseFailure 'run' ([string]$_.Exception.Message) }
+catch { Write-PulseFailure 'run' $_ }
 try {
   $computer = Get-CimInstance -ClassName Win32_ComputerSystem -Property TotalPhysicalMemory, Manufacturer, Model, HypervisorPresent -ErrorAction Stop
   $processors = @(Get-CimInstance -ClassName Win32_Processor -Property NumberOfLogicalProcessors, MaxClockSpeed, Name -ErrorAction Stop)
@@ -836,12 +877,12 @@ try {
     processor = [string]($processors | Select-Object -First 1 -ExpandProperty Name)
   } | ConvertTo-Json -Compress))
 }
-catch { Write-PulseFailure 'machine' ([string]$_.Exception.Message) }
+catch { Write-PulseFailure 'machine' $_ }
 try {
   $disks = @(Get-PhysicalDisk -ErrorAction Stop | ForEach-Object { @([string]$_.MediaType, [string]$_.BusType, [int]($_.Size / 1GB), [int]$_.LogicalSectorSize) })
   Write-PulseLine (([ordered]@{ k = 'disks'; at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'); d = $disks } | ConvertTo-Json -Compress -Depth 4))
 }
-catch { Write-PulseFailure 'disks' ([string]$_.Exception.Message) }
+catch { Write-PulseFailure 'disks' $_ }
 try {
   $status = Get-MpComputerStatus -ErrorAction Stop
   $fields = 'AMServiceEnabled', 'AntispywareEnabled', 'AntivirusEnabled', 'BehaviorMonitorEnabled', 'IoavProtectionEnabled', 'NISEnabled',
@@ -858,7 +899,7 @@ try {
   }
   Write-PulseLine (($projection | ConvertTo-Json -Compress))
 }
-catch { Write-PulseFailure 'defender' ([string]$_.Exception.Message) }
+catch { Write-PulseFailure 'defender' $_ }
 try {
   $preference = Get-MpPreference -ErrorAction Stop
   $fields = 'DisableRealtimeMonitoring', 'DisableBehaviorMonitoring', 'DisableIOAVProtection', 'DisableScriptScanning', 'DisableArchiveScanning',
@@ -873,7 +914,7 @@ try {
   }
   Write-PulseLine (($projection | ConvertTo-Json -Compress))
 }
-catch { Write-PulseFailure 'defender-preference' ([string]$_.Exception.Message) }
+catch { Write-PulseFailure 'defender-preference' $_ }
 try {
   $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; StartTime = $script:startedUtc.AddMinutes(-20) } -ErrorAction Stop)
   $rows = [Collections.Generic.List[object]]::new()
@@ -884,7 +925,7 @@ try {
   Write-PulseLine (([ordered]@{ k = 'defender-events'; at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'); total = $events.Count; e = $rows.ToArray() } | ConvertTo-Json -Compress -Depth 5))
 }
 catch {
-  if ([string]$_.Exception.Message -notmatch 'No events were found') { Write-PulseFailure 'defender-events' ([string]$_.Exception.Message) }
+  if ([string]$_.Exception.Message -notmatch 'No events were found') { Write-PulseFailure 'defender-events' $_ }
   else { Write-PulseLine '{"k":"defender-events","total":0,"e":[]}' }
 }
 exit 0
