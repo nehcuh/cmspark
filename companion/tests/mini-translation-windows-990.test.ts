@@ -9,6 +9,7 @@ import { inspect } from 'node:util'
 import WebSocket from 'ws'
 import type { DesktopMiniAction } from '../src/mini/desktop-mini'
 import { CdpHandshakeError, connectCdpSocket, parseDevToolsActivePort, type ChildExit } from './helpers/mini-cdp-connect'
+import { describePairingPage, isPairingPageReady, probePairingPage } from './helpers/mini-pairing-page'
 
 const enabled = process.platform === 'win32' && process.env.CMSPARK_MINI_NATIVE_TRANSLATION === '1'
 const supply = require(path.resolve('../scripts/tests/cockpit-bridge-browser-supply.cjs'))
@@ -327,12 +328,24 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     assert.match(extensionId, /^[a-p]{32}$/)
 
     stage = 'PAIR'
-    const pairingTarget = await cdp.call('Target.createTarget', {
-      url: `chrome-extension://${extensionId}/${manifest.side_panel.default_path}`,
-    })
+    const pairingUrl = `chrome-extension://${extensionId}/${manifest.side_panel.default_path}`
+    const pairingTarget = await cdp.call('Target.createTarget', { url: pairingUrl })
     const pairingSession = await cdp.attach(pairingTarget.targetId)
     await cdp.call('Runtime.enable', {}, pairingSession)
-    await waitFor(() => cdp!.evaluate(pairingSession, `document.readyState === 'complete'`), 15_000)
+    // Until the extension navigation commits, the tab shows its initial empty document: readyState is already
+    // "complete" there and chrome.runtime does not exist. On the hosted runner the network service restarts once
+    // per launch (#1090); while that restart is in flight the commit comes later than the first probe, so only
+    // the committed pairing page counts as loaded.
+    let pairingPage: Awaited<ReturnType<typeof probePairingPage>> | undefined
+    try {
+      await waitFor(async () => {
+        pairingPage = await probePairingPage(expression => cdp!.evaluate(pairingSession, expression))
+        return isPairingPageReady(pairingPage, pairingUrl, extensionId)
+      }, 15_000)
+    } catch (error) {
+      // Which document the tab was last seen showing tells a navigation that never committed from a slow one.
+      throw new Error(`${describePairingPage(pairingPage, pairingUrl)} (${error instanceof Error ? error.message : String(error)})`)
+    }
     const paired = await cdp.evaluate(pairingSession,
       `chrome.runtime.sendMessage({type:'ws.setSecret',secret:${JSON.stringify(secret)}})`)
     assert.equal(paired?.ok, true)
