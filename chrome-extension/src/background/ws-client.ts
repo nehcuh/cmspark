@@ -452,6 +452,7 @@ export class WSClient {
     const legacyHint = type === "board.add_hint" && !("id" in data) && !("require_connected" in data)
     if (!legacyHint && typeof type === "string" &&
         (/^(apps|computer|pack|history|fleet|worker|board|workspace|project_directory)\./.test(type) ||
+         type.startsWith("terminal.review.") ||
          (type === "skill.import" && String((data as {id?: unknown}).id).startsWith("skill-save:")) ||
          (type === "knowledge.preview" && (data as {user_gesture?: unknown}).user_gesture === true) ||
          ["config.test","settings.test","config.testVision","llm.oneshot","skill.craft","knowledge.suggest","knowledge.folder_suggest","knowledge.graph",

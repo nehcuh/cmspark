@@ -540,7 +540,7 @@ async function handleCompanionMessage(msg: any) {
     }
     try {
       if (native && (!current() || msg.native_handoff !== true || typeof msg.id !== "string" ||
-          !["panel", "screenshot_todo", "mini_meeting", "mini_search", "mini_translate", "mini_capture", "mini_ocr", "mini_ask", "mini_translate_image"].includes(msg.destination))) {
+          !["panel", "screenshot_todo", "mini_todo", "mini_meeting", "mini_search", "mini_translate", "mini_capture", "mini_ocr", "mini_ask", "mini_translate_image"].includes(msg.destination))) {
         reply(false)
         return
       }
@@ -2157,6 +2157,11 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         return true
       }
       case "terminal.open_tab": {
+        if (message.read_only === true && "review_id" in message &&
+            (typeof message.review_id !== "string" || !message.review_id || !workspaceSenderAllowed(sender,chrome.runtime.id))) {
+          sendResponse({ok:false, error:"请从对话面板打开外部评审。"})
+          return true
+        }
         if ((message.read_only === true) !== (wsClient?.isNativeDesktop() === true)) {
           sendResponse({ok:false, error:"桌面连接已变化，请重新打开编程面板。"})
           return true

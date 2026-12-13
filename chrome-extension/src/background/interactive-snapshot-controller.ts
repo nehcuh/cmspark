@@ -47,7 +47,7 @@ export class InteractiveSnapshotController {
     try { await this.cdp(s.tabId, "Runtime.releaseObjectGroup", { objectGroup: group }); return true }
     catch { this.cache.holdFailedCleanup(s); return false }
   }
-  async collect(owner: SnapshotOwner, tabId: number, existing?: SnapshotSlot) {
+  async collect(owner: SnapshotOwner, tabId: number, existing?: SnapshotSlot, native = false) {
     const s = existing ?? await this.cache.begin(owner, tabId), group = s.claim.group
     this.cache.check(s)
     if (s.owner.scope_id !== owner.scope_id || s.owner.thread_id !== owner.thread_id || s.tabId !== tabId) throw new SnapshotRefusal("SNAPSHOT_STALE")
@@ -69,7 +69,7 @@ export class InteractiveSnapshotController {
       const objectId = collect.result.objectId
       const raw = this.value(await this.cdp(tabId, "Runtime.callFunctionOn", { objectId, functionDeclaration: "function(){return {refused:this.refused,rows:this.rows,rects:this.rects,complete:this.complete,signature:this.signature}}", returnByValue: true }))
       this.cache.check(s)
-      const meta = snapshotMetadata(raw); binding.signature = meta.signature
+      const meta = snapshotMetadata(raw, native); binding.signature = meta.signature
       const array = await this.cdp(tabId, "Runtime.callFunctionOn", { objectId, functionDeclaration: "function(){return this.nodes}", objectGroup: group, returnByValue: false }); this.cache.check(s)
       if (typeof array?.result?.objectId !== "string") throw new SnapshotRefusal("SNAPSHOT_FAILED")
       const props = await this.cdp(tabId, "Runtime.getProperties", { objectId: array.result.objectId, ownProperties: true, generatePreview: false }); this.cache.check(s)

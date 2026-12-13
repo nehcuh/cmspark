@@ -212,7 +212,7 @@ export class BrowserBridge {
         if (!target.url || !/^https?:\/\//.test(target.url)) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_DOCUMENT")
         await this.ensureAttached(params.tabId)
         this.snapshots.cache.check(observation)
-        return await this.snapshots.collect(owner, params.tabId, observation)
+        return await this.snapshots.collect(owner, params.tabId, observation, connection?.native === true)
       } catch (e) {
         if (e instanceof SnapshotRefusal) return codedToolError(e.code, "Numbered control request was refused.", { suggested_action: e.code === "SNAPSHOT_CAPACITY" ? "wait_or_independently_use_legacy_locator_no_automatic_reset" : "refresh_snapshot_or_use_legacy_locator" })
         const channel = classifyAttachFailure(await this.getTabUrl(params.tabId))

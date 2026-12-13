@@ -23,7 +23,7 @@ function RectInputs({ label, rect, change, disabled }: { label: string; rect: Ac
   return <fieldset className="cm-chat-scope-coordinates" disabled={disabled}><legend>{label}</legend>{(['x', 'y', 'width', 'height'] as const).map((key, index) => <label key={key}>{['左边距', '上边距', '宽', '高'][index]}<input aria-label={`${label} ${key}`} type="number" min={key === 'x' || key === 'y' ? 0 : 1} max={8192} step={1} value={rect?.[key] ?? ''} onChange={e => change({ x: rect?.x ?? 0, y: rect?.y ?? 0, width: rect?.width ?? 0, height: rect?.height ?? 0, [key]: Number(e.target.value) })} /></label>)}</fieldset>
 }
 
-export function ChatScopeEditor({ appIds, apps, scopes, language, busy, modelTitleCheck, onChange }: { modelTitleCheck?: boolean; appIds: string[]; apps: ActivityApp[]; scopes: ActivityChatScope[]; language: 'zh-Hans' | 'zh-Hant' | 'en-US'; busy: boolean; onChange: (value: ActivityChatScope[]) => void }) {
+export function ChatScopeEditor({ nativePicker = false, appIds, apps, scopes, language, busy, modelTitleCheck, onChange }: { nativePicker?: boolean; modelTitleCheck?: boolean; appIds: string[]; apps: ActivityApp[]; scopes: ActivityChatScope[]; language: 'zh-Hans' | 'zh-Hant' | 'en-US'; busy: boolean; onChange: (value: ActivityChatScope[]) => void }) {
   const [editingApp, setEditingApp] = useState<string | null>(null), [preview, setPreview] = useState<ActivityPreview | null>(null)
   const [content, setContent] = useState<ActivityRect | null>(null), [title, setTitle] = useState<ActivityRect | null>(null), [drawing, setDrawing] = useState<'content' | 'title'>('content')
   const [recognized, setRecognized] = useState<string | null>(null), [names, setNames] = useState(''), [phase, setPhase] = useState<'waiting' | 'preview' | 'ocr' | null>(null), [error, setError] = useState('')
@@ -34,22 +34,28 @@ export function ChatScopeEditor({ appIds, apps, scopes, language, busy, modelTit
   function close() { invalidate(); setEditingApp(null); setPreview(null); setContent(null); setTitle(null); setNames(''); setError('') }
   useEffect(() => () => { version.current++; request.current?.abort() }, [])
   useEffect(() => { invalidate() }, [language])
-  useEffect(() => { if (editingApp && !appIds.includes(editingApp)) close() }, [appIds.join('\n')])
+  useEffect(() => { if (!nativePicker && editingApp && !appIds.includes(editingApp)) close() }, [appIds.join('\n')])
   const appName = (id: string) => apps.find(app => app.app_id === id)?.app_name || id
   function updateApp(id: string, profiles: ActivityChatProfile[] | null) {
     const next = scopes.filter(scope => scope.app_id !== id)
-    if (profiles !== null) next.push({ app_id: id, profiles })
+    if (profiles !== null && (!nativePicker || profiles.length)) next.push({ app_id: id, profiles })
     onChange(next)
   }
   async function capture(id: string) {
-    close(); setEditingApp(id); setPhase('waiting')
+    close(); setEditingApp(id); setPhase(nativePicker ? 'preview' : 'waiting')
     const controller = new AbortController(), own = version.current; request.current = controller
     try {
-      await switchDelay(controller.signal)
+      if (!nativePicker) await switchDelay(controller.signal)
       if (own !== version.current) return
       setPhase('preview')
-      const reply = await requestActivity('activity.preview', { app_id: id }, controller.signal)
+      const reply = await requestActivity('activity.preview', nativePicker ? { app_id: 'native.window.picker', user_gesture: true } : { app_id: id }, controller.signal)
       if (own !== version.current) return
+      if (nativePicker) {
+        const selected = reply.preview!.app_id
+        if (id !== 'native.window.picker' && selected !== id) throw new Error('选择的应用不匹配，请重新选择。')
+        if (!appIds.includes(selected) && appIds.length >= 8) throw new Error('最多校准 8 个应用，请先移除旧范围。')
+        setEditingApp(selected)
+      }
       setPreview(reply.preview!); setDrawing('content')
     } catch (e) { if (own === version.current) setError((e as Error).message) }
     finally { if (own === version.current) setPhase(null) }
@@ -97,16 +103,17 @@ export function ChatScopeEditor({ appIds, apps, scopes, language, busy, modelTit
   }
   function overlay(rect: ActivityRect | null, kind: string) { return preview && rect && <span aria-hidden="true" className={`cm-chat-scope-box cm-chat-scope-box-${kind}`} style={{ left: `${rect.x * 100 / preview.width}%`, top: `${rect.y * 100 / preview.height}%`, width: `${rect.width * 100 / preview.width}%`, height: `${rect.height * 100 / preview.height}%` }}>{kind === 'content' ? '聊天内容' : '当前标题'}</span> }
   return <section className="cm-personal-wide cm-chat-scopes" aria-label="指定聊天范围"><h2>指定群聊或联系人</h2><p className="cm-personal-fieldnote">可为主窗口和独立聊天窗口分别校准。只处理框选聊天内容；左侧其它聊天预览不进入识别。窗口标题、大小、布局或缩放变化后，可能需要重新校准。</p>
-    {!appIds.length && <p className="cm-personal-fieldnote">先在上方选择聊天应用。</p>}
+    {nativePicker && <button type="button" className="cm-p-button" disabled={busy || !!phase} onClick={() => void capture('native.window.picker')}>选择窗口并校准</button>}
+    {!nativePicker && !appIds.length && <p className="cm-personal-fieldnote">先在上方选择聊天应用。</p>}
     {originalLanguage.current !== language && <p role="status" className="cm-personal-fieldnote">OCR 语言已变化，请重新核对已有标题范围；当前预检结果已清除。</p>}
     {appIds.map(id => { const scope = scopes.find(item => item.app_id === id); return <div className="cm-chat-scope-app" key={id}><label className="cm-personal-check"><input type="checkbox" checked={!!scope} disabled={busy || !!phase} onChange={e => { if (editingApp === id) close(); updateApp(id, e.target.checked ? [] : null) }} />{appName(id)}：仅记录指定对话</label>
       {scope && <><p className="cm-personal-fieldnote">{scope.profiles.length ? '以下范围保存后生效；标题不匹配时跳过。' : '尚未校准；保存后该应用会跳过采集，不会回退为整窗记录。'}</p>
         {scope.profiles.map((profile, index) => <div className="cm-chat-scope-profile" key={profileLayoutKey(profile)}><div><strong>{profile.allowed_titles.join('、')}</strong><p className="cm-personal-fieldnote">适用窗口 {profile.width} × {profile.height} · 仅保留所选聊天区域</p></div><button type="button" className="cm-p-link" disabled={busy || !!phase} onClick={() => updateApp(id, scope.profiles.filter((_, i) => i !== index))}>移除此范围</button></div>)}
         <button type="button" className="cm-p-button" disabled={busy || !!phase} onClick={() => void capture(id)}>本机预览并校准：{appName(id)}</button></>}
     </div> })}
-    {editingApp && <div className="cm-chat-scope-calibration"><div className="cm-personal-section-title"><h3>校准 {appName(editingApp)}</h3><button type="button" className="cm-p-link" onClick={close}>取消预览</button></div>
+    {editingApp && <div className="cm-chat-scope-calibration"><div className="cm-personal-section-title"><h3>{editingApp === 'native.window.picker' ? '选择窗口' : '校准 ' + appName(editingApp)}</h3><button type="button" className="cm-p-link" onClick={close}>取消预览</button></div>
       <p className="cm-personal-fieldnote">仅本机整窗预览用于画框，不保存来源、不调用模型。采集正忙时请稍后重试；大于 6 MiB 时请缩小窗口后重试。</p>
-      {phase === 'waiting' && <p role="status">请在 5 秒内手动切到目标聊天窗口；不会替你切换应用。</p>}{phase === 'preview' && <p role="status">正在读取当前前台聊天窗口…</p>}
+      {phase === 'waiting' && <p role="status">请在 5 秒内手动切到目标聊天窗口；不会替你切换应用。</p>}{phase === 'preview' && <p role="status">{nativePicker ? '请在桌面确认，然后从系统选择器中选择窗口。' : '正在读取当前前台聊天窗口…'}</p>}
       {preview && <><div className="cm-chat-scope-steps"><button type="button" className="cm-p-button" aria-pressed={drawing === 'content'} onClick={() => setDrawing('content')}>1. 框聊天内容（包含标题）</button><button type="button" className="cm-p-button" aria-pressed={drawing === 'title'} onClick={() => setDrawing('title')}>2. 框当前聊天标题</button></div>
         <div className="cm-chat-scope-preview" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { drag.current = null }}><img ref={image} src={preview.image_data_url} alt="当前聊天窗口的本机预览" draggable={false} onLoad={e => { if (e.currentTarget.naturalWidth !== preview.width || e.currentTarget.naturalHeight !== preview.height) { invalidate(); setPreview(null); setError('预览尺寸不一致，请重新获取窗口预览。') } }} />{overlay(content, 'content')}{overlay(title, 'title')}</div>
         <p className="cm-personal-fieldnote">聊天内容框请排除侧栏；标题框只放当前群聊或联系人标题，不要框侧栏条目或消息正文。</p>

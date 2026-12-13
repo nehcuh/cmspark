@@ -12,11 +12,15 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
   const budget = () => { if (++visits > 5000 || performance.now() - start > 100) { complete = false; return false } return true }
   const attr = (el: Element, name: string) => Element.prototype.getAttribute.call(el, name) || ""
   const normalized = (text: string) => text.replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, " ").trim()
+  // Native text aliases are resolved against these bounded labels only.
+  // Any clipping (even if normalization makes the result short) must survive
+  // in the signed snapshot; never derive completeness from output length.
+  let exactLabel = false
   const labelLimit = (text: string) => {
     let out = "", bytes = 0
     for (const cp of normalized(text)) {
       const n = new TextEncoder().encode(cp).length
-      if (Array.from(out).length >= 64 || bytes + n > 128) break
+      if (Array.from(out).length >= 64 || bytes + n > 128) { exactLabel = false; break }
       out += cp; bytes += n
     }
     return out
@@ -49,18 +53,23 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
       count++
       if (node.parentElement && !(node.parentElement instanceof HTMLInputElement) && !(node.parentElement instanceof HTMLTextAreaElement) && !(node.parentElement instanceof HTMLSelectElement) && !node.parentElement.isContentEditable && visibleRect(node.parentElement)) text += " " + (node.textContent || "").slice(0, 256 - text.length)
     }
+    if (text.length >= 256 || count >= 32) exactLabel = false
     return text
   }
   const nameOf = (el: Element) => {
-    let label = attr(el, "aria-label").slice(0, 256) || attr(el, "placeholder").slice(0, 256)
+    const attrLabel = attr(el, "aria-label") || attr(el, "placeholder")
+    exactLabel = attrLabel.length <= 256
+    let label = attrLabel.slice(0, 256)
     if (!label && !(el instanceof HTMLInputElement) && !(el instanceof HTMLTextAreaElement) && !(el instanceof HTMLSelectElement) && !(el as HTMLElement).isContentEditable && !["textbox", "combobox"].includes(attr(el, "role"))) label = textOf(el)
     if (!normalized(label) && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) {
       const labels = el.labels
+      if (labels && labels.length > 4) exactLabel = false
       for (let i = 0; labels && i < Math.min(4, labels.length) && label.length < 256; i++) {
         if (!budget()) break
         if (visibleRect(labels[i])) label += " " + textOf(labels[i])
       }
     }
+    if (label.length >= 256) exactLabel = false
     return labelLimit(label)
   }
   const sensitive = (el: Element) => {
@@ -118,7 +127,7 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
       if (!disabled && !readonly && field) state = (node as HTMLInputElement).value.length === 0 ? "empty" : "filled"
       else if (!disabled && !readonly && node instanceof HTMLInputElement && ["checkbox", "radio"].includes(node.type)) state = node.checked ? "checked" : "unchecked"
       const actionable = !!label && !disabled && !readonly && hit(node, rect)
-      rows.push({ id: rows.length + 1, role, label, state, can_click: actionable && clickable, can_type: actionable && field, ambiguous: false })
+      rows.push({ id: rows.length + 1, role, label, exact_label: exactLabel && !!label, state, can_click: actionable && clickable, can_type: actionable && field, ambiguous: false })
       nodes.push(node); rects.push(rect)
     }
     const counts = new Map<string, number>()
@@ -272,11 +281,12 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
 
 const roles = new Set(["button", "link", "textbox", "combobox", "checkbox", "radio", "menuitem", "tab", "option", "summary"])
 const states = new Set(["empty", "filled", "unchecked", "checked", "disabled", "readonly", "ready"])
-export function snapshotMetadata(raw: any): { rows: SnapshotRow[]; rects: number[][]; complete: boolean; signature: string } {
+export function snapshotMetadata(raw: any, native = false): { rows: SnapshotRow[]; rects: number[][]; complete: boolean; signature: string } {
   if (!raw || typeof raw.complete !== "boolean" || typeof raw.signature !== "string" || raw.signature.length > 65536 || !Array.isArray(raw.rows) || raw.rows.length > 64 || !Array.isArray(raw.rects) || raw.rects.length !== raw.rows.length) throw new SnapshotRefusal("SNAPSHOT_FAILED")
   const rows = raw.rows.map((v: any, i: number) => {
     if (!v || v.id !== i + 1 || !roles.has(v.role) || !states.has(v.state) || typeof v.label !== "string" || Array.from(v.label).length > 64 || new TextEncoder().encode(v.label).length > 128 || [v.can_click, v.can_type, v.ambiguous].some(x => typeof x !== "boolean")) throw new SnapshotRefusal("SNAPSHOT_FAILED")
-    return { id: v.id, role: v.role, label: v.label, state: v.state, can_click: v.can_click, can_type: v.can_type, ambiguous: v.ambiguous }
+    return { id: v.id, role: v.role, label: v.label, state: v.state, can_click: v.can_click, can_type: v.can_type, ambiguous: v.ambiguous,
+      ...(native && v.exact_label === true ? { exact_label: true } : {}) }
   })
   const rects = raw.rects.map((v: any) => { if (!Array.isArray(v) || v.length !== 8 || !v.every((x: any) => typeof x === "number" && Number.isFinite(x))) throw new SnapshotRefusal("SNAPSHOT_FAILED"); return [...v] })
   return { rows, rects, complete: raw.complete, signature: raw.signature }

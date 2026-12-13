@@ -1393,6 +1393,7 @@ function ToolCallCard({ tc }: { tc: any }) {
   const [reviewOpenError, setReviewOpenError] = useState("")
   const reviewId = ["code_review_create", "code_review_read"].includes(tc.tool_name)
     ? tc.result?.data?.review_id ?? tc.result?.review_id : null
+  const nativeReview = !!agentState.config?.native_approval_policy || tc.result?.data?.native_review === true
   const reviewReadonly = agentState.threads.find(thread => thread.id === agentState.activeThreadId)?.execution_policy === "plan_readonly"
   const hasResult = tc.result && !tc.error
   const userHint = hasResult ? toolResultUserHint(tc.result) : null
@@ -1842,10 +1843,11 @@ function ToolCallCard({ tc }: { tc: any }) {
         <div>
           <button type="button" disabled={reviewReadonly} title={reviewReadonly ? "计划只读模式不能打开终端或导入报告" : undefined} onClick={(event) => {
             event.stopPropagation()
-            chrome.runtime.sendMessage({ type: "terminal.open_tab", thread_id: agentState.activeThreadId, review_id: reviewId }, response => {
+            chrome.runtime.sendMessage({ type: "terminal.open_tab", thread_id: agentState.activeThreadId, review_id: reviewId, ...(nativeReview ? { read_only: true } : {}) }, response => {
               setReviewOpenError(chrome.runtime.lastError?.message || (response?.ok ? "" : response?.error || "终端未打开"))
             })
-          }}>在终端审阅并回传</button>
+          }}>{nativeReview ? "核对并回传外部评审" : "在终端审阅并回传"}</button>
+          {nativeReview && <div>仓库与提交身份未核验。只读回传，不启动终端。</div>}
           {reviewOpenError && <span role="alert">{reviewOpenError}</span>}
         </div>
       )}

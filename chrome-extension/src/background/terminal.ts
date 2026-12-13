@@ -11,6 +11,8 @@ import {
 /** Plasmo builds `src/tabs/embedded-terminal.tsx` → `tabs/embedded-terminal.html`. */
 export const EMBEDDED_TERMINAL_PATH = "tabs/embedded-terminal.html"
 export const TERMINAL_PORT_NAME = "cmspark-terminal"
+const uuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)
+  && v !== "00000000-0000-0000-0000-000000000000"
 
 export function embeddedTerminalUrl(): string {
   return chrome.runtime.getURL(EMBEDDED_TERMINAL_PATH)
@@ -45,7 +47,8 @@ export function buildTerminalOpenBinding(
 export async function openOrFocusEmbeddedTerminal(binding?: TerminalTabBinding, native = false): Promise<void> {
   const requested = new URL(embeddedTerminalUrl())
   if (native) {
-    if (!binding?.thread_id || binding.review_id) throw new Error("请在编程面板选择当前对话的工作目录")
+    if (!binding?.thread_id) throw new Error("请先选择当前对话。")
+    if (binding.review_id !== undefined && !uuid(binding.review_id)) throw new Error("评审编号无效，请从原对话重新打开。")
     requested.searchParams.set("readonly", "1")
   }
   if (binding) {
@@ -100,6 +103,7 @@ export function attachTerminalPort(
   const url = port.sender?.url
   const tab = port.sender?.tab
   let thread: string | null = null
+  let review: string | null = null
   try {
     const sender = new URL(port.sender?.url || ""), expected = new URL(embeddedTerminalUrl())
     if (port.sender?.id !== chrome.runtime.id || sender.protocol !== expected.protocol || sender.host !== expected.host
@@ -107,7 +111,9 @@ export function attachTerminalPort(
     if (sender.searchParams.has("readonly") !== native) throw new Error("transport")
     if (native) {
       thread = sender.searchParams.get("thread_id")
-      if (!thread || sender.searchParams.get("readonly") !== "1" || sender.searchParams.has("review_id") ||
+      review = sender.searchParams.get("review_id")
+      if (!thread || sender.searchParams.get("readonly") !== "1" || (review !== null && !uuid(review)) ||
+          sender.searchParams.size !== (review ? 3 : 2) ||
           port.sender?.frameId !== 0 || tab?.id == null || tab.windowId == null) throw new Error("tab")
     }
   } catch {
@@ -147,7 +153,7 @@ export function attachTerminalPort(
       // Companion kills this socket's PTY on close. Reconnecting cannot revive it.
       detached = true
       try {
-        port.postMessage({ type: "terminal.error", id: sessionId, code: "disconnected", error: "连接中断，终端进程已结束。请关闭此页并重新发起编程接力。" })
+        port.postMessage({ type: "terminal.error", id: sessionId, code: "disconnected", error: review ? "桌面连接已中断。请回到原对话核对导入状态。" : "连接中断，终端进程已结束。请关闭此页并重新发起编程接力。" })
       } catch { /* tab already gone */ }
     },
     handleWsFrame(msg) {
@@ -155,6 +161,7 @@ export function attachTerminalPort(
       if (native && (!transport.current() || !sessionId ||
         (msg as { channel?: unknown }).channel !== channel || (msg as {id?: unknown}).id !== sessionId)) return true
       if ((msg as { type: string }).type === "terminal.open_tab") return false
+      if (review && !["terminal.opened","terminal.review.received","terminal.error","terminal.closed"].includes((msg as {type:string}).type)) return true
       if ((msg as { type: string }).type === "terminal.heartbeat") {
         // Companion messages wake the worker; a background tab's setInterval may
         // run only once a minute. Reply here while its owned Port remains attached.
@@ -168,6 +175,11 @@ export function attachTerminalPort(
       }
       const frame = parseTerminalServerFrame(msg)
       if (!frame) return false
+      if (review && (
+          ended ||
+          frame.type === "terminal.opened" && (frame.platform !== "review_only" || frame.review_id !== review) ||
+          frame.type === "terminal.review.received" && (!opened || frame.review_id !== review)
+      )) return true
       if (sessionId && frame.id && frame.id !== sessionId) return true // 别的会话帧：吞掉不回（单会话）
       if (frame.type === "terminal.opened") opened = true
       if (frame.type === "terminal.closed") { opened = false; ended = true }
@@ -200,6 +212,29 @@ export function attachTerminalPort(
     const m = raw as Record<string, unknown>
     if (native) {
       if (ended) return
+      if (review) {
+        // A native report tab cannot obtain a PTY or send any terminal control.
+        const only = (...keys: string[]) => Object.keys(m).every(k => k === "type" || k === "id" || keys.includes(k))
+        if (m.type === "terminal.review.open") {
+          if (sessionId || typeof m.id !== "string" || !m.id.startsWith("term.") || !uuid(m.id.slice(5)) ||
+              !only("thread_id","review_id","user_gesture") || m.thread_id !== thread || m.review_id !== review ||
+              m.user_gesture !== true) return
+          sessionId = m.id
+          void gesture({ ...m, read_only: true })
+          return
+        }
+        if (!sessionId || sessionId !== m.id) return
+        if (m.type === "terminal.review.close" && only()) {
+          ended = true
+          forward({ type: m.type, id:sessionId })
+          return
+        }
+        if (!opened || m.type !== "terminal.review.submit" || m.user_gesture !== true || !only("user_gesture","report") ||
+            !m.report || typeof m.report !== "object" || Array.isArray(m.report)) return
+        try { if (new TextEncoder().encode(JSON.stringify(m.report)).byteLength > 64 * 1024) return } catch { return }
+        void gesture({ type:m.type, id:sessionId, report:m.report, user_gesture:true })
+        return
+      }
       if (m.type === "terminal.open") {
         if (sessionId || typeof m.id !== "string" || !m.id || m.thread_id !== thread || m.user_gesture !== true ||
           Object.keys(m).some(key => !["type","id","cols","rows","thread_id","user_gesture"].includes(key))) return
@@ -243,7 +278,7 @@ export function attachTerminalPort(
     if (detached) return
     detached = true
     log("info", "extension.terminal_port_disconnected", { id: sessionId })
-    if (sessionId && !ended) forward({ type: "terminal.close", id: sessionId })
+    if (sessionId && !ended) forward({ type: review ? "terminal.review.close" : "terminal.close", id: sessionId })
     sessionId = null
   })
 

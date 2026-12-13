@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import path from "node:path"
-import { snapshotOutput } from "../src/background/interactive-snapshot"
+import { snapshotMetadata, snapshotOutput } from "../src/background/interactive-snapshot"
 import { BrowserBridge } from "../src/background/browser-bridge"
 const recorded = JSON.parse(fs.readFileSync(path.join(process.cwd(), "tests/fixtures/interactive-snapshot-521-recorded.json"), "utf8"))
 test("#521 real recorded producer has no DOM handles, URL, owner or field-value export", () => {
@@ -12,6 +12,21 @@ test("#521 real recorded producer has no DOM handles, URL, owner or field-value 
  assert.equal(JSON.stringify(recorded).includes("PRIVATE_SENTINEL"), false)
  for (const row of recorded.data.rows) assert.deepEqual(Object.keys(row).sort(), ["ambiguous", "can_click", "can_type", "id", "label", "role", "state"])
 })
+test("an exact native alias needs explicit unclipped-label evidence and never changes legacy rows", () => {
+  const row = recorded.data.rows[0]
+  const raw = {
+    complete: true, signature: "fixture", rects: [[0, 0, 80, 24, 0, 0, 80, 24]],
+    rows: [row],
+  }
+  assert.deepEqual(snapshotMetadata(raw, true).rows, [row])
+  for (const exact_label of [false, "true", null, 1]) {
+    assert.deepEqual(snapshotMetadata({ ...raw, rows: [{ ...row, exact_label }] }, true).rows, [row])
+  }
+  const verified = { ...raw, rows: [{ ...row, exact_label: true }] }
+  assert.deepEqual(snapshotMetadata(verified).rows, [row])
+  assert.deepEqual(snapshotMetadata(verified, true).rows, verified.rows)
+})
+
 test("#521 complete UTF8/escaped result bound includes table duplication", () => {
  // Controlled mutation of recorded producer row, not an invented protocol frame.
  const rows = Array.from({ length: 64 }, (_, i) => ({ ...recorded.data.rows[0], id: i + 1, label: '"\\'.repeat(32) }))
