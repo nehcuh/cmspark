@@ -138,18 +138,55 @@ async function requestAppCleanup(tray: ChildProcess) {
   }
 }
 
-// Conditions that only a dispatched experiment adds beside the acceptance's own flow: a first
-// launch of the app browser timed before the gesture, and readers that keep the disk busy.
+// Conditions that only a dispatched experiment adds beside the acceptance's own flow: readers
+// that keep the disk busy, and leaving out the first launch of the app browser that every other
+// run takes ahead of the real gesture, so that the gesture itself meets that cold launch.
 // A push or pull request run carries neither, and a name that is not one of these is refused, so
 // that no run is read as an experiment it did not run.
-function parseQuickChatExperiment(value: string): { coldControl: boolean; loadThreads: number } {
+type QuickChatExperiment = { loadThreads: number; timedCold: boolean }
+function parseQuickChatExperiment(value: string): QuickChatExperiment {
   const parts = value ? value.split('+') : []
-  const coldControl = parts.includes('cold-control')
+  const timedCold = parts.filter(part => part === 'timed-cold').length
   const loads = parts.filter(part => /^load-\d{1,2}$/.test(part))
-  if (parts.some(part => part !== 'cold-control' && !/^load-\d{1,2}$/.test(part)) || parts.length !== Number(coldControl) + loads.length || loads.length > 1) {
+  if (parts.some(part => part !== 'timed-cold' && !/^load-\d{1,2}$/.test(part)) || parts.length !== timedCold + loads.length || timedCold > 1 || loads.length > 1) {
     throw new Error('UNKNOWN_QUICK_CHAT_EXPERIMENT:' + value)
   }
-  return { coldControl, loadThreads: loads.length ? Number(loads[0].slice(5)) : 0 }
+  return { loadThreads: loads.length ? Number(loads[0].slice(5)) : 0, timedCold: timedCold === 1 }
+}
+
+// What a launch of the app browser ahead of the real gesture reports about itself.
+type FirstLaunchReceipt = { skipped?: string; failure?: string; closed?: boolean }
+
+// The first launch of the app browser on a machine spends time that is the machine's, not the
+// gesture's: it pages its own files in from the disk, about 320 MB before its port file exists,
+// and its first navigation and first renderer start late as well. The foreground budget of the
+// real gesture is ten seconds from the menu release, and on a hosted runner that launch alone
+// can exceed it. So between the tray's readiness and the real menu gesture the acceptance takes
+// that launch ahead of the gesture, in this order: the disk load of a dispatched experiment,
+// the first launch, then the menu. The first launch is timed and recorded on its own and must be
+// closed, with nothing of it left, before the gesture; otherwise the run fails there, under its
+// own code, instead of going on to the gesture. Only a dispatched experiment that names
+// `timed-cold` leaves it out.
+async function menuAfterFirstLaunch<T>(experiment: QuickChatExperiment, steps: {
+  load: () => Promise<unknown>
+  firstLaunch: () => Promise<FirstLaunchReceipt>
+  stage: (stage: string) => void
+  note: (line: string) => void
+  menuStage: string
+  openMenu: () => Promise<T>
+}): Promise<T> {
+  if (experiment.loadThreads) await steps.load()
+  if (!experiment.timedCold) {
+    steps.stage('APP_BROWSER_FIRST_LAUNCH')
+    const first = await steps.firstLaunch()
+    steps.note('COLD_LAUNCH_CONTROL_917 ' + JSON.stringify(first))
+    assert.equal(first.skipped, undefined, 'the first launch must run before the gesture: ' + first.skipped)
+    assert.equal(first.failure, undefined, 'the first launch of the app browser must finish on this machine: ' + first.failure)
+    if (first.closed !== true) steps.stage('APP_BROWSER_FIRST_LAUNCH_EXIT')
+    assert.equal(first.closed, true, 'the first launch must be closed, with nothing of it left, before the gesture')
+    steps.stage(steps.menuStage)
+  }
+  return await steps.openMenu()
 }
 
 function readAppPort(file: string, observe: (state: string) => void) {
@@ -178,14 +215,57 @@ test('the app port probe distinguishes a missing, incomplete and valid dedicated
   assert.deepEqual(states, ['port-missing', 'port-invalid', 'port-valid'])
 })
 
-test('a dispatched quick-chat experiment names only a first-launch control and one disk load', () => {
-  assert.deepEqual(parseQuickChatExperiment(''), { coldControl: false, loadThreads: 0 })
-  assert.deepEqual(parseQuickChatExperiment('cold-control'), { coldControl: true, loadThreads: 0 })
-  assert.deepEqual(parseQuickChatExperiment('load-4'), { coldControl: false, loadThreads: 4 })
-  assert.deepEqual(parseQuickChatExperiment('cold-control+load-2'), { coldControl: true, loadThreads: 2 })
-  for (const unknown of ['none', 'cold-control+cold-control', 'load-2+load-4', 'load-', 'load-123', 'warm', ' cold-control', 'cold-control+', '+load-2']) {
+test('a dispatched quick-chat experiment names one disk load and, to leave out the first launch, timed-cold', () => {
+  assert.deepEqual(parseQuickChatExperiment(''), { loadThreads: 0, timedCold: false })
+  assert.deepEqual(parseQuickChatExperiment('load-4'), { loadThreads: 4, timedCold: false })
+  assert.deepEqual(parseQuickChatExperiment('timed-cold'), { loadThreads: 0, timedCold: true })
+  assert.deepEqual(parseQuickChatExperiment('timed-cold+load-8'), { loadThreads: 8, timedCold: true })
+  assert.deepEqual(parseQuickChatExperiment('load-2+timed-cold'), { loadThreads: 2, timedCold: true })
+  for (const unknown of ['none', 'cold-control', 'cold-control+load-2', 'timed-cold+timed-cold', 'timed-cold+cold-control', 'load-2+load-4',
+    'load-', 'load-123', 'warm', ' timed-cold', 'timed-cold+', '+load-2', 'Timed-Cold']) {
     assert.throws(() => parseQuickChatExperiment(unknown), /UNKNOWN_QUICK_CHAT_EXPERIMENT:/, unknown)
   }
+})
+
+test('the first launch of the app browser runs ahead of the real menu gesture in every run but a dispatched timed-cold experiment', async () => {
+  const calls: string[] = []
+  const steps = (first: FirstLaunchReceipt) => ({
+    load: async () => { calls.push('load') },
+    firstLaunch: async () => { calls.push('first-launch'); return first },
+    stage: (stage: string) => { calls.push('stage:' + stage) },
+    note: (line: string) => { calls.push(line.split(' ')[0]) },
+    menuStage: 'REAL_TRAY_MENU',
+    openMenu: async () => { calls.push('open-menu'); return 'menu' },
+  })
+  const closed: FirstLaunchReceipt = { closed: true }
+  // A push or pull request run: no disk load, and the first launch before the menu.
+  assert.equal(await menuAfterFirstLaunch(parseQuickChatExperiment(''), steps(closed)), 'menu')
+  assert.deepEqual(calls, ['stage:APP_BROWSER_FIRST_LAUNCH', 'first-launch', 'COLD_LAUNCH_CONTROL_917', 'stage:REAL_TRAY_MENU', 'open-menu'])
+  calls.length = 0
+  await menuAfterFirstLaunch(parseQuickChatExperiment('load-8'), steps(closed))
+  assert.deepEqual(calls, ['load', 'stage:APP_BROWSER_FIRST_LAUNCH', 'first-launch', 'COLD_LAUNCH_CONTROL_917', 'stage:REAL_TRAY_MENU', 'open-menu'])
+  // A first launch that did not run, did not finish or was not closed ends the run before the
+  // menu, with the last stage it recorded as its failure code.
+  for (const [first, code] of [
+    [{ skipped: 'no-browser' }, 'APP_BROWSER_FIRST_LAUNCH'],
+    [{ skipped: 'not-hosted', closed: true }, 'APP_BROWSER_FIRST_LAUNCH'],
+    [{ failure: 'WAIT_TIMEOUT' }, 'APP_BROWSER_FIRST_LAUNCH'],
+    [{ failure: 'WAIT_TIMEOUT', closed: true }, 'APP_BROWSER_FIRST_LAUNCH'],
+    [{ failure: 'CDP_TIMEOUT:Browser.close', closed: false }, 'APP_BROWSER_FIRST_LAUNCH'],
+    [{ closed: false }, 'APP_BROWSER_FIRST_LAUNCH_EXIT'],
+    [{}, 'APP_BROWSER_FIRST_LAUNCH_EXIT'],
+  ] as Array<[FirstLaunchReceipt, string]>) {
+    calls.length = 0
+    await assert.rejects(menuAfterFirstLaunch(parseQuickChatExperiment(''), steps(first)),
+      (error: NodeJS.ErrnoException) => error.code === 'ERR_ASSERTION' && /^the first launch/.test(error.message), JSON.stringify(first))
+    const stages = calls.filter(call => call.startsWith('stage:')).map(call => call.slice(6))
+    assert.deepEqual(stages, ['APP_BROWSER_FIRST_LAUNCH', ...(code === 'APP_BROWSER_FIRST_LAUNCH_EXIT' ? [code] : [])], JSON.stringify(first))
+    assert.deepEqual(calls.filter(call => !call.startsWith('stage:')), ['first-launch', 'COLD_LAUNCH_CONTROL_917'], JSON.stringify(first))
+  }
+  // Only a dispatched experiment that names it leaves the first launch out.
+  calls.length = 0
+  await menuAfterFirstLaunch(parseQuickChatExperiment('timed-cold+load-8'), steps(closed))
+  assert.deepEqual(calls, ['load', 'open-menu'])
 })
 
 test('child receipts bind actual asynchronous spawn and exit to the app and its own helper', async t => {
@@ -451,7 +531,11 @@ function boundedDelta(delta: number, budget: number): number {
 
 test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app window, preserves draft while expanding, and opens a system browser tab without a browser binary`, {
   skip: !enabled,
-  timeout: 180_000,
+  // The first launch ahead of the gesture can take at most 110 s of its own: a budget of 60 s,
+  // 15 s for a call still in flight when the budget ends, 15 s to close, 15 s to await the exit
+  // and 5 s after a kill. The runner's limit grew by that, so that a slow first launch ends at
+  // its own code and never at the runner's.
+  timeout: 300_000,
 }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmspark-quick917-'))
   const data = path.join(root, 'data')
@@ -752,29 +836,33 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
       close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections() }),
     }
   }
-  // Diagnostic control: the same product launch line into a fresh isolated profile, timed
-  // until the page it asked for has loaded. Round 0 measures what a first launch of the app
-  // browser costs on this machine; later rounds run once the app window is known to be gone
-  // and separate a first-launch cost of the machine from a per-launch one. The launch is
-  // ended on every path, over CDP when it was reached and otherwise where it stands, so that
-  // nothing of it outlives its receipt.
+  // The same product launch line into a fresh isolated profile, timed until the page it asked
+  // for has loaded and closed with its exit confirmed. Round 0 is the acceptance's own first
+  // launch, taken ahead of the real gesture (see menuAfterFirstLaunch); its profile is a fresh
+  // directory beside the product's data directory, so that the launch writes nothing of the
+  // product's own. Later rounds are diagnostic only: they run once the app window is known to be
+  // gone and separate a first-launch cost of the machine from a per-launch one. The launch is
+  // ended on every path, over CDP when it was reached and otherwise where it stands, and its
+  // closing is confirmed for the process and for every process it owned, so that nothing of it
+  // outlives its receipt.
   const launchControl = async (round: number, afterExit: boolean, budgetMs: number) => {
     const receipt: Record<string, unknown> = { round }
     let page: Awaited<ReturnType<typeof controlPage>> | undefined
     let child: ChildProcess | undefined
     let warm: Cdp | undefined
     let spawnTick = 0
+    let ownedExit: ReturnType<typeof appBrowserExitWaiter> | undefined
     // One budget for the whole launch: each step gets what the steps before it left, so that
     // a launch which is too slow ends, and is recorded, within its budget.
     const begunAt = Date.now()
     const left = () => Math.max(0, budgetMs - (Date.now() - begunAt))
     try {
-      if (!process.env.RUNNER_TEMP) { receipt.skipped = 'not-hosted'; return receipt }
       if (afterExit) {
+        if (!process.env.RUNNER_TEMP) { receipt.skipped = 'not-hosted'; return receipt }
         if (!appBrowserGoneAt) { receipt.skipped = 'app-window-unconfirmed'; return receipt }
         receipt.sinceExitMs = uptimeTick() - appBrowserGoneAt
       }
-      const dataDir = path.join(data, `warm-launch-${round}`)
+      const dataDir = round === 0 ? path.join(root, `first-launch-${round}`) : path.join(data, `warm-launch-${round}`)
       const childEnv = env(false)
       const browserPath = isolatedBrowserPath()
       if (!browserPath) { receipt.skipped = 'no-browser'; return receipt }
@@ -801,14 +889,20 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
         `location.href === ${JSON.stringify(page!.address)} && document.readyState === 'complete' && document.getElementById('control-marker') !== null`), left())
       receipt.spawnToDocumentMs = uptimeTick() - spawnTick
       receipt.documentTick = uptimeTick()
+      // The processes this launch owns now, so that its closing is confirmed for all of them.
+      const owned = ((await warm.call('SystemInfo.getProcessInfo')).processInfo as any[]).map(entry => entry.id)
+      receipt.processes = owned.length
+      ownedExit = appBrowserExitWaiter(owned)
     } catch (error) {
       receipt.failure = (error instanceof Error ? error.message : String(error)).slice(0, 200)
     } finally {
       if (warm) { await warm.call('Browser.close').catch(() => {}); warm.close() }
       else if (child && typeof child.pid === 'number') child.kill()
       if (child && spawnTick) {
+        // Closing counts only when the process is gone and so is every process the launch owned.
+        const gone = ownedExit ? ownedExit().then(() => true, () => false) : Promise.resolve(true)
         const closed = await Promise.race([
-          exit(child).then(() => true, () => true),
+          Promise.all([exit(child), gone]).then(() => true, () => true),
           new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 15_000); timer.unref() }),
         ])
         if (closed === null && typeof child.pid === 'number') {
@@ -818,7 +912,8 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
             new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 5_000); timer.unref() }),
           ])
         }
-        receipt.closed = child.exitCode !== null || child.signalCode !== null
+        receipt.ownedGone = await gone
+        receipt.closed = (child.exitCode !== null || child.signalCode !== null) && receipt.ownedGone === true
         receipt.totalMs = uptimeTick() - spawnTick
       }
       if (page) await page.close().catch(() => {})
@@ -1031,17 +1126,16 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
 
     stage = 'REAL_TRAY_MENU'
     await waitForInitialTrayReady()
-    // Both only in a dispatched experiment: a disk that is busy, and a first launch of the app
-    // browser timed on its own before the gesture.
-    if (experiment.loadThreads) await startDiskLoad()
-    if (experiment.coldControl) {
-      stage = 'APP_BROWSER_FIRST_LAUNCH'
-      const first = await launchControl(0, false, 60_000)
-      console.log('COLD_LAUNCH_CONTROL_917', JSON.stringify(first))
-      assert.equal(first.failure, undefined, 'the first launch of the app browser must finish on this machine')
-      assert.equal(first.closed, true, 'the first launch must be closed before the gesture')
-    }
-    const menu = await driver('open')
+    // The first launch of the app browser on this machine ahead of the real gesture, with the
+    // disk load of a dispatched experiment beside it; see menuAfterFirstLaunch.
+    const menu = await menuAfterFirstLaunch(experiment, {
+      load: startDiskLoad,
+      firstLaunch: () => launchControl(0, false, 60_000),
+      stage: value => { stage = value },
+      note: line => console.log(line),
+      menuStage: 'REAL_TRAY_MENU',
+      openMenu: () => driver('open'),
+    })
     console.log('TRAY_MENU_917', gesture, JSON.stringify(menu))
     assert.equal(menu.menuItem, '快速对话')
     assert.equal(menu.gesture, gesture)
