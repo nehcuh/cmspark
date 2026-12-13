@@ -69,7 +69,8 @@ test("the Rust desktop is opt-in and both macOS hosts sign before hashing", t =>
     assert.deepEqual(calls.map(call => call[0]), ["/usr/bin/clang", rust ? "cargo" : "/usr/bin/swiftc", "/usr/bin/codesign", "/usr/bin/codesign"])
     if (rust) {
       const crate = path.join(root, "rust/desktop")
-      assert.deepEqual(calls[1], ["cargo", "build", "--release", "--locked", "--bin", "cmspark-native",
+      // The optional integrated tray client must not start a second native runtime.
+      assert.deepEqual(calls[1], ["cargo", "build", "--release", "--locked", "--no-default-features", "--bin", "cmspark-native",
         "--manifest-path", path.join(crate, "Cargo.toml"), "--target-dir", path.join(crate, "target")])
       assert.equal(fs.readFileSync(path.join(crate, "target/release/cmspark-native"), "utf8"), "rust")
     }
