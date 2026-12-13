@@ -769,7 +769,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
     // Only owned UI documents may use the paired desktop as a deputy. Page
     // content scripts have the same sender.id but their sender.url is a web URL.
     if (typeof message?.type === "string" &&
-        /^(skill|knowledge|chat|thread|file\.upload|activity|todo|mcp|acp|config|settings|model\.center|security\.confirmation|user_env|overlay\.shell|task_loop|meeting|voice\.stt|composer\.lease)(\.|$)/.test(message.type) &&
+        /^(skill|knowledge|chat|thread|file\.upload|activity|todo|mcp|acp|config|settings|model\.center|security\.confirmation|user_env|overlay\.shell|task_loop|meeting|voice\.stt|composer\.lease|workspace)(\.|$)/.test(message.type) &&
         sender && (sender.id !== chrome.runtime.id || (sender.frameId != null && sender.frameId !== 0) ||
         !sender.url?.startsWith("chrome-extension://" + chrome.runtime.id + "/"))) {
       sendResponse({ ok: false, error: "请从已配对的扩展页面操作" })

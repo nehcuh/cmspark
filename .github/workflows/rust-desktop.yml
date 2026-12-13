@@ -6,8 +6,11 @@ on:
       - '.github/workflows/rust-desktop.yml'
       - '.nvmrc'
       - 'rust/desktop/**'
-      - 'rust/lease/src/revision.rs'
+      - 'rust/lease/**'
       - 'rust/verification/**'
+      - 'chrome-extension/src/background/**'
+      - 'chrome-extension/src/sidepanel/store/**'
+      - 'chrome-extension/src/sidepanel/utils/upload-send.ts'
   workflow_dispatch:
 
 permissions:
@@ -58,6 +61,18 @@ jobs:
         if: runner.os != 'Linux'
         working-directory: rust/desktop
         run: cargo test --locked --all-targets --features standalone
+      - name: Check paired extension and desktop protocols
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        shell: bash
+        run: |
+          npm --prefix companion ci
+          npm --prefix chrome-extension ci
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a node rust/desktop/tests/paired-host.mjs
+          else
+            node rust/desktop/tests/paired-host.mjs
+          fi
       - name: Build a release with platform assets
         working-directory: rust/desktop
         run: cargo build --locked --release --features standalone --bin cmspark-native
