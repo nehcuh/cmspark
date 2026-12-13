@@ -131,6 +131,7 @@ export class WSClient {
   private native = false
   private meetingAuth: object = {}
   private meetingFile: { nonce: string; current: () => boolean } | null = null
+  private dictationPermit: { nonce: string; session: string; current: () => boolean } | null = null
   private meetingObserved: { socket: WebSocket; gen: number; auth: object } | null = null
   private meetingPing: { socket: WebSocket; gen: number; auth: object; id: string } | null = null
   private meetingOwner: { captureId: string; socket: WebSocket; gen: number; auth: object } | null = null
@@ -265,6 +266,13 @@ export class WSClient {
           ? { nonce, current: this.desktopBrowserConnectionCurrent() } : null
       }
       if (msg.type === "voice.model.state" && msg.models?.[msg.localModelId]?.status === "absent") this.meetingFile = null
+      if (msg.type === "voice.model.state") {
+        const nonce = msg.desktop_voice_nonce, session = msg.desktopVoice?.session
+        delete msg.desktop_voice_nonce
+        this.dictationPermit = this.native && typeof nonce === "string" && /^[a-f0-9-]{36}$/.test(nonce) &&
+          typeof session === "string" && /^v-[a-f0-9]{32}-[a-f0-9]{32}$/.test(session)
+          ? { nonce, session, current: this.desktopBrowserConnectionCurrent() } : null
+      }
       if (msg.type === "system.pong" && this.meetingPing && this.meetingPing.id === msg.id) {
         const probe = this.meetingPing
         this.meetingPing = null
@@ -424,12 +432,30 @@ export class WSClient {
     if ((data as any)?.queue_contract !== undefined) return this.sendMeetingPcm(data)
     if ((data as { chat_context?: unknown }).chat_context !== undefined && !this.supportsChatContext()) return false
     const type = (data as { type?: unknown }).type
-    // Keep approval-bound requests on their originating authenticated socket.
-    if (typeof type === "string" && /^(apps|computer|pack|history|fleet|worker|board)\./.test(type) &&
+    // Legacy programmatic hints have no receipt ID (#660). The side panel
+    // always supplies one. Never buffer a current UI operation or approval.
+    const legacyHint = type === "board.add_hint" && !("id" in data) && !("require_connected" in data)
+    if (!legacyHint && typeof type === "string" &&
+        (/^(apps|computer|pack|history|fleet|worker|board|workspace|project_directory)\./.test(type) ||
+         (type === "skill.import" && String((data as {id?: unknown}).id).startsWith("skill-save:")) ||
+         (type === "knowledge.preview" && (data as {user_gesture?: unknown}).user_gesture === true) ||
+         ["config.test","settings.test","config.testVision","llm.oneshot","skill.craft","knowledge.suggest","knowledge.folder_suggest","knowledge.graph",
+          "knowledge.import_directory","knowledge.import_local_file","skill.import-path","skill.import-folder"].includes(type)) &&
         !["apps.list","computer.get_state","pack.list","pack.expert_panel","pack.distill_status","fleet.status"].includes(type) &&
         (!this.authenticated || this.ws?.readyState !== WebSocket.OPEN)) return false
     const sid = (data as { sessionId?: unknown }).sessionId
     const file = typeof type === "string" && type.startsWith("voice.stt.") && typeof sid === "string" && sid.startsWith("mtg-imp-")
+    if (typeof type === "string" && type.startsWith("voice.") && !["voice.model.get_state", "voice.system.state"].includes(type)
+        && (!this.authenticated || this.ws?.readyState !== WebSocket.OPEN)) return false
+    const desktopSession = typeof sid === "string" && /^v-[a-f0-9]{32}-[a-f0-9]{32}(?:-|$)/.test(sid)
+    if ((this.native || desktopSession) && !file && typeof type === "string" &&
+        (type.startsWith("voice.stt.") || type.startsWith("voice.refine.") || type === "voice.dictation.hold_state")) {
+      const grant = this.dictationPermit
+      if (!this.native || !grant || typeof sid !== "string" || (sid !== grant.session && !sid.startsWith(grant.session + "-s"))) return false
+      const wire = JSON.stringify({ ...data, desktop_voice_nonce: grant.nonce })
+      if (grant !== this.dictationPermit || !grant.current() || !this.ws) return false
+      try { this.ws.send(wire); return true } catch { this.dictationPermit = null; return false }
+    }
     // Private file chunks and edits must never survive a handshake. A
     // replacement socket cannot inherit even an unexpired file approval.
     if (file && sid.startsWith("mtg-imp-native-")) {
@@ -510,6 +536,7 @@ export class WSClient {
 
   private invalidateMeetingPcm(): void {
     this.meetingFile = null
+    this.dictationPermit = null
     const hadMeeting = !!(this.meetingObserved || this.meetingPing || this.meetingOwner || this.meetingBegin)
     this.meetingObserved = null; this.meetingPing = null; this.meetingAuth = {}; this.meetingOwner = null; this.meetingBegin = null
     // Auth resets can precede socket close; end only the explicitly observed meeting actor now.

@@ -375,6 +375,9 @@ export function reduceVoiceSession(
           : null
 
       return resetToIdle(state, {
+        // Native refinement is bound to the recognized parent utterance.
+        // Keep its identity through START_REFINE, then clear it on settlement.
+        sessionId: state.sessionId,
         baseText: state.baseText,
         finals: state.finals,
         committed: true,

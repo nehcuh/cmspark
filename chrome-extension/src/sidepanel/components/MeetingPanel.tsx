@@ -1191,7 +1191,8 @@ export function MeetingPanel(props: {
       // Correlated persistence operations own their errors and busy lifecycle.
       // An append failure is recoverable text, not a failed PCM finalization.
       if (typeof msg.id === "string" && msg.id.startsWith("meeting-rpc-") &&
-          (msg.type === "meeting.updated" || msg.type === "meeting.error" || msg.type === "meeting.created" || msg.type === "meeting.imported")) return
+          (msg.type === "meeting.updated" || msg.type === "meeting.error" || msg.type === "meeting.created" ||
+           msg.type === "meeting.imported" || msg.type === "meeting.diarized")) return
       if (msg.type === "meeting.created" && msg.meeting) {
         setTurns(msg.meeting.original_transcript || [])
         setMeetingId(msg.meeting.id)
@@ -2046,6 +2047,52 @@ export function MeetingPanel(props: {
     return true
   }
 
+  const nativeGrouping = liveTarget?.desktop_file === true
+  const groupDesktopSpeech = async () => {
+    const id = meetingIdRef.current
+    if (!id || !nativeGrouping || !ensureAck() || capturing || busy) return
+    if (diarizeK < 2 || diarizeK > 6) { setError("请选择 2 到 6 个声音分组"); return }
+    const previous = transcriptRef.current
+    const epoch = recordingEpochRef.current
+    const current = () => mountedRef.current && meetingIdRef.current === id && recordingEpochRef.current === epoch
+    setBusy(true)
+    setImportStatus("正在核对分组授权和原稿…")
+    setError(null)
+    try {
+      const rpc = persistenceRef.current
+      await rpc.waitForWrites(id)
+      const saved = await rpc.request(id, "meeting.get", "meeting.get_result")
+      if (!current()) return
+      const scope = saved.desktop_acoustic
+      if (!scope?.token || !Number.isSafeInteger(scope.usable)) throw new Error("请在开始转写前，在桌面允许本次声学分组。仅限本次完整原稿。")
+      if (scope.usable < 2 * diarizeK) throw new Error(`可用的未署名语音仅 ${scope.usable} 段。每组至少需要两段，请减少分组数或手动标注。`)
+      const normalized = (s: string) => s.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join("\n")
+      if (previous !== transcriptRef.current || normalized(previous) !== normalized(formatLinesFromMeeting(saved.transcript))) {
+        throw new Error("编辑稿与原稿不同，已保留现有文字。请在桌面校阅原稿。")
+      }
+      const updated = await rpc.request(id, "meeting.auto_diarize", "meeting.diarized", {
+        mode: "audio_cluster", k: diarizeK, preserve_manual: true, privacy_ack_v1: true, desktop_acoustic_token: scope.token,
+      })
+      if (!current()) return
+      if (transcriptRef.current !== previous) throw new Error("已在桌面另存分组结果。编辑框保留后续输入。")
+      const formatted = formatLinesFromMeeting(updated.transcript)
+      if (!formatted.trim() || updated.diarize?.method !== "audio_cluster" || updated.diarize.k !== diarizeK) throw new Error("无法核对分组结果，请在桌面查看")
+      transcriptRef.current = formatted
+      transcriptDirtyRef.current = false
+      setTranscript(formatted)
+      setReadingOriginal(false)
+      if (updated.minutes?.stale) setMinutesStale(true)
+      setImportStatus(`已按声音特征试分 ${diarizeK} 组，已有署名保留。请逐段复核，组号不代表真实身份。`)
+    } catch (cause) {
+      if (current()) {
+        setImportStatus(null)
+        setError(cause instanceof Error ? cause.message : "本次声学分组未完成")
+      }
+    } finally {
+      if (current()) setBusy(false)
+    }
+  }
+
   const runAutoDiarize = (mode: "embedding" | "audio_cluster" | "text_gap") => {
     if (!ensureAck()) return
     if (!meetingId && !transcript.trim()) {
@@ -2283,7 +2330,7 @@ export function MeetingPanel(props: {
         <li>默认设置下，会议录音在本机转写；不会自动开始录音。选用外部转写时，每次录制或导入前都需确认模型与音频接收地址。</li>
         <li>多方录音法律合规由你负责。</li>
       </ul>
-      <p>桌面录制的视频及所选声音保存在本机会议目录。打开这场会议的「会议回放」即可播放，删除会议时会一并清除。</p>
+      <p>桌面录制的视频及所选声音保存在本机会议目录。{nativeGrouping ? "本次授权期间可在「会议回放」播放，结束授权后可在桌面查看或归档。" : "打开这场会议的「会议回放」即可播放，删除会议时会一并清除。"}</p>
     </MeetingPrivacyGate>
 
   </>
@@ -2330,7 +2377,8 @@ export function MeetingPanel(props: {
         >
           {capturing ? "结束并收起" : "收起会议"}
         </button>
-        {props.purpose === "meeting" && meetingId && !capturing && (confirmDelete
+        {props.purpose === "meeting" && meetingId && !capturing && companionConnected && (nativeGrouping
+          ? <span className="meeting-context">结束授权后可在桌面归档</span> : confirmDelete
           ? <>
             <button type="button" className="cm-p-link" disabled={busy} onClick={() => void deleteOpenMeeting()}>确认删除这场会议</button>
             <button type="button" className="cm-p-link" disabled={busy} onClick={() => setConfirmDelete(false)}>取消</button>
@@ -2676,7 +2724,7 @@ export function MeetingPanel(props: {
         </label>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
           <label style={{ fontSize: 11, color: tokens.textSecondary }}>
-            聚类 K
+            {nativeGrouping ? "声音组数" : "聚类 K"}
             <select
               data-testid="meeting-diarize-k"
               value={diarizeK}
@@ -2684,7 +2732,7 @@ export function MeetingPanel(props: {
               onChange={(e) => setDiarizeK(Math.min(6, Math.max(0, Number(e.target.value) || 0)))}
               style={{ marginLeft: 4, fontSize: 12 }}
             >
-              <option value={0}>自动</option>
+              <option value={0}>{nativeGrouping ? "请选择" : "自动"}</option>
               <option value={2}>2</option>
               <option value={3}>3</option>
               <option value={4}>4</option>
@@ -2693,9 +2741,10 @@ export function MeetingPanel(props: {
             </select>
           </label>
           <span style={{ fontSize: 10, color: tokens.textSecondary }}>
-            「自动」按说话人嵌入聚类估计人数（本机 · 实验 · 只标发言人N，非身份识别）
+            {nativeGrouping ? "开始转写前，请在桌面授权。每组至少两段未署名语音，结果需复核。" :
+              "「自动」按说话人嵌入聚类估计人数（本机 · 实验 · 只标发言人N，非身份识别）"}
           </span>
-          <label style={{ fontSize: 11, color: tokens.textSecondary, display: "flex", gap: 4, alignItems: "center" }}>
+          {!nativeGrouping && <label style={{ fontSize: 11, color: tokens.textSecondary, display: "flex", gap: 4, alignItems: "center" }}>
             <input
               type="checkbox"
               checked={autoDiarizeAfterImport}
@@ -2703,7 +2752,7 @@ export function MeetingPanel(props: {
               onChange={(e) => setAutoDiarizeAfterImport(e.target.checked)}
             />
             音频导入后自动标（实验）
-          </label>
+          </label>}
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
           <button
@@ -2725,6 +2774,12 @@ export function MeetingPanel(props: {
           >
             全部标为默认
           </button>
+          {nativeGrouping ? <button type="button" data-testid="meeting-native-group"
+            disabled={busy || capturing || !ack || !meetingId || diarizeK < 2}
+            onClick={() => void groupDesktopSpeech()} style={btnStyle(false)}
+            title="只根据已授权的临时声学特征分组，保留原稿和已有署名，结果需人工复核。">
+            声音分组（实验）
+          </button> : <>
           <button
             type="button"
             data-testid="meeting-auto-diarize-audio"
@@ -2755,6 +2810,7 @@ export function MeetingPanel(props: {
           >
             弱标（交替）
           </button>
+          </>}
           <button
             type="button"
             data-testid="meeting-import-text"

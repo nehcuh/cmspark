@@ -787,6 +787,8 @@ export function useWebSocket() {
           break
         }
         case "board.get":
+        case "board.stopped":
+        case "board.released":
         case "board.add_hint_result":
           // BoardPanel listens via sendMessage callback; no store field required
           break
@@ -1251,6 +1253,7 @@ export function useWebSocket() {
           if (!Array.isArray(msg.skills)) break
           dispatch({
             type: "SET_SKILLS",
+            nativeDocuments: msg.native_documents === true,
             skills: msg.skills,
           })
           break
@@ -1352,7 +1355,7 @@ export function useWebSocket() {
             type: "SET_APPS_STATE",
             enabled: msg.enabled !== false,
             entries: appEntriesForPanel(msg.entries, msg.coordinate_modes),
-            native: msg.scope === "launch_only",
+            native: msg.scope === "launch_only" || msg.scope === "identity_only",
             presets: Array.isArray(msg.presets) ? msg.presets : [],
             // WP6a (Finding 2): companion's process.platform — gates the
             // add/enumerate UI off win32.
@@ -1365,7 +1368,8 @@ export function useWebSocket() {
             type: "SET_APPS_STATE",
             enabled: msg.enabled !== false,
             entries: appEntriesForPanel(Array.isArray(msg.entries) ? msg.entries : [], msg.coordinate_modes),
-            native: msg.scope === "launch_only",
+            platform: typeof msg.platform === "string" ? msg.platform : undefined,
+            native: msg.scope === "launch_only" || msg.scope === "identity_only",
           })
           // Only the apps.add response carries warnings — the broadcast copy
           // doesn't, and must NOT clear the follow-up render area (D8).
@@ -1627,7 +1631,17 @@ export function useWebSocket() {
           const hw = msg.hardware as { cpu?: unknown; logicalCores?: unknown; memoryGB?: unknown } | undefined
           const acceleration = parseWhisperAcceleration(msg.acceleration)
           const metalCandidate = parseMetalCandidate(msg.metalCandidate)
+          const local = msg.desktopVoice
+          const allowed = (name: unknown): name is string => typeof name === "string" && ["small", "medium", "large-v3-turbo"].includes(name)
+          const desktopVoice = local && typeof local === "object" ? {
+            active: allowed(local.active) ? local.active : null,
+            registered: Array.isArray(local.registered) ? local.registered.filter(allowed).slice(0, 3) : [],
+            dictation: local.dictation === true,
+            refine: local.refine === true,
+            session: typeof local.session === "string" && /^v-[a-f0-9]{32}-[a-f0-9]{32}$/.test(local.session) ? local.session : undefined,
+          } : undefined
           const modelState = {
+            ...(desktopVoice ? { desktopVoice } : {}),
             ...(msg.meetingOnDevice === true ? { meetingOnDevice: true } : {}),
             sttEngine: sttEngine as "browser" | "local" | "system" | "external",
             localModelId,
@@ -1869,7 +1883,7 @@ export function useWebSocket() {
 
         case "knowledge.import_local_file_result": {
           if (msg.error === "cancelled") {
-            dispatch({ type: "CLEAR_KNOWLEDGE_PREVIEW" })
+            dispatch({ type: "CLEAR_KNOWLEDGE_PREVIEW", replyId: msg.id })
             dispatch({ type: "SET_KNOWLEDGE_IMPORT_STATUS", status: { ok: false, message: "已取消选择文件" } })
             break
           }
@@ -1909,7 +1923,8 @@ export function useWebSocket() {
           if (msg.flattenedDepth > 0) pieces.push(`${msg.flattenedDepth} 篇原目录超过 3 层，已并入第 3 层`)
           // #274 MAJOR-5: 单层 50 满了的文件夹，文档上拍一层并计数告知。
           if (msg.layerOverflow > 0) pieces.push(`${msg.layerOverflow} 篇因目标文件夹已满（单层 50）上提到上一层`)
-          if (msg.truncated) pieces.push(`(已达 ${msg.maxFiles} 上限)`)
+          if (msg.truncated) pieces.push(msg.native_limit ? "达到本机扫描容量上限，部分文档未读取" : `(已达 ${msg.maxFiles} 上限)`)
+          if (msg.folderMetaDropped > 0) pieces.push(`跳过 ${msg.folderMetaDropped} 项无效目录信息`)
           // #272 §3.3: directory import runs 0 LLM extractions — say so and
           // point at the manual per-doc escape hatch.
           if (msg.imported > 0) pieces.push("未自动解读。打开文档可点『建议说明/标签』。")
@@ -2068,7 +2083,7 @@ export function useWebSocket() {
           }
           // BoardPanel consumes correlated Hint results (also legacy typed errors).
           if (msg.family === "pack" && typeof msg.request_type === "string" && msg.request_type.startsWith("pack.")) break
-          if (isBoardHintReply(msg) || (msg.family === "board" && msg.request_type === "board.get")) break
+          if (isBoardHintReply(msg) || (msg.family === "board" && (msg.request_type === "board.get" || msg.request_type === "board.stop" || msg.request_type === "board.release"))) break
           // A management failure must not stop or append errors to unrelated chat.
           if (isManagedThreadMutationReply(msg)) break
           const overlayCode = typeof msg.error_code === "string" ? msg.error_code : ""

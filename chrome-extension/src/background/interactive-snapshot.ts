@@ -3,7 +3,7 @@ import { SnapshotRefusal, type SnapshotRow } from "./interactive-snapshot-cache"
 /** Fixed isolated-world function. All helpers are lexical: its serialized source
  * accepts data only, never model code, CSS or an arbitrary function argument. */
 export function interactiveSnapshotInWorld(this: Element | undefined, request: {
-  mode: "collect" | "act"; action?: "click" | "type" | "hover" | "dblclick" | "select_option" | "fill_form" | "drag_and_drop" | "navigate"; value?: string;
+  mode: "collect" | "act" | "structure"; origin?: string; action?: "get_element_info" | "click" | "type" | "hover" | "dblclick" | "select_option" | "fill_form" | "drag_and_drop" | "navigate"; value?: string;
   fields?: Array<{element_id: number; value: string}>; destination?: number; url?: string;
   expected?: { index: number; signature: string }
 }, expectedDocument?: Document, ...siblings: Element[]): any {
@@ -27,7 +27,10 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
     let left = Math.max(0, r.left), top = Math.max(0, r.top), right = Math.min(innerWidth, r.right), bottom = Math.min(innerHeight, r.bottom)
     for (let p: Element | null = el; p; p = p.parentElement) {
       if (!budget()) return
+      if (request.mode === "structure" && (p.hasAttribute("hidden") || attr(p, "aria-hidden") === "true" ||
+          p.hasAttribute("contenteditable") || ["form", "select", "textarea", "template", "iframe"].includes(p.localName))) return
       const style = getComputedStyle(p)
+      if (request.mode === "structure" && style.contentVisibility === "hidden") return
       if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" || style.opacity === "0" || p.hasAttribute("inert")) return
       if (p !== el && /(hidden|clip|scroll|auto)/.test(style.overflowX + style.overflowY)) {
         const pr = Element.prototype.getBoundingClientRect.call(p)
@@ -126,6 +129,25 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
   }
   try {
     if (!["text/html", "application/xhtml+xml"].includes(document.contentType)) return { refused: "SNAPSHOT_UNSUPPORTED_DOCUMENT" }
+    if (request.mode === "structure") {
+      const url = new URL(location.href)
+      if (window !== window.top || url.origin !== request.origin || !["http:", "https:"].includes(url.protocol) ||
+          url.username || url.password || !document.body) return { refused: "SNAPSHOT_STALE" }
+      // A fixed vocabulary, in DOM order. No text, attributes, shadow trees,
+      // form values, frames, links or page-supplied names cross this boundary.
+      const tags = []
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT)
+      for (let el = walker.nextNode() as Element | null; el; el = walker.nextNode() as Element | null) {
+        if (!budget()) break
+        if (!(el instanceof HTMLElement) ||
+            !/^(main|article|section|nav|aside|header|footer|h[1-6]|p|ol|ul|li|table|blockquote)$/.test(el.localName)) continue
+        const rect = visibleRect(el)
+        if (!rect || !hit(el, rect)) continue
+        if (tags.length === 64) { complete = false; break }
+        tags.push(el.localName)
+      }
+      return { tags, truncated: !complete, url: url.href }
+    }
     if (request.mode === "collect") return gather()
     const target = this, expected = request.expected
     if (!target || !expected || target.ownerDocument !== document || expectedDocument !== document || !target.isConnected) return { refused: "SNAPSHOT_STALE" }
@@ -137,6 +159,10 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
     if (current.nodes[expected.index] !== target || current.signature !== expected.signature) return { refused: "SNAPSHOT_STALE" }
     const row = current.rows[expected.index]
     if (row.ambiguous) return { refused: "ELEMENT_AMBIGUOUS" }
+    if (request.action === "get_element_info") {
+      if (!row.can_click || !["button", "a", "summary"].includes(target.localName)) return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
+      return { locator_kind: "snapshot", tag: target.localName, visible: true, width: rect[2], height: rect[3] }
+    }
     if (request.action === "navigate") {
       if (!row.can_click || row.role !== "link" || !(target instanceof HTMLAnchorElement) ||
           target.hasAttribute("download") || target.hasAttribute("ping") || target.href !== request.url ||

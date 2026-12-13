@@ -216,6 +216,7 @@ export interface AgentState {
    */
   historyStatusOwner: string | null
   skills: SkillMeta[]
+  nativeDocuments?: boolean
   activeSkillIds: string[]
   operations: OperationRecord[]
   /** #944: 聚合后的连续失败事件。已脱敏，不含 params / result / 错误原文。 */
@@ -563,7 +564,7 @@ export type AgentAction =
   | { type: "HYDRATE_FAILED"; threadId: string; retryable: boolean; uncorrelated?: true; recovery?: string; requestId?: string }
   | { type: "ADD_TOOL_CALL"; messageId: string; toolCall: any }
   | { type: "UPDATE_TOOL_CALL"; threadId: string; browserAt?: number; messageId: string; toolCallId: string; updates: any }
-  | { type: "SET_SKILLS"; skills: SkillMeta[] }
+  | { type: "SET_SKILLS"; skills: SkillMeta[]; nativeDocuments?: boolean }
   | { type: "TOGGLE_SKILL"; skillId: string }
   | { type: "SET_OPERATIONS"; operations: OperationRecord[]; read?: HistoryReadState }
   | { type: "SET_FAILURE_EVENTS"; events: FailureEvent[]; read?: HistoryReadState }
@@ -670,7 +671,7 @@ export type AgentAction =
       /** Marks a new outgoing preview request; becomes the pending request id. */
       pendingId?: string
     }
-  | { type: "CLEAR_KNOWLEDGE_PREVIEW" }
+  | { type: "CLEAR_KNOWLEDGE_PREVIEW"; replyId?: string }
   | { type: "SKIP_KNOWLEDGE_PREVIEW_PARSE" }
   /** #272: 跳过解读 — abort waiting for the LLM draft; heuristic draft stays. */
   | { type: "SKIP_KNOWLEDGE_PREVIEW_EXTRACT" }
@@ -1216,7 +1217,8 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     case "SET_SKILLS":
       // Guard: skill.list / error payloads may omit skills → never leave non-iterable state
       // (App.tsx spreads state.skills into slashSkills; undefined throws "is not iterable").
-      return { ...state, skills: Array.isArray(action.skills) ? action.skills : [] }
+      return { ...state, skills: Array.isArray(action.skills) ? action.skills : [],
+        nativeDocuments: action.nativeDocuments ?? state.nativeDocuments }
     case "TOGGLE_SKILL":
       return {
         ...state,
@@ -1509,6 +1511,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       }
     }
     case "CLEAR_KNOWLEDGE_PREVIEW":
+      if (action.replyId && action.replyId !== state.knowledgePreviewPendingId) return state
       return {
         ...state,
         knowledgePreview: null,

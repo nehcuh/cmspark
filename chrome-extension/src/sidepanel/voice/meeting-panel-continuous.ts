@@ -46,6 +46,7 @@ export function createPanelMeetingCapture(options: {
       if (pong.type !== "system.pong" || pong.meeting_pcm_contract !== 1 || stale()) throw new Error("contract_unavailable")
       const loaded = await channel.request({ type: "meeting.get", meeting_id: options.meetingId })
       if (stale() || loaded.type !== "meeting.get_result" || loaded.meeting?.id !== options.meetingId) throw new Error("stale_capture")
+      if (loaded.meeting.desktop_capture_allowed === false || loaded.meeting.desktop_read_only === true) throw new Error("stale_capture")
       if (loaded.meeting.privacy?.audio_retained) throw new Error("audio_retention_unsupported")
       if (options.saveRecording && loaded.meeting.desktop_wave_allowed === false) throw new Error("recording_not_approved")
       if (desktop) {

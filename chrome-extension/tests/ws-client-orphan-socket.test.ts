@@ -98,7 +98,9 @@ test("paired desktop approvals, meeting edits and model requests cannot queue du
   socket.simulateOpen()
   const requests = ["meeting.save_minutes", "meeting.prepare_assist", "meeting.assist",
     "pack.save_user", "pack.apply", "pack.distill_arm", "history.export", "apps.remove", "computer.task.abort",
-    "board.add_hint", "worker.resume", "fleet.stop_all"].map(type => ({ type, id: "editing" }))
+    "board.add_hint", "worker.resume", "fleet.stop_all", "workspace.pick", "workspace.clear",
+    "knowledge.import_directory", "knowledge.import_local_file", "skill.import-path", "skill.import-folder",
+    "project_directory.pick", "project_directory.migration.confirm"].map(type => ({ type, id: "editing" }))
   for (const frame of requests) assert.equal(client.send(frame), false)
   assert.equal(client.getDiag().pending, 0)
   await socket.authenticate()

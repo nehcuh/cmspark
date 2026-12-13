@@ -5,7 +5,7 @@ import { deleteWorkbenchMeeting } from "../voice/meeting-local-delete"
 import { removeMeetingRecordings } from "../voice/workbench-recording-store"
 import { DesktopMeetingPreview } from "./DesktopMeetingPreview"
 
-type Recent = { id: string; title: string; started_at: string; desktop_read_only?: boolean }
+type Recent = { id: string; title: string; started_at: string; desktop_read_only?: boolean; desktop_managed?: boolean }
 export function RecentWorkbenchMeetings({ connected, active = true, recording, onSelect, limit = 10, title = "最近会议", onShowAll, onDeleted }: {
   connected: boolean
   active?: boolean
@@ -96,7 +96,7 @@ export function RecentWorkbenchMeetings({ connected, active = true, recording, o
       ? active && <DesktopMeetingPreview key={row.id} {...row} disabled={recording} />
       : <div className="cm-recent-meeting-row" key={row.id}>
       <button className="cm-p-link" disabled={recording} onClick={() => onSelect(row.id)}>{row.title} · {new Date(row.started_at).toLocaleString()}</button>
-      {armed === row.id
+      {row.desktop_managed ? <span>可在桌面归档</span> : armed === row.id
         ? <>
           <button type="button" className="cm-p-link" disabled={recording || busyId === row.id} onClick={() => void remove(row.id)}>确认删除这场会议</button>
           <button type="button" className="cm-p-link" disabled={busyId === row.id} onClick={() => setArmed(null)}>取消</button>

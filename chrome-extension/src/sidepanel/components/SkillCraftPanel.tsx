@@ -1,6 +1,6 @@
 // Skill-craft: extract reusable skills from conversation history
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useRef } from "react"
 import { useAgentStore } from "../store/agentStore"
 import { Modal } from "./ui/Modal"
 import { tokens } from "../ui/tokens"
@@ -34,12 +34,46 @@ export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
   const [editBody, setEditBody] = useState("")
   const [error, setError] = useState("")
 
+  const pending = useRef("")
+  const [evidence, setEvidence] = useState("")
   const hasMessages = state.messages.length > 0
 
-  // Listen for skill.crafted response
+  useEffect(() => {
+    pending.current = ""
+    setStep("select")
+    setEvidence("")
+    setCraftedSkill(null)
+    setError("")
+  }, [state.activeThreadId, state.activeThreadSelectionRevision])
+
+  useEffect(() => {
+    if (step !== "loading" && step !== "saving") return
+    const timer = setTimeout(() => {
+      pending.current = ""
+      setError(step === "loading" ? "未收到提取结果，请检查本机模型后重试。" : "未收到保存结果，请在技能列表中核对。")
+      setStep(step === "loading" ? "select" : "preview")
+    }, step === "loading" ? 50000 : 12000)
+    return () => clearTimeout(timer)
+  }, [step])
+
+  // Only this dialog's outstanding request can populate the editor.
   useEffect(() => {
     const listener = (msg: any) => {
-      if (msg.type === "skill.crafted") {
+      if (!pending.current || msg.id !== pending.current || (msg.thread_id && msg.thread_id !== state.activeThreadId)) return
+      if (msg.type === "error") {
+        setStep(pending.current.startsWith("skill-save:") ? "preview" : "select")
+        setError(msg.error || "操作未成功，请重试。")
+        pending.current = ""
+        return
+      }
+      if (msg.type === "skill.imported" && pending.current.startsWith("skill-save:")) {
+        pending.current = ""
+        onClose()
+        return
+      }
+      if (msg.type === "skill.crafted" && pending.current.startsWith("skill-craft:")) {
+        pending.current = ""
+        setEvidence(typeof msg.evidence === "string" ? msg.evidence : "")
         if (msg.error) {
           setError(msg.error)
           setStep("select")
@@ -67,17 +101,34 @@ export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
     }
     chrome.runtime.onMessage.addListener(listener)
     return () => chrome.runtime.onMessage.removeListener(listener)
+  }, [state.activeThreadId, onClose])
+
+  const send = useCallback((frame: Record<string, unknown>, saving: boolean) => {
+    if (pending.current) return
+    const id = (saving ? "skill-save:" : "skill-craft:") + crypto.randomUUID()
+    pending.current = id
+    const fail = () => {
+      if (pending.current !== id) return
+      pending.current = ""
+      setError("请先连接工作区，再重新提交。")
+      setStep(saving ? "preview" : "select")
+    }
+    try {
+      chrome.runtime.sendMessage({ ...frame, id, user_gesture: true }, reply => {
+        if (chrome.runtime.lastError || reply?.ok === false) fail()
+      })
+    } catch { fail() }
   }, [])
 
   const handleStartCraft = useCallback(() => {
     setError("")
     setStep("loading")
-    chrome.runtime.sendMessage({
+    send({
       type: "skill.craft",
       thread_id: state.activeThreadId,
       message_count: messageCount,
-    })
-  }, [state.activeThreadId, messageCount])
+    }, false)
+  }, [state.activeThreadId, messageCount, send])
 
   const handleSave = useCallback(() => {
     // Validate name
@@ -107,18 +158,8 @@ export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
       body,
     ].join("\n")
 
-    chrome.runtime.sendMessage({
-      type: "skill.import",
-      content: markdown,
-    })
-
-    // Close after a brief moment to show "saving" state
-    setTimeout(() => {
-      // Refresh skill list
-      chrome.runtime.sendMessage({ type: "skill.list" })
-      onClose()
-    }, 800)
-  }, [editName, editDesc, editType, editBody, craftedSkill, onClose])
+    send({type: "skill.import", content: markdown}, true)
+  }, [editName, editDesc, editType, editBody, craftedSkill, send])
 
   return (
     // Conditionally mounted by the parent ({craftOpen && <SkillCraftPanel/>}),
@@ -181,6 +222,8 @@ export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
 
         {step === "preview" && (
           <div style={styles.body}>
+            {error && <div role="alert" style={styles.error}>{error}</div>}
+            {evidence && <div style={styles.label}>原文依据 · {evidence}</div>}
             <div style={styles.fieldGroup}>
               <label style={styles.label}>名称</label>
               <input style={styles.input} value={editName} onChange={e => setEditName(e.target.value)} />

@@ -767,12 +767,31 @@ function setupMessageHandlers() {
 
 /** Sync dispatch for extension UI → SW messages. Returns whether the channel is kept open. */
 function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sender?: chrome.runtime.MessageSender): boolean {
-    if (typeof message?.type === "string" && /^(apps|computer|pack|history|fleet|worker|board)\./.test(message.type) &&
+    if (typeof message?.type === "string" &&
+        (/^(apps|computer|pack|history|fleet|worker|board)\./.test(message.type) ||
+         ["config.test", "config.testVision", "notebooklm.suggest_notebook_name", "skill.craft",
+          "knowledge.suggest", "knowledge.folder_suggest", "knowledge_graph.refresh", "knowledge_graph.open"].includes(message.type) ||
+         (message.type === "knowledge.preview" && message.user_gesture === true) ||
+         (message.type === "skill.import" && typeof message.id === "string" && message.id.startsWith("skill-save:"))) &&
         (sender?.id !== chrome.runtime.id || (sender.frameId != null && sender.frameId !== 0) ||
          !sender.url?.startsWith("chrome-extension://" + chrome.runtime.id + "/") ||
-         (!["apps.list", "computer.get_state", "pack.list", "pack.expert_panel", "pack.distill_status", "fleet.status"].includes(message.type) && wsClient?.getState() !== "connected"))) {
+         (!(message.type === "board.add_hint" && !("id" in message) && !("require_connected" in message)) &&
+          !["apps.list", "computer.get_state", "pack.list", "pack.expert_panel", "pack.distill_status", "fleet.status"].includes(message.type) && wsClient?.getState() !== "connected"))) {
       sendResponse({ ok: false, error: "请从已配对的扩展页面操作" })
       return true
+    }
+    if (typeof message?.type === "string" && (/^(project_directory\.|workspace\.(pick|clear|set)$)/.test(message.type) ||
+        ["knowledge.import_directory", "knowledge.import_local_file", "skill.import-path", "skill.import-folder"].includes(message.type))) {
+      if (!workspaceSenderAllowed(sender, chrome.runtime.id) || wsClient?.getState() !== "connected") {
+        sendResponse({ ok: false, error: "请从已配对的对话面板或工作中心选择目录。" })
+        return true
+      }
+      // Only the scenario picker selects a persistent documents reference.
+      // The coding picker still requires a live share of an enrolled ACP profile.
+      if (message.type === "workspace.pick" && typeof message.id === "string" &&
+          message.id.startsWith("packs-picker:") && wsClient.isNativeDesktop()) {
+        message = { ...message, purpose: "documents" }
+      }
     }
     // Only a dedicated full-page Port may carry terminal frames. The panel
     // may navigate to that page but cannot request, read or operate a PTY.
@@ -1212,8 +1231,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
 
       case "config.testVision":
         // Forward to companion; result comes back as config.testVisionResult via WebSocket
-        wsClient.send({ type: "config.testVision" })
-        sendResponse({ ok: true })
+        sendResponse({ ok: wsClient.send({ type: "config.testVision" }) === true })
         return true
 
       case "config.get":
@@ -1825,6 +1843,8 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "worker.resume":
       case "tab.force_release":
       case "board.get":
+      case "board.stop":
+      case "board.release":
       case "board.add_hint":
       case "workspace.pick":
       case "workspace.set":
@@ -2138,6 +2158,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
             unlockGroup,
             ackTfSwitch,
           })
+          if (regenerate || (message.user_gesture === true && llmFromMsg)) frame.user_gesture = true
           trackGraphRequest(reqId)
           const sent = wsClient?.send(frame) === true
           if (!sent) {

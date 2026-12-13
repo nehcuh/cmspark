@@ -2824,6 +2824,30 @@ export function SettingsSlideout() {
                   })
                 }
               }
+              const desktop = voiceModel?.desktopVoice
+              if (desktop) return (
+                <section data-testid="desktop-voice-models" style={{ display: "grid", gap: 12 }}>
+                  <strong>本机 Whisper · Rust</strong>
+                  <div style={{ color: tokens.textSecondary }}>
+                    识别引擎已内置。在桌面「会议记录」选择本机 GGML 文件，校验后登记。移除登记会保留原文件。
+                  </div>
+                  <div>当前选择　{desktop.active || "未选择"}</div>
+                  {desktop.registered.map(name => (
+                    <div key={name} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span style={{ flex: 1 }}>{name}</span>
+                      <button type="button" style={styles.secondaryBtn} disabled={desktop.active === name || desktop.dictation}
+                        onClick={() => { clearVoiceErr(); sendVoice({ type: "voice.model.set_active", modelId: name,
+                          expected_active: desktop.active, user_gesture: true }) }}>
+                        {desktop.active === name ? "使用中" : "切换"}
+                      </button>
+                    </div>
+                  ))}
+                  <div role="status">{desktop.dictation ? "已授权一次聊天听写。" : "请在桌面允许一次聊天听写，再点击话筒或按住听写快捷键。"}
+                    {desktop.refine ? "已允许本次原文纠错。" : "纠错需要另外授权。"}
+                  </div>
+                  {state.voiceModelError && <div role="alert">{state.voiceModelError}</div>}
+                </section>
+              )
               const proposedId = voiceModel?.recommendedModelId
               const binaryProgress = state.voiceBinaryProgress
               const downloadingBinary = voiceModel?.acceleration?.downloadingBackend ?? binaryProgress?.backend

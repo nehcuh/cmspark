@@ -43,7 +43,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld pkg-config libxkbcommon-x11-dev libxkbcommon-dev libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libxrandr-dev libvulkan-dev libssl-dev libasound2-dev xvfb xauth mesa-vulkan-drivers xdotool sqlite3 procps util-linux
+          sudo apt-get install -y clang lld pkg-config libxkbcommon-x11-dev libxkbcommon-dev libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxi-dev libxrandr-dev libvulkan-dev libssl-dev libasound2-dev xvfb xauth mesa-vulkan-drivers xdotool sqlite3 procps util-linux x11-apps dbus-daemon dbus-bin libegl-mesa0 libgl1-mesa-dri fonts-noto-cjk
       - name: Run portable tests
         if: runner.os == 'Linux'
         working-directory: rust/desktop
@@ -123,6 +123,10 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: rust/desktop
         run: xvfb-run -a bash tests/standalone-linux.sh target/release/cmspark-native
+      - name: Exercise Mini, tray activation and a second launch on a private Linux desktop
+        if: runner.os == 'Linux'
+        working-directory: rust/desktop
+        run: bash tests/lifecycle-linux.sh target/release/cmspark-native
       - name: Start the Windows release and close its main window
         if: runner.os == 'Windows'
         working-directory: rust/desktop

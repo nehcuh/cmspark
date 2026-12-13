@@ -80,7 +80,7 @@ test("desktop authorization requires a first-party extension document and live c
   assert.equal(f.frames.length,0)
   for (const type of actions) assert.equal(f.send({type},panel).ok,true)
   f.disconnect()
-  for (const type of actions) assert.equal(f.send({type},panel).ok,false)
+  for (const type of actions) assert.equal(f.send({type,id:"ui-action"},panel).ok,false)
   assert.equal(f.frames.length,actions.length)
 })
 test("689 actual background new family alone is owner and connected gated without replay", () => {

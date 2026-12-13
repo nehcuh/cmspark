@@ -58,3 +58,29 @@ test("actual service worker sends window proposals only from an owned panel whil
   }
   assert.deepEqual(frames,[request,request])
 })
+
+test("Windows native app verification offers a local picker and fingerprint review without launch controls", () => {
+  const store = storeModule as any
+  const previous = store.useAgentStore
+  const hash = "a".repeat(64)
+  const state = store.agentReducer({ ...store.initialState, connectionState: "connected" }, {
+    type: "SET_APPS_STATE", native: true, enabled: true, platform: "win32", entries: [{
+      token: "win.app.fixture", kind: "gui", source: "user", display_name: "<fixture>.exe",
+      enabled: true, policy: "manual", exe: { path: "", sha256: hash, user_writable_dir: true },
+      binary_drift: {
+        schema_version: 1, status: "suspended", approved_sha256: hash,
+        observed_sha256: "b".repeat(64), restore_policy: "manual", subject_digest: "c".repeat(64)
+      }
+    }],
+  })
+  store.useAgentStore = () => ({state, dispatch() { throw Error("render cannot enroll a file") }})
+  try {
+    const body = renderToStaticMarkup(React.createElement(AppsPanel))
+    assert.match(body, /在桌面选择应用/)
+    assert.match(body, /&lt;fixture&gt;\.exe/)
+    assert.match(body, /Windows Hello/)
+    assert.match(body, /重新批准指纹/)
+    assert.ok(body.includes(hash) && body.includes("b".repeat(64)))
+    assert.doesNotMatch(body, /允许模型申请启动|打开或切换|全局坐标|手动粘贴路径|手动输入/)
+  } finally { store.useAgentStore = previous }
+})

@@ -262,7 +262,8 @@ function AppContent() {
           onClose={() => setCodingPanelOpen(false)}
           workspaceRoot={
             (
-              appState.threads.find((t) => t.id === appState.activeThreadId) as
+              appState.threads.find((t) => t.id === appState.activeThreadId &&
+                (t as { workspace_scope?: string }).workspace_scope !== "documents") as
                 | { workspace_root?: string | null }
                 | undefined
             )?.workspace_root ?? null

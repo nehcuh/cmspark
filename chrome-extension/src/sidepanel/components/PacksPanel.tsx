@@ -1425,6 +1425,7 @@ export function PacksPanel() {
       </div>
       <details style={styles.directory}>
         <summary style={styles.summary}>工作目录 · {workspaceRoot || "使用默认目录"}</summary>
+        {state.nativeDocuments && <p>此处只绑定资料目录，路径会显示在面板上。请到桌面的工作资源中读取资料。运行编程代理需要单独授权。</p>}
         <div style={styles.actions}>
           <button type="button" style={styles.secondaryBtn} onClick={pickWorkspace} disabled={!!busy}>
             {workspaceRoot ? "更换工作区" : "选择工作区"}

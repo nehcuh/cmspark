@@ -9,7 +9,7 @@ import { browserSiteTarget } from "./browser-site-target"
 import { readDesktopCaptureGuard } from "../sidepanel/voice/desktop-capture-guard"
 import { TaskTabs, taskTabOwner, taskTabHasEdits, type TaskTabOwner } from "./task-tabs"
 import { executeEnterpriseBrowser, enterpriseProfileId } from "./enterprise-browser"
-import { readPageText, readPageHtml, type PageReadDependencies } from "./page-read-tools"
+import { readPageText, readPageHtml, visiblePageStructure, type PageReadDependencies } from "./page-read-tools"
 import type { PageReadChannel } from "./page-read-provenance"
 import { pageReadSnapshot, type PageReadRequest, type PageReadSnapshot } from "./page-read-snapshot"
 import { TabQueue, coerceTabId } from "./tab-queue"
@@ -188,7 +188,7 @@ export class BrowserBridge {
   }
 
   private async executeInner(toolName: string, params: Record<string, any>, owner?: SnapshotOwner, observation?: SnapshotSlot, taskOwner?: TaskTabOwner): Promise<ToolResult> {
-    const numbered = ["click", "type", "hover", "dblclick", "select_option", "fill_form", "drag_and_drop", "navigate"].includes(toolName) && hasSnapshotLocator(params)
+    const numbered = ["get_element_info", "click", "type", "hover", "dblclick", "select_option", "fill_form", "drag_and_drop", "navigate"].includes(toolName) && hasSnapshotLocator(params)
     if (toolName === "get_interactive_snapshot" || numbered) {
       try {
         if (!owner || params.__enterprise_guard !== undefined) throw new SnapshotRefusal("SNAPSHOT_SCOPE_REQUIRED")
@@ -241,6 +241,12 @@ export class BrowserBridge {
           return await this.analyzeImageFetch(params)
 
         // Page read tools
+        case "get_visible_page_structure":
+          if (!owner || Object.keys(params).length !== 2 || !Number.isSafeInteger(params.tabId) || params.tabId < 1 ||
+              typeof params.origin !== "string" || params.origin.length > 300) {
+            return codedToolError("SNAPSHOT_SCOPE_REQUIRED", "Page structure not authorized.")
+          }
+          return await visiblePageStructure(params.tabId, params.origin)
         case "get_page_text":
           return await this.getPageText(params)
         case "get_page_html":

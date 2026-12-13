@@ -1141,6 +1141,7 @@ export interface VoiceMetalCandidate {
 }
 
 export interface VoiceModelState {
+  desktopVoice?: { active: string | null; registered: string[]; dictation: boolean; refine: boolean; session?: string }
   /** A single desktop-approved macOS meeting. Never enables composer dictation. */
   meetingOnDevice?: boolean
   sttEngine: "browser" | "local" | "system" | "external"

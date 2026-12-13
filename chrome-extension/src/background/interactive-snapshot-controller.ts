@@ -96,7 +96,7 @@ export class InteractiveSnapshotController {
     catch (e) { await this.cache.finish(s); throw e }
     return output
   }
-  async act(owner: SnapshotOwner, tabId: number, action: "click" | "type" | "hover" | "dblclick" | "select_option" | "fill_form" | "drag_and_drop" | "navigate", params: Record<string, any>) {
+  async act(owner: SnapshotOwner, tabId: number, action: "get_element_info" | "click" | "type" | "hover" | "dblclick" | "select_option" | "fill_form" | "drag_and_drop" | "navigate", params: Record<string, any>) {
     const validId = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 64
     const bindingIds: number[] = []
     const extra: Record<string, unknown> = {}
@@ -124,7 +124,7 @@ export class InteractiveSnapshotController {
     const element = bindingIds[0] ?? params.element_id
     if (typeof params.snapshot_id !== "string" || !uuid.test(params.snapshot_id) || !validId(element) || ["selector", "text", "exact"].some(k => Object.hasOwn(params, k))) throw new SnapshotRefusal("SNAPSHOT_STALE")
     if (action === "type" && (typeof params.value !== "string" || new TextEncoder().encode(params.value).length > 16384)) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_CONTROL")
-    if (["hover","dblclick","select_option"].includes(action)) {
+    if (["get_element_info","hover","dblclick","select_option"].includes(action)) {
       const allowed = ["tabId","snapshot_id","element_id","__thread_id", ...(action === "select_option" ? ["value"] : [])]
       if (Object.keys(params).some(k => !allowed.includes(k)) ||
           (action === "select_option" && (typeof params.value !== "string" || !params.value.trim() || params.value.length > 128))) {
@@ -153,6 +153,19 @@ export class InteractiveSnapshotController {
       await this.verify(s, binding); this.cache.check(s)
       const reply = await this.cdp(tabId, "Runtime.callFunctionOn", { objectId: target.object.objectId, functionDeclaration: interactiveSnapshotInWorld.toString(), arguments: [{ value: { mode: "act", action, ...extra, ...(action === "type" || action === "select_option" ? { value: params.value } : {}), expected: { index: element - 1, signature: binding.signature } } }, { objectId: doc.object.objectId }, ...siblings], returnByValue: true, awaitPromise: false })
       const data = this.value(reply)
+      if (action === "get_element_info") {
+        const expectedTag = record.row.role === "button" ? "button" : record.row.role === "link" ? "a" : record.row.role === "summary" ? "summary" : undefined
+        if (!expectedTag || data?.tag !== expectedTag || !record.row.can_click || data.visible !== true ||
+            data.locator_kind !== "snapshot" || data.width !== record.rect[2] || data.height !== record.rect[3] ||
+            ![data.width, data.height].every(n => Number.isFinite(n) && n >= 1 && n <= 16384)) {
+          throw new SnapshotRefusal("SNAPSHOT_FAILED")
+        }
+        await this.verify(s, binding); this.cache.check(s)
+        return { success: true as const, data: {
+          locator_kind: "snapshot", snapshot_id: s.id, element_id: element, visible: true,
+          tag: expectedTag, width: data.width, height: data.height,
+        } }
+      }
       const acknowledged = action === "click" ? data?.clicked === true : action === "type" ? data?.typed === true :
         action === "fill_form" ? data?.filled === bindingIds.length && data?.effect_verified === false :
         action === "navigate" ? data?.dispatched === action && data.effect_verified === false && data.target_url === params.target_url :
