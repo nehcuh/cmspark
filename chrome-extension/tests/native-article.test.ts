@@ -13,7 +13,7 @@ const url = "https://doc.rust-lang.org/book/ch01-01-installation.html"
 test("the real creation callback keeps its claim through review and only rolls back the unchanged untouched background tab", async () => {
   const previous = (globalThis as any).chrome
   try {
-    for (const scenario of ["verified","clean","edited","redirect","adopted","loading","lost","moved","reloaded","capturing","pinned","late-active","late-pinned"]) {
+    for (const scenario of ["verified","clean","edited","redirect","adopted","loading","lost","moved","reloaded","capturing","pinned","late-active","late-pinned","late-url"]) {
       const tab:any={id:17,windowId:1,url,active:false,status:"complete",pinned:scenario==="pinned"}
       const owner={thread_id:"one",execution_id:"a".repeat(36)}
       let reads=0, active=true, inspected=0, closed=0, reviewed=0, token=""
@@ -22,6 +22,7 @@ test("the real creation callback keeps its claim through review and only rolls b
           if (++reads===3) {
             if (scenario==="late-active") tab.active=true
             if (scenario==="late-pinned") tab.pinned=true
+            if (scenario==="late-url") tab.url+="#changed"
           }
           return {...tab}
         },remove:async()=>{closed++},busy:()=>false,
@@ -51,7 +52,7 @@ test("the real creation callback keeps its claim through review and only rolls b
       assert.equal(result.success,scenario==="verified",scenario)
       assert.equal(reviewed,scenario==="redirect"?0:1,scenario)
       assert.equal(closed,scenario==="clean"?1:0,scenario)
-      assert.equal(inspected,["clean","edited","capturing","reloaded","late-active","late-pinned"].includes(scenario)?1:0,scenario)
+      assert.equal(inspected,["clean","edited","capturing","reloaded","late-active","late-pinned","late-url"].includes(scenario)?1:0,scenario)
       if (!result.success) assert.equal(result.error, scenario==="clean"?"TASK_TAB_ROLLED_BACK":"TASK_TAB_RETAINED")
       assert.ok(!JSON.stringify(result).includes("private"))
       assert.equal(claims.owns(tab.id,token,owner),false)

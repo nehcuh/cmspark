@@ -3,7 +3,8 @@ import { openWorkbench } from "./navigation/open-workbench"
 // #469: responsive conversation workspace; root DESIGN.md.
 // CMspark Browser Agent — Root App Component
 
-import { Component, useState, useRef, useCallback, useEffect } from "react"
+import { Component, useState, useRef, useCallback, useEffect, useContext, useLayoutEffect } from "react"
+import { ReviewComposer, type CurrentComposer, type Review } from "./components/TurnReferences"
 import { useWebSocket } from "./hooks/useWebSocket"
 import { useCapabilityMode } from "./hooks/useCapabilityMode"
 import { ToastHost, useToastQueue } from "./components/ToastHost"
@@ -152,6 +153,7 @@ function AppContent() {
   const [nbImporterOpen, setNbImporterOpen] = useState(false)
   const [showLogs, setShowLogs] = useState(false)
   const { state: appState, dispatch } = useAgentStore()
+  const reviewer = useRef<CurrentComposer | null>(null)
   const { toasts, showToast, closeToast } = useToastQueue()
   // Full-height Coding Agent Panel (Zed-like shell) — primary /code surface
   const [codingPanelOpen, setCodingPanelOpen] = useState(false)
@@ -224,6 +226,7 @@ function AppContent() {
 
   return (
     <ContextPanelHostProvider capabilityLevel={level} openMeetingWorkspace={openWorkbench}>
+    <ReviewComposer.Provider value={reviewer}>
     <WorkspaceFrame
       level={level}
       top={({ compact, inConversation, onNewThread, onSelectHistory }) => <>
@@ -319,6 +322,7 @@ function AppContent() {
         <FleetWorkerListPortal />
       </div>
     </WorkspaceFrame>
+    </ReviewComposer.Provider>
     </ContextPanelHostProvider>
   )
 }
@@ -326,6 +330,7 @@ function AppContent() {
 
 function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityLevel }) {
   const { state, dispatch } = useAgentStore()
+  const reviewer = useContext(ReviewComposer)
   const chatContext = useChatContext(state.activeThreadId)
   const { openPanelForce, closePanel, activePanel } = useContextPanelHost()
   const [drafts, setDrafts] = useState<Map<string | null, string>>(() => new Map())
@@ -627,7 +632,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
     }
   }
 
-  const handleSend = (overrideFiles?: FileAttachment[], opts?: { enqueue?: boolean }) => {
+  const handleSend = (overrideFiles?: FileAttachment[], opts?: { enqueue?: boolean;review?: Review }) => {
     const files = Array.isArray(overrideFiles) ? overrideFiles : selectedFilesRef.current
     const trimmed = textRef.current.trim()
     const sendAllowed =
@@ -871,8 +876,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
           type: "chat.send",
           threadId: state.activeThreadId,
           message: trimmed,
-          skillIds,
-          chat_context: chatContext,
+          ...(opts?.review ? {context_review:opts.review} : {skillIds,chat_context:chatContext}),
           clientMessageId,
           context_refs: context_refs.length ? context_refs : undefined,
         })
@@ -891,6 +895,22 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
       sendingRef.current = false
     }
   }
+
+  useLayoutEffect(() => {
+    if (!reviewer) return
+    const thread=state.activeThreadId
+    const input=text.trim()
+    reviewer.current=canSend && thread && input && !threadBusy && !isWorker && !taskActive &&
+        !threadRefs.length && !selectedFiles.length && voice.liveOverlay===null
+      ? {thread,text:input,submit(review) {
+          if(sendingRef.current || selectedFilesRef.current.length || input!==textRef.current.trim() ||
+             activeThreadIdRef.current!==thread) return false
+          handleSend(undefined,{review})
+          return true
+        }}
+      : null
+    return ()=>{reviewer.current=null}
+  })
 
   const handleStop = () => {
     // SoT §6.4: abort recognition first, then chat.abort

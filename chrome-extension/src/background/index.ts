@@ -16,6 +16,7 @@ import { createCockpitNativeRelay, COCKPIT_NATIVE_PORT } from "./cockpit-native-
 import { projectMetadataSenderAllowed } from "./project-metadata"
 import { forwardWorkspaceRequest, workspaceSenderAllowed } from "./workspace-sender"
 import { createObsidianRelay } from "./obsidian"
+import { createContextMatchRelay } from "./context-match"
 import { createEnterpriseTrustRelay } from "./enterprise-trust"
 import { createMeetingVisualRelay, MEETING_VISUAL_PORT } from "./meeting-visual-relay"
 import {
@@ -100,6 +101,7 @@ const recordingReader = createRecordingReader(frame => wsClient?.getState() === 
 registerMeetingPlayback(recordingReader.open)
 const meetingVisualRelay = createMeetingVisualRelay()
 const notesRelay = createObsidianRelay()
+const contextMatches = createContextMatchRelay()
 const enterpriseTrust = createEnterpriseTrustRelay()
 const cockpitNativeRelay = createCockpitNativeRelay(() => {
   const current = wsClient?.desktopBrowserConnectionCurrent() ?? (() => false)
@@ -334,6 +336,7 @@ function init() {
       discardPictures()
       discardDownloads()
       notesRelay.disconnect()
+      contextMatches.disconnect()
       recordingReader.disconnect()
       clearMirrorOnDisconnect()
       desktopBrowserPeer.reset()
@@ -410,6 +413,7 @@ function handleStateChange(state: "connected" | "connecting" | "disconnected") {
     discardPictures()
     discardDownloads()
     notesRelay.disconnect()
+    contextMatches.disconnect()
     miniRelay.disconnect()
     meetingVisualRelay.disconnect()
     cockpitNativeRelay.disconnect()
@@ -456,6 +460,7 @@ async function handleCompanionMessage(msg: any) {
   }
   if (typeof msg?.id === "string" && msg.id.startsWith("enterprise:") && enterpriseTrust.receive(msg)) return
   if (typeof msg?.id === "string" && msg.id.startsWith("notes:") && notesRelay.receive(msg)) return
+  if (contextMatches.receive(msg) || msg?.type==="knowledge.context_matches") return
   if (msg?.native === true && (msg?.type === "thread.exported_obsidian" || msg?.type?.startsWith?.("obsidian."))) return
   if (miniRelay.receive(msg)) return
   if (recordingReader.receive(msg)) return
@@ -866,8 +871,10 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
     }
     switch (message?.type) {
       case "chat.context.support":
-        sendResponse({ supported: wsClient.supportsChatContext() })
+        sendResponse({ supported: wsClient.supportsChatContext(), native:wsClient.isNativeDesktop() })
         return true
+      case "knowledge.match_context":
+        return contextMatches.forward(message,sender,wsClient,sendResponse)
       case "activity.preview":
       case "activity.preview_ocr":
       case "activity.import":
@@ -948,6 +955,14 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       }
 
       case "chat.send": {
+        if (message.context_review !== undefined && (!wsClient.isNativeDesktop() || message.enqueue || message.steer ||
+            !contextMatches.claim(message,sender))) {
+          const error="本次资料选择已失效，请在原对话重新核对。"
+          if(workspaceSenderAllowed(sender,chrome.runtime.id))
+            void chrome.runtime.sendMessage({type:"chat.error",thread_id:message.threadId,error}).catch(()=>{})
+          sendResponse({ok:false,error})
+          return false
+        }
         // Config is kept in sync with companion via config.set / config.updated.
         // The companion uses its global config; no per-request override is needed.
         // hostname: site_knowledge auto-load only (not a trust/cookie gate). Dual-review 2026-07-28.
@@ -989,6 +1004,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
                   skill_ids: message.skillIds,
                   clientMessageId,
                   chat_context: message.chat_context,
+                  ...(message.context_review !== undefined ? {context_review:message.context_review} : {}),
                   ...(message.enqueue === true ? { enqueue: true } : {}),
                   ...(context || {}),
                   ...(Array.isArray(message.context_refs) ? { context_refs: message.context_refs } : {}),
@@ -1002,7 +1018,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
           }
           sendResponse({ ok: sent })
         }
-        if (message.steer === true || message.chat_context?.include_page === false) {
+        if (wsClient.isNativeDesktop() || message.steer === true || message.chat_context?.include_page === false) {
           sendCreate()
           return true
         }
@@ -1129,7 +1145,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
           })
         }
 
-        if (message.chat_context?.include_page === false) {
+        if (wsClient.isNativeDesktop() || message.chat_context?.include_page === false) {
           doSend()
           return true
         }
@@ -1196,7 +1212,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
           }
           sendResponse({ ok: sent })
         }
-        if (message.chat_context?.include_page === false) {
+        if (wsClient.isNativeDesktop() || message.chat_context?.include_page === false) {
           sendRegen()
           return true
         }
