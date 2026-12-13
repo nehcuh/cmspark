@@ -2065,7 +2065,7 @@ export function useWebSocket() {
             break
           }
           // BoardPanel consumes correlated Hint results (also legacy typed errors).
-          if (isBoardHintReply(msg)) break
+          if (isBoardHintReply(msg) || (msg.family === "board" && msg.request_type === "board.get")) break
           // A management failure must not stop or append errors to unrelated chat.
           if (isManagedThreadMutationReply(msg)) break
           const overlayCode = typeof msg.error_code === "string" ? msg.error_code : ""

@@ -115,7 +115,9 @@ jobs:
           bin=target/release/cmspark-native
           if [[ "$RUNNER_OS" = Windows ]]; then bin="$bin.exe"; fi
           archive=$(cargo run --quiet --release --locked --features standalone --example package-native -- "$bin")
-          node tests/package-native.mjs "$bin" "${archive%$'\r'}"
+          archive="${archive%$'\r'}"
+          CMSPARK_TEST_NATIVE_ARCHIVE="$archive" cargo test --locked --features standalone --bin cmspark-native -- --ignored --exact updates::download::tests::verify_locally_packaged_release_layout
+          node tests/package-native.mjs "$bin" "$archive"
       - name: Start the Linux release under Xvfb
         if: runner.os == 'Linux'
         working-directory: rust/desktop
