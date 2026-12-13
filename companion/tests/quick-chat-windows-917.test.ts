@@ -10,6 +10,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import WebSocket from 'ws'
+import yaml from 'js-yaml'
 import { planSummonerShellOpen, resolveSummonerBrowserPath } from '../src/summoner/shell-open'
 
 const gesture = process.env.CMSPARK_QUICK_CHAT_GESTURE
@@ -121,6 +122,33 @@ function appBrowserExitWaiter(ids: number[], probe: (id: number, signal: 0) => b
     }
     return pending.size === 0
   })
+}
+
+// The disk load of a dispatched experiment has two limits, so that no run waits on it. The
+// fixture ends by itself at a cap that counts from the moment its script began and that a caller
+// cannot raise above this ceiling; and the side that started it ends the process a minute after
+// that ceiling, whatever the fixture is doing then.
+const DISK_LOAD_CEILING_MS = 240_000
+const DISK_LOAD_KILL_MS = DISK_LOAD_CEILING_MS + 60_000
+type DiskLoadFiles = { output: string; stop: string; ready: string }
+function startDiskLoadFixture(powershell: string, files: DiskLoadFiles, options: {
+  threads: number
+  exclude: string
+  env: NodeJS.ProcessEnv
+  roots?: string[]
+  maxMs?: number
+}) {
+  const args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', path.resolve('tests/fixtures/quick-chat-windows-diskload.ps1'),
+    '-OutputFile', files.output, '-StopFile', files.stop, '-ReadyFile', files.ready,
+    '-Threads', String(options.threads), '-ExcludeDirectory', options.exclude]
+  if (options.roots) for (const directory of options.roots) args.push('-Root', directory)
+  if (options.maxMs !== undefined) args.push('-MaxMs', String(options.maxMs))
+  return spawn(powershell, args, { cwd: path.resolve('.'), env: options.env, stdio: 'ignore', windowsHide: true, timeout: DISK_LOAD_KILL_MS })
+}
+// What the fixture wrote, one object per line.
+function diskLoadRows(file: string): any[] {
+  return fs.readFileSync(file, 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line))
 }
 
 async function requestAppCleanup(tray: ChildProcess) {
@@ -266,6 +294,87 @@ test('the first launch of the app browser runs ahead of the real menu gesture in
   calls.length = 0
   await menuAfterFirstLaunch(parseQuickChatExperiment('timed-cold+load-8'), steps(closed))
   assert.deepEqual(calls, ['load', 'open-menu'])
+})
+
+test('a push or pull request run carries no experiment: it starts no disk load and takes the first launch', async () => {
+  const workflow: any = yaml.load(fs.readFileSync(path.resolve('../.github/workflows/quick-chat-windows.yml'), 'utf8'))
+  assert.deepEqual(workflow.on.push, { branches: ['main'] })
+  assert.ok('pull_request' in workflow.on)
+  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ['experiment'])
+  const input = workflow.on.workflow_dispatch.inputs.experiment
+  assert.equal(input.default, '')
+  // The experiment reaches the test from one place only: the input of a dispatch, which is
+  // empty in every other run.
+  const job = workflow.jobs['quick-chat-windows']
+  assert.equal(workflow.env?.CMSPARK_917_EXPERIMENT, undefined)
+  assert.equal(job.env?.CMSPARK_917_EXPERIMENT, undefined)
+  const carriers = job.steps.filter((step: any) => step.env?.CMSPARK_917_EXPERIMENT !== undefined)
+  assert.deepEqual(carriers.map((step: any) => step.env.CMSPARK_917_EXPERIMENT), ['${{ inputs.experiment }}'])
+  assert.deepEqual(carriers.map((step: any) => step.run), ['node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js'])
+  // What such a run then does: the first launch before the menu, and no reader anywhere.
+  const calls: string[] = []
+  await menuAfterFirstLaunch(parseQuickChatExperiment(input.default), {
+    load: async () => { calls.push('load') },
+    firstLaunch: async () => { calls.push('first-launch'); return { closed: true } },
+    stage: () => {},
+    note: () => {},
+    menuStage: 'REAL_TRAY_MENU',
+    openMenu: async () => { calls.push('open-menu') },
+  })
+  assert.deepEqual(calls, ['first-launch', 'open-menu'])
+})
+
+test('the disk load of a dispatched experiment ends by itself at a cap that no caller can raise', { skip: process.platform !== 'win32' || !process.env.CMSPARK_917_EXPERIMENT }, async t => {
+  // Skipped in every natural run: only a dispatch with an experiment ever starts the fixture.
+  const powershell = (await import('../src/process-path')).windowsPowerShellExePath()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmspark-loadcap-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
+  const image = path.join(root, 'image')
+  fs.mkdirSync(image)
+  const sizes = [5, 6].map(mega => mega << 20)
+  for (const size of sizes) fs.writeFileSync(path.join(image, `file-${size}.bin`), Buffer.alloc(size, 0x5a))
+  const env = { ...process.env, TEMP: root, TMP: root }
+  const started = Date.now()
+  const files = { output: path.join(root, 'load.jsonl'), stop: path.join(root, 'load.stop'), ready: path.join(root, 'load.ready') }
+  // No stop file is ever written: the load has to end at its cap.
+  const child = startDiskLoadFixture(powershell, files, { threads: 2, exclude: '', roots: [image], maxMs: 1500, env })
+  const ended = await Promise.race([
+    exit(child),
+    new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 90_000); timer.unref() }),
+  ])
+  if (ended === null) child.kill()
+  assert.notEqual(ended, null, 'the load must end on its own')
+  assert.equal(ended?.code, 0, 'the fixture exits without an error')
+  const rows = diskLoadRows(files.output)
+  const compiled = rows.find(row => row?.k === 'stage' && row.where === 'compiled')
+  const start = rows.find(row => row?.k === 'start')
+  const end = rows.find(row => row?.k === 'end')
+  console.log('DISK_LOAD_CAP_917', JSON.stringify({
+    scriptMs: Date.now() - started, compiledAfterMs: compiled?.clock, budgetMs: start?.budgetMs, walkMs: start?.walkMs,
+    files: start?.files, endedAfterMs: end?.t, seconds: rows.filter(row => row?.k === 'load').length,
+  }))
+  assert.deepEqual(rows.filter(row => row?.k === 'error'), [])
+  assert.ok(Number.isInteger(compiled?.clock) && compiled.clock >= 0, 'the script records when its readers were compiled')
+  assert.equal(start?.files, 2)
+  assert.equal(start?.bytes, sizes.reduce((total, size) => total + size, 0))
+  assert.equal(start?.roots, 1)
+  assert.equal(start?.threads, 2)
+  // The cap counts from the moment the script began: what its compile took is taken off it.
+  assert.equal(start?.budgetMs, Math.max(1000, 1500 - compiled.clock))
+  assert.ok(end && end.t >= start.budgetMs && end.t <= start.budgetMs + 2000, 'the load ended at its cap, and only there')
+  assert.equal(fs.existsSync(files.ready), true)
+  assert.equal(fs.existsSync(files.stop), false)
+  // Above the ceiling, or under its floor, the script is refused before it begins.
+  for (const maxMs of [DISK_LOAD_CEILING_MS + 1, 999]) {
+    const refused = { output: path.join(root, `refused-${maxMs}.jsonl`), stop: path.join(root, 'refused.stop'), ready: path.join(root, 'refused.ready') }
+    const result = await exit(startDiskLoadFixture(powershell, refused, { threads: 2, exclude: '', roots: [image], maxMs, env }))
+    assert.notEqual(result.code, 0, 'a cap of ' + maxMs + ' ms is refused')
+    assert.equal(fs.existsSync(refused.output), false, 'a refused cap starts no load')
+  }
+  // The ceiling this side waits for is the fixture's own.
+  const fixture = fs.readFileSync(path.resolve('tests/fixtures/quick-chat-windows-diskload.ps1'), 'utf8')
+  assert.equal(Number(/ValidateRange\(1000, (\d+)\)/.exec(fixture)?.[1]), DISK_LOAD_CEILING_MS)
+  assert.equal(DISK_LOAD_KILL_MS - DISK_LOAD_CEILING_MS, 60_000)
 })
 
 test('child receipts bind actual asynchronous spawn and exit to the app and its own helper', async t => {
@@ -765,11 +874,9 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     const browserPath = isolatedBrowserPath()
     diskLoadFile = path.join(process.env.RUNNER_TEMP || os.tmpdir(), `cmspark-quick-chat-917-${process.pid}-load-${gesture}.jsonl`)
     diskLoadStop = path.join(root, 'load.stop')
-    const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', path.resolve('tests/fixtures/quick-chat-windows-diskload.ps1'),
-      '-OutputFile', diskLoadFile, '-StopFile', diskLoadStop, '-ReadyFile', path.join(root, 'load.ready'), '-Threads', String(experiment.loadThreads),
-      '-ExcludeDirectory', browserPath ? path.dirname(browserPath) : ''],
-    { cwd: path.resolve('.'), env: env(false), stdio: 'ignore', windowsHide: true })
+    const child = startDiskLoadFixture(powershell,
+      { output: diskLoadFile, stop: diskLoadStop, ready: path.join(root, 'load.ready') },
+      { threads: experiment.loadThreads, exclude: browserPath ? path.dirname(browserPath) : '', env: env(false) })
     diskLoad = child
     let gone = false
     child.once('error', () => { gone = true })

@@ -4,7 +4,12 @@ param(
   [Parameter(Mandatory)][string]$ReadyFile,
   [Parameter(Mandatory)][int]$Threads,
   [string]$ExcludeDirectory = '',
-  [int]$MaxMs = 240000
+  # The load ends by itself this many milliseconds after the script began, whether or not the
+  # stop file ever comes. The ceiling is the fixture's own: a caller cannot raise it, so that
+  # no run can wait on the load.
+  [ValidateRange(1000, 240000)][int]$MaxMs = 240000,
+  # Directories to read in place of the runner image's, for the fixture's own test.
+  [string[]]$Root = @()
 )
 # Diagnostic load for the Quick Chat Windows acceptance (#917), selected only by a dispatched
 # experiment. It keeps the machine's disk busy beside the acceptance by reading large files of the
@@ -12,8 +17,11 @@ param(
 # counts leave the job: per second how much was read and how long a read waited. No file name, path
 # or identifier is written. The app browser's own directory is not read, so that its first launch
 # on this machine stays as cold as it would be without the load.
+# Two limits end it: its own, counted from the moment this script began and at most four minutes;
+# and the test that started it, which ends the process a minute after that ceiling at the latest.
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
+$clock = [Diagnostics.Stopwatch]::StartNew()
 function Write-LoadLine([string]$Line) { [IO.File]::AppendAllText($OutputFile, $Line + "`n", $utf8) }
 function ConvertTo-LoadExcerpt([string]$Text) {
   $reduced = $Text -replace '(?i)[a-z]:\\[^\s"]*', '<path>' -replace '[\r\n]+', ' | '
@@ -140,7 +148,8 @@ public static class QuickChat917DiskLoad {
     StreamWriter output = null;
     try {
       if (IntPtr.Size != 8) return "unsupported-bitness";
-      output = new StreamWriter(outputFile, false, new UTF8Encoding(false));
+      // Appending, so that the rows the script wrote before the readers were compiled stay.
+      output = new StreamWriter(outputFile, true, new UTF8Encoding(false));
       var watch = Stopwatch.StartNew();
       _progress = output;
       _watch = watch;
@@ -162,7 +171,7 @@ public static class QuickChat917DiskLoad {
       Files.Clear(); Files.AddRange(files);
       Sizes.Clear(); Sizes.AddRange(sizes);
       output.WriteLine("{\"k\":\"start\",\"t\":0,\"at\":" + Q(Iso()) + ",\"threads\":" + threads + ",\"files\":" + Files.Count + ",\"bytes\":" + total + ",\"largest\":" + largest
-        + ",\"directories\":" + _directories + ",\"walkMs\":" + walkMs + ",\"roots\":" + (roots == null ? 0 : roots.Length) + "}");
+        + ",\"directories\":" + _directories + ",\"walkMs\":" + walkMs + ",\"roots\":" + (roots == null ? 0 : roots.Length) + ",\"budgetMs\":" + maxMs + "}");
       output.Flush();
       if (Files.Count == 0) return "no-readable-file";
       for (int i = 0; i < threads; i++) {
@@ -175,6 +184,8 @@ public static class QuickChat917DiskLoad {
       long next = 1000, seenBytes = 0, seenReads = 0, seenNanos = 0;
       int index = 0;
       for (;;) {
+        // The budget is measured from this watch, which began before the walk, and the caller
+        // has already taken the script's time before that off it.
         long now = watch.ElapsedMilliseconds;
         if ((stopFile != null && File.Exists(stopFile)) || now > Math.Max(1000, maxMs)) break;
         if (now < next) { Thread.Sleep(20); continue; }
@@ -218,15 +229,21 @@ catch {
   Write-LoadFailure 'compile' $detail
   exit 0
 }
-$roots = @(
-  $(if ($env:SystemDrive) { Join-Path $env:SystemDrive 'hostedtoolcache\windows' }),
-  $env:ProgramFiles,
-  ${env:ProgramFiles(x86)},
-  $env:ProgramData
-) | Where-Object { $_ }
-Write-LoadLine ('{"k":"stage","where":"compiled","roots":' + $roots.Count + '}')
+if ($Root.Count) { $roots = [string[]]$Root }
+else {
+  $roots = @(
+    $(if ($env:SystemDrive) { Join-Path $env:SystemDrive 'hostedtoolcache\windows' }),
+    $env:ProgramFiles,
+    ${env:ProgramFiles(x86)},
+    $env:ProgramData
+  ) | Where-Object { $_ }
+}
+Write-LoadLine ('{"k":"stage","where":"compiled","roots":' + $roots.Count + ',"clock":' + $clock.ElapsedMilliseconds + '}')
 try {
-  $failure = [QuickChat917DiskLoad]::Run($OutputFile, $StopFile, $ReadyFile, [string[]]$roots, $ExcludeDirectory, $Threads, $MaxMs)
+  # What is left of the cap when the script has compiled its reader: the load ends at the cap
+  # even if the stop file never comes.
+  $budget = [int][Math]::Max([long]1000, [long]$MaxMs - $clock.ElapsedMilliseconds)
+  $failure = [QuickChat917DiskLoad]::Run($OutputFile, $StopFile, $ReadyFile, [string[]]$roots, $ExcludeDirectory, $Threads, $budget)
   if ($failure) { Write-LoadFailure 'run' ([string]$failure) }
 }
 catch { Write-LoadFailure 'run' ([string]$_.Exception.Message) }
