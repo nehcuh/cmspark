@@ -1,10 +1,17 @@
 ﻿param([string]$Driver = (Join-Path $PSScriptRoot 'quick-chat-windows-driver.ps1'))
 $ErrorActionPreference = 'Stop'
+# Which phase of this control the runner was in, and how many milliseconds it had taken, on
+# stderr. The hosted runner runs the control under Windows PowerShell 5.1 with a time limit of
+# its own, and a killed process leaves only its command line; the phase names are this script's
+# own and the count is one integer, so a stall can be told from a scenario that hangs.
+$script:controlStarted = [Diagnostics.Stopwatch]::StartNew()
+function Write-ControlPhase([string]$Phase) { [Console]::Error.WriteLine(('QC917_CONTROL_PHASE {0} {1}' -f $Phase, [int]$script:controlStarted.ElapsedMilliseconds)) }
 $ast = [Management.Automation.Language.Parser]::ParseFile($Driver, [ref]$null, [ref]$null)
 foreach ($name in @('Tab-Identity', 'Test-TabTitle', 'Get-TabNameShape', 'Get-TabNameRecord', 'Cleanup-TabPair', 'Select-LoopbackAddress', 'Cleanup-Selection', 'Send-BrowserKeys', 'Record-Quick-Tabs', 'Close-Quick-Tab')) {
   $function = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name }, $true)
   . ([scriptblock]::Create($function.Extent.Text))
 }
+Write-ControlPhase 'functions-loaded'
 
 # Drive the real key guard and postcondition against this synthetic desktop.
 function New-Tab([int]$Id, [string]$Title) {
@@ -36,6 +43,7 @@ public class QuickChat917Native {
 '@
 function Add-Type {} # The control sends no Windows Forms input.
 function Get-Process([int]$Id) { if ($Id -ne 12) { throw 'Unexpected process lookup' } }
+Write-ControlPhase 'types-compiled'
 $ExpectedAddress = 'http://127.0.0.1:23403/'
 $script:quickWindow = [pscustomobject]@{ Current = @{ NativeWindowHandle = 71; ProcessId = 12 } }
 $blank = New-Tab 2 'about:blank'
@@ -141,6 +149,7 @@ $expectedRefusals = @{
   'replaced-at-send' = 'tab-pair-changed'
 }
 foreach ($scenario in $scenarios) {
+  Write-ControlPhase $scenario
   $script:closed = $script:selected = $script:pairReads = $script:closeKeys = 0
   $script:newTab = $script:navigated = $script:reselected = $script:replaceAtSend = $false
   $script:observed = @{}
@@ -226,4 +235,5 @@ foreach ($scenario in $scenarios) {
     if ($scenario -eq 'lookalike-witness' -and ($trace.tabs[0].shape -cne 'page' -or $trace.tabs[0].original -ne $true)) { throw "$scenario trace: the bound original is missing" }
   } elseif ($null -ne $trace) { throw "$scenario recorded the unreached pair" }
 }
+Write-ControlPhase 'done'
 'tab cleanup controls passed'
