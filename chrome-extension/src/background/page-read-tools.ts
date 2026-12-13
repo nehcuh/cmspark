@@ -38,7 +38,7 @@ export async function visiblePageStructure(tabId: number, origin: string) {
     })
     const { target, capture_status, frame, channel, truncated } = result.provenance
     if (!target || target.origin !== origin || capture_status !== "eligible") return refused
-    return { success: true as const, data: { tags, truncated, frame, channel, tab_id: tabId, origin, path: target.path } }
+    return { success: true as const, data: { tags, truncated, frame, channel, tab_id: tabId, origin, path: target.path, navigation_key: target.navigation_key } }
   } catch { return refused }
 }
 

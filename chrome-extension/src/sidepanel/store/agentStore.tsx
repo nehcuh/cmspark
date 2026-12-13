@@ -570,7 +570,7 @@ export type AgentAction =
   | { type: "SET_FAILURE_EVENTS"; events: FailureEvent[]; read?: HistoryReadState }
   | { type: "SET_HISTORY_READ"; section: "operations" | "events"; read: HistoryReadState }
   | { type: "SET_CONFIG"; config: Partial<LLMConfig> }
-  | { type: "SET_CONFIG_SNAPSHOT"; config: Partial<LLMConfig>; revision: string | null; id?: string; conflict?: boolean; appliedRevision?: string; confirmedSecrets?: Array<"api_key" | "vision_api_key">; conversationFontSize?: ConversationFontSize }
+  | { type: "SET_CONFIG_SNAPSHOT"; config: Partial<LLMConfig>; revision: string | null; id?: string; conflict?: boolean; appliedRevision?: string; confirmedSecrets?: Array<"api_key" | "vision_api_key">; conversationFontSize?: ConversationFontSize; sendShortcut?: SendShortcut }
   | { type: "BEGIN_SETTINGS_SAVE"; submission: SettingsSubmission<LLMConfig> }
   | { type: "SETTINGS_SAVE_UNKNOWN"; id: string; error?: string }
   | { type: "BEGIN_IMMEDIATE_SAVE"; id: string; revision: string; patch: Partial<LLMConfig>; audit?: SecurityAuditEntry | null }
@@ -595,7 +595,7 @@ export type AgentAction =
   | { type: "SET_PROCESSING_STATUS"; status: string | null }
   | { type: "SET_TEST_RESULT"; result: string | null }
   | { type: "SET_TEST_VISION_RESULT"; result: string | null }
-  | { type: "SET_SEND_SHORTCUT"; shortcut: SendShortcut; persist?: boolean }
+  | { type: "SET_SEND_SHORTCUT"; shortcut: SendShortcut; persist?: boolean; fromStorage?: boolean }
   | { type: "SET_CONVERSATION_FONT_SIZE"; size: ConversationFontSize }
   | {
       type: "SET_SHOW_REASONING_MODE"
@@ -1276,6 +1276,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           : { ...immediateSave, matchedRevision: revision ?? immediateSave.matchedRevision }
       }
       return { ...state, config, configRevision: revision, settingsDraft, settingsSave, immediateSave,
+        sendShortcut: action.sendShortcut ?? state.sendShortcut,
         conversationFontSize: action.conversationFontSize ?? state.conversationFontSize }
     }
     case "BEGIN_SETTINGS_DRAFT":
@@ -1589,6 +1590,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     case "SET_TEST_VISION_RESULT":
       return { ...state, testVisionResult: action.result }
     case "SET_SEND_SHORTCUT":
+      if (action.fromStorage && state.config.native_approval_policy && state.configRevision) return state
       if (action.persist !== false) chrome.storage.local.set({ sendShortcut: action.shortcut })
       if (action.persist !== false) {
         try {
@@ -2117,8 +2119,14 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     }
     case "SET_MODE_PIN":
       return { ...state, modePin: action.pin }
-    case "SET_FLEET":
-      return { ...state, fleet: action.fleet }
+    case "SET_FLEET": {
+      const followup = action.fleet?.native_followup
+      if (followup && (followup.thread_id !== state.activeThreadId || followup.selection_revision !== state.activeThreadSelectionRevision)) return state
+      const prior = state.fleet?.native_followup
+      const fleet = action.fleet && !action.fleet.native_followup && prior && prior.thread_id === state.activeThreadId && prior.selection_revision === state.activeThreadSelectionRevision
+        ? { ...action.fleet, native_followup: prior } : action.fleet
+      return { ...state, fleet }
+    }
     case "SET_USER_ENV":
       return {
         ...state,

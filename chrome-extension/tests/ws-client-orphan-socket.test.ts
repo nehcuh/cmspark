@@ -100,7 +100,9 @@ test("paired desktop approvals, meeting edits and model requests cannot queue du
     "pack.save_user", "pack.apply", "pack.distill_arm", "history.export", "apps.remove", "computer.task.abort",
     "board.add_hint", "worker.resume", "fleet.stop_all", "workspace.pick", "workspace.clear",
     "knowledge.import_directory", "knowledge.import_local_file", "skill.import-path", "skill.import-folder",
-    "project_directory.pick", "project_directory.migration.confirm"].map(type => ({ type, id: "editing" }))
+    "project_directory.pick", "project_directory.migration.confirm", "obsidian.status", "obsidian.refresh_profile",
+    "obsidian.pick_vault_folder", "obsidian.forget", "thread.export_obsidian",
+    "settings.assistant.propose","settings.assistant.apply"].map(type => ({ type, id: "editing" }))
   for (const frame of requests) assert.equal(client.send(frame), false)
   assert.equal(client.getDiag().pending, 0)
   await socket.authenticate()

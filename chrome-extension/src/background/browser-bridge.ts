@@ -6,6 +6,7 @@ import { PageSanitizer, pageSanitizer } from "./page-sanitizer"
 import { fetchImageAsBase64, promoteFetchSrc, sanitizeImageDim } from "./image-extract-utils"
 import { selectorJsLiteral } from "./selector-js-literal"
 import { browserSiteTarget } from "./browser-site-target"
+import { withToolConnection, type ToolConnection } from "./native-browser-guard"
 import { readDesktopCaptureGuard } from "../sidepanel/voice/desktop-capture-guard"
 import { TaskTabs, taskTabOwner, taskTabHasEdits, type TaskTabOwner } from "./task-tabs"
 import { executeEnterpriseBrowser, enterpriseProfileId } from "./enterprise-browser"
@@ -159,7 +160,7 @@ export class BrowserBridge {
     }
   }
 
-  async execute(toolName: string, params: Record<string, any>, locatorScope?: unknown, taskContext?: unknown): Promise<ToolResult> {
+  async execute(toolName: string, params: Record<string, any>, locatorScope?: unknown, taskContext?: unknown, connection?: ToolConnection): Promise<ToolResult> {
     const owner = snapshotOwner(locatorScope)
     const tabId = coerceTabId(params?.tabId)
     const taskOwner = taskTabOwner(taskContext)
@@ -183,7 +184,8 @@ export class BrowserBridge {
       tabId,
       downloadBusyTabs: this.downloadBusyTabs,
       tabQueueRun: (id, fn) => this.tabQueue.run(id, fn),
-      executeInner: (name, p) => this.executeInner(name, p, owner, observation, taskOwner),
+      executeInner: (name, p) => withToolConnection(connection, name, p,
+        () => this.executeInner(name, p, owner, observation, taskOwner)),
     }) } finally { if (observation?.state === "capturing") await this.snapshots.cache.finish(observation) }
   }
 

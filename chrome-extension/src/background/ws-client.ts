@@ -132,6 +132,7 @@ export class WSClient {
   private meetingAuth: object = {}
   private meetingFile: { nonce: string; current: () => boolean } | null = null
   private dictationPermit: { nonce: string; session: string; current: () => boolean } | null = null
+  private asrTarget: { identity: string; current: () => boolean; live?: boolean; request?: string; token?: string } | null = null
   private meetingObserved: { socket: WebSocket; gen: number; auth: object } | null = null
   private meetingPing: { socket: WebSocket; gen: number; auth: object; id: string } | null = null
   private meetingOwner: { captureId: string; socket: WebSocket; gen: number; auth: object } | null = null
@@ -264,6 +265,20 @@ export class WSClient {
         const nonce = msg.state.desktop_file_nonce
         this.meetingFile = typeof nonce === "string" && /^[a-f0-9-]{36}$/.test(nonce)
           ? { nonce, current: this.desktopBrowserConnectionCurrent() } : null
+      }
+      if (this.native && msg.type === "meeting.asr.state") {
+        const identity = msg.state?.configIdentity
+        if (msg.state?.desktop_remote !== true || typeof identity !== "string" || !/^[a-f0-9]{64}$/.test(identity)) {
+          this.asrTarget = null
+        } else if (this.asrTarget?.identity !== identity) {
+          this.asrTarget = { identity, current: this.desktopBrowserConnectionCurrent() }
+        }
+        if (this.asrTarget) this.asrTarget.live = msg.state?.desktop_live === true && msg.state?.ready === true
+      }
+      if (msg.type === "meeting.asr.authorized" && this.asrTarget?.request && this.asrTarget.request === msg.id &&
+          typeof msg.token === "string" && /^[a-f0-9-]{36}$/.test(msg.token)) {
+        this.asrTarget.token = msg.token
+        delete this.asrTarget.request
       }
       if (msg.type === "voice.model.state" && msg.models?.[msg.localModelId]?.status === "absent") this.meetingFile = null
       if (msg.type === "voice.model.state") {
@@ -440,10 +455,38 @@ export class WSClient {
          (type === "skill.import" && String((data as {id?: unknown}).id).startsWith("skill-save:")) ||
          (type === "knowledge.preview" && (data as {user_gesture?: unknown}).user_gesture === true) ||
          ["config.test","settings.test","config.testVision","llm.oneshot","skill.craft","knowledge.suggest","knowledge.folder_suggest","knowledge.graph",
-          "knowledge.import_directory","knowledge.import_local_file","skill.import-path","skill.import-folder"].includes(type)) &&
+          "knowledge.import_directory","knowledge.import_local_file","skill.import-path","skill.import-folder",
+          "settings.assistant.propose","settings.assistant.apply",
+          "thread.export_obsidian","obsidian.pick_vault_folder","obsidian.refresh_profile","obsidian.forget","obsidian.status"].includes(type)) &&
         !["apps.list","computer.get_state","pack.list","pack.expert_panel","pack.distill_status","fleet.status"].includes(type) &&
         (!this.authenticated || this.ws?.readyState !== WebSocket.OPEN)) return false
     const sid = (data as { sessionId?: unknown }).sessionId
+    // Never allow a new socket (including a legacy Companion) to receive the
+    // previous recipient's bearer or file. Scope both stages to observed state.
+    if (typeof type === "string" && type.startsWith("meeting.asr.") && type !== "meeting.asr.get" &&
+        (this.native || (data as any).desktop_remote === true)) {
+      const target = this.asrTarget
+      if (!target || !this.isNativeDesktop() || !target.current()) return false
+      const { desktop_remote, ...frame } = data as Record<string,unknown>
+      if (desktop_remote !== true || typeof frame.id !== "string") return false
+      switch (type) {
+        case "meeting.asr.set":
+          if (frame.expected_identity !== target.identity) return false
+          break
+        case "meeting.asr.authorize":
+          if (frame.config_identity !== target.identity || target.token) return false
+          break
+        case "meeting.asr.segment":
+        case "meeting.asr.cancel":
+          if (!target.token || frame.token !== target.token) return false
+          break
+        default: return false
+      }
+      const wire = JSON.stringify(frame)
+      if (target !== this.asrTarget || !target.current() || !this.ws) return false
+      if (type === "meeting.asr.authorize") target.request = frame.id
+      try { this.ws.send(wire); return true } catch { this.asrTarget = null; return false }
+    }
     const file = typeof type === "string" && type.startsWith("voice.stt.") && typeof sid === "string" && sid.startsWith("mtg-imp-")
     if (typeof type === "string" && type.startsWith("voice.") && !["voice.model.get_state", "voice.system.state"].includes(type)
         && (!this.authenticated || this.ws?.readyState !== WebSocket.OPEN)) return false
@@ -527,6 +570,9 @@ export class WSClient {
     if (m.queue_contract !== 1) return false
     if (m.type === "meeting.start") {
       if (this.meetingBegin || typeof m.capture_id !== "string" || !m.id) return false
+      if (this.native && m.live_asr !== "local" &&
+          (!this.asrTarget?.live || this.asrTarget.identity !== m.live_asr || !this.asrTarget.current() ||
+            m.privacy_ack_meeting_asr_v1 !== true || m.privacy_ack_v1 !== true || m.save_recording !== undefined)) return false
       this.meetingBegin = { id: m.id, captureId: m.capture_id, ...observation }
     } else if (!this.meetingOwner || this.meetingOwner.captureId !== (m.sessionId ?? m.capture_id) ||
         this.meetingOwner.socket !== observation.socket || this.meetingOwner.auth !== observation.auth) return false
@@ -535,6 +581,7 @@ export class WSClient {
   }
 
   private invalidateMeetingPcm(): void {
+    this.asrTarget = null
     this.meetingFile = null
     this.dictationPermit = null
     const hadMeeting = !!(this.meetingObserved || this.meetingPing || this.meetingOwner || this.meetingBegin)

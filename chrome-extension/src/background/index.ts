@@ -6,11 +6,14 @@ import { isReasoningEffort, type ReasoningEffort } from "../sidepanel/utils/reas
 
 import { forwardSiteCounterSettings, noteSiteCounterUiSelection } from "./site-counter-settings"
 import { WSClient } from "./ws-client"
+import { runConnectedTool } from "./native-browser-guard"
 import { forwardConfigGet } from "./config-get-forward"
 import { normalizeSavedChatOutputLimit } from "../sidepanel/utils/chat-output-policy"
 import { createCockpitNativeRelay, COCKPIT_NATIVE_PORT } from "./cockpit-native-bridge"
 import { projectMetadataSenderAllowed } from "./project-metadata"
 import { forwardWorkspaceRequest, workspaceSenderAllowed } from "./workspace-sender"
+import { createObsidianRelay } from "./obsidian"
+import { createEnterpriseTrustRelay } from "./enterprise-trust"
 import { createMeetingVisualRelay, MEETING_VISUAL_PORT } from "./meeting-visual-relay"
 import {
   attachTerminalPort,
@@ -93,6 +96,8 @@ let wsClient: WSClient
 const recordingReader = createRecordingReader(frame => wsClient?.getState() === "connected" && wsClient.send(frame))
 registerMeetingPlayback(recordingReader.open)
 const meetingVisualRelay = createMeetingVisualRelay()
+const notesRelay = createObsidianRelay()
+const enterpriseTrust = createEnterpriseTrustRelay()
 const cockpitNativeRelay = createCockpitNativeRelay(() => {
   const current = wsClient?.desktopBrowserConnectionCurrent() ?? (() => false)
   return { current, send: frame => current() && wsClient.send(frame) }
@@ -322,6 +327,8 @@ function init() {
     onMessage: handleCompanionMessage,
     onStateChange: handleStateChange,
     onConnectionLost: () => {
+      enterpriseTrust.disconnect()
+      notesRelay.disconnect()
       recordingReader.disconnect()
       clearMirrorOnDisconnect()
       desktopBrowserPeer.reset()
@@ -388,6 +395,8 @@ function handleStateChange(state: "connected" | "connecting" | "disconnected") {
   chrome.runtime.sendMessage({ type: "thread.mutation.connection", state }).catch(() => {})
 
   if (state === "disconnected") {
+    enterpriseTrust.disconnect()
+    notesRelay.disconnect()
     miniRelay.disconnect()
     meetingVisualRelay.disconnect()
     cockpitNativeRelay.disconnect()
@@ -432,6 +441,9 @@ async function handleCompanionMessage(msg: any) {
   if (msg?.type === "meeting.deleted" && typeof msg.id === "string" && msg.id && msg.id.length <= 128) {
     void removeMeetingRecordings(msg.id).catch(() => {})
   }
+  if (typeof msg?.id === "string" && msg.id.startsWith("enterprise:") && enterpriseTrust.receive(msg)) return
+  if (typeof msg?.id === "string" && msg.id.startsWith("notes:") && notesRelay.receive(msg)) return
+  if (msg?.native === true && (msg?.type === "thread.exported_obsidian" || msg?.type?.startsWith?.("obsidian."))) return
   if (miniRelay.receive(msg)) return
   if (recordingReader.receive(msg)) return
   if (meetingVisualRelay.receive(msg)) return
@@ -618,32 +630,7 @@ async function handleCompanionMessage(msg: any) {
   if ((msg.type === "chat.aborted" || msg.type === "thread.deleted") && typeof msg.thread_id === "string") browserBridge?.invalidateInteractiveSnapshotThread(msg.thread_id)
 
   if (msg.type === "tool.execute") {
-    const toolMeta = {
-      tool_call_id: msg.tool_call_id,
-      tool_name: msg.tool_name,
-    }
-    logToCompanion("info", "extension.tool.start", toolMeta)
-    try {
-      const result = await browserBridge.execute(msg.tool_name, msg.params, msg.locator_scope, msg.task_context)
-      logToCompanion(result?.success === true ? "info" : "warn", "extension.tool.finish", {
-        ...toolMeta,
-        success: result?.success === true,
-        error: result?.error,
-      })
-      wsClient.send({
-        type: "tool.result",
-        tool_call_id: msg.tool_call_id,
-        result,
-      })
-    } catch (e: any) {
-      const error = e.message || String(e)
-      logToCompanion("error", "extension.tool.exception", { ...toolMeta, error })
-      wsClient.send({
-        type: "tool.result",
-        tool_call_id: msg.tool_call_id,
-        error: { message: error },
-      })
-    }
+    await runConnectedTool(wsClient, browserBridge, msg, logToCompanion)
     return
   }
 
@@ -791,6 +778,15 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       if (message.type === "workspace.pick" && typeof message.id === "string" &&
           message.id.startsWith("packs-picker:") && wsClient.isNativeDesktop()) {
         message = { ...message, purpose: "documents" }
+      }
+    }
+    if (message?.type === "thread.export_obsidian" || (typeof message?.type === "string" && message.type.startsWith("obsidian."))) {
+      if (!workspaceSenderAllowed(sender, chrome.runtime.id) || wsClient?.getState() !== "connected") {
+        sendResponse({ ok: false, error: "请从已连接的对话面板发起笔记导出。" })
+        return false
+      }
+      if (wsClient.isNativeDesktop()) {
+        return notesRelay.forward(message, sender, chrome.runtime.id, wsClient, sendResponse)
       }
     }
     // Only a dedicated full-page Port may carry terminal frames. The panel
@@ -1273,6 +1269,21 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         wsClient.send(buildSecurityConfirmationWsPayload(message))
         sendResponse({ ok: true })
         return true
+
+      case "modules.list":
+      case "modules.set_enabled":
+      case "modules.update":
+      case "modules.set_profile":
+        if (!wsClient?.desktopBrowserConnectionCurrent()()) {
+          sendResponse({ok:false,error:"请从已连接的工作中心或侧栏操作。"})
+          return true
+        }
+        sendResponse(forwardWorkspaceRequest(message, sender, chrome.runtime.id, wsClient))
+        return true
+
+      case "enterprise.session_trust.status":
+      case "enterprise.session_trust.revoke":
+        return enterpriseTrust.forward(message, sender, chrome.runtime.id, wsClient, sendResponse)
 
       case "site.counter.status":
       case "site.counter.reset":
@@ -1826,10 +1837,6 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "pack.distill_status":
       // #411: one-shot whole-history distill（count_only 预点数 + 全量扫描）
       case "pack.distill_all_scan":
-      case "modules.list":
-      case "modules.set_enabled":
-      case "modules.update":
-      case "modules.set_profile":
       // Outbound MCP L4+ grants (Settings)
       case "outbound_mcp.grants.list":
       case "outbound_mcp.grants.issue":
@@ -1859,8 +1866,6 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "project_directory.migration.confirm":
       case "project_directory.migration.cancel":
       case "netsec.authorize_task":
-      case "enterprise.session_trust.status":
-      case "enterprise.session_trust.revoke":
       // ADR-021 unattended desktop (process-memory grant; phrase on arm)
       case "security.unattended.arm":
       case "security.unattended.disarm":

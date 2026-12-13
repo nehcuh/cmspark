@@ -43,8 +43,10 @@ import { NetSecSettingsSection } from "./NetSecSettingsSection"
 import { CapabilityProfileSection } from "./CapabilityProfileSection"
 import { OutboundMcpSettingsSection } from "./OutboundMcpSettingsSection"
 import { CodingHandoffSettingsSection } from "./CodingHandoffSettingsSection"
+import { NativeObsidianSettings } from "./NativeObsidianSettings"
 import { ProjectDirectorySettingsSection } from "./ProjectDirectorySettingsSection"
 import { SettingsNavRow, SettingsPage } from "./SettingsPage"
+import { EnterpriseSessionSettings } from "./EnterpriseSession"
 import { SettingsModelUses } from "./SettingsModelUses"
 import { ModelCenterControls, type ModelCenterSyncReceipt } from "./ModelCenterControls"
 import { TranslationModelControls, type ConfigSaveReceipt, type TranslationFooterControl } from "./TranslationModelControls"
@@ -191,6 +193,8 @@ function revealSettingsPanel() {
 
 export function SettingsSlideout() {
   const { state, dispatch } = useAgentStore()
+  const approvalPolicy = state.config.native_approval_policy
+  const launchOnly = approvalPolicy === "manual_with_app_launch" || state.desktopLaunchOnly
   const host = useContextPanelHostOptional()
   const [showKey, setShowKey] = useState(false)
   const [showAuditLog, setShowAuditLog] = useState(false)
@@ -228,6 +232,22 @@ export function SettingsSlideout() {
   const [unattendedAckDesktop, setUnattendedAckDesktop] = useState(false)
   const [unattendedAckSession, setUnattendedAckSession] = useState(false)
   const [unattendedIncludeProtocol, setUnattendedIncludeProtocol] = useState(false)
+  useEffect(() => {
+    if (!approvalPolicy && state.connectionState === "connected") return
+    setEntBConfirm(false)
+    setEntBPhrase("")
+    setEntBMsg(null)
+    setAutoDangerConfirm(false)
+    setAutoDangerPhrase("")
+    setGodmodeConfirm(false)
+    setGodmodePhrase("")
+    setAutopilotConfirm(false)
+    setAutopilotPhrase("")
+    setUnattendedAckDesktop(false)
+    setUnattendedAckSession(false)
+    setUnattendedIncludeProtocol(false)
+    setDesktopMaximumDialog(false)
+  }, [approvalPolicy, state.connectionState])
   // WP5-I4 实验区:删除模型两步确认按钮的待命态(非 store——纯组件内 UI 态)。
   const modelChecksHeading = useRef<HTMLDivElement>(null)
   const modelStorageHeading = useRef<HTMLDivElement>(null)
@@ -923,6 +943,7 @@ export function SettingsSlideout() {
   // Security controls with their own immediate, phrase-protected writes keep
   // reading authoritative state. Overlay only fields the user is editing.
   const config = { ...state.config }
+  const nativeData = state.config.native_approval_policy !== undefined
   const draft = state.settingsDraft
   if (draft) {
     for (const key of Object.keys(draft.dirty) as Array<keyof LLMConfig>) {
@@ -1583,6 +1604,7 @@ export function SettingsSlideout() {
   }
 
   const handleEnterpriseAutoApproveToggle = (checked: boolean) => {
+    if (approvalPolicy) return
     if (!checked) {
       submitImmediate({ auto_approve_enterprise_tools: false })
       setEntBConfirm(false)
@@ -1596,6 +1618,7 @@ export function SettingsSlideout() {
   }
 
   const handleEnterpriseAutoApproveConfirm = () => {
+    if (approvalPolicy) return
     if (entBPhrase.trim() !== ENT_B_PHRASE) {
       setEntBMsg(`请输入「${ENT_B_PHRASE}」`)
       return
@@ -1891,6 +1914,7 @@ export function SettingsSlideout() {
               <h3 id="settings-home-heading">设置首页</h3>
               {pairingControl && <div className="cm-settings-status cm-settings-home-status">{pairingControl}</div>}
               <SettingsIntentBar onIntent={applySettingsIntent} onOpenSection={selectSettingsPage} onOpenDestination={openWorkspaceDestination}
+                nativeData={nativeData}
                 active={settingsRoute.view === "home" && settingsInteractive} connected={state.connectionState === "connected" && wsPaired === true}
                 knowledgeScope={state.activeThreadId ? { id: state.activeThreadId, mode: state.knowledgeSelectionMode, selected: state.activeKnowledgeIds } : undefined}
                 reasoningDisplay={state.showReasoningMode} onReasoningDisplay={mode => dispatch({ type: "SET_SHOW_REASONING_MODE", mode, persist: false })} />
@@ -2832,13 +2856,41 @@ export function SettingsSlideout() {
                     识别引擎已内置。在桌面「会议记录」选择本机 GGML 文件，校验后登记。移除登记会保留原文件。
                   </div>
                   <div>当前选择　{desktop.active || "未选择"}</div>
+                  <fieldset style={styles.group} disabled={desktop.dictation || voicePrefsPending}>
+                    <legend>听写整理 · 仅应用于聊天草稿</legend>
+                    {([["postprocessFillers","去掉语气词"],["postprocessLowercase","英文转小写"],
+                      ["postprocessStripPunct","去掉句尾标点"]] as const).map(([key,label]) =>
+                      <label key={key} style={{display:"block"}}>
+                        <input type="checkbox" checked={voicePrefsDraft[key] ?? (voiceModel[key]===true)}
+                          onChange={e=>setVoicePrefsDraft(current=>({...current,[key]:e.target.checked}))} /> {label}
+                      </label>
+                    )}
+                  </fieldset>
+                  {desktop.operation ? <div role="status">
+                    {desktop.operation.modelId} · {desktop.operation.status === "downloading"
+                      ? "下载进度 " + desktop.operation.percent + "%" : "请在桌面会议页核对并确认本次操作"}
+                    <button type="button" style={styles.secondaryBtn} onClick={() => sendVoice({
+                      type: "voice.model.cancel", modelId: desktop.operation?.modelId, user_gesture: true,
+                    })}>取消</button>
+                  </div> : <div style={{display:"flex", gap:6, flexWrap:"wrap"}}>
+                    {WHISPER_SETTINGS_MODEL_IDS.filter(name => !desktop.registered.includes(name)).map(name =>
+                      <button key={name} type="button" disabled={desktop.dictation} style={styles.secondaryBtn}
+                        onClick={() => {clearVoiceErr(); sendVoice({type:"voice.model.download",modelId:name,user_gesture:true})}}>
+                        申请下载 {name}
+                      </button>
+                    )}
+                  </div>}
                   {desktop.registered.map(name => (
                     <div key={name} style={{ display: "flex", alignItems: "center", gap: 8 }}>
                       <span style={{ flex: 1 }}>{name}</span>
-                      <button type="button" style={styles.secondaryBtn} disabled={desktop.active === name || desktop.dictation}
+                      <button type="button" style={styles.secondaryBtn} disabled={desktop.active === name || desktop.dictation || !!desktop.operation}
                         onClick={() => { clearVoiceErr(); sendVoice({ type: "voice.model.set_active", modelId: name,
                           expected_active: desktop.active, user_gesture: true }) }}>
                         {desktop.active === name ? "使用中" : "切换"}
+                      </button>
+                      <button type="button" style={styles.secondaryBtn} disabled={desktop.dictation || !!desktop.operation}
+                        onClick={() => {clearVoiceErr(); sendVoice({type:"voice.model.delete",modelId:name,user_gesture:true})}}>
+                        移除登记
                       </button>
                     </div>
                   ))}
@@ -3745,8 +3797,8 @@ export function SettingsSlideout() {
                   background: tokens.dangerSoft,
                 }}>有开关已开</span>
               ) : null}>
-          <button type="button" onClick={() => setDesktopMaximumDialog(true)}>{state.desktopLaunchOnly ? "启动应用" : "桌面最大权限"}{state.desktopMaximumExpiresAt ? "（已开启）" : ""}</button>
-          {desktopMaximumDialog && <DesktopMaximumDialog onClose={() => setDesktopMaximumDialog(false)} />}
+          {approvalPolicy !== "manual" && <button type="button" onClick={() => setDesktopMaximumDialog(true)}>{launchOnly ? "启动应用" : "桌面最大权限"}{state.desktopMaximumExpiresAt ? "（已开启）" : ""}</button>}
+          {approvalPolicy !== "manual" && desktopMaximumDialog && <DesktopMaximumDialog onClose={() => setDesktopMaximumDialog(false)} />}
           {/* --- 运行自主度 (Trust packaging / Autopilot + ADR-021 unattended) --- */}
           {(() => {
             const armFlags = {
@@ -3755,7 +3807,10 @@ export function SettingsSlideout() {
               allow_all_schemes: config.allow_all_schemes === true,
             }
             const unattendedArmed = state.unattended?.armed === true
-            if (state.desktopLaunchOnly) {
+            if (approvalPolicy === "manual") {
+              return <div style={styles.helpText}>独立版未开放无人值守和自动批准。网页交互仍需逐项确认。</div>
+            }
+            if (launchOnly) {
               return <div style={styles.helpText}>
                 在独立版的浏览器扩展设置里启用工具并选择应用，然后在这里申请启动权限。授权仅对当前连接生效，网页操作仍逐项确认。
                 {unattendedArmed && <button type="button" onClick={() => chrome.runtime.sendMessage({type:"security.unattended.disarm",clear_cruise:false})}>撤销启动权限</button>}
@@ -4002,6 +4057,16 @@ export function SettingsSlideout() {
             </div>
           </div>
 
+          {approvalPolicy ? (
+            <div style={styles.field}>
+              <div style={styles.label}>企业会话授权不可用</div>
+              <div style={styles.helpText}>
+                独立版未接入企业信任策略，不继承旧版会话授权。网页交互仍需逐项确认。
+                此处无法配置 Cookie 信任域、自动批准白名单或协议解锁。
+              </div>
+            </div>
+          ) : <>
+          {activeDestination === "privacy-trust" && <EnterpriseSessionSettings active={settingsInteractive} />}
           <div style={styles.field}>
             <label style={styles.label}>Cookie 信任域</label>
             {trustedDomainsConfirm ? (
@@ -4300,6 +4365,7 @@ export function SettingsSlideout() {
             </>
           )}
 
+          </>}
           <div style={styles.field}>
             <label style={styles.label}>安全审计日志</label>
             {showAuditLog ? (
@@ -4385,11 +4451,14 @@ export function SettingsSlideout() {
 
           <div style={styles.divider} />
 
-          <CapabilityProfileSection />
+          {approvalPolicy ? <p style={styles.helpText}>
+            独立版仅提供 community 档。可在「场景与专家 → 本机能力」停用已分享的工作区，或申请在桌面恢复。
+          </p> : <CapabilityProfileSection />}
           </SettingsPage>
 
           <SettingsPage id="tools-network" active={activeDestination === "tools-network"}>
-          <NetSecSettingsSection />
+          {approvalPolicy ? <p style={styles.helpText}>独立版未提供网络扫描，无法设置扫描目标或申请任务授权。</p>
+            : <NetSecSettingsSection />}
           </SettingsPage>
 
           <SettingsPage id="tools-mcp" active={activeDestination === "tools-mcp"}>
@@ -4400,8 +4469,14 @@ export function SettingsSlideout() {
           <SettingsPage id="tools-desktop" active={activeDestination === "tools-desktop"}>
           <section style={styles.field} aria-label="原生桌面操作">
             <strong>原生桌面操作 · macOS / Windows</strong>
-            <p style={styles.helpText}>标准控件与文字在本机定位。启用截图视觉分析并复用支持图片的主模型后，默认逐张确认。也可在桌面最大权限中一次授权当前模型接收目标窗口图并建议点击。</p>
-            <p style={styles.helpText}>打开应用面板，开启「坐标操作」，再从目标应用的「···」菜单查看可用的授权方式。</p>
+            {approvalPolicy ? (
+              <p style={styles.helpText}>{launchOnly
+                ? "扩展仅可申请启动桌面端已批准的应用，无法批量授权截图或坐标操作。"
+                : "此平台不提供扩展桌面控制。Windows 可手动核查应用指纹，登记不会授予启动权限。"}</p>
+            ) : <>
+              <p style={styles.helpText}>标准控件与文字在本机定位。启用截图视觉分析并复用支持图片的主模型后，默认逐张确认。也可在桌面最大权限中一次授权当前模型接收目标窗口图并建议点击。</p>
+              <p style={styles.helpText}>打开应用面板，开启「坐标操作」，再从目标应用的「···」菜单查看可用的授权方式。</p>
+            </>}
             <button type="button" className="cm-settings-text-link" disabled={!host} onClick={() => void openSettingsPanel("apps")}>打开应用面板</button>
           </section>
           </SettingsPage>
@@ -4467,13 +4542,13 @@ export function SettingsSlideout() {
               style={{ width: "100%" }}
               type="range"
               min={1}
-              max={100}
+              max={nativeData ? 10 : 100}
               step={1}
               value={(config.file_upload_max_size ?? 10485760) / (1024 * 1024)}
               onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { file_upload_max_size: parseInt(e.target.value) * 1024 * 1024 } })}
             />
             <div style={styles.helpText}>
-              对话中单个文档的大小上限，范围 1–100 MiB。单次附件合计 ≤100 MiB。图片另有预算（压缩后单张 ≤4 MiB，合计 ≤6 MiB）。
+              对话中单个文档的大小上限，范围 1–{nativeData ? 10 : 100} MiB。单次附件合计 ≤100 MiB。图片另有预算（压缩后单张 ≤4 MiB，合计 ≤6 MiB）。
             </div>
           </div>
 
@@ -4489,11 +4564,15 @@ export function SettingsSlideout() {
               step={1000}
             />
             <div style={styles.helpText}>
-              文件内容截断阈值，范围 1000–200000
+              {nativeData
+                ? "每篇文档估算上限为 1,000–200,000 Token。单次提取文本（含文件名和格式标记）合计不超过 128 KiB。超限时整批退回，请拆分后再发送。"
+                : "文件内容截断阈值，范围 1000–200000"}
             </div>
           </div>
 
-          <div style={styles.field}>
+          {nativeData ? <div style={styles.helpText}>
+            图片直接交给本次对话选定的模型处理，请选用支持看图的模型。独立版不会自动切换到其他视觉服务。
+          </div> : <div style={styles.field}>
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 13 }}>
               <input
                 type="checkbox"
@@ -4505,7 +4584,7 @@ export function SettingsSlideout() {
             <div style={styles.helpText}>
               仅当主模型不能看图时，用户附图才走视觉轨。主模型能看图时此开关不影响粘贴/选/拖。
             </div>
-          </div>
+          </div>}
           </SettingsPage>
 
           <SettingsPage id="data-index" active={activeDestination === "data-index"}>
@@ -4579,7 +4658,9 @@ export function SettingsSlideout() {
               }
             />
             <div style={styles.helpText}>
-              含惰性自动批；单批仍 ≤20。点「保存」后写入 Companion 并生效。
+              {nativeData
+                ? "自动提取每天按浏览器本地计数，每批最多 20 条。手动和自动提取都需要在桌面授权本次连接使用本机模型。保存设置不会自动授权。"
+                : "含惰性自动批；单批仍 ≤20。点「保存」后写入 Companion 并生效。"}
             </div>
           </div>
           </SettingsPage>
@@ -4592,7 +4673,11 @@ export function SettingsSlideout() {
           {/* #502 B — archive tier. Default off: durable thread JSON keeps tool
               rows as stubs so the chat log is not a full replay of every page
               read / form fill. Sensitive classes fold either way. */}
-          <div style={styles.field}>
+          {nativeData ? <div style={styles.field}>
+            <strong>操作记录</strong>
+            <div style={styles.helpText}>独立版不会在对话中保存完整工具输出。已有对话和操作历史不受影响。</div>
+            <button type="button" className="cm-settings-text-link" onClick={() => openWorkspaceDestination("activity")}>打开活动记录</button>
+          </div> : <div style={styles.field}>
             <label style={styles.label}>保存完整操作史</label>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <button
@@ -4613,10 +4698,11 @@ export function SettingsSlideout() {
             <div style={styles.helpText}>
               默认关。只留工具名、成败、内容指纹；失败步骤保留错误原因与少量机器字段。打开后仍脱敏 cookie / 本机命令 / 密钥。已经省略的正文不会因打开而恢复。只作用于对话 JSON；操作历史面板与日志不在此开关内。
             </div>
-          </div>
+          </div>}
           </SettingsPage>
 
           <SettingsPage id="data-notes" active={activeDestination === "data-notes"}>
+          {nativeData ? <NativeObsidianSettings active={activeDestination === "data-notes"} connected={state.connectionState === "connected"}/> : <>
           {/* --- Markdown export (optional note-folder conventions) --- */}
           <div style={styles.field}>
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 13 }}>
@@ -4679,6 +4765,7 @@ export function SettingsSlideout() {
               </div>
             )}
           </div>
+          </>}
           </SettingsPage>
 
           <SettingsPage id="model-local" active={activeDestination === "model-local"}>

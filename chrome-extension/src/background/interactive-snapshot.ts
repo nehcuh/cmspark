@@ -64,7 +64,7 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
     return labelLimit(label)
   }
   const sensitive = (el: Element) => {
-    if (!(el instanceof HTMLInputElement) && !(el instanceof HTMLSelectElement)) return false
+    if (!(el instanceof HTMLInputElement) && !(el instanceof HTMLSelectElement) && !(el instanceof HTMLTextAreaElement)) return false
     const autocomplete = attr(el, "autocomplete")
     return /^(hidden|password|file)$/.test(el.type) || autocomplete.length > 256 || /(?:^|\s)(?:one-time-code|current-password|new-password|username|cc-[a-z-]+)(?:\s|$)/i.test(autocomplete)
   }
@@ -160,7 +160,10 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
     const row = current.rows[expected.index]
     if (row.ambiguous) return { refused: "ELEMENT_AMBIGUOUS" }
     if (request.action === "get_element_info") {
-      if (!row.can_click || !["button", "a", "summary"].includes(target.localName)) return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
+      const select = target instanceof HTMLSelectElement && !target.multiple && row.state === "ready"
+      const standard = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLButtonElement || target instanceof HTMLAnchorElement || target.localName === "summary"
+      if (!row.label || (!select && !(row.can_click && standard))) return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
       return { locator_kind: "snapshot", tag: target.localName, visible: true, width: rect[2], height: rect[3] }
     }
     if (request.action === "navigate") {
@@ -247,7 +250,11 @@ export function interactiveSnapshotInWorld(this: Element | undefined, request: {
       return { dispatched: request.action, locator_kind: "snapshot", effect_verified: false }
     }
     if (request.action === "click") {
-      if (!row.can_click) return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
+      // A nested button cannot stand in for a URL or a form submission.
+      if (!row.can_click || target.parentElement?.closest("a[href]") ||
+          (target instanceof HTMLButtonElement && target.form && target.type !== "button")) {
+        return { refused: "SNAPSHOT_UNSUPPORTED_CONTROL" }
+      }
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) HTMLElement.prototype.focus.call(target)
       HTMLElement.prototype.click.call(target)
       return { clicked: true, locator_kind: "snapshot" }

@@ -21,6 +21,7 @@ import { overlayStandbyFromError, useAgentStore, type AgentAction } from "../sto
 import { normalizeDocumentWarning, parseDocumentNotices } from "../utils/document-warning"
 import { codingControlAction } from "../utils/coding-control-message"
 import type { ComputerTaskEventView, LLMConfig, Message, MessageAttachment, VoiceExternalState } from "../types"
+import { downloadMarkdown } from "../utils/obsidian-export"
 import { appEntriesForPanel, isAppsErrorMessage } from "../utils/apps-utils"
 import { isComputerModelErrorMessage } from "../components/model-switch-logic"
 import { deliverHistoryExport, deliverHistoryRangeExport } from "../components/history-export-channel"
@@ -40,7 +41,7 @@ import {
 } from "../utils/knowledge-distribution"
 
 import { normalizeConfig } from "../utils/normalize-config"
-import { conversationFontSizeFromConfig } from "../utils/conversation-font"
+import { conversationFontSizeFromConfig, projectSummonerConversationSettings } from "../../shared/conversation-font"
 import { parseGenerationLimit } from "../chat-shell-copy"
 import { isSettingsSaveError } from "../utils/settings-draft"
 import { historySelectThreadId, threadHistoryFailure, threadHistoryRequestId } from "../../utils/thread-history"
@@ -308,7 +309,7 @@ export function useWebSocket() {
       ],
       (result) => {
         if (result.sendShortcut) {
-          dispatch({ type: "SET_SEND_SHORTCUT", shortcut: result.sendShortcut, persist: false })
+          dispatch({ type: "SET_SEND_SHORTCUT", shortcut: result.sendShortcut, persist: false, fromStorage: true })
         }
         if (typeof result.voiceInputEnabled === "boolean") {
           dispatch({ type: "SET_VOICE_INPUT_ENABLED", enabled: result.voiceInputEnabled, persist: false })
@@ -672,6 +673,8 @@ export function useWebSocket() {
           if (msg.config?.acp?.enabled === false) dispatch({ type: "ACP_HISTORY_INVALIDATE" })
           dispatch({ type: "SET_CONFIG_SNAPSHOT", config: normalizeConfig(msg.config),
             conversationFontSize: conversationFontSizeFromConfig(msg.config),
+            ...(msg.config?.native_approval_policy && msg.config?.summoner && msg.config_revision
+              ? { sendShortcut: projectSummonerConversationSettings(msg.config).send_shortcut } : {}),
             revision: typeof msg.config_revision === "string" && msg.config_revision.length > 0 && msg.config_revision.length <= 128 ? msg.config_revision : null,
             ...(typeof msg.id === "string" ? { id: msg.id } : {}), conflict: msg.type === "config.conflict",
             ...(typeof msg.config_applied_revision === "string" && msg.config_applied_revision.length <= 128 ? { appliedRevision: msg.config_applied_revision } : {}),
@@ -752,6 +755,8 @@ export function useWebSocket() {
         case "fleet.stop_all_result":
         case "tab.force_release_result": {
           const snap = msg.type === "fleet.status" ? msg : msg.fleet
+          if (snap?.native_followup && (snap.native_followup.thread_id !== activeThreadRef.current ||
+            snap.native_followup.selection_revision !== workspaceHintSelectionRef.current)) break
           if (snap?.followup_error?.thread_id === activeThreadRef.current && typeof snap?.followup_error?.message === "string") {
             window.dispatchEvent(new CustomEvent("cmspark:toast", { detail: snap.followup_error.message }))
           }
@@ -761,6 +766,8 @@ export function useWebSocket() {
               fleet: {
                 at: snap.at,
                 workers: snap.workers,
+                ...(snap.native_followup?.thread_id === activeThreadRef.current
+                  ? { native_followup: snap.native_followup } : {}),
                 locks: Array.isArray(snap.locks) ? snap.locks : [],
                 worker_count: typeof snap.worker_count === "number" ? snap.worker_count : snap.workers.length,
                 lock_count: typeof snap.lock_count === "number" ? snap.lock_count : (snap.locks?.length || 0),
@@ -1575,6 +1582,10 @@ export function useWebSocket() {
 
         // Path B M0: voice.model.state/progress → store mirror (no optimistic UI).
         // Persist lastKnown* for disconnect fail-closed (SoT §7 / ADR-023 L13).
+        case "voice.model.error": {
+          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: boundedVoiceLabel(msg.message, 480) ?? "请核对桌面会议页中的语音模型。" })
+          break
+        }
         case "voice.model.state": {
           const VOICE_STATUSES = new Set(["ready", "absent", "incomplete", "downloading"])
           const rawModels = msg.models && typeof msg.models === "object" ? msg.models : {}
@@ -1638,10 +1649,18 @@ export function useWebSocket() {
             registered: Array.isArray(local.registered) ? local.registered.filter(allowed).slice(0, 3) : [],
             dictation: local.dictation === true,
             refine: local.refine === true,
+            operation: allowed(local.operation?.modelId) && ["install", "remove", "downloading"].includes(local.operation?.status)
+              ? { modelId: local.operation.modelId, status: local.operation.status,
+                percent: Number.isInteger(local.operation.percent) ? Math.max(0, Math.min(100, local.operation.percent)) : 0 }
+              : undefined,
             session: typeof local.session === "string" && /^v-[a-f0-9]{32}-[a-f0-9]{32}$/.test(local.session) ? local.session : undefined,
           } : undefined
           const modelState = {
             ...(desktopVoice ? { desktopVoice } : {}),
+            postprocessFillers: msg.postprocessFillers === true,
+            postprocessLowercase: msg.postprocessLowercase === true,
+            postprocessStripPunct: msg.postprocessStripPunct === true,
+            modelPrewarm: msg.modelPrewarm === true,
             ...(msg.meetingOnDevice === true ? { meetingOnDevice: true } : {}),
             sttEngine: sttEngine as "browser" | "local" | "system" | "external",
             localModelId,
@@ -1977,16 +1996,8 @@ export function useWebSocket() {
         }
 
         case "thread.exported_obsidian": {
-          const { content, filename } = msg
-          if (content) {
-            const blob = new Blob([new TextEncoder().encode(content)], { type: "text/markdown" })
-            const url = URL.createObjectURL(blob)
-            const a = document.createElement("a")
-            a.href = url
-            a.download = filename || "export.md"
-            a.click()
-            URL.revokeObjectURL(url)
-          }
+          if (msg.native === true) break // The requesting document already owns its response.
+          downloadMarkdown(msg)
           // P3: a pending summary export just resolved (download or not) — clear its spinner.
           dispatch({ type: "SET_SUMMARIZING_THREAD", threadId: null })
           break

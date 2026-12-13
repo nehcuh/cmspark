@@ -1,3 +1,4 @@
+import { exportObsidian } from "../utils/obsidian-export"
 import { openWorkbench } from "../navigation/open-workbench"
 import { rememberFocusReturn } from "../navigation/focus-return"
 // StatusRail — Zone A (UIUX v2 PR1)
@@ -428,7 +429,7 @@ export function StatusRail({
               onClick={() => {
                 if (!hasMessages || !state.activeThreadId) return
                 closeMenu()
-                chrome.runtime.sendMessage({
+                exportObsidian(dispatch, {
                   type: "thread.export_obsidian",
                   thread_id: state.activeThreadId,
                   scope: "thread",
@@ -453,7 +454,7 @@ export function StatusRail({
                 if (!hasMessages || !state.activeThreadId) return
                 closeMenu()
                 dispatch({ type: "SET_SUMMARIZING_THREAD", threadId: state.activeThreadId })
-                chrome.runtime.sendMessage({
+                exportObsidian(dispatch, {
                   type: "thread.export_obsidian",
                   thread_id: state.activeThreadId,
                   scope: "summary",

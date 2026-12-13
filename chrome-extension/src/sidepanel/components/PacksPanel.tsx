@@ -10,6 +10,7 @@ import { tokens } from "../ui/tokens"
 import { useContextPanelHostOptional } from "./ContextPanelHost"
 import { ShellFailureNavigation } from "./ShellEnableActions"
 import { ShellProvisionRow, type ShellProvisionRowView } from "./ShellProvisionRow"
+import { NativeWorkspaceSwitch } from "./NativeWorkspaceSwitch"
 import {
   DISTILL_ALL_ENTRY_LABEL,
   DISTILL_DISARM_LABEL,
@@ -220,6 +221,8 @@ export function PacksPanel() {
   const [packs, setPacks] = useState<PackListItem[]>([])
   const [loaded, setLoaded] = useState(false)
   const [modules, setModules] = useState<Record<string, ModuleStateView>>({})
+  const [moduleRevision, setModuleRevision] = useState<string>()
+  const nativePolicy = state.config?.native_approval_policy
   const [shellProvision, setShellProvision] = useState<ShellProvisionRowView>("missing")
   const [status, setStatus] = useState("")
   const [busy, setBusyState] = useState<string | null>(null)
@@ -339,7 +342,7 @@ export function PacksPanel() {
       flash("请求未确认，请先刷新核对。")
     }
     // A transport ACK alone does not mean the action completed. Never replay a write.
-    const interactive = message.type === "workspace.pick" || message.type === "pack.suggest_config"
+    const interactive = message.type === "workspace.pick" || message.type === "pack.suggest_config" || message.type === "modules.set_enabled" || message.type === "pack.install" || message.type === "pack.uninstall"
     const distilling = message.type.startsWith("pack.distill_") && !message.count_only
     receiptTimer.current = setTimeout(failed, distilling ? 600_000 : interactive ? 120_000 : 20_000)
     // Save uses id for the template itself. Other actions use the standard WS echo.
@@ -419,6 +422,16 @@ export function PacksPanel() {
           } else {
             flash(msg.apply_error ? `模板已保存，但应用失败：${msg.apply_error}` : "已保存，请刷新核对应用结果。", 5000)
           }
+        }
+        if (msg.type === "pack.installed" && consume("pack.install", msg.pack_id)) {
+          setBusy(null)
+          setQuery("")
+          setFilter(msg.kind === "expert" ? "expert" : "scene")
+          flash("已安装只读文本模板，当前对话没有变化。")
+        }
+        if (msg.type === "pack.uninstalled" && consume("pack.uninstall", msg.pack_id)) {
+          setBusy(null)
+          flash("已卸载本机副本，原文件保留。")
         }
         if (msg?.type === "pack.deleted_user" && consume("pack.delete_user", msg.pack_id)) {
           flash("已删除模板", 2500)
@@ -723,10 +736,20 @@ export function PacksPanel() {
           if (generation == null || generation <= appliedList.current) return
           appliedList.current = generation
         }
-        if (msg.modules) setModules(msg.modules)
+        if (msg.modules) {
+          setModules(msg.modules)
+          setModuleRevision(typeof msg.config_revision === "string" ? msg.config_revision : undefined)
+        }
         if (msg.shell_provision === "provided" || msg.shell_provision === "community" || msg.shell_provision === "unavailable") setShellProvision(msg.shell_provision)
         else setShellProvision("unknown")
-        if (busyRef.current === "modules") setBusy(null)
+        if (busyRef.current === "modules" && pending?.type === "modules.set_enabled") {
+          if (msg.type === "modules.updated" && consume("modules.set_enabled")) {
+            setBusy(null)
+            const enabled = msg.modules?.["devsec-workspace"]?.enabled
+            flash(enabled === true ? "已恢复工作区请求，请重新选择目录。" :
+              enabled === false ? "已停用工作区请求。" : "状态未确认，请刷新本机能力。")
+          }
+        } else if (busyRef.current === "modules") setBusy(null)
       }
       if (msg?.type === "workspace.pick_result" && consume("workspace.pick")) {
         setBusy(null)
@@ -756,7 +779,7 @@ export function PacksPanel() {
           setShellProvision("unknown")
           setBusy(null)
         } else if (busyRef.current === "modules") {
-          if (moduleEnableErrorAttributable(msg.error)) {
+          if ((owned && pending.type === "modules.set_enabled") || moduleEnableErrorAttributable(msg.error)) {
             flash(msg.error || "操作失败", 5000)
             setBusy(null)
           }
@@ -801,6 +824,13 @@ export function PacksPanel() {
   useEffect(() => {
     if (host?.packSegment) { setFilter(host.packSegment); setQuery("") }
   }, [host?.packSegment])
+
+  const readModules = () => { chrome.runtime.sendMessage({type:"modules.list",id:issueModulesListId()}) }
+  useEffect(() => {
+    if (!nativePolicy) return
+    setModuleRevision(undefined)
+    if (state.connectionState === "connected") readModules()
+  }, [nativePolicy, state.configRevision, state.connectionState])
 
   const enableModule = (mod: string) => {
     setBusy("modules")
@@ -1396,6 +1426,19 @@ export function PacksPanel() {
     })
   }
 
+  const nativeTemplates = !!state.config?.native_approval_policy
+  const installText = (selection: "file" | "folder") => {
+    setBusy("install")
+    flash("请到桌面选择并核对模板。")
+    sendAction({type:"pack.install",selection,user_gesture:true})
+  }
+  const uninstallText = (p: PackListItem) => {
+    if (!nativeTemplates || p.origin !== "installed" || !p.pack_revision) return
+    setBusy("uninstall")
+    flash("请在桌面确认卸载本机副本。")
+    sendAction({type:"pack.uninstall",pack_id:p.id,pack_revision:p.pack_revision,user_gesture:true})
+  }
+
   const segment = filter ?? (activePack && isExpertPack(activePack) ? "expert" : "scene")
   const term = query.trim().toLocaleLowerCase()
   const { scenes, experts } = segmentPacks(packs.filter(p =>
@@ -1458,6 +1501,16 @@ export function PacksPanel() {
       <div style={styles.hint}>
         {segment === "scene" ? "按任务预设步骤和工具。每段对话只用一个场景或专家。" : EXPERT_SEGMENT_HINT}
       </div>
+      {nativeTemplates && <details>
+        <summary style={styles.summary}>从本机安装文本模板</summary>
+        <div style={styles.hint}>
+          选择 pack.yaml、只含这份清单的 ZIP 或模板文件夹。恢复旧版个人模板时，选择 packs/installed 下对应的文件夹。仅保留文本，工具全部关闭，已有授权和对话保持不变。
+        </div>
+        <div style={styles.actions}>
+          <button type="button" style={styles.secondaryBtn} disabled={!!busy} onClick={()=>installText("file")}>选择清单或 ZIP</button>
+          <button type="button" style={styles.secondaryBtn} disabled={!!busy} onClick={()=>installText("folder")}>选择模板文件夹</button>
+        </div>
+      </details>}
       <section aria-label={`${noun}列表`} data-testid={segment === "expert" ? "expert-zone" : "scene-zone"}>
         {!loaded && <div role="status" style={styles.empty}>{state.connectionState === "connected" ? "正在读取模板…" : "连接本机服务后可查看模板。"}</div>}
         {loaded && results.length === 0 && <div style={styles.empty} role="status">
@@ -1520,6 +1573,12 @@ export function PacksPanel() {
                     {info ? formatEffectiveToolsLine(info.effective_tools) : "子任务工具范围尚未确认"}
                   </div>}
                   {usageLine && <div style={styles.toolsLine} title="按子任务角色名称匹配，可能存在误差">{usageLine}</div>}
+                  {nativeTemplates && p.origin === "installed" && <div style={styles.actions}>
+                    {!actions?.includes("view") && <button type="button" style={styles.secondaryBtn}
+                      onClick={() => openViewEditor(p)} disabled={!!busy}>查看提示词</button>}
+                    <button type="button" style={styles.secondaryBtn} onClick={()=>uninstallText(p)}
+                      disabled={!!busy || !p.pack_revision || isActive}>{isActive ? "使用中，退出后可卸载" : "卸载本机副本"}</button>
+                  </div>}
                   <div style={styles.meta}>{p.channel} · v{p.version}</div>
                   {user && <div style={styles.actions}>
                     {actions?.includes("disable") && <button type="button" style={styles.secondaryBtn} onClick={() => togglePackDisabled(p)} disabled={!!busy}>
@@ -1645,10 +1704,22 @@ export function PacksPanel() {
       <div style={styles.actions}>
         <button type="button" style={styles.linkBtn} onClick={openSkills}>管理技能</button>
         {!meetingPack && <button type="button" style={styles.linkBtn} onClick={openMeetingWorkbench}>打开会议工作台</button>}
-        <button type="button" style={styles.linkBtn} onClick={openSettings}>网络扫描目标 / 本对话授权 → 设置</button>
+        {!nativePolicy && <button type="button" style={styles.linkBtn} onClick={openSettings}>网络扫描目标 / 本对话授权 → 设置</button>}
       </div>
       <details style={styles.directory}>
         <summary style={styles.summary}>本机能力 · 影响所有对话</summary>
+        {nativePolicy ? <NativeWorkspaceSwitch
+          workspace={modules["devsec-workspace"]}
+          revision={state.connectionState === "connected" && state.configRevision === moduleRevision ? moduleRevision : undefined}
+          busy={!!busy}
+          request={(enabled, revision) => {
+            if (busyRef.current || state.connectionState !== "connected" || revision !== state.configRevision) return
+            setBusy("modules")
+            sendAction({type:"modules.set_enabled",module:"devsec-workspace",enabled,config_revision:revision})
+            flash(enabled ? "请在桌面「工作资源 → 程序与工具」核对恢复请求。" : "正在停用工作区请求…")
+          }}
+          refresh={readModules}
+        /> : <>
         <div style={styles.hint}>开启后仍需满足对话的工具限制与授权要求。</div>
         <ShellProvisionRow view={shellProvision} onOpenProfile={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "integrations" })} />
         {(["appsec", "devsec-workspace", "netsec"] as const).map((mod) =>
@@ -1665,6 +1736,7 @@ export function PacksPanel() {
             </div>
           ) : null,
         )}
+        </>}
       </details>
 
       {/* #411: 全历史归纳一次性确认（N 条摘要发 LLM 必须写明 + 排除项） */}

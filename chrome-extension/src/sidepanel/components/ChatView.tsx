@@ -1,3 +1,4 @@
+import { exportObsidian } from "../utils/obsidian-export"
 import { useChatContext } from "../utils/chat-context"
 // Chat message list with streaming support
 
@@ -144,13 +145,29 @@ export function ChatView() {
       ? contextCompactedByThreadId[activeThreadId]
       : null
   const runItems = threads.find((t) => t.id === activeThreadId)?.run_progress?.items
-  const fleetFollowup = fleet?.workers.find(worker => worker.id === activeThreadId)?.followup
+  const selectionRevision = state.activeThreadSelectionRevision
+  const native = fleet?.native_followup?.thread_id === activeThreadId &&
+    fleet?.native_followup?.selection_revision === selectionRevision ? fleet.native_followup : undefined
+  const fleetFollowup = native ? native.view
+    : fleet?.workers.find(worker => worker.id === activeThreadId)?.followup
   const isFleetParent = threads.some(thread => thread.id === activeThreadId && thread.agent_role === "orchestrator")
+  const nativeParent = isFleetParent && !!state.config.native_approval_policy
+  const polling = !native || !!native.view && native.view.phase !== "stopped" && (!!native.view.readonly || native.view.pending > 0)
+  const memberCount = fleet?.worker_count
   useEffect(() => {
-    if (isFleetParent && state.connectionState === "connected") {
-      void chrome.runtime.sendMessage({ type: "fleet.status" }).catch(() => {})
+    if (nativeParent && state.connectionState === "connected") {
+      const refreshReports = () => {
+        if (!document.hidden) void chrome.runtime.sendMessage({ type: "fleet.status", followup_for: activeThreadId, selection_revision: selectionRevision }).catch(() => {})
+      }
+      refreshReports()
+      const timer = polling ? setInterval(refreshReports, 5000) : undefined
+      document.addEventListener("visibilitychange", refreshReports)
+      return () => {
+        clearInterval(timer)
+        document.removeEventListener("visibilitychange", refreshReports)
+      }
     }
-  }, [activeThreadId, isFleetParent, state.connectionState])
+  }, [activeThreadId, selectionRevision, nativeParent, polling, memberCount, state.connectionState, isProcessing])
   // #502 A / #507: consecutive role=tool rows render as one per-turn block.
   // Correlate L2 confirms by tool_name, but only those owned by this thread
   // (worker_id / thread_id on the frame). Cross-thread pending click must
@@ -402,7 +419,7 @@ export function ChatView() {
   // Export the Q&A pair containing this message as Markdown (UI-side download).
   const handleExport = useCallback((messageId: string) => {
     if (!activeThreadId) return
-    chrome.runtime.sendMessage({
+    exportObsidian(dispatch, {
       type: "thread.export_obsidian",
       thread_id: activeThreadId,
       // "single" = export just the clicked message (e.g. one response), not the whole
@@ -597,7 +614,7 @@ export function ChatView() {
         )}
         {activeThreadId && fleetFollowup && (
           <div style={styles.agentMsg}>
-            <FleetFollowupChoice threadId={activeThreadId} followup={fleetFollowup} />
+            <FleetFollowupChoice threadId={activeThreadId} followup={fleetFollowup} selectionRevision={native?.selection_revision} />
           </div>
         )}
         {loopView && activeThreadId ? (

@@ -285,6 +285,7 @@ function packsPanel() {
         if (id === "../store/agentStore") return { useAgentStore: () => ({ state: { activeThreadId: "thread-a", threads: [], knowledgeDocs: [] }, dispatch: stableDispatch }) }
         if (id === "./ContextPanelHost") return { useContextPanelHostOptional: () => null }
         if (id === "./ShellEnableActions") return load(path.join(root, "components/ShellEnableActions.tsx"))
+        if (id === "./NativeWorkspaceSwitch") return load(path.join(root, "components/NativeWorkspaceSwitch.tsx"))
         if (id === "./ShellProvisionRow") return load(path.join(root, "components/ShellProvisionRow.tsx"))
         if (id === "../utils/shell-enable-navigation" || id === "./gate-error-copy") return id.endsWith("gate-error-copy") ? { humanizeSidepanelGateError } : loadNavigationModule()
         if (id === "../types") return {}

@@ -13,11 +13,12 @@ export type SettingsIntentBarProps = {
   disabled?: boolean
   active?: boolean
   connected?: boolean
+  nativeData?: boolean
   reasoningDisplay?: ReasoningDisplay
   onReasoningDisplay?: (mode: ReasoningDisplay) => void
   knowledgeScope?: KnowledgeScopePreview
 }
-export function SettingsIntentBar({ onIntent, onOpenSection, onOpenDestination, disabled, active = true, connected = true, reasoningDisplay, onReasoningDisplay, knowledgeScope }: SettingsIntentBarProps) {
+export function SettingsIntentBar({ onIntent, onOpenSection, onOpenDestination, disabled, active = true, connected = true, nativeData = false, reasoningDisplay, onReasoningDisplay, knowledgeScope }: SettingsIntentBarProps) {
   const [text, setText] = useState("")
   const [composing, setComposing] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
@@ -227,6 +228,7 @@ export function SettingsIntentBar({ onIntent, onOpenSection, onOpenDestination, 
     <p style={styles.hint} role="status">{showMatches
       ? "本地匹配 " + matches.length + " 项" + (canNavigateRule ? "，也可以直接打开下方设置。" : "，按回车打开第一项。")
       : local || canNavigateRule ? "在本机处理，打开页面或预览不会修改设置。"
+      : nativeData ? "点「生成候选」后，明确的设置指令在本机匹配，其他描述只交给选定的本机模型。请勿输入密钥。"
       : "在本机查找。点「生成候选」才会将描述发给当前模型，请勿输入密钥。"}</p>
     {showMatches && <div role="group" aria-label="匹配的设置" style={styles.matches}>
       {matches.map(match => <button type="button" key={match.destination} data-settings-match={match.destination}

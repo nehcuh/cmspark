@@ -154,8 +154,14 @@ export class InteractiveSnapshotController {
       const reply = await this.cdp(tabId, "Runtime.callFunctionOn", { objectId: target.object.objectId, functionDeclaration: interactiveSnapshotInWorld.toString(), arguments: [{ value: { mode: "act", action, ...extra, ...(action === "type" || action === "select_option" ? { value: params.value } : {}), expected: { index: element - 1, signature: binding.signature } } }, { objectId: doc.object.objectId }, ...siblings], returnByValue: true, awaitPromise: false })
       const data = this.value(reply)
       if (action === "get_element_info") {
-        const expectedTag = record.row.role === "button" ? "button" : record.row.role === "link" ? "a" : record.row.role === "summary" ? "summary" : undefined
-        if (!expectedTag || data?.tag !== expectedTag || !record.row.can_click || data.visible !== true ||
+        const row = record.row
+        const tags = row.role === "button" ? ["button"] : row.role === "link" ? ["a"]
+          : row.role === "summary" ? ["summary"]
+          : row.role === "textbox" && row.can_type ? ["input","textarea"]
+          : row.role === "combobox" && row.can_type ? ["input"]
+          : row.role === "checkbox" || row.role === "radio" ? ["input"]
+          : row.role === "combobox" && row.state === "ready" && !row.can_click ? ["select"] : []
+        if (!tags.includes(data?.tag) || (!row.can_click && data.tag !== "select") || data.visible !== true ||
             data.locator_kind !== "snapshot" || data.width !== record.rect[2] || data.height !== record.rect[3] ||
             ![data.width, data.height].every(n => Number.isFinite(n) && n >= 1 && n <= 16384)) {
           throw new SnapshotRefusal("SNAPSHOT_FAILED")
@@ -163,7 +169,7 @@ export class InteractiveSnapshotController {
         await this.verify(s, binding); this.cache.check(s)
         return { success: true as const, data: {
           locator_kind: "snapshot", snapshot_id: s.id, element_id: element, visible: true,
-          tag: expectedTag, width: data.width, height: data.height,
+          tag: data.tag, width: data.width, height: data.height,
         } }
       }
       const acknowledged = action === "click" ? data?.clicked === true : action === "type" ? data?.typed === true :
