@@ -1498,13 +1498,11 @@ export function SettingsSlideout() {
     })
   }
 
-  // P0-2B: store the WS shared secret (out-of-band, pasted from
-  // `cmspark-agent settings --ws-secret` first-run output) and reconnect so the
-  // background WSClient authenticates against the companion's challenge.
+  // Saving a pairing code and completing the handshake are separate states.
   const handleWsPair = () => {
     const secret = wsSecretInput.trim()
     if (!secret) {
-      setWsPairingMsg({ ok: false, text: "请粘贴 Companion 输出的配对密钥" })
+      setWsPairingMsg({ ok: false, text: "请粘贴完整配对码" })
       return
     }
     setWsPairingMsg({ ok: true, text: "配对中，正在重连…" })
@@ -1512,7 +1510,7 @@ export function SettingsSlideout() {
       if (resp?.ok) {
         setWsPaired(true)
         setWsSecretInput("")
-        setWsPairingMsg({ ok: true, text: "已配对，正在鉴权重连…" })
+        setWsPairingMsg({ ok: true, text: "配对码已保存" })
       } else {
         setWsPairingMsg({ ok: false, text: resp?.error || "配对失败" })
       }
@@ -1907,7 +1905,7 @@ export function SettingsSlideout() {
                   borderRadius: 8,
                   color: tokens.success,
                   background: tokens.successSoft,
-                }}>已配对</span>
+                }}>{state.connectionState === "connected" ? "已配对" : "已保存"}</span>
               ) : null}>
           {/* --- Connection (P0-2B WS pairing) --- */}
           <div style={styles.field}>
@@ -1921,7 +1919,7 @@ export function SettingsSlideout() {
                 color: wsPaired ? tokens.success : tokens.warning,
                 background: wsPaired ? tokens.successSoft : tokens.warningSoft,
               }}>
-                {wsPaired === null ? "检测中…" : wsPaired ? "已配对" : "未配对"}
+                {wsPaired === null ? "检测中…" : !wsPaired ? "未配对" : state.connectionState === "connected" ? "已连接" : "未连接"}
               </span>
             </label>
             <div style={{ display: "flex", gap: 6 }}>
@@ -1930,14 +1928,14 @@ export function SettingsSlideout() {
                 type="password"
                 value={wsSecretInput}
                 onChange={e => setWsSecretInput(e.target.value)}
-                placeholder="粘贴 cmspark-agent settings --ws-secret 输出的密钥"
+                placeholder="粘贴独立版配对码或旧版密钥"
                 autoComplete="off"
                 spellCheck={false}
               />
               <button style={styles.toggleBtn} onClick={handleWsPair}>配对</button>
             </div>
             <div style={styles.helpText}>
-              首次启动 Companion 会在终端打印一段配对密钥。把它粘贴到上方并点「配对」即可建立加密握手——之后所有通信都需要该密钥鉴权，本机其他进程无法再伪造来源驱动 Agent。重新查看密钥：<code>cmspark-agent settings --ws-secret</code>。
+              请在独立版中填入此扩展 ID <code>{chrome.runtime.id}</code>，启动扩展服务并复制完整配对码。配对会替换已保存的密钥和端口。使用旧版时可运行 <code>cmspark-agent settings --ws-secret</code> 查看密钥。
             </div>
             {wsPairingMsg && (
               <div style={{ ...styles.helpText, color: wsPairingMsg.ok ? tokens.success : tokens.danger, marginTop: 4 }}>
@@ -1950,7 +1948,7 @@ export function SettingsSlideout() {
           <SettingsPage id="connection-maintenance" active={activeDestination === "connection-maintenance"}>
             <dl className="cm-settings-connection-details">
               <dt>Companion 连接</dt><dd>{connectionLabel(state.connectionState)}</dd>
-              <dt>配对状态</dt><dd>{wsPaired === null ? "检测中" : wsPaired ? "已配对" : "尚未配对"}</dd>
+              <dt>配对状态</dt><dd>{wsPaired === null ? "检测中" : !wsPaired ? "尚未配对" : state.connectionState === "connected" ? "已配对" : "已保存，未连接"}</dd>
               <dt>配置版本</dt><dd>{state.configRevision && !state.configEpochInvalid ? "已同步" : "暂无法确认"}</dd>
             </dl>
             <p className="cm-settings-note">升级 Companion 后重新打开应用，再核对连接和配置状态。</p>

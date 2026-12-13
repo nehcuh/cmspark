@@ -331,7 +331,7 @@ function init() {
     },
   })
 
-  wsClient.connect()
+  void wsClient.connectStored()
   keepAlive.start(() => wsClient.checkAndReconnect())
   setupMessageHandlers()
 
@@ -766,6 +766,15 @@ function setupMessageHandlers() {
 
 /** Sync dispatch for extension UI → SW messages. Returns whether the channel is kept open. */
 function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sender?: chrome.runtime.MessageSender): boolean {
+    // Only owned UI documents may use the paired desktop as a deputy. Page
+    // content scripts have the same sender.id but their sender.url is a web URL.
+    if (typeof message?.type === "string" &&
+        /^(skill|knowledge|chat|thread|file\.upload|activity|todo|mcp|acp|config|settings|model\.center|security\.confirmation|user_env|overlay\.shell|task_loop|meeting|voice\.stt|composer\.lease)(\.|$)/.test(message.type) &&
+        sender && (sender.id !== chrome.runtime.id || (sender.frameId != null && sender.frameId !== 0) ||
+        !sender.url?.startsWith("chrome-extension://" + chrome.runtime.id + "/"))) {
+      sendResponse({ ok: false, error: "请从已配对的扩展页面操作" })
+      return true
+    }
     if (["chat.send", "chat.regenerate", "file.upload"].includes(message?.type) &&
         message.chat_context !== undefined && !wsClient.supportsChatContext()) {
       const error = "当前 Companion 不支持对话上下文控制，请更新 Companion 后重试。"
@@ -1195,17 +1204,22 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         sendResponse(forwardConfigGet(message, wsClient))
         return true
 
-      // P0-2B WS pairing: store the shared secret (pasted from
-      // `cmspark-agent settings --ws-secret`) and (re)connect to authenticate.
+      // Only the extension settings UI can replace the remembered endpoint.
       case "ws.setSecret": {
+        const url = sender?.url?.split(/[?#]/)[0]
+        if (sender?.id !== chrome.runtime.id || (sender.frameId != null && sender.frameId !== 0) ||
+            (url !== chrome.runtime.getURL("sidepanel.html") && url !== chrome.runtime.getURL("tabs/workspace.html"))) {
+          sendResponse({ ok: false, error: "请从扩展设置配对" })
+          return false
+        }
         const secret = typeof message.secret === "string" ? message.secret.trim() : ""
         if (!secret) {
           sendResponse({ ok: false, error: "密钥不能为空" })
           return true
         }
-        wsClient.setSecret(secret)
-        logToCompanion("info", "extension.ws_secret_set", {})
-        sendResponse({ ok: true })
+        wsClient.setSecret(secret, ok => {
+          sendResponse(ok ? { ok } : { ok: false, error: "未保存，请检查完整配对码和扩展存储权限" })
+        })
         return true
       }
 
