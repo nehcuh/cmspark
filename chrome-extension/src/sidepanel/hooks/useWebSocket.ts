@@ -1625,6 +1625,7 @@ export function useWebSocket() {
           const acceleration = parseWhisperAcceleration(msg.acceleration)
           const metalCandidate = parseMetalCandidate(msg.metalCandidate)
           const modelState = {
+            ...(msg.meetingOnDevice === true ? { meetingOnDevice: true } : {}),
             sttEngine: sttEngine as "browser" | "local" | "system" | "external",
             localModelId,
             recommendedModelId:

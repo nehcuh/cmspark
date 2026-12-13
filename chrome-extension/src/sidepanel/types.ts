@@ -509,12 +509,14 @@ export interface UserEnvKeyEntry {
 }
 
 export interface UserEnvPublic {
+  scope?: "profile_copy" | "storage_only"
   keys: UserEnvKeyEntry[]
   count: number
   updated_at?: string
 }
 
 export type UserEnvErrorCode =
+  | "DESKTOP_APPROVAL_REQUIRED"
   | "INVALID_KEY"
   | "RESERVED_KEY"
   | "VALUE_TOO_LONG"
@@ -1138,6 +1140,8 @@ export interface VoiceMetalCandidate {
 }
 
 export interface VoiceModelState {
+  /** A single desktop-approved macOS meeting. Never enables composer dictation. */
+  meetingOnDevice?: boolean
   sttEngine: "browser" | "local" | "system" | "external"
   localModelId: string
   recommendedModelId: string

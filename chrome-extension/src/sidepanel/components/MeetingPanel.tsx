@@ -376,6 +376,8 @@ export function MeetingPanel(props: {
   meetingLinkRef.current = meetingLink
   const activeModelId = state.voiceModel?.localModelId || "medium"
   const localModelReady = state.voiceModel?.models?.[activeModelId]?.status === "ready"
+  const meetingOnDevice = companionConnected && state.voiceModel?.meetingOnDevice === true
+  const liveModelReady = localModelReady || meetingOnDevice
   const localBinaryReady = state.voiceModel?.binary?.status === "ready"
   const localEngineReady = (props.purpose && liveTarget?.mode === "local") || state.voiceModel?.sttEngine === "local"
   /** #260: speaker-embedding diarize model (未就绪必须显式引导下载，不静默落回). */
@@ -1030,7 +1032,7 @@ export function MeetingPanel(props: {
     }
     savedPlaybackRef.current = savesPlaybackRecording(props.purpose, desktopInput)
     setEndedRetention(null)
-    owner.actor = createPanelMeetingCapture({ meetingId: id, modelId: activeModelId, lang: liveLang, speaker, liveAsr,
+    owner.actor = createPanelMeetingCapture({ meetingId: id, modelId: activeModelId, lang: liveLang, speaker, liveAsr, meetingOnDevice,
       saveRecording: savesPlaybackRecording(props.purpose, desktopInput),
       desktop: desktopInput ? {
         select: (signal, store) => chooseDesktopMeetingInput(signal, includeMicrophone, desktopSource, choose => {
@@ -1404,7 +1406,7 @@ export function MeetingPanel(props: {
         setError("请先确认下方「本机语音隐私说明」（或：设置 → 输入与语音 → 启用本机转写）")
         return
       }
-      if (!localModelReady || !localBinaryReady) {
+      if (!liveModelReady || !localBinaryReady) {
         setError("本机转写模型或二进制未就绪。请到设置 → 输入与语音 下载模型。")
         try {
           chrome.runtime.sendMessage({ type: "voice.model.get_state" })
@@ -2143,6 +2145,7 @@ export function MeetingPanel(props: {
 
   const localReadyLabel = !companionConnected
     ? "Companion 未连接"
+    : meetingOnDevice ? "macOS 系统语音 · 仅在设备端识别 · 当前系统语言"
     : !localModelReady || !localBinaryReady
       ? "本机 STT 未就绪"
       : !localEngineReady ? "本机模型已就绪，识别引擎未启用" : `本机 Whisper · ${activeModelId} · 按段转写`
@@ -2152,7 +2155,7 @@ export function MeetingPanel(props: {
   else if (!ack || (!externalLive && !state.voicePrivacyAckV2)) startBlocker = "请先确认下方的隐私说明"
   else if (!props.purpose && !meetingId) startBlocker = "请先新建会议会话"
   else if (externalLive && !liveTarget?.ready) startBlocker = "请先配置会议转写服务"
-  else if (!externalLive && (!localBinaryReady || !localModelReady)) startBlocker = "请先安装本机组件与模型"
+  else if (!externalLive && (!localBinaryReady || !liveModelReady)) startBlocker = "请先安装本机组件与模型"
   else if (!externalLive && !localEngineReady) startBlocker = "请先启用本机转写"
   const hasCaptureControls = capturing || view === "transcript" || view === "materials"
   const showingDocument = !capturing && view === "minutes" && !!minutesMd
@@ -2193,7 +2196,7 @@ export function MeetingPanel(props: {
             dispatch({ type: "SET_VOICE_PRIVACY_ACK_V2", ack: true })
             setError(null)
             // Companion refuses voice.stt.* unless sttEngine=local — flip if model ready.
-            if (!props.purpose && localModelReady && localBinaryReady) {
+            if (!props.purpose && !meetingOnDevice && localModelReady && localBinaryReady) {
               // Companion validate requires source:"settings" for set_engine (settings dual fence).
               sendViaRuntime({
                 type: "voice.model.set_engine",
@@ -2208,7 +2211,7 @@ export function MeetingPanel(props: {
           同意本机语音隐私说明
           {!props.purpose && localModelReady && localBinaryReady ? "并启用本机转写" : ""}
         </button>
-        {!localModelReady || !localBinaryReady ? (
+        {!liveModelReady || !localBinaryReady ? (
           <div style={{ marginTop: 6, fontSize: 10, color: tokens.warning }}>
             模型或本机组件未就绪时：侧栏 ⋯ → 设置 → 输入与语音 → 下载组件/模型 → 启用本机转写。
           </div>
@@ -2373,7 +2376,7 @@ export function MeetingPanel(props: {
         <span style={{ fontSize: 11, color: tokens.textSecondary }}>{externalLive ? liveTarget?.model + " · 按段转写" : localReadyLabel}</span>
         <button type="button" hidden={capturing} data-testid="meeting-open-voice-settings" disabled={capturing || busy}
           onClick={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "model-meeting-transcribe" })} style={linkBtn}>会议转写设置</button>
-        {!externalLive && (!localModelReady || !localBinaryReady) && <button type="button" disabled={capturing || busy}
+        {!externalLive && (!liveModelReady || !localBinaryReady) && <button type="button" disabled={capturing || busy}
           onClick={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "input-dictation-engine" })} style={linkBtn}>本机组件与模型</button>}
         {!externalLive && !localEngineReady && <button type="button" data-testid="meeting-enable-local-stt"
           disabled={enablingLocal || !companionConnected || !localModelReady || !localBinaryReady || !state.voicePrivacyAckV2}
@@ -2419,7 +2422,7 @@ export function MeetingPanel(props: {
             setRetainFrames(e.target.checked)
             try { localStorage.setItem("cmspark-meeting-retain-frames", e.target.checked ? "1" : "0") } catch { /* storage unavailable */ }
           }} /> 保留画面要点（本机）</label>}
-        <label>转写语言 <select value={liveLang} disabled={capturing || busy} onChange={event => setLiveLang(event.target.value)}>
+        <label>转写语言 <select value={meetingOnDevice ? "system" : liveLang} disabled={meetingOnDevice || capturing || busy} onChange={event => setLiveLang(event.target.value)}>
           {meetingLanguages.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
 

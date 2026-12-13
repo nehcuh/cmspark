@@ -9,6 +9,7 @@ import type { FrameReporter } from "./meeting-frame-sampler"
 
 /** One explicit plugin Begin. Current-connection capability precedes record/mic admission. */
 export function createPanelMeetingCapture(options: {
+  meetingOnDevice?: boolean;
   liveAsr?: string; canAcquire?: () => boolean; saveRecording?: boolean;
   desktop?: { select: (signal: AbortSignal, store?: ReturnType<typeof meetingDirectoryStore>) => Promise<DesktopMeetingMedia>; report: (message: string) => void; onFrameStatus?: FrameReporter };
   meetingId: string; modelId: string; lang?: string; speaker?: string;
@@ -68,12 +69,20 @@ export function createPanelMeetingCapture(options: {
       const status = reply.continuous_capture
       if (reply.type !== "meeting.started" || reply.meeting?.id !== options.meetingId || status?.capture_id !== captureId ||
           status.meeting_id !== options.meetingId || status.queue_contract !== 1 || !Number.isSafeInteger(status.capture_epoch)) throw new Error("stale_capture")
+      // A reconnect or a new desktop permission may change the local engine.
+      // Never open a microphone under a different grant from the one shown.
+      const onDevice = options.meetingOnDevice === true
+      if (onDevice !== (reply.meetingOnDevice === true) || (onDevice && options.liveAsr && options.liveAsr !== "local")) {
+        await channel.request({ type: "voice.stt.abort", v: 1, queue_contract: 1, sessionId: captureId, capture_epoch: status.capture_epoch })
+        throw new Error("stale_capture")
+      }
       if (stale()) {
         await channel.request({ type: "voice.stt.abort", v: 1, queue_contract: 1, sessionId: captureId, capture_epoch: status.capture_epoch })
         throw new Error(stopped ? stopCode : "stale_capture")
       }
       controller = createMeetingContinuousCapture({ meetingId: options.meetingId, captureId, epoch: status.capture_epoch,
-        engine: options.liveAsr && options.liveAsr !== "local" ? "meeting-external" : undefined, modelId: options.modelId, lang: options.lang, env: options.env, request: channel.request,
+        engine: onDevice ? "system" : options.liveAsr && options.liveAsr !== "local" ? "meeting-external" : undefined,
+        modelId: onDevice ? "macos-on-device" : options.modelId, lang: onDevice ? "system" : options.lang, env: options.env, request: channel.request,
         acquireAudio: desktop?.acquireAudio,
         onStart: () => { receiving = true; options.onStart() },
         onStopped: () => { desktop?.close("interrupted"); options.onStopped() },

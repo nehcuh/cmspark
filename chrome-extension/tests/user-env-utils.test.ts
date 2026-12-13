@@ -103,3 +103,11 @@ test("requestInitialSidePanelData requests user_env.list", () => {
   // second call is no-op
   assert.equal(requestInitialSidePanelData((m) => sent.push(m), ref), false)
 })
+
+test("native variable scopes survive normalization without secrets or unknown fields", () => {
+  for (const scope of ["profile_copy", "storage_only"]) {
+    assert.deepEqual(normalizeUserEnvPublic({ scope, keys: [{ name: "TOKEN", value: "never" }] }),
+      { keys: [{ name: "TOKEN", masked: "***" }], count: 1, scope })
+  }
+  assert.deepEqual(normalizeUserEnvPublic({ scope: "unknown" }), { keys: [], count: 0 })
+})

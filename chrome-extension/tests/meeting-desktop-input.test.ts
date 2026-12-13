@@ -365,3 +365,44 @@ test("workbench mic meeting passes save_recording:true when saveRecording is ena
   const transcribeStart = await sendAndCaptureStartFrame(false)
   assert.equal("save_recording" in (transcribeStart || {}), false)
 })
+
+test("a changed on-device meeting grant aborts before microphone acquisition", async () => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "chrome")
+  const locks = Object.getOwnPropertyDescriptor(navigator, "locks")
+  const listeners = new Set<(m: unknown) => void>()
+  let aborts = 0, opened = 0
+  Object.defineProperty(globalThis, "chrome", { configurable: true, value: { runtime: {
+    onMessage: { addListener: (f: (m: unknown) => void) => listeners.add(f), removeListener: (f: (m: unknown) => void) => listeners.delete(f) },
+    sendMessage(frame: any, cb: (r: object) => void) {
+      cb({ ok: true })
+      queueMicrotask(() => {
+        const meeting = { id: "solo", capture_epoch: 0 }
+        const reply = frame.type === "system.ping" ? { type: "system.pong", meeting_pcm_contract: 1 }
+          : frame.type === "meeting.get" ? { type: "meeting.get_result", meeting }
+          : frame.type === "meeting.start" ? { type: "meeting.started", meeting, meetingOnDevice: false,
+            continuous_capture: { capture_id: frame.capture_id, meeting_id: "solo", queue_contract: 1, capture_epoch: 1 } }
+          : { type: "meeting.capture.status" }
+        if (frame.type === "voice.stt.abort") aborts++
+        listeners.forEach(f => f({ ...reply, id: frame.id }))
+      })
+    },
+  } } })
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: async (_: string, _options: object, fn: (lock: object) => Promise<void>) => fn({}),
+  } })
+  let error = ""
+  const actor = createPanelMeetingCapture({ meetingId: "solo", modelId: "medium", liveAsr: "local", meetingOnDevice: true,
+    env: { navigator: { mediaDevices: { getUserMedia() { opened++; throw Error("unexpected device") } } } },
+    onStarted() {}, onStart() {}, onStopped() {}, onStatus() {}, onEnd() {}, onError(code) { error = code },
+  })
+  try {
+    await actor.start()
+    assert.equal(error, "stale_capture")
+    assert.equal(aborts, 1)
+    assert.equal(opened, 0)
+  } finally {
+    actor.destroy()
+    if (locks) Object.defineProperty(navigator, "locks", locks); else Reflect.deleteProperty(navigator, "locks")
+    if (prior) Object.defineProperty(globalThis, "chrome", prior); else Reflect.deleteProperty(globalThis, "chrome")
+  }
+})
