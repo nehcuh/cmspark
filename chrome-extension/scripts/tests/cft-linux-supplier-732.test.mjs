@@ -95,7 +95,8 @@ test('the discarded preparation start is bounded, never accepts its frame and is
     assert.equal(order.includes('kill:SIGKILL'),mode==='stubborn','only a child that ignores SIGTERM escalates',mode)
     assert.equal(r.settled,mode==='frame'?'FRAME':'TIMEOUT',mode)
     assert.ok(Number.isInteger(r.ms)&&r.ms>=0&&r.ms<=10000,mode)
-    assert.equal(JSON.stringify(r).includes('23'),false,'the preparation frame must never leave the boundary')
+    assert.deepEqual(Object.keys(r).sort(),['ms','settled','state'],'only closed facts may leave the preparation boundary',mode)
+    assert.equal([r.settled,r.state].filter(v=>typeof v==='string').some(v=>v.includes('23')),false,'the preparation frame must never leave the boundary')
     assert.notEqual(child.signalCode,null,'the preparation child must have exited before returning',mode)
   }
   for(const bad of [{},{spawn(){},limit(){},once(){}},{spawn(){},limit(){},once(){},stdio:'pipe'},{spawn(){},limit(){},once(){},stdio:[],timeout:0},{spawn(){},limit(){},once(){},stdio:[],killGraceMs:0}]){
