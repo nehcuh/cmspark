@@ -74,6 +74,7 @@ import { meetingChapters } from "../voice/meeting-chapters"
 import { meetingLanguages } from "../voice/meeting-language"
 import type { SpeechAdapter } from "../voice/web-speech-adapter"
 import { confirmMeetingClose, createMeetingPersistence, saveMeetingMaterials, type PreparedMinutes } from "../voice/meeting-close"
+import { readMeetingText } from "../voice/meeting-text-file"
 import {
   knowledgeExportConfirmLines,
   knowledgeExportErrorText,
@@ -432,6 +433,8 @@ export function MeetingPanel(props: {
   }, [companionConnected])
 
   const applySavedMeeting = (saved: any) => {
+    // A desktop grant belongs exclusively to the expiring read-only viewer.
+    if (saved.desktop_read_only === true) return
     setView(saved.minutes?.raw_md ? "minutes" : "transcript"); setReadingOriginal(true)
     setDesktopMessage("")
     transcriptDirtyRef.current = false; referenceDirtyRef.current = false
@@ -1188,7 +1191,7 @@ export function MeetingPanel(props: {
       // Correlated persistence operations own their errors and busy lifecycle.
       // An append failure is recoverable text, not a failed PCM finalization.
       if (typeof msg.id === "string" && msg.id.startsWith("meeting-rpc-") &&
-          (msg.type === "meeting.updated" || msg.type === "meeting.error" || msg.type === "meeting.created")) return
+          (msg.type === "meeting.updated" || msg.type === "meeting.error" || msg.type === "meeting.created" || msg.type === "meeting.imported")) return
       if (msg.type === "meeting.created" && msg.meeting) {
         setTurns(msg.meeting.original_transcript || [])
         setMeetingId(msg.meeting.id)
@@ -1580,83 +1583,67 @@ export function MeetingPanel(props: {
     })
   }
 
-  const applySilenceCut = () => {
-    if (!ensureAck()) return
-    if (!meetingId && !transcript.trim()) {
-      setError("没有可分段的转写")
-      return
-    }
+  // Request ids correlate receipts. Only a separately acknowledged meeting
+  // id can own the edit. Keep any newer text typed while waiting.
+  const editTranscript = async (kind: "meeting.apply_silence_cut" | "meeting.bulk_speaker" | "meeting.import_text", file?: File) => {
+    if (!ensureAck() || busy || capturing) return
+    if (!companionConnected) { setError("请先连接桌面版，原文仍保留在编辑框中"); return }
+    const speaker = defaultSpeaker.trim().slice(0, 32)
+    if (kind === "meeting.bulk_speaker" && !speaker) { setError("请先填写默认说话人标签（如「我」）"); return }
+    const before = transcriptRef.current
+    let owner = meetingIdRef.current
+    if (!owner && !before.trim() && !file) { setError("请先输入或导入转写"); return }
+    const epoch = recordingEpochRef.current
+    const current = () => mountedRef.current && meetingIdRef.current === owner && recordingEpochRef.current === epoch && phaseRef.current === "idle"
     setBusy(true)
     setError(null)
-    ensureMeetingIdThen((id) => {
-      // Single WS: server applies text then silence-cut (no client setTimeout race)
-      sendViaRuntime({
-        type: "meeting.apply_silence_cut",
-        v: 1,
-        id,
-        text: transcriptRef.current.trim() || undefined,
-      })
-      setImportStatus("已应用智能分段（静音/段落切分；说话人仍可手动标）")
-    })
-  }
-
-  const bulkLabelSpeaker = () => {
-    if (!ensureAck()) return
-    const sp = defaultSpeaker.trim().slice(0, 32)
-    if (!sp) {
-      setError("请先填写默认说话人标签（如「我」）")
-      return
-    }
-    if (!meetingId && !transcript.trim()) {
-      setError("没有可标注的转写")
-      return
-    }
-    setBusy(true)
-    ensureMeetingIdThen((id) => {
-      sendViaRuntime({
-        type: "meeting.bulk_speaker",
-        v: 1,
-        id,
-        speaker: sp,
-        text: transcriptRef.current.trim() || undefined,
-      })
-      setImportStatus(`已将全部行标为「${sp}」（手动，非自动分离）`)
-    })
-  }
-
-  const onImportTextFile = async (file: File | null) => {
-    if (!file) return
-    if (!ensureAck()) return
-    setError(null)
-    setBusy(true)
-    setImportStatus(`读取 ${file.name}…`)
+    setImportStatus(file ? `读取 ${file.name}…` : null)
     try {
-      const text = await file.text()
-      if (!text.trim()) {
-        setError("文件为空")
-        setBusy(false)
-        setImportStatus(null)
-        return
+      const text = file ? await readMeetingText(file) : before.trim() || undefined
+      if (!current()) return
+      if (transcriptRef.current !== before) throw new Error("编辑稿已变化，请核对后重试")
+      const rpc = persistenceRef.current
+      if (!owner) {
+        const created = await rpc.create({
+          title: title || file?.name.replace(/\.[^.]+$/, ""),
+          thread_id: state.activeThreadId || undefined,
+        })
+        if (!current()) return
+        owner = created.id
+        meetingIdRef.current = owner
+        setMeetingId(owner)
+        setTitle(created.title || "")
       }
-      const truncated = text.length > 80_000
-      sendViaRuntime({
-        type: "meeting.import_text",
-        v: 1,
-        id: meetingId || undefined,
-        title: title || file.name.replace(/\.[^.]+$/, ""),
-        thread_id: state.activeThreadId || undefined,
-        privacy_ack_v1: true,
-        text: text.slice(0, 80_000),
+      if (!owner) throw new Error("未收到新会议的保存回执")
+      await rpc.waitForWrites(owner)
+      if (!current()) return
+      if (transcriptRef.current !== before || !companionConnectedRef.current) throw new Error("编辑稿或连接已变化，请核对后重试")
+      const saved = await rpc.request(owner, kind, file ? "meeting.imported" : "meeting.updated", {
+        text, ...(file ? { privacy_ack_v1: true } : kind === "meeting.bulk_speaker" ? { speaker } : {}),
       })
-      if (truncated) {
-        setImportStatus("已截断至 80000 字后导入（文件过长）")
+      if (!current()) return
+      if (transcriptRef.current !== before) throw new Error("已保存先前版本，编辑框保留了后续输入")
+      const formatted = formatLinesFromMeeting(saved.transcript)
+      if (!formatted.trim()) throw new Error("未收到完整转写，请核对后重试")
+      setStatus(saved.status || "ready")
+      setTranscript(formatted)
+      transcriptRef.current = formatted
+      transcriptDirtyRef.current = false
+      if (saved.minutes?.stale) setMinutesStale(true)
+      if (file) linePcmRef.current = []
+      setImportStatus(file ? "已导入转写文件" : kind === "meeting.bulk_speaker" ? `已将全部行标为「${speaker}」` : "已完成智能分段")
+    } catch (cause) {
+      if (current()) {
+        setImportStatus(null)
+        setError(cause instanceof Error ? cause.message : "未能确认转写已保存，请核对后重试")
       }
-    } catch {
-      setError("读取文本文件失败")
-      setBusy(false)
-      setImportStatus(null)
+    } finally {
+      if (mountedRef.current && recordingEpochRef.current === epoch) setBusy(false)
     }
   }
+  const applySilenceCut = () => void editTranscript("meeting.apply_silence_cut")
+  const bulkLabelSpeaker = () => void editTranscript("meeting.bulk_speaker")
+  const onImportTextFile = (file: File | null) => file && editTranscript("meeting.import_text", file)
 
   const onImportReferenceFile = async (file: File | null) => {
     if (!file || busy || capturing) return
@@ -1738,9 +1725,15 @@ export function MeetingPanel(props: {
     importDoneRef.current = new Promise<boolean>(resolve => { resolveImport = resolve })
     let channel: ReturnType<typeof createMeetingRuntimeChannel> | undefined
     let externalJob: Extract<Awaited<ReturnType<typeof beginMeetingExternalImport>>, { ok: true }> | undefined
+    let desktopFile = false
 
     try {
-      channel = createMeetingRuntimeChannel(() => {}, () => {})
+      channel = createMeetingRuntimeChannel(() => {}, () => {
+        if (desktopFile) {
+          importAbortRef.current = true
+          controller.abort()
+        }
+      })
       let target
       try { target = meetingAsrState(await channel.request({ type: "meeting.asr.get" })) } catch { /* report below */ }
       if (importAbortRef.current) {
@@ -1753,6 +1746,18 @@ export function MeetingPanel(props: {
         return
       }
       const external = target.mode === "external"
+      desktopFile = !external && target.desktop_file === true
+      const nonce = target.desktop_file_nonce
+      if (desktopFile && (!target.ready || target.model !== activeModelId || typeof nonce !== "string" || !/^[a-f0-9-]{36}$/.test(nonce))) {
+        setError("请先在桌面会议页选择 Whisper 模型并点击「允许转写一份音频文件」")
+        setImportStatus("音频未发送。")
+        return
+      }
+      if (desktopFile && hasPreviousText) {
+        setError("请先保存当前转写并打开空白会议，再导入音频文件。")
+        setImportStatus("音频未发送。")
+        return
+      }
       externalImportActiveRef.current = external
       if (external && !target.ready) {
         setError(meetingAsrError("external_unconfigured"))
@@ -1773,7 +1778,7 @@ export function MeetingPanel(props: {
       setImportStatus("解码音频…")
       const decoded = await fileToWavSegments(file, external ? {
         segmentMs: target.segmentMs, keepShortTail: true, encodeOnDemand: true,
-      } : undefined)
+      } : desktopFile ? { encodeOnDemand: true } : undefined)
       if (importAbortRef.current) {
         setImportStatus("已取消导入，音频未发送。")
         return
@@ -1810,12 +1815,18 @@ export function MeetingPanel(props: {
       }
 
       let id = meetingId
+      if (desktopFile && (!mountedRef.current || meetingIdRef.current !== id || transcriptRef.current !== previousText)) {
+        setError("会议或编辑内容已变化，请重新选择音频。")
+        setImportStatus("音频未发送。")
+        return
+      }
       if (!id) {
         const created = await persistenceRef.current.create({
           title: title || file.name.replace(/\.[^.]+$/, ""),
           thread_id: state.activeThreadId || undefined,
         })
         id = created.id
+        if (desktopFile) meetingIdRef.current = created.id
         setMeetingId(id)
       }
       if (!id) {
@@ -1849,6 +1860,16 @@ export function MeetingPanel(props: {
       liveTextRef.current = []
 
       const total = decoded.segments.length
+      const totalFrames = Math.round(decoded.segments[total - 1]!.t1Sec * 16_000)
+      if (desktopFile) {
+        const bound = await persistenceRef.current.request(id, "meeting.get", "meeting.get_result")
+        if (bound.desktop_file_nonce !== nonce || !mountedRef.current || controller.signal.aborted ||
+            meetingIdRef.current !== id || transcriptRef.current !== previousText || bound.transcript.length) {
+          setError("文件转写授权或会议已变化，请重新选择文件。")
+          setImportStatus("音频未发送。")
+          return
+        }
+      }
       let failedAt: number | null = null
       let done = 0
       const pcms: Uint8Array[] = []
@@ -1860,14 +1881,19 @@ export function MeetingPanel(props: {
         if (importAbortRef.current) break
         const seg = decoded.segments[i]!
         setImportStatus(`${sourceLabel} ${i + 1}/${total} 段…`)
-        const sid = `mtg-imp-${id}-${i}-${Date.now().toString(36)}`
+        const sid = desktopFile ? `mtg-imp-native-${id}-${i}-${nonce}` : `mtg-imp-${id}-${i}-${Date.now().toString(36)}`
         const r: { ok: true; text: string } | { ok: false; code: string; delivery?: MeetingAsrDelivery } = externalJob
           ? await externalJob.transcribe(seg) : await transcribeWavViaStt({
           wav: seg.wav,
           sessionId: sid,
           lang: liveLang,
           modelId: activeModelId,
-          send: sendViaRuntime,
+          desktop: desktopFile ? { totalFrames, endFrame: Math.round(seg.t1Sec * 16_000) } : undefined,
+          send: desktopFile ? message => {
+            chrome.runtime.sendMessage(message, reply => {
+              if (chrome.runtime.lastError || reply?.ok !== true) controller.abort()
+            })
+          } : sendViaRuntime,
           onMessage: subscribeVoiceStt,
           signal: controller.signal,
         })
@@ -1885,13 +1911,38 @@ export function MeetingPanel(props: {
           // One physical line per segment so PCM stays aligned (dual-review nit)
           const oneLine = r.text.trim().replace(/\s*\n+\s*/g, " ")
           texts.push(oneLine)
-          if (!hasPreviousText) pcms.push(wavToRawPcm(seg.wav))
+          if (!desktopFile && !hasPreviousText) pcms.push(wavToRawPcm(seg.wav))
           // local preview (speaker optional)
-          appendLocalAndRemote(oneLine, id)
+          if (!desktopFile) appendLocalAndRemote(oneLine, id)
         }
         done = i + 1
       }
       linePcmRef.current = hasPreviousText ? [] : pcms
+      if (desktopFile) {
+        // Rust has already acknowledged journalled originals. Never submit
+        // them again as pasted edits or publish an interrupted recording.
+        if (done !== total || controller.signal.aborted) {
+          importSucceeded = false
+          setImportStatus(`文件转写中断（已确认 ${done}/${total} 段），可在桌面档案中核对已保存的文字。`)
+          return
+        }
+        const saved = await persistenceRef.current.request(id, "meeting.get", "meeting.get_result")
+        if (!mountedRef.current || meetingIdRef.current !== id || controller.signal.aborted) return
+        if (saved.transcript.length !== texts.length || !saved.ended_at ||
+            !texts.every((text, i) => saved.transcript[i]?.text === text)) throw new Error("未核对到完整的文件转写")
+        if (transcriptRef.current !== previousText) {
+          setImportStatus("文件已转写，请在桌面打开原稿。编辑框保留了后续输入。")
+          return
+        }
+        const formatted = formatLinesFromMeeting(saved.transcript)
+        setTranscript(formatted)
+        transcriptRef.current = formatted
+        transcriptDirtyRef.current = false
+        setTurns(saved.original_transcript || [])
+        setStatus(saved.status)
+        setImportStatus(formatted ? "已在桌面保存转写原稿，未保留音频。请在桌面授权后校订或标注说话人。" : "音频中没有识别到可用语音，未生成空白档案。")
+        return
+      }
 
       // Single set_transcript so line count == features (avoid append race before diarize)
       if (texts.length > 0 && id) {
@@ -1914,14 +1965,7 @@ export function MeetingPanel(props: {
         }
         // Restore default-speaker when not auto-diarizing (Mtg2 contract)
         if (sp && !hasPreviousText && !autoDiarizeAfterImport) {
-          setTimeout(() => {
-            sendViaRuntime({
-              type: "meeting.bulk_speaker",
-              v: 1,
-              id,
-              speaker: sp,
-            })
-          }, 100)
+          await persistenceRef.current.request(id, "meeting.bulk_speaker", "meeting.updated", { speaker: sp })
         }
       }
 
@@ -1946,6 +1990,11 @@ export function MeetingPanel(props: {
       dispatch({ type: "SET_MEETING_CAPTURE_ACTIVE", active: false })
     } catch (cause) {
       importSucceeded = false
+      if (desktopFile) {
+        setError(cause instanceof Error ? cause.message : "转写未完成")
+        setImportStatus("请在桌面核对已保存的文字。原音频文件未改变。")
+        return
+      }
       setError(cause instanceof Error ? `${cause.message}；已识别文字仍在，请点击「保存转写」后重试` : "音频导入失败，已保留现有转写；请点击「保存转写」后重试")
       setImportStatus("导入未完成，已识别文字保留在编辑稿中")
     } finally {

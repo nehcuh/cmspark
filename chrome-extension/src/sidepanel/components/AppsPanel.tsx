@@ -171,6 +171,51 @@ export function AppsPanel() {
 
   const entryForPreset = (token: string) => state.appEntries.find((e) => e.token === token)
 
+  if (state.nativeApps) {
+    const send = (message: object) => {
+      clearFeedback()
+      chrome.runtime.sendMessage(message, reply => {
+        const error = chrome.runtime.lastError?.message || (reply?.ok === false && reply.error)
+        if (error) dispatch({type:"SET_APPS_ERROR",error})
+      })
+    }
+    const task = state.computerTask
+    const button = { ...styles.modeBtn, border: `1px solid ${tokens.border}`, borderRadius: 7, color: tokens.text, padding: "6px 8px" }
+    const row = { ...styles.presetRow, flexWrap: "wrap" as const }
+    return <div style={styles.panelContent}>
+      <div style={styles.mcpBody}>
+        <div style={row}><strong>本次系统应用</strong>
+          <button style={button} onClick={() => send({type:"apps.enumerate"})}>添加应用</button>
+          <button style={button} onClick={handleRefresh}>刷新</button>
+        </div>
+        <div style={styles.globalOffHint}>在桌面「设置 → 浏览器扩展」中逐次确认修改。窗口请求须先预览，再确认执行。仅操作窗口，不截图或键入。</div>
+        {state.appsError && <span role="alert" style={{color:tokens.danger}}>{state.appsError}</span>}
+        {task && <div style={row} role="status">
+          {task.app} · {task.status === "finished" ? task.ok ? "已核实完成" : "未完成" : "请在桌面核对"}
+          {task.status === "finished" ?
+            <button style={button} onClick={() => send({type:"computer.evidence.open",task_id:task.taskId})}>在桌面设置查看回执</button> :
+            <button style={button} onClick={() => send({type:"computer.task.abort",task_id:task.taskId})}>取消未执行请求</button>}
+        </div>}
+        {state.appCandidates && <div style={row}>
+          {state.appCandidates.filter(c => c.bundleId && !state.appEntries.some(e => e.bundleId === c.bundleId)).map(c =>
+            <button key={c.bundleId} style={button} onClick={() => send({type:"apps.add",kind:"gui",origin:"enumerate",
+              display_name:c.name,bundleId:c.bundleId,policy:"manual"})}>＋ {c.name}</button>)}
+        </div>}
+        {state.appEntries.map(entry => <div key={entry.token} style={styles.presetSection}>
+          <div style={row}><strong>{entry.display_name}</strong>
+            <button style={button} onClick={() => handleToggleEntry(entry)}>{entry.enabled ? "停用" : "启用"}</button>
+            <button style={button} onClick={() => handleSetPolicy(entry, entry.policy === "manual" ? "ai" : "manual")}>{entry.policy === "manual" ? "允许模型申请启动" : "改为仅手动"}</button>
+            <button style={button} onClick={() => handleDelete(entry)}>移除</button>
+          </div>
+          {entry.enabled && <div style={row}>{[["open","打开或切换"],["visibility","显示或隐藏"],["front","窗口移前"]].map(([intent,label]) =>
+            <button key={intent} style={button} onClick={event => {
+              if (event.isTrusted) send({type:"apps.window",token:entry.token,intent,user_gesture:true})
+            }}>{label}</button>)}</div>}
+        </div>)}
+      </div>
+    </div>
+  }
+
   return (
     <div style={styles.panelContent}>
       {/* Global kill-switch state. The backend exposes NO global set message

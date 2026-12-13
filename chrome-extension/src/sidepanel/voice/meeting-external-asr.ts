@@ -19,6 +19,8 @@ export interface MeetingAsrState {
   segmentMs: number
   requestTimeoutMs: number
   configIdentity: string
+  desktop_file?: boolean
+  desktop_file_nonce?: string | null
 }
 
 export function meetingAsrState(reply: any): MeetingAsrState | null {

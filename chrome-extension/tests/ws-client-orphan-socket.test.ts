@@ -90,13 +90,15 @@ function makeClient() {
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
-test("meeting edits and model requests cannot queue during a workspace handshake", async () => {
+test("paired desktop approvals, meeting edits and model requests cannot queue during a workspace handshake", async () => {
   installGlobals()
   const { client } = makeClient()
   client.connect()
   const socket = MockWebSocket.instances[0]!
   socket.simulateOpen()
-  const requests = ["meeting.save_minutes", "meeting.prepare_assist", "meeting.assist"].map(type => ({ type, id: "editing" }))
+  const requests = ["meeting.save_minutes", "meeting.prepare_assist", "meeting.assist",
+    "pack.save_user", "pack.apply", "pack.distill_arm", "history.export", "apps.remove", "computer.task.abort",
+    "board.add_hint", "worker.resume", "fleet.stop_all"].map(type => ({ type, id: "editing" }))
   for (const frame of requests) assert.equal(client.send(frame), false)
   assert.equal(client.getDiag().pending, 0)
   await socket.authenticate()
@@ -359,4 +361,32 @@ test("q1 serialization completes before the final actual-socket fence", async ()
   assert.equal(client.getDiag().pending, 0)
   const replacement = MockWebSocket.instances.at(-1)!; replacement.simulateOpen(); await replacement.authenticate()
   assert.equal(replacement.sent.length, 0, "reconnect cannot replay the refused operation")
+})
+
+test("meeting imports pin the authorized socket and never enter the pre-auth queue", async () => {
+  installGlobals()
+  const client = new WSClient({ url: "ws://OWNED_NO_NETWORK", onStateChange() {}, onMessage() {} })
+  client.connect()
+  const first = MockWebSocket.instances[0]
+  first.simulateOpen()
+  const nonce = "00000000-0000-4000-8000-000000000001"
+  const packet = { type: "voice.stt.chunk", sessionId: "mtg-imp-native-meeting-0-" + nonce, seq: 0, data: "AA==" }
+  assert.equal(client.send(packet), false)
+  assert.equal(client.send({ ...packet, sessionId: "mtg-imp-legacy" }), false)
+  assert.equal(client.send({ type: "meeting.import_text", text: "owned temporary text" }), false)
+  assert.equal(client.getDiag().pending, 0)
+  await first.authenticate()
+  assert.equal(client.send(packet), false)
+  first.simulateMessage({ type: "meeting.asr.state", state: { desktop_file: true, desktop_file_nonce: nonce } })
+  assert.equal(client.send({ ...packet, sessionId: packet.sessionId + "changed" }), false)
+  assert.equal(client.send(packet), true)
+  const count = first.sent.length
+  assert.equal(client.send({ ...packet, get data() { client.forceReconnect(); return "AAA=" } }), false)
+  assert.equal(first.sent.length, count)
+  const next = MockWebSocket.instances.at(-1)!
+  next.simulateOpen()
+  await next.authenticate()
+  assert.equal(client.send(packet), false)
+  assert.equal(client.getDiag().pending, 0)
+  assert.equal(next.sent.length, 0)
 })

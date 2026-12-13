@@ -363,6 +363,7 @@ function init() {
         port,
         (frame) => wsClient?.send(frame as any) === true,
         logToCompanion,
+        { native: wsClient?.isNativeDesktop() === true, current: wsClient?.desktopBrowserConnectionCurrent() ?? (() => false) },
       )
       if (!relay) return
       terminalRelay = relay
@@ -766,6 +767,22 @@ function setupMessageHandlers() {
 
 /** Sync dispatch for extension UI → SW messages. Returns whether the channel is kept open. */
 function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sender?: chrome.runtime.MessageSender): boolean {
+    if (typeof message?.type === "string" && /^(apps|computer|pack|history|fleet|worker|board)\./.test(message.type) &&
+        (sender?.id !== chrome.runtime.id || (sender.frameId != null && sender.frameId !== 0) ||
+         !sender.url?.startsWith("chrome-extension://" + chrome.runtime.id + "/") ||
+         (!["apps.list", "computer.get_state", "pack.list", "pack.expert_panel", "pack.distill_status", "fleet.status"].includes(message.type) && wsClient?.getState() !== "connected"))) {
+      sendResponse({ ok: false, error: "请从已配对的扩展页面操作" })
+      return true
+    }
+    // Only a dedicated full-page Port may carry terminal frames. The panel
+    // may navigate to that page but cannot request, read or operate a PTY.
+    if (typeof message?.type === "string" && message.type.startsWith("terminal.") &&
+        (message.type !== "terminal.open_tab" || sender?.id !== chrome.runtime.id ||
+         (sender.frameId != null && sender.frameId !== 0) ||
+         !sender.url?.startsWith("chrome-extension://" + chrome.runtime.id + "/"))) {
+      sendResponse({ ok: false, error: "请在终端标签页操作" })
+      return true
+    }
     // Only owned UI documents may use the paired desktop as a deputy. Page
     // content scripts have the same sender.id but their sender.url is a web URL.
     if (typeof message?.type === "string" &&
@@ -1347,6 +1364,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         return true
       }
 
+      case "apps.window":
       case "apps.drift_status":
       case "apps.check_drift":
       case "apps.reapprove": {
@@ -2070,10 +2088,14 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         return true
       }
       case "terminal.open_tab": {
+        if ((message.read_only === true) !== (wsClient?.isNativeDesktop() === true)) {
+          sendResponse({ok:false, error:"桌面连接已变化，请重新打开编程面板。"})
+          return true
+        }
         // #502 C: a thread-only binding is legitimate — the embed intent is keyed by thread id and
         // the companion accepts `terminal.open` without a review_id. The construction lives in
         // buildTerminalOpenBinding so the "dropped thread_id" regression stays unit-tested.
-        openOrFocusEmbeddedTerminal(buildTerminalOpenBinding(message))
+        openOrFocusEmbeddedTerminal(buildTerminalOpenBinding(message), wsClient?.isNativeDesktop() === true)
           .then(() => sendResponse({ ok: true }))
           .catch((e: any) => sendResponse({ ok: false, error: e?.message || String(e) }))
         return true

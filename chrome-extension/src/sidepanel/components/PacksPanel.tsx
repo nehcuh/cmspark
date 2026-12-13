@@ -48,6 +48,7 @@ import {
 const SECURITY_ARM_CONFIRM_PHRASE = "我了解风险"
 
 export type PackListItem = {
+  pack_revision?: string
   id: string
   name: string
   description?: string
@@ -148,6 +149,7 @@ const SCENE_TOOL_GROUPS: Array<{ title: string; highRisk?: boolean; tools: strin
 ]
 
 type SceneEditorState = {
+  pack_revision?: string
   /** null = create; string = edit existing user pack id */
   id: string | null
   /** #369: expert saves write kind=expert via pack.save_user */
@@ -310,6 +312,7 @@ export function PacksPanel() {
   const confirmPack = confirmation && confirmation.threadId === state.activeThreadId &&
     confirmation.revision === state.activeThreadSelectionRevision && confirmation.previous === activePackId
     ? packs.find(p => p.id === confirmation.pack.id && p.version === confirmation.pack.version &&
+        p.pack_revision === confirmation.pack.pack_revision &&
         p.has_trust === confirmation.pack.has_trust && p.trust_skip_l2 === confirmation.pack.trust_skip_l2 &&
         !p.disabled && !p.apply_blocked)
     : undefined
@@ -435,6 +438,7 @@ export function PacksPanel() {
             type: "pack.save_user",
             user_gesture: true,
             id: p.id,
+            ...(p.pack_revision ? { pack_revision: p.pack_revision } : {}),
             name: p.name || p.id,
             description: p.description || undefined,
             system_prompt_append: p.system_prompt_append || "",
@@ -488,6 +492,7 @@ export function PacksPanel() {
           setEditor({
             ...emptyEditor(),
             id: p.id,
+            pack_revision: p.pack_revision,
             kind: p.kind === "expert" ? "expert" : "mission",
             // #369: 查看模式（builtin 只读）与停用包都只读打开
             readOnly: mode === "view" || p.disabled === true,
@@ -849,6 +854,7 @@ export function PacksPanel() {
     sendAction({
       type: "pack.apply",
       pack_id: confirmPack.id,
+      ...(confirmPack.pack_revision ? { pack_revision: confirmPack.pack_revision } : {}),
       thread_id: state.activeThreadId,
       user_gesture: true,
       ...(packNeedsTrustPhrase(confirmPack)
@@ -1361,6 +1367,7 @@ export function PacksPanel() {
       type: "pack.save_user",
       user_gesture: true,
       id: editor.id || undefined,
+      ...(editor.pack_revision ? { pack_revision: editor.pack_revision } : {}),
       // #369: 专家保存写 kind=expert（复用 pack.save_user 既有路径）
       kind: editor.kind,
       name: editor.name.trim(),
@@ -1384,6 +1391,7 @@ export function PacksPanel() {
     sendAction({
       type: "pack.delete_user",
       pack_id: p.id,
+      ...(p.pack_revision ? { pack_revision: p.pack_revision } : {}),
       user_gesture: true,
     })
   }

@@ -58,7 +58,7 @@ async function hmacSha256Hex(secret: string, message: string): Promise<string> {
     .join("")
 }
 
-type Auth = { fileUploadParts: boolean; chatContextControls: boolean }
+type Auth = { fileUploadParts: boolean; chatContextControls: boolean; native: boolean }
 const HANDSHAKE_MS = 8000
 const legacyCode = (s: string) => s.length === 64 && /^[a-f0-9]+$/.test(s)
 
@@ -105,7 +105,7 @@ function authenticate(socket: WebSocket, url: string, load: () => Promise<string
     // Legacy Companion can omit the version. Newer peers negotiate v1.
     const version = msg.negotiated_protocol_version ?? msg.protocol_version
     if (version != null && version !== 1) return reject()
-    ready({ fileUploadParts: msg.file_upload_parts === 1, chatContextControls: msg.chat_context_controls === 1 })
+    ready({ fileUploadParts: msg.file_upload_parts === 1, chatContextControls: msg.chat_context_controls === 1, native: expected !== null })
   }
 }
 
@@ -128,7 +128,9 @@ export class WSClient {
   private authenticated = false
   private fileUploadParts = false
   private chatContextControls = false
+  private native = false
   private meetingAuth: object = {}
+  private meetingFile: { nonce: string; current: () => boolean } | null = null
   private meetingObserved: { socket: WebSocket; gen: number; auth: object } | null = null
   private meetingPing: { socket: WebSocket; gen: number; auth: object; id: string } | null = null
   private meetingOwner: { captureId: string; socket: WebSocket; gen: number; auth: object } | null = null
@@ -257,6 +259,12 @@ export class WSClient {
         probe.resolve({ state, isCurrent: () => state === "IDLE" && this.cockpitIdle === probe && this.ws === probe.socket && this.generation === probe.gen && this.authenticated && probe.socket.readyState === WebSocket.OPEN })
         return
       }
+      if (msg.type === "meeting.asr.state" && msg.state?.desktop_file === true) {
+        const nonce = msg.state.desktop_file_nonce
+        this.meetingFile = typeof nonce === "string" && /^[a-f0-9-]{36}$/.test(nonce)
+          ? { nonce, current: this.desktopBrowserConnectionCurrent() } : null
+      }
+      if (msg.type === "voice.model.state" && msg.models?.[msg.localModelId]?.status === "absent") this.meetingFile = null
       if (msg.type === "system.pong" && this.meetingPing && this.meetingPing.id === msg.id) {
         const probe = this.meetingPing
         this.meetingPing = null
@@ -304,6 +312,7 @@ export class WSClient {
       this.authenticated = true
       this.fileUploadParts = auth.fileUploadParts
       this.chatContextControls = auth.chatContextControls
+      this.native = auth.native
       this.reconnectAttempts = 0
       this.clearReconnectAlarm()
       socket.onmessage = receive
@@ -415,8 +424,21 @@ export class WSClient {
     if ((data as any)?.queue_contract !== undefined) return this.sendMeetingPcm(data)
     if ((data as { chat_context?: unknown }).chat_context !== undefined && !this.supportsChatContext()) return false
     const type = (data as { type?: unknown }).type
-    if (typeof type === "string" && (type === "meeting.live" || type === "meeting.material" || type.startsWith("meeting.asr.") || type.startsWith("meeting.translation.") || type.startsWith("meeting.visual.") || type.startsWith("meeting.recordings.") ||
-        type === "meeting.save_minutes" || type === "meeting.prepare_assist" || type === "meeting.assist") &&
+    // Keep approval-bound requests on their originating authenticated socket.
+    if (typeof type === "string" && /^(apps|computer|pack|history|fleet|worker|board)\./.test(type) &&
+        !["apps.list","computer.get_state","pack.list","pack.expert_panel","pack.distill_status","fleet.status"].includes(type) &&
+        (!this.authenticated || this.ws?.readyState !== WebSocket.OPEN)) return false
+    const sid = (data as { sessionId?: unknown }).sessionId
+    const file = typeof type === "string" && type.startsWith("voice.stt.") && typeof sid === "string" && sid.startsWith("mtg-imp-")
+    // Private file chunks and edits must never survive a handshake. A
+    // replacement socket cannot inherit even an unexpired file approval.
+    if (file && sid.startsWith("mtg-imp-native-")) {
+      const permit = this.meetingFile
+      const wire = JSON.stringify(data)
+      if (!permit || permit !== this.meetingFile || !permit.current() || !this.ws || !sid.endsWith("-" + permit.nonce)) return false
+      try { this.ws.send(wire); return true } catch { this.meetingFile = null; return false }
+    }
+    if ((file || (typeof type === "string" && type.startsWith("meeting.") && !["meeting.get", "meeting.list"].includes(type))) &&
         (!this.authenticated || this.ws?.readyState !== WebSocket.OPEN)) return false
     // Not paired yet — don't open a connection just to have it rejected; the
     // WSClient stays parked until setSecret() supplies a secret.
@@ -440,6 +462,10 @@ export class WSClient {
       this.connect()
     }
     return false
+  }
+
+  isNativeDesktop(): boolean {
+    return this.authenticated && this.native && this.ws?.readyState === WebSocket.OPEN
   }
 
   supportsChatContext() {
@@ -483,6 +509,7 @@ export class WSClient {
   }
 
   private invalidateMeetingPcm(): void {
+    this.meetingFile = null
     const hadMeeting = !!(this.meetingObserved || this.meetingPing || this.meetingOwner || this.meetingBegin)
     this.meetingObserved = null; this.meetingPing = null; this.meetingAuth = {}; this.meetingOwner = null; this.meetingBegin = null
     // Auth resets can precede socket close; end only the explicitly observed meeting actor now.

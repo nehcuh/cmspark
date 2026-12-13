@@ -6,6 +6,7 @@ on:
       - '.github/workflows/rust-desktop.yml'
       - '.nvmrc'
       - 'companion/package.json'
+      - 'companion/src/packs/builtin/**'
       - 'companion/assets/cmspark.png'
       - 'companion/assets/cmspark.ico'
       - 'rust/desktop/**'

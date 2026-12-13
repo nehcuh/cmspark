@@ -16,6 +16,7 @@ import { sendCodingOperation, captureCodingSelection } from "../utils/coding-ope
 import { codingHandoffCopy } from "../coding-handoff/copy"
 import {
   isEmbeddedTerminalSupported,
+  isDarwin,
   isModeCInvolved,
   modeCBannerText,
   modeCStopLabel,
@@ -544,8 +545,11 @@ export function CodingAgentPanel({
         return
       }
       const branch = (d.branch || "HEAD").trim() || "HEAD"
-      const dirty =
-        typeof d.dirty_count === "number" && d.dirty_count >= 0 ? d.dirty_count : 0
+      if (typeof d.dirty_count !== "number" || d.dirty_count < 0) {
+        setGitStatusLine(`${branch} · 暂未核对改动`)
+        return
+      }
+      const dirty = d.dirty_count
       setGitStatusLine(`${branch} · dirty ${dirty}`)
     }
     window.addEventListener("cmspark:coding.git_status", onGitStatus)
@@ -889,8 +893,10 @@ export function CodingAgentPanel({
     !!embedThreadId
   // #586: 常驻入口——不要求 embed_intent / 会话；平台与开关口径与会话级按钮一致，
   // 行为是独立终端页（terminal.open_tab，同设置区按钮），不认领任何 embed 意图。
+  const nativeTerminal = state.acpNative && storeAcpEnabled && isDarwin() && !!effectiveWorkspace &&
+    !!threadId && threadId === state.activeThreadId && state.connectionState === "connected"
   const showPersistentTerminalEntry =
-    shouldShowEmbeddedTerminalEntry(embeddedTerminalConfig) && isEmbeddedTerminalSupported()
+    shouldShowEmbeddedTerminalEntry(embeddedTerminalConfig) && isEmbeddedTerminalSupported() && !state.acpNative || nativeTerminal
 
   return (
     <div
@@ -970,14 +976,15 @@ export function CodingAgentPanel({
               <button
                 type="button"
                 style={styles.linkBtn}
-                title={codingHandoffCopy.panelIndependentTerminalHint}
+                title={nativeTerminal ? "桌面确认后在此只读查看。键盘输入只在桌面生效。" : codingHandoffCopy.panelIndependentTerminalHint}
                 onClick={() => {
-                  chrome.runtime.sendMessage({ type: "terminal.open_tab" }, () => {
-                    void chrome.runtime.lastError
+                  chrome.runtime.sendMessage({ type: "terminal.open_tab", ...(nativeTerminal && { thread_id: threadId, read_only: true }) }, response => {
+                    const error = chrome.runtime.lastError?.message || response?.error
+                    if (error) setStatus(error)
                   })
                 }}
               >
-                {codingHandoffCopy.panelOpenEmbeddedTerminalTab}
+                {nativeTerminal ? "查看桌面终端" : codingHandoffCopy.panelOpenEmbeddedTerminalTab}
               </button>
             </div>
           ) : null}

@@ -65,8 +65,23 @@ function actualForwarder() {
 test("689 actual background case group preserves every preceding legacy bulk route", () => {
   const f = actualForwarder()
   for (const type of ["thread.list", "knowledge.folder_create", "knowledge.move", "pack.list", "mcp.list", "user_env.list", "apps.list"])
-    assert.equal(f.send({ type, id: type }).ok, true)
+    assert.equal(f.send({ type, id: type }, { id: "owned689", url: "chrome-extension://owned689/sidepanel.html", frameId: 0 }).ok, true)
   assert.equal(f.calls(), 0); assert.equal(f.frames.length, 7)
+})
+test("desktop authorization requires a first-party extension document and live connection for actions", () => {
+  const f = actualForwarder()
+  const panel = { id:"owned689", url:"chrome-extension://owned689/sidepanel.html", frameId:0 }
+  const actions = ["pack.save_user","pack.apply","history.export","history.failure_events","worker.resume","board.add_hint","fleet.stop_all","apps.set_policy"]
+  for (const type of ["pack.list","apps.list",...actions]) {
+    for (const sender of [undefined,{...panel,frameId:1},{...panel,url:"https://example.invalid/"},
+                         {...panel,url:"chrome-extension://other/panel.html"}])
+      assert.equal(f.send({ type },sender).ok,false)
+  }
+  assert.equal(f.frames.length,0)
+  for (const type of actions) assert.equal(f.send({type},panel).ok,true)
+  f.disconnect()
+  for (const type of actions) assert.equal(f.send({type},panel).ok,false)
+  assert.equal(f.frames.length,actions.length)
 })
 test("689 actual background new family alone is owner and connected gated without replay", () => {
   const f = actualForwarder(), sender = { id: "owned689", url: "chrome-extension://owned689/sidepanel.html", frameId: 0 }

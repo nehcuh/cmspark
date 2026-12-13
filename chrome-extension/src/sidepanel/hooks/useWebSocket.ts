@@ -1352,6 +1352,7 @@ export function useWebSocket() {
             type: "SET_APPS_STATE",
             enabled: msg.enabled !== false,
             entries: appEntriesForPanel(msg.entries, msg.coordinate_modes),
+            native: msg.scope === "launch_only",
             presets: Array.isArray(msg.presets) ? msg.presets : [],
             // WP6a (Finding 2): companion's process.platform — gates the
             // add/enumerate UI off win32.
@@ -1364,6 +1365,7 @@ export function useWebSocket() {
             type: "SET_APPS_STATE",
             enabled: msg.enabled !== false,
             entries: appEntriesForPanel(Array.isArray(msg.entries) ? msg.entries : [], msg.coordinate_modes),
+            native: msg.scope === "launch_only",
           })
           // Only the apps.add response carries warnings — the broadcast copy
           // doesn't, and must NOT clear the follow-up render area (D8).
@@ -2065,6 +2067,7 @@ export function useWebSocket() {
             break
           }
           // BoardPanel consumes correlated Hint results (also legacy typed errors).
+          if (msg.family === "pack" && typeof msg.request_type === "string" && msg.request_type.startsWith("pack.")) break
           if (isBoardHintReply(msg) || (msg.family === "board" && msg.request_type === "board.get")) break
           // A management failure must not stop or append errors to unrelated chat.
           if (isManagedThreadMutationReply(msg)) break

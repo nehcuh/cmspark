@@ -401,6 +401,7 @@ export interface AgentState {
   /** WP6a (Finding 2): companion platform from apps.list (null = unknown /
    *  pre-WP6a companion → panel keeps the add UI enabled). */
   appsPlatform: string | null
+  nativeApps?: boolean
   // 坐标 computer-use(WP4)— computer.task.event 折叠视图 + 全局坐标开关只读镜像。
   /** 当前/最近一个坐标任务的折叠状态(null = 无任务;驱动任务条 + 急停按钮)。 */
   computerTask: ComputerTaskState | null
@@ -696,7 +697,7 @@ export type AgentAction =
   | { type: "SET_MCP_SELECTION_MODE"; mode: McpSelectionMode }
   | { type: "OPEN_MCP_SERVER_FORM"; editing: string | null }
   | { type: "CLOSE_MCP_SERVER_FORM" }
-  | { type: "SET_APPS_STATE"; enabled: boolean; entries: AppEntry[]; presets?: AppPresetStatus[]; platform?: string }
+  | { type: "SET_APPS_STATE"; enabled: boolean; entries: AppEntry[]; presets?: AppPresetStatus[]; platform?: string; native?: boolean }
   | { type: "SET_APPS_CANDIDATES"; candidates: AppEnumerateCandidate[] | null; registrySummary?: unknown }
   | { type: "SET_APPS_WARNINGS"; warnings: AppAddWarning[] }
   | { type: "SET_APPS_ERROR"; error: string | null }
@@ -1010,6 +1011,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           desktopLaunchOnly: false,
           computerCoordinateEnabled: null,
           appsPlatform: null,
+          nativeApps: false,
           appEntries: [],
           appPresets: [],
           appCandidates: null,
@@ -1797,6 +1799,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         appEntries: action.entries,
         appPresets: action.presets ?? state.appPresets,
         appsPlatform: action.platform ?? state.appsPlatform,
+        nativeApps: action.native ?? state.nativeApps,
       }
     case "SET_APPS_CANDIDATES":
       return { ...state, appCandidates: action.candidates, appRegistrySummary: action.candidates === null ? null : registrySummaryFromMessage(action.registrySummary, action.candidates.filter(c => c?.source === "registry").length) }

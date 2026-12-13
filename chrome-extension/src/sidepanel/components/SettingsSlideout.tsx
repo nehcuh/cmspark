@@ -4663,6 +4663,11 @@ export function SettingsSlideout() {
             // 纯渲染:一切文案/判定来自 logic 纯函数;发送固定 source:"settings";
             // 无乐观更新——UI 态由 companion state 广播/应答驱动。
             const model = state.computerModel
+            if (model?.modelFamily === "cmspark-native") return <div style={styles.helpText}>
+              <h3>桌面模型</h3>
+              <p>{model.readinessSummary}</p>
+              <p>在桌面「设置」中选择模型并开启扩展工具。在侧栏「应用」中添加系统应用，窗口操作需逐次在桌面核对。</p>
+            </div>
             const statusLine = modelStatusLine(model, state.computerModelProgress)
             const send = (msg: object) => chrome.runtime.sendMessage(msg)
             const helpSections: Partial<Record<string, typeof modelChecksHeading>> = {
