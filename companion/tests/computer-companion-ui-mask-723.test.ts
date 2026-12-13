@@ -8,7 +8,9 @@
 //     differ solely inside our own self-UI, and it must never make an existing
 //     pause, a re-confirm or the self-UI-yield recovery easier;
 //   - a FOREIGN window — even one that opens wholly or mostly inside the
-//     registered cockpit rect — keeps the original pause and human confirmation;
+//     registered cockpit rect, or exactly on it — keeps the original pause and
+//     human confirmation. A capture-reported row is our own UI only when the
+//     window behind it is proven to host our UI, never by geometry alone;
 //   - registration is device-independent pixels plus the measured scale, and
 //     every consumer compares physical screen pixels.
 import test from "node:test"
@@ -24,7 +26,10 @@ import {
   applyCompanionUiRectEvent, assertClickClearsCompanionUi, clearCompanionUiRects, COMPANION_UI_RECT_TTL_MS,
   getCompanionUiRects, screenPointHitsCompanionUi,
 } from "../src/computer/companion-ui-rects"
-import { framesEqualOutsideSelfUi, selfUiOccluderRows, SELF_UI_ROW_MATCH_IOU } from "../src/computer/companion-ui-mask"
+import {
+  framesEqualOutsideSelfUi, selfUiOccluderRows, SELF_UI_ROW_MATCH_IOU, type IsOwnOccluder, type OccluderRow,
+} from "../src/computer/companion-ui-mask"
+import type { CaptureObservation } from "../src/computer/observation"
 import { decodePngToRgba } from "../src/computer/png-decode"
 import { encodePngRgba } from "../src/llm/image-preview"
 import {
@@ -102,7 +107,32 @@ class FakeEvidence implements EvidenceSink {
   async finalize(): Promise<void> {}
 }
 
-type FrameScript = { content: Uint8Array; method: "printwindow" | "bitblt"; occluders: Rect[] }
+type FrameScript = {
+  content: Uint8Array
+  method: "printwindow" | "bitblt"
+  /** Capture-reported occluders: the window rect, and which window it belongs to. */
+  occluders: Occluder[]
+}
+
+/** One capture-reported occluder: its window rect, and optionally which window (handle, class) it belongs to. */
+type Occluder = Rect | { rect: Rect; hwnd?: number; className?: string }
+
+/** The executable that hosts our UI, and a foreign program that does not. */
+const CHROME = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
+const FOREIGN_EXE = "C:\\Program Files\\LedgerDemo\\ledger.exe"
+/** The self-UI host list as far as this proof needs it. */
+const OWN_HOSTS = ["chrome"]
+/** Window handles behind the capture's occluder rows. */
+const COCKPIT_HWND = 70001
+const FOREIGN_HWND = 70003
+const cockpitWindow = (rect: Rect): WindowInfo => winInfo({ hwnd: COCKPIT_HWND, pid: 4321, exePath: CHROME, title: "CMspark Confirmation Cockpit", rect })
+const foreignWindow = (rect: Rect): WindowInfo => winInfo({ hwnd: FOREIGN_HWND, pid: 2468, exePath: FOREIGN_EXE, title: "", rect })
+const cockpitRow = (rect: Rect): Occluder => ({ rect, hwnd: COCKPIT_HWND, className: "Chrome_WidgetWin_1" })
+const foreignRow = (rect: Rect): Occluder => ({ rect, hwnd: FOREIGN_HWND, className: "#32770" })
+/** The window table holds the target, our cockpit and one foreign window. */
+const identityRows = (...rects: Rect[]): WindowInfo[] => [winInfo(), cockpitWindow(rects[0]), foreignWindow(rects[1] ?? rects[0])]
+/** Re-register the cockpit at `rect` while the action runs. */
+const reRegister = (rect: Rect) => () => { applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...rect, scale: 1 }) }
 
 /** Real PNG frames on disk; `diff` compares the two paths it is handed. */
 class FrameCapturer implements ScreenCapturer {
@@ -121,7 +151,11 @@ class FrameCapturer implements ScreenCapturer {
       path: p, sha256: "deadbeef", black: false, fallbackUsed: script.method === "bitblt", osrBlackSuspected: false,
       capture_method: script.method,
       observation_quality: script.method === "printwindow" ? "ok" : occluded ? "occluded" : "partial",
-      occludedBy: script.method === "printwindow" ? [] : script.occluders.map((rect, index) => ({ hwnd: 900 + index, rect, className: "HwndWrapper" })),
+      occludedBy: script.method === "printwindow" ? [] : script.occluders.map((occluder, index) => ({
+        hwnd: "hwnd" in occluder && occluder.hwnd !== undefined ? occluder.hwnd : 900 + index,
+        rect: "rect" in occluder ? occluder.rect : occluder,
+        className: "className" in occluder && occluder.className ? occluder.className : "HwndWrapper",
+      })),
     } as CaptureMeta
   }
   async crop(_s: string, _r: unknown, out: string): Promise<string> { return out }
@@ -208,10 +242,16 @@ class FakeInjector implements InputInjector {
   async forceForeground(hwnd: number): Promise<boolean> { this.foreground = hwnd; return true }
 }
 
-class FakeWindows implements WindowEnumerator {
-  constructor(private readonly rows: WindowInfo[]) {}
+/** A fixed window table; `unreadable` handles fail as the real enumerator does for a dead window. */
+class TableWindows implements WindowEnumerator {
+  lookups: number[] = []
+  constructor(private readonly rows: WindowInfo[], private readonly unreadable: readonly number[] = []) {}
   async enumerateByExe(): Promise<WindowInfo[]> { return this.rows }
-  async infoForHwnd(hwnd: number): Promise<WindowInfo> { return this.rows.find(row => row.hwnd === hwnd) ?? this.rows[0] }
+  async infoForHwnd(hwnd: number): Promise<WindowInfo> {
+    this.lookups.push(hwnd)
+    if (this.unreadable.includes(hwnd)) throw new Error(`HWNDDEAD: hwnd ${hwnd} is not a live window`)
+    return this.rows.find(row => row.hwnd === hwnd) ?? this.rows[0]
+  }
 }
 
 const CLICK: ComputerAction[] = [{ action: "click", target: "OK" }]
@@ -224,7 +264,9 @@ async function runClick(t: TestContext, opts: {
   foreground?: number
   rows?: WindowInfo[]
   selfUiBasenames?: string[]
-}): Promise<{ result: ComputerTaskResult; confirms: number; files: string[] }> {
+  /** Window handles whose owner the window table cannot return. */
+  unreadable?: number[]
+}): Promise<{ result: ComputerTaskResult; confirms: number; files: string[]; lookups: number[] }> {
   t.mock.method(nativeOs, "platform", () => "win32")
   clearCompanionUiRects()
   if (opts.register) {
@@ -239,11 +281,12 @@ async function runClick(t: TestContext, opts: {
   }
   const capturer = new FrameCapturer(dir, opts.before, opts.after)
   let confirms = 0
+  const windows = new TableWindows(opts.rows ?? [winInfo()], opts.unreadable)
   const deps: ComputerExecutorDeps = {
     capturer,
     locator: new FakeLocator(),
     injector: Object.assign(new FakeInjector(capturer, opts.onAction ?? (() => {})), { foreground: opts.foreground ?? HWND }),
-    windows: new FakeWindows(opts.rows ?? [winInfo()]),
+    windows,
     securityEnv: { assertInjectable: async () => {} },
     evidenceFactory: () => new FakeEvidence(),
     // Every ask is denied: a pause is observable as DIALOG_PAUSED_DENIED.
@@ -257,12 +300,12 @@ async function runClick(t: TestContext, opts: {
     removeFile: async (p: string) => { await fs.promises.rm(p, { force: true }) },
   }
   const result = await runComputerTask({ task: "click", app: "win.app.test", actions: CLICK }, deps)
-  return { result, confirms, files: fs.readdirSync(dir) }
+  return { result, confirms, files: fs.readdirSync(dir), lookups: windows.lookups }
 }
 
-const screenFrame = (content: Uint8Array, occluders: Rect[]): FrameScript => ({ content, method: "bitblt", occluders })
+const screenFrame = (content: Uint8Array, occluders: Occluder[]): FrameScript => ({ content, method: "bitblt", occluders })
 const ownFrame = (content: Uint8Array): FrameScript => ({ content, method: "printwindow", occluders: [] })
-const beforeOwn = () => screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }]), [COCKPIT_BEFORE])
+const beforeOwn = (): FrameScript => screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }]), [cockpitRow(COCKPIT_BEFORE)])
 
 test("#723 registration requires a basis and is stored in physical pixels", () => {
   clearCompanionUiRects()
@@ -298,61 +341,135 @@ test("#723 the click guard decides in physical pixels at 150 percent", () => {
   clearCompanionUiRects()
 })
 
-test("#723 only an occluder that geometrically IS our registration counts", () => {
+test("#723 only an occluder that geometrically IS our registration counts", async () => {
   const rows = (rects: Rect[]) => rects.map((rect, index) => ({ hwnd: 900 + index, rect, className: "HwndWrapper" }))
   const observation = (occluders: Rect[]) => ({ capture_method: "bitblt" as const, observation_quality: "occluded" as const, occludedBy: rows(occluders) })
   const ours = [{ surface: "cockpit" as const, ...COCKPIT_BEFORE, scale: 1 }]
-  assert.deepEqual(selfUiOccluderRows(observation([COCKPIT_BEFORE]), ours), [COCKPIT_BEFORE])
+  const affirmed = () => true
+  assert.deepEqual(await selfUiOccluderRows(observation([COCKPIT_BEFORE]), ours, affirmed), [COCKPIT_BEFORE])
   // Q4: a foreign window wholly inside the registered rect is not ours.
-  assert.deepEqual(selfUiOccluderRows(observation([COCKPIT_BEFORE, FOREIGN_INSIDE]), ours), [COCKPIT_BEFORE])
+  assert.deepEqual(await selfUiOccluderRows(observation([COCKPIT_BEFORE, FOREIGN_INSIDE]), ours, affirmed), [COCKPIT_BEFORE])
   // Q5: a foreign window mostly inside the registered rect is not ours.
-  assert.deepEqual(selfUiOccluderRows(observation([COCKPIT_BEFORE, FOREIGN_MOSTLY_INSIDE]), ours), [COCKPIT_BEFORE])
+  assert.deepEqual(await selfUiOccluderRows(observation([COCKPIT_BEFORE, FOREIGN_MOSTLY_INSIDE]), ours, affirmed), [COCKPIT_BEFORE])
   // A foreign window alone, however it overlaps, is never ours.
-  assert.deepEqual(selfUiOccluderRows(observation([FOREIGN_INSIDE]), ours), [])
-  assert.deepEqual(selfUiOccluderRows(observation([FOREIGN_MOSTLY_INSIDE]), ours), [])
-  assert.deepEqual(selfUiOccluderRows(null, ours), [])
+  assert.deepEqual(await selfUiOccluderRows(observation([FOREIGN_INSIDE]), ours, affirmed), [])
+  assert.deepEqual(await selfUiOccluderRows(observation([FOREIGN_MOSTLY_INSIDE]), ours, affirmed), [])
+  assert.deepEqual(await selfUiOccluderRows(null, ours, affirmed), [])
   assert.equal(SELF_UI_ROW_MATCH_IOU, 0.85)
 })
 
-test("#723 the proof is in memory and refuses every unproven pair", async () => {
+/** Two real frames on disk that differ only where the cockpit moved to. */
+function framePair(t: TestContext): { dir: string; beforeBytes: Buffer; beforePath: string; afterPath: string; read: (p: string) => Promise<Uint8Array> } {
   const dir = fs.mkdtempSync(path.join(nativeOs.tmpdir(), "selfui-proof-unit-723-"))
-  try {
-    const beforePath = path.join(dir, "before.png")
-    const afterPath = path.join(dir, "after.png")
-    fs.writeFileSync(beforePath, encodePngRgba(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }]), FRAME.width, FRAME.height))
-    fs.writeFileSync(afterPath, encodePngRgba(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), FRAME.width, FRAME.height))
-    const beforeBytes = fs.readFileSync(beforePath)
-    const read = async (p: string) => fs.promises.readFile(p)
-    const rectsBefore = [{ surface: "cockpit" as const, ...COCKPIT_BEFORE, scale: 1 }]
-    const rectsAfter = [{ surface: "cockpit" as const, ...COCKPIT_AFTER, scale: 1 }]
-    const row = (rect: Rect) => ({ hwnd: 1, rect, className: "HwndWrapper" })
-    const observed = { capture_method: "bitblt" as const, observation_quality: "occluded" as const, occludedBy: [row(COCKPIT_BEFORE)] }
-    const moved = { capture_method: "bitblt" as const, observation_quality: "occluded" as const, occludedBy: [row(COCKPIT_AFTER)] }
-    const pair = { before: { path: beforePath, rect: FRAME, observation: observed }, after: { path: afterPath, rect: FRAME, observation: moved } }
-    assert.equal(await framesEqualOutsideSelfUi({ ...pair, rectsBefore, rectsAfter, read }), true)
-    // Nothing is written: the only files are the two frames we created.
-    assert.deepEqual(fs.readdirSync(dir).sort(), ["after.png", "before.png"])
-    assert.ok(beforeBytes.equals(fs.readFileSync(beforePath)), "the sealed before frame must stay untouched")
-    // Target-rendered frames, empty registrations and unreadable frames keep the
-    // original detection.
-    const own = { capture_method: "printwindow" as const, observation_quality: "ok" as const, occludedBy: [] }
-    assert.equal(await framesEqualOutsideSelfUi({ ...pair, before: { ...pair.before, observation: own }, rectsBefore, rectsAfter, read }), false)
-    assert.equal(await framesEqualOutsideSelfUi({ ...pair, rectsBefore: [], rectsAfter: [], read }), false)
-    assert.equal(await framesEqualOutsideSelfUi({ ...pair, rectsBefore, rectsAfter, read: async () => { throw new Error("unreadable") } }), false)
-    // A foreign occluder reported inside our own rect makes ownership uncertain.
-    const withForeign = { ...moved, occludedBy: [row(COCKPIT_AFTER), row(FOREIGN_INSIDE)] }
-    assert.equal(await framesEqualOutsideSelfUi({ ...pair, after: { ...pair.after, observation: withForeign }, rectsBefore, rectsAfter, read }), false)
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const beforePath = path.join(dir, "before.png")
+  const afterPath = path.join(dir, "after.png")
+  fs.writeFileSync(beforePath, encodePngRgba(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }]), FRAME.width, FRAME.height))
+  fs.writeFileSync(afterPath, encodePngRgba(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), FRAME.width, FRAME.height))
+  return { dir, beforeBytes: fs.readFileSync(beforePath), beforePath, afterPath, read: async (p) => fs.promises.readFile(p) }
+}
+type Proof = Parameters<typeof framesEqualOutsideSelfUi>[0]
+const alwaysOurs = () => true
+
+test("#723 a coinciding row is ours only when the window behind it is affirmed", async t => {
+  const ours = [{ surface: "cockpit" as const, ...COCKPIT_BEFORE, scale: 1 }]
+  const observation = (occluders: Occluder[]): CaptureObservation => ({
+    capture_method: "bitblt", observation_quality: occluders.length > 0 ? "occluded" : "partial",
+    occludedBy: occluders.map((occluder, index) => ({
+      hwnd: "hwnd" in occluder && occluder.hwnd !== undefined ? occluder.hwnd : 900 + index,
+      rect: "rect" in occluder ? occluder.rect : occluder,
+      className: "className" in occluder && occluder.className ? occluder.className : "HwndWrapper",
+    })),
+  })
+  const affirmed = new Set<number>()
+  const asked: number[] = []
+  const isOwn = (row: OccluderRow): boolean => { asked.push(row.hwnd); return affirmed.has(row.hwnd) }
+  // A row that coincides with the registration, but is a foreign window: not ours.
+  assert.deepEqual(await selfUiOccluderRows(observation([foreignRow(COCKPIT_BEFORE)]), ours, isOwn), [])
+  assert.deepEqual(asked, [FOREIGN_HWND])
+  // A row that does not even coincide is not asked about: the geometry check stays free.
+  assert.deepEqual(await selfUiOccluderRows(observation([foreignRow(FOREIGN_INSIDE)]), ours, isOwn), [])
+  assert.deepEqual(asked, [FOREIGN_HWND])
+  // Only the affirmed window's row is ours; the answer may arrive asynchronously.
+  affirmed.add(COCKPIT_HWND)
+  const rows = await selfUiOccluderRows(observation([cockpitRow(COCKPIT_BEFORE), foreignRow(FOREIGN_INSIDE)]), ours, async row => isOwn(row))
+  assert.deepEqual(rows, [COCKPIT_BEFORE])
+
+  // The whole proof: a window that is not affirmed is an unexplained occluder.
+  const onFile = framePair(t)
+  const frame = (path: string, observation: CaptureObservation): Proof["before"] => ({ path, rect: FRAME, observation })
+  let reads = 0
+  const counting = async (p: string): Promise<Uint8Array> => { reads += 1; return onFile.read(p) }
+  const askedWhole: number[] = []
+  const proof = (isOwnOccluder: IsOwnOccluder, after = observation([cockpitRow(COCKPIT_AFTER)])): Proof => ({
+    before: frame(onFile.beforePath, observation([cockpitRow(COCKPIT_BEFORE)])),
+    after: frame(onFile.afterPath, after),
+    rectsBefore: ours,
+    rectsAfter: [{ surface: "cockpit", ...COCKPIT_AFTER, scale: 1 }],
+    isOwnOccluder,
+    read: counting,
+  })
+  const record = (row: OccluderRow): boolean => { askedWhole.push(row.hwnd); return row.hwnd === COCKPIT_HWND }
+  // Before: our row. After: a foreign window on the registered rect, no row of ours.
+  assert.equal(await framesEqualOutsideSelfUi(proof(record, observation([foreignRow(COCKPIT_AFTER)]))), false)
+  assert.deepEqual(askedWhole, [COCKPIT_HWND, FOREIGN_HWND], "both windows are asked once")
+  // The frames are not even read while an occluder is unexplained.
+  assert.equal(reads, 0)
+  // Before: already a foreign row on the rect. Nothing of the after frame is asked or read.
+  const askedOnce: number[] = []
+  const foreign = await framesEqualOutsideSelfUi({
+    ...proof(row => { askedOnce.push(row.hwnd); return false }, observation([cockpitRow(COCKPIT_AFTER)])),
+    before: frame(onFile.beforePath, observation([foreignRow(COCKPIT_BEFORE)])),
+  })
+  assert.equal(foreign, false)
+  assert.deepEqual(askedOnce, [FOREIGN_HWND])
+  assert.equal(reads, 0)
+  // A predicate that fails does not vouch for anything.
+  assert.equal(await framesEqualOutsideSelfUi(proof(() => { throw new Error("HWNDDEAD") })), false)
+  assert.equal(reads, 0)
+})
+
+test("#723 the proof is in memory and refuses every unproven pair", async t => {
+  const onFile = framePair(t)
+  const rectsBefore = [{ surface: "cockpit" as const, ...COCKPIT_BEFORE, scale: 1 }]
+  const rectsAfter = [{ surface: "cockpit" as const, ...COCKPIT_AFTER, scale: 1 }]
+  const row = (rect: Rect) => ({ hwnd: 1, rect, className: "HwndWrapper" })
+  const observed = { capture_method: "bitblt" as const, observation_quality: "occluded" as const, occludedBy: [row(COCKPIT_BEFORE)] }
+  const moved = { capture_method: "bitblt" as const, observation_quality: "occluded" as const, occludedBy: [row(COCKPIT_AFTER)] }
+  const pair: Proof = {
+    before: { path: onFile.beforePath, rect: FRAME, observation: observed },
+    after: { path: onFile.afterPath, rect: FRAME, observation: moved },
+    rectsBefore, rectsAfter, isOwnOccluder: alwaysOurs, read: onFile.read,
   }
+  assert.equal(await framesEqualOutsideSelfUi(pair), true)
+  // Nothing is written: the only files are the two frames we created.
+  assert.deepEqual(fs.readdirSync(onFile.dir).sort(), ["after.png", "before.png"])
+  assert.ok(onFile.beforeBytes.equals(fs.readFileSync(onFile.beforePath)), "the sealed before frame must stay untouched")
+  // Target-rendered frames, empty registrations and unreadable frames keep the
+  // original detection.
+  const own = { capture_method: "printwindow" as const, observation_quality: "ok" as const, occludedBy: [] }
+  assert.equal(await framesEqualOutsideSelfUi({ ...pair, before: { ...pair.before, observation: own } }), false)
+  assert.equal(await framesEqualOutsideSelfUi({ ...pair, rectsBefore: [], rectsAfter: [] }), false)
+  assert.equal(await framesEqualOutsideSelfUi({ ...pair, read: async () => { throw new Error("unreadable") } }), false)
+  // A foreign occluder reported inside our own rect makes ownership uncertain.
+  const withForeign = { ...moved, occludedBy: [row(COCKPIT_AFTER), row(FOREIGN_INSIDE)] }
+  assert.equal(await framesEqualOutsideSelfUi({ ...pair, after: { ...pair.after, observation: withForeign } }), false)
+  // Frames of different size are no pair.
+  assert.equal(await framesEqualOutsideSelfUi({ ...pair, after: { ...pair.after, rect: { x: FRAME.x, y: FRAME.y, width: FRAME.width - 1, height: FRAME.height } } }), false)
 })
 
 test("#723 a proven self-UI move no longer pauses the task", async t => {
+  // The table lists the cockpit only at its NEW place: a window may move
+  // between its frame and the decision, so the owner check must not ask where
+  // the window is now — each row is matched against the registration that was
+  // live for its own frame.
   const run = await runClick(t, {
     before: beforeOwn(),
-    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [COCKPIT_AFTER]),
+    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [cockpitRow(COCKPIT_AFTER)]),
     register: { rect: COCKPIT_BEFORE, scale: 1 },
     onAction: () => { assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...COCKPIT_AFTER, scale: 1 }), true) },
+    rows: [winInfo(), cockpitWindow(COCKPIT_AFTER)],
+    selfUiBasenames: OWN_HOSTS,
   })
   assert.equal(run.result.success, true, JSON.stringify(run.result).slice(0, 300))
   assert.equal(run.confirms, 0, "a change proven to be our own self-UI must not re-L2")
@@ -363,16 +480,20 @@ test("#723 a foreign window inside our registered rect keeps the pause and the h
   // Q4: the foreign window opens wholly inside the registered cockpit rect.
   const inside = await runClick(t, {
     before: beforeOwn(),
-    after: screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }, { rect: image(FOREIGN_INSIDE), value: 120 }]), [COCKPIT_BEFORE, FOREIGN_INSIDE]),
+    after: screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }, { rect: image(FOREIGN_INSIDE), value: 120 }]), [cockpitRow(COCKPIT_BEFORE), { rect: FOREIGN_INSIDE, hwnd: FOREIGN_HWND }]),
     register: { rect: COCKPIT_BEFORE, scale: 1 },
+    rows: identityRows(COCKPIT_BEFORE, FOREIGN_INSIDE),
+    selfUiBasenames: OWN_HOSTS,
   })
   assert.equal(inside.result.errorCode, "DIALOG_PAUSED_DENIED", "a foreign window inside our rect must still pause")
   assert.equal(inside.confirms, 1)
   // Q5: about two thirds of the foreign window lies inside the registered rect.
   const mostly = await runClick(t, {
     before: beforeOwn(),
-    after: screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }, { rect: image(FOREIGN_MOSTLY_INSIDE), value: 120 }]), [COCKPIT_BEFORE, FOREIGN_MOSTLY_INSIDE]),
+    after: screenFrame(frame([{ rect: image(COCKPIT_BEFORE), value: 0 }, { rect: image(FOREIGN_MOSTLY_INSIDE), value: 120 }]), [cockpitRow(COCKPIT_BEFORE), { rect: FOREIGN_MOSTLY_INSIDE, hwnd: FOREIGN_HWND }]),
     register: { rect: COCKPIT_BEFORE, scale: 1 },
+    rows: identityRows(COCKPIT_BEFORE, FOREIGN_MOSTLY_INSIDE),
+    selfUiBasenames: OWN_HOSTS,
   })
   assert.equal(mostly.result.errorCode, "DIALOG_PAUSED_DENIED", "a foreign window mostly inside our rect must still pause")
   assert.equal(mostly.confirms, 1)
@@ -408,13 +529,16 @@ test("#723 every other unproven pair keeps the original pause and re-confirm", a
 })
 
 test("#723 masking never makes the self-UI-yield recovery easier", async t => {
+  // The move itself is fully proven (our window, re-registered, identical
+  // outside the masked rows); only the foreground went to another window of
+  // the same host. That must still reach a human.
   const run = await runClick(t, {
     before: beforeOwn(),
-    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [COCKPIT_AFTER]),
+    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [cockpitRow(COCKPIT_AFTER)]),
     register: { rect: COCKPIT_BEFORE, scale: 1 },
-    onAction: () => { applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...COCKPIT_AFTER, scale: 1 }) },
+    onAction: reRegister(COCKPIT_AFTER),
     foreground: 777,
-    rows: [winInfo(), winInfo({ hwnd: 777, exePath: "C:\\Program Files\\CMspark\\chrome.exe", title: "CMspark" })],
+    rows: [winInfo(), cockpitWindow(COCKPIT_AFTER), winInfo({ hwnd: 777, exePath: "C:\\Program Files\\CMspark\\chrome.exe", title: "CMspark" })],
     selfUiBasenames: ["chrome.exe"],
   })
   assert.equal(run.result.errorCode, "DIALOG_PAUSED_DENIED", "a foreground yield must still reach a human")
@@ -425,4 +549,165 @@ test("#723 masking leaves every dialog threshold in place", () => {
   assert.equal(DIALOG_DIFF_THRESHOLD, 0.3)
   assert.equal(DIALOG_ZONE_THRESHOLD, 0.5)
   assert.equal(DIALOG_BLOB_THRESHOLD, 0.05)
+})
+
+// ---- who owns the occluder row (#1082 review, item 6.1) --------------------------
+// Geometry alone never proves that a capture-reported row is our own UI: a
+// foreign window that does not take the foreground can sit exactly on the
+// registered rect, and the baseline paused there. A row counts only when the
+// window behind it is proven to host our UI: its executable, read fresh from
+// the window table at the moment of the decision, is on the self-UI host list.
+// Anything unknown — unreadable owner, a window that no longer exists, an
+// empty host list — keeps the pause and the human confirmation.
+
+/** Target foreground, nothing over it. */
+const clearedBefore = (): FrameScript => screenFrame(frame([]), [])
+/** Something changed inside the registered rect. */
+const changedInside = (value: number): Uint8Array => frame([{ rect: image(COCKPIT_BEFORE), value }])
+
+test("#723 a foreign window on the registered cockpit rect keeps the pause although its geometry matches", async t => {
+  // Z2: our cockpit was over the target; a foreign, non-activating window now occupies its rect.
+  const replaced = await runClick(t, {
+    before: beforeOwn(),
+    after: screenFrame(changedInside(90), [foreignRow(COCKPIT_BEFORE)]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    rows: identityRows(COCKPIT_BEFORE),
+    selfUiBasenames: OWN_HOSTS,
+  })
+  assert.equal(replaced.result.errorCode, "DIALOG_PAUSED_DENIED", "a foreign window on the registered rect must pause, as on the baseline")
+  assert.equal(replaced.confirms, 1)
+  // Z1: our cockpit row stays and the foreign window covers the same rect.
+  const beside = await runClick(t, {
+    before: beforeOwn(),
+    after: screenFrame(changedInside(90), [cockpitRow(COCKPIT_BEFORE), foreignRow(COCKPIT_BEFORE)]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    rows: identityRows(COCKPIT_BEFORE),
+    selfUiBasenames: OWN_HOSTS,
+  })
+  assert.equal(beside.result.errorCode, "DIALOG_PAUSED_DENIED", "a foreign window beside our own row must pause")
+  assert.equal(beside.confirms, 1)
+  // Z3: the foreign window lies 25 px aside of the registration (overlap 0.88).
+  const aside = { ...COCKPIT_BEFORE, x: COCKPIT_BEFORE.x + 25 }
+  const offset = await runClick(t, {
+    before: beforeOwn(),
+    after: screenFrame(frame([{ rect: image(aside), value: 90 }]), [cockpitRow(COCKPIT_BEFORE), foreignRow(aside)]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    rows: identityRows(COCKPIT_BEFORE, aside),
+    selfUiBasenames: OWN_HOSTS,
+  })
+  assert.equal(offset.result.errorCode, "DIALOG_PAUSED_DENIED", "a foreign window mostly on the registered rect must pause")
+  assert.equal(offset.confirms, 1)
+})
+
+test("#723 a foreign window on the registered rect pauses even when our cockpit was never over the target", async t => {
+  // The hosted shape: the target is foreground, the cockpit is elsewhere on
+  // screen, and only the foreign window opens on the registered rect.
+  const hosted = await runClick(t, {
+    before: clearedBefore(),
+    after: screenFrame(changedInside(90), [foreignRow(COCKPIT_BEFORE)]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    rows: [winInfo(), cockpitWindow({ ...COCKPIT_BEFORE, x: COCKPIT_BEFORE.x + 2400 }), foreignWindow(COCKPIT_BEFORE)],
+    selfUiBasenames: OWN_HOSTS,
+  })
+  assert.equal(hosted.result.errorCode, "DIALOG_PAUSED_DENIED", "a lone foreign row must never be masked")
+  assert.equal(hosted.confirms, 1)
+})
+
+test("#723 an occluder whose owner cannot be read is never masked", async t => {
+  const moved = await runClick(t, {
+    before: beforeOwn(),
+    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [cockpitRow(COCKPIT_AFTER)]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    onAction: reRegister(COCKPIT_AFTER),
+    rows: [winInfo(), cockpitWindow(COCKPIT_AFTER)],
+    selfUiBasenames: OWN_HOSTS,
+    unreadable: [COCKPIT_HWND],
+  })
+  assert.equal(moved.result.errorCode, "DIALOG_PAUSED_DENIED", "the window table failing for the row's window must keep the pause")
+  assert.equal(moved.confirms, 1)
+})
+
+test("#723 an empty self-UI host list leaves the mask off", async t => {
+  // The operator removed every host: nothing can be proven to be our UI.
+  const disabled = await runClick(t, {
+    before: beforeOwn(),
+    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [cockpitRow(COCKPIT_AFTER)]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    onAction: reRegister(COCKPIT_AFTER),
+    rows: [winInfo(), cockpitWindow(COCKPIT_AFTER)],
+  })
+  assert.equal(disabled.result.errorCode, "DIALOG_PAUSED_DENIED", "without a host list the pixel channel must stay")
+  assert.equal(disabled.confirms, 1)
+})
+
+test("#723 the owner is matched by its executable file name, never by a fragment of its path", async t => {
+  const disguised = await runClick(t, {
+    before: beforeOwn(),
+    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [cockpitRow(COCKPIT_AFTER)]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    onAction: reRegister(COCKPIT_AFTER),
+    rows: [winInfo(), winInfo({ hwnd: COCKPIT_HWND, pid: 2468, exePath: "C:\\Tools\\firefox-export\\tool.exe", title: "", rect: COCKPIT_AFTER })],
+    selfUiBasenames: ["firefox"],
+  })
+  assert.equal(disguised.result.errorCode, "DIALOG_PAUSED_DENIED", "a program under a folder named like a host is not our UI")
+  assert.equal(disguised.confirms, 1)
+})
+
+test("#723 a row whose window the table reports as gone is not ours", async t => {
+  const gone = await runClick(t, {
+    before: beforeOwn(),
+    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [cockpitRow(COCKPIT_AFTER)]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    onAction: reRegister(COCKPIT_AFTER),
+    rows: [winInfo(), { ...cockpitWindow(COCKPIT_AFTER), alive: false }],
+    selfUiBasenames: OWN_HOSTS,
+  })
+  assert.equal(gone.result.errorCode, "DIALOG_PAUSED_DENIED", "a window that no longer exists cannot vouch for its row")
+  assert.equal(gone.confirms, 1)
+})
+
+test("#723 the owner of one window is read once per step, although its row is in both frames", async t => {
+  // Cost of the owner check: one window-table read per distinct occluder
+  // window on the suspected-dialog path, whatever the number of frames.
+  const moving = await runClick(t, {
+    before: beforeOwn(),
+    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [cockpitRow(COCKPIT_AFTER)]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    onAction: reRegister(COCKPIT_AFTER),
+    rows: [winInfo(), cockpitWindow(COCKPIT_AFTER)],
+    selfUiBasenames: OWN_HOSTS,
+  })
+  assert.equal(moving.result.success, true, JSON.stringify(moving.result).slice(0, 300))
+  assert.deepEqual(moving.lookups.filter(h => h !== HWND), [COCKPIT_HWND])
+})
+
+test("#723 our own cockpit arriving over the target during the action is still proven", async t => {
+  // Control for the owner check: the target was in the clear, the cockpit row
+  // is only in the after frame, its window hosts our UI, and the move was
+  // re-registered.
+  const arriving = await runClick(t, {
+    before: clearedBefore(),
+    after: screenFrame(frame([{ rect: image(COCKPIT_AFTER), value: 0 }]), [cockpitRow(COCKPIT_AFTER)]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    onAction: reRegister(COCKPIT_AFTER),
+    rows: [winInfo(), cockpitWindow(COCKPIT_AFTER)],
+    selfUiBasenames: OWN_HOSTS,
+  })
+  assert.equal(arriving.result.success, true, JSON.stringify(arriving.result).slice(0, 300))
+  assert.equal(arriving.confirms, 0, "a move of a window proven to host our UI must not re-L2")
+  assert.deepEqual(arriving.files.filter(name => name.includes("selfui")), [], "no extra frame copy may be written")
+})
+
+test("#723 a row that does not coincide with a registration never costs a window-table read", async t => {
+  const cheap = await runClick(t, {
+    before: beforeOwn(),
+    after: screenFrame(changedInside(90), [cockpitRow(COCKPIT_BEFORE), { rect: FOREIGN_INSIDE, hwnd: FOREIGN_HWND }]),
+    register: { rect: COCKPIT_BEFORE, scale: 1 },
+    rows: identityRows(COCKPIT_BEFORE, FOREIGN_INSIDE),
+    selfUiBasenames: OWN_HOSTS,
+  })
+  assert.equal(cheap.result.errorCode, "DIALOG_PAUSED_DENIED")
+  // Only the coinciding cockpit row is asked about; the target's own handle
+  // (HWND) is read by the executor's regular ownership checks.
+  assert.deepEqual(cheap.lookups.filter(h => h !== HWND), [COCKPIT_HWND])
 })

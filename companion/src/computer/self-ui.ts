@@ -102,3 +102,42 @@ function isDeniedCompanionUiProcess(raw: string, base: string): boolean {
   if (raw === "com.cmspark.tray" || raw.startsWith("com.cmspark.tray.")) return true
   return false
 }
+
+/**
+ * Strict form of `isCompanionUiOwner`, for the one decision that stands in for
+ * a human confirmation (#723: the dialog frame-pair mask). The owner counts
+ * only when its executable IS an entry of the list:
+ *   - Windows: the file name of the last path segment, extension removed;
+ *   - macOS: a known browser bundle id, or an entry as its last segment.
+ * The path-substring fallbacks of `isCompanionUiOwner` are left out on
+ * purpose: a program installed under a folder whose name merely contains
+ * "firefox" must not pass for our UI here. They stay with the foreground-yield
+ * recovery, which only re-raises the target window.
+ */
+export function isCompanionUiHostExe(
+  owner: string | null | undefined,
+  basenames: readonly string[],
+): boolean {
+  if (!owner) return false
+  const allow = new Set(
+    basenames.map((b) => String(b || "").toLowerCase()).filter((b) => b.length > 0),
+  )
+  // Empty allow-list = operator disabled self-UI recovery (fail closed).
+  if (allow.size === 0) return false
+  const raw = String(owner).toLowerCase().replace(/\\/g, "/")
+  if (isDeniedCompanionUiProcess(raw, exeBasename(owner))) return false
+
+  // A file name: nothing in the path before it counts.
+  const file = raw.slice(raw.lastIndexOf("/") + 1)
+  if (file.length > 0) {
+    const name = file.replace(/\.[^.]+$/, "")
+    if (allow.has(file) || allow.has(name)) return true
+  }
+  // A bundle id carries no path separator.
+  if (!raw.includes("/")) {
+    if (MAC_COMPANION_BUNDLE_IDS.some((id) => raw === id || raw.startsWith(`${id}.`))) return true
+    const last = raw.split(".").pop() || ""
+    if (last.length > 0 && allow.has(last)) return true
+  }
+  return false
+}

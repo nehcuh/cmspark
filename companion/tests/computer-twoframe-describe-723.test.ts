@@ -7,8 +7,8 @@
  *   - describe with the cockpit closed             → ok, and the page text is read;
  *   - the cockpit is never an owned target, a foreign exe is refused;
  *   - a cockpit that moves inside registered self-UI rects no longer pauses the
- *     task, while an unregistered move, a stale rect and a stable foreign dialog
- *     still do.
+ *     task when its window belongs to a listed self-UI host, while an
+ *     unregistered move, a stale rect and a stable foreign dialog still do.
  * No pixels, titles or raw text leave this test: only structured receipts and the
  * three fixed fictional markers are asserted.
  */
@@ -123,7 +123,12 @@ function dip(rect: Rect, scale: number): Rect {
   return { x: rect.x / scale, y: rect.y / scale, width: rect.width / scale, height: rect.height / scale }
 }
 
-function configFor(exePath: string): CompanionConfig {
+/**
+ * `selfUiHosts` lists the executables that host our UI
+ * (`security.companion_ui_exe_basenames`). The dialog frame-pair mask only
+ * counts an occluder row whose window belongs to one of them.
+ */
+function configFor(exePath: string, selfUiHosts: readonly string[] = []): CompanionConfig {
   return {
     apps: {
       enabled: true,
@@ -137,7 +142,15 @@ function configFor(exePath: string): CompanionConfig {
       },
     },
     computer: { coordinateEnabled: true },
+    ...(selfUiHosts.length > 0 ? { security: { companion_ui_exe_basenames: [...selfUiHosts] } } : {}),
   } as unknown as CompanionConfig
+}
+
+/** The fixture's cockpit is a window of the fixture host itself. The product masks an occluder row only when the window behind it belongs to a program that hosts its UI (the browser, in the product), so the fixture host stands in for the browser. */
+function fixtureHost(exe: string): string[] {
+  const base = path.basename(exe).replace(/\.exe$/i, "").toLowerCase()
+  assert.ok(base.length > 0, "TWOFRAME_723_HOST_NAME")
+  return [base]
 }
 
 /** The action's effect is a command file; no real input is injected. */
@@ -189,6 +202,8 @@ async function runTask(t: TestContext, input: {
   actionCommand: string
   onAction?: () => void
   locator?: Locator
+  /** Executables that host our UI; without them the dialog frame-pair mask stays off. */
+  selfUiHosts?: string[]
 }): Promise<{ result: ComputerTaskResult; confirms: number }> {
   const variant = path.join(path.dirname(captureScript), `.twoframe-forced-${process.pid}-${Math.random().toString(36).slice(2)}.ps1`)
   if (input.forcedFallback) fs.writeFileSync(variant, forcedFallback723(fs.readFileSync(captureScript).toString("utf8")), { mode: 0o600 })
@@ -221,7 +236,7 @@ async function runTask(t: TestContext, input: {
       confirms += 1
       return { confirmationId: `c${confirms}`, approved: false, reason: "denied" as const }
     },
-    config: configFor(info.exePath ?? input.exe),
+    config: configFor(info.exePath ?? input.exe, input.selfUiHosts),
     now: () => Date.now(),
     sleep: async () => {},
   }
@@ -293,6 +308,7 @@ test("723 D2 a cockpit that moves and re-registers no longer pauses the task", {
   const masked = await runTask(t, {
     exe, page: fixture.receipt.hwnd, actions: CLICK, forcedFallback: true, command: fixture.command, actionCommand: "cockpit-move",
     locator: new FixedLocator(),
+    selfUiHosts: fixtureHost(exe),
     // The extension re-registers the moved rect on its bounds event.
     onAction: () => { applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...dip({ x: before.x + MOVE.dx, y: before.y + MOVE.dy, width: before.width, height: before.height }, fixture.receipt.scale), scale: fixture.receipt.scale }) },
   })
@@ -305,10 +321,13 @@ test("723 D2 an unregistered move, a stale rect and a stable foreign dialog stil
   const dir = workspace(t)
   const exe = buildFixture(dir)
   t.after(() => clearCompanionUiRects())
+  // The mask is armed in every case (the fixture host is a listed self-UI
+  // host), so each pause below comes from its stated reason.
+  const hosts = fixtureHost(exe)
 
   const unregistered = await startFixture(t, exe, dir, "occluded")
   clearCompanionUiRects()
-  const paused = await runTask(t, { exe, page: unregistered.receipt.hwnd, actions: CLICK, forcedFallback: true, command: unregistered.command, actionCommand: "cockpit-move", locator: new FixedLocator() })
+  const paused = await runTask(t, { exe, page: unregistered.receipt.hwnd, actions: CLICK, forcedFallback: true, command: unregistered.command, actionCommand: "cockpit-move", locator: new FixedLocator(), selfUiHosts: hosts })
   const movedInfo = await new PsWindowEnumerator().infoForHwnd(unregistered.receipt.cockpit)
   console.log(`TWOFRAME_723_COCKPIT before=${JSON.stringify(unregistered.receipt.cockpitRect)} after=${JSON.stringify(movedInfo.rect)}`)
   assert.notDeepEqual(movedInfo.rect, unregistered.receipt.cockpitRect, "the fixture must really have moved its cockpit")
@@ -319,7 +338,7 @@ test("723 D2 an unregistered move, a stale rect and a stable foreign dialog stil
   const stale = await startFixture(t, exe, dir, "occluded")
   clearCompanionUiRects()
   assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...dip(stale.receipt.cockpitRect, stale.receipt.scale), scale: stale.receipt.scale }), true)
-  const stillPaused = await runTask(t, { exe, page: stale.receipt.hwnd, actions: CLICK, forcedFallback: true, command: stale.command, actionCommand: "cockpit-move", locator: new FixedLocator() })
+  const stillPaused = await runTask(t, { exe, page: stale.receipt.hwnd, actions: CLICK, forcedFallback: true, command: stale.command, actionCommand: "cockpit-move", locator: new FixedLocator(), selfUiHosts: hosts })
   assert.equal(stillPaused.result.errorCode, "DIALOG_PAUSED_DENIED", "a move the extension never re-registered must still pause")
   stale.stop()
 
@@ -329,7 +348,7 @@ test("723 D2 an unregistered move, a stale rect and a stable foreign dialog stil
   assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", ...dip(rect, dialog.receipt.scale), scale: dialog.receipt.scale }), true)
   const detected = await runTask(t, {
     exe, page: dialog.receipt.hwnd, actions: CLICK, forcedFallback: true, command: dialog.command, actionCommand: "dialog-open",
-    locator: new FixedLocator(),
+    locator: new FixedLocator(), selfUiHosts: hosts,
   })
   assert.equal(detected.result.errorCode, "DIALOG_PAUSED_DENIED", "a stable foreign dialog must still be detected")
   assert.equal(detected.confirms, 1)

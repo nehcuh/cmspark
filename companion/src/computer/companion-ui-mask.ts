@@ -10,6 +10,10 @@
  *   - the capture's own trusted occluder rows overlap a fresh, basis-tagged
  *     self-UI registration — never a rect converted from another coordinate
  *     space, and never a foreign occluder;
+ *   - the window behind every such row is proven to host our own UI. Geometry
+ *     alone is not a proof: a foreign window can sit exactly on the registered
+ *     rect, so the caller answers for each row (`isOwnOccluder`) and anything
+ *     it does not affirm is a foreign occluder;
  *   - the masked frames are byte-identical, so nothing outside our UI moved.
  * Everything is computed in memory: no plaintext frame copy is written, so
  * there is no unmanaged temporary resource to clean up.
@@ -20,6 +24,14 @@ import type { RectPx } from "./types"
 import type { CompanionUiRect } from "./companion-ui-rects"
 
 export type MaskFrame = { path: string; rect: RectPx; observation: CaptureObservation | null }
+/** One occluder row as the capture reported it: window handle, screen rect, window class. */
+export type OccluderRow = CaptureObservation["occludedBy"][number]
+/**
+ * Answers whether the window behind a capture-reported occluder row hosts our
+ * own UI. Only called for a row that already coincides with a registration.
+ * Unknown, unreadable or dead is "not ours".
+ */
+export type IsOwnOccluder = (row: OccluderRow) => boolean | Promise<boolean>
 
 function area(r: RectPx): number {
   return Math.max(0, r.width) * Math.max(0, r.height)
@@ -44,17 +56,21 @@ function iou(a: RectPx, b: RectPx): number {
  */
 export const SELF_UI_ROW_MATCH_IOU = 0.85
 
-export function selfUiOccluderRows(observation: CaptureObservation | null, rects: readonly CompanionUiRect[]): RectPx[] {
+/**
+ * The rows of one frame that are our own UI: geometry coincides with a
+ * registration AND the window behind the row is affirmed by `isOwn`.
+ */
+export async function selfUiOccluderRows(
+  observation: CaptureObservation | null,
+  rects: readonly CompanionUiRect[],
+  isOwn: IsOwnOccluder,
+): Promise<RectPx[]> {
   if (!observation) return []
   const rows: RectPx[] = []
   for (const row of observation.occludedBy) {
     if (area(row.rect) <= 0) continue
-    for (const rect of rects) {
-      if (iou(row.rect, rect) >= SELF_UI_ROW_MATCH_IOU) {
-        rows.push(row.rect)
-        break
-      }
-    }
+    if (!rects.some((rect) => iou(row.rect, rect) >= SELF_UI_ROW_MATCH_IOU)) continue
+    if (await isOwn(row)) rows.push(row.rect)
   }
   return rows
 }
@@ -88,22 +104,29 @@ export async function framesEqualOutsideSelfUi(input: {
   after: MaskFrame
   rectsBefore: readonly CompanionUiRect[]
   rectsAfter: readonly CompanionUiRect[]
+  /** Vouches for the window behind a coinciding row; see `IsOwnOccluder`. */
+  isOwnOccluder: IsOwnOccluder
   read: (path: string) => Promise<Uint8Array>
 }): Promise<boolean> {
   try {
     const frames = [input.before, input.after]
     // A frame that renders the target itself cannot contain our cockpit.
     if (frames.some(frame => frame.observation?.capture_method !== "bitblt")) return false
-    const rowsBefore = selfUiOccluderRows(input.before.observation, input.rectsBefore)
-    const rowsAfter = selfUiOccluderRows(input.after.observation, input.rectsAfter)
-    if (rowsBefore.length === 0 && rowsAfter.length === 0) return false
     // Every occluder the capture reported must be accounted for as ours. An
-    // unexplained occluder — including a foreign window that opened inside our
-    // registered rect — means ownership is uncertain, so the original detection
-    // and the human confirmation stay.
-    for (const [frame, rows] of [[input.before, rowsBefore], [input.after, rowsAfter]] as const) {
-      if (rows.length !== (frame.observation?.occludedBy.length ?? 0)) return false
+    // unexplained occluder — a foreign window that opened inside or on our
+    // registered rect, or one whose window cannot be proven — means ownership
+    // is uncertain, so the original detection and the human confirmation stay.
+    // The frames are checked in turn, so no owner is read for the second one
+    // once the first already has an unexplained row.
+    const proven = async (frame: MaskFrame, rects: readonly CompanionUiRect[]): Promise<RectPx[] | null> => {
+      const ours = await selfUiOccluderRows(frame.observation, rects, input.isOwnOccluder)
+      return ours.length === (frame.observation?.occludedBy.length ?? 0) ? ours : null
     }
+    const rowsBefore = await proven(input.before, input.rectsBefore)
+    if (!rowsBefore) return false
+    const rowsAfter = await proven(input.after, input.rectsAfter)
+    if (!rowsAfter) return false
+    if (rowsBefore.length === 0 && rowsAfter.length === 0) return false
     const rows = [...rowsBefore, ...rowsAfter]
     const decoded = await Promise.all(frames.map(async frame => decodePngToRgba(await input.read(frame.path))))
     for (const [index, frame] of frames.entries()) {

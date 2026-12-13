@@ -62,9 +62,9 @@ import {
   selectComputerWindow,
   normalizeExePath,
 } from "./policy"
-import { isCompanionUiOwner } from "./self-ui"
+import { isCompanionUiHostExe, isCompanionUiOwner } from "./self-ui"
 import { assertClickClearsCompanionUi, getTrustedCompanionUiRects } from "./companion-ui-rects"
-import { framesEqualOutsideSelfUi } from "./companion-ui-mask"
+import { framesEqualOutsideSelfUi, type OccluderRow } from "./companion-ui-mask"
 import { getComputerSessionTrust, reL2ShouldPrompt } from "./session-trust"
 import { clientToImage, maybeAutoscaleImageToClient, rectDriftPx } from "./coords"
 import {
@@ -1646,6 +1646,33 @@ export async function runComputerTask(
         (maxZoneRatio !== undefined && maxZoneRatio >= DIALOG_ZONE_THRESHOLD) ||
         (maxBlobRatio !== undefined && maxBlobRatio >= DIALOG_BLOB_THRESHOLD)
       const selfUiAfter = getTrustedCompanionUiRects()
+      // #723: geometry alone does not make an occluder row ours — a foreign
+      // window can sit exactly on the registered rect. The window behind a
+      // coinciding row must still exist when the decision is made, and must be
+      // a program that hosts our UI (security.companion_ui_exe_basenames). Its
+      // place is NOT re-read: the cockpit may have moved since the frame was
+      // taken, and each row is already matched against the registration that
+      // was live for its own frame. One window-table read per window per step;
+      // a read that fails and any doubt are "not ours", which keeps the
+      // original detection.
+      const selfUiHosts = deps.config.security?.companion_ui_exe_basenames ?? []
+      const rowOwners = new Map<number, Promise<boolean>>()
+      const isOwnOccluder = (row: OccluderRow): Promise<boolean> => {
+        let verdict = rowOwners.get(row.hwnd)
+        if (!verdict) {
+          verdict = (async () => {
+            try {
+              const owner = await deps.windows.infoForHwnd(row.hwnd)
+              return owner.alive === true && owner.hwnd === row.hwnd && isCompanionUiHostExe(owner.exePath, selfUiHosts)
+            } catch {
+              // The window is gone, or cannot be read: not ours.
+              return false
+            }
+          })()
+          rowOwners.set(row.hwnd, verdict)
+        }
+        return verdict
+      }
       const selfUiExplained =
         pixelSuspectedRaw && (selfUiBefore.length > 0 || selfUiAfter.length > 0) &&
         await framesEqualOutsideSelfUi({
@@ -1653,6 +1680,7 @@ export async function runComputerTask(
           after: { path: afterShot.path, rect: afterShot.rect, observation: captureObservation(afterShot) },
           rectsBefore: selfUiBefore,
           rectsAfter: selfUiAfter,
+          isOwnOccluder,
           read: (p) => fs.promises.readFile(p),
         })
       const pixelSuspected = pixelSuspectedRaw && !selfUiExplained
