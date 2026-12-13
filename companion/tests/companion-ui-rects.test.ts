@@ -11,6 +11,7 @@ import {
   screenPointHitsCompanionUi,
   assertClickClearsCompanionUi,
   applyCompanionUiRectEvent,
+  companionUiSurfacesFor,
   getCompanionUiRects,
   releaseCompanionUiRects,
   COMPANION_UI_RECT_TTL_MS,
@@ -175,4 +176,23 @@ test("#723 only the surface that heartbeats expires; a rect sent on show and hid
   assert.throws(() => assertClickClearsCompanionUi(100, 100), { code: "COMPANION_UI_CLICK_DENIED" })
   assert.throws(() => assertClickClearsCompanionUi(10, 790), { code: "COMPANION_UI_CLICK_DENIED" })
   assert.doesNotThrow(() => assertClickClearsCompanionUi(400, 300))
+})
+
+test("#723 every surface but the cockpit keeps its sender rules; the cockpit is the extension's alone", () => {
+  clearCompanionUiRects()
+  assert.equal(companionUiSurfacesFor("extension"), undefined)
+  assert.deepEqual([...companionUiSurfacesFor("summoner")!], ["overlay"])
+  assert.deepEqual([...companionUiSurfacesFor("tray")!].sort(), ["hud", "mini", "overlay", "pairing", "tray"])
+  const tray = { peer: "tray" }
+  const allowed = { allowSurfaces: companionUiSurfacesFor("tray"), owner: tray }
+  for (const surface of ["overlay", "hud", "tray", "pairing", "mini"] as const) {
+    assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface, x: 0, y: 0, width: 10, height: 10 }, allowed), true, surface)
+  }
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", x: 0, y: 0, width: 10, height: 10, scale: 1 }, allowed), false)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", hidden: true }, allowed), false)
+  assert.deepEqual(getCompanionUiRects().map(r => r.surface), ["overlay", "hud", "tray", "pairing", "mini"])
+  assert.equal(applyCompanionUiRectEvent(
+    { type: "companion.ui.rect", surface: "cockpit", x: 0, y: 0, width: 10, height: 10, scale: 1 },
+    { allowSurfaces: companionUiSurfacesFor("extension"), owner: tray },
+  ), true)
 })

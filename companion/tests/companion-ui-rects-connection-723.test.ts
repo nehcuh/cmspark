@@ -1,15 +1,19 @@
-/** #723, PR #1082 review item 6.2: who a self-UI registration belongs to.
+/** #723, PR #1082 review items 6.2 and 6.5: who a self-UI registration
+ * belongs to.
  *
  * Before: any WebSocket close emptied every registration. A second panel, the
  * tray client, or the old socket of a reconnect thus removed the cockpit rect
  * the extension had just registered, and the click guard and the dialog
- * frame-pair mask ran without it until the next page heartbeat.
+ * frame-pair mask ran without it until the next page heartbeat. And any
+ * authenticated connection could place a cockpit rect, although only the
+ * extension's service worker ever has one to report.
  *
  * The real Companion server runs in a child process (repo convention: no test
  * calls startServer() in-process). Its registry is read through the same
  * compiled module in that process, one reply line per request on the child's
- * stdin. The peers are real `ws` sockets with a real HMAC handshake and the
- * fixture extension origin. Fictional rects only; isolated data directory.
+ * stdin. The peers are real `ws` sockets with a real HMAC handshake: the
+ * fixture extension origin, and the tray origin with its surface claim.
+ * Fictional rects only; isolated data directory.
  */
 import test from "node:test"
 import type { TestContext } from "node:test"
@@ -193,4 +197,23 @@ test("#723 a registration outlives other connections and leaves with the one tha
     last = await companion.rects()
   }
   assert.deepEqual(last, [], `the registration must leave with its own connection\n${companion.output()}`)
+})
+
+test("#723 only the extension's own connection may register or hide the cockpit rect", { timeout: 90_000 }, async t => {
+  const companion = await startCompanion(t)
+  // The tray client is an authenticated peer with the shared secret. It keeps
+  // reporting its own windows as before ...
+  const tray = await companion.connect({ origin: "cmspark-tray://local", surface: "tray" })
+  const pairing = { type: "companion.ui.rect", surface: "pairing", x: 10, y: 10, width: 200, height: 150 }
+  assert.deepEqual(await companion.register(tray, pairing), { ok: true })
+  assert.deepEqual(await companion.rects(), [["pairing", 10, 10, 200, 150]])
+  // ... but the cockpit rect is the extension service worker's own report.
+  assert.deepEqual(await companion.register(tray, COCKPIT), { ok: false })
+  assert.deepEqual(await companion.rects(), [["pairing", 10, 10, 200, 150]],
+    `a connection of another origin must not place the cockpit rect\n${companion.output()}`)
+  // Nor hide the extension's registration.
+  const panel = await companion.connect()
+  await companion.register(panel, COCKPIT)
+  assert.deepEqual(await companion.register(tray, { type: "companion.ui.rect", surface: "cockpit", hidden: true }), { ok: false })
+  assert.deepEqual(await companion.rects(), [["pairing", 10, 10, 200, 150], COCKPIT_PX])
 })

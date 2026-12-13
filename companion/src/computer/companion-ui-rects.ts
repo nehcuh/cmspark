@@ -35,6 +35,20 @@ export function clearCompanionUiRects(): void {
 const SURFACES = new Set<CompanionUiSurface>(["overlay", "hud", "tray", "pairing", "mini", "cockpit"])
 const MAX_RECT_EDGE = 8192
 
+/** Kinds of authenticated connection, as the registry is concerned. */
+export type CompanionUiPeer = "extension" | "tray" | "summoner"
+
+/**
+ * The surfaces a connection may register. The cockpit rect is the extension
+ * service worker's own report: only an extension connection may send or hide
+ * it (#723). The tray client keeps its historical surfaces, and the summoner
+ * socket stays limited to the overlay. `undefined` means every surface.
+ */
+export function companionUiSurfacesFor(peer: CompanionUiPeer): ReadonlySet<CompanionUiSurface> | undefined {
+  if (peer === "extension") return undefined
+  if (peer === "summoner") return new Set<CompanionUiSurface>(["overlay"])
+  return new Set<CompanionUiSurface>([...SURFACES].filter((surface) => surface !== "cockpit"))
+}
 
 export function applyCompanionUiRectEvent(
   raw: unknown,
