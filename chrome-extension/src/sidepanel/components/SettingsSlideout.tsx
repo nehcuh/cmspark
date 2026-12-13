@@ -1190,6 +1190,8 @@ export function SettingsSlideout() {
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
       try {
         chrome.runtime.sendMessage({ type: "voice.model.set_prefs", source: "settings", id, ...submitted.prefs,
+          ...(submitted.prefs.modelPrewarm !== undefined && state.voiceModel?.desktopVoice
+            ? { user_gesture: true, expected_active: state.voiceModel.desktopVoice.active } : {}),
           ...(submitted.endpoint !== null ? { modelDownloadEndpoint: submitted.endpoint.trim() } : {}) }, (response: unknown) => {
           const parsed = parseVoiceSettingsSendResponse(response, chrome.runtime.lastError?.message ?? null)
           if (parsed.ok === false && voicePrefsRef.current?.id === id) {
@@ -2856,6 +2858,18 @@ export function SettingsSlideout() {
                     识别引擎已内置。在桌面「会议记录」选择本机 GGML 文件，校验后登记。移除登记会保留原文件。
                   </div>
                   <div>当前选择　{desktop.active || "未选择"}</div>
+                  <label>
+                    <input type="checkbox" checked={voicePrefsDraft.modelPrewarm ?? (voiceModel.modelPrewarm === true)}
+                      disabled={desktop.dictation || voicePrefsPending || (!voiceModel.modelPrewarm && !(desktop.active && desktop.registered.includes(desktop.active)))}
+                      onChange={e => { const modelPrewarm = e.target.checked; setVoicePrefsDraft(current => ({ ...current, modelPrewarm })) }} />
+                    连接后预载已启用的本机模型
+                  </label>
+                  <small style={{ color: tokens.textSecondary }} role="status">
+                    {desktop.preload === "ready" ? "权重已预载。每次仍会校验文件并单独请求转写权限。"
+                      : desktop.preload === "loading" ? "正在本机校验并预载权重…"
+                      : desktop.preload === "failed" ? "预载失败。请检查文件和内存，之后仍可按需加载。"
+                      : "预载可缩短首次听写等待，会占用内存。仅保留权重，断开连接后释放。"}
+                  </small>
                   <fieldset style={styles.group} disabled={desktop.dictation || voicePrefsPending}>
                     <legend>听写整理 · 仅应用于聊天草稿</legend>
                     {([["postprocessFillers","去掉语气词"],["postprocessLowercase","英文转小写"],

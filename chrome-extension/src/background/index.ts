@@ -6,7 +6,8 @@ import { isReasoningEffort, type ReasoningEffort } from "../sidepanel/utils/reas
 
 import { forwardSiteCounterSettings, noteSiteCounterUiSelection } from "./site-counter-settings"
 import { WSClient } from "./ws-client"
-import { runConnectedTool } from "./native-browser-guard"
+import { nativeNavigationSignal, runConnectedTool } from "./native-browser-guard"
+import { forgetBrowserDocument } from "./browser-site-target"
 import { forwardConfigGet } from "./config-get-forward"
 import { normalizeSavedChatOutputLimit } from "../sidepanel/utils/chat-output-policy"
 import { createCockpitNativeRelay, COCKPIT_NATIVE_PORT } from "./cockpit-native-bridge"
@@ -457,8 +458,19 @@ async function handleCompanionMessage(msg: any) {
   }
   if (msg.type === "ui.command") {
     // #433 P2: companion → ext whitelist. Overlay never L2.
+    const native = wsClient?.isNativeDesktop() === true
+    const current = wsClient?.desktopBrowserConnectionCurrent() ?? (() => false)
+    const receipt = (ok: boolean) => {
+      if (native && current() && msg.native_handoff === true && typeof msg.id === "string") {
+        wsClient?.send({ type: "ui.command.result", id: msg.id, action: msg.action, ok })
+      }
+    }
+    if (native && (msg.native_handoff !== true || !["open_browser", "open_confirm_center"].includes(msg.action))) {
+      receipt(false)
+      return
+    }
     try {
-      await runUiCommand(msg.action, {
+      const result = await runUiCommand(msg.action, {
         focus_panel: async () => {
           const wins = await chrome.windows.getAll({ windowTypes: ["normal"], populate: true })
           let windowId = pickSidePanelWindow(wins)
@@ -471,7 +483,7 @@ async function handleCompanionMessage(msg: any) {
           }
         },
         open_confirm_center: async () => {
-          await openOrFocusCockpit()
+          if (await openOrFocusCockpit(native ? current : undefined) == null) throw new Error("未能打开确认中心")
         },
         open_browser: async () => {
           const wins = await chrome.windows.getAll({ windowTypes: ["normal"] })
@@ -498,15 +510,19 @@ async function handleCompanionMessage(msg: any) {
           await openOrFocusEmbeddedTerminal()
         },
       })
+      receipt(result.ok)
     } catch {
-      /* best-effort — summoner already got ui.command.ok */
+      receipt(false)
     }
     return
   }
   if (msg.type === "ui.open_sidepanel") {
     // True result round-trip: companion awaits ui.open_sidepanel.result by id
     // (short timeout → honest failure in the overlay), so never swallow errors.
+    const native = wsClient?.isNativeDesktop() === true
+    const current = wsClient?.desktopBrowserConnectionCurrent() ?? (() => false)
     const reply = (ok: boolean, error?: string, meetingOpened = false) => {
+      if (native && !current()) return
       if (typeof msg.id !== "string" || !msg.id) return
       try {
         wsClient?.send({
@@ -516,13 +532,18 @@ async function handleCompanionMessage(msg: any) {
           ...(error ? { error } : {}),
           ...(meetingOpened ? { meeting_opened: true } : {}),
           ...(meetingOpened && msg.meeting_id ? { meeting_id: msg.meeting_id } : {}),
-          ...(typeof msg.destination === "string" && msg.destination.startsWith("mini_") ? { destination: msg.destination } : {}),
+          ...(typeof msg.destination === "string" && (native || msg.destination.startsWith("mini_")) ? { destination: msg.destination } : {}),
         })
       } catch {
         /* ws gone — companion side times out and reports failure honestly */
       }
     }
     try {
+      if (native && (!current() || msg.native_handoff !== true || typeof msg.id !== "string" ||
+          !["panel", "screenshot_todo", "mini_meeting", "mini_search", "mini_translate", "mini_capture", "mini_ocr", "mini_ask", "mini_translate_image"].includes(msg.destination))) {
+        reply(false)
+        return
+      }
       const mini = miniPagePath(msg.destination, msg.ticket, msg.meeting_id)
       if (mini) {
         const url = chrome.runtime.getURL(mini)
@@ -767,6 +788,15 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       sendResponse({ ok: false, error: "请从已配对的扩展页面操作" })
       return true
     }
+    // Legacy Companion executes skill.craft immediately. Never let a native
+    // preview, reviewed selection or cancellation fall back to that service.
+    if ((message?.type === "pack.distill_cancel" || message?.type === "pack.distill_page" ||
+         (message?.type === "skill.craft" && (message.count_only || message.count_id)) ||
+         (message?.type === "pack.distill_all_scan" && message.count_id)) &&
+         !wsClient?.isNativeDesktop()) {
+      sendResponse({ok: false, error: "本机工作区已断开，请重新核对选择。"})
+      return true
+    }
     if (typeof message?.type === "string" && (/^(project_directory\.|workspace\.(pick|clear|set)$)/.test(message.type) ||
         ["knowledge.import_directory", "knowledge.import_local_file", "skill.import-path", "skill.import-folder"].includes(message.type))) {
       if (!workspaceSenderAllowed(sender, chrome.runtime.id) || wsClient?.getState() !== "connected") {
@@ -821,18 +851,20 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "chat.context.support":
         sendResponse({ supported: wsClient.supportsChatContext() })
         return true
+      case "activity.preview":
+      case "activity.preview_ocr":
+      case "activity.import":
+      case "activity.source":
+        sendResponse({ ok: false, error: "截图和原文仅通过当前页面的专用连接提供。" })
+        return true
       case "activity.state":
       case "activity.apps":
       case "activity.bind_window":
       case "activity.unbind_window":
       case "activity.pause_window":
-      case "activity.preview":
-      case "activity.preview_ocr":
       case "activity.configure":
-      case "activity.import":
       case "activity.scan":
       case "activity.analyze":
-      case "activity.source":
       case "activity.delete":
       case "todo.confirm":
       case "todo.create":
@@ -1268,6 +1300,23 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         noteSecurityConfirmationGone(message.confirmation_id)
         wsClient.send(buildSecurityConfirmationWsPayload(message))
         sendResponse({ ok: true })
+        return true
+
+      case "mcp.toggle_enabled":
+      case "mcp.add":
+      case "mcp.update":
+      case "mcp.delete":
+      case "mcp.toggle_server":
+      case "mcp.set_selection":
+      case "mcp.confirm.revoke":
+        // Never queue changes across pairings, or send a legacy form
+        // (possibly containing env/headers) to the native desktop.
+        if (!wsClient?.desktopBrowserConnectionCurrent()() ||
+            (message.require_connected === true) !== wsClient.isNativeDesktop()) {
+          sendResponse({ok:false,error:"桌面连接已变化，请重新打开 MCP 面板。"})
+          return true
+        }
+        sendResponse(forwardWorkspaceRequest(message, sender, chrome.runtime.id, wsClient))
         return true
 
       case "modules.list":
@@ -1837,6 +1886,8 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "pack.distill_status":
       // #411: one-shot whole-history distill（count_only 预点数 + 全量扫描）
       case "pack.distill_all_scan":
+      case "pack.distill_page":
+      case "pack.distill_cancel":
       // Outbound MCP L4+ grants (Settings)
       case "outbound_mcp.grants.list":
       case "outbound_mcp.grants.issue":
@@ -1874,13 +1925,6 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "history.export":
       case "history.failure_events":
       case "mcp.list":
-      case "mcp.toggle_enabled":
-      case "mcp.add":
-      case "mcp.update":
-      case "mcp.delete":
-      case "mcp.toggle_server":
-      case "mcp.set_selection":
-      case "mcp.confirm.revoke":
       // ADR-019 user-env / Secrets (auth-gated companion handlers; never store values here)
       case "user_env.list":
       case "user_env.set":
@@ -2286,16 +2330,27 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
 // anyway). Every scheme is pushed (including chrome://) so a trusted→non-web
 // navigation also invalidates the trust anchor — filtering to http(s) would
 // re-introduce the very staleness this fixes.
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, _tab) => {
-  // onUpdated also fires for title/favicon/status; only a URL change is trust-relevant.
-  if (typeof changeInfo.url !== "string" || !changeInfo.url) return
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  const changed = typeof changeInfo.url === "string" && !!changeInfo.url
+  if (!changed && changeInfo.status !== "loading") return
+  // Reloading the same URL also replaces a reviewed document.
+  forgetBrowserDocument(tabId)
   browserBridge?.invalidateInteractiveSnapshots(tabId)
   try {
-    if (wsClient?.getState() === "connected") {
+    if (!wsClient?.desktopBrowserConnectionCurrent()()) return
+    if (wsClient.isNativeDesktop()) {
+      wsClient.send(nativeNavigationSignal(tabId, changeInfo.url || tab.pendingUrl || tab.url))
+    } else if (changed) {
       wsClient.send({ type: "tab.navigated", tabId, url: changeInfo.url })
     }
   } catch {
     // Cache-sync must never affect extension behavior.
+  }
+})
+chrome.tabs.onRemoved?.addListener(tabId => {
+  forgetBrowserDocument(tabId)
+  if (!browserBridge?.removingTaskTab(tabId) && wsClient?.isNativeDesktop() && wsClient.desktopBrowserConnectionCurrent()()) {
+    wsClient.send(nativeNavigationSignal(tabId))
   }
 })
 

@@ -378,6 +378,7 @@ export interface Message {
 }
 
 export interface SecurityConfirmationRequest {
+  atomic_stop?: boolean
   confirmation_id: string
   tool_name: string
   dangerous_apis: string[]
@@ -1156,6 +1157,7 @@ export interface VoiceMetalCandidate {
 export interface VoiceModelState {
   desktopVoice?: {
     active: string | null; registered: string[]; dictation: boolean; refine: boolean; session?: string
+    preload?: "idle" | "loading" | "ready" | "failed"
     operation?: { modelId: string; status: string; percent: number }
   }
   /** A single desktop-approved macOS meeting. Never enables composer dictation. */

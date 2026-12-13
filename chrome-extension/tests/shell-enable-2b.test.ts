@@ -237,7 +237,7 @@ function renderComponent(Component: any, props: any, ports: { send: (message: an
   return { rows, render() { if (!slots.has("actions")) slots.set("actions", { cells: [], effects: [] }); frame = slots.get("actions"); cursor = 0; effectCursor = 0; const ui = (props.text !== undefined ? output.ShellFailureNavigation : output.ShellEnableActions)(props); frame = undefined; flush(); return ui } }
 }
 
-function packsPanel() {
+function packsPanel(nativeTemplates = false, craft = false) {
   const messages: any[] = []
   const callbacks: Array<((response?: any) => void) | undefined> = []
   let lastError: { message: string } | undefined
@@ -259,7 +259,11 @@ function packsPanel() {
       if (!(index in owned.cells)) owned.cells[index] = { current: initial }
       return owned.cells[index]
     },
-    useCallback: (fn: any) => fn,
+    useCallback: (fn: any, deps: any[]) => {
+      const owned = frame!, index = cursor++, old = owned.cells[index]
+      if (!old || !deps || deps.some((v, i) => v !== old.deps[i])) owned.cells[index] = {fn, deps}
+      return owned.cells[index].fn
+    },
     useEffect: (effect: () => any, deps: any[] = []) => {
       const owned = frame!, index = effectCursor++, old = owned.effects[index]
       if (!old || deps.length !== old.deps.length || deps.some((value: any, i: number) => value !== old.deps[i])) {
@@ -282,10 +286,11 @@ function packsPanel() {
       require: (id: string) => {
         if (id === "react") return react
         if (id === "react/jsx-runtime") return { jsx: (type: any, props: any) => ({ type, props }), jsxs: (type: any, props: any) => ({ type, props }), Fragment: "fragment" }
-        if (id === "../store/agentStore") return { useAgentStore: () => ({ state: { activeThreadId: "thread-a", threads: [], knowledgeDocs: [] }, dispatch: stableDispatch }) }
+        if (id === "../store/agentStore") return { useAgentStore: () => ({ state: { activeThreadId: "thread-a", threads: [], messages:[{id:"sample"}], knowledgeDocs: [], ...(nativeTemplates ? { config: { native_approval_policy:"manual" } } : {}) }, dispatch: stableDispatch }) }
+        if (id === "./ui/Modal") return { Modal:"dialog" }
         if (id === "./ContextPanelHost") return { useContextPanelHostOptional: () => null }
         if (id === "./ShellEnableActions") return load(path.join(root, "components/ShellEnableActions.tsx"))
-        if (id === "./NativeWorkspaceSwitch") return load(path.join(root, "components/NativeWorkspaceSwitch.tsx"))
+        if (id === "./NativeWorkspaceSwitch") return nativeTemplates ? { NativeWorkspaceSwitch: () => null } : load(path.join(root, "components/NativeWorkspaceSwitch.tsx"))
         if (id === "./ShellProvisionRow") return load(path.join(root, "components/ShellProvisionRow.tsx"))
         if (id === "../utils/shell-enable-navigation" || id === "./gate-error-copy") return id.endsWith("gate-error-copy") ? { humanizeSidepanelGateError } : loadNavigationModule()
         if (id === "../types") return {}
@@ -308,7 +313,7 @@ function packsPanel() {
     return output
   }
   const stableDispatch = () => {}
-  const panel = load(path.join(root, "components/PacksPanel.tsx"))
+  const panel = load(path.join(root, craft ? "components/SkillCraftPanel.tsx" : "components/PacksPanel.tsx"))
   const rows = (node: any, depth = 0): any[] => {
     if (!node || typeof node !== "object" || depth > 6) return []
     if (Array.isArray(node)) return node.flatMap(child => rows(child, depth))
@@ -321,7 +326,7 @@ function packsPanel() {
     render() {
       if (!slots.has("packs")) slots.set("packs", { cells: [], effects: [] })
       frame = slots.get("packs"); cursor = 0; effectCursor = 0
-      const ui = panel.PacksPanel()
+      const ui = craft ? panel.SkillCraftPanel({onClose:stableDispatch}) : panel.PacksPanel()
       frame = undefined
       flush()
       return ui
@@ -348,3 +353,86 @@ function packsPanel() {
   api.render()
   return api
 }
+
+test("#1095 native template picker supplies no path, honors the receipt and clones with no tools", () => {
+  const panel=packsPanel(true)
+  panel.button("选择模板文件夹").props.onClick()
+  const install=panel.messages.at(-1)
+  assert.equal(install.type,"pack.install")
+  assert.equal(install.selection,"folder")
+  assert.equal(install.user_gesture,true)
+  assert.equal("dir" in install || "zip_path" in install,false)
+  const item={id:"review-test",name:"Review",version:"0.1.0",kind:"mission",origin:"installed",pack_revision:"d".repeat(64),editable:false}
+  panel.deliver({type:"pack.installed",id:"foreign",kind:"mission",pack_id:item.id,packs:[item]})
+  assert.equal(panel.button("卸载本机副本").props.disabled,true)
+  panel.deliver({type:"pack.installed",id:install.id,kind:"mission",pack_id:item.id,packs:[item]})
+  assert.equal(panel.button("卸载本机副本").props.disabled,false)
+  panel.button("另存为我的").props.onClick()
+  const get=panel.messages.at(-1)
+  assert.equal(get.type,"pack.get")
+  panel.deliver({type:"pack.get",id:get.id,pack:{...item,installation:"fixture",system_prompt_append:"Review details",
+    tools:{mode:"allowlist",allow:[],deny:[]}}})
+  panel.button("保存").props.onClick()
+  const save=panel.messages.at(-1)
+  assert.equal(save.type,"pack.save_user")
+  assert.equal(save.copy_source.pack_revision,item.pack_revision)
+  assert.equal(save.copy_source.scope_confirmed,false)
+  assert.equal(save.tools.mode,"allowlist")
+  assert.equal(save.tools.allow.length,0)
+  panel.deliver({type:"pack.saved_user",id:"user-copy",request_id:save.request_id,pack_id:"user-copy",packs:[item]})
+  panel.button("卸载本机副本").props.onClick()
+  const remove=panel.messages.at(-1)
+  assert.equal(remove.type,"pack.uninstall")
+  assert.equal(remove.pack_id,item.id)
+  assert.equal(remove.pack_revision,item.pack_revision)
+})
+test("#1095 history review pages retain the full selection and can cancel the exact request", () => {
+  const panel=packsPanel(true)
+  panel.button("专家 · 0").props.onClick()
+  panel.button("从全部历史归纳专家").props.onClick()
+  const first=panel.messages.at(-1)
+  assert.equal(first.type,"pack.distill_all_scan")
+  assert.equal(first.count_only,true)
+  const receipt={id:first.id,type:"pack.distill_all_count",count_id:"first",eligible:230,selected:230,with_digest:120,items:[{index:0,title:"checklist"}],omit:[],page:0,pages:16,estimated_calls:14,output_tokens:28672}
+  panel.deliver(receipt)
+  panel.button("下一页").props.onClick()
+  assert.equal(panel.messages.at(-1).page,1)
+  panel.deliver({...receipt,count_id:"next",page:1,items:[{index:15,title:"new"}]})
+  panel.button("清空选择").props.onClick()
+  const omitted=panel.messages.at(-1).omit
+  assert.equal(omitted.length,230)
+  panel.deliver({...receipt,count_id:"empty",page:1,omit:omitted,selected:0})
+  assert.equal(panel.button("开始归纳").props.disabled,true)
+  panel.button("全选所有页").props.onClick()
+  assert.equal(panel.messages.at(-1).omit.length,0)
+  panel.deliver({...receipt,count_id:"full",page:1,duplicate:true})
+  panel.button("确认再次归纳").props.onClick()
+  const work=panel.messages.at(-1)
+  assert.equal(work.count_id,"full")
+  assert.equal(work.repeat,true)
+  assert.equal(work.type,"pack.distill_all_scan")
+  panel.button("停止归纳").props.onClick()
+  assert.equal(panel.messages.at(-1).type,"pack.distill_cancel")
+  assert.equal(panel.messages.at(-1).target_id,work.id)
+})
+
+test("#1095 whole-thread skill counts before sending excerpts and rejects late results after cancellation", () => {
+  const panel=packsPanel(true,true)
+  panel.rows(panel.render()).find(x=>x.type==="input" && x.props.type==="radio").props.onChange()
+  panel.button("核对范围").props.onClick()
+  const first=panel.messages.at(-1)
+  assert.equal(first.type,"skill.craft")
+  assert.equal(first.count_only,true)
+  assert.equal(first.message_count,0)
+  panel.deliver({type:"skill.craft_count",thread_id:"thread-a",id:first.id,count_id:"review",excerpts:130,estimated_calls:10,output_tokens:20480,duplicate:false})
+  panel.button("确认分析").props.onClick()
+  const work=panel.messages.at(-1)
+  assert.equal(work.count_id,"review")
+  assert.equal(work.message_count,0)
+  assert.equal(work.count_only,undefined)
+  panel.button("停止分析").props.onClick()
+  assert.equal(panel.messages.at(-1).type,"pack.distill_cancel")
+  assert.equal(panel.messages.at(-1).target_id,work.id)
+  panel.deliver({type:"skill.crafted",id:work.id,thread_id:"thread-a",skill:{name:"late"}})
+  assert.equal(panel.button("核对范围").props.disabled,false)
+})

@@ -738,6 +738,7 @@ export type AgentAction =
   | { type: "SET_VOICE_MODEL_ERROR"; error: string | null; owner?: string | null }
   | { type: "RETIRE_VOICE_MODEL_ERROR_OWNER"; owner: string }
   | { type: "SET_MODE_PIN"; pin: CapabilityLevel | null }
+  | { type: "INVALIDATE_FLEET_REPORT"; threadId: string }
   | { type: "SET_FLEET"; fleet: FleetSnapshot | null }
   | { type: "SET_THREAD_BUSY"; threadId: string; busy: boolean }
   | { type: "SET_FLEET_LIST_OPEN"; open: boolean }
@@ -1007,6 +1008,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         return {
           ...state,
           workspaceHints: null,
+          fleet: null,
           connectionState: action.state,
           desktopMaximumExpiresAt: null,
           desktopLaunchOnly: false,
@@ -2119,6 +2121,11 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     }
     case "SET_MODE_PIN":
       return { ...state, modePin: action.pin }
+    case "INVALIDATE_FLEET_REPORT": {
+      if (!action.threadId || action.threadId !== state.activeThreadId || !state.fleet?.native_followup) return state
+      return { ...state, fleet: { ...state.fleet, native_followup: undefined },
+        activeThreadSelectionRevision: state.activeThreadSelectionRevision + 1 }
+    }
     case "SET_FLEET": {
       const followup = action.fleet?.native_followup
       if (followup && (followup.thread_id !== state.activeThreadId || followup.selection_revision !== state.activeThreadSelectionRevision)) return state

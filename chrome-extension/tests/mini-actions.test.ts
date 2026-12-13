@@ -97,3 +97,33 @@ test('Mini PNG and confirmed todo import use only a dedicated request port in bo
     else Reflect.deleteProperty(globalThis, 'chrome')
   }
 })
+
+test('a window preview has a private owner, cancellation retires its reply and sends only its ID', () => {
+  const saved = globalThis.chrome
+  const relay = createMiniRelay()
+  const frames: any[] = [], replies: any[] = []
+  let close = () => {}
+  try {
+    const getURL = (path: string) => 'chrome-extension://test/' + path
+    ;(globalThis as any).chrome = { runtime: { id: 'test', getURL } }
+    const page = { id: 'test', frameId: 0, url: getURL('sidepanel.html') }
+    const request = { type: 'activity.preview', user_gesture: true, app_id: 'native.window.picker' }
+    relay.request(request, { ...page, url: 'https://invalid.test/' }, r => replies.push(r), m => !!frames.push(m))
+    assert.equal(replies[0].ok, false)
+    assert.equal(frames.length, 0)
+    relay.request(request, page, r => replies.push(r), m => !!frames.push(m), fn => { close = fn })
+    assert.equal(frames[0].type, 'activity.preview')
+    close()
+    assert.equal(frames[1].type, 'activity.preview.cancel')
+    assert.equal(frames[1].request_id, frames[0].id)
+    assert.equal(relay.receive({ type: 'activity.result', ok: true, id: frames[0].id, preview: { image_data_url: 'private' } }), true)
+    assert.equal(replies.length, 1)
+    for (const type of ['activity.source','activity.preview_ocr','activity.preview']) {
+      relay.request({type}, page, reply => replies.push(reply), message => !!frames.push(message))
+      const frame = frames.at(-1)
+      assert.equal(frame.type, type)
+      assert.equal(relay.receive({ type:'activity.result', id:frame.id, ok:true, recognized_title:'only here' }), true)
+      assert.equal(replies.at(-1).recognized_title,'only here')
+    }
+  } finally { (globalThis as any).chrome = saved }
+})

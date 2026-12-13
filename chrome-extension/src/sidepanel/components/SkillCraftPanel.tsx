@@ -21,7 +21,8 @@ interface LocalCraftedSkill {
   body: string
 }
 
-type PanelStep = "select" | "loading" | "preview" | "saving"
+type PanelStep = "select" | "loading" | "preview" | "saving" | "confirm"
+type CraftReview = {count_id:string; excerpts:number; estimated_calls:number; output_tokens:number; duplicate:boolean}
 
 export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
   const { state } = useAgentStore()
@@ -35,6 +36,16 @@ export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState("")
 
   const pending = useRef("")
+  const native = !!state.config?.native_approval_policy
+  const [review, setReview] = useState<CraftReview | null>(null)
+  const [progress, setProgress] = useState("")
+  const cancel = useCallback(() => {
+    const target = pending.current
+    pending.current = ""
+    if (target.startsWith("skill-craft:")) {
+      void chrome.runtime.sendMessage({type:"pack.distill_cancel", target_id:target, user_gesture:true, id:crypto.randomUUID()}).catch(() => {})
+    }
+  }, [])
   const [evidence, setEvidence] = useState("")
   const hasMessages = state.messages.length > 0
 
@@ -44,17 +55,20 @@ export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
     setEvidence("")
     setCraftedSkill(null)
     setError("")
-  }, [state.activeThreadId, state.activeThreadSelectionRevision])
+    setReview(null)
+    setProgress("")
+    return cancel
+  }, [state.activeThreadId, state.activeThreadSelectionRevision, cancel])
 
   useEffect(() => {
     if (step !== "loading" && step !== "saving") return
     const timer = setTimeout(() => {
-      pending.current = ""
+      cancel()
       setError(step === "loading" ? "未收到提取结果，请检查本机模型后重试。" : "未收到保存结果，请在技能列表中核对。")
       setStep(step === "loading" ? "select" : "preview")
-    }, step === "loading" ? 50000 : 12000)
+    }, step === "loading" ? (native ? (review ? 970000 : 65000) : 50000) : 12000)
     return () => clearTimeout(timer)
-  }, [step])
+  }, [step, review, cancel, native])
 
   // Only this dialog's outstanding request can populate the editor.
   useEffect(() => {
@@ -69,6 +83,18 @@ export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
       if (msg.type === "skill.imported" && pending.current.startsWith("skill-save:")) {
         pending.current = ""
         onClose()
+        return
+      }
+      if (msg.type === "skill.craft_count" && pending.current.startsWith("skill-craft:") &&
+          typeof msg.count_id === "string" && Number.isInteger(msg.excerpts) && msg.excerpts > 0) {
+        pending.current = ""
+        setReview(msg)
+        setStep("confirm")
+        return
+      }
+      if (msg.type === "skill.craft_progress" && pending.current.startsWith("skill-craft:") &&
+          Number.isInteger(msg.done_batches) && Number.isInteger(msg.total_batches)) {
+        setProgress("已完成 " + msg.done_batches + " / " + msg.total_batches + " 批")
         return
       }
       if (msg.type === "skill.crafted" && pending.current.startsWith("skill-craft:")) {
@@ -120,15 +146,18 @@ export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
     } catch { fail() }
   }, [])
 
-  const handleStartCraft = useCallback(() => {
+  const handleStartCraft = useCallback((approved?: CraftReview) => {
+    setReview(approved || null)
+    setProgress("")
     setError("")
     setStep("loading")
     send({
       type: "skill.craft",
       thread_id: state.activeThreadId,
       message_count: messageCount,
+      ...(approved ? {count_id:approved.count_id,repeat:approved.duplicate} : native ? {count_only:true} : {}),
     }, false)
-  }, [state.activeThreadId, messageCount, send])
+  }, [state.activeThreadId, messageCount, send, native])
 
   const handleSave = useCallback(() => {
     // Validate name
@@ -201,12 +230,24 @@ export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
               <button
                 style={{ ...styles.primaryBtn, opacity: hasMessages ? 1 : 0.5 }}
                 disabled={!hasMessages}
-                onClick={handleStartCraft}
+                onClick={() => handleStartCraft()}
               >
-                开始分析
+                {native ? "核对范围" : "开始分析"}
               </button>
             </div>
             {!hasMessages && <div style={styles.hint}>当前线程没有消息，请先进行对话</div>}
+          </div>
+        )}
+
+        {step === "confirm" && review && (
+          <div style={styles.body}>
+            <div style={styles.label}>将分批分析 {review.excerpts} 条脱敏消息摘录</div>
+            <p style={styles.hint}>预计调用本机模型 {review.estimated_calls} 次，最多输出 {review.output_tokens.toLocaleString()} tokens。每条消息取前 400 字，最多运行 15 分钟。技能草稿需你核对引文后手动保存。</p>
+            {review.duplicate && <p role="alert" style={styles.error}>相同内容已分析过。再次生成会重新调用模型。</p>}
+            <div style={styles.actions}>
+              <button style={styles.cancelBtn} onClick={() => {setStep("select"); setReview(null)}}>重新选择</button>
+              <button style={styles.primaryBtn} onClick={() => handleStartCraft(review)}>{review.duplicate ? "确认再次分析" : "确认分析"}</button>
+            </div>
           </div>
         )}
 
@@ -214,8 +255,9 @@ export function SkillCraftPanel({ onClose }: { onClose: () => void }) {
           <div style={styles.body}>
             <div style={styles.loading}>
               <div style={styles.spinner} />
-              <div style={styles.loadingText}>正在分析对话历史...</div>
-              <div style={styles.loadingHint}>这会调用 LLM 分析对话中的操作模式</div>
+              <div style={styles.loadingText}>{progress || (native && !review ? "正在核对摘录数量…" : "正在分析对话历史…")}</div>
+              {native ? <button style={styles.cancelBtn} onClick={() => {cancel(); setStep("select"); setReview(null)}}>停止分析</button>
+                : <div style={styles.loadingHint}>这会调用 LLM 分析对话中的操作模式</div>}
             </div>
           </div>
         )}

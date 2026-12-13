@@ -151,6 +151,7 @@ const SCENE_TOOL_GROUPS: Array<{ title: string; highRisk?: boolean; tools: strin
 
 type SceneEditorState = {
   pack_revision?: string
+  copiedFrom?: { pack_id: string; pack_revision: string }
   /** null = create; string = edit existing user pack id */
   id: string | null
   /** #369: expert saves write kind=expert via pack.save_user */
@@ -246,7 +247,11 @@ export function PacksPanel() {
   const action = useRef<{ id: string; type: string; packId?: string; revision: number } | null>(null)
   const receiptTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const retireAction = () => {
+  const retireAction = (cancel = false) => {
+    const pending = action.current
+    if (cancel && pending && ["pack.distill_all_scan", "pack.distill_expert", "pack.distill_drain"].includes(pending.type)) {
+      void chrome.runtime.sendMessage({type:"pack.distill_cancel", user_gesture:true, id:crypto.randomUUID(), target_id:pending.id}).catch(() => {})
+    }
     action.current = null
     clearTimeout(receiptTimer.current)
     receiptTimer.current = undefined
@@ -285,7 +290,19 @@ export function PacksPanel() {
     /** "all" | 天数（ISO 截止 = now - N 天）。 */
     since: string
     keyword: string
+    review?: {
+      count_id: string
+      selected: number
+      duplicate: boolean
+      estimated_calls: number
+      output_tokens: number
+      omit: number[]
+      page: number
+      pages: number
+      items: {index: number; title: string; indexed: boolean}[]
+    }
   } | null>(null)
+  const confirmedFilter = useRef<{since?: string; exclude_keyword?: string} | undefined>(undefined)
   const [distillAllQueue, setDistillAllQueue] = useState<{
     drafts: DistillAllDraftView[]
     index: number
@@ -331,11 +348,12 @@ export function PacksPanel() {
     const save = message.type === "pack.save_user"
     const target = save ? message.id : message.type === "pack.suggest_config" ? undefined : message.pack_id
     const owner = { id, type: message.type, packId: typeof target === "string" ? target : undefined, revision: selection.current }
-    retireAction()
+    retireAction(true)
     action.current = owner
     const failed = () => {
       if (action.current !== owner) return
-      retireAction()
+      retireAction(true)
+      if (owner.type.startsWith("pack.distill_")) setDistillAllConfirm(null)
       pendingApplyRef.current = null
       setBusy(null)
       setDistillAllProgress(null)
@@ -343,8 +361,8 @@ export function PacksPanel() {
     }
     // A transport ACK alone does not mean the action completed. Never replay a write.
     const interactive = message.type === "workspace.pick" || message.type === "pack.suggest_config" || message.type === "modules.set_enabled" || message.type === "pack.install" || message.type === "pack.uninstall"
-    const distilling = message.type.startsWith("pack.distill_") && !message.count_only
-    receiptTimer.current = setTimeout(failed, distilling ? 600_000 : interactive ? 120_000 : 20_000)
+    const distilling = message.type.startsWith("pack.distill_")
+    receiptTimer.current = setTimeout(failed, message.count_only ? 65_000 : distilling ? 970_000 : interactive ? 120_000 : 20_000)
     // Save uses id for the template itself. Other actions use the standard WS echo.
     void chrome.runtime.sendMessage({ ...message, ...(save ? { request_id: id } : { id }) })
       .then((receipt: any) => { if (receipt?.ok === false) failed() }, failed)
@@ -470,7 +488,7 @@ export function PacksPanel() {
           flash(p.disabled === true ? "正在启用…" : "正在停用…", 2000)
           return
         } else if (mode === "clone") {
-          // 另存为我的：default 不收窄工具；用户可勾「保留工具限制」
+          // An installed text-only template must not gain tools when duplicated.
           const refs = Array.isArray(p.skill_refs) ? p.skill_refs : []
           const installed = Array.isArray(p.installed_skill_ids) ? p.installed_skill_ids : []
           const kRefs = Array.isArray(p.knowledge_refs) ? p.knowledge_refs : []
@@ -478,6 +496,7 @@ export function PacksPanel() {
           const srcTools = p.tools || { mode: "unchanged", allow: [], deny: [] }
           const srcMode: ToolsModeUi = srcTools.mode === "allowlist" ? "allowlist" : "unchanged"
           const srcAllow = Array.isArray(srcTools.allow) ? [...srcTools.allow] : []
+          const textOnly = p.origin === "installed" && typeof p.installation === "string" && !!p.pack_revision
           cloneToolsRef.current = { mode: srcMode, allow: srcAllow }
           setEditor({
             ...emptyEditor(),
@@ -489,12 +508,15 @@ export function PacksPanel() {
             skill_ids: [...new Set([...refs, ...installed])],
             knowledge_ids: [...new Set([...kRefs, ...kInstalled])],
             mcp_server_ids: Array.isArray(p.mcp_servers) ? p.mcp_servers : [],
-            tools_mode: "unchanged",
+            ...(textOnly ? { copiedFrom: { pack_id:p.id, pack_revision:p.pack_revision } } : {}),
+            tools_mode: textOnly ? "allowlist" : "unchanged",
             tools_allow: srcAllow,
-            preserve_tools: false,
+            preserve_tools: textOnly,
           })
           setSuggestNote(
-            "已从模板复制。默认不额外限制工具（可勾「保留原场景工具限制」）。可改 prompt / 技能 / 知识库 / Trust 后保存。",
+            textOnly
+              ? "已复制文本模板，工具保持关闭。新增工具或关联资料需另行确认。"
+              : "已从模板复制。默认不额外限制工具（可勾「保留原场景工具限制」）。可改 prompt / 技能 / 知识库 / Trust 后保存。",
           )
         } else {
           cloneToolsRef.current = null
@@ -597,11 +619,12 @@ export function PacksPanel() {
           tools_allow: [],
         })
       }
-      if (msg?.type === "pack.distill_all_count" && consume("pack.distill_all_scan")) {
+      if (msg?.type === "pack.distill_all_count" && (consume("pack.distill_all_scan") || consume("pack.distill_page"))) {
         // #411: 预点数回包（零 LLM）→ 打开一次性确认弹窗。
         setBusy(null)
         const eligible = typeof msg.eligible === "number" ? msg.eligible : 0
         if (eligible <= 0) {
+          setDistillAllConfirm(null)
           flash("没有可归纳的历史对话（跳过规则/排除条件过滤后为空）", 5000)
           return
         }
@@ -609,6 +632,7 @@ export function PacksPanel() {
           eligible,
           with_digest: typeof msg.with_digest === "number" ? msg.with_digest : 0,
           capped: msg.capped === true,
+          review: typeof msg.count_id === "string" && Array.isArray(msg.items) && Array.isArray(msg.omit) ? msg : undefined,
         }
         setDistillAllConfirm((prev) =>
           prev ? { ...prev, ...next } : { ...next, since: "all", keyword: "" },
@@ -769,7 +793,10 @@ export function PacksPanel() {
       }
       if (msg?.type === "error") {
         if (pending && !owned) return
-        if (owned) retireAction()
+        if (owned) {
+          retireAction()
+          if (pending.type.startsWith("pack.distill_")) setDistillAllConfirm(null)
+        }
         const holders = Array.isArray(msg.holders) ? (msg.holders as TrustHolderInfo[]) : []
         if (msg.code === "trust_holder_conflict" && holders.length > 0 && pendingApplyRef.current) {
           const pend = pendingApplyRef.current
@@ -794,7 +821,7 @@ export function PacksPanel() {
     chrome.runtime.onMessage.addListener(handler)
     refresh()
     return () => {
-      retireAction()
+      retireAction(true)
       clearTimeout(statusTimer.current)
       chrome.runtime.onMessage.removeListener(handler)
     }
@@ -817,7 +844,7 @@ export function PacksPanel() {
     if (action.current || pendingApplyRef.current) setBusy(null)
     setDistillAllProgress(null)
     setDistillAllConfirm(null)
-    retireAction()
+    retireAction(true)
     pendingApplyRef.current = null
   }, [state.activeThreadId, state.activeThreadSelectionRevision])
 
@@ -1189,6 +1216,7 @@ export function PacksPanel() {
   /** 入口：先点数（零 LLM）→ 一次性确认弹窗。 */
   const requestDistillAll = () => {
     if (busy) return
+    confirmedFilter.current = undefined
     setBusy("distill-all")
     sendAction({
       type: "pack.distill_all_scan",
@@ -1199,28 +1227,43 @@ export function PacksPanel() {
 
   /** 弹窗里改排除项 → 重新点数（仍零 LLM；N 实时更新）。 */
   const recountDistillAll = (since: string, keyword: string) => {
+    if (busyRef.current) return
+    confirmedFilter.current = distillAllExclude(since, keyword)
     setDistillAllConfirm((prev) => (prev ? { ...prev, since, keyword } : prev))
     setBusy("distill-all")
     sendAction({
       type: "pack.distill_all_scan",
       count_only: true,
       user_gesture: true,
-      exclude: distillAllExclude(since, keyword),
+      exclude: confirmedFilter.current,
     })
   }
 
-  /** 确认后开始全量扫描（一次手点；LLM 调用 = 批次数 + 归并 1 次）。 */
+  const changeSelection = (page: number, omit: number[]) => {
+    if (busyRef.current || !distillAllConfirm?.review) return
+    setBusy("distill-all")
+    sendAction({type:"pack.distill_page", count_id:distillAllConfirm.review.count_id, page, omit, user_gesture:true})
+  }
+  const cancelDistill = () => {
+    retireAction(true)
+    setDistillAllConfirm(null)
+    setDistillAllProgress(null)
+    setBusy(null)
+  }
+  const review = distillAllConfirm?.review
+  /** Review is scoped to the exact date boundary used by the count. */
   const startDistillAll = () => {
     const c = distillAllConfirm
-    if (!c) return
+    if (!c || busyRef.current || (review && review.selected < 2)) return
     setDistillAllConfirm(null)
     setBusy("distill-all")
     setDistillAllProgress(null)
-    flash("正在全历史归纳…（分批聚类 + 归并，可能需要一两分钟）", 4000)
+    flash("正在分批归纳，请保持面板打开。", 4000)
     sendAction({
       type: "pack.distill_all_scan",
       user_gesture: true,
-      exclude: distillAllExclude(c.since, c.keyword),
+      ...(confirmedFilter.current ? {exclude:confirmedFilter.current} : {}),
+      ...(review ? {count_id:review.count_id, repeat:review.duplicate} : {}),
     })
   }
 
@@ -1302,7 +1345,7 @@ export function PacksPanel() {
     } else if (editor.tools_mode === "allowlist") {
       const allow = [...editor.tools_allow]
       if (editor.skill_ids.length > 0 && !allow.includes("use_skill")) allow.push("use_skill")
-      if (allow.length === 0) {
+      if (allow.length === 0 && !nativeTemplates) {
         flash("「仅允许勾选工具」时请至少勾选一个工具")
         return
       }
@@ -1383,6 +1426,13 @@ export function PacksPanel() {
       phraseForApply = p.trim()
     }
 
+    const changingScope = !!editor.copiedFrom && (toolsPayload.mode !== "allowlist" || toolsPayload.allow.length > 0 ||
+      editor.skill_ids.length > 0 || editor.knowledge_ids.length > 0 || editor.mcp_server_ids.length > 0)
+    if (changingScope && !window.confirm(
+      "原模板没有可用工具和关联资料。此副本将" +
+      (toolsPayload.mode === "allowlist" ? "允许 " + toolsPayload.allow.length + " 个工具" : "使用对话当前的全部可用工具") +
+      "，并关联 " + editor.skill_ids.length + " 个技能、" + editor.knowledge_ids.length + " 篇资料和 " + editor.mcp_server_ids.length + " 个 MCP 连接。确认保存此范围？"
+    )) return
     setBusy(andApply ? "save-apply" : "save")
     if (andApply && state.activeThreadId) {
       pendingApplyRef.current = {
@@ -1397,6 +1447,7 @@ export function PacksPanel() {
       type: "pack.save_user",
       user_gesture: true,
       id: editor.id || undefined,
+      ...(editor.copiedFrom ? { copy_source: {...editor.copiedFrom, scope_confirmed: changingScope} } : {}),
       ...(editor.pack_revision ? { pack_revision: editor.pack_revision } : {}),
       // #369: 专家保存写 kind=expert（复用 pack.save_user 既有路径）
       kind: editor.kind,
@@ -1623,12 +1674,14 @@ export function PacksPanel() {
               style={styles.secondaryBtn}
               onClick={requestDistillAll}
               disabled={!!busy}
-              title="扫描全部历史对话（一次性手点；浅层画像分批聚类，深读 ≤20 条）"
+              title="先核对对话范围，再分批归纳专家"
               data-testid="distill-all-entry-btn"
             >
               {busy === "distill-all" ? "归纳中…" : DISTILL_ALL_ENTRY_LABEL}
             </button>
           </div>
+          {nativePolicy && !distillAllConfirm && (busy === "distill" || busy === "distill-drain" || busy === "distill-all") &&
+            <button type="button" style={styles.linkBtn} onClick={cancelDistill}>停止归纳</button>}
           {/* #418: 扫描期 per-batch 进度 — 一行文字，回包/失败即清 */}
           {distillAllProgress ? (
             <div style={styles.toolsLine} data-testid="distill-all-progress">
@@ -1749,7 +1802,33 @@ export function PacksPanel() {
         >
           <div style={styles.modal}>
             <div style={styles.modalTitle}>{DISTILL_ALL_ENTRY_LABEL}？</div>
-            <p style={styles.modalP}>{distillAllConfirmBody(distillAllConfirm)}</p>
+            {review ? (
+              <div style={styles.modalP}>
+                <strong>已选 {review.selected} / {distillAllConfirm.eligible} 条对话</strong>
+                <p>发送给本机模型的材料包括 {distillAllConfirm.with_digest} 条脱敏摘要，其余取最近消息的脱敏摘录。最多生成 5 份草稿，请逐份核对引文后手动保存。</p>
+                <div>预计调用 {review.estimated_calls} 次，输出上限 {review.output_tokens.toLocaleString()} tokens。最多运行 15 分钟。</div>
+                {review.duplicate && <p role="alert">已归纳过相同内容。重新生成会再次调用模型。</p>}
+                <div style={{display:"flex",alignItems:"center",gap:8,marginTop:8}}>
+                  <button style={styles.linkBtn} disabled={!!busy || !review.omit.length} onClick={() => changeSelection(review.page, [])}>全选所有页</button>
+                  <button style={styles.linkBtn} disabled={!!busy || !review.selected} onClick={() => changeSelection(review.page, Array.from({length:distillAllConfirm.eligible},(_,i)=>i))}>清空选择</button>
+                </div>
+                <div style={{display:"grid", gap:6, maxHeight:166,overflowY:"auto", margin:"6px 0"}}>
+                  {review.items.map(({index,title,indexed}) => (
+                    <label key={index} style={{display:"flex", gap:6, alignItems:"center"}}>
+                      <input type="checkbox" checked={!review.omit.includes(index)} disabled={!!busy} onChange={e=>changeSelection(review.page, e.target.checked ? review.omit.filter(i=>i!==index) : [...review.omit,index])}/>
+                      <span style={{flex:1,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{title || "未命名对话"}</span>
+                      <span>{indexed?"摘要":"摘录"}</span>
+                    </label>
+                  ))}
+                </div>
+                {review.pages > 1 && <div style={{display:"flex",gap:8,alignItems:"center"}}>
+                  <button style={styles.linkBtn} disabled={!!busy || !review.page} onClick={()=>changeSelection(review.page-1, review.omit)}>上一页</button>
+                  {review.page + 1} / {review.pages}
+                  <button style={styles.linkBtn} disabled={!!busy || review.page+1>=review.pages} onClick={()=>changeSelection(review.page+1, review.omit)}>下一页</button>
+                </div>}
+                {review.selected<2 && <p>至少选择两条对话，或改从当前对话归纳。</p>}
+              </div>
+            ) : <p style={styles.modalP}>{distillAllConfirmBody(distillAllConfirm)}</p>}
             <div style={{ ...styles.modalP, display: "grid", gap: 8, margin: "8px 0" }}>
               <label style={{ fontSize: 12 }}>
                 只看最近：
@@ -1766,7 +1845,7 @@ export function PacksPanel() {
                 </select>
               </label>
               <label style={{ fontSize: 12 }}>
-                排除关键词（命中标题/首末问的对话不参与）：
+                排除关键词（命中标题或{review?"消息":"首末问"}的对话不参与）：
                 <input
                   style={styles.input}
                   value={distillAllConfirm.keyword}
@@ -1785,7 +1864,7 @@ export function PacksPanel() {
               <button
                 type="button"
                 style={styles.secondaryBtn}
-                onClick={() => setDistillAllConfirm(null)}
+                onClick={cancelDistill}
               >
                 取消
               </button>
@@ -1793,10 +1872,10 @@ export function PacksPanel() {
                 type="button"
                 style={styles.primaryBtn}
                 onClick={startDistillAll}
-                disabled={busy === "distill-all" || distillAllConfirm.eligible <= 0}
+                disabled={busy === "distill-all" || distillAllConfirm.eligible <= 0 || (review && review.selected < 2)}
                 data-testid="distill-all-start-btn"
               >
-                {busy === "distill-all" ? "统计中…" : "开始归纳"}
+                {busy === "distill-all" ? "统计中…" : review?.duplicate ? "确认再次归纳" : "开始归纳"}
               </button>
             </div>
           </div>
@@ -1977,8 +2056,10 @@ export function PacksPanel() {
                 {distillMeta.thread_ids && distillMeta.thread_ids.length > 0 ? (
                   <div style={styles.distillEvidenceLine}>
                     <span style={styles.copyLabel}>出处</span>
-                    {distillMeta.thread_ids.length} 条对话（{distillMeta.thread_ids.slice(0, 5).join("、")}
-                    {distillMeta.thread_ids.length > 5 ? " 等" : ""}）——证据来自多条历史对话
+                    {distillMeta.thread_ids.map((id, i) => {
+                      const name = state.threads?.find(t => t.id === id)?.alias
+                      return <div key={id} title={id}>{i + 1} · {name || id}</div>
+                    })}
                   </div>
                 ) : null}
                 {distillMeta.suitable_for.length > 0 ? (
@@ -1995,7 +2076,7 @@ export function PacksPanel() {
                 ) : null}
                 {distillMeta.evidence.length > 0 ? (
                   <div style={{ marginTop: 4 }}>
-                    <div style={styles.distillEvidenceHead}>对话证据（来自本对话，可点开原对话核对）：</div>
+                    <div style={styles.distillEvidenceHead}>{distillMeta.from_all_history ? "各来源引文" : distillMeta.used_digest ? "对话摘要引文" : "对话摘录"}</div>
                     <ul style={{ margin: 0, paddingLeft: 16 }}>
                       {distillMeta.evidence.map((e, i) => (
                         <li key={i} style={styles.distillEvidenceLine}>
@@ -2168,7 +2249,7 @@ export function PacksPanel() {
                 checked={editor.tools_mode === "allowlist" || editor.preserve_tools}
                 onChange={() => setEditor({ ...editor, tools_mode: "allowlist" })}
               />
-              <span>仅允许勾选的工具（可收窄专业面）</span>
+              <span>{nativeTemplates ? "仅允许勾选的工具，留空则全部关闭" : "仅允许勾选的工具（可收窄专业面）"}</span>
             </label>
             {(editor.tools_mode === "allowlist" || editor.preserve_tools) && (
               <div style={styles.checkList}>

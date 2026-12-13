@@ -61,7 +61,7 @@ import {
   meetingUnmountShouldEnd,
 } from "../voice/meeting-capture-stop"
 import { formatMeetingDiarizeStatus, mapMeetingDiarizeError } from "../voice/meeting-diarize-copy"
-import { diarizeViaEmbeddingUpload, wavToRawPcm } from "../voice/meeting-diarize-upload"
+import { desktopGroupCount, diarizeViaEmbeddingUpload, wavToRawPcm } from "../voice/meeting-diarize-upload"
 import { mapLocalSttError } from "../voice/error-map"
 import {
   createSerialRefineQueue,
@@ -2067,7 +2067,7 @@ export function MeetingPanel(props: {
   const groupDesktopSpeech = async () => {
     const id = meetingIdRef.current
     if (!id || !nativeGrouping || !ensureAck() || capturing || busy) return
-    if (diarizeK < 2 || diarizeK > 6) { setError("请选择 2 到 6 个声音分组"); return }
+    if (liveTarget?.desktop_remote || (diarizeK !== 0 && (diarizeK < 2 || diarizeK > 6))) { setError("请使用本机转写，选择自动或 2 到 6 个声音分组"); return }
     const previous = transcriptRef.current
     const epoch = recordingEpochRef.current
     const current = () => mountedRef.current && meetingIdRef.current === id && recordingEpochRef.current === epoch
@@ -2081,7 +2081,7 @@ export function MeetingPanel(props: {
       if (!current()) return
       const scope = saved.desktop_acoustic
       if (!scope?.token || !Number.isSafeInteger(scope.usable)) throw new Error("请在开始转写前，在桌面允许本次声学分组。仅限本次完整原稿。")
-      if (scope.usable < 2 * diarizeK) throw new Error(`可用的未署名语音仅 ${scope.usable} 段。每组至少需要两段，请减少分组数或手动标注。`)
+      if (scope.usable < 2 * Math.max(2,diarizeK)) throw new Error(`可用的未署名语音仅 ${scope.usable} 段。每组至少需要两段，请减少分组数或手动标注。`)
       const normalized = (s: string) => s.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join("\n")
       if (previous !== transcriptRef.current || normalized(previous) !== normalized(formatLinesFromMeeting(saved.transcript))) {
         throw new Error("编辑稿与原稿不同，已保留现有文字。请在桌面校阅原稿。")
@@ -2092,13 +2092,14 @@ export function MeetingPanel(props: {
       if (!current()) return
       if (transcriptRef.current !== previous) throw new Error("已在桌面另存分组结果。编辑框保留后续输入。")
       const formatted = formatLinesFromMeeting(updated.transcript)
-      if (!formatted.trim() || updated.diarize?.method !== "audio_cluster" || updated.diarize.k !== diarizeK) throw new Error("无法核对分组结果，请在桌面查看")
+      const chosen = desktopGroupCount(updated.diarize, diarizeK, scope.usable)
+      if (!formatted.trim() || chosen === null) throw new Error("无法核对分组结果，请在桌面查看")
       transcriptRef.current = formatted
       transcriptDirtyRef.current = false
       setTranscript(formatted)
       setReadingOriginal(false)
       if (updated.minutes?.stale) setMinutesStale(true)
-      setImportStatus(`已按声音特征试分 ${diarizeK} 组，已有署名保留。请逐段复核，组号不代表真实身份。`)
+      setImportStatus(`已按声音特征试分 ${chosen} 组，已有署名保留。请逐段复核，组号不代表真实身份。`)
     } catch (cause) {
       if (current()) {
         setImportStatus(null)
@@ -2750,7 +2751,7 @@ export function MeetingPanel(props: {
               onChange={(e) => setDiarizeK(Math.min(6, Math.max(0, Number(e.target.value) || 0)))}
               style={{ marginLeft: 4, fontSize: 12 }}
             >
-              <option value={0}>{nativeGrouping ? "请选择" : "自动"}</option>
+              <option value={0}>自动</option>
               <option value={2}>2</option>
               <option value={3}>3</option>
               <option value={4}>4</option>
@@ -2759,7 +2760,8 @@ export function MeetingPanel(props: {
             </select>
           </label>
           <span style={{ fontSize: 10, color: tokens.textSecondary }}>
-            {nativeGrouping ? "开始转写前，请在桌面授权。每组至少两段未署名语音，结果需复核。" :
+            {liveTarget?.desktop_remote ? "外部转写请手动署名。声音分组仅用于本机转写。" :
+              nativeGrouping ? "开始转写前，请在桌面授权。自动尝试 2 至 6 组，每组至少两段未署名语音，结果需复核。" :
               "「自动」按说话人嵌入聚类估计人数（本机 · 实验 · 只标发言人N，非身份识别）"}
           </span>
           {!nativeGrouping && <label style={{ fontSize: 11, color: tokens.textSecondary, display: "flex", gap: 4, alignItems: "center" }}>
@@ -2793,7 +2795,7 @@ export function MeetingPanel(props: {
             全部标为默认
           </button>
           {nativeGrouping ? <button type="button" data-testid="meeting-native-group"
-            disabled={busy || capturing || !ack || !meetingId || diarizeK < 2}
+            disabled={busy || capturing || !ack || !meetingId || liveTarget?.desktop_remote === true}
             onClick={() => void groupDesktopSpeech()} style={btnStyle(false)}
             title="只根据已授权的临时声学特征分组，保留原稿和已有署名，结果需人工复核。">
             声音分组（实验）

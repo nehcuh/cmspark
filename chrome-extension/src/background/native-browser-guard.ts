@@ -11,7 +11,32 @@ type Bridge = { execute(name: string, params: Record<string, any>, scope: unknow
 
 const changed = {success:false, error:"SITE_TARGET_UNAVAILABLE"}
 const reads = new Set(["get_page_text","get_visible_page_structure","get_element_info","get_interactive_snapshot","wait_for"])
-const actions = new Set(["press_key","scroll","scroll_to","close_tab","click","dblclick","hover","select_option","type","navigate","fill_form","drag_and_drop"])
+const numbered = new Set(["get_element_info","click","dblclick","hover","select_option","type","navigate","fill_form","drag_and_drop"])
+const actions = new Set(["press_key","scroll","scroll_to","close_tab", ...numbered])
+
+type ExpectedDestination = {tabId?: number; url:string; current:() => boolean}
+const destinations = new Set<ExpectedDestination>()
+
+async function expecting(connection:ToolConnection, tabId:number|undefined, url:string, run:()=>Promise<Result>) {
+  let parsed:URL
+  try { parsed=new URL(url) } catch { return changed }
+  if (!["http:","https:"].includes(parsed.protocol) || parsed.username || parsed.password ||
+      parsed.href !== url || url !== parsed.origin + parsed.pathname) return changed
+  const pending = {tabId,url,current:connection.current}
+  destinations.add(pending)
+  try { return await run() } finally { destinations.delete(pending) }
+}
+
+// The desktop needs only the tab ID to revoke a grant. Echo the already
+// reviewed URL solely when matching an in-flight navigation receipt.
+export function nativeNavigationSignal(tabId:number, url?:string) {
+  for (const dest of destinations) {
+    if (url === dest.url && (dest.tabId === undefined || dest.tabId === tabId) && dest.current()) {
+      return {type:"tab.navigated",tabId,url:dest.url}
+    }
+  }
+  return {type:"tab.navigated",tabId}
+}
 
 // This is the only WS tool execution entry. The connection is captured before
 // asynchronous work starts, not when the page result is ready for delivery.
@@ -72,15 +97,102 @@ export async function withToolConnection(connection: ToolConnection | undefined,
       if (!site) continue
       // The keyed fingerprint covers query and fragment. Neither leaves
       // the worker. Rust retains the fingerprint locally, outside the model.
-      data.push({id:tab.id, url:site.url, title:tab.title, active:tab.active, navigation_key:site.navigation_key})
+      data.push({id:tab.id, url:site.url, title:tab.title, active:tab.active, navigation_key:site.navigation_key,
+        horizontal_scroll:typeof chrome.scripting?.executeScript === "function"})
       if (data.length === 64) break
     }
     return {success:true,data}
   }
-  if (tool === "list_tabs" || tool === "create_tab") return run()
+  if (params.__enterprise_guard !== undefined) return changed
+  if (tool === "list_tabs") return run()
+  if (tool === "create_tab") {
+    // Only the homepage of the *reviewed* HTTPS source, never an arbitrary
+    // URL (or another tab on the same site after the source navigated).
+    if (Object.keys(params).length !== 3 || params.active !== false || params.wait_for_load !== true ||
+        typeof params.url !== "string" || !params.url.startsWith("https://") ||
+        typeof connection.navigationKey !== "string") return changed
+    const tabs = await chrome.tabs.query({})
+    for (const tab of tabs) {
+      if (!connection.current()) return changed
+      const site = await target(tab)
+      if (site?.navigation_key !== connection.navigationKey || site.origin + "/" !== params.url) continue
+      if (!await matches(site.tab_id,connection.navigationKey) || !connection.current()) return changed
+      return expecting(connection,undefined,params.url,run)
+    }
+    return changed
+  }
+  if (tool === "close_tab" && (Object.keys(params).length !== 2 ||
+      params.__task_tab_cleanup?.automatic !== true ||
+      params.__task_tab_cleanup.navigation_key !== connection.navigationKey)) return changed
+  // A malformed native request must not enter the legacy free-form
+  // locator, URL or modifier paths. The snapshot code validates all IDs.
+  if (numbered.has(tool) && !Object.hasOwn(params,"snapshot_id")) return changed
+  if (tool === "press_key" && (!["PageUp","PageDown"].includes(params.key) ||
+      (params.code !== undefined && params.code !== params.key) ||
+      Object.keys(params).some(k => !["tabId","key","code"].includes(k)))) return changed
+  const horizontal = (tool === "scroll" || tool === "scroll_to") && Object.hasOwn(params,"deltaX")
+  if (tool === "scroll" || tool === "scroll_to") {
+    const delta = horizontal ? params.deltaX : params.deltaY
+    if (Object.keys(params).length !== 2 || !Number.isSafeInteger(delta) || !delta || Math.abs(delta) > 1200) return changed
+  }
   if ((!reads.has(tool) && !actions.has(tool)) || !await matches(params.tabId,connection.navigationKey) ||
       !connection.current()) return changed
-  const result = await run()
-  if (!connection.current() || (reads.has(tool) && !await matches(params.tabId,connection.navigationKey))) return changed
+  const result = tool === "navigate"
+    ? await expecting(connection,params.tabId,params.target_url,run)
+    : await run()
+  if (!connection.current() || ((reads.has(tool) || horizontal) && !await matches(params.tabId,connection.navigationKey))) return changed
   return connection.current() ? result : changed
+}
+
+// Legacy scroll defaults a missing/zero deltaY to 500, may dispatch a wheel
+// event and can fall back to PageDown. Keep the horizontal path isolated:
+// bind to the verified document and its route, scroll once, no input events.
+export async function nativeHorizontalScroll(connection: ToolConnection, tabId: number, delta: number): Promise<Result> {
+  if (!connection.native || !connection.current() || !Number.isSafeInteger(delta) || !delta || Math.abs(delta) > 1200) return changed
+  try {
+    const frames = await chrome.scripting.executeScript({
+      target:{tabId, frameIds:[0]}, world:"ISOLATED", func:() => location.href,
+    })
+    const page = frames[0]
+    if (frames.length !== 1 || page.frameId !== 0 || !page.documentId || !page.result ||
+        (await browserSiteTarget(tabId,page.result))?.navigation_key !== connection.navigationKey ||
+        !await matches(tabId,connection.navigationKey) || !connection.current()) return changed
+    const results = await chrome.scripting.executeScript({
+      target:{tabId, documentIds:[page.documentId]}, world:"ISOLATED", args:[page.result,delta],
+      func:(expected:string, dx:number) => {
+        if (window !== top || location.href !== expected || !document.body ||
+            document.querySelector('dialog[open],[aria-modal="true"]')) return null
+        let target: Element | null = null
+        let area = 0
+        const elements = document.body.getElementsByTagName("*")
+        for (let i=0; i < Math.min(elements.length, 1024); ++i) {
+          const el = elements[i]
+          if (!(el instanceof HTMLElement) || el.clientWidth < 80 || el.clientHeight < 40 ||
+              el.scrollWidth <= el.clientWidth || el.isContentEditable ||
+              el.closest('input,textarea,select,button,[aria-hidden="true"],[inert],[role="textbox"]') ||
+              !["auto","scroll","overlay"].includes(getComputedStyle(el).overflowX) ||
+              !el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) continue
+          const r = el.getBoundingClientRect()
+          const left=Math.max(0,r.left), right=Math.min(innerWidth,r.right)
+          const upper=Math.max(0,r.top), lower=Math.min(innerHeight,r.bottom)
+          if (left>=right || upper>=lower || (right-left)*(lower-upper)<=area ||
+              !el.contains(document.elementFromPoint((left+right)/2,(upper+lower)/2))) continue
+          target=el
+          area=(right-left)*(lower-upper)
+        }
+        if (!target) {
+          target=document.scrollingElement
+          if (!target || target.scrollWidth <= target.clientWidth ||
+              ["hidden","clip"].includes(getComputedStyle(target).overflowX)) return false
+        }
+        const before = target.scrollLeft
+        target.scrollBy({left:dx,top:0,behavior:"instant"})
+        return target.scrollLeft !== before
+      },
+    })
+    const row = results[0]
+    if (!connection.current() || results.length !== 1 || row.frameId !== 0 || row.documentId !== page.documentId ||
+        typeof row.result !== "boolean") return changed
+    return {success:true, data:{axis:"x",deltaRequested:delta,moved:row.result}}
+  } catch { return changed }
 }

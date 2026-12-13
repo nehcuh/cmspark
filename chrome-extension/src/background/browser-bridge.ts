@@ -6,7 +6,7 @@ import { PageSanitizer, pageSanitizer } from "./page-sanitizer"
 import { fetchImageAsBase64, promoteFetchSrc, sanitizeImageDim } from "./image-extract-utils"
 import { selectorJsLiteral } from "./selector-js-literal"
 import { browserSiteTarget } from "./browser-site-target"
-import { withToolConnection, type ToolConnection } from "./native-browser-guard"
+import { nativeHorizontalScroll, withToolConnection, type ToolConnection } from "./native-browser-guard"
 import { readDesktopCaptureGuard } from "../sidepanel/voice/desktop-capture-guard"
 import { TaskTabs, taskTabOwner, taskTabHasEdits, type TaskTabOwner } from "./task-tabs"
 import { executeEnterpriseBrowser, enterpriseProfileId } from "./enterprise-browser"
@@ -120,8 +120,16 @@ export class BrowserBridge {
   private tabQueue = new TabQueue()
   /** D13: same-tab browser_download mutual exclusion (reject, do not queue). */
   downloadBusyTabs: Set<number> = new Set()
+  // chrome.tabs.onRemoved can fire before tabs.remove resolves. During
+  // that call the task's own receipt will invalidate the tab in Rust.
+  private removingTaskTabs = new Set<number>()
+  removingTaskTab(id: number) { return this.removingTaskTabs.has(id) }
   private taskTabs = new TaskTabs({
-    tab: id => chrome.tabs.get(id), remove: id => chrome.tabs.remove(id),
+    tab: id => chrome.tabs.get(id),
+    remove: async id => {
+      this.removingTaskTabs.add(id)
+      try { await chrome.tabs.remove(id) } finally { this.removingTaskTabs.delete(id) }
+    },
     edited: taskTabHasEdits, busy: id => this.downloadBusyTabs.has(id),
     captureGuard: readDesktopCaptureGuard,
   })
@@ -185,11 +193,11 @@ export class BrowserBridge {
       downloadBusyTabs: this.downloadBusyTabs,
       tabQueueRun: (id, fn) => this.tabQueue.run(id, fn),
       executeInner: (name, p) => withToolConnection(connection, name, p,
-        () => this.executeInner(name, p, owner, observation, taskOwner)),
+        () => this.executeInner(name, p, owner, observation, taskOwner, connection)),
     }) } finally { if (observation?.state === "capturing") await this.snapshots.cache.finish(observation) }
   }
 
-  private async executeInner(toolName: string, params: Record<string, any>, owner?: SnapshotOwner, observation?: SnapshotSlot, taskOwner?: TaskTabOwner): Promise<ToolResult> {
+  private async executeInner(toolName: string, params: Record<string, any>, owner?: SnapshotOwner, observation?: SnapshotSlot, taskOwner?: TaskTabOwner, connection?: ToolConnection): Promise<ToolResult> {
     const numbered = ["get_element_info", "click", "type", "hover", "dblclick", "select_option", "fill_form", "drag_and_drop", "navigate"].includes(toolName) && hasSnapshotLocator(params)
     if (toolName === "get_interactive_snapshot" || numbered) {
       try {
@@ -230,9 +238,9 @@ export class BrowserBridge {
           }
           return await this.listTabs()
         case "create_tab":
-          return await this.createTab(params, taskOwner)
+          return await this.createTab(params, taskOwner, connection)
         case "close_tab":
-          return await this.closeTab(params, taskOwner)
+          return await this.closeTab(params, taskOwner, connection)
         case "navigate":
           return await this.navigate(params)
         case "screenshot":
@@ -266,6 +274,9 @@ export class BrowserBridge {
           return await this.fillForm(params)
         case "scroll":
         case "scroll_to":
+          if (connection?.native && Object.hasOwn(params, "deltaX")) {
+            return await nativeHorizontalScroll(connection, params.tabId, params.deltaX)
+          }
           return await this.scroll(params)
         case "press_key":
           return await this.pressKey(params)
@@ -777,11 +788,27 @@ export class BrowserBridge {
     }
   }
 
-  private async createTab(params: Record<string, any>, owner?: TaskTabOwner): Promise<ToolResult> {
-    const tab = await chrome.tabs.create({
-      url: params.url || "about:blank",
-      active: params.active !== false,
-    })
+  private async createTab(params: Record<string, any>, owner?: TaskTabOwner, connection?: ToolConnection): Promise<ToolResult> {
+    const denied = { success:false, error:"TASK_TAB_UNVERIFIED" }
+    const creating = !!owner && params.keep_open !== true
+    if (connection?.native && (!creating || !connection.current() || !chrome.tabs.onActivated)) return denied
+    // Chrome can emit activation before the create callback. Keep only the
+    // IDs seen during that callback, then let the normal adoption listener
+    // protect the claim while waiting for navigation and fingerprinting.
+    const early = new Set<number>()
+    const activated = ({tabId}: chrome.tabs.TabActiveInfo) => { early.add(tabId) }
+    if (creating && params.active === false) chrome.tabs.onActivated?.addListener(activated)
+    let tab: chrome.tabs.Tab
+    try {
+      tab = await chrome.tabs.create({
+        url: params.url || "about:blank",
+        active: params.active !== false,
+      })
+    } finally {
+      if (creating && params.active === false) chrome.tabs.onActivated?.removeListener(activated)
+    }
+    const token = creating && owner && tab.id ? this.taskTabs.created(tab.id, owner) : undefined
+    if (token && tab.id && (early.has(tab.id) || (params.active === false && tab.active))) this.taskTabs.adopt(tab.id)
     // chrome.tabs.create often returns before navigation finishes (thread 1snvlv:
     // {id, url:"", title:""} → model called wait_for({tabId}) and hit schema/runtime mismatch).
     let updated = tab
@@ -791,17 +818,29 @@ export class BrowserBridge {
       await this.waitForTabLoad(tab.id, 12_000)
       updated = await chrome.tabs.get(tab.id)
     }
-    const target = owner && params.keep_open !== true && typeof updated.id === "number"
+    const target = token && updated.id && updated.id === tab.id
       ? await browserSiteTarget(updated.id, updated.url || updated.pendingUrl) : undefined
-    const claim = target && owner ? { token: this.taskTabs.created(target.tab_id, owner), target } : undefined
+    const claim = target && token ? { token, target } : undefined
+    if (connection?.native) {
+      // Do not forward a redirect URL, query, fragment or page title.
+      if (!claim || !connection.current() || updated.pendingUrl || updated.incognito || updated.active ||
+          updated.url !== params.url || claim.target.url !== params.url) {
+        if (tab.id && token) this.taskTabs.forget(tab.id)
+        return denied
+      }
+      return { success:true, data:{id:updated.id,url:params.url,task_tab:claim} }
+    }
     return { success: true, data: { id: updated.id, url: updated.url, title: updated.title,
       ...(claim ? { task_tab: claim } : {}) } }
   }
 
-  private async closeTab(params: Record<string, any>, owner?: TaskTabOwner): Promise<ToolResult> {
+  private async closeTab(params: Record<string, any>, owner?: TaskTabOwner, connection?: ToolConnection): Promise<ToolResult> {
     const tabId = this.getTabId(params)
+    if (connection?.native && (!owner || params.__task_tab_cleanup?.automatic !== true)) {
+      return {success:false,error:"TASK_TAB_UNVERIFIED"}
+    }
     if (params.__task_tab_cleanup !== undefined) {
-      const result = await this.taskTabs.close(tabId, params.__task_tab_cleanup, owner)
+      const result = await this.taskTabs.close(tabId, params.__task_tab_cleanup, owner, connection?.current)
       if (result.success) this.attachedTabs.delete(tabId)
       return result
     }

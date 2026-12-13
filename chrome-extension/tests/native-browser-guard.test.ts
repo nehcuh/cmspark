@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import {runConnectedTool, withToolConnection} from "../src/background/native-browser-guard"
+import {browserSiteTarget, forgetBrowserDocument} from "../src/background/browser-site-target"
+import {nativeNavigationSignal, runConnectedTool, withToolConnection} from "../src/background/native-browser-guard"
 import {BrowserBridge} from "../src/background/browser-bridge"
 
 const original = {id:41,url:"https://fixture.test/page?secret=1#private",title:"Fixture",active:true}
@@ -85,4 +86,161 @@ test("a dropped authenticated socket cannot pass a pending page response, except
     assert.equal(wire.length,0)
     assert.ok(!JSON.stringify(log).includes("private"))
   }
+})
+
+test("native scope refuses legacy selectors, URL overrides, key modifiers and mixed axis scrolling", async () => {
+  const previous = (globalThis as any).chrome
+  ;(globalThis as any).chrome = {tabs:{get:async()=>original,query:async()=>[original]}}
+  try {
+    let calls=0
+    const run=async()=>{calls++; return {success:true}}
+    const listing=await withToolConnection(connection,"list_tabs",{},run)
+    const scope={...connection,navigationKey:listing.data[0].navigation_key}
+    assert.equal(listing.data[0].horizontal_scroll,false)
+    for (const [name, args] of [
+      ["click",{text:"Save"}], ["type",{selector:"input",value:"value"}],
+      ["navigate",{url:"https://other.test/"}], ["press_key",{key:"PageDown",shiftKey:true}],
+      ["press_key",{key:"PageUp",code:"Enter"}], ["scroll",{deltaX:15,deltaY:0}],
+      ["scroll",{deltaX:0}], ["scroll_to",{deltaX:1.2}], ["scroll",{deltaY:-1201}],
+      ["get_page_text",{__enterprise_guard:{}}]
+    ] as const) {
+      const argsWithId={tabId:41,...args}
+      assert.equal((await withToolConnection(scope,name,argsWithId,run)).success,false)
+      assert.equal((await withToolConnection({...scope,native:false},name,argsWithId,run)).success,true)
+    }
+    assert.equal(calls,10)
+  } finally { (globalThis as any).chrome=previous }
+})
+
+test("native horizontal scroll pins the document, refuses replacement and has no key fallback",async()=>{
+  const previous=(globalThis as any).chrome
+  let mode="ok",reads=0,actions=0,attached=0,active=true
+  ;(globalThis as any).chrome={
+    debugger:{onDetach:{addListener(){}},attach:async()=>{attached++}},
+    tabs:{query:async()=>[original],get:async()=>original},storage:{local:{get:async()=>({})}},
+    scripting:{executeScript:async ({target,world,args}:any)=>{
+      assert.equal(world,"ISOLATED")
+      if (target.frameIds) {
+        reads++
+        assert.deepEqual(target,{tabId:41,frameIds:[0]})
+        if (mode==="disconnected") active=false
+        return [{frameId:0,documentId:mode==="unbound"?undefined:"D",
+          result:mode==="stale"?original.url+"x":original.url}]
+      }
+      assert.deepEqual(target,{tabId:41,documentIds:["D"]})
+      assert.deepEqual(args,[original.url,250])
+      actions++
+      return [{frameId:0,documentId:mode==="replaced"?"E":"D",result:false}]
+    }},
+  }
+  try {
+    const bridge=new BrowserBridge()
+    const listing=await bridge.execute("list_tabs",{},undefined,undefined,connection)
+    assert.equal(listing.data[0].horizontal_scroll,true)
+    const scope={native:true,current:()=>active,navigationKey:listing.data[0].navigation_key}
+    for (mode of ["ok","unbound","stale","replaced","disconnected"]) {
+      const result=await bridge.execute("scroll",{tabId:41,deltaX:250},undefined,undefined,scope)
+      assert.equal(result.success,mode==="ok",mode)
+      assert.ok(!JSON.stringify(result).includes("secret"))
+      if (result.success) assert.deepEqual(result.data,{axis:"x",deltaRequested:250,moved:false})
+    }
+    assert.equal(reads,5)
+    assert.equal(actions,2)
+    assert.equal(attached,0)
+  } finally { (globalThis as any).chrome=previous }
+})
+
+test("only a current source opens a native background homepage and its claim protects early adoption and redirects",async()=>{
+  const previous=(globalThis as any).chrome
+  let bridge!: BrowserBridge
+  const activated=new Set<(v:{tabId:number})=>void>()
+  const signal=()=>activated.forEach(cb=>cb({tabId:77}))
+  const homepage={id:77,url:"https://fixture.test/",active:false,title:"secret title"}
+  const owner={thread_id:"reviewed",execution_id:"11111111-1111-4111-8111-111111111111"}
+  let mode="ok",created=0,removed=0
+  ;(globalThis as any).chrome={
+    debugger:{onDetach:{addListener(){}}},storage:{local:{get:async()=>({})}},
+    scripting:{executeScript:async()=>[{frameId:0,result:{edited:false,child_frames:0}}]},
+    tabs:{
+      query:async()=>[original],
+      get:async(id:number)=>id===41 ? (mode==="stale"?{...original,url:original.url+"x"}:original) :
+        (mode==="redirect"?{...homepage,url:homepage.url+"?secret=1"}:homepage),
+      onActivated:{addListener:(fn:any)=>activated.add(fn),removeListener:(fn:any)=>activated.delete(fn)},
+      create:async()=>{created++; if(mode==="early") signal(); return homepage},
+      remove:async(id:number)=>{assert.equal(id,77);assert.ok(bridge.removingTaskTab(id));removed++},
+    },
+  }
+  try {
+    bridge = new BrowserBridge()
+    ;(bridge as any).waitForTabLoad=async()=>{if(mode==="loading") signal()}
+    const listing=await bridge.execute("list_tabs",{},undefined,undefined,connection)
+    const source={...connection,navigationKey:listing.data[0].navigation_key}
+    const params={url:homepage.url,active:false,wait_for_load:true}
+    const open=(p:object,o:unknown,scope=source)=>bridge.execute("create_tab",p,undefined,o,scope)
+    for(const changed of [{active:true},{url:"https://other.test/"},{url:homepage.url+"?secret=1"},{keep_open:true}]) {
+      assert.equal((await open({...params,...changed},owner)).success,false)
+    }
+    assert.equal((await open(params,undefined)).success,false)
+    assert.equal((await open(params,owner,{...source,navigationKey:undefined})).success,false)
+    mode="stale"
+    assert.equal((await open(params,owner)).success,false)
+    assert.equal(created,0)
+    mode="redirect"
+    const redirect=await open(params,owner)
+    assert.equal(redirect.success,false)
+    assert.ok(!JSON.stringify(redirect).includes("secret"))
+    for (mode of ["early","loading","ok"]) {
+      const result=await open(params,owner)
+      assert.equal(result.success,true)
+      assert.ok(!JSON.stringify(result).includes("secret"))
+      assert.equal(activated.size,1)
+      const {target,token}=result.data.task_tab
+      const scope={...connection,navigationKey:target.navigation_key}
+      const close=(extra:object)=>bridge.execute("close_tab",{tabId:77,...extra},undefined,owner,scope)
+      assert.equal((await close({})).success,false)
+      const guard={token,automatic:true,navigation_key:target.navigation_key}
+      assert.equal((await close({__task_tab_cleanup:{...guard,automatic:false}})).success,false)
+      assert.equal((await close({__task_tab_cleanup:guard})).success,mode==="ok")
+      assert.equal(removed,mode==="ok"?1:0)
+    }
+    assert.equal(created,4)
+  } finally { (globalThis as any).chrome=previous }
+})
+
+test("same-address reload and another tab never share an observation; user navigation broadcasts no URL", async () => {
+  const previous = (globalThis as any).chrome
+  ;(globalThis as any).chrome = {tabs:{get:async()=>original,query:async()=>[original]}}
+  try {
+    const old = (await browserSiteTarget(41,original.url))!.navigation_key
+    assert.ok(old!==(await browserSiteTarget(42,original.url))!.navigation_key)
+    assert.equal(old,(await browserSiteTarget(41,original.url))!.navigation_key)
+    forgetBrowserDocument(41)
+    const fresh = (await browserSiteTarget(41,original.url))!.navigation_key
+    assert.ok(old!==fresh)
+    let calls=0
+    const run=async()=>{calls++;return {success:true}}
+    const outdated={...connection,navigationKey:old}
+    assert.equal((await withToolConnection(outdated,"get_page_text",{tabId:41},run)).success,false)
+    assert.equal(calls,0)
+    const revoked={type:"tab.navigated",tabId:41}
+    for (const url of [original.url,"file:///private","chrome://settings","https://user:secret@site.test/"])
+      assert.deepEqual(nativeNavigationSignal(41,url),revoked)
+    let active=true
+    const scope={native:true,current:()=>active,navigationKey:fresh}
+    const dest="https://fixture.test/reviewed"
+    const move=(url:string)=>withToolConnection(scope,"navigate",{tabId:41,snapshot_id:"test",target_url:url},async()=>{
+      assert.deepEqual(nativeNavigationSignal(41,dest),{...revoked,url:dest})
+      assert.deepEqual(nativeNavigationSignal(42,dest),{...revoked,tabId:42})
+      assert.deepEqual(nativeNavigationSignal(41,dest+"?hidden=1"),revoked)
+      active=false
+      assert.deepEqual(nativeNavigationSignal(41,dest),revoked)
+      return run()
+    })
+    assert.equal((await move(dest+"#secret")).success,false)
+    assert.equal(calls,0)
+    await move(dest)
+    assert.equal(calls,1)
+    active=true
+    assert.deepEqual(nativeNavigationSignal(41,dest),revoked)
+  } finally { (globalThis as any).chrome=previous }
 })

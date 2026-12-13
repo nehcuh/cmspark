@@ -27,5 +27,9 @@ test("late followup does not replace current selection after A-B-A or another pa
   }
   const current = agentReducer(state, { type: "SET_FLEET", fleet: reply("A", 5) })
   assert.equal(agentReducer(current, { type: "SET_FLEET", fleet: base }).fleet?.native_followup?.thread_id, "A")
+  const released = agentReducer(current, { type: "INVALIDATE_FLEET_REPORT", threadId: "A" })
+  assert.equal(released.fleet?.native_followup, undefined)
+  assert.equal(agentReducer(released, { type: "SET_FLEET", fleet: reply("A", 5) }), released)
+  assert.equal(agentReducer(current, { type: "SET_CONNECTION", state: "disconnected" }).fleet, null)
   assert.equal(agentReducer({ ...current, activeThreadSelectionRevision: 7 }, { type: "SET_FLEET", fleet: base }).fleet?.native_followup, undefined)
 })

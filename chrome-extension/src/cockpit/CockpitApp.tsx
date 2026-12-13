@@ -584,7 +584,7 @@ export function ConfirmElevated({
           : undefined,
     })
     onResolved(request.confirmation_id)
-    if (canStop) {
+    if (canStop && !request.atomic_stop) {
       chrome.runtime.sendMessage({ type: "chat.abort", threadId: stopTargetId! })
     }
   }

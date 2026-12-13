@@ -691,6 +691,7 @@ export function useWebSocket() {
             type: "ADD_SECURITY_CONFIRMATION",
             request: {
               confirmation_id: msg.confirmation_id,
+              atomic_stop: msg.atomic_stop === true,
               tool_name: msg.tool_name,
               dangerous_apis: Array.isArray(msg.dangerous_apis) ? msg.dangerous_apis : [],
               code_preview: msg.code_preview || "",
@@ -793,9 +794,12 @@ export function useWebSocket() {
           }
           break
         }
-        case "board.get":
+        case "fleet.followup.invalidated":
         case "board.stopped":
         case "board.released":
+          dispatch({ type: "INVALIDATE_FLEET_REPORT", threadId: msg.thread_id })
+          break
+        case "board.get":
         case "board.add_hint_result":
           // BoardPanel listens via sendMessage callback; no store field required
           break
@@ -1649,6 +1653,7 @@ export function useWebSocket() {
             registered: Array.isArray(local.registered) ? local.registered.filter(allowed).slice(0, 3) : [],
             dictation: local.dictation === true,
             refine: local.refine === true,
+            preload: ["loading", "ready", "failed"].includes(local.preload) ? local.preload : "idle",
             operation: allowed(local.operation?.modelId) && ["install", "remove", "downloading"].includes(local.operation?.status)
               ? { modelId: local.operation.modelId, status: local.operation.status,
                 percent: Number.isInteger(local.operation.percent) ? Math.max(0, Math.min(100, local.operation.percent)) : 0 }
