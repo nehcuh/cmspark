@@ -69,6 +69,15 @@ jobs:
         run: |
           cd chrome-extension && npm run build && npm test
 
+  native:
+    name: Test and package standalone Rust desktops
+    needs: preflight
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rust-desktop.yml
+    with:
+      release_assets: true
+
   package:
     name: Build (${{ matrix.platform }})
     needs: preflight
@@ -287,9 +296,9 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: package
+    needs: [package, native]
     # Only create a release for a real tag — workflow_dispatch dry-runs stop here.
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -329,6 +338,7 @@ jobs:
           # official installer is CMspark-Setup-v*.exe).
           find artifacts -type f -name 'cmspark-*.zip' -exec cp -v {} dist-release/ \;
           find artifacts -type f -name 'CMspark-Setup-v*.exe' -exec cp -v {} dist-release/ \;
+          bash scripts/stage-native-release.sh "$GITHUB_REF_NAME"
           cd dist-release
           if ! ls CMspark-Setup-v*.exe >/dev/null 2>&1; then
             echo "ERROR: CMspark-Setup-v*.exe missing after flatten — refuse zip-only release" >&2
@@ -336,9 +346,9 @@ jobs:
             exit 1
           fi
           if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum cmspark-*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS
+            sha256sum cmspark-*.zip CMspark-Native-v*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS
           else
-            shasum -a 256 cmspark-*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS
+            shasum -a 256 cmspark-*.zip CMspark-Native-v*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS
           fi
           # REL-2: lightweight SBOM pointer (full CycloneDX deferred until signed tooling)
           {
@@ -378,7 +388,16 @@ jobs:
             and [`docs/supply-chain.md`](https://github.com/nehcuh/cmspark/blob/main/docs/supply-chain.md).
 
             ### Downloads
-            Each zip is **self-contained** for its platform — companion bundle,
+            **CMspark Native** is the standalone Rust desktop. Choose the ZIP for
+            your system and compare its SHA-256 with the release digest before opening.
+            The Apple Silicon ZIP (`CMspark-Native-v*-arm64.zip`) contains an
+            ad-hoc signed app without Developer ID notarization. The Linux x64 and
+            Windows x64 ZIPs (`CMspark-Native-v*-linux-x64.zip` and
+            `CMspark-Native-v*-windows-x64.zip`) include installation instructions.
+            Windows binaries lack Authenticode signatures. Existing installations
+            and data are kept separate. [Standalone guide](https://github.com/nehcuh/cmspark/blob/${{ github.ref_name }}/rust/desktop/README.md).
+
+            **Integrated edition** ZIPs are self-contained for each platform — companion bundle,
             Chrome extension (`chrome-extension/`, load unpacked), Node runtime
             (sha256-verified against nodejs.org), builtin skills, and platform
             host/tray assets as listed below:
@@ -390,7 +409,7 @@ jobs:
             | `cmspark-v*-windows-x64.zip` | Windows x64 | `host-scripts-win/*.ps1`, `qwen-vl-worker.py` |
             | `CMspark-Setup-v*.exe` | Windows x64 installer | Same files as the zip; per-user `%LOCALAPPDATA%\CMspark` |
 
-            All platforms also include pinned DeepSeek LibreOffice Kit 0.1.5,
+            Integrated packages also include pinned DeepSeek LibreOffice Kit 0.1.5,
             its selected engine, workers, dependencies, source recipes and
             license notices. Release verification executes bilingual DOC
             conversion using the packaged Node 22.23.4 from a relocated directory.

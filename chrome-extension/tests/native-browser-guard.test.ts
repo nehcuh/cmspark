@@ -244,3 +244,33 @@ test("same-address reload and another tab never share an observation; user navig
     assert.deepEqual(nativeNavigationSignal(41,dest),revoked)
   } finally { (globalThis as any).chrome=previous }
 })
+test("a native comparison requires separate approval on the active exact two-dot page, within the same text limit",async()=>{
+  const previous=(globalThis as any).chrome
+  const url="https://github.com/example/fixture/compare/"+"a".repeat(40)+".."+"b".repeat(40)
+  let tab={...original,windowId:5,url}
+  const win={id:5,type:"normal",state:"normal"}
+  ;(globalThis as any).chrome={tabs:{get:async()=>tab},windows:{getLastFocused:async()=>win}}
+  try {
+    const codeComparison={diff_text:"synthetic"}
+    const data={text:"example",threats_removed:[],provenance:{truncated:false,channel:"isolated"},codeComparison}
+    const read=async(review:boolean,action=async()=>({success:true,data}))=>{
+      const navigationKey=(await browserSiteTarget(41,tab.url))?.navigation_key
+      return withToolConnection({...connection,navigationKey},"get_page_text",
+        {tabId:41,...(review?{review_comparison:true}:{})},action)
+    }
+    assert.equal((await read(false)).data.codeComparison,undefined)
+    const explicit=await read(true)
+    assert.deepEqual(explicit.data.codeComparison,codeComparison)
+    assert.equal(explicit.data.review_comparison,true)
+    assert.equal((await read(true,async()=>({success:true,data:{...data,text:"x".repeat(24*1024)}}))).success,false)
+    assert.equal((await read(true,async()=>({success:true,data:{...data,provenance:{truncated:false,channel:"main"}}}))).success,false)
+    assert.equal((await read(true,async()=>{tab.active=false;return{success:true,data}})).success,false)
+    let reads=0
+    for(const invalid of [{...tab,active:false},{...tab,active:true,url:url+"?secret=1"},{...tab,active:true,url:url.replace("..","...")},
+      {...tab,active:true,windowId:8},{...tab,active:true,url:url.replace("github.com","github.com.example.invalid")}]) {
+      tab=invalid
+      assert.equal((await read(true,async()=>{reads++;return{success:true,data}})).success,false)
+    }
+    assert.equal(reads,0)
+  } finally {(globalThis as any).chrome=previous}
+})

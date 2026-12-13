@@ -6,6 +6,7 @@ import { isReasoningEffort, type ReasoningEffort } from "../sidepanel/utils/reas
 
 import { forwardSiteCounterSettings, noteSiteCounterUiSelection } from "./site-counter-settings"
 import { WSClient } from "./ws-client"
+import { consentPicture, readPicture, discardPictures } from "./native-picture"
 import { nativeNavigationSignal, runConnectedTool } from "./native-browser-guard"
 import { forgetBrowserDocument } from "./browser-site-target"
 import { forwardConfigGet } from "./config-get-forward"
@@ -329,6 +330,7 @@ function init() {
     onStateChange: handleStateChange,
     onConnectionLost: () => {
       enterpriseTrust.disconnect()
+      discardPictures()
       notesRelay.disconnect()
       recordingReader.disconnect()
       clearMirrorOnDisconnect()
@@ -350,7 +352,13 @@ function init() {
       return
     }
     if (port.name === MEETING_VISUAL_PORT) { meetingVisualRelay.attach(port, chrome.runtime.id, wsClient); return }
-    if (port.name === COCKPIT_NATIVE_PORT) { void cockpitNativeRelay.attach(port); return }
+    if (port.name === COCKPIT_NATIVE_PORT) {
+      // Only Companion owns the optional Windows native window-tag helper.
+      // The Rust host reviews each operation through the ordinary Cockpit.
+      if (wsClient?.isNativeDesktop()) { port.disconnect(); return }
+      void cockpitNativeRelay.attach(port)
+      return
+    }
     if (port.name === "cmspark-sidepanel") {
       logToCompanion("info", "extension.sidepanel_port_connected", {})
       port.onDisconnect.addListener(() => {
@@ -397,6 +405,7 @@ function handleStateChange(state: "connected" | "connecting" | "disconnected") {
 
   if (state === "disconnected") {
     enterpriseTrust.disconnect()
+    discardPictures()
     notesRelay.disconnect()
     miniRelay.disconnect()
     meetingVisualRelay.disconnect()
@@ -531,6 +540,7 @@ async function handleCompanionMessage(msg: any) {
           ok,
           ...(error ? { error } : {}),
           ...(meetingOpened ? { meeting_opened: true } : {}),
+          ...(native && msg.window_picker === true ? { window_picker: true } : {}),
           ...(meetingOpened && msg.meeting_id ? { meeting_id: msg.meeting_id } : {}),
           ...(typeof msg.destination === "string" && (native || msg.destination.startsWith("mini_")) ? { destination: msg.destination } : {}),
         })
@@ -544,7 +554,11 @@ async function handleCompanionMessage(msg: any) {
         reply(false)
         return
       }
-      const mini = miniPagePath(msg.destination, msg.ticket, msg.meeting_id)
+      if (!native && msg.window_picker !== undefined) {
+        reply(false)
+        return
+      }
+      const mini = miniPagePath(msg.destination, msg.ticket, msg.meeting_id, msg.window_picker)
       if (mini) {
         const url = chrome.runtime.getURL(mini)
         if (msg.destination === "mini_todo" || msg.destination === "mini_meeting") {
@@ -1286,12 +1300,24 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
           return true
         }
         wsClient.setSecret(secret, ok => {
-          sendResponse(ok ? { ok } : { ok: false, error: "未更改配对。请确认桌面端已开启连接、扩展 ID 和配对码完整，且允许保存在本机。" })
+          sendResponse(ok ? { ok } : { ok: false, error: "未更改配对。请在桌面端点「配对」后重新粘贴完整配对码，并允许保存在本机。" })
         })
         return true
       }
 
+      case "cockpit.picture": {
+        const request = getHydrateSnapshot().pendingConfirmations.find(p => p.confirmation_id===message.confirmation_id)
+        readPicture(request, sender).then(value=>sendResponse(value || {ok:false})).catch(()=>sendResponse({ok:false}))
+        return true
+      }
       case "security.confirmation.response":
+        if (message.image_reviewed === true) {
+          const pending = getHydrateSnapshot().pendingConfirmations.find(p => p.confirmation_id===message.confirmation_id)
+          if (!consentPicture(pending, message, sender)) {
+            sendResponse({ok:false})
+            return true
+          }
+        }
         wsClient.invalidateCockpitIdle()
         // Forward full Side Panel fields: add_to_whitelist, nonce_response,
         // add_to_thread_whitelist, stop_thread. Companion handleSecurityConfirmationResponse

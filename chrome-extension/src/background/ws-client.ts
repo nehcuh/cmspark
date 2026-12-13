@@ -58,14 +58,21 @@ async function hmacSha256Hex(secret: string, message: string): Promise<string> {
     .join("")
 }
 
-type Auth = { fileUploadParts: boolean; chatContextControls: boolean; native: boolean }
+type NativeReceipt = { transcript: string; proof: string }
+type Auth = { fileUploadParts: boolean; chatContextControls: boolean; native: boolean; receipt?: NativeReceipt }
 const HANDSHAKE_MS = 8000
 const legacyCode = (s: string) => s.length === 64 && /^[a-f0-9]+$/.test(s)
+
+/** Validate the complete value without opening a socket or remembering it. */
+export function pairingCodeKind(code: string): "native" | "legacy" | null {
+  return nativePort(code) ? "native" : legacyCode(code) ? "legacy" : null
+}
 
 /** Both reconnects and Settings use the very same handshake. The provisional
  *  socket never receives application handlers or a queue of outgoing frames. */
 function authenticate(socket: WebSocket, url: string, load: () => Promise<string | null>,
   current: () => boolean, ready: (auth: Auth) => void) {
+  let receipt: NativeReceipt | undefined
   let challenged = false
   let expected: string | null | undefined
   const live = () => current() && socket.readyState === WebSocket.OPEN
@@ -84,6 +91,7 @@ function authenticate(socket: WebSocket, url: string, load: () => Promise<string
       port ? hmacSha256Hex(secret, transcript("desktop")) : null,
     ])
     if (!live()) return
+    if (desktop) receipt = { transcript: transcript("desktop"), proof: desktop }
     expected = desktop
     socket.send(JSON.stringify({ type: "auth.handshake", proof, protocol_version: 1,
       ...(port && { native_auth: 1, client_nonce: clientNonce }) }))
@@ -105,7 +113,7 @@ function authenticate(socket: WebSocket, url: string, load: () => Promise<string
     // Legacy Companion can omit the version. Newer peers negotiate v1.
     const version = msg.negotiated_protocol_version ?? msg.protocol_version
     if (version != null && version !== 1) return reject()
-    ready({ fileUploadParts: msg.file_upload_parts === 1, chatContextControls: msg.chat_context_controls === 1, native: expected !== null })
+    ready({ fileUploadParts: msg.file_upload_parts === 1, chatContextControls: msg.chat_context_controls === 1, native: expected !== null, receipt })
   }
 }
 
@@ -128,6 +136,7 @@ export class WSClient {
   private authenticated = false
   private fileUploadParts = false
   private chatContextControls = false
+  private receipt?: NativeReceipt
   private native = false
   private meetingAuth: object = {}
   private meetingFile: { nonce: string; current: () => boolean } | null = null
@@ -336,6 +345,7 @@ export class WSClient {
       this.fileUploadParts = auth.fileUploadParts
       this.chatContextControls = auth.chatContextControls
       this.native = auth.native
+      this.receipt = auth.receipt
       this.reconnectAttempts = 0
       this.clearReconnectAlarm()
       socket.onmessage = receive
@@ -377,6 +387,25 @@ export class WSClient {
       return
     }
     const url = port ? "ws://127.0.0.1:" + port : this.defaultUrl
+    const receipt = this.receipt
+    const current = this.desktopBrowserConnectionCurrent()
+    if (port && this.url === url && receipt && current()) {
+      // Repeating a paste must not create a temporary second panel, revoke
+      // approvals or interrupt a recording. Match the already verified socket
+      // and the remembered credential without retaining a plaintext copy.
+      this.pairing = true
+      void Promise.all([hmacSha256Hex(secret, receipt.transcript), this.loadSecret()]).then(([proof, stored]) => {
+        this.pairing = false
+        if (!current() || this.changing || this.receipt !== receipt) return saved?.(false)
+        if (matchesProof(receipt.proof, proof)) return saved?.(stored === secret)
+        this.probePairing(url, secret, saved)
+      }, () => { this.pairing = false; saved?.(false) })
+      return
+    }
+    this.probePairing(url, secret, saved)
+  }
+
+  private probePairing(url: string, secret: string, saved?: (ok: boolean) => void) {
     let socket: WebSocket
     try { socket = new WebSocket(url) } catch { saved?.(false); return }
     this.pairing = true
@@ -671,6 +700,7 @@ export class WSClient {
   }
 
   private discardSocket(close = true) {
+    this.receipt = undefined
     this.invalidateCockpitIdle()
     this.invalidateMeetingPcm()
     const socket = this.ws

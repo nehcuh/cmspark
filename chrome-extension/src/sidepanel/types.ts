@@ -414,6 +414,7 @@ export interface SecurityConfirmationRequest {
    */
   preview_image?: string
   require_image_review?: boolean
+  native_preview?: string
   /** 截图说明行(三段式非绑定声明文案,companion 侧已做字符类清洗)。 */
   preview_caption?: string
   /** Fixed operator diagnostic; absent for success, unattempted, and old peers. */

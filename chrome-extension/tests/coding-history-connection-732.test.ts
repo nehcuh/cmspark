@@ -46,7 +46,7 @@ async function actualRows(live: boolean) {
 function fixture(ending = "\n", flags: { open?: boolean; enabled?: boolean } = {}) {
   let state = agentReducer(agentReducer(initialState, { type: "SET_ACTIVE_THREAD", threadId: "owner" }), { type: "SET_CONNECTION", state: "connected" })
   state = agentReducer(state, { type: "ACP_SESSION_EVENT", event })
-  const dispatch = (a: any) => { state = agentReducer(state, a) }, wire: any[] = []; let dependencies: unknown[] | undefined, sequence = 0, nativeDisconnects = 0, visualDisconnects = 0
+  const dispatch = (a: any) => { state = agentReducer(state, a) }, wire: any[] = []; let dependencies: unknown[] | undefined, sequence = 0, nativeDisconnects = 0, visualDisconnects = 0, pictureDisconnects = 0
   const hook = syntax(files.hook, ending), panel = syntax(files.panel, ending), background = syntax(files.background, ending)
   const branch = exact(hook, n => ts.isIfStatement(n) && n.expression.getText(hook) === 'msg.type === "thread.mutation.connection"')
   const effect = exact(panel, n => ts.isExpressionStatement(n) && ts.isCallExpression(n.expression) && n.expression.expression.getText(panel) === "useEffect" && n.getText(panel).includes('type: "acp.sessions.list"'))
@@ -55,7 +55,7 @@ function fixture(ending = "\n", flags: { open?: boolean; enabled?: boolean } = {
   const notesRelay = createObsidianRelay()
   const enterpriseTrust = createEnterpriseTrustRelay()
   const producer = exact(background, n => ts.isFunctionDeclaration(n) && n.name?.text === "handleStateChange")
-  const emit = compile(`export ${producer}`, { updateBadge() {}, notesRelay, enterpriseTrust, miniRelay: createMiniRelay(), meetingVisualRelay: { disconnect() { visualDisconnects++ } }, cockpitNativeRelay: { disconnect() { nativeDisconnects++ } }, chrome: { runtime: { sendMessage(message: unknown) { route(message); return Promise.resolve() } } }, scheduleDisconnectNotification() {}, clearGraphRequests() {}, cancelDisconnectNotification() {}, clearDisconnectedNotification() {}, wsClient: { send() {} } }).handleStateChange
+  const emit = compile(`export ${producer}`, { updateBadge() {}, discardPictures() { pictureDisconnects++ }, notesRelay, enterpriseTrust, miniRelay: createMiniRelay(), meetingVisualRelay: { disconnect() { visualDisconnects++ } }, cockpitNativeRelay: { disconnect() { nativeDisconnects++ } }, chrome: { runtime: { sendMessage(message: unknown) { route(message); return Promise.resolve() } } }, scheduleDisconnectNotification() {}, clearGraphRequests() {}, cancelDisconnectNotification() {}, clearDisconnectedNotification() {}, wsClient: { send() {} } }).handleStateChange
   const render = () => compile(`export function install(){${effect}}`, { state, open: flags.open !== false, threadId: "owner", storeAcpEnabled: flags.enabled !== false, session: selectCodingSession(state), dispatch,
     crypto: { randomUUID: () => `connection-${++sequence}` }, chrome: { runtime: { lastError: undefined, sendMessage(message: unknown, done: () => void) { wire.push(message); done() } } },
     useEffect(fn: () => void, next: unknown[]) { if (!dependencies || next.some((value, i) => !Object.is(value, dependencies![i]))) { dependencies = next; fn() } },
@@ -64,7 +64,7 @@ function fixture(ending = "\n", flags: { open?: boolean; enabled?: boolean } = {
     const frame = wire[index], result = await actualRows(live)
     dispatch({ type: "ACP_HISTORY_RESULT", message: { type: "acp.sessions.list_result", thread_id: frame.thread_id, request_id: frame.request_id, ...result, ...patch } })
   }
-  return { get state() { return state }, get nativeDisconnects() { return nativeDisconnects }, get visualDisconnects() { return visualDisconnects }, notesRelay, enterpriseTrust, wire, route, emit, render, dispatch, deliver }
+  return { get state() { return state }, get nativeDisconnects() { return nativeDisconnects }, get visualDisconnects() { return visualDisconnects }, get pictureDisconnects() { return pictureDisconnects }, notesRelay, enterpriseTrust, wire, route, emit, render, dispatch, deliver }
 }
 
 test("#732 management connection observations preserve chat, while the existing status action still clears disconnected work", async () => {
@@ -150,6 +150,7 @@ test("#732/#723 actual connection producer notifies native relay only on disconn
     f.emit("connected"); assert.equal(f.nativeDisconnects, 1)
     f.emit("disconnected"); assert.equal(f.nativeDisconnects, 2)
     assert.equal(f.visualDisconnects, 2)
+    assert.equal(f.pictureDisconnects, 2)
   }
 })
 test("#1095 connection producer invalidates enterprise receipts on disconnect", () => {

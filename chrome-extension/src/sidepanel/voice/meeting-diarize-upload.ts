@@ -13,12 +13,12 @@ export const WAV_HEADER_BYTES = 44
 
 /** A desktop run reuses authorized features. No PCM upload is involved.
  * k=0 must be answered with the actual group count and an auto receipt. */
-export function desktopGroupCount(value: unknown, requested: number, usable: number): number | null {
+export function desktopGroupCount(value: unknown, requested: number, usable: number, method: "audio_cluster" | "embedding" = "audio_cluster"): number | null {
   if (!value || typeof value !== "object" || !Number.isSafeInteger(usable)) return null
   const receipt = value as Record<string, unknown>
   const k = receipt.k
-  if (receipt.method !== "audio_cluster" || receipt.experimental !== true ||
-    typeof k !== "number" || !Number.isSafeInteger(k) || k < 2 || k > 6 || usable < 2 * k) return null
+  if (receipt.method !== method || receipt.experimental !== true ||
+    typeof k !== "number" || !Number.isSafeInteger(k) || k < 2 || k > 6 || usable < (method === "embedding" ? k : 2 * k)) return null
   if (requested === 0 ? receipt.auto !== true : (receipt.auto === true || k !== requested)) return null
   return k
 }

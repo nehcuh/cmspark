@@ -21,6 +21,7 @@ import { SlashCommandPopover } from "./components/SlashCommandPopover"
 import { AtThreadPopover } from "./components/AtThreadPopover"
 import { SkillCraftPanel } from "./components/SkillCraftPanel"
 import { NotebooklmImporterPanel } from "./components/NotebooklmImporterPanel"
+import { PairingCode } from "./components/PairingCode"
 import { SelectedTabDialog } from "./components/SelectedTabDialog"
 import { StatusRail } from "./components/StatusRail"
 import { ComposerChips } from "./components/ComposerChips"
@@ -1201,6 +1202,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
 
 function DisconnectedBanner({ visible, onRetry, onOpenTab }: { visible: boolean; onRetry: () => void; onOpenTab?: () => void }) {
   const [hint, setHint] = useState("")
+  const [pairing, setPairing] = useState(false)
 
   useEffect(() => {
     if (!visible) setHint("")
@@ -1236,12 +1238,12 @@ function DisconnectedBanner({ visible, onRetry, onOpenTab }: { visible: boolean;
   return (
     <PanelBanner
       tone="warning"
-      title="Companion 未连接"
+      title="连接 CMspark 桌面端"
       icon={<IconAlert size={22} style={{ color: tokens.warning }} />}
       actions={
         <>
-          {onOpenTab && <button type="button" style={panelBannerBtnStyles.secondary} onClick={onOpenTab}>连接独立版</button>}
-          <button type="button" style={panelBannerBtnStyles.primary} onClick={onRetry}>
+          {onOpenTab && <button type="button" disabled={pairing} style={panelBannerBtnStyles.secondary} onClick={onOpenTab}>仅连接当前页</button>}
+          <button type="button" disabled={pairing} style={panelBannerBtnStyles.secondary} onClick={onRetry}>
             重新连接
           </button>
           <button type="button" style={panelBannerBtnStyles.secondary} onClick={handleOpenLogs}>
@@ -1251,8 +1253,9 @@ function DisconnectedBanner({ visible, onRetry, onOpenTab }: { visible: boolean;
       }
     >
       <p style={{ margin: 0 }}>
-        请通过菜单栏启动 Companion，或检查守护进程状态。
+        在本机桌面端点「配对」，粘贴配对码后自动验证。旧版密钥请按回车或点「连接」。
       </p>
+      <PairingCode place="banner" onBusy={setPairing} />
       {hint ? (
         <p style={{ margin: "8px 0 0", fontSize: 11, wordBreak: "break-all" as const }}>
           {hint}

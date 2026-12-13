@@ -520,7 +520,7 @@ export function StatusRail({
                 onOpenTab()
               }}>
                 <IconExternal size={14} />
-                <span>连接独立版</span>
+                <span>仅连接当前页</span>
               </button>
             )}
             <div role="presentation" style={railStyles.menuGroupLabel}>

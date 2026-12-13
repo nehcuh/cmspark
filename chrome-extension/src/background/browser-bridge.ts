@@ -193,7 +193,8 @@ export class BrowserBridge {
       downloadBusyTabs: this.downloadBusyTabs,
       tabQueueRun: (id, fn) => this.tabQueue.run(id, fn),
       executeInner: (name, p) => withToolConnection(connection, name, p,
-        () => this.executeInner(name, p, owner, observation, taskOwner, connection)),
+        () => this.executeInner(name, p, owner, observation, taskOwner, connection),
+        () => this.ensureAttached(p.tabId)),
     }) } finally { if (observation?.state === "capturing") await this.snapshots.cache.finish(observation) }
   }
 

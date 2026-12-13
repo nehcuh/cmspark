@@ -18,11 +18,23 @@ test('each quick action opens its intended page and only region actions require 
   let invalidMeeting: unknown
   try { miniPagePath('mini_meeting', undefined, '../other') } catch (error) { invalidMeeting = error }
   assert.equal((invalidMeeting as Error | undefined)?.message, '会议编号无效')
+  const refusesWindow = (path: () => unknown) => {
+    let message = ''
+    try { path() } catch (error) { message = (error as Error).message }
+    assert.match(message, /单窗截图入口无效/)
+  }
   for (const action of ['ask', 'ocr', 'capture', 'translate_image']) {
     assert.equal(miniPagePath('mini_' + action, ticket), 'tabs/mini.html?view=' + action + '#' + ticket)
+    assert.equal(miniPagePath('mini_' + action, undefined, undefined, true), 'tabs/mini.html?view=' + action + '&source=window')
+    refusesWindow(() => miniPagePath('mini_' + action, ticket, undefined, true))
+    refusesWindow(() => miniPagePath('mini_' + action, undefined, 'meeting', true))
+    refusesWindow(() => miniPagePath('mini_' + action, undefined, undefined, 'true'))
     let invalid = false
     try { miniPagePath('mini_' + action, 'not-a-ticket') } catch { invalid = true }
     assert.equal(invalid, true)
+  }
+  for (const target of ['mini_ocr&source=other', 'mini_todo', 'mini_meeting', 'mini_search', 'mini_translate', 'screenshot_todo', 'panel']) {
+    refusesWindow(() => miniPagePath(target, undefined, undefined, true))
   }
   assert.equal(miniPagePath('mini_todo', ticket), 'tabs/workspace.html?view=todos&capture=todo#todos/capture/mini/' + ticket)
   assert.equal(miniPagePath('screenshot_todo', undefined), undefined)

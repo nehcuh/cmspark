@@ -1,3 +1,4 @@
+import { nativePicture, reviewCapable, discardPictures } from "./native-picture"
 import { browserSiteTarget } from "./browser-site-target"
 
 type Result = { success: boolean; error?: string; data?: any }
@@ -30,6 +31,7 @@ async function expecting(connection:ToolConnection, tabId:number|undefined, url:
 // The desktop needs only the tab ID to revoke a grant. Echo the already
 // reviewed URL solely when matching an in-flight navigation receipt.
 export function nativeNavigationSignal(tabId:number, url?:string) {
+  discardPictures(tabId)
   for (const dest of destinations) {
     if (url === dest.url && (dest.tabId === undefined || dest.tabId === tabId) && dest.current()) {
       return {type:"tab.navigated",tabId,url:dest.url}
@@ -80,11 +82,21 @@ async function matches(tabId: number, key: unknown) {
   } catch { return false }
 }
 
+// The approval may be in our Cockpit popup. Limit the comparison to the
+// active tab of the last normal window, never a hidden or background page.
+async function activeComparison(tabId:number) {
+  try {
+    const [tab,win]=await Promise.all([chrome.tabs.get(tabId),chrome.windows.getLastFocused({windowTypes:["normal"]})])
+    return tab.active && !tab.discarded && tab.windowId===win.id && win.type==="normal" && win.state!=="minimized"
+      && /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/compare\/[a-f0-9]{40}\.\.[a-f0-9]{40}$/.test(tab.url || "")
+  } catch { return false }
+}
+
 // Run after TabQueue, not before. This is an additional guard for native
 // calls. Numbered actions still require the live isolated-world document,
 // backend node, one-use lease, layout, accessibility and occlusion checks.
 export async function withToolConnection(connection: ToolConnection | undefined, tool: string,
-  params: Record<string, any>, run: () => Promise<Result>): Promise<Result> {
+  params: Record<string, any>, run: () => Promise<Result>, attach?:()=>Promise<void>): Promise<Result> {
   if (!connection) return run()
   if (!connection.current()) return changed
   if (!connection.native) return run()
@@ -98,6 +110,7 @@ export async function withToolConnection(connection: ToolConnection | undefined,
       // The keyed fingerprint covers query and fragment. Neither leaves
       // the worker. Rust retains the fingerprint locally, outside the model.
       data.push({id:tab.id, url:site.url, title:tab.title, active:tab.active, navigation_key:site.navigation_key,
+        ...(reviewCapable(tab) ? { picture_review:true } : {}),
         horizontal_scroll:typeof chrome.scripting?.executeScript === "function"})
       if (data.length === 64) break
     }
@@ -105,6 +118,10 @@ export async function withToolConnection(connection: ToolConnection | undefined,
   }
   if (params.__enterprise_guard !== undefined) return changed
   if (tool === "list_tabs") return run()
+  if (tool==="screenshot" || tool==="analyze_image") {
+    if (!attach || !await matches(params.tabId,connection.navigationKey) || !connection.current()) return changed
+    return nativePicture(connection,tool,params,()=>matches(params.tabId,connection.navigationKey),attach)
+  }
   if (tool === "create_tab") {
     // Only the homepage of the *reviewed* HTTPS source, never an arbitrary
     // URL (or another tab on the same site after the source navigated).
@@ -137,10 +154,24 @@ export async function withToolConnection(connection: ToolConnection | undefined,
   }
   if ((!reads.has(tool) && !actions.has(tool)) || !await matches(params.tabId,connection.navigationKey) ||
       !connection.current()) return changed
-  const result = tool === "navigate"
+  const comparison=tool==="get_page_text" && params.review_comparison===true
+  if (comparison && (Object.keys(params).some(k=>!["tabId","review_comparison","__thread_id"].includes(k)) ||
+      !await activeComparison(params.tabId) || !connection.current())) return changed
+  const result:Result = tool === "navigate"
     ? await expecting(connection,params.tabId,params.target_url,run)
     : await run()
   if (!connection.current() || ((reads.has(tool) || horizontal) && !await matches(params.tabId,connection.navigationKey))) return changed
+  if (tool==="get_page_text" && result.success && result.data && typeof result.data==="object") {
+    // The ordinary text approval never carries the optional comparison.
+    const {codeComparison,review_comparison,...plain}=result.data
+    if (!comparison) return connection.current()?{...result,data:plain}:changed
+    if (!codeComparison || typeof plain.text!=="string" || !Array.isArray(plain.threats_removed) ||
+        plain.threats_removed.length || plain.provenance?.truncated!==false ||
+        !["cdp","isolated"].includes(plain.provenance?.channel) ||
+        new TextEncoder().encode(plain.text + JSON.stringify(codeComparison)).length>24*1024 ||
+        !await activeComparison(params.tabId) || !await matches(params.tabId,connection.navigationKey)) return changed
+    return connection.current()?{...result,data:{...plain,codeComparison,review_comparison:true}}:changed
+  }
   return connection.current() ? result : changed
 }
 

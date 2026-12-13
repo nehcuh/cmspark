@@ -1296,6 +1296,10 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
 
   // ---- done: 单块固定空间 + 轮次翻页 + 展开审计（#514 用户形态） ----
   const totalPages = splitRounds.length
+  const reviews = toolsAll.filter(tc => tc?.result?.data?.native_review === true && tc.result.success === true)
+  const chipLabel = reviews.length === toolsAll.length && totalPages === 1
+    ? (auditOpen ? "收起评审详情" : "查看评审详情")
+    : donePagerChipLabel(page, totalPages, toolsAll.length, totalFailed)
   return (
     <div className="cmspark-msg-row" style={styles.agentMsg}>
       <div style={styles.messageCol}>
@@ -1306,10 +1310,10 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
               type="button"
               style={chipTone}
               aria-expanded={auditOpen}
-              aria-label={donePagerChipLabel(page, totalPages, toolsAll.length, totalFailed)}
+              aria-label={chipLabel}
               onClick={() => setAuditOpen((v) => !v)}
             >
-              {donePagerChipLabel(page, totalPages, toolsAll.length, totalFailed)}
+              {chipLabel}
             </button>
             {totalPages > 1 ? (
               <>
@@ -1346,7 +1350,8 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
               </>
             ) : null}
           </div>
-          {auditOpen ? renderRound(splitRounds[page], page) : null}
+          {auditOpen ? renderRound(splitRounds[page], page) :
+            reviews.length > 0 ? <ReviewHandoff tc={reviews[reviews.length - 1]} /> : null}
         </div>
       </div>
     </div>
@@ -1384,17 +1389,37 @@ function AuditReasoningSection({ content, index }: { content: string; index: num
   )
 }
 
+function ReviewHandoff({ tc }: { tc: any }) {
+  const { state: agentState } = useAgentStore()
+  const [reviewOpenError, setReviewOpenError] = useState("")
+  const reviewId = ["code_review_create", "code_review_read"].includes(tc.tool_name)
+    ? tc.result?.data?.review_id ?? tc.result?.review_id : null
+  const nativeReview = !!agentState.config?.native_approval_policy || tc.result?.data?.native_review === true
+  const reviewReadonly = agentState.threads.find(thread => thread.id === agentState.activeThreadId)?.execution_policy === "plan_readonly"
+  if (!agentState.activeThreadId || typeof reviewId !== "string" || !reviewId || tc.result?.success === false) return null
+  return (
+    <div style={{ marginTop: 6, lineHeight: 1.55, fontSize: 12, color: tokens.textSecondary }}>
+      <button type="button" disabled={reviewReadonly}
+        style={{ ...styles.toolHistoryChip, marginTop: 0, minHeight: 32, padding: "4px 10px", fontSize: 12,
+          color: reviewReadonly ? tokens.textMuted : tokens.accent, cursor: reviewReadonly ? "default" : "pointer" }}
+        title={reviewReadonly ? "计划只读模式不能打开终端或导入报告" : undefined} onClick={(event) => {
+          event.stopPropagation()
+          chrome.runtime.sendMessage({ type: "terminal.open_tab", thread_id: agentState.activeThreadId, review_id: reviewId, ...(nativeReview ? { read_only: true } : {}) }, response => {
+            setReviewOpenError(chrome.runtime.lastError?.message || (response?.ok ? "" : response?.error || "未能打开评审页面"))
+          })
+        }}>{nativeReview ? "核对并回传外部评审" : "在终端审阅并回传"}</button>
+      {nativeReview && <div style={{ marginTop: 4 }}>仓库与提交身份未核验。只读回传，不启动终端。</div>}
+      {reviewOpenError && <div role="alert" style={{ color: tokens.danger }}>{reviewOpenError}</div>}
+    </div>
+  )
+}
+
 function ToolCallCard({ tc }: { tc: any }) {
   const { state: agentState, dispatch } = useAgentStore()
   const [expanded, setExpanded] = useState(false)
   const [visionExpanded, setVisionExpanded] = useState(false)
   const [shellExpanded, setShellExpanded] = useState(false)
   const [showRawJson, setShowRawJson] = useState(false)
-  const [reviewOpenError, setReviewOpenError] = useState("")
-  const reviewId = ["code_review_create", "code_review_read"].includes(tc.tool_name)
-    ? tc.result?.data?.review_id ?? tc.result?.review_id : null
-  const nativeReview = !!agentState.config?.native_approval_policy || tc.result?.data?.native_review === true
-  const reviewReadonly = agentState.threads.find(thread => thread.id === agentState.activeThreadId)?.execution_policy === "plan_readonly"
   const hasResult = tc.result && !tc.error
   const userHint = hasResult ? toolResultUserHint(tc.result) : null
   // SEC-C redacted stub: a reloaded thread reads the collapsed placeholder from
@@ -1839,18 +1864,7 @@ function ToolCallCard({ tc }: { tc: any }) {
         </div>
       )}
       {/* Generic tools keep JSON preview; shell_exec uses plain-text card above. */}
-      {typeof reviewId === "string" && agentState.activeThreadId && (
-        <div>
-          <button type="button" disabled={reviewReadonly} title={reviewReadonly ? "计划只读模式不能打开终端或导入报告" : undefined} onClick={(event) => {
-            event.stopPropagation()
-            chrome.runtime.sendMessage({ type: "terminal.open_tab", thread_id: agentState.activeThreadId, review_id: reviewId, ...(nativeReview ? { read_only: true } : {}) }, response => {
-              setReviewOpenError(chrome.runtime.lastError?.message || (response?.ok ? "" : response?.error || "终端未打开"))
-            })
-          }}>{nativeReview ? "核对并回传外部评审" : "在终端审阅并回传"}</button>
-          {nativeReview && <div>仓库与提交身份未核验。只读回传，不启动终端。</div>}
-          {reviewOpenError && <span role="alert">{reviewOpenError}</span>}
-        </div>
-      )}
+      {["code_review_create", "code_review_read"].includes(tc.tool_name) && <ReviewHandoff tc={tc} />}
       {hasResult && !isShellExec && !redactedStub && (
         <pre
           style={{

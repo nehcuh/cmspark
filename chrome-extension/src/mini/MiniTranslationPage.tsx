@@ -17,13 +17,13 @@ export function defaultTranslationLanguage(locale: string): TranslationLanguage 
 const explain = (err: unknown) => err instanceof Error ? err.message : '请求失败，请重试'
 type OcrState = { phase: 'idle' | 'reading' | 'done' | 'failed'; language?: string; notice?: string }
 
-export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
+export function MiniTranslationPage({ screenshot, windowImage }: { screenshot: boolean; windowImage?: string }) {
   const [mode, setMode] = useState<TranslationMode>(screenshot ? 'layout' : 'text')
   const [from, setFrom] = useState<TranslationSource>('auto')
   const [to, setTo] = useState<TranslationLanguage>(() => defaultTranslationLanguage(navigator.language))
   const [prefsReady, setPrefsReady] = useState(false)
   const targetTouched = useRef(false)
-  const [image, setImage] = useState('')
+  const [image, setImage] = useState(windowImage || '')
   const [claimError, setClaimError] = useState('')
   const [expanded, setExpanded] = useState(false)
   const [draft, setDraft] = useState('')
@@ -43,7 +43,7 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
   const receiverRef = useRef<AbortController>()
   const ocrRef = useRef<AbortController>()
   const title = screenshot ? '截图翻译' : '快速翻译'
-  const words = screenshot && mode === 'text'
+  const words = screenshot && !windowImage && mode === 'text'
 
   function invalidate() {
     runRef.current?.abort()
@@ -73,7 +73,7 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
   }, [title])
 
   useEffect(() => {
-    if (!screenshot) return
+    if (!screenshot || windowImage) return
     const control = new AbortController()
     claimRef.current = control
     // StrictMode can replay a mount. Only the live document consumes the one-use ticket.
@@ -86,7 +86,7 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
       } catch (err) { if (!control.signal.aborted) setClaimError(explain(err)) }
     })
     return () => control.abort()
-  }, [screenshot])
+  }, [screenshot, windowImage])
 
   useEffect(() => {
     const control = new AbortController()
@@ -188,13 +188,13 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
     <p className="mini-language-scope">{from !== 'auto' ? '只译' + (from === '中文' ? '中文' : labels[from]) + '，其他语言保留原文。' :
       detected && result?.status === 'translated' ? '识别为' + detected : '自动识别原文语言'}</p>
     {screenshot && <>
-      <div className="mini-translation-toggle" role="group" aria-label="截图处理方式">
+      {!windowImage && <div className="mini-translation-toggle" role="group" aria-label="截图处理方式">
         <button type="button" aria-pressed={mode === 'text'} onClick={() => changeMode('text')}>只译文字</button>
         <button type="button" aria-pressed={mode === 'layout'} onClick={() => changeMode('layout')}>保留版式</button>
-      </div>
+      </div>}
       {image ? <div className="mini-selection">
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起原图' : '放大查看原图'}</button>
-        <div className={expanded ? 'mini-selection-full' : 'mini-selection-thumb'}><img src={'data:image/png;base64,' + image} alt="框选的原图" /></div>
+        <div className={expanded ? 'mini-selection-full' : 'mini-selection-thumb'}><img src={'data:image/png;base64,' + image} alt={windowImage ? '所选窗口截图' : '框选的原图'} /></div>
       </div> : claimError ? <p role="alert">{claimError.replace(/[。.\s]+$/, '')}。{mode === 'layout'
         ? '请回到浮球重新框选截图，或切换「只译文字」手动输入原文（仅发送文本）。'
         : '如需截图翻译请回到浮球重新框选；当前可直接在下方输入或粘贴原文，按纯文本翻译发送（不携带原图）。'}</p> : <p role="status">正在领取选区…</p>}
@@ -234,7 +234,7 @@ export function MiniTranslationPage({ screenshot }: { screenshot: boolean }) {
     {(receiver?.unavailable || receiverError) && <p role="alert">{receiver?.unavailable || receiverError} <button type="button"
       onClick={() => { invalidate(); setReceiverRetry(value => value + 1) }}>重新读取接收方</button></p>}
     <div className="mini-translation-bar">
-      <button type="button" className="mini-primary" disabled={!canSubmit} onClick={() => void submit()}>翻译为{labels[to]}</button>
+      <button type="button" className="mini-primary" disabled={!canSubmit} onClick={() => void submit()}>{windowImage ? '发送截图并翻译为' : '翻译为'}{labels[to]}</button>
       {busy && <button type="button" onClick={() => { invalidate(); setNotice('已停止翻译。') }}>停止翻译</button>}
     </div>
     {busy && <p role="status">正在翻译…</p>}

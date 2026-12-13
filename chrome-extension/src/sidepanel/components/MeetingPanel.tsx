@@ -2081,25 +2081,29 @@ export function MeetingPanel(props: {
       if (!current()) return
       const scope = saved.desktop_acoustic
       if (!scope?.token || !Number.isSafeInteger(scope.usable)) throw new Error("请在开始转写前，在桌面允许本次声学分组。仅限本次完整原稿。")
-      if (scope.usable < 2 * Math.max(2,diarizeK)) throw new Error(`可用的未署名语音仅 ${scope.usable} 段。每组至少需要两段，请减少分组数或手动标注。`)
+      if (scope.failed === true) throw new Error("有片段未取得 3D-Speaker 特征。请核对权重和音频，原稿已保留。")
+      const method = scope.method === "embedding" ? "embedding" : "audio_cluster"
+      if (scope.method !== undefined && method !== scope.method) throw new Error("分组方法已变化，请重新授权。")
+      if (method === "embedding" && scope.usable < Math.max(2,diarizeK)) throw new Error("未署名片段不足，请减少分组数量。")
+      if (method === "audio_cluster" && scope.usable < 2 * Math.max(2,diarizeK)) throw new Error(`可用的未署名语音仅 ${scope.usable} 段。每组至少需要两段，请减少分组数或手动标注。`)
       const normalized = (s: string) => s.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join("\n")
       if (previous !== transcriptRef.current || normalized(previous) !== normalized(formatLinesFromMeeting(saved.transcript))) {
         throw new Error("编辑稿与原稿不同，已保留现有文字。请在桌面校阅原稿。")
       }
       const updated = await rpc.request(id, "meeting.auto_diarize", "meeting.diarized", {
-        mode: "audio_cluster", k: diarizeK, preserve_manual: true, privacy_ack_v1: true, desktop_acoustic_token: scope.token,
+        mode: method, k: diarizeK, preserve_manual: true, privacy_ack_v1: true, desktop_acoustic_token: scope.token,
       })
       if (!current()) return
       if (transcriptRef.current !== previous) throw new Error("已在桌面另存分组结果。编辑框保留后续输入。")
       const formatted = formatLinesFromMeeting(updated.transcript)
-      const chosen = desktopGroupCount(updated.diarize, diarizeK, scope.usable)
+      const chosen = desktopGroupCount(updated.diarize, diarizeK, scope.usable, method)
       if (!formatted.trim() || chosen === null) throw new Error("无法核对分组结果，请在桌面查看")
       transcriptRef.current = formatted
       transcriptDirtyRef.current = false
       setTranscript(formatted)
       setReadingOriginal(false)
       if (updated.minutes?.stale) setMinutesStale(true)
-      setImportStatus(`已按声音特征试分 ${chosen} 组，已有署名保留。请逐段复核，组号不代表真实身份。`)
+      setImportStatus(`已按 ${method === "embedding" ? "3D-Speaker" : "声音特征"} 试分 ${chosen} 组，已有署名保留。请逐段复核，组号不代表真实身份。`)
     } catch (cause) {
       if (current()) {
         setImportStatus(null)
@@ -2761,7 +2765,7 @@ export function MeetingPanel(props: {
           </label>
           <span style={{ fontSize: 10, color: tokens.textSecondary }}>
             {liveTarget?.desktop_remote ? "外部转写请手动署名。声音分组仅用于本机转写。" :
-              nativeGrouping ? "开始转写前，请在桌面授权。自动尝试 2 至 6 组，每组至少两段未署名语音，结果需复核。" :
+              nativeGrouping ? "开始转写前，请在桌面选择声学分组或 3D-Speaker。自动尝试 2 至 6 组，结果需复核。" :
               "「自动」按说话人嵌入聚类估计人数（本机 · 实验 · 只标发言人N，非身份识别）"}
           </span>
           {!nativeGrouping && <label style={{ fontSize: 11, color: tokens.textSecondary, display: "flex", gap: 4, alignItems: "center" }}>

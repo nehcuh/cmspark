@@ -15,6 +15,9 @@ import { LOCAL_STT_MAX_CHUNK_RAW_BYTES } from "../src/sidepanel/voice/local-stt-
 test("desktop auto grouping needs a bounded count from the authorized run", () => {
   const receipt = { method:"audio_cluster", k:3, auto:true, experimental:true }
   assert.equal(desktopGroupCount(receipt, 0, 6), 3)
+  assert.equal(desktopGroupCount(receipt, 0, 6, "embedding"), null)
+  assert.equal(desktopGroupCount({ ...receipt, method:"embedding" }, 0, 3, "embedding"), 3)
+  assert.equal(desktopGroupCount({ ...receipt, method:"embedding" }, 0, 2, "embedding"), null)
   assert.equal(desktopGroupCount(receipt, 0, 5), null)
   assert.equal(desktopGroupCount(receipt, 3, 6), null)
   assert.equal(desktopGroupCount({ ...receipt, auto:false }, 3, 6), 3)

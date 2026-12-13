@@ -1,9 +1,17 @@
 name: Rust desktop platform checks
 
 on:
+  workflow_call:
+    inputs:
+      release_assets:
+        type: boolean
+        default: false
   pull_request:
     paths:
       - '.github/workflows/rust-desktop.yml'
+      - '.github/workflows/release.yml'
+      - 'scripts/stage-native-release.sh'
+      - 'scripts/tests/native-release.test.mjs'
       - '.nvmrc'
       - 'companion/package.json'
       - 'companion/src/packs/builtin/**'
@@ -73,6 +81,7 @@ jobs:
           npm --prefix companion ci
           npm --prefix chrome-extension ci
           if [ "$RUNNER_OS" = Linux ]; then
+            node --test scripts/tests/native-release.test.mjs
             xvfb-run -a node rust/desktop/tests/paired-host.mjs
           else
             node rust/desktop/tests/paired-host.mjs
@@ -107,18 +116,28 @@ jobs:
               Where-Object { $_.FullName -like '*gpui-pre-d3d11*' -and $_.Length -gt 0 })
           if ($shaders.Count -lt 16) { throw 'Missing compiled GPUI shader variants' }
           Get-FileHash rust/desktop/target/release/cmspark-native.exe
-      - name: Package the standalone desktop and test a temporary user installation
-        if: runner.os != 'macOS'
+      - name: Verify the standalone ZIP with the updater and an isolated profile
         working-directory: rust/desktop
         shell: bash
         run: |
           set -euo pipefail
-          bin=target/release/cmspark-native
-          if [[ "$RUNNER_OS" = Windows ]]; then bin="$bin.exe"; fi
-          archive=$(cargo run --quiet --release --locked --features standalone --example package-native -- "$bin")
-          archive="${archive%$'\r'}"
-          CMSPARK_TEST_NATIVE_ARCHIVE="$archive" cargo test --locked --features standalone --bin cmspark-native -- --ignored --exact updates::download::tests::verify_locally_packaged_release_layout
-          node tests/package-native.mjs "$bin" "$archive"
+          if [[ "$RUNNER_OS" = macOS ]]; then
+            [[ "$(uname -m)" = arm64 ]]
+            out=$(bash package-macos.sh | tee /dev/stderr | tail -1)
+            archive="$out/CMspark-Native-v$CMSPARK_NATIVE_VERSION-arm64.zip"
+          else
+            bin=target/release/cmspark-native
+            if [[ "$RUNNER_OS" = Windows ]]; then bin="$bin.exe"; fi
+            archive=$(cargo run --quiet --release --locked --features standalone --example package-native -- "$bin")
+            archive="${archive%$'\r'}"
+          fi
+          CMSPARK_TEST_NATIVE_ARCHIVE="$archive" cargo test --locked --features standalone --bin cmspark-native -- --ignored --exact updates::download::tests::verify_locally_packaged_release_layout | tee "$RUNNER_TEMP/native-check.log"
+          grep -F 'test result: ok. 1 passed;' "$RUNNER_TEMP/native-check.log"
+          if [[ "$RUNNER_OS" = macOS ]]; then
+            bash tests/standalone-macos.sh "$archive"
+          else
+            node tests/package-native.mjs "$bin" "$archive"
+          fi
       - name: Start the Linux release under Xvfb
         if: runner.os == 'Linux'
         working-directory: rust/desktop
@@ -132,3 +151,11 @@ jobs:
         working-directory: rust/desktop
         shell: pwsh
         run: ./tests/standalone-windows.ps1 -Binary ./target/release/cmspark-native.exe
+      - name: Upload verified standalone ZIP and its build digest
+        if: inputs.release_assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ runner.os }}
+          path: dist-package/Native-*/CMspark-Native-v*.zip*
+          if-no-files-found: error
+          compression-level: 0

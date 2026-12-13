@@ -61,24 +61,33 @@ export function SelectedTabDialog({ onClose }: { onClose: () => void }) {
     if (!trusted(e)) return
     try {
       await navigator.clipboard.writeText(chrome.runtime.id)
-      setView(previous => previous.stage === "pair" ? { stage: "pair", note: "已复制，请回到桌面「网页」粘贴扩展 ID。" } : previous)
+      setView(previous => previous.stage === "pair" ? { stage: "pair", note: "已复制，请回到桌面「浏览器」粘贴扩展 ID。" } : previous)
     } catch {
       setView(previous => previous.stage === "pair" ? { stage: "pair", note: "请手动复制上方扩展 ID。" } : previous)
     }
   }
   return createPortal(
-    <div ref={overlay} role="dialog" aria-modal="true" aria-label="连接独立版"
+    <div ref={overlay} role="dialog" aria-modal="true" aria-label="仅连接当前页"
       style={{ position: "fixed", inset: 0, zIndex: 10001, display: "flex", flexDirection: "column",
         overflow: "auto", padding: 16, background: tokens.bg, color: tokens.text, fontFamily: tokens.font, lineHeight: 1.55, fontSize: 13 }}>
       <div style={{ margin: "auto 0", padding: 16, border: `1px solid ${tokens.border}`, background: tokens.bgElevated,
         display: "grid", gap: 12, borderRadius: tokens.radiusLg, overflowWrap: "anywhere" }}>
-        <strong style={{ fontSize: 16 }}>连接独立版</strong>
+        <strong style={{ fontSize: 16 }}>仅连接当前页</strong>
         {view.stage === "pair" && <>
-          <span>1 · 复制扩展 ID，在本机 CMspark 独立版的「网页」中粘贴。</span>
+          <span>这里仅分享一个标签页。连接整个工作区，请返回侧栏粘贴桌面端的配对码。</span>
+          <span>1 · 复制扩展 ID，在本机 CMspark 独立版的「浏览器」中粘贴。</span>
           <code style={{ fontSize: 11, color: tokens.textSecondary, userSelect: "all" }}>{chrome.runtime.id}</code>
           <button type="button" style={button.secondary} onClick={copy}>复制扩展 ID</button>
           <label htmlFor="tab-code">2 · 只粘贴你刚在本机生成的连接码。不要使用他人提供的码。</label>
           <input ref={code} id="tab-code" aria-label="一次性连接码" type="password" autoComplete="off"
+            onPaste={event => {
+              if (event.clipboardData.getData("text/plain").trim().startsWith("cmspark-rust-v1.")) {
+                event.preventDefault()
+                event.stopPropagation()
+                event.currentTarget.value = ""
+                setView({stage: "pair", note: "这是工作区配对码，请返回侧栏或打开连接设置粘贴。"})
+              }
+            }}
             spellCheck={false} maxLength={48} placeholder="一次性连接码"
             style={{ color: tokens.text, background: tokens.bg, minWidth: 0, padding: 10,
               borderRadius: tokens.radiusMd, border: `1px solid ${tokens.borderStrong}` }} />

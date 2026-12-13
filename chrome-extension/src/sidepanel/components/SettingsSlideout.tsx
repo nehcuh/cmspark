@@ -1,4 +1,5 @@
 import { QWEN_VL_DEFAULT_VARIANT, QWEN_VL_VARIANTS, type QwenVlVariant } from "../../shared/computer/qwen-vl-catalog"
+import { PairingCode } from "./PairingCode"
 import { DesktopMaximumDialog } from "./DesktopMaximumDialog"
 // Settings slideout panel for LLM configuration + NetSec (migrated from 场景 panel)
 
@@ -200,11 +201,9 @@ export function SettingsSlideout() {
   const [showAuditLog, setShowAuditLog] = useState(false)
   const [trustedDomainsConfirm, setTrustedDomainsConfirm] = useState(false)
   const [autoApprovedConfirm, setAutoApprovedConfirm] = useState(false)
-  const [wsSecretInput, setWsSecretInput] = useState("")
   const [wsPaired, setWsPaired] = useState<boolean | null>(null)
   const [wsDesktop, setWsDesktop] = useState("")
   const [wsPairingBusy, setWsPairingBusy] = useState(false)
-  const [wsPairingMsg, setWsPairingMsg] = useState<{ ok: boolean; text: string } | null>(null)
   // PR-B God-mode: the typed-confirmation sub-panel + its input + feedback.
   const [godmodeConfirm, setGodmodeConfirm] = useState(false)
   const [godmodePhrase, setGodmodePhrase] = useState("")
@@ -409,8 +408,6 @@ export function SettingsSlideout() {
   // status badge reflects the real pairing state (not just connection state).
   useEffect(() => {
     if (!state.settingsOpen) return
-    // Reset stale pairing feedback + re-check stored-secret presence each open.
-    setWsPairingMsg(null)
     // Reset any stale security arm confirmation panels from a previous open.
     setGodmodeConfirm(false)
     setGodmodePhrase("")
@@ -453,11 +450,7 @@ export function SettingsSlideout() {
   }, [state.settingsOpen])
 
   useEffect(() => {
-    if (!state.settingsOpen) {
-      setWsSecretInput("")
-      setWsPairingMsg(null)
-      return
-    }
+    if (!state.settingsOpen) return
     let active = true
     chrome.runtime.sendMessage({ type: "ws.getPairingStatus" }, (resp?: { paired?: boolean; desktop?: string; port?: number; unavailable?: boolean }) => {
       const error = chrome.runtime.lastError
@@ -1540,27 +1533,6 @@ export function SettingsSlideout() {
     })
   }
 
-  const handleWsPair = () => {
-    if (wsPairingBusy) return
-    const secret = wsSecretInput.trim()
-    if (!secret) {
-      setWsPairingMsg({ ok: false, text: "请粘贴完整配对码" })
-      return
-    }
-    setWsPairingBusy(true)
-    setWsPairingMsg(null)
-    chrome.runtime.sendMessage({ type: "ws.setSecret", secret }, (resp: { ok?: boolean; error?: string }) => {
-      setWsPairingBusy(false)
-      if (!chrome.runtime.lastError && resp?.ok) {
-        setWsPaired(true)
-        setWsSecretInput("")
-        setWsPairingMsg({ ok: true, text: "配对成功。下次打开扩展时会自动重连。" })
-      } else {
-        setWsPairingMsg({ ok: false, text: resp?.error || "配对失败" })
-      }
-    })
-  }
-
   const handleTrustedDomainsChange = (value: string) => {
     const trusted_domains = value
       .split(/\n|,/)
@@ -1969,32 +1941,20 @@ export function SettingsSlideout() {
                 {wsPaired === null ? "检测中…" : !wsPaired ? "未配对" : state.connectionState === "connected" ? "已连接" : "未连接"}
               </span>
             </label>
-            <div style={{ display: "flex", gap: 6 }}>
-              <input
-                style={{ ...styles.input, flex: 1 }}
-                type="password"
-                value={wsSecretInput}
-                disabled={wsPairingBusy}
-                aria-label="配对码"
-                onChange={e => setWsSecretInput(e.target.value)}
-                placeholder="粘贴独立版配对码或旧版密钥"
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <button type="button" style={styles.toggleBtn} disabled={wsPairingBusy} onClick={handleWsPair}>
-                {wsPairingBusy ? "验证中…" : wsPaired ? "验证并切换" : "配对"}
-              </button>
-            </div>
             <div style={styles.helpText}>
-              在 Rust 独立版填入扩展 ID <code>{chrome.runtime.id}</code>，开启本机连接，再把完整配对码粘贴到这里。旧版仍在运行时请选择备用端口。
-              <br />验证和保存成功后才切换，已有任务不会迁移。请先结束录制和进行中的任务。
-              <br />如需切回旧版，请启动原来的 Companion 并用 <code>cmspark-agent settings --ws-secret</code> 查看密钥。
+              {state.connectionState === "connected"
+                ? "切换桌面端会中断任务和录制。请先结束，再粘贴配对码并点「验证并切换」。"
+                : "在桌面端点「配对」，粘贴完整配对码后自动连接。"}
             </div>
-            {wsPairingMsg && (
-              <div role="status" style={{ ...styles.helpText, color: wsPairingMsg.ok ? tokens.success : tokens.danger, marginTop: 4 }}>
-                {wsPairingMsg.text}
+            {state.settingsOpen && activeDestination === "connection-pairing" &&
+              <PairingCode place="settings" paired={state.connectionState === "connected"} onBusy={setWsPairingBusy} />}
+            <details style={styles.helpText}>
+              <summary style={{ cursor: "pointer" }}>高级选项与旧版密钥</summary>
+              <div style={{ overflowWrap: "anywhere" }}>
+                手动指定扩展时可使用本机扩展 ID <code>{chrome.runtime.id}</code>。旧版仍在运行时可选备用端口。
+                <br />切回旧版时，启动原来的 Companion，用 <code>cmspark-agent settings --ws-secret</code> 查看密钥。粘贴后按回车或点击连接按钮。
               </div>
-            )}
+            </details>
           </div>
           </SettingsPage>
 
@@ -2881,10 +2841,12 @@ export function SettingsSlideout() {
                     )}
                   </fieldset>
                   {desktop.operation ? <div role="status">
-                    {desktop.operation.modelId} · {desktop.operation.status === "downloading"
+                    {desktop.operation.modelId === voiceModel.diarizeModel?.modelId ? "3D-Speaker" : desktop.operation.modelId} · {desktop.operation.status === "downloading"
                       ? "下载进度 " + desktop.operation.percent + "%" : "请在桌面会议页核对并确认本次操作"}
                     <button type="button" style={styles.secondaryBtn} onClick={() => sendVoice({
-                      type: "voice.model.cancel", modelId: desktop.operation?.modelId, user_gesture: true,
+                      type: desktop.operation?.modelId === voiceModel.diarizeModel?.modelId
+                        ? "voice.model.diarize_cancel" : "voice.model.cancel",
+                      modelId: desktop.operation?.modelId, user_gesture: true,
                     })}>取消</button>
                   </div> : <div style={{display:"flex", gap:6, flexWrap:"wrap"}}>
                     {WHISPER_SETTINGS_MODEL_IDS.filter(name => !desktop.registered.includes(name)).map(name =>
@@ -2908,6 +2870,27 @@ export function SettingsSlideout() {
                       </button>
                     </div>
                   ))}
+                  {voiceModel.diarizeModel && (
+                    <fieldset style={styles.group} disabled={desktop.dictation || !!desktop.operation}>
+                      <legend>区分会议发言人 · 实验</legend>
+                      <div>3D-Speaker · {modelStatusLabel(voiceModel.diarizeModel.status)}</div>
+                      <p style={{color:tokens.textSecondary}}>
+                        可在桌面选择本机 speaker.onnx，或申请下载约 25 MiB 的模型。
+                        处理会议音频需另行确认，移除登记会保留原文件。
+                      </p>
+                      <button type="button" style={styles.secondaryBtn} onClick={() => {
+                        clearVoiceErr()
+                        sendVoice({
+                          type: voiceModel.diarizeModel?.status === "ready"
+                            ? "voice.model.diarize_delete" : "voice.model.diarize_download",
+                          modelId: voiceModel.diarizeModel?.modelId, user_gesture: true,
+                        })
+                      }}>
+                        {voiceModel.diarizeModel.status === "ready" ? "申请移除登记" : "申请下载 3D-Speaker"}
+                      </button>
+                      {voiceModel.diarizeModel.error && <div role="alert">{voiceModel.diarizeModel.error}</div>}
+                    </fieldset>
+                  )}
                   <div role="status">{desktop.dictation ? "已授权一次聊天听写。" : "请在桌面允许一次聊天听写，再点击话筒或按住听写快捷键。"}
                     {desktop.refine ? "已允许本次原文纠错。" : "纠错需要另外授权。"}
                   </div>

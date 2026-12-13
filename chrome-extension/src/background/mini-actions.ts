@@ -3,7 +3,14 @@ import { workspaceSenderAllowed } from './workspace-sender'
 const ticketPattern = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
 
 /** Only an opaque, one-use ticket belongs in a window URL. */
-export function miniPagePath(destination: unknown, ticket: unknown, meetingId?: unknown): string | undefined {
+export function miniPagePath(destination: unknown, ticket: unknown, meetingId?: unknown, windowPicker?: unknown): string | undefined {
+  if (windowPicker !== undefined) {
+    if (windowPicker !== true || ticket !== undefined || meetingId !== undefined ||
+        typeof destination !== 'string' || !['mini_capture','mini_ask','mini_ocr','mini_translate_image'].includes(destination)) {
+      throw new Error('单窗截图入口无效')
+    }
+    return 'tabs/mini.html?view=' + destination.slice(5) + '&source=window'
+  }
   if (destination === 'mini_translate') return 'tabs/mini.html?view=translate'
   if (destination === 'mini_search') return 'tabs/mini.html?view=search'
   if (destination === 'mini_meeting') {
