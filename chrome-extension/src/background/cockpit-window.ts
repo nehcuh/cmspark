@@ -24,13 +24,20 @@ let persistence: Promise<void> = Promise.resolve()
 export type CockpitRectFrame =
   | { type: "companion.ui.rect"; surface: "cockpit"; x: number; y: number; width: number; height: number; scale: number }
   | { type: "companion.ui.rect"; surface: "cockpit"; hidden: true }
-type CockpitRectSink = (frame: CockpitRectFrame) => void
+type CockpitRectSink = (frame: CockpitRectFrame) => unknown
 let rectSink: CockpitRectSink | null = null
 let lastPageRect: Extract<CockpitRectFrame, { scale: number }> | null = null
+// The companion keeps the cockpit registration when this worker's socket closes.
+// A hidden frame that the socket could not deliver must therefore go out on the
+// next authenticated connection, not be forgotten with the dead stored id.
+let hiddenPending = false
 export function setCockpitRectSink(sink: CockpitRectSink | null): void { rectSink = sink }
 function publishHidden(): void {
   lastPageRect = null
-  try { rectSink?.({ type: "companion.ui.rect", surface: "cockpit", hidden: true }) } catch { /* best-effort */ }
+  const hidden: CockpitRectFrame = { type: "companion.ui.rect", surface: "cockpit", hidden: true }
+  let delivered = false
+  try { delivered = !!rectSink?.(hidden) } catch { /* best-effort */ }
+  hiddenPending = !delivered
 }
 /** Who sent a runtime message, as far as the rect is concerned. */
 export type CockpitPageSender = { id?: string; url?: string; tab?: { id?: number; windowId?: number } }
@@ -74,13 +81,21 @@ export async function reportCockpitPageRect(
   if (![x, y, width, height, scale].every(n => typeof n === "number" && Number.isFinite(n))) return false
   if (!(width > 0 && height > 0) || !(scale > 0.25 && scale < 8)) return false
   lastPageRect = { type: "companion.ui.rect", surface: "cockpit", x, y, width, height, scale }
+  hiddenPending = false
   try { rectSink?.(lastPageRect) } catch { /* best-effort */ }
   return true
 }
 /** Re-send the current registration, e.g. after the socket reconnects. */
 export function republishCockpitRect(): void {
-  if (!lastPageRect) return
-  try { rectSink?.(lastPageRect) } catch { /* best-effort */ }
+  if (lastPageRect) {
+    try { rectSink?.(lastPageRect) } catch { /* best-effort */ }
+    return
+  }
+  if (!hiddenPending) return
+  const hidden: CockpitRectFrame = { type: "companion.ui.rect", surface: "cockpit", hidden: true }
+  let delivered = false
+  try { delivered = !!rectSink?.(hidden) } catch { /* best-effort */ }
+  if (delivered) hiddenPending = false
 }
 
 /** #723: how the worker asks the open cockpit page for its rect. The page answers through the same verified report. */
@@ -332,5 +347,5 @@ export async function claimCockpitNativeDocument(sender: chrome.runtime.MessageS
 }
 export function _resetCockpitWindowStateForTests(): void {
   owner = { id: null }; operation = {}; idleIntent = {}; openInFlight = null; hydrateInFlight = null; removing = null; persistence = Promise.resolve(); onRemovedHooked = false
-  rectSink = null; lastPageRect = null; rectRequester = null
+  rectSink = null; lastPageRect = null; hiddenPending = false; rectRequester = null
 }

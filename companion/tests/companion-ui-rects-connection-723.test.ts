@@ -14,6 +14,14 @@
  * stdin. The peers are real `ws` sockets with a real HMAC handshake: the
  * fixture extension origin, and the tray origin with its surface claim.
  * Fictional rects only; isolated data directory.
+ *
+ * Since the coordinator's decision of 2026-12-13 the cockpit registration is
+ * the exception to "a registration leaves with its sender": it is NOT released
+ * when the connection that sent it closes, because Chrome suspends and restarts
+ * the worker by design and the click guard must not lapse at every restart. It
+ * ends on the extension's hidden report, on its 90 second heartbeat expiry, or
+ * on a companion restart. Every other surface still follows its sender, which
+ * is what the first test's closing block checks with the tray's registration.
  */
 import test from "node:test"
 import type { TestContext } from "node:test"
@@ -39,6 +47,7 @@ async function startCompanion(t: TestContext): Promise<{
   rects: () => Promise<Row[]>
   connect: (peer?: { origin: string; surface: "tray" }) => Promise<WebSocket>
   register: (peer: WebSocket, rect: Record<string, unknown>) => Promise<{ ok: boolean }>
+  guard: (x: number, y: number) => Promise<{ denied: boolean; code: string | null }>
 }> {
   const probe = http.createServer()
   await new Promise<void>(resolve => probe.listen(0, "127.0.0.1", resolve))
@@ -59,8 +68,15 @@ async function startCompanion(t: TestContext): Promise<{
       buffered += chunk
       let end
       while ((end = buffered.indexOf("\\n")) >= 0) {
-        if (buffered.slice(0, end) === "rects") {
+        const line = buffered.slice(0, end)
+        if (line === "rects") {
           console.log("RECTS " + JSON.stringify(rects.getCompanionUiRects().map(r => [r.surface, r.x, r.y, r.width, r.height])))
+        } else if (line.startsWith("guard ")) {
+          // What the click guard answers in the server's own process.
+          const [x, y] = line.slice(6).split(" ").map(Number)
+          let code = null
+          try { rects.assertClickClearsCompanionUi(x, y) } catch (e) { code = e && e.code ? e.code : String(e) }
+          console.log("GUARD " + JSON.stringify({ denied: code !== null, code }))
         }
         buffered = buffered.slice(end + 1)
       }
@@ -82,11 +98,13 @@ async function startCompanion(t: TestContext): Promise<{
   })
   let log = ""
   const replies: string[] = []
+  const guardReplies: string[] = []
   const take = (bytes: Buffer, reply: boolean) => {
     log = (log + bytes.toString()).slice(-20_000)
     if (!reply) return
     for (const line of bytes.toString().split("\n")) {
       if (line.startsWith("RECTS ")) replies.push(line.slice(6))
+      else if (line.startsWith("GUARD ")) guardReplies.push(line.slice(6))
     }
   }
   child.stdout!.on("data", (bytes: Buffer) => take(bytes, true))
@@ -111,6 +129,13 @@ async function startCompanion(t: TestContext): Promise<{
       for (let i = 0; i < 100 && replies.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 50))
       assert.equal(replies.length, 1, `the server must answer one registry line: ${log}`)
       return JSON.parse(replies[0]) as Row[]
+    },
+    guard: async (x, y) => {
+      guardReplies.length = 0
+      child.stdin!.write(`guard ${x} ${y}\n`)
+      for (let i = 0; i < 100 && guardReplies.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 50))
+      assert.equal(guardReplies.length, 1, `the server must answer one guard line: ${log}`)
+      return JSON.parse(guardReplies[0]) as { denied: boolean; code: string | null }
     },
     connect: async (kind) => {
       const origin = kind?.origin ?? "chrome-extension://fixture"
@@ -188,15 +213,48 @@ test("#723 a registration outlives other connections and leaves with the one tha
   assert.deepEqual(await observedFor(companion, 1500), [JSON.stringify([COCKPIT_PX])],
     `the superseded socket must not remove the registration sent on the new one\n${companion.output()}`)
 
-  // The connection that registered it goes away, and so does its registration:
-  // no rect of a closed window keeps denying clicks until it expires.
-  await closePeer(again)
-  let last: Row[] = await companion.rects()
-  for (let i = 0; i < 40 && last.length > 0; i++) {
-    await new Promise(resolve => setTimeout(resolve, 100))
-    last = await companion.rects()
-  }
-  assert.deepEqual(last, [], `the registration must leave with its own connection\n${companion.output()}`)
+  // The tray client's own registration leaves with the tray's connection, as
+  // every sender-following surface does. The cockpit's registration is the
+  // exception and is covered by the next test.
+  const tray = await companion.connect({ origin: "cmspark-tray://local", surface: "tray" })
+  await companion.register(tray, { type: "companion.ui.rect", surface: "pairing", x: 10, y: 10, width: 200, height: 150 })
+  assert.deepEqual((await companion.rects()).map(row => row[0]).sort(), ["cockpit", "pairing"])
+  await closePeer(tray)
+  assert.deepEqual(await observedFor(companion, 1500), [JSON.stringify([COCKPIT_PX])],
+    `the tray's registration must leave with its own connection, the cockpit's stays\n${companion.output()}`)
+})
+
+test("#723 the cockpit registration outlives the extension's own connection, still denies clicks, and ends on the extension's hidden report", { timeout: 90_000 }, async t => {
+  const companion = await startCompanion(t)
+  const panel = await companion.connect()
+  await companion.register(panel, COCKPIT)
+  assert.deepEqual(await companion.rects(), [COCKPIT_PX])
+  // The middle of the registered rect, in the physical pixels the guard works in.
+  const centre = { x: COCKPIT_PX[1] + COCKPIT_PX[3] / 2, y: COCKPIT_PX[2] + COCKPIT_PX[4] / 2 }
+  const DENIED = { denied: true, code: "COMPANION_UI_CLICK_DENIED" }
+  assert.deepEqual(await companion.guard(centre.x, centre.y), DENIED)
+
+  // The extension's worker is suspended: its socket closes. The registration
+  // stays, and so does the guard that keeps automation off our own cockpit.
+  await closePeer(panel)
+  assert.deepEqual(await observedFor(companion, 2000), [JSON.stringify([COCKPIT_PX])],
+    `the cockpit registration must outlive the worker's own socket\n${companion.output()}`)
+  assert.deepEqual(await companion.guard(centre.x, centre.y), DENIED,
+    "the click guard still refuses a point on the cockpit after its connection closed")
+
+  // Another origin still may not hide it, and its own close changes nothing.
+  const tray = await companion.connect({ origin: "cmspark-tray://local", surface: "tray" })
+  assert.deepEqual(await companion.register(tray, { type: "companion.ui.rect", surface: "cockpit", hidden: true }), { ok: false })
+  assert.deepEqual(await companion.rects(), [COCKPIT_PX])
+  await closePeer(tray)
+  assert.deepEqual(await companion.rects(), [COCKPIT_PX])
+
+  // The extension's next worker lifetime reports the cockpit hidden (the window
+  // is gone): that ends the kept registration at once, not at its expiry.
+  const next = await companion.connect()
+  assert.deepEqual(await companion.register(next, { type: "companion.ui.rect", surface: "cockpit", hidden: true }), { ok: true })
+  assert.deepEqual(await companion.rects(), [])
+  assert.deepEqual(await companion.guard(centre.x, centre.y), { denied: false, code: null })
 })
 
 test("#723 only the extension's own connection may register or hide the cockpit rect", { timeout: 90_000 }, async t => {

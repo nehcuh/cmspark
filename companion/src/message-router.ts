@@ -2168,8 +2168,9 @@ async function dispatchMessage(
     case "companion.ui.rect": {
       // #723: the cockpit rect is the extension service worker's own report, so
       // a connection of any other origin may not send or hide it; the summoner
-      // socket stays limited to the overlay. And the registration belongs to the
-      // connection that sent it, so only this connection's close takes it away.
+      // socket stays limited to the overlay. An ordinary registration leaves
+      // with its sender's connection; the cockpit's stays until the extension
+      // reports it hidden, its heartbeat expires, or the companion restarts.
       const peer = stampedSurface === "summoner" ? "summoner" : isChromeExtensionWsOrigin(session?.origin) ? "extension" : "tray"
       const applied = applyCompanionUiRectEvent(
         { type: "companion.ui.rect", ...rest },

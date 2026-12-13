@@ -125,6 +125,12 @@ export function setCompanionUiRect(
  * connection that last registered it, so the close of any other connection (a
  * second panel, the tray client, the superseded socket of a reconnect) leaves
  * it alone. Registrations without a sender belong to no connection and stay.
+ *
+ * The cockpit is the exception: Chrome suspends and restarts its worker by
+ * design, so its rect stays when that worker's socket closes; only the closed
+ * socket is forgotten. The registration ends on the extension's explicit hidden
+ * report, on its 90 second heartbeat expiry, or on a companion restart. Every
+ * other surface still leaves with its own connection.
  */
 export function releaseCompanionUiRects(owner: unknown): CompanionUiSurface[] {
   const released: CompanionUiSurface[] = []
@@ -132,6 +138,7 @@ export function releaseCompanionUiRects(owner: unknown): CompanionUiSurface[] {
   for (const [surface, holder] of owners) {
     if (holder !== owner) continue
     owners.delete(surface)
+    if (surface === "cockpit") continue
     rects.delete(surface)
     released.push(surface)
   }

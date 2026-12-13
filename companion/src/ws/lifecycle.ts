@@ -1606,11 +1606,11 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
     })
 
     ws.on("close", (code) => {
-      // #723: a self-UI registration belongs to the connection that sent it.
-      // Only what this connection registered goes with it; a registration sent
-      // by another live connection stays. Dropping one only ever returns the
-      // dialog detector to its original, unmasked decision; the extension
-      // re-registers on reconnect.
+      // #723: an ordinary self-UI registration leaves with the connection that
+      // sent it; a registration sent by another connection stays. The cockpit
+      // is the exception: its rect stays across the worker's suspension and
+      // ends on the extension's hidden report, its 90 second expiry, or a
+      // companion restart, so the click guard does not lapse at every restart.
       releaseCompanionUiRects(ws)
       revokeDesktopMaximum(ws)
       disconnectMiniTranslations(panelId)

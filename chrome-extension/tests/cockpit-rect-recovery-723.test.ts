@@ -163,14 +163,51 @@ test("#723 a cockpit closed while no worker was listening is recorded as gone, a
   const { mod, frames, requests } = await cockpit()
   assert.equal(await mod.refreshCockpitRect(), false)
   assert.deepEqual(requests, [], "no page is asked")
-  assert.deepEqual(frames.filter(frame => !(frame as { hidden?: boolean }).hidden), [], "nothing is registered")
+  assert.deepEqual(frames, [HIDDEN],
+    "the window is gone, so the registration the companion kept past this worker's socket is ended here, not at its expiry")
   assert.deepEqual(chrome.stored(), undefined, "the dead id is not left behind")
   assert.deepEqual(mod.cockpitStatus(), { open: false, windowId: null })
   const afterFirst = { ...chrome.did }
   assert.equal(await mod.refreshCockpitRect(), false)
   assert.deepEqual(chrome.did, { ...afterFirst, storageReads: afterFirst.storageReads + 1 }, "the next wake-up reads the stored id alone")
+  assert.deepEqual(frames, [HIDDEN], "and reports nothing more: the hidden report went out already")
   assert.deepEqual({ creates: chrome.did.creates, updates: chrome.did.updates, removes: chrome.did.removes, getAlls: chrome.did.getAlls },
     { creates: 0, updates: 0, removes: 0, getAlls: 0 })
+  mod._resetCockpitWindowStateForTests()
+})
+
+test("#723 a hidden report that could not go out is repeated on the first authenticated connection", async () => {
+  // The window was closed while no worker was listening; the stored id is dead.
+  stubChrome({ open: [{ id: 8, type: "normal", url: "https://example.invalid/" }], stored: 7 })
+  const { mod } = await cockpit()
+  const sent: unknown[] = [], dropped: unknown[] = []
+  let authenticated = false
+  // The background's sink answers whether the frame went out: on an
+  // authenticated connection only, exactly as index.ts wires it.
+  mod.setCockpitRectSink((frame: unknown) => {
+    if (!authenticated) { dropped.push(frame); return false }
+    sent.push(frame); return true
+  })
+  assert.equal(await mod.refreshCockpitRect(), false, "the worker finds the remembered window gone")
+  assert.deepEqual(dropped, [HIDDEN], "the hidden report is attempted at once, before the socket is authenticated")
+  assert.deepEqual(sent, [])
+  // The socket authenticates: the background re-publishes on "connected".
+  authenticated = true
+  mod.republishCockpitRect()
+  assert.deepEqual(sent, [HIDDEN], "the registration the companion kept is ended here, not at its expiry")
+  mod.republishCockpitRect()
+  assert.deepEqual(sent, [HIDDEN], "once it went out it is not repeated")
+  // The same wake-up then asks for the rect as usual; nothing more is reported.
+  assert.equal(await mod.refreshCockpitRect(), false)
+  assert.deepEqual(sent, [HIDDEN])
+  // A cockpit opened afterwards registers normally, and a later reconnect
+  // republishes its rect instead of hiding it again.
+  assert.equal(await mod.openOrFocusCockpit(), 7)
+  await settle()
+  assert.equal(await mod.reportCockpitPageRect(RECT, page()), true)
+  assert.deepEqual(sent.at(-1), placed())
+  mod.republishCockpitRect()
+  assert.deepEqual(sent.at(-1), placed(), "a live registration is never replaced by the old hidden report")
   mod._resetCockpitWindowStateForTests()
 })
 

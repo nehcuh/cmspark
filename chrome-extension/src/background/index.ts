@@ -97,7 +97,9 @@ const desktopBrowserPeer = createDesktopBrowserPeerHandler()
 let wsClient: WSClient
 // #723: register our own cockpit rect as self-UI. Send-only; a waiting cockpit
 // is never hidden, minimized or auto-approved by this registration.
-setCockpitRectSink(frame => { try { wsClient?.send(frame) } catch { /* best-effort */ } })
+setCockpitRectSink(frame => {
+  try { return wsClient?.getState() === "connected" && wsClient.send(frame) === true } catch { return false }
+})
 // #723: the cockpit module asks the open cockpit page for its rect through the
 // page's tab. The page answers with its ordinary cockpit.self_rect report.
 setCockpitRectRequester(tabId => {
