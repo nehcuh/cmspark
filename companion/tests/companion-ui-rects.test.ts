@@ -11,6 +11,9 @@ import {
   screenPointHitsCompanionUi,
   assertClickClearsCompanionUi,
   applyCompanionUiRectEvent,
+  getCompanionUiRects,
+  releaseCompanionUiRects,
+  COMPANION_UI_RECT_TTL_MS,
 } from "../src/computer/companion-ui-rects"
 
 test("screen point inside overlay rect is a hard S23 hit", () => {
@@ -115,4 +118,61 @@ test("applyCompanionUiRectEvent updates and hides surfaces", () => {
   )
   assert.equal(screenPointHitsCompanionUi(5, 5), null)
   assert.equal(applyCompanionUiRectEvent({ type: "summoner.ready" }), false)
+})
+
+// ---- #723, PR #1082 review item 6.2: a registration follows its sender ------------
+
+test("#723 a registration follows the connection that last sent it", t => {
+  let clock = 1_700_000_000_000
+  t.mock.method(Date, "now", () => clock)
+  clearCompanionUiRects()
+  const panel = { peer: "panel" }, tray = { peer: "tray" }, next = { peer: "next" }
+  const cockpit = { type: "companion.ui.rect", surface: "cockpit", x: 1, y: 2, width: 300, height: 200, scale: 1 }
+  assert.equal(applyCompanionUiRectEvent(cockpit, { owner: panel }), true)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "pairing", x: 400, y: 0, width: 24, height: 24 }, { owner: tray }), true)
+  // A connection that registered nothing releases nothing.
+  assert.deepEqual(releaseCompanionUiRects(next), [])
+  assert.deepEqual(releaseCompanionUiRects(undefined), [])
+  assert.deepEqual(getCompanionUiRects().map(r => r.surface), ["cockpit", "pairing"])
+  // The tray connection goes away: only what it sent goes with it.
+  assert.deepEqual(releaseCompanionUiRects(tray), ["pairing"])
+  assert.deepEqual(getCompanionUiRects().map(r => r.surface), ["cockpit"])
+  // The extension reconnects and registers on its new socket. The close of the
+  // old one releases nothing: the registration now follows the new socket.
+  assert.equal(applyCompanionUiRectEvent(cockpit, { owner: next }), true)
+  assert.deepEqual(releaseCompanionUiRects(panel), [])
+  assert.equal(screenPointHitsCompanionUi(100, 100), "cockpit")
+  assert.deepEqual(releaseCompanionUiRects(next), ["cockpit"])
+  assert.deepEqual(getCompanionUiRects(), [])
+  // A hidden report clears the registration together with its sender.
+  assert.equal(applyCompanionUiRectEvent(cockpit, { owner: next }), true)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", hidden: true }, { owner: next }), true)
+  assert.deepEqual(releaseCompanionUiRects(next), [])
+  // An expired registration takes its sender with it.
+  assert.equal(applyCompanionUiRectEvent(cockpit, { owner: panel }), true)
+  clock += COMPANION_UI_RECT_TTL_MS + 1
+  assert.deepEqual(getCompanionUiRects(), [])
+  assert.deepEqual(releaseCompanionUiRects(panel), [])
+  // A registration stored without a sender belongs to no connection.
+  setCompanionUiRect({ surface: "hud", x: 0, y: 0, width: 10, height: 10 })
+  for (const connection of [panel, tray, next]) assert.deepEqual(releaseCompanionUiRects(connection), [])
+  assert.equal(screenPointHitsCompanionUi(5, 5), "hud")
+})
+
+test("#723 only the surface that heartbeats expires; a rect sent on show and hide alone keeps guarding", t => {
+  let clock = 1_700_000_000_000
+  t.mock.method(Date, "now", () => clock)
+  clearCompanionUiRects()
+  // The tray client reports its windows when they are shown or hidden, never on a timer.
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "pairing", x: 10, y: 10, width: 200, height: 150 }), true)
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "tray", x: 0, y: 780, width: 24, height: 24 }), true)
+  // The cockpit page heartbeats its rect, in device-independent pixels.
+  assert.equal(applyCompanionUiRectEvent({ type: "companion.ui.rect", surface: "cockpit", x: 300, y: 200, width: 400, height: 300, scale: 1 }), true)
+  clock += COMPANION_UI_RECT_TTL_MS + 1
+  // A task step reads the live registrations.
+  assert.deepEqual(getCompanionUiRects().map(r => r.surface), ["pairing", "tray"],
+    "the cockpit, which stopped heartbeating, expires; the others have no heartbeat to miss")
+  assert.throws(() => assertClickClearsCompanionUi(100, 100), { code: "COMPANION_UI_CLICK_DENIED" })
+  assert.throws(() => assertClickClearsCompanionUi(10, 790), { code: "COMPANION_UI_CLICK_DENIED" })
+  assert.doesNotThrow(() => assertClickClearsCompanionUi(400, 300))
 })

@@ -13,25 +13,32 @@ export type CompanionUiRect = {
   height: number
   /** Device pixel ratio the emitter measured the registration in; absent = unplaced. */
   scale?: number
-  /** Registration time; a rect that is not refreshed expires. */
+  /** Registration time of the surface that heartbeats; such a rect expires when not refreshed. */
   updatedAt?: number
 }
 
-/** A registration is only usable for masking while it is fresh. */
+/**
+ * A cockpit registration is only usable while it is fresh: the page heartbeats
+ * it, so one that stopped arrives may no longer be where the window is.
+ */
 export const COMPANION_UI_RECT_TTL_MS = 90_000
 
 const rects = new Map<CompanionUiSurface, CompanionUiRect>()
+/** The connection that sent a surface's current registration. */
+const owners = new Map<CompanionUiSurface, unknown>()
 
 export function clearCompanionUiRects(): void {
   rects.clear()
+  owners.clear()
 }
 
 const SURFACES = new Set<CompanionUiSurface>(["overlay", "hud", "tray", "pairing", "mini", "cockpit"])
 const MAX_RECT_EDGE = 8192
 
+
 export function applyCompanionUiRectEvent(
   raw: unknown,
-  opts?: { allowSurfaces?: ReadonlySet<string> },
+  opts?: { allowSurfaces?: ReadonlySet<string>; owner?: unknown },
 ): boolean {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false
   const o = raw as Record<string, unknown>
@@ -67,8 +74,14 @@ export function applyCompanionUiRectEvent(
     width: scale === undefined ? width : width * scale,
     height: scale === undefined ? height : height * scale,
     scale,
-    updatedAt: Date.now(),
+    // Only the cockpit heartbeats its rect, so only its registration can go
+    // stale. The other surfaces are reported when their window is shown or
+    // hidden and are replaced, never left to expire.
+    updatedAt: s === "cockpit" ? Date.now() : undefined,
   })
+  // The registration follows its last sender.
+  if (opts?.owner === undefined) owners.delete(s)
+  else owners.set(s, opts.owner)
   return true
 }
 
@@ -78,14 +91,37 @@ export function setCompanionUiRect(
 ): void {
   if ("hidden" in next && next.hidden) {
     rects.delete(next.surface)
+    owners.delete(next.surface)
     return
   }
   const r = next as CompanionUiRect
   if (!(r.width > 0 && r.height > 0)) {
     rects.delete(r.surface)
+    owners.delete(r.surface)
     return
   }
   rects.set(r.surface, r)
+  // A direct store has no sender: it belongs to no connection.
+  owners.delete(r.surface)
+}
+
+/**
+ * Drops the registrations that `owner` — the connection that sent them — still
+ * holds, and names the surfaces released (#723). A surface belongs to the
+ * connection that last registered it, so the close of any other connection (a
+ * second panel, the tray client, the superseded socket of a reconnect) leaves
+ * it alone. Registrations without a sender belong to no connection and stay.
+ */
+export function releaseCompanionUiRects(owner: unknown): CompanionUiSurface[] {
+  const released: CompanionUiSurface[] = []
+  if (owner === undefined || owner === null) return released
+  for (const [surface, holder] of owners) {
+    if (holder !== owner) continue
+    owners.delete(surface)
+    rects.delete(surface)
+    released.push(surface)
+  }
+  return released
 }
 
 export function getCompanionUiRects(now = Date.now()): CompanionUiRect[] {
@@ -93,6 +129,7 @@ export function getCompanionUiRects(now = Date.now()): CompanionUiRect[] {
   for (const [surface, rect] of rects) {
     if (rect.updatedAt !== undefined && now - rect.updatedAt > COMPANION_UI_RECT_TTL_MS) {
       rects.delete(surface)
+      owners.delete(surface)
       continue
     }
     live.push(rect)

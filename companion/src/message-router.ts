@@ -2165,10 +2165,9 @@ async function dispatchMessage(
     }
 
     case "companion.ui.rect": {
-      const allowSurfaces = stampedSurface === "summoner"
-        ? new Set(["overlay"])
-        : undefined
-      applyCompanionUiRectEvent({ type: "companion.ui.rect", ...rest }, { allowSurfaces })
+      // #723: the registration belongs to the connection that sent it, so only
+      // this connection's close takes it away.
+      applyCompanionUiRectEvent({ type: "companion.ui.rect", ...rest }, { owner: session?.originWs })
       return { type: "companion.ui.rect.ok" }
     }
 
