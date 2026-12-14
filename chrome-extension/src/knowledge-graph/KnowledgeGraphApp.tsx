@@ -332,7 +332,7 @@ export function KnowledgeGraphApp() {
     setLlmEnabled(enabled)
     void writeLlmLabelsPref(enabled)
     chrome.runtime.sendMessage(
-      { type: "knowledge_graph.refresh", llm_labels: enabled, user_gesture: enabled },
+      { type: "knowledge_graph.refresh", llm_labels: enabled },
       onActionResponse,
     )
   }, [onActionResponse])

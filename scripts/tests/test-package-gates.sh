@@ -939,6 +939,11 @@ if node --test "${ROOT}/scripts/tests/release-zip-listing-windows.test.mjs"; the
 else
   FAIL=$((FAIL + 1))
 fi
+if node --test "${ROOT}/scripts/tests/stage-release-installers.test.mjs"; then
+  PASS=$((PASS + 1))
+else
+  FAIL=$((FAIL + 1))
+fi
 echo "=== Results: ${PASS} passed, ${FAIL} failed ==="
 if [ "${FAIL}" -ne 0 ]; then
   exit 1

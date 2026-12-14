@@ -149,8 +149,6 @@ export type UseVoiceInputOpts = {  /** Composer text at listen start (snapshot).
   onNeedPrivacyAckV2?: () => void
   /** Active whisper model id for voice.stt.start. */
   modelId?: string
-  /** One desktop-authorized parent session, including its streamed segments. */
-  desktopVoiceSession?: string
   /**
    * Dictation+ mode (SoT). classic = M1 45s; continuous = browser restart + long hard cap.
    * Local engine always uses classic caps until D1c segments.
@@ -269,7 +267,6 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const softTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const threadRef = useRef(opts.threadId)
-  const grantedVoice = useRef(opts.desktopVoiceSession)
   const optsRef = useRef(opts)
   optsRef.current = opts
   const engineRef = useRef(engine)
@@ -419,7 +416,7 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
         const gen = msg.refineGen
         const text = typeof msg.text === "string" ? msg.text : ""
         const cur = sessionRef.current
-        if (cur.phase !== "refining" || cur.refineGen !== gen || msg.sessionId !== cur.sessionId) return
+        if (cur.phase !== "refining" || cur.refineGen !== gen) return
         const rawSnap = cur.rawSnapshot || ""
         const base = cur.baseText || ""
         // Dirty check: user edited beyond raw snapshot
@@ -452,7 +449,7 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
       if (t === "voice.refine.error" || t === "voice.refine.aborted") {
         const gen = msg.refineGen
         const cur = sessionRef.current
-        if (cur.phase !== "refining" || msg.sessionId !== cur.sessionId) return
+        if (cur.phase !== "refining") return
         if (cur.refineGen != null && gen != null && cur.refineGen !== gen) return
         setSession((s) =>
           reduceVoiceSession(s, {
@@ -540,13 +537,6 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
       },
       onEnd: () => {
         clearTimer()
-        const sessionId = sessionRef.current.sessionId
-        if (sessionId && sessionId === optsRef.current.desktopVoiceSession &&
-            modeRef.current === "continuous") {
-          try {
-            sendViaRuntime({ type: "voice.dictation.hold_state", v: 1, sessionId, active: false, finished: true })
-          } catch { /* the connection also retires its outstanding grant */ }
-        }
         dispatchEv({ type: "ENGINE_END" })
       },
       onCaptureStopped: () => {
@@ -609,28 +599,22 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
     toggleRef.current?.()
   }, [pendingSystemRestart])
 
-  // No local adapter may keep recording, finalizing or applying a
-  // correction after a desktop grant has ended or the thread has changed.
+  // Thread switch — abort recording + processing
   useEffect(() => {
-    const grant = opts.companionConnected ? opts.desktopVoiceSession : undefined
-    const revoked = grantedVoice.current && grantedVoice.current !== grant
-    grantedVoice.current = grant
-    if (revoked || threadRef.current !== opts.threadId) {
+    if (threadRef.current !== opts.threadId) {
       threadRef.current = opts.threadId
       const ph = sessionRef.current.phase
       if (
-        ph === "refining" ||
         ph === "listening" ||
         ph === "starting" ||
         ph === "stopping" ||
         ph === "processing"
       ) {
+        adapterRef.current?.abort()
         dispatchEv({ type: "THREAD_SWITCH" })
-        clearTimer()
-        if (ph !== "refining") adapterRef.current?.abort()
       }
     }
-  }, [opts.threadId, opts.companionConnected, opts.desktopVoiceSession, dispatchEv])
+  }, [opts.threadId, dispatchEv])
 
   const stopEngine = useCallback((mode: "stop" | "abort") => {
     clearTimer()
@@ -864,7 +848,7 @@ export function useVoiceInput(opts: UseVoiceInputOpts) {
           return
         }
 
-        const sid = o.desktopVoiceSession || newSessionId()
+        const sid = newSessionId()
         const lang = o.language ?? VOICE_DEFAULT_LANG
         const base = o.getBaseText()
         const modeNow = modeRef.current

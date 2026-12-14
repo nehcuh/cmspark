@@ -1,6 +1,6 @@
 // #432 内嵌终端 tab 主体（spec §1/§3/§5）。
 // xterm.js（canvas 渲染器，无 webgl/wasm CSP 争议）+ Port ⇄ background ⇄ companion PTY。
-// Companion 提供交互式终端。Rust 桌面共享的是只读画面，输入只能回到桌面。
+// 诚实状态机：connecting → running → closed/unsupported/error；不做只读假终端。
 
 import { useEffect, useRef, useState } from "react"
 import { Terminal } from "@xterm/xterm"
@@ -42,23 +42,17 @@ export function TerminalApp() {
   const [tailSessionId, setTailSessionId] = useState("")
   const tailReadRef = useRef<(() => void) | null>(null)
   const submitRef = useRef<((report: unknown) => void) | null>(null)
-  const native = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("readonly") === "1"
-  const [requested, setRequested] = useState(!native)
-  const [cropped, setCropped] = useState(false)
-  const focusRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
-    if (!requested) return
     const host = hostRef.current
     if (!host) return
 
     const term = new Terminal({
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
       fontSize: 13,
-      disableStdin: native,
-      cursorBlink: !native,
+      cursorBlink: true,
       convertEol: false,
-      scrollback: native ? 0 : 5000,
+      scrollback: 5000,
       theme: {
         background: tokens.darkBg,
         foreground: tokens.darkText,
@@ -69,7 +63,7 @@ export function TerminalApp() {
     term.open(host)
     fit.fit()
 
-    const sessionId = native ? "term." + crypto.randomUUID() : `term.${Date.now().toString(36)}.${(sessionSeq += 1)}`
+    const sessionId = `term.${Date.now().toString(36)}.${(sessionSeq += 1)}`
     setTailSessionId(sessionId)
     const query = new URLSearchParams(window.location.search)
     const threadId = query.get("thread_id"), reviewId = query.get("review_id")
@@ -94,7 +88,7 @@ export function TerminalApp() {
         subData.dispose()
         setStatus("error")
         setLaunchKind(null)
-        setDetail(native ? "未收到桌面确认，请重新打开终端标签页。" : "companion 未响应：请确认 CMspark 在运行，且设置中已开启「内嵌终端」")
+        setDetail("companion 未响应：请确认 CMspark 在运行，且设置中已开启「内嵌终端」")
       }
     }, OPEN_WATCHDOG_MS)
 
@@ -116,11 +110,6 @@ export function TerminalApp() {
       }
     }
     tailReadRef.current = () => { if (ready && !sessionEnded) send({ type: "terminal.tail.read", id: sessionId }) }
-    focusRef.current = () => { if (native && ready) send({ type: "terminal.focus", id: sessionId, user_gesture: true }) }
-    const visibility = () => {
-      if (native && ready) send({ type: document.hidden ? "terminal.pause" : "terminal.resume", id: sessionId })
-    }
-    if (native) document.addEventListener("visibilitychange", visibility)
     submitRef.current = report => send({ type: "terminal.review.submit", id: sessionId, user_gesture: true, report })
 
     const open = () => {
@@ -179,12 +168,11 @@ export function TerminalApp() {
           fit.fit()
           send({ type: "terminal.resize", id: sessionId, ...(pendingResize || { cols: term.cols, rows: term.rows }) })
           pendingResize = null
-          if (!native) term.focus()
-          else if (document.hidden) visibility()
+          term.focus()
           if (frame.review_prompt) setReviewPrompt(frame.review_prompt)
           break
         case "terminal.tail":
-          setTail(frame.result.success ? (frame.result.data.truncated ? "（部分内容已截断）\n" : "") + frame.result.data.text : "终端尾部不可用；请确认这是已批准披露的当前会话。")
+          setTail(frame.result.success ? frame.result.data.text : "终端尾部不可用；请确认这是已批准披露的当前会话。")
           break
         case "terminal.review.received":
           setDetail("")
@@ -193,7 +181,6 @@ export function TerminalApp() {
           break
         case "terminal.data": {
           const seq = frame.seq
-          if (native) setCropped(frame.truncated === true)
           // write 回调 = 「已解析」信号（xterm flowcontrol 指南同构），ack 驱动服务端水位
           term.write(terminalB64Decode(frame.b64), () => {
             send({ type: "terminal.ack", id: sessionId, seq })
@@ -231,7 +218,6 @@ export function TerminalApp() {
     })
 
     const subData = term.onData((data) => {
-      if (native) return
       inputSeq += 1
       send({ type: "terminal.input", id: sessionId, seq: inputSeq, b64: terminalB64Encode(data) })
     })
@@ -263,7 +249,6 @@ export function TerminalApp() {
       if (resizeTimer) clearTimeout(resizeTimer)
       window.removeEventListener("resize", onWinResize)
       observer.disconnect()
-      if (native) document.removeEventListener("visibilitychange", visibility)
       subData.dispose()
       subResize.dispose()
       try {
@@ -275,10 +260,9 @@ export function TerminalApp() {
       term.dispose()
       submitRef.current = null
       tailReadRef.current = null
-      focusRef.current = null
       setTail("")
     }
-  }, [native, requested])
+  }, [])
 
   return (
     <div className="cm-terminal" style={{ display: "flex", flexDirection: "column", height: "100dvh", background: tokens.darkBg, fontFamily: tokens.font }}>
@@ -304,19 +288,12 @@ export function TerminalApp() {
           borderBottom: `1px solid ${tokens.darkBorder}`,
         }}
       >
-        <strong>{native ? "桌面终端 · 只读" : status === "running" ? terminalLaunchLabel(launchKind) : "内嵌终端（来源未确认）"}</strong>
+        <strong>{status === "running" ? terminalLaunchLabel(launchKind) : "内嵌终端（来源未确认）"}</strong>
         <span style={{ opacity: 0.7 }}>
-          {native && status === "connecting" ? requested ? "请在桌面确认启动，再点「仅本次共享只读画面」" : "选择的工作区将在桌面核对"
-            : status === "running" ? native ? cropped ? "画面已裁剪，请放大窗口" : "画面共享中" : "终端已打开；不代表 Agent 就绪" : STATUS_COPY[status]}
+          {status === "running" ? "终端已打开；不代表 Agent 就绪" : STATUS_COPY[status]}
           {detail ? ` · ${detail}` : ""}
         </span>
         <span style={{ flex: 1 }} />
-        {native && !requested && <button type="button" onClick={event => {
-          if (event.isTrusted && document.hasFocus() && navigator.userActivation.isActive) setRequested(true)
-        }}>请求打开桌面终端</button>}
-        {native && status === "running" && <button type="button" onClick={event => {
-          if (event.isTrusted && document.hasFocus() && navigator.userActivation.isActive) focusRef.current?.()
-        }}>在桌面继续输入</button>}
         <button
           type="button"
           style={{ fontSize: 12, padding: "2px 10px", cursor: "pointer" }}
@@ -326,8 +303,8 @@ export function TerminalApp() {
         </button>
       </div>
       <section aria-label="终端输出与模型隐私披露" style={{ color: tokens.darkText, padding: "8px 20px", flexShrink: 0 }}>
-        <p>{native ? "这里仅显示当前画面，不接受输入或粘贴，不向模型发送内容。关闭此页会结束本次终端。" : TERMINAL_TAIL_DISCLOSURE}</p>
-        {!native && tailSessionId && <p>当前终端会话 ID：<code>{tailSessionId}</code>（可明确告知当前对话；ID 本身不是权限）</p>}
+        <p>{TERMINAL_TAIL_DISCLOSURE}</p>
+        {tailSessionId && <p>当前终端会话 ID：<code>{tailSessionId}</code>（可明确告知当前对话；ID 本身不是权限）</p>}
         <button type="button" disabled={status !== "running"} onClick={() => tailReadRef.current?.()}>只读查看当前尾部（不发送到模型）</button>
         {tail && <pre style={{ whiteSpace: "pre-wrap", maxHeight: "28vh", overflow: "auto" }}>{tail}</pre>}
       </section>
@@ -350,7 +327,7 @@ export function TerminalApp() {
           <span role="status">{reportStatus}</span>
         </details>
       )}
-      <div ref={hostRef} style={{ flex: 1, minHeight: 0, overflow: "hidden", padding: "4px 0 0 8px", visibility: native && status !== "running" ? "hidden" : undefined }} />
+      <div ref={hostRef} style={{ flex: 1, minHeight: 0, overflow: "hidden", padding: "4px 0 0 8px" }} />
     </div>
   )
 }

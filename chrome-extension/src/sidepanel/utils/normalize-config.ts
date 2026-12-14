@@ -22,8 +22,6 @@ export function normalizeConfig(config: any): Partial<LLMConfig> {
   const outputLimit = normalizeSavedChatOutputLimit(llm.max_tokens)
   const normalized: Partial<LLMConfig> = {
     base_url: llm.base_url,
-    native_approval_policy: config.native_approval_policy === "manual" || config.native_approval_policy === "manual_with_app_launch"
-      ? config.native_approval_policy : undefined,
     // Drop the masked placeholder from the editable field — the user re-types
     // their key on save. But preserve the "is the key already set?" signal so
     // the UI can show "已配置 ✓" without exposing the actual secret.
@@ -151,8 +149,6 @@ export function normalizeConfig(config: any): Partial<LLMConfig> {
     ;(normalized as any).embedded_terminal = { enabled: et.enabled }
   }
   return Object.fromEntries(
-    // Snapshots merge into the current config. Explicitly clear a previous
-    // Rust policy when reconnecting to a legacy backend.
-    Object.entries(normalized).filter(([key, value]) => value !== undefined || key === "native_approval_policy")
+    Object.entries(normalized).filter(([, value]) => value !== undefined)
   ) as Partial<LLMConfig>
 }

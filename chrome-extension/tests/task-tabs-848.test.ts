@@ -161,18 +161,3 @@ test("iframe edits are protected and an uninspected child frame retains the page
     assert.equal((failure as Error)?.message, "EDIT_STATE_UNAVAILABLE")
   } finally { (globalThis as any).chrome = previous }
 })
-
-test("capture lookup cannot cover adoption, a pending navigation or a lost connection before close", async () => {
-  for (const event of ["adopt","navigation","pending","disconnect"] as const) {
-    let current = true
-    const f = await fixture(async () => {
-      if (event === "adopt") f.guard.adopt(17)
-      if (event === "navigation") f.tab({url:"https://other.test/"})
-      if (event === "pending") f.tab({pendingUrl:"https://other.test/"})
-      if (event === "disconnect") current = false
-      return { active:false }
-    })
-    assert.equal((await f.guard.close(17,f.request,owner,()=>current)).success,false,event)
-    assert.equal(f.calls(),0,event)
-  }
-})

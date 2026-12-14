@@ -59,7 +59,6 @@ export function MeetingExternalAsrSettings({ active = true, onFooterSave }: { ac
   const { state } = useAgentStore()
   const connected = state.connectionState === "connected"
   const { snapshot, busy, error, refresh, save } = useMeetingAsrState(active && connected)
-  const desktop = snapshot?.desktop_remote === true
   const [draft, setDraft] = useState<Draft | null>(null)
   const [saved, setSaved] = useState(false)
   const [validationError, setValidationError] = useState("")
@@ -92,7 +91,6 @@ export function MeetingExternalAsrSettings({ active = true, onFooterSave }: { ac
     setSaved(false)
     const changed = await save({
       type: "meeting.asr.set", source: "settings", expected_identity: identity,
-      ...(desktop ? { desktop_remote: true } : {}),
       mode: clear ? "local" : mode,
       ...(clear ? { external: { apiKey: "" } } : mode === "external" ? {
         external: {
@@ -110,12 +108,12 @@ export function MeetingExternalAsrSettings({ active = true, onFooterSave }: { ac
   }
 
   return <div data-model-center="meeting-asr" style={styles.root}>
-    <p>{desktop ? "在桌面会议页核对接收方，选择一次文件导入或一次实时麦克风转写。开始前需要再次确认。本机录制不使用此服务。" : "会议麦克风与导入录音共用此转写设置。使用外部服务前，每次核对接收地址、模型和音频范围。"}</p>
+    <p>会议麦克风与导入录音共用此转写设置。使用外部服务前，每次核对接收地址、模型和音频范围。</p>
     {!connected && <p role="status">连接 Companion 后可管理导入音频的转写服务。</p>}
     {busy && <p role="status">正在核对转写设置…</p>}
     {error && <p role="alert">{error}</p>}
     {validationError && <p role="alert">{validationError}</p>}
-    {saved && <p role="status">{desktop ? "已更新本次连接的会议转写设置。" : "已保存并核对会议转写设置。"}</p>}
+    {saved && <p role="status">已保存并核对会议转写设置。</p>}
     {snapshot && <p data-testid="meeting-asr-current" style={styles.target}>
       当前会议转写方式 · {snapshot.mode === "local" ? "本机转写" : snapshot.ready ? snapshot.model : "外部转写服务未就绪"}
       {snapshot.mode === "external" && snapshot.normalizedUrl && <><br />{snapshot.normalizedUrl}</>}
@@ -140,19 +138,17 @@ export function MeetingExternalAsrSettings({ active = true, onFooterSave }: { ac
             </select>
           </label>
           <label style={styles.field}>服务地址
-            <input value={fields.baseUrl} required={desktop} onChange={event => update({
-              baseUrl: event.target.value, ...(desktop ? { apiKey: "" } : {}),
-            })}
+            <input value={fields.baseUrl} onChange={event => update({ baseUrl: event.target.value })}
               placeholder={fields.style === "deepseek" ? "https://api.deepseek.com" : "https://api.openai.com/v1"} autoComplete="off" maxLength={2048} />
           </label>
           {fields.style === "openai" && <label style={styles.field}>模型名称
             <input value={fields.model} onChange={event => update({ model: event.target.value })} required maxLength={256} />
           </label>}
           <label style={styles.field}>会议转写密钥
-            <input type="password" required={desktop} value={fields.apiKey} onChange={event => update({ apiKey: event.target.value })}
-              placeholder={!desktop && snapshot?.keyConfigured ? "使用已保存的密钥" : "请输入密钥"} autoComplete="new-password" maxLength={4096} />
+            <input type="password" value={fields.apiKey} onChange={event => update({ apiKey: event.target.value })}
+              placeholder={snapshot?.keyConfigured ? "使用已保存的密钥" : "请输入密钥"} autoComplete="new-password" maxLength={4096} />
           </label>
-          <p>{desktop ? "请填写明确的公网 HTTPS 地址和专用密钥。密钥仅供本次授权使用。断开连接、撤回或过期后需重新填写。" : "密钥保存在这台电脑的 Companion 配置文件中。保存设置时不会发送音频。"}</p>
+          <p>密钥保存在这台电脑的 Companion 配置文件中。保存设置时不会发送音频。</p>
         </>}
         <div style={styles.actions}>
           <button type="submit" disabled={!draft}>保存</button>

@@ -45,19 +45,12 @@ class MockWebSocket {
     this.onopen?.()
   }
 
-  async authenticate() {
-    this.simulateMessage({ type: "auth.challenge", nonce: "ab".repeat(16) })
-    for (let i = 0; i < 100 && !this.sent.length; i++) await flush()
-    assert.equal(JSON.parse(this.sent.shift()!).type, "auth.handshake")
-    this.simulateMessage({ type: "auth.ok" })
-  }
-
   simulateMessage(msg: object) {
     this.onmessage?.({ data: JSON.stringify(msg) })
   }
 }
 
-function installGlobals(secret: string | null = "de".repeat(32)) {
+function installGlobals(secret: string | null = "deadbeef") {
   MockWebSocket.instances = []
   ;(globalThis as any).WebSocket = MockWebSocket
   ;(globalThis as any).chrome = {
@@ -90,22 +83,16 @@ function makeClient() {
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
-test("paired desktop approvals, meeting edits and model requests cannot queue during a workspace handshake", async () => {
+test("meeting edits and model requests cannot queue during a workspace handshake", () => {
   installGlobals()
   const { client } = makeClient()
   client.connect()
   const socket = MockWebSocket.instances[0]!
   socket.simulateOpen()
-  const requests = ["meeting.save_minutes", "meeting.prepare_assist", "meeting.assist",
-    "pack.save_user", "pack.apply", "pack.distill_arm", "history.export", "apps.remove", "computer.task.abort",
-    "board.add_hint", "worker.resume", "fleet.stop_all", "workspace.pick", "workspace.clear",
-    "knowledge.import_directory", "knowledge.import_local_file", "skill.import-path", "skill.import-folder",
-    "project_directory.pick", "project_directory.migration.confirm", "obsidian.status", "obsidian.refresh_profile",
-    "obsidian.pick_vault_folder", "obsidian.forget", "thread.export_obsidian",
-    "settings.assistant.propose","settings.assistant.apply"].map(type => ({ type, id: "editing" }))
+  const requests = ["meeting.save_minutes", "meeting.prepare_assist", "meeting.assist"].map(type => ({ type, id: "editing" }))
   for (const frame of requests) assert.equal(client.send(frame), false)
   assert.equal(client.getDiag().pending, 0)
-  await socket.authenticate()
+  socket.simulateMessage({ type: "auth.ok" })
   assert.equal(socket.sent.length, 0)
   for (const frame of requests) assert.equal(client.send(frame), true)
   assert.deepEqual(socket.sent.map(data => JSON.parse(data)), requests)
@@ -135,102 +122,26 @@ test("socket replacement ends the old terminal even on silent wake/reconnect pat
     client.connect()
     const old = MockWebSocket.instances[0]
     old.simulateOpen()
-    await old.authenticate()
+    old.simulateMessage({ type: "auth.ok" })
     onPortMessage({ type: "terminal.open", id: "old-pty", user_gesture: true })
     old.simulateMessage({ type: "terminal.opened", id: "old-pty", pid: 1, platform: "darwin" })
     if (cause === "close") { old.readyState = MockWebSocket.CLOSED; old.onclose?.() }
     if (cause === "wake") { old.readyState = MockWebSocket.CLOSING; client.checkAndReconnect() }
     if (cause === "send") { old.readyState = MockWebSocket.CLOSING; client.send({ type: "system.ping" }) }
     if (cause === "force") client.forceReconnect()
-    if (cause === "pairing") {
-      client.setSecret("de".repeat(32))
-      const staged = MockWebSocket.instances.at(-1)!
-      staged.simulateOpen()
-      assert.equal(old.closeCalls, 0, "retain the working connection until proof")
-      await staged.authenticate()
-    }
+    if (cause === "pairing") client.setSecret("deadbeef")
     await flush()
     assert.equal(delivered.at(-1)?.code, "disconnected", cause)
     assert.equal(delivered.filter(frame => frame.code === "disconnected").length, 1, "notify once")
     if (cause === "close") client.connect()
     const current = MockWebSocket.instances.at(-1)!
-    if (cause !== "pairing") {
-      current.simulateOpen()
-      await current.authenticate()
-    }
+    current.simulateOpen()
+    current.simulateMessage({ type: "auth.ok" })
     onPortMessage({ type: "terminal.input", id: "old-pty", b64: "eA==" })
     onPortMessage({ type: "terminal.ping", id: "old-pty" })
     current.simulateMessage({ type: "terminal.heartbeat", id: "old-pty" })
     assert.deepEqual(current.sent, [], "old terminal must never send into replacement socket")
   }
-})
-
-test("storage failure on wake does not fall back to the old Companion or park forever", async () => {
-  installGlobals("cmspark-rust-v1." + "cd".repeat(32) + ".31249")
-  const { client } = makeClient()
-  const runtime: { lastError?: object } = { lastError: { message: "temporarily unavailable" } }
-  ;(globalThis as any).chrome.runtime = runtime
-  await client.connectStored()
-  assert.equal(MockWebSocket.instances.length, 0)
-  assert.deepEqual(await client.pairingStatus(), { unavailable: true })
-  delete runtime.lastError
-  client.checkAndReconnect()
-  await flush()
-  assert.equal(MockWebSocket.instances.length, 1)
-  assert.equal(MockWebSocket.instances[0].url, "ws://127.0.0.1:31249")
-  assert.deepEqual(await client.pairingStatus(), { paired: true, desktop: "rust", port: 31249 })
-})
-
-test("a stalled handshake expires on wake and never replays its application queue", async () => {
-  installGlobals("cmspark-rust-v1." + "cd".repeat(32) + ".31249")
-  const { client } = makeClient()
-  const now = Date.now
-  await client.connectStored()
-  const first = MockWebSocket.instances[0]
-  first.simulateOpen()
-  client.checkAndReconnect()
-  assert.equal(client.getDiag().pending, 0, "no heartbeat queued before auth")
-  assert.equal(client.send({ type: "config.get" }), true)
-  try {
-    Date.now = () => now() + 30_000
-    client.checkAndReconnect()
-  } finally { Date.now = now }
-  assert.equal(first.closeCalls, 1)
-  assert.equal(client.getDiag().pending, 0)
-  assert.equal(MockWebSocket.instances[1].url, first.url)
-  await flush()
-  assert.equal(client.getState(), "connecting")
-})
-
-test("stored legacy credentials cannot answer a former native port after a storage change", async () => {
-  installGlobals("cmspark-rust-v1." + "cd".repeat(32) + ".31249")
-  const { client } = makeClient()
-  await client.connectStored()
-  const first = MockWebSocket.instances[0]
-  first.simulateOpen()
-  ;(globalThis as any).chrome.storage.local.get = (_k: unknown, cb: Function) => cb({ wsSharedSecret: "ab".repeat(32) })
-  first.simulateMessage({ type: "auth.challenge", nonce: "ab".repeat(16) })
-  await flush()
-  assert.equal(first.closeCalls, 1)
-  assert.deepEqual(first.sent, [])
-})
-
-test("a rejected pairing cannot claim meeting state or close the previous socket", async () => {
-  installGlobals()
-  const { client } = makeClient()
-  await client.connectStored()
-  const before = MockWebSocket.instances[0]
-  before.simulateOpen()
-  await before.authenticate()
-  const same = client.desktopBrowserConnectionCurrent()
-  const paired = new Promise<boolean>(resolve => client.setSecret("cmspark-rust-v1." + "cd".repeat(32) + ".31249", resolve))
-  const staged = MockWebSocket.instances[1]
-  staged.simulateOpen()
-  staged.simulateMessage({ type: "auth.ok" })
-  assert.equal(await paired, false)
-  assert.equal(same() && client.getState() === "connected", true)
-  assert.equal(before.closeCalls, 0)
-  assert.equal(client.getDiag().pending, 0)
 })
 
 test("checkAndReconnect treats a CONNECTING socket as alive: no close, no new socket", () => {
@@ -283,7 +194,7 @@ test("challenge reply is never sent after the challenged socket was replaced", a
   client.connect()
   const s1 = MockWebSocket.instances[0]
   s1.simulateOpen()
-  s1.simulateMessage({ type: "auth.challenge", nonce: "cd".repeat(16) })
+  s1.simulateMessage({ type: "auth.challenge", nonce: "nonce-for-s1" })
 
   // Worker suspends mid-handshake; user (or wake path) forces a new socket
   // before the async HMAC continuation runs.
@@ -321,8 +232,8 @@ test("checkAndReconnect closes a dead socket before discarding it", async () => 
   assert.equal(client.getDiag().readyState, MockWebSocket.instances[1].readyState)
 })
 
-test("q1 uses the actual backend response fixture, clears on auth reset, and never enters legacy pending/flush", async () => {
-  installGlobals()
+test("q1 uses the actual backend response fixture, clears on auth reset, and never enters legacy pending/flush", () => {
+  installGlobals(null)
   const received: any[] = []
   const client = new WSClient({ url: "ws://OWNED_NO_NETWORK", onStateChange() {}, onMessage: message => received.push(message) })
   client.connect(); const first = MockWebSocket.instances[0]; first.simulateOpen()
@@ -332,7 +243,7 @@ test("q1 uses the actual backend response fixture, clears on auth reset, and nev
     queue_contract: 1, capture_id: capture, expected_capture_epoch: status.capture_epoch - 1, privacy_ack_v1: true, privacy_ack_v2: true }
   assert.equal(client.send(begin), false, "preauth q1 must not enqueue")
   assert.equal(client.getDiag().pending, 0)
-  await first.authenticate()
+  first.simulateMessage({ type: "auth.ok" })
   assert.equal(first.sent.length, 0, "auth cannot flush a q1 Begin")
   assert.equal(client.observeMeetingPcm("observed-current"), true)
   first.simulateMessage({ ...fixture.pong, id: "observed-current" })
@@ -344,17 +255,17 @@ test("q1 uses the actual backend response fixture, clears on auth reset, and nev
   assert.equal(received.filter(m => m.type === "thread.mutation.connection" && m.state === "disconnected").length, 1)
   assert.equal(client.send(begin), false); assert.equal(client.getDiag().pending, 0)
   first.readyState = MockWebSocket.CLOSED; client.connect()
-  const replacement = MockWebSocket.instances.at(-1)!; replacement.simulateOpen(); await replacement.authenticate()
+  const replacement = MockWebSocket.instances.at(-1)!; replacement.simulateOpen(); replacement.simulateMessage({ type: "auth.ok" })
   assert.equal(replacement.sent.length, 0)
   client.observeMeetingPcm("new-current"); replacement.simulateMessage({ ...fixture.pong, id: "new-current" })
   assert.equal(client.send({ type: "voice.stt.abort", v: 1, queue_contract: 1, sessionId: capture, capture_epoch: status.capture_epoch }), false,
     "new capability does not transfer the accepted old owner")
 })
 
-test("q1 serialization completes before the final actual-socket fence", async () => {
-  installGlobals()
+test("q1 serialization completes before the final actual-socket fence", () => {
+  installGlobals(null)
   const client = new WSClient({ url: "ws://OWNED_NO_NETWORK", onStateChange() {}, onMessage() {} })
-  client.connect(); const first = MockWebSocket.instances[0]; first.simulateOpen(); await first.authenticate()
+  client.connect(); const first = MockWebSocket.instances[0]; first.simulateOpen(); first.simulateMessage({ type: "auth.ok" })
   const fixture = JSON.parse(readFileSync(`${process.cwd()}/tests/fixtures/meeting-pcm-responses.json`, "utf8")).responses
   client.observeMeetingPcm("old-pong"); first.simulateMessage({ ...fixture.pong, id: "old-pong" })
   const before = first.sent.length
@@ -363,34 +274,6 @@ test("q1 serialization completes before the final actual-socket fence", async ()
   assert.equal(client.send(begin), false)
   assert.equal(first.sent.length, before, "replacement during serialization must cause zero q1 send")
   assert.equal(client.getDiag().pending, 0)
-  const replacement = MockWebSocket.instances.at(-1)!; replacement.simulateOpen(); await replacement.authenticate()
+  const replacement = MockWebSocket.instances.at(-1)!; replacement.simulateOpen(); replacement.simulateMessage({ type: "auth.ok" })
   assert.equal(replacement.sent.length, 0, "reconnect cannot replay the refused operation")
-})
-
-test("meeting imports pin the authorized socket and never enter the pre-auth queue", async () => {
-  installGlobals()
-  const client = new WSClient({ url: "ws://OWNED_NO_NETWORK", onStateChange() {}, onMessage() {} })
-  client.connect()
-  const first = MockWebSocket.instances[0]
-  first.simulateOpen()
-  const nonce = "00000000-0000-4000-8000-000000000001"
-  const packet = { type: "voice.stt.chunk", sessionId: "mtg-imp-native-meeting-0-" + nonce, seq: 0, data: "AA==" }
-  assert.equal(client.send(packet), false)
-  assert.equal(client.send({ ...packet, sessionId: "mtg-imp-legacy" }), false)
-  assert.equal(client.send({ type: "meeting.import_text", text: "owned temporary text" }), false)
-  assert.equal(client.getDiag().pending, 0)
-  await first.authenticate()
-  assert.equal(client.send(packet), false)
-  first.simulateMessage({ type: "meeting.asr.state", state: { desktop_file: true, desktop_file_nonce: nonce } })
-  assert.equal(client.send({ ...packet, sessionId: packet.sessionId + "changed" }), false)
-  assert.equal(client.send(packet), true)
-  const count = first.sent.length
-  assert.equal(client.send({ ...packet, get data() { client.forceReconnect(); return "AAA=" } }), false)
-  assert.equal(first.sent.length, count)
-  const next = MockWebSocket.instances.at(-1)!
-  next.simulateOpen()
-  await next.authenticate()
-  assert.equal(client.send(packet), false)
-  assert.equal(client.getDiag().pending, 0)
-  assert.equal(next.sent.length, 0)
 })

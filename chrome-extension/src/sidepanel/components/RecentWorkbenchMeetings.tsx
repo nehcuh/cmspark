@@ -3,9 +3,8 @@ import { useEffect, useRef, useState } from "react"
 import { createMeetingRuntimeChannel } from "../voice/meeting-runtime-channel"
 import { deleteWorkbenchMeeting } from "../voice/meeting-local-delete"
 import { removeMeetingRecordings } from "../voice/workbench-recording-store"
-import { DesktopMeetingPreview } from "./DesktopMeetingPreview"
 
-type Recent = { id: string; title: string; started_at: string; desktop_read_only?: boolean; desktop_managed?: boolean }
+type Recent = { id: string; title: string; started_at: string }
 export function RecentWorkbenchMeetings({ connected, active = true, recording, onSelect, limit = 10, title = "最近会议", onShowAll, onDeleted }: {
   connected: boolean
   active?: boolean
@@ -39,18 +38,11 @@ export function RecentWorkbenchMeetings({ connected, active = true, recording, o
   }, [])
   useEffect(() => {
     if (!connected) { setRows([]); return }
-    if (!active) { setRows(current => current.filter(row => !row.desktop_read_only)); return }
+    if (!active) return
     let current = true
-    const channel = createMeetingRuntimeChannel(() => {}, () => {
-      current = false
-      setRows([])
-    })
+    const channel = createMeetingRuntimeChannel(() => {}, () => {})
     const visible = () => { if (!document.hidden) refresh(v => v + 1) }
-    const changed = (message: { type?: string; expired_share_id?: string }) => {
-      if (message?.type === "meeting.list_changed" && message.expired_share_id) {
-        current = false
-        setRows(rows => rows.filter(row => row.id !== message.expired_share_id))
-      }
+    const changed = (message: { type?: string }) => {
       if (message?.type === "meeting.list_changed" || message?.type === "meeting.deleted") visible()
     }
     setMessage("正在读取…")
@@ -92,11 +84,9 @@ export function RecentWorkbenchMeetings({ connected, active = true, recording, o
       <button className="cm-p-link" disabled={!connected} onClick={() => refresh(v => v + 1)}>{onShowAll && <IconRefresh size={14} />}刷新</button>
     </div>
     <div role="status">{connected ? message : "连接 Companion 后查看最近会议"}</div>
-    {connected && rows.map(row => row.desktop_read_only === true
-      ? active && <DesktopMeetingPreview key={row.id} {...row} disabled={recording} />
-      : <div className="cm-recent-meeting-row" key={row.id}>
+    {connected && rows.map(row => <div className="cm-recent-meeting-row" key={row.id}>
       <button className="cm-p-link" disabled={recording} onClick={() => onSelect(row.id)}>{row.title} · {new Date(row.started_at).toLocaleString()}</button>
-      {row.desktop_managed ? <span>可在桌面归档</span> : armed === row.id
+      {armed === row.id
         ? <>
           <button type="button" className="cm-p-link" disabled={recording || busyId === row.id} onClick={() => void remove(row.id)}>确认删除这场会议</button>
           <button type="button" className="cm-p-link" disabled={busyId === row.id} onClick={() => setArmed(null)}>取消</button>
