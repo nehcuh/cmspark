@@ -15,6 +15,22 @@ export function humanizeSidepanelGateError(raw: string): string {
     .replace(/^❌\s*/u, "")
     .trim()
 
+  // Preserve already-normalized Companion or human-edited guidance that names a concrete
+  // current destination or shell/NetSec qualification without raw machine tokens, before
+  // generic Chinese keyword rules (e.g. "工具白名单") can rewrite it.
+  const hasRawGateToken =
+    /default_sandbox_unavailable|cannot create default sandbox|workspace_root not set|pick a folder first|tool_not_allowed|not in thread tool_whitelist|image_fetch_file_requires_cruise|file_requires_cruise|module_disabled|module_unavailable|module not available:|enterprise_profile|SHELL_PROVISION_RESULT_UNKNOWN|shell_switch_removed|NETSEC_SCOPE|allowlist|file: URL is invalid|WebSocket is not connected|scheme is not allowed|local path is not allowed|contains high-risk APIs|User denied/i.test(
+      body + e,
+    )
+  if (
+    !hasRawGateToken &&
+    /设置 → 工具与集成 →|不要去找 shell 电源|无独立电源|无单独电源|shell 随 enterprise 档提供|能力档确认|网络扫描（NetSec）|本机能力当前不可用/.test(
+      body,
+    )
+  ) {
+    return body
+  }
+
   // Create-fail hard-gate (default sandbox mkdir failed)
   if (/default_sandbox_unavailable|cannot create default sandbox|默认工作区沙箱不可用/i.test(body + e)) {
     return (
@@ -56,27 +72,51 @@ export function humanizeSidepanelGateError(raw: string): string {
     )
   }
 
+  if (/module_unavailable:netsec\b|module not available:\s*netsec\b/i.test(body + e)) {
+    return (
+      "📡 **网络扫描（NetSec）当前不可用**\n\n" +
+      "当前安装通道或本机环境未提供网络扫描模块，无法开启。可在 **设置 → 工具与集成 → 网络授权** 核对状态。\n\n" +
+      "_说明：这与确认弹窗 / 协议解锁不是同一道门。_"
+    )
+  }
+
+  if (/module_disabled:netsec\b/i.test(body + e)) {
+    return (
+      "📡 **网络扫描（NetSec）未开启**\n\n" +
+      "请到 **设置 → 工具与集成 → 网络授权** 开启网络扫描模块并配置允许目标（若当前为 community 档，请先在 **设置 → 工具与集成 → 本机能力** 切换到 enterprise 档）。\n\n" +
+      "_说明：这与确认弹窗 / 协议解锁不是同一道门。_"
+    )
+  }
+
   if (/enterprise_profile_required|module_disabled:shell|module not available: shell|SHELL_PROVISION_RESULT_UNKNOWN|shell_switch_removed/.test(body + e)) {
     return (
       "🔌 **本机能力未开启或当前安装通道不足**\n\n" +
-      "shell 随 enterprise 档提供。请打开 **设置 → 本机与工具** 的能力档确认升档。" +
+      "shell 随 enterprise 档提供。请打开 **设置 → 工具与集成 → 本机能力** 的能力档确认升档。" +
       "不要去找 shell 电源。命令执行仍需单独授权。\n\n" +
       "_说明：这与确认弹窗 / 协议解锁不是同一道门。_"
     )
   }
 
-  if (/module_disabled|module_unavailable|enterprise_profile|本机能力未开启/i.test(body + e)) {
+  if (/module_unavailable|module not available:/i.test(body + e)) {
+    return (
+      "🔌 **本机能力当前不可用**\n\n" +
+      "当前安装通道或本机环境未提供该能力模块，无法开启。\n\n" +
+      "_说明：这与确认弹窗 / 协议解锁不是同一道门。_"
+    )
+  }
+
+  if (/module_disabled|enterprise_profile|本机能力未开启/i.test(body + e)) {
     return (
       "🔌 **本机能力未开启**\n\n" +
       "侧栏 **「场景」** → **本机能力** 开启对应电源；若提示 enterprise_profile_required，" +
-      "去 **设置 → 能力档** 切换到 enterprise 后再开。"
+      "去 **设置 → 工具与集成 → 本机能力** 切换到 enterprise 后再开。"
     )
   }
 
   if (/NETSEC_SCOPE|allowlist|任务授权|网络扫描范围/i.test(body + e)) {
     return (
       "📡 **网络扫描未授权**\n\n" +
-      "**设置 → 网络扫描**：配置允许的目标，并授权本对话后再试。"
+      "**设置 → 工具与集成 → 网络授权**：配置允许的目标，并授权本对话后再试。"
     )
   }
 

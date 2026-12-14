@@ -70,8 +70,8 @@
 > **坐标**：**Composition 配方**叠在 **netsec 模块**上 — 场景 ≠ 打开扫描电源。  
 > 内置 Pack id：`netsec-port-survey`（名称「网络巡检」）。
 
-1. `capability_profile: enterprise` 并启用模块 **netsec**（见 §4 / 场景页「本机能力」）。
-2. **设置 → 网络扫描**：配置允许扫描的目标；需要时 **授权本对话**。
+1. 在 **设置 → 工具与集成 → 本机能力** 确认 `capability_profile: enterprise`（场景页「本机能力」仅展示只读状态并直达对应设置）。
+2. 在 **设置 → 工具与集成 → 网络授权**：开启 **netsec** 模块、配置允许扫描的目标；需要时 **授权本对话**。
 3. 场景面板找到 **「网络巡检」** → **用于本对话**（会收窄工具面，含 `netsec_port_scan`）。
 4. 用自然语言指定范围；Agent 调端口扫描时仍走 **L2 确认**。
 5. 用完点 **退出场景**；模块与白名单设置不会因退出而关掉。
@@ -110,10 +110,17 @@
 
 ## 4. 切换到 enterprise 并开启 Shell
 
-> **插件里没有「一键切 enterprise」开关**（刻意：高危能力不走 Chrome Web Store 默认通道）。  
-> 本机试用请改 Companion 配置；企业环境可由安装器写入。
+> **可在侧栏「设置 → 工具与集成 → 本机能力」经两步明确确认切换到 `enterprise`**（无一键静默开关）。  
+> 如需离线预置，也可直接改 Companion 配置或由企业安装器写入。
 
-### 4.1 改配置（必做）
+### 4.1 切换到 enterprise
+
+**方式 A — 侧栏设置（推荐）**
+
+1. 打开 **设置 → 工具与集成 → 本机能力**，点击 **「切换到 enterprise」** 并完成明确确认。
+2. 切换生效后即可在当前页面查看 `shell` 提供状态，无需重启。
+
+**方式 B — 改配置文件（离线预置）**
 
 1. 完全退出 / 停止 Companion（避免写配置被运行中进程覆盖或读到旧值）。
 2. 打开配置文件：
@@ -130,19 +137,12 @@
 
 4. **保存文件后重新启动 Companion**（改 profile / modules 后**必须重启**，Side Panel 再点「刷新」）。
 
-### 4.2 启用 shell 模块
+### 4.2 shell 的提供方式
 
-任选其一：
+`shell` 由 `enterprise` 能力档直接提供，面板与设置中**不再**有单独的「启用 shell」开关：
 
-**方式 A — 任务包面板（推荐）**
-
-1. 确认已按 4.1 切到 `enterprise` 并重启。
-2. 打开 **任务包**，在 **「模块 shell 未启用」** 横幅点 **「启用」**。
-3. 横幅应消失；若仍在，点「刷新」并对照 [§9](#9-常见现象排错)。
-
-**方式 B — 直接写 config**
-
-在 `modules.shell` 中设 `"enabled": true`（完整示例见 [§7](#7-配置片段示例)），保存并**重启 Companion**。
+1. 按 [§4.1](#41-切换到-enterprise) 切换到 `enterprise` 后，`shell` 即处于可提供状态；每次执行 `shell_exec` 仍需单独经过 **L2 确认**。
+2. 在 **场景与专家 → 本机能力** 中可查看 `shell` 只读状态，并通过「前往能力档确认升档」直达 **设置 → 工具与集成 → 本机能力**（若状态未知，请点「刷新本机能力列表」并对照 [§9](#9-常见现象排错)）。
 
 ### 4.3 使用受控 Shell
 
@@ -163,11 +163,11 @@
 
 ## 5. 开启 NetSec 端口探测
 
-同样要求 **`capability_profile: "enterprise"`**（步骤同 [§4.1](#41-改配置必做)）。
+同样要求 **`capability_profile: "enterprise"`**（步骤同 [§4.1](#41-切换到-enterprise)）。
 
 ### 5.1 配置 allowlist（扫描前必做）
 
-**推荐：任务包面板 → NetSec 扫描目标**（模块启用后）：可视化添加/删除 IP（实时写入 Companion）。也可用 `config.json` 预置：
+**推荐：设置 → 工具与集成 → 网络授权（NetSec）**（模块启用后）：可视化添加/删除 IP（实时写入 Companion；场景页「本机能力」提供只读状态与直达入口）。也可用 `config.json` 预置：
 
 ```json
 "netsec": {
@@ -186,8 +186,8 @@
 
 ### 5.2 启用模块 + 任务授权
 
-1. 任务包面板启用 **`netsec`**（或 config 中 `enabled: true`）。
-2. **选中当前线程**，在 NetSec 卡片添加目标，或勾选后 **「授权所选 → 本线程」**（可勾选「添加后立即授权」）。
+1. 在 **设置 → 工具与集成 → 网络授权** 启用 **`netsec`**（若当前不可用则保持禁用状态；也可在 config 中设 `enabled: true`）。
+2. **选中当前线程**，在同一网络授权页添加目标，或勾选后 **「授权所选 → 本对话」**（可勾选「添加后立即授权」）。
 3. 确认「拥有测试授权」文案（需要用户手势 `user_gesture`）。
 
 > 任务授权 ≠ 确认台 L2：前者声明「本线程可扫这些目标」，后者是 Agent **真正调用** `netsec_port_scan` 时的执行审批。见 [确认台说明 §5](confirm-center-user-guide.md#5-和配置类授权不是同一件事)。
@@ -201,16 +201,16 @@
 - 实现仅为 **TCP connect 探针**，不是完整 nmap。
 - **仅用于你有权测试的目标**。
 
-### 5.4 community 下点「启用 netsec」
+### 5.4 community 下在「设置 → 工具与集成 → 网络授权」点「开启」
 
-与 shell 相同：被拒绝，需先切 enterprise（见 [§4.4](#44-在-community-下点启用-shell会怎样)）。
+与 shell 相同：被拒绝，需先在「设置 → 工具与集成 → 本机能力」切换到 enterprise（见 [§4.4](#44-在-community-下点启用-shell会怎样)）。
 
 ---
 
 ## 6. 推荐开启顺序（本机全功能试用）
 
 1. 正常用 **community**：先开 `appsec`、`devsec-workspace`，验证任务包 + 工作区。  
-2. 需要 shell / netsec 时：停 Companion → 改 `capability_profile` + allowlist → **重启** → 面板启用模块。  
+2. 需要 shell / netsec 时：在「设置 → 工具与集成 → 本机能力」确认切换到 `enterprise`（或改配置后重启 Companion），并在「设置 → 工具与集成 → 网络授权」开启 netsec 与配置 allowlist。  
 3. NetSec 再走「任务授权」→ 让 Agent 扫描。  
 4. 默认每条高危工具仍弹 **L2**；**协议解锁 / 自动批准危险操作不会**静默跳过 shell/netsec。需要少点确认时：用 **Plan A**（本线程勾选）、**Plan B**，或设置 → **运行自主度 → 全自动巡航**（合成 Plan B），且始终受白名单/任务授权约束。
 
@@ -270,7 +270,7 @@
 
 | 现象 | 可能原因 | 怎么处理 |
 |------|----------|----------|
-| 一直显示「模块 shell/netsec 未启用」，点启用无效 | `capability_profile` 仍是 `community` | 按 [§4.1](#41-改配置必做) 改成 `enterprise` 并**重启** |
+| 一直显示「模块 shell/netsec 未启用」，点启用无效 | `capability_profile` 仍是 `community` | 按 [§4.1](#41-切换到-enterprise) 切换到 `enterprise`（若手动改配置需**重启**） |
 | 已改 config 仍像 community | Companion 未重启 / 改错文件 / JSON 解析失败回退默认 | 确认路径 `~/.cmspark-agent/config.json`；重启；看 Companion 日志是否报 config 损坏 |
 | Pack「应用到当前线程」按钮灰掉 | `apply_blocked`：缺模块，或 enterprise Pack 在 community | 先开齐 `requires_modules`；企业 Pack 需 enterprise profile |
 | `workspace_*` 报 default sandbox / 路径逃逸 | 内置目录创建失败，或路径试图逃出根目录 | 检查 `~/CMspark-project` 权限（或在设置里改选默认工作目录）；或选中线程 → **选择工作区** 绑定明确目录 |

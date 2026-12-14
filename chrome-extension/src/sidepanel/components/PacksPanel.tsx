@@ -1641,8 +1641,8 @@ export function PacksPanel() {
       <details style={styles.directory}>
         <summary style={styles.summary}>本机能力 · 影响所有对话</summary>
         <div style={styles.hint}>开启后仍需满足对话的工具限制与授权要求。</div>
-        <ShellProvisionRow view={shellProvision} onOpenProfile={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "integrations" })} />
-        {(["appsec", "devsec-workspace", "netsec"] as const).map((mod) =>
+        <ShellProvisionRow view={shellProvision} onOpenProfile={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "tools-capabilities" })} />
+        {(["appsec", "devsec-workspace"] as const).map((mod) =>
           modules[mod] && modules[mod].enabled !== true ? (
             <div key={mod} style={styles.banner}>
               未开启：{moduleLabel[mod] || mod}
@@ -1656,6 +1656,28 @@ export function PacksPanel() {
             </div>
           ) : null,
         )}
+        {modules.netsec?.available === false ? (
+          <div style={styles.banner} data-testid="packs-netsec-status">
+            不可用：{moduleLabel.netsec}
+            <button type="button" style={styles.secondaryBtn} onClick={openSettings}>
+              前往网络授权
+            </button>
+          </div>
+        ) : modules.netsec && modules.netsec.enabled !== true ? (
+          <div style={styles.banner} data-testid="packs-netsec-status">
+            未开启：{moduleLabel.netsec}
+            <button type="button" style={styles.secondaryBtn} onClick={openSettings}>
+              前往网络授权
+            </button>
+          </div>
+        ) : modules.netsec?.enabled === true ? (
+          <div style={styles.modOn} data-testid="packs-netsec-status">
+            ✓ {moduleLabel.netsec}
+            <button type="button" style={{ ...styles.linkBtn, display: "block", marginTop: 4 }} onClick={openSettings}>
+              网络扫描目标 / 本对话授权 → 设置
+            </button>
+          </div>
+        ) : null}
       </details>
 
       {/* #411: 全历史归纳一次性确认（N 条摘要发 LLM 必须写明 + 排除项） */}

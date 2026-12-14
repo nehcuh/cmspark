@@ -20,24 +20,25 @@ export type SettingsRequiredReason =
   | "allowlist_empty"
 
 export type SettingsPointer = {
-  /** Must match chrome-extension SETTINGS_SECTION_IDS (sidepanel re-validates). */
+  /** Legacy compatibility section id (matches SETTINGS_SECTION_IDS on older extensions). */
   settings_section: string
+  /** Exact SettingsDestinationId for current extensions (e.g. "tools-network"). */
+  settings_destination?: string
   /** Fixed human-readable path, echoed in tool error text + pointer card. */
   settings_path: string
 }
 
 /**
  * Static tool→settings map. v1 scope: netsec_port_scan only — its enable
- * toggle, allowlist, and per-thread authorization all live in the same
- * Settings「本机与集成」accordion, so one deep-link lands the user next to
- * every knob they may need. shell_exec's module power lives on the 场景
- * panel (not a settings section) — it joins this map only when it gains a
- * deep-linkable settings home.
+ * toggle, allowlist, and per-thread authorization all live in
+ * Settings「工具与集成 → 网络授权」(tools-network), while keeping legacy
+ * settings_section="integrations" for older extensions.
  */
 export const TOOL_SETTINGS_POINTERS: Record<string, SettingsPointer> = {
   netsec_port_scan: {
     settings_section: "integrations",
-    settings_path: "设置 → 本机与工具 → 网络扫描（NetSec）",
+    settings_destination: "tools-network",
+    settings_path: "设置 → 工具与集成 → 网络授权（NetSec）",
   },
 }
 
@@ -67,6 +68,7 @@ export function settingsRequiredResult(
       error_code: "SETTINGS_REQUIRED",
       reason,
       settings_section: pointer.settings_section,
+      ...(pointer.settings_destination ? { settings_destination: pointer.settings_destination } : {}),
       settings_path: pointer.settings_path,
     },
   }

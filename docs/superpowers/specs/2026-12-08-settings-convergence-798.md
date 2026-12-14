@@ -1,7 +1,7 @@
 # #798 设置入口与能力启用流程收敛：主线核查、全量映射与迁移设计
 
 - **GitHub**：主票 [#798](https://github.com/nehcuh/cmspark/issues/798)；关联 [#753](https://github.com/nehcuh/cmspark/issues/753)（整体布局与侧栏/工作中心，**整体 UI 由负责人先看稿，本稿保留明确边界**）、[#754](https://github.com/nehcuh/cmspark/issues/754)（语义设置与候选确认）、[#853](https://github.com/nehcuh/cmspark/issues/853)（已关闭：enterprise 档始终提供 shell）、[#806](https://github.com/nehcuh/cmspark/issues/806)（已关闭：草稿保护与权威回执）、[#865](https://github.com/nehcuh/cmspark/issues/865)（已关闭：v1.1 完整侧栏与历史入口）、[#876](https://github.com/nehcuh/cmspark/issues/876)（已关闭：模型中心与会议模型）、[#990](https://github.com/nehcuh/cmspark/issues/990) / [#1038](https://github.com/nehcuh/cmspark/pull/1038)（两级翻译模型、保留版式接收方与截图翻译超时）。
-- **核查基线**：`origin/main` `59fa012a`（基于 `826394c8`，含 `#1042`、`#1038`、`#1028`、`#1025`、`#1020`、`#1014`、`#1023`、`#1012`）。
+- **核查基线**：`origin/main` `a3e51763`（`v1.17.1`，已含 `#1044` `05be2ad4`、`#1049` `a5e9adad` 及 `#1038`/`#1028`/`#1025`/`#1020`/`#1014`/`#1023`/`#1012`）。
 - **状态**：**可供非作者评审的设计与迁移映射交付 + 本分支窄收敛修复与隔离验收**；不越界实施 `#753` 整体 UI 重构，不修改用户 live config，不放宽任何底层安全策略、L2 确认或硬禁止。
 - **直接复用的既有基线文档**（不重复抄写原文，仅核对当前主线演进差值）：
   - [2026-11-16-shell-enablement-inventory.md](2026-11-16-shell-enablement-inventory.md)（原 shell 启用路径盘点与三条非 shell 终端边界）
@@ -47,8 +47,8 @@
 | --- | --- | --- | --- |
 | **待负责人先看稿（硬边界）** | **#753 侧栏与完整工作中心整体 UI** | `workspace.html` 与侧栏顶部、导航分工、组件体系（shadcn/Lucide 等）及 `DESIGN.md` 合同更新。 | **严格保留由负责人先看稿再实施**；本票 `#798` 仅收敛设置与能力启用语义及回执，不重排工作中心或侧栏整体 UI。 |
 | **待设计评审后再实现** | **#798 / #754 语义设置目录与细粒度目的地扩展** | `companion/src/settings-assistant/catalog.ts` 仅 15 项且 `section` 仍是旧 5 域（导致 `voice.engine` 落到 `input-dictation`、`security.permissions` 落到 `privacy-autonomy`）；缺 `translation`、`netsec`、`mcp`、`outbound_mcp`、`desktop`、`project_directory`、`coding.acp/terminal`、`meeting.asr` 的受控 manual/导航项及 `SHELL_ASK` 广义触发。 | 需评审确认：目录返回 `SettingsDestinationId`（含对旧扩展的兼容回落）及哪些新增项保持 `scope: "manual"`（禁止模型直写权限/密钥/外发）。 |
-| **待设计评审后再实现** | **旧分类名「本机与工具」→「工具与集成」全局文案与 `settings-pointer` 迁移** | `companion/src/capability/settings-pointer.ts`（`netsec_port_scan` 仍指 `integrations` → 落到 `tools-capabilities` 而非 `tools-network`）、`shell-provision.ts`、`gate-error-copy.ts` 仍写「本机与工具」，并被既有测试锁死原文。 | 需评审确认：同时更新 Companion 指针与扩展白名单（接受 `SettingsDestinationId`）及同步更新锁定旧文案的测试，避免破坏旧版扩展兼容。 |
-| **待设计评审后再实现** | **多入口电源收敛（NetSec / 工作区读写 / AppSec / ACP 首启）** | `netsec` 开启按钮同时出现在 `PacksPanel` 与 `NetSecSettingsSection`；`appsec`/`devsec-workspace`/`netsec` 在 `PacksPanel` 只能开不能关且无关联 id；`CodingAgentPanel` 首启 `acp.enabled: true` 仍发无 `id`/无 `config_revision` 的裸 `config.set`；`McpPanel` 与 `OutboundMcpSettingsSection` 缺通道错误回执与请求关联 id。 | 需评审确认：是否将 `netsec`/`appsec`/`devsec-workspace` 电源统一收口到「设置 → 工具与集成 → 本机能力/网络授权」（场景页改只读状态 + 深链，效仿 `#853`），以及是否给 `modules.set_enabled` / `mcp.*` / `outbound_mcp.*` 补关联回执协议。 |
+| **已实现（本切片收敛）** | **旧分类名「本机与工具」→「工具与集成」全局文案与 `settings-pointer` 迁移** | 原 `companion/src/capability/settings-pointer.ts`（`netsec_port_scan` 仅指 `integrations` → 落 `tools-capabilities`）、`shell-provision.ts`、`user-gate-copy.ts`、`capability-context.ts`、`catalog.ts`、`packs/builtin/netsec-port-survey/*`、`gate-error-copy.ts`、`CockpitApp.tsx` 仍写旧分类「本机与工具」或扁平路径「设置 → 网络扫描 / 能力档」。 | 已保留旧扩展兼容字段 `settings_section: "integrations"`，新增精确目标 `settings_destination: "tools-network"`（新扩展直达「工具与集成 → 网络授权」，非法值 fail-closed），并统一 shell/NetSec 指引至实际 6 分类路径。 |
+| **部分收敛 / 余项待设计评审** | **多入口电源收敛（NetSec 已收口；`appsec` / `devsec-workspace` / `ACP 首启` / `MCP` 待评审）** | **已收口**：`PacksPanel` 中与 `NetSecSettingsSection` 重复的 `netsec` 裸「开启」按钮已改为只读状态（未开启/不可用/已开启）+ 直达 `tools-network` 导航。<br>**仍待取舍**：① `appsec` 与 `devsec-workspace` 目前全扩展仅 `PacksPanel` 有开启入口（且无关闭与请求关联 `id`）：**方案 A**（效仿 `#853`/`netsec`，迁入 `tools-capabilities` 并补关闭与关联 `id`，场景页改只读状态 + 深链）vs **方案 B**（保留在场景页作为场景前置，仅就地补关闭与关联 `id`）；待确认用户是否预期在场景页直接开关场景前置。<br>② `CodingAgentPanel` 首启 `acp.enabled: true` 仍发无 `id`/`config_revision` 的裸 `config.set`，`McpPanel` 与 `OutboundMcpSettingsSection` 缺通道错误回执与请求关联 `id`：待按独立可靠性切片排期。 | `netsec` 去重已独立完成；`appsec`/`devsec-workspace` 迁移方向及 `ACP 首启`/`MCP` 协议补齐须先确认取舍再实施。 |
 | **已实现（后续切片已补齐）** | **`SettingsSlideout` 页脚 13 路混排的异步完成一致性与分项回执** | 原 `saveRemaining` 中 `canSaveExternal`、`canSaveEnv`、`canSaveVoicePrefs`、`canSaveEngine` 未 `await` 真实回执即结束 `footerRunning`，且多项保存缺少分项状态与错后草稿保留说明。 | 已通过 `settings-footer-batch.ts` + `UserEnvSection.tsx` + `SettingsSlideout.tsx` + `agentStore.tsx` 补齐顺序 `await`、关闭锁、`data-testid="settings-footer-batch"` 分项回执（`已保存` / `未保存` / `结果未知` / `未提交`）、断连/超时未知态，以及 `config.set` / `user_env.set` / `voice.external.set` / `voice.model.set_prefs` / `voice.model.set_engine` 的迟到回执与过期 `family:"voice.model"` 错误拦截。 |
 | **待评估边界** | **Companion 独立 Web 设置页（`companion/src/settings-web.ts`）** | 仅覆盖主对话模型与通用视觉配置，与扩展 33 目的地相比属于应急/无扩展入口。 | 保持明确标注为「基础模型/视觉应急入口」，不复制第二套全量设置界面。 |
 
@@ -175,7 +175,7 @@
 | 用户目标 | 默认清晰主入口（唯一写入口） | 允许保留的只读指针 / 深链 | 默认流程 vs 按需展开 | 落地阶段 |
 | --- | --- | --- | --- | --- |
 | **让 CMspark 能执行本机命令（shell）** | 设置 → 工具与集成 → 本机能力（`tools-capabilities` 能力档确认升 `enterprise`） | 场景页 `ShellProvisionRow`（只读状态 + 「前往能力档确认升档」/「刷新本机能力列表」）；工具报错卡片深链；一句话设置 `shell.provision` 受控说明 | 默认仅显示当前资格与升档确认；命令 allowlist/策略与 L2 确认独立保留 | **主线已完成（#853）**；本分支修正 `tools-capabilities` 旧文案 |
-| **配置并使用网络扫描（NetSec）** | 设置 → 工具与集成 → 网络授权（`tools-network`：`NetSecSettingsSection`） | 场景页本机能力区深链（**本分支已修为直达 `tools-network`**）；`netsec_port_scan` 报错 `SETTINGS_REQUIRED` 指针（待评审从 `integrations` 迁至 `tools-network`） | 默认先看是否需升 `enterprise` → 开启模块 → 添白名单 → 授权本对话；场景页重复开启按钮建议下批改为只读状态 + 深链 | **本分支已修深链与回执串联**；去重开启按钮与指针迁 `tools-network` 待评审 |
+| **配置并使用网络扫描（NetSec）** | 设置 → 工具与集成 → 网络授权（`tools-network`：`NetSecSettingsSection`） | 场景页本机能力区只读状态（未开启/不可用/已开启）+ 直达 `tools-network` 深链（**已去重开启按钮**）；`netsec_port_scan` 报错 `SETTINGS_REQUIRED` 指针（**已带 `settings_destination: "tools-network"` 并保留 `settings_section: "integrations"` 兼容旧扩展**） | 默认先看是否需升 `enterprise` → 开启模块 → 添白名单 → 授权本对话；场景页不再保留重复写入按钮 | **已完成收敛**（`#1044` 回执串联 + 本切片去重与指针迁移） |
 | **配置翻译模型与保留版式（#1038）** | 设置 → 模型与服务 → 翻译（`model-translation`） | `SettingsModelUses` 总览行；Mini 翻译超时提示直达说明；本地搜索别名（**本分支已补齐**） | 默认两级选「跟随主对话」或「单独设置」；温度、思考强度、保留版式接收方与 10–300s 超时在单独设置内按需展开；旧配置沿用纪要时显式迁移 | **主线已完成（#1038）**；语义目录项待 `#754` 评审 |
 | **配置其他模型用途（对话/看图/听写/会议/活动/本机）** | 设置 → 模型与服务（`SettingsModelUses`）→ 各自二级目的地（活动提取跳工作中心） | 会议/听写界面内状态提示与深链 | 总览先答「当前谁处理、发什么数据」，点进二级页再调参数/密钥/协议细节 | **主线已完成（#877）** |
 | **开启编程接力 / 本机终端 / 内嵌 PTY** | 设置 → 工具与集成 → 编程接力（`tools-coding`） | 编程面板 `CodingAgentPanel`（保留模式 C 同步开关与会话控制，明确不称为 shell） | 默认仅开/关 ACP 与并发上限；本机终端程序路径、内嵌 PTY（实验）与「重新检测 / 写入 config」按需展开 | **本分支已修探测/写入假成功**；`CodingAgentPanel` 首启 `acp.enabled` 统一走 `submitImmediateConfigSave` 待下批 |
@@ -229,8 +229,12 @@ Channel: 沿用既有已认证扩展与 Companion 通道
      - 迟到或重复的已退休 `id` 回执不得再次触发 `netsec.authorize_task` 或覆写已结清回执；
      - `CodingHandoffSettingsSection` 隔离无关错误、拒绝 200ms 假成功、超时进入未知态并忽略迟到 `acp.list`；
      - **无障碍与键盘**：`NetSecSettingsSection` 与 `CodingHandoffSettingsSection` 的成功/进展回执落在 `role="status"`、失败/未知落在 `role="alert"`；从 `PacksPanel` 键盘 `Enter` 跳转 `tools-network`、离线搜索直达 `tools-network` / `model-translation` 后，对应目的地标题（`tabIndex={-1}`）获焦且零写入。
-4. **回归门禁**：
+4. **旧分类/指针收敛、Shell 只读导航与普通设置迁移一致性（真实 Chrome）**（`chrome-extension/scripts/test-settings-798-migration-ui.py`）：
+   - `SETTINGS_REQUIRED` 指针卡片显示 `设置 → 工具与集成 → 网络授权（NetSec）`、键盘 `Enter` 直达 `tools-network` 并支持键盘逐级返回，零写入；
+   - Shell 只读导航（对话门禁提示 → `tools-capabilities` 能力档取消确认零写入；`PacksPanel` 覆盖 `unavailable` / `unknown` 刷新只读 / `community` / `provided` 四态；`PacksPanel` NetSec 行只读状态与直达 `tools-network`，无重复「开启」按钮）；
+   - 普通设置迁移一致性（`model-translation` 经分类与离线搜索一致落点 + 断连禁用保存；`input-display` 虚构草稿在键盘返回重进后保留且零写入）。
+5. **回归门禁**：
    - `bash scripts/fast-gate.sh`
    - `companion` 与 `chrome-extension` 类型检查与全量测试
-   - Playwright `test-settings-pages-ui.py` 与 `test-translation-model-settings-ui.py`（隔离夹具）
+   - Playwright `test-settings-798-migration-ui.py`、`test-settings-convergence-798-ui.py`、`test-settings-pages-ui.py`、`test-settings-footer-multi-save-ui.py`（隔离夹具）
    - CI 全量工作流与非作者评审至可合并。
