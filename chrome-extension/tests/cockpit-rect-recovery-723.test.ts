@@ -314,8 +314,7 @@ function runRealInit() {
   let sink: unknown = null
   class WSClient {
     constructor(options: { onStateChange: (state: string) => void }) { socketOptions = options }
-    // The background connects through the saved pairing (main since #1095).
-    connectStored() { asked.connects++ }
+    connect() { asked.connects++ }
     checkAndReconnect() { asked.reconnects++ }
   }
   class KeepAlive { start(onPing: () => void) { wakeUp = onPing } }
