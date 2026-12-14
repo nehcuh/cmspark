@@ -90,7 +90,10 @@ test('the existing package matrix and tested standalone matrix gate only tag-pus
   assert.equal(release.native.permissions.contents, 'read')
   assert.equal(release.native.with.release_assets, true)
   assert.equal(checks.on.workflow_call.inputs.release_assets.default, false)
-  assert.deepEqual(release.release.needs, ['package', 'native'])
+  assert.equal(release.installers.uses, './.github/workflows/build-installers.yml')
+  assert.equal(release.installers.permissions.contents, 'read')
+  assert.ok(Object.hasOwn(workflow('build-installers').on, 'workflow_call'))
+  assert.deepEqual(release.release.needs, ['package', 'native', 'installers'])
   assert.equal(release.release.if, "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')")
   const steps = checks.jobs.desktop.steps
   const verification = steps.findIndex(s => s.run?.includes('verify_locally_packaged_release_layout'))
@@ -110,8 +113,55 @@ test('the existing package matrix and tested standalone matrix gate only tag-pus
   for (const command of ['sha256sum', 'shasum -a 256']) {
     assert.ok(hashes.includes(command + ' cmspark-*.zip CMspark-Native-v*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS'))
   }
-  assert.match(publish.at(-1).with.files, /dist-release\/\*\.zip/)
-  assert.equal(publish.at(-1).with.fail_on_unmatched_files, true)
+  const draft = publish.at(-2)
+  assert.match(publish.at(-3).run, /bash scripts\/stage-release-installers\.sh/)
+  assert.equal(draft.id, 'draft')
+  assert.equal(draft.with.draft, true)
+  assert.equal(draft.with.prerelease, false)
+  for (const name of ['*.zip', '*.dmg', '*.deb', '*.rpm', '*.zip.sha256', 'SHA256SUMS-INSTALLERS.txt']) {
+    assert.ok(draft.with.files.split('\n').includes('dist-release/' + name))
+  }
+  assert.equal(draft.with.fail_on_unmatched_files, true)
+  assert.equal(publish.at(-1).env.RELEASE_ID, '${{ steps.draft.outputs.id }}')
+})
+
+test('only the complete matching draft is made public', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'cmspark-publish-'))
+  const dir = join(cwd, 'dist-release')
+  try {
+    mkdirSync(dir)
+    const assets = Array.from({ length: 23 }, (_, i) => {
+      const name = 'fixture-' + i
+      writeFileSync(join(dir, name), name)
+      return { name, digest: 'sha256:' + hash(name), state: 'uploaded', size: name.length }
+    })
+    const draft = { tag_name: tag, draft: true, prerelease: false, assets }
+    const verify = release.release.steps.at(-1).run
+    const run = (record, expected = false) => {
+      writeFileSync(join(cwd, 'fixture.json'), JSON.stringify(record))
+      const result = spawnSync('bash', ['-ec', `
+        gh() {
+          if [[ $* == 'api repos/fixture/repo/releases/42' ]]; then cat fixture.json
+          elif [[ $* == 'api --method PATCH repos/fixture/repo/releases/42 -F draft=false -f make_latest=true --jq .html_url' ]]; then echo published
+          else exit 97; fi
+        }
+        ${verify}`], { cwd, encoding: 'utf8', env: {
+          PATH: process.env.PATH, GITHUB_REPOSITORY: 'fixture/repo', GITHUB_REF_NAME: tag, RELEASE_ID: '42', RUNNER_TEMP: cwd,
+        } })
+      assert.equal(result.status === 0, expected, result.stderr || result.stdout)
+      assert.equal(result.stdout.includes('published'), expected)
+    }
+    run(draft, true)
+    run({ ...draft, draft: false })
+    run({ ...draft, tag_name: 'v0.0.1' })
+    run({ ...draft, assets: assets.slice(1) })
+    run({ ...draft, assets: [assets[1], ...assets.slice(1)] })
+    run({ ...draft, assets: [{ ...assets[0], state: 'starter' }, ...assets.slice(1)] })
+    writeFileSync(join(dir, assets[0].name), 'changed')
+    run(draft)
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
 })
 
 test('all three archives survive byte-for-byte beside the integrated ZIP', () => exercise(({ macOS }) => {

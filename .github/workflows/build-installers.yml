@@ -5,6 +5,7 @@ on:
     branches:
       - codex/installer-matrix-833
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

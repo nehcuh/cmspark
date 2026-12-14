@@ -3,6 +3,7 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { channel } from 'node:diagnostics_channel'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -12,7 +13,7 @@ import WebSocket from 'ws'
 const gesture = process.env.CMSPARK_QUICK_CHAT_GESTURE
 const enabled = process.platform === 'win32' && process.env.CMSPARK_QUICK_CHAT_WINDOWS_917 === '1' && (gesture === 'left' || gesture === 'right')
 const execFileAsync = promisify(execFile)
-const { observeQuickChatChildren, parseHandoffReceipt, uptimeTick } = require(path.resolve('tests/fixtures/quick-chat-windows-children.cjs'))
+const { observeQuickChatChildren, observeQuickChatDocument, parseHandoffReceipt, uptimeTick } = require(path.resolve('tests/fixtures/quick-chat-windows-children.cjs'))
 
 class Cdp {
   private sequence = 0
@@ -153,6 +154,34 @@ test('the app port probe distinguishes a missing, incomplete and valid dedicated
   fs.writeFileSync(file, '23407\r\n/devtools/browser/fixture')
   assert.deepEqual(probe(), ['23407', '/devtools/browser/fixture'])
   assert.deepEqual(states, ['port-missing', 'port-invalid', 'port-valid'])
+})
+
+test('document timing records only the first exact loopback GET and cannot leak page data', async t => {
+  const server = http.createServer((_req, res) => res.end('private-body'))
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const rows: Array<{ role: string; event: string; tick: number }> = []
+  t.after(observeQuickChatDocument(address.port, (row: typeof rows[number]) => rows.push(row)))
+  const call = async (path: string, method = 'GET') => {
+    const reply = await fetch('http://127.0.0.1:' + address.port + path, { method, headers: { cookie: 'private-cookie' } })
+    assert.equal(await reply.text(), 'private-body')
+  }
+  await call('/api/health')
+  await call('/?private')
+  await call('/', 'POST')
+  assert.equal(rows.length, 0)
+  await call('/')
+  await call('/')
+  assert.deepEqual(rows.map(row => row.event), ['request', 'finish'])
+  for (const row of rows) {
+    assert.equal(row.role, 'document')
+    assert.deepEqual(Object.keys(row).sort(), ['event', 'role', 'tick'])
+    assert.ok(Number.isSafeInteger(row.tick))
+  }
+  assert.ok(rows[0].tick <= rows[1].tick)
 })
 
 test('child receipts bind actual asynchronous spawn and exit to the app and its own helper', async t => {
@@ -739,11 +768,23 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     await cdp.call('Runtime.enable', {}, session)
     stage = 'APP_DOM_AND_INPUT_FOCUS'
     await waitFor(async () => {
-      const [complete, focus, input] = await cdp!.evaluate(session,
-        `[document.readyState === 'complete', document.hasFocus(), document.activeElement?.id === 'text']`)
+      const [complete, focus, input, root, title] = await cdp!.evaluate(session,
+        `[document.readyState === 'complete', document.hasFocus(), document.activeElement?.id === 'text',
+          document.URL === 'http://127.0.0.1:23403/', document.title === 'CMspark 快速对话']`)
+      observe(`document-root-${+root}-title-${+title}`)
       observe(`dom-complete-${+complete}-focus-${+focus}-input-${+input}`)
-      return complete && focus && input
+      return complete && focus && input && root && title
     })
+    // Browser timing is relative to navigation start, never to the Windows uptime clock.
+    const navigation = await cdp.evaluate(session, `(() => {
+      const entry = performance.getEntriesByType('navigation')[0]
+      if (!entry) return null
+      return [entry.requestStart, entry.responseStart, entry.responseEnd, entry.domInteractive].map(Math.round)
+    })()`).catch(() => null)
+    if (Array.isArray(navigation) && navigation.length === 4 && navigation.every(Number.isSafeInteger)) {
+      const [requestStart, responseStart, responseEnd, domInteractive] = navigation
+      console.log('QUICK_CHAT_NAVIGATION_MS_917', JSON.stringify({ requestStart, responseStart, responseEnd, domInteractive }))
+    }
     const processInfo = await cdp.call('SystemInfo.getProcessInfo')
     stage = 'COMPACT_WINDOW_AND_FOCUS'
     waitForAppBrowserExit = appBrowserExitWaiter(processInfo.processInfo.map((entry: any) => entry.id))

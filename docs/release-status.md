@@ -1,8 +1,10 @@
 # 版本与交付状态
 
-源码开发版本 **2.0.0（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **2.0.0（已于 2026-12-14 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 2.0.0 发布准备
+## 2.0.0 正式发布
+
+[下载 2.0.0](https://github.com/nehcuh/cmspark/releases/tag/v2.0.0) · [全部附件的 SHA-256 校验清单](https://github.com/nehcuh/cmspark/releases/download/v2.0.0/SHA256SUMS-INSTALLERS.txt)。公开时间以 GitHub Releases 为准。基础清单 `SHA256SUMS` 只覆盖三个独立桌面包、三个集成 ZIP、Windows x64 安装器和 FFmpeg 源码。
 
 本版同时提供 Rust 独立桌面和集成版。只安装桌面时，可选择与系统匹配的 `CMspark-Native` ZIP。需要使用已登录的 Chrome 时，另装同版本的浏览器扩展，在桌面点击「配对」并将配对码粘贴到扩展。详见[独立版安装与功能说明](../rust/desktop/README.md)。
 

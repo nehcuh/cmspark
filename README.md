@@ -3,7 +3,7 @@
 > 对着**已经登录的 Chrome** 干活的本机手：热键召唤开口，危险走**确认台**，Codex / Claude Code / Grok 可**租同一只手**（Outbound MCP）。家是 **已登录 Chrome + 硬闸**，不是 Side Panel。  
 > 能力叠加：**默认**网页问答与页内操控；**按需** Skills / Knowledge / MCP / 任务包；**opt-in** 桌面 Computer Use 与企业模块。产品句：[PRODUCT.md](PRODUCT.md)。
 
-源码开发版本 **2.0.0（尚未正式发布）**。已发布安装包与源码进度请看[版本与交付状态](docs/release-status.md)和[变更记录](CHANGELOG.md)。
+源码版本 **2.0.0（已于 2026-12-14 正式发布）**。已发布安装包与源码进度请看[版本与交付状态](docs/release-status.md)和[变更记录](CHANGELOG.md)。
 
 **选择安装包**　[CMspark Native 独立桌面](rust/desktop/README.md)使用 Rust 和 GPUI Kit，可单独运行。要操作已登录的 Chrome，请同时安装同版本扩展，在桌面点「配对」并将配对码粘贴到扩展。需要原有 Companion 的账号、远程工具和完整任务工作流时，请选集成版。两版数据独立，迁移前请保留原始目录。
 

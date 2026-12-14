@@ -10,6 +10,9 @@ on:
     paths:
       - '.github/workflows/rust-desktop.yml'
       - '.github/workflows/release.yml'
+      - '.github/workflows/build-installers.yml'
+      - 'scripts/stage-release-installers.sh'
+      - 'scripts/tests/stage-release-installers.test.mjs'
       - 'scripts/stage-native-release.sh'
       - 'scripts/tests/native-release.test.mjs'
       - '.nvmrc'
@@ -81,7 +84,7 @@ jobs:
           npm --prefix companion ci
           npm --prefix chrome-extension ci
           if [ "$RUNNER_OS" = Linux ]; then
-            node --test scripts/tests/native-release.test.mjs
+            node --test scripts/tests/native-release.test.mjs scripts/tests/stage-release-installers.test.mjs
             xvfb-run -a node rust/desktop/tests/paired-host.mjs
           else
             node rust/desktop/tests/paired-host.mjs
