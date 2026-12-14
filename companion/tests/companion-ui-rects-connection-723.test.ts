@@ -40,6 +40,17 @@ type Row = [string, number, number, number, number]
 /** The cockpit in device-independent pixels at 150 percent. */
 const COCKPIT = { type: "companion.ui.rect", surface: "cockpit", x: 240, y: 120, width: 720, height: 560, scale: 1.5 }
 const COCKPIT_PX: Row = ["cockpit", 360, 180, 1080, 840]
+/** A tray surface's registration at 100 percent. */
+const PAIRING = { type: "companion.ui.rect", surface: "pairing", x: 10, y: 10, width: 200, height: 150 }
+const PAIRING_PX: Row = ["pairing", 10, 10, 200, 150]
+/**
+ * How long after the tray's `close` event the server may take to drop the
+ * tray's registration. The server sets no timer or grace period for this: it
+ * drops the row while handling the close, once its own socket has closed. The
+ * bound stands for that socket closing after the peer's, which on a loaded
+ * host can be later than the first registry read.
+ */
+const REMOVAL_BOUND_MS = 2000
 
 async function startCompanion(t: TestContext): Promise<{
   port: number
@@ -173,7 +184,12 @@ async function startCompanion(t: TestContext): Promise<{
   }
 }
 
-/** Waits for the peer's closing handshake, as the server sees it too. */
+/**
+ * Waits for the peer's `close` event. That is the peer's half of the closing
+ * handshake only: the server answers the close frame, and its own close
+ * handler runs once its socket has closed too, so a read sent right after
+ * this resolves can be answered before that handler has run.
+ */
 function closePeer(peer: WebSocket): Promise<void> {
   return new Promise(resolve => {
     if (peer.readyState === WebSocket.CLOSED) return resolve()
@@ -191,6 +207,29 @@ async function observedFor(companion: Awaited<ReturnType<typeof startCompanion>>
     if (!seen.includes(state)) seen.push(state)
   } while (Date.now() < until)
   return seen
+}
+
+/**
+ * Reads the registry until it holds exactly `kept`, for at most `boundMs`.
+ * Every read must hold all of `kept`, unchanged and in order: dropping one
+ * registration must not touch the others, not even while the drop is still
+ * on its way. Answers the distinct states read, in order of first sight, and
+ * the milliseconds until `kept` alone was read (null when the bound passed
+ * first).
+ */
+async function keptWithin(companion: Awaited<ReturnType<typeof startCompanion>>, kept: Row[], boundMs: number): Promise<{ seen: string[]; afterMs: number | null }> {
+  const seen: string[] = []
+  const started = Date.now()
+  let afterMs: number | null = null
+  do {
+    const rows = await companion.rects()
+    const state = JSON.stringify(rows)
+    if (!seen.includes(state)) seen.push(state)
+    assert.deepEqual(rows.filter(row => kept.some(item => item[0] === row[0])), kept,
+      `a registration that outlives the close must not change while another one is dropped\n${companion.output()}`)
+    if (state === JSON.stringify(kept)) afterMs = Date.now() - started
+  } while (afterMs === null && Date.now() - started < boundMs)
+  return { seen, afterMs }
 }
 
 test("#723 a registration outlives other connections and leaves with the one that sent it", { timeout: 90_000 }, async t => {
@@ -217,11 +256,19 @@ test("#723 a registration outlives other connections and leaves with the one tha
   // every sender-following surface does. The cockpit's registration is the
   // exception and is covered by the next test.
   const tray = await companion.connect({ origin: "cmspark-tray://local", surface: "tray" })
-  await companion.register(tray, { type: "companion.ui.rect", surface: "pairing", x: 10, y: 10, width: 200, height: 150 })
-  assert.deepEqual((await companion.rects()).map(row => row[0]).sort(), ["cockpit", "pairing"])
+  await companion.register(tray, PAIRING)
+  assert.deepEqual(await companion.rects(), [COCKPIT_PX, PAIRING_PX], "the tray's registration is stored beside the cockpit's before the close")
   await closePeer(tray)
+  // The server drops the tray's registration in its close handler. That
+  // handler runs when the server's own socket has closed, which follows the
+  // tray's `close` event instead of accompanying it: the first read after
+  // that event can be answered before the drop. So the row must be gone
+  // within a stated bound, and must not come back after that.
+  const removal = await keptWithin(companion, [COCKPIT_PX], REMOVAL_BOUND_MS)
+  assert.notEqual(removal.afterMs, null,
+    `the tray's registration must leave with its own connection within ${REMOVAL_BOUND_MS} ms of its close, the cockpit's stays; states read: ${removal.seen.join(" then ")}\n${companion.output()}`)
   assert.deepEqual(await observedFor(companion, 1500), [JSON.stringify([COCKPIT_PX])],
-    `the tray's registration must leave with its own connection, the cockpit's stays\n${companion.output()}`)
+    `the tray's registration must not come back once it has left, the cockpit's stays\n${companion.output()}`)
 })
 
 test("#723 the cockpit registration outlives the extension's own connection, still denies clicks, and ends on the extension's hidden report", { timeout: 90_000 }, async t => {
