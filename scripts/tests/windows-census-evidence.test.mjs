@@ -189,16 +189,26 @@ test('actual withheld closed stage streams remain explicitly missing, sorted and
 })
 
 
-test('actual autocrlf Git checkout preserves the fixed public recipient and production sealing still rejects tampering', async () => {
+// Every Git call of this control has its own wall-clock budget on a host where a process launch can
+// cost seconds, so each call records what it launched: builtin names and child-process count only
+// (the traced arguments carry paths).
+const GIT_CHECKOUT_BUDGET_MS = 10_000
+function recipientCheckout() {
   const directory = fs.mkdtempSync(path.join(retained, 'recipient-checkout-'))
   const seed = path.join(directory, 'seed'), checkout = path.join(directory, 'checkout')
   const emptyConfig = path.join(directory, 'empty.gitconfig'), hooks = path.join(directory, 'hooks'), template = path.join(directory, 'template')
-  fs.mkdirSync(seed); fs.mkdirSync(hooks); fs.mkdirSync(template); fs.writeFileSync(emptyConfig, '', { flag: 'wx', mode: 0o600 })
+  // The checkout directory exists before Git writes into it: Git for Windows creates the folders below a
+  // backslash prefix but not the prefix directory itself (exit 128, "cannot create directory").
+  fs.mkdirSync(seed); fs.mkdirSync(checkout); fs.mkdirSync(hooks); fs.mkdirSync(template); fs.writeFileSync(emptyConfig, '', { flag: 'wx', mode: 0o600 })
   const env = { ...childEnvironment(process.env, directory, directory), GIT_ATTR_NOSYSTEM: '1' }
-  const git = (cwd, args) => {
+  const launches = {}
+  const git = (name, cwd, args) => {
     const r = spawnSync('git', ['-c', 'core.hooksPath=' + hooks, '-c', 'core.attributesFile=' + emptyConfig, ...args],
-      { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 10_000 })
-    assert.equal(r.error, undefined); assert.equal(r.status, 0, r.stderr)
+      { cwd, env: { ...env, GIT_TRACE: '1' }, encoding: 'utf8', windowsHide: true, timeout: GIT_CHECKOUT_BUDGET_MS })
+    // A failure reports Git's own message, never the trace (its arguments carry paths).
+    assert.equal(r.error, undefined); assert.equal(r.status, 0, String(r.stderr).split('\n').filter(line => !line.includes('trace:')).join('\n'))
+    const stderr = String(r.stderr)
+    launches[name] = { builtins: [...stderr.matchAll(/built-in: git ([a-z-]+)/g)].map(m => m[1]), children: (stderr.match(/start_command: /g) ?? []).length }
     return r.stdout
   }
   const files = ['.gitattributes', 'scripts/windows-census-evidence.mjs', 'scripts/windows-census-recipient-650.pem']
@@ -206,10 +216,27 @@ test('actual autocrlf Git checkout preserves the fixed public recipient and prod
     const target = path.join(seed, file); fs.mkdirSync(path.dirname(target), { recursive: true }); fs.copyFileSync(path.join(root, file), target)
   }
   fs.writeFileSync(path.join(seed, 'unrelated.txt'), 'Unpinned owned fixture\n')
-  git(seed, ['init', '--quiet', '--template=' + template])
-  git(seed, ['-c', 'core.autocrlf=false', 'add', '--', ...files, 'unrelated.txt'])
-  git(seed, ['-c', 'user.name=Owned fixture', '-c', 'user.email=fixture@invalid', 'commit', '--quiet', '-m', 'owned public recipient checkout'])
-  git(directory, ['-c', 'core.autocrlf=true', 'clone', '--quiet', '--no-local', '--template=' + template, seed, checkout])
+  git('init', seed, ['init', '--quiet', '--template=' + template])
+  git('add', seed, ['-c', 'core.autocrlf=false', 'add', '--', ...files, 'unrelated.txt'])
+  // Git writes the working tree from the index, through autocrlf and .gitattributes; a commit and a
+  // clone add nothing to that conversion. One launch, and the recipient control's assertions below are the oracle.
+  git('checkout', seed, ['-c', 'core.autocrlf=true', 'checkout-index', '-a', '--prefix=' + checkout + path.sep])
+  return { directory, seed, checkout, files, launches }
+}
+
+test('actual autocrlf checkout is three single-process Git calls: the budgeted control launches no transport chain', () => {
+  // The conversion under test (autocrlf plus .gitattributes) is Git's own checkout code; it needs
+  // no commit, no clone, no shell and no child Git process under the per-call budget.
+  const { launches } = recipientCheckout()
+  assert.deepEqual(Object.keys(launches), ['init', 'add', 'checkout'])
+  for (const [name, { builtins, children }] of Object.entries(launches)) {
+    assert.deepEqual(builtins, [name === 'checkout' ? 'checkout-index' : name])
+    assert.equal(children, 0)
+  }
+})
+
+test('actual autocrlf Git checkout preserves the fixed public recipient and production sealing still rejects tampering', async () => {
+  const { directory, checkout, files } = recipientCheckout()
   const checkedPem = path.join(checkout, files[2]), original = fs.readFileSync(path.join(root, files[2]))
   // No fingerprint substitution or private key: exercise the fixed production
   // module after a real Git checkout, then preserve the original refusal on tamper.
