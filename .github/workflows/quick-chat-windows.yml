@@ -5,31 +5,22 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      experiment:
+        description: 'Diagnostic conditions beside the acceptance, empty for the plain run: load-<readers> (1 to 99) for a busy disk, with timed-cold to leave out the first launch ahead of the gesture; an input other than empty also takes two diagnostic launches after the acceptance'
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   quick-chat-windows:
-    name: quick-chat-windows (${{ matrix.gesture }})${{ matrix.suffix }}
+    name: quick-chat-windows (${{ matrix.gesture }})
     strategy:
       fail-fast: false
       matrix:
-        # The original cold gesture and the isolated first-launch control
-        # have separate VMs. Neither result substitutes for the other.
-        include:
-          - gesture: left
-            suffix: ''
-            phase: cold
-          - gesture: right
-            suffix: ''
-            phase: cold
-          - gesture: left
-            suffix: ' after isolated launch'
-            phase: isolated
-          - gesture: right
-            suffix: ' after isolated launch'
-            phase: isolated
+        gesture: [left, right]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -64,13 +55,13 @@ jobs:
         env:
           CMSPARK_QUICK_CHAT_WINDOWS_917: '1'
           CMSPARK_QUICK_CHAT_GESTURE: ${{ matrix.gesture }}
-          CMSPARK_917_LAUNCH: ${{ matrix.phase }}
+          CMSPARK_917_EXPERIMENT: ${{ inputs.experiment }}
         run: node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js
       - name: Preserve isolated input events and desktop evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: quick-chat-windows-${{ matrix.gesture }}-${{ matrix.phase }}-${{ github.sha }}
+          name: quick-chat-windows-${{ matrix.gesture }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}\cmspark-quick-chat-917-*.png
             ${{ runner.temp }}\cmspark-quick-chat-917-*.jsonl

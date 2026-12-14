@@ -64,12 +64,22 @@ public static class QuickChatForeground {
         }, IntPtr.Zero);
         return complete ? found : IntPtr.Zero;
     }
-    static string Attempt(Process tray, Process browser, string exe, ulong selected, long spawnedAt, string startupTitle, out string stage) {
+    static long Saturate(long delta) { return delta > 99999 ? 99999 : delta < -99999 ? -99999 : delta; }
+    static string Attempt(Process tray, Process browser, string exe, ulong selected, long spawnedAt, string startupTitle, out string stage, out long? startDelta) {
         stage = "identity";
+        // The browser's creation time against the recorded spawn, once both clocks were read.
+        startDelta = null;
         // Hold process handles during discovery and reject a PID reused before the helper started.
         if (tray.Handle == IntPtr.Zero || browser.Handle == IntPtr.Zero || tray.Id == browser.Id) return "process-handle";
-        var cutoff = DateTimeOffset.FromUnixTimeMilliseconds(spawnedAt + 1).UtcDateTime;
-        if (tray.StartTime.ToUniversalTime() >= cutoff || browser.StartTime.ToUniversalTime() >= cutoff) return "process-start";
+        // The browser's kernel creation time can be later than the wall clock read in the
+        // spawn callback (observed on a hosted runner), so the cutoff allows one second.
+        // A genuinely reused identifier is still refused here, and the executable path plus
+        // the exact quick-chat window identity below remain the operative proof of which
+        // process owns the target window.
+        DateTimeOffset trayStart = tray.StartTime.ToUniversalTime(), browserStart = browser.StartTime.ToUniversalTime();
+        startDelta = Saturate(browserStart.ToUnixTimeMilliseconds() - spawnedAt);
+        var cutoff = DateTimeOffset.FromUnixTimeMilliseconds(spawnedAt + 1000).UtcDateTime;
+        if (trayStart >= cutoff || browserStart >= cutoff) return "process-start";
         if (!String.Equals(browser.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase)) return "browser-executable";
         stage = "source";
         IntPtr source = GetForegroundWindow();
@@ -108,8 +118,12 @@ public static class QuickChatForeground {
     public static void Handoff(Process tray, Process browser, string exe, ulong selected, long spawnedAt, string startupTitle, bool observe) {
         if (observe) Receipt("entry");
         string stage;
-        string outcome = Attempt(tray, browser, exe, selected, spawnedAt, startupTitle, out stage);
-        if (observe) Receipt(stage + " " + outcome);
+        long? startDelta;
+        string outcome = Attempt(tray, browser, exe, selected, spawnedAt, startupTitle, out stage, out startDelta);
+        // The receipt ends with what the two clocks said of the start, in milliseconds, signed
+        // and saturated: the distance of a refusal near the cutoff is read from it, and not
+        // inferred from a pulse of the machine.
+        if (observe) Receipt(stage + " " + outcome + (startDelta.HasValue ? " d=" + startDelta.Value : ""));
     }
 }
 '@
