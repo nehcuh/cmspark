@@ -34,6 +34,7 @@ function harness(permissions?: { query: () => Promise<{ state: string }> }, tone
   const sent: Array<{ type: string; [key: string]: unknown }> = []
   const listeners = new Set<(message: any) => void>()
   let microphoneOpens = 0
+  let microphoneStops = 0
   let composerState: any
   const slots = new Map<string, { cells: any[]; effects: any[] }>()
   let frame: { cells: any[]; effects: any[] } | undefined
@@ -107,7 +108,7 @@ function harness(permissions?: { query: () => Promise<{ state: string }> }, tone
       navigator: {
         permissions,
         mediaDevices: {
-          getUserMedia: async () => { microphoneOpens++; return { getTracks: () => [{ stop() {} }] } },
+          getUserMedia: async () => { microphoneOpens++; return { getTracks: () => [{ stop() { microphoneStops++ } }] } },
         },
         userAgent: "test",
       },
@@ -164,6 +165,7 @@ function harness(permissions?: { query: () => Promise<{ state: string }> }, tone
     return renderHook("composer", () => load(at("hooks/useComposerVoice.ts")).useComposerVoice({ textRef: { current: "" } }))
   }
   return {
+    microphoneStops: () => microphoneStops,
     render: (props: any) => renderHook("voice", () => hook.useVoiceInput(props)), renderComposer, timers, sent, browserLanguages, microphoneOpens: () => microphoneOpens,
     /** Deliver a Companion message the way the runtime listener would. */
     emit: (message: any) => listeners.forEach(fn => fn(message)),
@@ -310,6 +312,49 @@ const recordingProps = (drafts: string[]) => ({
   enabled: true, allowStart: true, sttEngine: "external", companionConnected: true,
   getBaseText: () => "", onDraft: (text: string) => drafts.push(text),
   externalState: { ...externalDestination },
+})
+
+test("desktop dictation binds the raw utterance to refinement and stops on revocation", async () => {
+  const ui = harness(undefined, true)
+  const drafts: string[] = []
+  const sessionId = "v-" + "a".repeat(32) + "-" + "b".repeat(32)
+  const props = {
+    ...recordingProps(drafts), sttEngine: "local", desktopVoiceSession: sessionId,
+    privacyAckV2: true, privacyAckV3: true, asrRefinerEnabled: true, modelId: "medium",
+    localReady: { model: true, binary: true }, localStateHydrated: true, autoFallbackToBrowser: false,
+  }
+  ui.render(props).toggle()
+  await settle()
+  assert.equal(ui.render(props).phase, "listening")
+  ui.render(props).toggle()
+  await settle()
+  assert.equal(ui.sent.find(m=>m.type==="voice.stt.start")?.sessionId,sessionId)
+  assert.equal(ui.render(props).phase,"processing")
+  ui.emit({ type: "voice.stt.result", sessionId, text: "今天我们需要确认发版计划" })
+  await settle()
+  assert.equal(ui.render(props).phase,"refining")
+  const request = ui.sent.find(m=>m.type==="voice.refine.request")!
+  assert.equal(request.sessionId,sessionId)
+  const reply = {type:"voice.refine.result",sessionId,refineGen:request.refineGen,text:"今天，我们需要确认发版计划。"}
+  ui.emit({...reply,sessionId:"other"})
+  assert.equal(drafts.at(-1),request.text)
+  ui.emit(reply)
+  assert.equal(drafts.at(-1),reply.text)
+  assert.equal(ui.render(props).phase,"idle")
+  const fresh = {...props,desktopVoiceSession:sessionId.replaceAll("a","c")}
+  ui.render(fresh).toggle()
+  await settle()
+  assert.equal(ui.render(fresh).phase,"listening")
+  const before=ui.microphoneStops()
+  const revoked={...fresh,desktopVoiceSession:undefined,allowStart:false}
+  ui.render(revoked)
+  await settle()
+  assert.ok(ui.microphoneStops()>before)
+  assert.equal(ui.render(revoked).phase,"idle")
+  ui.emit({type:"voice.stt.result",sessionId:fresh.desktopVoiceSession,text:"stale"})
+  await settle()
+  assert.equal(drafts.at(-1),reply.text)
+  assert.equal(ui.sent.filter(m=>m.type==="voice.stt.start").length,1)
 })
 
 test("ending an external recording waits for the service and a second click stops the wait with a sentence", async () => {

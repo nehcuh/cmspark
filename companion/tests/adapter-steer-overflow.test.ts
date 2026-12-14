@@ -304,6 +304,8 @@ test("real tool result replaces the successor's INTERRUPTED filler in place (no 
   assert.notEqual(result.error_code, "INTERRUPTED")
 
   const rebuilt = rebuildMessagesFromHistory(disk, manager.getLiveMirror(thread.id))
+  assert.match(String(rebuilt.find(m => m.role === "tool")?.content), /"tabs":\[1,2\]/,
+    "the replacement owns the full result even though it reused the interrupted row id")
   const rebuiltAsst = rebuilt.find((m) => m.role === "assistant" && (m as any).tool_calls)
   assert.ok(rebuiltAsst, "assistant round survives rebuild")
   assert.ok(

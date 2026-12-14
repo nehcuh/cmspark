@@ -267,6 +267,66 @@ test("pure Q&A run never continues an armed loop", () => {
 
 // --- budgets ---
 
+for (const reason of [
+  "error", "timeout", "circuit_breaker", "no_tool_calls", "worker_yield",
+  "no_checklist", "full_propose_queue", "full_continue_queue",
+] as const) {
+  test(`metered ${reason}: persist usage once without consuming a continuation`, (t) => {
+    const tid = newThread()
+    kernel.armLoop(tm, tid, "explicit_command", { audit: auditSink })
+    if (reason === "no_checklist") setProgress(tid, null)
+    else if (reason !== "full_propose_queue") setProgress(tid, [{ id: "live:0", text: "x", done: false }])
+    const full = reason === "full_propose_queue" || reason === "full_continue_queue"
+    if (full) {
+      for (let i = 0; i < queues.MAX_NEXT_RUN; i++) queues.enqueueNextRun(tid, `user ${i}`)
+    }
+    const update = t.mock.method(tm, "update")
+    const terminal = reason === "error" || reason === "timeout" || reason === "circuit_breaker" ? reason : null
+    exitCheck(tid, stats({ totalTokens: 55, terminal, toolCalls: reason === "no_tool_calls" ? 0 : 1 }),
+      { hasActiveWorker: () => reason === "worker_yield" })
+    const state = getLoop(tid)!
+    assert.equal(state.tokens_used, 55)
+    assert.deepEqual(state.run_tokens, [55])
+    assert.equal(state.status, "active")
+    assert.equal(state.runs_used, 0)
+    assert.equal(state.propose_requested, undefined)
+    assert.equal(update.mock.callCount(), 1)
+    assert.equal(queues.peekNextRunCount(tid), full ? queues.MAX_NEXT_RUN : 0)
+    assert.ok(!audits.some(e => e.type === "task_loop.run_scheduled"))
+    if (full) assert.equal(queues.peekNextRun(tid)?.text, "user 0")
+    else if (reason === "worker_yield") assert.equal(audits.at(-1)?.type, "task_loop.worker_yield")
+    else assert.equal(audits.at(-1)?.reason, reason)
+  })
+}
+
+test("metering respects terminal priority, skips unreported usage and never writes an intermediate state", (t) => {
+  const tid = newThread()
+  setProgress(tid, [{ id: "live:0", text: "x", done: false }])
+  const update = t.mock.method(tm, "update")
+  exitCheck(tid, stats({ totalTokens: 100 }))
+  assert.equal(update.mock.callCount(), 0, "unarmed")
+  kernel.armLoop(tm, tid, "explicit_command", { audit: auditSink })
+  update.mock.resetCalls()
+  exitCheck(tid, stats({ toolCalls: 0 }))
+  exitCheck(tid, stats({ terminal: "aborted", totalTokens: 50 }))
+  assert.equal(update.mock.callCount(), 0, "no usage or abort-owned transition")
+  exitCheck(tid, stats({ totalTokens: 100 }))
+  assert.equal(update.mock.callCount(), 1, "normal scheduling")
+  assert.equal(queues.takeNextRun(tid)?.source, "loop")
+  exitCheck(tid, stats({ toolCalls: 0, totalTokens: 100 }))
+  exitCheck(tid, stats({ terminal: "timeout", totalTokens: 900 }))
+  assert.equal(update.mock.callCount(), 3)
+  assert.equal(getLoop(tid)?.status, "active", "timeout retains its existing pause semantics")
+  assert.equal(audits.at(-1)?.reason, "timeout")
+  assert.equal(queues.peekNextRunCount(tid), 0)
+  exitCheck(tid, stats())
+  assert.equal(update.mock.callCount(), 4, "the next eligible run sees prior usage")
+  assert.equal(getLoop(tid)?.status, "stopped_budget")
+  assert.equal(getLoop(tid)?.budget_stop, "tokens")
+  assert.equal(getLoop(tid)?.tokens_used, 1100)
+  assert.equal(queues.peekNextRunCount(tid), 0)
+})
+
 test("runs budget exhausted → STOPPED_BUDGET; explicit resume re-arms with fresh window", () => {
   const tid = newThread()
   kernel.armLoop(tm, tid, "explicit_command", { audit: auditSink })
@@ -345,8 +405,9 @@ test("security_halt terminal → HALT_SECURITY, never auto-continues", () => {
   const tid = newThread()
   kernel.armLoop(tm, tid, "explicit_command", { audit: auditSink })
   setProgress(tid, [{ id: "live:0", text: "x", done: false }])
-  exitCheck(tid, stats({ terminal: "security_halt" }))
+  exitCheck(tid, stats({ terminal: "security_halt", totalTokens: 65 }))
   assert.equal(getLoop(tid)?.status, "halt_security")
+  assert.equal(getLoop(tid)?.tokens_used, 65)
   assert.equal(queues.peekNextRunCount(tid), 0)
   assert.equal(audits.find((e) => e.type === "task_loop.stopped")?.reason, "security")
   // subsequent runs do not revive it and do not suggest re-arm

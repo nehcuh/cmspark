@@ -53,11 +53,13 @@ test("#X8 quarantine rewrites live mirror so rebuild does not re-send the body",
     content: JSON.stringify(banned),
     tool_calls: [{ id: "tc-risk", tool_name: "get_page_text", result: banned }],
   } as any)
-  tm.rememberLiveToolResult(th.id, "tc-risk", { result: banned, tool_name: "get_page_text" })
+  tm.rememberLiveToolResult(th.id, "tool-1", { tool_call_id: "tc-risk", result: banned, tool_name: "get_page_text" })
 
+  assert.equal(quarantinePersistedToolRow(tm, th.id, "tc-risk", JSON.stringify(banned), "deleted-row"), false)
+  assert.deepEqual(tm.getLiveMirror(th.id)?.toolResults.get("tool-1")?.result, banned)
   const ok = quarantinePersistedToolRow(tm, th.id, "tc-risk", JSON.stringify(banned))
   assert.equal(ok, true)
-  const live = tm.getLiveMirror(th.id)?.toolResults.get("tc-risk")
+  const live = tm.getLiveMirror(th.id)?.toolResults.get("tool-1")
   assert.equal((live?.result as any)?.quarantined, true)
 
   const rebuilt = rebuildMessagesFromHistory(tm.getMessages(th.id), tm.getLiveMirror(th.id))

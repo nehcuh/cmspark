@@ -2472,7 +2472,7 @@ class SummonerController: NSObject, NSWindowDelegate, NSTextViewDelegate {
     pickerTitle.font = .systemFont(ofSize: 13, weight: .semibold)
     pickerTitle.textColor = SummonerTokens.text
     pickerStack.addArrangedSubview(pickerTitle)
-    let pickerHint = NSTextField(wrappingLabelWithString: "快捷键打开只读工作台。也可以从托盘菜单打开。")
+    let pickerHint = NSTextField(wrappingLabelWithString: "快捷键打开\(desktopWorkbenchName)。也可以从托盘菜单打开。")
     pickerHint.font = .systemFont(ofSize: 11)
     pickerHint.textColor = SummonerTokens.secondary
     pickerHint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

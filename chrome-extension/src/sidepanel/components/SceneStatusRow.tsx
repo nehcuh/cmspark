@@ -7,7 +7,7 @@
 // workspace chips yield first (flexShrink:1 + minWidth:0 + ellipsis); the row stays
 // nowrap so the band's 80px cap is never traded for a second chip line.
 
-import type { CSSProperties } from "react"
+import { useEffect, useState, type CSSProperties } from "react"
 import { useAgentStore } from "../store/agentStore"
 import { tokens } from "../ui/tokens"
 import { useContextPanelHostOptional } from "./ContextPanelHost"
@@ -69,6 +69,20 @@ export function SceneStatusRow({ secondary = false }: { secondary?: boolean } = 
   const { state } = useAgentStore()
   const host = useContextPanelHostOptional()
   const info = readSceneStatus(state)
+  // The thread stores a template id. Resolve its display label only while the chip is visible.
+  const [template, setTemplate] = useState<{ id: string; label: string }>()
+  useEffect(() => {
+    if (!info.packId) return
+    const update = (msg: any) => {
+      if (!["pack.list", "pack.installed", "pack.saved_user", "pack.deleted_user", "pack.uninstalled"].includes(msg?.type) || !Array.isArray(msg.packs)) return
+      const item = msg.packs.find((p: any) => p.id === info.packId)
+      setTemplate(item && typeof item.name === "string"
+        ? { id: item.id, label: `${item.kind === "expert" ? "专家" : "场景"} · ${item.name}` } : undefined)
+    }
+    chrome.runtime.onMessage.addListener(update)
+    chrome.runtime.sendMessage({ type: "pack.list" })
+    return () => chrome.runtime.onMessage.removeListener(update)
+  }, [info.packId, state.connectionState])
 
   const unapply = () => {
     if (!state.activeThreadId || !info.packId) return
@@ -110,13 +124,13 @@ export function SceneStatusRow({ secondary = false }: { secondary?: boolean } = 
       {info.packId ? (
         <span
           style={styles.sceneChip}
-          title="本对话挂有场景配方（工具白名单等）。软删/恢复不会自动写回 Trust 巡航；抬升需在场景面板重新应用并确认。"
+          title="本对话使用模板（工具白名单等）。软删/恢复不会自动写回 Trust 巡航；抬升需在场景与专家面板重新应用并确认。"
         >
           <button type="button" style={styles.linkish} onClick={openScenes}>
-            场景：{sceneDisplayName(info.packId)}
+            {template?.id === info.packId ? template.label : `模板 · ${sceneDisplayName(info.packId)}`}
           </button>
-          <button type="button" style={styles.exitBtn} onClick={unapply} title="退出场景配方，回到通用助手">
-            退出场景
+          <button type="button" style={styles.exitBtn} onClick={unapply} title="退出模板，回到通用助手">
+            退出模板
           </button>
         </span>
       ) : null}
@@ -130,7 +144,7 @@ export function SceneStatusRow({ secondary = false }: { secondary?: boolean } = 
           }
           data-testid="tool-surface-chip"
         >
-          <span style={styles.surfaceText}>工具面：{info.surfaceLabel ?? "子线程"}</span>
+          <span style={styles.surfaceText}>工具范围 · {info.surfaceLabel ?? "子线程"}</span>
           <button
             type="button"
             style={styles.exitBtn}
@@ -143,9 +157,9 @@ export function SceneStatusRow({ secondary = false }: { secondary?: boolean } = 
       ) : null}
       {info.workspaceRoot ? (
         <span style={styles.chip} title={info.workspaceRoot}>
-          <span style={styles.ws}>工作区：{workspaceBasename(info.workspaceRoot)}</span>
+          <span style={styles.ws}>目录 · {workspaceBasename(info.workspaceRoot)}</span>
           <button type="button" style={styles.exitBtn} onClick={clearWorkspace} title="解除本对话工作区绑定（不删文件）">
-            清除
+            解绑
           </button>
         </span>
       ) : null}

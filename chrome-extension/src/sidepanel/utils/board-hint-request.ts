@@ -29,6 +29,7 @@ export function submitBoardHint(runtime: Runtime, threadId: string, text: string
       if (message?.type === "thread.mutation.connection" && message.state !== "connected") { unknown(); return }
       if (message?.id !== id || message.thread_id !== threadId || !isBoardHintReply(message)) return
       if (message.type === "board.add_hint_result") finish({ ok: true })
+      else if (message.error === "BOARD_NOT_OWNED") finish({ ok: false, error: "任务由另一窗口处理，请先在原窗口交还编辑权。草稿已保留。" })
       else finish({ ok: false, error: typeof message.error === "string" && message.error ? message.error : "Hint 提交失败，草稿已保留。" })
     }
     if (signal.aborted) { unknown(); return }

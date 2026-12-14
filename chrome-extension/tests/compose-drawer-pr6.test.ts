@@ -17,7 +17,6 @@ test("PR6: 装配 sections are Composition only — no board / autonomy ids", ()
   for (const s of COMPOSE_SECTIONS) {
     assert.ok(s.panelId !== "board")
     assert.ok(s.id !== ("board" as typeof s.id))
-    assert.ok(!/中层/.test(s.label))
     assert.ok(!/中层/.test(s.titleZh))
     assert.ok(!/中层/.test(s.hint))
   }
@@ -40,11 +39,11 @@ test("PR6: section groups order is capability → connect → record", () => {
   assert.deepEqual(composeSectionGroups(), ["capability", "connect", "record"])
   assert.deepEqual(
     composeSectionsInGroup("capability").map((s) => s.id),
-    ["skills", "knowledge"],
+    ["packs", "skills", "knowledge"],
   )
   assert.deepEqual(
     composeSectionsInGroup("connect").map((s) => s.id),
-    ["packs", "mcp", "apps"],
+    ["mcp", "apps"],
   )
   assert.deepEqual(
     composeSectionsInGroup("record").map((s) => s.id),

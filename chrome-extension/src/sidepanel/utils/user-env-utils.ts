@@ -56,7 +56,8 @@ const USER_ENV_ERROR_ZH: Record<UserEnvErrorCode, string> = {
   RESERVED_KEY: "该变量名为系统保留（如 PATH / CMSPARK_*），不可设置",
   VALUE_TOO_LONG: "值过长（单值上限 16KiB）",
   TOO_MANY_KEYS: "条目数已达上限（最多 64 个）",
-  IO_ERROR: "本机读写失败，请检查 Companion 数据目录权限",
+  DESKTOP_APPROVAL_REQUIRED: "请在桌面设置的浏览器扩展中点击“允许编辑 5 分钟”，然后重新保存。",
+  IO_ERROR: "本机读写失败，请检查密钥环和数据目录权限",
   INVALID_PAYLOAD: "请求格式无效",
 }
 
@@ -120,5 +121,6 @@ export function normalizeUserEnvPublic(msg: unknown): UserEnvPublic {
   }
   const count = typeof m.count === "number" && Number.isFinite(m.count) ? m.count : keys.length
   const updated_at = typeof m.updated_at === "string" ? m.updated_at : undefined
-  return { keys, count, ...(updated_at ? { updated_at } : {}) }
+  return { keys, count, ...(updated_at ? { updated_at } : {}),
+    ...(m.scope === "profile_copy" || m.scope === "storage_only" ? { scope: m.scope } : {}) }
 }

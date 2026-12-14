@@ -88,3 +88,24 @@ test("thread selection is resolved afresh per target and does not mix concurrent
   assert.ok(!changed.prompt.includes("one.test"))
   assert.deepEqual(seen, ["a:one.test", "b:two.test", "a:two.test"])
 })
+
+test("same-site navigation keeps long shared instructions reusable and still revalidates the page", async () => {
+  const workflow = "Review inventory and report exceptions.\n".repeat(256)
+  let selected = workflow
+  const engine = {
+    resolveSkillIdsForThread: async () => [],
+    resolveKnowledgeIdsForThread: () => [],
+    buildSystemPromptWithSources: () => ({ prompt: selected, retrieved_sources: [] }),
+  }
+  const context = async (path: string) => (await buildSiteContext(engine, {
+    scopeId: "scope", query: "", target: siteTargetFromBrowser(4, "https://example.com/" + path, 1000),
+    selection: { kind: "explicit", skillIds: [], knowledgeIds: [] },
+  })).prompt
+  const first = await context("orders")
+  const second = await context("returns")
+  assert.ok(first.startsWith(workflow) && second.startsWith(workflow))
+  assert.ok(first.includes("/orders") && second.includes("/returns") && !second.includes("/orders"))
+  assert.ok(second.includes('source="knowledge"') && second.includes("</untrusted-"))
+  selected = ""
+  assert.ok(!(await context("returns")).includes(workflow))
+})

@@ -26,6 +26,6 @@ export function ConfirmationPreview({ image, reason, imageFailed, onImageError, 
     </div>
   )
   if (!previewImageSafe(image)) return null
-  return <img src={`data:image/jpeg;base64,${image}`} alt="标注截图"
+  return <img src={`data:image/${image.startsWith("iVBORw0KGgo") ? "png" : "jpeg"};base64,${image}`} alt="标注截图"
     style={{ width: required ? "min(50%, 800px)" : 160, maxHeight: required ? "65vh" : 100, objectFit: required ? "contain" : "cover", borderRadius: tokens.radiusSm }} onLoad={onImageLoad} onError={onImageError} />
 }

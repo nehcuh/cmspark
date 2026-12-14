@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CMspark · 界面对照</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f3f8;color:#1b2132;font:15px/1.65 system-ui,"PingFang SC",sans-serif}
+main{max-width:1120px;padding:clamp(16px,4vw,48px);margin:auto}
+header,nav,.choices{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+header,nav{justify-content:space-between}
+header{color:#515b70;font-size:13px}
+strong{color:#5146d6;letter-spacing:-.03em;font-size:19px}
+h1{font-size:clamp(23px,3vw,32px);margin:28px 0 0}
+p{margin:6px 0 22px;color:#515b70}
+button{border:none;background:transparent;font:inherit;padding:8px 14px;color:#454d63;cursor:pointer;border-radius:10px}
+button:hover{background:#e4e8f0}
+button[aria-pressed=true]{background:#5146d6;color:white}
+#variants{padding:4px;border-radius:14px;background:white}
+#variants button{font-size:14px}
+#variants button[aria-pressed=true]{background:#eceeff;color:#3730a3}
+[hidden]{display:none}
+figure{margin:22px auto;text-align:center}
+img{max-width:100%;height:auto;border-radius:14px;box-shadow:0 0 0 1px #1b21321a,0 14px 42px #24336512}
+figcaption{font-size:13px;color:#515b70;margin-top:16px}
+a{color:#5146d6}
+@media(max-width:760px){nav{gap:14px}button{padding:7px 10px}}
+</style>
+<main>
+<header><strong>CMspark</strong><span>2026.12.12 · 界面对照</span></header>
+<h1 id="title">今日工作台</h1>
+<p id="note"></p>
+<nav aria-label="预览选项"><div class="choices" id="views"></div><div class="choices" id="variants"></div></nav>
+<figure><a id="full" title="查看原图"><img id="screen" alt=""></a>
+<figcaption id="caption" aria-live="polite"></figcaption></figure>
+<p>扩展与快速对话使用隔离的测试内容，截图中的时间和会话位置可能不同。原生对话为 GPUI Kit 离线样机。<a href="https://github.com/nehcuh/cmspark/issues/1087">查看设计任务</a></p>
+</main>
+<script>
+const views = [
+  ["今日工作台","缩小标题，突出临期事项和需要核对的候选。右上角保留会议入口与连接状态。",
+    [["新版","today-final",1000],["改动前","today-before",1000],["深色","night",1000],["窄窗","compact",320]]],
+  ["快速对话","移除大面积紫色横幅，标题、消息与输入框左侧对齐。窄窗保留所有顶栏操作。",
+    [["新版","quick-final",520],["改动前","quick-before",520],["窄窗","quick-narrow",320]]],
+  ["浏览器侧栏","收紧单行气泡，减少背景色干扰。对话、快捷操作和输入区保持独立。",
+    [["新版","chat-final",390],["改动前","chat-before",390]]],
+  ["原生样机","使用 GPUI Kit 渲染一万条模拟消息，支持复制、停止和切换主题。",
+    [["浅色","native",800],["深色窄窗","native-dark",460]]],
+]
+const get = id => document.getElementById(id)
+function choices(root, items, select) {
+  root.replaceChildren()
+  items.forEach((item, index) => {
+    const button = document.createElement("button")
+    button.textContent = item[0]
+    button.onclick = () => {
+      for (const sibling of root.children) sibling.setAttribute("aria-pressed", String(sibling === button))
+      select(item)
+    }
+    root.append(button)
+  })
+  root.firstElementChild.click()
+}
+choices(get("views"), views, ([title,note,variants]) => {
+  get("title").textContent = title
+  get("note").textContent = note
+  choices(get("variants"), variants, ([name,file,width]) => {
+    const label = title + " · " + name + " · " + width + " px"
+    get("screen").width = width
+    get("screen").alt = label
+    get("screen").src = get("full").href = file + ".png"
+    get("caption").textContent = label + "　点击查看原图"
+  })
+})
+</script>
+</html>

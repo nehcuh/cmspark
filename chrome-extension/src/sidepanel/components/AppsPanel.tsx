@@ -171,6 +171,74 @@ export function AppsPanel() {
 
   const entryForPreset = (token: string) => state.appEntries.find((e) => e.token === token)
 
+  if (state.nativeApps) {
+    const send = (message: object) => {
+      clearFeedback()
+      chrome.runtime.sendMessage(message, reply => {
+        const error = chrome.runtime.lastError?.message || (reply?.ok === false && reply.error)
+        if (error) dispatch({type:"SET_APPS_ERROR",error})
+      })
+    }
+    const task = state.computerTask
+    const button = { ...styles.modeBtn, border: `1px solid ${tokens.border}`, borderRadius: 7, color: tokens.text, padding: "6px 8px" }
+    const row = { ...styles.presetRow, flexWrap: "wrap" as const }
+    if (state.appsPlatform === "win32") {
+      const connected = state.connectionState === "connected"
+      return <div style={styles.panelContent}>
+        <div style={styles.mcpBody}>
+          <div style={row}><strong>应用文件核查</strong>
+            <button style={button} disabled={!connected} onClick={event => {
+              if (event.isTrusted) send({ type: "apps.add", id: crypto.randomUUID(), kind: "gui", origin: "desktop-picker", policy: "manual" })
+            }}>在桌面选择应用</button>
+            <button style={button} disabled={!connected} onClick={handleRefresh}>刷新</button>
+          </div>
+          <div style={styles.globalOffHint}>仅核查本机已签名的 Windows 图形应用。请在桌面确认登记或检查，更换指纹还需 Windows Hello。不会启动应用或授予控制权限。</div>
+          {state.appsError && <span role="alert" style={{ color: tokens.danger }}>{state.appsError}</span>}
+          {state.appEntries.map(entry => <div key={entry.token} style={styles.presetSection}>
+            <div style={row}><strong style={{ overflowWrap: "anywhere" }}>{entry.display_name}</strong>
+              <button style={button} disabled={!connected} onClick={() => handleToggleEntry(entry)}>{entry.enabled ? "停用" : "启用"}</button>
+              <button style={button} disabled={!connected} onClick={() => handleDelete(entry)}>移除</button>
+            </div>
+            <BinaryDriftControls entry={entry} connected={connected} enabled={appsEnabled && entry.enabled} identityOnly />
+          </div>)}
+        </div>
+      </div>
+    }
+
+    return <div style={styles.panelContent}>
+      <div style={styles.mcpBody}>
+        <div style={row}><strong>本次系统应用</strong>
+          <button style={button} onClick={() => send({type:"apps.enumerate"})}>添加应用</button>
+          <button style={button} onClick={handleRefresh}>刷新</button>
+        </div>
+        <div style={styles.globalOffHint}>在桌面「设置 → 浏览器扩展」中逐次确认修改。窗口请求须先预览，再确认执行。仅操作窗口，不截图或键入。</div>
+        {state.appsError && <span role="alert" style={{color:tokens.danger}}>{state.appsError}</span>}
+        {task && <div style={row} role="status">
+          {task.app} · {task.status === "finished" ? task.ok ? "已核实完成" : "未完成" : "请在桌面核对"}
+          {task.status === "finished" ?
+            <button style={button} onClick={() => send({type:"computer.evidence.open",task_id:task.taskId})}>在桌面设置查看回执</button> :
+            <button style={button} onClick={() => send({type:"computer.task.abort",task_id:task.taskId})}>取消未执行请求</button>}
+        </div>}
+        {state.appCandidates && <div style={row}>
+          {state.appCandidates.filter(c => c.bundleId && !state.appEntries.some(e => e.bundleId === c.bundleId)).map(c =>
+            <button key={c.bundleId} style={button} onClick={() => send({type:"apps.add",kind:"gui",origin:"enumerate",
+              display_name:c.name,bundleId:c.bundleId,policy:"manual"})}>＋ {c.name}</button>)}
+        </div>}
+        {state.appEntries.map(entry => <div key={entry.token} style={styles.presetSection}>
+          <div style={row}><strong>{entry.display_name}</strong>
+            <button style={button} onClick={() => handleToggleEntry(entry)}>{entry.enabled ? "停用" : "启用"}</button>
+            <button style={button} onClick={() => handleSetPolicy(entry, entry.policy === "manual" ? "ai" : "manual")}>{entry.policy === "manual" ? "允许模型申请启动" : "改为仅手动"}</button>
+            <button style={button} onClick={() => handleDelete(entry)}>移除</button>
+          </div>
+          {entry.enabled && <div style={row}>{[["open","打开或切换"],["visibility","显示或隐藏"],["front","窗口移前"]].map(([intent,label]) =>
+            <button key={intent} style={button} onClick={event => {
+              if (event.isTrusted) send({type:"apps.window",token:entry.token,intent,user_gesture:true})
+            }}>{label}</button>)}</div>}
+        </div>)}
+      </div>
+    </div>
+  }
+
   return (
     <div style={styles.panelContent}>
       {/* Global kill-switch state. The backend exposes NO global set message
@@ -645,7 +713,7 @@ function AppCard(props: AppCardProps) {
 }
 
 /** Status is configuration-only. No render/effect invokes a file measurement. */
-function BinaryDriftControls({ entry, connected, enabled }: { entry: AppEntry; connected: boolean; enabled: boolean }) {
+function BinaryDriftControls({ entry, connected, enabled, identityOnly = false }: { entry: AppEntry; connected: boolean; enabled: boolean; identityOnly?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState("")
   const pending = useRef<{ id: string; type: string } | null>(null)
@@ -660,7 +728,8 @@ function BinaryDriftControls({ entry, connected, enabled }: { entry: AppEntry; c
           ? "手工悬置已提交，但信任清理未完成；请刷新核对。"
           : "操作未完成，请刷新当前状态核对。检查失败时可能尚未建立悬置，请勿据此信任当前文件。")
       } else {
-        setFeedback(msg.status === "reapproved" ? "新指纹已登记；应用策略已按确认恢复。文件模板仍受已支持版本/profile限制。"
+        setFeedback(identityOnly && msg.status === "reapproved" ? "已更新登记指纹，仍仅限手工核查。"
+          : msg.status === "reapproved" ? "新指纹已登记；应用策略已按确认恢复。文件模板仍受已支持版本/profile限制。"
           : msg.status === "matches_pin" ? "本次检查与登记指纹相同；这不是持续监测。"
           : msg.status === "suspended" ? "已手工悬置，请核对原指纹、上次检查值与恢复策略。"
           : msg.status === "review_again" ? "原恢复意图已失效，请重新检查；不会恢复旧策略。"
@@ -669,7 +738,7 @@ function BinaryDriftControls({ entry, connected, enabled }: { entry: AppEntry; c
     }
     chrome.runtime.onMessage.addListener(listener)
     return () => { pending.current = null; chrome.runtime.onMessage.removeListener(listener) }
-  }, [])
+  }, [identityOnly])
   useEffect(() => {
     if (!connected && pending.current) { pending.current = null; setBusy(false); setFeedback(unknown) }
   }, [connected])
@@ -698,7 +767,9 @@ function BinaryDriftControls({ entry, connected, enabled }: { entry: AppEntry; c
       <span>上次检查值（批准前会重新检查）：<code style={{ overflowWrap: "anywhere" }}>{record.observed_sha256}</code></span>
       <span>保存的恢复策略：{policyBadge(record.restore_policy).label}；{record.status === "invalidated" ? "原恢复意图已失效，需要重新检查" : "当前为手工悬置"}</span>
     </>}
-    <span>检查只测量此文件；重新批准不会扩大文件模板支持的版本/profile。</span>
+    {identityOnly
+      ? <span>文件名和指纹会显示在配对侧栏。路径仅保存在桌面端。</span>
+      : <span>检查只测量此文件；重新批准不会扩大文件模板支持的版本/profile。</span>}
     <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
       <button type="button" disabled={!connected} onClick={() => { void send("apps.drift_status"); chrome.runtime.sendMessage({ type: "apps.list" }) }}>刷新当前状态</button>
       <button type="button" disabled={!connected || !enabled || busy} onClick={() => void send("apps.check_drift")}>检查文件</button>

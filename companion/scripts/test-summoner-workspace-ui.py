@@ -12,7 +12,9 @@ with tempfile.TemporaryDirectory() as out:
   b=p.chromium.launch(channel=os.environ.get('CMSPARK_TEST_CHROME_CHANNEL','chrome'),headless=True);page=b.new_page(viewport={'width':390,'height':740});page.set_default_timeout(6000)
   submissions=[]
   browser_status={'connected':False}
-  thread={'id':'fixture-1','alias':'演示对话','user_tags':[],'topic_folder':None}
+  thread={'id':'fixture-1','alias':'演示对话','user_tags':[],'topic_folder':None,
+          'created_at':'2020-01-01T12:00:00Z','last_message_at':page.evaluate('new Date().toISOString()')}
+  applied=[]
   metadata_ack={'valid':True}
   extra_threads=[];messages=[];held=[];delay_select={'enabled':False}
   errors=[];requests=[];page.on('pageerror',lambda e:errors.append(str(e)))
@@ -33,6 +35,15 @@ with tempfile.TemporaryDirectory() as out:
     submissions.append(req.post_data_json)
     data={'type':'accepted'}
    elif path=='/api/mcp':data={'servers':[]}
+   elif path=='/api/packs':
+    data={'packs':[{'id':'blocked','name':'协作','kind':'mission','overlay_eligible':False},
+                   {'id':'off','name':'停用模板','kind':'mission','disabled':True,'overlay_eligible':True},
+                   {'id':'review','name':'校对','kind':'expert','overlay_eligible':True}]}
+   elif path=='/api/packs/apply':
+    applied.append(req.post_data_json)
+    owner=thread['id'] if len(applied)>1 else 'not-this-thread'
+    data={'type':'pack.applied','thread':{'id':owner,'mission_pack_id':'review'}}
+   elif path=='/api/projects':data={'type':'project.state','revision':1,'projects':[{'name':'工作区甲','id':'a'}]}
    elif path=='/api/browser-status':data=browser_status
    else:data={'ok':True}
    r.fulfill(content_type='application/json',body=json.dumps(data))
@@ -75,10 +86,30 @@ with tempfile.TemporaryDirectory() as out:
    assert field and send and field['y']+field['height']<=send['y']+1 and send['y']+send['height']<=height
    page.screenshot(path=str(shots/f'summoner-{width}.png'))
   page.set_viewport_size({'width':1040,'height':760})
+  # #1092: group by transcript time, use one current row and a keyboard disclosure.
+  expect(page.locator('.thread-group-heading')).to_have_text('今天')
+  expect(page.locator('#threads .item[aria-current=true]')).to_have_count(1)
+  expect(page.get_by_role('button',name='重命名',exact=True)).to_have_count(0)
+  more_thread=page.locator('#threads .thread-more').first
+  more_thread.focus();page.keyboard.press('Enter')
+  expect(page.get_by_role('button',name='移到回收站',exact=True)).to_be_visible()
+  page.keyboard.press('Tab');page.keyboard.press('Escape')
+  expect(more_thread).to_be_focused()
+  expect(page.locator('.thread-actions[open]')).to_have_count(0)
+  page.locator('#projectOrganization summary').click()
+  page.locator('#projectFilter').select_option('a')
+  page.locator('#projectOrganization summary').click()
+  expect(page.locator('#projectSummary')).to_have_text('工作区甲')
+  expect(page.locator('#threads .trow')).to_have_count(0)
+  page.locator('#projectOrganization summary').click()
+  page.locator('#projectFilter').select_option('*')
+  page.locator('#projectOrganization summary').click()
   page.get_by_role('searchbox',name='搜索对话').fill('不存在')
   assert page.locator('#threads .trow').count()==0
+  expect(page.locator('#threads [role=status]')).to_have_text('没有匹配的对话')
   page.get_by_role('searchbox',name='搜索对话').fill('演示')
   assert page.locator('#threads .trow').count()==1
+  more_thread.click()
   page.get_by_role('button',name='分类 · 演示对话',exact=True).click()
   page.get_by_role('textbox',name='人工标签',exact=True).fill('支付，待复核')
   page.get_by_role('combobox',name='手动分组',exact=True).fill('九月变更')
@@ -91,6 +122,7 @@ with tempfile.TemporaryDirectory() as out:
   assert page.locator('#threads .trow').count()==1
   page.get_by_role('combobox',name='查看方式',exact=True).select_option('tags')
   assert page.locator('.thread-group-heading').all_text_contents()==['待复核','支付']
+  more_thread.click()
   page.get_by_role('button',name='分类 · 演示对话',exact=True).first.click()
   metadata_ack['valid']=False
   page.get_by_role('textbox',name='人工标签',exact=True).fill('未保存')
@@ -103,6 +135,17 @@ with tempfile.TemporaryDirectory() as out:
   page.get_by_role('searchbox',name='搜索对话').fill('')
   page.screenshot(path=str(shots/'summoner-481-management.png'))
   page.locator('summary').filter(has_text='资料与工具').click()
+  page.get_by_role('button',name='场景与专家',exact=True).click()
+  expect(page.locator('#composeList .muted').first).to_contain_text('场景 · 快速对话不可用')
+  expect(page.locator('#composeList .muted').last).to_contain_text('场景 · 已停用')
+  expect(page.locator('#composeList summary')).to_have_count(1)
+  page.locator('#composeList summary').filter(has_text='专家').click()
+  assert not applied,'preview must not apply a template'
+  use=page.locator('#composeList button')
+  use.click();expect(page.locator('#status')).to_have_text('未确认模板变更，请刷新核实')
+  expect(page.locator('#composeList [aria-current=true]')).to_have_count(0)
+  use.click();expect(page.locator('#composeList [aria-current=true]')).to_contain_text('专家 · 使用中')
+  assert applied==[{'pack_id':'review','thread_id':'fixture-1'}]*2
   page.get_by_role('button',name='MCP',exact=True).click()
   page.get_by_text('尚未配置 MCP 服务',exact=True).wait_for()
   assert not any(path=='/api/mcp/toggle' for method,path in requests)
@@ -166,9 +209,11 @@ with tempfile.TemporaryDirectory() as out:
   event({'type':'file.uploaded','thread_id':'fixture-1','id':submissions[-1]['submission_id']})
   expect(text).to_have_value('')
   expect(page.locator('#fileSummary')).to_be_hidden()
-  extra_threads.append({'id':'fixture-2','alias':'第二对话'})
+  extra_threads.append({'id':'fixture-2','alias':'第二对话','created_at':'2020-02-01T12:00:00Z','updated_at':'2099-10-11T12:00:00Z'})
   page.get_by_role('button',name='对话',exact=True).click()
   page.locator('#threads .item').filter(has_text='第二对话').wait_for()
+  assert page.locator('.thread-group-heading').all_text_contents()==['今天','更早']
+  page.locator('.thread-more[data-thread-id="fixture-2"]').click()
   page.get_by_role('button',name='分类 · 第二对话',exact=True).click()
   page.get_by_role('textbox',name='人工标签',exact=True).fill('第二个标签')
   page.get_by_role('button',name='保存',exact=True).click()

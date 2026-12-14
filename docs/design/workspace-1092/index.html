@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CMspark · 从快聊到工作台</title>
+<style>
+:root{color-scheme:light;--bg:#f5f6fb;--paper:#fff;--ink:#1b2038;--muted:#586079;--line:#dfe3ed;--active:#5145cc;--soft:#eeedff;--wash:#f9faff}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg)}
+header,main,footer{width:min(1460px,95%);margin:auto}
+header{display:flex;align-items:center;gap:22px;padding:24px 0 21px}
+.brand{display:flex;gap:10px;align-items:center;font-size:21px;font-weight:740;letter-spacing:-.7px}
+svg{color:var(--active)}
+a{color:var(--active);text-decoration:none}
+a:hover{text-decoration:underline}
+header small{color:var(--muted);margin-left:auto;font-size:13px}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;border-radius:10px;padding:8px 14px;line-height:1.5}
+button:hover{background:var(--wash);color:var(--active)}
+button[aria-pressed=true]{background:var(--soft);color:var(--active);font-weight:640}
+button:focus-visible,a:focus-visible{outline:3px solid var(--active);outline-offset:3px}
+nav{display:flex;gap:4px;flex-wrap:wrap}
+main{display:grid;grid-template-columns:minmax(224px,23%) minmax(0,1fr);gap:clamp(18px,2.6vw,40px)}
+aside{padding:22px 0 14px}
+h1{margin:12px 0 13px;font-size:clamp(24px,2.1vw,33px);letter-spacing:-1px;line-height:1.3;text-wrap:balance}
+#count{font-size:12px;letter-spacing:2px;color:var(--active);font-weight:660;font-variant-numeric:tabular-nums}
+p{margin:0 0 18px;color:var(--muted);text-wrap:pretty}
+#options{display:flex;flex-direction:column;gap:5px;margin:21px 0}
+#options button{text-align:left;display:flex;align-items:center;gap:12px;padding:11px 14px}
+#options button::before{content:"";border:1.5px solid currentColor;border-radius:10px;width:6px;height:6px;opacity:.55}
+#options button[aria-pressed=true]::before{background:currentColor;opacity:1}
+#options button[aria-pressed=true]{box-shadow:0 1px 5px #1712380b;background:var(--paper)}
+#takeaway{border-top:1px solid var(--line);padding-top:17px;font-size:14px}
+figure{background:var(--paper);border-radius:18px;margin:0;min-width:0;overflow:hidden;border:1px solid var(--line);box-shadow:0 12px 32px -22px #2c33582d}
+figcaption{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 20px;border-bottom:1px solid var(--line)}
+figcaption a{font-size:13px;white-space:nowrap}
+.stage{background:var(--wash);display:grid;place-items:center;min-height:clamp(420px,69vh,900px);padding:clamp(8px,1.35vw,24px)}
+img{display:block;max-width:100%;max-height:78vh;width:auto;height:auto;box-shadow:0 8px 28px #181e4014;border:1px solid var(--line);border-radius:10px}
+#note{margin:0;font-size:14px;padding:13px 20px;border-top:1px solid var(--line)}
+footer{display:flex;justify-content:space-between;gap:12px;padding:20px 0 26px;font-size:13px;color:var(--muted)}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#171924;--wash:#191c29;--paper:#212433;--line:#35394d;--ink:#eef1ff;--muted:#b3bad0;--active:#c2baff;--soft:#363255}}
+@media(max-width:1000px){header{flex-wrap:wrap;gap:10px}nav{order:3;width:100%}main{grid-template-columns:minmax(0,1fr);gap:12px}aside{padding:0}#options{flex-direction:row;flex-wrap:wrap;gap:4px;margin:10px 0 0}#options button{font-size:14px;padding:7px 10px}#options button::before{display:none}#count{display:none}h1{margin:4px 0 7px}p{margin-bottom:10px}#takeaway{border:0;padding:0;margin:10px 0 0}.stage{min-height:0}button{font-size:14px;padding:7px 11px}footer{flex-wrap:wrap}}
+@media(max-width:580px){header,main,footer{width:93%}header{padding:16px 0 9px}.brand{font-size:18px}header small{font-size:12px}body{font-size:14px}nav button{padding:6px 8px}figcaption,#note{padding:12px}.stage{padding:6px}figcaption{flex-wrap:wrap}}
+</style>
+<header>
+<div class="brand"><svg width="25" height="25" viewBox="0 0 26 26" fill="currentColor" aria-hidden="true"><path d="M11 2Q12 12 22 13Q12 14 11 24Q10 14 0 13Q10 12 11 2M21 0Q21 5 26 5Q21 5 21 10Q21 5 16 5Q21 5 21 0"/></svg>CMspark</div>
+<nav aria-label="选择任务"></nav><small>界面实测 &nbsp; / &nbsp; 2026.12.12</small></header>
+<main>
+<aside><div id="count"></div><h1></h1><p id="intro"></p><div id="options" role="group" aria-label="选择截图"></div><p id="takeaway"></p></aside>
+<figure aria-live="polite"><figcaption><strong></strong><a id="full" target="_blank" rel="noopener">查看原图 ↗</a></figcaption>
+<div class="stage"><img alt=""></div><p id="note"></p></figure>
+</main>
+<footer><span>浏览器与 macOS 原生组件实测 · 样例数据 · 可离线查看</span><span>方向键切换当前组截图 &nbsp;·&nbsp; <a href="../../superpowers/specs/2026-12-12-workspace-navigation.md">完整菜单与交互说明 ↗</a></span></footer>
+<script>
+const pages=[
+ ["快速对话","找回昨天的对话","先认标题和时间，再决定要不要整理。分类、改名和回收站移入每条对话的更多菜单。","同一组样例在 1040 × 760 下，完整可见的对话从 2 条增加到 10 条。",[
+ ["light-1040","新版 · 浅色","默认按时间分组，只有当前项保留明显底色。打开对话时，项目和搜索留在原处。"],
+ ["quick-before","改版前","同一批数据、同样大小的窗口。对比左侧的分组控制、操作按钮与标题所占空间。"],
+ ["dark-1040","新版 · 深色","深色下保留时间分组、选中行和可辨认的辅助文字。"],
+ ["menu","整理一条对话","鼠标悬停或键盘聚焦时可进入更多操作。"],
+ ["project","按项目查找","项目限定对话范围。手动分组、标签和自动分类是其他查找方式。"],
+ ["light-320","窄窗 · 320","收起列表后给正文和输入框留空间，需要时再展开历史。"]]],
+ ["工作台","从要做的事出发","日常用今日、待办、对话和会议。需要查资料、跟踪执行或调整连接时，打开资料与工具。","要继续上次讨论，查最近对话。要查工具为什么失败，打开操作记录。要回顾电脑活动，打开活动记录。",[
+ ["directory","资料与工具","九个入口按用途分为四组。搜索只筛选入口，进入后再选择具体内容。"],
+ ["today-1440-light","今日","先看临期、待整理与近期会议，再进入相应页面处理。"],
+ ["narrow-navigation","窄栏 · 420","项目和新对话并排，搜索与筛选并排，短窗口也能看到最近对话。"],
+ ["nav-before","窄栏 · 改版前","420 × 860 下，首条对话在历史容器的可视区以外。"],
+ ["narrow-navigation-320x720","窄栏 · 320","320 × 720 下，第一条对话可以完整显示。"]]],
+ ["场景与专家","这次想怎样回答？","按任务找场景，按角色找专家。两者共用当前对话的一个模板位置。切换前先看影响范围。","例如先用项目周报整理进度，再请文稿编辑改稿。确认后更换模板，工作目录保留。需要多位专家分工时，在对话里提出组队并到确认台核对。",[
+ ["switch","替换前确认","确认框指出将替换哪个模板、可能改变哪些内容。取消后保留原设置。"],
+ ["scenes","按任务选场景","会议工作台可直接打开，套用会议场景与开始录制分开确认。"],
+ ["experts","按角色选专家","停用、受限和可用模板各有明确状态。创建、另存和归纳属于模板管理。"],
+ ["expert-narrow","侧栏 · 深色","顶部保留当前场景。浏览专家列表不会改变这一选择。"],
+ ["drawer","对话工具","从输入区选知识、技能、模板或工具，不用离开正在编辑的对话。"],
+ ["templates","快聊里的模板","快聊可用范围由服务端决定。需要完整能力时回到工作台。"]]],
+ ["设置","先查设置，再决定修改","输入关键词先匹配本地的 33 个设置页。想请模型建议改动，需要主动选择生成候选。","例如搜索会议可以找到转写、画面理解与纪要配置。选择打开会议进入工作台，录音另行启动。",[
+ ["settings-1180-light","设置搜索","左侧入口与顶部菜单共用设置首页。关闭后回到原来的任务。"],
+ ["settings-390-dark","搜索会议 · 390","匹配的设置页和直接打开会议的动作分开呈现。"],
+ ["settings-expert-320-light","查找专家 · 320","直接跳到专家分类。执行、暂停或待确认时保留当前任务，避免遮挡处理中的内容。"]]],
+ ["Mini","让小猫安静地等在桌边","靛紫色的半透明猫咪用薄荷色星光和浅色轮廓保持辨识度。悬停或展开时眯眼笑。","macOS 保留 46 × 46 点的操作区域。系统要求降低透明度或增强对比度时，使用不透明绘制。",[
+ ["expressions","待机与悬停","同一份原生 SVG 在亮暗背景上的放大图与小尺寸效果。菜单栏图标保持原样。"],
+ ["fan","展开快捷操作","快速对话、截图、资料搜索、快速翻译与会议记录仍走原有入口。"],
+ ["mini-before","改版前","比较旧圆球在不同背景上的辨识度。"]]]
+]
+const $=s=>document.querySelector(s)
+let section=0,frame=0
+function buttons(target,labels,index,action){
+ const parent=$(target)
+ if(parent.dataset.group!==String(target==='nav'?-1:section)){
+  parent.dataset.group=String(target==='nav'?-1:section)
+  parent.replaceChildren(...labels.map((label,i)=>{
+   const b=document.createElement('button')
+   b.textContent=label
+   b.onclick=()=>action(i)
+   return b
+  }))
+ }
+ Array.from(parent.children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)))
+}
+function show(s,i){
+ const [name,title,intro,takeaway,shots]=pages[s]
+ section=s
+ frame=(i+shots.length)%shots.length
+ const [file,label,caption]=shots[frame]
+ buttons('nav',pages.map(p=>p[0]),s,j=>show(j,0))
+ buttons('#options',shots.map(item=>item[1]),frame,j=>show(section,j))
+ $('#count').textContent='0'+(s+1)+' / 05'
+ $('h1').textContent=title
+ $('#intro').textContent=intro
+ $('#takeaway').textContent=takeaway
+ $('strong').textContent=name+'　'+label
+ $('#note').textContent=caption
+ $('img').alt=name+' · '+label+'。'+caption
+ $('#full').href=$('img').src='images/'+file+'.png'
+}
+document.addEventListener('keydown',e=>{
+ if(e.altKey||e.metaKey||e.ctrlKey||!['ArrowRight','ArrowLeft'].includes(e.key))return
+ e.preventDefault()
+ show(section,frame+(e.key==='ArrowRight'?1:-1))
+ if(e.target.closest('#options'))$('#options').children[frame].focus()
+})
+show(0,0)
+</script>
+</html>

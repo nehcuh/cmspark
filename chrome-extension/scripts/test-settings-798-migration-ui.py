@@ -61,14 +61,19 @@ def assert_no_forbidden_writes(page, context: str) -> None:
 
 
 def open_packs_panel(page) -> None:
-    packs_btn = page.get_by_role("button", name="场景与专家").first
-    if not packs_btn.is_visible():
-        compose_btn = page.get_by_role("button", name="装配")
-        compose_btn.wait_for(state="visible")
-        compose_btn.click()
-        packs_btn = page.get_by_test_id("compose-drawer").get_by_role("button", name="场景与专家")
-    packs_btn.wait_for(state="visible")
-    packs_btn.click()
+    summary = page.locator("summary", has_text="本机能力 · 影响所有对话")
+    if not summary.is_visible():
+        packs_btn = page.get_by_role("button", name="场景与专家").first
+        if not packs_btn.is_visible():
+            compose_btn = page.get_by_role("button", name="对话工具")
+            compose_btn.wait_for(state="visible")
+            compose_btn.click()
+            packs_btn = page.get_by_test_id("compose-drawer").get_by_role("button", name="场景与专家")
+        packs_btn.wait_for(state="visible")
+        packs_btn.click()
+        summary.wait_for(state="visible")
+    if not summary.evaluate("el => Boolean(el.closest('details')?.open)"):
+        summary.click()
 
 
 def run_at_width(browser, fixture_dir: Path, width: int, gate_fixtures: dict) -> None:
@@ -528,6 +533,7 @@ def run_at_width(browser, fixture_dir: Path, width: int, gate_fixtures: dict) ->
     page.wait_for_function("Boolean(document.activeElement?.matches('[data-settings-open-category]'))")
     page.locator('[data-settings-open-category="input"]').click()
     page.locator('[data-settings-open-destination="input-display"]').click()
+    page.wait_for_function('document.activeElement?.id === "settings-destination-input-display"')
     display_dest = page.locator('[data-settings-destination="input-display"]')
     expect(display_dest).to_be_visible()
     page.evaluate("window.sent.length = 0")

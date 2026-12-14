@@ -197,6 +197,37 @@ export function observeDisplayReady(child){
     signal:child.signalCode===null?'NONE':['SIGTERM','SIGKILL'].includes(child.signalCode)?child.signalCode:'OTHER'})
   return {ready,isLive,snapshot}
 }
+// One discarded X server start, bounded by the caller's own readiness window.
+// It pages in the server image, its libraries, the GL driver, the font path and
+// the XKB data so the measured start is warm; its frame is never accepted and it
+// is ended before the caller spawns the measured server. No bound is added.
+// The returned facts are a closed status and a saturated millisecond count so a
+// receipt can record whether the measured start really was a warm one.
+export async function prepareXvfbWarm({ spawn, limit, once, env, stdio, timeout = 5000, killGraceMs = 1000 }) {
+  if (typeof spawn !== 'function' || typeof limit !== 'function' || typeof once !== 'function' || !Array.isArray(stdio) || !(timeout > 0) || !(killGraceMs > 0)) refuse()
+  const started = Date.now()
+  let warm
+  try { warm = spawn('/usr/bin/Xvfb', ['-displayfd', '3', '-screen', '0', '1280x800x24', '-nolisten', 'tcp'], { env, stdio }) }
+  catch { return { settled: 'SPAWN_REFUSED', state: 'PENDING', ms: Math.min(10000, Math.max(0, Date.now() - started)) } }
+  warm.stderr?.on('data', () => {}); warm.on('error', () => {})
+  const proof = observeDisplayReady(warm); proof.ready.then(() => true, () => false)
+  let settled = 'TIMEOUT'
+  try { await limit(proof.ready, timeout); settled = 'FRAME' } catch {}
+  // A prompt exit must not cost the whole grace, an already exited child must
+  // not be waited on, and the grace timer must not outlive this function.
+  const waitExit = async () => {
+    if (warm.exitCode !== null || warm.signalCode !== null) return true
+    let graceTimer
+    const exited = once(warm, 'exit').then(() => true, () => false)
+    const grace = new Promise(resolve => { graceTimer = setTimeout(() => resolve(false), killGraceMs) })
+    const done = await Promise.race([exited, grace])
+    clearTimeout(graceTimer)
+    return done
+  }
+  try { warm.kill('SIGTERM') } catch {}
+  if (!await waitExit()) { try { warm.kill('SIGKILL') } catch {}; await waitExit() }
+  return { settled, state: proof.snapshot().state, ms: Math.min(10000, Math.max(0, Date.now() - started)) }
+}
 export function observeSupplierChild(child){
   let closed,stdout,stderr
   const state={child,close:new Promise(r=>{closed=r}),stdoutEnd:new Promise(r=>{stdout=r}),stderrEnd:new Promise(r=>{stderr=r}),closed:false,error:false,stdoutEOF:false,stderrEOF:false}

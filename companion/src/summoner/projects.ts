@@ -1,6 +1,6 @@
 /** Same authenticated metadata service as the extension. No local project persistence. */
 export const SUMMONER_PROJECT_HTML = String.raw`
-<details id="projectOrganization" class="thread-search"><summary>项目</summary>
+<details id="projectOrganization" class="thread-search"><summary><span id="projectSummary">项目</span></summary>
   <div class="project-controls"><p>可选组织上下文，不改变工作目录或权限。</p>
   <label>项目筛选<select id="projectFilter"><option value="*">全部对话</option><option value="">项目外对话</option></select></label>
   <button id="projectRefresh" type="button">刷新项目</button>
@@ -16,6 +16,11 @@ export const SUMMONER_PROJECT_HTML = String.raw`
 
 export const SUMMONER_PROJECT_JS = String.raw`
   var projectSnapshot=null,projectSaving=false,projectCreation=null,projectLoadEpoch=0;
+  function describeProjectFilter(){
+    var filter=$("projectFilter"),summary=$("projectSummary");
+    summary.textContent=filter.value==="*"?"项目":filter.selectedOptions?.[0]?.textContent||"项目筛选";
+    summary.title=filter.value==="*"?"选择或管理项目":"项目筛选 · "+summary.textContent;
+  }
   function projectOption(select,value,text,disabled){var option=document.createElement("option");option.value=value;option.textContent=text;option.disabled=!!disabled;select.appendChild(option)}
   function renderProjects(){
     var selected=$("projectSelected").value,filter=$("projectFilter").value,current=threads.find(function(t){return t.id===threadId});
@@ -26,6 +31,7 @@ export const SUMMONER_PROJECT_JS = String.raw`
     if(filter&&filter!=="*"&&!(projectSnapshot&&projectSnapshot.projects.some(function(p){return p.id===filter})))projectOption($("projectFilter"),filter,"原项目不可用");
     if(current&&current.project_id&&!(projectSnapshot&&projectSnapshot.projects.some(function(p){return p.id===current.project_id})))projectOption($("projectMembership"),current.project_id,"原项目不可用",true);
     $("projectSelected").value=selected;$("projectFilter").value=filter;$("projectMembership").value=current&&current.project_id||"";
+    describeProjectFilter();
     var active=projectSnapshot&&projectSnapshot.projects.find(function(p){return p.id===selected}),own=projectSnapshot&&projectSnapshot.projects.find(function(p){return current&&p.id===current.project_id});
     $("projectCurrent").textContent="当前对话项目："+(current&&current.project_metadata_unavailable?"项目状态不可用":own?own.name+(own.archived_at?"（已归档）":""):current&&current.project_id?"原项目不可用":"项目外");
     $("projectRename").hidden=!active;$("projectArchive").hidden=!active||!!active.archived_at;$("projectRestore").hidden=!active||!active.archived_at;$("projectNewThread").hidden=!active||!!active.archived_at;
@@ -63,7 +69,7 @@ export const SUMMONER_PROJECT_JS = String.raw`
   $("projectOrganization").addEventListener("toggle",function(){if(this.open){$("projectName").focus();refreshProjects()}});
   $("projectOrganization").addEventListener("keydown",function(event){if(event.key==="Escape"){event.preventDefault();event.stopPropagation();this.open=false;this.querySelector("summary").focus()}});
   $("projectRefresh").onclick=refreshProjects;
-  $("projectFilter").onchange=function(){renderThreads()};
+  $("projectFilter").onchange=function(){describeProjectFilter();renderThreads()};
   $("projectSearch").oninput=renderProjects;
   $("projectSelected").onchange=function(){var p=projectSnapshot&&projectSnapshot.projects.find(function(p){return p.id===$("projectSelected").value});$("projectNewName").value=p?p.name:"";renderProjects()};
   $("projectCreate").onsubmit=function(e){e.preventDefault();projectMutate("project.create",{name:$("projectName").value})};

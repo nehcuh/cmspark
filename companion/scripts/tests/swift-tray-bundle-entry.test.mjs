@@ -15,7 +15,7 @@ const source = readFileSync(sourcePath, "utf8").replaceAll("import.meta.url", JS
 const compiled = transformSync(source, { loader: "js", format: "cjs", target: "node22" }).code
 const tray = Buffer.from("owned inert tray")
 
-function exercise({ platform = "darwin", arch = "arm64", args = [], data = tray, status = 0, spawnError = null, fresh = true, fingerprintFresh = true, graph = true, bundleOverride = null, stagingOverride = null, whisperError = null } = {}) {
+function exercise({ platform = "darwin", arch = "arm64", args = [], env, data = tray, status = 0, spawnError = null, fresh = true, fingerprintFresh = true, graph = true, bundleOverride = null, stagingOverride = null, whisperError = null } = {}) {
   const calls = []
   const reads = []
   const exits = []
@@ -24,6 +24,7 @@ function exercise({ platform = "darwin", arch = "arm64", args = [], data = tray,
   const logged = []
   const exitSignal = {}
   const fakeProcess = { platform, arch, argv: ["node", "bundle", ...args], execPath: "/owned/node", exit(code) { exits.push(code); throw exitSignal } }
+  if (env !== undefined) fakeProcess.env = env
   const fakeFs = {
     existsSync: () => true,
     mkdtempSync: () => "/owned/tmp/cmspark-tray-bundle-fixture",
@@ -76,6 +77,12 @@ function exercise({ platform = "darwin", arch = "arm64", args = [], data = tray,
   let thrown
   try { vm.runInNewContext(compiled, context, { timeout: 1000 }) } catch (error) { if (error !== exitSignal) thrown = error }
   return { calls, reads, exits, thrown, removed, whispers, logged }
+}
+
+function assertRustDefine(result, enabled) {
+  assert.equal(result.thrown, undefined)
+  const flags = result.calls[0].argv.filter(arg => arg.startsWith("--define:__CMSPARK_RUST_DESKTOP__="))
+  assert.deepEqual(Array.from(flags), [`--define:__CMSPARK_RUST_DESKTOP__=${enabled}`])
 }
 
 test("whisper verification replays the actual macOS bundle and reports only the verified pin", () => {
@@ -138,6 +145,13 @@ test("entry passes actual producer defines as separate argv to its spawn seam", 
     assert.equal(argv.filter(arg => arg.startsWith(`--define:${key}=`)).length, 1)
   }
   assert.ok(argv.includes("--external:fixture-native"))
+  assertRustDefine(result, false)
+  for (const flag of ["0", "true", "1"]) {
+    const env = { CMSPARK_RUST_DESKTOP: flag }
+    for (const option of ["--packaged-macos-arm64-tray", "--verify-macos-arm64-tray", "--verify-whisper-macos-arm64"]) {
+      assertRustDefine(exercise({ args: [option], env }), flag === "1")
+    }
+  }
   assert.ok(argv.includes("--metafile=/owned/tmp/cmspark-tray-bundle-fixture/meta.json"))
   assert.deepEqual(result.removed, ["/owned/tmp/cmspark-tray-bundle-fixture/meta.json", "/owned/tmp/cmspark-tray-bundle-fixture"])
 })
@@ -166,6 +180,7 @@ test("entry rejects stale binary fingerprint code while the tray bridge is curre
 test("entry without the option retains ordinary cross-platform behavior", () => {
   for (const platform of ["darwin", "linux", "win32"]) {
     const result = exercise({ platform, arch: "x64" })
+    assertRustDefine(exercise({ platform, arch: "x64", env: { CMSPARK_RUST_DESKTOP: "1" } }), false)
     assert.equal(result.thrown, undefined)
     assert.deepEqual(result.exits, [0])
     assert.equal(result.reads.some(file => file.endsWith("/dist/cmspark-tray")), false)

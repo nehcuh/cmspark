@@ -1,0 +1,848 @@
+use super::{AppContext, Duration, Page, Store, Value, json, mpsc, px};
+use gpui_kit::{TestAppContext, test::TestWindowExt};
+use std::io::{BufRead, Write};
+use std::time::Instant;
+
+#[gpui_kit::test]
+fn internal_tray_and_overlay_never_enter_the_authenticated_panel_router(cx: &mut TestAppContext) {
+    use crate::host::wire::fixture::{paired, read};
+    let dir = crate::store::private_test_dir();
+    let (server, mut socket, peer, _rx) = paired(dir.path(), false);
+    let (win, app) = crate::tests::fixture(cx, false);
+    cx.update_window(win, |_, w, cx| {
+        app.update(cx, |s, cx| {
+            s.host.server = Some(server);
+            s.host.peers.insert(peer);
+            s.local
+                .as_ref()
+                .unwrap()
+                .host_create(&json!({"id":"original"}))
+                .unwrap();
+            for surface in ["summoner", "tray"] {
+                s.host.browser.connect(peer, surface, surface);
+                for kind in [
+                    "thread.create",
+                    "thread.select",
+                    "thread.peek",
+                    "thread.fork",
+                    "chat.receipt",
+                    "board.get",
+                    "file.upload",
+                    "mini.request",
+                    "activity.preview",
+                ] {
+                    s.handle_host(
+                        peer,
+                        json!({"type":kind,"id":"forbidden","thread_id":"original"}),
+                        w,
+                        cx,
+                    );
+                    let reply = read(&mut socket);
+                    assert_eq!(reply["error"], "SURFACE_READ_ONLY");
+                    assert!(reply.get("messages").is_none());
+                }
+                assert!(
+                    s.local
+                        .as_ref()
+                        .unwrap()
+                        .host_id("forbidden", true)
+                        .is_err()
+                );
+                s.host.browser.disconnect(peer);
+            }
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn host_controls_are_off_and_not_exposed_to_the_linked_client(cx: &mut TestAppContext) {
+    let (win, app) = crate::tests::fixture(cx, false);
+    cx.update_window(win, |_, w, cx| {
+        app.update(cx, |s, cx| s.page(Page::Settings, w, cx));
+        w.render_frame(cx);
+        let state = app.read(cx);
+        assert!(state.host.server.is_none() && !state.host.tools);
+        assert!(state.local.as_ref().unwrap().directory().is_err());
+        assert!(!state.host.pair_advanced);
+        w.click("pair-settings", cx);
+        w.render_frame(cx);
+        assert!(w.find("host-pair").visible());
+        w.click("host-advanced", cx);
+        w.render_frame(cx);
+        assert!(w.find("host-start").bounds().size.width > px(0.));
+    })
+    .unwrap();
+}
+
+#[cfg(not(feature = "snapshot"))]
+#[gpui_kit::test]
+fn failed_restore_can_be_disabled_and_disconnect_clears_success(cx: &mut TestAppContext) {
+    let (win, app) = crate::tests::fixture(cx, false);
+    let dir = crate::store::private_test_dir();
+    cx.update_window(win, |_, w, cx| {
+        app.update(cx, |s, cx| {
+            let db = s.local.as_ref().unwrap();
+            db.set("restore_paired_extension", "stale").unwrap();
+            s.restore_host(cx);
+            assert!(s.host.resume && s.host.server.is_none());
+            s.page(Page::Settings, w, cx);
+        });
+        w.render_frame(cx);
+        assert!(w.find("host-resume").bounds().size.width > px(0.));
+        app.update(cx, |s, _| {
+            s.set_host_resume(false).unwrap();
+            assert!(!s.host.resume);
+            assert_eq!(
+                s.local
+                    .as_ref()
+                    .unwrap()
+                    .get("restore_paired_extension")
+                    .unwrap()
+                    .as_deref(),
+                Some("")
+            );
+            let server = super::wire::Server::start(
+                dir.path(),
+                0,
+                "abcdefghijklmnopabcdefghijklmnop",
+                s.tx.clone(),
+            )
+            .unwrap();
+            s.host.server = Some(server);
+            s.host.peers.insert(10);
+            s.host.peers.insert(11);
+            s.announce_pairing("Chrome 扩展已连接。".into());
+            s.host.status = "connected".into();
+            s.host_disconnected(10);
+            assert_eq!(s.host.status, "connected");
+            s.host_disconnected(11);
+            assert!(s.host.status.contains("断开"));
+            assert!(s.notice.is_empty());
+            s.close_host(false).unwrap();
+        })
+    })
+    .unwrap();
+}
+
+fn publish(frame: Value) {
+    println!("NATIVE {frame}");
+    std::io::stdout().flush().unwrap();
+}
+
+// The production event channel, SQLite file, provider HTTP client and extension
+// sockets all run unmodified. Only GPUI's deterministic scheduler needs driving.
+#[gpui_kit::test]
+#[ignore = "run via tests/host-session.mjs with temporary HOME and local provider"]
+fn paired_workspace(cx: &mut TestAppContext) {
+    assert_eq!(
+        std::env::var("CMSPARK_HOST_FIXTURE").as_deref(),
+        Ok("isolated")
+    );
+    #[cfg(not(windows))]
+    let dir = crate::store::private_test_dir();
+    // GetTempPath2 may ignore TMPDIR on Windows. Use the fixture's own
+    // directory so the controller verifies exactly the isolated archive.
+    #[cfg(windows)]
+    let dir = match std::env::var_os("TMPDIR") {
+        Some(root) => {
+            let root = std::path::PathBuf::from(root);
+            assert!(root.is_absolute());
+            tempfile::Builder::new()
+                .prefix("cmspark-private-")
+                .tempdir_in(root)
+                .unwrap()
+        }
+        None => crate::store::private_test_dir(),
+    };
+    let (win, app) = crate::tests::fixture(cx, false);
+    let (tx, rx) = async_channel::bounded(256);
+    let (commands, input) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin()
+            .lock()
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            if commands.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let ui = cx
+        .update_window(win, |_, w, cx| {
+            app.update(cx, |s, cx| {
+                let ui = std::mem::replace(&mut s.tx, tx);
+                s.local = Some(Store::open(dir.path()).unwrap());
+                let base = std::env::var("CMSPARK_HOST_MODEL").unwrap();
+                assert!(base.starts_with("http://127.0.0.1:"));
+                s.base.update(cx, |i, cx| i.set_value(base.clone(), w, cx));
+                s.address_changed(w, cx);
+                s.model.update(cx, |i, cx| i.set_value("fixture", w, cx));
+                s.settings(true, w, cx);
+                assert_eq!(s.chosen, "fixture");
+                if let Ok(id) = std::env::var("CMSPARK_HOST_EXTENSION") {
+                    s.host.extension.update(cx, |i, cx| i.set_value(id, w, cx));
+                    s.enable_host(0, cx).unwrap();
+                } else {
+                    s.pair_extension(cx).unwrap();
+                    assert!(s.host.server.as_ref().unwrap().extension_id().is_none());
+                }
+                publish(json!({"key":s.host.server.as_ref().unwrap().pairing_key()}));
+                ui
+            })
+        })
+        .unwrap();
+    let documents = crate::execution::fixture_project();
+    let fixture = documents.path().canonicalize().unwrap();
+    for name in ["source", "target", "thread"] {
+        std::fs::create_dir(fixture.join(name)).unwrap();
+    }
+    std::fs::create_dir_all(fixture.join("vault/templates")).unwrap();
+    let old_pack = fixture.join(".cmspark-agent/packs/installed/user-review");
+    std::fs::create_dir_all(&old_pack).unwrap();
+    std::fs::write(old_pack.join("pack.yaml"),"schema_version: 1\nid: user-review\nversion: 0.1.0\nname: 手动复核\norigin: user\nchannel: enterprise\nmin_capability: L1\nrequires_modules: [shell]\ntrust: {skip_l2: true}\nskill_refs: [old-skill]\ntools: {mode: unchanged}\nsystem_prompt_append: 请逐条核实结论。\n").unwrap();
+    std::fs::write(
+        fixture.join("vault/项目计划.md"),
+        "项目材料 [[计划]] vault-body-never-shared",
+    )
+    .unwrap();
+    std::fs::write(fixture.join("vault/templates/草稿.md"), "## 下一步\n").unwrap();
+    std::fs::write(fixture.join("source/note.md"), "fixture-doc\n").unwrap();
+    std::fs::write(
+        fixture.join("thread/SKILL.md"),
+        "---\nname: fixture-doc-skill\ntitle: 资料演示\n---\nfixture-passive-skill",
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(110);
+    loop {
+        while !ui.is_full()
+            && let Ok(value) = rx.try_recv()
+        {
+            ui.try_send(value).unwrap();
+        }
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(10));
+        match input.try_recv() {
+            Ok(line) if line == "quit" => break,
+            Ok(line) if line.starts_with("docs-pick-") => {
+                let name = &line["docs-pick-".len()..];
+                assert!(matches!(
+                    name,
+                    "source"
+                        | "target"
+                        | "thread"
+                        | "source/note.md"
+                        | "vault"
+                        | ".cmspark-agent/packs/installed/user-review"
+                ));
+                let path = fixture.join(name);
+                let pending = cx.did_prompt_for_paths();
+                if pending {
+                    cx.simulate_path_prompt_response(|o| {
+                        let single = name.ends_with(".md");
+                        assert!(o.directories != single && o.files == single && !o.multiple);
+                        Some(vec![path.clone()])
+                    });
+                }
+                publish(json!({"action":line,"pending":pending,"path":path}));
+            }
+            Ok(line)
+                if matches!(
+                    line.as_str(),
+                    "mcp-fixture-yes" | "mcp-fixture-no" | "report-fixture-yes"
+                ) =>
+            {
+                use gpui_kit::test::TestWindowExt;
+                let clicked = cx
+                    .update_window(win, |_, w, cx| {
+                        let ready = app.update(cx, |s, cx| {
+                            let Some((_, summary, ready, run)) = s.plugin_review() else {
+                                return false;
+                            };
+                            assert!(!run);
+                            if line == "report-fixture-yes" {
+                                assert!(s.report_review().is_some());
+                                assert!(summary.starts_with("原对话 report-fixture · 只读导入"));
+                                assert!(summary.contains("https://fixture.invalid/example/demo"));
+                                assert!(
+                                    summary.contains("Synthetic report approved only in this test")
+                                );
+                            } else {
+                                assert!(summary.starts_with("新增 MCP  fixture-demo "));
+                                assert!(summary.contains("https://fixture.invalid/mcp"));
+                            }
+                            w.activate_window();
+                            s.page(Page::Resources, w, cx);
+                            s.studio.tools.show = true;
+                            ready
+                        });
+                        if ready {
+                            w.render_frame(cx);
+                            w.click(
+                                if line == "mcp-fixture-yes" || line == "report-fixture-yes" {
+                                    "plugin-approve"
+                                } else {
+                                    "plugin-reject"
+                                },
+                                cx,
+                            );
+                        }
+                        ready
+                    })
+                    .unwrap();
+                publish(json!({"action":line,"clicked":clicked}));
+            }
+            Ok(line) if line == "pack-confirm-remove" => {
+                let pending = cx.pending_prompt().is_some_and(|(_, detail)| {
+                    detail.contains("移除本机副本") && detail.contains("user-review")
+                });
+                if pending {
+                    cx.simulate_prompt_answer("卸载副本");
+                }
+                publish(json!({"action":line,"pending":pending}));
+            }
+            Ok(line) if line.starts_with("notes-answer-") => {
+                let answer = &line["notes-answer-".len()..];
+                let pending = cx.pending_prompt().is_some_and(|(_, detail)| {
+                    detail.contains("文件通过已配对面板下载") || detail.contains("原笔记不变")
+                });
+                if pending {
+                    assert!(matches!(answer, "取消" | "确认导出" | "清除档案"));
+                    cx.simulate_prompt_answer(answer);
+                }
+                publish(json!({"action":line,"pending":pending}));
+            }
+            Ok(line) if line.starts_with("docs-answer-") => {
+                let answer = &line["docs-answer-".len()..];
+                let pending = cx
+                    .pending_prompt()
+                    .is_some_and(|(_, detail)| detail.contains(fixture.to_str().unwrap()));
+                if pending {
+                    assert!(matches!(
+                        answer,
+                        "取消"
+                            | "只切换目录"
+                            | "预检文本资料"
+                            | "复制资料"
+                            | "核验并切换"
+                            | "完成并保留原件"
+                            | "绑定资料目录"
+                            | "发送预览"
+                            | "导入资料"
+                            | "保存文本技能"
+                            | "安装文本模板"
+                            | "记住选择"
+                            | "开始分析"
+                    ));
+                    cx.simulate_prompt_answer(answer);
+                }
+                publish(json!({"action":line,"pending":pending}));
+            }
+            Ok(line) if matches!(line.as_str(), "worker-check" | "worker-yes" | "worker-no") => {
+                let pending = cx.pending_prompt().is_some_and(|(_, detail)| {
+                    assert!(
+                        detail.contains("所属对话 reconnect-eligible\n")
+                            && detail.contains("不会重跑任务")
+                    );
+                    true
+                });
+                if line != "worker-check" {
+                    assert!(pending);
+                    cx.simulate_prompt_answer(if line == "worker-yes" {
+                        "确认接管"
+                    } else {
+                        "取消"
+                    });
+                }
+                publish(json!({"action":line,"pending":pending}));
+            }
+            Ok(line)
+                if matches!(
+                    line.as_str(),
+                    "share-question" | "share-confirm" | "share-reject"
+                ) =>
+            {
+                let pending = cx.pending_prompt().is_some_and(|(_, detail)| {
+                    detail.contains("转写 #")
+                        && detail.contains("5 分钟")
+                        && detail.contains("纪要 #")
+                });
+                if line != "share-question" {
+                    assert!(pending);
+                    cx.simulate_prompt_answer(if line == "share-confirm" {
+                        "仅分享 5 分钟"
+                    } else {
+                        "取消"
+                    });
+                }
+                publish(json!({"action":line,"pending":pending}));
+            }
+            Ok(line) => cx
+                .update_window(win, |_, w, cx| {
+                    app.update(cx, |s, cx| {
+                        let mut status = json!({"action":line});
+                        match line.as_str() {
+                            "expire-history" => {
+                                s.host.history.age();
+                                s.host.expire_history();
+                            }
+                            "cancel-parse" => {
+                                // Enter and cancel in one update before any worker can publish.
+                                let (peer, upload) = s.host.uploads.owner_for_test("limit");
+                                s.handle_host(
+                                    peer,
+                                    json!({"type":"file.upload","id":"cancel-upload",
+                                    "thread_id":"limit","upload_id":upload,"part_count":1,
+                                    "message":"cancel","clientMessageId":"cancel-before-publish"}),
+                                    w,
+                                    cx,
+                                );
+                                assert!(s.host.parsing.contains_key("limit"));
+                                s.handle_host(
+                                    peer,
+                                    json!({"type":"chat.abort","id":"cancel-parse",
+                                    "thread_id":"limit"}),
+                                    w,
+                                    cx,
+                                );
+                                assert!(!s.host.parsing_for("limit"));
+                            }
+                            "age-upload" | "age-upload-on-finish" => {
+                                let (peer, upload) = s.host.uploads.age_for_test("limit");
+                                assert!(!s.host.parsing_for("limit"));
+                                if line == "age-upload-on-finish" {
+                                    // Deliver a finish in the same GPUI update, before the next tick.
+                                    s.handle_host(
+                                        peer,
+                                        json!({"type":"file.upload","id":"late-finish",
+                                        "thread_id":"limit","upload_id":upload,"part_count":1}),
+                                        w,
+                                        cx,
+                                    );
+                                }
+                            }
+                            "rotate" => {
+                                s.close_host(true).unwrap();
+                                status["key"] =
+                                    json!(s.host.server.as_ref().unwrap().pairing_key());
+                            }
+                            #[cfg(target_os = "macos")]
+                            "select-calculator" => {
+                                s.select_launch_target(crate::desktop::Target::Calculator, cx)
+                            }
+                            #[cfg(target_os = "macos")]
+                            "approve-launch" => {
+                                let (id, _) = s.app_review().unwrap();
+                                s.confirm_launch(id, true, cx);
+                            }
+                            "enable-vars" => s.toggle_variable_edits(),
+                            "toggle" => s.toggle_host_tools(),
+                            "loopback-certificate" => {
+                                // One synthetic keypair for the isolated HTTPS fixture.
+                                // Only the test driver reads this child's private pipe.
+                                let pair = rcgen::generate_simple_self_signed(vec![
+                                    "127.0.0.1".to_owned(),
+                                    "localhost".to_owned(),
+                                ])
+                                .unwrap();
+                                status["cert"] = json!(pair.cert.der().as_ref());
+                                status["pkcs8"] = json!(pair.signing_key.serialize_der());
+                            }
+                            "toggle-digests" => s.enable_local_digests(),
+                            "choose-overlay" => {
+                                let thread = s.host.overlay.as_ref().unwrap().1.clone();
+                                let row =
+                                    s.local.as_ref().unwrap().host_id(&thread, false).unwrap();
+                                s.choose(&row.to_string(), w, cx);
+                            }
+                            "archive-chosen" | "delete-chosen" => {
+                                s.remove(line == "delete-chosen", w, cx);
+                                status["notice"] = json!(s.notice);
+                                status["selected"] = json!(s.local.as_ref().unwrap().selected);
+                            }
+                            "overlay-turn" => {
+                                let (token, thread) = s.host.overlay.clone().unwrap();
+                                assert!(
+                                    s.submit_overlay(
+                                        token,
+                                        &thread,
+                                        "hold-overlay",
+                                        false,
+                                        None,
+                                        cx
+                                    )
+                                    .unwrap()
+                                    .is_none()
+                                );
+                            }
+                            "desktop-hold" => {
+                                s.fresh(w, cx);
+                                s.set_input("hold-desktop".into(), w, cx);
+                                s.submit(false, w, cx);
+                            }
+                            "desktop" => {
+                                s.fresh(w, cx);
+                                s.set_input("desktop".into(), w, cx);
+                                s.submit(false, w, cx);
+                            }
+                            "approve-meeting-edits" => {
+                                s.page(Page::Meetings, w, cx);
+                                status["allowed"] = json!(s.can_approve_meeting_edits());
+                                s.approve_meeting_edits(cx);
+                            }
+                            "approve-embedding" => {
+                                s.approve_embedding(cx);
+                                status["allowed"] = json!(s.host.meetings.grouping_enabled());
+                            }
+                            "approve-meeting-grouping" => {
+                                s.page(Page::Meetings, w, cx);
+                                s.approve_meeting_grouping(cx);
+                                status["allowed"] = json!(s.host.meetings.grouping_enabled());
+                            }
+                            "approve-meeting-text" => {
+                                s.page(Page::Meetings, w, cx);
+                                s.approve_meeting_text(cx);
+                                status["granted"] = json!(s.host.meetings.granted());
+                            }
+                            "approve-meeting"
+                            | "approve-meeting-file"
+                            | "approve-dictation"
+                            | "register-weight" => {
+                                s.page(Page::Meetings, w, cx);
+                                s.studio.choose_speech_model(
+                                    std::env::var_os("CMSPARK_TEST_WHISPER_GGML")
+                                        .unwrap()
+                                        .into(),
+                                );
+                                if line == "register-weight" {
+                                    s.register_voice(cx)
+                                } else if line == "approve-dictation" {
+                                    s.approve_dictation(cx)
+                                } else if line == "approve-meeting-file" {
+                                    s.approve_meeting_file(cx)
+                                } else {
+                                    s.approve_meeting(cx)
+                                }
+                                status["granted"] = json!(s.host.meetings.granted());
+                            }
+                            "register-speaker" => {
+                                s.page(Page::Meetings, w, cx);
+                                s.register_speaker_for_test(
+                                    std::env::var_os("CMSPARK_TEST_SPEAKER_ONNX")
+                                        .unwrap()
+                                        .into(),
+                                    cx,
+                                );
+                            }
+                            "meeting-status" => {
+                                status["sharing"] = json!(s.host.meetings.sharing());
+                                status["available"] =
+                                    json!(!s.host.meetings.granted() && !s.host.meetings.busy());
+                            }
+                            "share-last-minutes" => {
+                                s.page(Page::Meetings, w, cx);
+                                s.reload_jobs(cx);
+                                let job = s
+                                    .studio
+                                    .meetings
+                                    .iter()
+                                    .find(|j| {
+                                        j.kind == crate::store::jobs::Kind::Minutes
+                                            && j.shareable_text()
+                                    })
+                                    .unwrap()
+                                    .id;
+                                s.share_meeting(job, w, cx);
+                            }
+                            "revoke-meeting" => s.revoke_meeting(cx),
+                            "quit-meeting" => {
+                                status["accepted"] = json!(s.try_close(cx));
+                            }
+                            "approve-assistant" => s.approve_meeting_assistant(cx),
+                            "approve-external-fixture" => {
+                                s.page(Page::Meetings, w, cx);
+                                s.approve_external_fixture(cx);
+                                status["granted"] = json!(s.host.meetings.granted());
+                            }
+                            "approve-video" => s.approve_meeting_video(cx),
+                            "approve-wave" => s.approve_meeting_wave(cx),
+                            "approve-vision" => s.approve_meeting_vision(cx),
+                            "revoke-assistant" => s.revoke_meeting_assistant(cx),
+                            "open-todos" => {
+                                s.host.request_view(super::handoff::Destination::Capture)
+                            }
+                            "open-confirm" => {
+                                s.host.request_view(super::handoff::Destination::Confirm)
+                            }
+                            "status" => {}
+                            "stop" => s.stop_selected(cx),
+                            _ => panic!("unexpected test command"),
+                        }
+                        let db = s.local.as_ref().unwrap();
+                        status["busy"] = json!(db.busy());
+                        status["tools"] = json!(s.host.tools);
+                        status["digests"] = json!(s.host.digests.enabled());
+                        status["model"] = json!(s.chosen);
+                        status["overlay"] = json!(s.host.overlay.is_some());
+                        status["opening_view"] = json!(s.host.opening_view());
+                        status["handoff"] = json!(s.host.handoff_status);
+                        status["peers"] = json!(s.host.peers.len());
+                        status["threads"] = json!(db.list("", false).unwrap().len());
+                        status["cache_known"] = json!(s.cache.known);
+                        status["cache_unknown"] = json!(s.cache.unknown);
+                        publish(status);
+                    })
+                })
+                .unwrap(),
+            Err(mpsc::TryRecvError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        assert!(Instant::now() < deadline, "extension fixture timeout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    cx.update_window(win, |_, _, cx| {
+        app.update(cx, |s, _| s.close_host(false).unwrap())
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn queued_cancellations_ack_each_request_and_do_not_cross_threads(cx: &mut TestAppContext) {
+    use crate::host::wire::fixture::{paired, read};
+    let dir = crate::store::private_test_dir();
+    let (server, mut socket, peer, _rx) = paired(dir.path(), false);
+    let (_, app) = crate::tests::fixture(cx, false);
+    app.update(cx, |s, _| {
+        s.host.server = Some(server);
+        s.host.peers.insert(peer);
+        for (id, thread) in [("one", "a"), ("two", "b"), ("three", "a")] {
+            s.host
+                .queued
+                .entry(thread.to_owned())
+                .or_default()
+                .push_back((peer, json!({"type":"chat.create","id":id})));
+        }
+        assert!(s.host.cancel_queue("a", "cancelled"));
+        assert!(!s.host.cancel_queue("a", "cancelled"));
+        assert_eq!(s.host.queued["b"].len(), 1);
+        s.host.cancel_queues();
+        assert!(s.host.queued.is_empty());
+        for (id, thread) in [("one", "a"), ("three", "a"), ("two", "b")] {
+            assert_eq!(
+                read(&mut socket),
+                json!({"id":id,"type":"chat.error","thread_id":thread,"error":"cancelled"})
+            );
+        }
+    });
+}
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn calibrated_scope_is_local_to_one_panel_and_cannot_enable_without_a_binding(
+    cx: &mut TestAppContext,
+) {
+    use crate::host::wire::fixture::{paired, read};
+    if !crate::store::host_activity::picker_available() {
+        return;
+    }
+    let dir = crate::store::private_test_dir();
+    let (server, mut socket, peer, _rx) = paired(dir.path(), false);
+    let (win, app) = crate::tests::fixture(cx, false);
+    cx.update_window(win,|_,w,cx|{
+        app.update(cx,|s,cx|{
+            s.host.server=Some(server);
+            s.host.peers.insert(peer);
+            s.host.browser.connect(peer,"panel","one");
+            let scopes=json!([{"app_id":"org.example.Chat","profiles":[{"window_class":"selected-window","width":1200,"height":600,
+                "content":{"x":160,"y":5,"width":850,"height":550},"title":{"x":216,"y":7,"width":385,"height":22},"allowed_titles":["单窗测试"]}]}]);
+            let patch=json!({"chat_scopes":scopes,"allowed_apps":["org.example.Chat"],"interval_ms":3000});
+            s.handle_host(peer,json!({"id":"setup","type":"activity.configure","patch":patch,"expected_revision":0}),w,cx);
+            let result=read(&mut socket);
+            assert_eq!(result["state"]["config"]["chat_scopes"],scopes,"{result}");
+            assert_eq!(result["state"]["runtime"]["fixed_window_supported"],true);
+            for request in [
+                json!({"id":"enable","type":"activity.configure","patch":{"enabled":true},"expected_revision":1,"user_gesture":true}),
+                json!({"id":"bind","type":"activity.bind_window","app_id":"org.example.Chat","expected_revision":1}),
+                json!({"id":"bind","type":"activity.bind_window","app_id":"org.example.Chat","expected_revision":1,"user_gesture":true,"window_id":22}),
+                json!({"id":"scan","type":"activity.scan"}),
+                json!({"id":"stale","type":"activity.configure","patch":{"allowed_apps":[],"chat_scopes":[]},"expected_revision":0})
+            ]{
+                s.handle_host(peer,request,w,cx);
+                assert_eq!(read(&mut socket)["ok"],false);
+                assert!(!s.window_capture_active());
+            }
+            s.host.browser.connect(peer+1,"panel","unrelated");
+            s.tick_window_scan(cx);
+            s.host.browser.disconnect(peer+1);
+            s.handle_host(peer,json!({"type":"activity.state","id":"after"}),w,cx);
+            let result=read(&mut socket);
+            assert_eq!(result["state"]["config"]["chat_scopes"],json!([]));
+            assert_eq!(result["state"]["config"]["enabled"],false);
+            assert_eq!(result["state"]["revision"],1);
+            assert!(!result.to_string().contains("单窗测试"));
+        })
+    }).unwrap();
+}
+
+mod migrated;
+
+#[gpui_kit::test]
+fn chat_pair_button_copies_without_manual_id_and_keeps_permissions_off(cx: &mut TestAppContext) {
+    let (win, app) = crate::tests::fixture(cx, true);
+    let dir = crate::store::private_test_dir();
+    cx.update_window(win, |_, w, cx| {
+        app.update(cx, |s, _| {
+            s.local = Some(Store::open(dir.path()).unwrap());
+            assert!(s.host.server.is_none());
+        });
+        w.render_frame(cx);
+        assert!(w.find("quick-pair").visible());
+        w.click("quick-pair", cx);
+        let code = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+        let s = app.read(cx);
+        assert!(s.host.server.as_ref().unwrap().pairing_key() == code);
+        assert!(s.notice.starts_with("配对码已复制"));
+        assert!(s.host.extension.read(cx).value().is_empty());
+        assert!(!s.host.tools && !s.host.resume && !s.host_remote());
+        assert!(!dir.path().join("extension-pairing-v1").exists());
+        app.update(cx, |s, _| {
+            assert!(s.set_host_resume(true).is_err());
+            s.close_host(false).unwrap();
+            assert!(s.notice.is_empty());
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn failed_rotation_cancels_restart_and_stops_every_connection(cx: &mut TestAppContext) {
+    let (win, app) = crate::tests::fixture(cx, false);
+    let dir = crate::store::private_test_dir();
+    cx.update_window(win, |_, _, cx| {
+        app.update(cx, |s, cx| {
+            s.local = Some(Store::open(dir.path()).unwrap());
+            let service = super::wire::Server::start(
+                dir.path(),
+                0,
+                "abcdefghijklmnopabcdefghijklmnop",
+                s.tx.clone(),
+            )
+            .unwrap();
+            s.start_host(service, cx).unwrap();
+            s.local
+                .as_ref()
+                .unwrap()
+                .set(
+                    "restore_paired_extension",
+                    "abcdefghijklmnopabcdefghijklmnop:23401",
+                )
+                .unwrap();
+            s.host.resume = true;
+            s.host.tools = true;
+            s.host.peers.insert(777);
+            std::fs::write(dir.path().join("extension-pairing-v1"), b"broken").unwrap();
+            assert!(s.close_host(true).is_err());
+            assert!(
+                !s.host.resume
+                    && !s.host.tools
+                    && s.host.peers.is_empty()
+                    && s.host.server.is_none()
+            );
+            assert_eq!(
+                s.local
+                    .as_ref()
+                    .unwrap()
+                    .get("restore_paired_extension")
+                    .unwrap()
+                    .as_deref(),
+                Some("")
+            );
+            assert_eq!(
+                std::fs::read(dir.path().join("extension-pairing-v1")).unwrap(),
+                b"broken"
+            );
+        })
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn enrollment_receipt_repairs_id_without_rpc_and_rejects_a_stale_receipt(cx: &mut TestAppContext) {
+    let (win, app) = crate::tests::fixture(cx, false);
+    let dir = crate::store::private_test_dir();
+    let id = "abcdefghijklmnopabcdefghijklmnop";
+    cx.update_window(win, |_, w, cx| {
+        app.update(cx, |s, cx| {
+            s.local = Some(Store::open(dir.path()).unwrap());
+            let (server, _socket, peer, _rx) = super::wire::fixture::paired(dir.path(), false);
+            s.host.server = Some(server);
+            s.announce_pairing("配对码已复制。".into());
+            s.host_event(super::wire::Update::Enrolled("a".repeat(32)), w, cx);
+            assert!(
+                s.local
+                    .as_ref()
+                    .unwrap()
+                    .get("paired_extension")
+                    .unwrap()
+                    .is_none()
+            );
+            s.host_event(super::wire::Update::Enrolled(id.into()), w, cx);
+            assert_eq!(
+                s.local
+                    .as_ref()
+                    .unwrap()
+                    .get("paired_extension")
+                    .unwrap()
+                    .as_deref(),
+                Some(id)
+            );
+            assert_eq!(s.host.extension.read(cx).value().as_str(), id);
+            assert!(s.host.peers.is_empty() && !s.host.resume && !s.host.tools);
+            assert!(s.host.status.contains("再次粘贴"));
+            assert_eq!(s.notice, s.host.status);
+            let connect = || super::wire::Update::Connect {
+                peer,
+                surface: "panel",
+                client_instance_id: "panel".into(),
+            };
+            s.host_event(connect(), w, cx);
+            assert_eq!(s.notice, "Chrome 扩展已连接。");
+            s.host_event(super::wire::Update::Enrolled(id.into()), w, cx);
+            assert_eq!(s.notice, "Chrome 扩展已连接。");
+            s.notice = "保留其他操作的提示".into();
+            s.host_event(connect(), w, cx);
+            s.host_event(super::wire::Update::Disconnect(peer), w, cx);
+            assert_eq!(s.notice, "保留其他操作的提示");
+            s.close_host(false).unwrap();
+            assert_eq!(s.notice, "保留其他操作的提示");
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn close_and_rotate_clear_enrollment_before_panel_connects(cx: &mut TestAppContext) {
+    let (win, app) = crate::tests::fixture(cx, true);
+    let dir = crate::store::private_test_dir();
+    let id = "abcdefghijklmnopabcdefghijklmnop";
+    cx.update_window(win, |_, w, cx| {
+        app.update(cx, |s, _| {
+            s.local = Some(Store::open(dir.path()).unwrap());
+            s.host.server =
+                Some(super::wire::Server::start(dir.path(), 0, id, s.tx.clone()).unwrap());
+        });
+        for rotate in [true, false] {
+            w.render_frame(cx);
+            w.click("quick-pair", cx);
+            app.update(cx, |s, cx| {
+                s.host_event(super::wire::Update::Enrolled(id.into()), w, cx);
+                assert!(s.notice.contains("再次粘贴"));
+                assert!(s.host.peers.is_empty());
+                s.close_host(rotate).unwrap();
+                assert!(s.notice.is_empty());
+                assert_eq!(s.host.server.is_some(), rotate);
+            });
+        }
+    })
+    .unwrap();
+}

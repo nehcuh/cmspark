@@ -45,6 +45,10 @@ test("a missing external receipt names the tool and keeps inspection available i
   assert.doesNotMatch(warning, />恢复</)
   const paused = render({ ...worker, task_status: "paused", external_effect_tools: undefined })
   assert.match(paused, />恢复</)
+  const local = { ...worker, single_shot: true, task_status: "interrupted", llm_active: false }
+  assert.match(render(local), />解除暂停</)
+  assert.doesNotMatch(render(local), /停止该子任务/)
+  assert.doesNotMatch(render({ ...local, paused: false, status: "idle", task_status: "completed" }), />暂停<|>恢复<|>停止并暂停<|停止该子任务/)
   assert.doesNotMatch(paused, /外部效果待核对/)
   const reviewed = render({ ...worker, task_status: "external_effect_reviewed", external_effect_review_id: undefined })
   assert.match(reviewed, /已核对外部效果/)

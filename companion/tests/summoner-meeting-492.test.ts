@@ -51,10 +51,17 @@ test("opening meeting records leaves the side panel composer available until ret
     const html = await (await fetch(origin)).text()
     const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1]
     assert.ok(script)
+    type Child = { className: string; textContent: string; dataset: Record<string, string>; children: Child[]; onclick?: () => void }
     const element = (value = "") => ({
-      value, hidden: true, textContent: "", dataset: {}, style: { setProperty() {} },
+      value, hidden: true, textContent: "", className: "", dataset: {}, style: { setProperty() {} },
+      children: [] as Child[],
+      get childElementCount() { return this.children.length },
+      append(...nodes: Child[]) { this.children.push(...nodes) },
+      appendChild(node: Child) { this.append(node); return node },
+      replaceChildren(...nodes: Child[]) { this.children = nodes },
+      set innerHTML(_html: string) { this.replaceChildren() },
       classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-      add() {}, addEventListener() {}, appendChild() {}, focus() {}, replaceChildren() {},
+      add() {}, addEventListener() {}, focus() {},
       cloneNode() { return element(value) },
       parentNode: { parentNode: { appendChild() {} } },
       setAttribute() {}, removeAttribute() {}, querySelector: (selector: string) => selector.startsWith("[data-") ? element() : null, querySelectorAll: () => [],
@@ -105,6 +112,17 @@ test("opening meeting records leaves the side panel composer available until ret
     assert.equal(get("meetingDesk").hidden, true)
     assert.equal(leases.get(threadId).holder, "overlay")
     assert.equal(calls.filter(type => type === "composer.lease.claim").length, 1)
+
+    const history = get("threads").children
+    assert.ok(!history.some(node => node.className === "resource-note"))
+    const rows = history.filter(node => node.className === "trow")
+    assert.equal(rows.length, 1)
+    const [select, actions] = rows[0].children
+    assert.equal(typeof select.onclick, "function")
+    const [more, tools] = actions.children
+    assert.equal(more.dataset.threadId, threadId)
+    assert.deepEqual(tools.children.map(button => button.textContent), ["分类", "重命名", "移到回收站"])
+    assert.ok(tools.children.every(button => typeof button.onclick === "function"))
   } finally {
     await stopSummonerWebServer()
   }

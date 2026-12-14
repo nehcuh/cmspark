@@ -35,7 +35,12 @@ test("#533 actual authenticated WS owner/current target/count-only reset and pre
       if(m.type==="auth.ok"){resolve({ws,next,send:async payload=>{const wait=next(payload.id);ws.send(JSON.stringify(payload));return wait}});return}
       if(m.type==="tool.execute"){
         assert.equal(m.tool_name,"list_tabs");assert.equal(m.params.__site_context_require_active,true)
-        const result=await read.bridge.execute(m.tool_name,m.params);read.forwardResult(m,result,{send:(payload:any)=>ws.send(JSON.stringify(payload))});return
+        await read.runConnectedTool({
+          isNativeDesktop:()=>false,
+          desktopBrowserConnectionCurrent:()=>()=>ws.readyState===WebSocket.OPEN,
+          send:(payload:unknown)=>ws.send(JSON.stringify(payload))
+        },read.bridge,m,()=>{})
+        return
       }
       const key=m.id || (m.type==="error" ? "owned-generic-error" : undefined)
       if(key){const fn=waiters.get(key);if(fn){waiters.delete(key);fn(m)}else replies.set(key,m)}

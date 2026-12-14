@@ -13,7 +13,7 @@ enum MiniNativeTest {
     app.finishLaunching()
     let delegate = TrayDelegate()
     let menu = buildMenu(target: delegate, action: #selector(TrayDelegate.menuAction(_:)))
-    let toggle = menu.item(withTitle: "显示 Mini 桌面小球")!
+    let toggle = menu.item(withTitle: "显示 Mini 桌面浮窗")!
     precondition(toggle.state == .off)
     menu.performActionForItem(at: menu.index(of: toggle))
     func visible(_ value: Bool) { handleCommand("mini", json: ["visible": value], delegate: delegate) }
@@ -29,6 +29,39 @@ enum MiniNativeTest {
     }
     precondition(panel.isVisible && panel.level == .floating && panel.collectionBehavior.contains(.canJoinAllSpaces))
     precondition(panel.styleMask.contains(.nonactivatingPanel))
+    // Exercise AppKit's actual decoded image and composed control, including the
+    // click target outside the ears. A solid tile, vanished asset or status mark
+    // must not pass even if the surrounding window still accepts a click.
+    func rendered(_ view: NSView) -> NSBitmapImageRep {
+      view.layoutSubtreeIfNeeded()
+      view.displayIfNeeded()
+      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+      view.cacheDisplay(in: view.bounds, to: rep)
+      return rep
+    }
+    func hover(_ inside: Bool) {
+      let event = NSEvent.enterExitEvent(with: inside ? .mouseEntered : .mouseExited,
+        location: NSPoint(x: 23, y: 23), modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+        context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+      if inside { button.mouseEntered(with: event) } else { button.mouseExited(with: event) }
+    }
+    hover(false)
+    let idle = button.image!
+    precondition(button.bounds.size == NSSize(width: 46, height: 46) && idle.size == button.bounds.size)
+    let face = rendered(button)
+    func alpha(_ x: Int, _ y: Int) -> CGFloat {
+      face.colorAt(x: x * face.pixelsWide / 46, y: y * face.pixelsHigh / 46)!.alphaComponent
+    }
+    precondition(alpha(8, 10) > 0.7 && alpha(38, 10) > 0.7)
+    precondition(alpha(23, 4) > 0 && alpha(23, 4) < 0.05)
+    let workspace = NSWorkspace.shared
+    let opaque = workspace.accessibilityDisplayShouldIncreaseContrast || workspace.accessibilityDisplayShouldReduceTransparency
+    precondition(opaque ? alpha(10, 23) > 0.98 : (0.7...0.9).contains(alpha(10, 23)))
+    hover(true)
+    let smile = button.image!
+    precondition(smile.tiffRepresentation != idle.tiffRepresentation)
+    hover(false)
+    precondition(button.image === idle)
     precondition(buildMenu(target: delegate, action: #selector(TrayDelegate.menuAction(_:))).item(withTitle: toggle.title)?.state == .on)
     func event(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) -> NSEvent {
       NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
@@ -48,7 +81,19 @@ enum MiniNativeTest {
         isARepeat: false, keyCode: 53)!)
     }
     phase("click-escape")
-    keyEscape(clickOrb())
+    let open = clickOrb()
+    precondition(button.image === smile)
+    let fanPixels = rendered(open.contentView!)
+    let localCenter = open.convertPoint(fromScreen: NSPoint(x: panel.frame.midX, y: panel.frame.midY))
+    let ix = Int(localCenter.x * CGFloat(fanPixels.pixelsWide) / open.frame.width)
+    let iy = Int((open.frame.height - localCenter.y) * CGFloat(fanPixels.pixelsHigh) / open.frame.height)
+    for dx in -5...5 {
+      for dy in -5...5 {
+        precondition(fanPixels.colorAt(x: ix + dx, y: iy + dy)!.alphaComponent < 0.05, "Menu covers the Mini face")
+      }
+    }
+    keyEscape(open)
+    precondition(button.image === idle)
     phase("long-press")
     app.sendEvent(event(.leftMouseDown, 23, 23))
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.55))
@@ -137,8 +182,13 @@ enum MiniNativeTest {
       return picker
     }
     phase("picker-cancel")
-    keyEscape(openPicker())
-    precondition(panel.isVisible)
+    let cancelledPicker = openPicker()
+    // Exercise the menu handoff without waiting for the panel to become key.
+    precondition(cancelledPicker.firstResponder === cancelledPicker.contentView)
+    keyEscape(cancelledPicker)
+    precondition(!app.windows.contains { $0.isVisible && $0.title == "CMspark Mini 选区" },
+                 "Esc left a delayed capture picker visible")
+    precondition(panel.isVisible, "Esc did not restore Mini")
     phase("picker-select")
     let picker = openPicker()
     phase("picker-drag")

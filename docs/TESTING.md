@@ -1,5 +1,15 @@
 # TESTING
 
+## #1094 Rust 原生客户端
+
+[运行与打包](../rust/desktop/README.md)涵盖独立模型、SQLite、原生布局和桌面认证。先跑 Cargo 全目标测试，再执行独立的 `--dialog` 验收补齐真实 TS 通道。两种宿主 smoke 分别覆盖直接管道与原 C 启动器。运行 `companion/scripts/run-tests.mjs` 选择已编译的 desktop-hotkey-480、desktop-launcher-480、summoner-web、summoner-shell-open，用隔离数据目录验证普通包与 Rust 包的入口。只在 macOS 图形会话验证实际窗口。
+
+## #1086、#1087 租约、原生样机与视觉回归
+
+按 [租约实验](../rust/lease/README.md) 跑 Rust 单测、差分重放和错误变异。[Anneal](../rust/verification/README.md) 的 `--check-receipts` 只核对已有回执，重新证明需要独立 x86-64 Linux 环境。原生样机的 [GPUI Kit 测试](../rust/desktop/README.md) 使用本地模拟消息，原生截图需要图形会话。
+
+先按 `.nvmrc` 切换 Node 并构建 Companion，再在 `chrome-extension` 中执行 `uv run --no-project --with playwright python scripts/test-workspace-appearance.py --screenshots /tmp/cmspark-ui`。它启动隔离的本机夹具，使用实际 React 页面，核对工作台重排、更多菜单、单行气泡、输入法事件、主题和滚动位置。快速对话的标题、菜单、窗口提示和对比度由 `companion/tests/summoner-web.test.ts` 覆盖。见[界面对照](design/desktop-1087/index.html)。
+
 ## #904 截图视觉模型复用
 
 `companion/tests/vision-reuse-toggle-904.test.ts` 覆盖截图总开关、独立模型选择、主模型切换、配置保存与重载时的专用凭据保留；`vision-reuse-probe-904.test.ts` 通过真实本机 HTTP 设置路由及 WebSocket handler 验证测试连接选用的 Key 和鉴权头。通过 `companion/scripts/run-tests.mjs` 运行，数据目录与真实安装隔离。
@@ -61,6 +71,23 @@ PR735 的真实 hosted Linux 场景已完成正常 daemon 重启、既有页面�
 ### #732 固定 Linux CFT 供应边界与历史拒绝记录
 
 Xvfb 显示号就绪由供应正证与历史业务共享同一个消费者：保留最多 8 字节、1–5 位十进制数字加 LF 的帧与原 5 秒就绪期限；帧前的 fd3 EOF/关闭/错误、子进程错误/真实关闭立即拒绝。`exit` 可能先于末尾管道数据，故不据此丢弃尚在传输的帧；但帧就绪后仍须核原子进程存活，才可启动 Chrome。帧后的正常 fd3 EOF 不使仍存活的显示服务器失败。原 120 秒、浏览器启动参数、完整历史断言及 owned close/EOF 清理不变。
+
+### #1085 托管验收间歇失败的有限脱敏观测
+
+`accept-github-comparison-hosted.mjs` 回执新增四个有限字段，均在 `github-comparison-hosted-harness.test.mjs` 点名：
+
+- `xvfbReadyMs`：spawn 到显示号帧的毫秒，0–10000，**只在被测 X 启动就绪成功时记录**；就绪被拒时不出现该字段，耗时改由 `xvfbWait.elapsedMs` 与 `xvfbLate.ms` 承载。
+- `xvfbWait`：仅就绪被拒时出现，含 `procState`、CPU tick、线程数、子进程数与其状态、wchan 类别、描述符计数与已等待毫秒，全部为固定枚举或饱和整数，不含 pid、原始 wchan、路径或管道正文。
+- `xvfbLate`：就绪被拒后一次 1500ms 有界排空后的显示状态与毫秒，只用于区分「帧迟到」与「永不产帧」，不改变原 5 秒就绪期限与拒绝结论。
+- `xvfbWarm`：被测启动前那次丢弃式预热的结果，闭集 `settled`（FRAME／TIMEOUT／SPAWN_REFUSED）与 0–10000 的毫秒数；每次通过都能从回执看出被丢弃的那次启动是否在时限内就绪（`settled` 为 TIMEOUT 或 SPAWN_REFUSED 时被测启动仍可能通过）。
+
+测试名：`actual Xvfb PENDING timeout projects owned proc wait facts before cleanup without PIDs or raw wchan`、`actual Xvfb terminal states still drain once and keep the refusal as the final display fact`、`owned Xvfb proc reader handles comm spaces/parens, missing proc, and never leaks child identifiers`、`xvfbWait receipt projection is closed, bounded and getter-safe`、`the X server observation facts survive every later runtime rebuild`、`xvfbWarm receipt projection is closed, bounded and never passes through raw runtime keys`、`xvfb timing and late-drain projections are closed, bounded and never pass through raw runtime keys`、`a refusal before the business deadline keeps its stage, sends only SIGTERM and removes the owned directory`。
+
+`cft-linux-supplier-732.mjs` 新增 `prepareXvfbWarm`：一次被丢弃的同参数 X 服务器启动，等待上限与就绪期限同为 5 秒（默认退出宽限 1000ms），其显示号帧永不被接受，返回前等到真实 `exit`，并在被测启动前结束；用于把服务器镜像、链接库、GL 驱动、字体路径与 XKB 数据换入页缓存，使被测启动是热启动。**它不新增也不放宽被测启动的 5 秒就绪期限，但比较夹具的 X 阶段现在排在 120 秒外层期限之外（原入口的 `remaining()` 检查随之删除），作业内最多多 8.5 秒等待：预热窗口 5 秒、两段退出宽限共 2 秒、迟到排空 1.5 秒；其中第二段宽限只在预热服务器对 SIGTERM 不退出、走到 SIGKILL 之后才出现。** 该区间内的清理改用固定 5 秒上限（`cleanupRemaining` 在 `deadline` 未赋值时返回 5000），阶段标签、SIGTERM-only 与目录删除保持原样。测试名：`the discarded preparation start is bounded, never accepts its frame and is killed before the measured spawn`、`the preparation start defaults to the 5000ms readiness window and a 1000ms exit grace and waits for exit`。
+
+两个托管夹具都把 X 服务器的启动与原 5 秒就绪等待提到自身重写入之前：比较验收在固定 CFT 供应、git fetch 与 bundle 之前，ACP 历史验收在 prepared 子进程、扩展拷贝与 daemon 启动之前。实测该项单独不改变冷启动尾分布，只让窗口与夹具自身写入无关；理由与证据见 PR 说明。测试名：`actual entry supplies the fixed browser before imports and starts no business timer on refusal`（含顺序断言）、`actual X server readiness is awaited before the prepared child, the extension copy and the daemon start`、`the ACP preparation start is awaited before the measured X server spawn and its facts reach the receipt`。
+
+`accept-acp-history-hosted-732.mjs` 仅在 RECONNECT 被拒时附加 `reconnect`：子阶段（SECRET/SPAWN/HEALTH/AUTH_CALL/AUTH_WAIT/DONE）、daemon 退出码与信号类别、固定 stderr 标记类别与饱和字节数、认证终态、有限 close 码与两个有界毫秒；`xvfbWarm` 同样进回执。由 `reconnectProjection`／`warmProjection` 封闭投影；回执上限由 1024 字节提到 1536 字节（带 RECONNECT 块与预热事实的最宽回执实测 1100 字节，余量约 436 字节）。认证超时保留最后一次观察到的 `auth` 事实（未见 challenge 记 TIMEOUT，已发 handshake 未等到 `auth.ok` 记 CHALLENGE，耗时长由 `authMs` 承载）；`ALREADY_RUNNING` 类别已删除，因为该提示走 stdout 而本夹具丢弃 stdout。测试名：`reconnect receipt projection is closed, bounded and getter-safe within the 1536-byte receipt`、`actual RECONNECT second records secret, health and auth substeps while preserving original refusal`、`actual RECONNECT start classifies only fixed daemon stderr markers and caps retained byte count`、`actual main finally snapshots RECONNECT failure before cleanup signals can rewrite daemon exit`。
 
 历史供应有限回执增加 `display`：固定 `state`、饱和到 9 的字节计数、EOF/close 布尔、有限退出码与信号类别，均在清理前快照；不输出管道、stderr、错误正文或路径，当时不参与原通过谓词。当前单业务候选的 schema2 将真实精确版本、清理前 READY／存活快照及两个 supplier 子进程的 close／双 EOF／无错误事实共同作为成功条件；缺失或未知仍拒绝，零子进程不得成为 allClosed 正证。`PENDING` 只表示未观察到帧或已知终态，不证明具体底层原因。run `39800748286` 的旧 `XVFB/childCount:1/cleanup:true` 缺少这些观察，实际物理原因仍为 UNKNOWN；不能把源码生命周期反例当作该次 runner 的实测根因。
 
@@ -404,6 +431,10 @@ uv run --no-project --with playwright python companion/scripts/test-web-surfaces
 回退清理的账本另有几行用于事后定位。阶段开始时 `browser-tab-candidates` 记每个标签名称的形状和长度、是否在屏幕外和边界矩形。配对阶段（原标签与 `about:blank` 见证在同一次枚举里出现）到截止仍未见配对、且最后一次枚举没有拒绝时，写 `browser-tab-pair-unreached`：已用毫秒数 `elapsedMs`、枚举次数 `probes`、最慢一次枚举的毫秒数 `slowestMs`，以及当时每个标签名称的形状和长度、是否在屏幕外、边界矩形和是否为绑定的原标签 `original`。配对成立时写 `browser-witness`，其中 `targetDecorated` 与 `witnessDecorated` 记录接受配对时两个名称是否带浏览器自己加的那一行。重新选中后原目标的名称已不是页名、而其余复核都成立时，选择复核返回 `ready-name-changed`，仍允许在原截止内发出关闭键。
 
 前台观察器在原采样轮次记录自有可见启动标题 `127.0.0.1_/` 与最终标题各自的候选数，唯一匹配时记录其 HWND/PID，同时读取当前前台 HWND/PID 和本轮 tick。观察结束后一次写入 `foreground-samples`，最多 128 轮，`incomplete` 标示记录不完整。启动标题只用于观察；通过仍要求原截止前采到最终标题的自有前台窗口，随后与 CDP 和实际紧凑窗口核对。
+
+2.0 的发布验证使用 [#1084](https://github.com/nehcuh/cmspark/pull/1084) 的同一套驱动。除常规左、右键验收外，单独派发 `timed-cold` 在另两台机器上直接冷启动，分别查看结果。四次手势都从菜单放开起算，10 秒内必须取得正式标题的自有前台窗口。
+
+[托管机的一次冷启动](https://github.com/nehcuh/cmspark/actions/runs/49189255791/job/151320273796)在手势后 11906 毫秒取得端口，13953 毫秒收到文档请求，13968 毫秒完成本机响应，14984 毫秒观测到页面和输入焦点就绪。此时端口出现前就已超过前台预算。浏览器导航计时另以导航开始为零点，两组值不可直接相减。记录只含阶段、布尔值和时间，不收集网页内容或凭据。
 
 ## #473 对话管理
 

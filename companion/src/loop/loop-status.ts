@@ -52,7 +52,7 @@ export function blockerClassLabel(blockerClass: string): string {
 
 const STOP_LABEL: Record<LoopStatus, string> = {
   active: "",
-  paused: "已暂停（授权到期/确认风暴）",
+  paused: "续跑已暂停",
   completed: "计划完成，待你确认",
   stopped_budget: "续跑预算已尽",
   stopped_user: "已停止续跑",
@@ -65,8 +65,8 @@ export function loopStatusLabelFromStatus(status: LoopStatus): string {
   return STOP_LABEL[status] ?? "循环已结束"
 }
 
-function unlockKeys(report: ImpossibleReport): string {
-  return report.items
+function unlockKeys(items: ImpossibleReport["items"]): string {
+  return items
     .map((it) => `${it.item_id}：${it.unlock.detail}`)
     .join("；")
     .slice(0, 400)
@@ -97,13 +97,38 @@ export function deriveLoopStatusView(args: LoopStatusArgs): LoopStatusView | nul
   const tier = tierShortLabel(args.tier)
   const base = { done, total, tier, status: state.status }
 
-  // Terminal success first: machine-tier close — user confirmation pending.
+  // Unattended review may end with blocked items. Only cite blockers still
+  // matching the live checklist, even if the route session is stale or gone.
+  if (state.status === "completed" || (state.status === "paused" && state.pause_reason === "closing_tool_calls")) {
+    const unresolved = new Set(items.filter((it) => it.done !== true).map((it) => it.id))
+    const blocked = args.impossible?.items.filter((it) => unresolved.has(it.item_id)) ?? []
+    const keys = blocked.length ? ` 解锁方式：${unlockKeys(blocked)}` : ""
+    if (state.status === "paused") {
+      return {
+        ...base,
+        phase: "stopped",
+        label: "已暂停，待你复核",
+        detail: `最后一轮仍调用了工具，已停止自动续跑。请先核对操作结果，避免重复执行。${keys}`,
+      }
+    }
+    if (total === 0 || done < total) {
+      return {
+        ...base,
+        phase: blocked.length ? "blocked" : "stopped",
+        label: blocked.length ? `${blocked.length} 项受阻，待你复核` : "本轮结束，待你复核",
+        detail: total === 0
+          ? "当前没有可核验的清单，请检查实际结果。"
+          : `清单已勾选 ${done}/${total} 项。${keys || "请检查未勾选的步骤。"}`,
+      }
+    }
+  }
+
   if (state.status === "completed") {
     return {
       ...base,
       phase: "done",
       label: STOP_LABEL.completed,
-      detail: "机器核验：清单全勾·收口轮无工具调用。请复核后自行结束；如需返工直接说。",
+      detail: "机器核验显示清单已全部勾选。请复核实际结果，如需返工请直接说明。",
     }
   }
 
@@ -116,14 +141,14 @@ export function deriveLoopStatusView(args: LoopStatusArgs): LoopStatusView | nul
         ...base,
         phase: "blocked",
         label: `受阻：${blockerClassLabel(first.blocker_class)}`,
-        detail: `${impossible.items.length} 项受阻 · 解锁：${unlockKeys(impossible)}`,
+        detail: `${impossible.items.length} 项受阻 · 解锁：${unlockKeys(impossible.items)}`,
       }
     }
     return {
       ...base,
       phase: "impossible",
       label: "无法完成：钥匙清单",
-      detail: unlockKeys(impossible),
+      detail: unlockKeys(impossible.items),
     }
   }
 
@@ -137,7 +162,10 @@ export function deriveLoopStatusView(args: LoopStatusArgs): LoopStatusView | nul
         : state.status === "stopped_budget"
           ? "从断点恢复=显式手势（点建议卡或再说一次「持续做完」）。"
           : ""
-    return { ...base, phase: "stopped", label: STOP_LABEL[state.status], detail: extra }
+    const label = state.status === "paused" && state.pause_reason
+      ? state.pause_reason === "grant_ttl" ? "授权已到期，续跑已暂停" : "多次确认未通过，续跑已暂停"
+      : STOP_LABEL[state.status]
+    return { ...base, phase: "stopped", label, detail: extra }
   }
 
   // Active loop, by display priority.

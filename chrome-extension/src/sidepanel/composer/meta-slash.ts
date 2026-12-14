@@ -1,6 +1,7 @@
 // UIUX v2 PR4 — slash / chip / 装配 parity (§4.8) + ComposerDock chips (§4.4).
 // Pure data + resolvers (no React) so unit tests can lock the matrix.
 
+import { PANEL_INFO } from "../navigation/tool-groups"
 import type { CapabilityLevel, SkillMeta } from "../types"
 import type { ContextPanelId } from "../components/ContextPanelHost"
 
@@ -43,7 +44,7 @@ export const META_PANEL_SLASH: MetaSlashEntry[] = [
   },
   {
     name: "history",
-    description: "打开历史面板",
+    description: "查看操作记录",
     type: "prompt_template",
     builtin: true,
     tags: ["meta-panel", "meta-slash"],
@@ -63,7 +64,7 @@ export const META_PANEL_SLASH: MetaSlashEntry[] = [
   },
   {
     name: "packs",
-    description: "打开场景面板（场景模板 / 工作区）",
+    description: "打开场景与专家，选择模板或工作目录",
     type: "prompt_template",
     builtin: true,
     tags: ["meta-panel", "meta-slash"],
@@ -93,7 +94,7 @@ export const META_PANEL_SLASH: MetaSlashEntry[] = [
   },
   {
     name: "board",
-    description: "打开任务板（编排 · 非装配）",
+    description: "打开任务板，跟踪子任务",
     type: "prompt_template",
     builtin: true,
     tags: ["meta-panel", "meta-slash", "autonomy"],
@@ -129,7 +130,7 @@ export const META_PANEL_SLASH: MetaSlashEntry[] = [
   },
   {
     name: "装配",
-    description: "打开装配（组合能力入口）",
+    description: "打开对话工具",
     type: "prompt_template",
     builtin: true,
     tags: ["meta-compose", "meta-slash"],
@@ -181,8 +182,6 @@ export type ComposeSection = {
   id: ComposeSectionId
   /** Host panel opened on tap. */
   panelId: ContextPanelId
-  /** Short English id label (chip-style). */
-  label: string
   /** Product title (ZH) for dense section cards. */
   titleZh: string
   hint: string
@@ -190,60 +189,23 @@ export type ComposeSection = {
 }
 
 export const COMPOSE_GROUP_LABELS: Record<ComposeSectionGroup, string> = {
-  capability: "能力",
-  connect: "连接与任务",
-  record: "记录",
+  capability: "用于对话",
+  connect: "管理连接",
+  record: "追踪执行",
+}
+
+// Keep the slash aliases stable even if the human-readable title changes.
+function section(id: ComposeSectionId, group: ComposeSectionGroup): ComposeSection {
+  return { id, panelId: id, titleZh: PANEL_INFO[id].label, hint: PANEL_INFO[id].hint, group }
 }
 
 export const COMPOSE_SECTIONS: ComposeSection[] = [
-  {
-    id: "skills",
-    panelId: "skills",
-    label: "Skills",
-    titleZh: "技能",
-    hint: "激活 / 导入 / Craft",
-    group: "capability",
-  },
-  {
-    id: "knowledge",
-    panelId: "knowledge",
-    label: "Knowledge",
-    titleZh: "知识",
-    hint: "站点 / 全局知识",
-    group: "capability",
-  },
-  {
-    id: "packs",
-    panelId: "packs",
-    label: "Packs",
-    titleZh: "场景与专家",
-    hint: "场景模板 · 专家 · 会议工作台 · 工作区",
-    group: "connect",
-  },
-  {
-    id: "mcp",
-    panelId: "mcp",
-    label: "MCP",
-    titleZh: "MCP",
-    hint: "外部工具服务器",
-    group: "connect",
-  },
-  {
-    id: "apps",
-    panelId: "apps",
-    label: "Apps",
-    titleZh: "应用",
-    hint: "宿主应用白名单（密钥见设置）",
-    group: "connect",
-  },
-  {
-    id: "history",
-    panelId: "history",
-    label: "History",
-    titleZh: "历史",
-    hint: "本线程操作历史",
-    group: "record",
-  },
+  section("packs", "capability"),
+  section("skills", "capability"),
+  section("knowledge", "capability"),
+  section("mcp", "connect"),
+  section("apps", "connect"),
+  section("history", "record"),
 ]
 
 /** Surface axis label for §4.5 attach-target copy. */
@@ -307,22 +269,22 @@ export function composerChipsForLevel(level: CapabilityLevel): ComposerChip[] {
   switch (level) {
     case "chat":
       return [
-        { id: "compose", label: "装配", action: { kind: "compose" }, primary: true },
+        { id: "compose", label: "对话工具", action: { kind: "compose" }, primary: true },
       ]
     case "browser":
       return [
-        { id: "compose", label: "装配", action: { kind: "compose" }, primary: true },
-        { id: "tabs", label: "Tabs", action: { kind: "panel", panelId: "tabs" } },
+        { id: "compose", label: "对话工具", action: { kind: "compose" }, primary: true },
+        { id: "tabs", label: "标签页", action: { kind: "panel", panelId: "tabs" } },
         {
           id: "workspace",
-          label: "工作区",
+          label: PANEL_INFO.packs.label,
           action: { kind: "panel", panelId: "packs" },
         },
       ]
     case "computer":
       return [
         { id: "cockpit", label: "确认台", action: { kind: "cockpit" }, primary: true },
-        { id: "compose", label: "装配", action: { kind: "compose" } },
+        { id: "compose", label: "对话工具", action: { kind: "compose" } },
       ]
   }
 }

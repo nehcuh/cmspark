@@ -6,6 +6,9 @@ import path from "node:path"
 import vm from "node:vm"
 import ts from "typescript"
 import { createMiniRelay } from "../src/background/mini-actions"
+import { createContextMatchRelay } from "../src/background/context-match"
+import { createEnterpriseTrustRelay } from "../src/background/enterprise-trust"
+import { createObsidianRelay } from "../src/background/obsidian"
 import { agentReducer, initialState, selectCodingSession, type AgentState } from "../src/sidepanel/store/agentStore"
 
 const repo = path.resolve(__dirname, "../../..")
@@ -44,14 +47,16 @@ async function actualRows(live: boolean) {
 function fixture(ending = "\n", flags: { open?: boolean; enabled?: boolean } = {}) {
   let state = agentReducer(agentReducer(initialState, { type: "SET_ACTIVE_THREAD", threadId: "owner" }), { type: "SET_CONNECTION", state: "connected" })
   state = agentReducer(state, { type: "ACP_SESSION_EVENT", event })
-  const dispatch = (a: any) => { state = agentReducer(state, a) }, wire: any[] = []; let dependencies: unknown[] | undefined, sequence = 0, nativeDisconnects = 0, visualDisconnects = 0
+  const dispatch = (a: any) => { state = agentReducer(state, a) }, wire: any[] = []; let dependencies: unknown[] | undefined, sequence = 0, nativeDisconnects = 0, visualDisconnects = 0, pictureDisconnects = 0
   const hook = syntax(files.hook, ending), panel = syntax(files.panel, ending), background = syntax(files.background, ending)
   const branch = exact(hook, n => ts.isIfStatement(n) && n.expression.getText(hook) === 'msg.type === "thread.mutation.connection"')
   const effect = exact(panel, n => ts.isExpressionStatement(n) && ts.isCallExpression(n.expression) && n.expression.expression.getText(panel) === "useEffect" && n.getText(panel).includes('type: "acp.sessions.list"'))
   const context = { dispatch, workspaceHintsRef: { current: { select() {}, observe() {}, view() { return null } } }, activeThreadRef: { current: "owner" }, workspaceHintSelectionRef: { current: 1 }, clearCodingOperationFeedback() {} }
   const route = compile(`export function consume(msg){${branch}}`, context).consume
+  const notesRelay = createObsidianRelay()
+  const enterpriseTrust = createEnterpriseTrustRelay()
   const producer = exact(background, n => ts.isFunctionDeclaration(n) && n.name?.text === "handleStateChange")
-  const emit = compile(`export ${producer}`, { updateBadge() {}, miniRelay: createMiniRelay(), meetingVisualRelay: { disconnect() { visualDisconnects++ } }, cockpitNativeRelay: { disconnect() { nativeDisconnects++ } }, chrome: { runtime: { sendMessage(message: unknown) { route(message); return Promise.resolve() } } }, scheduleDisconnectNotification() {}, clearGraphRequests() {}, cancelDisconnectNotification() {}, clearDisconnectedNotification() {}, wsClient: { send() {} } }).handleStateChange
+  const emit = compile(`export ${producer}`, { updateBadge() {}, discardDownloads() {}, discardPictures() { pictureDisconnects++ }, notesRelay, enterpriseTrust, contextMatches: createContextMatchRelay(), miniRelay: createMiniRelay(), meetingVisualRelay: { disconnect() { visualDisconnects++ } }, cockpitNativeRelay: { disconnect() { nativeDisconnects++ } }, chrome: { runtime: { sendMessage(message: unknown) { route(message); return Promise.resolve() } } }, scheduleDisconnectNotification() {}, clearGraphRequests() {}, cancelDisconnectNotification() {}, clearDisconnectedNotification() {}, wsClient: { send() {} } }).handleStateChange
   const render = () => compile(`export function install(){${effect}}`, { state, open: flags.open !== false, threadId: "owner", storeAcpEnabled: flags.enabled !== false, session: selectCodingSession(state), dispatch,
     crypto: { randomUUID: () => `connection-${++sequence}` }, chrome: { runtime: { lastError: undefined, sendMessage(message: unknown, done: () => void) { wire.push(message); done() } } },
     useEffect(fn: () => void, next: unknown[]) { if (!dependencies || next.some((value, i) => !Object.is(value, dependencies![i]))) { dependencies = next; fn() } },
@@ -60,7 +65,7 @@ function fixture(ending = "\n", flags: { open?: boolean; enabled?: boolean } = {
     const frame = wire[index], result = await actualRows(live)
     dispatch({ type: "ACP_HISTORY_RESULT", message: { type: "acp.sessions.list_result", thread_id: frame.thread_id, request_id: frame.request_id, ...result, ...patch } })
   }
-  return { get state() { return state }, get nativeDisconnects() { return nativeDisconnects }, get visualDisconnects() { return visualDisconnects }, wire, route, emit, render, dispatch, deliver }
+  return { get state() { return state }, get nativeDisconnects() { return nativeDisconnects }, get visualDisconnects() { return visualDisconnects }, get pictureDisconnects() { return pictureDisconnects }, notesRelay, enterpriseTrust, wire, route, emit, render, dispatch, deliver }
 }
 
 test("#732 management connection observations preserve chat, while the existing status action still clears disconnected work", async () => {
@@ -135,7 +140,7 @@ test("#732 ordinary explicit polling transition still refreshes history; duplica
   f.dispatch({ type: "SET_CONNECTION", state: "connected" }); f.render(); assert.equal(f.wire.length, 2)
 })
 
-// The actual background connection producer now has two independent consumers.
+// The actual background connection producer notifies independent relays.
 // This inert required binding keeps the history fixture honest without starting
 // the native host or replacing either consumer's production behavior.
 test("#732/#723 actual connection producer notifies native relay only on disconnect", () => {
@@ -146,5 +151,48 @@ test("#732/#723 actual connection producer notifies native relay only on disconn
     f.emit("connected"); assert.equal(f.nativeDisconnects, 1)
     f.emit("disconnected"); assert.equal(f.nativeDisconnects, 2)
     assert.equal(f.visualDisconnects, 2)
+    assert.equal(f.pictureDisconnects, 2)
+  }
+})
+test("#1095 connection producer invalidates enterprise receipts on disconnect", () => {
+  for (const ending of ["\n", "\r\n"]) {
+    const f = fixture(ending)
+    const frames:any[] = [], replies:any[] = []
+    try {
+      assert.equal(f.enterpriseTrust.forward({type:"enterprise.session_trust.revoke",thread_id:"first"},
+        {id:"fixture",frameId:0,url:"chrome-extension://fixture/sidepanel.html"}, "fixture",
+        {getState:()=>"connected",isNativeDesktop:()=>false,desktopBrowserConnectionCurrent:()=>()=>true,
+          send(msg){frames.push(msg);return true}},reply=>replies.push(reply)),true)
+      f.emit("connected"); f.emit("connecting")
+      assert.equal(replies.length,0)
+      f.emit("disconnected"); f.emit("connected")
+      assert.equal(replies.length,1)
+      assert.equal(replies[0].ok,false)
+      assert.equal(f.enterpriseTrust.receive({type:"enterprise.session_trust.revoked",id:frames[0].id,
+        family:"all",trust_key:"thread:first"}),true)
+      assert.equal(replies.length,1)
+    } finally {
+      f.enterpriseTrust.disconnect()
+    }
+  }
+})
+test("#1095 connection producer cancels a pending private note and discards its reply after reconnect", () => {
+  for (const ending of ["\n", "\r\n"]) {
+    const f = fixture(ending)
+    try {
+      const wire: any[] = [], replies: any[] = []
+      assert.equal(f.notesRelay.forward({type: "thread.export_obsidian", thread_id: "owner", user_gesture: true},
+        {id: "fixture", frameId: 0, url: "chrome-extension://fixture/sidepanel.html"}, "fixture",
+        {getState: () => "connected", desktopBrowserConnectionCurrent: () => () => true, send(m) {wire.push(m); return true}},
+        reply => replies.push(reply)), true)
+      f.emit("connected")
+      assert.equal(replies.length, 0)
+      f.emit("disconnected")
+      assert.equal(replies.length, 1)
+      assert.equal(replies[0].ok, false)
+      f.emit("connected")
+      assert.equal(f.notesRelay.receive({type: "thread.exported_obsidian", native: true, ok: true, thread_id: "owner", id: wire[0].id}), true)
+      assert.equal(replies.length, 1)
+    } finally { f.notesRelay.disconnect() }
   }
 })

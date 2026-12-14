@@ -3,7 +3,8 @@ import { openWorkbench } from "./navigation/open-workbench"
 // #469: responsive conversation workspace; root DESIGN.md.
 // CMspark Browser Agent — Root App Component
 
-import { Component, useState, useRef, useCallback, useEffect } from "react"
+import { Component, useState, useRef, useCallback, useEffect, useContext, useLayoutEffect } from "react"
+import { ReviewComposer, type CurrentComposer, type Review } from "./components/TurnReferences"
 import { useWebSocket } from "./hooks/useWebSocket"
 import { useCapabilityMode } from "./hooks/useCapabilityMode"
 import { ToastHost, useToastQueue } from "./components/ToastHost"
@@ -21,6 +22,8 @@ import { SlashCommandPopover } from "./components/SlashCommandPopover"
 import { AtThreadPopover } from "./components/AtThreadPopover"
 import { SkillCraftPanel } from "./components/SkillCraftPanel"
 import { NotebooklmImporterPanel } from "./components/NotebooklmImporterPanel"
+import { PairingCode } from "./components/PairingCode"
+import { SelectedTabDialog } from "./components/SelectedTabDialog"
 import { StatusRail } from "./components/StatusRail"
 import { ComposerChips } from "./components/ComposerChips"
 import { ComposerCruisePicker } from "./components/ComposerCruisePicker"
@@ -144,10 +147,13 @@ export function App() {
 
 function AppContent() {
   const { connectionState } = useWebSocket()
+  const [tabOpen, setTabOpen] = useState(false)
+  const openTab = typeof location !== "undefined" && location.pathname === "/sidepanel.html" ? () => setTabOpen(true) : undefined
   const [craftOpen, setCraftOpen] = useState(false)
   const [nbImporterOpen, setNbImporterOpen] = useState(false)
   const [showLogs, setShowLogs] = useState(false)
   const { state: appState, dispatch } = useAgentStore()
+  const reviewer = useRef<CurrentComposer | null>(null)
   const { toasts, showToast, closeToast } = useToastQueue()
   // Full-height Coding Agent Panel (Zed-like shell) — primary /code surface
   const [codingPanelOpen, setCodingPanelOpen] = useState(false)
@@ -220,6 +226,7 @@ function AppContent() {
 
   return (
     <ContextPanelHostProvider capabilityLevel={level} openMeetingWorkspace={openWorkbench}>
+    <ReviewComposer.Provider value={reviewer}>
     <WorkspaceFrame
       level={level}
       top={({ compact, inConversation, onNewThread, onSelectHistory }) => <>
@@ -232,6 +239,7 @@ function AppContent() {
           connectionState={connectionState}
           capabilityLevel={level}
           badgeLabel={badgeLabel}
+          onOpenTab={openTab}
           onCraft={() => setCraftOpen(true)}
           onToggleLogs={() => setShowLogs(!showLogs)}
           onOpenNotebooklmImporter={() => setNbImporterOpen(true)}
@@ -258,7 +266,8 @@ function AppContent() {
           onClose={() => setCodingPanelOpen(false)}
           workspaceRoot={
             (
-              appState.threads.find((t) => t.id === appState.activeThreadId) as
+              appState.threads.find((t) => t.id === appState.activeThreadId &&
+                (t as { workspace_scope?: string }).workspace_scope !== "documents") as
                 | { workspace_root?: string | null }
                 | undefined
             )?.workspace_root ?? null
@@ -282,7 +291,9 @@ function AppContent() {
         <McpServerForm />
         {craftOpen && <SkillCraftPanel onClose={() => setCraftOpen(false)} />}
         {nbImporterOpen && <NotebooklmImporterPanel onClose={() => setNbImporterOpen(false)} />}
+        {tabOpen && <SelectedTabDialog onClose={() => setTabOpen(false)} />}
         <DisconnectedBanner
+          onOpenTab={openTab}
           visible={connectionState === "disconnected"}
           onRetry={() => {
             chrome.runtime.sendMessage({ type: "ws.forceReconnect" }, () => {
@@ -311,6 +322,7 @@ function AppContent() {
         <FleetWorkerListPortal />
       </div>
     </WorkspaceFrame>
+    </ReviewComposer.Provider>
     </ContextPanelHostProvider>
   )
 }
@@ -318,6 +330,7 @@ function AppContent() {
 
 function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityLevel }) {
   const { state, dispatch } = useAgentStore()
+  const reviewer = useContext(ReviewComposer)
   const chatContext = useChatContext(state.activeThreadId)
   const { openPanelForce, closePanel, activePanel } = useContextPanelHost()
   const [drafts, setDrafts] = useState<Map<string | null, string>>(() => new Map())
@@ -619,7 +632,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
     }
   }
 
-  const handleSend = (overrideFiles?: FileAttachment[], opts?: { enqueue?: boolean }) => {
+  const handleSend = (overrideFiles?: FileAttachment[], opts?: { enqueue?: boolean;review?: Review }) => {
     const files = Array.isArray(overrideFiles) ? overrideFiles : selectedFilesRef.current
     const trimmed = textRef.current.trim()
     const sendAllowed =
@@ -863,8 +876,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
           type: "chat.send",
           threadId: state.activeThreadId,
           message: trimmed,
-          skillIds,
-          chat_context: chatContext,
+          ...(opts?.review ? {context_review:opts.review} : {skillIds,chat_context:chatContext}),
           clientMessageId,
           context_refs: context_refs.length ? context_refs : undefined,
         })
@@ -883,6 +895,22 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
       sendingRef.current = false
     }
   }
+
+  useLayoutEffect(() => {
+    if (!reviewer) return
+    const thread=state.activeThreadId
+    const input=text.trim()
+    reviewer.current=canSend && thread && input && !threadBusy && !isWorker && !taskActive &&
+        !threadRefs.length && !selectedFiles.length && voice.liveOverlay===null
+      ? {thread,text:input,submit(review) {
+          if(sendingRef.current || selectedFilesRef.current.length || input!==textRef.current.trim() ||
+             activeThreadIdRef.current!==thread) return false
+          handleSend(undefined,{review})
+          return true
+        }}
+      : null
+    return ()=>{reviewer.current=null}
+  })
 
   const handleStop = () => {
     // SoT §6.4: abort recognition first, then chat.abort
@@ -1192,8 +1220,9 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
   )
 }
 
-function DisconnectedBanner({ visible, onRetry }: { visible: boolean; onRetry: () => void }) {
+function DisconnectedBanner({ visible, onRetry, onOpenTab }: { visible: boolean; onRetry: () => void; onOpenTab?: () => void }) {
   const [hint, setHint] = useState("")
+  const [pairing, setPairing] = useState(false)
 
   useEffect(() => {
     if (!visible) setHint("")
@@ -1229,11 +1258,12 @@ function DisconnectedBanner({ visible, onRetry }: { visible: boolean; onRetry: (
   return (
     <PanelBanner
       tone="warning"
-      title="Companion 未连接"
+      title="连接 CMspark 桌面端"
       icon={<IconAlert size={22} style={{ color: tokens.warning }} />}
       actions={
         <>
-          <button type="button" style={panelBannerBtnStyles.primary} onClick={onRetry}>
+          {onOpenTab && <button type="button" disabled={pairing} style={panelBannerBtnStyles.secondary} onClick={onOpenTab}>仅连接当前页</button>}
+          <button type="button" disabled={pairing} style={panelBannerBtnStyles.secondary} onClick={onRetry}>
             重新连接
           </button>
           <button type="button" style={panelBannerBtnStyles.secondary} onClick={handleOpenLogs}>
@@ -1243,8 +1273,9 @@ function DisconnectedBanner({ visible, onRetry }: { visible: boolean; onRetry: (
       }
     >
       <p style={{ margin: 0 }}>
-        请通过菜单栏启动 Companion，或检查守护进程状态。
+        在本机桌面端点「配对」，粘贴配对码后自动验证。旧版密钥请按回车或点「连接」。
       </p>
+      <PairingCode place="banner" onBusy={setPairing} />
       {hint ? (
         <p style={{ margin: "8px 0 0", fontSize: 11, wordBreak: "break-all" as const }}>
           {hint}

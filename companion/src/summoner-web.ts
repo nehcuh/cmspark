@@ -1507,40 +1507,17 @@ body{
 .hud{height:100%;display:flex;flex-direction:column;background:var(--paper);overflow:hidden;position:relative}
 .body{display:none;flex:1;min-height:0;border-bottom:1px solid var(--line);overflow:hidden}
 .hud.expanded .body{display:flex;flex-direction:column}
-.rail{
-  background:var(--rail-bg);border-right:1px solid var(--line);
-  display:none;flex-direction:column;align-items:center;padding:10px 0;gap:4px;overflow:hidden;flex-shrink:0
-}
-.rail-btn{
-  width:44px;height:44px;border:0;background:transparent;border-radius:var(--radius-sm);
-  color:var(--secondary);cursor:pointer;display:grid;place-items:center;
-}
-.rail-btn svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.rail-btn:hover{background:var(--canvas);color:var(--text)}
-.rail-btn[aria-current="true"]{background:var(--indigo-soft);color:var(--indigo)}
-.rail-btn:focus-visible{outline:none;box-shadow:var(--focus)}
-.rail-btn[hidden]{display:none}
-.list{border-right:1px solid var(--line);display:none;flex-direction:column;min-width:0;background:var(--paper);overflow:hidden}
 .rail,.list{display:none}
-.list-scroll{overflow-y:auto;overflow-x:hidden;flex:1;padding:0 6px 10px}
-.item,.row{
+.row{
   display:block;width:100%;text-align:left;border:0;background:transparent;border-radius:10px;
-  padding:10px;cursor:pointer;min-height:44px;font:inherit;color:var(--text);
+  padding:10px;cursor:pointer;min-height:44px;font:inherit;color:var(--text);overflow-wrap:anywhere;
 }
-.item:hover,.row:hover{background:var(--canvas)}
-.item.active,.row[aria-current="true"],.item.active{background:var(--indigo-soft);color:var(--indigo)}
-.item:focus-visible,.row:focus-visible{outline:none;box-shadow:var(--focus)}
-.item.muted,.row.muted{opacity:.45;cursor:not-allowed}
-.row strong,.item strong{display:block;font-weight:500;font-size:13px}
-.row small,.item small{display:block;margin-top:2px;font-size:11px;color:var(--faint)}
-.trow{display:flex;align-items:stretch;gap:2px}
-.trow .item{flex:1;min-width:0}
-.icon-mini{
-  flex:none;width:36px;height:44px;border:0;background:transparent;color:var(--faint);cursor:pointer;
-  border-radius:8px;display:grid;place-items:center;
-}
-.icon-mini svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.icon-mini:hover{background:var(--canvas);color:var(--text)}
+.row:hover{background:var(--canvas)}
+.row[aria-current="true"]{background:var(--indigo-soft);color:var(--indigo)}
+.row:focus-visible{outline:none;box-shadow:var(--focus)}
+.row.muted{color:var(--faint);cursor:not-allowed}
+.row strong{display:block;font-weight:500;font-size:13px}
+.row small{display:block;margin-top:2px;font-size:12px;color:var(--faint)}
 .main{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;background:var(--paper);overflow:hidden}
 .brand{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px 4px;font-size:14px;font-weight:600;flex-shrink:0}
 .brand-id{display:flex;align-items:center;gap:8px;min-width:0}
@@ -1552,11 +1529,6 @@ body{
 .cruise-chip{
   max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   background:var(--indigo-soft)!important;color:var(--indigo)!important;font-weight:600;
-}
-.list-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 14px 8px;font-size:11px;font-weight:600;letter-spacing:.06em;color:var(--faint)}
-.list-head button{min-height:36px;padding:6px 10px;border:0;background:var(--canvas);border-radius:8px;font:12px inherit;cursor:pointer;color:var(--text);letter-spacing:0;font-weight:500}
-.hud.history .list{
-  display:flex!important;position:absolute;inset:0;z-index:5;border-right:0;width:auto;background:var(--paper);
 }
 .meeting-desk{
   position:absolute;inset:0;z-index:7;margin:0;
@@ -1793,29 +1765,20 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px soli
 .thread-search[hidden]{display:none}.thread-search input{display:block;width:100%;margin-top:6px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;background:var(--paper);color:var(--text)}
 .resource-note{padding:10px;font-size:12px;line-height:1.6;color:var(--secondary)}
 .resource-readonly{cursor:default}.resource-readonly:hover{background:transparent}
-.rail{display:flex;align-items:stretch;gap:2px;padding:12px 8px;border:0;overflow:auto}
-.rail-btn{display:flex;align-items:center;gap:10px;width:100%;height:36px;padding:0 10px;font:inherit;text-align:left;border-radius:8px}
-.rail-btn svg{width:18px;height:18px;flex:none}.rail-btn[aria-current="true"]{background:#eaeae7;color:var(--text)}
-.hud.expanded .body{flex-direction:row;border-bottom:0}
-.list{display:flex;width:220px;flex:none;background:var(--rail-bg)}
-.hud.history .list{position:static;inset:auto;width:220px;border-right:1px solid var(--line)}
-.list-head{font-size:12px;letter-spacing:0;color:var(--secondary)}
-.item.active{background:#eaeae7;color:var(--text)}.item strong{overflow-wrap:anywhere}.trow{flex-wrap:wrap}.trow .item{flex-basis:100%}.trow .icon-mini{height:32px;min-height:32px}
+.hud.expanded .body{border-bottom:0}
 #historyClose{display:none}.log{padding:32px 28px}.empty{margin:auto;max-width:440px;line-height:1.8;color:var(--secondary)}
 .empty strong{font-size:28px;color:var(--text);margin-bottom:8px}
-@media(min-width:760px){.hud{background:var(--rail-bg)}.log{max-width:none;padding-left:max(24px,calc((100vw - 1000px)/2));padding-right:max(24px,calc((100vw - 1000px)/2))}.composer,.status,.cta-box{margin-left:220px;max-width:none;width:calc(100% - 220px)}.composer{padding-left:max(24px,calc((100vw - 1000px)/2));padding-right:max(24px,calc((100vw - 1000px)/2))}.cta-box,.status{width:calc(100% - 244px)}#historyOpen{display:none}}
-@media(max-width:759px){.brand{flex-wrap:wrap}.brand-actions{flex-wrap:wrap;min-width:0}.hud.expanded .body{flex-direction:column}.list{display:none}.hud.history .list{display:flex;width:100%;max-height:36vh;min-height:0;border-right:0;border-bottom:1px solid var(--line)}.rail{flex-direction:row;flex-wrap:wrap;flex-shrink:0;padding:6px}.rail-btn{width:auto;height:32px;padding:0 8px;font-size:12px}.rail-btn svg{display:none}.list-head{padding:4px 12px}.list-scroll{min-height:0}#historyClose{display:block}.log{padding:20px}.empty strong{font-size:22px}}
-@media(max-height:560px){.hud.history .list{max-height:28vh}.log{padding:12px}.empty{padding:8px}.empty strong{font-size:20px}.composer{padding-top:6px}}
+@media(max-width:759px){.brand-actions{min-width:0}.log{padding:20px}.empty strong{font-size:22px}}
+@media(max-height:560px){.log{padding:12px}.empty{padding:8px}.empty strong{font-size:20px}.composer{padding-top:6px}}
 
 .brand-id{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}.brand-actions{flex:none}
-.workspace-tools{width:100%;min-width:0;flex:none;border-top:1px solid var(--line)}.workspace-tools[open]{max-height:24vh;overflow:auto}.workspace-tools summary{cursor:pointer;padding:10px;font-size:12px;color:var(--secondary)}.workspace-tools summary:focus-visible{outline:2px solid var(--indigo)}
 .thread-search select{display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--text);font:inherit}
 .organization-hint{font-size:11px;line-height:1.6;margin:8px 0;color:var(--secondary)}
 #threadOrganization[hidden],#threadMetadata[hidden]{display:none}
 #projectOrganization[hidden]{display:none}.project-controls{display:flex;flex-direction:column;gap:8px;max-height:42dvh;overflow:auto;padding:8px 2px}.project-controls p{margin:0;overflow-wrap:anywhere}.project-controls label,.project-controls form{display:flex;flex-direction:column;gap:6px}.project-controls input,.project-controls select,.project-controls button{max-width:100%;box-sizing:border-box;min-height:32px;font:inherit}.project-controls [role=alert]{color:var(--red)}#projectOrganization summary{min-height:32px;cursor:pointer}
 #threadMetadata{padding:12px 0;border-top:1px solid var(--line)}#threadMetadata label{display:block;margin-top:10px}
 #metadataTitle{display:block;overflow-wrap:anywhere}.metadata-actions{display:flex;gap:8px}.metadata-actions button{min-height:32px;border:1px solid var(--line);border-radius:8px;padding:4px 10px;background:var(--paper);font:inherit;color:var(--text)}
-#metadataError{color:#b91c1c;font-size:12px;overflow-wrap:anywhere}.thread-group-heading{font-size:12px;color:var(--secondary);padding:12px 10px 4px;overflow-wrap:anywhere}.trow .thread-classify{width:auto;min-width:40px;padding:0 6px;font:inherit;font-size:12px;color:var(--secondary)}
+#metadataError{color:var(--record-ink);font-size:12px;overflow-wrap:anywhere}
 ${QUICK_CHAT_CSS}
 </style>
 </head>
@@ -1824,21 +1787,19 @@ ${QUICK_CHAT_CSS}
 <div class="hud expanded" id="hud">
   <div class="body">
     <aside class="list" aria-label="工作空间导航">
-    <nav class="rail" id="secs" aria-label="工作空间">
-      <button class="rail-btn" data-sec="threads" aria-current="true" type="button" title="对话" aria-label="对话">
-        <svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h10M5 17h7"/></svg><span>对话</span>
-      </button>
-
-    </nav>
-
-      <div class="list-head"><span id="secHead">历史会话</span><button type="button" id="historyClose">完成</button></div>
+      <nav class="list-head" id="secs" aria-label="工作空间">
+        <button class="rail-btn" data-sec="threads" aria-current="true" type="button" title="刷新对话" aria-label="对话" aria-describedby="secHead">
+          ${chatIcon("clock")}${chatIcon("back")}<span id="secHead">历史会话</span>
+        </button>
+        <button id="newThread" type="button" title="新对话" aria-label="新对话">${chatIcon("compose")}</button>
+        <label id="threadSearchLabel">${chatIcon("search")}<input id="threadSearch" type="search" aria-label="搜索对话" placeholder="搜索标题、标签或分组" autocomplete="off"></label>
+        <button type="button" id="historyClose">完成</button>
+      </nav>
       <div class="list-scroll">
-        <button class="item" id="newThread" type="button"><strong>新对话</strong><small>快捷提问</small></button>
-        <label class="thread-search" id="threadSearchLabel">搜索对话<input id="threadSearch" type="search" placeholder="标题、标签或分组" autocomplete="off"></label>
-        <div id="threadOrganization" class="thread-search">
-          <label>查看方式<select id="threadView"><option value="recent">最近对话</option><option value="folders">手动分组</option><option value="tags">对话标签</option><option value="ai">AI 分组</option></select></label>
-          <p class="organization-hint">在对话的「分类」中创建分组或添加标签。</p>
-          <form id="threadMetadata" hidden aria-label="编辑对话分类">
+        <div id="threadOrganization">
+          <label class="thread-view"><select id="threadView" aria-label="查看方式"><option value="recent">最近对话</option><option value="folders">手动分组</option><option value="tags">对话标签</option><option value="ai">AI 分组</option></select>${chatIcon("chevron")}</label>
+          ${SUMMONER_PROJECT_HTML}
+          <form id="threadMetadata" class="thread-search" hidden aria-label="编辑对话分类">
             <strong id="metadataTitle">对话分类</strong>
             <label>人工标签<input id="metadataTags" placeholder="用逗号分隔" maxlength="820"></label>
             <label>手动分组<input id="metadataFolder" list="threadFolders" maxlength="40" placeholder="选择或输入新分组"></label>
@@ -1849,12 +1810,11 @@ ${QUICK_CHAT_CSS}
           </form>
         </div>
         <div id="threads"></div>
-        ${SUMMONER_PROJECT_HTML}
         <div id="composeList"></div>
       </div>
-      <details class="workspace-tools"><summary>资料与工具</summary>
-      <button class="rail-btn" data-sec="packs" type="button" title="场景" aria-label="场景">
-        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.4"/><rect x="13" y="4" width="7" height="7" rx="1.4"/><rect x="4" y="13" width="7" height="7" rx="1.4"/><rect x="13" y="13" width="7" height="7" rx="1.4"/></svg><span>场景</span>
+      <details class="workspace-tools"><summary>${chatIcon("folder")}资料与工具${chatIcon("chevron")}</summary>
+      <button class="rail-btn" data-sec="packs" type="button" title="场景与专家" aria-label="场景与专家">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.4"/><rect x="13" y="4" width="7" height="7" rx="1.4"/><rect x="4" y="13" width="7" height="7" rx="1.4"/><rect x="13" y="13" width="7" height="7" rx="1.4"/></svg><span>场景与专家</span>
       </button>
       <button class="rail-btn" data-sec="knowledge" type="button" title="知识" aria-label="知识">
         <svg viewBox="0 0 24 24"><path d="M5 5.5h9.2A2.3 2.3 0 0 1 16.5 7.8V19H7.4A2.4 2.4 0 0 1 5 16.6V5.5z"/><path d="M16.5 8h1.4A2.1 2.1 0 0 1 20 10.1V19h-3.5"/></svg><span>知识</span>
@@ -1865,7 +1825,7 @@ ${QUICK_CHAT_CSS}
       <button class="rail-btn" data-sec="mcp" type="button" title="MCP" aria-label="MCP">
         <svg viewBox="0 0 24 24"><rect x="8" y="8" width="8" height="8" rx="1.2"/><path d="M12 4.6v3.2M12 16.2v3.2M4.6 12H8M16 12h3.4"/></svg><span>MCP</span>
       </button>
-      <button class="rail-btn" data-sec="browser" type="button"><span>浏览器</span></button>
+      <button class="rail-btn" data-sec="browser" type="button">${chatIcon("browser")}<span>浏览器</span></button>
       </details>
     </aside>
     <section class="main">
@@ -2317,34 +2277,49 @@ try{
     var q=(filter===undefined?$("threadSearch").value:filter||"").trim().toLocaleLowerCase();
     var box=$("threads");
     box.innerHTML="";
-    var view=$("threadView").value, previousGroup=null;
+    var view=$("threadView").value, previousGroup=null,projectFilter=$("projectFilter").value;
+    box.dataset.view=view;
     var listed=threadEntries(threads,view);
     listed.forEach(function(entry){
       var t=entry.thread;
-      var projectFilter=$("projectFilter").value;if(projectFilter!=="*"&&(t.project_id||"")!==projectFilter)return;
+      if(projectFilter!=="*"&&(t.project_id||"")!==projectFilter)return;
       var title=quickThreadTitle(t);
       var search=[title,t.alias,t.topic_folder].concat(t.user_tags||[],t.digest&&t.digest.tags||[]).join(" ").toLocaleLowerCase();
       if(q && search.indexOf(q)<0) return;
-      if(view!=="recent"){
-        var group=entry.group;
-        if(group!==previousGroup){var heading=document.createElement("h3");heading.className="thread-group-heading";heading.textContent=group;box.appendChild(heading);previousGroup=group}
+      if(entry.group!==previousGroup){
+        var heading=document.createElement("h3");
+        heading.className="thread-group-heading";heading.textContent=entry.group;
+        box.appendChild(heading);previousGroup=entry.group;
       }
       var row=document.createElement("div");
       row.className="trow";
       var b=document.createElement("button");
       b.className="item"+(t.id===threadId?" active":"");
+      if(t.id===threadId)b.setAttribute("aria-current","true");
       b.innerHTML="<strong>"+esc(title)+"</strong>";
-      var details=[t.topic_folder?"分组 · "+t.topic_folder:"",(t.user_tags||[]).map(function(tag){return "#"+tag}).join(" ")].filter(Boolean).join(" · ");
+      var details=[view!=="folders"&&t.topic_folder,(t.user_tags||[]).filter(function(tag){return view!=="tags"||tag!==entry.group}).map(function(tag){return "#"+tag}).join(" ")].filter(Boolean).join("  ");
+      b.title=[title,details].filter(Boolean).join(" · ");
       if(details){var meta=document.createElement("small");meta.textContent=details;b.appendChild(meta)}
+      if(entry.when.label){
+        var time=document.createElement("time");time.dateTime=entry.when.iso;time.textContent=entry.when.label;
+        b.appendChild(time);
+      }
       b.onclick=function(){closeThreadMetadata();selectThread(t.id);$("text").focus()};
-      var classify=document.createElement("button");classify.className="icon-mini thread-classify";classify.type="button";classify.dataset.threadId=t.id;classify.textContent="分类";classify.setAttribute("aria-label","分类 · "+title);classify.onclick=function(){openThreadMetadata(t,classify)};
+      var actions=document.createElement("details");
+      actions.className="thread-actions";actions.setAttribute("name","history-actions");
+      var more=document.createElement("summary");
+      more.className="thread-more";more.dataset.threadId=t.id;
+      more.title="分类、重命名或移到回收站";more.setAttribute("aria-label","更多操作 · "+title);
+      more.innerHTML=${JSON.stringify(chatIcon("more"))};
+      var tools=document.createElement("div");
+      var classify=document.createElement("button");
+      classify.type="button";classify.textContent="分类";classify.setAttribute("aria-label","分类 · "+title);
+      classify.onclick=function(){actions.open=false;openThreadMetadata(t,more)};
       var rn=document.createElement("button");
-      rn.className="icon-mini";
-      rn.title="重命名";
-      rn.setAttribute("aria-label","重命名");
-      rn.innerHTML='<svg viewBox="0 0 24 24"><path d="M4 20h4l11-11-4-4L4 16v4z"/></svg>';
+      rn.type="button";rn.textContent="重命名";
       rn.onclick=function(ev){
         ev.stopPropagation();
+        actions.open=false;more.focus();
         var alias=window.prompt("重命名", title);
         if(!alias||!String(alias).trim()) return;
         api("/api/thread?id="+encodeURIComponent(t.id),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({alias:String(alias).trim()})}).then(function(d){
@@ -2353,12 +2328,10 @@ try{
         });
       };
       var tr=document.createElement("button");
-      tr.className="icon-mini";
-      tr.title="移到回收站";
-      tr.setAttribute("aria-label","移到回收站");
-      tr.innerHTML='<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M8 7l1 12h6l1-12"/></svg>';
+      tr.className="thread-trash";tr.type="button";tr.textContent="移到回收站";
       tr.onclick=function(ev){
         ev.stopPropagation();
+        actions.open=false;more.focus();
         if(!window.confirm("把「"+title+"」移到回收站？")) return;
         api("/api/thread?id="+encodeURIComponent(t.id),{method:"DELETE"}).then(function(d){
           if(d&&(d.error||d.type==="error")){setStatus(d.error||"无法移到回收站");return}
@@ -2370,12 +2343,17 @@ try{
           });
         });
       };
-      row.appendChild(b);
-      row.appendChild(classify);
-      row.appendChild(rn);
-      row.appendChild(tr);
+      tools.append(classify,rn,tr);
+      actions.append(more,tools);
+      row.append(b,actions);
       box.appendChild(row);
     });
+    if(!box.childElementCount){
+      var empty=document.createElement("p");
+      empty.className="resource-note";empty.setAttribute("role","status");
+      empty.textContent=q?"没有匹配的对话":projectFilter!=="*"?"此范围内还没有对话":"暂无历史对话";
+      box.appendChild(empty);
+    }
   }
   const welcome=$("empty").cloneNode(true);
   const transcript=$("log"), jumpLatest=$("jumpLatest");
@@ -2995,7 +2973,11 @@ try{
   // Remember the requested size ourselves. matchMedia lags behind the native
   // window animation, so reading it here made a second click expand again.
   var windowExpanded=window.matchMedia("(min-width:760px)").matches;
-  function updateWindowMode(){$("sizeLabel").textContent=windowExpanded?"收起":"展开"}
+  function updateWindowMode(){
+    var label=windowExpanded?"收起":"展开";
+    $("sizeLabel").textContent=label;
+    $("windowMode").title=label;
+  }
   updateWindowMode();
   $("windowMode").onclick=function(){
     windowExpanded=!windowExpanded;
@@ -3086,7 +3068,7 @@ try{
   function refresh(){
     return api("/api/threads").then(function(d){
       threads=(d.threads||[]).slice().sort(function(a,b){
-        return String(b.last_message_at||b.created_at||"").localeCompare(String(a.last_message_at||a.created_at||""));
+        return threadRecency(b).localeCompare(threadRecency(a));
       });
       renderThreads();
       renderProjects();
@@ -3100,15 +3082,23 @@ try{
       else b.removeAttribute("aria-current");
     });
     setExpanded(true);
-    var heads={threads:"对话",packs:"场景",knowledge:"知识",skills:"技能",mcp:"MCP",browser:"浏览器"};
+    var heads={threads:"历史会话",packs:"场景与专家",knowledge:"知识",skills:"技能",mcp:"MCP",browser:"浏览器"};
     $("threadSearchLabel").hidden=name!=="threads";
     $("threadOrganization").hidden=name!=="threads";
     $("projectOrganization").hidden=name!=="threads";
     if(name!=="threads") closeThreadMetadata();
     $("secHead").textContent=heads[name]||name;
+    $("secHead").parentElement.title=name==="threads"?"刷新对话":"返回对话";
     $("newThread").style.display=name==="threads"?"":"none";
     $("threads").style.display=name==="threads"?"":"none";
     $("composeList").style.display=name==="threads"?"none":"";
+    var panel=$("threads").closest(".list");
+    panel.scrollTop=0;
+    panel.querySelector(".list-scroll").scrollTop=0;
+    if(name!=="threads"&&document.defaultView.matchMedia("(max-width:759px)").matches){
+      panel.querySelector(".workspace-tools").open=false;
+      $("secHead").parentElement.focus();
+    }
     if(name==="threads") return refresh();
     loadCompose(name);
   }
@@ -3127,21 +3117,51 @@ try{
     }
     if(name==="packs"){
       return api("/api/packs").then(function(d){
-        (d.packs||[]).forEach(function(p){
-          var b=document.createElement("button");
-          b.className="row"+(p.overlay_eligible?"":" muted");
-          b.innerHTML="<strong>"+esc(p.name||p.id)+"</strong><small>"+(p.overlay_eligible?"套到当前对话":"召唤器不可用")+"</small>";
-          b.onclick=function(){
-            if(threadId!==ownerThread){loadCompose(name);return}
-            if(!threadId){setStatus("没有当前对话");return}
-            if(!p.overlay_eligible){setStatus("这个场景不能在召唤器套用");return}
-            api("/api/packs/apply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pack_id:p.id,thread_id:threadId})}).then(function(r){
-              setStatus((r&&r.error)||"已套到当前对话");
-            });
+        if(d.error||!Array.isArray(d.packs))throw new Error(d.error||"无法读取场景与专家");
+        if(!d.packs.length){markEmpty();return}
+        var note=document.createElement("p");note.className="resource-note";
+        note.textContent="每段对话只用一个模板，切换会替换当前模板。";box.appendChild(note);
+        var owner=threads.find(function(t){return t.id===ownerThread}),applying=false;
+        d.packs.forEach(function(p){
+          var kind=p.kind==="expert"?"专家":"场景";
+          var current=owner&&owner.mission_pack_id===p.id;
+          var reason=p.disabled?"已停用":p.apply_blocked?"暂不可用":p.overlay_eligible!==true?"快速对话不可用":!ownerThread?"请先选择对话":"";
+          var row=document.createElement(reason?"div":"details");
+          var label=document.createElement(reason?"div":"summary");
+          label.className="row"+(reason?" muted":"");
+          if(current)label.setAttribute("aria-current","true");
+          var info=kind+(current?" · 使用中":"")+(reason?" · "+reason:current?"":" · 可用");
+          label.innerHTML="<strong>"+esc(p.name||p.id)+"</strong><small>"+info+"</small>";
+          row.className="pack-choice";row.appendChild(label);box.appendChild(row);
+          if(reason)return;
+          row.setAttribute("name","template-options");
+          if(p.suitable_for||p.description){
+            var preview=document.createElement("p");
+            preview.textContent=p.suitable_for||p.description;row.appendChild(preview);
+          }
+          var destination=document.createElement("p");
+          destination.textContent=owner?"对话 · "+quickThreadTitle(owner):"当前对话";
+          var apply=document.createElement("button");apply.type="button";
+          apply.textContent=current?"重新应用":owner&&owner.mission_pack_id?"替换当前模板":"用于本对话";
+          apply.onclick=function(){
+            if(threadId!==ownerThread||revision!==composeRevision||sec!==name||applying)return;
+            if(busy){setStatus("请在回复结束后切换模板");return}
+            applying=true;apply.disabled=true;
+            api("/api/packs/apply",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pack_id:p.id,thread_id:ownerThread})}).then(function(r){
+              if(threadId!==ownerThread||revision!==composeRevision||sec!==name)return;
+              if(!r||r.type!=="pack.applied"||!r.thread||r.thread.id!==ownerThread||r.thread.mission_pack_id!==p.id){
+                setStatus(r&&r.error||"未确认模板变更，请刷新核实");return;
+              }
+              var active=threads.find(function(t){return t.id===ownerThread});
+              if(active)active.mission_pack_id=r.thread.mission_pack_id;
+              setStatus("已用于本对话 · "+(p.name||p.id));
+              loadCompose(name);
+            }).catch(function(){if(threadId===ownerThread&&revision===composeRevision&&sec===name)setStatus("未确认模板变更，请刷新核实")})
+              .finally(function(){applying=false;apply.disabled=false});
           };
-          box.appendChild(b);
+          row.append(destination,apply);
         });
-      }).catch(function(e){setStatus(String(e&&e.message||e))}).then(markEmpty);
+      }).catch(function(e){box.textContent=String(e&&e.message||e)});
     }
     if(name==="browser"){
       box.innerHTML='<p class="resource-note">连接现有 Chrome。后台连接会尽量避免展示窗口；需要查看操作时展示浏览器。网页操作仍需要已连接的 CMspark 扩展。</p>';

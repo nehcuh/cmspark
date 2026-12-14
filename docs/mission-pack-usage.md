@@ -110,10 +110,17 @@
 
 ## 4. 切换到 enterprise 并开启 Shell
 
-> **插件里没有「一键切 enterprise」开关**（刻意：高危能力不走 Chrome Web Store 默认通道）。  
-> 本机试用请改 Companion 配置；企业环境可由安装器写入。
+> **集成版可在侧栏「设置 → 工具与集成 → 本机能力」经两步明确确认切换到 `enterprise`**（无一键静默开关；独立桌面版仅提供 `community` 档）。  
+> 如需离线预置，也可直接改 Companion 配置或由企业安装器写入。
 
-### 4.1 改配置（必做）
+### 4.1 切换到 enterprise
+
+**方式 A — 侧栏设置（集成版推荐）**
+
+1. 打开 **设置 → 工具与集成 → 本机能力**，点击 **「切换到 enterprise」** 并完成明确确认。
+2. 切换生效后即可在当前页面查看 `shell` 提供状态，无需重启。
+
+**方式 B — 改配置文件（离线预置）**
 
 1. 完全退出 / 停止 Companion（避免写配置被运行中进程覆盖或读到旧值）。
 2. 打开配置文件：
@@ -130,19 +137,12 @@
 
 4. **保存文件后重新启动 Companion**（改 profile / modules 后**必须重启**，Side Panel 再点「刷新」）。
 
-### 4.2 启用 shell 模块
+### 4.2 shell 的提供方式
 
-任选其一：
+`shell` 由 `enterprise` 能力档直接提供，面板与设置中**不再**有单独的「启用 shell」开关：
 
-**方式 A — 任务包面板（推荐）**
-
-1. 确认已按 4.1 切到 `enterprise` 并重启。
-2. 打开 **任务包**，在 **「模块 shell 未启用」** 横幅点 **「启用」**。
-3. 横幅应消失；若仍在，点「刷新」并对照 [§9](#9-常见现象排错)。
-
-**方式 B — 直接写 config**
-
-在 `modules.shell` 中设 `"enabled": true`（完整示例见 [§7](#7-配置片段示例)），保存并**重启 Companion**。
+1. 按 [§4.1](#41-切换到-enterprise) 切换到 `enterprise` 后，`shell` 即处于可提供状态；每次执行 `shell_exec` 仍需单独经过 **L2 确认**。
+2. 在 **场景与专家 → 本机能力** 中可查看 `shell` 只读状态，并通过「前往能力档确认升档」直达 **设置 → 工具与集成 → 本机能力**（若状态未知，请点「刷新本机能力列表」并对照 [§9](#9-常见现象排错)）。
 
 ### 4.3 使用受控 Shell
 
@@ -163,7 +163,7 @@
 
 ## 5. 开启 NetSec 端口探测
 
-同样要求 **`capability_profile: "enterprise"`**（步骤同 [§4.1](#41-改配置必做)）。
+同样要求 **`capability_profile: "enterprise"`**（步骤同 [§4.1](#41-切换到-enterprise)）。
 
 ### 5.1 配置 allowlist（扫描前必做）
 
@@ -270,7 +270,7 @@
 
 | 现象 | 可能原因 | 怎么处理 |
 |------|----------|----------|
-| 一直显示「模块 shell/netsec 未启用」，点启用无效 | `capability_profile` 仍是 `community` | 按 [§4.1](#41-改配置必做) 改成 `enterprise` 并**重启** |
+| 一直显示「模块 shell/netsec 未启用」，点启用无效 | `capability_profile` 仍是 `community` | 按 [§4.1](#41-切换到-enterprise) 切换到 `enterprise`（若手动改配置需**重启**） |
 | 已改 config 仍像 community | Companion 未重启 / 改错文件 / JSON 解析失败回退默认 | 确认路径 `~/.cmspark-agent/config.json`；重启；看 Companion 日志是否报 config 损坏 |
 | Pack「应用到当前线程」按钮灰掉 | `apply_blocked`：缺模块，或 enterprise Pack 在 community | 先开齐 `requires_modules`；企业 Pack 需 enterprise profile |
 | `workspace_*` 报 default sandbox / 路径逃逸 | 内置目录创建失败，或路径试图逃出根目录 | 检查 `~/CMspark-project` 权限（或在设置里改选默认工作目录）；或选中线程 → **选择工作区** 绑定明确目录 |

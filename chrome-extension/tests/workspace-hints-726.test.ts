@@ -133,3 +133,13 @@ test("#726 duplicate active-ID refusal remains bounded until actual selection/co
   shell(o, "later", "/not-collected"); assert.equal(o.view()?.rows.length, 1); assert.equal(o.view()?.rows[0].path, "/verified")
   o.select("B", 2); o.select("A", 3); shell(o, "new", "/new"); assert.equal(o.view()?.rows[0].path, "/new")
 })
+
+test("#1092 a picker owned by the template panel cannot retarget coding or clear the global status", () => {
+  const coding = panel()
+  coding.reply({ request_id: undefined, id: "packs-picker:foreign" })
+  assert.deepEqual(coding.paths, [])
+  const ws = hook()
+  ws.action({ type: "SET_PROCESSING_STATUS", status: "正在核对" })
+  ws.send({ type: "workspace.pick_result", id: "packs-picker:foreign", error: "cancelled" })
+  assert.equal(ws.state().processingStatus, "正在核对")
+})

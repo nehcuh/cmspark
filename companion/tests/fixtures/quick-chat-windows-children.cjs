@@ -89,4 +89,29 @@ function observeQuickChatChildren({ profile, isBrowser, matchesAppLaunch, helper
   }
 }
 
-module.exports = { observeQuickChatChildren, parseHandoffReceipt, uptimeTick }
+// The Chrome app target URL exists before the first document commits. Observe
+// the first matching HTTP exchange independently of the renderer and caption.
+// Never write the URL, headers, cookie or response body to the trace.
+function observeQuickChatDocument(port, record) {
+  const starts = channel('http.server.request.start')
+  let active = true
+  function stop() {
+    active = false
+    starts.unsubscribe(start)
+  }
+  function start({ request, response }) {
+    if (!active || request.socket.localAddress !== '127.0.0.1' || request.socket.localPort !== port ||
+        request.headers.host !== '127.0.0.1:' + port || request.method !== 'GET' || request.url !== '/') return
+    starts.unsubscribe(start)
+    const emit = event => {
+      if (active) record({ role: 'document', event, tick: uptimeTick() })
+    }
+    emit('request')
+    response.once('finish', () => emit(response.statusCode === 200 ? 'finish' : 'non-200'))
+    response.once('close', () => { if (!response.writableFinished) emit('interrupted') })
+  }
+  starts.subscribe(start)
+  return stop
+}
+
+module.exports = { observeQuickChatChildren, observeQuickChatDocument, parseHandoffReceipt, uptimeTick }

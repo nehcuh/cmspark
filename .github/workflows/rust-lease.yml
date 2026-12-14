@@ -1,0 +1,35 @@
+name: Rust lease parity
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/rust-lease.yml'
+      - '.nvmrc'
+      - 'companion/src/ws/composer-lease.ts'
+      - 'rust/lease/**'
+      - 'rust/verification/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: node scripts/version-lockstep.mjs --check
+      - name: Check saved Anneal receipts against the Rust and Lean sources
+        run: bash rust/verification/check.sh --check-receipts
+      - name: Check Rust candidate and replay Companion lease behavior
+        working-directory: rust/lease
+        run: |
+          rustc --version
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          node --experimental-strip-types parity.mjs
