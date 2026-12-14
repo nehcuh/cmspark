@@ -84,7 +84,7 @@ test("the first shell_exec module failure renders navigation on the tool card", 
   assert.deepEqual(sent.filter(message => FORBIDDEN.includes(message?.type)), [])
 })
 
-test("a formatted enterprise gate chat.error still exposes navigation after the machine code is removed", async () => {
+test("a formatted enterprise gate chat.error still exposes navigation and preserves normalized shell/netsec guidance", async () => {
   const { gateErrorChatMessage } = await import("../src/sidepanel/utils/shell-enable-navigation")
   const format = loadFormatChatErrorLine()
   const formatted = format("non_recoverable", "enterprise_profile_required — set capability_profile=enterprise for shell/netsec")
@@ -92,9 +92,40 @@ test("a formatted enterprise gate chat.error still exposes navigation after the 
   assert.match(formatted, /本机能力未开启或当前安装通道不足/)
   const message = gateErrorChatMessage(formatted, "thread-a", "id-formatted")
   assert.deepEqual(message.shellEnableNavigation, { packs: true, settingsSection: "integrations" })
-  assert.match(message.content, /本机能力/)
+  assert.match(message.content, /shell 随 enterprise 档提供/)
+  assert.match(message.content, /设置 → 工具与集成 → 本机能力/)
+  assert.match(message.content, /不要去找 shell 电源/)
+  assert.doesNotMatch(message.content, /开启对应电源/)
+
+  // Companion-formatted NetSec disabled error must stay consistent with tools-network and never emit shell buttons.
+  const netsecFormatted = format(
+    "non_recoverable",
+    "module_disabled:netsec — enable in settings (modules.set_enabled) before use\nsettings_path: 设置 → 工具与集成 → 网络授权（NetSec）",
+  )
+  const netsecMsg = gateErrorChatMessage(netsecFormatted, "thread-a", "id-netsec-formatted")
+  assert.equal(netsecMsg.shellEnableNavigation, undefined)
+  assert.match(netsecMsg.content, /网络扫描（NetSec）未开启/)
+  assert.match(netsecMsg.content, /设置 → 工具与集成 → 网络授权/)
+  assert.doesNotMatch(netsecMsg.content, /开启对应电源|侧栏.*场景/)
+
+  // Human-edited normalized explanations must be preserved verbatim even when remarks mention
+  // phrases like "工具白名单", while true tool_not_allowed / scope refusals still map normally.
+  const customNote = "本机能力未开启：无独立电源，请按团队规范在能力档确认。"
+  assert.equal(humanizeSidepanelGateError(customNote), customNote)
+
+  const editedNetsecList = "网络扫描（NetSec）未开启。请到「设置 → 工具与集成 → 网络授权」核对。茉莉备注：本次只看状态，保留现有清单。"
+  const editedNetsecWhitelist = "网络扫描（NetSec）未开启。请到「设置 → 工具与集成 → 网络授权」核对。茉莉备注：本次只看状态，保留现有工具白名单。"
+  for (const note of [editedNetsecList, editedNetsecWhitelist]) {
+    const m = gateErrorChatMessage(note, "thread-a", "id-edited")
+    assert.equal(m.shellEnableNavigation, undefined)
+    assert.equal(m.content, note)
+  }
+  assert.match(humanizeSidepanelGateError("tool_not_allowed"), /本对话工具面已收窄/)
+  assert.match(humanizeSidepanelGateError("NETSEC_SCOPE target denied"), /设置 → 工具与集成 → 网络授权/)
+
   const other = gateErrorChatMessage(format("non_recoverable", "NETSEC_SCOPE target denied"), "thread-a", "id-other")
   assert.equal(other.shellEnableNavigation, undefined)
+  assert.match(other.content, /设置 → 工具与集成 → 网络授权/)
 })
 
 function latestList(ui: { messages: Array<{ type?: string; id?: unknown }> }) {
@@ -103,10 +134,20 @@ function latestList(ui: { messages: Array<{ type?: string; id?: unknown }> }) {
   return { id: request!.id }
 }
 
-test("shell scene row follows provision and netsec keeps its power button", () => {
-  // Enterprise no longer has a shell power switch, so this row cannot send modules.set_enabled for shell.
+test("shell and netsec scene rows stay read-only navigation while unreviewed appsec keeps its existing button", () => {
+  // Enterprise no longer has a shell power switch, and netsec's single authoritative home is
+  // Settings tools-network (#798), so neither row sends modules.set_enabled from PacksPanel.
   const ui = packsPanel()
-  ui.deliver({ ...latestList(ui), type: "modules.list", shell_provision: "community", modules: { shell: { available: true, enabled: false }, netsec: { available: true, enabled: false } } })
+  ui.deliver({
+    ...latestList(ui),
+    type: "modules.list",
+    shell_provision: "community",
+    modules: {
+      shell: { available: true, enabled: false },
+      appsec: { available: true, enabled: false },
+      netsec: { available: true, enabled: false },
+    },
+  })
   const view = ui.render()
   const shown = ui.rows(view).map((node: any) => textOf(node)).join("")
   assert.match(shown, /确认升档后可用/)
@@ -114,8 +155,11 @@ test("shell scene row follows provision and netsec keeps its power button", () =
   const beforeProfile = ui.messages.length
   ui.button("前往能力档确认升档").props.onClick()
   assert.deepEqual(ui.messages.slice(beforeProfile).filter(message => FORBIDDEN.includes(message?.type)), [])
-  ui.buttonIn(view, "网络扫描", "开启").props.onClick()
-  assert.equal(JSON.stringify(ui.messages.filter(message => message.type === "modules.set_enabled").at(-1)), JSON.stringify({ type: "modules.set_enabled", module: "netsec", enabled: true }))
+  const beforeNetsecNav = ui.messages.length
+  ui.buttonIn(view, "网络扫描", "前往网络授权").props.onClick()
+  assert.deepEqual(ui.messages.slice(beforeNetsecNav).filter(message => FORBIDDEN.includes(message?.type)), [])
+  ui.buttonIn(view, "应用安全场景", "开启").props.onClick()
+  assert.equal(JSON.stringify(ui.messages.filter(message => message.type === "modules.set_enabled").at(-1)), JSON.stringify({ type: "modules.set_enabled", module: "appsec", enabled: true }))
   ui.deliver({ type: "error", error: "SHELL_PROVISION_RESULT_UNKNOWN" })
   const unknown = ui.render()
   assert.match(ui.rows(unknown).map((node: any) => textOf(node)).join(""), /提供状态未知/)
@@ -124,7 +168,16 @@ test("shell scene row follows provision and netsec keeps its power button", () =
   const refreshMessages = ui.messages.slice(beforeRefresh)
   assert.deepEqual(refreshMessages.map(message => message.type), ["modules.list"])
   assert.deepEqual(refreshMessages.filter(message => FORBIDDEN.includes(message.type)), [])
-  ui.deliver({ ...latestList(ui), type: "modules.list", shell_provision: "provided", modules: { shell: { available: true, enabled: true }, netsec: { available: true, enabled: true } } })
+  ui.deliver({
+    ...latestList(ui),
+    type: "modules.list",
+    shell_provision: "provided",
+    modules: {
+      shell: { available: true, enabled: true },
+      appsec: { available: true, enabled: true },
+      netsec: { available: true, enabled: true },
+    },
+  })
   const providedView = ui.render()
   const provided = ui.rows(providedView).map((node: any) => textOf(node)).join("")
   assert.match(provided, /已由 enterprise 档提供/)

@@ -283,7 +283,7 @@ cmspark-agent outbound-grant issue --caller-id codex --label Codex
 
 stdout 只印一次 `cmg_…`，以及 `CMSPARK_OUTBOUND_GRANT` / `CMSPARK_OUTBOUND_CALLER_ID` / `CMSPARK_OUTBOUND_PORT` 和本机 `command` / `args`。这把钥匙不是扩展配对码。
 
-`CMSPARK_OUTBOUND_CALLER_ID` **必须**和签发时的 caller 逐字相同。侧栏在「设置 → 本机与工具 → 调用方 caller_id」里填；命令行是 `--caller-id`。下面示例里的 `codex`、`grok-build`、`claude-code` 是不同调用方，不要混用：钥匙签成 `grok-build`、配置里却写 `codex`，会 `GRANT_CALLER_MISMATCH`。
+`CMSPARK_OUTBOUND_CALLER_ID` **必须**和签发时的 caller 逐字相同。侧栏在「设置 → 工具与集成 → 调用方 caller_id」里填；命令行是 `--caller-id`。下面示例里的 `codex`、`grok-build`、`claude-code` 是不同调用方，不要混用：钥匙签成 `grok-build`、配置里却写 `codex`，会 `GRANT_CALLER_MISMATCH`。
 
 可选：`--allow-page-export` 把「允许该 caller 把页文/截图发给其云模型」写在钥匙上（可撤销）。**这不跳过确认台**：首次外泄仍须操作者 HITL。编程助手自己 `acknowledge` **不够**。
 
