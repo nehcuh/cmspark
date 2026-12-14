@@ -399,6 +399,10 @@ uv run --no-project --with playwright python companion/scripts/test-web-surfaces
 
 前台观察器在原采样轮次记录自有可见启动标题 `127.0.0.1_/` 与最终标题各自的候选数，唯一匹配时记录其 HWND/PID，同时读取当前前台 HWND/PID 和本轮 tick。观察结束后一次写入 `foreground-samples`，最多 128 轮，`incomplete` 标示记录不完整。启动标题只用于观察；通过仍要求原截止前采到最终标题的自有前台窗口，随后与 CDP 和实际紧凑窗口核对。
 
+Windows 快速对话的冷启动和首次启动对照在四台独立机器运行。左、右键各保留一次直接启动。另两台沿用 [#1084](https://github.com/nehcuh/cmspark/pull/1084) 的首启对照，在不同临时目录加载本机标记页，确认所属进程全部退出，再执行同样的真实手势。首启对照的导航预算为 60 秒。四次手势都从菜单放开起算，10 秒内必须取得正式标题的自有前台窗口。整例仍为 180 秒。对照不能抵消冷启动失败。
+
+[托管机的一次冷启动](https://github.com/nehcuh/cmspark/actions/runs/49189255791/job/151320273796)在手势后 11906 毫秒取得端口，13953 毫秒收到文档请求，13968 毫秒完成本机响应，14984 毫秒观测到页面和输入焦点就绪。此时端口出现前就已超过前台预算。浏览器导航计时另以导航开始为零点，两组值不可直接相减。记录只含阶段、布尔值和时间，不收集网页内容或凭据。
+
 ## #473 对话管理
 
 `uv run --no-project --with playwright python chrome-extension/scripts/test-thread-management-ui.py`（先 `nvm use 22`）验证真实 App 在320/390/759/760/1440宽度的创建/管理入口、手动分类保存与拒绝、AI标签保留、AI提取/规则整理/图谱调用，以及320短屏下停止/风险/确认优先级。运行时传输为隔离 fixture，不连接真实 Companion。后端 `thread-digest.test.ts` 验证分类字段通过真实路由写入、AI digest 替换后 reload 仍保留、非法输入拒绝；扩展 `thread-management.test.ts` 验证 ACK/错请求/未回显字段不构成保存成功。

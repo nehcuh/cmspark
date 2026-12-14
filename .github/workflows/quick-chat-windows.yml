@@ -11,11 +11,25 @@ permissions:
 
 jobs:
   quick-chat-windows:
-    name: quick-chat-windows (${{ matrix.gesture }})
+    name: quick-chat-windows (${{ matrix.gesture }})${{ matrix.suffix }}
     strategy:
       fail-fast: false
       matrix:
-        gesture: [left, right]
+        # The original cold gesture and the isolated first-launch control
+        # have separate VMs. Neither result substitutes for the other.
+        include:
+          - gesture: left
+            suffix: ''
+            phase: cold
+          - gesture: right
+            suffix: ''
+            phase: cold
+          - gesture: left
+            suffix: ' after isolated launch'
+            phase: isolated
+          - gesture: right
+            suffix: ' after isolated launch'
+            phase: isolated
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -50,12 +64,13 @@ jobs:
         env:
           CMSPARK_QUICK_CHAT_WINDOWS_917: '1'
           CMSPARK_QUICK_CHAT_GESTURE: ${{ matrix.gesture }}
+          CMSPARK_917_LAUNCH: ${{ matrix.phase }}
         run: node companion/scripts/run-tests.mjs .test-dist/tests/quick-chat-windows-917.test.js
       - name: Preserve isolated input events and desktop evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: quick-chat-windows-${{ matrix.gesture }}-${{ github.sha }}
+          name: quick-chat-windows-${{ matrix.gesture }}-${{ matrix.phase }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}\cmspark-quick-chat-917-*.png
             ${{ runner.temp }}\cmspark-quick-chat-917-*.jsonl

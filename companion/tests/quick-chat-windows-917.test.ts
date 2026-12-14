@@ -3,12 +3,14 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { channel } from 'node:diagnostics_channel'
 import fs from 'node:fs'
+import type net from 'node:net'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import WebSocket from 'ws'
+import { planSummonerShellOpen, resolveSummonerBrowserPath } from '../src/summoner/shell-open'
 
 const gesture = process.env.CMSPARK_QUICK_CHAT_GESTURE
 const enabled = process.platform === 'win32' && process.env.CMSPARK_QUICK_CHAT_WINDOWS_917 === '1' && (gesture === 'left' || gesture === 'right')
@@ -44,21 +46,23 @@ class Cdp {
     socket.on('error', close)
   }
 
-  call(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> {
+  // A call ends by its own timeout, 15 s unless its caller, which keeps one budget for several
+  // calls, gives it less.
+  call(method: string, params: Record<string, unknown> = {}, sessionId?: string, timeoutMs = 15_000): Promise<any> {
     if (this.failed) return Promise.reject(new Error('CDP_CLOSED'))
     const id = ++this.sequence
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
         reject(new Error('CDP_TIMEOUT:' + method))
-      }, 15_000)
+      }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
       this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
     })
   }
 
-  async attach(targetId: string): Promise<string> {
-    const result = await this.call('Target.attachToTarget', { targetId, flatten: true })
+  async attach(targetId: string, timeoutMs = 15_000): Promise<string> {
+    const result = await this.call('Target.attachToTarget', { targetId, flatten: true }, undefined, timeoutMs)
     return result.sessionId
   }
 
@@ -66,15 +70,15 @@ class Cdp {
     this.socket.terminate()
   }
 
-  async evaluate(sessionId: string, expression: string): Promise<any> {
-    const result = await this.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)
+  async evaluate(sessionId: string, expression: string, timeoutMs = 15_000): Promise<any> {
+    const result = await this.call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId, timeoutMs)
     if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails))
     return result.result?.value
   }
 }
 
-async function connect(url: string): Promise<Cdp> {
-  const socket = new WebSocket(url, { handshakeTimeout: 5000 })
+async function connect(url: string, handshakeTimeoutMs = 5000): Promise<Cdp> {
+  const socket = new WebSocket(url, { handshakeTimeout: handshakeTimeoutMs })
   await new Promise<void>((resolve, reject) => {
     socket.once('open', resolve)
     socket.once('error', reject)
@@ -113,6 +117,25 @@ function appBrowserExitWaiter(ids: number[], probe: (id: number, signal: 0) => b
     }
     return pending.size === 0
   })
+}
+
+// The step of a control launch, by the order it takes them.
+type LaunchStep = 'start' | 'port' | 'connect' | 'page' | 'attach' | 'document' | 'processes'
+// What a launch that did not finish reports of its error: a code, and where that code needs one,
+// a name this test or the runtime owns. Never the text of the error, which can name a path of
+// the machine. A call is never given more time than the launch has left, so a call that timed
+// out with nothing left is the launch's budget ending.
+function failureCode(error: unknown, budgetEnded = false): { code: string; detail?: string } {
+  const text = error instanceof Error ? error.message : ''
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code
+  if (text === 'WAIT_TIMEOUT' || text === 'CDP_CLOSED' || text === 'CDP_REJECTED') return { code: text }
+  if (text === 'Opening handshake has timed out') return { code: budgetEnded ? 'WAIT_TIMEOUT' : 'CONNECT_TIMEOUT' }
+  // The method is one this test calls; the identifier is one of the runtime's own.
+  const timeout = /^CDP_TIMEOUT:([A-Za-z]+(?:\.[A-Za-z]+)?)$/.exec(text)
+  if (timeout) return budgetEnded ? { code: 'WAIT_TIMEOUT' } : { code: 'CDP_TIMEOUT', detail: timeout[1] }
+  if (code === 'ERR_ASSERTION') return { code: 'ASSERTION' }
+  if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,31}$/.test(code)) return { code: 'SYSTEM', detail: code }
+  return { code: 'OTHER' }
 }
 
 async function requestAppCleanup(tray: ChildProcess) {
@@ -526,6 +549,123 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
     await execFileAsync(process.execPath, ['dist/index.js', 'daemon', 'stop'], { cwd: path.resolve('.'), env: env(fallback), timeout: 20_000 }).catch(() => {})
   }
 
+  // The browser the product would start under the isolated environment; its path never leaves the job.
+  const isolatedBrowserPath = () => {
+    const childEnv = env(false)
+    const localAppData = process.env.LOCALAPPDATA
+    try {
+      process.env.LOCALAPPDATA = childEnv.LOCALAPPDATA
+      return resolveSummonerBrowserPath('win32', undefined, childEnv.PATH || '')
+    } finally {
+      if (localAppData === undefined) delete process.env.LOCALAPPDATA
+      else process.env.LOCALAPPDATA = localAppData
+    }
+  }
+  // A loopback page of this test for a control launch: one static document with a marker
+  // element, served only for the time of that launch, so that a control page never reaches
+  // the product's own server.
+  const controlPage = async () => {
+    const document = '<!doctype html><meta charset="utf-8"><title>control</title><h1>control</h1><p id="control-marker">control</p>'
+    const server = http.createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      response.end(document)
+    })
+    await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
+    return {
+      address: 'http://127.0.0.1:' + (server.address() as net.AddressInfo).port + '/',
+      close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections() }),
+    }
+  }
+  // Adapted from #1084. The control and the cold menu job run in different
+  // VMs. This control uses a sibling profile and must completely exit first.
+  const launchControl = async () => {
+    const budgetMs = 60_000
+    const receipt: Record<string, unknown> = {}
+    let page: Awaited<ReturnType<typeof controlPage>> | undefined
+    let child: ChildProcess | undefined
+    let warm: Cdp | undefined
+    let spawnTick = 0
+    let ownedExit: ReturnType<typeof appBrowserExitWaiter> | undefined
+    let step: LaunchStep = 'start'
+    const begunTick = uptimeTick()
+    const left = () => Math.max(0, budgetMs - (uptimeTick() - begunTick))
+    const within = () => {
+      const remaining = budgetMs - (uptimeTick() - begunTick)
+      if (remaining <= 0) throw new Error('WAIT_TIMEOUT')
+      return Math.ceil(Math.min(15_000, remaining))
+    }
+    const poll = <T>(probe: () => T | false | Promise<T | false>) => waitFor<T>(() => { within(); return probe() }, budgetMs)
+    try {
+      const dataDir = path.join(root, 'first-launch-0')
+      const childEnv = env(false)
+      const browserPath = isolatedBrowserPath()
+      if (!browserPath) { receipt.skipped = 'no-browser'; return receipt }
+      page = await controlPage()
+      const plan = planSummonerShellOpen(page.address, { platform: 'win32', browserPath, userDataDir: dataDir })
+      if ('error' in plan || plan.kind !== 'app-window') { receipt.skipped = 'no-app-browser'; return receipt }
+      spawnTick = uptimeTick()
+      receipt.spawnTick = spawnTick
+      child = spawn(plan.command, [...plan.args, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0'], { env: childEnv, stdio: 'ignore', windowsHide: false })
+      await new Promise<void>((resolve, reject) => { child!.once('spawn', resolve); child!.once('error', reject) })
+      step = 'port'
+      const parts = await poll(() => readAppPort(path.join(dataDir, 'DevToolsActivePort'), () => {}))
+      receipt.spawnToPortMs = uptimeTick() - spawnTick
+      receipt.portTick = uptimeTick()
+      step = 'connect'
+      warm = await connect('ws://127.0.0.1:' + parts[0] + parts[1], Math.min(5_000, within()))
+      step = 'page'
+      const target = await poll(async () => ((await warm!.call('Target.getTargets', {}, undefined, within())).targetInfos as any[]).find(row => row.type === 'page')?.targetId)
+      receipt.spawnToPageMs = uptimeTick() - spawnTick
+      receipt.pageTick = uptimeTick()
+      // A new page target reports its document complete while it still shows the initial
+      // empty one, so what counts is the document the launch asked for: its marker exists
+      // only after the first navigation has committed, in the first renderer. Everything a
+      // page needs the first time, the fonts and the renderer code included, happens there.
+      step = 'attach'
+      const session = await warm.attach(target, within())
+      step = 'document'
+      await poll(() => warm!.evaluate(session,
+        `location.href === ${JSON.stringify(page!.address)} && document.readyState === 'complete' && document.getElementById('control-marker') !== null`, within()))
+      receipt.spawnToDocumentMs = uptimeTick() - spawnTick
+      receipt.documentTick = uptimeTick()
+      // The processes this launch owns now, so that its closing is confirmed for all of them.
+      step = 'processes'
+      const owned = ((await warm.call('SystemInfo.getProcessInfo', {}, undefined, within())).processInfo as any[]).map(entry => entry.id)
+      assert.ok(owned.includes(child.pid))
+      within()
+      receipt.processes = owned.length
+      ownedExit = appBrowserExitWaiter(owned)
+    } catch (error) {
+      // What the launch was doing when it stopped, how long it had taken and a code. The text
+      // of the error stays on the machine: it can name a path.
+      const { code, detail } = failureCode(error, left() <= 0)
+      receipt.failure = { code, step, afterMs: Math.min(99_999, Math.ceil(uptimeTick() - begunTick)), ...(detail ? { detail } : {}) }
+    } finally {
+      if (warm) { await warm.call('Browser.close').catch(() => {}); warm.close() }
+      else if (child && typeof child.pid === 'number') child.kill()
+      if (child && spawnTick) {
+        // Closing counts only when the process is gone and so is every process the launch owned.
+        const gone = ownedExit ? ownedExit().then(() => true, () => false) : Promise.resolve(true)
+        const closed = await Promise.race([
+          Promise.all([exit(child), gone]).then(() => true, () => false),
+          new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 15_000); timer.unref() }),
+        ])
+        if (closed === null && typeof child.pid === 'number') {
+          child.kill()
+          await Promise.race([
+            exit(child).then(() => true, () => true),
+            new Promise<null>(resolve => { const timer = setTimeout(() => resolve(null), 5_000); timer.unref() }),
+          ])
+        }
+        receipt.ownedGone = await gone
+        receipt.closed = closed === true && child.exitCode === 0 && receipt.ownedGone === true
+        receipt.totalMs = uptimeTick() - spawnTick
+      }
+      if (page) await page.close().catch(() => {})
+    }
+    return receipt
+  }
+
   const systemReg = () => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
   const edgePolicyKey = 'HKCU\\Software\\Policies\\Microsoft\\Edge'
   const readHideFirstRun = async (): Promise<number | null> => {
@@ -724,6 +864,18 @@ test(`Windows tray quick chat (${gesture ?? 'unset'}) opens a real focused app w
 
     stage = 'REAL_TRAY_MENU'
     await waitFor(trayReady)
+    const launch = process.env.CMSPARK_917_LAUNCH ?? 'cold'
+    assert.ok(launch === 'cold' || launch === 'isolated')
+    if (launch === 'isolated') {
+      stage = 'APP_BROWSER_FIRST_LAUNCH'
+      const first = await launchControl()
+      console.log('COLD_LAUNCH_CONTROL_917', JSON.stringify(first))
+      assert.equal(first.skipped, undefined)
+      assert.equal(first.failure, undefined)
+      assert.equal(first.closed, true)
+      assert.equal(fs.existsSync(path.join(profile, 'DevToolsActivePort')), false)
+      stage = 'REAL_TRAY_MENU'
+    }
     const menu = await driver('open')
     console.log('TRAY_MENU_917', gesture, JSON.stringify(menu))
     assert.equal(menu.menuItem, '快速对话')
