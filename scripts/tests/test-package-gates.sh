@@ -724,7 +724,15 @@ if command -v node >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
         fs.mkdirSync(path.dirname(target), { recursive: true })
         fs.copyFileSync(path.join(source, relative), target)
       }
-    ' "${ROOT}" "$1"
+      // Model an archived release in the disposable checkout. The real
+      // changelog may contain pending changes while a branch is in review.
+      // Cases 5 and 5b independently inject pending notes and a missing header.
+      const log = path.join(destination, "CHANGELOG.md")
+      const text = fs.readFileSync(log, "utf8")
+      const pending = /^## \[Unreleased\]\r?\n[\s\S]*?(?=^## )/m
+      if (!pending.test(text)) throw new Error("Missing release fixture boundaries")
+      fs.writeFileSync(log, text.replace(pending, "## [Unreleased]\n\n"))
+    ' "${ROOT}" "$1" || return 1
     node "$1/scripts/version-lockstep.mjs" "$2" >/dev/null
   }
   rg_setup() {
