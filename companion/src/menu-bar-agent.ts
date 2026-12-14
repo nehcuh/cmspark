@@ -1730,8 +1730,7 @@ export function handleSummonerInbound(evt: SummonerInboundEvt): void {
 
 async function runMiniAction(action: DesktopMiniAction, signal: AbortSignal, timing?: MiniTiming): Promise<void> {
   if (action === "chat") {
-    // The tray and the Mini cat share the same build-selected chat entry.
-    if (!signal.aborted) await handleAction({ type: "summoner" })
+    if (!signal.aborted) await openSummonerWebShell("")
     return
   }
   const client = companionClient
@@ -1973,13 +1972,9 @@ async function toggleSummonerWebShell(threadId: string): Promise<void> {
 // Action dispatch — routes tray clicks to handlers
 // ---------------------------------------------------------------------------
 
-// Fixed by the macOS packager. A runtime environment variable must never switch the route.
-declare const __CMSPARK_RUST_DESKTOP__: boolean
 async function handleAction(action: TrayMenuAction): Promise<void> {
   console.log("[menu-bar] handleAction:", action.type)
-  const rustDesktop = typeof __CMSPARK_RUST_DESKTOP__ !== "undefined" && __CMSPARK_RUST_DESKTOP__
-  const route = rustDesktop && action.type === "summoner" ? "summoner-toggle" : action.type
-  switch (route) {
+  switch (action.type) {
     case "start": await startCompanion(); break
     case "stop": await stopCompanion(); break
     case "restart": await restartCompanion(); break
@@ -1999,8 +1994,7 @@ async function handleAction(action: TrayMenuAction): Promise<void> {
         safeNotify({ title: "CMspark 工作台", message: "Companion 未连接，无法打开工作台", timeout: 5 })
       } else {
         try {
-          const view = rustDesktop && route === "desktop" ? "workspace" : "compact"
-          const reply = await companionClient.sendAppRequest("desktop.open", { view }, 30_000)
+          const reply = await companionClient.sendAppRequest("desktop.open", { view: "compact" }, 30_000)
           if (reply?.ok !== true) safeNotify({ title: "CMspark 工作台", message: "无法打开原生工作台，请检查程序包是否完整。", timeout: 5 })
         } catch { safeNotify({ title: "CMspark 工作台", message: "工作台连接失败，请重试。", timeout: 5 }) }
       }

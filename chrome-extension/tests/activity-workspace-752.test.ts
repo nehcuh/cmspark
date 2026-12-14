@@ -1,4 +1,3 @@
-import { privateActivityPort } from './helpers/activity-private-port'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -12,7 +11,7 @@ const recorded = JSON.parse(fs.readFileSync('../companion/tests/fixtures/activit
 function runtime() {
   const listeners = new Set<(message: any) => void>()
   const sent: any[] = []
-  ;(globalThis as any).chrome = { runtime: { connect: privateActivityPort(listeners, sent), onMessage: { addListener: (fn: any) => listeners.add(fn), removeListener: (fn: any) => listeners.delete(fn) }, sendMessage: (message: any) => { sent.push(message); return Promise.resolve({ ok: true }) } } }
+  ;(globalThis as any).chrome = { runtime: { onMessage: { addListener: (fn: any) => listeners.add(fn), removeListener: (fn: any) => listeners.delete(fn) }, sendMessage: (message: any) => { sent.push(message); return Promise.resolve({ ok: true }) } } }
   return { listeners, sent, emit: (message: any) => { for (const fn of listeners) fn(message) } }
 }
 test('actual handler state and exact source reply satisfy the workspace wire projection', () => {
@@ -28,13 +27,10 @@ test('transport ACK, old request and wrong source cannot complete source lookup'
   const request = requestActivity('activity.source', { source_id: recorded.source.source.id }).then(value => { resolved = true; return value })
   await Promise.resolve(); assert.equal(resolved, false)
   env.emit({ ...recorded.source, id: 'old-request' })
+  env.emit({ ...recorded.source, id: env.sent[0].id, source: { ...recorded.source.source, id: 'wrong-source' } })
   await Promise.resolve(); assert.equal(resolved, false)
   env.emit({ ...recorded.source, id: env.sent[0].id })
   assert.deepEqual((await request).source, recorded.source.source)
-  const wrong = requestActivity('activity.source', { source_id: recorded.source.source.id })
-  env.emit({ ...recorded.source, id: env.sent[1].id, source: { ...recorded.source.source, id: 'wrong-source' } })
-  const problem = await wrong.then(() => '', error => String(error))
-  assert.match(problem, /未收到有效/)
   assert.equal(env.listeners.size, 0)
 })
 test('abandoning source A rejects and removes its waiter; late A cannot fill source B', async () => {

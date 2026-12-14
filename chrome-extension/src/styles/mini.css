@@ -75,9 +75,3 @@ article small { display: block; margin-top: 10px; }
   .mini-language-pair { grid-template-columns: 1fr; gap: 6px; }
   .mini-language-pair label { grid-template-columns: 5em minmax(0, 1fr); align-items: center; }
 }
-.mini-window-picker article { padding: 24px; }
-.mini-window-picker svg { color: var(--mini-focus); }
-.mini-window-picker p { color: var(--mini-muted); }
-.mini-window-picker .mini-primary { margin-top: 8px; }
-.mini-window-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; font-size: .88rem; color: var(--mini-muted); max-width: 760px; margin: auto; padding: 14px clamp(16px, 5vw, 32px); border-bottom: 1px solid var(--mini-line); }
-.mini-tools .mini-model { overflow-wrap: anywhere; }

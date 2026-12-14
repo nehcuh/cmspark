@@ -5,7 +5,6 @@
 # before tagging so Side Panel + Companion report the same product version.
 #
 # Usage: scripts/package.sh [macos-arm64|macos-x64|windows-x64|windows-arm64|linux-x64|linux-arm64]
-# On macOS set CMSPARK_RUST_DESKTOP=1 to package the Rust host and matching tray menu.
 # Output: dist-package/cmspark-v{version}-{platform}.zip
 #   (lowercase "cmspark-v*" — cross-platform zip from this script)
 #   Windows SEA portable zip uses "CMspark-v*" via build-windows-exe.ps1;
@@ -49,11 +48,6 @@ if [ -z "${1:-}" ]; then
   PLATFORM="${OS}-${ARCH}"
 else
   PLATFORM="$1"
-fi
-
-if [[ "${CMSPARK_RUST_DESKTOP:-}" == 1 && ( "${PLATFORM}" != macos-* || "$(uname -s)" != Darwin ) ]]; then
-  echo "ERROR: CMSPARK_RUST_DESKTOP=1 requires a macOS host and target" >&2
-  exit 1
 fi
 
 # One shared implementation covers packages, locks, runtime literals and docs.
@@ -186,11 +180,7 @@ fi
 # Native desktop is an actual same-platform build; cross-package guessing is forbidden.
 case "${PLATFORM}" in
   macos-*|windows-*)
-    desktop_args=("--target=${PLATFORM}")
-    if [[ "${CMSPARK_RUST_DESKTOP:-}" == 1 ]]; then
-      desktop_args+=(--rust-desktop)
-    fi
-    ( cd "${ROOT_DIR}/companion" && node scripts/build-desktop-native.mjs "${desktop_args[@]}" )
+    ( cd "${ROOT_DIR}/companion" && node scripts/build-desktop-native.mjs "--target=${PLATFORM}" )
     ;;
 esac
 

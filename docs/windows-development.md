@@ -60,12 +60,6 @@ Windows 继承验收须区分句柄数值槽位与内核对象身份：`GetHandl
 
 Windows 终端原生夹具须将首次表单安装与同一 HWND、GWLP_USERDATA、文档代数、连接 epoch 和 WebView 的实际可见前台状态汇合；收到 `desktop.window` 或 DOM focus 不证明已获系统前台。文档就绪现场检查覆盖先激活的顺序，原窗口 `WM_ACTIVATE` 经默认处理后的检查覆盖后激活；安装请求仅一次。启动后的每次输入和 COM 回调仍按原前台守卫立即拒绝，不排队等待重新获得焦点。系统始终未授予前台时，原 45 秒验收必须失败；源码 CPU 排程不等于历史失败归因或原生通过。接口依据：[WM_ACTIVATE](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate)、[SetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow)。
 
-## 独立桌面的目录句柄与原子发布（#1095）
-
-在 Windows 上，保存到受保护目录时，创建同目录的临时文件成功，最后改名到目标却可能返回系统错误 32。先区分目标目录句柄和叶子文件句柄。对照[同一托管主机的共享模式探针](https://github.com/nehcuh/cmspark/actions/runs/49177949888/job/151283749606)，目录保留 GENERIC_READ 时，仅共享读会阻止子文件改名和替换。共享读和写、继续拒绝共享删除，子文件发布成功，改名目录与改写受保护叶子仍被拒绝。
-
-目录链只走 `library/directory_windows.rs` 的 `pin_directory`。保留句柄身份、卷、目录类型和重解析检查。叶子文件仍走原只读共享路径。回归 `pinned_chain_allows_publish_but_blocks_directory_and_leaf_replacement` 同时验证发布、替换、硬链接拒绝、祖先和叶子保护及释放后的恢复。模型配置、凭据存储、迁移、任务导出和补丁提交都需要验证最终文件。
-
 ## 系统化调试：先亲证，再改动
 
 1. **复现**：固定 commit/tree、运行命令、cwd、Node/依赖、编译源与产物，找到最小真实 producer/原 callback。先核复现输入有效；无法复现就写 UNKNOWN，不修猜测。

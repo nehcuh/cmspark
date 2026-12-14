@@ -133,6 +133,19 @@ test("transport ACK and wrong correlation never resolve save; matching backend r
   } finally { (globalThis as any).chrome = previous }
 })
 
+// Cache compiled code only. A new harness still creates its own VM contexts,
+// CommonJS exports, hooks and stores, including when a test mutates the source.
+const navigationScripts = new Map<string, { source: string; code: string; imports: string[] }>()
+function navigationScript(filename: string, source: string) {
+  const prior = navigationScripts.get(filename)
+  if (prior?.source === source) return prior
+  const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText
+  const imports = ts.preProcessFile(code, true, true).importedFiles.map(file => file.fileName)
+  const compiled = { source, code, imports }
+  navigationScripts.set(filename, compiled)
+  return compiled
+}
+
 /**
  * Full production components run with deterministic React hooks and inert browser
  * ports. Only unrelated leaf UI bodies and activity transport are replaced. The
@@ -200,12 +213,36 @@ function settingsNavigationHarness(full = true, sourceOverrides: Record<string, 
     ProjectPanel: ["ProjectPanel"], "personal-workspace/RecentActivitySources": ["RecentActivitySources"],
   }
   const dispatch = (action: any) => { actions.push(action); state = store.agentReducer(state, action) }
+  // Resolve the emitted graph before running any component. Otherwise every
+  // nested TypeScript compilation consumes its parent's 1000 ms VM budget.
+  const prepared = new Map<string, { code: string; dependencies: Map<string, string> }>()
+  const leaves = new Map(Object.entries(leafExports).map(([name, exports]) => [at("components/" + name), exports]))
+  function prepare(filename: string) {
+    if (prepared.has(filename)) return
+    const { code, imports } = navigationScript(filename, sourceOverrides[filename] ?? fs.readFileSync(filename, "utf8"))
+    const dependencies = new Map<string, string>()
+    prepared.set(filename, { code, dependencies })
+    for (const id of imports) {
+      if (!id.startsWith(".")) continue
+      const target = path.resolve(path.dirname(filename), id)
+      if (leaves.has(target) || target === at("components/personal-workspace/useActivity") || target === at("components/ThreadList")) continue
+      const actual = [target + ".ts", target + ".tsx", target + "/index.ts", target + "/index.tsx"].find(file => fs.existsSync(file))
+      if (!actual) throw new Error(`missing actual component dependency ${id}`)
+      dependencies.set(id, actual)
+      prepare(actual)
+    }
+  }
+  for (const entry of ["store/agentStore.tsx", "components/ContextPanelHost.tsx", "components/SettingsSlideout.tsx",
+    "components/SettingsIntentBar.tsx", "components/WorkspaceFrame.tsx", ...(meetingWorkspace ? ["navigation/open-workbench.ts"] : [])]) {
+    prepare(at(entry))
+  }
   function load(filename: string): any {
     filename = path.resolve(filename)
     if (modules.has(filename)) return modules.get(filename)
-    const source = sourceOverrides[filename] ?? fs.readFileSync(filename, "utf8"), output: any = {}
+    const compiled = prepared.get(filename)
+    if (!compiled) throw new Error(`unprepared settings module ${filename}`)
+    const output: any = {}
     modules.set(filename, output)
-    const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText
     const loadDependency = (id: string) => {
       if (id === "react") return react
       if (id === "react/jsx-runtime") return runtime
@@ -216,13 +253,13 @@ function settingsNavigationHarness(full = true, sourceOverrides: Record<string, 
       if (target === at("components/ContextPanelHost") && path.basename(filename) === "SettingsSlideout.tsx" && !hostAvailable) return { ...load(target + ".tsx"), useContextPanelHostOptional: () => null }
       if (target === at("components/personal-workspace/useActivity")) return { useActivity: () => ({ snapshot: null }) }
       if (target === at("components/ThreadList")) return { createBlankThread: () => assert.fail("unrelated thread creation") }
-      const leaf = Object.entries(leafExports).find(([name]) => target === at("components/" + name))
-      if (leaf) return Object.fromEntries(leaf[1].map(name => [name, function InertUnrelatedLeaf() { assert.fail("unrelated leaf was mounted") }]))
-      const actual = [target + ".ts", target + ".tsx", target + "/index.ts", target + "/index.tsx"].find(file => fs.existsSync(file))
-      assert.ok(actual, `missing actual component dependency ${id}`)
-      return load(actual!)
+      const leaf = leaves.get(target)
+      if (leaf) return Object.fromEntries(leaf.map(name => [name, function InertUnrelatedLeaf() { assert.fail("unrelated leaf was mounted") }]))
+      const actual = compiled.dependencies.get(id)
+      if (!actual) throw new Error(`unprepared component dependency ${id}`)
+      return load(actual)
     }
-    vm.runInNewContext(code, { exports: output, require: loadDependency, window: windowValue, chrome: chromeValue,
+    vm.runInNewContext(compiled.code, { exports: output, require: loadDependency, window: windowValue, chrome: chromeValue,
       document: { querySelector: () => null }, localStorage: { getItem: () => null, setItem() {} },
       CustomEvent: CustomEventValue, URL, URLSearchParams, AbortController, TextEncoder, TextDecoder, crypto: { randomUUID: () => "owned-uuid" },
       requestAnimationFrame: () => 1, cancelAnimationFrame() {}, setTimeout: () => 1, clearTimeout() {}, console,
@@ -290,6 +327,25 @@ function settingsNavigationHarness(full = true, sourceOverrides: Record<string, 
     close() { flushEffects(); for (const entry of slots.values()) for (const effect of entry.effects) effect?.cleanup?.(); listeners.clear(); stateWrites.clear() },
   }
 }
+test("the settings compilation cache tracks source changes and never reuses evaluated state", () => {
+  const file = path.resolve("src/sidepanel/components/SettingsSlideout.tsx")
+  const first = settingsNavigationHarness()
+  try {
+    first.setSettingsOpen(false)
+    assert.equal(first.state().settingsOpen, false)
+    let observed = ""
+    try { settingsNavigationHarness(true, { [file]: 'throw new Error("edited component")' }).close() }
+    catch (error) { observed = String(error) }
+    assert.match(observed, /edited component/)
+    const fresh = settingsNavigationHarness()
+    try {
+      assert.equal(fresh.state().settingsOpen, true)
+      assert.ok(fresh.state() !== first.state())
+      assert.ok(fresh.renderSlideout())
+    } finally { fresh.close() }
+  } finally { first.close() }
+})
+
 test("#789 actual settings select resolves the legacy default and saves the chosen effort", () => {
   const f = settingsNavigationHarness()
   try {

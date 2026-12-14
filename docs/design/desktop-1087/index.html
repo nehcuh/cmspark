@@ -33,7 +33,7 @@ a{color:#5146d6}
 <nav aria-label="预览选项"><div class="choices" id="views"></div><div class="choices" id="variants"></div></nav>
 <figure><a id="full" title="查看原图"><img id="screen" alt=""></a>
 <figcaption id="caption" aria-live="polite"></figcaption></figure>
-<p>扩展与快速对话使用隔离的测试内容，截图中的时间和会话位置可能不同。原生对话为 GPUI Kit 离线样机。<a href="https://github.com/nehcuh/cmspark/issues/1087">查看设计任务</a></p>
+<p>扩展与快速对话使用隔离的测试内容，截图中的时间和会话位置可能不同。<a href="https://github.com/nehcuh/cmspark/issues/1087">查看设计任务</a></p>
 </main>
 <script>
 const views = [
@@ -43,8 +43,6 @@ const views = [
     [["新版","quick-final",520],["改动前","quick-before",520],["窄窗","quick-narrow",320]]],
   ["浏览器侧栏","收紧单行气泡，减少背景色干扰。对话、快捷操作和输入区保持独立。",
     [["新版","chat-final",390],["改动前","chat-before",390]]],
-  ["原生样机","使用 GPUI Kit 渲染一万条模拟消息，支持复制、停止和切换主题。",
-    [["浅色","native",800],["深色窄窗","native-dark",460]]],
 ]
 const get = id => document.getElementById(id)
 function choices(root, items, select) {

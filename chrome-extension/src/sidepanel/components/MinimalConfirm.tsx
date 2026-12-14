@@ -114,7 +114,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
           })
         }
       })
-      if (stopThread && stopTargetId && !request.atomic_stop) {
+      if (stopThread && stopTargetId) {
         chrome.runtime.sendMessage({
           type: "chat.abort",
           threadId: stopTargetId,

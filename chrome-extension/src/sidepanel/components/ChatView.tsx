@@ -1,4 +1,3 @@
-import { exportObsidian } from "../utils/obsidian-export"
 import { useChatContext } from "../utils/chat-context"
 // Chat message list with streaming support
 
@@ -145,29 +144,13 @@ export function ChatView() {
       ? contextCompactedByThreadId[activeThreadId]
       : null
   const runItems = threads.find((t) => t.id === activeThreadId)?.run_progress?.items
-  const selectionRevision = state.activeThreadSelectionRevision
-  const native = fleet?.native_followup?.thread_id === activeThreadId &&
-    fleet?.native_followup?.selection_revision === selectionRevision ? fleet.native_followup : undefined
-  const fleetFollowup = native ? native.view
-    : fleet?.workers.find(worker => worker.id === activeThreadId)?.followup
+  const fleetFollowup = fleet?.workers.find(worker => worker.id === activeThreadId)?.followup
   const isFleetParent = threads.some(thread => thread.id === activeThreadId && thread.agent_role === "orchestrator")
-  const nativeParent = isFleetParent && !!state.config.native_approval_policy
-  const polling = !native || !!native.view && native.view.phase !== "stopped" && (!!native.view.readonly || native.view.pending > 0)
-  const memberCount = fleet?.worker_count
   useEffect(() => {
-    if (nativeParent && state.connectionState === "connected") {
-      const refreshReports = () => {
-        if (!document.hidden) void chrome.runtime.sendMessage({ type: "fleet.status", followup_for: activeThreadId, selection_revision: selectionRevision }).catch(() => {})
-      }
-      refreshReports()
-      const timer = polling ? setInterval(refreshReports, 5000) : undefined
-      document.addEventListener("visibilitychange", refreshReports)
-      return () => {
-        clearInterval(timer)
-        document.removeEventListener("visibilitychange", refreshReports)
-      }
+    if (isFleetParent && state.connectionState === "connected") {
+      void chrome.runtime.sendMessage({ type: "fleet.status" }).catch(() => {})
     }
-  }, [activeThreadId, selectionRevision, nativeParent, polling, memberCount, state.connectionState, isProcessing])
+  }, [activeThreadId, isFleetParent, state.connectionState])
   // #502 A / #507: consecutive role=tool rows render as one per-turn block.
   // Correlate L2 confirms by tool_name, but only those owned by this thread
   // (worker_id / thread_id on the frame). Cross-thread pending click must
@@ -419,7 +402,7 @@ export function ChatView() {
   // Export the Q&A pair containing this message as Markdown (UI-side download).
   const handleExport = useCallback((messageId: string) => {
     if (!activeThreadId) return
-    exportObsidian(dispatch, {
+    chrome.runtime.sendMessage({
       type: "thread.export_obsidian",
       thread_id: activeThreadId,
       // "single" = export just the clicked message (e.g. one response), not the whole
@@ -614,7 +597,7 @@ export function ChatView() {
         )}
         {activeThreadId && fleetFollowup && (
           <div style={styles.agentMsg}>
-            <FleetFollowupChoice threadId={activeThreadId} followup={fleetFollowup} selectionRevision={native?.selection_revision} />
+            <FleetFollowupChoice threadId={activeThreadId} followup={fleetFollowup} />
           </div>
         )}
         {loopView && activeThreadId ? (
@@ -1296,10 +1279,6 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
 
   // ---- done: 单块固定空间 + 轮次翻页 + 展开审计（#514 用户形态） ----
   const totalPages = splitRounds.length
-  const reviews = toolsAll.filter(tc => tc?.result?.data?.native_review === true && tc.result.success === true)
-  const chipLabel = reviews.length === toolsAll.length && totalPages === 1
-    ? (auditOpen ? "收起评审详情" : "查看评审详情")
-    : donePagerChipLabel(page, totalPages, toolsAll.length, totalFailed)
   return (
     <div className="cmspark-msg-row" style={styles.agentMsg}>
       <div style={styles.messageCol}>
@@ -1310,10 +1289,10 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
               type="button"
               style={chipTone}
               aria-expanded={auditOpen}
-              aria-label={chipLabel}
+              aria-label={donePagerChipLabel(page, totalPages, toolsAll.length, totalFailed)}
               onClick={() => setAuditOpen((v) => !v)}
             >
-              {chipLabel}
+              {donePagerChipLabel(page, totalPages, toolsAll.length, totalFailed)}
             </button>
             {totalPages > 1 ? (
               <>
@@ -1350,8 +1329,7 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
               </>
             ) : null}
           </div>
-          {auditOpen ? renderRound(splitRounds[page], page) :
-            reviews.length > 0 ? <ReviewHandoff tc={reviews[reviews.length - 1]} /> : null}
+          {auditOpen ? renderRound(splitRounds[page], page) : null}
         </div>
       </div>
     </div>
@@ -1389,37 +1367,16 @@ function AuditReasoningSection({ content, index }: { content: string; index: num
   )
 }
 
-function ReviewHandoff({ tc }: { tc: any }) {
-  const { state: agentState } = useAgentStore()
-  const [reviewOpenError, setReviewOpenError] = useState("")
-  const reviewId = ["code_review_create", "code_review_read"].includes(tc.tool_name)
-    ? tc.result?.data?.review_id ?? tc.result?.review_id : null
-  const nativeReview = !!agentState.config?.native_approval_policy || tc.result?.data?.native_review === true
-  const reviewReadonly = agentState.threads.find(thread => thread.id === agentState.activeThreadId)?.execution_policy === "plan_readonly"
-  if (!agentState.activeThreadId || typeof reviewId !== "string" || !reviewId || tc.result?.success === false) return null
-  return (
-    <div style={{ marginTop: 6, lineHeight: 1.55, fontSize: 12, color: tokens.textSecondary }}>
-      <button type="button" disabled={reviewReadonly}
-        style={{ ...styles.toolHistoryChip, marginTop: 0, minHeight: 32, padding: "4px 10px", fontSize: 12,
-          color: reviewReadonly ? tokens.textMuted : tokens.accent, cursor: reviewReadonly ? "default" : "pointer" }}
-        title={reviewReadonly ? "计划只读模式不能打开终端或导入报告" : undefined} onClick={(event) => {
-          event.stopPropagation()
-          chrome.runtime.sendMessage({ type: "terminal.open_tab", thread_id: agentState.activeThreadId, review_id: reviewId, ...(nativeReview ? { read_only: true } : {}) }, response => {
-            setReviewOpenError(chrome.runtime.lastError?.message || (response?.ok ? "" : response?.error || "未能打开评审页面"))
-          })
-        }}>{nativeReview ? "核对并回传外部评审" : "在终端审阅并回传"}</button>
-      {nativeReview && <div style={{ marginTop: 4 }}>仓库与提交身份未核验。只读回传，不启动终端。</div>}
-      {reviewOpenError && <div role="alert" style={{ color: tokens.danger }}>{reviewOpenError}</div>}
-    </div>
-  )
-}
-
 function ToolCallCard({ tc }: { tc: any }) {
   const { state: agentState, dispatch } = useAgentStore()
   const [expanded, setExpanded] = useState(false)
   const [visionExpanded, setVisionExpanded] = useState(false)
   const [shellExpanded, setShellExpanded] = useState(false)
   const [showRawJson, setShowRawJson] = useState(false)
+  const [reviewOpenError, setReviewOpenError] = useState("")
+  const reviewId = ["code_review_create", "code_review_read"].includes(tc.tool_name)
+    ? tc.result?.data?.review_id ?? tc.result?.review_id : null
+  const reviewReadonly = agentState.threads.find(thread => thread.id === agentState.activeThreadId)?.execution_policy === "plan_readonly"
   const hasResult = tc.result && !tc.error
   const userHint = hasResult ? toolResultUserHint(tc.result) : null
   // SEC-C redacted stub: a reloaded thread reads the collapsed placeholder from
@@ -1864,7 +1821,17 @@ function ToolCallCard({ tc }: { tc: any }) {
         </div>
       )}
       {/* Generic tools keep JSON preview; shell_exec uses plain-text card above. */}
-      {["code_review_create", "code_review_read"].includes(tc.tool_name) && <ReviewHandoff tc={tc} />}
+      {typeof reviewId === "string" && agentState.activeThreadId && (
+        <div>
+          <button type="button" disabled={reviewReadonly} title={reviewReadonly ? "计划只读模式不能打开终端或导入报告" : undefined} onClick={(event) => {
+            event.stopPropagation()
+            chrome.runtime.sendMessage({ type: "terminal.open_tab", thread_id: agentState.activeThreadId, review_id: reviewId }, response => {
+              setReviewOpenError(chrome.runtime.lastError?.message || (response?.ok ? "" : response?.error || "终端未打开"))
+            })
+          }}>在终端审阅并回传</button>
+          {reviewOpenError && <span role="alert">{reviewOpenError}</span>}
+        </div>
+      )}
       {hasResult && !isShellExec && !redactedStub && (
         <pre
           style={{

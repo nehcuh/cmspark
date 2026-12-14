@@ -1,16 +1,10 @@
 # 版本与交付状态
 
-源码版本 **2.0.0（已于 2026-12-14 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **1.17.1（已于 2026-12-11 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 2.0.0 正式发布
+## 待发布变更
 
-[下载 2.0.0](https://github.com/nehcuh/cmspark/releases/tag/v2.0.0) · [全部附件的 SHA-256 校验清单](https://github.com/nehcuh/cmspark/releases/download/v2.0.0/SHA256SUMS-INSTALLERS.txt)。公开时间以 GitHub Releases 为准。基础清单 `SHA256SUMS` 只覆盖三个独立桌面包、三个集成 ZIP、Windows x64 安装器和 FFmpeg 源码。
-
-本版同时提供 Rust 独立桌面和集成版。只安装桌面时，可选择与系统匹配的 `CMspark-Native` ZIP。需要使用已登录的 Chrome 时，另装同版本的浏览器扩展，在桌面点击「配对」并将配对码粘贴到扩展。详见[独立版安装与功能说明](../rust/desktop/README.md)。
-
-**数据与兼容性**　两个版本使用独立数据目录。迁移前先退出旧应用、保留原始目录并预检导入范围。已导入会话的模型、技能和资料需核对。需要原有身份、完整远程工具、无人值守任务或通用网页文件操作时，请继续使用集成版。
-
-**平台限制**　Mac 独立版使用本机签名，未做 Developer ID 公证。Windows 独立版没有 Authenticode 签名。Mac 框选需 macOS 15.2 或更高版本及系统授权。Linux 框选需带合成器的本机 X11。真实录音、断流恢复及多屏效果仍需在对应硬件上验证。下载前请对照 SHA-256 清单。
+最新正式安装包仍为 [v1.17.1](https://github.com/nehcuh/cmspark/releases/tag/v1.17.1)。此后合入的工作台、快速对话、Mini、提示词缓存与任务复核改动列在[待发布变更](../CHANGELOG.md#unreleased)，尚未随正式安装包交付。
 
 ## 1.17.1 正式发布
 

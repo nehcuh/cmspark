@@ -6,18 +6,11 @@ import { isReasoningEffort, type ReasoningEffort } from "../sidepanel/utils/reas
 
 import { forwardSiteCounterSettings, noteSiteCounterUiSelection } from "./site-counter-settings"
 import { WSClient } from "./ws-client"
-import { discardDownloads } from "./native-download"
-import { consentPicture, readPicture, discardPictures } from "./native-picture"
-import { nativeNavigationSignal, runConnectedTool } from "./native-browser-guard"
-import { forgetBrowserDocument } from "./browser-site-target"
 import { forwardConfigGet } from "./config-get-forward"
 import { normalizeSavedChatOutputLimit } from "../sidepanel/utils/chat-output-policy"
 import { createCockpitNativeRelay, COCKPIT_NATIVE_PORT } from "./cockpit-native-bridge"
 import { projectMetadataSenderAllowed } from "./project-metadata"
 import { forwardWorkspaceRequest, workspaceSenderAllowed } from "./workspace-sender"
-import { createObsidianRelay } from "./obsidian"
-import { createContextMatchRelay } from "./context-match"
-import { createEnterpriseTrustRelay } from "./enterprise-trust"
 import { createMeetingVisualRelay, MEETING_VISUAL_PORT } from "./meeting-visual-relay"
 import {
   attachTerminalPort,
@@ -115,9 +108,6 @@ setCockpitRectRequester(tabId => {
 const recordingReader = createRecordingReader(frame => wsClient?.getState() === "connected" && wsClient.send(frame))
 registerMeetingPlayback(recordingReader.open)
 const meetingVisualRelay = createMeetingVisualRelay()
-const notesRelay = createObsidianRelay()
-const contextMatches = createContextMatchRelay()
-const enterpriseTrust = createEnterpriseTrustRelay()
 const cockpitNativeRelay = createCockpitNativeRelay(() => {
   const current = wsClient?.desktopBrowserConnectionCurrent() ?? (() => false)
   return { current, send: frame => current() && wsClient.send(frame) }
@@ -357,11 +347,6 @@ function init() {
       if (state === "connected") { republishCockpitRect(); void refreshCockpitRect() }
     },
     onConnectionLost: () => {
-      enterpriseTrust.disconnect()
-      discardPictures()
-      discardDownloads()
-      notesRelay.disconnect()
-      contextMatches.disconnect()
       recordingReader.disconnect()
       clearMirrorOnDisconnect()
       desktopBrowserPeer.reset()
@@ -371,7 +356,7 @@ function init() {
     },
   })
 
-  void wsClient.connectStored()
+  wsClient.connect()
   // #723: every keep-alive wake-up also asks the open cockpit page for its
   // rect. A covered page has its timers throttled; the worker's alarm is the
   // clock that keeps the registration fresh.
@@ -385,13 +370,7 @@ function init() {
       return
     }
     if (port.name === MEETING_VISUAL_PORT) { meetingVisualRelay.attach(port, chrome.runtime.id, wsClient); return }
-    if (port.name === COCKPIT_NATIVE_PORT) {
-      // Only Companion owns the optional Windows native window-tag helper.
-      // The Rust host reviews each operation through the ordinary Cockpit.
-      if (wsClient?.isNativeDesktop()) { port.disconnect(); return }
-      void cockpitNativeRelay.attach(port)
-      return
-    }
+    if (port.name === COCKPIT_NATIVE_PORT) { void cockpitNativeRelay.attach(port); return }
     if (port.name === "cmspark-sidepanel") {
       logToCompanion("info", "extension.sidepanel_port_connected", {})
       port.onDisconnect.addListener(() => {
@@ -412,7 +391,6 @@ function init() {
         port,
         (frame) => wsClient?.send(frame as any) === true,
         logToCompanion,
-        { native: wsClient?.isNativeDesktop() === true, current: wsClient?.desktopBrowserConnectionCurrent() ?? (() => false) },
       )
       if (!relay) return
       terminalRelay = relay
@@ -441,11 +419,6 @@ function handleStateChange(state: "connected" | "connecting" | "disconnected") {
   chrome.runtime.sendMessage({ type: "thread.mutation.connection", state }).catch(() => {})
 
   if (state === "disconnected") {
-    enterpriseTrust.disconnect()
-    discardPictures()
-    discardDownloads()
-    notesRelay.disconnect()
-    contextMatches.disconnect()
     miniRelay.disconnect()
     meetingVisualRelay.disconnect()
     cockpitNativeRelay.disconnect()
@@ -490,10 +463,6 @@ async function handleCompanionMessage(msg: any) {
   if (msg?.type === "meeting.deleted" && typeof msg.id === "string" && msg.id && msg.id.length <= 128) {
     void removeMeetingRecordings(msg.id).catch(() => {})
   }
-  if (typeof msg?.id === "string" && msg.id.startsWith("enterprise:") && enterpriseTrust.receive(msg)) return
-  if (typeof msg?.id === "string" && msg.id.startsWith("notes:") && notesRelay.receive(msg)) return
-  if (contextMatches.receive(msg) || msg?.type==="knowledge.context_matches") return
-  if (msg?.native === true && (msg?.type === "thread.exported_obsidian" || msg?.type?.startsWith?.("obsidian."))) return
   if (miniRelay.receive(msg)) return
   if (recordingReader.receive(msg)) return
   if (meetingVisualRelay.receive(msg)) return
@@ -507,19 +476,8 @@ async function handleCompanionMessage(msg: any) {
   }
   if (msg.type === "ui.command") {
     // #433 P2: companion → ext whitelist. Overlay never L2.
-    const native = wsClient?.isNativeDesktop() === true
-    const current = wsClient?.desktopBrowserConnectionCurrent() ?? (() => false)
-    const receipt = (ok: boolean) => {
-      if (native && current() && msg.native_handoff === true && typeof msg.id === "string") {
-        wsClient?.send({ type: "ui.command.result", id: msg.id, action: msg.action, ok })
-      }
-    }
-    if (native && (msg.native_handoff !== true || !["open_browser", "open_confirm_center"].includes(msg.action))) {
-      receipt(false)
-      return
-    }
     try {
-      const result = await runUiCommand(msg.action, {
+      await runUiCommand(msg.action, {
         focus_panel: async () => {
           const wins = await chrome.windows.getAll({ windowTypes: ["normal"], populate: true })
           let windowId = pickSidePanelWindow(wins)
@@ -532,7 +490,7 @@ async function handleCompanionMessage(msg: any) {
           }
         },
         open_confirm_center: async () => {
-          if (await openOrFocusCockpit(native ? current : undefined) == null) throw new Error("未能打开确认中心")
+          await openOrFocusCockpit()
         },
         open_browser: async () => {
           const wins = await chrome.windows.getAll({ windowTypes: ["normal"] })
@@ -559,19 +517,15 @@ async function handleCompanionMessage(msg: any) {
           await openOrFocusEmbeddedTerminal()
         },
       })
-      receipt(result.ok)
     } catch {
-      receipt(false)
+      /* best-effort — summoner already got ui.command.ok */
     }
     return
   }
   if (msg.type === "ui.open_sidepanel") {
     // True result round-trip: companion awaits ui.open_sidepanel.result by id
     // (short timeout → honest failure in the overlay), so never swallow errors.
-    const native = wsClient?.isNativeDesktop() === true
-    const current = wsClient?.desktopBrowserConnectionCurrent() ?? (() => false)
     const reply = (ok: boolean, error?: string, meetingOpened = false) => {
-      if (native && !current()) return
       if (typeof msg.id !== "string" || !msg.id) return
       try {
         wsClient?.send({
@@ -580,25 +534,15 @@ async function handleCompanionMessage(msg: any) {
           ok,
           ...(error ? { error } : {}),
           ...(meetingOpened ? { meeting_opened: true } : {}),
-          ...(native && msg.window_picker === true ? { window_picker: true } : {}),
           ...(meetingOpened && msg.meeting_id ? { meeting_id: msg.meeting_id } : {}),
-          ...(typeof msg.destination === "string" && (native || msg.destination.startsWith("mini_")) ? { destination: msg.destination } : {}),
+          ...(typeof msg.destination === "string" && msg.destination.startsWith("mini_") ? { destination: msg.destination } : {}),
         })
       } catch {
         /* ws gone — companion side times out and reports failure honestly */
       }
     }
     try {
-      if (native && (!current() || msg.native_handoff !== true || typeof msg.id !== "string" ||
-          !["panel", "screenshot_todo", "mini_todo", "mini_meeting", "mini_search", "mini_translate", "mini_capture", "mini_ocr", "mini_ask", "mini_translate_image"].includes(msg.destination))) {
-        reply(false)
-        return
-      }
-      if (!native && msg.window_picker !== undefined) {
-        reply(false)
-        return
-      }
-      const mini = miniPagePath(msg.destination, msg.ticket, msg.meeting_id, msg.window_picker)
+      const mini = miniPagePath(msg.destination, msg.ticket, msg.meeting_id)
       if (mini) {
         const url = chrome.runtime.getURL(mini)
         if (msg.destination === "mini_todo" || msg.destination === "mini_meeting") {
@@ -705,7 +649,32 @@ async function handleCompanionMessage(msg: any) {
   if ((msg.type === "chat.aborted" || msg.type === "thread.deleted") && typeof msg.thread_id === "string") browserBridge?.invalidateInteractiveSnapshotThread(msg.thread_id)
 
   if (msg.type === "tool.execute") {
-    await runConnectedTool(wsClient, browserBridge, msg, logToCompanion)
+    const toolMeta = {
+      tool_call_id: msg.tool_call_id,
+      tool_name: msg.tool_name,
+    }
+    logToCompanion("info", "extension.tool.start", toolMeta)
+    try {
+      const result = await browserBridge.execute(msg.tool_name, msg.params, msg.locator_scope, msg.task_context)
+      logToCompanion(result?.success === true ? "info" : "warn", "extension.tool.finish", {
+        ...toolMeta,
+        success: result?.success === true,
+        error: result?.error,
+      })
+      wsClient.send({
+        type: "tool.result",
+        tool_call_id: msg.tool_call_id,
+        result,
+      })
+    } catch (e: any) {
+      const error = e.message || String(e)
+      logToCompanion("error", "extension.tool.exception", { ...toolMeta, error })
+      wsClient.send({
+        type: "tool.result",
+        tool_call_id: msg.tool_call_id,
+        error: { message: error },
+      })
+    }
     return
   }
 
@@ -829,68 +798,6 @@ function setupMessageHandlers() {
 
 /** Sync dispatch for extension UI → SW messages. Returns whether the channel is kept open. */
 function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sender?: chrome.runtime.MessageSender): boolean {
-    if (typeof message?.type === "string" &&
-        (/^(apps|computer|pack|history|fleet|worker|board)\./.test(message.type) ||
-         ["config.test", "config.testVision", "notebooklm.suggest_notebook_name", "skill.craft",
-          "knowledge.suggest", "knowledge.folder_suggest", "knowledge_graph.refresh", "knowledge_graph.open"].includes(message.type) ||
-         (message.type === "knowledge.preview" && message.user_gesture === true) ||
-         (message.type === "skill.import" && typeof message.id === "string" && message.id.startsWith("skill-save:"))) &&
-        (sender?.id !== chrome.runtime.id || (sender.frameId != null && sender.frameId !== 0) ||
-         !sender.url?.startsWith("chrome-extension://" + chrome.runtime.id + "/") ||
-         (!(message.type === "board.add_hint" && !("id" in message) && !("require_connected" in message)) &&
-          !["apps.list", "computer.get_state", "pack.list", "pack.expert_panel", "pack.distill_status", "fleet.status"].includes(message.type) && wsClient?.getState() !== "connected"))) {
-      sendResponse({ ok: false, error: "请从已配对的扩展页面操作" })
-      return true
-    }
-    // Legacy Companion executes skill.craft immediately. Never let a native
-    // preview, reviewed selection or cancellation fall back to that service.
-    if ((message?.type === "pack.distill_cancel" || message?.type === "pack.distill_page" ||
-         (message?.type === "skill.craft" && (message.count_only || message.count_id)) ||
-         (message?.type === "pack.distill_all_scan" && message.count_id)) &&
-         !wsClient?.isNativeDesktop()) {
-      sendResponse({ok: false, error: "本机工作区已断开，请重新核对选择。"})
-      return true
-    }
-    if (typeof message?.type === "string" && (/^(project_directory\.|workspace\.(pick|clear|set)$)/.test(message.type) ||
-        ["knowledge.import_directory", "knowledge.import_local_file", "skill.import-path", "skill.import-folder"].includes(message.type))) {
-      if (!workspaceSenderAllowed(sender, chrome.runtime.id) || wsClient?.getState() !== "connected") {
-        sendResponse({ ok: false, error: "请从已配对的对话面板或工作中心选择目录。" })
-        return true
-      }
-      // Only the scenario picker selects a persistent documents reference.
-      // The coding picker still requires a live share of an enrolled ACP profile.
-      if (message.type === "workspace.pick" && typeof message.id === "string" &&
-          message.id.startsWith("packs-picker:") && wsClient.isNativeDesktop()) {
-        message = { ...message, purpose: "documents" }
-      }
-    }
-    if (message?.type === "thread.export_obsidian" || (typeof message?.type === "string" && message.type.startsWith("obsidian."))) {
-      if (!workspaceSenderAllowed(sender, chrome.runtime.id) || wsClient?.getState() !== "connected") {
-        sendResponse({ ok: false, error: "请从已连接的对话面板发起笔记导出。" })
-        return false
-      }
-      if (wsClient.isNativeDesktop()) {
-        return notesRelay.forward(message, sender, chrome.runtime.id, wsClient, sendResponse)
-      }
-    }
-    // Only a dedicated full-page Port may carry terminal frames. The panel
-    // may navigate to that page but cannot request, read or operate a PTY.
-    if (typeof message?.type === "string" && message.type.startsWith("terminal.") &&
-        (message.type !== "terminal.open_tab" || sender?.id !== chrome.runtime.id ||
-         (sender.frameId != null && sender.frameId !== 0) ||
-         !sender.url?.startsWith("chrome-extension://" + chrome.runtime.id + "/"))) {
-      sendResponse({ ok: false, error: "请在终端标签页操作" })
-      return true
-    }
-    // Only owned UI documents may use the paired desktop as a deputy. Page
-    // content scripts have the same sender.id but their sender.url is a web URL.
-    if (typeof message?.type === "string" &&
-        /^(skill|knowledge|chat|thread|file\.upload|activity|todo|mcp|acp|config|settings|model\.center|security\.confirmation|user_env|overlay\.shell|task_loop|meeting|voice\.stt|composer\.lease|workspace)(\.|$)/.test(message.type) &&
-        sender && (sender.id !== chrome.runtime.id || (sender.frameId != null && sender.frameId !== 0) ||
-        !sender.url?.startsWith("chrome-extension://" + chrome.runtime.id + "/"))) {
-      sendResponse({ ok: false, error: "请从已配对的扩展页面操作" })
-      return true
-    }
     if (["chat.send", "chat.regenerate", "file.upload"].includes(message?.type) &&
         message.chat_context !== undefined && !wsClient.supportsChatContext()) {
       const error = "当前 Companion 不支持对话上下文控制，请更新 Companion 后重试。"
@@ -903,24 +810,20 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
     }
     switch (message?.type) {
       case "chat.context.support":
-        sendResponse({ supported: wsClient.supportsChatContext(), native:wsClient.isNativeDesktop() })
-        return true
-      case "knowledge.match_context":
-        return contextMatches.forward(message,sender,wsClient,sendResponse)
-      case "activity.preview":
-      case "activity.preview_ocr":
-      case "activity.import":
-      case "activity.source":
-        sendResponse({ ok: false, error: "截图和原文仅通过当前页面的专用连接提供。" })
+        sendResponse({ supported: wsClient.supportsChatContext() })
         return true
       case "activity.state":
       case "activity.apps":
       case "activity.bind_window":
       case "activity.unbind_window":
       case "activity.pause_window":
+      case "activity.preview":
+      case "activity.preview_ocr":
       case "activity.configure":
+      case "activity.import":
       case "activity.scan":
       case "activity.analyze":
+      case "activity.source":
       case "activity.delete":
       case "todo.confirm":
       case "todo.create":
@@ -987,14 +890,6 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       }
 
       case "chat.send": {
-        if (message.context_review !== undefined && (!wsClient.isNativeDesktop() || message.enqueue || message.steer ||
-            !contextMatches.claim(message,sender))) {
-          const error="本次资料选择已失效，请在原对话重新核对。"
-          if(workspaceSenderAllowed(sender,chrome.runtime.id))
-            void chrome.runtime.sendMessage({type:"chat.error",thread_id:message.threadId,error}).catch(()=>{})
-          sendResponse({ok:false,error})
-          return false
-        }
         // Config is kept in sync with companion via config.set / config.updated.
         // The companion uses its global config; no per-request override is needed.
         // hostname: site_knowledge auto-load only (not a trust/cookie gate). Dual-review 2026-07-28.
@@ -1036,7 +931,6 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
                   skill_ids: message.skillIds,
                   clientMessageId,
                   chat_context: message.chat_context,
-                  ...(message.context_review !== undefined ? {context_review:message.context_review} : {}),
                   ...(message.enqueue === true ? { enqueue: true } : {}),
                   ...(context || {}),
                   ...(Array.isArray(message.context_refs) ? { context_refs: message.context_refs } : {}),
@@ -1050,7 +944,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
           }
           sendResponse({ ok: sent })
         }
-        if (wsClient.isNativeDesktop() || message.steer === true || message.chat_context?.include_page === false) {
+        if (message.steer === true || message.chat_context?.include_page === false) {
           sendCreate()
           return true
         }
@@ -1177,7 +1071,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
           })
         }
 
-        if (wsClient.isNativeDesktop() || message.chat_context?.include_page === false) {
+        if (message.chat_context?.include_page === false) {
           doSend()
           return true
         }
@@ -1244,7 +1138,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
           }
           sendResponse({ ok: sent })
         }
-        if (wsClient.isNativeDesktop() || message.chat_context?.include_page === false) {
+        if (message.chat_context?.include_page === false) {
           sendRegen()
           return true
         }
@@ -1324,7 +1218,8 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
 
       case "config.testVision":
         // Forward to companion; result comes back as config.testVisionResult via WebSocket
-        sendResponse({ ok: wsClient.send({ type: "config.testVision" }) === true })
+        wsClient.send({ type: "config.testVision" })
+        sendResponse({ ok: true })
         return true
 
       case "config.get":
@@ -1332,43 +1227,27 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         sendResponse(forwardConfigGet(message, wsClient))
         return true
 
-      // Only the extension settings UI can replace the remembered endpoint.
-      case "ws.getPairingStatus":
+      // P0-2B WS pairing: store the shared secret (pasted from
+      // `cmspark-agent settings --ws-secret`) and (re)connect to authenticate.
       case "ws.setSecret": {
-        const url = sender?.url?.split(/[?#]/)[0]
-        if (sender?.id !== chrome.runtime.id || (sender.frameId != null && sender.frameId !== 0) ||
-            (url !== chrome.runtime.getURL("sidepanel.html") && url !== chrome.runtime.getURL("tabs/workspace.html"))) {
-          sendResponse({ ok: false, error: "请从扩展设置配对" })
-          return false
-        }
-        if (message.type === "ws.getPairingStatus") {
-          wsClient.pairingStatus().then(sendResponse)
-          return true
-        }
         const secret = typeof message.secret === "string" ? message.secret.trim() : ""
         if (!secret) {
           sendResponse({ ok: false, error: "密钥不能为空" })
           return true
         }
-        wsClient.setSecret(secret, ok => {
-          sendResponse(ok ? { ok } : { ok: false, error: "未更改配对。请在桌面端点「配对」后重新粘贴完整配对码，并允许保存在本机。" })
-        })
+        wsClient.setSecret(secret)
+        logToCompanion("info", "extension.ws_secret_set", {})
+        sendResponse({ ok: true })
         return true
       }
 
-      case "cockpit.picture": {
-        const request = getHydrateSnapshot().pendingConfirmations.find(p => p.confirmation_id===message.confirmation_id)
-        readPicture(request, sender).then(value=>sendResponse(value || {ok:false})).catch(()=>sendResponse({ok:false}))
-        return true
+      // Whether a pairing secret is already stored (for the Settings UI status).
+      case "ws.getPairingStatus": {
+        wsClient.hasSecret().then((paired) => sendResponse({ paired }))
+        return true // keep the channel open for the async response
       }
+
       case "security.confirmation.response":
-        if (message.image_reviewed === true) {
-          const pending = getHydrateSnapshot().pendingConfirmations.find(p => p.confirmation_id===message.confirmation_id)
-          if (!consentPicture(pending, message, sender)) {
-            sendResponse({ok:false})
-            return true
-          }
-        }
         wsClient.invalidateCockpitIdle()
         // Forward full Side Panel fields: add_to_whitelist, nonce_response,
         // add_to_thread_whitelist, stop_thread. Companion handleSecurityConfirmationResponse
@@ -1378,38 +1257,6 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         wsClient.send(buildSecurityConfirmationWsPayload(message))
         sendResponse({ ok: true })
         return true
-
-      case "mcp.toggle_enabled":
-      case "mcp.add":
-      case "mcp.update":
-      case "mcp.delete":
-      case "mcp.toggle_server":
-      case "mcp.set_selection":
-      case "mcp.confirm.revoke":
-        // Never queue changes across pairings, or send a legacy form
-        // (possibly containing env/headers) to the native desktop.
-        if (!wsClient?.desktopBrowserConnectionCurrent()() ||
-            (message.require_connected === true) !== wsClient.isNativeDesktop()) {
-          sendResponse({ok:false,error:"桌面连接已变化，请重新打开 MCP 面板。"})
-          return true
-        }
-        sendResponse(forwardWorkspaceRequest(message, sender, chrome.runtime.id, wsClient))
-        return true
-
-      case "modules.list":
-      case "modules.set_enabled":
-      case "modules.update":
-      case "modules.set_profile":
-        if (!wsClient?.desktopBrowserConnectionCurrent()()) {
-          sendResponse({ok:false,error:"请从已连接的工作中心或侧栏操作。"})
-          return true
-        }
-        sendResponse(forwardWorkspaceRequest(message, sender, chrome.runtime.id, wsClient))
-        return true
-
-      case "enterprise.session_trust.status":
-      case "enterprise.session_trust.revoke":
-        return enterpriseTrust.forward(message, sender, chrome.runtime.id, wsClient, sendResponse)
 
       case "site.counter.status":
       case "site.counter.reset":
@@ -1519,7 +1366,6 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         return true
       }
 
-      case "apps.window":
       case "apps.drift_status":
       case "apps.check_drift":
       case "apps.reapprove": {
@@ -1963,8 +1809,10 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "pack.distill_status":
       // #411: one-shot whole-history distill（count_only 预点数 + 全量扫描）
       case "pack.distill_all_scan":
-      case "pack.distill_page":
-      case "pack.distill_cancel":
+      case "modules.list":
+      case "modules.set_enabled":
+      case "modules.update":
+      case "modules.set_profile":
       // Outbound MCP L4+ grants (Settings)
       case "outbound_mcp.grants.list":
       case "outbound_mcp.grants.issue":
@@ -1978,8 +1826,6 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "worker.resume":
       case "tab.force_release":
       case "board.get":
-      case "board.stop":
-      case "board.release":
       case "board.add_hint":
       case "workspace.pick":
       case "workspace.set":
@@ -1994,6 +1840,8 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "project_directory.migration.confirm":
       case "project_directory.migration.cancel":
       case "netsec.authorize_task":
+      case "enterprise.session_trust.status":
+      case "enterprise.session_trust.revoke":
       // ADR-021 unattended desktop (process-memory grant; phrase on arm)
       case "security.unattended.arm":
       case "security.unattended.disarm":
@@ -2002,6 +1850,13 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "history.export":
       case "history.failure_events":
       case "mcp.list":
+      case "mcp.toggle_enabled":
+      case "mcp.add":
+      case "mcp.update":
+      case "mcp.delete":
+      case "mcp.toggle_server":
+      case "mcp.set_selection":
+      case "mcp.confirm.revoke":
       // ADR-019 user-env / Secrets (auth-gated companion handlers; never store values here)
       case "user_env.list":
       case "user_env.set":
@@ -2017,7 +1872,6 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "acp.sessions.list":
       case "acp.rediscover":
       case "acp.adopt_discovered":
-      case "acp.toggle_enabled":
       case "acp.session.prepare_manual_entry":
       case "acp.session.cancel":
       case "acp.session.followup":
@@ -2234,19 +2088,10 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         return true
       }
       case "terminal.open_tab": {
-        if (message.read_only === true && "review_id" in message &&
-            (typeof message.review_id !== "string" || !message.review_id || !workspaceSenderAllowed(sender,chrome.runtime.id))) {
-          sendResponse({ok:false, error:"请从对话面板打开外部评审。"})
-          return true
-        }
-        if ((message.read_only === true) !== (wsClient?.isNativeDesktop() === true)) {
-          sendResponse({ok:false, error:"桌面连接已变化，请重新打开编程面板。"})
-          return true
-        }
         // #502 C: a thread-only binding is legitimate — the embed intent is keyed by thread id and
         // the companion accepts `terminal.open` without a review_id. The construction lives in
         // buildTerminalOpenBinding so the "dropped thread_id" regression stays unit-tested.
-        openOrFocusEmbeddedTerminal(buildTerminalOpenBinding(message), wsClient?.isNativeDesktop() === true)
+        openOrFocusEmbeddedTerminal(buildTerminalOpenBinding(message))
           .then(() => sendResponse({ ok: true }))
           .catch((e: any) => sendResponse({ ok: false, error: e?.message || String(e) }))
         return true
@@ -2289,7 +2134,6 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
             unlockGroup,
             ackTfSwitch,
           })
-          if (regenerate || (message.user_gesture === true && llmFromMsg)) frame.user_gesture = true
           trackGraphRequest(reqId)
           const sent = wsClient?.send(frame) === true
           if (!sent) {
@@ -2424,33 +2268,16 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
 // anyway). Every scheme is pushed (including chrome://) so a trusted→non-web
 // navigation also invalidates the trust anchor — filtering to http(s) would
 // re-introduce the very staleness this fixes.
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  const changed = typeof changeInfo.url === "string" && !!changeInfo.url
-  if (!changed && changeInfo.status !== "loading") return
-  // Reloading the same URL also replaces a reviewed document.
-  forgetBrowserDocument(tabId)
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, _tab) => {
+  // onUpdated also fires for title/favicon/status; only a URL change is trust-relevant.
+  if (typeof changeInfo.url !== "string" || !changeInfo.url) return
   browserBridge?.invalidateInteractiveSnapshots(tabId)
   try {
-    if (!wsClient?.desktopBrowserConnectionCurrent()()) return
-    if (wsClient.isNativeDesktop()) {
-      wsClient.send(nativeNavigationSignal(tabId, changeInfo.url || tab.pendingUrl || tab.url))
-    } else if (changed) {
+    if (wsClient?.getState() === "connected") {
       wsClient.send({ type: "tab.navigated", tabId, url: changeInfo.url })
     }
   } catch {
     // Cache-sync must never affect extension behavior.
-  }
-})
-// A staged preview or file belongs to this foreground selection. Returning
-// to the original tab must not revive a decision after switching tabs.
-chrome.tabs.onActivated?.addListener(info => {
-  discardPictures(undefined,info.windowId)
-  discardDownloads(undefined,info.windowId)
-})
-chrome.tabs.onRemoved?.addListener(tabId => {
-  forgetBrowserDocument(tabId)
-  if (!browserBridge?.removingTaskTab(tabId) && wsClient?.isNativeDesktop() && wsClient.desktopBrowserConnectionCurrent()()) {
-    wsClient.send(nativeNavigationSignal(tabId))
   }
 })
 

@@ -280,20 +280,6 @@ function ready(ui: ReturnType<typeof harness>, patch: Record<string, unknown>, r
   return ui.renderSlideout()
 }
 
-test("manual desktop policies hide unsupported enterprise and cruise controls but retain the audit log", () => {
-  for (const policy of ["manual", "manual_with_app_launch"]) {
-    const ui = harness()
-    const view = ready(ui, { native_approval_policy: policy })
-    const text = textOf(view)
-    assert.match(text, /企业会话授权不可用/)
-    assert.match(text, /安全审计日志/)
-    assert.doesNotMatch(text, /高级 · 独立闸门|全局自动批准企业高危工具|桌面最大权限/)
-    const buttons = ui.rows(view).filter((node: any) => node.type === "button" && textOf(node) === "启动应用")
-    assert.equal(buttons.length, policy === "manual_with_app_launch" ? 1 : 0)
-    assert.deepEqual(ui.configSets(), [])
-  }
-})
-
 test("output limit control keeps an explicit draft value when a bad number edit reads as empty", () => {
   const ui = harness()
   const field = (view: any) => ui.find(view,

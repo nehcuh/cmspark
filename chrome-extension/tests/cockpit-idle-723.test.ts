@@ -71,26 +71,20 @@ class Socket {
 }
 function client() {
   Socket.all = []; (globalThis as any).WebSocket = Socket
-  ;(globalThis as any).chrome = { alarms: { create() {}, clear() {} }, storage: { local: { get(_k: any, cb: Function) { cb({ wsSharedSecret: "ab".repeat(32) }) } } } }
+  ;(globalThis as any).chrome = { alarms: { create() {}, clear() {} }, storage: { local: { get(_k: any, cb: Function) { cb({}) } } } }
   const c = new WSClient({ url: "ws://owned", onMessage() {}, onStateChange() {} }); c.connect(); const s = Socket.all[0]
-  return { c: c as any, s, async auth() {
-    s.readyState = 1
-    s.message({ type: "auth.challenge", nonce: "ab".repeat(16) })
-    for (let i = 0; i < 100 && !s.sent.length; i++) await new Promise(resolve => setTimeout(resolve, 1))
-    assert.equal(s.sent.shift().type, "auth.handshake")
-    s.message({ type: "auth.ok", protocol_version: 1 })
-  } }
+  return { c: c as any, s, auth() { s.readyState = 1; s.message({ type: "auth.ok", protocol_version: 1 }) } }
 }
 test("#723 actual WS sends no preauth snapshot and returns one current closed receipt", async () => {
   const f = client(); assert.equal(typeof f.c.requestCockpitIdle, "function", "missing connection-scoped idle observation")
-  assert.equal((await f.c.requestCockpitIdle()).state, "UNKNOWN"); assert.equal(f.s.sent.length, 0); await f.auth()
+  assert.equal((await f.c.requestCockpitIdle()).state, "UNKNOWN"); assert.equal(f.s.sent.length, 0); f.auth()
   const p = f.c.requestCockpitIdle(); const q = await f.c.requestCockpitIdle(); assert.equal(q.state, "UNKNOWN"); assert.equal(f.s.sent.length, 1)
   f.s.message({ type: "cockpit.idle.result", id: f.s.sent[0].id, state: "IDLE" }); const r = await p; assert.equal(r.state, "IDLE"); assert.equal(r.isCurrent(), true)
   f.s.message({ type: "security.confirmation.request", confirmation_id: "late" }); assert.equal(r.isCurrent(), false)
 })
 test("#723 invalid matching reply and disconnect late old reply never become IDLE", async () => {
   for (const mode of ["malformed", "disconnect", "challenge", "error", "server-error"]) {
-    const f = client(); await f.auth(); assert.equal(typeof f.c.requestCockpitIdle, "function"); const p = f.c.requestCockpitIdle(), id = f.s.sent[0].id
+    const f = client(); f.auth(); assert.equal(typeof f.c.requestCockpitIdle, "function"); const p = f.c.requestCockpitIdle(), id = f.s.sent[0].id
     if (mode === "malformed") f.s.message({ type: "cockpit.idle.result", id, state: "IDLE", extra: true })
     if (mode === "disconnect") f.s.close()
     if (mode === "challenge") f.s.message({ type: "auth.failed" })
