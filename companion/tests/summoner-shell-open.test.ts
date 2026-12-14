@@ -452,6 +452,16 @@ test("Mini long press keeps the conversation and native editing through reinvoca
       const event = JSON.parse(line)
       if (event.type === "ready") await mini.start()
       if (event.type === "click") tray["handleClick"](event)
+      if (event.detachedHold !== undefined) {
+        // Only the actual synchronous tray callback increments miniOpens.
+        // Publish its value atomically after consuming all preceding lines.
+        const attempt = event.detachedHold
+        assert.ok(Number.isInteger(attempt) && attempt >= 1 && attempt <= 4)
+        const receipt = path.join(dir, "detached-hold-" + attempt)
+        fs.writeFileSync(receipt + ".tmp", String(miniOpens), { flag: "wx" })
+        fs.renameSync(receipt + ".tmp", receipt)
+        console.log("Mini acceptance detached hold", attempt, "delivered actions", miniOpens)
+      }
       if (event.phase) console.log("Mini acceptance", event.phase)
       if (event.phase === "temporary caret paste passed" || event.phase === "detached caret paste passed") {
         assert.deepEqual(sends, [["chat.create", thread.id, "queue", true]], event.phase + " must not send")
