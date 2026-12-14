@@ -377,6 +377,12 @@ jobs:
           body: |
             ## CMspark ${{ github.ref_name }}
 
+            ### 选择安装包
+
+            - **Rust 独立桌面** 请下载 `CMspark-Native` ZIP。Apple Silicon 请选择 `CMspark-Native-${{ github.ref_name }}-arm64.zip`。Mac 版仅有本机签名，未经 Apple 公证。Windows 和 Linux 独立包未签名，请在受控环境中测试。
+            - **连接已登录的 Chrome** 请解压同版本的 `CMspark-Chrome-Extension` ZIP，在扩展管理页加载解压目录。点击桌面的「配对」，把配对码粘贴到扩展侧栏。
+            - **集成版** 保留原有身份、完整远程工具和无人值守任务。两个版本使用独立的数据目录，升级前请备份需要保留的资料。
+
             Distributable zips (all platforms) plus a Windows NSIS Setup.exe.
             The optional AAC encoder uses FFmpeg under LGPL-2.1-or-later.
             [Download its corresponding source](https://github.com/nehcuh/cmspark/releases/download/${{ github.ref_name }}/ffmpeg-${{ steps.aac.outputs.revision }}.tar.gz).
