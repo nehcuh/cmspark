@@ -7,9 +7,9 @@ name: Observation acceptance 723
 # its failure gates and the product identity checks stay unchanged.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, release/1.17.x]
   push:
-    branches: [main]
+    branches: [main, release/1.17.x]
 
 permissions:
   contents: read

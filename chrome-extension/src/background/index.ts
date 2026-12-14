@@ -39,6 +39,11 @@ import {
   cockpitStatus,
   focusCockpit,
   openOrFocusCockpit,
+  refreshCockpitRect,
+  reportCockpitPageRect,
+  republishCockpitRect,
+  setCockpitRectRequester,
+  setCockpitRectSink,
 } from "./cockpit-window"
 import {
   openOrFocusThreadGraph,
@@ -90,6 +95,16 @@ import { MINI_PRIVATE_PORT } from "../utils/mini-request"
 const miniRelay = createMiniRelay()
 const desktopBrowserPeer = createDesktopBrowserPeerHandler()
 let wsClient: WSClient
+// #723: register our own cockpit rect as self-UI. Send-only; a waiting cockpit
+// is never hidden, minimized or auto-approved by this registration.
+setCockpitRectSink(frame => {
+  try { return wsClient?.getState() === "connected" && wsClient.send(frame) === true } catch { return false }
+})
+// #723: the cockpit module asks the open cockpit page for its rect through the
+// page's tab. The page answers with its ordinary cockpit.self_rect report.
+setCockpitRectRequester(tabId => {
+  try { chrome.tabs.sendMessage(tabId, { type: "cockpit.rect.request" }).catch(() => {}) } catch { /* best-effort */ }
+})
 const recordingReader = createRecordingReader(frame => wsClient?.getState() === "connected" && wsClient.send(frame))
 registerMeetingPlayback(recordingReader.open)
 const meetingVisualRelay = createMeetingVisualRelay()
@@ -320,7 +335,17 @@ function init() {
   wsClient = new WSClient({
     url: "ws://127.0.0.1:23401",
     onMessage: handleCompanionMessage,
-    onStateChange: handleStateChange,
+    // #723: a cockpit registration survives this worker's reconnect; the other
+    // self-UI registrations leave with the connection that sent them. The open
+    // cockpit still re-registers on every reconnect, because a companion restart
+    // empties the in-memory table and the page's rect may have changed: what the
+    // worker already knows goes at once, and the page is asked for its current
+    // rect right after. Kept outside handleStateChange, whose exact text other
+    // tests compile on its own.
+    onStateChange: (state) => {
+      handleStateChange(state)
+      if (state === "connected") { republishCockpitRect(); void refreshCockpitRect() }
+    },
     onConnectionLost: () => {
       recordingReader.disconnect()
       clearMirrorOnDisconnect()
@@ -332,7 +357,10 @@ function init() {
   })
 
   wsClient.connect()
-  keepAlive.start(() => wsClient.checkAndReconnect())
+  // #723: every keep-alive wake-up also asks the open cockpit page for its
+  // rect. A covered page has its timers throttled; the worker's alarm is the
+  // clock that keeps the registration fresh.
+  keepAlive.start(() => { wsClient.checkAndReconnect(); void refreshCockpitRect() })
   setupMessageHandlers()
 
   // Long-lived ports keep the service worker alive while UI surfaces are open
@@ -379,6 +407,10 @@ function init() {
       })
     }
   })
+  // #723: a worker that starts while the cockpit is already open (Chrome
+  // terminated and restarted it) takes the window back and asks its page for
+  // the rect, instead of dropping every report until an open, focus or close.
+  void refreshCockpitRect()
 }
 
 function handleStateChange(state: "connected" | "connecting" | "disconnected") {
@@ -2186,6 +2218,18 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         closeCockpit()
           .then(() => sendResponse({ ok: true }))
           .catch(() => sendResponse({ ok: false }))
+        return true
+      }
+      case "cockpit.self_rect": {
+        // The cockpit page is the only source of a trusted registration: it
+        // knows its own screen position and the display scale it measured in.
+        // #723: it is heard only from that page, in the window this worker
+        // owns. Every other sender of this message is refused.
+        const rect = message as { x?: unknown; y?: unknown; width?: unknown; height?: unknown; scale?: unknown }
+        reportCockpitPageRect({
+          x: Number(rect.x), y: Number(rect.y), width: Number(rect.width), height: Number(rect.height), scale: Number(rect.scale),
+        }, sender)
+          .then(accepted => sendResponse({ ok: accepted }), () => sendResponse({ ok: false }))
         return true
       }
       case "cockpit.status":

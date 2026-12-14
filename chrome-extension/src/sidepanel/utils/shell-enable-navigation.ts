@@ -8,6 +8,9 @@ const REWRITTEN_ENTERPRISE_GATE = "本机能力未开启或当前安装通道不
 
 export function shellEnableNavigationFor(raw: string): ShellEnableNavigation | null {
   const text = raw || ""
+  if (/module_disabled:netsec\b|module_unavailable:netsec\b|module not available:\s*netsec\b|网络扫描（NetSec）/.test(text)) {
+    return null
+  }
   const shellDisabled = /module_disabled:shell\b/.test(text)
   const profileRequired = /enterprise_profile_required\b/.test(text)
   const rewritten = text.includes(REWRITTEN_ENTERPRISE_GATE)

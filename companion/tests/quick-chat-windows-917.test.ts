@@ -409,7 +409,7 @@ test('the first launch of the app browser runs ahead of the real menu gesture in
 
 test('a push or pull request run carries no experiment: it starts no disk load and takes the first launch', async () => {
   const workflow: any = yaml.load(fs.readFileSync(path.resolve('../.github/workflows/quick-chat-windows.yml'), 'utf8'))
-  assert.deepEqual(workflow.on.push, { branches: ['main'] })
+  assert.deepEqual(workflow.on.push, { branches: ['main', 'release/1.17.x'] })
   assert.ok('pull_request' in workflow.on)
   assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ['experiment'])
   const input = workflow.on.workflow_dispatch.inputs.experiment

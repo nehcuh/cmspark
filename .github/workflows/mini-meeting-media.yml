@@ -1,9 +1,9 @@
 name: Mini meeting recording
 on:
   pull_request:
-    branches: [main]
+    branches: [main, release/1.17.x]
   push:
-    branches: [main]
+    branches: [main, release/1.17.x]
   workflow_dispatch:
 jobs:
   recording:

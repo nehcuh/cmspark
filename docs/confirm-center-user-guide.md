@@ -100,8 +100,8 @@ Companion 在下列工具**真正执行前**会排队确认（列表以代码 `L
 
 | 层级 | 例子 | 含义 | 在哪里做 |
 |------|------|------|----------|
-| **能力 opt-in** | `capability_profile=enterprise`、启用 `netsec` / `shell` | 本机**允许这类能力** | 配置 / 任务包面板 |
-| **范围 / 归属** | NetSec `target_allowlist`、**任务授权**（按线程） | **允许扫谁** + **本线程声明有权测** | 任务包 · NetSec 卡片（或 config） |
+| **能力 opt-in** | `capability_profile=enterprise`、启用 `netsec` / `shell` | 本机**允许这类能力** | 设置 → 工具与集成 → 本机能力 / 网络授权（或 config） |
+| **范围 / 归属** | NetSec `target_allowlist`、**任务授权**（按线程） | **允许扫谁** + **本线程声明有权测** | 设置 → 工具与集成 → 网络授权（或 config） |
 | **本次执行 L2** | 确认台 / 侧栏红条 | **这一枪真的执行** | 确认台 / 精简条 |
 | **L2 如何跳过（可选）** | **Plan A** 本线程企业信任；**Plan B** `auto_approve_enterprise_tools`；**无人值守**（桌面 L2 + re-L2 静默） | 企业：范围内 shell/netsec；桌面：坐标白名单 App 的 host_computer 任务级与 mid-task re-L2 | 红条 / 设置→运行自主度 |
 
@@ -126,7 +126,7 @@ NetSec 完整路径示例见 [mission-pack-usage.md §5](mission-pack-usage.md#5
 ### 6.2 没有待确认时
 
 - 确认台可以**不打开**；若打开了，空窗表示「当前无待确认 / 无进行中的桌面任务」。  
-- **不要**为了「配置 IP / 开模块」去确认台——那是 **任务包** / 设置。
+- **不要**为了「配置 IP / 开模块」去确认台——那是 **设置 → 工具与集成 → 网络授权 / 本机能力**（场景页提供只读状态与直达入口）。
 
 ### 6.3 Computer Use（桌面）
 
@@ -161,7 +161,7 @@ NetSec 完整路径示例见 [mission-pack-usage.md §5](mission-pack-usage.md#5
 确认台 **不是**：
 
 - 日常聊天主界面（主对话仍在 Side Panel）  
-- NetSec IP 配置页（任务包）  
+- NetSec IP 配置页（设置 → 工具与集成 → 网络授权）  
 - 模块开关 / enterprise 档位设置  
 - 关闭即「全部安全」（后台任务与队列规则以 Companion 为准）
 

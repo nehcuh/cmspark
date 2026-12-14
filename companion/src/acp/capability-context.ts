@@ -17,7 +17,7 @@ function linuxShellSentence(offeredTools: ReadonlySet<string>): string {
   if (live.capability_profile === "enterprise") {
     return "Linux 文件夹选择器依赖 zenity。shell 模块不可用。"
   }
-  return "Linux 文件夹选择器依赖 zenity。shell 随 enterprise 档提供。请打开「本机与工具」，确认升档。命令执行仍需单独授权。"
+  return "Linux 文件夹选择器依赖 zenity。shell 随 enterprise 档提供。请打开「设置 → 工具与集成 → 本机能力」，确认升档。命令执行仍需单独授权。"
 }
 
 /** Runtime capabilities belong in the base prompt, even when no mission skill was selected. */
