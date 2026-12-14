@@ -104,21 +104,18 @@ export function useComposerVoice({
   const localModelReady =
     state.voiceModel?.models?.[activeModelId]?.status === "ready"
   const localBinaryReady = state.voiceModel?.binary?.status === "ready"
-  const desktop = state.voiceModel?.desktopVoice
-  const desktopInputAllowed = !desktop || (state.connectionState === "connected" && desktop.dictation && !!desktop.session)
-  const desktopSession = useRef(desktop?.session)
-  desktopSession.current = desktop?.session
   const companionConnected = state.connectionState === "connected"
 
-  // Native grants and external recipient identities belong to one connection.
+  // External recipient identities belong to one Companion process. Refresh on reconnect.
+  const needsVoiceState = sttEngine === "external" || (sttEngine === "local" && !state.voiceModel)
   useEffect(() => {
-    if (!companionConnected) return
+    if (!companionConnected || !needsVoiceState) return
     try {
       chrome.runtime.sendMessage({ type: "voice.model.get_state" })
     } catch {
       /* */
     }
-  }, [companionConnected])
+  }, [companionConnected, needsVoiceState])
 
   // #259: probe the Windows system recognizer once per companion connection —
   // needed both for the configured-system chain and the browser→system escalation.
@@ -135,7 +132,6 @@ export function useComposerVoice({
   // so a click can surface mapLocalSttError banners.
   // Mtg1: meeting live capture holds global max-1 STT — block dictation start.
   const voiceAllowStart =
-    desktopInputAllowed &&
     !threadBusy &&
     !needsThread &&
     state.voiceInputEnabled !== false &&
@@ -181,7 +177,6 @@ export function useComposerVoice({
     sttEngine,
     companionConnected,
     localReady: { model: localModelReady, binary: localBinaryReady },
-    desktopVoiceSession: desktop?.session,
     systemState: state.voiceSystemState,
     localStateHydrated: state.voiceModel != null,
     autoFallbackToBrowser: state.voiceModel?.autoFallbackToBrowser !== false,
@@ -197,7 +192,7 @@ export function useComposerVoice({
       setVoicePrivacyKind("v3")
       setVoicePrivacyOpen(true)
     },
-    asrRefinerEnabled: state.asrRefinerEnabled === true && (!desktop || desktop.refine),
+    asrRefinerEnabled: state.asrRefinerEnabled === true,
     externalState: state.voiceModel?.external,
     externalMaxDurationMs: state.voiceModel?.external?.maxDurationMs,
     externalMaxBytes: state.voiceModel?.external?.maxBytes,
@@ -286,7 +281,6 @@ export function useComposerVoice({
       try {
         chrome.runtime.sendMessage({
           type: "voice.dictation.hold_state",
-          ...(desktopSession.current ? { sessionId: desktopSession.current } : {}),
           v: 1,
           active,
           chord: chord.label,
@@ -298,9 +292,7 @@ export function useComposerVoice({
 
     const applyEffect = (effect: PttEffect, source: "sidepanel" | "page") => {
       if (effect === "start" || effect === "lock") {
-        // A desktop speech grant allows editing the draft. It never grants
-        // permission to type into whichever web page happens to be focused.
-        insertTargetRef.current = source === "page" && !desktopSession.current ? "page" : "composer"
+        insertTargetRef.current = source === "page" ? "page" : "composer"
         setPttLocked(effect === "lock")
         const ok = holdStartRef.current({
           privacyAck: privacyRef.current.v1,
@@ -408,7 +400,7 @@ export function useComposerVoice({
     !needsThread
 
   // Disable only for thread/feature gates; local readiness fails open on click → banner.
-  const voiceMicDisabled = !voiceAllowStart && !voice.listening && !voice.processing && !voice.refining
+  const voiceMicDisabled = !voiceAllowStart && !voice.listening
   const capturing =
     voice.listening &&
     !voice.processing &&
@@ -460,7 +452,6 @@ export function useComposerVoice({
         : localListeningStatusLabel(voice.listenRemainingMs!)
     }
     if (voice.listening) return "结束语音输入"
-    if (!desktopInputAllowed) return "请先在桌面会议页允许一次聊天听写"
     if (sttEngine === "system" && !companionConnected) {
       return mapLocalSttError("companion_disconnected").message
     }
@@ -474,7 +465,7 @@ export function useComposerVoice({
 
   /** Banner recovery CTA (Task 7): switch browser or open settings. */
   const voiceBannerCta =
-    !desktop && (sttEngine === "local" || sttEngine === "system") && voice.banner
+    (sttEngine === "local" || sttEngine === "system") && voice.banner
       ? localSttBannerCta(voice.errorCode)
       : null
 

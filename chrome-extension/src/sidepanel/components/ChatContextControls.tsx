@@ -1,11 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
+import { useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { useAgentStore } from "../store/agentStore"
 import { IconGlobe, IconKnowledge, IconSkills } from "../ui/icons"
 import { popupMenuStyles } from "../ui/popupMenuStyles"
 import { tokens } from "../ui/tokens"
 import { maxContextSources, saveChatContext, useChatContext } from "../utils/chat-context"
 import { useContextPanelHostOptional } from "./ContextPanelHost"
-import { duplicateTitles, ReferenceName, TurnReferences } from "./TurnReferences"
 
 export function ChatContextControls({ compact }: { compact: boolean }) {
   const { state } = useAgentStore()
@@ -14,7 +13,6 @@ export function ChatContextControls({ compact }: { compact: boolean }) {
   const options = useChatContext(threadId)
   const [open, setOpen] = useState(false)
   const [supported, setSupported] = useState(false)
-  const [native,setNative] = useState(false)
   const [query, setQuery] = useState("")
   const root = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -24,11 +22,9 @@ export function ChatContextControls({ compact }: { compact: boolean }) {
   useEffect(() => {
     let current = true
     setSupported(false)
-    setNative(false)
-    setOpen(false)
     if (state.connectionState === "connected") {
       chrome.runtime.sendMessage({ type: "chat.context.support" }).then(
-        response => { if (current) {setSupported(response?.supported === true);setNative(response?.native===true)} },
+        response => { if (current) setSupported(response?.supported === true) },
         () => {},
       )
     }
@@ -52,11 +48,7 @@ export function ChatContextControls({ compact }: { compact: boolean }) {
 
   const automaticKnowledge = options?.automatic_knowledge !== false
   const includePage = options?.include_page !== false
-  const knowledgeLabel=native?"沿用会话知识":"自动匹配知识"
-  const pageLabel=native?"推荐时参考网站域名":"带入当前网页"
   const knowledge = options?.knowledge_ids || []
-  const duplicates = useMemo(() => duplicateTitles(open && native ? state.knowledgeDocs : []),
-    [open, native, state.knowledgeDocs])
   const skills = options?.skill_ids
   const count = knowledge.length + (skills?.length || 0)
   const editable = supported && !!threadId
@@ -97,11 +89,11 @@ export function ChatContextControls({ compact }: { compact: boolean }) {
         button.current?.focus()
       }}>
       {!compact && <>
-        {toggle(knowledgeLabel, automaticKnowledge, () => update({ automatic_knowledge: !automaticKnowledge }), <IconKnowledge size={16} />)}
-        {toggle(pageLabel, includePage, () => update({ include_page: !includePage }), <IconGlobe size={16} />)}
+        {toggle("自动匹配知识", automaticKnowledge, () => update({ automatic_knowledge: !automaticKnowledge }), <IconKnowledge size={16} />)}
+        {toggle("带入当前网页", includePage, () => update({ include_page: !includePage }), <IconGlobe size={16} />)}
       </>}
       <button ref={button} type="button" className="cm-icon-button" onClick={togglePanel}
-        title={status || (native ? "对话上下文 · 本次引用和常用资料" : `对话上下文 · 知识${automaticKnowledge ? "自动" : "手动"} · 网页${includePage ? "开启" : "关闭"}`)}
+        title={status || `对话上下文 · 知识${automaticKnowledge ? "自动" : "手动"} · 网页${includePage ? "开启" : "关闭"}`}
         aria-label="对话上下文" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? dialogId : undefined}
         style={{ color: count || !automaticKnowledge || !includePage || skills ? tokens.accent : tokens.textSecondary, gap: 3 }}>
         <IconSkills size={16} />
@@ -111,27 +103,21 @@ export function ChatContextControls({ compact }: { compact: boolean }) {
         <section id={dialogId} role="dialog" aria-label="对话上下文" style={{
           ...popupMenuStyles.menu, position: "absolute", insetInlineEnd: 8, top: "calc(100% + 8px)",
           width: "min(268px, 82vw)", zIndex: 49, padding: 10, fontSize: 12, gap: 7,
-          maxHeight:"min(560px,74vh)",overflowY:"auto",
         }}>
           {!editable ? <span>{status}</span> : <>
-            <label><input type="checkbox" checked={includePage} onChange={event => update({ include_page: event.target.checked })} /> {pageLabel}</label>
-            {native && threadId && <TurnReferences key={threadId+":"+Number(includePage)} thread={threadId} includePage={includePage}
-              docs={state.knowledgeDocs} close={()=>setOpen(false)}/>}
-            {native && <strong>常用资料</strong>}
-            <label><input type="checkbox" checked={automaticKnowledge} onChange={event => update({ automatic_knowledge: event.target.checked })} /> {knowledgeLabel}</label>
+            <label><input type="checkbox" checked={automaticKnowledge} onChange={event => update({ automatic_knowledge: event.target.checked })} /> 自动匹配知识</label>
+            <label><input type="checkbox" checked={includePage} onChange={event => update({ include_page: event.target.checked })} /> 带入当前网页</label>
             <small style={{ color: tokens.textSecondary }}>引用的内容会发送给当前对话模型。</small>
             <input ref={search} type="search" aria-label="查找知识和技能" placeholder="查找知识和技能" value={query} onChange={event => setQuery(event.target.value)} />
             <fieldset style={{ minWidth: 0 }}>
               <legend>知识</legend>
               <div style={{ display: "grid", gap: 4, maxHeight: 108, overflowY: "auto" }}>
-                {state.knowledgeDocs.filter(doc => match(doc.title || doc.name) || (native && query.trim() === (doc.id || doc.name))).map(doc => {
+                {state.knowledgeDocs.filter(doc => match(doc.title || doc.name)).map(doc => {
                   const id = doc.id || doc.name
                   const selected = knowledge.includes(id)
                   return <label key={id}><input type="checkbox" checked={selected}
                     disabled={!selected && knowledge.length >= maxContextSources}
-                    onChange={() => update({ knowledge_ids: changeSelection(id, knowledge) })} />{" "}
-                    <ReferenceName kind="知识" title={doc.title || doc.name} id={id} duplicates={duplicates}/>
-                  </label>
+                    onChange={() => update({ knowledge_ids: changeSelection(id, knowledge) })} /> {doc.title || doc.name}</label>
                 })}
                 {state.knowledgeDocs.length === 0 && <span>暂无可选知识</span>}
               </div>

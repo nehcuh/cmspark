@@ -95,7 +95,7 @@ test("#722 actual Chip SSR preserves its already-shipped pending-start status an
   assert.ok(html.includes("待启动")); assert.ok(html.includes("打开")); assert.equal(html.includes("运行中"), false)
 })
 
-function terminalView(native = false) {
+function terminalView() {
   const sf = ts.createSourceFile("TerminalApp.tsx", fs.readFileSync(path.resolve(root, "../terminal/TerminalApp.tsx"), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   const receive = one(sf, n => ts.isCallExpression(n) && n.expression.getText(sf) === "port.onMessage.addListener")
   const callback = receive.slice(receive.indexOf("(") + 1, receive.lastIndexOf(")"))
@@ -103,7 +103,6 @@ function terminalView(native = false) {
   const wire = compile(fs.readFileSync(path.resolve(root, "../terminal/wire.ts"), "utf8"), { TextEncoder, atob, btoa })
   const ui: { status: string; kind: string | null; tail: string } = { status: "connecting", kind: null, tail: "" }
   const frameReceiver = compile(`export function create(){let sessionEnded=false,opened=false,ready=false,pendingResize=null;const sessionId='owned';return ${callback}}`, {
-    native, document: { hidden: false }, setCropped() {},
     clearTimeout() {}, clearInterval() {}, watchdog: 1, pingTimer: 1,
     setStatus: (value: string) => { ui.status = value }, setLaunchKind: (value: string | null) => { ui.kind = value },
     setDetail() {}, setReportStatus() {}, setSubmitting() {}, setReviewPrompt() {},
@@ -112,19 +111,9 @@ function terminalView(native = false) {
     term: { cols: 80, rows: 24, focus() {}, write(_bytes: unknown, done: () => void) { done() } },
     terminalB64Decode: wire.terminalB64Decode,
   }).create()
-  const render = compile(`export function heading(status,launchKind){return(${heading})}`, { native, terminalLaunchLabel: wire.terminalLaunchLabel }).heading
+  const render = compile(`export function heading(status,launchKind){return(${heading})}`, { terminalLaunchLabel: wire.terminalLaunchLabel }).heading
   return { ui, receive: (raw: unknown) => frameReceiver(wire.parseTerminalServerFrame(raw)), html: () => renderToStaticMarkup(render(ui.status, ui.kind)) }
 }
-test("native terminal heading always announces read-only mode and marks truncated excerpts", () => {
-  const f = terminalView(true)
-  assert.match(f.html(),/只读/)
-  f.receive({type:"terminal.opened",id:"owned",platform:"darwin",launch_kind:"local_shell"})
-  f.receive({type:"terminal.tail",id:"owned",result:{success:true,data:{text:"sample",bytes:6,truncated:true,tainted:true}}})
-  assert.match(f.html(),/只读/)
-  assert.match(f.ui.tail,/截断.*\nsample/)
-  f.receive({type:"terminal.closed",id:"owned"})
-  assert.equal(f.ui.tail,"")
-})
 for (const kind of ["local_shell", "embedded_agent"]) test(`#724 actual TerminalApp opened callback and heading expose only ${kind} source`, () => {
   const f = terminalView()
   f.receive({ type: "terminal.opened", id: "owned", platform: "win32", launch_kind: kind })

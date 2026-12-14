@@ -2,10 +2,9 @@
 // Editing an existing server pre-fills from state.mcpServers by name; new server
 // starts blank. Submits via mcp.add (new) or mcp.update (existing) WS messages.
 
-import { useLayoutEffect, useState } from "react"
+import { useEffect, useState } from "react"
 import { useAgentStore } from "../store/agentStore"
 import { Modal } from "./ui/Modal"
-import { useMcpChange } from "./useMcpChange"
 import type {
   McpDeclaredCapability,
   McpHttpServerConfig,
@@ -51,7 +50,6 @@ const CAPABILITY_OPTIONS: { value: McpDeclaredCapability; label: string; desc: s
 
 export function McpServerForm() {
   const { state, dispatch } = useAgentStore()
-  const { native, send, disabled, busy, notice } = useMcpChange(state, state.mcpServerFormOpen)
   const [name, setName] = useState("")
   const [transport, setTransport] = useState<McpTransportKind>("stdio")
   const [command, setCommand] = useState("")
@@ -66,18 +64,14 @@ export function McpServerForm() {
   const [confirmTrusted, setConfirmTrusted] = useState(false)
   const [securityCapabilities, setSecurityCapabilities] = useState<McpDeclaredCapability[]>([])
 
-  const [revision, setRevision] = useState<string|null>(null)
-  const stale = native && revision !== state.configRevision
-  // Opening the menu also requests mcp.list. A late list must not reset
-  // typed fields or silently rebase a replacement on newer settings.
-  useLayoutEffect(() => {
+  // Pre-fill when editing
+  useEffect(() => {
     if (!state.mcpServerFormOpen) return
     setError(null)
-    setRevision(native ? state.configRevision : null)
     setConfirmTrusted(false)
     const editing = state.mcpServerFormEditing
     const existing = editing ? state.mcpServers.find((s) => s.name === editing) : null
-    if (existing && !native) {
+    if (existing) {
       const serverCfg = existing.config
       setName(existing.name)
       setTransport(existing.transport)
@@ -110,19 +104,19 @@ export function McpServerForm() {
       }
     } else {
       // New server — defaults
-      setName(existing?.name ?? "")
-      setTransport(existing?.transport ?? "stdio")
+      setName("")
+      setTransport("stdio")
       setCommand("")
       setArgs("")
       setEnvEntries([{ key: "", value: "" }])
       setCwd("")
       setUrl("")
       setHeaderEntries([{ key: "", value: "" }])
-      setTrustLevel(native ? "manual" : "first-use")
-      setEnabled(existing?.enabled ?? true)
+      setTrustLevel("first-use")
+      setEnabled(true)
       setSecurityCapabilities([])
     }
-  }, [state.mcpServerFormOpen, state.mcpServerFormEditing, native ? null : state.mcpServers, native ? null : state.config, native])
+  }, [state.mcpServerFormOpen, state.mcpServerFormEditing, state.mcpServers, state.config])
 
   if (!state.mcpServerFormOpen) return null
 
@@ -155,27 +149,6 @@ export function McpServerForm() {
     if (!trimmedName) return { error: "Server 名称不能为空" }
     if (!/^[a-zA-Z0-9_-]+$/.test(trimmedName)) {
       return { error: "Server 名称只能包含字母、数字、下划线和连字符" }
-    }
-    if (native) {
-      const bad = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]|(?:api[_-]?key|pass(?:word|wd)|secret|token|credential|authorization|bearer)\b|\bsk-[a-z0-9_-]{12,}/i
-      const base = {enabled, trust_level:"manual" as const}
-      if (transport === "http") {
-        try {
-          const u = new URL(url.trim())
-          if (u.username || u.password || u.search || u.hash || bad.test(url) ||
-              !(u.protocol==="https:" || (u.protocol==="http:" && ["127.0.0.1","localhost","[::1]"].includes(u.hostname)))) throw Error()
-          return {...base, transport, url:url.trim()}
-        } catch { return {error:"请填写不含凭据、查询或片段的 HTTPS 或回环 HTTP 地址。"} }
-      }
-      const absolute = /^(?:\/|[a-zA-Z]:[\\/])/
-      if (!absolute.test(command.trim()) || !absolute.test(cwd.trim())) return {error:"请填写程序和工作目录的完整路径。"}
-      let values: string[]
-      try {
-        values = JSON.parse(args.trim() || "[]")
-        if (!Array.isArray(values) || values.length>64 || values.some(v => typeof v!=="string" || !v.trim())) throw Error()
-      } catch { return {error:"参数需为 JSON 字符串数组，最多 64 项。"} }
-      if ([command,cwd,...values].some(s => bad.test(s))) return {error:"请移除凭据或控制字符。带密钥的连接只能在桌面管理。"}
-      return {...base,transport:"stdio",command:command.trim(),cwd:cwd.trim(),args:values}
     }
     // Collect env/headers into objects, dropping blank keys
     const envObj: Record<string, string> = {}
@@ -221,7 +194,6 @@ export function McpServerForm() {
   }
 
   const handleSave = () => {
-    if (disabled || stale) return
     setError(null)
     const result = buildConfig()
     if ("error" in result) {
@@ -229,16 +201,25 @@ export function McpServerForm() {
       return
     }
     // Require explicit double-confirm when promoting to trusted
-    if (!native && trustLevel === "trusted" && !confirmTrusted) {
+    if (trustLevel === "trusted" && !confirmTrusted) {
       setError("选择 trust=trusted 需要再次确认 — 该 server 的所有调用将不再弹安全确认。请勾选下方确认框。")
       return
     }
     const isEditing = !!state.mcpServerFormEditing
     if (isEditing) {
-      send({type:"mcp.update", name:state.mcpServerFormEditing, patch:result},close)
+      chrome.runtime.sendMessage({
+        type: "mcp.update",
+        name: state.mcpServerFormEditing,
+        patch: result,
+      })
     } else {
-      send({type:"mcp.add", name:name.trim(), server:result},close)
+      chrome.runtime.sendMessage({
+        type: "mcp.add",
+        name: name.trim(),
+        server: result,
+      })
     }
+    dispatch({ type: "CLOSE_MCP_SERVER_FORM" })
   }
 
   return (
@@ -257,11 +238,6 @@ export function McpServerForm() {
         </div>
 
         <div style={styles.body}>
-          {native && <div style={{...styles.hint,marginBottom:12}}>
-            仅申请保存匿名连接。请勿填写密钥。带凭据的连接请到桌面管理。
-            {state.mcpServerFormEditing && "原路径和参数不会传到扩展。请完整填写替换内容。"}
-          </div>}
-          <fieldset disabled={busy} style={{margin:0,padding:0,border:0,minWidth:0}}>
           {/* Name */}
           <div style={styles.field}>
             <label style={styles.label}>名称 *</label>
@@ -272,7 +248,7 @@ export function McpServerForm() {
               disabled={!!state.mcpServerFormEditing}
               placeholder="filesystem"
             />
-            <div style={styles.hint}>{native ? "请使用字母、数字、下划线或连字符。" : "字母、数字、下划线、连字符；用作工具前缀 mcp__<名称>__<工具>"}</div>
+            <div style={styles.hint}>字母、数字、下划线、连字符；用作工具前缀 mcp__&lt;名称&gt;__&lt;工具&gt;</div>
           </div>
 
           {/* Transport */}
@@ -286,7 +262,7 @@ export function McpServerForm() {
                   checked={transport === "stdio"}
                   onChange={() => setTransport("stdio")}
                 />
-                <span><b>本地 stdio</b><br /><span style={styles.hint}>{native ? "本机程序，按次运行" : "spawn 子进程，如 npx/python3"}</span></span>
+                <span><b>本地 stdio</b><br /><span style={styles.hint}>spawn 子进程，如 npx/python3</span></span>
               </label>
               <label style={styles.radioLabel}>
                 <input
@@ -295,7 +271,7 @@ export function McpServerForm() {
                   checked={transport === "http"}
                   onChange={() => setTransport("http")}
                 />
-                <span><b>远程 HTTP</b><br /><span style={styles.hint}>{native ? "仅桌面可运行" : "Streamable HTTP 端点"}</span></span>
+                <span><b>远程 HTTP</b><br /><span style={styles.hint}>Streamable HTTP 端点</span></span>
               </label>
             </div>
           </div>
@@ -304,28 +280,28 @@ export function McpServerForm() {
           {transport === "stdio" && (
             <>
               <div style={styles.field}>
-                <label style={styles.label}>{native ? "可执行文件完整路径 *" : "command *"}</label>
+                <label style={styles.label}>command *</label>
                 <input
                   style={styles.input}
                   value={command}
                   onChange={(e) => setCommand(e.target.value)}
-                  placeholder={native ? "/opt/tools/mcp-server" : "npx"}
+                  placeholder="npx"
                 />
               </div>
               <div style={styles.field}>
-                <label style={styles.label}>{native ? "启动参数（JSON 数组，可选）" : "args（空格分隔）"}</label>
+                <label style={styles.label}>args（空格分隔）</label>
                 <input
                   style={styles.input}
                   value={args}
                   onChange={(e) => setArgs(e.target.value)}
-                  placeholder={native ? '["--stdio"]' : "-y @modelcontextprotocol/server-filesystem C:/Users/You"}
+                  placeholder="-y @modelcontextprotocol/server-filesystem C:/Users/You"
                 />
-                {!native && <div style={styles.hint}>
+                <div style={styles.hint}>
                   filesystem 必须带允许目录：Windows 用主目录如 <code>C:/Users/你</code>；macOS 用{" "}
                   <code>/Users/你</code>。缺省时 companion 会自动补主目录。含空格参数请用双引号。
-                </div>}
+                </div>
               </div>
-              {!native && <div style={styles.field}>
+              <div style={styles.field}>
                 <label style={styles.label}>环境变量（可选）</label>
                 {envEntries.map((entry, i) => (
                   <div key={i} style={styles.kvRow}>
@@ -345,9 +321,9 @@ export function McpServerForm() {
                   </div>
                 ))}
                 <button style={styles.addRowBtn} onClick={handleAddEnvRow}>+ 添加变量</button>
-              </div>}
+              </div>
               <div style={styles.field}>
-                <label style={styles.label}>{native ? "工作目录完整路径 *" : "工作目录（可选）"}</label>
+                <label style={styles.label}>工作目录（可选）</label>
                 <input
                   style={styles.input}
                   value={cwd}
@@ -370,7 +346,7 @@ export function McpServerForm() {
                   placeholder="https://example.com/mcp"
                 />
               </div>
-              {!native && <div style={styles.field}>
+              <div style={styles.field}>
                 <label style={styles.label}>Headers（可选，如 Authorization）</label>
                 {headerEntries.map((entry, i) => (
                   <div key={i} style={styles.kvRow}>
@@ -390,11 +366,10 @@ export function McpServerForm() {
                   </div>
                 ))}
                 <button style={styles.addRowBtn} onClick={handleAddHeaderRow}>+ 添加 Header</button>
-              </div>}
+              </div>
             </>
           )}
 
-          {native ? <div style={styles.hint}>每次运行前都需要在桌面确认。</div> : <>
           {/* Trust level */}
           <div style={styles.field}>
             <label style={styles.label}>信任级别</label>
@@ -454,18 +429,14 @@ export function McpServerForm() {
             </div>
           </div>
 
-          </>}
           {/* Enabled */}
           <div style={styles.field}>
             <label style={styles.radioLabel}>
               <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-              <span><b>启用</b><br /><span style={styles.hint}>{native ? "保存时不会启动程序。" : "关闭后此 server 不会自动启动"}</span></span>
+              <span><b>启用</b><br /><span style={styles.hint}>关闭后此 server 不会自动启动</span></span>
             </label>
           </div>
 
-          </fieldset>
-          {stale && <div role="alert" style={styles.errorBox}>桌面配置已变化。请重新打开表单并核对连接。</div>}
-          {notice && <div role="status" style={styles.hint}>{notice}</div>}
           {error && (
             <div style={styles.errorBox}>{error}</div>
           )}
@@ -473,8 +444,8 @@ export function McpServerForm() {
 
         <div style={styles.footer}>
           <button style={styles.cancelBtn} onClick={close}>取消</button>
-          <button style={styles.saveBtn} disabled={disabled || stale} onClick={handleSave}>
-            {native ? "申请在桌面保存" : state.mcpServerFormEditing ? "保存修改" : "添加"}
+          <button style={styles.saveBtn} onClick={handleSave}>
+            {state.mcpServerFormEditing ? "保存修改" : "添加"}
           </button>
         </div>
     </Modal>

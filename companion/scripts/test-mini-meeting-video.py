@@ -176,13 +176,19 @@ def main():
                     base + "/fixture-source",
                     lambda route: route.fulfill(
                         content_type="text/html",
-                        body="<title>CMspark-926-owned-source</title><body style='background:rgb(20,140,60)'>Synthetic meeting</body>",
+                        body=(
+                            "<title>CMspark-926-owned-source</title>"
+                            "<body style='background:rgb(20,140,60)'>"
+                            "<span style='display:inline-block;will-change:transform'>Synthetic meeting</span></body>"
+                        ),
                     ),
                 )
                 source.goto(base + "/fixture-source")
-                # Give the captured tab visible changes. Chrome chooses its encoded frame cadence.
+                # Keep the target moving on the compositor. Layout-driven motion
+                # stops producing tab frames if the source main thread stalls.
+                # Chrome still sets the cadence, and the tail seek is unchanged.
                 source.evaluate("""async ()=>{
-                  document.body.animate([{textIndent:'0px'}, {textIndent:'100px'}], {
+                  document.querySelector('span').animate([{transform:'translateX(0px)'}, {transform:'translateX(100px)'}], {
                     duration:1000, iterations:Infinity, easing:`steps(${window.testFrameRate})`
                   });
                   const ctx=new AudioContext(),gain=ctx.createGain(),osc=ctx.createOscillator();

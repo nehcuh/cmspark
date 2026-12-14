@@ -29,8 +29,7 @@ require_files() {
 }
 
 setup="CMspark-Setup-$tag-windows-x64.exe"
-base=("cmspark-$tag-"{linux-x64,macos-arm64,windows-x64}.zip
-      "CMspark-Native-$tag-"{arm64,linux-x64,windows-x64}.zip "$setup" "ffmpeg-$2.tar.gz")
+base=("cmspark-$tag-"{linux-x64,macos-arm64,windows-x64}.zip "$setup" "ffmpeg-$2.tar.gz")
 require_files dist-release "${base[@]}" SHA256SUMS SHA256SUMS.txt
 scratch=$(mktemp -d .stage-release.XXXXXXXX)
 trap 'rm -rf "$scratch"' EXIT
@@ -81,5 +80,5 @@ for file in "${sources[@]}"; do
 done
 # Keep partial output outside the publication directory until hashing succeeds.
 (cd dist-release && digest *) | sort -k2 > "$scratch/total"
-[[ $(wc -l < "$scratch/total") -eq 22 ]] || fail "incomplete installer checksums"
+[[ $(wc -l < "$scratch/total") -eq 19 ]] || fail "incomplete installer checksums"
 ln "$scratch/total" dist-release/SHA256SUMS-INSTALLERS.txt

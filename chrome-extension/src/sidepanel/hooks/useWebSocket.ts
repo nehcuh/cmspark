@@ -21,7 +21,6 @@ import { overlayStandbyFromError, useAgentStore, type AgentAction } from "../sto
 import { normalizeDocumentWarning, parseDocumentNotices } from "../utils/document-warning"
 import { codingControlAction } from "../utils/coding-control-message"
 import type { ComputerTaskEventView, LLMConfig, Message, MessageAttachment, VoiceExternalState } from "../types"
-import { downloadMarkdown } from "../utils/obsidian-export"
 import { appEntriesForPanel, isAppsErrorMessage } from "../utils/apps-utils"
 import { isComputerModelErrorMessage } from "../components/model-switch-logic"
 import { deliverHistoryExport, deliverHistoryRangeExport } from "../components/history-export-channel"
@@ -41,7 +40,7 @@ import {
 } from "../utils/knowledge-distribution"
 
 import { normalizeConfig } from "../utils/normalize-config"
-import { conversationFontSizeFromConfig, projectSummonerConversationSettings } from "../../shared/conversation-font"
+import { conversationFontSizeFromConfig } from "../utils/conversation-font"
 import { parseGenerationLimit } from "../chat-shell-copy"
 import { isSettingsSaveError } from "../utils/settings-draft"
 import { historySelectThreadId, threadHistoryFailure, threadHistoryRequestId } from "../../utils/thread-history"
@@ -309,7 +308,7 @@ export function useWebSocket() {
       ],
       (result) => {
         if (result.sendShortcut) {
-          dispatch({ type: "SET_SEND_SHORTCUT", shortcut: result.sendShortcut, persist: false, fromStorage: true })
+          dispatch({ type: "SET_SEND_SHORTCUT", shortcut: result.sendShortcut, persist: false })
         }
         if (typeof result.voiceInputEnabled === "boolean") {
           dispatch({ type: "SET_VOICE_INPUT_ENABLED", enabled: result.voiceInputEnabled, persist: false })
@@ -673,8 +672,6 @@ export function useWebSocket() {
           if (msg.config?.acp?.enabled === false) dispatch({ type: "ACP_HISTORY_INVALIDATE" })
           dispatch({ type: "SET_CONFIG_SNAPSHOT", config: normalizeConfig(msg.config),
             conversationFontSize: conversationFontSizeFromConfig(msg.config),
-            ...(msg.config?.native_approval_policy && msg.config?.summoner && msg.config_revision
-              ? { sendShortcut: projectSummonerConversationSettings(msg.config).send_shortcut } : {}),
             revision: typeof msg.config_revision === "string" && msg.config_revision.length > 0 && msg.config_revision.length <= 128 ? msg.config_revision : null,
             ...(typeof msg.id === "string" ? { id: msg.id } : {}), conflict: msg.type === "config.conflict",
             ...(typeof msg.config_applied_revision === "string" && msg.config_applied_revision.length <= 128 ? { appliedRevision: msg.config_applied_revision } : {}),
@@ -691,7 +688,6 @@ export function useWebSocket() {
             type: "ADD_SECURITY_CONFIRMATION",
             request: {
               confirmation_id: msg.confirmation_id,
-              atomic_stop: msg.atomic_stop === true,
               tool_name: msg.tool_name,
               dangerous_apis: Array.isArray(msg.dangerous_apis) ? msg.dangerous_apis : [],
               code_preview: msg.code_preview || "",
@@ -724,7 +720,7 @@ export function useWebSocket() {
           break
 
         case "computer.maximum.status": {
-          dispatch({ type: "SET_DESKTOP_MAXIMUM", launchOnly: msg.scope === "launch_only", expiresAt: typeof msg.expiresAt === "number" ? msg.expiresAt : null })
+          dispatch({ type: "SET_DESKTOP_MAXIMUM", expiresAt: typeof msg.expiresAt === "number" ? msg.expiresAt : null })
           break
         }
         case "security.unattended.status": {
@@ -756,8 +752,6 @@ export function useWebSocket() {
         case "fleet.stop_all_result":
         case "tab.force_release_result": {
           const snap = msg.type === "fleet.status" ? msg : msg.fleet
-          if (snap?.native_followup && (snap.native_followup.thread_id !== activeThreadRef.current ||
-            snap.native_followup.selection_revision !== workspaceHintSelectionRef.current)) break
           if (snap?.followup_error?.thread_id === activeThreadRef.current && typeof snap?.followup_error?.message === "string") {
             window.dispatchEvent(new CustomEvent("cmspark:toast", { detail: snap.followup_error.message }))
           }
@@ -767,8 +761,6 @@ export function useWebSocket() {
               fleet: {
                 at: snap.at,
                 workers: snap.workers,
-                ...(snap.native_followup?.thread_id === activeThreadRef.current
-                  ? { native_followup: snap.native_followup } : {}),
                 locks: Array.isArray(snap.locks) ? snap.locks : [],
                 worker_count: typeof snap.worker_count === "number" ? snap.worker_count : snap.workers.length,
                 lock_count: typeof snap.lock_count === "number" ? snap.lock_count : (snap.locks?.length || 0),
@@ -794,11 +786,6 @@ export function useWebSocket() {
           }
           break
         }
-        case "fleet.followup.invalidated":
-        case "board.stopped":
-        case "board.released":
-          dispatch({ type: "INVALIDATE_FLEET_REPORT", threadId: msg.thread_id })
-          break
         case "board.get":
         case "board.add_hint_result":
           // BoardPanel listens via sendMessage callback; no store field required
@@ -1264,7 +1251,6 @@ export function useWebSocket() {
           if (!Array.isArray(msg.skills)) break
           dispatch({
             type: "SET_SKILLS",
-            nativeDocuments: msg.native_documents === true,
             skills: msg.skills,
           })
           break
@@ -1366,7 +1352,6 @@ export function useWebSocket() {
             type: "SET_APPS_STATE",
             enabled: msg.enabled !== false,
             entries: appEntriesForPanel(msg.entries, msg.coordinate_modes),
-            native: msg.scope === "launch_only" || msg.scope === "identity_only",
             presets: Array.isArray(msg.presets) ? msg.presets : [],
             // WP6a (Finding 2): companion's process.platform — gates the
             // add/enumerate UI off win32.
@@ -1379,8 +1364,6 @@ export function useWebSocket() {
             type: "SET_APPS_STATE",
             enabled: msg.enabled !== false,
             entries: appEntriesForPanel(Array.isArray(msg.entries) ? msg.entries : [], msg.coordinate_modes),
-            platform: typeof msg.platform === "string" ? msg.platform : undefined,
-            native: msg.scope === "launch_only" || msg.scope === "identity_only",
           })
           // Only the apps.add response carries warnings — the broadcast copy
           // doesn't, and must NOT clear the follow-up render area (D8).
@@ -1431,7 +1414,6 @@ export function useWebSocket() {
           dispatch({
             type: "SET_ACP_LIST",
             enabled: msg.enabled === true,
-            nativeReview: msg.native_review === true,
             agents: Array.isArray(msg.agents) ? msg.agents : [],
           })
           break
@@ -1586,10 +1568,6 @@ export function useWebSocket() {
 
         // Path B M0: voice.model.state/progress → store mirror (no optimistic UI).
         // Persist lastKnown* for disconnect fail-closed (SoT §7 / ADR-023 L13).
-        case "voice.model.error": {
-          dispatch({ type: "SET_VOICE_MODEL_ERROR", error: boundedVoiceLabel(msg.message, 480) ?? "请核对桌面会议页中的语音模型。" })
-          break
-        }
         case "voice.model.state": {
           const VOICE_STATUSES = new Set(["ready", "absent", "incomplete", "downloading"])
           const rawModels = msg.models && typeof msg.models === "object" ? msg.models : {}
@@ -1646,27 +1624,7 @@ export function useWebSocket() {
           const hw = msg.hardware as { cpu?: unknown; logicalCores?: unknown; memoryGB?: unknown } | undefined
           const acceleration = parseWhisperAcceleration(msg.acceleration)
           const metalCandidate = parseMetalCandidate(msg.metalCandidate)
-          const local = msg.desktopVoice
-          const allowed = (name: unknown): name is string => typeof name === "string" && ["small", "medium", "large-v3-turbo"].includes(name)
-          const desktopVoice = local && typeof local === "object" ? {
-            active: allowed(local.active) ? local.active : null,
-            registered: Array.isArray(local.registered) ? local.registered.filter(allowed).slice(0, 3) : [],
-            dictation: local.dictation === true,
-            refine: local.refine === true,
-            preload: ["loading", "ready", "failed"].includes(local.preload) ? local.preload : "idle",
-            operation: allowed(local.operation?.modelId) && ["install", "remove", "downloading"].includes(local.operation?.status)
-              ? { modelId: local.operation.modelId, status: local.operation.status,
-                percent: Number.isInteger(local.operation.percent) ? Math.max(0, Math.min(100, local.operation.percent)) : 0 }
-              : undefined,
-            session: typeof local.session === "string" && /^v-[a-f0-9]{32}-[a-f0-9]{32}$/.test(local.session) ? local.session : undefined,
-          } : undefined
           const modelState = {
-            ...(desktopVoice ? { desktopVoice } : {}),
-            postprocessFillers: msg.postprocessFillers === true,
-            postprocessLowercase: msg.postprocessLowercase === true,
-            postprocessStripPunct: msg.postprocessStripPunct === true,
-            modelPrewarm: msg.modelPrewarm === true,
-            ...(msg.meetingOnDevice === true ? { meetingOnDevice: true } : {}),
             sttEngine: sttEngine as "browser" | "local" | "system" | "external",
             localModelId,
             recommendedModelId:
@@ -1907,7 +1865,7 @@ export function useWebSocket() {
 
         case "knowledge.import_local_file_result": {
           if (msg.error === "cancelled") {
-            dispatch({ type: "CLEAR_KNOWLEDGE_PREVIEW", replyId: msg.id })
+            dispatch({ type: "CLEAR_KNOWLEDGE_PREVIEW" })
             dispatch({ type: "SET_KNOWLEDGE_IMPORT_STATUS", status: { ok: false, message: "已取消选择文件" } })
             break
           }
@@ -1947,8 +1905,7 @@ export function useWebSocket() {
           if (msg.flattenedDepth > 0) pieces.push(`${msg.flattenedDepth} 篇原目录超过 3 层，已并入第 3 层`)
           // #274 MAJOR-5: 单层 50 满了的文件夹，文档上拍一层并计数告知。
           if (msg.layerOverflow > 0) pieces.push(`${msg.layerOverflow} 篇因目标文件夹已满（单层 50）上提到上一层`)
-          if (msg.truncated) pieces.push(msg.native_limit ? "达到本机扫描容量上限，部分文档未读取" : `(已达 ${msg.maxFiles} 上限)`)
-          if (msg.folderMetaDropped > 0) pieces.push(`跳过 ${msg.folderMetaDropped} 项无效目录信息`)
+          if (msg.truncated) pieces.push(`(已达 ${msg.maxFiles} 上限)`)
           // #272 §3.3: directory import runs 0 LLM extractions — say so and
           // point at the manual per-doc escape hatch.
           if (msg.imported > 0) pieces.push("未自动解读。打开文档可点『建议说明/标签』。")
@@ -2001,8 +1958,16 @@ export function useWebSocket() {
         }
 
         case "thread.exported_obsidian": {
-          if (msg.native === true) break // The requesting document already owns its response.
-          downloadMarkdown(msg)
+          const { content, filename } = msg
+          if (content) {
+            const blob = new Blob([new TextEncoder().encode(content)], { type: "text/markdown" })
+            const url = URL.createObjectURL(blob)
+            const a = document.createElement("a")
+            a.href = url
+            a.download = filename || "export.md"
+            a.click()
+            URL.revokeObjectURL(url)
+          }
           // P3: a pending summary export just resolved (download or not) — clear its spinner.
           dispatch({ type: "SET_SUMMARIZING_THREAD", threadId: null })
           break
@@ -2098,8 +2063,7 @@ export function useWebSocket() {
             break
           }
           // BoardPanel consumes correlated Hint results (also legacy typed errors).
-          if (msg.family === "pack" && typeof msg.request_type === "string" && msg.request_type.startsWith("pack.")) break
-          if (isBoardHintReply(msg) || (msg.family === "board" && (msg.request_type === "board.get" || msg.request_type === "board.stop" || msg.request_type === "board.release"))) break
+          if (isBoardHintReply(msg)) break
           // A management failure must not stop or append errors to unrelated chat.
           if (isManagedThreadMutationReply(msg)) break
           const overlayCode = typeof msg.error_code === "string" ? msg.error_code : ""

@@ -298,13 +298,13 @@ export function KnowledgeSubPanel() {
     // (or worse, in MV3 service-worker memory-pressure scenarios, take Chrome
     // down with it). Multi-select file input is untrusted at scale.
     try {
-      const allowedExts = new Set(state.nativeDocuments ? ["txt", "md", "markdown"] : [
+      const allowedExts = new Set([
         "md", "markdown", "doc", "docx", "pdf", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "txt", "csv", "html", "htm",
       ])
       // Per-file size cap. Base64 expansion is 4/3 plus JSON overhead, so 6MB raw
       // keeps each WS frame well under companion's 10MB hard limit. Files above
       // this are skipped (not crashed on) with a counted report at the end.
-      const MAX_FILE_SIZE = state.nativeDocuments ? 512 * 1024 : 6 * 1024 * 1024
+      const MAX_FILE_SIZE = 6 * 1024 * 1024
       // HARD refusal threshold for multi-select file input. Each file is base64'd
       // in the SW and shipped as a separate chrome.runtime.sendMessage — past 30,
       // peak SW memory and message-queue depth get risky. Users who legitimately
@@ -345,9 +345,7 @@ export function KnowledgeSubPanel() {
       })
 
       // #285: all-oversized must not say "已选 0 个请确认第一篇".
-      showStatus(state.nativeDocuments && oversized.length
-        ? `跳过 ${oversized.length} 个超过 512 KiB 的文本文件，剩余 ${list.length} 个。`
-        : knowledgeImportSelectionCopy(list.length, oversized))
+      showStatus(knowledgeImportSelectionCopy(list.length, oversized))
       if (list.length === 0) return
 
       // Sequential import (not concurrent) — concurrent FileReader on many
@@ -392,7 +390,6 @@ export function KnowledgeSubPanel() {
             })
             chrome.runtime.sendMessage({
               type: "knowledge.preview",
-              user_gesture: true,
               id: requestId,
               file: { name: file.name, content: base64 },
             }).then((resp: unknown) => {
@@ -431,9 +428,7 @@ export function KnowledgeSubPanel() {
       // Last-resort safety net — any unexpected throw above must not crash the
       // panel. Surface a short status and redirect to the safe folder-import path.
       console.error("[KnowledgeSubPanel] handleImportFiles top-level error:", err)
-      showStatus(state.nativeDocuments
-        ? "请使用 512 KiB 以内的 TXT 或 Markdown。PDF 或 Office 文档请在桌面选择。"
-        : "导入失败：文件可能过大或格式不支持。超过 6MB 请改用「导入大文件」（Companion 原生选择，最大 10MB）。")
+      showStatus("导入失败：文件可能过大或格式不支持。超过 6MB 请改用「导入大文件」（Companion 原生选择，最大 10MB）。")
     }
   }
 
@@ -489,7 +484,7 @@ export function KnowledgeSubPanel() {
       preview: {
         title: "",
         description: "",
-        preview: state.nativeDocuments ? "请在桌面选择文件，核对后发送正文预览。" : "正在打开文件选择器…",
+        preview: "正在打开文件选择器…",
         char_count: 0,
         payload: {},
       },
@@ -527,10 +522,8 @@ export function KnowledgeSubPanel() {
     if (!window.confirm("将保留文件夹结构（最多 3 级，200 个文件）。每篇不单独解读。继续？")) {
       return
     }
-    showStatus(state.nativeDocuments ? "请在桌面选择目录并核对导入。" : "正在打开文件夹选择器…")
-    void chrome.runtime.sendMessage({ type: "knowledge.import_directory", user_gesture: true })
-      .then(reply => { if (reply?.ok === false) showStatus(reply.error || "请先连接桌面版。") })
-      .catch(() => showStatus("未能联系桌面版，请重试。"))
+    showStatus("正在打开文件夹选择器…")
+    chrome.runtime.sendMessage({ type: "knowledge.import_directory", user_gesture: true })
   }
 
   // #274 AC-10: 筛选 bag 补 tags + folder（util 与测试共用同一份实现）
@@ -1020,26 +1013,26 @@ export function KnowledgeSubPanel() {
 
       {/* Import toolbar */}
       <div style={styles.toolbar}>
-        <button style={styles.toolbarBtn} onClick={handleFilePick} title={state.nativeDocuments ? "导入 TXT 或 Markdown，最多 30 个，每篇 512 KiB" : "导入单个或多个文件（≤30 个，每篇 ≤6MB）"}>
-          {state.nativeDocuments ? "导入文本" : "导入文件"}
+        <button style={styles.toolbarBtn} onClick={handleFilePick} title="导入单个或多个文件（≤30 个，每篇 ≤6MB）">
+          导入文件
         </button>
         <button
           style={styles.toolbarBtn}
           onClick={handleLargeFilePick}
-          title={state.nativeDocuments ? "使用桌面选择器解析单个 PDF、DOCX、XLSX、PPTX、OpenDocument 或文本文件，文件最大 10 MiB，正文最大 128 KiB" : "通过 Companion 原生选择器导入单个大文件（不经浏览器，最大 10MB）"}
+          title="通过 Companion 原生选择器导入单个大文件（不经浏览器，最大 10MB）"
         >
-          {state.nativeDocuments ? "PDF / Office" : "导入大文件"}
+          导入大文件
         </button>
         <button
           style={styles.toolbarBtn}
           onClick={handleFolderPick}
-          title={state.nativeDocuments ? "从本机目录扫描最多 200 篇文档，原文件合计 32 MiB，解析正文每篇 128 KiB。扫描后在桌面确认。" : "通过 Companion 原生选择器导入整个文件夹（支持 Obsidian / iCloud vault，最多 200 篇笔记，每篇 ≤10MB）"}
+          title="通过 Companion 原生选择器导入整个文件夹（支持 Obsidian / iCloud vault，最多 200 篇笔记，每篇 ≤10MB）"
         >
           导入文件夹
         </button>
-        {!state.nativeDocuments && <button style={styles.toolbarBtn} onClick={() => setShowUrlImport(!showUrlImport)} title="从 URL 导入">
+        <button style={styles.toolbarBtn} onClick={() => setShowUrlImport(!showUrlImport)} title="从 URL 导入">
           导入 URL
-        </button>}
+        </button>
         <button
           style={styles.toolbarBtn}
           onClick={() => setFolderEdit({ mode: "create", bucket: "global", value: "" })}
@@ -1051,7 +1044,7 @@ export function KnowledgeSubPanel() {
           ref={fileInputRef}
           type="file"
           multiple
-          accept={state.nativeDocuments ? ".txt,.md,.markdown" : DOCUMENT_ACCEPT}
+          accept={DOCUMENT_ACCEPT}
           style={{ display: "none" }}
           onChange={(e) => {
             handleImportFiles(e.target.files)
@@ -1061,7 +1054,7 @@ export function KnowledgeSubPanel() {
       </div>
 
       {/* URL import field */}
-      {!state.nativeDocuments && showUrlImport && (
+      {showUrlImport && (
         <div style={styles.urlImportRow}>
           <input
             style={styles.urlImportInput}

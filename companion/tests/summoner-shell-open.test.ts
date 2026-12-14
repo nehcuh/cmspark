@@ -247,23 +247,6 @@ function loadMenuActions(context: Record<string, any>) {
   return context.module.exports
 }
 
-test("Rust Mini chat follows the tray through the authenticated compact route and honors abort", async () => {
-  const calls: string[] = []
-  const { runMiniAction } = loadMenuActions({
-    console: { log() {} },
-    __CMSPARK_RUST_DESKTOP__: true,
-    companionClient: { async sendAppRequest(method: string, payload: {view: string}) {
-      calls.push(method + "/" + payload.view)
-      return { ok: true }
-    } },
-  })
-  const controller = new AbortController()
-  await runMiniAction("chat", controller.signal)
-  controller.abort()
-  await runMiniAction("chat", controller.signal)
-  assert.deepEqual(calls, ["desktop.open/compact"])
-})
-
 async function exerciseMenuOpen(opts: {
   platform: NodeJS.Platform
   native?: boolean | "missing"

@@ -46,13 +46,9 @@ if [[ "${ARCH}" != "arm64" && "${ARCH}" != "x86_64" ]]; then
 fi
 
 # Compile
-swift_flags=(-O -Xlinker -adhoc_codesign)
-if [[ "${CMSPARK_RUST_DESKTOP:-}" == 1 ]]; then
-  swift_flags+=(-D CMSPARK_RUST_DESKTOP)
-fi
 swiftc \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "${SCRIPT_DIR}/microphone-Info.plist" \
-  "${swift_flags[@]}" \
+  -O -Xlinker -adhoc_codesign \
   -o "${OUTPUT_BIN}" \
   "${SCRIPT_DIR}/MiniMeetingVideo.swift" \
   "${SCRIPT_DIR}/MiniActionFan.swift" \

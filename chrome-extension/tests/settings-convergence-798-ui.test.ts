@@ -394,9 +394,9 @@ test("CodingHandoffSettingsSection isolates unrelated errors, handles timeout un
     { timeout: 2000 },
   )
 
-  const render = (props: Record<string,unknown> = {}) => {
+  const render = () => {
     stateCursor = 0
-    return exports.CodingHandoffSettingsSection(props)
+    return exports.CodingHandoffSettingsSection({})
   }
   const emit = (msg: any) => {
     for (const fn of [...listeners]) fn(msg)
@@ -451,20 +451,4 @@ test("CodingHandoffSettingsSection isolates unrelated errors, handles timeout un
   tree = render()
   assert.match(textOf(findStatus(tree)), /已写入 2 项配置/)
   assert.equal(listeners.size, 0)
-
-  const native = { nativeReview: true, acpEnabled: true, acpAgents: [
-    { id:"review", display_name:"Review", command:"", enabled:true, source:"config" },
-  ] }
-  sent.length = 0
-  tree = render(native)
-  assert.match(textOf(tree), /桌面已分享的编程助手/)
-  assert.equal(flatten(tree).filter(n => n.type === "input").length, 1)
-  flatten(tree).find(n => n.type === "input").props.onChange()
-  assert.equal(sent[0].type, "acp.toggle_enabled")
-  assert.equal(sent[0].enabled, false)
-  emit({ type:"acp.list", enabled:false, agents:[] })
-  assert.equal(listeners.size, 1)
-  emit({ type:"acp.list", id:sent[0].id, enabled:false, agents:native.acpAgents })
-  assert.equal(listeners.size, 0)
-  assert.match(textOf(findStatus(render(native))), /已更新编程接力设置/)
 })

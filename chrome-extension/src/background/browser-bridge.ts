@@ -6,12 +6,10 @@ import { PageSanitizer, pageSanitizer } from "./page-sanitizer"
 import { fetchImageAsBase64, promoteFetchSrc, sanitizeImageDim } from "./image-extract-utils"
 import { selectorJsLiteral } from "./selector-js-literal"
 import { browserSiteTarget } from "./browser-site-target"
-import { articleOrigin } from "./native-article"
-import { nativeHorizontalScroll, withToolConnection, type ArticleReview, type ToolConnection } from "./native-browser-guard"
 import { readDesktopCaptureGuard } from "../sidepanel/voice/desktop-capture-guard"
 import { TaskTabs, taskTabOwner, taskTabHasEdits, type TaskTabOwner } from "./task-tabs"
 import { executeEnterpriseBrowser, enterpriseProfileId } from "./enterprise-browser"
-import { readPageText, readPageHtml, visiblePageStructure, type PageReadDependencies } from "./page-read-tools"
+import { readPageText, readPageHtml, type PageReadDependencies } from "./page-read-tools"
 import type { PageReadChannel } from "./page-read-provenance"
 import { pageReadSnapshot, type PageReadRequest, type PageReadSnapshot } from "./page-read-snapshot"
 import { TabQueue, coerceTabId } from "./tab-queue"
@@ -121,16 +119,8 @@ export class BrowserBridge {
   private tabQueue = new TabQueue()
   /** D13: same-tab browser_download mutual exclusion (reject, do not queue). */
   downloadBusyTabs: Set<number> = new Set()
-  // chrome.tabs.onRemoved can fire before tabs.remove resolves. During
-  // that call the task's own receipt will invalidate the tab in Rust.
-  private removingTaskTabs = new Set<number>()
-  removingTaskTab(id: number) { return this.removingTaskTabs.has(id) }
   private taskTabs = new TaskTabs({
-    tab: id => chrome.tabs.get(id),
-    remove: async id => {
-      this.removingTaskTabs.add(id)
-      try { await chrome.tabs.remove(id) } finally { this.removingTaskTabs.delete(id) }
-    },
+    tab: id => chrome.tabs.get(id), remove: id => chrome.tabs.remove(id),
     edited: taskTabHasEdits, busy: id => this.downloadBusyTabs.has(id),
     captureGuard: readDesktopCaptureGuard,
   })
@@ -169,7 +159,7 @@ export class BrowserBridge {
     }
   }
 
-  async execute(toolName: string, params: Record<string, any>, locatorScope?: unknown, taskContext?: unknown, connection?: ToolConnection): Promise<ToolResult> {
+  async execute(toolName: string, params: Record<string, any>, locatorScope?: unknown, taskContext?: unknown): Promise<ToolResult> {
     const owner = snapshotOwner(locatorScope)
     const tabId = coerceTabId(params?.tabId)
     const taskOwner = taskTabOwner(taskContext)
@@ -193,28 +183,18 @@ export class BrowserBridge {
       tabId,
       downloadBusyTabs: this.downloadBusyTabs,
       tabQueueRun: (id, fn) => this.tabQueue.run(id, fn),
-      executeInner: (name, p) => withToolConnection(connection, name, p,
-        () => this.executeInner(name, p, owner, observation, taskOwner, connection),
-        () => this.ensureAttached(p.tabId),
-        (url, windowId, review) => this.createTab({url,active:false,wait_for_load:true},
-          taskOwner, connection, {windowId,review})),
+      executeInner: (name, p) => this.executeInner(name, p, owner, observation, taskOwner),
     }) } finally { if (observation?.state === "capturing") await this.snapshots.cache.finish(observation) }
   }
 
-  private async executeInner(toolName: string, params: Record<string, any>, owner?: SnapshotOwner, observation?: SnapshotSlot, taskOwner?: TaskTabOwner, connection?: ToolConnection): Promise<ToolResult> {
-    const numbered = ["get_element_info", "click", "type", "hover", "dblclick", "select_option", "fill_form", "drag_and_drop", "navigate"].includes(toolName) && hasSnapshotLocator(params)
+  private async executeInner(toolName: string, params: Record<string, any>, owner?: SnapshotOwner, observation?: SnapshotSlot, taskOwner?: TaskTabOwner): Promise<ToolResult> {
+    const numbered = (toolName === "click" || toolName === "type") && hasSnapshotLocator(params)
     if (toolName === "get_interactive_snapshot" || numbered) {
       try {
         if (!owner || params.__enterprise_guard !== undefined) throw new SnapshotRefusal("SNAPSHOT_SCOPE_REQUIRED")
         if (!Number.isSafeInteger(params.tabId) || params.tabId <= 0) throw new SnapshotRefusal("SNAPSHOT_STALE")
-        if (numbered && toolName === "navigate" && connection?.native && params.open_article === true) {
-          const {open_article, ...request} = params
-          return await this.snapshots.act(owner, params.tabId, "review_article", request)
-        }
-        if (numbered) return await this.snapshots.act(owner, params.tabId, toolName as Parameters<InteractiveSnapshotController["act"]>[2], params)
-        const requested = connection?.native && params.article_links === true
-        if (!this.snapshotEventsReady || Object.keys(params).some(k => !["tabId", "__thread_id"].includes(k)
-            && !(requested && k === "article_links"))) throw new SnapshotRefusal("SNAPSHOT_FAILED")
+        if (numbered) return await this.snapshots.act(owner, params.tabId, toolName as "click" | "type", params)
+        if (!this.snapshotEventsReady || Object.keys(params).some(k => !["tabId", "__thread_id"].includes(k))) throw new SnapshotRefusal("SNAPSHOT_FAILED")
         if (!observation) throw new SnapshotRefusal("SNAPSHOT_FAILED")
         this.snapshots.cache.check(observation)
         const target = await chrome.tabs.get(params.tabId)
@@ -222,8 +202,7 @@ export class BrowserBridge {
         if (!target.url || !/^https?:\/\//.test(target.url)) throw new SnapshotRefusal("SNAPSHOT_UNSUPPORTED_DOCUMENT")
         await this.ensureAttached(params.tabId)
         this.snapshots.cache.check(observation)
-        const articles = requested && target.active && !target.discarded && !!articleOrigin(target.url)
-        return await this.snapshots.collect(owner, params.tabId, observation, connection?.native === true, articles)
+        return await this.snapshots.collect(owner, params.tabId, observation)
       } catch (e) {
         if (e instanceof SnapshotRefusal) return codedToolError(e.code, "Numbered control request was refused.", { suggested_action: e.code === "SNAPSHOT_CAPACITY" ? "wait_or_independently_use_legacy_locator_no_automatic_reset" : "refresh_snapshot_or_use_legacy_locator" })
         const channel = classifyAttachFailure(await this.getTabUrl(params.tabId))
@@ -249,9 +228,9 @@ export class BrowserBridge {
           }
           return await this.listTabs()
         case "create_tab":
-          return await this.createTab(params, taskOwner, connection)
+          return await this.createTab(params, taskOwner)
         case "close_tab":
-          return await this.closeTab(params, taskOwner, connection)
+          return await this.closeTab(params, taskOwner)
         case "navigate":
           return await this.navigate(params)
         case "screenshot":
@@ -262,12 +241,6 @@ export class BrowserBridge {
           return await this.analyzeImageFetch(params)
 
         // Page read tools
-        case "get_visible_page_structure":
-          if (!owner || Object.keys(params).length !== 2 || !Number.isSafeInteger(params.tabId) || params.tabId < 1 ||
-              typeof params.origin !== "string" || params.origin.length > 300) {
-            return codedToolError("SNAPSHOT_SCOPE_REQUIRED", "Page structure not authorized.")
-          }
-          return await visiblePageStructure(params.tabId, params.origin)
         case "get_page_text":
           return await this.getPageText(params)
         case "get_page_html":
@@ -285,9 +258,6 @@ export class BrowserBridge {
           return await this.fillForm(params)
         case "scroll":
         case "scroll_to":
-          if (connection?.native && Object.hasOwn(params, "deltaX")) {
-            return await nativeHorizontalScroll(connection, params.tabId, params.deltaX)
-          }
           return await this.scroll(params)
         case "press_key":
           return await this.pressKey(params)
@@ -799,32 +769,11 @@ export class BrowserBridge {
     }
   }
 
-  private async createTab(params: Record<string, any>, owner?: TaskTabOwner, connection?: ToolConnection,
-    article?: {windowId:number; review:ArticleReview}): Promise<ToolResult> {
-    const denied = { success:false, error:"TASK_TAB_UNVERIFIED" }
-    const creating = !!owner && params.keep_open !== true
-    if (connection?.native && (!creating || !connection.current() || !chrome.tabs.onActivated)) return denied
-    // Chrome can emit activation before the create callback. Keep only the
-    // IDs seen during that callback, then let the normal adoption listener
-    // protect the claim while waiting for navigation and fingerprinting.
-    const early = new Set<number>()
-    const activated = ({tabId}: chrome.tabs.TabActiveInfo) => { early.add(tabId) }
-    if (creating && params.active === false) chrome.tabs.onActivated?.addListener(activated)
-    let tab: chrome.tabs.Tab
-    try {
-      tab = await chrome.tabs.create({
-        url: params.url || "about:blank",
-        active: params.active !== false,
-        ...(article ? {windowId:article.windowId} : {}),
-      })
-    } finally {
-      if (creating && params.active === false) chrome.tabs.onActivated?.removeListener(activated)
-    }
-    const token = creating && owner && tab.id ? this.taskTabs.created(tab.id, owner) : undefined
-    if (token && tab.id && (early.has(tab.id) || (params.active === false && tab.active))) this.taskTabs.adopt(tab.id)
-    if (article && connection?.native && owner && token && tab.id) {
-      return this.finishArticle(tab.id, token, owner, connection, params.url, article)
-    }
+  private async createTab(params: Record<string, any>, owner?: TaskTabOwner): Promise<ToolResult> {
+    const tab = await chrome.tabs.create({
+      url: params.url || "about:blank",
+      active: params.active !== false,
+    })
     // chrome.tabs.create often returns before navigation finishes (thread 1snvlv:
     // {id, url:"", title:""} → model called wait_for({tabId}) and hit schema/runtime mismatch).
     let updated = tab
@@ -834,54 +783,17 @@ export class BrowserBridge {
       await this.waitForTabLoad(tab.id, 12_000)
       updated = await chrome.tabs.get(tab.id)
     }
-    const target = token && updated.id && updated.id === tab.id
+    const target = owner && params.keep_open !== true && typeof updated.id === "number"
       ? await browserSiteTarget(updated.id, updated.url || updated.pendingUrl) : undefined
-    const claim = target && token ? { token, target } : undefined
-    if (connection?.native) {
-      // Do not forward a redirect URL, query, fragment or page title.
-      if (!claim || !connection.current() || updated.pendingUrl || updated.incognito || updated.active ||
-          updated.url !== params.url || claim.target.url !== params.url) {
-        if (tab.id && token) this.taskTabs.forget(tab.id)
-        return denied
-      }
-      return { success:true, data:{id:updated.id,url:params.url,task_tab:claim} }
-    }
+    const claim = target && owner ? { token: this.taskTabs.created(target.tab_id, owner), target } : undefined
     return { success: true, data: { id: updated.id, url: updated.url, title: updated.title,
       ...(claim ? { task_tab: claim } : {}) } }
   }
 
-  // A document is intended to remain open for the user. Keep the claim through
-  // both address checks. A redirect, takeover or uncertain ownership transfers
-  // it to manual care until onRemoved; never inspect or close a redirected site.
-  private async finishArticle(id:number, token:string, owner:TaskTabOwner, connection:ToolConnection,
-    url:string, article:{windowId:number;review:ArticleReview}):Promise<ToolResult> {
-    const retained = {success:false,error:"TASK_TAB_RETAINED"}
-    try {
-      await this.waitForTabLoad(id,12_000)
-      const tab = await chrome.tabs.get(id)
-      if (!connection.current() || tab.id !== id || tab.url !== url || tab.windowId !== article.windowId ||
-          tab.pendingUrl || tab.incognito || tab.active || tab.discarded || tab.status !== "complete") return retained
-      const target = await browserSiteTarget(id,tab.url)
-      if (!target || target.url !== url || !connection.current()) return retained
-      if (await article.review(id) && connection.current() && this.taskTabs.owns(id,token,owner)) {
-        return {success:true,data:{id,url}}
-      }
-      // The initial, exact navigation key is mandatory. The shared cleanup
-      // guard also refuses edits, active captures, pins and user adoption.
-      const closed = await this.taskTabs.close(id, {token,navigation_key:target.navigation_key,automatic:true},
-        owner, connection.current, {windowId:article.windowId,url})
-      return closed.success ? {success:false,error:"TASK_TAB_ROLLED_BACK"} : retained
-    } catch { return retained }
-    finally { this.taskTabs.adopt(id) }
-  }
-
-  private async closeTab(params: Record<string, any>, owner?: TaskTabOwner, connection?: ToolConnection): Promise<ToolResult> {
+  private async closeTab(params: Record<string, any>, owner?: TaskTabOwner): Promise<ToolResult> {
     const tabId = this.getTabId(params)
-    if (connection?.native && (!owner || params.__task_tab_cleanup?.automatic !== true)) {
-      return {success:false,error:"TASK_TAB_UNVERIFIED"}
-    }
     if (params.__task_tab_cleanup !== undefined) {
-      const result = await this.taskTabs.close(tabId, params.__task_tab_cleanup, owner, connection?.current)
+      const result = await this.taskTabs.close(tabId, params.__task_tab_cleanup, owner)
       if (result.success) this.attachedTabs.delete(tabId)
       return result
     }

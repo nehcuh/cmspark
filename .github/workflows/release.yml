@@ -61,6 +61,8 @@ jobs:
       - name: Fast gate (version, generated outputs, architecture, UI, audits)
         shell: bash
         run: bash scripts/fast-gate.sh
+      - name: Verify installer staging and draft publication offline
+        run: node --test scripts/tests/stage-release-installers.test.mjs
       - name: Build companion
         run: cd companion && npm run build
       - name: Run companion tests
@@ -68,15 +70,6 @@ jobs:
       - name: Build + test chrome-extension
         run: |
           cd chrome-extension && npm run build && npm test
-
-  native:
-    name: Test and package standalone Rust desktops
-    needs: preflight
-    permissions:
-      contents: read
-    uses: ./.github/workflows/rust-desktop.yml
-    with:
-      release_assets: true
 
   installers:
     name: Verify platform installers and standalone Chrome extension
@@ -302,7 +295,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [package, native, installers]
+    needs: [package, installers]
     # Only create a release for a real tag — workflow_dispatch dry-runs stop here.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -348,7 +341,6 @@ jobs:
             cp "artifacts/cmspark-$platform/cmspark-$GITHUB_REF_NAME-$platform.zip" dist-release/
           done
           cp "artifacts/cmspark-windows-x64-setup/CMspark-Setup-$GITHUB_REF_NAME-windows-x64.exe" dist-release/
-          bash scripts/stage-native-release.sh "$GITHUB_REF_NAME"
           cd dist-release
           if ! ls CMspark-Setup-v*.exe >/dev/null 2>&1; then
             echo "ERROR: CMspark-Setup-v*.exe missing after flatten — refuse zip-only release" >&2
@@ -356,9 +348,9 @@ jobs:
             exit 1
           fi
           if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum cmspark-*.zip CMspark-Native-v*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS
+            sha256sum cmspark-*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS
           else
-            shasum -a 256 cmspark-*.zip CMspark-Native-v*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS
+            shasum -a 256 cmspark-*.zip CMspark-Setup-v*.exe ffmpeg-*.tar.gz > SHA256SUMS
           fi
           # REL-2: lightweight SBOM pointer (full CycloneDX deferred until signed tooling)
           {
@@ -402,9 +394,8 @@ jobs:
 
             ### 选择安装包
 
-            - **Rust 独立桌面** 请下载 `CMspark-Native` ZIP。Apple Silicon 请选择 `CMspark-Native-${{ github.ref_name }}-arm64.zip`。Mac 版仅有本机签名，未经 Apple 公证。Windows 和 Linux 独立包未签名，请在受控环境中测试。
-            - **连接已登录的 Chrome** 请解压同版本的 `CMspark-Chrome-Extension` ZIP，在扩展管理页加载解压目录。点击桌面的「配对」，把配对码粘贴到扩展侧栏。
-            - **集成版** 保留原有身份、完整远程工具和无人值守任务。两个版本使用独立的数据目录，升级前请备份需要保留的资料。
+            - **桌面应用** 请选择与电脑架构匹配的安装包。macOS 使用 DMG，Windows 使用 Setup.exe，Linux 使用 DEB 或 RPM。各平台也提供 ZIP 压缩包。
+            - **Chrome 扩展** 解压同版本的 `CMspark-Chrome-Extension` ZIP，在扩展管理页加载解压目录。将 Companion 显示的配对码粘贴到扩展侧栏。
 
             请使用 `SHA256SUMS-INSTALLERS.txt` 核对全部下载项。`SHA256SUMS` 和 `SHA256SUMS.txt` 仅列基础发行包与 FFmpeg 源码。
 
@@ -419,16 +410,7 @@ jobs:
             and [`docs/supply-chain.md`](https://github.com/nehcuh/cmspark/blob/main/docs/supply-chain.md).
 
             ### Downloads
-            **CMspark Native** is the standalone Rust desktop. Choose the ZIP for
-            your system and compare its SHA-256 with the release digest before opening.
-            The Apple Silicon ZIP (`CMspark-Native-v*-arm64.zip`) contains an
-            ad-hoc signed app without Developer ID notarization. The Linux x64 and
-            Windows x64 ZIPs (`CMspark-Native-v*-linux-x64.zip` and
-            `CMspark-Native-v*-windows-x64.zip`) include installation instructions.
-            Windows binaries lack Authenticode signatures. Existing installations
-            and data are kept separate. [Standalone guide](https://github.com/nehcuh/cmspark/blob/${{ github.ref_name }}/rust/desktop/README.md).
-
-            **Integrated edition** ZIPs are self-contained for each platform — companion bundle,
+            Each desktop ZIP is self-contained for its platform — companion bundle,
             Chrome extension (`chrome-extension/`, load unpacked), Node runtime
             (sha256-verified against nodejs.org), builtin skills, and platform
             host/tray assets as listed below:
@@ -494,7 +476,7 @@ jobs:
           gh api "$api" > "$RUNNER_TEMP/draft.json"
           jq -e --arg tag "$GITHUB_REF_NAME" '
             .draft == true and .prerelease == false and .tag_name == $tag and
-            (.assets | length == 23 and all(.state == "uploaded" and .size > 0))
+            (.assets | length == 20 and all(.state == "uploaded" and .size > 0))
           ' "$RUNNER_TEMP/draft.json" >/dev/null
           jq -r '.assets[] | [(.digest | sub("^sha256:"; "")), .name] | join("  ")' "$RUNNER_TEMP/draft.json" | sort > "$RUNNER_TEMP/uploaded"
           (cd dist-release && sha256sum *) | sort | diff -u - "$RUNNER_TEMP/uploaded"
