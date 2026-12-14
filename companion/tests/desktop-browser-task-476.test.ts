@@ -142,8 +142,9 @@ const ownedExtensionRun = (script: vm.Script, sandbox: any) => script.runInNewCo
 function extensionModule(name: string, chrome: any) {
   const cache = new Map<string, any>(), scripts = new Map<string, vm.Script>(), base = path.join(repoRoot, "chrome-extension/src/background")
   const imageContract = path.resolve(base, "../shared/image-data-url.ts")
+  const documentFormats = path.resolve(base, "../shared/file-formats.ts")
   const captureGuard = path.resolve(base, "../sidepanel/voice/desktop-capture-guard.ts")
-  const owned = (file: string) => file.startsWith(base + path.sep) || file === imageContract || file === captureGuard
+  const owned = (file: string) => file.startsWith(base + path.sep) || file === imageContract || file === documentFormats || file === captureGuard
   const imported = (file: string, id: string) => { const next = path.resolve(path.dirname(file), id); return next.endsWith(".ts") ? next : next + ".ts" }
   // Read, transpile and compile a module and its relative requires before any timed run. On a loaded
   // host this harness work alone crossed the 1000ms bound, which is for the extension script.
@@ -247,6 +248,7 @@ test("owned extension loader readies its imports before any timed run and keeps 
   t.mock.method(fs, "readFileSync", (...args: any[]) => { if (String(args[0]).endsWith(".ts")) { sourceReads++; if (running) readsInsideRun++ } return readFileSync(...args) })
   const exported = extensionModule("browser-bridge", f.chrome)
   assert.equal(typeof exported.BrowserBridge, "function")
+  assert.throws(() => extensionModule("../shared/ui-command", f.chrome), { message: "OWNED_EXTENSION_SOURCE_OUTSIDE" })
   assert(runs > 1); assert(sourceReads > 1); assert.equal(readsInsideRun, 0)
   assert.deepEqual([...timeouts], [1000]); assert.equal(f.effects.tabs, 0); assert.equal(f.effects.windows, 0)
 })

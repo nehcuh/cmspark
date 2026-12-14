@@ -28,26 +28,57 @@ export function meetingDirectoryStore(
   frameOwners: Pick<typeof recordingStore, "save" | "remove"> = recordingStore,
 ) {
   let bytes = 0
+  let verifies = false
+  const matched = (reply: any) => reply?.v === 1 && reply.id === meetingId && reply.capture_id === captureId
   async function send(message: Record<string, unknown>) {
     const reply = await request({ ...message, id: meetingId, capture_id: captureId }, 20_000)
     if (reply?.type === "meeting.error" || reply?.type === "error") throw new Error(reply.error || reply.code || "视频写入失败")
     return reply
   }
+  // A long recording can take longer than a single RPC to decode. The
+  // native host only accepts an identical finish request during verification.
+  // Never report a completed row on a progress or unrelated response.
+  async function finish(row: ScreenRecording) {
+    const partial = row.state !== "complete"
+    const verify = verifies && !partial
+    const frame = { type: "meeting.video.finish", offset: bytes, elapsed_ms: row.elapsedMs, partial,
+      ...(verify ? { verification_contract: 1 } : {}) }
+    const until = performance.now() + 245_000
+    for (;;) {
+      const reply = await send(frame)
+      if (!verifies) {
+        if (reply?.type === "meeting.video.verifying") throw new Error("无法确认录屏仍在校验")
+        return
+      }
+      if (!matched(reply) || (verify && reply.verification_contract !== 1)) throw new Error("录屏校验回执不匹配")
+      if (reply.type === "meeting.video.finished" && reply.partial === partial) return
+      if (!verify || reply.type !== "meeting.video.verifying") throw new Error("未收到录屏校验结果")
+      if (performance.now() >= until) throw new Error("录屏尚未完成校验，请在桌面会议档案中复核")
+      await new Promise(resolve => setTimeout(resolve, 350))
+    }
+  }
   return {
     async save(row: ScreenRecording): Promise<undefined> {
       if (row.state === "open") {
         bytes = 0
-        await send({ type: "meeting.video.open" })
+        const reply = await send({ type: "meeting.video.open" })
+        if (reply?.verification_contract !== undefined && reply.verification_contract !== 1) throw new Error("不支持当前录屏校验协议")
+        verifies = reply?.verification_contract === 1
+        if (verifies && (!matched(reply) || reply.type !== "meeting.video.opened")) throw new Error("录屏授权回执不匹配")
         if (hasIndexedDb()) {
           await frameOwners.save({ ...row, meetingId: row.meetingId ?? meetingId, chunks: 0, bytes: 0, storage: "directory" }).catch(() => undefined)
         }
         return undefined
       }
+      let closed = row
       try {
-        await send({ type: "meeting.video.finish", offset: bytes, elapsed_ms: row.elapsedMs, partial: row.state !== "complete" })
+        await finish(row)
+      } catch (error) {
+        closed = { ...row, state: "partial", detail: row.state === "partial" ? row.detail : "未确认录屏校验结果" }
+        throw error
       } finally {
         if (hasIndexedDb()) {
-          await frameOwners.save({ ...row, meetingId: row.meetingId ?? meetingId, chunks: 0, bytes: 0, storage: "directory" }).catch(() => undefined)
+          await frameOwners.save({ ...closed, meetingId: row.meetingId ?? meetingId, chunks: 0, bytes: 0, storage: "directory" }).catch(() => undefined)
         }
       }
       return undefined
@@ -56,7 +87,10 @@ export function meetingDirectoryStore(
       const data = new Uint8Array(await blob.arrayBuffer())
       for (let pos = 0; pos < data.length; pos += block) {
         const slice = data.subarray(pos, pos + block)
-        await send({ type: "meeting.video.append", offset: bytes, data: bytesToBase64(slice) })
+        const reply = await send({ type: "meeting.video.append", offset: bytes, data: bytesToBase64(slice) })
+        if (verifies && (!matched(reply) || reply.type !== "meeting.video.appended" || reply.offset !== bytes + slice.length)) {
+          throw new Error("录屏分块回执不匹配")
+        }
         bytes += slice.length
       }
       return { ...row, bytes, chunks: row.chunks + 1, elapsedMs }

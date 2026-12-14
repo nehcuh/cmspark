@@ -23,6 +23,7 @@ delete process.env.DEEPSEEK_API_KEY
 let ThreadManager: typeof import("../src/threads/thread-manager").ThreadManager
 let kernel: typeof import("../src/loop/loop-kernel")
 let loopState: typeof import("../src/loop/loop-state")
+let loopStatus: typeof import("../src/loop/loop-status")
 let queues: typeof import("../src/llm/run-queues")
 let overlay: typeof import("../src/loop/unattended-overlay")
 let lease: typeof import("../src/loop/cu-focus-lease")
@@ -100,6 +101,7 @@ before(async () => {
   ThreadManager = tmm.ThreadManager
   kernel = await import("../src/loop/loop-kernel")
   loopState = await import("../src/loop/loop-state")
+  loopStatus = await import("../src/loop/loop-status")
   queues = await import("../src/llm/run-queues")
   overlay = await import("../src/loop/unattended-overlay")
   lease = await import("../src/loop/cu-focus-lease")
@@ -212,6 +214,20 @@ test("unattended NEVER confirm timeout blocks that item, others continue, termin
   const keyList = done!.key_list as Array<{ item_id: string }>
   assert.equal(keyList.length, 1)
   assert.equal(keyList[0]!.item_id, "live:0")
+  assert.equal(frames.at(-1)?.copy, "受阻待解锁")
+  const view = loopStatus.deriveLoopStatusView({
+    loopState: getLoop(tid),
+    runProgress: tm.get(tid)?.run_progress,
+    pendingSteers: [],
+    impossible: routeSession.getImpossibleReport(tid),
+    pendingConfirms: 0,
+    tier: "off",
+  })!
+  assert.equal(view.phase, "blocked")
+  assert.match(view.label, /受阻.*复核/)
+  assert.match(view.detail, /1\/2/)
+  assert.match(view.detail, /live:0/)
+  assert.doesNotMatch(view.detail, /清单全勾/)
 })
 
 test("user-return confirm deny does not kill the loop (item blocked, status stays active)", () => {
@@ -284,9 +300,10 @@ test("grant TTL expiry pauses unattended loop; explicit re-arm recovers; not sil
   setProgress(tid, [{ id: "live:0", text: "x", done: false, tool: "click" }])
   const later = now + grant.UNATTENDED_HARD_TTL_MS + 1
   assert.equal(grant.isUnattendedArmed(later), false)
-  exitCheck(tid, stats(), later)
+  exitCheck(tid, stats({ totalTokens: 80 }), later)
   assert.equal(getLoop(tid)?.status, "paused")
   assert.equal(getLoop(tid)?.pause_reason, "grant_ttl")
+  assert.equal(getLoop(tid)?.tokens_used, 80)
   const pausedAudit = audits.find((e) => e.type === "task_loop.paused" && e.state_paused === true)
   assert.equal(pausedAudit?.reason, "grant_ttl")
   assert.equal(queues.peekNextRunCount(tid), 0)
@@ -386,6 +403,87 @@ test("unattended all-ticked close is 计划完成待复核 with digest and no cl
   assert.deepEqual(digest.ticked_ids, ["live:0", "live:1"])
   assert.deepEqual(digest.blocked_ids, [])
   assert.equal(getLoop(tid)?.status, "completed")
+})
+
+for (const blocked of [false, true]) {
+  test(`unattended ${blocked ? "blocked remainder" : "all ticked"} + tool at close pauses without retry or completion`, () => {
+    const tid = newThread()
+    kernel.armLoop(tm, tid, "unattended_arm", { unattended: true, audit: auditSink })
+    setProgress(tid, [
+      { id: "live:0", text: "打开", done: true, tool: "navigate" },
+      { id: "live:1", text: "提交", done: !blocked, tool: "click" },
+    ])
+    if (blocked) {
+      const denial = overlay.onUnattendedConfirmDenied({
+        threadId: tid, threadManager: tm, toolName: "click", reason: "denied",
+      })
+      assert.equal(denial.blockedItemId, "live:1")
+    }
+    queues.enqueueNextRun(tid, "stale retry", undefined, "loop")
+    queues.enqueueNextRun(tid, "user request")
+    exitCheck(tid, stats({ closingTurnToolCalls: 1, totalTokens: 120, terminal: blocked ? "round_limit" : null }))
+    assert.equal(getLoop(tid)?.status, "paused")
+    assert.equal(getLoop(tid)?.pause_reason, "closing_tool_calls")
+    assert.equal(getLoop(tid)?.tokens_used, 120)
+    assert.equal(getLoop(tid)?.runs_used, 0)
+    // Reopen the on-disk thread list, as the extension does on startup.
+    const reopened = new ThreadManager().listWithPreviews().find((th) => th.id === tid)!
+    assert.equal(reopened.loop_state?.pause_reason, "closing_tool_calls")
+    assert.equal(loopState.sanitizeLoopState({ ...reopened.loop_state, pause_reason: "unknown" })?.pause_reason, undefined)
+    assert.ok(audits.some((e) => e.type === "task_loop.paused" && e.reason === "closing_tool_calls" && e.state_paused === true))
+    assert.ok(!audits.some((e) => e.type === "task_loop.completed" || e.type === "task_loop.run_scheduled"))
+    assert.ok(!frames.some((f) => f.copy === overlay.UNATTENDED_REVIEW_COPY))
+    kernel.gateLoopNextRunDrain(tid, tm, { audit: auditSink })
+    assert.equal(queues.peekNextRunCount(tid), 1)
+    assert.equal(queues.takeNextRun(tid)?.text, "user request")
+    const view = loopStatus.deriveLoopStatusView({
+      loopState: loopStatus.loopStateFromThread(reopened),
+      runProgress: reopened.run_progress,
+      pendingSteers: [],
+      impossible: routeSession.getImpossibleReport(tid),
+      pendingConfirms: 0,
+      tier: "off",
+    })!
+    assert.equal(view.phase, "stopped")
+    assert.match(view.label, /暂停.*复核/)
+    assert.match(view.detail, /工具/)
+    if (blocked) assert.match(view.detail, /live:1/)
+    assert.equal(kernel.armLoop(tm, tid, "explicit_command", { audit: auditSink })?.pause_reason, undefined)
+  })
+}
+
+test("resolved denial is not reported as a blocker on a fully ticked review", () => {
+  const tid = newThread()
+  kernel.armLoop(tm, tid, "unattended_arm", { unattended: true, audit: auditSink })
+  const item = { id: "live:0", text: "提交", tool: "click" }
+  setProgress(tid, [{ ...item, done: false }])
+  overlay.onUnattendedConfirmDenied({
+    threadId: tid, threadManager: tm, toolName: "click", reason: "denied",
+  })
+  setProgress(tid, [{ ...item, done: true }])
+  exitCheck(tid)
+  const done = audits.find((e) => e.type === "task_loop.completed")!
+  assert.deepEqual(done.key_list, [])
+  assert.deepEqual((done.digest as { blocked_ids: string[] }).blocked_ids, [])
+  assert.ok(!frames.some((f) => f.type === "task_loop.blocked_report"))
+})
+
+test("unattended closing tool call with work remaining still schedules only the unblocked work", () => {
+  const tid = newThread()
+  kernel.armLoop(tm, tid, "unattended_arm", { unattended: true, audit: auditSink })
+  setProgress(tid, [
+    { id: "live:0", text: "提交", done: false, tool: "click" },
+    { id: "live:1", text: "截图", done: false, tool: "screenshot" },
+  ])
+  overlay.onUnattendedConfirmDenied({
+    threadId: tid, threadManager: tm, toolName: "click", reason: "denied",
+  })
+  exitCheck(tid, stats({ closingTurnToolCalls: 1, terminal: "round_limit" }))
+  assert.equal(getLoop(tid)?.status, "active")
+  assert.equal(queues.peekNextRunCount(tid), 1)
+  const steer = queues.takeNextRun(tid)!
+  assert.match(steer.text, /截图/)
+  assert.doesNotMatch(steer.text, /提交/)
 })
 
 // --- #402 round-2: MAJOR-1 / MAJOR-2 / MAJOR-3 ---

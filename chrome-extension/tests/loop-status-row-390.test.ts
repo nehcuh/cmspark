@@ -67,9 +67,44 @@ test("done 语义承接：机器核验完成呈现「计划完成，待你确认
   for (const v of PHASES) {
     assert.ok(!renderRow(v).includes("任务已完成"), `${v.phase} 不得出现「任务已完成」`)
   }
-  const backfilled = backfillLoopView({ loop_state: { status: "completed" } } as Thread)
+  const backfilled = backfillLoopView({
+    loop_state: { status: "completed" },
+    run_progress: { items: [{ id: "a", text: "打开", done: true, source: "seed" }] },
+  } as Thread)
   assert.equal(backfilled?.label, "计划完成，待你确认")
   assert.ok(!backfilled?.label.includes("任务已完成"))
+})
+
+test("面板重开时缺少证据或只完成部分清单，只提示复核，草稿不计入进度", () => {
+  const draft = { id: "draft", text: "草稿", done: true, source: "model_draft" as const }
+  const partial = [
+    { id: "a", text: "打开", done: true, source: "seed" as const },
+    { id: "b", text: "提交", done: false, source: "user" as const },
+    draft,
+  ]
+  for (const run_progress of [undefined, null, { items: [draft] }, { items: partial }]) {
+    const v = backfillLoopView({ loop_state: { status: "completed" }, run_progress } as Thread)!
+    const html = renderRow(v)
+    assert.equal(v.phase, "stopped")
+    assert.match(html, /待你复核/)
+    assert.doesNotMatch(html, /计划完成|任务已完成|清单全勾|停止续跑/)
+    if (run_progress?.items === partial) assert.match(html, /1\/2/)
+  }
+})
+
+test("面板重开时区分暂停原因，最后一轮仍调用了工具时不提示已完成", () => {
+  for (const [reason, text] of [
+    ["closing_tool_calls", /待你复核.*调用了工具/],
+    ["grant_ttl", /授权已到期/],
+    ["deny_storm", /多次确认未通过/],
+    [undefined, /续跑已暂停/],
+  ] as const) {
+    const v = backfillLoopView({ loop_state: { status: "paused", pause_reason: reason } } as Thread)!
+    const html = renderRow(v)
+    assert.match(html, text)
+    assert.doesNotMatch(html, /计划完成|循环已结束|停止续跑/)
+    assert.equal(v.phase, "stopped")
+  }
 })
 
 test("受阻与无法完成区分：blocked 带原因、impossible 带钥匙清单", () => {

@@ -126,7 +126,11 @@ test("round_limit does not mask an impossible report", () => {
 })
 
 test("terminal success outranks round_limit", () => {
-  const v = derive({ loopState: mkLoop("completed"), lastTerminal: "round_limit" })!
+  const v = derive({
+    loopState: mkLoop("completed"),
+    runProgress: { items: PROGRESS.items.map((item) => ({ ...item, done: true })) },
+    lastTerminal: "round_limit",
+  })!
   assert.equal(v.phase, "done")
   assert.equal(v.label, "计划完成，待你确认")
 })

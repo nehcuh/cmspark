@@ -20,41 +20,17 @@ import {
   type ComposeSectionGroup,
   type ComposeSectionId,
 } from "../composer/meta-slash"
-import type { ContextPanelId } from "./ContextPanelHost"
+import { CONTEXT_PANEL_TABS, type ContextPanelId } from "./ContextPanelHost"
 import type { CapabilityLevel } from "../types"
 import { tokens } from "../ui/tokens"
 import { BottomSheet } from "./ui/BottomSheet"
 import {
-  IconApps,
   IconChevronRight,
   IconClose,
-  IconHistory,
-  IconKnowledge,
-  IconMcp,
-  IconPacks,
-  IconSkills,
   type IconProps,
 } from "../ui/icons"
 
 const FIRST_SECTION_ID: ComposeSectionId = COMPOSE_SECTIONS[0]?.id ?? "skills"
-
-const SECTION_SCOPE: Record<ComposeSectionId, string> = {
-  skills: "管理全局技能；按需用于对话",
-  knowledge: "管理知识库；选择本次对话使用的知识",
-  packs: "管理场景与专家；选择本对话工作区",
-  mcp: "管理全局 MCP 连接",
-  apps: "管理全局应用连接",
-  history: "查看当前对话的操作记录",
-}
-
-const SECTION_ICONS: Record<ComposeSection["id"], ComponentType<IconProps>> = {
-  skills: IconSkills,
-  knowledge: IconKnowledge,
-  packs: IconPacks,
-  mcp: IconMcp,
-  apps: IconApps,
-  history: IconHistory,
-}
 
 export type ComposeDrawerProps = {
   open: boolean
@@ -83,22 +59,22 @@ export function ComposeDrawer({
     <BottomSheet
       open={open}
       onClose={onClose}
-      ariaLabel="装配"
+      ariaLabel="对话工具"
       initialFocusRef={firstBtnRef as RefObject<HTMLElement>}
     >
       <div data-testid="compose-drawer">
         <div style={styles.header}>
           <div style={{ minWidth: 0 }}>
-            <div style={styles.title}>装配</div>
+            <div style={styles.title}>对话工具</div>
             <div style={styles.subtitle}>
-              管理资源与连接，按需用于对话
+              选择对话用到的资源，或管理本机连接
             </div>
           </div>
           <button
             type="button"
             style={styles.closeBtn}
             onClick={onClose}
-            aria-label="关闭装配"
+            aria-label="关闭对话工具"
             data-testid="compose-drawer-close"
           >
             <IconClose size={14} />
@@ -144,7 +120,7 @@ function SectionGroup({
       </h3>
       <ul style={styles.list} role="list">
         {sections.map((section, index) => {
-          const Icon = SECTION_ICONS[section.id]
+          const Icon = CONTEXT_PANEL_TABS.find(tab => tab.id === section.id)!.Icon
           return (
             <li
               key={section.id}
@@ -156,7 +132,6 @@ function SectionGroup({
               <SectionRowButton
                 section={section}
                 Icon={Icon}
-                attachLine={SECTION_SCOPE[section.id]}
                 buttonRef={section.id === firstSectionId ? firstBtnRef : undefined}
                 onOpen={onOpen}
               />
@@ -172,13 +147,11 @@ function SectionGroup({
 function SectionRowButton({
   section,
   Icon,
-  attachLine,
   buttonRef,
   onOpen,
 }: {
   section: ComposeSection
   Icon: ComponentType<IconProps>
-  attachLine: string
   buttonRef?: RefObject<HTMLButtonElement>
   onOpen: (section: ComposeSection) => void
 }) {
@@ -204,10 +177,9 @@ function SectionRowButton({
       <span style={styles.sectionBody}>
         <span style={styles.sectionTitleRow}>
           <span style={styles.sectionTitleZh}>{section.titleZh}</span>
-          <span style={styles.sectionLabelEn}>{section.label}</span>
+          <span style={styles.command}>/{section.id}</span>
         </span>
         <span style={styles.sectionHint}>{section.hint}</span>
-        <span style={styles.attachLine}>{attachLine}</span>
       </span>
       <IconChevronRight size={14} style={{ color: tokens.textMuted, flexShrink: 0 }} />
     </button>
@@ -232,7 +204,7 @@ const styles: Record<string, CSSProperties> = {
     letterSpacing: "-0.02em",
   },
   subtitle: {
-    fontSize: 11,
+    fontSize: 12,
     color: tokens.textSecondary,
     marginTop: 3,
     lineHeight: 1.4,
@@ -258,7 +230,7 @@ const styles: Record<string, CSSProperties> = {
   },
   groupLabel: {
     margin: "4px 16px 6px",
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: 650,
     color: tokens.textMuted,
     textTransform: "uppercase" as const,
@@ -288,7 +260,7 @@ const styles: Record<string, CSSProperties> = {
     border: "none",
     borderRadius: tokens.radiusMd,
     background: "transparent",
-    padding: "10px 10px",
+    padding: "8px 10px",
     cursor: "pointer",
     fontFamily: tokens.font,
     transition: `background ${tokens.transitionFast} ease`,
@@ -321,25 +293,20 @@ const styles: Record<string, CSSProperties> = {
     fontWeight: 600,
     color: tokens.text,
   },
-  sectionLabelEn: {
-    fontSize: 10,
+  command: {
+    fontFamily: tokens.fontMono,
+    fontSize: 11,
     fontWeight: 500,
     color: tokens.textMuted,
   },
   sectionHint: {
-    fontSize: 11,
+    fontSize: 12,
     color: tokens.textSecondary,
     lineHeight: 1.35,
   },
-  attachLine: {
-    fontSize: 10,
-    color: tokens.accentText,
-    marginTop: 1,
-    lineHeight: 1.3,
-  },
   footNote: {
     margin: "4px 16px 0",
-    fontSize: 10,
+    fontSize: 12,
     color: tokens.textMuted,
     lineHeight: 1.4,
   },

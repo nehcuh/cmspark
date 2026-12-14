@@ -1,5 +1,15 @@
 # TESTING
 
+## #1094 Rust 原生客户端
+
+[运行与打包](../rust/desktop/README.md)涵盖独立模型、SQLite、原生布局和桌面认证。先跑 Cargo 全目标测试，再执行独立的 `--dialog` 验收补齐真实 TS 通道。两种宿主 smoke 分别覆盖直接管道与原 C 启动器。运行 `companion/scripts/run-tests.mjs` 选择已编译的 desktop-hotkey-480、desktop-launcher-480、summoner-web、summoner-shell-open，用隔离数据目录验证普通包与 Rust 包的入口。只在 macOS 图形会话验证实际窗口。
+
+## #1086、#1087 租约、原生样机与视觉回归
+
+按 [租约实验](../rust/lease/README.md) 跑 Rust 单测、差分重放和错误变异。[Anneal](../rust/verification/README.md) 的 `--check-receipts` 只核对已有回执，重新证明需要独立 x86-64 Linux 环境。原生样机的 [GPUI Kit 测试](../rust/desktop/README.md) 使用本地模拟消息，原生截图需要图形会话。
+
+先按 `.nvmrc` 切换 Node 并构建 Companion，再在 `chrome-extension` 中执行 `uv run --no-project --with playwright python scripts/test-workspace-appearance.py --screenshots /tmp/cmspark-ui`。它启动隔离的本机夹具，使用实际 React 页面，核对工作台重排、更多菜单、单行气泡、输入法事件、主题和滚动位置。快速对话的标题、菜单、窗口提示和对比度由 `companion/tests/summoner-web.test.ts` 覆盖。见[界面对照](design/desktop-1087/index.html)。
+
 ## #904 截图视觉模型复用
 
 `companion/tests/vision-reuse-toggle-904.test.ts` 覆盖截图总开关、独立模型选择、主模型切换、配置保存与重载时的专用凭据保留；`vision-reuse-probe-904.test.ts` 通过真实本机 HTTP 设置路由及 WebSocket handler 验证测试连接选用的 Key 和鉴权头。通过 `companion/scripts/run-tests.mjs` 运行，数据目录与真实安装隔离。
@@ -419,6 +429,10 @@ uv run --no-project --with playwright python companion/scripts/test-web-surfaces
 回退清理的账本另有几行用于事后定位。阶段开始时 `browser-tab-candidates` 记每个标签名称的形状和长度、是否在屏幕外和边界矩形。配对阶段（原标签与 `about:blank` 见证在同一次枚举里出现）到截止仍未见配对、且最后一次枚举没有拒绝时，写 `browser-tab-pair-unreached`：已用毫秒数 `elapsedMs`、枚举次数 `probes`、最慢一次枚举的毫秒数 `slowestMs`，以及当时每个标签名称的形状和长度、是否在屏幕外、边界矩形和是否为绑定的原标签 `original`。配对成立时写 `browser-witness`，其中 `targetDecorated` 与 `witnessDecorated` 记录接受配对时两个名称是否带浏览器自己加的那一行。重新选中后原目标的名称已不是页名、而其余复核都成立时，选择复核返回 `ready-name-changed`，仍允许在原截止内发出关闭键。
 
 前台观察器在原采样轮次记录自有可见启动标题 `127.0.0.1_/` 与最终标题各自的候选数，唯一匹配时记录其 HWND/PID，同时读取当前前台 HWND/PID 和本轮 tick。观察结束后一次写入 `foreground-samples`，最多 128 轮，`incomplete` 标示记录不完整。启动标题只用于观察；通过仍要求原截止前采到最终标题的自有前台窗口，随后与 CDP 和实际紧凑窗口核对。
+
+2.0 的发布验证使用 [#1084](https://github.com/nehcuh/cmspark/pull/1084) 的同一套驱动。除常规左、右键验收外，单独派发 `timed-cold` 在另两台机器上直接冷启动，分别查看结果。四次手势都从菜单放开起算，10 秒内必须取得正式标题的自有前台窗口。
+
+[托管机的一次冷启动](https://github.com/nehcuh/cmspark/actions/runs/49189255791/job/151320273796)在手势后 11906 毫秒取得端口，13953 毫秒收到文档请求，13968 毫秒完成本机响应，14984 毫秒观测到页面和输入焦点就绪。此时端口出现前就已超过前台预算。浏览器导航计时另以导航开始为零点，两组值不可直接相减。记录只含阶段、布尔值和时间，不收集网页内容或凭据。
 
 ## #473 对话管理
 

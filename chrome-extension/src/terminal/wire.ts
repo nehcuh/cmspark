@@ -56,7 +56,7 @@ export type TerminalServerFrame =
   | { type: "terminal.review.received"; id: string; receipt_id: string; review_id: string }
   /** 扩展级错误（无会话 id，id=""）：busy 拒 / WS 未连 / 开门超时。与 closed 分开——closed 是某会话终态，error 是「连会话都没成立」。 */
   | { type: "terminal.error"; id: string; code: string; error: string }
-  | { type: "terminal.data"; id: string; seq: number; b64: string }
+  | { type: "terminal.data"; id: string; seq: number; b64: string; truncated?: true }
   | { type: "terminal.pause"; id: string }
   | { type: "terminal.resume"; id: string }
   | { type: "terminal.closed"; id: string; code?: number | string; signal?: string; error?: string }
@@ -128,7 +128,7 @@ export function parseTerminalServerFrame(raw: unknown): TerminalServerFrame | nu
         const bytes = atob(b64)
         if (bytes.length > TERMINAL_FRAME_PAYLOAD_MAX || btoa(bytes) !== b64) return null
       } catch { return null }
-      return { type, id, seq, b64 }
+      return { type, id, seq, b64, ...(o.truncated === true && {truncated: true as const}) }
     }
     case "terminal.pause":
     case "terminal.resume":

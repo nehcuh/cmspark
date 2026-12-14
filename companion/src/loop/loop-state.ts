@@ -17,12 +17,12 @@ export type LoopArmSource =
   | "suggestion_card"
   | "unattended_arm"
 
-export type LoopPauseReason = "grant_ttl" | "deny_storm"
+export type LoopPauseReason = "grant_ttl" | "deny_storm" | "closing_tool_calls"
 
 export type LoopStatus =
   | "active"
   | "completed"
-  | "paused" // L-5: grant TTL / deny-storm — recoverable via explicit re-arm
+  | "paused" // L-5: recoverable via explicit re-arm
   | "stopped_budget" // checkpoint-resumable via explicit re-arm (resume)
   | "stopped_user" // re-arm must be an explicit gesture
   | "halt_security" // security / non_recoverable — never auto-continues
@@ -54,7 +54,7 @@ export type LoopState = {
    * Absent when the episode is unattended-flagged without a live grant.
    */
   grant_expires_at_ms?: number
-  /** Why status=paused (L-5 grant TTL / deny-storm). */
+  /** Why status=paused (L-5). */
   pause_reason?: LoopPauseReason
 }
 
@@ -126,7 +126,7 @@ export function sanitizeLoopState(raw: unknown): LoopState | null {
   if (o.unattended === true) state.unattended = true
   const grantExp = num(o.grant_expires_at_ms, 1, Number.MAX_SAFE_INTEGER)
   if (grantExp !== null) state.grant_expires_at_ms = grantExp
-  if (o.pause_reason === "grant_ttl" || o.pause_reason === "deny_storm") {
+  if (o.pause_reason === "grant_ttl" || o.pause_reason === "deny_storm" || o.pause_reason === "closing_tool_calls") {
     state.pause_reason = o.pause_reason
   }
   return state

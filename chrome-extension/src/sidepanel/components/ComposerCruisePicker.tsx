@@ -53,7 +53,18 @@ export function ComposerCruisePicker() {
   const flags = liveFlags(state.config)
   const unattendedArmed = state.unattended?.armed === true
   const maximum = (state.desktopMaximumExpiresAt ?? 0) > Date.now()
-  const chipLabel = maximum ? "桌面最大权限" : composerCruiseChipLabel(flags, unattendedArmed)
+  const policy = state.config.native_approval_policy
+  const ready = state.connectionState === "connected" && !!state.configRevision && !state.configEpochInvalid
+  const launchOnly = policy === "manual_with_app_launch" || state.desktopLaunchOnly === true
+  const canPickCruise = ready && !launchOnly && !policy
+  const canLaunch = ready && policy !== "manual"
+  const permission = launchOnly ? "启动应用" : "桌面最大权限"
+  const scopeNote = !ready ? "连接后将显示桌面端允许的操作。"
+    : policy === "manual" ? "独立版未提供自动批准权限。网页交互仍需逐项确认。"
+    : launchOnly ? "仅启动桌面端批准的应用。网页操作仍逐项确认。" : COMPOSER_CRUISE_SCOPE_NOTE
+  const chipLabel = !ready ? "待连接" : maximum && canLaunch ? permission
+    : canPickCruise ? composerCruiseChipLabel(flags, unattendedArmed)
+    : launchOnly && unattendedArmed && canLaunch ? "启动应用" : "每次确认"
   const [desktopDialog, setDesktopDialog] = useState(false)
   useEffect(() => {
     if (state.connectionState !== "connected") return
@@ -88,7 +99,17 @@ export function ComposerCruisePicker() {
     }
   }, [menuOpen])
 
+  useEffect(() => {
+    if (!canPickCruise) {
+      setPendingSlot(null)
+      setPhrase("")
+      setMsg(null)
+    }
+    if (!canLaunch) setDesktopDialog(false)
+  }, [canPickCruise, canLaunch])
+
   const applySlot = (slot: ComposerCruiseSlot, confirmationPhrase?: string) => {
+    if (!canPickCruise) return
     const target = composerSlotFlags(slot)
     const writes = composerSlotWrites(flags, slot)
     // Settings lock-step: leftover ADR-021 process grant is orthogonal to the
@@ -128,6 +149,7 @@ export function ComposerCruisePicker() {
   }
 
   const onPick = (slot: ComposerCruiseSlot) => {
+    if (!canPickCruise) return
     if (composerPickNeedsArm(flags, slot)) {
       setPendingSlot(slot)
       setPhrase("")
@@ -158,11 +180,11 @@ export function ComposerCruisePicker() {
         data-testid="composer-cruise-chip"
         aria-haspopup="menu"
         aria-expanded={menuOpen}
-        aria-label={`巡航档位 ${chipLabel}，${COMPOSER_CRUISE_SCOPE_NOTE}`}
-        title={`${chipLabel} · ${COMPOSER_CRUISE_SCOPE_NOTE}`}
+        aria-label={`巡航档位 ${chipLabel}，${scopeNote}`}
+        title={`${chipLabel} · ${scopeNote}`}
         style={{
           ...styles.chip,
-          ...(chipLabel !== "每次确认" ? styles.chipArmed : null),
+          ...(ready && chipLabel !== "每次确认" ? styles.chipArmed : null),
         }}
         onClick={() => setMenuOpen((o) => !o)}
       >
@@ -175,11 +197,11 @@ export function ComposerCruisePicker() {
           data-testid="composer-cruise-menu"
           style={{ ...popupMenuStyles.menu, ...styles.menu }}
         >
-          <div style={styles.scope}>{COMPOSER_CRUISE_SCOPE_NOTE}</div>
-          <button type="button" role="menuitem" style={popupMenuStyles.menuItem} onClick={() => { setMenuOpen(false); setDesktopDialog(true) }}>
-            桌面最大权限{maximum ? " ✓" : ""}
-          </button>
-          {COMPOSER_CRUISE_SLOTS.map((slot) => {
+          <div style={styles.scope}>{scopeNote}</div>
+          {canLaunch && <button type="button" role="menuitem" style={popupMenuStyles.menuItem} onClick={() => { setMenuOpen(false); setDesktopDialog(true) }}>
+            {permission}{maximum ? " ✓" : ""}
+          </button>}
+          {canPickCruise && COMPOSER_CRUISE_SLOTS.map((slot) => {
             const label = tierShortLabel(slot)
             const selected = label === chipLabel
             return (
@@ -202,9 +224,9 @@ export function ComposerCruisePicker() {
         </div>
       )}
 
-      {desktopDialog && <DesktopMaximumDialog onClose={() => setDesktopDialog(false)} />}
+      {canLaunch && desktopDialog && <DesktopMaximumDialog onClose={() => setDesktopDialog(false)} />}
       <Modal
-        open={pendingSlot != null}
+        open={canPickCruise && pendingSlot != null}
         onClose={() => {
           setPendingSlot(null)
           setPhrase("")

@@ -25,8 +25,9 @@ test("ChatView marked uses GFM breaks (single newline → hard break)", () => {
 })
 
 test("PacksPanel meeting card accent only when meeting-minutes is active", () => {
-  assert.match(packs, /activePackId === "meeting-minutes" \? styles\.meetingCardActive/)
-  assert.match(packs, /meetingCardActive:/)
+  assert.match(packs, /const isActive = activePackId === p.id/)
+  assert.match(packs, /meeting \? styles\.meetingCard : null[\s\S]*?isActive \? styles\.itemActive : null/)
+  assert.doesNotMatch(packs, /requestApply\(meetingPack\)/, "meeting template must not be rendered twice")
   assert.match(packs, /itemActive:/)
   assert.match(packs, /meetingCard: \{[\s\S]*?background: tokens\.bg/)
 })

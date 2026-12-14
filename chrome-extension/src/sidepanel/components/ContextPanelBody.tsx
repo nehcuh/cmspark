@@ -39,7 +39,7 @@ export function ContextPanelBody() {
   const closeEndsMeeting = activePanel === "meeting" && meetingCaptureActive
 
   return (
-    <div ref={panelRef} className="cm-context-panel" style={styles.panel} data-testid="context-panel-host">
+    <div ref={panelRef} className="cm-context-panel" data-panel={activePanel} style={styles.panel} data-testid="context-panel-host">
       <div style={styles.panelHeader}>
         <span style={styles.panelTitle}>{label}</span>
         {closeEndsMeeting ? (
@@ -187,6 +187,12 @@ function SkillsPanel() {
     chrome.runtime.sendMessage({ type: "skill.import-files", files: payload })
   }
 
+  const pickDesktopSkill = (type: "skill.import-folder" | "skill.import-path") => {
+    void chrome.runtime.sendMessage({ type, user_gesture: true }).then(reply => {
+      if (reply?.ok === false) alert(reply.error || "请先连接桌面版。")
+    }).catch(() => alert("未能联系桌面版，请重试。"))
+  }
+
   const handlePathImport = () => {
     if (pathInput.trim()) {
       chrome.runtime.sendMessage({ type: "skill.import-path", dir_path: pathInput.trim() })
@@ -222,7 +228,8 @@ function SkillsPanel() {
       const dataUrl = reader.result as string
       const base64 = dataUrl.split(",")[1]
       if (base64) {
-        chrome.runtime.sendMessage({ type: "skill.import-folder", zip_data: base64 })
+        chrome.runtime.sendMessage({ type: "skill.import-folder", zip_data: base64,
+          ...(state.nativeDocuments ? { user_gesture: true } : {}) })
       }
     }
     reader.readAsDataURL(file)
@@ -235,6 +242,10 @@ function SkillsPanel() {
     if (items && items.length > 0) {
       const entry = items[0].webkitGetAsEntry()
       if (entry && entry.isDirectory) {
+        if (state.nativeDocuments) {
+          pickDesktopSkill("skill.import-path")
+          return
+        }
         const files = await readDirectoryEntry(entry as FileSystemDirectoryEntry)
         if (files.length > 0) {
           handleFolderFiles(files)
@@ -246,7 +257,8 @@ function SkillsPanel() {
     const file = e.dataTransfer.files[0]
     if (!file) return
     if (file.name.endsWith(".zip")) {
-      handleImportZip(file)
+      if (state.nativeDocuments) pickDesktopSkill("skill.import-folder")
+      else handleImportZip(file)
     } else if (file.name.endsWith(".md") || file.name.endsWith(".markdown")) {
       handleImportFile(file)
     }
@@ -327,7 +339,7 @@ function SkillsPanel() {
           <strong>导入文件夹</strong>。单文件 skill 用「导入」.md。
         </div>
         <div style={{ marginTop: 3, color: tokens.textMuted }}>
-          勿用「场景」里的「应用安全审查」装技能 — 那会限制本对话工具。
+          {state.nativeDocuments ? "桌面只导入 SKILL.md 文本。文件夹和 ZIP 需在桌面选择并确认，不安装脚本或附件。" : "勿用「场景」里的「应用安全审查」装技能 — 那会限制本对话工具。"}
         </div>
       </div>
 
@@ -335,7 +347,7 @@ function SkillsPanel() {
         <button
           style={styles.skillToolbarBtn}
           onClick={() => chrome.runtime.sendMessage({ type: "skill.refresh" })}
-          title="重新扫描技能目录（含 ~/.cmspark-agent/skills 外部变更）"
+          title={state.nativeDocuments ? "刷新已保存的本机技能" : "重新扫描技能目录（含 ~/.cmspark-agent/skills 外部变更）"}
         >
           ↻ 刷新
         </button>
@@ -348,25 +360,25 @@ function SkillsPanel() {
         </button>
         <button
           style={styles.skillToolbarBtn}
-          onClick={() => zipInputRef.current?.click()}
+          onClick={() => state.nativeDocuments ? pickDesktopSkill("skill.import-folder") : zipInputRef.current?.click()}
           title="从 ZIP 导入文件夹技能"
         >
           📦 导入 ZIP
         </button>
         <button
           style={styles.skillToolbarBtn}
-          onClick={() => setShowPathImport(!showPathImport)}
+          onClick={() => state.nativeDocuments ? pickDesktopSkill("skill.import-path") : setShowPathImport(!showPathImport)}
           title="从文件夹导入"
         >
           📂 导入文件夹
         </button>
-        <button
+        {!state.nativeDocuments && <button
           style={styles.skillToolbarBtn}
           onClick={() => setShowUrlImport(!showUrlImport)}
           title="从 URL 导入"
         >
           🔗 URL
-        </button>
+        </button>}
         <input
           ref={fileInputRef}
           type="file"
@@ -389,7 +401,7 @@ function SkillsPanel() {
         />
       </div>
 
-      {showUrlImport && (
+      {!state.nativeDocuments && showUrlImport && (
         <div style={styles.urlImportRow}>
           <input
             style={styles.urlImportInput}
@@ -405,7 +417,7 @@ function SkillsPanel() {
         </div>
       )}
 
-      {showPathImport && (
+      {!state.nativeDocuments && showPathImport && (
         <div style={styles.urlImportRow}>
           <input
             style={styles.urlImportInput}

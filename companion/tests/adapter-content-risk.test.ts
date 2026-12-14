@@ -244,6 +244,31 @@ test("content risk 400 quarantines the last large tool result and retries ONCE, 
   assert.ok(!params.getSentMessages().some((m) => m.type === "chat.error"), "recovery must not flash chat.error")
 })
 
+test("risk quarantine follows the large row even if a later small result reuses its call id", async () => {
+  resetState()
+  let count = 0
+  const params = buildMockParams("test-risk-reused", {
+    executeTool: async () => ({ success: true, data: { text: ++count === 1 ? "BLOCKED".repeat(200) : "allowed" } }),
+  })
+  params.config.context_window = 100000
+  createHandlers = [
+    toolCallStreamHandler("call_0", "list_tabs", "{}"),
+    toolCallStreamHandler("call_0", "list_tabs", "{}"),
+    riskThrowHandler(),
+    textStreamHandler("done", "stop"),
+  ]
+  await chatCreate(params)
+  const disk = params.threadManager.getMessages(params.threadId)
+  const results = disk.filter(m => m.role === "tool")
+  assert.equal(results.length, 2)
+  assert.equal(results[0].tool_calls![0].result.quarantined, true)
+  assert.equal(results[1].tool_calls![0].result.success, true)
+  const { rebuildMessagesFromHistory } = await import("../src/llm/adapter")
+  const replay = JSON.stringify(rebuildMessagesFromHistory(disk, params.threadManager.getLiveMirror(params.threadId)))
+  assert.doesNotMatch(replay, /BLOCKED/)
+  assert.match(replay, /allowed/)
+})
+
 // --- 集成：二次命中立即致命 ---
 
 test("second content risk hit is immediately fatal (no 5x retry storm)", async () => {

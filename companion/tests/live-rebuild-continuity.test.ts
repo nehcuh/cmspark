@@ -193,13 +193,47 @@ test("fresh ThreadManager omits archive fingerprints without callable argument s
   assert.doesNotMatch(historyText, /参数未保存|"redacted"|"sha256"|"omission"/, "archive metadata is not conversational content")
 })
 
+test("a gateway reusing a call id across turns preserves each result and the earlier wire prefix", async () => {
+  saveConfig({ persist_full_tool_history: false })
+  resetCapture()
+  const manager = new ThreadManager()
+  const thread = manager.create("reused call id")
+  responder = (body, idx) => {
+    if (!body.stream) return json({ choices: [{ message: { content: "T" } }] })
+    if (idx === 1 || idx === 3) return sse([
+      sseChunk({ role: "assistant", tool_calls: [{ index: 0, id: "call_0", type: "function",
+        function: { name: "list_tabs", arguments: "{}" } }] }, "tool_calls"),
+      DONE,
+    ])
+    return sse([sseChunk({ role: "assistant", content: "done" }, "stop"), DONE])
+  }
+  for (const text of ["FIRST_TAB_RESULT", "SECOND_TAB_RESULT"]) {
+    await runOnce({ manager, threadId: thread.id, message: "list again",
+      executeTool: async () => ({ success: true, data: { text } }) })
+  }
+  await runOnce({ manager, threadId: thread.id, message: "what changed?" })
+  const bodies = capturedBodies.filter(b => b.stream)
+  const results = (b: any) => b.messages.filter((m: any) => m.role === "tool")
+  const previous = results(bodies[3])
+  assert.equal(previous.length, 2)
+  assert.match(previous[0].content, /FIRST_TAB_RESULT/)
+  assert.match(previous[1].content, /SECOND_TAB_RESULT/)
+  assert.deepEqual(results(bodies[4]), previous)
+  assert.deepEqual(bodies[4].messages.slice(0, bodies[3].messages.length), bodies[3].messages)
+  const disk = manager.getMessages(thread.id)
+  assert.doesNotMatch(JSON.stringify(disk), /FIRST_TAB_RESULT|SECOND_TAB_RESULT/)
+  for (const row of disk.filter(m => m.role === "tool")) {
+    assert.ok(!JSON.stringify(bodies[4].messages).includes(row.id), "disk row id stays local")
+  }
+})
+
 test("#504: rebuildMessagesFromHistory live substitution (pure function)", () => {
   const history = [
     { id: "a1", role: "assistant", content: "", tool_calls: [{ id: "tc1", function: { name: "get_page_text", arguments: '{"redacted":true,"len":7}' } }] },
     { id: "t1", role: "tool", tool_calls: [{ id: "tc1", tool_name: "get_page_text", result: { success: true, redacted: true, len: 10, sha256: "x" } }] },
   ]
   const live = {
-    toolResults: new Map([["tc1", { result: { success: true, data: { text: FULL_BODY } }, tool_name: "get_page_text" }]]),
+    toolResults: new Map([["t1", { tool_call_id: "tc1", result: { success: true, data: { text: FULL_BODY } }, tool_name: "get_page_text" }]]),
     assistantToolCalls: new Map([["a1", [{ id: "tc1", name: "get_page_text", arguments: '{"tabId":3}' }]]]),
   }
 
@@ -218,13 +252,65 @@ test("#504: live mirror caps and delete() cleanup", () => {
   const manager = new ThreadManager()
   const thread = manager.create("mirror-cap", "mirror-01")
   for (let i = 0; i < 1205; i++) {
-    manager.rememberLiveToolResult(thread.id, `tc_${i}`, { result: { i } })
+    manager.rememberLiveToolResult(thread.id, `row_${i}`, { tool_call_id: "shared_id", result: { i } })
   }
   const mirror = manager.getLiveMirror(thread.id)
   assert.equal(mirror?.toolResults.size, 1200, "tool results capped")
-  assert.ok(!mirror?.toolResults.has("tc_0"), "oldest evicted")
-  assert.ok(mirror?.toolResults.has("tc_1204"), "newest kept")
+  assert.ok(!mirror?.toolResults.has("row_0"), "oldest evicted")
+  assert.ok(mirror?.toolResults.has("row_1204"), "newest kept")
 
   manager.delete(thread.id)
   assert.equal(manager.getLiveMirror(thread.id), undefined, "delete clears the mirror")
+  assert.equal(mirror?.toolResults.size, 0)
+})
+
+test("incomplete, quarantined and mismatched history cannot rehydrate a stale result", () => {
+  const assistant = { id: "assistant", role: "assistant", tool_calls: [
+    { id: "shared", function: { name: "list_tabs", arguments: "{}" } },
+  ] }
+  const live = { toolResults: new Map([["result", {
+    tool_call_id: "shared", tool_name: "list_tabs", result: { success: true, data: FULL_BODY },
+  }]]) }
+  const tool = (result: object, name = "list_tabs") => ({
+    id: "result", role: "tool", tool_calls: [{ id: "shared", tool_name: name, result }],
+  })
+  const stale = [
+    tool({ success: false, error_code: "INTERRUPTED" }),
+    tool({ quarantined: true }),
+    tool({ success: true }, "get_page_text"),
+    { ...tool({ success: false }), effect_receipt: "unconfirmed" as const },
+    { ...tool({ success: false }), id: "unrelated" },
+  ]
+  for (const row of stale) {
+    const result = rebuildMessagesFromHistory([assistant, row], live).find(m => m.role === "tool")
+    assert.ok(result)
+    assert.ok(!result.content.includes(FULL_BODY))
+  }
+})
+
+test("edits and rollback remove only affected mirror entries, and trash prevents late writes", () => {
+  const manager = new ThreadManager()
+  const { id } = manager.create("undo")
+  const remember = (messageId: string) => manager.rememberLiveToolResult(id, messageId,
+    { tool_call_id: "shared", tool_name: "list_tabs", result: FULL_BODY })
+  const add = () => {
+    const assistant = manager.addMessage(id, { thread_id: id, role: "assistant", content: "" })
+    manager.rememberLiveAssistantToolCalls(id, assistant.id, [{ id: "shared", name: "list_tabs", arguments: "{}" }])
+    const row = manager.addMessage(id, { thread_id: id, role: "tool", content: "archived" })
+    remember(row.id)
+    return { assistant: assistant.id, result: row.id }
+  }
+  const first = add()
+  const second = add()
+  const mirror = manager.getLiveMirror(id)!
+  assert.equal(manager.deleteMessagesFrom(id, second.assistant), true)
+  assert.deepEqual([...mirror.toolResults.keys()], [first.result])
+  assert.deepEqual([...mirror.assistantToolCalls.keys()], [first.assistant])
+  assert.equal(manager.updateMessage(id, first.result, { content: "edited" }), true)
+  assert.equal(mirror.toolResults.size, 0)
+  manager.trash(id)
+  remember(first.result)
+  manager.restore(id)
+  assert.equal(manager.getLiveMirror(id), undefined)
+  assert.equal(mirror.assistantToolCalls.size, 0)
 })

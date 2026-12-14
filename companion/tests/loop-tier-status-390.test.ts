@@ -294,6 +294,7 @@ const PROGRESS_2_5 = {
 }
 
 const NO_IMPOSSIBLE = null
+const PROGRESS_ALL_DONE = { items: PROGRESS_2_5.items.map((item) => ({ ...item, done: true })) }
 
 test("deriveLoopStatusView 各态非空（#356）+ done ≠ 任务已完成（#397 MAJOR-2）", () => {
   const d = loopStatus.deriveLoopStatusView
@@ -326,7 +327,7 @@ test("deriveLoopStatusView 各态非空（#356）+ done ≠ 任务已完成（#3
   assert.match(blocked.label, /受阻：缺钥匙\/登录/)
 
   // DONE：机器核验 → 计划完成待你确认（永不「任务已完成」）
-  const done = d({ loopState: mkLoop("completed"), runProgress: PROGRESS_2_5 as any, pendingSteers: [], impossible: NO_IMPOSSIBLE, pendingConfirms: 0, tier: "off" })!
+  const done = d({ loopState: mkLoop("completed"), runProgress: PROGRESS_ALL_DONE, pendingSteers: [], impossible: NO_IMPOSSIBLE, pendingConfirms: 0, tier: "off" })!
   assert.equal(done.phase, "done")
   assert.equal(done.label, "计划完成，待你确认")
   assert.match(done.detail, /机器核验/)
@@ -358,8 +359,21 @@ test("deriveLoopStatusView 各态非空（#356）+ done ≠ 任务已完成（#3
   for (const v of all) assert.ok(v.label.length > 0)
 
   // 优先级：completed 优先于 impossible
-  const doneWithImpossible = d({ loopState: mkLoop("completed"), runProgress: PROGRESS_2_5 as any, pendingSteers: [], impossible: impossibleActive as any, pendingConfirms: 0, tier: "off" })!
+  const doneWithImpossible = d({ loopState: mkLoop("completed"), runProgress: PROGRESS_ALL_DONE, pendingSteers: [], impossible: impossibleActive as any, pendingConfirms: 0, tier: "off" })!
   assert.equal(doneWithImpossible.phase, "done")
+  assert.doesNotMatch(doneWithImpossible.detail, /需要登录站点 X/)
+})
+
+test("待复核的历史记录缺少清单或受阻报告时，不能声称已全勾", () => {
+  for (const runProgress of [null, { items: [] }, PROGRESS_2_5]) {
+    const view = loopStatus.deriveLoopStatusView({
+      loopState: { ...mkLoop("completed"), unattended: true },
+      runProgress, pendingSteers: [], impossible: null, pendingConfirms: 0, tier: "off",
+    })!
+    assert.match(view.label, /复核/)
+    assert.doesNotMatch(view.label + view.detail, /计划完成|清单全勾|无工具调用/)
+    assert.ok(view.detail.length > 0)
+  }
 })
 
 test("推进中 total=0：先要清单（不静默空态）", () => {

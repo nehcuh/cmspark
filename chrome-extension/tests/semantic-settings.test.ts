@@ -42,17 +42,50 @@ function harness() {
     require(id: string) {
       if (id === "react") return react
       if (id === "react/jsx-runtime") return jsxRuntime
-      if (id === "../utils/settings-intent") return { ...settingsIntent, parseSettingsIntent: () => ({ type: "unknown" }) }
+      if (id === "../utils/settings-intent") return settingsIntent
       if (id === "../utils/semantic-settings") return { semanticValue: String, requestSemanticSettings: async (type: string, fields: any) => { calls.push({ type, fields }); return type.endsWith("propose") ? { proposal } : { items: [] } } }
       if (id === "../voice/detect") return { getSpeechRecognitionCtor: () => Recognition, VOICE_DEFAULT_LANG: "zh-CN" }
       if (id === "../ui/tokens") return { tokens: {} }
       throw Error(id)
     },
   }, { timeout: 1000 })
-  const render = (active = true) => { cursor = 0; effectCursor = 0; return exports.SettingsIntentBar({ active, onIntent: (intent: any) => { intents.push(intent); return "已打开" } }) }
+  const render = (active = true) => { cursor = 0; effectCursor = 0; return exports.SettingsIntentBar({ active, onOpenSection: (id: string) => intents.push(id), onIntent: (intent: any) => { intents.push(intent); return "已打开" } }) }
   const rows = (node: any): any[] => !node || typeof node !== "object" ? [] : Array.isArray(node) ? node.flatMap(rows) : [node, ...rows(node.props?.children)]
   return { calls, intents, recognizers, render, rows, find: (ui: any, predicate: (node: any) => boolean) => { const found = rows(ui).filter(predicate); assert.equal(found.length, 1); return found[0] } }
 }
+test("#1092 local suggestions, IME and Enter never request semantic changes", () => {
+  const f = harness()
+  const field = () => f.find(f.render(), n => n.type === "input" && n.props.type === "text").props
+  const fill = (value: string) => field().onChange({ target: { value } })
+  const enter = (nativeEvent = {}) => field().onKeyDown({ key: "Enter", nativeEvent, preventDefault() {} })
+  fill("会议转")
+  const item = f.find(f.render(), n => n.props?.["data-settings-match"] === "model-meeting-transcribe")
+  enter({isComposing: true})
+  enter({keyCode: 229})
+  assert.equal(f.calls.length, 0); assert.equal(f.intents.length, 0)
+  item.props.onClick()
+  assert.deepEqual(f.intents, ["model-meeting-transcribe"])
+  fill("任意复杂输入")
+  enter()
+  assert.equal(f.calls.length, 0)
+  fill("打开专家")
+  enter({isComposing: true})
+  assert.equal(f.intents.length, 1)
+  enter()
+  assert.equal(f.intents[1]?.type, "open_packs")
+  assert.equal(f.intents[1]?.packSegment, "expert")
+  assert.equal(f.calls.length, 0)
+})
+test("#1092 local matches are inert after leaving settings", () => {
+  const f = harness()
+  f.find(f.render(), n => n.type === "input" && n.props.type === "text").props.onChange({ target: { value: "截图翻译超" } })
+  const item = f.find(f.render(), n => n.props?.["data-settings-match"] === "model-translation")
+  f.render(false)
+  item.props.onClick()
+  f.render(true)
+  item.props.onClick()
+  assert.equal(f.intents.length, 0); assert.equal(f.calls.length, 0)
+})
 test("actual voice result/end only fill draft, never generate/apply/invoke mutating intent", () => {
   const f = harness()
   f.find(f.render(), n => n.type === "button" && n.props.children === "语音").props.onClick()
@@ -366,6 +399,52 @@ test("the full workbench opens the meeting from settings and keeps pending secur
   } finally { f.close() }
 })
 
+test("#1092 opening experts from settings reveals the existing conversation and respects workspace blockers", async () => {
+  for (const full of [true, false]) for (const command of ["打开专家", "打开场景与专家"]) {
+    const f = settingsNavigationHarness(full)
+    try {
+      if (!full) f.setState({ navigationLayer: "project", navigationProjectId: "demo" })
+      const props = f.assistant()
+      f.find(f.renderBar(props), n => n.type === "input" && n.props.type === "text").props.onChange({ target: { value: command } })
+      f.find(f.renderBar(props), n => n.type === "button" && navigationText(n) === command).props.onClick()
+      await f.intentResults.at(-1)
+      f.renderHost()
+      assert.equal(f.state().settingsOpen, false)
+      assert.equal(f.host().activePanel, "packs")
+      assert.equal(f.host().packSegment, command === "打开专家" ? "expert" : undefined)
+      if (full) assert.equal(f.find(f.renderWorkspace(), n => n.props?.className === "cm-chat-mount").props.hidden, false)
+      else assert.equal(f.state().navigationLayer, "session")
+      assert.equal(f.tabRequests.length, 0)
+      assert.equal(f.messages.some(m => /^(settings\.assistant\.|config\.set|pack\.apply)/.test(m.type)), false)
+    } finally { f.close() }
+  }
+})
+
+test("#1092 blocked settings commands never mount a hidden panel or fetch its data", async () => {
+  for (const blocker of [{ pendingSecurityConfirmations: [{ id: "new-confirmation" }] }, { computerTask: { status: "running" } }, { computerTask: { status: "paused" } }]) {
+    const f = settingsNavigationHarness()
+    try {
+      const initial = f.assistant()
+      f.setState(blocker)
+      f.renderSlideout()
+      for (const type of ["open_packs", "open_meeting"]) {
+        // A click captured before a new blocker must also see the current guard.
+        assert.match(await initial.onIntent({ type }, () => true), /暂时无法切换/)
+        assert.match(f.toasts.at(-1)!, /先处理待确认/)
+      }
+      for (const [page, label] of [["tools-desktop", "打开应用面板"], ["data-knowledge", "打开知识面板"]]) {
+        initial.onOpenSection(page)
+        f.find(f.renderSlideout(), n => n.type === "button" && n.props.children === label).props.onClick()
+        await navigationTurn()
+      }
+      f.renderHost()
+      assert.equal(f.state().settingsOpen, true)
+      assert.equal(f.host().activePanel, null)
+      assert.equal(f.messages.some(m => ["apps.list", "knowledge.list", "pack.list"].includes(m.type)), false)
+    } finally { f.close() }
+  }
+})
+
 test("#756 actual settings rule navigation awaits guarded host and refuses superseded or unavailable destinations", async () => {
   for (const target of ["meeting", "packs"] as const) for (const allowed of [false, true]) {
     const f = settingsNavigationHarness()
@@ -373,12 +452,13 @@ test("#756 actual settings rule navigation awaits guarded host and refuses super
       const pending = f.deferred(); f.host().registerBeforeClose(() => pending.promise)
       const props = f.assistant(); let ui = f.renderBar(props)
       f.find(ui, n => n.type === "input" && n.props.type === "text").props.onChange({ target: { value: target === "meeting" ? "打开会议" : "打开场景" } })
-      ui = f.renderBar(props); f.find(ui, n => n.type === "button" && navigationText(n).startsWith("规则导航")).props.onClick()
+      ui = f.renderBar(props); f.find(ui, n => n.type === "button" && navigationText(n) === (target === "meeting" ? "打开会议" : "打开场景")).props.onClick()
       assert.equal(f.state().settingsOpen, true); assert.equal(f.host().activePanel, null)
       // Await the real component state receipt, not only its nested host promise.
       const messageUpdated = f.nextBarMessage()
       pending.resolve(allowed); await f.intentResults.at(-1); await messageUpdated; f.renderHost(); ui = f.renderBar(props)
       assert.equal(f.host().activePanel, allowed ? target : null); assert.equal(f.state().settingsOpen, !allowed)
+      assert.equal(f.host().packSegment, allowed && target === "packs" ? "scene" : undefined)
       if (!allowed) assert.match(navigationText(ui), /面板尚未打开/)
     } finally { f.close() }
   }
@@ -422,7 +502,7 @@ test("#756 actual settings navigation generation cancels late host result before
     const pending = f.deferred(); f.host().registerBeforeClose(() => pending.promise)
     const props = f.assistant(); let ui = f.renderBar(props)
     f.find(ui, n => n.type === "input" && n.props.type === "text").props.onChange({ target: { value: "打开会议" } })
-    ui = f.renderBar(props); f.find(ui, n => n.type === "button" && navigationText(n).startsWith("规则导航")).props.onClick()
+    ui = f.renderBar(props); f.find(ui, n => n.type === "button" && navigationText(n) === "打开会议").props.onClick()
     f.renderBar({ ...props, active: false }); f.renderBar({ ...props, active: true })
     const actions = f.actions.length; pending.resolve(true); await f.intentResults.at(-1); ui = f.renderBar({ ...props, active: true })
     assert.equal(f.state().settingsOpen, true); assert.equal(f.actions.slice(actions).some(a => a.type === "SET_SETTINGS_OPEN" && !a.open), false)
@@ -440,7 +520,7 @@ test("#754 actual offline voice rules navigate to voice settings without model r
       f.find(ui, n => n.type === "input" && n.props.type === "text").props.onChange({ target: { value: phrase } })
       ui = f.renderBar(props)
       const beforeConfig = JSON.stringify(f.state().config), beforeActions = f.actions.length, beforeMessages = f.messages.length
-      await f.find(ui, n => n.type === "button" && navigationText(n) === "规则导航：打开语音设置").props.onClick()
+      await f.find(ui, n => n.type === "button" && navigationText(n) === "打开语音设置").props.onClick()
       const settings = f.renderSlideout()
       assert.equal(f.find(settings, n => n.type?.name === "SettingsPage" && n.props?.id === "input-dictation").props.active, true, phrase)
       assert.equal(f.state().settingsOpen, true)
@@ -459,7 +539,7 @@ test("#754 offline rule navigation refuses missing destinations and stale inacti
       const props = f.assistant(); let ui = f.renderBar(props)
       f.find(ui, n => n.type === "input" && n.props.type === "text").props.onChange({ target: { value: mode === "unknown" ? "随便说说" : "开启连续听写" } })
       ui = f.renderBar(mode === "missing" ? { ...props, onOpenSection: undefined } : props)
-      const buttons = f.rows(ui).filter(n => n.type === "button" && navigationText(n).startsWith("规则导航"))
+      const buttons = f.rows(ui).filter(n => n.type === "button" && n.props["data-settings-rule"])
       if (mode === "missing" || mode === "unknown") assert.equal(buttons.length, 0)
       else {
         assert.equal(buttons.length, 1)

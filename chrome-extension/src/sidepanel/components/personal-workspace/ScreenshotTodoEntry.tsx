@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { tokens } from '../../ui/tokens'
 import { recognitionLabel } from './RecentActivitySources'
+import { requestActivity } from './activity-request'
 import { selectWindowFrame } from './WindowScreenshotImport'
 import { oneTimeConfirm, unavailableTargetMessage } from './OneTimeConfirm'
 import type { ActivityController } from './useActivity'
@@ -129,11 +130,18 @@ export function ScreenshotTodoEntry({ controller, connected, active, review, con
       })
     })
   }
-  const canCapture = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia &&
+  const nativePicker = snapshot?.runtime.native_window_picker === true
+  const canCapture = nativePicker || typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia &&
     typeof HTMLVideoElement !== 'undefined' && !!HTMLVideoElement.prototype.requestVideoFrameCallback
   function captureWindow() {
     showPanel()
-    if (canCapture) void select(selectWindowFrame)
+    if (nativePicker) {
+      void select(async signal => {
+        const result = await requestActivity('activity.preview', { app_id: 'native.window.picker', user_gesture: true }, signal)
+        if (!result.preview) throw new Error('没有可预览的窗口截图。')
+        return result.preview.image_data_url
+      })
+    } else if (canCapture) void select(selectWindowFrame)
   }
   async function openFloating() {
     if (!pip) return
@@ -162,7 +170,7 @@ export function ScreenshotTodoEntry({ controller, connected, active, review, con
       style={{ width: '100%', height: '100vh', cursor: 'pointer', border: 0, background: tokens.actionPrimary, color: tokens.actionInk, font: '600 15px ' + tokens.font }}>截图录待办</button>, floating.document.body)}
     {expanded && <>
       <p className="cm-personal-fieldnote">选一个窗口，或用系统截图框选任意屏幕的区域，再把截图粘贴到这里。</p>
-      <div className="cm-personal-actions">{canCapture && <button type="button" className="cm-p-button" disabled={unavailable} onClick={captureWindow}>{selecting ? '正在读取截图…' : '选择窗口截图'}</button>}
+      <div className="cm-personal-actions">{canCapture && <button type="button" className="cm-p-button" disabled={unavailable} onClick={captureWindow}>{selecting ? (nativePicker ? '请在桌面端确认并选窗…' : '正在读取截图…') : '选择窗口截图'}</button>}
         <label className="cm-personal-fieldnote">导入 PNG <input type="file" accept="image/png" disabled={unavailable} onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) readFile(file) }} /></label>
       </div>
       {error && <p role="alert">{error}</p>}

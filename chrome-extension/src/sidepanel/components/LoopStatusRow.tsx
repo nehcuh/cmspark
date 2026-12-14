@@ -10,17 +10,25 @@
 import type { CSSProperties } from "react"
 import type { LoopStatusView, Thread } from "../types"
 import { tokens } from "../ui/tokens"
+import { countNM } from "./run-progress-view"
 
 /**
- * Panel-reopen backfill: minimal label from thread.loop_state.status alone.
+ * Panel-reopen backfill: use the persisted checklist and pause reason.
  * Mirrors companion loop-status.ts STOP_LABEL — status frames are the live SoT.
  */
 const BACKFILL_LABEL: Record<string, string> = {
   completed: "计划完成，待你确认",
+  paused: "续跑已暂停",
   stopped_budget: "续跑预算已尽",
   stopped_user: "已停止续跑",
   halt_security: "安全熔断，未自动续跑",
   stopped_no_checklist: "受阻：无机器可核验清单",
+}
+
+const PAUSE_LABEL = {
+  grant_ttl: "授权已到期，续跑已暂停",
+  deny_storm: "多次确认未通过，续跑已暂停",
+  closing_tool_calls: "已暂停，待你复核",
 }
 
 /** Unarmed 100-round cap — honest, non-tombstone (#505). Armed threads use the loop status row instead. */
@@ -57,6 +65,23 @@ export function backfillLoopView(thread: Thread | undefined): LoopStatusView | n
       status: "active",
     }
   }
+  // The route report is live only. Without it we can show missing evidence,
+  // but cannot infer a blocker or claim a partial plan was fully executed.
+  const { n: done, m: total } = countNM(thread?.run_progress?.items ?? [])
+  if (ls.status === "completed" && (total === 0 || done < total)) {
+    return {
+      phase: "stopped",
+      label: "本轮结束，待你复核",
+      detail: total === 0
+        ? "当前没有可核验的清单，请检查实际结果。"
+        : `清单已勾选 ${done}/${total} 项。请检查未勾选的步骤。`,
+      done,
+      total,
+      tier: "",
+      status: ls.status,
+    }
+  }
+  const reason = ls.status === "paused" ? ls.pause_reason : undefined
   const phase =
     ls.status === "completed"
       ? "done"
@@ -67,10 +92,12 @@ export function backfillLoopView(thread: Thread | undefined): LoopStatusView | n
           : "stopped"
   return {
     phase,
-    label: BACKFILL_LABEL[ls.status] ?? "循环已结束",
-    detail: "",
-    done: 0,
-    total: 0,
+    label: (reason && PAUSE_LABEL[reason]) ?? BACKFILL_LABEL[ls.status] ?? "循环已结束",
+    detail: reason === "closing_tool_calls"
+      ? "最后一轮仍调用了工具，已停止自动续跑。请先核对操作结果，避免重复执行。"
+      : "",
+    done,
+    total,
     tier: "",
     status: ls.status,
   }

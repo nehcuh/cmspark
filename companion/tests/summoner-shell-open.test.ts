@@ -247,6 +247,23 @@ function loadMenuActions(context: Record<string, any>) {
   return context.module.exports
 }
 
+test("Rust Mini chat follows the tray through the authenticated compact route and honors abort", async () => {
+  const calls: string[] = []
+  const { runMiniAction } = loadMenuActions({
+    console: { log() {} },
+    __CMSPARK_RUST_DESKTOP__: true,
+    companionClient: { async sendAppRequest(method: string, payload: {view: string}) {
+      calls.push(method + "/" + payload.view)
+      return { ok: true }
+    } },
+  })
+  const controller = new AbortController()
+  await runMiniAction("chat", controller.signal)
+  controller.abort()
+  await runMiniAction("chat", controller.signal)
+  assert.deepEqual(calls, ["desktop.open/compact"])
+})
+
 async function exerciseMenuOpen(opts: {
   platform: NodeJS.Platform
   native?: boolean | "missing"
@@ -435,6 +452,16 @@ test("Mini long press keeps the conversation and native editing through reinvoca
       const event = JSON.parse(line)
       if (event.type === "ready") await mini.start()
       if (event.type === "click") tray["handleClick"](event)
+      if (event.detachedHold !== undefined) {
+        // Only the actual synchronous tray callback increments miniOpens.
+        // Publish its value atomically after consuming all preceding lines.
+        const attempt = event.detachedHold
+        assert.ok(Number.isInteger(attempt) && attempt >= 1 && attempt <= 4)
+        const receipt = path.join(dir, "detached-hold-" + attempt)
+        fs.writeFileSync(receipt + ".tmp", String(miniOpens), { flag: "wx" })
+        fs.renameSync(receipt + ".tmp", receipt)
+        console.log("Mini acceptance detached hold", attempt, "delivered actions", miniOpens)
+      }
       if (event.phase) console.log("Mini acceptance", event.phase)
       if (event.phase === "temporary caret paste passed" || event.phase === "detached caret paste passed") {
         assert.deepEqual(sends, [["chat.create", thread.id, "queue", true]], event.phase + " must not send")

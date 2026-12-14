@@ -81,19 +81,19 @@ test("radius SoT is 6/8/12 (UIUX v2)", () => {
   assert.equal(tokens.radiusPill, 999)
 })
 
-test("semantic role hexes match companion canon tokens", () => {
+test("shared workspace palette keeps neutral surfaces and semantic status roles", () => {
   // surface.canvas / elevated (white companion)
-  assert.equal(workspacePalette.bg[0], "#f6f4ff")
+  assert.equal(workspacePalette.bg[0], "#f8f9fc")
   assert.equal(workspacePalette.bgElevated[0], "#ffffff")
   assert.equal(tokens.darkBg, "#171717")
   assert.equal(tokens.darkElevated, "#222222")
   // text
-  assert.equal(workspacePalette.text[0], "#211e34")
-  assert.equal(workspacePalette.textSecondary[0], "#514c60")
+  assert.equal(workspacePalette.text[0], "#1b2132")
+  assert.equal(workspacePalette.textSecondary[0], "#515b70")
   assert.equal(tokens.emptyTitle, 22)
   assert.equal(tokens.radiusComposer, 20)
-  // borders are translucent rgba (not flat gray)
-  assert.equal(workspacePalette.border[0], "#dedbe8")
+  // Workspace hairline and dark overlay border
+  assert.equal(workspacePalette.border[0], "#e1e5ed")
   assert.ok(String(tokens.darkBorder).includes("rgba"))
   // status.live / warn / danger
   assert.equal(workspacePalette.success[0], "#059669")
@@ -129,6 +129,7 @@ test("workspace text and controls clear 4.5:1 in both system themes", () => {
     ["text", "bg"], ["textSecondary", "bgMuted"], ["textMuted", "bgElevated"],
     ["userBubbleInk", "userBubbleBg"], ["actionInk", "actionPrimary"],
     ["accent", "bg"], ["warningText", "warningSoft"],
+    ["accentText", "navSelected"], ["textMuted", "bgMuted"], ["accent", "bgElevated"],
   ] as const
   for (const theme of [0, 1] as const) {
     for (const [foreground, background] of pairs) {

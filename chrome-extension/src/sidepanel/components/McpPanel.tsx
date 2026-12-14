@@ -7,6 +7,7 @@ import { useAgentStore } from "../store/agentStore"
 import type { McpServerMeta, McpSelectionMode } from "../types"
 import { tokens } from "../ui/tokens"
 import { popupMenuStyles } from "../ui/popupMenuStyles"
+import { nativeMcpSelection, useMcpChange } from "./useMcpChange"
 
 const STATUS_COLORS: Record<string, string> = {
   connected: tokens.success,
@@ -35,7 +36,10 @@ export function McpPanel() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [menuOpen, setMenuOpen] = useState<string | null>(null)
 
+  const { native, send, notice, disabled } = useMcpChange(state)
   const mcpEnabled = state.companionConfig?.mcp_enabled ?? false
+  const canSelect = !!state.activeThreadId && !state.isProcessing &&
+    state.threads.find(t => t.id === state.activeThreadId)?.execution_policy !== "plan_readonly"
 
   const toggleExpand = (name: string) => {
     setExpanded((prev) => {
@@ -59,7 +63,7 @@ export function McpPanel() {
 
   const handleToggleServer = (name: string, enabledInConfig: boolean) => {
     // Toggle the config-level enabled flag (not the per-thread active set)
-    chrome.runtime.sendMessage({
+    send({
       type: "mcp.toggle_server",
       name,
       enabled: !enabledInConfig,
@@ -67,13 +71,18 @@ export function McpPanel() {
   }
 
   const handleToggleGlobal = () => {
-    chrome.runtime.sendMessage({
+    send({
       type: "mcp.toggle_enabled",
       enabled: !mcpEnabled,
     })
   }
 
   const handleToggleActive = (name: string) => {
+    if (native) {
+      const selection = nativeMcpSelection(state, name)
+      if (selection && canSelect && mcpEnabled) send(selection)
+      return
+    }
     const next = state.activeMcpServerIds.includes(name)
       ? state.activeMcpServerIds.filter((id) => id !== name)
       : [...state.activeMcpServerIds, name]
@@ -94,7 +103,7 @@ export function McpPanel() {
 
   const handleDelete = (name: string) => {
     if (confirm(`确定删除 MCP server "${name}"？此操作不可撤销。`)) {
-      chrome.runtime.sendMessage({ type: "mcp.delete", name })
+      send({ type: "mcp.delete", name })
     }
     setMenuOpen(null)
   }
@@ -105,6 +114,7 @@ export function McpPanel() {
 
   const handleRefresh = () => {
     chrome.runtime.sendMessage({ type: "mcp.list" })
+    if (native && state.connectionState === "connected") chrome.runtime.sendMessage({ type: "config.get" })
   }
 
   // #230 切片 A：撤销**本连接**已授予的首次确认与整服信任。
@@ -128,24 +138,33 @@ export function McpPanel() {
           When off, McpManager refuses to start any client, so server cards
           below show "未连接" regardless of their per-server enabled flag. */}
       <div style={styles.globalToggleRow}>
-        <label style={styles.globalToggleLabel} title="全局 MCP 总开关：关闭后所有 server 都不会启动">
+        <label style={styles.globalToggleLabel} title={native ? "仅管理桌面已分享的 MCP 服务" : "全局 MCP 总开关：关闭后所有 server 都不会启动"}>
           <input
             type="checkbox"
+            disabled={disabled}
             checked={mcpEnabled}
             onChange={handleToggleGlobal}
             style={{ marginRight: 6 }}
           />
-          <span style={{ fontWeight: 500 }}>全局 MCP</span>
+          <span style={{ fontWeight: 500 }}>{native ? "已分享的 MCP 服务" : "全局 MCP"}</span>
         </label>
         {!mcpEnabled && (
-          <span style={styles.globalOffHint}>已关闭 · server 不会启动</span>
+          <span style={styles.globalOffHint}>{native ? "未启用" : "已关闭 · server 不会启动"}</span>
         )}
       </div>
 
-      <div style={{ ...styles.mcpBody, opacity: mcpEnabled ? 1 : 0.5, pointerEvents: mcpEnabled ? "auto" : "none" }}>
+      {native && <>
+        <div style={{fontSize:12,lineHeight:1.6,color:tokens.textSecondary}}>
+          {state.connectionState !== "connected" ? "请先连接桌面端。" :
+           !canSelect ? "请先打开可使用工具的空闲对话。" :
+           "勾选本对话可申请的本地服务。仅本机模型可请求，运行和回传结果都需在桌面逐次确认。"}
+        </div>
+        {notice && <span role="status" style={{fontSize:12,color:tokens.text}}>{notice}</span>}
+      </>}
+      <div style={{ ...styles.mcpBody, opacity: mcpEnabled || native ? 1 : 0.5, pointerEvents: mcpEnabled || native ? "auto" : "none" }}>
         {/* Mode switcher */}
         <div style={styles.modeSwitcher}>
-          {(["auto", "all", "manual"] as const).map((mode) => (
+          {native ? <strong style={{fontSize:12,color:tokens.text}}>本对话 · 手动选择</strong> : (["auto", "all", "manual"] as const).map((mode) => (
             <button
               key={mode}
               style={{
@@ -168,14 +187,14 @@ export function McpPanel() {
             ↻
           </button>
         </div>
-        <div style={{ fontSize: 10, color: tokens.textMuted, lineHeight: 1.4, marginBottom: 6 }}>
+        {!native && <div style={{ fontSize: 10, color: tokens.textMuted, lineHeight: 1.4, marginBottom: 6 }}>
           {modeHints[mcpMode]}
-        </div>
+        </div>}
 
         {/* Server list */}
         {state.mcpServers.length === 0 && (
           <div style={styles.emptyText}>
-            尚未配置 MCP server。点击下方按钮添加，让 agent 接入 filesystem / git / 数据库等外部工具。
+            {native ? "还没有共享服务。可从桌面分享连接，或申请添加匿名连接。" : "尚未配置 MCP server。点击下方按钮添加，让 agent 接入 filesystem / git / 数据库等外部工具。"}
           </div>
         )}
 
@@ -183,8 +202,11 @@ export function McpPanel() {
           <ServerCard
             key={server.name}
             server={server}
-            selectionMode={state.mcpSelectionMode}
-            activeInThread={state.activeMcpServerIds.includes(server.name)}
+            native={native}
+            disabled={disabled}
+            canSelect={mcpEnabled && canSelect}
+            selectionMode={native ? "manual" : state.mcpSelectionMode}
+            activeInThread={(!native || (mcpMode==="manual" && server.transport==="stdio" && server.enabled && mcpEnabled)) && state.activeMcpServerIds.includes(server.name)}
             expanded={expanded.has(server.name)}
             menuOpen={menuOpen === server.name}
             onToggleExpand={() => toggleExpand(server.name)}
@@ -199,7 +221,7 @@ export function McpPanel() {
       </div>
 
       {/* Add button */}
-      <button style={styles.addBtn} onClick={handleAdd}>
+      <button style={styles.addBtn} disabled={disabled} onClick={handleAdd}>
         + 添加 MCP Server
       </button>
     </div>
@@ -207,6 +229,9 @@ export function McpPanel() {
 }
 
 interface ServerCardProps {
+  native: boolean
+  disabled: boolean
+  canSelect: boolean
   server: McpServerMeta
   selectionMode: McpSelectionMode
   activeInThread: boolean
@@ -222,7 +247,7 @@ interface ServerCardProps {
 }
 
 function ServerCard(props: ServerCardProps) {
-  const { server, selectionMode, activeInThread, expanded, menuOpen } = props
+  const { server, selectionMode, activeInThread, expanded, menuOpen, native } = props
   const status = server.connection.status
   const transportLabel = server.transport === "stdio" ? "本地" : "远程"
   const enabledInThread = selectionMode === "all" || (selectionMode === "manual" && activeInThread) || selectionMode === "auto"
@@ -237,10 +262,10 @@ function ServerCard(props: ServerCardProps) {
       }}
     >
       <div style={styles.cardHeader}>
-        <span
+        {!native && <span
           style={{ ...styles.statusDot, background: STATUS_COLORS[status] }}
           title={STATUS_LABELS[status] + (server.connection.last_error ? `: ${server.connection.last_error}` : "")}
-        />
+        />}
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={styles.cardTitle}>
             <span style={{ fontWeight: 500 }}>{server.name}</span>
@@ -257,7 +282,7 @@ function ServerCard(props: ServerCardProps) {
           </div>
           <div style={styles.cardMeta}>
             {server.tools.length > 0 && <span>🛠 {server.tools.length} 工具</span>}
-            <button
+            {native ? <span>{server.transport==="http" ? "仅桌面可运行" : "按次启动"}</span> : <button
               style={styles.revokeBtn}
               onClick={(e) => {
                 e.stopPropagation()
@@ -266,7 +291,7 @@ function ServerCard(props: ServerCardProps) {
               title="撤销本次连接已授予的首次确认与整服信任（只影响当前连接）"
             >
               撤销本会话授权
-            </button>
+            </button>}
             {server.capabilities.resources && <span>📦 资源</span>}
             {server.capabilities.prompts && <span>💬 提示词</span>}
             {server.connection.restart_count > 0 && (
@@ -281,16 +306,18 @@ function ServerCard(props: ServerCardProps) {
         >
           <input
             type="checkbox"
+            disabled={props.disabled}
             checked={server.enabled}
             onChange={props.onToggleEnabled}
             style={{ marginRight: 4 }}
           />
           启用
         </label>
-        {selectionMode === "manual" && (
+        {selectionMode === "manual" && (!native || server.transport==="stdio") && (
           <label style={styles.activeToggle} title="在此线程激活" onClick={(e) => e.stopPropagation()}>
             <input
               type="checkbox"
+              disabled={props.disabled || (native && (!props.canSelect || !server.enabled))}
               checked={activeInThread}
               onChange={props.onToggleActive}
               style={{ marginRight: 4 }}
@@ -298,17 +325,17 @@ function ServerCard(props: ServerCardProps) {
             当前
           </label>
         )}
-        <button
+        {!native && <button
           style={styles.expandBtn}
           onClick={props.onToggleExpand}
           title={expanded ? "收起" : "展开工具列表"}
         >
           {expanded ? "▾" : "▸"}
-        </button>
-        <button style={styles.menuBtn} onClick={props.onMenuToggle} title="更多操作">
+        </button>}
+        <button disabled={props.disabled} style={styles.menuBtn} onClick={props.onMenuToggle} title="更多操作">
           ···
         </button>
-        {menuOpen && (
+        {menuOpen && !props.disabled && (
           <div style={styles.menuDropdown}>
             <button style={styles.menuItem} onClick={props.onEdit}>✏️ 编辑</button>
             <button

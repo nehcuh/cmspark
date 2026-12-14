@@ -232,6 +232,8 @@ test("normalizeConfig flattens companion config and keeps masked API keys out of
     trusted_domains: ["example.com", "*.company.com"],
   }), {
     base_url: "https://example.test/v1",
+    // The explicit empty value clears the last desktop's policy after a reconnect.
+    native_approval_policy: undefined,
     api_key: "",
     // Masked key still signals "is set" so the UI can show "已配置 ✓"
     // without ever exposing the real key.

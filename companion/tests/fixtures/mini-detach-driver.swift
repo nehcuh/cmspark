@@ -75,7 +75,7 @@ struct MiniDetachDriver {
     // `opens` names what a hold is expected to produce. It tells a hold the orb dropped
     // over a screen parameter report from one that was serviced, without which the caller
     // would read the dropped gesture as a conversation that failed to come back.
-    func press(hold: Bool = false, opens: (() -> Bool)? = nil) async throws {
+    func press(hold: Bool = false, opens: (() -> Bool)? = nil, detached: Bool = false) async throws {
       for attempt in 1...4 {
         let limit = Date().addingTimeInterval(6)
         while Date().timeIntervalSince(reports.times.last ?? .distantPast) < 0.8 {
@@ -96,7 +96,7 @@ struct MiniDetachDriver {
           reported = !during.isEmpty
           // Only a report before the hold timer's 450 ms deadline can cancel the gesture;
           // a later one is usually caused by the conversation the long press just opened.
-          if let first = during.first, first <= start.addingTimeInterval(0.45) {
+          if !detached, let first = during.first, first <= start.addingTimeInterval(0.45) {
             // The gesture was cancelled before any action existed. Release and press again
             // once the reports are quiet instead of reporting a lost conversation.
             mouse(.leftMouseUp)
@@ -104,7 +104,7 @@ struct MiniDetachDriver {
             guard attempt < 4 else { throw Refusal(description: "screen parameter reports kept cancelling the long press") }
             continue
           }
-          if let first = during.first {
+          if let first = during.first, first > start.addingTimeInterval(0.45) {
             jsonLine(["phase": "screen parameter report late in the long press at +\(Int(first.timeIntervalSince(start) * 1000)) ms"])
           }
         }
@@ -114,6 +114,24 @@ struct MiniDetachDriver {
           // was a short press and no chat action exists. Press again, holding longer.
           jsonLine(["phase": "the orb took the long press as a short one (attempt \(attempt))"])
           guard attempt < 4 else { throw Refusal(description: "the orb took every long press as a short one") }
+          continue
+        }
+        if detached {
+          // The detached chat is already key, so visibility proves nothing.
+          // mouseUp has retired any pending timer. This marker follows every
+          // click from the hold on the same flushed stdout stream.
+          let receipt = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+            .appendingPathComponent("detached-hold-\(attempt)")
+          jsonLine(["detachedHold": attempt])
+          guard try await waits(for: 2, { FileManager.default.fileExists(atPath: receipt.path) }) else {
+            throw Refusal(description: "missing detached hold receipt")
+          }
+          let count = try String(contentsOf: receipt, encoding: .utf8)
+          if count == "3" { return }
+          guard count == "2", reported, attempt < 4 else {
+            throw Refusal(description: "unexpected detached chat action count \(count)")
+          }
+          jsonLine(["phase": "screen change cancelled the detached hold before dispatch (attempt \(attempt))"])
           continue
         }
         if hold, reported, let opens {
@@ -382,7 +400,10 @@ struct MiniDetachDriver {
     // A second activation (including a queued click) must be idempotent.
     button.performClick(nil)
     guard window.level == .normal, window.contentView === web else { throw Refusal(description: "detachment replaced window or page") }
-    try await press(hold: true)
+    try await press(hold: true, detached: true)
+    guard window.isKeyWindow, window.contentView === web else {
+      throw Refusal(description: "detached re-invocation lost the original conversation")
+    }
     try await activate(finder)
     jsonLine(["phase": "away"])
     try await Task.sleep(nanoseconds: 3_000_000_000)

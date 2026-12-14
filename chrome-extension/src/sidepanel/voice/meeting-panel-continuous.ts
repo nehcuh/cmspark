@@ -9,6 +9,7 @@ import type { FrameReporter } from "./meeting-frame-sampler"
 
 /** One explicit plugin Begin. Current-connection capability precedes record/mic admission. */
 export function createPanelMeetingCapture(options: {
+  meetingOnDevice?: boolean;
   liveAsr?: string; canAcquire?: () => boolean; saveRecording?: boolean;
   desktop?: { select: (signal: AbortSignal, store?: ReturnType<typeof meetingDirectoryStore>) => Promise<DesktopMeetingMedia>; report: (message: string) => void; onFrameStatus?: FrameReporter };
   meetingId: string; modelId: string; lang?: string; speaker?: string;
@@ -45,8 +46,15 @@ export function createPanelMeetingCapture(options: {
       if (pong.type !== "system.pong" || pong.meeting_pcm_contract !== 1 || stale()) throw new Error("contract_unavailable")
       const loaded = await channel.request({ type: "meeting.get", meeting_id: options.meetingId })
       if (stale() || loaded.type !== "meeting.get_result" || loaded.meeting?.id !== options.meetingId) throw new Error("stale_capture")
+      if (loaded.meeting.desktop_capture_allowed === false || loaded.meeting.desktop_read_only === true) throw new Error("stale_capture")
       if (loaded.meeting.privacy?.audio_retained) throw new Error("audio_retention_unsupported")
+      if (options.saveRecording && loaded.meeting.desktop_wave_allowed === false) throw new Error("recording_not_approved")
       if (desktop) {
+        if (loaded.meeting.desktop_video_supported === false) throw new Error("desktop_recording_unsupported")
+        if (loaded.meeting.desktop_video_allowed === false) {
+          options.desktop!.report("请先在桌面会议页允许本次录屏与声音保存。")
+          throw new Error("desktop_permission_denied")
+        }
         try { await desktop.select() }
         catch (error) {
           if (!stale()) options.desktop!.report(error instanceof Error ? error.message : "无法获取桌面或声音")
@@ -68,12 +76,20 @@ export function createPanelMeetingCapture(options: {
       const status = reply.continuous_capture
       if (reply.type !== "meeting.started" || reply.meeting?.id !== options.meetingId || status?.capture_id !== captureId ||
           status.meeting_id !== options.meetingId || status.queue_contract !== 1 || !Number.isSafeInteger(status.capture_epoch)) throw new Error("stale_capture")
+      // A reconnect or a new desktop permission may change the local engine.
+      // Never open a microphone under a different grant from the one shown.
+      const onDevice = options.meetingOnDevice === true
+      if (onDevice !== (reply.meetingOnDevice === true) || (onDevice && options.liveAsr && options.liveAsr !== "local")) {
+        await channel.request({ type: "voice.stt.abort", v: 1, queue_contract: 1, sessionId: captureId, capture_epoch: status.capture_epoch })
+        throw new Error("stale_capture")
+      }
       if (stale()) {
         await channel.request({ type: "voice.stt.abort", v: 1, queue_contract: 1, sessionId: captureId, capture_epoch: status.capture_epoch })
         throw new Error(stopped ? stopCode : "stale_capture")
       }
       controller = createMeetingContinuousCapture({ meetingId: options.meetingId, captureId, epoch: status.capture_epoch,
-        engine: options.liveAsr && options.liveAsr !== "local" ? "meeting-external" : undefined, modelId: options.modelId, lang: options.lang, env: options.env, request: channel.request,
+        engine: onDevice ? "system" : options.liveAsr && options.liveAsr !== "local" ? "meeting-external" : undefined,
+        modelId: onDevice ? "macos-on-device" : options.modelId, lang: onDevice ? "system" : options.lang, env: options.env, request: channel.request,
         acquireAudio: desktop?.acquireAudio,
         onStart: () => { receiving = true; options.onStart() },
         onStopped: () => { desktop?.close("interrupted"); options.onStopped() },

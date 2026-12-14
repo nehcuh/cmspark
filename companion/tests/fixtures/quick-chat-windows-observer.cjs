@@ -2,7 +2,7 @@ const fs = require('node:fs')
 const { isDeepStrictEqual } = require('node:util')
 const path = require('node:path')
 const childProcess = require('node:child_process')
-const { observeQuickChatChildren } = require('./quick-chat-windows-children.cjs')
+const { observeQuickChatChildren, observeQuickChatDocument } = require('./quick-chat-windows-children.cjs')
 
 const root = path.resolve(process.env.CMSPARK_917_ROOT || '')
 const profile = path.resolve(process.env.CMSPARK_917_PROFILE || '')
@@ -41,6 +41,11 @@ if (!fallback) {
     try { fs.appendFileSync(path.join(root, 'app-children.jsonl'), pending.splice(0).join('\n') + '\n') }
     catch { console.error('QUICK_CHAT_CHILD_TRACE_WRITE_FAILED') }
   }
+  const record = row => {
+    pending.push(JSON.stringify(row))
+    if (!scheduled) { scheduled = true; setImmediate(flush) }
+  }
+  const stopDocument = process.argv[2] === 'tray' ? observeQuickChatDocument(23403, record) : null
   const { stop, reapApp } = observeQuickChatChildren({
     profile, isBrowser: browserExecutable,
     matchesAppLaunch(child) {
@@ -53,10 +58,7 @@ if (!fallback) {
     },
     helperExe: path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     helperScript: path.resolve('dist/host-scripts-win/quick-chat-foreground.ps1'),
-  }, row => {
-    pending.push(JSON.stringify(row))
-    if (!scheduled) { scheduled = true; setImmediate(flush) }
-  })
+  }, record)
   if (typeof process.send === 'function' && process.argv[2] === 'tray') {
     process.once('message', async message => {
       if (message !== 'reap-quick-chat-app') return
@@ -65,7 +67,7 @@ if (!fallback) {
     })
     process.channel.unref()
   }
-  process.once('exit', () => { stop(); flush() })
+  process.once('exit', () => { stopDocument?.(); stop(); flush() })
 }
 const browserCandidate = value => {
   if (process.platform !== 'win32') return false

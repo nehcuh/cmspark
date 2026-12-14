@@ -8,7 +8,7 @@ import {
   threadRecency,
   workerBelongTitle,
 } from "../utils/thread-timeline"
-import { CompanionMark, IconApps, IconChat, IconChevronDown, IconHistory, IconKnowledge, IconList, IconMic, IconNewChat, IconSettings } from "../ui/icons"
+import { CompanionMark, IconApps, IconChat, IconChevronDown, IconHistory, IconKnowledge, IconList, IconMic, IconNewChat, IconSearch, IconSettings } from "../ui/icons"
 import { CONTEXT_PANEL_TABS, useContextPanelHost } from "./ContextPanelHost"
 import { createBlankThread } from "./ThreadList"
 import { ProjectPanel } from "./ProjectPanel"
@@ -173,13 +173,20 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
     const openDestination = (event: Event) => {
       const detail = (event as CustomEvent<unknown>).detail
       const destination = typeof detail === "string" ? detail : detail && typeof detail === "object" && "view" in detail ? detail.view : undefined
-      if (destination !== "activity" && destination !== "todos") return
+      if (destination !== "activity" && destination !== "todos" && destination !== "chat") return
       if (!isCurrent()) {
         notify(destinationOwnerRef.current.blocked ? "先处理待确认操作或结束电脑执行，再切换工作区。" : "页面已变化，请重试。")
         return
       }
       if (state.pendingSecurityConfirmations.length || state.computerTask && ["running", "paused"].includes(state.computerTask.status)) {
         notify("先处理待确认操作或结束电脑执行，再切换工作区。")
+        return
+      }
+      if (destination === "chat") {
+        event.preventDefault()
+        setView("chat")
+        if (!full && state.navigationLayer === "project") dispatch({ type: "NAVIGATE", layer: "session", projectId: null })
+        dispatch({ type: "SET_SETTINGS_OPEN", open: false })
         return
       }
       if (full) { setView(destination); dispatch({ type: "SET_SETTINGS_OPEN", open: false }) }
@@ -198,8 +205,13 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
     }
     window.addEventListener("cmspark:open-workspace-destination", openDestination)
     return () => { current = false; window.removeEventListener("cmspark:open-workspace-destination", openDestination) }
-  }, [dispatch, full, destinationOwner, state.settingsOpen, state.activeThreadId, state.activeThreadSelectionRevision, state.pendingSecurityConfirmations.length, state.computerTask])
-  const openResource = (panel: Parameters<typeof openPanelForce>[0]) => { navigate("chat"); openPanelForce(panel) }
+  }, [dispatch, full, destinationOwner, state.settingsOpen, state.activeThreadId, state.activeThreadSelectionRevision, state.pendingSecurityConfirmations.length, state.computerTask, state.navigationLayer])
+  const openResource = (panel: Parameters<typeof openPanelForce>[0]) => {
+    if (destinationOwnerRef.current.blocked) return
+    if (panel === "meeting" && full) { navigate("meeting"); return }
+    navigate("chat")
+    void openPanelForce(panel)
+  }
   const navProps = { full, destination: visibleView, onView: navigate, level, onNavigate: afterNavigation, focusComposer, onNewThread: newThread }
   const navigation = (projectProps?: Pick<Parameters<typeof WorkspaceNavigation>[0], "onSnapshot" | "onOpenProject" | "sessionDetails">) => (
     <div ref={navRef} className="cm-sidebar-navigation" id="cm-sidebar-navigation" role={wide ? undefined : "dialog"} aria-label={wide ? undefined : "工作区导航"} hidden={!navVisible}
@@ -252,7 +264,7 @@ export function WorkspaceFrame({ children, level = "chat", top, bottom, overlays
       {openingError && <p role="alert" className="cm-personal-fieldnote">{openingError}</p>}
       {!header && <nav className="cm-personal-mobile-nav" aria-label="工作中心页面">
         {WORKSPACE_DESTINATIONS.map(item => <button type="button" key={item.id} aria-current={visibleView === item.id ? "page" : undefined} onClick={() => navigate(item.id)}>{item.label}</button>)}
-        <button type="button" disabled={state.pendingSecurityConfirmations.length > 0 || !!state.computerTask && ["running", "paused"].includes(state.computerTask.status)} onClick={event => { rememberFocusReturn(event.currentTarget, null); navigate("chat"); dispatch({ type: "SET_SETTINGS_OPEN", open: true }) }}>设置</button>
+        <button type="button" disabled={state.pendingSecurityConfirmations.length > 0 || !!state.computerTask && ["running", "paused"].includes(state.computerTask.status)} onClick={event => { rememberFocusReturn(event.currentTarget, null); dispatch({ type: "SET_SETTINGS_OPEN", open: true }) }}>设置</button>
       </nav>}
       {screenCaptureActive && visibleView !== "recording" && <div className="cm-personal-banner" role="status"><span>正在仅画面录屏</span><button className="cm-p-link" type="button" onClick={() => navigate("recording")}>返回仅画面录屏</button></div>}
       {full && !["chat", "meeting", "transcribe"].includes(visibleView) && state.meetingCaptureActive && <div className="cm-personal-banner" role="status"><span>会议录制中</span><button className="cm-p-link" type="button" onClick={() => navigate("meeting")}>返回会议</button></div>}
@@ -316,32 +328,33 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     return hay.includes(q)
   }).sort((a, b) => threadRecency(b).localeCompare(threadRecency(a))).slice(0, 30)
   const expandTools = !compact && (!full || destination === "chat")
-  const resources = <details key={expandTools ? "expanded-tools" : "compact-tools"} open={expandTools} className="cm-nav-tools"><summary>资料与工具</summary><div className="cm-tool-groups cm-nav-resources">{toolGroups(level).map(group => <div role="group" aria-label={group.title} key={group.title}><div className="cm-resource-group">{group.ids.map(id => {
+  const resources = <details key={expandTools ? "expanded-tools" : "compact-tools"} open={expandTools} className="cm-nav-tools"><summary>{full ? "快捷工具" : "资料与工具"}</summary><div className="cm-tool-groups cm-nav-resources">{toolGroups(level).map(group => <div role="group" aria-label={group.title} key={group.title}><div className="cm-resource-group">{group.ids.map(id => {
     const tab = CONTEXT_PANEL_TABS.find(item => item.id === id)
     if (!tab) return null
-    const { label, Icon } = tab
-    return <button type="button" key={id} className={`cm-nav-item${id === "tabs" ? " cm-nav-browser" : ""}`} title={label} aria-current={activePanel === id ? "true" : undefined} onClick={() => {
+    const { label, Icon, hint } = tab
+    return <button type="button" key={id} className={`cm-nav-item${id === "tabs" ? " cm-nav-browser" : ""}`} title={hint} aria-current={activePanel === id && destination === "chat" ? "true" : undefined} onClick={() => {
+      if (full && id === "meeting") { onView("meeting"); onNavigate(); return }
       onView("chat"); dispatch({ type: "SET_SETTINGS_OPEN", open: false }); openPanelForce(id); onNavigate()
-    }}><Icon size={16} /><span>{id === "board" ? "Agent 执行记录" : label}</span></button>
+    }}><Icon size={16} /><span>{label}</span></button>
   })}</div></div>)}</div></details>
   const search = (
     <input className="cm-nav-search" aria-label="筛选最近对话" placeholder="查找对话…"
       value={query} onChange={event => { setQuery(event.target.value); setConversationsOpen(true) }} />
   )
-  return <nav className="cm-navigation" aria-label="工作区">
+  return <nav className="cm-navigation" aria-label="工作区" data-destination={full ? destination : undefined}>
     <div className="cm-nav-brand"><CompanionMark size={26} /><strong>CMspark</strong>
       {onClose && <button type="button" className="cm-icon-button" aria-label="关闭导航" onClick={onClose}>×</button>}
     </div>
     {full && <nav className="cm-workspace-destinations" aria-label="主要功能">{WORKSPACE_DESTINATIONS.map(item => {
       const Icon = destinationIcons[item.id]
-      return <button type="button" className="cm-nav-item" key={item.id} aria-current={destination === item.id ? "page" : undefined} onClick={() => { onView(item.id); onNavigate() }}><Icon size={16} />{item.label}</button>
+      return <button type="button" className="cm-nav-item" key={item.id} aria-current={destination === item.id ? "page" : undefined} onClick={() => { onView(item.id); onNavigate() }}><Icon size={19} />{item.label}</button>
     })}</nav>}
     <button type="button" className="cm-nav-new" onClick={onNewThread}><IconNewChat size={17} />新对话</button>
     <ProjectPanel filter={projectFilter} onFilter={setProjectFilter} onSnapshot={onSnapshot}
       onOpenProject={id => { setProjectFilter(id); onOpenProject?.(id); setConversationsOpen(true) }} />
     {!compact && <>
       {resources}
-      <label className="cm-nav-search-label">查找对话{search}</label>
+      <label className="cm-nav-search-label"><IconSearch size={16} />{search}</label>
     </>}
     <section className="cm-nav-conversations" data-collapsed={!conversationsOpen} aria-label="最近对话">
     <div className="cm-nav-section"><button type="button" className="cm-nav-collapse" aria-expanded={conversationsOpen} aria-controls={conversationsId} onClick={() => setConversationsOpen(value => !value)}><IconChevronDown size={14} /><span>最近对话</span></button><button type="button" className="cm-nav-manage" data-open-thread-manager disabled={state.pendingSecurityConfirmations.length > 0} onClick={event => {
@@ -368,6 +381,6 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
     </section>
     {compact && resources}
     {sessionDetails}
-    <button type="button" className="cm-nav-item cm-nav-settings" onClick={event => { rememberFocusReturn(event.currentTarget, document.querySelector<HTMLElement>(".cm-navigation-toggle")); onView("chat"); closePanel(); dispatch({ type: "SET_SETTINGS_OPEN", open: true }); onNavigate() }}><IconSettings size={16} />设置</button>
+    <button type="button" className="cm-nav-item cm-nav-settings" onClick={event => { rememberFocusReturn(event.currentTarget, document.querySelector<HTMLElement>(".cm-navigation-toggle")); closePanel(); dispatch({ type: "SET_SETTINGS_OPEN", open: true }); onNavigate() }}><IconSettings size={16} />设置</button>
   </nav>
 }
