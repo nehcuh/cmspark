@@ -213,9 +213,11 @@ def run_at_width(browser, fixture_dir: Path, width: int, gate_fixtures: dict) ->
     back_btn.focus()
     page.keyboard.press("Enter")
     expect(page.get_by_role("heading", name="工具与集成")).to_be_visible()
+    page.wait_for_function("Boolean(document.activeElement?.matches('[data-settings-open-destination]'))")
     back_btn.focus()
     page.keyboard.press("Enter")
     expect(page.locator(".cm-settings-home")).to_be_visible()
+    page.wait_for_function("Boolean(document.activeElement?.matches('[data-settings-open-category]'))")
     page.get_by_role("button", name="关闭设置").click()
     expect(page.get_by_role("dialog", name="设置", exact=True)).to_be_hidden()
 
@@ -459,9 +461,11 @@ def run_at_width(browser, fixture_dir: Path, width: int, gate_fixtures: dict) ->
     back_btn.focus()
     page.keyboard.press("Enter")
     expect(page.get_by_role("heading", name="工具与集成")).to_be_visible()
+    page.wait_for_function("Boolean(document.activeElement?.matches('[data-settings-open-destination]'))")
     back_btn.focus()
     page.keyboard.press("Enter")
     expect(page.locator(".cm-settings-home")).to_be_visible()
+    page.wait_for_function("Boolean(document.activeElement?.matches('[data-settings-open-category]'))")
 
     # -----------------------------------------------------------------
     # Case 3: Existing ordinary setting migration consistency (model-translation + input-display)
@@ -495,9 +499,11 @@ def run_at_width(browser, fixture_dir: Path, width: int, gate_fixtures: dict) ->
     back_btn.focus()
     page.keyboard.press("Enter")
     expect(page.get_by_role("heading", name="模型与服务")).to_be_visible()
+    page.wait_for_function("Boolean(document.activeElement?.matches('[data-settings-open-destination]'))")
     back_btn.focus()
     page.keyboard.press("Enter")
     expect(page.locator(".cm-settings-home")).to_be_visible()
+    page.wait_for_function("Boolean(document.activeElement?.matches('[data-settings-open-category]'))")
 
     # Entry 2: SettingsIntentBar offline search "翻译模型" -> same model-translation destination, zero writes
     page.evaluate("window.sent.length = 0")
@@ -516,8 +522,10 @@ def run_at_width(browser, fixture_dir: Path, width: int, gate_fixtures: dict) ->
     # Fictional draft on ordinary setting (input-display) -> keyboard back preserves draft with zero writes
     back_btn.focus()
     page.keyboard.press("Enter")
+    page.wait_for_function("Boolean(document.activeElement?.matches('[data-settings-open-destination]'))")
     back_btn.focus()
     page.keyboard.press("Enter")
+    page.wait_for_function("Boolean(document.activeElement?.matches('[data-settings-open-category]'))")
     page.locator('[data-settings-open-category="input"]').click()
     page.locator('[data-settings-open-destination="input-display"]').click()
     display_dest = page.locator('[data-settings-destination="input-display"]')

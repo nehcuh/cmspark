@@ -201,16 +201,16 @@
 - 实现仅为 **TCP connect 探针**，不是完整 nmap。
 - **仅用于你有权测试的目标**。
 
-### 5.4 community 下点「启用 netsec」
+### 5.4 community 下在「设置 → 工具与集成 → 网络授权」点「开启」
 
-与 shell 相同：被拒绝，需先切 enterprise（见 [§4.4](#44-在-community-下点启用-shell会怎样)）。
+与 shell 相同：被拒绝，需先在「设置 → 工具与集成 → 本机能力」切换到 enterprise（见 [§4.4](#44-在-community-下点启用-shell会怎样)）。
 
 ---
 
 ## 6. 推荐开启顺序（本机全功能试用）
 
 1. 正常用 **community**：先开 `appsec`、`devsec-workspace`，验证任务包 + 工作区。  
-2. 需要 shell / netsec 时：停 Companion → 改 `capability_profile` + allowlist → **重启** → 面板启用模块。  
+2. 需要 shell / netsec 时：在「设置 → 工具与集成 → 本机能力」确认切换到 `enterprise`（或改配置后重启 Companion），并在「设置 → 工具与集成 → 网络授权」开启 netsec 与配置 allowlist。  
 3. NetSec 再走「任务授权」→ 让 Agent 扫描。  
 4. 默认每条高危工具仍弹 **L2**；**协议解锁 / 自动批准危险操作不会**静默跳过 shell/netsec。需要少点确认时：用 **Plan A**（本线程勾选）、**Plan B**，或设置 → **运行自主度 → 全自动巡航**（合成 Plan B），且始终受白名单/任务授权约束。
 
