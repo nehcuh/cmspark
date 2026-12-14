@@ -30,10 +30,12 @@ import { attachCockpitNativeBridge } from "./native-bridge"
 import { COCKPIT_NATIVE_PORT } from "../shared/cockpit-native-bridge"
 import { disarmAllFlags } from "../sidepanel/components/autopilot-tier"
 import { newTempUserMessageId } from "../utils/temp-message-id"
+import { CockpitSelfRect } from "./self-rect"
 
 export function CockpitRoot() {
   return (
     <AgentStoreProvider>
+      <CockpitSelfRect />
       <CockpitBoot />
     </AgentStoreProvider>
   )

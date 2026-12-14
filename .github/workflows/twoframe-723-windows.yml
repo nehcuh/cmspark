@@ -1,0 +1,50 @@
+name: Two-frame acceptance 723
+
+# #723 D2: directed native acceptance for the two-frame common mask and the
+# product describe entry under a visible confirmation cockpit. It only adds a
+# receipt: ci.yml, the standard census, its failure gates and the product
+# identity checks stay unchanged.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  twoframe-723-windows:
+    name: Windows two-frame + describe acceptance (#723 D2)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # #650: full Windows children must not inherit checkout credentials.
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+          cache-dependency-path: companion/package-lock.json
+      - name: Install + build companion
+        # Keep all npm lifecycle scripts; only optional external ORT GPU files are omitted.
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: |
+          cd companion
+          npm ci
+          npm run build
+      - name: Compile companion test inputs
+        run: |
+          cd companion
+          npx tsc -p tsconfig.test.json
+      - name: "Directed two-frame + describe acceptance (#723 D2)"
+        shell: pwsh
+        env:
+          CMSPARK_TWOFRAME_723: "1"
+        run: |
+          cd companion
+          node scripts/run-tests.mjs .test-dist/tests/computer-twoframe-describe-723.test.js
