@@ -130,7 +130,7 @@ test("the service worker echoes regular sends and waits for Companion to apply q
   const broadcasts: any[] = [], sent: any[] = [], replies: any[] = []
   let connected = true
   const receive = vm.runInNewContext(code, {
-    newTempUserMessageId, wsClient: { send(frame: unknown) { sent.push(frame); return connected } },
+    newTempUserMessageId, wsClient: { isNativeDesktop: () => false, send(frame: unknown) { sent.push(frame); return connected } },
     chrome: { runtime: { async sendMessage(frame: unknown) { broadcasts.push(frame) } } },
   })
   function send(text: string, flags = {}) {

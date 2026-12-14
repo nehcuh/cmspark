@@ -64,6 +64,7 @@ export type CodingSessionState = {
   mode?: string
   hasPendingDiff?: boolean
   transport?: "acp" | "cli" | string
+  manualEntrySupported?: boolean
   timeline?: Array<{
     id?: string
     kind?: string
@@ -104,6 +105,7 @@ export type CodingSessionEvent = {
   partial?: boolean
   mode?: string
   pending_diffs?: unknown[]
+  manual_entry_supported?: boolean
   transport?: string
   timeline?: CodingSessionState["timeline"]
   open_local_terminal?: boolean
@@ -175,6 +177,7 @@ export type ImmediateSave = {
 
 export interface AgentState {
   workspaceHints: WorkspaceHintView | null
+  desktopLaunchOnly?: boolean
   desktopMaximumExpiresAt: number | null
   connectionState: ConnectionState
   /** UI history observation only; survives batched disconnect/reconnect, never wire authority. */
@@ -213,6 +216,7 @@ export interface AgentState {
    */
   historyStatusOwner: string | null
   skills: SkillMeta[]
+  nativeDocuments?: boolean
   activeSkillIds: string[]
   operations: OperationRecord[]
   /** #944: 聚合后的连续失败事件。已脱敏，不含 params / result / 错误原文。 */
@@ -398,6 +402,7 @@ export interface AgentState {
   /** WP6a (Finding 2): companion platform from apps.list (null = unknown /
    *  pre-WP6a companion → panel keeps the add UI enabled). */
   appsPlatform: string | null
+  nativeApps?: boolean
   // 坐标 computer-use(WP4)— computer.task.event 折叠视图 + 全局坐标开关只读镜像。
   /** 当前/最近一个坐标任务的折叠状态(null = 无任务;驱动任务条 + 急停按钮)。 */
   computerTask: ComputerTaskState | null
@@ -415,6 +420,7 @@ export interface AgentState {
   /** Last acp.list payload (agents + enabled flag). */
   acpAgents: AcpAgentInfo[]
   acpEnabled: boolean
+  acpNative?: boolean
   /** computer.state 只读镜像(null = 尚未查询;WP4 不做面板内全局开关切换)。 */
   computerCoordinateEnabled: boolean | null
   // WP5-I4 实验层模型切片——全部只读镜像,无乐观更新(设置页实验区消费):
@@ -538,7 +544,7 @@ export interface AgentState {
 
 export type AgentAction =
   | { type: "SET_WORKSPACE_HINTS"; view: WorkspaceHintView | null }
-  | { type: "SET_DESKTOP_MAXIMUM"; expiresAt: number | null }
+  | { type: "SET_DESKTOP_MAXIMUM"; expiresAt: number | null; launchOnly?: boolean }
   | { type: "SET_CONNECTION"; state: ConnectionState }
   | { type: "OBSERVE_CODING_HISTORY_CONNECTION"; state: ConnectionState }
   | { type: "SET_THREADS"; threads: Thread[]; listScope?: "active" | "trash" | "all" }
@@ -558,13 +564,13 @@ export type AgentAction =
   | { type: "HYDRATE_FAILED"; threadId: string; retryable: boolean; uncorrelated?: true; recovery?: string; requestId?: string }
   | { type: "ADD_TOOL_CALL"; messageId: string; toolCall: any }
   | { type: "UPDATE_TOOL_CALL"; threadId: string; browserAt?: number; messageId: string; toolCallId: string; updates: any }
-  | { type: "SET_SKILLS"; skills: SkillMeta[] }
+  | { type: "SET_SKILLS"; skills: SkillMeta[]; nativeDocuments?: boolean }
   | { type: "TOGGLE_SKILL"; skillId: string }
   | { type: "SET_OPERATIONS"; operations: OperationRecord[]; read?: HistoryReadState }
   | { type: "SET_FAILURE_EVENTS"; events: FailureEvent[]; read?: HistoryReadState }
   | { type: "SET_HISTORY_READ"; section: "operations" | "events"; read: HistoryReadState }
   | { type: "SET_CONFIG"; config: Partial<LLMConfig> }
-  | { type: "SET_CONFIG_SNAPSHOT"; config: Partial<LLMConfig>; revision: string | null; id?: string; conflict?: boolean; appliedRevision?: string; confirmedSecrets?: Array<"api_key" | "vision_api_key">; conversationFontSize?: ConversationFontSize }
+  | { type: "SET_CONFIG_SNAPSHOT"; config: Partial<LLMConfig>; revision: string | null; id?: string; conflict?: boolean; appliedRevision?: string; confirmedSecrets?: Array<"api_key" | "vision_api_key">; conversationFontSize?: ConversationFontSize; sendShortcut?: SendShortcut }
   | { type: "BEGIN_SETTINGS_SAVE"; submission: SettingsSubmission<LLMConfig> }
   | { type: "SETTINGS_SAVE_UNKNOWN"; id: string; error?: string }
   | { type: "BEGIN_IMMEDIATE_SAVE"; id: string; revision: string; patch: Partial<LLMConfig>; audit?: SecurityAuditEntry | null }
@@ -589,7 +595,7 @@ export type AgentAction =
   | { type: "SET_PROCESSING_STATUS"; status: string | null }
   | { type: "SET_TEST_RESULT"; result: string | null }
   | { type: "SET_TEST_VISION_RESULT"; result: string | null }
-  | { type: "SET_SEND_SHORTCUT"; shortcut: SendShortcut; persist?: boolean }
+  | { type: "SET_SEND_SHORTCUT"; shortcut: SendShortcut; persist?: boolean; fromStorage?: boolean }
   | { type: "SET_CONVERSATION_FONT_SIZE"; size: ConversationFontSize }
   | {
       type: "SET_SHOW_REASONING_MODE"
@@ -665,7 +671,7 @@ export type AgentAction =
       /** Marks a new outgoing preview request; becomes the pending request id. */
       pendingId?: string
     }
-  | { type: "CLEAR_KNOWLEDGE_PREVIEW" }
+  | { type: "CLEAR_KNOWLEDGE_PREVIEW"; replyId?: string }
   | { type: "SKIP_KNOWLEDGE_PREVIEW_PARSE" }
   /** #272: 跳过解读 — abort waiting for the LLM draft; heuristic draft stays. */
   | { type: "SKIP_KNOWLEDGE_PREVIEW_EXTRACT" }
@@ -692,7 +698,7 @@ export type AgentAction =
   | { type: "SET_MCP_SELECTION_MODE"; mode: McpSelectionMode }
   | { type: "OPEN_MCP_SERVER_FORM"; editing: string | null }
   | { type: "CLOSE_MCP_SERVER_FORM" }
-  | { type: "SET_APPS_STATE"; enabled: boolean; entries: AppEntry[]; presets?: AppPresetStatus[]; platform?: string }
+  | { type: "SET_APPS_STATE"; enabled: boolean; entries: AppEntry[]; presets?: AppPresetStatus[]; platform?: string; native?: boolean }
   | { type: "SET_APPS_CANDIDATES"; candidates: AppEnumerateCandidate[] | null; registrySummary?: unknown }
   | { type: "SET_APPS_WARNINGS"; warnings: AppAddWarning[] }
   | { type: "SET_APPS_ERROR"; error: string | null }
@@ -703,7 +709,7 @@ export type AgentAction =
   | { type: "ACP_HISTORY_REQUEST"; threadId: string; requestId: string; selectionRevision: number }
   | { type: "ACP_HISTORY_RESULT"; message: unknown }
   | { type: "ACP_HISTORY_INVALIDATE" }
-  | { type: "SET_ACP_LIST"; enabled: boolean; agents: AcpAgentInfo[] }
+  | { type: "SET_ACP_LIST"; enabled: boolean; agents: AcpAgentInfo[]; nativeReview?: boolean }
   | { type: "CLEAR_CODING_SESSION"; sessionId: string; threadRevision?: number; selectionRevision?: number }
   | { type: "ACP_CANCEL_RECEIPT"; sessionId: string; threadId: string }
   | { type: "ACP_CONTROL_ERROR"; sessionId: string; threadId: string; error: string }
@@ -732,6 +738,7 @@ export type AgentAction =
   | { type: "SET_VOICE_MODEL_ERROR"; error: string | null; owner?: string | null }
   | { type: "RETIRE_VOICE_MODEL_ERROR_OWNER"; owner: string }
   | { type: "SET_MODE_PIN"; pin: CapabilityLevel | null }
+  | { type: "INVALIDATE_FLEET_REPORT"; threadId: string }
   | { type: "SET_FLEET"; fleet: FleetSnapshot | null }
   | { type: "SET_THREAD_BUSY"; threadId: string; busy: boolean }
   | { type: "SET_FLEET_LIST_OPEN"; open: boolean }
@@ -1001,10 +1008,13 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         return {
           ...state,
           workspaceHints: null,
+          fleet: null,
           connectionState: action.state,
           desktopMaximumExpiresAt: null,
+          desktopLaunchOnly: false,
           computerCoordinateEnabled: null,
           appsPlatform: null,
+          nativeApps: false,
           appEntries: [],
           appPresets: [],
           appCandidates: null,
@@ -1036,7 +1046,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         codingHistory: action.state === "connected" ? state.codingHistory : null,
         workspaceHints: action.state === "connected" ? state.workspaceHints : null }
     }
-    case "SET_DESKTOP_MAXIMUM": return { ...state, desktopMaximumExpiresAt: action.expiresAt }
+    case "SET_DESKTOP_MAXIMUM": return { ...state, desktopMaximumExpiresAt: action.expiresAt, desktopLaunchOnly: action.launchOnly === true }
     case "SET_THREADS":
       return updateThreadList(state, Array.isArray(action.threads) ? action.threads : [], action.listScope)
     case "COMMIT_NAVIGATION": {
@@ -1209,7 +1219,8 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     case "SET_SKILLS":
       // Guard: skill.list / error payloads may omit skills → never leave non-iterable state
       // (App.tsx spreads state.skills into slashSkills; undefined throws "is not iterable").
-      return { ...state, skills: Array.isArray(action.skills) ? action.skills : [] }
+      return { ...state, skills: Array.isArray(action.skills) ? action.skills : [],
+        nativeDocuments: action.nativeDocuments ?? state.nativeDocuments }
     case "TOGGLE_SKILL":
       return {
         ...state,
@@ -1267,6 +1278,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           : { ...immediateSave, matchedRevision: revision ?? immediateSave.matchedRevision }
       }
       return { ...state, config, configRevision: revision, settingsDraft, settingsSave, immediateSave,
+        sendShortcut: action.sendShortcut ?? state.sendShortcut,
         conversationFontSize: action.conversationFontSize ?? state.conversationFontSize }
     }
     case "BEGIN_SETTINGS_DRAFT":
@@ -1502,6 +1514,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       }
     }
     case "CLEAR_KNOWLEDGE_PREVIEW":
+      if (action.replyId && action.replyId !== state.knowledgePreviewPendingId) return state
       return {
         ...state,
         knowledgePreview: null,
@@ -1579,6 +1592,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     case "SET_TEST_VISION_RESULT":
       return { ...state, testVisionResult: action.result }
     case "SET_SEND_SHORTCUT":
+      if (action.fromStorage && state.config.native_approval_policy && state.configRevision) return state
       if (action.persist !== false) chrome.storage.local.set({ sendShortcut: action.shortcut })
       if (action.persist !== false) {
         try {
@@ -1792,6 +1806,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         appEntries: action.entries,
         appPresets: action.presets ?? state.appPresets,
         appsPlatform: action.platform ?? state.appsPlatform,
+        nativeApps: action.native ?? state.nativeApps,
       }
     case "SET_APPS_CANDIDATES":
       return { ...state, appCandidates: action.candidates, appRegistrySummary: action.candidates === null ? null : registrySummaryFromMessage(action.registrySummary, action.candidates.filter(c => c?.source === "registry").length) }
@@ -1867,6 +1882,10 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           ? pending.some((d: any) => d && d.applyable === true)
           : previous?.hasPendingDiff,
         transport: e.transport ?? previous?.transport,
+        manualEntrySupported: (e.transport ?? previous?.transport) === "acp" &&
+          (e.state ?? previous?.state) === "closed" &&
+          (e.manual_entry_supported === true ||
+            (e.manual_entry_supported === undefined && previous?.manualEntrySupported === true)),
         timeline: Array.isArray(e.timeline) ? e.timeline : previous?.timeline,
         openLocalTerminal: e.open_local_terminal ?? previous?.openLocalTerminal,
         localTerminal: e.local_terminal ?? previous?.localTerminal,
@@ -1980,6 +1999,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       return {
         ...state,
         acpEnabled: action.enabled === true,
+        acpNative: action.nativeReview ?? state.acpNative,
         ...(action.enabled === true ? {} : { codingHistory: null }),
         acpAgents: Array.isArray(action.agents) ? action.agents : [],
       }
@@ -2101,8 +2121,19 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     }
     case "SET_MODE_PIN":
       return { ...state, modePin: action.pin }
-    case "SET_FLEET":
-      return { ...state, fleet: action.fleet }
+    case "INVALIDATE_FLEET_REPORT": {
+      if (!action.threadId || action.threadId !== state.activeThreadId || !state.fleet?.native_followup) return state
+      return { ...state, fleet: { ...state.fleet, native_followup: undefined },
+        activeThreadSelectionRevision: state.activeThreadSelectionRevision + 1 }
+    }
+    case "SET_FLEET": {
+      const followup = action.fleet?.native_followup
+      if (followup && (followup.thread_id !== state.activeThreadId || followup.selection_revision !== state.activeThreadSelectionRevision)) return state
+      const prior = state.fleet?.native_followup
+      const fleet = action.fleet && !action.fleet.native_followup && prior && prior.thread_id === state.activeThreadId && prior.selection_revision === state.activeThreadSelectionRevision
+        ? { ...action.fleet, native_followup: prior } : action.fleet
+      return { ...state, fleet }
+    }
     case "SET_USER_ENV":
       return {
         ...state,

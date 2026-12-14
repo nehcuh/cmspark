@@ -148,6 +148,7 @@ function mountSurfaces() {
         if (id === "../store/agentStore") return { useAgentStore: () => ({ state: { activeThreadId: "thread-a", threads: [], knowledgeDocs: [] }, dispatch() {} }) }
         if (id === "./ContextPanelHost") return { useContextPanelHostOptional: () => null }
         if (id === "./ShellEnableActions") return { ShellFailureNavigation() { return null } }
+        if (id === "./NativeWorkspaceSwitch") return load(path.join(root, "components/NativeWorkspaceSwitch.tsx"))
         if (id === "./ShellProvisionRow") return load(path.join(root, "components/ShellProvisionRow.tsx"))
         if (id === "../ui/tokens") return load(path.join(root, "ui/tokens.ts"))
         if (id === "../packs-panel-logic") return load(path.join(root, "packs-panel-logic.ts"))

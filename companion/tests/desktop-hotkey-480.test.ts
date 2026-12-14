@@ -27,13 +27,13 @@ function waitForTest<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
 
 // Complete production handler, without starting the tray/main entry point.
 // Substitute only current client and legacy UI/notification effect boundaries.
-function actionFixture(client: unknown) {
+function actionFixture(client: unknown, rust = false) {
   const file = path.resolve("src/menu-bar-agent.ts"), source = fs.readFileSync(file, "utf8")
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
   const functions = ast.statements.filter((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "handleAction")
   assert.equal(functions.length, 1)
   const effects = { openedThreads: [] as string[], legacyOpen: 0, legacyToggle: 0, notifications: [] as unknown[] }
-  const context = { module: { exports: {} }, companionClient: client, console: { log() {} },
+  const context = { module: { exports: {} }, ...(rust ? { __CMSPARK_RUST_DESKTOP__: true } : {}), companionClient: client, console: { log() {} },
     openSummonerWebShell: async (id: string) => { effects.openedThreads.push(id); effects.legacyOpen++ },
     toggleSummonerWebShell: async () => { effects.legacyToggle++ },
     safeNotify: (value: unknown) => { effects.notifications.push(value) },
@@ -58,6 +58,20 @@ test("registered hotkey and explicit desktop menu use the exact same compact lau
   for (const type of [actualHotkeyAction(), "desktop"]) await f.run({ type })
   assert.deepEqual(calls, [{ type: "desktop.open", view: "compact", timeout: 30_000 }, { type: "desktop.open", view: "compact", timeout: 30_000 }])
   noLegacy(f); assert.equal(f.effects.notifications.length, 0)
+})
+
+test("Rust package opens native quick chat and workspace, preserving explicit thread selection", async () => {
+  const views: string[] = []
+  const f = actionFixture({ sendAppRequest: async (kind: string, payload: {view: string}) => {
+    assert.equal(kind, "desktop.open")
+    views.push(payload.view)
+    return { ok: true }
+  } }, true)
+  for (const type of ["summoner", actualHotkeyAction(), "desktop"]) await f.run({type})
+  assert.deepEqual(views, ["compact", "compact", "workspace"])
+  noLegacy(f)
+  await f.run({ type: "recent-thread", payload: { id: "chosen-thread" } })
+  assert.deepEqual(f.effects.openedThreads, ["chosen-thread"])
 })
 
 test("quick chat and recent conversations open the requested chat window", async () => {

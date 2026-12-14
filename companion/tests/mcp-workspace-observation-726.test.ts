@@ -33,7 +33,7 @@ function actualThreadManager(initial: any = { id: "A", agent_role: "normal", mcp
   const ownerField = node(file, (n, sf) => ts.isPropertyDeclaration(n) && n.name.getText(sf) === "mcpObservationOwners", true)
   const clock = node(file, n => ts.isFunctionDeclaration(n) && n.name?.text === "monotonicTimestamp")
   const readOwnerField = node(file, (n, sf) => ts.isPropertyDeclaration(n) && n.name.getText(sf) === "computerReadOwners", true)
-  const members = [ownerField, readOwnerField, ...["update", "applyThreadUpdates", "applyPackPatch", "create", "newThread", "delete", "sanitizeId", "sanitizeAlias", "isSafeThreadId"].map(n => method(n)), method("getMcpObservationOwner", true)].join("\n")
+  const members = [ownerField, readOwnerField, ...["update", "applyThreadUpdates", "applyPackPatch", "create", "newThread", "delete", "clearLiveMirror", "sanitizeId", "sanitizeAlias", "isSafeThreadId"].map(n => method(n)), method("getMcpObservationOwner", true)].join("\n")
   let saves = 0, saveFailure = false; const files = new Map<string, any>()
   const C = compile(`let _lastTs=0;${clock};export class ThreadManager {${members}}`, { seedRunProgress: () => ({ items: [] }), validateConfigOverride: (v: any) => ({ valid: true, sanitized: v }), atomicWriteJSON: (p: string, v: any) => files.set(p, v), fs: { unlinkSync: (p: string) => files.delete(p) }, removeAttachmentsDir() {} }).ThreadManager
   const tm = new C(); Object.assign(tm, { index: { threads: [initial] }, liveMirrors: new Map(), get(id: string) { return this.index.threads.find((t: any) => t.id === id) }, saveIndex(rows?: any[]) { saves++; if (saveFailure) throw Error("OWNED_SAVE_FAILURE"); if (rows) this.index.threads = rows }, threadFilePath: (id: string) => "/inert/" + id })
@@ -192,8 +192,12 @@ test("#726 actual pack selection/role/parent ABA and mutation-before-save-failur
 })
 test("#726 actual delete/create same ID and unknown owner source cannot lend old observation; new valid request works", async () => {
   const thread = { id: "A", agent_role: "normal", mcp_selection_mode: "manual", active_mcp_server_ids: ["filesystem"], run_progress: null }, owned = actualThreadManager(thread)
+  const mirror = { toolResults: new Map([["old-row", "old-result"]]), assistantToolCalls: new Map([["old-call", []]]) }
+  owned.tm.liveMirrors.set("A", mirror)
   const p = await pipeline({ actualThread: thread, ownedThread: owned, during() { owned.tm.delete("A"); const next = owned.tm.create("new", "A"); owned.tm.update("A", { mcp_selection_mode: "manual", active_mcp_server_ids: ["filesystem"], run_progress: null }); assert.notEqual(next, thread) } })
   assert.equal(p.result.success, true); assert.equal(p.rows.length, 0)
+  assert.equal(owned.tm.liveMirrors.has("A"), false)
+  assert.deepEqual([mirror.toolResults.size, mirror.assistantToolCalls.size], [0, 0])
   const unknown = await pipeline({ unownedManager: true }); assert.equal(unknown.result.success, true)
   const fresh = await pipeline({ actualThread: owned.tm.get("A"), ownedThread: owned })
   assert.deepEqual([p.rows.length, unknown.rows.length, fresh.rows.length], [0, 0, 1])

@@ -1,8 +1,20 @@
 # 版本与交付状态
 
-源码开发版本 **1.17.1（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码版本 **2.0.0（已于 2026-12-14 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 1.17.1 发布准备
+## 2.0.0 正式发布
+
+[下载 2.0.0](https://github.com/nehcuh/cmspark/releases/tag/v2.0.0) · [全部附件的 SHA-256 校验清单](https://github.com/nehcuh/cmspark/releases/download/v2.0.0/SHA256SUMS-INSTALLERS.txt)。公开时间以 GitHub Releases 为准。基础清单 `SHA256SUMS` 只覆盖三个独立桌面包、三个集成 ZIP、Windows x64 安装器和 FFmpeg 源码。
+
+本版同时提供 Rust 独立桌面和集成版。只安装桌面时，可选择与系统匹配的 `CMspark-Native` ZIP。需要使用已登录的 Chrome 时，另装同版本的浏览器扩展，在桌面点击「配对」并将配对码粘贴到扩展。详见[独立版安装与功能说明](../rust/desktop/README.md)。
+
+**数据与兼容性**　两个版本使用独立数据目录。迁移前先退出旧应用、保留原始目录并预检导入范围。已导入会话的模型、技能和资料需核对。需要原有身份、完整远程工具、无人值守任务或通用网页文件操作时，请继续使用集成版。
+
+**平台限制**　Mac 独立版使用本机签名，未做 Developer ID 公证。Windows 独立版没有 Authenticode 签名。Mac 框选需 macOS 15.2 或更高版本及系统授权。Linux 框选需带合成器的本机 X11。真实录音、断流恢复及多屏效果仍需在对应硬件上验证。下载前请对照 SHA-256 清单。
+
+## 1.17.1 正式发布
+
+北京时间 2026-12-11 发布，标签 [v1.17.1](https://github.com/nehcuh/cmspark/releases/tag/v1.17.1) 指向 `a3e51763f5338882eed78ed3ed80561676fff821`。
 
 macOS Mini 会议录制在「结束录制」后系统尚未确认停止时，会保留录制与隐藏影片，显示停止错误并保留重试；重试对原录制 ID 请求，正常结束、紧急停止和断连共用同一次有界重试。关窗会先保存参考笔记与已受理的参考文件，未读取过材料的恢复页不再把空表单写回。恢复页已确认会议结束时跳过重复结束，保留原状态与首次结束时间；状态缺失、读取失败或仍在等待时仍可能再发一次结束，已生成纪要的 `done` 可退回 `ready` 并改写 `ended_at`。验收使用隔离的受控服务端、虚构笔记与文件名，以及真实 WKWebView 与真实解析/存储处理器；托管 CI 不运行该 Swift 驱动，只以源码断言保留信号。未启动真实 ScreenCaptureKit 采集，服务端 `meeting.end` 仍不幂等，重复结束仍是独立工作项。[停止与关窗修复](https://github.com/nehcuh/cmspark/pull/1076) · [变更记录](../CHANGELOG.md)
 

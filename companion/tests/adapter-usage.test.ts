@@ -1,4 +1,4 @@
-import test, { after, before } from "node:test"
+import test, { after, before, type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs"
 import * as os from "node:os"
@@ -105,6 +105,24 @@ async function* mockStream() {
   }
 }
 
+function mockAttempts(t: TestContext, ...attempts: unknown[][]) {
+  t.mock.method(completionsProto, "create", async function* () {
+    const chunks = attempts.shift()
+    assert.ok(chunks, "unexpected provider request")
+    for (const chunk of chunks) {
+      if (chunk instanceof Error) throw chunk
+      yield chunk
+    }
+  })
+}
+
+function snapshot(total: number) {
+  return { choices: [], usage: { prompt_tokens: 10, completion_tokens: total - 10, total_tokens: total } }
+}
+
+const reply = { choices: [{ delta: { content: "OK" }, finish_reason: "stop" }] }
+const reasoningOnly = { choices: [{ delta: { reasoning_content: "thinking" }, finish_reason: "stop" }] }
+
 async function mockNonStream() {
   return mockNonStreamResponse
 }
@@ -120,6 +138,7 @@ function buildMockParams(overrides: {
 
   return {
     threadId: thread.id,
+    runStats: { toolCalls: 0, closingTurnToolCalls: 0, totalTokens: 0, terminal: null },
     message: "hello",
     skillIds: [],
     config: {
@@ -158,7 +177,7 @@ test("chatCreate logs llm.usage when terminal chunk carries usage", async () => 
   ]
 
   const params = buildMockParams()
-  await chatCreate(params)
+  await chatCreate({ ...params, surface: "desktop" })
 
   const usageEvents = logEvents.filter(e => e.event === "llm.usage")
   assert.equal(usageEvents.length, 1, "Should log exactly one llm.usage event")
@@ -171,10 +190,80 @@ test("chatCreate logs llm.usage when terminal chunk carries usage", async () => 
   assert.equal(event.data.protocol, "openai")
   assert.equal(event.data.base_host, "localhost")
   assert.equal(event.data.kind, "chat")
+  assert.equal(event.data.surface, "desktop")
+  assert.equal(event.data.setup_change, "first")
+  assert.equal(event.data.repeat_round, false)
+  assert.equal(event.data.companion_version, (await import("../src/cli-version")).resolveCliVersion())
+  assert.ok(!JSON.stringify(event.data).includes("You are CMspark"))
   assert.equal(event.data.round, 1)
   assert.equal(event.data.prompt_tokens, 10)
   assert.equal(event.data.completion_tokens, 2)
   assert.equal(event.data.total_tokens, 12)
+})
+
+test("uses the final cumulative usage snapshot once for both the log and loop budget", async t => {
+  clearLogEvents()
+  mockAttempts(t, [snapshot(11), reply, snapshot(15), snapshot(15)])
+  const params = buildMockParams()
+  await chatCreate(params)
+  assert.deepEqual(logEvents.filter(e => e.event === "llm.usage").map(e => e.data.total_tokens), [15])
+  assert.equal(params.runStats.totalTokens, 15)
+})
+
+test("a partial or invalid trailing total cannot wipe out earlier metering", async t => {
+  clearLogEvents()
+  mockAttempts(t, [snapshot(13), reply, { choices: [], usage: { total_tokens: -1 } }, { choices: [], usage: {} }])
+  const params = buildMockParams()
+  await chatCreate(params)
+  assert.deepEqual(logEvents.filter(e => e.event === "llm.usage").map(e => e.data.total_tokens), [13])
+  assert.equal(params.runStats.totalTokens, 13)
+})
+
+test("counts a reasoning retry with unreported usage as unknown, without inventing tokens", async t => {
+  clearLogEvents()
+  mockAttempts(t, [reasoningOnly], [reply, snapshot(14)])
+  const params = buildMockParams()
+  await chatCreate(params)
+  const usage = logEvents.filter(e => e.event === "llm.usage").map(e => e.data)
+  assert.deepEqual(usage.map(u => [u.round, u.retry_cause, u.total_tokens]), [[1, "empty", undefined], [1, undefined, 14]])
+  assert.equal(usage[0].cached_input_tokens, undefined)
+  assert.deepEqual(usage.map(u => [u.setup_change, u.repeat_round]), [["first", false], ["system", true]])
+  assert.equal(params.runStats.totalTokens, 14)
+})
+
+test("settles a metered reasoning retry and its failed follow-up independently", async t => {
+  clearLogEvents()
+  mockAttempts(t, [reasoningOnly, snapshot(12), snapshot(13)], [snapshot(11), snapshot(14), new Error("stream failed")])
+  const params = buildMockParams()
+  await chatCreate(params)
+  const usage = logEvents.filter(e => e.event === "llm.usage").map(e => e.data)
+  assert.deepEqual(usage.map(u => [u.retry_cause, u.total_tokens]), [["empty", 13], [undefined, 14]])
+  assert.equal(params.runStats.totalTokens, 27)
+  assert.equal(params.runStats.terminal, "error")
+})
+
+test("counts each interrupted transport attempt in the same round, even without usage", async t => {
+  clearLogEvents()
+  mockAttempts(t, [new Error("Premature close")], [snapshot(12), new Error("Premature close")], [reply, snapshot(14)])
+  const params = buildMockParams()
+  await chatCreate(params)
+  const usage = logEvents.filter(e => e.event === "llm.usage").map(e => e.data)
+  assert.deepEqual(usage.map(u => [u.round, u.total_tokens]), [[1, undefined], [1, 12], [1, 14]])
+  assert.deepEqual(usage.map(u => [u.setup_change, u.repeat_round]),
+    [["first", false], ["unchanged", true], ["unchanged", true]])
+  assert.equal(params.runStats.totalTokens, 26)
+})
+
+test("aborting during recovery does not count a retry that never reached the provider", async t => {
+  clearLogEvents()
+  mockAttempts(t, [reasoningOnly, snapshot(12), snapshot(13)])
+  const params = buildMockParams()
+  const controller = new AbortController()
+  await assert.rejects(chatCreate({ ...params, signal: controller.signal, sendToExtension: event => {
+    if (event.type === "chat.reasoning" && event.retrying) controller.abort()
+  } }), { name: "AbortError" })
+  assert.deepEqual(logEvents.filter(e => e.event === "llm.usage").map(e => e.data.total_tokens), [13])
+  assert.equal(params.runStats.totalTokens, 13)
 })
 
 test("chatCreate counts completed chat with unknown cache usage", async () => {

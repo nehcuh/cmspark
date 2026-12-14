@@ -220,7 +220,7 @@ export function markLoopStoppedByUser(
 }
 
 /**
- * L-5: grant TTL / deny-storm pause. Recoverable via explicit re-arm.
+ * L-5: pause an active loop. Recoverable via explicit re-arm.
  * Does not extend grant TTL. Not silent impossible.
  */
 export function markLoopPaused(
@@ -231,9 +231,21 @@ export function markLoopPaused(
 ): boolean {
   const state = sanitizeLoopState(tm.get(threadId)?.loop_state)
   if (!state || state.status !== "active") return false
+  pauseActiveLoop(tm, threadId, state, reason, opts?.audit)
+  return true
+}
+
+// The exit check passes its metered snapshot so pausing does not discard this run.
+function pauseActiveLoop(
+  tm: ThreadManager,
+  threadId: string,
+  state: LoopState,
+  reason: LoopPauseReason,
+  sink?: AuditSink,
+): void {
   const dropped = dropLoopNextRuns(threadId)
   persist(tm, threadId, { ...state, status: "paused", pause_reason: reason })
-  audit(opts?.audit, {
+  audit(sink, {
     type: "task_loop.paused",
     thread_id: threadId,
     reason,
@@ -241,7 +253,6 @@ export function markLoopPaused(
     runs_used: state.runs_used,
     dropped_next_run: dropped,
   })
-  return true
 }
 
 /** Pause every active unattended loop (grant TTL expire). */
@@ -294,7 +305,19 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
   const thread = tm.get(threadId)
   if (!thread || thread.agent_role === "worker") return
   const now = args.nowMs ?? Date.now()
-  const state = sanitizeLoopState(thread.loop_state)
+  // Meter once in memory. Normal transitions persist the final state; exits
+  // that leave the loop armed only write if the provider reported usage.
+  const previous = sanitizeLoopState(thread.loop_state)
+  const state = previous?.status === "active" && Number.isSafeInteger(stats.totalTokens) && stats.totalTokens > 0
+    ? {
+        ...previous,
+        tokens_used: Math.min(Number.MAX_SAFE_INTEGER, previous.tokens_used + stats.totalTokens),
+        run_tokens: [...previous.run_tokens, stats.totalTokens].slice(-LOOP_BUDGET.tokenSamples),
+      }
+    : previous
+  function persistUsageOnly(): void {
+    if (state && state !== previous) persist(tm, threadId, state)
+  }
 
   // L-5: grant TTL expire → paused (not silent impossible). Loop never
   // extends the grant; re-arm is an explicit gesture after the user re-grants.
@@ -304,7 +327,7 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
     typeof state.grant_expires_at_ms === "number" &&
     now > state.grant_expires_at_ms
   ) {
-    markLoopPaused(tm, threadId, "grant_ttl", { audit: args.audit, nowMs: now })
+    pauseActiveLoop(tm, threadId, state, "grant_ttl", args.audit)
     return
   }
 
@@ -344,6 +367,7 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
       // armed and a user-driven run resumes it; it never auto-retries.
       // Event is `paused`, not `stopped`: the loop STATE did not stop (NIT-2 —
       // replay must distinguish "this run not continued" from a state stop).
+      persistUsageOnly()
       audit(args.audit, {
         type: "task_loop.paused",
         thread_id: threadId,
@@ -382,17 +406,8 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
     return
   }
 
-  // Token accounting (provider usage; 0 when unreported — no fake metering).
-  let next: LoopState = state
-  if (stats.totalTokens > 0) {
-    next = {
-      ...next,
-      tokens_used: next.tokens_used + stats.totalTokens,
-      run_tokens: [...next.run_tokens, stats.totalTokens].slice(-LOOP_BUDGET.tokenSamples),
-    }
-  }
-
   // Budget gate: 预算尽不放行 (STOPPED_BUDGET, checkpoint-resumable).
+  let next: LoopState = state
   const hit = loopBudgetExceeded(next, now)
   if (hit) {
     persist(tm, threadId, { ...next, status: "stopped_budget", budget_stop: hit })
@@ -410,6 +425,7 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
   // Eligibility: pure Q&A (0 tool calls this run) never continues. Loop stays
   // armed (task_loop.paused, not stopped — NIT-2).
   if (stats.toolCalls < 1) {
+    persistUsageOnly()
     audit(args.audit, {
       type: "task_loop.paused",
       thread_id: threadId,
@@ -422,6 +438,7 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
   // Worker yield: an orchestrator's loop lets active workers run first.
   // Audited (NIT-3) — replay must show WHY an armed loop did not continue.
   if (args.hasActiveWorker?.()) {
+    persistUsageOnly()
     logger.info("task_loop.worker_yield", { thread_id: threadId })
     audit(args.audit, {
       type: "task_loop.worker_yield",
@@ -440,6 +457,7 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
     if (progress === null) {
       // Sticky user clear — never push a propose against it. Loop stays armed
       // (task_loop.paused, not stopped — NIT-2).
+      persistUsageOnly()
       audit(args.audit, {
         type: "task_loop.paused",
         thread_id: threadId,
@@ -454,6 +472,7 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
       // NIT-1: enqueue FIRST — a full queue must not produce a runs_used
       // increment / run_scheduled audit for a continuation that never happened.
       if (!enqueueNextRun(threadId, PROPOSE_REQUEST_STEER, undefined, "loop")) {
+        persistUsageOnly()
         logger.warn("task_loop.enqueue_failed", {
           thread_id: threadId,
           kind: "propose_request",
@@ -495,19 +514,30 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
   // L-4 (#390, tier binding + UI). The unattended tier's「计划完成待复核」
   // wording + evidence digest is L-5 (#391). Do not "upgrade" this close to
   // full completion semantics here.
-  const closeUnattended = next.unattended === true && chaseable.length === 0 && items.length > 0
   const verdict = evaluateCompletion({
     runProgress: progress,
     closingTurnToolCalls: stats.closingTurnToolCalls,
     pendingConfirms: 0,
   })
-  if (closeUnattended || verdict.kind === "complete" || verdict.kind === "request-claim") {
+  // #391: blocked items can be handed back for review, but cannot waive an
+  // outstanding tool turn. With no actionable item, an empty continuation
+  // steer could repeat the last operation or retry a denied one.
+  const unattendedReview = next.unattended === true && chaseable.length === 0
+  if (unattendedReview && stats.closingTurnToolCalls !== 0) {
+    pauseActiveLoop(tm, threadId, next, "closing_tool_calls", args.audit)
+    return
+  }
+  const reviewBlocked = unattendedReview && verdict.kind === "incomplete" &&
+    verdict.reasons.length === 1 && verdict.reasons[0] === "unticked-items"
+  if (reviewBlocked || verdict.kind === "complete" || verdict.kind === "request-claim") {
     persist(tm, threadId, { ...next, status: "completed" })
-    const keyList = buildKeyList(threadId)
     if (next.unattended === true) {
+      // Route state can still reference a previous checklist or a resolved item.
+      const unresolved = new Set(reviewBlocked ? verdict.untickedIds : [])
+      const keyList = buildKeyList(threadId).filter((entry) => unresolved.has(entry.item_id))
       const digest = buildEvidenceDigest({
         runProgress: progress,
-        blockedIds: [...blockedIds],
+        blockedIds: [...unresolved],
         runsUsed: next.runs_used,
         tokensUsed: next.tokens_used,
       })
@@ -527,7 +557,7 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
           threadId,
           keyList,
           sendToExtension: args.sendToExtension,
-          copy: UNATTENDED_REVIEW_COPY,
+          copy: "受阻待解锁",
         })
       }
     } else {
@@ -550,6 +580,7 @@ export function onLoopRunFinished(args: LoopExitCheckArgs): void {
   // deny→blocked→bypass): the steer names remaining chaseable items only.
   const unticked = chaseable
   if (!enqueueNextRun(threadId, buildContinuationSteer(unticked), undefined, "loop")) {
+    persistUsageOnly()
     logger.warn("task_loop.enqueue_failed", {
       thread_id: threadId,
       kind: "continue",

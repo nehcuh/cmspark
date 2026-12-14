@@ -188,17 +188,18 @@ export function FleetWorkerList({
                 <button type="button" style={styles.smallBtn} onClick={() => enterWorker(w)}>
                   {w.task_status === "closed" ? "查看历史" : "进入子任务"}
                 </button>
-                {w.agent_role === "worker" && w.task_status !== "closed" &&
+                {(!w.single_shot || w.llm_active || w.paused) && w.agent_role === "worker" && w.task_status !== "closed" &&
                   w.task_status !== "external_effect_unconfirmed" && w.task_status !== "external_effect_reviewed" &&
                   (w.paused ? (
                     <button
                       type="button"
                       style={styles.smallBtn}
+                      title="允许再次派发。已中止的步骤不会自动重跑。"
                       onClick={() =>
                         chrome.runtime.sendMessage({ type: "worker.resume", worker_id: w.id })
                       }
                     >
-                      恢复
+                      {w.single_shot ? "解除暂停" : "恢复"}
                     </button>
                   ) : (
                     <button
@@ -208,10 +209,10 @@ export function FleetWorkerList({
                         chrome.runtime.sendMessage({ type: "worker.pause", worker_id: w.id })
                       }
                     >
-                      暂停
+                      {w.single_shot ? "停止并暂停" : "暂停"}
                     </button>
                   ))}
-                {w.task_status !== "closed" && <button
+                {(!w.single_shot || w.llm_active) && w.task_status !== "closed" && <button
                   type="button"
                   style={{ ...styles.smallBtn, color: "#b91c1c" }}
                   onClick={() => {

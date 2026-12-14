@@ -4,6 +4,39 @@ enum MiniAppearance {
   static let accent = NSColor(srgbRed: 76/255, green: 58/255, blue: 192/255, alpha: 1)
   static var primary: NSColor { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? .selectedControlColor : accent }
   static var onPrimary: NSColor { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? .selectedControlTextColor : .white }
+
+  // The Swift tray also runs as a standalone executable. Keep this self-contained
+  // SVG in the binary so the Mini doesn't need a bundle, file lookup or WebView.
+  static func cat(smiling: Bool, opaque: Bool) -> NSImage? {
+    let eyes = smiling
+      ? ##"<path d="M11.7 24Q14.4 19.4 17.1 24M28.9 24Q31.6 19.4 34.3 24" fill="none" stroke="#fffdf7" stroke-width="2.3" stroke-linecap="round"/>"##
+      : ##"<ellipse cx="14.6" cy="23.4" rx="2.1" ry="3.1" fill="#fffdf7"/><ellipse cx="31.4" cy="23.4" rx="2.1" ry="3.1" fill="#fffdf7"/>"##
+    let opacity = opaque ? "1" : smiling ? "0.96" : "0.82"
+    let svg = ##"""
+    <svg xmlns="http://www.w3.org/2000/svg" width="46" height="46" viewBox="0 0 46 46">
+      <defs>
+        <linearGradient id="fur" x1="0" y1="0" x2=".25" y2="1">
+          <stop stop-color="#8271ed"/>
+          <stop offset=".6" stop-color="#483897"/>
+          <stop offset="1" stop-color="#282558"/>
+        </linearGradient>
+      </defs>
+      <path d="M5.3 18.2C5 13 4.6 4.3 7.1 4.1Q9.4 3.7 17 10Q23 8.6 29 10Q36.5 3.7 39 4.1C41.4 4.3 41 13 40.7 18.2C47.5 31.3 39.6 39 23 39C6.4 39 -1.5 31.3 5.3 18.2Z"
+            fill="url(#fur)" fill-opacity="\##(opacity)" stroke="#f7f3ff" stroke-width="1.55"/>
+      <path d="M8.4 14.9Q7.5 9.8 8.5 8.2Q9.4 8.3 13.3 11.9ZM37.6 14.9Q38.5 9.8 37.5 8.2Q36.6 8.3 32.7 11.9Z" fill="#ffc2c4"/>
+      <path d="M23 11.4Q23.5 15.5 27.5 16Q23.5 16.5 23 20.6Q22.5 16.5 18.5 16Q22.5 15.5 23 11.4" fill="#95ffdf"/>
+      \##(eyes)
+      <path d="M19.2 27.3Q20.6 30.4 23 27.5Q25.4 30.4 26.8 27.3" fill="none" stroke="#fffdf7" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+      <g fill="#ffb8c4" fill-opacity=".87">
+        <ellipse cx="10.6" cy="28.2" rx="2.5" ry="1.3"/>
+        <ellipse cx="35.4" cy="28.2" rx="2.5" ry="1.3"/>
+      </g>
+      <path d="M10 38.8C9.6 33.5 18.4 32 18.5 38.8C18.6 42.1 10.3 42.3 10 38.8ZM36 38.8C36.4 33.5 27.6 32 27.5 38.8C27.4 42.1 35.7 42.3 36 38.8Z"
+            fill="#d9d2ff" stroke="#fffaf7" stroke-width="1.3"/>
+    </svg>
+    """##
+    return NSImage(data: Data(svg.utf8))
+  }
 }
 
 // A click opens the fan. Hover reveals the screenshot branch and a second click selects a leaf.
@@ -136,6 +169,12 @@ final class MiniFanView: NSView {
 
   override func draw(_ dirtyRect: NSRect) {
     let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    // The fan is in front of the launcher. Start the stems beyond its face.
+    NSGraphicsContext.saveGraphicsState()
+    let stems = NSBezierPath(rect: bounds)
+    stems.appendOval(in: NSRect(x: anchor.x - 22, y: anchor.y - 22, width: 44, height: 44))
+    stems.windingRule = .evenOdd
+    stems.addClip()
     for item in visibleItems {
       let origin = item.origin
       let stem = NSBezierPath()
@@ -146,6 +185,7 @@ final class MiniFanView: NSView {
       stem.lineWidth = 1.4
       stem.stroke()
     }
+    NSGraphicsContext.restoreGraphicsState()
     for item in visibleItems {
       let selected = item.id == hot || (item.id == "shot" && branchOpen)
       let chip = NSBezierPath(roundedRect: item.chip, xRadius: 13, yRadius: 13)
@@ -212,6 +252,16 @@ final class MiniRegionSelection {
 
   private final class RegionPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    // The delay menu can finish tracking after the picker becomes visible.
+    // During that handoff NSPanel can drop Esc before it reaches the first responder.
+    override func sendEvent(_ event: NSEvent) {
+      if event.type == .keyDown && event.keyCode == 53 {
+        contentView?.cancelOperation(nil)
+        return
+      }
+      super.sendEvent(event)
+    }
   }
   private final class RegionView: NSView {
     var seconds = 0

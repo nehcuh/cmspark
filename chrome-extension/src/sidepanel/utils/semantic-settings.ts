@@ -36,6 +36,9 @@ export function requestSemanticSettings(type: "settings.assistant.propose" | "se
 }
 export function semanticValue(value: boolean | number | string): string {
   if (typeof value === "boolean") return value ? "开启" : "关闭"
+  if (value === "small") return "小"
+  if (value === "standard") return "标准"
+  if (value === "large") return "大"
   const labels: Record<string, string> = { continuous: "连续听写", classic: "经典短听", local: "本机识别", browser: "浏览器识别", review: "打开并核对", pause: "暂停采集（需确认）", localOnly: "仅本机处理（需核对模型）" }
   return labels[String(value)] || String(value)
 }

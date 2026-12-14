@@ -201,7 +201,7 @@ export function UserEnvSection({ active = true, onFooterSave }: { active?: boole
       pending.current = { id, added, updates, timer, resolve }
       setBusy(true)
       try {
-        chrome.runtime.sendMessage({ type, id, ...payload }, (response?: { ok?: boolean; error?: string }) => {
+        chrome.runtime.sendMessage({ type, id, ...payload, ...(state.userEnv?.scope ? { user_gesture: true } : {}) }, (response?: { ok?: boolean; error?: string }) => {
           if (pending.current?.id !== id) return
           if (chrome.runtime.lastError || response?.ok !== true) {
             window.clearTimeout(timer)
@@ -322,7 +322,11 @@ export function UserEnvSection({ active = true, onFooterSave }: { active?: boole
       <div style={sectionTitleStyle}>环境变量（Secrets）</div>
       <div style={{ ...fieldStyle, opacity: connected ? 1 : 0.55, pointerEvents: connected ? "auto" : "none" }}>
         <div style={helpStyle}>
-          用于 skill 与 shell 命令（如 <code>DATAYES_TOKEN</code>）。仅保存在本机 Companion，
+          {state.userEnv?.scope === "profile_copy"
+            ? "变量加密保存在本机。请到桌面端保存程序连接时按名称复制，更新或删除原变量后请同步更换连接密钥。"
+            : state.userEnv?.scope === "storage_only"
+              ? "变量加密保存在本机。当前平台还不能将变量绑定到程序连接。"
+              : <>用于 skill 与 shell 命令（如 <code>DATAYES_TOKEN</code>）。仅保存在本机 Companion，</>}
           <b>不会发送给大模型</b>。设置后列表只显示「已配置」，永不回显明文。
         </div>
 

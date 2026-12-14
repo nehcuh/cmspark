@@ -1,3 +1,4 @@
+import { exportObsidian } from "../utils/obsidian-export"
 import { openWorkbench } from "../navigation/open-workbench"
 import { rememberFocusReturn } from "../navigation/focus-return"
 // StatusRail — Zone A (UIUX v2 PR1)
@@ -50,6 +51,7 @@ export function StatusRail({
   capabilityLevel,
   badgeLabel,
   onCraft,
+  onOpenTab,
   onToggleLogs,
   onOpenNotebooklmImporter,
   onToast,
@@ -64,6 +66,7 @@ export function StatusRail({
   capabilityLevel: CapabilityLevel
   badgeLabel: string
   onCraft: () => void
+  onOpenTab?: () => void
   onToggleLogs: () => void
   onOpenNotebooklmImporter: () => void
   onToast?: (msg: string) => void
@@ -426,7 +429,7 @@ export function StatusRail({
               onClick={() => {
                 if (!hasMessages || !state.activeThreadId) return
                 closeMenu()
-                chrome.runtime.sendMessage({
+                exportObsidian(dispatch, {
                   type: "thread.export_obsidian",
                   thread_id: state.activeThreadId,
                   scope: "thread",
@@ -451,7 +454,7 @@ export function StatusRail({
                 if (!hasMessages || !state.activeThreadId) return
                 closeMenu()
                 dispatch({ type: "SET_SUMMARIZING_THREAD", threadId: state.activeThreadId })
-                chrome.runtime.sendMessage({
+                exportObsidian(dispatch, {
                   type: "thread.export_obsidian",
                   thread_id: state.activeThreadId,
                   scope: "summary",
@@ -511,6 +514,15 @@ export function StatusRail({
               {nbState === "warning" ? <IconAlert size={14} /> : <IconSave size={14} />}
               <span>离线导出当前页</span>
             </button>
+            {onOpenTab && (
+              <button type="button" role="menuitem" style={railStyles.menuItem} onClick={() => {
+                closeMenu()
+                onOpenTab()
+              }}>
+                <IconExternal size={14} />
+                <span>仅连接当前页</span>
+              </button>
+            )}
             <div role="presentation" style={railStyles.menuGroupLabel}>
               诊断
             </div>
@@ -533,10 +545,7 @@ export function StatusRail({
               onClick={event => {
                 rememberFocusReturn(event.currentTarget, menuRef.current?.querySelector<HTMLElement>('button[aria-haspopup="menu"]') ?? null)
                 closeMenu()
-                dispatch({
-                  type: "OPEN_SETTINGS_SECTION",
-                  section: connectionState !== "connected" ? "connection" : "model",
-                })
+                dispatch({ type: "SET_SETTINGS_OPEN", open: true })
               }}
             >
               <IconSettings size={14} />
@@ -562,7 +571,7 @@ export function StatusRail({
               role="note"
               style={{ ...railStyles.menuItem, color: tokens.textMuted, fontSize: 11, cursor: "default" }}
             >
-              <span>装配：输入上方芯片或 /装配 · 任务板：/board</span>
+              <span>对话工具 /装配　·　任务板 /board</span>
             </div>
           </div>
         )}

@@ -67,6 +67,7 @@ const argv = [
   path.join(companionRoot, "dist", "index.js"),
   "--bundle",
   `--define:__CMSPARK_DESKTOP_INTEGRITY__=${desktopDefinition}`,
+  `--define:__CMSPARK_RUST_DESKTOP__=${Boolean(packageTray.length && process.platform === "darwin" && process.env?.CMSPARK_RUST_DESKTOP === "1")}`,
   ...Object.entries(trayDefines).map(([key, value]) => `--define:${key}=${value}`),
   `--platform=${platform}`,
   `--target=${target}`,

@@ -46,7 +46,7 @@ def check_surface(page, surface):
     else:
         nav.get_by_role("button", name="工具", exact=True).click()
         current = page.get_by_role("group", name="当前任务")
-        assert current.get_by_role("button").all_inner_texts()[:3] == ["技能", "知识", "历史"]
+        assert current.get_by_role("button").all_inner_texts()[:3] == ["技能", "知识", "操作记录"]
         current.get_by_role("button", name="技能", exact=True).click()
         page.get_by_test_id("context-panel-host").wait_for()
         page.get_by_role("button", name="收起面板", exact=True).click()

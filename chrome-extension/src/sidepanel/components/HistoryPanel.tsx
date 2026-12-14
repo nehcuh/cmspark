@@ -231,7 +231,8 @@ export function HistoryPanel() {
       {pendingExportConfirm && (
         <div style={styles.confirmBox} role="group" aria-label="导出确认">
           <div style={styles.confirmText}>
-            导出需要确认：导出内容只含诊断列（工具、结果、错误指纹与关联号），不含 params、result 与错误原文。
+            {pendingExportConfirm.code_preview?.startsWith("导出") ? pendingExportConfirm.code_preview
+              : "请确认导出诊断记录。导出内容包含工具、结果和关联编号，已排除参数、返回内容和错误原文。"}
           </div>
           <div style={styles.exportBar}>
             <button

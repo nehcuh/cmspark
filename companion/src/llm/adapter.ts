@@ -16,7 +16,7 @@ import { buildSiteContext, type SiteContextSelection } from "../site-context/ser
 import type { SiteTarget } from "../site-context/target"
 import { wrapKnowledgeBlock } from "../skills/content-sanitizer"
 import { siteExperienceIdentity, isOwnedSiteExperience, readSiteExperienceEntries } from "../skills/site-experience-identity"
-import type { ThreadManager } from "../threads/thread-manager"
+import type { LiveThreadMirror, ThreadManager } from "../threads/thread-manager"
 import { summarySource, type SummarySource } from "../threads/runtime-context-budget"
 import type { RetrievedSource, SkillEngine } from "../skills/skill-engine"
 import type { HistoryStore } from "../history/store"
@@ -25,6 +25,7 @@ import { tryParseToolArgs } from "../bridge/tool-schemas"
 import { classifyError } from "../security"
 import { toolChatErrorPayload } from "../ws/l1-actuator"
 import { logger } from "../logger"
+import { resolveCliVersion } from "../cli-version"
 import { analyzeImage, formatVisionFallbackSubject, VisionRequestError } from "./vision-pipeline"
 import {isTransientLlmTransportError, isTimeoutFailure, isCancelFailure} from "./transport-error"
 import { decideSameToolFailure } from "./same-tool-guard"
@@ -64,6 +65,7 @@ import { summarizeDroppedContext, type CompactionSummary } from "./context-compa
 import type { ThreadHandoff } from "./context-handoff"
 import {
   createToolResultMessage,
+  INTERRUPTED_ERROR_CODE,
   persistHealedToolRows,
   replaceInterruptedFillerIfPresent,
 } from "./tool-batch-heal"
@@ -332,33 +334,34 @@ export function findLastLargeToolResultIndex(
   return -1
 }
 
-/**
- * #430: 把持久化历史里同一条工具行一并隔离（content + tool_calls[].result）。
- * 匹配顺序（grok NIT-1）：tool_calls[].id === 内存行 tool_call_id（精确）→
- * content 全等 → 最后一条大型工具行（兜底；可能隔错一条无辜大行，安全方向可接受，
- * 但触发源可能留存并在下次 run 再撞一次风控——致命路径会如实告知用户）。
- * 找不到就放弃——内存隔离仍生效。
- */
+// Symbols survive request-only copies and compaction but are never serialized to a provider.
+const persistedToolRow = Symbol("persistedToolRow")
+type ToolMessage = Extract<CanonicalChatMessage, { role: "tool" }> & { [persistedToolRow]?: string }
+
+function toolMessage(rowId: string | undefined, callId: string, name: string | undefined, content: string): ToolMessage {
+  return { role: "tool", tool_call_id: callId, content, ...(name ? { name } : {}), [persistedToolRow]: rowId }
+}
+
+/** Quarantine the exact history row. Older callers may have only a provider call id. */
 export function quarantinePersistedToolRow(
   threadManager: {
     getMessages(tid: string): any[]
-    updateMessage(tid: string, mid: string, u: any): void
-    rememberLiveToolResult?(tid: string, toolCallId: string, entry: { result: unknown; tool_name?: string }): void
+    updateMessage(tid: string, mid: string, u: any): unknown
+    rememberLiveToolResult?: ThreadManager["rememberLiveToolResult"]
   },
   threadId: string,
   toolCallId?: string,
   originalContent?: string,
+  messageId?: string,
 ): boolean {
   const rows = threadManager.getMessages(threadId)
   let target: any = null
-  if (toolCallId) {
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const r = rows[i]
-      if (r?.role === "tool" && Array.isArray(r.tool_calls) && r.tool_calls.some((tc: any) => tc?.id === toolCallId)) {
-        target = r
-        break
-      }
-    }
+  if (messageId || toolCallId) {
+    const candidates = rows.filter(row => row?.role === "tool" && (!messageId || row.id === messageId) &&
+      (!toolCallId || (Array.isArray(row.tool_calls) && row.tool_calls.some((tc: any) => tc?.id === toolCallId))))
+    // A deleted row must never redirect the operation to a later reuse of its call id.
+    if (candidates.length !== 1) return false
+    target = candidates[0]
   }
   if (!target && originalContent) {
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -386,7 +389,7 @@ export function quarantinePersistedToolRow(
   const toolCalls = Array.isArray(target.tool_calls)
     ? target.tool_calls.map((tc: any) => ({ ...tc, result: { quarantined: true, reason: "content_risk" } }))
     : target.tool_calls
-  threadManager.updateMessage(threadId, target.id, {
+  const persisted = threadManager.updateMessage(threadId, target.id, {
     content: CONTENT_RISK_QUARANTINE_PLACEHOLDER,
     ...(toolCalls ? { tool_calls: toolCalls } : {}),
   })
@@ -395,12 +398,13 @@ export function quarantinePersistedToolRow(
     const name = Array.isArray(target.tool_calls)
       ? target.tool_calls.find((tc: any) => tc?.id === toolCallId)?.tool_name
       : undefined
-    threadManager.rememberLiveToolResult(threadId, toolCallId, {
+    threadManager.rememberLiveToolResult(threadId, target.id, {
+      tool_call_id: toolCallId,
       result: { quarantined: true, reason: "content_risk" },
       tool_name: typeof name === "string" ? name : undefined,
     })
   }
-  return true
+  return persisted !== false
 }
 
 interface ToolExecutionResult {
@@ -417,6 +421,7 @@ interface ToolExecutionResult {
  */
 export type HistoryMessageLike = {
   id?: string
+  effect_receipt?: "acknowledged" | "unconfirmed"
   role: string
   content?: string | null
   tool_calls?: any[]
@@ -474,17 +479,14 @@ function cleanArchivedAssistantEcho(content: string): string {
  * Providers convert to wire format (Anthropic Messages, etc.) at the boundary (L1/L2).
  *
  * #504 `live`: same-process full-fidelity mirror from ThreadManager. When a disk
- * row's id (assistant) or tool_call id (tool) has a remembered live version, its
+ * row's persistent id has a matching remembered live version, its
  * body replaces the archived stub for THIS in-memory rebuild — the disk archive
  * stays stubbed (#502 B), but a continuation segment in the same process still
  * sees what segment 1 actually read/filled. Disk-only callers pass nothing.
  */
 export function rebuildMessagesFromHistory(
   history: HistoryMessageLike[],
-  live?: {
-    toolResults?: Map<string, { result: unknown; tool_name?: string }>
-    assistantToolCalls?: Map<string, Array<{ id: string; name: string; arguments: string }>>
-  },
+  live?: Partial<LiveThreadMirror>,
 ): CanonicalChatMessage[] {
   const messages: CanonicalChatMessage[] = []
   const openToolCallIds = new Set<string>()
@@ -532,8 +534,11 @@ export function rebuildMessagesFromHistory(
             arguments: liveArgsById.get(tc.id)?.arguments ?? (tc.function?.arguments || tc.arguments || "{}"),
           },
         }))
-        const omitted = rebuiltCalls.filter(tc => archivedToolArguments(tc.function.arguments))
-        const kept = rebuiltCalls.filter(tc => !archivedToolArguments(tc.function.arguments))
+        const kept: typeof rebuiltCalls = []
+        for (const tc of rebuiltCalls) {
+          if (archivedToolArguments(tc.function.arguments)) omittedCalls.add(tc.id)
+          else kept.push(tc)
+        }
         const rebuilt: CanonicalChatMessage = {
           role: "assistant",
           content: assistantContent || null,
@@ -541,7 +546,6 @@ export function rebuildMessagesFromHistory(
         }
         if (assistantContent || kept.length) messages.push(rebuilt)
         for (const tc of kept) openToolCallIds.add(tc.id)
-        for (const tc of omitted) omittedCalls.add(tc.id)
       } else {
         openToolCallIds.clear()
         if (assistantContent || tcList.length) messages.push({ role: "assistant", content: assistantContent || "(tool call failed)" })
@@ -550,13 +554,11 @@ export function rebuildMessagesFromHistory(
       for (const tc of msg.tool_calls) {
         if (!tc.id || !openToolCallIds.has(tc.id) && !omittedCalls.has(tc.id)) continue
         openToolCallIds.delete(tc.id)
-        // #504: prefer the remembered full result over the archived stub.
-        // If disk already quarantined (#430), never let a stale live body win.
-        const diskQuarantined =
-          tc.result &&
-          typeof tc.result === "object" &&
-          (tc.result as { quarantined?: unknown }).quarantined === true
-        const liveTool = diskQuarantined ? undefined : live?.toolResults?.get(tc.id)
+        // Interrupted and quarantined disk rows must win over stale in-memory data.
+        const remembered = msg.id ? live?.toolResults?.get(msg.id) : undefined
+        const liveTool = remembered && remembered.tool_call_id === tc.id &&
+          (!tc.tool_name || remembered.tool_name === tc.tool_name) && msg.effect_receipt !== "unconfirmed" &&
+          tc.result?.quarantined !== true && tc.result?.error_code !== INTERRUPTED_ERROR_CODE ? remembered : undefined
         if (omittedCalls.has(tc.id)) {
           omittedCalls.delete(tc.id)
           const body = historicalToolBody(liveTool?.result ?? tc.result ?? {})
@@ -569,14 +571,8 @@ export function rebuildMessagesFromHistory(
           truncateToolResultContent(JSON.stringify(projectCooperationToolResult(liveTool?.tool_name ?? tc.tool_name, liveTool?.result ?? tc.result ?? {}))),
           tc.id, liveTool?.tool_name ?? tc.tool_name,
         )
-        messages.push({
-          role: "tool",
-          tool_call_id: tc.id,
-          content,
-          ...(typeof (liveTool?.tool_name ?? tc.tool_name) === "string" && (liveTool?.tool_name ?? tc.tool_name)
-            ? { name: liveTool?.tool_name ?? tc.tool_name }
-            : {}),
-        })
+        const name = liveTool?.tool_name ?? tc.tool_name
+        messages.push(toolMessage(msg.id, tc.id, typeof name === "string" ? name : undefined, content))
       }
       if (!openToolCallIds.size && !omittedCalls.size && historicalOutcomes.length) {
         // Never interleave a context row before responses to real tool calls.
@@ -661,9 +657,10 @@ export function runTerminalEpochIsCurrent(threadId: string, epoch: number): bool
   return runTerminalEpoch.get(threadId) === epoch
 }
 
+const companionVersion = resolveCliVersion()
 /** Route dimensions for usage reports. Never log a URL path, query, or credential. */
 function usageRoute(config: LlmConfig, threadId: string) {
-  return { thread_id: threadId, model: config.model_name,
+  return { thread_id: threadId, model: config.model_name, companion_version: companionVersion,
     base_host: hostnameFromBaseUrl(config.base_url), protocol: config.protocol ?? "openai" }
 }
 
@@ -1094,12 +1091,11 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     baseUrl: config.base_url,
     mode: config.native_vision,
   })
-  const persisted = threadManager.getMessages(threadId)
   messages = [
     ...messages.filter((m) => m.role === "system"),
     ...hydrateUserImageParts(
       messages.filter((m) => m.role !== "system"),
-      persisted,
+      history,
       {
         useNative,
         maxImages: 4,
@@ -1191,6 +1187,24 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       return definition && threadManager.isToolAllowed(threadId, name) ? [definition] : []
     })
   }
+  // A round can issue multiple requests. Gateways may repeat cumulative usage
+  // snapshots. Consume the last one once for both task budget and cache reporting.
+  let pendingUsage: (CompleteUsage & { round: number }) | undefined
+  // Compare only the current run's leading system message and active schemas.
+  // Never log their contents, hashes or the conversation key.
+  let previousSetup: { system: string; schemas: string; round: number } | undefined
+  let setupChange = "first"
+  let repeatedRound = false
+  function settleChatUsage(extra: { retry_cause?: string; finish_reason?: string } = {}) {
+    const usage = pendingUsage
+    if (!usage) return
+    pendingUsage = undefined
+    if (usage.total_tokens !== undefined) runStats.totalTokens += usage.total_tokens
+    logger.info("llm.usage", { ...usageRoute(config, threadId), kind: "chat",
+      surface: params.surface ?? "unknown", setup_change: setupChange, repeat_round: repeatedRound,
+      ...usage, ...extra })
+    return usage
+  }
   // Bind every actual streaming attempt, including a reasoning retry and its extra instruction.
   const provider: typeof rawProvider = {
     streamChat: args => {
@@ -1202,10 +1216,21 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       }
       const declared = args.tools ?? []
       const active = deferredMcp ? activeMcpSchemas(args.messages, declared) : declared
-      const input = estimateMessagesTokens(args.messages) + estimateTokens(JSON.stringify(active))
+      const schemas = JSON.stringify(active)
+      const input = estimateMessagesTokens(args.messages) + estimateTokens(schemas)
       const room = contextWindow - input
       if (room <= 0) throw new Error("context_length_exceeded: estimated messages and active tool schemas exhaust the context window")
       sentOutputTokens = Math.min(args.max_tokens ?? outputMaxTokens, room)
+      const system = args.messages[0]?.role === "system" ? args.messages[0].content : ""
+      repeatedRound = previousSetup?.round === round
+      if (previousSetup) {
+        const sameTools = previousSetup.schemas === schemas
+        setupChange = previousSetup.system === system
+          ? sameTools ? "unchanged" : "tools"
+          : sameTools ? "system" : "both"
+      }
+      previousSetup = { system, schemas, round }
+      pendingUsage = { round }
       return rawProvider.streamChat({ ...args, max_tokens: sentOutputTokens })
     },
     complete: args => { params.assertCurrentRun?.(); return rawProvider.complete(args) },
@@ -1518,13 +1543,25 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     return saved
   }
 
-  // #504: remember the pre-archive tool result so the next same-process run's
-  // rebuild can substitute it for the archived stub (see rebuildMessagesFromHistory).
-  const rememberToolResult = (tc: any, result: unknown, toolName: string) => {
-    threadManager.rememberLiveToolResult(threadId, String(tc?.id ?? ""), {
-      result,
-      tool_name: toolName,
-    })
+  // Only a committed row can own a full result. A superseded request may
+  // replace its interrupted placeholder in place, retaining the original row id.
+  function persistToolRow(
+    row: ReturnType<typeof createToolResultMessage> & { effect_receipt?: "acknowledged" | "unconfirmed" },
+    liveResult?: unknown,
+    assistantId?: string,
+  ): string {
+    const call = row.tool_calls[0]
+    let rowId: string | undefined
+    if (assistantId) {
+      replaceInterruptedFillerIfPresent(threadManager, threadId, call.id, row, assistantId, id => { rowId = id })
+    }
+    rowId ??= threadManager.addMessage(threadId, row).id
+    if (liveResult !== undefined && row.effect_receipt !== "unconfirmed") {
+      threadManager.rememberLiveToolResult(threadId, rowId, {
+        tool_call_id: call.id, tool_name: call.tool_name, result: liveResult,
+      })
+    }
+    return rowId
   }
 
   // Tool calling loop
@@ -1602,8 +1639,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         catch (error) { result = { success: false, error: error instanceof Error ? error.message : String(error) } }
         assertCurrentFleetRun()
         runStats.toolCalls++
-        rememberToolResult(tc, result, "collect_handback")
-        threadManager.addMessage(threadId, createToolResultMessage(threadId, tc, result, { worker_id: workerId }))
+        const rowId = persistToolRow(createToolResultMessage(threadId, tc, result, { worker_id: workerId }), result)
         try { await historyStore.record({ thread_id: threadId, tool_name: "collect_handback", params: JSON.stringify({ worker_id: workerId }),
           result_summary: JSON.stringify(projectCooperationToolResult("collect_handback", result)).slice(0, 500),
           success: result.success ? 1 : 0, error: result.error ?? null, duration_ms: Date.now() - collectStarted, created_at: new Date().toISOString(),
@@ -1612,7 +1648,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           run_id: threadManager.get(threadId)?.orchestrator_run_id ?? null, worker_id: null,
           error_code: toolResultErrorCode(result), tab_id: null }) }
         catch { logger.warn("fleet.history_record_failed", { thread_id: threadId }) }
-        messages.push({ role: "tool", tool_call_id: tc.id, name: "collect_handback", content: wrapUntrusted(truncateToolResultContent(JSON.stringify(projectCooperationToolResult("collect_handback", result))), tc.id, "collect_handback") })
+        messages.push(toolMessage(rowId, tc.id, "collect_handback", wrapUntrusted(truncateToolResultContent(JSON.stringify(projectCooperationToolResult("collect_handback", result))), tc.id, "collect_handback")))
         sendToExtension({ type: "tool.result", thread_id: threadId, tool_call_id: tc.id, tool_name: "collect_handback", result })
         return result
       },
@@ -1721,8 +1757,6 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     let finishReason: string | null | undefined
 
     try {
-      let finalUsage: CompleteUsage | undefined
-
       const steered = takeSteer(threadId)
       if (steered.length) {
         const steerText = steered.map((s) => s.text).join("\n")
@@ -1764,16 +1798,21 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         signal,
         max_tokens: outputMaxTokens,
       }, config, recallOnlyThisStep ? recallSchemas : deferredMcp ? currentTools : undefined)) {
+        if (ev.type === "usage") {
+          const { type: _eventType, ...usage } = ev
+          // A partial or malformed tail must not undo an already reported total.
+          if (usage.total_tokens === undefined || !Number.isSafeInteger(usage.total_tokens) || usage.total_tokens < 0) {
+            usage.total_tokens = pendingUsage?.total_tokens
+          }
+          pendingUsage = { round, ...usage }
+        }
         params.assertCurrentRun?.()
         if (ev.type === "reasoning_reset") {
+          settleChatUsage({ retry_cause: ev.cause })
           recoveringReasoning = true
           reasoningContent = ""
           if (assistantContent) sendToExtension({ type: "chat.token", thread_id: threadId, content: "" })
           assistantContent = ""
-          if (finalUsage) logger.info("llm.usage", {
-            ...usageRoute(config, threadId), kind: "chat", round, ...finalUsage, retry_cause: ev.cause,
-          })
-          finalUsage = undefined
           logger.info("llm.reasoning_retry", { thread_id: threadId, model: config.model_name, cause: ev.cause,
             chars: ev.chars, retry_effort: ev.effort, completion_tokens: ev.completionTokens, reasoning_tokens: ev.reasoningTokens })
           sendToExtension({ type: "chat.reasoning", thread_id: threadId, content: "", retrying: true })
@@ -1824,12 +1863,6 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           if (ev.id) toolCalls[idx].id = ev.id
           if (ev.name) toolCalls[idx].function.name += ev.name
           if (ev.arguments) toolCalls[idx].function.arguments += ev.arguments
-        } else if (ev.type === "usage") {
-          const { type: _eventType, ...usage } = ev
-          finalUsage = usage
-          if (runStats && typeof ev.total_tokens === "number") {
-            runStats.totalTokens += ev.total_tokens
-          }
         } else if (ev.type === "done") {
           finishReason = ev.finish_reason
           completedResponseItems = ev.responseItems
@@ -1842,16 +1875,13 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       continuousFailures = 0
       timeoutFailures = 0
 
+      const finalUsage = settleChatUsage(finishReason ? { finish_reason: finishReason } : {})
       const reportedLimit = classifyGenerationLimit(finishReason, {
         officialOpenAI,
         sentTokens: sentOutputTokens,
         completionTokens: finalUsage?.completion_tokens,
       })
       const generationLimit = reportedLimit && sentOutputTokens < outputMaxTokens ? "context_window" : reportedLimit
-      logger.info("llm.usage", {
-        ...usageRoute(config, threadId), kind: "chat", round, ...finalUsage,
-        ...(finishReason ? { finish_reason: finishReason } : {}),
-      })
       if (generationLimit && toolCalls.some((tc) => tc != null)) {
         // This batch is incomplete and has never run. Keep visible partial replies
         // and only retry an invisible batch if the next request is actually different.
@@ -2102,8 +2132,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             error: (toolName === "terminal_tail_read" || toolName === "lcu_js" || toolName === "lcu_js_reset") ? "Invalid JSON for sensitive tool"
               : `Invalid JSON in tool arguments: ${parseErr.message}. Received: ${tc.function.arguments}`,
           }
-          rememberToolResult(tc, parseResult, toolName)
-          threadManager.addMessage(threadId, createToolResultMessage(threadId, tc, parseResult, {}))
+          const rowId = persistToolRow(createToolResultMessage(threadId, tc, parseResult, {}), parseResult)
           sendToExtension({
             type: "tool.result",
             tool_call_id: tc.id,
@@ -2111,12 +2140,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             tool_name: toolName,
             result: parseResult,
           })
-          toolResults.push({
-            role: "tool" as const,
-            tool_call_id: tc.id,
-            content: wrapUntrusted(JSON.stringify(parseResult), tc.id, toolName),
-            name: toolName,
-          })
+          toolResults.push(toolMessage(rowId, tc.id, toolName, wrapUntrusted(JSON.stringify(parseResult), tc.id, toolName)))
           continue
         }
 
@@ -2143,8 +2167,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             success: false,
             error: (toolName === "terminal_tail_read" || toolName === "lcu_js" || toolName === "lcu_js_reset") ? "Invalid arguments for sensitive tool" : parsed.error,
           }
-          rememberToolResult(tc, validationResult, toolName)
-          threadManager.addMessage(threadId, createToolResultMessage(threadId, tc, validationResult, {}))
+          const rowId = persistToolRow(createToolResultMessage(threadId, tc, validationResult, {}), validationResult)
           sendToExtension({
             type: "tool.result",
             tool_call_id: tc.id,
@@ -2152,12 +2175,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             tool_name: toolName,
             result: validationResult,
           })
-          toolResults.push({
-            role: "tool" as const,
-            tool_call_id: tc.id,
-            content: wrapUntrusted(JSON.stringify(validationResult), tc.id, toolName),
-            name: toolName,
-          })
+          toolResults.push(toolMessage(rowId, tc.id, toolName, wrapUntrusted(JSON.stringify(validationResult), tc.id, toolName)))
           continue
         }
         params = parsed.args
@@ -2445,7 +2463,6 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             shouldStop = true
             break
           }
-          rememberToolResult(tc, toolResult, toolName)
           const noReply = !!effectEntry && hasNoToolReply(toolResult)
           const realResultRow = { ...createToolResultMessage(threadId, tc, toolResult, params),
             ...(effectEntry ? { effect_receipt: noReply ? "unconfirmed" as const : "acknowledged" as const } : {}) }
@@ -2455,9 +2472,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           // (rebuild skips it) and tell the model the call was interrupted, which
           // can trigger a duplicate of an already-successful side effect.
           attemptedReceiptWrite = true
-          if (!replaceInterruptedFillerIfPresent(threadManager, threadId, tc.id, realResultRow, savedAssistantId)) {
-            threadManager.addMessage(threadId, realResultRow)
-          }
+          const rowId = persistToolRow(realResultRow, toolResult, savedAssistantId)
           // A successful WebSocket return alone is not an archive receipt.
           if (noReply) {
             shouldStop = true
@@ -2761,8 +2776,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           // Truncate huge tool results (same helper as history rebuild) then wrap.
           const serialized = JSON.stringify(projectCooperationToolResult(toolName, toolResult))
           const bounded = truncateToolResultContent(serialized)
-          const response = { role: "tool" as const, tool_call_id: tc.id, name: toolName,
-            content: wrapUntrusted(bounded, tc.id, toolName) }
+          const response = toolMessage(rowId, tc.id, toolName, wrapUntrusted(bounded, tc.id, toolName))
           toolResults.push(response)
           if (assistantMsg.length === 1 && bounded === serialized && isCurrentArchiveRead(toolName, toolResult, threadId)) {
             liveArchiveRead = response
@@ -2799,9 +2813,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           const exceptionRow = { ...createToolResultMessage(threadId, tc, result, params), ...(effectEntry ? { effect_receipt: "unconfirmed" as const } : {}) }
           // A preceding write may have committed the outcome before an index
           // failure. Preserve that row so recovery can re-check the real receipt.
-          if (!attemptedReceiptWrite && !replaceInterruptedFillerIfPresent(threadManager, threadId, tc.id, exceptionRow, savedAssistantId)) {
-            threadManager.addMessage(threadId, exceptionRow)
-          }
+          const rowId = attemptedReceiptWrite ? undefined : persistToolRow(exceptionRow, undefined, savedAssistantId)
 
           if (singleToolCancel) {
             // 同一工具反复自行取消仍按既有同工具熔断阈值收口，避免无界重试。
@@ -2817,8 +2829,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
               })
               const serialized = JSON.stringify(projectCooperationToolResult(toolName, result))
               const bounded = truncateToolResultContent(serialized)
-              toolResults.push({ role: "tool" as const, tool_call_id: tc.id, name: toolName,
-                content: wrapUntrusted(bounded, tc.id, toolName) })
+              toolResults.push(toolMessage(rowId, tc.id, toolName, wrapUntrusted(bounded, tc.id, toolName)))
               continue
             }
             stopSameToolLoop(toolName, selfCancelCount, result.error,
@@ -3073,9 +3084,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           const idx = findLastLargeToolResultIndex(messages)
           if (idx >= 0) {
             const original = messages[idx].content as string
-            // grok NIT-1：用内存行的 tool_call_id 精确对齐持久化行（content 全等
-            // 在生产形状里是死代码，最后大行回退可能隔错行）。
-            const toolCallId = (messages[idx] as { tool_call_id?: unknown }).tool_call_id
+            const tool = messages[idx] as ToolMessage
             messages[idx].content = CONTENT_RISK_QUARANTINE_PLACEHOLDER
             logger.warn("llm.content_risk_quarantine", {
               thread_id: threadId,
@@ -3087,8 +3096,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             quarantinePersistedToolRow(
               threadManager,
               threadId,
-              typeof toolCallId === "string" ? toolCallId : undefined,
+              tool.tool_call_id,
               original,
+              tool[persistedToolRow],
             )
             messages.push({
               role: "user",
@@ -3165,6 +3175,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         role: "user",
         content: `Error occurred: ${errorMsg}. Please try a different approach.`,
       } as any)
+    } finally {
+      // A failed, cancelled or interrupted stream may have delivered usage
+      // before returning. No row is emitted for a locally rejected attempt.
+      settleChatUsage()
     }
   }
 

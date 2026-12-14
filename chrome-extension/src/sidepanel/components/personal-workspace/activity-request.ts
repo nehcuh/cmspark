@@ -25,7 +25,7 @@ export type ActivityRecognition =
   | { status: 'complete'; completed_at: string; candidates: number }
   | { status: 'failed'; completed_at: string; code: string; reason: string }
 export interface ActivitySource { binding_id?: string; recognition?: ActivityRecognition; id: string; captured_at: string; app_id: string; app_name: string; window_title: string; conversation_title?: string; ocr_text: string; sha256: string; bytes: number; origin?: 'foreground' | 'fixed_window' | 'manual_import'; deleted?: boolean }
-export interface ActivitySnapshot { version: 1; revision: number; config: ActivityConfig; candidates: TodoCandidate[]; todos: PersonalTodo[]; sources: Array<Omit<ActivitySource, 'ocr_text'>>; runtime: { capture_mode?: 'automatic' | 'manual-only'; platform_note?: string; platform: string; supported: boolean; fixed_window_supported?: boolean; fixed_window_status?: Record<string, ActivityWindowStatus>; chat_scope_supported?: boolean; running: boolean; scanning: boolean; last_scan_at: string | null; last_success_at: string | null; status: string; error: string | null; scope_note?: string | null; model_target_ids?: Record<string, string>; model_targets?: Record<string, string>; model_target?: string; model_target_id?: string; model_receiver?: string; model_receiver_id?: string; model_unavailable?: string; image_output_tokens_default?: number; coverage: string } }
+export interface ActivitySnapshot { version: 1; revision: number; config: ActivityConfig; candidates: TodoCandidate[]; todos: PersonalTodo[]; sources: Array<Omit<ActivitySource, 'ocr_text'>>; runtime: { native_window_picker?: boolean; capture_mode?: 'automatic' | 'manual-only'; platform_note?: string; platform: string; supported: boolean; fixed_window_supported?: boolean; fixed_window_status?: Record<string, ActivityWindowStatus>; chat_scope_supported?: boolean; running: boolean; scanning: boolean; last_scan_at: string | null; last_success_at: string | null; status: string; error: string | null; scope_note?: string | null; model_target_ids?: Record<string, string>; model_targets?: Record<string, string>; model_target?: string; model_target_id?: string; model_receiver?: string; model_receiver_id?: string; model_unavailable?: string; image_output_tokens_default?: number; coverage: string } }
 export interface ActivityApp { app_id: string; app_name: string; window_state?: 'visible' | 'minimized' | 'hidden' | 'none' }
 export interface ActivityReply { source_id?: string; preview?: ActivityPreview; recognized_title?: string; apps?: ActivityApp[]; type: 'activity.result'; id: string; ok: boolean; state?: ActivitySnapshot; source?: ActivitySource & { image_data_url: string | null }; error?: string; error_code?: string }
 
@@ -38,7 +38,9 @@ export function matchingActivityReply(message: ActivityReply, type: string, data
   if (type === 'activity.apps') return Array.isArray(message.apps) && message.apps.length <= 4096 && message.apps.every(app => !!app && Object.keys(app).every(key => key === 'app_id' || key === 'app_name' || key === 'window_state') && typeof app.app_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9.-]{2,199}$/.test(app.app_id) && typeof app.app_name === 'string' && app.app_name.length > 0 && app.app_name.length <= 200 && (app.window_state === undefined || ['visible', 'minimized', 'hidden', 'none'].includes(app.window_state))) && new Set(message.apps.map(app => app.app_id)).size === message.apps.length
   if (type === 'activity.preview') {
     const p = message.preview
-    return !!p && p.app_id === data.app_id && typeof p.app_name === 'string' && p.app_name.length > 0 && p.app_name.length <= 200 && typeof p.window_title === 'string' && p.window_title.length <= 500 && typeof p.window_class === 'string' && p.window_class.length > 0 && p.window_class.length <= 256 && Number.isSafeInteger(p.width) && Number.isSafeInteger(p.height) && p.width > 0 && p.height > 0 && p.width <= 8192 && p.height <= 8192 && p.width * p.height <= 16_777_216 && typeof p.image_data_url === 'string' && p.image_data_url.length <= 8_388_630 && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(p.image_data_url)
+    const picker = data.app_id === 'native.window.picker'
+    const matches = picker ? data.user_gesture === true && typeof p?.app_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9.-]{2,199}$/.test(p.app_id) : p?.app_id === data.app_id
+    return !!p && matches && typeof p.app_name === 'string' && p.app_name.length > 0 && p.app_name.length <= 200 && typeof p.window_title === 'string' && p.window_title.length <= 500 && typeof p.window_class === 'string' && p.window_class.length > 0 && p.window_class.length <= 256 && Number.isSafeInteger(p.width) && Number.isSafeInteger(p.height) && p.width > 0 && p.height > 0 && p.width <= 8192 && p.height <= 8192 && p.width * p.height <= 16_777_216 && typeof p.image_data_url === 'string' && p.image_data_url.length <= 8_388_630 && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(p.image_data_url)
   }
   if (type === 'activity.preview_ocr') return typeof message.recognized_title === 'string' && message.recognized_title.length <= 200
   if (type === 'activity.source') return !!message.source && message.source.id === data.source_id && typeof message.source.ocr_text === 'string' && (message.source.image_data_url === null || typeof message.source.image_data_url === 'string')
@@ -50,13 +52,15 @@ export function matchingActivityReply(message: ActivityReply, type: string, data
 export function requestActivity(type: string, data: Record<string, unknown> = {}, signal?: AbortSignal): Promise<ActivityReply> {
   return new Promise((resolve, reject) => {
     const id = `activity-${crypto.randomUUID()}`
+    const privatePort = ['activity.import', 'activity.preview', 'activity.preview_ocr', 'activity.source'].includes(type) ? new AbortController() : null
     let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const finish = (error?: Error, result?: ActivityReply) => {
       if (settled) return
       settled = true
       if (timer) clearTimeout(timer)
-      if (type !== 'activity.import') chrome.runtime.onMessage.removeListener(receive)
+      if (privatePort) privatePort.abort()
+      else chrome.runtime.onMessage.removeListener(receive)
       signal?.removeEventListener('abort', cancel)
       if (error) reject(error); else resolve(result!)
     }
@@ -72,14 +76,14 @@ export function requestActivity(type: string, data: Record<string, unknown> = {}
       else if (matchingActivityReply(message, type, data)) finish(undefined, message)
     }
     if (signal?.aborted) { cancel(); return }
-    if (type !== 'activity.import') chrome.runtime.onMessage.addListener(receive)
+    if (!privatePort) chrome.runtime.onMessage.addListener(receive)
     signal?.addEventListener('abort', cancel, { once: true })
     timer = setTimeout(() => finish(new Error('未收到后台确认，请刷新核实；不会自动重试更改。')), type === 'activity.bind_window' ? 95_000 : type === 'activity.preview' ? 90_000 : type === 'activity.preview_ocr' ? 45_000 : type === 'activity.scan' || type === 'activity.import' || type === 'activity.analyze' ? 720_000 : 15_000)
     try {
-      if (type === 'activity.import') {
-        void privateMiniRequest<ActivityReply>({ ...data, type }, signal).then(result => {
+      if (privatePort) {
+        void privateMiniRequest<ActivityReply>({ ...data, type }, privatePort.signal).then(result => {
           if (result.type === 'activity.result') receive({ ...result, id })
-          if (!settled) finish(new Error(result.error || '未收到有效的截图提交结果，请刷新核实。'))
+          if (!settled) finish(new Error(result.error || '未收到有效的截图处理结果，请刷新核实。'))
         }).catch(() => finish(new Error('连接中断，请刷新核实操作结果。')))
         return
       }

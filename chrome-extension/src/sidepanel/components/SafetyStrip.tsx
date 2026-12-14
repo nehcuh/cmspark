@@ -3,6 +3,7 @@
 
 import { useState, useEffect } from "react"
 import { useAgentStore } from "../store/agentStore"
+import { EnterpriseSessionInfo, useEnterpriseSession } from "./EnterpriseSession"
 import { MinimalConfirm } from "./MinimalConfirm"
 import { tokens } from "../ui/tokens"
 import { IconExternal, IconMonitor, IconStop } from "../ui/icons"
@@ -16,11 +17,7 @@ export function SafetyStrip({ compact = false }: { compact?: boolean } = {}) {
   const hasConfirm = state.pendingSecurityConfirmations.length > 0
   const [abortSentAt, setAbortSentAt] = useState<number | null>(null)
   const [abortUnconfirmed, setAbortUnconfirmed] = useState(false)
-  const [entTrust, setEntTrust] = useState<{
-    families: string[]
-    remaining_netsec_ms: number
-    remaining_shell_ms: number
-  } | null>(null)
+  const enterprise = useEnterpriseSession()
 
   useEffect(() => {
     setAbortSentAt(null)
@@ -33,39 +30,6 @@ export function SafetyStrip({ compact = false }: { compact?: boolean } = {}) {
     return () => clearTimeout(t)
   }, [abortSentAt, task, task?.abortAcked])
 
-  // Plan A G8: poll enterprise session trust status for active thread
-  useEffect(() => {
-    const tid = state.activeThreadId
-    if (!tid) {
-      setEntTrust(null)
-      return
-    }
-    const pull = () => {
-      chrome.runtime.sendMessage(
-        { type: "enterprise.session_trust.status", thread_id: tid },
-        (resp: any) => {
-          if (chrome.runtime.lastError || !resp?.grant) {
-            setEntTrust(null)
-            return
-          }
-          setEntTrust({
-            families: resp.grant.families || [],
-            remaining_netsec_ms: resp.grant.remaining_netsec_ms || 0,
-            remaining_shell_ms: resp.grant.remaining_shell_ms || 0,
-          })
-        },
-      )
-    }
-    pull()
-    const iv = setInterval(pull, 15_000)
-    return () => clearInterval(iv)
-  }, [state.activeThreadId, hasConfirm])
-
-  const entActive =
-    entTrust &&
-    ((entTrust.remaining_netsec_ms > 0 && entTrust.families.includes("netsec")) ||
-      (entTrust.remaining_shell_ms > 0 && entTrust.families.includes("shell")))
-
   const unattendedArmed = state.unattended?.armed === true
   const cruiseLabel = trustStatusChip(
     {
@@ -77,7 +41,7 @@ export function SafetyStrip({ compact = false }: { compact?: boolean } = {}) {
   )
   const cruiseActive = cruiseLabel != null
 
-  if (!task && !hasConfirm && !entActive && !cruiseActive) return null
+  if (!task && !hasConfirm && !enterprise.value.label && !cruiseActive) return null
 
   const disarmCruise = () => {
     // 急停 ≠ 解除：must clear process grant + restore cruise dual-write
@@ -227,33 +191,9 @@ export function SafetyStrip({ compact = false }: { compact?: boolean } = {}) {
           </button>
         </div>
       )}
-      {entActive && entTrust && (
-        <div style={styles.entChip}>
-          <span>
-            企业信任中
-            {entTrust.remaining_netsec_ms > 0 && entTrust.families.includes("netsec")
-              ? ` · netsec ~${Math.ceil(entTrust.remaining_netsec_ms / 60000)}m`
-              : ""}
-            {entTrust.remaining_shell_ms > 0 && entTrust.families.includes("shell")
-              ? ` · shell ~${Math.ceil(entTrust.remaining_shell_ms / 60000)}m`
-              : ""}
-          </span>
-          <button
-            type="button"
-            style={styles.entRevoke}
-            onClick={() => {
-              const tid = state.activeThreadId
-              if (!tid) return
-              chrome.runtime.sendMessage(
-                { type: "enterprise.session_trust.revoke", thread_id: tid },
-                () => setEntTrust(null),
-              )
-            }}
-          >
-            撤销
-          </button>
-        </div>
-      )}
+      {enterprise.value.label && <div style={styles.entChip}>
+        <EnterpriseSessionInfo session={enterprise} />
+      </div>}
       {hasConfirm && <MinimalConfirm />}
     </div>
   )

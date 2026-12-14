@@ -278,6 +278,7 @@ test("D1b START_REFINE → REFINE_OK keeps committed raw path", () => {
     rawSnapshot: "前缀配森",
   })
   assert.equal(s.phase, "refining")
+  assert.equal(s.sessionId, "s1")
   assert.equal(s.rawSnapshot, "前缀配森")
   s = reduceVoiceSession(s, {
     type: "REFINE_OK",
@@ -286,6 +287,7 @@ test("D1b START_REFINE → REFINE_OK keeps committed raw path", () => {
     unchanged: false,
   })
   assert.equal(s.phase, "idle")
+  assert.equal(s.sessionId, null)
   assert.match(s.banner || "", /纠错/)
   assert.equal(s.rawSnapshot, "前缀配森")
 })

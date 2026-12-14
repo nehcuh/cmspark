@@ -1,3 +1,5 @@
+import type { PackSegment } from "../packs-panel-logic"
+import { PANEL_INFO } from "../navigation/tool-groups"
 import type { openWorkbench } from "../navigation/open-workbench"
 // Owns panel navigation, loading, close guards and the cmspark event listeners.
 // ContextPanelBody mounts the selected view.
@@ -49,6 +51,7 @@ export type ContextPanelId =
 export type ContextPanelTabDef = {
   id: ContextPanelId
   label: string
+  hint: string
   Icon: ComponentType<{ size?: number }>
 }
 
@@ -56,15 +59,15 @@ export type ContextPanelTabDef = {
 // #321 PR-5: packs/meeting/board each get their own icon (were all IconSkills
 // collisions); icons come from the existing ui/icons set — nothing new drawn.
 export const CONTEXT_PANEL_TABS: ContextPanelTabDef[] = [
-  { id: "tabs", label: "浏览器标签页", Icon: IconTabs },
-  { id: "history", label: "历史", Icon: IconHistory },
-  { id: "skills", label: "技能", Icon: IconSkills },
-  { id: "knowledge", label: "知识", Icon: IconKnowledge },
-  { id: "packs", label: "场景与专家", Icon: IconPacks },
-  { id: "meeting", label: "会议", Icon: IconMic },
-  { id: "board", label: "任务板", Icon: IconList },
-  { id: "mcp", label: "MCP", Icon: IconMcp },
-  { id: "apps", label: "应用", Icon: IconApps },
+  { id: "tabs", ...PANEL_INFO.tabs, Icon: IconTabs },
+  { id: "history", ...PANEL_INFO.history, Icon: IconHistory },
+  { id: "skills", ...PANEL_INFO.skills, Icon: IconSkills },
+  { id: "knowledge", ...PANEL_INFO.knowledge, Icon: IconKnowledge },
+  { id: "packs", ...PANEL_INFO.packs, Icon: IconPacks },
+  { id: "meeting", ...PANEL_INFO.meeting, Icon: IconMic },
+  { id: "board", ...PANEL_INFO.board, Icon: IconList },
+  { id: "mcp", ...PANEL_INFO.mcp, Icon: IconMcp },
+  { id: "apps", ...PANEL_INFO.apps, Icon: IconApps },
 ]
 
 const KNOWN_IDS = new Set(CONTEXT_PANEL_TABS.map((t) => t.id))
@@ -117,7 +120,8 @@ export type ContextPanelHostApi = {
   /** Toggle: same id closes; different id opens + loads. */
   openPanel: (id: ContextPanelId) => void
   /** Force-open; true only for this current request, thread and active panel. */
-  openPanelForce: (id: ContextPanelId) => Promise<boolean>
+  openPanelForce: (id: ContextPanelId, segment?: PackSegment) => Promise<boolean>
+  packSegment?: PackSegment
   closePanel: () => void
   /** A recording panel can finish its last segment before navigation unmounts it. */
   registerBeforeClose: (guard: () => Promise<boolean>) => () => void
@@ -149,6 +153,7 @@ export function ContextPanelHostProvider({
   openMeetingWorkspace?: typeof openWorkbench
   children: ReactNode
 }) {
+  const [packSegment, setPackSegment] = useState<PackSegment | undefined>(undefined)
   const [activePanel, setActivePanel] = useState<ContextPanelId | null>(null)
   const activePanelRef = useRef(activePanel)
   activePanelRef.current = activePanel
@@ -190,6 +195,7 @@ export function ContextPanelHostProvider({
     }
     const apply = () => {
       const target = targetRef.current
+      if (target !== "packs") setPackSegment(undefined)
       activePanelRef.current = target
       setActivePanel(target)
       if (target) loadPanelData(target, dispatch)
@@ -219,7 +225,7 @@ export function ContextPanelHostProvider({
   }, [state.settingsOpen, closePanel, dispatch, requestPanelChange])
 
   const openPanelForce = useCallback(
-    (id: ContextPanelId): Promise<boolean> => {
+    (id: ContextPanelId, segment?: PackSegment): Promise<boolean> => {
       const thread = activeThreadRef.current, selectionRevision = activeThreadSelectionRef.current
       const workbench = id === "meeting" && openMeetingWorkspace
       if (workbench && navigationBlocked.current) return Promise.resolve(false)
@@ -228,6 +234,7 @@ export function ContextPanelHostProvider({
       return pending.then(allowed => {
         if (!allowed || version !== transitionVersion.current || activeThreadRef.current !== thread || activeThreadSelectionRef.current !== selectionRevision) return false
         if (workbench) return !navigationBlocked.current && workbench("meeting")
+        if (id === "packs" && activePanelRef.current === id) setPackSegment(segment)
         return activePanelRef.current === id
       })
     },
@@ -286,8 +293,8 @@ export function ContextPanelHostProvider({
   }, [activePanel])
 
   const api = useMemo<ContextPanelHostApi>(
-    () => ({ activePanel, openPanel, openPanelForce, closePanel, registerBeforeClose }),
-    [activePanel, openPanel, openPanelForce, closePanel, registerBeforeClose],
+    () => ({ activePanel, packSegment, openPanel, openPanelForce, closePanel, registerBeforeClose }),
+    [activePanel, packSegment, openPanel, openPanelForce, closePanel, registerBeforeClose],
   )
 
   return (

@@ -41,6 +41,10 @@ export class TaskTabs {
     return token
   }
   forget(tabId: number) { this.claims.delete(tabId) }
+  owns(tabId: number, token: string, owner: TaskTabOwner) {
+    const claim = this.claims.get(tabId)
+    return !!claim && !claim.adopted && claim.token === token && same(claim.owner, owner)
+  }
   adopt(tabId: number) { const claim = this.claims.get(tabId); if (claim) claim.adopted = true }
   observe(tabId: number | undefined, owner: TaskTabOwner | undefined) {
     if (tabId === undefined) return
@@ -48,7 +52,8 @@ export class TaskTabs {
     if (claim && !same(claim.owner, owner)) claim.adopted = true
   }
 
-  async close(tabId: number, value: unknown, owner: TaskTabOwner | undefined): Promise<{
+  async close(tabId: number, value: unknown, owner: TaskTabOwner | undefined, current?: () => boolean,
+    document?: {windowId:number;url:string}): Promise<{
     success: boolean; error?: string; data?: { error_code: string; reason: string }
   }> {
     const retained = (reason: string) => ({ success: false, error: "TASK_TAB_RETAINED: " + reason,
@@ -60,6 +65,10 @@ export class TaskTabs {
         !/^[a-f0-9]{64}$/.test(guard.navigation_key) || typeof guard.automatic !== "boolean") return retained("NOT_OWNED")
     const reason = (tab: chrome.tabs.Tab) => {
       if (this.claims.get(tabId) !== claim || claim.adopted) return "USER_OR_OTHER_TASK_ADOPTED"
+      if (current && !current()) return "CONNECTION_CHANGED"
+      if (tab.id !== tabId || tab.pendingUrl || tab.incognito) return "TARGET_CHANGED"
+      if (document && (tab.url !== document.url || tab.windowId !== document.windowId ||
+          tab.discarded || tab.status !== "complete")) return "TARGET_CHANGED"
       if (this.deps.busy(tabId)) return "OPERATION_IN_FLIGHT"
       if (tab.pinned || tab.audible) return "PINNED_OR_AUDIBLE"
       if (guard.automatic && tab.active) return "FOREGROUND_TAB"
@@ -72,19 +81,28 @@ export class TaskTabs {
       const target = await browserSiteTarget(tabId, first.url)
       if (!target || target.navigation_key !== guard.navigation_key) return retained("TARGET_CHANGED")
       if (await this.deps.edited(tabId)) return retained("EDITED_FORM")
-      // Recheck browser metadata and adoption after all asynchronous inspection.
-      const last = await this.deps.tab(tabId)
+      // Read the capture state *before* the final browser check. A user
+      // can take over the tab or navigate while storage.session responds.
+      const capture = guard.automatic && this.deps.captureGuard ? await this.deps.captureGuard() : undefined
+      let last = await this.deps.tab(tabId)
       keep = reason(last)
       if (keep) return retained(keep)
       if (last.url !== first.url) return retained("TARGET_CHANGED")
+      if (document) {
+        const final = await browserSiteTarget(tabId, last.url)
+        if (!final || final.navigation_key !== guard.navigation_key) return retained("TARGET_CHANGED")
+        // The document lookup yields to Chrome. A tab may be activated,
+        // pinned or moved even if its document identity stays the same.
+        last = await this.deps.tab(tabId)
+        keep = reason(last)
+        if (keep) return retained(keep)
+      }
       // Automatic close only. getDisplayMedia still does not reveal the shared
       // tab id, so a silent background tab owned by this task stays open while
       // a browser/unknown capture is active. Do not invent an id. Explicit
       // release is unchanged. Monitor and window captures are not tabs.
-      if (guard.automatic && this.deps.captureGuard) {
-        const blocked = captureBlocksAutomaticClose(await this.deps.captureGuard(), tabId, last)
-        if (blocked) return retained(blocked)
-      }
+      const blocked = captureBlocksAutomaticClose(capture, tabId, last)
+      if (blocked) return retained(blocked)
       await this.deps.remove(tabId)
       this.forget(tabId)
       return { success: true }

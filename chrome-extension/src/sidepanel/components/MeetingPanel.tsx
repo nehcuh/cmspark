@@ -61,7 +61,7 @@ import {
   meetingUnmountShouldEnd,
 } from "../voice/meeting-capture-stop"
 import { formatMeetingDiarizeStatus, mapMeetingDiarizeError } from "../voice/meeting-diarize-copy"
-import { diarizeViaEmbeddingUpload, wavToRawPcm } from "../voice/meeting-diarize-upload"
+import { desktopGroupCount, diarizeViaEmbeddingUpload, wavToRawPcm } from "../voice/meeting-diarize-upload"
 import { mapLocalSttError } from "../voice/error-map"
 import {
   createSerialRefineQueue,
@@ -74,6 +74,7 @@ import { meetingChapters } from "../voice/meeting-chapters"
 import { meetingLanguages } from "../voice/meeting-language"
 import type { SpeechAdapter } from "../voice/web-speech-adapter"
 import { confirmMeetingClose, createMeetingPersistence, saveMeetingMaterials, type PreparedMinutes } from "../voice/meeting-close"
+import { readMeetingText } from "../voice/meeting-text-file"
 import {
   knowledgeExportConfirmLines,
   knowledgeExportErrorText,
@@ -169,7 +170,7 @@ function desktopAudioLabel(source: DesktopMeetingMedia["audioSource"]): string {
 /** Every desktop selection failure returns the panel to idle so stop/generate stay reachable. */
 const DESKTOP_SELECTION_FAILURE_CODES = [
   "capture_cancelled", "desktop_permission_denied", "desktop_no_shared_audio",
-  "desktop_no_media", "desktop_selection_failed", "desktop_source_lost",
+  "desktop_no_media", "desktop_selection_failed", "desktop_source_lost", "desktop_recording_unsupported",
 ]
 
 export function MeetingPanel(props: {
@@ -240,6 +241,10 @@ export function MeetingPanel(props: {
   const startupContext = useRef("")
   const [captureBusy, setCaptureBusy] = useState(false)
   const externalLive = liveTarget?.mode === "external"
+  const desktopStream = externalLive && liveTarget?.desktop_remote === true && liveTarget.desktop_live === true
+  const retentionNotice = desktopStream
+    ? "本次麦克风声音将逐段发送到已确认的外部服务。桌面仅保存转写文字，不保存音频。"
+    : preRecordRetentionNotice(props.purpose, desktopInput)
   const [enablingLocal, setEnablingLocal] = useState(false)
   const [liveCorrections, setLiveCorrections] = useState<{ original: string; replacement: string }[]>([])
   const referenceFileRef = useRef<HTMLInputElement | null>(null)
@@ -376,6 +381,8 @@ export function MeetingPanel(props: {
   meetingLinkRef.current = meetingLink
   const activeModelId = state.voiceModel?.localModelId || "medium"
   const localModelReady = state.voiceModel?.models?.[activeModelId]?.status === "ready"
+  const meetingOnDevice = companionConnected && state.voiceModel?.meetingOnDevice === true
+  const liveModelReady = localModelReady || meetingOnDevice
   const localBinaryReady = state.voiceModel?.binary?.status === "ready"
   const localEngineReady = (props.purpose && liveTarget?.mode === "local") || state.voiceModel?.sttEngine === "local"
   /** #260: speaker-embedding diarize model (未就绪必须显式引导下载，不静默落回). */
@@ -430,6 +437,8 @@ export function MeetingPanel(props: {
   }, [companionConnected])
 
   const applySavedMeeting = (saved: any) => {
+    // A desktop grant belongs exclusively to the expiring read-only viewer.
+    if (saved.desktop_read_only === true) return
     setView(saved.minutes?.raw_md ? "minutes" : "transcript"); setReadingOriginal(true)
     setDesktopMessage("")
     transcriptDirtyRef.current = false; referenceDirtyRef.current = false
@@ -1028,10 +1037,10 @@ export function MeetingPanel(props: {
       })().finally(() => { owner.syncing = null })
       return owner.syncing
     }
-    savedPlaybackRef.current = savesPlaybackRecording(props.purpose, desktopInput)
+    savedPlaybackRef.current = !desktopStream && savesPlaybackRecording(props.purpose, desktopInput)
     setEndedRetention(null)
-    owner.actor = createPanelMeetingCapture({ meetingId: id, modelId: activeModelId, lang: liveLang, speaker, liveAsr,
-      saveRecording: savesPlaybackRecording(props.purpose, desktopInput),
+    owner.actor = createPanelMeetingCapture({ meetingId: id, modelId: activeModelId, lang: liveLang, speaker, liveAsr, meetingOnDevice,
+      saveRecording: savedPlaybackRef.current,
       desktop: desktopInput ? {
         select: (signal, store) => chooseDesktopMeetingInput(signal, includeMicrophone, desktopSource, choose => {
           if (!current()) return
@@ -1107,7 +1116,9 @@ export function MeetingPanel(props: {
         setMicrophoneFallback(null)
         if (desktopInput) updateDesktopSurface(null)
         setCaptureBusy(code === "capture_busy")
-        setError(code.startsWith("external_") ? meetingAsrError(code) : meetingCaptureErrorMessage(code))
+        if (code === "recording_not_approved") setError("请在桌面会议页单独允许保存本次麦克风录音，或选择仅转写。")
+        else if (code === "desktop_recording_unsupported") setError("当前桌面版暂不支持保存扩展录屏，请改用麦克风录音或仅转写。")
+        else setError(code.startsWith("external_") ? meetingAsrError(code) : meetingCaptureErrorMessage(code))
         if (desktopInput && code === "capture_cancelled") {
           setDesktopMessage(fallbackDeclinedRef.current ? "已取消本次选择。请重新选择共享来源并勾选共享声音，或改用仅麦克风。" : "")
           fallbackDeclinedRef.current = false
@@ -1184,7 +1195,8 @@ export function MeetingPanel(props: {
       // Correlated persistence operations own their errors and busy lifecycle.
       // An append failure is recoverable text, not a failed PCM finalization.
       if (typeof msg.id === "string" && msg.id.startsWith("meeting-rpc-") &&
-          (msg.type === "meeting.updated" || msg.type === "meeting.error" || msg.type === "meeting.created")) return
+          (msg.type === "meeting.updated" || msg.type === "meeting.error" || msg.type === "meeting.created" ||
+           msg.type === "meeting.imported" || msg.type === "meeting.diarized")) return
       if (msg.type === "meeting.created" && msg.meeting) {
         setTurns(msg.meeting.original_transcript || [])
         setMeetingId(msg.meeting.id)
@@ -1392,6 +1404,10 @@ export function MeetingPanel(props: {
       return
     }
     if (externalLive && liveTarget) {
+      if (liveTarget.desktop_remote && (!desktopStream || desktopInput)) {
+        setError("请在桌面会议页选择实时外部转写，在侧栏选择仅麦克风。")
+        return
+      }
       if (!liveTarget.ready) { setError(meetingAsrError("external_unconfigured")); return }
       if (!confirmed) {
         setPendingTarget({ identity: liveTarget.configIdentity, meetingId, thread: state.activeThreadId, audioScope })
@@ -1404,7 +1420,7 @@ export function MeetingPanel(props: {
         setError("请先确认下方「本机语音隐私说明」（或：设置 → 输入与语音 → 启用本机转写）")
         return
       }
-      if (!localModelReady || !localBinaryReady) {
+      if (!liveModelReady || !localBinaryReady) {
         setError("本机转写模型或二进制未就绪。请到设置 → 输入与语音 下载模型。")
         try {
           chrome.runtime.sendMessage({ type: "voice.model.get_state" })
@@ -1576,83 +1592,67 @@ export function MeetingPanel(props: {
     })
   }
 
-  const applySilenceCut = () => {
-    if (!ensureAck()) return
-    if (!meetingId && !transcript.trim()) {
-      setError("没有可分段的转写")
-      return
-    }
+  // Request ids correlate receipts. Only a separately acknowledged meeting
+  // id can own the edit. Keep any newer text typed while waiting.
+  const editTranscript = async (kind: "meeting.apply_silence_cut" | "meeting.bulk_speaker" | "meeting.import_text", file?: File) => {
+    if (!ensureAck() || busy || capturing) return
+    if (!companionConnected) { setError("请先连接桌面版，原文仍保留在编辑框中"); return }
+    const speaker = defaultSpeaker.trim().slice(0, 32)
+    if (kind === "meeting.bulk_speaker" && !speaker) { setError("请先填写默认说话人标签（如「我」）"); return }
+    const before = transcriptRef.current
+    let owner = meetingIdRef.current
+    if (!owner && !before.trim() && !file) { setError("请先输入或导入转写"); return }
+    const epoch = recordingEpochRef.current
+    const current = () => mountedRef.current && meetingIdRef.current === owner && recordingEpochRef.current === epoch && phaseRef.current === "idle"
     setBusy(true)
     setError(null)
-    ensureMeetingIdThen((id) => {
-      // Single WS: server applies text then silence-cut (no client setTimeout race)
-      sendViaRuntime({
-        type: "meeting.apply_silence_cut",
-        v: 1,
-        id,
-        text: transcriptRef.current.trim() || undefined,
-      })
-      setImportStatus("已应用智能分段（静音/段落切分；说话人仍可手动标）")
-    })
-  }
-
-  const bulkLabelSpeaker = () => {
-    if (!ensureAck()) return
-    const sp = defaultSpeaker.trim().slice(0, 32)
-    if (!sp) {
-      setError("请先填写默认说话人标签（如「我」）")
-      return
-    }
-    if (!meetingId && !transcript.trim()) {
-      setError("没有可标注的转写")
-      return
-    }
-    setBusy(true)
-    ensureMeetingIdThen((id) => {
-      sendViaRuntime({
-        type: "meeting.bulk_speaker",
-        v: 1,
-        id,
-        speaker: sp,
-        text: transcriptRef.current.trim() || undefined,
-      })
-      setImportStatus(`已将全部行标为「${sp}」（手动，非自动分离）`)
-    })
-  }
-
-  const onImportTextFile = async (file: File | null) => {
-    if (!file) return
-    if (!ensureAck()) return
-    setError(null)
-    setBusy(true)
-    setImportStatus(`读取 ${file.name}…`)
+    setImportStatus(file ? `读取 ${file.name}…` : null)
     try {
-      const text = await file.text()
-      if (!text.trim()) {
-        setError("文件为空")
-        setBusy(false)
-        setImportStatus(null)
-        return
+      const text = file ? await readMeetingText(file) : before.trim() || undefined
+      if (!current()) return
+      if (transcriptRef.current !== before) throw new Error("编辑稿已变化，请核对后重试")
+      const rpc = persistenceRef.current
+      if (!owner) {
+        const created = await rpc.create({
+          title: title || file?.name.replace(/\.[^.]+$/, ""),
+          thread_id: state.activeThreadId || undefined,
+        })
+        if (!current()) return
+        owner = created.id
+        meetingIdRef.current = owner
+        setMeetingId(owner)
+        setTitle(created.title || "")
       }
-      const truncated = text.length > 80_000
-      sendViaRuntime({
-        type: "meeting.import_text",
-        v: 1,
-        id: meetingId || undefined,
-        title: title || file.name.replace(/\.[^.]+$/, ""),
-        thread_id: state.activeThreadId || undefined,
-        privacy_ack_v1: true,
-        text: text.slice(0, 80_000),
+      if (!owner) throw new Error("未收到新会议的保存回执")
+      await rpc.waitForWrites(owner)
+      if (!current()) return
+      if (transcriptRef.current !== before || !companionConnectedRef.current) throw new Error("编辑稿或连接已变化，请核对后重试")
+      const saved = await rpc.request(owner, kind, file ? "meeting.imported" : "meeting.updated", {
+        text, ...(file ? { privacy_ack_v1: true } : kind === "meeting.bulk_speaker" ? { speaker } : {}),
       })
-      if (truncated) {
-        setImportStatus("已截断至 80000 字后导入（文件过长）")
+      if (!current()) return
+      if (transcriptRef.current !== before) throw new Error("已保存先前版本，编辑框保留了后续输入")
+      const formatted = formatLinesFromMeeting(saved.transcript)
+      if (!formatted.trim()) throw new Error("未收到完整转写，请核对后重试")
+      setStatus(saved.status || "ready")
+      setTranscript(formatted)
+      transcriptRef.current = formatted
+      transcriptDirtyRef.current = false
+      if (saved.minutes?.stale) setMinutesStale(true)
+      if (file) linePcmRef.current = []
+      setImportStatus(file ? "已导入转写文件" : kind === "meeting.bulk_speaker" ? `已将全部行标为「${speaker}」` : "已完成智能分段")
+    } catch (cause) {
+      if (current()) {
+        setImportStatus(null)
+        setError(cause instanceof Error ? cause.message : "未能确认转写已保存，请核对后重试")
       }
-    } catch {
-      setError("读取文本文件失败")
-      setBusy(false)
-      setImportStatus(null)
+    } finally {
+      if (mountedRef.current && recordingEpochRef.current === epoch) setBusy(false)
     }
   }
+  const applySilenceCut = () => void editTranscript("meeting.apply_silence_cut")
+  const bulkLabelSpeaker = () => void editTranscript("meeting.bulk_speaker")
+  const onImportTextFile = (file: File | null) => file && editTranscript("meeting.import_text", file)
 
   const onImportReferenceFile = async (file: File | null) => {
     if (!file || busy || capturing) return
@@ -1734,9 +1734,16 @@ export function MeetingPanel(props: {
     importDoneRef.current = new Promise<boolean>(resolve => { resolveImport = resolve })
     let channel: ReturnType<typeof createMeetingRuntimeChannel> | undefined
     let externalJob: Extract<Awaited<ReturnType<typeof beginMeetingExternalImport>>, { ok: true }> | undefined
+    let desktopFile = false
+    let desktopRemote = false
 
     try {
-      channel = createMeetingRuntimeChannel(() => {}, () => {})
+      channel = createMeetingRuntimeChannel(() => {}, () => {
+        if (desktopFile || desktopRemote) {
+          importAbortRef.current = true
+          controller.abort()
+        }
+      })
       let target
       try { target = meetingAsrState(await channel.request({ type: "meeting.asr.get" })) } catch { /* report below */ }
       if (importAbortRef.current) {
@@ -1749,9 +1756,27 @@ export function MeetingPanel(props: {
         return
       }
       const external = target.mode === "external"
+      desktopRemote = external && target.desktop_remote === true
+      if (desktopRemote && target.desktop_live) {
+        setError("实时转写不包含文件导入。请结束当前授权，单独允许一次文件转写。")
+        setImportStatus("音频未发送。")
+        return
+      }
+      desktopFile = !external && target.desktop_file === true
+      const nonce = target.desktop_file_nonce
+      if (desktopFile && (!target.ready || target.model !== activeModelId || typeof nonce !== "string" || !/^[a-f0-9-]{36}$/.test(nonce))) {
+        setError("请先在桌面会议页选择 Whisper 模型并点击「允许转写一份音频文件」")
+        setImportStatus("音频未发送。")
+        return
+      }
+      if ((desktopFile || desktopRemote) && hasPreviousText) {
+        setError("请先保存当前转写并打开空白会议，再导入音频文件。")
+        setImportStatus("音频未发送。")
+        return
+      }
       externalImportActiveRef.current = external
       if (external && !target.ready) {
-        setError(meetingAsrError("external_unconfigured"))
+        setError(desktopRemote ? "请先在桌面会议页核对外部地址并允许一次文件转写。" : meetingAsrError("external_unconfigured"))
         setImportStatus("音频未发送。")
         return
       }
@@ -1769,7 +1794,7 @@ export function MeetingPanel(props: {
       setImportStatus("解码音频…")
       const decoded = await fileToWavSegments(file, external ? {
         segmentMs: target.segmentMs, keepShortTail: true, encodeOnDemand: true,
-      } : undefined)
+      } : desktopFile ? { encodeOnDemand: true } : undefined)
       if (importAbortRef.current) {
         setImportStatus("已取消导入，音频未发送。")
         return
@@ -1806,12 +1831,18 @@ export function MeetingPanel(props: {
       }
 
       let id = meetingId
+      if ((desktopFile || desktopRemote) && (!mountedRef.current || meetingIdRef.current !== id || transcriptRef.current !== previousText)) {
+        setError("会议或编辑内容已变化，请重新选择音频。")
+        setImportStatus("音频未发送。")
+        return
+      }
       if (!id) {
         const created = await persistenceRef.current.create({
           title: title || file.name.replace(/\.[^.]+$/, ""),
           thread_id: state.activeThreadId || undefined,
         })
         id = created.id
+        if (desktopFile || desktopRemote) meetingIdRef.current = created.id
         setMeetingId(id)
       }
       if (!id) {
@@ -1829,6 +1860,7 @@ export function MeetingPanel(props: {
       if (external) {
         setImportStatus("核对本次发送的音频段…")
         const job = await beginMeetingExternalImport({
+          desktop: desktopRemote,
           request: channel.request, configIdentity: target.configIdentity, segments: decoded.segments, lang: liveLang,
           requestTimeoutMs: target.requestTimeoutMs, signal: controller.signal,
         })
@@ -1845,6 +1877,16 @@ export function MeetingPanel(props: {
       liveTextRef.current = []
 
       const total = decoded.segments.length
+      const totalFrames = Math.round(decoded.segments[total - 1]!.t1Sec * 16_000)
+      if (desktopFile) {
+        const bound = await persistenceRef.current.request(id, "meeting.get", "meeting.get_result")
+        if (bound.desktop_file_nonce !== nonce || !mountedRef.current || controller.signal.aborted ||
+            meetingIdRef.current !== id || transcriptRef.current !== previousText || bound.transcript.length) {
+          setError("文件转写授权或会议已变化，请重新选择文件。")
+          setImportStatus("音频未发送。")
+          return
+        }
+      }
       let failedAt: number | null = null
       let done = 0
       const pcms: Uint8Array[] = []
@@ -1856,14 +1898,19 @@ export function MeetingPanel(props: {
         if (importAbortRef.current) break
         const seg = decoded.segments[i]!
         setImportStatus(`${sourceLabel} ${i + 1}/${total} 段…`)
-        const sid = `mtg-imp-${id}-${i}-${Date.now().toString(36)}`
+        const sid = desktopFile ? `mtg-imp-native-${id}-${i}-${nonce}` : `mtg-imp-${id}-${i}-${Date.now().toString(36)}`
         const r: { ok: true; text: string } | { ok: false; code: string; delivery?: MeetingAsrDelivery } = externalJob
           ? await externalJob.transcribe(seg) : await transcribeWavViaStt({
           wav: seg.wav,
           sessionId: sid,
           lang: liveLang,
           modelId: activeModelId,
-          send: sendViaRuntime,
+          desktop: desktopFile ? { totalFrames, endFrame: Math.round(seg.t1Sec * 16_000) } : undefined,
+          send: desktopFile ? message => {
+            chrome.runtime.sendMessage(message, reply => {
+              if (chrome.runtime.lastError || reply?.ok !== true) controller.abort()
+            })
+          } : sendViaRuntime,
           onMessage: subscribeVoiceStt,
           signal: controller.signal,
         })
@@ -1881,13 +1928,38 @@ export function MeetingPanel(props: {
           // One physical line per segment so PCM stays aligned (dual-review nit)
           const oneLine = r.text.trim().replace(/\s*\n+\s*/g, " ")
           texts.push(oneLine)
-          if (!hasPreviousText) pcms.push(wavToRawPcm(seg.wav))
+          if (!desktopFile && !desktopRemote && !hasPreviousText) pcms.push(wavToRawPcm(seg.wav))
           // local preview (speaker optional)
-          appendLocalAndRemote(oneLine, id)
+          if (!desktopFile) appendLocalAndRemote(oneLine, id)
         }
         done = i + 1
       }
       linePcmRef.current = hasPreviousText ? [] : pcms
+      if (desktopFile) {
+        // Rust has already acknowledged journalled originals. Never submit
+        // them again as pasted edits or publish an interrupted recording.
+        if (done !== total || controller.signal.aborted) {
+          importSucceeded = false
+          setImportStatus(`文件转写中断（已确认 ${done}/${total} 段），可在桌面档案中核对已保存的文字。`)
+          return
+        }
+        const saved = await persistenceRef.current.request(id, "meeting.get", "meeting.get_result")
+        if (!mountedRef.current || meetingIdRef.current !== id || controller.signal.aborted) return
+        if (saved.transcript.length !== texts.length || !saved.ended_at ||
+            !texts.every((text, i) => saved.transcript[i]?.text === text)) throw new Error("未核对到完整的文件转写")
+        if (transcriptRef.current !== previousText) {
+          setImportStatus("文件已转写，请在桌面打开原稿。编辑框保留了后续输入。")
+          return
+        }
+        const formatted = formatLinesFromMeeting(saved.transcript)
+        setTranscript(formatted)
+        transcriptRef.current = formatted
+        transcriptDirtyRef.current = false
+        setTurns(saved.original_transcript || [])
+        setStatus(saved.status)
+        setImportStatus(formatted ? "已在桌面保存转写原稿，未保留音频。请在桌面授权后校订或标注说话人。" : "音频中没有识别到可用语音，未生成空白档案。")
+        return
+      }
 
       // Single set_transcript so line count == features (avoid append race before diarize)
       if (texts.length > 0 && id) {
@@ -1910,14 +1982,7 @@ export function MeetingPanel(props: {
         }
         // Restore default-speaker when not auto-diarizing (Mtg2 contract)
         if (sp && !hasPreviousText && !autoDiarizeAfterImport) {
-          setTimeout(() => {
-            sendViaRuntime({
-              type: "meeting.bulk_speaker",
-              v: 1,
-              id,
-              speaker: sp,
-            })
-          }, 100)
+          await persistenceRef.current.request(id, "meeting.bulk_speaker", "meeting.updated", { speaker: sp })
         }
       }
 
@@ -1942,6 +2007,11 @@ export function MeetingPanel(props: {
       dispatch({ type: "SET_MEETING_CAPTURE_ACTIVE", active: false })
     } catch (cause) {
       importSucceeded = false
+      if (desktopFile) {
+        setError(cause instanceof Error ? cause.message : "转写未完成")
+        setImportStatus("请在桌面核对已保存的文字。原音频文件未改变。")
+        return
+      }
       setError(cause instanceof Error ? `${cause.message}；已识别文字仍在，请点击「保存转写」后重试` : "音频导入失败，已保留现有转写；请点击「保存转写」后重试")
       setImportStatus("导入未完成，已识别文字保留在编辑稿中")
     } finally {
@@ -1991,6 +2061,57 @@ export function MeetingPanel(props: {
       return false
     }
     return true
+  }
+
+  const nativeGrouping = liveTarget?.desktop_file === true || liveTarget?.desktop_remote === true
+  const groupDesktopSpeech = async () => {
+    const id = meetingIdRef.current
+    if (!id || !nativeGrouping || !ensureAck() || capturing || busy) return
+    if (liveTarget?.desktop_remote || (diarizeK !== 0 && (diarizeK < 2 || diarizeK > 6))) { setError("请使用本机转写，选择自动或 2 到 6 个声音分组"); return }
+    const previous = transcriptRef.current
+    const epoch = recordingEpochRef.current
+    const current = () => mountedRef.current && meetingIdRef.current === id && recordingEpochRef.current === epoch
+    setBusy(true)
+    setImportStatus("正在核对分组授权和原稿…")
+    setError(null)
+    try {
+      const rpc = persistenceRef.current
+      await rpc.waitForWrites(id)
+      const saved = await rpc.request(id, "meeting.get", "meeting.get_result")
+      if (!current()) return
+      const scope = saved.desktop_acoustic
+      if (!scope?.token || !Number.isSafeInteger(scope.usable)) throw new Error("请在开始转写前，在桌面允许本次声学分组。仅限本次完整原稿。")
+      if (scope.failed === true) throw new Error("有片段未取得 3D-Speaker 特征。请核对权重和音频，原稿已保留。")
+      const method = scope.method === "embedding" ? "embedding" : "audio_cluster"
+      if (scope.method !== undefined && method !== scope.method) throw new Error("分组方法已变化，请重新授权。")
+      if (method === "embedding" && scope.usable < Math.max(2,diarizeK)) throw new Error("未署名片段不足，请减少分组数量。")
+      if (method === "audio_cluster" && scope.usable < 2 * Math.max(2,diarizeK)) throw new Error(`可用的未署名语音仅 ${scope.usable} 段。每组至少需要两段，请减少分组数或手动标注。`)
+      const normalized = (s: string) => s.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join("\n")
+      if (previous !== transcriptRef.current || normalized(previous) !== normalized(formatLinesFromMeeting(saved.transcript))) {
+        throw new Error("编辑稿与原稿不同，已保留现有文字。请在桌面校阅原稿。")
+      }
+      const updated = await rpc.request(id, "meeting.auto_diarize", "meeting.diarized", {
+        mode: method, k: diarizeK, preserve_manual: true, privacy_ack_v1: true, desktop_acoustic_token: scope.token,
+      })
+      if (!current()) return
+      if (transcriptRef.current !== previous) throw new Error("已在桌面另存分组结果。编辑框保留后续输入。")
+      const formatted = formatLinesFromMeeting(updated.transcript)
+      const chosen = desktopGroupCount(updated.diarize, diarizeK, scope.usable, method)
+      if (!formatted.trim() || chosen === null) throw new Error("无法核对分组结果，请在桌面查看")
+      transcriptRef.current = formatted
+      transcriptDirtyRef.current = false
+      setTranscript(formatted)
+      setReadingOriginal(false)
+      if (updated.minutes?.stale) setMinutesStale(true)
+      setImportStatus(`已按 ${method === "embedding" ? "3D-Speaker" : "声音特征"} 试分 ${chosen} 组，已有署名保留。请逐段复核，组号不代表真实身份。`)
+    } catch (cause) {
+      if (current()) {
+        setImportStatus(null)
+        setError(cause instanceof Error ? cause.message : "本次声学分组未完成")
+      }
+    } finally {
+      if (current()) setBusy(false)
+    }
   }
 
   const runAutoDiarize = (mode: "embedding" | "audio_cluster" | "text_gap") => {
@@ -2143,6 +2264,7 @@ export function MeetingPanel(props: {
 
   const localReadyLabel = !companionConnected
     ? "Companion 未连接"
+    : meetingOnDevice ? "macOS 系统语音 · 仅在设备端识别 · 当前系统语言"
     : !localModelReady || !localBinaryReady
       ? "本机 STT 未就绪"
       : !localEngineReady ? "本机模型已就绪，识别引擎未启用" : `本机 Whisper · ${activeModelId} · 按段转写`
@@ -2151,8 +2273,10 @@ export function MeetingPanel(props: {
   if (!companionConnected) startBlocker = "请先连接 Companion"
   else if (!ack || (!externalLive && !state.voicePrivacyAckV2)) startBlocker = "请先确认下方的隐私说明"
   else if (!props.purpose && !meetingId) startBlocker = "请先新建会议会话"
+  else if (externalLive && liveTarget?.desktop_remote && !desktopStream) startBlocker = "请在桌面会议页单独允许一次实时外部转写。"
+  else if (desktopStream && desktopInput) startBlocker = "本次外部转写仅支持麦克风。请切换采集来源。"
   else if (externalLive && !liveTarget?.ready) startBlocker = "请先配置会议转写服务"
-  else if (!externalLive && (!localBinaryReady || !localModelReady)) startBlocker = "请先安装本机组件与模型"
+  else if (!externalLive && (!localBinaryReady || !liveModelReady)) startBlocker = "请先安装本机组件与模型"
   else if (!externalLive && !localEngineReady) startBlocker = "请先启用本机转写"
   const hasCaptureControls = capturing || view === "transcript" || view === "materials"
   const showingDocument = !capturing && view === "minutes" && !!minutesMd
@@ -2193,7 +2317,7 @@ export function MeetingPanel(props: {
             dispatch({ type: "SET_VOICE_PRIVACY_ACK_V2", ack: true })
             setError(null)
             // Companion refuses voice.stt.* unless sttEngine=local — flip if model ready.
-            if (!props.purpose && localModelReady && localBinaryReady) {
+            if (!props.purpose && !meetingOnDevice && localModelReady && localBinaryReady) {
               // Companion validate requires source:"settings" for set_engine (settings dual fence).
               sendViaRuntime({
                 type: "voice.model.set_engine",
@@ -2208,7 +2332,7 @@ export function MeetingPanel(props: {
           同意本机语音隐私说明
           {!props.purpose && localModelReady && localBinaryReady ? "并启用本机转写" : ""}
         </button>
-        {!localModelReady || !localBinaryReady ? (
+        {!liveModelReady || !localBinaryReady ? (
           <div style={{ marginTop: 6, fontSize: 10, color: tokens.warning }}>
             模型或本机组件未就绪时：侧栏 ⋯ → 设置 → 输入与语音 → 下载组件/模型 → 启用本机转写。
           </div>
@@ -2224,12 +2348,12 @@ export function MeetingPanel(props: {
     >
       <ul style={{ margin: 0, paddingLeft: 18 }}>
         <li>会创建本地会话产物（转写 ± 可选音频）。</li>
-        <li>{preRecordRetentionNotice(props.purpose, desktopInput)}</li>
+        <li>{retentionNotice}</li>
         <li>生成纪要将把转写文本发给你已配置的 LLM。</li>
         <li>默认设置下，会议录音在本机转写；不会自动开始录音。选用外部转写时，每次录制或导入前都需确认模型与音频接收地址。</li>
         <li>多方录音法律合规由你负责。</li>
       </ul>
-      <p>桌面录制的视频及所选声音保存在本机会议目录。打开这场会议的「会议回放」即可播放，删除会议时会一并清除。</p>
+      <p>桌面录制的视频及所选声音保存在本机会议目录。{nativeGrouping ? "本次授权期间可在「会议回放」播放，结束授权后可在桌面查看或归档。" : "打开这场会议的「会议回放」即可播放，删除会议时会一并清除。"}</p>
     </MeetingPrivacyGate>
 
   </>
@@ -2276,7 +2400,8 @@ export function MeetingPanel(props: {
         >
           {capturing ? "结束并收起" : "收起会议"}
         </button>
-        {props.purpose === "meeting" && meetingId && !capturing && (confirmDelete
+        {props.purpose === "meeting" && meetingId && !capturing && companionConnected && (nativeGrouping
+          ? <span className="meeting-context">结束授权后可在桌面归档</span> : confirmDelete
           ? <>
             <button type="button" className="cm-p-link" disabled={busy} onClick={() => void deleteOpenMeeting()}>确认删除这场会议</button>
             <button type="button" className="cm-p-link" disabled={busy} onClick={() => setConfirmDelete(false)}>取消</button>
@@ -2291,9 +2416,9 @@ export function MeetingPanel(props: {
       {hasCaptureControls && <div className="meeting-capture-actions" data-recording={capturing}>
         {!capturing && MeetingCaptureNotices({
           outbound: meetingOutboundNotice(liveTarget),
-          retention: preRecordRetentionNotice(props.purpose, desktopInput),
+          retention: retentionNotice,
           startDisabled: busy || !!startBlocker,
-          startLabel: desktopInput ? "准备桌面会议录制" : props.purpose === "transcribe" ? "开始转写" : "开始录制",
+          startLabel: desktopStream ? "确认外部转写" : desktopInput ? "准备桌面会议录制" : props.purpose === "transcribe" ? "开始转写" : "开始录制",
           startTitle: startBlocker || undefined,
           startStyle: btnStyle(true),
           blocker: startBlocker,
@@ -2373,7 +2498,7 @@ export function MeetingPanel(props: {
         <span style={{ fontSize: 11, color: tokens.textSecondary }}>{externalLive ? liveTarget?.model + " · 按段转写" : localReadyLabel}</span>
         <button type="button" hidden={capturing} data-testid="meeting-open-voice-settings" disabled={capturing || busy}
           onClick={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "model-meeting-transcribe" })} style={linkBtn}>会议转写设置</button>
-        {!externalLive && (!localModelReady || !localBinaryReady) && <button type="button" disabled={capturing || busy}
+        {!externalLive && (!liveModelReady || !localBinaryReady) && <button type="button" disabled={capturing || busy}
           onClick={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "input-dictation-engine" })} style={linkBtn}>本机组件与模型</button>}
         {!externalLive && !localEngineReady && <button type="button" data-testid="meeting-enable-local-stt"
           disabled={enablingLocal || !companionConnected || !localModelReady || !localBinaryReady || !state.voicePrivacyAckV2}
@@ -2419,7 +2544,7 @@ export function MeetingPanel(props: {
             setRetainFrames(e.target.checked)
             try { localStorage.setItem("cmspark-meeting-retain-frames", e.target.checked ? "1" : "0") } catch { /* storage unavailable */ }
           }} /> 保留画面要点（本机）</label>}
-        <label>转写语言 <select value={liveLang} disabled={capturing || busy} onChange={event => setLiveLang(event.target.value)}>
+        <label>转写语言 <select value={meetingOnDevice ? "system" : liveLang} disabled={meetingOnDevice || capturing || busy} onChange={event => setLiveLang(event.target.value)}>
           {meetingLanguages.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
 
@@ -2622,7 +2747,7 @@ export function MeetingPanel(props: {
         </label>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
           <label style={{ fontSize: 11, color: tokens.textSecondary }}>
-            聚类 K
+            {nativeGrouping ? "声音组数" : "聚类 K"}
             <select
               data-testid="meeting-diarize-k"
               value={diarizeK}
@@ -2639,9 +2764,11 @@ export function MeetingPanel(props: {
             </select>
           </label>
           <span style={{ fontSize: 10, color: tokens.textSecondary }}>
-            「自动」按说话人嵌入聚类估计人数（本机 · 实验 · 只标发言人N，非身份识别）
+            {liveTarget?.desktop_remote ? "外部转写请手动署名。声音分组仅用于本机转写。" :
+              nativeGrouping ? "开始转写前，请在桌面选择声学分组或 3D-Speaker。自动尝试 2 至 6 组，结果需复核。" :
+              "「自动」按说话人嵌入聚类估计人数（本机 · 实验 · 只标发言人N，非身份识别）"}
           </span>
-          <label style={{ fontSize: 11, color: tokens.textSecondary, display: "flex", gap: 4, alignItems: "center" }}>
+          {!nativeGrouping && <label style={{ fontSize: 11, color: tokens.textSecondary, display: "flex", gap: 4, alignItems: "center" }}>
             <input
               type="checkbox"
               checked={autoDiarizeAfterImport}
@@ -2649,7 +2776,7 @@ export function MeetingPanel(props: {
               onChange={(e) => setAutoDiarizeAfterImport(e.target.checked)}
             />
             音频导入后自动标（实验）
-          </label>
+          </label>}
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
           <button
@@ -2671,6 +2798,12 @@ export function MeetingPanel(props: {
           >
             全部标为默认
           </button>
+          {nativeGrouping ? <button type="button" data-testid="meeting-native-group"
+            disabled={busy || capturing || !ack || !meetingId || liveTarget?.desktop_remote === true}
+            onClick={() => void groupDesktopSpeech()} style={btnStyle(false)}
+            title="只根据已授权的临时声学特征分组，保留原稿和已有署名，结果需人工复核。">
+            声音分组（实验）
+          </button> : <>
           <button
             type="button"
             data-testid="meeting-auto-diarize-audio"
@@ -2701,6 +2834,7 @@ export function MeetingPanel(props: {
           >
             弱标（交替）
           </button>
+          </>}
           <button
             type="button"
             data-testid="meeting-import-text"

@@ -83,7 +83,7 @@ test("#230 浮窗 HTTP 面：/api/skills/toggle 返回 404 且不派发", async 
         headers: { "x-cmspark-overlay-token": token },
       }, (res) => {
         let body = ""
-        res.on("data", (chunk) => { body += chunk })
+        res.setEncoding("utf8").on("data", (chunk) => { body += chunk })
         res.on("end", () => resolve({ status: res.statusCode ?? 0, body }))
       })
       req.on("error", reject)
@@ -99,7 +99,7 @@ test("#230 浮窗 HTTP 面：/api/skills/toggle 返回 404 且不派发", async 
         },
       }, (res) => {
         let body = ""
-        res.on("data", (chunk) => { body += chunk })
+        res.setEncoding("utf8").on("data", (chunk) => { body += chunk })
         res.on("end", () => resolve({ status: res.statusCode ?? 0, body }))
       })
       req.on("error", reject)
@@ -156,7 +156,7 @@ test("#230 浮窗 HTTP 面：/api/skills/toggle 返回 404 且不派发", async 
         },
       }, (res) => {
         let body = ""
-        res.on("data", (chunk) => { body += chunk })
+        res.setEncoding("utf8").on("data", (chunk) => { body += chunk })
         res.on("end", () => resolve({ status: res.statusCode ?? 0, body }))
       })
       req.on("error", reject)

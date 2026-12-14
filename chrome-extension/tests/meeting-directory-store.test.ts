@@ -221,6 +221,42 @@ test("G-013 review fix: failed meeting.video.finish still closes IndexedDB owner
   }
 })
 
+test("negotiated verification repeats only the identical finish until a matching terminal receipt", async () => {
+  const row: ScreenRecording = { id: "recording", started: 0, mime: "video/webm", chunks: 0,
+    bytes: 0, elapsedMs: 2600, state: "open", detail: "" }
+  const sent: Record<string, unknown>[] = []
+  const reply = { v: 1, id: "meeting", capture_id: row.id, verification_contract: 1 }
+  const store = meetingDirectoryStore(async (frame, timeout) => {
+    assert.equal(timeout, 20_000)
+    if (frame.type === "meeting.video.open") return { ...reply, type: "meeting.video.opened" }
+    if (frame.type === "meeting.video.append") return { ...reply, type: "meeting.video.appended", offset: 5 }
+    sent.push(frame)
+    if (sent.length === 1) return { ...reply, type: "meeting.video.verifying" }
+    return { ...reply, type: "meeting.video.finished", partial: false }
+  }, reply.id, row.id)
+  await store.save(row)
+  const final = await store.append(row, new Blob(["hello"]), row.elapsedMs)
+  await store.save({ ...final, state: "complete" })
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].offset, 5)
+  assert.equal(sent[0].verification_contract, 1)
+  assert.deepEqual(sent[0], sent[1])
+})
+
+test("an incorrect capture, progress downgrade or partial receipt cannot finish a negotiated recording", async () => {
+  const row: ScreenRecording = { id: "recording", started: 0, mime: "video/webm", chunks: 0,
+    bytes: 0, elapsedMs: 2600, state: "open", detail: "" }
+  const base = { v: 1, id: "meeting", capture_id: row.id, verification_contract: 1 }
+  for (const mismatch of [{ capture_id: "other" }, { verification_contract: undefined }, { partial: true }, { type: "unrelated" }]) {
+    const store = meetingDirectoryStore(async frame => frame.type === "meeting.video.open"
+      ? { ...base, type: "meeting.video.opened" }
+      : { ...base, type: "meeting.video.finished", partial: false, ...mismatch }, base.id, row.id)
+    await store.save(row)
+    const rejected = await store.save({ ...row, state: "complete" }).then(() => false, () => true)
+    assert.equal(rejected, true)
+  }
+})
+
 function walkTsFiles(dir: string, out: string[] = []): string[] {
   if (!fs.existsSync(dir)) return out
   for (const name of fs.readdirSync(dir) as unknown as string[]) {

@@ -14,12 +14,15 @@ const handoffReasons = new Map([
   ['send', ['send-zero', 'send-nonzero']],
 ])
 
+// The receipt is two lines, an entry and the refusal or send result. The second line carries one
+// number once both clocks were read: the browser's creation time against the recorded spawn, in
+// milliseconds, signed and no larger than five digits.
 function parseHandoffReceipt(output) {
   if (output === '') return { receipt: 'missing' }
   if (typeof output !== 'string' || output.length > 128) return { receipt: 'invalid' }
-  const match = /^QC917 (\d+) entry\r?\n(?:QC917 (\d+) ([a-z]+) ([a-z-]+)\r?\n)?$/.exec(output)
+  const match = /^QC917 (\d+) entry\r?\n(?:QC917 (\d+) ([a-z]+) ([a-z-]+)(?: d=(-?\d{1,5}))?\r?\n)?$/.exec(output)
   if (!match || match[0] !== output) return { receipt: 'invalid' }
-  const [, entry, returned, stage, reason] = match
+  const [, entry, returned, stage, reason, delta] = match
   const entryTick = Number(entry)
   if (!Number.isSafeInteger(entryTick)) return { receipt: 'invalid' }
   if (!returned) return { receipt: 'entry-only', entryTick }
@@ -28,7 +31,7 @@ function parseHandoffReceipt(output) {
     return { receipt: 'invalid' }
   }
   const attempted = stage === 'send'
-  return { receipt: 'complete', entryTick, returnTick, stage, reason, attempted }
+  return { receipt: 'complete', entryTick, returnTick, stage, reason, attempted, ...(delta === undefined ? {} : { startDelta: Number(delta) }) }
 }
 
 function observeQuickChatChildren({ profile, isBrowser, matchesAppLaunch, helperExe, helperScript }, record) {
@@ -86,4 +89,29 @@ function observeQuickChatChildren({ profile, isBrowser, matchesAppLaunch, helper
   }
 }
 
-module.exports = { observeQuickChatChildren, parseHandoffReceipt, uptimeTick }
+// The Chrome app target URL exists before the first document commits. Observe
+// the first matching HTTP exchange independently of the renderer and caption.
+// Never write the URL, headers, cookie or response body to the trace.
+function observeQuickChatDocument(port, record) {
+  const starts = channel('http.server.request.start')
+  let active = true
+  function stop() {
+    active = false
+    starts.unsubscribe(start)
+  }
+  function start({ request, response }) {
+    if (!active || request.socket.localAddress !== '127.0.0.1' || request.socket.localPort !== port ||
+        request.headers.host !== '127.0.0.1:' + port || request.method !== 'GET' || request.url !== '/') return
+    starts.unsubscribe(start)
+    const emit = event => {
+      if (active) record({ role: 'document', event, tick: uptimeTick() })
+    }
+    emit('request')
+    response.once('finish', () => emit(response.statusCode === 200 ? 'finish' : 'non-200'))
+    response.once('close', () => { if (!response.writableFinished) emit('interrupted') })
+  }
+  starts.subscribe(start)
+  return stop
+}
+
+module.exports = { observeQuickChatChildren, observeQuickChatDocument, parseHandoffReceipt, uptimeTick }

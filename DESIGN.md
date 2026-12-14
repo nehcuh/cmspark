@@ -1,7 +1,7 @@
 # Design
 
 ## Source of truth
-Active · 2026-12-01 · [Desktop visual direction #957](https://github.com/nehcuh/cmspark/issues/957) · [Design comparisons and interaction references](docs/design/desktop-957/README.md). Existing capability contracts follow [#752](https://github.com/nehcuh/cmspark/issues/752), [#753](https://github.com/nehcuh/cmspark/issues/753), [#754](https://github.com/nehcuh/cmspark/issues/754), [#481](https://github.com/nehcuh/cmspark/issues/481), [#488](https://github.com/nehcuh/cmspark/issues/488), [#490](https://github.com/nehcuh/cmspark/issues/490), [#497](https://github.com/nehcuh/cmspark/issues/497).
+Active · 2026-12-12 · [Desktop visual direction #957](https://github.com/nehcuh/cmspark/issues/957) · [Design comparisons and interaction references](docs/design/desktop-957/README.md). Existing capability contracts follow [#752](https://github.com/nehcuh/cmspark/issues/752), [#753](https://github.com/nehcuh/cmspark/issues/753), [#754](https://github.com/nehcuh/cmspark/issues/754), [#481](https://github.com/nehcuh/cmspark/issues/481), [#488](https://github.com/nehcuh/cmspark/issues/488), [#490](https://github.com/nehcuh/cmspark/issues/490), [#497](https://github.com/nehcuh/cmspark/issues/497).
 This is the current UI/UX contract for the extension workspace, summoner, settings,
 code panel, terminal, confirmation cockpit, meetings, graphs and tray. It consolidates
 #469 / #471 / #473 / #474 / #476 / #477 instead of appending competing layout rules.
@@ -53,7 +53,22 @@ repositories with optional programming agents. Others read websites, dictate a
 message or record meetings. Ordinary conversations require no repository or project.
 
 ## Information architecture
-2026-10-21 approved addition (#752–#754): full workspace starts in Today and offers Todos, Chat, Materials and Activity Records; browser side panel remains chat-first with a brief todo projection and explicit full-workspace entry. Preserve all existing capabilities below. Personal todos have independent handling and feedback states, confirmed source provenance and persistent reminders. Candidate extraction never silently commits a todo. Activity capture is off by default, selected visible frontmost apps only; OCR model processing has a separate opt-in.
+[Task paths and settings map #1092](docs/superpowers/specs/2026-12-12-workspace-navigation.md)
+and [interactive screenshots](docs/design/workspace-1092/index.html) cover the current release candidate.
+The full workspace starts in Today and offers Todos, Chat, Meetings, Resources & Tools
+and Activity Records. The browser side panel opens in Chat with a brief todo projection
+and an explicit full-workspace entry (#752–#754). Preserve all existing capabilities below. Personal todos have independent handling and feedback states, confirmed source provenance and persistent reminders. Candidate extraction never silently commits a todo. Activity capture is off by default, selected visible frontmost apps only; OCR model processing has a separate opt-in.
+
+Quick Chat prioritizes recent titles, local calendar groups and search. Move row
+management into a keyboard-accessible menu. Keep the macOS Mini cat exclusive to the
+floating control. Preserve its 46 pt target, solid accessibility variant, pointer and
+menu interactions. The tray remains the process indicator.
+
+Use one tool catalogue across the resources directory, chat shortcuts and composer.
+Scene and Expert are two ways to find one active conversation template. Preview the
+replacement before applying it. Expert delegation has its own proposal and confirmation.
+Search settings locally. Enter navigates locally. Require an explicit request for AI
+suggestions and keep the original view on dismissal.
 
 Semantic settings use the configured AI to generate constrained alternatives with old/new values, reasons and prerequisites. Input/voice-end never applies changes. Users select changes and explicitly apply; stale proposals are rejected and saved values are read back. No secrets or privilege changes through model-generated keys. [Approved design](docs/superpowers/specs/2026-10-21-workspace-and-semantic-settings-design.md).
 
@@ -121,8 +136,14 @@ FocusBand's confirmation/stop priority is authoritative. Cockpit confirmation
 DOM/handlers are outside this visual batch. Resizing never grants desktop privileges.
 
 ## Visual language
+[Workspace and Quick Chat refresh #1087](docs/design/desktop-1087/index.html)
+keeps the brand mark and indigo actions. Use cool neutral surfaces, slate text
+and pale indigo for selected destinations and user messages. The Today heading
+scales from 26 to 34px. Keep the meeting action and the local connection state
+visible. Group secondary tools without removing their accessible labels.
+
 `chrome-extension/src/sidepanel/ui/tokens.ts` owns new React colors; Companion HTML
-mirrors the palette without a new bundler. Use pale violet surface, white reading
+mirrors the palette without a new bundler. Use a white reading
 surface, dark ink and accessible indigo primary/on-primary pairs. System sans,
 14–16px body, 12–14px control labels and a larger responsive headline for the
 active meeting or today. Use 4/8/12/16/24/32px spacing, rounded primary actions,
@@ -149,7 +170,8 @@ respects reduced motion. Automated checks are not a conformance certification.
 ## Responsive behavior
 320–759px: full-width conversation, no fixed wide columns; nonmodal navigation
 bounded to 36dvh (28dvh below 560px height), independently scrollable. At 760px+:
-persistent 220px navigation; conversation reading width up to 780px. ContextPanelHost
+persistent 220px navigation (244px in the full workspace from 1200px);
+conversation reading width up to 780px. ContextPanelHost
 is bounded to min(36dvh, 360px), or 28dvh at short height, and yields to confirmation.
 Wide settings use a bounded centered dialog. Only message/supporting content shrinks;
 composer/stop remain reachable. Long titles wrap/truncate without hiding actions.

@@ -19,6 +19,11 @@ export interface MeetingAsrState {
   segmentMs: number
   requestTimeoutMs: number
   configIdentity: string
+  desktop_file?: boolean
+  /** A Rust host separately authorizes one file or one live meeting. */
+  desktop_remote?: boolean
+  desktop_live?: boolean
+  desktop_file_nonce?: string | null
 }
 
 export function meetingAsrState(reply: any): MeetingAsrState | null {
@@ -52,6 +57,7 @@ const messages: Record<string, string> = {
   external_save_failed: "未能保存会议转写设置。",
   external_save_unknown: "未核对到保存结果，请重新读取设置。",
   external_import_busy: "已有外部会议音频导入进行中。",
+  external_segment_order: "音频段顺序有误，请重新选择文件。",
   external_authorization_required: "本次确认已失效。请重新选择音频并确认。",
   external_unauthorized: "服务拒绝了密钥。",
   external_endpoint: "服务找不到转写接口。",
@@ -89,13 +95,17 @@ function deliveryFrom(response: any, fallback: Delivery): Delivery {
 
 export async function beginMeetingExternalImport(options: {
   request: MeetingAsrRequest
+  desktop?: boolean
   configIdentity: string
   lang?: string
   segments: readonly AudioSegmentWav[]
   requestTimeoutMs: number
   signal: AbortSignal
 }): Promise<Failure | { ok: true; transcribe: (segment: AudioSegmentWav) => Promise<Result>; dispose: () => void }> {
-  const { request, signal } = options
+  const { signal } = options
+  const request: MeetingAsrRequest = (message, timeout) => options.request(
+    options.desktop ? { ...message, desktop_remote: true } : message, timeout,
+  )
   let token: string
   try {
     const segments: Array<{ bytes: number; sha256: string }> = []

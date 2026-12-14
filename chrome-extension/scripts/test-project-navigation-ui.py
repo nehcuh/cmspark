@@ -430,7 +430,7 @@ def test_tools(playwright, directory):
     nav = page.get_by_role("navigation", name="工作区")
     expect(nav.locator("details.cm-nav-tools")).to_have_attribute("open", "")
     current = page.get_by_role("group", name="当前任务")
-    assert current.get_by_role("button").all_inner_texts()[:3] == ["技能", "知识", "历史"]
+    assert current.get_by_role("button").all_inner_texts()[:3] == ["技能", "知识", "操作记录"]
     assert current.get_by_role("button", name="设置", exact=True).count() == 0
     page.screenshot(path=str(shots / "project-nav-960-tools.png"))
     assert nav.get_by_role("button", name="设置", exact=True).count() == 1

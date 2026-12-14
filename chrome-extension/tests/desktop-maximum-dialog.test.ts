@@ -11,6 +11,7 @@ const react = React as any
 const store = storeModule as any
 
 type Offer = {
+  scope?: "launch_only"
   review_id: string
   apps: { token: string; name: string }[]
   receiver: { model: string; endpoint: string } | null
@@ -254,4 +255,14 @@ test("opening Settings refreshes both process grants before the desktop maximum 
   const effect = source.slice(start, end)
   assert.match(effect, /type: "security\.unattended\.status"/)
   assert.match(effect, /type: "computer\.maximum\.get"/)
+})
+
+test("native approval only describes launching the selected programs", () => {
+  const limited = renderDialog({offer:{...VALID_OFFER, receiver:null, scope:"launch_only"}})
+  assert.match(limited.text(),/无参数启动/)
+  assert.doesNotMatch(limited.text(),/自动启动、查看、点击和键入|文字识别|接收模型/)
+  assert.equal(limited.button("提交桌面确认").props.disabled,false)
+  const empty = renderDialog({offer:{...VALID_OFFER, apps:[],receiver:null,scope:"launch_only"}})
+  assert.match(empty.text(),/独立版的浏览器扩展设置/)
+  assert.equal(empty.button("提交桌面确认").props.disabled,true)
 })

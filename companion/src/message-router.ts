@@ -4714,10 +4714,15 @@ async function dispatchMessage(
       return { type: "pack.expert_panel", experts: getExpertPanelData(threadManager, tid) }
     }
     case "pack.save_user": {
+      // The WebSocket envelope replaces id with msg.id, which is absent on create
+      // and identifies a template (not a particular editor) on update.
+      const correlation = typeof rest.request_id === "string" && /^[A-Za-z0-9:_-]{1,100}$/.test(rest.request_id)
+        ? { request_id: rest.request_id } : {}
       // UI-only: user-authored scene templates (system prompt + skills + MCP)
       if (rest.user_gesture !== true) {
         return {
           type: "error",
+          ...correlation,
           error: "pack.save_user requires user_gesture:true (Side Panel only)",
           code: "user_gesture_required",
         }
@@ -4770,7 +4775,8 @@ async function dispatchMessage(
         },
         skillEngine,
       )
-      if (!r.ok) return { type: "error", error: r.error, code: (r as any).code }
+      if (!r.ok) return { type: "error", error: r.error, code: r.code, ...correlation }
+      const saved = { type: "pack.saved_user", id: r.id, pack_id: r.id, packs: r.packs, ...correlation }
 
       // Optional: save then apply to current thread (P1)
       const applyThreadId =
@@ -4789,23 +4795,15 @@ async function dispatchMessage(
         })
         if (!ar.ok) {
           return {
-            type: "pack.saved_user",
-            id: r.id,
-            packs: r.packs,
+            ...saved,
             apply_error: ar.error,
             apply_code: (ar as any).code,
             holders: Array.isArray((ar as any).holders) ? (ar as any).holders : undefined,
           }
         }
-        return {
-          type: "pack.saved_user",
-          id: r.id,
-          packs: r.packs,
-          applied: true,
-          thread: ar.thread,
-        }
+        return { ...saved, applied: true, thread: ar.thread }
       }
-      return { type: "pack.saved_user", id: r.id, packs: r.packs }
+      return saved
     }
     case "pack.delete_user": {
       if (rest.user_gesture !== true) {
@@ -4993,6 +4991,7 @@ async function dispatchMessage(
             try {
               session?.sendToExtension?.({
                 type: "pack.distill_all_progress",
+                ...(typeof rest.id === "string" && rest.id.length <= 100 ? { id: rest.id } : {}),
                 done_batches: p.done_batches,
                 total_batches: p.total_batches,
               })

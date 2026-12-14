@@ -77,7 +77,7 @@ export function createMeetingPersistence({ send, subscribe, timeoutMs = 10_000 }
 
   const request = (meetingId: string, type: string, responseType: string, fields: Record<string, unknown> = {}) =>
     requestFrame(meetingId, type, responseType, fields, message => {
-      if (!message.meeting?.id || (meetingId && message.meeting.id !== meetingId) || !Array.isArray(message.meeting.transcript)) {
+      if (!message.meeting?.id || message.meeting.desktop_read_only === true || (meetingId && message.meeting.id !== meetingId) || !Array.isArray(message.meeting.transcript)) {
         throw new Error("会议保存回执与当前会议不匹配")
       }
       return message.meeting

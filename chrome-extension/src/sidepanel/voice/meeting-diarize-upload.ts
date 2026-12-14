@@ -11,6 +11,18 @@ import { uint8ToBase64, type SttOnMessage, type SttSend } from "./meeting-audio-
 /** wrapPcmS16leAsWav 产出的 canonical 44 字节 WAV 头。 */
 export const WAV_HEADER_BYTES = 44
 
+/** A desktop run reuses authorized features. No PCM upload is involved.
+ * k=0 must be answered with the actual group count and an auto receipt. */
+export function desktopGroupCount(value: unknown, requested: number, usable: number, method: "audio_cluster" | "embedding" = "audio_cluster"): number | null {
+  if (!value || typeof value !== "object" || !Number.isSafeInteger(usable)) return null
+  const receipt = value as Record<string, unknown>
+  const k = receipt.k
+  if (receipt.method !== method || receipt.experimental !== true ||
+    typeof k !== "number" || !Number.isSafeInteger(k) || k < 2 || k > 6 || usable < (method === "embedding" ? k : 2 * k)) return null
+  if (requested === 0 ? receipt.auto !== true : (receipt.auto === true || k !== requested)) return null
+  return k
+}
+
 /** 本地分段器产出的 WAV → 原始 s16le PCM 字节。 */
 export function wavToRawPcm(wav: Uint8Array): Uint8Array {
   return wav.length > WAV_HEADER_BYTES ? wav.subarray(WAV_HEADER_BYTES) : new Uint8Array(0)
