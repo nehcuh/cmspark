@@ -155,7 +155,8 @@ import {
   stripCmsparkSurface,
 } from "./ws/composer-lease"
 import { gateChatCreateOnConductor } from "./ws/l2-conductor"
-import { applyCompanionUiRectEvent } from "./computer/companion-ui-rects"
+import { isChromeExtensionWsOrigin } from "./ws/handshake-surface"
+import { applyCompanionUiRectEvent, companionUiSurfacesFor } from "./computer/companion-ui-rects"
 // Residual extract: MCP redaction used by lifecycle
 export { redactMcpServersForBroadcast } from "./message-router/handlers/mcp"
 
@@ -2165,11 +2166,17 @@ async function dispatchMessage(
     }
 
     case "companion.ui.rect": {
-      const allowSurfaces = stampedSurface === "summoner"
-        ? new Set(["overlay"])
-        : undefined
-      applyCompanionUiRectEvent({ type: "companion.ui.rect", ...rest }, { allowSurfaces })
-      return { type: "companion.ui.rect.ok" }
+      // #723: the cockpit rect is the extension service worker's own report, so
+      // a connection of any other origin may not send or hide it; the summoner
+      // socket stays limited to the overlay. An ordinary registration leaves
+      // with its sender's connection; the cockpit's stays until the extension
+      // reports it hidden, its heartbeat expires, or the companion restarts.
+      const peer = stampedSurface === "summoner" ? "summoner" : isChromeExtensionWsOrigin(session?.origin) ? "extension" : "tray"
+      const applied = applyCompanionUiRectEvent(
+        { type: "companion.ui.rect", ...rest },
+        { allowSurfaces: companionUiSurfacesFor(peer), owner: session?.originWs },
+      )
+      return { type: "companion.ui.rect.ok", ok: applied }
     }
 
     case "composer.lease.get":

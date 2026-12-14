@@ -73,6 +73,7 @@
     "src/sidepanel/mode/mode-controller.ts",
     "src/sidepanel/mode/surface-by-tool.ts",
     "src/cockpit/cockpit-status.ts",
+    "src/cockpit/self-rect-reporter.ts",
     "tests/**/*.ts"
   ],
   "exclude": ["node_modules", "build", ".plasmo", ".test-dist"]
