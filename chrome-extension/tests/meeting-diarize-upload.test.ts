@@ -5,28 +5,11 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {
-  desktopGroupCount,
   diarizeViaEmbeddingUpload,
   wavToRawPcm,
   WAV_HEADER_BYTES,
 } from "../src/sidepanel/voice/meeting-diarize-upload"
 import { LOCAL_STT_MAX_CHUNK_RAW_BYTES } from "../src/sidepanel/voice/local-stt-detect"
-
-test("desktop auto grouping needs a bounded count from the authorized run", () => {
-  const receipt = { method:"audio_cluster", k:3, auto:true, experimental:true }
-  assert.equal(desktopGroupCount(receipt, 0, 6), 3)
-  assert.equal(desktopGroupCount(receipt, 0, 6, "embedding"), null)
-  assert.equal(desktopGroupCount({ ...receipt, method:"embedding" }, 0, 3, "embedding"), 3)
-  assert.equal(desktopGroupCount({ ...receipt, method:"embedding" }, 0, 2, "embedding"), null)
-  assert.equal(desktopGroupCount(receipt, 0, 5), null)
-  assert.equal(desktopGroupCount(receipt, 3, 6), null)
-  assert.equal(desktopGroupCount({ ...receipt, auto:false }, 3, 6), 3)
-  assert.equal(desktopGroupCount(null, 0, 6), null)
-  assert.equal(desktopGroupCount({}, 0, 6), null)
-  for (const invalid of [{ auto:false }, { method:"embedding" }, { k:9 }, { k:1 }, { k:2.1 }, { experimental:false }]) {
-    assert.equal(desktopGroupCount({ ...receipt, ...invalid }, 0, 100), null)
-  }
-})
 
 type Port = {
   sent: any[]

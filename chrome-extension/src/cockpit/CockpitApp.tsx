@@ -495,24 +495,8 @@ export function ConfirmElevated({
   const [pasteBlocked, setPasteBlocked] = useState(false)
   const [failedImageId, setFailedImageId] = useState<string | null>(null)
   const [loadedImageId, setLoadedImageId] = useState<string | null>(null)
-  const [privateFrame, setPrivateFrame] = useState<{ id:string; image:string } | undefined>()
-  useEffect(() => {
-    const id = request.confirmation_id
-    setPrivateFrame(undefined)
-    if (!request.native_preview || request.require_image_review !== true) return
-    let disposed = false
-    chrome.runtime.sendMessage({ type:"cockpit.picture", confirmation_id:id }).then(result => {
-      if (disposed) return
-      if (previewImageSafe(result?.png)) setPrivateFrame({ id, image:result.png })
-      else setFailedImageId(id)
-    }).catch(() => { if (!disposed) setFailedImageId(id) })
-    return () => { disposed = true }
-  }, [request.confirmation_id, request.native_preview, request.require_image_review])
-  const reviewImage = request.native_preview
-    ? privateFrame?.id === request.confirmation_id ? privateFrame.image : undefined
-    : request.preview_image
   const imageReviewed = request.require_image_review === true && loadedImageId === request.confirmation_id &&
-    failedImageId !== request.confirmation_id && !request.preview_unavailable_reason && previewImageSafe(reviewImage)
+    failedImageId !== request.confirmation_id && !request.preview_unavailable_reason && previewImageSafe(request.preview_image)
   const imagePending = request.require_image_review === true && !imageReviewed
   const domain = request.relevant_domains?.[0]
   const relevantApp = request.relevant_apps?.[0]
@@ -600,7 +584,7 @@ export function ConfirmElevated({
           : undefined,
     })
     onResolved(request.confirmation_id)
-    if (canStop && !request.atomic_stop) {
+    if (canStop) {
       chrome.runtime.sendMessage({ type: "chat.abort", threadId: stopTargetId! })
     }
   }
@@ -618,7 +602,7 @@ export function ConfirmElevated({
         </span>
       </div>
       <div style={{ display: "flex", gap: 12 }}>
-        <ConfirmationPreview key={request.confirmation_id} image={reviewImage} required={request.require_image_review}
+        <ConfirmationPreview key={request.confirmation_id} image={request.preview_image} required={request.require_image_review}
           onImageLoad={() => setLoadedImageId(request.confirmation_id)} reason={request.preview_unavailable_reason}
           imageFailed={failedImageId === request.confirmation_id}
           onImageError={() => setFailedImageId(request.confirmation_id)} />

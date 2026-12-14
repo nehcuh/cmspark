@@ -1,4 +1,3 @@
-import { privateActivityPort } from './helpers/activity-private-port'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -22,7 +21,7 @@ for (const [type, milliseconds, response] of [
 ] as const) test(`825 ${type} waits for its bounded native budget and clears the listener after real matching reply`, async () => {
   const listeners = new Set<(m: any) => void>(), sent: any[] = [], delays: number[] = [], cleared: unknown[] = []
   const previousChrome = (globalThis as any).chrome, previousSet = globalThis.setTimeout, previousClear = globalThis.clearTimeout
-  ;(globalThis as any).chrome = { runtime: { connect: privateActivityPort(listeners, sent), onMessage: { addListener: (fn: any) => listeners.add(fn), removeListener: (fn: any) => listeners.delete(fn) }, sendMessage: (m: any) => { sent.push(m); return Promise.resolve({ ok: true }) } } }
+  ;(globalThis as any).chrome = { runtime: { onMessage: { addListener: (fn: any) => listeners.add(fn), removeListener: (fn: any) => listeners.delete(fn) }, sendMessage: (m: any) => { sent.push(m); return Promise.resolve({ ok: true }) } } }
   globalThis.setTimeout = ((_: any, ms: number) => { delays.push(ms); return 825 as any }) as any
   globalThis.clearTimeout = ((timer: any) => { cleared.push(timer) }) as any
   try {
@@ -35,7 +34,7 @@ for (const [type, milliseconds, response] of [
 
 test('825 cancelled preview waiting removes its listener and ignores a late success', async () => {
   const listeners = new Set<(m: any) => void>(), sent: any[] = [], previous = (globalThis as any).chrome
-  ;(globalThis as any).chrome = { runtime: { connect: privateActivityPort(listeners, sent), onMessage: { addListener: (fn: any) => listeners.add(fn), removeListener: (fn: any) => listeners.delete(fn) }, sendMessage: (m: any) => { sent.push(m); return Promise.resolve({ ok: true }) } } }
+  ;(globalThis as any).chrome = { runtime: { onMessage: { addListener: (fn: any) => listeners.add(fn), removeListener: (fn: any) => listeners.delete(fn) }, sendMessage: (m: any) => { sent.push(m); return Promise.resolve({ ok: true }) } } }
   try {
     const cancel = new AbortController(), pending = requestActivity('activity.preview', { app_id: recorded.preview.preview.app_id }, cancel.signal)
     cancel.abort(); let rejected = false; try { await pending } catch (error) { rejected = true; assert.match(String(error), /请求已停止/) }; assert.equal(rejected, true); assert.equal(listeners.size, 0)

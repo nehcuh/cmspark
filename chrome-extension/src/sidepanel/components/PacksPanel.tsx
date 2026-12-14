@@ -10,7 +10,6 @@ import { tokens } from "../ui/tokens"
 import { useContextPanelHostOptional } from "./ContextPanelHost"
 import { ShellFailureNavigation } from "./ShellEnableActions"
 import { ShellProvisionRow, type ShellProvisionRowView } from "./ShellProvisionRow"
-import { NativeWorkspaceSwitch } from "./NativeWorkspaceSwitch"
 import {
   DISTILL_ALL_ENTRY_LABEL,
   DISTILL_DISARM_LABEL,
@@ -49,7 +48,6 @@ import {
 const SECURITY_ARM_CONFIRM_PHRASE = "我了解风险"
 
 export type PackListItem = {
-  pack_revision?: string
   id: string
   name: string
   description?: string
@@ -150,8 +148,6 @@ const SCENE_TOOL_GROUPS: Array<{ title: string; highRisk?: boolean; tools: strin
 ]
 
 type SceneEditorState = {
-  pack_revision?: string
-  copiedFrom?: { pack_id: string; pack_revision: string }
   /** null = create; string = edit existing user pack id */
   id: string | null
   /** #369: expert saves write kind=expert via pack.save_user */
@@ -222,8 +218,6 @@ export function PacksPanel() {
   const [packs, setPacks] = useState<PackListItem[]>([])
   const [loaded, setLoaded] = useState(false)
   const [modules, setModules] = useState<Record<string, ModuleStateView>>({})
-  const [moduleRevision, setModuleRevision] = useState<string>()
-  const nativePolicy = state.config?.native_approval_policy
   const [shellProvision, setShellProvision] = useState<ShellProvisionRowView>("missing")
   const [status, setStatus] = useState("")
   const [busy, setBusyState] = useState<string | null>(null)
@@ -247,11 +241,7 @@ export function PacksPanel() {
   const action = useRef<{ id: string; type: string; packId?: string; revision: number } | null>(null)
   const receiptTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const statusTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const retireAction = (cancel = false) => {
-    const pending = action.current
-    if (cancel && pending && ["pack.distill_all_scan", "pack.distill_expert", "pack.distill_drain"].includes(pending.type)) {
-      void chrome.runtime.sendMessage({type:"pack.distill_cancel", user_gesture:true, id:crypto.randomUUID(), target_id:pending.id}).catch(() => {})
-    }
+  const retireAction = () => {
     action.current = null
     clearTimeout(receiptTimer.current)
     receiptTimer.current = undefined
@@ -290,19 +280,7 @@ export function PacksPanel() {
     /** "all" | 天数（ISO 截止 = now - N 天）。 */
     since: string
     keyword: string
-    review?: {
-      count_id: string
-      selected: number
-      duplicate: boolean
-      estimated_calls: number
-      output_tokens: number
-      omit: number[]
-      page: number
-      pages: number
-      items: {index: number; title: string; indexed: boolean}[]
-    }
   } | null>(null)
-  const confirmedFilter = useRef<{since?: string; exclude_keyword?: string} | undefined>(undefined)
   const [distillAllQueue, setDistillAllQueue] = useState<{
     drafts: DistillAllDraftView[]
     index: number
@@ -332,7 +310,6 @@ export function PacksPanel() {
   const confirmPack = confirmation && confirmation.threadId === state.activeThreadId &&
     confirmation.revision === state.activeThreadSelectionRevision && confirmation.previous === activePackId
     ? packs.find(p => p.id === confirmation.pack.id && p.version === confirmation.pack.version &&
-        p.pack_revision === confirmation.pack.pack_revision &&
         p.has_trust === confirmation.pack.has_trust && p.trust_skip_l2 === confirmation.pack.trust_skip_l2 &&
         !p.disabled && !p.apply_blocked)
     : undefined
@@ -348,21 +325,20 @@ export function PacksPanel() {
     const save = message.type === "pack.save_user"
     const target = save ? message.id : message.type === "pack.suggest_config" ? undefined : message.pack_id
     const owner = { id, type: message.type, packId: typeof target === "string" ? target : undefined, revision: selection.current }
-    retireAction(true)
+    retireAction()
     action.current = owner
     const failed = () => {
       if (action.current !== owner) return
-      retireAction(true)
-      if (owner.type.startsWith("pack.distill_")) setDistillAllConfirm(null)
+      retireAction()
       pendingApplyRef.current = null
       setBusy(null)
       setDistillAllProgress(null)
       flash("请求未确认，请先刷新核对。")
     }
     // A transport ACK alone does not mean the action completed. Never replay a write.
-    const interactive = message.type === "workspace.pick" || message.type === "pack.suggest_config" || message.type === "modules.set_enabled" || message.type === "pack.install" || message.type === "pack.uninstall"
-    const distilling = message.type.startsWith("pack.distill_")
-    receiptTimer.current = setTimeout(failed, message.count_only ? 65_000 : distilling ? 970_000 : interactive ? 120_000 : 20_000)
+    const interactive = message.type === "workspace.pick" || message.type === "pack.suggest_config"
+    const distilling = message.type.startsWith("pack.distill_") && !message.count_only
+    receiptTimer.current = setTimeout(failed, distilling ? 600_000 : interactive ? 120_000 : 20_000)
     // Save uses id for the template itself. Other actions use the standard WS echo.
     void chrome.runtime.sendMessage({ ...message, ...(save ? { request_id: id } : { id }) })
       .then((receipt: any) => { if (receipt?.ok === false) failed() }, failed)
@@ -441,16 +417,6 @@ export function PacksPanel() {
             flash(msg.apply_error ? `模板已保存，但应用失败：${msg.apply_error}` : "已保存，请刷新核对应用结果。", 5000)
           }
         }
-        if (msg.type === "pack.installed" && consume("pack.install", msg.pack_id)) {
-          setBusy(null)
-          setQuery("")
-          setFilter(msg.kind === "expert" ? "expert" : "scene")
-          flash("已安装只读文本模板，当前对话没有变化。")
-        }
-        if (msg.type === "pack.uninstalled" && consume("pack.uninstall", msg.pack_id)) {
-          setBusy(null)
-          flash("已卸载本机副本，原文件保留。")
-        }
         if (msg?.type === "pack.deleted_user" && consume("pack.delete_user", msg.pack_id)) {
           flash("已删除模板", 2500)
           setBusy(null)
@@ -469,7 +435,6 @@ export function PacksPanel() {
             type: "pack.save_user",
             user_gesture: true,
             id: p.id,
-            ...(p.pack_revision ? { pack_revision: p.pack_revision } : {}),
             name: p.name || p.id,
             description: p.description || undefined,
             system_prompt_append: p.system_prompt_append || "",
@@ -488,7 +453,7 @@ export function PacksPanel() {
           flash(p.disabled === true ? "正在启用…" : "正在停用…", 2000)
           return
         } else if (mode === "clone") {
-          // An installed text-only template must not gain tools when duplicated.
+          // 另存为我的：default 不收窄工具；用户可勾「保留工具限制」
           const refs = Array.isArray(p.skill_refs) ? p.skill_refs : []
           const installed = Array.isArray(p.installed_skill_ids) ? p.installed_skill_ids : []
           const kRefs = Array.isArray(p.knowledge_refs) ? p.knowledge_refs : []
@@ -496,7 +461,6 @@ export function PacksPanel() {
           const srcTools = p.tools || { mode: "unchanged", allow: [], deny: [] }
           const srcMode: ToolsModeUi = srcTools.mode === "allowlist" ? "allowlist" : "unchanged"
           const srcAllow = Array.isArray(srcTools.allow) ? [...srcTools.allow] : []
-          const textOnly = p.origin === "installed" && typeof p.installation === "string" && !!p.pack_revision
           cloneToolsRef.current = { mode: srcMode, allow: srcAllow }
           setEditor({
             ...emptyEditor(),
@@ -508,15 +472,12 @@ export function PacksPanel() {
             skill_ids: [...new Set([...refs, ...installed])],
             knowledge_ids: [...new Set([...kRefs, ...kInstalled])],
             mcp_server_ids: Array.isArray(p.mcp_servers) ? p.mcp_servers : [],
-            ...(textOnly ? { copiedFrom: { pack_id:p.id, pack_revision:p.pack_revision } } : {}),
-            tools_mode: textOnly ? "allowlist" : "unchanged",
+            tools_mode: "unchanged",
             tools_allow: srcAllow,
-            preserve_tools: textOnly,
+            preserve_tools: false,
           })
           setSuggestNote(
-            textOnly
-              ? "已复制文本模板，工具保持关闭。新增工具或关联资料需另行确认。"
-              : "已从模板复制。默认不额外限制工具（可勾「保留原场景工具限制」）。可改 prompt / 技能 / 知识库 / Trust 后保存。",
+            "已从模板复制。默认不额外限制工具（可勾「保留原场景工具限制」）。可改 prompt / 技能 / 知识库 / Trust 后保存。",
           )
         } else {
           cloneToolsRef.current = null
@@ -527,7 +488,6 @@ export function PacksPanel() {
           setEditor({
             ...emptyEditor(),
             id: p.id,
-            pack_revision: p.pack_revision,
             kind: p.kind === "expert" ? "expert" : "mission",
             // #369: 查看模式（builtin 只读）与停用包都只读打开
             readOnly: mode === "view" || p.disabled === true,
@@ -619,12 +579,11 @@ export function PacksPanel() {
           tools_allow: [],
         })
       }
-      if (msg?.type === "pack.distill_all_count" && (consume("pack.distill_all_scan") || consume("pack.distill_page"))) {
+      if (msg?.type === "pack.distill_all_count" && consume("pack.distill_all_scan")) {
         // #411: 预点数回包（零 LLM）→ 打开一次性确认弹窗。
         setBusy(null)
         const eligible = typeof msg.eligible === "number" ? msg.eligible : 0
         if (eligible <= 0) {
-          setDistillAllConfirm(null)
           flash("没有可归纳的历史对话（跳过规则/排除条件过滤后为空）", 5000)
           return
         }
@@ -632,7 +591,6 @@ export function PacksPanel() {
           eligible,
           with_digest: typeof msg.with_digest === "number" ? msg.with_digest : 0,
           capped: msg.capped === true,
-          review: typeof msg.count_id === "string" && Array.isArray(msg.items) && Array.isArray(msg.omit) ? msg : undefined,
         }
         setDistillAllConfirm((prev) =>
           prev ? { ...prev, ...next } : { ...next, since: "all", keyword: "" },
@@ -760,20 +718,10 @@ export function PacksPanel() {
           if (generation == null || generation <= appliedList.current) return
           appliedList.current = generation
         }
-        if (msg.modules) {
-          setModules(msg.modules)
-          setModuleRevision(typeof msg.config_revision === "string" ? msg.config_revision : undefined)
-        }
+        if (msg.modules) setModules(msg.modules)
         if (msg.shell_provision === "provided" || msg.shell_provision === "community" || msg.shell_provision === "unavailable") setShellProvision(msg.shell_provision)
         else setShellProvision("unknown")
-        if (busyRef.current === "modules" && pending?.type === "modules.set_enabled") {
-          if (msg.type === "modules.updated" && consume("modules.set_enabled")) {
-            setBusy(null)
-            const enabled = msg.modules?.["devsec-workspace"]?.enabled
-            flash(enabled === true ? "已恢复工作区请求，请重新选择目录。" :
-              enabled === false ? "已停用工作区请求。" : "状态未确认，请刷新本机能力。")
-          }
-        } else if (busyRef.current === "modules") setBusy(null)
+        if (busyRef.current === "modules") setBusy(null)
       }
       if (msg?.type === "workspace.pick_result" && consume("workspace.pick")) {
         setBusy(null)
@@ -793,10 +741,7 @@ export function PacksPanel() {
       }
       if (msg?.type === "error") {
         if (pending && !owned) return
-        if (owned) {
-          retireAction()
-          if (pending.type.startsWith("pack.distill_")) setDistillAllConfirm(null)
-        }
+        if (owned) retireAction()
         const holders = Array.isArray(msg.holders) ? (msg.holders as TrustHolderInfo[]) : []
         if (msg.code === "trust_holder_conflict" && holders.length > 0 && pendingApplyRef.current) {
           const pend = pendingApplyRef.current
@@ -806,7 +751,7 @@ export function PacksPanel() {
           setShellProvision("unknown")
           setBusy(null)
         } else if (busyRef.current === "modules") {
-          if ((owned && pending.type === "modules.set_enabled") || moduleEnableErrorAttributable(msg.error)) {
+          if (moduleEnableErrorAttributable(msg.error)) {
             flash(msg.error || "操作失败", 5000)
             setBusy(null)
           }
@@ -821,7 +766,7 @@ export function PacksPanel() {
     chrome.runtime.onMessage.addListener(handler)
     refresh()
     return () => {
-      retireAction(true)
+      retireAction()
       clearTimeout(statusTimer.current)
       chrome.runtime.onMessage.removeListener(handler)
     }
@@ -844,20 +789,13 @@ export function PacksPanel() {
     if (action.current || pendingApplyRef.current) setBusy(null)
     setDistillAllProgress(null)
     setDistillAllConfirm(null)
-    retireAction(true)
+    retireAction()
     pendingApplyRef.current = null
   }, [state.activeThreadId, state.activeThreadSelectionRevision])
 
   useEffect(() => {
     if (host?.packSegment) { setFilter(host.packSegment); setQuery("") }
   }, [host?.packSegment])
-
-  const readModules = () => { chrome.runtime.sendMessage({type:"modules.list",id:issueModulesListId()}) }
-  useEffect(() => {
-    if (!nativePolicy) return
-    setModuleRevision(undefined)
-    if (state.connectionState === "connected") readModules()
-  }, [nativePolicy, state.configRevision, state.connectionState])
 
   const enableModule = (mod: string) => {
     setBusy("modules")
@@ -911,7 +849,6 @@ export function PacksPanel() {
     sendAction({
       type: "pack.apply",
       pack_id: confirmPack.id,
-      ...(confirmPack.pack_revision ? { pack_revision: confirmPack.pack_revision } : {}),
       thread_id: state.activeThreadId,
       user_gesture: true,
       ...(packNeedsTrustPhrase(confirmPack)
@@ -1216,7 +1153,6 @@ export function PacksPanel() {
   /** 入口：先点数（零 LLM）→ 一次性确认弹窗。 */
   const requestDistillAll = () => {
     if (busy) return
-    confirmedFilter.current = undefined
     setBusy("distill-all")
     sendAction({
       type: "pack.distill_all_scan",
@@ -1227,43 +1163,28 @@ export function PacksPanel() {
 
   /** 弹窗里改排除项 → 重新点数（仍零 LLM；N 实时更新）。 */
   const recountDistillAll = (since: string, keyword: string) => {
-    if (busyRef.current) return
-    confirmedFilter.current = distillAllExclude(since, keyword)
     setDistillAllConfirm((prev) => (prev ? { ...prev, since, keyword } : prev))
     setBusy("distill-all")
     sendAction({
       type: "pack.distill_all_scan",
       count_only: true,
       user_gesture: true,
-      exclude: confirmedFilter.current,
+      exclude: distillAllExclude(since, keyword),
     })
   }
 
-  const changeSelection = (page: number, omit: number[]) => {
-    if (busyRef.current || !distillAllConfirm?.review) return
-    setBusy("distill-all")
-    sendAction({type:"pack.distill_page", count_id:distillAllConfirm.review.count_id, page, omit, user_gesture:true})
-  }
-  const cancelDistill = () => {
-    retireAction(true)
-    setDistillAllConfirm(null)
-    setDistillAllProgress(null)
-    setBusy(null)
-  }
-  const review = distillAllConfirm?.review
-  /** Review is scoped to the exact date boundary used by the count. */
+  /** 确认后开始全量扫描（一次手点；LLM 调用 = 批次数 + 归并 1 次）。 */
   const startDistillAll = () => {
     const c = distillAllConfirm
-    if (!c || busyRef.current || (review && review.selected < 2)) return
+    if (!c) return
     setDistillAllConfirm(null)
     setBusy("distill-all")
     setDistillAllProgress(null)
-    flash("正在分批归纳，请保持面板打开。", 4000)
+    flash("正在全历史归纳…（分批聚类 + 归并，可能需要一两分钟）", 4000)
     sendAction({
       type: "pack.distill_all_scan",
       user_gesture: true,
-      ...(confirmedFilter.current ? {exclude:confirmedFilter.current} : {}),
-      ...(review ? {count_id:review.count_id, repeat:review.duplicate} : {}),
+      exclude: distillAllExclude(c.since, c.keyword),
     })
   }
 
@@ -1345,7 +1266,7 @@ export function PacksPanel() {
     } else if (editor.tools_mode === "allowlist") {
       const allow = [...editor.tools_allow]
       if (editor.skill_ids.length > 0 && !allow.includes("use_skill")) allow.push("use_skill")
-      if (allow.length === 0 && !nativeTemplates) {
+      if (allow.length === 0) {
         flash("「仅允许勾选工具」时请至少勾选一个工具")
         return
       }
@@ -1426,13 +1347,6 @@ export function PacksPanel() {
       phraseForApply = p.trim()
     }
 
-    const changingScope = !!editor.copiedFrom && (toolsPayload.mode !== "allowlist" || toolsPayload.allow.length > 0 ||
-      editor.skill_ids.length > 0 || editor.knowledge_ids.length > 0 || editor.mcp_server_ids.length > 0)
-    if (changingScope && !window.confirm(
-      "原模板没有可用工具和关联资料。此副本将" +
-      (toolsPayload.mode === "allowlist" ? "允许 " + toolsPayload.allow.length + " 个工具" : "使用对话当前的全部可用工具") +
-      "，并关联 " + editor.skill_ids.length + " 个技能、" + editor.knowledge_ids.length + " 篇资料和 " + editor.mcp_server_ids.length + " 个 MCP 连接。确认保存此范围？"
-    )) return
     setBusy(andApply ? "save-apply" : "save")
     if (andApply && state.activeThreadId) {
       pendingApplyRef.current = {
@@ -1447,8 +1361,6 @@ export function PacksPanel() {
       type: "pack.save_user",
       user_gesture: true,
       id: editor.id || undefined,
-      ...(editor.copiedFrom ? { copy_source: {...editor.copiedFrom, scope_confirmed: changingScope} } : {}),
-      ...(editor.pack_revision ? { pack_revision: editor.pack_revision } : {}),
       // #369: 专家保存写 kind=expert（复用 pack.save_user 既有路径）
       kind: editor.kind,
       name: editor.name.trim(),
@@ -1472,22 +1384,8 @@ export function PacksPanel() {
     sendAction({
       type: "pack.delete_user",
       pack_id: p.id,
-      ...(p.pack_revision ? { pack_revision: p.pack_revision } : {}),
       user_gesture: true,
     })
-  }
-
-  const nativeTemplates = !!state.config?.native_approval_policy
-  const installText = (selection: "file" | "folder") => {
-    setBusy("install")
-    flash("请到桌面选择并核对模板。")
-    sendAction({type:"pack.install",selection,user_gesture:true})
-  }
-  const uninstallText = (p: PackListItem) => {
-    if (!nativeTemplates || p.origin !== "installed" || !p.pack_revision) return
-    setBusy("uninstall")
-    flash("请在桌面确认卸载本机副本。")
-    sendAction({type:"pack.uninstall",pack_id:p.id,pack_revision:p.pack_revision,user_gesture:true})
   }
 
   const segment = filter ?? (activePack && isExpertPack(activePack) ? "expert" : "scene")
@@ -1519,7 +1417,6 @@ export function PacksPanel() {
       </div>
       <details style={styles.directory}>
         <summary style={styles.summary}>工作目录 · {workspaceRoot || "使用默认目录"}</summary>
-        {state.nativeDocuments && <p>此处只绑定资料目录，路径会显示在面板上。请到桌面的工作资源中读取资料。运行编程代理需要单独授权。</p>}
         <div style={styles.actions}>
           <button type="button" style={styles.secondaryBtn} onClick={pickWorkspace} disabled={!!busy}>
             {workspaceRoot ? "更换工作区" : "选择工作区"}
@@ -1552,16 +1449,6 @@ export function PacksPanel() {
       <div style={styles.hint}>
         {segment === "scene" ? "按任务预设步骤和工具。每段对话只用一个场景或专家。" : EXPERT_SEGMENT_HINT}
       </div>
-      {nativeTemplates && <details>
-        <summary style={styles.summary}>从本机安装文本模板</summary>
-        <div style={styles.hint}>
-          选择 pack.yaml、只含这份清单的 ZIP 或模板文件夹。恢复旧版个人模板时，选择 packs/installed 下对应的文件夹。仅保留文本，工具全部关闭，已有授权和对话保持不变。
-        </div>
-        <div style={styles.actions}>
-          <button type="button" style={styles.secondaryBtn} disabled={!!busy} onClick={()=>installText("file")}>选择清单或 ZIP</button>
-          <button type="button" style={styles.secondaryBtn} disabled={!!busy} onClick={()=>installText("folder")}>选择模板文件夹</button>
-        </div>
-      </details>}
       <section aria-label={`${noun}列表`} data-testid={segment === "expert" ? "expert-zone" : "scene-zone"}>
         {!loaded && <div role="status" style={styles.empty}>{state.connectionState === "connected" ? "正在读取模板…" : "连接本机服务后可查看模板。"}</div>}
         {loaded && results.length === 0 && <div style={styles.empty} role="status">
@@ -1624,12 +1511,6 @@ export function PacksPanel() {
                     {info ? formatEffectiveToolsLine(info.effective_tools) : "子任务工具范围尚未确认"}
                   </div>}
                   {usageLine && <div style={styles.toolsLine} title="按子任务角色名称匹配，可能存在误差">{usageLine}</div>}
-                  {nativeTemplates && p.origin === "installed" && <div style={styles.actions}>
-                    {!actions?.includes("view") && <button type="button" style={styles.secondaryBtn}
-                      onClick={() => openViewEditor(p)} disabled={!!busy}>查看提示词</button>}
-                    <button type="button" style={styles.secondaryBtn} onClick={()=>uninstallText(p)}
-                      disabled={!!busy || !p.pack_revision || isActive}>{isActive ? "使用中，退出后可卸载" : "卸载本机副本"}</button>
-                  </div>}
                   <div style={styles.meta}>{p.channel} · v{p.version}</div>
                   {user && <div style={styles.actions}>
                     {actions?.includes("disable") && <button type="button" style={styles.secondaryBtn} onClick={() => togglePackDisabled(p)} disabled={!!busy}>
@@ -1674,14 +1555,12 @@ export function PacksPanel() {
               style={styles.secondaryBtn}
               onClick={requestDistillAll}
               disabled={!!busy}
-              title="先核对对话范围，再分批归纳专家"
+              title="扫描全部历史对话（一次性手点；浅层画像分批聚类，深读 ≤20 条）"
               data-testid="distill-all-entry-btn"
             >
               {busy === "distill-all" ? "归纳中…" : DISTILL_ALL_ENTRY_LABEL}
             </button>
           </div>
-          {nativePolicy && !distillAllConfirm && (busy === "distill" || busy === "distill-drain" || busy === "distill-all") &&
-            <button type="button" style={styles.linkBtn} onClick={cancelDistill}>停止归纳</button>}
           {/* #418: 扫描期 per-batch 进度 — 一行文字，回包/失败即清 */}
           {distillAllProgress ? (
             <div style={styles.toolsLine} data-testid="distill-all-progress">
@@ -1757,22 +1636,10 @@ export function PacksPanel() {
       <div style={styles.actions}>
         <button type="button" style={styles.linkBtn} onClick={openSkills}>管理技能</button>
         {!meetingPack && <button type="button" style={styles.linkBtn} onClick={openMeetingWorkbench}>打开会议工作台</button>}
-        {!nativePolicy && <button type="button" style={styles.linkBtn} onClick={openSettings}>网络扫描目标 / 本对话授权 → 设置</button>}
+        <button type="button" style={styles.linkBtn} onClick={openSettings}>网络扫描目标 / 本对话授权 → 设置</button>
       </div>
       <details style={styles.directory}>
         <summary style={styles.summary}>本机能力 · 影响所有对话</summary>
-        {nativePolicy ? <NativeWorkspaceSwitch
-          workspace={modules["devsec-workspace"]}
-          revision={state.connectionState === "connected" && state.configRevision === moduleRevision ? moduleRevision : undefined}
-          busy={!!busy}
-          request={(enabled, revision) => {
-            if (busyRef.current || state.connectionState !== "connected" || revision !== state.configRevision) return
-            setBusy("modules")
-            sendAction({type:"modules.set_enabled",module:"devsec-workspace",enabled,config_revision:revision})
-            flash(enabled ? "请在桌面「工作资源 → 程序与工具」核对恢复请求。" : "正在停用工作区请求…")
-          }}
-          refresh={readModules}
-        /> : <>
         <div style={styles.hint}>开启后仍需满足对话的工具限制与授权要求。</div>
         <ShellProvisionRow view={shellProvision} onOpenProfile={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "tools-capabilities" })} />
         {(["appsec", "devsec-workspace"] as const).map((mod) =>
@@ -1811,7 +1678,6 @@ export function PacksPanel() {
             </button>
           </div>
         ) : null}
-        </>}
       </details>
 
       {/* #411: 全历史归纳一次性确认（N 条摘要发 LLM 必须写明 + 排除项） */}
@@ -1824,33 +1690,7 @@ export function PacksPanel() {
         >
           <div style={styles.modal}>
             <div style={styles.modalTitle}>{DISTILL_ALL_ENTRY_LABEL}？</div>
-            {review ? (
-              <div style={styles.modalP}>
-                <strong>已选 {review.selected} / {distillAllConfirm.eligible} 条对话</strong>
-                <p>发送给本机模型的材料包括 {distillAllConfirm.with_digest} 条脱敏摘要，其余取最近消息的脱敏摘录。最多生成 5 份草稿，请逐份核对引文后手动保存。</p>
-                <div>预计调用 {review.estimated_calls} 次，输出上限 {review.output_tokens.toLocaleString()} tokens。最多运行 15 分钟。</div>
-                {review.duplicate && <p role="alert">已归纳过相同内容。重新生成会再次调用模型。</p>}
-                <div style={{display:"flex",alignItems:"center",gap:8,marginTop:8}}>
-                  <button style={styles.linkBtn} disabled={!!busy || !review.omit.length} onClick={() => changeSelection(review.page, [])}>全选所有页</button>
-                  <button style={styles.linkBtn} disabled={!!busy || !review.selected} onClick={() => changeSelection(review.page, Array.from({length:distillAllConfirm.eligible},(_,i)=>i))}>清空选择</button>
-                </div>
-                <div style={{display:"grid", gap:6, maxHeight:166,overflowY:"auto", margin:"6px 0"}}>
-                  {review.items.map(({index,title,indexed}) => (
-                    <label key={index} style={{display:"flex", gap:6, alignItems:"center"}}>
-                      <input type="checkbox" checked={!review.omit.includes(index)} disabled={!!busy} onChange={e=>changeSelection(review.page, e.target.checked ? review.omit.filter(i=>i!==index) : [...review.omit,index])}/>
-                      <span style={{flex:1,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{title || "未命名对话"}</span>
-                      <span>{indexed?"摘要":"摘录"}</span>
-                    </label>
-                  ))}
-                </div>
-                {review.pages > 1 && <div style={{display:"flex",gap:8,alignItems:"center"}}>
-                  <button style={styles.linkBtn} disabled={!!busy || !review.page} onClick={()=>changeSelection(review.page-1, review.omit)}>上一页</button>
-                  {review.page + 1} / {review.pages}
-                  <button style={styles.linkBtn} disabled={!!busy || review.page+1>=review.pages} onClick={()=>changeSelection(review.page+1, review.omit)}>下一页</button>
-                </div>}
-                {review.selected<2 && <p>至少选择两条对话，或改从当前对话归纳。</p>}
-              </div>
-            ) : <p style={styles.modalP}>{distillAllConfirmBody(distillAllConfirm)}</p>}
+            <p style={styles.modalP}>{distillAllConfirmBody(distillAllConfirm)}</p>
             <div style={{ ...styles.modalP, display: "grid", gap: 8, margin: "8px 0" }}>
               <label style={{ fontSize: 12 }}>
                 只看最近：
@@ -1867,7 +1707,7 @@ export function PacksPanel() {
                 </select>
               </label>
               <label style={{ fontSize: 12 }}>
-                排除关键词（命中标题或{review?"消息":"首末问"}的对话不参与）：
+                排除关键词（命中标题/首末问的对话不参与）：
                 <input
                   style={styles.input}
                   value={distillAllConfirm.keyword}
@@ -1886,7 +1726,7 @@ export function PacksPanel() {
               <button
                 type="button"
                 style={styles.secondaryBtn}
-                onClick={cancelDistill}
+                onClick={() => setDistillAllConfirm(null)}
               >
                 取消
               </button>
@@ -1894,10 +1734,10 @@ export function PacksPanel() {
                 type="button"
                 style={styles.primaryBtn}
                 onClick={startDistillAll}
-                disabled={busy === "distill-all" || distillAllConfirm.eligible <= 0 || (review && review.selected < 2)}
+                disabled={busy === "distill-all" || distillAllConfirm.eligible <= 0}
                 data-testid="distill-all-start-btn"
               >
-                {busy === "distill-all" ? "统计中…" : review?.duplicate ? "确认再次归纳" : "开始归纳"}
+                {busy === "distill-all" ? "统计中…" : "开始归纳"}
               </button>
             </div>
           </div>
@@ -2078,10 +1918,8 @@ export function PacksPanel() {
                 {distillMeta.thread_ids && distillMeta.thread_ids.length > 0 ? (
                   <div style={styles.distillEvidenceLine}>
                     <span style={styles.copyLabel}>出处</span>
-                    {distillMeta.thread_ids.map((id, i) => {
-                      const name = state.threads?.find(t => t.id === id)?.alias
-                      return <div key={id} title={id}>{i + 1} · {name || id}</div>
-                    })}
+                    {distillMeta.thread_ids.length} 条对话（{distillMeta.thread_ids.slice(0, 5).join("、")}
+                    {distillMeta.thread_ids.length > 5 ? " 等" : ""}）——证据来自多条历史对话
                   </div>
                 ) : null}
                 {distillMeta.suitable_for.length > 0 ? (
@@ -2098,7 +1936,7 @@ export function PacksPanel() {
                 ) : null}
                 {distillMeta.evidence.length > 0 ? (
                   <div style={{ marginTop: 4 }}>
-                    <div style={styles.distillEvidenceHead}>{distillMeta.from_all_history ? "各来源引文" : distillMeta.used_digest ? "对话摘要引文" : "对话摘录"}</div>
+                    <div style={styles.distillEvidenceHead}>对话证据（来自本对话，可点开原对话核对）：</div>
                     <ul style={{ margin: 0, paddingLeft: 16 }}>
                       {distillMeta.evidence.map((e, i) => (
                         <li key={i} style={styles.distillEvidenceLine}>
@@ -2271,7 +2109,7 @@ export function PacksPanel() {
                 checked={editor.tools_mode === "allowlist" || editor.preserve_tools}
                 onChange={() => setEditor({ ...editor, tools_mode: "allowlist" })}
               />
-              <span>{nativeTemplates ? "仅允许勾选的工具，留空则全部关闭" : "仅允许勾选的工具（可收窄专业面）"}</span>
+              <span>仅允许勾选的工具（可收窄专业面）</span>
             </label>
             {(editor.tools_mode === "allowlist" || editor.preserve_tools) && (
               <div style={styles.checkList}>

@@ -1,5 +1,4 @@
 import { QWEN_VL_DEFAULT_VARIANT, QWEN_VL_VARIANTS, type QwenVlVariant } from "../../shared/computer/qwen-vl-catalog"
-import { PairingCode } from "./PairingCode"
 import { DesktopMaximumDialog } from "./DesktopMaximumDialog"
 // Settings slideout panel for LLM configuration + NetSec (migrated from 场景 panel)
 
@@ -44,10 +43,8 @@ import { NetSecSettingsSection } from "./NetSecSettingsSection"
 import { CapabilityProfileSection } from "./CapabilityProfileSection"
 import { OutboundMcpSettingsSection } from "./OutboundMcpSettingsSection"
 import { CodingHandoffSettingsSection } from "./CodingHandoffSettingsSection"
-import { NativeObsidianSettings } from "./NativeObsidianSettings"
 import { ProjectDirectorySettingsSection } from "./ProjectDirectorySettingsSection"
 import { SettingsNavRow, SettingsPage } from "./SettingsPage"
-import { EnterpriseSessionSettings } from "./EnterpriseSession"
 import { SettingsModelUses } from "./SettingsModelUses"
 import { ModelCenterControls, type ModelCenterSyncReceipt } from "./ModelCenterControls"
 import { TranslationModelControls, type ConfigSaveReceipt, type TranslationFooterControl } from "./TranslationModelControls"
@@ -194,16 +191,14 @@ function revealSettingsPanel() {
 
 export function SettingsSlideout() {
   const { state, dispatch } = useAgentStore()
-  const approvalPolicy = state.config.native_approval_policy
-  const launchOnly = approvalPolicy === "manual_with_app_launch" || state.desktopLaunchOnly
   const host = useContextPanelHostOptional()
   const [showKey, setShowKey] = useState(false)
   const [showAuditLog, setShowAuditLog] = useState(false)
   const [trustedDomainsConfirm, setTrustedDomainsConfirm] = useState(false)
   const [autoApprovedConfirm, setAutoApprovedConfirm] = useState(false)
+  const [wsSecretInput, setWsSecretInput] = useState("")
   const [wsPaired, setWsPaired] = useState<boolean | null>(null)
-  const [wsDesktop, setWsDesktop] = useState("")
-  const [wsPairingBusy, setWsPairingBusy] = useState(false)
+  const [wsPairingMsg, setWsPairingMsg] = useState<{ ok: boolean; text: string } | null>(null)
   // PR-B God-mode: the typed-confirmation sub-panel + its input + feedback.
   const [godmodeConfirm, setGodmodeConfirm] = useState(false)
   const [godmodePhrase, setGodmodePhrase] = useState("")
@@ -231,22 +226,6 @@ export function SettingsSlideout() {
   const [unattendedAckDesktop, setUnattendedAckDesktop] = useState(false)
   const [unattendedAckSession, setUnattendedAckSession] = useState(false)
   const [unattendedIncludeProtocol, setUnattendedIncludeProtocol] = useState(false)
-  useEffect(() => {
-    if (!approvalPolicy && state.connectionState === "connected") return
-    setEntBConfirm(false)
-    setEntBPhrase("")
-    setEntBMsg(null)
-    setAutoDangerConfirm(false)
-    setAutoDangerPhrase("")
-    setGodmodeConfirm(false)
-    setGodmodePhrase("")
-    setAutopilotConfirm(false)
-    setAutopilotPhrase("")
-    setUnattendedAckDesktop(false)
-    setUnattendedAckSession(false)
-    setUnattendedIncludeProtocol(false)
-    setDesktopMaximumDialog(false)
-  }, [approvalPolicy, state.connectionState])
   // WP5-I4 实验区:删除模型两步确认按钮的待命态(非 store——纯组件内 UI 态)。
   const modelChecksHeading = useRef<HTMLDivElement>(null)
   const modelStorageHeading = useRef<HTMLDivElement>(null)
@@ -408,6 +387,8 @@ export function SettingsSlideout() {
   // status badge reflects the real pairing state (not just connection state).
   useEffect(() => {
     if (!state.settingsOpen) return
+    // Reset stale pairing feedback + re-check stored-secret presence each open.
+    setWsPairingMsg(null)
     // Reset any stale security arm confirmation panels from a previous open.
     setGodmodeConfirm(false)
     setGodmodePhrase("")
@@ -443,28 +424,15 @@ export function SettingsSlideout() {
     setExternalModelDraft(null)
     // #259: Windows SAPI probe (win32 → helper/System.Speech rows; other → no-op).
     chrome.runtime.sendMessage({ type: "voice.system.state" })
+    chrome.runtime.sendMessage({ type: "ws.getPairingStatus" }, (resp: { paired?: boolean } | undefined) => {
+      const paired = !!resp?.paired
+      setWsPaired(paired)
+    })
     // Coding agents: list even when acp.enabled=false (discovery ≠ feature gate)
     chrome.runtime.sendMessage({ type: "acp.list" }, () => {
       void chrome.runtime.lastError
     })
   }, [state.settingsOpen])
-
-  useEffect(() => {
-    if (!state.settingsOpen) return
-    let active = true
-    chrome.runtime.sendMessage({ type: "ws.getPairingStatus" }, (resp?: { paired?: boolean; desktop?: string; port?: number; unavailable?: boolean }) => {
-      const error = chrome.runtime.lastError
-      if (!active) return
-      if (error || resp?.unavailable) {
-        setWsDesktop("暂时无法读取本机配对")
-        setWsPaired(null)
-        return
-      }
-      setWsPaired(!!resp?.paired)
-      setWsDesktop(resp?.desktop === "rust" ? `Rust 独立版 · 端口 ${resp.port}` : resp?.desktop === "legacy" ? "旧版 Companion" : "")
-    })
-    return () => { active = false }
-  }, [state.settingsOpen, state.connectionState, wsPairingBusy])
 
   // #860 §7: the checkbox is bound to the stored grant, which chat dictation
   // reads before every recording. It is not a per-visit draft. The slideout
@@ -936,7 +904,6 @@ export function SettingsSlideout() {
   // Security controls with their own immediate, phrase-protected writes keep
   // reading authoritative state. Overlay only fields the user is editing.
   const config = { ...state.config }
-  const nativeData = state.config.native_approval_policy !== undefined
   const draft = state.settingsDraft
   if (draft) {
     for (const key of Object.keys(draft.dirty) as Array<keyof LLMConfig>) {
@@ -1183,8 +1150,6 @@ export function SettingsSlideout() {
       dispatch({ type: "SET_VOICE_MODEL_ERROR", error: null })
       try {
         chrome.runtime.sendMessage({ type: "voice.model.set_prefs", source: "settings", id, ...submitted.prefs,
-          ...(submitted.prefs.modelPrewarm !== undefined && state.voiceModel?.desktopVoice
-            ? { user_gesture: true, expected_active: state.voiceModel.desktopVoice.active } : {}),
           ...(submitted.endpoint !== null ? { modelDownloadEndpoint: submitted.endpoint.trim() } : {}) }, (response: unknown) => {
           const parsed = parseVoiceSettingsSendResponse(response, chrome.runtime.lastError?.message ?? null)
           if (parsed.ok === false && voicePrefsRef.current?.id === id) {
@@ -1533,6 +1498,27 @@ export function SettingsSlideout() {
     })
   }
 
+  // P0-2B: store the WS shared secret (out-of-band, pasted from
+  // `cmspark-agent settings --ws-secret` first-run output) and reconnect so the
+  // background WSClient authenticates against the companion's challenge.
+  const handleWsPair = () => {
+    const secret = wsSecretInput.trim()
+    if (!secret) {
+      setWsPairingMsg({ ok: false, text: "请粘贴 Companion 输出的配对密钥" })
+      return
+    }
+    setWsPairingMsg({ ok: true, text: "配对中，正在重连…" })
+    chrome.runtime.sendMessage({ type: "ws.setSecret", secret }, (resp: { ok?: boolean; error?: string }) => {
+      if (resp?.ok) {
+        setWsPaired(true)
+        setWsSecretInput("")
+        setWsPairingMsg({ ok: true, text: "已配对，正在鉴权重连…" })
+      } else {
+        setWsPairingMsg({ ok: false, text: resp?.error || "配对失败" })
+      }
+    })
+  }
+
   const handleTrustedDomainsChange = (value: string) => {
     const trusted_domains = value
       .split(/\n|,/)
@@ -1578,7 +1564,6 @@ export function SettingsSlideout() {
   }
 
   const handleEnterpriseAutoApproveToggle = (checked: boolean) => {
-    if (approvalPolicy) return
     if (!checked) {
       submitImmediate({ auto_approve_enterprise_tools: false })
       setEntBConfirm(false)
@@ -1592,7 +1577,6 @@ export function SettingsSlideout() {
   }
 
   const handleEnterpriseAutoApproveConfirm = () => {
-    if (approvalPolicy) return
     if (entBPhrase.trim() !== ENT_B_PHRASE) {
       setEntBMsg(`请输入「${ENT_B_PHRASE}」`)
       return
@@ -1888,7 +1872,6 @@ export function SettingsSlideout() {
               <h3 id="settings-home-heading">设置首页</h3>
               {pairingControl && <div className="cm-settings-status cm-settings-home-status">{pairingControl}</div>}
               <SettingsIntentBar onIntent={applySettingsIntent} onOpenSection={selectSettingsPage} onOpenDestination={openWorkspaceDestination}
-                nativeData={nativeData}
                 active={settingsRoute.view === "home" && settingsInteractive} connected={state.connectionState === "connected" && wsPaired === true}
                 knowledgeScope={state.activeThreadId ? { id: state.activeThreadId, mode: state.knowledgeSelectionMode, selected: state.activeKnowledgeIds } : undefined}
                 reasoningDisplay={state.showReasoningMode} onReasoningDisplay={mode => dispatch({ type: "SET_SHOW_REASONING_MODE", mode, persist: false })} />
@@ -1924,12 +1907,12 @@ export function SettingsSlideout() {
                   borderRadius: 8,
                   color: tokens.success,
                   background: tokens.successSoft,
-                }}>{state.connectionState === "connected" ? "已配对" : "已保存"}</span>
+                }}>已配对</span>
               ) : null}>
           {/* --- Connection (P0-2B WS pairing) --- */}
           <div style={styles.field}>
             <label style={styles.label}>
-              {wsDesktop || "本机配对"}{" "}
+              WS 配对密钥{" "}
               <span style={{
                 fontSize: 10,
                 fontWeight: 400,
@@ -1938,30 +1921,36 @@ export function SettingsSlideout() {
                 color: wsPaired ? tokens.success : tokens.warning,
                 background: wsPaired ? tokens.successSoft : tokens.warningSoft,
               }}>
-                {wsPaired === null ? "检测中…" : !wsPaired ? "未配对" : state.connectionState === "connected" ? "已连接" : "未连接"}
+                {wsPaired === null ? "检测中…" : wsPaired ? "已配对" : "未配对"}
               </span>
             </label>
-            <div style={styles.helpText}>
-              {state.connectionState === "connected"
-                ? "切换桌面端会中断任务和录制。请先结束，再粘贴配对码并点「验证并切换」。"
-                : "在桌面端点「配对」，粘贴完整配对码后自动连接。"}
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                style={{ ...styles.input, flex: 1 }}
+                type="password"
+                value={wsSecretInput}
+                onChange={e => setWsSecretInput(e.target.value)}
+                placeholder="粘贴 cmspark-agent settings --ws-secret 输出的密钥"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button style={styles.toggleBtn} onClick={handleWsPair}>配对</button>
             </div>
-            {state.settingsOpen && activeDestination === "connection-pairing" &&
-              <PairingCode place="settings" paired={state.connectionState === "connected"} onBusy={setWsPairingBusy} />}
-            <details style={styles.helpText}>
-              <summary style={{ cursor: "pointer" }}>高级选项与旧版密钥</summary>
-              <div style={{ overflowWrap: "anywhere" }}>
-                手动指定扩展时可使用本机扩展 ID <code>{chrome.runtime.id}</code>。旧版仍在运行时可选备用端口。
-                <br />切回旧版时，启动原来的 Companion，用 <code>cmspark-agent settings --ws-secret</code> 查看密钥。粘贴后按回车或点击连接按钮。
+            <div style={styles.helpText}>
+              首次启动 Companion 会在终端打印一段配对密钥。把它粘贴到上方并点「配对」即可建立加密握手——之后所有通信都需要该密钥鉴权，本机其他进程无法再伪造来源驱动 Agent。重新查看密钥：<code>cmspark-agent settings --ws-secret</code>。
+            </div>
+            {wsPairingMsg && (
+              <div style={{ ...styles.helpText, color: wsPairingMsg.ok ? tokens.success : tokens.danger, marginTop: 4 }}>
+                {wsPairingMsg.text}
               </div>
-            </details>
+            )}
           </div>
           </SettingsPage>
 
           <SettingsPage id="connection-maintenance" active={activeDestination === "connection-maintenance"}>
             <dl className="cm-settings-connection-details">
-              <dt>{wsDesktop || "桌面端连接"}</dt><dd>{connectionLabel(state.connectionState)}</dd>
-              <dt>配对状态</dt><dd>{wsPaired === null ? "检测中" : !wsPaired ? "尚未配对" : state.connectionState === "connected" ? "已配对" : "已保存，未连接"}</dd>
+              <dt>Companion 连接</dt><dd>{connectionLabel(state.connectionState)}</dd>
+              <dt>配对状态</dt><dd>{wsPaired === null ? "检测中" : wsPaired ? "已配对" : "尚未配对"}</dd>
               <dt>配置版本</dt><dd>{state.configRevision && !state.configEpochInvalid ? "已同步" : "暂无法确认"}</dd>
             </dl>
             <p className="cm-settings-note">升级 Companion 后重新打开应用，再核对连接和配置状态。</p>
@@ -2810,93 +2799,6 @@ export function SettingsSlideout() {
                   })
                 }
               }
-              const desktop = voiceModel?.desktopVoice
-              if (desktop) return (
-                <section data-testid="desktop-voice-models" style={{ display: "grid", gap: 12 }}>
-                  <strong>本机 Whisper · Rust</strong>
-                  <div style={{ color: tokens.textSecondary }}>
-                    识别引擎已内置。在桌面「会议记录」选择本机 GGML 文件，校验后登记。移除登记会保留原文件。
-                  </div>
-                  <div>当前选择　{desktop.active || "未选择"}</div>
-                  <label>
-                    <input type="checkbox" checked={voicePrefsDraft.modelPrewarm ?? (voiceModel.modelPrewarm === true)}
-                      disabled={desktop.dictation || voicePrefsPending || (!voiceModel.modelPrewarm && !(desktop.active && desktop.registered.includes(desktop.active)))}
-                      onChange={e => { const modelPrewarm = e.target.checked; setVoicePrefsDraft(current => ({ ...current, modelPrewarm })) }} />
-                    连接后预载已启用的本机模型
-                  </label>
-                  <small style={{ color: tokens.textSecondary }} role="status">
-                    {desktop.preload === "ready" ? "权重已预载。每次仍会校验文件并单独请求转写权限。"
-                      : desktop.preload === "loading" ? "正在本机校验并预载权重…"
-                      : desktop.preload === "failed" ? "预载失败。请检查文件和内存，之后仍可按需加载。"
-                      : "预载可缩短首次听写等待，会占用内存。仅保留权重，断开连接后释放。"}
-                  </small>
-                  <fieldset style={styles.group} disabled={desktop.dictation || voicePrefsPending}>
-                    <legend>听写整理 · 仅应用于聊天草稿</legend>
-                    {([["postprocessFillers","去掉语气词"],["postprocessLowercase","英文转小写"],
-                      ["postprocessStripPunct","去掉句尾标点"]] as const).map(([key,label]) =>
-                      <label key={key} style={{display:"block"}}>
-                        <input type="checkbox" checked={voicePrefsDraft[key] ?? (voiceModel[key]===true)}
-                          onChange={e=>setVoicePrefsDraft(current=>({...current,[key]:e.target.checked}))} /> {label}
-                      </label>
-                    )}
-                  </fieldset>
-                  {desktop.operation ? <div role="status">
-                    {desktop.operation.modelId === voiceModel.diarizeModel?.modelId ? "3D-Speaker" : desktop.operation.modelId} · {desktop.operation.status === "downloading"
-                      ? "下载进度 " + desktop.operation.percent + "%" : "请在桌面会议页核对并确认本次操作"}
-                    <button type="button" style={styles.secondaryBtn} onClick={() => sendVoice({
-                      type: desktop.operation?.modelId === voiceModel.diarizeModel?.modelId
-                        ? "voice.model.diarize_cancel" : "voice.model.cancel",
-                      modelId: desktop.operation?.modelId, user_gesture: true,
-                    })}>取消</button>
-                  </div> : <div style={{display:"flex", gap:6, flexWrap:"wrap"}}>
-                    {WHISPER_SETTINGS_MODEL_IDS.filter(name => !desktop.registered.includes(name)).map(name =>
-                      <button key={name} type="button" disabled={desktop.dictation} style={styles.secondaryBtn}
-                        onClick={() => {clearVoiceErr(); sendVoice({type:"voice.model.download",modelId:name,user_gesture:true})}}>
-                        申请下载 {name}
-                      </button>
-                    )}
-                  </div>}
-                  {desktop.registered.map(name => (
-                    <div key={name} style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span style={{ flex: 1 }}>{name}</span>
-                      <button type="button" style={styles.secondaryBtn} disabled={desktop.active === name || desktop.dictation || !!desktop.operation}
-                        onClick={() => { clearVoiceErr(); sendVoice({ type: "voice.model.set_active", modelId: name,
-                          expected_active: desktop.active, user_gesture: true }) }}>
-                        {desktop.active === name ? "使用中" : "切换"}
-                      </button>
-                      <button type="button" style={styles.secondaryBtn} disabled={desktop.dictation || !!desktop.operation}
-                        onClick={() => {clearVoiceErr(); sendVoice({type:"voice.model.delete",modelId:name,user_gesture:true})}}>
-                        移除登记
-                      </button>
-                    </div>
-                  ))}
-                  {voiceModel.diarizeModel && (
-                    <fieldset style={styles.group} disabled={desktop.dictation || !!desktop.operation}>
-                      <legend>区分会议发言人 · 实验</legend>
-                      <div>3D-Speaker · {modelStatusLabel(voiceModel.diarizeModel.status)}</div>
-                      <p style={{color:tokens.textSecondary}}>
-                        可在桌面选择本机 speaker.onnx，或申请下载约 25 MiB 的模型。
-                        处理会议音频需另行确认，移除登记会保留原文件。
-                      </p>
-                      <button type="button" style={styles.secondaryBtn} onClick={() => {
-                        clearVoiceErr()
-                        sendVoice({
-                          type: voiceModel.diarizeModel?.status === "ready"
-                            ? "voice.model.diarize_delete" : "voice.model.diarize_download",
-                          modelId: voiceModel.diarizeModel?.modelId, user_gesture: true,
-                        })
-                      }}>
-                        {voiceModel.diarizeModel.status === "ready" ? "申请移除登记" : "申请下载 3D-Speaker"}
-                      </button>
-                      {voiceModel.diarizeModel.error && <div role="alert">{voiceModel.diarizeModel.error}</div>}
-                    </fieldset>
-                  )}
-                  <div role="status">{desktop.dictation ? "已授权一次聊天听写。" : "请在桌面允许一次聊天听写，再点击话筒或按住听写快捷键。"}
-                    {desktop.refine ? "已允许本次原文纠错。" : "纠错需要另外授权。"}
-                  </div>
-                  {state.voiceModelError && <div role="alert">{state.voiceModelError}</div>}
-                </section>
-              )
               const proposedId = voiceModel?.recommendedModelId
               const binaryProgress = state.voiceBinaryProgress
               const downloadingBinary = voiceModel?.acceleration?.downloadingBackend ?? binaryProgress?.backend
@@ -3794,8 +3696,8 @@ export function SettingsSlideout() {
                   background: tokens.dangerSoft,
                 }}>有开关已开</span>
               ) : null}>
-          {approvalPolicy !== "manual" && <button type="button" onClick={() => setDesktopMaximumDialog(true)}>{launchOnly ? "启动应用" : "桌面最大权限"}{state.desktopMaximumExpiresAt ? "（已开启）" : ""}</button>}
-          {approvalPolicy !== "manual" && desktopMaximumDialog && <DesktopMaximumDialog onClose={() => setDesktopMaximumDialog(false)} />}
+          <button type="button" onClick={() => setDesktopMaximumDialog(true)}>桌面最大权限{state.desktopMaximumExpiresAt ? "（已开启）" : ""}</button>
+          {desktopMaximumDialog && <DesktopMaximumDialog onClose={() => setDesktopMaximumDialog(false)} />}
           {/* --- 运行自主度 (Trust packaging / Autopilot + ADR-021 unattended) --- */}
           {(() => {
             const armFlags = {
@@ -3804,15 +3706,6 @@ export function SettingsSlideout() {
               allow_all_schemes: config.allow_all_schemes === true,
             }
             const unattendedArmed = state.unattended?.armed === true
-            if (approvalPolicy === "manual") {
-              return <div style={styles.helpText}>独立版未开放无人值守和自动批准。网页交互仍需逐项确认。</div>
-            }
-            if (launchOnly) {
-              return <div style={styles.helpText}>
-                在独立版的浏览器扩展设置里启用工具并选择应用，然后在这里申请启动权限。授权仅对当前连接生效，网页操作仍逐项确认。
-                {unattendedArmed && <button type="button" onClick={() => chrome.runtime.sendMessage({type:"security.unattended.disarm",clear_cruise:false})}>撤销启动权限</button>}
-              </div>
-            }
             const tier = deriveDisplayTier(armFlags, unattendedArmed)
             const chip = trustStatusChip(armFlags, unattendedArmed)
             const anyArmed = tier !== "off" || unattendedArmed
@@ -4054,16 +3947,6 @@ export function SettingsSlideout() {
             </div>
           </div>
 
-          {approvalPolicy ? (
-            <div style={styles.field}>
-              <div style={styles.label}>企业会话授权不可用</div>
-              <div style={styles.helpText}>
-                独立版未接入企业信任策略，不继承旧版会话授权。网页交互仍需逐项确认。
-                此处无法配置 Cookie 信任域、自动批准白名单或协议解锁。
-              </div>
-            </div>
-          ) : <>
-          {activeDestination === "privacy-trust" && <EnterpriseSessionSettings active={settingsInteractive} />}
           <div style={styles.field}>
             <label style={styles.label}>Cookie 信任域</label>
             {trustedDomainsConfirm ? (
@@ -4362,7 +4245,6 @@ export function SettingsSlideout() {
             </>
           )}
 
-          </>}
           <div style={styles.field}>
             <label style={styles.label}>安全审计日志</label>
             {showAuditLog ? (
@@ -4448,14 +4330,11 @@ export function SettingsSlideout() {
 
           <div style={styles.divider} />
 
-          {approvalPolicy ? <p style={styles.helpText}>
-            独立版仅提供 community 档。可在「场景与专家 → 本机能力」停用已分享的工作区，或申请在桌面恢复。
-          </p> : <CapabilityProfileSection />}
+          <CapabilityProfileSection />
           </SettingsPage>
 
           <SettingsPage id="tools-network" active={activeDestination === "tools-network"}>
-          {approvalPolicy ? <p style={styles.helpText}>独立版未提供网络扫描，无法设置扫描目标或申请任务授权。</p>
-            : <NetSecSettingsSection />}
+          <NetSecSettingsSection />
           </SettingsPage>
 
           <SettingsPage id="tools-mcp" active={activeDestination === "tools-mcp"}>
@@ -4466,22 +4345,15 @@ export function SettingsSlideout() {
           <SettingsPage id="tools-desktop" active={activeDestination === "tools-desktop"}>
           <section style={styles.field} aria-label="原生桌面操作">
             <strong>原生桌面操作 · macOS / Windows</strong>
-            {approvalPolicy ? (
-              <p style={styles.helpText}>{launchOnly
-                ? "扩展仅可申请启动桌面端已批准的应用，无法批量授权截图或坐标操作。"
-                : "此平台不提供扩展桌面控制。Windows 可手动核查应用指纹，登记不会授予启动权限。"}</p>
-            ) : <>
-              <p style={styles.helpText}>标准控件与文字在本机定位。启用截图视觉分析并复用支持图片的主模型后，默认逐张确认。也可在桌面最大权限中一次授权当前模型接收目标窗口图并建议点击。</p>
-              <p style={styles.helpText}>打开应用面板，开启「坐标操作」，再从目标应用的「···」菜单查看可用的授权方式。</p>
-            </>}
+            <p style={styles.helpText}>标准控件与文字在本机定位。启用截图视觉分析并复用支持图片的主模型后，默认逐张确认。也可在桌面最大权限中一次授权当前模型接收目标窗口图并建议点击。</p>
+            <p style={styles.helpText}>打开应用面板，开启「坐标操作」，再从目标应用的「···」菜单查看可用的授权方式。</p>
             <button type="button" className="cm-settings-text-link" disabled={!host} onClick={() => void openSettingsPanel("apps")}>打开应用面板</button>
           </section>
           </SettingsPage>
 
           <SettingsPage id="tools-coding" active={activeDestination === "tools-coding"}>
           <CodingHandoffSettingsSection
-            nativeReview={state.acpNative}
-            acpEnabled={state.acpNative ? state.acpEnabled : !!(config as { acp?: { enabled?: boolean } }).acp?.enabled}
+            acpEnabled={!!(config as { acp?: { enabled?: boolean } }).acp?.enabled}
             maxConcurrentSessions={(config as { acp?: { max_concurrent_sessions?: 1 | 2 | 3 | 4 } }).acp?.max_concurrent_sessions ?? 1}
             onChangeMaxConcurrentSessions={value => {
               stageNested("acp", { max_concurrent_sessions: value })
@@ -4539,13 +4411,13 @@ export function SettingsSlideout() {
               style={{ width: "100%" }}
               type="range"
               min={1}
-              max={nativeData ? 10 : 100}
+              max={100}
               step={1}
               value={(config.file_upload_max_size ?? 10485760) / (1024 * 1024)}
               onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { file_upload_max_size: parseInt(e.target.value) * 1024 * 1024 } })}
             />
             <div style={styles.helpText}>
-              对话中单个文档的大小上限，范围 1–{nativeData ? 10 : 100} MiB。单次附件合计 ≤100 MiB。图片另有预算（压缩后单张 ≤4 MiB，合计 ≤6 MiB）。
+              对话中单个文档的大小上限，范围 1–100 MiB。单次附件合计 ≤100 MiB。图片另有预算（压缩后单张 ≤4 MiB，合计 ≤6 MiB）。
             </div>
           </div>
 
@@ -4561,15 +4433,11 @@ export function SettingsSlideout() {
               step={1000}
             />
             <div style={styles.helpText}>
-              {nativeData
-                ? "每篇文档估算上限为 1,000–200,000 Token。单次提取文本（含文件名和格式标记）合计不超过 128 KiB。超限时整批退回，请拆分后再发送。"
-                : "文件内容截断阈值，范围 1000–200000"}
+              文件内容截断阈值，范围 1000–200000
             </div>
           </div>
 
-          {nativeData ? <div style={styles.helpText}>
-            图片直接交给本次对话选定的模型处理，请选用支持看图的模型。独立版不会自动切换到其他视觉服务。
-          </div> : <div style={styles.field}>
+          <div style={styles.field}>
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 13 }}>
               <input
                 type="checkbox"
@@ -4581,7 +4449,7 @@ export function SettingsSlideout() {
             <div style={styles.helpText}>
               仅当主模型不能看图时，用户附图才走视觉轨。主模型能看图时此开关不影响粘贴/选/拖。
             </div>
-          </div>}
+          </div>
           </SettingsPage>
 
           <SettingsPage id="data-index" active={activeDestination === "data-index"}>
@@ -4655,9 +4523,7 @@ export function SettingsSlideout() {
               }
             />
             <div style={styles.helpText}>
-              {nativeData
-                ? "自动提取每天按浏览器本地计数，每批最多 20 条。手动和自动提取都需要在桌面授权本次连接使用本机模型。保存设置不会自动授权。"
-                : "含惰性自动批；单批仍 ≤20。点「保存」后写入 Companion 并生效。"}
+              含惰性自动批；单批仍 ≤20。点「保存」后写入 Companion 并生效。
             </div>
           </div>
           </SettingsPage>
@@ -4670,11 +4536,7 @@ export function SettingsSlideout() {
           {/* #502 B — archive tier. Default off: durable thread JSON keeps tool
               rows as stubs so the chat log is not a full replay of every page
               read / form fill. Sensitive classes fold either way. */}
-          {nativeData ? <div style={styles.field}>
-            <strong>操作记录</strong>
-            <div style={styles.helpText}>独立版不会在对话中保存完整工具输出。已有对话和操作历史不受影响。</div>
-            <button type="button" className="cm-settings-text-link" onClick={() => openWorkspaceDestination("activity")}>打开活动记录</button>
-          </div> : <div style={styles.field}>
+          <div style={styles.field}>
             <label style={styles.label}>保存完整操作史</label>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <button
@@ -4695,11 +4557,10 @@ export function SettingsSlideout() {
             <div style={styles.helpText}>
               默认关。只留工具名、成败、内容指纹；失败步骤保留错误原因与少量机器字段。打开后仍脱敏 cookie / 本机命令 / 密钥。已经省略的正文不会因打开而恢复。只作用于对话 JSON；操作历史面板与日志不在此开关内。
             </div>
-          </div>}
+          </div>
           </SettingsPage>
 
           <SettingsPage id="data-notes" active={activeDestination === "data-notes"}>
-          {nativeData ? <NativeObsidianSettings active={activeDestination === "data-notes"} connected={state.connectionState === "connected"}/> : <>
           {/* --- Markdown export (optional note-folder conventions) --- */}
           <div style={styles.field}>
             <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 13 }}>
@@ -4762,7 +4623,6 @@ export function SettingsSlideout() {
               </div>
             )}
           </div>
-          </>}
           </SettingsPage>
 
           <SettingsPage id="model-local" active={activeDestination === "model-local"}>
@@ -4771,11 +4631,6 @@ export function SettingsSlideout() {
             // 纯渲染:一切文案/判定来自 logic 纯函数;发送固定 source:"settings";
             // 无乐观更新——UI 态由 companion state 广播/应答驱动。
             const model = state.computerModel
-            if (model?.modelFamily === "cmspark-native") return <div style={styles.helpText}>
-              <h3>桌面模型</h3>
-              <p>{model.readinessSummary}</p>
-              <p>在桌面「设置」中选择模型并开启扩展工具。在侧栏「应用」中添加系统应用，窗口操作需逐次在桌面核对。</p>
-            </div>
             const statusLine = modelStatusLine(model, state.computerModelProgress)
             const send = (msg: object) => chrome.runtime.sendMessage(msg)
             const helpSections: Partial<Record<string, typeof modelChecksHeading>> = {

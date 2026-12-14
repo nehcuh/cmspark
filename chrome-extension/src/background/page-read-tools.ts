@@ -1,4 +1,3 @@
-import { interactiveSnapshotInWorld } from "./interactive-snapshot"
 import type { PageSanitizer } from "./page-sanitizer"
 import { readWithProvenance, type PageReadChannel } from "./page-read-provenance"
 import { pageReadExpression, type PageReadRequest, type PageReadSnapshot } from "./page-read-snapshot"
@@ -8,38 +7,6 @@ export interface PageReadDependencies {
   evaluate: (id: number, expression: string, read: PageReadRequest, channel: (value: PageReadChannel) => void) => Promise<any>
   outerHtml: (id: number, selector: string) => Promise<PageReadSnapshot>
   sanitizer: Pick<PageSanitizer, "sanitize" | "sanitizeText">
-}
-
-/** Never fall back to HTML or a page-controlled JS world. Only admit the
- * same top document origin before, during and after the bounded observation. */
-export async function visiblePageStructure(tabId: number, origin: string) {
-  const refused = { success: false as const, error: "PAGE_STRUCTURE_UNAVAILABLE" }
-  try {
-    let tags: string[] = []
-    let eligible = false
-    const result = await readWithProvenance(tabId, { kind: "document" }, async id => {
-      const tab = await chrome.tabs.get(id)
-      const url = new URL(tab.url || "")
-      if (url.origin !== origin || url.username || url.password || !["http:", "https:"].includes(url.protocol)) throw new Error()
-      eligible = true
-      return { url: tab.url }
-    }, async () => {
-      if (!eligible) throw new Error()
-      const frames = await chrome.scripting.executeScript({
-        target: { tabId, frameIds: [0] }, world: "ISOLATED", func: interactiveSnapshotInWorld,
-        args: [{ mode: "structure", origin }],
-      })
-      const value = frames[0]?.result
-      if (frames.length !== 1 || frames[0].frameId !== 0 || !Array.isArray(value?.tags) ||
-          value.tags.length > 64 || typeof value.truncated !== "boolean" ||
-          !value.tags.every((t: unknown) => typeof t === "string" && /^(main|article|section|nav|aside|header|footer|h[1-6]|p|ol|ul|li|table|blockquote)$/.test(t))) throw new Error()
-      tags = value.tags
-      return { content: "", channel: "isolated", rawUrl: value.url, truncated: value.truncated, limit: 64 }
-    })
-    const { target, capture_status, frame, channel, truncated } = result.provenance
-    if (!target || target.origin !== origin || capture_status !== "eligible") return refused
-    return { success: true as const, data: { tags, truncated, frame, channel, tab_id: tabId, origin, path: target.path, navigation_key: target.navigation_key } }
-  } catch { return refused }
 }
 
 export async function readPageText(tabId: number, deps: PageReadDependencies) {

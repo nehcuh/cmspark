@@ -1,4 +1,3 @@
-import { exportObsidian } from "../utils/obsidian-export"
 // Thread list — Timeline IA: today/yesterday + month→day, multi-select, tags view (P1).
 // Wave A: untagged batch extract, tldr row, portal menu, tag cloud fold, N/M progress.
 
@@ -1216,7 +1215,7 @@ export function ThreadList({ onSelectHistory }: { onSelectHistory?: () => void }
               onClick={(e) => {
                 e.stopPropagation()
                 dispatch({ type: "SET_SUMMARIZING_THREAD", threadId: t.id })
-                exportObsidian(dispatch, {
+                chrome.runtime.sendMessage({
                   type: "thread.export_obsidian",
                   thread_id: t.id,
                   scope: "summary",

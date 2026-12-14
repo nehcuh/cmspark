@@ -27,7 +27,6 @@ export const LOCAL_TERMINAL_APP_OPTIONS: Array<{ value: string; label: string }>
 ]
 
 type Props = {
-  nativeReview?: boolean
   /** From companion config.acp.enabled when available */
   acpEnabled?: boolean
   maxConcurrentSessions?: 1 | 2 | 3 | 4
@@ -50,8 +49,7 @@ type Props = {
 
 let acpListReqSeq = 0
 
-type ListCommand = "acp.rediscover" | "acp.adopt_discovered" | "acp.toggle_enabled"
-function nextAcpListRequestId(type: ListCommand): string {
+function nextAcpListRequestId(type: "acp.rediscover" | "acp.adopt_discovered"): string {
   const uuid = globalThis.crypto?.randomUUID?.()
   const prefix = type === "acp.rediscover" ? "acp-rediscover" : "acp-adopt"
   if (uuid) return `${prefix}-${uuid}`
@@ -62,7 +60,6 @@ function nextAcpListRequestId(type: ListCommand): string {
 type FlashNotice = { text: string; tone: "status" | "alert" }
 
 export function CodingHandoffSettingsSection({
-  nativeReview = false,
   acpEnabled = false,
   maxConcurrentSessions = 1,
   onChangeMaxConcurrentSessions,
@@ -80,12 +77,11 @@ export function CodingHandoffSettingsSection({
   const [busy, setBusy] = useState<"none" | "rediscover" | "adopt">("none")
   const [flash, setFlash] = useState<FlashNotice | null>(null)
 
-  const runList = (type: ListCommand, label: string) => {
+  const runList = (type: "acp.rediscover" | "acp.adopt_discovered", label: string) => {
     if (busy !== "none") return
     const reqId = nextAcpListRequestId(type)
     setBusy(type === "acp.rediscover" ? "rediscover" : "adopt")
-    const needsApproval = nativeReview && type !== "acp.rediscover"
-    setFlash(needsApproval ? { text: "请在桌面的「程序与工具」核对本次更改。", tone: "status" } : null)
+    setFlash(null)
     let settled = false
     let timer: ReturnType<typeof setTimeout> | null = null
     const cleanup = () => {
@@ -109,14 +105,12 @@ export function CodingHandoffSettingsSection({
         return
       }
       const msgId = typeof msg.id === "string" && msg.id.length > 0 ? msg.id : null
-      if (nativeReview && msgId !== reqId) return
       if (msgId && msgId !== reqId) return
       if (msg.type === "acp.list") {
         if (type === "acp.adopt_discovered") {
           const adopted = typeof msg.adopted === "number" ? msg.adopted : null
           finish(
-            nativeReview ? `已分享 ${adopted ?? 0} 个编程助手` :
-              adopted === null ? label : adopted > 0 ? `已写入 ${adopted} 项配置` : "未发现需新增写入的编程助手",
+            adopted === null ? label : adopted > 0 ? `已写入 ${adopted} 项配置` : "未发现需新增写入的编程助手",
             "status",
           )
         } else {
@@ -134,10 +128,9 @@ export function CodingHandoffSettingsSection({
     chrome.runtime?.onMessage?.addListener?.(onMessage)
     timer = setTimeout(() => {
       finish("操作结果未知，请检查 Companion 连接后刷新核对", "alert")
-    }, needsApproval ? 95_000 : 10000)
+    }, 10000)
     try {
-      const request = type === "acp.toggle_enabled" ? { type, id: reqId, enabled: !acpEnabled } : { type, id: reqId }
-      chrome.runtime.sendMessage(request, (resp?: { ok?: boolean; error?: string }) => {
+      chrome.runtime.sendMessage({ type, id: reqId }, (resp?: { ok?: boolean; error?: string }) => {
         const channel = chrome.runtime?.lastError?.message
         if (channel || resp?.ok === false) {
           finish(channel || resp?.error || "请求未送达，请检查 Companion 连接", "alert")
@@ -148,34 +141,6 @@ export function CodingHandoffSettingsSection({
     }
   }
 
-  if (nativeReview) {
-    return (
-      <div style={styles.wrap}>
-        <SectionHeader title={codingHandoffCopy.settingsTitle} />
-        <p style={styles.blurb}>桌面一次处理一个编程任务。启动程序和应用补丁都需要你在桌面确认。</p>
-        <label style={styles.row}>
-          <input type="checkbox" checked={acpEnabled} disabled={busy !== "none" || !acpAgents.length}
-            onChange={() => runList("acp.toggle_enabled", "已更新编程接力设置")} />
-          <span>允许此扩展申请编程接力</span>
-        </label>
-        <div style={styles.detectBox}>
-          <div style={styles.detectTitle}>桌面已分享的编程助手</div>
-          {acpAgents.length ? <ul style={styles.agentList}>
-            {acpAgents.map(a => <li key={a.id} style={styles.agentItem}>
-              <strong>{a.display_name}</strong>
-              <span style={styles.agentMeta}>{a.enabled ? "逐次批准" : "暂不可用"}</span>
-            </li>)}
-          </ul> : <p style={styles.hint}>请在桌面的「工作资源 → 程序与工具」中保存 ACP 连接。只有你选择分享的名称会显示在这里。</p>}
-        </div>
-        <button type="button" style={styles.redetect} disabled={busy !== "none"}
-          onClick={() => runList("acp.rediscover", "已核对本机连接")}>重新检查连接</button>
-        <button type="button" style={styles.redetect} disabled={busy !== "none"}
-          onClick={() => runList("acp.adopt_discovered", "已更新共享列表")}>申请分享本机无密钥连接</button>
-        {flash && <p role={flash.tone === "alert" ? "alert" : "status"}
-          style={flash.tone === "alert" ? styles.flashAlert : styles.flash}>{flash.text}</p>}
-      </div>
-    )
-  }
   return (
     <div style={styles.wrap}>
       <SectionHeader title={codingHandoffCopy.settingsTitle} />

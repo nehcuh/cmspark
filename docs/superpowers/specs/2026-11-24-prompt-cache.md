@@ -42,7 +42,7 @@ node scripts/prompt-cache-report.mjs ~/.cmspark-agent/logs
 
 ## 2026-12-12 复测与任务退出检查
 
-本次沿用 [#898](https://github.com/nehcuh/cmspark/issues/898)、[#1094](https://github.com/nehcuh/cmspark/issues/1094) 和 [#391](https://github.com/nehcuh/cmspark/issues/391)。原生工作台经 Companion 调用模型。独立版直连本机兼容接口，数据范围见 [Native 使用说明](../../../rust/desktop/README.md)。
+本次沿用 [#898](https://github.com/nehcuh/cmspark/issues/898) 和 [#391](https://github.com/nehcuh/cmspark/issues/391)。工作台和侧栏通过 Companion 调用模型，报告按实际入口区分用量。
 
 ### 复现方式
 

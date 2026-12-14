@@ -284,8 +284,6 @@ export interface LLMConfig {
    * Flattened from security.auto_approve_enterprise_tools.
    */
   auto_approve_enterprise_tools?: boolean
-  /** Read-only availability from an authenticated desktop configuration snapshot. */
-  native_approval_policy?: "manual" | "manual_with_app_launch"
   // Vision model fields (flattened for UI convenience)
   vision_protocol?: "openai" | "anthropic"
   vision_use_main_auth?: boolean
@@ -378,7 +376,6 @@ export interface Message {
 }
 
 export interface SecurityConfirmationRequest {
-  atomic_stop?: boolean
   confirmation_id: string
   tool_name: string
   dangerous_apis: string[]
@@ -414,7 +411,6 @@ export interface SecurityConfirmationRequest {
    */
   preview_image?: string
   require_image_review?: boolean
-  native_preview?: string
   /** 截图说明行(三段式非绑定声明文案,companion 侧已做字符类清洗)。 */
   preview_caption?: string
   /** Fixed operator diagnostic; absent for success, unattempted, and old peers. */
@@ -463,7 +459,6 @@ export interface SecurityConfirmationRequest {
 
 /** ADR-015 FleetStrip snapshot from companion fleet.status */
 export interface FleetWorkerView {
-  single_shot?: boolean
   id: string
   alias: string
   worker_role_label?: string | null
@@ -473,17 +468,7 @@ export interface FleetWorkerView {
   paused: boolean
   status: "idle" | "paused" | "holding_tabs" | "unknown"
   llm_active?: boolean
-  followup?: {
-    phase: "choose" | "wait" | "report" | "merge" | "tracking" | "ready" | "stopped" | "claim"
-    deferred?: number
-    offer_id?: string
-    control_id?: string
-    retryable_reads?: number
-    pending: number
-    total?: number
-    readonly?: boolean
-    receipts?: Array<{ worker_id: string; message_id?: string; label: string; state: "complete" | "interrupted"; excerpt?: string; truncated?: boolean }>
-  }
+  followup?: { phase: "choose" | "wait" | "report" | "merge" | "tracking"; offer_id?: string; control_id?: string; retryable_reads?: number; pending: number }
   task_status?: string
   external_effect_tools?: string[]
   external_effect_review_id?: string
@@ -506,7 +491,6 @@ export interface FleetSnapshot {
     lease_expires_at: number
   }>
   worker_count: number
-  native_followup?: { thread_id: string; selection_revision: number; view: FleetWorkerView["followup"] | null }
   lock_count: number
   open_intent_count?: number
   /** Open+claimed intents by orchestrator_run_id (run-scoped RunBusy). */
@@ -525,14 +509,12 @@ export interface UserEnvKeyEntry {
 }
 
 export interface UserEnvPublic {
-  scope?: "profile_copy" | "storage_only"
   keys: UserEnvKeyEntry[]
   count: number
   updated_at?: string
 }
 
 export type UserEnvErrorCode =
-  | "DESKTOP_APPROVAL_REQUIRED"
   | "INVALID_KEY"
   | "RESERVED_KEY"
   | "VALUE_TOO_LONG"
@@ -1156,13 +1138,6 @@ export interface VoiceMetalCandidate {
 }
 
 export interface VoiceModelState {
-  desktopVoice?: {
-    active: string | null; registered: string[]; dictation: boolean; refine: boolean; session?: string
-    preload?: "idle" | "loading" | "ready" | "failed"
-    operation?: { modelId: string; status: string; percent: number }
-  }
-  /** A single desktop-approved macOS meeting. Never enables composer dictation. */
-  meetingOnDevice?: boolean
   sttEngine: "browser" | "local" | "system" | "external"
   localModelId: string
   recommendedModelId: string

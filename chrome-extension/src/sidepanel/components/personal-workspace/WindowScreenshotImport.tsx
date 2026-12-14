@@ -1,24 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 
 /** Capture one presented frame. Chromium/portals can offer more surface types than requested. */
-export async function selectWindowFrame(signal: AbortSignal, limit: 4 | 6 = 6): Promise<string> {
-  signal.throwIfAborted()
-  const selection = { video: { displaySurface: 'window' }, audio: false,
-    selfBrowserSurface: 'exclude', monitorTypeSurfaces: 'exclude', surfaceSwitching: 'exclude' } as const
-  const stream = await navigator.mediaDevices.getDisplayMedia(selection)
+export async function selectWindowFrame(signal: AbortSignal): Promise<string> {
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: { displaySurface: 'window' }, audio: false })
+  const tracks = stream.getVideoTracks()
   let video: HTMLVideoElement | undefined
-  let released = false
-  function release() {
-    if (released) return
-    released = true
-    for (const track of stream.getTracks()) track.stop()
-    if (video) video.srcObject = null
-  }
   try {
     signal.throwIfAborted()
-    const tracks = stream.getVideoTracks()
     const track = tracks[0]
-    if (tracks.length !== 1 || stream.getTracks().length !== 1 || track.getSettings().displaySurface !== 'window')
+    if (tracks.length !== 1 || track.getSettings().displaySurface !== 'window')
       throw new Error('请选择单个窗口。当前桌面无法确认窗口类型时，可直接导入 PNG。')
     video = document.createElement('video')
     video.muted = true
@@ -54,17 +44,13 @@ export async function selectWindowFrame(signal: AbortSignal, limit: 4 | 6 = 6): 
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('浏览器无法读取当前画面，可改为导入 PNG。')
     ctx.drawImage(player, 0, 0)
-    release()
-    signal.throwIfAborted()
     const png = canvas.toDataURL('image/png')
-    const prefix = 'data:image/png;base64,'
-    const length = png.length - prefix.length
-    const bytes = length / 4 * 3 - (png.endsWith('==') ? 2 : png.endsWith('=') ? 1 : 0)
-    if (!png.startsWith(prefix) || length % 4 || bytes < 1 || bytes > limit * 1024 * 1024)
-      throw new Error('截图为空或超过 ' + limit + ' MiB，请缩小窗口后重试。')
+    if (!png.startsWith('data:image/png;base64,') || png.length > 8_388_630)
+      throw new Error('截图为空或超过 6 MiB，请缩小窗口后重试。')
     return png
   } finally {
-    release()
+    for (const track of stream.getTracks()) track.stop()
+    if (video) video.srcObject = null
   }
 }
 

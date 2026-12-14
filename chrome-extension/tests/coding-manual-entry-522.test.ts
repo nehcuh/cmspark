@@ -76,17 +76,3 @@ test("malformed recorded replies and unrelated ACP errors cannot become executab
   const bounded = agentReducer(pending(), codingManualEntryAction({ ...fixture.wrong, error: "x".repeat(2000) })!)
   assert.equal(bounded.codingManualEntry?.error?.length, 1000)
 })
-
-test("native ACP advertises a manual launcher only for an explicit completed session", () => {
-  for (const [state, supported, expected] of [
-    ["closed", true, true], ["closed", false, false], ["closed", undefined, false],
-    ["running", true, false],
-  ] as const) {
-    const selected = agentReducer(initialState, { type: "SET_ACTIVE_THREAD", threadId: fixture.progress.thread_id })
-    const next = agentReducer(selected, { type: "ACP_SESSION_EVENT", event: {
-      ...fixture.progress, transport: "acp", state, manual_entry_supported: supported,
-    } })
-    assert.equal(selectCodingSession(next)?.manualEntrySupported, expected)
-    assert.equal(selectCodingManualEntry(next, selectCodingSession(next)), null)
-  }
-})

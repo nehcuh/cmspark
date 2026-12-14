@@ -213,14 +213,13 @@ export function FleetStrip({
                   <button type="button" style={styles.smallBtn} onClick={() => enterWorker(w)}>
                     进入子任务
                   </button>
-                  {(!w.single_shot || w.llm_active || w.paused) && (w.paused ? (
+                  {w.paused ? (
                     <button
                       type="button"
                       style={styles.smallBtn}
-                      title="允许再次派发。已中止的步骤不会自动重跑。"
                       onClick={() => chrome.runtime.sendMessage({ type: "worker.resume", worker_id: w.id })}
                     >
-                      {w.single_shot ? "解除暂停" : "恢复"}
+                      恢复
                     </button>
                   ) : (
                     <button
@@ -228,10 +227,10 @@ export function FleetStrip({
                       style={styles.smallBtn}
                       onClick={() => chrome.runtime.sendMessage({ type: "worker.pause", worker_id: w.id })}
                     >
-                      {w.single_shot ? "停止并暂停" : "暂停"}
+                      暂停
                     </button>
-                  ))}
-                  {(!w.single_shot || w.llm_active) && <button
+                  )}
+                  <button
                     type="button"
                     style={{ ...styles.smallBtn, color: "#fca5a5" }}
                     onClick={() => {
@@ -244,7 +243,7 @@ export function FleetStrip({
                     }}
                   >
                     取消
-                  </button>}
+                  </button>
                 </div>
               </li>
             ))}

@@ -208,7 +208,6 @@ export function transcribeWavViaStt(opts: {
   maxMs?: number
   timeoutMs?: number
   signal?: AbortSignal
-  desktop?: { totalFrames: number; endFrame: number }
 }): Promise<{ ok: true; text: string } | { ok: false; code: string }> {
   const {
     wav,
@@ -251,11 +250,6 @@ export function transcribeWavViaStt(opts: {
       if (!msg || typeof msg.type !== "string") return
       if (msg.sessionId !== sessionId) return
       if (msg.type === "voice.stt.result") {
-        if (opts.desktop && (msg.desktop_committed_frames !== opts.desktop.endFrame ||
-            msg.desktop_complete !== (opts.desktop.endFrame === opts.desktop.totalFrames) || typeof msg.text !== "string")) {
-          cancel("stale_capture")
-          return
-        }
         finish({ ok: true, text: typeof msg.text === "string" ? msg.text : "" })
         return
       }
@@ -276,8 +270,7 @@ export function transcribeWavViaStt(opts: {
       send({
         type: "voice.stt.start",
         v: 1,
-        purpose: "meeting-import",
-        ...(opts.desktop ? { desktop_file_frames: opts.desktop.totalFrames, privacy_ack_v1: true } : {}),
+      purpose: "meeting-import",
         sessionId,
         modelId,
         format: "wav",
