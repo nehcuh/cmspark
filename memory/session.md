@@ -2,6 +2,15 @@
 
 ## Current Session
 
+### 2026-12-28 · Windows Mini 从原型到正式发布（#911–#916）
+
+- **已完成**　修复切换模型后重复导入同一张 PNG 复用旧结果的问题。Windows Mini 支持快捷对话、资料搜索、截图子菜单和会议记录。可以从托盘隐藏小球或分别改绑各动作。默认召唤键为 Ctrl+Alt+空格。升级时已有绑定优先，清除后重启仍保持清除。
+- **实测**　在隔离 Windows 配置中，从另一个应用按键召唤隐藏的小球，核对菜单焦点和 Esc 收回，再用方向键与 Enter 打开已配对的 Chrome 会议工作台。页面显示「开始录制」，录制空闲。另测快捷键冲突、两托盘接管与真实框选。参见 [PR #916](https://github.com/nehcuh/cmspark/pull/916)。
+- **发布**　Windows 端到端验收对应 `7ce82126`。之后 `fedb8b1e` 仅更新两份扩展测试夹具。PR 与合并提交 `7d031ca1` 的 Git 树相同。主线 CI 和[标签发布](https://github.com/nehcuh/cmspark/actions/runs/45917686776)通过，[v1.11.0](https://github.com/nehcuh/cmspark/releases/tag/v1.11.0) 公开 19 个附件，逐项核对大小与 SHA-256。
+- **得失**　复用现有工作台和配对流程，使会议入口可以直接验证到页面。第一轮只等到了扩展配对，触发时托盘仍在连接。复验等待同一次启动的两端都认证成功，再检查新标签页。CI 还发现打包脚本调用清单、断线处理与设置页测试夹具落后于生产代码，已补齐。
+- **待跟进**　在实际使用的 Chrome 配置中确认当前加载的扩展版本和目录。上次本机换装后，两个配置指向不同目录。隔离配置的验收只覆盖当时的测试环境。
+- 已将可复用的快捷键迁移、前台焦点和配对回执经验写入 [project-knowledge.md](project-knowledge.md)。
+
 ### S121 (2026-10-02) [网易云 computer use · 站点知识 · 焦点 · 无人值守]
 - `rw70ik` 把客户端操作经验记成 `music.163.com` 站点知识，磁盘上拆成四个同名 `music-163-com*.md`。`j2l9u7` 只注入其中一份，仍用「顶部搜索框」去点，得到 `ocr:not-found`。
 - macOS 生产点击会 `activate`。截图不抢焦点。`invokeAx` 未接到执行器。cua 的后台只覆盖部分框架和动作，做不到就拒绝，不抢前台冒充。
@@ -1323,6 +1332,11 @@
 - Recorded: yes 鈥?瑙?project-knowledge.md銆孧ermaid 鍥捐〃娓叉煋鐨勪笁涓潙銆? docs/adr/009
 
 ## In-Flight Tasks (Cross-Session)
+
+### Windows Mini 本机安装核对（#916 后续）
+
+- status: 待核实，2026-12-28。安装目录中的扩展清单为 1.17.1，实际浏览器加载版本和运行中的 Companion 需分别确认。
+- next_action: 核对目标 Chrome 配置中的扩展路径及版本，验证配对后隐藏小球、从外部召唤、Esc 恢复和打开空闲会议工作台。记录运行版本与结果后关闭此项。
 
 ### Overlay Capture 卡狗食（S87–S94 · #241–#246 on main）
 - status: **done**（产品随 #242+#246 在 main；本地 overlay 枝已删）

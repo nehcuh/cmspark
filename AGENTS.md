@@ -8,6 +8,7 @@
 - 先查[权威实现与真实消费者表](docs/architecture-inventory.md)，不要在本文复制模块目录或另起平行实现。
 - [ADR-030](docs/adr/030-architecture-entropy-governance.md) 约束每批负例与 Deletion Test；[治理任务池](docs/governance/architecture-entropy-task-pool.md) 决定优先级，[进度记录](docs/governance/architecture-entropy-progress.md) 保存本批证据。
 - 版本值只读 `companion/package.json`。设置新版本用 `node scripts/version-lockstep.mjs <x.y.z>`；提交、构建和发布前用 `node scripts/version-lockstep.mjs --check`，不要手工枚举 18 个锚文件。
+- 交接时更新 [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) 和[项目记忆](memory/session.md)。分别核对源码分支与提交、[公开发行标签](https://github.com/nehcuh/cmspark/releases)及本机实际加载版本。维护分支发布时按标签核对变更归属。
 
 ## Tool Environment
 
