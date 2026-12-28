@@ -2,9 +2,9 @@
 
 源码版本 **1.17.1（已于 2026-12-11 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 待发布变更
+## 维护分支发行与主线待发布变更
 
-最新正式安装包仍为 [v1.17.1](https://github.com/nehcuh/cmspark/releases/tag/v1.17.1)。此后合入的工作台、快速对话、Mini、提示词缓存与任务复核改动列在[待发布变更](../CHANGELOG.md#unreleased)，尚未随正式安装包交付。
+维护分支 `release/1.17.x` 于 2026-12-14 发布 [v1.17.2](https://github.com/nehcuh/cmspark/releases/tag/v1.17.2)，标签指向 `4d515b82`。[发布准备 PR #1098](https://github.com/nehcuh/cmspark/pull/1098) 合入该维护分支。核对主线变更是否随包发布时，请对照发行标签和[主线变更记录](../CHANGELOG.md#unreleased)。
 
 ## 1.17.1 正式发布
 
