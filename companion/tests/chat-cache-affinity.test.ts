@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import * as dns from "node:dns"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -24,6 +24,9 @@ test("chat sends per-thread cache affinity only on supported destination/protoco
   const threadManager = new ThreadManager()
   const first = threadManager.create("first")
   const second = threadManager.create("second")
+  // A writable skill catalog is neither the packaged guard directory nor a
+  // reason to let a skill replace system instructions.
+  writeFileSync(join(dataDir, "builtin-skills", "security", "SKILL.md"), "---\nname: local-fixture\n---\nLOCAL_GUARD_MARKER")
   const skillEngine = new SkillEngine()
   skillEngine.bindThreadManager(threadManager)
 
@@ -34,6 +37,11 @@ test("chat sends per-thread cache affinity only on supported destination/protoco
     const req = new Request(input, init)
     const body = JSON.parse(await req.text())
     requests.push({ body, headers: req.headers })
+    if (new URL(req.url).pathname.endsWith("/responses")) {
+      return new Response('event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}\n\n', {
+        headers: { "Content-Type": "text/event-stream" },
+      })
+    }
     const messagesAPI = new URL(req.url).pathname.endsWith("/messages")
     if (body.stream === false) return Response.json({ content: [{ type: "text", text: "OK" }] })
     const frames = messagesAPI
@@ -65,6 +73,27 @@ test("chat sends per-thread cache affinity only on supported destination/protoco
   const otherKey = (await chat(second.id, grok)).headers.get("x-grok-conv-id")
   assert.match(String(otherKey), /^[a-f0-9]{64}$/)
   assert.notEqual(otherKey, key)
+
+  const openai = { ...magpie, base_url: "https://api.openai.com/v1/", model_name: "gpt-4.1" }
+  const chatRequest = await chat(first.id, openai)
+  assert.equal(chatRequest.body.prompt_cache_key, key)
+  assert.ok(!chatRequest.headers.has("x-grok-conv-id"))
+  assert.equal((await chat(second.id, openai)).body.prompt_cache_key, otherKey)
+  // The same thread can use the existing tool-driven Responses path.
+  const responses = await chat(first.id, { ...openai, model_name: "gpt-6.1-terra" })
+  assert.ok(Array.isArray(responses.body.input))
+  assert.equal(responses.body.prompt_cache_key, key)
+  const system = (chatRequest.body.messages as Array<{ content: string }>)[0].content
+  assert.deepEqual(skillEngine.getSecuritySkills().map(g => g.name),
+    ["instruction-hierarchy", "jailbreak-detection", "prompt-injection-defense"])
+  assert.ok(!system.includes("LOCAL_GUARD_MARKER"))
+  for (const guard of skillEngine.getSecuritySkills()) {
+    assert.equal(system.split(guard.content).length, 2, "each guard must appear once")
+    assert.ok(system.indexOf(guard.content) < system.lastIndexOf("SECURITY FOOTER"))
+  }
+  for (const base_url of ["https://api.openai.com/gateway/v1", "https://api.openai.com.example/v1", "https://relay.example/v1"]) {
+    assert.equal((await chat(first.id, { ...openai, base_url })).body.prompt_cache_key, undefined)
+  }
 
   for (const gateway of [magpie, { ...magpie, protocol: "anthropic" as const }, { ...grok, base_url: "https://relay.example/v1" }]) {
     const req = await chat(first.id, gateway)

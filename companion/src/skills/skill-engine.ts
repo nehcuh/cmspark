@@ -10,6 +10,7 @@ import matter from "../passive-frontmatter"
 import AdmZip from "adm-zip"
 import * as yaml from "js-yaml"
 import { getConfigDir, type LlmConfig as CompanionLlmConfig } from "../config"
+import { getBuiltinSkillsSrc } from "../paths"
 import { llmExtract } from "../llm/llm-extract"
 import { fallbackThreadManager, type ThreadManager } from "../threads/thread-manager"
 import { matchSite } from "./site-matcher"
@@ -365,12 +366,17 @@ export class SkillEngine {
   private knowledgeIndexTimer: ReturnType<typeof setTimeout> | null = null
 
   private boundThreads: ThreadManager | null = null
+  private readonly packagedGuards: Skill[] = []
 
   constructor(llmConfig?: LlmConfig) {
     this.skillsDir = path.join(getConfigDir(), "skills")
     this.builtinDir = path.join(getConfigDir(), "builtin-skills")
     this.knowledgeDir = path.join(getConfigDir(), "knowledge")
     this.llmConfig = llmConfig
+    // initDataDir copies only top-level Markdown. Never promote a user-writable
+    // security/SKILL.md or a directory named "security" in the data path to a guard.
+    this.loadFromDir(path.join(getBuiltinSkillsSrc(), "security"), true, this.packagedGuards)
+    this.packagedGuards.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
     this.refresh()
   }
 
@@ -457,7 +463,7 @@ export class SkillEngine {
     this.knowledgeFolders = new Map()
     // Load user skills
     this.loadFromDir(this.skillsDir, false)
-    // Load builtin skills (including security/ subdirectory)
+    // Ordinary builtins. Packaged guards are outside this configurable catalog.
     this.loadFromDir(this.builtinDir, true)
     // #274: knowledge buckets use a dedicated RECURSIVE tree loader — never the
     // loadFromDir SKILL.md skill-package branch (a nested knowledge/global/foo/
@@ -852,12 +858,10 @@ export class SkillEngine {
 
   /** Get all security skills from builtin-skills/security/ */
   getSecuritySkills(): Skill[] {
-    return this.skillsCache.filter(
-      s => s.builtin && s.source_file.includes(path.sep + "security" + path.sep),
-    )
+    return this.packagedGuards.map(skill => ({ ...skill }))
   }
 
-  private loadFromDir(dir: string, builtin: boolean): void {
+  private loadFromDir(dir: string, builtin: boolean, destination = this.skillsCache): void {
     try {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         if (isSymlinkOrJunction(dir, entry)) continue
@@ -888,7 +892,7 @@ export class SkillEngine {
                   return stat.isFile()
                 })
 
-              this.skillsCache.push({
+              destination.push({
                 name,
                 id,
                 title,
@@ -923,7 +927,7 @@ export class SkillEngine {
             const priority = parsed.data.priority
             const entries = parsed.data.entries
 
-            this.skillsCache.push({
+            destination.push({
               name,
               id,
               title,
@@ -1834,7 +1838,7 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
    * Also injects global knowledge and matching site knowledge summaries.
    * If skillIds is provided, only includes those skills.
    * If knowledgeIds is provided, only includes those knowledge docs.
-   * Security skills are ALWAYS injected and cannot be disabled.
+   * The adapter adds packaged security instructions after the selected material.
    * opts.knowledgeDescriptionOnly: 空 query + 智能匹配开的 auto 退化——
    * 每篇只注入 description（≤KNOWLEDGE_EMPTY_QUERY_DESCRIPTION_CHARS），无 description 跳过。 */
   /** Wave B 路由上下文（缺省从 thread 记录推导；测试/评测可显式覆盖）。 */
@@ -1946,14 +1950,19 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
       parts.push(wrapKnowledgeBlock(id, title, body))
     }
 
-    // --- Safety Guard: ALWAYS inject security skills (immutable, builtin) ---
-    const securitySkills = this.getSecuritySkills()
-    for (const s of securitySkills) {
-      injectedNames.add(s.name)
-      parts.push(`## Safety Guard: ${s.name}\n${s.content}`)
+    // This projection supplies selected material only. The chat adapter appends
+    // packaged guards once, after *all* context, including thread overrides.
+    for (const guard of this.packagedGuards) injectedNames.add(guard.name)
+
+    // Skill selection is stable across many pages. Keep its index before query-specific excerpts.
+    const promptSkills = skills.filter(s => this.isSkillDoc(s))
+    if (promptSkills.length > 0) {
+      const index = promptSkills.map(s =>
+        `- \`${s.name}\`: ${s.description || "(no description)"}`
+      ).join("\n")
+      parts.push(`Available skills (call use_skill(name) to load full instructions when relevant):\n${index}`)
     }
 
-    const promptSkills = skills.filter(s => this.isSkillDoc(s))
     const experienceSkills = opts?.knowledgeFromSkills === false ? [] : skills.filter(s => this.isKnowledgeDoc(s))
 
     // Experience skills: inject entry summaries directly (no use_skill needed)
@@ -2155,13 +2164,6 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
           if (summary) pushKnowledge(k, summary)
         }
       }
-    }
-
-    if (promptSkills.length > 0) {
-      const index = promptSkills.map(s =>
-        `- \`${s.name}\`: ${s.description || "(no description)"}`
-      ).join("\n")
-      parts.push(`Available skills (call use_skill(name) to load full instructions when relevant):\n${index}`)
     }
 
     return {

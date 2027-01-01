@@ -511,6 +511,8 @@ export function fallbackThreadManager(): ThreadManager {
 
 /** #504: same-process full-fidelity rows for rebuild (see ThreadManager.liveMirrors). */
 export type LiveThreadMirror = {
+  /** Opaque in-process fingerprints only. Never persist or return to a model. */
+  lastSetup?: { route: string; system: string; schemas: string }
   /** Keyed by persisted tool message id. A provider call id can repeat across turns. */
   toolResults: Map<string, LiveToolResult>
   assistantToolCalls: Map<string, Array<{ id: string; name: string; arguments: string }>>
@@ -1860,8 +1862,14 @@ export class ThreadManager {
     return this.liveMirrors.get(threadId)
   }
 
+  rememberPromptSetup(threadId: string, setup: NonNullable<LiveThreadMirror["lastSetup"]>): void {
+    const mirror = this.liveMirrorFor(threadId)
+    if (mirror) mirror.lastSetup = setup
+  }
+
   clearLiveMirror(threadId: string): void {
     const mirror = this.liveMirrors.get(threadId)
+    if (mirror) delete mirror.lastSetup
     mirror?.toolResults.clear()
     mirror?.assistantToolCalls.clear()
     this.liveMirrors.delete(threadId)

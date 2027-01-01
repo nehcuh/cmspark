@@ -201,6 +201,28 @@ test("chatCreate logs llm.usage when terminal chunk carries usage", async () => 
   assert.equal(event.data.total_tokens, 12)
 })
 
+test("same-thread turns compare setup without logging keys or retaining prompts on disk", async () => {
+  clearLogEvents()
+  const params = buildMockParams()
+  mockStreamChunks = [reply, snapshot(15)]
+  await chatCreate(params)
+  await chatCreate({ ...params, message: "second turn" })
+  const changed = { ...params, config: { ...params.config, model_name: "different" } }
+  await chatCreate(changed)
+  const stored = params.threadManager.getLiveMirror(params.threadId)?.lastSetup
+  assert.ok(stored)
+  params.threadManager.clearLiveMirror(params.threadId)
+  await chatCreate(changed)
+  const rows = logEvents.filter(e => e.event === "llm.usage" && e.data.kind === "chat").map(e => e.data)
+  assert.deepEqual(rows.map(d => [d.setup_scope, d.setup_change, d.repeat_round]), [
+    ["initial", "first", false], ["turn", "unchanged", false], ["turn", "route", false], ["initial", "first", false],
+  ])
+  for (const digest of Object.values(stored)) {
+    assert.match(digest, /^[a-f0-9]{64}$/)
+    assert.ok(!JSON.stringify([rows, params.threadManager.get(params.threadId)]).includes(digest))
+  }
+})
+
 test("uses the final cumulative usage snapshot once for both the log and loop budget", async t => {
   clearLogEvents()
   mockAttempts(t, [snapshot(11), reply, snapshot(15), snapshot(15)])

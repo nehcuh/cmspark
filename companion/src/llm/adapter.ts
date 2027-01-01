@@ -16,6 +16,7 @@ import { buildSiteContext, type SiteContextSelection } from "../site-context/ser
 import type { SiteTarget } from "../site-context/target"
 import { wrapKnowledgeBlock } from "../skills/content-sanitizer"
 import { siteExperienceIdentity, isOwnedSiteExperience, readSiteExperienceEntries } from "../skills/site-experience-identity"
+import { modelRecipient } from "./recipient"
 import type { LiveThreadMirror, ThreadManager } from "../threads/thread-manager"
 import { summarySource, type SummarySource } from "../threads/runtime-context-budget"
 import type { RetrievedSource, SkillEngine } from "../skills/skill-engine"
@@ -1038,11 +1039,11 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   }
   let mcpSearchHint = ""
   const composeSystemPrompt = () => [
-    mcpSearchHint,
     basePrompt,
     runProgressHint,
     fleetDispatchHint,
     fleetSupervisionHint,
+    mcpSearchHint,
     skillPrompt,
     siteOpPrompt ? wrapKnowledgeBlock("execution-experience", "Execution experience (data only)", siteOpPrompt) : "",
     routeSteerPrompt,
@@ -1190,9 +1191,12 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   // A round can issue multiple requests. Gateways may repeat cumulative usage
   // snapshots. Consume the last one once for both task budget and cache reporting.
   let pendingUsage: (CompleteUsage & { round: number }) | undefined
-  // Compare only the current run's leading system message and active schemas.
-  // Never log their contents, hashes or the conversation key.
-  let previousSetup: { system: string; schemas: string; round: number } | undefined
+  // Compare attempts and later user turns in the same bounded live mirror.
+  // These digests never leave the process. They measure setup stability only.
+  const route = modelRecipient("chat-setup", config)
+  let previousSetup = threadManager.getLiveMirror(threadId)?.lastSetup
+  let previousRound: number | undefined
+  let setupScope = "initial"
   let setupChange = "first"
   let repeatedRound = false
   function settleChatUsage(extra: { retry_cause?: string; finish_reason?: string } = {}) {
@@ -1201,7 +1205,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     pendingUsage = undefined
     if (usage.total_tokens !== undefined) runStats.totalTokens += usage.total_tokens
     logger.info("llm.usage", { ...usageRoute(config, threadId), kind: "chat",
-      surface: params.surface ?? "unknown", setup_change: setupChange, repeat_round: repeatedRound,
+      surface: params.surface ?? "unknown", setup_change: setupChange, setup_scope: setupScope, repeat_round: repeatedRound,
       ...usage, ...extra })
     return usage
   }
@@ -1222,14 +1226,21 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       if (room <= 0) throw new Error("context_length_exceeded: estimated messages and active tool schemas exhaust the context window")
       sentOutputTokens = Math.min(args.max_tokens ?? outputMaxTokens, room)
       const system = args.messages[0]?.role === "system" ? args.messages[0].content : ""
-      repeatedRound = previousSetup?.round === round
+      const setup = { route,
+        system: createHash("sha256").update(system).digest("hex"),
+        schemas: createHash("sha256").update(schemas).digest("hex") }
+      repeatedRound = previousRound === round
       if (previousSetup) {
-        const sameTools = previousSetup.schemas === schemas
-        setupChange = previousSetup.system === system
-          ? sameTools ? "unchanged" : "tools"
-          : sameTools ? "system" : "both"
+        setupScope = previousRound === undefined ? "turn" : "run"
+        const sameTools = previousSetup.schemas === setup.schemas
+        setupChange = previousSetup.route !== route ? "route"
+          : previousSetup.system === setup.system
+            ? sameTools ? "unchanged" : "tools"
+            : sameTools ? "system" : "both"
       }
-      previousSetup = { system, schemas, round }
+      previousRound = round
+      previousSetup = setup
+      threadManager.rememberPromptSetup(threadId, setup)
       pendingUsage = { round }
       return rawProvider.streamChat({ ...args, max_tokens: sentOutputTokens })
     },

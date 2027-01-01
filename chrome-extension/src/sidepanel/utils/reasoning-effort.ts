@@ -88,7 +88,7 @@ function glmCodingPlan(protocol: unknown, baseUrl: unknown): boolean {
   return (protocol === "openai" || protocol === undefined) && path === "/api/coding/paas/v4"
 }
 
-function directProvider(protocol: unknown, baseUrl: unknown): Provider | undefined {
+export function directProvider(protocol: unknown, baseUrl: unknown): Provider | undefined {
   if (typeof baseUrl !== "string") return
   let url: URL
   try { url = new URL(baseUrl) } catch { return }

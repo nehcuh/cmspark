@@ -21,7 +21,7 @@ import { isBenignStreamTailClose } from "../transport-error"
 import { cleanCompanionUserAgent } from "./headers"
 import { SEARCH_MCP, supportsMcpSearch } from "../deferred-mcp"
 import { streamOpenAIResponses } from "./openai-responses"
-import { reasoningParams, reasoningWireEffort, supportsTemperature } from "../reasoning-effort"
+import { directProvider, reasoningParams, reasoningWireEffort, supportsTemperature } from "../reasoning-effort"
 import { LLM_MAX_TOKENS_DEFAULT } from "./anthropic-convert"
 import { providerModelLimits } from "../output-budget"
 
@@ -68,9 +68,12 @@ export class OpenAIProvider implements LlmProvider {
     const spec = providerModelLimits(this.config, model, params.reasoning_effort ?? this.config.reasoning_effort)
     const support = spec?.support ?? "unsupported"
     const effort = params.reasoning_effort ?? this.config.reasoning_effort
+    const endpoint = directProvider(this.config.protocol, this.config.base_url)
+    // A compatible gateway is not the official host, even with an identical model id.
+    const promptCacheKey = endpoint === "OpenAI" ? params.promptCacheKey : undefined
     const searchMcp = supportsMcpSearch(this.config.protocol, this.config.base_url, model) && params.tools?.some(t => t.function.name === SEARCH_MCP)
     if ((spec?.responsesForTools || searchMcp) && params.tools?.length) {
-      yield* streamOpenAIResponses(this.client, model, reasoningWireEffort(support, effort), { ...params, temperature,
+      yield* streamOpenAIResponses(this.client, model, reasoningWireEffort(support, effort), { ...params, temperature, promptCacheKey,
         max_tokens: params.max_tokens && Math.min(params.max_tokens, spec?.output ?? Infinity) })
       return
     }
@@ -83,6 +86,7 @@ export class OpenAIProvider implements LlmProvider {
       messages,
       ...(supportsTemperature(this.config.protocol ?? "openai", this.config.base_url, model) && temperature !== undefined ? { temperature } : {}),
       stream: true,
+      ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
       stream_options: { include_usage: true },
     }
     Object.assign(createParams, reasoningParams(support, effort, "openai"))
@@ -98,7 +102,7 @@ export class OpenAIProvider implements LlmProvider {
 
     const stream = await this.client.chat.completions.create(createParams, {
       signal: params.signal,
-      ...(params.rejectRedirects ? { fetchOptions: { redirect: "error" } } : {}),
+      ...(params.rejectRedirects || promptCacheKey || (spec?.provider === "Grok" && params.promptCacheKey) ? { fetchOptions: { redirect: "error" } } : {}),
       ...(spec?.provider === "Grok" && params.promptCacheKey ? { headers: { "x-grok-conv-id": params.promptCacheKey } } : {}),
     })
 

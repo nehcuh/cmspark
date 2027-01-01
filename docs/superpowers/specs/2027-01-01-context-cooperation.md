@@ -17,3 +17,13 @@ GitHub: [#1102](https://github.com/nehcuh/cmspark/issues/1102)
 ## 验证
 
 在相同合成输入上比较直接处理、串行、并行和有界补证。覆盖三条检查中两项通过但测试记录只匹配旧版本、证据重复、未核实的结论、输入变化、权限不足与中断恢复。记录派发数量、有效证据、错误接受、重做范围和开销。对真实模型质量、费用或实时提升保留独立验证要求。T3，参照 ADR-020、ADR-025、ADR-030。
+
+### 会话亲和与统计复核
+
+Chat Completions 与 Responses 使用 [OpenAI 的 prompt_cache_key](https://developers.openai.com/api/docs/guides/prompt-caching/)，只在官方直连且聊天请求已有会话键时发送。自定义网关沿用原有协议，不发送额外亲和字段。首页和工具轮次不能证明物理缓存命中。按如下命令读取本机已有的使用日志。
+
+```sh
+node scripts/prompt-cache-report.mjs --details --by-setup --by-source --by-gap <本机日志目录>
+```
+
+`setup_scope` 的 initial 表示没有上一请求，turn 表示与该线程上一轮用户请求的末次尝试比较，run 表示与本轮中的上次尝试比较。route 标记模型接收方变化。unchanged 只对比系统指令和可见工具集合，不代表历史文本也相同。最多沿用已有的 64 个线程临时镜像，清除镜像即丢弃对照摘要。读取量以 `reported_requests` 为样本，写入量按 `write_reported_requests` 单独计数。上下文内容和鉴权信息均不写入对照日志。

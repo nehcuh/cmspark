@@ -57,7 +57,7 @@ test("intervals use only prior chat usage on this route and thread, including pr
       prompt_tokens: 1000, cached_input_tokens: 300, ...extra },
   })
   writeFileSync(log, [
-    row("02:30"), row("01:21"), row("00:15", { surface: "desktop", companion_version: "1.2.3", setup_change: "system" }), row("00:16", { model: "B" }),
+    row("02:30"), row("01:21"), row("00:15", { surface: "desktop", companion_version: "1.2.3", setup_change: "system", setup_scope: "turn", cache_creation_input_tokens: 125 }), row("00:16", { model: "B" }),
     row("00:20", { kind: "title" }), row("01:15", { cached_input_tokens: 0 }),
     row("00:16", { thread_id: "another" }), row("00:10", { round: 2 }),
     row("01:22", { cached_input_tokens: 1200, repeat_round: true }),
@@ -82,6 +82,10 @@ test("intervals use only prior chat usage on this route and thread, including pr
   const native = detail.find(r => r.surface === "desktop")
   assert.equal(native?.companion_version, "1.2.3")
   assert.equal(native?.setup_change, "system")
+  assert.equal(native?.setup_scope, "turn")
+  const write = JSON.parse(run("--by-setup", "--details").toString()).find((r: any) => r.setup_scope === "turn")
+  assert.equal(write.write_reported_requests, 1)
+  assert.equal(write.cache_creation_input_tokens, 125)
   assert.equal(native?.reported_requests, 1)
   assert.equal(detail.find(r => r.surface === "unknown")?.setup_change, "unknown")
   assert.throws(() => run("--from=2026-12-05"), /timezone/)

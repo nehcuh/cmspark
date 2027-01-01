@@ -58,13 +58,17 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
   const wireTools = search ? [...regular ?? [], { type: "tool_search", execution: "client", description: search.function.description, parameters: search.function.parameters }] : regular
   const body: ResponseCreateParamsStreaming = {
     model, input: responsesInput(params.messages, search ? params.tools : undefined), stream: true, store: false, include: ["reasoning.encrypted_content"],
+    ...(params.promptCacheKey ? { prompt_cache_key: params.promptCacheKey } : {}),
     tools: wireTools as ResponseCreateParamsStreaming["tools"],
     ...(search && params.temperature !== undefined ? { temperature: params.temperature } : {}),
     ...(params.max_tokens ? { max_output_tokens: params.max_tokens } : {}),
   }
   // The installed SDK predates xhigh and max. The model catalog validates the wire value.
   if (effort) Object.assign(body, { reasoning: { effort } })
-  const stream = await client.responses.create(body, { signal: params.signal })
+  const stream = await client.responses.create(body, {
+    signal: params.signal,
+    ...(params.rejectRedirects || params.promptCacheKey ? { fetchOptions: { redirect: "error" } } : {}),
+  })
   const calls = new Map<number, { index: number; args: string }>()
   let response: Response | undefined
   let visibleText = false
