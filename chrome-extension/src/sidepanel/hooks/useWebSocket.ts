@@ -1573,17 +1573,18 @@ export function useWebSocket() {
           const rawModels = msg.models && typeof msg.models === "object" ? msg.models : {}
           const models: Record<
             string,
-            { status: "ready" | "absent" | "incomplete" | "downloading"; bytesOnDisk?: number; error?: string }
+            { status: "ready" | "absent" | "incomplete" | "downloading"; bytesOnDisk?: number; downloadBytes?: number; error?: string }
           > = {}
           for (const [id, entry] of Object.entries(rawModels as Record<string, unknown>)) {
             if (!entry || typeof entry !== "object") continue
-            const e = entry as { status?: unknown; bytesOnDisk?: unknown; error?: unknown }
+            const e = entry as { status?: unknown; bytesOnDisk?: unknown; downloadBytes?: unknown; error?: unknown }
             const status =
               typeof e.status === "string" && VOICE_STATUSES.has(e.status)
                 ? (e.status as "ready" | "absent" | "incomplete" | "downloading")
                 : "absent"
             models[id] = {
               status,
+              ...(typeof e.downloadBytes === "number" && Number.isSafeInteger(e.downloadBytes) && e.downloadBytes > 0 ? { downloadBytes: e.downloadBytes } : {}),
               ...(typeof e.bytesOnDisk === "number" ? { bytesOnDisk: e.bytesOnDisk } : {}),
               ...(typeof e.error === "string" ? { error: e.error } : {}),
             }

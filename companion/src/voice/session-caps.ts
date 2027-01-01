@@ -27,10 +27,4 @@ export const STT_PARTIAL_MIN_AUDIO_BYTES = 16_000 * 2 * 0.8
 /** Partial infer wall timeout (shorter than full end). */
 export const STT_PARTIAL_INFER_MAX_MS = 25_000
 
-/** Allowlisted model ids (v1 catalog). */
-export const STT_MODEL_IDS = ["small", "medium", "large-v3-turbo"] as const
-export type SttModelId = (typeof STT_MODEL_IDS)[number]
-
-export function isSttModelId(id: string): id is SttModelId {
-  return (STT_MODEL_IDS as readonly string[]).includes(id)
-}
+export { STT_MODEL_IDS, isSttModelId, type SttModelId } from "./local-stt-models"

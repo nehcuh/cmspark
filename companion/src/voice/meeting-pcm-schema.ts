@@ -1,3 +1,4 @@
+import { isSttModelId } from "./local-stt-models"
 import { isCaptureEpoch, isCaptureId, MEETING_PCM as C } from "./meeting-pcm-contract"
 
 const own = ["type", "v", "id", "queue_contract", "sessionId", "capture_epoch"]
@@ -21,7 +22,7 @@ export function validMeetingPcmMessage(m: any): boolean {
   if (m.type === "meeting.end") return isCaptureId(m.capture_id) && isCaptureEpoch(m.capture_epoch)
   if (!isCaptureId(m.sessionId) || !isCaptureEpoch(m.capture_epoch) || m.capture_epoch === 0) return false
   if (m.type === "voice.stt.start") return m.format === "pcm_s16le" && m.sampleRate === 16000 && m.channels === 1 && (m.privacy_ack_v2 === true || m.engine === "meeting-external") &&
-    (m.engine === undefined || m.engine === "system" || m.engine === "meeting-external") && (m.engine === "system" || (m.engine === "meeting-external" && m.modelId === undefined) || ["small", "medium", "large-v3-turbo"].includes(m.modelId)) &&
+    (m.engine === undefined || m.engine === "system" || m.engine === "meeting-external") && (m.engine === "system" || (m.engine === "meeting-external" && m.modelId === undefined) || isSttModelId(m.modelId)) &&
     (m.lang === undefined || (typeof m.lang === "string" && m.lang.length <= 64))
   if (m.type === "voice.stt.chunk") return Number.isSafeInteger(m.credit_id) && m.credit_id > 0 && Number.isSafeInteger(m.sample_offset) && m.sample_offset >= 0 &&
     Number.isSafeInteger(m.frame_count) && m.frame_count > 0 && m.frame_count <= C.blockFrames && typeof m.data === "string" &&

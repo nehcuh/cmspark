@@ -44,3 +44,31 @@ export function audioBodyForWhisper(
   }
   return { body: wrapPcmS16leAsWav(audio), fileName: "audio.wav" }
 }
+
+/** Return only mono 16 kHz PCM16 samples. Walk RIFF chunks including metadata
+ * and word padding. Never treat an unsupported WAV as raw audio. */
+export function pcmSamples(audio: Buffer, format: "pcm_s16le" | "wav"): Buffer | undefined {
+  if (format === "pcm_s16le") return audio.length && !(audio.length % 2) ? audio : undefined
+  if (audio.length < 44 || audio.toString("latin1", 0, 4) !== "RIFF" ||
+      audio.readUInt32LE(4) + 8 !== audio.length || audio.toString("latin1", 8, 12) !== "WAVE") return
+  let knownFormat = false
+  let samples: Buffer | undefined
+  for (let pos = 12; pos < audio.length;) {
+    if (audio.length - pos < 8) return
+    const name = audio.toString("latin1", pos, pos + 4)
+    const size = audio.readUInt32LE(pos + 4)
+    pos += 8
+    if (pos + size + (size & 1) > audio.length) return
+    if (name === "fmt ") {
+      if (knownFormat || size < 16 || audio.readUInt16LE(pos) !== 1 || audio.readUInt16LE(pos + 2) !== 1 ||
+          audio.readUInt32LE(pos + 4) !== 16_000 || audio.readUInt32LE(pos + 8) !== 32_000 ||
+          audio.readUInt16LE(pos + 12) !== 2 || audio.readUInt16LE(pos + 14) !== 16) return
+      knownFormat = true
+    } else if (name === "data") {
+      if (samples || !knownFormat || !size || size % 2) return
+      samples = audio.subarray(pos, pos + size)
+    }
+    pos += size + (size & 1)
+  }
+  return samples
+}

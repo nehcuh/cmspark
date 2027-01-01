@@ -1,4 +1,6 @@
-// Path B M0 — Whisper model download/delete/probe (ADR-023 L8).
+import { tinyAsrRuntimeReady } from "./tinyasr-runner"
+import { isSttModelId, isTinyAsrModelId, type SttModelId } from "./local-stt-models"
+// Local speech model download/delete/probe (ADR-023 L8).
 //
 // Patterns adapted from computer/model-download.ts (https-only, streaming .part,
 // sha256 verify, atomic rename, mid-stream oversize abort) — NOT coupled to
@@ -22,19 +24,17 @@ import {
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
+import { setTimeout as delay } from "node:timers/promises"
 import path from "node:path"
 
 import { DATA_DIR, getConfig } from "../config"
 import {
   defaultWhisperModelsRoot,
-  isWhisperModelId,
   whisperModelDirName,
-  type WhisperModelId,
 } from "./whisper-catalog"
 import { diarizeModelsRootOf } from "./models-roots"
 import {
-  getWhisperModelFiles,
-  loadWhisperManifest,
+  localSpeechFiles,
   type WhisperManifest,
   type WhisperManifestFile,
 } from "./whisper-manifest"
@@ -85,7 +85,7 @@ export type WhisperDownloadOpts = {
   /** Used when resolving default root under DATA_DIR. */
   dataDir?: string
   /**
-   * Optional manifest override (tests). Production always uses loadWhisperManifest().
+   * Optional manifest override (tests). Production reads the pinned speech model manifest.
    * Not part of the public settings/WS surface.
    */
   manifest?: WhisperManifest
@@ -114,7 +114,7 @@ export function resolveWhisperRoot(opts?: { rootDir?: string; dataDir?: string }
   return defaultWhisperModelsRoot(dataDir)
 }
 
-function modelDestDir(modelId: WhisperModelId, rootDir: string): string {
+function modelDestDir(modelId: SttModelId, rootDir: string): string {
   return path.join(rootDir, whisperModelDirName(modelId))
 }
 
@@ -385,11 +385,11 @@ export function probePinnedDir(
  * calling this off the hot path (settings get_state is infrequent).
  */
 export function probeWhisperModelDir(
-  modelId: WhisperModelId,
+  modelId: SttModelId,
   rootDir?: string,
   manifest?: WhisperManifest,
 ): { status: "ready" | "absent" | "incomplete"; error?: string } {
-  if (!isWhisperModelId(modelId)) {
+  if (!isSttModelId(modelId)) {
     return { status: "absent", error: "model-unknown" }
   }
   const root = rootDir ? path.resolve(rootDir) : resolveWhisperRoot()
@@ -397,21 +397,25 @@ export function probeWhisperModelDir(
 
   let files: WhisperManifestFile[]
   try {
-    files = getWhisperModelFiles(modelId, manifest ?? loadWhisperManifest())
+    files = localSpeechFiles(modelId, manifest)
   } catch (err) {
     return {
       status: "absent",
       error: err instanceof Error ? err.message : String(err),
     }
   }
-  return probePinnedDir(destDir, files)
+  const probe = probePinnedDir(destDir, files)
+  if (probe.status === "ready" && isTinyAsrModelId(modelId) && !tinyAsrRuntimeReady()) {
+    return { status: "incomplete", error: "tinyasr-runtime-missing" }
+  }
+  return probe
 }
 
 // --- delete -------------------------------------------------------------------
 
-export async function deleteWhisperModel(modelId: WhisperModelId, rootDir?: string): Promise<void> {
-  if (!isWhisperModelId(modelId)) {
-    throw new WhisperDownloadError("model-unknown", `not a whisper model id: ${modelId}`)
+export async function deleteWhisperModel(modelId: SttModelId, rootDir?: string): Promise<void> {
+  if (!isSttModelId(modelId)) {
+    throw new WhisperDownloadError("model-unknown", `not a local speech model id: ${modelId}`)
   }
   const root = rootDir ? path.resolve(rootDir) : resolveWhisperRoot()
   const destDir = modelDestDir(modelId, root)
@@ -421,11 +425,11 @@ export async function deleteWhisperModel(modelId: WhisperModelId, rootDir?: stri
 // --- download -----------------------------------------------------------------
 
 export async function downloadWhisperModel(
-  modelId: WhisperModelId,
+  modelId: SttModelId,
   opts: WhisperDownloadOpts = {},
 ): Promise<void> {
-  if (!isWhisperModelId(modelId)) {
-    throw new WhisperDownloadError("model-unknown", `not a whisper model id: ${modelId}`)
+  if (!isSttModelId(modelId)) {
+    throw new WhisperDownloadError("model-unknown", `not a local speech model id: ${modelId}`)
   }
 
   const existing = inflight.get(modelId)
@@ -604,7 +608,7 @@ export async function downloadPinnedFiles(args: {
 }
 
 async function doDownloadWhisperModel(
-  modelId: WhisperModelId,
+  modelId: SttModelId,
   opts: WhisperDownloadOpts,
 ): Promise<void> {
   const fetchImpl = opts.fetchImpl ?? fetch
@@ -615,10 +619,9 @@ async function doDownloadWhisperModel(
     throw new WhisperDownloadError("aborted", `download aborted before start: ${modelId}`)
   }
 
-  const manifest = opts.manifest ?? loadWhisperManifest()
   let files: WhisperManifestFile[]
   try {
-    files = getWhisperModelFiles(modelId, manifest)
+    files = localSpeechFiles(modelId, opts.manifest)
   } catch (err) {
     throw new WhisperDownloadError(
       "model-unknown",
@@ -658,6 +661,12 @@ async function doDownloadWhisperModel(
  * when Location is https (no scheme downgrade). Cap hops to avoid loops.
  */
 const MAX_REDIRECTS = 8
+// Retry only idempotent model GETs that failed before receiving a response.
+// Shared budget across the entire redirect chain. HTTP, TLS trust, payload
+// validation and cancellation errors are terminal.
+const TRANSIENT_CONNECT = new Set([
+  "ECONNRESET", "EAI_AGAIN", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_SOCKET",
+])
 
 function isHttpsUrl(u: string): boolean {
   try {
@@ -675,6 +684,7 @@ async function fetchFollowingHttpsRedirects(
   fileName: string,
 ): Promise<Response> {
   let url = startUrl
+  let retries = 0
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (signal?.aborted) {
       throw new WhisperDownloadError("aborted", `aborted before fetch (${fileName})`)
@@ -683,16 +693,25 @@ async function fetchFollowingHttpsRedirects(
       throw new WhisperDownloadError("scheme-denied", `url must be https (${fileName}): ${url}`)
     }
     let res: Response
-    try {
-      res = await fetchImpl(url, { headers, redirect: "manual", signal })
-    } catch (err) {
-      if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
-        throw new WhisperDownloadError("aborted", `download aborted (${fileName})`)
+    for (;;) {
+      try {
+        res = await fetchImpl(url, { headers, redirect: "manual", signal })
+        break
+      } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+          throw new WhisperDownloadError("aborted", `download aborted (${fileName})`)
+        }
+        const code = err instanceof Error ? (err.cause as { code?: string } | undefined)?.code : undefined
+        if (code && TRANSIENT_CONNECT.has(code) && retries < 2) {
+          try { await delay(300 * (2 ** retries++), undefined, { signal }) }
+          catch { throw new WhisperDownloadError("aborted", `download aborted (${fileName})`) }
+          continue
+        }
+        throw new WhisperDownloadError(
+          "network-error",
+          `network error (${fileName}): ${err instanceof Error ? err.message : String(err)}`,
+        )
       }
-      throw new WhisperDownloadError(
-        "network-error",
-        `network error (${fileName}): ${err instanceof Error ? err.message : String(err)}`,
-      )
     }
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location")

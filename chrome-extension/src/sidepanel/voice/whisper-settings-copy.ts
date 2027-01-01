@@ -1,10 +1,11 @@
+import { localModelLabel, WHISPER_MODEL_IDS } from "../../shared/voice/local-stt-models"
 // Path B M0 — pure UI copy + recommended Whisper model id for Settings voice section.
 // Privacy dual-engine wording locked by SoT §5 / §6.1 (tests assert residual discipline).
 
 /** UI primary recommendation (SoT); keep in lock-step with companion RECOMMENDED_WHISPER_MODEL. */
 export const RECOMMENDED_WHISPER_MODEL_ID = "medium" as const
 
-export const WHISPER_SETTINGS_MODEL_IDS = ["small", "medium", "large-v3-turbo"] as const
+export const WHISPER_SETTINGS_MODEL_IDS = WHISPER_MODEL_IDS
 export type WhisperSettingsModelId = (typeof WHISPER_SETTINGS_MODEL_IDS)[number]
 
 /** Non-primary models shown under “其他型号”. */
@@ -36,7 +37,7 @@ export const ENGINE_BROWSER_LABEL = "浏览器听写"
 export const ENGINE_BROWSER_HINT = "无需下载；可能使用浏览器云端服务"
 
 export const ENGINE_LOCAL_LABEL = "本机转写"
-export const ENGINE_LOCAL_HINT = "需下载模型；音频在本机 Companion 临时转写"
+export const ENGINE_LOCAL_HINT = "下载 Whisper 或 TinyASR，在本机 Companion 转写"
 
 // #259 — Windows SAPI system engine (win32 only; probe-gated).
 export const ENGINE_SYSTEM_LABEL = "Windows 系统语音识别"
@@ -61,8 +62,8 @@ export const BROWSER_PRIVACY_COPY =
  * MUST NOT claim audio bypasses Companion — audio goes Ext → Companion tmp → whisper.
  */
 export const LOCAL_PRIVACY_COPY =
-  "本机转写：麦克风音频经鉴权通道送至本机 Companion，写入临时文件后由本机 Whisper 识别，" +
-  "结果填入草稿（默认不自动发送）；识别后删除临时音频，不保证 OS 交换/崩溃转储等零痕迹。" +
+  "麦克风音频经鉴权通道送至本机 Companion。Whisper 使用临时文件，识别后删除临时音频。TinyASR 在内存中识别。" +
+  "结果填入草稿，默认不自动发送。无法保证 OS 交换或崩溃转储等零痕迹。" +
   "发送后的文字与键入相同，仍受现有确认与信任设置约束。模型需用户显式下载（HTTPS + 校验）。" +
   "与电脑控制实验模型同时使用可能占用大量内存。"
 
@@ -216,6 +217,8 @@ export function modelStatusLabel(
 export function modelProbeErrorLabel(error: string | undefined | null): string | null {
   if (!error) return null
   switch (error) {
+    case "tinyasr-runtime-missing":
+      return "TinyASR 组件损坏或缺失，请重新安装 Companion。"
     case "unexpected-files":
       return "目录有异常文件。请点「删除」清空后重新下载。"
     case "partial-download":
@@ -313,8 +316,8 @@ export function engineChainRows(input: {
     const status = vm.models?.[id]?.status || "absent"
     localRow =
       status === "ready"
-        ? { label: "本机模型", ok: true, detail: `已就绪（${id}）` }
-        : { label: "本机模型", ok: false, detail: `${modelStatusLabel(status)}（${id}）` }
+        ? { label: "本机模型", ok: true, detail: `已就绪（${localModelLabel(id)}）` }
+        : { label: "本机模型", ok: false, detail: `${modelStatusLabel(status)}（${localModelLabel(id)}）` }
   }
 
   // Row 2 — 浏览器听写 (Web Speech detection + reason)

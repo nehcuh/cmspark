@@ -4,7 +4,8 @@ import { MEETING_PCM_WORKLET_JS } from "./meeting-pcm-worklet-generated"
 export { mountMeetingAssistant } from "./meeting-assistant"
 export { meetingChapters, linkMeetingQuotes, turnTime } from "./meeting-chapters"
 export { openDesktopMeetingMedia } from "./desktop-meeting-media"
-export { meetingLanguages } from "./meeting-language"
+export { meetingLanguages, meetingLanguagesFor } from "./meeting-language"
+export { isSttModelId, localModelLabel } from "../../shared/voice/local-stt-models"
 
 export type MeetingCaptureOptions = {
   meetingId: string; captureId: string; epoch: number; modelId: string; engine?: "system" | "meeting-external"; lang?: string;

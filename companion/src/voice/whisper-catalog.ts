@@ -1,18 +1,14 @@
-// Path B M0 — Whisper model catalog (ids, UI meta, dir names).
-// Model allowlist is owned by session-caps (STT_MODEL_IDS); this module re-exports
-// and adds download-UI metadata only.
-
+// Whisper-only metadata and the existing local model storage layout.
 import path from "node:path"
-import { STT_MODEL_IDS, type SttModelId, isSttModelId } from "./session-caps"
+import type { WhisperModelId, SttModelId } from "./local-stt-models"
 
-export type WhisperModelId = SttModelId
-export { isSttModelId as isWhisperModelId, STT_MODEL_IDS as WHISPER_MODEL_IDS }
+export { WHISPER_MODEL_IDS, isWhisperModelId, type WhisperModelId } from "./local-stt-models"
 
 /** UI primary recommendation (SoT); S3 may later swap to turbo via one-line change. */
 export const RECOMMENDED_WHISPER_MODEL: WhisperModelId = "medium"
 
 /** Directory basename for a model under the whisper models root (no path seps). */
-export function whisperModelDirName(id: WhisperModelId): string {
+export function whisperModelDirName(id: SttModelId): string {
   return id
 }
 
@@ -37,7 +33,7 @@ export const WHISPER_MODEL_UI: Record<
   },
 }
 
-/** Default models root for whisper family only: `<dataDir>/models/whisper`. */
+/** Local speech model directory (legacy name): `<dataDir>/models/whisper`. */
 export function defaultWhisperModelsRoot(dataDir: string): string {
   return path.join(dataDir, "models", "whisper")
 }

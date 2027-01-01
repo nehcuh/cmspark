@@ -6,9 +6,9 @@
 //   - download/delete mutex (DOWNLOAD_IN_PROGRESS / DELETE_IN_PROGRESS)
 //   - set_engine local refuses with ZERO config write if no ready model
 //   - set_active only when probe status === ready
-//   - delete of active model while engine=local → force sttEngine browser
+//   - deleting active Whisper keeps legacy browser fallback. TinyASR stays local
 //   - download completion does not write localModelId (#884). The file download
-//     is not consent to switch small, medium, or large-v3-turbo.
+//     is not consent to switch any local model.
 //   - get_state does not write localModelId or localModelAutoCorrectedFrom.
 //     A ready or absent current model stays selected. An older stash is left
 //     recorded and is not written back.
@@ -29,10 +29,7 @@ import {
   whisperGpuInstallTarget,
   type WhisperBackend,
 } from "./whisper-acceleration"
-import {
-  isWhisperModelId,
-  type WhisperModelId,
-} from "./whisper-catalog"
+import { isSttModelId, isTinyAsrModelId, localModelLabel, type SttModelId } from "./local-stt-models"
 import {
   deleteWhisperModel,
   downloadWhisperModel,
@@ -78,7 +75,7 @@ export interface VoiceModelHandlerDeps {
   deleteDiarizeImpl?: typeof deleteDiarizeModel
   probeDiarizeImpl?: typeof probeDiarizeModel
   buildState?: (opts?: BuildVoiceModelStateOpts) => Promise<VoiceModelStatePayload>
-  listReady?: (rootDir?: string) => WhisperModelId[]
+  listReady?: (rootDir?: string) => SttModelId[]
   probe?: typeof probeWhisperModelDir
   now?: () => number
   /** Whisper root override (tests). */
@@ -94,7 +91,7 @@ export interface VoiceModelHandlerDeps {
 
 // --- process-level mutex + abort ----------------------------------------------
 
-/** modelId widened to string: holds WhisperModelId or DIARIZE_MODEL_ID (#260). */
+/** modelId widened to string: holds SttModelId or DIARIZE_MODEL_ID (#260). */
 type ActiveDownload = { modelId: string; kind: "whisper" | "diarize"; controller: AbortController }
 type ActiveDelete = { modelId: string }
 type ActiveBinaryDownload = { controller: AbortController; backend: WhisperBackend }
@@ -136,7 +133,7 @@ function modelError(error: string, extra?: Record<string, unknown>) {
 
 function attachLastDownloadError(state: VoiceModelStatePayload): VoiceModelStatePayload & {
   lastDownloadError: string | null
-  /** WhisperModelId or DIARIZE_MODEL_ID (#260). */
+  /** SttModelId or DIARIZE_MODEL_ID (#260). */
   lastDownloadModelId?: string
 } {
   return {
@@ -185,14 +182,14 @@ function resolveRoot(deps: VoiceModelHandlerDeps): string {
   return deps.rootDir ?? resolveWhisperRoot()
 }
 
-function readyList(deps: VoiceModelHandlerDeps): WhisperModelId[] {
+function readyList(deps: VoiceModelHandlerDeps): SttModelId[] {
   if (deps.listReady) return deps.listReady(deps.rootDir)
   return listReadyWhisperModels(deps.rootDir)
 }
 
 function probeModel(
   deps: VoiceModelHandlerDeps,
-  modelId: WhisperModelId,
+  modelId: SttModelId,
 ): { status: "ready" | "absent" | "incomplete"; error?: string } {
   const probe = deps.probe ?? probeWhisperModelDir
   return probe(modelId, deps.rootDir)
@@ -201,7 +198,7 @@ function probeModel(
 // --- background download ------------------------------------------------------
 
 function startBackgroundDownload(
-  modelId: WhisperModelId,
+  modelId: SttModelId,
   ctx: VoiceModelHandlerContext,
   deps: VoiceModelHandlerDeps,
 ): void {
@@ -235,7 +232,7 @@ function startBackgroundDownload(
       logger.info("voice.model.download.completed", { modelId })
       lastDownloadErrorMem = null
       // #884: a completed download is the file only. It does not write
-      // localModelId for small, medium, or large-v3-turbo.
+      // localModelId for any local model.
     } catch (err) {
       if (err instanceof WhisperDownloadError) {
         // Prefer human message (includes HTTP status); reason alone is opaque in UI
@@ -439,12 +436,12 @@ export async function handleVoiceModelMessage(
 
     case "voice.model.download": {
       const rawId = rest.modelId
-      if (!isWhisperModelId(rawId)) {
-        return modelError('voice.model.download requires modelId:"small"|"medium"|"large-v3-turbo"', {
+      if (!isSttModelId(rawId)) {
+        return modelError('voice.model.download requires a supported local speech modelId', {
           code: "INVALID_MODEL_ID",
         })
       }
-      const modelId = rawId as WhisperModelId
+      const modelId = rawId as SttModelId
 
       if (activeDownload) {
         if (activeDownload.modelId === modelId) {
@@ -494,12 +491,12 @@ export async function handleVoiceModelMessage(
 
     case "voice.model.cancel": {
       const rawId = rest.modelId
-      if (!isWhisperModelId(rawId)) {
-        return modelError('voice.model.cancel requires modelId:"small"|"medium"|"large-v3-turbo"', {
+      if (!isSttModelId(rawId)) {
+        return modelError('voice.model.cancel requires a supported local speech modelId', {
           code: "INVALID_MODEL_ID",
         })
       }
-      const modelId = rawId as WhisperModelId
+      const modelId = rawId as SttModelId
       if (!activeDownload || activeDownload.modelId !== modelId) {
         return {
           type: "voice.model.cancel.result" as const,
@@ -630,12 +627,12 @@ export async function handleVoiceModelMessage(
 
     case "voice.model.delete": {
       const rawId = rest.modelId
-      if (!isWhisperModelId(rawId)) {
-        return modelError('voice.model.delete requires modelId:"small"|"medium"|"large-v3-turbo"', {
+      if (!isSttModelId(rawId)) {
+        return modelError('voice.model.delete requires a supported local speech modelId', {
           code: "INVALID_MODEL_ID",
         })
       }
-      const modelId = rawId as WhisperModelId
+      const modelId = rawId as SttModelId
 
       if (activeDownload) {
         logger.warn("voice.model.delete.refused", {
@@ -666,19 +663,21 @@ export async function handleVoiceModelMessage(
         const del = deps.deleteImpl ?? deleteWhisperModel
         await del(modelId, deps.rootDir)
 
-        // Fail-closed: deleting the active model while engine=local → force browser
+        // Preserve the legacy Whisper choice. A missing TinyASR pack must
+        // never opt a user into browser speech recognition.
         const cfg = getConfig().voice
         const wasActive =
           cfg?.localModelId === modelId ||
           (cfg?.localModelId == null && modelId === "medium")
         // Deleting the stashed preference voids it — nothing left to restore.
         const clearStash = cfg?.localModelAutoCorrectedFrom === modelId
-        if ((cfg?.sttEngine === "local" && wasActive) || clearStash) {
+        const switchBrowser = cfg?.sttEngine === "local" && wasActive && !isTinyAsrModelId(modelId)
+        if (switchBrowser || clearStash) {
           setVoiceFields({
-            ...(cfg?.sttEngine === "local" && wasActive ? { sttEngine: "browser" as const } : {}),
+            ...(switchBrowser ? { sttEngine: "browser" as const } : {}),
             ...(clearStash ? { localModelAutoCorrectedFrom: undefined } : {}),
           })
-          if (cfg?.sttEngine === "local" && wasActive) {
+          if (switchBrowser) {
             logger.info("voice.model.delete.forced_browser", {
               modelId,
               reason: "deleted-active-local-model",
@@ -707,13 +706,13 @@ export async function handleVoiceModelMessage(
 
     case "voice.model.set_active": {
       const rawId = rest.modelId
-      if (!isWhisperModelId(rawId)) {
+      if (!isSttModelId(rawId)) {
         return modelError(
-          'voice.model.set_active requires modelId:"small"|"medium"|"large-v3-turbo"',
+          'voice.model.set_active requires a supported local speech modelId',
           { code: "INVALID_MODEL_ID" },
         )
       }
-      const modelId = rawId as WhisperModelId
+      const modelId = rawId as SttModelId
       const probe = probeModel(deps, modelId)
       if (probe.status !== "ready") {
         logger.warn("voice.model.set_active.refused", {
@@ -809,8 +808,7 @@ export async function handleVoiceModelMessage(
       }
 
       // engine === "local" — ZERO config write unless the persisted id is ready.
-      // #884: enable keeps small, medium, or large-v3-turbo only when that
-      // exact id probes ready. It does not restore a stash or pick another id.
+      // #884: enable only when the selected model is ready. No auto-selection.
       const ready = readyList(deps)
       if (ready.length === 0) {
         logger.warn("voice.model.set_engine.refused", { reason: "no-ready-model" })
@@ -820,16 +818,16 @@ export async function handleVoiceModelMessage(
       }
 
       const selected = getConfig().voice?.localModelId
-      if (!selected || !isWhisperModelId(selected) || probeModel(deps, selected).status !== "ready") {
-        const named = selected && isWhisperModelId(selected) ? selected : null
+      if (!selected || !isSttModelId(selected) || probeModel(deps, selected).status !== "ready") {
+        const named = selected && isSttModelId(selected) ? selected : null
         logger.warn("voice.model.set_engine.refused", {
           reason: "selected-not-ready",
           modelId: named ?? undefined,
         })
         return modelError(
           named
-            ? `当前选择的型号 ${named} 尚未就绪。启用本机转写不会改成 small、medium 或 large-v3-turbo 里的其他型号。请先对已就绪的型号点「设为活动」。`
-            : "还没有已就绪的当前型号。启用本机转写不会自动选择 small、medium 或 large-v3-turbo。请先对已就绪的型号点「设为活动」。",
+            ? `当前选择的型号 ${localModelLabel(named)} 尚未就绪。请先下载这个模型，或对已就绪的型号点「设为活动」。`
+            : "请先对已就绪的型号点「设为活动」。",
           { code: "SELECTED_MODEL_NOT_READY", ...(named ? { modelId: named } : {}) },
         )
       }

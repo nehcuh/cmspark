@@ -1,3 +1,4 @@
+import { isTinyAsrModelId, localModelLabel } from "../../shared/voice/local-stt-models"
 import { useEffect, useState } from "react"
 import { useAgentStore } from "../store/agentStore"
 import { modelEndpointLabel, type SettingsDestinationId } from "../utils/settings-navigation"
@@ -40,7 +41,7 @@ export function SettingsModelUses({ active, onOpen }: { active: boolean; onOpen:
     : `附图 · ${attachmentVision ?? "未启用"} / 截图 · ${screenshotVision ?? "未启用"}`
   const voice = state.voiceModel
   const external = voice?.external
-  const engine = voice?.sttEngine === "local" ? `本机 Whisper · ${voice.localModelId}`
+  const engine = voice?.sttEngine === "local" ? isTinyAsrModelId(voice.localModelId) ? localModelLabel(voice.localModelId) : `本机 Whisper · ${voice.localModelId}`
     : voice?.sttEngine === "system" ? "Windows 系统语音识别"
     : voice?.sttEngine === "external" ? [
       "外部转写",
@@ -48,7 +49,9 @@ export function SettingsModelUses({ active, onOpen }: { active: boolean; onOpen:
       modelEndpointLabel(external?.normalizedUrl || external?.baseUrl),
     ].filter(Boolean).join(" · ")
     : voice ? "浏览器语音识别" : "等待引擎状态"
-  const voiceData = voice?.sttEngine === "local" || voice?.sttEngine === "system"
+  const voiceData = voice?.sttEngine === "local" && isTinyAsrModelId(voice.localModelId)
+    ? "本机识别，语言包不可用时停止听写。"
+    : voice?.sttEngine === "local" || voice?.sttEngine === "system"
     ? "音频在本机识别，回退时按浏览器识别的确认流程处理。"
     : voice?.sttEngine === "external" ? "录音按听写确认发送到已选转写服务。"
     : "浏览器语音识别可能由浏览器厂商处理录音。"

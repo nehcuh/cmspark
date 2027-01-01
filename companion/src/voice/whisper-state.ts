@@ -15,10 +15,8 @@ import {
   type ResolveWhisperBinaryResult,
 } from "./binary-resolve"
 import { whisperPinResolveOpts } from "./whisper-binary-pins"
-import {
-  WHISPER_MODEL_IDS,
-  type WhisperModelId,
-} from "./whisper-catalog"
+import { STT_MODEL_IDS, isTinyAsrModelId, type SttModelId, type WhisperModelId } from "./local-stt-models"
+import { localSpeechFiles } from "./whisper-manifest"
 import {
   DEFAULT_WHISPER_DISK_BUDGET_MB,
   dirOccupiedBytes,
@@ -44,12 +42,12 @@ export type VoiceModelBinaryStatus =
 export interface VoiceModelStatePayload {
   type: "voice.model.state"
   sttEngine: "browser" | "local" | "system" | "external"
-  localModelId: WhisperModelId
+  localModelId: SttModelId
   recommendedModelId: WhisperModelId
   hardware: WhisperHardware
   models: Record<
     string,
-    { status: WhisperModelProbeStatus; bytesOnDisk?: number; error?: string }
+    { status: WhisperModelProbeStatus; bytesOnDisk?: number; downloadBytes?: number; error?: string }
   >
   /** #260 diarize speaker-embedding model (anonymous clustering only). */
   diarizeModel: { modelId: string; status: WhisperModelProbeStatus; bytesOnDisk?: number; error?: string }
@@ -182,14 +180,18 @@ export async function buildVoiceModelState(
   const downloading = new Set(opts.downloadingModelIds ?? [])
 
   const models: VoiceModelStatePayload["models"] = {}
-  for (const id of WHISPER_MODEL_IDS) {
+  for (const id of STT_MODEL_IDS) {
     if (downloading.has(id)) {
       models[id] = { status: "downloading" }
       continue
     }
-    const probe = probeWhisperModelDir(id as WhisperModelId, rootDir)
-    const entry: { status: WhisperModelProbeStatus; bytesOnDisk?: number; error?: string } = {
+    const probe = probeWhisperModelDir(id, rootDir)
+    const entry: VoiceModelStatePayload["models"][string] = {
       status: probe.status,
+    }
+    if (isTinyAsrModelId(id)) {
+      try { entry.downloadBytes = localSpeechFiles(id).reduce((total, f) => total + f.size, 0) }
+      catch { /* probe below reports a missing/invalid manifest */ }
     }
     if (probe.error) entry.error = probe.error
     if (probe.status === "ready" || probe.status === "incomplete") {
@@ -230,7 +232,7 @@ export async function buildVoiceModelState(
       ? cfg.modelDiskBudgetMB
       : DEFAULT_WHISPER_DISK_BUDGET_MB
 
-  const localModelId = (cfg.localModelId ?? "medium") as WhisperModelId
+  const localModelId = (cfg.localModelId ?? "medium") as SttModelId
   const sttEngine: VoiceModelStatePayload["sttEngine"] =
     cfg.sttEngine === "local"
       ? "local"
@@ -262,7 +264,7 @@ export async function buildVoiceModelState(
     diskUsedMB: Math.round((occupied / (1024 * 1024)) * 10) / 10,
     whisperRoot: rootDir,
     diarizeRoot: diarizeRootDir,
-    autoFallbackToBrowser: cfg.autoFallbackToBrowser !== false,
+    autoFallbackToBrowser: !isTinyAsrModelId(localModelId) && cfg.autoFallbackToBrowser !== false,
     modelDownloadEndpoint:
       typeof cfg.modelDownloadEndpoint === "string" ? cfg.modelDownloadEndpoint : "",
     postprocessFillers: cfg.postprocessFillers === true,
@@ -277,12 +279,12 @@ export async function buildVoiceModelState(
 }
 
 /** List model ids whose probe status is ready. */
-export function listReadyWhisperModels(rootDir?: string): WhisperModelId[] {
+export function listReadyWhisperModels(rootDir?: string): SttModelId[] {
   const root = rootDir ?? resolveWhisperRoot()
-  const ready: WhisperModelId[] = []
-  for (const id of WHISPER_MODEL_IDS) {
-    const probe = probeWhisperModelDir(id as WhisperModelId, root)
-    if (probe.status === "ready") ready.push(id as WhisperModelId)
+  const ready: SttModelId[] = []
+  for (const id of STT_MODEL_IDS) {
+    const probe = probeWhisperModelDir(id, root)
+    if (probe.status === "ready") ready.push(id)
   }
   return ready
 }

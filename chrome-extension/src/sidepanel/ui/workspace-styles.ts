@@ -179,6 +179,11 @@ ${workspaceThemeCSS}
 .cm-settings-home-status{padding:0 0 12px}
 .cm-settings-connection-status,.cm-settings-note,.cm-settings-connection-details{font-size:12px;line-height:1.6;color:${tokens.textSecondary}}
 .cm-settings-note{overflow-wrap:anywhere}
+.cm-voice-family{display:flex;gap:3px;padding:3px;margin:0 0 14px;border-radius:10px;background:${tokens.bgElevated};border:1px solid ${tokens.border}}
+.cm-voice-family button{flex:1;min-width:0;padding:5px 8px;border:0;border-radius:7px;background:transparent;color:${tokens.textSecondary};font:inherit;font-size:13px;cursor:pointer}
+.cm-voice-family button:hover{color:${tokens.text}}
+.cm-voice-family button[aria-pressed=true]{color:${tokens.userBubbleText};background:${tokens.accent};font-weight:600}
+.cm-settings-panel [data-voice-model]{scroll-margin:12px;overflow-wrap:anywhere}
 .cm-settings-connection-details{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0}
 .cm-settings-connection-details dd{margin:0;color:${tokens.text}}
 .cm-settings-categories,.cm-settings-nav-list{display:grid;gap:8px}

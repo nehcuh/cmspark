@@ -1,3 +1,4 @@
+import { isTinyAsrModelId, TINYASR_PACKS } from "../../shared/voice/local-stt-models"
 /**
  * Voice input — pure capability detection (M0.5 spike / M1).
  * No DOM side effects beyond reading the provided global.
@@ -97,10 +98,24 @@ export const VOICE_CONTINUOUS_HARD_CAP_MS = 15 * 60_000
 export const VOICE_CONTINUOUS_HARD_CAP_MAX_MS = 30 * 60_000
 
 export const VOICE_DEFAULT_LANG = "zh-CN"
-export type ChatDictationLanguage = typeof VOICE_DEFAULT_LANG | "en-US"
+const DICTATION_LOCALES = {
+  zh: ["zh-CN", "中文（普通话）"], yue: ["yue-HK", "粵語"],
+  en: ["en-US", "English (US)"], es: ["es-ES", "Español"], it: ["it-IT", "Italiano"],
+  pt: ["pt-BR", "Português"], ja: ["ja-JP", "日本語"], ko: ["ko-KR", "한국어"],
+  fr: ["fr-FR", "Français"], de: ["de-DE", "Deutsch"],
+} as const
+export type ChatDictationLanguage = (typeof DICTATION_LOCALES)[keyof typeof DICTATION_LOCALES][0]
 
 export function normalizeChatDictationLanguage(value: unknown): ChatDictationLanguage {
-  return value === "en-US" ? value : VOICE_DEFAULT_LANG
+  return Object.values(DICTATION_LOCALES).find(([code]) => code === value)?.[0] ?? VOICE_DEFAULT_LANG
+}
+
+/** Preserve the saved choice across model switches. A new pack's default is
+ * displayed in the picker and sent verbatim to the recognizer. */
+export function dictationLanguages(modelId: string | undefined, saved: string) {
+  const codes = isTinyAsrModelId(modelId) ? TINYASR_PACKS[modelId].languages : ["zh", "en"] as const
+  const options = codes.map(code => DICTATION_LOCALES[code])
+  return { options, language: options.find(([code]) => saved === code)?.[0] ?? options[0][0] }
 }
 
 export function normalizeDictationMode(v: unknown): VoiceDictationMode {

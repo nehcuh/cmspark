@@ -1,3 +1,4 @@
+import { isTinyAsrModelId, localModelLabel } from "../../shared/voice/local-stt-models"
 /**
  * Meeting workbench — Mtg0–Mtg3.
  * SoT: meeting-minutes-design + Mtg3 diarize design.
@@ -71,7 +72,7 @@ import {
 } from "../voice/meeting-live-refine"
 import { VOICE_PRIVACY_ACK_V2_CLAUSES } from "../voice/privacy-copy"
 import { meetingChapters } from "../voice/meeting-chapters"
-import { meetingLanguages } from "../voice/meeting-language"
+import { meetingLanguagesFor } from "../voice/meeting-language"
 import type { SpeechAdapter } from "../voice/web-speech-adapter"
 import { confirmMeetingClose, createMeetingPersistence, saveMeetingMaterials, type PreparedMinutes } from "../voice/meeting-close"
 import {
@@ -208,7 +209,7 @@ export function MeetingPanel(props: {
   const [referenceName, setReferenceName] = useState("")
   const [referenceStatus, setReferenceStatus] = useState("")
   const [liveTarget, setLiveTarget] = useState<ReturnType<typeof meetingAsrState>>(null)
-  const [liveLang, setLiveLang] = useState("system")
+  const [selectedLang, setLiveLang] = useState("system")
   const [inputSource, setInputSource] = useState<"microphone" | "desktop">("microphone")
   const [retainFrames, setRetainFrames] = useState(() => {
     // Key frames are change-sampled (≤240, ≤512 KiB each) and stay on this machine.
@@ -376,7 +377,9 @@ export function MeetingPanel(props: {
   meetingLinkRef.current = meetingLink
   const activeModelId = state.voiceModel?.localModelId || "medium"
   const localModelReady = state.voiceModel?.models?.[activeModelId]?.status === "ready"
-  const localBinaryReady = state.voiceModel?.binary?.status === "ready"
+  const languageOptions = meetingLanguagesFor(externalLive ? undefined : activeModelId)
+  const liveLang = languageOptions.some(([key]) => key === selectedLang) ? selectedLang : languageOptions[0][0]
+  const localBinaryReady = isTinyAsrModelId(activeModelId) || state.voiceModel?.binary?.status === "ready"
   const localEngineReady = (props.purpose && liveTarget?.mode === "local") || state.voiceModel?.sttEngine === "local"
   /** #260: speaker-embedding diarize model (未就绪必须显式引导下载，不静默落回). */
   const diarizeModelReady = state.voiceModel?.diarizeModel?.status === "ready"
@@ -2145,7 +2148,8 @@ export function MeetingPanel(props: {
     ? "Companion 未连接"
     : !localModelReady || !localBinaryReady
       ? "本机 STT 未就绪"
-      : !localEngineReady ? "本机模型已就绪，识别引擎未启用" : `本机 Whisper · ${activeModelId} · 按段转写`
+      : !localEngineReady ? "本机模型已就绪，识别引擎未启用" : isTinyAsrModelId(activeModelId)
+        ? localModelLabel(activeModelId) + " · 按段转写" : `本机 Whisper · ${activeModelId} · 按段转写`
 
   let startBlocker = ""
   if (!companionConnected) startBlocker = "请先连接 Companion"
@@ -2420,7 +2424,7 @@ export function MeetingPanel(props: {
             try { localStorage.setItem("cmspark-meeting-retain-frames", e.target.checked ? "1" : "0") } catch { /* storage unavailable */ }
           }} /> 保留画面要点（本机）</label>}
         <label>转写语言 <select value={liveLang} disabled={capturing || busy} onChange={event => setLiveLang(event.target.value)}>
-          {meetingLanguages.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          {languageOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
 
 

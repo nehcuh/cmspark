@@ -1,0 +1,19 @@
+CMspark uses the unmodified single-threaded TinyASR WebAssembly runtime.
+Source and API reference
+https://github.com/dkaraush/tinyasr/tree/caecfc07cc1ebc5cc13337642ae7641c56455a6d
+File web/tinyasr.wasm
+SHA-256 feaf674f85b66ff80243397f3c10f103d5eef92ffae277490601ea45af2eb0e7
+TinyASR is distributed under the Apache License 2.0 included in LICENSE.
+
+Model files are downloaded on demand from the pinned TelegramMessenger/TinyASR snapshot.
+https://huggingface.co/TelegramMessenger/TinyASR/tree/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models
+For model checksums and sizes see ../tinyasr-models.manifest.json.
+The TinyASR models are licensed under the Apache License 2.0.
+Training data attribution and dataset details are provided upstream.
+https://huggingface.co/datasets/espnet/yodas3 (ESPnet, CC BY 3.0)
+
+Silero VAD is used for speech detection. Copyright (c) 2020-present Silero Team.
+https://github.com/snakers4/silero-vad
+The MIT license is included in Silero-LICENSE.txt.
+
+The Node.js worker in this directory is part of CMspark.

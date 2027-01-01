@@ -1,3 +1,4 @@
+import { isSttModelId, type SttModelId } from "./voice/local-stt-models"
 import { llmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint, type LlmProtocol } from "./llm/protocol"
 import type { QwenVlVariant } from "./computer/qwen-vl-catalog"
 // Companion configuration management
@@ -192,7 +193,7 @@ export interface VoiceConfig {
   /** Independent transcription of imported meeting recordings. */
   meetingAsr?: MeetingAsrConfig
   /** Active model when engine=local; may be set only if ready (handlers enforce). */
-  localModelId: "small" | "medium" | "large-v3-turbo"
+  localModelId: SttModelId
   /** Whisper family disk budget MB (default 4096; scoped to whisper root only). */
   modelDiskBudgetMB: number
   /** Optional override root; default DATA_DIR/models/whisper. */
@@ -214,7 +215,7 @@ export interface VoiceConfig {
    * (#884). set_active clears it, as does deleting this model. It is not
    * consent to replace small, medium, or large-v3-turbo.
    */
-  localModelAutoCorrectedFrom?: "small" | "medium" | "large-v3-turbo"
+  localModelAutoCorrectedFrom?: SttModelId
   /** #258 postprocess (all default off). */
   postprocessFillers?: boolean
   postprocessLowercase?: boolean
@@ -1110,12 +1111,10 @@ export function getConfig(): CompanionConfig {
       voice.external = defaultVoiceExternal()
     }
     if (
-      voice.localModelId !== "small" &&
-      voice.localModelId !== "medium" &&
-      voice.localModelId !== "large-v3-turbo"
+      !isSttModelId(voice.localModelId)
     ) {
       console.warn(
-        `[cmspark-agent] voice.localModelId 非法（须为 "small"|"medium"|"large-v3-turbo"）——回退 medium (config tampering?)`,
+        `[cmspark-agent] voice.localModelId 非法（请使用本机模型列表中的标识）——回退 medium (config tampering?)`,
       )
       voice.localModelId = "medium"
     }
@@ -1172,9 +1171,9 @@ export function getConfig(): CompanionConfig {
     }
     if (voice.localModelAutoCorrectedFrom !== undefined) {
       const m = voice.localModelAutoCorrectedFrom
-      if (m !== "small" && m !== "medium" && m !== "large-v3-turbo") {
+      if (!isSttModelId(m)) {
         console.warn(
-          `[cmspark-agent] voice.localModelAutoCorrectedFrom 非法（须为 "small"|"medium"|"large-v3-turbo"）——按未配置处理 (config tampering?)`,
+          `[cmspark-agent] voice.localModelAutoCorrectedFrom 非法（请使用本机模型列表中的标识）——按未配置处理 (config tampering?)`,
         )
         delete voice.localModelAutoCorrectedFrom
       }

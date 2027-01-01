@@ -47,6 +47,7 @@
 | Companion | `ws/lifecycle.ts` 管理已认证的连接及断线，`ws/tool-forward.ts` 管理目标、超时及租约，`llm/active-runs.ts` 持有运行控制器、代次和面板归属，`message-router.ts` 处理请求。`security/companion-confirmations.ts` 持有跨界面确认，`server.ts` 组合服务。移除这些依赖前须确定初始化、订阅和销毁的唯一责任方。 |
 | 模型消息格式与请求 | `companion/src/llm/protocol.ts` 拥有协议表，投影给侧栏，供 CLI、本机设置页、模型中心与视觉模型共同读取。`llm/provider.ts` 统一分派 Chat Completions、Responses、Anthropic Messages 与 Gemini，后两者共用 `providers/sse.ts`。`llm/connection-test.ts` 校验连接和图片输入。 |
 | 模型、上下文与工具目录 | provider 负责供应商协议及传输重试。预算和交接拥有各自数据模型。MCP 聚合器提供已连接工具清单，管理器提供 schema 和会话；公开 schema、执行器与授权分别在调用链对应的位置。推理时选择按需加载的工具只来自已有授权目录。 |
+| 本机听写模型 | `companion/src/voice/local-stt-models.ts` 定义两类模型和 TinyASR 语言包，扩展读取生成投影。`whisper-handlers.ts` 管理设置、单次下载和删除，`whisper-download.ts` 核对各自的清单。`stt-session-service.ts` 为听写、快捷输入、会议分段和音频导入绑定模型、语言和中断信号。TinyASR 独立线程使用 `assets/tinyasr` 内的运行时，Whisper 继续使用已验证的本机程序。 |
 | 会议与文件 | 语音服务持有在途转写，会议存储持有音视频、时间索引、文本与纪要。停止采集、后台确认、会后恢复与 UI 关闭分别有入口，离线重启后的中断范围由获得端点的服务恢复。 |
 | 会议录制回放与导出 | 工作台通过已配对的 Companion 按范围读取会议文件，并保留旧版 IndexedDB 录屏。工作台与 Mini 网页共用 `sidepanel/voice/meeting-mp4-export.ts`，Mini 按需加载由该模块生成的本机脚本。Mac Mini 原生录制的 MP4 通过系统保存面板直接复制。 |
 | 会议技能、知识与实时纪要 | 两端录制入口共用 `sidepanel/voice/meeting-assistant.ts`。Companion 通过 `meeting-materials.ts` 从现有技能库或上传文档读取选定文字，会议存储持有快照。`meeting-live.ts` 将单次录制的模型和材料绑定到连接，按已保存转写增量纠错并流式修订会中草稿。正式纪要沿用已有证据校验。 |

@@ -1,3 +1,6 @@
+import {
+  isTinyAsrModelId, localModelLabel, TINYASR_MODEL_IDS, TINYASR_PACKS, type SttModelId, type TinyAsrModelId,
+} from "../../shared/voice/local-stt-models"
 import { ProtocolOptions } from "./ProtocolOptions"
 import { LLM_PRESETS, llmProtocol, protocolInfo, sameModelEndpoint, NEW_ENDPOINT_KEY } from "../utils/protocol"
 import { QWEN_VL_DEFAULT_VARIANT, QWEN_VL_VARIANTS, type QwenVlVariant } from "../../shared/computer/qwen-vl-catalog"
@@ -156,7 +159,7 @@ import {
   readStoredExternalPrivacyAck,
   writeStoredExternalPrivacyAck,
 } from "../voice/external-asr-ui"
-import { detectSpeechRecognition, normalizeChatDictationLanguage } from "../voice/detect"
+import { detectSpeechRecognition, dictationLanguages, normalizeChatDictationLanguage } from "../voice/detect"
 import {
   VISION_COPY,
   extractHostname,
@@ -299,6 +302,8 @@ export function SettingsSlideout() {
     target: ExternalSaveTarget
     resolve: (outcome: FooterLaneOutcome) => void
   } | null>(null)
+  const [modelFamily, setModelFamily] = useState<"whisper" | "tinyasr" | null>(null)
+  const [previewPack, setPreviewPack] = useState<TinyAsrModelId | null>(null)
   const [otherWhisperOpen, setOtherWhisperOpen] = useState(false)
   /** Local-only: modelId user clicked download on, until companion state/progress arrives. */
   const [voicePendingDownload, setVoicePendingDownload] = useState<string | null>(null)
@@ -1179,6 +1184,9 @@ export function SettingsSlideout() {
     })
   }
 
+  const chatLanguages = dictationLanguages(
+    state.voiceModel?.sttEngine === "local" ? state.voiceModel.localModelId : undefined, localValues.chatDictationLanguage,
+  )
   const modelState = state.voiceModel
   const selectedModelReady = !!modelState?.localModelId && modelState.models[modelState.localModelId]?.status === "ready"
   const systemReady = state.voiceSystemState?.platform === "win32" && state.voiceSystemState?.helper?.ok === true && state.voiceSystemState?.systemSpeech?.available === true
@@ -2579,12 +2587,13 @@ export function SettingsSlideout() {
           <div style={styles.field}>
             <label style={styles.label} htmlFor="chat-dictation-language">聊天听写语言</label>
             <select id="chat-dictation-language" data-testid="chat-dictation-language" style={styles.select}
-              value={localValues.chatDictationLanguage}
+              value={chatLanguages.language}
               disabled={localSaving}
               onChange={e => editLocal("chatDictationLanguage", normalizeChatDictationLanguage(e.target.value))}>
-              <option value="zh-CN">中文（普通话）</option>
-              <option value="en-US">English (US)</option>
+              {chatLanguages.options.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
             </select>
+            {state.voiceModel?.sttEngine === "local" && isTinyAsrModelId(state.voiceModel.localModelId) &&
+              <p className="cm-settings-note">仅显示当前 TinyASR 语言包支持的语言。可在「听写引擎」中更换语言包。</p>}
             {state.voiceModel?.sttEngine === "external" && state.voiceModel.external?.style === "deepseek" && (
               <p className="cm-settings-note">当前 DeepSeek 转写服务自行识别录音语言。</p>
             )}
@@ -2783,6 +2792,11 @@ export function SettingsSlideout() {
               const recommendedId: WhisperSettingsModelId = WHISPER_SETTINGS_MODEL_IDS.find(id => id === proposedId) ?? RECOMMENDED_WHISPER_MODEL_ID
               const activeId = voiceModel?.localModelId || recommendedId
               const activeReady = voiceModel?.models?.[activeId]?.status === "ready"
+              const packs = TINYASR_MODEL_IDS.filter(id => voiceModel?.models?.[id])
+              const tinyActive = isTinyAsrModelId(activeId)
+              const showTiny = packs.length > 0 && (modelFamily ? modelFamily === "tinyasr" : tinyActive)
+              const pack = previewPack && packs.includes(previewPack) ? previewPack
+                : tinyActive && packs.includes(activeId) ? activeId : packs[0]
               const canEnableLocal = activeReady
               const privacyEngine: "browser" | "local" | "system" =
                 engineDraft === "local" || committedLocal
@@ -2791,7 +2805,7 @@ export function SettingsSlideout() {
                     ? "system"
                     : "browser"
 
-              const renderModelRow = (modelId: WhisperSettingsModelId, isRecommended: boolean) => {
+              const renderModelRow = (modelId: SttModelId, isRecommended: boolean) => {
                 const entry = voiceModel?.models?.[modelId]
                 const status = entry?.status || "absent"
                 const pendingStart = voicePendingDownload === modelId
@@ -2804,14 +2818,16 @@ export function SettingsSlideout() {
                   : downloading && progress?.modelId === modelId
                     ? progressPercent(progress.receivedBytes, progress.totalBytes)
                     : null
-                const isActive = committedLocal && activeId === modelId
+                const isActive = activeId === modelId && status === "ready"
+                const tiny = isTinyAsrModelId(modelId)
                 return (
                   <div
                     key={modelId}
+                    data-voice-model={modelId}
                     style={{
                       marginTop: isRecommended ? 8 : 6,
-                      padding: "8px 8px 6px",
-                      borderRadius: 6,
+                      padding: "12px",
+                      borderRadius: 10,
                       border: `1px solid ${tokens.border}`,
                       background: isRecommended ? tokens.bgMuted : tokens.bgElevated,
                     }}
@@ -2825,28 +2841,30 @@ export function SettingsSlideout() {
                         fontSize: 12,
                       }}
                     >
-                      <span style={{ fontWeight: isRecommended ? 600 : 500, color: tokens.text }}>
-                        {isRecommended ? `${RECOMMENDED_ROW_PREFIX}: ${modelId}` : modelId}
+                      <span style={{ fontWeight: 600, color: tokens.text }}>
+                        {isRecommended ? `${RECOMMENDED_ROW_PREFIX}: ${modelId}` : localModelLabel(modelId)}
                         {modelId === "large-v3-turbo" ? (
                           <div style={{ fontSize: 10, color: tokens.textMuted, marginTop: 2 }}>
                             仅终稿识别（无实时出字）；速度取决于识别后端
                           </div>
                         ) : null}
-                        {isActive ? " · 活动" : ""}
+                        {isActive ? committedLocal ? " · 使用中" : " · 已选中" : ""}
                       </span>
-                      <span style={{ width: "100%", fontSize: 10, color: tokens.textMuted }}>
-                        {whisperModelMetaLine(modelId)}
-                        {voiceModel?.modelPrewarm &&
+                      <span style={{ width: "100%", fontSize: 12, color: tokens.textSecondary }}>
+                        {tiny
+                          ? entry?.downloadBytes ? (entry.downloadBytes / 1_000_000).toFixed(1) + " MB · 含语音检测" : "本机单语言识别"
+                          : whisperModelMetaLine(modelId)}
+                        {!tiny && voiceModel?.modelPrewarm &&
                         voiceModel.prewarmStatus === "fail" &&
                         isActive
                           ? " · 预热失败"
                           : ""}
                       </span>
-                      <span style={{ color: tokens.textMuted, fontSize: 11 }}>
+                      <span style={{ color: tokens.textSecondary, fontSize: 12 }}>
                         {pendingStart
                           ? VOICE_STATUS_STARTING_DOWNLOAD
                           : modelStatusLabel(status)}
-                        {typeof entry?.bytesOnDisk === "number" && entry.bytesOnDisk > 0
+                        {(!tiny || status !== "ready") && typeof entry?.bytesOnDisk === "number" && entry.bytesOnDisk > 0
                           ? ` · ${(entry.bytesOnDisk / (1024 * 1024)).toFixed(0)} MB`
                           : ""}
                       </span>
@@ -2892,7 +2910,8 @@ export function SettingsSlideout() {
                       ) : (
                         <button
                           type="button"
-                          style={styles.secondaryBtn}
+                          style={tiny ? { ...styles.secondaryBtn, color: tokens.userBubbleText, background: tokens.accent, borderColor: tokens.accent } : styles.secondaryBtn}
+                          disabled={modelDownloading || !!downloadingBinary || entry?.error === "tinyasr-runtime-missing"}
                           onClick={() => {
                             clearVoiceErr()
                             setVoicePendingDownload(modelId)
@@ -3175,142 +3194,168 @@ export function SettingsSlideout() {
                         </div>
                       )}
 
-                      {voiceModel?.hardware && <div style={styles.helpText}>
-                        本机：{voiceModel.hardware.cpu} · {voiceModel.hardware.logicalCores} 逻辑核心 · {voiceModel.hardware.memoryGB} GB 内存。
-                        建议仅参考硬件资源；实际速度取决于识别后端。模型需自行下载和启用。
-                      </div>}
-                      {voiceModel?.metalCandidate && (
-                        <MetalCandidateNotice
-                          onChoose={() => {
-                            clearVoiceErr()
-                            sendVoice({ type: "voice.binary.download", backend: "metal" })
-                          }}
-                        />
+                      {packs.length > 0 && (
+                        <div className="cm-voice-family" role="group" aria-label="本机模型系列">
+                          <button type="button" aria-pressed={!showTiny} onClick={() => setModelFamily("whisper")}>Whisper</button>
+                          <button type="button" aria-pressed={showTiny} onClick={() => setModelFamily("tinyasr")}>TinyASR</button>
+                        </div>
                       )}
-                      <WhisperAccelerationSettings
-                        acceleration={voiceModel?.acceleration}
-                        progress={binaryProgress}
-                        error={state.voiceBinaryError}
-                        modelDownloading={modelDownloading}
-                        onInstall={(backend) => {
-                          clearVoiceErr()
-                          sendVoice({ type: "voice.binary.download", backend })
-                        }}
-                        onCancel={(backend) => {
-                          clearVoiceErr()
-                          sendVoice({ type: "voice.binary.cancel", backend })
-                        }}
-                      />
-                      {renderModelRow(recommendedId, true)}
+                      {showTiny ? (
+                        <>
+                          <label style={styles.label} htmlFor="tinyasr-language-pack">选择要下载或管理的语言包</label>
+                          <select id="tinyasr-language-pack" style={styles.select} value={pack}
+                            onChange={event => { if (isTinyAsrModelId(event.target.value)) setPreviewPack(event.target.value) }}>
+                            {packs.map(id => <option key={id} value={id}>
+                              {TINYASR_PACKS[id].label} · {modelStatusLabel(voiceModel?.models?.[id]?.status || "absent")}
+                            </option>)}
+                          </select>
+                          {renderModelRow(pack, false)}
+                          <p className="cm-settings-note">下载后点「设为活动」。每次识别一种语言，可在聊天听写或会议中选择。音频在本机处理，模型不可用时停止听写。</p>
+                        </>
+                      ) : (
+                        <>
+                          {voiceModel?.hardware && <div style={styles.helpText}>
+                            本机：{voiceModel.hardware.cpu} · {voiceModel.hardware.logicalCores} 逻辑核心 · {voiceModel.hardware.memoryGB} GB 内存。
+                            建议仅参考硬件资源；实际速度取决于识别后端。模型需自行下载和启用。
+                          </div>}
+                          {voiceModel?.metalCandidate && (
+                            <MetalCandidateNotice
+                              onChoose={() => {
+                                clearVoiceErr()
+                                sendVoice({ type: "voice.binary.download", backend: "metal" })
+                              }}
+                            />
+                          )}
+                          <WhisperAccelerationSettings
+                            acceleration={voiceModel?.acceleration}
+                            progress={binaryProgress}
+                            error={state.voiceBinaryError}
+                            modelDownloading={modelDownloading}
+                            onInstall={(backend) => {
+                              clearVoiceErr()
+                              sendVoice({ type: "voice.binary.download", backend })
+                            }}
+                            onCancel={(backend) => {
+                              clearVoiceErr()
+                              sendVoice({ type: "voice.binary.cancel", backend })
+                            }}
+                          />
+                          {renderModelRow(recommendedId, true)}
 
-                      <button
-                        type="button"
-                        style={{
-                          marginTop: 8,
-                          fontSize: 12,
-                          border: "none",
-                          background: "transparent",
-                          color: tokens.textSecondary,
-                          cursor: "pointer",
-                          padding: 0,
-                        }}
-                        onClick={() => setOtherWhisperOpen((o) => !o)}
-                      >
-                        {OTHER_MODELS_TOGGLE} {otherWhisperOpen ? "▾" : "▸"}
-                      </button>
-                      {otherWhisperOpen &&
-                        WHISPER_SETTINGS_MODEL_IDS.filter(id => id !== recommendedId).map(id => renderModelRow(id, false))}
+                          <button
+                            type="button"
+                            style={{
+                              marginTop: 8,
+                              fontSize: 12,
+                              border: "none",
+                              background: "transparent",
+                              color: tokens.textSecondary,
+                              cursor: "pointer",
+                              padding: 0,
+                            }}
+                            onClick={() => setOtherWhisperOpen((o) => !o)}
+                          >
+                            {OTHER_MODELS_TOGGLE} {otherWhisperOpen ? "▾" : "▸"}
+                          </button>
+                          {otherWhisperOpen &&
+                            WHISPER_SETTINGS_MODEL_IDS.filter(id => id !== recommendedId).map(id => renderModelRow(id, false))}
+                        </>
+                      )}
 
                       {voiceModel && (
                         <>
                           <div style={{ ...styles.helpText, marginTop: 8 }}>
                             {formatDiskUsage(voiceModel.diskUsedMB, voiceModel.diskBudgetMB)}（含说话人分离模型）
                           </div>
-                          <div style={{ ...styles.helpText, marginTop: 2 }}>
-                            {binaryStatusLine(voiceModel.binary)}
-                          </div>
-                          {(canDownloadWhisperBinary(voiceModel.binary) || downloadingBinary === "cpu") && (
-                            <div style={{ marginTop: 6 }}>
-                              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" as const }}>
-                                <button
-                                  type="button"
-                                  style={styles.secondaryBtn}
-                                  disabled={!!voiceModel.acceleration && !!downloadingBinary}
-                                  onClick={() => {
-                                    clearVoiceErr()
-                                    sendVoice({ type: "voice.binary.download" })
-                                  }}
-                                >
-                                  安装本机听写组件
-                                </button>
-                                <button
-                                  type="button"
-                                  style={styles.secondaryBtn}
-                                  disabled={(downloadingBinary !== undefined && downloadingBinary !== "cpu") || binaryProgress?.phase === "cancelling"}
-                                  onClick={() => {
-                                    clearVoiceErr()
-                                    sendVoice({ type: "voice.binary.cancel" })
-                                  }}
-                                >
-                                  取消安装
-                                </button>
+                          {!showTiny && (
+                            <>
+                              <div style={{ ...styles.helpText, marginTop: 2 }}>
+                                {binaryStatusLine(voiceModel.binary)}
                               </div>
-                              <div style={{ ...styles.helpText, marginTop: 4 }}>
-                                macOS：优先用安装包内置组件；若缺失则从本机 Homebrew whisper-cpp
-                                拷贝（需已 brew install whisper-cpp）。Windows 为 HTTPS 自动下载。
-                              </div>
-                            </div>
-                          )}
-                          {binaryProgress?.backend === "cpu" && (
-                            <div style={{ ...styles.helpText, marginTop: 4 }}>
-                              组件下载：{binaryProgress.phase === "cancelling" ? "正在取消安装" : binaryProgress.phase ?? "正在准备安装"}
-                              {binaryProgress.totalBytes
-                                ? ` ${progressPercent(binaryProgress.receivedBytes ?? 0, binaryProgress.totalBytes)}%`
-                                : ""}
-                              {binaryProgress.file && ` · ${binaryProgress.file}`}
-                            </div>
-                          )}
-                          {state.voiceBinaryError?.backend === "cpu" && (
-                            <div role="alert" style={{ ...styles.helpText, marginTop: 4, color: tokens.danger }}>
-                              {state.voiceBinaryError.message}
-                            </div>
-                          )}
+                              {(canDownloadWhisperBinary(voiceModel.binary) || downloadingBinary === "cpu") && (
+                                <div style={{ marginTop: 6 }}>
+                                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" as const }}>
+                                    <button
+                                      type="button"
+                                      style={styles.secondaryBtn}
+                                      disabled={!!voiceModel.acceleration && !!downloadingBinary}
+                                      onClick={() => {
+                                        clearVoiceErr()
+                                        sendVoice({ type: "voice.binary.download" })
+                                      }}
+                                    >
+                                      安装本机听写组件
+                                    </button>
+                                    <button
+                                      type="button"
+                                      style={styles.secondaryBtn}
+                                      disabled={(downloadingBinary !== undefined && downloadingBinary !== "cpu") || binaryProgress?.phase === "cancelling"}
+                                      onClick={() => {
+                                        clearVoiceErr()
+                                        sendVoice({ type: "voice.binary.cancel" })
+                                      }}
+                                    >
+                                      取消安装
+                                    </button>
+                                  </div>
+                                  <div style={{ ...styles.helpText, marginTop: 4 }}>
+                                    macOS：优先用安装包内置组件；若缺失则从本机 Homebrew whisper-cpp
+                                    拷贝（需已 brew install whisper-cpp）。Windows 为 HTTPS 自动下载。
+                                  </div>
+                                </div>
+                              )}
+                              {binaryProgress?.backend === "cpu" && (
+                                <div style={{ ...styles.helpText, marginTop: 4 }}>
+                                  组件下载：{binaryProgress.phase === "cancelling" ? "正在取消安装" : binaryProgress.phase ?? "正在准备安装"}
+                                  {binaryProgress.totalBytes
+                                    ? ` ${progressPercent(binaryProgress.receivedBytes ?? 0, binaryProgress.totalBytes)}%`
+                                    : ""}
+                                  {binaryProgress.file && ` · ${binaryProgress.file}`}
+                                </div>
+                              )}
+                              {state.voiceBinaryError?.backend === "cpu" && (
+                                <div role="alert" style={{ ...styles.helpText, marginTop: 4, color: tokens.danger }}>
+                                  {state.voiceBinaryError.message}
+                                </div>
+                              )}
 
-                          <label
-                            style={{
-                              display: "flex",
-                              alignItems: "flex-start",
-                              gap: 8,
-                              marginTop: 10,
-                              cursor: "pointer",
-                              fontSize: 12,
-                              lineHeight: 1.4,
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              style={{ marginTop: 2 }}
-                              checked={voicePrefsDraft.autoFallbackToBrowser ?? (voiceModel.autoFallbackToBrowser !== false)}
-                              onChange={(e) => setVoicePrefsDraft(current => ({ ...current, autoFallbackToBrowser: e.target.checked }))}
-                            />
-                            <span>
-                              <strong>{VOICE_AUTO_FALLBACK_LABEL}</strong>
-                              <br />
-                              <span style={{ color: tokens.textMuted, fontSize: 11 }}>
-                                {VOICE_AUTO_FALLBACK_HINT}
-                              </span>
-                            </span>
-                          </label>
-                          <label style={{ display: "flex", gap: 8, marginTop: 8, fontSize: 12, cursor: "pointer" }}>
-                            <input
-                              type="checkbox"
-                              checked={voicePrefsDraft.modelPrewarm ?? (voiceModel.modelPrewarm === true)}
-                              onChange={(e) => setVoicePrefsDraft(current => ({ ...current, modelPrewarm: e.target.checked }))}
-                            />
-                            启动时预热活动模型（默认关；失败只显示微标）
-                          </label>
-                          <div style={{ marginTop: 8, fontSize: 11, color: tokens.textMuted }}>
-                            转写后处理（仅本机转写，默认全关）
+                              <label
+                                style={{
+                                  display: "flex",
+                                  alignItems: "flex-start",
+                                  gap: 8,
+                                  marginTop: 10,
+                                  cursor: "pointer",
+                                  fontSize: 12,
+                                  lineHeight: 1.4,
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  style={{ marginTop: 2 }}
+                                  checked={voicePrefsDraft.autoFallbackToBrowser ?? (voiceModel.autoFallbackToBrowser !== false)}
+                                  onChange={(e) => setVoicePrefsDraft(current => ({ ...current, autoFallbackToBrowser: e.target.checked }))}
+                                />
+                                <span>
+                                  <strong>{VOICE_AUTO_FALLBACK_LABEL}</strong>
+                                  <br />
+                                  <span style={{ color: tokens.textMuted, fontSize: 11 }}>
+                                    {VOICE_AUTO_FALLBACK_HINT}
+                                  </span>
+                                </span>
+                              </label>
+                              <label style={{ display: "flex", gap: 8, marginTop: 8, fontSize: 12, cursor: "pointer" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={voicePrefsDraft.modelPrewarm ?? (voiceModel.modelPrewarm === true)}
+                                  onChange={(e) => setVoicePrefsDraft(current => ({ ...current, modelPrewarm: e.target.checked }))}
+                                />
+                                启动时预热活动模型（默认关；失败只显示微标）
+                              </label>
+                            </>
+                          )}
+                          <div style={{ marginTop: 16, marginBottom: 6, fontSize: 12, color: tokens.text, fontWeight: 600 }}>
+                            转写后处理
                           </div>
                           {(
                             [
@@ -3319,7 +3364,7 @@ export function SettingsSlideout() {
                               ["postprocessStripPunct", "去掉句尾标点"],
                             ] as const
                           ).map(([key, label]) => (
-                            <label key={key} style={{ display: "flex", gap: 8, marginTop: 4, fontSize: 12, cursor: "pointer" }}>
+                            <label key={key} style={{ display: "flex", gap: 8, minHeight: 30, alignItems: "center", fontSize: 13, cursor: "pointer" }}>
                               <input
                                 type="checkbox"
                                 checked={voicePrefsDraft[key] ?? (voiceModel[key] === true)}
@@ -3356,11 +3401,11 @@ export function SettingsSlideout() {
                               style={{
                                 fontSize: 12,
                                 fontWeight: 600,
-                                color: tokens.success,
+                                color: activeReady ? tokens.success : tokens.warning,
                               }}
                             >
-                              {BTN_LOCAL_ENABLED}
-                              {activeId ? `（${activeId}）` : ""}
+                              {activeReady ? BTN_LOCAL_ENABLED : "模型未就绪"}
+                              {activeId ? `（${localModelLabel(activeId)}）` : ""}
                             </span>
                             <button
                               type="button"
@@ -3389,18 +3434,18 @@ export function SettingsSlideout() {
                             disabled={enginePending || !canEnableLocal}
                             title={
                               canEnableLocal
-                                ? `将听写引擎切换为本机 Whisper，并继续使用当前型号 ${activeId}`
-                                : `当前型号 ${activeId} 尚未就绪。启用不会改成 small、medium 或 large-v3-turbo 里的其他型号。请对已就绪的型号点「设为活动」。`
+                                ? `启用本机转写，使用 ${localModelLabel(activeId)}`
+                                : `当前型号 ${localModelLabel(activeId)} 尚未就绪。请先选择已下载的模型。`
                             }
                             onClick={() => handleSaveEngine(true)}
                           >
-                            {BTN_ENABLE_LOCAL}
+                            {BTN_ENABLE_LOCAL}{showTiny && !tinyActive && canEnableLocal ? " · " + localModelLabel(activeId) : ""}
                           </button>
                         )}
                       </div>
                       {!committedLocal && !canEnableLocal && voiceModel && (
                         <div style={{ ...styles.helpText, marginTop: 4, color: tokens.warning }}>
-                          当前型号 {activeId} 尚未就绪。启用不会改成其他型号。请对已就绪的 small、medium 或 large-v3-turbo 点「设为活动」。选择「本机转写」仅为预览，不会立刻切换引擎。
+                          当前型号 {localModelLabel(activeId)} 尚未就绪。请下载这个模型，或对已就绪的模型点「设为活动」。
                         </div>
                       )}
                     </div>
@@ -5319,7 +5364,8 @@ export function SettingsSlideout() {
               }}>{state.testVisionResult}</span>
             )}
           </div>
-          <button style={styles.testBtn} onClick={handleTest}>测试模型连接</button>
+          <button hidden={activeDestination !== "model-chat" && activeDestination !== "model-vision"}
+            style={styles.testBtn} onClick={handleTest}>测试模型连接</button>
           <button
             style={{
               ...styles.saveBtn,

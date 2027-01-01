@@ -1145,7 +1145,7 @@ export interface VoiceModelState {
   acceleration?: VoiceWhisperAcceleration
   /** Unpublished macOS Metal candidate. Absent on older companions. */
   metalCandidate?: VoiceMetalCandidate
-  models: Record<string, { status: VoiceModelStatus; bytesOnDisk?: number; error?: string }>
+  models: Record<string, { status: VoiceModelStatus; bytesOnDisk?: number; downloadBytes?: number; error?: string }>
   binary: { status: string; path?: string; message?: string }
   diskBudgetMB: number
   diskUsedMB: number

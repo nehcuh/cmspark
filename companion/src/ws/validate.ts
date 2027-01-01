@@ -1,3 +1,4 @@
+import { isSttModelId } from "../voice/local-stt-models"
 import { validMiniTranslationRequest } from "../mini/translation-contract"
 import { validChatContext } from "../llm/chat-context"
 import { validCockpitIdleRequest } from "./cockpit-idle"
@@ -692,8 +693,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       if (m.source !== "settings") {
         return { valid: false, error: 'voice.model.download requires source:"settings" (settings-page only)' }
       }
-      if (m.modelId !== "small" && m.modelId !== "medium" && m.modelId !== "large-v3-turbo") {
-        return { valid: false, error: 'voice.model.download requires modelId:"small"|"medium"|"large-v3-turbo"' }
+      if (!isSttModelId(m.modelId)) {
+        return { valid: false, error: 'voice.model.download requires a supported local speech modelId' }
       }
       return { valid: true }
     },
@@ -701,8 +702,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       if (m.source !== "settings") {
         return { valid: false, error: 'voice.model.cancel requires source:"settings" (settings-page only)' }
       }
-      if (m.modelId !== "small" && m.modelId !== "medium" && m.modelId !== "large-v3-turbo") {
-        return { valid: false, error: 'voice.model.cancel requires modelId:"small"|"medium"|"large-v3-turbo"' }
+      if (!isSttModelId(m.modelId)) {
+        return { valid: false, error: 'voice.model.cancel requires a supported local speech modelId' }
       }
       return { valid: true }
     },
@@ -710,8 +711,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       if (m.source !== "settings") {
         return { valid: false, error: 'voice.model.delete requires source:"settings" (settings-page only)' }
       }
-      if (m.modelId !== "small" && m.modelId !== "medium" && m.modelId !== "large-v3-turbo") {
-        return { valid: false, error: 'voice.model.delete requires modelId:"small"|"medium"|"large-v3-turbo"' }
+      if (!isSttModelId(m.modelId)) {
+        return { valid: false, error: 'voice.model.delete requires a supported local speech modelId' }
       }
       return { valid: true }
     },
@@ -738,8 +739,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       if (m.source !== "settings") {
         return { valid: false, error: 'voice.model.set_active requires source:"settings" (settings-page only)' }
       }
-      if (m.modelId !== "small" && m.modelId !== "medium" && m.modelId !== "large-v3-turbo") {
-        return { valid: false, error: 'voice.model.set_active requires modelId:"small"|"medium"|"large-v3-turbo"' }
+      if (!isSttModelId(m.modelId)) {
+        return { valid: false, error: 'voice.model.set_active requires a supported local speech modelId' }
       }
       return { valid: true }
     },
@@ -842,8 +843,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
         if (m.modelId !== undefined && (typeof m.modelId !== "string" || m.modelId.length > 64)) {
           return { valid: false, error: "voice.stt.start modelId must be a short string for system sessions" }
         }
-      } else if (m.modelId !== "small" && m.modelId !== "medium" && m.modelId !== "large-v3-turbo") {
-        return { valid: false, error: 'voice.stt.start requires modelId:"small"|"medium"|"large-v3-turbo"' }
+      } else if (!isSttModelId(m.modelId)) {
+        return { valid: false, error: 'voice.stt.start requires a supported local speech modelId' }
       }
       if (m.format !== "pcm_s16le" && m.format !== "wav") {
         return { valid: false, error: 'voice.stt.start requires format:"pcm_s16le"|"wav"' }

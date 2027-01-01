@@ -1,3 +1,4 @@
+import { isSttModelId, isTinyAsrModelId } from "../src/voice/local-stt-models"
 import "./meeting-test-data-dir"
 import { readBody } from "../src/http-body"
 import { parseQuery } from "../src/loopback-http"
@@ -181,7 +182,7 @@ function actualHttpRequests(client: CompanionClient, dispatch: ReturnType<typeof
     tokenOk: () => true, hostOk: () => true, originOk: () => true,
     forbidden(res: any) { res.value = { type: "error", code: "forbidden" } },
     jsonResponse(res: any, value: any) { res.value = value },
-    getConfig,
+    getConfig, isSttModelId, isTinyAsrModelId,
     activeMeetingPcmConnection: () => client.getMeetingPcmObservation(), activeObserveMeetingPcm: () => client.observeMeetingPcm(),
     dispatchAllowed: (type: string, params: any, observation: any) => dispatch(client, { ...params, type }, observation),
     validMeetingPcmMessage: require("../src/voice/meeting-pcm-schema").validMeetingPcmMessage, projectCaptureStatus,

@@ -5,6 +5,7 @@
  * chrome-extension:// and cmspark-tray://local. Tray dispatch uses the
  * existing summoner-stamped CompanionClient.
  */
+import { isSttModelId, isTinyAsrModelId } from "./voice/local-stt-models"
 import {
   resolveSummonerStatusCode,
   SUMMONER_STATUS_LABELS,
@@ -875,18 +876,15 @@ async function handleRequest(
 
     if (pathOnly === "/api/voice-settings" && req.method === "GET") {
       const voice = getConfig().voice
-      const localModelId =
-        voice?.localModelId === "small" ||
-        voice?.localModelId === "medium" ||
-        voice?.localModelId === "large-v3-turbo"
-          ? voice.localModelId
-          : "medium"
+      const localModelId = isSttModelId(voice?.localModelId) ? voice.localModelId : "medium"
       const sttEngine = voice?.sttEngine === "local" ? "local" : voice?.sttEngine === "system" ? "system" : "browser"
+      const lang = sttEngine === "local" && isTinyAsrModelId(localModelId)
+        ? "system" : "zh-CN"
       const beginCaptureId = query.get("capture_id")
       const contract = beginCaptureId !== undefined
         ? (await meetingHttpBegin.observe(beginCaptureId, () => activeMeetingPcmConnection?.() ?? null, async () => await activeObserveMeetingPcm?.() ?? null) ? 1 : null)
         : await activeObserveMeetingPcm?.()
-      jsonResponse(res, { sttEngine, localModelId, lang: "zh-CN", ...(contract === 1 && activeMeetingPcmConnection?.() ? { meeting_pcm_contract: 1 } : {}) })
+      jsonResponse(res, { sttEngine, localModelId, lang, ...(contract === 1 && activeMeetingPcmConnection?.() ? { meeting_pcm_contract: 1 } : {}) })
       return
     }
 
@@ -1244,12 +1242,7 @@ async function handleRequest(
       }
       const sessionId = typeof body.sessionId === "string" ? body.sessionId : ""
       const cfgModel = getConfig().voice?.localModelId
-      const modelId =
-        body.modelId === "small" || body.modelId === "medium" || body.modelId === "large-v3-turbo"
-          ? body.modelId
-          : cfgModel === "small" || cfgModel === "medium" || cfgModel === "large-v3-turbo"
-            ? cfgModel
-            : "medium"
+      const modelId = isSttModelId(body.modelId) ? body.modelId : isSttModelId(cfgModel) ? cfgModel : "medium"
       const payload: Record<string, unknown> = {
         v: 1,
         sessionId,
@@ -1264,7 +1257,7 @@ async function handleRequest(
       if (typeof body.lang === "string" && body.lang.trim()) {
         payload.lang = body.lang
       } else {
-        payload.lang = "zh"
+        payload.lang = isTinyAsrModelId(modelId) && !payload.engine ? "system" : "zh"
       }
       if (typeof body.maxMs === "number" && Number.isFinite(body.maxMs)) payload.maxMs = body.maxMs
       const started = await dispatchAllowed("voice.stt.start", payload)
@@ -2036,13 +2029,19 @@ try{
     var el=$("meetingVoiceMeta");
     if(!el) return;
     var engine=voiceSettings.sttEngine==="system"?"系统":"本机";
-    el.textContent=engine+" · "+voiceSettings.localModelId;
+    el.textContent=engine+" · "+CMsparkMeetingPcm.localModelLabel(voiceSettings.localModelId);
+    const language=$("meetingLanguage"),previous=language.value;
+    const pack=voiceSettings.sttEngine==="local"?voiceSettings.localModelId:undefined;
+    const choices=CMsparkMeetingPcm.meetingLanguagesFor(pack);
+    language.length=0;
+    for(const [value,label] of choices)language.add(new Option(label,value));
+    if(choices.some(([value])=>value===previous))language.value=previous;
   }
   function loadVoiceSettings(captureId){
     return api("/api/voice-settings"+(captureId?"?capture_id="+encodeURIComponent(captureId):"")).then(function(d){
       if(!d||typeof d!=="object"||d.error)throw new Error("无法读取录制设置，请重新开始录制");
       if(d.sttEngine==="browser"||d.sttEngine==="local"||d.sttEngine==="system") voiceSettings.sttEngine=d.sttEngine;
-      if(d.localModelId==="small"||d.localModelId==="medium"||d.localModelId==="large-v3-turbo") voiceSettings.localModelId=d.localModelId;
+      if(CMsparkMeetingPcm.isSttModelId(d.localModelId)) voiceSettings.localModelId=d.localModelId;
       if(typeof d.lang==="string"&&d.lang) voiceSettings.lang=d.lang;
       paintMeetingVoiceMeta();
       return d.meeting_pcm_contract===1;
@@ -2832,7 +2831,7 @@ try{
     $("meetingRecordingMode").add(new Option("视频会议（WebM＋录音）","video"),1);
     $("meetingVideoSource").add(new Option("浏览器标签页","browser"));
   }
-  for (const [value,label] of CMsparkMeetingPcm.meetingLanguages) $("meetingLanguage").add(new Option(label,value));
+  paintMeetingVoiceMeta();
   ${SUMMONER_MEETING_MEDIA_JS}
   ${SUMMONER_MEETING_WORKFLOW_JS}
   $("meetingRecordingMode").onchange=paintMeetingVideoSource;

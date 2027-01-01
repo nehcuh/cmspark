@@ -1,5 +1,7 @@
 import { recognitionLanguage, transcriptionLocale, transcriptionText } from "./transcription-language"
-// Path B M1 — STT session service: SttSessionCore + tmp + whisper-runner.
+import { isTinyAsrModelId, tinyAsrLanguage } from "./local-stt-models"
+import { runTinyAsr, TinyAsrError } from "./tinyasr-runner"
+// Local engines share the STT session, cancellation and meeting queue.
 // Peer-bound max-1 session; model path allowlist; injectable runner/binary/probe.
 
 import * as path from "node:path"
@@ -61,6 +63,8 @@ import type { PcmSegment } from "./meeting-pcm-queue"
 export type SttServiceErrorCode =
   | SttSessionErrorCode
   | "model_missing"
+  | "model_language_mismatch"
+  | "tinyasr_runtime_missing"
   | "binary_missing"
   | "hash_fail"
   | "infer_timeout"
@@ -266,11 +270,20 @@ export class SttSessionService {
     if (req.format !== "pcm_s16le" || req.sampleRate !== 16000 || req.channels !== 1 || req.maxMs !== undefined) {
       return { ok: false, code: "invalid_format", message: "q1 requires fixed PCM format" }
     }
-    if (req.engine !== "system") {
-      if (!isSttModelId(req.modelId)) return { ok: false, code: "invalid_model", message: "invalid model" }
-      const p = (this.deps.probeModel ?? ((id, root) => probeWhisperModelDir(id, root, this.deps.manifest)))(req.modelId, this.whisperRoot())
-      if (p.status !== "ready") return { ok: false, code: "model_missing", message: "model not ready" }
+    return req.engine === "system" ? { ok: true } : this.checkLocalModel(req)
+  }
+
+  private checkLocalModel(req: SttStartRequest): SttServiceResult {
+    if (!isSttModelId(req.modelId)) return { ok: false, code: "invalid_model", message: "invalid model" }
+    if (isTinyAsrModelId(req.modelId) && !tinyAsrLanguage(req.modelId, req.lang)) {
+      return { ok: false, code: "model_language_mismatch", message: "请使用与听写语言相符的 TinyASR 语言包" }
     }
+    const probe = this.deps.probeModel ?? ((id, root) => probeWhisperModelDir(id, root, this.deps.manifest))
+    const p = probe(req.modelId, this.whisperRoot())
+    if (p.error === "tinyasr-runtime-missing") {
+      return { ok: false, code: "tinyasr_runtime_missing", message: "TinyASR 本地组件损坏或缺失，请重新安装 CMspark" }
+    }
+    if (p.status !== "ready") return { ok: false, code: "model_missing", message: "model not ready" }
     return { ok: true }
   }
 
@@ -326,12 +339,16 @@ export class SttSessionService {
       }
     }
 
+    const useSystem = engine === "local" && isTinyAsrModelId(req.modelId) && (!req.lang || req.lang === "auto")
+    let lang = transcriptionLocale(useSystem ? "system" : req.lang, this.deps.systemLocale)
     if (engine === "local") {
-      const root = this.whisperRoot()
-      const probe = this.deps.probeModel ?? ((id, r) => probeWhisperModelDir(id, r, this.deps.manifest))
-      const p = probe(req.modelId as SttModelId, root)
-      if (p.status !== "ready") {
-        return { ok: false, code: "model_missing", message: "model not ready" }
+      const ready = this.checkLocalModel(req)
+      if (!ready.ok) return ready
+      if (isTinyAsrModelId(req.modelId)) {
+        // A system locale may be outside this pack. Preserve Chinese script
+        // preferences when it matches, otherwise use the pack's first language.
+        const code = tinyAsrLanguage(req.modelId, req.lang, lang)
+        if (recognitionLanguage(lang) !== code) lang = code
       }
     }
 
@@ -342,7 +359,7 @@ export class SttSessionService {
     this.clearTimersOnly()
     const ac = new AbortController()
     this.bound = {
-      lang: transcriptionLocale(req.lang, this.deps.systemLocale),
+      lang,
       peerId,
       sessionId: req.sessionId,
       modelId: engine === "system" ? "" : (req.modelId as SttModelId),
@@ -366,7 +383,7 @@ export class SttSessionService {
   }
 
   /**
-   * M2 progressive hypothesis: snapshot receiving audio → whisper → text, session stays open.
+   * M2 progressive hypothesis: snapshot receiving audio → local model → text, session stays open.
    * Rate-limited; skips when too little audio / final inferring / too soon.
    * Not decoder-token streaming — offline re-decode of cumulative audio so far.
    */
@@ -419,6 +436,17 @@ export class SttSessionService {
 
     let sessionDir: string | undefined
     try {
+      if (isTinyAsrModelId(bound.modelId)) {
+        const result = await runTinyAsr({
+          root: this.whisperRoot(), modelId: bound.modelId, language: bound.lang,
+          audio: snap.audio, format: bound.format, signal: pac.signal, timeoutMs: STT_PARTIAL_INFER_MAX_MS,
+        })
+        bound.partialInferring = false
+        if (this.bound !== bound || bound.inferring || pac.signal.aborted) {
+          return { ok: false, code: "partial_skipped", message: "session advanced" }
+        }
+        return { ok: true, ...result, text: transcriptionText(result.text, bound.lang), modelId: bound.modelId }
+      }
       const binRes = this.resolveBinary()
       if (!binRes.ok) {
         bound.partialInferring = false
@@ -503,7 +531,7 @@ export class SttSessionService {
   }
 
   /**
-   * End session: reassemble audio → tmp file → whisper → unlink → text.
+   * End session and transcribe the final buffer with the bound engine.
    */
   async end(sessionId: string, totalSeq: number, peerId: string): Promise<SttServiceResult> {
     if (this.continuous) return { ok: false, code: "resource_conflict", message: "protected continuous capture" }
@@ -564,6 +592,17 @@ export class SttSessionService {
         this.core.clearIfEnded()
         if (this.bound === bound) this.dropBound()
         return { ok: true, text: transcriptionText(result.text, bound.lang), modelId: "" }
+      }
+
+      if (isTinyAsrModelId(modelId)) {
+        const result = await runTinyAsr({
+          root: this.whisperRoot(), modelId, language: bound.lang, audio, format, signal: ac.signal,
+          timeoutMs: this.deps.inferMaxMs ?? STT_INFER_MAX_MS,
+        })
+        if (this.bound !== bound || ac.signal.aborted) return { ok: false, code: "aborted", message: "session aborted" }
+        this.core.clearIfEnded()
+        this.dropBound()
+        return { ok: true, ...result, text: transcriptionText(result.text, bound.lang), modelId }
       }
 
       const binRes = this.resolveBinary()
@@ -644,9 +683,10 @@ export class SttSessionService {
           /* best-effort */
         }
       }
-      this.core.clearIfEnded()
-      // V2: same newer-bound guard as the success path (see above).
-      if (this.bound === bound) this.dropBound()
+      if (this.bound === bound) {
+        this.core.clearIfEnded()
+        this.dropBound()
+      }
       const aborted =
         ac.signal.aborted ||
         (e instanceof WhisperRunnerError && e.code === "aborted") ||
@@ -654,6 +694,7 @@ export class SttSessionService {
       if (aborted) {
         return { ok: false, code: "aborted", message: "session aborted" }
       }
+      if (e instanceof TinyAsrError) return { ok: false, code: e.code, message: e.message }
       if (e instanceof WinSapiError) {
         // #259: honest system-engine errors — never silently drop to browser.
         if (e.code === "system_lang_unsupported") {

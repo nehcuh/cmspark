@@ -43,7 +43,7 @@ export type SpeechModelManifest = z.infer<typeof manifestSchema>
 export type SpeechModelFile = z.infer<typeof fileEntrySchema>
 export type SpeechModelEntry = z.infer<typeof modelEntrySchema>
 
-export function createSpeechModelManifest(kind: "whisper" | "diarize") {
+export function createSpeechModelManifest(kind: "whisper" | "diarize" | "tinyasr") {
   const basename = `${kind}-models.manifest.json`
 
   function candidates(fromDir: string = __dirname): string[] {
