@@ -798,6 +798,9 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
     if (!urlOutcome.ok) return urlOutcome.result
     if (signal?.aborted) return { success: false, error: "Tool call cancelled during admission" }
 
+    const staleWorker = pregate.recheckPlannedWorker?.()
+    if (staleWorker) return staleWorker
+
     // IMAGE_FETCH two-phase gate — extracted to tool/image-fetch-admission.ts (C10-D)
     const imageOutcome = await runImageFetchAdmission({
       signal,

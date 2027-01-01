@@ -378,17 +378,20 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
   const threadManager = ctx.getThreadManager()
   const computerTaskAbort = getComputerTaskAbortRegistry()
 
+  let plannedPreview = ""
   const plannedSpawn = toolName === "spawn_worker" &&
     (finalParams.plan_id !== undefined || finalParams.plan_task_id !== undefined)
   if (toolName === "spawn_worker" && !finalParams.security_token) {
     if (plannedSpawn) {
       try {
         if (!actingThreadId) throw new Error("planned spawn requires acting thread context")
-        const { resolvePlannedSpawnTask } = await import("../orchestrator/cooperation-plan")
-        const { task } = resolvePlannedSpawnTask(threadManager, actingThreadId, finalParams)
+        const { plannedApproval } = await import("../orchestrator/cooperation-plan")
+        const { task, context_version, inputs } = plannedApproval(threadManager, actingThreadId, finalParams)
         // Bind the saved goal before showing it or issuing a token. Calls
         // carrying a token must still match the original approved parameters.
-        finalParams = { ...finalParams, __thread_id: actingThreadId, goal: task.goal }
+        plannedPreview = JSON.stringify({ inputs, writes: task.writes, depends_on: task.depends_on, context_version })
+        finalParams = { ...finalParams, __thread_id: actingThreadId, goal: task.goal, plan_context_version: context_version,
+          ...(!Array.isArray(finalParams.tool_allow) && task.required_tools.length ? { tool_allow: task.required_tools } : {}) }
       } catch (error) {
         const result = { success: false as const, error: String(error), error_code: "COOPERATION_REJECTED" }
         logToolFinish(toolCallId, toolName, startedAt, result)
@@ -485,7 +488,7 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
     const spawnPreview = toolName === "spawn_worker"
       ? [
           "Spawn worker",
-          plannedSpawn && `plan=${finalParams.plan_id} task=${finalParams.plan_task_id} attempt=${finalParams.plan_task_attempt}`,
+          plannedSpawn && `plan=${finalParams.plan_id} task=${finalParams.plan_task_id} attempt=${finalParams.plan_task_attempt} context=${plannedPreview}`,
           `role=${finalParams.role_label || finalParams.roleLabel || "worker"}`,
           `alias=${finalParams.alias || ""}`,
           `pack=${finalParams.pack_id || "none"}`,

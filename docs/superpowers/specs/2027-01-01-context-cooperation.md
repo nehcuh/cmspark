@@ -27,3 +27,79 @@ node scripts/prompt-cache-report.mjs --details --by-setup --by-source --by-gap <
 ```
 
 `setup_scope` 的 initial 表示没有上一请求，turn 表示与该线程上一轮用户请求的末次尝试比较，run 表示与本轮中的上次尝试比较。route 标记模型接收方变化。unchanged 只对比系统指令和可见工具集合，不代表历史文本也相同。最多沿用已有的 64 个线程临时镜像，清除镜像即丢弃对照摘要。读取量以 `reported_requests` 为样本，写入量按 `write_reported_requests` 单独计数。上下文内容和鉴权信息均不写入对照日志。
+
+## 如何使用计划
+
+父线程先判断是否有独立产物需要检查。简单的取值和比较直接做，耦合很强的任务交给同一线程。在需要隔离的协作中，向 `cooperation_plan` 提交目标、输入和任务。以下是对同一目标做两项检查的最小示例。
+
+```json
+{
+  "objective": "核对当前版本的测试结果和交付清单",
+  "inputs": [{"ref":"head","version":"head-v2"}],
+  "tasks": [
+    {
+      "id":"tests", "goal":"读取本次构建的测试记录并引用原文",
+      "input_refs":["head"], "required_tools":["get_page_text"],
+      "criteria":[{"id":"result","description":"测试为通过且构建版本一致",
+        "input_ref":"head","required_quote":"status=passed","min_sources":1}]
+    },
+    {
+      "id":"checklist", "goal":"检查独立的交付清单",
+      "input_refs":["checklist"], "required_tools":["get_page_text"],
+      "criteria":[{"id":"coverage","description":"列出全部必填项及缺口"}]
+    }
+  ]
+}
+```
+
+- 计划最多 32 个任务。每个任务 1–8 个条件。未分组的条件都须通过。同一任务内同一 `any_of` 组至少通过一项。`depends_on` 绑定直接上游的已验收产物版本。每次检查都沿图重新计算。修订上游不会让旧的下游结论自动复活。
+- `input_refs` 和 `writes` 是声明的资源标识。读者可并行，写者与其他读写者互斥。只对同一计划中完全相同的标识判冲突。工具授权、标签页租约、外部操作核实及现有的停止与确认规则仍然生效。计划不能授予权限。
+- `cooperation_status` 的 `ready_task_ids` 和 `dispatch_window` 只提示当下可并行派发的任务。按 `plan_id`、`plan_task_id`、`plan_task_attempt` 提交 `spawn_worker`。确认中心会使用已保存的目标并绑定输入版本。真正派发时再次核对。任务最多尝试 3 次，现有每次编排的并发和累计创建上限仍有效。工作线程只收到本任务的输入、直接依赖回执和待验收条件。
+- 更新已有输入只提交 `{"plan_id":"…","expected_revision":0,"input_updates":[{"ref":"head","from_version":"head-v2","to_version":"head-v3"}]}`。受影响的分支执行中、暂停或外部影响未核实时拒绝修改。不会改目标、重置预算或自动启动。即使版本号改回去，新的修订仍需重新验收。相同事件紧接着重发不会再次修改。
+- 状态查询默认只投影任务、缺口和执行窗口。`task_id` 返回单任务条件、来源版本和观察引用。出现 `next_offset` 时把它作为同一查询的 `offset` 继续读取。`collect_handback` 支持 `report_offset` 和 `report_limit`，可在有权访问原报告时按页查看。
+
+### 从工具记录到验收
+
+工作线程使用现有 `schema_version=1` 的结构化交接格式。以下是工具真实返回的同一行包含 `record://TEST-128 head-v2 TEST-128 status=passed` 时的交接示例。
+
+```json
+{
+  "schema_version": 1,
+  "facts": [{
+    "claim": "记录 TEST-128 标记测试通过",
+    "evidence": [{
+      "kind": "quote", "value": "status=passed", "tool_call_id": "实际调用编号",
+      "observation": {
+        "criterion_id":"result", "source_locator":"record://TEST-128",
+        "source_version":"head-v2", "provenance_group":"TEST-128", "relation":"supports"
+      }
+    }]
+  }]
+}
+```
+
+1. 只匹配本执行、同一工作线程、成功且归属清楚的读取。支持 `get_page_text`、`get_page_html`、`get_element_info` 及允许的命名空间 MCP 结果。网页来源须保持稳定。记录、版本和引文须在同一条读取记录中出现。页面来源也可以用明确的 origin。`tool_call_id` 缺省时只允许唯一匹配。超过 12 条观察、128 个调用、过大或无法核对的内容按缺证处理。
+2. 归档只留摘要时，用已有的短期镜像核对持久化行。多次派发不能共用调用归属。核验产生引用、版本、时间、来源和指纹，不把原网页写入证据库。首次回收前镜像已释放且无法从归档核实时不予通过。已核验回执可从检查点恢复。历史编辑会使回执失效。
+3. 父级 `cooperation_review` 提交当前报告的 `source_version` 和由运行时发出的 `observation:…` 引用。普通语义条件仍可引用原有报告、Board 或产物。声明了 `input_ref` 的条件必须有当前版本的可追溯支持。`required_quote` 要求区分大小写的完整短引文。最少来源数可设为 1–4，相同记录、出处簇、网页来源或重复引文合并计数。来源不明不能提高独立来源数。
+4. 同一有效输入范围内的 `refutes` 即使没有被引用也要参与检查。支持和反证并存会标记冲突，不能靠重新投票或追加同意报告消除。`unknown` 不支持放行。软件检查的是归属、原文、版本和覆盖。对语义的解释仍由评审承担，`semantic_truth_verified` 始终为 false。
+
+### 可复验的比较
+
+```sh
+cd companion
+./node_modules/.bin/tsc -p tsconfig.test.json
+node scripts/cooperation-synthetic-eval.cjs
+```
+
+同一组合成输入包含业务、测试和流程三个检查。首轮测试记录是旧版本。以下比较共用最多四次读取的预算和同一验收目标。直接检查行使用确定性代码。删除校验行让评审直接接纳每份绿色报告，用作负例。
+
+| 路径 | 读取 | 工作线程启动 | 模拟轮数 | 有效记录 | 结论 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 直接检查并补证 | 4 | 0 | 4 | 3/3 | 通过 |
+| 串行 | 3 | 3 | 3 | 2/3 | 缺证 |
+| 并行 | 3 | 3 | 1 | 2/3 | 缺证 |
+| 串行并定向补证 | 4 | 4 | 4 | 3/3 | 通过 |
+| 并行并定向补证 | 4 | 4 | 2 | 3/3 | 通过 |
+| 删除版本校验 | 3 | 3 | 1 | 2/3 | 错误通过 |
+
+另一个样例使用 8 条读取和 1 次汇合，注入 1 次失败并从磁盘恢复。宽度为 1、2、4 时调度轮数分别为 10、6、4，都只额外重做失败项。每次查询同一快照，对比内部完整 JSON 和模型实际使用的投影，累计字节分别约少 91%、92%、93%。固定资料直接校验无需启动工作线程。模拟轮次假定每轮耗时相同，未测人类确认等待、真实模型质量、供应商分词或费用。

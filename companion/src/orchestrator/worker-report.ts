@@ -1,3 +1,4 @@
+import { observationRows, traceDigest } from "./cooperation-evidence"
 import { createHash } from "node:crypto"
 import type { ThreadManager } from "../threads/thread-manager"
 import type { CooperationResult } from "./cooperation-result"
@@ -5,7 +6,7 @@ import type { CooperationResult } from "./cooperation-result"
 type Worker = NonNullable<ReturnType<ThreadManager["get"]>>
 type Message = ReturnType<ThreadManager["getMessages"]>[number]
 type WorkerReport = { ok: false; reason: "missing" | "unreadable" | "corrupt" } | {
-  ok: true; messages: Message[]; source?: Message; partial: boolean; tail: Message[]; fingerprint: string; unverified: boolean
+  ok: true; messages: Message[]; source?: Message; partial: boolean; tail: Message[]; trace: ReturnType<typeof observationRows>; fingerprint: string; unverified: boolean
 }
 
 /** The same selection and digest are used before Board commit, review and parent reporting. */
@@ -19,12 +20,14 @@ export function readWorkerReport(tm: ThreadManager, worker: Worker): WorkerRepor
   const latest = assistants.at(-1)
   const source = [...assistants].reverse().find(m => m.content.trim()) ?? latest
   const partial = !!source && source !== latest
+  const observed = source?.content.includes('"observation"')
+  const trace = source && observed ? observationRows(messages, source) : []
   const fingerprint = createHash("sha256").update(JSON.stringify([worker.id, execution ?? null,
-    source?.id ?? null, source?.content ?? null, latest?.id ?? null, partial])).digest("hex")
+    source?.id ?? null, source?.content ?? null, latest?.id ?? null, partial, ...(observed ? [traceDigest(trace)] : [])])).digest("hex")
   // A tool-result row follows the assistant that requested it. Earlier executions'
   // unfinished tool calls cannot keep an already-settled successor "running".
   const tail = latest ? messages.slice(messages.indexOf(latest)) : []
-  return { ok: true as const, messages, source, partial, tail, fingerprint,
+  return { ok: true as const, messages, source, partial, tail, trace, fingerprint,
     unverified: !source && messages.some(m => m.role === "assistant" && (!m.execution_id || !m.execution_thread_id || m.execution_thread_id !== worker.id) && m.content.trim()) }
 }
 

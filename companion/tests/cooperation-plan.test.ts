@@ -56,6 +56,7 @@ async function plan(c: Context, tasks = [task("a")]) {
 }
 function spawnParams(c: Context, p: CooperationPlan, taskId: string) {
   return { __thread_id: c.parent.id, plan_id: p.id, plan_task_id: taskId,
+    plan_context_version: runtime.cooperationPlanSnapshot(c.tm, c.parent.id, () => false)!.tasks.find(t => t.id === taskId)!.context_version,
     plan_task_attempt: c.tm.get(c.parent.id)!.cooperation_plan!.tasks.find(t => t.id === taskId)!.attempts.length + 1,
     goal: p.tasks.find(t => t.id === taskId)!.goal, role_label: "researcher", tool_allow: ["get_page_text"] }
 }
@@ -807,4 +808,337 @@ test("normal checkpoint entry ignores recovery key order, keeps decisions, and s
   recordCooperationResult(c.tm, c.parent.id, ordered)
   assert.deepEqual(take(), [])
   assert.equal(digest(), orderedDigest)
+})
+
+test("acceptance is transitive, binds dependency evidence and preserves an unrelated sibling", async () => {
+  const c = setup(), p = await plan(c, [task("release", ["merge"]), task("merge", ["read"]), task("read"), task("independent")])
+  const reports = new Map<string, Awaited<ReturnType<typeof finish>>>()
+  for (const id of ["read", "merge", "independent"]) {
+    const launched = await spawn(c, p, id)
+    assert.equal(launched.success, true, launched.error)
+    const report = await finish(c, launched.data.worker_id)
+    reports.set(id, report)
+    assert.equal((await review(c, p, id, report)).success, true)
+  }
+  const mergeBrief = c.kicks[1].message
+  assert.ok(mergeBrief.includes(reports.get("read")!.source.version))
+  assert.doesNotMatch(mergeBrief, /Report with source findings|document:independent/)
+  assert.deepEqual((await c.call("cooperation_status")).data.plan.ready_task_ids, ["release"])
+  const corrected = await finish(c, c.kicks[0].threadId, null, "Revised source totals")
+  const blocked = (await c.call("cooperation_status")).data.plan
+  assert.deepEqual(blocked.ready_task_ids, [])
+  assert.equal(blocked.tasks[1].accepted, false)
+  assert.equal(blocked.tasks[3].accepted, true)
+  assert.equal((await spawn(c, p, "release")).success, false)
+  const updated = (await review(c, p, "read", corrected)).data.plan
+  assert.deepEqual(updated.ready_task_ids, ["merge"], "a new upstream approval must not revive old downstream work")
+  assert.equal(updated.tasks[1].inputs_stale, true)
+  assert.equal(updated.tasks[1].attempts[0].result.summary, "")
+  assert.equal((await review(c, p, "merge", reports.get("merge")!)).success, false)
+  assert.equal((await c.call("collect_handback", { worker_id: c.kicks[1].threadId })).success, false)
+  assert.equal((await spawn(c, p, "merge")).success, true)
+  const merged = await finish(c, c.kicks.at(-1)!.threadId)
+  const gate = (await review(c, p, "merge", merged)).data.plan
+  assert.deepEqual(gate.ready_task_ids, ["release"])
+  assert.equal(gate.tasks[3].attempts.length, 1)
+})
+
+test("an input revision changes only its consumers and their descendants, never resets budgets or authorizations", async () => {
+  const c = setup()
+  const r = await c.call("cooperation_plan", { inputs: [{ ref: "document:a", version: "v1" }],
+    tasks: [task("a"), task("b", ["a"]), task("other")] })
+  assert.equal(r.success, true, r.error)
+  const p = r.data.plan
+  const patch = { plan_id: p.id, expected_revision: 0,
+    input_updates: [{ ref: "document:a", from_version: "v1", to_version: "v2" }] }
+  const launch = await spawn(c, p, "a")
+  assert.equal(launch.success, true, launch.error)
+  assert.equal((await c.call("cooperation_plan", patch)).success, false, "an in-flight execution cannot be retargeted")
+  const report = await finish(c, launch.data.worker_id)
+  assert.equal((await review(c, p, "a", report)).success, true)
+  const other = await spawn(c, p, "other")
+  assert.equal((await review(c, p, "other", await finish(c, other.data.worker_id))).success, true)
+  const ready = (await c.call("cooperation_status")).data.plan
+  const old = { ...spawnParams(c, p, "b"), plan_context_version: ready.tasks[1].context_version }
+  const token = policy.issueTokenFor("spawn_worker", old).token
+  const changed = await c.call("cooperation_plan", patch)
+  assert.equal(changed.success, true, changed.error)
+  const next = changed.data.plan
+  assert.equal(next.input_revision, 1)
+  assert.deepEqual(next.ready_task_ids, ["a"])
+  assert.equal(next.tasks[0].attempts_remaining, 2)
+  assert.equal(next.tasks[2].accepted, true)
+  assert.equal((await c.call("cooperation_plan", { ...patch, input_updates: [{ ...patch.input_updates[0], to_version: "v3" }] })).success, false)
+  assert.equal((await c.call("cooperation_plan", { ...patch, tasks: [task("other")] })).success, false)
+  const rerun = await spawn(c, p, "a")
+  assert.equal(rerun.success, true, rerun.error)
+  assert.ok(c.kicks.at(-1)!.message.includes('"version":"v2"'))
+  assert.equal((await review(c, p, "a", await finish(c, rerun.data.worker_id))).success, true)
+  assert.equal((await c.call("spawn_worker", { ...old, security_token: token })).success, false, "stale grant")
+  assert.deepEqual((await c.call("cooperation_status")).data.plan.ready_task_ids, ["b"])
+  assert.equal(c.kicks.length, 3)
+})
+
+test("ready windows and actual binding both enforce declared read/write ownership", async () => {
+  const c = setup()
+  const result = await c.call("cooperation_plan", { tasks: [
+    { ...task("edit"), writes: ["document:read"] }, task("read"),
+    { ...task("edit2"), writes: ["document:read"] }, task("safe"),
+  ] })
+  const p = result.data.plan
+  assert.deepEqual(p.ready_task_ids, ["edit", "safe"])
+  assert.equal((await spawn(c, p, "edit")).success, true)
+  assert.equal((await spawn(c, p, "edit2")).success, false)
+  assert.equal((await spawn(c, p, "read")).success, false)
+  const live = (await c.call("cooperation_status")).data.plan
+  assert.deepEqual(live.ready_task_ids, ["safe"])
+  assert.deepEqual(live.tasks[1].resource_blockers, ["edit"])
+  assert.equal((await spawn(c, p, "safe")).success, true)
+  assert.equal(c.kicks.length, 2)
+})
+
+type Proof = { version: string; locator?: string; primary?: string; quote?: string; relation?: "supports" | "refutes" | "unknown";
+  raw?: string; tamper?: boolean; error?: boolean; foreign?: boolean; missing?: boolean; unavailable?: boolean; hidden?: boolean; id?: string }
+
+async function evidencePlan(c: Context, min_sources = 1) {
+  const result = await c.call("cooperation_plan", {
+    objective: "Assess release independently against the active head",
+    inputs: [{ ref: "document:tests", version: "head-v2" }],
+    tasks: [task("business"), { ...task("tests"), criteria: [{ id: "coverage",
+      description: "Current test report passes", input_ref: "document:tests", min_sources }] }, task("policy")],
+  })
+  assert.equal(result.success, true, result.error)
+  return result.data.plan
+}
+
+async function reportEvidence(c: Context, p: CooperationPlan, proofs: Proof[]) {
+  const r = await spawn(c, p, "tests")
+  assert.equal(r.success, true, r.error)
+  const workerId = r.data.worker_id, execution = workerId + "-run"
+  c.tm.update(workerId, { last_run_execution_id: execution, last_run_settled_execution_id: execution })
+  const { createToolResultMessage } = await import("../src/llm/tool-batch-heal")
+  const evidence = proofs.map((proof, index) => {
+    const locator = proof.locator ?? "record://TEST-128", primary = proof.primary ?? "TEST-128"
+    const quote = proof.quote ?? "All requested tests passed"
+    const id = proof.id ?? "read-" + index
+    const call = { id, type: "function", function: { name: "get_page_text", arguments: "{}" } }
+    if (!proof.missing) {
+      c.tm.addMessage(workerId, { thread_id: workerId, role: "assistant", content: "",
+        execution_id: proof.foreign ? "old-execution" : execution, execution_thread_id: workerId, tool_calls: [call] })
+      const result = { success: !proof.error, data: {
+        text: proof.raw ?? `${locator} ${proof.version} ${primary} ${quote}\nPRIVATE_PAGE_OUTSIDE_THE_QUOTE`,
+        provenance: { capture_status: proof.unavailable ? "TARGET_CHANGED" : "eligible",
+          target: { origin: "https://" + primary.toLowerCase() + ".test" } },
+        ...(proof.hidden ? { password: "sensitive-credential" } : {}),
+      } }
+      const row = c.tm.addMessage(workerId, createToolResultMessage(workerId, call,
+        proof.tamper ? { success: true, data: { text: "different bytes" } } : result))
+      c.tm.rememberLiveToolResult(workerId, row.id, { tool_call_id: id, tool_name: call.function.name, result })
+    }
+    return { kind: "quote", value: quote, tool_call_id: id, observation: {
+      criterion_id: "coverage", source_locator: locator, source_version: proof.version,
+      provenance_group: primary, relation: proof.relation ?? "supports",
+    } }
+  })
+  return finish(c, workerId, null, JSON.stringify({ schema_version: 1, facts: [{ claim: "Test status", evidence }] }))
+}
+
+async function reviewProof(c: Context, p: CooperationPlan, result: Awaited<ReturnType<typeof finish>>, refs?: string[]) {
+  const ids = (result as any).observations?.map((o: any) => o.ref)
+  const response = await c.call("cooperation_review", { plan_id: p.id, task_id: "tests", source_version: result.source.version,
+    criteria: [{ id: "coverage", passed: true, reason: "Worker reported passing tests",
+      refs: refs ?? (ids?.length ? ids : [`source:${result.source.version}`]) }], conflicts: [] })
+  assert.equal(response.success, true, response.error)
+  return response.data.plan
+}
+
+test("version-bound evidence rejects a green old build, rechecks only tests and survives restart", async () => {
+  const c = setup(), p = await evidencePlan(c)
+  for (const id of ["business", "policy"]) {
+    const worker = await spawn(c, p, id)
+    assert.ok((await review(c, p, id, await finish(c, worker.data.worker_id))).success)
+  }
+  const old = await reportEvidence(c, p, [{ version: "head-v1" }])
+  const gap = await reviewProof(c, p, old)
+  assert.equal(gap.accepted, false)
+  assert.equal(gap.outcome, "needs_evidence")
+  assert.deepEqual(gap.ready_task_ids, ["tests"])
+  assert.equal(gap.tasks[1].gates[0].reason, "INPUT_VERSION_MISMATCH")
+  assert.deepEqual(gap.tasks.map((t: any) => t.accepted), [true, false, true])
+  const fresh = await reportEvidence(c, p, [{ version: "head-v2" }])
+  assert.equal((await reviewProof(c, p, fresh, [`source:${fresh.source.version}`])).accepted, false,
+    "the source of a prose report is insufficient for an evidence gate")
+  const done = await reviewProof(c, p, fresh)
+  assert.equal(done.accepted, true)
+  assert.equal(done.semantic_truth_verified, false)
+  assert.equal(done.tasks[1].gates[0].reason, "SUPPORTED")
+  assert.equal(done.tasks[1].gates[0].independent_sources, 1)
+  assert.deepEqual(done.tasks.map((t: any) => t.attempts.length), [1, 2, 1])
+  assert.equal(c.kicks.length, 4)
+  const saved = runtime.cooperationPlanSnapshot(new ThreadManager(), c.parent.id, () => false)!
+  assert.equal(saved.accepted, true)
+  assert.doesNotMatch(JSON.stringify(saved), /PRIVATE_PAGE_OUTSIDE_THE_QUOTE/)
+  assert.match(c.kicks.at(-1)!.message, /source_locator/)
+})
+
+test("version-bound acceptance never trusts fabricated, cross-run, hidden, mismatched or ambiguous tool observations", async () => {
+  for (const extra of [
+    { missing: true }, { foreign: true }, { tamper: true }, { error: true }, { unavailable: true }, { hidden: true },
+    { raw: "record://TEST-128 head-v20 TEST-128 All requested tests passed" },
+    { raw: "record://TEST-128 head-v2 TEST-128 failed\nrecord://TEST-129 head-v1 TEST-129 All requested tests passed" },
+    { relation: "unknown" as const },
+  ]) {
+    const c = setup(), p = await evidencePlan(c)
+    const result = await reportEvidence(c, p, [{ version: "head-v2", ...extra }])
+    const review = await reviewProof(c, p, result)
+    assert.equal(review.tasks[1].accepted, false, JSON.stringify(extra))
+    assert.equal(review.tasks[1].gates[0].independent_sources, 0)
+  }
+})
+
+test("same-primary mirrors, repeated quotes and omitted refutations cannot outvote a hard criterion", async () => {
+  const c = setup(), p = await evidencePlan(c, 2), version = "head-v2"
+  const mirrored = await reportEvidence(c, p, [{ version }, { version, locator: "record://COPY-1", quote: "The suite passed" },
+    { version, locator: "record://COPY-2", primary: "REPOST" }])
+  const gap = (await reviewProof(c, p, mirrored)).tasks[1]
+  assert.equal(gap.accepted, false)
+  assert.equal(gap.gates[0].independent_sources, 1)
+  const contrary = await reportEvidence(c, p, [
+    { version, primary: "TEST-242", locator: "record://TEST-242", quote: "100 checks passed" },
+    { version, primary: "TEST-243", locator: "record://TEST-243", quote: "110 checks passed" },
+    { version, primary: "TEST-244", locator: "record://TEST-244", quote: "20 failed", relation: "refutes" },
+  ])
+  const disputed = await reviewProof(c, p, contrary, (contrary as any).observations.slice(0, 2).map((o: any) => o.ref))
+  assert.equal(disputed.tasks[1].accepted, false)
+  assert.equal(disputed.tasks[1].gates[0].reason, "CONFLICTING_EVIDENCE")
+  const omission = await reportEvidence(c, p, [
+    { version }, { version, primary: "TEST-129", locator: "record://TEST-129", quote: "100 checks passed" },
+  ])
+  assert.equal((await reviewProof(c, p, omission)).tasks[1].accepted, false, "a new attempt cannot erase recorded counterevidence")
+})
+
+test("status pages retain actionable evidence but leave full checkpoints out of model context", async () => {
+  const c = setup(), p = await evidencePlan(c)
+  const { projectCooperationToolResult } = await import("../src/orchestrator/cooperation-result")
+  const result = await reportEvidence(c, p, [{ version: "head-v2" }])
+  const full = await c.call("cooperation_status")
+  const projected = projectCooperationToolResult("cooperation_status", full)
+  const encoded = JSON.stringify(projected)
+  assert.ok(encoded.length * 2 < JSON.stringify(full).length)
+  assert.equal(projected.data.plan.id, p.id)
+  assert.equal(projected.data.plan.input_revision, 0)
+  assert.equal(projected.data.plan.tasks[1].next_action, "review_result")
+  assert.doesNotMatch(encoded, /process_id|execution_id|mcp_bindings|All requested tests passed/)
+  const detail = projectCooperationToolResult("cooperation_status", await c.call("cooperation_status", { task_id: "tests" }))
+  assert.equal(detail.data.plan.task.source_version, result.source.version)
+  assert.equal(detail.data.plan.task.id, "tests")
+  assert.ok(JSON.stringify(detail).includes((result as any).observations[0].ref))
+  assert.doesNotMatch(JSON.stringify(detail), /Investigate business|PRIVATE_PAGE_OUTSIDE_THE_QUOTE/)
+  assert.equal((await c.call("cooperation_status", { task_id: "unknown" })).success, false)
+  assert.equal((await c.call("cooperation_status", { offset: -1 })).success, false)
+  assert.equal((await c.call("cooperation_status", { offset: 0 })).success, true)
+  assert.equal(full.data.plan.tasks[1].attempts.length, 1)
+})
+
+test("model paging covers 32 long tasks without splitting JSON or losing the next dispatch generation", async () => {
+  const c = setup(), tasks = Array.from({ length: 32 }, (_, n) =>
+    task("a".repeat(60) + n, [], Array.from({ length: 8 }, (_, id) => "c".repeat(60) + id)))
+  const p = await plan(c, tasks)
+  const { projectCooperationToolResult } = await import("../src/orchestrator/cooperation-result")
+  const seen = []
+  let offset: number | undefined = 0
+  while (offset != null) {
+    const full = await c.call("cooperation_status", { offset })
+    const projected = projectCooperationToolResult("cooperation_status", full)
+    const encoded = JSON.stringify(projected)
+    assert.ok(encoded.length < 8000)
+    const view = JSON.parse(encoded).data.plan
+    assert.deepEqual(view.ready_task_ids, p.ready_task_ids)
+    assert.deepEqual(view.dispatch_window.map((x: any) => x.next_attempt), p.ready_task_ids.map(() => 1))
+    seen.push(...view.tasks.map((t: any) => t.id))
+    assert.ok(view.next_offset == null || view.next_offset > offset)
+    offset = view.next_offset
+  }
+  assert.deepEqual(seen, tasks.map(t => t.id))
+})
+
+test("a stale dependency blocks a worker tool even while its confirmation is pending", async () => {
+  const c = setup(), p = await plan(c, [task("read"), task("act", ["read"])])
+  const first = await spawn(c, p, "read")
+  const source = await finish(c, first.data.worker_id)
+  await review(c, p, "read", source)
+  const act = await spawn(c, p, "act")
+  const { runMultiAgentToolPregate } = await import("../src/orchestrator/tool-pregate")
+  const check = () => runMultiAgentToolPregate({ toolName: "get_page_text", finalParams: { tabId: 31999 },
+    actingThreadId: act.data.worker_id, toolCallId: "pending", startedAt: Date.now(), isOutboundMcpCall: false,
+    getThreadManager: () => c.tm, hasPendingForTab: () => false, toolDisplayNameZh: n => n, logToolFinish() {} },
+    { TAB_LEASE_TOOLS: new Set(), sidePanelWinsReleaseOutboundLease() {} })
+  const before = await check()
+  assert.ok(before.ok)
+  await review(c, p, "read", source, false)
+  assert.equal((before as any).recheckPlannedWorker?.()?.error_code, "COOPERATION_STALE_ATTEMPT")
+  assert.equal((await check()).ok, false)
+})
+
+test("a trace edit or input change hides old results from all living projections", async () => {
+  const c = setup(), p = await evidencePlan(c)
+  const proof = await reportEvidence(c, p, [{ version: "head-v2" }])
+  assert.equal((await reviewProof(c, p, proof)).tasks[1].accepted, true)
+  const wid = proof.source.thread_id
+  const row = c.tm.getMessages(wid).find(m => m.role === "tool")!
+  assert.ok(c.tm.updateMessage(wid, row.id, { tool_calls: [{ ...row.tool_calls![0], result: { success: false } }] }))
+  const read = await c.call("cooperation_status")
+  assert.equal(read.data.plan.tasks[1].accepted, false)
+  assert.equal(read.data.plan.tasks[1].attempts[0].result.status, "stale")
+  assert.equal(read.data.cooperation.tasks[0].observations, undefined)
+  assert.equal((await c.call("collect_handback", { worker_id: wid })).success, false)
+  const patch = { plan_id: p.id, expected_revision: 0,
+    input_updates: [{ ref: "document:tests", from_version: "head-v2", to_version: "head-v3" }] }
+  const changed = await c.call("cooperation_plan", patch)
+  assert.equal(changed.success, true, changed.error)
+  assert.ok(changed.data.plan.ready_task_ids.includes("tests"))
+  assert.equal((await c.call("cooperation_plan", patch)).data.plan.input_revision, 1)
+  const { fleetWorkerStates, fleetCheckpoint } = await import("../src/orchestrator/fleet-continuity")
+  const fleet = fleetWorkerStates(c.tm, c.tm.get(c.parent.id), () => false)
+  assert.equal(fleet[0].result, undefined)
+  assert.doesNotMatch(fleetCheckpoint(fleet), /All requested tests passed/)
+})
+
+test("alternative criteria and distinct evidence can be completed by bounded supplement", async () => {
+  const c = setup(), p = await evidencePlan(c, 2)
+  const a = await reportEvidence(c, p, [{ version: "head-v2" }])
+  assert.equal((await reviewProof(c, p, a)).tasks[1].accepted, false)
+  const b = await reportEvidence(c, p, [{ version: "head-v2", locator: "record://TEST-222", primary: "TEST-222", quote: "Test suite 2 passed" }])
+  const refs = [a, b].map(r => r.observations![0].ref)
+  assert.equal((await reviewProof(c, p, b, refs)).tasks[1].accepted, true)
+  const other = setup()
+  const criteria = task("a", [], ["manual", "automated", "safety"]).criteria.map(criterion =>
+    criterion.id === "safety" ? criterion : { ...criterion, any_of: "path" })
+  const alt = await plan(other, [{ ...task("a"), criteria }])
+  const worker = await spawn(other, alt, "a")
+  const report = await finish(other, worker.data.worker_id)
+  for (const id of ["manual", "safety"]) {
+    const response = await other.call("cooperation_review", { plan_id: alt.id, task_id: "a", source_version: report.source.version,
+      criteria: [{ id, passed: true, reason: "Verified", refs: [`source:${report.source.version}`] }], conflicts: [] })
+    assert.equal(response.data.plan.accepted, id === "safety")
+    assert.ok(!response.data.plan.tasks[0].missing.some((item: any) => item.id === "automated"))
+  }
+})
+
+test("an exact receipt condition cannot be satisfied by a worker's positive interpretation of a failure", async () => {
+  const c = setup(), create = (ref: string) => c.call("cooperation_plan", {
+    inputs: [{ ref: "document:tests", version: "head-v2" }],
+    tasks: [{ ...task("tests"), criteria: [{ id: "coverage", input_ref: ref,
+      description: "Machine-readable test outcome", required_quote: "status=passed" }] }],
+  })
+  assert.equal((await create("document:foreign")).success, false)
+  const made = await create("document:tests")
+  assert.equal(made.success, true, made.error)
+  const p = made.data.plan
+  const bad = await reportEvidence(c, p, [{ version: "head-v2", quote: "status=failed" }])
+  const rejected = await reviewProof(c, p, bad)
+  assert.equal(rejected.accepted, false)
+  assert.equal(rejected.tasks[0].gates[0].reason, "REQUIRED_QUOTE_MISSING")
+  const good = await reportEvidence(c, p, [{ version: "head-v2", quote: "status=passed" }])
+  assert.equal((await reviewProof(c, p, good)).accepted, true)
 })

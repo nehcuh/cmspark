@@ -109,7 +109,7 @@ export class SecurityPolicy {
         const scope = [workerParentThreadId(params), role, pack, params?.alias ?? "",
           canon(params?.tool_allow), canon(params?.tool_deny), String(params?.intent_id || "").trim(),
           String(params?.goal || params?.task || "").trim(), String(params?.role_prompt || "").trim(),
-          params?.plan_id, params?.plan_task_id, params?.plan_task_attempt]
+          params?.plan_id, params?.plan_task_id, params?.plan_task_attempt, params?.plan_context_version]
         return `spawn|${role}|${pack}|${JSON.stringify(scope)}`
       }
       case "spawn_expert_team": {

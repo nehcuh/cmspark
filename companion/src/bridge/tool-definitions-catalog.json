@@ -1920,10 +1920,31 @@
     "type": "function",
     "function": {
       "name": "cooperation_plan",
-      "description": "Create an immutable bounded parent task plan before spawning. Up to 32 tasks with dependencies, required tools, input references and 1-8 explicit success criteria. Does not execute or grant permissions; use the returned plan_id, task id and next_attempt in confirmed spawn_worker. The Companion uses the saved task goal. Resume an existing plan instead of resetting attempts.",
+      "description": "Create a bounded parent plan with tasks (1-32), or change only versioned inputs using plan_id + expected_revision + input_updates. Fixed goals, dependencies and budgets. No execution or grants. Choose independent outputs and 1-8 success criteria per task. Use confirmed spawn_worker and review each result. Resume existing plans.",
       "parameters": {
         "type": "object",
         "properties": {
+          "objective": {
+            "type": "string"
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "version"
+              ]
+            }
+          },
           "tasks": {
             "type": "array",
             "items": {
@@ -1963,6 +1984,22 @@
                       },
                       "description": {
                         "type": "string"
+                      },
+                      "any_of": {
+                        "type": "string",
+                        "description": "One verified alternative per shared group id. Ungrouped criteria are mandatory."
+                      },
+                      "input_ref": {
+                        "type": "string",
+                        "description": "For a version check, name a declared input also in task.input_refs. Requires traced observations from the matching version."
+                      },
+                      "required_quote": {
+                        "type": "string",
+                        "description": "Optional exact case-sensitive quote for input_ref, e.g. status=passed."
+                      },
+                      "min_sources": {
+                        "type": "integer",
+                        "description": "1-4 independent sources for input_ref, default 1."
                       }
                     },
                     "required": [
@@ -1970,6 +2007,13 @@
                       "description"
                     ]
                   }
+                },
+                "writes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Opaque resource ids needing exclusive access. Disjoint readers can run together."
                 }
               },
               "required": [
@@ -1978,11 +2022,37 @@
                 "criteria"
               ]
             }
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "input_updates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "from_version": {
+                  "type": "string"
+                },
+                "to_version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ref",
+                "from_version",
+                "to_version"
+              ]
+            }
           }
         },
-        "required": [
-          "tasks"
-        ]
+        "required": []
       }
     }
   },
@@ -1990,7 +2060,7 @@
     "type": "function",
     "function": {
       "name": "cooperation_review",
-      "description": "Review a collected current attempt against success criteria. Runtime completed is not acceptance. Provide exact source_version, criteria judgments with reasons and existing refs (source:<version>, evidence:<id>, artifact:<path>), plus unresolved conflicts. Semantic judgment is attributed to orchestrator, never independent truth. Failed terminal results allow all-negative criteria only; they remain unaccepted and block downstream tasks. Recovery budgets cannot exceed remaining planned worker creation attempts; retries still require confirmation. Missing criteria or conflicts block downstream tasks.",
+      "description": "Review a collected current attempt by source_version. Cite observation:<digest> refs for version checks, or source:<version>, evidence:<id>, artifact:<path>. Report counterevidence and conflicts. Completed is runtime status. Semantic review is the parent judgment. Failed results only allow all-negative reviews. Retry requires confirmation.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -2053,10 +2123,17 @@
     "type": "function",
     "function": {
       "name": "cooperation_status",
-      "description": "Read durable task checkpoints, accepted outcomes, remaining criteria, blocked dependencies, bounded attempts, ready queue and live browser/ACP result availability. Ready means eligible for a new confirmed dispatch; never automatic replay. Paused, cancelled and security-blocked workers need user control.",
+      "description": "Read the current plan, input_revision, gates, worker status and dispatch window. Specify task_id for its criteria, source_version and observation references. Pass offset for the next page. No automatic replay. Stopped workers need user control.",
       "parameters": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          }
+        },
         "required": []
       }
     }
