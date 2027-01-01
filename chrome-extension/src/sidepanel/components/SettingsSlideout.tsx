@@ -2797,6 +2797,8 @@ export function SettingsSlideout() {
               const showTiny = packs.length > 0 && (modelFamily ? modelFamily === "tinyasr" : tinyActive)
               const pack = previewPack && packs.includes(previewPack) ? previewPack
                 : tinyActive && packs.includes(activeId) ? activeId : packs[0]
+              const previewingAnother = showTiny ? pack !== activeId : tinyActive
+              const selectedModel = tinyActive ? localModelLabel(activeId) : "Whisper · " + activeId
               const canEnableLocal = activeReady
               const privacyEngine: "browser" | "local" | "system" =
                 engineDraft === "local" || committedLocal
@@ -3200,6 +3202,11 @@ export function SettingsSlideout() {
                           <button type="button" aria-pressed={showTiny} onClick={() => setModelFamily("tinyasr")}>TinyASR</button>
                         </div>
                       )}
+                      {previewingAnother && (
+                        <p role="status" aria-label="当前本机模型" className="cm-settings-note">
+                          当前选择 <strong>{selectedModel}</strong> · {activeReady ? committedLocal ? "使用中" : "已就绪" : "未就绪"}
+                        </p>
+                      )}
                       {showTiny ? (
                         <>
                           <label style={styles.label} htmlFor="tinyasr-language-pack">选择要下载或管理的语言包</label>
@@ -3210,7 +3217,13 @@ export function SettingsSlideout() {
                             </option>)}
                           </select>
                           {renderModelRow(pack, false)}
-                          <p className="cm-settings-note">下载后点「设为活动」。每次识别一种语言，可在聊天听写或会议中选择。音频在本机处理，模型不可用时停止听写。</p>
+                          <p className="cm-settings-note">
+                            {previewingAnother && (voiceModel?.models?.[pack]?.status === "ready"
+                              ? "点「设为活动」切换到这个语言包。"
+                              : "下载后点「设为活动」切换语言包。")}
+                            {!committedLocal && "首次使用还需启用本机转写。"}
+                            聊天和会议每次可选一种语言。音频在本机处理，模型不可用时停止听写。
+                          </p>
                         </>
                       ) : (
                         <>
@@ -3405,7 +3418,7 @@ export function SettingsSlideout() {
                               }}
                             >
                               {activeReady ? BTN_LOCAL_ENABLED : "模型未就绪"}
-                              {activeId ? `（${localModelLabel(activeId)}）` : ""}
+                              （{selectedModel}）
                             </span>
                             <button
                               type="button"
@@ -3434,18 +3447,18 @@ export function SettingsSlideout() {
                             disabled={enginePending || !canEnableLocal}
                             title={
                               canEnableLocal
-                                ? `启用本机转写，使用 ${localModelLabel(activeId)}`
-                                : `当前型号 ${localModelLabel(activeId)} 尚未就绪。请先选择已下载的模型。`
+                                ? `启用本机转写，使用 ${selectedModel}`
+                                : `当前型号 ${selectedModel} 尚未就绪。请先选择已下载的模型。`
                             }
                             onClick={() => handleSaveEngine(true)}
                           >
-                            {BTN_ENABLE_LOCAL}{showTiny && !tinyActive && canEnableLocal ? " · " + localModelLabel(activeId) : ""}
+                            {BTN_ENABLE_LOCAL}{previewingAnother && canEnableLocal ? " · " + selectedModel : ""}
                           </button>
                         )}
                       </div>
                       {!committedLocal && !canEnableLocal && voiceModel && (
                         <div style={{ ...styles.helpText, marginTop: 4, color: tokens.warning }}>
-                          当前型号 {localModelLabel(activeId)} 尚未就绪。请下载这个模型，或对已就绪的模型点「设为活动」。
+                          当前型号 {selectedModel} 尚未就绪。请下载这个模型，或对已就绪的模型点「设为活动」。
                         </div>
                       )}
                     </div>
