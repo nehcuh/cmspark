@@ -348,20 +348,6 @@ export function ChatView() {
     requestAnimationFrame(() => scrollToBottom())
   }, [activeThreadId, scrollToBottom])
 
-  // Prefetch mermaid in the background once the panel is idle so the first
-  // committed diagram doesn't stall on the chunk load (decision G3).
-  useEffect(() => {
-    const ric = (window as any).requestIdleCallback as
-      | ((cb: () => void, opts?: { timeout: number }) => number)
-      | undefined
-    if (ric) {
-      const h = ric(() => prefetchMermaid(), { timeout: 3000 })
-      return () => (window as any).cancelIdleCallback?.(h)
-    }
-    const t = setTimeout(prefetchMermaid, 1500)
-    return () => clearTimeout(t)
-  }, [])
-
   // Stable callbacks so MessageRow memoization is effective (audit item 11).
   // Without useCallback, every ChatView render creates new function identities,
   // busting React.memo on every row.
@@ -1844,15 +1830,15 @@ function StreamingMarkdown({ content }: { content: string }) {
   const latestRef = useRef(content)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastFlushRef = useRef(0)
-  // Kick off mermaid prefetch on the first streamed token (decision G3) so it's
-  // warm by the time the message commits and MarkdownRenderer's effect runs.
+  // Only warm the local renderer once the throttled preview has a diagram.
+  // Ordinary chats should never load Mermaid.
   const prefetchedRef = useRef(false)
   useEffect(() => {
-    if (!prefetchedRef.current && content) {
+    if (!prefetchedRef.current && /^ {0,3}(?:`{3,}|~{3,})[ \t]*mermaid(?:\s|$)/m.test(rendered)) {
       prefetchedRef.current = true
       prefetchMermaid()
     }
-  }, [content])
+  }, [rendered])
 
   useEffect(() => {
     latestRef.current = content

@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises"
+import { copyFile, cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 
 const pkg = new URL("../node_modules/mediabunny/", import.meta.url)
 const target = new URL("../build/chrome-mv3-prod/licenses/", import.meta.url)
@@ -40,3 +40,14 @@ const encoder = new URL("../node_modules/@mediabunny/aac-encoder/dist/bundles/",
 for (const name of ["mediabunny-aac-encoder.min.js", "mediabunny-aac-encoder.worker.js"]) {
   await copyFile(new URL(name, encoder), new URL("../" + name, target))
 }
+// Check the actual Parcel output too. A direct alias can turn an import
+// into two eager copies, even though the pre-bundle itself passed.
+const diagrams = (await readdir(new URL("../", target))).filter(file => /^mermaid-vendor\.[^.]+\.js$/.test(file))
+if (diagrams.length !== 1) throw new Error("Expected one shared lazy Mermaid chunk in the Chrome package")
+const mermaid = new URL("../node_modules/mermaid/", import.meta.url)
+const mermaidVersion = JSON.parse(await readFile(new URL("package.json", mermaid), "utf8")).version
+await writeFile(new URL("mermaid.txt", target), [
+  `Mermaid ${mermaidVersion}`,
+  await readFile(new URL("LICENSE", mermaid), "utf8"),
+  await readFile(new URL("../.generated/mermaid.mjs.LEGAL.txt", import.meta.url), "utf8"),
+].join("\n"))

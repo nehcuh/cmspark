@@ -22,12 +22,12 @@ let mermaidPromise: Promise<Mermaid> | null = null
 
 /**
  * Lazy-load + initialize mermaid exactly once. Idempotent — concurrent callers
- * share the same promise. The dynamic import is code-split by Parcel into lazy
- * chunks fetched from the extension origin (CSP-safe, verified by spike).
+ * share the same promise. The dynamic import is a single lazy chunk
+ * fetched from the extension origin (no remote scripts).
  */
 export function ensureMermaid(): Promise<Mermaid> {
   if (!mermaidPromise) {
-    mermaidPromise = import("mermaid").then(mod => {
+    mermaidPromise = import("./mermaid-vendor").then(mod => {
       const mermaid = mod.default
       mermaid.initialize({
         startOnLoad: false,
@@ -48,8 +48,7 @@ export function ensureMermaid(): Promise<Mermaid> {
 
 /**
  * Background prefetch — kick off the mermaid import without awaiting, so the
- * first real diagram doesn't stall on the chunk load. Called on side-panel idle
- * and when an assistant message starts streaming. Once-flag is implicit via
+ * first diagram can load while its source streams. Once-flag is implicit via
  * mermaidPromise. Errors are swallowed here; real failures surface at render.
  */
 export function prefetchMermaid(): void {

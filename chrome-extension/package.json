@@ -5,11 +5,12 @@
   "description": "AI-powered browser agent — read, operate tabs, use cookies, configure LLM, support skills",
   "author": "cmspark",
   "scripts": {
+    "predev": "node scripts/build-mermaid.mjs",
     "dev": "plasmo dev",
     "postinstall": "node scripts/patch-vfile.mjs",
     "test": "node scripts/check-sidepanel-raw-colors.mjs && node -e \"require('fs').rmSync('.test-dist',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node scripts/run-tests.mjs",
     "check:ui-hygiene": "node scripts/check-sidepanel-raw-colors.mjs",
-    "prebuild": "node scripts/generate-icons.mjs",
+    "prebuild": "node scripts/generate-icons.mjs && node scripts/build-mermaid.mjs",
     "build": "tsc --noEmit && plasmo build",
     "postbuild": "node scripts/write-media-notice.mjs",
     "package": "plasmo package"
@@ -33,6 +34,7 @@
     "@types/chrome": "^0.0.268",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
+    "esbuild": "0.28.1",
     "plasmo": "^0.90.5",
     "sharp": "0.33.5",
     "svgo": "^3.3.3",
@@ -43,7 +45,7 @@
     "js-yaml": "^4.1.2"
   },
   "alias": {
-    "@mermaid-js/parser": "@mermaid-js/parser/dist/mermaid-parser.core.mjs"
+    "mermaid": "./.generated/mermaid.mjs"
   },
   "manifest": {
     "content_security_policy": {
