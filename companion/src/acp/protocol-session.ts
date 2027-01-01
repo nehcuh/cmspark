@@ -3,7 +3,7 @@
 
 import type { ChildProcessWithoutNullStreams } from "child_process"
 import { spawnAcpChild, closeAcpChild } from "./win-spawn"
-import { JsonRpcStdioClient, tryAcpInitialize } from "./jsonrpc-stdio"
+import { JsonRpcStdioClient, tryAcpInitialize, AcpRpcError } from "./jsonrpc-stdio"
 import {
   capTimeline,
   timelineItem,
@@ -11,7 +11,8 @@ import {
 } from "./timeline"
 import type { AcpSessionRecord } from "./types"
 import { AcpTurn, cancelPermission, stopStatus } from "./protocol-turn"
-import { acpIdentifier } from "./permission"
+import { acpIdentifier, isAcpObject } from "./permission"
+import { AcpReplay, launchIdentity, loadPeer, turnIdentity, type ResumeTarget } from "./resume-binding"
 import { logger } from "../logger"
 
 export type ProtocolSessionHooks = {
@@ -23,7 +24,6 @@ export type ProtocolSessionHooks = {
     title: string
     detail?: string
   }) => Promise<"allow" | "deny">
-  onAgentSessionId?: (agentSessionId: string) => void
 }
 
 export type ProtocolSessionHandle = {
@@ -31,6 +31,7 @@ export type ProtocolSessionHandle = {
   client: JsonRpcStdioClient
   agentSessionId: string | null
   transport: "acp"
+  resumeTarget?: ResumeTarget
   prompt: (text: string) => Promise<void>
   cancel: () => void
   kill: () => void
@@ -47,8 +48,12 @@ export async function tryStartProtocolSession(opts: {
   env: Record<string, string | undefined>
   session: AcpSessionRecord
   promptTimeoutMs?: number
+  resume?: ResumeTarget
   hooks: ProtocolSessionHooks
 }): Promise<ProtocolSessionHandle | null> {
+  const launch = launchIdentity(opts)
+  if (opts.resume && opts.resume.launch !== launch)
+    throw new Error("助手程序、运行环境或项目已变化。接续未发出，请核对后另开会话。")
   let child: ChildProcessWithoutNullStreams
   try {
     child = spawnAcpChild(opts.command, opts.args, {
@@ -92,6 +97,7 @@ export async function tryStartProtocolSession(opts: {
     opts.hooks.onTimeline([...capped], progress)
   }
 
+  let replay: AcpReplay | undefined
   let current: AcpTurn | undefined
   const retire = () => {
     const previous = current
@@ -99,7 +105,9 @@ export async function tryStartProtocolSession(opts: {
     previous?.close()
   }
   client.on("notification", (method: string, params: unknown) => {
-    if (method === "session/update") current?.update(params)
+    if (method !== "session/update") return
+    if (replay) replay.observe(params)
+    else current?.update(params)
   })
   client.on("request", (msg: { id: string | number; method: string; params?: unknown }) => {
     if (msg.method === "session/request_permission" || msg.method === "request_permission") {
@@ -119,12 +127,13 @@ export async function tryStartProtocolSession(opts: {
   const init = await tryAcpInitialize(client, 5000)
   if (!init.ok) {
     try {
-      push([timelineItem("error", init.error, { status: "error" })])
+      push([timelineItem("error", "无法协商 ACP v1，请检查程序、参数和登录状态", { status: "error" })])
     } finally {
       // A failed timeline sink must not bypass the original probe teardown.
       client.kill()
       await closeAcpChild(child)
     }
+    if (init.authRequired) throw new Error(init.error)
     return null
   }
   try {
@@ -135,34 +144,40 @@ export async function tryStartProtocolSession(opts: {
     throw error
   }
 
-  let agentSessionId: string | null = null
+  const peer = loadPeer(init.result)
+  let agentSessionId: string
   try {
-    const created = (await client.request(
-      "session/new",
-      {
-        cwd: opts.cwd,
-        mcpServers: [],
-      },
-      15_000,
-    )) as Record<string, unknown>
-    agentSessionId =
-      (typeof created.sessionId === "string" && created.sessionId) ||
-      (typeof created.session_id === "string" && created.session_id) ||
-      null
-    if (!acpIdentifier(agentSessionId)) throw new Error("ACP session/new returned no usable sessionId")
-    opts.hooks.onAgentSessionId?.(agentSessionId)
-    push([
-      timelineItem("status", "已建立 ACP 会话", { status: "done" }),
-    ])
-  } catch (e: any) {
-    logger.warn("acp.session_new_failed", { err: e?.message || String(e) })
+    const setup = { cwd: opts.cwd, mcpServers: [] }
+    if (opts.resume) {
+      if (peer === undefined || peer !== opts.resume.peer || launchIdentity(opts) !== launch)
+        throw new Error("unverified ACP peer")
+      agentSessionId = opts.resume.sessionId
+      // load replays historical updates and can include stale permission requests.
+      // No turn exists until a valid response and a subsequent fresh prompt.
+      const history = new AcpReplay(opts.resume)
+      replay = history
+      const loaded = await client.request("session/load", { ...setup, sessionId: agentSessionId }, 15_000, () => { replay = undefined })
+      if (!history.matches() || !isAcpObject(loaded) || (loaded.sessionId !== undefined && loaded.sessionId !== agentSessionId))
+        throw new Error("invalid ACP session/load response")
+    } else {
+      const created = await client.request("session/new", setup, 15_000)
+      const id = isAcpObject(created) ? (created.sessionId ?? created.session_id) : null
+      if (!acpIdentifier(id)) throw new Error("missing session id")
+      agentSessionId = id
+    }
+    push([timelineItem("status", opts.resume ? "已接续原 ACP 会话" : "已建立 ACP 会话", { status: "done" })])
+  } catch (error) {
+    logger.warn(opts.resume ? "acp.session_load_failed" : "acp.session_new_failed", {})
     client.kill()
     await closeAcpChild(child)
+    if (error instanceof AcpRpcError && error.code === -32000) throw error
+    if (opts.resume) throw new Error("未能恢复原 ACP 会话，追问未发出。请核对助手是否支持接续，或另开会话。")
     return null
   }
 
+  let resumeTarget: ResumeTarget | undefined
   const prompt = async (text: string) => {
-    if (!agentSessionId) throw new Error("no agent session")
+    if (opts.resume && launchIdentity(opts) !== launch) throw new Error("接续条件已变化，追问未发出。")
     if (current) throw new Error("ACP 正在处理上一轮，请等待结束后再发送")
     push([timelineItem("user_message", text.slice(0, 200), { detail: text })])
     current = new AcpTurn(client, agentSessionId, opts.cwd, opts.hooks, push)
@@ -175,6 +190,9 @@ export async function tryStartProtocolSession(opts: {
       opts.session.stop_reason = reason
       push([timelineItem("status", label, { status: reason === "end_turn" ? "done" : "error" })])
       if (reason !== "end_turn") throw new Error(label)
+      if (launch && peer && opts.session.agent_output_text) {
+        resumeTarget = { sessionId: agentSessionId, launch, peer, turn: turnIdentity(text, opts.session.agent_output_text) }
+      }
     } finally { retire() }
   }
 
@@ -183,6 +201,7 @@ export async function tryStartProtocolSession(opts: {
     client,
     agentSessionId,
     transport: "acp",
+    get resumeTarget() { return resumeTarget },
     prompt,
     cancel: () => {
       retire()

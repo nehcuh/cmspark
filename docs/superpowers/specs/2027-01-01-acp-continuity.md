@@ -19,3 +19,17 @@ GitHub: [#1103](https://github.com/nehcuh/cmspark/issues/1103)
 - 复用 `AcpManager`、`transitionToClosed`、`protocol-session` 与 `acp.session.prompt`，不增加常驻子进程。并发限制仍按现有执行占位核对。原会话接续只对当前 Companion 内可核对的最后成功轮次开放。历史索引继续仅保留元数据，不保存外部会话句柄、目标、认证材料或正文。重启后需新开。
 - 侧栏与完整工作区使用相同面板和回执规则。草稿与送达状态保存在面板范围，不提交到普通对话或供应商。确认台的授权与会话所有权不随草稿转移。原生单次会话保持桌面连接独占。
 - 依据 [ACP v1 会话](https://agentclientprotocol.com/protocol/v1/session-setup)、[轮次](https://agentclientprotocol.com/protocol/v1/prompt-turn) 和 [工具授权](https://agentclientprotocol.com/protocol/v1/tool-calls)。用本机独立进程对端、故障注入、真实浏览器与既有 CLI、原生和会话隔离测试核对。不以受控对端代替商业助手的账号实测。
+
+## 接续证据
+
+复测使用本机 Kimi Code 2.12.0 与 OpenCode 2.5.1 的实际 ACP 客户端进程。它们读取测试专用的 [Kimi 配置](https://www.kimi.com/code/docs/en/kimi-code-cli/configuration/config-files)和 [OpenCode 本机服务配置](https://opencode.ai/docs/providers/)。隔离的 HOME、空白项目、回环网络、无商业模型，问题和答案用每次新生成的随机标识。测试不打开个人配置。
+
+```sh
+cd companion
+./node_modules/.bin/tsc -p tsconfig.test.json
+node scripts/test-acp-local-clients.mjs
+```
+
+Kimi 在旧的直接终止路径能恢复上一个问题，却缺失上一个回答。协商可加载会话的进程正常返回后先关闭 stdin，允许在已有退出时限内保存最后一项。原有强制终止和实际 close 约束保留。每次 `session/load` 必须核对回放中最新一问一答的指纹。若程序、运行环境、目录、对端、自述能力或历史对不上，追问不发出。不会退回普通 CLI。无认证时提示用户核对助手本身的登录。
+
+在同一台 Mac 连续三次运行，两个程序均在第二次独立启动后的本机模型请求中包含第一问、第一答和第二问。仅第二答作为新结果交付。Kimi 每组发起两次本机模型请求，OpenCode 每组三次。此处只验证协议与历史保存，未检验云端模型质量。

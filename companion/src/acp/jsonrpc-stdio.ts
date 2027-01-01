@@ -16,6 +16,12 @@ export type JsonRpcMessage = {
   error?: { code: number; message: string; data?: unknown }
 }
 
+export class AcpRpcError extends Error {
+  constructor(public readonly code: number, message: string) {
+    super(code === -32000 ? "编程助手需要认证。请在对应程序中登录或配置模型后再试。" : message || `jsonrpc error ${code}`)
+  }
+}
+
 type Pending = {
   resolve: (v: unknown) => void
   reject: (e: Error) => void
@@ -86,7 +92,7 @@ export class JsonRpcStdioClient extends EventEmitter {
       this.pending.delete(key)
       clearTimeout(p.timer)
       if (msg.error) {
-        p.reject(new Error(msg.error.message || `jsonrpc error ${msg.error.code}`))
+        p.reject(new AcpRpcError(msg.error.code, msg.error.message))
       } else {
         p.resolve(msg.result)
       }
@@ -181,7 +187,7 @@ export class JsonRpcStdioClient extends EventEmitter {
 export async function tryAcpInitialize(
   client: JsonRpcStdioClient,
   timeoutMs = 4000,
-): Promise<{ ok: true; result: unknown } | { ok: false; error: string }> {
+): Promise<{ ok: true; result: unknown } | { ok: false; error: string; authRequired?: boolean }> {
   try {
     const result = await client.request(
       "initialize",
@@ -201,6 +207,6 @@ export async function tryAcpInitialize(
     }
     return { ok: true, result }
   } catch (e: any) {
-    return { ok: false, error: e?.message || String(e) }
+    return { ok: false, error: e?.message || String(e), ...(e instanceof AcpRpcError && e.code === -32000 ? { authRequired: true } : {}) }
   }
 }

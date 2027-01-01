@@ -97,8 +97,8 @@ export interface AcpSessionRecord {
   diff_summary?: string
   /** How this session is talking to the agent process */
   transport?: "acp" | "cli"
-  /** Agent-side session id (ACP session/new) */
-  agent_session_id?: string
+  /** What the user chose for this follow-up, never an external session id. */
+  continuation?: "resume" | "excerpt" | "fresh"
   /** Live timeline for browser session shell */
   timeline?: import("./timeline").TimelineItem[]
   /** Accumulated agent text for handback */

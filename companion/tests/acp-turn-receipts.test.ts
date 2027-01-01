@@ -138,3 +138,97 @@ test("file replacement by a symbolic link cannot inherit the requested read", as
   assert.equal(asks, 0)
   assert.equal(f.trace().find(m => m.id === "permission").result.outcome.outcome, "cancelled")
 })
+
+test("a long previous handback cannot erase the current question or escape its frame", async t => {
+  const f = setup(t, { output: "X".repeat(15000) })
+  assert.ok((await f.run()).ok)
+  const followup = f.manager.followup({ parentSessionId: f.session.session_id, goal: "精确的新问题" })
+  assert.ok(followup.ok)
+  assert.ok(followup.session.goal.length <= 8000)
+  assert.match(followup.session.goal, /精确的新问题/)
+  assert.match(followup.session.goal, /<<<END_UNTRUSTED_ACP_HANDBACK>>>/)
+  assert.match(followup.session.goal, /truncated/)
+  f.manager.cancel(followup.session.session_id)
+  const long = f.manager.followup({ parentSessionId: f.session.session_id, goal: "x".repeat(8001) })
+  assert.equal(long.ok, false)
+})
+
+function next(f: ReturnType<typeof setup>, continuation: "resume" | "fresh" = "resume") {
+  return f.manager.followup({
+    parentSessionId: f.session.session_id, goal: "只讲第一个文件", continuation,
+  })
+}
+const continued = { admitted: false, resumeConfirmed: true }
+test("negotiated session/load restores the last turn only and keeps replay out of this answer", async t => {
+  const f = setup(t, { output: "FIRST_ANSWER" })
+  assert.ok((await f.run()).ok)
+  assert.equal((f.events.at(-1) as any).resume_available, true)
+  const branch = next(f)
+  assert.ok(branch.ok)
+  assert.equal(branch.session.parent_session_id, f.session.session_id)
+  f.change({ output: "SECOND_ANSWER" })
+  const result = await f.manager.start(branch.session.session_id, { ...continued })
+  assert.ok(result.ok, JSON.stringify(result))
+  assert.equal(fs.readFileSync(path.join(f.workspace, "drained"), "utf8"), "EOF\nEOF\n")
+  const frames = f.trace()
+  assert.deepEqual(frames.map(m => m.method).filter(Boolean), ["initialize", "session/new", "session/prompt",
+    "initialize", "session/load", "session/prompt"])
+  assert.equal(frames.find(m => m.method === "session/load").params.sessionId, "peer-session-internal-id")
+  assert.equal(frames.find(m => m.id === "historical").result.outcome.outcome, "cancelled")
+  const actual = frames.filter(m => m.method === "session/prompt").at(-1).params.prompt[0].text
+  assert.match(actual, /只讲第一个文件/)
+  assert.doesNotMatch(actual, /FIRST_ANSWER/)
+  assert.equal(branch.session.agent_output_text, "SECOND_ANSWER")
+  assert.doesNotMatch(JSON.stringify([f.events, branch.session.handback_text, branch.session.timeline]), /PRIVATE_|peer-session-internal-id/)
+  assert.equal(next(f).ok, false, "an older turn cannot ambiguously load a session now pointing at a later answer")
+})
+
+for (const [reason, change] of [
+  ["not advertised", { load: false }], ["different peer", { name: "other" }], ["load refused", { loadFailure: true }], ["missing last answer", { incomplete: true }],
+] as const) test(`failed continuation never falls through to a new session or CLI: ${reason}`, async t => {
+  const f = setup(t)
+  assert.ok((await f.run()).ok)
+  f.change(change)
+  const follow = next(f)
+  assert.ok(follow.ok)
+  const result = await f.manager.start(follow.session.session_id, { ...continued })
+  assert.equal(result.ok, false)
+  assert.equal(follow.session.terminal_kind, "failed")
+  assert.equal(follow.session.execution_phase, "released")
+  const trace = f.trace()
+  assert.equal(trace.filter(m => m.method === "session/new").length, 1)
+  assert.equal(trace.filter(m => m.method === "session/prompt").length, 1)
+  assert.equal(trace.filter(m => m.method === "session/load").length, "loadFailure" in change || "incomplete" in change ? 1 : 0)
+  assert.doesNotMatch(JSON.stringify(f.events), /PRIVATE_|peer-session-internal-id/)
+})
+
+test("no load capability, no live target and no silent substitute", async t => {
+  const f = setup(t, { load: false })
+  await f.run()
+  assert.ok(!(f.events.at(-1) as any).resume_available)
+  assert.equal(next(f).ok, false)
+  const unrelated = next(f, "fresh")
+  assert.ok(unrelated.ok)
+  assert.equal(unrelated.session.goal, "只讲第一个文件")
+})
+
+test("changing the effective connection after approval blocks load before spawn", async t => {
+  const f = setup(t)
+  await f.run()
+  const pending = next(f)
+  assert.ok(pending.ok)
+  assert.equal((await f.manager.start(pending.session.session_id)).ok, false, "another start route must not bypass resume approval")
+  f.configure({ CHANGED_PROFILE: "test" })
+  assert.equal((await f.manager.start(pending.session.session_id, { ...continued })).ok, false)
+  assert.equal(f.trace().filter(m => m.method === "initialize").length, 1)
+})
+
+for (const requireAuth of ["initialize", "session/new", "session/prompt"]) test(`authentication failure at ${requireAuth} surfaces without CLI replay`, async t => {
+  const f = setup(t, { requireAuth })
+  const result = await f.run()
+  assert.equal(result.ok, false)
+  assert.match(f.session.error || "", /登录/)
+  assert.notEqual(f.session.transport, "cli")
+  assert.doesNotMatch(JSON.stringify(f.events), /PRIVATE_ACCOUNT_INFORMATION/)
+  assert.equal(f.trace().filter(m => m.method === "initialize").length, 1)
+})

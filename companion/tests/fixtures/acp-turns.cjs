@@ -17,16 +17,21 @@ const ask = (overrides, rpcId = "permission") => send({
       { optionId: "yes-once-41", name: "One", kind: "allow_once" },
       { optionId: "no-once-17", name: "Decline", kind: "reject_once" }], ...overrides },
 })
-let prompt
+let prompt, current
 function finish() {
   const result = behavior.noReason ? {} : { stopReason: behavior.stop || "end_turn" }
   if (behavior.output !== "") text(behavior.output || "新回答")
+  fs.writeFileSync("saved-turn.json", JSON.stringify([current, behavior.output || "新回答"]))
   send({ id: prompt, result })
   if (behavior.noise) text("PRIVATE_AFTER_RESULT")
 }
-createInterface({ input: process.stdin }).on("line", line => {
+const lines = createInterface({ input: process.stdin })
+lines.on("close", () => fs.appendFileSync("drained", "EOF\n"))
+lines.on("line", line => {
   const msg = JSON.parse(line)
   trace(msg)
+  if (behavior.requireAuth && behavior.requireAuth === msg.method)
+    return send({ id: msg.id, error: { code: -32000, message: "PRIVATE_ACCOUNT_INFORMATION" } })
   if (msg.method === "initialize") {
     send({ id: msg.id, result: { protocolVersion: 1,
       agentInfo: { name: behavior.name || "paired", version: "1" },
@@ -35,11 +40,18 @@ createInterface({ input: process.stdin }).on("line", line => {
     send({ id: msg.id, result: { sessionId: id } })
   } else if (msg.method === "session/load") {
     text("PRIVATE_REPLAY")
+    const [question, answer] = JSON.parse(fs.readFileSync("saved-turn.json", "utf8"))
+    text(question, id, "user_message_chunk")
+    if (!behavior.incomplete) {
+      text(answer.slice(0, 2))
+      text(answer.slice(2))
+    }
     ask({}, "historical")
     if (behavior.loadFailure) send({ id: msg.id, error: { code: -32000, message: "PRIVATE_LOAD_ERROR" } })
     else send({ id: msg.id, result: {} })
   } else if (msg.method === "session/prompt") {
     prompt = msg.id
+    current = msg.params.prompt[0].text
     if (behavior.noise) {
       text("PRIVATE_USER", id, "user_message_chunk")
       text("PRIVATE_THOUGHT", id, "agent_thought_chunk")
