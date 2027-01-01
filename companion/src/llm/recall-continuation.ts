@@ -1,6 +1,6 @@
 // Keep a fresh, host-projected archive answer available to the immediately following model step.
 import { RECALL_MAX_HITS_CAP, RECALL_PER_HIT_CHARS, RECALL_TOTAL_CHARS } from "../threads/thread-recall"
-import { compactMessagesTurnSafe, computeReserve, estimateTokens, type CompactResult } from "./context-budget"
+import { compactMessagesTurnSafe, messageTokenBudget, type CompactResult } from "./context-budget"
 import type { CanonicalChatMessage, CanonicalToolDefinition } from "./provider"
 
 type ToolMessage = Extract<CanonicalChatMessage, { role: "tool" }>
@@ -30,9 +30,7 @@ export function fitCurrentArchiveRead(messages: CanonicalChatMessage[], ordinary
   // The message estimate already includes every system message. First try every offered
   // schema with the actual output allowance, then only the currently allowed recall schema.
   for (const definitions of [catalog, [recall]]) {
-    const reserve = computeReserve({ contextWindow: window, systemPromptTokens: 0,
-      toolsJsonTokens: estimateTokens(JSON.stringify(definitions)), outputTokens: output })
-    const budget = window - reserve
+    const budget = messageTokenBudget(window, definitions, output)
     if (budget <= 0) continue
     const compact = compactMessagesTurnSafe(messages, budget, { phase: "mid_loop" })
     if (compact.tokensAfter <= budget && retains(compact)) {

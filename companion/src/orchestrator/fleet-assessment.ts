@@ -18,11 +18,18 @@ export type FleetAssessment = {
   usage?: CompleteUsage
 }
 
+// This only suppresses a speculative extra request. Never infer approval,
+// dispatch work, or discard the actual message from a local classification.
+const ACKNOWLEDGEMENT = /^(?:你好|您好|嗨|哈喽|谢谢(?:你)?|多谢|明白了?|好的?|收到|可以|(?:请)?(?:继续|暂停|停止|取消)|进度(?:如何|怎么样)?|hi|hello|hey|ok(?:ay)?|yes|no|thanks|thank you|(?:please )?(?:continue|go on|resume|stop|pause|cancel)|status)[.!?。！？…~～]*$/iu
+const SOLO_REQUEST = /(?:^|[，,。.!！;；\n])\s*(?:(?:请)?(?:不要|不用|别)(?:并行(?:执行|处理)?|派(?:发)?子任务|使用多智能体)|(?:please )?(?:do not|don't) (?:delegate(?: this task)?|run in parallel))(?=$|[，,。.!！;；\n])/iu
+
 export function shouldAssessFleetTask(opts: {
   surface?: string; role?: string; task: string; skipUserMessage?: boolean; offeredTools: ReadonlySet<string>
 }): boolean {
+  const task = opts.task.trim()
   return (opts.surface === "panel" || opts.surface === "tray") && opts.role !== "worker" &&
-    !opts.skipUserMessage && !!opts.task.trim() && opts.offeredTools.has("fleet_suggest_propose") && opts.offeredTools.has("spawn_worker")
+    !opts.skipUserMessage && !!task && opts.offeredTools.has("fleet_suggest_propose") && opts.offeredTools.has("spawn_worker") &&
+    !(task.length <= 48 && ACKNOWLEDGEMENT.test(task)) && !SOLO_REQUEST.test(task.slice(0, 12_000))
 }
 
 export function parseFleetAssessment(content: string, allowedTools: readonly string[]): FleetAssessment {

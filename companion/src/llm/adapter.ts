@@ -31,7 +31,7 @@ import { analyzeImage, formatVisionFallbackSubject, VisionRequestError } from ".
 import {isTransientLlmTransportError, isTimeoutFailure, isCancelFailure} from "./transport-error"
 import { decideSameToolFailure } from "./same-tool-guard"
 import { wrapUntrusted, truncateToolResultContent } from "./text-sanitize"
-import { ARCHIVED_TOOL_OUTCOMES_PREFIX } from "./history-notice"
+import { archiveNotice } from "./history-notice"
 import { assessFleetTask, shouldAssessFleetTask, FLEET_DISPATCH_HINT } from "../orchestrator/fleet-assessment"
 import { llmExtractWithMeta } from "./llm-extract"
 import { peekFleetSuggestGate } from "../orchestrator/fleet-suggest"
@@ -45,6 +45,7 @@ import { SEARCH_MCP, activeMcpSchemas, mcpSearchTool, searchMcpCatalog, supports
 import { getMcpManager, gateUnofferedMcpTool } from "../mcp"
 import type { AppsConfig } from "../apps/types"
 import type { CompleteUsage } from "./provider"
+import { addChatAttempt, mergeChatUsage, type PromptCacheReceipt } from "./chat-usage"
 import { guiTemplateConfigError } from "../apps/gui-templates"
 import {
   createProvider,
@@ -62,7 +63,7 @@ import {
   estimateMessagesTokens,
   retainMidLoopRollingSummary,
 } from "./context-budget"
-import { summarizeDroppedContext, type CompactionSummary } from "./context-compaction-summary"
+import { matchSummaryPrefix, summaryRecordKey, summarizeDroppedContext, type CompactionSummary } from "./context-compaction-summary"
 import type { ThreadHandoff } from "./context-handoff"
 import {
   createToolResultMessage,
@@ -578,7 +579,7 @@ export function rebuildMessagesFromHistory(
       }
       if (!openToolCallIds.size && !omittedCalls.size && historicalOutcomes.length) {
         // Never interleave a context row before responses to real tool calls.
-        messages.push({ role: "user", content: ARCHIVED_TOOL_OUTCOMES_PREFIX + historicalOutcomes.join("\n") })
+        messages.push(archiveNotice(historicalOutcomes))
         historicalOutcomes.length = 0
       }
     }
@@ -1192,6 +1193,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   }
   // A round can issue multiple requests. Gateways may repeat cumulative usage
   // snapshots. Consume the last one once for both task budget and cache reporting.
+  let promptCache: PromptCacheReceipt = { requests: 0, reported: 0 }
   let pendingUsage: (CompleteUsage & { round: number }) | undefined
   // Compare attempts and later user turns in the same bounded live mirror.
   // These digests never leave the process. They measure setup stability only.
@@ -1205,6 +1207,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     const usage = pendingUsage
     if (!usage) return
     pendingUsage = undefined
+    promptCache = addChatAttempt(promptCache, usage)
     if (usage.total_tokens !== undefined) runStats.totalTokens += usage.total_tokens
     logger.info("llm.usage", { ...usageRoute(config, threadId), kind: "chat",
       surface: params.surface ?? "unknown", setup_change: setupChange, setup_scope: setupScope, repeat_round: repeatedRound,
@@ -1355,23 +1358,26 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     if (!compact.compacted) return false
 
     messages = compact.messages
+    const memo = threadManager.getLiveMirror(threadId)?.lastSummary
+    const owner = threadManager.get(threadId)
+    // Recipient credentials, tool changes and input revisions must never
+    // turn into a cross-route hit. This digest stays inside the live mirror.
+    const summaryScope = createHash("sha256").update(JSON.stringify([route, catalog, owner?.execution_policy,
+      owner?.cooperation_plan?.id, owner?.cooperation_plan?.input_revision])).digest("hex")
     const prevMeta = (() => {
-      try {
-        const prior = threadManager.get(threadId)?.runtime_context_budget
-        if (prior?.source && sourceIsCurrent(prior.source)) return prior
-      } catch {
-        return undefined
-      }
+      if (!m2Enabled || (memo && memo.scope !== summaryScope)) return
+      const prior = owner?.runtime_context_budget
+      if (prior?.source && sourceIsCurrent(prior.source)) return prior
     })()
-
     const source = shouldSummarizeCompaction(compact, m2Enabled, phase) && !signal?.aborted
       ? summarySource(history) : undefined
+    const match = source ? matchSummaryPrefix(compact, summaryScope, prevMeta, memo) : undefined
     let summary: CompactionSummary = { mode: "m1", messages }
-    if (source) {
-      const generated = await summarizeDroppedContext(compact, params.config, prevMeta?.handoff, signal, () => {
+    if (source && match) {
+      const generated = match.cached ?? await summarizeDroppedContext(compact, params.config, match.prior, signal, () => {
         params.assertCurrentRun?.()
         if (!sourceIsCurrent(source)) throw new Error("Summary source changed")
-      })
+      }, match.skip)
       if (generated.mode === "m1" || sourceIsCurrent(source)) summary = generated
     }
 
@@ -1407,6 +1413,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     const keepSha = retained.keepSha
     const keepBytes = retained.keepBytes
 
+    const reuse = mode === "m1" ? undefined : retained.reattached ? "retained"
+      : match?.cached ? "exact" : match?.skip && mode === "h1" ? "incremental" : "fresh"
+    const afterTokens = estimateMessagesTokens(messages)
     // Persist meta for「查看摘要」(thread index only — not digest/export).
     try {
       const updated = threadManager.update(threadId, {
@@ -1415,7 +1424,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           mode,
           dropped_count: droppedForMeta,
           tokens_before: compact.tokensBefore,
-          tokens_after: compact.tokensAfter,
+          tokens_after: afterTokens, summary_reuse: reuse,
           rolling_summary: keepSummary || rollingSummary,
           summary_sha256: keepSha || summarySha || undefined,
           summary_bytes: keepBytes || summaryBytes || undefined,
@@ -1425,6 +1434,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         },
       })
       if (updated) {
+        if (match && mode !== "m1" && updated.runtime_context_budget?.source) {
+          threadManager.rememberSummary(threadId, { scope: summaryScope, projection: match.projection,
+            memory: summaryRecordKey(updated.runtime_context_budget) })
+        }
         sendToExtension({ type: "thread.updated", thread: updated })
       }
     } catch {
@@ -1439,7 +1452,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         phase,
         dropped_count: droppedForMeta,
         tokens_before: compact.tokensBefore,
-        tokens_after: compact.tokensAfter,
+        tokens_after: afterTokens, summary_reuse: reuse,
         shrunk: compact.shrunk === true,
         user_notified: true,
         tool_pairs_preserved: true,
@@ -1457,7 +1470,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         thread_id: threadId,
         dropped_count: droppedForMeta,
         tokens_before: compact.tokensBefore,
-        tokens_after: compact.tokensAfter,
+        tokens_after: afterTokens, summary_reuse: reuse,
         shrunk: compact.shrunk === true,
         mode,
         rolling_summary: rollingSummary || undefined,
@@ -1515,6 +1528,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       finish_reason?: string | null
       generation_limit?: GenerationLimit
       retrieved_sources?: RetrievedSource[]
+      prompt_cache?: PromptCacheReceipt
       knowledge_routing?: { groupmap: "injected" | "omitted"; m: number }
     } = {
       thread_id: threadId,
@@ -1529,6 +1543,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         persistFull: getConfig().persist_full_tool_history === true,
       }),
     }
+    if ((!assistantMsg.length || draft.incomplete_tools) && promptCache.requests) savedMsg.prompt_cache = promptCache
     if (draft.reasoning) savedMsg.reasoning_content = draft.reasoning
     if (draft.truncated) savedMsg.truncated = true
     if (draft.incomplete_tools) savedMsg.incomplete_tools = true
@@ -1814,11 +1829,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       }, config, recallOnlyThisStep ? recallSchemas : deferredMcp ? currentTools : undefined)) {
         if (ev.type === "usage") {
           const { type: _eventType, ...usage } = ev
-          // A partial or malformed tail must not undo an already reported total.
-          if (usage.total_tokens === undefined || !Number.isSafeInteger(usage.total_tokens) || usage.total_tokens < 0) {
-            usage.total_tokens = pendingUsage?.total_tokens
-          }
-          pendingUsage = { round, ...usage }
+          pendingUsage = { round, ...mergeChatUsage(pendingUsage, usage) }
         }
         params.assertCurrentRun?.()
         if (ev.type === "reasoning_reset") {
@@ -1941,6 +1952,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           thread_id: threadId,
           message_id: savedTruncated.id,
           content: savedTruncated.content,
+          ...(savedTruncated.prompt_cache ? { prompt_cache: savedTruncated.prompt_cache } : {}),
           truncated: true,
           incomplete_tools: true,
           finish_reason: finishReason,
@@ -2055,6 +2067,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           type: "chat.done",
           thread_id: threadId,
           message_id: savedAssistant.id,
+          ...(savedAssistant.prompt_cache ? { prompt_cache: savedAssistant.prompt_cache } : {}),
           ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
           ...(leak ? { tool_format_leak: true } : {}),
           ...(params.contextSelection || retrievedSources.length > 0 ? { retrieved_sources: retrievedSources } : {}),

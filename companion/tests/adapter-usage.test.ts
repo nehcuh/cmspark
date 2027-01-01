@@ -434,3 +434,27 @@ test("generateThreadTitle counts completed requests with unknown cache usage", a
   assert.equal(usageEvents[0].data.cached_input_tokens, undefined)
   assert.equal(usageEvents[0].data.prompt_tokens, undefined)
 })
+
+test("the visible cache receipt counts real attempts and only pairs with a reported denominator", async t => {
+  const hit = { choices: [], usage: { prompt_tokens: 16, prompt_tokens_details: { cached_tokens: 12 } } }
+  mockAttempts(t, [reasoningOnly], [reply, hit, hit, { choices: [], usage: { total_tokens: 19 } }])
+  const params = buildMockParams()
+  await chatCreate(params)
+  const receipt = { requests: 2, reported: 1, input_tokens: 16, cached_input_tokens: 12 }
+  assert.deepEqual(params.getSentMessages().find(row => row.type === "chat.done").prompt_cache, receipt)
+  const archived: any = params.threadManager.getMessages(params.threadId).at(-1)
+  assert.deepEqual(archived.prompt_cache, receipt)
+})
+
+test("a zero read differs from an unknown, missing or impossible count", async t => {
+  const usage = (n?: number) => ({ choices: [], usage: { prompt_tokens: 6, prompt_tokens_details: { cached_tokens: n } } })
+  const values = [undefined, -1, 7, 2.5, 0]
+  mockAttempts(t, ...values.map(n => [reply, usage(n)]))
+  for (const value of values) {
+    const params = buildMockParams()
+    await chatCreate(params)
+    assert.deepEqual(params.getSentMessages().find(row => row.type === "chat.done").prompt_cache, value === 0
+      ? { requests: 1, reported: 1, input_tokens: 6, cached_input_tokens: 0 }
+      : { requests: 1, reported: 0 })
+  }
+})

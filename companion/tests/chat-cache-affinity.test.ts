@@ -78,6 +78,16 @@ test("chat sends per-thread cache affinity only on supported destination/protoco
   const chatRequest = await chat(first.id, openai)
   assert.equal(chatRequest.body.prompt_cache_key, key)
   assert.ok(!chatRequest.headers.has("x-grok-conv-id"))
+  const next = await chat(first.id, openai)
+  const prefix = chatRequest.body.messages as unknown[]
+  assert.ok(prefix.length > 1)
+  assert.ok(Array.isArray(chatRequest.body.tools) && chatRequest.body.tools.length)
+  assert.deepEqual(next.body.tools, chatRequest.body.tools, "schema order and details stay fixed between turns")
+  assert.deepEqual((next.body.messages as unknown[]).slice(0, prefix.length), prefix,
+    "the next turn starts with the complete previous input")
+  const repeated = (body: typeof chatRequest.body) => JSON.stringify([body.tools, (body.messages as unknown[]).slice(0, prefix.length)])
+  assert.equal(repeated(next.body) === repeated(chatRequest.body), true, "object key order is byte-stable too")
+  t.diagnostic("Same-thread input repeated verbatim (tools and prior messages, bytes) " + Buffer.byteLength(repeated(next.body)))
   assert.equal((await chat(second.id, openai)).body.prompt_cache_key, otherKey)
   // The same thread can use the existing tool-driven Responses path.
   const responses = await chat(first.id, { ...openai, model_name: "gpt-6.1-terra" })

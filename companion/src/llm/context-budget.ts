@@ -5,6 +5,7 @@
 import { createHash } from "crypto"
 import { estimateTokens } from "../threads/summary-export"
 import type { CanonicalChatMessage } from "./provider"
+import { isArchiveNotice } from "./history-notice"
 import { estimateImagePartTokens, userContentToText } from "./image-parts"
 import { formatHandoffForNotice, sanitizeThreadHandoff, scrubSecretPatterns } from "./context-handoff"
 
@@ -71,41 +72,36 @@ export function serializeMessage(m: CanonicalChatMessage): string {
   return typeof m.content === "string" ? m.content : m.content == null ? "" : String(m.content)
 }
 
-export function estimateMessagesTokens(msgs: CanonicalChatMessage[]): number {
-  let n = 0
-  for (const m of msgs) {
-    if (m.role === "user" && Array.isArray(m.content)) {
-      for (const p of m.content) {
-        if (p.type === "text") n += estimateTokens(p.text)
-        else n += estimateImagePartTokens(p.width, p.height)
-      }
-    } else {
-      n += estimateTokens(serializeMessage(m))
-    }
+function messageTokens(m: CanonicalChatMessage): number {
+  if (m.role === "user" && Array.isArray(m.content)) {
+    return m.content.reduce((n, p) => n + (p.type === "text" ? estimateTokens(p.text) : estimateImagePartTokens(p.width, p.height)), 0)
   }
-  return n
+  return estimateTokens(serializeMessage(m))
 }
 
-export function computeReserve(opts: {
-  contextWindow: number
-  systemPromptTokens: number
-  toolsJsonTokens: number
-  outputTokens?: number
-}): number {
-  const { contextWindow, systemPromptTokens, toolsJsonTokens } = opts
+export function estimateMessagesTokens(msgs: CanonicalChatMessage[]): number {
+  return msgs.reduce((total, message) => total + messageTokens(message), 0)
+}
+
+/** All system messages are already in the message estimate. Only the active
+ * schemas and assistant reply compete with this complete message list. */
+export function messageTokenBudget(contextWindow: number, tools: unknown, outputTokens = 0): number {
   const floor = Math.floor(contextWindow * 0.15)
-  const replyReserve = Math.max(opts.outputTokens ?? 0, Math.min(8192, Math.floor(contextWindow / 8)))
-  return Math.max(floor, systemPromptTokens + toolsJsonTokens + replyReserve)
+  const reply = Math.max(outputTokens, Math.min(8192, Math.floor(contextWindow / 8)))
+  const schemas = estimateTokens(JSON.stringify(tools ?? []))
+  return Math.max(0, contextWindow - Math.max(floor, schemas + reply))
+}
+
+// Budget notices exist only on the request. A user quoting the notice text
+// cannot manufacture this mark, and the provider never sees it in JSON.
+const budgetNotice = Symbol("context-budget-notice")
+function notice(content: string) {
+  return { role: "user" as const, content, [budgetNotice]: true }
 }
 
 export function isOmitNotice(m: CanonicalChatMessage): boolean {
-  return (
-    m.role === "user" &&
-    typeof m.content === "string" &&
-    (m.content.startsWith(OMIT_PREFIX) ||
-      m.content.startsWith(SUMMARY_PREFIX) ||
-      m.content.startsWith(HANDOFF_PREFIX))
-  )
+  return m.role === "user" && typeof m.content === "string" &&
+    (budgetNotice in m || isArchiveNotice(m))
 }
 
 /** Wave C: one-line cold-archive hint (adapter sets only when thread_recall allowed). */
@@ -124,15 +120,9 @@ const LOCAL_HISTORY_NOTICE = "Local history is subject to retention limits and d
 export function buildOmitNotice(droppedCount: number, rollingSummary?: string): CanonicalChatMessage {
   if (rollingSummary && rollingSummary.trim()) {
     const capped = rollingSummary.trim().slice(0, 2000)
-    return {
-      role: "user",
-      content: `${SUMMARY_PREFIX} ${NOTICE_DATA_FRAME} Earlier ${droppedCount} messages omitted (turn-safe). Rolling summary (redacted, request-only):\n${capped}\n${LOCAL_HISTORY_NOTICE}`,
-    }
+    return notice(`${SUMMARY_PREFIX} ${NOTICE_DATA_FRAME} Earlier ${droppedCount} messages omitted (turn-safe). Rolling summary (redacted, request-only):\n${capped}\n${LOCAL_HISTORY_NOTICE}`)
   }
-  return {
-    role: "user",
-    content: `${OMIT_PREFIX} ${NOTICE_DATA_FRAME} Earlier ${droppedCount} messages omitted (turn-safe). ${LOCAL_HISTORY_NOTICE}`,
-  }
+  return notice(`${OMIT_PREFIX} ${NOTICE_DATA_FRAME} Earlier ${droppedCount} messages omitted (turn-safe). ${LOCAL_HISTORY_NOTICE}`)
 }
 
 /** H1 structured handoff notice (exactly one sticky budget notice after systems). */
@@ -141,10 +131,7 @@ export function buildHandoffNotice(
   formattedHandoff: string,
 ): CanonicalChatMessage {
   const capped = (formattedHandoff || "").trim().slice(0, 2000)
-  return {
-    role: "user",
-    content: `${HANDOFF_PREFIX} ${NOTICE_DATA_FRAME} Earlier ${droppedCount} messages omitted (turn-safe). Working memory (redacted, request-only):\n${capped}\n${LOCAL_HISTORY_NOTICE}`,
-  }
+  return notice(`${HANDOFF_PREFIX} ${NOTICE_DATA_FRAME} Earlier ${droppedCount} messages omitted (turn-safe). Working memory (redacted, request-only):\n${capped}\n${LOCAL_HISTORY_NOTICE}`)
 }
 
 /** Append thread_recall hint to budget notices when tool is allowlisted. */
@@ -329,26 +316,6 @@ export function shouldSummarizeCompaction(
   return compact.droppedMessages.length >= 3 || compact.tokensBefore - compact.tokensAfter >= 500
 }
 
-function dropBlockAt(
-  msgs: CanonicalChatMessage[],
-  dropAt: number,
-  droppedAcc: CanonicalChatMessage[],
-): number {
-  const oldest = msgs[dropAt]
-  if (oldest.role === "assistant" && oldest.tool_calls && oldest.tool_calls.length > 0) {
-    let countToDelete = 1
-    while (dropAt + countToDelete < msgs.length && msgs[dropAt + countToDelete].role === "tool") {
-      countToDelete++
-    }
-    droppedAcc.push(...msgs.slice(dropAt, dropAt + countToDelete))
-    msgs.splice(dropAt, countToDelete)
-    return countToDelete
-  }
-  droppedAcc.push(msgs[dropAt])
-  msgs.splice(dropAt, 1)
-  return 1
-}
-
 function lastRealUserIndex(msgs: CanonicalChatMessage[]): number {
   for (let i = msgs.length - 1; i >= 0; i--) {
     if (msgs[i].role === "user" && !isOmitNotice(msgs[i])) return i
@@ -394,29 +361,24 @@ function failClosedShrinkToolContent(raw: string, name: string): string {
   return stub
 }
 
-/** Shrink longest tool bodies until under budget. Never drops rows / ids. */
+/** Shrink the most expensive tool bodies first. A long wrapper with a short
+ * payload may save nothing, so skip it instead of abandoning all candidates. */
 export function shrinkToolBodiesToFit(msgs: CanonicalChatMessage[], budget: number): boolean {
+  const costs = msgs.map(messageTokens)
+  let total = costs.reduce((a, b) => a + b, 0)
+  if (total <= budget) return false
+  const candidates = msgs.flatMap((m, i) => m.role === "tool" ? [i] : []).sort((a, b) => costs[b] - costs[a])
   let changed = false
-  while (estimateMessagesTokens(msgs) > budget) {
-    let best = -1
-    let bestLen = 0
-    for (let i = 0; i < msgs.length; i++) {
-      const m = msgs[i]
-      if (m.role !== "tool") continue
-      const len = typeof m.content === "string" ? m.content.length : 0
-      if (len > bestLen) {
-        best = i
-        bestLen = len
-      }
-    }
-    if (best < 0) break
-    const m = msgs[best]
-    if (m.role !== "tool") break
-    const raw = typeof m.content === "string" ? m.content : ""
-    const body = failClosedShrinkToolContent(raw, resolveToolMessageName(msgs, best))
-    if (body.length >= bestLen) break
-    msgs[best] = { ...m, content: body }
+  for (const i of candidates) {
+    const m = msgs[i]
+    if (m.role !== "tool") continue
+    const content = failClosedShrinkToolContent(m.content, resolveToolMessageName(msgs, i))
+    const cost = estimateTokens(content)
+    if (cost >= costs[i] || content.length >= m.content.length) continue
+    msgs[i] = { ...m, content }
+    total -= costs[i] - cost
     changed = true
+    if (total <= budget) break
   }
   return changed
 }
@@ -437,92 +399,64 @@ export function compactMessagesTurnSafe(
   budget: number,
   opts?: { rollingSummary?: string; phase?: "pre_loop" | "mid_loop" },
 ): CompactResult {
-  const tokensBefore = estimateMessagesTokens(messages)
-  if (tokensBefore <= budget || messages.length <= 2) {
-    return {
-      messages: [...messages],
-      droppedCount: 0,
-      droppedMessages: [],
-      tokensBefore,
-      tokensAfter: tokensBefore,
-      compacted: false,
-      shrunk: false,
-    }
+  const costs = messages.map(messageTokens)
+  const tokensBefore = costs.reduce((a, b) => a + b, 0)
+  if (tokensBefore <= budget) {
+    return { messages: [...messages], droppedCount: 0, droppedMessages: [], tokensBefore,
+      tokensAfter: tokensBefore, compacted: false, shrunk: false }
   }
 
-  const msgs = messages.map((m) => ({ ...m })) as CanonicalChatMessage[]
+  const lastUser = lastRealUserIndex(messages)
+  const pinLive = opts?.phase === "mid_loop"
+  const skipped = new Set<number>()
+  let total = tokensBefore
+  let prior: CanonicalChatMessage | undefined
+  for (const [i, m] of messages.entries()) {
+    if (!isOmitNotice(m)) continue
+    if (!prior || budgetNotice in m) prior = m
+    total -= costs[i]
+    skipped.add(i)
+  }
+
   const droppedMessages: CanonicalChatMessage[] = []
-  let dropped = 0
-  const pinLiveSuffix = opts?.phase === "mid_loop"
-
-  const canDrop = (): boolean => {
-    const pinFrom = pinLiveSuffix ? lastRealUserIndex(msgs) : -1
-    const nonSystem = msgs.filter((m, i) => {
-      if (m.role === "system" || isOmitNotice(m)) return false
-      if (pinFrom >= 0 && i >= pinFrom) return false
-      return true
-    })
-    if (nonSystem.length === 0) return false
-    const users = msgs.filter((m) => m.role === "user" && !isOmitNotice(m))
-    return users.length > 1 || (users.length === 1 && nonSystem.length > 0)
-  }
-
-  while (estimateMessagesTokens(msgs) > budget && canDrop()) {
-    const pinFrom = pinLiveSuffix ? lastRealUserIndex(msgs) : Number.POSITIVE_INFINITY
-    const idx = msgs.findIndex((m, i) => {
-      if (m.role === "system" || isOmitNotice(m)) return false
-      if (i >= pinFrom) return false
-      return true
-    })
-    if (idx < 0) break
-
-    let lastUserIdx = lastRealUserIndex(msgs)
-    if (idx === lastUserIdx) {
-      let found = -1
-      for (let i = 0; i < msgs.length; i++) {
-        if (msgs[i].role === "system" || isOmitNotice(msgs[i])) continue
-        if (i === lastUserIdx) continue
-        if (i >= pinFrom) continue
-        found = i
-        break
-      }
-      if (found < 0) break
-      dropped += dropBlockAt(msgs, found, droppedMessages)
-      continue
+  let activeNotice = prior
+  let noticeCost = prior ? messageTokens(prior) : 0
+  let digits = 0
+  // Cost the body of each row once. Omission notices only change size
+  // when the number of digits changes. No repeated head splice or rescan.
+  for (let i = 0; lastUser >= 0 && i < messages.length && total + noticeCost > budget; i++) {
+    if (pinLive && i >= lastUser) break
+    const m = messages[i]
+    if (i === lastUser || m.role === "system" || skipped.has(i)) continue
+    let end = i
+    if (m.role === "assistant" && m.tool_calls?.length) {
+      while (messages[end + 1]?.role === "tool") end++
     }
-
-    dropped += dropBlockAt(msgs, idx, droppedMessages)
+    for (let index = i; index <= end; index++) {
+      droppedMessages.push(messages[index])
+      total -= costs[index]
+      skipped.add(index)
+    }
+    i = end
+    const count = droppedMessages.length
+    if (String(count).length !== digits) {
+      digits = String(count).length
+      noticeCost = messageTokens(buildOmitNotice(count, opts?.rollingSummary))
+    }
   }
-
-  const priorNotices = msgs.filter(isOmitNotice)
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    if (isOmitNotice(msgs[i])) msgs.splice(i, 1)
-  }
-
-  if (dropped > 0 || priorNotices.length > 0) {
+  const droppedCount = droppedMessages.length
+  if (droppedCount) activeNotice = buildOmitNotice(droppedCount, opts?.rollingSummary)
+  const msgs = messages.filter((_, i) => !skipped.has(i))
+  if (activeNotice) {
     let insertAt = 0
-    while (insertAt < msgs.length && msgs[insertAt].role === "system") insertAt++
-    const notice =
-      dropped > 0
-        ? buildOmitNotice(dropped, opts?.rollingSummary)
-        : priorNotices[0]
-    msgs.splice(insertAt, 0, notice)
+    while (msgs[insertAt]?.role === "system") insertAt++
+    msgs.splice(insertAt, 0, activeNotice)
   }
-
-  const shrunk =
-    pinLiveSuffix && estimateMessagesTokens(msgs) > budget
-      ? shrinkToolBodiesToFit(msgs, budget)
-      : false
-
-  const tokensAfter = estimateMessagesTokens(msgs)
+  const shrunk = pinLive && total + noticeCost > budget && shrinkToolBodiesToFit(msgs, budget)
   return {
-    messages: msgs,
-    droppedCount: dropped,
-    droppedMessages,
-    tokensBefore,
-    tokensAfter,
-    compacted: dropped > 0 || shrunk,
-    shrunk,
+    messages: msgs, droppedCount, droppedMessages, tokensBefore,
+    tokensAfter: shrunk ? estimateMessagesTokens(msgs) : total + noticeCost,
+    compacted: droppedCount > 0 || shrunk, shrunk,
   }
 }
 
@@ -533,22 +467,7 @@ export function applyContextBudget(
   tools: unknown,
   opts?: { rollingSummary?: string; phase?: "pre_loop" | "mid_loop"; outputTokens?: number },
 ): CompactResult {
-  const systemPromptTokens = messages
-    .filter((m) => m.role === "system")
-    .reduce((n, m) => n + estimateTokens(serializeMessage(m)), 0)
-  let toolsJsonTokens = 0
-  try {
-    toolsJsonTokens = estimateTokens(JSON.stringify(tools ?? []))
-  } catch {
-    toolsJsonTokens = 0
-  }
-  const reserve = computeReserve({
-    contextWindow,
-    systemPromptTokens,
-    toolsJsonTokens,
-    outputTokens: opts?.outputTokens,
-  })
-  const budget = Math.max(256, contextWindow - reserve)
+  const budget = messageTokenBudget(contextWindow, tools, opts?.outputTokens)
   return compactMessagesTurnSafe(messages, budget, opts)
 }
 

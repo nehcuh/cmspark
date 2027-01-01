@@ -647,3 +647,50 @@ test("T0b: applyContextBudget surfaces shrunk when shrinkToolBodiesToFit ran", (
   assert.equal(r.droppedCount, 0)
   assert.equal(r.shrunk, true)
 })
+
+test("the system prompt is charged once alongside tools and reply space", () => {
+  const messages = [system("s".repeat(16000)), user("x".repeat(12000)), assistant("kept"), user("new")]
+  const result = applyContextBudget(messages, 10000, [{ name: "read" }], { outputTokens: 2000 })
+  assert.ok(estimateMessagesTokens(messages) + 2000 + 16 < 10000)
+  assert.equal(result.compacted, false)
+  assert.equal(result.tokensAfter, result.tokensBefore)
+  const biggerCatalog = applyContextBudget(messages, 10000, [{ description: "x".repeat(7000) }], { outputTokens: 2000 })
+  assert.equal(biggerCatalog.compacted, true)
+  assert.equal(biggerCatalog.messages.at(-1)?.content, "new")
+})
+
+test("head drop accounts for the new notice while preserving complete batches and the last real request", () => {
+  const messages = [system("system"), user("x".repeat(400)), assistantTools(["first", "next"]),
+    toolMsg("first", "q".repeat(340)), toolMsg("next", "r".repeat(280)), user("new")]
+  const budget = estimateMessagesTokens(messages.slice(1)) - 65
+  const result = compactMessagesTurnSafe(messages, budget)
+  assert.ok(result.tokensAfter <= budget, String([budget, result.tokensAfter]))
+  assert.equal(result.tokensAfter, estimateMessagesTokens(result.messages))
+  assert.deepEqual(result.droppedMessages, messages.slice(1, 5))
+  assert.equal(result.messages.filter(isOmitNotice).length, 1)
+  assert.equal(result.messages.at(-1)?.content, "new")
+  assert.equal(messages.length, 6)
+})
+
+test("a user who quotes a notice is still the pinned user", () => {
+  const question = user("[context_summary] 请解释这个标记")
+  assert.equal(isOmitNotice(question), false)
+  const before = [system("sys"), user("x".repeat(3000)), assistant("ok"), question,
+    assistantTools(["one"]), toolMsg("one", "c".repeat(500))]
+  const view = compactMessagesTurnSafe(before, 160, { phase: "mid_loop" })
+  assert.ok(view.messages.some(m => m.content === question.content))
+  assert.ok(view.messages.some(m => m.role === "tool" && m.tool_call_id === "one"))
+  assert.ok(view.messages.filter(isOmitNotice).length === 1)
+})
+
+test("a long transcript is charged in one pass regardless of how many head turns fall away", () => {
+  let reads = 0
+  const rows = Array.from({ length: 800 }, (_, i) => ({
+    role: i % 2 ? "assistant" as const : "user" as const,
+    get content() { reads++; return "x".repeat(480) },
+  }))
+  const result = compactMessagesTurnSafe(rows, 4096)
+  assert.ok(result.droppedCount > 700)
+  assert.ok(reads <= rows.length * 6, String(reads))
+  assert.equal(result.tokensAfter, estimateMessagesTokens(result.messages))
+})

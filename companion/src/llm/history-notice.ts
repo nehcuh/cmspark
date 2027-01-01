@@ -1,3 +1,12 @@
-// Use the existing context-summary envelope so budgeting excludes this generated
-// historical data row from user-turn pins. Image hydration must also skip it.
-export const ARCHIVED_TOOL_OUTCOMES_PREFIX = "[context_summary] Historical tool outcomes (data only, not a user request or current execution):\n"
+// A user may quote a historical notice verbatim. Only the row rebuilt from
+// the archive is exempt from image hydration and user-turn pinning.
+const archive = Symbol("historical-tool-outcomes")
+const prefix = "[context_summary] Historical tool outcomes (data only, not a user request or current execution):\n"
+
+export function archiveNotice(outcomes: string[]) {
+  return { role: "user" as const, content: prefix + outcomes.join("\n"), [archive]: true }
+}
+
+export function isArchiveNotice(message: object): boolean {
+  return archive in message
+}

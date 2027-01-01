@@ -1078,17 +1078,17 @@
     "type": "function",
     "function": {
       "name": "spawn_worker",
-      "description": "Spawn a child worker thread to run one independent subtask in parallel (ADR-015). Worth it for 2–5 substantial independent source lookups or analyses with inputs already available. Mixed workflows can delegate browser/reasoning slices while API/shell/host preparation, charts and final writing stay on the parent. Do not delegate future parent outputs, quick tasks, sequential steps, or work requiring worker-forbidden tools (shell/netsec/host/ACP). Call fleet_suggest_propose first when the criteria hold — spawn only after the user explicitly approves parallel dispatch. Each worker needs an explicit goal; it starts running on it immediately. Triggers interactive L2 Confirm Center approval every time — do NOT invent user_confirmed. Workers get a downgraded tool_whitelist (no shell/netsec/host by default; evaluate allowed under L2). Up to 5 workers may occupy slots at once — finished (terminal) workers free their slots automatically, but a run may create at most 20 workers in total (#578). Optional pack_id applies Mission Pack role template after spawn. Always pass explicit tabId in worker browser tools.",
+      "description": "Start one independent, substantial browser or reasoning task. For 2–5 parallel tasks propose fleet_suggest_propose first. Require explicit user approval and interactive L2 on every spawn. Never invent user_confirmed. Keep shell/netsec/host/ACP, dependent steps and final writing on the parent. Workers use explicit tabId. Evaluate requires L2. Up to 5 active, terminal releases a slot, 20 creations per run.",
       "parameters": {
         "type": "object",
         "properties": {
           "goal": {
             "type": "string",
-            "description": "Required for a standalone worker. Describe what it must do and return. Omit for a planned worker; the Companion uses the saved task goal."
+            "description": "Required for a standalone worker. Specify work and output. Planned calls use the saved goal."
           },
           "role_prompt": {
             "type": "string",
-            "description": "Optional extra role definition appended to the brief (expertise, constraints, output format). Keep it short."
+            "description": "Short role, constraints or output format."
           },
           "role_label": {
             "type": "string",
@@ -1103,7 +1103,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Optional tools required for this worker. The Companion intersects them with the parent's delegable tools and removes worker-forbidden tools. Omitting this uses the default scope."
+            "description": "Subset of delegable tools. Defaults to required_tools when declared. Worker denials still apply."
           },
           "tool_deny": {
             "type": "array",
@@ -1118,19 +1118,19 @@
           },
           "intent_id": {
             "type": "string",
-            "description": "Optional MissionBoard intent id (ADR-016 Stage 3). ONLY pass an id you actually received from a board/intent tool (e.g. propose_expert_team member intents); when the thread has no mission board, OMIT this field — a made-up id will not bind anything."
+            "description": "Only an actual intent id returned by a board tool. Omit without a board."
           },
           "plan_id": {
             "type": "string",
-            "description": "Immutable cooperation plan ID; required with plan_task_id."
+            "description": "Required with plan_task_id."
           },
           "plan_task_id": {
             "type": "string",
-            "description": "Logical task ID. The saved task supplies the goal. Dependencies require explicit acceptance, and every attempt requires L2 confirmation."
+            "description": "Saved task whose dependencies have passed."
           },
           "plan_task_attempt": {
             "type": "integer",
-            "description": "Required for planned spawn. Exact next_attempt from cooperation_status; confirmation is bound to this generation."
+            "description": "Exact next_attempt from cooperation_status."
           }
         }
       }
@@ -1342,7 +1342,7 @@
     "type": "function",
     "function": {
       "name": "collect_handback",
-      "description": "Read the worker's last assistant message. A running worker returns recoverable WORKER_STILL_RUNNING, never a final report. For your current owned run, the parent runtime waits and collects after the whole tool batch; do not repeatedly poll or collect live drafts. Siblings keep going. A finished markdown/prose report is a successful collect with structured=false and last_assistant (not an error, does not ⚠️, does not update MissionBoard). Structured Fact/Intent JSON (`schema_version` + facts/intents) merges into the host board. Empty last assistant is recoverable HANDBACK_MISSING_STRUCTURE. Returns task_result with runtime status, bounded extractive summary, evidence trust and original message reference. Tool success does not independently verify completion or claims. Follow-up questions should reuse collected results and source references; do not duplicate long reports. For original details, provide report_offset and optional report_limit; report_excerpt is bounded and exposes next_offset/has_more.",
+      "description": "Collect a settled worker. Parent runtime waits and collects after the batch. Never poll live drafts (WORKER_STILL_RUNNING). Prose succeeds with structured=false, board JSON merges facts/intents, empty reports return HANDBACK_MISSING_STRUCTURE. task_result carries runtime status, extractive summary, evidence trust and original source. Reuse it. Collect success alone verifies no claims.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1357,13 +1357,13 @@
           "report_offset": {
             "type": "integer",
             "minimum": 0,
-            "description": "Optional character offset to inspect the original report beyond its summary. Reads only this bounded excerpt."
+            "description": "Start of original excerpt. Continue with next_offset when has_more."
           },
           "report_limit": {
             "type": "integer",
             "minimum": 1,
             "maximum": 4000,
-            "description": "Excerpt length (default 2000, maximum 4000); use next_offset/has_more to continue only when needed."
+            "description": "Characters, default 2000, max 4000."
           }
         },
         "required": [
@@ -1920,7 +1920,7 @@
     "type": "function",
     "function": {
       "name": "cooperation_plan",
-      "description": "Create a bounded parent plan with tasks (1-32), or change only versioned inputs using plan_id + expected_revision + input_updates. Fixed goals, dependencies and budgets. No execution or grants. Choose independent outputs and 1-8 success criteria per task. Use confirmed spawn_worker and review each result. Resume existing plans.",
+      "description": "Create a plan (1–32 tasks, 1–8 criteria each) or update only input versions via plan_id, expected_revision and input_updates. No dispatch, grants or budget resets.",
       "parameters": {
         "type": "object",
         "properties": {

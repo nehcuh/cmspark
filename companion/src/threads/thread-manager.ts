@@ -20,6 +20,7 @@ import {
   sanitizeRuntimeContextBudget,
   summarySource,
   type RuntimeContextBudgetMeta,
+  type SummaryMemo,
 } from "./runtime-context-budget"
 import { sanitizeRunProgress, seedRunProgress, type RunProgress } from "./run-progress"
 import { sanitizeLoopState, type LoopState } from "../loop/loop-state"
@@ -310,6 +311,8 @@ interface Message {
   attachments?: ImageAttachmentMeta[]
   /** Bounded document import notices; kept separate from model-facing content. */
   files?: DocumentNotice[]
+  /** Provider-reported cache reads during this chat run, never sent back as message content. */
+  prompt_cache?: import("../llm/chat-usage").PromptCacheReceipt
   /** Companion-attached knowledge ledger for this assistant turn (Wave 1). */
   retrieved_sources?: import("../skills/skill-engine").RetrievedSource[]
   /** Length-stop / truncated-tool-batch honesty (hydrate chip). */
@@ -512,6 +515,7 @@ export function fallbackThreadManager(): ThreadManager {
 /** #504: same-process full-fidelity rows for rebuild (see ThreadManager.liveMirrors). */
 export type LiveThreadMirror = {
   /** Opaque in-process fingerprints only. Never persist or return to a model. */
+  lastSummary?: SummaryMemo
   lastSetup?: { route: string; system: string; schemas: string }
   /** Keyed by persisted tool message id. A provider call id can repeat across turns. */
   toolResults: Map<string, LiveToolResult>
@@ -1867,9 +1871,17 @@ export class ThreadManager {
     if (mirror) mirror.lastSetup = setup
   }
 
+  rememberSummary(threadId: string, memo: SummaryMemo): void {
+    const mirror = this.liveMirrorFor(threadId)
+    if (mirror) mirror.lastSummary = memo
+  }
+
   clearLiveMirror(threadId: string): void {
     const mirror = this.liveMirrors.get(threadId)
-    if (mirror) delete mirror.lastSetup
+    if (mirror) {
+      delete mirror.lastSetup
+      delete mirror.lastSummary
+    }
     mirror?.toolResults.clear()
     mirror?.assistantToolCalls.clear()
     this.liveMirrors.delete(threadId)
