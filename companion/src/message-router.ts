@@ -56,6 +56,7 @@ import {
   gateChatThread,
   resolveContextRefsSegment,
   resolveEffectiveLlmConfig,
+  resolveTurnSkills,
 } from "./message-router/chat-entry"
 import { resolveVaultPath, profileVault, saveProfile, loadCachedProfile } from "./obsidian/vault-profiler"
 import { buildVaultIndex, saveIndex, loadCachedIndex, queryRelatedNotes } from "./obsidian/vault-index"
@@ -1331,14 +1332,10 @@ async function dispatchMessage(
         // hostname: site_knowledge auto-load only (extension SW sets it; not a trust gate)
         const currentHostname = rest.chat_context?.include_page === false
           ? undefined : normalizeChatHostname(rest.hostname, rest.url)
-        const resolvedSkillIds = rest.chat_context?.skill_ids ?? await services.skillEngine.resolveSkillIdsForThread(
-          rest.thread_id,
-          skillMode,
-          rest.message,
-          currentHostname,
-          undefined, rest.chat_context?.automatic_knowledge !== false,
-          controller.signal,
-        )
+        const turnSkills = await resolveTurnSkills(services.skillEngine, {
+          threadId: rest.thread_id, mode: skillMode, message: rest.message, hostname: currentHostname,
+          model: effectiveLLMConfig, context: rest.chat_context, signal: controller.signal,
+        })
 
         assertNativeCurrent()
         // Resolve knowledge IDs based on mode (#273 Wave A: query 打分 + 智能匹配开关)
@@ -1352,22 +1349,10 @@ async function dispatchMessage(
         )
 
         // Merge with any explicitly requested skill_ids from client
-        const allSkillIds = [...new Set([...resolvedSkillIds, ...(rest.skill_ids || [])])]
+        const allSkillIds = [...new Set([...turnSkills.ids, ...(rest.skill_ids || [])])]
 
-        // For auto mode, notify about auto-matched skills
-        if (skillMode === "auto" && rest.chat_context?.skill_ids === undefined) {
-          const matched = await services.skillEngine.matchSkills(rest.message, controller.signal)
-          assertNativeCurrent()
-          if (!controller.signal.aborted) {
-            const domainMatches = matched.filter(m => m.confidence >= 20)
-            if (domainMatches.length > 0) {
-              session.sendToExtension({
-                type: "skill.auto_matched",
-                skills: domainMatches,
-              })
-            }
-          }
-        }
+        assertNativeCurrent()
+        if (!controller.signal.aborted && turnSkills.notice) session.sendToExtension(turnSkills.notice)
 
         // P1.5: resolve @ thread context refs (summary_card, fallback-first)
         const contextRefsSegment = resolveContextRefsSegment(rest.context_refs, {
@@ -1417,7 +1402,7 @@ async function dispatchMessage(
           contextRefsSegment,
           hostname: currentHostname,
           siteContextTabId: rest.context_tab_id,
-          contextSelection: { kind: "thread", skillMode, knowledgeMode, extraSkillIds: rest.skill_ids || [], cachedMatchedSkillIds: allSkillIds, chat: rest.chat_context },
+          contextSelection: { kind: "thread", skillMode, knowledgeMode, extraSkillIds: rest.skill_ids || [], cachedMatchedSkillIds: turnSkills.cachedMatchedIds, chat: rest.chat_context },
           resolveSiteTarget: (tabId, signal) => resolveBrowserSiteTarget(session.executeTool, rest.thread_id, tabId, signal),
           runStats,
         })
@@ -1977,14 +1962,10 @@ async function dispatchMessage(
         const knowledgeSmartMatch = (threadAfterPin ?? threadForConfig)?.knowledge_smart_match !== false
         const uploadHostname = rest.chat_context?.include_page === false
           ? undefined : normalizeChatHostname(rest.hostname, rest.url)
-        const resolvedSkillIds = rest.chat_context?.skill_ids ?? await services.skillEngine.resolveSkillIdsForThread(
-          thread_id,
-          skillMode,
-          userMessage,
-          uploadHostname,
-          undefined, rest.chat_context?.automatic_knowledge !== false,
-          uploadController.signal,
-        )
+        const turnSkills = await resolveTurnSkills(services.skillEngine, {
+          threadId: thread_id, mode: skillMode, message: userMessage, hostname: uploadHostname,
+          model: effectiveLLMConfig, context: rest.chat_context, signal: uploadController.signal,
+        })
         const resolvedKnowledgeIds = rest.chat_context?.automatic_knowledge === false
           ? rest.chat_context.knowledge_ids || [] : services.skillEngine.resolveKnowledgeIdsForThread(
           thread_id,
@@ -1993,7 +1974,7 @@ async function dispatchMessage(
           userMessage,
           knowledgeSmartMatch,
         )
-        const allSkillIds = [...new Set([...resolvedSkillIds, ...(rest.skill_ids || [])])]
+        const allSkillIds = [...new Set([...turnSkills.ids, ...(rest.skill_ids || [])])]
 
         logger.info("file.upload.chat_start", {
           thread_id,
@@ -2048,7 +2029,7 @@ async function dispatchMessage(
           signal: uploadController.signal,
           hostname: uploadHostname,
           siteContextTabId: rest.context_tab_id,
-          contextSelection: { kind: "thread", skillMode, knowledgeMode, extraSkillIds: rest.skill_ids || [], cachedMatchedSkillIds: allSkillIds, chat: rest.chat_context },
+          contextSelection: { kind: "thread", skillMode, knowledgeMode, extraSkillIds: rest.skill_ids || [], cachedMatchedSkillIds: turnSkills.cachedMatchedIds, chat: rest.chat_context },
           resolveSiteTarget: (tabId, signal) => resolveBrowserSiteTarget(session.executeTool, rest.thread_id, tabId, signal),
           contextRefsSegment: uploadContextRefsSegment,
         })
@@ -2350,14 +2331,10 @@ async function dispatchMessage(
         // Resolve skill IDs based on mode
         const currentHostname = rest.chat_context?.include_page === false
           ? undefined : normalizeChatHostname(rest.hostname, rest.url)
-        const resolvedSkillIds = rest.chat_context?.skill_ids ?? await services.skillEngine.resolveSkillIdsForThread(
-          thread_id,
-          skillMode,
-          userMsg.content,
-          currentHostname,
-          undefined, rest.chat_context?.automatic_knowledge !== false,
-          controller.signal,
-        )
+        const turnSkills = await resolveTurnSkills(services.skillEngine, {
+          threadId: thread_id, mode: skillMode, message: userMsg.content, hostname: currentHostname,
+          model: regenEffectiveLLMConfig, context: rest.chat_context, signal: controller.signal,
+        })
 
         // Resolve knowledge IDs based on mode (#273 Wave A: query 打分 + 智能匹配开关)
         const resolvedKnowledgeIds = rest.chat_context?.automatic_knowledge === false
@@ -2370,18 +2347,9 @@ async function dispatchMessage(
         )
 
         // Merge with any explicitly requested skill_ids from client
-        const allSkillIds = [...new Set([...resolvedSkillIds, ...(rest.skill_ids || [])])]
+        const allSkillIds = [...new Set([...turnSkills.ids, ...(rest.skill_ids || [])])]
 
-        // For auto mode, notify about auto-matched skills
-        if (skillMode === "auto" && rest.chat_context?.skill_ids === undefined) {
-          const matched = await services.skillEngine.matchSkills(userMsg.content, controller.signal)
-          if (!controller.signal.aborted) {
-            const domainMatches = matched.filter(m => m.confidence >= 20)
-            if (domainMatches.length > 0) {
-              session.sendToExtension({ type: "skill.auto_matched", skills: domainMatches })
-            }
-          }
-        }
+        if (!controller.signal.aborted && turnSkills.notice) session.sendToExtension(turnSkills.notice)
 
         const regenContextRefsSegment = resolveContextRefsSegment(rest.context_refs, {
           threadManager: services.threadManager,
@@ -2415,7 +2383,7 @@ async function dispatchMessage(
           skipUserMessage: true,
           hostname: currentHostname,
           siteContextTabId: rest.context_tab_id,
-          contextSelection: { kind: "thread", skillMode, knowledgeMode, extraSkillIds: rest.skill_ids || [], cachedMatchedSkillIds: allSkillIds, chat: rest.chat_context },
+          contextSelection: { kind: "thread", skillMode, knowledgeMode, extraSkillIds: rest.skill_ids || [], cachedMatchedSkillIds: turnSkills.cachedMatchedIds, chat: rest.chat_context },
           resolveSiteTarget: (tabId, signal) => resolveBrowserSiteTarget(session.executeTool, rest.thread_id, tabId, signal),
           contextRefsSegment: regenContextRefsSegment,
         })

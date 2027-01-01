@@ -342,7 +342,7 @@ export class SkillEngine {
   private knowledgeDir: string
   private skillsCache: Skill[] = []
   private threadSkillMap: Map<string, string[]> = new Map() // threadId → skill names
-  private llmConfig?: LlmConfig
+  private readonly llmConfig?: LlmConfig | (() => LlmConfig)
   private knowledgeChunks: Map<string, FileChunk[]> = new Map()
   /** #274: `${bucket}/${folderPath}` → _folder.md 落盘元数据（仅已保存内容）。 */
   private knowledgeFolders: Map<string, KnowledgeFolderState> = new Map()
@@ -368,7 +368,7 @@ export class SkillEngine {
   private boundThreads: ThreadManager | null = null
   private readonly packagedGuards: Skill[] = []
 
-  constructor(llmConfig?: LlmConfig) {
+  constructor(llmConfig?: LlmConfig | (() => LlmConfig)) {
     this.skillsDir = path.join(getConfigDir(), "skills")
     this.builtinDir = path.join(getConfigDir(), "builtin-skills")
     this.knowledgeDir = path.join(getConfigDir(), "knowledge")
@@ -1318,11 +1318,16 @@ export class SkillEngine {
     message: string,
     candidates: Skill[],
     signal?: AbortSignal,
+    turnModel?: LlmConfig,
   ): Promise<Array<{ name: string; confidence: number }>> {
     if (!this.llmConfig || candidates.length === 0) {
       return candidates.map(s => ({ name: s.name, confidence: 50 }))
     }
 
+    if (signal?.aborted) return []
+    // Model-free engines stay local. An enabled engine uses the immutable turn
+    // destination, never a mutable "last model" shared by concurrent threads.
+    const model = turnModel ?? (typeof this.llmConfig === "function" ? this.llmConfig() : this.llmConfig)
     const skillList = candidates.map((s, i) =>
       `${i + 1}. name: ${s.name}, description: ${s.description || "(no description)"}, tags: ${(s.tags || []).join(", ") || "none"}`,
     ).join("\n")
@@ -1346,8 +1351,8 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
           systemPrompt: "You are a skill matching assistant. Respond only with valid JSON.",
           userContent: prompt,
           config: {
-            ...this.llmConfig,
-            api_key: this.llmConfig.api_key || "sk-placeholder",
+            ...model,
+            api_key: model.api_key || "sk-placeholder",
             rejectRedirects: true,
           },
           temperatureCap: 0.1,
@@ -1359,15 +1364,15 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
 
       if (!Array.isArray(parsed)) return []
 
-      const valid = parsed
-        .filter((p: any) => p && typeof p.name === "string" && typeof p.confidence === "number")
-        .map((p: any) => ({
-          name: p.name,
-          confidence: Math.max(0, Math.min(100, Math.round(p.confidence))),
-        }))
-        .sort((a: any, b: any) => b.confidence - a.confidence)
-
-      return valid.slice(0, 3)
+      const allowed = new Set(candidates.map(skill => skill.name))
+      const scores = new Map<string, number>()
+      for (const item of parsed) {
+        if (!allowed.has(item?.name) || !Number.isFinite(item.confidence)) continue
+        const score = Math.max(0, Math.min(100, Math.round(item.confidence)))
+        scores.set(item.name, Math.max(score, scores.get(item.name) ?? 0))
+      }
+      return Array.from(scores, ([name, confidence]) => ({ name, confidence }))
+        .sort((a, b) => b.confidence - a.confidence).slice(0, 3)
     } catch {
       // Short-circuit cleanly when cancelled instead of returning fallback candidates.
       if (signal?.aborted) return []
@@ -1379,7 +1384,7 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
   /** Match user message against all skill descriptions using dual-track strategy:
    * - High confidence (>= 70%): TF-IDF fast path (corpus IDF is live; millisecond-level)
    * - Low confidence (< 70%): LLM semantic re-ranking (precise, one-shot) */
-  async matchSkills(message: string, signal?: AbortSignal): Promise<Array<{ name: string; confidence: number }>> {
+  async matchSkills(message: string, signal?: AbortSignal, turnModel?: LlmConfig): Promise<Array<{ name: string; confidence: number }>> {
     this.ensureFresh()
     const queryTokens = tokenize(message)
     // Only match real skills — vault/knowledge notes must not rank into skill auto-match
@@ -1392,10 +1397,12 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
     const idf = idfFromDocs(skillTokenLists)
     const queryVec = tfidfVec(queryTokens, idf)
 
+    const candidates: Skill[] = []
     const results: Array<{ name: string; confidence: number }> = []
     for (let i = 0; i < skillPool.length; i++) {
       const skillVec = tfidfVec(skillTokenLists[i], idf)
       const score = cosineSimilarity(queryVec, skillVec)
+      if (score > 0.05) candidates.push(skillPool[i])
       if (score > 0.1) {
         results.push({ name: skillPool[i].name, confidence: Math.round(score * 100) })
       }
@@ -1410,13 +1417,8 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
     }
 
     // Low confidence → LLM semantic re-ranking (precise)
-    const candidates = skillPool.filter((_, i) => {
-      const skillVec = tfidfVec(skillTokenLists[i], idf)
-      const score = cosineSimilarity(queryVec, skillVec)
-      return score > 0.05
-    })
-
-    const llmResults = await this.llmRerank(message, candidates, signal)
+    const llmResults = await this.llmRerank(message, candidates, signal, turnModel)
+    if (signal?.aborted) return []
 
     // If LLM returned results, use them; otherwise fall back to TF-IDF (IDF is live)
     return llmResults.length > 0 ? llmResults : results.slice(0, 3)

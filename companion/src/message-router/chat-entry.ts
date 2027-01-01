@@ -2,6 +2,8 @@ import { llmProtocol, sameModelEndpoint, NEW_ENDPOINT_KEY } from "../llm/protoco
 import { isMaskedApiKey, type LlmConfig } from "../config"
 import { buildContextRefsSystemSegment, type ContextRefInput } from "../threads/context-refs"
 import { extractThreadDigestQueued, isDigestStale } from "../threads/digest"
+import type { SkillEngine } from "../skills/skill-engine"
+import type { ChatContextOptions } from "../llm/chat-context"
 import type { ThreadManager } from "../threads/thread-manager"
 
 export type ChatEntryMode = "chat" | "upload" | "regenerate"
@@ -126,6 +128,30 @@ export function resolveEffectiveLlmConfig(
     delete effective.extra_headers
   }
   return effective
+}
+
+/** The picker, notification and subsequent context rebuilds share one ranking.
+ * Only automatic matches are reusable. Re-read site and active skills when the
+ * current tab or selection changes. No prompt or credentials survive the turn. */
+export async function resolveTurnSkills(engine: Pick<SkillEngine, "matchSkills" | "resolveSkillIdsForThread">, opts: {
+  threadId: string
+  mode: "auto" | "all" | "manual"
+  message: string
+  model: LlmConfig
+  hostname?: string
+  context?: ChatContextOptions
+  signal: AbortSignal
+}) {
+  const { threadId, mode, message, model, hostname, context, signal } = opts
+  if (context?.skill_ids !== undefined) return { ids: context.skill_ids, cachedMatchedIds: [], notice: undefined }
+  const matched = mode === "auto" && message && !signal.aborted
+    ? await engine.matchSkills(message, signal, model) : []
+  const cachedMatchedIds = matched.map(match => match.name)
+  const ids = await engine.resolveSkillIdsForThread(threadId, mode, message, hostname,
+    cachedMatchedIds, context?.automatic_knowledge !== false, signal)
+  const skills = matched.filter(m => m.confidence >= 20)
+  const notice = skills.length ? { type: "skill.auto_matched" as const, skills } : undefined
+  return { ids, cachedMatchedIds, notice }
 }
 
 /**

@@ -332,7 +332,7 @@ async function initServices() {
   // Only the daemon holding the service lock migrates and reconciles old workers.
   const { recoverWorkerEffects } = await import("./orchestrator/worker-effects")
   recoverWorkerEffects(threadManager)
-  skillEngine = new SkillEngine(getConfig().llm)
+  skillEngine = new SkillEngine(() => getConfig().llm)
   setOutboundContextEngine(skillEngine)
   skillEngine.bindThreadManager(threadManager)
   historyStore = new HistoryStore()
