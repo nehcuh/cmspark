@@ -1914,7 +1914,23 @@ export class ThreadManager {
     opts?: { cruiseOpen?: boolean },
   ): boolean {
     const thread = this.get(threadId)
-    if (!thread) return false
+    return !!thread && this.toolAllowedFor(thread, toolName, opts?.cruiseOpen ?? isFullAutonomyCruiseOpen())
+  }
+
+  /** One synchronous declaration pass. Never cache these decisions for a
+   * later request, confirmation or execution. */
+  allowedToolNames(threadId: string, names: Iterable<string>): Set<string> {
+    const thread = this.get(threadId)
+    const allowed = new Set<string>()
+    if (!thread || thread.trashed_at) return allowed
+    const cruise = isFullAutonomyCruiseOpen()
+    const parent = thread.agent_role === "worker" && thread.parent_thread_id && thread.orchestrator_run_id
+      ? liveWorkerParent(this, thread) ?? null : null
+    for (const name of names) if (this.toolAllowedFor(thread, name, cruise, parent)) allowed.add(name)
+    return allowed
+  }
+
+  private toolAllowedFor(thread: Thread, toolName: string, cruise: boolean, checkedParent?: Thread | null): boolean {
     // C6: worker hard-deny always applies, even if whitelist was elevated via thread.update
     if (thread.agent_role === "worker") {
       try {
@@ -1937,12 +1953,12 @@ export class ThreadManager {
       }
       // Workers never get cruise-expanded surface (spawn whitelist + HARD_DENY stay).
       if (thread.parent_thread_id && thread.orchestrator_run_id) {
-        const parent = liveWorkerParent(this, thread)
+        const parent = checkedParent === undefined ? liveWorkerParent(this, thread) : checkedParent
         if (!parent || workerWhitelistAllows(thread.worker_tool_denials ?? [], toolName)) return false
         const parentWhitelist = workerParentCapabilityWhitelist(parent)
         if (parentWhitelist !== null && !workerWhitelistAllows(parentWhitelist, toolName)) return false
       }
-    } else if (opts?.cruiseOpen ?? isFullAutonomyCruiseOpen()) {
+    } else if (cruise) {
       // Product: three-flag full-autonomy cruise expands tool surface for normal
       // threads immediately (scene tool_whitelist still stored, but does not block).
       // L2 skip is separate (same flags); users arm cruise expecting tools to work

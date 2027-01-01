@@ -3,7 +3,8 @@ import { beginWorkerEffect, requireWorkerEffectsResolved, workerEffectState, typ
 import { readMcpWorkspaceObservation } from "../mcp/workspace-observation"
 import { TaskBrowserTabs } from "../business-evidence/task-pages"
 import type { ToolExecutorFn } from "../server"
-import { resolveEffectiveExecutionPolicy } from "../tool/plan-readonly"
+import { isPlanReadonlyAllowed, planReadonlyBlockedResult, resolveEffectiveExecutionPolicy } from "../tool/plan-readonly"
+import { LOAD_TOOLS, ToolWindow } from "./tool-window"
 import { isSnapshotLocatorRefusal, snapshotHistory } from "../tool/snapshot-locator"
 // LLM adapter — chat + tool loop via LlmProvider
 
@@ -1125,40 +1126,28 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   // Mode is persisted via thread.update and validated in thread-manager.ts.
   const thread = threadManager.get(threadId)
   const mcpManager = getMcpManager()
-  const mcpSelectionMode = thread?.mcp_selection_mode || "auto"
-  const activeServerIds = new Set(thread?.active_mcp_server_ids || [])
-  let mcpTools
-  if (mcpSelectionMode === "manual") {
-    mcpTools = mcpManager.getAggregatedToolsForServers(activeServerIds)
-  } else {
-    mcpTools = mcpManager.getAggregatedTools()
+  function selectedMcp(active: typeof thread) {
+    const manual = active?.mcp_selection_mode === "manual"
+    const ids = new Set(active?.active_mcp_server_ids ?? [])
+    const selected = manual ? mcpManager.getAggregatedToolsForServers(ids) : mcpManager.getAggregatedTools()
+    // A server must be connected, enabled and selected to advertise a meta capability.
+    const caps = { resources: false, prompts: false }
+    for (const server of mcpManager.listServers()) {
+      if (server.connection.status !== "connected" || !server.enabled || (manual && !ids.has(server.name))) continue
+      caps.resources ||= !!server.capabilities.resources
+      caps.prompts ||= !!server.capabilities.prompts
+    }
+    return [...selected, ...getMcpMetaToolDefinitions(caps)]
   }
-
-  // Only expose MCP meta tools (resources/prompts) when at least one connected,
-  // enabled, and (in manual mode) selected server advertises the capability.
-  // This stops the LLM from calling mcp_list_resources on tools-only servers
-  // like @modelcontextprotocol/server-filesystem or brave-search.
-  const visibleServers = mcpManager.listServers().filter((s) => {
-    if (s.connection.status !== "connected" || !s.enabled) return false
-    if (mcpSelectionMode === "manual") return activeServerIds.has(s.name)
-    return true
-  })
-  const metaCapabilities = visibleServers.reduce(
-    (acc, s) => ({
-      resources: acc.resources || s.capabilities.resources,
-      prompts: acc.prompts || s.capabilities.prompts,
-    }),
-    { resources: false, prompts: false },
-  )
-  const mcpMetaTools = getMcpMetaToolDefinitions(metaCapabilities)
+  const mcpTools = selectedMcp(thread)
   // ADR-015: narrow LLM-visible tool schemas by thread tool_whitelist (null = full surface).
   // Use the same isToolAllowed gate as execution (wildcards, fs↔filesystem aliases,
   // full-autonomy cruise expansion). Prevents "tool offered to model then blocked".
   // #529: getToolDefinitions omits osascript_eval on every platform (dead tool on modern Chrome).
-  let nativeTools: ToolDefinition[] = [...getToolDefinitions(os.platform())]
-  let tools: ToolDefinition[] = [...nativeTools, ...mcpTools, ...mcpMetaTools]
+  let tools: ToolDefinition[] = [...getToolDefinitions(os.platform()), ...mcpTools]
   if (thread) {
-    tools = tools.filter((t) => threadManager.isToolAllowed(threadId, t.function.name))
+    const allowed = threadManager.allowedToolNames(threadId, tools.map(t => t.function.name))
+    tools = tools.filter(t => allowed.has(t.function.name))
   }
   // #328 shadow spike: execution_contract_propose is catalog-registered but
   // offered to the model ONLY when security.execution_contract_shadow is on
@@ -1169,7 +1158,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   tools = filterToolsForSurface(tools, params.surface)
   const discoverySupported = !!thread && !thread.parent_thread_id && supportsMcpSearch(config.protocol, config.base_url, config.model_name)
   const planReadonly = () => resolveEffectiveExecutionPolicy(threadId, id => threadManager.get(id)) === "plan_readonly"
-  if (discoverySupported && planReadonly()) tools = tools.filter(t => !t.function.name.startsWith("mcp__"))
+  if (planReadonly()) tools = tools.filter(t => isPlanReadonlyAllowed(t.function.name))
   const deferredMcp = discoverySupported && tools.some(t => t.function.name.startsWith("mcp__"))
   if (deferredMcp) {
     tools.push(mcpSearchTool)
@@ -1177,20 +1166,25 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   }
   // A selection can be narrowed while a model is responding. Intersect live
   // tools with the original surface/whitelist snapshot before advertising them.
-  function currentTools() {
-    if (!deferredMcp) return tools
+  const serverNames = new Set(mcpTools.map(t => t.function.name))
+  function currentTools(): ToolDefinition[] {
+    if (!thread) return tools
     const active = threadManager.get(threadId)
-    const selected = !active || active.trashed_at || planReadonly() ? [] : active.mcp_selection_mode === "manual"
-      ? mcpManager.getAggregatedToolsForServers(new Set(active.active_mcp_server_ids ?? []))
-      : mcpManager.getAggregatedTools()
-    const live = new Map(selected.map(t => [t.function.name, t]))
+    if (!active || active.trashed_at) return []
+    const readonly = planReadonly()
+    const allowed = threadManager.allowedToolNames(threadId, offeredToolNames)
+    const current = !readonly && serverNames.size ? selectedMcp(active) : []
+    const live = new Map(current.map(t => [t.function.name, t]))
     return tools.flatMap(t => {
       const name = t.function.name
-      if (!name.startsWith("mcp__")) return [t]
+      if (name === SEARCH_MCP) return readonly ? [] : [t]
+      if ((readonly && !isPlanReadonlyAllowed(name)) || !allowed.has(name)) return []
+      if (!serverNames.has(name)) return [t]
       const definition = live.get(name)
-      return definition && threadManager.isToolAllowed(threadId, name) ? [definition] : []
+      return definition ? [definition] : []
     })
   }
+  let sentToolNames = new Set<string>()
   // A round can issue multiple requests. Gateways may repeat cumulative usage
   // snapshots. Consume the last one once for both task budget and cache reporting.
   let promptCache: PromptCacheReceipt = { requests: 0, reported: 0 }
@@ -1225,6 +1219,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       }
       const declared = args.tools ?? []
       const active = deferredMcp ? activeMcpSchemas(args.messages, declared) : declared
+      sentToolNames = new Set(active.map(t => t.function.name))
       const schemas = JSON.stringify(active)
       const input = estimateMessagesTokens(args.messages) + estimateTokens(schemas)
       const room = contextWindow - input
@@ -1262,6 +1257,17 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     if (systemIndex >= 0) messages[systemIndex] = { role: "system", content: systemPrompt }
     else messages.unshift({ role: "system", content: systemPrompt })
   }
+  // This is a local schema selector for an otherwise impossible request. It
+  // has no tool executor, and is never available to a worker or a restricted pack.
+  function canSelectDefinitions() {
+    const owner = threadManager.get(threadId)
+    return !!owner && !owner.trashed_at && !owner.parent_thread_id && owner.agent_role !== "worker" &&
+      owner.tool_whitelist === null && !planReadonly()
+  }
+  const windowed = (params.config.context_compaction ?? "auto") === "auto" && canSelectDefinitions()
+    ? ToolWindow.forRequest(tools, contextWindow, estimateTokens(systemPrompt)) : undefined
+  const visibleTools = (catalog = currentTools()) => windowed && canSelectDefinitions()
+    ? windowed.visible(catalog) : catalog
   const configAtStart = getConfig()
   const overrideAtStart = threadManager.get(threadId)?.config_override
   const desktopControlCurrent = () => {
@@ -1280,7 +1286,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   const executeToolBeforeCatalog = executeTool
   executeTool = async (toolCallId, toolName, execParams, execSignal, invokeOpts) => {
     if (toolName === SEARCH_MCP && deferredMcp) return searchMcpCatalog(currentTools(), execParams?.query)
-    const allowed = deferredMcp && toolName.startsWith("mcp__") ? new Set(currentTools().map(t => t.function.name)) : offeredToolNames
+    const allowed = serverNames.has(toolName) ? new Set(currentTools().map(t => t.function.name)) : offeredToolNames
     const gated = gateUnofferedMcpTool(toolName, allowed)
     if (gated) return gated
     if (toolName === "lcu_js" || toolName === "lcu_js_reset") return { success: false, error: "DESKTOP_TOOL_RETIRED" }
@@ -1306,7 +1312,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     windowOverride?: number,
   ): Promise<boolean> {
     if (compactionSetting === "off") return false
-    const catalog = deferredMcp ? activeMcpSchemas(messages, currentTools()) : tools
+    const available = currentTools()
+    const visible = visibleTools(available)
+    const catalog = deferredMcp ? activeMcpSchemas(messages, visible) : visible
     const window = windowOverride ?? contextWindow
     const budgetTools = recallOnlyNextStep ? catalog.filter(t => t.function.name === "thread_recall") : catalog
     let compact = applyContextBudget(messages, window, budgetTools, {
@@ -1362,7 +1370,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     const owner = threadManager.get(threadId)
     // Recipient credentials, tool changes and input revisions must never
     // turn into a cross-route hit. This digest stays inside the live mirror.
-    const summaryScope = createHash("sha256").update(JSON.stringify([route, catalog, owner?.execution_policy,
+    const summaryScope = createHash("sha256").update(JSON.stringify([route, available, owner?.execution_policy,
       owner?.cooperation_plan?.id, owner?.cooperation_plan?.input_revision])).digest("hex")
     const prevMeta = (() => {
       if (!m2Enabled || (memo && memo.scope !== summaryScope)) return
@@ -1826,7 +1834,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         model: config.model_name,
         signal,
         max_tokens: outputMaxTokens,
-      }, config, recallOnlyThisStep ? recallSchemas : deferredMcp ? currentTools : undefined)) {
+      }, config, recallOnlyThisStep ? recallSchemas : visibleTools)) {
         if (ev.type === "usage") {
           const { type: _eventType, ...usage } = ev
           pendingUsage = { round, ...mergeChatUsage(pendingUsage, usage) }
@@ -2243,6 +2251,22 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             const thNow = threadManager.get(threadId)
             if (recallOnlyThisStep && (toolName !== "thread_recall" || !threadManager.isToolAllowed(threadId, toolName))) {
               return { success: false, error: "Tool was not offered for this archive continuation", error_code: "TOOL_NOT_OFFERED" }
+            }
+            if (toolName === LOAD_TOOLS || windowed) {
+              // The set actually sent with this request wins over a selection
+              // changed by an earlier call in the same batch. Check live scope too.
+              const denied = { success: false, error: "TOOL_NOT_OFFERED: request a visible tool on a later step", error_code: "TOOL_NOT_OFFERED" }
+              if (!sentToolNames.has(toolName)) return denied
+              const live = currentTools()
+              if (toolName === LOAD_TOOLS) {
+                if (!windowed || !canSelectDefinitions()) return denied
+                return windowed.load(live, params)
+              }
+              if (!live.some(t => t.function.name === toolName)) return denied
+            }
+            if (planReadonly() && !isPlanReadonlyAllowed(toolName)) return planReadonlyBlockedResult(toolName, threadId)
+            if (offeredToolNames.has(toolName) && toolName !== SEARCH_MCP && !threadManager.isToolAllowed(threadId, toolName)) {
+              return { success: false, error: "Tool permission changed", error_code: "TOOL_NOT_OFFERED" }
             }
             if (toolName === RUN_PROGRESS_PROPOSE_TOOL && proposedThisRequest) {
               return {

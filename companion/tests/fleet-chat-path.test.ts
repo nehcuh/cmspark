@@ -102,14 +102,22 @@ test("preflight failure continues original request; cancellation does not start 
   assert.equal(second.calls.length, 0)
 })
 
-test("promoted orchestrator under cruise assesses the actual default browser worker surface", async () => {
+test("promoted orchestrator under cruise assesses the actual default browser worker surface", async t => {
   const { tm, parent, params, sent } = setup()
   const { ORCHESTRATOR_TOOL_ALLOWLIST } = await import("../src/orchestrator/constants")
   const { computeWorkerWhitelist, workerParentCapabilityWhitelist } = await import("../src/orchestrator/spawn")
   tm.update(parent.id, { agent_role: "orchestrator", orchestrator_run_id: parent.id,
     tool_whitelist: [...ORCHESTRATOR_TOOL_ALLOWLIST] })
-  const allowed = tm.isToolAllowed.bind(tm)
-  tm.isToolAllowed = (id, tool) => allowed(id, tool, { cruiseOpen: true })
+  // Feed the same isolated setting to declaration and execution, including
+  // the worker's separate deny list. Nothing is saved to disk.
+  const config = await import("../src/config")
+  const original = config.getConfig()
+  const armed = { ...original, security: { ...original.security, auto_approve_dangerous: true,
+    auto_approve_enterprise_tools: true, allow_all_schemes: true } }
+  assert.ok(!tm.isToolAllowed(parent.id, "fleet_suggest_propose"))
+  t.mock.method(config, "getConfig", () => armed)
+  assert.ok(tm.isToolAllowed(parent.id, "fleet_suggest_propose"))
+  assert.ok(tm.allowedToolNames(parent.id, ["fleet_suggest_propose"]).has("fleet_suggest_propose"))
   await adapter.chatCreate({ ...params, surface: "tray" })
   assert.equal(assessCalls, 1)
   const expected = computeWorkerWhitelist({ parentWhitelist: workerParentCapabilityWhitelist(tm.get(parent.id)), roleAllow: null })
