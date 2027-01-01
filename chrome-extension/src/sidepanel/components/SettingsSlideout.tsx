@@ -40,7 +40,7 @@ import {
 import { Modal } from "./ui/Modal"
 import { isVisibleFocusTarget, restoreFocusReturn } from "../navigation/focus-return"
 import { connectionLabel, tokens } from "../ui/tokens"
-import { effortLevels, modelSpec, modelSuggestions, visionModelSuggestions, reasoningWireEffort, type ReasoningEffort } from "../utils/reasoning-effort"
+import { effortLevels, geminiThinkingConfig, modelSpec, modelSuggestions, supportsTemperature, visionModelSuggestions, reasoningWireEffort, type ReasoningEffort } from "../utils/reasoning-effort"
 import { CHAT_OUTPUT_LIMIT_MAX, calculateChatOutputBudget, effectiveContextWindow, isChatOutputLimit } from "../utils/chat-output-policy"
 import { UserEnvSection } from "./UserEnvSection"
 import { SiteCounterSettingsSection } from "./SiteCounterSettingsSection"
@@ -923,6 +923,8 @@ export function SettingsSlideout() {
   const spec = modelSpec(config.protocol, config.base_url, config.model_name, config.reasoning_effort)
   const support = spec?.support ?? "unsupported"
   const wireEffort = reasoningWireEffort(support, config.reasoning_effort)
+  const geminiThinking = config.protocol === "gemini" ? geminiThinkingConfig(spec, wireEffort) : undefined
+  const canSetTemperature = supportsTemperature(config.protocol, config.base_url, config.model_name)
   const toggleOnly = support === "switch" || support === "adaptive-switch"
   const budget = calculateChatOutputBudget(effectiveContextWindow(config.context_window).effective, spec, config.max_tokens, config.reasoning_effort)
   const saveBlocked = settingsSaveDisabled(state.configHydratedFromCompanion) || !draft ||
@@ -2134,7 +2136,8 @@ export function SettingsSlideout() {
             </select>
             <div style={styles.helpText}>
               {!wireEffort ? "当前服务或模型暂未确认支持可调档位。"
-                : toggleOnly ? "该型号支持开启或关闭思考。" : `实际发送 ${wireEffort}。思考和正文共用单次输出预算。`}
+                : geminiThinking?.thinkingBudget ? `思考预算为 ${geminiThinking.thinkingBudget.toLocaleString("zh-CN")} 个 token。思考和正文共用单次输出预算。`
+                : toggleOnly ? "该型号支持开启或关闭思考。" : `实际发送 ${geminiThinking?.thinkingLevel ?? wireEffort}。思考和正文共用单次输出预算。`}
             </div>
           </div>
 
@@ -2179,8 +2182,12 @@ export function SettingsSlideout() {
           </div>
 
           <div style={styles.field}>
-            <label style={styles.label}>温度： {(config.temperature ?? 0.7).toFixed(1)}</label>
+            <label htmlFor="chat-temperature" style={styles.label}>温度{canSetTemperature ? ` · ${(config.temperature ?? 0.7).toFixed(1)}` : ""}</label>
+            {!canSetTemperature && <div style={styles.helpText}>使用模型默认值，请求中会省略温度。</div>}
             <input
+              id="chat-temperature"
+              disabled={!canSetTemperature}
+              hidden={!canSetTemperature}
               style={{ width: "100%" }}
               type="range"
               min={0}

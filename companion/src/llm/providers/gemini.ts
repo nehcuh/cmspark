@@ -6,7 +6,7 @@ import { providerModelLimits } from "../output-budget"
 import type {
   CanonicalStreamEvent, CompleteParams, CompleteResult, CompleteUsage, LlmProvider, StreamChatParams,
 } from "../provider"
-import { reasoningWireEffort } from "../reasoning-effort"
+import { geminiThinkingConfig, reasoningWireEffort, supportsTemperature } from "../reasoning-effort"
 import { geminiInput, geminiUrl, type LiveGeminiPart } from "./gemini-convert"
 import { buildRequestHeaders } from "./headers"
 import { readSse } from "./sse"
@@ -76,14 +76,11 @@ export class GeminiProvider implements LlmProvider {
     const max = params.max_tokens ?? (this.config.max_tokens === 0 ? LLM_MAX_TOKENS_DEFAULT : this.config.max_tokens)
     const level = !params.omitDefaultReasoning || effort !== undefined
       ? reasoningWireEffort(spec?.support ?? "unsupported", effort) : undefined
-    // Older models use token budgets. Never send a Gemini 3 thinkingLevel to a 2.5 endpoint.
-    const thinkingConfig = level && /^gemini-2\.5-/.test(model)
-      ? { thinkingBudget: level === "high" ? 8192 : level === "medium" ? 2048 : 512 }
-      : level ? { thinkingLevel: level.toUpperCase() } : undefined
+    const thinkingConfig = geminiThinkingConfig(spec, level)
     const body = JSON.stringify({
       ...geminiInput(params.messages, params.tools),
       generationConfig: {
-        ...(temperature !== undefined ? { temperature } : {}),
+        ...(temperature !== undefined && supportsTemperature("gemini", this.config.base_url, model) ? { temperature } : {}),
         ...(max && max > 0 ? { maxOutputTokens: Math.min(max, spec?.output ?? Infinity) } : {}),
         ...(thinkingConfig ? { thinkingConfig } : {}),
       },

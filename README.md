@@ -826,7 +826,7 @@ cd companion && npm run menu-bar
 # LLM 设置（交互式 / 非交互式）
 cmspark-agent settings
 # 请通过管道以一行标准输入传入密钥，或预先设置 CMSPARK_API_KEY。密钥不放在命令参数中。
-cmspark-agent settings --set protocol=gemini --set base_url=https://generativelanguage.googleapis.com/v1beta --set model_name=gemini-2.5-flash --set-stdin api_key
+cmspark-agent settings --set protocol=gemini --set base_url=https://generativelanguage.googleapis.com/v1beta --set model_name=gemini-3.5-flash-lite --set-stdin api_key
 ```
 
 ### 安全说明

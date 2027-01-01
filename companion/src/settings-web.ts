@@ -594,6 +594,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       <div class="range-row">
         <input type="range" id="temperature" min="0" max="2" step="0.1" value="0.7">
         <span class="range-val" id="tempVal">0.7</span>
+        <span id="tempHint" class="hint" hidden>使用模型默认值，请求中会省略温度。</span>
       </div>
     </div>
 
@@ -763,6 +764,13 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     }
     suggestions($("visionModelList"),settingsVision.visionModelSuggestions(visionProtocolEl.value,lastVisionUrl));
   }
+  function syncModelUi(){
+    var canSetTemp=settingsVision.supportsTemperature(protocolEl.value,baseUrlEl.value,modelNameEl.value);
+    tempEl.disabled=!configLoaded||!canSetTemp;
+    tempEl.hidden=tempValEl.hidden=!canSetTemp;
+    $("tempHint").hidden=canSetTemp;
+    syncVisionReuseUi()
+  }
   function syncProtocolUi(){
     if(configLoaded&&!settingsVision.sameModelEndpoint(lastMainUrl,baseUrlEl.value))apiKeyEl.value="";
     lastMainUrl=baseUrlEl.value;
@@ -776,7 +784,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       baseUrlHint.textContent=baseUrlEl.value===format.base?"使用官方服务。也可以填写兼容网关的地址。":"官方地址 "+format.base;
       baseUrlEl.placeholder=format.base;
     }
-    syncVisionReuseUi()
+    syncModelUi()
   }
 
   visionEnabledEl.onchange=toggleVisionFields;
@@ -785,7 +793,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
   visionBaseUrlEl.oninput=syncVisionProtocol;
   protocolEl.onchange=syncProtocolUi;
   baseUrlEl.oninput=syncProtocolUi;
-  modelNameEl.oninput=syncVisionReuseUi;
+  modelNameEl.oninput=syncModelUi;
 
   document.querySelectorAll("#protocolPresets .preset").forEach(function(el){
     el.onclick=function(){
@@ -833,7 +841,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       configRevision=d.config_revision;
       configLoaded=true;
       editControls.forEach(function(el){el.disabled=false});
-      syncVisionReuseUi();
+      syncModelUi();
       statusDot.classList.remove("offline");
     }).catch(function(){
       statusDot.classList.add("offline");

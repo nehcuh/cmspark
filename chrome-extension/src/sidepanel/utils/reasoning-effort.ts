@@ -28,13 +28,14 @@ type ModelSpec = {
   source: string
   imageInput?: boolean
   responsesForTools?: boolean
+  usesThinkingBudget?: boolean
 }
 
 // Limits are for the public API endpoint, not for similarly named gateway profiles.
 const anthropicSpecs = "https://platform.claude.com/docs/en/models/overview"
 const openaiSpecs = "https://developers.openai.com/api/docs/models/"
 const grokSpecs = "https://docs.x.ai/developers/model-capabilities/text/reasoning"
-const geminiSpecs = "https://ai.google.dev/gemini-api/docs/openai#thinking"
+const geminiSpecs = "https://ai.google.dev/gemini-api/docs/thinking"
 const glmSpecs = "https://docs.bigmodel.cn/cn/guide/capabilities/thinking"
 const minimaxSpecs = "https://platform.minimax.io/docs/api-reference/text-openai-api"
 const catalog: readonly ModelSpec[] = [
@@ -63,7 +64,8 @@ const catalog: readonly ModelSpec[] = [
   { provider: "Grok", models: ["grok-4.5"], support: "three", source: grokSpecs },
   { provider: "Grok", models: ["grok-4.3"], support: "off-three", source: grokSpecs },
   { provider: "Gemini", models: ["gemini-4-hydrogen", "gemini-4-neon"], support: "four", source: geminiSpecs },
-  { provider: "Gemini", models: ["gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3.1-pro-preview"], support: "three", source: geminiSpecs },
+  { provider: "Gemini", models: ["gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.1-pro-preview"], support: "three", source: geminiSpecs },
+  { provider: "Gemini", models: ["gemini-2.5-flash-lite"], support: "three", usesThinkingBudget: true, source: geminiSpecs },
   { provider: "Gemini", models: ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite-preview"], support: "minimal-three", source: geminiSpecs },
   { provider: "智谱", models: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx"], support: "glm-53", source: glmSpecs },
   { provider: "智谱", models: ["glm-5.2"], support: "glm-52", source: glmSpecs },
@@ -98,7 +100,7 @@ export function directProvider(protocol: unknown, baseUrl: unknown): Provider | 
   const path = url.pathname.replace(/\/$/, "")
   if (protocol === "anthropic" && url.hostname === "api.anthropic.com" && ["", "/v1"].includes(path)) return "Anthropic"
   if (protocol === "openai-responses" && url.hostname === "api.openai.com" && ["", "/v1"].includes(path)) return "OpenAI"
-  if (protocol === "gemini" && url.hostname === "generativelanguage.googleapis.com" && ["", "/v1beta", "/v1"].includes(path)) return "Gemini"
+  if (protocol === "gemini" && url.hostname === "generativelanguage.googleapis.com" && ["", "/v1beta", "/v1"].includes(path.replace(/\/models$/, ""))) return "Gemini"
   const dashscope = ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com", "cn-hongkong.dashscope.aliyuncs.com"].includes(url.hostname)
   if (dashscope && (protocol === "openai" || protocol === undefined) && path === "/compatible-mode/v1") return "千问"
   if (dashscope && protocol === "anthropic" && ["/apps/anthropic", "/apps/anthropic/v1"].includes(path)) return "千问"
@@ -120,6 +122,15 @@ export function isCompatibilityGateway(protocol: unknown, baseUrl: unknown): boo
   return directProvider(protocol, baseUrl) === undefined
 }
 
+// Google redirects these two IDs since 2026-12-01. Resolve capabilities only.
+// Keep the exact saved ID on the wire. https://ai.google.dev/gemini-api/docs/deprecations
+function geminiTarget(model: string) {
+  const name = model.trim().replace(/^models\//, "")
+  if (name === "gemini-2.5-flash") return "gemini-3.5-flash-lite"
+  if (name === "gemini-2.5-pro") return "gemini-3.8-flash"
+  return name
+}
+
 export function modelSpec(protocol: unknown, baseUrl: unknown, model: unknown, effort?: unknown): ModelSpec | undefined {
   if (model === "glm-5.4" && glmCodingPlan(protocol, baseUrl)) return glm54
   // Magpie exposes provider-qualified IDs, optional context suffixes, and
@@ -130,7 +141,8 @@ export function modelSpec(protocol: unknown, baseUrl: unknown, model: unknown, e
     if (match) return { provider: "Magpie", models: [model], support: match[1] === "grok-4.5" ? "three" : "four", source: "https://github.com/yetone/magpie" }
   }
   const provider = directProvider(protocol, baseUrl)
-  const spec = catalog.find(entry => entry.provider === provider && typeof model === "string" && entry.models.includes(model))
+  const name = provider === "Gemini" && typeof model === "string" ? geminiTarget(model) : model
+  const spec = catalog.find(entry => entry.provider === provider && typeof name === "string" && entry.models.includes(name))
   return spec?.support === "qwen4" && effort === "none" ? { ...spec, output: 131072 } : spec
 }
 
@@ -217,9 +229,21 @@ export function reasoningParams(support: ReasoningSupport, value: unknown, proto
   return protocol === "anthropic" ? { output_config: { effort } } : { reasoning_effort: effort }
 }
 
+/** Shared by the request encoder and the preview, only for verified native models. */
+export function geminiThinkingConfig(spec: ModelSpec | undefined, level: ReasoningEffort | undefined) {
+  if (spec?.provider !== "Gemini" || !level) return
+  return spec.usesThinkingBudget
+    ? { thinkingBudget: level === "high" ? 8192 : level === "medium" ? 2048 : 512 }
+    : { thinkingLevel: level.toUpperCase() }
+}
+
 /** Whether the documented provider API accepts a caller-supplied `temperature` field. */
 export function supportsTemperature(protocol: unknown, baseUrl: unknown, model: unknown): boolean {
   const spec = modelSpec(protocol, baseUrl, model)
+  // https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.6
+  if (typeof model === "string" && (spec?.provider ?? directProvider(protocol, baseUrl)) === "Gemini") {
+    return !/^gemini-(?:3\.[5-8]|4)-/.test(geminiTarget(model))
+  }
   if (!spec) return true
   if (protocol === "anthropic") {
     return spec.support !== "anthropic-46" && spec.support !== "anthropic-47"

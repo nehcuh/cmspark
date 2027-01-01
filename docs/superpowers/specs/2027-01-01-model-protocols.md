@@ -19,6 +19,10 @@ GitHub: [#1100](https://github.com/nehcuh/cmspark/issues/1100)
 
 T3。保留端点检查、密钥遮盖、模型接收方授权与独立视觉配置。切换格式不隐式换服务，切换接收方不借用旧密钥，授权变更必须重新核对。离线 HTTP 夹具覆盖线上传输代码，付费服务实测单独记账。参照 ADR-020、ADR-030。
 
+## Gemini 预设和能力
+
+根据 Google 的[迁移时间表](https://ai.google.dev/gemini-api/docs/deprecations)，官方的 2.5 Flash 和 Pro 接口已从 2026 年 12 月 1 日起转往其他型号。新建时使用 `gemini-3.5-flash-lite`。旧名称由用户控制，保存和发送时原样保留。只对已知官方地址采用对应的[采样限制](https://ai.google.dev/gemini-api/docs/whats-new-gemini-3.6)和[思考档位](https://ai.google.dev/gemini-api/docs/thinking)。独立的 `gemini-2.5-flash-lite` 继续使用 token 预算。未知中继不会因为使用同一型号名称而自动套用这些参数。
+
 ## 辅助请求的去向
 
 自动推荐把用户本轮消息和技能说明交给语义排序。聊天、重试和上传先计算最终模型，再把同一份配置传给排序和生成。匹配结果只在当前轮复用，手选技能及显式清空均不触发排序。只有候选中的技能可进入推荐，同名项取最高分。站点和当前手动激活的技能在每次构建上下文时重新核对。

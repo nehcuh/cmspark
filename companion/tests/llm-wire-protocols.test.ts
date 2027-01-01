@@ -294,3 +294,30 @@ test("message overrides select a protocol without forwarding the old gateway hea
   assert.equal(effective.protocol, "openai-responses")
   assert.equal(effective.extra_headers, undefined)
 })
+
+test("Gemini preset, redirected aliases and 2.5 Lite use model-specific sampling and reasoning", async t => {
+  // Exercise the official route without DNS, credentials or a cloud call.
+  const dns = await import("node:dns")
+  t.mock.method(dns.promises, "lookup", async () => [{ address: "192.0.2.10", family: 4 }])
+  const calls: { url: string; body: any }[] = []
+  t.mock.method(globalThis, "fetch", async (input: URL | string, init: RequestInit) => {
+    calls.push({ url: String(input), body: JSON.parse(String(init.body)) })
+    return Response.json(geminiReply)
+  })
+  const preset = LLM_PROTOCOLS.find(p => p.id === "gemini")!
+  assert.equal(preset.model, "gemini-3.5-flash-lite")
+  const provider = createProvider({ ...config(preset.base, "gemini"), model_name: preset.model })
+  for (const model of [preset.model, "models/gemini-3.6-flash", "gemini-4-neon", "gemini-2.5-flash", "gemini-2.5-pro"]) {
+    await provider.complete({ messages, model, temperature: 0.7, reasoning_effort: "medium", max_tokens: 1024 })
+    const last = calls.at(-1)!
+    assert.equal(last.url, preset.base + "/models/" + model.replace(/^models\//, "") + ":generateContent")
+    assert.deepEqual(last.body.generationConfig, { thinkingConfig: { thinkingLevel: "MEDIUM" }, maxOutputTokens: 1024 })
+  }
+  await provider.complete({ messages, model: "gemini-2.5-flash-lite", temperature: 0, reasoning_effort: "medium", max_tokens: 8192 })
+  assert.deepEqual(calls.at(-1)!.body.generationConfig, { temperature: 0, maxOutputTokens: 8192, thinkingConfig: { thinkingBudget: 2048 } })
+  await provider.complete({ messages, omitDefaultReasoning: true, max_tokens: 1024 })
+  assert.deepEqual(calls.at(-1)!.body.generationConfig, { maxOutputTokens: 1024 })
+  const relay = createProvider({ ...config("https://example.invalid/v1", "gemini"), model_name: preset.model })
+  await relay.complete({ messages, temperature: 0, reasoning_effort: "medium", max_tokens: 1024 })
+  assert.deepEqual(calls.at(-1)!.body.generationConfig, { temperature: 0, maxOutputTokens: 1024 })
+})

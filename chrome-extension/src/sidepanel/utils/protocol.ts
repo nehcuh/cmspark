@@ -8,7 +8,7 @@ export const LLM_PROTOCOLS = [
   { id: "anthropic", label: "Anthropic Messages", path: "/messages",
     base: "https://api.anthropic.com/v1", model: "claude-sonnet-4-6", auth: "x-api-key" },
   { id: "gemini", label: "Gemini", path: "/models/{model}:generateContent",
-    base: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash", auth: "x-goog-api-key" },
+    base: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.5-flash-lite", auth: "x-goog-api-key" },
 ] as const
 
 export type LlmProtocol = (typeof LLM_PROTOCOLS)[number]["id"]
