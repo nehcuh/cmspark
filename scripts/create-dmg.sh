@@ -8,7 +8,7 @@
 # cmspark-agent.js sits directly in Resources/ alongside assets/, builtin-skills/, etc.
 # This matches what paths.ts expects for the packaged mode.
 #
-# Usage: scripts/create-dmg.sh
+# Usage: scripts/create-dmg.sh [--compact]
 # Output: dist-package/CMspark-v{version}-macOS.dmg
 #
 set -euo pipefail
@@ -29,7 +29,14 @@ ICONSET="${ROOT_DIR}/chrome-extension/assets/CMspark.iconset"
 
 echo "=== CMspark macOS DMG Builder ==="
 echo "Version:  ${VERSION}"
-echo "Output:   dist-package/${DMG_NAME}"
+if [[ "$#" == 1 && "$1" == "--compact" ]]; then
+  echo "Output:   dist-package/${DMG_NAME%.dmg}.app.tar.xz"
+elif [[ "$#" == 0 ]]; then
+  echo "Output:   dist-package/${DMG_NAME}"
+else
+  echo "Usage: scripts/create-dmg.sh [--compact]" >&2
+  exit 1
+fi
 echo ""
 
 # --- Prerequisite checks ---
@@ -181,6 +188,31 @@ if [ -n "${_WHISPER_PIN}" ]; then
   node "${ROOT_DIR}/scripts/verify-macos-whisper-closure.mjs" "${RESOURCES}" "cmspark-whisper-darwin-${MACOS_ARCH:-arm64}"
 fi
 
+
+# Reuse the fully signed and verified app. The normal release still builds a DMG.
+if [[ "${1:-}" == "--compact" ]]; then
+  ARCHIVE="${ROOT_DIR}/dist-package/${DMG_NAME%.dmg}.app.tar.xz"
+  WORK="$(mktemp -d "${ROOT_DIR}/dist-package/.compact-XXXXXX")"
+  trap 'rm -rf "${WORK}"' EXIT
+  echo "[5/6] Compressing the complete app..."
+  COPYFILE_DISABLE=1 /usr/bin/tar -cJf "${WORK}/bundle.tar.xz" -C "${DMG_DIR}" CMspark.app
+  BYTES="$(wc -c < "${WORK}/bundle.tar.xz" | tr -d ' ')"
+  if (( BYTES > 100000000 )); then
+    echo "Compact archive exceeds 100 MB (${BYTES} bytes)" >&2
+    exit 1
+  fi
+  echo "[6/6] Verifying the extracted app..."
+  /usr/bin/tar -xJf "${WORK}/bundle.tar.xz" -C "${WORK}"
+  RESTORED="${WORK}/CMspark.app"
+  codesign --verify --verbose "${RESTORED}"
+  test "$(readlink "${RESTORED}/Contents/Resources/cmspark-host")" = "../MacOS/CMspark"
+  test -x "${RESTORED}/Contents/Resources/node"
+  # Compare actual file bytes and symlink targets, including the pinned native helpers.
+  /usr/bin/diff -qr --no-dereference "${APP_BUNDLE}" "${RESTORED}"
+  mv -f "${WORK}/bundle.tar.xz" "${ARCHIVE}"
+  echo "Verified ${ARCHIVE} (${BYTES} bytes)"
+  exit 0
+fi
 
 # --- Step 4: Create DMG ---
 echo "[5/6] Creating DMG..."

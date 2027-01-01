@@ -867,7 +867,8 @@ make package
 
 | 平台 | 命令 | 产物 | 说明 |
 |------|------|------|------|
-| **macOS (ARM64)** | `make package-macos` | `dist-package/CMspark-v*-macOS.dmg` | 含 Swift 托盘 + 嵌入 Node 运行时 |
+| **macOS 紧凑归档** | `make package-macos-compact` | `dist-package/CMspark-v*-macOS-*.app.tar.xz` | 本机架构的完整应用，解压复验，压缩后上限 100 MB |
+| **macOS (ARM64)** | `make package-macos` | `dist-package/CMspark-v*-macOS-arm64.dmg` | 含 Swift 托盘 + 嵌入 Node 运行时 |
 | **Windows (x64)** | `make package-windows` / CI `package.sh` | `dist-package/cmspark-v*-windows-x64.zip` + `CMspark-Setup-v*.exe` | **官方发布 SoT**：`scripts/package.sh` 打 zip（`node.exe` + `cmspark-agent.js` + 扩展）；NSIS 安装器包**同一份** staging。CI 缺 `makensis` 则失败，不静默只发 zip |
 | **Windows SEA（可选）** | `scripts/build-windows-exe.ps1` / `build-package.bat` | `cmspark-agent.exe` + `CMspark-v*-windows-x64.zip` | 本地/进阶单 exe；**不**生成官方 `CMspark-Setup-v*.exe` |
 | **Linux (x64)** | `make package-linux` | `dist-package/cmspark-v*-linux-x64.zip` | 嵌入 Node 运行时的压缩包 |
@@ -883,13 +884,17 @@ make package
 
 文档与脚本不得再暗示「Release 只发 SEA exe」；CI 以 `package.sh` 为准。SEA 适合本机免解压试用，但 Whisper 等 sidecar 仍须旁路放置。
 
-**macOS DMG 示例**：
+**macOS 打包示例**
 
 ```bash
+make package-macos-compact
+# tar -xJf dist-package/CMspark-v*-macOS-arm64.app.tar.xz
+# 解压后的 CMspark.app 包含 Node、Office 转换引擎、Chrome 扩展和本机助手。
+# 100 MB 只限传输归档，不含运行后下载的语音模型，也不限制解压后的应用大小。
 make package-macos
 # 产出：
-#   dist-package/CMspark-v0.6.11-macOS.dmg   ← 安装包
-#   dist-package/cmspark-v0.6.11-macos-arm64.zip  ← 原始压缩包
+#   dist-package/CMspark-v*-macOS-arm64.dmg   ← 安装包
+#   dist-package/cmspark-v*-macos-arm64.zip  ← 原始压缩包
 ```
 
 Windows 打包流程（**官方 zip + Setup.exe / package.sh**）：

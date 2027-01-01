@@ -40,6 +40,12 @@ SEVENZ_CANDIDATES=(
 )
 
 # --- Platform detection ---
+COMPACT_APP=0
+if [[ "${1:-}" == "--macos-compact" ]]; then
+  [[ "$(uname -s)" == Darwin && "$#" == 1 ]] || { echo "Compact .app archives require native macOS" >&2; exit 1; }
+  COMPACT_APP=1
+  shift
+fi
 if [ -z "${1:-}" ]; then
   OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
   ARCH="$(uname -m)"
@@ -76,7 +82,11 @@ fi
 echo "=== CMspark Package Builder ==="
 echo "Platform:  ${PLATFORM}"
 echo "Version:   ${VERSION}"
-echo "Output:    dist-package/${ZIP_NAME}"
+if [[ "$COMPACT_APP" == 1 ]]; then
+  echo "Output:    compact macOS application archive"
+else
+  echo "Output:    dist-package/${ZIP_NAME}"
+fi
 echo ""
 
 # --- Step 1: Build (skipped in CMSPARK_PACKAGE_GATE_ONLY test mode) ---
@@ -661,6 +671,12 @@ if [[ "${PLATFORM}" == macos-* ]]; then
   cmp -s "${ROOT_DIR}/companion/dist/cmspark-agent.js" "${STAGING}/cmspark-agent.js" || { echo "ERROR: staged agent differs from checked bundle" >&2; exit 1; }
   cmp -s "${ROOT_DIR}/companion/dist/cmspark-tray" "${STAGING}/cmspark-tray" || { echo "ERROR: staged tray differs from checked binary" >&2; exit 1; }
   bash "${ROOT_DIR}/scripts/verify-macos-architecture.sh" "${STAGING}" "${PLATFORM}"
+fi
+
+# Consume the verified stage directly. Do not leave a second ZIP alongside the app.
+if [[ "$COMPACT_APP" == 1 ]]; then
+  CMSPARK_MACOS_PLATFORM="${PLATFORM}" bash "${ROOT_DIR}/scripts/create-dmg.sh" --compact
+  exit 0
 fi
 
 # --- Step 8: Zip ---
