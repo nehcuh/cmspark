@@ -191,6 +191,7 @@ export const KNOWN_DIAGNOSTIC_CODES: Record<string, true> = {
   "THREAD_REQUIRED": true,
   "TOOL_NOT_OFFERED": true,
   "TOOL_REQUIRED": true,
+  "TOOL_SELECTION_INVALID": true,
   "TOO_MANY_KEYS": true,
   "UI_COMMAND_UNAVAILABLE": true,
   "UI_COMMAND_UNKNOWN": true,
