@@ -79,6 +79,7 @@ Companion **从不**调用 `chrome.sidePanel.open`；打不开侧栏时 toast **
 | **Autonomy** | 巡航档位 · plan_readonly · 无人值守 loop | 发送键旁四档芯片（#325）；线程级只读计划帽（#327）；L-1/L-3/L-5 loop（#386–#391，**默认关**；独立 ADR 待补） | [CHANGELOG `[0.6.0]`](CHANGELOG.md) |
 | **组合面** | 专家团队（`kind: expert`） | 七个预置角色 Pack + 一张 L2 卡组队（#366–#371；persona ≠ 权限） | [CHANGELOG `[0.6.0]`](CHANGELOG.md) · [ADR-014](docs/adr/014-mission-pack-enterprise-modules.md)/[020](docs/adr/020-capability-model-three-axes.md) 修订段 |
 | **L2 · 深层 / opt-in** | Computer Use · Host Use · Apps | 桌面操控、宿主读写/应用白名单；平台相关、默认关。原生控件与 OCR 定位，可逐图授权多模态主模型辅助 | [computer-use-user-guide](docs/computer-use-user-guide.md) · [host-and-apps](docs/host-and-apps.md) |
+| **编程接力** | 本机 ACP / CLI | 运行时起草追问。可接续已核实的 ACP 会话，或另开并选择是否附上轮摘录 | [编程接力指南](docs/coding-handoff-user-guide.md) |
 | **L2 / opt-in** | 内嵌终端（PTY） | macOS / Windows；默认关；Linux `unsupported`（#432 / #584） | [编程接力指南](docs/coding-handoff-user-guide.md) |
 | **运维** | Daemon · 托盘 · 配对 | 开机自启；macOS 托盘 + 配对码 | 本页 [后台常驻服务](#后台常驻服务跨平台) |
 

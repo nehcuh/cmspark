@@ -46,7 +46,7 @@ function fixture() {
   const managerSource = source("acp/manager.ts")
   const propose = ["propose", "proposeOwned", "visibleHolder", "expireOfferedSessions", "transitionToClosed"].map(name => extract(managerSource, n => ts.isMethodDeclaration(n) && n.name.getText(managerSource) === name)).join("\n")
   const Manager = compile(`export class ActualPropose {
-    sessions=new Map(); nativeBindings=new WeakMap(); executionClaims=new Map();failedSpawnChildren=new WeakSet();startupPreparations=new Map();processes=new Map();resumeTargets=new Map();protocolHandles=new Map();manualEntryLaunches=new Map();lastProgressAt=new Map();
+    sessions=new Map(); nativeBindings=new WeakMap(); executionClaims=new Map();failedSpawnChildren=new WeakSet();startupPreparations=new Map();processes=new Map();resumeTargets=new Map();questionPreviews=new WeakMap();protocolHandles=new Map();manualEntryLaunches=new Map();lastProgressAt=new Map();
     resolveServer(){return {enabled:true,command:'INERT_NOT_EXECUTED',policy:{profile:'review_readonly'}}}
     emitProgress(){}; ${propose}
   }`, {
@@ -175,7 +175,7 @@ function admissionFixture(platform: "linux" | "win32", deferredPreparation = fal
   const secondChild = new Promise<void>(resolve => { enteredSecond = resolve })
   const exports = compile(`export class ActualAdmission {
     sessions=new Map();nativeBindings=new WeakMap();executionClaims=new Map();failedSpawnChildren=new WeakSet();processes=new Map();ownedChildren=new Set();startupPreparations=new Map();
-    resumeTargets=new Map();protocolHandles=new Map();manualEntryLaunches=new Map();lastProgressAt=new Map();shuttingDown=false;unsubscribeEmbedSpawn(){};
+    resumeTargets=new Map();questionPreviews=new WeakMap();protocolHandles=new Map();manualEntryLaunches=new Map();lastProgressAt=new Map();shuttingDown=false;unsubscribeEmbedSpawn(){};
     resolveServer(){return {enabled:true,command:'INERT_NEVER_EXECUTED',protocol:'cli',policy:{profile:'review_readonly'}}};
     emitProgress(){};emitTerminal(){};pushTimeline(){};buildUserPrompt(){return 'synthetic task'};maybeOpenLocalTerminal(){};
     finishSession(session){session.state='closed'};

@@ -1,11 +1,11 @@
 // FocusBand chip for live ACP coding handoff — stop ≠ 急停 (CU).
 
-import { useEffect, useRef, type CSSProperties } from "react"
+import { useRef, type CSSProperties } from "react"
 import { tokens } from "../ui/tokens"
 import { codingHandoffCopy } from "../coding-handoff/copy"
 import { isModeCInvolved, modeCBannerText, modeCStopLabel, modeCStopTitle } from "../coding-handoff/embed-entry"
 import type { CodingSessionState } from "../store/agentStore"
-import { useAgentStore, codingSessionBelongsToThread, selectCodingOperationError, selectCodingManualEntry } from "../store/agentStore"
+import { useAgentStore, codingSessionBelongsToThread, selectCodingOperationError } from "../store/agentStore"
 import { useCodingStop } from "../hooks/useCodingStop"
 import { sendCodingOperation, captureCodingSelection } from "../utils/coding-operation-send"
 
@@ -26,26 +26,13 @@ export function CodingSessionChip({
   const live = session.state === "running" || session.state === "offered" || session.state === "confirmed"
   const stopControl = useCodingStop(session)
   const actionError = selectCodingOperationError(state, session)
-  const manualEntry = selectCodingManualEntry(state, session)
-
-  useEffect(() => {
-    if (session.state !== "closed" || session.executionPhase === "preparing" || session.executionPhase === "running" || session.executionPhase === "closing") return
-    if (actionError || manualEntry) return
-    // Do not auto-dismiss while applyable diffs remain (UX: 应用 diff must stay reachable)
-    if (session.hasPendingDiff) return
-    const t = window.setTimeout(() => {
-      dispatch({ type: "CLEAR_CODING_SESSION", sessionId: session.sessionId,
-        threadRevision: state.activeThreadSelectionRevision, selectionRevision: state.activeCodingSelectionRevision })
-    }, 12_000)
-    return () => window.clearTimeout(t)
-  }, [state.activeThreadSelectionRevision, state.activeCodingSelectionRevision, session.state, session.executionPhase, session.sessionId, session.hasPendingDiff, actionError, manualEntry, dispatch])
   const peers = (state.codingSessionIdsByThread[session.threadId] || []).map(id => state.codingSessionsById[id]).filter(Boolean)
   const counts = { offered: peers.filter(row => row.state === "offered").length,
     preparing: peers.filter(row => row.executionPhase === "preparing").length,
     running: peers.filter(row => row.executionPhase === "running").length,
     closing: peers.filter(row => row.executionPhase === "closing").length }
-  const label = (session.displayName || session.agentId || "Agent") +
-    ` · 待${counts.offered}/准备${counts.preparing}/运行${counts.running}/关闭${counts.closing}`
+  const label = session.displayName || session.agentId || "助手"
+  const activeCount = counts.offered + counts.preparing + counts.running + counts.closing
   const modeBadge =
     session.mode === "propose_diff"
       ? codingHandoffCopy.modeBadgeDraft
@@ -59,16 +46,6 @@ export function CodingSessionChip({
   // owns that override. Both ladders live in coding-handoff/embed-entry.
   const modeCHint = isModeCInvolved(session.localTerminal, session.openLocalTerminal)
 
-  const onFollowup = () => {
-    if (!codingSessionBelongsToThread(session, state.activeThreadId)) return
-    const goal = window.prompt("继续追问编程助手（将开新一轮并确认）")
-    if (!goal?.trim()) return
-    sendCodingOperation(session, dispatch, {
-      type: "acp.session.followup", goal: goal.trim(),
-      mode: session.mode === "propose_diff" ? "propose_diff" : "review_readonly",
-    }, captureCodingSelection(state), current)
-  }
-
   const onApply = () => {
     if (!codingSessionBelongsToThread(session, state.activeThreadId)) return
     sendCodingOperation(session, dispatch, { type: "acp.apply_diff" }, captureCodingSelection(state), current)
@@ -77,18 +54,15 @@ export function CodingSessionChip({
   return (
     <div style={{ ...styles.row, ...(compact ? styles.compact : {}) }} role="status" aria-label="编程助手会话">
       <div style={styles.meta}>
-        <span style={styles.dot} data-live={live ? "1" : "0"} />
+        <span style={{ ...styles.dot, background: session.error || session.partial ? tokens.warning :
+          live ? tokens.accent : tokens.success }} data-live={live ? "1" : "0"} />
         <span style={styles.title}>
-          {codingHandoffCopy.productName} · {label} · {modeBadge}
-          {session.transport ? ` · ${session.transport}` : ""}
-          {session.cancelConfirmed || session.cancelled ? " · 已停止" : live
-            ? session.state === "running" ? ` · ${codingHandoffCopy.statusRunning}` : " · 待启动"
-            : session.state === "closed"
-              ? ` · ${codingHandoffCopy.statusDone}`
-              : ` · ${session.state}`}
+          {label} · {codingHandoffCopy.status(session)} · {modeBadge}
+          {session.transport ? " · " + session.transport.toUpperCase() : ""}
+          {activeCount > 1 ? " · " + activeCount + " 项待处理" : ""}
         </span>
       </div>
-      {!compact && tail ? <div style={styles.tail}>{tail}</div> : null}
+      {!compact && live && tail ? <div style={styles.tail}>{tail}</div> : null}
       {session.error && !(session.state === "closed" && session.error === "cancelled") ? <div style={styles.err}>{session.error}</div> : null}
       {stopControl.error ? <div style={styles.err} role="alert">{stopControl.error}</div> : null}
       {actionError ? <div style={styles.err} role="alert">{actionError}</div> : null}
@@ -100,7 +74,7 @@ export function CodingSessionChip({
         <button type="button" style={styles.stop} onClick={() => {
           if (!codingSessionBelongsToThread(session, state.activeThreadId)) return
           window.dispatchEvent(new CustomEvent("cmspark:open-coding-handoff"))
-        }}>{codingHandoffCopy.ctaOpenPanel}</button>
+        }}>{codingHandoffCopy.ctaOpenPanel}{session.state === "closed" && !session.cacheCompacted ? "并追问" : ""}</button>
         {live ? (
           <button
             type="button"
@@ -110,11 +84,6 @@ export function CodingSessionChip({
             title={modeCStopTitle(session.localTerminal, session.openLocalTerminal)}
           >
             {modeCStopLabel(session.localTerminal, session.openLocalTerminal)}
-          </button>
-        ) : null}
-        {!live && session.state === "closed" ? (
-          <button type="button" style={styles.stop} onClick={onFollowup}>
-            {codingHandoffCopy.ctaFollowup}
           </button>
         ) : null}
         {!live && session.hasPendingDiff ? (
@@ -169,7 +138,7 @@ const styles: Record<string, CSSProperties> = {
   },
   modeCHint: {
     fontSize: 10,
-    color: "#9a3412",
+    color: tokens.warningText,
     lineHeight: 1.35,
   },
   stop: {

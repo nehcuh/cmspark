@@ -1,4 +1,6 @@
 /** Actual reducer + production JSX/onclick and send helper; CPU seams, not mounted browser. */
+import { codingHandoffCopy } from "../src/sidepanel/coding-handoff/copy"
+import { codingDraft } from "../src/sidepanel/coding-handoff/drafts"
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
@@ -51,7 +53,7 @@ test("#722 actual selector JSX lists only current owner and dispatches the expli
   const file = sf("components/CodingAgentPanel.tsx"), declaration = one(file, n => ts.isVariableStatement(n) && n.declarationList.declarations.some(d => d.name.getText(file) === "selectableSessions"))
   const select = one(file, n => ts.isJsxElement(n) && n.openingElement.attributes.properties.some(a => a.name?.getText(file) === "aria-label" && a.getText(file).includes("选择本对话编程提案")))
   let state = stateWithOffers(); const session = selectCodingSession(state)
-  const render = compile(`export function render(state,session){const threadId='A';${declaration};return(${select})}`, { styles: {}, dispatch(action: any) { state = agentReducer(state, action) } }).render
+  const render = compile(`export function render(state,session){const threadId='A';${declaration};return(${select})}`, { codingHandoffCopy, codingDraft, styles: {}, dispatch(action: any) { state = agentReducer(state, action) } }).render
   const element = render(state, session), html = renderToStaticMarkup(element)
   assert.equal((html.match(/<option /g) || []).length, 4); assert.equal(html.includes("private-inert"), false); assert.match(html, /待启动/)
   element.props.onChange({ target: { value: "a4" } }); assert.equal(selectCodingSession(state)?.sessionId, "a4")

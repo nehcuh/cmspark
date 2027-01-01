@@ -33,3 +33,18 @@ node scripts/test-acp-local-clients.mjs
 Kimi 在旧的直接终止路径能恢复上一个问题，却缺失上一个回答。协商可加载会话的进程正常返回后先关闭 stdin，允许在已有退出时限内保存最后一项。原有强制终止和实际 close 约束保留。每次 `session/load` 必须核对回放中最新一问一答的指纹。若程序、运行环境、目录、对端、自述能力或历史对不上，追问不发出。不会退回普通 CLI。无认证时提示用户核对助手本身的登录。
 
 在同一台 Mac 连续三次运行，两个程序均在第二次独立启动后的本机模型请求中包含第一问、第一答和第二问。仅第二答作为新结果交付。Kimi 每组发起两次本机模型请求，OpenCode 每组三次。此处只验证协议与历史保存，未检验云端模型质量。
+
+## 面板、回执和确认
+
+- 草稿按对话与原会话分开，未指向会话的新任务保留独立位置。页面内最多 64 份，单份正文上限 8,000 字。接收方、已提交原文、输入修订和选择修订保留在页面内存。服务回执必须匹配请求、所属对话、助手、追问方式和父会话。转发成功只进入等待状态，正式受理后才清空未改动的输入。取消、拒绝、失败或断线时可找回原稿。等待 120 秒后状态未知，核对后由用户决定是否重试。
+- 索引保持最小化。`acp.session.inspect` 只允许从当前服务按所有者读取实时投影，不返回终端命令，不从过期历史构造会话。完整预览和正文不会传给历史索引。快捷确认栏无法展示原文时只允许拒绝或进入确认台。
+- 读取授权绑定实际文件和回合。应用前复核批准的补丁、解析后的待写入内容、项目与所有者。文件列表不截断，空选择不能代表全部，预览超过 256 KiB 时提示拆分。模型发起的工具与手动入口共用预览。验证命令在项目根目录执行。
+
+```sh
+nvm use
+node scripts/version-lockstep.mjs --check
+npm --prefix chrome-extension test
+uv run --no-project --with playwright python chrome-extension/scripts/test-acp-continuity-ui.py
+CMSPARK_TEST_BROWSER_CHANNEL=chrome uv run --no-project --with playwright python chrome-extension/scripts/test-coding-manual-entry-ui.py
+uv run --no-project --with playwright python chrome-extension/scripts/test-workspace-ui.py
+```

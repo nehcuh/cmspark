@@ -12,6 +12,7 @@ export function compactCodingSession(row: CodingSessionState): CodingSessionStat
   return {
     sessionId: row.sessionId, threadId: row.threadId, agentId: row.agentId,
     state: row.state, executionPhase: row.executionPhase, updatedAt: row.updatedAt, transport: row.transport,
+    terminalKind: row.terminalKind, stopReason: row.stopReason,
     mode: row.mode, partial: row.partial, hasPendingDiff: row.hasPendingDiff,
     openLocalTerminal: row.openLocalTerminal, localTerminal: row.localTerminal,
     cancelConfirmed: row.cancelConfirmed, cacheCompacted: true,

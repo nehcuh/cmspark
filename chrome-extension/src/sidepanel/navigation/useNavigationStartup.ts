@@ -19,10 +19,12 @@ export function useNavigationStartup() {
   const needsTranscript = useRef(true)
   const threadsRef = useRef(state.threads)
   const activeRef = useRef(state.activeThreadId)
+  const revisionRef = useRef(state.activeThreadSelectionRevision)
   const connectionRef = useRef(state.connectionState)
   const listArrivedRef = useRef(state.threadListArrived)
   threadsRef.current = state.threads
   activeRef.current = state.activeThreadId
+  revisionRef.current = state.activeThreadSelectionRevision
   connectionRef.current = state.connectionState
   listArrivedRef.current = state.threadListArrived
   useEffect(() => {
@@ -60,7 +62,8 @@ export function useNavigationStartup() {
       }
       if (connectionRef.current === "connected" && listArrivedRef.current) needsTranscript.current = false
       const historyRequestId = typeof decision.selectThread === "string" ? threadHistoryRequestId(decision.selectThread) : undefined
-      dispatch({ type: "COMMIT_NAVIGATION", decision, ...(historyRequestId ? { historyRequestId } : {}) })
+      dispatch({ type: "COMMIT_NAVIGATION", decision, fromSelectionRevision: revisionRef.current,
+        ...(historyRequestId ? { historyRequestId } : {}) })
       if (historyRequestId && typeof decision.selectThread === "string") {
         chrome.runtime.sendMessage({ type: "thread.select", threadId: decision.selectThread, id: historyRequestId })
       }

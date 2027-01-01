@@ -427,6 +427,35 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
     }
   }
 
+  // Use the same private review as a click in the coding panel. A missing
+  // session keeps the established post-auth lookup path (#563).
+  let acpPreview: string | undefined
+  let acpReviewCurrent: (() => boolean) | undefined
+  if (!finalParams.security_token && (toolName === "acp_start_session" || toolName === "acp_apply_diff")) {
+    const { getAcpManager, resolveAcpWorkspaceRoot } = await import("../acp")
+    const { acpStartReview, acpPatchReview } = await import("../acp/confirm-copy")
+    const mgr = getAcpManager(), id = String(finalParams.session_id || "")
+    const target = mgr.getSession(id), owner = resolveAcpThreadId(finalParams, actingThreadId)
+    if (target) {
+      const capture = () => {
+        const thread = owner && threadManager.get(owner)
+        if (!thread || target.thread_id !== owner || thread.agent_role === "worker" || thread.agent_role === "orchestrator" ||
+            mgr.getSession(id) !== target || id !== finalParams.session_id) return
+        const workspace = resolveAcpWorkspaceRoot(thread.workspace_root || target.workspace_root)
+        if (!workspace.ok || workspace.root !== target.workspace_root) return
+        return toolName === "acp_start_session"
+          ? (target.state === "offered" ? acpStartReview(target, mgr) : undefined)
+          : acpPatchReview(target, finalParams.paths, finalParams.allow_delete === true)
+      }
+      const review = capture()
+      if (!review) return { ok: false, result: { success: false, error: "无法核对编程任务、项目或完整修改内容。" } }
+      acpPreview = review.preview
+      acpReviewCurrent = () => capture()?.snapshot === review.snapshot
+    } else {
+      acpReviewCurrent = () => !mgr.getSession(id)
+    }
+  }
+
   // Phase 1 W8-windows (adversary amendment A3): when a host_write L2
   // dialog will show on win32 and Windows Hello is unavailable, the
   // manual-nonce challenge rides INSIDE this same dialog. Declared here so
@@ -1660,7 +1689,7 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
               ? computerPreview
               : hostApp
                 ? `Launch app "${hostApp.entry.display_name}" (${hostApp.token}) — no arguments`
-                : expertTeamPreview || code,
+                : acpPreview || expertTeamPreview || code,
             relevantDomains: relevantDomain ? [relevantDomain] : [],
             // App tab WP3: the thread-trust checkbox (relevantApps) is offered
             // ONLY under policy "ai". "manual" must never show it (owner
@@ -1685,6 +1714,7 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
             // code_preview 的 CODE_PREVIEW_LIMIT=1200 截断(30 动作 + 2000
             // 语料的逐条枚举对人完整可见);其余工具不设置,修复面收窄。
             ...(hostComputerGated && computerPreview ? { fullPreview: computerPreview } : {}),
+            ...(acpPreview ? { fullPreview: acpPreview } : {}),
             ...(expertTeamPreview ? { fullPreview: expertTeamPreview } : {}),
             ...(plannedSpawn ? { fullPreview: spawnPreview } : {}),
             ...(expertTeamForConfirm ? { expertTeam: expertTeamForConfirm } : {}),
@@ -2035,6 +2065,8 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
     // issueTokenFor so issuance and validation CANNOT diverge per tool.
     let approvedToken
     try {
+      if (acpReviewCurrent && !acpReviewCurrent())
+        return { success: false, error: "等待批准时编程任务发生变化，请重新核对。" }
       const afterReview = spawnReview()
       if (afterReview?.block) return { success: false, ...afterReview.block }
       if (afterReview?.approvalScope !== beforeReview?.approvalScope) return { success: false, error: "子任务核实状态已更新，请重新申请派工确认。", error_code: "COOPERATION_STALE_APPROVAL" }

@@ -95,6 +95,7 @@ function newSessionId(): string {
 
 export class AcpManager {
   private sessions = new Map<string, AcpSessionRecord>()
+  private readonly questionPreviews = new WeakMap<AcpSessionRecord, string>()
   private readonly resumeTargets = new Map<AcpSessionRecord, ResumeTarget>()
   private manualEntryLaunches = new Map<string, ManualEntryLaunch>()
   private nativeBindings = new WeakMap<AcpSessionRecord, NativeBinding>()
@@ -369,7 +370,7 @@ export class AcpManager {
     // CLI uses PROGRESS_TAIL_CLI_CHARS (12k); UI also shows last 200 lines — see progress-caps.ts.
     const handbackPreview =
       session.state === "closed" && session.handback_text
-        ? session.handback_text.slice(0, 8000)
+        ? (session.agent_text || session.handback_text).slice(0, 8000)
         : undefined
     const tailCap =
       session.transport === "cli" ? PROGRESS_TAIL_CLI_CHARS : PROGRESS_TAIL_ACP_CHARS
@@ -392,8 +393,8 @@ export class AcpManager {
       continuation: session.continuation,
       parent_session_id: session.parent_session_id,
       resume_available: session.transport === "acp" && !native && this.resumeTargets.has(session),
-      progress_tail: tail.slice(-tailCap),
-      goal: session.goal?.slice(0, 500),
+      progress_tail: (session.transport === "acp" && session.agent_output_text || tail).slice(-tailCap),
+      goal: this.questionPreviews.get(session) ?? session.goal?.slice(0, 500),
       workspace_root: session.workspace_root,
       display_name: display,
       partial: session.partial,
@@ -735,6 +736,7 @@ export class AcpManager {
     mode?: "review_readonly" | "propose_diff"
     parentSessionId?: string
     continuation?: AcpSessionRecord["continuation"]
+    question?: string
   }, native?: NativeBinding): ReturnType<AcpManager["propose"]> {
     const cfg = getConfig()
     if (!cfg.acp?.enabled) {
@@ -797,6 +799,7 @@ export class AcpManager {
       continuation: opts.continuation,
       open_local_terminal_snapshot: openLocalTerminalSnap,
     }
+    if (opts.question) this.questionPreviews.set(session, opts.question.slice(0, 500))
     if (native) {
       this.nativeBindings.set(session, native)
       if (!this.nativeCurrent(session)) return { ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }
@@ -960,6 +963,7 @@ export class AcpManager {
   async start(sessionId: string, admission?: {
     admitted: boolean
     resumeConfirmed?: boolean
+    ownsWorkspace?: () => boolean
     requestConfirmation?: (details: SecurityConfirmationDetails) => Promise<SecurityConfirmationDecision>
   }): Promise<
     | { ok: true; session: AcpSessionRecord }
@@ -1094,13 +1098,16 @@ export class AcpManager {
               } catch { return "deny" }
             }
             const isCurrent = () => session.state === "running" && !session.mode_c_open_cancelled &&
-              this.sessions.get(sessionId) === session && getConfig().acp?.enabled
+              this.sessions.get(sessionId) === session && getConfig().acp?.enabled &&
+              (!admission?.ownsWorkspace || admission.ownsWorkspace())
             if (!isCurrent()) return "deny"
+            const preview = `编程助手「${session.agent_id}」请求权限\nsession=${sessionId}\n${title}\n${detail || ""}`
             const ok = admission
               ? (await admission.requestConfirmation?.({
                   toolName: "acp_permission",
                   dangerousApis: ["acp_permission"],
-                  code: `编程助手「${session.agent_id}」请求权限\nsession=${sessionId}\n${title}\n${detail || ""}`,
+                  code: preview,
+                  fullPreview: preview,
                   riskLevel: "high",
                   autoConfirmEligible: false,
                   criticalApis: ["acp_permission"],
@@ -1510,6 +1517,7 @@ export class AcpManager {
       mode: opts.mode || parent.mode,
       parentSessionId: parent.session_id,
       continuation,
+      question: goal === opts.goal ? undefined : opts.goal,
     })
   }
 
@@ -1547,7 +1555,7 @@ export class AcpManager {
     if (session.state !== "closed" || session.terminal_kind !== "closed" || session.partial || session.error)
       return { ok: false, applied: [], skipped: [], error: "此轮没有完整交付，无法应用修改。" }
     let files = session.pending_diffs || []
-    if (opts.paths?.length) {
+    if (opts.paths !== undefined) {
       const want = new Set(opts.paths)
       files = files.filter((f) => want.has(f.relPath))
     }

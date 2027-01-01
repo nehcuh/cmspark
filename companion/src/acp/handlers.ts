@@ -10,8 +10,8 @@ import type {
 import { getAcpManager } from "./manager"
 import { discoverCodingAgents, _resetDiscoverCache } from "./discover"
 import {
-  formatAcpStartConfirmCode,
-  formatAcpApplyConfirmCode,
+  acpStartReview,
+  acpPatchReview,
 } from "./confirm-copy"
 import { getWorkspaceGitStatus } from "./git-status"
 
@@ -424,27 +424,9 @@ async function handleAcpWsMessageInternal(
     if (pendingUiStartConfirmations.has(session)) return { type: "error", session_id: replyId,
       error_code: "ACP_SESSION_BUSY", error: "ACP_SESSION_BUSY: this proposal is already awaiting confirmation" }
     // Kept inside this call only. Never log connection settings or expose them in a reply.
-    const capture = () => JSON.stringify([session.thread_id, session.agent_id, session.mode, session.workspace_root,
-      session.goal, session.open_local_terminal_snapshot, session.continuation, session.parent_session_id, session.page_context,
-      mgr.resolveServer(session.agent_id)])
-    const confirmedSnapshot = capture()
+    const { preview, snapshot } = acpStartReview(session, mgr)
     pendingUiStartConfirmations.add(session)
     try {
-      const label =
-        mgr.listAgents().find((a) => a.id === session.agent_id)?.display_name ||
-        session.agent_id
-      const effectiveMode = session.mode || mode
-      // L2 copy must match session snapshot from propose (TOCTOU vs live config).
-      const preview = formatAcpStartConfirmCode({
-        agentLabel: label,
-        mode: effectiveMode,
-        workspaceRoot: session.workspace_root,
-        goal: session.goal,
-        continuation: session.continuation,
-        pageContext: session.page_context,
-        sessionId: session.session_id,
-        openLocalTerminal: session.open_local_terminal_snapshot === true,
-      })
       const approved = await confirmOrDeny(ctx, {
         toolName: "acp_start_session",
         dangerousApis: ["acp_start_session"],
@@ -465,11 +447,12 @@ async function handleAcpWsMessageInternal(
       }
 
       const current = mgr.getSession(session.session_id)
-      if (current !== session || capture() !== confirmedSnapshot || !ownsProposal()) {
+      if (current !== session || acpStartReview(session, mgr).snapshot !== snapshot || !ownsProposal()) {
         releaseNewOffer()
         return { type: "error", session_id: replyId, error: "acp: selected proposal changed, expired or lost its owner while awaiting confirmation" }
       }
-      const admission = { admitted: false, requestConfirmation: ctx.requestConfirmation, resumeConfirmed: session.continuation === "resume" }
+      const admission = { admitted: false, requestConfirmation: ctx.requestConfirmation,
+        ownsWorkspace: ownsProposal, resumeConfirmed: session.continuation === "resume" }
       const startPromise = mgr.start(session.session_id, admission)
       // Subscribe before returning: admitted cancellation may still own a live
       // child and its slot until close, even though session.state is now closed.
@@ -501,7 +484,7 @@ async function handleAcpWsMessageInternal(
         ...(session.parent_session_id ? { parent_session_id: session.parent_session_id } : {}),
         agent_id: session.agent_id,
         thread_id: session.thread_id,
-        mode: prompt ? "followup_turn" : effectiveMode,
+        mode: prompt ? "followup_turn" : session.mode,
         state: session.state,
       }
     } catch {
@@ -521,20 +504,17 @@ async function handleAcpWsMessageInternal(
     if (session.mode !== "propose_diff") {
       return { type: "error", error: "session is not propose_diff" }
     }
-    const paths = Array.isArray(msg.paths) ? msg.paths.map(String) : undefined
+    const ownsPatch = () => getConfig().acp?.enabled && mgr.getSession(sid) === session &&
+      currentOwner(ctx, session.thread_id, session.workspace_root, !!ctx.getWorkspaceRoot)
+    if (!ownsPatch()) return { type: "error", error: "项目或会话已变化，请重新核对修改。" }
     const allowDelete = msg.allow_delete === true
-    const fileList = (paths || session.pending_diffs?.map((d) => d.relPath) || [])
-      .slice(0, 20)
-      .join(", ")
+    const review = acpPatchReview(session, msg.paths, allowDelete)
+    if (!review) return { type: "error", error: "无法完整预览修改。请确认任务已完成，文件选择有效且补丁不超过 256 KiB。" }
     const approved = await confirmOrDeny(ctx, {
       toolName: "acp_apply_diff",
       dangerousApis: ["acp_apply_diff"],
-      code: formatAcpApplyConfirmCode({
-        sessionId: sid,
-        workspaceRoot: session.workspace_root,
-        files: fileList,
-        allowDelete,
-      }),
+      code: review.preview,
+      fullPreview: review.preview,
       riskLevel: "high",
       autoConfirmEligible: false,
       criticalApis: ["acp_apply_diff"],
@@ -542,8 +522,10 @@ async function handleAcpWsMessageInternal(
     if (!approved) {
       return { type: "acp.apply_diff.denied", session_id: sid, error: "user_denied" }
     }
+    if (!ownsPatch() || acpPatchReview(session, review.paths, allowDelete)?.snapshot !== review.snapshot)
+      return { type: "error", error: "等待批准时项目、会话或修改内容已变化。请重新核对。" }
     const r = mgr.applyPendingDiffs(sid, {
-      paths,
+      paths: review.paths,
       allowDelete,
     })
     if (ctx.broadcast) {

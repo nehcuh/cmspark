@@ -1150,7 +1150,7 @@ test("history load failures retry once for the selected thread until history arr
 })
 
 test("startup selection accepts an immediate history response and rejects it after switching", () => {
-  const restore = agentReducer(initialState, { type: "COMMIT_NAVIGATION", decision: {
+  const restore = agentReducer(initialState, { type: "COMMIT_NAVIGATION", fromSelectionRevision: initialState.activeThreadSelectionRevision, decision: {
     ignored: false, layer: "session", activeThreadId: "old", selectThread: false, homeCopy: null, remembered: "old" } })
   assert.equal(restore.hydrating, true)
   const reply = { type: "SET_MESSAGES" as const, threadId: "old",

@@ -1,3 +1,4 @@
+import { useActiveTab } from "./hooks/useActiveTab"
 import { useChatContext } from "./utils/chat-context"
 import { openWorkbench } from "./navigation/open-workbench"
 // #469: responsive conversation workspace; root DESIGN.md.
@@ -151,6 +152,7 @@ function AppContent() {
   const { toasts, showToast, closeToast } = useToastQueue()
   // Full-height Coding Agent Panel (Zed-like shell) — primary /code surface
   const [codingPanelOpen, setCodingPanelOpen] = useState(false)
+  const codingPage = useActiveTab(codingPanelOpen)
   const [codingPanelSeed, setCodingPanelSeed] = useState<string | undefined>()
 
   useEffect(() => {
@@ -209,6 +211,7 @@ function AppContent() {
   }, [showToast])
   const { level, badgeLabel } = useCapabilityMode(onEscalate)
   const isComputer = level === "computer"
+  const codingVisible = codingPanelOpen && codingPanelThreadRef.current === appState.activeThreadId
 
   // P1: auto-open Cockpit when entering L2 (openOrFocus is idempotent)
   useEffect(() => {
@@ -239,7 +242,7 @@ function AppContent() {
           onPopout={handlePopout}
           canPopout={!!appState.activeThreadId}
         />
-        <FocusBand capabilityLevel={level} />
+        <FocusBand capabilityLevel={level} confirmationInPanel={codingVisible} />
         <div style={{ position: "relative", height: 0, flexShrink: 0 }}>
           <ToastHost toasts={toasts} onClose={closeToast} />
         </div>
@@ -254,7 +257,7 @@ function AppContent() {
         <ErrorBoundary>
         <CodingAgentPanel
           key={appState.activeThreadId || "no-thread"}
-          open={codingPanelOpen && codingPanelThreadRef.current === appState.activeThreadId}
+          open={codingVisible}
           onClose={() => setCodingPanelOpen(false)}
           workspaceRoot={
             (
@@ -264,8 +267,8 @@ function AppContent() {
             )?.workspace_root ?? null
           }
           messages={(appState.messages || []) as Array<{ role?: string; content?: string }>}
-          pageUrl={(appState as { lastTabUrl?: string }).lastTabUrl || null}
-          pageTitle={(appState as { lastTabTitle?: string }).lastTabTitle || null}
+          pageUrl={codingPage?.url}
+          pageTitle={codingPage?.title}
           seedGoal={codingPanelSeed}
           threadId={appState.activeThreadId}
           acpEnabled={appState.acpEnabled}

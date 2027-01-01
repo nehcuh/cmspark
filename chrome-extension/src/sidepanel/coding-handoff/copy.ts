@@ -1,10 +1,10 @@
+import type { CodingSessionState } from "../store/agentStore"
 // 编程接力 — user-visible copy (§5.7.6 UX Consistency Contract).
 // Components must import from here; no ad-hoc Chinese strings in UI chrome.
 
 export const codingHandoffCopy = {
   productName: "编程接力",
-  productBlurb:
-    "侧栏监视 + 可选本机终端完整交互：在侧栏跑本机编程助手（Claude Code / Grok / Kimi / OpenCode / Pi 等）看时间线与确认；需要完整 TUI/权限时可开模式 C 本机终端。",
+  productBlurb: "把任务交给本机助手。每轮都能先核对问题、目录和接收方。",
   outboundContrast:
     "对照：若要让本机编程 Agent 使用已登录浏览器 → 设置中的 Outbound MCP，不是本面板。",
 
@@ -74,7 +74,7 @@ export const codingHandoffCopy = {
   modeReview: "审查",
   modeDraft: "起草",
   modeFootnote:
-    "会话模式 = 任务意图，≠ 外部进程权限担保。外部 Agent 作为独立进程仍可能写盘；CMspark 不承诺沙箱隔离。",
+    "审查和起草只说明任务意图。外部助手由本机运行，仍可能修改文件。",
 
   // Offer / package
   offerTitle: "编程助手",
@@ -136,11 +136,53 @@ export const codingHandoffCopy = {
   panelEmbeddedTerminalHint:
     "打开的是本插件的终端页；请回到侧栏确认后才启动，Agent 自身可能还需先登录。",
 
-  /** CLI bridge is one-shot; multi-turn composer disabled with this reason. */
-  cliComposerDisabled:
-    "CLI 为一次性桥接，侧栏不可多轮发送。请用本机终端交互，或等待 Agent 支持 ACP 协议会话。",
-  cliComposerPlaceholder: "CLI 一次性会话 — 请用本机终端继续",
-  acpComposerPlaceholder: "继续对编程助手说…（侧栏监视）",
+  followupMode: "追问方式",
+  followupQuestion: "下一问",
+  chooseMode: "选择追问方式",
+  resume: "接续原会话",
+  excerpt: "另开会话，附上轮摘录",
+  fresh: "另开会话，仅发新问题",
+  resumeNote: "助手会读取原会话。上一轮核对失败时，本次追问不会发出。",
+  excerptNote: "发送新问题和上轮输出摘录。较长的摘录会截短，可在确认时查看。",
+  freshNote: "只交给助手新问题和项目目录，不附上轮输出或页面。",
+  modeMissing: "请先选定追问方式。助手可能把项目内容发给云模型。",
+  preparingDraft: "可先写下一问。本轮结束后请手动发送。",
+  cliMode: "命令行助手每轮单独启动。",
+  acpComposerPlaceholder: "继续提问，或补充限制条件…",
+  sendFollowup: "发送追问",
+  unknownDelivery: "送达情况未知。请先核对本机任务，避免重复发送。",
+  checkedForRetry: "已核对，保留草稿并允许重试",
+  awaitingForward: "正在提交到本机服务…",
+  awaitingAck: "已转发，等待本机批准与受理。",
+  admitted: "本机已受理，等待这一轮的结果。",
+  kept: "原稿已保留。",
+  previous: "查看上次提交的原文",
+  copyPrevious: "复制上次原文",
+  retainedDraft: "另有草稿",
+  draftCapacity: "本页草稿已满，请先清理闲置草稿。",
+  disconnected: "本机服务未连接，草稿暂存在本页。",
+  workspaceChanged: "请切回本轮的项目目录后再发送。",
+  previewPage: "附带当前页标题和链接",
+  newTask: "新任务",
+  inspect: "查看本次运行",
+  inspectFailed: "无法核对这次运行。请确认项目目录和本机服务。",
+  inspectPending: "正在核对…",
+  status(session: CodingSessionState) {
+    if (session.error === "expired") return "已过期"
+    if (session.executionPhase === "closing") return "正在关闭"
+    if (session.cancelConfirmed || session.cancelled || session.terminalKind === "cancelled") return "已停止"
+    if (session.stopReason === "refusal") return "助手已拒绝"
+    if (session.stopReason === "max_tokens" || session.stopReason === "max_turn_requests") return "已达上限，结果不完整"
+    if (session.stopReason === "invalid") return "助手返回了无效的结束状态"
+    if (session.terminalKind === "failed" || session.error) return "未能完成"
+    if (session.state === "offered") return "待启动"
+    if (session.state === "confirmed") return "待启动（已确认）"
+    if (session.executionPhase === "preparing") return "正在准备"
+    if (session.state === "running") return "运行中"
+    if (session.partial) return "结果不完整"
+    if (session.terminalKind === "closed") return "已完成"
+    return "已结束，结果待核对"
+  },
 
   // Phase B
   spawnTitle: "启动编程助手",
@@ -164,7 +206,7 @@ export const codingHandoffCopy = {
   modeBadgeReview: "审查",
   modeBadgeDraft: "起草",
   /** Checkbox before ACP start (cloud disclosure) */
-  disclosureCheckbox: "我知悉：代码/页面摘要可能发送到该 Agent 的云模型",
+  disclosureCheckbox: "我了解助手可能把代码和附带的内容发送到云模型",
   disclosureBlocked: "请先勾选云模型披露确认",
 
   // Discovery status (settings + panel)
@@ -174,7 +216,7 @@ export const codingHandoffCopy = {
   discoveredNeedEnable:
     "首次启动会自动开启本机 Agent 会话能力（仍会弹确认）。之后输入与输出都在本面板。",
   rediscoverHint: "检测与总开关无关：未启用时仍会列出本机已安装助手。",
-  firstRunNote: "点下方启动即可在侧栏运行本机 Agent；复制任务包只是没有本机 Agent 时的备选。",
+  firstRunNote: "每一轮都需确认。草稿只保留在当前面板中。",
 
   // Errors
   agentNotFound: "找不到编程助手",

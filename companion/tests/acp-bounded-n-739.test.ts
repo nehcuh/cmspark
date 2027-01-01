@@ -2,6 +2,7 @@
  * No native child, configured CLI, provider or real config is evaluated. */
 import { hasPrototypePollutionKey, isPrototypePollutionKey } from "../src/security/object-keys"
 import * as types from "../src/acp/types"
+import * as confirmCopy from "../src/acp/confirm-copy"
 import { isLlmProtocol, llmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint } from "../src/llm/protocol"
 import test from "node:test"
 import assert from "node:assert/strict"
@@ -120,7 +121,7 @@ function fixture(n = 1, platform = "linux") {
     if (name === "../logger") return imports["../logger"]
     if (name === "./manager") return { getAcpManager: () => manager }
     if (name === "./discover") return { discoverCodingAgents: () => [] }
-    if (name === "./confirm-copy") return { formatAcpStartConfirmCode: () => "INERT_CONFIRM", formatAcpApplyConfirmCode: () => "INERT_CONFIRM" }
+    if (name === "./confirm-copy") return confirmCopy
     if (name === "./git-status") return { getWorkspaceGitStatus: deny }
     throw Error("UNADMITTED_HANDLER_IMPORT")
   } }).handleAcpWsMessage

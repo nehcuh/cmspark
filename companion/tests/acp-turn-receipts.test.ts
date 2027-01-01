@@ -134,6 +134,8 @@ test("a routed read only reaches the confirmation bound to the current start", a
   assert.equal(global, 0)
   assert.equal(prompts.length, 1)
   assert.equal(prompts[0].toolName, "acp_permission")
+  assert.equal(prompts[0].fullPreview, prompts[0].code)
+  assert.match(prompts[0].fullPreview, /sample\.md/)
   assert.equal(prompts[0].autoConfirmEligible, false)
   assert.equal(f.trace().find(m => m.id === "permission").result.outcome.optionId, "no-once-17")
 })
@@ -157,6 +159,7 @@ test("a long previous handback cannot erase the current question or escape its f
   assert.ok(followup.ok)
   assert.ok(followup.session.goal.length <= 8000)
   assert.match(followup.session.goal, /精确的新问题/)
+  assert.equal(f.manager.inspectSession(followup.session.session_id, "owner")?.goal, "精确的新问题")
   assert.match(followup.session.goal, /<<<END_UNTRUSTED_ACP_HANDBACK>>>/)
   assert.match(followup.session.goal, /truncated/)
   f.manager.cancel(followup.session.session_id)
@@ -267,7 +270,8 @@ async function routed(t: TestContext) {
   const inspect = (extra: object = {}) => handleAcpWsMessage("acp.session.inspect", { ...request, ...extra }, ctx)
   const start = (extra: object = {}) => handleAcpWsMessage("acp.ui_start", { request_id: "send", user_gesture: true,
     cloud_disclosure_accepted: true, thread_id: "owner", agent_id: "peer", goal: "新问题", workspace_root: f.workspace, ...extra }, ctx)
-  return { ...f, prompt, inspect, start, approvals, state }
+  const apply = (extra: object = {}) => handleAcpWsMessage("acp.apply_diff", { ...request, ...extra }, ctx)
+  return { ...f, prompt, inspect, start, apply, approvals, state }
 }
 
 test("the acknowledged successor is linked to this request, replay cannot prompt twice", { timeout: 10000 }, async t => {
@@ -412,3 +416,102 @@ for (const scenario of ["stopped", "failed", "timeout", "split", "stderr"]) {
     assert.equal(fs.existsSync(path.join(f.workspace, "new.md")), false)
   })
 }
+
+test("a read cannot inherit approval after the requesting workspace is retired", async t => {
+  const f = setup(t, { permission: {} })
+  let owns = true
+  await f.manager.start(f.session.session_id, { admitted: false, ownsWorkspace: () => owns,
+    requestConfirmation: async () => {
+      owns = false
+      return { approved: true, reason: "approved", confirmationId: "here" }
+    } })
+  assert.equal(owns, false)
+  assert.equal(f.trace().find(m => m.id === "permission").result.outcome.optionId, "no-once-17")
+})
+
+function proposeFiles(f: Awaited<ReturnType<typeof routed>>, count: number) {
+  f.session.pending_diffs = Array.from({ length: count }, (_, i) => ({
+    relPath: `patch-${i}.md`, isNew: true, isDelete: false, newContent: `line-${i}\n`, applyable: true,
+    hunk: `diff --git a/patch-${i}.md b/patch-${i}.md\n--- /dev/null\n+++ b/patch-${i}.md\n@@ -0,0 +1 @@\n+line-${i}\n`,
+  }))
+}
+
+test("patch review includes even the last file and binds to the exact approved set", async t => {
+  const f = await routed(t)
+  proposeFiles(f, 24)
+  f.state.approve = false
+  assert.equal((await f.apply()).type, "acp.apply_diff.denied")
+  assert.match(f.approvals[0].fullPreview!, /patch-23\.md/)
+  assert.match(f.approvals[0].fullPreview!, /\+line-23/)
+  f.state.approve = true
+  const reply = await f.apply({ paths: ["patch-23.md"], request_id: "apply-subset" })
+  assert.equal(reply.type, "acp.apply_diff.result")
+  assert.equal(fs.readFileSync(path.join(f.workspace, "patch-23.md"), "utf8"), "line-23\n")
+  assert.equal(fs.existsSync(path.join(f.workspace, "patch-0.md")), false)
+  assert.doesNotMatch(f.approvals[1].fullPreview!, /patch-22/)
+})
+
+for (const change of ["workspace", "patch", "owner"] as const) test(`stale approval never writes after changed ${change}`, async t => {
+  const f = await routed(t)
+  proposeFiles(f, 1)
+  f.state.during = () => {
+    if (change === "workspace") f.state.root = root
+    if (change === "owner") f.state.role = "worker"
+    if (change === "patch") f.session.pending_diffs![0].newContent = "different"
+  }
+  assert.equal((await f.apply()).type, "error")
+  assert.equal(f.approvals.length, 1)
+  assert.equal(fs.existsSync(path.join(f.workspace, "patch-0.md")), false)
+})
+
+test("empty selection cannot expand to an approval for every file", async t => {
+  const f = await routed(t)
+  proposeFiles(f, 1)
+  assert.equal((await f.apply({ paths: [] })).type, "error")
+  assert.equal(f.manager.applyPendingDiffs(f.session.session_id, { paths: [] }).ok, false)
+  assert.equal(f.approvals.length, 0)
+  assert.equal(fs.existsSync(path.join(f.workspace, "patch-0.md")), false)
+})
+
+test("the model tool uses the same complete patch disclosure, and changed content revokes the decision", { timeout: 10000 }, async t => {
+  const f = await routed(t)
+  const { runL2ToolAdmission } = await import("../src/tool/l2-admission")
+  const { SecurityConfirmationManager } = await import("../src/security-confirmation")
+  const { WebSocket } = await import("ws")
+  const confirmations = new SecurityConfirmationManager()
+  const previews: string[] = []
+  const ws = { readyState: WebSocket.OPEN, send(raw: string) {
+    const frame = JSON.parse(raw)
+    if (frame.type !== "security.confirmation.request") return
+    previews.push(frame.full_preview)
+    f.state.during()
+    queueMicrotask(() => confirmations.respondFrom(frame.confirmation_id, true, ws))
+  } } as unknown as import("ws").WebSocket
+  const admit = (id: string, tool = "acp_apply_diff") => runL2ToolAdmission({
+    toolName: tool, finalParams: { session_id: id, __thread_id: "owner" }, toolCallId: "acp-review", startedAt: Date.now(),
+    ws, sessionId: "acp-review", actingThreadId: "owner", isOutboundMcpCall: false,
+    logToolFinish() {}, securityConfirmations: confirmations,
+    getThreadManager: () => ({ get: (tid: string) => tid === "owner" ?
+      { id: "owner", agent_role: f.state.role, workspace_root: f.state.root } : null }) as any,
+    getCachedTabUrl: () => undefined, getDomainFromUrl: () => "",
+    computerRateLimiter: async () => { throw Error("unexpected computer rate limit") },
+    activeTrayConfirmsByWs: new WeakMap(), clients: new Set([ws]),
+    wsAuthGet: () => ({ authenticated: true, surface: "panel", origin: "chrome-extension://acp-review" }),
+  })
+  proposeFiles(f, 24)
+  f.state.approve = false
+  await f.apply()
+  f.state.during = () => { f.session.pending_diffs![0].newContent = "replaced" }
+  const result = await admit(f.session.session_id)
+  assert.deepEqual(previews, [f.approvals[0].fullPreview])
+  assert.ok(!result.ok)
+  assert.match(result.result.error, /发生变化/)
+  const followup = f.manager.followup({ parentSessionId: f.session.session_id, goal: "复核交付", continuation: "fresh" })
+  assert.ok(followup.ok)
+  f.state.during = () => { followup.session.goal = "different" }
+  const start = await admit(followup.session.session_id, "acp_start_session")
+  assert.ok(!start.ok)
+  assert.match(previews[1], /复核交付/)
+  assert.doesNotMatch(previews[1], /different/)
+  assert.match(start.result.error, /发生变化/)
+})

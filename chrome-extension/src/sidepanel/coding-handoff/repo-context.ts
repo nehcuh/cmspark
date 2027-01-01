@@ -88,3 +88,18 @@ export function formatPageContext(opts: {
 export function cloneCommand(repo: RepoHint): string {
   return `git clone ${repo.url}.git`
 }
+
+/** A page attachment is always opt-in. Never forward embedded login details,
+ * query parameters or fragments (including private app-internal URLs). */
+export function codingPagePreview(raw?: string | null, title?: string | null) {
+  if (!raw) return
+  try {
+    const url = new URL(raw)
+    if (!["https:", "http:"].includes(url.protocol)) return
+    const pageUrl = url.origin + url.pathname
+    const pageTitle = title?.trim().slice(0, 500)
+    const repo = parseRepoFromUrl(pageUrl)
+    const page = formatPageContext({ pageUrl, pageTitle, repo: repo?.kind !== "other" ? repo : null })
+    return page.length <= 4_000 ? { pageUrl, pageTitle, page } : undefined
+  } catch { return }
+}

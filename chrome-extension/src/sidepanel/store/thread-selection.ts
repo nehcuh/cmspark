@@ -109,6 +109,7 @@ export function removeThreads(state: AgentState, ids: readonly string[]): AgentS
   }
   const next = {
     ...state, threads, messagesByThreadId, threadBusyById, contextCompactedByThreadId,
+    codingDrafts: Object.fromEntries(Object.entries(state.codingDrafts || {}).filter(([, d]) => !removed.has(d.threadId))),
     messagesCacheOrder: state.messagesCacheOrder.filter(id => !removed.has(id)),
     fleetSuggestByThreadId: pruneFleetSuggestions(state.fleetSuggestByThreadId, threads),
   }

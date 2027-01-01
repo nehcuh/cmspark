@@ -1,3 +1,4 @@
+import { useActiveTab } from "../hooks/useActiveTab"
 import { useChatContext } from "../utils/chat-context"
 // Chat message list with streaming support
 
@@ -2054,34 +2055,8 @@ export function EmptyState({ level, includePage = true }: {
   level: "chat" | "browser" | "computer"
   includePage?: boolean
 }) {
-  const [pageTitle, setPageTitle] = useState<string | null>(null)
+  const pageTitle = useActiveTab(includePage)?.title ?? null
   const [omitPage, setOmitPage] = useState(false)
-
-  useEffect(() => {
-    if (!includePage) return
-    const refresh = () => {
-      chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
-        if (chrome.runtime.lastError) {
-          setPageTitle(null)
-          return
-        }
-        setPageTitle(tabs[0]?.title ?? null)
-      })
-    }
-    refresh()
-    const onActivated = () => refresh()
-    const onUpdated = (_tabId: number, changeInfo: chrome.tabs.TabChangeInfo) => {
-      if (changeInfo.status === "complete" || changeInfo.title || changeInfo.url) {
-        refresh()
-      }
-    }
-    chrome.tabs.onActivated.addListener(onActivated)
-    chrome.tabs.onUpdated.addListener(onUpdated)
-    return () => {
-      chrome.tabs.onActivated.removeListener(onActivated)
-      chrome.tabs.onUpdated.removeListener(onUpdated)
-    }
-  }, [includePage])
 
   const { title, hint, items, pageChip } = emptyStateCopy(level, !includePage || omitPage ? null : pageTitle)
   const rows: SuggestItem[] = items.map((it) =>

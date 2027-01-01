@@ -25,6 +25,7 @@ def choose_thread(page):
     row.focus()
     page.keyboard.press('Enter')
     expect(page.get_by_role('banner', name='状态栏')).to_have_attribute('data-active-thread-id', 'demo-0')
+    page.wait_for_function('window.pendingSelect===0 && !window.fixtureState.hydrating')
 
 def show_tools(page):
     nav = show_nav(page)
@@ -110,6 +111,7 @@ with tempfile.TemporaryDirectory(prefix='cmspark-workspace-') as directory:
           {'id':'a1','thread_id':'demo-0','role':'assistant','content':'已整理当前证据。\n\n### 需要补充的内容\n\n- 需求与开发任务已建立关联。\n- 测试对应提交仍待核对。\n\n'+'`https://devops.example.test/'+('long-path/'*25)+'`', 'created_at':'2026-09-07T10:01:00Z',
            'tool_calls':[{'id':'tc1','tool_name':'get_page_text','params':{},'status':'success','result':{'success':True,'data':{'content':'这是来自合成测试网页的实际展示文本。'*80}}}]}]
         page.set_viewport_size({'width':1440,'height':900})
+        expect(page.get_by_role('button',name='打开工作区导航',exact=True)).to_have_attribute('aria-expanded','true')
         choose_thread(page)
         page.evaluate('(messages)=>window.dispatchUI({type:"SET_MESSAGES",messages})',messages)
         details=page.get_by_role('button',name='展开 get_page_text 详情',exact=True)
@@ -130,6 +132,7 @@ with tempfile.TemporaryDirectory(prefix='cmspark-workspace-') as directory:
         page.set_viewport_size({'width':1440,'height':900})
         # #483 actual App owner isolation: A → B → A, including delayed events.
         page.evaluate("""() => {
+          window.dispatchUI({type:'SET_ACP_LIST',enabled:true,agents:[]});
           window.dispatchUI({type:'UPSERT_THREAD',thread:{...window.demoThreads[0],workspace_root:'/repo/owner-a'}});
           window.dispatchUI({type:'UPSERT_THREAD',thread:{...window.demoThreads[1],workspace_root:'/repo/owner-b'}});
           window.dispatchUI({type:'ACP_SESSION_EVENT',event:{session_id:'coding-a',thread_id:'demo-0',state:'running',agent_id:'Fixture A',transport:'acp',mode:'propose_diff',workspace_root:'/repo/owner-a',progress_tail:'OWNER_A_PROGRESS'}});
@@ -152,11 +155,17 @@ with tempfile.TemporaryDirectory(prefix='cmspark-workspace-') as directory:
         page.evaluate("window.dispatchUI({type:'ACP_SESSION_EVENT',event:{session_id:'coding-a',thread_id:'demo-0',state:'closed',progress_tail:'OWNER_A_LATE'}})")
         page.wait_for_timeout(100)
         assert coding.get_by_text('OWNER_B_PROGRESS',exact=True).is_visible(), 'A late event cannot replace B panel'
-        coding.get_by_placeholder('继续对编程助手说…（侧栏监视）',exact=True).fill('Continue owner B')
-        coding.get_by_role('button',name='发送',exact=True).click()
+        draft=coding.locator('[data-acp-followup] textarea')
+        draft.fill('Continue owner B')
+        assert coding.get_by_role('button',name='发送追问',exact=True).is_disabled()
+        assert not page.evaluate("window.sent.some(x=>x.type==='acp.session.prompt')")
         coding.get_by_role('button',name='停止编程会话',exact=True).click()
-        assert page.evaluate("window.sent.some(x=>x.type==='acp.session.prompt' && x.session_id==='coding-b' && x.thread_id==='demo-1')")
         assert page.evaluate("window.sent.some(x=>x.type==='acp.session.cancel' && x.session_id==='coding-b' && x.thread_id==='demo-1')")
+        page.evaluate("window.emitCoding({type:'acp.session.event',session_id:'coding-b',thread_id:'demo-1',state:'closed',terminal_kind:'cancelled',error:'cancelled',execution_phase:'released',partial:true})")
+        assert draft.input_value()=='Continue owner B'
+        coding.get_by_role('combobox',name='追问方式').select_option('fresh')
+        coding.get_by_role('button',name='发送追问',exact=True).click()
+        assert page.evaluate("window.sent.some(x=>x.type==='acp.session.prompt' && x.session_id==='coding-b' && x.thread_id==='demo-1' && x.request_id && x.continuation==='fresh')")
         page.screenshot(path=str(shots/'coding-owner-b.png'))
         page.evaluate("window.dispatchUI({type:'SET_ACTIVE_THREAD',threadId:'demo-0'});window.dispatchUI({type:'SET_MESSAGES',messages:[]})")
         page.wait_for_function("window.fixtureState.activeThreadId==='demo-0'")
@@ -164,7 +173,9 @@ with tempfile.TemporaryDirectory(prefix='cmspark-workspace-') as directory:
         assert chip.is_visible() and 'Fixture A' in chip.inner_text() and 'Fixture B' not in chip.inner_text()
         page.evaluate("window.dispatchEvent(new Event('cmspark:open-coding-handoff'))")
         coding.wait_for()
-        assert coding.get_by_text('OWNER_A_LATE',exact=True).is_visible()
+        assert coding.get_by_text('A complete',exact=True).is_visible()
+        assert page.evaluate("window.fixtureState.codingSessionsById['coding-a'].progressTail==='OWNER_A_LATE'")
+        assert draft.input_value()==""
         assert not coding.get_by_text('OWNER_B_PROGRESS',exact=True).count()
         # A delayed B folder/Git reply cannot change A's workspace context.
         page.evaluate("""() => {

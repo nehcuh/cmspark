@@ -20,6 +20,8 @@ export interface UseModalDialogOptions {
   open: boolean
   /** Invoked on Escape. Use a ref-backed handler (this hook stores the latest). */
   onClose: () => void
+  /** A nested confirmation may own Escape while the parent still owns Tab. */
+  closeOnEscape?: boolean
   /**
    * Element to focus when the dialog opens. Defaults to the first focusable
    * element inside the overlay. SecurityConfirmationDialog points this at the
@@ -39,7 +41,7 @@ export interface UseModalDialogOptions {
 // Focusable elements inside a modal. Mirrors the original query selector, plus
 // textarea/select/link for the broader set of dialogs this now serves.
 export const FOCUSABLE_SELECTOR =
-  'button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])'
+  'button, input, textarea, select, summary, a[href], [tabindex]:not([tabindex="-1"])'
 
 /**
  * Return the first and last focusable elements under `root`, or null if none.
@@ -48,7 +50,11 @@ export const FOCUSABLE_SELECTOR =
 export function getFocusableEdges(
   root: HTMLElement,
 ): { first: HTMLElement; last: HTMLElement } | null {
-  const list = root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+  // A disabled send button or children of a collapsed disclosure cannot
+  // receive focus. Letting one become an edge would strand keyboard users.
+  const list = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(el =>
+    !el.matches?.(":disabled, [hidden], [inert], [tabindex='-1']") && !el.closest?.("[inert]") &&
+    (!el.getClientRects || el.getClientRects().length > 0))
   if (!list.length) return null
   return { first: list[0], last: list[list.length - 1] }
 }
@@ -75,6 +81,8 @@ export function useModalDialog(opts: UseModalDialogOptions) {
   // (mirrors the denyRef pattern the security dialog already used).
   const onCloseRef = useRef(opts.onClose)
   onCloseRef.current = opts.onClose
+  const escape = useRef(true)
+  escape.current = opts.closeOnEscape !== false
 
   const { open, initialFocusRef, restoreFocus = true, deps = [] } = opts
 
@@ -94,7 +102,8 @@ export function useModalDialog(opts: UseModalDialogOptions) {
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return
+      if (e.key === "Escape" && escape.current) {
         e.preventDefault()
         e.stopPropagation()
         onCloseRef.current()
