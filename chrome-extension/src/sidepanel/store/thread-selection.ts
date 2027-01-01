@@ -101,12 +101,14 @@ export function removeThreads(state: AgentState, ids: readonly string[]): AgentS
   const threads = state.threads.filter(row => !removed.has(row.id))
   const messagesByThreadId = { ...state.messagesByThreadId }
   const threadBusyById = { ...state.threadBusyById }
+  const contextCompactedByThreadId = { ...state.contextCompactedByThreadId }
   for (const id of removed) {
     delete messagesByThreadId[id]
     delete threadBusyById[id]
+    delete contextCompactedByThreadId[id]
   }
   const next = {
-    ...state, threads, messagesByThreadId, threadBusyById,
+    ...state, threads, messagesByThreadId, threadBusyById, contextCompactedByThreadId,
     messagesCacheOrder: state.messagesCacheOrder.filter(id => !removed.has(id)),
     fleetSuggestByThreadId: pruneFleetSuggestions(state.fleetSuggestByThreadId, threads),
   }
@@ -114,7 +116,27 @@ export function removeThreads(state: AgentState, ids: readonly string[]): AgentS
   return selectThread(next, threads.find(row => !row.trashed_at)?.id ?? null, "removed")
 }
 
+// A fresh thread index can withdraw a summary after a history edit or a
+// retention change. Do not let a transient banner resurrect its text.
+function clearReplacedSummaries(state: AgentState, rows: Thread[], partial = false): AgentState {
+  const live = state.contextCompactedByThreadId
+  if (!Object.keys(live).length) return state
+  let next = live
+  for (const row of rows) {
+    if (!live[row.id] || (partial && !Object.hasOwn(row, "runtime_context_budget"))) continue
+    const stored = row.runtime_context_budget
+    const previous = state.threads.find(t => t.id === row.id)?.runtime_context_budget
+    if (stored && stored.last_at === previous?.last_at && stored.summary_sha256 === previous?.summary_sha256 &&
+        stored.mode === previous?.mode && stored.rolling_summary === previous?.rolling_summary) continue
+    if (!stored && !previous && !live[row.id].rollingSummary && !live[row.id].handoff) continue
+    if (next === live) next = { ...live }
+    delete next[row.id]
+  }
+  return next === live ? state : { ...state, contextCompactedByThreadId: next }
+}
+
 export function upsertThread(state: AgentState, patch: Thread): AgentState {
+  state = clearReplacedSummaries(state, [patch], true)
   const threads = state.threads.some(row => row.id === patch.id)
     ? state.threads.map(row => row.id === patch.id ? { ...row, ...patch } : row)
     : [patch, ...state.threads]
@@ -128,6 +150,7 @@ export function upsertThread(state: AgentState, patch: Thread): AgentState {
 }
 
 export function updateThreadList(state: AgentState, threads: Thread[], scope?: "active" | "all" | "trash"): AgentState {
+  state = clearReplacedSummaries(state, threads)
   if (scope === "all" || scope === "trash") return { ...state, threads }
   const signature = threads.map(thread => thread.id).join("\n")
   const next = {

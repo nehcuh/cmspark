@@ -1,3 +1,4 @@
+import { clientThreadFrame } from "./threads/client-view"
 import { armDesktopMaximum, desktopMaximumStatus, hasDesktopMaximum, reviewDesktopMaximum, revokeDesktopMaximum } from "./computer/desktop-maximum"
 import {
   abortLlmLoopsForPanel, abortThreadChat, claimThreadRun, finishThreadRun,
@@ -1005,7 +1006,7 @@ export async function handleMessage(
   try {
     const result = await dispatchMessage(msg, services, session)
     // Committed project mutations carry their authoritative result; do not re-read after commit.
-    return msg.type?.startsWith("project.") || msg.type === "thread.project.set" ? result : projectReplyProjection(services.threadManager, result)
+    return clientThreadFrame(msg.type?.startsWith("project.") || msg.type === "thread.project.set" ? result : projectReplyProjection(services.threadManager, result))
   } finally { releaseAdmission() }
 }
 
@@ -4402,6 +4403,10 @@ async function dispatchMessage(
     }
 
     // --- Mission Packs (P0) ---
+    case "fleet.review": {
+      const { handleFleetReview } = await import("./message-router/handlers/fleet-review")
+      return handleFleetReview(rest, threadManager, session)
+    }
     case "fleet.followup.choose": {
       const { handleFleetFollowupChoice } = await import("./message-router/handlers/fleet-followup")
       return handleFleetFollowupChoice(rest, threadManager, session)

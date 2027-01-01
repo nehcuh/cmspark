@@ -55,6 +55,8 @@ export const tokens = {
   brandRed: "#d97757",
 
   success: tone("success"),
+  successText: tone("successText"),
+  dangerText: tone("dangerText"),
   successSoft: tone("successSoft"),
   warning: tone("warning"),
   warningSoft: tone("warningSoft"),

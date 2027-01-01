@@ -27,6 +27,8 @@ export const workspacePalette = {
   sendDisabledBg: ["#eae7f0", "#40394d"],
   userBubbleText: ["#ffffff", "#251953"],
   success: ["#059669", "#83d5ae"],
+  successText: ["#047857", "#83d5ae"],
+  dangerText: ["#b42318", "#ffa8a5"],
   warning: ["#d97706", "#e8b569"],
   danger: ["#dc2626", "#ef9693"],
   successSoft: ["#ecfdf5", "#263d31"],

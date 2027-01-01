@@ -1,6 +1,6 @@
 /** Pure Settings copy + Save-guard helpers for llm.context_window (B0 / #268). */
 
-import type { ConnectionState } from "../types"
+import type { ConnectionState, SummaryReuse, Message } from "../types"
 
 const TINY = 16000
 const FLOOR = 128000
@@ -60,4 +60,50 @@ export function settingsRevisionNotice(state: {
   if (state.configRevision) return null
   if (state.connectionState === "connected") return { tone: "status", text: "当前 Companion 未提供配置版本，请升级后保存草稿。" }
   return { tone: "status", text: "尚未连接到 Companion，草稿已保留，连接后才能保存。" }
+}
+
+export function parseSummaryReuse(value: unknown): SummaryReuse | undefined {
+  return value === "exact" || value === "incremental" || value === "retained" || value === "fresh" ? value : undefined
+}
+
+export function summaryReuseLabel(value: unknown): string {
+  switch (parseSummaryReuse(value)) {
+    case "exact": return "沿用上次摘要"
+    case "incremental": return "仅整理新增内容"
+    case "retained": return "保留本轮摘要"
+    case "fresh": return "已生成新摘要"
+    default: return ""
+  }
+}
+
+function count(n: unknown): n is number { return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 }
+
+export function parsePromptCache(value: unknown): Message["prompt_cache"] {
+  if (!value || typeof value !== "object") return
+  const { requests, reported, input_tokens, cached_input_tokens } = value as NonNullable<Message["prompt_cache"]>
+  if (!count(requests) || !requests || !count(reported) || reported > requests) return
+  if (!reported) return { requests, reported }
+  if (!count(input_tokens) || !input_tokens || !count(cached_input_tokens) || cached_input_tokens > input_tokens) return
+  return { requests, reported, input_tokens, cached_input_tokens }
+}
+
+/** Apply the same validation to live and hydrated receipts. No estimates. */
+export function cacheCopy(value: unknown) {
+  const receipt = parsePromptCache(value)
+  if (!receipt) return
+  const { requests, reported, input_tokens: input, cached_input_tokens: read } = receipt
+  if (!reported || !input || read === undefined) {
+    return { short: "模型缓存未报告", detail: `本轮主对话共 ${requests} 次请求，服务未提供完整的缓存读数。` }
+  }
+  const share = read * 100 / input
+  const percent = read && share < 0.1 ? "<0.1%" : read < input && share > 99.9 ? ">99.9%" : `${Number(share.toFixed(1))}%`
+  return {
+    short: `模型缓存 ${percent}${reported < requests ? "（部分请求）" : ""}`,
+    detail: `本轮主对话 ${reported}/${requests} 次请求有读数，${input.toLocaleString("zh-CN")} 个输入 token 中有 ${read.toLocaleString("zh-CN")} 个来自缓存。`,
+  }
+}
+
+export function compactTokenCopy(before: unknown, after: unknown): string {
+  return count(before) && count(after) && before > 0 && after > 0
+    ? `约 ${before.toLocaleString("zh-CN")} → ${after.toLocaleString("zh-CN")} token` : ""
 }

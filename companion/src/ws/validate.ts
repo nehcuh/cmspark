@@ -1,3 +1,4 @@
+import { validReviewRequest } from "../orchestrator/fleet-review"
 import { isSttModelId } from "../voice/local-stt-models"
 import { validMiniTranslationRequest } from "../mini/translation-contract"
 import { validChatContext } from "../llm/chat-context"
@@ -1534,6 +1535,8 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
     },
     // ADR-015 multi-agent fleet / Confirm Center
     "fleet.status": () => ({ valid: true }),
+    "fleet.review": (m) => validReviewRequest(m) ? { valid: true }
+      : { valid: false, error: "fleet.review requires the current parent, plan or run and a user gesture" },
     "fleet.followup.choose": (m) => {
       const verifyEffect = m.action === "verify_external_effect"
       const validOffer = verifyEffect ? /^[0-9a-f]{64}$/ : /^[0-9a-f-]{36}$/

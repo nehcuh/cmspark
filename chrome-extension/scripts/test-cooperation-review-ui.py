@@ -1,0 +1,120 @@
+"""Exercise the actual panel, WebSocket hook and reducer at an isolated transport."""
+from pathlib import Path
+import subprocess
+import tempfile
+from playwright.sync_api import sync_playwright, expect
+
+project = Path(__file__).resolve().parents[1]
+shots = Path(tempfile.gettempdir()) / "cmspark-review-shots"
+shots.mkdir(exist_ok=True)
+
+with tempfile.TemporaryDirectory() as out, sync_playwright() as p:
+    subprocess.run(["node", "scripts/render-workspace-fixture.cjs", out, "--real-hook"], cwd=project, check=True)
+    browser = p.chromium.launch(channel="chrome", headless=True)
+    page = browser.new_page(viewport={"width": 390, "height": 840}, locale="zh-CN", reduced_motion="reduce")
+    page.set_default_timeout(6500)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("https://**/*", lambda route: route.abort())
+    page.route("http://**/*", lambda route: route.abort())
+    page.goto((Path(out) / "index.html").as_uri())
+    page.wait_for_function("window.dispatchUI && window.runtimeListeners.size>0")
+    page.evaluate("""() => {
+      window.sendFrame = msg => {for(const fn of window.runtimeListeners) fn(msg,{id:chrome.runtime.id})}
+      window.ctx = {mode:'h1',dropped_count:48,tokens_before:35840,tokens_after:18300,summary_reuse:'incremental',
+        handoff:{goals:['确认上线条件'],constraints:['核对当前版本']},rolling_summary:'确认上线条件，核对当前版本。',last_at:new Date().toISOString()}
+      window.owner = {...window.demoThreads[0],agent_role:'orchestrator',orchestrator_run_id:'live',
+        cooperation_review:{plan_id:'p',run_id:'live',task_count:3,input_revision:1},runtime_context_budget:ctx}
+      window.dispatchUI({type:'SET_CONNECTION',state:'connected'})
+      window.dispatchUI({type:'SET_THREADS',threads:[owner,window.demoThreads[1]]})
+      window.dispatchUI({type:'SET_ACTIVE_THREAD',threadId:owner.id})
+      window.dispatchUI({type:'SET_MESSAGES',messages:[]})
+    }""")
+    page.wait_for_function("window.fixtureState.activeThreadId==='demo-0'")
+    page.evaluate("""() => {
+      const thread_id=owner.id
+      sendFrame({type:'thread.context_compacted',thread_id,...ctx,shrunk:false})
+      sendFrame({type:'chat.user',thread_id,message_id:'q',content:'周五可以发布吗？请核对最新的测试报告。'})
+      sendFrame({type:'chat.token',thread_id,content:'业务和回滚方案已通过。测试报告仍是上一个版本，需要补查当前版本的结果。'})
+      sendFrame({type:'chat.done',thread_id,message_id:'a',
+        prompt_cache:{requests:4,reported:3,input_tokens:24000,cached_input_tokens:18000}})
+      window.workers=['业务核验','测试报告','回滚方案'].map((alias,i)=>({id:'worker-'+i,alias,agent_role:'worker',
+        orchestrator_run_id:'live',parent_thread_id:owner.id,status:'idle',task_status:'completed',tab_locks:[]}))
+      sendFrame({type:'fleet.status',workers,locks:[]})
+      window.reviewRequests=()=>window.sent.filter(m=>m.type==='fleet.review')
+      window.reply=(request,more={})=>sendFrame({...request,checked_at:'2026-11-27T03:07:22Z',
+        plan:{id:'p',objective:'核对周五上线的三个条件',input_revision:1,accepted:false,semantic_truth_verified:false,outcome:'needs_evidence',
+        tasks:['业务规则','测试报告','回滚方案'].map((goal,i)=>({
+          id:['business','tests','rollback'][i],goal,worker_id:workers[i].id,accepted:i!==1,inputs_stale:false,
+          runtime_status:'completed',next_action:i!==1?'reuse_accepted_result':'spawn_worker_after_confirmation',
+          blocked_by:[],resource_blockers:[],required_capabilities_available:true,attempts_remaining:2,conflicts:[],
+          criteria:[{id:'current',description:i===1?'当前版本的测试全部通过':'满足上线条件',missing:i===1,
+            gate:i===1?{reason:'INPUT_VERSION_MISMATCH',expected_version:'v2.8',required:1,independent_sources:0,cited:0,counterexamples:0}:undefined,
+            decision:{passed:true,attempt:1,reason:i===1?'报告中列出的测试均通过':'材料已确认',references:1},
+            observations:i===1?[{attempt:1,locator:'record://TEST-128',version:'v2.7',relation:'supports',verification:'traced',cited:true}]:[]}]
+        }))}, ...more})
+    }""")
+    notice = page.get_by_test_id("context-notice-card")
+    expect(notice).to_contain_text("仅整理新增内容")
+    expect(notice).to_contain_text("35,840 → 18,300")
+    cache = page.locator(".cm-cache-receipt")
+    expect(cache).to_contain_text("75%（部分请求）")
+    cache.locator("summary").focus()
+    page.keyboard.press("Enter")
+    expect(cache).to_contain_text("3/4")
+    expect(cache).to_contain_text("18,000")
+    cache.locator("summary").blur()
+    page.screenshot(path=shots / "cache.png", animations="disabled")
+    entry = page.get_by_role("button", name="查看协作验收", exact=False)
+    entry.focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="子任务列表")
+    expect(dialog).to_be_visible()
+    refresh = dialog.get_by_role("button", name="刷新")
+    expect(refresh).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    expect(dialog.get_by_role("button", name="确认台")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(refresh).to_be_focused()
+    page.wait_for_function("reviewRequests().length===1")
+    page.evaluate("""() => {
+      reply(reviewRequests()[0], {thread_id:'foreign'})
+      reply(reviewRequests()[0], {run_id:'prior'})
+      reply(reviewRequests()[0], {id:'late'})
+    }""")
+    expect(dialog).not_to_contain_text("record://TEST-128")
+    page.evaluate("reply(reviewRequests()[0])")
+    expect(dialog).to_contain_text("验收进度　2/3")
+    expect(dialog).to_contain_text("证据版本不符")
+    expect(dialog).to_contain_text("record://TEST-128")
+    refresh.blur()
+    expect(dialog).to_contain_text("有效支持 0 条")
+    expect(dialog).to_contain_text("评审已引用")
+    expect(dialog.get_by_role("button", name="暂停", exact=True)).to_have_count(0)
+    for width, height, mode in [(390,840,"light"), (320,480,"dark"), (760,740,"light"), (1000,740,"dark"), (1440,910,"light")]:
+        page.set_viewport_size({"width": width, "height": height})
+        page.emulate_media(color_scheme=mode)
+        assert dialog.evaluate("root=>[...root.querySelectorAll('section,summary,div,li')].every(el=>el.scrollWidth<=el.clientWidth+1)")
+        expect(dialog.get_by_role("button", name="停止全部子任务")).to_be_in_viewport()
+        expect(refresh).to_be_in_viewport()
+        page.screenshot(path=shots / f"review-{width}-{mode}.png", animations="disabled")
+    page.evaluate("sendFrame({type:'fleet.status',workers:[{...workers[0],task_status:'running'},...workers.slice(1)],locks:[]})")
+    expect(dialog).to_contain_text("状态已变更")
+    expect(dialog.get_by_role("button", name="暂停", exact=True)).to_have_count(1)
+    expect(dialog).not_to_contain_text("record://TEST-128")
+    assert page.evaluate("reviewRequests().length") == 1
+    refresh.click()
+    page.wait_for_function("reviewRequests().length===2")
+    page.evaluate("reply(reviewRequests()[0])")
+    expect(dialog).not_to_contain_text("record://TEST-128")
+    page.evaluate("reply(reviewRequests()[1])")
+    expect(dialog).to_contain_text("record://TEST-128")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(entry).to_be_focused()
+    page.evaluate("sendFrame({type:'thread.updated',thread:{...owner,runtime_context_budget:null}})")
+    expect(notice).to_have_count(0)
+    assert not page.evaluate("sent.some(f=>f.type==='fleet.followup.choose'||f.type==='chat.create'||f.type==='fleet.stop_all')")
+    assert not errors, errors
+    browser.close()
+print("PASS local summary, provider cache, scoped evidence, refresh, revocation, keyboard and 5 sizes")

@@ -829,6 +829,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "todo.create":
       case "todo.update":
       case "todo.dismiss":
+      case "fleet.review":
       case "settings.assistant.propose":
       case "settings.assistant.apply":
       case "model.center.get":

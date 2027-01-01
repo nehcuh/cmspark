@@ -1,4 +1,5 @@
 import { takeCodingOperationReply, clearCodingOperationFeedback } from "../utils/coding-operation-send"
+import { parsePromptCache, parseSummaryReuse } from "../utils/context-window-copy"
 import { shouldApplyStreamEvent, type ThreadStreamEvent } from "../store/conversation-stream"
 export { shouldApplyStreamEvent, shouldApplyStreamEvent as shouldUpdateInspectBuffer, inspectTailSlice, shouldApplyStreamEvent as fileUploadedApplyToPanel } from "../store/conversation-stream"
 import { WorkspaceHints } from "../coding-handoff/workspace-hints"
@@ -472,11 +473,13 @@ export function useWebSocket() {
 
         case "chat.done": {
           const generationLimit = parseGenerationLimit(msg.generation_limit)
+          const receipt = parsePromptCache(msg.prompt_cache)
           stream({ type: "chat.done", roundLimit: msg.terminal === "round_limit", message: {
             id: msg.message_id || `${threadId}_assistant_${Date.now()}`,
             thread_id: threadId, role: "assistant", created_at: new Date().toISOString(),
             ...(typeof msg.content === "string" ? { content: msg.content } : {}),
             ...(typeof msg.reasoning_content === "string" && msg.reasoning_content ? { reasoning_content: msg.reasoning_content } : {}),
+            ...(receipt ? { prompt_cache: receipt } : {}),
             ...(Array.isArray(msg.retrieved_sources) ? { retrieved_sources: msg.retrieved_sources } : {}),
             ...(msg.knowledge_routing && typeof msg.knowledge_routing === "object" ? { knowledge_routing: msg.knowledge_routing } : {}),
             ...(generationLimit ? { generation_limit: generationLimit } : {}),
@@ -834,6 +837,7 @@ export function useWebSocket() {
               shrunk: msg.shrunk === true ? true : msg.shrunk === false ? false : undefined,
               mode:
                 msg.mode === "h1" ? "h1" : msg.mode === "m2" ? "m2" : "m1",
+              summaryReuse: parseSummaryReuse(msg.summary_reuse),
               rollingSummary:
                 typeof msg.rolling_summary === "string" ? msg.rolling_summary : undefined,
               handoff:

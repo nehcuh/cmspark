@@ -1142,3 +1142,61 @@ test("an exact receipt condition cannot be satisfied by a worker's positive inte
   const good = await reportEvidence(c, p, [{ version: "head-v2", quote: "status=passed" }])
   assert.equal((await reviewProof(c, p, good)).accepted, true)
 })
+
+test("current panel can inspect evidence on demand without exporting private checkpoints or stale reports", async () => {
+  const { handleMessage } = await import("../src/message-router")
+  const { validateWsMessage } = await import("../src/ws/validate")
+  const c = setup(), p = await evidencePlan(c, 2)
+  const proof = await reportEvidence(c, p, [
+    { version: "head-v2" },
+    { version: "head-v2", locator: "record://MIRROR", quote: "Mirror read" },
+  ])
+  await reviewProof(c, p, proof)
+  const owner = () => c.tm.get(c.parent.id)!
+  const frame = { type: "fleet.review", id: "review-01", thread_id: c.parent.id, plan_id: p.id,
+    run_id: owner().orchestrator_run_id, user_gesture: true }
+  const query = (extra = {}, current = true, surface: "panel" | "tray" = "panel") => handleMessage({ ...frame, ...extra },
+    { threadManager: c.tm, skillEngine: null as any, historyStore: null as any },
+    { surface, isCurrentSession: () => current, sendToExtension: () => assert.fail("private reply only"),
+      executeTool: async () => assert.fail("review cannot execute") })
+  assert.ok(validateWsMessage(frame).valid)
+  for (const patch of [{ user_gesture: false }, { id: "" }, { run_id: " ".repeat(2) }, { thread_id: "a".repeat(129) },
+    { plan_id: "x".repeat(65) }, { run_id: null, plan_id: undefined }]) assert.equal(validateWsMessage({ ...frame, ...patch }).valid, false)
+  const before = JSON.stringify(owner())
+  for (const reply of [await query({}, false), await query({}, true, "tray"), await query({ user_gesture: false }),
+    await query({ plan_id: "other" }), await query({ run_id: "other" }), await query({ thread_id: proof.source.thread_id })]) {
+    assert.equal(reply.type, "error")
+    assert.equal(reply.plan, undefined)
+  }
+  const reply = await query()
+  assert.equal(reply.type, "fleet.review")
+  assert.equal(reply.thread_id, c.parent.id)
+  assert.equal(reply.run_id, frame.run_id)
+  assert.equal(reply.plan.accepted, false)
+  assert.equal(reply.plan.semantic_truth_verified, false)
+  const check = reply.plan.tasks[1].criteria[0]
+  assert.equal(check.gate.reason, "INSUFFICIENT_INDEPENDENT_SOURCES")
+  assert.equal(check.gate.independent_sources, 1)
+  assert.equal(check.gate.required, 2)
+  assert.equal(check.gate.cited, 2)
+  assert.equal(check.missing, true)
+  assert.equal(check.decision.passed, true)
+  assert.equal(check.observations.length, 2)
+  assert.equal(check.observations[0].locator, "record://TEST-128")
+  assert.equal(check.observations[1].cited, true)
+  assert.doesNotMatch(JSON.stringify(reply), /quote_hash|origin_hash|fingerprint|process_id|execution_id|tool_call_id|All requested tests|PRIVATE_PAGE|Mirror read|context_version/)
+  assert.equal(JSON.stringify(owner()), before)
+  const listing = await query({ type: "thread.list" })
+  const row = listing.threads.find((r: any) => r.id === c.parent.id)
+  assert.equal(row.cooperation_review.plan_id, p.id)
+  assert.equal(row.cooperation_plan, undefined)
+  assert.equal(row.cooperation_tasks, undefined)
+  assert.equal(owner().cooperation_plan?.id, p.id, "projection does not mutate the internal record")
+
+  const wid = proof.source.thread_id, data = c.tm.getMessages(wid).find(m => m.role === "tool")!
+  c.tm.updateMessage(wid, data.id, { tool_calls: [{ ...data.tool_calls![0], result: { success: false } }] })
+  const changed = (await query()).plan.tasks[1].criteria[0]
+  assert.equal(changed.gate.reason, "NO_VERIFIED_SUPPORT")
+  assert.deepEqual(changed.observations, [])
+  assert.equal(changed.decision, undefined)
+})

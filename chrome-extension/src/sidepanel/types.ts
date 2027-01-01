@@ -32,6 +32,8 @@ export type McpDeclaredCapability =
 
 export type McpConnectionStatus = "disconnected" | "connecting" | "connected" | "error" | "dead"
 
+export type SummaryReuse = "fresh" | "exact" | "incremental" | "retained"
+
 export interface Thread {
   /** Read-only projection from Companion's canonical ProjectStore. */
   project_id?: string | null
@@ -66,6 +68,7 @@ export interface Thread {
   agent_role?: "normal" | "orchestrator" | "worker"
   parent_thread_id?: string | null
   orchestrator_run_id?: string | null
+  cooperation_review?: import("../shared/orchestrator/fleet-review").ReviewPointer | null
   worker_role_label?: string | null
   paused?: boolean
   /**
@@ -127,6 +130,7 @@ export interface Thread {
     last_at?: string
     mode?: "m1" | "m2" | "h1"
     dropped_count?: number
+    summary_reuse?: SummaryReuse
     tokens_before?: number
     tokens_after?: number
     rolling_summary?: string
@@ -354,6 +358,8 @@ export interface Message {
    * store adopt the persisted id by exact match instead of positional guessing.
    */
   client_message_id?: string
+  /** Paired, provider-reported input and read counts for this chat run only. */
+  prompt_cache?: { requests: number; reported: number; input_tokens?: number; cached_input_tokens?: number }
   /** Companion-attached knowledge ledger (Wave 1). Never model-authored. */
   retrieved_sources?: Array<{
     id: string

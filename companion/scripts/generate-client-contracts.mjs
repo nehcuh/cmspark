@@ -23,7 +23,7 @@ const projections = [
   ...[
     "computer/model-state-messages.ts", "computer/preview-availability.ts", "computer/qwen-vl-catalog.ts",
     "voice/local-stt-models.ts", "mini/translation-contract.ts", "brand-mark.ts", "workspace-palette.ts", "conversation-font.ts", "file-formats.ts", "image-data-url.ts", "ui-command.ts",
-    "threads/related.ts", "threads/recency.ts", "skills/semantic-match.ts", "skills/site-matcher.ts",
+    "orchestrator/fleet-review.ts", "threads/related.ts", "threads/recency.ts", "skills/semantic-match.ts", "skills/site-matcher.ts",
   ]
     .map(name => [name, `shared/${name}`]),
 ]

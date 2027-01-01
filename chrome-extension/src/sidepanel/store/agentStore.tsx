@@ -491,6 +491,7 @@ export interface AgentState {
       at: number
       shrunk?: boolean
       mode?: "m1" | "m2" | "h1"
+      summaryReuse?: import("../types").SummaryReuse
       rollingSummary?: string
       handoff?: {
         updated_at?: string
@@ -757,6 +758,7 @@ export type AgentAction =
       tokensAfter: number
       shrunk?: boolean
       mode?: "m1" | "m2" | "h1"
+      summaryReuse?: import("../types").SummaryReuse
       rollingSummary?: string
       handoff?: {
         updated_at?: string
@@ -1064,7 +1066,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       if (selected === state) return state
       if (selected.activeThreadId === state.activeThreadId &&
           selected.activeThreadSelectionRevision === state.activeThreadSelectionRevision) return selected
-      return { ...selected, pendingThreadFork: null }
+      return { ...selected, pendingThreadFork: null, fleetListOpen: false }
     }
     case "BEGIN_THREAD_FORK":
       if (!action.operationId || !action.sourceThread || action.sourceThread !== state.activeThreadId) return state
@@ -1330,6 +1332,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
             at: Date.now(),
             shrunk: action.shrunk,
             mode: action.mode,
+            summaryReuse: action.summaryReuse,
             rollingSummary: action.rollingSummary,
             handoff: action.handoff,
           },

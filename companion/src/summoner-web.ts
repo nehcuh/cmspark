@@ -5,6 +5,7 @@
  * chrome-extension:// and cmspark-tray://local. Tray dispatch uses the
  * existing summoner-stamped CompanionClient.
  */
+import { clientThreadFrame } from "./threads/client-view"
 import { isSttModelId, isTinyAsrModelId } from "./voice/local-stt-models"
 import {
   resolveSummonerStatusCode,
@@ -330,7 +331,7 @@ export function pushSummonerWebEvent(msg: unknown): boolean {
   const type = (msg as { type?: unknown }).type
   if (typeof type !== "string" || !SUMMONER_WEB_EVENT_ALLOW.has(type)) return false
   if (/confirm/i.test(type) && type !== "mcp.confirm.pending") return false
-  const projected = type === "meeting.capture.status" ? projectCaptureStatus(msg) : msg
+  const projected = type === "meeting.capture.status" ? projectCaptureStatus(msg) : clientThreadFrame(msg)
   if (!projected) return false
   if (type === "meeting.capture.status") {
     const status = projected as ReturnType<typeof projectCaptureStatus>

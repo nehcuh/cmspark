@@ -72,7 +72,7 @@ import {
   type IconProps,
 } from "../ui/icons"
 import { emptyStateCopy, type EmptyInvite } from "../empty-state-copy"
-import { compactBannerKind } from "../utils/context-window-copy"
+import { cacheCopy, compactBannerKind, compactTokenCopy, summaryReuseLabel } from "../utils/context-window-copy"
 import { truncationHonestyChip } from "../chat-shell-copy"
 import { RunProgress } from "./RunProgress"
 import {
@@ -168,6 +168,7 @@ export function ChatView() {
     [transcriptItems],
   )
   const [summaryOpen, setSummaryOpen] = useState(false)
+  useEffect(() => setSummaryOpen(false), [activeThreadId])
   const containerRef = useRef<HTMLDivElement>(null)
   /** Inner content grows with messages; ResizeObserver watches this for stick-to-bottom. */
   const contentRef = useRef<HTMLDivElement>(null)
@@ -212,28 +213,18 @@ export function ChatView() {
     mapBusy,
   })
   const activeThread = threads.find((t) => t.id === activeThreadId)
-  // Prefer live event summary; fall back to thread meta after reload/list.
-  const rollingSummary =
-    contextCompacted?.rollingSummary ||
-    activeThread?.runtime_context_budget?.rolling_summary ||
-    ""
-  const handoff =
-    contextCompacted?.handoff ||
-    activeThread?.runtime_context_budget?.handoff ||
-    null
-  const compactMode =
-    contextCompacted?.mode ||
-    activeThread?.runtime_context_budget?.mode ||
-    "m1"
-  const showCompactBanner =
-    !!contextCompacted ||
-    !!(
-      activeThread?.runtime_context_budget &&
-      (activeThread.runtime_context_budget.dropped_count ?? 0) > 0
-    )
-  // "none" falls through to the dropped-history copy, which already reads the
-  // runtime_context_budget fallback when no live event is stored.
+  // A live omit-only pass must never show the preceding stored summary.
+  const stored = activeThread?.runtime_context_budget
+  const compactMode = (contextCompacted ? contextCompacted.mode : stored?.mode) || "m1"
+  const rollingSummary = compactMode === "m1" ? "" :
+    (contextCompacted ? contextCompacted.rollingSummary : stored?.rolling_summary) || ""
+  const handoff = compactMode === "h1" ? (contextCompacted ? contextCompacted.handoff : stored?.handoff) : undefined
+  const dropped = contextCompacted?.droppedCount ?? stored?.dropped_count ?? 0
+  const showCompactBanner = !!contextCompacted || dropped > 0
   const compactBanner = compactBannerKind(contextCompacted)
+  const reuseLabel = rollingSummary || handoff ? summaryReuseLabel(contextCompacted ? contextCompacted.summaryReuse : stored?.summary_reuse) : ""
+  const compactTokens = compactTokenCopy(contextCompacted?.tokensBefore ?? stored?.tokens_before,
+    contextCompacted?.tokensAfter ?? stored?.tokens_after)
   // #321 PR-2: single scoped run-busy derivation (shared with FocusBand / App / FleetStrip).
   const scopedRunBusy = useScopedRunBusy()
   const lockCount = scopedRunBusy.lockCount
@@ -283,7 +274,7 @@ export function ChatView() {
     processingLabel ? "1" : "0",
   ].join(":")
 
-  // SoT §6: false-end banner when local turn idle but run still live
+  // SoT `6: false-end banner when local turn idle but run still live
   const fakeEndLabel =
     !threadBusy && runBusy
       ? intentOnly
@@ -425,77 +416,32 @@ export function ChatView() {
       <div className="cm-chat-content" ref={contentRef} style={styles.contentInner}>
         {showCompactBanner && (
           <NoticeCard tone="warning" role="status" testId="context-notice-card">
-            {compactBanner === "shrink" ? (
-              <>
-                <strong>工具结果已截断</strong>
-                （自动压缩未丢掉更早轮次，但最长工具正文改成了占位，避免半截 JSON）。
-                下方消息列表仍为完整原文。
-              </>
-            ) : compactBanner === "unknown" ? (
-              <>
-                <strong>上下文可能已被压缩</strong>
-                （当前 companion 版本未报告压缩细节）。
-                下方消息列表仍为完整原文；升级 companion 到 0.5.8+ 可查看准确信息。
-              </>
-            ) : compactBanner === "prompt" ? (
-              <>
-                <strong>上下文可能超预算</strong>
-                （当前为「仅提示」模式，未压缩）。
-                可在设置 → 模型与推理中改为「自动压缩」。
-                <button
-                  type="button"
-                  style={{
-                    marginLeft: 8,
-                    border: "none",
-                    background: "transparent",
-                    color: tokens.accent,
-                    cursor: "pointer",
-                    fontSize: 11,
-                    textDecoration: "underline",
-                    padding: 0,
-                  }}
-                  onClick={() =>
-                    dispatch({ type: "OPEN_SETTINGS_SECTION", section: "model" })
-                  }
-                >
-                  打开设置
-                </button>
-              </>
-            ) : (
-              <>
-                <strong>模型上下文已压缩</strong>
-                （约去掉{" "}
-                {contextCompacted?.droppedCount ??
-                  activeThread?.runtime_context_budget?.dropped_count ??
-                  "?"}{" "}
-                条请求侧消息
-                {compactMode === "h1"
-                  ? "，含结构化工作记忆"
-                  : compactMode === "m2"
-                    ? "，含滚动摘要"
-                    : ""}
-                ）。
-                下方消息列表仍为完整原文；模型可能看不到较早轮次。
-                {rollingSummary || handoff ? (
-                  <button
-                    type="button"
-                    style={{
-                      marginLeft: 8,
-                      border: "none",
-                      background: "transparent",
-                      color: tokens.accent,
-                      cursor: "pointer",
-                      fontSize: 11,
-                      textDecoration: "underline",
-                      padding: 0,
-                    }}
-                    onClick={() => setSummaryOpen(true)}
-                  >
-                    查看摘要
-                  </button>
-                ) : null}
-              </>
-            )}
+            <div style={{ fontSize: 12, lineHeight: 1.65 }}>
+              {compactBanner === "shrink" ? (
+                <><strong>工具结果已截断</strong> · 模型只看到长结果的占位提示，历史轮次保留。</>
+              ) : compactBanner === "unknown" ? (
+                <><strong>上下文可能已被压缩</strong> · 当前版本未报告具体变化。</>
+              ) : compactBanner === "prompt" ? (
+                <>
+                  <strong>上下文可能超预算</strong> · 当前只提醒，未压缩。
+                  <button type="button" style={styles.contextLink}
+                    onClick={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "model" })}>打开设置</button>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <strong>模型上下文已压缩</strong>
+                    {reuseLabel && <span> · {reuseLabel}</span>}
+                    {rollingSummary || handoff ? (
+                      <button type="button" style={styles.contextLink} onClick={() => setSummaryOpen(true)}>查看摘要</button>
+                    ) : null}
+                  </div>
+                  <div>模型省略了 {dropped} 条早期消息，聊天记录仍可查看。</div>
+                </>
+              )}
+              {compactTokens && (compactBanner === "shrink" || dropped > 0) &&
+                <div style={{ fontVariantNumeric: "tabular-nums" }}>{compactTokens}</div>}
+            </div>
         </NoticeCard>
         )}
         <SummarySheet
@@ -595,6 +541,14 @@ export function ChatView() {
             </button>
           </div>
         )}
+        {activeThreadId && activeThread?.cooperation_review && !activeThread.parent_thread_id &&
+          !processingLabel && !fakeEndLabel && (
+            <div style={styles.agentMsg}>
+              <button type="button" style={styles.reviewLink} onClick={() => dispatch({ type: "SET_FLEET_LIST_OPEN", open: true })}>
+                <IconBranch size={15} /> 查看协作验收 · {activeThread.cooperation_review.task_count} 项
+              </button>
+            </div>
+          )}
         {activeThreadId && fleetFollowup && (
           <div style={styles.agentMsg}>
             <FleetFollowupChoice threadId={activeThreadId} followup={fleetFollowup} />
@@ -712,6 +666,7 @@ const MessageRow = memo(function MessageRow({
   dispatch: any
 }) {
   const isUser = msg.role === "user"
+  const cache = msg.role === "assistant" ? cacheCopy(msg.prompt_cache) : undefined
   const hasLongContent = (msg.content?.length || 0) > LONG_CONTENT_THRESHOLD
   // SEC-C: a reloaded tool row's content IS the redacted-stub JSON
   // (companion llm/tool-batch-heal.ts persists JSON.stringify(safeResult)).
@@ -905,6 +860,14 @@ const MessageRow = memo(function MessageRow({
             {!isUser && Array.isArray(msg.retrieved_sources) ? (
               <RetrievedSourcesChips sources={msg.retrieved_sources} routing={msg.knowledge_routing} showEmpty />
             ) : null}
+            {cache && (
+              <details className="cm-cache-receipt" style={styles.cacheReceipt}>
+                <summary style={styles.cacheSummary}>
+                  <IconChevronDown size={12} /> {cache.short}
+                </summary>
+                <div>{cache.detail}</div>
+              </details>
+            )}
             {isUser && msg.files?.map((file, index) => (
               <DocumentWarning key={`${file.filename}-${index}`} filename={file.filename} warning={file.warning} />
             ))}
@@ -2029,6 +1992,10 @@ const inviteRowCSS = `
 // invisible buttons. The last message (`.is-last`) is always visible, and
 // coarse-pointer rows use the ⋯ fallback instead of this bar entirely.
 const quietActionsCSS = `
+  .cm-cache-receipt[open] summary { margin-bottom: 5px; }
+  .cm-cache-receipt:not([open]) svg { transform: rotate(-90deg) }
+  .cm-cache-receipt summary:hover { color: ${tokens.accent} }
+
   .cmspark-msg-actions button { min-height:26px; min-width:26px; border-radius:7px; }
   .cmspark-msg-actions button:is(:hover,:focus-visible) { color:${tokens.accentText}; background:${tokens.bgHover}; }
   .cmspark-msg-actions {
@@ -2623,6 +2590,20 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: tokens.radiusSm,
     fontSize: 12,
     cursor: "pointer",
+  },
+  contextLink: {
+    color: "inherit", background: "transparent", border: 0, padding: "4px 2px",
+    marginLeft: 8, fontSize: 12, fontWeight: 600, cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 3,
+  },
+  reviewLink: {
+    color: tokens.accent, background: "transparent", border: 0, cursor: "pointer",
+    padding: "4px 0", display: "inline-flex", alignItems: "center", fontSize: 13, gap: 6,
+  },
+  cacheReceipt: {
+    fontSize: 12, fontVariantNumeric: "tabular-nums", lineHeight: 1.6, color: tokens.textSecondary, marginTop: 4,
+  },
+  cacheSummary: {
+    cursor: "pointer", width: "fit-content", display: "flex", alignItems: "center", gap: 4, minHeight: 25, borderRadius: 5, listStyle: "none",
   },
   actionBtn: {
     background: "none",
