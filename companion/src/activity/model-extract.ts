@@ -58,7 +58,7 @@ export async function extractActivityImage(source: ActivitySource, image: Buffer
     const input = { base64: image.toString('base64'), width: 0, height: 0, title: '', url: '' }
     try {
       const host = new URL(normalizeVisionBaseUrl(model.base_url)).hostname
-      const localGemma = model.protocol !== 'anthropic' && ['localhost', '127.0.0.1', '[::1]'].includes(host) &&
+      const localGemma = (model.protocol ?? 'openai') === 'openai' && ['localhost', '127.0.0.1', '[::1]'].includes(host) &&
         /^(?:google\/)?gemma-4-/i.test(model.model_name)
       if (localGemma) model.max_tokens = Math.max(model.max_tokens, 2048)
       raw = (await analyzeImage(input, model, prompt, signal, { requireComplete: true, disableReasoning: localGemma,

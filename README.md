@@ -108,7 +108,7 @@ Companion **从不**调用 `chrome.sidePanel.open`；打不开侧栏时 toast **
     │           cmspark-agent               │
     │       (Node.js + TypeScript)          │
     │                                       │
-    │  - LLM 适配器 (OpenAI-compatible)     │
+    │  - LLM 适配器（四种消息格式）     │
     │  - 线程管理器 (消息历史, Context)      │
     │  - 技能引擎 (加载, 注入, 管理)         │
     │  - 工具调度器 (路由, 执行)             │
@@ -158,7 +158,7 @@ Companion **从不**调用 `chrome.sidePanel.open`；打不开侧栏时 toast **
 
 - **Node.js** ≥ 22.23.4 且 < 23（当前受支持的安全运行时范围；推荐使用 `nvm` 管理；发行 runtime 固定 22.23.4）
 - **Chrome / Edge** 浏览器（支持 Manifest V3 扩展）
-- **LLM API Key**（默认支持 DeepSeek，也可配置其他 OpenAI-compatible 服务）
+- **LLM API Key**（默认 DeepSeek，可在设置中选择消息格式和网关）
 
 ### 1. 克隆仓库并安装依赖
 
@@ -211,11 +211,23 @@ Companion 默认在 `ws://127.0.0.1:23401` 启动 WebSocket 服务。
 | 配置项 | 说明 | 默认值 |
 |--------|------|--------|
 | `api_key` | LLM API Key | 读取 `DEEPSEEK_API_KEY` 环境变量 |
+| `protocol` | 消息格式，省略时沿用历史配置 | `openai` |
 | `base_url` | API 基础地址 | `https://api.deepseek.com/v1` |
 | `model_name` | 模型名称 | `deepseek-v4-flash` |
 | `reasoning_effort` | 可选思考强度随模型与端点变化 | `medium`（中） |
 | `temperature` | 温度参数 | `0.7` |
 | `context_window` | 上下文窗口大小 | `512000` |
+
+在「设置 → 模型与服务 → 对话模型」选择协议。协议只决定请求格式，快速配置会同时填入地址和示例模型。选好模型并输入对应服务的密钥，点击「测试模型连接」，确认后再保存。视觉、翻译与活动提取可以单独配置。切换服务地址时请重新填写该地址的密钥。
+
+| 消息格式 | `protocol` | Base URL 示例 | 请求 |
+| --- | --- | --- | --- |
+| OpenAI Compatible | `openai` | `https://api.deepseek.com/v1` | `/chat/completions`，保留原来指定模型的工具调用特例 |
+| OpenAI Responses | `openai-responses` | `https://api.openai.com/v1` | `/responses`，对话和一次性任务均使用 `input` |
+| Anthropic Messages | `anthropic` | `https://api.anthropic.com/v1` | `/messages`，默认 `x-api-key` |
+| Gemini | `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `generateContent` 与 `streamGenerateContent`，默认 `x-goog-api-key` |
+
+中继服务请按其公布的格式与路径填写。Gemini 原生协议和 Google 的 OpenAI 兼容路径不同。协议和模型是否支持图像、工具、推理或缓存取决于实际服务。Responses 请求使用 `store: false`，工具循环需要的加密项和 Gemini 签名仅在当前请求链中回放。独立模型没有绑定服务时依旧遵循原有的用途继承规则。
 
 设置页按模型与端点显示支持的思考档位。仅支持开关的模型显示开启和关闭选项。更换模型时，已有设置会映射到该模型支持的档位。
 
@@ -808,7 +820,8 @@ cd companion && npm run menu-bar
 
 # LLM 设置（交互式 / 非交互式）
 cmspark-agent settings
-cmspark-agent settings --set api_key=sk-xxxxx --set model_name=gpt-4
+# 请通过管道以一行标准输入传入密钥，或预先设置 CMSPARK_API_KEY。密钥不放在命令参数中。
+cmspark-agent settings --set protocol=gemini --set base_url=https://generativelanguage.googleapis.com/v1beta --set model_name=gemini-2.5-flash --set-stdin api_key
 ```
 
 ### 安全说明
@@ -1007,7 +1020,7 @@ cmspark/
 | Service Worker | TypeScript (Manifest V3) |
 | Companion | Node.js + TypeScript |
 | 通信协议 | WebSocket (`ws` 库) |
-| LLM 适配 | OpenAI SDK (兼容任意 OpenAI-compatible 服务) |
+| LLM 适配 | OpenAI Chat Completions / Responses、Anthropic Messages、Gemini generateContent |
 | 数据库 | sql.js (SQLite) |
 | Skill 格式 | Markdown + YAML frontmatter |
 

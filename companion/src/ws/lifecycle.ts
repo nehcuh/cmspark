@@ -730,7 +730,7 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
   console.log(`[cmspark-agent] Model: ${config.llm.model_name} @ ${config.llm.base_url}`)
 
   // Vision model health check
-  if (config.vision?.enabled) {
+  if (config.vision?.enabled && (config.vision.protocol ?? "openai") === "openai") {
     try {
       const visionUrl = normalizeVisionBaseUrl(config.vision.base_url)
       const { throwIfLlmEndpointBlocked } = await import("../security")

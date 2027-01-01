@@ -103,7 +103,7 @@ export async function generateMeetingMinutes(params: {
       config: { ...params.config, rejectRedirects: true },
       temperatureCap: MEETING_MINUTES_TEMP_CAP,
       timeout: MEETING_MINUTES_TIMEOUT_MS,
-      ...(evidence.length && params.config.reasoning_effort === "none" && params.config.protocol !== "anthropic" &&
+      ...(evidence.length && params.config.reasoning_effort === "none" && (params.config.protocol ?? "openai") === "openai" &&
         isLoopbackVisionHost(params.config.base_url) ? { reasoningEffort: "none" as const } : {}),
       signal: params.signal,
     })

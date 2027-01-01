@@ -1,3 +1,4 @@
+import { llmProtocol, sameModelEndpoint, NEW_ENDPOINT_KEY } from "../llm/protocol"
 import { isMaskedApiKey, type LlmConfig } from "../config"
 import { buildContextRefsSystemSegment, type ContextRefInput } from "../threads/context-refs"
 import { extractThreadDigestQueued, isDigestStale } from "../threads/digest"
@@ -14,6 +15,7 @@ export type ChatThreadGateResult =
     }
 
 const LLM_OVERRIDE_KEYS = [
+  "protocol",
   "api_key",
   "base_url",
   "model_name",
@@ -99,7 +101,7 @@ export function resolveEffectiveLlmConfig(
 
   if (threadConfigOverride && typeof threadConfigOverride === "object") {
     for (const [key, val] of Object.entries(threadConfigOverride)) {
-      if (key in effective && val !== undefined && val !== null) {
+      if ((key === "protocol" || Object.hasOwn(effective, key)) && val !== undefined && val !== null) {
         ;(effective as unknown as Record<string, unknown>)[key] = val
       }
     }
@@ -113,6 +115,16 @@ export function resolveEffectiveLlmConfig(
     }
   }
 
+  llmProtocol(effective.protocol)
+  if (!sameModelEndpoint(globalLlm.base_url, effective.base_url)) {
+    const recipientKey = [msgOverride, threadConfigOverride].some(override =>
+      typeof override?.api_key === "string" && !!override.api_key && !isMaskedApiKey(override.api_key)
+      && (!override.base_url || sameModelEndpoint(String(override.base_url), effective.base_url)))
+    if (globalLlm.api_key && !recipientKey) {
+      throw new Error(NEW_ENDPOINT_KEY)
+    }
+    delete effective.extra_headers
+  }
   return effective
 }
 

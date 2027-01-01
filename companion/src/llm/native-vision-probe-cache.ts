@@ -2,10 +2,11 @@ import { likelyMultimodal } from "./reasoning-effort"
 
 /**
  * In-memory image-probe result from config.test.
- * Bound to {url, model} — never written to config.json.
+ * Bound to {protocol, url, model} — never written to config.json.
  */
 
 export type NativeVisionProbeEntry = {
+  protocol: string
   url: string
   model: string
   detected: boolean
@@ -41,8 +42,9 @@ export function normalizeProbeModel(model: string): string {
   return String(model || "").trim()
 }
 
-export function rememberNativeVisionProbe(url: string, model: string, detected: boolean): void {
+export function rememberNativeVisionProbe(url: string, model: string, detected: boolean, protocol = "openai"): void {
   cache = {
+    protocol,
     url: normalizeProbeUrl(url),
     model: normalizeProbeModel(model),
     detected: detected === true,
@@ -50,8 +52,8 @@ export function rememberNativeVisionProbe(url: string, model: string, detected: 
 }
 
 /** Exact url+model match only. Mismatch / empty cache → undefined. */
-export function lookupNativeVisionProbe(url: string, model: string): boolean | undefined {
-  if (!cache) return undefined
+export function lookupNativeVisionProbe(url: string, model: string, protocol = "openai"): boolean | undefined {
+  if (!cache || cache.protocol !== protocol) return undefined
   if (cache.url !== normalizeProbeUrl(url)) return undefined
   if (cache.model !== normalizeProbeModel(model)) return undefined
   return cache.detected
@@ -68,6 +70,7 @@ export type NativeVisionMode = "auto" | "on" | "off"
  * keyed {url,model} probe, else name heuristic. Unkeyed `detected` is ignored.
  */
 export function resolveNativeVision(opts: {
+  protocol?: string
   modelName?: string | null
   baseUrl?: string | null
   mode?: NativeVisionMode | boolean | null
@@ -80,5 +83,5 @@ export function resolveNativeVision(opts: {
   if (mode === "on") return true
   if (mode === "off") return false
   void opts.detected
-  return lookupNativeVisionProbe(opts.baseUrl || "", opts.modelName || "") ?? likelyMultimodal(opts.modelName, opts.baseUrl)
+  return lookupNativeVisionProbe(opts.baseUrl || "", opts.modelName || "", opts.protocol) ?? likelyMultimodal(opts.modelName, opts.baseUrl)
 }

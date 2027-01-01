@@ -2,10 +2,13 @@
  * LLM Provider abstraction (Anthropic protocol P0 / NODE2).
  *
  * Internal canonical model stays OpenAI chat/tool shape (L1).
- * Wire transport is protocol-specific (openai SDK vs Anthropic Messages fetch+SSE).
+ * Wire transports are protocol-specific. Both Chat and Responses use the OpenAI SDK.
  * Adapter / extract / title consume CanonicalStreamEvent / complete only (Node3).
  */
 
+import type { LiveGeminiPart, liveGeminiParts } from "./providers/gemini-convert"
+import { GeminiProvider } from "./providers/gemini"
+import { llmProtocol } from "./protocol"
 import type { LiveResponseItem, liveResponseItems } from "./providers/openai-responses"
 import type { LiveAnthropicBlock, liveAnthropicBlocks } from "./providers/anthropic-convert"
 import type { LlmConfig } from "../config"
@@ -51,6 +54,7 @@ export type CanonicalChatMessage =
       tool_calls?: CanonicalToolCall[]
       /** DeepSeek / thinking — internal only; dropped on Anthropic wire (M7). */
       reasoning_content?: string
+      [liveGeminiParts]?: LiveGeminiPart[]
       [liveResponseItems]?: LiveResponseItem[]
       [liveAnthropicBlocks]?: LiveAnthropicBlock[]
     }
@@ -81,7 +85,7 @@ export type CanonicalStreamEvent =
     }
   | { type: "reasoning"; text: string; replace?: boolean }
   | ({ type: "usage" } & CompleteUsage)
-  | { type: "done"; finish_reason?: string | null; liveBlocks?: LiveAnthropicBlock[]; responseItems?: LiveResponseItem[] }
+  | { type: "done"; finish_reason?: string | null; liveBlocks?: LiveAnthropicBlock[]; responseItems?: LiveResponseItem[]; geminiParts?: LiveGeminiPart[] }
 
 export interface StreamChatParams {
   rejectRedirects?: boolean
@@ -165,7 +169,8 @@ export interface LlmProvider {
  * Adapter / extract / title consume this (Node3 production wiring).
  */
 export function createProvider(llmConfig: LlmConfig): LlmProvider {
-  const protocol = llmConfig.protocol ?? "openai"
+  const protocol = llmProtocol(llmConfig.protocol)
+  if (protocol === "gemini") return new GeminiProvider(llmConfig)
   if (protocol === "anthropic") {
     return new AnthropicProvider(llmConfig)
   }

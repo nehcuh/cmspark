@@ -1,3 +1,5 @@
+import { ProtocolOptions } from "./ProtocolOptions"
+import { llmProtocol, type LlmProtocol } from "../utils/protocol"
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 import { useAgentStore } from "../store/agentStore"
 import {
@@ -48,7 +50,7 @@ type Draft =
     } & CommonDraft)
   | ({
       mode: "custom"
-      protocol: "openai" | "anthropic"
+      protocol: LlmProtocol
       base_url: string
       model_name: string
       api_key: string
@@ -704,7 +706,7 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
     )
   }
 
-  const updateCustomIdentity = (patch: { protocol?: "openai" | "anthropic"; base_url?: string; model_name?: string }) => {
+  const updateCustomIdentity = (patch: { protocol?: LlmProtocol; base_url?: string; model_name?: string }) => {
     if (draft.mode !== "custom") return
     const nextProtocol = patch.protocol ?? draft.protocol
     const nextUrl = patch.base_url ?? draft.base_url
@@ -1042,10 +1044,9 @@ export function TranslationModelControls({ active, onFooterSave, syncedModelCent
               id="translation-custom-protocol"
               style={styles.input}
               value={draft.protocol}
-              onChange={event => updateCustomIdentity({ protocol: event.target.value === "anthropic" ? "anthropic" : "openai" })}
+              onChange={event => updateCustomIdentity({ protocol: llmProtocol(event.target.value) })}
             >
-              <option value="openai">OpenAI 兼容</option>
-              <option value="anthropic">Anthropic Messages</option>
+              <ProtocolOptions />
             </select>
           </div>
           <label style={styles.field}>服务地址

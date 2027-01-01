@@ -656,7 +656,7 @@ export function useWebSocket() {
             // the tested {base_url, model_name}; the unkeyed session flag above
             // stays display-only and never feeds resolveNativeVision.
             if (typeof msg.base_url === "string" && typeof msg.model_name === "string") {
-              rememberNativeVisionProbe(msg.base_url, msg.model_name, msg.native_vision)
+              rememberNativeVisionProbe(msg.base_url, msg.model_name, msg.native_vision, msg.protocol)
             }
           }
           break

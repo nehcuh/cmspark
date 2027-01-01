@@ -8,9 +8,10 @@
 // CMSPARK_API_KEY env var (also CMSPARK_<UPPER_KEY> for other sensitive keys).
 
 import * as readline from "readline"
-import { getConfig, saveConfig, getConfigDir, type LlmConfig } from "./config"
+import { LLM_PROTOCOLS, isLlmProtocol, llmProtocol } from "./llm/protocol"
+import { getConfig, saveConfig, getConfigDir, isMaskedApiKey, type LlmConfig } from "./config"
 
-const VALID_KEYS = ["api_key", "base_url", "model_name", "temperature", "context_window"]
+const VALID_KEYS = ["api_key", "base_url", "model_name", "temperature", "context_window", "protocol"]
 
 // Keys that must never appear in argv. They are world-readable via `ps -ef`
 // and would leak for the entire process lifetime.
@@ -18,7 +19,6 @@ const SENSITIVE_KEYS = new Set(["api_key", "auth_token", "secret", "password", "
 
 function isSensitiveKey(key: string): boolean {
   const lower = key.toLowerCase()
-  if (SENSITIVE_KEYS.has(lower)) return true
   return SENSITIVE_KEYS.has(lower) || lower.endsWith("_api_key") || lower.includes("secret") || lower.includes("password") || lower.includes("token")
 }
 
@@ -30,12 +30,14 @@ function maskApiKey(key: string): string {
 function validateValue(key: string, value: string): string | null {
   switch (key) {
     case "api_key":
-      if (!value || value.length < 8) return "API Key 过短"
-      if (!value.startsWith("sk-")) return "API Key 应以 sk- 开头"
+      if (value !== "ollama" && (value.length < 8 || value.length > 4096 || /\s/.test(value) || isMaskedApiKey(value))) return "请提供有效的 API Key"
       return null
+    case "protocol":
+      return isLlmProtocol(value) ? null : "可用协议 " + LLM_PROTOCOLS.map(p => p.id).join(", ")
     case "base_url":
       try {
-        new URL(value)
+        const url = new URL(value)
+        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return "请输入 HTTP(S) 服务地址"
       } catch {
         return "无效的 URL"
       }
@@ -60,12 +62,14 @@ function validateValue(key: string, value: string): string | null {
   }
 }
 
-function applySetting(key: string, value: string): { ok: boolean; error?: string } {
+function stageSetting(llm: Partial<LlmConfig>, key: string, value: string): { ok: boolean; error?: string } {
   const validationError = validateValue(key, value)
   if (validationError) return { ok: false, error: validationError }
 
-  const llm: Partial<LlmConfig> = {}
-  if (key === "api_key") {
+  if (key === "protocol") {
+    llm.protocol = llmProtocol(value)
+    if (llm.protocol !== "anthropic") llm.client_header_profile = "none"
+  } else if (key === "api_key") {
     llm.api_key = value
   } else if (key === "base_url") {
     llm.base_url = value
@@ -77,14 +81,13 @@ function applySetting(key: string, value: string): { ok: boolean; error?: string
     llm.context_window = parseInt(value, 10)
   }
 
-  saveConfig({ llm: llm as LlmConfig }, { llmKey: key === "api_key" })
   return { ok: true }
 }
 
 export async function runInteractiveSettings(): Promise<void> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
 
-  const config = getConfig()
+  let config = getConfig()
   console.log("\n=== CMspark LLM 设置 ===\n")
   console.log(`  1. API Key      : ${maskApiKey(config.llm.api_key)}`)
   console.log(`  2. Base URL     : ${config.llm.base_url}`)
@@ -98,15 +101,16 @@ export async function runInteractiveSettings(): Promise<void> {
     new Promise((resolve) => rl.question(prompt, resolve))
 
   while (true) {
-    const choice = await ask("请选择要修改的配置项 (0-5): ")
+    const choice = await ask("请选择要修改的配置项 (0-6): ")
     const idx = parseInt(choice.trim(), 10)
     if (idx === 0) break
-    if (idx < 1 || idx > 5) {
+    if (!Number.isInteger(idx) || idx < 1 || idx > VALID_KEYS.length) {
       console.log("无效选项，请重新输入")
       continue
     }
 
     const key = VALID_KEYS[idx - 1]
+    config = getConfig()
     const current =
       key === "api_key"
         ? maskApiKey(config.llm.api_key)
@@ -118,8 +122,11 @@ export async function runInteractiveSettings(): Promise<void> {
       continue
     }
 
-    const result = applySetting(key, trimmed)
+    const patch: Partial<LlmConfig> = {}
+    const result = stageSetting(patch, key, trimmed)
     if (result.ok) {
+      try { saveConfig({ llm: patch as LlmConfig }, { llmKey: key === "api_key" }) }
+      catch (e) { console.error(e instanceof Error ? e.message : "更新失败"); continue }
       console.log(`✅ ${key} 已更新`)
     } else {
       console.log(`❌ 更新失败: ${result.error}`)
@@ -159,133 +166,69 @@ function readStdinLine(): Promise<string> {
   })
 }
 
-// Public entrypoint invoked from index.ts. Recognized argv shapes:
-//   --set key=value [...]
-//   --set-stdin key [...]  (value read from stdin; multiple keys read consecutive lines)
-// Returns whether stdin was needed (so the caller can await this before exit).
-export async function runNonInteractiveSettingsCli(argv: string[]): Promise<void> {
-  const setFlags: string[] = []
-  const setStdinKeys: string[] = []
-  for (const a of argv) {
-    if (a.startsWith("--set=")) {
-      setFlags.push(a.slice("--set=".length))
-    } else if (a === "--set-stdin") {
-      // skip — value is the next positional, captured separately below
-    }
-  }
-  // Pull positional keys following --set-stdin
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--set-stdin") {
-      const next = argv[i + 1]
-      if (next && !next.startsWith("--")) setStdinKeys.push(next)
-    }
-  }
-
-  // Step 1: reject sensitive keys in --set
-  for (const pair of setFlags) {
+/** Validate the whole endpoint + credential transition before a single atomic write. */
+function applyBatch(pairs: string[], secure: Array<[string, string]> = []): boolean {
+  const pending: Partial<LlmConfig> = {}
+  const entries: Array<[string, string]> = []
+  for (const pair of pairs) {
     const eq = pair.indexOf("=")
     const key = (eq < 0 ? pair : pair.slice(0, eq)).trim()
     if (isSensitiveKey(key)) {
-      console.error(
-        `Refusing to set ${key} from argv (visible in ps). Use --set-stdin ${key} or CMSPARK_${key.toUpperCase()} env var.`,
-      )
+      console.error(`Refusing to set ${key} from argv (visible in ps). Use --set-stdin ${key} or CMSPARK_${key.toUpperCase()} env var.`)
       process.exit(2)
     }
+    if (eq < 0) { console.error("格式错误，应为 key=value"); return false }
+    entries.push([key, pair.slice(eq + 1).trim()])
   }
-
-  // Step 2: process --set pairs (non-sensitive)
-  const results: Array<{ key: string; ok: boolean; error?: string }> = []
-  for (const pair of setFlags) {
-    const eq = pair.indexOf("=")
-    if (eq < 0) {
-      results.push({ key: pair, ok: false, error: "格式错误，应为 key=value" })
-      continue
-    }
-    const key = pair.slice(0, eq).trim()
-    const value = pair.slice(eq + 1).trim()
-
-    if (!VALID_KEYS.includes(key)) {
-      results.push({ key, ok: false, error: `不支持的配置项，支持: ${VALID_KEYS.join(", ")}` })
-      continue
-    }
-
-    if (isSensitiveKey(key)) {
-      // already exited above; keep narrowing
-      results.push({ key, ok: false, error: "sensitive key blocked from argv" })
-      continue
-    }
-
-    results.push({ key, ...applySetting(key, value) })
+  entries.push(...secure)
+  if (!entries.length) { console.error("请指定配置项"); return false }
+  for (const [key, value] of entries) {
+    if (!VALID_KEYS.includes(key)) { console.error("可用配置项 " + VALID_KEYS.join(", ")); return false }
+    const result = stageSetting(pending, key, value)
+    if (!result.ok) { console.error(result.error); return false }
   }
-
-  // Step 3: process --set-stdin keys (may be sensitive — read from stdin or env)
-  for (const key of setStdinKeys) {
-    if (!VALID_KEYS.includes(key)) {
-      results.push({ key, ok: false, error: `不支持的配置项，支持: ${VALID_KEYS.join(", ")}` })
-      continue
-    }
-    let stdinValue: string | undefined
-    if (process.stdin.isTTY === false || !process.stdin.isTTY) {
-      stdinValue = await readStdinLine()
-    }
-    const resolved = resolveSensitiveValue(key, stdinValue)
-    if ("error" in resolved) {
-      results.push({ key, ok: false, error: resolved.error })
-      continue
-    }
-    results.push({ key, ...applySetting(key, resolved.value) })
+  try {
+    saveConfig({ llm: pending as LlmConfig }, { llmKey: pending.api_key !== undefined })
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "更新失败")
+    return false
   }
-
-  for (const r of results) {
-    if (r.ok) {
-      console.log(`✅ ${r.key} 已更新`)
-    } else {
-      console.log(`❌ ${r.key}: ${r.error}`)
-    }
-  }
+  for (const [key] of entries) console.log(`✅ ${key} 已更新`)
+  return true
 }
 
-// Back-compat shim: callers that previously invoked the synchronous function
-// with kvPairs now go through the argv-aware CLI; this signature remains for
-// any tests or external users.
-export function runNonInteractiveSettings(kvPairs: string[]): void {
-  // Synchronous path: rejects sensitive keys but does NOT support stdin/env
-  // resolution. Use runNonInteractiveSettingsCli() for the full feature set.
-  for (const pair of kvPairs) {
-    const eq = pair.indexOf("=")
-    const key = (eq < 0 ? pair : pair.slice(0, eq)).trim()
-    if (isSensitiveKey(key)) {
-      console.error(
-        `Refusing to set ${key} from argv (visible in ps). Use --set-stdin ${key} or CMSPARK_${key.toUpperCase()} env var.`,
-      )
-      process.exit(2)
-    }
-  }
-
-  const results: Array<{ key: string; ok: boolean; error?: string }> = []
-
-  for (const pair of kvPairs) {
-    const eq = pair.indexOf("=")
-    if (eq < 0) {
-      results.push({ key: pair, ok: false, error: "格式错误，应为 key=value" })
-      continue
-    }
-    const key = pair.slice(0, eq).trim()
-    const value = pair.slice(eq + 1).trim()
-
-    if (!VALID_KEYS.includes(key)) {
-      results.push({ key, ok: false, error: `不支持的配置项，支持: ${VALID_KEYS.join(", ")}` })
-      continue
-    }
-
-    results.push({ key, ...applySetting(key, value) })
-  }
-
-  for (const r of results) {
-    if (r.ok) {
-      console.log(`✅ ${r.key} 已更新`)
+export async function runNonInteractiveSettingsCli(argv: string[]): Promise<boolean> {
+  const pairs: string[] = []
+  const fromStdin: string[] = []
+  const secure: Array<[string, string]> = []
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i]
+    if (flag.startsWith("--set=")) pairs.push(flag.slice("--set=".length))
+    else if (flag === "--set") pairs.push(argv[++i] ?? "")
+    else if (flag === "--set-stdin") {
+      const key = argv[++i]
+      if (!VALID_KEYS.includes(key)) { console.error("无效的 --set-stdin 配置项"); return false }
+      fromStdin.push(key)
     } else {
-      console.log(`❌ ${r.key}: ${r.error}`)
+      console.error("仅支持 --set 与 --set-stdin")
+      return false
     }
   }
+  // Reject secrets in argv before even waiting on stdin.
+  for (const pair of pairs) {
+    const key = pair.split("=", 1)[0].trim()
+    if (isSensitiveKey(key)) return applyBatch([pair])
+  }
+  for (const key of fromStdin) {
+    const env = process.env[`CMSPARK_${key.toUpperCase()}`]
+    const resolved = resolveSensitiveValue(key, env || process.stdin.isTTY ? undefined : await readStdinLine())
+    if ("error" in resolved) { console.error(resolved.error); return false }
+    secure.push([key, resolved.value])
+  }
+  return applyBatch(pairs, secure)
+}
+
+/** Compatibility entry for callers that only pass non-sensitive key=value pairs. */
+export function runNonInteractiveSettings(kvPairs: string[]): void {
+  applyBatch(kvPairs)
 }

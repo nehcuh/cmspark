@@ -18,9 +18,9 @@ import type {
 } from "../provider"
 import { throwIfLlmEndpointBlocked } from "../../security"
 import { isBenignStreamTailClose } from "../transport-error"
-import { cleanCompanionUserAgent } from "./headers"
+import { buildRequestHeaders, cleanCompanionUserAgent } from "./headers"
 import { SEARCH_MCP, supportsMcpSearch } from "../deferred-mcp"
-import { streamOpenAIResponses } from "./openai-responses"
+import { completeOpenAIResponses, responsesBaseUrl, streamOpenAIResponses } from "./openai-responses"
 import { directProvider, reasoningParams, reasoningWireEffort, supportsTemperature } from "../reasoning-effort"
 import { LLM_MAX_TOKENS_DEFAULT } from "./anthropic-convert"
 import { providerModelLimits } from "../output-budget"
@@ -50,14 +50,19 @@ export class OpenAIProvider implements LlmProvider {
 
   constructor(config: LlmConfig) {
     this.config = config
+    const responses = config.protocol === "openai-responses"
+    const headers = responses ? buildRequestHeaders({
+      ...config, baseUrl: config.base_url, apiKey: config.api_key || "sk-placeholder", protocol: "openai-responses",
+    }) : undefined
     this.client = new OpenAI({
-      baseURL: config.base_url,
+      baseURL: responses ? responsesBaseUrl(config.base_url) : config.base_url,
       apiKey: config.api_key || "sk-placeholder",
       timeout: 120000,
       maxRetries: 0,
-      defaultHeaders: {
-        "User-Agent": cleanCompanionUserAgent(),
-      },
+      defaultHeaders: headers
+        ? { ...headers, authorization: headers.authorization ?? null }
+        : { "User-Agent": cleanCompanionUserAgent() },
+      ...(responses ? { logLevel: "off" as const } : {}),
     })
   }
 
@@ -72,8 +77,11 @@ export class OpenAIProvider implements LlmProvider {
     // A compatible gateway is not the official host, even with an identical model id.
     const promptCacheKey = endpoint === "OpenAI" ? params.promptCacheKey : undefined
     const searchMcp = supportsMcpSearch(this.config.protocol, this.config.base_url, model) && params.tools?.some(t => t.function.name === SEARCH_MCP)
-    if ((spec?.responsesForTools || searchMcp) && params.tools?.length) {
-      yield* streamOpenAIResponses(this.client, model, reasoningWireEffort(support, effort), { ...params, temperature, promptCacheKey,
+    const explicit = this.config.protocol === "openai-responses"
+    if (explicit || ((spec?.responsesForTools || searchMcp) && params.tools?.length)) {
+      yield* streamOpenAIResponses(this.client, model, reasoningWireEffort(support, effort), {
+        ...params, promptCacheKey, rejectRedirects: explicit || params.rejectRedirects,
+        temperature: supportsTemperature(this.config.protocol, this.config.base_url, model) ? temperature : undefined,
         max_tokens: params.max_tokens && Math.min(params.max_tokens, spec?.output ?? Infinity) })
       return
     }
@@ -179,9 +187,17 @@ export class OpenAIProvider implements LlmProvider {
       : (params.reasoning_effort ?? this.config.reasoning_effort)
     const spec = providerModelLimits(this.config, model, effort)
     const support = spec?.support ?? "unsupported"
-    const messages = toWireMessages(params.messages)
     const sendTemperature = temperature !== undefined && supportsTemperature(this.config.protocol ?? "openai", this.config.base_url, model)
 
+    const completeMax = params.max_tokens ?? (this.config.max_tokens === 0 ? LLM_MAX_TOKENS_DEFAULT : this.config.max_tokens)
+    if (this.config.protocol === "openai-responses") {
+      const wireEffort = effort === undefined && params.omitDefaultReasoning ? undefined : reasoningWireEffort(support, effort)
+      return completeOpenAIResponses(this.client, model, wireEffort, {
+        ...params, temperature: sendTemperature ? temperature : undefined,
+        max_tokens: completeMax && Math.min(completeMax, spec?.output ?? Infinity),
+      })
+    }
+    const messages = toWireMessages(params.messages)
     const createParams: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
       model,
       ...(spec?.provider === "MiniMax" ? { reasoning_split: true } : {}),
@@ -204,7 +220,6 @@ export class OpenAIProvider implements LlmProvider {
       }
     }
     // Same policy as streamChat: send a cap only when explicitly requested.
-    const completeMax = params.max_tokens ?? (this.config.max_tokens === 0 ? LLM_MAX_TOKENS_DEFAULT : this.config.max_tokens)
     if (typeof completeMax === "number" && completeMax > 0) {
       const limit = Math.min(completeMax, spec?.output ?? Infinity)
       if (spec?.provider === "OpenAI" || support === "kimi" || spec?.provider === "MiniMax") createParams.max_completion_tokens = limit

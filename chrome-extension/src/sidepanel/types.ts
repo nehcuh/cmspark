@@ -1,3 +1,4 @@
+import type { LlmProtocol } from "./utils/protocol"
 import type { DocumentNotice } from "../shared/file-formats"
 import type { PreviewUnavailableReason } from "./utils/confirmation-preview"
 // Shared types for Side Panel
@@ -228,8 +229,7 @@ export interface LogEntry {
 
 export type SendShortcut = "Enter" | "Cmd+Enter" | "Ctrl+Enter"
 
-/** Wire protocol for chat (Anthropic P1). Default openai. */
-export type LlmProtocol = "openai" | "anthropic"
+export type { LlmProtocol } from "./utils/protocol"
 
 /** Coding Plan gateway-compat header profile. */
 export type LlmClientHeaderProfile = "none" | "claude_code_compat"
@@ -285,7 +285,7 @@ export interface LLMConfig {
    */
   auto_approve_enterprise_tools?: boolean
   // Vision model fields (flattened for UI convenience)
-  vision_protocol?: "openai" | "anthropic"
+  vision_protocol?: LlmProtocol
   vision_use_main_auth?: boolean
   vision_reuse_main_model?: boolean
   vision_enabled?: boolean

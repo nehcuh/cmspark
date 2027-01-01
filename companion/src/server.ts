@@ -1222,11 +1222,9 @@ export async function probeChatModel(
   const { base_url, api_key, model_name } = config.llm
   if (!api_key) return // nothing to probe without a key
 
-  // L10: Anthropic Messages has no OpenAI-style /models listing used by this probe.
-  // Soft-skip so protocol=anthropic never hits Bearer GET {base}/models (wrong auth/shape).
-  // P1 may add protocol-aware listing; P0 does not block startup.
+  // A non-chat endpoint may not implement the OpenAI model list or accept Bearer auth.
   const protocol = config.llm.protocol ?? "openai"
-  if (protocol === "anthropic") {
+  if (protocol !== "openai") {
     return
   }
 

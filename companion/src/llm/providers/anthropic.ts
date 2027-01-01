@@ -3,6 +3,7 @@
  * Headers via headers.ts (L7 first-party deny, clean UA / claude_code_compat).
  */
 
+import { readSse } from "./sse"
 import type { LlmConfig } from "../../config"
 import { logger } from "../../logger"
 import { isCompatibilityGateway, reasoningSupport, reasoningParams, supportsTemperature } from "../reasoning-effort"
@@ -258,8 +259,6 @@ export async function* parseAnthropicSseStream(
   signal?: AbortSignal,
   gateway = false,
 ): AsyncGenerator<CanonicalStreamEvent> {
-  const decoder = new TextDecoder("utf-8")
-  let buffer = ""
   /** Anthropic content-block index → tool-call index among tool_use only. */
   const toolIndexByBlock = new Map<number, number>()
   let nextToolIndex = 0
@@ -382,98 +381,7 @@ export async function* parseAnthropicSseStream(
     }
   }
 
-  const feed = async function* (): AsyncGenerator<string> {
-    if (isReadableStream(body)) {
-      const reader = body.getReader()
-      try {
-        while (true) {
-          if (signal?.aborted) {
-            const err = new Error("aborted")
-            err.name = "AbortError"
-            throw err
-          }
-          const { done, value } = await reader.read()
-          if (done) break
-          if (value) yield decoder.decode(value, { stream: true })
-        }
-        yield decoder.decode()
-      } finally {
-        try {
-          reader.releaseLock()
-        } catch {
-          /* ignore */
-        }
-      }
-    } else {
-      for await (const chunk of body as AsyncIterable<Uint8Array>) {
-        if (signal?.aborted) {
-          const err = new Error("aborted")
-          err.name = "AbortError"
-          throw err
-        }
-        yield decoder.decode(chunk, { stream: true })
-      }
-      yield decoder.decode()
-    }
-  }
-
-  let currentEvent: string | undefined
-  let dataLines: string[] = []
-
-  const flushEvent = function* (): Generator<CanonicalStreamEvent> {
-    if (dataLines.length === 0 && currentEvent === undefined) return
-    const data = dataLines.join("\n")
-    dataLines = []
-    const name = currentEvent
-    currentEvent = undefined
-    yield* processEvent(name, data)
-  }
-
-  for await (const text of feed()) {
-    buffer += text
-    let nl: number
-    while ((nl = buffer.indexOf("\n")) >= 0) {
-      let line = buffer.slice(0, nl)
-      buffer = buffer.slice(nl + 1)
-      if (line.endsWith("\r")) line = line.slice(0, -1)
-
-      if (line === "") {
-        // event boundary
-        yield* flushEvent()
-        continue
-      }
-      if (line.startsWith(":") || line.startsWith(" ")) {
-        // comment / ignore
-        continue
-      }
-      if (line.startsWith("event:")) {
-        currentEvent = line.slice(6).trim()
-        continue
-      }
-      if (line.startsWith("data:")) {
-        // Spec: optional single space after colon
-        let payload = line.slice(5)
-        if (payload.startsWith(" ")) payload = payload.slice(1)
-        dataLines.push(payload)
-        continue
-      }
-      // ignore id: retry: etc.
-    }
-  }
-
-  // trailing event without final blank line
-  if (buffer.length > 0) {
-    let line = buffer
-    if (line.endsWith("\r")) line = line.slice(0, -1)
-    if (line.startsWith("data:")) {
-      let payload = line.slice(5)
-      if (payload.startsWith(" ")) payload = payload.slice(1)
-      dataLines.push(payload)
-    } else if (line.startsWith("event:")) {
-      currentEvent = line.slice(6).trim()
-    }
-  }
-  yield* flushEvent()
+  for await (const { name, data } of readSse(body, signal)) yield* processEvent(name, data)
 
   // Usage snapshots can split input and cumulative output across start/delta.
   if (usage) yield { type: "usage", ...anthropicUsage(usage) }
@@ -484,14 +392,6 @@ export async function* parseAnthropicSseStream(
   const replay = !gateway && finishReason === "tool_use" && blocks.some(b => b.type === "thinking" || b.type === "redacted_thinking")
     && blocks.filter(b => b.type === "tool_slot").length === nextToolIndex && nextToolIndex > 0
   yield { type: "done", finish_reason: finishReason ?? null, ...(replay ? { liveBlocks: blocks } : {}) }
-}
-
-function isReadableStream(x: unknown): x is ReadableStream<Uint8Array> {
-  return (
-    typeof x === "object" &&
-    x !== null &&
-    typeof (x as ReadableStream<Uint8Array>).getReader === "function"
-  )
 }
 
 async function safeReadText(response: Response): Promise<string> {

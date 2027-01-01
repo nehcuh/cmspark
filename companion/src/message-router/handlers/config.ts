@@ -1,3 +1,4 @@
+import { isLlmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint } from "../../llm/protocol"
 // Config / settings family WS handlers (C10-C mechanical extract from message-router).
 // Zero behavior change — cases config.* + settings.* only.
 
@@ -142,6 +143,9 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
         const derived = current.capability_profile === "enterprise" && current.modules?.shell?.available === true
         return stampSettingsSaveId({ type: "error", error: `shell_switch_removed — shell availability follows capability_profile; derived_enabled=${derived}` })
       }
+      if ([cfg.protocol, cfg.vision_protocol, cfg.llm?.protocol, cfg.vision?.protocol].some(p => p !== undefined && !isLlmProtocol(p))) {
+        return stampSettingsSaveId({ type: "error", error: "INVALID_LLM_PROTOCOL" })
+      }
       const hasNestedEffort = cfg.llm != null && Object.prototype.hasOwnProperty.call(cfg.llm, "reasoning_effort")
       const hasFlatEffort = Object.prototype.hasOwnProperty.call(cfg, "reasoning_effort")
       if ((hasNestedEffort && !isReasoningEffort(cfg.llm.reasoning_effort)) || (hasFlatEffort && !isReasoningEffort(cfg.reasoning_effort))) return stampSettingsSaveId( { type: "error", error: "INVALID_REASONING_EFFORT" })
@@ -217,7 +221,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
           normalized.llm.context_compaction_m2 = cfg.context_compaction_m2
         }
         // Anthropic P1: protocol + Coding Plan gateway-compat profile (flat UI fields)
-        if (cfg.protocol === "openai" || cfg.protocol === "anthropic") {
+        if (isLlmProtocol(cfg.protocol)) {
           normalized.llm.protocol = cfg.protocol
         }
         if (cfg.client_header_profile === "none" || cfg.client_header_profile === "claude_code_compat") {
@@ -327,7 +331,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
       ) {
         // Submit only explicit fields: current vision credentials may be inherited.
         normalized.vision = {}
-        if (cfg.vision_protocol === "openai" || cfg.vision_protocol === "anthropic") normalized.vision.protocol = cfg.vision_protocol
+        if (isLlmProtocol(cfg.vision_protocol)) normalized.vision.protocol = cfg.vision_protocol
         if (typeof cfg.vision_use_main_auth === "boolean") normalized.vision.use_main_auth = cfg.vision_use_main_auth
         if (typeof cfg.vision_reuse_main_model === "boolean") normalized.vision.reuse_main_model = cfg.vision_reuse_main_model
         if (cfg.vision_enabled !== undefined) normalized.vision.enabled = !!cfg.vision_enabled
@@ -452,6 +456,10 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
       }
       const correlated = typeof rest.id === "string" && /^settings-save:[A-Za-z0-9_-]{1,70}$/.test(rest.id)
         && typeof rest.config_revision === "string"
+      if (normalized.llm?.base_url !== undefined && !sameModelEndpoint(currentSnapshot.config.llm.base_url, normalized.llm.base_url)
+          && !normalized.llm.api_key && currentSnapshot.config.llm.api_key && rest.config_revision !== undefined) {
+        return stampSettingsSaveId({ type: "error", error: NEW_ENDPOINT_KEY })
+      }
       const written = (correlated ? saveConfigWithReceipt : saveConfig)(normalized, {
         llmKey: Object.prototype.hasOwnProperty.call(normalized.llm ?? {}, "api_key"),
         visionKey: Object.prototype.hasOwnProperty.call(normalized.vision ?? {}, "api_key"),
@@ -510,6 +518,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
       // Extension may send llm_override for unsaved UI fields (protocol/profile/url/key).
       // Merge field-by-field: key only from override when non-masked; protocol always may override.
       const override = rest.llm_override as Record<string, unknown> | undefined
+      if (override?.protocol !== undefined && !isLlmProtocol(override.protocol)) return { type: "error", error: "INVALID_LLM_PROTOCOL" }
       const hasOverrideKey = !!(override?.api_key && !isMaskedApiKey(override.api_key as string))
       // S41 multi-adv P0: empty-string override must not clobber stored URL/model
       // (Coding Plan 中继 preset sets base_url:"" intentionally).
@@ -517,11 +526,13 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
         const s = v == null ? "" : String(v).trim()
         return s || fallback
       }
+      const base = nonBlank(override?.base_url, config.llm.base_url)
+      const sameEndpoint = sameModelEndpoint(config.llm.base_url, base)
       const testConfig = {
         api_key: hasOverrideKey
           ? String(override!.api_key)
           : config.llm.api_key,
-        base_url: nonBlank(override?.base_url, config.llm.base_url),
+        base_url: base,
         model_name: nonBlank(override?.model_name, config.llm.model_name),
         protocol: (override?.protocol as string | undefined) ?? config.llm.protocol ?? "openai",
         client_header_profile:
@@ -535,7 +546,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
           config.llm.claude_code_compat_version,
         anthropic_version:
           (override?.anthropic_version as string | undefined) ?? config.llm.anthropic_version,
-        extra_headers: config.llm.extra_headers,
+        extra_headers: sameEndpoint ? config.llm.extra_headers : undefined,
       }
 
       if (!testConfig.api_key || testConfig.api_key === "sk-placeholder" || isMaskedApiKey(testConfig.api_key)) {
@@ -549,14 +560,15 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
           return { type: "config.testResult", ok: false, error: blocked }
         }
       }
+      if (!sameEndpoint && !hasOverrideKey) return { type: "config.testResult", ok: false, error: NEW_ENDPOINT_KEY }
       const probe = await probeLlmConnection(testConfig)
       if (probe.ok) {
         const nativeVision = await probeNativeVision(testConfig)
-        if (nativeVision !== null) rememberNativeVisionProbe(testConfig.base_url, testConfig.model_name, nativeVision)
+        if (nativeVision !== null) rememberNativeVisionProbe(testConfig.base_url, testConfig.model_name, nativeVision, testConfig.protocol)
         const overrideMode = override?.native_vision
         const nativeMode = overrideMode === "auto" || overrideMode === "on" || overrideMode === "off"
           ? overrideMode : config.llm.native_vision
-        const useMainVision = resolveNativeVision({ baseUrl: testConfig.base_url, modelName: testConfig.model_name, mode: nativeMode })
+        const useMainVision = resolveNativeVision({ protocol: testConfig.protocol, baseUrl: testConfig.base_url, modelName: testConfig.model_name, mode: nativeMode })
         const visionFallback = rest.test_vision_fallback === true && config.vision?.enabled && (!useMainVision || config.vision.reuse_main_model === false)
           ? await testVision(config.vision)
           : undefined
@@ -570,6 +582,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
           // like the companion probe cache (panel M1).
           base_url: testConfig.base_url,
           model_name: testConfig.model_name,
+          protocol: testConfig.protocol,
           ...(visionFallback ? { vision_fallback: visionFallback } : {}),
         }
       }
@@ -606,6 +619,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
     }
     case "settings.set": {
       const cfg = rest.settings || {}
+      if (cfg.protocol !== undefined && !isLlmProtocol(cfg.protocol)) return { type: "error", error: "INVALID_LLM_PROTOCOL" }
       // Reject prototype pollution keys (P0)
       if (hasPrototypePollutionKey(cfg)) {
         return { type: "error", error: "Invalid config keys detected" }
@@ -629,7 +643,7 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
       if (typeof cfg.context_compaction_m2 === "boolean") {
         normalized.llm.context_compaction_m2 = cfg.context_compaction_m2
       }
-      if (cfg.protocol === "openai" || cfg.protocol === "anthropic") {
+      if (isLlmProtocol(cfg.protocol)) {
         normalized.llm.protocol = cfg.protocol
       }
       if (cfg.client_header_profile === "none" || cfg.client_header_profile === "claude_code_compat") {

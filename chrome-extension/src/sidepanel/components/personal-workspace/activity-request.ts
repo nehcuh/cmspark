@@ -1,3 +1,4 @@
+import type { LlmProtocol } from "../../utils/protocol"
 import { privateMiniRequest } from '../../../utils/mini-request'
 
 /** Wire projection of Companion activity/types.ts; personal tasks never alias Agent Board records. */
@@ -8,7 +9,7 @@ export interface TaskEvidence {
  source_id: string; app_id: string; group: string; sender: string; message_time: string; quote: string }
 export interface TodoCandidate { id: string; revision: number; created_at: string; title: string; owner: string; tracker?: string; due_at: string | null; feedback_to: string; feedback_required: boolean; evidence: TaskEvidence; status: 'pending' | 'confirmed' | 'dismissed'; todo_id?: string }
 export interface PersonalTodo { id: string; revision: number; created_at: string; updated_at: string; title: string; owner: string; tracker?: string; due_at: string | null; remind_at: string | null; feedback_to: string; feedback_required: boolean; kind: 'own' | 'supervise'; handling_status: 'open' | 'done'; feedback_status: 'pending' | 'done' | 'not_required'; evidence: TaskEvidence; reminder: { status: 'none' | 'scheduled' | 'attempting' | 'submitted' | 'failed' | 'unknown'; attempted_at?: string; error?: string } }
-export interface ActivityVisionModel { base_url: string; model_name: string; api_key: string; api_key_set?: boolean; protocol?: 'openai' | 'anthropic' }
+export interface ActivityVisionModel { base_url: string; model_name: string; api_key: string; api_key_set?: boolean; protocol?: LlmProtocol }
 export interface ActivityRect { x: number; y: number; width: number; height: number }
 export interface ActivityChatProfile { window_class: string; logical_width?: number; logical_height?: number; width: number; height: number; content: ActivityRect; title: ActivityRect; allowed_titles: string[] }
 export interface ActivityChatScope { app_id: string; profiles: ActivityChatProfile[] }

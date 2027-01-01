@@ -1,3 +1,4 @@
+import { isLlmProtocol } from "../llm/protocol"
 import { ActivityError, isActivityAppId } from './types'
 import { validateActivityRect, validateChatScopes } from './chat-scope'
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype
@@ -36,7 +37,7 @@ export function validateConfig(patch: unknown): Record<string, unknown> {
     else if (key === 'dedicated_vision') {
       checkObject(value, ['base_url', 'model_name', 'api_key', 'protocol'])
       for (const name of ['base_url', 'model_name', 'api_key']) if (value[name] !== undefined) text(value[name], name === 'api_key' ? 4096 : 1000)
-      if (value.protocol !== undefined && !['openai', 'anthropic'].includes(String(value.protocol))) throw new ActivityError('INVALID_REQUEST', '图像模型协议无效')
+      if (value.protocol !== undefined && !isLlmProtocol(value.protocol)) throw new ActivityError('INVALID_REQUEST', '图像模型协议无效')
       if (value.base_url) { let url: URL; try { url = new URL(String(value.base_url)) } catch { throw new ActivityError('INVALID_REQUEST', '模型地址须为 HTTP(S) URL') }; if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new ActivityError('INVALID_REQUEST', '模型地址无效') }
     }
     else if (key === 'ocr_language') { if (!['zh-Hans', 'zh-Hant', 'en-US'].includes(String(value))) throw new ActivityError('INVALID_REQUEST', 'OCR 语言无效') }

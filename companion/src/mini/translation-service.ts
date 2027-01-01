@@ -229,7 +229,7 @@ export function createMiniTranslations(
         if (!layout?.visionConfig || syncLayoutTargetId(readApp()) !== destination.id) return await changed()
         const config = layout.visionConfig
         // This local oMLX family on configured vision otherwise spends its entire output allowance on reasoning.
-        const localOmlxQwen = !layout.isLocal && config.protocol !== 'anthropic' &&
+        const localOmlxQwen = !layout.isLocal && (config.protocol ?? 'openai') === 'openai' &&
           isTranslationLoopback(normalizeVisionBaseUrl(config.base_url)) &&
           /^omlx\/qwen4(?:-|$)/i.test(config.model_name)
         const result = await analyze(

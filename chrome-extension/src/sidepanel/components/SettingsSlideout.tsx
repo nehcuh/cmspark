@@ -1,3 +1,5 @@
+import { ProtocolOptions } from "./ProtocolOptions"
+import { LLM_PRESETS, llmProtocol, protocolInfo, sameModelEndpoint, NEW_ENDPOINT_KEY } from "../utils/protocol"
 import { QWEN_VL_DEFAULT_VARIANT, QWEN_VL_VARIANTS, type QwenVlVariant } from "../../shared/computer/qwen-vl-catalog"
 import { DesktopMaximumDialog } from "./DesktopMaximumDialog"
 // Settings slideout panel for LLM configuration + NetSec (migrated from 场景 panel)
@@ -910,6 +912,8 @@ export function SettingsSlideout() {
       Object.assign(config, { [key]: draft.value[key] })
     }
   }
+  const format = protocolInfo(config.protocol)
+  const keyForOtherService = state.companionConfig?.api_key_set && !sameModelEndpoint(state.config.base_url, config.base_url)
   const spec = modelSpec(config.protocol, config.base_url, config.model_name, config.reasoning_effort)
   const support = spec?.support ?? "unsupported"
   const wireEffort = reasoningWireEffort(support, config.reasoning_effort)
@@ -1803,7 +1807,7 @@ export function SettingsSlideout() {
       base_url: config.base_url,
       model_name: config.model_name,
       native_vision: config.native_vision || "auto",
-      protocol: config.protocol === "anthropic" ? "anthropic" : "openai",
+      protocol: format.id,
       client_header_profile:
         config.protocol === "anthropic" && config.client_header_profile === "claude_code_compat"
           ? "claude_code_compat"
@@ -1962,29 +1966,27 @@ export function SettingsSlideout() {
           <p className="cm-settings-note">默认连接适用于对话、听写纠错、继承默认模型的会议纪要、使用主模型的活动提取和后台任务。启用主模型看图时，附图也使用该连接。</p>
 
           <div style={styles.field}>
-            <label style={styles.label}>API 协议</label>
-            <select
+            <label style={styles.label} htmlFor="chat-protocol">API 协议</label>
+            <select id="chat-protocol"
               style={styles.input}
-              value={config.protocol === "anthropic" ? "anthropic" : "openai"}
+              value={format.id}
               onChange={e => {
-                const protocol = e.target.value === "anthropic" ? "anthropic" as const : "openai" as const
+                const protocol = llmProtocol(e.target.value)
                 dispatch({
                   type: "EDIT_SETTINGS_DRAFT",
                   config: {
                     protocol,
                     // Leaving anthropic clears compat profile (only valid under anthropic)
-                    ...(protocol === "openai" ? { client_header_profile: "none" as const } : {}),
+                    ...(protocol !== "anthropic" ? { client_header_profile: "none" as const } : {}),
                   },
                 })
               }}
             >
-              <option value="openai">OpenAI-compatible（默认）</option>
-              <option value="anthropic">Anthropic Messages</option>
+              <ProtocolOptions />
             </select>
             <div style={styles.helpText}>
-              {config.protocol === "anthropic"
-                ? "Anthropic 协议走 /messages（x-api-key）。内部工具循环不变。"
-                : "默认 OpenAI Chat Completions（DeepSeek / 多数中继）。"}
+              请求路径 <code>{format.path}</code> · <span style={{ whiteSpace: "nowrap" }}>默认鉴权 {format.auth}</span>
+              {format.id === "openai" && " · Chat Completions"}
             </div>
           </div>
 
@@ -1995,23 +1997,18 @@ export function SettingsSlideout() {
               type="text"
               value={config.base_url}
               onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { base_url: e.target.value } })}
-              placeholder={
-                config.protocol === "anthropic"
-                  ? "https://api.anthropic.com 或中继 https://host/v1"
-                  : "https://api.deepseek.com/v1 或 http://10.x.x.x/v1"
-              }
+              placeholder={format.base}
             />
             <div style={styles.helpText}>
-              {config.protocol === "anthropic"
-                ? "将拼到 /messages；勿混用 /chat/completions。官方 Anthropic 主机不要开下方兼容头。"
-                : "支持内网 OpenAI 兼容服务（如 http://10.x.x.x/v1）。云元数据地址仍会被拒绝。"}
+              {keyForOtherService && !config.api_key ? NEW_ENDPOINT_KEY :
+                config.base_url === format.base ? "使用官方服务。也可以填写兼容网关的地址。" : <>官方地址 <code>{format.base}</code></>}
             </div>
           </div>
 
           <div style={styles.field}>
             <label style={styles.label}>
               API Key{" "}
-              {!config.api_key && state.companionConfig?.api_key_set && (
+              {!keyForOtherService && !config.api_key && state.companionConfig?.api_key_set && (
                 <span style={{
                   fontSize: 10, fontWeight: 500, marginLeft: 6,
                   padding: "1px 6px", borderRadius: 8,
@@ -2027,15 +2024,15 @@ export function SettingsSlideout() {
                 type={showKey ? "text" : "password"}
                 value={config.api_key}
                 onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { api_key: e.target.value } })}
-                placeholder={state.companionConfig?.api_key_set ? "（已配置，留空保持不变；输入新值覆盖）" : "sk-..."}
+                placeholder={!keyForOtherService && state.companionConfig?.api_key_set ? "留空沿用已保存的密钥" : "输入此服务的 API Key"}
               />
               <button style={styles.toggleBtn} onClick={() => setShowKey(!showKey)}>
                 {showKey ? "隐藏" : "显示"}
               </button>
             </div>
-            {!config.api_key && state.companionConfig?.api_key_set && (
+            {!keyForOtherService && !config.api_key && state.companionConfig?.api_key_set && (
               <div style={{ fontSize: 11, color: tokens.success, marginTop: 4 }}>
-                ✓ Companion 已保存 API Key 并正常工作。如需更换，请在上方输入新值；留空保存将沿用现有密钥。
+                留空沿用此地址已保存的 API Key。
               </div>
             )}
           </div>
@@ -2069,38 +2066,16 @@ export function SettingsSlideout() {
           <div style={styles.field}>
             <label style={styles.label}>快速配置</label>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              <button
-                type="button"
-                style={styles.toggleBtn}
-                onClick={() =>
-                  dispatch({
+              {LLM_PRESETS.map(({ id, base, model, label }) => (
+                <button key={base + id} type="button" style={styles.toggleBtn}
+                  onClick={() => dispatch({
                     type: "EDIT_SETTINGS_DRAFT",
-                    config: {
-                      protocol: "openai",
-                      client_header_profile: "none",
-                      base_url: "https://api.deepseek.com/v1",
-                    },
-                  })
-                }
-              >
-                OpenAI 兼容
-              </button>
-              <button
-                type="button"
-                style={styles.toggleBtn}
-                onClick={() =>
-                  dispatch({
-                    type: "EDIT_SETTINGS_DRAFT",
-                    config: {
-                      protocol: "anthropic",
-                      client_header_profile: "none",
-                      base_url: "https://api.anthropic.com",
-                    },
-                  })
-                }
-              >
-                Anthropic Messages
-              </button>
+                    config: { protocol: id, base_url: base, model_name: model, client_header_profile: "none",
+                      ...(!sameModelEndpoint(config.base_url, base) ? { api_key: "" } : {}) },
+                  })}>
+                  {label}
+                </button>
+              ))}
               <button
                 type="button"
                 style={styles.toggleBtn}
@@ -2110,7 +2085,7 @@ export function SettingsSlideout() {
                     config: {
                       protocol: "anthropic",
                       client_header_profile: "claude_code_compat",
-                      base_url: "",
+                      base_url: "", api_key: "",
                     },
                   })
                 }
@@ -2384,9 +2359,9 @@ export function SettingsSlideout() {
               </div>
 
               <div style={styles.field}>
-                <label style={styles.label}>视觉协议</label>
-                <select style={styles.input} value={config.vision_protocol || "openai"} onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_protocol: e.target.value as "openai" | "anthropic", vision_use_main_auth: false } })}>
-                  <option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic Messages</option>
+                <label style={styles.label} htmlFor="vision-protocol">视觉协议</label>
+                <select id="vision-protocol" style={styles.input} value={config.vision_protocol || "openai"} onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_protocol: llmProtocol(e.target.value), vision_use_main_auth: false } })}>
+                  <ProtocolOptions />
                 </select>
               </div>
               <div style={styles.field}>
@@ -2531,7 +2506,7 @@ export function SettingsSlideout() {
               <option value="always_open">始终展开</option>
             </select>
             <div style={styles.helpText}>
-              仅影响 Side Panel 显示。历史消息不会把思考回灌给模型（省 token / 兼容 Anthropic）。
+              只影响侧栏显示。已完成对话的思考内容不会加入后续消息。
             </div>
           </div>
           </SettingsPage>
@@ -5334,7 +5309,7 @@ export function SettingsSlideout() {
             {state.testResult && (
               <span style={{
                 fontSize: 12,
-                color: state.testResult.includes("成功") ? tokens.success : tokens.danger,
+                color: state.testResult.startsWith("测试中") ? tokens.textSecondary : state.testResult.includes("成功") ? tokens.success : tokens.danger,
               }}>{state.testResult}</span>
             )}
             {state.testVisionResult && (

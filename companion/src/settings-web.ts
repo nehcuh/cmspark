@@ -1,3 +1,4 @@
+import { LLM_PRESETS, LLM_PROTOCOLS, llmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint } from "./llm/protocol"
 import { miniArtworkUrl } from "./brand-mark"
 import { workspacePalette as color } from "./workspace-palette"
 import { readBody } from "./http-body"
@@ -287,7 +288,7 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, port
       const { config, revision } = getConfigSnapshot()
       const vision = config.vision
       const llmPublic = settingsWebLlmResponse(config.llm)
-      llmPublic.native_vision_available = resolveNativeVision({ baseUrl: config.llm.base_url, modelName: config.llm.model_name, mode: config.llm.native_vision })
+      llmPublic.native_vision_available = resolveNativeVision({ protocol: config.llm.protocol, baseUrl: config.llm.base_url, modelName: config.llm.model_name, mode: config.llm.native_vision })
       jsonResponse(res, {
         config_revision: revision,
         llm: llmPublic,
@@ -403,17 +404,15 @@ async function handleTestProxy(
 
   // Resolve the key against saved config if the user-submitted value is masked/empty.
   const reuseMain = kind === "vision" && parsed.reuse_main_model === true
-  const savedKey = kind === "vision" && !reuseMain ? config.vision?.api_key || "" : config.llm.api_key
-  const key = (!api_key || (typeof api_key === "string" && api_key.includes("*"))) ? savedKey : api_key
-
+  const saved = kind === "vision" && !reuseMain ? config.vision : config.llm
+  const sameEndpoint = sameModelEndpoint(saved?.base_url, validatedBaseUrl)
+  const explicitKey = typeof api_key === "string" && api_key && !isMaskedApiKey(api_key)
+  const key = explicitKey ? api_key : sameEndpoint ? saved?.api_key || "" : ""
   try {
+    if (!explicitKey && !sameEndpoint && saved?.api_key && !["ollama", "sk-placeholder"].includes(saved.api_key)) throw new Error(NEW_ENDPOINT_KEY)
+    const protocol = llmProtocol(parsed.protocol === undefined ? saved?.protocol : parsed.protocol)
     if (kind === "llm") {
       if (!key) throw new Error("API Key is empty")
-      // P1: same protocol + profile as chat (probeLlmConnection)
-      const protocol =
-        (typeof parsed.protocol === "string" && parsed.protocol) ||
-        config.llm.protocol ||
-        "openai"
       const client_header_profile =
         (typeof parsed.client_header_profile === "string" && parsed.client_header_profile) ||
         config.llm.client_header_profile ||
@@ -431,7 +430,7 @@ async function handleTestProxy(
         auth_style,
         claude_code_compat_version: config.llm.claude_code_compat_version,
         anthropic_version: config.llm.anthropic_version,
-        extra_headers: config.llm.extra_headers,
+        extra_headers: sameEndpoint ? config.llm.extra_headers : undefined,
       })
       if (probe.ok) {
         jsonResponse(res, { ok: true, message: probe.message || `success: ${probe.status ?? 200}` })
@@ -441,7 +440,7 @@ async function handleTestProxy(
     } else {
       await probeVisionConnection({
         enabled: true, timeout_ms: 10000, max_tokens: 32, fallback: "error", cache_ttl_seconds: 0,
-        ...(reuseMain ? config.llm : config.vision), ...parsed, base_url: validatedBaseUrl, api_key: key,
+        ...(sameEndpoint ? saved : {}), ...parsed, protocol, base_url: validatedBaseUrl, api_key: key,
       })
       jsonResponse(res, { ok: true, message: `success: ${model_name || "default"}` })
     }
@@ -469,6 +468,11 @@ function settingsColors(theme: 0 | 1): string {
 
 // #396: exported for token-hygiene tests (Material-hex grep zero).
 // Read-only constant — the server renders it verbatim.
+const protocolOptions = LLM_PROTOCOLS.map(p => `<option value="${p.id}">${p.label}</option>`).join("")
+const protocolPresets = LLM_PRESETS.map(p =>
+  `<button type="button" class="preset" data-proto="${p.id}" data-profile="none" data-url="${p.base}" data-default="${p.model}">${p.label}</button>`,
+).join("")
+
 export const SETTINGS_HTML = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -550,12 +554,11 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     </div>
 
     <div class="field">
-      <label>API 协议</label>
+      <label for="protocol">API 协议</label>
       <select id="protocol" style="width:100%;padding:8px 12px;background:var(--field-bg);border:1px solid var(--field-border);border-radius:var(--radius-sm);color:var(--text);font-size:13px;font-family:inherit;outline:none">
-        <option value="openai">OpenAI-compatible（默认）</option>
-        <option value="anthropic">Anthropic Messages</option>
+        ${protocolOptions}
       </select>
-      <div class="hint" id="protocolHint">默认 OpenAI Chat Completions。Anthropic 协议走 /messages。</div>
+      <div class="hint" id="protocolHint">请选择服务使用的消息格式。</div>
     </div>
 
     <div class="field">
@@ -575,9 +578,8 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     <div class="field">
       <label>快速配置</label>
       <div class="presets" id="protocolPresets">
-        <span class="preset" data-proto="openai" data-profile="none" data-url="https://api.deepseek.com/v1">OpenAI 兼容</span>
-        <span class="preset" data-proto="anthropic" data-profile="none" data-url="https://api.anthropic.com">Anthropic Messages</span>
-        <span class="preset" data-proto="anthropic" data-profile="claude_code_compat" data-url="">Coding Plan 中继</span>
+        ${protocolPresets}
+        <button type="button" class="preset" data-proto="anthropic" data-profile="claude_code_compat" data-url="">Coding Plan 中继</button>
       </div>
     </div>
 
@@ -589,6 +591,8 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
         <option value="deepseek-v4-pro">
         <option value="deepseek-chat">
         <option value="deepseek-reasoner">
+        <option value="gemini-2.5-flash">
+        <option value="gpt-5.4">
         <option value="gpt-4o">
         <option value="gpt-4-turbo">
         <option value="claude-sonnet-4-6">
@@ -642,7 +646,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
         <div class="hint">Vision supports OpenAI-compatible and Anthropic Messages endpoints.</div>
       </div>
       <fieldset id="visionIndependentFields" style="border:0;padding:0;margin:0;min-width:0">
-      <div class="field"><label for="visionProtocol">Vision protocol</label><select id="visionProtocol"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic Messages</option></select></div>
+      <div class="field"><label for="visionProtocol">Vision protocol</label><select id="visionProtocol">${protocolOptions}</select></div>
       <div class="field">
         <label>API Key</label>
         <div class="input-row">
@@ -667,7 +671,9 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
           <option value="minicpm-v">
           <option value="qwen2.5vl:3b">
           <option value="moondream2">
-          <option value="gpt-4o">
+          <option value="gemini-2.5-flash">
+        <option value="gpt-5.4">
+        <option value="gpt-4o">
           <option value="glm-4.6v">
         </datalist>
       </div>
@@ -746,7 +752,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
   var mainNativeMode="auto",savedMainVision=null,visionReusePreference=true;
   function syncVisionReuseUi(){
     var on=visionEnabledEl.checked;
-    var known=savedMainVision&&savedMainVision.url===baseUrlEl.value&&savedMainVision.model===modelNameEl.value;
+    var known=savedMainVision&&savedMainVision.protocol===protocolEl.value&&savedMainVision.url===baseUrlEl.value&&savedMainVision.model===modelNameEl.value;
     var canReuse=mainNativeMode==="on"||(mainNativeMode!=="off"&&(known?savedMainVision.supported:settingsVision.likelyMultimodal(modelNameEl.value, baseUrlEl.value)));
     var reuse=$("visionReuseMain"),fields=$("visionIndependentFields"),bar=$("visionReuseBar"),hint=$("visionReuseHint");
     reuse.checked=canReuse&&visionReusePreference;
@@ -765,13 +771,17 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     syncVisionReuseUi()
   }
 
+  var protocolTable=${JSON.stringify(LLM_PROTOCOLS)};
   function syncProtocolUi(){
     var isAnth=protocolEl.value==="anthropic";
     compatField.style.display=isAnth?"block":"none";
     if(!isAnth){compatEl.checked=false}
-    baseUrlHint.textContent=isAnth
-      ?"Anthropic Messages 端点（拼到 /messages）。示例：https://api.anthropic.com 或中继 https://host/v1。勿混 /chat/completions"
-      :"OpenAI-compatible 端点，例如 https://api.deepseek.com/v1";
+    var format=protocolTable.find(function(p){return p.id===protocolEl.value});
+    if(format){
+      $("protocolHint").textContent="默认鉴权 "+format.auth+" · 请求路径 "+format.path;
+      baseUrlHint.textContent=baseUrlEl.value===format.base?"使用官方服务。也可以填写兼容网关的地址。":"官方地址 "+format.base;
+      baseUrlEl.placeholder=format.base;
+    }
     syncVisionReuseUi()
   }
 
@@ -779,7 +789,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
   $("visionReuseMain").onchange=function(){visionReusePreference=this.checked;syncVisionReuseUi()};
   visionProtocolEl.onchange=function(){visionUseMainAuth=false};
   protocolEl.onchange=syncProtocolUi;
-  baseUrlEl.oninput=syncVisionReuseUi;
+  baseUrlEl.oninput=syncProtocolUi;
   modelNameEl.oninput=syncVisionReuseUi;
 
   document.querySelectorAll("#protocolPresets .preset").forEach(function(el){
@@ -788,9 +798,11 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       protocolEl.value=el.getAttribute("data-proto")||"openai";
       compatEl.checked=(el.getAttribute("data-profile")==="claude_code_compat");
       var u=el.getAttribute("data-url");
-      if(u!==null&&u!==""){baseUrlEl.value=u}
-      if(u===""){baseUrlEl.focus();baseUrlEl.placeholder="粘贴 Coding Plan 中继 Base URL"}
+      if(u!==null&&u!==baseUrlEl.value){apiKeyEl.value="";baseUrlEl.value=u}
+      var model=el.getAttribute("data-default");
+      if(model)modelNameEl.value=model;
       syncProtocolUi();
+      if(u===""){baseUrlEl.focus();baseUrlEl.placeholder="粘贴 Coding Plan 中继 Base URL"}
     };
   });
 
@@ -799,14 +811,14 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       if(typeof d.config_revision!=="string"||!d.config_revision){throw new Error("CONFIG_REVISION_REQUIRED")}
       var llm=d.llm||{};
       mainNativeMode=llm.native_vision||"auto";
-      savedMainVision=typeof llm.native_vision_available==="boolean"?{url:llm.base_url||"",model:llm.model_name||"",supported:llm.native_vision_available}:null;
+      savedMainVision=typeof llm.native_vision_available==="boolean"?{protocol:llm.protocol||"openai",url:llm.base_url||"",model:llm.model_name||"",supported:llm.native_vision_available}:null;
       apiKeyEl.value=llm.api_key||"";
       baseUrlEl.value=llm.base_url||"";
       modelNameEl.value=llm.model_name||"";
       tempEl.value=llm.temperature!=null?llm.temperature:0.7;
       tempValEl.textContent=tempEl.value;
       ctxWinEl.value=llm.context_window||512000;
-      protocolEl.value=llm.protocol==="anthropic"?"anthropic":"openai";
+      protocolEl.value=llm.protocol||"openai";
       compatEl.checked=llm.client_header_profile==="claude_code_compat";
       syncProtocolUi();
       // Vision fields
@@ -841,7 +853,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       model_name:modelNameEl.value,
       temperature:parseFloat(tempEl.value),
       context_window:parseInt(ctxWinEl.value,10),
-      protocol:protocolEl.value==="anthropic"?"anthropic":"openai",
+      protocol:protocolEl.value,
       client_header_profile:(protocolEl.value==="anthropic"&&compatEl.checked)?"claude_code_compat":"none"
     }};
     if(visionEnabledEl.checked){
@@ -959,7 +971,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     });
   };
 
-  var presets=document.querySelectorAll(".preset");
+  var presets=document.querySelectorAll(".preset[data-model]");
   for(var i=0;i<presets.length;i++){
     presets[i].onclick=function(){if(configLoaded){modelNameEl.value=this.getAttribute("data-model");syncVisionReuseUi()}};
   }

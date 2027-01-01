@@ -68,7 +68,7 @@ test("config.test llm_override echoes the override key, not the saved one", asyn
     const r: any = await handleMessage(
       {
         type: "config.test",
-        llm_override: { base_url: "http://127.0.0.1:8/v1", model_name: "unsaved-ui-model" },
+        llm_override: { base_url: "http://127.0.0.1:8/v1", model_name: "unsaved-ui-model", api_key: "different-fixture-key" },
       } as any,
       {} as any,
     )
@@ -166,4 +166,17 @@ test("transient image probe failures keep the existing main-model route", async 
     globalThis.fetch = originalFetch
     clearNativeVisionProbe()
   }
+})
+
+
+test("config.test never forwards a saved key to a different endpoint", async t => {
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({}))
+  for (const api_key of [undefined, "", "***"]) {
+    const result = await handleMessage({ type: "config.test", llm_override: {
+      base_url: "http://127.0.0.1:8/v1", model_name: "unsaved-ui-model", api_key,
+    } } as any, {} as any)
+    assert.equal(result.ok, false)
+    assert.match(String(result.error), /API Key/)
+  }
+  assert.equal(request.mock.callCount(), 0)
 })

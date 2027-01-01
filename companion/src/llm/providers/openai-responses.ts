@@ -1,6 +1,6 @@
 import type OpenAI from "openai"
-import type { Response, ResponseInput, ResponseReasoningItem, ResponseOutputMessage, ResponseFunctionToolCall, ResponseCreateParamsStreaming } from "openai/resources/responses/responses"
-import type { CanonicalChatMessage, CanonicalStreamEvent, StreamChatParams } from "../provider"
+import type { Response, ResponseInput, ResponseReasoningItem, ResponseOutputMessage, ResponseFunctionToolCall, ResponseCreateParamsStreaming, ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses"
+import type { CanonicalChatMessage, CanonicalStreamEvent, CompleteParams, CompleteUsage, CompleteResult, StreamChatParams } from "../provider"
 import { loadedMcpTools, SEARCH_MCP } from "../deferred-mcp"
 import type { CanonicalToolDefinition } from "../provider"
 import type { ReasoningEffort } from "../reasoning-effort"
@@ -18,7 +18,7 @@ function searchArguments(raw: string): { query?: string } {
   catch { return {} }
 }
 
-function responsesInput(messages: CanonicalChatMessage[], catalog?: CanonicalToolDefinition[]): ResponseInput {
+export function responsesInput(messages: CanonicalChatMessage[], catalog?: CanonicalToolDefinition[]): ResponseInput {
   // The installed SDK predates tool_search. Construct the documented wire
   // shapes here and keep them separate from ordinary function_call outputs.
   const input: Array<ResponseInput[number] | ToolSearchCall | {
@@ -50,18 +50,70 @@ function responsesInput(messages: CanonicalChatMessage[], catalog?: CanonicalToo
   return input as ResponseInput
 }
 
-/** GPT-6 tool use requires Responses. Preserve the ordered opaque items for the next tool step only. */
+/** Honor a gateway base path, and accept a pasted complete /responses endpoint. */
+export function responsesBaseUrl(base: string): string {
+  const url = new URL(base)
+  url.pathname = url.pathname.replace(/\/+$/, "").replace(/\/responses$/, "")
+  if (url.hostname === "api.openai.com" && url.pathname === "/") url.pathname = "/v1"
+  return url.toString().replace(/\/$/, "")
+}
+
+function responsesUsage(u: NonNullable<Response["usage"]>): CompleteUsage {
+  const cached = u.input_tokens_details?.cached_tokens
+  const reasoning = u.output_tokens_details?.reasoning_tokens
+  return {
+    prompt_tokens: u.input_tokens, completion_tokens: u.output_tokens, total_tokens: u.total_tokens,
+    ...(typeof cached === "number" ? { cached_input_tokens: cached } : {}),
+    ...(typeof reasoning === "number" ? { reasoning_tokens: reasoning } : {}),
+  }
+}
+
+function checkResponse(r: Response) {
+  if (r.error || !Array.isArray(r.output)) throw new Error("Responses request failed or missing output")
+  if (r.status === "incomplete" && r.incomplete_details?.reason === "max_output_tokens") return "max_output_tokens"
+  if (r.status && r.status !== "completed") throw new Error("Responses generation stopped before completion")
+  return "stop"
+}
+
+export async function completeOpenAIResponses(client: OpenAI, model: string, effort: ReasoningEffort | undefined,
+  params: CompleteParams): Promise<CompleteResult> {
+  const body: ResponseCreateParamsNonStreaming = {
+    model, input: responsesInput(params.messages), stream: false, store: false,
+    ...(params.temperature !== undefined ? { temperature: params.temperature } : {}),
+    ...(params.max_tokens && params.max_tokens > 0 ? { max_output_tokens: params.max_tokens } : {}),
+  }
+  if (effort) Object.assign(body, { reasoning: { effort } })
+  params.beforeSend?.()
+  const response = await client.responses.create(body, {
+    signal: params.signal, fetchOptions: { redirect: "error" },
+    ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),
+  })
+  const finish_reason = checkResponse(response)
+  let content = "", reasoning = ""
+  for (const item of response.output) {
+    if (item.type === "message") {
+      for (const part of item.content) content += part.type === "output_text" ? part.text : part.refusal
+    } else if (item.type === "reasoning") {
+      for (const part of item.summary ?? []) reasoning += part.text
+    }
+  }
+  return { content: content.trim(), finish_reason, ...(reasoning ? { reasoning } : {}),
+    ...(response.usage ? { usage: responsesUsage(response.usage) } : {}) }
+}
+
+/** Preserve ordered opaque items for the current tool loop only. */
 export async function* streamOpenAIResponses(client: OpenAI, model: string, effort: ReasoningEffort | undefined,
   params: StreamChatParams): AsyncGenerator<CanonicalStreamEvent> {
   const search = params.tools?.find(t => t.function.name === SEARCH_MCP)
   const regular = params.tools?.filter(t => !search || (t !== search && !t.function.name.startsWith("mcp__"))).map(functionTool)
   const wireTools = search ? [...regular ?? [], { type: "tool_search", execution: "client", description: search.function.description, parameters: search.function.parameters }] : regular
   const body: ResponseCreateParamsStreaming = {
-    model, input: responsesInput(params.messages, search ? params.tools : undefined), stream: true, store: false, include: ["reasoning.encrypted_content"],
+    model, input: responsesInput(params.messages, search ? params.tools : undefined), stream: true, store: false,
+    ...(wireTools?.length && (effort || search) ? { include: ["reasoning.encrypted_content" as const] } : {}),
     ...(params.promptCacheKey ? { prompt_cache_key: params.promptCacheKey } : {}),
-    tools: wireTools as ResponseCreateParamsStreaming["tools"],
-    ...(search && params.temperature !== undefined ? { temperature: params.temperature } : {}),
-    ...(params.max_tokens ? { max_output_tokens: params.max_tokens } : {}),
+    ...(wireTools?.length ? { tools: wireTools as ResponseCreateParamsStreaming["tools"] } : {}),
+    ...(params.temperature !== undefined ? { temperature: params.temperature } : {}),
+    ...(params.max_tokens && params.max_tokens > 0 ? { max_output_tokens: params.max_tokens } : {}),
   }
   // The installed SDK predates xhigh and max. The model catalog validates the wire value.
   if (effort) Object.assign(body, { reasoning: { effort } })
@@ -69,41 +121,33 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
     signal: params.signal,
     ...(params.rejectRedirects || params.promptCacheKey ? { fetchOptions: { redirect: "error" } } : {}),
   })
-  const calls = new Map<number, { index: number; args: string }>()
+  const calls = new Map<number, { id: string; name: string; args: string }>()
   let response: Response | undefined
-  let visibleText = false
+  let visibleText = ""
   for await (const event of stream) {
     if (event.type === "response.output_text.delta" || event.type === "response.refusal.delta") {
-      visibleText ||= !!event.delta
+      visibleText += event.delta
       yield { type: "token", text: event.delta }
     } else if (event.type === "response.reasoning_summary_text.delta" || event.type === "response.reasoning_text.delta") {
       yield { type: "reasoning", text: event.delta }
     } else if (event.type === "response.output_item.added" && event.item.type === "function_call") {
-      // A client search can arrive only in the final output. Use the wire
-      // position so that mixed batches replay in their original order.
-      const index = search ? event.output_index : calls.size
-      calls.set(event.output_index, { index, args: "" })
-      yield { type: "tool_call_delta", index, id: event.item.call_id, name: event.item.name }
+      // Never let a partial or reordered tool batch reach the executor. Gateway
+      // streams may omit item deltas. Bind those we did see to the final output.
+      if (calls.has(event.output_index)) throw new Error("Duplicate Responses tool index")
+      calls.set(event.output_index, { id: event.item.call_id, name: event.item.name, args: "" })
     } else if (event.type === "response.function_call_arguments.delta") {
       const call = calls.get(event.output_index)
-      if (call) {
-        call.args += event.delta
-        yield { type: "tool_call_delta", index: call.index, arguments: event.delta }
-      }
+      if (call) call.args += event.delta
     } else if (event.type === "response.completed" || event.type === "response.incomplete") {
       response = event.response
       break
     } else if (event.type === "error" || event.type === "response.failed") {
-      throw new Error(event.type === "error" ? event.message : event.response.error?.message ?? "Responses request failed")
+      throw new Error("Responses request failed")
     }
   }
   if (!response) throw new Error("Responses stream closed before completion")
-  if (response.usage) {
-    const u = response.usage
-    yield { type: "usage", prompt_tokens: u.input_tokens, completion_tokens: u.output_tokens,
-      cached_input_tokens: u.input_tokens_details?.cached_tokens,
-      total_tokens: u.total_tokens, reasoning_tokens: u.output_tokens_details?.reasoning_tokens }
-  }
+  if (response.usage) yield { type: "usage", ...responsesUsage(response.usage) }
+  const finish = checkResponse(response)
   const output = response.output as Array<Response["output"][number] | ToolSearchCall>
   const items: LiveResponseItem[] = []
   for (const item of output) {
@@ -111,33 +155,30 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
       items.push({ type: item.type, call_id: item.call_id, execution: "client", arguments: item.arguments })
     } else if (item.type === "reasoning" || item.type === "message" || item.type === "function_call") items.push(item)
   }
+  const text = items.flatMap(item => item.type === "message"
+    ? item.content.map(part => part.type === "output_text" ? part.text : part.refusal) : []).join("")
+  if (text && !text.startsWith(visibleText)) throw new Error("Responses text changed after streaming")
+  if (text.length > visibleText.length) yield { type: "token", text: text.slice(visibleText.length) }
+  if (finish === "max_output_tokens") {
+    yield { type: "done", finish_reason: finish }
+    return
+  }
+  const ids = new Set<string>()
+  const batch: CanonicalStreamEvent[] = []
   for (const [position, item] of output.entries()) {
-    if (search && item.type === "tool_search_call") {
-      const index = position, args = JSON.stringify(item.arguments)
-      calls.set(position, { index, args })
-      yield { type: "tool_call_delta", index, id: item.call_id, name: SEARCH_MCP, arguments: args }
-      continue
-    }
-    if (item.type !== "function_call") continue
+    if (item.type !== "function_call" && !(item.type === "tool_search_call" && search)) continue
+    const name = item.type === "function_call" ? item.name : SEARCH_MCP
+    const args = item.type === "function_call" ? item.arguments : JSON.stringify(item.arguments)
     const call = calls.get(position)
-    if (!call) {
-      const index = search ? position : calls.size
-      calls.set(position, { index, args: item.arguments })
-      yield { type: "tool_call_delta", index, id: item.call_id, name: item.name, arguments: item.arguments }
-    } else if (item.arguments !== call.args) {
-      if (!item.arguments.startsWith(call.args)) throw new Error("Responses tool arguments changed after streaming")
-      yield { type: "tool_call_delta", index: call.index, arguments: item.arguments.slice(call.args.length) }
+    if (!name || !item.call_id || ids.has(item.call_id) || typeof args !== "string") throw new Error("Invalid Responses tool call")
+    if (call && (call.id !== item.call_id || call.name !== name || !args.startsWith(call.args))) {
+      throw new Error("Responses tool changed after streaming")
     }
+    ids.add(item.call_id)
+    calls.delete(position)
+    batch.push({ type: "tool_call_delta", index: batch.length, id: item.call_id, name, arguments: args })
   }
-  if (!visibleText) for (const item of items) {
-    if (item.type === "message") for (const part of item.content) {
-      yield { type: "token", text: part.type === "output_text" ? part.text : part.refusal }
-    }
-  }
-  if (response.status === "incomplete") {
-    if (response.incomplete_details?.reason !== "max_output_tokens") throw new Error("Responses generation stopped before completion")
-    yield { type: "done", finish_reason: "max_output_tokens" }
-  } else {
-    yield { type: "done", finish_reason: calls.size ? "tool_calls" : "stop", ...(calls.size ? { responseItems: items } : {}) }
-  }
+  if (calls.size) throw new Error("Responses dropped a streamed tool call")
+  yield* batch
+  yield { type: "done", finish_reason: batch.length ? "tool_calls" : "stop", ...(batch.length ? { responseItems: items } : {}) }
 }

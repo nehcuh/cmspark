@@ -1,3 +1,4 @@
+import { sameModelEndpoint } from "../llm/protocol"
 import * as fs from 'fs'
 import * as path from 'path'
 import { createHash, randomUUID } from 'crypto'
@@ -9,7 +10,8 @@ const digest = (v: string | Buffer): string => createHash('sha256').update(v).di
 export function resolveDedicatedVision(previous: ActivityConfig['dedicated_vision'], model: ActivityConfig['dedicated_vision']) {
   if (!model) return previous
   const keepKey = !model.api_key || /^\*+$/.test(model.api_key)
-  return { ...previous, ...model, api_key: keepKey ? previous?.api_key || '' : model.api_key }
+  const same = sameModelEndpoint(previous?.base_url, model.base_url ?? previous?.base_url)
+  return { ...previous, ...model, api_key: keepKey ? (same && previous?.api_key || '') : model.api_key }
 }
 export class ActivityStore {
   private value: ActivityState

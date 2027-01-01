@@ -520,6 +520,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
   const useNativeVision = resolveNativeVision({
     modelName: effectiveModel,
     baseUrl: effectiveLlmBase,
+    protocol: state.config.protocol,
     mode: state.config.native_vision,
     // Probe bit is keyed {url,model} (companion config.test echo), so preflight,
     // destHost and the dest-ack route exactly like the companion probe cache.
@@ -670,6 +671,7 @@ function InputArea({ capabilityLevel = "chat" }: { capabilityLevel?: CapabilityL
       const useNative = resolveNativeVision({
         modelName: effectiveModel,
         baseUrl: effectiveLlmBase,
+        protocol: state.config.protocol,
         mode: state.config.native_vision,
       })
       const plan = planStandaloneImageAnalysis({

@@ -5,7 +5,7 @@ import { TaskBrowserTabs } from "../business-evidence/task-pages"
 import type { ToolExecutorFn } from "../server"
 import { resolveEffectiveExecutionPolicy } from "../tool/plan-readonly"
 import { isSnapshotLocatorRefusal, snapshotHistory } from "../tool/snapshot-locator"
-// LLM adapter — chat + tool loop via LlmProvider (OpenAI / Anthropic wire)
+// LLM adapter — chat + tool loop via LlmProvider
 
 import os from "os"
 import { createHash, randomUUID } from "crypto"
@@ -72,6 +72,7 @@ import {
 } from "./tool-batch-heal"
 import { redactAssistantToolCallsForPersistence } from "../security/tool-persistence-redact"
 import { classifyGenerationLimit, isContentRiskError, isContextOverflowError, type GenerationLimit } from "./overflow"
+import { liveGeminiParts, type LiveGeminiPart } from "./providers/gemini-convert"
 import { liveResponseItems, type LiveResponseItem } from "./providers/openai-responses"
 import { liveAnthropicBlocks, type LiveAnthropicBlock } from "./providers/anthropic-convert"
 import { ReasoningRecoveryError, streamChatWithRecovery } from "./reasoning-recovery"
@@ -901,7 +902,7 @@ CRITICAL RULES:
     : "osascript_eval is NOT available on this platform (Windows/Linux) and is not in your tool list. NEVER call it. If click/evaluate returns CDP_ATTACH_FAILED, stop or list_tabs — there is no third JS injection path. After TAB_ATTACH_FROZEN / DOM-script cap or an explicit user 模拟点击, host_computer on the browser token is Rule 12 (ALWAYS confirms) — not a silent fallback."
 }
 9. Vision / OCR — three DIFFERENT capabilities; never conflate them:
-   a) analyze_image / screenshot + Companion Vision (config.vision: OpenAI-compatible or Anthropic VLM such as glm-4v, gpt-4o, or a user-run Ollama llava). Use for product images, charts, captchas, diagrams. If vision returns unavailable / 429 / balance errors: report that honestly to the user and fall back to get_page_text / alt text / host OCR — do NOT scan for ollama:11434, LM Studio, vLLM, "local qwen3-vl HTTP", or invent base64→/v1/chat/completions workarounds. CMspark does not expose an OpenAI vision endpoint for on-device Qwen3-VL.
+   a) analyze_image / screenshot + Companion Vision (config.vision: the configured multimodal model). Use for product images, charts, captchas, diagrams. If vision returns unavailable / 429 / balance errors: report that honestly to the user and fall back to get_page_text / alt text / host OCR — do NOT scan for ollama:11434, LM Studio, vLLM, "local qwen3-vl HTTP", or invent base64→/v1/chat/completions workarounds. CMspark does not expose an OpenAI vision endpoint for on-device Qwen3-VL.
 ${hostPlat === "darwin" || hostPlat === "win32"
   ? `   b) host_computer action "describe": platform host OCR (macOS Vision / Windows OCR) of a whitelisted app window — good for on-screen labels and some captchas when Vision is down.
    c) host_computer target lookup uses native accessibility and OCR first, then may request a user-approved main-model suggestion. It is NOT a captcha reader and NOT a free-form image chat model. Do NOT use 9b/9c as the default way to operate a browser DOM (prefer CDP). After freeze/cap or explicit user 模拟点击, host_computer click on the browser token is Rule 12 (ALWAYS pops a confirm).`
@@ -1088,6 +1089,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   // here — never inside rebuildMessagesFromHistory. skipUserMessage uses the
   // same path (no second addMessage).
   const useNative = resolveNativeVision({
+    protocol: config.protocol,
     modelName: config.model_name,
     baseUrl: config.base_url,
     mode: config.native_vision,
@@ -1109,7 +1111,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     ),
   ]
 
-  // L2: provider abstraction — openai SDK or Anthropic Messages fetch+SSE
+  // Provider owns protocol conversion and streaming.
   params.assertCurrentRun?.()
   const rawProvider = createProvider(config)
   let sentOutputTokens = outputMaxTokens
@@ -1759,6 +1761,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     round++
 
     let assistantContent = ""
+    let completedGeminiParts: LiveGeminiPart[] | undefined
     let completedResponseItems: LiveResponseItem[] | undefined
     let completedNativeBlocks: LiveAnthropicBlock[] | undefined
     let recoveringReasoning = false
@@ -1876,6 +1879,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           if (ev.arguments) toolCalls[idx].function.arguments += ev.arguments
         } else if (ev.type === "done") {
           finishReason = ev.finish_reason
+          completedGeminiParts = ev.geminiParts
           completedResponseItems = ev.responseItems
           completedNativeBlocks = ev.liveBlocks
         }
@@ -1987,6 +1991,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         assistantPushMsg.reasoning_content = reasoningContent
       }
       if (assistantMsg.length > 0) {
+        if (completedGeminiParts) assistantPushMsg[liveGeminiParts] = completedGeminiParts
         if (completedResponseItems) assistantPushMsg[liveResponseItems] = completedResponseItems
         if (completedNativeBlocks) assistantPushMsg[liveAnthropicBlocks] = completedNativeBlocks
         assistantPushMsg.tool_calls = assistantMsg.map(tc => ({

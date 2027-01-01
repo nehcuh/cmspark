@@ -3,8 +3,6 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import vm from "node:vm"
-import ts from "typescript"
 import type { CompanionConfig, LlmConfig, VisionConfig } from "../src/config"
 
 type Config = typeof import("../src/config")
@@ -15,7 +13,7 @@ const VISION_USER = "owned-origin-vision-user"
 
 // Each file runs in the test runner's isolated process. Never capture a real
 // environment key: delete it before importing config and use only sentinels.
-async function owned(run: (config: Config, disk: () => CompanionConfig) => void): Promise<void> {
+async function owned(run: (config: Config, disk: () => CompanionConfig) => void | Promise<void>): Promise<void> {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-credential-origin-")))
   const identity = fs.lstatSync(root)
   process.env.CMSPARK_DATA_DIR = root
@@ -27,7 +25,7 @@ async function owned(run: (config: Config, disk: () => CompanionConfig) => void)
     config = await import("../src/config")
     config.clearConfigCache()
     const disk = () => JSON.parse(fs.readFileSync(path.join(root, "config.json"), "utf8")) as CompanionConfig
-    run(config, disk)
+    await run(config, disk)
   } finally {
     config?.clearConfigCache()
     delete process.env.DEEPSEEK_API_KEY
@@ -377,21 +375,13 @@ test("credential origin requires explicit intent for a detached singleton key", 
 // Extract the actual CLI input functions without launching an interactive CLI,
 // provider, socket or child process. The write still goes through real config.
 test("credential origin CLI applies an explicitly entered key and retains it on ordinary settings", { concurrency: false }, async () => {
-  await owned((config, disk) => {
-    const file = path.resolve(process.cwd(), "src/settings-cli.ts")
-    const src = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.ES2022, true)
-    const functions = ["validateValue", "applySetting"].map(name => {
-      const matches = src.statements.filter(n => ts.isFunctionDeclaration(n) && n.name?.text === name)
-      assert.equal(matches.length, 1)
-      return matches[0].getText(src)
-    }).join("\n")
-    const emitted = ts.transpileModule(functions + "\nexports.apply = applySetting", { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
-    const exports: { apply?: (key: string, value: string) => { ok: boolean } } = {}
-    vm.runInNewContext(emitted, { exports, saveConfig: config.saveConfig, URL }, { timeout: 2000 })
-    assert.ok(exports.apply)
+  await owned(async (config, disk) => {
+    const { runNonInteractiveSettingsCli: run } = await import("../src/settings-cli")
     process.env.DEEPSEEK_API_KEY = "sk-owned-cli-env"
-    assert.equal(exports.apply("api_key", "sk-owned-cli-env").ok, true)
-    assert.equal(exports.apply("model_name", "owned-model").ok, true)
+    process.env.CMSPARK_API_KEY = "sk-owned-cli-env"
+    assert.equal(await run(["--set-stdin", "api_key"]), true)
+    delete process.env.CMSPARK_API_KEY
+    assert.equal(await run(["--set", "model_name=owned-model"]), true)
     assert.equal(disk().llm.api_key, "sk-owned-cli-env")
     delete process.env.DEEPSEEK_API_KEY
     config.clearConfigCache()

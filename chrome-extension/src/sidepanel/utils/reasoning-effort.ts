@@ -1,4 +1,6 @@
 // Generated from companion/src/llm/reasoning-effort.ts by companion/scripts/generate-client-contracts.mjs.
+import type { LlmProtocol } from "./protocol"
+
 /** Model capabilities for the protocols actually used by Companion and Settings. */
 export const orderedEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const
 export type ReasoningEffort = typeof orderedEfforts[number]
@@ -95,6 +97,8 @@ export function directProvider(protocol: unknown, baseUrl: unknown): Provider | 
   if (url.protocol !== "https:" || url.username || url.password || url.port || url.search || url.hash) return
   const path = url.pathname.replace(/\/$/, "")
   if (protocol === "anthropic" && url.hostname === "api.anthropic.com" && ["", "/v1"].includes(path)) return "Anthropic"
+  if (protocol === "openai-responses" && url.hostname === "api.openai.com" && ["", "/v1"].includes(path)) return "OpenAI"
+  if (protocol === "gemini" && url.hostname === "generativelanguage.googleapis.com" && ["", "/v1beta", "/v1"].includes(path)) return "Gemini"
   const dashscope = ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com", "cn-hongkong.dashscope.aliyuncs.com"].includes(url.hostname)
   if (dashscope && (protocol === "openai" || protocol === undefined) && path === "/compatible-mode/v1") return "千问"
   if (dashscope && protocol === "anthropic" && ["/apps/anthropic", "/apps/anthropic/v1"].includes(path)) return "千问"
@@ -227,7 +231,7 @@ export type ModelCapabilityInfo = {
 }
 
 export function remoteModelCapability(
-  protocol: "openai" | "anthropic",
+  protocol: LlmProtocol,
   baseUrl: string,
   modelName: string,
 ): ModelCapabilityInfo {

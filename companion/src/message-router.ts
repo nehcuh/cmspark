@@ -1868,6 +1868,7 @@ async function dispatchMessage(
         )
 
         const useNative = resolveNativeVision({
+          protocol: effectiveLLMConfig.protocol,
           modelName: effectiveLLMConfig.model_name,
           baseUrl: effectiveLLMConfig.base_url,
           mode: effectiveLLMConfig.native_vision,
@@ -4864,15 +4865,7 @@ async function dispatchMessage(
           mcpMeta = Object.keys(servers).map((name) => ({ name }))
         }
       }
-      const llm =
-        cfg.llm?.base_url && cfg.llm?.model_name
-          ? {
-              base_url: cfg.llm.base_url,
-              api_key: cfg.llm.api_key || "",
-              model_name: cfg.llm.model_name,
-              temperature: typeof cfg.llm.temperature === "number" ? cfg.llm.temperature : 0.3,
-            }
-          : null
+      const llm = cfg.llm?.base_url && cfg.llm.model_name ? cfg.llm : null
       const modeRaw = typeof rest.mode === "string" ? rest.mode : "recommend"
       const mode =
         modeRaw === "generate" || modeRaw === "optimize" || modeRaw === "recommend"
@@ -4928,18 +4921,8 @@ async function dispatchMessage(
           code: "user_gesture_required",
         }
       }
-      const distillLlm = (() => {
-        const c = getConfig().llm
-        if (c?.base_url && c?.model_name) {
-          return {
-            base_url: c.base_url,
-            api_key: c.api_key || "",
-            model_name: c.model_name,
-            temperature: typeof c.temperature === "number" ? c.temperature : 0.3,
-          }
-        }
-        return null
-      })()
+      const configuredModel = getConfig().llm
+      const distillLlm = configuredModel?.base_url && configuredModel.model_name ? configuredModel : null
       if (type === "pack.distill_status") {
         return { type: "pack.distill_status", ...distillQueueStatus() }
       }

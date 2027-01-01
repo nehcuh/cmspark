@@ -17,7 +17,7 @@ import {
   daemonize,
 } from "./daemon"
 import { startMenuBarAgent } from "./menu-bar-agent"
-import { runInteractiveSettings, runNonInteractiveSettings, runNonInteractiveSettingsCli } from "./settings-cli"
+import { runInteractiveSettings, runNonInteractiveSettingsCli } from "./settings-cli"
 import { getPlatform } from "./platform"
 import { applyHardenedProcessPath } from "./process-path"
 import { resolveCliVersion } from "./cli-version"
@@ -357,11 +357,11 @@ async function main() {
         process.stdout.write(getSharedSecretForDisplay() + "\n")
         process.exit(0)
       }
-      const setFlags = cliArgs.filter((a) => a.startsWith("--set="))
+      const setFlags = cliArgs.filter((a) => a.startsWith("--set=") || a === "--set")
       const hasSetStdin = cliArgs.includes("--set-stdin")
       if (setFlags.length > 0 || hasSetStdin) {
-        await runNonInteractiveSettingsCli(cliArgs)
-        process.exit(0)
+        const saved = await runNonInteractiveSettingsCli(cliArgs)
+        process.exit(saved ? 0 : 2)
       }
       // Interactive mode -> Web settings page
       try {

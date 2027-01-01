@@ -40,6 +40,7 @@ const FORBIDDEN_EXTRA_HEADER_NAMES = new Set([
   "upgrade",
   "content-length",
   "content-type", // body ownership — not free-form
+  "x-goog-api-key",
   "x-api-key", // auth path only
 ])
 
@@ -252,6 +253,8 @@ export function buildRequestHeaders(input: BuildRequestHeadersInput): Record<str
     }
     headers["anthropic-version"] =
       input.anthropic_version?.trim() || DEFAULT_ANTHROPIC_VERSION
+  } else if (protocol === "gemini" && authStyle === "auto") {
+    headers["x-goog-api-key"] = key
   } else {
     // openai (and auth_style x-api-key is unusual but honor explicit override)
     if (authStyle === "x-api-key") {

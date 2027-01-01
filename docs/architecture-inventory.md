@@ -45,6 +45,7 @@
 | Mini 文字与截图翻译（#990） | 三端菜单经 `mini/actions.ts` 进入同一扩展页。Companion 在 `mini/translation-service.ts` 绑定面板、文档和接收方，文字走工作台临时翻译，选区走受确认的视觉通道。模型输出经 `mini/translation-output.ts` 核对来源和保护片段，扩展在 `utils/mini-translation-output.ts` 从同一份块生成预览与剪贴板。 |
 | Mini 与原生桌面 | 小窗服务负责会议网页和本机桥接；原生宿主经 desktop 通道进入后台。线程、工作区、PTY 与 ACP 的句柄、确认及序号归各自连接。Swift 与 C++ 消费 `desktop/capabilities.ts` 派生的协议能力名称。 |
 | Companion | `ws/lifecycle.ts` 管理已认证的连接及断线，`ws/tool-forward.ts` 管理目标、超时及租约，`llm/active-runs.ts` 持有运行控制器、代次和面板归属，`message-router.ts` 处理请求。`security/companion-confirmations.ts` 持有跨界面确认，`server.ts` 组合服务。移除这些依赖前须确定初始化、订阅和销毁的唯一责任方。 |
+| 模型消息格式与请求 | `companion/src/llm/protocol.ts` 拥有协议表，投影给侧栏，供 CLI、本机设置页、模型中心与视觉模型共同读取。`llm/provider.ts` 统一分派 Chat Completions、Responses、Anthropic Messages 与 Gemini，后两者共用 `providers/sse.ts`。`llm/connection-test.ts` 校验连接和图片输入。 |
 | 模型、上下文与工具目录 | provider 负责供应商协议及传输重试。预算和交接拥有各自数据模型。MCP 聚合器提供已连接工具清单，管理器提供 schema 和会话；公开 schema、执行器与授权分别在调用链对应的位置。推理时选择按需加载的工具只来自已有授权目录。 |
 | 会议与文件 | 语音服务持有在途转写，会议存储持有音视频、时间索引、文本与纪要。停止采集、后台确认、会后恢复与 UI 关闭分别有入口，离线重启后的中断范围由获得端点的服务恢复。 |
 | 会议录制回放与导出 | 工作台通过已配对的 Companion 按范围读取会议文件，并保留旧版 IndexedDB 录屏。工作台与 Mini 网页共用 `sidepanel/voice/meeting-mp4-export.ts`，Mini 按需加载由该模块生成的本机脚本。Mac Mini 原生录制的 MP4 通过系统保存面板直接复制。 |

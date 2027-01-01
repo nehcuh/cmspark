@@ -27,7 +27,7 @@ export function SettingsModelUses({ active, onOpen }: { active: boolean; onOpen:
   const main = config.model_name && (config.api_key_set || state.companionConfig?.api_key_set || config.api_key)
     ? [config.model_name, modelEndpointLabel(config.base_url)].filter(Boolean).join(" · ")
     : "未配置模型"
-  const nativeVision = resolveNativeVision({ modelName: config.model_name, baseUrl: config.base_url, mode: config.native_vision })
+  const nativeVision = resolveNativeVision({ protocol: config.protocol, modelName: config.model_name, baseUrl: config.base_url, mode: config.native_vision })
   const vision = config.vision_enabled && config.vision_model_name
     ? [config.vision_model_name, modelEndpointLabel(config.vision_base_url)].filter(Boolean).join(" · ")
     : undefined
@@ -54,7 +54,7 @@ export function SettingsModelUses({ active, onOpen }: { active: boolean; onOpen:
     : "浏览器语音识别可能由浏览器厂商处理录音。"
   const activityTarget = activity?.config.extraction_mode === "ocr" || (activity && !activity.config.extraction_mode)
     ? activity.config.ocr_ai_enabled ? `OCR → ${main}` : "本机 OCR"
-    : activity?.runtime.model_target?.replace(/ · (openai|anthropic)$/, "")
+    : activity?.runtime.model_target?.replace(/ · (openai|openai-responses|anthropic|gemini)$/, "")
   const currentBindings = connected && modelCenter?.config_revision === state.configRevision ? modelCenter.model_center : null
   const minutesId = currentBindings?.meeting_minutes_profile_id
   const minutesProfile = currentBindings?.profiles.find(profile => profile.id === minutesId)

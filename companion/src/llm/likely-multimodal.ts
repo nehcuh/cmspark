@@ -40,6 +40,7 @@ export function visionConfigForDocumentImages(llm: LlmLike, vision?: VisionLike 
 
 function selectImageAnalysisConfig(llm: LlmLike, vision: VisionLike | null | undefined, reuseMain: boolean): VisionLike | null {
   const useNative = resolveNativeVision({
+      protocol: llm.protocol,
       modelName: llm.model_name,
       baseUrl: llm.base_url,
       mode: llm.native_vision,
