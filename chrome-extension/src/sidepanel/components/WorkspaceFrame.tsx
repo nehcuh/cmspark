@@ -342,12 +342,12 @@ function WorkspaceNavigation({ onNavigate, onClose, full, destination, onView, o
       value={query} onChange={event => { setQuery(event.target.value); setConversationsOpen(true) }} />
   )
   return <nav className="cm-navigation" aria-label="工作区" data-destination={full ? destination : undefined}>
-    <div className="cm-nav-brand"><CompanionMark size={26} /><strong>CMspark</strong>
+    <div className="cm-nav-brand"><CompanionMark size={34} /><strong>CMspark</strong>
       {onClose && <button type="button" className="cm-icon-button" aria-label="关闭导航" onClick={onClose}>×</button>}
     </div>
     {full && <nav className="cm-workspace-destinations" aria-label="主要功能">{WORKSPACE_DESTINATIONS.map(item => {
       const Icon = destinationIcons[item.id]
-      return <button type="button" className="cm-nav-item" key={item.id} aria-current={destination === item.id ? "page" : undefined} onClick={() => { onView(item.id); onNavigate() }}><Icon size={19} />{item.label}</button>
+      return <button type="button" className="cm-nav-item" key={item.id} aria-current={destination === item.id ? "page" : undefined} onClick={() => { onView(item.id); onNavigate() }}><Icon size={20} />{item.label}</button>
     })}</nav>}
     <button type="button" className="cm-nav-new" onClick={onNewThread}><IconNewChat size={17} />新对话</button>
     <ProjectPanel filter={projectFilter} onFilter={setProjectFilter} onSnapshot={onSnapshot}

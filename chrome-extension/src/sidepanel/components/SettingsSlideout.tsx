@@ -44,7 +44,7 @@ import { CapabilityProfileSection } from "./CapabilityProfileSection"
 import { OutboundMcpSettingsSection } from "./OutboundMcpSettingsSection"
 import { CodingHandoffSettingsSection } from "./CodingHandoffSettingsSection"
 import { ProjectDirectorySettingsSection } from "./ProjectDirectorySettingsSection"
-import { SettingsNavRow, SettingsPage } from "./SettingsPage"
+import { SettingsCategoryIcon, SettingsNavRow, SettingsPage } from "./SettingsPage"
 import { SettingsModelUses } from "./SettingsModelUses"
 import { ModelCenterControls, type ModelCenterSyncReceipt } from "./ModelCenterControls"
 import { TranslationModelControls, type ConfigSaveReceipt, type TranslationFooterControl } from "./TranslationModelControls"
@@ -1862,7 +1862,7 @@ export function SettingsSlideout() {
         <div className="cm-settings-layout">
           <nav aria-label="设置分类" className="cm-settings-nav" hidden={!activeCategory}>
             {settingsCategories.map(category => <button type="button" key={category} aria-current={activeCategory === category ? "page" : undefined}
-              onClick={() => selectSettingsCategory(category)}>{SETTINGS_CATEGORIES[category].title}</button>)}
+              onClick={() => selectSettingsCategory(category)}><SettingsCategoryIcon category={category} />{SETTINGS_CATEGORIES[category].title}</button>)}
           </nav>
           <div ref={settingsBody} className="cm-settings-body" style={styles.body} {...(footerBusy ? { inert: "" } : {})}>
             {settingsRoute.view !== "home" && <button type="button" className="cm-settings-back" onClick={goBackInSettings}>
@@ -5232,7 +5232,7 @@ export function SettingsSlideout() {
         </div>
 
         <div className="cm-settings-footer" style={styles.footer}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 2, marginRight: "auto", textAlign: "left" }}>
+          <div className="cm-settings-feedback">
             <span className="cm-settings-save-scope">保存当前设置草稿。授权与独立表单需要各自确认。</span>
             {(hasEdits || computerHasEdits || localHasEdits || externalHasEdits || voicePrefsHasEdits || engineHasEdits || meetingFooter?.dirty || profileFooter?.dirty || minutesFooter?.dirty || translationFooter?.dirty || visualFooter?.dirty || envFooter?.dirty || microphoneFooter?.dirty) && <span role="status">有未保存的修改</span>}
             {[meetingFooter, profileFooter, minutesFooter, translationFooter, visualFooter, envFooter, microphoneFooter].some(control => control?.dirty && control.busy) && <span role="status">部分设置仍在等待连接或回执，草稿已保留。</span>}
@@ -5317,16 +5317,16 @@ export function SettingsSlideout() {
             {localSaving && <span role="status">正在保存本机设置…</span>}
             {footerWaiting && <span role="status">正在按顺序保存设置，请等待配置回执…</span>}
             {footerRunning && <span role="status">正在提交其余设置…</span>}
-            {localSaved && !localHasEdits && <span role="status">本机设置已保存</span>}
+            {localSaved && !localHasEdits && <span role="status" className="cm-settings-receipt">本机设置已保存</span>}
             {footerNotice && <span role="status">{footerNotice}</span>}
-            {state.userEnvStatus === "已保存" && <span role="status">环境变量已保存</span>}
+            {state.userEnvStatus === "已保存" && <span role="status" className="cm-settings-receipt">环境变量已保存</span>}
             {externalPending && <span role="status">正在等待外部转写配置保存回执…</span>}
             {voicePrefsPending && <span role="status">正在等待本机听写设置保存回执…</span>}
             {enginePending && <span role="status">正在等待听写引擎切换回执…</span>}
-            {externalSaved && !externalHasEdits && <span role="status">{committedEngine === "external" ? "外部转写配置已保存并启用" : "外部转写配置已保存，尚未启用"}</span>}
+            {externalSaved && !externalHasEdits && <span role="status" className="cm-settings-receipt">{committedEngine === "external" ? "外部转写配置已保存并启用" : "外部转写配置已保存，尚未启用"}</span>}
             {(() => { const notice = settingsRevisionNotice(state); return notice ? <span role={notice.tone}>{notice.text}</span> : null })()}
             {state.settingsSave.status === "pending" && <span role="status">正在等待 Companion 保存回执…</span>}
-            {state.settingsSave.status === "saved" && <span role="status">对话设置已保存</span>}
+            {state.settingsSave.status === "saved" && <span role="status" className="cm-settings-receipt">对话设置已保存</span>}
             {state.settingsSave.status === "unknown" && <span role="alert">保存结果未知，草稿已保留。请先核对当前配置，再选择重新保存。 <button type="button" onClick={() => { chrome.runtime.sendMessage({ type: "config.get" }); dispatch({ type: "SETTINGS_SAVE_RETRY" }) }}>我已核对，允许重新保存</button></span>}
             {state.settingsSave.status === "conflict" && <span role="alert">配置已在别处更改，请核对草稿后再保存。</span>}
             {state.settingsSave.status === "review" && <span role="status">部分草稿仍需确认。</span>}
@@ -5461,25 +5461,25 @@ const styles: Record<string, React.CSSProperties> = {
   },
   label: {
     display: "block",
-    fontSize: 12,
-    fontWeight: 500,
+    fontSize: 13,
+    fontWeight: 550,
     color: tokens.text,
-    marginBottom: 4,
+    marginBottom: 6,
   },
   input: {
     width: "100%",
-    padding: "6px 10px",
+    padding: "8px 10px",
     border: `1px solid ${tokens.borderStrong}`,
-    borderRadius: 6,
+    borderRadius: 9,
     fontSize: 13,
     fontFamily: tokens.font,
-    outline: "none",
+    color: tokens.text,
     boxSizing: "border-box" as const,
   },
   toggleBtn: {
     padding: "4px 10px",
     border: `1px solid ${tokens.borderStrong}`,
-    borderRadius: 6,
+    borderRadius: 9,
     background: tokens.bgElevated,
     fontSize: 11,
     cursor: "pointer",
@@ -5487,12 +5487,12 @@ const styles: Record<string, React.CSSProperties> = {
   },
   select: {
     width: "100%",
-    padding: "6px 10px",
+    padding: "8px 10px",
     border: `1px solid ${tokens.borderStrong}`,
-    borderRadius: 6,
+    borderRadius: 9,
     fontSize: 13,
     fontFamily: tokens.font,
-    outline: "none",
+    color: tokens.text,
     boxSizing: "border-box" as const,
     background: tokens.bgElevated,
   },
@@ -5513,7 +5513,7 @@ const styles: Record<string, React.CSSProperties> = {
   testBtn: {
     padding: "6px 14px",
     border: `1px solid ${tokens.accent}`,
-    borderRadius: 6,
+    borderRadius: 9,
     background: tokens.bgElevated,
     color: tokens.accent,
     fontSize: 12,
@@ -5522,7 +5522,7 @@ const styles: Record<string, React.CSSProperties> = {
   saveBtn: {
     padding: "6px 20px",
     border: "none",
-    borderRadius: 6,
+    borderRadius: 9,
     background: tokens.accent,
     color: tokens.userBubbleText,
     fontSize: 13,

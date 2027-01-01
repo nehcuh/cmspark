@@ -1,5 +1,5 @@
 import { deflateSync } from "node:zlib"
-// CMspark: independent systems converge at one spark. 24-unit geometry, no blur.
+// Tray status only. Keep geometry in sync with makeStatusIcon in Tray.swift.
 export const BRAND_COLORS = { green: [22, 132, 93], red: [213, 67, 67], yellow: [182, 124, 24], template: [0, 0, 0] }
 const endpoints = [[5, 5], [5, 19], [20, 12]]
 function segmentDistance(x, y, ax, ay, bx, by) {
@@ -11,30 +11,21 @@ function insideMark(x, y) {
     || Math.abs(x-12)+Math.abs(y-12) <= 4.5
 }
 /** Coverage supersampling only at silhouette edges; interiors are solid color. */
-export function renderMark(size, scheme = "green", tile = false) {
+export function renderMark(size, scheme = "green") {
   const out = Buffer.alloc(size*size*4), samples = 4
-  const mark = tile ? [76, 224, 170] : BRAND_COLORS[scheme]
+  const mark = BRAND_COLORS[scheme]
   if (!mark) throw new Error("Unknown icon scheme")
   for (let py=0;py<size;py++) for(let px=0;px<size;px++) {
     let a=0,r=0,g=0,b=0
     for(let sy=0;sy<samples;sy++) for(let sx=0;sx<samples;sx++) {
       const x=(px+(sx+.5)/samples)*24/size,y=(py+(sy+.5)/samples)*24/size
-      const mx=tile?(x-12)/.78+12:x,my=tile?(y-12)/.78+12:y
-      let color = insideMark(mx,my) && !(scheme === "red" && Math.hypot(mx-12,my-12)<1.9) ? mark : null
-      if (!color && tile) {
-        const dx=Math.max(Math.abs(x-12)-6.5,0),dy=Math.max(Math.abs(y-12)-6.5,0)
-        if (Math.hypot(dx,dy)<=4.5) color=[21,29,44]
-      }
+      const color = insideMark(x,y) && !(scheme === "red" && Math.hypot(x-12,y-12)<1.9) ? mark : null
       if(color){a++;r+=color[0];g+=color[1];b+=color[2]}
     }
     const i=(py*size+px)*4
     if(a){out[i]=Math.round(r/a);out[i+1]=Math.round(g/a);out[i+2]=Math.round(b/a);out[i+3]=Math.round(a/(samples*samples)*255)}
   }
   return out
-}
-export function markSvg(color = "#16845d") {
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="${color}"><path d="M5 5 12 12 5 19M12 12H20" fill="none" stroke="${color}" stroke-width="2.3" stroke-linecap="round"/>${endpoints.map(([x,y])=>`<circle cx="${x}" cy="${y}" r="2.3"/>`).join("")}<path d="m12 7.5 4.5 4.5-4.5 4.5L7.5 12Z"/></svg>
-`
 }
 export function encodeICO(images) {
   const header=Buffer.alloc(6+16*images.length);header.writeUInt16LE(1,2);header.writeUInt16LE(images.length,4)

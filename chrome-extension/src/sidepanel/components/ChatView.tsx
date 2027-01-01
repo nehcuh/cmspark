@@ -649,7 +649,7 @@ export function ChatView() {
 }
 
 function ReplyAuthor() {
-  return <span className="cm-speaker"><CompanionMark size={16} />CMspark</span>
+  return <span className="cm-speaker"><CompanionMark size={24} />CMspark</span>
 }
 
 /** 48px transcript thumb — preview JPEG or empty tile + name. No lightbox. */
@@ -2029,6 +2029,8 @@ const inviteRowCSS = `
 // invisible buttons. The last message (`.is-last`) is always visible, and
 // coarse-pointer rows use the ⋯ fallback instead of this bar entirely.
 const quietActionsCSS = `
+  .cmspark-msg-actions button { min-height:26px; min-width:26px; border-radius:7px; }
+  .cmspark-msg-actions button:is(:hover,:focus-visible) { color:${tokens.accentText}; background:${tokens.bgHover}; }
   .cmspark-msg-actions {
     opacity: 0;
     pointer-events: none;
@@ -2139,7 +2141,7 @@ export function EmptyState({ level, includePage = true }: {
 
   return (
     <div style={styles.empty} data-testid={testId}>
-      <CompanionMark size={36} />
+      <CompanionMark size={48} />
       <div style={styles.emptyTitle}>{title}</div>
       {hint ? <div style={styles.emptyHint}>{hint}</div> : null}
       {rows.length > 0 ? <InvitationRows items={rows} /> : null}
@@ -2441,7 +2443,7 @@ const styles: Record<string, React.CSSProperties> = {
     color: tokens.userBubbleInk,
     border: `1px solid ${tokens.userBubbleBorder}`,
     borderRadius: `${tokens.radiusBubble}px ${tokens.radiusBubble}px 4px ${tokens.radiusBubble}px`,
-    padding: "9px 14px",
+    padding: "11px 16px",
     fontSize: "var(--cm-conversation-font-size, 15px)",
     lineHeight: 1.5,
     wordBreak: "break-word" as const,
@@ -2587,10 +2589,10 @@ const styles: Record<string, React.CSSProperties> = {
   },
   actionBar: {
     display: "flex",
-    gap: 2,
-    marginTop: 3,
-    padding: "2px 4px",
-    background: tokens.bgMuted,
+    gap: 3,
+    marginTop: 4,
+    padding: "0 2px",
+    background: "transparent",
     borderRadius: tokens.radiusSm,
   },
   editWrap: {

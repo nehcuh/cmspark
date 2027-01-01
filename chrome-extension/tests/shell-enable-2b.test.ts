@@ -342,6 +342,7 @@ function packsPanel() {
         if (id === "../utils/shell-enable-navigation" || id === "./gate-error-copy") return id.endsWith("gate-error-copy") ? { humanizeSidepanelGateError } : loadNavigationModule()
         if (id === "../types") return {}
         if (id === "../ui/tokens") return load(path.join(root, "ui/tokens.ts"))
+        if (id === "../../shared/workspace-palette") return load(path.join(root, "../shared/workspace-palette.ts"))
         if (id === "../packs-panel-logic") return load(path.join(root, "packs-panel-logic.ts"))
         if (id === "../utils/modules-list-epoch") return load(path.join(root, "utils/modules-list-epoch.ts"))
         throw new Error(`unexpected ${id}`)

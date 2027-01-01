@@ -1,3 +1,5 @@
+import { miniArtworkUrl } from "./brand-mark"
+import { workspacePalette as color } from "./workspace-palette"
 import { readBody } from "./http-body"
 import { findAvailablePort, forbidden, hostOk, parseQuery } from "./loopback-http"
 import { probeVisionConnection } from "./llm/vision-pipeline"
@@ -452,6 +454,19 @@ async function handleTestProxy(
 // Inline HTML settings page
 // ---------------------------------------------------------------------------
 
+function settingsColors(theme: 0 | 1): string {
+  return `
+    --bg:${color.bg[theme]};--elevated:${color.bgElevated[theme]};
+    --border:${color.border[theme]};--border-strong:${color.borderStrong[theme]};
+    --text:${color.text[theme]};--muted:${color.textSecondary[theme]};--faint:${color.textMuted[theme]};
+    --accent:${color.actionPrimary[theme]};--on-accent:${color.actionInk[theme]};
+    --success:${theme ? color.success[1] : "#047857"};--success-soft:${color.successSoft[theme]};
+    --danger:${theme ? color.danger[1] : "#b91c1c"};--danger-soft:${color.dangerSoft[theme]};
+    --warning:${color.warningText[theme]};--warning-soft:${color.warningSoft[theme]};
+    --warning-border:${color.warningBorder[theme]};--danger-border:${theme ? "#693741" : "#fecaca"};
+    --success-border:${theme ? "#2e654c" : "#a7f3d0"};`
+}
+
 // #396: exported for token-hygiene tests (Material-hex grep zero).
 // Read-only constant — the server renders it verbatim.
 export const SETTINGS_HTML = `<!DOCTYPE html>
@@ -461,24 +476,13 @@ export const SETTINGS_HTML = `<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CMspark Settings</title>
 <style>
-/*
- * Settings dark-surface tokens — single source mirroring the Side Panel
- * tokens.ts light family (chrome-extension/src/sidepanel/ui/tokens.ts).
- * Companion cannot import the extension's TS tokens (package boundary), so
- * these CSS variables are a hand-mirrored copy — same pattern as the other
- * non-extension HTML surface summoner-web.ts (:root block, summoner-web.ts
- * ~1157; it mirrors the light family, this surface also mirrors the light family).
- * NEVER reintroduce Material palette hexes here (tokens.ts:185 bans them on
- * the side panel; same rule now applies to this surface).
- */
 :root{
-  --bg:#f7f7f5;--elevated:#fff;--border:rgba(23,23,23,.08);--border-strong:rgba(23,23,23,.16);
-  --text:#171717;--muted:#666;--faint:#767676;--accent:#4f46e5;--on-accent:#fff;
-  --success:#047857;--success-soft:#ecfdf5;--danger:#b91c1c;--danger-soft:#fef2f2;
-  --warning:#92400e;--warning-soft:#fffbeb;--success-border:#a7f3d0;--danger-border:#fecaca;--warning-border:#fde68a;
-  --field-bg:#fff;--field-border:rgba(23,23,23,.16);--radius:16px;--radius-sm:8px;
+  color-scheme:light;
+  ${settingsColors(0)}
+  --field-bg:var(--elevated);--field-border:var(--border-strong);--radius:18px;--radius-sm:9px;
   --font-ui:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI','PingFang SC',sans-serif;
 }
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;${settingsColors(1)}}}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 body{font-family:var(--font-ui);background:var(--bg);color:var(--text);min-height:100vh;display:flex;justify-content:center;padding:24px 16px}
 .container{max-width:720px;width:100%}
@@ -500,7 +504,7 @@ input:focus{border-color:var(--accent)}
 .actions{display:flex;gap:10px;margin-top:24px;flex-wrap:wrap}
 .btn{padding:8px 20px;border-radius:var(--radius-sm);font-size:13px;font-weight:500;cursor:pointer;border:none;font-family:inherit;transition:opacity 0.2s}
 .btn:hover{opacity:0.85}
-.btn-primary{background:#242424;color:var(--on-accent)}
+.btn-primary{background:var(--accent);color:var(--on-accent)}
 .btn-outline{background:transparent;border:1px solid var(--accent);color:var(--accent)}
 .btn-ghost{background:transparent;border:1px solid var(--border-strong);color:var(--muted)}
 .result{margin-top:12px;padding:10px 14px;border-radius:var(--radius-sm);font-size:13px;display:none}
@@ -510,11 +514,11 @@ input:focus{border-color:var(--accent)}
 .result.warning{display:block;background:var(--warning-soft);color:var(--warning);border:1px solid var(--border)}
 .input-row{display:flex;gap:6px}
 .input-row input{flex:1}
-.btn-icon{padding:8px 10px;background:var(--field-bg);border:1px solid var(--field-border);border-radius:var(--radius-sm);color:var(--muted);cursor:pointer;font-size:13px;line-height:1}
+.btn-icon{white-space:nowrap;flex:none;padding:8px 10px;background:var(--field-bg);border:1px solid var(--field-border);border-radius:var(--radius-sm);color:var(--muted);cursor:pointer;font-size:13px;line-height:1}
 .btn-icon:hover{color:var(--text);border-color:var(--accent)}
 .hint{font-size:12px;color:var(--faint);margin-top:4px}
 .presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.preset{padding:3px 10px;background:var(--field-bg);border:1px solid var(--border);border-radius:12px;font-size:11px;color:var(--muted);cursor:pointer;transition:all 0.2s}
+.preset{min-height:32px;padding:5px 10px;background:var(--field-bg);border:1px solid var(--border);border-radius:12px;font-size:11px;color:var(--muted);cursor:pointer;transition:all 0.2s}
 .preset:hover{color:var(--text);border-color:var(--accent)}
 .env-banner{display:none;margin-top:16px;padding:10px 14px;background:var(--warning-soft);border:1px solid var(--warning-border);border-radius:var(--radius-sm);font-size:12px;color:var(--warning);line-height:1.5}
 .saved-flash{position:fixed;top:20px;left:50%;transform:translateX(-50%);background:var(--success);color:var(--bg);padding:8px 20px;border-radius:var(--radius-sm);font-size:13px;opacity:0;transition:opacity 0.3s;pointer-events:none}
@@ -530,7 +534,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 <body>
 <div class="container">
   <div class="card">
-    <h1>CMspark 设置 <span class="status-dot" id="statusDot"></span></h1>
+    <h1><img width="34" height="34" src="${miniArtworkUrl}" alt="">CMspark 设置 <span class="status-dot" id="statusDot"></span></h1>
     <div class="subtitle">Companion 全局模型配置 · 用于未单独配置模型的对话</div>
 
     <div class="divider"></div>
@@ -540,8 +544,8 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       <label>API Key</label>
       <div class="input-row">
         <input type="password" id="apiKey" placeholder="sk-...">
-        <button class="btn-icon" id="toggleKey" title="Show/Hide">&#128065;</button>
-        <button class="btn-icon" id="copyKey" title="Copy">&#128203;</button>
+        <button class="btn-icon" id="toggleKey" aria-label="显示或隐藏密钥" aria-pressed="false">显示</button>
+        <button class="btn-icon" id="copyKey" aria-label="复制密钥">复制</button>
       </div>
     </div>
 
@@ -643,7 +647,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
         <label>API Key</label>
         <div class="input-row">
           <input type="password" id="visionApiKey" placeholder="sk-... (loopback Ollama can leave empty)">
-          <button class="btn-icon" id="toggleVisionKey" title="Show/Hide">&#128065;</button>
+          <button class="btn-icon" id="toggleVisionKey" aria-label="显示或隐藏密钥" aria-pressed="false">显示</button>
         </div>
         <div class="hint">Loopback Ollama can leave empty. Cloud endpoints need a real key; when URL/Model match main LLM, Save inherits the main key.</div>
       </div>
@@ -913,10 +917,14 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 
   $("toggleKey").onclick=function(){
     apiKeyEl.type=apiKeyEl.type==="password"?"text":"password";
+    this.textContent=apiKeyEl.type==="password"?"显示":"隐藏";
+    this.setAttribute("aria-pressed",String(apiKeyEl.type==="text"));
   };
 
   $("toggleVisionKey").onclick=function(){
     visionApiKeyEl.type=visionApiKeyEl.type==="password"?"text":"password";
+    this.textContent=visionApiKeyEl.type==="password"?"显示":"隐藏";
+    this.setAttribute("aria-pressed",String(visionApiKeyEl.type==="text"));
   };
 
   $("copyKey").onclick=function(){

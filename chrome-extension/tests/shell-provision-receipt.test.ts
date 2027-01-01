@@ -150,6 +150,7 @@ function mountSurfaces() {
         if (id === "./ShellEnableActions") return { ShellFailureNavigation() { return null } }
         if (id === "./ShellProvisionRow") return load(path.join(root, "components/ShellProvisionRow.tsx"))
         if (id === "../ui/tokens") return load(path.join(root, "ui/tokens.ts"))
+        if (id === "../../shared/workspace-palette") return load(path.join(root, "../shared/workspace-palette.ts"))
         if (id === "../packs-panel-logic") return load(path.join(root, "packs-panel-logic.ts"))
         if (id === "../utils/capability-profile") return load(path.join(root, "utils/capability-profile.ts"))
         if (id === "../utils/modules-list-epoch") return load(path.join(root, "utils/modules-list-epoch.ts"))

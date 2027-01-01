@@ -421,6 +421,9 @@ with tempfile.TemporaryDirectory() as out:
                 assert save and save['y'] + save['height'] <= height, (width, route, save)
                 if route == 'model-chat':
                     assert model.input_value() == 'fixture-model-draft'
+                    # Receipts must not squeeze the form or its actions out of a short window.
+                    assert settings.locator('.cm-settings-body').evaluate('el => el.clientHeight >= 190'), width
+                    assert settings.locator('.cm-settings-footer').evaluate('el => el.scrollWidth <= el.clientWidth'), width
                     page.screenshot(path=str(shots / f'settings-model-{width}.png'))
                 settings.get_by_role('button', name=f'返回{category}', exact=True).click()
                 settings.get_by_role('button', name='返回设置首页', exact=True).click()

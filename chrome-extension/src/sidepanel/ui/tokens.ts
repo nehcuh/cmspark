@@ -1,45 +1,5 @@
-// Shared React palette. Root DESIGN.md owns the current workspace direction.
-// Material 3 surfaces and primary actions. Semantic statuses retain their own color roles.
-
-export const workspacePalette = {
-  bg: ["#f8f9fc", "#16181e"],
-  bgElevated: ["#ffffff", "#20232c"],
-  bgMuted: ["#f0f2f7", "#1b1e26"],
-  bgHover: ["#e8ebf2", "#2a303e"],
-  actionPrimary: ["#5146d6", "#b9b4ff"],
-  actionInk: ["#ffffff", "#1e194f"],
-  navSelected: ["#e4e5ff", "#35335f"],
-  bgActive: ["#eef2ff", "#333449"],
-  border: ["#e1e5ed", "#373e4b"],
-  borderStrong: ["#aab2c2", "#778196"],
-  text: ["#1b2132", "#f1f3fa"],
-  textSecondary: ["#515b70", "#c1c9da"],
-  textMuted: ["#606b81", "#a8b3c7"],
-  accent: ["#4f46e5", "#bcbaff"],
-  accentSoft: ["#eef2ff", "#35354b"],
-  accentText: ["#3730a3", "#cecaff"],
-  accentHover: ["#4338ca", "#cdcaff"],
-  userBubbleBg: ["#eceeff", "#2c3050"],
-  userBubbleInk: ["#1b2132", "#f1f3fa"],
-  userBubbleBorder: ["#dfe3fb", "#41496a"],
-  assistantBubbleText: ["#1b2132", "#f1f3fa"],
-  sendDisabledBg: ["#ebedf4", "#373d4c"],
-  userBubbleText: ["#ffffff", "#1e194f"],
-  success: ["#059669", "#83d5ae"],
-  warning: ["#d97706", "#e8b569"],
-  danger: ["#dc2626", "#ef9693"],
-  successSoft: ["#ecfdf5", "#263d31"],
-  warningSoft: ["#fffbeb", "#3b321f"],
-  warningText: ["#92400e", "#f8d69a"],
-  warningBorder: ["#fde68a", "#726044"],
-  dangerSoft: ["#fef2f2", "#452d2d"],
-  modeChatText: ["#334155", "#d0dae0"],
-  modeChatBg: ["#f1f5f9", "#333e44"],
-  modeBrowserBg: ["#eef2ff", "#36364c"],
-  modeBrowserText: ["#3730a3", "#cbc7ff"],
-  scrollbar: ["rgba(57,67,92,0.23)", "rgba(212,220,240,0.26)"],
-  scrollbarThumb: ["rgba(57,67,92,0.23)", "rgba(212,220,240,0.26)"],
-} as const
+import { workspacePalette } from "../../shared/workspace-palette"
+export { workspacePalette }
 
 function tone(role: keyof typeof workspacePalette): string {
   return `var(--cm-${role}, ${workspacePalette[role][0]})`
@@ -76,16 +36,16 @@ export const tokens = {
   /** Empty-state hero only — not chrome. */
   emptyTitle: 22,
 
-  // Indigo accent — links, focus and secondary highlighted controls
+  // Violet accent — links, focus and secondary highlighted controls
   accent: tone("accent"),
   accentSoft: tone("accentSoft"),
   accentText: tone("accentText"),
   accentHover: tone("accentHover"),
-  /** Hairline indigo border on soft accent surfaces (status bubble). */
-  accentBorderSoft: "rgba(79, 70, 229, 0.12)",
+  /** Hairline violet border on soft accent surfaces (status bubble). */
+  accentBorderSoft: "rgba(89, 66, 197, 0.12)",
 
   /**
-   * Brand red (terracotta / coral) — empty-state calf mark ONLY.
+   * Legacy terracotta token, reserved for the historical calf artwork.
    * Independent of the danger family: hue 15° vs danger 0°, lighter + higher
    * chroma, so protanopia/deuteranopia simulation keeps ΔE00 ≫ 5 from
    * danger (#c96033 previously collapsed to ~3 under deutan). NEVER reuse
@@ -122,7 +82,7 @@ export const tokens = {
   modeComputerBg: "#052e16",
   modeComputerText: "#6ee7b7",
   /** 3–4px accent line under StatusRail when L1/L2 (not full tint fill) */
-  modeBrowserLine: "rgba(79, 70, 229, 0.35)",
+  modeBrowserLine: "rgba(89, 66, 197, 0.35)",
   modeComputerLine: "rgba(52, 211, 153, 0.45)",
 
   // Dark surface (L2 / Cockpit)
@@ -173,9 +133,9 @@ export const tokens = {
   shadowSm: "0 1px 2px rgba(15, 23, 42, 0.04)",
   shadowMd: "0 1px 3px rgba(15, 23, 42, 0.06), 0 4px 12px rgba(15, 23, 42, 0.04)",
   shadowLg: "0 4px 16px rgba(15, 23, 42, 0.08), 0 12px 28px rgba(15, 23, 42, 0.05)",
-  shadowFocus: "0 0 0 3px rgba(79, 70, 229, 0.16)",
-  /** Quiet indigo glow for accent controls. Not a user-bubble fill. */
-  shadowAccent: "0 2px 10px rgba(79, 70, 229, 0.20)",
+  shadowFocus: "0 0 0 3px rgba(89, 66, 197, 0.16)",
+  /** Quiet violet glow for accent controls. Not a user-bubble fill. */
+  shadowAccent: "0 2px 10px rgba(89, 66, 197, 0.20)",
   /** Lightweight popover/dialog elevation (summary card). */
   shadowPopover: "0 4px 16px rgba(0, 0, 0, 0.08)",
 

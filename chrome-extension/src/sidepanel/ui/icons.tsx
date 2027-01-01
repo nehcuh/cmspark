@@ -1,6 +1,6 @@
+import { miniArtworkUrl } from "../../shared/brand-mark"
 // Lightweight stroke icons (16×16 default). currentColor for theming.
 import type { CSSProperties, ReactNode } from "react"
-import { tokens } from "./tokens"
 
 export type IconProps = {
   size?: number
@@ -35,6 +35,10 @@ function Svg({
       {children}
     </svg>
   )
+}
+
+export function IconShield(p: IconProps) {
+  return <Svg {...p}><path d="M12 3 4.5 6v5c0 5 3.3 8.3 7.5 10 4.2-1.7 7.5-5 7.5-10V6L12 3Z" /><path d="m9 12 2 2 4-4" /></Svg>
 }
 
 export function IconTabs(p: IconProps) {
@@ -213,23 +217,10 @@ export function IconList(p: IconProps) {
   )
 }
 
-/** Shared connection-spark geometry from scripts/lib/brand-icon.mjs. Decorative, never process state. */
-export function CompanionMark({ size = 92 }: { size?: number }) {
-  const color = `var(--cm-brand-ink, ${tokens.textSecondary})`
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill={color}
-      aria-hidden
-      style={{ display: "block", flexShrink: 0 }}
-    >
-      <path d="M5 5 12 12 5 19M12 12H20" fill="none" stroke={color} strokeWidth="2.3" strokeLinecap="round" />
-      <circle cx="5" cy="5" r="2.3" /><circle cx="5" cy="19" r="2.3" /><circle cx="20" cy="12" r="2.3" />
-      <path d="m12 7.5 4.5 4.5-4.5 4.5L7.5 12Z" />
-    </svg>
-  )
+/** Static Mini artwork. Connection status always has its own text and indicator. */
+export function CompanionMark({ size = 36 }: { size?: number }) {
+  return <img src={miniArtworkUrl} width={size} height={size} alt="" aria-hidden draggable={false}
+    style={{ display: "block", flexShrink: 0 }} />
 }
 
 export function IconSend(p: IconProps) {

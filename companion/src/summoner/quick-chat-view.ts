@@ -1,3 +1,6 @@
+import { workspacePalette as color } from "../workspace-palette"
+import { miniArtworkUrl } from "../brand-mark"
+
 const paths = {
   history: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
   clock: '<path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/>',
@@ -21,12 +24,18 @@ export function chatIcon(name: keyof typeof paths): string {
   return `<svg class="chat-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${paths[name]}</svg>`
 }
 
-// A single-color mask lets the product mark follow the active color scheme.
-const mark = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M5 5 12 12 5 19M12 12H20" fill="none" stroke="black" stroke-width="2.3" stroke-linecap="round"/><circle cx="5" cy="5" r="2.3"/><circle cx="5" cy="19" r="2.3"/><circle cx="20" cy="12" r="2.3"/><path d="m12 7.5 4.5 4.5-4.5 4.5L7.5 12Z"/></svg>'
+function messageColors(theme: 0 | 1): string {
+  return `
+    --desk:${color.bg[theme]};--paper:${color.bgElevated[theme]};--canvas:${color.bgMuted[theme]};
+    --text:${color.text[theme]};--secondary:${color.textSecondary[theme]};--faint:${color.textMuted[theme]};
+    --line:${color.border[theme]};--keyline:${color.borderStrong[theme]};
+    --accent:${color.actionPrimary[theme]};--accent-ink:${color.actionInk[theme]};
+    --tint:${color.userBubbleBg[theme]};--press:${color.navSelected[theme]};`
+}
 
 export const QUICK_CHAT_CSS = `
 :root {
-  --app-icon:url("data:image/svg+xml,${encodeURIComponent(mark)}");
+  --app-icon:url("${miniArtworkUrl}");
   --desk:#f6f4ff; --paper:#fff; --canvas:#eeebf6; --rail-bg:#f1f3f8;
   --text:#211f32; --secondary:#504b62; --faint:#605a70; --line:#d8d3e5;
   --tint:#e7e2f7; --accent:#4c3ac0; --accent-ink:white; --keyline:#b5aec8;
@@ -43,28 +52,20 @@ export const QUICK_CHAT_CSS = `
   #attachSilent,#openConfirm,.privacy-sheet .cta-actions button,#meetingRec{background:var(--indigo);color:#211e32}
   .cta-box,.privacy-sheet{background:var(--canvas);color:var(--text)}
 }
-/* Keep the meeting desk on its existing palette. */
+/* Recording and meeting state colors remain independent. */
 .body,.composer{
-  --desk:#f8f9fc;--paper:#fff;--canvas:#edf0f5;
-  --text:#1b2132;--secondary:#515b70;--faint:#606b81;--line:#e1e5ed;
-  --accent:#5146d6;--accent-ink:#fff;--tint:#eceeff;--press:#e1e5ff;--keyline:#cbd1de;
+  ${messageColors(0)}
   --indigo:var(--accent);--indigo-soft:var(--tint);--focus:0 0 0 2px var(--paper),0 0 0 4px var(--accent);
   color:var(--text);background:var(--desk);
 }
-@media(prefers-color-scheme:dark){
-  .body,.composer{
-    --desk:#16181e;--paper:#20232b;--canvas:#2a2e37;
-    --text:#f1f3fa;--secondary:#c1c9da;--faint:#aab4c7;--line:#373e4b;
-    --accent:#b9b4ff;--accent-ink:#242052;--tint:#2c3050;--press:#343963;--keyline:#515a6b;
-  }
-}
+@media(prefers-color-scheme:dark){.body,.composer{ ${messageColors(1)} }}
 body,.hud,.main{background:var(--desk)}
 .main{position:relative}
 .brand{padding:9px var(--inset);min-height:56px;flex-wrap:nowrap;gap:8px;border-bottom:1px solid var(--line)}
 .brand-identity,.brand-caption,.brand-actions{display:flex;align-items:center;white-space:nowrap}
 .brand-identity{gap:6px}
-.brand-identity::before,.speaker::before{content:"";flex:none;background:var(--accent);mask:var(--app-icon) center/contain no-repeat}
-.brand-identity::before{width:23px;height:23px}
+.brand-identity::before,.speaker::before{content:"";flex:none;background:var(--app-icon) center/contain no-repeat}
+.brand-identity::before{width:30px;height:30px}
 .brand-caption{gap:10px}
 .wordmark{font:670 16px/1.3 system-ui,sans-serif;letter-spacing:-.03em}
 .brand-id{padding-left:10px;border-left:1px solid var(--keyline);color:var(--secondary);font-size:13px;font-weight:450;line-height:1.25}
@@ -94,7 +95,7 @@ body,.hud,.main{background:var(--desk)}
 .msg.user .message-body{width:fit-content;margin-left:auto;background:var(--tint);border-radius:18px 18px 5px 18px;padding:10px 15px;text-wrap:pretty}
 .msg.assistant{width:100%;padding:0}
 .speaker{display:flex;align-items:center;gap:6px;margin:0 0 10px;font:600 13px/1.4 system-ui,sans-serif;color:var(--secondary)}
-.speaker::before{width:18px;height:18px}
+.speaker::before{width:20px;height:20px}
 .msg.assistant p{margin:0 0 .65em;text-wrap:pretty}
 .msg.assistant :is(h1,h2,h3){font-size:1.15em;line-height:1.5;margin:1em 0 .45em}
 .msg.assistant .speaker+:is(h1,h2,h3),.msg.assistant .reply>:first-child{margin-top:0}
@@ -271,7 +272,7 @@ button:active:not(:disabled){filter:brightness(.93)}
 #meetingDesk{background:var(--desk)}
 .meeting-head{border:0;padding:12px var(--inset)}
 .meeting-head strong{display:flex;align-items:center;gap:8px;color:var(--accent);font-size:18px}
-.meeting-head strong:before{content:"";width:23px;height:23px;background:var(--accent);mask:var(--app-icon) center/contain no-repeat}
+.meeting-head strong:before{content:"";width:23px;height:23px;background:var(--app-icon) center/contain no-repeat}
 .meeting-back{background:var(--tint);color:var(--accent);font-size:13px}
 .meeting-status{margin:0 var(--inset) 5px;padding:12px 16px;column-gap:10px;row-gap:8px;align-items:center;background:var(--paper);border-radius:20px 20px 7px 20px}
 #meetingHint{font-size:clamp(17px,4vw,23px);font-weight:680;color:var(--text);font-variant-numeric:tabular-nums}

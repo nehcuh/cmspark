@@ -43,9 +43,9 @@ ACP 编程接力 is the **reverse** door (we → their coding agent). Do not cal
 
 ## Brand / anti-references
 
-- **Visual world (2026-08-18):** Consumer AI assistant **canon**. Quality bar = **知乎看山**, executed at full fidelity — no irony, no smuggled instrument chrome, no 条漫 overlay.  
-- **Wanted:** character presence on empty, large conversational greeting, sentence-length invitation rows, quiet rounded composer, obvious new-chat, soft elevated surface  
-- **Avoid:** Precision Instrument gray admin (11px pills, 15px empty title, status landfill), Inter-purple SaaS glow, copying 看山’s fox, decorative chrome that crowds the 320px stream  
+- **Visual direction (2027-01-01)** follows [DESIGN.md](DESIGN.md). Mini identifies CMspark on the launcher, in chat, and across desktop entry points.
+- **Task priority** gives the date and deadlines a clear reading order, separates proposed tasks from confirmed ones, and keeps the conversation and composer usable at 320 px.
+- **Tone** uses quiet paper surfaces, violet selection, original artwork and local system fonts. Recording and confirmation retain distinct labels and status colors.
 - **Avoid (2026-08-26):** summoner as WorkBuddy five-rail workbench; 租手 as “that's just MCP, not the product”; copy that says 去侧栏批准; competing as Chrome Gemini (Connected Apps, per-tab native assistant)  
 - **Identity:** Mode ontology (聊/网页/计算机) and 装配 / 确认台 / 急停 stay. Presentation is companion-grade, not instrument-grade. Character is original CMspark presence, not a 看山 clone.  
 - **Cockpit:** same world at night — still companion craft, still a confirm stage, never a second design system.

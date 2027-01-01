@@ -7,7 +7,9 @@ import subprocess,tempfile,json
 from PIL import Image
 root=Path(__file__).resolve().parents[2]
 s=(root/'companion/src/tray/Tray.swift').read_text()
-body=s[s.index('func makeStatusIcon('):s.index('// ---------------------------------------------------------------------------\n// Menu tag')]
+start=s.index('func makeStatusIcon(')
+# Capture just the top-level function. Mini types can appear before the menu.
+body=s[start:s.index('\n}',start)+2]
 with tempfile.TemporaryDirectory() as temp:
  out=Path(temp)
  swift='import AppKit\nenum CompanionStatus { case running, stopped, unknown }\n'+body+'''
@@ -32,7 +34,7 @@ for (name,status) in [("green",CompanionStatus.running),("red",.stopped),("yello
   for size in [16,18,22,32,36,54]:
    a=Image.open(out/f'swift-{color}-{size}.png').convert('RGBA');b=Image.open(out/f'js-{color}-{size}.png').convert('RGBA')
    assert a.size==b.size==(size,size)
-   am=[p[3]>127 for p in a.getdata()];bm=[p[3]>127 for p in b.getdata()]
+   am=[alpha>127 for alpha in a.getchannel("A").tobytes()];bm=[alpha>127 for alpha in b.getchannel("A").tobytes()]
    iou=sum(x and y for x,y in zip(am,bm))/sum(x or y for x,y in zip(am,bm));minimum=min(minimum,iou)
    assert iou>=.85,(color,size,iou)
    assert a.getpixel((0,0))[3]==b.getpixel((0,0))[3]==0

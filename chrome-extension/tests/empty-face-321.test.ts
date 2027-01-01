@@ -9,20 +9,20 @@ import { tokens, workspacePalette } from "../src/sidepanel/ui/tokens"
 
 const src = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8")
 
-test("#488: CompanionMark empty imprint stays 36px with connection branding", () => {
+test("#488: Mini stays within the 48px empty state budget", () => {
   const emptyFn = src("src/sidepanel/components/ChatView.tsx").slice(
     src("src/sidepanel/components/ChatView.tsx").indexOf("function EmptyState"),
     src("src/sidepanel/components/ChatView.tsx").indexOf("const markdownCSS"),
   )
-  assert.match(emptyFn, /<CompanionMark size=\{36\}\s*\/>/)
+  assert.match(emptyFn, /<CompanionMark size=\{48\}\s*\/>/)
   assert.doesNotMatch(emptyFn, /size=\{92\}/)
   const mark = src("src/sidepanel/ui/icons.tsx").slice(
     src("src/sidepanel/ui/icons.tsx").indexOf("export function CompanionMark"),
     src("src/sidepanel/ui/icons.tsx").indexOf("export function IconSend"),
   )
-  assert.match(mark, /tokens\.textSecondary/)
+  assert.match(mark, /src=\{miniArtworkUrl\}/)
   assert.doesNotMatch(mark, /#111|#000|black/i)
-  assert.match(mark, /viewBox="0 0 24 24"/)
+  assert.match(mark, /alt="" aria-hidden/)
 })
 
 test("#321 PR-4: greeting has a 22px minimum; three invites live in EmptyState (above the fold)", () => {
@@ -70,8 +70,8 @@ test("#321 PR-4: composer minHeight ~52 leaves 32px attach/mic/send room", () =>
 })
 
 test("#321 PR-4: canon revision — user bubble is not a filled indigo slab", () => {
-  assert.equal(workspacePalette.userBubbleBg[0], "#eceeff")
-  assert.equal(workspacePalette.accent[0], "#4f46e5")
+  assert.equal(workspacePalette.userBubbleBg[0], "#eee9ff")
+  assert.equal(workspacePalette.accent[0], "#5942c5")
   assert.ok(String(tokens.userBubbleBg) !== String(tokens.accent))
   const tokenFile = src("src/sidepanel/ui/tokens.ts")
   assert.match(tokenFile, /canon revision|#321 PR-4/i)
