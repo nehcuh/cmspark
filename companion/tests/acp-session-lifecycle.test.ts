@@ -60,7 +60,8 @@ test("persistent ACP success preserves only message chunks, denies permission an
   assert.equal(session.agent_text, session.agent_output_text)
   assert.equal(session.partial, false)
   assert.equal(session.terminal_kind, "closed")
-  assert.ok(session.timeline?.some(item => item.label.includes("EXCLUDED_REASONING")), JSON.stringify(session.timeline))
+  assert.ok(session.timeline?.some(item => item.label === "助手正在分析"))
+  assert.doesNotMatch(JSON.stringify(session.timeline), /EXCLUDED_REASONING/)
   assert.ok(!session.handback_text?.includes("EXCLUDED_REASONING"))
   assert.ok(!session.handback_text?.includes("ACP initialize"))
   assert.deepEqual(JSON.parse(fs.readFileSync(permissionFile, "utf8")), {

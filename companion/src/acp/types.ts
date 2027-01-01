@@ -70,6 +70,8 @@ export interface AcpPendingDiff {
   applyable?: boolean
 }
 
+export type AcpStopReason = "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled" | "invalid"
+
 export interface AcpSessionRecord {
   session_id: string
   thread_id: string
@@ -88,6 +90,7 @@ export interface AcpSessionRecord {
   error?: string
   /** Actual manager lifecycle outcome; a closed bridge alone is not completion. */
   terminal_kind?: "closed" | "cancelled" | "failed"
+  stop_reason?: AcpStopReason
   pid?: number
   parent_session_id?: string
   pending_diffs?: AcpPendingDiff[]

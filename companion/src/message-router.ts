@@ -3337,22 +3337,6 @@ async function dispatchMessage(
     case "coding.git_status":
     case "acp.workspace_status": {
       const { handleAcpWsMessage } = await import("./acp/handlers")
-      const { getAcpManager } = await import("./acp/manager")
-      // Wire permission gate once per process for ACP request_permission
-      const am = getAcpManager()
-      if (!am.permissionGate && session?.requestConfirmation) {
-        am.permissionGate = async ({ title, detail, sessionId }) => {
-          const d = await session!.requestConfirmation!({
-            toolName: "acp_permission",
-            dangerousApis: ["acp_permission"],
-            code: `编程助手请求权限\nsession=${sessionId}\n${title}\n${detail || ""}`,
-            riskLevel: "high",
-            autoConfirmEligible: false,
-            criticalApis: ["acp_permission"],
-          })
-          return !!d?.approved
-        }
-      }
       const acpRes = await handleAcpWsMessage(type, rest, {
         requestConfirmation: session?.requestConfirmation,
         broadcast: session?.broadcast,

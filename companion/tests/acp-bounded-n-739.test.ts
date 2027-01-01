@@ -344,7 +344,7 @@ test("#739 actual tool L2 capacity preview and dispatch enforce owner/role/token
   const mgr = { getSession: (id: string) => f.manager.getSession(id), checkStartAdmission: (id: string) => f.manager.checkStartAdmission(id), start: async (id: string) => { starts++; return f.manager.start(id) } }
   const imports = (name: string) => { assert.equal(name, "../acp"); return { getAcpManager: () => mgr } }
   const pre = evaluate(`export async function run(ctx){${preview};return {ok:true}}`, { resolveAcpThreadId: (p: any, tid: any) => p.__thread_id || tid, require: imports }).run
-  const dispatch = evaluate(`export async function run(params){switch("acp_start_session"){${clause.getText(ds)}}}`, {
+  const dispatch = evaluate(`export async function run(params,execOpts){switch("acp_start_session"){${clause.getText(ds)}}}`, {
     securityPolicy: { validateTokenFor: () => token }, threadManager: { get: () => ({ agent_role: role }) }, require: imports,
     invalidSecurityTokenResult: () => ({ success: false, error_code: "SECURITY_TOKEN_INVALID" }),
     acpSessionLookupFailure: () => ({ success: false, error: "lookup" }),

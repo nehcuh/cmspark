@@ -314,7 +314,7 @@ async function handleAcpWsMessageInternal(
               ctx.getAgentRole?.(session.thread_id) === "worker") return {
             type: "error", session_id: sid, error: "acp: followup changed, expired or lost its owner while awaiting confirmation",
           }
-          const admission = { admitted: false }
+          const admission = { admitted: false, requestConfirmation: ctx.requestConfirmation }
           const startPromise = mgr.start(session.session_id, admission)
           // Observe failure immediately; never await a successfully admitted long run.
           void startPromise.then((started) => {
@@ -477,7 +477,7 @@ async function handleAcpWsMessageInternal(
         ctx.getAgentRole?.(session.thread_id) === "worker") return {
       type: "error", session_id: session.session_id, error: "acp: selected proposal changed, expired or lost its owner while awaiting confirmation",
     }
-    const admission = { admitted: false }
+    const admission = { admitted: false, requestConfirmation: ctx.requestConfirmation }
     const startPromise = mgr.start(session.session_id, admission)
     // Subscribe before returning: admitted cancellation may still own a live
     // child and its slot until close, even though session.state is now closed.

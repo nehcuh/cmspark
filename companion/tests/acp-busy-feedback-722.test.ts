@@ -202,7 +202,7 @@ function admissionFixture(platform: "linux" | "win32", deferredPreparation = fal
   const manager = new exports.ActualAdmission()
   const dispatchSource = source("tool/companion-dispatch.ts")
   const clause = extract(dispatchSource, n => ts.isCaseClause(n) && n.expression.getText(dispatchSource) === '"acp_start_session"')
-  const dispatch = compile(`export async function run(params){switch('acp_start_session'){${clause}}}`, {
+  const dispatch = compile(`export async function run(params,execOpts){switch('acp_start_session'){${clause}}}`, {
     threadManager: { get: () => ({ agent_role: "main" }) },
     securityPolicy: { validateTokenFor: (token: string) => token === "INERT_AUTH_SEAM_NOT_A_TOKEN" },
     invalidSecurityTokenResult: () => ({ success: false, error: "Invalid or expired security token", data: { error_code: "SECURITY_TOKEN_INVALID" } }),

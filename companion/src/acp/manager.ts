@@ -1,6 +1,7 @@
 // ACP session manager — Phase B+ live progress (default acp.enabled=false).
 // Spawns configured stdio agent; streams progress via onEvent → WS broadcast.
 
+import type { SecurityConfirmationDecision, SecurityConfirmationDetails } from "../security-confirmation"
 import type { ChildProcessWithoutNullStreams } from "child_process"
 import { spawnAcpChild, killAcpChild, closeAcpChild, MODE_C_TEMPFILE_TTL_MS } from "./win-spawn"
 import * as fs from "fs"
@@ -44,6 +45,8 @@ export type AcpLiveEvent = {
   agent_id: string
   state: AcpSessionRecord["state"]
   execution_phase?: AcpSessionRecord["execution_phase"]
+  terminal_kind?: AcpSessionRecord["terminal_kind"]
+  stop_reason?: AcpSessionRecord["stop_reason"]
   /** Throttled tail of stdout for UI (not full stream). */
   progress_tail?: string
   handback?: string
@@ -182,7 +185,7 @@ export class AcpManager {
       }) => void)
     | null = null
   private terminalEmitted = new WeakSet<AcpSessionRecord>()
-  /** Optional: wire L2 for ACP permission requests */
+  /** Optional embedder fallback. Routed requests always use their own confirmation channel. */
   permissionGate:
     | ((info: { title: string; detail?: string; sessionId: string }) => Promise<boolean>)
     | null = null
@@ -352,6 +355,8 @@ export class AcpManager {
       agent_id: session.agent_id,
       state: session.state,
       execution_phase: session.execution_phase,
+      terminal_kind: session.terminal_kind,
+      stop_reason: session.stop_reason,
       progress_tail: tail.slice(-tailCap),
       goal: session.goal?.slice(0, 500),
       workspace_root: session.workspace_root,
@@ -921,7 +926,10 @@ export class AcpManager {
     return { ok: true }
   }
 
-  async start(sessionId: string, admission?: { admitted: boolean }): Promise<
+  async start(sessionId: string, admission?: {
+    admitted: boolean
+    requestConfirmation?: (details: SecurityConfirmationDetails) => Promise<SecurityConfirmationDecision>
+  }): Promise<
     | { ok: true; session: AcpSessionRecord }
     | Extract<ReturnType<AcpManager["propose"]>, { ok: false }>
   > {
@@ -1040,13 +1048,20 @@ export class AcpManager {
                 return ok === true && this.nativeCurrent(session) && !session.mode_c_open_cancelled ? "allow" : "deny"
               } catch { return "deny" }
             }
-            if (!this.permissionGate) return "deny"
-            const ok = await this.permissionGate({
-              title,
-              detail,
-              sessionId: session.session_id,
-            })
-            return ok ? "allow" : "deny"
+            const isCurrent = () => session.state === "running" && !session.mode_c_open_cancelled &&
+              this.sessions.get(sessionId) === session && getConfig().acp?.enabled
+            if (!isCurrent()) return "deny"
+            const ok = admission
+              ? (await admission.requestConfirmation?.({
+                  toolName: "acp_permission",
+                  dangerousApis: ["acp_permission"],
+                  code: `编程助手「${session.agent_id}」请求权限\nsession=${sessionId}\n${title}\n${detail || ""}`,
+                  riskLevel: "high",
+                  autoConfirmEligible: false,
+                  criticalApis: ["acp_permission"],
+                }))?.approved
+              : await this.permissionGate?.({ title, detail, sessionId })
+            return ok === true && isCurrent() ? "allow" : "deny"
           },
         },
       }) } catch (e: any) {
@@ -1110,6 +1125,7 @@ export class AcpManager {
           // A completed ACP turn need not exit the server process. Reclaim it
           // before dropping its handles so successful sessions do not leak children.
           await stopProtocolChild()
+          if (this.terminalEmitted.has(session)) return { ok: false, error: session.error || "cancelled" }
           if (this.nativeBindings.has(session) && (!this.nativeCurrent(session) || session.mode_c_open_cancelled)) {
             this.cancelOwned(sessionId)
             return { ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }
@@ -1120,7 +1136,9 @@ export class AcpManager {
           let errMsg = e?.message || String(e)
           try { await stopProtocolChild() }
           catch (teardown: any) { errMsg += `; ${teardown?.message || String(teardown)}` }
-          this.transitionToClosed(session, "failed", {
+          if (this.terminalEmitted.has(session)) return { ok: false, error: session.error || "cancelled" }
+          session.partial = true
+          this.transitionToClosed(session, session.stop_reason === "cancelled" ? "cancelled" : "failed", {
             error: errMsg,
             beforeTerminal: () => {
               this.pushTimeline(session, [

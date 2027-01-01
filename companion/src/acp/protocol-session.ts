@@ -6,11 +6,12 @@ import { spawnAcpChild, closeAcpChild } from "./win-spawn"
 import { JsonRpcStdioClient, tryAcpInitialize } from "./jsonrpc-stdio"
 import {
   capTimeline,
-  parseSessionUpdate,
   timelineItem,
   type TimelineItem,
 } from "./timeline"
 import type { AcpSessionRecord } from "./types"
+import { AcpTurn, cancelPermission, stopStatus } from "./protocol-turn"
+import { acpIdentifier } from "./permission"
 import { logger } from "../logger"
 
 export type ProtocolSessionHooks = {
@@ -70,7 +71,19 @@ export async function tryStartProtocolSession(opts: {
   }
   const timeline: TimelineItem[] = []
   const push = (items: TimelineItem[], progress?: string) => {
-    for (const it of items) timeline.push(it)
+    for (const it of items) {
+      const at = timeline.findIndex(row => row.id === it.id)
+      if (at >= 0) timeline[at] = it
+      else {
+        const prior = timeline[timeline.length - 1]
+        if (prior?.kind === "status" && it.kind === "status" && prior.label === it.label) continue
+        if (prior?.kind === "agent_message" && it.kind === prior.kind &&
+            (prior.detail?.length || 0) + (it.detail?.length || 0) <= 2000) {
+          const detail = (prior.detail || "") + (it.detail || "")
+          timeline[timeline.length - 1] = { ...prior, detail, label: detail.slice(0, 200) }
+        } else timeline.push(it)
+      }
+    }
     // capTimeline returns its input below the cap. Copy before clearing the
     // accumulator so early updates cannot erase themselves through aliasing.
     const capped = capTimeline([...timeline])
@@ -79,76 +92,22 @@ export async function tryStartProtocolSession(opts: {
     opts.hooks.onTimeline([...capped], progress)
   }
 
+  let current: AcpTurn | undefined
+  const retire = () => {
+    const previous = current
+    current = undefined
+    previous?.close()
+  }
   client.on("notification", (method: string, params: unknown) => {
-    if (method === "session/update" || method === "session/update_session") {
-      const parsed = parseSessionUpdate(params)
-      const p = (params || {}) as any
-      const update = p.update || p.sessionUpdate || p
-      const kind = String(update.sessionUpdate || update.type || p.sessionUpdate || "")
-      if (parsed.textAppend && /agent_message|message_chunk|assistant/i.test(kind) && !/thought|reasoning/i.test(kind)) {
-        opts.hooks.onAgentText?.(parsed.textAppend)
-      }
-      if (parsed.items.length) push(parsed.items, parsed.progress)
-      return
-    }
-    push([timelineItem("status", `notify ${method}`)])
+    if (method === "session/update") current?.update(params)
   })
-
-  client.on("raw_line", (line: string) => {
-    // During handshake noise, ignore; after session, treat as agent text
-    push(
-      [timelineItem("agent_message", line.slice(0, 200), { detail: line })],
-      line.slice(-200),
-    )
-  })
-
-  client.on("request", async (msg: { id?: string | number; method?: string; params?: unknown }) => {
+  client.on("request", (msg: { id: string | number; method: string; params?: unknown }) => {
     if (msg.method === "session/request_permission" || msg.method === "request_permission") {
-      const p = (msg.params || {}) as Record<string, unknown>
-      const title =
-        (typeof p.title === "string" && p.title) ||
-        (typeof p.toolName === "string" && p.toolName) ||
-        "Agent 请求权限"
-      const detail =
-        typeof p.description === "string"
-          ? p.description
-          : typeof p.detail === "string"
-            ? p.detail
-            : JSON.stringify(p).slice(0, 500)
-      push([timelineItem("permission", title, { detail, status: "pending" })])
-      const decision = opts.hooks.onPermission
-        ? await opts.hooks.onPermission({
-            id: msg.id!,
-            title,
-            detail,
-          })
-        : "deny"
-      if (msg.id != null) {
-        if (decision === "allow") {
-          // Prefer ACP-style outcome; agents may also accept { approved: true }
-          client.respond(msg.id, {
-            outcome: { outcome: "selected", optionId: "allow" },
-            approved: true,
-          })
-        } else {
-          client.respond(msg.id, {
-            outcome: { outcome: "cancelled" },
-            approved: false,
-          })
-        }
-      }
-      push([
-        timelineItem("permission", `${title} → ${decision}`, {
-          status: decision === "allow" ? "done" : "error",
-        }),
-      ])
-      return
-    }
-    // Default deny unknown agent→client requests
-    if (msg.id != null) {
-      client.respondError(msg.id, -32601, `unsupported method ${msg.method}`)
-    }
+      if (current) void current.permission(msg.id, msg.params).catch(() => client.kill())
+      else cancelPermission(client, msg.id)
+    } else client.respondError(msg.id, -32601, "unsupported client method")
   })
+  client.on("close", retire)
 
   try {
     push([timelineItem("status", "ACP initialize…", { status: "running" })])
@@ -190,9 +149,10 @@ export async function tryStartProtocolSession(opts: {
       (typeof created.sessionId === "string" && created.sessionId) ||
       (typeof created.session_id === "string" && created.session_id) ||
       null
-    if (agentSessionId) opts.hooks.onAgentSessionId?.(agentSessionId)
+    if (!acpIdentifier(agentSessionId)) throw new Error("ACP session/new returned no usable sessionId")
+    opts.hooks.onAgentSessionId?.(agentSessionId)
     push([
-      timelineItem("status", `session ${agentSessionId || "ok"}`, { status: "done" }),
+      timelineItem("status", "已建立 ACP 会话", { status: "done" }),
     ])
   } catch (e: any) {
     logger.warn("acp.session_new_failed", { err: e?.message || String(e) })
@@ -203,16 +163,19 @@ export async function tryStartProtocolSession(opts: {
 
   const prompt = async (text: string) => {
     if (!agentSessionId) throw new Error("no agent session")
+    if (current) throw new Error("ACP 正在处理上一轮，请等待结束后再发送")
     push([timelineItem("user_message", text.slice(0, 200), { detail: text })])
-    await client.request(
-      "session/prompt",
-      {
+    current = new AcpTurn(client, agentSessionId, opts.cwd, opts.hooks, push)
+    try {
+      const result = await client.request("session/prompt", {
         sessionId: agentSessionId,
         prompt: [{ type: "text", text }],
-      },
-      opts.promptTimeoutMs ?? 15 * 60_000,
-    )
-    push([timelineItem("status", "turn complete", { status: "done" })])
+      }, opts.promptTimeoutMs ?? 15 * 60_000, retire)
+      const { reason, label } = stopStatus(result)
+      opts.session.stop_reason = reason
+      push([timelineItem("status", label, { status: reason === "end_turn" ? "done" : "error" })])
+      if (reason !== "end_turn") throw new Error(label)
+    } finally { retire() }
   }
 
   return {
@@ -222,6 +185,7 @@ export async function tryStartProtocolSession(opts: {
     transport: "acp",
     prompt,
     cancel: () => {
+      retire()
       if (agentSessionId) {
         try {
           client.notify("session/cancel", { sessionId: agentSessionId })

@@ -32,7 +32,7 @@ export function timelineItem(
     kind,
     label: label.slice(0, 500),
     detail: extra.detail?.slice(0, 2000),
-    path: extra.path,
+    path: extra.path?.slice(0, 2048),
     status: extra.status,
     at: new Date().toISOString(),
   }
@@ -52,7 +52,7 @@ export function parseSessionUpdate(params: unknown): {
   const items: TimelineItem[] = []
   if (!params || typeof params !== "object") return { items }
   const p = params as Record<string, unknown>
-  const update = (p.update || p.sessionUpdate || p) as Record<string, unknown>
+  const update = (p.update || (typeof p.sessionUpdate === "object" && p.sessionUpdate) || p) as Record<string, unknown>
 
   // Common shapes: { sessionUpdate: { sessionUpdate: "agent_message_chunk", content: ... } }
   const kind =
@@ -69,15 +69,16 @@ export function parseSessionUpdate(params: unknown): {
         ? String((content as any).text)
         : ""
 
-  if (/agent_message|message_chunk|assistant/i.test(kind) && text) {
+  if (["agent_message_chunk", "agent_message"].includes(kind) && text &&
+      (typeof content === "string" || !(content as any).type || (content as any).type === "text")) {
     items.push(timelineItem("agent_message", text.slice(0, 200), { detail: text }))
     return { items, textAppend: text, progress: text.slice(-200) }
   }
-  if (/thought|reasoning/i.test(kind) && text) {
-    items.push(timelineItem("agent_message", `💭 ${text.slice(0, 120)}`, { detail: text }))
-    return { items, textAppend: text, progress: text.slice(-200) }
+  if (kind === "agent_thought_chunk" || kind === "reasoning") {
+    items.push(timelineItem("status", "助手正在分析", { status: "running" }))
+    return { items, progress: "助手正在分析" }
   }
-  if (/tool_call|tool/i.test(kind)) {
+  if (kind === "tool_call" || kind === "tool_call_update") {
     const title =
       (typeof update.title === "string" && update.title) ||
       (typeof update.name === "string" && update.name) ||
@@ -94,7 +95,7 @@ export function parseSessionUpdate(params: unknown): {
         ? "done"
         : update.status === "failed" || update.status === "error"
           ? "error"
-          : "running"
+          : update.status === "pending" ? "pending" : "running"
     items.push(
       timelineItem("tool", String(title).slice(0, 200), {
         path,
@@ -104,7 +105,7 @@ export function parseSessionUpdate(params: unknown): {
     )
     return { items, progress: `tool: ${title}` }
   }
-  if (/plan/i.test(kind)) {
+  if (kind === "plan") {
     const entries = Array.isArray(update.entries)
       ? update.entries
       : Array.isArray(update.plan)
@@ -114,13 +115,13 @@ export function parseSessionUpdate(params: unknown): {
       entries.length > 0
         ? entries
             .slice(0, 5)
-            .map((e: any) => String(e?.content || e?.title || e).slice(0, 80))
+            .map((e: any) => [e?.content, e?.title, e].find(v => typeof v === "string")?.slice(0, 80) || "")
             .join(" · ")
         : text || "plan"
     items.push(timelineItem("plan", label.slice(0, 300), { detail: text }))
     return { items, progress: "plan updated" }
   }
-  if (/diff|file_edit|edit/i.test(kind)) {
+  if (["diff", "file_edit", "edit"].includes(kind)) {
     const path =
       typeof update.path === "string"
         ? update.path
@@ -137,9 +138,5 @@ export function parseSessionUpdate(params: unknown): {
     return { items, progress: `diff ${path}` }
   }
 
-  if (text) {
-    items.push(timelineItem("status", text.slice(0, 200), { detail: text }))
-    return { items, textAppend: text, progress: text.slice(-200) }
-  }
   return { items }
 }

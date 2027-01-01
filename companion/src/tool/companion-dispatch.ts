@@ -634,7 +634,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       if (sessionOwner && sessionOwner.thread_id !== (params.__thread_id || params._thread_id)) return { success: false, error: "ACP session is not owned by this thread", error_code: "ACP_OWNER_MISMATCH" }
       const role = threadManager.get(String(params.__thread_id || params._thread_id || ""))?.agent_role
       if (role === "worker" || role === "orchestrator") return { success: false, error: "acp: worker/orchestrator threads cannot start ACP sessions" }
-      const r = await getAcpManager().start(sid)
+      const r = await getAcpManager().start(sid, { admitted: false, requestConfirmation: execOpts?.sendConfirmation })
       if (!r.ok) {
         if (r.error_code === "ACP_CONCURRENCY_LIMIT") {
           return { success: false, error: r.error, error_code: r.error_code, data: r.data }
@@ -715,6 +715,8 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           task_result: taskResult,
           state: s.state,
           execution_phase: s.execution_phase,
+          terminal_kind: s.terminal_kind,
+          stop_reason: s.stop_reason,
           agent_id: s.agent_id,
           local_terminal: s.local_terminal,
           open_local_terminal: s.open_local_terminal_snapshot === true,
