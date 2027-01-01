@@ -460,10 +460,20 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
           && !normalized.llm.api_key && currentSnapshot.config.llm.api_key && rest.config_revision !== undefined) {
         return stampSettingsSaveId({ type: "error", error: NEW_ENDPOINT_KEY })
       }
-      const written = (correlated ? saveConfigWithReceipt : saveConfig)(normalized, {
-        llmKey: Object.prototype.hasOwnProperty.call(normalized.llm ?? {}, "api_key"),
-        visionKey: Object.prototype.hasOwnProperty.call(normalized.vision ?? {}, "api_key"),
-      }, rest.config_revision)
+      let written
+      try {
+        written = (correlated ? saveConfigWithReceipt : saveConfig)(normalized, {
+          llmKey: Object.prototype.hasOwnProperty.call(normalized.llm ?? {}, "api_key"),
+          visionKey: Object.prototype.hasOwnProperty.call(normalized.vision ?? {}, "api_key"),
+        }, rest.config_revision)
+      } catch (error) {
+        // Older clients may omit the revision. Return the same actionable
+        // response when the writer refuses to redirect a stored credential.
+        if (error instanceof Error && error.message === NEW_ENDPOINT_KEY) {
+          return stampSettingsSaveId({ type: "error", error: NEW_ENDPOINT_KEY })
+        }
+        throw error
+      }
       try {
         if (armingFlags.length > 0) {
           logger.warn("security.flag_armed", {

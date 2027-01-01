@@ -2,6 +2,7 @@
  * No native child, configured CLI, provider or real config is evaluated. */
 import { hasPrototypePollutionKey, isPrototypePollutionKey } from "../src/security/object-keys"
 import * as types from "../src/acp/types"
+import { isLlmProtocol, llmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint } from "../src/llm/protocol"
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
@@ -31,7 +32,8 @@ function configFixture() {
   let current: any = { llm: {}, acp: types.sanitizeAcpConfig({ enabled: true, servers: { A: { enabled: true, command: "INERT" } } }) }
   let revision = 0 // Inert revision transport; no cross-process claim in this fixture.
   let realmClone: (value: unknown) => any = value => value
-  const saveApi = evaluate(`function realmize(value){ if(Array.isArray(value)) return Array.from(value,realmize); if(value && typeof value === "object"){const out={}; for(const key of Object.keys(value)) out[key]=realmize(value[key]); return out} return value } function structuredClone(value){ return realmize(hostClone(value)) } installClone(structuredClone); let cachedConfig, cachedConfigMtimeMs, storedLlmKey = "", storedVisionKey = "", visionUsesLlm = false; let configRevisionEpoch = "owned-fixture", configRevisionSequence = 0; const committedConfigRevisions = new WeakMap(); function advanceConfigRevision(){ recordRevision(++configRevisionSequence) }\n${functions("config.ts", ["saveConfig", "saveConfigWithReceipt", "saveConfigInternal", "saveConfigInternalBody", "saveConfigSnapshot", "observeCommittedConfig", "peekCommittedConfigRevision", "getCommittedConfigRevision", "deepMerge", "stripCompanionUiProcessContinueDeny"])}`, {
+  const saveApi = evaluate(`function realmize(value){ if(Array.isArray(value)) return Array.from(value,realmize); if(value && typeof value === "object"){const out={}; for(const key of Object.keys(value)) out[key]=realmize(value[key]); return out} return value } function structuredClone(value){ return realmize(hostClone(value)) } installClone(structuredClone); let cachedConfig, cachedConfigMtimeMs, storedLlmKey = "", storedVisionKey = "", visionUsesLlm = false; let configRevisionEpoch = "owned-fixture", configRevisionSequence = 0; const committedConfigRevisions = new WeakMap(); function advanceConfigRevision(){ recordRevision(++configRevisionSequence) }\n${functions("config.ts", ["saveConfig", "saveConfigWithReceipt", "saveConfigInternal", "saveConfigInternalBody", "validateModelProtocols", "saveConfigSnapshot", "observeCommittedConfig", "peekCommittedConfigRevision", "getCommittedConfigRevision", "deepMerge", "stripCompanionUiProcessContinueDeny"])}`, {
+    llmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint,
     hostClone: structuredClone, installClone: (clone: (value: unknown) => any) => { realmClone = clone }, isDeepStrictEqual, isMaskedApiKey: () => false,
     enterConfigWrite() {}, leaveConfigWrite() {}, noteShellReady() {}, projectShellOnto,
     getConfig: () => current, isPrototypePollutionKey, require: (n: string) => {
@@ -48,6 +50,7 @@ function configFixture() {
   })
   const save = saveApi.saveConfig
   const handler = evaluate(functions("message-router/handlers/config.ts", ["handleConfigFamily", "sanitizeConfig"]), {
+    isLlmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint,
     getConfig: () => current, getConfigSnapshot: () => ({ config: current, revision: `owned-fixture:${revision}` }),
     getCommittedConfigRevision: saveApi.getCommittedConfigRevision,
     saveConfig: save, saveConfigWithReceipt: saveApi.saveConfigWithReceipt, validateAcpConcurrencyLimit: types.validateAcpConcurrencyLimit,

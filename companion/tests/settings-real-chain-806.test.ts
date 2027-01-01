@@ -1,3 +1,4 @@
+import { llmProtocol } from "../src/llm/protocol"
 // OwnedFS + inert transport: actual handler, source-extracted lifecycle/receiver,
 // and source-extracted extension reducer. No listener, browser or daemon starts.
 import test from "node:test"
@@ -83,7 +84,7 @@ test("#806 actual config producers and source consumers preserve draft provenanc
     const { handleConfigFamily } = await import("../src/message-router/handlers/config")
     const { redactConfigForWire } = await import("../src/config-redact")
     let frames: any[] = [], state: any
-    const context: any = { getConfigSnapshot: config.getConfigSnapshot, redactConfigForWire,
+    const context: any = { llmProtocol, getConfigSnapshot: config.getConfigSnapshot, redactConfigForWire,
       broadcastToClients: (frame: any) => frames.push(JSON.parse(JSON.stringify(frame))),
       mcpManager: { applyConfig: async () => {} }, logger: { warn: () => {} }, WebSocket: { OPEN: 1 },
       dispatch: (action: any) => { state = context.agentReducer(state, action) } }
