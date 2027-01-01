@@ -47,6 +47,18 @@ test("only the live session's public answer reaches handback and timeline", asyn
   assert.doesNotMatch(JSON.stringify([f.events, f.session.timeline, f.session.handback_text]), /PRIVATE_/)
   assert.equal((f.events.at(-1) as any).stop_reason, "end_turn")
   assert.equal((f.events.at(-1) as any).terminal_kind, "closed")
+  assert.equal(f.manager.cancel(f.session.session_id).ok, false)
+  assert.equal(f.session.terminal_kind, "closed")
+  assert.equal(f.session.partial, false)
+})
+
+test("end_turn without a public answer is not a delivered result", async t => {
+  const f = setup(t, { output: "  " })
+  assert.equal((await f.run()).ok, true, "the peer completed the RPC")
+  assert.equal(f.session.partial, true, "no complete public answer")
+  assert.match(f.session.handback_text!, /partial=true/)
+  assert.equal(f.session.pending_diffs, undefined)
+  assert.equal((f.events.at(-1) as any).resume_available, false)
 })
 
 for (const stop of ["refusal", "cancelled", "max_tokens", "max_turn_requests", "surprise", "missing"]) {
@@ -347,3 +359,56 @@ test("the confirmation contains the full question and explicitly supplied page m
   assert.ok(f.approvals[0].code.includes("附带页面信息（12 字）"))
   assert.equal(f.trace().filter(m => m.method === "session/prompt").length, 1)
 })
+
+for (const scenario of ["stopped", "failed", "timeout", "split", "stderr"]) {
+  test(`owned CLI ${scenario} never turns late output into a successful patch`, { timeout: 10000 }, async t => {
+    const f = setup(t)
+    const agent = path.join(f.workspace, "agent.cjs")
+    const output = "--- /dev/null\n+++ b/new.md\n@@ -0,0 +1 @@\n+你好\n"
+    fs.writeFileSync(agent, [
+      'const data = Buffer.from(' + JSON.stringify(output) + ')',
+      'process.stdin.resume()',
+      'process.stdin.once("end", () => {',
+      scenario === "split"
+        ? 'const n = data.indexOf("你")+1; process.stdout.write(data.subarray(0,n)); setTimeout(() => process.stdout.write(data.subarray(n)),50)'
+        : scenario === "stderr" ? 'process.stderr.write(data)' : 'process.stdout.write(data)',
+      scenario === "stopped" || scenario === "timeout" ? 'setInterval(() => {}, 2000)' : "",
+      scenario === "failed" ? "process.exitCode = 3" : "",
+      "})",
+    ].join("\n"))
+    saveConfig({ acp: { enabled: true, servers: { peer: {
+      enabled: true, display_name: "Owned local CLI", command: process.execPath, transport: "stdio",
+      args: [agent], protocol: "cli", policy: { profile: "review_readonly", session_timeout_ms: scenario === "timeout" ? 500 : 5000 },
+    } } } } as any)
+    const saved: string[] = []
+    f.manager.setHandbackSink(({ handback }) => saved.push(handback))
+    let cancelled = false
+    f.manager.onEvent(event => {
+      if (scenario === "stopped" && event.progress_tail?.includes("你好") && !cancelled) {
+        cancelled = true
+        f.manager.cancel(f.session.session_id)
+      }
+    })
+    const result = await f.run()
+    if (scenario === "split") {
+      assert.ok(result.ok)
+      assert.match(f.session.agent_text!, /你好/)
+      assert.equal(f.session.terminal_kind, "closed")
+      assert.equal(saved.length, 1)
+      assert.equal(f.session.pending_diffs?.[0].applyable, true)
+      return
+    }
+    if (scenario === "stopped") {
+      assert.equal(cancelled, true)
+      assert.equal(f.session.terminal_kind, "cancelled")
+      assert.equal(saved.length, 0)
+    } else {
+      assert.equal(f.session.terminal_kind, "failed")
+    }
+    assert.ok(f.session.partial)
+    assert.equal(result.ok, false)
+    assert.ok(!f.session.pending_diffs?.some(d => d.applyable))
+    assert.equal(f.manager.applyPendingDiffs(f.session.session_id).ok, false)
+    assert.equal(fs.existsSync(path.join(f.workspace, "new.md")), false)
+  })
+}

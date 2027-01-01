@@ -167,7 +167,8 @@ for (const n of [1, 2, 4]) test(`#739 actual manager admits exactly N=${n} disti
   for (let i = 0; i < n; i++) pending.push(f.manager.start(rows[i].session_id))
   assert.equal(f.children.length, n)
   assert.equal((await f.manager.start(rows[n].session_id)).ok, false)
-  for (const c of f.children) f.close(c)
+  // Success requires a real public answer. An empty exit(0) is not a delivery.
+  for (const c of f.children) { c.stdout.emit("data", Buffer.from("owned answer")); f.close(c) }
   assert.ok((await Promise.all(pending)).every(r => r.ok))
   assert.equal(f.manager.checkStartAdmission(rows[n].session_id).ok, true)
 })

@@ -293,8 +293,8 @@ export class AcpManager {
     }
     session.terminal_kind ??= kind
     opts?.beforeTerminal?.()
-    if (opts?.progressTail !== undefined) {
-      this.emitProgress(session, opts.progressTail, true)
+    if (opts?.progressTail !== undefined || !opts?.beforeTerminal) {
+      this.emitProgress(session, opts?.progressTail ?? session.error ?? "", true)
     }
     this.emitTerminal(session, kind, opts?.code)
   }
@@ -853,10 +853,12 @@ export class AcpManager {
       this.cancelOwned(session.session_id)
       return
     }
+    if (session.state === "closed") return
     session.agent_text = body
+    session.partial = session.partial || (code !== 0 && code != null)
     // Parse diffs first so 路径 section can list files (empty → still template headers).
     let pathList: string[] = []
-    if (session.mode === "propose_diff") {
+    if (!session.partial && session.mode === "propose_diff") {
       const diffText = extractDiffText(body)
       if (diffText) {
         const parsed = parseUnifiedDiff(diffText)
@@ -884,7 +886,6 @@ export class AcpManager {
     }
     // Structured handback body: ### 路径 / ### 摘要 / ### 建议验收 (no LLM).
     const shaped = shapeHandbackBody({ body, paths: pathList })
-    session.partial = session.partial || (code !== 0 && code != null)
     session.handback_text = frameAcpHandback({
       agentId: session.agent_id,
       sessionId: session.session_id,
@@ -906,7 +907,9 @@ export class AcpManager {
             logger.warn("acp.handback_sink_error", { err: e?.message || String(e) })
           }
         }
-        this.pushTimeline(session, [timelineItem("status", "session closed", { status: "done" })])
+        this.pushTimeline(session, [session.partial
+          ? timelineItem("error", session.error || "未完整交付", { status: "error" })
+          : timelineItem("status", "session closed", { status: "done" })])
       },
     })
   }
@@ -1299,6 +1302,7 @@ export class AcpManager {
       this.maybeOpenLocalTerminal(session, server)
 
       let completed = false
+      let timedOut = false
       let released = false
       let escalation: ReturnType<typeof setTimeout> | undefined
       const releaseSlot = () => {
@@ -1318,6 +1322,7 @@ export class AcpManager {
         }, 2000)
       }
       const timer = setTimeout(() => {
+        timedOut = true
         session.partial = true
         this.emitProgress(session, "timeout — stopping…", true)
         stopChild()
@@ -1330,7 +1335,12 @@ export class AcpManager {
         // immediately, but retain its slot until close confirms termination.
         releaseSlot()
         const msg = err?.message || String(err)
+        session.partial = true
         removePrompt()
+        if (session.state === "closed") {
+          resolve({ ok: false, error: session.error || "cancelled" })
+          return
+        }
         logger.warn("acp.cli_error", { session_id: sessionId, err: msg })
         this.transitionToClosed(session, "failed", { error: msg, progressTail: msg })
         stopChild()
@@ -1343,15 +1353,22 @@ export class AcpManager {
       child.stdout.on("error", fail)
       child.stderr.on("error", fail)
 
-      const onChunk = (buf: Buffer, isErr: boolean) => {
-        if (completed) return
-        const s = buf.toString("utf8")
+      // A UTF-8 character can straddle pipe writes. Decode per stream, so
+      // progress, handback and proposed edits all see the same text.
+      child.stdout.setEncoding?.("utf8")
+      child.stderr.setEncoding?.("utf8")
+      const onChunk = (buf: Buffer | string, isErr: boolean) => {
+        if (completed || session.state === "closed") return
+        const s = typeof buf === "string" ? buf : buf.toString("utf8")
         if (isErr) {
           stderr += s
           if (stderr.length > 16_000) stderr = stderr.slice(-16_000)
         } else {
           stdout += s
-          if (stdout.length > maxOut * 2) stdout = stdout.slice(-maxOut)
+          if (stdout.length > maxOut * 2) {
+            session.partial = true
+            stdout = stdout.slice(-maxOut)
+          }
           // Keep agent_text for handback + UI even when lines are long without \n
           session.agent_text = (session.agent_text || "") + s
           if ((session.agent_text || "").length > maxOut * 2) {
@@ -1378,8 +1395,8 @@ export class AcpManager {
         this.emitProgress(session, isErr ? stderr : stdout, true)
       }
 
-      child.stdout.on("data", (buf: Buffer) => onChunk(buf, false))
-      child.stderr.on("data", (buf: Buffer) => onChunk(buf, true))
+      child.stdout.on("data", (buf: Buffer | string) => onChunk(buf, false))
+      child.stderr.on("data", (buf: Buffer | string) => onChunk(buf, true))
 
       child.on("close", (code) => {
         clearTimeout(timer)
@@ -1387,23 +1404,28 @@ export class AcpManager {
         releaseSlot()
         if (completed) return
         completed = true
+        if (session.state === "closed") {
+          removePrompt()
+          resolve({ ok: false, error: session.error || "cancelled" })
+          return
+        }
         if (this.nativeBindings.has(session) && (!this.nativeCurrent(session) || session.mode_c_open_cancelled)) {
           removePrompt(); this.cancelOwned(sessionId)
           resolve({ ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }); return
         }
-        const body =
-          stdout.trim() ||
-          stderr.trim() ||
-          `(agent exited code=${code} with no output)`
         removePrompt()
-        this.finishSession(session, body, maxOut, code)
+        const failure = timedOut ? "命令行助手运行超时。" : code === null ? "命令行助手异常中断。"
+          : code !== 0 ? "命令行助手退出，状态码 " + code
+          : !stdout.trim() ? "命令行助手未返回正文。" : session.partial ? "命令行输出过长，结果不完整。" : ""
+        if (failure) session.error = failure
+        this.finishSession(session, stdout.trim() || stderr.trim() || failure, maxOut, failure ? code || -1 : 0)
         logger.info("acp.session_ended", {
           session_id: sessionId,
           code,
           transport: "cli",
           handback_len: session.handback_text?.length,
         })
-        resolve({ ok: true, session })
+        resolve(failure ? { ok: false, error: failure } : { ok: true, session })
       })
       // Register lifecycle handlers before the first write (including streams
       // whose _write callback reports errors asynchronously).
@@ -1522,6 +1544,8 @@ export class AcpManager {
     if (session.mode !== "propose_diff") {
       return { ok: false, applied: [], skipped: [], error: "session is not propose_diff mode" }
     }
+    if (session.state !== "closed" || session.terminal_kind !== "closed" || session.partial || session.error)
+      return { ok: false, applied: [], skipped: [], error: "此轮没有完整交付，无法应用修改。" }
     let files = session.pending_diffs || []
     if (opts.paths?.length) {
       const want = new Set(opts.paths)
@@ -1567,6 +1591,9 @@ export class AcpManager {
   private cancelOwned(sessionId: string): { ok: true } | { ok: false; error: string } {
     const session = this.sessions.get(sessionId)
     if (!session) return { ok: false, error: "acp: unknown session" }
+    // A delayed stop cannot retroactively cancel an already delivered session.
+    if (session.state === "closed" && !this.executionClaims.has(session))
+      return session.terminal_kind === "cancelled" ? { ok: true } : { ok: false, error: "acp: session already closed" }
     // Stop must never inject a "完成" handback — bridge killed, work may be partial
     // (and Mode C terminal agent may still be running).
     session.partial = true
