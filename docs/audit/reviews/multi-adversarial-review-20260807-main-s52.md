@@ -14,7 +14,7 @@
 - [`s52-lane-compat-20260807.md`](s52-lane-compat-20260807.md)
 
 **Diff artifacts**:
-- [`s52-main-pull-diff-20260807-090154.patch`](s52-main-pull-diff-20260807-090154.patch)
+- [`s52-main-pull-diff-20260807-090154.patch`](https://github.com/nehcuh/cmspark/blob/a6ef4d30784df41c171ecb5c4f045588dbda06ed/docs/audit/reviews/s52-main-pull-diff-20260807-090154.patch)
 - [`s52-main-pull-diff-stat-20260807-090154.txt`](s52-main-pull-diff-stat-20260807-090154.txt)
 
 **Prior reviews in range**:

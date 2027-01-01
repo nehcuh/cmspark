@@ -6,7 +6,7 @@
 **Tip**: `474df7e` (`docs(memory): S44 handoff — file upload busy-stuck…`)  
 **Method**: 4 independent adversarial lanes in parallel (Security / Correctness / Architecture / Compat)  
 **Orchestrator**: Grok Build · post-ship multi-lane pattern (`memory/project-knowledge.md`)  
-**Diff artifact**: [`s45-main-pull-diff-20260805.patch`](s45-main-pull-diff-20260805.patch)  
+**Diff artifact**: [4a2d02f..474df7e](https://github.com/nehcuh/cmspark/compare/4a2d02fe2a0e63262f832bc1bea5f59ae4e91b98..474df7eebe20fd830b6fb5d066d4673b7e1f87e2)
 **Lane reports**:
 - [`s45-lane-security-20260805.md`](s45-lane-security-20260805.md)
 - [`s45-lane-correctness-20260805.md`](s45-lane-correctness-20260805.md)

@@ -4,7 +4,7 @@
 |-------|--------|
 | **Range** | `474df7e..6d2cdcf` (main / S46) |
 | **Repo** | `/Users/huchen/Projects/cmspark` |
-| **Diff artifact** | [`docs/audit/reviews/s46-main-pull-diff-20260806.patch`](./s46-main-pull-diff-20260806.patch) |
+| **Diff artifact** | [`docs/audit/reviews/s46-main-pull-diff-20260806.patch`](https://github.com/nehcuh/cmspark/blob/a6ef4d30784df41c171ecb5c4f045588dbda06ed/docs/audit/reviews/s46-main-pull-diff-20260806.patch) |
 | **Tip** | `6d2cdcf` |
 | **Lane** | Architecture (ADR-014/020 axes, Trust B layering, Pack vs Autonomy, MCP/whitelist seam, skill_install tiers, dual-write lifecycle, control-plane honesty, #125 stop scope) |
 | **Evidence** | `[inspected]` patch + live tip sources (pack-engine, types, validator, message-router, PacksPanel, adapter, thread-manager, skill-install, ADRs, mission-pack-usage, mcp.md, architecture.md). No runtime bake-off in this lane. |

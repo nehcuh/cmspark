@@ -195,7 +195,7 @@ window.__VOICE_M05__ = report;
     chromeVersion: version?.Browser || version,
     result,
     speechCtorPresent: !!(result?.hasStd || result?.hasWebkit),
-    note: "file:// page proves Chrome desktop has Web Speech ctor; extension origin still needs voice-spike tab + human mic grant",
+    note: "file:// page proves Chrome desktop has Web Speech ctor; extension origin still needs a debug build of src/diagnostics/voice-spike.tsx + human mic grant",
   }
   const reportPath = path.join(
     ROOT,

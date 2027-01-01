@@ -2,7 +2,7 @@
 
 > 日期：2026-08-31
 > 输入：[grok verdict](summoner-voice-autok-20260831-verdict.md)（REJECT，3H/2M/2L）· [claude verdict](summoner-voice-autok-20260831-claude.md)（APPROVE_WITH_NITS，2M/1L）
-> 修复后 diff：[summoner-voice-autok-20260831-diff.patch](summoner-voice-autok-20260831-diff.patch)（已再生为最终态）
+> 修复后 diff：[summoner-voice-autok-20260831-diff.patch](https://github.com/nehcuh/cmspark/blob/a6ef4d30784df41c171ecb5c4f045588dbda06ed/docs/audit/reviews/summoner-voice-autok-20260831-diff.patch)（已再生为最终态）
 
 ## 逐条处置
 

@@ -1,5 +1,7 @@
 # Voice Input M0.5 Platform Spike Report
 
+> 2027-01-01 归档。文中的诊断标签页已移到 `chrome-extension/src/diagnostics/`，正式包仅保留产品入口。需要复测时，在临时工作树将对应 TSX 文件复制到 `src/tabs/` 后构建。
+
 > **日期**: 2026-08-06  
 > **主机**: macOS 26.5.2 arm64 · Google Chrome **151.0.7922.75**  
 > **SoT**: [2026-08-06-voice-input-design.md](2026-08-06-voice-input-design.md)  

@@ -7,7 +7,7 @@
 **Method**: 4 independent adversarial lanes in parallel (Security / Correctness / Architecture / Compat)  
 **Orchestrator**: Grok Build · post-ship multi-lane pattern (`memory/project-knowledge.md`)  
 **Diff artifacts**:
-- [`s46-main-pull-diff-20260806.patch`](s46-main-pull-diff-20260806.patch)
+- [`s46-main-pull-diff-20260806.patch`](https://github.com/nehcuh/cmspark/blob/a6ef4d30784df41c171ecb5c4f045588dbda06ed/docs/audit/reviews/s46-main-pull-diff-20260806.patch)
 - [`s46-main-pull-diff-stat-20260806.txt`](s46-main-pull-diff-stat-20260806.txt)
 
 **Lane reports**:
