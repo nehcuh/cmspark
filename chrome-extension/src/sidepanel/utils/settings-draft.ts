@@ -1,3 +1,6 @@
+import type { LLMConfig } from "../types"
+import { sameModelEndpoint } from "./protocol"
+
 /** Draft state is in memory only; a send callback is not a save receipt. */
 export type SettingsDraft<T extends object> = {
   base: T
@@ -32,6 +35,37 @@ export function editSettingsDraft<T extends object>(draft: SettingsDraft<T>, pat
   let clock = draft.clock
   for (const key of Object.keys(patch) as Array<keyof T>) dirty[key] = ++clock
   return { ...draft, value: { ...draft.value, ...patch }, dirty, clock }
+}
+
+const credentialRecipients = [
+  ["base_url", "api_key"],
+  ["vision_base_url", "vision_api_key"],
+] as const
+
+/** Keep a typed credential on its original recipient across a rebase. Changing
+ * the address discards an earlier key unless the same edit supplies a new one. */
+export function editModelSettings(draft: SettingsDraft<LLMConfig>, patch: Partial<LLMConfig>): SettingsDraft<LLMConfig> {
+  const next = { ...patch }
+  for (const [address, key] of credentialRecipients) {
+    if (patch[key] && patch[address] === undefined) next[address] = draft.value[address] ?? ""
+    if (patch[address] === undefined || sameModelEndpoint(draft.value[address], patch[address])) continue
+    if (draft.value[key] && patch[key] === undefined) next[key] = ""
+    if (address === "vision_base_url" && draft.value.vision_use_main_auth) next.vision_use_main_auth = false
+  }
+  const edited = editSettingsDraft(draft, next)
+  // A blank input means "keep the server-side credential". There is no
+  // credential write or secret receipt for this field in config.set.
+  for (const [, key] of credentialRecipients) {
+    if (next[key] !== "") continue
+    delete edited.dirty[key]
+    if (edited.conflicts[key]) {
+      edited.conflicts = { ...edited.conflicts }
+      edited.conflictOrigins = { ...edited.conflictOrigins }
+      delete edited.conflicts[key]
+      delete edited.conflictOrigins[key]
+    }
+  }
+  return edited
 }
 
 /** A changed redacted secret cannot be compared; report a conflict conservatively. */
@@ -78,6 +112,23 @@ export function resolveSettingsConflict<T extends object>(
     value[key] = draft.base[key]
   }
   return { ...draft, conflicts, conflictOrigins, dirty, value }
+}
+
+/** Adopting a remote destination cannot retarget an unsaved key. */
+export function resolveModelSettingsConflict(
+  draft: SettingsDraft<LLMConfig>, field: keyof LLMConfig, choice: "mine" | "remote",
+): SettingsDraft<LLMConfig> {
+  const next = resolveSettingsConflict(draft, field, choice)
+  if (next === draft || choice !== "remote") return next
+  for (const [address, key] of credentialRecipients) {
+    if (field !== address || sameModelEndpoint(draft.value[address], next.value[address])) continue
+    // resolveSettingsConflict has already cloned the editable objects.
+    next.value[key] = next.base[key] ?? ""
+    delete next.dirty[key]
+    delete next.conflicts[key]
+    delete next.conflictOrigins[key]
+  }
+  return next
 }
 
 /** Only a correlated result can settle a field, and later edits remain dirty. */

@@ -167,6 +167,20 @@ export function modelSuggestions(protocol: unknown, baseUrl: unknown): string[] 
   return glmCodingPlan(protocol, baseUrl) ? [...glm54.models, ...models] : models
 }
 
+/** Suggestions are advisory. Unknown gateways always accept their own model names. */
+export function visionModelSuggestions(protocol: unknown, baseUrl: unknown): string[] {
+  if (typeof baseUrl !== "string") return []
+  if (protocol === "openai" || protocol === undefined) {
+    try {
+      const url = new URL(baseUrl.includes("://") ? baseUrl : "http://" + baseUrl)
+      if (["http:", "https:"].includes(url.protocol) && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+        return ["llava:7b", "llava:13b", "minicpm-v", "qwen2.5vl:3b", "moondream2"]
+      }
+    } catch { return [] }
+  }
+  return modelSuggestions(protocol, baseUrl).filter(model => likelyMultimodal(model, baseUrl))
+}
+
 export function reasoningSupport(protocol: unknown, baseUrl: unknown, model: unknown): ReasoningSupport {
   return modelSpec(protocol, baseUrl, model)?.support ?? "unsupported"
 }

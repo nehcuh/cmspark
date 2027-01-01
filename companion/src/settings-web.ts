@@ -478,7 +478,7 @@ export const SETTINGS_HTML = `<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CMspark Settings</title>
+<title>CMspark 设置</title>
 <style>
 :root{
   color-scheme:light;
@@ -499,10 +499,10 @@ h1{font-size:20px;font-weight:600;margin-bottom:4px;display:flex;align-items:cen
 .section-title{font-size:15px;font-weight:600;color:var(--text);margin-bottom:16px}
 .field{margin-bottom:18px}
 label{display:block;font-size:12px;font-weight:500;color:var(--muted);margin-bottom:6px}
-input[type=text],input[type=password],input[type=number]{width:100%;padding:8px 12px;background:var(--field-bg);border:1px solid var(--field-border);border-radius:var(--radius-sm);color:var(--text);font-size:13px;font-family:inherit;outline:none;transition:border-color 0.2s}
+input[type=text],input[type=password],input[type=number],select{width:100%;padding:8px 12px;background:var(--field-bg);border:1px solid var(--field-border);border-radius:var(--radius-sm);color:var(--text);font-size:13px;font-family:inherit;outline:none;transition:border-color 0.2s}
 input:focus{border-color:var(--accent)}
 .range-row{display:flex;align-items:center;gap:12px}
-.range-row input[type=range]{flex:1;-webkit-appearance:none;height:6px;background:var(--field-bg);border-radius:3px;outline:none}
+.range-row input[type=range]{flex:1;min-width:0;-webkit-appearance:none;height:6px;background:var(--border);border-radius:3px;outline:none}
 .range-row input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;background:var(--accent);border-radius:50%;cursor:pointer}
 .range-val{font-size:13px;color:var(--text);min-width:32px;text-align:right}
 .actions{display:flex;gap:10px;margin-top:24px;flex-wrap:wrap}
@@ -545,11 +545,10 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     <div class="section-title">对话模型</div>
 
     <div class="field">
-      <label>API Key</label>
-      <div class="input-row">
-        <input type="password" id="apiKey" placeholder="sk-...">
-        <button class="btn-icon" id="toggleKey" aria-label="显示或隐藏密钥" aria-pressed="false">显示</button>
-        <button class="btn-icon" id="copyKey" aria-label="复制密钥">复制</button>
+      <label>快速配置</label>
+      <div class="presets" id="protocolPresets">
+        ${protocolPresets}
+        <button type="button" class="preset" data-proto="anthropic" data-profile="claude_code_compat" data-url="">Coding Plan 中继</button>
       </div>
     </div>
 
@@ -562,9 +561,18 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     </div>
 
     <div class="field">
-      <label>Base URL</label>
+      <label for="baseUrl">服务地址（Base URL）</label>
       <input type="text" id="baseUrl" placeholder="https://api.openai.com/v1">
-      <div class="hint" id="baseUrlHint">OpenAI-compatible 端点，例如 https://api.deepseek.com/v1</div>
+      <div class="hint" id="baseUrlHint">请填写所选服务的 API 地址。</div>
+    </div>
+
+    <div class="field">
+      <label for="apiKey">API Key</label>
+      <div class="input-row">
+        <input type="password" id="apiKey" placeholder="输入服务提供的 API Key">
+        <button class="btn-icon" id="toggleKey" aria-label="显示或隐藏密钥" aria-pressed="false">显示</button>
+        <button class="btn-icon" id="copyKey" aria-label="复制密钥">复制</button>
+      </div>
     </div>
 
     <div class="field" id="compatField" style="display:none">
@@ -576,38 +584,13 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     </div>
 
     <div class="field">
-      <label>快速配置</label>
-      <div class="presets" id="protocolPresets">
-        ${protocolPresets}
-        <button type="button" class="preset" data-proto="anthropic" data-profile="claude_code_compat" data-url="">Coding Plan 中继</button>
-      </div>
+      <label for="modelName">模型名称</label>
+      <input type="text" id="modelName" list="modelList" placeholder="输入模型名称或从列表选择">
+      <datalist id="modelList"></datalist>
     </div>
 
     <div class="field">
-      <label>Model</label>
-      <input type="text" id="modelName" list="modelList" placeholder="Type or select">
-      <datalist id="modelList">
-        <option value="deepseek-v4-flash">
-        <option value="deepseek-v4-pro">
-        <option value="deepseek-chat">
-        <option value="deepseek-reasoner">
-        <option value="gemini-2.5-flash">
-        <option value="gpt-5.4">
-        <option value="gpt-4o">
-        <option value="gpt-4-turbo">
-        <option value="claude-sonnet-4-6">
-        <option value="claude-opus-4-7">
-      </datalist>
-      <div class="presets">
-        <span class="preset" data-model="deepseek-v4-flash">deepseek-v4-flash</span>
-        <span class="preset" data-model="deepseek-chat">deepseek-chat</span>
-        <span class="preset" data-model="gpt-4o">gpt-4o</span>
-        <span class="preset" data-model="claude-sonnet-4-6">claude-sonnet-4-6</span>
-      </div>
-    </div>
-
-    <div class="field">
-      <label>Temperature</label>
+      <label for="temperature">温度</label>
       <div class="range-row">
         <input type="range" id="temperature" min="0" max="2" step="0.1" value="0.7">
         <span class="range-val" id="tempVal">0.7</span>
@@ -615,73 +598,60 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     </div>
 
     <div class="field">
-      <label>Context Window</label>
+      <label for="contextWindow">上下文窗口（token）</label>
       <input type="number" id="contextWindow" min="1024" max="10000000" step="1024">
     </div>
 
     <div class="actions">
-      <button class="btn btn-outline" id="testBtn">Test Connection</button>
-      <button class="btn btn-ghost" id="cancelBtn">Cancel</button>
-      <button class="btn btn-primary" id="saveBtn">Save</button>
+      <button class="btn btn-outline" id="testBtn">测试连接</button>
+      <button class="btn btn-ghost" id="cancelBtn">取消</button>
+      <button class="btn btn-primary" id="saveBtn">保存</button>
     </div>
 
     <div class="divider"></div>
-    <div class="section-title">Vision Model</div>
+    <div class="section-title">视觉模型</div>
 
     <div class="field">
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
         <input type="checkbox" id="visionEnabled" style="width:auto">
-        Enable Vision Analysis
+        启用图像分析
       </label>
-      <div class="hint">This section only covers tool screenshots / analyze_image: they are pre-analyzed by the vision rail into text before the main chat. Images you paste, pick, or drop in the composer are separate — if the main model can see images they go to it natively; otherwise they use this vision rail. Use a local VLM (e.g. Ollama llava) or any OpenAI-compatible or Anthropic Messages multimodal endpoint — may match your main LLM. Work Center can also choose on-device Qwen3-VL.</div>
+      <div class="hint">工具截图和 analyze_image 会交给视觉模型识别，再把文字结果传给主模型。聊天附件优先由支持看图的主模型直接读取。主模型无法看图时，才使用这里的视觉配置。</div>
     </div>
 
     <div id="visionFields" style="opacity:0.4;pointer-events:none">
       <div class="field" id="visionReuseBar" style="display:none">
         <div class="hint" id="visionReuseHint" style="margin-bottom:8px"></div>
-        <label><input type="checkbox" id="visionReuseMain" style="width:auto"> Reuse main model</label>
-        <div class="hint" style="margin-top:6px">Uses the current main model and its credentials. Independent vision settings are preserved.</div>
-      </div>
-      <div class="field" id="visionAnthropicWarn" style="display:none">
-        <div class="hint">Vision supports OpenAI-compatible and Anthropic Messages endpoints.</div>
+        <label><input type="checkbox" id="visionReuseMain" style="width:auto"> 使用主模型看图</label>
+        <div class="hint" style="margin-top:6px">沿用主模型和密钥，保留独立视觉配置。</div>
       </div>
       <fieldset id="visionIndependentFields" style="border:0;padding:0;margin:0;min-width:0">
-      <div class="field"><label for="visionProtocol">Vision protocol</label><select id="visionProtocol">${protocolOptions}</select></div>
       <div class="field">
-        <label>API Key</label>
+        <label for="visionProtocol">视觉协议</label>
+        <select id="visionProtocol">${protocolOptions}</select>
+        <div class="hint" id="visionProtocolHint"></div>
+      </div>
+      <div class="field">
+        <label for="visionBaseUrl">服务地址（Base URL）</label>
+        <input type="text" id="visionBaseUrl" placeholder="http://localhost:11434/v1">
+        <div class="hint">此服务将收到截图。请先核对地址。</div>
+      </div>
+      <div class="field">
+        <label for="visionApiKey">API Key</label>
         <div class="input-row">
-          <input type="password" id="visionApiKey" placeholder="sk-... (loopback Ollama can leave empty)">
+          <input type="password" id="visionApiKey" placeholder="输入视觉模型的 API Key">
           <button class="btn-icon" id="toggleVisionKey" aria-label="显示或隐藏密钥" aria-pressed="false">显示</button>
         </div>
-        <div class="hint">Loopback Ollama can leave empty. Cloud endpoints need a real key; when URL/Model match main LLM, Save inherits the main key.</div>
+        <div class="hint">本地服务可留空。协议、地址和型号与主模型都相同时，可沿用主模型密钥。</div>
+      </div>
+      <div class="field">
+        <label for="visionModel">模型名称</label>
+        <input type="text" id="visionModel" list="visionModelList" placeholder="输入模型名称或从列表选择">
+        <datalist id="visionModelList"></datalist>
       </div>
 
       <div class="field">
-        <label>Base URL</label>
-        <input type="text" id="visionBaseUrl" placeholder="http://localhost:11434/v1 or cloud OpenAI-compat">
-        <div class="hint">OpenAI-compatible vision endpoint (local or cloud). Destination receives screenshot bytes.</div>
-      </div>
-
-      <div class="field">
-        <label>Model</label>
-        <input type="text" id="visionModel" list="visionModelList" placeholder="Type or select">
-        <datalist id="visionModelList">
-          <option value="llava:7b">
-          <option value="llava:13b">
-          <option value="minicpm-v">
-          <option value="qwen2.5vl:3b">
-          <option value="moondream2">
-          <option value="gemini-2.5-flash">
-        <option value="gpt-5.4">
-        <option value="gpt-4o">
-          <option value="glm-4.6v">
-        </datalist>
-      </div>
-
-      </fieldset>
-
-      <div class="field">
-        <label>Timeout</label>
+        <label for="visionTimeout">超时</label>
         <div class="range-row">
           <input type="range" id="visionTimeout" min="10" max="60" step="5" value="30">
           <span class="range-val" id="visionTimeoutVal">30s</span>
@@ -689,30 +659,30 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       </div>
 
       <div class="field">
-        <label>Fallback Strategy</label>
+        <label for="visionFallback">视觉模型不可用时</label>
         <select id="visionFallback" style="width:100%;padding:8px 12px;background:var(--field-bg);border:1px solid var(--field-border);border-radius:var(--radius-sm);color:var(--text);font-size:13px;font-family:inherit;outline:none">
-          <option value="metadata">Metadata only (recommended)</option>
-          <option value="passthrough">Vision-rail fallback: stuff truncated base64 into the description (pixels only if the main model uses native vision)</option>
-          <option value="error">Fail with error</option>
+          <option value="metadata">仅传递图片信息（推荐）</option>
+          <option value="passthrough">在描述中附上截短的 Base64 数据</option>
+          <option value="error">停止并提示错误</option>
         </select>
-        <div class="hint">What to do when vision model is unavailable</div>
+        <div class="hint">截短的 Base64 仅供查看，无法还原图片。</div>
       </div>
 
       <div class="actions">
-        <button class="btn btn-outline" id="testVisionBtn">Test Vision Model</button>
+        <button class="btn btn-outline" id="testVisionBtn">测试视觉模型</button>
       </div>
     </div>
 
-    <div class="result" id="visionResult"></div>
+    <div class="result" id="visionResult" role="status"></div>
 
-    <div class="result" id="result"></div>
+    <div class="result" id="result" role="status"></div>
 
     <div class="env-banner" id="envBanner">
-      &#9888; Environment variable DEEPSEEK_API_KEY is set. Env var takes priority over file config.
+      &#9888; 已设置 DEEPSEEK_API_KEY，优先读取环境变量。
     </div>
   </div>
 </div>
-<div class="saved-flash" id="savedFlash">Saved</div>
+<div class="saved-flash" id="savedFlash" role="status">已保存</div>
 
 <script>
 (function(){
@@ -760,9 +730,9 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     fields.disabled=!configLoaded||!on||reuse.checked;
     fields.style.opacity=reuse.checked?"0.5":"1";
     bar.style.display=on?"block":"none";
-    hint.textContent=!canReuse?"Main model image input is unavailable. Configure an independent vision model.":reuse.checked
+    hint.textContent=!canReuse?"主模型暂不支持看图。请配置独立视觉模型。":reuse.checked
       ?"Using "+modelNameEl.value+" at "+hostnameFromUrl(baseUrlEl.value)+". Independent settings are preserved."
-      :"Screenshots use the independent vision model below.";
+      :"截图将发给下方独立视觉模型。";
   }
   function toggleVisionFields(){
     var on=visionEnabledEl.checked;
@@ -772,7 +742,31 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
   }
 
   var protocolTable=${JSON.stringify(LLM_PROTOCOLS)};
+  var lastMainUrl="",lastVisionUrl="";
+  function suggestions(list,models){
+    list.replaceChildren(...models.map(function(name){
+      var option=document.createElement("option");
+      option.value=name;
+      return option;
+    }))
+  }
+  function syncVisionProtocol(){
+    if(configLoaded&&!settingsVision.sameModelEndpoint(lastVisionUrl,visionBaseUrlEl.value)){
+      visionApiKeyEl.value="";
+      visionUseMainAuth=false;
+    }
+    lastVisionUrl=visionBaseUrlEl.value;
+    var format=protocolTable.find(function(p){return p.id===visionProtocolEl.value});
+    if(format){
+      $("visionProtocolHint").textContent="默认鉴权 "+format.auth+" · 请求路径 "+format.path;
+      visionBaseUrlEl.placeholder=format.base;
+    }
+    suggestions($("visionModelList"),settingsVision.visionModelSuggestions(visionProtocolEl.value,lastVisionUrl));
+  }
   function syncProtocolUi(){
+    if(configLoaded&&!settingsVision.sameModelEndpoint(lastMainUrl,baseUrlEl.value))apiKeyEl.value="";
+    lastMainUrl=baseUrlEl.value;
+    suggestions($("modelList"),settingsVision.modelSuggestions(protocolEl.value,lastMainUrl));
     var isAnth=protocolEl.value==="anthropic";
     compatField.style.display=isAnth?"block":"none";
     if(!isAnth){compatEl.checked=false}
@@ -787,7 +781,8 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 
   visionEnabledEl.onchange=toggleVisionFields;
   $("visionReuseMain").onchange=function(){visionReusePreference=this.checked;syncVisionReuseUi()};
-  visionProtocolEl.onchange=function(){visionUseMainAuth=false};
+  visionProtocolEl.onchange=function(){visionUseMainAuth=false;syncVisionProtocol()};
+  visionBaseUrlEl.oninput=syncVisionProtocol;
   protocolEl.onchange=syncProtocolUi;
   baseUrlEl.oninput=syncProtocolUi;
   modelNameEl.oninput=syncVisionReuseUi;
@@ -798,7 +793,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       protocolEl.value=el.getAttribute("data-proto")||"openai";
       compatEl.checked=(el.getAttribute("data-profile")==="claude_code_compat");
       var u=el.getAttribute("data-url");
-      if(u!==null&&u!==baseUrlEl.value){apiKeyEl.value="";baseUrlEl.value=u}
+      if(u!==null)baseUrlEl.value=u;
       var model=el.getAttribute("data-default");
       if(model)modelNameEl.value=model;
       syncProtocolUi();
@@ -833,6 +828,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
       visionTimeoutEl.value=(vision.timeout_ms||30000)/1000;
       visionTimeoutValEl.textContent=visionTimeoutEl.value+"s";
       visionFallbackEl.value=vision.fallback||"metadata";
+      syncVisionProtocol();
       toggleVisionFields();
       configRevision=d.config_revision;
       configLoaded=true;
@@ -894,7 +890,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
           savedFlash.classList.add("show");
           setTimeout(function(){savedFlash.classList.remove("show")},1500);
         }else{
-          resultEl.textContent="上次提交已保存；当前修改尚未保存。";resultEl.className="result warning";
+          resultEl.textContent="上次提交已保存。当前修改尚未保存。";resultEl.className="result warning";
         }
         // Do NOT replace the api_key input with the masked value — that would
         // overwrite the user's plaintext key with '****', making it look lost.
@@ -911,21 +907,21 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     if(!configLoaded){showResult("配置尚未加载，请刷新页面后重试。",false);return}
     var data=collect();
     resultEl.className="result";
-    $("testBtn").textContent="Testing...";
+    $("testBtn").textContent="测试中…";
     $("testBtn").disabled=true;
     fetch(url("/api/test"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data.llm)})
     .then(function(r){return r.json()}).then(function(d){
       showResult(d.ok?d.message:d.error,d.ok);
-      $("testBtn").textContent="Test Connection";
+      $("testBtn").textContent="测试连接";
       $("testBtn").disabled=false;
     }).catch(function(e){
-      showResult("Test failed: "+e.message,false);
-      $("testBtn").textContent="Test Connection";
+      showResult("测试失败，"+e.message,false);
+      $("testBtn").textContent="测试连接";
       $("testBtn").disabled=false;
     });
   };
 
-  $("cancelBtn").onclick=function(){window.close();setTimeout(function(){resultEl.textContent="You can close this tab.";resultEl.className="result success"},200)};
+  $("cancelBtn").onclick=function(){window.close();setTimeout(function(){resultEl.textContent="现在可以关闭此页面。";resultEl.className="result success"},200)};
 
   $("toggleKey").onclick=function(){
     apiKeyEl.type=apiKeyEl.type==="password"?"text":"password";
@@ -950,7 +946,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
   $("testVisionBtn").onclick=function(){
     if(!configLoaded){showResult("配置尚未加载，请刷新页面后重试。",false);return}
     visionResultEl.className="result";
-    $("testVisionBtn").textContent="Testing...";
+    $("testVisionBtn").textContent="测试中…";
     $("testVisionBtn").disabled=true;
     fetch(url("/api/testVision"),{
       method:"POST",
@@ -961,20 +957,15 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
     }).then(function(r){return r.json()}).then(function(d){
       visionResultEl.textContent=d.ok?d.message:d.error;
       visionResultEl.className="result "+(d.ok?"success":"error");
-      $("testVisionBtn").textContent="Test Vision Model";
+      $("testVisionBtn").textContent="测试视觉模型";
       $("testVisionBtn").disabled=false;
     }).catch(function(e){
-      visionResultEl.textContent="Test failed: "+e.message;
+      visionResultEl.textContent="测试失败，"+e.message;
       visionResultEl.className="result error";
-      $("testVisionBtn").textContent="Test Vision Model";
+      $("testVisionBtn").textContent="测试视觉模型";
       $("testVisionBtn").disabled=false;
     });
   };
-
-  var presets=document.querySelectorAll(".preset[data-model]");
-  for(var i=0;i<presets.length;i++){
-    presets[i].onclick=function(){if(configLoaded){modelNameEl.value=this.getAttribute("data-model");syncVisionReuseUi()}};
-  }
 
   load();
 })();

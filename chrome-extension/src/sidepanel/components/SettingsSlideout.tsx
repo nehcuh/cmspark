@@ -40,7 +40,7 @@ import {
 import { Modal } from "./ui/Modal"
 import { isVisibleFocusTarget, restoreFocusReturn } from "../navigation/focus-return"
 import { connectionLabel, tokens } from "../ui/tokens"
-import { effortLevels, modelSpec, modelSuggestions, reasoningWireEffort, type ReasoningEffort } from "../utils/reasoning-effort"
+import { effortLevels, modelSpec, modelSuggestions, visionModelSuggestions, reasoningWireEffort, type ReasoningEffort } from "../utils/reasoning-effort"
 import { CHAT_OUTPUT_LIMIT_MAX, calculateChatOutputBudget, effectiveContextWindow, isChatOutputLimit } from "../utils/chat-output-policy"
 import { UserEnvSection } from "./UserEnvSection"
 import { SiteCounterSettingsSection } from "./SiteCounterSettingsSection"
@@ -919,6 +919,7 @@ export function SettingsSlideout() {
   }
   const format = protocolInfo(config.protocol)
   const keyForOtherService = state.companionConfig?.api_key_set && !sameModelEndpoint(state.config.base_url, config.base_url)
+  const hasVisionKey = state.companionConfig?.vision_api_key_set && sameModelEndpoint(state.config.vision_base_url, config.vision_base_url)
   const spec = modelSpec(config.protocol, config.base_url, config.model_name, config.reasoning_effort)
   const support = spec?.support ?? "unsupported"
   const wireEffort = reasoningWireEffort(support, config.reasoning_effort)
@@ -1974,6 +1975,37 @@ export function SettingsSlideout() {
           <p className="cm-settings-note">默认连接适用于对话、听写纠错、继承默认模型的会议纪要、使用主模型的活动提取和后台任务。启用主模型看图时，附图也使用该连接。</p>
 
           <div style={styles.field}>
+            <label style={styles.label}>快速配置</label>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {LLM_PRESETS.map(({ id, base, model, label }) => (
+                <button key={base + id} type="button" style={styles.toggleBtn}
+                  onClick={() => dispatch({
+                    type: "EDIT_SETTINGS_DRAFT",
+                    config: { protocol: id, base_url: base, model_name: model, client_header_profile: "none" },
+                  })}>
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                style={styles.toggleBtn}
+                onClick={() =>
+                  dispatch({
+                    type: "EDIT_SETTINGS_DRAFT",
+                    config: {
+                      protocol: "anthropic",
+                      client_header_profile: "claude_code_compat",
+                      base_url: "", api_key: "",
+                    },
+                  })
+                }
+              >
+                Coding Plan 中继
+              </button>
+            </div>
+          </div>
+
+          <div style={styles.field}>
             <label style={styles.label} htmlFor="chat-protocol">API 协议</label>
             <select id="chat-protocol"
               style={styles.input}
@@ -1999,8 +2031,8 @@ export function SettingsSlideout() {
           </div>
 
           <div style={styles.field}>
-            <label style={styles.label}>服务地址（Base URL）</label>
-            <input
+            <label style={styles.label} htmlFor="chat-base-url">服务地址（Base URL）</label>
+            <input id="chat-base-url"
               style={styles.input}
               type="text"
               value={config.base_url}
@@ -2014,7 +2046,7 @@ export function SettingsSlideout() {
           </div>
 
           <div style={styles.field}>
-            <label style={styles.label}>
+            <label style={styles.label} htmlFor="chat-provider-key">
               API Key{" "}
               {!keyForOtherService && !config.api_key && state.companionConfig?.api_key_set && (
                 <span style={{
@@ -2030,7 +2062,7 @@ export function SettingsSlideout() {
               <input
                 style={{ ...styles.input, flex: 1 }}
                 type={showKey ? "text" : "password"}
-                value={config.api_key}
+                id="chat-provider-key" value={config.api_key}
                 onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { api_key: e.target.value } })}
                 placeholder={!keyForOtherService && state.companionConfig?.api_key_set ? "留空沿用已保存的密钥" : "输入此服务的 API Key"}
               />
@@ -2072,40 +2104,8 @@ export function SettingsSlideout() {
           )}
 
           <div style={styles.field}>
-            <label style={styles.label}>快速配置</label>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {LLM_PRESETS.map(({ id, base, model, label }) => (
-                <button key={base + id} type="button" style={styles.toggleBtn}
-                  onClick={() => dispatch({
-                    type: "EDIT_SETTINGS_DRAFT",
-                    config: { protocol: id, base_url: base, model_name: model, client_header_profile: "none",
-                      ...(!sameModelEndpoint(config.base_url, base) ? { api_key: "" } : {}) },
-                  })}>
-                  {label}
-                </button>
-              ))}
-              <button
-                type="button"
-                style={styles.toggleBtn}
-                onClick={() =>
-                  dispatch({
-                    type: "EDIT_SETTINGS_DRAFT",
-                    config: {
-                      protocol: "anthropic",
-                      client_header_profile: "claude_code_compat",
-                      base_url: "", api_key: "",
-                    },
-                  })
-                }
-              >
-                Coding Plan 中继
-              </button>
-            </div>
-          </div>
-
-          <div style={styles.field}>
-            <label style={styles.label}>模型名称</label>
-            <input
+            <label style={styles.label} htmlFor="chat-model-name">模型名称</label>
+            <input id="chat-model-name"
               style={styles.input}
               list="model-options"
               type="text"
@@ -2336,9 +2336,26 @@ export function SettingsSlideout() {
                   style={{ border: 0, padding: 0, margin: 0, minWidth: 0, opacity: reusing ? 0.5 : 1 }}
                 >
               <div style={styles.field}>
-                <label style={styles.label}>
+                <label style={styles.label} htmlFor="vision-protocol">视觉协议</label>
+                <select id="vision-protocol" style={styles.input} value={config.vision_protocol || "openai"} onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_protocol: llmProtocol(e.target.value), vision_use_main_auth: false } })}>
+                  <ProtocolOptions />
+                </select>
+              </div>
+              <div style={styles.field}>
+                <label style={styles.label} htmlFor="vision-base-url">服务地址（Base URL）</label>
+                <input id="vision-base-url"
+                  style={styles.input}
+                  type="text"
+                  value={config.vision_base_url || "http://localhost:11434/v1"}
+                  onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_base_url: e.target.value } })}
+                  placeholder={protocolInfo(config.vision_protocol).base}
+                />
+              </div>
+
+              <div style={styles.field}>
+                <label style={styles.label} htmlFor="vision-provider-key">
                   API Key{" "}
-                  {!config.vision_api_key && state.companionConfig?.vision_api_key_set && (
+                  {!config.vision_api_key && hasVisionKey && (
                     <span style={{
                       fontSize: 10, fontWeight: 500, marginLeft: 6,
                       padding: "1px 6px", borderRadius: 8,
@@ -2352,40 +2369,23 @@ export function SettingsSlideout() {
                   <input
                     style={{ ...styles.input, flex: 1 }}
                     type={showKey ? "text" : "password"}
-                    value={config.vision_api_key || ""}
+                    id="vision-provider-key" value={config.vision_api_key || ""}
                     onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_api_key: e.target.value } })}
                     placeholder={
-                      state.companionConfig?.vision_api_key_set
+                      hasVisionKey
                         ? "（已配置，留空保持不变；输入新值覆盖）"
-                        : "本地 Ollama 可留空；云端需填写（或与主模型相同后保存继承）"
+                        : "输入视觉模型的 API Key"
                     }
                   />
                 </div>
                 <div style={styles.helpText}>
-                  本地 loopback 可留空；非本机端点需真实 Key。与主模型 URL/Model 相同时，保存会继承主 Key。
+                  本地服务可留空。协议、地址和型号与主模型都相同时，可沿用主模型密钥。
                 </div>
               </div>
 
               <div style={styles.field}>
-                <label style={styles.label} htmlFor="vision-protocol">视觉协议</label>
-                <select id="vision-protocol" style={styles.input} value={config.vision_protocol || "openai"} onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_protocol: llmProtocol(e.target.value), vision_use_main_auth: false } })}>
-                  <ProtocolOptions />
-                </select>
-              </div>
-              <div style={styles.field}>
-                <label style={styles.label}>服务地址（Base URL）</label>
-                <input
-                  style={styles.input}
-                  type="text"
-                  value={config.vision_base_url || "http://localhost:11434/v1"}
-                  onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_base_url: e.target.value } })}
-                  placeholder="http://localhost:11434/v1 或云端 OpenAI 兼容端点"
-                />
-              </div>
-
-              <div style={styles.field}>
-                <label style={styles.label}>模型名称</label>
-                <input
+                <label style={styles.label} htmlFor="vision-model-name">模型名称</label>
+                <input id="vision-model-name"
                   style={styles.input}
                   list="vision-model-options"
                   type="text"
@@ -2394,13 +2394,7 @@ export function SettingsSlideout() {
                   placeholder="输入模型名称或从列表选择"
                 />
                 <datalist id="vision-model-options">
-                  <option value="llava:7b" />
-                  <option value="llava:13b" />
-                  <option value="minicpm-v" />
-                  <option value="qwen2.5vl:3b" />
-                  <option value="moondream2" />
-                  <option value="gpt-4o" />
-                  <option value="glm-4.6v" />
+                  {visionModelSuggestions(config.vision_protocol, config.vision_base_url).map(model => <option key={model} value={model} />)}
                 </datalist>
               </div>
 

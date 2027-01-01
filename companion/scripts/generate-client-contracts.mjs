@@ -39,7 +39,7 @@ for (const [sourcePath, targetPath] of projections) {
 const sourceDir = fileURLToPath(new URL("../src/llm/", import.meta.url))
 const { outputFiles } = await build({
   absWorkingDir: sourceDir,
-  stdin: { contents: 'export { likelyMultimodal } from "./reasoning-effort"', resolveDir: sourceDir },
+  stdin: { contents: 'export { likelyMultimodal, modelSuggestions, visionModelSuggestions } from "./reasoning-effort"\nexport { sameModelEndpoint } from "./protocol"', resolveDir: sourceDir },
   platform: "browser", target: "es2022", bundle: true, format: "iife", globalName: "settingsVision",
   legalComments: "none", charset: "utf8", write: false,
 })

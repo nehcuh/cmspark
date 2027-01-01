@@ -12,6 +12,7 @@ test("settings web keeps edits while saves and conflicts are in flight", async (
   function element(id: string) {
     if (!elements.has(id)) elements.set(id, {
       value: "", checked: false, disabled: false, type: "text", textContent: "", className: "",
+      replaceChildren(...options: unknown[]) { Object.assign(this, { options }) },
       style: {}, classList: { names: new Set<string>(), add(name: string) { this.names.add(name) }, remove(name: string) { this.names.delete(name) }, contains(name: string) { return this.names.has(name) } }, focus() {}, getAttribute() { return "preset" },
     })
     return elements.get(id)
@@ -21,7 +22,7 @@ test("settings web keeps edits while saves and conflicts are in flight", async (
   const fetch = (_url: string, options?: { body?: string }) => new Promise(resolve => {
     pending.push({ body: options?.body ? JSON.parse(options.body) : null, resolve: value => resolve({ json: async () => value }) })
   })
-  const document = { getElementById: element, querySelectorAll: () => [preset] }
+  const document = { createElement: () => ({}), getElementById: element, querySelectorAll: () => [preset] }
   vm.runInNewContext(script, { document, fetch, location: { search: "?token=owned" }, URL, setTimeout() {}, window: { close() {} }, navigator: {} })
   const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }
 

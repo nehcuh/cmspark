@@ -16,7 +16,7 @@ import type { ConnectionState, Thread, Message, SkillMeta, OperationRecord, Fail
 import { reduceComputerTaskEvent } from "../utils/computer-utils"
 import type { KnowledgeDraftSuggestion } from "../utils/knowledge-preview"
 import { normalizeDocumentWarning } from "../utils/document-warning"
-import { acknowledgeSettingsSubmission, compareSettingsRevisions, createSettingsDraft, editSettingsDraft, receiveSettingsSnapshot, resolveSettingsConflict, type SettingsDraft, type SettingsSubmission } from "../utils/settings-draft"
+import { acknowledgeSettingsSubmission, compareSettingsRevisions, createSettingsDraft, editModelSettings, receiveSettingsSnapshot, resolveModelSettingsConflict, type SettingsDraft, type SettingsSubmission } from "../utils/settings-draft"
 import { isImmediateSaveInFlight } from "../utils/settings-save-guard"
 import { pruneCodingSessionCache, codingSessionMembership } from "../utils/coding-session-cache"
 import { codingDraft, disconnectDrafts, editDrafts, settleDraft, type CodingDrafts, type Continuation, type DraftAction } from "../coding-handoff/drafts"
@@ -1303,7 +1303,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     case "EDIT_SETTINGS_DRAFT": {
       if (!state.configHydratedFromCompanion) return state
       const draft = state.settingsDraft ?? createSettingsDraft(state.config, state.configRevision ?? "")
-      return { ...state, settingsDraft: editSettingsDraft(draft, action.config),
+      return { ...state, settingsDraft: editModelSettings(draft, action.config),
         settingsSave: state.settingsSave.status === "saved" ? { status: "idle", pending: null } : state.settingsSave }
     }
     case "BEGIN_SETTINGS_SAVE":
@@ -1337,7 +1337,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     }
     case "RESOLVE_SETTINGS_CONFLICT":
       return state.settingsDraft ? {
-        ...state, settingsDraft: resolveSettingsConflict(state.settingsDraft, action.key, action.choice),
+        ...state, settingsDraft: resolveModelSettingsConflict(state.settingsDraft, action.key, action.choice),
       } : state
     case "SET_UNATTENDED_STATUS":
       return { ...state, unattended: action.unattended }
