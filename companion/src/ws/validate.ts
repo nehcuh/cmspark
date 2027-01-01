@@ -497,6 +497,11 @@ export function validateWsMessage(msg: any, rawBytes?: number): WsValidationResu
       ? { valid: true } : { valid: false, error: "acp.sessions.list requires owner/request" },
     "acp.rediscover": () => ({ valid: true }),
     "acp.adopt_discovered": () => ({ valid: true }),
+    "acp.session.inspect": (m) => typeof m.thread_id === "string" && !!m.thread_id && m.user_gesture === true &&
+      Buffer.byteLength(m.thread_id) <= 256 && !/[\x00-\x1f\x7f]/.test(m.thread_id) &&
+      typeof m.session_id === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(m.session_id) &&
+      typeof m.request_id === "string" && /^[A-Za-z0-9:_-]{1,100}$/.test(m.request_id)
+      ? { valid: true } : { valid: false, error: "acp.session.inspect requires session/thread/request and explicit user gesture" },
     "acp.session.prepare_manual_entry": (m) => {
       if (typeof m.session_id !== "string" || !m.session_id || typeof m.thread_id !== "string" || !m.thread_id ||
           typeof m.request_id !== "string" || !/^[A-Za-z0-9:_-]{1,100}$/.test(m.request_id) || m.user_gesture !== true)

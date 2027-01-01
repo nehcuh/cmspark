@@ -17,7 +17,7 @@ before(async () => {
 })
 after(() => fs.rmSync(root, { recursive: true, force: true }))
 
-function setup(t: TestContext, behavior: object = {}) {
+function setup(t: TestContext, behavior: object = {}, manager = new AcpManager()) {
   const workspace = fs.mkdtempSync(path.join(root, "repo-"))
   const file = path.join(workspace, "sample.md")
   fs.writeFileSync(file, "initial")
@@ -27,7 +27,6 @@ function setup(t: TestContext, behavior: object = {}) {
     policy: { profile: "review_readonly", session_timeout_ms: 5000 },
   } } }, coding_handoff: { open_local_terminal: false } } as any)
   configure()
-  const manager = new AcpManager()
   t.after(async () => { await manager.shutdown() })
   const change = (value: object) => fs.writeFileSync(path.join(workspace, "behavior.json"), JSON.stringify(value))
   change(behavior)
@@ -231,4 +230,120 @@ for (const requireAuth of ["initialize", "session/new", "session/prompt"]) test(
   assert.notEqual(f.session.transport, "cli")
   assert.doesNotMatch(JSON.stringify(f.events), /PRIVATE_ACCOUNT_INFORMATION/)
   assert.equal(f.trace().filter(m => m.method === "initialize").length, 1)
+})
+
+async function routed(t: TestContext) {
+  const { getAcpManager, _resetAcpManagerForTests } = await import("../src/acp/manager")
+  const { handleAcpWsMessage } = await import("../src/acp/handlers")
+  _resetAcpManagerForTests()
+  const f = setup(t, { noise: true }, getAcpManager())
+  assert.ok((await f.run()).ok)
+  const approvals: Array<import("../src/security-confirmation").SecurityConfirmationDetails> = []
+  const state = { role: "main", root: f.workspace, exists: true, approve: true, during: () => {} }
+  const ctx: import("../src/acp/handlers").AcpHandlerContext = {
+    threadId: "owner", getAgentRole: () => state.role, getWorkspaceRoot: () => state.root,
+    hasThread: () => state.exists,
+    async requestConfirmation(details) {
+      approvals.push(details)
+      state.during()
+      return { confirmationId: "1", approved: state.approve, reason: state.approve ? "approved" : "denied" }
+    },
+  }
+  const request = { thread_id: "owner", session_id: f.session.session_id, request_id: "acp:r1", user_gesture: true }
+  const prompt = (extra: object = {}) => handleAcpWsMessage("acp.session.prompt",
+    { ...request, continuation: "resume", text: "再看一次", ...extra }, ctx)
+  const inspect = (extra: object = {}) => handleAcpWsMessage("acp.session.inspect", { ...request, ...extra }, ctx)
+  const start = (extra: object = {}) => handleAcpWsMessage("acp.ui_start", { request_id: "send", user_gesture: true,
+    cloud_disclosure_accepted: true, thread_id: "owner", agent_id: "peer", goal: "新问题", workspace_root: f.workspace, ...extra }, ctx)
+  return { ...f, prompt, inspect, start, approvals, state }
+}
+
+test("the acknowledged successor is linked to this request, replay cannot prompt twice", { timeout: 10000 }, async t => {
+  const f = await routed(t)
+  const closed = new Promise<void>(resolve => f.manager.onEvent(ev => {
+    if (ev.parent_session_id === f.session.session_id && ev.state === "closed" && ev.execution_phase === "released") resolve()
+  }))
+  const reply = await f.prompt()
+  assert.equal(reply.type, "acp.session.prompt.accepted", JSON.stringify(reply))
+  assert.equal(reply.request_id, "acp:r1")
+  assert.equal(reply.parent_session_id, f.session.session_id)
+  assert.equal(reply.thread_id, "owner")
+  assert.equal(reply.continuation, "resume")
+  assert.notEqual(reply.session_id, reply.parent_session_id)
+  const duplicate = await f.prompt()
+  assert.equal(duplicate.type, "error")
+  assert.equal(duplicate.delivery_unknown, true)
+  assert.equal(f.approvals.length, 1)
+  assert.match(f.approvals[0].fullPreview!, /接续原 ACP 会话/)
+  await closed
+  assert.equal(f.trace().filter(m => m.method === "session/prompt").length, 2)
+  assert.equal((await f.inspect()).view.resume_available, false)
+  assert.equal((await f.inspect({ session_id: reply.session_id })).view.resume_available, true)
+})
+
+test("explicit inspection returns a bounded view without launching or leaking the private terminal command", async t => {
+  const f = await routed(t)
+  f.session.terminal_command_line = "LOCAL_TERMINAL_MUST_NOT_LEAK"
+  f.session.terminal_command_expires_at = Date.now() + 5000
+  const count = f.events.length
+  const receipt = await f.inspect()
+  assert.equal(receipt.type, "acp.session.inspected")
+  assert.equal(receipt.view.session_id, f.session.session_id)
+  assert.equal(receipt.view.resume_available, true)
+  assert.doesNotMatch(JSON.stringify(receipt), /terminal_command|LOCAL_TERMINAL|PRIVATE_|peer-session-internal-id/)
+  for (const change of [{ thread_id: "foreign" }, { request_id: "%invalid" }, { user_gesture: false }, { session_id: "gone" }]) {
+    assert.equal((await f.inspect(change)).view, undefined)
+  }
+  f.state.role = "worker"
+  assert.equal((await f.inspect()).view, undefined)
+  f.state.role = "main"; f.state.root = root
+  assert.equal((await f.inspect()).view, undefined)
+  assert.equal(f.events.length, count)
+  assert.equal(f.approvals.length, 0)
+  assert.equal(f.trace().filter(m => m.method === "session/prompt").length, 1)
+})
+
+test("a successor requires the explicit method, current project, owner, gesture and request identity", async t => {
+  const f = await routed(t)
+  for (const [i, change] of [{ user_gesture: false }, { request_id: undefined }, { continuation: "guess" },
+    { thread_id: "foreign" }, { request_id: "invalid!" }, { thread_id: undefined }].entries())
+    assert.equal((await f.prompt({ request_id: "reject" + i, ...change })).type, "error")
+  f.state.root = root
+  assert.equal((await f.prompt({ request_id: "mismatch" })).type, "error")
+  assert.equal((await f.start()).type, "error")
+  f.state.root = f.workspace; f.state.role = "orchestrator"
+  assert.equal((await f.prompt({ request_id: "role" })).type, "error")
+  assert.equal(f.approvals.length, 0)
+  assert.equal(f.manager.listSessionsForThread("owner").length, 1)
+})
+
+for (const change of ["role", "workspace", "connection", "removed", "refused"]) {
+  test(`${change} while awaiting confirmation cannot start or strand the successor`, async t => {
+    const f = await routed(t)
+    f.state.during = () => {
+      if (change === "role") f.state.role = "worker"
+      if (change === "workspace") f.state.root = root
+      if (change === "connection") f.configure({ NEW_ROUTE: "local" })
+      if (change === "removed") f.state.exists = false
+      if (change === "refused") f.state.approve = false
+    }
+    const reply = await f.prompt()
+    assert.equal(reply.type, change === "refused" ? "acp.session.prompt.denied" : "error")
+    assert.equal(reply.session_id, f.session.session_id)
+    assert.equal(reply.request_id, "acp:r1")
+    assert.equal(f.approvals.length, 1)
+    assert.equal(f.manager.listSessionsForThread("owner").some(s => s.state !== "closed"), false)
+    assert.equal(f.trace().filter(m => m.method === "session/prompt").length, 1)
+  })
+}
+
+test("the confirmation contains the full question and explicitly supplied page material", async t => {
+  const f = await routed(t)
+  f.state.approve = false
+  const reply = await f.start({ goal: "x".repeat(2000) + "_TAIL", page_context: "PAGE_DETAILS" })
+  assert.equal(reply.type, "acp.ui_start.denied")
+  assert.equal(reply.request_id, "send")
+  assert.match(f.approvals[0].fullPreview!, /_TAIL[\s\S]+PAGE_DETAILS/)
+  assert.ok(f.approvals[0].code.includes("附带页面信息（12 字）"))
+  assert.equal(f.trace().filter(m => m.method === "session/prompt").length, 1)
 })

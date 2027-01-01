@@ -337,6 +337,33 @@ export class AcpManager {
     // Keep legacy broadcast pacing without dropping that owner-bound update.
     if (!native && !force && now - last < 800) return
     this.lastProgressAt.set(session.session_id, now)
+    const event = this.progressView(session, tail)
+    if (event) {
+      if (!native) this.emit(event)
+      else if (this.nativeCurrent(session)) for (const listener of this.nativeListeners.get(native.identity) || []) {
+        try { listener(event) } catch { logger.warn("acp.native_listener_failed") }
+      }
+    }
+    else logger.warn("acp.ui_progress_oversized_metadata", { state: session.state })
+  }
+
+  /** Inspect only an existing non-native session after an explicit UI gesture.
+   * No event, child, history write or return of private terminal launch material. */
+  inspectSession(sessionId: string, threadId: string) {
+    const session = this.sessions.get(sessionId)
+    if (!session || this.nativeBindings.has(session) || session.thread_id !== threadId) return null
+    if (session.state === "offered") {
+      const age = Date.now() - Date.parse(session.created_at)
+      if (!Number.isFinite(age) || age < 0 || age >= 15 * 60_000) return null
+    }
+    const view = this.progressView(session, "")
+    if (!view) return null
+    const { terminal_command_line, terminal_command_expires_at, ...safe } = view
+    return safe
+  }
+
+  private progressView(session: AcpSessionRecord, tail: string): AcpLiveEvent | null {
+    const native = this.nativeBindings.get(session)
     const display = this.agentDisplayName(session.agent_id)
     // Cap live WS payload: full handback only via acp.handback.message inject.
     // CLI uses PROGRESS_TAIL_CLI_CHARS (12k); UI also shows last 200 lines — see progress-caps.ts.
@@ -353,7 +380,7 @@ export class AcpManager {
         : session.open_local_terminal_snapshot === false
           ? "skipped"
           : undefined)
-    const event = boundCodingProgress({
+    return boundCodingProgress({
       type: "acp.session.event",
       session_id: session.session_id,
       thread_id: session.thread_id,
@@ -382,13 +409,6 @@ export class AcpManager {
       terminal_command_line: session.terminal_command_line,
       terminal_command_expires_at: session.terminal_command_expires_at,
     })
-    if (event) {
-      if (!native) this.emit(event)
-      else if (this.nativeCurrent(session)) for (const listener of this.nativeListeners.get(native.identity) || []) {
-        try { listener(event) } catch { logger.warn("acp.native_listener_failed") }
-      }
-    }
-    else logger.warn("acp.ui_progress_oversized_metadata", { state: session.state })
   }
 
   private pushTimeline(session: AcpSessionRecord, items: TimelineItem[], progress?: string): void {
@@ -500,9 +520,7 @@ export class AcpManager {
         this.pushTimeline(session, [
           timelineItem("status", `本机终端未打开[${terminalApp}]: ${r.detail}`, {
             status: "error",
-            detail: r.commandLine
-              ? `可手动粘贴: ${r.commandLine.slice(0, 400)}`
-              : undefined,
+            detail: session.terminal_command_line ? "请在会话中查看临时启动命令。" : undefined,
           }),
         ])
       }
@@ -516,7 +534,7 @@ export class AcpManager {
   resolveServer(agentId: string): AcpAgentServerConfig | null {
     const cfg = getConfig()
     const configured = cfg.acp?.servers?.[agentId]
-    if (configured?.enabled && configured.command) return configured
+    if (configured) return configured.enabled && configured.command ? configured : null
     const disc = discoverCodingAgents().find((a) => a.id === agentId)
     if (!disc) return null
     return {
@@ -1406,24 +1424,8 @@ export class AcpManager {
   }
 
   /** One admitted child owns one turn. A follow-up always gets its own approval. */
-  async promptSession(
-    sessionId: string,
-    text: string,
-    continuation?: AcpSessionRecord["continuation"],
-  ): Promise<{ ok: true } | Extract<ReturnType<AcpManager["propose"]>, { ok: false }>> {
-    const session = this.sessions.get(sessionId)
-    if (!session) return { ok: false, error: "unknown session" }
-    if (this.nativeBindings.has(session)) return { ok: false, error: "ACP_NATIVE_CONTEXT_REQUIRED" }
-    const t = String(text || "").trim()
-    if (!t) return { ok: false, error: "empty prompt" }
-
-    const fu = this.followup({ parentSessionId: sessionId, goal: t, mode: session.mode, continuation })
-    if (!fu.ok) return fu
-    // Auto-start followup requires caller HITL — return session id for UI to confirm
-    return {
-      ok: false,
-      error: `NEEDS_CONFIRM_FOLLOWUP:${fu.session.session_id}`,
-    }
+  promptSession(sessionId: string, text: string, continuation?: AcpSessionRecord["continuation"]) {
+    return this.followup({ parentSessionId: sessionId, goal: text, continuation })
   }
 
   /** Native same-process turn. A missing live handle never creates a legacy offer. */

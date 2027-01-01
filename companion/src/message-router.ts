@@ -3326,6 +3326,7 @@ async function dispatchMessage(
     // replaceAppsEntries and broadcast apps.updated (mcp.servers.updated parity).
     case "acp.list":
     case "acp.sessions.list":
+    case "acp.session.inspect":
     case "acp.rediscover":
     case "acp.adopt_discovered":
     case "acp.session.prepare_manual_entry":

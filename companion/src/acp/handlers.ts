@@ -29,6 +29,8 @@ export interface AcpHandlerContext {
 }
 
 let broadcastHooked = false
+// Bounded duplicate fence. Store opaque IDs only, never drafts, results or grants.
+const operationIds = new WeakMap<object, Set<string>>()
 // Request-only duplicate UI confirmation fence; no state/authority or persistent ID.
 const pendingUiStartConfirmations = new WeakSet<object>()
 
@@ -80,6 +82,17 @@ export async function handleAcpWsMessage(
       return { type: "acp.sessions.list_result", thread_id: owner, request_id: requestId, status: "disabled", rows: [] }
     return { type: "acp.sessions.list_result", thread_id: owner, request_id: requestId, ...result }
   }
+  if (type === "acp.session.inspect") {
+    const sid = typeof msg.session_id === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(msg.session_id) ? msg.session_id : ""
+    const owner = typeof msg.thread_id === "string" && msg.thread_id.length <= 256 ? msg.thread_id : ""
+    const requestId = typeof msg.request_id === "string" && /^[A-Za-z0-9:_-]{1,100}$/.test(msg.request_id) ? msg.request_id : ""
+    const valid = sid && owner && requestId && msg.user_gesture === true && ctx.threadId === owner &&
+      ctx.hasThread?.(owner) && getConfig().acp?.enabled
+    const candidate = valid ? mgr.inspectSession(sid, owner) : null
+    const view = candidate?.workspace_root && currentOwner(ctx, owner, candidate.workspace_root, true) ? candidate : null
+    return { type: "acp.session.inspected", session_id: sid, thread_id: owner, request_id: requestId,
+      ...(view ? { view } : { error: "当前服务没有可核对的会话。重启后请重新建立任务。" }) }
+  }
   if (type === "acp.session.prepare_manual_entry") {
     const sid = typeof msg.session_id === "string" ? msg.session_id : ""
     const session = sid ? mgr.getSession(sid) : undefined
@@ -97,6 +110,11 @@ export async function handleAcpWsMessage(
     return result.ok ? { type: "acp.session.manual_entry", session_id: sid, thread_id: session.thread_id,
       request_id: requestId, command_line: result.commandLine, shell: result.shell } : reject(result.error)
   }
+  const correlated = ["acp.ui_start", "acp.session.prompt", "acp.session.followup", "acp.apply_diff"].includes(type)
+  const requestId = correlated && typeof msg.request_id === "string" && /^[A-Za-z0-9:_-]{1,100}$/.test(msg.request_id)
+    ? msg.request_id : undefined
+  if (correlated && msg.request_id !== undefined && !requestId)
+    return { type: "error", family: "acp", request_type: type, error: "acp: invalid request_id" }
   const controlsSession = ["acp.session.cancel", "acp.session.prompt", "acp.session.followup", "acp.apply_diff"].includes(type)
   const sid = typeof msg.session_id === "string" && msg.session_id ? msg.session_id
     : type === "acp.session.followup" && typeof msg.parent_session_id === "string" ? msg.parent_session_id : ""
@@ -106,7 +124,7 @@ export async function handleAcpWsMessage(
       (typeof claimedOwner !== "string" || !claimedOwner || (session && session.thread_id !== claimedOwner))) {
     return {
       type: "error", family: "acp", error: "acp: session does not belong to the requested conversation",
-      request_type: type,
+      request_type: type, ...(requestId ? { request_id: requestId } : {}),
       session_id: sid, ...(session ? { thread_id: session.thread_id } : {}),
     }
   }
@@ -116,12 +134,21 @@ export async function handleAcpWsMessage(
   const startOwner = type === "acp.ui_start" && typeof startCandidate === "string" && startCandidate.trim()
     ? startCandidate : undefined
   if (type === "acp.ui_start" && startOwner && ctx.threadId !== undefined && ctx.threadId !== startOwner) {
-    return { type: "error", family: "acp", request_type: type, thread_id: startOwner, error: "acp: session does not belong to the requested conversation" }
+    return { type: "error", family: "acp", request_type: type, thread_id: startOwner, ...(requestId ? { request_id: requestId } : {}), error: "acp: session does not belong to the requested conversation" }
   }
   if (type === "acp.ui_start" && !startOwner) {
     return { type: "error", family: "acp", error: "acp: thread_id required" }
   }
   const executionMessage = startOwner ? { ...msg, thread_id: startOwner } : msg
+  if (requestId) {
+    const seen = operationIds.get(mgr) || new Set<string>()
+    if (seen.has(requestId)) return { type: "error", family: "acp", request_type: type,
+      request_id: requestId, session_id: sid, thread_id: session?.thread_id || startOwner,
+      error: "同一请求已经提交，请核对原会话。", delivery_unknown: true }
+    if (seen.size >= 1024) seen.delete(seen.values().next().value!)
+    seen.add(requestId)
+    operationIds.set(mgr, seen)
+  }
   const result = await handleAcpWsMessageInternal(type, executionMessage, ctx)
   if (!result || typeof result !== "object") return result
   const resultSession = typeof result.session_id === "string" ? mgr.getSession(result.session_id) : undefined
@@ -135,11 +162,21 @@ export async function handleAcpWsMessage(
   const { parent_session_id: ignoredParent, ...withoutParent } = result
   return {
     ...(followsParent ? withoutParent : result),
+    ...(requestId ? { request_id: requestId } : {}),
     ...(linkedParent ? { parent_session_id: linkedParent } : {}),
     ...(result.type === "error" ? { family: "acp", request_type: type } : {}),
     ...(owner ? { thread_id: owner } : {}),
     ...(!result.session_id && sid ? { session_id: sid } : {}),
   }
+}
+
+function currentOwner(ctx: AcpHandlerContext, threadId: string, workspace: string, requireWorkspace: boolean) {
+  if ((ctx.threadId !== undefined && ctx.threadId !== threadId) || (ctx.hasThread && !ctx.hasThread(threadId)) ||
+      ["worker", "orchestrator"].includes(ctx.getAgentRole?.(threadId) || "")) return false
+  if (!requireWorkspace) return true
+  const bound = ctx.getWorkspaceRoot?.(threadId)
+  if (!bound) return false
+  try { return fs.realpathSync(bound) === workspace && fs.realpathSync(workspace) === workspace } catch { return false }
 }
 
 async function handleAcpWsMessageInternal(
@@ -261,94 +298,13 @@ async function handleAcpWsMessageInternal(
     }
   }
 
-  // S2: multi-turn input into live shell (ACP process) or followup path
-  if (type === "acp.session.prompt") {
-    const sid = String(msg.session_id || "")
-    const text = String(msg.text || msg.goal || "").trim()
-    if (!sid) return { type: "error", error: "session_id required" }
-    if (!text) return { type: "error", error: "text required" }
-    const r = await mgr.promptSession(sid, text)
-    if (!r.ok) {
-      if (String(r.error).startsWith("NEEDS_CONFIRM_FOLLOWUP:")) {
-        const newId = String(r.error).slice("NEEDS_CONFIRM_FOLLOWUP:".length)
-        const session = mgr.getSession(newId)
-        if (!session) return { type: "error", session_id: sid, error: "followup session missing" }
-        if ((ctx.threadId !== undefined && ctx.threadId !== session.thread_id) ||
-            ctx.getAgentRole?.(session.thread_id) === "worker") return {
-          type: "error", session_id: sid, error: "acp: followup lost its owner or cannot start from a worker",
-        }
-        // A follow-up offer is metadata, not execution admission or approval.
-        const preflight = mgr.checkStartAdmission(session.session_id)
-        if (!preflight.ok) return { type: "error", session_id: sid, error: preflight.error,
-          ...(preflight.error_code ? { error_code: preflight.error_code, data: preflight.data } : {}) }
-        if (pendingUiStartConfirmations.has(session)) return { type: "error", session_id: sid,
-          error_code: "ACP_SESSION_BUSY", error: "ACP_SESSION_BUSY: this proposal is already awaiting confirmation" }
-        const confirmedSnapshot = [session.thread_id, session.agent_id, session.mode, session.workspace_root, session.goal,
-          session.open_local_terminal_snapshot]
-        pendingUiStartConfirmations.add(session)
-        try {
-          const label = mgr.listAgents().find((a) => a.id === session.agent_id)?.display_name || session.agent_id
-          const approved = await confirmOrDeny(ctx, {
-            toolName: "acp_start_session",
-            dangerousApis: ["acp_start_session"],
-            code: formatAcpStartConfirmCode({
-              agentLabel: label,
-              mode: session.mode,
-              workspaceRoot: session.workspace_root,
-              goal: session.goal,
-              sessionId: session.session_id,
-              openLocalTerminal: session.open_local_terminal_snapshot === true,
-            }),
-            riskLevel: "high",
-            autoConfirmEligible: false,
-            criticalApis: ["acp_start_session"],
-          })
-          if (!approved) {
-            if (mgr.getSession(session.session_id) === session && session.state === "offered") mgr.cancel(session.session_id)
-            return { type: "acp.session.prompt.denied", session_id: sid, error: "user_denied" }
-          }
-          const current = mgr.getSession(session.session_id)
-          if (current !== session || confirmedSnapshot.some((value, index) => value !== [session.thread_id, session.agent_id,
-              session.mode, session.workspace_root, session.goal, session.open_local_terminal_snapshot][index]) ||
-              (ctx.threadId !== undefined && ctx.threadId !== session.thread_id) ||
-              ctx.getAgentRole?.(session.thread_id) === "worker") return {
-            type: "error", session_id: sid, error: "acp: followup changed, expired or lost its owner while awaiting confirmation",
-          }
-          const admission = { admitted: false, requestConfirmation: ctx.requestConfirmation }
-          const startPromise = mgr.start(session.session_id, admission)
-          // Observe failure immediately; never await a successfully admitted long run.
-          void startPromise.then((started) => {
-            if (!started.ok) logger.warn("acp.prompt_start_failed", { session_id: session.session_id, err: "acp: followup startup failed" })
-          }, () => {
-            logger.warn("acp.prompt_start_failed", { session_id: session.session_id, err: "acp: followup startup promise rejected" })
-          })
-          if (!admission.admitted) {
-            const started = await startPromise
-            if (!started.ok) return { type: "error", session_id: sid, error: started.error,
-              ...(started.error_code ? { error_code: started.error_code, data: started.data } : {}) }
-          }
-          if (session.state !== "running") return { type: "error", session_id: sid,
-            error: session.mode_c_open_cancelled ? "acp: cancelled during startup" : "acp: startup did not remain running" }
-          return { type: "acp.session.prompt.accepted", session_id: session.session_id,
-            parent_session_id: sid, mode: "followup_turn" }
-        } catch {
-          if (mgr.getSession(session.session_id) === session && session.state === "offered") mgr.cancel(session.session_id)
-          return { type: "error", session_id: sid, error: "acp: followup confirmation or admission failed" }
-        } finally {
-          pendingUiStartConfirmations.delete(session)
-        }
-      }
-      return { type: "error", error: r.error, ...(r.error_code ? { error_code: r.error_code, data: r.data } : {}) }
-    }
-    return { type: "acp.session.prompt.accepted", session_id: sid, mode: "live" }
-  }
-
-  if (type === "acp.ui_start" || type === "acp.session.followup") {
+  const prompt = type === "acp.session.prompt"
+  if (type === "acp.ui_start" || type === "acp.session.followup" || prompt) {
     // Workers never start ACP — check before enabled so isolation holds even when feature off
     // and tests need not mutate global config.json (CI DATA_DIR).
     if (type === "acp.ui_start") {
       const tid = String(msg.thread_id || "")
-      if (tid && ctx.getAgentRole?.(tid) === "worker") {
+      if (tid && ["worker", "orchestrator"].includes(ctx.getAgentRole?.(tid) || "")) {
         return { type: "error", error: "acp: worker threads cannot start ACP sessions" }
       }
       // RN1: require disclosure flag before feature-disabled so UI can distinguish
@@ -364,27 +320,35 @@ async function handleAcpWsMessageInternal(
     if (!cfg.acp?.enabled) {
       return { type: "error", error: "acp: feature disabled — enable in 设置 → 编程助手" }
     }
+    const trackedStart = type === "acp.ui_start" && typeof msg.request_id === "string"
+    if (trackedStart && (msg.user_gesture !== true || !ctx.threadId || !ctx.hasThread?.(ctx.threadId)))
+      return { type: "error", error: "请在所属对话中确认发送。" }
     const mode =
       msg.mode === "propose_diff" ? "propose_diff" : "review_readonly"
 
     let proposed: ReturnType<typeof mgr.propose>
 
-    if (type === "acp.session.followup") {
-      const parentId = String(msg.session_id || msg.parent_session_id || "")
-      const goal = String(msg.goal || "").trim()
+    const parentId = String(msg.session_id || msg.parent_session_id || "")
+    if (type === "acp.session.followup" || prompt) {
+      const goal = String((prompt ? msg.text ?? msg.goal : msg.goal) || "").trim()
       if (!parentId || !goal) {
         return { type: "error", error: "session_id and goal required for followup" }
       }
       const parent = mgr.getSession(parentId)
-      // inherit parent mode unless UI overrides with msg.mode
-      const followMode =
-        msg.mode === "propose_diff" || msg.mode === "review_readonly"
-          ? (msg.mode as "review_readonly" | "propose_diff")
-          : parent?.mode || "review_readonly"
-      proposed = mgr.followup({
+      if (!parent) return { type: "error", error: "acp: parent session not found" }
+      const choice = msg.continuation
+      if (choice !== undefined && (!prompt || (choice !== "excerpt" && choice !== "fresh" && choice !== "resume") ||
+          msg.user_gesture !== true || typeof msg.request_id !== "string" || !msg.thread_id ||
+          msg.thread_id !== parent.thread_id || ctx.threadId !== parent.thread_id || !ctx.hasThread?.(parent.thread_id)))
+        return { type: "error", error: "请在所属对话中明确选择追问方式。" }
+      if (!currentOwner(ctx, parent.thread_id, parent.workspace_root, choice !== undefined))
+        return { type: "error", error: "项目或会话已变化，请回到原项目核对。" }
+      if (choice === "excerpt" && !parent.handback_text)
+        return { type: "error", error: "上轮没有可附带的摘录，请改选仅发送新问题。" }
+      proposed = prompt ? mgr.promptSession(parentId, goal, choice) : mgr.followup({
         parentSessionId: parentId,
         goal,
-        mode: followMode,
+        mode: msg.mode === "propose_diff" || msg.mode === "review_readonly" ? msg.mode : parent.mode,
       })
     } else if (msg.session_id !== undefined) {
       if (typeof msg.session_id !== "string" || !msg.session_id) return { type: "error", error: "acp: session_id required" }
@@ -404,10 +368,17 @@ async function handleAcpWsMessageInternal(
       const goal = String(msg.goal || "").trim()
       if (!agentId) return { type: "error", error: "agent_id required" }
       if (!goal) return { type: "error", error: "goal required" }
+      if (goal.length > 8000) return { type: "error", error: "任务超过 8,000 字，缩短后再发送。" }
       const workspaceRoot =
         ctx.getWorkspaceRoot?.(threadId) ||
         (typeof msg.workspace_root === "string" && msg.workspace_root) ||
         null
+      if (trackedStart) {
+        try {
+          if (typeof msg.workspace_root !== "string" ||
+              !currentOwner(ctx, threadId, fs.realpathSync(msg.workspace_root), true)) throw new Error()
+        } catch { return { type: "error", error: "项目目录已变化，请重新核对。" } }
+      }
       const pageContext =
         typeof msg.page_context === "string"
           ? msg.page_context
@@ -431,89 +402,112 @@ async function handleAcpWsMessageInternal(
       ...(proposed.error_code ? { error_code: proposed.error_code, data: proposed.data } : {}),
     }
     const session = proposed.session
+    const replyId = prompt ? parentId : session.session_id
+    const ownsProposal = () => currentOwner(ctx, session.thread_id, session.workspace_root,
+      trackedStart || session.continuation === "resume" || msg.continuation !== undefined)
+    // Retire only the new offer owned by this click. A selected offer belongs to
+    // its original proposer and must remain reviewable if admission is refused.
+    const releaseNewOffer = () => {
+      if ((trackedStart && msg.session_id === undefined || msg.continuation !== undefined) &&
+          mgr.getSession(session.session_id) === session && session.state === "offered") mgr.cancel(session.session_id)
+    }
+    if (!ownsProposal()) {
+      releaseNewOffer()
+      return { type: "error", session_id: replyId, error: "项目或会话已变化，请重新核对。" }
+    }
     const preflight = mgr.checkStartAdmission(session.session_id)
-    if (!preflight.ok) return { type: "error", session_id: session.session_id, error: preflight.error,
-      ...(preflight.error_code ? { error_code: preflight.error_code, data: preflight.data } : {}) }
-    if (pendingUiStartConfirmations.has(session)) return { type: "error", session_id: session.session_id,
+    if (!preflight.ok) {
+      releaseNewOffer()
+      return { type: "error", session_id: replyId, error: preflight.error,
+        ...(preflight.error_code ? { error_code: preflight.error_code, data: preflight.data } : {}) }
+    }
+    if (pendingUiStartConfirmations.has(session)) return { type: "error", session_id: replyId,
       error_code: "ACP_SESSION_BUSY", error: "ACP_SESSION_BUSY: this proposal is already awaiting confirmation" }
-    const confirmedSnapshot = [session.thread_id, session.agent_id, session.mode, session.workspace_root, session.goal,
-      session.open_local_terminal_snapshot]
+    // Kept inside this call only. Never log connection settings or expose them in a reply.
+    const capture = () => JSON.stringify([session.thread_id, session.agent_id, session.mode, session.workspace_root,
+      session.goal, session.open_local_terminal_snapshot, session.continuation, session.parent_session_id, session.page_context,
+      mgr.resolveServer(session.agent_id)])
+    const confirmedSnapshot = capture()
     pendingUiStartConfirmations.add(session)
     try {
-
-    const label =
-      mgr.listAgents().find((a) => a.id === session.agent_id)?.display_name ||
-      session.agent_id
-    const effectiveMode = session.mode || mode
-    // L2 copy must match session snapshot from propose (TOCTOU vs live config).
-    const approved = await confirmOrDeny(ctx, {
-      toolName: "acp_start_session",
-      dangerousApis: ["acp_start_session"],
-      code: formatAcpStartConfirmCode({
+      const label =
+        mgr.listAgents().find((a) => a.id === session.agent_id)?.display_name ||
+        session.agent_id
+      const effectiveMode = session.mode || mode
+      // L2 copy must match session snapshot from propose (TOCTOU vs live config).
+      const preview = formatAcpStartConfirmCode({
         agentLabel: label,
         mode: effectiveMode,
         workspaceRoot: session.workspace_root,
         goal: session.goal,
+        continuation: session.continuation,
+        pageContext: session.page_context,
         sessionId: session.session_id,
         openLocalTerminal: session.open_local_terminal_snapshot === true,
-      }),
-      riskLevel: "high",
-      autoConfirmEligible: false,
-      criticalApis: ["acp_start_session"],
-    })
+      })
+      const approved = await confirmOrDeny(ctx, {
+        toolName: "acp_start_session",
+        dangerousApis: ["acp_start_session"],
+        code: preview,
+        fullPreview: preview,
+        riskLevel: "high",
+        autoConfirmEligible: false,
+        criticalApis: ["acp_start_session"],
+      })
 
-    if (!approved) {
-      mgr.cancel(session.session_id)
+      if (!approved) {
+        if (mgr.getSession(session.session_id) === session && session.state === "offered") mgr.cancel(session.session_id)
+        return {
+          type: prompt ? "acp.session.prompt.denied" : "acp.ui_start.denied",
+          session_id: replyId,
+          error: "user_denied",
+        }
+      }
+
+      const current = mgr.getSession(session.session_id)
+      if (current !== session || capture() !== confirmedSnapshot || !ownsProposal()) {
+        releaseNewOffer()
+        return { type: "error", session_id: replyId, error: "acp: selected proposal changed, expired or lost its owner while awaiting confirmation" }
+      }
+      const admission = { admitted: false, requestConfirmation: ctx.requestConfirmation, resumeConfirmed: session.continuation === "resume" }
+      const startPromise = mgr.start(session.session_id, admission)
+      // Subscribe before returning: admitted cancellation may still own a live
+      // child and its slot until close, even though session.state is now closed.
+      void startPromise.then((r) => {
+        if (!r.ok) {
+          logger.warn("acp.ui_start_failed", { session_id: replyId, err: r.error })
+        }
+      }, () => {
+        logger.warn("acp.ui_start_failed", { session_id: replyId, err: "acp: startup promise rejected" })
+      })
+      // Only a start that never reserved the slot has an immediate refusal.
+      if (!admission.admitted) {
+        const started = await startPromise
+        if (!started.ok) {
+          releaseNewOffer()
+          return { type: "error", session_id: replyId, error: started.error,
+            ...(started.error_code ? { error_code: started.error_code, data: started.data } : {}) }
+        }
+      }
+      if (session.state !== "running") return {
+        type: "error", session_id: replyId,
+        error: session.mode_c_open_cancelled ? "acp: cancelled during startup" : "acp: startup did not remain running",
+      }
+
       return {
-        type: "acp.ui_start.denied",
+        type: prompt ? "acp.session.prompt.accepted" : "acp.ui_start.accepted",
         session_id: session.session_id,
-        error: "user_denied",
+        ...(session.continuation ? { continuation: session.continuation } : {}),
+        ...(session.parent_session_id ? { parent_session_id: session.parent_session_id } : {}),
+        agent_id: session.agent_id,
+        thread_id: session.thread_id,
+        mode: prompt ? "followup_turn" : effectiveMode,
+        state: session.state,
       }
-    }
-
-    const current = mgr.getSession(session.session_id)
-    if (current !== session || confirmedSnapshot.some((value, index) => value !== [session.thread_id, session.agent_id,
-        session.mode, session.workspace_root, session.goal, session.open_local_terminal_snapshot][index]) ||
-        ctx.getAgentRole?.(session.thread_id) === "worker") return {
-      type: "error", session_id: session.session_id, error: "acp: selected proposal changed, expired or lost its owner while awaiting confirmation",
-    }
-    const admission = { admitted: false, requestConfirmation: ctx.requestConfirmation }
-    const startPromise = mgr.start(session.session_id, admission)
-    // Subscribe before returning: admitted cancellation may still own a live
-    // child and its slot until close, even though session.state is now closed.
-    void startPromise.then((r) => {
-      if (!r.ok) {
-        logger.warn("acp.ui_start_failed", { session_id: session.session_id, err: r.error })
-      }
-    }, () => {
-      logger.warn("acp.ui_start_failed", { session_id: session.session_id, err: "acp: startup promise rejected" })
-    })
-    // Only a start that never reserved the slot has an immediate refusal.
-    if (!admission.admitted) {
-      const started = await startPromise
-      if (!started.ok) return {
-        type: "error", session_id: session.session_id, error: started.error,
-        ...(started.error_code ? { error_code: started.error_code, data: started.data } : {}),
-      }
-    }
-    if (session.state !== "running") return {
-      type: "error", session_id: session.session_id,
-      error: session.mode_c_open_cancelled ? "acp: cancelled during startup" : "acp: startup did not remain running",
-    }
-
-    return {
-      type: "acp.ui_start.accepted",
-      session_id: session.session_id,
-      ...(session.parent_session_id ? { parent_session_id: session.parent_session_id } : {}),
-      agent_id: session.agent_id,
-      thread_id: session.thread_id,
-      mode: effectiveMode,
-      state: session.state,
-    }
     } catch {
       // Only this still-owned pending offer is retired; never cancel a replacement/live child.
       if (mgr.getSession(session.session_id) === session && session.state === "offered") mgr.cancel(session.session_id)
-      return { type: "error", session_id: session.session_id, error: "acp: startup confirmation or admission failed" }
+      return { type: "error", session_id: replyId, error: "acp: startup confirmation or admission failed" }
     } finally {
       pendingUiStartConfirmations.delete(session)
     }
