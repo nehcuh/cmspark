@@ -213,7 +213,7 @@ test("paused-only zombies: no 运行中 label; strip hidden unless showPausedOnl
   assert.equal(fleetStripShouldShow(paused), false)
   assert.equal(fleetStripShouldShow({ ...paused, expanded: true }), true)
   assert.equal(fleetStripShouldShow({ ...paused, showPausedOnly: true }), true)
-  assert.equal(fleetPausedOnlyLabel(1), "舰队已暂停 · 1 worker")
+  assert.equal(fleetPausedOnlyLabel(1), "已暂停 · 1 个子任务")
 })
 
 test("finished idle workers do not read as 运行中 (8olhpa)", () => {
@@ -234,7 +234,7 @@ test("finished idle workers do not read as 运行中 (8olhpa)", () => {
       worstStatus: "idle",
       llmActive: true,
     }),
-    "舰队运行中 · 4 worker",
+    "协作中 · 4 个子任务",
   )
 })
 
@@ -255,7 +255,7 @@ test("active fleet: idle workers / holding_tabs / locks still show 运行中 or 
       openIntents: 0,
       worstStatus: "holding_tabs",
     }),
-    "舰队运行中 · 2 worker",
+    "协作中 · 2 个子任务",
   )
   assert.equal(
     fleetStripShouldShow({
@@ -294,4 +294,11 @@ test("#X5 fleetStripShouldPoll: idle fleet must not keep the 4s clock alive", ()
     fleetStripShouldPoll({ worstStatus: "idle", lockCount: 0, openIntents: 0, llmActive: true }),
     true,
   )
+})
+
+test("active work is visible even when an older sibling was paused", () => {
+  const siblings = { workerCount: 2, lockCount: 0, openIntents: 0, worstStatus: "paused", fresh: false }
+  assert.equal(fleetStripShouldShow({ ...siblings, llmActive: true }), true)
+  assert.equal(fleetStripShouldShow({ ...siblings, llmActive: false }), false)
+  assert.equal(fleetStripShouldShow({ ...siblings, worstStatus: "idle", llmActive: false }), false)
 })

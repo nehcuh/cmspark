@@ -36,7 +36,6 @@ import { SummarySheet } from "./SummarySheet"
 import { NoticeCard } from "./ui/NoticeCard"
 import { isCoarsePointer, messageActionMode } from "./message-actions"
 import {
-  doneChipLabel,
   donePagerChipLabel,
   groupToolTurnRows,
   consolidateRunToolTurns,
@@ -242,7 +241,7 @@ export function ChatView() {
       llmActive: scopedRunBusy.llmActive,
     })
     // Active fleet only (not paused-only zombies) — suffix while tools/thinking.
-    const fleetBit = fleetLabel ? ` · ${fleetLabel.replace(/^舰队/, "").trim()}` : ""
+    const fleetBit = fleetLabel ? ` · ${fleetLabel}` : ""
     // #au4dch M1: do NOT hide label when streamingContent is set — tools often
     // run after assistant text; streaming gate previously made UI look idle.
     if (runningTools.length > 0) {
@@ -279,8 +278,8 @@ export function ChatView() {
   const fakeEndLabel =
     !threadBusy && runBusy
       ? intentOnly
-        ? "任务板仍有未关闭意图"
-        : "编排本轮已结束 · 子任务还在跑"
+        ? "任务板仍有待核对事项"
+        : "主对话已回复，子任务仍在执行"
       : null
 
   // L-4 (#390): loop status line — live frame verbatim; loop_state backfill
@@ -1071,10 +1070,10 @@ function toolResultUserHint(result: any): string | null {
   if (dataHint) return dataHint
   const code = typeof result.error_code === "string" ? result.error_code : ""
   if (code === "WORKER_STILL_RUNNING") {
-    return "子任务还在跑，还没有最终 handback。等 Glance 空闲或 wait_workers 后再收；这不会停其他 worker。"
+    return "子任务仍在执行，请等它完成后再查看结果。其他子任务会继续运行。"
   }
   if (code === "HANDBACK_MISSING_STRUCTURE") {
-    return "该 worker 写完的是研究报告正文，不是结构化 JSON handback。其他子任务不受影响，可继续等。"
+    return "已收到研究报告，缺少验收所需的结构化记录。其他子任务可继续执行。"
   }
   if (/default_sandbox_unavailable|cannot create default sandbox|默认工作区沙箱不可用/i.test(err)) {
     return "默认沙箱 ~/CMspark-project 不可用：检查本机权限，或侧栏「场景」→「选择工作区」绑定目录。协议解锁不会跳过。"
@@ -1121,7 +1120,7 @@ function toolResultUserHint(result: any): string | null {
  * persistence shapes) group into this block: while the turn is live only the
  * current step (running / L2-confirming) stays expanded plus a
  * `已完成 N 步` chip; after the turn ends everything folds behind one
- * `N 步浏览器操作 · 展开审计` chip and the answer owns the viewport.
+ * `N 次工具调用 · 展开审计` chip and the answer owns the viewport.
  * Expanded rows reuse ToolCallCard verbatim — no new card. Folding is plain
  * component state: switching threads / remounting returns to the default
  * collapsed presentation, nothing is written back onto the thread.
@@ -1196,6 +1195,7 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
     const completedTools = [...prevTools, ...lastView.completed]
     const completedFailed =
       countFailedTools(prevTools) + countFailedTools(lastView.completed)
+    const label = liveChipLabel(completedTools.length, completedFailed, auditOpen)
     return (
       <div className="cmspark-msg-row" style={styles.agentMsg}>
         <div style={styles.messageCol}>
@@ -1205,10 +1205,10 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
                 type="button"
                 style={chipTone}
                 aria-expanded={auditOpen}
-                aria-label={liveChipLabel(completedTools.length, completedFailed)}
+                aria-label={label}
                 onClick={() => setAuditOpen((v) => !v)}
               >
-                {liveChipLabel(completedTools.length, completedFailed)}
+                {label}
               </button>
             ) : null}
             {auditOpen ? (
@@ -1229,6 +1229,7 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
 
   // ---- done: 单块固定空间 + 轮次翻页 + 展开审计（#514 用户形态） ----
   const totalPages = splitRounds.length
+  const label = donePagerChipLabel(page, totalPages, toolsAll, totalFailed, auditOpen)
   return (
     <div className="cmspark-msg-row" style={styles.agentMsg}>
       <div style={styles.messageCol}>
@@ -1239,10 +1240,10 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
               type="button"
               style={chipTone}
               aria-expanded={auditOpen}
-              aria-label={donePagerChipLabel(page, totalPages, toolsAll.length, totalFailed)}
+              aria-label={label}
               onClick={() => setAuditOpen((v) => !v)}
             >
-              {donePagerChipLabel(page, totalPages, toolsAll.length, totalFailed)}
+              {label}
             </button>
             {totalPages > 1 ? (
               <>

@@ -322,7 +322,7 @@ test("buildFleetStopAllMessage: run scope stamps orchestrator_run_id", () => {
   const msg = buildFleetStopAllMessage({ kind: "run", runId: "orun_abc" })
   assert.equal(msg.type, "fleet.stop_all")
   assert.equal(msg.orchestrator_run_id, "orun_abc")
-  assert.match(msg.confirmText, /run/)
+  assert.match(msg.confirmText, /本次运行的全部子任务/)
 })
 
 test("buildFleetStopAllMessage: parent stamps parent_thread_id (not process-wide)", () => {

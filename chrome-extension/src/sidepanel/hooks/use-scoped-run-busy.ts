@@ -23,7 +23,9 @@ export interface ScopedRunBusyView {
   scope: FleetScope
   scopeKind: FleetScope["kind"]
   scopedWorkers: FleetWorkerLike[]
-  stopAll: ReturnType<typeof buildFleetStopAllMessage>
+  canStop: boolean
+  stopTitle: string
+  requestStop: () => void
   /** Scoped worst worker status for fleet classification (holding_tabs > paused > idle). */
   worstStatus: "holding_tabs" | "paused" | "idle" | "none"
   /** True when a scoped worker's LLM run is still in flight. */
@@ -81,10 +83,10 @@ export function useScopedRunBusy(): ScopedRunBusyView {
     const { lockCount, openIntents } = runBusyInput
     const runBusyLabel = runBusy
       ? intentOnly
-        ? `任务板 · ${openIntents} intent`
+        ? `任务板 · ${openIntents} 项待核对`
         : threadBusy
-          ? `子任务还在跑 · ${workerCount || "…"}`
-          : `子任务还在跑 · ${workerCount || lockCount || openIntents}`
+          ? `子任务执行中 · ${workerCount || "…"}`
+          : `子任务执行中 · ${workerCount || lockCount || openIntents}`
       : null
     const worstStatus = scopedWorkers.some((w) => w.status === "holding_tabs")
       ? "holding_tabs"
@@ -93,15 +95,21 @@ export function useScopedRunBusy(): ScopedRunBusyView {
         : scopedWorkers.length > 0
           ? "idle"
           : "none"
-    const llmActiveIds = new Set(fleet?.llm_active_thread_ids || [])
+    const llmActiveIds = new Set(runBusyInput.llmActiveThreadIds)
     const llmActive = scopedWorkers.some(
       (w) => w.agent_role === "worker" && (w.llm_active === true || llmActiveIds.has(w.id)),
     )
+    const { stopTitle, confirmText, ...payload } = buildFleetStopAllMessage(scope)
+    const canStop = scope.kind !== "none" && workerCount > 0
     return {
       scope,
       scopeKind: scope.kind,
-      scopedWorkers,
-      stopAll: buildFleetStopAllMessage(scope),
+      scopedWorkers: scopedWorkers.map(w => llmActiveIds.has(w.id) && !w.llm_active ? { ...w, llm_active: true } : w),
+      canStop,
+      stopTitle: canStop ? stopTitle : "当前对话没有可停止的子任务",
+      requestStop: () => {
+        if (canStop && window.confirm(confirmText)) chrome.runtime.sendMessage(payload)
+      },
       worstStatus,
       llmActive,
       workerCount,

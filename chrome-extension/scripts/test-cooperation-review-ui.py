@@ -115,6 +115,36 @@ with tempfile.TemporaryDirectory() as out, sync_playwright() as p:
     page.evaluate("sendFrame({type:'thread.updated',thread:{...owner,runtime_context_budget:null}})")
     expect(notice).to_have_count(0)
     assert not page.evaluate("sent.some(f=>f.type==='fleet.followup.choose'||f.type==='chat.create'||f.type==='fleet.stop_all')")
+    # A paused sibling and a stale inspection timestamp must not hide a live worker.
+    page.set_viewport_size({"width": 320, "height": 550})
+    page.evaluate("""() => {
+      window.mixed = [{...workers[0],status:'paused'},{...workers[1],task_status:'running',latest_tool:'get_page_text'},workers[2]]
+      window.fleetFrame = ids=>sendFrame({type:'fleet.status',at:'2000-01-01T00:00:00Z',workers:mixed,
+        llm_active_thread_ids:ids,locks:[]})
+      fleetFrame(['worker-1'])
+    }""")
+    strip = page.get_by_role("button", name="查看子任务", exact=True)
+    expect(strip).to_be_visible()
+    expect(strip).to_contain_text("处理中")
+    expect(strip).to_contain_text("测试报告")
+    assert strip.evaluate("el=>el.parentElement.scrollWidth<=el.parentElement.clientWidth+1")
+    page.screenshot(path=shots / "fleet-320.png", animations="disabled")
+    page.once("dialog", lambda d: d.dismiss())
+    page.get_by_role("button", name="停止本次运行的全部子任务").click()
+    assert not page.evaluate("sent.some(f=>f.type==='fleet.stop_all')")
+    strip.focus()
+    page.keyboard.press("Enter")
+    expect(dialog).to_be_visible()
+    expect(dialog.get_by_role("button", name="停止全部子任务")).to_be_in_viewport()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(strip).to_be_focused()
+    page.once("dialog", lambda d: d.accept())
+    page.get_by_role("button", name="停止本次运行的全部子任务").click()
+    assert page.evaluate("sent.filter(f=>f.type==='fleet.stop_all')") == [
+        {"type":"fleet.stop_all", "orchestrator_run_id":"live"}]
+    page.evaluate("fleetFrame(['outside-this-run'])")
+    expect(strip).to_have_count(0)
     assert not errors, errors
     browser.close()
 print("PASS local summary, provider cache, scoped evidence, refresh, revocation, keyboard and 5 sizes")

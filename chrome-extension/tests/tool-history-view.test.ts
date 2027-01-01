@@ -81,8 +81,8 @@ test("failure counted via error field even without status", () => {
 test("copy helpers", () => {
   assert.equal(liveChipLabel(6, 0), "已完成 6 步 · 展开")
   assert.equal(liveChipLabel(6, 1), "已完成 6 步 · 1 失败 · 展开")
-  assert.equal(doneChipLabel(8, 0), "8 步浏览器操作 · 0 失败 · 展开审计")
-  assert.equal(doneChipLabel(8, 1), "8 步浏览器操作 · 1 失败 · 展开审计")
+  assert.equal(doneChipLabel(Array(8).fill(click), 0), "8 步浏览器操作 · 0 失败 · 展开审计")
+  assert.equal(doneChipLabel(Array(8).fill(click), 1), "8 步浏览器操作 · 1 失败 · 展开审计")
 })
 
 // The store model is ONE role=tool row per tool (live tool.start and hydrated
@@ -381,9 +381,9 @@ test("consolidateRunToolTurns: run without tools passes rows through untouched",
 })
 
 test("donePagerChipLabel: pager only when multiple rounds", () => {
-  assert.equal(donePagerChipLabel(0, 1, 8, 0), "8 步浏览器操作 · 0 失败 · 展开审计")
+  assert.equal(donePagerChipLabel(0, 1, Array(8).fill(click), 0), "8 步浏览器操作 · 0 失败 · 展开审计")
   assert.equal(
-    donePagerChipLabel(1, 3, 12, 1),
+    donePagerChipLabel(1, 3, Array(12).fill(nav), 1),
     "‹ 2/3 › 共 12 步浏览器操作 · 1 失败 · 展开审计",
   )
 })
@@ -472,4 +472,13 @@ test("#X1 liveToolsFrontierIndex pins the last tools block, not a trailing assis
   )
   assert.equal(liveToolsFrontierIndex(liveRun), 1, "tools block is frontier even with trailing mid-turn text")
   assert.equal(liveRun[liveRun.length - 1]?.kind, "row")
+})
+
+test("the audit covers the whole tool set and exposes the action that will happen next", () => {
+  const plan = { tool_name: "cooperation_status" }
+  assert.equal(doneChipLabel([plan], 0), "1 次协作查询 · 0 失败 · 展开审计")
+  assert.equal(donePagerChipLabel(1, 2, [plan, click], 1, true), "‹ 2/2 › 共 2 次工具调用 · 1 失败 · 收起审计")
+  assert.equal(doneChipLabel([{ tool_name: "acp_start_session" }], 0, true), "1 次工具调用 · 0 失败 · 收起审计")
+  assert.doesNotMatch(doneChipLabel([{}, nav], 0), /浏览器/)
+  assert.equal(liveChipLabel(2, 0, true), "已完成 2 步 · 收起")
 })

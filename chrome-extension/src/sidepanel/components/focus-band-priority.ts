@@ -247,7 +247,9 @@ export function classifyFleetActivity(input: {
   worstStatus?: string | null
   /** #514: snapshot age gate for the idle-workers fail-open branch. */
   fresh?: boolean
+  llmActive?: boolean
 }): FleetActivityKind {
+  if (input.llmActive) return "active"
   if (input.lockCount > 0 || input.openIntents > 0) return "active"
   if (input.worstStatus === "holding_tabs") return "active"
   if (input.workerCount > 0 && input.worstStatus === "paused") return "paused_only"
@@ -279,15 +281,15 @@ export function fleetProcessingLabel(input: {
     input.worstStatus === "holding_tabs" ||
     input.llmActive === true
   if (!live) return null
-  if (input.workerCount > 0) return `舰队运行中 · ${input.workerCount} worker`
-  if (input.lockCount > 0) return `舰队持锁 · ${input.lockCount} 锁`
-  if (input.openIntents > 0) return `舰队 · ${input.openIntents} intent 未关闭`
-  return "舰队运行中"
+  if (input.workerCount > 0) return `协作中 · ${input.workerCount} 个子任务`
+  if (input.lockCount > 0) return `持锁中 · ${input.lockCount} 个标签页`
+  if (input.openIntents > 0) return `任务板 · ${input.openIntents} 项待核对`
+  return "协作中"
 }
 
 /** Optional muted label when only paused workers remain (settings / expanded strip). */
 export function fleetPausedOnlyLabel(workerCount: number): string {
-  return `舰队已暂停 · ${workerCount} worker`
+  return `已暂停 · ${workerCount} 个子任务`
 }
 
 /** Fleet strip visibility — multi-agent only; pending confirms excluded. */
@@ -297,6 +299,8 @@ export function fleetStripShouldShow(input: {
   openIntents: number
   worstStatus?: string | null
   expanded?: boolean
+  fresh?: boolean
+  llmActive?: boolean
   /**
    * When true, show strip even for paused_only zombies so operator can 全停.
    * Default false: hide auto-chrome for paused-only (confirm center still lists fleet).

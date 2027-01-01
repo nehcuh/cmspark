@@ -9,11 +9,7 @@ import { tokens } from "../ui/tokens"
 import { IconBranch, IconClose, IconRefresh } from "../ui/icons"
 import { FleetReview } from "./FleetReview"
 import { sendFleetChoice } from "./FleetFollowupChoice"
-import {
-  buildFleetStopAllMessage,
-  resolveFleetScope,
-  workersInFleetScope,
-} from "../utils/thread-busy"
+import { useScopedRunBusy } from "../hooks/use-scoped-run-busy"
 
 const TASK_STATUS_LABELS: Record<string, string> = {
   queued: "排队中", running: "运行中", not_started: "尚未启动", needs_collection: "待回收结果",
@@ -50,33 +46,19 @@ export function FleetWorkerList({
 }) {
   const { state, dispatch } = useAgentStore()
   const fleet = state.fleet
-  const allWorkers = fleet?.workers || []
+  const { scopedWorkers, requestStop, stopTitle, canStop } = useScopedRunBusy()
+  const workers = scopedWorkers as FleetWorkerView[]
   const activeId = state.activeThreadId
   const activeThread = state.threads.find((t) => t.id === activeId)
   const [refresh, setRefresh] = useState(0)
 
-  const { scope, workers, scopedLocks } = useMemo(() => {
-    const scope = resolveFleetScope(
-      activeThread
-        ? {
-            id: activeThread.id,
-            agent_role: activeThread.agent_role,
-            parent_thread_id: activeThread.parent_thread_id,
-            orchestrator_run_id: activeThread.orchestrator_run_id,
-          }
-        : activeId
-          ? { id: activeId }
-          : null,
-      allWorkers,
-    )
-    const workers = workersInFleetScope(allWorkers, scope) as FleetWorkerView[]
+  const scopedLocks = useMemo(() => {
     const allowed = new Set(workers.map((w) => w.id))
     if (activeId) allowed.add(activeId)
-    const scopedLocks = (fleet?.locks || []).filter((l) =>
+    return (fleet?.locks || []).filter((l) =>
       allowed.has(l.holder_thread_id),
     )
-    return { scope, workers, scopedLocks }
-  }, [activeThread, activeId, allWorkers, fleet?.locks])
+  }, [activeId, workers, fleet?.locks])
 
   const enterWorker = (w: FleetWorkerView) => {
     const id = threadHistoryRequestId(w.id)
@@ -95,26 +77,6 @@ export function FleetWorkerList({
       return
     }
     dispatch({ type: "SET_INSPECT_WORKER", workerId: w.id })
-  }
-
-  const stopBuilt = useMemo(() => buildFleetStopAllMessage(scope), [scope])
-
-  const stopAll = () => {
-    if (!window.confirm(stopBuilt.confirmText)) {
-      return
-    }
-    const payload: {
-      type: "fleet.stop_all"
-      orchestrator_run_id?: string
-      parent_thread_id?: string
-    } = { type: "fleet.stop_all" }
-    if (stopBuilt.orchestrator_run_id) {
-      payload.orchestrator_run_id = stopBuilt.orchestrator_run_id
-    }
-    if (stopBuilt.parent_thread_id) {
-      payload.parent_thread_id = stopBuilt.parent_thread_id
-    }
-    chrome.runtime.sendMessage(payload)
   }
 
   const review = activeThread?.cooperation_review
@@ -276,7 +238,7 @@ export function FleetWorkerList({
                   <button
                     type="button"
                     style={{ ...styles.smallBtn, marginTop: 4 }}
-                    title="强制释放锁（其它 agent 可占用该 tab）"
+                    title="释放后，其他助手可以操作该标签页"
                     onClick={() =>
                       chrome.runtime.sendMessage({
                         type: "tab.force_release",
@@ -297,13 +259,9 @@ export function FleetWorkerList({
         <button
           type="button"
           style={styles.dangerBtn}
-          onClick={stopAll}
-          disabled={workers.filter((w) => w.agent_role === "worker").length === 0}
-          title={
-            workers.filter((w) => w.agent_role === "worker").length === 0
-              ? "当前会话无子任务可停"
-              : stopBuilt.stopTitle
-          }
+          onClick={requestStop}
+          disabled={!canStop}
+          title={stopTitle}
         >
           停止全部子任务
         </button>

@@ -22,7 +22,7 @@ import {
   FOCUS_BAND_PRIMARY_MAX_PX,
   FOCUS_BAND_SECONDARY_MAX_PX,
   FLEET_SNAPSHOT_FRESH_MS,
-  classifyFleetActivity,
+  fleetStripShouldShow,
   resolveFocusBandSlot,
   sceneChipsSecondary,
   type FocusBandSlot,
@@ -69,13 +69,14 @@ export function FocusBand({
   const fleetFresh =
     !!state.fleet?.at && Date.now() - new Date(state.fleet.at).getTime() < FLEET_SNAPSHOT_FRESH_MS
   const hasFleetActivity =
-    classifyFleetActivity({
+    fleetStripShouldShow({
       workerCount: scoped.workerCount,
       lockCount: scoped.lockCount,
       openIntents: scoped.openIntents,
       worstStatus: scoped.worstStatus,
       fresh: fleetFresh,
-    }) === "active"
+      llmActive: scoped.llmActive,
+    })
   const isBrowserContext = capabilityLevel === "browser"
   // #au4dch ST-4: long tools must surface in FocusBand (not only chat footer).
   const runningTools = collectRunningTools(state.messages)
@@ -166,7 +167,7 @@ export function FocusBand({
         )}
         {slot.primary === "fleet" && (
           <div style={styles.primary}>
-            <FleetStrip focusBand />
+            <FleetStrip />
           </div>
         )}
         {slot.primary === "thread_tools" && toolsLabel && (

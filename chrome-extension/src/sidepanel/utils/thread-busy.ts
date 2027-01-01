@@ -59,13 +59,13 @@ export function composerBusyPlaceholder(
       const locks =
         opts?.lockCount && opts.lockCount > 0 ? ` · ${opts.lockCount} 锁仍活跃` : ""
       if (opts?.isWorker) {
-        return `子任务还在跑${locks} · 发送给子任务 · ${opts.roleLabel || "worker"}`
+        return `子任务执行中${locks} · 发送给${opts.roleLabel || "子任务"}`
       }
-      return `子任务还在跑${locks} · 可继续指挥当前线程`
+      return `子任务执行中${locks} · 可继续提问`
     }
     case "ready":
       if (opts?.isWorker) {
-        return `发送给子任务 · ${opts.roleLabel || "worker"}`
+        return `发送给${opts.roleLabel || "子任务"}`
       }
       return null
     default:
@@ -188,8 +188,8 @@ export function buildFleetStopAllMessage(scope: FleetScope): {
       type: "fleet.stop_all",
       orchestrator_run_id: scope.runId,
       confirmText:
-        "停止当前 run 的全部子任务？将中止该 run 下 worker LLM、拒绝待确认，并释放相关 tab 锁。",
-      stopTitle: "停止当前 run 的全部 worker",
+        "停止本次运行的全部子任务？将中止相关模型请求、拒绝待确认的操作并释放占用的标签页。",
+      stopTitle: "停止本次运行的全部子任务",
     }
   }
   if (scope.kind === "parent") {
@@ -197,15 +197,15 @@ export function buildFleetStopAllMessage(scope: FleetScope): {
       type: "fleet.stop_all",
       parent_thread_id: scope.parentId,
       confirmText:
-        "停止本会话相关子任务？将中止该会话下 worker LLM、拒绝待确认，并释放相关 tab 锁。",
-      stopTitle: "停止本会话相关 worker",
+        "停止本会话的全部子任务？将中止相关模型请求、拒绝待确认的操作并释放占用的标签页。",
+      stopTitle: "停止本会话的全部子任务",
     }
   }
   return {
     type: "fleet.stop_all",
     confirmText:
-      "清理进程内全部 worker 残留？将中止全部 worker LLM、拒绝待确认，并释放相关 tab 锁。",
-    stopTitle: "当前会话无子任务列表；全停会作用到进程内全部 worker",
+      "清理进程内全部子任务？将中止所有会话的子任务、拒绝待确认的操作并释放占用的标签页。",
+    stopTitle: "当前会话没有子任务列表。全停会影响所有会话。",
   }
 }
 
