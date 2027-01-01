@@ -24,3 +24,17 @@ T3。保留端点检查、密钥遮盖、模型接收方授权与独立视觉配
 自动推荐把用户本轮消息和技能说明交给语义排序。聊天、重试和上传先计算最终模型，再把同一份配置传给排序和生成。匹配结果只在当前轮复用，手选技能及显式清空均不触发排序。只有候选中的技能可进入推荐，同名项取最高分。站点和当前手动激活的技能在每次构建上下文时重新核对。
 
 核验时设置两个回环服务，各自使用独立临时密钥。在同一个扩展对话中，先请求第一个服务的 Chat Completions，再改用第二个服务的 Responses、Anthropic Messages 和 Gemini。每轮检查主请求和辅助请求的目的地址、格式及认证。选择能进入低置信度排序的查询，检查每轮恰有一次技能排序，旧服务不再收到后续请求。
+
+### 解包后的复验
+
+在 macOS 本机使用自行构建并通过签名验证的 `CMspark.app`。测试需要空闲的 `127.0.0.1:23401`。若该端口有程序在用，测试直接退出。首次准备 Playwright 需要下载 Chromium。
+
+```sh
+nvm use
+uv run --no-project --with playwright python -m playwright install chromium
+uv run --no-project --with playwright python scripts/tests/packaged-panel.py /path/to/CMspark.app
+```
+
+脚本使用临时浏览器资料，加载应用包内的 MV3 扩展，用临时密钥配对沙箱中的 Companion。两个回环 HTTP 服务返回合成的流式工具请求与一次性答复。每次切换格式检查请求结构和密钥、`cooperation_status` 的真实回传、模型签名或加密项、最终答复、缓存分母和审计按钮。缓存读数取固定夹具的 1,536 / 4,096，不能用于推断线上命中率。
+
+可追加 `--tinyasr-fixtures /path/to/fixtures`。按[本机转写复验](2027-01-01-tinyasr.md)准备 `zh.tzf.gz`、`silero_vad.onnx.gz` 和合成的 `sample-zh.wav`。将预期识别结果写入 `sample-zh.txt`，本轮使用「今天下午3点开会，我们一起讨论项目计划。」。脚本核对实际选择和识别结果，听写期间两个模型服务均拒绝请求。
