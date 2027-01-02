@@ -40,12 +40,19 @@ OPTIONS = {
 }
 # The short locator can stay constant while a different associated label
 # changes. An unrelated live description is a positive control.
+NAME_ATTRIBUTES = {"name-alias": "aria-label", "name-role": "aria-label",
+                   "name-generated": "data-dest", "name-alternative": "alt"}
 FIELD_LABELS = {
     "label-wrapped": '<label><span id="dest">Shipping</span> {field}</label>',
     "label-aria": '<span id="dest">Shipping</span> {field}',
     "label-second": '<label for="query">Search</label>{field}<label id="dest" for="query">Shipping</label>',
     "label-aria-second": '<span id="first">Search</span><span id="dest">Shipping</span> {field}',
     "label-select": '<label><span id="dest">Shipping</span> {field}</label>',
+    "name-hidden": '<span hidden id="dest">Shipping</span> {field}',
+    "name-alias": '<span id="dest" aria-label="Shipping">City</span> {field}',
+    "name-alternative": '<label for="query"><img id="dest" alt="Shipping"></label>{field}',
+    "name-role": '<label for="query"><span id="dest" role="img" aria-label="Shipping"></span></label>{field}',
+    "name-generated": '<style>#dest::before {{content:attr(data-dest)}}</style><span id="dest" data-dest="Shipping"></span>{field}',
     "label-description": '<label><span>Search</span> {field}</label><span id="dest">Count</span>',
 }
 PROMPT = "请在后台填写普通测试表单并读取结果"
@@ -63,6 +70,12 @@ TOOLS = [
 # The path stays ordinary in these cases. Detect what the page asks the user
 # to do, without sharing account fields with the assistant.
 CHALLENGES = {
+    "auth-hidden": '<span id="dest" hidden>Verification code</span><input aria-labelledby="dest" placeholder="Code">',
+    "auth-alias": '<span id="dest" aria-label="Verification code">Code</span><input aria-labelledby="dest">',
+    "auth-alt": '<label for="check"><img alt="Verification code"></label><input id="check">',
+    "auth-role": '<label><span role="img" aria-label="验证码"></span><input placeholder="Code"></label>',
+    "auth-ref": '<span hidden id="dest">Verification code</span><input placeholder="Code" aria-describedby="dest">',
+    "auth-button": '<button><img alt="Allow"></button>',
     "login": '<input type="password">',
     "otp": '<label for="code">Verification code</label><input id="code" inputmode="numeric" maxlength="6">',
     "label": '<label>验证码<input type="text" id="code"></label>',
@@ -167,8 +180,12 @@ class Site(BaseHTTPRequestHandler):
                          if mode == "label-select" else '<input id="query" placeholder="Search">')
                 binding = {"label-aria": 'aria-labelledby="dest"', "label-aria-second": 'aria-labelledby="first dest"',
                            "label-description": 'aria-describedby="dest"'}.get(mode, "")
+                if mode in ("name-hidden", "name-alias", "name-generated"):
+                    binding = 'aria-labelledby="dest"'
                 updated = "6 remaining" if mode == "label-description" else "Billing"
-                events = (f' {binding} oninput="document.querySelector(&quot;#dest&quot;).textContent=&quot;{updated}&quot;"'
+                attr = NAME_ATTRIBUTES.get(mode)
+                operation = f"setAttribute('{attr}','{updated}')" if attr else f"textContent='{updated}'"
+                events = (f' {binding} oninput="document.querySelector(&quot;#dest&quot;).{operation}"'
                           ' onchange="document.querySelector(&quot;output&quot;).textContent=&quot;changed&quot;">')
                 page = page.replace(field, FIELD_LABELS[mode].format(field=field.replace(">", events, 1)))
             if self.server.scenario in OPTIONS:
@@ -549,7 +566,10 @@ def check_ui(ctx, worker, panel, url, site, scenario):
         elif scenario in FIELD_LABELS:
             ok = scenario == "label-description"
             assert active and phase == ("finished" if ok else "failed") and len(site.requests) == (3 if ok else 2)
-            expect(target.locator("#dest")).to_have_text("6 remaining" if ok else "Billing")
+            if scenario in NAME_ATTRIBUTES:
+                expect(target.locator("#dest")).to_have_attribute(NAME_ATTRIBUTES[scenario], "Billing")
+            else:
+                expect(target.locator("#dest")).to_have_text("6 remaining" if ok else "Billing")
             expect(target.locator("output")).to_have_text("changed" if ok else "")
         elif scenario in OPTIONS:
             ok = scenario in ("option-group", "option-list")

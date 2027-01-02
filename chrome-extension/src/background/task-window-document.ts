@@ -163,20 +163,46 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   const shown = (el: Element) => !privateField(el) && hitTarget(el)
   const referenced = (el: Element, attr: string) =>
     (el.getAttribute(attr) || "").split(/\s+/).filter(Boolean).map(id => document.getElementById(id))
+  // Local safety evidence only. An explicitly associated name can come
+  // from a hidden reference, alternative text or a generated caption.
+  // Never return this data via the display text or short locator paths.
+  const localName = (root: Element | null) => {
+    if (!root || privateField(root) || root.closest(skipText)) return []
+    const values: string[] = [], text: string[] = []
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        return node instanceof Element && (node.matches(skipText) || opensList(node))
+          ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+      },
+    })
+    for (let node: Node | null = root; node; node = walker.nextNode()) {
+      if (!(node instanceof Element)) {
+        text.push(node.nodeValue ?? "")
+        continue
+      }
+      for (const attr of ["aria-label", "alt", "title"]) {
+        const caption = node.getAttribute(attr)
+        if (caption) values.push(caption)
+      }
+      for (const pseudo of ["::before", "::after"]) {
+        const content = getComputedStyle(node, pseudo).content
+        if (content && content !== "none" && content !== "normal") values.push(content.replace(/^"|"$/g, ""))
+      }
+    }
+    return [displayText(root), text.join(""), ...values].filter(Boolean)
+  }
   const namingText = (el: Element) => {
     const refs = el.ariaLabelledByElements ?? referenced(el, "aria-labelledby")
-    const captions = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement
-      ? Array.from(el.labels ?? [], caption => displayText(caption)) : []
-    return [refs.map(node => displayText(node)), captions]
+    const captions = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ||
+      el instanceof HTMLSelectElement || el instanceof HTMLButtonElement ? Array.from(el.labels ?? [], localName) : []
+    if (el.matches("button,a[href],[role=button],[role=link]")) captions.push(localName(el))
+    return [refs.map(localName), captions]
   }
-  const hints = (el: Element) => {
-    const [names, captions] = namingText(el)
-    return [
-      el.id, el.getAttribute("name"), el.getAttribute("placeholder"), el.getAttribute("autocomplete"),
-      el.getAttribute("aria-label"), el.getAttribute("title"), el.getAttribute("alt"),
-      ...names, ...referenced(el, "aria-describedby").map(node => displayText(node)), ...captions,
-    ].join(" ")
-  }
+  const hints = (el: Element, names = namingText(el).flat(2)) => [
+    el.id, el.getAttribute("name"), el.getAttribute("placeholder"), el.getAttribute("autocomplete"),
+    el.getAttribute("aria-label"), el.getAttribute("title"), el.getAttribute("alt"), ...names,
+    ...(el.ariaDescribedByElements ?? referenced(el, "aria-describedby")).flatMap(localName),
+  ].join(" ")
   // Normalize only the local risk check. Keep the original rendered label
   // for matching an ordinary button, including punctuation and casing.
   const words = (s: string) => s.normalize("NFKC").replace(/\p{Cf}/gu, "")
@@ -217,9 +243,10 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   }
   const needsUser = (node: Element) => {
     if (node.matches('input[type=password],input[type=email],[id*="captcha" i],[name*="captcha" i]')) return true
-    if (node.matches("a[href]")) return consent(displayText(node)) || consent(node.getAttribute("aria-label") ?? "")
-    const attrs = hints(node)
-    if (challenge(attrs)) return true
+    const names = namingText(node).flat(2)
+    if (node.matches("a[href]")) return names.some(consent) || consent(node.getAttribute("aria-label") ?? "")
+    const attrs = hints(node, names)
+    if (challenge(attrs) || names.some(name => challenge(name) || consent(name))) return true
     if (node.matches("input,textarea,select") && (
       !node.matches("input[type=search]") && identity.test(words(attrs)) ||
       node instanceof HTMLInputElement && /^(numeric|tel)$/i.test(node.inputMode || node.type) &&
@@ -345,6 +372,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     const button = el.closest("button,input[type=button],input[type=submit]") ?? el.closest("[role=button]")
     const control = a || button
     if (!control || forwardsClick(el) || forwardsClick(control) || !shown(control) || sensitive(control) || challenge(hints(control)) ||
+        namingText(control).flat(2).some(name => challenge(name) || consent(name)) ||
         challenge(displayText(control)) || challenge(label(control)) || consent(label(control)) ||
         el.matches("input:not([type=button]):not([type=submit])") ||
         disabled(control) || control.querySelector(skipText) ||

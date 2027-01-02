@@ -12,6 +12,8 @@
 | `otp label authorize challenge-consent split-zh split-en spans wide two-step step-zh code-pin` | 启动时的中英文验证页不进入模型，中途出现提示则转交用户。普通折扣码仍可见。 |
 | `form-action cross-submit proxy-submit proxy-child nested-submit` | 同名字段、标签和按钮内部角色不能更改实际提交目标。 |
 | `owner-input owner-area owner-select owner-button owner-style owner-override` | 登录表单位于控件外，或自身没有可见边框，仍应在模型调用前转交。 |
+| `auth-hidden auth-alias auth-alt auth-role auth-ref auth-button` | 页面通过隐藏的引用、图片替代文字、命名属性或说明标注验证与授权。网页交由用户接管，模型请求数为零。 |
+| `name-hidden name-alias name-alternative name-role name-generated` | 网页改变不在短标签里的字段名称，包含通过 CSS 呈现的文字。已输入后不再派发变更事件。 |
 | `label-wrapped label-aria label-second label-aria-second label-select label-description` | 网页只改包裹标签、引用文字或多个关联标签中的一个，仍须在 `input` 后停下。仅更新剩余字数的描述则照常完成。 |
 | `owner-save owner-cross owner-password owner-change owner-disabled owner-retarget` | 允许关联普通同站表单，拒绝跨站或含密码的表单。输入时改绑登录表单、改为按钮或上级容器被禁用，均不再派发 `change` 事件。 |
 | `option-group option-list option-hidden-group option-hidden-style` | 折叠下拉框与展开列表均能选中正常分组选项。隐藏选项或分组时，原选择保留，无输入事件。 |
