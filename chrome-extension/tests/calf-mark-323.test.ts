@@ -130,7 +130,7 @@ test("#323 Mini keeps a square canvas, aria-hidden, no armed-state bits", () => 
   assert.match(mark, /\{ size = \d+ \}/)
 })
 
-test("static Mini is projected from one source and distinct from the tray status", () => {
+test("static Mini is projected from one source and shared by the tray without changing the app icon", () => {
   const icons = src("src/sidepanel/ui/icons.tsx")
   const mark = icons.slice(
     icons.indexOf("export function CompanionMark"),
@@ -146,5 +146,9 @@ test("static Mini is projected from one source and distinct from the tray status
     assert.ok(src(file).includes(artwork), file)
   }
   assert.match(src("../companion/src/summoner/quick-chat-view.ts"), /miniArtworkUrl/)
-  assert.doesNotMatch(src("../companion/scripts/generate-tray-icons.mjs"), /miniArtwork/)
+  assert.match(src("scripts/generate-icons.mjs"), /trayArtwork\(miniArtwork, scheme\)/)
+  const swift = src("../companion/src/tray/Tray.swift")
+  assert.match(swift, /MiniAppearance\.cat\(smiling: true, opaque: true, badge:/)
+  assert.equal(swift.match(/button\.image = makeStatusIcon\(currentStatus\)/g)?.length, 2)
+  assert.doesNotMatch(src("../companion/package.json"), /generate-tray-icons/)
 })

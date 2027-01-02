@@ -26,9 +26,9 @@ Reserve violet for the current destination, primary action and keyboard focus.
 `cmspark-rust` Mini (c8a59d9). `generate-client-contracts.mjs` projects it to the extension.
 `chrome-extension/scripts/generate-icons.mjs` renders the SVG offline at each target size
 and emits the macOS icon set, Windows ICO, Linux PNG and extension icons.
-The tray retains `scripts/lib/brand-icon.mjs` and its Swift counterpart.
-A solid green center indicates running, hollow red indicates stopped and amber indicates
-unknown. Its tooltip and native accessibility description carry the state in words.
+Tray icons use the same Mini face with a badge in the bottom right. A solid green
+disc means running, a red ring means stopped and an amber diamond means unknown.
+The standalone Swift tray draws the badge on Mini's built-in SVG. Its tooltip and native accessibility description carry the state in words.
 WebSocket connectivity is a separate signal.
 
 ## Product goals
@@ -62,7 +62,7 @@ and Activity Records. The browser side panel opens in Chat with a brief todo pro
 and an explicit full-workspace entry (#752–#754). Preserve all existing capabilities below. Personal todos have independent handling and feedback states, confirmed source provenance and persistent reminders. Candidate extraction never silently commits a todo. Activity capture is off by default, selected visible frontmost apps only; OCR model processing has a separate opt-in.
 
 Quick Chat prioritizes recent titles, local calendar groups and search. Move row
-management into a keyboard-accessible menu. Keep the macOS Mini cat exclusive to the
+management into a keyboard-accessible menu. Keep the hover expression exclusive to the
 floating control. Preserve its 46 pt target, solid accessibility variant, pointer and
 menu interactions. The tray remains the process indicator.
 

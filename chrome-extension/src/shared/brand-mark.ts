@@ -1,6 +1,6 @@
 // Generated from companion/src/brand-mark.ts by companion/scripts/generate-client-contracts.mjs.
 // Static Mini artwork from cmspark-rust (c8a59d9, desktop/assets/mini.svg).
-// The status tray has its own semantic running, stopped and unknown marks.
+// The status tray overlays a separate service badge on the same Mini.
 export const miniArtwork = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 46 46">
       <defs>
         <linearGradient id="fur" x1="0" y1="0" x2=".25" y2="1">
