@@ -11,7 +11,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "cmspark-task-window-"))
 process.env.CMSPARK_DATA_DIR = process.env.HOME = root
 after(() => fs.rmSync(root, { recursive: true, force: true }))
 
-const { hasTaskWindow, taskWindowAvailable, TaskWindowTurn, stopTaskWindow, TASK_WINDOW_ERROR } =
+const { hasTaskWindow, taskWindowAvailable, TaskWindowTurn, stopTaskWindow, taskWindowReceipt, TASK_WINDOW_ERROR } =
   require("../src/llm/task-window") as typeof import("../src/llm/task-window")
 
 const url = "https://site.example.test/form?key=unshared#private"
@@ -26,6 +26,7 @@ function fixture() {
   const state = { session: true, ws: true, owner: true, denied: "", exists: true }
   const row: any = { id, created_at: new Date().toISOString(), last_run_execution_id: exec }
   const tm = {
+    observeThreadAccess: () => () => {},
     get: (key: string) => key === id && state.exists ? row : undefined,
     isToolAllowed: (key: string, name: string) => key === id && name !== state.denied,
   } as unknown as ThreadManager
@@ -82,7 +83,7 @@ test("an ordinary thread needs both tab permissions and the authenticated paired
   }
   f.state.denied = ""
   for (const patch of [{ agent_role: "worker" }, { agent_role: "orchestrator" }, { loop_state: {} }, { paused: true },
-    { parent_thread_id: "x" }, { execution_policy: "plan_readonly" }, { worker_released_at: "x" }, { trashed_at: 123 }]) {
+    { parent_thread_id: "x" }, { execution_policy: "plan_readonly" }, { worker_released_at: "x" }, { trashed_at: 123 }, { archived_at: "x" }]) {
     Object.assign(f.row, patch)
     assert.equal(allowed(), false, JSON.stringify(patch))
     delete f.row[Object.keys(patch)[0]]
@@ -247,6 +248,49 @@ test("fork and reload preserve only the prohibition on replay, including the ass
   }
 })
 
+for (const loss of ["plan", "tools", "execution", "paused", "trash", "archive", "removed", "abort", "site"]) {
+  test("notify the original worker synchronously while an action is outstanding — " + loss, async t => {
+    const { initDataDir, getConfig, configEvents, CONFIG_CHANGE_EVENT } = await import("../src/config")
+    await initDataDir()
+    const { ThreadManager } = await import("../src/threads/thread-manager")
+    const tm = new ThreadManager(), id = tm.create("active").id, other = tm.create("other").id
+    const f = fixture(), req = request(id)
+    tm.update(id, { last_run_execution_id: f.exec })
+    const listeners = configEvents.listenerCount(CONFIG_CHANGE_EVENT)
+    const receipt = taskWindowReceipt(id, req.task_window.nonce, f.session)
+    const turn = new TaskWindowTurn(req.task_window, id, tm, f.session, f.controller, () => true, receipt.close)
+    t.after(() => turn.finish())
+    await turn.open(f.exec, async () => created())
+    const permitsClick = () => turn.permits(f.peer, id, f.exec, "click", { tabId: 28 })
+    assert.equal(permitsClick(), true)
+    const notices = () => f.sent.filter(m => m.type === "task.window.finished")
+    tm.update(other, { execution_policy: "plan_readonly" })
+    tm.update(id, { alias: "keep going" })
+    configEvents.emit(CONFIG_CHANGE_EVENT, { ...getConfig(), history_retention_days: 1 })
+    assert.equal(permitsClick(), true)
+    assert.deepEqual(notices(), [])
+    if (loss === "plan") tm.update(id, { execution_policy: "plan_readonly" })
+    if (loss === "tools") tm.update(id, { tool_whitelist: ["create_tab", "get_page_text"] })
+    if (loss === "execution") tm.update(id, { last_run_execution_id: randomUUID() })
+    if (loss === "paused") tm.update(id, { paused: true })
+    if (loss === "trash") tm.trash(id)
+    if (loss === "archive") tm.setDesktopArchive(id, tm.desktopArchiveSnapshot().find(row => row.id === id)!, true)
+    if (loss === "removed") tm.delete(id)
+    if (loss === "abort") f.controller.abort()
+    if (loss === "site") configEvents.emit(CONFIG_CHANGE_EVENT, { ...getConfig(), trusted_domains: ["new.example.test"] })
+    // Before any second permits() call, model result, timeout or queue drain.
+    const revoked = { type: "task.window.finished", thread_id: id, nonce: req.task_window.nonce, completed: false }
+    assert.deepEqual(notices(), [revoked])
+    if (loss === "plan" || loss === "tools") tm.update(id, { execution_policy: "default", tool_whitelist: null })
+    assert.equal(permitsClick(), false)
+    assert.equal(taskWindowAvailable(id, tm, f.session), false)
+    turn.finish()
+    receipt.close(true)
+    assert.deepEqual(notices(), [revoked])
+    assert.equal(configEvents.listenerCount(CONFIG_CHANGE_EVENT), listeners)
+  })
+}
+
 test("policy revoked during streaming ends once without a transport retry or a configuration warning", async t => {
   const { initDataDir, getConfig, saveConfig } = await import("../src/config")
   await initDataDir()
@@ -273,6 +317,7 @@ test("policy revoked during streaming ends once without a transport retry or a c
     requests++
     await handleMessage({ type: "thread.execution_policy.set", thread_id: id, user_gesture: true,
       policy: "plan_readonly" }, services, session)
+    assert.deepEqual(f.sent.filter(m => m.type === "task.window.finished").map(m => m.completed), [false])
     const chunk = { choices: [{ index: 0, delta: { content: "late response" }, finish_reason: "stop" }] }
     return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n", {
       headers: { "Content-Type": "text/event-stream" },

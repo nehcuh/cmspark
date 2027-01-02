@@ -541,6 +541,18 @@ function evictOldest<K, V>(map: Map<K, V>, max: number): void {
 }
 
 export class ThreadManager {
+  // In-process consumers with work already queued outside the daemon must
+  // revalidate synchronously, before a committed change can be acknowledged.
+  private readonly accessChecks = new Set<() => void>()
+  observeThreadAccess(check: () => void): () => void {
+    this.accessChecks.add(check)
+    return () => this.accessChecks.delete(check)
+  }
+
+  private checkThreadAccess(): void {
+    for (const check of this.accessChecks) check()
+  }
+
   private computerReadOwners = new WeakMap<Thread, object>()
   getComputerReadOwner(threadId: string): object | undefined {
     const thread = this.index.threads.find(t => t.id === threadId)
@@ -682,6 +694,7 @@ export class ThreadManager {
         }
         return row
       }) }
+      this.checkThreadAccess()
       return
     }
     const archiveById = new Map(canonical.threads.map(t => [t.id, t]))
@@ -708,6 +721,7 @@ export class ThreadManager {
     const next = { ...this.index, threads: uniqueIndexThreads(threads) }
     atomicWriteJSON(this.indexPath, next)
     this.index = next
+    this.checkThreadAccess()
   }
 
   /**
@@ -1131,6 +1145,7 @@ export class ThreadManager {
     atomicWriteJSON(this.indexPath, disk)
     const memory = this.index.threads.find(t => t.id === threadId && t.created_at === target.created_at)
     if (memory) { this.computerReadOwners.delete(memory); memory.archived_at = next.archived_at; memory.updated_at = next.updated_at }
+    this.checkThreadAccess()
     return { id: next.id, alias: next.alias, created_at: next.created_at, updated_at: next.updated_at, archived_at: next.archived_at }
   }
 

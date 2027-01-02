@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { CONFIG_CHANGE_EVENT, configEvents, getConfig, type CompanionConfig } from "../config"
 import type { ToolDefinition } from "../bridge/tool-definitions"
 import type { SessionCallbacks } from "../message-router"
 import type { ToolExecutorFn } from "../server"
@@ -26,6 +27,21 @@ const descriptions: Record<string, string> = {
   wait_for: "等待 CSS 选择器对应的控件显示或隐藏。默认等待 5 秒，最长 10 秒。",
 }
 const turns = new Map<string, TaskWindowTurn>()
+const policyKey = (c: CompanionConfig) => JSON.stringify([c.security, c.trusted_domains, c.auto_approved_domains])
+
+// One terminal frame for the initiating socket only. A downgrade can retire
+// the worker before the model or an already-dispatched tool reports a result.
+export function taskWindowReceipt(threadId: string, nonce: string, session?: SessionCallbacks) {
+  let sent = false
+  return {
+    completed: false,
+    close(completed = false) {
+      if (sent || !session?.appsOwnerCurrent?.()) return
+      session.sendToExtension({ type: "task.window.finished", thread_id: threadId, nonce, completed })
+      sent = true
+    },
+  }
+}
 const turnKeys = new Set(["type", "thread_id", "message", "clientMessageId", "task_window", "chat_context"])
 
 export function taskWindowNonce(value: unknown): value is string {
@@ -56,7 +72,7 @@ function connected(session: SessionCallbacks) {
 
 function eligible(tm: ThreadManager, id: string) {
   const t = tm.get(id)
-  return t && !t.trashed_at && !t.paused && !t.worker_released_at && !t.loop_state && !isMultiAgentThread(t) &&
+  return t && !t.trashed_at && !t.archived_at && !t.paused && !t.worker_released_at && !t.loop_state && !isMultiAgentThread(t) &&
     resolveEffectiveExecutionPolicy(id, key => tm.get(key)) === "default" ? t : undefined
 }
 
@@ -81,23 +97,50 @@ export class TaskWindowTurn {
   private execution?: string
   private page?: number
   private retired = false
+  private readonly tools: string | undefined
+  private readonly release: () => void
   constructor(
     request: TaskWindowRequest, readonly id: string, private tm: ThreadManager, private session: SessionCallbacks,
-    private controller: AbortController, private owns: () => boolean,
+    private controller: AbortController, private owns: () => boolean, private close?: () => void,
   ) {
-    this.created = tm.get(id)?.created_at
+    const owner = tm.get(id)
+    this.created = owner?.created_at
+    this.tools = JSON.stringify(owner?.tool_whitelist)
     this.nonce = request.nonce
     this.url = request.url
+    const policy = policyKey(getConfig())
+    const check = () => {
+      try { this.current() } catch { this.revoke() }
+    }
+    const securityChanged = (next: CompanionConfig) => {
+      try { if (policyKey(next) !== policy) this.revoke() } catch { this.revoke() }
+    }
+    const unwatch = tm.observeThreadAccess(check)
+    configEvents.on(CONFIG_CHANGE_EVENT, securityChanged)
+    controller.signal.addEventListener("abort", this.revoke, { once: true })
+    this.release = () => {
+      unwatch()
+      configEvents.off(CONFIG_CHANGE_EVENT, securityChanged)
+      controller.signal.removeEventListener("abort", this.revoke)
+    }
     turns.set(id, this)
+  }
+
+  private revoke = () => {
+    this.retired = true
+    // A send failure must not roll back a policy update. The router's
+    // finally block retries the same receipt if the socket is still current.
+    try { this.close?.() } catch { /* no other connection is eligible */ }
   }
 
   current = () => {
     if (this.retired) return false
     const owner = eligible(this.tm, this.id)
     if (!owner || !this.created || owner.created_at !== this.created || this.controller.signal.aborted ||
+        JSON.stringify(owner.tool_whitelist) !== this.tools ||
         !this.owns() || !connected(this.session) || turns.get(this.id) !== this ||
         this.execution && owner.last_run_execution_id !== this.execution) {
-      this.retired = true
+      this.revoke()
       return false
     }
     return true
@@ -115,6 +158,7 @@ export class TaskWindowTurn {
   }
 
   finish() {
+    this.release()
     this.retired = true
     if (turns.get(this.id) === this) turns.delete(this.id)
   }

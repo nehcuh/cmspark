@@ -1,4 +1,4 @@
-import { hasTaskWindow, stopTaskWindow, taskWindowAvailable, taskWindowNonce, TaskWindowTurn,
+import { hasTaskWindow, stopTaskWindow, taskWindowAvailable, taskWindowNonce, taskWindowReceipt, TaskWindowTurn,
   TASK_WINDOW_ERROR, validTaskWindowTurn } from "./llm/task-window"
 import { clientThreadFrame } from "./threads/client-view"
 import { armDesktopMaximum, desktopMaximumStatus, hasDesktopMaximum, reviewDesktopMaximum, revokeDesktopMaximum } from "./computer/desktop-maximum"
@@ -1007,7 +1007,7 @@ export async function handleMessage(
 ): Promise<any> {
   const releaseAdmission = beginProjectRunAdmission(msg?.type, msg?.thread_id)
   const windowResult = msg?.type === "chat.create" && taskWindowNonce(msg.task_window?.nonce)
-    ? { completed: false } : undefined
+    ? taskWindowReceipt(msg.thread_id, msg.task_window.nonce, session) : undefined
   try {
     const result = await dispatchMessage(msg, services, session, windowResult)
     // Committed project mutations carry their authoritative result; do not re-read after commit.
@@ -1015,10 +1015,7 @@ export async function handleMessage(
   } finally {
     releaseAdmission()
     // Early admission refusals must also retire the worker's pending request.
-    if (windowResult && session?.appsOwnerCurrent?.()) {
-      session.sendToExtension({ type: "task.window.finished", thread_id: msg.thread_id, nonce: msg.task_window.nonce,
-        completed: windowResult.completed })
-    }
+    windowResult?.close(windowResult.completed)
   }
 }
 
@@ -1026,7 +1023,7 @@ async function dispatchMessage(
   msg: any,
   services: Services,
   session?: SessionCallbacks,
-  windowResult?: { completed: boolean },
+  windowResult?: ReturnType<typeof taskWindowReceipt>,
 ): Promise<any> {
   const { type, ...rest } = msg
   // S20: lifecycle stamped this from auth; never forward a client-spoofable field to LLM.
@@ -1287,7 +1284,7 @@ async function dispatchMessage(
       const nativeOwner = session.nativeDialog
       const nativeRunCurrent = () => ownsThreadRun(rest.thread_id, controller) && isCurrentRunGeneration(rest.thread_id, myGeneration)
       const taskWindow = background
-        ? new TaskWindowTurn(rest.task_window, rest.thread_id, threadManager, session, controller, nativeRunCurrent)
+        ? new TaskWindowTurn(rest.task_window, rest.thread_id, threadManager, session, controller, nativeRunCurrent, windowResult?.close)
         : undefined
       let nativeStopCleanup: Promise<void> | undefined
       const stopNativeRun = () => {

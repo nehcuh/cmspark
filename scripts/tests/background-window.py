@@ -61,6 +61,12 @@ CHALLENGES = {
     "split-en": '<p><span>Verific</span><span>ation code</span></p><input name="code">',
     "wide": '<form><input type="submit" value="同意并 授&#8239;权"></form>',
     "spans": '<form><button><span>登</span><span>录</span></button></form>',
+    "owner-input": '<form id="account" action="/login"></form><input form="account" name="member">',
+    "owner-area": '<form id="account" action="/verify"></form><textarea form="account"></textarea>',
+    "owner-select": '<form id="account" action="/oauth/authorize"></form><select form="account"><option>A</option></select>',
+    "owner-button": '<form id="account" action="/login"></form><button form="account">Continue</button>',
+    "owner-style": '<form action="/verify" style="display:contents"><input name="member"></form>',
+    "owner-override": '<form action="/save"><button formaction="/login">Next</button></form>',
     "form-action": '<form method="post" action="/login"><input name="action" type="hidden"><button>Next</button></form>',
     "editable": '<script>document.designMode="on"</script>',
 }
@@ -107,9 +113,12 @@ class Site(BaseHTTPRequestHandler):
               <form id="ordinary" action="/save" method="post"><input type="hidden" name="action" value="save">
               <button id="apply"><span>Apply</span></button></form><output></output>
               <h1>Design inspiration</h1><p>Blog index</p><p>One-time purchase</p>
-              <p>Enter discount code</p><input name="promo" placeholder="Discount code">
+              <form action="/login" hidden><input name="member"></form>
+              <p>Enter discount code</p><input form="ordinary" name="promo" placeholder="Discount code">
               <style>body::before{{content:"";position:fixed;bottom:0;right:0;width:10px;height:10px;
                      pointer-events:none;background:white}}</style>
+              <style>#login-link{{position:relative}}#login-link::after{{content:"";position:absolute;left:0;bottom:0;
+                     width:100%;height:2px;transform:scaleX(.5);pointer-events:none;background:blue}}</style>
               <a href="/login" id="login-link" aria-label="Sign in">登录</a>
               <button aria-haspopup="listbox" aria-controls="choices">private-popup</button>
               <button aria-controls="choices"><span>private-linked</span></button>
@@ -137,8 +146,17 @@ class Site(BaseHTTPRequestHandler):
                          'onsubmit="event.preventDefault();document.querySelector(\'output\').textContent=\'submitted\'">'
                          '<input type="submit" id="finish" hidden value="Sign in"></form>') + caption
             if self.server.scenario == "nested-submit":
-                page = page.replace('<button id="apply"><span>', '<button id="apply" formaction="/login">'
+                page = page.replace('<button id="apply"><span>', '<button id="apply" formaction="/alternate">'
                                     '<span id="caption" role="button">')
+            if self.server.scenario in ("owner-cross", "owner-change", "owner-password", "owner-save"):
+                action = {"owner-cross": "https://other.invalid/form", "owner-change": "/login"}.get(self.server.scenario, "/save")
+                page += f'<form id="remote-owner" action="{action}"></form>'
+                if self.server.scenario == "owner-password":
+                    page += '<input type="password" hidden form="remote-owner">'
+                binding = ('oninput="this.setAttribute(&quot;form&quot;,&quot;remote-owner&quot;)" '
+                           'onchange="document.querySelector(&quot;output&quot;).textContent=&quot;changed&quot;"'
+                           if self.server.scenario == "owner-change" else 'form="remote-owner"')
+                page = page.replace('id="query"', 'id="query" ' + binding)
             page += CHALLENGES.get(self.server.scenario, OBSCURED.get(self.server.scenario, ""))
         self.reply("<!doctype html><meta charset=utf-8>" + page, "text/html")
 
@@ -150,7 +168,7 @@ class Site(BaseHTTPRequestHandler):
             return
         n = len(self.server.requests)
         self.server.requests.append(payload)
-        if n == 3 and self.server.scenario in {"late-stop", "late-reconnect", "stop", "takeover", "adopt", "challenge", "challenge-otp", "challenge-consent", "challenge-submit", "pinned", "navigate", "switch", "reconnect", "moved"}:
+        if n == 3 and self.server.scenario in {"late-whitelist", "late-stop", "late-reconnect", "stop", "takeover", "adopt", "challenge", "challenge-otp", "challenge-consent", "challenge-submit", "pinned", "navigate", "switch", "reconnect", "moved"}:
             self.server.blocked.set()
             if not self.server.release.wait(8):
                 self.server.errors.append("timed out awaiting intervention")
@@ -318,6 +336,8 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             ("evaluate", {"code": "throw new Error()"}),
             ("create_tab", {"url": url + "/user", "active": True}),
         ]
+    if scenario in ("owner-cross", "owner-password", "owner-change"):
+        site.tools = [TOOLS[0], ("type", {"selector": "#query", "value": "sample"})]
     if scenario in ("restricted", "hidden"):
         selector = "#cc-number" if scenario == "restricted" else "#hidden-note"
         site.tools = [TOOLS[0], ("type", {"selector": selector, "value": "x"})]
@@ -404,9 +424,13 @@ def check_ui(ctx, worker, panel, url, site, scenario):
         if scenario.startswith("late-") and site.release.is_set() and task.locator("html[data-awaiting-write]").count():
             if scenario == "late-stop":
                 panel.locator(".cm-task-window-status").get_by_role("button", name="停止").evaluate("b=>b.click()")
+            elif scenario == "late-whitelist":
+                assert panel.evaluate("""()=>chrome.runtime.sendMessage({type:'thread.update',threadId:window.taskThread,
+                    updates:{tool_whitelist:['create_tab','run_progress_propose','get_page_text','get_element_info']}})""").get("ok")
             else:
                 assert panel.evaluate("()=>chrome.runtime.sendMessage({type:'ws.forceReconnect'})").get("ok")
-            panel.wait_for_function("()=>seen.some(f=>f[0]==='task.window.status' && f[1]==='stopped')")
+            panel.wait_for_function("phase=>seen.some(f=>f[0]==='task.window.status' && f[1]===phase)",
+                                    arg="failed" if scenario == "late-whitelist" else "stopped")
             # Deliberately deliver the stale success receipt after the stop.
             task.wait_for_timeout(200)
             task.evaluate("()=>document.dispatchEvent(new Event('deliver'))")
@@ -457,7 +481,15 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert not site.requests and phase == "manual", (phase, len(site.requests))
             expect(target.locator("#query")).to_have_value("")
             expect(target.locator("output")).to_have_text("")
-        elif scenario in ("restricted", "hidden", "role", "role-child", "cross-submit",
+        elif scenario == "late-whitelist":
+            assert active and site.blocked.is_set() and phase == "failed" and len(site.requests) == 4
+            expect(target.locator("#query")).to_have_value("")
+            expect(target.locator("output")).to_have_text("")
+        elif scenario == "owner-change":
+            assert active and phase == "manual" and len(site.requests) == 2
+            expect(target.locator("#query")).to_have_value("sample")
+            expect(target.locator("output")).to_have_text("")
+        elif scenario in ("restricted", "hidden", "role", "role-child", "cross-submit", "owner-cross", "owner-password",
                           "proxy-submit", "proxy-child", "nested-submit") or scenario in OBSCURED:
             # Rejected form operations are terminal tool errors. No retry or success message.
             assert active and phase == "failed" and len(site.requests) == 2
@@ -465,11 +497,12 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             expect(target.locator("#cc-number")).to_have_value("unshared-private-number")
             expect(target.locator("#hidden-note")).to_have_value("hidden-data")
             expect(target.locator("output")).to_have_text("")
-        elif scenario in ("success", "offered", "switch"):
+            expect(target.locator("#query")).to_have_value("")
+        elif scenario in ("success", "offered", "switch", "owner-save"):
             assert phase == "finished" and active
             assert len(site.requests) == len(site.tools) + 1
             results = [r["messages"][-1]["content"] for r in site.requests[1:]]
-            if scenario in ("success", "switch"):
+            if scenario in ("success", "switch", "owner-save"):
                 if scenario == "switch":
                     assert site.blocked.is_set() and typed > 0
                 assert all('"success":true' in s for s in results), results
@@ -542,6 +575,7 @@ def run(scenario, resources):
                 panel.evaluate("""()=>{
                   window.seen = [];
                   chrome.runtime.onMessage.addListener(m=>{
+                    if (m.type === "task.window.status" && m.status) window.taskThread = m.status.threadId
                     if (/^(task.window|thread.list|chat.done|chat.error|chat.aborted|tool.start|tool.result|security.confirmation|error)/.test(m.type))
                         seen.push([m.type, m.status?.phase, m.status?.message, m.tool_name, m.error, m.result?.error])
                   })
@@ -558,7 +592,7 @@ def run(scenario, resources):
 if __name__ == "__main__":
     if sys.platform != "darwin":
         raise SystemExit("Requires macOS sandbox-exec and an isolated Playwright Chromium build.")
-    cases = ("success", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
+    cases = ("success", "late-whitelist", "owner-save", "owner-cross", "owner-password", "owner-change", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
              "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
              "cross-submit", "proxy-submit", "proxy-child", "nested-submit", *CHALLENGES, *OBSCURED, "offered", "stop", "takeover", "adopt",
              "challenge", "challenge-otp", "challenge-consent", "challenge-submit", "pinned", "navigate")

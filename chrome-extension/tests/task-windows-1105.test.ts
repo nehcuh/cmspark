@@ -178,7 +178,7 @@ test("model requests cannot redirect a window, broaden a command, inject script 
   assert.equal(f.focus.length, 0)
 })
 
-for (const loss of ["stop", "focus", "detach", "disconnect"]) {
+for (const loss of ["stop", "focus", "detach", "disconnect", "policy"]) {
   test("a granted action still in transit is revoked in the original document on " + loss, async t => {
     const f = harness(t), id = f.begin()
     assert.ok((await f.open()).success)
@@ -187,6 +187,7 @@ for (const loss of ["stop", "focus", "detach", "disconnect"]) {
       if (loss === "focus") f.event("onFocusChanged", f.win.id)
       if (loss === "detach") f.event("onDetached", f.tab.id)
       if (loss === "disconnect") f.sw.disconnect()
+      if (loss === "policy") f.sw.finish(threadId, f.sent[0].task_window.nonce, false)
     }
     assert.equal((await f.run(f.click())).success, false)
     assert.deepEqual(f.actions, [])
@@ -199,7 +200,7 @@ for (const loss of ["stop", "focus", "detach", "disconnect"]) {
   })
 }
 
-for (const loss of ["stopped", "adopted", "other tab", "detached", "pinned", "new window", "navigation",
+for (const loss of ["stopped", "policy", "adopted", "other tab", "detached", "pinned", "new window", "navigation",
   "replaced", "login", "lost socket", "different document", "wrong sender", "duplicate injection", "disconnect"]) {
   test("authority is checked after queued work and at mutation — " + loss, async t => {
     const f = harness(t), id = f.begin()
@@ -209,6 +210,7 @@ for (const loss of ["stopped", "adopted", "other tab", "detached", "pinned", "ne
     const hold = f.queue.run(27, () => blocker)
     const waiting = f.run(f.click())
     if (loss === "stopped") f.sw.stop(threadId, id)
+    if (loss === "policy") f.sw.finish(threadId, f.sent[0].task_window.nonce, false)
     if (loss === "adopted") f.event("onFocusChanged", f.win.id)
     if (loss === "other tab") f.event("onActivated", { windowId: 91, tabId: 99 })
     if (loss === "detached") f.event("onDetached", 27)

@@ -80,8 +80,8 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   let overlays: Array<{ owner?: Element; box: DOMRectReadOnly }> | undefined
   const collectOverlays = () => {
     const layers: Array<{ owner?: Element; box: DOMRectReadOnly }> = []
-    const transformed = (css: CSSStyleDeclaration) =>
-      [css.transform, css.translate, css.scale, css.rotate, css.offsetPath, css.perspective]
+    const extraTransform = (css: CSSStyleDeclaration) =>
+      [css.translate, css.scale, css.rotate, css.offsetPath, css.perspective]
         .some(value => value && value !== "none")
     for (const node of Array.from(document.querySelectorAll("*"))) {
       const style = getComputedStyle(node)
@@ -100,11 +100,11 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
             css.display === "none" || css.visibility !== "visible" || css.opacity === "0" ||
             !["absolute", "fixed"].includes(css.position)) continue
         const uncertain = [{ box: new DOMRect(0, 0, innerWidth, innerHeight) }]
-        if (transformed(css)) return uncertain
+        if (extraTransform(css)) return uncertain
         let origin: Element | null = null
         for (let p: Element | null = node; p; p = p.parentElement) {
           const parent = getComputedStyle(p)
-          if (transformed(parent) || parent.filter !== "none" || parent.contain !== "none" ||
+          if (parent.transform !== "none" || extraTransform(parent) || parent.filter !== "none" || parent.contain !== "none" ||
               parent.willChange !== "auto") return uncertain
           if (!origin && css.position === "absolute" && parent.position !== "static") origin = p
         }
@@ -120,6 +120,14 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
           px(css.width) + px(css.paddingLeft) + px(css.paddingRight) + px(css.borderLeftWidth) + px(css.borderRightWidth),
           px(css.height) + px(css.paddingTop) + px(css.paddingBottom) + px(css.borderTopWidth) + px(css.borderBottomWidth))
         if (![box.x, box.y, box.width, box.height].every(Number.isFinite)) return uncertain
+        // A simple shrinking underline stays inside its original box. Keep
+        // that entire box as the conservative bound, never shrink the test.
+        if (css.transform !== "none") {
+          const m = new DOMMatrixReadOnly(css.transform)
+          const [ox, oy] = css.transformOrigin.split(" ").map(px)
+          if (!m.is2D || m.b || m.c || m.e || m.f || m.a < 0 || m.a > 1 || m.d < 0 || m.d > 1 ||
+              !(ox >= 0 && ox <= box.width && oy >= 0 && oy <= box.height)) return uncertain
+        }
         layers.push({ box })
       }
     }
@@ -183,6 +191,18 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   const authPath = /\/(?:oauth2?|authorize|login|sign[-_]?in|sso|captcha|verify|otp|consent)(?:\/|$)/i
   // Named form controls shadow instance properties such as action and target.
   const actionOf = (form: HTMLFormElement): string => Reflect.get(HTMLFormElement.prototype, "action", form)
+  // The browser may bind a visible field to a form anywhere in the
+  // document, including an empty or display:contents form with no box.
+  const nativeField = (node: Element) => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement ||
+    node instanceof HTMLSelectElement || node instanceof HTMLButtonElement
+  const formOf = (node: Element) => {
+    const field = node.closest("input,textarea,select,button")
+    return field && nativeField(field) ? field.form : node.closest("form")
+  }
+  const loginAction = (raw: string) => {
+    try { return challenge(raw) || authPath.test(new URL(raw, document.baseURI).pathname) }
+    catch { return true }
+  }
   const needsUser = (node: Element) => {
     if (node.matches('input[type=password],input[type=email],[id*="captcha" i],[name*="captcha" i]')) return true
     if (node.matches("a[href]")) return consent(displayText(node)) || consent(node.getAttribute("aria-label") ?? "")
@@ -193,10 +213,10 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
       node instanceof HTMLInputElement && /^(numeric|tel)$/i.test(node.inputMode || node.type) &&
         node.maxLength >= 1 && node.maxLength <= 8)) return true
     if (node instanceof HTMLIFrameElement) return challenge(node.src) || node.src.includes("challenges.cloudflare.com")
-    if (node instanceof HTMLFormElement) {
-      const action = actionOf(node)
-      return challenge(action) || authPath.test(new URL(action, location.href).pathname)
-    }
+    const form = formOf(node)
+    if (form && loginAction(actionOf(form))) return true
+    if ((node instanceof HTMLButtonElement || node instanceof HTMLInputElement) &&
+        node.hasAttribute("formaction") && loginAction(node.formAction)) return true
     // On button inputs only, the value attribute is the visible caption.
     // It is used locally for refusal and never returned to the model.
     const text = node.matches("input[type=button],input[type=submit]")
@@ -243,6 +263,21 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     }
   }
   const refuse = { status: "unsupported" }
+  const local = (raw: string) => {
+    try {
+      const to = new URL(raw, document.baseURI)
+      return to.origin === location.origin && !to.username && !to.password && /^https?:$/.test(to.protocol) && !authPath.test(to.pathname)
+    } catch { return false }
+  }
+  const permittedForm = (el: Element, form = formOf(el)) => {
+    if (!form) return !el.closest("[form]")
+    const target: string = Reflect.get(HTMLFormElement.prototype, "target", form)
+    if (!local(actionOf(form)) || target && target !== "_self") return false
+    // HTMLFormElement.elements includes associated controls outside the
+    // form. Named children may shadow the instance property.
+    const fields: HTMLFormControlsCollection = Reflect.get(HTMLFormElement.prototype, "elements", form)
+    return !Array.from(fields).some(field => field.matches("input[type=file],input[type=password]"))
+  }
   const controlSelector = "button,a[href],input,textarea,select,[role=button],[role=link]"
   // A label can activate a different, even hidden, native control. A child
   // role cannot override the submission target of its native parent either.
@@ -267,7 +302,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
       if (controls.length >= 24) break
       if (node.matches("button,a,[role=button],[role=link],input[type=button],input[type=submit]") &&
           forwardsClick(node)) continue
-      if (!shown(node) || node.matches(":disabled,[readonly]") || node.closest("[aria-disabled=true],[contenteditable]") ||
+      if (!shown(node) || !permittedForm(node) || node.matches(":disabled,[readonly]") || node.closest("[aria-disabled=true],[contenteditable]") ||
           node instanceof HTMLInputElement && !["text","search","url","button","submit"].includes(node.type) ||
           sensitive(node)) continue
       const text = label(node)
@@ -286,18 +321,8 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   const el = all[0]
   if (all.length !== 1 || !(el instanceof HTMLElement) || el.closest("iframe,[contenteditable],option,datalist,form[target=_blank],a[download]") ||
       el.matches(":disabled,[aria-disabled=true]") || el.closest("[aria-disabled=true]")) return refuse
-  const form = el.closest("form")
-  const local = (raw: string) => {
-    try {
-      const to = new URL(raw, document.baseURI)
-      return to.origin === location.origin && !to.username && !to.password && /^https?:$/.test(to.protocol) && !authPath.test(to.pathname)
-    } catch { return false }
-  }
-  if (form) {
-    const target: string = Reflect.get(HTMLFormElement.prototype, "target", form)
-    if (!local(actionOf(form)) || target && target !== "_self" ||
-        Element.prototype.querySelector.call(form, "input[type=file],input[type=password]")) return refuse
-  }
+  const form = formOf(el)
+  if (!permittedForm(el, form)) return refuse
   if (sensitive(el) || privateField(el)) return refuse
   if (op.name === "get_element_info") {
     return { status: "ok", tag: el.tagName.toLowerCase(), label: label(el) }
@@ -336,7 +361,8 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   } else return refuse
   el.dispatchEvent(new Event("input", { bubbles: true }))
   if (!safe()) return { status: "manual" }
-  if (!el.isConnected || !shown(el) || el.value !== nextValue) return refuse
+  if (!el.isConnected || formOf(el) !== form || !permittedForm(el, form) || !shown(el) ||
+      el.matches(":disabled,[readonly],[aria-disabled=true]") || sensitive(el) || el.value !== nextValue) return refuse
   el.dispatchEvent(new Event("change", { bubbles: true }))
   return { status: "ok" }
 }

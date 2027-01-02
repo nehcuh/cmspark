@@ -4,7 +4,17 @@
 
 - Companion 的 `task-window-1105` 覆盖消息格式、连接、执行、工具声明、取消和历史分支。同一连接的普通页与后台页共用模型调用编号时，`ws-tool-forward` 核对两份结果、迟到回执及进度卡片的归属。`task-tabs-server-path-848` 在实际分派器的确认、转发和返回三个阶段更换所有者或权限。
 - 扩展的 `task-windows-1105` 覆盖排队、移走、换页、失联和文档内写入前的校验。`ws-client-orphan-socket` 检查连接切换不重发旧授权。
-- macOS 上先 `nvm use`、`node scripts/version-lockstep.mjs --check`，再分别对 Companion 和扩展执行 `npm run build`。用 `uv run --no-project --with playwright playwright install chromium` 准备 Chromium。仓库根目录执行 `uv run --no-project --with playwright python scripts/tests/background-window.py`。可追加场景名，例如 `switch reconnect takeover`。`draft draft-edit draft-rejected` 延迟真实发送回执并切换对话。`otp label authorize challenge-consent` 区分启动和工作期间的验证页面。`split-zh split-en spans wide` 覆盖跨元素或带特殊空格的验证提示。`form-action cross-submit` 用同名字段遮盖真实表单属性，普通同站表单仍需成功。`proxy-submit proxy-child nested-submit` 通过标签、子元素和按钮内层角色尝试触发其他提交目标。`two-step step-zh code-pin` 要求中英文二次验证在模型调用前转交，折扣码仍需列入普通页控件。`offscreen clipped covered veil nested-veil generated translated scaled offset` 验证按钮在视口之外、受裁切和被弹窗或可穿透遮罩覆盖时没有被点击。`late-stop late-reconnect` 在隔离的网页执行环境里延迟一份真正获批的回执，验证停止或断线后交付这份回执也没有填入文字。
+- macOS 上先 `nvm use`、`node scripts/version-lockstep.mjs --check`，再分别对 Companion 和扩展执行 `npm run build`。用 `uv run --no-project --with playwright playwright install chromium` 准备 Chromium。仓库根目录执行 `uv run --no-project --with playwright python scripts/tests/background-window.py`。可追加一组场景名，例如 `switch reconnect takeover`。
+
+| 场景 | 核对结果 |
+| --- | --- |
+| `draft draft-edit draft-rejected` | 发送回执延迟期间切换对话，保留各自的草稿。 |
+| `otp label authorize challenge-consent split-zh split-en spans wide two-step step-zh code-pin` | 启动时的中英文验证页不进入模型，中途出现提示则转交用户。普通折扣码仍可见。 |
+| `form-action cross-submit proxy-submit proxy-child nested-submit` | 同名字段、标签和按钮内部角色不能更改实际提交目标。 |
+| `owner-input owner-area owner-select owner-button owner-style owner-override` | 登录表单位于控件外，或自身没有可见边框，仍应在模型调用前转交。 |
+| `owner-save owner-cross owner-password owner-change` | 允许关联普通同站表单，拒绝跨站或含密码的表单。输入时改绑登录表单后不再派发 `change` 事件。 |
+| `offscreen clipped covered veil nested-veil generated translated scaled offset` | 裁切、遮挡、移出视口或覆盖定位伪元素时，目标按钮无事件。局部装饰不应阻挡远处普通控件。 |
+| `late-stop late-reconnect late-whitelist` | 在网页隔离环境内暂缓交付已批准的写入许可。停止、断线或收紧工具权限后再交付，输入框保持空白。 |
 
 复验 macOS 安装包时，把解出的应用路径作为 `--app /path/to/CMspark.app` 传给 `background-window.py`。这会先核对应用签名，随后使用包内的 Node、服务与扩展。若本机已启动桌面端，协议与协作脚本 `scripts/tests/packaged-panel.py` 可加 `--private-port` 运行。默认仍要求生产端口空闲。
 
