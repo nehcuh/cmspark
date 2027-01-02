@@ -4,7 +4,7 @@
 |-------|--------|
 | **Range** | `4a2d02f..474df7e` (main pull) |
 | **Repo** | `C:\Users\HuChen\Projects\cmspark` |
-| **Diff artifact** | [`docs/audit/reviews/s45-main-pull-diff-20260805.patch`](./s45-main-pull-diff-20260805.patch) |
+| **Diff artifact** | [4a2d02f..474df7e](https://github.com/nehcuh/cmspark/compare/4a2d02fe2a0e63262f832bc1bea5f59ae4e91b98..474df7eebe20fd830b6fb5d066d4673b7e1f87e2) |
 | **Lane** | Architecture (module boundaries, dual topology busy SoT, RunBusy pure layer, Trust algebra, ADR-020, packaging honesty) |
 | **Evidence** | `[inspected]` patch + live tip sources (no runtime bake-off in this lane) |
 | **Themes** | #122 M3' floors + run-scoped RunBusy · #123 process-path · #124 active-thread RunBusy · S44 upload busy ownership · 0.4.0 Qwen packaging |

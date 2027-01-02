@@ -17,7 +17,7 @@ export function RecentWorkbenchMeetings({ connected, active = true, recording, o
   onDeleted?: (meetingId: string) => void
 }) {
   const [rows, setRows] = useState<Recent[]>([])
-  const [message, setMessage] = useState("")
+  const [message, setMessage] = useState("正在读取…")
   const [revision, refresh] = useState(0)
   const [armed, setArmed] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -51,7 +51,7 @@ export function RecentWorkbenchMeetings({ connected, active = true, recording, o
       if (reply.type !== "meeting.list_result" || !Array.isArray(reply.meetings)) throw new Error()
       const meetings = reply.meetings as Recent[]
       setRows(limit == null ? meetings : meetings.slice(0, limit))
-      setMessage(meetings.length ? "" : "暂无会议记录")
+      setMessage("")
     }).catch(() => { if (current) setMessage("读取失败，请重试。") })
     window.addEventListener("focus", visible)
     document.addEventListener("visibilitychange", visible)
@@ -83,7 +83,17 @@ export function RecentWorkbenchMeetings({ connected, active = true, recording, o
       {onShowAll && <button type="button" className="cm-p-link" onClick={onShowAll}>全部</button>}
       <button className="cm-p-link" disabled={!connected} onClick={() => refresh(v => v + 1)}>{onShowAll && <IconRefresh size={14} />}刷新</button>
     </div>
-    <div role="status">{connected ? message : "连接 Companion 后查看最近会议"}</div>
+    <div role="status">
+      {connected && onShowAll && !message && !rows.length
+        ? <div className="cm-recent-empty">
+            <svg viewBox="0 0 80 40" width="80" height="40" fill="none" aria-hidden="true">
+              <path d="M4 19v2m6-9v16m6-12v8m6-17v26m6-21v16m6-10v4m6-17v30m6-24v18m6-14v10m6-14v18m6-12v6m6-10v14m6-8v2"
+                stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+            </svg>
+            <div><strong>暂无会议记录</strong><span>会议结束后，可以在这里回看转写和纪要。</span></div>
+          </div>
+        : connected ? message || (rows.length ? "" : "暂无会议记录") : "连接 Companion 后查看最近会议"}
+    </div>
     {connected && rows.map(row => <div className="cm-recent-meeting-row" key={row.id}>
       <button className="cm-p-link" disabled={recording} onClick={() => onSelect(row.id)}>{row.title} · {new Date(row.started_at).toLocaleString()}</button>
       {armed === row.id

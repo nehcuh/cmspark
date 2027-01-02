@@ -214,7 +214,7 @@ listen-first 后，第一轮 `chat.create` 可能在 MCP `connected` 之前快�
 | B1 | 活文档 grep + run-progress tests |
 | B2 | `bash scripts/tests/test-package-gates.sh` |
 | B3 | companion ws-auth + healthz + 新 hang/offered-catalog 测试 |
-| 回归 | W1e `scratch/w1e-replay.ts`；不要全仓陪跑除非碰 shell |
+| 回归 | W1e `scripts/w1e-replay.ts`；不要全仓陪跑除非碰 shell |
 
 ---
 

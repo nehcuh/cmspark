@@ -4,6 +4,8 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react"
 import { useAgentStore } from "../store/agentStore"
+import { REVIEW_ACTIONS } from "../mode/surface-by-tool"
+import { codingPreviewLabel } from "../utils/confirmation-preview"
 import type { SecurityConfirmationRequest } from "../types"
 import { composerFocusTarget, isVisibleFocusTarget } from "../navigation/focus-return"
 import { tokens, riskColorDark, riskLabel } from "../ui/tokens"
@@ -27,6 +29,9 @@ export function guiTemplateNeedsFullPreview(request: SecurityConfirmationRequest
 
 export function minimalConfirmHint(request: SecurityConfirmationRequest): string {
   if (request.require_image_review) return "请在确认台查看完整窗口图与接收方或点击位置，再决定是否允许。"
+  if (request.tool_name === "acp_start_session") return "请核对助手、项目和原文。批准仅限本轮。"
+  if (request.tool_name === "acp_permission") return "请核对项目和文件。仅允许这一次读取。"
+  if (request.tool_name === "acp_apply_diff") return "请核对目标和修改内容。确认后会写入项目。"
   if (guiTemplateNeedsFullPreview(request)) return "文件模板的完整目标与参数在确认台展示；请查看后逐次批准。"
   if (request.nonce_challenge) return "此确认需要输入确认码 — 请在确认台完成。"
   if (request.expert_team) return "组队任务切片在确认台完整可见可编辑 — 请在确认台查看后批准。"
@@ -54,6 +59,9 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
   /** P1 CORR-04: block double-submit while waiting for companion resolved */
   const [respondingIds, setRespondingIds] = useState<Set<string>>(() => new Set())
 
+  const codingLabel = codingPreviewLabel(request?.tool_name)
+  const needsCodingReview = !!codingLabel && (compact || !request?.full_preview)
+
   // Reset checkbox when queue head changes
   useEffect(() => {
     setEnterpriseTrust(false)
@@ -78,7 +86,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
       if (!request) return
       if (respondingIds.has(request.confirmation_id)) return
       const needsNonce = !!request.nonce_challenge
-      if (approved && (needsNonce || request.require_image_review || request.expert_team || guiTemplateNeedsFullPreview(request))) return
+      if (approved && (needsCodingReview || needsNonce || request.require_image_review || request.expert_team || guiTemplateNeedsFullPreview(request))) return
       // F-S1: stamp-first; multi-agent without worker_id → deny-safe (no wrong abort)
       const multiAgentContext = !!(
         request.worker_id ||
@@ -102,7 +110,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
         add_to_whitelist: [],
         stop_thread_id: stopThread && stopTargetId ? stopTargetId : undefined,
         add_to_enterprise_session_trust:
-          approved && !stopThread && enterpriseTrust && request.offer_enterprise_session_trust === true
+          approved && !stopThread && !codingLabel && enterpriseTrust && request.offer_enterprise_session_trust === true
             ? true
             : undefined,
       }, () => {
@@ -125,7 +133,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
         }
       }
     },
-    [request, activeThreadId, dispatch, enterpriseTrust, respondingIds],
+    [request, activeThreadId, dispatch, enterpriseTrust, respondingIds, needsCodingReview, codingLabel],
   )
 
   // Focus deny while a request is up. The parent unmounts this bar with the
@@ -159,7 +167,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
   useEffect(() => {
     if (!request) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault()
         respond(false)
       }
@@ -172,8 +180,9 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
 
   const color = riskColorDark(request.risk_level)
   const label = riskLabel(request.risk_level)
+  const reviewAction = REVIEW_ACTIONS.get(request.tool_name)
   const needsNonce = !!request.nonce_challenge
-  const needsCockpit = needsNonce || !!request.require_image_review || !!request.expert_team || guiTemplateNeedsFullPreview(request)
+  const needsCockpit = needsCodingReview || needsNonce || !!request.require_image_review || !!request.expert_team || guiTemplateNeedsFullPreview(request)
   const workerLabel =
     request.worker_role_label ||
     (request.worker_id ? `worker ${request.worker_id.slice(0, 8)}` : null)
@@ -189,7 +198,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
   })
   const queueLen = queue.length
   const queueTail = queue.slice(1, 4)
-  const offerEnterprise = request.offer_enterprise_session_trust === true && !needsCockpit
+  const offerEnterprise = request.offer_enterprise_session_trust === true && !needsCockpit && !codingLabel
   const familyLabel =
     request.tool_name === "netsec_port_scan"
       ? "netsec 扫描"
@@ -240,8 +249,8 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
           }
         >
           {label} ·{" "}
-          <span style={{ fontFamily: tokens.fontMono, color: tokens.text }}>
-            {request.tool_name}
+          <span style={{ fontFamily: reviewAction ? tokens.font : tokens.fontMono, color: tokens.text }}>
+            {reviewAction || request.tool_name}
           </span>
           {queueLen > 1 && (
             <span
@@ -267,7 +276,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
           }}
           disabled={needsCockpit}
           title={
-            needsNonce
+            needsCodingReview ? "请先在确认台核对编程请求" : needsNonce
               ? "请在确认台输入确认码后允许"
               : request.expert_team
                 ? "组队切片请在确认台查看并编辑后批准"
@@ -363,6 +372,12 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
           </span>
         )}
       </div>
+      {codingLabel && (request.full_preview || request.code_preview) ? (
+        <pre tabIndex={0} aria-label={codingLabel} style={{ maxHeight: "23vh", overflow: "auto", whiteSpace: "pre-wrap",
+          overflowWrap: "anywhere", color: tokens.darkText, fontFamily: tokens.font, fontSize: 12, lineHeight: 1.5 }}>
+          {request.full_preview || request.code_preview}
+        </pre>
+      ) : null}
       {workerLabel && (
         <div style={{ fontSize: 10, color: tokens.darkWarning, marginBottom: 4 }}>
           来自 <strong>{workerLabel}</strong>
@@ -373,7 +388,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
         </div>
       )}
       <div style={{ color: tokens.darkMuted, marginBottom: 8, fontSize: 10, lineHeight: 1.45 }}>
-        {minimalConfirmHint(request)}
+        {needsCodingReview ? "请在确认台核对这次编程请求。" : minimalConfirmHint(request)}
       </div>
       {offerEnterprise && (
         <label
@@ -413,7 +428,7 @@ export function MinimalConfirm({ compact = false }: { compact?: boolean } = {}) 
           }}
           disabled={needsCockpit}
           title={
-            needsNonce
+            needsCodingReview ? "请先在确认台核对编程请求" : needsNonce
               ? "请在确认台输入确认码后允许"
               : request.expert_team
                 ? "组队切片请在确认台查看并编辑后批准"

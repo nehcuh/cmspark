@@ -24,7 +24,7 @@ const styles: Record<string, CSSProperties> = {
     display: "flex",
     flexDirection: "column",
     padding: "8px 14px 12px",
-    background: tokens.bgElevated,
+    background: tokens.bg,
     flexShrink: 0,
     position: "relative" as const,
   },

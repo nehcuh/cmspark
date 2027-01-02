@@ -1,47 +1,47 @@
-// Generate crisp extension and app icons from the shared CMspark geometry.
-import { writeFileSync, mkdirSync, existsSync } from "node:fs"
+// Render static and tray icons together. Desktop-only builds consume the committed files.
+import { mkdirSync, writeFileSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
-import { renderMark, encodePNG, markSvg } from "../../scripts/lib/brand-icon.mjs"
-const assetsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "assets")
-if (!existsSync(assetsDir)) mkdirSync(assetsDir, { recursive: true })
+import sharp from "sharp"
+import { miniArtwork } from "../src/shared/brand-mark.ts"
+import { encodeICO, trayArtwork } from "../../scripts/lib/brand-icon.mjs"
 
-// Chrome extension icons (connection mark)
-for (const size of [16, 32, 48, 64, 128]) {
-  const pixels = renderMark(size, "green")
-  const png = encodePNG(size, size, pixels)
-  const out = join(assetsDir, `icon${size}.png`)
-  writeFileSync(out, png)
-  console.log(`  icon${size}.png (${png.length} bytes)`)
+const assets = join(dirname(fileURLToPath(import.meta.url)), "../assets")
+const desktop = join(assets, "../../companion/assets")
+const iconset = join(assets, "CMspark.iconset")
+mkdirSync(desktop, { recursive: true })
+mkdirSync(iconset, { recursive: true })
+async function render(artwork, size) {
+  const density = Math.max(72, Math.ceil(size * 2 * 72 / 256))
+  return sharp(Buffer.from(artwork), { density })
+    .resize(size, size).png({ compressionLevel: 9 }).toBuffer()
+}
+const cache = new Map()
+async function png(size) {
+  if (!cache.has(size)) {
+    cache.set(size, await render(miniArtwork, size))
+  }
+  return cache.get(size)
 }
 
-// Also write the base icon.png (128px master)
-const master128 = encodePNG(128, 128, renderMark(128, "green"))
-writeFileSync(join(assetsDir, "icon.png"), master128)
-console.log(`  icon.png (${master128.length} bytes)`)
-
-// Larger icons for macOS .icns (.iconset folder)
-const iconsetDir = join(assetsDir, "CMspark.iconset")
-if (!existsSync(iconsetDir)) mkdirSync(iconsetDir, { recursive: true })
-
-const iconsetSizes = [
-  [16, "icon_16x16.png"],
-  [32, "icon_16x16@2x.png"],
-  [32, "icon_32x32.png"],
-  [64, "icon_32x32@2x.png"],
-  [128, "icon_128x128.png"],
-  [256, "icon_128x128@2x.png"],
-  [256, "icon_256x256.png"],
-  [512, "icon_256x256@2x.png"],
-  [512, "icon_512x512.png"],
-  [1024, "icon_512x512@2x.png"],
-]
-for (const [size, name] of iconsetSizes) {
-  const png = encodePNG(size, size, renderMark(size, "green", true))
-  writeFileSync(join(iconsetDir, name), png)
-  console.log(`  ${name} (${png.length} bytes)`)
+writeFileSync(join(assets, "brand-mark.svg"), miniArtwork + "\n")
+for (const size of [16, 32, 48, 64, 128]) writeFileSync(join(assets, `icon${size}.png`), await png(size))
+writeFileSync(join(assets, "icon.png"), await png(128))
+for (const size of [16, 32, 128, 256, 512]) {
+  const name = `icon_${size}x${size}`
+  writeFileSync(join(iconset, name + ".png"), await png(size))
+  writeFileSync(join(iconset, name + "@2x.png"), await png(size * 2))
 }
+const frames = []
+for (const size of [16, 24, 32, 48, 64, 128, 256]) frames.push({ size, png: await png(size) })
+writeFileSync(join(desktop, "cmspark.ico"), encodeICO(frames))
+writeFileSync(join(desktop, "cmspark.png"), await png(256))
 
-console.log("\nConnection icon generation complete!")
-
-writeFileSync(join(assetsDir, "brand-mark.svg"), markSvg())
+for (const scheme of ["green", "red", "yellow", "template"]) {
+  const artwork = trayArtwork(miniArtwork, scheme)
+  const images = []
+  for (const size of [16, 24, 32, 48]) images.push({ size, png: await render(artwork, size) })
+  const base = join(desktop, `tray-icon-${scheme}`)
+  writeFileSync(base + ".png", images.find(image => image.size === 32).png)
+  writeFileSync(base + ".ico", encodeICO(images))
+}

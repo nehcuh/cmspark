@@ -1,3 +1,4 @@
+import { llmProtocol, sameModelEndpoint } from "../src/llm/protocol"
 // OwnedFS + inert transport: actual handler, source-extracted lifecycle/receiver,
 // and source-extracted extension reducer. No listener, browser or daemon starts.
 import test from "node:test"
@@ -46,7 +47,8 @@ const stateDeclarations = store.statements.flatMap(node => ts.isVariableStatemen
 assert.equal(stateDeclarations.length, 1)
 const initialExpression = stateDeclarations[0].initializer
 assert.ok(initialExpression)
-const draftFunctions = ["sameValue", "createSettingsDraft", "editSettingsDraft", "receiveSettingsSnapshot", "prepareSettingsSubmission", "resolveSettingsConflict", "acknowledgeSettingsSubmission", "compareSettingsRevisions"].map(name => functionText(draft, name)).join("\n")
+const draftFunctions = draft.statements.filter(ts.isFunctionDeclaration)
+  .map(fn => functionText(draft, fn.name!.text)).join("\n")
 function constantText(source: ts.SourceFile, name: string) {
   const declarations = source.statements.filter(ts.isVariableStatement)
     .flatMap(node => [...node.declarationList.declarations])
@@ -55,6 +57,7 @@ function constantText(source: ts.SourceFile, name: string) {
   return `const ${declarations[0].getText(source)};`
 }
 const consumerCode = [
+  constantText(draft, "credentialRecipients"),
   draftFunctions,
   constantText(effort, "orderedEfforts"),
   functionText(effort, "isReasoningEffort"),
@@ -83,7 +86,7 @@ test("#806 actual config producers and source consumers preserve draft provenanc
     const { handleConfigFamily } = await import("../src/message-router/handlers/config")
     const { redactConfigForWire } = await import("../src/config-redact")
     let frames: any[] = [], state: any
-    const context: any = { getConfigSnapshot: config.getConfigSnapshot, redactConfigForWire,
+    const context: any = { llmProtocol, sameModelEndpoint, getConfigSnapshot: config.getConfigSnapshot, redactConfigForWire,
       broadcastToClients: (frame: any) => frames.push(JSON.parse(JSON.stringify(frame))),
       mcpManager: { applyConfig: async () => {} }, logger: { warn: () => {} }, WebSocket: { OPEN: 1 },
       dispatch: (action: any) => { state = context.agentReducer(state, action) } }

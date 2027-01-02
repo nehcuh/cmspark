@@ -1,3 +1,4 @@
+import { clientThreadFrame } from "../threads/client-view"
 import { withoutToolReply } from "../tool/delivery-outcome"
 import { revokeDesktopMaximum, desktopMaximumStatus } from "../computer/desktop-maximum"
 import { releaseCompanionUiRects } from "../computer/companion-ui-rects"
@@ -411,7 +412,7 @@ export function applyConnectionCloseGracePeriod(closedWs?: WebSocket): void {
  */
 export function broadcastToClients(data: any, recipients: "authenticated" | "extension" | "tray" = "authenticated"): void {
   if (!wss) return
-  const message = JSON.stringify(data)
+  const message = JSON.stringify(clientThreadFrame(data))
   for (const client of wss.clients) {
     const auth = wsAuth.get(client)
     if (client.readyState !== WebSocket.OPEN || auth?.authenticated !== true) continue
@@ -730,7 +731,7 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
   console.log(`[cmspark-agent] Model: ${config.llm.model_name} @ ${config.llm.base_url}`)
 
   // Vision model health check
-  if (config.vision?.enabled) {
+  if (config.vision?.enabled && (config.vision.protocol ?? "openai") === "openai") {
     try {
       const visionUrl = normalizeVisionBaseUrl(config.vision.base_url)
       const { throwIfLlmEndpointBlocked } = await import("../security")
@@ -1493,6 +1494,7 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
             { threadManager: requireRt().getThreadManager(), skillEngine: requireRt().getSkillEngine(), historyStore: requireRt().getHistoryStore() },
             {
               sendToExtension: (data: any) => {
+                data = clientThreadFrame(data)
                 if (ws.readyState === WebSocket.OPEN) {
                   ws.send(JSON.stringify(data))
                 }
@@ -1545,7 +1547,7 @@ export async function startServer(options: { onShutdown?: () => void } = {}) {
                   { originWs: ws, signal },
                 ),
               broadcast: (data: any) => {
-                const message = JSON.stringify(data)
+                const message = JSON.stringify(clientThreadFrame(data))
                 for (const client of clients) {
                   try {
                     // Y-e: mirror broadcastToClients (X3) — never fan out to

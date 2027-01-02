@@ -7,7 +7,7 @@ enum MiniAppearance {
 
   // The Swift tray also runs as a standalone executable. Keep this self-contained
   // SVG in the binary so the Mini doesn't need a bundle, file lookup or WebView.
-  static func cat(smiling: Bool, opaque: Bool) -> NSImage? {
+  static func cat(smiling: Bool, opaque: Bool, badge: String = "") -> NSImage? {
     let eyes = smiling
       ? ##"<path d="M11.7 24Q14.4 19.4 17.1 24M28.9 24Q31.6 19.4 34.3 24" fill="none" stroke="#fffdf7" stroke-width="2.3" stroke-linecap="round"/>"##
       : ##"<ellipse cx="14.6" cy="23.4" rx="2.1" ry="3.1" fill="#fffdf7"/><ellipse cx="31.4" cy="23.4" rx="2.1" ry="3.1" fill="#fffdf7"/>"##
@@ -33,6 +33,7 @@ enum MiniAppearance {
       </g>
       <path d="M10 38.8C9.6 33.5 18.4 32 18.5 38.8C18.6 42.1 10.3 42.3 10 38.8ZM36 38.8C36.4 33.5 27.6 32 27.5 38.8C27.4 42.1 35.7 42.3 36 38.8Z"
             fill="#d9d2ff" stroke="#fffaf7" stroke-width="1.3"/>
+      \##(badge)
     </svg>
     """##
     return NSImage(data: Data(svg.utf8))

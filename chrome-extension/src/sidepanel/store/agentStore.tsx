@@ -16,9 +16,10 @@ import type { ConnectionState, Thread, Message, SkillMeta, OperationRecord, Fail
 import { reduceComputerTaskEvent } from "../utils/computer-utils"
 import type { KnowledgeDraftSuggestion } from "../utils/knowledge-preview"
 import { normalizeDocumentWarning } from "../utils/document-warning"
-import { acknowledgeSettingsSubmission, compareSettingsRevisions, createSettingsDraft, editSettingsDraft, receiveSettingsSnapshot, resolveSettingsConflict, type SettingsDraft, type SettingsSubmission } from "../utils/settings-draft"
+import { acknowledgeSettingsSubmission, compareSettingsRevisions, createSettingsDraft, editModelSettings, receiveSettingsSnapshot, resolveModelSettingsConflict, type SettingsDraft, type SettingsSubmission } from "../utils/settings-draft"
 import { isImmediateSaveInFlight } from "../utils/settings-save-guard"
 import { pruneCodingSessionCache, codingSessionMembership } from "../utils/coding-session-cache"
+import { codingDraft, disconnectDrafts, editDrafts, settleDraft, type CodingDrafts, type Continuation, type DraftAction } from "../coding-handoff/drafts"
 import { parseCodingHistory, type CodingHistory } from "../coding-handoff/history"
 import type { ConversationFontSize } from "../utils/conversation-font"
 
@@ -53,6 +54,11 @@ export type CodingSessionState = {
   displayName?: string
   state: string
   executionPhase?: "preparing" | "running" | "closing" | "released"
+  terminalKind?: "closed" | "failed" | "cancelled"
+  stopReason?: string
+  continuation?: Continuation
+  resumeAvailable?: boolean
+  parentSessionId?: string
   operationError?: string
   progressTail?: string
   handback?: string
@@ -95,6 +101,11 @@ export type CodingSessionEvent = {
   agent_id?: string
   state?: string
   execution_phase?: CodingSessionState["executionPhase"]
+  terminal_kind?: CodingSessionState["terminalKind"]
+  stop_reason?: string
+  continuation?: Continuation
+  parent_session_id?: string
+  resume_available?: boolean
   progress_tail?: string
   handback?: string
   error?: string
@@ -122,6 +133,11 @@ export function selectCodingSession(
   const id = state.codingSessionIdByThread[threadId]
   const session = id ? state.codingSessionsById[id] : undefined
   return session?.threadId === threadId ? session : null
+}
+
+export type CodingPatchReceipt = {
+  sessionId: string; threadId: string
+  applied: string[]; skipped: Array<{ path: string; reason: string }>
 }
 
 /** One bounded notice for the currently selected owner's operation, including retired rows. */
@@ -405,10 +421,12 @@ export interface AgentState {
    * 编程接力 ACP live session (acp.session.event). null = none.
    * Not L2 computer-use — separate Composition handoff surface.
    */
+  codingDrafts: CodingDrafts
   codingSessionsById: Record<string, CodingSessionState>
   codingSessionIdByThread: Record<string, string>
   codingSessionIdsByThread: Record<string, string[]>
   codingHistory?: CodingHistory | null
+  codingPatchReceipt?: CodingPatchReceipt | null
   codingOperationError?: { sessionId: string; threadId: string; error: string } | null
   codingManualEntry?: { sessionId: string; threadId: string; requestId: string; pending: boolean;
     threadRevision: number; selectionRevision: number; commandLine?: string; shell?: "cmd.exe" | "POSIX sh"; error?: string } | null
@@ -491,6 +509,7 @@ export interface AgentState {
       at: number
       shrunk?: boolean
       mode?: "m1" | "m2" | "h1"
+      summaryReuse?: import("../types").SummaryReuse
       rollingSummary?: string
       handoff?: {
         updated_at?: string
@@ -543,7 +562,7 @@ export type AgentAction =
   | { type: "OBSERVE_CODING_HISTORY_CONNECTION"; state: ConnectionState }
   | { type: "SET_THREADS"; threads: Thread[]; listScope?: "active" | "trash" | "all" }
   | { type: "REMEMBER_THREAD"; threadId: string }
-  | { type: "COMMIT_NAVIGATION"; decision: { ignored: false; layer: "session" | "projects"; activeThreadId: string | null; selectThread: false | string; homeCopy: string | null; remembered: string | null }; historyRequestId?: string }
+  | { type: "COMMIT_NAVIGATION"; decision: { ignored: false; layer: "session" | "projects"; activeThreadId: string | null; selectThread: false | string; homeCopy: string | null; remembered: string | null }; fromSelectionRevision: number; historyRequestId?: string }
   | { type: "NAVIGATE"; layer: "projects" | "project" | "session" | "recent" | "tools"; projectId: string | null }
   | { type: "SET_ACTIVE_THREAD"; threadId: string | null; historyRequestId?: string }
   | { type: "BEGIN_THREAD_FORK"; operationId: string; sourceThread: string }
@@ -708,9 +727,10 @@ export type AgentAction =
   | { type: "ACP_CANCEL_RECEIPT"; sessionId: string; threadId: string }
   | { type: "ACP_CONTROL_ERROR"; sessionId: string; threadId: string; error: string }
   | { type: "ACP_CONTROL_REQUEST"; sessionId: string; threadId: string }
-  | { type: "ACP_OPERATION_ERROR"; sessionId: string; threadId: string; error: string; threadRevision?: number; selectionRevision?: number }
-  | { type: "ACP_OPERATION_SETTLED"; sessionId: string; threadId: string; threadRevision: number; selectionRevision: number; resultSessionId?: string }
-  | { type: "ACP_OPERATION_REQUEST"; sessionId: string; threadId: string; threadRevision: number; selectionRevision: number }
+  | Extract<DraftAction, { type: "ACP_DRAFT_EDIT" | "ACP_DRAFT_RELEASE" | "ACP_DRAFT_FORWARDED" }>
+  | (Extract<DraftAction, { type: "ACP_OPERATION_ERROR" }> & { threadRevision?: number; selectionRevision?: number; patch?: CodingPatchReceipt })
+  | (Extract<DraftAction, { type: "ACP_OPERATION_REQUEST" | "ACP_OPERATION_SETTLED" }> &
+      { threadRevision: number; selectionRevision: number; patch?: CodingPatchReceipt })
   | { type: "ACP_MANUAL_ENTRY_REQUEST"; sessionId: string; threadId: string; requestId: string; threadRevision: number; selectionRevision: number }
   | { type: "ACP_MANUAL_ENTRY_RESULT"; sessionId: string; threadId: string; requestId: string;
       threadRevision?: number; selectionRevision?: number; commandLine?: string; shell?: "cmd.exe" | "POSIX sh"; error?: string }
@@ -757,6 +777,7 @@ export type AgentAction =
       tokensAfter: number
       shrunk?: boolean
       mode?: "m1" | "m2" | "h1"
+      summaryReuse?: import("../types").SummaryReuse
       rollingSummary?: string
       handoff?: {
         updated_at?: string
@@ -914,6 +935,7 @@ export const initialState: AgentState = {
   appsError: null,
   appsPlatform: null,
   computerTask: null,
+  codingDrafts: {},
   codingSessionsById: {},
   codingSessionIdByThread: {},
   codingSessionIdsByThread: {},
@@ -990,6 +1012,10 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     case "OBSERVE_CODING_HISTORY_CONNECTION":
     case "SET_CONNECTION": {
       if (!["connected", "connecting", "disconnected"].includes(action.state)) return state
+      if (action.state !== "connected" && state.codingDrafts) {
+        const drafts = disconnectDrafts(state.codingDrafts)
+        if (drafts !== state.codingDrafts) state = { ...state, codingDrafts: drafts }
+      }
       const historyRevision = state.codingHistoryConnectionRevision ?? 0
       const codingHistoryConnectionRevision = action.state !== "connected" && state.connectionState === "connected"
         ? historyRevision + 1 : historyRevision
@@ -1040,6 +1066,9 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     case "SET_THREADS":
       return updateThreadList(state, Array.isArray(action.threads) ? action.threads : [], action.listScope)
     case "COMMIT_NAVIGATION": {
+      // Chrome storage can answer in the same React batch as an explicit
+      // selection, before even the latest render ref sees that selection.
+      if (action.fromSelectionRevision !== state.activeThreadSelectionRevision) return state
       const id = action.decision.activeThreadId
       const historyRequestId = action.historyRequestId && id && historySelectThreadId(action.historyRequestId) === id
         ? action.historyRequestId
@@ -1064,7 +1093,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       if (selected === state) return state
       if (selected.activeThreadId === state.activeThreadId &&
           selected.activeThreadSelectionRevision === state.activeThreadSelectionRevision) return selected
-      return { ...selected, pendingThreadFork: null }
+      return { ...selected, pendingThreadFork: null, fleetListOpen: false }
     }
     case "BEGIN_THREAD_FORK":
       if (!action.operationId || !action.sourceThread || action.sourceThread !== state.activeThreadId) return state
@@ -1280,7 +1309,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     case "EDIT_SETTINGS_DRAFT": {
       if (!state.configHydratedFromCompanion) return state
       const draft = state.settingsDraft ?? createSettingsDraft(state.config, state.configRevision ?? "")
-      return { ...state, settingsDraft: editSettingsDraft(draft, action.config),
+      return { ...state, settingsDraft: editModelSettings(draft, action.config),
         settingsSave: state.settingsSave.status === "saved" ? { status: "idle", pending: null } : state.settingsSave }
     }
     case "BEGIN_SETTINGS_SAVE":
@@ -1314,7 +1343,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
     }
     case "RESOLVE_SETTINGS_CONFLICT":
       return state.settingsDraft ? {
-        ...state, settingsDraft: resolveSettingsConflict(state.settingsDraft, action.key, action.choice),
+        ...state, settingsDraft: resolveModelSettingsConflict(state.settingsDraft, action.key, action.choice),
       } : state
     case "SET_UNATTENDED_STATUS":
       return { ...state, unattended: action.unattended }
@@ -1330,6 +1359,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
             at: Date.now(),
             shrunk: action.shrunk,
             mode: action.mode,
+            summaryReuse: action.summaryReuse,
             rollingSummary: action.rollingSummary,
             handoff: action.handoff,
           },
@@ -1855,6 +1885,11 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
         state: e.state ?? previous?.state ?? "running",
         executionPhase: ["preparing", "running", "closing", "released"].includes(e.execution_phase || "")
           ? e.execution_phase : previous?.executionPhase,
+        terminalKind: e.terminal_kind ?? previous?.terminalKind,
+        stopReason: e.stop_reason ?? previous?.stopReason,
+        parentSessionId: e.parent_session_id ?? previous?.parentSessionId,
+        continuation: e.continuation ?? previous?.continuation,
+        resumeAvailable: e.resume_available ?? previous?.resumeAvailable,
         progressTail: e.progress_tail ?? previous?.progressTail,
         handback: e.handback ?? previous?.handback,
         error: e.error ?? previous?.error,
@@ -1886,6 +1921,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       const records = pruneCodingSessionCache({ ...state.codingSessionsById, [next.sessionId]: next }, state.activeThreadId, selection)
       return {
         ...state,
+        codingDrafts: settleDraft(state.codingDrafts, next),
         codingSessionsById: records,
         codingSessionIdsByThread: codingSessionMembership(records, state.codingSessionIdsByThread, selection, next.sessionId),
         // Receiving the first offered row is not a new user selection. It must
@@ -1930,9 +1966,37 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
           stopPending: action.type === "ACP_CONTROL_REQUEST" },
       } }
     }
+    case "ACP_DRAFT_EDIT":
+    case "ACP_DRAFT_RELEASE":
+    case "ACP_DRAFT_FORWARDED": {
+      if (action.type === "ACP_DRAFT_EDIT" && (state.activeThreadId !== action.threadId ||
+          (action.sessionId && state.codingSessionIdByThread[action.threadId] !== action.sessionId))) return state
+      const drafts = editDrafts(state.codingDrafts, action)
+      return drafts === state.codingDrafts ? state : { ...state, codingDrafts: drafts }
+    }
     case "ACP_OPERATION_REQUEST":
     case "ACP_OPERATION_SETTLED":
     case "ACP_OPERATION_ERROR": {
+      if (action.draft) {
+        // Record private delivery for the original owner after a switch. Only
+        // the unchanged visible selection may navigate to an admitted child.
+        const drafts = editDrafts(state.codingDrafts, action)
+        if (drafts === state.codingDrafts) return state
+        const draft = codingDraft(drafts, action.threadId, action.sessionId)
+        const result = action.type === "ACP_OPERATION_SETTLED" && action.resultSessionId
+          ? state.codingSessionsById[action.resultSessionId] : undefined
+        const updated = { ...state, codingDrafts: settleDraft(drafts, result) }
+        if (!result || result.cacheCompacted || result.threadId !== action.threadId ||
+            result.agentId !== action.draft.recipient || result.parentSessionId !== (action.sessionId || undefined) ||
+            draft?.revision !== draft?.submission?.revision ||
+            state.activeThreadId !== action.threadId || state.activeThreadSelectionRevision !== action.threadRevision ||
+            state.activeCodingSelectionRevision !== action.selectionRevision ||
+            (action.sessionId && state.codingSessionIdByThread[action.threadId] !== action.sessionId) ||
+            state.codingSessionIdByThread[action.threadId] === result.sessionId) return updated
+        return { ...updated, codingSessionIdByThread: { ...state.codingSessionIdByThread, [action.threadId]: result.sessionId },
+          activeCodingSelectionRevision: state.activeCodingSelectionRevision + 1,
+          codingOperationError: null, codingManualEntry: null }
+      }
       if (!action.sessionId && state.activeThreadId === action.threadId &&
           action.threadRevision === state.activeThreadSelectionRevision && action.selectionRevision === state.activeCodingSelectionRevision) {
         if (action.type === "ACP_OPERATION_ERROR") return { ...state, processingStatus: action.error.slice(0, 1000) }
@@ -1957,6 +2021,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       if (state.activeThreadId !== row.threadId || state.codingSessionIdByThread[row.threadId] !== row.sessionId ||
           state.activeThreadSelectionRevision !== action.threadRevision || state.activeCodingSelectionRevision !== action.selectionRevision) return state
       return { ...state, codingSessionsById: row.operationError ? { ...state.codingSessionsById, [row.sessionId]: { ...row, operationError: undefined } } : state.codingSessionsById,
+        codingPatchReceipt: action.patch ?? null,
         codingOperationError: action.type === "ACP_OPERATION_ERROR"
         ? { sessionId: row.sessionId, threadId: row.threadId, error: action.error.slice(0, 1000) } : null }
     }
@@ -1995,6 +2060,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       return { ...state, codingSessionIdByThread: selection,
         activeCodingSelectionRevision: state.activeCodingSelectionRevision + 1,
         codingSessionIdsByThread: codingSessionMembership(records, state.codingSessionIdsByThread, selection),
+        codingPatchReceipt: state.codingPatchReceipt?.sessionId === action.sessionId ? null : state.codingPatchReceipt,
         codingOperationError: state.codingOperationError?.sessionId === action.sessionId ? null : state.codingOperationError,
         codingManualEntry: state.codingManualEntry?.sessionId === action.sessionId ? null : state.codingManualEntry,
         codingSessionsById: records,

@@ -1,3 +1,4 @@
+import { useActiveTab } from "../hooks/useActiveTab"
 import { useChatContext } from "../utils/chat-context"
 // Chat message list with streaming support
 
@@ -35,7 +36,6 @@ import { SummarySheet } from "./SummarySheet"
 import { NoticeCard } from "./ui/NoticeCard"
 import { isCoarsePointer, messageActionMode } from "./message-actions"
 import {
-  doneChipLabel,
   donePagerChipLabel,
   groupToolTurnRows,
   consolidateRunToolTurns,
@@ -72,7 +72,7 @@ import {
   type IconProps,
 } from "../ui/icons"
 import { emptyStateCopy, type EmptyInvite } from "../empty-state-copy"
-import { compactBannerKind } from "../utils/context-window-copy"
+import { cacheCopy, compactBannerKind, compactTokenCopy, summaryReuseLabel } from "../utils/context-window-copy"
 import { truncationHonestyChip } from "../chat-shell-copy"
 import { RunProgress } from "./RunProgress"
 import {
@@ -168,6 +168,7 @@ export function ChatView() {
     [transcriptItems],
   )
   const [summaryOpen, setSummaryOpen] = useState(false)
+  useEffect(() => setSummaryOpen(false), [activeThreadId])
   const containerRef = useRef<HTMLDivElement>(null)
   /** Inner content grows with messages; ResizeObserver watches this for stick-to-bottom. */
   const contentRef = useRef<HTMLDivElement>(null)
@@ -212,28 +213,18 @@ export function ChatView() {
     mapBusy,
   })
   const activeThread = threads.find((t) => t.id === activeThreadId)
-  // Prefer live event summary; fall back to thread meta after reload/list.
-  const rollingSummary =
-    contextCompacted?.rollingSummary ||
-    activeThread?.runtime_context_budget?.rolling_summary ||
-    ""
-  const handoff =
-    contextCompacted?.handoff ||
-    activeThread?.runtime_context_budget?.handoff ||
-    null
-  const compactMode =
-    contextCompacted?.mode ||
-    activeThread?.runtime_context_budget?.mode ||
-    "m1"
-  const showCompactBanner =
-    !!contextCompacted ||
-    !!(
-      activeThread?.runtime_context_budget &&
-      (activeThread.runtime_context_budget.dropped_count ?? 0) > 0
-    )
-  // "none" falls through to the dropped-history copy, which already reads the
-  // runtime_context_budget fallback when no live event is stored.
+  // A live omit-only pass must never show the preceding stored summary.
+  const stored = activeThread?.runtime_context_budget
+  const compactMode = (contextCompacted ? contextCompacted.mode : stored?.mode) || "m1"
+  const rollingSummary = compactMode === "m1" ? "" :
+    (contextCompacted ? contextCompacted.rollingSummary : stored?.rolling_summary) || ""
+  const handoff = compactMode === "h1" ? (contextCompacted ? contextCompacted.handoff : stored?.handoff) : undefined
+  const dropped = contextCompacted?.droppedCount ?? stored?.dropped_count ?? 0
+  const showCompactBanner = !!contextCompacted || dropped > 0
   const compactBanner = compactBannerKind(contextCompacted)
+  const reuseLabel = rollingSummary || handoff ? summaryReuseLabel(contextCompacted ? contextCompacted.summaryReuse : stored?.summary_reuse) : ""
+  const compactTokens = compactTokenCopy(contextCompacted?.tokensBefore ?? stored?.tokens_before,
+    contextCompacted?.tokensAfter ?? stored?.tokens_after)
   // #321 PR-2: single scoped run-busy derivation (shared with FocusBand / App / FleetStrip).
   const scopedRunBusy = useScopedRunBusy()
   const lockCount = scopedRunBusy.lockCount
@@ -250,7 +241,7 @@ export function ChatView() {
       llmActive: scopedRunBusy.llmActive,
     })
     // Active fleet only (not paused-only zombies) — suffix while tools/thinking.
-    const fleetBit = fleetLabel ? ` · ${fleetLabel.replace(/^舰队/, "").trim()}` : ""
+    const fleetBit = fleetLabel ? ` · ${fleetLabel}` : ""
     // #au4dch M1: do NOT hide label when streamingContent is set — tools often
     // run after assistant text; streaming gate previously made UI look idle.
     if (runningTools.length > 0) {
@@ -283,12 +274,12 @@ export function ChatView() {
     processingLabel ? "1" : "0",
   ].join(":")
 
-  // SoT §6: false-end banner when local turn idle but run still live
+  // SoT `6: false-end banner when local turn idle but run still live
   const fakeEndLabel =
     !threadBusy && runBusy
       ? intentOnly
-        ? "任务板仍有未关闭意图"
-        : "编排本轮已结束 · 子任务还在跑"
+        ? "任务板仍有待核对事项"
+        : "主对话已回复，子任务仍在执行"
       : null
 
   // L-4 (#390): loop status line — live frame verbatim; loop_state backfill
@@ -357,20 +348,6 @@ export function ChatView() {
     requestAnimationFrame(() => scrollToBottom())
   }, [activeThreadId, scrollToBottom])
 
-  // Prefetch mermaid in the background once the panel is idle so the first
-  // committed diagram doesn't stall on the chunk load (decision G3).
-  useEffect(() => {
-    const ric = (window as any).requestIdleCallback as
-      | ((cb: () => void, opts?: { timeout: number }) => number)
-      | undefined
-    if (ric) {
-      const h = ric(() => prefetchMermaid(), { timeout: 3000 })
-      return () => (window as any).cancelIdleCallback?.(h)
-    }
-    const t = setTimeout(prefetchMermaid, 1500)
-    return () => clearTimeout(t)
-  }, [])
-
   // Stable callbacks so MessageRow memoization is effective (audit item 11).
   // Without useCallback, every ChatView render creates new function identities,
   // busting React.memo on every row.
@@ -425,77 +402,32 @@ export function ChatView() {
       <div className="cm-chat-content" ref={contentRef} style={styles.contentInner}>
         {showCompactBanner && (
           <NoticeCard tone="warning" role="status" testId="context-notice-card">
-            {compactBanner === "shrink" ? (
-              <>
-                <strong>工具结果已截断</strong>
-                （自动压缩未丢掉更早轮次，但最长工具正文改成了占位，避免半截 JSON）。
-                下方消息列表仍为完整原文。
-              </>
-            ) : compactBanner === "unknown" ? (
-              <>
-                <strong>上下文可能已被压缩</strong>
-                （当前 companion 版本未报告压缩细节）。
-                下方消息列表仍为完整原文；升级 companion 到 0.5.8+ 可查看准确信息。
-              </>
-            ) : compactBanner === "prompt" ? (
-              <>
-                <strong>上下文可能超预算</strong>
-                （当前为「仅提示」模式，未压缩）。
-                可在设置 → 模型与推理中改为「自动压缩」。
-                <button
-                  type="button"
-                  style={{
-                    marginLeft: 8,
-                    border: "none",
-                    background: "transparent",
-                    color: tokens.accent,
-                    cursor: "pointer",
-                    fontSize: 11,
-                    textDecoration: "underline",
-                    padding: 0,
-                  }}
-                  onClick={() =>
-                    dispatch({ type: "OPEN_SETTINGS_SECTION", section: "model" })
-                  }
-                >
-                  打开设置
-                </button>
-              </>
-            ) : (
-              <>
-                <strong>模型上下文已压缩</strong>
-                （约去掉{" "}
-                {contextCompacted?.droppedCount ??
-                  activeThread?.runtime_context_budget?.dropped_count ??
-                  "?"}{" "}
-                条请求侧消息
-                {compactMode === "h1"
-                  ? "，含结构化工作记忆"
-                  : compactMode === "m2"
-                    ? "，含滚动摘要"
-                    : ""}
-                ）。
-                下方消息列表仍为完整原文；模型可能看不到较早轮次。
-                {rollingSummary || handoff ? (
-                  <button
-                    type="button"
-                    style={{
-                      marginLeft: 8,
-                      border: "none",
-                      background: "transparent",
-                      color: tokens.accent,
-                      cursor: "pointer",
-                      fontSize: 11,
-                      textDecoration: "underline",
-                      padding: 0,
-                    }}
-                    onClick={() => setSummaryOpen(true)}
-                  >
-                    查看摘要
-                  </button>
-                ) : null}
-              </>
-            )}
+            <div style={{ fontSize: 12, lineHeight: 1.65 }}>
+              {compactBanner === "shrink" ? (
+                <><strong>工具结果已截断</strong> · 模型只看到长结果的占位提示，历史轮次保留。</>
+              ) : compactBanner === "unknown" ? (
+                <><strong>上下文可能已被压缩</strong> · 当前版本未报告具体变化。</>
+              ) : compactBanner === "prompt" ? (
+                <>
+                  <strong>上下文可能超预算</strong> · 当前只提醒，未压缩。
+                  <button type="button" style={styles.contextLink}
+                    onClick={() => dispatch({ type: "OPEN_SETTINGS_SECTION", section: "model" })}>打开设置</button>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <strong>模型上下文已压缩</strong>
+                    {reuseLabel && <span> · {reuseLabel}</span>}
+                    {rollingSummary || handoff ? (
+                      <button type="button" style={styles.contextLink} onClick={() => setSummaryOpen(true)}>查看摘要</button>
+                    ) : null}
+                  </div>
+                  <div>模型省略了 {dropped} 条早期消息，聊天记录仍可查看。</div>
+                </>
+              )}
+              {compactTokens && (compactBanner === "shrink" || dropped > 0) &&
+                <div style={{ fontVariantNumeric: "tabular-nums" }}>{compactTokens}</div>}
+            </div>
         </NoticeCard>
         )}
         <SummarySheet
@@ -595,6 +527,14 @@ export function ChatView() {
             </button>
           </div>
         )}
+        {activeThreadId && activeThread?.cooperation_review && !activeThread.parent_thread_id &&
+          !processingLabel && !fakeEndLabel && (
+            <div style={styles.agentMsg}>
+              <button type="button" style={styles.reviewLink} onClick={() => dispatch({ type: "SET_FLEET_LIST_OPEN", open: true })}>
+                <IconBranch size={15} /> 查看协作验收 · {activeThread.cooperation_review.task_count} 项
+              </button>
+            </div>
+          )}
         {activeThreadId && fleetFollowup && (
           <div style={styles.agentMsg}>
             <FleetFollowupChoice threadId={activeThreadId} followup={fleetFollowup} />
@@ -649,7 +589,7 @@ export function ChatView() {
 }
 
 function ReplyAuthor() {
-  return <span className="cm-speaker"><CompanionMark size={16} />CMspark</span>
+  return <span className="cm-speaker"><CompanionMark size={24} />CMspark</span>
 }
 
 /** 48px transcript thumb — preview JPEG or empty tile + name. No lightbox. */
@@ -712,6 +652,7 @@ const MessageRow = memo(function MessageRow({
   dispatch: any
 }) {
   const isUser = msg.role === "user"
+  const cache = msg.role === "assistant" ? cacheCopy(msg.prompt_cache) : undefined
   const hasLongContent = (msg.content?.length || 0) > LONG_CONTENT_THRESHOLD
   // SEC-C: a reloaded tool row's content IS the redacted-stub JSON
   // (companion llm/tool-batch-heal.ts persists JSON.stringify(safeResult)).
@@ -905,6 +846,14 @@ const MessageRow = memo(function MessageRow({
             {!isUser && Array.isArray(msg.retrieved_sources) ? (
               <RetrievedSourcesChips sources={msg.retrieved_sources} routing={msg.knowledge_routing} showEmpty />
             ) : null}
+            {cache && (
+              <details className="cm-cache-receipt" style={styles.cacheReceipt}>
+                <summary style={styles.cacheSummary}>
+                  <IconChevronDown size={12} /> {cache.short}
+                </summary>
+                <div>{cache.detail}</div>
+              </details>
+            )}
             {isUser && msg.files?.map((file, index) => (
               <DocumentWarning key={`${file.filename}-${index}`} filename={file.filename} warning={file.warning} />
             ))}
@@ -1121,10 +1070,10 @@ function toolResultUserHint(result: any): string | null {
   if (dataHint) return dataHint
   const code = typeof result.error_code === "string" ? result.error_code : ""
   if (code === "WORKER_STILL_RUNNING") {
-    return "子任务还在跑，还没有最终 handback。等 Glance 空闲或 wait_workers 后再收；这不会停其他 worker。"
+    return "子任务仍在执行，请等它完成后再查看结果。其他子任务会继续运行。"
   }
   if (code === "HANDBACK_MISSING_STRUCTURE") {
-    return "该 worker 写完的是研究报告正文，不是结构化 JSON handback。其他子任务不受影响，可继续等。"
+    return "已收到研究报告，缺少验收所需的结构化记录。其他子任务可继续执行。"
   }
   if (/default_sandbox_unavailable|cannot create default sandbox|默认工作区沙箱不可用/i.test(err)) {
     return "默认沙箱 ~/CMspark-project 不可用：检查本机权限，或侧栏「场景」→「选择工作区」绑定目录。协议解锁不会跳过。"
@@ -1171,7 +1120,7 @@ function toolResultUserHint(result: any): string | null {
  * persistence shapes) group into this block: while the turn is live only the
  * current step (running / L2-confirming) stays expanded plus a
  * `已完成 N 步` chip; after the turn ends everything folds behind one
- * `N 步浏览器操作 · 展开审计` chip and the answer owns the viewport.
+ * `N 次工具调用 · 展开审计` chip and the answer owns the viewport.
  * Expanded rows reuse ToolCallCard verbatim — no new card. Folding is plain
  * component state: switching threads / remounting returns to the default
  * collapsed presentation, nothing is written back onto the thread.
@@ -1246,6 +1195,7 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
     const completedTools = [...prevTools, ...lastView.completed]
     const completedFailed =
       countFailedTools(prevTools) + countFailedTools(lastView.completed)
+    const label = liveChipLabel(completedTools.length, completedFailed, auditOpen)
     return (
       <div className="cmspark-msg-row" style={styles.agentMsg}>
         <div style={styles.messageCol}>
@@ -1255,10 +1205,10 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
                 type="button"
                 style={chipTone}
                 aria-expanded={auditOpen}
-                aria-label={liveChipLabel(completedTools.length, completedFailed)}
+                aria-label={label}
                 onClick={() => setAuditOpen((v) => !v)}
               >
-                {liveChipLabel(completedTools.length, completedFailed)}
+                {label}
               </button>
             ) : null}
             {auditOpen ? (
@@ -1279,6 +1229,7 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
 
   // ---- done: 单块固定空间 + 轮次翻页 + 展开审计（#514 用户形态） ----
   const totalPages = splitRounds.length
+  const label = donePagerChipLabel(page, totalPages, toolsAll, totalFailed, auditOpen)
   return (
     <div className="cmspark-msg-row" style={styles.agentMsg}>
       <div style={styles.messageCol}>
@@ -1289,10 +1240,10 @@ const ToolHistoryBlock = memo(function ToolHistoryBlock({
               type="button"
               style={chipTone}
               aria-expanded={auditOpen}
-              aria-label={donePagerChipLabel(page, totalPages, toolsAll.length, totalFailed)}
+              aria-label={label}
               onClick={() => setAuditOpen((v) => !v)}
             >
-              {donePagerChipLabel(page, totalPages, toolsAll.length, totalFailed)}
+              {label}
             </button>
             {totalPages > 1 ? (
               <>
@@ -1881,15 +1832,15 @@ function StreamingMarkdown({ content }: { content: string }) {
   const latestRef = useRef(content)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastFlushRef = useRef(0)
-  // Kick off mermaid prefetch on the first streamed token (decision G3) so it's
-  // warm by the time the message commits and MarkdownRenderer's effect runs.
+  // Only warm the local renderer once the throttled preview has a diagram.
+  // Ordinary chats should never load Mermaid.
   const prefetchedRef = useRef(false)
   useEffect(() => {
-    if (!prefetchedRef.current && content) {
+    if (!prefetchedRef.current && /^ {0,3}(?:`{3,}|~{3,})[ \t]*mermaid(?:\s|$)/m.test(rendered)) {
       prefetchedRef.current = true
       prefetchMermaid()
     }
-  }, [content])
+  }, [rendered])
 
   useEffect(() => {
     latestRef.current = content
@@ -2029,6 +1980,12 @@ const inviteRowCSS = `
 // invisible buttons. The last message (`.is-last`) is always visible, and
 // coarse-pointer rows use the ⋯ fallback instead of this bar entirely.
 const quietActionsCSS = `
+  .cm-cache-receipt[open] summary { margin-bottom: 5px; }
+  .cm-cache-receipt:not([open]) svg { transform: rotate(-90deg) }
+  .cm-cache-receipt summary:hover { color: ${tokens.accent} }
+
+  .cmspark-msg-actions button { min-height:26px; min-width:26px; border-radius:7px; }
+  .cmspark-msg-actions button:is(:hover,:focus-visible) { color:${tokens.accentText}; background:${tokens.bgHover}; }
   .cmspark-msg-actions {
     opacity: 0;
     pointer-events: none;
@@ -2099,34 +2056,8 @@ export function EmptyState({ level, includePage = true }: {
   level: "chat" | "browser" | "computer"
   includePage?: boolean
 }) {
-  const [pageTitle, setPageTitle] = useState<string | null>(null)
+  const pageTitle = useActiveTab(includePage)?.title ?? null
   const [omitPage, setOmitPage] = useState(false)
-
-  useEffect(() => {
-    if (!includePage) return
-    const refresh = () => {
-      chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
-        if (chrome.runtime.lastError) {
-          setPageTitle(null)
-          return
-        }
-        setPageTitle(tabs[0]?.title ?? null)
-      })
-    }
-    refresh()
-    const onActivated = () => refresh()
-    const onUpdated = (_tabId: number, changeInfo: chrome.tabs.TabChangeInfo) => {
-      if (changeInfo.status === "complete" || changeInfo.title || changeInfo.url) {
-        refresh()
-      }
-    }
-    chrome.tabs.onActivated.addListener(onActivated)
-    chrome.tabs.onUpdated.addListener(onUpdated)
-    return () => {
-      chrome.tabs.onActivated.removeListener(onActivated)
-      chrome.tabs.onUpdated.removeListener(onUpdated)
-    }
-  }, [includePage])
 
   const { title, hint, items, pageChip } = emptyStateCopy(level, !includePage || omitPage ? null : pageTitle)
   const rows: SuggestItem[] = items.map((it) =>
@@ -2139,7 +2070,7 @@ export function EmptyState({ level, includePage = true }: {
 
   return (
     <div style={styles.empty} data-testid={testId}>
-      <CompanionMark size={36} />
+      <CompanionMark size={48} />
       <div style={styles.emptyTitle}>{title}</div>
       {hint ? <div style={styles.emptyHint}>{hint}</div> : null}
       {rows.length > 0 ? <InvitationRows items={rows} /> : null}
@@ -2441,7 +2372,7 @@ const styles: Record<string, React.CSSProperties> = {
     color: tokens.userBubbleInk,
     border: `1px solid ${tokens.userBubbleBorder}`,
     borderRadius: `${tokens.radiusBubble}px ${tokens.radiusBubble}px 4px ${tokens.radiusBubble}px`,
-    padding: "9px 14px",
+    padding: "11px 16px",
     fontSize: "var(--cm-conversation-font-size, 15px)",
     lineHeight: 1.5,
     wordBreak: "break-word" as const,
@@ -2587,10 +2518,10 @@ const styles: Record<string, React.CSSProperties> = {
   },
   actionBar: {
     display: "flex",
-    gap: 2,
-    marginTop: 3,
-    padding: "2px 4px",
-    background: tokens.bgMuted,
+    gap: 3,
+    marginTop: 4,
+    padding: "0 2px",
+    background: "transparent",
     borderRadius: tokens.radiusSm,
   },
   editWrap: {
@@ -2621,6 +2552,20 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: tokens.radiusSm,
     fontSize: 12,
     cursor: "pointer",
+  },
+  contextLink: {
+    color: "inherit", background: "transparent", border: 0, padding: "4px 2px",
+    marginLeft: 8, fontSize: 12, fontWeight: 600, cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 3,
+  },
+  reviewLink: {
+    color: tokens.accent, background: "transparent", border: 0, cursor: "pointer",
+    padding: "4px 0", display: "inline-flex", alignItems: "center", fontSize: 13, gap: 6,
+  },
+  cacheReceipt: {
+    fontSize: 12, fontVariantNumeric: "tabular-nums", lineHeight: 1.6, color: tokens.textSecondary, marginTop: 4,
+  },
+  cacheSummary: {
+    cursor: "pointer", width: "fit-content", display: "flex", alignItems: "center", gap: 4, minHeight: 25, borderRadius: 5, listStyle: "none",
   },
   actionBtn: {
     background: "none",

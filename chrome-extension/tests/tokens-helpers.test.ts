@@ -14,7 +14,7 @@ import {
 } from "../src/sidepanel/ui/tokens"
 
 test("tokens accent is quiet-premium indigo not Material", () => {
-  assert.equal(workspacePalette.accent[0], "#4f46e5")
+  assert.equal(workspacePalette.accent[0], "#5942c5")
   const accent: string = tokens.accent
   const danger: string = tokens.danger
   assert.ok(accent !== "#4A90D9")
@@ -83,17 +83,17 @@ test("radius SoT is 6/8/12 (UIUX v2)", () => {
 
 test("shared workspace palette keeps neutral surfaces and semantic status roles", () => {
   // surface.canvas / elevated (white companion)
-  assert.equal(workspacePalette.bg[0], "#f8f9fc")
+  assert.equal(workspacePalette.bg[0], "#fbfafc")
   assert.equal(workspacePalette.bgElevated[0], "#ffffff")
   assert.equal(tokens.darkBg, "#171717")
   assert.equal(tokens.darkElevated, "#222222")
   // text
-  assert.equal(workspacePalette.text[0], "#1b2132")
-  assert.equal(workspacePalette.textSecondary[0], "#515b70")
+  assert.equal(workspacePalette.text[0], "#241f31")
+  assert.equal(workspacePalette.textSecondary[0], "#575164")
   assert.equal(tokens.emptyTitle, 22)
   assert.equal(tokens.radiusComposer, 20)
   // Workspace hairline and dark overlay border
-  assert.equal(workspacePalette.border[0], "#e1e5ed")
+  assert.equal(workspacePalette.border[0], "#e6e2ed")
   assert.ok(String(tokens.darkBorder).includes("rgba"))
   // status.live / warn / danger
   assert.equal(workspacePalette.success[0], "#059669")
@@ -102,7 +102,7 @@ test("shared workspace palette keeps neutral surfaces and semantic status roles"
   assert.equal(tokens.darkLive, "#34d399")
   assert.equal(tokens.darkWarning, "#fbbf24")
   assert.equal(tokens.darkDanger, "#f87171")
-  assert.equal(workspacePalette.accent[0], "#4f46e5")
+  assert.equal(workspacePalette.accent[0], "#5942c5")
   assert.equal(tokens.darkAccent, "#818cf8")
   assert.ok(tokens.shadowFocus)
   assert.ok(tokens.shadowLg)

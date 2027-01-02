@@ -144,6 +144,10 @@ export function mapLocalSttError(code: string): LocalSttUserFacing {
       return { severity: "banner", message: "识别启动超时，已停止收音。请检查服务后重试。" }
     case "empty_result":
       return { severity: "banner", message: "未识别到内容，请重试" }
+    case "tinyasr_runtime_missing":
+      return { severity: "banner", message: "TinyASR 组件损坏或缺失，请重新安装 Companion" }
+    case "model_language_mismatch":
+      return { severity: "banner", message: "请在听写设置中选择与 TinyASR 语言包匹配的语言" }
     case "model_missing":
       return { severity: "banner", message: "本机模型未就绪，请先在设置下载" }
     case "binary_missing":
@@ -307,6 +311,8 @@ export function localSttBannerCta(code: string | null | undefined): LocalBannerC
     case "hash_fail":
       return { kind: "switch_browser", label: CTA_SWITCH_BROWSER }
     case "model_missing":
+    case "model_language_mismatch":
+    case "tinyasr_runtime_missing":
     case "local_fallback":
       return { kind: "open_settings", label: CTA_OPEN_SETTINGS }
     default:

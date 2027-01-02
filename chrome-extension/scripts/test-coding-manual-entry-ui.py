@@ -1,7 +1,7 @@
 """Actual App manual-entry DOM contract with recorded producer and isolated transport/clipboard.
 Use nvm use22 and a uv-selected Playwright Python environment; no livemodel/terminal/network.
 """
-import json,os,subprocess,tempfile
+import json,os,subprocess,tempfile,traceback
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 project=Path(os.environ.get('CMSPARK_CODING_FIXTURE_ROOT',str(Path(__file__).resolve().parent.parent)))
@@ -20,9 +20,9 @@ with sync_playwright() as p:
   page=browser.new_page(viewport={'width':1100,'height':1000});page.set_default_timeout(5000)
   page.fixture_errors=[]
   page.on('pageerror',lambda error:page.fixture_errors.append(str(error)))
-  page.route('**/*',lambda route:route.abort())
-  page.set_content('<div id="root"></div>');page.add_style_tag(content=(bundle/'app.css').read_text())
-  page.add_script_tag(content=(bundle/'app.js').read_text())
+  page.route('https://**/*',lambda route:route.abort())
+  page.route('http://**/*',lambda route:route.abort())
+  page.goto((bundle/'index.html').as_uri())
   page.evaluate("""() => {window.copyCount=0;window.copyValues=[];window.sent=[];window.prepareRequests=[];
    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{if(window.clipboardFail)throw new Error('OWNED_CLIPBOARD_FAIL');window.copyCount++;window.copyValues.push(text)}}});
    document.execCommand=()=>false;
@@ -32,7 +32,7 @@ with sync_playwright() as p:
   if variant=='expired':
    frame['terminal_command_line']=old['progress']['terminal_command_line'];frame['terminal_command_expires_at']=old['progress']['terminal_command_expires_at']
   page.evaluate("""frame => {window.frame=frame;window.dispatchUI({type:'SET_ACP_LIST',enabled:true,agents:[]});
-   window.dispatchUI({type:'UPSERT_THREAD',thread:{...window.demoThreads[0],id:frame.thread_id,alias:'Manual entry synthetic owner'}});
+   window.dispatchUI({type:'UPSERT_THREAD',thread:{...window.demoThreads[0],id:frame.thread_id,workspace_root:frame.workspace_root,alias:'Manual entry synthetic owner'}});
    window.dispatchUI({type:'SET_ACTIVE_THREAD',threadId:frame.thread_id});window.emitCoding(frame);
   }""",frame)
   page.wait_for_function('window.fixtureState.activeThreadId===window.frame.thread_id && window.fixtureState.acpEnabled')
@@ -40,6 +40,8 @@ with sync_playwright() as p:
   panel=page.get_by_role('dialog',name='编程接力 面板',exact=True);panel.wait_for()
   return page,panel
  def prepare(page,panel):
+  if not panel.locator('[data-acp-cli]').evaluate('el=>el.open'):
+   panel.locator('[data-acp-cli] summary').click()
   panel.get_by_role('button',name='准备交互启动命令',exact=True).click()
   page.wait_for_function('window.prepareRequests.length>0')
   return page.evaluate('window.prepareRequests.at(-1)')
@@ -55,7 +57,7 @@ with sync_playwright() as p:
   selected=os.environ.get('CMSPARK_TEST_CASE_FILTER')
   if selected and not any(part in name for part in selected.split('|')):return
   try:fn();results.append({'case':name,'result':'PASS'})
-  except Exception as e:results.append({'case':name,'result':'FAIL','error':str(e)[:1500]})
+  except Exception as e:results.append({'case':name,'result':'FAIL','error':str(e)[:1500],'line':traceback.extract_tb(e.__traceback__)[1].lineno})
   print(json.dumps(results[-1],ensure_ascii=False),flush=True)
  for variant in ['default-off','missing','expired']:
   def positive(variant=variant):
@@ -120,6 +122,7 @@ with sync_playwright() as p:
   page,panel=setup()
   try:
    req=prepare(page,panel);page.evaluate("window.emitCoding({...window.frame,session_id:'replacement-session'})")
+   panel.get_by_role('combobox',name='选择本对话编程提案').select_option("replacement-session")
    page.wait_for_function("window.fixtureState.codingSessionIdByThread[window.frame.thread_id]==='replacement-session'")
    reply(page,req);zero_auto(page);assert page.evaluate('window.fixtureState.codingManualEntry') is None
   finally:page.close()
@@ -261,14 +264,15 @@ with sync_playwright() as p:
   else:target=panel
   return page,panel,target,frame
  def send_operation(page,target,op):
-  if op=='prompt':
-   target.locator('input:enabled').last.fill('Synthetic owner-scoped prompt')
-   target.get_by_role('button',name='发送',exact=True).click()
-  elif op=='followup':
-   page.evaluate("window.prompt=()=> 'Synthetic owner-scoped followup'")
-   target.get_by_role('button',name='追问',exact=True).click()
+  if op in ('prompt','followup'):
+   if op=='followup':
+    target.get_by_role('button',name='打开并追问',exact=True).click()
+    target=page.locator('[data-acp-panel]')
+   target.locator('[data-acp-followup] textarea').fill('Synthetic owner-scoped prompt')
+   target.get_by_role('combobox',name='追问方式').select_option('fresh')
+   target.get_by_role('button',name='发送追问',exact=True).click()
   else:target.get_by_role('button',name='应用 diff',exact=True).click()
-  kind={'prompt':'acp.session.prompt','followup':'acp.session.followup','apply':'acp.apply_diff'}[op]
+  kind='acp.apply_diff' if op=='apply' else 'acp.session.prompt'
   page.wait_for_function('kind=>window.sent.some(m=>m.type===kind)',arg=kind)
   sent=page.evaluate('kind=>window.sent.filter(m=>m.type===kind).at(-1)',kind)
   assert sent['session_id']==old['stopped']['session_id'] and sent['thread_id']==old['stopped']['thread_id'],sent
@@ -279,6 +283,7 @@ with sync_playwright() as p:
     try:
      page.evaluate('mode=>window.operationReply=mode',mode)
      send_operation(page,target,op)
+     if op=='followup':target=panel
      target.get_by_role('alert').filter(has_text=marker).wait_for()
      assert '已停止' in target.inner_text()
      assert_terminal(page,frame,True)
@@ -293,7 +298,7 @@ with sync_playwright() as p:
    case('parent-nit: '+op+' '+surface+' '+mode+' visible without clearing cancelled/closed/owner',operation_failure)
  for op,surface in [('prompt','panel'),('followup','chip'),('apply','panel')]:
   def forwarding(op=op,surface=surface):
-   page,panel,target,frame=operation_setup(op,closed=op!='prompt',surface=surface)
+   page,panel,target,frame=operation_setup(op,closed=True,surface=surface)
    try:
     before=page.evaluate('sid=>window.fixtureState.codingSessionsById[sid]',frame['session_id'])
     send_operation(page,target,op)
@@ -302,8 +307,8 @@ with sync_playwright() as p:
     assert not page.fixture_errors,page.fixture_errors
     assert page.evaluate('window.fixtureState.codingOperationError') is None
     assert page.evaluate('window.copyCount')==0
-    if op=='prompt':assert after['state']=='running' and not after.get('cancelConfirmed')
-    else:assert_terminal(page,frame,True)
+    assert_terminal(page,frame,True)
+    if op!='apply':assert panel.locator('[data-acp-delivery="forwarded"]').is_visible()
    finally:page.close()
   case('parent-nit: '+op+' successful forwarding is not lifecycle completion',forwarding)
 
@@ -313,15 +318,19 @@ with sync_playwright() as p:
    page.evaluate("window.stopReply='defer';window.operationReply='false'")
    panel.get_by_role('button',name='停止编程会话',exact=True).click()
    panel.get_by_text('停止请求已发送，等待本机会话确认。',exact=True).wait_for()
-   send_operation(page,panel,'prompt')
-   panel.get_by_role('alert').filter(has_text='OWNED_OPERATION_REFUSED').wait_for()
+   # A pending stop has no next-turn authority. No send can race the acknowledgement.
+   draft=panel.locator('[data-acp-followup] textarea')
+   draft.fill('while the stop is still pending')
+   draft.press('Enter')
+   assert panel.get_by_role('button',name='发送追问',exact=True).is_disabled()
+   assert not page.evaluate('window.sent.some(m=>m.type==="acp.session.prompt")')
    row=page.evaluate('sid=>window.fixtureState.codingSessionsById[sid]',frame['session_id'])
    assert row['state']=='running' and row['stopPending'] and not row.get('cancelConfirmed'),row
    assert panel.get_by_role('button',name='停止编程会话',exact=True).is_disabled()
    assert '已停止' not in panel.inner_text() and page.evaluate('window.copyCount')==0
    assert not page.fixture_errors,page.fixture_errors
   finally:page.close()
- case('parent-nit: prompt failure does not clear real pending Stop or claim cancellation',pending_stop_operation)
+ case('pending Stop preserves editing but never sends or claims cancellation',pending_stop_operation)
  for ownerchange in ['navigate','replacement','clear']:
   def late_operation(ownerchange=ownerchange):
    page,panel,target,frame=operation_setup('prompt')
@@ -330,8 +339,14 @@ with sync_playwright() as p:
     send_operation(page,target,'prompt')
     page.wait_for_function('window.operationCallbacks.length===1')
     if ownerchange=='navigate':page.evaluate("window.dispatchUI({type:'SET_ACTIVE_THREAD',threadId:'demo-0'})")
-    elif ownerchange=='replacement':page.evaluate('f=>window.emitCoding({...f,session_id:"replacement-session"})',frame)
-    else:panel.get_by_role('button',name='清除会话',exact=True).click()
+    elif ownerchange=='replacement':
+     page.evaluate('f=>window.emitCoding({...f,session_id:"replacement-session"})',frame)
+     panel.get_by_role('combobox',name='选择本对话编程提案').select_option('replacement-session')
+    else:
+     # Clearing the visible row is disabled while a draft is pending. Simulate
+     # a concurrent retirement from the store to exercise the old callback.
+     assert panel.get_by_role('button',name='清除会话',exact=True).count()==0
+     page.evaluate("window.dispatchUI({type:'CLEAR_CODING_SESSION',sessionId:'fixture-session'})")
     page.wait_for_function("window.fixtureState.activeThreadId==='demo-0' || window.fixtureState.codingSessionIdByThread['owner-522']!=='fixture-session'")
     before=page.evaluate('({active:window.fixtureState.activeThreadId,selection:window.fixtureState.codingSessionIdByThread,rows:window.fixtureState.codingSessionsById})')
     page.evaluate("window.finishOperation(undefined,'LATE_OLD_OWNER_FAILURE')")

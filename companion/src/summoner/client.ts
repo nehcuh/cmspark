@@ -7,6 +7,7 @@
  * Plan: docs/superpowers/plans/2026-08-22-os-agent-shell-p0-spike.md Task 8
  */
 
+import { isSttModelId, isTinyAsrModelId, type SttModelId } from "../voice/local-stt-models"
 import { SUMMONER_STATUS_LABELS } from "./status-labels"
 import {
   SUMMONER_SEARCH_HINT,
@@ -52,7 +53,7 @@ export const SUMMONER_MIC_SIDEBAR = "听写在侧栏" as const
  * Swift HUD still uses SUMMONER_MIC_SIDEBAR; do not rename that constant.
  */
 export const VOICE_PRIVACY_ACK_V2_CLAUSES: readonly string[] = [
-  "音频经本机 Companion 写入临时文件，由本机识别后填入草稿，识别后删除临时音频。",
+  "使用 Whisper 时，音频经本机 Companion 写入临时文件，识别后删除临时音频。TinyASR 在本机内存中识别。两者都将结果填入草稿。",
   "默认不自动发送；文字与键入相同，仍受现有确认与信任设置约束。",
   "模型需用户显式下载（HTTPS + 校验）。",
   "不保证 OS 交换区、崩溃转储等零痕迹。",
@@ -426,7 +427,7 @@ export function mapChatMessageToSummonerCmd(msg: unknown): SummonerStreamCmd | n
   return null
 }
 
-export type SummonerSttModelId = "small" | "medium" | "large-v3-turbo"
+export type SummonerSttModelId = SttModelId
 
 /**
  * S23 click-guard routing for Swift-reported companion.ui.rect. The daemon
@@ -492,9 +493,8 @@ export function resolveSummonerSttModelId(
   ready: readonly string[],
 ): SummonerSttModelId | null {
   const readySet = new Set(ready)
-  if (preferred === "small" || preferred === "medium" || preferred === "large-v3-turbo") {
-    if (readySet.has(preferred)) return preferred
-  }
+  if (isSttModelId(preferred) && readySet.has(preferred)) return preferred
+  if (isTinyAsrModelId(preferred)) return null
   for (const id of SUMMONER_STT_MODEL_FALLBACK) {
     if (readySet.has(id)) return id
   }

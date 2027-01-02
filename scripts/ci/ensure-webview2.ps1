@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $client = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-$minimum = [version]'158.0.4370.45'
+$minimum = [version]'159.0.4402.78'
 function Get-RuntimeVersion {
     $value = Get-ItemPropertyValue -LiteralPath $client -Name pv -ErrorAction SilentlyContinue
     if ($value) { return [version]$value }
@@ -15,8 +15,8 @@ if ($before -ge $minimum) {
     return
 }
 
-$url = 'https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/58f85fae-b5f5-4443-9b8d-6d4cf627d6f6/MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
-$digest = '45769d66809a9652050f8a91ab5329881b65cc4123fe7c733841deefbef91bf6'
+$url = 'https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/dce095bb-66f3-4fd6-b0f0-fe4592ee7bc4/MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+$digest = '3676000d661ef2532b384d985c4e508862f3f7c0426a9e7c66895c28d9f0c8ac'
 $installer = Join-Path $env:RUNNER_TEMP ("cmspark-webview2-{0}.exe" -f [guid]::NewGuid())
 try {
     Invoke-WebRequest -Uri $url -OutFile $installer

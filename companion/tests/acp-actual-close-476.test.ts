@@ -190,7 +190,7 @@ function managerFixture() {
     fs: { writeFileSync(file: string, text: string) { assert.equal(writes.has(file), false); writes.set(file, text) }, unlinkSync(file: string) { writes.delete(file) } },
     os: { tmpdir: () => "/inert" }, path,
     "../config": { getConfig: () => config }, "../logger": { logger: { info() {}, warn() {} } },
-    "./workspace-bind": { resolveAcpWorkspaceRoot: () => ({ ok: true, root: "/inert/workspace" }) },
+    "./workspace-bind": { resolveAcpWorkspaceRoot: () => ({ ok: true, identity: "fixture-workspace", root: "/inert/workspace" }) },
     "./handback": { frameAcpHandback: () => "inert handback" }, "./taint": { markAcpHandbackSeen() {} }, "./discover": { discoverCodingAgents: () => [] },
     "./launch-presets": { resolveLaunchArgs: () => [], resolveProtocolArgs: forbidden }, "./diff-apply": {}, "./handback-format": { shapeHandbackBody: () => "inert body" },
     "./protocol-session": { tryStartProtocolSession: forbidden },

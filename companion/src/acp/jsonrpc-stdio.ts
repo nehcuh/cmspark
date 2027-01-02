@@ -16,6 +16,12 @@ export type JsonRpcMessage = {
   error?: { code: number; message: string; data?: unknown }
 }
 
+export class AcpRpcError extends Error {
+  constructor(public readonly code: number, message: string) {
+    super(code === -32000 ? "编程助手需要认证。请在对应程序中登录或配置模型后再试。" : message || `jsonrpc error ${code}`)
+  }
+}
+
 type Pending = {
   resolve: (v: unknown) => void
   reject: (e: Error) => void
@@ -24,7 +30,7 @@ type Pending = {
 
 export class JsonRpcStdioClient extends EventEmitter {
   private nextId = 1
-  private pending = new Map<string, Pending>()
+  private pending = new Map<JsonRpcId, Pending>()
   private buf = ""
   private closed = false
 
@@ -64,7 +70,9 @@ export class JsonRpcStdioClient extends EventEmitter {
       }
       if (!msg || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0"
         || (msg.id != null && typeof msg.id !== "string" && !(typeof msg.id === "number" && Number.isFinite(msg.id)))
-        || (msg.method !== undefined && typeof msg.method !== "string")
+        || (msg.method !== undefined && (typeof msg.method !== "string" || !msg.method ||
+          msg.result !== undefined || msg.error !== undefined))
+        || (msg.result !== undefined && msg.error !== undefined)
         || (!msg.method && (msg.id == null || (msg.result === undefined && msg.error === undefined)))
         || (msg.error !== undefined && (!msg.error || typeof msg.error !== "object"
           || typeof msg.error.message !== "string" || !Number.isFinite(msg.error.code)))) {
@@ -78,13 +86,13 @@ export class JsonRpcStdioClient extends EventEmitter {
 
   private dispatch(msg: JsonRpcMessage): void {
     if (msg.id != null && (msg.result !== undefined || msg.error !== undefined)) {
-      const key = String(msg.id)
+      const key = msg.id
       const p = this.pending.get(key)
       if (!p) return
       this.pending.delete(key)
       clearTimeout(p.timer)
       if (msg.error) {
-        p.reject(new Error(msg.error.message || `jsonrpc error ${msg.error.code}`))
+        p.reject(new AcpRpcError(msg.error.code, msg.error.message))
       } else {
         p.resolve(msg.result)
       }
@@ -100,7 +108,9 @@ export class JsonRpcStdioClient extends EventEmitter {
     }
   }
 
-  request(method: string, params?: unknown, timeoutMs = 60_000): Promise<unknown> {
+  // Retire turn-scoped handlers before the next line in the very same
+  // stdout chunk. Promise continuations alone would run too late.
+  request(method: string, params?: unknown, timeoutMs = 60_000, settled?: () => void): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error("jsonrpc client closed"))
     const id = this.nextId++
     const payload: JsonRpcMessage = {
@@ -111,10 +121,15 @@ export class JsonRpcStdioClient extends EventEmitter {
     }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(String(id))
+        this.pending.delete(id)
+        settled?.()
         reject(new Error(`jsonrpc timeout: ${method}`))
       }, timeoutMs)
-      this.pending.set(String(id), { resolve, reject, timer })
+      this.pending.set(id, {
+        resolve(value) { settled?.(); resolve(value) },
+        reject(error) { settled?.(); reject(error) },
+        timer,
+      })
       this.write(payload)
     })
   }
@@ -172,13 +187,13 @@ export class JsonRpcStdioClient extends EventEmitter {
 export async function tryAcpInitialize(
   client: JsonRpcStdioClient,
   timeoutMs = 4000,
-): Promise<{ ok: true; result: unknown } | { ok: false; error: string }> {
+): Promise<{ ok: true; result: unknown } | { ok: false; error: string; authRequired?: boolean }> {
   try {
     const result = await client.request(
       "initialize",
       {
         protocolVersion: 1,
-        clientInfo: { name: "cmspark", version: "1.17.1" },
+        clientInfo: { name: "cmspark", version: "1.18.0" },
         clientCapabilities: {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
@@ -192,6 +207,6 @@ export async function tryAcpInitialize(
     }
     return { ok: true, result }
   } catch (e: any) {
-    return { ok: false, error: e?.message || String(e) }
+    return { ok: false, error: e?.message || String(e), ...(e instanceof AcpRpcError && e.code === -32000 ? { authRequired: true } : {}) }
   }
 }

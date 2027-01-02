@@ -18,6 +18,7 @@ import {
 } from "../security"
 import { isFullAutonomyCruise } from "../security-arm"
 import type { SecurityConfirmationDecision, SecurityConfirmationManager } from "../security-confirmation"
+import type { RecheckPlannedWorker } from "../orchestrator/tool-pregate"
 import type { ThreadManager } from "../threads/thread-manager"
 import { carryMcpWorkspaceObservation } from "./workspace-observation"
 import { getMcpManager } from "./manager"
@@ -310,6 +311,7 @@ export async function executeMcpTool(
   signal?: AbortSignal,
   offeredToolNames?: ReadonlySet<string>,
   nativeOwner?: NativeMcpOwner,
+  recheckWorker?: RecheckPlannedWorker,
 ): Promise<{ success: boolean; data?: any; error?: string; error_code?: string }> {
   void startedAt // retained for call-site parity with pre-split createToolExecutor
   if (nativeMcpStale(nativeOwner)) return nativeMcpStaleResult()
@@ -331,7 +333,7 @@ export async function executeMcpTool(
   let authorizationIdentity = manager.getAuthorizationIdentity(route.serverName)
   if (!authorizationIdentity) return { success: false, error: "MCP server unavailable for authorization" }
   const authorizationContract = manager.getAuthorizationContract(route.serverName)
-  const checkAuthorization = () => authorizationIdentity !== undefined && manager.getAuthorizationIdentity(route.serverName) === authorizationIdentity
+  const checkAuthorization = () => authorizationIdentity !== undefined && manager.getAuthorizationIdentity(route.serverName) === authorizationIdentity && !recheckWorker?.()
 
   const configuredTrustLevel = manager.getTrustLevel(route.serverName) ?? "first-use"
   // Audit item 8: destructive-looking tool names ALWAYS require per-call confirmation,
@@ -881,6 +883,7 @@ export async function executeMcpMetaTool(
   ws: WebSocket,
   signal?: AbortSignal,
   nativeOwner?: NativeMcpOwner,
+  recheckWorker?: RecheckPlannedWorker,
 ): Promise<{ success: boolean; data?: any; error?: string }> {
   if (nativeMcpStale(nativeOwner)) return nativeMcpStaleResult()
   if (signal?.aborted) return { success: false, error: "MCP meta-tool call cancelled before dispatch" }
@@ -896,7 +899,7 @@ export async function executeMcpMetaTool(
   const forceMetaConfirm = CRITICAL_MCP_META_TOOLS.has(toolName)
   const authorizationIdentity = manager.getAuthorizationIdentity(serverName)
   if (!authorizationIdentity) return { success: false, error: "MCP server unavailable for authorization" }
-  const checkAuthorization = () => manager.getAuthorizationIdentity(serverName) === authorizationIdentity
+  const checkAuthorization = () => manager.getAuthorizationIdentity(serverName) === authorizationIdentity && !recheckWorker?.()
   const configuredTrustLevel = manager.getTrustLevel(serverName) ?? "first-use"
   const cache = getMcpConfirmCache()
   const cacheKey = { sessionId, serverName, toolName, identity: authorizationIdentity }

@@ -48,7 +48,7 @@ async function report(paths, options) {
   const samples = []
   const byGap = options["by-gap"]
   const previous = new Map()
-  function aggregate({ ts, route, thread, read, input, retry, dimensions }) {
+  function aggregate({ ts, route, thread, read, written, input, retry, dimensions }) {
     let gap
     if (byGap) {
       gap = "unknown"
@@ -69,12 +69,19 @@ async function report(paths, options) {
         ...(byGap ? { gap } : {}), ...dimensions,
         reported_requests: 0, unknown_requests: 0, hit_requests: 0,
         cached_input_tokens: 0, measured_input_tokens: 0,
-        ...(options.details ? { repeated_round_requests: 0, unknown_repeat_requests: 0 } : {}),
+        ...(options.details ? { repeated_round_requests: 0, unknown_repeat_requests: 0,
+          write_reported_requests: 0, cache_creation_input_tokens: 0 } : {}),
       }
       groups.set(key, row)
     }
     if (options.details && typeof retry !== "boolean") row.unknown_repeat_requests++
     else if (options.details && retry) row.repeated_round_requests++
+    if (options.details && Number.isSafeInteger(written) && written >= 0 &&
+        Number.isSafeInteger(input) && written <= input &&
+        (!Number.isSafeInteger(read) || read >= 0 && read + written <= input)) {
+      row.write_reported_requests++
+      row.cache_creation_input_tokens += written
+    }
     if (!Number.isSafeInteger(read) || !Number.isSafeInteger(input) || read < 0 || input < read) {
       row.unknown_requests++
       return
@@ -107,13 +114,13 @@ async function report(paths, options) {
       }
       if (ts >= until) continue
       const sample = { ts, route, read: data.cached_input_tokens, input: data.prompt_tokens,
-        retry: data.repeat_round,
+        written: data.cache_creation_input_tokens, retry: data.repeat_round,
         thread: data.kind === "chat" && typeof data.thread_id === "string" ? data.thread_id : null,
         dimensions: {
           ...(options["by-source"] ? {
             surface: data.surface ?? "unknown", companion_version: data.companion_version ?? "unknown",
           } : {}),
-          ...(options["by-setup"] ? { setup_change: data.setup_change ?? "unknown" } : {}),
+          ...(options["by-setup"] ? { setup_change: data.setup_change ?? "unknown", setup_scope: data.setup_scope ?? "unknown" } : {}),
         },
       }
       if (byGap) samples.push(sample)

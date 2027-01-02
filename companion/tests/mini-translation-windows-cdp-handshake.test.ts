@@ -7,6 +7,7 @@ import {
   CdpHandshakeError,
   connectCdpSocket,
   parseDevToolsActivePort,
+  verifyBrowserEndpoint,
   type ChildExit,
 } from './helpers/mini-cdp-connect'
 
@@ -44,6 +45,51 @@ test('#990 parseDevToolsActivePort accepts complete port + browser path and reje
   ]) {
     assert.equal(parseDevToolsActivePort(bad), null, `should reject: ${JSON.stringify(bad)}`)
   }
+})
+
+test('#990 port publication alone does not release the browser connection', { timeout: 5000 }, async t => {
+  let n = 0
+  let answer!: (value: http.ServerResponse) => void
+  const received = new Promise<http.ServerResponse>(resolve => { answer = resolve })
+  const server = http.createServer((req, res) => {
+    n++
+    assert.equal(req.url, '/json/version')
+    answer(res)
+  })
+  const port = await listen(server)
+  t.after(() => closeServer(server))
+  let ready = false
+  const check = verifyBrowserEndpoint({ port, wsPath: '/devtools/browser/ours' }, AbortSignal.timeout(3000))
+    .then(() => { ready = true })
+  const response = await received
+  assert.equal(ready, false)
+  response.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/ours` }))
+  await check
+  assert.equal(ready, true)
+  assert.equal(n, 1)
+})
+
+test('#990 reject a stale profile, a redirect and a stalled browser without retrying', { timeout: 5000 }, async t => {
+  let n = 0
+  let stalled!: () => void
+  const waiting = new Promise<void>(resolve => { stalled = resolve })
+  const server = http.createServer((_req, res) => {
+    n++
+    if (n === 1) res.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/stale` }))
+    else if (n === 2) res.writeHead(302, { Location: '/other' }).end()
+    else stalled()
+  })
+  const port = await listen(server)
+  t.after(() => closeServer(server))
+  const endpoint = { port, wsPath: '/devtools/browser/ours' }
+  await assert.rejects(verifyBrowserEndpoint(endpoint, AbortSignal.timeout(3000)), /IDENTITY/)
+  await assert.rejects(verifyBrowserEndpoint(endpoint, AbortSignal.timeout(3000)), /HTTP_302/)
+  const control = new AbortController()
+  const refused = assert.rejects(verifyBrowserEndpoint(endpoint, control.signal), { name: 'AbortError' })
+  await waiting
+  control.abort()
+  await refused
+  assert.equal(n, 3)
 })
 
 test('#990 connectCdpSocket positive: records TCP connect, Upgrade write, and HTTP 101 open', async t => {

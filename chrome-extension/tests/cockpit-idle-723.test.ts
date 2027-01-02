@@ -22,7 +22,8 @@ function scene(holdHydration = false) {
       async getAll() { return [...rows.values()] }, async update(id: number) { if (!rows.has(id)) throw Error("GONE"); return rows.get(id) },
       async create() { const id = next++; const row = { id, type: "popup", tabs: [{ url: "chrome-extension://owned/tabs/cockpit.html" }] }; rows.set(id, row); return row },
       async remove(id: number) { removed.push(id); if (removeGate) await removeGate.promise; rows.delete(id); listeners.forEach(fn => fn(id)) } } }
-  return { rows, removed, storage, hydration, get: () => getGate = deferred(), remove: () => removeGate = deferred() }
+  return { rows, removed, storage, hydration, get: () => getGate = deferred(), remove: () => removeGate = deferred(),
+    finishRemoval(id: number) { rows.delete(id); listeners.forEach(fn => fn(id)) } }
 }
 function collapse(idle: () => boolean, receipt: any = { state: "IDLE", isCurrent: () => true }) {
   assert.equal(typeof (win as any).collapseCockpitIfIdle, "function", "missing authoritative idle collapse")
@@ -55,6 +56,41 @@ test("#723 late current open waits for actual removal and never returns retiring
   assert.deepEqual(s.removed, [10]); let settled = false
   const reopen = (win.openOrFocusCockpit as any)(() => true).then((id: number) => { settled = true; return id }); await flush(); assert.equal(settled, false)
   g.resolve(); await p; assert.equal(await reopen, 11); assert.equal(win.getCockpitWindowId(), 11)
+})
+for (const phase of ["listed", "stored", "event-during-query"]) {
+  test("#723 a successful remove can leave the old popup visible to the next approval · " + phase, async () => {
+    const s = scene()
+    const api = (globalThis as any).chrome.windows
+    const focused: number[] = []
+    api.update = async (id: number) => { focused.push(id); return s.rows.get(id) }
+    api.remove = async (id: number) => { s.removed.push(id) } // Chrome fulfills before onRemoved.
+    assert.equal(await win.openOrFocusCockpit(), 10)
+    await collapse(() => true)
+    await flush()
+    assert.deepEqual(s.removed, [10])
+    if (phase === "stored") s.storage[win.COCKPIT_SESSION_KEY] = 10
+    if (phase === "event-during-query") {
+      api.getAll = async () => {
+        const stale = [...s.rows.values()]
+        s.finishRemoval(10)
+        return stale
+      }
+      assert.equal(await win.reclaimCockpitWindowId(), null)
+    }
+    assert.equal(await win.openOrFocusCockpit(), 11)
+    if (phase !== "event-during-query") s.finishRemoval(10)
+    assert.equal(win.getCockpitWindowId(), 11)
+    assert.deepEqual(focused, [])
+    assert.deepEqual([...s.rows.keys()], [11])
+  })
+}
+test("#723 failed removal retains the live owner and never opens a duplicate", async () => {
+  const s = scene()
+  assert.equal(await win.openOrFocusCockpit(), 10)
+  ;(globalThis as any).chrome.windows.remove = async () => { throw Error("busy") }
+  await collapse(() => true)
+  assert.equal(await win.openOrFocusCockpit(), 10)
+  assert.deepEqual([...s.rows.keys()], [10])
 })
 test("#723 obsolete late focus intent does not resurrect; explicit close never aborts task", async () => {
   const s = scene(); await win.openOrFocusCockpit(); const g = s.remove(); const p = collapse(() => true); await flush()

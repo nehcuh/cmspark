@@ -1,6 +1,7 @@
+import type { LlmProtocol } from "../llm/protocol"
 /** Personal tasks are durable user-owned records, independent of Agent MissionBoard. */
 export type ActivityModelMode = "ocr" | "vision" | "dedicated" | "qwen"
-export interface ActivityVisionModel { base_url: string; model_name: string; api_key: string; protocol?: "openai" | "anthropic"; api_key_set?: boolean }
+export interface ActivityVisionModel { base_url: string; model_name: string; api_key: string; protocol?: LlmProtocol; api_key_set?: boolean }
 export interface ActivityRect { x: number; y: number; width: number; height: number }
 export interface ActivityChatProfile {
   window_class: string

@@ -4,7 +4,7 @@
        uninstall-macos daemon-status \
        install-linux uninstall-linux \
        install-windows uninstall-windows \
-       package package-macos package-macos-x64 package-windows package-windows-arm64 package-linux package-linux-deb package-linux-deb-arm64 package-linux-rpm package-linux-rpm-arm64 package-chrome-extension
+       package package-macos package-macos-compact package-macos-x64 package-windows package-windows-arm64 package-linux package-linux-deb package-linux-deb-arm64 package-linux-rpm package-linux-rpm-arm64 package-chrome-extension
 
 # 一键启动开发环境（两个进程并行）
 dev: install
@@ -144,6 +144,10 @@ package-macos: build build-host
 	@echo "Building macOS DMG installer..."
 	@bash scripts/create-dmg.sh
 	@echo "Done: dist-package/CMspark-v*-macOS-arm64.dmg"
+
+# macOS 完整应用的紧凑归档。复用现有发布守卫、原生构建和应用签名。
+package-macos-compact: install
+	@bash scripts/package.sh --macos-compact
 
 # 打包 Intel macOS DMG（必须在原生 Intel macOS 上构建）
 package-macos-x64: build build-host

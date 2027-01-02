@@ -103,6 +103,8 @@ export function isHardSttSegmentError(code: string): boolean {
     c === "oom" ||
     c === "binary_broken" ||
     c === "model_missing" ||
+    c === "model_language_mismatch" ||
+    c === "tinyasr_runtime_missing" ||
     c === "binary_missing" ||
     c === "hash_fail" ||
     c === "engine_not_local" ||

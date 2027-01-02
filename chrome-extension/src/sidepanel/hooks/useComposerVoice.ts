@@ -1,3 +1,5 @@
+import { isTinyAsrModelId } from "../../shared/voice/local-stt-models"
+import { dictationLanguages } from "../voice/detect"
 // Composer voice wiring — cut out of App.tsx InputArea in #321 PR-7.
 // Pure move: same state, effects, PTT chord, titles, and engine-switch handlers.
 
@@ -103,7 +105,7 @@ export function useComposerVoice({
     state.voiceModel?.localModelId || "medium"
   const localModelReady =
     state.voiceModel?.models?.[activeModelId]?.status === "ready"
-  const localBinaryReady = state.voiceModel?.binary?.status === "ready"
+  const localBinaryReady = isTinyAsrModelId(activeModelId) || state.voiceModel?.binary?.status === "ready"
   const companionConnected = state.connectionState === "connected"
 
   // External recipient identities belong to one Companion process. Refresh on reconnect.
@@ -138,7 +140,7 @@ export function useComposerVoice({
     !state.meetingCaptureActive
 
   const voice = useVoiceInput({
-    language: state.chatDictationLanguage,
+    language: dictationLanguages(sttEngine === "local" ? activeModelId : undefined, state.chatDictationLanguage).language,
     getBaseText: () => textRef.current,
     realtimeStreaming: state.voiceRealtimeStreaming !== false,
     onLevel: (level) => setVoiceLevel(level),
@@ -179,7 +181,7 @@ export function useComposerVoice({
     localReady: { model: localModelReady, binary: localBinaryReady },
     systemState: state.voiceSystemState,
     localStateHydrated: state.voiceModel != null,
-    autoFallbackToBrowser: state.voiceModel?.autoFallbackToBrowser !== false,
+    autoFallbackToBrowser: !isTinyAsrModelId(activeModelId) && state.voiceModel?.autoFallbackToBrowser !== false,
     privacyAckV2: state.voicePrivacyAckV2 === true,
     onNeedPrivacyAckV2: () => {
       setVoicePrivacyKind("v2")

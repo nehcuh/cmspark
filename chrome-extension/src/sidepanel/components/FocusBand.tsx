@@ -22,7 +22,7 @@ import {
   FOCUS_BAND_PRIMARY_MAX_PX,
   FOCUS_BAND_SECONDARY_MAX_PX,
   FLEET_SNAPSHOT_FRESH_MS,
-  classifyFleetActivity,
+  fleetStripShouldShow,
   resolveFocusBandSlot,
   sceneChipsSecondary,
   type FocusBandSlot,
@@ -48,8 +48,10 @@ export {
 
 export function FocusBand({
   capabilityLevel,
+  confirmationInPanel = false,
 }: {
   capabilityLevel: CapabilityLevel
+  confirmationInPanel?: boolean
 }) {
   const { state, dispatch } = useAgentStore()
   const scoped = useScopedRunBusy()
@@ -67,13 +69,14 @@ export function FocusBand({
   const fleetFresh =
     !!state.fleet?.at && Date.now() - new Date(state.fleet.at).getTime() < FLEET_SNAPSHOT_FRESH_MS
   const hasFleetActivity =
-    classifyFleetActivity({
+    fleetStripShouldShow({
       workerCount: scoped.workerCount,
       lockCount: scoped.lockCount,
       openIntents: scoped.openIntents,
       worstStatus: scoped.worstStatus,
       fresh: fleetFresh,
-    }) === "active"
+      llmActive: scoped.llmActive,
+    })
   const isBrowserContext = capabilityLevel === "browser"
   // #au4dch ST-4: long tools must surface in FocusBand (not only chat footer).
   const runningTools = collectRunningTools(state.messages)
@@ -87,7 +90,8 @@ export function FocusBand({
     (coding.state === "running" ||
       coding.state === "offered" ||
       coding.state === "handback" ||
-      coding.state === "closed")
+      coding.state === "confirmed" ||
+      coding.state === "closed" && !hasFleetActivity && !hasThreadTools && !scoped.runBusy)
 
   // #321 PR-2「一条 Now」inputs — former standalone bands.
   const scene = readSceneStatus(state)
@@ -140,7 +144,7 @@ export function FocusBand({
         {slot.secondaryAbort && (
           <AbortSecondaryLine taskId={task!.taskId} taskLabel={task?.task} />
         )}
-        {slot.primary === "confirm" && (
+        {slot.primary === "confirm" && !confirmationInPanel && (
           <div style={styles.primary}>
             {/* Confirm owns allow/deny; secondaryAbort keeps 急停 visible under L2. */}
             <MinimalConfirm compact />
@@ -163,7 +167,7 @@ export function FocusBand({
         )}
         {slot.primary === "fleet" && (
           <div style={styles.primary}>
-            <FleetStrip focusBand />
+            <FleetStrip />
           </div>
         )}
         {slot.primary === "thread_tools" && toolsLabel && (

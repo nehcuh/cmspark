@@ -37,7 +37,7 @@ function fixture() {
       if (name === "fs") return {
         realpathSync: (value: string) => path.posix.resolve(value),
         existsSync: (value: string) => value === ".cmspark-agent",
-        statSync: () => ({ isDirectory: () => true }),
+        statSync: () => ({ isDirectory: () => true, ino: 1n, dev: 1n, birthtimeNs: 1n }),
       }
       return deny()
     },
@@ -46,7 +46,7 @@ function fixture() {
   const managerSource = source("acp/manager.ts")
   const propose = ["propose", "proposeOwned", "visibleHolder", "expireOfferedSessions", "transitionToClosed"].map(name => extract(managerSource, n => ts.isMethodDeclaration(n) && n.name.getText(managerSource) === name)).join("\n")
   const Manager = compile(`export class ActualPropose {
-    sessions=new Map(); nativeBindings=new WeakMap(); executionClaims=new Map();failedSpawnChildren=new WeakSet();startupPreparations=new Map();processes=new Map();protocolHandles=new Map();manualEntryLaunches=new Map();lastProgressAt=new Map();
+    sessions=new Map();workspaceOwners=new WeakMap(); nativeBindings=new WeakMap(); executionClaims=new Map();failedSpawnChildren=new WeakSet();startupPreparations=new Map();processes=new Map();resumeTargets=new Map();questionPreviews=new WeakMap();protocolHandles=new Map();manualEntryLaunches=new Map();lastProgressAt=new Map();
     resolveServer(){return {enabled:true,command:'INERT_NOT_EXECUTED',policy:{profile:'review_readonly'}}}
     emitProgress(){}; ${propose}
   }`, {
@@ -165,7 +165,7 @@ test("#722 actual workspace containment still denies the data-root name", async 
 function admissionFixture(platform: "linux" | "win32", deferredPreparation = false) {
   const { EventEmitter } = require("node:events") as typeof import("node:events")
   const managerSource = source("acp/manager.ts")
-  const methods = ["propose", "proposeOwned", "visibleHolder", "nativeCurrent", "detachNativeAbort", "cancelOwned", "reserveExecutionClaim", "releaseExecutionClaim", "start", "startCliBridge", "trackChild", "noteHistory", "getSession", "listSessionsForThread", "cancel", "shutdown", "expireOfferedSessions", "checkStartAdmission", "promptSession", "followup", "transitionToClosed"].map(name =>
+  const methods = ["propose", "proposeOwned", "visibleHolder", "workspaceCurrent", "nativeCurrent", "detachNativeAbort", "cancelOwned", "reserveExecutionClaim", "releaseExecutionClaim", "start", "startCliBridge", "trackChild", "noteHistory", "getSession", "listSessionsForThread", "cancel", "shutdown", "expireOfferedSessions", "checkStartAdmission", "promptSession", "followup", "transitionToClosed"].map(name =>
     extract(managerSource, n => ts.isMethodDeclaration(n) && n.name.getText(managerSource) === name)).join("\n")
   const children: any[] = [], preparations: Array<() => void> = [], tracked: Promise<any>[] = []
   let serial = 0, prepareCalls = 0, startCalls = 0, envCalls = 0, kills = 0, enabled = true, preparationReleased = !deferredPreparation
@@ -174,15 +174,15 @@ function admissionFixture(platform: "linux" | "win32", deferredPreparation = fal
   const firstChild = new Promise<void>(resolve => { entered = resolve })
   const secondChild = new Promise<void>(resolve => { enteredSecond = resolve })
   const exports = compile(`export class ActualAdmission {
-    sessions=new Map();nativeBindings=new WeakMap();executionClaims=new Map();failedSpawnChildren=new WeakSet();processes=new Map();ownedChildren=new Set();startupPreparations=new Map();
-    protocolHandles=new Map();manualEntryLaunches=new Map();lastProgressAt=new Map();shuttingDown=false;unsubscribeEmbedSpawn(){};
+    sessions=new Map();workspaceOwners=new WeakMap();nativeBindings=new WeakMap();executionClaims=new Map();failedSpawnChildren=new WeakSet();processes=new Map();ownedChildren=new Set();startupPreparations=new Map();
+    resumeTargets=new Map();questionPreviews=new WeakMap();protocolHandles=new Map();manualEntryLaunches=new Map();lastProgressAt=new Map();shuttingDown=false;unsubscribeEmbedSpawn(){};
     resolveServer(){return {enabled:true,command:'INERT_NEVER_EXECUTED',protocol:'cli',policy:{profile:'review_readonly'}}};
     emitProgress(){};emitTerminal(){};pushTimeline(){};buildUserPrompt(){return 'synthetic task'};maybeOpenLocalTerminal(){};
     finishSession(session){session.state='closed'};
     ${methods}
   }`, {
     getConfig: () => ({ acp: { enabled } }), newSessionId: () => `inert-start-${++serial}`,
-    resolveAcpWorkspaceRoot: () => ({ ok: true, root: "/inert/workspace" }),
+    resolveAcpWorkspaceRoot: (root: string) => ({ ok: true, identity: "fixture:" + root, root }),
     buildAcpAgentEnv: () => { envCalls++; return {} },
     logger: { info() {}, warn() {} }, timelineItem: () => ({ type: "status" }),
     process: { platform }, AbortController, setTimeout: () => 1, clearTimeout() {},
@@ -202,7 +202,7 @@ function admissionFixture(platform: "linux" | "win32", deferredPreparation = fal
   const manager = new exports.ActualAdmission()
   const dispatchSource = source("tool/companion-dispatch.ts")
   const clause = extract(dispatchSource, n => ts.isCaseClause(n) && n.expression.getText(dispatchSource) === '"acp_start_session"')
-  const dispatch = compile(`export async function run(params){switch('acp_start_session'){${clause}}}`, {
+  const dispatch = compile(`export async function run(params,execOpts){switch('acp_start_session'){${clause}}}`, {
     threadManager: { get: () => ({ agent_role: "main" }) },
     securityPolicy: { validateTokenFor: (token: string) => token === "INERT_AUTH_SEAM_NOT_A_TOKEN" },
     invalidSecurityTokenResult: () => ({ success: false, error: "Invalid or expired security token", data: { error_code: "SECURITY_TOKEN_INVALID" } }),
@@ -212,7 +212,7 @@ function admissionFixture(platform: "linux" | "win32", deferredPreparation = fal
       return { getAcpManager: () => ({ getSession: (id: string) => manager.getSession(id), start: (id: string) => { startCalls++; return manager.start(id) } }) }
     },
   }).run
-  const offer = (threadId: string) => { const r = manager.propose({ threadId, agentId: "inert-agent", goal: "synthetic task", workspaceRoot: "/inert/workspace" }); assert.ok(r.ok); return r.session }
+  const offer = (threadId: string, workspaceRoot = "/inert/workspace") => { const r = manager.propose({ threadId, agentId: "inert-agent", goal: "synthetic task", workspaceRoot }); assert.ok(r.ok); return r.session }
   const start = (id: string) => { const pending = manager.start(id); pending.then(() => {}, () => {}); tracked.push(pending); return pending }
   const close = (child: any) => { if (child.exitCode == null) { child.exitCode = 0; child.emit("close", 0) } }
   const releasePreparation = () => { preparationReleased = true; for (const resolve of preparations.splice(0)) resolve() }
@@ -538,7 +538,7 @@ test("#722 real post-spawn timeline cancellation replies before close while pres
 test("#722 selected-offer UI confirmation uses the stored snapshot and never client overrides", async () => {
   const f = uiAdmissionFixture()
   try {
-    const row = f.offer("owner-A"); row.goal = "ORIGINAL_SYNTHETIC_GOAL"; row.workspace_root = "/original/owned"; row.mode = "review_readonly"
+    const row = f.offer("owner-A", "/original/owned"); row.goal = "ORIGINAL_SYNTHETIC_GOAL"; row.mode = "review_readonly"
     const pending = f.request("owner-A", { session_id: row.session_id, agent_id: "OVERRIDE", goal: "OVERRIDE", workspace_root: "/override", mode: "propose_diff" })
     assert.equal(f.confirmations.length, 1); assert.equal(f.manager.sessions.size, 1); assert.equal(f.starts.length, 0)
     const copy = f.confirmations[0].details.code

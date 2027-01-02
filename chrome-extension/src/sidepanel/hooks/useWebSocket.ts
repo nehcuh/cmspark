@@ -1,4 +1,5 @@
 import { takeCodingOperationReply, clearCodingOperationFeedback } from "../utils/coding-operation-send"
+import { parsePromptCache, parseSummaryReuse } from "../utils/context-window-copy"
 import { shouldApplyStreamEvent, type ThreadStreamEvent } from "../store/conversation-stream"
 export { shouldApplyStreamEvent, shouldApplyStreamEvent as shouldUpdateInspectBuffer, inspectTailSlice, shouldApplyStreamEvent as fileUploadedApplyToPanel } from "../store/conversation-stream"
 import { WorkspaceHints } from "../coding-handoff/workspace-hints"
@@ -472,11 +473,13 @@ export function useWebSocket() {
 
         case "chat.done": {
           const generationLimit = parseGenerationLimit(msg.generation_limit)
+          const receipt = parsePromptCache(msg.prompt_cache)
           stream({ type: "chat.done", roundLimit: msg.terminal === "round_limit", message: {
             id: msg.message_id || `${threadId}_assistant_${Date.now()}`,
             thread_id: threadId, role: "assistant", created_at: new Date().toISOString(),
             ...(typeof msg.content === "string" ? { content: msg.content } : {}),
             ...(typeof msg.reasoning_content === "string" && msg.reasoning_content ? { reasoning_content: msg.reasoning_content } : {}),
+            ...(receipt ? { prompt_cache: receipt } : {}),
             ...(Array.isArray(msg.retrieved_sources) ? { retrieved_sources: msg.retrieved_sources } : {}),
             ...(msg.knowledge_routing && typeof msg.knowledge_routing === "object" ? { knowledge_routing: msg.knowledge_routing } : {}),
             ...(generationLimit ? { generation_limit: generationLimit } : {}),
@@ -656,7 +659,7 @@ export function useWebSocket() {
             // the tested {base_url, model_name}; the unkeyed session flag above
             // stays display-only and never feeds resolveNativeVision.
             if (typeof msg.base_url === "string" && typeof msg.model_name === "string") {
-              rememberNativeVisionProbe(msg.base_url, msg.model_name, msg.native_vision)
+              rememberNativeVisionProbe(msg.base_url, msg.model_name, msg.native_vision, msg.protocol)
             }
           }
           break
@@ -834,6 +837,7 @@ export function useWebSocket() {
               shrunk: msg.shrunk === true ? true : msg.shrunk === false ? false : undefined,
               mode:
                 msg.mode === "h1" ? "h1" : msg.mode === "m2" ? "m2" : "m1",
+              summaryReuse: parseSummaryReuse(msg.summary_reuse),
               rollingSummary:
                 typeof msg.rolling_summary === "string" ? msg.rolling_summary : undefined,
               handoff:
@@ -1573,17 +1577,18 @@ export function useWebSocket() {
           const rawModels = msg.models && typeof msg.models === "object" ? msg.models : {}
           const models: Record<
             string,
-            { status: "ready" | "absent" | "incomplete" | "downloading"; bytesOnDisk?: number; error?: string }
+            { status: "ready" | "absent" | "incomplete" | "downloading"; bytesOnDisk?: number; downloadBytes?: number; error?: string }
           > = {}
           for (const [id, entry] of Object.entries(rawModels as Record<string, unknown>)) {
             if (!entry || typeof entry !== "object") continue
-            const e = entry as { status?: unknown; bytesOnDisk?: unknown; error?: unknown }
+            const e = entry as { status?: unknown; bytesOnDisk?: unknown; downloadBytes?: unknown; error?: unknown }
             const status =
               typeof e.status === "string" && VOICE_STATUSES.has(e.status)
                 ? (e.status as "ready" | "absent" | "incomplete" | "downloading")
                 : "absent"
             models[id] = {
               status,
+              ...(typeof e.downloadBytes === "number" && Number.isSafeInteger(e.downloadBytes) && e.downloadBytes > 0 ? { downloadBytes: e.downloadBytes } : {}),
               ...(typeof e.bytesOnDisk === "number" ? { bytesOnDisk: e.bytesOnDisk } : {}),
               ...(typeof e.error === "string" ? { error: e.error } : {}),
             }

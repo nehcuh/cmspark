@@ -13,3 +13,9 @@ export function confirmationPreviewFromMessage(msg: Record<string, unknown>) {
     preview_unavailable_reason: normalizePreviewUnavailableReason(msg.preview_unavailable_reason),
   }
 }
+
+export function codingPreviewLabel(tool?: string) {
+  if (tool === "acp_start_session") return "编程任务发送预览"
+  if (tool === "acp_permission") return "编程助手申请读取的文件"
+  if (tool === "acp_apply_diff") return "编程助手提出的修改"
+}

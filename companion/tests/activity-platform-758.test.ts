@@ -160,7 +160,8 @@ test('Windows captured PNG reaches the consented main, shared independent, and d
   } finally {
     await service.stop()
     await new Promise<void>(resolve => server.close(() => resolve()))
-    saveConfig({ vision: original.vision, llm: original.llm }, { llmKey: true, visionKey: true })
+    // Restore this isolated fixture's originally keyless endpoint after the local HTTP double.
+    saveConfig({ vision: original.vision, llm: original.llm }, { llmKey: true, visionKey: true, allowEnvironmentEndpoint: !original.llm.api_key })
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })

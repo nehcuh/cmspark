@@ -1,3 +1,4 @@
+import { isLlmProtocol, llmProtocol, type LlmProtocol } from "./llm/protocol"
 import { randomUUID } from "node:crypto"
 import http from "node:http"
 import https from "node:https"
@@ -60,7 +61,7 @@ type TranslationCommonFields = {
 
 export type ModelCenterAction =
   | { kind: "save_current"; name: string }
-  | { kind: "create"; name: string; provider: { protocol: "openai" | "anthropic"; base_url: string; model_name: string; api_key?: string } }
+  | { kind: "create"; name: string; provider: { protocol: LlmProtocol; base_url: string; model_name: string; api_key?: string } }
   | { kind: "rename"; profile_id: string; name: string }
   | { kind: "remove"; profile_id: string }
   | { kind: "bind"; scope: "chat" | "meeting_minutes" | "meeting_visual"; profile_id: string | null }
@@ -79,7 +80,7 @@ export type ModelCenterAction =
       kind: "set_translation"
       mode: "custom"
       provider: {
-        protocol: "openai" | "anthropic"
+        protocol: LlmProtocol
         base_url: string
         model_name: string
         api_key?: string
@@ -112,7 +113,7 @@ function translationCommonValid(value: Record<string, unknown>, mode: unknown): 
 }
 
 function providerShape(provider: unknown, keyRequired: boolean, allowKeepSavedKey = false, allowParams = false): provider is {
-  protocol: "openai" | "anthropic"
+  protocol: LlmProtocol
   base_url: string
   model_name: string
   api_key?: string
@@ -133,7 +134,7 @@ function providerShape(provider: unknown, keyRequired: boolean, allowKeepSavedKe
     ? (value.reasoning_effort === undefined || value.reasoning_effort === null || isReasoningEffort(value.reasoning_effort))
     : value.reasoning_effort === undefined
   const keepFlagOk = value.keep_saved_key === undefined || (allowKeepSavedKey && typeof value.keep_saved_key === "boolean")
-  return (value.protocol === "openai" || value.protocol === "anthropic") && endpointText(value.base_url, value.model_name) && keyOk && tempOk && effortOk && keepFlagOk
+  return isLlmProtocol(value.protocol) && endpointText(value.base_url, value.model_name) && keyOk && tempOk && effortOk && keepFlagOk
 }
 
 export function isModelCenterAction(action: unknown): action is ModelCenterAction {
@@ -265,7 +266,7 @@ function usableLlm(llm: LlmConfig | undefined): llm is LlmConfig {
 }
 
 function profileLlm(profile: TextModelProfile): LlmConfig {
-  return { ...profile.llm, api_key: getModelProfileRuntimeKey(profile.llm.api_key) }
+  return { ...profile.llm, api_key: getModelProfileRuntimeKey(profile.llm.api_key, profile.llm.protocol) }
 }
 
 function isLegacyMinutesInherit(center: ModelCenterConfig): boolean {
@@ -292,7 +293,7 @@ export function effectiveReferencedTranslationParams(
   llm: LlmConfig,
   auxiliarySetting: LlmConfig["auxiliary_reasoning_effort"],
 ): EffectiveTranslationWireParams {
-  const protocol = llm.protocol === "anthropic" ? "anthropic" as const : "openai" as const
+  const protocol = llmProtocol(llm.protocol)
   const cap = remoteModelCapability(protocol, llm.base_url, llm.model_name)
   const aux = auxiliaryReasoningEffort(auxiliarySetting)
   let temperature: number | null = null
@@ -348,7 +349,7 @@ type PublicModelCenter = {
       custom: {
         model_name: string
         base_url: string
-        protocol: "openai" | "anthropic"
+        protocol: LlmProtocol
         has_key: boolean
         temperature: number | null
         reasoning_effort: ReasoningEffort | null
@@ -412,7 +413,7 @@ function publicState({ config, revision }: ReturnType<typeof getConfigSnapshot>)
           ? {
             model_name: center.translation.custom.model_name,
             base_url: displayModelEndpoint(center.translation.custom.base_url),
-            protocol: center.translation.custom.protocol === "anthropic" ? "anthropic" as const : "openai" as const,
+            protocol: llmProtocol(center.translation.custom.protocol),
             has_key: usableLlm(center.translation.custom),
             temperature: center.translation.custom_params?.temperature ?? null,
             reasoning_effort: center.translation.custom_params?.reasoning_effort ?? null,
@@ -566,7 +567,7 @@ export function resolveTranslationTextModel({ config }: ReturnType<typeof getCon
   const custom = selection.custom
   if (!custom || !namedEndpointAllowed(custom.base_url)) return null
   if (!usableLlm(custom)) return null
-  const protocol = custom.protocol === "anthropic" ? "anthropic" as const : "openai" as const
+  const protocol = llmProtocol(custom.protocol)
   const cap = remoteModelCapability(protocol, custom.base_url, custom.model_name)
   const rawTemp = selection.custom_params?.temperature
   const temperatureOverride = cap.temperature_supported && validTemperature(rawTemp) ? rawTemp : "model_default"

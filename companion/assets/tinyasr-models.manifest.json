@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "models": {
+    "tinyasr-zh": {
+      "files": [
+        {
+          "name": "zh.tzf.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/zh.tzf.gz",
+          "sha256": "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59",
+          "size": 37248428
+        },
+        {
+          "name": "silero_vad.onnx.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/silero_vad.onnx.gz",
+          "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+          "size": 1936861
+        }
+      ]
+    },
+    "tinyasr-yue": {
+      "files": [
+        {
+          "name": "yue.tzf.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/yue.tzf.gz",
+          "sha256": "8e7cce5aed5c546930259bb7f0eb5073b72194c2a403775b5b30e00c32fec29e",
+          "size": 39728127
+        },
+        {
+          "name": "silero_vad.onnx.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/silero_vad.onnx.gz",
+          "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+          "size": 1936861
+        }
+      ]
+    },
+    "tinyasr-en-es-it-pt": {
+      "files": [
+        {
+          "name": "en-es-it-pt.tzf.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/en-es-it-pt.tzf.gz",
+          "sha256": "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+          "size": 32201841
+        },
+        {
+          "name": "silero_vad.onnx.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/silero_vad.onnx.gz",
+          "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+          "size": 1936861
+        }
+      ]
+    },
+    "tinyasr-ja": {
+      "files": [
+        {
+          "name": "ja.tzf.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/ja.tzf.gz",
+          "sha256": "a45ae9ceefd835f445129186d305162ee40a2c7603b2c8bd762e4a51cbb303d7",
+          "size": 38764152
+        },
+        {
+          "name": "silero_vad.onnx.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/silero_vad.onnx.gz",
+          "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+          "size": 1936861
+        }
+      ]
+    },
+    "tinyasr-ko": {
+      "files": [
+        {
+          "name": "ko.tzf.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/ko.tzf.gz",
+          "sha256": "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0",
+          "size": 37771646
+        },
+        {
+          "name": "silero_vad.onnx.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/silero_vad.onnx.gz",
+          "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+          "size": 1936861
+        }
+      ]
+    },
+    "tinyasr-fr-de": {
+      "files": [
+        {
+          "name": "fr-de.tzf.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/fr-de.tzf.gz",
+          "sha256": "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226",
+          "size": 32274593
+        },
+        {
+          "name": "silero_vad.onnx.gz",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/e536ec4abc61625b162a37275b9bdb6b23c1cc5d/models/silero_vad.onnx.gz",
+          "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+          "size": 1936861
+        }
+      ]
+    }
+  }
+}

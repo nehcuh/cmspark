@@ -62,3 +62,14 @@ test("ignored abort / transport failure / invalid JSON fail open without blockin
   assert.equal((await assessFleetTask({ provider: { complete: async () => { throw new Error("offline") } }, task: "a", allowedTools: tools })).status, "failed")
   assert.equal((await assessFleetTask({ provider: { complete: async () => ({ content: "not json" }) }, task: "a", allowedTools: tools })).status, "invalid")
 })
+
+test("short acknowledgements and explicit solo requests skip only the extra assessment call", () => {
+  const opts = { surface: "panel", offeredTools: new Set(["fleet_suggest_propose", "spawn_worker"]) }
+  for (const task of [" 你好！！ ", "谢谢你", "继续。", "请继续", "停止", "收到", "进度如何？", " Hi! ", "OK.", "go on", "Thank you!",
+    "不要并行，调研 A 和 B 的产品差异", "对比 A 和 B。请不要派子任务。", "Do not delegate this task. Compare A and B."]) {
+    assert.equal(shouldAssessFleetTask({ ...opts, task }), false, task)
+  }
+  for (const task of ["研究公司", "继续，对比 A 和 B", "Hi! Compare A and B", "不要并行吗？可以试试", "并行", "列出‘不要并行’的利与弊"]) {
+    assert.equal(shouldAssessFleetTask({ ...opts, task }), true, task)
+  }
+})

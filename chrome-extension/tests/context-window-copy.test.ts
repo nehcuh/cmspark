@@ -123,3 +123,33 @@ test("CLEAR_CONTEXT_COMPACTED clears a thread's banner; no-op when absent", () =
   const again = agentReducer(cleared, { type: "CLEAR_CONTEXT_COMPACTED", threadId: "t1" })
   assert.equal(again, cleared)
 })
+
+test("provider and local reuse receipts keep unknown, zero, partial and complete distinct", async () => {
+  const { cacheCopy, parsePromptCache, summaryReuseLabel } = await import("../src/sidepanel/utils/context-window-copy")
+  const counts = { requests: 4, reported: 2, input_tokens: 8, cached_input_tokens: 6 }
+  assert.match(cacheCopy(counts)!.short, /75%.*部分/)
+  assert.match(cacheCopy(counts)!.detail, /2\/4/)
+  assert.equal(cacheCopy({ ...counts, reported: 4, cached_input_tokens: 0 })!.short, "模型缓存 0%")
+  assert.match(cacheCopy({ requests: 1, reported: 0 })!.short, /未报告/)
+  assert.match(cacheCopy({ ...counts, input_tokens: 20000, cached_input_tokens: 19999 })!.short, />99\.9%/)
+  assert.match(cacheCopy({ ...counts, input_tokens: 20000, cached_input_tokens: 1 })!.short, /<0\.1%/)
+  for (const patch of [{ requests: -1 }, { reported: 5 }, { cached_input_tokens: 9 },
+    { cached_input_tokens: 1.5 }, { input_tokens: "8" }]) assert.equal(cacheCopy({ ...counts, ...patch }), undefined)
+  assert.deepEqual(parsePromptCache({ ...counts, source: "private" }), counts)
+  assert.equal(summaryReuseLabel("invalid"), "")
+  assert.equal(summaryReuseLabel("exact"), "沿用上次摘要")
+  assert.equal(summaryReuseLabel("incremental"), "仅整理新增内容")
+})
+
+test("a newer, withdrawn or deleted memory clears its corresponding live banner", () => {
+  const thread: any = { id: "t", runtime_context_budget: { last_at: "1", mode: "h1", rolling_summary: "old" } }
+  const active = agentReducer({ ...initialState, threads: [thread] }, {
+    type: "SET_CONTEXT_COMPACTED", threadId: "t", droppedCount: 9, mode: "h1", summaryReuse: "exact",
+    tokensBefore: 120, tokensAfter: 12, rollingSummary: "old",
+  })
+  assert.equal(active.contextCompactedByThreadId.t.summaryReuse, "exact")
+  assert.ok(agentReducer(active, { type: "UPSERT_THREAD", thread: { id: "t", alias: "name" } as any }).contextCompactedByThreadId.t)
+  assert.ok(!agentReducer(active, { type: "UPSERT_THREAD", thread: { ...thread, runtime_context_budget: null } }).contextCompactedByThreadId.t)
+  assert.ok(!agentReducer(active, { type: "SET_THREADS", threads: [{ ...thread, runtime_context_budget: { last_at: "2", mode: "m1" } }] }).contextCompactedByThreadId.t)
+  assert.ok(!agentReducer(active, { type: "REMOVE_THREAD", threadId: "t" }).contextCompactedByThreadId.t)
+})

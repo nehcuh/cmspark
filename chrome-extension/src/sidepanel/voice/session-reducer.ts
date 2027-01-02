@@ -15,6 +15,8 @@ import {
 const LOCAL_STT_ERROR_CODES = new Set([
   "empty_result",
   "model_missing",
+  "model_language_mismatch",
+  "tinyasr_runtime_missing",
   "binary_missing",
   "hash_fail",
   "companion_disconnected",

@@ -70,7 +70,7 @@ async function scenario(width, config) {
   await Promise.all(slices.map(async (records, index) => {
     const taskId = tasks[index].id
     const params = { __thread_id: parent.id, plan_id: planId, plan_task_id: taskId, goal: tasks[index].goal,
-      plan_task_attempt: 1,
+      plan_task_attempt: 1, plan_context_version: made.data.plan.tasks[index].context_version,
       role_label: "fixture_reader", tool_allow: ["get_page_text"] }
     const token = securityPolicy.issueTokenFor("spawn_worker", params).token
     let raw = "", failure, callInfo

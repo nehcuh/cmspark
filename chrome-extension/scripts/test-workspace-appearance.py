@@ -237,6 +237,11 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
                 today = page.get_by_role("region", name="今日工作区")
                 expect(today.get_by_role("button", name="开始会议")).to_be_visible()
                 expect(today.locator(".cm-personal-section-title h2 svg")).to_have_count(3)
+                expect(today.locator(".cm-today-calendar")).to_be_visible()
+                expect(today.locator("time.cm-today-deadline")).to_be_visible()
+                assert today.locator("time.cm-today-deadline").first.get_attribute("datetime")
+                if width >= 760:
+                    expect(page.locator(".cm-nav-brand img").first).to_have_js_property("naturalWidth", 256)
                 assert today.evaluate("el => el.scrollWidth <= el.clientWidth"), (width, theme)
                 more = today.locator(".cm-workbench-more summary")
                 more.focus()
@@ -315,7 +320,7 @@ with tempfile.TemporaryDirectory(prefix="cmspark-extension-theme-") as directory
             field.dispatch_event("keydown", {"key":"Enter", "isComposing":True})
             expect(field).to_have_value("再把时间和负责人列出来。")
             assert not page.evaluate("window.sent.some(m=>m.type==='chat.create')")
-            for mode, background in [("light", "rgb(248, 249, 252)"), ("dark", "rgb(22, 24, 30)")]:
+            for mode, background in [("light", "rgb(251, 250, 252)"), ("dark", "rgb(25, 24, 31)")]:
                 page.emulate_media(color_scheme=mode, reduced_motion="reduce")
                 expect(page.locator(".cm-workspace")).to_have_css("background-color", background)
                 shot(page, "extension-chat-" + mode)

@@ -7,7 +7,7 @@ import { initDataDir } from "../src/config"
 import { ThreadManager } from "../src/threads/thread-manager"
 import { McpClient } from "../src/mcp/client"
 import { getMcpManager } from "../src/mcp/manager"
-import { createCooperationPlan, plannedSpawnCheck, bindPlannedWorker, cooperationPlanSnapshot, plannedWorkerMcpError } from "../src/orchestrator/cooperation-plan"
+import { createCooperationPlan, plannedApproval, plannedSpawnCheck, bindPlannedWorker, cooperationPlanSnapshot, plannedWorkerMcpError } from "../src/orchestrator/cooperation-plan"
 import { computeWorkerWhitelist, spawnWorkerThread } from "../src/orchestrator/spawn"
 import { bindCompanionDispatchRuntime, executeCompanionTool } from "../src/tool/companion-dispatch"
 import { securityPolicy } from "../src/security-policy"
@@ -74,6 +74,18 @@ async function setup(t: TestContext) {
   }
   return { tm, parent, manager, client, server, config, plan, params, spawn, kicks, toolCalls: () => toolCalls }
 }
+
+test("wildcards resolve before the confirmation and cannot include future MCP tools", async t => {
+  const c = await setup(t), plan = c.plan()
+  const { params, preview } = plannedApproval(c.tm, c.parent.id, c.params(plan, ["mcp__*"]))
+  assert.deepEqual([...params.tool_allow].sort(), ["mcp__filesystem__read_other", name])
+  assert.ok(preview.includes(JSON.stringify(params.tool_allow)))
+  assert.ok(!preview.includes("mcp__*"))
+  const result = await c.spawn(params)
+  assert.equal(result.success, true, result.error)
+  assert.deepEqual(result.data.tool_whitelist, params.tool_allow)
+  assert.equal(c.tm.isToolAllowed(result.data.worker_id, "mcp__filesystem__future_tool"), false)
+})
 
 test("live MCP requirements persist identity without credentials, spawn, and inherit manual selection", async t => {
   const c = await setup(t)
@@ -193,6 +205,7 @@ test("binding rechecks worker restrictions and parent selection immediately befo
   assert.throws(() => bindPlannedWorker(c.tm, c.parent.id, params, spawned.worker.id, () => false), /outside parent selection/)
   c.tm.update(c.parent.id, { active_mcp_server_ids: ["filesystem"] })
   assert.equal(bindPlannedWorker(c.tm, c.parent.id, params, spawned.worker.id, () => false).attempt, 1)
+  assert.deepEqual(c.tm.get(spawned.worker.id)?.tool_whitelist, [name], "narrow the pack wildcard to the approval")
 })
 
 test("MCP wildcard intersection and denial match dispatch semantics without widening a parent grant", async t => {

@@ -3,7 +3,7 @@
 > 对着**已经登录的 Chrome** 干活的本机手：热键召唤开口，危险走**确认台**，Codex / Claude Code / Grok 可**租同一只手**（Outbound MCP）。家是 **已登录 Chrome + 硬闸**，不是 Side Panel。  
 > 能力叠加：**默认**网页问答与页内操控；**按需** Skills / Knowledge / MCP / 任务包；**opt-in** 桌面 Computer Use 与企业模块。产品句：[PRODUCT.md](PRODUCT.md)。
 
-源码版本 **1.17.1（已于 2026-12-11 正式发布）**。已发布安装包与源码进度请看[版本与交付状态](docs/release-status.md)和[变更记录](CHANGELOG.md)。
+源码开发版本 **1.18.0（尚未正式发布）**。已发布安装包与源码进度请看[版本与交付状态](docs/release-status.md)和[变更记录](CHANGELOG.md)。
 
 从插件弹窗或侧栏顶行选择 **个人工作台**，可以打开会议、录屏、实时转写、翻译、活动记录和待办。
 
@@ -64,7 +64,7 @@ Companion **从不**调用 `chrome.sidePanel.open`；打不开侧栏时 toast **
 | **L0 · 主体** | 自然语言 · 多线程 · 历史 | Side Panel ChatShell（空态「要对这页做什么」/「弹出对话框」）；线程隔离；SQLite 操作史 | 本页 [使用指南](#使用指南) |
 | **个人工作中心** | 来源待办、督办与语义设置 | 0.8.0 已发布；采集和模型默认关闭，macOS / Windows / Linux X11 前台窗口；Wayland 主动导入。通用原生调用链已验收，五款聊天软件的具体版本与权限组合未逐一现场认证，范围见指南 | [personal-workspace](docs/personal-workspace.md) |
 | **L0 产品特性** | Obsidian 导出 · Mermaid · NotebookLM | 导出/渲染/导入（**非**组合原语） | [ADR-008](docs/adr/008-obsidian-export.md) · [009](docs/adr/009-mermaid-rendering.md) · [notebooklm-user-guide](docs/notebooklm-user-guide.md) |
-| **L0 输入** | 听写+ · 本机 STT · 会议记录 | classic/连续/按住热键；Whisper 渐进假设；场景「会议」工作台；聊天外部转写见指南 §2.8 | [meeting-and-dictation-user-guide](docs/meeting-and-dictation-user-guide.md) · [ADR-023](docs/adr/023-voice-local-stt-path-b.md) · [ADR-024](docs/adr/024-dictation-plus-asr-refiner-meeting.md) |
+| **L0 输入** | 听写+ · 本机 STT · 会议记录 | classic/连续/按住热键；Whisper / TinyASR 本机听写；场景「会议」工作台；聊天外部转写见指南 §2.8 | [meeting-and-dictation-user-guide](docs/meeting-and-dictation-user-guide.md) · [ADR-023](docs/adr/023-voice-local-stt-path-b.md) · [ADR-024](docs/adr/024-dictation-plus-asr-refiner-meeting.md) |
 | **L1 · 浅层** | 浏览器 CDP 操控 | 标签页、页面读写、点击/填表、截图、导航等 | 本页 [浏览器操作示例](#浏览器操作示例) |
 | **L1** | Cookie 信任域 | `trusted_domains` 门控 cookie；SSO 场景基础 | [Cookie 信任域](#cookie-信任域) · [ADR-005](docs/adr/005-cookie-trust-domain-security.md) |
 | **组合面** | Skills · Knowledge | Markdown+YAML Skills；知识默认 TF-IDF top-k 注入 System Prompt | [Skills](#技能系统skills) · [Knowledge](#知识库knowledge) |
@@ -75,10 +75,11 @@ Companion **从不**调用 `chrome.sidePanel.open`；打不开侧栏时 toast **
 | **组合面** | Mission Pack / 企业模块 | 任务包装配线程；appsec / workspace / shell / netsec | [mission-pack-usage](docs/mission-pack-usage.md) |
 | **组合面** | 用户环境变量（Secrets） | shell/MCP 子进程密钥，不进聊天粘贴 | [user-env](docs/user-env.md) · [ADR-019](docs/adr/019-user-env-secrets.md) |
 | **横切** | 安全确认 / Confirm Center | 高危确认、域白名单、Cockpit 审批/急停 | [confirm-center-user-guide](docs/confirm-center-user-guide.md) |
-| **Autonomy** | Multi-Agent · Mission Board（P0） | Orchestrator + tab 锁；黑板 `board_*` | [multi-agent-user-guide](docs/multi-agent-user-guide.md) |
+| **Autonomy** | 多智能体与任务板 | 子任务确认、版本依赖、协作验收、摘要复用和模型缓存读数 | [协作与验收指南](docs/multi-agent-user-guide.md#53-怎样复核协作结果) |
 | **Autonomy** | 巡航档位 · plan_readonly · 无人值守 loop | 发送键旁四档芯片（#325）；线程级只读计划帽（#327）；L-1/L-3/L-5 loop（#386–#391，**默认关**；独立 ADR 待补） | [CHANGELOG `[0.6.0]`](CHANGELOG.md) |
 | **组合面** | 专家团队（`kind: expert`） | 七个预置角色 Pack + 一张 L2 卡组队（#366–#371；persona ≠ 权限） | [CHANGELOG `[0.6.0]`](CHANGELOG.md) · [ADR-014](docs/adr/014-mission-pack-enterprise-modules.md)/[020](docs/adr/020-capability-model-three-axes.md) 修订段 |
 | **L2 · 深层 / opt-in** | Computer Use · Host Use · Apps | 桌面操控、宿主读写/应用白名单；平台相关、默认关。原生控件与 OCR 定位，可逐图授权多模态主模型辅助 | [computer-use-user-guide](docs/computer-use-user-guide.md) · [host-and-apps](docs/host-and-apps.md) |
+| **编程接力** | 本机 ACP / CLI | 运行时起草追问。可接续已核实的 ACP 会话，或另开并选择是否附上轮摘录 | [编程接力指南](docs/coding-handoff-user-guide.md) |
 | **L2 / opt-in** | 内嵌终端（PTY） | macOS / Windows；默认关；Linux `unsupported`（#432 / #584） | [编程接力指南](docs/coding-handoff-user-guide.md) |
 | **运维** | Daemon · 托盘 · 配对 | 开机自启；macOS 托盘 + 配对码 | 本页 [后台常驻服务](#后台常驻服务跨平台) |
 
@@ -108,7 +109,7 @@ Companion **从不**调用 `chrome.sidePanel.open`；打不开侧栏时 toast **
     │           cmspark-agent               │
     │       (Node.js + TypeScript)          │
     │                                       │
-    │  - LLM 适配器 (OpenAI-compatible)     │
+    │  - LLM 适配器（四种消息格式）     │
     │  - 线程管理器 (消息历史, Context)      │
     │  - 技能引擎 (加载, 注入, 管理)         │
     │  - 工具调度器 (路由, 执行)             │
@@ -158,7 +159,7 @@ Companion **从不**调用 `chrome.sidePanel.open`；打不开侧栏时 toast **
 
 - **Node.js** ≥ 22.23.4 且 < 23（当前受支持的安全运行时范围；推荐使用 `nvm` 管理；发行 runtime 固定 22.23.4）
 - **Chrome / Edge** 浏览器（支持 Manifest V3 扩展）
-- **LLM API Key**（默认支持 DeepSeek，也可配置其他 OpenAI-compatible 服务）
+- **LLM API Key**（默认 DeepSeek，可在设置中选择消息格式和网关）
 
 ### 1. 克隆仓库并安装依赖
 
@@ -211,11 +212,23 @@ Companion 默认在 `ws://127.0.0.1:23401` 启动 WebSocket 服务。
 | 配置项 | 说明 | 默认值 |
 |--------|------|--------|
 | `api_key` | LLM API Key | 读取 `DEEPSEEK_API_KEY` 环境变量 |
+| `protocol` | 消息格式，省略时沿用历史配置 | `openai` |
 | `base_url` | API 基础地址 | `https://api.deepseek.com/v1` |
 | `model_name` | 模型名称 | `deepseek-v4-flash` |
 | `reasoning_effort` | 可选思考强度随模型与端点变化 | `medium`（中） |
 | `temperature` | 温度参数 | `0.7` |
 | `context_window` | 上下文窗口大小 | `512000` |
+
+在「设置 → 模型与服务 → 对话模型」选择协议。协议只决定请求格式，快速配置会同时填入地址和示例模型。选好模型并输入对应服务的密钥，点击「测试模型连接」，确认后再保存。视觉、翻译与活动提取可以单独配置。切换服务地址时请重新填写该地址的密钥。
+
+| 消息格式 | `protocol` | Base URL 示例 | 请求 |
+| --- | --- | --- | --- |
+| OpenAI Compatible | `openai` | `https://api.deepseek.com/v1` | `/chat/completions`，保留原来指定模型的工具调用特例 |
+| OpenAI Responses | `openai-responses` | `https://api.openai.com/v1` | `/responses`，对话和一次性任务均使用 `input` |
+| Anthropic Messages | `anthropic` | `https://api.anthropic.com/v1` | `/messages`，默认 `x-api-key` |
+| Gemini | `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `generateContent` 与 `streamGenerateContent`，默认 `x-goog-api-key` |
+
+中继服务请按其公布的格式与路径填写。Gemini 原生协议和 Google 的 OpenAI 兼容路径不同。协议和模型是否支持图像、工具、推理或缓存取决于实际服务。Responses 请求使用 `store: false`，工具循环需要的加密项和 Gemini 签名仅在当前请求链中回放。独立模型没有绑定服务时依旧遵循原有的用途继承规则。
 
 设置页按模型与端点显示支持的思考档位。仅支持开关的模型显示开启和关闭选项。更换模型时，已有设置会映射到该模型支持的档位。
 
@@ -671,7 +684,11 @@ dist-package\CMspark-v*-windows-x64.zip  ← SEA 便携压缩包（非 GitHub Re
 
 官方安装向导 `CMspark-Setup-v*.exe` **不是**本脚本产物，见下方「打包分发」。
 
-#### 本机听写组件（Path B / cmspark-whisper）
+#### 本机听写
+
+在设置中搜索「TinyASR」或打开「聊天听写 → 听写引擎 → 本机转写」。选择语言包，下载并点击「设为活动」。首次使用还需确认本机转写。六个包覆盖十种语言，每包下载约 34–42 MB。安装包只包含运行组件，模型按需下载。参见[语音与会议指南](docs/meeting-and-dictation-user-guide.md#tinyasr)。
+
+##### Whisper 组件（Path B / cmspark-whisper）
 
 **不能**把 whisper 打进 Node SEA 的 `cmspark-agent.exe` 内部；设计是 **sidecar**：
 
@@ -808,7 +825,8 @@ cd companion && npm run menu-bar
 
 # LLM 设置（交互式 / 非交互式）
 cmspark-agent settings
-cmspark-agent settings --set api_key=sk-xxxxx --set model_name=gpt-4
+# 请通过管道以一行标准输入传入密钥，或预先设置 CMSPARK_API_KEY。密钥不放在命令参数中。
+cmspark-agent settings --set protocol=gemini --set base_url=https://generativelanguage.googleapis.com/v1beta --set model_name=gemini-3.5-flash-lite --set-stdin api_key
 ```
 
 ### 安全说明
@@ -867,7 +885,8 @@ make package
 
 | 平台 | 命令 | 产物 | 说明 |
 |------|------|------|------|
-| **macOS (ARM64)** | `make package-macos` | `dist-package/CMspark-v*-macOS.dmg` | 含 Swift 托盘 + 嵌入 Node 运行时 |
+| **macOS 紧凑归档** | `make package-macos-compact` | `dist-package/CMspark-v*-macOS-*.app.tar.xz` | 本机架构的完整应用，解压复验，压缩后上限 100 MB |
+| **macOS (ARM64)** | `make package-macos` | `dist-package/CMspark-v*-macOS-arm64.dmg` | 含 Swift 托盘 + 嵌入 Node 运行时 |
 | **Windows (x64)** | `make package-windows` / CI `package.sh` | `dist-package/cmspark-v*-windows-x64.zip` + `CMspark-Setup-v*.exe` | **官方发布 SoT**：`scripts/package.sh` 打 zip（`node.exe` + `cmspark-agent.js` + 扩展）；NSIS 安装器包**同一份** staging。CI 缺 `makensis` 则失败，不静默只发 zip |
 | **Windows SEA（可选）** | `scripts/build-windows-exe.ps1` / `build-package.bat` | `cmspark-agent.exe` + `CMspark-v*-windows-x64.zip` | 本地/进阶单 exe；**不**生成官方 `CMspark-Setup-v*.exe` |
 | **Linux (x64)** | `make package-linux` | `dist-package/cmspark-v*-linux-x64.zip` | 嵌入 Node 运行时的压缩包 |
@@ -883,13 +902,17 @@ make package
 
 文档与脚本不得再暗示「Release 只发 SEA exe」；CI 以 `package.sh` 为准。SEA 适合本机免解压试用，但 Whisper 等 sidecar 仍须旁路放置。
 
-**macOS DMG 示例**：
+**macOS 打包示例**
 
 ```bash
+make package-macos-compact
+# tar -xJf dist-package/CMspark-v*-macOS-arm64.app.tar.xz
+# 解压后的 CMspark.app 包含 Node、Office 转换引擎、Chrome 扩展和本机助手。
+# 100 MB 只限传输归档，不含运行后下载的语音模型，也不限制解压后的应用大小。
 make package-macos
 # 产出：
-#   dist-package/CMspark-v0.6.11-macOS.dmg   ← 安装包
-#   dist-package/cmspark-v0.6.11-macos-arm64.zip  ← 原始压缩包
+#   dist-package/CMspark-v*-macOS-arm64.dmg   ← 安装包
+#   dist-package/cmspark-v*-macos-arm64.zip  ← 原始压缩包
 ```
 
 Windows 打包流程（**官方 zip + Setup.exe / package.sh**）：
@@ -1002,7 +1025,7 @@ cmspark/
 | Service Worker | TypeScript (Manifest V3) |
 | Companion | Node.js + TypeScript |
 | 通信协议 | WebSocket (`ws` 库) |
-| LLM 适配 | OpenAI SDK (兼容任意 OpenAI-compatible 服务) |
+| LLM 适配 | OpenAI Chat Completions / Responses、Anthropic Messages、Gemini generateContent |
 | 数据库 | sql.js (SQLite) |
 | Skill 格式 | Markdown + YAML frontmatter |
 
@@ -1023,4 +1046,4 @@ cmspark/
 
 ---
 
-> **当前阶段（1.17.1）**：家 = **已登录 Chrome + 硬闸**（[PRODUCT.md](PRODUCT.md)）。操作面：已完成工具步骤收成审计芯 · 舰队 Glance/Inspect · spawn kick · 子任务不摊成平级聊天 · collect_handback 散文研究报告算成功收取。Capture 默认 **1040×760**（紧凑 **360×420**）· 知识默认 TF-IDF top-k 注入 · 知识图谱（#427）· Darwin 内嵌终端（#432，默认关）· `search_threads`/`search_knowledge`（#439）。召唤器 HTML **流式出字** · Whisper 自动激活/当次会话回退横幅/HF 镜像 · 会议说话人「自动」档。**听写+ / 会议 / 本机 Whisper** 已交付；**对话框可粘贴/点选/拖入图片**；**Windows 官方 NSIS Setup.exe**（`node.exe` + `cmspark-agent.js`）；**知识 CRUD 诚实**（AI 草稿 / 检索打分 / 分布视图 / 多级文件夹 / sha256 去重）；**侧栏 UI 重构 + 巡航档位/plan_readonly/无人值守 loop 三件套 + 专家团队 v1 + CU 完整性链**（0.6.0 主题，值守默认关）；**租手钥匙 CLI + L8**；ChatShell 空态 + **弹出对话框**；技能 TF-IDF + 当轮活计划（页面工具前必须 propose；成功后才挂卡；放弃/纯问答则无卡）。**不是**召唤器/租手完成切点——T1 已记分（CMspark 臂 Y / Playwright 打不开门户），**禁扩**默认 outbound profile（[#228](https://github.com/nehcuh/cmspark/issues/228) 已关）。CU 可在原生控件与 OCR 未命中时请求多模态主模型建议，点击前显示标注图供确认。能力按 **[ADR-020](docs/adr/020-capability-model-three-axes.md)** 三轴组织。文档导航：[`docs/README.md`](docs/README.md) · [architecture.md](docs/architecture.md)。
+> **当前阶段（1.18.0）**：家 = **已登录 Chrome + 硬闸**（[PRODUCT.md](PRODUCT.md)）。操作面：已完成工具步骤收成审计芯 · 舰队 Glance/Inspect · spawn kick · 子任务不摊成平级聊天 · collect_handback 散文研究报告算成功收取。Capture 默认 **1040×760**（紧凑 **360×420**）· 知识默认 TF-IDF top-k 注入 · 知识图谱（#427）· Darwin 内嵌终端（#432，默认关）· `search_threads`/`search_knowledge`（#439）。召唤器 HTML **流式出字** · Whisper 自动激活/当次会话回退横幅/HF 镜像 · 会议说话人「自动」档。**听写+ / 会议 / 本机 Whisper** 已交付；**对话框可粘贴/点选/拖入图片**；**Windows 官方 NSIS Setup.exe**（`node.exe` + `cmspark-agent.js`）；**知识 CRUD 诚实**（AI 草稿 / 检索打分 / 分布视图 / 多级文件夹 / sha256 去重）；**侧栏 UI 重构 + 巡航档位/plan_readonly/无人值守 loop 三件套 + 专家团队 v1 + CU 完整性链**（0.6.0 主题，值守默认关）；**租手钥匙 CLI + L8**；ChatShell 空态 + **弹出对话框**；技能 TF-IDF + 当轮活计划（页面工具前必须 propose；成功后才挂卡；放弃/纯问答则无卡）。**不是**召唤器/租手完成切点——T1 已记分（CMspark 臂 Y / Playwright 打不开门户），**禁扩**默认 outbound profile（[#228](https://github.com/nehcuh/cmspark/issues/228) 已关）。CU 可在原生控件与 OCR 未命中时请求多模态主模型建议，点击前显示标注图供确认。能力按 **[ADR-020](docs/adr/020-capability-model-three-axes.md)** 三轴组织。文档导航：[`docs/README.md`](docs/README.md) · [architecture.md](docs/architecture.md)。

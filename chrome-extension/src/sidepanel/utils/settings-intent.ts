@@ -34,7 +34,7 @@ const LOCAL_SETTINGS_SEARCH: Array<{ destination: SettingsDestinationId; label: 
   { destination: "model-translation", label: "翻译模型", aliases: ["翻译", "翻译模型", "快速翻译", "翻译设置", "本地翻译", "截图翻译超时", "保留版式"] },
   { destination: "model-local", label: "本机模型", aliases: ["本机模型", "下载模型", "本机视觉"] },
   { destination: "input-font", label: "对话字体", aliases: ["字体", "字号", "对话字体"] },
-  { destination: "input-dictation-engine", label: "聊天听写引擎", aliases: ["听写引擎", "外部转写", "语音识别", "whisper"] },
+  { destination: "input-dictation-engine", label: "聊天听写引擎", aliases: ["听写引擎", "外部转写", "语音识别", "whisper", "tinyasr", "语言包"] },
   { destination: "input-asr-refiner", label: "听写后纠错", aliases: ["语音纠错", "听写后纠错", "asr纠错"] },
   { destination: "input-display", label: "思考过程显示", aliases: ["思考过程", "思考过程显示", "显示思考过程", "回复显示"] },
   { destination: "input-shortcuts", label: "键盘与快捷键", aliases: ["快捷键", "发送键", "按住说话"] },

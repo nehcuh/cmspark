@@ -1,3 +1,4 @@
+import { llmProtocol, isLlmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint } from "../src/llm/protocol"
 // Inert CPU regression: actual JSX onChange producer -> real config.set handler
 // -> real saveConfig/deepMerge, with persistence and dependencies isolated.
 import { hasPrototypePollutionKey, isPrototypePollutionKey } from '../src/security/object-keys'
@@ -38,7 +39,7 @@ function producer(field:string, input:unknown) {
 }
 function handler() {
  let current:any={llm:{base_url:'https://owned.invalid', model_name:'owned-model',api_key:'owned-llm',context_compaction_m2:true,native_vision:'auto'},vision:{enabled:true,base_url:'https://different.invalid',model_name:'vision',api_key:'owned-vision',timeout_ms:30000,fallback:'metadata'},security:{auto_approve_dangerous:false,allow_all_schemes:false,auto_approve_enterprise_tools:false},trusted_domains:['owned.invalid']}
- const source=[fn(router,'sanitizeConfig'),fn(router,'handleConfigFamily'),fn(config,'deepMerge'),fn(config,'saveConfig'),fn(config,'saveConfigWithReceipt'),fn(config,'saveConfigInternal'),fn(config,'saveConfigInternalBody')].join('\n')+'\nglobalThis.handle=handleConfigFamily'
+ const source=[fn(router,'sanitizeConfig'),fn(router,'handleConfigFamily'),fn(config,'deepMerge'),fn(config,'saveConfig'),fn(config,'saveConfigWithReceipt'),fn(config,'saveConfigInternal'),fn(config,'validateModelProtocols'),fn(config,'saveConfigInternalBody')].join('\n')+'\nglobalThis.handle=handleConfigFamily'
  const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText
  const context:any={hasPrototypePollutionKey,isPrototypePollutionKey,structuredClone, getConfig:()=>current,
   // Revision transport is outside this isolated producer test; the real
@@ -48,6 +49,7 @@ function handler() {
   getCommittedConfigRevision:()=>undefined,
   saveConfigSnapshot:(value:any)=>{current=value;return value},storedLlmKey:'owned-llm',storedVisionKey:'owned-vision',visionUsesLlm:false,
   stripCompanionUiProcessContinueDeny:(v:any)=>v, filterDomainPatterns:(v:any)=>v, isMaskedApiKey:(s:any)=>typeof s==='string'&&s.includes('***'),
+  llmProtocol, isLlmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint,
   getEnvApiKey:()=>'',resolveInheritedVisionApiKey:()=>undefined,isPlaceholderVisionKey:()=>false,endpointsMatch:()=>false,
   redactConfigForWire:(v:any)=>v, console:{warn:()=>{}}, logger:{warn:()=>{}}, appendCapabilityAudit:()=>{},
   enterConfigWrite() {}, leaveConfigWrite() {}, projectShellOnto,
@@ -95,10 +97,13 @@ for (const [patch, key, value] of [
 
 // Manual legacy flat payload exercises the pre-existing vision_enabled guard,
 // separately from single-field producer tests; snapshot persistence is inert.
-test('manual legacy flat vision payload retains prior multi-field behavior', async () => {
+for (const [url, api_key] of [
+ ['https://different.invalid', 'owned-vision'],
+ ['https://legacy.invalid', ''],
+]) test('manual legacy flat vision payload retains fields and scopes the key to the original URL: '+url, async () => {
  const h=handler(), expected=structuredClone(h.snapshot())
- Object.assign(expected.vision, {enabled:false, base_url:'https://legacy.invalid', model_name:'legacy-model', timeout_ms:45000, fallback:'error'})
- const result=await h.handle('config.set', {config:{vision_enabled:false, vision_base_url:'https://legacy.invalid', vision_model_name:'legacy-model', vision_timeout_ms:45000, vision_fallback:'error'}})
+ Object.assign(expected.vision, {enabled:false, base_url:url, api_key, model_name:'legacy-model', timeout_ms:45000, fallback:'error'})
+ const result=await h.handle('config.set', {config:{vision_enabled:false, vision_base_url:url, vision_model_name:'legacy-model', vision_timeout_ms:45000, vision_fallback:'error'}})
  assert.equal(result.type, 'config.updated')
  assert.deepEqual(h.snapshot(), expected)
 })

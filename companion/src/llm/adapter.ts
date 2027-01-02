@@ -1,11 +1,13 @@
+import { IncompleteToolBatch } from "./providers/wire-error"
 import { hasNoToolReply } from "../tool/delivery-outcome"
 import { beginWorkerEffect, requireWorkerEffectsResolved, workerEffectState, type ExternalCall } from "../orchestrator/worker-effects"
 import { readMcpWorkspaceObservation } from "../mcp/workspace-observation"
 import { TaskBrowserTabs } from "../business-evidence/task-pages"
 import type { ToolExecutorFn } from "../server"
-import { resolveEffectiveExecutionPolicy } from "../tool/plan-readonly"
+import { isPlanReadonlyAllowed, planReadonlyBlockedResult, resolveEffectiveExecutionPolicy } from "../tool/plan-readonly"
+import { LOAD_TOOLS, ToolWindow } from "./tool-window"
 import { isSnapshotLocatorRefusal, snapshotHistory } from "../tool/snapshot-locator"
-// LLM adapter — chat + tool loop via LlmProvider (OpenAI / Anthropic wire)
+// LLM adapter — chat + tool loop via LlmProvider
 
 import os from "os"
 import { createHash, randomUUID } from "crypto"
@@ -16,6 +18,7 @@ import { buildSiteContext, type SiteContextSelection } from "../site-context/ser
 import type { SiteTarget } from "../site-context/target"
 import { wrapKnowledgeBlock } from "../skills/content-sanitizer"
 import { siteExperienceIdentity, isOwnedSiteExperience, readSiteExperienceEntries } from "../skills/site-experience-identity"
+import { modelRecipient } from "./recipient"
 import type { LiveThreadMirror, ThreadManager } from "../threads/thread-manager"
 import { summarySource, type SummarySource } from "../threads/runtime-context-budget"
 import type { RetrievedSource, SkillEngine } from "../skills/skill-engine"
@@ -30,7 +33,7 @@ import { analyzeImage, formatVisionFallbackSubject, VisionRequestError } from ".
 import {isTransientLlmTransportError, isTimeoutFailure, isCancelFailure} from "./transport-error"
 import { decideSameToolFailure } from "./same-tool-guard"
 import { wrapUntrusted, truncateToolResultContent } from "./text-sanitize"
-import { ARCHIVED_TOOL_OUTCOMES_PREFIX } from "./history-notice"
+import { archiveNotice } from "./history-notice"
 import { assessFleetTask, shouldAssessFleetTask, FLEET_DISPATCH_HINT } from "../orchestrator/fleet-assessment"
 import { llmExtractWithMeta } from "./llm-extract"
 import { peekFleetSuggestGate } from "../orchestrator/fleet-suggest"
@@ -44,6 +47,7 @@ import { SEARCH_MCP, activeMcpSchemas, mcpSearchTool, searchMcpCatalog, supports
 import { getMcpManager, gateUnofferedMcpTool } from "../mcp"
 import type { AppsConfig } from "../apps/types"
 import type { CompleteUsage } from "./provider"
+import { addChatAttempt, mergeChatUsage, type PromptCacheReceipt } from "./chat-usage"
 import { guiTemplateConfigError } from "../apps/gui-templates"
 import {
   createProvider,
@@ -61,7 +65,7 @@ import {
   estimateMessagesTokens,
   retainMidLoopRollingSummary,
 } from "./context-budget"
-import { summarizeDroppedContext, type CompactionSummary } from "./context-compaction-summary"
+import { matchSummaryPrefix, summaryRecordKey, summarizeDroppedContext, type CompactionSummary } from "./context-compaction-summary"
 import type { ThreadHandoff } from "./context-handoff"
 import {
   createToolResultMessage,
@@ -71,6 +75,7 @@ import {
 } from "./tool-batch-heal"
 import { redactAssistantToolCallsForPersistence } from "../security/tool-persistence-redact"
 import { classifyGenerationLimit, isContentRiskError, isContextOverflowError, type GenerationLimit } from "./overflow"
+import { liveGeminiParts, type LiveGeminiPart } from "./providers/gemini-convert"
 import { liveResponseItems, type LiveResponseItem } from "./providers/openai-responses"
 import { liveAnthropicBlocks, type LiveAnthropicBlock } from "./providers/anthropic-convert"
 import { ReasoningRecoveryError, streamChatWithRecovery } from "./reasoning-recovery"
@@ -576,7 +581,7 @@ export function rebuildMessagesFromHistory(
       }
       if (!openToolCallIds.size && !omittedCalls.size && historicalOutcomes.length) {
         // Never interleave a context row before responses to real tool calls.
-        messages.push({ role: "user", content: ARCHIVED_TOOL_OUTCOMES_PREFIX + historicalOutcomes.join("\n") })
+        messages.push(archiveNotice(historicalOutcomes))
         historicalOutcomes.length = 0
       }
     }
@@ -900,7 +905,7 @@ CRITICAL RULES:
     : "osascript_eval is NOT available on this platform (Windows/Linux) and is not in your tool list. NEVER call it. If click/evaluate returns CDP_ATTACH_FAILED, stop or list_tabs — there is no third JS injection path. After TAB_ATTACH_FROZEN / DOM-script cap or an explicit user 模拟点击, host_computer on the browser token is Rule 12 (ALWAYS confirms) — not a silent fallback."
 }
 9. Vision / OCR — three DIFFERENT capabilities; never conflate them:
-   a) analyze_image / screenshot + Companion Vision (config.vision: OpenAI-compatible or Anthropic VLM such as glm-4v, gpt-4o, or a user-run Ollama llava). Use for product images, charts, captchas, diagrams. If vision returns unavailable / 429 / balance errors: report that honestly to the user and fall back to get_page_text / alt text / host OCR — do NOT scan for ollama:11434, LM Studio, vLLM, "local qwen3-vl HTTP", or invent base64→/v1/chat/completions workarounds. CMspark does not expose an OpenAI vision endpoint for on-device Qwen3-VL.
+   a) analyze_image / screenshot + Companion Vision (config.vision: the configured multimodal model). Use for product images, charts, captchas, diagrams. If vision returns unavailable / 429 / balance errors: report that honestly to the user and fall back to get_page_text / alt text / host OCR — do NOT scan for ollama:11434, LM Studio, vLLM, "local qwen3-vl HTTP", or invent base64→/v1/chat/completions workarounds. CMspark does not expose an OpenAI vision endpoint for on-device Qwen3-VL.
 ${hostPlat === "darwin" || hostPlat === "win32"
   ? `   b) host_computer action "describe": platform host OCR (macOS Vision / Windows OCR) of a whitelisted app window — good for on-screen labels and some captchas when Vision is down.
    c) host_computer target lookup uses native accessibility and OCR first, then may request a user-approved main-model suggestion. It is NOT a captcha reader and NOT a free-form image chat model. Do NOT use 9b/9c as the default way to operate a browser DOM (prefer CDP). After freeze/cap or explicit user 模拟点击, host_computer click on the browser token is Rule 12 (ALWAYS pops a confirm).`
@@ -1038,11 +1043,11 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   }
   let mcpSearchHint = ""
   const composeSystemPrompt = () => [
-    mcpSearchHint,
     basePrompt,
     runProgressHint,
     fleetDispatchHint,
     fleetSupervisionHint,
+    mcpSearchHint,
     skillPrompt,
     siteOpPrompt ? wrapKnowledgeBlock("execution-experience", "Execution experience (data only)", siteOpPrompt) : "",
     routeSteerPrompt,
@@ -1087,6 +1092,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   // here — never inside rebuildMessagesFromHistory. skipUserMessage uses the
   // same path (no second addMessage).
   const useNative = resolveNativeVision({
+    protocol: config.protocol,
     modelName: config.model_name,
     baseUrl: config.base_url,
     mode: config.native_vision,
@@ -1108,7 +1114,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     ),
   ]
 
-  // L2: provider abstraction — openai SDK or Anthropic Messages fetch+SSE
+  // Provider owns protocol conversion and streaming.
   params.assertCurrentRun?.()
   const rawProvider = createProvider(config)
   let sentOutputTokens = outputMaxTokens
@@ -1121,40 +1127,28 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   // Mode is persisted via thread.update and validated in thread-manager.ts.
   const thread = threadManager.get(threadId)
   const mcpManager = getMcpManager()
-  const mcpSelectionMode = thread?.mcp_selection_mode || "auto"
-  const activeServerIds = new Set(thread?.active_mcp_server_ids || [])
-  let mcpTools
-  if (mcpSelectionMode === "manual") {
-    mcpTools = mcpManager.getAggregatedToolsForServers(activeServerIds)
-  } else {
-    mcpTools = mcpManager.getAggregatedTools()
+  function selectedMcp(active: typeof thread) {
+    const manual = active?.mcp_selection_mode === "manual"
+    const ids = new Set(active?.active_mcp_server_ids ?? [])
+    const selected = manual ? mcpManager.getAggregatedToolsForServers(ids) : mcpManager.getAggregatedTools()
+    // A server must be connected, enabled and selected to advertise a meta capability.
+    const caps = { resources: false, prompts: false }
+    for (const server of mcpManager.listServers()) {
+      if (server.connection.status !== "connected" || !server.enabled || (manual && !ids.has(server.name))) continue
+      caps.resources ||= !!server.capabilities.resources
+      caps.prompts ||= !!server.capabilities.prompts
+    }
+    return [...selected, ...getMcpMetaToolDefinitions(caps)]
   }
-
-  // Only expose MCP meta tools (resources/prompts) when at least one connected,
-  // enabled, and (in manual mode) selected server advertises the capability.
-  // This stops the LLM from calling mcp_list_resources on tools-only servers
-  // like @modelcontextprotocol/server-filesystem or brave-search.
-  const visibleServers = mcpManager.listServers().filter((s) => {
-    if (s.connection.status !== "connected" || !s.enabled) return false
-    if (mcpSelectionMode === "manual") return activeServerIds.has(s.name)
-    return true
-  })
-  const metaCapabilities = visibleServers.reduce(
-    (acc, s) => ({
-      resources: acc.resources || s.capabilities.resources,
-      prompts: acc.prompts || s.capabilities.prompts,
-    }),
-    { resources: false, prompts: false },
-  )
-  const mcpMetaTools = getMcpMetaToolDefinitions(metaCapabilities)
+  const mcpTools = selectedMcp(thread)
   // ADR-015: narrow LLM-visible tool schemas by thread tool_whitelist (null = full surface).
   // Use the same isToolAllowed gate as execution (wildcards, fs↔filesystem aliases,
   // full-autonomy cruise expansion). Prevents "tool offered to model then blocked".
   // #529: getToolDefinitions omits osascript_eval on every platform (dead tool on modern Chrome).
-  let nativeTools: ToolDefinition[] = [...getToolDefinitions(os.platform())]
-  let tools: ToolDefinition[] = [...nativeTools, ...mcpTools, ...mcpMetaTools]
+  let tools: ToolDefinition[] = [...getToolDefinitions(os.platform()), ...mcpTools]
   if (thread) {
-    tools = tools.filter((t) => threadManager.isToolAllowed(threadId, t.function.name))
+    const allowed = threadManager.allowedToolNames(threadId, tools.map(t => t.function.name))
+    tools = tools.filter(t => allowed.has(t.function.name))
   }
   // #328 shadow spike: execution_contract_propose is catalog-registered but
   // offered to the model ONLY when security.execution_contract_shadow is on
@@ -1165,7 +1159,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   tools = filterToolsForSurface(tools, params.surface)
   const discoverySupported = !!thread && !thread.parent_thread_id && supportsMcpSearch(config.protocol, config.base_url, config.model_name)
   const planReadonly = () => resolveEffectiveExecutionPolicy(threadId, id => threadManager.get(id)) === "plan_readonly"
-  if (discoverySupported && planReadonly()) tools = tools.filter(t => !t.function.name.startsWith("mcp__"))
+  if (planReadonly()) tools = tools.filter(t => isPlanReadonlyAllowed(t.function.name))
   const deferredMcp = discoverySupported && tools.some(t => t.function.name.startsWith("mcp__"))
   if (deferredMcp) {
     tools.push(mcpSearchTool)
@@ -1173,35 +1167,45 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   }
   // A selection can be narrowed while a model is responding. Intersect live
   // tools with the original surface/whitelist snapshot before advertising them.
-  function currentTools() {
-    if (!deferredMcp) return tools
+  const serverNames = new Set(mcpTools.map(t => t.function.name))
+  function currentTools(): ToolDefinition[] {
+    if (!thread) return tools
     const active = threadManager.get(threadId)
-    const selected = !active || active.trashed_at || planReadonly() ? [] : active.mcp_selection_mode === "manual"
-      ? mcpManager.getAggregatedToolsForServers(new Set(active.active_mcp_server_ids ?? []))
-      : mcpManager.getAggregatedTools()
-    const live = new Map(selected.map(t => [t.function.name, t]))
+    if (!active || active.trashed_at) return []
+    const readonly = planReadonly()
+    const allowed = threadManager.allowedToolNames(threadId, offeredToolNames)
+    const current = !readonly && serverNames.size ? selectedMcp(active) : []
+    const live = new Map(current.map(t => [t.function.name, t]))
     return tools.flatMap(t => {
       const name = t.function.name
-      if (!name.startsWith("mcp__")) return [t]
+      if (name === SEARCH_MCP) return readonly ? [] : [t]
+      if ((readonly && !isPlanReadonlyAllowed(name)) || !allowed.has(name)) return []
+      if (!serverNames.has(name)) return [t]
       const definition = live.get(name)
-      return definition && threadManager.isToolAllowed(threadId, name) ? [definition] : []
+      return definition ? [definition] : []
     })
   }
+  let sentToolNames = new Set<string>()
   // A round can issue multiple requests. Gateways may repeat cumulative usage
   // snapshots. Consume the last one once for both task budget and cache reporting.
+  let promptCache: PromptCacheReceipt = { requests: 0, reported: 0 }
   let pendingUsage: (CompleteUsage & { round: number }) | undefined
-  // Compare only the current run's leading system message and active schemas.
-  // Never log their contents, hashes or the conversation key.
-  let previousSetup: { system: string; schemas: string; round: number } | undefined
+  // Compare attempts and later user turns in the same bounded live mirror.
+  // These digests never leave the process. They measure setup stability only.
+  const route = modelRecipient("chat-setup", config)
+  let previousSetup = threadManager.getLiveMirror(threadId)?.lastSetup
+  let previousRound: number | undefined
+  let setupScope = "initial"
   let setupChange = "first"
   let repeatedRound = false
   function settleChatUsage(extra: { retry_cause?: string; finish_reason?: string } = {}) {
     const usage = pendingUsage
     if (!usage) return
     pendingUsage = undefined
+    promptCache = addChatAttempt(promptCache, usage)
     if (usage.total_tokens !== undefined) runStats.totalTokens += usage.total_tokens
     logger.info("llm.usage", { ...usageRoute(config, threadId), kind: "chat",
-      surface: params.surface ?? "unknown", setup_change: setupChange, repeat_round: repeatedRound,
+      surface: params.surface ?? "unknown", setup_change: setupChange, setup_scope: setupScope, repeat_round: repeatedRound,
       ...usage, ...extra })
     return usage
   }
@@ -1216,20 +1220,28 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       }
       const declared = args.tools ?? []
       const active = deferredMcp ? activeMcpSchemas(args.messages, declared) : declared
+      sentToolNames = new Set(active.map(t => t.function.name))
       const schemas = JSON.stringify(active)
       const input = estimateMessagesTokens(args.messages) + estimateTokens(schemas)
       const room = contextWindow - input
       if (room <= 0) throw new Error("context_length_exceeded: estimated messages and active tool schemas exhaust the context window")
       sentOutputTokens = Math.min(args.max_tokens ?? outputMaxTokens, room)
       const system = args.messages[0]?.role === "system" ? args.messages[0].content : ""
-      repeatedRound = previousSetup?.round === round
+      const setup = { route,
+        system: createHash("sha256").update(system).digest("hex"),
+        schemas: createHash("sha256").update(schemas).digest("hex") }
+      repeatedRound = previousRound === round
       if (previousSetup) {
-        const sameTools = previousSetup.schemas === schemas
-        setupChange = previousSetup.system === system
-          ? sameTools ? "unchanged" : "tools"
-          : sameTools ? "system" : "both"
+        setupScope = previousRound === undefined ? "turn" : "run"
+        const sameTools = previousSetup.schemas === setup.schemas
+        setupChange = previousSetup.route !== route ? "route"
+          : previousSetup.system === setup.system
+            ? sameTools ? "unchanged" : "tools"
+            : sameTools ? "system" : "both"
       }
-      previousSetup = { system, schemas, round }
+      previousRound = round
+      previousSetup = setup
+      threadManager.rememberPromptSetup(threadId, setup)
       pendingUsage = { round }
       return rawProvider.streamChat({ ...args, max_tokens: sentOutputTokens })
     },
@@ -1246,6 +1258,17 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     if (systemIndex >= 0) messages[systemIndex] = { role: "system", content: systemPrompt }
     else messages.unshift({ role: "system", content: systemPrompt })
   }
+  // This is a local schema selector for an otherwise impossible request. It
+  // has no tool executor, and is never available to a worker or a restricted pack.
+  function canSelectDefinitions() {
+    const owner = threadManager.get(threadId)
+    return !!owner && !owner.trashed_at && !owner.parent_thread_id && owner.agent_role !== "worker" &&
+      owner.tool_whitelist === null && !planReadonly()
+  }
+  const windowed = (params.config.context_compaction ?? "auto") === "auto" && canSelectDefinitions()
+    ? ToolWindow.forRequest(tools, contextWindow, estimateTokens(systemPrompt)) : undefined
+  const visibleTools = (catalog = currentTools()) => windowed && canSelectDefinitions()
+    ? windowed.visible(catalog) : catalog
   const configAtStart = getConfig()
   const overrideAtStart = threadManager.get(threadId)?.config_override
   const desktopControlCurrent = () => {
@@ -1264,7 +1287,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
   const executeToolBeforeCatalog = executeTool
   executeTool = async (toolCallId, toolName, execParams, execSignal, invokeOpts) => {
     if (toolName === SEARCH_MCP && deferredMcp) return searchMcpCatalog(currentTools(), execParams?.query)
-    const allowed = deferredMcp && toolName.startsWith("mcp__") ? new Set(currentTools().map(t => t.function.name)) : offeredToolNames
+    const allowed = serverNames.has(toolName) ? new Set(currentTools().map(t => t.function.name)) : offeredToolNames
     const gated = gateUnofferedMcpTool(toolName, allowed)
     if (gated) return gated
     if (toolName === "lcu_js" || toolName === "lcu_js_reset") return { success: false, error: "DESKTOP_TOOL_RETIRED" }
@@ -1290,7 +1313,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     windowOverride?: number,
   ): Promise<boolean> {
     if (compactionSetting === "off") return false
-    const catalog = deferredMcp ? activeMcpSchemas(messages, currentTools()) : tools
+    const available = currentTools()
+    const visible = visibleTools(available)
+    const catalog = deferredMcp ? activeMcpSchemas(messages, visible) : visible
     const window = windowOverride ?? contextWindow
     const budgetTools = recallOnlyNextStep ? catalog.filter(t => t.function.name === "thread_recall") : catalog
     let compact = applyContextBudget(messages, window, budgetTools, {
@@ -1342,23 +1367,26 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     if (!compact.compacted) return false
 
     messages = compact.messages
+    const memo = threadManager.getLiveMirror(threadId)?.lastSummary
+    const owner = threadManager.get(threadId)
+    // Recipient credentials, tool changes and input revisions must never
+    // turn into a cross-route hit. This digest stays inside the live mirror.
+    const summaryScope = createHash("sha256").update(JSON.stringify([route, available, owner?.execution_policy,
+      owner?.cooperation_plan?.id, owner?.cooperation_plan?.input_revision])).digest("hex")
     const prevMeta = (() => {
-      try {
-        const prior = threadManager.get(threadId)?.runtime_context_budget
-        if (prior?.source && sourceIsCurrent(prior.source)) return prior
-      } catch {
-        return undefined
-      }
+      if (!m2Enabled || memo?.scope !== summaryScope) return
+      const prior = owner?.runtime_context_budget
+      if (prior?.source && sourceIsCurrent(prior.source)) return prior
     })()
-
     const source = shouldSummarizeCompaction(compact, m2Enabled, phase) && !signal?.aborted
       ? summarySource(history) : undefined
+    const match = source ? matchSummaryPrefix(compact, summaryScope, prevMeta, memo) : undefined
     let summary: CompactionSummary = { mode: "m1", messages }
-    if (source) {
-      const generated = await summarizeDroppedContext(compact, params.config, prevMeta?.handoff, signal, () => {
+    if (source && match) {
+      const generated = match.cached ?? await summarizeDroppedContext(compact, params.config, match.prior, signal, () => {
         params.assertCurrentRun?.()
         if (!sourceIsCurrent(source)) throw new Error("Summary source changed")
-      })
+      }, match.skip)
       if (generated.mode === "m1" || sourceIsCurrent(source)) summary = generated
     }
 
@@ -1394,6 +1422,9 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     const keepSha = retained.keepSha
     const keepBytes = retained.keepBytes
 
+    const reuse = mode === "m1" ? undefined : retained.reattached ? "retained"
+      : match?.cached ? "exact" : match?.skip && mode === "h1" ? "incremental" : "fresh"
+    const afterTokens = estimateMessagesTokens(messages)
     // Persist meta for「查看摘要」(thread index only — not digest/export).
     try {
       const updated = threadManager.update(threadId, {
@@ -1402,7 +1433,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           mode,
           dropped_count: droppedForMeta,
           tokens_before: compact.tokensBefore,
-          tokens_after: compact.tokensAfter,
+          tokens_after: afterTokens, summary_reuse: reuse,
           rolling_summary: keepSummary || rollingSummary,
           summary_sha256: keepSha || summarySha || undefined,
           summary_bytes: keepBytes || summaryBytes || undefined,
@@ -1412,6 +1443,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         },
       })
       if (updated) {
+        if (match && mode !== "m1" && updated.runtime_context_budget?.source) {
+          threadManager.rememberSummary(threadId, { scope: summaryScope, projection: match.projection,
+            memory: summaryRecordKey(updated.runtime_context_budget) })
+        }
         sendToExtension({ type: "thread.updated", thread: updated })
       }
     } catch {
@@ -1426,7 +1461,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         phase,
         dropped_count: droppedForMeta,
         tokens_before: compact.tokensBefore,
-        tokens_after: compact.tokensAfter,
+        tokens_after: afterTokens, summary_reuse: reuse,
         shrunk: compact.shrunk === true,
         user_notified: true,
         tool_pairs_preserved: true,
@@ -1444,7 +1479,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         thread_id: threadId,
         dropped_count: droppedForMeta,
         tokens_before: compact.tokensBefore,
-        tokens_after: compact.tokensAfter,
+        tokens_after: afterTokens, summary_reuse: reuse,
         shrunk: compact.shrunk === true,
         mode,
         rolling_summary: rollingSummary || undefined,
@@ -1502,6 +1537,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
       finish_reason?: string | null
       generation_limit?: GenerationLimit
       retrieved_sources?: RetrievedSource[]
+      prompt_cache?: PromptCacheReceipt
       knowledge_routing?: { groupmap: "injected" | "omitted"; m: number }
     } = {
       thread_id: threadId,
@@ -1516,6 +1552,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         persistFull: getConfig().persist_full_tool_history === true,
       }),
     }
+    if ((!assistantMsg.length || draft.incomplete_tools) && promptCache.requests) savedMsg.prompt_cache = promptCache
     if (draft.reasoning) savedMsg.reasoning_content = draft.reasoning
     if (draft.truncated) savedMsg.truncated = true
     if (draft.incomplete_tools) savedMsg.incomplete_tools = true
@@ -1748,6 +1785,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     round++
 
     let assistantContent = ""
+    let completedGeminiParts: LiveGeminiPart[] | undefined
     let completedResponseItems: LiveResponseItem[] | undefined
     let completedNativeBlocks: LiveAnthropicBlock[] | undefined
     let recoveringReasoning = false
@@ -1797,14 +1835,10 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         model: config.model_name,
         signal,
         max_tokens: outputMaxTokens,
-      }, config, recallOnlyThisStep ? recallSchemas : deferredMcp ? currentTools : undefined)) {
+      }, config, recallOnlyThisStep ? recallSchemas : visibleTools)) {
         if (ev.type === "usage") {
           const { type: _eventType, ...usage } = ev
-          // A partial or malformed tail must not undo an already reported total.
-          if (usage.total_tokens === undefined || !Number.isSafeInteger(usage.total_tokens) || usage.total_tokens < 0) {
-            usage.total_tokens = pendingUsage?.total_tokens
-          }
-          pendingUsage = { round, ...usage }
+          pendingUsage = { round, ...mergeChatUsage(pendingUsage, usage) }
         }
         params.assertCurrentRun?.()
         if (ev.type === "reasoning_reset") {
@@ -1865,6 +1899,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           if (ev.arguments) toolCalls[idx].function.arguments += ev.arguments
         } else if (ev.type === "done") {
           finishReason = ev.finish_reason
+          completedGeminiParts = ev.geminiParts
           completedResponseItems = ev.responseItems
           completedNativeBlocks = ev.liveBlocks
         }
@@ -1882,6 +1917,12 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         completionTokens: finalUsage?.completion_tokens,
       })
       const generationLimit = reportedLimit && sentOutputTokens < outputMaxTokens ? "context_window" : reportedLimit
+      // Parseable arguments alone are never an authorization to dispatch.
+      // Preserve length recovery, but require an explicit tool stop for all other batches.
+      if (!generationLimit && toolCalls.some(tc => tc != null) &&
+          finishReason !== (config.protocol === "anthropic" ? "tool_use" : "tool_calls")) {
+        throw new IncompleteToolBatch()
+      }
       if (generationLimit && toolCalls.some((tc) => tc != null)) {
         // This batch is incomplete and has never run. Keep visible partial replies
         // and only retry an invisible batch if the next request is actually different.
@@ -1926,6 +1967,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           thread_id: threadId,
           message_id: savedTruncated.id,
           content: savedTruncated.content,
+          ...(savedTruncated.prompt_cache ? { prompt_cache: savedTruncated.prompt_cache } : {}),
           truncated: true,
           incomplete_tools: true,
           finish_reason: finishReason,
@@ -1976,6 +2018,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         assistantPushMsg.reasoning_content = reasoningContent
       }
       if (assistantMsg.length > 0) {
+        if (completedGeminiParts) assistantPushMsg[liveGeminiParts] = completedGeminiParts
         if (completedResponseItems) assistantPushMsg[liveResponseItems] = completedResponseItems
         if (completedNativeBlocks) assistantPushMsg[liveAnthropicBlocks] = completedNativeBlocks
         assistantPushMsg.tool_calls = assistantMsg.map(tc => ({
@@ -2039,6 +2082,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
           type: "chat.done",
           thread_id: threadId,
           message_id: savedAssistant.id,
+          ...(savedAssistant.prompt_cache ? { prompt_cache: savedAssistant.prompt_cache } : {}),
           ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
           ...(leak ? { tool_format_leak: true } : {}),
           ...(params.contextSelection || retrievedSources.length > 0 ? { retrieved_sources: retrievedSources } : {}),
@@ -2214,6 +2258,22 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
             const thNow = threadManager.get(threadId)
             if (recallOnlyThisStep && (toolName !== "thread_recall" || !threadManager.isToolAllowed(threadId, toolName))) {
               return { success: false, error: "Tool was not offered for this archive continuation", error_code: "TOOL_NOT_OFFERED" }
+            }
+            if (toolName === LOAD_TOOLS || windowed) {
+              // The set actually sent with this request wins over a selection
+              // changed by an earlier call in the same batch. Check live scope too.
+              const denied = { success: false, error: "TOOL_NOT_OFFERED: request a visible tool on a later step", error_code: "TOOL_NOT_OFFERED" }
+              if (!sentToolNames.has(toolName)) return denied
+              const live = currentTools()
+              if (toolName === LOAD_TOOLS) {
+                if (!windowed || !canSelectDefinitions()) return denied
+                return windowed.load(live, params)
+              }
+              if (!live.some(t => t.function.name === toolName)) return denied
+            }
+            if (planReadonly() && !isPlanReadonlyAllowed(toolName)) return planReadonlyBlockedResult(toolName, threadId)
+            if (offeredToolNames.has(toolName) && toolName !== SEARCH_MCP && !threadManager.isToolAllowed(threadId, toolName)) {
+              return { success: false, error: "Tool permission changed", error_code: "TOOL_NOT_OFFERED" }
             }
             if (toolName === RUN_PROGRESS_PROPOSE_TOOL && proposedThisRequest) {
               return {
@@ -2951,6 +3011,11 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
         }
         sendToExtension({ type: "chat.error", thread_id: threadId,
           error: e instanceof ReasoningRecoveryError ? e.message : "重新请求模型时失败，本轮已停止。" })
+        runStats.terminal = "error"
+        return
+      }
+      if (e instanceof IncompleteToolBatch) {
+        sendToExtension({ type: "chat.error", thread_id: threadId, error: e.message, error_code: "INCOMPLETE_TOOL_BATCH" })
         runStats.terminal = "error"
         return
       }

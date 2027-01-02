@@ -264,7 +264,7 @@ async function doAnalyze(
     const description = response.content.trim()
     const latencyMs = Date.now() - startTime
 
-    if ((options?.requireComplete || !description) && ["length", "max_tokens"].includes(response.finish_reason ?? "")) {
+    if ((options?.requireComplete || !description) && ["length", "max_tokens", "max_output_tokens"].includes(response.finish_reason ?? "")) {
       throw new VisionOutputError("truncated")
     }
     if (!description) {

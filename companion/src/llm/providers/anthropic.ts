@@ -1,8 +1,10 @@
+import { IncompleteToolBatch, modelWireError, wireResult } from "./wire-error"
 /**
  * Anthropic Messages LlmProvider — fetch + SSE (no @anthropic-ai/sdk).
  * Headers via headers.ts (L7 first-party deny, clean UA / claude_code_compat).
  */
 
+import { readSse } from "./sse"
 import type { LlmConfig } from "../../config"
 import { logger } from "../../logger"
 import { isCompatibilityGateway, reasoningSupport, reasoningParams, supportsTemperature } from "../reasoning-effort"
@@ -106,11 +108,7 @@ export class AnthropicProvider implements LlmProvider {
 
     if (!response.ok) {
       const errText = await safeReadText(response)
-      throw new AnthropicHttpError(
-        `Anthropic Messages HTTP ${response.status}: ${truncate(errText, 500)}`,
-        response.status,
-        errText,
-      )
+      throw modelWireError({ status: response.status, message: errText })
     }
 
     if (!response.body) {
@@ -167,27 +165,14 @@ export class AnthropicProvider implements LlmProvider {
 
     if (!response.ok) {
       const errText = await safeReadText(response)
-      throw new AnthropicHttpError(
-        `Anthropic Messages HTTP ${response.status}: ${truncate(errText, 500)}`,
-        response.status,
-        errText,
-      )
+      throw modelWireError({ status: response.status, message: errText })
     }
 
-    const json = (await response.json()) as AnthropicMessageResponse
+    const json = await wireResult(response.json()) as AnthropicMessageResponse
+    if (!Array.isArray(json?.content) || json.content.some(block => typeof block?.type !== "string" ||
+        (block.type === "text" && typeof block.text !== "string") ||
+        (block.type === "thinking" && typeof block.thinking !== "string"))) throw modelWireError(null)
     return mapAnthropicCompleteResponse(json)
-  }
-}
-
-export class AnthropicHttpError extends Error {
-  readonly status: number
-  readonly body: string
-
-  constructor(message: string, status: number, body: string) {
-    super(message)
-    this.name = "AnthropicHttpError"
-    this.status = status
-    this.body = body
   }
 }
 
@@ -258,10 +243,11 @@ export async function* parseAnthropicSseStream(
   signal?: AbortSignal,
   gateway = false,
 ): AsyncGenerator<CanonicalStreamEvent> {
-  const decoder = new TextDecoder("utf-8")
-  let buffer = ""
   /** Anthropic content-block index → tool-call index among tool_use only. */
   const toolIndexByBlock = new Map<number, number>()
+  const startedBlocks = new Set<number>()
+  const closedBlocks = new Set<number>()
+  let messageEnded = false
   let nextToolIndex = 0
   let finishReason: string | null | undefined
   let usage: AnthropicUsage | undefined
@@ -270,23 +256,42 @@ export async function* parseAnthropicSseStream(
     eventName: string | undefined,
     data: string,
   ): Generator<CanonicalStreamEvent> {
-    if (!data || data === "[DONE]") return
+    if (!data && (!eventName || eventName === "ping")) return
+    if (data === "[DONE]") { messageEnded = true; return }
     let parsed: Record<string, unknown>
     try {
       parsed = JSON.parse(data) as Record<string, unknown>
     } catch {
+      // Never silently splice two otherwise-valid JSON argument fragments.
+      throw new IncompleteToolBatch()
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new IncompleteToolBatch()
+    const type = parsed.type ?? eventName
+    if (!type || typeof type !== "string" || (eventName && eventName !== "message" && eventName !== type))
+      throw new IncompleteToolBatch()
+    if (type.startsWith("content_block_") && (!Number.isSafeInteger(parsed.index) || Number(parsed.index) < 0))
+      throw new IncompleteToolBatch()
+
+    if (messageEnded && type !== "ping" && type !== "message_stop") throw new IncompleteToolBatch()
+    if (type === "content_block_stop") {
+      closedBlocks.add(typeof parsed.index === "number" ? parsed.index : 0)
       return
     }
-
-    const type = (parsed.type as string) || eventName || ""
-
+    if (type === "content_block_start" || type === "content_block_delta") {
+      const index = typeof parsed.index === "number" ? parsed.index : 0
+      if (finishReason || closedBlocks.has(index)) throw new IncompleteToolBatch()
+    }
     if (type === "content_block_start") {
       const index = typeof parsed.index === "number" ? parsed.index : 0
       const block = parsed.content_block as
         | { type?: string; id?: string; name?: string; text?: string; thinking?: string; data?: string; signature?: string }
         | undefined
-      if (!block) return
+      if (!block || typeof block.type !== "string" || startedBlocks.has(index)) throw new IncompleteToolBatch()
+      startedBlocks.add(index)
       if (block.type === "tool_use") {
+        const initial = (block as { input?: unknown }).input
+        if (initial !== undefined && (!initial || typeof initial !== "object" ||
+            Array.isArray(initial) || Object.keys(initial).length > 0)) throw new IncompleteToolBatch()
         const toolIdx = nextToolIndex++
         toolIndexByBlock.set(index, toolIdx)
         if (!gateway) live.set(index, { type: "tool_slot", index: toolIdx })
@@ -319,7 +324,9 @@ export async function* parseAnthropicSseStream(
             signature?: string
           }
         | undefined
-      if (!delta) return
+      if (!delta || typeof delta !== "object" ||
+          (toolIndexByBlock.has(index) && delta.type !== "input_json_delta") ||
+          (delta.type !== "input_json_delta" && "partial_json" in delta)) throw new IncompleteToolBatch()
 
       const block = live.get(index)
       if (block?.type === "thinking") {
@@ -331,14 +338,9 @@ export async function* parseAnthropicSseStream(
         yield { type: "token", text: delta.text }
         return
       }
-      if (delta.type === "input_json_delta" && delta.partial_json != null) {
-        const toolIdx = toolIndexByBlock.has(index)
-          ? toolIndexByBlock.get(index)!
-          : (() => {
-              const t = nextToolIndex++
-              toolIndexByBlock.set(index, t)
-              return t
-            })()
+      if (delta.type === "input_json_delta") {
+        const toolIdx = toolIndexByBlock.get(index)
+        if (toolIdx === undefined || typeof delta.partial_json !== "string") throw new IncompleteToolBatch()
         yield {
           type: "tool_call_delta",
           index: toolIdx,
@@ -362,7 +364,10 @@ export async function* parseAnthropicSseStream(
 
     if (type === "message_delta") {
       const delta = parsed.delta as { stop_reason?: string | null } | undefined
-      if (delta?.stop_reason) finishReason = delta.stop_reason
+      if (delta?.stop_reason) {
+        if (finishReason && finishReason !== delta.stop_reason) throw new IncompleteToolBatch()
+        finishReason = delta.stop_reason
+      }
       if (parsed.usage) usage = { ...usage, ...parsed.usage as AnthropicUsage }
       return
     }
@@ -374,106 +379,15 @@ export async function* parseAnthropicSseStream(
     }
 
     if (type === "message_stop" || type === "error") {
+      messageEnded = true
       // done emitted after stream ends
-      if (type === "error") {
-        const err = parsed.error as { message?: string } | undefined
-        throw new Error(err?.message || "Anthropic SSE error event")
-      }
+      if (type === "error") throw new Error("Anthropic SSE error event")
+      return
     }
+    if (type !== "ping" && toolIndexByBlock.size) throw new IncompleteToolBatch()
   }
 
-  const feed = async function* (): AsyncGenerator<string> {
-    if (isReadableStream(body)) {
-      const reader = body.getReader()
-      try {
-        while (true) {
-          if (signal?.aborted) {
-            const err = new Error("aborted")
-            err.name = "AbortError"
-            throw err
-          }
-          const { done, value } = await reader.read()
-          if (done) break
-          if (value) yield decoder.decode(value, { stream: true })
-        }
-        yield decoder.decode()
-      } finally {
-        try {
-          reader.releaseLock()
-        } catch {
-          /* ignore */
-        }
-      }
-    } else {
-      for await (const chunk of body as AsyncIterable<Uint8Array>) {
-        if (signal?.aborted) {
-          const err = new Error("aborted")
-          err.name = "AbortError"
-          throw err
-        }
-        yield decoder.decode(chunk, { stream: true })
-      }
-      yield decoder.decode()
-    }
-  }
-
-  let currentEvent: string | undefined
-  let dataLines: string[] = []
-
-  const flushEvent = function* (): Generator<CanonicalStreamEvent> {
-    if (dataLines.length === 0 && currentEvent === undefined) return
-    const data = dataLines.join("\n")
-    dataLines = []
-    const name = currentEvent
-    currentEvent = undefined
-    yield* processEvent(name, data)
-  }
-
-  for await (const text of feed()) {
-    buffer += text
-    let nl: number
-    while ((nl = buffer.indexOf("\n")) >= 0) {
-      let line = buffer.slice(0, nl)
-      buffer = buffer.slice(nl + 1)
-      if (line.endsWith("\r")) line = line.slice(0, -1)
-
-      if (line === "") {
-        // event boundary
-        yield* flushEvent()
-        continue
-      }
-      if (line.startsWith(":") || line.startsWith(" ")) {
-        // comment / ignore
-        continue
-      }
-      if (line.startsWith("event:")) {
-        currentEvent = line.slice(6).trim()
-        continue
-      }
-      if (line.startsWith("data:")) {
-        // Spec: optional single space after colon
-        let payload = line.slice(5)
-        if (payload.startsWith(" ")) payload = payload.slice(1)
-        dataLines.push(payload)
-        continue
-      }
-      // ignore id: retry: etc.
-    }
-  }
-
-  // trailing event without final blank line
-  if (buffer.length > 0) {
-    let line = buffer
-    if (line.endsWith("\r")) line = line.slice(0, -1)
-    if (line.startsWith("data:")) {
-      let payload = line.slice(5)
-      if (payload.startsWith(" ")) payload = payload.slice(1)
-      dataLines.push(payload)
-    } else if (line.startsWith("event:")) {
-      currentEvent = line.slice(6).trim()
-    }
-  }
-  yield* flushEvent()
+  for await (const { name, data } of readSse(body, signal)) yield* processEvent(name, data)
 
   // Usage snapshots can split input and cumulative output across start/delta.
   if (usage) yield { type: "usage", ...anthropicUsage(usage) }
@@ -486,25 +400,12 @@ export async function* parseAnthropicSseStream(
   yield { type: "done", finish_reason: finishReason ?? null, ...(replay ? { liveBlocks: blocks } : {}) }
 }
 
-function isReadableStream(x: unknown): x is ReadableStream<Uint8Array> {
-  return (
-    typeof x === "object" &&
-    x !== null &&
-    typeof (x as ReadableStream<Uint8Array>).getReader === "function"
-  )
-}
-
 async function safeReadText(response: Response): Promise<string> {
   try {
     return await response.text()
   } catch {
     return ""
   }
-}
-
-function truncate(s: string, n: number): string {
-  if (s.length <= n) return s
-  return s.slice(0, n) + "…"
 }
 
 /** Test helper: encode SSE fixture string as a ReadableStream. */

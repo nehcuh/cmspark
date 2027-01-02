@@ -10,6 +10,7 @@ import { getConfig, getConfigDir } from "../config"
 import { atomicWriteJSON } from "../io"
 import type { MissionBoard } from "../board/schema"
 import { acknowledgedWorkerEffects, workerEffectState, type WorkerEffects } from "../orchestrator/worker-effects"
+import { checkpointRemovedSources } from "../orchestrator/worker-report"
 import type { ThreadDigest } from "./digest"
 import { isDigestStale, sanitizeDigest } from "./digest"
 import { sanitizeUserTags } from "./user-tags"
@@ -20,6 +21,7 @@ import {
   sanitizeRuntimeContextBudget,
   summarySource,
   type RuntimeContextBudgetMeta,
+  type SummaryMemo,
 } from "./runtime-context-budget"
 import { sanitizeRunProgress, seedRunProgress, type RunProgress } from "./run-progress"
 import { sanitizeLoopState, type LoopState } from "../loop/loop-state"
@@ -310,6 +312,8 @@ interface Message {
   attachments?: ImageAttachmentMeta[]
   /** Bounded document import notices; kept separate from model-facing content. */
   files?: DocumentNotice[]
+  /** Provider-reported cache reads during this chat run, never sent back as message content. */
+  prompt_cache?: import("../llm/chat-usage").PromptCacheReceipt
   /** Companion-attached knowledge ledger for this assistant turn (Wave 1). */
   retrieved_sources?: import("../skills/skill-engine").RetrievedSource[]
   /** Length-stop / truncated-tool-batch honesty (hydrate chip). */
@@ -511,6 +515,9 @@ export function fallbackThreadManager(): ThreadManager {
 
 /** #504: same-process full-fidelity rows for rebuild (see ThreadManager.liveMirrors). */
 export type LiveThreadMirror = {
+  /** Opaque in-process fingerprints only. Never persist or return to a model. */
+  lastSummary?: SummaryMemo
+  lastSetup?: { route: string; system: string; schemas: string }
   /** Keyed by persisted tool message id. A provider call id can repeat across turns. */
   toolResults: Map<string, LiveToolResult>
   assistantToolCalls: Map<string, Array<{ id: string; name: string; arguments: string }>>
@@ -938,11 +945,19 @@ export class ThreadManager {
     return { thread, messages, replay: false }
   }
 
+  private removeFromIndex(ids: Set<string>): void {
+    const keep = this.index.threads.filter(t => !ids.has(t.id))
+    if (!keep.some(t => t.cooperation_plan)) return this.saveIndex(keep)
+    const removed = new Map(this.readArchiveIndex(true).threads
+      .filter(t => ids.has(t.id) && ThreadManager.isSafeThreadId(t.id)).map(t => [t.id, t]))
+    const { isThreadRunActiveOrQueued } = require("../llm/active-runs") as typeof import("../llm/active-runs")
+    this.saveIndex(keep.map(t => checkpointRemovedSources(this, t, removed, isThreadRunActiveOrQueued)))
+  }
+
   delete(threadId: string): void {
     // Still drop from index even if id is malicious (no FS if unsafe).
-    this.index.threads = this.index.threads.filter(t => t.id !== threadId)
+    this.removeFromIndex(new Set([threadId]))
     this.clearLiveMirror(threadId)
-    this.saveIndex()
     if (!ThreadManager.isSafeThreadId(threadId)) return
     try { fs.unlinkSync(this.threadFilePath(threadId)) } catch { /* ignore */ }
     removeAttachmentsDir(threadId)
@@ -990,9 +1005,7 @@ export class ThreadManager {
     })
     if (expired.length === 0) return []
     const ids = expired.map((t) => t.id)
-    const idSet = new Set(ids)
-    this.index.threads = this.index.threads.filter((t) => !idSet.has(t.id))
-    this.saveIndex()
+    this.removeFromIndex(new Set(ids))
     for (const id of ids) {
       this.clearLiveMirror(id)
       try {
@@ -1860,8 +1873,22 @@ export class ThreadManager {
     return this.liveMirrors.get(threadId)
   }
 
+  rememberPromptSetup(threadId: string, setup: NonNullable<LiveThreadMirror["lastSetup"]>): void {
+    const mirror = this.liveMirrorFor(threadId)
+    if (mirror) mirror.lastSetup = setup
+  }
+
+  rememberSummary(threadId: string, memo: SummaryMemo): void {
+    const mirror = this.liveMirrorFor(threadId)
+    if (mirror) mirror.lastSummary = memo
+  }
+
   clearLiveMirror(threadId: string): void {
     const mirror = this.liveMirrors.get(threadId)
+    if (mirror) {
+      delete mirror.lastSetup
+      delete mirror.lastSummary
+    }
     mirror?.toolResults.clear()
     mirror?.assistantToolCalls.clear()
     this.liveMirrors.delete(threadId)
@@ -1894,7 +1921,23 @@ export class ThreadManager {
     opts?: { cruiseOpen?: boolean },
   ): boolean {
     const thread = this.get(threadId)
-    if (!thread) return false
+    return !!thread && this.toolAllowedFor(thread, toolName, opts?.cruiseOpen ?? isFullAutonomyCruiseOpen())
+  }
+
+  /** One synchronous declaration pass. Never cache these decisions for a
+   * later request, confirmation or execution. */
+  allowedToolNames(threadId: string, names: Iterable<string>): Set<string> {
+    const thread = this.get(threadId)
+    const allowed = new Set<string>()
+    if (!thread || thread.trashed_at) return allowed
+    const cruise = isFullAutonomyCruiseOpen()
+    const parent = thread.agent_role === "worker" && thread.parent_thread_id && thread.orchestrator_run_id
+      ? liveWorkerParent(this, thread) ?? null : null
+    for (const name of names) if (this.toolAllowedFor(thread, name, cruise, parent)) allowed.add(name)
+    return allowed
+  }
+
+  private toolAllowedFor(thread: Thread, toolName: string, cruise: boolean, checkedParent?: Thread | null): boolean {
     // C6: worker hard-deny always applies, even if whitelist was elevated via thread.update
     if (thread.agent_role === "worker") {
       try {
@@ -1917,12 +1960,12 @@ export class ThreadManager {
       }
       // Workers never get cruise-expanded surface (spawn whitelist + HARD_DENY stay).
       if (thread.parent_thread_id && thread.orchestrator_run_id) {
-        const parent = liveWorkerParent(this, thread)
+        const parent = checkedParent === undefined ? liveWorkerParent(this, thread) : checkedParent
         if (!parent || workerWhitelistAllows(thread.worker_tool_denials ?? [], toolName)) return false
         const parentWhitelist = workerParentCapabilityWhitelist(parent)
         if (parentWhitelist !== null && !workerWhitelistAllows(parentWhitelist, toolName)) return false
       }
-    } else if (opts?.cruiseOpen ?? isFullAutonomyCruiseOpen()) {
+    } else if (cruise) {
       // Product: three-flag full-autonomy cruise expands tool surface for normal
       // threads immediately (scene tool_whitelist still stored, but does not block).
       // L2 skip is separate (same flags); users arm cruise expecting tools to work

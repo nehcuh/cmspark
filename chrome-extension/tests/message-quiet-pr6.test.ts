@@ -324,9 +324,9 @@ test("#514 ChatView consolidates per-round blocks into one run block with a page
   // pager: ‹ › buttons page rounds in the done state, disabled at the edges
   assert.match(chat, /aria-label="上一段"/)
   assert.match(chat, /aria-label="下一段"/)
-  assert.match(chat, /donePagerChipLabel\(page, totalPages, toolsAll\.length, totalFailed\)/, "chip label carries pager + run totals")
+  assert.match(chat, /donePagerChipLabel\(page, totalPages, toolsAll, totalFailed, auditOpen\)/, "chip label carries pager + run totals")
   // live semantics unchanged: current step expanded, completed folded ACROSS rounds
-  assert.match(chat, /liveChipLabel\(completedTools\.length, completedFailed\)/)
+  assert.match(chat, /liveChipLabel\(completedTools\.length, completedFailed, auditOpen\)/)
 })
 
 test("#514 review fixes: page follows latest until user pages; confirm set from live round only", () => {

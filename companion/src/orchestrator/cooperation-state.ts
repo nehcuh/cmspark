@@ -1,7 +1,7 @@
 import type { ThreadManager } from "../threads/thread-manager"
 import { acpTaskResult, recoveryForTaskStatus, type CooperationResult, type CooperationStatus } from "./cooperation-result"
 import type { AcpSessionRecord } from "../acp/types"
-import { checkpointCooperationResult, clampPlannedRecovery } from "./cooperation-plan"
+import { checkpointCooperationResult, clampPlannedRecovery, plannedWorkerSnapshot } from "./cooperation-plan"
 import { externalEffectView } from "./worker-external-effect"
 import { workerReportMatches } from "./worker-report"
 import { fleetWorkerStates } from "./fleet-continuity"
@@ -45,6 +45,7 @@ export function recordCooperationResult(tm: ThreadManager, ownerId: string, resu
 
 export function cooperationSnapshot(tm: ThreadManager, ownerId: string, opts?: { liveSessionIds?: string[]; acpSessions?: AcpSessionRecord[]; isActive?: (id: string) => boolean }) {
   const parent = tm.get(ownerId)
+  const isCurrent = plannedWorkerSnapshot(tm, ownerId, opts?.isActive ?? (() => false))
   const live = new Set(opts?.liveSessionIds ?? [])
   const sessions = new Map(opts?.acpSessions?.filter(s => s.thread_id === ownerId).map(s => [s.session_id, s]))
   const tasks = Object.values(parent?.cooperation_tasks ?? {}).map(({ result, observed_at, failure_versions }) => {
@@ -62,7 +63,8 @@ export function cooperationSnapshot(tm: ThreadManager, ownerId: string, opts?: {
       else if (effect) {
         status = effect.status
         current = { ...result, external_effect_tools: effect.external_effect_tools, missing: [status] }
-      } else if (worker.paused) status = "paused"
+      } else if (!isCurrent(worker.id)) status = "stale"
+      else if (worker.paused) status = "paused"
       else if (opts?.isActive?.(worker.id)) status = "running"
       else {
         const prefix = `${worker.last_run_ended_at ?? "not_started"}:${worker.last_run_terminal ?? "normal"}:${!!worker.paused}:`
@@ -74,15 +76,15 @@ export function cooperationSnapshot(tm: ThreadManager, ownerId: string, opts?: {
     }
     const rawReportAvailable = result.executor === "acp"
       ? sessions.has(result.source.session_id ?? "")
-      : verified && !!result.source.message_id
+      : verified && status !== "stale" && !!result.source.message_id
     const projected = clampPlannedRecovery(tm, ownerId, { ...current, status,
-      ...(result.executor === "browser" && !verified ? { summary: "", evidence: [], artifacts: [] } : {}),
+      ...(result.executor === "browser" && (!verified || status === "stale") ? { summary: "", evidence: [], observations: undefined, artifacts: [] } : {}),
       recovery: status === result.status && current.source.version === result.source.version ? result.recovery : recoveryForTaskStatus(status, failure_versions.length) })
     return { ...projected, observed_at, raw_report_available: rawReportAvailable }
   })
   const queued = new Set(pendingDeferredLlmKickThreadIds())
   return { schema_version: 1 as const, tasks,
-    workers: fleetWorkerStates(tm, parent, opts?.isActive ?? (() => false), id => queued.has(id))
+    workers: fleetWorkerStates(tm, parent, opts?.isActive ?? (() => false), id => queued.has(id), isCurrent)
       .map(({ result, external_effect_review_id: _panelOnly, ...worker }) => ({ ...worker, result_status: result?.status, result_version: result?.source.version })),
     data_not_instruction: true as const }
 }

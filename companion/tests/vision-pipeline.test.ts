@@ -114,7 +114,7 @@ test("analyzeImage: 2xx error body without choices → readable fallback, never 
   proto.create = async () => ({
     // LM Studio engine-error shape: no `choices`, `error` as double-encoded string
     error:
-      'Engine protocol predict request returned 400: {"error":{"message":"Failed to load image or audio file"}}',
+      'Engine protocol predict request returned 400: {"error":{"message":"Failed to load image or audio file: PRIVATE_MEDIA_PATH"}}',
   })
   try {
     const r = await analyzeImage(
@@ -139,6 +139,7 @@ test("analyzeImage: 2xx error body without choices → readable fallback, never 
     )
     assert.equal(r.model_used, "none")
     assert.match(r.description, /Failed to load image or audio file/)
+    assert.doesNotMatch(r.description, /Engine protocol|PRIVATE_MEDIA_PATH/)
     assert.match(r.description, /1053x481px/)
   } finally {
     proto.create = original

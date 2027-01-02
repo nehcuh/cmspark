@@ -408,13 +408,14 @@ export function killAcpChild(child: ChildProcess, signal: NodeJS.Signals = "SIGT
 
 const acpClosing = new WeakMap<ChildProcess, Promise<void>>()
 /** Idempotent bounded teardown awaited before Companion exits. */
-export function closeAcpChild(child: ChildProcess): Promise<void> {
+export function closeAcpChild(child: ChildProcess, flushTurn = false): Promise<void> {
   const existing = acpClosing.get(child)
   if (existing) return existing
   const closing = new Promise<void>((resolve, reject) => {
     let done = false
     let timer: ReturnType<typeof setTimeout>
-    const clean = () => { clearTimeout(timer); child.removeListener("close", finish) }
+    let terminate: ReturnType<typeof setTimeout> | undefined
+    const clean = () => { clearTimeout(timer); clearTimeout(terminate); child.removeListener("close", finish) }
     const finish = () => { if (done) return; done = true; clean(); resolve() }
     child.once("close", finish)
     timer = setTimeout(() => {
@@ -424,8 +425,13 @@ export function closeAcpChild(child: ChildProcess): Promise<void> {
         done = true; clean(); reject(new Error("ACP subprocess teardown timed out"))
       }, 1000)
     }, 2000)
-    killAcpChild(child, "SIGTERM")
     if (closedAcpChildren.has(child) || !child.pid) finish()
+    else if (flushTurn && child.stdin?.writable) {
+      // A load-capable peer may flush its final assistant item on EOF, just
+      // after replying to session/prompt. Stay inside the existing kill deadline.
+      terminate = setTimeout(() => killAcpChild(child, "SIGTERM"), 600)
+      try { child.stdin.end() } catch { killAcpChild(child, "SIGTERM") }
+    } else killAcpChild(child, "SIGTERM")
   })
   acpClosing.set(child, closing)
   return closing

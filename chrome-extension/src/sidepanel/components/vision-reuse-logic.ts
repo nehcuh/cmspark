@@ -1,3 +1,4 @@
+import { llmProtocol, normalizeEndpointUrl, type LlmProtocol } from "../utils/protocol"
 import { resolveNativeVision, type NativeVisionMode } from "../utils/native-vision-probe-cache"
 export { likelyMultimodal } from "../utils/reasoning-effort"
 export {
@@ -57,7 +58,7 @@ export interface MainLlmFields {
 }
 
 export interface VisionFlatFields {
-  vision_protocol?: "openai" | "anthropic"
+  vision_protocol?: LlmProtocol
   vision_use_main_auth?: boolean
   vision_enabled?: boolean
   vision_base_url?: string
@@ -65,11 +66,7 @@ export interface VisionFlatFields {
   vision_api_key?: string
 }
 
-/** Normalize URL for equality (trim, strip trailing slash). */
-export function normalizeEndpointUrl(url: string | undefined | null): string {
-  if (!url) return ""
-  return url.trim().replace(/\/+$/, "").toLowerCase()
-}
+export { normalizeEndpointUrl }
 
 export function extractHostname(url: string | undefined | null): string {
   if (!url || !url.trim()) return "(未设置)"
@@ -86,7 +83,7 @@ export function extractHostname(url: string | undefined | null): string {
  * Supports either protocol when the main model is multimodal.
  */
 export function shouldOfferVisionReuse(main: MainLlmFields): boolean {
-  return resolveNativeVision({ modelName: main.model_name, baseUrl: main.base_url, mode: main.native_vision })
+  return resolveNativeVision({ protocol: main.protocol, modelName: main.model_name, baseUrl: main.base_url, mode: main.native_vision })
 }
 
 export function isVisionReusingMain(
@@ -148,7 +145,7 @@ export function applyVisionReuseFromMain(main: MainLlmFields): ApplyReuseResult 
   return {
     patch: {
       vision_enabled: true,
-      vision_protocol: main.protocol === "anthropic" ? "anthropic" : "openai",
+      vision_protocol: llmProtocol(main.protocol),
       vision_use_main_auth: true,
       vision_base_url: main.base_url || "",
       vision_model_name: main.model_name || "",

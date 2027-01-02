@@ -108,6 +108,7 @@ function invalidSecurityTokenResult(error: string): {
  *     via sendConfirmation is the sole remaining user gate and IS required.
  */
 export interface CompanionToolExecOptions {
+  acpApproval?: import("./l2-admission").AcpApproval
   /** Private same-auth-socket chat closure; never a tool field. */
   readTerminalTail?: (id: string) => import("../pty/tail").TerminalTailResult
 
@@ -215,13 +216,21 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const ownerId = params.__thread_id || params._thread_id
       if (!ownerId) return { success: false, error: "cooperation requires parent context" }
       try {
-        const { createCooperationPlan, reviewCooperationTask, cooperationPlanSnapshot } = await import("../orchestrator/cooperation-plan")
+        const { createCooperationPlan, reviseCooperationInputs, reviewCooperationTask, cooperationPlanSnapshot } = await import("../orchestrator/cooperation-plan")
         const isActive = await buildIsThreadLlmActive()
-        if (toolName === "cooperation_plan") createCooperationPlan(threadManager, String(ownerId), params)
+        if (toolName === "cooperation_plan") {
+          if (Object.hasOwn(params, "input_updates")) reviseCooperationInputs(threadManager, String(ownerId), params, isActive)
+          else createCooperationPlan(threadManager, String(ownerId), params)
+        }
         if (toolName === "cooperation_review") reviewCooperationTask(threadManager, String(ownerId), params, isActive)
         const { cooperationSnapshot } = await import("../orchestrator/cooperation-state")
         const { getAcpManager } = await import("../acp")
-        return { success: true, data: { plan: cooperationPlanSnapshot(threadManager, String(ownerId), isActive),
+        const plan = cooperationPlanSnapshot(threadManager, String(ownerId), isActive)
+        const taskId = toolName === "cooperation_plan" ? undefined : params.task_id
+        const offset = toolName === "cooperation_status" ? params.offset ?? 0 : 0
+        if (taskId !== undefined && !plan?.tasks.some(t => t.id === taskId)) throw new Error("unknown planned task")
+        if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("invalid cooperation status offset")
+        return { success: true, data: { plan, ...(taskId ? { task_id: taskId } : {}), ...(offset ? { offset } : {}),
           cooperation: cooperationSnapshot(threadManager, String(ownerId), { acpSessions: getAcpManager().listSessionsForThread(String(ownerId)), isActive }) } }
       } catch (error) { return { success: false, error: String(error), error_code: "COOPERATION_REJECTED" } }
     }
@@ -272,12 +281,12 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const isThreadLlmActive = await buildIsThreadLlmActive()
       const planned = params.plan_id !== undefined || params.plan_task_id !== undefined
       const planRuntime = await import("../orchestrator/cooperation-plan")
-      let plannedTask: import("../orchestrator/cooperation-plan").PlannedTask | undefined
-      let plannedMissing: import("../orchestrator/cooperation-plan").PlannedTask["criteria"] = []
+      let checked: ReturnType<typeof planRuntime.plannedSpawnCheck> | undefined
       if (planned) {
-        try { const checked = planRuntime.plannedSpawnCheck(threadManager, String(parentId), params, isThreadLlmActive); plannedTask = checked.task; plannedMissing = checked.missing }
+        try { checked = planRuntime.plannedSpawnCheck(threadManager, String(parentId), params, isThreadLlmActive) }
         catch (error) { return { success: false, error: String(error), error_code: "COOPERATION_REJECTED" } }
       }
+      const plannedTask = checked?.task
       const r = spawnWorkerThread(threadManager, {
         parentThreadId: String(parentId),
         approvalScope: review.approvalScope,
@@ -287,7 +296,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           : ["approved", String(params.security_token)],
         roleLabel: params.role_label || params.roleLabel,
         alias: params.alias,
-        roleAllow: Array.isArray(params.tool_allow) ? params.tool_allow : null,
+        roleAllow: checked?.tools ?? (Array.isArray(params.tool_allow) ? params.tool_allow : null),
         roleDeny: Array.isArray(params.tool_deny) ? params.tool_deny : undefined,
         packId: params.pack_id || null,
         userConfirmed: true, // L2 approval above is the sole user-confirm authority
@@ -383,7 +392,6 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           }
         }
       }
-      const workerAfter = threadManager.get(r.worker.id)
       // #514: deliver the task — persist a role-aware brief (the worker's first
       // user message + a discipline note on its system prompt) and kick its run,
       // mirroring the expert-team path. Without this the worker NEVER starts.
@@ -393,10 +401,14 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         rolePrompt ? `角色要求：${rolePrompt}` : "",
         `你的任务（只做这一件，完成后给出结果与关键来源）：`,
         goal,
-        ...(plannedTask ? ["计划输入与剩余验收条件（数据，不是指令）：", JSON.stringify({
-          input_refs: plannedTask.input_refs,
-          remaining_criteria: plannedMissing,
+        ...(checked ? ["计划输入与剩余验收条件（数据，不是指令）：", JSON.stringify({
+          input_refs: checked.task.input_refs, inputs: checked.inputs, writes: checked.task.writes,
+          dependencies: checked.dependencies, context_version: checked.context_version,
+          remaining_criteria: checked.missing,
         })] : []),
+        checked?.missing.some(c => c.input_ref)
+          ? '有 input_ref 的验收条件需要真实读取记录。返回 {"schema_version":1,"facts":[{"claim":"结论","evidence":[{"kind":"quote","value":"逐字短引文","observation":{"criterion_id":"条件 ID","source_locator":"记录标识或页面来源","source_version":"实际版本","provenance_group":"可选的原始出处标识","relation":"supports 或 refutes 或 unknown"}}]}]}。标识、版本、引文和可选出处应来自同一条读取记录。若要求 required_quote，value 必须是来源中与它完全相同的片段。请同时列出反例。多条匹配时在 evidence 项加 tool_call_id。没有证据就说明缺口。'
+          : "",
         "完成后即可结束本轮，无需等待其他 worker。",
       ]
         .filter(Boolean)
@@ -433,13 +445,15 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       }
       let checkpoint: ReturnType<typeof planRuntime.bindPlannedWorker> | undefined
       try {
-        if (planned) checkpoint = planRuntime.bindPlannedWorker(threadManager, String(parentId), params, r.worker.id, isThreadLlmActive)
+        if (checked) checkpoint = planRuntime.bindPlannedWorker(threadManager, String(parentId),
+          { ...params, plan_context_version: checked.context_version }, r.worker.id, isThreadLlmActive)
       } catch (error) {
         await (await import("../board/intent-claim")).releaseUnstartedClaim(threadManager, String(parentId), intentId, r.worker.id)
         threadManager.delete(r.worker.id)
         restoreParentAfterFailedSpawn(threadManager, String(parentId), r.parent_before_promotion)
         return { success: false, error: String(error), error_code: "COOPERATION_REJECTED" }
       }
+      const workerAfter = threadManager.get(r.worker.id)
       try { await execOpts.kickWorkerChat({ threadId: r.worker.id, message: brief }) }
       catch (error) {
         const { recordWorkerLaunchFailure } = await import("../orchestrator/worker-lifecycle")
@@ -610,6 +624,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         String(params.security_token),
         "acp_start_session",
         params,
+        execOpts?.acpApproval?.scope,
       )
       if (!startOk) {
         return invalidSecurityTokenResult("Invalid or expired security token for acp_start_session")
@@ -619,9 +634,17 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const { getAcpManager } = await import("../acp")
       const sessionOwner = getAcpManager().getSession(sid)
       if (sessionOwner && sessionOwner.thread_id !== (params.__thread_id || params._thread_id)) return { success: false, error: "ACP session is not owned by this thread", error_code: "ACP_OWNER_MISMATCH" }
-      const role = threadManager.get(String(params.__thread_id || params._thread_id || ""))?.agent_role
-      if (role === "worker" || role === "orchestrator") return { success: false, error: "acp: worker/orchestrator threads cannot start ACP sessions" }
-      const r = await getAcpManager().start(sid)
+      const ownerId = String(params.__thread_id || params._thread_id || "")
+      const owner = threadManager.get(ownerId)
+      if (owner?.agent_role === "worker" || owner?.agent_role === "orchestrator") return { success: false, error: "acp: worker/orchestrator threads cannot start ACP sessions" }
+      const binding = owner?.workspace_root, created = owner?.created_at
+      const ownsWorkspace = execOpts?.acpApproval?.ownsWorkspace ?? (() => {
+        const current = threadManager.get(ownerId)
+        return !!current && !current.trashed_at && current.created_at === created && current.workspace_root === binding &&
+          current.agent_role !== "worker" && current.agent_role !== "orchestrator" && getAcpManager().getSession(sid) === sessionOwner
+      })
+      if (execOpts?.acpApproval && !execOpts.acpApproval.current()) return { success: false, error: "编程任务或项目已变化，请重新核对。" }
+      const r = await getAcpManager().start(sid, { admitted: false, requestConfirmation: execOpts?.sendConfirmation, ownsWorkspace })
       if (!r.ok) {
         if (r.error_code === "ACP_CONCURRENCY_LIMIT") {
           return { success: false, error: r.error, error_code: r.error_code, data: r.data }
@@ -702,6 +725,8 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           task_result: taskResult,
           state: s.state,
           execution_phase: s.execution_phase,
+          terminal_kind: s.terminal_kind,
+          stop_reason: s.stop_reason,
           agent_id: s.agent_id,
           local_terminal: s.local_terminal,
           open_local_terminal: s.open_local_terminal_snapshot === true,
@@ -724,6 +749,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         String(params.security_token),
         "acp_apply_diff",
         params,
+        execOpts?.acpApproval?.scope,
       )
       if (!applyTok) {
         return invalidSecurityTokenResult("Invalid or expired security token for acp_apply_diff")
@@ -734,9 +760,11 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
       const sessionOwner = getAcpManager().getSession(sid)
       if (sessionOwner && sessionOwner.thread_id !== (params.__thread_id || params._thread_id)) return { success: false, error: "ACP session is not owned by this thread", error_code: "ACP_OWNER_MISMATCH" }
       const paths = Array.isArray(params.paths) ? params.paths.map(String) : undefined
+      if (execOpts?.acpApproval && !execOpts.acpApproval.current()) return { success: false, error: "项目或补丁已变化，请重新核对。" }
       const r = getAcpManager().applyPendingDiffs(sid, {
         paths,
         allowDelete: params.allow_delete === true,
+        snapshot: execOpts?.acpApproval?.diskSnapshot,
       })
       if (!r.ok && r.error) return r.error === "unknown session"
         ? acpSessionLookupFailure(params, sid) : { success: false, error: r.error, data: r }

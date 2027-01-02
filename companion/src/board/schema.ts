@@ -159,6 +159,15 @@ export const HandbackFactDraftSchema = z.object({
         kind: EvidenceKindSchema.default("other"),
         value: z.string().max(BOARD_CAPS.max_evidence_value_chars),
         tool_call_id: z.string().nullable().optional(),
+        // A worker may nominate an observation. Only the runtime can bind it
+        // to a tool result. Board trust and provenance are still server-owned.
+        observation: z.object({
+          criterion_id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
+          source_locator: z.string().regex(/^[\p{L}\p{N}._:/-]{3,192}$/u),
+          source_version: z.string().regex(/^[\p{L}\p{N}._:/+-]{1,128}$/u),
+          provenance_group: z.string().regex(/^[\p{L}\p{N}._:/-]{2,96}$/u).optional(),
+          relation: z.enum(["supports", "refutes", "unknown"]),
+        }).strict().optional(),
       }),
     )
     .max(BOARD_CAPS.max_evidence_per_fact)

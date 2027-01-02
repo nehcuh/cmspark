@@ -1,5 +1,9 @@
 declare module "node:test" {
-  type TestFn = (name: string, fn: () => void | Promise<void>) => void
+  export interface TestContext {
+    after(callback: () => void): void
+    mock: { timers: { enable(options: { apis: ["setTimeout"] }): void; tick(ms: number): void } }
+  }
+  type TestFn = (name: string, fn: (context: TestContext) => void | Promise<void>) => void
   const test: TestFn
   export default test
 }

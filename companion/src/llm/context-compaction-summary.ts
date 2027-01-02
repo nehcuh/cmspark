@@ -3,6 +3,7 @@ import { generateRollingSummary } from "./context-budget-m2"
 import type { ThreadHandoff } from "./context-handoff"
 import { generateThreadHandoff } from "./context-handoff-generator"
 import type { LlmExtractConfig } from "./llm-extract"
+import { summarySource, type RuntimeContextBudgetMeta, type SummaryMemo, type SummarySource } from "../threads/runtime-context-budget"
 import type { CanonicalChatMessage } from "./provider"
 
 export interface CompactionSummary {
@@ -15,6 +16,40 @@ export interface CompactionSummary {
   h1Error?: string
 }
 
+/** The mirror holds only fingerprints. Source text and working memory remain
+ * owned by the normal, retention-aware thread records. */
+export function summaryRecordKey(meta: RuntimeContextBudgetMeta): string {
+  return summarySource([{ source: meta.source, mode: meta.mode, text: meta.rolling_summary,
+    handoff: meta.handoff, digest: meta.summary_sha256 }])!.sha256
+}
+
+export function matchSummaryPrefix(compact: CompactResult, scope: string,
+  prior: RuntimeContextBudgetMeta | undefined, memo: SummaryMemo | undefined): {
+    projection: SummarySource; skip: number; prior?: ThreadHandoff; cached?: CompactionSummary
+  } {
+  const rows = compact.droppedMessages
+  const projection = summarySource(rows)!
+  const fresh = { projection, skip: 0 }
+  // Only the live mirror can prove the previous recipient and tool scope.
+  // After a restart, rebuild from retained rows without forwarding old memory.
+  if (!memo || !prior?.source || prior.mode === "m1") return fresh
+  const old = memo.projection
+  if (scope !== memo.scope || memo.memory !== summaryRecordKey(prior) || old.count > rows.length) return fresh
+  const prefix = old.count === projection.count ? projection : summarySource(rows, old.count)
+  if (prefix?.sha256 !== old.sha256) return fresh
+  if (old.count < rows.length) {
+    // An incremental handoff always begins at a complete previous batch
+    // boundary. The prose fallback still needs the entire dropped input.
+    if (prior.mode !== "h1" || !prior.handoff || rows[old.count]?.role === "tool") return fresh
+    return { projection, skip: old.count, prior: prior.handoff }
+  }
+  const text = prior.rolling_summary
+  if (!text || !prior.summary_sha256 || (prior.mode === "h1" && !prior.handoff)) return fresh
+  const attach = prior.mode === "h1" ? attachHandoffNoticeToMessages : attachRollingSummaryToMessages
+  return { ...fresh, cached: { mode: prior.mode, messages: attach(compact.messages, rows.length, text),
+    rollingSummary: text, summarySha: prior.summary_sha256, summaryBytes: prior.summary_bytes, handoff: prior.handoff } }
+}
+
 /** Generate one structured handoff, falling back to prose only on a fast failure. */
 export async function summarizeDroppedContext(
   compact: CompactResult,
@@ -22,6 +57,7 @@ export async function summarizeDroppedContext(
   priorHandoff: unknown,
   signal?: AbortSignal,
   assertCurrentRun?: () => void,
+  alreadySummarized = 0,
 ): Promise<CompactionSummary> {
   const input = { droppedMessages: compact.droppedMessages, config, signal }
   const omitted: CompactionSummary = { mode: "m1", messages: compact.messages }
@@ -29,6 +65,7 @@ export async function summarizeDroppedContext(
     assertCurrentRun?.()
     const h1 = await generateThreadHandoff({
       ...input,
+      droppedMessages: alreadySummarized ? input.droppedMessages.slice(alreadySummarized) : input.droppedMessages,
       priorHandoff: priorHandoff && typeof priorHandoff === "object" ? priorHandoff as ThreadHandoff : null,
     })
     if (h1.ok) {

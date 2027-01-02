@@ -43,3 +43,22 @@ test("timeout or cancellation during handoff preserves the omit notice without a
   assert.equal(stopped.messages, compact.messages)
   assert.equal(extract.mock.callCount(), 2)
 })
+
+test("an incremental extraction failure retries in prose with the full eligible transcript", async t => {
+  const inputs: string[] = []
+  t.mock.method(extraction, "llmExtract", async ({ userContent }: { userContent: string }) => {
+    inputs.push(userContent)
+    return "Meeting notes"
+  })
+  const result = await summarizeDroppedContext({
+    ...compact, droppedCount: 2,
+    droppedMessages: [...compact.droppedMessages, { role: "user", content: "Review the figures" }],
+  }, config, { goals: ["Deliver a report"] }, undefined, undefined, 1)
+  assert.equal(result.mode, "m2")
+  assert.equal(inputs.length, 2)
+  assert.match(inputs[0], /Deliver a report/)
+  assert.match(inputs[0], /Review the figures/)
+  assert.doesNotMatch(inputs[0], /Keep the notes/)
+  assert.match(inputs[1], /Keep the notes/)
+  assert.match(inputs[1], /Review the figures/)
+})

@@ -50,3 +50,16 @@ test("#534 controlled missing previews stay empty", () => {
   const { pre } = render({ ...recorded.cases[0].frame, full_preview: undefined, code_preview: undefined })
   assert.equal(pre, "")
 })
+
+test("worker review preserves the complete preview even with repeated and unexpected fields", () => {
+  const full = ["子任务　check · 第 2 次", "目标　读取测试记录", "输入版本　A · 1", "输入版本　B · 2",
+    "未识别的字段", "原文　<script>example</script>\t" + "长".repeat(1400), "末尾　&"].join("\n")
+  const request = { ...recorded.cases[0].frame, tool_name: "spawn_worker", full_preview: full, code_preview: "short" }
+  const html = renderToStaticMarkup(createElement(ConfirmElevated, { request, threadId: null, onResolved() { assert.fail() } }))
+  const pre = html.match(/<pre([^>]*)>([\s\S]*?)<\/pre>/)
+  if (!pre) throw Error("worker approval missing")
+  assert.match(pre[1], /aria-label="完整操作预览"/)
+  assert.match(pre[1], /overflow:auto/)
+  assert.doesNotMatch(pre[2], /<script|short/)
+  assert.equal(pre[2].replace(/<[^>]*>/g, ""), escape(full))
+})

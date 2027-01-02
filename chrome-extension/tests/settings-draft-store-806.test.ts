@@ -188,3 +188,44 @@ test("a reconnect-in-progress invalidates write authority and preserves drafts",
   assert.equal(state.configRevision, null)
   assert.equal(state.settingsDraft?.value.model_name, "mine")
 })
+
+test("typed keys belong to one endpoint across edits, conflicts and owned updates", () => {
+  let state = agentReducer(initialState, { type: "SET_CONFIG_SNAPSHOT", config: frame("old"), revision: "epoch:1" })
+  state = agentReducer(state, { type: "SET_CONFIG_HYDRATED", hydrated: true })
+  state = agentReducer(state, { type: "BEGIN_SETTINGS_DRAFT" })
+  const edit = (config: Partial<typeof state.config>) => {
+    state = agentReducer(state, { type: "EDIT_SETTINGS_DRAFT", config })
+    return state.settingsDraft!.value
+  }
+  edit({ api_key: "typed-chat", vision_api_key: "typed-image" })
+  assert.equal(edit({ base_url: "https://example.test/v1/" }).api_key, "typed-chat")
+  const changed = edit({ base_url: "https://new.example/v1" })
+  assert.equal(changed.api_key, "")
+  assert.equal(state.settingsDraft?.dirty.api_key, undefined, "no receipt expected for a discarded credential")
+  assert.equal(changed.vision_api_key, "typed-image")
+  assert.equal(edit({ vision_base_url: "https://vision.example/v1" }).vision_api_key, "")
+  const combined = edit({ base_url: "https://next.example/v1", api_key: "intentionally-set" })
+  assert.equal(combined.api_key, "intentionally-set")
+  const remote = { ...frame("other"), base_url: "https://another.example/v1" }
+  state = agentReducer(state, { type: "SET_CONFIG_SNAPSHOT", config: remote, revision: "epoch:2" })
+  assert.equal(state.settingsDraft?.conflicts.base_url, true)
+  state = agentReducer(state, { type: "RESOLVE_SETTINGS_CONFLICT", key: "base_url", choice: "remote" })
+  assert.equal(state.settingsDraft?.value.api_key, "")
+  assert.equal(state.settingsDraft?.conflicts.api_key, undefined)
+  assert.equal(state.settingsDraft?.dirty.api_key, undefined)
+})
+
+test("a remote URL edit never rebases an in-flight key onto another host", () => {
+  let state = agentReducer(initialState, { type: "SET_CONFIG_SNAPSHOT", config: frame("old"), revision: "epoch:1" })
+  state = agentReducer(state, { type: "SET_CONFIG_HYDRATED", hydrated: true })
+  state = agentReducer(state, { type: "EDIT_SETTINGS_DRAFT", config: { api_key: "owned-fixture" } })
+  const remote = { ...frame("new"), base_url: "https://other.example/v1" }
+  state = agentReducer(state, { type: "SET_CONFIG_SNAPSHOT", config: remote, revision: "epoch:2" })
+  assert.equal(state.settingsDraft?.value.base_url, "https://example.test/v1")
+  assert.equal(state.settingsDraft?.value.api_key, "owned-fixture")
+  assert.equal(state.settingsDraft?.conflicts.base_url, true)
+  state = agentReducer(state, { type: "RESOLVE_SETTINGS_CONFLICT", key: "api_key", choice: "mine" })
+  state = agentReducer(state, { type: "RESOLVE_SETTINGS_CONFLICT", key: "base_url", choice: "remote" })
+  assert.equal(state.settingsDraft?.value.base_url, remote.base_url)
+  assert.equal(state.settingsDraft?.value.api_key, "")
+})

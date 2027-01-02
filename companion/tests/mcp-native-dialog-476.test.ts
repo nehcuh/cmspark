@@ -50,6 +50,18 @@ async function owned(t: any, trust: "trusted" | "manual" = "trusted", cruise = f
 const tool = (x: any, owner: any = x.owner) => (executeMcpTool as any)("mcp__native476__read_data", {}, "owned-native-session", x.ws, Date.now(), undefined, undefined, owner)
 const meta = (x: any, type: string, owner: any = x.owner) => (executeMcpMetaTool as any)(type, { server: "native476", uri: "test:///owned", name: "owned" }, "owned-native-session", x.ws, undefined, owner)
 
+for (const kind of ["tool", "meta"]) test("planned worker revoked in the MCP confirmation cannot dispatch " + kind, async t => {
+  const x = await owned(t, "manual")
+  const recheck = () => x.calls.confirmation ? { success: false as const, error: "revoked", error_code: "COOPERATION_STALE_ATTEMPT" } : undefined
+  const result = kind === "tool"
+    ? await executeMcpTool("mcp__native476__read_data", {}, "owned-native-session", x.ws, Date.now(), undefined, undefined, undefined, recheck)
+    : await executeMcpMetaTool("mcp_read_resource", { server: "native476", uri: "test:///owned" }, "owned-native-session", x.ws, undefined, undefined, recheck)
+  assert.equal(x.calls.confirmation, 1)
+  assert.equal(result.success, false)
+  assert.match(result.error ?? "", /revoked/)
+  assert.equal(x.calls.tool + x.calls.resource, 0)
+})
+
 test("native MCP manual confirmation cannot use a legacy approving channel", async t => {
   const x = await owned(t, "manual"), result = await tool(x)
   assert.equal(result.success, false); assert.equal(result.error, "DESKTOP_CONFIRMATION_UNAVAILABLE")

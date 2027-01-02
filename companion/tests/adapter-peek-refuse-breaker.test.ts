@@ -83,13 +83,13 @@ before(async () => {
             },
           }],
         }
-        yield { choices: [{ delta: {} }], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } }
+        yield { choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } }
       })()
       return params.stream ? gen : (await gen.next()).value
     }
     const gen = (async function* () {
       yield { choices: [{ delta: { content: round.content ?? "done" } }] }
-      yield { choices: [{ delta: {} }], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } }
+      yield { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } }
     })()
     return params.stream ? gen : (await gen.next()).value
   }

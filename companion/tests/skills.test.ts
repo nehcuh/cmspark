@@ -1989,7 +1989,7 @@ test("slash-skill pin: match is case-insensitive among skill docs", async () => 
   assert.equal(pin.skillName, "browse")
 })
 
-test("slash-skill pin: chat.create wires pinSlashSkill before resolveSkillIdsForThread", () => {
+test("slash-skill pin: chat.create wires pinSlashSkill before resolveTurnSkills", () => {
   const routerSrc = fs.readFileSync(path.join(process.cwd(), "src/message-router.ts"), "utf-8")
   const createStart = routerSrc.indexOf('case "chat.create"')
   const createEnd = routerSrc.indexOf('case "chat.steer"')
@@ -2001,8 +2001,8 @@ test("slash-skill pin: chat.create wires pinSlashSkill before resolveSkillIdsFor
     "chat.create must pin via pinSlashSkill (not rest.skill_ids as the pin door)",
   )
   const pinAt = createBlock.search(/applySlashSkillPin|pinSlashSkill/)
-  const resolveAt = createBlock.search(/resolveSkillIdsForThread/)
-  assert.ok(pinAt < resolveAt, "slash pin must run before resolveSkillIdsForThread so this turn is manual")
+  const resolveAt = createBlock.search(/await resolveTurnSkills\(/)
+  assert.ok(pinAt < resolveAt, "slash pin must run before resolveTurnSkills so this turn is manual")
   assert.match(routerSrc, /function applySlashSkillPin/)
   assert.match(routerSrc, /pinSlashSkill\(/)
 })

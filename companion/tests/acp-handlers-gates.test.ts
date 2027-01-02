@@ -417,12 +417,11 @@ describe("acp manager protocol argv wiring", () => {
         assert.equal(mgr.getSession(proposed.session.session_id)?.state, "offered", type)
       }
       assert.equal(confirmations, 0)
-      const ownedApply = await handleAcpWsMessage("acp.apply_diff", {
+      const premature = await handleAcpWsMessage("acp.apply_diff", {
         session_id: proposed.session.session_id, thread_id: "owner-a",
-      }, { requestConfirmation: async () => { confirmations++; return { approved: false } as any } })
-      assert.equal(ownedApply.type, "acp.apply_diff.denied")
-      assert.equal(ownedApply.thread_id, "owner-a")
-      assert.equal(confirmations, 1, "correct owner reaches the unchanged confirmation gate")
+      }, { requestConfirmation: async () => { confirmations++; return { approved: true } as any } })
+      assert.equal(premature.type, "error")
+      assert.equal(confirmations, 0, "a pending proposal has nothing to approve")
       const malformed = await handleAcpWsMessage("acp.session.cancel", { session_id: proposed.session.session_id, thread_id: "" }, {})
       assert.equal(malformed.type, "error")
       const nullOwner = await handleAcpWsMessage("acp.session.cancel", { session_id: proposed.session.session_id, thread_id: null }, {})
@@ -440,6 +439,18 @@ describe("acp manager protocol argv wiring", () => {
       assert.equal(legacyCancel.type, "acp.session.cancel.ack")
       assert.equal(legacyCancel.thread_id, "owner-a")
       assert.equal(legacyCancel.session_id, proposed.session.session_id)
+      const ready = mgr.propose({ threadId: "owner-a", agentId: "echo", goal: "review patch", workspaceRoot: dir, mode: "propose_diff" })
+      assert.ok(ready.ok)
+      const pending = ready.session
+      pending.state = "closed"
+      pending.terminal_kind = "closed"
+      pending.pending_diffs = [{ relPath: "only.txt", isNew: true, isDelete: false, newContent: "ok\n", hunk: "--- /dev/null\n+++ b/only.txt\n@@ -0,0 +1 @@\n+ok\n" }]
+      const ownedApply = await handleAcpWsMessage("acp.apply_diff", {
+        session_id: pending.session_id, thread_id: "owner-a",
+      }, { requestConfirmation: async () => { confirmations++; return { approved: false } as any } })
+      assert.equal(ownedApply.type, "acp.apply_diff.denied")
+      assert.equal(ownedApply.thread_id, "owner-a")
+      assert.equal(confirmations, 1, "correct owner reaches the unchanged confirmation gate")
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

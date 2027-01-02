@@ -264,6 +264,9 @@ function validateChatEntryParity(routerSrc: string): string[] {
     if (!block.includes("gateChatThread(")) errs.push(`${name} must call gateChatThread()`)
     if (!block.includes("resolveEffectiveLlmConfig(")) errs.push(`${name} must call resolveEffectiveLlmConfig()`)
     if (!block.includes("resolveContextRefsSegment(")) errs.push(`${name} must call resolveContextRefsSegment()`)
+    if (!block.includes("resolveTurnSkills(") || block.includes(".matchSkills(")) {
+      errs.push(`${name} must share resolveTurnSkills() between prompt and notification`)
+    }
     if (block.includes("thread_trashed")) errs.push(`${name} must not inline thread_trashed gate`)
   }
 
@@ -286,7 +289,75 @@ test("Batch 078 Architecture Guard + Deletion Test negative checks", () => {
   const badInline = src.replace("gateChatThread(services.threadManager, thread_id, \"upload\")", "/* thread_trashed */")
   assert.ok(validateChatEntryParity(badInline).length > 0)
 
-  // Negative check 2: dropping resolveEffectiveLlmConfig in chat.regenerate is caught
+  // An inline or repeated matcher in any of the three paths must fail.
+  const badSkills = src.replace("resolveTurnSkills(", "engine.matchSkills(")
+  assert.ok(validateChatEntryParity(badSkills).some(e => e.includes("resolveTurnSkills")))
+  // Dropping resolveEffectiveLlmConfig in chat.regenerate must fail.
   const badLlm = src.replace(/resolveEffectiveLlmConfig\(/g, "inlineMerge(")
   assert.ok(validateChatEntryParity(badLlm).some((e) => e.includes("resolveEffectiveLlmConfig")))
+})
+
+test("a turn reranks skills only once on its actual recipient, even after changing protocols", async t => {
+  const { tm, history } = await setupEnv(t)
+  const { getConfig, getConfigDir } = await import("../src/config")
+  const startup = getConfig().llm
+  fs.writeFileSync(path.join(getConfigDir(), "skills", "fixture.md"),
+    "---\nname: fixture\ntype: skill\ndescription: inspect river finance availability materials\n---\n\nRANKED_BODY")
+  let live = startup
+  const skills = new SkillEngine(() => live)
+  skills.bindThreadManager(tm)
+  const thread = tm.create("matcher owner")
+  const frames: any[] = []
+  const session = { surface: "panel", sendToExtension: (m: any) => frames.push(m), executeTool: async () => ({ success: false }) }
+  const rankers: any[] = [], streams: any[] = []
+  t.mock.method(providers, "createProvider", (cfg: any) => ({
+    async complete(params: any) {
+      if (params.messages[0].content.includes("skill matching")) {
+        rankers.push([cfg.protocol, cfg.base_url, cfg.model_name, cfg.api_key])
+        return { content: JSON.stringify([{ name: "not-in-candidate-set", confidence: 100 },
+          { name: "fixture", confidence: 82 }, { name: "fixture", confidence: 67 }]) }
+      }
+      return { content: "ok" }
+    },
+    async *streamChat() {
+      streams.push([cfg.protocol, cfg.base_url, cfg.model_name, cfg.api_key])
+      yield { type: "token", text: "finished" }
+      yield { type: "done", finish_reason: "stop" }
+    },
+  }))
+  const query = "inspect river task"
+  const dispatch = (protocol: string, payload: Record<string, unknown>) => handleMessage({
+    thread_id: thread.id, llm_override: { protocol, base_url: "http://127.0.0.1:2/v1",
+      model_name: protocol + "-model", api_key: protocol + "-owned-key" }, ...payload,
+  }, { threadManager: tm, skillEngine: skills, historyStore: history }, session as any)
+  await dispatch("gemini", { type: "chat.create", message: query })
+  const user = tm.getMessages(thread.id).find(m => m.role === "user")!
+  assert.ok(user)
+  await dispatch("anthropic", { type: "chat.regenerate", message_id: user.id })
+  await dispatch("openai-responses", {
+    type: "file.upload", message: query,
+    files: [{ name: "name.txt", type: "text/plain", content: Buffer.from("data").toString("base64") }],
+  })
+  assert.equal(streams.length, 3)
+  assert.deepEqual(rankers, streams)
+  const notices = frames.filter(m => m.type === "skill.auto_matched")
+  assert.equal(notices.length, 2)
+  for (const notice of notices) assert.deepEqual(notice.skills, [{ name: "fixture", confidence: 82 }])
+  await dispatch("gemini", { type: "chat.create", message: query, chat_context: { skill_ids: [] } })
+  assert.equal(streams.length, 4)
+  assert.equal(rankers.length, 3)
+
+  // A shared engine cannot inherit the previous thread's override or retain
+  // startup credentials for a match outside a chat turn.
+  live = { ...startup, protocol: "anthropic", base_url: "http://127.0.0.1:3", model_name: "live", api_key: "live-key" }
+  await Promise.all([
+    skills.matchSkills(query, undefined, { ...startup, protocol: "gemini", model_name: "concurrent" }),
+    skills.matchSkills(query),
+  ])
+  assert.deepEqual(rankers.slice(3), [
+    ["gemini", startup.base_url, "concurrent", startup.api_key],
+    ["anthropic", live.base_url, "live", live.api_key],
+  ])
+  assert.deepEqual(await skills.matchSkills(query, AbortSignal.abort()), [])
+  assert.equal(rankers.length, 5)
 })

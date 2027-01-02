@@ -9,6 +9,7 @@ node_modules/
 # Build outputs
 chrome-extension/build/
 chrome-extension/.plasmo/
+chrome-extension/.generated/
 chrome-extension/.test-dist/
 companion/dist/
 companion/.test-dist/
@@ -72,8 +73,14 @@ companion/sql-wasm.wasm
 .impeccable/live/*.png
 # impeccable-ignore-end
 
-# Dual-review stderr dumps (keep .md reviews; drop .err)
-docs/audit/reviews/*.err
+# Generated review inputs and transcripts. Keep verdicts, reports and explicit evidence.
+docs/audit/reviews/**/*.err
+docs/audit/reviews/**/*.patch
+docs/audit/reviews/**/*.diff
+docs/audit/reviews/**/*.log.gz
+/scratch/
+/*-DONE.md
+/AGENT-TASK.md
 
 # Scratch / temp captures
 tmp-*.png
@@ -82,7 +89,6 @@ tmp-*.jpg
 
 # Local app package staging (never commit)
 dist/
-dist-package/
 chrome-extension/.shot-dist/
 chrome-extension/.shot-out/
 .alma-snapshots

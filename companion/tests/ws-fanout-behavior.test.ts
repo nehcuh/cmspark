@@ -28,6 +28,7 @@ import {
   TRAY_WS_ORIGIN,
   type HandshakeSurface,
 } from "../src/ws/handshake-surface"
+import { clientThreadFrame } from "../src/threads/client-view"
 import { pushSummonerWebEvent } from "../src/summoner-web"
 
 const EXT_ORIGIN = "chrome-extension://abcdefghijklmnopqrstuvwxyzabcdef"
@@ -69,6 +70,7 @@ function startFanoutServer(): Promise<{ port: number; close: () => void; ssePush
       // routing). pushSummonerWebEvent is the REAL overlay push; ssePushes is
       // the test's observation point for that branch.
       const sendToExtension = (data: any) => {
+        data = clientThreadFrame(data)
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify(data))
         }
@@ -288,4 +290,32 @@ test("fanout: whitelist types route by surface — panel/tray senders reach the 
   } finally {
     close()
   }
+})
+
+test("cooperation checkpoints stay out of background thread events and reconnect listings", async () => {
+  const { port, close, ssePushes } = await startFanoutServer()
+  const thread = { id: "parent", orchestrator_run_id: "run",
+    cooperation_tasks: { t: { result: { summary: "HIDDEN-RESULT" } } },
+    cooperation_plan: { id: "p", run_id: "run", tasks: [{ attempts: ["HIDDEN-ID"] }] } }
+  try {
+    const panel = await connectAuthed(port, EXT_ORIGIN)
+    const update = { type: "thread.updated", thread }
+    emit(panel.ws, update)
+    const reply = await waitFor(panel.events, r => r.type === "thread.updated")
+    const expected = { id: "parent", orchestrator_run_id: "run",
+      cooperation_review: { plan_id: "p", run_id: "run", input_revision: 0, task_count: 1 } }
+    assert.deepEqual(reply.thread, expected)
+    assert.deepEqual(ssePushes[0].thread, expected)
+    const stale = { ...thread, orchestrator_run_id: "new" }
+    const index = clientThreadFrame({ type: "thread.list", threads: [thread, stale] })
+    assert.deepEqual(index.threads[0], expected)
+    assert.equal(index.threads[1].cooperation_review, null)
+    assert.doesNotMatch(JSON.stringify(index), /HIDDEN/)
+    assert.deepEqual(clientThreadFrame({ type: "worker.updated", worker: thread }).worker, expected)
+    assert.deepEqual(clientThreadFrame({ type: "thread.restored", restored: [thread] }).restored[0], expected)
+    assert.equal(thread.cooperation_tasks.t.result.summary, "HIDDEN-RESULT")
+    const tool = { type: "tool.result", result: { thread } }
+    assert.equal(clientThreadFrame(tool), tool)
+    panel.ws.close()
+  } finally { await close() }
 })

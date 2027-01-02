@@ -232,6 +232,15 @@ export type L2AdmissionContext = {
   wsAuthGet: (ws: WebSocket) => ConfirmPeerAuth | undefined
 }
 
+/** Never serialized. The random scope ties the one-shot token to this
+ * confirmation, including the reviewed disk contents and project binding. */
+export interface AcpApproval {
+  scope: string
+  current: () => boolean
+  ownsWorkspace: () => boolean
+  diskSnapshot?: string
+}
+
 export type L2AdmissionResult =
   | {
       ok: true
@@ -239,6 +248,7 @@ export type L2AdmissionResult =
       winL2NonceChallenge?: string
       hostAppTier?: string
       guiTemplateReceipt?: GuiTemplateReceipt
+      acpApproval?: AcpApproval
     }
   | {
       ok: false
@@ -378,17 +388,17 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
   const threadManager = ctx.getThreadManager()
   const computerTaskAbort = getComputerTaskAbortRegistry()
 
+  let plannedPreview = ""
   const plannedSpawn = toolName === "spawn_worker" &&
     (finalParams.plan_id !== undefined || finalParams.plan_task_id !== undefined)
   if (toolName === "spawn_worker" && !finalParams.security_token) {
     if (plannedSpawn) {
       try {
         if (!actingThreadId) throw new Error("planned spawn requires acting thread context")
-        const { resolvePlannedSpawnTask } = await import("../orchestrator/cooperation-plan")
-        const { task } = resolvePlannedSpawnTask(threadManager, actingThreadId, finalParams)
-        // Bind the saved goal before showing it or issuing a token. Calls
-        // carrying a token must still match the original approved parameters.
-        finalParams = { ...finalParams, __thread_id: actingThreadId, goal: task.goal }
+        const { plannedApproval } = await import("../orchestrator/cooperation-plan")
+        const approved = plannedApproval(threadManager, actingThreadId, finalParams)
+        finalParams = approved.params
+        plannedPreview = approved.preview
       } catch (error) {
         const result = { success: false as const, error: String(error), error_code: "COOPERATION_REJECTED" }
         logToolFinish(toolCallId, toolName, startedAt, result)
@@ -421,6 +431,42 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
     finalParams = {
       ...finalParams,
       allow_delete: finalParams.allow_delete === true,
+    }
+  }
+
+  // Use the same private review as a click in the coding panel. A missing
+  // session keeps the established post-auth lookup path (#563).
+  let acpPreview: string | undefined
+  let acpApproval: AcpApproval | undefined
+  if (!finalParams.security_token && (toolName === "acp_start_session" || toolName === "acp_apply_diff")) {
+    const { getAcpManager, resolveAcpWorkspaceRoot } = await import("../acp")
+    const { acpStartReview, acpPatchReview } = await import("../acp/confirm-copy")
+    const mgr = getAcpManager(), id = String(finalParams.session_id || "")
+    const target = mgr.getSession(id), owner = resolveAcpThreadId(finalParams, actingThreadId)
+    if (target) {
+      const original = owner ? threadManager.get(owner) : undefined
+      const binding = original?.workspace_root, created = original?.created_at
+      const ownsWorkspace = () => {
+        const thread = owner && threadManager.get(owner)
+        if (!getConfig().acp?.enabled || !thread || !original || thread.trashed_at || thread.created_at !== created || thread.workspace_root !== binding ||
+            target.thread_id !== owner || thread.agent_role === "worker" || thread.agent_role === "orchestrator" ||
+            mgr.getSession(id) !== target || id !== finalParams.session_id) return false
+        const workspace = resolveAcpWorkspaceRoot(binding)
+        return workspace.ok && workspace.root === target.workspace_root && mgr.workspaceCurrent(target)
+      }
+      const capture = () => {
+        if (!ownsWorkspace()) return
+        return toolName === "acp_start_session"
+          ? (target.state === "offered" ? acpStartReview(target, mgr) : undefined)
+          : acpPatchReview(target, finalParams.paths, finalParams.allow_delete === true)
+      }
+      const review = capture()
+      if (!review) return { ok: false, result: { success: false, error: "无法核对编程任务、项目或完整修改内容。" } }
+      acpPreview = review.preview
+      acpApproval = { scope: randomUUID(), current: () => capture()?.snapshot === review.snapshot, ownsWorkspace,
+        ...("diskSnapshot" in review && typeof review.diskSnapshot === "string" ? { diskSnapshot: review.diskSnapshot } : {}) }
+    } else {
+      acpApproval = { scope: randomUUID(), current: () => !mgr.getSession(id), ownsWorkspace: () => false }
     }
   }
 
@@ -482,17 +528,16 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
     // shell_exec / netsec use command|targets for L2 preview text (not code/expression).
     // spawn_worker / ask_user use role/question summaries for the Confirm Center.
     // C7/C8: shell preview includes cwd; netsec includes ports summary (post-normalize).
-    const spawnPreview = toolName === "spawn_worker"
-      ? [
+    const spawnPreview = plannedSpawn ? plannedPreview
+      : toolName === "spawn_worker" ? [
           "Spawn worker",
-          plannedSpawn && `plan=${finalParams.plan_id} task=${finalParams.plan_task_id} attempt=${finalParams.plan_task_attempt}`,
           `role=${finalParams.role_label || finalParams.roleLabel || "worker"}`,
           `alias=${finalParams.alias || ""}`,
           `pack=${finalParams.pack_id || "none"}`,
           `allow=${Array.isArray(finalParams.tool_allow) ? finalParams.tool_allow.join(",") : "default"}`,
           `deny=${Array.isArray(finalParams.tool_deny) ? finalParams.tool_deny.join(",") : "default"}`,
           `intent=${finalParams.intent_id || ""}`,
-          `goal=${plannedSpawn ? JSON.stringify(finalParams.goal) : String(finalParams.goal || finalParams.task || "").replace(/\s+/g, " ").trim().slice(0, 400)}`,
+          `goal=${String(finalParams.goal || finalParams.task || "").replace(/\s+/g, " ").trim().slice(0, 400)}`,
           typeof finalParams.role_prompt === "string" && finalParams.role_prompt.trim() &&
             `role_prompt=${finalParams.role_prompt.replace(/\s+/g, " ").trim().slice(0, 200)}`,
         ].filter(Boolean).join(" ")
@@ -1657,7 +1702,7 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
               ? computerPreview
               : hostApp
                 ? `Launch app "${hostApp.entry.display_name}" (${hostApp.token}) — no arguments`
-                : expertTeamPreview || code,
+                : acpPreview || expertTeamPreview || code,
             relevantDomains: relevantDomain ? [relevantDomain] : [],
             // App tab WP3: the thread-trust checkbox (relevantApps) is offered
             // ONLY under policy "ai". "manual" must never show it (owner
@@ -1682,6 +1727,7 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
             // code_preview 的 CODE_PREVIEW_LIMIT=1200 截断(30 动作 + 2000
             // 语料的逐条枚举对人完整可见);其余工具不设置,修复面收窄。
             ...(hostComputerGated && computerPreview ? { fullPreview: computerPreview } : {}),
+            ...(acpPreview ? { fullPreview: acpPreview } : {}),
             ...(expertTeamPreview ? { fullPreview: expertTeamPreview } : {}),
             ...(plannedSpawn ? { fullPreview: spawnPreview } : {}),
             ...(expertTeamForConfirm ? { expertTeam: expertTeamForConfirm } : {}),
@@ -2032,10 +2078,12 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
     // issueTokenFor so issuance and validation CANNOT diverge per tool.
     let approvedToken
     try {
+      if (acpApproval && !acpApproval.current())
+        return { success: false, error: "等待批准时编程任务发生变化，请重新核对。" }
       const afterReview = spawnReview()
       if (afterReview?.block) return { success: false, ...afterReview.block }
       if (afterReview?.approvalScope !== beforeReview?.approvalScope) return { success: false, error: "子任务核实状态已更新，请重新申请派工确认。", error_code: "COOPERATION_STALE_APPROVAL" }
-      approvedToken = securityPolicy.issueTokenFor(toolName, finalParams, afterReview?.approvalScope)
+      approvedToken = securityPolicy.issueTokenFor(toolName, finalParams, acpApproval?.scope ?? afterReview?.approvalScope)
     } catch (bindErr) {
       const msg = bindErr instanceof Error ? bindErr.message : String(bindErr)
       const result = { success: false, error: msg }
@@ -2090,5 +2138,6 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
     finalParams,
     winL2NonceChallenge,
     hostAppTier,
+    ...(acpApproval ? { acpApproval } : {}),
   }
 }

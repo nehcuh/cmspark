@@ -188,6 +188,7 @@ test("message-router: config.set normalizes flat LLM fields", async () => {
       type: "config.set",
       config: {
         base_url: "https://api.example.com/v1",
+        api_key: "owned-new-endpoint-key",
         model_name: "gpt-4",
         temperature: 0.7,
       },
@@ -197,6 +198,8 @@ test("message-router: config.set normalizes flat LLM fields", async () => {
 
   assert.equal(response.type, "config.updated")
   assert.equal(getConfig().llm.base_url, "https://api.example.com/v1")
+  assert.equal(getConfig().llm.api_key, "owned-new-endpoint-key")
+  assert.equal(response.config.llm.api_key, "***")
   assert.equal(getConfig().llm.model_name, "gpt-4")
   assert.equal(getConfig().llm.temperature, 0.7)
 })

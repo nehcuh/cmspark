@@ -11,7 +11,6 @@ const popupCSS = `${workspaceThemeCSS}
   /* Chrome measures this width to size the toolbar popup. */
   .launcher { width:336px; box-sizing:border-box; padding:18px }
   .launcher h1 { margin:0 3px 17px; display:flex; align-items:center; gap:10px; font-size:21px; letter-spacing:-.045em }
-  .launcher h1 { --cm-brand-ink:${t.actionPrimary} }
   .launcher .status { display:flex; align-items:center; gap:8px; margin:0 3px 16px; color:${t.textSecondary}; font-size:13px }
   .launcher .status::before { content:""; width:7px; height:7px; border:1.5px solid currentColor; color:${t.warningText}; border-radius:50% }
   .launcher .status[data-state=connected]::before { background:${t.success}; color:${t.success} }
@@ -19,11 +18,11 @@ const popupCSS = `${workspaceThemeCSS}
   .launcher button { font:inherit; border:0; cursor:pointer; min-height:44px; display:flex; align-items:center; gap:9px }
   .launcher button:focus-visible { outline:3px solid ${t.accent}; outline-offset:2px }
   .launcher button:hover { filter:brightness(.94) }
-  .launcher .primary { width:100%; padding:9px 16px 9px 10px; gap:13px; border-radius:24px 24px 12px 24px; background:${t.actionPrimary}; color:${t.actionInk}; font-weight:650; font-size:16px }
-  .primary .glyph { padding:10px; background:${t.navSelected}; color:${t.accentText}; border-radius:15px }
+  .launcher .primary { width:100%; padding:9px 16px 9px 10px; gap:13px; border-radius:14px; background:${t.actionPrimary}; color:${t.actionInk}; font-weight:650; font-size:16px }
+  .primary .glyph { padding:6px; color:inherit }
   .primary>svg:last-child { margin-left:auto }
-  .launcher nav { display:grid; grid-template-columns:1.25fr 1fr; gap:5px; margin-top:6px }
-  .launcher nav button { text-align:left; padding:12px; border-radius:11px 11px 20px 20px; background:${t.bgHover}; color:${t.text}; font-weight:550 }
+  .launcher nav { display:grid; grid-template-columns:1.25fr 1fr; gap:8px; margin-top:8px }
+  .launcher nav button { text-align:left; padding:12px; border-radius:12px; background:${t.bgHover}; color:${t.text}; font-weight:550 }
   .launcher [role=alert] { margin:10px 3px 0; color:${t.danger}; overflow-wrap:anywhere }
 `
 
@@ -61,7 +60,7 @@ export default function Popup() {
 
   return <main className="launcher">
     <style>{popupCSS}</style>
-    <h1><CompanionMark size={27} />CMspark</h1>
+    <h1><CompanionMark size={35} />CMspark</h1>
     <p className="status" role="status" data-state={state}>{state === "checking" ? "正在检查连接" : labels[state]}</p>
     {state === "disconnected" && <p className="help">从托盘启动 Companion，或打开设置检查连接。</p>}
     <button className="primary" onClick={() => void openSidePanel()}><span className="glyph"><IconTabs size={21} /></span>打开侧边栏<IconChevronRight /></button>

@@ -1,7 +1,7 @@
 # Design
 
 ## Source of truth
-Active · 2026-12-12 · [Desktop visual direction #957](https://github.com/nehcuh/cmspark/issues/957) · [Design comparisons and interaction references](docs/design/desktop-957/README.md). Existing capability contracts follow [#752](https://github.com/nehcuh/cmspark/issues/752), [#753](https://github.com/nehcuh/cmspark/issues/753), [#754](https://github.com/nehcuh/cmspark/issues/754), [#481](https://github.com/nehcuh/cmspark/issues/481), [#488](https://github.com/nehcuh/cmspark/issues/488), [#490](https://github.com/nehcuh/cmspark/issues/490), [#497](https://github.com/nehcuh/cmspark/issues/497).
+Active · 2027-01-01 · [Desktop visual direction #957](https://github.com/nehcuh/cmspark/issues/957) · [Design comparisons and interaction references](docs/design/desktop-957/README.md). Existing capability contracts follow [#752](https://github.com/nehcuh/cmspark/issues/752), [#753](https://github.com/nehcuh/cmspark/issues/753), [#754](https://github.com/nehcuh/cmspark/issues/754), [#481](https://github.com/nehcuh/cmspark/issues/481), [#488](https://github.com/nehcuh/cmspark/issues/488), [#490](https://github.com/nehcuh/cmspark/issues/490), [#497](https://github.com/nehcuh/cmspark/issues/497).
 This is the current UI/UX contract for the extension workspace, summoner, settings,
 code panel, terminal, confirmation cockpit, meetings, graphs and tray. It consolidates
 #469 / #471 / #473 / #474 / #476 / #477 instead of appending competing layout rules.
@@ -11,23 +11,25 @@ tiny-chrome and narrow-only presentation is superseded.
 Evidence: [workspace audit](docs/audit/2026-09-08-workspace-ux-audit.md).
 Scope and proposal: [current repairs and projects](docs/superpowers/plans/2026-09-08-workspace-projects-ux.md).
 Native prerequisites: [#476 plan](docs/superpowers/plans/2026-09-08-desktop-workbench.md).
-The user prefers Codex's quiet hierarchy. No current Codex screenshot was inspected
-for this revision; this is not a pixel-matching or feature-parity claim.
+The [side panel brief](.impeccable/briefs/sidepanel.md) records the design skill,
+the locally rendered artwork, and the interaction checks for this revision.
 
 ## Brand
-CMspark uses Google Material 3 Expressive across launcher, meeting and workbench surfaces.
-Indigo marks the primary action. Tonal containers group related controls, and a filled
-indicator with a label identifies the active destination. Keep the document on a quiet
-reading surface, use sans-serif type with explicit headline/body/label roles, and use
-tabular digits for elapsed time. Preserve contrast in dark mode and visible keyboard focus.
-Use stable shapes for persistent controls. Apply motion to direct interaction and respect
-reduced motion. Native window controls follow their host. Error, recording and service
-state retain independent semantic colors, icons and text.
-The static app/extension mark is owned by `scripts/lib/brand-icon.mjs`. The tray
-alone represents Companion process state: green solid center running, red hollow
-stopped, amber unknown. No tray title or redundant menu header; tooltip and native
-accessibility retain words. WebSocket connectivity is separate. Keep macOS,
-Windows and extension assets aligned.
+
+Use Mini at points of entry and at the start of a response. The cat is a static identifier.
+Use a text label and the semantic indicators for connectivity, recording and errors.
+The native floating Mini retains its hover expression and OS accessibility settings.
+Keep the foreground task prominent and allow the transcript to use the available width.
+Reserve violet for the current destination, primary action and keyboard focus.
+
+`companion/src/brand-mark.ts` owns static artwork adapted from the project's
+`cmspark-rust` Mini (c8a59d9). `generate-client-contracts.mjs` projects it to the extension.
+`chrome-extension/scripts/generate-icons.mjs` renders the SVG offline at each target size
+and emits the macOS icon set, Windows ICO, Linux PNG and extension icons.
+Tray icons use the same Mini face with a badge in the bottom right. A solid green
+disc means running, a red ring means stopped and an amber diamond means unknown.
+The standalone Swift tray draws the badge on Mini's built-in SVG. Its tooltip and native accessibility description carry the state in words.
+WebSocket connectivity is a separate signal.
 
 ## Product goals
 Make conversation, prior work and the next action easy to find. Input, recording
@@ -60,7 +62,7 @@ and Activity Records. The browser side panel opens in Chat with a brief todo pro
 and an explicit full-workspace entry (#752–#754). Preserve all existing capabilities below. Personal todos have independent handling and feedback states, confirmed source provenance and persistent reminders. Candidate extraction never silently commits a todo. Activity capture is off by default, selected visible frontmost apps only; OCR model processing has a separate opt-in.
 
 Quick Chat prioritizes recent titles, local calendar groups and search. Move row
-management into a keyboard-accessible menu. Keep the macOS Mini cat exclusive to the
+management into a keyboard-accessible menu. Keep the hover expression exclusive to the
 floating control. Preserve its 46 pt target, solid accessibility variant, pointer and
 menu interactions. The tray remains the process indicator.
 
@@ -136,20 +138,19 @@ FocusBand's confirmation/stop priority is authoritative. Cockpit confirmation
 DOM/handlers are outside this visual batch. Resizing never grants desktop privileges.
 
 ## Visual language
-[Workspace and Quick Chat refresh #1087](docs/design/desktop-1087/index.html)
-keeps the brand mark and indigo actions. Use cool neutral surfaces, slate text
-and pale indigo for selected destinations and user messages. The Today heading
-scales from 26 to 34px. Keep the meeting action and the local connection state
-visible. Group secondary tools without removing their accessible labels.
+The [#1087 comparisons](docs/design/desktop-1087/index.html) record the previous iteration.
+The workspace now pairs a date block and heading with the meeting action. In the Today
+view, put deadlines before task text, keep extracted suggestions separate until confirmed
+and show recent meeting records below. Allow the suggestions to stack on narrow screens.
+Use 24–32 px for the title, 14–16 px for reading and 12–14 px for secondary text.
+Use system fonts, tabular digits for time and visible focus rings. Theming follows the OS.
 
-`chrome-extension/src/sidepanel/ui/tokens.ts` owns new React colors; Companion HTML
-mirrors the palette without a new bundler. Use a white reading
-surface, dark ink and accessible indigo primary/on-primary pairs. System sans,
-14–16px body, 12–14px control labels and a larger responsive headline for the
-active meeting or today. Use 4/8/12/16/24/32px spacing, rounded primary actions,
-connected secondary actions and tonal grouped surfaces. Keep long replies
-unboxed, with elevation reserved for floating surfaces. Render icons locally.
-Terminal uses existing dark tokens. Respect reduced motion.
+`companion/src/workspace-palette.ts` supplies light/dark colors through the shared client
+contract. React reads semantic tokens from `chrome-extension/src/sidepanel/ui/tokens.ts`.
+Quick Chat and the local settings form use the same pairs in their CSS. Keep user text on
+a light violet tint and assistant prose on the reading surface. Preserve the cockpit and
+terminal's own contrast requirements. Use existing local stroke icons with text labels.
+The settings footer should allow receipts to wrap while keeping the fields scrollable.
 
 ## Components
 Reuse WorkspaceFrame/WorkspaceNavigation, StatusRail, ThreadList/metadata editor,

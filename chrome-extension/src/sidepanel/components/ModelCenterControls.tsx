@@ -1,9 +1,11 @@
+import { ProtocolOptions } from "./ProtocolOptions"
+import { llmProtocol, type LlmProtocol } from "../utils/protocol"
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react"
 import { useAgentStore } from "../store/agentStore"
 import { requestModelCenter, type ModelCenterAction, type ModelCenterState } from "../utils/model-center"
 import { tokens } from "../ui/tokens"
 
-type ProfileForm = { name: string; base_url: string; model_name: string; api_key: string; protocol: "openai" | "anthropic" }
+type ProfileForm = { name: string; base_url: string; model_name: string; api_key: string; protocol: LlmProtocol }
 const emptyForm: ProfileForm = { name: "", base_url: "", model_name: "", api_key: "", protocol: "openai" }
 
 export type ModelCenterSyncReceipt = { baseRevision: string; state: ModelCenterState }
@@ -168,7 +170,7 @@ export function ModelCenterControls({ active, mode = "profiles", onFooterSave, o
           <label style={styles.field}>模型名称<input style={styles.input} maxLength={160} required value={form.model_name} onChange={e => setForm(old => ({ ...old, model_name: e.target.value }))} /></label>
           <label style={styles.field}>服务地址<input style={styles.input} type="url" placeholder="https://…" required value={form.base_url} onChange={e => setForm(old => ({ ...old, base_url: e.target.value }))} /></label>
           <label style={styles.field}>API Key<input style={styles.input} type="password" autoComplete="off" required value={form.api_key} onChange={e => setForm(old => ({ ...old, api_key: e.target.value }))} /></label>
-          <label style={styles.field}>协议<select style={styles.input} value={form.protocol} onChange={e => setForm(old => ({ ...old, protocol: e.target.value === "anthropic" ? "anthropic" : "openai" }))}><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic Messages</option></select></label>
+          <label style={styles.field}>协议<select style={styles.input} value={form.protocol} onChange={e => setForm(old => ({ ...old, protocol: llmProtocol(e.target.value) }))}><ProtocolOptions /></select></label>
           <button type="submit">保存模型</button>
           <p style={styles.note}>保存配置后，可以在需要的用途选用。连通性可在默认对话模型设置里测试。</p>
         </fieldset>

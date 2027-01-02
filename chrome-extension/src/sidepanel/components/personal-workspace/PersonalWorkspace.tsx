@@ -1,3 +1,5 @@
+import { ProtocolOptions } from "../ProtocolOptions"
+import { llmProtocol } from "../../utils/protocol"
 import { resourceDirectory } from '../../navigation/tool-groups'
 import { IconList, IconChat, IconRefresh, IconSearch, IconChevronRight } from '../../ui/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
@@ -46,14 +48,28 @@ export function PersonalWorkspace({ destination, controller, connected, active, 
 }) {
   const { snapshot, loading, busy, error, notice, refresh } = controller
   const title = WORKSPACE_DESTINATIONS.find(item => item.id === destination)!.label
+  const date = new Date()
   const descriptions = {
-    today: new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date()),
+    today: new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(date),
     todos: '跟进已确认的事项，核对聊天中发现的待办。',
     materials: '按用途查找。打开工具后，再选择要使用的内容。',
     activity: '只采集你指定的前台应用可见内容。先核对范围，再明确开启。',
   }
   return <section className="cm-personal" data-destination={destination} aria-label={`${title}工作区`}>
-    <header className="cm-personal-head"><div>{destination === 'today' ? <><p>{descriptions.today}</p><h1>今日工作台</h1></> : <><h1>{title}</h1><p>{descriptions[destination]}</p></>}</div>
+    <header className="cm-personal-head">
+      {destination === 'today'
+        ? <div className="cm-today-title">
+            <div className="cm-today-calendar" aria-hidden="true">
+              <span>{date.getMonth() + 1} 月</span>
+              <strong>{String(date.getDate()).padStart(2, '0')}</strong>
+            </div>
+            <div><h1>今日工作台</h1>
+              <p><span className="cm-sr-only">{descriptions.today}</span>
+                <span aria-hidden="true">{date.getFullYear()} 年 · {date.toLocaleDateString('zh-CN', { weekday: 'long' })}</span>
+              </p>
+            </div>
+          </div>
+        : <div><h1>{title}</h1><p>{descriptions[destination]}</p></div>}
       {actions}
       {destination !== 'materials' && <div className="cm-personal-actions cm-personal-sync"><span className="cm-personal-count cm-connection-label" data-connected={connected}>{connected ? '本机 Companion 已连接' : '本机服务未连接'}</span><button className="cm-p-button" type="button" disabled={!connected || loading || busy} onClick={() => void refresh()}>{destination === 'today' && <IconRefresh size={14} />}{loading ? '刷新中…' : '刷新'}</button></div>}
     </header>
@@ -65,6 +81,20 @@ export function PersonalWorkspace({ destination, controller, connected, active, 
       {recent}
     </div>
   </section>
+}
+
+// dueToday filters missing or malformed dates before we render the timeline.
+function Deadline({ value }: { value: string }) {
+  const due = new Date(value)
+  const now = new Date()
+  const overdue = due < now
+  const day = due.toDateString() === now.toDateString() ? '今天'
+    : due.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
+  return <time className="cm-today-deadline" dateTime={due.toISOString()} data-overdue={overdue}>
+    {due.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+    <small>{day}</small>
+    {overdue && <small>已逾期</small>}
+  </time>
 }
 
 function TodoPanel({ today, controller, connected, active, navigationOwner, navigate }: { today: boolean; controller: ActivityController; connected: boolean; active: boolean; navigationOwner: object; navigate: (view: WorkspaceDestination) => void }) {
@@ -149,13 +179,14 @@ function TodoPanel({ today, controller, connected, active, navigationOwner, navi
       <div className="cm-personal-list">
         {!showCandidates && <section className="cm-todo-ledger-section"><div className="cm-personal-section-title"><h2>{today && <IconList size={19} />}{today ? '今天及已逾期' : filter === 'done' ? '已完成事项' : '确认的事项'}</h2><span className="cm-personal-count">{todos.length} 项</span></div>
           <div className="cm-personal-ledger">{todos.map(todo => <div className="cm-personal-selectable" key={todo.id}>{!today && <input type="checkbox" aria-label={`选择待办：${todo.title}`} checked={bulkSelected.some(item => item.kind === 'todo' && item.id === todo.id)} disabled={!bulkEnabled || busy || bulkStale} onChange={() => toggleBulk('todo', todo)} />}<button type="button" className="cm-personal-row" aria-current={selected === todo.id ? 'true' : undefined} onClick={() => { setSelected(todo.id); setConfirmDismiss(null) }}>
+            {today && todo.due_at && <Deadline value={todo.due_at} />}
             <span className="cm-personal-row-main"><span className="cm-personal-row-title">{todo.title}</span><span className="cm-personal-source-line">{sourceLine(todo.evidence, sourceAppName(todo.evidence))} · 负责人 {todo.owner}{todo.tracker && ` · 跟踪人 ${todo.tracker}`}</span><span className="cm-personal-source-line">反馈至 {todo.feedback_to || '未指定'}{todo.kind === 'supervise' ? ' · 我督办的' : ''}</span></span>
-            <span className="cm-personal-row-status"><span>{todo.due_at ? formatTaskTime(todo.due_at) : '无截止时间'}</span><span className="cm-personal-tag" data-warning={todo.feedback_status === 'pending'}>{todo.handling_status === 'open' ? '待处理' : todo.feedback_status === 'pending' ? '已处理 · 待反馈' : '已完成'}</span></span>
+            <span className="cm-personal-row-status">{!today && <span>{todo.due_at ? formatTaskTime(todo.due_at) : '无截止时间'}</span>}<span className="cm-personal-tag" data-warning={todo.feedback_status === 'pending'}>{todo.handling_status === 'open' ? '待处理' : todo.feedback_status === 'pending' ? '已处理 · 待反馈' : '已完成'}</span></span>
           </button></div>)}</div>
           {!todos.length && <div className="cm-personal-empty"><h2>{today ? '今天没有临期事项' : '这个分类还没有事项'}</h2><p>{today ? '有截止时间且尚未完成的事项会显示在这里。没有截止时间的事项仍可在待办中查看。' : '聊天抽取结果先进入待整理，只有你确认后才成为正式待办。'}</p><button type="button" className="cm-p-link" onClick={() => navigate(today ? 'todos' : 'activity')}>{today ? '查看全部待办' : '设置聊天采集'}</button></div>}
         </section>}
         {listCandidates && <section className="cm-candidates-section" aria-label="待整理候选"><div className="cm-personal-section-title"><h2>{today && <IconChat size={19} />}从聊天中发现</h2><span className="cm-personal-count">{candidates.length} 项待确认</span></div>
-          <p className="cm-personal-fieldnote" style={{ marginBottom: 14 }}>抽取可能误认责任人或时间；请核对原文后确认。不会自动变成待办或发出反馈。</p>
+          <p className="cm-personal-fieldnote" style={{ marginBottom: 14 }}>请对照原文核对负责人和时间。确认前不会创建待办或发送反馈。</p>
           <div className="cm-personal-ledger">{candidates.filter(item => `${item.title} ${item.owner} ${item.tracker || ''} ${item.evidence?.group || ''} ${item.evidence?.sender || ''} ${sourceAppName(item.evidence) || ''} ${item.evidence?.app_id || ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(candidate => <div className="cm-personal-selectable" key={candidate.id}>{!today && <input type="checkbox" aria-label={`选择候选：${candidate.title}`} checked={bulkSelected.some(item => item.kind === 'candidate' && item.id === candidate.id)} disabled={!bulkEnabled || busy || bulkStale} onChange={() => toggleBulk('candidate', candidate)} />}<button type="button" className="cm-personal-row cm-personal-candidate" aria-current={selected === candidate.id ? 'true' : undefined} onClick={() => { setSelected(candidate.id); setConfirmDismiss(null) }}><span className="cm-personal-row-main"><span className="cm-personal-row-title">{candidate.title}</span><span className="cm-personal-source-line">{sourceLine(candidate.evidence, sourceAppName(candidate.evidence))}</span></span><span className="cm-personal-tag">核对并整理</span></button></div>)}</div>
           {!candidates.length && <p className="cm-personal-fieldnote">暂无待整理内容。<button type="button" className="cm-p-link" onClick={() => navigate('activity')}>查看采集范围</button></p>}
         </section>}
@@ -446,7 +477,7 @@ function ActivityConfigEditor({ config, revision, busy, onSave, platform = 'darw
       <span className="cm-personal-fieldnote">最多 2000 字符。抽取时随请求交给所选模型，留空使用默认规则。</span>
     </label>
     {(mode === 'vision' || mode === 'dedicated') && <label>图像输出上限（Token）<input type="number" min={1} max={128000} step={1} value={outputTokens || ''} placeholder={`留空时按截图待办默认 ${outputTokensDefault || 8000}`} onChange={e => setOutputTokens(Number(e.target.value))} disabled={busy || checking} /></label>}
-    {mode === 'dedicated' && <><label>图像模型协议<select value={modelProtocol} onChange={e => { setModelProtocol(e.target.value as typeof modelProtocol); setImageAi(false); setTitleAi(false) }} disabled={busy || checking}><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic Messages</option></select></label><label>模型名称<input required value={modelName} onChange={e => { setModelName(e.target.value); setImageAi(false); setTitleAi(false) }} disabled={busy || checking} /></label><label className="cm-personal-wide">服务地址<input type="url" required value={modelUrl} onChange={e => { setModelUrl(e.target.value); setImageAi(false); setTitleAi(false) }} placeholder="https://模型服务地址/v1" disabled={busy || checking} /></label><label className="cm-personal-wide">专用 API Key<input type="password" autoComplete="new-password" value={modelKey} onChange={e => { setModelKey(e.target.value); setImageAi(false); setTitleAi(false) }} placeholder={config.dedicated_vision?.api_key_set ? '已配置，留空保持不变' : '本机服务可留空；云端请填写'} disabled={busy || checking} /></label></>}
+    {mode === 'dedicated' && <><label>图像模型协议<select value={modelProtocol} onChange={e => { setModelProtocol(llmProtocol(e.target.value)); setImageAi(false); setTitleAi(false) }} disabled={busy || checking}><ProtocolOptions /></select></label><label>模型名称<input required value={modelName} onChange={e => { setModelName(e.target.value); setImageAi(false); setTitleAi(false) }} disabled={busy || checking} /></label><label className="cm-personal-wide">服务地址<input type="url" required value={modelUrl} onChange={e => { setModelUrl(e.target.value); setImageAi(false); setTitleAi(false) }} placeholder="https://模型服务地址/v1" disabled={busy || checking} /></label><label className="cm-personal-wide">专用 API Key<input type="password" autoComplete="new-password" value={modelKey} onChange={e => { setModelKey(e.target.value); setImageAi(false); setTitleAi(false) }} placeholder={config.dedicated_vision?.api_key_set ? '已配置，留空保持不变' : '本机服务可留空；云端请填写'} disabled={busy || checking} /></label></>}
     {mode !== 'ocr' && <><p className="cm-personal-fieldnote cm-personal-wide">{mode === 'qwen' ? `${displayedTargets.current.labels?.qwen || '本机 Qwen3-VL'}。截图、识别文字与待办抽取均在本机处理，使用已下载权重和 Python 环境；无需开启电脑点击定位。` : mode === 'dedicated' ? `截图将交给 ${modelUrl || '待配置端点'} 的 ${modelName || '待配置模型'} 处理。` : `截图处理目标：${displayedTargets.current.labels?.vision || '请先保存并核对图像识别配置'}。`}模型失败时保留来源供重试，不自动切换云端。</p><label className="cm-personal-check cm-personal-wide"><input type="checkbox" checked={imageAi} onChange={e => setImageAi(e.target.checked)} disabled={busy || checking} />允许所选图像模型读取聊天截图并提出待办候选。截图可能包含个人或企业信息；更换处理目标后需重新授权。</label></>}
     {scopeSupported && (mode === 'vision' || mode === 'dedicated') && <label className="cm-personal-check cm-personal-wide"><input type="checkbox" checked={titleAi} onChange={e => setTitleAi(e.target.checked)} disabled={busy || checking} />允许所选图像模型辅助核验聊天标题。本机 OCR 无法匹配时，仅发送框选的标题图片，其中可能出现其他群或联系人的名字。请只框标题文字。正文识别需另行授权。</label>}
     {mode === 'ocr' && <label className="cm-personal-check cm-personal-wide"><input type="checkbox" checked={ai} onChange={e => setAi(e.target.checked)} disabled={busy || checking} />允许将截图识别出的 OCR 文本发送给当前配置的模型，用于理解聊天并提出待办候选。聊天内容可能包含个人或企业信息。</label>}<p className="cm-personal-fieldnote cm-personal-wide">正式待办与提醒均需你核对确认。保存范围后仍需单独开启自动采集；暂停后仍可主动导入截图。</p></div>{error && <p role="alert">{error}</p>}<div className="cm-personal-save"><button type="submit" className="cm-p-button cm-p-primary" disabled={busy || checking}>{checking ? '正在核对并保存…' : '保存范围与隐私设置'}</button></div></form>

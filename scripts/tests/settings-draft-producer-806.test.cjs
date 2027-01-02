@@ -68,7 +68,7 @@ test('real save, stale writer and security gate preserve the right draft', async
 });
 test.after(() => unregister());
 
-test('real config handler round-trips independent editable fields without overwriting a secret', async () => {
+test('real config handler preserves unrelated secrets and requires a fresh key on endpoint changes', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cmspark-config-fields-owned-')));
   const identity = fs.lstatSync(dir), prior = process.env.CMSPARK_DATA_DIR;
   process.env.CMSPARK_DATA_DIR = dir;
@@ -90,12 +90,27 @@ test('real config handler round-trips independent editable fields without overwr
       ['trusted_domains', ['owned.example']], ['auto_approved_domains', ['owned.example']],
       ['obsidian_vault_path', '/owned/synthetic/vault'], ['obsidian_vault_path', ''],
     ];
+    let expectedSecret = 'owned-synthetic-key';
     for (const [key, value] of fields) {
       const before = await handleConfigFamily('config.get', {});
-      const reply = await handleConfigFamily('config.set', { config: { [key]: value }, config_revision: before.config_revision });
+      const patch = { [key]: value };
+      if (key === 'base_url') {
+        for (const masked of [{}, { api_key: '***' }]) {
+          const denied = await handleConfigFamily('config.set', { config: { ...patch, ...masked }, config_revision: before.config_revision });
+          assert.equal(denied.type, 'error');
+          assert.match(denied.error, /API Key/);
+          assert.equal(config.getConfigRevision(), before.config_revision);
+          assert.equal(config.getConfig().llm.api_key, expectedSecret);
+        }
+        expectedSecret = value ? 'owned-synthetic-other' : 'owned-synthetic-cleared-url';
+        patch.api_key = expectedSecret;
+      }
+      const reply = await handleConfigFamily('config.set', { config: patch, config_revision: before.config_revision });
       assert.equal(reply.type, 'config.updated', key);
       assert.deepEqual(normalizeConfig(reply.config)[key], value, key);
       assert.equal(reply.config.llm.api_key, '***', key);
+      assert.equal(config.getConfig().llm.api_key, expectedSecret, key);
+      assert.equal(JSON.stringify(reply).includes(expectedSecret), false, key);
     }
     assert.equal(config.getConfig().obsidian.vault_path, null);
     assert.equal(config.getConfig().obsidian.name_template, '{{date}} {{first_user_line}}');

@@ -45,9 +45,13 @@ LLM 经常产出 ` ```mermaid ` 围栏块（流程图/时序图/gantt/类图/ER/
 
 SVG `width:100%; height:auto`（mermaid 自带 viewBox 等比缩放）+ `max-height:60vh` 纵向滚动兜底。点击图 → `Blob` URL → `chrome.tabs.create({url})` 在新标签页开全尺寸（`blob:` 顶层导航在 MV3 允许，不像 `data:` 被禁）。320px 纯缩放会致文字 5–7pt 半残，"点击放大"是可读性的兜底，几乎零代码（无 overlay 组件）。
 
-### 5. 懒加载 + 双预取（方案 G3）
+### 5. 按图加载（2027-01-01 修订 G3）
 
-`ensureMermaid()` 用模块级 `mermaidPromise` once-guard `import('mermaid')` + `initialize`。预取两条非关键路径：`ChatView` mount 后 `requestIdleCallback`（覆盖打开历史 thread 直接含图的场景）+ `StreamingMarkdown` 首个 token（覆盖新对话场景）。面板秒开，首图不 stall。各 diagram 类型本就是 Parcel 自动 code-split 的懒加载 chunk，启用全部类型零成本。
+`StreamingMarkdown` 在节流后的预览中识别 Mermaid 围栏才预取。历史消息和直接落定的消息遇到图时也通过 `ensureMermaid()` 加载，同一页共享一次初始化。没有图表的对话不在空闲或首个 token 时请求图表库。
+
+Plasmo 0.90.5 对各图类型重复打包依赖。开发和构建前，`scripts/build-mermaid.mjs` 从锁定的本地依赖生成一个 ESM 文件。保留 `import("./mermaid-vendor")` 作为独立入口，Parcel 在入口内解析 `mermaid` 别名。直接对别名动态导入会使侧栏和工作区各内联整个模块。构建检查共享文件唯一性，保留第三方声明于 `licenses/mermaid.txt`。
+
+在 `chrome-extension` 下执行 `npm run build` 后，以安装了 Chromium 的 Playwright 运行 `uv run --no-project --with playwright python scripts/test-mermaid-bundle.py`。测试使用实际页面、原有 CSP 和离线消息回放验证加载、图形、纯 SVG 标签与语法错误降级。
 
 ### 6. 失败兜底
 
@@ -55,13 +59,13 @@ SVG `width:100%; height:auto`（mermaid 自带 viewBox 等比缩放）+ `max-hei
 
 ## 关键坑（grilling + kimi 门 + 实测产出）
 
-- **`@mermaid-js/parser` 的 Parcel 解析失败**：mermaid 11 把 parser 拆成 `@mermaid-js/parser@1.2.0`，其 `package.json` `exports` **只有 `import` 条件、缺 `default`**，Plasmo 0.90.5 的 Parcel resolver 解析不了 → build 报 `Failed to resolve '@mermaid-js/parser'`。修：`package.json` 加 `"alias": { "@mermaid-js/parser": "@mermaid-js/parser/dist/mermaid-parser.core.mjs" }`。
+- **`@mermaid-js/parser` 的 Parcel 解析失败**：mermaid 11 把 parser 拆成 `@mermaid-js/parser@1.2.0`，其 `package.json` `exports` **只有 `import` 条件、缺 `default`**，Plasmo 0.90.5 的 Parcel resolver 解析不了 → build 报 `Failed to resolve '@mermaid-js/parser'`。当前由 esbuild 解析该模块。原解决方法在 `package.json` 加 `"alias": { "@mermaid-js/parser": "@mermaid-js/parser/dist/mermaid-parser.core.mjs" }`。
 - **`htmlLabels:false` 是 mandatory**：mermaid 默认 `htmlLabels:true` 把**节点**标签渲成 `<foreignObject><div>…`，而 DOMPurify SVG profile **剥 `foreignObject`** → 节点文字消失（只有 `<text>` 的边/箭头标签存活，表现为"有些字有、有些没有"）。设 root-level `htmlLabels:false` 强制纯 `<text>`，与 §2 的纯 SVG 假设一致。代价：标签失去富文本样式（加粗/斜体），降级为普通 SVG 文本。
 - **React 异步 effect 竞态**：`renderMermaidBlocks` 异步改 DOM（在 `dangerouslySetInnerHTML` 之外）。守护：进入循环即同步置 `dataset.mermaidRendered='pending'`（防同一 `<pre>` 并发重复渲染），`await` 后复查 `pre.isConnected`（React 重注入会 detach 旧 `<pre>`，此时跳过），`done`/`error` 标记后置。SVG id 用模块级 `renderSeq` 计数器保证唯一。
 
 ## 后果
 
-**正面**：mermaid 全类型图表在 Side Panel 可读渲染；CSP-safe 客户端直跑（无 sandbox/offscreen/server 的架构债）；特权页面下不可信 SVG 双层净化；面板秒开 + 首图不 stall；坏语法优雅降级。
+**正面**：mermaid 全类型图表在 Side Panel 可读渲染；CSP-safe 客户端直跑（无 sandbox/offscreen/server 的架构债）；特权页面下不可信 SVG 双层净化；普通聊天无需加载图表模块；坏语法优雅降级。
 
 **权衡 / 后续**：
 - `htmlLabels:false` 牺牲节点标签富文本样式（可读性优先）。

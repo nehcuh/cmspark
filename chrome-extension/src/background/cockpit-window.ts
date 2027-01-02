@@ -13,6 +13,9 @@ let onRemovedHooked = false
 let openInFlight: { promise: Promise<Owner | null>; callers: Set<() => boolean>; op: object } | null = null
 let hydrateInFlight: Promise<void> | null = null
 let removing: { owner: Owner; promise: Promise<void> } | null = null
+// Chrome may resolve remove() while get/getAll still return the popup. Do not
+// give a later approval to that window between the promise and onRemoved.
+const awaitingRemovalEvent = new Set<number>()
 let persistence: Promise<void> = Promise.resolve()
 
 /** #723: our own confirmation cockpit registers its screen rect as self-UI.
@@ -177,15 +180,20 @@ function ensureOnRemoved(): void {
   if (onRemovedHooked) return
   onRemovedHooked = true
   chrome.windows.onRemoved.addListener(id => {
+    awaitingRemovalEvent.delete(id)
     if (owner.id === id) adopt(null)
   })
 }
 async function getOwned(id: number): Promise<chrome.windows.Window | undefined> {
+  if (awaitingRemovalEvent.has(id)) return undefined
   try { const w = await chrome.windows.get(id, { populate: true }); return ownedPopup(w, id) ? w : undefined } catch { return undefined }
 }
 export async function reclaimCockpitWindowId(): Promise<number | null> {
   try {
-    const all = (await chrome.windows.getAll({ populate: true })).filter(w => ownedPopup(w))
+    // An onRemoved event can race the answer to an older populated query.
+    const closing = new Set(awaitingRemovalEvent)
+    const all = (await chrome.windows.getAll({ populate: true })).filter(w =>
+      ownedPopup(w) && !closing.has(w.id) && !awaitingRemovalEvent.has(w.id))
     return all.length === 1 ? all[0].id! : null
   } catch { return null }
 }
@@ -283,7 +291,12 @@ function removeOwned(held: Owner): Promise<void> {
   const claim = { owner: held, promise }; removing = claim
   let result: Promise<void>
   try { result = chrome.windows.remove(held.id) } catch { result = Promise.reject() }
-  void result.then(() => { if (owner === held) adopt(null) }, () => { /* Unknown removal: retain/revalidate original owner. */ })
+  void result.then(() => {
+    if (owner === held) {
+      awaitingRemovalEvent.add(held.id!)
+      adopt(null)
+    }
+  }, () => { /* Unknown removal: retain/revalidate original owner. */ })
     .finally(() => { if (removing === claim) removing = null; settle() })
   return promise
 }
@@ -346,6 +359,7 @@ export async function claimCockpitNativeDocument(sender: chrome.runtime.MessageS
   return await revalidate() ? { windowId: held.id, documentId, isCurrent, revalidate } : null
 }
 export function _resetCockpitWindowStateForTests(): void {
+  awaitingRemovalEvent.clear()
   owner = { id: null }; operation = {}; idleIntent = {}; openInFlight = null; hydrateInFlight = null; removing = null; persistence = Promise.resolve(); onRemovedHooked = false
   rectSink = null; lastPageRect = null; hiddenPending = false; rectRequester = null
 }

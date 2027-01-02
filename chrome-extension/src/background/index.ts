@@ -829,6 +829,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       case "todo.create":
       case "todo.update":
       case "todo.dismiss":
+      case "fleet.review":
       case "settings.assistant.propose":
       case "settings.assistant.apply":
       case "model.center.get":
@@ -1870,6 +1871,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       // 编程接力 ACP (Composition live session)
       case "acp.list":
       case "acp.sessions.list":
+      case "acp.session.inspect":
       case "acp.rediscover":
       case "acp.adopt_discovered":
       case "acp.session.prepare_manual_entry":

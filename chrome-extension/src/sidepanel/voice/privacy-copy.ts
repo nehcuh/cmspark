@@ -5,7 +5,7 @@
 
 /** Six required clauses for `voice_privacy_ack_v2` (local first start / browser→local). */
 export const VOICE_PRIVACY_ACK_V2_CLAUSES: readonly string[] = [
-  "音频经本机 Companion 写入临时文件，由本机识别后填入草稿，识别后删除临时音频。",
+  "使用 Whisper 时，音频经本机 Companion 写入临时文件，识别后删除临时音频。TinyASR 在本机内存中识别。两者都将结果填入草稿。",
   "默认不自动发送；文字与键入相同，仍受现有确认与信任设置约束。",
   "模型需用户显式下载（HTTPS + 校验）。",
   "不保证 OS 交换区、崩溃转储等零痕迹。",
@@ -26,7 +26,7 @@ export const VOICE_PRIVACY_ACK_V2_STORAGE_KEY = "voice_privacy_ack_v2" as const
 export const VOICE_PRIVACY_ACK_V3_CLAUSES: readonly string[] = [
   "连续听写可运行多分钟，直至你停止或到达上限；请注意录音指示（麦克风/时长）。",
   "浏览器听写在连续模式下可能在整个会话中将音频送往浏览器厂商语音服务。",
-  "本机转写仍会经 Companion 临时分段处理音频（与 v2 一致），识别后删除临时文件。",
+  "本机 Companion 分段处理音频。Whisper 识别后删除临时文件，TinyASR 在内存中识别。",
   "若之后开启「ASR 纠错」（可选功能），转写文字会发送到你已配置的 LLM 服务商（即使未点发送）。",
   "听写结果只进入草稿，不会自动发送；请核对后再发送。",
   "此前的 v1/v2 隐私确认不满足连续听写或 ASR 纠错；须单独确认本说明。",

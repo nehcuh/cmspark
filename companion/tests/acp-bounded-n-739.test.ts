@@ -2,6 +2,8 @@
  * No native child, configured CLI, provider or real config is evaluated. */
 import { hasPrototypePollutionKey, isPrototypePollutionKey } from "../src/security/object-keys"
 import * as types from "../src/acp/types"
+import * as confirmCopy from "../src/acp/confirm-copy"
+import { isLlmProtocol, llmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint } from "../src/llm/protocol"
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
@@ -31,7 +33,8 @@ function configFixture() {
   let current: any = { llm: {}, acp: types.sanitizeAcpConfig({ enabled: true, servers: { A: { enabled: true, command: "INERT" } } }) }
   let revision = 0 // Inert revision transport; no cross-process claim in this fixture.
   let realmClone: (value: unknown) => any = value => value
-  const saveApi = evaluate(`function realmize(value){ if(Array.isArray(value)) return Array.from(value,realmize); if(value && typeof value === "object"){const out={}; for(const key of Object.keys(value)) out[key]=realmize(value[key]); return out} return value } function structuredClone(value){ return realmize(hostClone(value)) } installClone(structuredClone); let cachedConfig, cachedConfigMtimeMs, storedLlmKey = "", storedVisionKey = "", visionUsesLlm = false; let configRevisionEpoch = "owned-fixture", configRevisionSequence = 0; const committedConfigRevisions = new WeakMap(); function advanceConfigRevision(){ recordRevision(++configRevisionSequence) }\n${functions("config.ts", ["saveConfig", "saveConfigWithReceipt", "saveConfigInternal", "saveConfigInternalBody", "saveConfigSnapshot", "observeCommittedConfig", "peekCommittedConfigRevision", "getCommittedConfigRevision", "deepMerge", "stripCompanionUiProcessContinueDeny"])}`, {
+  const saveApi = evaluate(`function realmize(value){ if(Array.isArray(value)) return Array.from(value,realmize); if(value && typeof value === "object"){const out={}; for(const key of Object.keys(value)) out[key]=realmize(value[key]); return out} return value } function structuredClone(value){ return realmize(hostClone(value)) } installClone(structuredClone); let cachedConfig, cachedConfigMtimeMs, storedLlmKey = "", storedVisionKey = "", visionUsesLlm = false; let configRevisionEpoch = "owned-fixture", configRevisionSequence = 0; const committedConfigRevisions = new WeakMap(); function advanceConfigRevision(){ recordRevision(++configRevisionSequence) }\n${functions("config.ts", ["saveConfig", "saveConfigWithReceipt", "saveConfigInternal", "saveConfigInternalBody", "validateModelProtocols", "saveConfigSnapshot", "observeCommittedConfig", "peekCommittedConfigRevision", "getCommittedConfigRevision", "deepMerge", "stripCompanionUiProcessContinueDeny"])}`, {
+    llmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint,
     hostClone: structuredClone, installClone: (clone: (value: unknown) => any) => { realmClone = clone }, isDeepStrictEqual, isMaskedApiKey: () => false,
     enterConfigWrite() {}, leaveConfigWrite() {}, noteShellReady() {}, projectShellOnto,
     getConfig: () => current, isPrototypePollutionKey, require: (n: string) => {
@@ -48,6 +51,7 @@ function configFixture() {
   })
   const save = saveApi.saveConfig
   const handler = evaluate(functions("message-router/handlers/config.ts", ["handleConfigFamily", "sanitizeConfig"]), {
+    isLlmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint,
     getConfig: () => current, getConfigSnapshot: () => ({ config: current, revision: `owned-fixture:${revision}` }),
     getCommittedConfigRevision: saveApi.getCommittedConfigRevision,
     saveConfig: save, saveConfigWithReceipt: saveApi.saveConfigWithReceipt, validateAcpConcurrencyLimit: types.validateAcpConcurrencyLimit,
@@ -99,7 +103,7 @@ function fixture(n = 1, platform = "linux") {
     "./win-spawn": { spawnAcpChild() { if (spawnFailure) throw Error("INERT_SPAWN_FAILURE"); const c = child(); children.push(c); sawSpawn(); return c }, killAcpChild(c: any) { killed.push(c) }, closeAcpChild: async (c: any) => { c.emit("close", 0) } },
     fs: { writeFileSync: (p: string, v: string) => writes.set(p, v), unlinkSync: (p: string) => writes.delete(p) }, os: { tmpdir: () => "/inert" }, path,
     "../config": { getConfig: () => config }, "../logger": { logger: { info() {}, warn() {} } },
-    "./workspace-bind": { resolveAcpWorkspaceRoot: () => ({ ok: true, root: "/inert/workspace" }) },
+    "./workspace-bind": { resolveAcpWorkspaceRoot: () => ({ ok: true, identity: "fixture-workspace", root: "/inert/workspace" }) },
     "./handback": { frameAcpHandback: () => "inert handback" }, "./taint": { markAcpHandbackSeen() {} }, "./discover": { discoverCodingAgents: () => [] },
     "./launch-presets": { resolveLaunchArgs: () => [], resolveProtocolArgs: () => [] }, "./diff-apply": {}, "./handback-format": { shapeHandbackBody: () => "inert body" },
     "./protocol-session": { tryStartProtocolSession: (opts: any) => probe(opts) }, "./timeline": { timelineItem: (kind: string, label: string) => ({ kind, label }), capTimeline: (x: any) => x },
@@ -117,7 +121,7 @@ function fixture(n = 1, platform = "linux") {
     if (name === "../logger") return imports["../logger"]
     if (name === "./manager") return { getAcpManager: () => manager }
     if (name === "./discover") return { discoverCodingAgents: () => [] }
-    if (name === "./confirm-copy") return { formatAcpStartConfirmCode: () => "INERT_CONFIRM", formatAcpApplyConfirmCode: () => "INERT_CONFIRM" }
+    if (name === "./confirm-copy") return confirmCopy
     if (name === "./git-status") return { getWorkspaceGitStatus: deny }
     throw Error("UNADMITTED_HANDLER_IMPORT")
   } }).handleAcpWsMessage
@@ -164,7 +168,8 @@ for (const n of [1, 2, 4]) test(`#739 actual manager admits exactly N=${n} disti
   for (let i = 0; i < n; i++) pending.push(f.manager.start(rows[i].session_id))
   assert.equal(f.children.length, n)
   assert.equal((await f.manager.start(rows[n].session_id)).ok, false)
-  for (const c of f.children) f.close(c)
+  // Success requires a real public answer. An empty exit(0) is not a delivery.
+  for (const c of f.children) { c.stdout.emit("data", Buffer.from("owned answer")); f.close(c) }
   assert.ok((await Promise.all(pending)).every(r => r.ok))
   assert.equal(f.manager.checkStartAdmission(rows[n].session_id).ok, true)
 })
@@ -341,7 +346,7 @@ test("#739 actual tool L2 capacity preview and dispatch enforce owner/role/token
   const mgr = { getSession: (id: string) => f.manager.getSession(id), checkStartAdmission: (id: string) => f.manager.checkStartAdmission(id), start: async (id: string) => { starts++; return f.manager.start(id) } }
   const imports = (name: string) => { assert.equal(name, "../acp"); return { getAcpManager: () => mgr } }
   const pre = evaluate(`export async function run(ctx){${preview};return {ok:true}}`, { resolveAcpThreadId: (p: any, tid: any) => p.__thread_id || tid, require: imports }).run
-  const dispatch = evaluate(`export async function run(params){switch("acp_start_session"){${clause.getText(ds)}}}`, {
+  const dispatch = evaluate(`export async function run(params,execOpts){switch("acp_start_session"){${clause.getText(ds)}}}`, {
     securityPolicy: { validateTokenFor: () => token }, threadManager: { get: () => ({ agent_role: role }) }, require: imports,
     invalidSecurityTokenResult: () => ({ success: false, error_code: "SECURITY_TOKEN_INVALID" }),
     acpSessionLookupFailure: () => ({ success: false, error: "lookup" }),

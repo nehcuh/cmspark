@@ -333,6 +333,11 @@ async function actualSeedStore(dir) {
       if(id==='../config')return {getConfigDir:()=>dir,getConfig:()=>{throw Error('UNUSED_CONFIG_READ')}}
       if(relative==='threads/thread-manager.ts'&&id==='node:util')return {isDeepStrictEqual:require('node:util').isDeepStrictEqual}
       if(relative==='threads/thread-manager.ts'&&id==='../orchestrator/worker-effects')return sourceModule('orchestrator/worker-effects.ts')
+      if(relative==='threads/thread-manager.ts'&&id==='../orchestrator/worker-report')return sourceModule('orchestrator/worker-report.ts')
+      if(relative==='orchestrator/worker-report.ts'&&id==='./worker-effects')return sourceModule('orchestrator/worker-effects.ts')
+      if(relative==='orchestrator/worker-report.ts'&&id==='./cooperation-evidence')return sourceModule('orchestrator/cooperation-evidence.ts')
+      if(relative==='orchestrator/cooperation-evidence.ts'&&id==='../security/tool-persistence-redact')return sourceModule('security/tool-persistence-redact.ts')
+      if(relative==='orchestrator/cooperation-evidence.ts'&&id==='../security/redact-rules')return sourceModule('security/redact-rules.ts')
       if(relative==='orchestrator/worker-effects.ts'&&id==='../llm/tool-batch-heal')return sourceModule('llm/tool-batch-heal.ts')
       if((relative==='orchestrator/worker-effects.ts'||relative==='llm/tool-batch-heal.ts')&&id==='../tool/external-effect')return sourceModule('tool/external-effect.ts')
       if(relative==='tool/external-effect.ts'&&id==='./plan-readonly')return sourceModule('tool/plan-readonly.ts')
@@ -537,6 +542,10 @@ async function freshOwnerControl(dir,{ready=false,deferClose=false,missing=false
   const appBody=exact(app,n=>ts.isFunctionDeclaration(n)&&n.name?.text==='AppContent'),effects=[]
   for(const n of appBody.body.statements)if(ts.isExpressionStatement(n)&&ts.isCallExpression(n.expression)&&n.expression.expression.getText(app)==='useEffect'&&(n.getText(app).includes('cmspark:open-coding-handoff')||n.getText(app).includes('codingPanelThreadRef.current')))effects.push(n.getText(app));assert.equal(effects.length,2)
   const control=exact(app,n=>ts.isJsxSelfClosingElement(n)&&n.tagName.getText(app)==='CodingAgentPanel'),attr=control.attributes.properties.find(n=>ts.isJsxAttribute(n)&&n.name.getText(app)==='open').initializer.expression.getText(app)
+  // The panel and the approval surface share AppContent's render-time owner
+  // check. Evaluate the actual binding as well as the JSX prop, before effects.
+  const visible=exact(appBody,n=>ts.isVariableDeclaration(n)&&n.name.getText(app)==='codingVisible')
+  const panelOpen=new vm.Script(`{ const ${visible.getText(app)}; ${attr} }`)
   const fresh=exact(host,n=>ts.isPropertyAssignment(n)&&n.name.getText(host)==='fresh'&&n.getText(host).includes("seededThreadSelectionExpression('restored')")).initializer
   assert.ok(ts.isArrowFunction(fresh)&&ts.isBlock(fresh.body));const until=fresh.body.statements.findIndex(n=>ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>d.name.getText(host)==='o'));assert.ok(until>0)
   const prefix=fresh.body.statements.slice(0,until).map(n=>n.getText(host)).join('\n')
@@ -556,7 +565,7 @@ async function freshOwnerControl(dir,{ready=false,deferClose=false,missing=false
   })
   surface=projectSurface({alias:owned.alias,missing,disabled,listed:()=>state.threads.some(thread=>thread.id===owned.id),onRecent:()=>invoke(clicks.recent),onOwner:()=>invoke(clicks.owner)})
   const render=()=>{active.current=state.activeThreadId;navigationRememberedRef.current=state.navigationRemembered;effects.forEach((effect,i)=>compile('export function install(){'+effect+'}',{appState:state,activeCodingSession:selectCodingSession(state),codingPanelThreadRef:owner,setCodingPanelOpen:v=>{opened=v},setCodingPanelSeed(){},window:{addEventListener:(name,fn)=>events.set(name,fn),removeEventListener:name=>events.delete(name)},useEffect:(fn,next)=>{if(!deps[i]||next.some((v,j)=>!Object.is(v,deps[i][j]))){deps[i]=next;fn()}}}).install())}
-  const isOpen=()=>new vm.Script(attr).runInNewContext({codingPanelOpen:opened,codingPanelThreadRef:owner,appState:state})
+  const isOpen=(appState=state)=>panelOpen.runInNewContext({codingPanelOpen:opened,codingPanelThreadRef:owner,appState})
   const consume=compile('export function consume(msg){switch(msg.type){'+threadClause+'}}',{dispatch,creatingBlankThreadRef:{current:false},activeThreadRef:active,navigationRememberedRef,decideActiveThreadList,chrome:{runtime:{sendMessage(){}}},generateShortId(){throw Error('NO_BLANK')}}).consume
   const hydrate=async()=>{assert.equal(hydrations++,0);const reply=await list({});assert.equal(reply.type,'thread.list');assert.equal(reply.list_scope,'active');consume(JSON.parse(JSON.stringify(reply)));render()}
   const evaluate=async expression=>vm.runInNewContext(expression,{document:surface.document,getComputedStyle:surface.getComputedStyle}),waitDOM=async expression=>{if(expression.includes('("home",')&&!state.threads.length)await hydrate();if(pendingClose&&expression.includes('("session",')){assert.equal(await evaluate(expression),false);pendingClose=false;surface.close()}let value=await evaluate(expression);if(value===false&&expression.includes('("recent",'))value=await evaluate(expression);assert.equal(value,true,'exact stock UI predicate must commit');return value}
@@ -567,6 +576,17 @@ async function freshOwnerControl(dir,{ready=false,deferClose=false,missing=false
   const readHistory=()=>compile('export function install(){'+historyEffect+'}',{open:isOpen(),threadId:state.activeThreadId,state,session:selectCodingSession(state),storeAcpEnabled:true,dispatch,crypto:{randomUUID:()=> 'owned-fresh'},chrome:{runtime:{sendMessage:(m,done)=>{wire.push(m);done()},lastError:undefined}},useEffect:(fn,next)=>{if(!historyDeps||next.some((v,i)=>!Object.is(v,historyDeps[i]))){historyDeps=next;fn()}}}).install()
   return {select,reload,render,hydrate,dispatch,readHistory,isOpen,wire,actions,selection,get state(){return state},get openCalls(){return openCalls},get hydrated(){return hydrations>0},get recentClicks(){return surface.recentClicks}}
 }
+test('the coding panel hides a stale owner before the thread-change effect runs',async()=>{
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'owned-history732-before-effect-')))
+  try {
+    const f=await freshOwnerControl(dir,{ready:true})
+    await f.select()
+    assert.equal(f.isOpen(),true)
+    assert.equal(f.isOpen({...f.state,activeThreadId:'other-owner'}),false)
+    assert.equal(f.isOpen({...f.state,activeThreadId:null}),false)
+    assert.equal(f.isOpen(),true)
+  } finally {fs.rmSync(dir,{recursive:true,force:true})}
+})
 test('fresh document waits real selected owner before opening, with late hydration and delayed navigation close',async()=>{
   for(const variant of [{ready:false},{ready:true},{ready:false,deferClose:true}]){const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'owned-history732-fresh-')));try{const f=await freshOwnerControl(dir,variant);await f.select();if(!f.hydrated)await f.hydrate();f.render();assert.equal(f.state.activeThreadId,'owned-history-732');assert.deepEqual(f.selection.map(message=>[message.type,message.threadId]),[['thread.select','owned-history-732']]);assert.equal(f.isOpen(),true);f.readHistory();assert.equal(f.wire.length,1);assert.equal(f.wire[0].thread_id,'owned-history-732')}finally{fs.rmSync(dir,{recursive:true,force:true})}}
 })

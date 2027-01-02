@@ -15,7 +15,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   } else if (msg.method === "session/prompt") {
     promptId = msg.id
     fs.writeFileSync(process.env.FIXTURE_STAGE_FILE, "prompt")
-    send({ method: "session/update", params: { update: {
+    send({ method: "session/update", params: { sessionId: "synthetic-lifecycle-session", update: {
       sessionUpdate: "agent_thought_chunk", content: { text: "EXCLUDED_REASONING" },
     } } })
     if (process.env.FIXTURE_MODE === "hang-prompt") return
@@ -28,7 +28,7 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
     const text = process.env.FIXTURE_MODE === "oversize" ? "x".repeat(256 * 1024 + 1) : '{"result":"真实分块✅"}'
     const middle = Math.floor(text.length / 2)
     for (const chunk of [text.slice(0, middle), text.slice(middle)]) {
-      send({ method: "session/update", params: { update: {
+      send({ method: "session/update", params: { sessionId: "synthetic-lifecycle-session", update: {
         sessionUpdate: "agent_message_chunk", content: { text: chunk },
       } } })
     }

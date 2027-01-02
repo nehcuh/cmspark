@@ -10,6 +10,7 @@ import matter from "../passive-frontmatter"
 import AdmZip from "adm-zip"
 import * as yaml from "js-yaml"
 import { getConfigDir, type LlmConfig as CompanionLlmConfig } from "../config"
+import { getBuiltinSkillsSrc } from "../paths"
 import { llmExtract } from "../llm/llm-extract"
 import { fallbackThreadManager, type ThreadManager } from "../threads/thread-manager"
 import { matchSite } from "./site-matcher"
@@ -341,7 +342,7 @@ export class SkillEngine {
   private knowledgeDir: string
   private skillsCache: Skill[] = []
   private threadSkillMap: Map<string, string[]> = new Map() // threadId → skill names
-  private llmConfig?: LlmConfig
+  private readonly llmConfig?: LlmConfig | (() => LlmConfig)
   private knowledgeChunks: Map<string, FileChunk[]> = new Map()
   /** #274: `${bucket}/${folderPath}` → _folder.md 落盘元数据（仅已保存内容）。 */
   private knowledgeFolders: Map<string, KnowledgeFolderState> = new Map()
@@ -365,12 +366,17 @@ export class SkillEngine {
   private knowledgeIndexTimer: ReturnType<typeof setTimeout> | null = null
 
   private boundThreads: ThreadManager | null = null
+  private readonly packagedGuards: Skill[] = []
 
-  constructor(llmConfig?: LlmConfig) {
+  constructor(llmConfig?: LlmConfig | (() => LlmConfig)) {
     this.skillsDir = path.join(getConfigDir(), "skills")
     this.builtinDir = path.join(getConfigDir(), "builtin-skills")
     this.knowledgeDir = path.join(getConfigDir(), "knowledge")
     this.llmConfig = llmConfig
+    // initDataDir copies only top-level Markdown. Never promote a user-writable
+    // security/SKILL.md or a directory named "security" in the data path to a guard.
+    this.loadFromDir(path.join(getBuiltinSkillsSrc(), "security"), true, this.packagedGuards)
+    this.packagedGuards.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
     this.refresh()
   }
 
@@ -457,7 +463,7 @@ export class SkillEngine {
     this.knowledgeFolders = new Map()
     // Load user skills
     this.loadFromDir(this.skillsDir, false)
-    // Load builtin skills (including security/ subdirectory)
+    // Ordinary builtins. Packaged guards are outside this configurable catalog.
     this.loadFromDir(this.builtinDir, true)
     // #274: knowledge buckets use a dedicated RECURSIVE tree loader — never the
     // loadFromDir SKILL.md skill-package branch (a nested knowledge/global/foo/
@@ -852,12 +858,10 @@ export class SkillEngine {
 
   /** Get all security skills from builtin-skills/security/ */
   getSecuritySkills(): Skill[] {
-    return this.skillsCache.filter(
-      s => s.builtin && s.source_file.includes(path.sep + "security" + path.sep),
-    )
+    return this.packagedGuards.map(skill => ({ ...skill }))
   }
 
-  private loadFromDir(dir: string, builtin: boolean): void {
+  private loadFromDir(dir: string, builtin: boolean, destination = this.skillsCache): void {
     try {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         if (isSymlinkOrJunction(dir, entry)) continue
@@ -888,7 +892,7 @@ export class SkillEngine {
                   return stat.isFile()
                 })
 
-              this.skillsCache.push({
+              destination.push({
                 name,
                 id,
                 title,
@@ -923,7 +927,7 @@ export class SkillEngine {
             const priority = parsed.data.priority
             const entries = parsed.data.entries
 
-            this.skillsCache.push({
+            destination.push({
               name,
               id,
               title,
@@ -1314,11 +1318,16 @@ export class SkillEngine {
     message: string,
     candidates: Skill[],
     signal?: AbortSignal,
+    turnModel?: LlmConfig,
   ): Promise<Array<{ name: string; confidence: number }>> {
     if (!this.llmConfig || candidates.length === 0) {
       return candidates.map(s => ({ name: s.name, confidence: 50 }))
     }
 
+    if (signal?.aborted) return []
+    // Model-free engines stay local. An enabled engine uses the immutable turn
+    // destination, never a mutable "last model" shared by concurrent threads.
+    const model = turnModel ?? (typeof this.llmConfig === "function" ? this.llmConfig() : this.llmConfig)
     const skillList = candidates.map((s, i) =>
       `${i + 1}. name: ${s.name}, description: ${s.description || "(no description)"}, tags: ${(s.tags || []).join(", ") || "none"}`,
     ).join("\n")
@@ -1342,8 +1351,8 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
           systemPrompt: "You are a skill matching assistant. Respond only with valid JSON.",
           userContent: prompt,
           config: {
-            ...this.llmConfig,
-            api_key: this.llmConfig.api_key || "sk-placeholder",
+            ...model,
+            api_key: model.api_key || "sk-placeholder",
             rejectRedirects: true,
           },
           temperatureCap: 0.1,
@@ -1355,15 +1364,15 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
 
       if (!Array.isArray(parsed)) return []
 
-      const valid = parsed
-        .filter((p: any) => p && typeof p.name === "string" && typeof p.confidence === "number")
-        .map((p: any) => ({
-          name: p.name,
-          confidence: Math.max(0, Math.min(100, Math.round(p.confidence))),
-        }))
-        .sort((a: any, b: any) => b.confidence - a.confidence)
-
-      return valid.slice(0, 3)
+      const allowed = new Set(candidates.map(skill => skill.name))
+      const scores = new Map<string, number>()
+      for (const item of parsed) {
+        if (!allowed.has(item?.name) || !Number.isFinite(item.confidence)) continue
+        const score = Math.max(0, Math.min(100, Math.round(item.confidence)))
+        scores.set(item.name, Math.max(score, scores.get(item.name) ?? 0))
+      }
+      return Array.from(scores, ([name, confidence]) => ({ name, confidence }))
+        .sort((a, b) => b.confidence - a.confidence).slice(0, 3)
     } catch {
       // Short-circuit cleanly when cancelled instead of returning fallback candidates.
       if (signal?.aborted) return []
@@ -1375,7 +1384,7 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
   /** Match user message against all skill descriptions using dual-track strategy:
    * - High confidence (>= 70%): TF-IDF fast path (corpus IDF is live; millisecond-level)
    * - Low confidence (< 70%): LLM semantic re-ranking (precise, one-shot) */
-  async matchSkills(message: string, signal?: AbortSignal): Promise<Array<{ name: string; confidence: number }>> {
+  async matchSkills(message: string, signal?: AbortSignal, turnModel?: LlmConfig): Promise<Array<{ name: string; confidence: number }>> {
     this.ensureFresh()
     const queryTokens = tokenize(message)
     // Only match real skills — vault/knowledge notes must not rank into skill auto-match
@@ -1388,10 +1397,12 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
     const idf = idfFromDocs(skillTokenLists)
     const queryVec = tfidfVec(queryTokens, idf)
 
+    const candidates: Skill[] = []
     const results: Array<{ name: string; confidence: number }> = []
     for (let i = 0; i < skillPool.length; i++) {
       const skillVec = tfidfVec(skillTokenLists[i], idf)
       const score = cosineSimilarity(queryVec, skillVec)
+      if (score > 0.05) candidates.push(skillPool[i])
       if (score > 0.1) {
         results.push({ name: skillPool[i].name, confidence: Math.round(score * 100) })
       }
@@ -1406,13 +1417,8 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
     }
 
     // Low confidence → LLM semantic re-ranking (precise)
-    const candidates = skillPool.filter((_, i) => {
-      const skillVec = tfidfVec(skillTokenLists[i], idf)
-      const score = cosineSimilarity(queryVec, skillVec)
-      return score > 0.05
-    })
-
-    const llmResults = await this.llmRerank(message, candidates, signal)
+    const llmResults = await this.llmRerank(message, candidates, signal, turnModel)
+    if (signal?.aborted) return []
 
     // If LLM returned results, use them; otherwise fall back to TF-IDF (IDF is live)
     return llmResults.length > 0 ? llmResults : results.slice(0, 3)
@@ -1834,7 +1840,7 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
    * Also injects global knowledge and matching site knowledge summaries.
    * If skillIds is provided, only includes those skills.
    * If knowledgeIds is provided, only includes those knowledge docs.
-   * Security skills are ALWAYS injected and cannot be disabled.
+   * The adapter adds packaged security instructions after the selected material.
    * opts.knowledgeDescriptionOnly: 空 query + 智能匹配开的 auto 退化——
    * 每篇只注入 description（≤KNOWLEDGE_EMPTY_QUERY_DESCRIPTION_CHARS），无 description 跳过。 */
   /** Wave B 路由上下文（缺省从 thread 记录推导；测试/评测可显式覆盖）。 */
@@ -1946,14 +1952,19 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
       parts.push(wrapKnowledgeBlock(id, title, body))
     }
 
-    // --- Safety Guard: ALWAYS inject security skills (immutable, builtin) ---
-    const securitySkills = this.getSecuritySkills()
-    for (const s of securitySkills) {
-      injectedNames.add(s.name)
-      parts.push(`## Safety Guard: ${s.name}\n${s.content}`)
+    // This projection supplies selected material only. The chat adapter appends
+    // packaged guards once, after *all* context, including thread overrides.
+    for (const guard of this.packagedGuards) injectedNames.add(guard.name)
+
+    // Skill selection is stable across many pages. Keep its index before query-specific excerpts.
+    const promptSkills = skills.filter(s => this.isSkillDoc(s))
+    if (promptSkills.length > 0) {
+      const index = promptSkills.map(s =>
+        `- \`${s.name}\`: ${s.description || "(no description)"}`
+      ).join("\n")
+      parts.push(`Available skills (call use_skill(name) to load full instructions when relevant):\n${index}`)
     }
 
-    const promptSkills = skills.filter(s => this.isSkillDoc(s))
     const experienceSkills = opts?.knowledgeFromSkills === false ? [] : skills.filter(s => this.isKnowledgeDoc(s))
 
     // Experience skills: inject entry summaries directly (no use_skill needed)
@@ -2155,13 +2166,6 @@ Respond with a JSON array of objects: [{"name": "skill_name", "confidence": 95}]
           if (summary) pushKnowledge(k, summary)
         }
       }
-    }
-
-    if (promptSkills.length > 0) {
-      const index = promptSkills.map(s =>
-        `- \`${s.name}\`: ${s.description || "(no description)"}`
-      ).join("\n")
-      parts.push(`Available skills (call use_skill(name) to load full instructions when relevant):\n${index}`)
     }
 
     return {

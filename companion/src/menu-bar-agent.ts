@@ -3,6 +3,7 @@
 // Owns: state management, status detection, action handlers, polling loop.
 // Delegates: tray UI to UnifiedTray backend (Swift / systray2 / readline).
 
+import { isSttModelId, STT_MODEL_IDS } from "./voice/local-stt-models"
 import * as child_process from "child_process"
 import { checkedMeetingPcmReply } from "./voice/meeting-pcm-contract"
 import { MEETING_MINUTES_TIMEOUT_MS } from "./meeting/minutes-prompt"
@@ -1326,16 +1327,16 @@ export function persistSummonerHotkeyChosen(combo: string): string | null {
  */
 function summonerSttModelId(): SummonerSttModelId {
   const id = getConfig().voice?.localModelId
-  if (id === "small" || id === "medium" || id === "large-v3-turbo") return id
+  if (isSttModelId(id)) return id
   return "medium"
 }
 
 /** Cheap dir-exists check — start() still probes hash. Avoid hashing every family on click. */
-function presentWhisperModelIds(): string[] {
+function presentLocalModelIds(): string[] {
   try {
     const { resolveWhisperRoot } = require("./voice/whisper-download") as typeof import("./voice/whisper-download")
     const root = resolveWhisperRoot()
-    return (["medium", "small", "large-v3-turbo"] as const).filter((id) => {
+    return STT_MODEL_IDS.filter((id) => {
       try {
         return fs.existsSync(path.join(root, id))
       } catch {
@@ -1398,7 +1399,7 @@ export function handleSummonerMic(
     case "summoner.mic.chunk": {
       void (async () => {
         if (!summonerMicSessionId) {
-          const modelId = resolveSummonerSttModelId(summonerSttModelId(), presentWhisperModelIds())
+          const modelId = resolveSummonerSttModelId(summonerSttModelId(), presentLocalModelIds())
           if (!modelId) {
             emitSummonerSttError("model_missing")
             return
@@ -1438,7 +1439,7 @@ export function handleSummonerMic(
     }
     case "summoner.mic.wav": {
       summonerMicSessionId = null
-      const modelId = resolveSummonerSttModelId(summonerSttModelId(), presentWhisperModelIds())
+      const modelId = resolveSummonerSttModelId(summonerSttModelId(), presentLocalModelIds())
       if (!modelId) {
         emitSummonerSttError("model_missing")
         return

@@ -1,3 +1,5 @@
+import * as formats from '../src/sidepanel/utils/protocol'
+import * as protocolOptions from '../src/sidepanel/components/ProtocolOptions'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -31,6 +33,8 @@ function harness(platform: 'win32' | 'darwin' = 'win32', separated = false) {
   const requireValue = (id: string) => {
     if (id === 'react') return react
     if (id === 'react/jsx-runtime') return jsx
+    if (id === '../../utils/protocol') return formats
+    if (id === '../ProtocolOptions') return protocolOptions
     if (id === '../../ui/icons') return icons
     if (id === '../../navigation/tool-groups') return toolGroups
     if (id === '../ContextPanelHost') return { CONTEXT_PANEL_TABS: [] }

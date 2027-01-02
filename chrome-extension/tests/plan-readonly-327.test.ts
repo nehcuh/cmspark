@@ -2,8 +2,8 @@
  * #327 plan_readonly — extension-side differential.
  *
  * The companion allowlist (companion/src/tool/plan-readonly.ts) must deny every
- * tool the extension UI treats as an L2 surface (SURFACE_BY_TOOL — the
- * extension-side single table). Parsing the companion source keeps this a
+ * tool on the desktop surface or in the review action list (both sets in
+ * surface-by-tool). Parsing the companion source keeps this a
  * cross-package differential against the REAL SoT: no hand-copied name lists
  * here except parsed from source tables.
  */
@@ -11,7 +11,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { SURFACE_BY_TOOL } from "../src/sidepanel/mode/surface-by-tool"
+import { REVIEW_ACTIONS, SURFACE_BY_TOOL } from "../src/sidepanel/mode/surface-by-tool"
 
 const read = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8")
 
@@ -40,13 +40,15 @@ test("#327 allowlist parses non-trivially from companion source", () => {
   assert.equal(allow.has("mcp_list_resources"), false, "MCP has NO plan-safe exception")
 })
 
-test("#327 deny ⊇ extension L2 surface column (SURFACE_BY_TOOL, no hand-copied list)", () => {
+test("#327 deny ⊇ desktop surfaces and approval-only actions (no hand-copied list)", () => {
   const allow = parseCompanionAllowlist()
   const l2 = Object.entries(SURFACE_BY_TOOL)
     .filter(([, lvl]) => lvl === "L2")
     .map(([tool]) => tool)
-  assert.ok(l2.length >= 10, "SURFACE_BY_TOOL L2 column unexpectedly small — SoT moved?")
-  for (const t of l2) {
+  const protectedTools = new Set([...l2, ...REVIEW_ACTIONS.keys()])
+  assert.ok(l2.length >= 8 && protectedTools.size >= 13, "desktop or review surface unexpectedly small")
+  assert.equal(protectedTools.size, l2.length + REVIEW_ACTIONS.size)
+  for (const t of protectedTools) {
     assert.equal(
       allow.has(t),
       false,

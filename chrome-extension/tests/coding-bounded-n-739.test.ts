@@ -215,8 +215,10 @@ test("#739 actual primary-start callback preserves forwarding rollback and origi
   const prior = globalThis.chrome
   ;(globalThis as any).chrome = { runtime: { sendMessage(_message: unknown, callback: any) { forwards.push(callback) } } }
   const exported: any = {}, dispatch = (a: any) => { s = agentReducer(s, a) }
+  const startSnapshot = { connected: true, composingTask: true, cloudDisclosure: true }
   vm.runInNewContext(ts.transpileModule(`export const start=${callback.getText(sf)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, {
-    exports: exported, effectiveWorkspace: "/inert/workspace", mountedRef: { current: true }, threadId: "owner", state: s, agentId: "A",
+    startSnapshot, currentStart: { current: startSnapshot }, submittedTurn: { current: false }, space: true, task: undefined, draftBusy: () => false,
+    pageContext: "", setSeed() {}, exports: exported, effectiveWorkspace: "/inert/workspace", mountedRef: { current: true }, threadId: "owner", state: s, agentId: "A",
     setStarting: (v: boolean) => starting.push(v), flash: (s: string) => flashes.push(s), formatPageContext: () => "inert", pageUrl: "", pageTitle: "", repoHint: null,
     captureCodingSelection, currentSelectionRef: ref, sendCodingOperation, dispatch, goal: "inert", mode: "review_readonly",
     isAcpDisabledError: () => false, setStoreAcpEnabledFalse: () => { throw Error("UNEXPECTED_CONFIG_ROLLBACK") },

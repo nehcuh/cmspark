@@ -109,7 +109,7 @@ export class SecurityPolicy {
         const scope = [workerParentThreadId(params), role, pack, params?.alias ?? "",
           canon(params?.tool_allow), canon(params?.tool_deny), String(params?.intent_id || "").trim(),
           String(params?.goal || params?.task || "").trim(), String(params?.role_prompt || "").trim(),
-          params?.plan_id, params?.plan_task_id, params?.plan_task_attempt]
+          params?.plan_id, params?.plan_task_id, params?.plan_task_attempt, params?.plan_context_version]
         return `spawn|${role}|${pack}|${JSON.stringify(scope)}`
       }
       case "spawn_expert_team": {
@@ -130,7 +130,7 @@ export class SecurityPolicy {
       case "acp_start_session":
         return `acp_start|${String(params?.session_id || "")}`
       case "acp_apply_diff":
-        return `acp_apply|${String(params?.session_id || "")}|${Array.isArray(params?.paths) ? params.paths.join(",") : ""}|del=${params?.allow_delete === true ? "1" : "0"}`
+        return `acp_apply|${String(params?.session_id || "")}|${Array.isArray(params?.paths) ? JSON.stringify(params.paths) : "all"}|del=${params?.allow_delete === true ? "1" : "0"}`
       // ADR-016: bind complete intent so token cannot be swapped for empty_complete flip
       case "board_complete":
         return `board_complete|empty=${params?.empty_complete === true ? "1" : "0"}|ids=${Array.isArray(params?.supporting_fact_ids) ? params.supporting_fact_ids.join(",") : ""}|reason=${String(params?.empty_complete_reason || params?.goal_summary || "")}`

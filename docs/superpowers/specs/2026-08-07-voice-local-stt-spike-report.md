@@ -1,5 +1,7 @@
 # Path B Local STT — Spike S0–S5 Report
 
+> 2027-01-01 归档。文中的诊断标签页已移到 `chrome-extension/src/diagnostics/`，正式包仅保留产品入口。需要复测时，在临时工作树将对应 TSX 文件复制到 `src/tabs/` 后构建。
+
 > **日期**: 2026-08-07  
 > **主机**: macOS 26.5.2 · **arm64** (Apple M5 Max) · Node v24 · Google Chrome (人工门禁待勾)  
 > **SoT**: [2026-08-07-voice-local-stt-design.md](2026-08-07-voice-local-stt-design.md)  

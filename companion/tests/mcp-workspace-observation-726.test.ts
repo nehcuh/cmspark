@@ -33,7 +33,7 @@ function actualThreadManager(initial: any = { id: "A", agent_role: "normal", mcp
   const ownerField = node(file, (n, sf) => ts.isPropertyDeclaration(n) && n.name.getText(sf) === "mcpObservationOwners", true)
   const clock = node(file, n => ts.isFunctionDeclaration(n) && n.name?.text === "monotonicTimestamp")
   const readOwnerField = node(file, (n, sf) => ts.isPropertyDeclaration(n) && n.name.getText(sf) === "computerReadOwners", true)
-  const members = [ownerField, readOwnerField, ...["update", "applyThreadUpdates", "applyPackPatch", "create", "newThread", "delete", "clearLiveMirror", "sanitizeId", "sanitizeAlias", "isSafeThreadId"].map(n => method(n)), method("getMcpObservationOwner", true)].join("\n")
+  const members = [ownerField, readOwnerField, ...["update", "applyThreadUpdates", "applyPackPatch", "create", "newThread", "delete", "removeFromIndex", "clearLiveMirror", "sanitizeId", "sanitizeAlias", "isSafeThreadId"].map(n => method(n)), method("getMcpObservationOwner", true)].join("\n")
   let saves = 0, saveFailure = false; const files = new Map<string, any>()
   const C = compile(`let _lastTs=0;${clock};export class ThreadManager {${members}}`, { seedRunProgress: () => ({ items: [] }), validateConfigOverride: (v: any) => ({ valid: true, sanitized: v }), atomicWriteJSON: (p: string, v: any) => files.set(p, v), fs: { unlinkSync: (p: string) => files.delete(p) }, removeAttachmentsDir() {} }).ThreadManager
   const tm = new C(); Object.assign(tm, { index: { threads: [initial] }, liveMirrors: new Map(), get(id: string) { return this.index.threads.find((t: any) => t.id === id) }, saveIndex(rows?: any[]) { saves++; if (saveFailure) throw Error("OWNED_SAVE_FAILURE"); if (rows) this.index.threads = rows }, threadFilePath: (id: string) => "/inert/" + id })
@@ -84,7 +84,9 @@ async function pipeline(options: any = {}) {
   const serverGlobals: any = { ...m, isMcpNamespaced: () => true, evidenceScope: options.unknownScope ? undefined : { kind: "chat", threadId: "A" },
     threadManager: { get: (id: string) => thread === undefined ? undefined : threadManager.get(id) }, getWsAuthState: () => auth, enterprisePermit: undefined, invokeOpts: {}, nativeOwner: undefined,
     signal: controller.signal, ws: { readyState: 1 }, WebSocket: { OPEN: 1 }, finalParams: { __thread_id: "A" }, toolName: dispatchGlobals.toolName,
-    executeMcpTool: runDispatch, sessionId: "owned-socket", toolCallId: "actual-call", startedAt: 0, nativeMcpOwner: undefined, logToolFinish() {}, logger: { error() {} } }
+    // The real server passes the pre-gate recheck to dispatch. This fixture is
+    // an ordinary chat, with no planned-worker grant.
+    pregate: { recheckPlannedWorker: undefined }, executeMcpTool: runDispatch, sessionId: "owned-socket", toolCallId: "actual-call", startedAt: 0, nativeMcpOwner: undefined, logToolFinish() {}, logger: { error() {} } }
   const result = await compile(`export async function run(){${serverBranch}}`, serverGlobals).run()
   options.beforeFrame?.({ replaceAuth: () => { auth = { authenticated: true } }, removeThread: () => { thread = undefined }, abort: () => controller.abort(), revoke: () => { authIdentity = "revoked" } })
   const frame = node("companion/src/llm/adapter.ts", (n, sf) => ts.isObjectLiteralExpression(n) && n.properties.some(p => ts.isPropertyAssignment(p) && p.name.getText(sf) === "result" && p.initializer.getText(sf) === "toolResult"))

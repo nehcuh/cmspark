@@ -24,8 +24,9 @@ import {
 
 export type MutationHoldRelease = { tabId: number; holderThreadId: string }
 
+export type RecheckPlannedWorker = () => { success: false; error: string; error_code: string } | undefined
 export type ToolPregateResult =
-  | { ok: true; finalParams: Record<string, any>; releaseMutationHold?: MutationHoldRelease }
+  | { ok: true; finalParams: Record<string, any>; releaseMutationHold?: MutationHoldRelease; recheckPlannedWorker?: RecheckPlannedWorker }
   | { ok: false; result: { success: false; error: string; data?: any } }
 
 export type ToolPregateCtx = {
@@ -131,6 +132,7 @@ export async function runMultiAgentToolPregate(
   const acquire = deps?.acquireOrRenewTabLease ?? acquireOrRenewTabLease
   const sweep = deps?.sweepExpired ?? sweepExpired
   let acquiredMutation: MutationHoldRelease | undefined
+  let recheckPlannedWorker: RecheckPlannedWorker | undefined
 
   try {
     if (deps?.forceThrow) deps.forceThrow()
@@ -224,6 +226,25 @@ export async function runMultiAgentToolPregate(
         logToolFinish(toolCallId, toolName, startedAt, result)
         return { ok: false, result }
       }
+      if (th?.agent_role === "worker" && th.parent_thread_id && threadManager.get(th.parent_thread_id)?.cooperation_plan) {
+        const ownerId = th.parent_thread_id, executionId = th.last_run_execution_id
+        const planId = threadManager.get(ownerId)?.cooperation_plan?.id
+        const { isCurrentPlannedWorker } = await import("./cooperation-plan")
+        recheckPlannedWorker = () => {
+          const worker = threadManager.get(actingThreadId)
+          if (worker?.agent_role === "worker" && !worker.paused && !worker.trashed_at && worker.parent_thread_id === ownerId &&
+              threadManager.get(ownerId)?.cooperation_plan?.id === planId &&
+              getThreadManager() === threadManager && threadManager.isToolAllowed(actingThreadId, toolName) &&
+              (resolveEffectiveExecutionPolicy(actingThreadId, id => threadManager.get(id)) !== "plan_readonly" || isPlanReadonlyAllowed(toolName)) &&
+              worker.last_run_execution_id === executionId && isCurrentPlannedWorker(threadManager, actingThreadId)) return
+          return { success: false, error_code: "COOPERATION_STALE_ATTEMPT", error: "worker, capabilities or plan inputs changed during admission" }
+        }
+        const stale = recheckPlannedWorker()
+        if (stale) {
+          logToolFinish(toolCallId, toolName, startedAt, stale)
+          return { ok: false, result: stale }
+        }
+      }
       const multi = isMa(th) || anyHeld()
       if (tabLeaseTools.has(toolName) && multi && typeof finalParams.tabId !== "number") {
         const result = {
@@ -313,6 +334,7 @@ export async function runMultiAgentToolPregate(
   return {
     ok: true,
     finalParams,
+    ...(recheckPlannedWorker ? { recheckPlannedWorker } : {}),
     ...(acquiredMutation ? { releaseMutationHold: acquiredMutation } : {}),
   }
 }

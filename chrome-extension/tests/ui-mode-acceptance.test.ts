@@ -109,6 +109,6 @@ test("§8 residual: risk labels not color-only (text exists)", () => {
 })
 
 test("§8 residual: quiet-premium accent not Material blue", () => {
-  assert.equal(workspacePalette.accent[0], "#4f46e5")
+  assert.equal(workspacePalette.accent[0], "#5942c5")
   assert.ok(tokens.darkWarning)
 })

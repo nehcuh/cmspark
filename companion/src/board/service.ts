@@ -12,6 +12,7 @@ import { browserTaskResult, recoveryForTaskStatus, type CooperationResult } from
 import { recordCooperationResult } from "../orchestrator/cooperation-state"
 import { isCurrentPlannedWorker } from "../orchestrator/cooperation-plan"
 import { dependencyReadiness } from "../orchestrator/cooperation-dependencies"
+import { traceObservations } from "../orchestrator/cooperation-evidence"
 import { readWorkerReport } from "../orchestrator/worker-report"
 import { appendCapabilityAudit } from "../packs/audit-log"
 import {
@@ -1182,10 +1183,10 @@ export async function collectWorkerHandback(
   const read = await collectWorkerHandbackRaw(tm, report, { ...opts, sourceStillCurrent })
   const worker = tm.get(opts.workerId)
   if (version && read.data) {
-    const plannedAttempt = version.parent_thread_id
-      ? tm.get(version.parent_thread_id)?.cooperation_plan?.tasks.map(task => task.attempts.at(-1))
-        .find(attempt => attempt?.worker_id === version.id)
+    const plannedTask = version.parent_thread_id
+      ? tm.get(version.parent_thread_id)?.cooperation_plan?.tasks.find(t => t.attempts.at(-1)?.worker_id === version.id)
       : undefined
+    const plannedAttempt = plannedTask?.attempts.at(-1)
     const launchFailureKind = plannedAttempt?.launch_error &&
       (!plannedAttempt.execution_id || plannedAttempt.execution_id === version.last_run_execution_id)
       ? plannedAttempt.launch_failure_kind ?? "retryable" : undefined
@@ -1211,6 +1212,16 @@ export async function collectWorkerHandback(
       if (read.success && read.data.idempotent_replay && task.source.message_id) {
         task.evidence = (parent.mission_board?.facts ?? []).filter(f => f.provenance.worker_id === version.id &&
           f.provenance.message_id === task.source.message_id).slice(0, 16).map(f => ({ id: f.id, trust: f.trust }))
+      }
+      if (read.success && task.status === "completed" && plannedTask && report.source?.content.includes('"observation"')) {
+        const parsed = parseHandbackPayload(report.source.content)
+        if (parsed.ok) {
+          const criteria = new Map(plannedTask.criteria.filter(c => c.input_ref).map(c => [c.id, c.required_quote]))
+          const observations = traceObservations(tm, report.trace, parsed.payload, report.fingerprint, criteria)
+          // Untrusted long identifiers must not overflow the durable result
+          // budget, nor can partial truncation suppress a counterexample.
+          if (observations.length && JSON.stringify({ ...task, observations }).length <= 15_500) task.observations = observations
+        }
       }
       read.data.task_result = recordCooperationResult(tm, owner, task)
       // Explicit recollection can release an exhausted timer budget. The daemon

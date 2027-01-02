@@ -5,7 +5,7 @@
 | **Lane** | COMPAT / PLATFORM (adversarial) |
 | **Range** | `474df7e..6d2cdcf` (S46 main) |
 | **Tip** | `6d2cdcf` |
-| **Diff** | [`docs/audit/reviews/s46-main-pull-diff-20260806.patch`](./s46-main-pull-diff-20260806.patch) |
+| **Diff** | [`docs/audit/reviews/s46-main-pull-diff-20260806.patch`](https://github.com/nehcuh/cmspark/blob/a6ef4d30784df41c171ecb5c4f045588dbda06ed/docs/audit/reviews/s46-main-pull-diff-20260806.patch) |
 | **Date** | 2026-08-06 |
 | **Method** | LIVE tip sources + patch; package/plasmo versions; skill-install path equals; thread manager metadata; pack-engine trust apply/restore; fleet.stop_all wire; ChatView stick; MCP cruise waive |
 | **Evidence tags** | `[inspected]` static; no full e2e matrix on Windows hardware this pass |

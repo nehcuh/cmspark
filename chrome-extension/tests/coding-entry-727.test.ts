@@ -83,6 +83,7 @@ test("#722 actual Chip SSR preserves its already-shipped pending-start status an
   const component = compile(file.text, { require(id: string) {
     if (id === "react") return React
     if (id === "react/jsx-runtime") return jsxRuntime
+    if (id === "./CodingPatchFiles") return compile(source("components/CodingPatchFiles.tsx").text)
     if (id === "../ui/tokens") return { tokens: {} }
     if (id === "../coding-handoff/copy") return { codingHandoffCopy: copy }
     if (id === "../coding-handoff/embed-entry") return embedEntry
@@ -93,6 +94,17 @@ test("#722 actual Chip SSR preserves its already-shipped pending-start status an
   } }).CodingSessionChip
   const html = renderToStaticMarkup(React.createElement(component, { session }))
   assert.ok(html.includes("待启动")); assert.ok(html.includes("打开")); assert.equal(html.includes("运行中"), false)
+})
+
+test("real patch list shows successful, failed and unattempted paths only for its owner", () => {
+  const { CodingPatchFiles } = compile(source("components/CodingPatchFiles.tsx").text)
+  const session = { sessionId: "s", threadId: "t" }
+  const receipt = { ...session, applied: ["one"], skipped: [
+    { path: "two", reason: "target_changed_or_unavailable" }, { path: "three", reason: "not_attempted" },
+  ] }
+  const html = renderToStaticMarkup(React.createElement(CodingPatchFiles, { session, receipt }))
+  for (const text of ["已应用 1 个文件", "写入失败", "未处理", "one", "two", "three"]) assert.ok(html.includes(text))
+  assert.equal(renderToStaticMarkup(React.createElement(CodingPatchFiles, { session, receipt: { ...receipt, threadId: "other" } })), "")
 })
 
 function terminalView() {

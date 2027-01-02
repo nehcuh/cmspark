@@ -1,3 +1,5 @@
+import { isSttModelId, type SttModelId } from "./voice/local-stt-models"
+import { llmProtocol, NEW_ENDPOINT_KEY, sameModelEndpoint, type LlmProtocol } from "./llm/protocol"
 import type { QwenVlVariant } from "./computer/qwen-vl-catalog"
 // Companion configuration management
 
@@ -191,7 +193,7 @@ export interface VoiceConfig {
   /** Independent transcription of imported meeting recordings. */
   meetingAsr?: MeetingAsrConfig
   /** Active model when engine=local; may be set only if ready (handlers enforce). */
-  localModelId: "small" | "medium" | "large-v3-turbo"
+  localModelId: SttModelId
   /** Whisper family disk budget MB (default 4096; scoped to whisper root only). */
   modelDiskBudgetMB: number
   /** Optional override root; default DATA_DIR/models/whisper. */
@@ -213,7 +215,7 @@ export interface VoiceConfig {
    * (#884). set_active clears it, as does deleting this model. It is not
    * consent to replace small, medium, or large-v3-turbo.
    */
-  localModelAutoCorrectedFrom?: "small" | "medium" | "large-v3-turbo"
+  localModelAutoCorrectedFrom?: SttModelId
   /** #258 postprocess (all default off). */
   postprocessFillers?: boolean
   postprocessLowercase?: boolean
@@ -223,11 +225,10 @@ export interface VoiceConfig {
   modelPrewarm?: boolean
 }
 
-/** Wire protocol for chat completions. Default "openai". */
-export type LlmProtocol = "openai" | "anthropic"
+export type { LlmProtocol } from "./llm/protocol"
 
 /**
- * Auth header style. "auto" (default) → openai: Bearer, anthropic: x-api-key.
+ * Auth header style. "auto" (default) → OpenAI: Bearer, Anthropic: x-api-key, Gemini: x-goog-api-key.
  * Override only when a gateway documents otherwise.
  */
 export type LlmAuthStyle = "auto" | "bearer" | "x-api-key"
@@ -278,7 +279,7 @@ export interface LlmConfig {
    */
   protocol?: LlmProtocol
   /**
-   * Auth: "auto" (default) → openai: Bearer, anthropic: x-api-key.
+   * Auth: "auto" (default) → OpenAI: Bearer, Anthropic: x-api-key, Gemini: x-goog-api-key.
    * Override only if a gateway documents otherwise.
    */
   auth_style?: LlmAuthStyle
@@ -457,12 +458,13 @@ export interface CompanionConfig {
   }
 }
 
-function getEnvApiKey(): string {
+function getEnvApiKey(protocol?: LlmProtocol): string {
+  if (protocol === "openai-responses" || protocol === "gemini") return ""
   return process.env.DEEPSEEK_API_KEY || ""
 }
 
-export function getModelProfileRuntimeKey(storedKey: string): string {
-  return storedKey || getEnvApiKey()
+export function getModelProfileRuntimeKey(storedKey: string, protocol?: LlmProtocol): string {
+  return storedKey || getEnvApiKey(protocol)
 }
 
 export function createTextModelConfig(provider: Pick<LlmConfig, "protocol" | "base_url" | "model_name" | "api_key">): LlmConfig {
@@ -715,7 +717,7 @@ export function clearConfigCache(): void {
 }
 
 function refreshRuntimeCredentials(config: CompanionConfig): void {
-  config.llm.api_key = storedLlmKey || getEnvApiKey()
+  config.llm.api_key = storedLlmKey || getEnvApiKey(config.llm.protocol)
   if (config.vision && visionUsesLlm) {
     config.vision.api_key = resolveInheritedVisionApiKey({
       llmBaseUrl: config.llm.base_url, llmModelName: config.llm.model_name,
@@ -898,6 +900,14 @@ function loadConfigFile(configPath: string): CompanionConfig {
   return stripCompanionUiProcessContinueDeny(sanitizeDomainPatternsOnLoad(merged))
 }
 
+function validateModelProtocols(config: CompanionConfig): void {
+  llmProtocol(config.llm?.protocol)
+  llmProtocol(config.vision?.protocol)
+  const center = config.model_center
+  if (Array.isArray(center?.profiles)) for (const profile of center.profiles) llmProtocol(profile?.llm?.protocol)
+  llmProtocol(center?.translation?.custom?.protocol)
+}
+
 export function getConfig(): CompanionConfig {
   // Hand-edits to ~/.cmspark-agent/config.json (e.g. netsec.target_allowlist)
   // must take effect without a full process restart — reload when mtime changes.
@@ -916,9 +926,13 @@ export function getConfig(): CompanionConfig {
   }
   const configPath = path.join(getConfigDir(), "config.json")
   try {
-    cachedConfig = loadConfigFile(configPath)
+    const loaded = loadConfigFile(configPath)
+    validateModelProtocols(loaded)
+    cachedConfig = loaded
     cachedConfigMtimeMs = configFileMtimeMs()
   } catch (err: any) {
+    // A newer format is not a corrupt file. Never rename it or silently send via defaults.
+    if (err?.message?.startsWith("INVALID_LLM_PROTOCOL")) throw err
     // Corrupt config: preserve it for inspection + log loudly, then use defaults so the
     // companion still starts. Previously this was a silent reset that wiped keys/domains.
     const backup = `${configPath}.corrupt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -1097,12 +1111,10 @@ export function getConfig(): CompanionConfig {
       voice.external = defaultVoiceExternal()
     }
     if (
-      voice.localModelId !== "small" &&
-      voice.localModelId !== "medium" &&
-      voice.localModelId !== "large-v3-turbo"
+      !isSttModelId(voice.localModelId)
     ) {
       console.warn(
-        `[cmspark-agent] voice.localModelId 非法（须为 "small"|"medium"|"large-v3-turbo"）——回退 medium (config tampering?)`,
+        `[cmspark-agent] voice.localModelId 非法（请使用本机模型列表中的标识）——回退 medium (config tampering?)`,
       )
       voice.localModelId = "medium"
     }
@@ -1159,9 +1171,9 @@ export function getConfig(): CompanionConfig {
     }
     if (voice.localModelAutoCorrectedFrom !== undefined) {
       const m = voice.localModelAutoCorrectedFrom
-      if (m !== "small" && m !== "medium" && m !== "large-v3-turbo") {
+      if (!isSttModelId(m)) {
         console.warn(
-          `[cmspark-agent] voice.localModelAutoCorrectedFrom 非法（须为 "small"|"medium"|"large-v3-turbo"）——按未配置处理 (config tampering?)`,
+          `[cmspark-agent] voice.localModelAutoCorrectedFrom 非法（请使用本机模型列表中的标识）——按未配置处理 (config tampering?)`,
         )
         delete voice.localModelAutoCorrectedFrom
       }
@@ -1409,7 +1421,7 @@ function sanitizeDomainPatternsOnLoad(cfg: CompanionConfig): CompanionConfig {
  * Without it, keys in the patch are treated as runtime snapshots and never stored.
  * Empty or masked values retain the existing credential.
  */
-export function saveConfig(config: Partial<CompanionConfig>, intent?: { llmKey?: boolean; visionKey?: boolean }, expectedRevision?: string): CompanionConfig {
+export function saveConfig(config: Partial<CompanionConfig>, intent?: CredentialIntent, expectedRevision?: string): CompanionConfig {
   return saveConfigInternal(config, intent, expectedRevision, false)
 }
 
@@ -1418,7 +1430,13 @@ export function saveConfigWithReceipt(config: Partial<CompanionConfig>, intent?:
   return saveConfigInternal(config, intent, expectedRevision, true)
 }
 
-interface ConfigWriteIntent { llmKey?: boolean; visionKey?: boolean; replaceLlm?: boolean; replaceModelCenter?: boolean }
+interface CredentialIntent {
+  llmKey?: boolean
+  visionKey?: boolean
+  /** Set only by the non-interactive local CLI, never by WS/web payloads. */
+  allowEnvironmentEndpoint?: boolean
+}
+interface ConfigWriteIntent extends CredentialIntent { replaceLlm?: boolean; replaceModelCenter?: boolean }
 
 /** Commit an optional replacement main provider and its profile binding in one write. */
 export function saveModelCenterConfig(center: NonNullable<CompanionConfig["model_center"]>, llm: LlmConfig | undefined, expectedRevision: string): CompanionConfig {
@@ -1497,6 +1515,8 @@ function saveConfigInternalBody(config: Partial<CompanionConfig>, intent?: Confi
   // translation key after the user switches back to inherit or another profile.
   if (intent?.replaceModelCenter && config.model_center) updated.model_center = structuredClone(config.model_center)
 
+  validateModelProtocols(updated)
+
   // ACP: re-sanitize after deepMerge so hand-edited/partial writes cannot skip
   // profile coercion (review_readonly) that load-time sanitize already enforces.
   // Use require() like loadConfig to avoid circular ESM import edges.
@@ -1514,9 +1534,28 @@ function saveConfigInternalBody(config: Partial<CompanionConfig>, intent?: Confi
     ? config.llm.api_key : undefined
   const explicitVision = intent?.visionKey === true && config.vision?.api_key && !isMaskedApiKey(config.vision.api_key)
     ? config.vision.api_key : undefined
-  const nextLlmKey = intent?.replaceLlm ? (config.llm?.api_key ?? "") : explicitLlm ?? storedLlmKey
-  let nextVisionKey = explicitVision ?? storedVisionKey
-  updated.llm.api_key = nextLlmKey || getEnvApiKey()
+  const changedMain = !sameModelEndpoint(current.llm.base_url, updated.llm.base_url)
+  const changedVision = !sameModelEndpoint(current.vision?.base_url, updated.vision?.base_url)
+  const cliProxy = intent?.allowEnvironmentEndpoint === true && expectedRevision === undefined &&
+    (updated.llm.protocol ?? "openai") === (current.llm.protocol ?? "openai")
+  const clearOnMove = changedMain && cliProxy && intent?.llmKey === true && config.llm?.api_key === ""
+  if (!intent?.replaceLlm && changedMain) {
+    // Missing revision is also valid legacy WS syntax. Only the explicit
+    // non-interactive CLI intent can bind a proxy to an environment key.
+    // A later protocol-only edit (or reload) can re-enable the fallback.
+    // Guard the destination change even while the selected wire ignores it.
+    if (!explicitLlm && ((!clearOnMove && storedLlmKey) || (!cliProxy && getEnvApiKey()))) throw new Error(NEW_ENDPOINT_KEY)
+    // Deep-merge must not bring back values masked out by the UI for the previous service.
+    delete updated.llm.extra_headers
+    if (config.llm?.extra_headers) updated.llm.extra_headers = structuredClone(config.llm.extra_headers)
+  }
+  if (changedVision && updated.vision) {
+    delete updated.vision.extra_headers
+    if (config.vision?.extra_headers) updated.vision.extra_headers = structuredClone(config.vision.extra_headers)
+  }
+  const nextLlmKey = intent?.replaceLlm ? (config.llm?.api_key ?? "") : explicitLlm ?? (clearOnMove ? "" : storedLlmKey)
+  let nextVisionKey = explicitVision ?? (changedVision ? "" : storedVisionKey)
+  updated.llm.api_key = nextLlmKey || getEnvApiKey(updated.llm.protocol)
   const center = updated.model_center
   if (center?.chat_profile_id) {
     const { matchesTextModel } = require("./model-profiles") as typeof import("./model-profiles")

@@ -14,13 +14,13 @@ export async function createActivityFixture() {
   const modules = new Map<string, any>(), hostRequire = createRequire(path.resolve(process.cwd(), 'package.json'))
   const models = { llm: {}, computer: {}, vision: { enabled: true, base_url: 'https://owned.invalid/v1', model_name: 'owned-vl', api_key: 'owned-fixture-only' } }
   const forbidden = () => assert.fail('unrelated native, provider, notification or background timer executed')
-  const context = vm.createContext({ Buffer, process: { platform: 'linux', env: {} }, AbortController,
+  const context = vm.createContext({ Buffer, URL, process: { platform: 'linux', env: {} }, AbortController,
     setInterval: forbidden, clearInterval: forbidden, console })
   const into = (value: unknown) => vm.runInContext(`JSON.parse(${JSON.stringify(JSON.stringify(value))})`, context)
   function load(file: string): any {
     file = path.resolve(file)
     if (modules.has(file)) return modules.get(file)
-    assert.ok(['../llm/recipient.ts', '../llm/vision-config.ts', '../llm/vision-reuse-inherit.ts', '../llm/likely-multimodal.ts', '../llm/reasoning-effort.ts', '../llm/native-vision-probe-cache.ts', '../llm/image-preview.ts', '../image-data-url.ts', '../computer/png-decode.ts'].some(name => file === path.resolve(root, name)) || ['service', 'store', 'types', 'validation', 'platform', 'image', 'deadline-evidence', 'model-config', 'windows-apps', 'chat-scope'].some(name => file === path.join(root, name + '.ts')), `unexpected source ${file}`)
+    assert.ok(['../llm/protocol.ts', '../llm/recipient.ts', '../llm/vision-config.ts', '../llm/vision-reuse-inherit.ts', '../llm/likely-multimodal.ts', '../llm/reasoning-effort.ts', '../llm/native-vision-probe-cache.ts', '../llm/image-preview.ts', '../image-data-url.ts', '../computer/png-decode.ts'].some(name => file === path.resolve(root, name)) || ['service', 'store', 'types', 'validation', 'platform', 'image', 'deadline-evidence', 'model-config', 'windows-apps', 'chat-scope'].some(name => file === path.join(root, name + '.ts')), `unexpected source ${file}`)
     const output: any = {}; modules.set(file, output)
     const requireValue = (id: string): any => {
       if (id === '../config') return { DATA_DIR: directory, getConfig: () => models }

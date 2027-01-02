@@ -6,6 +6,8 @@
  * (same discipline as #256 pin 4).
  */
 
+import { isBrowserTool } from "../mode/mode-controller"
+
 export type HistoryTool = {
   id?: string
   tool_name?: string
@@ -172,14 +174,17 @@ export function viewToolHistory(
   return { kind: "done", tools: list, failed: countFailed(list), expanded: false }
 }
 
-/** Live chip: `已完成 N 步 · K 失败 · 展开` */
-export function liveChipLabel(completed: number, failed: number): string {
-  return `已完成 ${completed} 步${failed > 0 ? ` · ${failed} 失败` : ""} · 展开`
+export function liveChipLabel(completed: number, failed: number, expanded = false): string {
+  return `已完成 ${completed} 步${failed > 0 ? ` · ${failed} 失败` : ""} · ${expanded ? "收起" : "展开"}`
 }
 
-/** Done chip: `N 步浏览器操作 · K 失败 · 展开审计` */
-export function doneChipLabel(steps: number, failed: number): string {
-  return `${steps} 步浏览器操作 · ${failed} 失败 · 展开审计`
+/** Browser activity is a specific claim. Mixed, unknown and external calls
+ * retain a neutral label even if the visible page contains browser steps. */
+export function doneChipLabel(tools: readonly HistoryTool[], failed: number, expanded = false): string {
+  const unit = tools.length && tools.every(t => isBrowserTool(t.tool_name ?? "")) ? "步浏览器操作"
+    : tools.length && tools.every(t => t.tool_name === "cooperation_status") ? "次协作查询"
+    : "次工具调用"
+  return `${tools.length} ${unit} · ${failed} 失败 · ${expanded ? "收起审计" : "展开审计"}`
 }
 
 export type ToolTurnItem<T> =
@@ -436,13 +441,13 @@ export function consolidateRunToolTurns<T extends { role?: unknown }>(
   return out
 }
 
-/** Done chip with pager: `‹ 2/5 › 共 12 步浏览器操作 · 1 失败 · 展开审计`. */
 export function donePagerChipLabel(
   page: number,
   totalPages: number,
-  steps: number,
+  tools: readonly HistoryTool[],
   failed: number,
+  expanded = false,
 ): string {
-  if (totalPages <= 1) return doneChipLabel(steps, failed)
-  return `‹ ${page + 1}/${totalPages} › 共 ${steps} 步浏览器操作 · ${failed} 失败 · 展开审计`
+  const label = doneChipLabel(tools, failed, expanded)
+  return totalPages <= 1 ? label : `‹ ${page + 1}/${totalPages} › 共 ${label}`
 }

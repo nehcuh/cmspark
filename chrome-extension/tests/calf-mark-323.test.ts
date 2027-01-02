@@ -6,8 +6,7 @@ import { tokens } from "../src/sidepanel/ui/tokens"
 
 const src = (rel: string) => readFileSync(join(process.cwd(), rel), "utf8")
 
-// #323 token contrast remains covered; #488 aligns the decorative mark with
-// the existing connection brand instead of the historical calf geometry.
+// #323 token contrast remains covered. Mini is independent of the status indicators.
 
 // --- small colour-science helpers (CIEDE2000 + Machado 2009 deutan), so the
 // "clearly distinguishable from danger" acceptance lives in code, not prose. ---
@@ -118,7 +117,7 @@ test("#323 CompanionMark is the only empty-state imprint usage", () => {
   assert.match(emptyFn, /<CompanionMark size=\{\d+\}\s*\/>/)
 })
 
-test("#323 mark keeps filled-stamp geometry, aria-hidden, no armed-state bits", () => {
+test("#323 Mini keeps a square canvas, aria-hidden, no armed-state bits", () => {
   const icons = src("src/sidepanel/ui/icons.tsx")
   const mark = icons.slice(
     icons.indexOf("export function CompanionMark"),
@@ -127,20 +126,29 @@ test("#323 mark keeps filled-stamp geometry, aria-hidden, no armed-state bits", 
   assert.match(mark, /aria-hidden/)
   assert.ok(!/dangerouslySetInnerHTML/.test(mark))
   assert.ok(!/armed|cruise|tier|mode|level|L[012]/.test(mark), "mark carries no state")
-  assert.match(mark, /viewBox="0 0 24 24"/)
+  assert.match(mark, /width=\{size\} height=\{size\} alt=""/)
   assert.match(mark, /\{ size = \d+ \}/)
 })
 
-test("#488 decorative mark uses the connection brand without state or raw colors", () => {
+test("static Mini is projected from one source and shared by the tray without changing the app icon", () => {
   const icons = src("src/sidepanel/ui/icons.tsx")
   const mark = icons.slice(
     icons.indexOf("export function CompanionMark"),
     icons.indexOf("export function IconSend"),
   )
-  assert.match(mark, /tokens\.textSecondary/)
+  assert.match(mark, /src=\{miniArtworkUrl\}/)
   assert.doesNotMatch(mark, /#[0-9a-f]{3,8}\b|tokens\.danger|tokens\.brandRed/i)
-  const brand = src("../scripts/lib/brand-icon.mjs")
-  const diamond = 'm12 7.5 4.5 4.5-4.5 4.5L7.5 12Z'
-  assert.ok(mark.includes(diamond) && brand.includes(diamond), "shared connection geometry")
-  assert.equal((mark.match(/<circle /g) ?? []).length, 3)
+  const artwork = src("assets/brand-mark.svg").trim()
+  assert.match(artwork, /viewBox="0 0 46 46"/)
+  assert.match(artwork, /linearGradient id="fur"/)
+  assert.doesNotMatch(artwork, /<script|onload=|href=|<foreignObject/)
+  for (const file of ["src/shared/brand-mark.ts", "../companion/src/brand-mark.ts"]) {
+    assert.ok(src(file).includes(artwork), file)
+  }
+  assert.match(src("../companion/src/summoner/quick-chat-view.ts"), /miniArtworkUrl/)
+  assert.match(src("scripts/generate-icons.mjs"), /trayArtwork\(miniArtwork, scheme\)/)
+  const swift = src("../companion/src/tray/Tray.swift")
+  assert.match(swift, /MiniAppearance\.cat\(smiling: true, opaque: true, badge:/)
+  assert.equal(swift.match(/button\.image = makeStatusIcon\(currentStatus\)/g)?.length, 2)
+  assert.doesNotMatch(src("../companion/package.json"), /generate-tray-icons/)
 })

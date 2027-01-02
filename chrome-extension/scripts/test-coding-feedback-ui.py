@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory(prefix='cmspark-coding-ui-') as directory:
         page.wait_for_function('window.dispatchUI && window.fixtureState.activeThreadId')
         page.evaluate("""payload => {
           window.codingFixture=payload;
+          window.dispatchUI({type:'SET_ACP_LIST',enabled:true,agents:[]});
           window.dispatchUI({type:'UPSERT_THREAD',thread:{...window.demoThreads[0],id:payload.progress.thread_id,alias:'Synthetic coding owner',workspace_root:payload.progress.workspace_root}});
           window.dispatchUI({type:'SET_ACTIVE_THREAD',threadId:payload.progress.thread_id});
           window.emitCoding(payload.progress);
@@ -76,16 +77,19 @@ with tempfile.TemporaryDirectory(prefix='cmspark-coding-ui-') as directory:
         # Actual closed-session refusals are not Stop failures and remain visible after an ack.
         coding.get_by_role('button', name='关闭', exact=True).click()
         chip = page.get_by_role('status', name='编程助手会话', exact=True)
-        page.evaluate("window.prompt=()=> 'synthetic closed followup'")
-        chip.get_by_role('button', name='追问', exact=True).click()
-        assert page.evaluate("window.sent.some(x=>x.type==='acp.session.followup'&&x.session_id==='fixture-session'&&x.thread_id==='owner-522')")
-        page.evaluate("window.emitCoding(window.codingFixture.followupRefused)")
-        chip.get_by_role('alert').filter(has_text=fixture['followupRefused']['error']).wait_for()
         assert '已停止' in chip.inner_text()
-        page.evaluate("window.dispatchEvent(new Event('cmspark:open-coding-handoff'))")
+        chip.get_by_role('button', name='打开并追问', exact=True).click()
         coding.wait_for()
-        coding.get_by_role('alert').filter(has_text=fixture['followupRefused']['error']).wait_for()
-        checks.append('actual closed followup rejection stays visible in chip and panel after cancellation')
+        assert not page.evaluate("window.sent.some(x=>x.type==='acp.session.prompt')")
+        coding.locator('[data-acp-followup] textarea').fill('synthetic closed followup')
+        coding.get_by_role('combobox', name='追问方式').select_option('fresh')
+        coding.get_by_role('button', name='发送追问', exact=True).click()
+        assert page.evaluate("window.sent.some(x=>x.type==='acp.session.prompt'&&x.session_id==='fixture-session'&&x.thread_id==='owner-522')")
+        page.evaluate("window.emitCoding({...window.codingFixture.promptRefused,request_id:window.sent.filter(m=>m.type==='acp.session.prompt').at(-1).request_id})")
+        coding.get_by_role('alert').filter(has_text=fixture['promptRefused']['error']).wait_for()
+        assert coding.locator('[data-acp-followup] textarea').input_value()=='synthetic closed followup'
+        checks.append('closed chip opens the panel, correlated failure preserves text and the cancelled lifecycle')
+        coding.locator('[data-acp-cli] summary').click()
         checks.append('forwarding != Stop; actual ack/event stop and late-running refusal')
         # Exact recorded original command only; no focus/resume/execute authority.
         copy = coding.get_by_role('button', name='复制本次启动命令', exact=True)
@@ -95,22 +99,26 @@ with tempfile.TemporaryDirectory(prefix='cmspark-coding-ui-') as directory:
         assert page.evaluate('window.copiedCommand') == fixture['progress']['terminal_command_line']
         assert page.evaluate('window.sent.length') == before
         assert '手动执行会启动 Agent' in coding.inner_text()
-        assert coding.get_by_role('button', name='发送', exact=True).is_disabled()
+        assert not coding.locator('[data-acp-followup] select option[value="resume"]').count()
         page.evaluate("window.clipboardFail=true;document.execCommand=()=>false")
         copy.click()
         coding.get_by_role('alert').filter(has_text='复制启动命令失败').wait_for()
         page.evaluate("window.clipboardFail=false;window.emitCoding({...window.codingFixture.initial,session_id:'command-unavailable'})")
+        coding.get_by_role('combobox',name='选择本对话编程提案').select_option('command-unavailable')
         coding.get_by_text('本次启动命令不可用；请自行切换到已有外部终端。', exact=True).wait_for()
         assert not coding.get_by_role('button', name='复制本次启动命令', exact=True).count()
         page.evaluate("window.emitCoding({...window.codingFixture.progress,session_id:'command-expiry',terminal_command_expires_at:Date.now()+500})")
+        coding.get_by_role('combobox',name='选择本对话编程提案').select_option('command-expiry')
         coding.get_by_role('button', name='复制本次启动命令', exact=True).wait_for()
         coding.get_by_text('临时启动命令已过期；请自行切换到已有外部终端。', exact=True).wait_for()
         assert not coding.get_by_role('button', name='复制本次启动命令', exact=True).count()
-        checks.append('CLI copy equals actual launch command; copy sends no host command; composer remains disabled')
+        checks.append('CLI copy equals actual launch command; copy sends no host command; CLI cannot resume')
         # A late callback may update its immutable old owner row, never the new current session.
         page.evaluate("window.emitCoding({...window.codingFixture.progress,session_id:'late-old'});window.stopReply='defer'")
+        coding.get_by_role('combobox',name='选择本对话编程提案').select_option('late-old')
         stop.wait_for(); stop.click()
         page.evaluate("window.emitCoding({...window.codingFixture.progress,session_id:'late-new'});window.finishStop(undefined,'OLD_CALLBACK_FAILURE')")
+        coding.get_by_role('combobox',name='选择本对话编程提案').select_option('late-new')
         page.wait_for_function("window.fixtureState.codingSessionIdByThread['owner-522']==='late-new'")
         assert 'OLD_CALLBACK_FAILURE' not in coding.inner_text()
         assert not stop.is_disabled()
@@ -177,10 +185,12 @@ with tempfile.TemporaryDirectory(prefix='cmspark-coding-ui-') as directory:
         page.wait_for_function("window.fixtureState.activeThreadId==='owner-522'")
         page.evaluate("window.dispatchEvent(new Event('cmspark:open-coding-handoff'))")
         coding.wait_for()
+        coding.get_by_role('combobox',name='选择本对话编程提案').select_option('wait-offered')
         coding.get_by_role('button', name='← 返回主对话（会话尚未开始运行）', exact=True).wait_for()
         assert ' · 待启动' in coding.inner_text() and '本会话继续运行' not in coding.inner_text()
         # Confirmed is a declared lifecycle input; current manager normally emits offered then running.
         page.evaluate("window.emitCoding({...window.codingFixture.proposed,session_id:'wait-confirmed',state:'confirmed'})")
+        coding.get_by_role('combobox',name='选择本对话编程提案').select_option('wait-confirmed')
         coding.get_by_role('button', name='← 返回主对话（会话尚未开始运行）', exact=True).wait_for()
         assert ' · 待启动' in coding.inner_text() and '本会话继续运行' not in coding.inner_text()
         checks.append('actual offered and declared confirmed UI inputs show waiting, not running')
@@ -193,6 +203,7 @@ with tempfile.TemporaryDirectory(prefix='cmspark-coding-ui-') as directory:
         retired.wait_for_function('window.dispatchUI && window.fixtureState.activeThreadId')
         retired.evaluate("""payload => {
           window.codingFixture=payload;
+          window.dispatchUI({type:'SET_ACP_LIST',enabled:true,agents:[]});
           window.dispatchUI({type:'UPSERT_THREAD',thread:{...window.demoThreads[0],id:payload.stopped.thread_id,alias:'Actual retired owner'}});
           window.emitCoding(payload.stopped);
           for(let i=0;i<20;i++)window.emitCoding({...payload.stopped,session_id:'z-retired-'+i,thread_id:'z-retired-owner-'+i});
@@ -206,16 +217,13 @@ with tempfile.TemporaryDirectory(prefix='cmspark-coding-ui-') as directory:
         retired_panel.get_by_text('此会话输出已收起。可返回所属主对话查看回传内容（如有）。', exact=True).wait_for()
         retired_panel.get_by_role('button', name='关闭', exact=True).click()
         retired_chip = retired.get_by_role('status', name='编程助手会话', exact=True)
-        retired.evaluate("window.prompt=()=> 'synthetic retired followup'")
-        retired_chip.get_by_role('button', name='追问', exact=True).click()
-        assert retired.evaluate("window.sent.some(x=>x.type==='acp.session.followup'&&x.session_id==='fixture-session'&&x.thread_id==='owner-522')")
-        retired.evaluate("window.emitCoding(window.codingFixture.followupRefused)")
-        retired_chip.get_by_role('alert').filter(has_text=fixture['followupRefused']['error']).wait_for()
-        assert retired.evaluate("window.fixtureState.codingSessionsById['fixture-session'].cacheCompacted && window.fixtureState.codingSessionsById['fixture-session'].handback===undefined")
-        retired.evaluate("window.dispatchEvent(new Event('cmspark:open-coding-handoff'))")
+        retired_chip.get_by_role('button', name='打开', exact=True).click()
         retired_panel.wait_for()
-        retired_panel.get_by_role('alert').filter(has_text=fixture['followupRefused']['error']).wait_for()
-        checks.append('actual compacted-owner return/followup refusal is visible without rich-cache resurrection')
+        assert not retired_panel.locator('[data-acp-followup]').count()
+        retired.evaluate("window.emitCoding(window.codingFixture.followupRefused)")
+        assert retired.evaluate("window.fixtureState.codingSessionsById['fixture-session'].cacheCompacted && !window.fixtureState.codingSessionsById['fixture-session'].handback")
+        assert not retired.evaluate("window.sent.some(x=>x.type==='acp.session.followup'||x.type==='acp.session.prompt')")
+        checks.append('compacted owners cannot be prompted or resurrected by uncorrelated refusal')
         retired.close()
         assert not errors, errors
         browser.close()

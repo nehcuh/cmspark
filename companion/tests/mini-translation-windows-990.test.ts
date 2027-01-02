@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,7 +8,7 @@ import test from 'node:test'
 import { inspect } from 'node:util'
 import WebSocket from 'ws'
 import type { DesktopMiniAction } from '../src/mini/desktop-mini'
-import { CdpHandshakeError, connectCdpSocket, parseDevToolsActivePort, type ChildExit } from './helpers/mini-cdp-connect'
+import { CdpHandshakeError, connectCdpSocket, parseDevToolsActivePort, verifyBrowserEndpoint, type ChildExit } from './helpers/mini-cdp-connect'
 import { describePairingPage, isPairingPageReady, probePairingPage } from './helpers/mini-pairing-page'
 
 const enabled = process.platform === 'win32' && process.env.CMSPARK_MINI_NATIVE_TRANSLATION === '1'
@@ -201,6 +201,18 @@ test('Windows native Mini quick translation focuses input and screenshot transla
   })
 
   try {
+    // Finish unpacking and validating the browser before starting any
+    // native UI. Do not overlap hundreds of MB of writes with Mini startup.
+    stage = 'BROWSER_SUPPLY'
+    const pin = supply.selectPin(admission)
+    const archive = path.join(root, 'chrome-win64.zip')
+    await supply.download(pin, archive)
+    const executable = await supply.extract(archive, path.join(root, 'browser'), pin)
+    const extension = path.join(root, 'extension')
+    fs.cpSync(path.resolve('../chrome-extension/build/chrome-mv3-prod'), extension, { recursive: true, dereference: false })
+    const manifest = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8'))
+
+    stage = 'CONFIG'
     fs.mkdirSync(data)
     process.env.CMSPARK_DATA_DIR = data
     process.env.CMSPARK_SKIP_LOGIN_ENV = '1'
@@ -279,13 +291,8 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     await mini.start()
 
     stage = 'BROWSER_LAUNCH'
-    const pin = supply.selectPin(admission)
-    const archive = path.join(root, 'chrome-win64.zip')
-    await supply.download(pin, archive)
-    const executable = await supply.extract(archive, path.join(root, 'browser'), pin)
-    const extension = path.join(root, 'extension')
-    fs.cpSync(path.resolve('../chrome-extension/build/chrome-mv3-prod'), extension, { recursive: true, dereference: false })
-    const manifest = JSON.parse(fs.readFileSync(path.join(extension, 'manifest.json'), 'utf8'))
+    // Recheck the staged binary immediately before running it.
+    assert.equal(createHash('sha256').update(fs.readFileSync(executable)).digest('hex'), pin.executableSHA256)
     const profile = path.join(root, 'profile-' + randomBytes(6).toString('hex'))
     chrome = spawn(executable, [
       '--user-data-dir=' + profile,
@@ -301,17 +308,47 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     chrome.stderr!.on('data', chunk => fs.appendFileSync(chromeLog, chunk))
     const chromeExit = exit(chrome)
     stage = 'BROWSER_PORT'
+    const portStarted = performance.now()
     const portFile = path.join(profile, 'DevToolsActivePort')
+    const startup = {
+      spawned: !!chrome.pid, polls: 0, portState: 'unobserved',
+      profileMs: null as number | null, defaultMs: null as number | null,
+    }
     const endpoint = await Promise.race([
       waitFor(() => {
+        const elapsed = Math.ceil(performance.now() - portStarted)
+        startup.polls++
+        if (startup.profileMs === null && fs.existsSync(profile)) startup.profileMs = elapsed
+        if (startup.defaultMs === null && fs.existsSync(path.join(profile, 'Default'))) startup.defaultMs = elapsed
         try {
-          return parseDevToolsActivePort(fs.readFileSync(portFile, 'utf8')) ?? false
-        } catch { return false }
+          const parsed = parseDevToolsActivePort(fs.readFileSync(portFile, 'utf8'))
+          startup.portState = parsed ? 'ready' : 'incomplete'
+          return parsed ?? false
+        } catch (error) {
+          startup.portState = (error as NodeJS.ErrnoException).code ?? 'unknown'
+          return false
+        }
       }, 15_000),
       chromeExit.then(result => {
         throw new Error(`chrome exited code=${result.code} signal=${result.signal}`)
       }),
-    ])
+    ]).finally(() => console.error('BROWSER_STARTUP', JSON.stringify(startup)))
+    stage = 'BROWSER_VERSION'
+    const fileMs = Math.ceil(performance.now() - portStarted)
+    if (fileMs >= 15_000) throw new Error('BROWSER_PORT_BUDGET')
+    const discovery = new AbortController()
+    const budget = setTimeout(() => discovery.abort(), 15_000 - fileMs)
+    try {
+      await Promise.race([
+        verifyBrowserEndpoint(endpoint, discovery.signal),
+        chromeExit.then(() => { throw new Error('BROWSER_VERSION_EXIT') }),
+      ])
+      if (performance.now() - portStarted > 15_000) throw new Error('BROWSER_PORT_BUDGET')
+    } finally {
+      clearTimeout(budget)
+      discovery.abort()
+      console.error('CDP_DISCOVERY', JSON.stringify({ fileMs, totalMs: Math.ceil(performance.now() - portStarted) }))
+    }
     stage = 'BROWSER_HANDSHAKE'
     const socketBase = 'ws://127.0.0.1:' + endpoint.port
     cdp = await connect(socketBase + endpoint.wsPath, chromeExit)

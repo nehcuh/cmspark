@@ -1,6 +1,8 @@
 # CMspark 文档导航
 
-> 源码版本 **1.17.1（已于 2026-12-11 正式发布）** · 入口 README：[仓库根 README.md](../README.md)
+[本次发布与升级](release-status.md) · [模型格式](superpowers/specs/2027-01-01-model-protocols.md) · [TinyASR](superpowers/specs/2027-01-01-tinyasr.md) · [协作验收](superpowers/specs/2027-01-01-context-cooperation.md) · [编程接力](superpowers/specs/2027-01-01-acp-continuity.md)
+
+> 源码开发版本 **1.18.0（尚未正式发布）** · 入口 README：[仓库根 README.md](../README.md)
 > 本页只做**导航**，不搬运正文。过程件已于 **Phase 4** 迁入 [`archive/2026-07/`](archive/2026-07/)；`user/` 物理搬家仍可选（见 [docs-reorg-plan-2026-07-28.md](docs-reorg-plan-2026-07-28.md)）。
 
 ---

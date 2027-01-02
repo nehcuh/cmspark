@@ -3,7 +3,7 @@
 **Date:** 2026-08-06  
 **Range:** `474df7e..6d2cdcf` (S46)  
 **Tip SHA:** `6d2cdcf` (claimed; LIVE sources under workspace tip)  
-**Diff artifact:** [`docs/audit/reviews/s46-main-pull-diff-20260806.patch`](./s46-main-pull-diff-20260806.patch)  
+**Diff artifact:** [`docs/audit/reviews/s46-main-pull-diff-20260806.patch`](https://github.com/nehcuh/cmspark/blob/a6ef4d30784df41c171ecb5c4f045588dbda06ed/docs/audit/reviews/s46-main-pull-diff-20260806.patch)
 **Evidence mode:** patch + LIVE tip sources `[inspected]`. Targeted suites **not re-executed** in this reviewer runtime. Test *existence* and polarity inferred from source + test files only `[inspected]`.
 
 **Themes reviewed:**

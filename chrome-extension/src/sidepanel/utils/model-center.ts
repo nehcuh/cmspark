@@ -1,3 +1,4 @@
+import type { LlmProtocol } from "./protocol"
 import type { LocalReasoningWireKind, ModelCapabilityInfo, ReasoningEffort } from "./reasoning-effort"
 
 export type StoredReasoningWireKind = Exclude<LocalReasoningWireKind, "none">
@@ -29,7 +30,7 @@ export type TranslationModelView = {
   custom: {
     model_name: string
     base_url: string
-    protocol: "openai" | "anthropic"
+    protocol: LlmProtocol
     has_key: boolean
     temperature?: number | null
     reasoning_effort?: ReasoningEffort | null
@@ -62,7 +63,7 @@ type TranslationCommonAction = {
 }
 export type ModelCenterAction =
   | { kind: "save_current"; name: string }
-  | { kind: "create"; name: string; provider: { protocol: "openai" | "anthropic"; base_url: string; model_name: string; api_key?: string } }
+  | { kind: "create"; name: string; provider: { protocol: LlmProtocol; base_url: string; model_name: string; api_key?: string } }
   | { kind: "rename"; profile_id: string; name: string }
   | { kind: "remove"; profile_id: string }
   | { kind: "bind"; scope: "chat" | "meeting_minutes" | "meeting_visual"; profile_id: string | null }
@@ -81,7 +82,7 @@ export type ModelCenterAction =
       kind: "set_translation"
       mode: "custom"
       provider: {
-        protocol: "openai" | "anthropic"
+        protocol: LlmProtocol
         base_url: string
         model_name: string
         api_key?: string

@@ -5,6 +5,9 @@
 import { useEffect, useState, type CSSProperties } from "react"
 import { AgentStoreProvider, useAgentStore } from "../sidepanel/store/agentStore"
 import { useWebSocket } from "../sidepanel/hooks/useWebSocket"
+import { CompanionMark } from "../sidepanel/ui/icons"
+import { REVIEW_ACTIONS } from "../sidepanel/mode/surface-by-tool"
+import { codingPreviewLabel } from "../sidepanel/utils/confirmation-preview"
 import { previewImageSafe, computerObservationLabel } from "../sidepanel/utils/computer-utils"
 import {
   canOfferComputerSessionTrust,
@@ -22,6 +25,8 @@ import {
   connectionColorDark,
   connectionLabel,
   connectionDotShadowDark,
+  riskLabel,
+  riskColorDark,
 } from "../sidepanel/ui/tokens"
 import { cockpitModeBadgeLabel } from "./cockpit-status"
 import { ConfirmationPreview } from "./ConfirmationPreview"
@@ -164,6 +169,7 @@ function CockpitApp() {
       {/* PR7 StatusRail: mode badge + connection (dark status tokens) + thread — matches Panel grammar */}
       <header style={s.titleBar} role="banner" aria-label="确认台状态栏">
         <div style={s.railLeft}>
+          <CompanionMark size={26} />
           <strong style={s.railTitle}>CMspark 确认台</strong>
           <span
             role="status"
@@ -191,15 +197,13 @@ function CockpitApp() {
             />
             <span style={s.connLabel}>{connLabel}</span>
           </div>
-          <span style={s.muted} title="当前线程">
-            {state.activeThreadId || "—"}
-          </span>
-          {fleet && (
-            <span style={s.muted} title="Fleet">
-              舰队 {fleet.worker_count}w · {fleet.lock_count}锁
-              {pendingN > 0 ? ` · 确认 ${pendingN}` : ""}
+          {state.activeThreadId && <span style={s.muted} title={state.activeThreadId}>对话 {state.activeThreadId.slice(0, 8)}</span>}
+          {fleet && fleet.worker_count > 0 && (
+            <span style={s.muted}>
+              {fleet.worker_count} 个子任务{fleet.lock_count ? ` · 占用 ${fleet.lock_count} 个标签页` : ""}
             </span>
           )}
+          {pendingN > 1 && <span style={s.muted}>待确认 {pendingN} 项</span>}
         </div>
         <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
           {task && !finished && !task.abortAcked && (
@@ -249,6 +253,7 @@ function CockpitApp() {
 
       {confirm && (
         <ConfirmElevated
+          key={confirm.confirmation_id}
           request={confirm}
           threadId={state.activeThreadId}
           onResolved={(id) =>
@@ -285,57 +290,48 @@ function CockpitApp() {
         </section>
       )}
 
-      <section style={s.taskDock}>
+      {task && <section style={s.taskDock}>
         <div style={{ fontSize: 13, marginBottom: 6 }}>
-          {task?.task ||
-            (confirm
-              ? "等待确认…"
-              : finished
-                ? "上一任务已结束"
-                : "等待 Computer Use 任务…")}
-          {task?.app ? ` — ${task.app}` : ""}
+          {task.task || (finished ? "上一任务已结束" : "桌面任务")}
+          {task.app ? ` · ${task.app}` : ""}
         </div>
-        {task && (
-          <>
-            <div style={s.progressTrack}>
-              <div
-                style={{
-                  ...s.progressFill,
-                  width: `${Math.min(
-                    100,
-                    task.total ? (task.steps.length / task.total) * 100 : 10,
-                  )}%`,
-                }}
-              />
-            </div>
-            <div style={{ display: "flex", gap: 12, fontSize: 11, color: tokens.darkMuted }}>
-              <span>{progressText}</span>
-              {typeof task.budget === "number" && <span>预算 {task.budget}</span>}
-              <span>{task.status}</span>
-              {abortSentAt && !task.abortAcked && (
-                <span style={{ color: tokens.darkWarning }}>急停已发送…</span>
-              )}
-              {abortWhileArmed && (
-                <span style={{ color: tokens.darkDanger, fontWeight: 700 }}>
-                  任务已停 · 值守仍开
-                </span>
-              )}
-            </div>
-          </>
-        )}
-      </section>
+        <div style={s.progressTrack}>
+          <div
+            style={{
+              ...s.progressFill,
+              width: `${Math.min(
+                100,
+                task.total ? (task.steps.length / task.total) * 100 : 10,
+              )}%`,
+            }}
+          />
+        </div>
+        <div style={{ display: "flex", gap: 12, fontSize: 11, color: tokens.darkMuted }}>
+          <span>{progressText}</span>
+          {typeof task.budget === "number" && <span>预算 {task.budget}</span>}
+          <span>{{ running: "执行中", paused: "已暂停", finished: "已结束" }[task.status]}</span>
+          {abortSentAt && !task.abortAcked && (
+            <span style={{ color: tokens.darkWarning }}>急停已发送…</span>
+          )}
+          {abortWhileArmed && (
+            <span style={{ color: tokens.darkDanger, fontWeight: 700 }}>
+              任务已停 · 值守仍开
+            </span>
+          )}
+        </div>
+      </section>}
 
-      <div style={s.dual}>
-        <div style={s.track}>
-          <div style={s.trackTitle}>步骤轨</div>
-          {!task || task.steps.length === 0 ? (
+      {(task || compactMessages.length > 0) && <div style={s.dual}>
+        {task && <div style={s.track}>
+          <div style={s.trackTitle}>执行步骤</div>
+          {task.steps.length === 0 ? (
             <div style={s.muted}>暂无步骤</div>
           ) : (
             task.steps.map((step, i) => <StepLine key={`${step.seq}-${i}`} step={step} />)
           )}
-        </div>
+        </div>}
         <div style={s.track}>
-          <div style={s.trackTitle}>对话（精简）</div>
+          <div style={s.trackTitle}>最近对话</div>
           {compactMessages.length === 0 ? (
             <div style={s.muted}>无消息</div>
           ) : (
@@ -356,20 +352,17 @@ function CockpitApp() {
             ))
           )}
         </div>
-      </div>
+      </div>}
 
-      <footer style={s.footer}>
+      {state.activeThreadId && <footer style={s.footer}>
         <input
           style={s.input}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={
-            state.activeThreadId
-              ? "任务指令（Cockpit 主指挥）…"
-              : "等待线程同步…"
-          }
+          aria-label="向当前对话发送消息"
+          placeholder="向当前对话发送消息"
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault()
               sendFollowUp()
             }
@@ -378,7 +371,7 @@ function CockpitApp() {
         <button type="button" style={s.sendBtn} onClick={sendFollowUp} disabled={!text.trim()}>
           发送
         </button>
-      </footer>
+      </footer>}
     </div>
   )
 }
@@ -483,6 +476,29 @@ function ExpertTeamConfirm({
   )
 }
 
+/** Layout only. Keep the original order, repeated fields and every character.
+ * The confirmation response never recovers parameters from this text. */
+function WorkerPreview({ text }: { text: string }) {
+  const lines = text.split("\n")
+  return (
+    <pre tabIndex={0} aria-label="完整操作预览"
+      style={{ ...s.codePreview, maxHeight: "min(54vh, 630px)", padding: "12px 14px",
+        fontFamily: tokens.font, fontSize: 13, lineHeight: 1.65, overflowWrap: "anywhere" }}>
+      {lines.map((line, index) => {
+        const at = line.indexOf("　")
+        const pair = at > 0 && at <= 5
+        return (
+          <span key={index} style={{ display: "grid", gridTemplateColumns: pair ? "5.25em minmax(0, 1fr)" : "minmax(0, 1fr)",
+            marginTop: index ? 8 : 0, alignItems: "baseline" }}>
+            {pair && <span style={{ fontSize: 12, color: tokens.darkMuted }}>{line.slice(0, at + 1)}</span>}
+            <bdi>{pair ? line.slice(at + 1) : line}{index < lines.length - 1 ? "\n" : ""}</bdi>
+          </span>
+        )
+      })}
+    </pre>
+  )
+}
+
 export function ConfirmElevated({
   request,
   threadId,
@@ -492,6 +508,7 @@ export function ConfirmElevated({
   threadId: string | null
   onResolved: (id: string) => void
 }) {
+  const label = REVIEW_ACTIONS.get(request.tool_name) ?? codingPreviewLabel(request.tool_name)
   const [whitelistMode, setWhitelistMode] = useState<"none" | "exact" | "wildcard">("none")
   const [nonceInput, setNonceInput] = useState("")
   const [pasteBlocked, setPasteBlocked] = useState(false)
@@ -555,7 +572,7 @@ export function ConfirmElevated({
   })
   const workerLabel =
     request.worker_role_label ||
-    (request.worker_id ? `worker ${request.worker_id.slice(0, 8)}` : null)
+    (request.worker_id ? `会话 ${request.worker_id.slice(0, 8)}` : null)
 
   const respond = (approved: boolean, stopThread = false) => {
     if (approved && (imagePending || (nonceChallenge && !nonceMatches))) return
@@ -592,23 +609,26 @@ export function ConfirmElevated({
   }
 
   return (
-    <section style={s.confirmElevated}>
-      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
-        <span style={{ color: tokens.darkDanger, fontWeight: 700 }}>
-          确认抬升 · {request.tool_name}
-          {workerLabel ? ` · ${workerLabel}` : ""}
-        </span>
-        <span style={{ fontSize: 11, color: tokens.darkMuted }}>
-          {request.risk_level || "high"} · 超时自动拒绝
-          {typeof request.tab_id === "number" ? ` · tab ${request.tab_id}` : ""}
+    <section style={s.confirmElevated} aria-label={label || request.tool_name}>
+      <div style={{ display: "flex", alignItems: "baseline", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
+        <strong style={{ fontSize: 17, lineHeight: 1.4, overflowWrap: "anywhere" }}>{label || request.tool_name}</strong>
+        <span style={{ fontSize: 12, color: riskColorDark(request.risk_level), marginInlineStart: "auto" }}>
+          {riskLabel(request.risk_level)} · 超时自动拒绝
         </span>
       </div>
-      <div style={{ display: "flex", gap: 12 }}>
+      <div style={{ color: tokens.darkMuted, lineHeight: 1.6, fontSize: 12, marginBottom: 12, overflowWrap: "anywhere" }}>
+        {[
+          label && request.tool_name,
+          workerLabel && `来源　${workerLabel}`,
+          typeof request.tab_id === "number" && `标签页 ${request.tab_id}`,
+        ].filter(Boolean).join(" · ")}
+      </div>
+      <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
         <ConfirmationPreview key={request.confirmation_id} image={request.preview_image} required={request.require_image_review}
           onImageLoad={() => setLoadedImageId(request.confirmation_id)} reason={request.preview_unavailable_reason}
           imageFailed={failedImageId === request.confirmation_id}
           onImageError={() => setFailedImageId(request.confirmation_id)} />
-        <div style={{ flex: 1, fontSize: 11, color: tokens.darkText }}>
+        <div style={{ flex: "1 1 235px", minWidth: 0, fontSize: 12, color: tokens.darkText }}>
           {request.preview_caption && <div style={{ marginBottom: 6 }}>{request.preview_caption}</div>}
           {request.expert_team ? (
             <ExpertTeamConfirm
@@ -618,8 +638,11 @@ export function ConfirmElevated({
                 setSliceEdits((prev) => ({ ...prev, [packId]: brief }))
               }
             />
+          ) : request.tool_name === "spawn_worker" && request.full_preview ? (
+            <WorkerPreview text={request.full_preview} />
           ) : (
-            <pre style={s.codePreview}>
+            <pre style={label ? { ...s.codePreview, maxHeight: "min(50vh, 540px)", lineHeight: 1.7, padding: 14, fontSize: 13 } : s.codePreview}
+              tabIndex={0} aria-label="完整操作预览">
               {request.full_preview || (request.code_preview || "").slice(0, 1200)}
             </pre>
           )}
@@ -736,15 +759,15 @@ export function ConfirmElevated({
               )}
             </div>
           )}
-          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
             <button
               type="button"
               style={{
                 ...s.abortBtn,
-                background: nonceChallenge && !nonceMatches ? "#374151" : tokens.success,
-                color: nonceChallenge && !nonceMatches ? tokens.darkMuted : tokens.modeComputerBg,
+                background: imagePending || (nonceChallenge && !nonceMatches) ? tokens.darkBorder : tokens.darkSuccess,
+                color: imagePending || (nonceChallenge && !nonceMatches) ? tokens.darkMuted : tokens.darkBg,
                 border: "none",
-                cursor: nonceChallenge && !nonceMatches ? "not-allowed" : "pointer",
+                cursor: imagePending || (nonceChallenge && !nonceMatches) ? "not-allowed" : "pointer",
               }}
               disabled={imagePending || (!!nonceChallenge && !nonceMatches)}
               onClick={() => respond(true)}
@@ -774,6 +797,11 @@ export function ConfirmElevated({
 
 /** Motion + reduced-motion — honors prefers-reduced-motion (v2-P2). */
 const cockpitGlobalCSS = `
+  html { color-scheme: dark; background: ${tokens.darkBg}; }
+  body { margin: 0; }
+  *, *::before, *::after { box-sizing: border-box; }
+  button { min-height: 34px; font-family: inherit; }
+  :focus-visible { outline: 2px solid #c4b5fd; outline-offset: 3px; }
   @keyframes cmspark-cockpit-live-pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.72; }
@@ -796,12 +824,16 @@ const s: Record<string, CSSProperties> = {
     display: "flex",
     flexDirection: "column",
     height: "100vh",
+    overflowY: "auto",
     background: tokens.darkBg,
     color: tokens.darkText,
     fontFamily: tokens.font,
     fontSize: 12,
   },
   titleBar: {
+    position: "sticky",
+    top: 0,
+    zIndex: 1,
     display: "flex",
     justifyContent: "space-between",
     alignItems: "center",
@@ -880,10 +912,12 @@ const s: Record<string, CSSProperties> = {
     fontFamily: tokens.font,
   },
   confirmElevated: {
-    margin: "12px 14px",
-    padding: 14,
-    background: tokens.darkDangerBg,
-    border: "1px solid #7f1d1d",
+    flexShrink: 0,
+    margin: "16px auto",
+    padding: "clamp(14px, 3vw, 22px)",
+    width: "min(calc(100% - 28px), 980px)",
+    background: tokens.darkElevated,
+    border: `1px solid ${tokens.darkBorder}`,
     borderRadius: tokens.radiusLg,
     boxShadow: "0 8px 24px rgba(0,0,0,0.28)",
   },
@@ -985,7 +1019,7 @@ const s: Record<string, CSSProperties> = {
     display: "flex",
     gap: 12,
     margin: "0 14px 12px",
-    minHeight: 0,
+    minHeight: 132,
     overflow: "hidden",
   },
   track: {

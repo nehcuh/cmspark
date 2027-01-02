@@ -116,7 +116,16 @@ test("thread.update route persists pinned tabs through the message router", asyn
 })
 
 test("config.set persists trusted domains without saving masked API keys", async () => {
-  saveConfig({ llm: { api_key: "real-key" } as any, trusted_domains: [] }, { llmKey: true })
+  saveConfig({ llm: { api_key: "real-key", base_url: "https://example.test/v1" } as any, trusted_domains: [] }, { llmKey: true })
+
+  const moved = await handleMessage(
+    { type: "config.set", config: { base_url: "https://other.test/v1", api_key: "***", trusted_domains: ["other.test"] } },
+    { threadManager: new ThreadManager(), skillEngine: {} as any, historyStore: {} as any },
+  )
+  assert.equal(moved.type, "error")
+  assert.match(moved.error, /API Key/)
+  assert.equal(getConfig().llm.base_url, "https://example.test/v1")
+  assert.deepEqual(getConfig().trusted_domains, [])
 
   const response = await handleMessage(
     {

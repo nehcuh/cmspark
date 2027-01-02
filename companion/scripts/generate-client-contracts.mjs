@@ -18,12 +18,12 @@ function project(target, content) {
 // Keep both packages independently buildable. Generated imports resolve entirely
 // inside the extension; the Companion source owns the business rules.
 const projections = [
-  ...["reasoning-effort.ts", "chat-output-policy.ts", "composer-image-policy.ts", "native-vision-probe-cache.ts"]
+  ...["protocol.ts", "reasoning-effort.ts", "chat-output-policy.ts", "composer-image-policy.ts", "native-vision-probe-cache.ts"]
     .map(name => [`llm/${name}`, `sidepanel/utils/${name}`]),
   ...[
     "computer/model-state-messages.ts", "computer/preview-availability.ts", "computer/qwen-vl-catalog.ts",
-    "mini/translation-contract.ts", "conversation-font.ts", "file-formats.ts", "image-data-url.ts", "ui-command.ts",
-    "threads/related.ts", "threads/recency.ts", "skills/semantic-match.ts", "skills/site-matcher.ts",
+    "voice/local-stt-models.ts", "mini/translation-contract.ts", "brand-mark.ts", "workspace-palette.ts", "conversation-font.ts", "file-formats.ts", "image-data-url.ts", "ui-command.ts",
+    "orchestrator/fleet-review.ts", "threads/related.ts", "threads/recency.ts", "skills/semantic-match.ts", "skills/site-matcher.ts",
   ]
     .map(name => [name, `shared/${name}`]),
 ]
@@ -39,7 +39,7 @@ for (const [sourcePath, targetPath] of projections) {
 const sourceDir = fileURLToPath(new URL("../src/llm/", import.meta.url))
 const { outputFiles } = await build({
   absWorkingDir: sourceDir,
-  stdin: { contents: 'export { likelyMultimodal } from "./reasoning-effort"', resolveDir: sourceDir },
+  stdin: { contents: 'export { likelyMultimodal, modelSuggestions, visionModelSuggestions, supportsTemperature } from "./reasoning-effort"\nexport { sameModelEndpoint } from "./protocol"', resolveDir: sourceDir },
   platform: "browser", target: "es2022", bundle: true, format: "iife", globalName: "settingsVision",
   legalComments: "none", charset: "utf8", write: false,
 })

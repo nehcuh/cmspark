@@ -1,3 +1,4 @@
+import { llmProtocol } from "./protocol"
 // Pure config normalization for Side Panel (residual god-file extract from useWebSocket).
 // Companion is secret SoT — masked keys never enter editable UI fields.
 
@@ -42,7 +43,7 @@ export function normalizeConfig(config: any): Partial<LLMConfig> {
     context_compaction_m2:
       typeof llm.context_compaction_m2 === "boolean" ? llm.context_compaction_m2 : undefined,
     // Anthropic P1: wire protocol + Coding Plan gateway-compat profile
-    protocol: llm.protocol === "anthropic" ? "anthropic" : "openai",
+    protocol: llmProtocol(llm.protocol),
     client_header_profile:
       llm.client_header_profile === "claude_code_compat" ? "claude_code_compat" : "none",
     native_vision:
@@ -80,7 +81,7 @@ export function normalizeConfig(config: any): Partial<LLMConfig> {
     const visionKeyMasked = isMaskedApiKey(vision.api_key)
     normalized.vision_api_key = visionKeyMasked ? "" : vision.api_key
     normalized.vision_api_key_set = visionKeyMasked ? true : (vision.api_key ? true : false)
-    normalized.vision_protocol = vision.protocol ?? "openai"
+    normalized.vision_protocol = llmProtocol(vision.protocol)
     normalized.vision_use_main_auth = vision.use_main_auth === true
     normalized.vision_base_url = vision.base_url
     normalized.vision_model_name = vision.model_name

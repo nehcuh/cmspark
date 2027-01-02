@@ -197,7 +197,7 @@ npm --prefix chrome-extension test
 | [代码 dual Pi](../../audit/reviews/qwen3-vl-replace-pi-20260801-143131.md) |
 | [代码 dual Claude](../../audit/reviews/qwen3-vl-replace-claude-20260801-143131.md) |
 | [代码 dual 综合](../../audit/reviews/qwen3-vl-replace-synthesis-20260801-143131.md) |
-| [diff patch](../../audit/reviews/qwen3-vl-replace-diff-20260801-143131.patch) |
+| [diff patch](https://github.com/nehcuh/cmspark/blob/a6ef4d30784df41c171ecb5c4f045588dbda06ed/docs/audit/reviews/qwen3-vl-replace-diff-20260801-143131.patch) |
 
 ---
 

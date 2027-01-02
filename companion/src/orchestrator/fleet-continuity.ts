@@ -3,7 +3,7 @@ import type { LlmConfig } from "../config"
 import type { ThreadManager } from "../threads/thread-manager"
 import { peekNextRunCount } from "../llm/run-queues"
 import { safeSlice, wrapUntrusted } from "../llm/text-sanitize"
-import { isCurrentPlannedWorker } from "./cooperation-plan"
+import { isCurrentPlannedWorker, plannedWorkerSnapshot } from "./cooperation-plan"
 import { workerReportMatches } from "./worker-report"
 import { fleetWorkerEpoch } from "./fleet-supervision"
 import { listTabLocks, releaseIdleWorkerLeases } from "./tab-lease"
@@ -52,9 +52,15 @@ function currentResult(parent: Thread, worker: Thread) {
   return record
 }
 
-export function fleetWorkerStates(tm: ThreadManager, parent: Thread | undefined, active: Active, queued: Active = () => false) {
+export function fleetWorkerStates(tm: ThreadManager, parent: Thread | undefined, active: Active, queued: Active = () => false,
+  current?: (id: string) => boolean) {
   if (!parent) return []
-  return ownedFleetWorkers(tm, parent).map(worker => fleetWorkerState(parent, worker, active, queued))
+  const isCurrent = current ?? plannedWorkerSnapshot(tm, parent.id, active)
+  return ownedFleetWorkers(tm, parent).map(worker => {
+    const state = fleetWorkerState(parent, worker, active, queued)
+    if (state.external_effect_tools?.length || !state.result || isCurrent(worker.id)) return state
+    return { ...state, status: "stale", result: undefined }
+  })
 }
 
 export function fleetWorkerState(parent: Thread, worker: Thread, active: Active, queued: Active = () => false) {
@@ -76,7 +82,7 @@ type FleetState = ReturnType<typeof fleetWorkerStates>[number]
 const statusLabel: Record<string, string> = {
   external_effect_unconfirmed: "外部操作结果待核对", external_effect_reviewed: "外部操作已人工核对",
   collection_unavailable: "报告暂不可读，等待重收", collection_review: "报告待核对，可手动重新收取",
-  completed: "已完成", partial: "部分完成", round_limit: "达到工具轮数上限", error: "执行出错", timeout: "已超时",
+  stale: "依据已更新，旧结果不可用", completed: "已完成", partial: "部分完成", round_limit: "达到工具轮数上限", error: "执行出错", timeout: "已超时",
   aborted: "已取消", security_halt: "安全阻断", interrupted: "已中断", running: "运行中", queued: "排队中",
   paused: "已暂停", needs_collection: "已结束，待收集", not_started: "尚未启动", closed: "已回收", failed: "未完成",
 }

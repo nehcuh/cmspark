@@ -332,7 +332,7 @@ async function initServices() {
   // Only the daemon holding the service lock migrates and reconciles old workers.
   const { recoverWorkerEffects } = await import("./orchestrator/worker-effects")
   recoverWorkerEffects(threadManager)
-  skillEngine = new SkillEngine(getConfig().llm)
+  skillEngine = new SkillEngine(() => getConfig().llm)
   setOutboundContextEngine(skillEngine)
   skillEngine.bindThreadManager(threadManager)
   historyStore = new HistoryStore()
@@ -798,6 +798,9 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
     if (!urlOutcome.ok) return urlOutcome.result
     if (signal?.aborted) return { success: false, error: "Tool call cancelled during admission" }
 
+    const staleWorker = pregate.recheckPlannedWorker?.()
+    if (staleWorker) return staleWorker
+
     // IMAGE_FETCH two-phase gate — extracted to tool/image-fetch-admission.ts (C10-D)
     const imageOutcome = await runImageFetchAdmission({
       signal,
@@ -808,9 +811,10 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
       ws,
       logToolFinish,
       securityConfirmations: confirmations,
-      dispatchToExtension: (id, name, args, peer, meta) => nativeOwner && !nativeOwner.current()
-        ? Promise.resolve({ success: false, error: "DESKTOP_SESSION_STALE" })
-        : dispatchToExtension(id, name, args, peer, { ...meta, ...(taskContext ? { taskContext } : {}) }),
+      dispatchToExtension: async (id, name, args, peer, meta) => {
+        if (nativeOwner && !nativeOwner.current()) return { success: false, error: "DESKTOP_SESSION_STALE" }
+        return pregate.recheckPlannedWorker?.() ?? dispatchToExtension(id, name, args, peer, { ...meta, ...(taskContext ? { taskContext } : {}) })
+      },
       actingThreadId,
       trackTimeoutInFlight: !!mutationHold,
     })
@@ -819,6 +823,9 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
       return imageOutcome
     }
     if (signal?.aborted) return { success: false, error: "Tool call cancelled during admission" }
+
+    const revoked = pregate.recheckPlannedWorker?.()
+    if (revoked) return revoked
 
     // Companion-side tools (executed locally, not forwarded to extension)
     // P2: SoT is companion/src/bridge/companion-tools.ts
@@ -885,6 +892,7 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
           // App tab WP3: tier the gate decided for host_app (audit only).
           appLaunchTier: hostAppTier,
           guiTemplateReceipt,
+          acpApproval: l2Outcome.acpApproval,
           // WP2 (§E.4): computer-task progress events go to every
           // authenticated panel (the owner's own live view).
           broadcast: broadcastToClients,
@@ -989,7 +997,7 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
     // MCP meta tools — Resources/Prompts access (executed locally via McpManager)
     if (toolName === "mcp_list_resources" || toolName === "mcp_read_resource" || toolName === "mcp_get_prompt") {
       try {
-        const result = await executeMcpMetaTool(toolName, finalParams, sessionId, ws, signal, nativeMcpOwner)
+        const result = await executeMcpMetaTool(toolName, finalParams, sessionId, ws, signal, nativeMcpOwner, pregate.recheckPlannedWorker)
         logToolFinish(toolCallId, toolName, startedAt, result)
         return result
       } catch (err: any) {
@@ -1009,7 +1017,7 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
         observationAuth?.authenticated === true && getWsAuthState(ws) === observationAuth &&
         threadManager.get(evidenceScope!.threadId) === observationThread && finalParams.__thread_id === evidenceScope!.threadId
       try {
-        const result = await executeMcpTool(toolName, finalParams, sessionId, ws, startedAt, signal, undefined, nativeMcpOwner)
+        const result = await executeMcpTool(toolName, finalParams, sessionId, ws, startedAt, signal, undefined, nativeMcpOwner, pregate.recheckPlannedWorker)
         if (observationCurrent()) carryMcpWorkspaceObservation(result, result, observationCurrent)
         else carryMcpWorkspaceObservation(result, result, () => false)
         logToolFinish(toolCallId, toolName, startedAt, result)
@@ -1222,11 +1230,9 @@ export async function probeChatModel(
   const { base_url, api_key, model_name } = config.llm
   if (!api_key) return // nothing to probe without a key
 
-  // L10: Anthropic Messages has no OpenAI-style /models listing used by this probe.
-  // Soft-skip so protocol=anthropic never hits Bearer GET {base}/models (wrong auth/shape).
-  // P1 may add protocol-aware listing; P0 does not block startup.
+  // A non-chat endpoint may not implement the OpenAI model list or accept Bearer auth.
   const protocol = config.llm.protocol ?? "openai"
-  if (protocol === "anthropic") {
+  if (protocol !== "openai") {
     return
   }
 

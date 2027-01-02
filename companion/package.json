@@ -1,6 +1,6 @@
 {
   "name": "cmspark-agent",
-  "version": "1.17.1",
+  "version": "1.18.0",
   "description": "Local companion for CMspark Browser Agent — manages LLM calls, skills, threads, and operation history. Now with cross-platform system tray.",
   "bin": {
     "cmspark-agent": "./dist/index.js"
@@ -9,7 +9,7 @@
     "node": ">=22.23.4 <23"
   },
   "scripts": {
-    "prebuild": "node scripts/generate-client-contracts.mjs --check && node scripts/generate-meeting-capture.mjs --check && node scripts/generate-meeting-mp4.mjs --check && node scripts/generate-tray-icons.mjs",
+    "prebuild": "node scripts/generate-client-contracts.mjs --check && node scripts/generate-meeting-capture.mjs --check && node scripts/generate-meeting-mp4.mjs --check",
     "build": "tsc && node scripts/stage-runtime-helpers.mjs",
     "postbuild": "node scripts/stage-win-scripts.mjs --windows-only",
     "test": "node scripts/generate-client-contracts.mjs --check && node scripts/generate-meeting-capture.mjs --check && node scripts/generate-meeting-mp4.mjs --check && node -e \"require('fs').rmSync('.test-dist',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node scripts/run-tests.mjs",
@@ -41,7 +41,7 @@
     "adm-zip": "^0.6.1",
     "cross-spawn": "^7.0.6",
     "gray-matter": "^4.0.3",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.4.1",
     "markdown-it": "15.0.3",
     "node-notifier": "^10.0.1",
     "officeparser": "^7.2.3",
@@ -53,7 +53,7 @@
     "pinyin-pro": "3.29.3",
     "sql.js": "^1.14.1",
     "systray2": "^2.1.4",
-    "ws": "^8.23.1",
+    "ws": "^8.23.4",
     "zod": "4.6.6"
   },
   "devDependencies": {
@@ -69,9 +69,9 @@
   },
   "overrides": {
     "adm-zip": "^0.6.1",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.4.1",
     "gray-matter": {
-      "js-yaml": "3.15.2"
+      "js-yaml": "3.16.1"
     },
     "officeparser": {
       "pdfjs-dist": "6.2.108"

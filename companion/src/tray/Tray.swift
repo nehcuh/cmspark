@@ -92,39 +92,27 @@ var recentThreads: [RecentThread] = []
 // Icon generation (programmatic — no asset files needed)
 // ---------------------------------------------------------------------------
 
-// Same 24-unit geometry as scripts/lib/brand-icon.mjs, drawn at native backing scale.
-func makeStatusIcon(_ status: CompanionStatus, size: NSSize = NSSize(width: 18, height: 18), tint: NSColor? = nil) -> NSImage {
-  let color: NSColor
+// Mini stays self-contained in the signed tray executable. Only these fixed
+// badges enter the SVG. The floating Mini does not receive a service badge.
+func makeStatusIcon(_ status: CompanionStatus, size: NSSize = NSSize(width: 18, height: 18)) -> NSImage {
+  let badge: String
+  let fallback: String
   switch status {
-  case .running: color = NSColor(srgbRed: 22/255, green: 132/255, blue: 93/255, alpha: 1)
-  case .stopped: color = NSColor(srgbRed: 213/255, green: 67/255, blue: 67/255, alpha: 1)
-  case .unknown: color = NSColor(srgbRed: 182/255, green: 124/255, blue: 24/255, alpha: 1)
+  case .running:
+    badge = ##"<circle cx="36" cy="36" r="8" fill="#098456" stroke="#fff" stroke-width="2.4"/>"##
+    fallback = "checkmark.circle.fill"
+  case .stopped:
+    badge = ##"<circle cx="36" cy="36" r="8" fill="#d33340" stroke="#fff" stroke-width="2.4"/><circle cx="36" cy="36" r="3.6" fill="#fff"/>"##
+    fallback = "minus.circle"
+  case .unknown:
+    badge = ##"<path d="M36 27L45 36L36 45L27 36Z" fill="#b4740a" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/>"##
+    fallback = "diamond"
   }
-  let image = NSImage(size: size, flipped: false) { rect in
-    NSGraphicsContext.saveGraphicsState()
-    defer { NSGraphicsContext.restoreGraphicsState() }
-    let transform = NSAffineTransform()
-    transform.translateX(by: rect.minX, yBy: rect.minY)
-    transform.scaleX(by: rect.width / 24, yBy: rect.height / 24)
-    transform.concat()
-    // A hollow center distinguishes stopped even without red/green perception.
-    if status == .stopped {
-      let clip = NSBezierPath(rect: NSRect(x: 0, y: 0, width: 24, height: 24))
-      clip.appendOval(in: NSRect(x: 10.1, y: 10.1, width: 3.8, height: 3.8))
-      clip.windingRule = .evenOdd; clip.addClip()
-    }
-    (tint ?? color).setStroke(); (tint ?? color).setFill()
-    for point in [NSPoint(x: 5, y: 5), NSPoint(x: 5, y: 19), NSPoint(x: 20, y: 12)] {
-      let line = NSBezierPath(); line.move(to: point); line.line(to: NSPoint(x: 12, y: 12))
-      line.lineWidth = 2.3; line.lineCapStyle = .round; line.stroke()
-      NSBezierPath(ovalIn: NSRect(x: point.x-2.3, y: point.y-2.3, width: 4.6, height: 4.6)).fill()
-    }
-    let spark = NSBezierPath()
-    spark.move(to: NSPoint(x: 12, y: 7.5)); spark.line(to: NSPoint(x: 16.5, y: 12))
-    spark.line(to: NSPoint(x: 12, y: 16.5)); spark.line(to: NSPoint(x: 7.5, y: 12)); spark.close(); spark.fill()
-    return true
+  guard let image = MiniAppearance.cat(smiling: true, opaque: true, badge: badge) else {
+    return NSImage(systemSymbolName: fallback, accessibilityDescription: nil) ?? NSImage(size: size)
   }
-  image.isTemplate = false // Preserve explicit run/stop colors in both menu-bar appearances.
+  image.size = size
+  image.isTemplate = false
   return image
 }
 
@@ -184,7 +172,8 @@ private final class MiniOrbButton: NSButton {
       layer?.backgroundColor = NSColor.black.withAlphaComponent(0.01).cgColor
     } else {
       layer?.backgroundColor = MiniAppearance.primary.cgColor
-      idleImage = makeStatusIcon(.running, size: NSSize(width: 26, height: 26), tint: MiniAppearance.onPrimary)
+      idleImage = NSImage(systemSymbolName: "pawprint.fill", accessibilityDescription: nil)
+      contentTintColor = MiniAppearance.onPrimary
       smilingImage = nil
     }
     updateExpression()

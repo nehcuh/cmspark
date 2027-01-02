@@ -11,6 +11,7 @@ import {
 export type RuntimeContextBudgetMode = "m1" | "m2" | "h1"
 
 export type SummarySource = { count: number; sha256: string }
+export type SummaryMemo = { scope: string; projection: SummarySource; memory: string }
 
 /** Later appends preserve this prefix. Edits, eviction and forks invalidate it. */
 export function summarySource(messages: readonly object[], count = messages.length): SummarySource | undefined {
@@ -30,6 +31,7 @@ export interface RuntimeContextBudgetMeta {
   rolling_summary?: string
   summary_sha256?: string
   summary_bytes?: number
+  summary_reuse?: "fresh" | "exact" | "incremental" | "retained"
   source?: SummarySource
   phase?: "pre_loop" | "mid_loop"
   /** H1 structured working memory (request path + chip). */
@@ -67,6 +69,8 @@ export function sanitizeRuntimeContextBudget(raw: unknown): RuntimeContextBudget
   if (typeof o.summary_bytes === "number" && o.summary_bytes >= 0) {
     out.summary_bytes = Math.floor(o.summary_bytes)
   }
+  if (o.summary_reuse === "fresh" || o.summary_reuse === "exact" ||
+      o.summary_reuse === "incremental" || o.summary_reuse === "retained") out.summary_reuse = o.summary_reuse
   if (o.phase === "pre_loop" || o.phase === "mid_loop") {
     out.phase = o.phase
   }

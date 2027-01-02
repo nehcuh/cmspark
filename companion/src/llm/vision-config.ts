@@ -21,7 +21,7 @@ export function resolveVisionLlmConfig(config: VisionConfig, mainConfig?: LlmCon
     claude_code_compat_version: inherited?.claude_code_compat_version ?? config.claude_code_compat_version,
     extra_headers: inherited?.extra_headers ?? config.extra_headers,
     anthropic_version: inherited?.anthropic_version ?? config.anthropic_version,
-    base_url: config.protocol === "anthropic" ? config.base_url : normalizeVisionBaseUrl(config.base_url),
+    base_url: config.protocol === "anthropic" || config.protocol === "gemini" ? config.base_url : normalizeVisionBaseUrl(config.base_url),
     temperature: 0.3, context_window: 100_000,
   }
 }

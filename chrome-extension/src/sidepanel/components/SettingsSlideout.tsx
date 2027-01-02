@@ -1,3 +1,8 @@
+import {
+  isTinyAsrModelId, localModelLabel, TINYASR_MODEL_IDS, TINYASR_PACKS, type SttModelId, type TinyAsrModelId,
+} from "../../shared/voice/local-stt-models"
+import { ProtocolOptions } from "./ProtocolOptions"
+import { LLM_PRESETS, llmProtocol, protocolInfo, sameModelEndpoint, NEW_ENDPOINT_KEY } from "../utils/protocol"
 import { QWEN_VL_DEFAULT_VARIANT, QWEN_VL_VARIANTS, type QwenVlVariant } from "../../shared/computer/qwen-vl-catalog"
 import { DesktopMaximumDialog } from "./DesktopMaximumDialog"
 // Settings slideout panel for LLM configuration + NetSec (migrated from 场景 panel)
@@ -35,7 +40,7 @@ import {
 import { Modal } from "./ui/Modal"
 import { isVisibleFocusTarget, restoreFocusReturn } from "../navigation/focus-return"
 import { connectionLabel, tokens } from "../ui/tokens"
-import { effortLevels, modelSpec, modelSuggestions, reasoningWireEffort, type ReasoningEffort } from "../utils/reasoning-effort"
+import { effortLevels, geminiThinkingConfig, modelSpec, modelSuggestions, supportsTemperature, visionModelSuggestions, reasoningWireEffort, type ReasoningEffort } from "../utils/reasoning-effort"
 import { CHAT_OUTPUT_LIMIT_MAX, calculateChatOutputBudget, effectiveContextWindow, isChatOutputLimit } from "../utils/chat-output-policy"
 import { UserEnvSection } from "./UserEnvSection"
 import { SiteCounterSettingsSection } from "./SiteCounterSettingsSection"
@@ -44,7 +49,7 @@ import { CapabilityProfileSection } from "./CapabilityProfileSection"
 import { OutboundMcpSettingsSection } from "./OutboundMcpSettingsSection"
 import { CodingHandoffSettingsSection } from "./CodingHandoffSettingsSection"
 import { ProjectDirectorySettingsSection } from "./ProjectDirectorySettingsSection"
-import { SettingsNavRow, SettingsPage } from "./SettingsPage"
+import { SettingsCategoryIcon, SettingsNavRow, SettingsPage } from "./SettingsPage"
 import { SettingsModelUses } from "./SettingsModelUses"
 import { ModelCenterControls, type ModelCenterSyncReceipt } from "./ModelCenterControls"
 import { TranslationModelControls, type ConfigSaveReceipt, type TranslationFooterControl } from "./TranslationModelControls"
@@ -154,7 +159,7 @@ import {
   readStoredExternalPrivacyAck,
   writeStoredExternalPrivacyAck,
 } from "../voice/external-asr-ui"
-import { detectSpeechRecognition, normalizeChatDictationLanguage } from "../voice/detect"
+import { detectSpeechRecognition, dictationLanguages, normalizeChatDictationLanguage } from "../voice/detect"
 import {
   VISION_COPY,
   extractHostname,
@@ -297,6 +302,8 @@ export function SettingsSlideout() {
     target: ExternalSaveTarget
     resolve: (outcome: FooterLaneOutcome) => void
   } | null>(null)
+  const [modelFamily, setModelFamily] = useState<"whisper" | "tinyasr" | null>(null)
+  const [previewPack, setPreviewPack] = useState<TinyAsrModelId | null>(null)
   const [otherWhisperOpen, setOtherWhisperOpen] = useState(false)
   /** Local-only: modelId user clicked download on, until companion state/progress arrives. */
   const [voicePendingDownload, setVoicePendingDownload] = useState<string | null>(null)
@@ -910,9 +917,14 @@ export function SettingsSlideout() {
       Object.assign(config, { [key]: draft.value[key] })
     }
   }
+  const format = protocolInfo(config.protocol)
+  const keyForOtherService = state.companionConfig?.api_key_set && !sameModelEndpoint(state.config.base_url, config.base_url)
+  const hasVisionKey = state.companionConfig?.vision_api_key_set && sameModelEndpoint(state.config.vision_base_url, config.vision_base_url)
   const spec = modelSpec(config.protocol, config.base_url, config.model_name, config.reasoning_effort)
   const support = spec?.support ?? "unsupported"
   const wireEffort = reasoningWireEffort(support, config.reasoning_effort)
+  const geminiThinking = config.protocol === "gemini" ? geminiThinkingConfig(spec, wireEffort) : undefined
+  const canSetTemperature = supportsTemperature(config.protocol, config.base_url, config.model_name)
   const toggleOnly = support === "switch" || support === "adaptive-switch"
   const budget = calculateChatOutputBudget(effectiveContextWindow(config.context_window).effective, spec, config.max_tokens, config.reasoning_effort)
   const saveBlocked = settingsSaveDisabled(state.configHydratedFromCompanion) || !draft ||
@@ -1175,6 +1187,9 @@ export function SettingsSlideout() {
     })
   }
 
+  const chatLanguages = dictationLanguages(
+    state.voiceModel?.sttEngine === "local" ? state.voiceModel.localModelId : undefined, localValues.chatDictationLanguage,
+  )
   const modelState = state.voiceModel
   const selectedModelReady = !!modelState?.localModelId && modelState.models[modelState.localModelId]?.status === "ready"
   const systemReady = state.voiceSystemState?.platform === "win32" && state.voiceSystemState?.helper?.ok === true && state.voiceSystemState?.systemSpeech?.available === true
@@ -1803,7 +1818,7 @@ export function SettingsSlideout() {
       base_url: config.base_url,
       model_name: config.model_name,
       native_vision: config.native_vision || "auto",
-      protocol: config.protocol === "anthropic" ? "anthropic" : "openai",
+      protocol: format.id,
       client_header_profile:
         config.protocol === "anthropic" && config.client_header_profile === "claude_code_compat"
           ? "claude_code_compat"
@@ -1862,7 +1877,7 @@ export function SettingsSlideout() {
         <div className="cm-settings-layout">
           <nav aria-label="设置分类" className="cm-settings-nav" hidden={!activeCategory}>
             {settingsCategories.map(category => <button type="button" key={category} aria-current={activeCategory === category ? "page" : undefined}
-              onClick={() => selectSettingsCategory(category)}>{SETTINGS_CATEGORIES[category].title}</button>)}
+              onClick={() => selectSettingsCategory(category)}><SettingsCategoryIcon category={category} />{SETTINGS_CATEGORIES[category].title}</button>)}
           </nav>
           <div ref={settingsBody} className="cm-settings-body" style={styles.body} {...(footerBusy ? { inert: "" } : {})}>
             {settingsRoute.view !== "home" && <button type="button" className="cm-settings-back" onClick={goBackInSettings}>
@@ -1962,56 +1977,80 @@ export function SettingsSlideout() {
           <p className="cm-settings-note">默认连接适用于对话、听写纠错、继承默认模型的会议纪要、使用主模型的活动提取和后台任务。启用主模型看图时，附图也使用该连接。</p>
 
           <div style={styles.field}>
-            <label style={styles.label}>API 协议</label>
-            <select
+            <label style={styles.label}>快速配置</label>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {LLM_PRESETS.map(({ id, base, model, label }) => (
+                <button key={base + id} type="button" style={styles.toggleBtn}
+                  onClick={() => dispatch({
+                    type: "EDIT_SETTINGS_DRAFT",
+                    config: { protocol: id, base_url: base, model_name: model, client_header_profile: "none" },
+                  })}>
+                  {label}
+                </button>
+              ))}
+              <button
+                type="button"
+                style={styles.toggleBtn}
+                onClick={() =>
+                  dispatch({
+                    type: "EDIT_SETTINGS_DRAFT",
+                    config: {
+                      protocol: "anthropic",
+                      client_header_profile: "claude_code_compat",
+                      base_url: "", api_key: "",
+                    },
+                  })
+                }
+              >
+                Coding Plan 中继
+              </button>
+            </div>
+          </div>
+
+          <div style={styles.field}>
+            <label style={styles.label} htmlFor="chat-protocol">API 协议</label>
+            <select id="chat-protocol"
               style={styles.input}
-              value={config.protocol === "anthropic" ? "anthropic" : "openai"}
+              value={format.id}
               onChange={e => {
-                const protocol = e.target.value === "anthropic" ? "anthropic" as const : "openai" as const
+                const protocol = llmProtocol(e.target.value)
                 dispatch({
                   type: "EDIT_SETTINGS_DRAFT",
                   config: {
                     protocol,
                     // Leaving anthropic clears compat profile (only valid under anthropic)
-                    ...(protocol === "openai" ? { client_header_profile: "none" as const } : {}),
+                    ...(protocol !== "anthropic" ? { client_header_profile: "none" as const } : {}),
                   },
                 })
               }}
             >
-              <option value="openai">OpenAI-compatible（默认）</option>
-              <option value="anthropic">Anthropic Messages</option>
+              <ProtocolOptions />
             </select>
             <div style={styles.helpText}>
-              {config.protocol === "anthropic"
-                ? "Anthropic 协议走 /messages（x-api-key）。内部工具循环不变。"
-                : "默认 OpenAI Chat Completions（DeepSeek / 多数中继）。"}
+              请求路径 <code>{format.path}</code> · <span style={{ whiteSpace: "nowrap" }}>默认鉴权 {format.auth}</span>
+              {format.id === "openai" && " · Chat Completions"}
             </div>
           </div>
 
           <div style={styles.field}>
-            <label style={styles.label}>服务地址（Base URL）</label>
-            <input
+            <label style={styles.label} htmlFor="chat-base-url">服务地址（Base URL）</label>
+            <input id="chat-base-url"
               style={styles.input}
               type="text"
               value={config.base_url}
               onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { base_url: e.target.value } })}
-              placeholder={
-                config.protocol === "anthropic"
-                  ? "https://api.anthropic.com 或中继 https://host/v1"
-                  : "https://api.deepseek.com/v1 或 http://10.x.x.x/v1"
-              }
+              placeholder={format.base}
             />
             <div style={styles.helpText}>
-              {config.protocol === "anthropic"
-                ? "将拼到 /messages；勿混用 /chat/completions。官方 Anthropic 主机不要开下方兼容头。"
-                : "支持内网 OpenAI 兼容服务（如 http://10.x.x.x/v1）。云元数据地址仍会被拒绝。"}
+              {keyForOtherService && !config.api_key ? NEW_ENDPOINT_KEY :
+                config.base_url === format.base ? "使用官方服务。也可以填写兼容网关的地址。" : <>官方地址 <code>{format.base}</code></>}
             </div>
           </div>
 
           <div style={styles.field}>
-            <label style={styles.label}>
+            <label style={styles.label} htmlFor="chat-provider-key">
               API Key{" "}
-              {!config.api_key && state.companionConfig?.api_key_set && (
+              {!keyForOtherService && !config.api_key && state.companionConfig?.api_key_set && (
                 <span style={{
                   fontSize: 10, fontWeight: 500, marginLeft: 6,
                   padding: "1px 6px", borderRadius: 8,
@@ -2025,17 +2064,17 @@ export function SettingsSlideout() {
               <input
                 style={{ ...styles.input, flex: 1 }}
                 type={showKey ? "text" : "password"}
-                value={config.api_key}
+                id="chat-provider-key" value={config.api_key}
                 onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { api_key: e.target.value } })}
-                placeholder={state.companionConfig?.api_key_set ? "（已配置，留空保持不变；输入新值覆盖）" : "sk-..."}
+                placeholder={!keyForOtherService && state.companionConfig?.api_key_set ? "留空沿用已保存的密钥" : "输入此服务的 API Key"}
               />
               <button style={styles.toggleBtn} onClick={() => setShowKey(!showKey)}>
                 {showKey ? "隐藏" : "显示"}
               </button>
             </div>
-            {!config.api_key && state.companionConfig?.api_key_set && (
+            {!keyForOtherService && !config.api_key && state.companionConfig?.api_key_set && (
               <div style={{ fontSize: 11, color: tokens.success, marginTop: 4 }}>
-                ✓ Companion 已保存 API Key 并正常工作。如需更换，请在上方输入新值；留空保存将沿用现有密钥。
+                留空沿用此地址已保存的 API Key。
               </div>
             )}
           </div>
@@ -2067,62 +2106,8 @@ export function SettingsSlideout() {
           )}
 
           <div style={styles.field}>
-            <label style={styles.label}>快速配置</label>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              <button
-                type="button"
-                style={styles.toggleBtn}
-                onClick={() =>
-                  dispatch({
-                    type: "EDIT_SETTINGS_DRAFT",
-                    config: {
-                      protocol: "openai",
-                      client_header_profile: "none",
-                      base_url: "https://api.deepseek.com/v1",
-                    },
-                  })
-                }
-              >
-                OpenAI 兼容
-              </button>
-              <button
-                type="button"
-                style={styles.toggleBtn}
-                onClick={() =>
-                  dispatch({
-                    type: "EDIT_SETTINGS_DRAFT",
-                    config: {
-                      protocol: "anthropic",
-                      client_header_profile: "none",
-                      base_url: "https://api.anthropic.com",
-                    },
-                  })
-                }
-              >
-                Anthropic Messages
-              </button>
-              <button
-                type="button"
-                style={styles.toggleBtn}
-                onClick={() =>
-                  dispatch({
-                    type: "EDIT_SETTINGS_DRAFT",
-                    config: {
-                      protocol: "anthropic",
-                      client_header_profile: "claude_code_compat",
-                      base_url: "",
-                    },
-                  })
-                }
-              >
-                Coding Plan 中继
-              </button>
-            </div>
-          </div>
-
-          <div style={styles.field}>
-            <label style={styles.label}>模型名称</label>
-            <input
+            <label style={styles.label} htmlFor="chat-model-name">模型名称</label>
+            <input id="chat-model-name"
               style={styles.input}
               list="model-options"
               type="text"
@@ -2151,7 +2136,8 @@ export function SettingsSlideout() {
             </select>
             <div style={styles.helpText}>
               {!wireEffort ? "当前服务或模型暂未确认支持可调档位。"
-                : toggleOnly ? "该型号支持开启或关闭思考。" : `实际发送 ${wireEffort}。思考和正文共用单次输出预算。`}
+                : geminiThinking?.thinkingBudget ? `思考预算为 ${geminiThinking.thinkingBudget.toLocaleString("zh-CN")} 个 token。思考和正文共用单次输出预算。`
+                : toggleOnly ? "该型号支持开启或关闭思考。" : `实际发送 ${geminiThinking?.thinkingLevel ?? wireEffort}。思考和正文共用单次输出预算。`}
             </div>
           </div>
 
@@ -2196,8 +2182,12 @@ export function SettingsSlideout() {
           </div>
 
           <div style={styles.field}>
-            <label style={styles.label}>温度： {(config.temperature ?? 0.7).toFixed(1)}</label>
+            <label htmlFor="chat-temperature" style={styles.label}>温度{canSetTemperature ? ` · ${(config.temperature ?? 0.7).toFixed(1)}` : ""}</label>
+            {!canSetTemperature && <div style={styles.helpText}>使用模型默认值，请求中会省略温度。</div>}
             <input
+              id="chat-temperature"
+              disabled={!canSetTemperature}
+              hidden={!canSetTemperature}
               style={{ width: "100%" }}
               type="range"
               min={0}
@@ -2353,9 +2343,26 @@ export function SettingsSlideout() {
                   style={{ border: 0, padding: 0, margin: 0, minWidth: 0, opacity: reusing ? 0.5 : 1 }}
                 >
               <div style={styles.field}>
-                <label style={styles.label}>
+                <label style={styles.label} htmlFor="vision-protocol">视觉协议</label>
+                <select id="vision-protocol" style={styles.input} value={config.vision_protocol || "openai"} onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_protocol: llmProtocol(e.target.value), vision_use_main_auth: false } })}>
+                  <ProtocolOptions />
+                </select>
+              </div>
+              <div style={styles.field}>
+                <label style={styles.label} htmlFor="vision-base-url">服务地址（Base URL）</label>
+                <input id="vision-base-url"
+                  style={styles.input}
+                  type="text"
+                  value={config.vision_base_url || "http://localhost:11434/v1"}
+                  onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_base_url: e.target.value } })}
+                  placeholder={protocolInfo(config.vision_protocol).base}
+                />
+              </div>
+
+              <div style={styles.field}>
+                <label style={styles.label} htmlFor="vision-provider-key">
                   API Key{" "}
-                  {!config.vision_api_key && state.companionConfig?.vision_api_key_set && (
+                  {!config.vision_api_key && hasVisionKey && (
                     <span style={{
                       fontSize: 10, fontWeight: 500, marginLeft: 6,
                       padding: "1px 6px", borderRadius: 8,
@@ -2369,40 +2376,23 @@ export function SettingsSlideout() {
                   <input
                     style={{ ...styles.input, flex: 1 }}
                     type={showKey ? "text" : "password"}
-                    value={config.vision_api_key || ""}
+                    id="vision-provider-key" value={config.vision_api_key || ""}
                     onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_api_key: e.target.value } })}
                     placeholder={
-                      state.companionConfig?.vision_api_key_set
+                      hasVisionKey
                         ? "（已配置，留空保持不变；输入新值覆盖）"
-                        : "本地 Ollama 可留空；云端需填写（或与主模型相同后保存继承）"
+                        : "输入视觉模型的 API Key"
                     }
                   />
                 </div>
                 <div style={styles.helpText}>
-                  本地 loopback 可留空；非本机端点需真实 Key。与主模型 URL/Model 相同时，保存会继承主 Key。
+                  本地服务可留空。协议、地址和型号与主模型都相同时，可沿用主模型密钥。
                 </div>
               </div>
 
               <div style={styles.field}>
-                <label style={styles.label}>视觉协议</label>
-                <select style={styles.input} value={config.vision_protocol || "openai"} onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_protocol: e.target.value as "openai" | "anthropic", vision_use_main_auth: false } })}>
-                  <option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic Messages</option>
-                </select>
-              </div>
-              <div style={styles.field}>
-                <label style={styles.label}>服务地址（Base URL）</label>
-                <input
-                  style={styles.input}
-                  type="text"
-                  value={config.vision_base_url || "http://localhost:11434/v1"}
-                  onChange={e => dispatch({ type: "EDIT_SETTINGS_DRAFT", config: { vision_base_url: e.target.value } })}
-                  placeholder="http://localhost:11434/v1 或云端 OpenAI 兼容端点"
-                />
-              </div>
-
-              <div style={styles.field}>
-                <label style={styles.label}>模型名称</label>
-                <input
+                <label style={styles.label} htmlFor="vision-model-name">模型名称</label>
+                <input id="vision-model-name"
                   style={styles.input}
                   list="vision-model-options"
                   type="text"
@@ -2411,13 +2401,7 @@ export function SettingsSlideout() {
                   placeholder="输入模型名称或从列表选择"
                 />
                 <datalist id="vision-model-options">
-                  <option value="llava:7b" />
-                  <option value="llava:13b" />
-                  <option value="minicpm-v" />
-                  <option value="qwen2.5vl:3b" />
-                  <option value="moondream2" />
-                  <option value="gpt-4o" />
-                  <option value="glm-4.6v" />
+                  {visionModelSuggestions(config.vision_protocol, config.vision_base_url).map(model => <option key={model} value={model} />)}
                 </datalist>
               </div>
 
@@ -2531,7 +2515,7 @@ export function SettingsSlideout() {
               <option value="always_open">始终展开</option>
             </select>
             <div style={styles.helpText}>
-              仅影响 Side Panel 显示。历史消息不会把思考回灌给模型（省 token / 兼容 Anthropic）。
+              只影响侧栏显示。已完成对话的思考内容不会加入后续消息。
             </div>
           </div>
           </SettingsPage>
@@ -2604,12 +2588,13 @@ export function SettingsSlideout() {
           <div style={styles.field}>
             <label style={styles.label} htmlFor="chat-dictation-language">聊天听写语言</label>
             <select id="chat-dictation-language" data-testid="chat-dictation-language" style={styles.select}
-              value={localValues.chatDictationLanguage}
+              value={chatLanguages.language}
               disabled={localSaving}
               onChange={e => editLocal("chatDictationLanguage", normalizeChatDictationLanguage(e.target.value))}>
-              <option value="zh-CN">中文（普通话）</option>
-              <option value="en-US">English (US)</option>
+              {chatLanguages.options.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
             </select>
+            {state.voiceModel?.sttEngine === "local" && isTinyAsrModelId(state.voiceModel.localModelId) &&
+              <p className="cm-settings-note">仅显示当前 TinyASR 语言包支持的语言。可在「听写引擎」中更换语言包。</p>}
             {state.voiceModel?.sttEngine === "external" && state.voiceModel.external?.style === "deepseek" && (
               <p className="cm-settings-note">当前 DeepSeek 转写服务自行识别录音语言。</p>
             )}
@@ -2808,6 +2793,13 @@ export function SettingsSlideout() {
               const recommendedId: WhisperSettingsModelId = WHISPER_SETTINGS_MODEL_IDS.find(id => id === proposedId) ?? RECOMMENDED_WHISPER_MODEL_ID
               const activeId = voiceModel?.localModelId || recommendedId
               const activeReady = voiceModel?.models?.[activeId]?.status === "ready"
+              const packs = TINYASR_MODEL_IDS.filter(id => voiceModel?.models?.[id])
+              const tinyActive = isTinyAsrModelId(activeId)
+              const showTiny = packs.length > 0 && (modelFamily ? modelFamily === "tinyasr" : tinyActive)
+              const pack = previewPack && packs.includes(previewPack) ? previewPack
+                : tinyActive && packs.includes(activeId) ? activeId : packs[0]
+              const previewingAnother = showTiny ? pack !== activeId : tinyActive
+              const selectedModel = tinyActive ? localModelLabel(activeId) : "Whisper · " + activeId
               const canEnableLocal = activeReady
               const privacyEngine: "browser" | "local" | "system" =
                 engineDraft === "local" || committedLocal
@@ -2816,7 +2808,7 @@ export function SettingsSlideout() {
                     ? "system"
                     : "browser"
 
-              const renderModelRow = (modelId: WhisperSettingsModelId, isRecommended: boolean) => {
+              const renderModelRow = (modelId: SttModelId, isRecommended: boolean) => {
                 const entry = voiceModel?.models?.[modelId]
                 const status = entry?.status || "absent"
                 const pendingStart = voicePendingDownload === modelId
@@ -2829,14 +2821,16 @@ export function SettingsSlideout() {
                   : downloading && progress?.modelId === modelId
                     ? progressPercent(progress.receivedBytes, progress.totalBytes)
                     : null
-                const isActive = committedLocal && activeId === modelId
+                const isActive = activeId === modelId && status === "ready"
+                const tiny = isTinyAsrModelId(modelId)
                 return (
                   <div
                     key={modelId}
+                    data-voice-model={modelId}
                     style={{
                       marginTop: isRecommended ? 8 : 6,
-                      padding: "8px 8px 6px",
-                      borderRadius: 6,
+                      padding: "12px",
+                      borderRadius: 10,
                       border: `1px solid ${tokens.border}`,
                       background: isRecommended ? tokens.bgMuted : tokens.bgElevated,
                     }}
@@ -2850,28 +2844,30 @@ export function SettingsSlideout() {
                         fontSize: 12,
                       }}
                     >
-                      <span style={{ fontWeight: isRecommended ? 600 : 500, color: tokens.text }}>
-                        {isRecommended ? `${RECOMMENDED_ROW_PREFIX}: ${modelId}` : modelId}
+                      <span style={{ fontWeight: 600, color: tokens.text }}>
+                        {isRecommended ? `${RECOMMENDED_ROW_PREFIX}: ${modelId}` : localModelLabel(modelId)}
                         {modelId === "large-v3-turbo" ? (
                           <div style={{ fontSize: 10, color: tokens.textMuted, marginTop: 2 }}>
                             仅终稿识别（无实时出字）；速度取决于识别后端
                           </div>
                         ) : null}
-                        {isActive ? " · 活动" : ""}
+                        {isActive ? committedLocal ? " · 使用中" : " · 已选中" : ""}
                       </span>
-                      <span style={{ width: "100%", fontSize: 10, color: tokens.textMuted }}>
-                        {whisperModelMetaLine(modelId)}
-                        {voiceModel?.modelPrewarm &&
+                      <span style={{ width: "100%", fontSize: 12, color: tokens.textSecondary }}>
+                        {tiny
+                          ? entry?.downloadBytes ? (entry.downloadBytes / 1_000_000).toFixed(1) + " MB · 含语音检测" : "本机单语言识别"
+                          : whisperModelMetaLine(modelId)}
+                        {!tiny && voiceModel?.modelPrewarm &&
                         voiceModel.prewarmStatus === "fail" &&
                         isActive
                           ? " · 预热失败"
                           : ""}
                       </span>
-                      <span style={{ color: tokens.textMuted, fontSize: 11 }}>
+                      <span style={{ color: tokens.textSecondary, fontSize: 12 }}>
                         {pendingStart
                           ? VOICE_STATUS_STARTING_DOWNLOAD
                           : modelStatusLabel(status)}
-                        {typeof entry?.bytesOnDisk === "number" && entry.bytesOnDisk > 0
+                        {(!tiny || status !== "ready") && typeof entry?.bytesOnDisk === "number" && entry.bytesOnDisk > 0
                           ? ` · ${(entry.bytesOnDisk / (1024 * 1024)).toFixed(0)} MB`
                           : ""}
                       </span>
@@ -2917,7 +2913,8 @@ export function SettingsSlideout() {
                       ) : (
                         <button
                           type="button"
-                          style={styles.secondaryBtn}
+                          style={tiny ? { ...styles.secondaryBtn, color: tokens.userBubbleText, background: tokens.accent, borderColor: tokens.accent } : styles.secondaryBtn}
+                          disabled={modelDownloading || !!downloadingBinary || entry?.error === "tinyasr-runtime-missing"}
                           onClick={() => {
                             clearVoiceErr()
                             setVoicePendingDownload(modelId)
@@ -3200,142 +3197,179 @@ export function SettingsSlideout() {
                         </div>
                       )}
 
-                      {voiceModel?.hardware && <div style={styles.helpText}>
-                        本机：{voiceModel.hardware.cpu} · {voiceModel.hardware.logicalCores} 逻辑核心 · {voiceModel.hardware.memoryGB} GB 内存。
-                        建议仅参考硬件资源；实际速度取决于识别后端。模型需自行下载和启用。
-                      </div>}
-                      {voiceModel?.metalCandidate && (
-                        <MetalCandidateNotice
-                          onChoose={() => {
-                            clearVoiceErr()
-                            sendVoice({ type: "voice.binary.download", backend: "metal" })
-                          }}
-                        />
+                      {packs.length > 0 && (
+                        <div className="cm-voice-family" role="group" aria-label="本机模型系列">
+                          <button type="button" aria-pressed={!showTiny} onClick={() => setModelFamily("whisper")}>Whisper</button>
+                          <button type="button" aria-pressed={showTiny} onClick={() => setModelFamily("tinyasr")}>TinyASR</button>
+                        </div>
                       )}
-                      <WhisperAccelerationSettings
-                        acceleration={voiceModel?.acceleration}
-                        progress={binaryProgress}
-                        error={state.voiceBinaryError}
-                        modelDownloading={modelDownloading}
-                        onInstall={(backend) => {
-                          clearVoiceErr()
-                          sendVoice({ type: "voice.binary.download", backend })
-                        }}
-                        onCancel={(backend) => {
-                          clearVoiceErr()
-                          sendVoice({ type: "voice.binary.cancel", backend })
-                        }}
-                      />
-                      {renderModelRow(recommendedId, true)}
+                      {previewingAnother && (
+                        <p role="status" aria-label="当前本机模型" className="cm-settings-note">
+                          当前选择 <strong>{selectedModel}</strong> · {activeReady ? committedLocal ? "使用中" : "已就绪" : "未就绪"}
+                        </p>
+                      )}
+                      {showTiny ? (
+                        <>
+                          <label style={styles.label} htmlFor="tinyasr-language-pack">选择要下载或管理的语言包</label>
+                          <select id="tinyasr-language-pack" style={styles.select} value={pack}
+                            onChange={event => { if (isTinyAsrModelId(event.target.value)) setPreviewPack(event.target.value) }}>
+                            {packs.map(id => <option key={id} value={id}>
+                              {TINYASR_PACKS[id].label} · {modelStatusLabel(voiceModel?.models?.[id]?.status || "absent")}
+                            </option>)}
+                          </select>
+                          {renderModelRow(pack, false)}
+                          <p className="cm-settings-note">
+                            {previewingAnother && (voiceModel?.models?.[pack]?.status === "ready"
+                              ? "点「设为活动」切换到这个语言包。"
+                              : "下载后点「设为活动」切换语言包。")}
+                            {!committedLocal && "首次使用还需启用本机转写。"}
+                            聊天和会议每次可选一种语言。音频在本机处理，模型不可用时停止听写。
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          {voiceModel?.hardware && <div style={styles.helpText}>
+                            本机：{voiceModel.hardware.cpu} · {voiceModel.hardware.logicalCores} 逻辑核心 · {voiceModel.hardware.memoryGB} GB 内存。
+                            建议仅参考硬件资源；实际速度取决于识别后端。模型需自行下载和启用。
+                          </div>}
+                          {voiceModel?.metalCandidate && (
+                            <MetalCandidateNotice
+                              onChoose={() => {
+                                clearVoiceErr()
+                                sendVoice({ type: "voice.binary.download", backend: "metal" })
+                              }}
+                            />
+                          )}
+                          <WhisperAccelerationSettings
+                            acceleration={voiceModel?.acceleration}
+                            progress={binaryProgress}
+                            error={state.voiceBinaryError}
+                            modelDownloading={modelDownloading}
+                            onInstall={(backend) => {
+                              clearVoiceErr()
+                              sendVoice({ type: "voice.binary.download", backend })
+                            }}
+                            onCancel={(backend) => {
+                              clearVoiceErr()
+                              sendVoice({ type: "voice.binary.cancel", backend })
+                            }}
+                          />
+                          {renderModelRow(recommendedId, true)}
 
-                      <button
-                        type="button"
-                        style={{
-                          marginTop: 8,
-                          fontSize: 12,
-                          border: "none",
-                          background: "transparent",
-                          color: tokens.textSecondary,
-                          cursor: "pointer",
-                          padding: 0,
-                        }}
-                        onClick={() => setOtherWhisperOpen((o) => !o)}
-                      >
-                        {OTHER_MODELS_TOGGLE} {otherWhisperOpen ? "▾" : "▸"}
-                      </button>
-                      {otherWhisperOpen &&
-                        WHISPER_SETTINGS_MODEL_IDS.filter(id => id !== recommendedId).map(id => renderModelRow(id, false))}
+                          <button
+                            type="button"
+                            style={{
+                              marginTop: 8,
+                              fontSize: 12,
+                              border: "none",
+                              background: "transparent",
+                              color: tokens.textSecondary,
+                              cursor: "pointer",
+                              padding: 0,
+                            }}
+                            onClick={() => setOtherWhisperOpen((o) => !o)}
+                          >
+                            {OTHER_MODELS_TOGGLE} {otherWhisperOpen ? "▾" : "▸"}
+                          </button>
+                          {otherWhisperOpen &&
+                            WHISPER_SETTINGS_MODEL_IDS.filter(id => id !== recommendedId).map(id => renderModelRow(id, false))}
+                        </>
+                      )}
 
                       {voiceModel && (
                         <>
                           <div style={{ ...styles.helpText, marginTop: 8 }}>
                             {formatDiskUsage(voiceModel.diskUsedMB, voiceModel.diskBudgetMB)}（含说话人分离模型）
                           </div>
-                          <div style={{ ...styles.helpText, marginTop: 2 }}>
-                            {binaryStatusLine(voiceModel.binary)}
-                          </div>
-                          {(canDownloadWhisperBinary(voiceModel.binary) || downloadingBinary === "cpu") && (
-                            <div style={{ marginTop: 6 }}>
-                              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" as const }}>
-                                <button
-                                  type="button"
-                                  style={styles.secondaryBtn}
-                                  disabled={!!voiceModel.acceleration && !!downloadingBinary}
-                                  onClick={() => {
-                                    clearVoiceErr()
-                                    sendVoice({ type: "voice.binary.download" })
-                                  }}
-                                >
-                                  安装本机听写组件
-                                </button>
-                                <button
-                                  type="button"
-                                  style={styles.secondaryBtn}
-                                  disabled={(downloadingBinary !== undefined && downloadingBinary !== "cpu") || binaryProgress?.phase === "cancelling"}
-                                  onClick={() => {
-                                    clearVoiceErr()
-                                    sendVoice({ type: "voice.binary.cancel" })
-                                  }}
-                                >
-                                  取消安装
-                                </button>
+                          {!showTiny && (
+                            <>
+                              <div style={{ ...styles.helpText, marginTop: 2 }}>
+                                {binaryStatusLine(voiceModel.binary)}
                               </div>
-                              <div style={{ ...styles.helpText, marginTop: 4 }}>
-                                macOS：优先用安装包内置组件；若缺失则从本机 Homebrew whisper-cpp
-                                拷贝（需已 brew install whisper-cpp）。Windows 为 HTTPS 自动下载。
-                              </div>
-                            </div>
-                          )}
-                          {binaryProgress?.backend === "cpu" && (
-                            <div style={{ ...styles.helpText, marginTop: 4 }}>
-                              组件下载：{binaryProgress.phase === "cancelling" ? "正在取消安装" : binaryProgress.phase ?? "正在准备安装"}
-                              {binaryProgress.totalBytes
-                                ? ` ${progressPercent(binaryProgress.receivedBytes ?? 0, binaryProgress.totalBytes)}%`
-                                : ""}
-                              {binaryProgress.file && ` · ${binaryProgress.file}`}
-                            </div>
-                          )}
-                          {state.voiceBinaryError?.backend === "cpu" && (
-                            <div role="alert" style={{ ...styles.helpText, marginTop: 4, color: tokens.danger }}>
-                              {state.voiceBinaryError.message}
-                            </div>
-                          )}
+                              {(canDownloadWhisperBinary(voiceModel.binary) || downloadingBinary === "cpu") && (
+                                <div style={{ marginTop: 6 }}>
+                                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" as const }}>
+                                    <button
+                                      type="button"
+                                      style={styles.secondaryBtn}
+                                      disabled={!!voiceModel.acceleration && !!downloadingBinary}
+                                      onClick={() => {
+                                        clearVoiceErr()
+                                        sendVoice({ type: "voice.binary.download" })
+                                      }}
+                                    >
+                                      安装本机听写组件
+                                    </button>
+                                    <button
+                                      type="button"
+                                      style={styles.secondaryBtn}
+                                      disabled={(downloadingBinary !== undefined && downloadingBinary !== "cpu") || binaryProgress?.phase === "cancelling"}
+                                      onClick={() => {
+                                        clearVoiceErr()
+                                        sendVoice({ type: "voice.binary.cancel" })
+                                      }}
+                                    >
+                                      取消安装
+                                    </button>
+                                  </div>
+                                  <div style={{ ...styles.helpText, marginTop: 4 }}>
+                                    macOS：优先用安装包内置组件；若缺失则从本机 Homebrew whisper-cpp
+                                    拷贝（需已 brew install whisper-cpp）。Windows 为 HTTPS 自动下载。
+                                  </div>
+                                </div>
+                              )}
+                              {binaryProgress?.backend === "cpu" && (
+                                <div style={{ ...styles.helpText, marginTop: 4 }}>
+                                  组件下载：{binaryProgress.phase === "cancelling" ? "正在取消安装" : binaryProgress.phase ?? "正在准备安装"}
+                                  {binaryProgress.totalBytes
+                                    ? ` ${progressPercent(binaryProgress.receivedBytes ?? 0, binaryProgress.totalBytes)}%`
+                                    : ""}
+                                  {binaryProgress.file && ` · ${binaryProgress.file}`}
+                                </div>
+                              )}
+                              {state.voiceBinaryError?.backend === "cpu" && (
+                                <div role="alert" style={{ ...styles.helpText, marginTop: 4, color: tokens.danger }}>
+                                  {state.voiceBinaryError.message}
+                                </div>
+                              )}
 
-                          <label
-                            style={{
-                              display: "flex",
-                              alignItems: "flex-start",
-                              gap: 8,
-                              marginTop: 10,
-                              cursor: "pointer",
-                              fontSize: 12,
-                              lineHeight: 1.4,
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              style={{ marginTop: 2 }}
-                              checked={voicePrefsDraft.autoFallbackToBrowser ?? (voiceModel.autoFallbackToBrowser !== false)}
-                              onChange={(e) => setVoicePrefsDraft(current => ({ ...current, autoFallbackToBrowser: e.target.checked }))}
-                            />
-                            <span>
-                              <strong>{VOICE_AUTO_FALLBACK_LABEL}</strong>
-                              <br />
-                              <span style={{ color: tokens.textMuted, fontSize: 11 }}>
-                                {VOICE_AUTO_FALLBACK_HINT}
-                              </span>
-                            </span>
-                          </label>
-                          <label style={{ display: "flex", gap: 8, marginTop: 8, fontSize: 12, cursor: "pointer" }}>
-                            <input
-                              type="checkbox"
-                              checked={voicePrefsDraft.modelPrewarm ?? (voiceModel.modelPrewarm === true)}
-                              onChange={(e) => setVoicePrefsDraft(current => ({ ...current, modelPrewarm: e.target.checked }))}
-                            />
-                            启动时预热活动模型（默认关；失败只显示微标）
-                          </label>
-                          <div style={{ marginTop: 8, fontSize: 11, color: tokens.textMuted }}>
-                            转写后处理（仅本机转写，默认全关）
+                              <label
+                                style={{
+                                  display: "flex",
+                                  alignItems: "flex-start",
+                                  gap: 8,
+                                  marginTop: 10,
+                                  cursor: "pointer",
+                                  fontSize: 12,
+                                  lineHeight: 1.4,
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  style={{ marginTop: 2 }}
+                                  checked={voicePrefsDraft.autoFallbackToBrowser ?? (voiceModel.autoFallbackToBrowser !== false)}
+                                  onChange={(e) => setVoicePrefsDraft(current => ({ ...current, autoFallbackToBrowser: e.target.checked }))}
+                                />
+                                <span>
+                                  <strong>{VOICE_AUTO_FALLBACK_LABEL}</strong>
+                                  <br />
+                                  <span style={{ color: tokens.textMuted, fontSize: 11 }}>
+                                    {VOICE_AUTO_FALLBACK_HINT}
+                                  </span>
+                                </span>
+                              </label>
+                              <label style={{ display: "flex", gap: 8, marginTop: 8, fontSize: 12, cursor: "pointer" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={voicePrefsDraft.modelPrewarm ?? (voiceModel.modelPrewarm === true)}
+                                  onChange={(e) => setVoicePrefsDraft(current => ({ ...current, modelPrewarm: e.target.checked }))}
+                                />
+                                启动时预热活动模型（默认关；失败只显示微标）
+                              </label>
+                            </>
+                          )}
+                          <div style={{ marginTop: 16, marginBottom: 6, fontSize: 12, color: tokens.text, fontWeight: 600 }}>
+                            转写后处理
                           </div>
                           {(
                             [
@@ -3344,7 +3378,7 @@ export function SettingsSlideout() {
                               ["postprocessStripPunct", "去掉句尾标点"],
                             ] as const
                           ).map(([key, label]) => (
-                            <label key={key} style={{ display: "flex", gap: 8, marginTop: 4, fontSize: 12, cursor: "pointer" }}>
+                            <label key={key} style={{ display: "flex", gap: 8, minHeight: 30, alignItems: "center", fontSize: 13, cursor: "pointer" }}>
                               <input
                                 type="checkbox"
                                 checked={voicePrefsDraft[key] ?? (voiceModel[key] === true)}
@@ -3381,11 +3415,11 @@ export function SettingsSlideout() {
                               style={{
                                 fontSize: 12,
                                 fontWeight: 600,
-                                color: tokens.success,
+                                color: activeReady ? tokens.success : tokens.warning,
                               }}
                             >
-                              {BTN_LOCAL_ENABLED}
-                              {activeId ? `（${activeId}）` : ""}
+                              {activeReady ? BTN_LOCAL_ENABLED : "模型未就绪"}
+                              （{selectedModel}）
                             </span>
                             <button
                               type="button"
@@ -3414,18 +3448,18 @@ export function SettingsSlideout() {
                             disabled={enginePending || !canEnableLocal}
                             title={
                               canEnableLocal
-                                ? `将听写引擎切换为本机 Whisper，并继续使用当前型号 ${activeId}`
-                                : `当前型号 ${activeId} 尚未就绪。启用不会改成 small、medium 或 large-v3-turbo 里的其他型号。请对已就绪的型号点「设为活动」。`
+                                ? `启用本机转写，使用 ${selectedModel}`
+                                : `当前型号 ${selectedModel} 尚未就绪。请先选择已下载的模型。`
                             }
                             onClick={() => handleSaveEngine(true)}
                           >
-                            {BTN_ENABLE_LOCAL}
+                            {BTN_ENABLE_LOCAL}{previewingAnother && canEnableLocal ? " · " + selectedModel : ""}
                           </button>
                         )}
                       </div>
                       {!committedLocal && !canEnableLocal && voiceModel && (
                         <div style={{ ...styles.helpText, marginTop: 4, color: tokens.warning }}>
-                          当前型号 {activeId} 尚未就绪。启用不会改成其他型号。请对已就绪的 small、medium 或 large-v3-turbo 点「设为活动」。选择「本机转写」仅为预览，不会立刻切换引擎。
+                          当前型号 {selectedModel} 尚未就绪。请下载这个模型，或对已就绪的模型点「设为活动」。
                         </div>
                       )}
                     </div>
@@ -5232,7 +5266,7 @@ export function SettingsSlideout() {
         </div>
 
         <div className="cm-settings-footer" style={styles.footer}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 2, marginRight: "auto", textAlign: "left" }}>
+          <div className="cm-settings-feedback">
             <span className="cm-settings-save-scope">保存当前设置草稿。授权与独立表单需要各自确认。</span>
             {(hasEdits || computerHasEdits || localHasEdits || externalHasEdits || voicePrefsHasEdits || engineHasEdits || meetingFooter?.dirty || profileFooter?.dirty || minutesFooter?.dirty || translationFooter?.dirty || visualFooter?.dirty || envFooter?.dirty || microphoneFooter?.dirty) && <span role="status">有未保存的修改</span>}
             {[meetingFooter, profileFooter, minutesFooter, translationFooter, visualFooter, envFooter, microphoneFooter].some(control => control?.dirty && control.busy) && <span role="status">部分设置仍在等待连接或回执，草稿已保留。</span>}
@@ -5317,16 +5351,16 @@ export function SettingsSlideout() {
             {localSaving && <span role="status">正在保存本机设置…</span>}
             {footerWaiting && <span role="status">正在按顺序保存设置，请等待配置回执…</span>}
             {footerRunning && <span role="status">正在提交其余设置…</span>}
-            {localSaved && !localHasEdits && <span role="status">本机设置已保存</span>}
+            {localSaved && !localHasEdits && <span role="status" className="cm-settings-receipt">本机设置已保存</span>}
             {footerNotice && <span role="status">{footerNotice}</span>}
-            {state.userEnvStatus === "已保存" && <span role="status">环境变量已保存</span>}
+            {state.userEnvStatus === "已保存" && <span role="status" className="cm-settings-receipt">环境变量已保存</span>}
             {externalPending && <span role="status">正在等待外部转写配置保存回执…</span>}
             {voicePrefsPending && <span role="status">正在等待本机听写设置保存回执…</span>}
             {enginePending && <span role="status">正在等待听写引擎切换回执…</span>}
-            {externalSaved && !externalHasEdits && <span role="status">{committedEngine === "external" ? "外部转写配置已保存并启用" : "外部转写配置已保存，尚未启用"}</span>}
+            {externalSaved && !externalHasEdits && <span role="status" className="cm-settings-receipt">{committedEngine === "external" ? "外部转写配置已保存并启用" : "外部转写配置已保存，尚未启用"}</span>}
             {(() => { const notice = settingsRevisionNotice(state); return notice ? <span role={notice.tone}>{notice.text}</span> : null })()}
             {state.settingsSave.status === "pending" && <span role="status">正在等待 Companion 保存回执…</span>}
-            {state.settingsSave.status === "saved" && <span role="status">对话设置已保存</span>}
+            {state.settingsSave.status === "saved" && <span role="status" className="cm-settings-receipt">对话设置已保存</span>}
             {state.settingsSave.status === "unknown" && <span role="alert">保存结果未知，草稿已保留。请先核对当前配置，再选择重新保存。 <button type="button" onClick={() => { chrome.runtime.sendMessage({ type: "config.get" }); dispatch({ type: "SETTINGS_SAVE_RETRY" }) }}>我已核对，允许重新保存</button></span>}
             {state.settingsSave.status === "conflict" && <span role="alert">配置已在别处更改，请核对草稿后再保存。</span>}
             {state.settingsSave.status === "review" && <span role="status">部分草稿仍需确认。</span>}
@@ -5334,7 +5368,7 @@ export function SettingsSlideout() {
             {state.testResult && (
               <span style={{
                 fontSize: 12,
-                color: state.testResult.includes("成功") ? tokens.success : tokens.danger,
+                color: state.testResult.startsWith("测试中") ? tokens.textSecondary : state.testResult.includes("成功") ? tokens.success : tokens.danger,
               }}>{state.testResult}</span>
             )}
             {state.testVisionResult && (
@@ -5344,7 +5378,8 @@ export function SettingsSlideout() {
               }}>{state.testVisionResult}</span>
             )}
           </div>
-          <button style={styles.testBtn} onClick={handleTest}>测试模型连接</button>
+          <button hidden={activeDestination !== "model-chat" && activeDestination !== "model-vision"}
+            style={styles.testBtn} onClick={handleTest}>测试模型连接</button>
           <button
             style={{
               ...styles.saveBtn,
@@ -5461,25 +5496,25 @@ const styles: Record<string, React.CSSProperties> = {
   },
   label: {
     display: "block",
-    fontSize: 12,
-    fontWeight: 500,
+    fontSize: 13,
+    fontWeight: 550,
     color: tokens.text,
-    marginBottom: 4,
+    marginBottom: 6,
   },
   input: {
     width: "100%",
-    padding: "6px 10px",
+    padding: "8px 10px",
     border: `1px solid ${tokens.borderStrong}`,
-    borderRadius: 6,
+    borderRadius: 9,
     fontSize: 13,
     fontFamily: tokens.font,
-    outline: "none",
+    color: tokens.text,
     boxSizing: "border-box" as const,
   },
   toggleBtn: {
     padding: "4px 10px",
     border: `1px solid ${tokens.borderStrong}`,
-    borderRadius: 6,
+    borderRadius: 9,
     background: tokens.bgElevated,
     fontSize: 11,
     cursor: "pointer",
@@ -5487,12 +5522,12 @@ const styles: Record<string, React.CSSProperties> = {
   },
   select: {
     width: "100%",
-    padding: "6px 10px",
+    padding: "8px 10px",
     border: `1px solid ${tokens.borderStrong}`,
-    borderRadius: 6,
+    borderRadius: 9,
     fontSize: 13,
     fontFamily: tokens.font,
-    outline: "none",
+    color: tokens.text,
     boxSizing: "border-box" as const,
     background: tokens.bgElevated,
   },
@@ -5513,7 +5548,7 @@ const styles: Record<string, React.CSSProperties> = {
   testBtn: {
     padding: "6px 14px",
     border: `1px solid ${tokens.accent}`,
-    borderRadius: 6,
+    borderRadius: 9,
     background: tokens.bgElevated,
     color: tokens.accent,
     fontSize: 12,
@@ -5522,7 +5557,7 @@ const styles: Record<string, React.CSSProperties> = {
   saveBtn: {
     padding: "6px 20px",
     border: "none",
-    borderRadius: 6,
+    borderRadius: 9,
     background: tokens.accent,
     color: tokens.userBubbleText,
     fontSize: 13,

@@ -101,9 +101,15 @@ test("computeTabWrap is symmetric: only the (active, shiftKey) combo at an edge 
 
 test("FOCUSABLE_SELECTOR is pinned to the documented element set (regression guard)", () => {
   // If this string changes, the diff must justify it. Covers: native focusables
-  // (button/input/textarea/select/a[href]) + positive tabindex, EXCLUDING -1.
+  // (button/input/textarea/select/summary/a[href]) + positive tabindex, EXCLUDING -1.
   assert.equal(
     FOCUSABLE_SELECTOR,
-    'button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])',
+    'button, input, textarea, select, summary, a[href], [tabindex]:not([tabindex="-1"])',
   )
+})
+
+test("disclosure and disabled controls cannot break a modal focus cycle", () => {
+  const first = el("summary"), last = el("draft")
+  assert.deepEqual(getFocusableEdges(fakeRoot([{ getClientRects: () => [] }, first, last, { matches: () => true }])), { first, last })
+  assert.equal(getFocusableEdges(fakeRoot([{ getClientRects: () => [] }, { matches: () => true }])), null)
 })

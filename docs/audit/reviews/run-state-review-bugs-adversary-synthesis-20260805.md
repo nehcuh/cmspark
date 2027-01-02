@@ -6,7 +6,7 @@
 **Blast tier**: **T3** (Trust / confirm floors / full-autonomy cruise)  
 **Method**: 4 independent adversarial lanes in parallel (Security / Correctness / Architecture / Compat)  
 **Orchestrator**: Grok Build · Eval Engineering gate v1.1  
-**Diff artifact**: [`run-state-review-bugs-diff-20260805-090257.patch`](run-state-review-bugs-diff-20260805-090257.patch)
+**Diff artifact**: [`run-state-review-bugs-diff-20260805-090257.patch`](https://github.com/nehcuh/cmspark/blob/a6ef4d30784df41c171ecb5c4f045588dbda06ed/docs/audit/reviews/run-state-review-bugs-diff-20260805-090257.patch)
 
 **Lane reports**:
 - [`run-state-review-bugs-lane-security-20260805.md`](run-state-review-bugs-lane-security-20260805.md)

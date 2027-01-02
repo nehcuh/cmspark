@@ -55,12 +55,17 @@ export const SURFACE_BY_TOOL: Readonly<Record<string, SurfaceLevel>> = {
   shell_exec: "L2",
   netsec_port_scan: "L2",
   osascript_eval: "L2",
-  spawn_worker: "L2",
-  spawn_expert_team: "L2",
-  ask_user: "L2",
-  board_complete: "L2",
-  skill_install: "L2",
 }
+
+// Review actions do not imply desktop control. The background evaluates the
+// preview and focus policy, and Companion remains the authority on approval.
+export const REVIEW_ACTIONS: ReadonlyMap<string, string> = new Map([
+  ["spawn_worker", "启动子任务"],
+  ["spawn_expert_team", "组建专家团队"],
+  ["ask_user", "回答提问"],
+  ["board_complete", "提交任务板"],
+  ["skill_install", "安装技能"],
+])
 
 export function surfaceLevelForTool(name: string): SurfaceLevel {
   return SURFACE_BY_TOOL[name] || "L0"

@@ -1,5 +1,5 @@
 import type { CanonicalChatMessage, UserContentPart } from "./provider"
-import { ARCHIVED_TOOL_OUTCOMES_PREFIX } from "./history-notice"
+import { isArchiveNotice } from "./history-notice"
 
 export interface ImageAttachmentMeta {
   kind: "image"
@@ -52,7 +52,7 @@ export function hydrateUserImageParts(
 ): CanonicalChatMessage[] {
   const userIdx: number[] = []
   rebuilt.forEach((m, i) => {
-    if (m.role === "user" && !(typeof m.content === "string" && m.content.startsWith(ARCHIVED_TOOL_OUTCOMES_PREFIX))) userIdx.push(i)
+    if (m.role === "user" && !isArchiveNotice(m)) userIdx.push(i)
   })
   const persistedUsers = persisted.filter((m) => m.role === "user")
 

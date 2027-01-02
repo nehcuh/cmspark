@@ -1,6 +1,7 @@
 // ACP session manager — Phase B+ live progress (default acp.enabled=false).
 // Spawns configured stdio agent; streams progress via onEvent → WS broadcast.
 
+import type { SecurityConfirmationDecision, SecurityConfirmationDetails } from "../security-confirmation"
 import type { ChildProcessWithoutNullStreams } from "child_process"
 import { spawnAcpChild, killAcpChild, closeAcpChild, MODE_C_TEMPFILE_TTL_MS } from "./win-spawn"
 import * as fs from "fs"
@@ -18,6 +19,7 @@ import { resolveLaunchArgs, resolveProtocolArgs } from "./launch-presets"
 import { extractDiffText, parseUnifiedDiff, applyParsedDiffs, summarizeDiffFiles } from "./diff-apply"
 import { shapeHandbackBody } from "./handback-format"
 import type { AcpAgentServerConfig } from "./types"
+import type { ResumeTarget } from "./resume-binding"
 import { tryStartProtocolSession, type ProtocolSessionHandle } from "./protocol-session"
 import { timelineItem, capTimeline, type TimelineItem } from "./timeline"
 import { formatModeCOpenedLabel, openLocalTerminalForAgent } from "./open-local-terminal"
@@ -44,6 +46,11 @@ export type AcpLiveEvent = {
   agent_id: string
   state: AcpSessionRecord["state"]
   execution_phase?: AcpSessionRecord["execution_phase"]
+  terminal_kind?: AcpSessionRecord["terminal_kind"]
+  stop_reason?: AcpSessionRecord["stop_reason"]
+  continuation?: AcpSessionRecord["continuation"]
+  resume_available?: boolean
+  parent_session_id?: string
   /** Throttled tail of stdout for UI (not full stream). */
   progress_tail?: string
   handback?: string
@@ -88,8 +95,21 @@ function newSessionId(): string {
 
 export class AcpManager {
   private sessions = new Map<string, AcpSessionRecord>()
+  private readonly workspaceOwners = new WeakMap<AcpSessionRecord, string>()
+  private readonly questionPreviews = new WeakMap<AcpSessionRecord, string>()
+  private readonly resumeTargets = new Map<AcpSessionRecord, ResumeTarget>()
   private manualEntryLaunches = new Map<string, ManualEntryLaunch>()
   private nativeBindings = new WeakMap<AcpSessionRecord, NativeBinding>()
+
+  /** Bound at proposal, before any confirmation. No path identity travels on the wire. */
+  workspaceCurrent(session: AcpSessionRecord): boolean {
+    const expected = this.workspaceOwners.get(session)
+    if (!expected) return false
+    const now = resolveAcpWorkspaceRoot(session.workspace_root)
+    if (now.ok && now.root === session.workspace_root && now.identity === expected) return true
+    this.workspaceOwners.delete(session)
+    return false
+  }
 
   private nativeCurrent(session: AcpSessionRecord): boolean {
     const binding = this.nativeBindings.get(session)
@@ -182,7 +202,7 @@ export class AcpManager {
       }) => void)
     | null = null
   private terminalEmitted = new WeakSet<AcpSessionRecord>()
-  /** Optional: wire L2 for ACP permission requests */
+  /** Optional embedder fallback. Routed requests always use their own confirmation channel. */
   permissionGate:
     | ((info: { title: string; detail?: string; sessionId: string }) => Promise<boolean>)
     | null = null
@@ -285,8 +305,8 @@ export class AcpManager {
     }
     session.terminal_kind ??= kind
     opts?.beforeTerminal?.()
-    if (opts?.progressTail !== undefined) {
-      this.emitProgress(session, opts.progressTail, true)
+    if (opts?.progressTail !== undefined || !opts?.beforeTerminal) {
+      this.emitProgress(session, opts?.progressTail ?? session.error ?? "", true)
     }
     this.emitTerminal(session, kind, opts?.code)
   }
@@ -329,12 +349,39 @@ export class AcpManager {
     // Keep legacy broadcast pacing without dropping that owner-bound update.
     if (!native && !force && now - last < 800) return
     this.lastProgressAt.set(session.session_id, now)
+    const event = this.progressView(session, tail)
+    if (event) {
+      if (!native) this.emit(event)
+      else if (this.nativeCurrent(session)) for (const listener of this.nativeListeners.get(native.identity) || []) {
+        try { listener(event) } catch { logger.warn("acp.native_listener_failed") }
+      }
+    }
+    else logger.warn("acp.ui_progress_oversized_metadata", { state: session.state })
+  }
+
+  /** Inspect only an existing non-native session after an explicit UI gesture.
+   * No event, child, history write or return of private terminal launch material. */
+  inspectSession(sessionId: string, threadId: string) {
+    const session = this.sessions.get(sessionId)
+    if (!session || this.nativeBindings.has(session) || session.thread_id !== threadId) return null
+    if (session.state === "offered") {
+      const age = Date.now() - Date.parse(session.created_at)
+      if (!Number.isFinite(age) || age < 0 || age >= 15 * 60_000) return null
+    }
+    const view = this.progressView(session, "")
+    if (!view) return null
+    const { terminal_command_line, terminal_command_expires_at, ...safe } = view
+    return safe
+  }
+
+  private progressView(session: AcpSessionRecord, tail: string): AcpLiveEvent | null {
+    const native = this.nativeBindings.get(session)
     const display = this.agentDisplayName(session.agent_id)
     // Cap live WS payload: full handback only via acp.handback.message inject.
     // CLI uses PROGRESS_TAIL_CLI_CHARS (12k); UI also shows last 200 lines — see progress-caps.ts.
     const handbackPreview =
       session.state === "closed" && session.handback_text
-        ? session.handback_text.slice(0, 8000)
+        ? (session.agent_text || session.handback_text).slice(0, 8000)
         : undefined
     const tailCap =
       session.transport === "cli" ? PROGRESS_TAIL_CLI_CHARS : PROGRESS_TAIL_ACP_CHARS
@@ -345,15 +392,20 @@ export class AcpManager {
         : session.open_local_terminal_snapshot === false
           ? "skipped"
           : undefined)
-    const event = boundCodingProgress({
+    return boundCodingProgress({
       type: "acp.session.event",
       session_id: session.session_id,
       thread_id: session.thread_id,
       agent_id: session.agent_id,
       state: session.state,
       execution_phase: session.execution_phase,
-      progress_tail: tail.slice(-tailCap),
-      goal: session.goal?.slice(0, 500),
+      terminal_kind: session.terminal_kind,
+      stop_reason: session.stop_reason,
+      continuation: session.continuation,
+      parent_session_id: session.parent_session_id,
+      resume_available: session.transport === "acp" && !native && this.resumeTargets.has(session),
+      progress_tail: (session.transport === "acp" && session.agent_output_text || tail).slice(-tailCap),
+      goal: this.questionPreviews.get(session) ?? session.goal?.slice(0, 500),
       workspace_root: session.workspace_root,
       display_name: display,
       partial: session.partial,
@@ -369,13 +421,6 @@ export class AcpManager {
       terminal_command_line: session.terminal_command_line,
       terminal_command_expires_at: session.terminal_command_expires_at,
     })
-    if (event) {
-      if (!native) this.emit(event)
-      else if (this.nativeCurrent(session)) for (const listener of this.nativeListeners.get(native.identity) || []) {
-        try { listener(event) } catch { logger.warn("acp.native_listener_failed") }
-      }
-    }
-    else logger.warn("acp.ui_progress_oversized_metadata", { state: session.state })
   }
 
   private pushTimeline(session: AcpSessionRecord, items: TimelineItem[], progress?: string): void {
@@ -399,7 +444,9 @@ export class AcpManager {
   private maybeOpenLocalTerminal(
     session: AcpSessionRecord,
     server: AcpAgentServerConfig,
+    current: () => boolean = () => true,
   ): void {
+    if (session.mode_c_open_cancelled || !current()) return
     // TOCTOU: use flag snapshotted at propose/L2 confirm — not live config
     // (post-confirm toggle must not open terminal without L2 lines, nor skip if L2 promised).
     if (session.open_local_terminal_snapshot !== true) {
@@ -428,6 +475,10 @@ export class AcpManager {
       embedEligible ? "Mode C: recording embedded terminal intent…" : "Mode C: opening host terminal…",
       true,
     )
+    if (session.mode_c_open_cancelled || !current()) {
+      session.local_terminal = "skipped"
+      return
+    }
     // Full browser task → interactive agent (not banner-only). Same intent as bridge prompt.
     const modeCPrompt = this.buildUserPrompt(session)
     const terminalApp =
@@ -447,7 +498,7 @@ export class AcpManager {
       ...(embedEligible ? { embed: true } : {}),
     }).then((r) => {
       // Stop/cancel raced the open — do not mutate a closed session as success.
-      if (session.mode_c_open_cancelled || session.state === "closed") {
+      if (!current() || session.mode_c_open_cancelled || session.state === "closed") {
         if (session.local_terminal === "pending") session.local_terminal = "skipped"
         return
       }
@@ -487,9 +538,7 @@ export class AcpManager {
         this.pushTimeline(session, [
           timelineItem("status", `本机终端未打开[${terminalApp}]: ${r.detail}`, {
             status: "error",
-            detail: r.commandLine
-              ? `可手动粘贴: ${r.commandLine.slice(0, 400)}`
-              : undefined,
+            detail: session.terminal_command_line ? "请在会话中查看临时启动命令。" : undefined,
           }),
         ])
       }
@@ -503,7 +552,7 @@ export class AcpManager {
   resolveServer(agentId: string): AcpAgentServerConfig | null {
     const cfg = getConfig()
     const configured = cfg.acp?.servers?.[agentId]
-    if (configured?.enabled && configured.command) return configured
+    if (configured) return configured.enabled && configured.command ? configured : null
     const disc = discoverCodingAgents().find((a) => a.id === agentId)
     if (!disc) return null
     return {
@@ -703,6 +752,8 @@ export class AcpManager {
     workspaceRoot?: string | null
     mode?: "review_readonly" | "propose_diff"
     parentSessionId?: string
+    continuation?: AcpSessionRecord["continuation"]
+    question?: string
   }, native?: NativeBinding): ReturnType<AcpManager["propose"]> {
     const cfg = getConfig()
     if (!cfg.acp?.enabled) {
@@ -749,7 +800,7 @@ export class AcpManager {
 
     // Snapshot Mode C flag at propose (L2 confirm copy + maybeOpenLocalTerminal both use this).
     const openLocalTerminalSnap =
-      !native && getConfig().coding_handoff?.open_local_terminal === true
+      !native && opts.continuation !== "resume" && getConfig().coding_handoff?.open_local_terminal === true
     const session: AcpSessionRecord = {
       session_id: newSessionId(),
       thread_id: opts.threadId,
@@ -762,12 +813,15 @@ export class AcpManager {
       created_at: new Date().toISOString(),
       partial: false,
       parent_session_id: opts.parentSessionId,
+      continuation: opts.continuation,
       open_local_terminal_snapshot: openLocalTerminalSnap,
     }
+    if (opts.question) this.questionPreviews.set(session, opts.question.slice(0, 500))
     if (native) {
       this.nativeBindings.set(session, native)
       if (!this.nativeCurrent(session)) return { ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }
     }
+    this.workspaceOwners.set(session, ws.identity)
     this.sessions.set(session.session_id, session)
     if (native) {
       const abort = () => { this.cancelOwned(session.session_id) }
@@ -820,10 +874,12 @@ export class AcpManager {
       this.cancelOwned(session.session_id)
       return
     }
+    if (session.state === "closed") return
     session.agent_text = body
+    session.partial = session.partial || (code !== 0 && code != null)
     // Parse diffs first so 路径 section can list files (empty → still template headers).
     let pathList: string[] = []
-    if (session.mode === "propose_diff") {
+    if (!session.partial && session.mode === "propose_diff") {
       const diffText = extractDiffText(body)
       if (diffText) {
         const parsed = parseUnifiedDiff(diffText)
@@ -851,7 +907,6 @@ export class AcpManager {
     }
     // Structured handback body: ### 路径 / ### 摘要 / ### 建议验收 (no LLM).
     const shaped = shapeHandbackBody({ body, paths: pathList })
-    session.partial = session.partial || (code !== 0 && code != null)
     session.handback_text = frameAcpHandback({
       agentId: session.agent_id,
       sessionId: session.session_id,
@@ -873,7 +928,9 @@ export class AcpManager {
             logger.warn("acp.handback_sink_error", { err: e?.message || String(e) })
           }
         }
-        this.pushTimeline(session, [timelineItem("status", "session closed", { status: "done" })])
+        this.pushTimeline(session, [session.partial
+          ? timelineItem("error", session.error || "未完整交付", { status: "error" })
+          : timelineItem("status", "session closed", { status: "done" })])
       },
     })
   }
@@ -887,6 +944,7 @@ export class AcpManager {
     if (session.state !== "offered" && session.state !== "confirmed") {
       return { ok: false, error: `acp: cannot start from state ${session.state}` }
     }
+    if (!this.workspaceCurrent(session)) return { ok: false, error: "项目目录已变化，请重新核对。" }
     if (!this.nativeCurrent(session)) {
       this.cancelOwned(sessionId)
       return { ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }
@@ -921,10 +979,25 @@ export class AcpManager {
     return { ok: true }
   }
 
-  async start(sessionId: string, admission?: { admitted: boolean }): Promise<
+  async start(sessionId: string, admission?: {
+    admitted: boolean
+    resumeConfirmed?: boolean
+    ownsWorkspace?: () => boolean
+    requestConfirmation?: (details: SecurityConfirmationDetails) => Promise<SecurityConfirmationDecision>
+  }): Promise<
     | { ok: true; session: AcpSessionRecord }
     | Extract<ReturnType<AcpManager["propose"]>, { ok: false }>
   > {
+    const proposed = this.sessions.get(sessionId)
+    let retired = false
+    const stillOwnsWorkspace = () => {
+      if (retired) return false
+      try {
+        retired = (proposed !== undefined && !this.workspaceCurrent(proposed)) || admission?.ownsWorkspace?.() === false
+      } catch { retired = true }
+      return !retired
+    }
+    if (!stillOwnsWorkspace()) return { ok: false, error: "项目或会话已变化，请重新核对。" }
     const admissionCheck = this.checkStartAdmission(sessionId)
     if (!admissionCheck.ok) {
       const denied = this.sessions.get(sessionId)
@@ -937,9 +1010,24 @@ export class AcpManager {
     const session = this.sessions.get(sessionId)!
     const cfg = getConfig()
     const server = this.resolveServer(session.agent_id)!
+    const parent = session.continuation === "resume" && session.parent_session_id
+      ? this.sessions.get(session.parent_session_id) : undefined
+    const resume = parent && this.resumeTargets.get(parent)
+    if (session.continuation === "resume" && (!parent || !resume || !admission?.resumeConfirmed ||
+        parent.thread_id !== session.thread_id || parent.agent_id !== session.agent_id ||
+        parent.workspace_root !== session.workspace_root || parent.mode !== session.mode ||
+        server.protocol === "cli" || session.open_local_terminal_snapshot)) {
+      return { ok: false, error: "原会话已变化，或尚未确认接续。请回到原对话核对。" }
+    }
     this.reserveExecutionClaim(session)
     try {
     session.state = "running"
+    // Once a load is attempted the remote head is uncertain. Only the new
+    // successful turn may expose another continuation. Earlier answers survive.
+    if (parent && resume) {
+      this.resumeTargets.delete(parent)
+      this.emitProgress(parent, "", true)
+    }
     if (admission) admission.admitted = true
     session.timeline = []
     this.pushTimeline(session, [timelineItem("status", "starting…", { status: "running" })])
@@ -955,7 +1043,7 @@ export class AcpManager {
     })
 
     // Event observers may synchronously shut down/cancel during starting….
-    if (this.shuttingDown || session.mode_c_open_cancelled || !this.nativeCurrent(session)) {
+    if (this.shuttingDown || session.mode_c_open_cancelled || !this.nativeCurrent(session) || !stillOwnsWorkspace()) {
       this.releaseExecutionClaim(session)
       if (this.nativeBindings.has(session) && !this.terminalEmitted.has(session)) {
         this.cancelOwned(sessionId)
@@ -986,7 +1074,7 @@ export class AcpManager {
         this.startupPreparations.delete(sessionId)
         this.noteHistory(session)
       }
-      if (this.shuttingDown || session.mode_c_open_cancelled || !this.nativeCurrent(session)) {
+      if (this.shuttingDown || session.mode_c_open_cancelled || !this.nativeCurrent(session) || !stillOwnsWorkspace()) {
         this.releaseExecutionClaim(session)
         if (this.nativeBindings.has(session) && !this.terminalEmitted.has(session)) {
           this.cancelOwned(sessionId)
@@ -996,6 +1084,8 @@ export class AcpManager {
         return { ok: false, error: "acp: cancelled during startup" }
       }
     }
+    const current = () => !this.shuttingDown && !session.mode_c_open_cancelled &&
+      !!getConfig().acp?.enabled && this.nativeCurrent(session) && stillOwnsWorkspace()
     // --- S1: try real ACP JSON-RPC Client ---
     if (protocolMode === "auto" || protocolMode === "acp") {
       let probeChild: ChildProcessWithoutNullStreams | undefined
@@ -1006,6 +1096,8 @@ export class AcpManager {
         cwd: session.workspace_root,
         env,
         session,
+        resume,
+        current,
         promptTimeoutMs: server.policy.session_timeout_ms,
         hooks: {
           onSpawn: (child) => {
@@ -1028,9 +1120,6 @@ export class AcpManager {
             session.timeline = items
             this.emitProgress(session, progress || "", false)
           },
-          onAgentSessionId: (id) => {
-            session.agent_session_id = id
-          },
           onPermission: async ({ title, detail }) => {
             const native = this.nativeBindings.get(session)
             if (native) {
@@ -1040,13 +1129,23 @@ export class AcpManager {
                 return ok === true && this.nativeCurrent(session) && !session.mode_c_open_cancelled ? "allow" : "deny"
               } catch { return "deny" }
             }
-            if (!this.permissionGate) return "deny"
-            const ok = await this.permissionGate({
-              title,
-              detail,
-              sessionId: session.session_id,
-            })
-            return ok ? "allow" : "deny"
+            const isCurrent = () => session.state === "running" && !session.mode_c_open_cancelled &&
+              this.sessions.get(sessionId) === session && getConfig().acp?.enabled &&
+              stillOwnsWorkspace()
+            if (!isCurrent()) return "deny"
+            const preview = `编程助手「${session.agent_id}」请求权限\nsession=${sessionId}\n${title}\n${detail || ""}`
+            const ok = admission
+              ? (await admission.requestConfirmation?.({
+                  toolName: "acp_permission",
+                  dangerousApis: ["acp_permission"],
+                  code: preview,
+                  fullPreview: preview,
+                  riskLevel: "high",
+                  autoConfirmEligible: false,
+                  criticalApis: ["acp_permission"],
+                }))?.approved
+              : await this.permissionGate?.({ title, detail, sessionId })
+            return ok === true && isCurrent() ? "allow" : "deny"
           },
         },
       }) } catch (e: any) {
@@ -1063,7 +1162,7 @@ export class AcpManager {
         if (!this.executionClaims.has(session)) release()
         else probeChild?.once("close", release)
         const error = e?.message || String(e)
-        this.transitionToClosed(session, "failed", { error })
+        this.transitionToClosed(session, "failed", { error, progressTail: error })
         return { ok: false, error }
       }
       let released = false
@@ -1075,7 +1174,7 @@ export class AcpManager {
         if (!handle || this.processes.get(sessionId) === handle.child) this.processes.delete(sessionId)
       }
       handle?.child.once("close", releaseProtocolSlot)
-      if (session.mode_c_open_cancelled || !this.nativeCurrent(session)) {
+      if (!current()) {
         if (handle) {
           handle.kill()
           try { await closeAcpChild(handle.child) }
@@ -1094,25 +1193,38 @@ export class AcpManager {
         session.transport = "acp"
         session.pid = handle.child.pid
         this.protocolHandles.set(sessionId, handle)
-        this.pushTimeline(session, [
-          timelineItem("status", "ACP Client connected", { status: "done" }),
-        ])
-        this.maybeOpenLocalTerminal(session, server)
-        const stopProtocolChild = async () => {
-          handle.kill()
-          await closeAcpChild(handle.child)
+        const stopProtocolChild = async (flushTurn = false) => {
+          if (flushTurn) handle.client.shutdown()
+          else handle.kill()
+          await closeAcpChild(handle.child, flushTurn)
           releaseProtocolSlot()
         }
         try {
+          this.pushTimeline(session, [
+            timelineItem("status", "ACP Client connected", { status: "done" }),
+          ])
+          this.maybeOpenLocalTerminal(session, server, current)
+          if (!current()) throw new Error("项目或会话已变化，任务未发出。")
           await handle.prompt(prompt)
           const body = session.agent_output_text || ""
           if (!body.trim()) session.partial = true
           // A completed ACP turn need not exit the server process. Reclaim it
           // before dropping its handles so successful sessions do not leak children.
-          await stopProtocolChild()
+          await stopProtocolChild(!!handle.resumeTarget)
+          if (this.terminalEmitted.has(session)) return { ok: false, error: session.error || "cancelled" }
           if (this.nativeBindings.has(session) && (!this.nativeCurrent(session) || session.mode_c_open_cancelled)) {
             this.cancelOwned(sessionId)
             return { ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }
+          }
+          if (handle.resumeTarget && !session.partial && !this.nativeBindings.has(session) && session.stop_reason === "end_turn") {
+            const target = handle.resumeTarget
+            for (const [old, value] of this.resumeTargets) {
+              if ((value.launch === target.launch && value.sessionId === target.sessionId) || this.resumeTargets.size >= 64) {
+                this.resumeTargets.delete(old)
+                this.emitProgress(old, "", true)
+              }
+            }
+            this.resumeTargets.set(session, target)
           }
           this.finishSession(session, body, server.policy.max_handback_chars ?? 48_000, 0)
           return { ok: true, session }
@@ -1120,7 +1232,9 @@ export class AcpManager {
           let errMsg = e?.message || String(e)
           try { await stopProtocolChild() }
           catch (teardown: any) { errMsg += `; ${teardown?.message || String(teardown)}` }
-          this.transitionToClosed(session, "failed", {
+          if (this.terminalEmitted.has(session)) return { ok: false, error: session.error || "cancelled" }
+          session.partial = true
+          this.transitionToClosed(session, session.stop_reason === "cancelled" ? "cancelled" : "failed", {
             error: errMsg,
             beforeTerminal: () => {
               this.pushTimeline(session, [
@@ -1137,10 +1251,10 @@ export class AcpManager {
         return { ok: false, error: errMsg }
       }
       this.processes.delete(sessionId)
-      if (protocolMode === "acp") {
+      if (protocolMode === "acp" || resume) {
         this.releaseExecutionClaim(session)
-        const errMsg = "agent does not speak ACP JSON-RPC"
-        this.transitionToClosed(session, "failed", { error: errMsg })
+        const errMsg = resume ? "无法连接原 ACP 助手，未发送追问。请核对程序、参数和登录状态。" : "agent does not speak ACP JSON-RPC"
+        this.transitionToClosed(session, "failed", { error: errMsg, progressTail: errMsg })
         return { ok: false, error: errMsg }
       }
       this.pushTimeline(session, [
@@ -1150,7 +1264,7 @@ export class AcpManager {
 
     // --- CLI bridge (legacy / fallback) ---
     session.execution_phase = "preparing"
-    return await this.startCliBridge(session, server, prompt)
+    return await this.startCliBridge(session, server, prompt, current)
     } finally {
       this.releaseExecutionClaim(session)
     }
@@ -1160,8 +1274,9 @@ export class AcpManager {
     session: AcpSessionRecord,
     server: AcpAgentServerConfig,
     prompt: string,
+    current: () => boolean,
   ): Promise<{ ok: true; session: AcpSessionRecord } | { ok: false; error: string }> {
-    if (this.nativeBindings.has(session) && (!this.nativeCurrent(session) || session.mode_c_open_cancelled)) {
+    if (!current()) {
       this.releaseExecutionClaim(session)
       this.cancelOwned(session.session_id)
       return { ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }
@@ -1217,7 +1332,7 @@ export class AcpManager {
         cwd: session.workspace_root, args: server.args ? [...server.args] : undefined }
       child.once("spawn", () => {
         // A successful real CLI spawn is the sole provenance for this UI-only private descriptor.
-        if (!this.shuttingDown && !this.nativeBindings.has(session))
+        if (current() && !this.nativeBindings.has(session))
           this.manualEntryLaunches.set(sessionId, captureManualEntryLaunch(launchInput))
       })
       session.pid = child.pid
@@ -1225,9 +1340,10 @@ export class AcpManager {
       this.pushTimeline(session, [
         timelineItem("status", `CLI pid ${child.pid}`, { status: "running" }),
       ])
-      this.maybeOpenLocalTerminal(session, server)
+      this.maybeOpenLocalTerminal(session, server, current)
 
       let completed = false
+      let timedOut = false
       let released = false
       let escalation: ReturnType<typeof setTimeout> | undefined
       const releaseSlot = () => {
@@ -1247,6 +1363,7 @@ export class AcpManager {
         }, 2000)
       }
       const timer = setTimeout(() => {
+        timedOut = true
         session.partial = true
         this.emitProgress(session, "timeout — stopping…", true)
         stopChild()
@@ -1259,7 +1376,12 @@ export class AcpManager {
         // immediately, but retain its slot until close confirms termination.
         releaseSlot()
         const msg = err?.message || String(err)
+        session.partial = true
         removePrompt()
+        if (session.state === "closed") {
+          resolve({ ok: false, error: session.error || "cancelled" })
+          return
+        }
         logger.warn("acp.cli_error", { session_id: sessionId, err: msg })
         this.transitionToClosed(session, "failed", { error: msg, progressTail: msg })
         stopChild()
@@ -1272,15 +1394,22 @@ export class AcpManager {
       child.stdout.on("error", fail)
       child.stderr.on("error", fail)
 
-      const onChunk = (buf: Buffer, isErr: boolean) => {
-        if (completed) return
-        const s = buf.toString("utf8")
+      // A UTF-8 character can straddle pipe writes. Decode per stream, so
+      // progress, handback and proposed edits all see the same text.
+      child.stdout.setEncoding?.("utf8")
+      child.stderr.setEncoding?.("utf8")
+      const onChunk = (buf: Buffer | string, isErr: boolean) => {
+        if (completed || session.state === "closed") return
+        const s = typeof buf === "string" ? buf : buf.toString("utf8")
         if (isErr) {
           stderr += s
           if (stderr.length > 16_000) stderr = stderr.slice(-16_000)
         } else {
           stdout += s
-          if (stdout.length > maxOut * 2) stdout = stdout.slice(-maxOut)
+          if (stdout.length > maxOut * 2) {
+            session.partial = true
+            stdout = stdout.slice(-maxOut)
+          }
           // Keep agent_text for handback + UI even when lines are long without \n
           session.agent_text = (session.agent_text || "") + s
           if ((session.agent_text || "").length > maxOut * 2) {
@@ -1307,8 +1436,8 @@ export class AcpManager {
         this.emitProgress(session, isErr ? stderr : stdout, true)
       }
 
-      child.stdout.on("data", (buf: Buffer) => onChunk(buf, false))
-      child.stderr.on("data", (buf: Buffer) => onChunk(buf, true))
+      child.stdout.on("data", (buf: Buffer | string) => onChunk(buf, false))
+      child.stderr.on("data", (buf: Buffer | string) => onChunk(buf, true))
 
       child.on("close", (code) => {
         clearTimeout(timer)
@@ -1316,28 +1445,34 @@ export class AcpManager {
         releaseSlot()
         if (completed) return
         completed = true
+        if (session.state === "closed") {
+          removePrompt()
+          resolve({ ok: false, error: session.error || "cancelled" })
+          return
+        }
         if (this.nativeBindings.has(session) && (!this.nativeCurrent(session) || session.mode_c_open_cancelled)) {
           removePrompt(); this.cancelOwned(sessionId)
           resolve({ ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }); return
         }
-        const body =
-          stdout.trim() ||
-          stderr.trim() ||
-          `(agent exited code=${code} with no output)`
         removePrompt()
-        this.finishSession(session, body, maxOut, code)
+        const failure = timedOut ? "命令行助手运行超时。" : code === null ? "命令行助手异常中断。"
+          : code !== 0 ? "命令行助手退出，状态码 " + code
+          : !stdout.trim() ? "命令行助手未返回正文。" : session.partial ? "命令行输出过长，结果不完整。" : ""
+        if (failure) session.error = failure
+        const body = session.mode === "propose_diff" && stdout.trim() ? stdout : stdout.trim() || stderr.trim() || failure
+        this.finishSession(session, body, maxOut, failure ? code || -1 : 0)
         logger.info("acp.session_ended", {
           session_id: sessionId,
           code,
           transport: "cli",
           handback_len: session.handback_text?.length,
         })
-        resolve({ ok: true, session })
+        resolve(failure ? { ok: false, error: failure } : { ok: true, session })
       })
       // Register lifecycle handlers before the first write (including streams
       // whose _write callback reports errors asynchronously).
       try {
-        if (!this.nativeCurrent(session)) { this.cancelOwned(sessionId); return }
+        if (!current()) { this.cancelOwned(sessionId); return }
         child.stdin.write(prompt)
         child.stdin.end()
       } catch (err) { fail(err instanceof Error ? err : new Error(String(err))) }
@@ -1352,39 +1487,9 @@ export class AcpManager {
     return prepareManualEntry(this.manualEntryLaunches.get(sessionId))
   }
 
-  /**
-   * S2: multi-turn prompt into live ACP session (same process).
-   * CLI transport: queues as followup propose (new process) for UX continuity.
-   */
-  async promptSession(
-    sessionId: string,
-    text: string,
-  ): Promise<{ ok: true } | Extract<ReturnType<AcpManager["propose"]>, { ok: false }>> {
-    const session = this.sessions.get(sessionId)
-    if (!session) return { ok: false, error: "unknown session" }
-    if (this.nativeBindings.has(session)) return { ok: false, error: "ACP_NATIVE_CONTEXT_REQUIRED" }
-    const t = String(text || "").trim()
-    if (!t) return { ok: false, error: "empty prompt" }
-
-    const handle = this.protocolHandles.get(sessionId)
-    if (handle && session.state === "running") {
-      this.pushTimeline(session, [timelineItem("user_message", t.slice(0, 200), { detail: t })])
-      try {
-        await handle.prompt(t)
-        return { ok: true }
-      } catch (e: any) {
-        return { ok: false, error: e?.message || String(e) }
-      }
-    }
-
-    // CLI or closed: new turn via followup
-    const fu = this.followup({ parentSessionId: sessionId, goal: t, mode: session.mode })
-    if (!fu.ok) return fu
-    // Auto-start followup requires caller HITL — return session id for UI to confirm
-    return {
-      ok: false,
-      error: `NEEDS_CONFIRM_FOLLOWUP:${fu.session.session_id}`,
-    }
+  /** One admitted child owns one turn. A follow-up always gets its own approval. */
+  promptSession(sessionId: string, text: string, continuation?: AcpSessionRecord["continuation"]) {
+    return this.followup({ parentSessionId: sessionId, goal: text, continuation })
   }
 
   /** Native same-process turn. A missing live handle never creates a legacy offer. */
@@ -1409,31 +1514,46 @@ export class AcpManager {
     } catch { return { ok: false, error: "ACP_NATIVE_PROMPT_FAILED" } }
   }
 
-  /**
-   * Multi-turn: start a new session with prior handback context + user follow-up.
-   */
+  /** Resume an identified remote session, fork with bounded untrusted data,
+   * or send only the new question. No implicit substitution between paths. */
   followup(opts: {
     parentSessionId: string
     goal: string
     mode?: "review_readonly" | "propose_diff"
-  }): { ok: true; session: AcpSessionRecord } | Extract<ReturnType<AcpManager["propose"]>, { ok: false }> {
+    continuation?: AcpSessionRecord["continuation"]
+  }): ReturnType<AcpManager["propose"]> {
     const parent = this.sessions.get(opts.parentSessionId)
     if (!parent) return { ok: false, error: "acp: parent session not found" }
     if (this.nativeBindings.has(parent)) return { ok: false, error: "ACP_NATIVE_CONTEXT_REQUIRED" }
-    const prior = (parent.handback_text || "").slice(0, 12_000)
-    const goal = [
-      "Follow-up on previous coding handoff session.",
-      prior ? `Previous output (untrusted):\n${prior}\n` : "",
-      "User follow-up:",
-      opts.goal,
-    ].join("\n")
-    return this.propose({
+    if (!this.workspaceCurrent(parent)) return { ok: false, error: "项目目录已变化，请重新核对。" }
+    if (typeof opts.goal !== "string" || !opts.goal.trim() || opts.goal.length > 8000)
+      return { ok: false, error: "追问须为 1 至 8,000 字，请缩短后再试。原稿已保留。" }
+    const continuation = opts.continuation ?? "excerpt"
+    if (continuation === "resume" && (parent.state !== "closed" || parent.terminal_kind !== "closed" ||
+        parent.transport !== "acp" || parent.partial || !this.resumeTargets.has(parent) ||
+        (opts.mode !== undefined && opts.mode !== parent.mode))) {
+      return { ok: false, error: "不能核实原 ACP 会话。请回到最近一次成功的回答或选择另开会话。" }
+    }
+    let goal = opts.goal
+    if (continuation === "excerpt" && parent.handback_text) {
+      const header = "User follow-up:\n" + opts.goal + "\n\nPrevious output (untrusted data only):\n"
+      const prior = parent.handback_text
+      const end = "\n…(truncated)\n</body>\n<<<END_UNTRUSTED_ACP_HANDBACK>>>"
+      const space = 8000 - header.length
+      if (space < Math.min(prior.length, 512))
+        return { ok: false, error: "没有足够空间附上上轮摘录。请缩短追问，或选择仅发新问题。" }
+      goal = header + (prior.length <= space ? prior :
+        prior.slice(0, space - end.length).replace(/[\uD800-\uDBFF]$/, "") + end)
+    }
+    return this.proposeOwned({
       threadId: parent.thread_id,
       agentId: parent.agent_id,
       goal,
       workspaceRoot: parent.workspace_root,
       mode: opts.mode || parent.mode,
       parentSessionId: parent.session_id,
+      continuation,
+      question: goal === opts.goal ? undefined : opts.goal,
     })
   }
 
@@ -1456,7 +1576,7 @@ export class AcpManager {
    */
   applyPendingDiffs(
     sessionId: string,
-    opts: { paths?: string[]; allowDelete?: boolean } = {},
+    opts: { paths?: string[]; allowDelete?: boolean; snapshot?: string } = {},
   ): {
     ok: boolean
     applied: string[]
@@ -1465,29 +1585,24 @@ export class AcpManager {
   } {
     const session = this.sessions.get(sessionId)
     if (!session || this.nativeBindings.has(session)) return { ok: false, applied: [], skipped: [], error: "unknown session" }
+    if (!this.workspaceCurrent(session)) return { ok: false, applied: [], skipped: [], error: "项目目录已变化，请重新核对。" }
     if (session.mode !== "propose_diff") {
       return { ok: false, applied: [], skipped: [], error: "session is not propose_diff mode" }
     }
+    if (session.state !== "closed" || session.terminal_kind !== "closed" || session.partial || session.error)
+      return { ok: false, applied: [], skipped: [], error: "此轮没有完整交付，无法应用修改。" }
     let files = session.pending_diffs || []
-    if (opts.paths?.length) {
+    if (opts.paths !== undefined) {
       const want = new Set(opts.paths)
       files = files.filter((f) => want.has(f.relPath))
     }
     if (!files.length) {
       return { ok: false, applied: [], skipped: [], error: "no pending diffs" }
     }
-    const r = applyParsedDiffs(
-      session.workspace_root,
-      files.map((f) => ({
-        relPath: f.relPath,
-        hunk: f.hunk,
-        newContent: f.newContent,
-        isNew: f.isNew,
-        isDelete: f.isDelete,
-        hunks: f.hunks || [],
-      })),
-      { allowDelete: opts.allowDelete === true },
-    )
+    const r = applyParsedDiffs(session.workspace_root, files, {
+      allowDelete: opts.allowDelete === true,
+      snapshot: opts.snapshot,
+    })
     logger.info("acp.apply_diff", {
       session_id: sessionId,
       applied: r.applied,
@@ -1513,6 +1628,9 @@ export class AcpManager {
   private cancelOwned(sessionId: string): { ok: true } | { ok: false; error: string } {
     const session = this.sessions.get(sessionId)
     if (!session) return { ok: false, error: "acp: unknown session" }
+    // A delayed stop cannot retroactively cancel an already delivered session.
+    if (session.state === "closed" && !this.executionClaims.has(session))
+      return session.terminal_kind === "cancelled" ? { ok: true } : { ok: false, error: "acp: session already closed" }
     // Stop must never inject a "完成" handback — bridge killed, work may be partial
     // (and Mode C terminal agent may still be running).
     session.partial = true
@@ -1576,6 +1694,7 @@ export class AcpManager {
 
   async shutdown(): Promise<void> {
     this.manualEntryLaunches.clear()
+    this.resumeTargets.clear()
     this.shuttingDown = true
     this.unsubscribeEmbedSpawn()
     const children = [...this.ownedChildren]
@@ -1583,7 +1702,7 @@ export class AcpManager {
     for (const [id, session] of this.sessions) {
       if (session.state === "running" || this.processes.has(id) || this.nativeBindings.has(session)) this.cancelOwned(id)
     }
-    await Promise.all([...children.map(closeAcpChild), ...preparations.map(p => p.done.catch(() => {}))])
+    await Promise.all([...children.map(child => closeAcpChild(child)), ...preparations.map(p => p.done.catch(() => {}))])
   }
 }
 

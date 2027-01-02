@@ -71,3 +71,23 @@ test("isToolAllowed: cruise expands restricted thread surface for non-workers", 
   tm.update(t.id, { tool_whitelist: null })
   assert.equal(tm.isToolAllowed(t.id, "list_tabs", { cruiseOpen: false }), true)
 })
+
+test("catalog checks use one current thread and parent snapshot without changing worker denials or aliases", t => {
+  const tm = new ThreadManager()
+  const parent = tm.create("parent")
+  const worker = tm.create("child")
+  tm.update(parent.id, { agent_role: "orchestrator", orchestrator_run_id: "scope", tool_whitelist: ["mcp__filesystem__*", "list_tabs", "shell_exec"] })
+  tm.update(worker.id, { agent_role: "worker", parent_thread_id: parent.id, orchestrator_run_id: "scope",
+    tool_whitelist: ["mcp__fs__*", "shell_exec", "list_tabs", "get_page_text"], worker_tool_denials: ["list_tabs"] })
+  const spy = t.mock.method(tm, "get")
+  const names = ["list_tabs", "mcp__filesystem__read_file", "shell_exec", "get_page_text", "host_read", "spawn_worker"]
+  for (const id of [parent.id, worker.id]) {
+    spy.mock.resetCalls()
+    const allowed = tm.allowedToolNames(id, names)
+    assert.equal(spy.mock.callCount(), id === worker.id ? 2 : 1)
+    for (const n of names) assert.equal(allowed.has(n), tm.isToolAllowed(id, n), n)
+    if (id === worker.id) assert.deepEqual([...allowed], ["mcp__filesystem__read_file"])
+  }
+  tm.update(parent.id, { orchestrator_run_id: "new" })
+  assert.equal(tm.allowedToolNames(worker.id, names).size, 0)
+})

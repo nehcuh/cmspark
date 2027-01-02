@@ -1,3 +1,4 @@
+import { CodingPatchFiles } from "./CodingPatchFiles"
 import type { WorkspaceHint } from "../coding-handoff/workspace-hints"
 // Full-height Coding Agent Panel — browser-side shell for local coding agents
 // (Zed Agent Panel analogue for 320px). Primary UX for /code; not a task-package modal.
@@ -11,6 +12,11 @@ import {
   type CSSProperties,
 } from "react"
 import { tokens } from "../ui/tokens"
+import { IconAlert, IconBranch, IconClose, IconEdit, IconList, IconShield, IconSkills } from "../ui/icons"
+import { useModalDialog } from "../hooks/useModalDialog"
+import { useCodingInspect } from "../hooks/useCodingInspect"
+import { codingDraft, draftBusy, hasDraftSpace } from "../coding-handoff/drafts"
+import { CodingDelivery, CodingFollowup } from "./CodingFollowup"
 import { useCodingStop } from "../hooks/useCodingStop"
 import { sendCodingOperation, captureCodingSelection } from "../utils/coding-operation-send"
 import { codingHandoffCopy } from "../coding-handoff/copy"
@@ -29,7 +35,7 @@ import {
 } from "../coding-handoff/task-package"
 import {
   parseRepoFromUrl,
-  formatPageContext,
+  codingPagePreview,
   cloneCommand,
 } from "../coding-handoff/repo-context"
 import { useAgentStore, selectCodingSession, codingSessionBelongsToThread, selectCodingOperationError, selectCodingManualEntry } from "../store/agentStore"
@@ -154,11 +160,13 @@ export function CodingAgentPanel({
 }: Props) {
   const { state, dispatch } = useAgentStore()
   const session = threadId === state.activeThreadId ? selectCodingSession(state, threadId) : null
+  const inspection = useCodingInspect(open, threadId)
   const actionError = selectCodingOperationError(state, session)
   const manualEntry = selectCodingManualEntry(state, session)
   const confirmQueue = state.pendingSecurityConfirmations
   const pendingConfirm = confirmQueue.length > 0
   const headConfirm = confirmQueue[0]
+  const panelRef = useModalDialog({ open, onClose, closeOnEscape: !pendingConfirm })
   // Companion errors also land on processingStatus for ACP
   const externalStatus = state.processingStatus
   /** Store-level enabled flag (updated by acp.list / SET_ACP_LIST). */
@@ -181,14 +189,28 @@ export function CodingAgentPanel({
     () => summarizeDialogMessages(messages, 6),
     [messages],
   )
-  const [goal, setGoal] = useState(seedGoal || "")
+  const [seed, setSeed] = useState("")
+  const task = codingDraft(state.codingDrafts, threadId)
+  const space = hasDraftSpace(state.codingDrafts, threadId)
+  const goal = task?.text ?? seed
+  const setGoal = (text: string) => {
+    if (!threadId) { setSeed(text); return }
+    setSeed("")
+    dispatch({ type: "ACP_DRAFT_EDIT", text, threadId, sessionId: "" })
+  }
+  const [newTaskFor, setNewTaskFor] = useState("")
+  const [attachment, setAttachment] = useState("")
+  const [includeDialog, setIncludeDialog] = useState(false)
+  const page = useMemo(() => codingPagePreview(pageUrl, pageTitle), [pageUrl, pageTitle])
+  const pageContext = page?.page === attachment ? attachment : ""
+
   const [agentId, setAgentId] = useState("")
   const [mode, setMode] = useState<"review_readonly" | "propose_diff">("review_readonly")
   const [cloudDisclosure, setCloudDisclosure] = useState(false)
   const [status, setStatus] = useState("")
-  const [input, setInput] = useState("")
   const [showCopyOnly, setShowCopyOnly] = useState(false)
   const [starting, setStarting] = useState(false)
+  const submittedTurn = useRef(false)
   /** B-lite S1: one-line git status under 工作区 (branch · dirty N / 非 git / —) */
   const [gitStatusLine, setGitStatusLine] = useState<string | null>(null)
   const [embedOpenError, setEmbedOpenError] = useState("")
@@ -237,7 +259,6 @@ export function CodingAgentPanel({
   const wasOpenRef = useRef(false)
   const acpEnabledRef = useRef(storeAcpEnabled || acpEnabled)
   const startingRef = useRef(false)
-  const messagesRef = useRef(messages)
   /** Enable-poll chain timers — clear on unmount / panel close (Claude dual nit). */
   const enablePollTimersRef = useRef<number[]>([])
   const mountedRef = useRef(true)
@@ -245,10 +266,10 @@ export function CodingAgentPanel({
    * After 启动 with no workspace: open folder picker once, then auto-continue start
    * when bind lands (avoid forcing a second manual pick / second 启动 click).
    */
-  const pendingStartAfterPickRef = useRef(false)
+  const pendingStartAfterPickRef = useRef<false | { id: string; intent: object; path?: string }>(false)
+  const [pickedId, setPickedId] = useState("")
   /** Optimistic workspace from pick_result before thread.list/UPSERT re-renders prop. */
   const [localWorkspace, setLocalWorkspace] = useState<string | null>(null)
-  messagesRef.current = messages
   acpEnabledRef.current = storeAcpEnabled || acpEnabled
   startingRef.current = starting
 
@@ -256,6 +277,30 @@ export function CodingAgentPanel({
     (workspaceRoot && String(workspaceRoot).trim()) ||
     (localWorkspace && String(localWorkspace).trim()) ||
     null
+
+  const composingTask = !session || newTaskFor === session.sessionId && session.state === "closed"
+  // The picker may supply a directory only. Preserve the click's exact
+  // draft revision, recipient and owner, even across edit-and-undo.
+  const startIntent = useMemo(() => ({ goal, agentId, mode, pageContext, task, cloudDisclosure,
+    connected: state.connectionState === "connected", open, threadId, composingTask, configOpenLocalTerminal }),
+    [goal, agentId, mode, pageContext, task, cloudDisclosure, state.connectionState,
+      state.activeThreadSelectionRevision, state.activeCodingSelectionRevision,
+      open, threadId, composingTask, configOpenLocalTerminal])
+  const startSnapshot = useMemo(() => ({ ...startIntent, effectiveWorkspace }), [startIntent, effectiveWorkspace])
+  const currentStart = useRef(startSnapshot)
+  currentStart.current = startSnapshot
+  const previousWorkspace = useRef(effectiveWorkspace)
+  useEffect(() => {
+    if (previousWorkspace.current && previousWorkspace.current !== effectiveWorkspace) setCloudDisclosure(false)
+    previousWorkspace.current = effectiveWorkspace
+  }, [effectiveWorkspace])
+  useEffect(() => {
+    setAttachment("")
+    setIncludeDialog(false)
+  }, [open, page, threadId, agentId])
+  useEffect(() => {
+    setCloudDisclosure(false)
+  }, [agentId, mode, session?.sessionId, pageContext, configOpenLocalTerminal, composingTask])
 
   const clearEnablePollTimers = useCallback(() => {
     for (const id of enablePollTimersRef.current) {
@@ -284,11 +329,20 @@ export function CodingAgentPanel({
       setAgentId(readyAgents[0].id)
     }
   }, [readyAgents, agentId])
-  const repoHint = useMemo(() => parseRepoFromUrl(pageUrl), [pageUrl])
+  const repoHint = useMemo(() => {
+    const hint = parseRepoFromUrl(page?.pageUrl)
+    return hint?.kind === "other" ? null : hint
+  }, [page])
   const selectableSessions = (threadId ? state.codingSessionIdsByThread[threadId] || [] : [])
     .map(id => state.codingSessionsById[id]).filter(row => row && row.threadId === threadId && !row.cacheCompacted)
   const live = session?.state === "running" || session?.state === "offered" || session?.state === "confirmed"
-  const timeline = (session?.timeline || []) as TimelineRow[]
+  const timeline = (session?.timeline || []).filter(row =>
+    row.kind !== "agent_message" && !row.id?.startsWith("cancel-receipt:")) as TimelineRow[]
+  const sessionDraft = codingDraft(state.codingDrafts, threadId, session?.sessionId)
+  const sourceDraft = session && Object.values(state.codingDrafts).find(d =>
+    d.threadId === threadId && !!d.sessionId && d.submission?.resultSessionId === session.sessionId)
+  const orphanDrafts = Object.values(state.codingDrafts).filter(d => d.threadId === threadId && !!d.sessionId &&
+    !selectableSessions.some(row => row.sessionId === d.sessionId))
 
   // P0-3: seed form only on open rising edge (optional seedGoal when open transitions).
   // Do NOT list `messages` as a dep — chat traffic must not uncheck cloudDisclosure / wipe goal.
@@ -305,30 +359,16 @@ export function CodingAgentPanel({
     }
     if (!open) return
     if (!rising) return
-    const msgs = messagesRef.current
-    setGoal(
-      seedGoal?.trim() ||
-        msgs
-          .filter((m) => m.role === "user" && m.content)
-          .slice(-1)[0]
-          ?.content?.slice(0, 500) ||
-        "",
-    )
+    setSeed(!task ? seedGoal?.trim().slice(0, 8000) || "" : "")
+    setNewTaskFor(seedGoal && session ? session.sessionId : "")
     setStatus("")
     setCloudDisclosure(false)
-    setInput("")
     setStarting(false)
     clearEnablePollTimers()
     chrome.runtime.sendMessage({ type: "acp.list" }, () => {
       void chrome.runtime.lastError
     })
-  }, [open, seedGoal, clearEnablePollTimers])
-
-  useEffect(() => {
-    if (readyAgents.length && !readyAgents.some((a) => a.id === agentId)) {
-      setAgentId(readyAgents[0].id)
-    }
-  }, [readyAgents, agentId])
+  }, [open, seedGoal, clearEnablePollTimers, session?.sessionId, task])
 
   const flash = (msg: string, ms = 3500) => {
     setStatus(msg)
@@ -351,6 +391,13 @@ export function CodingAgentPanel({
   // Never treat closed/stale session.sessionId as start-complete (Pi dual R2).
   useEffect(() => {
     if (!starting) return
+    const phase = task?.submission?.phase
+    if (submittedTurn.current && ((phase && phase !== "sending" && phase !== "forwarded") || actionError)) {
+      setStarting(false)
+      clearEnablePollTimers()
+      setStatus("")
+      return
+    }
     const head = confirmQueue[0]
     const headTool =
       head?.tool_name ||
@@ -386,6 +433,8 @@ export function CodingAgentPanel({
     }
   }, [
     starting,
+    task?.submission?.phase,
+    actionError,
     confirmQueue,
     session?.state,
     externalStatus,
@@ -393,12 +442,12 @@ export function CodingAgentPanel({
     clearEnablePollTimers,
   ])
 
-  const pickWorkspace = useCallback((hint?: WorkspaceHint) => {
+  const pickWorkspace = useCallback((hint?: WorkspaceHint, pickerId?: string) => {
     if (!threadId) {
       flash("请先选择对话")
       return
     }
-    let extra = {}
+    let extra: { id?: string; initial_path?: string; request_id?: string } = pickerId ? { id: pickerId } : {}
     if (hint) {
       const view = hintViewRef.current
       if (!view || view.threadId !== threadId || view.revision !== currentSelectionRef.current.revision ||
@@ -409,21 +458,26 @@ export function CodingAgentPanel({
       extra = { initial_path: hint.path, request_id: requestId }
     }
     flash("正在打开文件夹…")
-    chrome.runtime.sendMessage({ type: "workspace.pick", thread_id: threadId, ...extra }, () => {
-      void chrome.runtime.lastError
+    chrome.runtime.sendMessage({ type: "workspace.pick", thread_id: threadId, ...extra }, (reply?: { ok?: boolean }) => {
+      const failed = chrome.runtime.lastError || reply?.ok === false
+      const pending = pendingStartAfterPickRef.current
+      if (failed && pickerId && pending && pending.id === pickerId) {
+        pendingStartAfterPickRef.current = false
+        setStarting(false)
+        setPickError("未能打开文件夹，请检查连接后重试。")
+      }
     })
   }, [threadId, effectiveWorkspace, state.connectionState])
 
   // Prop is SoT when companion has bound the thread; keep local mirror in sync.
   useEffect(() => {
-    if (workspaceRoot && String(workspaceRoot).trim()) {
-      setLocalWorkspace(String(workspaceRoot).trim())
-    }
+    setLocalWorkspace(workspaceRoot?.trim() || null)
   }, [workspaceRoot])
 
   // Clear optimistic path when switching threads.
   useEffect(() => {
     setLocalWorkspace(null)
+    if (pendingStartAfterPickRef.current) setStarting(false)
     pendingStartAfterPickRef.current = false
     hintPickRef.current = null
   }, [threadId, state.activeThreadSelectionRevision, state.connectionState])
@@ -459,7 +513,9 @@ export function CodingAgentPanel({
       }
       if (!msg.request_id && hintPickRef.current) return
       const owner = msg.thread_id || msg.thread?.id
-      if (!owner || owner !== threadId) return
+      if (!owner || owner !== threadId || (msg.thread?.id && msg.thread.id !== owner)) return
+      const start = pendingStartAfterPickRef.current
+      if (start ? msg.id !== start.id : msg.id?.startsWith("coding-picker:")) return
       if (msg.error || msg.cancelled) {
         pendingStartAfterPickRef.current = false
         if (startingRef.current) setStarting(false)
@@ -475,6 +531,10 @@ export function CodingAgentPanel({
         (typeof msg.thread?.workspace_root === "string" && msg.thread.workspace_root) ||
         (typeof msg.path === "string" && msg.path) ||
         ""
+      if (start) {
+        start.path = msg.bound === true ? path.trim() : ""
+        setPickedId(start.id)
+      }
       if (path.trim()) setLocalWorkspace(path.trim())
     }
     chrome.runtime.onMessage.addListener(onMsg)
@@ -558,19 +618,20 @@ export function CodingAgentPanel({
       setStarting(false)
       return
     }
-    flash("正在启动…请在下方确认条点「允许」")
-    const page_context = formatPageContext({
-      pageUrl,
-      pageTitle,
-      repo: repoHint,
-    })
+    if (currentStart.current !== startSnapshot || !startSnapshot.connected || !startSnapshot.composingTask ||
+        !startSnapshot.cloudDisclosure || !space || draftBusy(task) || !goal.trim()) {
+      flash("任务或接收方已变化，请重新核对。")
+      setStarting(false)
+      return
+    }
+    flash("等待本机确认…")
+    submittedTurn.current = true
     const capture = captureCodingSelection(state)
     const current = () => mountedRef.current && currentSelectionRef.current.threadId === threadId &&
       currentSelectionRef.current.revision === capture.threadRevision && currentSelectionRef.current.selectionRevision === capture.selectionRevision
     const sent = sendCodingOperation({ sessionId: "", threadId }, dispatch, {
       type: "acp.ui_start", agent_id: agentId, goal: goal.trim(), workspace_root: ws, mode,
-      cloud_disclosure_accepted: true, page_context, page_url: pageUrl || undefined,
-      page_title: pageTitle || undefined, repo_hint: repoHint ? `${repoHint.owner}/${repoHint.name}` : undefined,
+      cloud_disclosure_accepted: true, ...(pageContext ? { page_context: pageContext } : {}),
     }, capture, current, error => {
       if (error) {
         flash(error, 6000)
@@ -584,8 +645,9 @@ export function CodingAgentPanel({
         if (current() && startingRef.current) setStarting(false)
       }, 12000)
       enablePollTimersRef.current.push(tid)
-    })
-    if (!sent) setStarting(false)
+    }, { original: goal, recipient: agentId, workspace: ws })
+    if (sent) setSeed("")
+    else setStarting(false)
   }, [
     threadId,
     state.activeThreadId,
@@ -597,9 +659,10 @@ export function CodingAgentPanel({
     effectiveWorkspace,
     goal,
     mode,
-    pageUrl,
-    pageTitle,
-    repoHint,
+    pageContext,
+    space,
+    task,
+    startSnapshot,
     setStoreAcpEnabledFalse,
   ])
 
@@ -638,12 +701,38 @@ export function CodingAgentPanel({
     enablePollTimersRef.current.push(first)
   }, [sendUiStart, setStoreAcpEnabledFalse, clearEnablePollTimers])
 
+  const enableThenStart = useCallback(() => {
+    // Do NOT optimistically SET_ACP_LIST enabled:true (would make the poll a no-op);
+    // keep list honest until companion acp.list reports enabled.
+    // Do NOT SET_CONFIG acp (typed LLMConfig; settings SoT is acp.list / config.updated).
+    flash("正在启用本机 Agent 会话…")
+    chrome.runtime.sendMessage(
+      { type: "config.set", config: { acp: { enabled: true } } },
+      (resp?: { ok?: boolean; error?: string }) => {
+        const err = chrome.runtime.lastError?.message
+        if (err) {
+          flash(`启用失败: ${err}`, 6000)
+          setStarting(false)
+          return
+        }
+        if (resp && resp.ok === false) {
+          flash(resp.error || "启用失败：Companion 未连接", 6000)
+          setStarting(false)
+          return
+        }
+        // Sent only — poll store via acp.list before ui_start (P0-4)
+        waitUntilAcpEnabledThenStart()
+      },
+    )
+  }, [waitUntilAcpEnabledThenStart])
+
   /**
    * Primary path: run local agent inside this panel (Zed-like shell).
    * If master switch still off, enable it inline then start — no detour to Settings.
    */
   const doStart = useCallback(() => {
-    if (starting) return
+    if (starting || draftBusy(task) || !space || state.connectionState !== "connected") return
+    submittedTurn.current = false
     if (!threadId) {
       flash("请先选择对话")
       return
@@ -651,9 +740,10 @@ export function CodingAgentPanel({
     if (!effectiveWorkspace) {
       // One folder picker; when bind lands we auto-continue (no second 启动 / re-pick).
       flash(codingHandoffCopy.workspaceMissingBody)
-      pendingStartAfterPickRef.current = true
+      const id = "coding-picker:" + crypto.randomUUID()
+      pendingStartAfterPickRef.current = { id, intent: startIntent }
       setStarting(true)
-      pickWorkspace()
+      pickWorkspace(undefined, id)
       return
     }
     if (!agentId) {
@@ -679,28 +769,7 @@ export function CodingAgentPanel({
     }
 
     // Inline first-run enable — must reach companion config.set (acp allow-listed).
-    // Do NOT optimistically SET_ACP_LIST enabled:true (would make the poll a no-op);
-    // keep list honest until companion acp.list reports enabled.
-    // Do NOT SET_CONFIG acp (typed LLMConfig; settings SoT is acp.list / config.updated).
-    flash("正在启用本机 Agent 会话…")
-    chrome.runtime.sendMessage(
-      { type: "config.set", config: { acp: { enabled: true } } },
-      (resp?: { ok?: boolean; error?: string }) => {
-        const err = chrome.runtime.lastError?.message
-        if (err) {
-          flash(`启用失败: ${err}`, 6000)
-          setStarting(false)
-          return
-        }
-        if (resp && resp.ok === false) {
-          flash(resp.error || "启用失败：Companion 未连接", 6000)
-          setStarting(false)
-          return
-        }
-        // Sent only — poll store via acp.list before ui_start (P0-4)
-        waitUntilAcpEnabledThenStart()
-      },
-    )
+    enableThenStart()
   }, [
     starting,
     threadId,
@@ -708,9 +777,10 @@ export function CodingAgentPanel({
     agentId,
     cloudDisclosure,
     goal,
+    startIntent,
     pickWorkspace,
     sendUiStart,
-    waitUntilAcpEnabledThenStart,
+    enableThenStart,
     dispatch,
   ])
 
@@ -718,74 +788,44 @@ export function CodingAgentPanel({
     const pkg = buildCodingTaskPackage({
       goal: goal.trim() || "（未填目标）",
       workspaceRoot: effectiveWorkspace,
-      pageUrl,
-      pageTitle,
+      pageUrl: pageContext ? page?.pageUrl : null,
+      pageTitle: pageContext ? page?.pageTitle : null,
       dialogSummary: dialogDefault,
-      includeDialog: true,
-      includeUrl: true,
+      includeDialog,
+      includeUrl: !!pageContext,
       includePageExcerpt: false,
     })
     const ok = await copyTextToClipboard(pkg.markdown)
     flash(ok ? codingHandoffCopy.copiedOk : codingHandoffCopy.clipboardFailed)
-  }, [goal, effectiveWorkspace, pageUrl, pageTitle, dialogDefault])
+  }, [goal, effectiveWorkspace, page, pageContext, includeDialog, dialogDefault])
 
-  /**
-   * Workspace pick is async. If 启动 opened the picker, continue start once
-   * effectiveWorkspace is set — do not force a second pick or second click.
-   */
   useEffect(() => {
-    if (!open || !pendingStartAfterPickRef.current) return
-    if (!effectiveWorkspace) return
-    if (!threadId || !agentId || !cloudDisclosure || !goal.trim()) {
-      // Still missing other preconditions — clear sticky start, keep workspace.
+    const pending = pendingStartAfterPickRef.current
+    if (!open || !starting || !pending) return
+    const timer = window.setTimeout(() => {
+      if (pendingStartAfterPickRef.current !== pending) return
       pendingStartAfterPickRef.current = false
       setStarting(false)
-      return
-    }
+      setPickError("尚未收到工作区选择结果。草稿已保留，请核对后再次启动。")
+    }, 120000)
+    return () => window.clearTimeout(timer)
+  }, [open, starting])
+
+  useEffect(() => {
+    const start = pendingStartAfterPickRef.current
+    if (!open || !start || start.id !== pickedId) return
     pendingStartAfterPickRef.current = false
-    flash("工作区已绑定，正在启动…")
-    setStarting(true)
-    if (acpEnabledRef.current) {
-      sendUiStart()
+    setStarting(false)
+    if (!start.path || start.path !== effectiveWorkspace || start.intent !== startIntent || !startIntent.connected ||
+        !startIntent.composingTask || pendingConfirm || !startIntent.cloudDisclosure || !startIntent.goal.trim()) {
+      flash("任务或工作区已变化，草稿已保留。请核对后再启动。", 6000)
       return
     }
-    flash("正在启用本机 Agent 会话…")
-    chrome.runtime.sendMessage(
-      { type: "config.set", config: { acp: { enabled: true } } },
-      (resp?: { ok?: boolean; error?: string }) => {
-        const err = chrome.runtime.lastError?.message
-        if (err || (resp && resp.ok === false)) {
-          flash(err || resp?.error || "启用失败", 6000)
-          setStarting(false)
-          return
-        }
-        waitUntilAcpEnabledThenStart()
-      },
-    )
-  }, [
-    open,
-    effectiveWorkspace,
-    threadId,
-    agentId,
-    cloudDisclosure,
-    goal,
-    sendUiStart,
-    waitUntilAcpEnabledThenStart,
-  ])
-
-  /** CLI transport is one-shot; only ACP keeps multi-turn send. */
-  const isCliTransport = session?.transport === "cli"
-  const composerDisabled = isCliTransport
-
-  const onSend = () => {
-    if (composerDisabled) return
-    const t = input.trim()
-    if (!t || !session?.sessionId || !codingSessionBelongsToThread(session, state.activeThreadId)) return
-    sendCodingOperation(session, dispatch, { type: "acp.session.prompt", text: t }, captureCodingSelection(state), () => currentSessionRef.current === session &&
-      currentSelectionRef.current.revision === state.activeThreadSelectionRevision &&
-      currentSelectionRef.current.selectionRevision === state.activeCodingSelectionRevision)
-    setInput("")
-  }
+    // Reuse the normal launch and enablement path only for the same click.
+    setStarting(true)
+    if (acpEnabledRef.current) sendUiStart()
+    else enableThenStart()
+  }, [open, pickedId, effectiveWorkspace, startIntent, pendingConfirm, sendUiStart, enableThenStart])
 
   const toggleOpenLocalTerminal = useCallback((v: boolean) => {
     submitImmediateConfigSave({
@@ -855,12 +895,7 @@ export function CodingAgentPanel({
     ? effectiveWorkspace.split(/[/\\]/).filter(Boolean).pop()
     : null
 
-  const agentLabel =
-    session?.displayName || session?.agentId || agentId || ""
-  const panelTitle =
-    live && agentLabel
-      ? `${codingHandoffCopy.productName} · ${agentLabel}`
-      : codingHandoffCopy.productName
+  const panelTitle = codingHandoffCopy.productName
 
   /**
    * Mode C honesty: prefer companion session fields (snapshot + outcome).
@@ -892,7 +927,10 @@ export function CodingAgentPanel({
   return (
     <div
       style={styles.overlay}
+      data-acp-panel=""
+      ref={panelRef}
       role="dialog"
+      aria-modal="true"
       aria-label={`${codingHandoffCopy.productName} 面板`}
     >
       <div style={styles.panel}>
@@ -900,11 +938,17 @@ export function CodingAgentPanel({
         <div style={styles.header}>
           <div>
             <div style={styles.title}>{panelTitle}</div>
-            <div style={styles.sub}>{codingHandoffCopy.productBlurb}</div>
+            {composingTask ? <div style={styles.sub}>在本机运行编程助手，每轮都需确认。</div> : null}
           </div>
-          <button type="button" style={styles.iconBtn} onClick={onClose} aria-label="关闭">
-            ×
-          </button>
+          <div style={styles.headerActions}>
+            {session && !live ? <button type="button" style={styles.linkBtn}
+              onClick={() => setNewTaskFor(composingTask ? "" : session.sessionId)}>
+              {composingTask ? "回到会话" : task?.text ? "新任务 · 有草稿" : "新任务"}
+            </button> : null}
+            <button type="button" style={styles.iconBtn} onClick={onClose} aria-label="关闭">
+              <IconClose size={19} />
+            </button>
+          </div>
         </div>
 
         {/* L2 confirm must live inside this overlay — FocusBand is covered by the panel */}
@@ -923,27 +967,31 @@ export function CodingAgentPanel({
           </div>
         ) : null}
 
-        <details style={{ padding: "6px 12px", fontSize: 11 }} data-acp-history>
-          <summary>会话清单（只读，不恢复进程）</summary>
+        <details style={{ fontSize: 12, lineHeight: 1.6, overflowWrap: "anywhere" }} data-acp-history>
+          <summary style={{ cursor: "pointer" }}>会话记录</summary>
           <div style={{ maxHeight: 140, overflowY: "auto" }}>
-            <p>目标、路径和输出未保存。</p>
+            <p>历史索引仅记录状态，目标、路径和输出未保存。只能重新查看本机服务仍持有的会话。</p>
             {!history || history.pending ? <p>历史尚不可用{history?.pending ? "，正在请求服务" : ""}；不代表没有会话。</p>
               : history.status !== "ok" ? <p>历史记录不可用；持久性未获确认。当前会话控制不受影响。</p>
               : history.rows.length === 0 ? <p>当前服务未返回本对话的历史记录。</p>
               : history.rows.map(row => <div key={row.session_id} style={{ padding: "4px 0" }}>
                 <span>{row.agent_id} · {codingHistoryLabel(row)}</span>
                 <small style={{ display: "block" }}>{row.created_at} · {row.session_id}</small>
+                {row.source === "live" && !state.codingSessionsById[row.session_id]?.cacheCompacted ?
+                  <button type="button" style={styles.linkBtn} onClick={() => { setNewTaskFor(""); inspection.inspect(row.session_id) }}
+                    disabled={!!inspection.pending}>{inspection.pending === row.session_id ? codingHandoffCopy.inspectPending : codingHandoffCopy.inspect}</button> : null}
               </div>)}
           </div>
         </details>
 
+        {inspection.error ? <p role="status" style={styles.err}>{inspection.error}</p> : null}
         {/* Context strip — C1 basename + C1b B-lite git one-line (S1) */}
         <div style={styles.contextBar}>
           <div style={styles.ctxItem}>
             <span style={styles.ctxLabel}>工作区</span>
             {wsBase ? (
               <span style={styles.ctxVal} title={effectiveWorkspace || ""}>
-                📁 {wsBase}
+                {wsBase}
               </span>
             ) : (
               <span style={styles.ctxWarn}>未绑定</span>
@@ -978,7 +1026,7 @@ export function CodingAgentPanel({
               </button>
             </div>
           ) : null}
-          {wsBase && gitStatusLine ? (
+          {wsBase && gitStatusLine && gitStatusLine !== "—" ? (
             <div style={styles.ctxItem} data-git-status aria-label="工作区 git 状态">
               <span
                 style={
@@ -1000,7 +1048,7 @@ export function CodingAgentPanel({
               </span>
             </div>
           ) : null}
-          {repoHint ? (
+          {composingTask && repoHint ? (
             <div style={styles.ctxItem}>
               <span style={styles.ctxLabel}>页面</span>
               <span style={styles.ctxVal}>
@@ -1018,40 +1066,60 @@ export function CodingAgentPanel({
                 复制 clone
               </button>
             </div>
-          ) : pageUrl ? (
+          ) : composingTask && page ? (
             <div style={styles.ctxItem}>
               <span style={styles.ctxLabel}>页面</span>
-              <span style={styles.ctxMuted} title={pageUrl}>
-                {(pageTitle || pageUrl).slice(0, 40)}
+              <span style={styles.ctxMuted} title={page.pageUrl}>
+                {(page.pageTitle || page.pageUrl).slice(0, 40)}
               </span>
             </div>
           ) : null}
         </div>
 
-        {/* Setup (when no live session) — primary path is in-panel start */}
-        {!live ? (
-          <div style={styles.setup}>
-            {readyAgents.length > 0 ? (
-              <p style={styles.footnote}>{codingHandoffCopy.firstRunNote}</p>
-            ) : (
-              <div style={styles.banner}>{codingHandoffCopy.agentNotFoundBody}</div>
-            )}
+        {orphanDrafts.map(d => <details style={styles.footnote} key={d.sessionId}>
+          <summary>先前会话的草稿 · {d.sessionId.slice(-6)}</summary>
+          <pre style={styles.preview}>{d.text}</pre>
+          <CodingDelivery draft={d} />
+          {d.text ? <button type="button" style={styles.linkBtn} onClick={async () =>
+            flash(await copyTextToClipboard(d.text) ? "已复制草稿" : "请手动复制草稿")}>复制草稿</button> : null}
+        </details>)}
+        {session && !composingTask && task?.submission ? <CodingDelivery draft={task} /> : null}
+        {composingTask && !live ? (
+          <div style={styles.setup} data-acp-setup>
+            {!readyAgents.length ? <div style={styles.banner}>{codingHandoffCopy.agentNotFoundBody}</div> : null}
 
             <label style={styles.field}>
-              <span style={styles.fieldLabel}>任务</span>
+              <span style={styles.fieldLabel}>任务{goal.length >= 7000 ? " · " + goal.length + "/8000" : ""}</span>
               <textarea
                 style={styles.textarea}
-                rows={3}
+                rows={4} maxLength={8000}
+                disabled={!space}
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
                 placeholder="描述要审查或修改的问题…"
               />
             </label>
 
+            <CodingDelivery draft={task} />
+            {!space ? <p style={styles.err}>{codingHandoffCopy.draftCapacity}</p> : null}
+            {seedGoal && task?.text && task.text !== seedGoal.trim() ? (
+              <details style={styles.footnote}><summary>已保留之前的草稿，查看新选中的任务</summary>
+                <pre style={styles.preview}>{seedGoal}</pre>
+                <button type="button" style={styles.linkBtn} disabled={goal.length + seedGoal.length + 2 > 8000}
+                  onClick={() => setGoal(goal + "\n\n" + seedGoal)}>追加到草稿</button>
+              </details>
+            ) : null}
+            {page ? <div>
+              <label style={styles.check}>
+                <input type="checkbox" checked={!!pageContext} onChange={e => setAttachment(e.target.checked ? page.page : "")} />
+                {codingHandoffCopy.previewPage}
+              </label>
+              {pageContext ? <pre style={styles.preview}>{pageContext}</pre> : null}
+            </div> : null}
             {readyAgents.length > 0 ? (
               <>
                 <label style={styles.field}>
-                  <span style={styles.fieldLabel}>本机 Agent</span>
+                  <span style={styles.fieldLabel}>接收助手</span>
                   <select
                     style={styles.select}
                     value={agentId}
@@ -1102,14 +1170,14 @@ export function CodingAgentPanel({
                 {(() => {
                   // Disable while starting OR any pending L2 confirm (avoid double ui_start)
                   const ctaDisabled =
-                    starting ||
+                    starting || draftBusy(task) || !space || state.connectionState !== "connected" ||
                     // Workspace missing: still enable CTA — doStart opens picker then auto-continues
                     pendingConfirm ||
                     !goal.trim() ||
                     !agentId ||
                     !cloudDisclosure
                   const missingPre =
-                    pendingConfirm
+                    state.connectionState !== "connected" ? codingHandoffCopy.disconnected : pendingConfirm
                       ? "请先处理上方安全确认"
                       : !agentId
                         ? codingHandoffCopy.agentNotFoundBody
@@ -1164,8 +1232,12 @@ export function CodingAgentPanel({
             {showCopyOnly ? (
               <>
                 <p style={styles.footnote}>
-                  没有本机 Agent、或只想粘贴到外部终端时，可复制任务包。主路径仍是上方「在本面板启动」。
+                  复制目标、项目目录和已勾选的内容到剪贴板。
                 </p>
+                {dialogDefault ? <label style={styles.check}>
+                  <input type="checkbox" checked={includeDialog} onChange={e => setIncludeDialog(e.target.checked)} />附上最近对话摘要
+                </label> : null}
+                {includeDialog ? <pre style={styles.preview}>{dialogDefault}</pre> : null}
                 <button type="button" style={styles.secondary} onClick={() => void doCopyPackage()}>
                   复制任务包 Markdown
                 </button>
@@ -1174,28 +1246,36 @@ export function CodingAgentPanel({
           </div>
         ) : null}
 
-        {threadId && selectableSessions.length > 0 ? (
+        {threadId && selectableSessions.length > (session && !session.cacheCompacted ? 1 : 0) && (!session || !composingTask) ? (
           <label style={styles.field}>
-            <span style={styles.fieldLabel}>本对话提案与会话（每次启动分别确认）</span>
+            <span style={styles.fieldLabel}>本对话的任务</span>
             <select style={styles.select} aria-label="选择本对话编程提案" value={session?.sessionId || ""}
               onChange={e => dispatch({ type: "ACP_SELECT_SESSION", threadId, sessionId: e.target.value,
                 threadRevision: state.activeThreadSelectionRevision })}>
               {!session ? <option value="">请选择提案</option> : null}
               {selectableSessions.map(row => <option key={row.sessionId} value={row.sessionId}>
-                {row.displayName || row.agentId} · {row.state === "offered" ? "待启动" : row.state === "running" ? "运行中" : row.state === "confirmed" ? "已确认待准入" : row.error === "expired" ? "已过期" : "已结束"} · {row.sessionId.slice(-6)}
+                {row.displayName || row.agentId} · {codingHandoffCopy.status(row)} · {row.goal?.slice(0, 26) || row.sessionId.slice(-6)}
+                {codingDraft(state.codingDrafts, threadId, row.sessionId)?.text ? " · 草稿" : ""}
               </option>)}
             </select>
           </label>
         ) : null}
-        {session ? <p style={styles.footnote}>受管 bridge：{session.executionPhase === "preparing" ? "准备中（已占位）" : session.executionPhase === "running" ? "已启动（不证明 CLI 登录或模型可用）" : session.executionPhase === "closing" ? "关闭中（仍占位）" : session.executionPhase === "released" ? "占位已释放" : "执行状态未确认（旧回执未提供）"}</p> : null}
-        {/* Live session shell (main surface) */}
-        {session ? (
+        {session && !composingTask ? (
           <div style={styles.session}>
+            {sourceDraft ? <div style={styles.switcher}>
+              <CodingDelivery draft={sourceDraft} />
+              {sourceDraft.text && threadId && !orphanDrafts.includes(sourceDraft) ?
+                <button type="button" style={styles.linkBtn} onClick={() =>
+                  dispatch({ type: "ACP_SELECT_SESSION", sessionId: sourceDraft.sessionId, threadId,
+                    threadRevision: state.activeThreadSelectionRevision })}>返回原草稿</button> : null}
+            </div> : null}
             {session.cacheCompacted ? <p role="status" style={styles.footnote}>此会话输出已收起。可返回所属主对话查看回传内容（如有）。</p> : null}
             {session.outputTruncated && !session.cacheCompacted ? <p role="status" style={styles.footnote}>此处仅显示部分输出。可返回所属主对话查看回传内容（如有）。</p> : null}
+            <CodingPatchFiles session={session} receipt={state.codingPatchReceipt} />
             {actionError ? <p role="alert" style={styles.err}>{actionError}</p> : null}
             {controlError ? <p role="alert" style={styles.err}>{controlError}</p> : null}
             {stopControl.error ? <p role="alert" style={styles.err}>{stopControl.error}</p> : null}
+            {session.cancelConfirmed && !session.cacheCompacted ? <span role="status" style={styles.footnote}>已收到停止确认</span> : null}
             {stopControl.pending ? <p role="status" style={styles.footnote}>停止请求已发送，等待本机会话确认。</p> : null}
             {modeCLikely ? (
               <div style={styles.modeCBanner} role="status">
@@ -1233,8 +1313,8 @@ export function CodingAgentPanel({
                 {session.mode === "propose_diff"
                   ? codingHandoffCopy.modeBadgeDraft
                   : codingHandoffCopy.modeBadgeReview}
-                {session.transport ? ` · ${session.transport}` : ""}
-                {session.error === "expired" ? " · 已过期" : session.cancelConfirmed || session.cancelled ? " · 已停止" : live ? session.state === "running" ? ` · ${codingHandoffCopy.statusRunning}` : " · 待启动" : ` · ${codingHandoffCopy.statusDone}`}
+                {session.transport ? " · " + session.transport.toUpperCase() : ""}
+                {" · "}{codingHandoffCopy.status(session)}
               </span>
               <div style={styles.sessionBtns}>
                 {live ? (
@@ -1253,7 +1333,7 @@ export function CodingAgentPanel({
                     {codingHandoffCopy.ctaApplyDiff}
                   </button>
                 ) : null}
-                {!live ? (
+                {!live && !sessionDraft?.text && !sessionDraft?.submission && session.executionPhase !== "closing" ? (
                   <button
                     type="button"
                     style={styles.linkBtn}
@@ -1266,7 +1346,12 @@ export function CodingAgentPanel({
               </div>
             </div>
 
-            {session.state === "offered" ? <div style={styles.composerCol}>
+            <div style={styles.identity}>
+              <span>{session.continuation ? codingHandoffCopy[session.continuation] : "任务"}</span>
+              {session.workspaceRoot ? <span title={session.workspaceRoot} style={styles.ctxMuted}>{session.workspaceRoot}</span> : null}
+            </div>
+            {session.goal ? <div style={styles.question}>{session.goal}</div> : null}
+            {session.state === "offered" && !pendingConfirm && !draftBusy(task) ? <div style={styles.composerCol}>
               <label style={styles.footnote}><input type="checkbox" checked={cloudDisclosure}
                 onChange={e => setCloudDisclosure(e.target.checked)} />{codingHandoffCopy.disclosureCheckbox}</label>
               <button type="button" style={styles.secondary} disabled={!cloudDisclosure || pendingConfirm || starting}
@@ -1277,14 +1362,16 @@ export function CodingAgentPanel({
                       currentSelectionRef.current.revision !== state.activeThreadSelectionRevision ||
                       currentSelectionRef.current.selectionRevision !== state.activeCodingSelectionRevision || !cloudDisclosure) return
                   setStarting(true)
-                  sendCodingOperation(target, dispatch, { type: "acp.ui_start", cloud_disclosure_accepted: true }, captureCodingSelection(state),
+                  sendCodingOperation(target, dispatch, { type: "acp.ui_start", cloud_disclosure_accepted: true,
+                    request_id: "offer:" + crypto.randomUUID(), user_gesture: true }, captureCodingSelection(state),
                     () => currentSelectionRef.current.revision === state.activeThreadSelectionRevision &&
                       currentSelectionRef.current.selectionRevision === state.activeCodingSelectionRevision && currentSessionRef.current === target)
                 }}>启动选中提案（需确认）</button>
               <p style={styles.footnote}>提案不会自动启动或排队；每次启动都需确认，上限以设置和实际占位为准，同一 Agent 最多一份。</p>
             </div> : null}
             {session.error && !(session.state === "closed" && session.error === "cancelled") ? <div style={styles.err}>{session.error}</div> : null}
-            {session.transport === "cli" && !session.cacheCompacted ? (
+            {session.transport === "cli" && !session.cacheCompacted ? <details style={styles.footnote} data-acp-cli>
+              <summary>交互终端与启动命令</summary>
               <div style={styles.transportNote}>
                 {commandAvailable ? <>
                   <button type="button" style={styles.secondary} onClick={async () => {
@@ -1307,9 +1394,6 @@ export function CodingAgentPanel({
                   <p style={styles.footnote}>临时命令只在生成后 60 秒内可复制，请及时执行。手动执行会启动 Agent；已有外部终端请自行切换。</p>
                 </> : <p style={styles.footnote}>{session.terminalCommandLine ? "临时启动命令已过期；请自行切换到已有外部终端。" : "本次启动命令不可用；请自行切换到已有外部终端。"}</p>}
               </div>
-            ) : null}
-
-            {session.transport === "cli" ? (
               <div style={styles.transportNote}>
                 <button type="button" style={styles.secondary} onClick={prepareManualEntry} disabled={manualEntry?.pending === true}>
                   {manualEntry?.pending ? "正在准备交互启动命令…" : "准备交互启动命令"}
@@ -1334,27 +1418,14 @@ export function CodingAgentPanel({
                   }}>复制交互启动命令</button>
                 </> : null}
               </div>
-            ) : null}
-
-            {/* Transport honesty: CLI bridge ≠ embedded Claude TUI */}
-            {session.transport === "cli" ? (
-              <div style={styles.transportNote}>
-                当前为 <strong>CLI 桥接</strong>
-                （本机 Claude 未走 ACP JSON-RPC）。下方是 stdout
-                文本流，不是终端里的完整 TUI；工具确认若在本机弹窗，请到 Claude
-                进程/终端处理。
-              </div>
-            ) : session.transport === "acp" ? (
-              <div style={styles.transportNoteOk}>ACP 协议会话 · 时间线为 session/update</div>
-            ) : null}
-
+            </details> : null}
             {/* Primary: live agent stdout / progress (last 200 lines of progress_tail) */}
             <div style={styles.liveLog} data-agent-live-log>
-              <div style={styles.liveLogHead}>Agent 输出</div>
+              <div style={styles.liveLogHead}>{live ? "当前进度" : "助手输出"}</div>
               {session.progressTail || session.handback ? (
                 <pre style={styles.liveLogBody}>
                   {displayProgressTail(
-                    (session.progressTail || session.handback || "").trim(),
+                    (session.handback || session.progressTail || "").trim(),
                   ) || (live ? "等待 stdout…" : "（无输出）")}
                 </pre>
               ) : (
@@ -1362,100 +1433,42 @@ export function CodingAgentPanel({
                   {session.state === "offered" || session.state === "confirmed"
                     ? codingHandoffCopy.sessionAwaitingStart
                     : live
-                    ? "已启动，等待 Agent 写出内容…（无换行时可能整段结束后才出现）"
+                    ? "已启动，等待助手返回公开内容…"
                     : "暂无输出"}
                 </div>
               )}
             </div>
 
             {/* Secondary: status / tool steps (chronological, not reverse-only status noise) */}
-            <div style={styles.timeline}>
-              <div style={styles.liveLogHead}>步骤</div>
+            <details style={styles.timeline}>
+              <summary style={styles.timelineHeading}>执行记录 · {timeline.length} 步</summary>
               {timeline.length === 0 ? (
                 <div style={styles.empty}>{live ? "…" : "暂无步骤"}</div>
               ) : (
                 timeline.map((row, idx) => (
                   <div
                     key={row.id || `${row.kind}-${idx}-${row.label}`}
-                    style={{
-                      ...styles.tlRow,
-                      ...(row.kind === "agent_message" ? styles.tlRowMsg : null),
-                    }}
+                    style={styles.tlRow}
                   >
                     <span style={styles.tlKind}>{kindIcon(row.kind)}</span>
                     <div style={styles.tlBody}>
                       <div style={styles.tlLabel}>
-                        {row.kind === "agent_message"
-                          ? row.detail || row.label
-                          : row.label}
+                        {row.label}
                       </div>
                       {row.path ? <div style={styles.tlPath}>{row.path}</div> : null}
-                      {row.kind !== "agent_message" &&
-                      row.detail &&
+                      {row.detail &&
                       row.detail !== row.label ? (
                         <div style={styles.tlDetail}>{row.detail}</div>
                       ) : null}
                     </div>
-                    {row.status ? <span style={styles.tlSt}>{row.status}</span> : null}
+                    {row.status ? <span style={styles.tlSt}>{{ done: "完成", error: "失败", running: live ? "执行中" : "已记录", pending: "等待" }[row.status] || row.status}</span> : null}
                   </div>
                 ))
               )}
-            </div>
-
-            <div style={styles.composerCol}>
-              {composerDisabled ? (
-                <div style={styles.composerDisabledNote} role="status">
-                  {codingHandoffCopy.cliComposerDisabled}
-                </div>
-              ) : null}
-              <div style={styles.composer}>
-                <input
-                  style={{
-                    ...styles.input,
-                    ...(composerDisabled ? styles.inputDisabled : null),
-                  }}
-                  value={input}
-                  placeholder={
-                    composerDisabled
-                      ? codingHandoffCopy.cliComposerPlaceholder
-                      : codingHandoffCopy.acpComposerPlaceholder
-                  }
-                  disabled={composerDisabled}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (composerDisabled) return
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault()
-                      onSend()
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  style={{
-                    ...styles.primary,
-                    ...(composerDisabled || !input.trim() ? styles.primaryDisabled : null),
-                  }}
-                  onClick={onSend}
-                  disabled={composerDisabled || !input.trim()}
-                  title={
-                    composerDisabled ? codingHandoffCopy.cliComposerDisabled : undefined
-                  }
-                >
-                  发送
-                </button>
-              </div>
-            </div>
+            </details>
+            {!session.cacheCompacted ? <CodingFollowup key={session.sessionId} session={session} workspace={effectiveWorkspace} /> : null}
           </div>
-        ) : (
-          <div style={styles.placeholder}>
-            <div style={styles.placeholderTitle}>会话区</div>
-            <div style={styles.placeholderBody}>
-              启动本机 Agent 后，这里会显示流式输出、工具步骤与 diff，并可继续对话。需要完整
-              TUI/权限时，可在设置开启模式 C 本机终端（与侧栏监视为双进程）。
-            </div>
-          </div>
-        )}
+        ) : null}
 
         {status ? <div style={styles.status}>{status}</div> : null}
         {!status && externalStatus ? (
@@ -1466,436 +1479,83 @@ export function CodingAgentPanel({
   )
 }
 
-function kindIcon(kind?: string): string {
-  switch (kind) {
-    case "tool":
-      return "🔧"
-    case "plan":
-      return "📋"
-    case "diff":
-      return "📝"
-    case "user_message":
-      return "→"
-    case "permission":
-      return "🔐"
-    case "error":
-      return "!"
-    case "agent_message":
-      return "◆"
-    default:
-      return "·"
-  }
+function kindIcon(kind?: string) {
+  const Glyph = kind === "tool" ? IconSkills : kind === "plan" ? IconList : kind === "diff" ? IconEdit :
+    kind === "permission" ? IconShield : kind === "error" ? IconAlert : IconBranch
+  return <Glyph size={14} />
 }
 
+const stack = { display: "flex", flexDirection: "column", gap: 10, minWidth: 0, flexShrink: 0 } as const
+const line = { display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 } as const
+const subtle = { fontSize: 12, color: tokens.textSecondary, lineHeight: 1.55, margin: 0 } as const
+const hairline = `1px solid ${tokens.border}`
+const control = { fontSize: 13, fontFamily: tokens.font, lineHeight: 1.5, color: tokens.text, minWidth: 0,
+  padding: "8px 10px", borderRadius: 9, background: tokens.bgElevated, border: `1px solid ${tokens.borderStrong}`,
+  boxSizing: "border-box" } as const
+const link = { ...subtle, background: "transparent", border: 0, cursor: "pointer", padding: "3px 0",
+  color: tokens.accentText, fontFamily: tokens.font, fontWeight: 500 } as const
 const styles: Record<string, CSSProperties> = {
-  overlay: {
-    position: "absolute",
-    // Match the measured rail at all widths; standalone mounts have no rail.
-    top: "var(--cm-status-height, 0px)",
-    left: 0,
-    right: 0,
-    bottom: 0,
-    zIndex: 40,
-    display: "flex",
-    flexDirection: "column",
-    background: tokens.bg,
-  },
-  panel: {
-    flex: 1,
-    display: "flex",
-    flexDirection: "column",
-    minHeight: 0,
-    padding: 16,
-    gap: 12,
-  },
-  confirmHost: {
-    border: `1px solid ${tokens.border || "#fecaca"}`,
-    borderRadius: 8,
-    padding: 8,
-    background: tokens.dangerSurface || "#fef2f2",
-    flexShrink: 0,
-  },
-  confirmHint: {
-    fontSize: 11,
-    fontWeight: 600,
-    color: tokens.text || "#7f1d1d",
-    marginBottom: 6,
-  },
-  header: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    gap: 8,
-  },
-  title: {
-    fontSize: 16,
-    fontWeight: 700,
-    color: tokens.text || "#0f172a",
-  },
-  sub: {
-    fontSize: 11,
-    color: tokens.textSecondary || "#64748b",
-    marginTop: 2,
-    lineHeight: 1.35,
-  },
-  iconBtn: {
-    border: "none",
-    background: "transparent",
-    fontSize: 22,
-    lineHeight: 1,
-    cursor: "pointer",
-    color: tokens.textSecondary || "#64748b",
-    padding: "0 4px",
-  },
-  contextBar: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 4,
-    padding: 8,
-    borderRadius: 8,
-    border: `1px solid ${tokens.border || "#e2e8f0"}`,
-    background: tokens.bgElevated || "#fff",
-  },
-  ctxItem: {
-    display: "flex",
-    alignItems: "center",
-    gap: 6,
-    fontSize: 12,
-    flexWrap: "wrap",
-  },
-  ctxLabel: {
-    fontSize: 10,
-    color: tokens.textMuted || "#94a3b8",
-    textTransform: "uppercase" as const,
-    letterSpacing: 0.4,
-  },
-  ctxVal: {
-    fontWeight: 600,
-    color: tokens.text || "#0f172a",
-    fontFamily: tokens.fontMono || "ui-monospace, monospace",
-    fontSize: 11,
-  },
-  ctxWarn: { color: tokens.danger || "#b91c1c", fontWeight: 600, fontSize: 12 },
-  ctxMuted: {
-    color: tokens.textSecondary || "#64748b",
-    fontSize: 11,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    maxWidth: 180,
-    whiteSpace: "nowrap",
-  },
-  linkBtn: {
-    border: "none",
-    background: "transparent",
-    color: tokens.accent || "#4f46e5",
-    fontSize: 11,
-    cursor: "pointer",
-    padding: 0,
-  },
-  setup: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 8,
-    flexShrink: 0,
-  },
-  banner: {
-    fontSize: 12,
-    padding: 8,
-    borderRadius: 8,
-    background: tokens.accentSoft || "#eef2ff",
-    color: tokens.accentText || "#3730a3",
-    lineHeight: 1.4,
-  },
-  modeCBanner: {
-    fontSize: 11,
-    padding: "8px 10px",
-    borderRadius: 8,
-    border: `1px solid ${tokens.border || "#fcd34d"}`,
-    background: "#fffbeb",
-    color: "#92400e",
-    lineHeight: 1.4,
-    flexShrink: 0,
-    position: "sticky" as const,
-    top: 0,
-    zIndex: 1,
-  },
-  /** #502 C entry row: one button + the honest hint, never inside the sticky banner. */
-  embedEntry: {
-    display: "flex",
-    flexDirection: "column" as const,
-    gap: 4,
-    padding: "8px 10px",
-    borderRadius: 8,
-    border: `1px solid ${tokens.border || "#e2e8f0"}`,
-    background: tokens.bgElevated || "#fff",
-    flexShrink: 0,
-    alignItems: "flex-start" as const,
-  },
-  bannerHint: { fontSize: 11, marginTop: 4, opacity: 0.9 },
-  field: { display: "flex", flexDirection: "column", gap: 4 },
-  fieldLabel: { fontSize: 11, fontWeight: 600, color: tokens.textSecondary || "#64748b" },
-  textarea: {
-    fontSize: 13,
-    padding: 8,
-    borderRadius: 8,
-    border: `1px solid ${tokens.border || "#e2e8f0"}`,
-    resize: "vertical" as const,
-    fontFamily: "inherit",
-  },
-  select: {
-    fontSize: 13,
-    padding: "6px 8px",
-    borderRadius: 8,
-    border: `1px solid ${tokens.border || "#e2e8f0"}`,
-  },
-  footnote: {
-    fontSize: 11,
-    color: tokens.textSecondary || "#64748b",
-    margin: 0,
-    lineHeight: 1.4,
-  },
-  footnoteInline: {
-    fontSize: 11,
-    color: tokens.textSecondary || "#64748b",
-    fontWeight: 400,
-  },
-  check: {
-    display: "flex",
-    gap: 8,
-    alignItems: "flex-start",
-    fontSize: 12,
-    color: tokens.text || "#0f172a",
-  },
-  composerCol: {
-    display: "flex",
-    flexDirection: "column",
-    gap: 6,
-    padding: "0 0 0 0",
-    borderTop: `1px solid ${tokens.border || "#e2e8f0"}`,
-    flexShrink: 0,
-  },
-  composerDisabledNote: {
-    fontSize: 11,
-    lineHeight: 1.35,
-    color: "#9a3412",
-    background: "#fff7ed",
-    borderRadius: 6,
-    padding: "6px 8px",
-    margin: "8px 8px 0",
-  },
-  inputDisabled: {
-    opacity: 0.55,
-    cursor: "not-allowed",
-    background: tokens.bg || "#f1f5f9",
-  },
-  primary: {
-    fontSize: 13,
-    fontWeight: 600,
-    padding: "8px 12px",
-    borderRadius: 8,
-    border: "none",
-    background: tokens.accent || "#4f46e5",
-    color: "#fff",
-    cursor: "pointer",
-  },
-  primaryDisabled: {
-    opacity: 0.45,
-    cursor: "not-allowed",
-  },
-  precondition: {
-    fontSize: 11,
-    color: tokens.danger || "#b91c1c",
-    margin: 0,
-    lineHeight: 1.35,
-  },
-  secondary: {
-    fontSize: 12,
-    padding: "6px 10px",
-    borderRadius: 8,
-    border: `1px solid ${tokens.border || "#e2e8f0"}`,
-    background: tokens.bgElevated || "#fff",
-    cursor: "pointer",
-  },
-  dangerBtn: {
-    fontSize: 11,
-    padding: "4px 8px",
-    borderRadius: 6,
-    border: `1px solid ${tokens.danger || "#b91c1c"}`,
-    background: "#fef2f2",
-    color: tokens.danger || "#b91c1c",
-    cursor: "pointer",
-  },
-  session: {
-    flex: 1,
-    display: "flex",
-    flexDirection: "column",
-    minHeight: 0,
-    border: `1px solid ${tokens.border || "#e2e8f0"}`,
-    borderRadius: 10,
-    background: tokens.bgElevated || "#fff",
-    overflow: "hidden",
-  },
-  pickError: {
-    margin: "6px 0 0",
-    fontSize: 12,
-    lineHeight: 1.5,
-    color: tokens.danger,
-  },
-  backToChat: {
-    alignSelf: "flex-start",
-    border: "none",
-    background: "none",
-    padding: "4px 0",
-    marginBottom: 8,
-    fontSize: 12,
-    color: tokens.textSecondary,
-    cursor: "pointer",
-    textDecoration: "underline",
-  },
-  sessionHead: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    gap: 6,
-    padding: "8px 10px",
-    borderBottom: `1px solid ${tokens.border || "#e2e8f0"}`,
-    fontSize: 12,
-    fontWeight: 600,
-  },
-  sessionBtns: { display: "flex", gap: 4, flexWrap: "wrap" },
-  transportNote: {
-    fontSize: 11,
-    lineHeight: 1.4,
-    padding: "6px 10px",
-    background: "#fff7ed",
-    color: "#9a3412",
-    borderBottom: `1px solid ${tokens.border || "#fed7aa"}`,
-  },
-  transportNoteOk: {
-    fontSize: 11,
-    lineHeight: 1.4,
-    padding: "6px 10px",
-    background: "#f0fdf4",
-    color: "#166534",
-    borderBottom: `1px solid ${tokens.border || "#bbf7d0"}`,
-  },
-  liveLog: {
-    flex: 2,
-    minHeight: 100,
-    maxHeight: "45%",
-    display: "flex",
-    flexDirection: "column",
-    borderBottom: `1px solid ${tokens.border || "#e2e8f0"}`,
-    background: "#0f172a",
-    color: "#e2e8f0",
-  },
-  liveLogHead: {
-    fontSize: 10,
-    fontWeight: 600,
-    letterSpacing: 0.3,
-    padding: "4px 8px",
-    color: tokens.textMuted || "#94a3b8",
-    textTransform: "uppercase" as const,
-  },
-  liveLogBody: {
-    flex: 1,
-    margin: 0,
-    padding: "6px 8px 10px",
-    overflow: "auto",
-    fontSize: 11,
-    lineHeight: 1.45,
-    fontFamily: tokens.fontMono || "ui-monospace, Menlo, monospace",
-    whiteSpace: "pre-wrap",
-    wordBreak: "break-word",
-  },
-  timeline: {
-    flex: 1,
-    overflow: "auto",
-    padding: 8,
-    display: "flex",
-    flexDirection: "column",
-    gap: 6,
-    minHeight: 72,
-  },
-  empty: { fontSize: 12, color: tokens.textSecondary || "#64748b", padding: 8 },
-  tail: {
-    marginTop: 6,
-    fontSize: 10,
-    fontFamily: tokens.fontMono || "ui-monospace, monospace",
-    whiteSpace: "pre-wrap",
-    wordBreak: "break-word",
-  },
-  tlRow: { display: "flex", gap: 6, alignItems: "flex-start", fontSize: 12 },
-  tlRowMsg: {
-    background: tokens.bg,
-    borderRadius: 6,
-    padding: "4px 6px",
-  },
-  tlKind: { width: 16, flexShrink: 0, textAlign: "center" },
+  overlay: { position: "absolute", inset: "var(--cm-status-height, 0px) 0 0", zIndex: 40, display: "flex",
+    background: tokens.bg, color: tokens.text, fontFamily: tokens.font, fontSize: 13, lineHeight: 1.5 },
+  panel: { ...stack, flex: 1, width: "100%", maxWidth: 760, minHeight: 0, margin: "0 auto", boxSizing: "border-box",
+    padding: "0 clamp(14px, 3vw, 28px) 26px", overflowY: "auto", overflowWrap: "anywhere",
+    overscrollBehaviorY: "contain", scrollPaddingTop: 82, scrollbarGutter: "stable" },
+  header: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, borderBottom: hairline,
+    position: "sticky", top: 0, background: tokens.bg, zIndex: 2, padding: "16px 0 12px", flexShrink: 0 },
+  headerActions: { ...line, justifyContent: "flex-end" },
+  title: { fontSize: 18, fontWeight: 650, lineHeight: 1.35, letterSpacing: "-0.02em" },
+  sub: { ...subtle, marginTop: 4 },
+  iconBtn: { ...link, display: "grid", placeItems: "center", padding: 6, color: tokens.textSecondary, flexShrink: 0 },
+  confirmHost: { background: tokens.dangerSurface, border: `1px solid ${tokens.dangerBorder}`, borderRadius: 10, padding: 10 },
+  confirmHint: { fontSize: 13, fontWeight: 600 },
+  contextBar: { ...line, gap: "4px 18px", padding: "10px 12px", background: tokens.bgMuted, borderRadius: 10 },
+  ctxItem: { ...line, gap: 6, fontSize: 12, minWidth: 0 },
+  ctxLabel: subtle,
+  ctxVal: { fontWeight: 600, color: tokens.text, overflowWrap: "anywhere" },
+  ctxWarn: { color: tokens.warningText, fontWeight: 600 },
+  ctxMuted: { ...subtle, overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%", whiteSpace: "nowrap" },
+  linkBtn: link,
+  setup: { ...stack, gap: 12 },
+  switcher: { ...stack, gap: 6, alignItems: "flex-start" },
+  banner: { ...subtle, padding: 10, background: tokens.accentSoft, color: tokens.accentText, borderRadius: 8 },
+  modeCBanner: { ...subtle, padding: "8px 10px", background: tokens.warningSoft, color: tokens.warningText, borderRadius: 8 },
+  embedEntry: { ...stack, gap: 4, alignItems: "flex-start" },
+  field: { ...stack, gap: 6, margin: 0 },
+  fieldLabel: { fontWeight: 600 },
+  textarea: { ...control, fontSize: 14, lineHeight: 1.55, width: "100%", minHeight: 76, resize: "vertical" },
+  select: { ...control, width: "100%", cursor: "pointer" },
+  footnote: subtle,
+  check: { display: "flex", alignItems: "flex-start", gap: 6, cursor: "pointer", fontSize: 13 },
+  composerCol: { ...stack, padding: "10px 0" },
+  primary: { ...control, background: tokens.actionPrimary, color: tokens.actionInk, border: 0, minHeight: 40, cursor: "pointer", fontWeight: 600 },
+  primaryDisabled: { color: tokens.textSecondary, background: tokens.bgMuted, cursor: "not-allowed" },
+  precondition: subtle,
+  secondary: { ...control, padding: "6px 10px", cursor: "pointer" },
+  dangerBtn: { ...link, padding: "5px 10px", background: tokens.dangerSoft, color: tokens.dangerText, borderRadius: 7 },
+  session: { ...stack, gap: 10 },
+  pickError: { ...subtle, color: tokens.dangerText },
+  backToChat: { ...link, alignSelf: "flex-start", color: tokens.textSecondary },
+  sessionHead: { ...line, justifyContent: "space-between", fontSize: 13, fontWeight: 600, borderBottom: hairline, paddingBottom: 9 },
+  sessionBtns: line,
+  transportNote: { ...subtle, padding: "8px 0" },
+  identity: { ...line, ...subtle, justifyContent: "space-between" },
+  preview: { ...subtle, overflow: "auto", maxHeight: 140, whiteSpace: "pre-wrap", background: tokens.bgMuted,
+    padding: 10, margin: "6px 0", borderRadius: 8, fontFamily: tokens.font },
+  question: { fontSize: 14, whiteSpace: "pre-wrap", maxHeight: 110, overflowY: "auto", padding: "10px 12px",
+    borderRadius: 10, background: tokens.userBubbleBg, color: tokens.userBubbleInk },
+  liveLog: { ...stack, gap: 6 },
+  liveLogHead: { ...subtle, fontWeight: 550 },
+  liveLogBody: { margin: 0, maxHeight: "42vh", overflowY: "auto", whiteSpace: "pre-wrap", fontSize: 14, lineHeight: 1.68, fontFamily: tokens.font },
+  timeline: { ...subtle, maxHeight: "36vh", overflowY: "auto" },
+  timelineHeading: { ...subtle, padding: "4px 0", cursor: "pointer", fontWeight: 550 },
+  empty: subtle,
+  tlRow: { display: "flex", gap: 8, alignItems: "flex-start", padding: "5px 0" },
+  tlKind: { display: "inline-flex", color: tokens.textSecondary, marginTop: 2 },
   tlBody: { flex: 1, minWidth: 0 },
-  tlLabel: {
-    color: tokens.text || "#0f172a",
-    lineHeight: 1.35,
-    wordBreak: "break-word",
-  },
-  tlDetail: {
-    fontSize: 11,
-    color: tokens.textSecondary || "#64748b",
-    marginTop: 2,
-    whiteSpace: "pre-wrap",
-    wordBreak: "break-word",
-  },
-  tlPath: {
-    fontSize: 10,
-    color: tokens.textSecondary || "#64748b",
-    fontFamily: tokens.fontMono || "ui-monospace, monospace",
-  },
-  tlSt: { fontSize: 10, color: tokens.textMuted || "#94a3b8", flexShrink: 0 },
-  composer: {
-    display: "flex",
-    gap: 6,
-    padding: 8,
-  },
-  input: {
-    flex: 1,
-    fontSize: 13,
-    padding: "8px 10px",
-    borderRadius: 8,
-    border: `1px solid ${tokens.border || "#e2e8f0"}`,
-    minWidth: 0,
-  },
-  placeholder: {
-    flex: 1,
-    display: "flex",
-    flexDirection: "column",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: 16,
-    border: `1px dashed ${tokens.border || "#e2e8f0"}`,
-    borderRadius: 10,
-    minHeight: 140,
-    textAlign: "center",
-  },
-  placeholderTitle: {
-    fontSize: 13,
-    fontWeight: 600,
-    color: tokens.textSecondary || "#64748b",
-    marginBottom: 6,
-  },
-  placeholderBody: {
-    fontSize: 12,
-    color: tokens.textMuted || "#94a3b8",
-    lineHeight: 1.45,
-    maxWidth: 280,
-  },
-  status: {
-    fontSize: 11,
-    color: tokens.accentText || "#3730a3",
-    padding: "4px 0",
-  },
-  err: {
-    fontSize: 11,
-    color: tokens.danger || "#b91c1c",
-    padding: "4px 10px",
-  },
+  tlLabel: { color: tokens.text, lineHeight: 1.55 },
+  tlDetail: { marginTop: 2, whiteSpace: "pre-wrap" },
+  tlPath: { fontFamily: tokens.fontMono, fontSize: 11 },
+  tlSt: { ...subtle, flexShrink: 0 },
+  status: { ...subtle, color: tokens.accentText },
+  err: { ...subtle, color: tokens.dangerText },
 }

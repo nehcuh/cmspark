@@ -7,7 +7,7 @@ import * as path from "path"
  */
 export function resolveAcpWorkspaceRoot(
   workspaceRoot: string | null | undefined,
-): { ok: true; root: string } | { ok: false; error: string } {
+): { ok: true; root: string; identity: string } | { ok: false; error: string } {
   if (!workspaceRoot || typeof workspaceRoot !== "string" || !workspaceRoot.trim()) {
     return { ok: false, error: "acp: workspace_root required (bind a project folder first)" }
   }
@@ -18,9 +18,9 @@ export function resolveAcpWorkspaceRoot(
   } catch {
     return { ok: false, error: `acp: workspace path not found: ${workspaceRoot}` }
   }
-  let st: fs.Stats
+  let st: fs.BigIntStats
   try {
-    st = fs.statSync(resolved)
+    st = fs.statSync(resolved, { bigint: true })
   } catch {
     return { ok: false, error: `acp: cannot stat workspace: ${resolved}` }
   }
@@ -38,7 +38,11 @@ export function resolveAcpWorkspaceRoot(
   } catch {
     /* ignore */
   }
-  return { ok: true, root: resolved }
+  // Contents and directory mtime may legitimately change while an agent runs.
+  // A replacement directory at the same path must never inherit approval.
+  if (!st.ino) return { ok: false, error: "无法核对项目目录的身份。" }
+  const identity = JSON.stringify([resolved, String(st.dev), String(st.ino), String(st.birthtimeNs)])
+  return { ok: true, root: resolved, identity }
 }
 
 /** True if candidate path is inside workspace root (realpath). */

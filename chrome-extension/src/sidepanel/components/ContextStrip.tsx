@@ -2,7 +2,7 @@
 // Spec: docs/superpowers/specs/2026-07-26-ui-three-mode-redesign.md §4 / D9′
 // Expand is user-only; never auto-open Cockpit from step count.
 
-import { useEffect, useState } from "react"
+import { useActiveTab } from "../hooks/useActiveTab"
 import { useAgentStore } from "../store/agentStore"
 import { tokens } from "../ui/tokens"
 import { IconExternal, IconGlobe } from "../ui/icons"
@@ -45,38 +45,7 @@ export function ContextStrip({
   secondary?: boolean
 } = {}) {
   const { state } = useAgentStore()
-  const [activeTab, setActiveTab] = useState<chrome.tabs.Tab | null>(null)
-
-  const refresh = () => {
-    chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
-      if (chrome.runtime.lastError) {
-        setActiveTab(null)
-        return
-      }
-      setActiveTab(tabs[0] ?? null)
-    })
-  }
-
-  useEffect(() => {
-    refresh()
-    const onActivated = () => refresh()
-    const onUpdated = (
-      _tabId: number,
-      changeInfo: chrome.tabs.TabChangeInfo,
-    ) => {
-      if (changeInfo.status === "complete" || changeInfo.title || changeInfo.url) {
-        refresh()
-      }
-    }
-    chrome.tabs.onActivated.addListener(onActivated)
-    chrome.tabs.onUpdated.addListener(onUpdated)
-    const id = setInterval(refresh, 4000)
-    return () => {
-      chrome.tabs.onActivated.removeListener(onActivated)
-      chrome.tabs.onUpdated.removeListener(onUpdated)
-      clearInterval(id)
-    }
-  }, [])
+  const activeTab = useActiveTab(true, 4000)
 
   // Prefer store tabList match for the active tab when available (after list_tabs)
   const fromList =

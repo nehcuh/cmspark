@@ -1,5 +1,18 @@
 # TESTING
 
+## 模型、语音、协作和 ACP（#1100–#1103）
+
+使用 `nvm use` 选择仓库运行时，在 Companion 与扩展各自执行 `npm ci`、`npm run build` 和 `npm test`。通过下列入口定位回归。
+
+| 目标 | Companion 测试 | 扩展交互脚本 |
+|---|---|---|
+| 模型格式、工具回传、用量覆盖 | `llm-wire-protocols.test.ts`、`adapter-usage.test.ts` | `test-model-protocols-ui.py` |
+| 本机语言包、失败与切换 | `voice-tinyasr.test.ts` | `test-tinyasr-ui.py` |
+| 预算、证据归属与补验 | `chat-tool-budget.test.ts`、`cooperation-plan.test.ts` | `test-cooperation-review-ui.py` |
+| 接续、追问、授权归属 | `acp-turn-receipts.test.ts` | `test-acp-continuity-ui.py` |
+
+在 `chrome-extension` 目录中用 `uv run --no-project --with playwright python scripts/<脚本名>` 运行交互测试，需要 Playwright Chromium。另见[应用内扩展和两页补证复验](superpowers/specs/2027-01-01-context-cooperation.md#从签名包复验一次补证)。本地回环数据只验证协议行为，线上命中率和真实模型效果需分别测量。
+
 ## #1087 工作台与快速对话视觉回归
 
 先按 `.nvmrc` 切换 Node 并构建 Companion，再在 `chrome-extension` 中执行 `uv run --no-project --with playwright python scripts/test-workspace-appearance.py --screenshots /tmp/cmspark-ui`。它启动隔离的本机夹具，使用实际 React 页面，核对工作台重排、更多菜单、单行气泡、输入法事件、主题和滚动位置。快速对话的标题、菜单、窗口提示和对比度由 `companion/tests/summoner-web.test.ts` 覆盖。见[界面对照](design/desktop-1087/index.html)。
