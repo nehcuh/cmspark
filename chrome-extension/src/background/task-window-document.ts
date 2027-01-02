@@ -292,6 +292,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     const buttonText = !field && !el.querySelector(skipText) ? displayText(el) : ""
     return (el.getAttribute("aria-label") || plain || el.getAttribute("placeholder") || buttonText || "").trim().slice(0, 160)
   }
+  const disabled = (el: Element) => el.matches(":disabled") || !!el.closest("[aria-disabled=true i]")
   const sensitive = (el: Element) => /password|token|secret|otp|one.time|cc-|card|密码|验证码|银行卡|支付密码/i.test(
     hints(el) + " " + label(el))
   if (op.name === "controls") {
@@ -302,7 +303,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
       if (controls.length >= 24) break
       if (node.matches("button,a,[role=button],[role=link],input[type=button],input[type=submit]") &&
           forwardsClick(node)) continue
-      if (!shown(node) || !permittedForm(node) || node.matches(":disabled,[readonly]") || node.closest("[aria-disabled=true],[contenteditable]") ||
+      if (!shown(node) || !permittedForm(node) || disabled(node) || node.matches("[readonly]") || node.closest("[contenteditable]") ||
           node instanceof HTMLInputElement && !["text","search","url","button","submit"].includes(node.type) ||
           sensitive(node)) continue
       const text = label(node)
@@ -320,7 +321,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   if (op.name === "wait_for") return { status: (op.state === "hidden" ? !all.length : !!all.length) ? "ok" : "waiting" }
   const el = all[0]
   if (all.length !== 1 || !(el instanceof HTMLElement) || el.closest("iframe,[contenteditable],option,datalist,form[target=_blank],a[download]") ||
-      el.matches(":disabled,[aria-disabled=true]") || el.closest("[aria-disabled=true]")) return refuse
+      disabled(el)) return refuse
   const form = formOf(el)
   if (!permittedForm(el, form)) return refuse
   if (sensitive(el) || privateField(el)) return refuse
@@ -334,7 +335,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     if (!control || forwardsClick(el) || forwardsClick(control) || !shown(control) || sensitive(control) || challenge(hints(control)) ||
         challenge(displayText(control)) || challenge(label(control)) || consent(label(control)) ||
         el.matches("input:not([type=button]):not([type=submit])") ||
-        control.matches(":disabled,[aria-disabled=true]") || control.querySelector(skipText) ||
+        disabled(control) || control.querySelector(skipText) ||
         document.querySelector("base[target]:not([target=_self])") ||
         (a && (!(a instanceof HTMLAnchorElement) || !local(a.href) || a.target && a.target !== "_self"))) return refuse
     if (!safe()) return { status: "manual" }
@@ -362,7 +363,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   el.dispatchEvent(new Event("input", { bubbles: true }))
   if (!safe()) return { status: "manual" }
   if (!el.isConnected || formOf(el) !== form || !permittedForm(el, form) || !shown(el) ||
-      el.matches(":disabled,[readonly],[aria-disabled=true]") || sensitive(el) || el.value !== nextValue) return refuse
+      disabled(el) || el.matches("[readonly]") || sensitive(el) || el.value !== nextValue) return refuse
   el.dispatchEvent(new Event("change", { bubbles: true }))
   return { status: "ok" }
 }

@@ -12,7 +12,8 @@
 | `otp label authorize challenge-consent split-zh split-en spans wide two-step step-zh code-pin` | 启动时的中英文验证页不进入模型，中途出现提示则转交用户。普通折扣码仍可见。 |
 | `form-action cross-submit proxy-submit proxy-child nested-submit` | 同名字段、标签和按钮内部角色不能更改实际提交目标。 |
 | `owner-input owner-area owner-select owner-button owner-style owner-override` | 登录表单位于控件外，或自身没有可见边框，仍应在模型调用前转交。 |
-| `owner-save owner-cross owner-password owner-change` | 允许关联普通同站表单，拒绝跨站或含密码的表单。输入时改绑登录表单后不再派发 `change` 事件。 |
+| `owner-save owner-cross owner-password owner-change owner-disabled` | 允许关联普通同站表单，拒绝跨站或含密码的表单。输入时改绑登录表单或上级容器被禁用，均不再派发 `change` 事件。 |
+| `deny stop-pending revoke-pending` | 等待开窗确认时拒绝、停止或移除开窗权限。确认消失，零开窗、零模型调用。另在 `task-window-1105` 验证迟到批准无法写入配置、无关确认保留、正常记住站点后任务继续。 |
 | `offscreen clipped covered veil nested-veil generated translated scaled offset` | 裁切、遮挡、移出视口或覆盖定位伪元素时，目标按钮无事件。局部装饰不应阻挡远处普通控件。 |
 | `late-stop late-reconnect late-whitelist` | 在网页隔离环境内暂缓交付已批准的写入许可。停止、断线或收紧工具权限后再交付，输入框保持空白。 |
 

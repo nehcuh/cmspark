@@ -157,6 +157,10 @@ class Site(BaseHTTPRequestHandler):
                            'onchange="document.querySelector(&quot;output&quot;).textContent=&quot;changed&quot;"'
                            if self.server.scenario == "owner-change" else 'form="remote-owner"')
                 page = page.replace('id="query"', 'id="query" ' + binding)
+            if self.server.scenario == "owner-disabled":
+                page = page.replace('id="query"', 'id="query" '
+                    'oninput="this.parentElement.setAttribute(&quot;aria-disabled&quot;,&quot;true&quot;)" '
+                    'onchange="document.querySelector(&quot;output&quot;).textContent=&quot;changed&quot;"')
             page += CHALLENGES.get(self.server.scenario, OBSCURED.get(self.server.scenario, ""))
         self.reply("<!doctype html><meta charset=utf-8>" + page, "text/html")
 
@@ -336,7 +340,7 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             ("evaluate", {"code": "throw new Error()"}),
             ("create_tab", {"url": url + "/user", "active": True}),
         ]
-    if scenario in ("owner-cross", "owner-password", "owner-change"):
+    if scenario in ("owner-cross", "owner-password", "owner-change", "owner-disabled"):
         site.tools = [TOOLS[0], ("type", {"selector": "#query", "value": "sample"})]
     if scenario in ("restricted", "hidden"):
         selector = "#cc-number" if scenario == "restricted" else "#hidden-note"
@@ -369,6 +373,11 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert name in {"create_tab", *(name for name, _ in TOOLS)}, name
             if scenario == "deny":
                 panel.get_by_role("button", name="拒绝", exact=True).first.evaluate("b=>b.click()")
+            elif scenario == "revoke-pending":
+                assert name == "create_tab"
+                assert panel.evaluate("""()=>chrome.runtime.sendMessage({type:'thread.update',threadId:window.taskThread,
+                    updates:{tool_whitelist:['get_page_text']}})""").get("ok")
+                break
             elif scenario == "stop-pending":
                 panel.locator(".cm-task-window-status").get_by_role("button", name="停止").evaluate("b=>b.click()")
                 break
@@ -469,9 +478,9 @@ def check_ui(ctx, worker, panel, url, site, scenario):
                        "FLEET DISPATCH CRITERIA"):
             assert marker not in json.dumps(request), marker
     assert not site.errors, site.errors
-    if scenario in ("deny", "stop-pending"):
+    if scenario in ("deny", "stop-pending", "revoke-pending"):
         assert not site.requests and len(windows) == 1
-        assert phase == ("failed" if scenario == "deny" else "stopped")
+        assert phase == ("stopped" if scenario == "stop-pending" else "failed")
         expect(panel.get_by_role("button", name="允许", exact=True)).to_have_count(0)
     else:
         assert len(windows) == (1 if scenario == "moved" else 2), windows
@@ -485,8 +494,8 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert active and site.blocked.is_set() and phase == "failed" and len(site.requests) == 4
             expect(target.locator("#query")).to_have_value("")
             expect(target.locator("output")).to_have_text("")
-        elif scenario == "owner-change":
-            assert active and phase == "manual" and len(site.requests) == 2
+        elif scenario in ("owner-change", "owner-disabled"):
+            assert active and phase == ("manual" if scenario == "owner-change" else "failed") and len(site.requests) == 2
             expect(target.locator("#query")).to_have_value("sample")
             expect(target.locator("output")).to_have_text("")
         elif scenario in ("restricted", "hidden", "role", "role-child", "cross-submit", "owner-cross", "owner-password",
@@ -592,7 +601,7 @@ def run(scenario, resources):
 if __name__ == "__main__":
     if sys.platform != "darwin":
         raise SystemExit("Requires macOS sandbox-exec and an isolated Playwright Chromium build.")
-    cases = ("success", "late-whitelist", "owner-save", "owner-cross", "owner-password", "owner-change", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
+    cases = ("success", "late-whitelist", "owner-save", "owner-cross", "owner-password", "owner-change", "owner-disabled", "revoke-pending", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
              "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
              "cross-submit", "proxy-submit", "proxy-child", "nested-submit", *CHALLENGES, *OBSCURED, "offered", "stop", "takeover", "adopt",
              "challenge", "challenge-otp", "challenge-consent", "challenge-submit", "pinned", "navigate")

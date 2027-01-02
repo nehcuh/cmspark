@@ -27,7 +27,7 @@ const descriptions: Record<string, string> = {
   wait_for: "等待 CSS 选择器对应的控件显示或隐藏。默认等待 5 秒，最长 10 秒。",
 }
 const turns = new Map<string, TaskWindowTurn>()
-const policyKey = (c: CompanionConfig) => JSON.stringify([c.security, c.trusted_domains, c.auto_approved_domains])
+const policyKey = (c: CompanionConfig) => JSON.stringify([c.security, c.trusted_domains])
 
 // One terminal frame for the initiating socket only. A downgrade can retire
 // the worker before the model or an already-dispatched tool reports a result.
@@ -108,12 +108,26 @@ export class TaskWindowTurn {
     this.tools = JSON.stringify(owner?.tool_whitelist)
     this.nonce = request.nonce
     this.url = request.url
-    const policy = policyKey(getConfig())
+    const initial = getConfig()
+    const policy = policyKey(initial)
+    let approved = [...(initial.auto_approved_domains ?? [])]
     const check = () => {
       try { this.current() } catch { this.revoke() }
     }
     const securityChanged = (next: CompanionConfig) => {
-      try { if (policyKey(next) !== policy) this.revoke() } catch { this.revoke() }
+      try {
+        if (policyKey(next) !== policy) return this.revoke()
+        const rules = next.auto_approved_domains ?? []
+        if (!approved.every((rule, i) => rules[i] === rule)) return this.revoke()
+        if (rules.length === approved.length) return
+        // The URL gate persists "remember site" synchronously before open()
+        // resumes. Only additions for that exact host can keep the gate alive.
+        // The gate still requires its own origin-bound answer.
+        const host = new URL(this.url).hostname
+        if (!this.execution || this.page || !rules.slice(approved.length).every(p => p === host || p === `*.${host}`))
+          return this.revoke()
+        approved = [...rules]
+      } catch { this.revoke() }
     }
     const unwatch = tm.observeThreadAccess(check)
     configEvents.on(CONFIG_CHANGE_EVENT, securityChanged)
@@ -127,7 +141,11 @@ export class TaskWindowTurn {
   }
 
   private revoke = () => {
+    if (this.retired) return
     this.retired = true
+    // Cancel this turn's pending URL confirmation before it can be answered.
+    // Once open, preserve the streaming path's single task-window error.
+    if (!this.page && !this.controller.signal.aborted) this.controller.abort()
     // A send failure must not roll back a policy update. The router's
     // finally block retries the same receipt if the socket is still current.
     try { this.close?.() } catch { /* no other connection is eligible */ }
@@ -152,8 +170,8 @@ export class TaskWindowTurn {
 
   stop(nonce: string, peer: unknown) {
     if (nonce !== this.nonce || peer !== this.session.originWs || !this.owns() || turns.get(this.id) !== this) return false
-    this.retired = true
     this.controller.abort()
+    this.revoke()
     return true
   }
 

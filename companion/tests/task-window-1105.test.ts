@@ -291,6 +291,64 @@ for (const loss of ["plan", "tools", "execution", "paused", "trash", "archive", 
   })
 }
 
+for (const mode of ["plan", "tools", "site", "grant-other", "grant-parent", "remember", "remember-pattern"]) {
+  test("only a live URL confirmation can remember its site — " + mode, async t => {
+    const { initDataDir, getConfig, configEvents, CONFIG_CHANGE_EVENT } = await import("../src/config")
+    await initDataDir()
+    const { ThreadManager } = await import("../src/threads/thread-manager")
+    const { SecurityConfirmationManager } = await import("../src/security-confirmation")
+    const { handleSecurityConfirmationResponse } = await import("../src/security/confirm-response")
+    const tm = new ThreadManager(), id = tm.create("site prompt").id, f = fixture()
+    tm.update(id, { last_run_execution_id: f.exec })
+    const turn = new TaskWindowTurn(request(id).task_window, id, tm, f.session, f.controller, () => true)
+    t.after(() => turn.finish())
+    const manager = new SecurityConfirmationManager(3000)
+    const originWs = f.peer as import("ws").WebSocket, prompt = randomUUID(), other = randomUUID()
+    const host = new URL(url).hostname
+    const details = { toolName: "create_tab", code: "", dangerousApis: [], relevantDomains: [host] }
+    const unrelated = manager.request(() => {}, details, { originWs }, other)
+    const pending = turn.open(f.exec, async (_call, _name, _args, signal) => {
+      const answer = await manager.request(m => f.sent.push(m), details, { signal, originWs }, prompt)
+      return answer.approved ? created() : { success: false, error: "denied" }
+    })
+    assert.equal(manager.pendingCount(), 2)
+    const initial = getConfig(), original = initial.auto_approved_domains ?? []
+    const updateRules = (rules: string[]) => configEvents.emit(CONFIG_CHANGE_EVENT, { ...initial, auto_approved_domains: rules })
+    if (mode === "plan") tm.update(id, { execution_policy: "plan_readonly" })
+    if (mode === "tools") tm.update(id, { tool_whitelist: ["get_page_text"] })
+    if (mode === "site") configEvents.emit(CONFIG_CHANGE_EVENT, { ...initial, trusted_domains: [host] })
+    if (mode === "grant-other") updateRules([...original, "elsewhere.test"])
+    if (mode === "grant-parent") updateRules([...original, "*.example.test"])
+    const valid = mode.startsWith("remember")
+    if (!valid) {
+      assert.equal(manager.pendingCount(), 1)
+      assert.equal(manager.respondFrom(prompt, true, originWs).outcome, "unknown")
+      assert.deepEqual(f.sent.at(-1), { type: "security.confirmation.resolved", confirmation_id: prompt, approved: false })
+    }
+    const domain = mode === "remember-pattern" ? "*.site.example.test" : host
+    const saved: string[][] = []
+    await handleSecurityConfirmationResponse(originWs, {
+      confirmation_id: prompt, approved: true, add_to_whitelist: [domain],
+    }, undefined, {
+      securityConfirmations: manager, getConfig, getThreadManager: () => tm,
+      saveConfig: ({ auto_approved_domains }) => { saved.push(auto_approved_domains); updateRules(auto_approved_domains) },
+      rejectPendingForThread: () => 0, hasPendingForTab: () => false, rejectPendingForTab: () => 0,
+    })
+    assert.equal(manager.pendingCount(), 1)
+    assert.equal(manager.respondFrom(other, true, originWs).outcome, "resolved")
+    assert.equal((await unrelated).approved, true)
+    assert.deepEqual(saved, valid ? [[...original, domain]] : [])
+    if (valid) {
+      await assert.doesNotReject(pending)
+      assert.equal(turn.current(), true)
+      updateRules(original)
+      assert.equal(turn.current(), false)
+    } else {
+      await assert.rejects(pending, /无法创建/)
+    }
+  })
+}
+
 test("policy revoked during streaming ends once without a transport retry or a configuration warning", async t => {
   const { initDataDir, getConfig, saveConfig } = await import("../src/config")
   await initDataDir()
