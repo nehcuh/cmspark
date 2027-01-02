@@ -16,7 +16,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     '[role~="listbox" i],[role~="option" i],[role~="spinbutton" i],[aria-haspopup="listbox" i],' +
     '[aria-autocomplete],[aria-activedescendant],[aria-valuetext],datalist,option'
   const skipText = "input,select,textarea,script,style,template,noscript,iframe,object," + privateRegion
-  const inactive = "[hidden],[aria-hidden=true],[inert]"
+  const inactive = "[hidden],[aria-hidden=true i],[inert]"
   const opensList = (el: Element) => ["aria-controls", "aria-owns"].some(attr =>
     (el.getAttribute(attr) ?? "").split(/\s+/).some(id => id && document.getElementById(id)?.matches('[role~="listbox" i],select,datalist')))
   const privateField = (el: Element) => {
@@ -133,8 +133,11 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     }
     return layers
   }
-  const shown = (el: Element) => {
-    if (!rendered(el) || el.closest(inactive) || privateField(el) || getComputedStyle(el).pointerEvents === "none") return false
+  const hitTarget = (el: Element) => {
+    if (!rendered(el) || el.closest(inactive) || getComputedStyle(el).pointerEvents === "none") return false
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      if (getComputedStyle(node).contentVisibility === "hidden") return false
+    }
     const r = el.getBoundingClientRect()
     const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right)
     const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom)
@@ -157,6 +160,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
       return box.left <= x && box.right > x && box.top <= y && box.bottom > y
     })
   }
+  const shown = (el: Element) => !privateField(el) && hitTarget(el)
   const hints = (el: Element) => [
     el.id, el.getAttribute("name"), el.getAttribute("placeholder"), el.getAttribute("autocomplete"),
     el.getAttribute("aria-label"), el.getAttribute("title"), el.getAttribute("alt"),
@@ -344,18 +348,44 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     return { status: "ok" }
   }
   if (typeof op.value !== "string" || el.matches("[readonly]")) return refuse
+  // An input listener can repurpose the same element before change.
+  const id = el.id, caption = label(el), name = el.getAttribute("name"), type = el.getAttribute("type")
+  const sameField = () => el.id === id && label(el) === caption &&
+    el.getAttribute("name") === name && el.getAttribute("type") === type
   let nextValue = op.value
+  let stillSelected: (() => boolean) | undefined
   if (op.name === "type") {
     if (!(el instanceof HTMLTextAreaElement ||
         (el instanceof HTMLInputElement && ["text","search","url"].includes(el.type)))) return refuse
     if (!safe()) return { status: "manual" }
     if (!shown(el)) return refuse
     el.value = op.value
-  } else if (op.name === "select_option" && el instanceof HTMLSelectElement && !el.multiple) {
-    const matches = Array.from(el.options).filter(v => v.value === op.value || v.label.trim() === op.value)
-    if (matches.length !== 1 || matches[0].matches(":disabled,[hidden]") ||
-        Array.from(el.options).filter(v => v.value === matches[0].value).length !== 1) return refuse
-    nextValue = matches[0].value
+  } else if (op.name === "select_option" && el instanceof HTMLSelectElement) {
+    // A closed native dropdown gives even enabled options a zero-sized
+    // rectangle. Check explicit styles there, and hit-test expanded lists.
+    const resolveOption = () => {
+      if (el.multiple) return
+      const options = Array.from(el.options)
+      const matches = options.filter(v => v.value === op.value || v.label.trim() === op.value)
+      const item = matches[0]
+      if (matches.length !== 1 || !item.label.trim() || item.closest(inactive) ||
+          options.some(v => v !== item && v.value === item.value)) return
+      const group = item.closest("optgroup")
+      if (item.parentElement !== (group ?? el) || group && group.parentElement !== el) return
+      for (const node of group ? [item, group] : [item]) {
+        const css = getComputedStyle(node)
+        if (disabled(node) || css.display === "none" || css.visibility !== "visible" ||
+            css.contentVisibility === "hidden" || css.opacity === "0" || css.pointerEvents === "none") return
+      }
+      if (el.size > 1 && !hitTarget(item)) return
+      return item
+    }
+    const item = resolveOption()
+    if (!item) return refuse
+    const optionLabel = item.label, parent = item.parentElement, groupLabel = parent?.getAttribute("label")
+    nextValue = item.value
+    stillSelected = () => item.selected && resolveOption() === item && item.label === optionLabel &&
+      item.parentElement === parent && parent?.getAttribute("label") === groupLabel
     if (!safe()) return { status: "manual" }
     if (!shown(el)) return refuse
     el.value = nextValue
@@ -363,7 +393,8 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   el.dispatchEvent(new Event("input", { bubbles: true }))
   if (!safe()) return { status: "manual" }
   if (!el.isConnected || formOf(el) !== form || !permittedForm(el, form) || !shown(el) ||
-      disabled(el) || el.matches("[readonly]") || sensitive(el) || el.value !== nextValue) return refuse
+      disabled(el) || el.matches("[readonly]") || sensitive(el) || !sameField() ||
+      el.value !== nextValue || (stillSelected && !stillSelected())) return refuse
   el.dispatchEvent(new Event("change", { bubbles: true }))
   return { status: "ok" }
 }

@@ -7,7 +7,7 @@
 ### 2027-01-02 · 后台窗口 #1105
 
 - [#1104](https://github.com/nehcuh/cmspark/pull/1104) 已合入 `main` 的 `55754eb9`，文件与 `a08e85e2` 一致。`codex/background-browser-1105` 的 [#1107](https://github.com/nehcuh/cmspark/pull/1107) 基于该候选，待合并后核对正式标签。上一公开版本仍为 [v1.17.2](https://github.com/nehcuh/cmspark/releases/tag/v1.17.2)。本机日用桌面和扩展为 1.17.1 试用构建。
-- [单次后台窗口](docs/superpowers/specs/2027-01-02-background-browser.md)与现有 Chrome 登录共享站点数据。窗口由用户保留，切入即停止。复验入口在 [TESTING](docs/TESTING.md#后台窗口1105)，权限与队列反例在[治理记录](docs/governance/architecture-entropy-progress.md)。`df310d34` 首轮审查发现的并发回执、分支重放、验证码和授权页、遮挡控件及草稿归属问题已分别补测。第二轮在 `28b03e9b` 复核时，补入延迟交付、编辑区及提交按钮反例。`a2a3d353` 复核又增加原生表单、跨元素提示、关联列表和伪元素遮挡用例。`b1e2d0e4` 复核再补二步验证、隐藏提交目标和变换遮罩的反例。`0b282139` 复核修复外部表单及已排队、在途许可的撤销时序。`8b916b85` 复核又补入等待开窗时撤权、正常记住站点和输入时禁用容器的用例。
+- [单次后台窗口](docs/superpowers/specs/2027-01-02-background-browser.md)与现有 Chrome 登录共享站点数据。窗口由用户保留，切入即停止。复验入口在 [TESTING](docs/TESTING.md#后台窗口1105)，权限与队列反例在[治理记录](docs/governance/architecture-entropy-progress.md)。`df310d34` 首轮审查发现的并发回执、分支重放、验证码和授权页、遮挡控件及草稿归属问题已分别补测。第二轮在 `28b03e9b` 复核时，补入延迟交付、编辑区及提交按钮反例。`a2a3d353` 复核又增加原生表单、跨元素提示、关联列表和伪元素遮挡用例。`b1e2d0e4` 复核再补二步验证、隐藏提交目标和变换遮罩的反例。`0b282139` 复核修复外部表单及已排队、在途许可的撤销时序。`8b916b85` 复核又补入等待开窗时撤权、正常记住站点和输入时禁用容器的用例。`93f7d295` 后复验原生列表与下拉框，隐藏、禁用、歧义和输入后改变用途时停止。
 
 ### 2027-01-02 · 集成版 1.18.0 发布准备
 

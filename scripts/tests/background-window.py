@@ -24,6 +24,20 @@ from panel_runtime import HOST, app_resources, companion, private_extension
 REPO = Path(__file__).resolve().parents[2]
 VISIBLE = "personal-" + secrets.token_hex(9)
 BEHIND = "owned-" + secrets.token_hex(8)
+# Keep native dropdowns (which have no closed option layout box) and list
+# controls in the same test. Mutation runs between input and change.
+OPTIONS = {
+    "option-group": ("", "", ""),
+    "option-list": ("", "", ""),
+    "option-hidden-group": ("hidden", "", ""),
+    "option-hidden-style": ("", 'style="display:none"', ""),
+    "option-changed": ("", "", "choice.label='Green'"),
+    "option-rebuilt": ("", "", "choice.replaceWith(new Option('Green','blue',true,true))"),
+    "option-disabled": ("", "", "choice.parentElement.disabled=true"),
+    "option-hidden-late": ("", "", "choice.hidden=true"),
+    "option-retarget": ("", "", "color.setAttribute('aria-label','Other')"),
+    "option-ambiguous": ("", "", "color.add(new Option('Blue','other'))"),
+}
 PROMPT = "请在后台填写普通测试表单并读取结果"
 TOOLS = [
     ("run_progress_propose", {"items": [{"text": "核对表单", "tool": "get_page_text"}]}),
@@ -137,6 +151,23 @@ class Site(BaseHTTPRequestHandler):
                 out.id = "receipt"
                 out.textContent = "Receipt " + document.querySelector("#query").value + " " + document.querySelector("select").value
               }}</script>"""
+            if self.server.scenario in OPTIONS:
+                group, attrs, mutate = OPTIONS[self.server.scenario]
+                page = page.replace('<option value="red">', '<option selected value="red">')
+                if self.server.scenario in ("option-hidden-group", "option-list"):
+                    page = page.replace('<select aria-label="Color"', '<select size="4" aria-label="Color"')
+                page = page.replace('<option value="blue">Blue</option>',
+                    f'<optgroup label="Colors" {group}><option value="blue" {attrs}>Blue</option></optgroup>'
+                    '<option value="amber">Amber</option>')
+                page += f"""<script>
+                  const color = document.querySelector("select")
+                  color.oninput = () => {{
+                    color.dataset.input = "seen"
+                    const choice = color.selectedOptions[0]
+                    {mutate}
+                  }}
+                  color.onchange = () => document.querySelector('output').textContent = color.selectedOptions[0].label
+                </script>"""
             if self.server.scenario == "cross-submit":
                 page = page.replace('action="/save"', 'action="https://other.invalid/submit"')
             if self.server.scenario in ("proxy-submit", "proxy-child"):
@@ -157,10 +188,11 @@ class Site(BaseHTTPRequestHandler):
                            'onchange="document.querySelector(&quot;output&quot;).textContent=&quot;changed&quot;"'
                            if self.server.scenario == "owner-change" else 'form="remote-owner"')
                 page = page.replace('id="query"', 'id="query" ' + binding)
-            if self.server.scenario == "owner-disabled":
+            if self.server.scenario in ("owner-disabled", "owner-retarget"):
+                mutate = ("this.parentElement.setAttribute('aria-disabled','true')"
+                          if self.server.scenario == "owner-disabled" else "this.type='button'")
                 page = page.replace('id="query"', 'id="query" '
-                    'oninput="this.parentElement.setAttribute(&quot;aria-disabled&quot;,&quot;true&quot;)" '
-                    'onchange="document.querySelector(&quot;output&quot;).textContent=&quot;changed&quot;"')
+                    f'oninput="{mutate}" onchange="document.querySelector(&quot;output&quot;).textContent=&quot;changed&quot;"')
             page += CHALLENGES.get(self.server.scenario, OBSCURED.get(self.server.scenario, ""))
         self.reply("<!doctype html><meta charset=utf-8>" + page, "text/html")
 
@@ -340,7 +372,9 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             ("evaluate", {"code": "throw new Error()"}),
             ("create_tab", {"url": url + "/user", "active": True}),
         ]
-    if scenario in ("owner-cross", "owner-password", "owner-change", "owner-disabled"):
+    if scenario in OPTIONS:
+        site.tools = [TOOLS[0], ("select_option", {"text": "Color", "value": "Blue"})]
+    if scenario in ("owner-cross", "owner-password", "owner-change", "owner-disabled", "owner-retarget"):
         site.tools = [TOOLS[0], ("type", {"selector": "#query", "value": "sample"})]
     if scenario in ("restricted", "hidden"):
         selector = "#cc-number" if scenario == "restricted" else "#hidden-note"
@@ -490,11 +524,19 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert not site.requests and phase == "manual", (phase, len(site.requests))
             expect(target.locator("#query")).to_have_value("")
             expect(target.locator("output")).to_have_text("")
+        elif scenario in OPTIONS:
+            ok = scenario in ("option-group", "option-list")
+            wrote = ok or bool(OPTIONS[scenario][2])
+            color = target.locator("select").first
+            assert active and phase == ("finished" if ok else "failed") and len(site.requests) == (3 if ok else 2)
+            assert color.get_attribute("data-input") == ("seen" if wrote else None)
+            expect(color).to_have_value("blue" if wrote else "red")
+            expect(target.locator("output")).to_have_text("Blue" if ok else "")
         elif scenario == "late-whitelist":
             assert active and site.blocked.is_set() and phase == "failed" and len(site.requests) == 4
             expect(target.locator("#query")).to_have_value("")
             expect(target.locator("output")).to_have_text("")
-        elif scenario in ("owner-change", "owner-disabled"):
+        elif scenario in ("owner-change", "owner-disabled", "owner-retarget"):
             assert active and phase == ("manual" if scenario == "owner-change" else "failed") and len(site.requests) == 2
             expect(target.locator("#query")).to_have_value("sample")
             expect(target.locator("output")).to_have_text("")
@@ -601,7 +643,7 @@ def run(scenario, resources):
 if __name__ == "__main__":
     if sys.platform != "darwin":
         raise SystemExit("Requires macOS sandbox-exec and an isolated Playwright Chromium build.")
-    cases = ("success", "late-whitelist", "owner-save", "owner-cross", "owner-password", "owner-change", "owner-disabled", "revoke-pending", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
+    cases = ("success", *OPTIONS, "late-whitelist", "owner-save", "owner-cross", "owner-password", "owner-change", "owner-disabled", "owner-retarget", "revoke-pending", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
              "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
              "cross-submit", "proxy-submit", "proxy-child", "nested-submit", *CHALLENGES, *OBSCURED, "offered", "stop", "takeover", "adopt",
              "challenge", "challenge-otp", "challenge-consent", "challenge-submit", "pinned", "navigate")
