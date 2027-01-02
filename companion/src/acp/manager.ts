@@ -95,10 +95,21 @@ function newSessionId(): string {
 
 export class AcpManager {
   private sessions = new Map<string, AcpSessionRecord>()
+  private readonly workspaceOwners = new WeakMap<AcpSessionRecord, string>()
   private readonly questionPreviews = new WeakMap<AcpSessionRecord, string>()
   private readonly resumeTargets = new Map<AcpSessionRecord, ResumeTarget>()
   private manualEntryLaunches = new Map<string, ManualEntryLaunch>()
   private nativeBindings = new WeakMap<AcpSessionRecord, NativeBinding>()
+
+  /** Bound at proposal, before any confirmation. No path identity travels on the wire. */
+  workspaceCurrent(session: AcpSessionRecord): boolean {
+    const expected = this.workspaceOwners.get(session)
+    if (!expected) return false
+    const now = resolveAcpWorkspaceRoot(session.workspace_root)
+    if (now.ok && now.root === session.workspace_root && now.identity === expected) return true
+    this.workspaceOwners.delete(session)
+    return false
+  }
 
   private nativeCurrent(session: AcpSessionRecord): boolean {
     const binding = this.nativeBindings.get(session)
@@ -810,6 +821,7 @@ export class AcpManager {
       this.nativeBindings.set(session, native)
       if (!this.nativeCurrent(session)) return { ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }
     }
+    this.workspaceOwners.set(session, ws.identity)
     this.sessions.set(session.session_id, session)
     if (native) {
       const abort = () => { this.cancelOwned(session.session_id) }
@@ -932,6 +944,7 @@ export class AcpManager {
     if (session.state !== "offered" && session.state !== "confirmed") {
       return { ok: false, error: `acp: cannot start from state ${session.state}` }
     }
+    if (!this.workspaceCurrent(session)) return { ok: false, error: "项目目录已变化，请重新核对。" }
     if (!this.nativeCurrent(session)) {
       this.cancelOwned(sessionId)
       return { ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }
@@ -975,10 +988,13 @@ export class AcpManager {
     | { ok: true; session: AcpSessionRecord }
     | Extract<ReturnType<AcpManager["propose"]>, { ok: false }>
   > {
+    const proposed = this.sessions.get(sessionId)
     let retired = false
     const stillOwnsWorkspace = () => {
       if (retired) return false
-      try { retired = admission?.ownsWorkspace?.() === false } catch { retired = true }
+      try {
+        retired = (proposed !== undefined && !this.workspaceCurrent(proposed)) || admission?.ownsWorkspace?.() === false
+      } catch { retired = true }
       return !retired
     }
     if (!stillOwnsWorkspace()) return { ok: false, error: "项目或会话已变化，请重新核对。" }
@@ -1509,6 +1525,7 @@ export class AcpManager {
     const parent = this.sessions.get(opts.parentSessionId)
     if (!parent) return { ok: false, error: "acp: parent session not found" }
     if (this.nativeBindings.has(parent)) return { ok: false, error: "ACP_NATIVE_CONTEXT_REQUIRED" }
+    if (!this.workspaceCurrent(parent)) return { ok: false, error: "项目目录已变化，请重新核对。" }
     if (typeof opts.goal !== "string" || !opts.goal.trim() || opts.goal.length > 8000)
       return { ok: false, error: "追问须为 1 至 8,000 字，请缩短后再试。原稿已保留。" }
     const continuation = opts.continuation ?? "excerpt"
@@ -1568,6 +1585,7 @@ export class AcpManager {
   } {
     const session = this.sessions.get(sessionId)
     if (!session || this.nativeBindings.has(session)) return { ok: false, applied: [], skipped: [], error: "unknown session" }
+    if (!this.workspaceCurrent(session)) return { ok: false, applied: [], skipped: [], error: "项目目录已变化，请重新核对。" }
     if (session.mode !== "propose_diff") {
       return { ok: false, applied: [], skipped: [], error: "session is not propose_diff mode" }
     }

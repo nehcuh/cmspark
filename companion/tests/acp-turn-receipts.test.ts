@@ -439,6 +439,35 @@ test("revocation while resuming retires session/load before a new prompt", async
   assert.equal(next.session.execution_phase, "released")
 })
 
+test("a replacement at the identical project path cannot inherit a pending UI start", async t => {
+  const f = await routed(t)
+  const previous = f.workspace + "-old"
+  f.state.during = () => { fs.renameSync(f.workspace, previous); fs.mkdirSync(f.workspace) }
+  assert.equal((await f.start()).type, "error")
+  assert.equal(f.approvals.length, 1)
+  assert.equal(fs.existsSync(path.join(f.workspace, "trace.ndjson")), false)
+  assert.equal(fs.readFileSync(path.join(previous, "trace.ndjson"), "utf8").split('"method":"session/prompt"').length, 2)
+})
+
+test("a new folder at the same path cannot inherit an in-progress ACP handshake", { skip: process.platform === "win32" }, async t => {
+  // Windows may prohibit renaming a child process's current directory.
+  const f = setup(t)
+  const previous = f.workspace + "-old"
+  let changed = false
+  f.manager.onEvent(() => {
+    if (!changed && f.session.timeline?.some(row => row.label === "ACP Client connected")) {
+      changed = true
+      fs.renameSync(f.workspace, previous)
+      fs.mkdirSync(f.workspace)
+    }
+  })
+  assert.equal((await f.run()).ok, false)
+  assert.ok(changed)
+  assert.doesNotMatch(fs.readFileSync(path.join(previous, "trace.ndjson"), "utf8"), /session\/prompt/)
+  assert.equal(fs.existsSync(path.join(f.workspace, "trace.ndjson")), false)
+  assert.equal(f.session.execution_phase, "released")
+})
+
 for (const phase of ["initialize", "session/new", "connected", "fallback"]) {
   test("a retired workspace during ACP " + phase + " cannot start a prompt or fallback", async t => {
     const f = setup(t, { failInitialize: phase === "fallback" })
@@ -659,4 +688,10 @@ test("the model tool uses the same complete patch disclosure, and changed conten
   const done = await apply(() => {})
   assert.equal(done.success, true, done.error)
   assert.equal(fs.readFileSync(target, "utf8"), "line-0\n")
+  followup.session.goal = "核对目录"
+  f.state.during = () => { fs.renameSync(f.workspace, f.workspace + "-retired"); fs.mkdirSync(f.workspace) }
+  const replacement = await admit(followup.session.session_id, "acp_start_session")
+  assert.ok(!replacement.ok)
+  assert.match(previews.at(-1)!, /核对目录/)
+  assert.match(replacement.result.error, /发生变化/)
 })

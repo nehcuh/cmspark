@@ -23,7 +23,7 @@ function fixture(limit = 1, platform = "linux") {
     "./win-spawn": { spawnAcpChild() { const c = child(); children.push(c); return c }, killAcpChild(c: any) { killed.push(c) }, closeAcpChild: async (c: any) => close(c) },
     fs: { writeFileSync: (p: string, value: string) => writes.set(p, value), unlinkSync: (p: string) => writes.delete(p) }, os: { tmpdir: () => "/inert" }, path,
     "../config": { getConfig: () => config }, "../logger": { logger: { info() {}, warn() {} } },
-    "./workspace-bind": { resolveAcpWorkspaceRoot: () => ({ ok: true, root: "/inert/workspace" }) },
+    "./workspace-bind": { resolveAcpWorkspaceRoot: () => ({ ok: true, identity: "fixture-workspace", root: "/inert/workspace" }) },
     "./handback": { frameAcpHandback: () => "inert handback" }, "./taint": { markAcpHandbackSeen() {} }, "./discover": { discoverCodingAgents: () => [] },
     "./launch-presets": { resolveLaunchArgs: () => [], resolveProtocolArgs: () => [] }, "./diff-apply": {}, "./handback-format": { shapeHandbackBody: () => "inert body" },
     "./protocol-session": { tryStartProtocolSession: (opts: any) => probe(opts) }, "./timeline": { timelineItem: (kind: string, label: string) => ({ kind, label }), capTimeline: (x: any) => x },

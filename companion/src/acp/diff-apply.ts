@@ -32,12 +32,12 @@ export function extractDiffText(handback: string): string | null {
   // The manager passes raw output, before framing. HTML and backticks in
   // patch lines are source bytes. A second patch must never disappear.
   const lines = String(handback || "").replace(/\r\n/g, "\n").split("\n")
-  const fences = lines.flatMap((row, i) => /^[ \t]*```/.test(row) ? [i] : [])
+  const fences = lines.flatMap((row, i) => /^```/.test(row) ? [i] : [])
   const header = (row: string) => /^(?:diff --git |--- )/.test(row)
   if (!fences.length) return lines.some(header) ? lines.join("\n") : null
   const [start, end] = fences
-  if (fences.length !== 2 || !/^[ \t]*```(?:diff|patch)[ \t]*$/i.test(lines[start]) ||
-      !/^[ \t]*```[ \t]*$/.test(lines[end]) ||
+  if (fences.length !== 2 || !/^```(?:diff|patch)[ \t]*$/i.test(lines[start]) ||
+      !/^```[ \t]*$/.test(lines[end]) ||
       lines.some((row, i) => (i < start || i > end) && header(row))) return null
   const patch = lines.slice(start + 1, end)
   return patch.some(header) ? patch.join("\n") : null
@@ -195,7 +195,7 @@ function prepare(workspace: string, files: Candidate[], allowDelete: boolean): P
       targets.push(inspect(root, file, budget))
     }
     if (!targets.length) return refusal(rel, "delete_not_allowed")
-    const snapshot = JSON.stringify([root, String(base.dev), String(base.ino), targets.map(t => [t.path, t.before, t.file.hunk])])
+    const snapshot = JSON.stringify([root, String(base.dev), String(base.ino), String(base.birthtimeNs), targets.map(t => [t.path, t.before, t.file.hunk])])
     return { ok: true, root, targets, skipped, snapshot }
   } catch (e) {
     return refusal(rel, e instanceof Error && /^[a-z_]+$/.test(e.message) ? e.message : "target_unavailable")

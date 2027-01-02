@@ -140,7 +140,7 @@ function managerWith(history: any) {
   const imports: Record<string, unknown> = {
     "./win-spawn": {}, fs: {}, os: {}, path,
     "../config": { getConfig: () => config }, "../logger": { logger: { info() {}, warn() {} } },
-    "./workspace-bind": { resolveAcpWorkspaceRoot: () => ({ ok: true, root: "/inert" }) },
+    "./workspace-bind": { resolveAcpWorkspaceRoot: () => ({ ok: true, identity: "fixture-workspace", root: "/inert" }) },
     "./handback": {}, "./taint": {}, "./discover": { discoverCodingAgents: () => [] },
     "./launch-presets": {}, "./diff-apply": {}, "./handback-format": {}, "./protocol-session": {},
     "./timeline": {}, "./open-local-terminal": {},

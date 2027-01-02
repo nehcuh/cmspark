@@ -46,7 +46,7 @@ function fixture() {
     fs: forbiddenFs, os: forbiddenFs, path,
     "../config": { getConfig: () => config }, "../logger": { logger },
     "./workspace-bind": { resolveAcpWorkspaceRoot: (root: string | null) => root
-      ? { ok: true, root } : { ok: false, error: "workspace required" } },
+      ? { ok: true, identity: "fixture-workspace", root } : { ok: false, error: "workspace required" } },
     "./handback": {}, "./taint": {}, "./discover": { discoverCodingAgents: () => [] },
     "./launch-presets": { resolveProtocolArgs: () => [] }, "./diff-apply": {}, "./handback-format": {},
     "./protocol-session": { tryStartProtocolSession: async (input: unknown) => {

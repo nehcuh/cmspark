@@ -452,7 +452,7 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
             target.thread_id !== owner || thread.agent_role === "worker" || thread.agent_role === "orchestrator" ||
             mgr.getSession(id) !== target || id !== finalParams.session_id) return false
         const workspace = resolveAcpWorkspaceRoot(binding)
-        return workspace.ok && workspace.root === target.workspace_root
+        return workspace.ok && workspace.root === target.workspace_root && mgr.workspaceCurrent(target)
       }
       const capture = () => {
         if (!ownsWorkspace()) return

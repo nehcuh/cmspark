@@ -28,6 +28,11 @@ describe("diff extract/parse/apply", () => {
         assert.equal(parseUnifiedDiff(extractDiffText(output)!)[0]?.newContent, content + "\n")
       }
     }
+    const markdown = "--- a/readme.md\n+++ b/readme.md\n@@ -1,3 +1,3 @@\n ```ts\n-old\n+new\n ```"
+    for (const body of [markdown, wrap(markdown)]) {
+      const [file] = parseUnifiedDiff(extractDiffText(body)!)
+      assert.equal(applyHunksToLines(["```ts", "old", "```"], file.hunks), "```ts\nnew\n```\n")
+    }
     const first = wrap(header + "first")
     for (const output of [first + wrap(header), first + "```patch\n" + header, first + header, header + "first\n" + first]) {
       assert.equal(extractDiffText(output), null)
