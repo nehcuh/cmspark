@@ -18,7 +18,7 @@ export type CooperationResult = {
   summary: string
   summary_kind: "extractive"
   summary_truncated: boolean
-  source: { thread_id: string; message_id?: string; session_id?: string; execution_id?: string; fingerprint?: string; version: string; raw_chars: number; availability: "thread_history" | "session_lifetime" }
+  source: { thread_id: string; message_id?: string; session_id?: string; execution_id?: string; fingerprint?: string; verified_on_delete?: true; version: string; raw_chars: number; availability: "thread_history" | "session_lifetime" }
   evidence: Array<{ id: string; trust: string }>
   observations?: import("./cooperation-evidence").Observation[]
   artifacts: string[]

@@ -600,6 +600,25 @@ test("live source ownership or run changes reject failed review and invalidate p
   }
 })
 
+for (const purge of [false, true]) test(`hard deletion cannot restore a revoked source (purge=${purge})`, async () => {
+  const c = setup(), p = await plan(c, [task("a"), task("dependent", ["a"])])
+  const workerId = (await spawn(c, p, "a")).data.worker_id
+  const result = await finish(c, workerId)
+  assert.equal((await review(c, p, "a", result)).data.plan.tasks[0].accepted, true)
+  assert.ok(c.tm.deleteMessagesFrom(workerId, result.source.message_id!))
+  assert.equal((await c.call("cooperation_status")).data.plan.tasks[0].accepted, false)
+  if (purge) {
+    c.tm.trash(workerId)
+    assert.ok(c.tm.purgeExpiredTrash(0, new Date(Date.now() + 86400000)).includes(workerId))
+  } else c.tm.delete(workerId)
+  for (const tm of [c.tm, new ThreadManager()]) {
+    const snapshot = runtime.cooperationPlanSnapshot(tm, c.parent.id, () => false)!
+    assert.equal(snapshot.tasks[0].accepted, false)
+    assert.equal(snapshot.tasks[1].ready, false)
+  }
+  assert.equal((await spawn(c, p, "dependent")).success, false)
+})
+
 test("removed accepted sources retain bounded checkpoints without promising raw history", async () => {
   const c = setup(), p = await plan(c, [task("a"), task("dependent", ["a"])])
   const workerId = (await spawn(c, p, "a")).data.worker_id
@@ -610,6 +629,7 @@ test("removed accepted sources retain bounded checkpoints without promising raw 
   assert.equal(status.data.plan.tasks[0].accepted, true)
   assert.equal(status.data.plan.tasks[1].ready, true)
   assert.equal(status.data.cooperation.tasks.find((record: any) => record.task_id === result.task_id).raw_report_available, false)
+  assert.equal(runtime.cooperationPlanSnapshot(new ThreadManager(), c.parent.id, () => false)!.tasks[0].accepted, true)
   assert.equal((await spawn(c, p, "dependent")).success, true)
 })
 
@@ -959,7 +979,7 @@ test("ready windows and actual binding both enforce declared read/write ownershi
   assert.equal(c.kicks.length, 2)
 })
 
-type Proof = { version: string; locator?: string; primary?: string; quote?: string; relation?: "supports" | "refutes" | "unknown";
+type Proof = { element?: boolean; version: string; locator?: string; primary?: string; quote?: string; relation?: "supports" | "refutes" | "unknown";
   raw?: string; tamper?: boolean; error?: boolean; foreign?: boolean; missing?: boolean; unavailable?: boolean; hidden?: boolean; id?: string }
 
 async function evidencePlan(c: Context, min_sources = 1) {
@@ -974,7 +994,8 @@ async function evidencePlan(c: Context, min_sources = 1) {
 }
 
 async function reportEvidence(c: Context, p: CooperationPlan, proofs: Proof[]) {
-  const r = await spawn(c, p, "tests")
+  const params = { ...spawnParams(c, p, "tests"), tool_allow: ["get_page_text", "get_element_info"] }
+  const r = await c.call("spawn_worker", { ...params, security_token: policy.issueTokenFor("spawn_worker", params).token })
   assert.equal(r.success, true, r.error)
   const workerId = r.data.worker_id, execution = workerId + "-run"
   c.tm.update(workerId, { last_run_execution_id: execution, last_run_settled_execution_id: execution })
@@ -983,7 +1004,7 @@ async function reportEvidence(c: Context, p: CooperationPlan, proofs: Proof[]) {
     const locator = proof.locator ?? "record://TEST-128", primary = proof.primary ?? "TEST-128"
     const quote = proof.quote ?? "All requested tests passed"
     const id = proof.id ?? "read-" + index
-    const call = { id, type: "function", function: { name: "get_page_text", arguments: "{}" } }
+    const call = { id, type: "function", function: { name: proof.element ? "get_element_info" : "get_page_text", arguments: "{}" } }
     if (!proof.missing) {
       c.tm.addMessage(workerId, { thread_id: workerId, role: "assistant", content: "",
         execution_id: proof.foreign ? "old-execution" : execution, execution_thread_id: workerId, tool_calls: [call] })
@@ -1058,6 +1079,20 @@ test("version-bound acceptance never trusts fabricated, cross-run, hidden, misma
   }
 })
 
+for (const mode of ["single-row", "unverified", "mirror"]) test("aliases do not multiply independent evidence: " + mode, async () => {
+  const c = setup(), p = await evidencePlan(c, 2), version = "head-v2"
+  const raw = "Build BUILD-208 run RUN-172 head-v2 passed 100 tests 0 failures"
+  const element = mode !== "mirror"
+  const proof = await reportEvidence(c, p, [
+    { version, element, id: "read-0", primary: "BUILD-208", locator: "BUILD-208", quote: "passed 100 tests", raw },
+    { version, element, id: mode === "single-row" ? "read-0" : "read-1", missing: mode === "single-row",
+      primary: "RUN-172", locator: "RUN-172", quote: "0 failures", raw: mode === "unverified" ? "RUN-172 head-v2 0 failures" : raw },
+  ])
+  const view = (await reviewProof(c, p, proof)).tasks[1]
+  assert.equal(view.accepted, false)
+  assert.equal(view.gates[0].independent_sources, 1)
+})
+
 test("same-primary mirrors, repeated quotes and omitted refutations cannot outvote a hard criterion", async () => {
   const c = setup(), p = await evidencePlan(c, 2), version = "head-v2"
   const mirrored = await reportEvidence(c, p, [{ version }, { version, locator: "record://COPY-1", quote: "The suite passed" },
@@ -1122,6 +1157,28 @@ test("model paging covers 32 long tasks without splitting JSON or losing the nex
     offset = view.next_offset
   }
   assert.deepEqual(seen, tasks.map(t => t.id))
+})
+
+for (const change of ["worker", "parent", "policy"]) test("planned tool admission rechecks " + change + " after confirmation", async t => {
+  const c = setup(), p = await plan(c, [{ ...task("act"), required_tools: ["navigate"] }])
+  const params = { ...spawnParams(c, p, "act"), tool_allow: ["navigate"] }
+  const act = await c.call("spawn_worker", { ...params, security_token: policy.issueTokenFor("spawn_worker", params).token })
+  assert.equal(act.success, true, act.error)
+  const workerId = act.data.worker_id
+  const { releaseAllLeasesForThread } = await import("../src/orchestrator/tab-lease")
+  t.after(() => { releaseAllLeasesForThread(workerId, "test") })
+  const { runMultiAgentToolPregate } = await import("../src/orchestrator/tool-pregate")
+  const check = () => runMultiAgentToolPregate({ toolName: "navigate", finalParams: { tabId: 31999 },
+    actingThreadId: workerId, toolCallId: "pending", startedAt: Date.now(), isOutboundMcpCall: false,
+    getThreadManager: () => c.tm, hasPendingForTab: () => false, toolDisplayNameZh: n => n, logToolFinish() {} },
+    { TAB_LEASE_TOOLS: new Set(), sidePanelWinsReleaseOutboundLease() {} })
+  const before = await check()
+  assert.ok(before.ok)
+  assert.equal(before.recheckPlannedWorker?.(), undefined)
+  if (change === "policy") c.tm.update(c.parent.id, { execution_policy: "plan_readonly" })
+  else c.tm.update(change === "worker" ? workerId : c.parent.id, { tool_whitelist: [] })
+  assert.equal(before.recheckPlannedWorker?.()?.error_code, "COOPERATION_STALE_ATTEMPT")
+  assert.equal((await check()).ok, false)
 })
 
 test("a stale dependency blocks a worker tool even while its confirmation is pending", async () => {

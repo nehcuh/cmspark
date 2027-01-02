@@ -10,6 +10,7 @@ import { getConfig, getConfigDir } from "../config"
 import { atomicWriteJSON } from "../io"
 import type { MissionBoard } from "../board/schema"
 import { acknowledgedWorkerEffects, workerEffectState, type WorkerEffects } from "../orchestrator/worker-effects"
+import { checkpointRemovedSources } from "../orchestrator/worker-report"
 import type { ThreadDigest } from "./digest"
 import { isDigestStale, sanitizeDigest } from "./digest"
 import { sanitizeUserTags } from "./user-tags"
@@ -944,11 +945,19 @@ export class ThreadManager {
     return { thread, messages, replay: false }
   }
 
+  private removeFromIndex(ids: Set<string>): void {
+    const keep = this.index.threads.filter(t => !ids.has(t.id))
+    if (!keep.some(t => t.cooperation_plan)) return this.saveIndex(keep)
+    const removed = new Map(this.readArchiveIndex(true).threads
+      .filter(t => ids.has(t.id) && ThreadManager.isSafeThreadId(t.id)).map(t => [t.id, t]))
+    const { isThreadRunActiveOrQueued } = require("../llm/active-runs") as typeof import("../llm/active-runs")
+    this.saveIndex(keep.map(t => checkpointRemovedSources(this, t, removed, isThreadRunActiveOrQueued)))
+  }
+
   delete(threadId: string): void {
     // Still drop from index even if id is malicious (no FS if unsafe).
-    this.index.threads = this.index.threads.filter(t => t.id !== threadId)
+    this.removeFromIndex(new Set([threadId]))
     this.clearLiveMirror(threadId)
-    this.saveIndex()
     if (!ThreadManager.isSafeThreadId(threadId)) return
     try { fs.unlinkSync(this.threadFilePath(threadId)) } catch { /* ignore */ }
     removeAttachmentsDir(threadId)
@@ -996,9 +1005,7 @@ export class ThreadManager {
     })
     if (expired.length === 0) return []
     const ids = expired.map((t) => t.id)
-    const idSet = new Set(ids)
-    this.index.threads = this.index.threads.filter((t) => !idSet.has(t.id))
-    this.saveIndex()
+    this.removeFromIndex(new Set(ids))
     for (const id of ids) {
       this.clearLiveMirror(id)
       try {

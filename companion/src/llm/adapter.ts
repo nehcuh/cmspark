@@ -1374,7 +1374,7 @@ ${hostUseRule12}${computerUsePlaybook}${appIndexSection ? `\n\n${appIndexSection
     const summaryScope = createHash("sha256").update(JSON.stringify([route, available, owner?.execution_policy,
       owner?.cooperation_plan?.id, owner?.cooperation_plan?.input_revision])).digest("hex")
     const prevMeta = (() => {
-      if (!m2Enabled || (memo && memo.scope !== summaryScope)) return
+      if (!m2Enabled || memo?.scope !== summaryScope) return
       const prior = owner?.runtime_context_budget
       if (prior?.source && sourceIsCurrent(prior.source)) return prior
     })()

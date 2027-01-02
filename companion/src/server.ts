@@ -811,9 +811,10 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
       ws,
       logToolFinish,
       securityConfirmations: confirmations,
-      dispatchToExtension: (id, name, args, peer, meta) => nativeOwner && !nativeOwner.current()
-        ? Promise.resolve({ success: false, error: "DESKTOP_SESSION_STALE" })
-        : dispatchToExtension(id, name, args, peer, { ...meta, ...(taskContext ? { taskContext } : {}) }),
+      dispatchToExtension: async (id, name, args, peer, meta) => {
+        if (nativeOwner && !nativeOwner.current()) return { success: false, error: "DESKTOP_SESSION_STALE" }
+        return pregate.recheckPlannedWorker?.() ?? dispatchToExtension(id, name, args, peer, { ...meta, ...(taskContext ? { taskContext } : {}) })
+      },
       actingThreadId,
       trackTimeoutInFlight: !!mutationHold,
     })
@@ -822,6 +823,9 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
       return imageOutcome
     }
     if (signal?.aborted) return { success: false, error: "Tool call cancelled during admission" }
+
+    const revoked = pregate.recheckPlannedWorker?.()
+    if (revoked) return revoked
 
     // Companion-side tools (executed locally, not forwarded to extension)
     // P2: SoT is companion/src/bridge/companion-tools.ts
@@ -992,7 +996,7 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
     // MCP meta tools — Resources/Prompts access (executed locally via McpManager)
     if (toolName === "mcp_list_resources" || toolName === "mcp_read_resource" || toolName === "mcp_get_prompt") {
       try {
-        const result = await executeMcpMetaTool(toolName, finalParams, sessionId, ws, signal, nativeMcpOwner)
+        const result = await executeMcpMetaTool(toolName, finalParams, sessionId, ws, signal, nativeMcpOwner, pregate.recheckPlannedWorker)
         logToolFinish(toolCallId, toolName, startedAt, result)
         return result
       } catch (err: any) {
@@ -1012,7 +1016,7 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
         observationAuth?.authenticated === true && getWsAuthState(ws) === observationAuth &&
         threadManager.get(evidenceScope!.threadId) === observationThread && finalParams.__thread_id === evidenceScope!.threadId
       try {
-        const result = await executeMcpTool(toolName, finalParams, sessionId, ws, startedAt, signal, undefined, nativeMcpOwner)
+        const result = await executeMcpTool(toolName, finalParams, sessionId, ws, startedAt, signal, undefined, nativeMcpOwner, pregate.recheckPlannedWorker)
         if (observationCurrent()) carryMcpWorkspaceObservation(result, result, observationCurrent)
         else carryMcpWorkspaceObservation(result, result, () => false)
         logToolFinish(toolCallId, toolName, startedAt, result)

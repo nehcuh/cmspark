@@ -11,7 +11,7 @@ import { workerCapUsage } from "./worker-occupancy"
 import { ORCHESTRATOR_CAPS } from "./constants"
 import { externalEffectView, externalEffectDispatchState } from "./worker-external-effect"
 import { workerEffectState } from "./worker-effects"
-import { workerReportMatches } from "./worker-report"
+import { sourceIsCurrent } from "./worker-report"
 import catalog from "../bridge/tool-definitions-catalog.json"
 const KNOWN_TOOLS = new Set(catalog.map(t => t.function.name))
 
@@ -155,21 +155,13 @@ export function clampPlannedRecovery(tm: ThreadManager, ownerId: string, result:
   return { ...result, recovery: { ...result.recovery, budget_remaining: budget,
     ...(exhaustedRetry ? { action: "revise_plan" as const, requires_confirmation: false } : {}) } }
 }
-function sourceIsCurrent(tm: ThreadManager, result: CooperationResult) {
-  const worker = tm.get(result.source.thread_id)
-  if (!worker) return !!result.source.fingerprint
-  if (workerEffectState(worker) !== "clear" || worker.last_run_execution_id && worker.last_run_execution_id !== worker.last_run_settled_execution_id) return false
-  const prefix = `${worker.last_run_ended_at ?? "not_started"}:${worker.last_run_terminal ?? "normal"}:${!!worker.paused}:`
-  return result.source.version.startsWith(prefix) && workerReportMatches(tm, worker, result)
-}
 function validReport(tm: ThreadManager, result: CooperationResult, isActive: Active, current: (r: CooperationResult) => boolean) {
   if (!["completed", "partial"].includes(result.status)) return false
   const worker = tm.get(result.source.thread_id)
-  // A removed source retains its bounded checkpoint, but cannot promise raw history.
-  if (!worker) return !!result.source.fingerprint
-  if (worker.parent_thread_id !== result.owner_thread_id || worker.orchestrator_run_id !== result.run_id ||
-      (tm.get(result.owner_thread_id)?.orchestrator_run_id ?? null) !== result.run_id) return false
-  return !isActive(worker.id) && !worker.paused && current(result)
+  if ((tm.get(result.owner_thread_id)?.orchestrator_run_id ?? null) !== result.run_id || isActive(result.source.thread_id)) return false
+  if (!worker) return current(result)
+  return worker.parent_thread_id === result.owner_thread_id && worker.orchestrator_run_id === result.run_id &&
+    !worker.paused && current(result)
 }
 
 /** A report may back multiple criteria and multiple descendants. Read it once

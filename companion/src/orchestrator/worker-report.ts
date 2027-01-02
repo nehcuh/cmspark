@@ -1,4 +1,5 @@
 import { observationRows, traceDigest } from "./cooperation-evidence"
+import { workerEffectState } from "./worker-effects"
 import { createHash } from "node:crypto"
 import type { ThreadManager } from "../threads/thread-manager"
 import type { CooperationResult } from "./cooperation-result"
@@ -35,4 +36,33 @@ export function workerReportMatches(tm: ThreadManager, worker: Worker, result: C
   const read = readWorkerReport(tm, worker)
   return read.ok && result.source.thread_id === worker.id && result.source.execution_id === worker.last_run_execution_id &&
     result.source.message_id === read.source?.id && result.source.fingerprint === read.fingerprint
+}
+
+export function sourceIsCurrent(tm: ThreadManager, result: CooperationResult, worker = tm.get(result.source.thread_id)) {
+  if (!worker) return result.source.verified_on_delete === true && !!result.source.fingerprint
+  if (workerEffectState(worker) !== "clear" || worker.last_run_execution_id && worker.last_run_execution_id !== worker.last_run_settled_execution_id) return false
+  const prefix = `${worker.last_run_ended_at ?? "not_started"}:${worker.last_run_terminal ?? "normal"}:${!!worker.paused}:`
+  return result.source.version.startsWith(prefix) && workerReportMatches(tm, worker, result)
+}
+
+/** Only deletion of a still-valid source may leave a usable checkpoint.
+ * Recheck both live and on-disk ownership, execution, receipts and history.
+ * Do not mark the in-memory parent until the index write succeeds. */
+export function checkpointRemovedSources(tm: ThreadManager, parent: Worker, removed: Map<string, Worker>,
+  busy: (id: string) => boolean): Worker {
+  const plan = parent.cooperation_plan
+  if (!plan || plan.run_id !== parent.orchestrator_run_id) return parent
+  let changed = false
+  const tasks = plan.tasks.map(task => ({ ...task, attempts: task.attempts.map(attempt => {
+    const { worker_id: id, result } = attempt
+    if (!result || !removed.has(id) || result.source.thread_id !== id ||
+        result.owner_thread_id !== parent.id || result.run_id !== plan.run_id) return attempt
+    const worker = tm.get(id), disk = removed.get(id)!
+    const valid = (row: Worker) => row.agent_role === "worker" && !row.paused &&
+      row.parent_thread_id === parent.id && row.orchestrator_run_id === plan.run_id && sourceIsCurrent(tm, result, row)
+    const verified = worker && worker.created_at === disk.created_at && !busy(id) && valid(worker) && valid(disk)
+    changed = true
+    return { ...attempt, result: { ...result, source: { ...result.source, verified_on_delete: verified ? true as const : undefined } } }
+  }) }))
+  return changed ? { ...parent, cooperation_plan: { ...plan, tasks } } : parent
 }

@@ -30,10 +30,9 @@ export function matchSummaryPrefix(compact: CompactResult, scope: string,
   const rows = compact.droppedMessages
   const projection = summarySource(rows)!
   const fresh = { projection, skip: 0 }
-  if (!prior?.source || prior.mode === "m1") return fresh
-  // A cold start can still merge a source-verified handoff, but must request a
-  // fresh extraction. Matching disk rows alone cannot prove live tool fidelity.
-  if (!memo) return { ...fresh, prior: prior.handoff }
+  // Only the live mirror can prove the previous recipient and tool scope.
+  // After a restart, rebuild from retained rows without forwarding old memory.
+  if (!memo || !prior?.source || prior.mode === "m1") return fresh
   const old = memo.projection
   if (scope !== memo.scope || memo.memory !== summaryRecordKey(prior) || old.count > rows.length) return fresh
   const prefix = old.count === projection.count ? projection : summarySource(rows, old.count)

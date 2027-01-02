@@ -16,6 +16,7 @@ export type Observation = Draft & {
   literal_matched?: boolean
   quote_hash: string
   origin_hash?: string
+  record_hash?: string
 }
 const hash = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex")
 const normalize = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase()
@@ -126,16 +127,25 @@ export function traceObservations(tm: ThreadManager, rows: ToolRow[], payload: H
     const quote = evidence.value.trim()
     if (hasSecretShape(JSON.stringify(candidate)) || !quote || quote.length > 512) return []
     const required = criteria.get(candidate.criterion_id)
-    const matches = traces.filter(t => (!evidence.tool_call_id || evidence.tool_call_id === t.row.callId) &&
-      t.records.some(record => (required ? token(record, quote) : record.includes(quote)) && token(record, source_version) &&
-        (t.origin === source_locator || token(record, source_locator)) && (!provenance_group || token(record, provenance_group))))
-    const trace = matches.length === 1 ? matches[0] : undefined
+    // Bind to one physical record. A worker may quote two fragments of the
+    // same row under unrelated locator/group labels, including on mirrors.
+    let match: { trace: Trace; record: string } | undefined
+    search: for (const trace of traces) {
+      if (evidence.tool_call_id && evidence.tool_call_id !== trace.row.callId) continue
+      for (const record of trace.records) {
+        if (!(required ? token(record, quote) : record.includes(quote)) || !token(record, source_version) ||
+            (trace.origin !== source_locator && !token(record, source_locator)) || (provenance_group && !token(record, provenance_group))) continue
+        if (match) { match = undefined; break search }
+        match = { trace, record }
+      }
+    }
+    const trace = match?.trace
     const quote_hash = hash(normalize(quote))
     const ref = "observation:" + hash([reportFingerprint, candidate, quote_hash, trace?.row.message.id])
     if (observations.some(o => o.ref === ref)) continue
     observations.push({ ...candidate, ref, quote_hash, verification: trace ? "traced" : "unknown",
       ...(required ? { literal_matched: !!trace && required === quote } : {}),
-      ...(trace ? { tool_call_id: trace.row.callId, tool_name: trace.row.name, observed_at: trace.row.message.created_at,
+      ...(trace && match ? { record_hash: hash(normalize(match.record)), tool_call_id: trace.row.callId, tool_name: trace.row.name, observed_at: trace.row.message.created_at,
         ...(trace.origin ? { origin_hash: hash(normalize(trace.origin)) } : {}) } : {}) })
   }
   return observations
@@ -148,9 +158,10 @@ export function independentSources(receipts: Observation[], cited: Observation[]
   const included = new Set(cited.map(o => "ref:" + o.ref))
   for (const o of receipts) {
     const keys = new Set(["ref:" + o.ref, "locator:" + normalize(o.source_locator), "quote:" + o.quote_hash])
+    if (o.record_hash) keys.add("record:" + o.record_hash)
     if (o.origin_hash) keys.add("origin:" + o.origin_hash)
     if (o.provenance_group) keys.add("group:" + normalize(o.provenance_group))
-    if (!o.origin_hash && !o.provenance_group) keys.add("unknown")
+    if (!o.origin_hash || !o.record_hash) keys.add("unknown")
     for (let i = groups.length - 1; i >= 0; i--) {
       if (![...groups[i]].some(key => keys.has(key))) continue
       for (const key of groups.splice(i, 1)[0]) keys.add(key)

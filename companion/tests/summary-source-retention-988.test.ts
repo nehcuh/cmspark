@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-test("a restarted chat only reuses memory backed by retained, readable source messages", async t => {
+test("a restarted chat rebuilds memory only from retained, readable source messages", async t => {
   const dir = mkdtempSync(join(tmpdir(), "cmspark-summary-source-"))
   const previous = process.env.CMSPARK_DATA_DIR
   process.env.CMSPARK_DATA_DIR = dir
@@ -90,7 +90,8 @@ test("a restarted chat only reuses memory backed by retained, readable source me
     prior = []; frames = []
     await ask(new ThreadManager(), target)
     assert.ok(prior.length && frames.length, variant)
-    assert.equal(prior.some(Boolean), ["keep", "trash", "unreadable"].includes(variant), variant)
+    assert.equal(prior.some(Boolean), false, variant)
+    assert.equal(frames.some(row => row.includes(derived)), ["keep", "trash", "unreadable", "legacy", "fork"].includes(variant), variant)
   }
 
   for (const prose of [false, true]) {
@@ -145,9 +146,9 @@ test("unchanged compacted prefixes avoid a model call, extension is incremental,
     yield { type: "token", text: "done" }
     yield { type: "done", finish_reason: "stop" }
   })
-  const ask = (api_key = "fixture-a") => chatCreate({
-    threadId: id, message: "continue", skillIds: [], threadManager: tm, skillEngine: engine,
-    config: { protocol: "openai", api_key, base_url: "http://127.0.0.1:9/v1", model_name: "fixture",
+  const ask = (api_key = "fixture-a", threadManager = tm, base_url = "http://127.0.0.1:9/v1") => chatCreate({
+    threadId: id, message: "continue", skillIds: [], threadManager, skillEngine: engine,
+    config: { protocol: "openai", api_key, base_url, model_name: "fixture",
       context_window: 16384, max_tokens: 3000, context_compaction: "auto", temperature: 0 },
     historyStore: { record() {} } as any, sendToExtension(msg) { if (msg.type === "thread.context_compacted") events.push(msg) },
     executeTool: async () => { throw Error("unexpected tool") },
@@ -183,4 +184,10 @@ test("unchanged compacted prefixes avoid a model call, extension is incremental,
   const mirror = tm.getLiveMirror(id)
   tm.clearLiveMirror(id)
   assert.equal((mirror as any)?.lastSummary, undefined)
+  await ask("fixture-c", tm, "http://127.0.0.1:9/other")
+  assert.match(extracts[5], /CORRECTED/)
+  assert.doesNotMatch(extracts[5], /Remember-/)
+  await ask("fixture-d", new ThreadManager(), "http://127.0.0.1:9/next")
+  assert.match(extracts[6], /CORRECTED/)
+  assert.doesNotMatch(extracts[6], /Remember-/)
 })
