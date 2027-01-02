@@ -1,3 +1,4 @@
+import { OpenAIWireStream } from "./openai-stream"
 import { IncompleteToolBatch, wireEvents, wireResult } from "./wire-error"
 /**
  * OpenAI-compatible LlmProvider (SDK wrap).
@@ -110,17 +111,23 @@ export class OpenAIProvider implements LlmProvider {
     }
 
     const stream = await wireResult(this.client.chat.completions.create(createParams, {
+      __streamClass: OpenAIWireStream,
       signal: params.signal,
       ...(params.rejectRedirects || promptCacheKey || (spec?.provider === "Grok" && params.promptCacheKey) ? { fetchOptions: { redirect: "error" } } : {}),
       ...(spec?.provider === "Grok" && params.promptCacheKey ? { headers: { "x-grok-conv-id": params.promptCacheKey } } : {}),
     }))
 
+    const streamed = new Map<number, { id?: string; named?: boolean; hasArguments?: boolean }>()
+    const ids = new Set<string>()
     let streamedReasoning = ""
     let finishReason: string | null | undefined
 
     try {
       for await (const chunk of wireEvents(stream)) {
+        if (!Array.isArray(chunk.choices) || chunk.choices.length > 1 ||
+            (chunk.choices.length === 1 && !chunk.choices[0])) throw new IncompleteToolBatch()
         const choice = chunk.choices[0]
+        if (choice && choice.index !== undefined && choice.index !== 0) throw new IncompleteToolBatch()
         const delta = choice?.delta as
           | (OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta & {
               reasoning_content?: string
@@ -149,10 +156,29 @@ export class OpenAIProvider implements LlmProvider {
           yield { type: "reasoning", text, ...(replace ? { replace: true } : {}) }
         }
 
-        if (delta?.tool_calls) {
-          if (finishReason != null) throw new IncompleteToolBatch()
+        if (delta?.tool_calls != null) {
+          if (!Array.isArray(delta.tool_calls) || (finishReason != null && delta.tool_calls.length)) throw new IncompleteToolBatch()
           for (const tc of delta.tool_calls) {
-            if (tc.index === undefined) continue
+            // Never skip a malformed middle fragment. A missing digit can
+            // leave syntactically valid JSON with an entirely different ID.
+            const fn = tc?.function
+            if (!tc || !Number.isSafeInteger(tc.index) || tc.index < 0 || tc.index > 1023 ||
+                tc.type != null && tc.type !== "function" ||
+                tc.id != null && typeof tc.id !== "string" ||
+                fn != null && (typeof fn !== "object" || Array.isArray(fn)) ||
+                fn?.name != null && typeof fn.name !== "string" ||
+                fn?.arguments !== undefined && typeof fn.arguments !== "string" ||
+                !tc.id && !fn?.name && typeof fn?.arguments !== "string") throw new IncompleteToolBatch()
+            const slot = streamed.get(tc.index) ?? {}
+            if (slot.hasArguments && typeof fn?.arguments !== "string") throw new IncompleteToolBatch()
+            if (tc.id) {
+              if (slot.id ? slot.id !== tc.id : ids.has(tc.id)) throw new IncompleteToolBatch()
+              slot.id = tc.id
+              ids.add(tc.id)
+            }
+            if (fn?.name) slot.named = true
+            if (fn?.arguments) slot.hasArguments = true
+            streamed.set(tc.index, slot)
             const ev: CanonicalStreamEvent = {
               type: "tool_call_delta",
               index: tc.index,
@@ -176,6 +202,9 @@ export class OpenAIProvider implements LlmProvider {
       if (finishReason == null || !isBenignStreamTailClose(err)) throw err
     }
 
+    if (finishReason === "tool_calls") {
+      for (const slot of streamed.values()) if (!slot.id || !slot.named) throw new IncompleteToolBatch()
+    }
     yield { type: "done", finish_reason: finishReason ?? null }
   }
 

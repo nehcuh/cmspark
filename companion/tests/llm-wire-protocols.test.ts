@@ -375,6 +375,67 @@ for (const mode of ["valid", "invalid-utf8", "truncated-utf8", "truncated", "nul
   })
 }
 
+function streamedFrames(res: http.ServerResponse, frames: unknown[], corrupt?: string) {
+  res.writeHead(200, { "Content-Type": "text/event-stream" })
+  const body = Buffer.from(frames.map(frame => "data: " + JSON.stringify(frame) + "\r\n\r\n").join(""))
+  if (corrupt) {
+    const index = body.indexOf(corrupt)
+    assert.notEqual(index, -1)
+    body[index + corrupt.indexOf("2")] = 0xff
+  }
+  for (let i = 0; i < body.length; i += 3) res.write(body.subarray(i, i + 3))
+  res.end()
+}
+
+for (const mode of ["valid", "invalid-utf8", "no-index", "negative-index", "null-index", "fraction-index",
+  "huge-index", "foreign-index", "null-args", "no-args", "no-function", "changed-id", "wrong-choice", "bad-type"]) {
+  test("OpenAI Compatible cannot splice a damaged middle fragment: " + mode, async t => {
+    const { base, receipts } = await endpoint(t, (_, res, n) => {
+      if (n > 1) return sse(res, [{ choices: [{ index: 0, delta: { content: "完成" }, finish_reason: "stop" }] }])
+      const middle: any = { index: 0, function: { arguments: "2" } }
+      if (mode === "no-index") delete middle.index
+      if (mode === "negative-index") middle.index = -1
+      if (mode === "null-index") middle.index = null
+      if (mode === "fraction-index") middle.index = 1.2
+      if (mode === "huge-index") middle.index = Number.MAX_SAFE_INTEGER
+      if (mode === "foreign-index") middle.index = 1
+      if (mode === "null-args") middle.function.arguments = null
+      if (mode === "no-args") delete middle.function.arguments
+      if (mode === "no-function") delete middle.function
+      if (mode === "changed-id") middle.id = "other"
+      if (mode === "bad-type") middle.type = "other"
+      const deltas = [
+        { index: 0, type: "function", id: "read", function: { name: "browser_sources" } },
+        { index: 0, function: { arguments: '{"observation_id":"p1' } },
+        middle,
+        { index: 0, function: { arguments: '3"}' } },
+      ].map(tc => ({ choices: [{ index: mode === "wrong-choice" && tc === middle ? 1 : 0, delta: { tool_calls: [tc] } }] }))
+      streamedFrames(res, [...deltas, { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }],
+        mode === "invalid-utf8" ? '"arguments":"2"' : undefined)
+    })
+    const result = await runWireTurn(base, "openai")
+    assert.deepEqual(result.observed, mode === "valid" ? ["p123"] : [])
+    assert.equal(receipts.length, mode === "valid" ? 2 : 1)
+    assert.equal(result.sent.filter(e => e.type === "chat.error").length, mode === "valid" ? 0 : 1)
+  })
+}
+
+for (const protocol of ["openai-responses", "gemini"] as const) {
+  test(protocol + " rejects corrupt UTF-8 before parsing the final tool target", async t => {
+    const { base, receipts } = await endpoint(t, (_, res, n) => {
+      if (n > 1) return sse(res, [protocol === "gemini" ? geminiReply : { type: "response.completed", response: responsesReply }])
+      const args = { observation_id: "p123" }, name = "browser_sources"
+      const call = { type: "function_call", id: "fc_1", call_id: "call_1", name, arguments: JSON.stringify(args) }
+      streamedFrames(res, [protocol === "gemini" ? { candidates: [{ content: { parts: [{ functionCall: { name, args } }] }, finishReason: "STOP" }] }
+        : { type: "response.completed", response: { status: "completed", output: [call] } }], "p123")
+    })
+    const result = await runWireTurn(base, protocol)
+    assert.deepEqual(result.called, [])
+    assert.equal(receipts.length, 1)
+    assert.equal(result.sent.filter(e => e.type === "chat.error").length, 1)
+  })
+}
+
 const toolDelta = { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "read_a", type: "function",
   function: { name: "list_tabs", arguments: "{}" } }] } }] }
 const responseTool = { type: "function_call", call_id: "read_a", name: "list_tabs", arguments: "{}" }
@@ -396,6 +457,15 @@ for (const [name, protocol, frames] of [
     { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "read_a", name: "list_tabs", input: {} } },
     { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{}" } },
   ]],
+  ...["orphan", "different-item", "null", "changed-done"].map(mode => [
+    "inconsistent " + mode, "openai-responses", [
+      { type: "response.output_item.added", output_index: 0, item: { ...responseTool, id: "fc_1", arguments: "" } },
+      { type: "response.function_call_arguments.delta", output_index: mode === "orphan" ? 1 : 0,
+        item_id: mode === "different-item" ? "fc_2" : "fc_1", delta: mode === "null" ? null : "{" },
+      { type: "response.function_call_arguments.done", output_index: 0, item_id: "fc_1", arguments: mode === "changed-done" ? "{ }" : "{}" },
+      { type: "response.completed", response: { status: "completed", output: [{ ...responseTool, id: "fc_1" }] } },
+    ],
+  ] as const),
   ["missing nested status", "openai-responses", [{ type: "response.incomplete", response: { output: [responseTool] } }]],
   ["contradictory status", "openai-responses", [{ type: "response.incomplete", response: { status: "completed", output: [responseTool] } }]],
   ["incomplete item", "openai-responses", [{ type: "response.completed", response: { status: "completed", output: [{ ...responseTool, status: "incomplete" }] } }]],

@@ -31,7 +31,10 @@ export async function wireResult<T>(request: PromiseLike<T>): Promise<T> {
 }
 
 export async function* wireEvents<T>(stream: AsyncIterable<T>): AsyncGenerator<T> {
-  try { yield* stream } catch (error) { throw modelWireError(error) }
+  try { yield* stream } catch (error) {
+    if (error instanceof IncompleteToolBatch) throw error
+    throw modelWireError(error)
+  }
 }
 
 export class IncompleteToolBatch extends Error {

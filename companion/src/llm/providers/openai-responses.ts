@@ -1,3 +1,4 @@
+import { OpenAIWireStream } from "./openai-stream"
 import { IncompleteToolBatch, wireEvents, wireResult } from "./wire-error"
 import type OpenAI from "openai"
 import type { Response, ResponseInput, ResponseReasoningItem, ResponseOutputMessage, ResponseFunctionToolCall, ResponseCreateParamsStreaming, ResponseCreateParamsNonStreaming } from "openai/resources/responses/responses"
@@ -119,10 +120,11 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
   // The installed SDK predates xhigh and max. The model catalog validates the wire value.
   if (effort) Object.assign(body, { reasoning: { effort } })
   const stream = await wireResult(client.responses.create(body, {
+    __streamClass: OpenAIWireStream,
     signal: params.signal,
     ...(params.rejectRedirects || params.promptCacheKey ? { fetchOptions: { redirect: "error" } } : {}),
   }))
-  const calls = new Map<number, { id: string; name: string; args: string }>()
+  const calls = new Map<number, { id: string; name: string; args: string; itemId?: string; done?: string }>()
   let response: Response | undefined
   let visibleText = ""
   for await (const event of wireEvents(stream)) {
@@ -134,11 +136,21 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
     } else if (event.type === "response.output_item.added" && event.item.type === "function_call") {
       // Never let a partial or reordered tool batch reach the executor. Gateway
       // streams may omit item deltas. Bind those we did see to the final output.
-      if (calls.has(event.output_index)) throw new Error("Duplicate Responses tool index")
-      calls.set(event.output_index, { id: event.item.call_id, name: event.item.name, args: "" })
-    } else if (event.type === "response.function_call_arguments.delta") {
+      if (!Number.isSafeInteger(event.output_index) || event.output_index < 0 || calls.has(event.output_index) ||
+          typeof event.item.call_id !== "string" || !event.item.call_id ||
+          typeof event.item.name !== "string" || !event.item.name) throw new IncompleteToolBatch()
+      calls.set(event.output_index, { id: event.item.call_id, name: event.item.name, itemId: event.item.id, args: "" })
+    } else if (event.type === "response.function_call_arguments.delta" || event.type === "response.function_call_arguments.done") {
       const call = calls.get(event.output_index)
-      if (call) call.args += event.delta
+      if (!call || call.done !== undefined || (event.item_id !== undefined && call.itemId !== undefined && event.item_id !== call.itemId))
+        throw new IncompleteToolBatch()
+      if (event.type === "response.function_call_arguments.delta") {
+        if (typeof event.delta !== "string") throw new IncompleteToolBatch()
+        call.args += event.delta
+      } else {
+        if (typeof event.arguments !== "string" || !event.arguments.startsWith(call.args)) throw new IncompleteToolBatch()
+        call.done = event.arguments
+      }
     } else if (event.type === "response.completed" || event.type === "response.incomplete") {
       if (event.response?.status !== (event.type === "response.completed" ? "completed" : "incomplete")) {
         throw new IncompleteToolBatch()
@@ -176,15 +188,16 @@ export async function* streamOpenAIResponses(client: OpenAI, model: string, effo
     const name = item.type === "function_call" ? item.name : SEARCH_MCP
     const args = item.type === "function_call" ? item.arguments : JSON.stringify(item.arguments)
     const call = calls.get(position)
-    if (!name || !item.call_id || ids.has(item.call_id) || typeof args !== "string") throw new Error("Invalid Responses tool call")
-    if (call && (call.id !== item.call_id || call.name !== name || !args.startsWith(call.args))) {
-      throw new Error("Responses tool changed after streaming")
-    }
+    if (typeof name !== "string" || !name || typeof item.call_id !== "string" || !item.call_id ||
+        ids.has(item.call_id) || typeof args !== "string") throw new IncompleteToolBatch()
+    if (call && (item.type !== "function_call" || call.id !== item.call_id || call.name !== name ||
+        call.itemId !== undefined && item.id !== call.itemId ||
+        !args.startsWith(call.args) || call.done !== undefined && call.done !== args)) throw new IncompleteToolBatch()
     ids.add(item.call_id)
     calls.delete(position)
     batch.push({ type: "tool_call_delta", index: batch.length, id: item.call_id, name, arguments: args })
   }
-  if (calls.size) throw new Error("Responses dropped a streamed tool call")
+  if (calls.size) throw new IncompleteToolBatch()
   yield* batch
   yield { type: "done", finish_reason: batch.length ? "tool_calls" : "stop", ...(batch.length ? { responseItems: items } : {}) }
 }
