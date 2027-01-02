@@ -4,6 +4,11 @@
 
 <!-- handoff:start -->
 
+### 2027-01-02 · 集成版 1.18.0 发布准备
+
+- `codex/provider-voice-workspace` 基于主线 `a6ef4d30`。核对维护版 [v1.17.2](https://github.com/nehcuh/cmspark/releases/tag/v1.17.2) 的三个已交付修复后，按[变更记录](CHANGELOG.md)归档本次版本。发布前依赖更新见 `d73a721e`。
+- 本机后续已安装 `67a0919c` 的 1.17.1 开发包。Chrome 从应用内目录加载同版扩展，弹窗及侧栏显示已连接，服务端确认扩展鉴权。该试用包与本次发布候选分别计数。
+
 ### 2027-01-02 · 模型、语音、协作与 ACP
 
 - 本地分支 `codex/provider-voice-workspace` 从 `a6ef4d30` 开始。打包与复验对应 `67a0919c`，源码版本 1.17.1。最新公开版 [v1.17.2](https://github.com/nehcuh/cmspark/releases/tag/v1.17.2) 对应 `4d515b82`。本机只在临时配置加载了本次 1.17.1 应用资源与同包扩展，没有安装、推送或发布。

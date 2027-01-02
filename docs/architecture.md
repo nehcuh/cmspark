@@ -1,6 +1,6 @@
 # CMspark Browser Agent — 架构文档
 
-> 版本: 2.4.9 | 日期: 2026-09-20 | 状态: 已确认（能力记录基线 **0.6.8**；当前源码版本 **1.17.1** + **[ADR-020](adr/020-capability-model-three-axes.md) 能力三轴** · 知识库波次（AI 草稿 / 检索 / 分布 / 文件夹）· context_window 512000 · listen-first · 当轮活计划 · ADR-023/024 语音（含 2026-08-31 L13 非静默回退）· Capture HTML 卡默认 1040×760（紧凑 360×420）流式 · 用户附图 · Windows NSIS · 知识诚实（TF-IDF top-k）· 知识图谱 #427 · 内嵌终端 #432/#584（macOS/Windows，默认关）· `search_threads`/`search_knowledge` #439 · ChatShell · 0.6.0 自主性三件套（巡航档位 / plan_readonly / loop L-1–L-5）· 专家团队 v1 · CU 完整性链（后三项索引级，详见 [CHANGELOG](../CHANGELOG.md) `[0.6.0]`，loop/专家独立 ADR 待补；CU 定位仍实验，#363 未过）；T1 **已记分、禁扩 profile**）
+> 版本: 2.4.9 | 日期: 2026-09-20 | 状态: 已确认（能力记录基线 **0.6.8**；当前源码版本 **1.18.0** + **[ADR-020](adr/020-capability-model-three-axes.md) 能力三轴** · 知识库波次（AI 草稿 / 检索 / 分布 / 文件夹）· context_window 512000 · listen-first · 当轮活计划 · ADR-023/024 语音（含 2026-08-31 L13 非静默回退）· Capture HTML 卡默认 1040×760（紧凑 360×420）流式 · 用户附图 · Windows NSIS · 知识诚实（TF-IDF top-k）· 知识图谱 #427 · 内嵌终端 #432/#584（macOS/Windows，默认关）· `search_threads`/`search_knowledge` #439 · ChatShell · 0.6.0 自主性三件套（巡航档位 / plan_readonly / loop L-1–L-5）· 专家团队 v1 · CU 完整性链（后三项索引级，详见 [CHANGELOG](../CHANGELOG.md) `[0.6.0]`，loop/专家独立 ADR 待补；CU 定位仍实验，#363 未过）；T1 **已记分、禁扩 profile**）
 
 ---
 
@@ -17,6 +17,8 @@ CMspark **不是**多套 Agent runtime，而是 **一个** Companion tool-loop�
 | **C Autonomy** | 自主度 | 单线程 → multi-worker + tab lease → Mission Board（Board **只**归本轴） |
 
 **横切标签**：Trust（随 Surface 单调变严；session-trust 见 ADR-017）· Channel（`community` | `enterprise`）。
+
+模型适配器按协议转换消息，密钥绑定到所选服务，工具及缓存计量回到同一条执行链。[协作计划](superpowers/specs/2027-01-01-context-cooperation.md)在派发前复核获批的目标和工具，按输入版本与来源验收回执。[ACP 接续](superpowers/specs/2027-01-01-acp-continuity.md)绑定项目、目标、助手和轮次，复用历史仍需本次授权。编程助手的消息不能替用户批准后续操作。
 
 **0.6.0 增量（索引级）**：Autonomy 轴新增巡航档位选择器 / plan_readonly 线程级执行帽（#325 / #327）与无人值守 loop（`companion/src/loop/`：L-1 完成谓词 · L-3 换路引擎 · L-5 值守收官，**默认关**，#386–#391）；Composition 轴新增专家团队 v1（Pack `kind: expert`，#366–#371，见 §7.1）。两者独立 ADR 待补，决策记录见 [CHANGELOG](../CHANGELOG.md) `[0.6.0]` 与各 issue。
 

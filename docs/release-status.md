@@ -1,10 +1,19 @@
 # 版本与交付状态
 
-源码版本 **1.17.1（已于 2026-12-11 正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
+源码开发版本 **1.18.0（尚未正式发布）**。当前正式安装包见 [GitHub Releases](https://github.com/nehcuh/cmspark/releases/latest)。
 
-## 维护分支发行与主线待发布变更
+## 1.18.0 发布准备
 
-维护分支 `release/1.17.x` 于 2026-12-14 发布 [v1.17.2](https://github.com/nehcuh/cmspark/releases/tag/v1.17.2)，标签指向 `4d515b82`。[发布准备 PR #1098](https://github.com/nehcuh/cmspark/pull/1098) 合入该维护分支。核对主线变更是否随包发布时，请对照发行标签和[主线变更记录](../CHANGELOG.md#unreleased)。
+本次交付包括集成版 Companion 和 Chrome 扩展。升级时保留原有配置和配对目录，桌面端和扩展建议一起更新。在扩展菜单核对「本机已连接」，再打开侧栏。
+
+- **对话模型**　在「设置 → 模型与服务 → 对话模型」中选择 OpenAI Compatible、OpenAI Responses、Anthropic Messages 或 Gemini。保存前核对服务地址、模型和密钥。缓存读数取决于供应商实际返回的用量。
+- **本机语音**　搜索 TinyASR，选择语言包并下载，校验通过后设为活动。模型按需下载，仍可切回 Whisper。
+- **协作与编程**　从主对话查看协作验收，按来源和输入版本确认缺失的证据。用 `/code` 打开编程接力。接续需要助手支持会话加载、当前 Companion 可核验上轮问答，且本轮启动经确认。也可另开并自行决定是否带上摘录。
+- **交付范围**　100 MB 上限用于 Git 跟踪文件总量和本地 `make package-macos-compact` 压缩归档，安装后体积、模型及各平台标准安装包另计。详见[变更记录](../CHANGELOG.md)和[测试地图](TESTING.md)。
+
+## 1.17.2 正式发布
+
+维护分支 `release/1.17.x` 于 2026-12-14 发布 [v1.17.2](https://github.com/nehcuh/cmspark/releases/tag/v1.17.2)，标签指向 `4d515b82`。[发布准备 PR #1098](https://github.com/nehcuh/cmspark/pull/1098) 合入维护分支。Windows 快速对话前台移交、设置与网络授权入口、两帧共同遮罩均已在该版本交付。主线通过 #1084、#1083 和 #1082 包含这些修复。
 
 ## 1.17.1 正式发布
 
