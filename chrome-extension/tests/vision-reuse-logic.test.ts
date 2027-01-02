@@ -303,3 +303,11 @@ test("catalog image input matches the actual supported endpoint", () => {
   assert.equal(likelyMultimodal("gpt-6-luna", "https://api.openai.com/v1"), true)
   assert.equal(likelyMultimodal("gpt-6-luna", "https://relay.example/v1"), false)
 })
+
+test("vision reuse normalizes a hostname but distinguishes tenant paths and query values", () => {
+  const main = { base_url: "https://API.example/Tenant-A", model_name: "model" }
+  const vision = { vision_base_url: "https://api.example/Tenant-A/", vision_model_name: "model" }
+  assert.equal(isVisionReusingMain(main, vision), true)
+  assert.equal(isVisionReusingMain(main, { ...vision, vision_base_url: "https://api.example/tenant-a" }), false)
+  assert.ok(normalizeEndpointUrl("https://a/?tenant=A/") !== normalizeEndpointUrl("https://a/?tenant=A"))
+})

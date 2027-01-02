@@ -684,9 +684,15 @@ export async function handleConfigFamily(type: string, rest: any): Promise<any |
         }
       }
 
-      const updated = saveConfig(normalized, {
-        llmKey: Object.prototype.hasOwnProperty.call(normalized.llm ?? {}, "api_key"),
-      })
+      let updated
+      try {
+        updated = saveConfig(normalized, {
+          llmKey: Object.prototype.hasOwnProperty.call(normalized.llm ?? {}, "api_key"),
+        })
+      } catch (error) {
+        if (error instanceof Error && error.message === NEW_ENDPOINT_KEY) return { type: "error", error: NEW_ENDPOINT_KEY }
+        throw error
+      }
       return {
         type: "settings.saved",
         settings: {

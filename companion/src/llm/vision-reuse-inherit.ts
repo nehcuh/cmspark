@@ -1,13 +1,10 @@
+import { sameModelEndpoint } from "./protocol"
+
 // Schema-free vision key inherit when vision endpoint matches main LLM.
 // Multi-adversarial lock (2026-08-08): Q2 server inherit — no new config fields.
 // Called from saveConfig after deepMerge + key resolve.
 
 export const VISION_PLACEHOLDER_KEYS = new Set(["", "ollama"])
-
-export function normalizeEndpointUrl(url: string | undefined | null): string {
-  if (!url) return ""
-  return url.trim().replace(/\/+$/, "").toLowerCase()
-}
 
 export function isPlaceholderVisionKey(key: string | undefined | null): boolean {
   const k = (key || "").trim()
@@ -22,9 +19,7 @@ export function endpointsMatch(
   a: { base_url?: string; model_name?: string },
   b: { base_url?: string; model_name?: string },
 ): boolean {
-  const au = normalizeEndpointUrl(a.base_url)
-  const bu = normalizeEndpointUrl(b.base_url)
-  if (!au || !bu || au !== bu) return false
+  if (!a.base_url?.trim() || !b.base_url?.trim() || !sameModelEndpoint(a.base_url, b.base_url)) return false
   const am = (a.model_name || "").trim().toLowerCase()
   const bm = (b.model_name || "").trim().toLowerCase()
   if (!am || !bm) return false

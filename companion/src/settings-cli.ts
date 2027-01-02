@@ -188,7 +188,7 @@ function applyBatch(pairs: string[], secure: Array<[string, string]> = []): bool
     if (!result.ok) { console.error(result.error); return false }
   }
   try {
-    saveConfig({ llm: pending as LlmConfig }, { llmKey: pending.api_key !== undefined })
+    saveConfig({ llm: pending as LlmConfig }, { llmKey: pending.api_key !== undefined, allowEnvironmentEndpoint: true })
   } catch (error) {
     console.error(error instanceof Error ? error.message : "更新失败")
     return false

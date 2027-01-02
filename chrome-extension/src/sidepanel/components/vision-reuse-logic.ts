@@ -1,4 +1,4 @@
-import { llmProtocol, type LlmProtocol } from "../utils/protocol"
+import { llmProtocol, normalizeEndpointUrl, type LlmProtocol } from "../utils/protocol"
 import { resolveNativeVision, type NativeVisionMode } from "../utils/native-vision-probe-cache"
 export { likelyMultimodal } from "../utils/reasoning-effort"
 export {
@@ -66,11 +66,7 @@ export interface VisionFlatFields {
   vision_api_key?: string
 }
 
-/** Normalize URL for equality (trim, strip trailing slash). */
-export function normalizeEndpointUrl(url: string | undefined | null): string {
-  if (!url) return ""
-  return url.trim().replace(/\/+$/, "").toLowerCase()
-}
+export { normalizeEndpointUrl }
 
 export function extractHostname(url: string | undefined | null): string {
   if (!url || !url.trim()) return "(未设置)"

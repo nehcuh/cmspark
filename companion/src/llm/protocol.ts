@@ -27,13 +27,20 @@ export function llmProtocol(value: unknown): LlmProtocol {
   return protocolInfo(value).id
 }
 
-/** Never carry a masked key or hidden gateway headers to a different recipient. Paths are case-sensitive. */
+/** Normalize the authority, preserving case-sensitive tenant paths and queries. */
+export function normalizeEndpointUrl(raw: string | undefined | null): string {
+  const value = raw?.trim() ?? ""
+  if (!value) return ""
+  try {
+    const url = new URL(value)
+    url.pathname = url.pathname.replace(/\/+$/, "")
+    return url.href.replace(/^([a-z]+:\/\/[^/?#]+)\/$/, "$1")
+  } catch { return value.replace(/\/+$/, "") }
+}
+
+/** Never carry a masked key or hidden gateway headers to a different recipient. */
 export function sameModelEndpoint(saved: string | undefined, next: string | undefined): boolean {
-  const normalize = (raw: string) => {
-    const value = raw.trim().replace(/\/+$/, "")
-    try { return new URL(value).href.replace(/\/+$/, "") } catch { return value }
-  }
-  return normalize(saved ?? "") === normalize(next ?? "")
+  return normalizeEndpointUrl(saved) === normalizeEndpointUrl(next)
 }
 
 export const NEW_ENDPOINT_KEY = "服务地址已更改，请为新地址输入 API Key。本地免密服务可填 ollama。"

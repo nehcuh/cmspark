@@ -48,7 +48,7 @@ function inheritVision(config: Config): void {
   config.saveConfig({
     llm: { ...current.llm, base_url: "https://owned-origin.invalid/v1", model_name: "owned-model", protocol: "openai", api_key: "" },
     vision: { ...current.vision!, enabled: true, base_url: "https://owned-origin.invalid/v1", model_name: "owned-model", api_key: "ollama" },
-  }, { visionKey: true })
+  }, { visionKey: true, allowEnvironmentEndpoint: true })
   assert.equal(config.getConfig().llm.api_key, ENV_A)
   assert.equal(config.getConfig().vision!.api_key, ENV_A)
 }
@@ -386,5 +386,18 @@ test("credential origin CLI applies an explicitly entered key and retains it on 
     delete process.env.DEEPSEEK_API_KEY
     config.clearConfigCache()
     assert.equal(config.getConfig().llm.api_key, "sk-owned-cli-env")
+  })
+})
+
+test("only the non-interactive CLI can opt in to a proxy backed by the environment", async () => {
+  await owned(async (config, disk) => {
+    process.env.DEEPSEEK_API_KEY = ENV_A
+    const { runNonInteractiveSettingsCli: run } = await import("../src/settings-cli")
+    const endpoint = "https://owned-cli.invalid/v1"
+    assert.throws(() => config.saveConfig({ llm: { base_url: endpoint } as LlmConfig }), /服务地址/)
+    assert.equal(await run(["--set", "base_url=" + endpoint]), true)
+    assert.equal(config.getConfig().llm.base_url, endpoint)
+    assert.equal(config.getConfig().llm.api_key, ENV_A)
+    assert.equal(disk().llm.api_key, "")
   })
 })

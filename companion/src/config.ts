@@ -1421,7 +1421,7 @@ function sanitizeDomainPatternsOnLoad(cfg: CompanionConfig): CompanionConfig {
  * Without it, keys in the patch are treated as runtime snapshots and never stored.
  * Empty or masked values retain the existing credential.
  */
-export function saveConfig(config: Partial<CompanionConfig>, intent?: { llmKey?: boolean; visionKey?: boolean }, expectedRevision?: string): CompanionConfig {
+export function saveConfig(config: Partial<CompanionConfig>, intent?: CredentialIntent, expectedRevision?: string): CompanionConfig {
   return saveConfigInternal(config, intent, expectedRevision, false)
 }
 
@@ -1430,7 +1430,13 @@ export function saveConfigWithReceipt(config: Partial<CompanionConfig>, intent?:
   return saveConfigInternal(config, intent, expectedRevision, true)
 }
 
-interface ConfigWriteIntent { llmKey?: boolean; visionKey?: boolean; replaceLlm?: boolean; replaceModelCenter?: boolean }
+interface CredentialIntent {
+  llmKey?: boolean
+  visionKey?: boolean
+  /** Set only by the non-interactive local CLI, never by WS/web payloads. */
+  allowEnvironmentEndpoint?: boolean
+}
+interface ConfigWriteIntent extends CredentialIntent { replaceLlm?: boolean; replaceModelCenter?: boolean }
 
 /** Commit an optional replacement main provider and its profile binding in one write. */
 export function saveModelCenterConfig(center: NonNullable<CompanionConfig["model_center"]>, llm: LlmConfig | undefined, expectedRevision: string): CompanionConfig {
@@ -1530,12 +1536,13 @@ function saveConfigInternalBody(config: Partial<CompanionConfig>, intent?: Confi
     ? config.vision.api_key : undefined
   const changedMain = !sameModelEndpoint(current.llm.base_url, updated.llm.base_url)
   const changedVision = !sameModelEndpoint(current.vision?.base_url, updated.vision?.base_url)
-  const clearOnMove = changedMain && intent?.llmKey === true && config.llm?.api_key === "" && expectedRevision === undefined
+  const cliProxy = intent?.allowEnvironmentEndpoint === true && expectedRevision === undefined &&
+    (updated.llm.protocol ?? "openai") === (current.llm.protocol ?? "openai")
+  const clearOnMove = changedMain && cliProxy && intent?.llmKey === true && config.llm?.api_key === ""
   if (!intent?.replaceLlm && changedMain) {
-    // Preserve the documented non-interactive setup with an environment-backed proxy.
-    // Versioned UI edits and protocol changes must never redirect that implicit key.
-    const interactive = expectedRevision !== undefined || updated.llm.protocol !== current.llm.protocol
-    if (!explicitLlm && ((!clearOnMove && storedLlmKey) || (interactive && getEnvApiKey(updated.llm.protocol)))) throw new Error(NEW_ENDPOINT_KEY)
+    // Missing revision is also valid legacy WS syntax. Only the explicit
+    // non-interactive CLI intent can bind a proxy to an environment key.
+    if (!explicitLlm && ((!clearOnMove && storedLlmKey) || (!cliProxy && getEnvApiKey(updated.llm.protocol)))) throw new Error(NEW_ENDPOINT_KEY)
     // Deep-merge must not bring back values masked out by the UI for the previous service.
     delete updated.llm.extra_headers
     if (config.llm?.extra_headers) updated.llm.extra_headers = structuredClone(config.llm.extra_headers)
