@@ -386,20 +386,9 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
       try {
         if (!actingThreadId) throw new Error("planned spawn requires acting thread context")
         const { plannedApproval } = await import("../orchestrator/cooperation-plan")
-        const { task, context_version, inputs } = plannedApproval(threadManager, actingThreadId, finalParams)
-        // Bind the saved goal before showing it or issuing a token. Calls
-        // carrying a token must still match the original approved parameters.
-        plannedPreview = [
-          `输入版本　${JSON.stringify(inputs)}`,
-          `验收条件　${JSON.stringify(task.criteria)}`,
-          task.writes?.length && `写入范围　${JSON.stringify(task.writes)}`,
-          task.depends_on.length && `依赖任务　${JSON.stringify(task.depends_on)}`,
-          `计划编号　${finalParams.plan_id}`,
-          `上下文版本　${context_version}`,
-        ].filter(Boolean).join("\n")
-        finalParams = { ...finalParams, __thread_id: actingThreadId, goal: task.goal, plan_context_version: context_version,
-          alias: finalParams.alias || `${task.id} · 第 ${finalParams.plan_task_attempt} 次`,
-          ...(!Array.isArray(finalParams.tool_allow) && task.required_tools.length ? { tool_allow: task.required_tools } : {}) }
+        const approved = plannedApproval(threadManager, actingThreadId, finalParams)
+        finalParams = approved.params
+        plannedPreview = approved.preview
       } catch (error) {
         const result = { success: false as const, error: String(error), error_code: "COOPERATION_REJECTED" }
         logToolFinish(toolCallId, toolName, startedAt, result)
@@ -522,19 +511,7 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
     // shell_exec / netsec use command|targets for L2 preview text (not code/expression).
     // spawn_worker / ask_user use role/question summaries for the Confirm Center.
     // C7/C8: shell preview includes cwd; netsec includes ports summary (post-normalize).
-    const spawnPreview = plannedSpawn
-      ? [
-          `子任务　${finalParams.plan_task_id} · 第 ${finalParams.plan_task_attempt} 次`,
-          `目标　${JSON.stringify(finalParams.goal)}`,
-          `允许工具　${JSON.stringify(finalParams.tool_allow ?? "沿用默认范围")}`,
-          finalParams.tool_deny?.length && `排除工具　${JSON.stringify(finalParams.tool_deny)}`,
-          `名称　${JSON.stringify(finalParams.alias)}`,
-          (finalParams.role_label || finalParams.roleLabel) && `角色　${JSON.stringify(finalParams.role_label || finalParams.roleLabel)}`,
-          finalParams.role_prompt && `角色要求　${JSON.stringify(finalParams.role_prompt)}`,
-          finalParams.pack_id && `任务包　${JSON.stringify(finalParams.pack_id)}`,
-          finalParams.intent_id && `意图编号　${JSON.stringify(finalParams.intent_id)}`,
-          plannedPreview,
-        ].filter(Boolean).join("\n")
+    const spawnPreview = plannedSpawn ? plannedPreview
       : toolName === "spawn_worker" ? [
           "Spawn worker",
           `role=${finalParams.role_label || finalParams.roleLabel || "worker"}`,

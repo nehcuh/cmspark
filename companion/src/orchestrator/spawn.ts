@@ -64,6 +64,8 @@ export function computeWorkerWhitelist(opts: {
   parentWhitelist: string[] | null
   roleAllow: string[] | null
   roleDeny?: string[]
+  /** A planned approval must not grant future tools through a wildcard. */
+  concrete?: boolean
 }): string[] {
   let base: string[]
   if (opts.roleAllow != null) {
@@ -77,7 +79,7 @@ export function computeWorkerWhitelist(opts: {
   } else if (opts.parentWhitelist !== null) {
     base = [...opts.parentWhitelist]
   } else {
-    // Must be non-null for workers — fall back to safe browser-read set
+    // Must be non-null for workers. Includes interactive browser operations.
     base = [
       "list_tabs",
       "screenshot",
@@ -95,7 +97,7 @@ export function computeWorkerWhitelist(opts: {
     ]
   }
   const deny = new Set([...(opts.roleDeny || []), ...WORKER_HARD_DENY])
-  if (opts.roleDeny?.some(tool => tool.startsWith("mcp__"))) base = expandMcpPatterns(base)
+  if (opts.concrete || opts.roleDeny?.some(tool => tool.startsWith("mcp__"))) base = expandMcpPatterns(base)
   return base.filter(t => !deny.has(t) && !(t.startsWith("mcp__") && isMcpToolAllowedByWhitelist(opts.roleDeny ?? [], t)))
 }
 

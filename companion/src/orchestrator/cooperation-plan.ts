@@ -302,10 +302,56 @@ export function resolvePlannedSpawnTask(tm: ThreadManager, ownerId: string, para
   return { plan, task }
 }
 
+function plannedTools(parent: ReturnType<typeof owner>, task: PlannedTask, params: Record<string, any>) {
+  return [...new Set(computeWorkerWhitelist({
+    parentWhitelist: workerParentCapabilityWhitelist(parent),
+    roleAllow: Array.isArray(params.tool_allow) ? params.tool_allow : task.required_tools.length ? task.required_tools : null,
+    roleDeny: Array.isArray(params.tool_deny) ? params.tool_deny : undefined,
+    concrete: true,
+  }))]
+}
+
 export function plannedApproval(tm: ThreadManager, ownerId: string, params: Record<string, any>) {
   const { plan, task } = resolvePlannedSpawnTask(tm, ownerId, params)
   const view = assessment(tm, plan, isThreadRunActiveOrQueued).views.get(task.id)!
-  return { task, context_version: view.context_version, inputs: view.inputs }
+  const tools = plannedTools(owner(tm, ownerId), task, params)
+  assertRequiredCapabilities(tm, ownerId, task, tools)
+  if (!tools.length) throw new Error("no delegable tools remain for this task")
+  const label = `${task.id} · 第 ${params.plan_task_attempt} 次`
+  const approved = { ...params, __thread_id: ownerId, goal: task.goal, plan_id: plan.id,
+    plan_task_id: task.id, plan_task_attempt: task.attempts.length + 1,
+    plan_context_version: view.context_version, alias: params.alias || label, tool_allow: tools }
+
+  // Keep untrusted text quoted, on its own line, in both approval surfaces.
+  const quote = (value: unknown) => JSON.stringify(value).replace(/[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+    c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
+  const preview = [
+    `子任务　${label}`,
+    `目标　${quote(approved.goal)}`,
+    `允许工具　${quote(approved.tool_allow)}`,
+    params.tool_deny?.length && `排除工具　${quote(params.tool_deny)}`,
+    approved.alias !== label && `名称　${quote(approved.alias)}`,
+    (params.role_label || params.roleLabel) && `角色　${quote(params.role_label || params.roleLabel)}`,
+    params.role_prompt && `角色要求　${quote(params.role_prompt)}`,
+    params.pack_id && `任务包　${quote(params.pack_id)}`,
+    params.intent_id && `意图编号　${quote(params.intent_id)}`,
+    ...task.input_refs.map(ref => {
+      const input = view.inputs.find(item => item.ref === ref)
+      return `输入版本　${quote(ref)} · ${input?.version ?? "未指定版本"}` +
+        (input?.revision ? ` · 修订 ${input.revision}` : "")
+    }),
+    task.writes?.length && `写入范围　${quote(task.writes)}`,
+    ...task.criteria.flatMap(c => [
+      `验收条件　${c.id} · ${quote(c.description)}`,
+      c.any_of && `任选一项　组 ${c.any_of}`,
+      c.input_ref && `证据要求　${quote(c.input_ref)} · 至少 ${c.min_sources ?? 1} 个独立来源`,
+      c.required_quote && `必须引用　${quote(c.required_quote)}`,
+    ]),
+    ...task.depends_on.map(id => `依赖任务　${id} · ${view.dependencies.find(d => d.task_id === id)?.output_version ?? "未验收"}`),
+    `计划编号　${plan.id}`,
+    `上下文版本　${view.context_version}`,
+  ].filter(Boolean).join("\n")
+  return { params: approved, preview }
 }
 
 export function plannedSpawnCheck(tm: ThreadManager, ownerId: string, params: Record<string, any>, isActive: Active, effectiveTools?: string[]) {
@@ -327,19 +373,26 @@ export function plannedSpawnCheck(tm: ThreadManager, ownerId: string, params: Re
   const state = graph.states.get(task.id)!
   if (["running", "queued", "needs_collection", "paused", "cancelled", "blocked", "external_effect_unconfirmed", "collection_unavailable"].includes(state)) throw new Error(`task cannot be replaced: ${state}`)
   if (!view.inputs_stale && state === "completed" && !task.decisions.some(d => d.attempt === latest(task)?.number)) throw new Error("review the completed result before replacement")
-  const tools = effectiveTools ?? computeWorkerWhitelist({ parentWhitelist: workerParentCapabilityWhitelist(parent),
-    roleAllow: Array.isArray(params.tool_allow) ? params.tool_allow : task.required_tools.length ? task.required_tools : null, roleDeny: params.tool_deny })
+  // Approval stores concrete names. A later parent change or a pack's
+  // replacement allowlist can narrow the grant, never add to it.
+  const tools = plannedTools(parent, task, params)
+    .filter(name => !effectiveTools || workerWhitelistAllows(effectiveTools, name))
   assertRequiredCapabilities(tm, ownerId, task, tools)
-  return { plan, task, missing: view.missing, context_version: view.context_version, inputs: view.inputs, dependencies: view.dependencies }
+  if (!tools.length && Array.isArray(params.tool_allow)) throw new Error("no approved tools remain for this task")
+  return { plan, task, tools, missing: view.missing, context_version: view.context_version, inputs: view.inputs, dependencies: view.dependencies }
 }
 
 /** Synchronous compare/check/write before kick; concurrent spawns cannot both bind. */
 export function bindPlannedWorker(tm: ThreadManager, ownerId: string, params: Record<string, any>, workerId: string, isActive: Active) {
   const worker = tm.get(workerId)
   if (!worker || worker.parent_thread_id !== ownerId) throw new Error("planned worker owner mismatch")
-  const { plan, task, context_version, missing } = plannedSpawnCheck(tm, ownerId, params, isActive, worker.tool_whitelist ?? [])
+  const { plan, task, tools, context_version, missing } = plannedSpawnCheck(tm, ownerId, params, isActive, worker.tool_whitelist ?? [])
   if (worker.mcp_selection_mode === "manual" && Object.values(task.mcp_bindings ?? {}).some(binding => !worker.active_mcp_server_ids?.includes(binding.server_name))) {
     throw new Error("worker selection excludes required MCP server")
+  }
+  const matches = (actual?: string[] | null) => actual?.length === tools.length && actual.every((name, i) => name === tools[i])
+  if (!matches(worker.tool_whitelist)) {
+    if (!matches(tm.update(workerId, { tool_whitelist: tools })?.tool_whitelist)) throw new Error("failed to bind approved tools")
   }
   const attempt: Attempt = { context_version, number: task.attempts.length + 1, worker_id: workerId, process_id: PROCESS_ID, started_at: new Date().toISOString() }
   write(tm, ownerId, { ...plan, run_id: worker.orchestrator_run_id ?? null,
@@ -477,8 +530,8 @@ export function cooperationPlanSnapshot(tm: ThreadManager, ownerId: string, isAc
     const blockedBy = view.blocked_by, done = !stale && view.accepted
     const resourceBlockers = graph.resourceBlockers(task)
     const needsReview = !view.inputs_stale && state === "completed" && !task.decisions.some(d => d.attempt === latest(task)?.number)
-    const tools = computeWorkerWhitelist({ parentWhitelist: workerParentCapabilityWhitelist(parent), roleAllow: task.required_tools.length ? task.required_tools : null })
-    let capable = true
+    const tools = plannedTools(parent, task, {})
+    let capable = tools.length > 0
     try { assertRequiredCapabilities(tm, ownerId, task, tools) } catch { capable = false }
     const ready = !dispatchBlock && !stale && !stopped && !done && !blockedBy.length && !resourceBlockers.length && capable && task.attempts.length < 3 &&
       !needsReview && ["pending", "failed", "partial", "interrupted", "completed", "external_effect_reviewed"].includes(state)

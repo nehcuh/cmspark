@@ -175,7 +175,8 @@ class Scenario:
         check(len(popups) == 1, "missing or duplicated approval window")
         preview = popups[0].get_by_label("完整操作预览", exact=True)
         expect(preview).to_contain_text(self.goal(task))
-        for token in (f"第 {attempt} 次", '["get_page_text"]', "document:" + task, TARGET):
+        check(preview.text_content() == page.evaluate("()=>window.latestApproval"), "incomplete approval")
+        for token in (f"第 {attempt} 次", '["get_page_text"]', "document:" + task, TARGET, RECORDS[task][1]):
             expect(preview).to_contain_text(token)
         check(page.evaluate(script) == 1, "duplicate approval windows")
         check(not page.evaluate("()=>window.desktopNotice"), "desktop activity claimed for a read")

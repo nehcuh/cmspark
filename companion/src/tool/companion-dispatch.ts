@@ -295,7 +295,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           : ["approved", String(params.security_token)],
         roleLabel: params.role_label || params.roleLabel,
         alias: params.alias,
-        roleAllow: Array.isArray(params.tool_allow) ? params.tool_allow : plannedTask?.required_tools.length ? plannedTask.required_tools : null,
+        roleAllow: checked?.tools ?? (Array.isArray(params.tool_allow) ? params.tool_allow : null),
         roleDeny: Array.isArray(params.tool_deny) ? params.tool_deny : undefined,
         packId: params.pack_id || null,
         userConfirmed: true, // L2 approval above is the sole user-confirm authority
@@ -391,7 +391,6 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
           }
         }
       }
-      const workerAfter = threadManager.get(r.worker.id)
       // #514: deliver the task — persist a role-aware brief (the worker's first
       // user message + a discipline note on its system prompt) and kick its run,
       // mirroring the expert-team path. Without this the worker NEVER starts.
@@ -453,6 +452,7 @@ export async function executeCompanionTool(toolName: string, params: any, toolCa
         restoreParentAfterFailedSpawn(threadManager, String(parentId), r.parent_before_promotion)
         return { success: false, error: String(error), error_code: "COOPERATION_REJECTED" }
       }
+      const workerAfter = threadManager.get(r.worker.id)
       try { await execOpts.kickWorkerChat({ threadId: r.worker.id, message: brief }) }
       catch (error) {
         const { recordWorkerLaunchFailure } = await import("../orchestrator/worker-lifecycle")

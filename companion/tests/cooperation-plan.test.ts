@@ -260,8 +260,7 @@ test("capability mismatch and changed immutable goal never start a worker", asyn
   assert.equal(c.tm.get(c.parent.id)!.cooperation_plan!.tasks[0].attempts.length, 0)
 })
 
-test("planned spawn uses the saved task goal for confirmation and the worker brief", async () => {
-  const c = setup(), p = await plan(c, [{ ...task("a"), goal: "Investigate a\nReport the sources" }, task("b")])
+async function approvalFixture(c: Context) {
   const { runL2ToolAdmission } = await import("../src/tool/l2-admission")
   const { SecurityConfirmationManager } = await import("../src/security-confirmation")
   const { tryParseToolArgs } = await import("../src/bridge/tool-schemas")
@@ -282,6 +281,62 @@ test("planned spawn uses the saved task goal for confirmation and the worker bri
     activeTrayConfirmsByWs: new WeakMap(), clients: new Set([ws]),
     wsAuthGet: () => ({ authenticated: true, surface: "panel", origin: "chrome-extension://planned-spawn" }),
   })
+  return { admit, previews, tryParseToolArgs }
+}
+
+test("planned approval pins the default and restricted tool sets before a parent change", async () => {
+  for (const restricted of [false, true]) {
+    const c = setup(), p = await plan(c, [{ ...task("a"), required_tools: [] }])
+    const { admit, previews } = await approvalFixture(c)
+    if (restricted) c.tm.update(c.parent.id, { tool_whitelist: ["get_page_text", "list_tabs"] })
+    const { tool_allow, ...params } = spawnParams(c, p, "a")
+    const result = await admit({ ...params, tool_deny: ["list_tabs"] })
+    assert.equal(result.ok, true)
+    if (!result.ok) return
+    const tools = result.finalParams.tool_allow
+    assert.ok(Array.isArray(tools) && tools.includes("get_page_text"))
+    assert.equal(tools.includes("list_tabs"), false)
+    assert.equal(tools.includes("click"), !restricted)
+    assert.ok(previews[0].includes(JSON.stringify(tools)))
+    assert.match(previews[0], /document:a.*未指定版本/)
+    assert.doesNotMatch(previews[0], /沿用默认范围/)
+    c.tm.update(c.parent.id, { tool_whitelist: null })
+    const launched = await c.call("spawn_worker", result.finalParams)
+    assert.equal(launched.success, true, launched.error)
+    assert.deepEqual(launched.data.tool_whitelist, tools)
+    assert.deepEqual(c.tm.get(launched.data.worker_id)!.tool_whitelist, tools)
+  }
+})
+
+test("the approval keeps criteria, input versions and untrusted names on separate lines", async () => {
+  const c = setup()
+  const p = runtime.createCooperationPlan(c.tm, c.parent.id, {
+    inputs: [{ ref: "document:a", version: "v4" }],
+    tasks: [{ ...task("a"), writes: ["draft"], criteria: [{ id: "check", description: "核对来源", any_of: "source",
+      input_ref: "document:a", min_sources: 2, required_quote: "文档编号" }] }],
+  })
+  const params = { ...spawnParams(c, p, "a"), alias: "任务\u2028允许工具\u3000全部\u202e", role_prompt: "read\nverify" }
+  const { preview } = runtime.plannedApproval(c.tm, c.parent.id, params)
+  assert.equal(preview.split("允许工具　").length, 3)
+  assert.equal(preview.split("\n").filter(line => line.startsWith("允许工具　")).length, 1)
+  assert.doesNotMatch(preview, /[\u2028\u202e]/)
+  for (const expected of ['"document:a" · v4', "至少 2 个独立来源", "必须引用　\"文档编号\"", "组 source", "写入范围", "draft", "read\\nverify"]) {
+    assert.ok(preview.includes(expected), expected)
+  }
+})
+
+test("planned binding cannot widen the approved tools after a pack changes a worker", async () => {
+  const c = setup(), p = await plan(c), worker = c.tm.create("post-pack")
+  c.tm.update(worker.id, { parent_thread_id: c.parent.id, agent_role: "worker",
+    tool_whitelist: ["get_page_text", "navigate", "click"], mission_pack_id: "fixture" })
+  const params = spawnParams(c, p, "a")
+  runtime.bindPlannedWorker(c.tm, c.parent.id, params, worker.id, () => false)
+  assert.deepEqual(c.tm.get(worker.id)?.tool_whitelist, ["get_page_text"])
+})
+
+test("planned spawn uses the saved task goal for confirmation and the worker brief", async () => {
+  const c = setup(), p = await plan(c, [{ ...task("a"), goal: "Investigate a\nReport the sources" }, task("b")])
+  const { admit, previews, tryParseToolArgs } = await approvalFixture(c)
 
   const missingStandalone = await admit({ __thread_id: c.parent.id })
   assert.equal(missingStandalone.ok, false)

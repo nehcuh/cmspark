@@ -476,6 +476,29 @@ function ExpertTeamConfirm({
   )
 }
 
+/** Layout only. Keep the original order, repeated fields and every character.
+ * The confirmation response never recovers parameters from this text. */
+function WorkerPreview({ text }: { text: string }) {
+  const lines = text.split("\n")
+  return (
+    <pre tabIndex={0} aria-label="完整操作预览"
+      style={{ ...s.codePreview, maxHeight: "min(54vh, 630px)", padding: "12px 14px",
+        fontFamily: tokens.font, fontSize: 13, lineHeight: 1.65, overflowWrap: "anywhere" }}>
+      {lines.map((line, index) => {
+        const at = line.indexOf("　")
+        const pair = at > 0 && at <= 5
+        return (
+          <span key={index} style={{ display: "grid", gridTemplateColumns: pair ? "5.25em minmax(0, 1fr)" : "minmax(0, 1fr)",
+            marginTop: index ? 8 : 0, alignItems: "baseline" }}>
+            {pair && <span style={{ fontSize: 12, color: tokens.darkMuted }}>{line.slice(0, at + 1)}</span>}
+            <bdi>{pair ? line.slice(at + 1) : line}{index < lines.length - 1 ? "\n" : ""}</bdi>
+          </span>
+        )
+      })}
+    </pre>
+  )
+}
+
 export function ConfirmElevated({
   request,
   threadId,
@@ -549,7 +572,7 @@ export function ConfirmElevated({
   })
   const workerLabel =
     request.worker_role_label ||
-    (request.worker_id ? `worker ${request.worker_id.slice(0, 8)}` : null)
+    (request.worker_id ? `会话 ${request.worker_id.slice(0, 8)}` : null)
 
   const respond = (approved: boolean, stopThread = false) => {
     if (approved && (imagePending || (nonceChallenge && !nonceMatches))) return
@@ -615,6 +638,8 @@ export function ConfirmElevated({
                 setSliceEdits((prev) => ({ ...prev, [packId]: brief }))
               }
             />
+          ) : request.tool_name === "spawn_worker" && request.full_preview ? (
+            <WorkerPreview text={request.full_preview} />
           ) : (
             <pre style={label ? { ...s.codePreview, maxHeight: "min(50vh, 540px)", lineHeight: 1.7, padding: 14, fontSize: 13 } : s.codePreview}
               tabIndex={0} aria-label="完整操作预览">
