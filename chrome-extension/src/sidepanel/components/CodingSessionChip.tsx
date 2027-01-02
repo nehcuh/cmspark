@@ -1,5 +1,6 @@
 // FocusBand chip for live ACP coding handoff — stop ≠ 急停 (CU).
 
+import { CodingPatchFiles } from "./CodingPatchFiles"
 import { useRef, type CSSProperties } from "react"
 import { tokens } from "../ui/tokens"
 import { codingHandoffCopy } from "../coding-handoff/copy"
@@ -65,6 +66,7 @@ export function CodingSessionChip({
       {!compact && live && tail ? <div style={styles.tail}>{tail}</div> : null}
       {session.error && !(session.state === "closed" && session.error === "cancelled") ? <div style={styles.err}>{session.error}</div> : null}
       {stopControl.error ? <div style={styles.err} role="alert">{stopControl.error}</div> : null}
+      <CodingPatchFiles session={session} receipt={state.codingPatchReceipt} />
       {actionError ? <div style={styles.err} role="alert">{actionError}</div> : null}
       {stopControl.pending ? <div role="status">停止请求已发送，等待本机会话确认。</div> : null}
       {live && modeCHint ? (

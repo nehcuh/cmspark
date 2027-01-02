@@ -135,6 +135,11 @@ export function selectCodingSession(
   return session?.threadId === threadId ? session : null
 }
 
+export type CodingPatchReceipt = {
+  sessionId: string; threadId: string
+  applied: string[]; skipped: Array<{ path: string; reason: string }>
+}
+
 /** One bounded notice for the currently selected owner's operation, including retired rows. */
 export function selectCodingOperationError(
   state: Pick<AgentState, "activeThreadId" | "codingSessionIdByThread" | "codingOperationError">,
@@ -421,6 +426,7 @@ export interface AgentState {
   codingSessionIdByThread: Record<string, string>
   codingSessionIdsByThread: Record<string, string[]>
   codingHistory?: CodingHistory | null
+  codingPatchReceipt?: CodingPatchReceipt | null
   codingOperationError?: { sessionId: string; threadId: string; error: string } | null
   codingManualEntry?: { sessionId: string; threadId: string; requestId: string; pending: boolean;
     threadRevision: number; selectionRevision: number; commandLine?: string; shell?: "cmd.exe" | "POSIX sh"; error?: string } | null
@@ -722,9 +728,9 @@ export type AgentAction =
   | { type: "ACP_CONTROL_ERROR"; sessionId: string; threadId: string; error: string }
   | { type: "ACP_CONTROL_REQUEST"; sessionId: string; threadId: string }
   | Extract<DraftAction, { type: "ACP_DRAFT_EDIT" | "ACP_DRAFT_RELEASE" | "ACP_DRAFT_FORWARDED" }>
-  | (Extract<DraftAction, { type: "ACP_OPERATION_ERROR" }> & { threadRevision?: number; selectionRevision?: number })
+  | (Extract<DraftAction, { type: "ACP_OPERATION_ERROR" }> & { threadRevision?: number; selectionRevision?: number; patch?: CodingPatchReceipt })
   | (Extract<DraftAction, { type: "ACP_OPERATION_REQUEST" | "ACP_OPERATION_SETTLED" }> &
-      { threadRevision: number; selectionRevision: number })
+      { threadRevision: number; selectionRevision: number; patch?: CodingPatchReceipt })
   | { type: "ACP_MANUAL_ENTRY_REQUEST"; sessionId: string; threadId: string; requestId: string; threadRevision: number; selectionRevision: number }
   | { type: "ACP_MANUAL_ENTRY_RESULT"; sessionId: string; threadId: string; requestId: string;
       threadRevision?: number; selectionRevision?: number; commandLine?: string; shell?: "cmd.exe" | "POSIX sh"; error?: string }
@@ -2015,6 +2021,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       if (state.activeThreadId !== row.threadId || state.codingSessionIdByThread[row.threadId] !== row.sessionId ||
           state.activeThreadSelectionRevision !== action.threadRevision || state.activeCodingSelectionRevision !== action.selectionRevision) return state
       return { ...state, codingSessionsById: row.operationError ? { ...state.codingSessionsById, [row.sessionId]: { ...row, operationError: undefined } } : state.codingSessionsById,
+        codingPatchReceipt: action.patch ?? null,
         codingOperationError: action.type === "ACP_OPERATION_ERROR"
         ? { sessionId: row.sessionId, threadId: row.threadId, error: action.error.slice(0, 1000) } : null }
     }
@@ -2053,6 +2060,7 @@ export function agentReducer(state: AgentState, action: AgentAction): AgentState
       return { ...state, codingSessionIdByThread: selection,
         activeCodingSelectionRevision: state.activeCodingSelectionRevision + 1,
         codingSessionIdsByThread: codingSessionMembership(records, state.codingSessionIdsByThread, selection),
+        codingPatchReceipt: state.codingPatchReceipt?.sessionId === action.sessionId ? null : state.codingPatchReceipt,
         codingOperationError: state.codingOperationError?.sessionId === action.sessionId ? null : state.codingOperationError,
         codingManualEntry: state.codingManualEntry?.sessionId === action.sessionId ? null : state.codingManualEntry,
         codingSessionsById: records,

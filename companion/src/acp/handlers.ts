@@ -28,6 +28,24 @@ export interface AcpHandlerContext {
   hasThread?: (threadId: string) => boolean
 }
 
+/** One guard per inbound operation. The store keeps trashed threads readable
+ * and may rehydrate objects. Compare immutable creation stamps, not references. */
+export function bindAcpThread(read: (id: string) =>
+  { created_at: string; trashed_at?: string | null } | null | undefined) {
+  let binding: { id: string; created: string } | undefined
+  let retired = false
+  return (id: string) => {
+    const thread = !retired && read(id)
+    if (!thread || thread.trashed_at || !thread.created_at ||
+        (binding && (id !== binding.id || thread.created_at !== binding.created))) {
+      retired = true
+      return false
+    }
+    binding ??= { id, created: thread.created_at }
+    return true
+  }
+}
+
 let broadcastHooked = false
 // Bounded duplicate fence. Store opaque IDs only, never drafts, results or grants.
 const operationIds = new WeakMap<object, Set<string>>()

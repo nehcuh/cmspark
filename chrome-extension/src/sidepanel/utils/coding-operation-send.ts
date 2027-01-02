@@ -21,6 +21,16 @@ function retire(row: Pending) {
 /** Disconnect/unmount retires only local feedback correlation, never execution authority. */
 export function clearCodingOperationFeedback(): void { for (const row of pending.values()) retire(row) }
 
+function readPatchReceipt(message: Record<string, unknown>, row: Pending) {
+  if (message.type !== "acp.apply_diff.result" || !row.requestId) return undefined
+  const { applied, skipped } = message
+  const valid = (s: unknown): s is string => typeof s === "string" && !!s && s.length <= 8192
+  if (!Array.isArray(applied) || !Array.isArray(skipped) || applied.length + skipped.length > 128 ||
+      !applied.every(valid) || !skipped.every(v => valid(v?.path) && valid(v?.reason))) return undefined
+  return { sessionId: row.sessionId, threadId: row.threadId, applied,
+    skipped: skipped.map(({ path, reason }) => ({ path: String(path), reason: String(reason) })) }
+}
+
 /** Consume a single actual reply only when its original local request can be identified. */
 export function takeCodingOperationReply(message: Record<string, unknown>): AgentAction | null {
   if (message.type === "error" && message.family !== "acp") return null
@@ -49,10 +59,12 @@ export function takeCodingOperationReply(message: Record<string, unknown>): Agen
   if (row.draft && (message.type === "acp.ui_start.accepted" || message.type === "acp.session.prompt.accepted") &&
       (message.agent_id !== row.draft.recipient || message.state !== "running")) return null
   retire(row)
+  const patch = readPatchReceipt(message, row)
   const error = typeof message.error === "string" && message.error ? message.error
     : message.type === "acp.ui_start.denied" || message.type === "acp.session.prompt.denied" || message.type === "acp.apply_diff.denied" ? "编程请求已取消。" : ""
-  return error ? { type: "ACP_OPERATION_ERROR", ...row, error: row.draft && error === "user_denied" ? "这次启动未获批准。" : error,
-    ...(message.delivery_unknown === true ? { deliveryUnknown: true } : {}) } : { type: "ACP_OPERATION_SETTLED", ...row,
+  const receipt = patch ? { patch } : {}
+  return error ? { type: "ACP_OPERATION_ERROR", ...row, ...receipt, error: row.draft && error === "user_denied" ? "这次启动未获批准。" : error,
+    ...(message.delivery_unknown === true ? { deliveryUnknown: true } : {}) } : { type: "ACP_OPERATION_SETTLED", ...row, ...receipt,
     ...(typeof message.session_id === "string" && message.session_id !== row.sessionId ? { resultSessionId: message.session_id } : {}) }
 }
 
@@ -67,6 +79,7 @@ export function sendCodingOperation(
   submission?: { original: string; recipient: string; workspace: string },
 ): boolean {
   if (!current()) return false
+  if (request.type === "acp.apply_diff") request = { ...request, request_id: "apply:" + crypto.randomUUID(), user_gesture: true }
   const identity = { sessionId: session.sessionId, threadId: session.threadId, ...capture }
   const draft: DraftRequest | undefined = submission ? {
     requestId: "turn:" + crypto.randomUUID(), recipient: submission.recipient,

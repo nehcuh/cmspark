@@ -29,17 +29,18 @@ export type DiffHunk = {
 }
 
 export function extractDiffText(handback: string): string | null {
-  const raw = String(handback || "")
-  const fence = raw.match(/```(?:diff|patch)\s*\n([\s\S]*?)```/i)
-  if (fence?.[1]?.trim()) return fence[1].replace(/^\r?\n+/, "")
-  if (/```(?:diff|patch)/i.test(raw)) return null
-  if (/^diff --git /m.test(raw) || /^--- /m.test(raw)) {
-    const body = raw
-      .replace(/<<<UNTRUSTED_ACP_HANDBACK[\s\S]*?<body>\n?/i, "")
-      .replace(/\n?<\/body>[\s\S]*$/i, "")
-    if (/^diff --git /m.test(body) || /^--- /m.test(body)) return body.trimStart()
-  }
-  return null
+  // The manager passes raw output, before framing. HTML and backticks in
+  // patch lines are source bytes. A second patch must never disappear.
+  const lines = String(handback || "").replace(/\r\n/g, "\n").split("\n")
+  const fences = lines.flatMap((row, i) => /^[ \t]*```/.test(row) ? [i] : [])
+  const header = (row: string) => /^(?:diff --git |--- )/.test(row)
+  if (!fences.length) return lines.some(header) ? lines.join("\n") : null
+  const [start, end] = fences
+  if (fences.length !== 2 || !/^[ \t]*```(?:diff|patch)[ \t]*$/i.test(lines[start]) ||
+      !/^[ \t]*```[ \t]*$/.test(lines[end]) ||
+      lines.some((row, i) => (i < start || i > end) && header(row))) return null
+  const patch = lines.slice(start + 1, end)
+  return patch.some(header) ? patch.join("\n") : null
 }
 
 const offset = (start: number, count: number) => count ? start - 1 : start
@@ -93,11 +94,15 @@ export function parseUnifiedDiff(diffText: string): ParsedDiffFile[] {
 
 export function applyHunksToLines(original: string[], hunks: DiffHunk[], terminated = true, eol = "\n"): string | null {
   const lines: string[] = []
-  let cursor = 0, finalNewline = terminated
+  let cursor = 0, finalNewline = false
+  const copyOriginal = () => {
+    lines.push(original[cursor++])
+    finalNewline = cursor < original.length || terminated
+  }
   for (const h of hunks) {
     const at = offset(h.oldStart, h.oldCount)
     if (at < cursor || at + h.oldCount > original.length) return null
-    while (cursor < at) lines.push(original[cursor++])
+    while (cursor < at) copyOriginal()
     if (lines.length !== offset(h.newStart, h.newCount)) return null
     for (let i = 0; i < h.lines.length; i++) {
       const raw = h.lines[i], tag = raw[0], text = raw.slice(1)
@@ -108,12 +113,12 @@ export function applyHunksToLines(original: string[], hunks: DiffHunk[], termina
       if (tag !== "-") {
         lines.push(text)
         if (noEol && (h !== hunks.at(-1) || i + 2 !== h.lines.length || cursor !== original.length)) return null
-        if (cursor === original.length) finalNewline = !noEol
+        finalNewline = !noEol && (tag === "+" || cursor < original.length || terminated)
       }
       if (noEol) i++
     }
   }
-  while (cursor < original.length) lines.push(original[cursor++])
+  while (cursor < original.length) copyOriginal()
   return lines.join(eol) + (lines.length && finalNewline ? eol : "")
 }
 
@@ -209,7 +214,7 @@ export function applyParsedDiffs(workspaceRoot: string, files: Candidate[],
   if (opts.snapshot !== undefined && opts.snapshot !== plan.snapshot)
     return { ok: false, applied: [], skipped: [], error: "patch_changed" }
   const applied: string[] = [], { skipped, root } = plan
-  for (const target of plan.targets) {
+  for (const [i, target] of plan.targets.entries()) {
     const { file } = target
     const check = () => {
       if (fs.realpathSync(root) !== root || inspect(root, file, { left: 8 * 1024 * 1024 }).before !== target.before)
@@ -230,6 +235,7 @@ export function applyParsedDiffs(workspaceRoot: string, files: Candidate[],
       applied.push(file.relPath)
     } catch {
       skipped.push({ path: file.relPath, reason: "target_changed_or_unavailable" })
+      for (const rest of plan.targets.slice(i + 1)) skipped.push({ path: rest.file.relPath, reason: "not_attempted" })
       return { ok: false, applied, skipped, error: "写入期间文件发生变化或不可用，已停止。请核对已应用的文件。" }
     }
   }

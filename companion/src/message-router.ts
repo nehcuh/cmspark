@@ -3305,7 +3305,7 @@ async function dispatchMessage(
     case "acp.apply_diff":
     case "coding.git_status":
     case "acp.workspace_status": {
-      const { handleAcpWsMessage } = await import("./acp/handlers")
+      const { handleAcpWsMessage, bindAcpThread } = await import("./acp/handlers")
       const acpRes = await handleAcpWsMessage(type, rest, {
         requestConfirmation: session?.requestConfirmation,
         broadcast: session?.broadcast,
@@ -3318,7 +3318,7 @@ async function dispatchMessage(
           const t = threadManager.get(tid) as { agent_role?: string } | null
           return t?.agent_role
         },
-        hasThread: (tid) => !!threadManager.get(tid),
+        hasThread: bindAcpThread(tid => threadManager.get(tid)),
       })
       if (acpRes) return acpRes
       return { type: "error", error: `Unhandled acp type: ${type}` }

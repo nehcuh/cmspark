@@ -5,6 +5,7 @@ import * as os from "os"
 import * as path from "path"
 import {
   extractDiffText,
+  applyHunksToLines,
   parseUnifiedDiff,
   applyParsedDiffs,
   summarizeDiffFiles,
@@ -17,6 +18,29 @@ describe("diff extract/parse/apply", () => {
     const t = extractDiffText("hello\n```diff\n--- a/x\n+++ b/x\n@@\n+hi\n```\n")
     assert.ok(t)
     assert.match(t!, /\+\+\+/)
+  })
+
+  it("treats HTML, inline fences and trailing spaces as patch data and rejects multiple patches", () => {
+    const header = "--- /dev/null\n+++ b/file.html\n@@ -0,0 +1 @@\n+"
+    const wrap = (patch: string) => "summary\n```diff\n" + patch + "\n```\n"
+    for (const content of ["<body>hello</body></html>", "const s = '```';", "keep  "]) {
+      for (const output of [header + content, wrap(header + content)]) {
+        assert.equal(parseUnifiedDiff(extractDiffText(output)!)[0]?.newContent, content + "\n")
+      }
+    }
+    const first = wrap(header + "first")
+    for (const output of [first + wrap(header), first + "```patch\n" + header, first + header, header + "first\n" + first]) {
+      assert.equal(extractDiffText(output), null)
+    }
+  })
+
+  it("deleting an unterminated last line preserves the separator on retained lines", () => {
+    for (const eol of ["\n", "\r\n"]) for (const hunk of ["@@ -1,2 +1 @@\n one", "@@ -2 +1,0 @@"]) {
+      const [file] = parseUnifiedDiff("--- a/x\n+++ b/x\n" + hunk + "\n-two\n\\ No newline at end of file\n")
+      assert.equal(applyHunksToLines(["one","two"], file.hunks, false, eol), "one" + eol)
+    }
+    const [empty] = parseUnifiedDiff("--- a/x\n+++ b/x\n@@ -1 +0,0 @@\n-two\n\\ No newline at end of file\n")
+    assert.equal(applyHunksToLines(["two"], empty.hunks, false), "")
   })
 
   it("parses and applies new file under workspace", () => {
@@ -88,6 +112,26 @@ describe("diff extract/parse/apply", () => {
     const diff = "--- a/x\n+++ b/x\n@@ -1,0 +2 @@\n+between\n@@ -3 +4 @@\n-three\n\\ No newline at end of file\n+end\n\\ No newline at end of file\n"
     assert.ok(applyParsedDiffs(root, parseUnifiedDiff(diff)).ok)
     assert.equal(fs.readFileSync(file, "utf8"), "one\r\nbetween\r\ntwo\r\nend")
+  })
+
+  it("reports successful, failed and untouched targets when a later write fails", t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "acp-partial-"))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const diff = ["one", "two", "three"].map(name =>
+      "--- /dev/null\n+++ b/" + name + "\n@@ -0,0 +1 @@\n+value\n").join("")
+    const real = fs.writeFileSync
+    t.mock.method(require("node:fs"), "writeFileSync", (...args: Parameters<typeof real>) => {
+      if (path.basename(String(args[0])) === "two") throw new Error("locked")
+      return real(...args)
+    })
+    const result = applyParsedDiffs(root, parseUnifiedDiff(diff))
+    assert.deepEqual(result.applied, ["one"])
+    assert.deepEqual(result.skipped, [
+      { path: "two", reason: "target_changed_or_unavailable" },
+      { path: "three", reason: "not_attempted" },
+    ])
+    assert.equal(result.ok, false)
+    assert.deepEqual(fs.readdirSync(root), ["one"])
   })
 
   it("rejects non-matching deletes, symlinks and pre-existing new files before any writes", t => {

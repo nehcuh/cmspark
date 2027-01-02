@@ -9,13 +9,9 @@ const SECTION_SUMMARY = "### 摘要"
 const SECTION_ACCEPT = "### 建议验收"
 
 export function stripUntrustedFrame(text: string): string {
-  let t = String(text || "")
-  const body = t.match(/<body>\n?([\s\S]*?)\n?<\/body>/i)
-  if (body?.[1]) return body[1].trim()
-  t = t.replace(new RegExp(OPEN + "[\\s\\S]*?>", "i"), "")
-  t = t.replace(new RegExp(CLOSE, "gi"), "")
-  t = t.replace(/<\/?source>[\s\S]*?<\/source>/gi, "")
-  return t.trim()
+  const t = String(text || "").trim()
+  const body = t.match(/^<<<UNTRUSTED_ACP_HANDBACK [^\n]+>\r?\n<source>[^\n]*<\/source>\r?\n<body>\r?\n([\s\S]*)\r?\n<\/body>\r?\n<<<END_UNTRUSTED_ACP_HANDBACK>>>$/)
+  return (body?.[1] ?? t).trim()
 }
 
 /**

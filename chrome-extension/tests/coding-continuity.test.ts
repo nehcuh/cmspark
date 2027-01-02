@@ -45,6 +45,24 @@ function setup(t: TestContext) {
   return { send, edit, accept, finish, draft, select, dispatch, calls, get state() { return state } }
 }
 
+test("patch feedback lists actual writes and skips only for the exact request", t => {
+  const f = setup(t)
+  const send = () => sendCodingOperation(parent, f.dispatch, { type: "acp.apply_diff" }, captureCodingSelection(f.state))
+  assert.ok(send())
+  const request = f.calls[0].msg
+  assert.match(request.request_id, /^apply:/)
+  const reply = { ...request, type: "acp.apply_diff.result", applied: ["done.txt"], error: "本轮已停止",
+    skipped: [{ path: "busy.txt", reason: "target_changed_or_unavailable" }, { path: "later.txt", reason: "not_attempted" }] }
+  for (const request_id of [undefined, "stale"]) assert.equal(takeCodingOperationReply({ ...reply, request_id }), null)
+  f.dispatch(takeCodingOperationReply(reply)!)
+  assert.deepEqual(f.state.codingPatchReceipt, { ...parent, applied: reply.applied, skipped: reply.skipped })
+  assert.ok(send())
+  assert.equal(takeCodingOperationReply(reply), null)
+  assert.equal(f.state.codingPatchReceipt == null, true)
+  f.dispatch(takeCodingOperationReply({ ...reply, request_id: f.calls[1].msg.request_id, error: "", skipped: [] })!)
+  assert.deepEqual(f.state.codingPatchReceipt?.applied, ["done.txt"])
+})
+
 test("startup cannot displace a selection queued in the same React batch, including A/B/A", () => {
   let selected = initialState
   for (const id of ["a", "b", "a"])

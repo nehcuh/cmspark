@@ -1,3 +1,4 @@
+import { CodingPatchFiles } from "./CodingPatchFiles"
 import type { WorkspaceHint } from "../coding-handoff/workspace-hints"
 // Full-height Coding Agent Panel — browser-side shell for local coding agents
 // (Zed Agent Panel analogue for 320px). Primary UX for /code; not a task-package modal.
@@ -1270,6 +1271,7 @@ export function CodingAgentPanel({
             </div> : null}
             {session.cacheCompacted ? <p role="status" style={styles.footnote}>此会话输出已收起。可返回所属主对话查看回传内容（如有）。</p> : null}
             {session.outputTruncated && !session.cacheCompacted ? <p role="status" style={styles.footnote}>此处仅显示部分输出。可返回所属主对话查看回传内容（如有）。</p> : null}
+            <CodingPatchFiles session={session} receipt={state.codingPatchReceipt} />
             {actionError ? <p role="alert" style={styles.err}>{actionError}</p> : null}
             {controlError ? <p role="alert" style={styles.err}>{controlError}</p> : null}
             {stopControl.error ? <p role="alert" style={styles.err}>{stopControl.error}</p> : null}

@@ -448,7 +448,7 @@ export async function runL2ToolAdmission(ctx: L2AdmissionContext): Promise<L2Adm
       const binding = original?.workspace_root, created = original?.created_at
       const ownsWorkspace = () => {
         const thread = owner && threadManager.get(owner)
-        if (!thread || !original || thread.trashed_at || thread.created_at !== created || thread.workspace_root !== binding ||
+        if (!getConfig().acp?.enabled || !thread || !original || thread.trashed_at || thread.created_at !== created || thread.workspace_root !== binding ||
             target.thread_id !== owner || thread.agent_role === "worker" || thread.agent_role === "orchestrator" ||
             mgr.getSession(id) !== target || id !== finalParams.session_id) return false
         const workspace = resolveAcpWorkspaceRoot(binding)

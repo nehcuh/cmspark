@@ -33,6 +33,7 @@ lines.on("line", line => {
   if (behavior.requireAuth && behavior.requireAuth === msg.method)
     return send({ id: msg.id, error: { code: -32000, message: "PRIVATE_ACCOUNT_INFORMATION" } })
   if (msg.method === "initialize") {
+    if (behavior.failInitialize) return send({ id: msg.id, error: { code: -32601, message: "not ACP" } })
     send({ id: msg.id, result: { protocolVersion: 1,
       agentInfo: { name: behavior.name || "paired", version: "1" },
       agentCapabilities: { loadSession: behavior.load !== false } } })

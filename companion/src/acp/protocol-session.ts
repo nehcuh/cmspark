@@ -49,8 +49,13 @@ export async function tryStartProtocolSession(opts: {
   session: AcpSessionRecord
   promptTimeoutMs?: number
   resume?: ResumeTarget
+  current?: () => boolean
   hooks: ProtocolSessionHooks
 }): Promise<ProtocolSessionHandle | null> {
+  const requireCurrent = () => {
+    if (opts.current && !opts.current()) throw new Error("项目或会话已变化，任务未发出。")
+  }
+  requireCurrent()
   const launch = launchIdentity(opts)
   if (opts.resume && opts.resume.launch !== launch)
     throw new Error("助手程序、运行环境或项目已变化。接续未发出，请核对后另开会话。")
@@ -147,6 +152,7 @@ export async function tryStartProtocolSession(opts: {
   const peer = loadPeer(init.result)
   let agentSessionId: string
   try {
+    requireCurrent()
     const setup = { cwd: opts.cwd, mcpServers: [] }
     if (opts.resume) {
       if (peer === undefined || peer !== opts.resume.peer || launchIdentity(opts) !== launch)
@@ -165,6 +171,7 @@ export async function tryStartProtocolSession(opts: {
       if (!acpIdentifier(id)) throw new Error("missing session id")
       agentSessionId = id
     }
+    requireCurrent()
     push([timelineItem("status", opts.resume ? "已接续原 ACP 会话" : "已建立 ACP 会话", { status: "done" })])
   } catch (error) {
     logger.warn(opts.resume ? "acp.session_load_failed" : "acp.session_new_failed", {})
@@ -180,6 +187,7 @@ export async function tryStartProtocolSession(opts: {
     if (opts.resume && launchIdentity(opts) !== launch) throw new Error("接续条件已变化，追问未发出。")
     if (current) throw new Error("ACP 正在处理上一轮，请等待结束后再发送")
     push([timelineItem("user_message", text.slice(0, 200), { detail: text })])
+    requireCurrent()
     current = new AcpTurn(client, agentSessionId, opts.cwd, opts.hooks, push)
     try {
       const result = await client.request("session/prompt", {

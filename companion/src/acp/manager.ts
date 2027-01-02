@@ -433,7 +433,9 @@ export class AcpManager {
   private maybeOpenLocalTerminal(
     session: AcpSessionRecord,
     server: AcpAgentServerConfig,
+    current: () => boolean = () => true,
   ): void {
+    if (session.mode_c_open_cancelled || !current()) return
     // TOCTOU: use flag snapshotted at propose/L2 confirm — not live config
     // (post-confirm toggle must not open terminal without L2 lines, nor skip if L2 promised).
     if (session.open_local_terminal_snapshot !== true) {
@@ -462,6 +464,10 @@ export class AcpManager {
       embedEligible ? "Mode C: recording embedded terminal intent…" : "Mode C: opening host terminal…",
       true,
     )
+    if (session.mode_c_open_cancelled || !current()) {
+      session.local_terminal = "skipped"
+      return
+    }
     // Full browser task → interactive agent (not banner-only). Same intent as bridge prompt.
     const modeCPrompt = this.buildUserPrompt(session)
     const terminalApp =
@@ -481,7 +487,7 @@ export class AcpManager {
       ...(embedEligible ? { embed: true } : {}),
     }).then((r) => {
       // Stop/cancel raced the open — do not mutate a closed session as success.
-      if (session.mode_c_open_cancelled || session.state === "closed") {
+      if (!current() || session.mode_c_open_cancelled || session.state === "closed") {
         if (session.local_terminal === "pending") session.local_terminal = "skipped"
         return
       }
@@ -969,7 +975,12 @@ export class AcpManager {
     | { ok: true; session: AcpSessionRecord }
     | Extract<ReturnType<AcpManager["propose"]>, { ok: false }>
   > {
-    const stillOwnsWorkspace = () => !admission?.ownsWorkspace || admission.ownsWorkspace()
+    let retired = false
+    const stillOwnsWorkspace = () => {
+      if (retired) return false
+      try { retired = admission?.ownsWorkspace?.() === false } catch { retired = true }
+      return !retired
+    }
     if (!stillOwnsWorkspace()) return { ok: false, error: "项目或会话已变化，请重新核对。" }
     const admissionCheck = this.checkStartAdmission(sessionId)
     if (!admissionCheck.ok) {
@@ -1057,6 +1068,8 @@ export class AcpManager {
         return { ok: false, error: "acp: cancelled during startup" }
       }
     }
+    const current = () => !this.shuttingDown && !session.mode_c_open_cancelled &&
+      !!getConfig().acp?.enabled && this.nativeCurrent(session) && stillOwnsWorkspace()
     // --- S1: try real ACP JSON-RPC Client ---
     if (protocolMode === "auto" || protocolMode === "acp") {
       let probeChild: ChildProcessWithoutNullStreams | undefined
@@ -1068,6 +1081,7 @@ export class AcpManager {
         env,
         session,
         resume,
+        current,
         promptTimeoutMs: server.policy.session_timeout_ms,
         hooks: {
           onSpawn: (child) => {
@@ -1144,7 +1158,7 @@ export class AcpManager {
         if (!handle || this.processes.get(sessionId) === handle.child) this.processes.delete(sessionId)
       }
       handle?.child.once("close", releaseProtocolSlot)
-      if (session.mode_c_open_cancelled || !this.nativeCurrent(session)) {
+      if (!current()) {
         if (handle) {
           handle.kill()
           try { await closeAcpChild(handle.child) }
@@ -1163,10 +1177,6 @@ export class AcpManager {
         session.transport = "acp"
         session.pid = handle.child.pid
         this.protocolHandles.set(sessionId, handle)
-        this.pushTimeline(session, [
-          timelineItem("status", "ACP Client connected", { status: "done" }),
-        ])
-        this.maybeOpenLocalTerminal(session, server)
         const stopProtocolChild = async (flushTurn = false) => {
           if (flushTurn) handle.client.shutdown()
           else handle.kill()
@@ -1174,6 +1184,11 @@ export class AcpManager {
           releaseProtocolSlot()
         }
         try {
+          this.pushTimeline(session, [
+            timelineItem("status", "ACP Client connected", { status: "done" }),
+          ])
+          this.maybeOpenLocalTerminal(session, server, current)
+          if (!current()) throw new Error("项目或会话已变化，任务未发出。")
           await handle.prompt(prompt)
           const body = session.agent_output_text || ""
           if (!body.trim()) session.partial = true
@@ -1233,7 +1248,7 @@ export class AcpManager {
 
     // --- CLI bridge (legacy / fallback) ---
     session.execution_phase = "preparing"
-    return await this.startCliBridge(session, server, prompt)
+    return await this.startCliBridge(session, server, prompt, current)
     } finally {
       this.releaseExecutionClaim(session)
     }
@@ -1243,8 +1258,9 @@ export class AcpManager {
     session: AcpSessionRecord,
     server: AcpAgentServerConfig,
     prompt: string,
+    current: () => boolean,
   ): Promise<{ ok: true; session: AcpSessionRecord } | { ok: false; error: string }> {
-    if (this.nativeBindings.has(session) && (!this.nativeCurrent(session) || session.mode_c_open_cancelled)) {
+    if (!current()) {
       this.releaseExecutionClaim(session)
       this.cancelOwned(session.session_id)
       return { ok: false, error: "ACP_NATIVE_CONTEXT_STALE" }
@@ -1300,7 +1316,7 @@ export class AcpManager {
         cwd: session.workspace_root, args: server.args ? [...server.args] : undefined }
       child.once("spawn", () => {
         // A successful real CLI spawn is the sole provenance for this UI-only private descriptor.
-        if (!this.shuttingDown && !this.nativeBindings.has(session))
+        if (current() && !this.nativeBindings.has(session))
           this.manualEntryLaunches.set(sessionId, captureManualEntryLaunch(launchInput))
       })
       session.pid = child.pid
@@ -1308,7 +1324,7 @@ export class AcpManager {
       this.pushTimeline(session, [
         timelineItem("status", `CLI pid ${child.pid}`, { status: "running" }),
       ])
-      this.maybeOpenLocalTerminal(session, server)
+      this.maybeOpenLocalTerminal(session, server, current)
 
       let completed = false
       let timedOut = false
@@ -1427,7 +1443,8 @@ export class AcpManager {
           : code !== 0 ? "命令行助手退出，状态码 " + code
           : !stdout.trim() ? "命令行助手未返回正文。" : session.partial ? "命令行输出过长，结果不完整。" : ""
         if (failure) session.error = failure
-        this.finishSession(session, stdout.trim() || stderr.trim() || failure, maxOut, failure ? code || -1 : 0)
+        const body = session.mode === "propose_diff" && stdout.trim() ? stdout : stdout.trim() || stderr.trim() || failure
+        this.finishSession(session, body, maxOut, failure ? code || -1 : 0)
         logger.info("acp.session_ended", {
           session_id: sessionId,
           code,
@@ -1439,7 +1456,7 @@ export class AcpManager {
       // Register lifecycle handlers before the first write (including streams
       // whose _write callback reports errors asynchronously).
       try {
-        if (!this.nativeCurrent(session)) { this.cancelOwned(sessionId); return }
+        if (!current()) { this.cancelOwned(sessionId); return }
         child.stdin.write(prompt)
         child.stdin.end()
       } catch (err) { fail(err instanceof Error ? err : new Error(String(err))) }

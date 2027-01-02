@@ -249,15 +249,15 @@ for (const requireAuth of ["initialize", "session/new", "session/prompt"]) test(
 
 async function routed(t: TestContext) {
   const { getAcpManager, _resetAcpManagerForTests } = await import("../src/acp/manager")
-  const { handleAcpWsMessage } = await import("../src/acp/handlers")
+  const { handleAcpWsMessage, bindAcpThread } = await import("../src/acp/handlers")
   _resetAcpManagerForTests()
   const f = setup(t, { noise: true }, getAcpManager())
   assert.ok((await f.run()).ok)
   const approvals: Array<import("../src/security-confirmation").SecurityConfirmationDetails> = []
-  const state = { role: "main", root: f.workspace, exists: true, approve: true, during: () => {} }
+  const state = { role: "main", root: f.workspace, exists: true, created_at: "t1", trashed_at: "", approve: true, during: () => {} }
   const ctx: import("../src/acp/handlers").AcpHandlerContext = {
     threadId: "owner", getAgentRole: () => state.role, getWorkspaceRoot: () => state.root,
-    hasThread: () => state.exists,
+    hasThread: bindAcpThread(() => state.exists ? state : null),
     async requestConfirmation(details) {
       approvals.push(details)
       state.during()
@@ -333,7 +333,7 @@ test("a successor requires the explicit method, current project, owner, gesture 
   assert.equal(f.manager.listSessionsForThread("owner").length, 1)
 })
 
-for (const change of ["role", "workspace", "connection", "removed", "refused"]) {
+for (const change of ["role", "workspace", "connection", "removed", "refused", "replaced", "trashed"]) {
   test(`${change} while awaiting confirmation cannot start or strand the successor`, async t => {
     const f = await routed(t)
     f.state.during = () => {
@@ -341,6 +341,8 @@ for (const change of ["role", "workspace", "connection", "removed", "refused"]) 
       if (change === "workspace") f.state.root = root
       if (change === "connection") f.configure({ NEW_ROUTE: "local" })
       if (change === "removed") f.state.exists = false
+      if (change === "replaced") f.state.created_at = "t2"
+      if (change === "trashed") f.state.trashed_at = "t2"
       if (change === "refused") f.state.approve = false
     }
     const reply = await f.prompt()
@@ -364,11 +366,12 @@ test("the confirmation contains the full question and explicitly supplied page m
   assert.equal(f.trace().filter(m => m.method === "session/prompt").length, 1)
 })
 
-for (const scenario of ["stopped", "failed", "timeout", "split", "stderr"]) {
+for (const scenario of ["stopped", "failed", "timeout", "split", "stderr", "html"]) {
   test(`owned CLI ${scenario} never turns late output into a successful patch`, { timeout: 10000 }, async t => {
     const f = setup(t)
     const agent = path.join(f.workspace, "agent.cjs")
-    const output = "--- /dev/null\n+++ b/new.md\n@@ -0,0 +1 @@\n+你好\n"
+    const output = "--- /dev/null\n+++ b/new.md\n@@ -0,0 +1 @@\n+" +
+      (scenario === "html" ? "<body>```</body></html>  " : "你好\n")
     fs.writeFileSync(agent, [
       'const data = Buffer.from(' + JSON.stringify(output) + ')',
       'process.stdin.resume()',
@@ -394,6 +397,11 @@ for (const scenario of ["stopped", "failed", "timeout", "split", "stderr"]) {
       }
     })
     const result = await f.run()
+    if (scenario === "html") {
+      assert.ok(result.ok)
+      assert.equal(f.session.pending_diffs?.[0].newContent, "<body>```</body></html>  \n")
+      return
+    }
     if (scenario === "split") {
       assert.ok(result.ok)
       assert.match(f.session.agent_text!, /你好/)
@@ -414,6 +422,41 @@ for (const scenario of ["stopped", "failed", "timeout", "split", "stderr"]) {
     assert.ok(!f.session.pending_diffs?.some(d => d.applyable))
     assert.equal(f.manager.applyPendingDiffs(f.session.session_id).ok, false)
     assert.equal(fs.existsSync(path.join(f.workspace, "new.md")), false)
+  })
+}
+
+test("revocation while resuming retires session/load before a new prompt", async t => {
+  const f = setup(t)
+  assert.ok((await f.run()).ok)
+  const next = f.manager.followup({ parentSessionId: f.session.session_id, goal: "follow-up", continuation: "resume" })
+  assert.ok(next.ok)
+  const reply = await f.manager.start(next.session.session_id, {
+    admitted: false, resumeConfirmed: true, ownsWorkspace: () => !f.trace().some(m => m.method === "session/load"),
+  })
+  assert.ok(!reply.ok)
+  assert.equal(f.trace().filter(m => m.method === "session/load").length, 1)
+  assert.equal(f.trace().filter(m => m.method === "session/prompt").length, 1)
+  assert.equal(next.session.execution_phase, "released")
+})
+
+for (const phase of ["initialize", "session/new", "connected", "fallback"]) {
+  test("a retired workspace during ACP " + phase + " cannot start a prompt or fallback", async t => {
+    const f = setup(t, { failInitialize: phase === "fallback" })
+    const revoked = () => phase === "fallback"
+      ? f.session.timeline?.some(row => row.label.includes("CLI bridge"))
+      : phase === "connected"
+      ? f.session.timeline?.some(row => row.label === "ACP Client connected")
+      : fs.existsSync(path.join(f.workspace, "trace.ndjson")) && f.trace().some(row => row.method === phase)
+    const result = await f.manager.start(f.session.session_id, { admitted: false, ownsWorkspace: () => !revoked() })
+    assert.equal(result.ok, false)
+    const calls = f.trace().map(row => row.method)
+    assert.ok(calls.includes("initialize"))
+    if (phase === "fallback") assert.ok(revoked())
+    if (phase === "initialize") assert.ok(!calls.includes("session/new"))
+    assert.ok(!calls.includes("session/prompt"))
+    assert.notEqual(f.session.transport, "cli")
+    assert.equal(f.session.state, "closed")
+    assert.equal(f.session.execution_phase, "released")
   })
 }
 
@@ -521,12 +564,14 @@ test("patch review includes even the last file and binds to the exact approved s
   assert.doesNotMatch(f.approvals[1].fullPreview!, /patch-22/)
 })
 
-for (const change of ["workspace", "patch", "owner"] as const) test(`stale approval never writes after changed ${change}`, async t => {
+for (const change of ["workspace", "patch", "owner", "replaced", "trashed"] as const) test(`stale approval never writes after changed ${change}`, async t => {
   const f = await routed(t)
   proposeFiles(f, 1)
   f.state.during = () => {
     if (change === "workspace") f.state.root = root
     if (change === "owner") f.state.role = "worker"
+    if (change === "replaced") f.state.created_at = "t2"
+    if (change === "trashed") f.state.trashed_at = "t2"
     if (change === "patch") f.session.pending_diffs![0].newContent = "different"
   }
   assert.equal((await f.apply()).type, "error")
@@ -608,6 +653,9 @@ test("the model tool uses the same complete patch disclosure, and changed conten
   assert.equal((await apply(() => fs.writeFileSync(target, "user"))).success, false)
   assert.equal(fs.readFileSync(target, "utf8"), "user")
   fs.unlinkSync(target)
+  assert.equal((await apply(() => saveConfig({ acp: { enabled: false } } as any))).success, false)
+  assert.ok(!fs.existsSync(target))
+  f.configure()
   const done = await apply(() => {})
   assert.equal(done.success, true, done.error)
   assert.equal(fs.readFileSync(target, "utf8"), "line-0\n")
