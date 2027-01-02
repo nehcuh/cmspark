@@ -41,9 +41,11 @@ jobs:
         run: |
           set -o pipefail
           node --test --test-reporter=tap companion/.test-dist/tests/settings-partial-patches-806.test.js | tee "$RUNNER_TEMP/settings-partial-806-arm.tap"
-          grep -Fx '# tests 11' "$RUNNER_TEMP/settings-partial-806-arm.tap"
-          grep -Fx '# pass 11' "$RUNNER_TEMP/settings-partial-806-arm.tap"
+          # Legacy vision settings exercise both an unchanged URL and a new recipient.
+          grep -Fx '# tests 12' "$RUNNER_TEMP/settings-partial-806-arm.tap"
+          grep -Fx '# pass 12' "$RUNNER_TEMP/settings-partial-806-arm.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/settings-partial-806-arm.tap"
+          grep -Fx '# cancelled 0' "$RUNNER_TEMP/settings-partial-806-arm.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/settings-partial-806-arm.tap"
       - name: Capability profile and module isolation controls
         shell: bash

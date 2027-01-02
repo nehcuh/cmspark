@@ -1,4 +1,4 @@
-import type { ClientRequest } from 'node:http'
+import { get, type ClientRequest } from 'node:http'
 import type { Socket } from 'node:net'
 import WebSocket from 'ws'
 
@@ -42,6 +42,38 @@ export function parseDevToolsActivePort(raw: string): { port: number; wsPath: st
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null
   if (!/^\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(parts[1])) return null
   return { port, wsPath: parts[1] }
+}
+
+// Chrome writes DevToolsActivePort when the listener exists. Require an actual
+// response from this profile within the port discovery budget before upgrading.
+// Do not follow a URL from the response or retry a failed handshake.
+export function verifyBrowserEndpoint(
+  { port, wsPath }: { port: number; wsPath: string },
+  signal: AbortSignal,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = get({ host: '127.0.0.1', port, path: '/json/version', signal, agent: false }, res => {
+      res.on('error', reject)
+      if (res.statusCode !== 200) {
+        reject(new Error('BROWSER_VERSION_HTTP_' + res.statusCode))
+        res.destroy()
+        return
+      }
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', (part: string) => {
+        body += part
+        if (body.length > 16_384) res.destroy(new Error('BROWSER_VERSION_TOO_LARGE'))
+      })
+      res.on('end', () => {
+        let url: unknown
+        try { url = JSON.parse(body)?.webSocketDebuggerUrl } catch { /* missing identity */ }
+        if (url !== `ws://127.0.0.1:${port}${wsPath}`) reject(new Error('BROWSER_VERSION_IDENTITY'))
+        else resolve()
+      })
+    })
+    request.on('error', reject)
+  })
 }
 
 /**

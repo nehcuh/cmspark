@@ -8,7 +8,7 @@ import test from 'node:test'
 import { inspect } from 'node:util'
 import WebSocket from 'ws'
 import type { DesktopMiniAction } from '../src/mini/desktop-mini'
-import { CdpHandshakeError, connectCdpSocket, parseDevToolsActivePort, type ChildExit } from './helpers/mini-cdp-connect'
+import { CdpHandshakeError, connectCdpSocket, parseDevToolsActivePort, verifyBrowserEndpoint, type ChildExit } from './helpers/mini-cdp-connect'
 import { describePairingPage, isPairingPageReady, probePairingPage } from './helpers/mini-pairing-page'
 
 const enabled = process.platform === 'win32' && process.env.CMSPARK_MINI_NATIVE_TRANSLATION === '1'
@@ -301,6 +301,7 @@ test('Windows native Mini quick translation focuses input and screenshot transla
     chrome.stderr!.on('data', chunk => fs.appendFileSync(chromeLog, chunk))
     const chromeExit = exit(chrome)
     stage = 'BROWSER_PORT'
+    const portStarted = performance.now()
     const portFile = path.join(profile, 'DevToolsActivePort')
     const endpoint = await Promise.race([
       waitFor(() => {
@@ -312,6 +313,22 @@ test('Windows native Mini quick translation focuses input and screenshot transla
         throw new Error(`chrome exited code=${result.code} signal=${result.signal}`)
       }),
     ])
+    stage = 'BROWSER_VERSION'
+    const fileMs = Math.ceil(performance.now() - portStarted)
+    if (fileMs >= 15_000) throw new Error('BROWSER_PORT_BUDGET')
+    const discovery = new AbortController()
+    const budget = setTimeout(() => discovery.abort(), 15_000 - fileMs)
+    try {
+      await Promise.race([
+        verifyBrowserEndpoint(endpoint, discovery.signal),
+        chromeExit.then(() => { throw new Error('BROWSER_VERSION_EXIT') }),
+      ])
+      if (performance.now() - portStarted > 15_000) throw new Error('BROWSER_PORT_BUDGET')
+    } finally {
+      clearTimeout(budget)
+      discovery.abort()
+      console.error('CDP_DISCOVERY', JSON.stringify({ fileMs, totalMs: Math.ceil(performance.now() - portStarted) }))
+    }
     stage = 'BROWSER_HANDSHAKE'
     const socketBase = 'ws://127.0.0.1:' + endpoint.port
     cdp = await connect(socketBase + endpoint.wsPath, chromeExit)
