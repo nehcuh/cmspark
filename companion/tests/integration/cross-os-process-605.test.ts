@@ -84,6 +84,13 @@ async function stop(child?: ChildProcess) {
     child.kill("SIGKILL"); await until(() => child.exitCode !== null || child.signalCode !== null)
   }
 }
+// The parent polls for existence and reads once. Never publish an open file.
+function publishMarker(marker: string, value: string) {
+  const pending = JSON.stringify(marker + ".pending")
+  return `fs.writeFileSync(${pending},${value},{flag:'wx',mode:0o600});
+    fs.renameSync(${pending},${JSON.stringify(marker)});`
+}
+
 function childFixture(root: string, mode: string) {
   const script = path.join(root, "owned wrapper.cjs"), marker = path.join(root, "descendant.pid")
   fs.writeFileSync(script, `const cp=require('node:child_process'),fs=require('node:fs');
@@ -91,8 +98,7 @@ function childFixture(root: string, mode: string) {
     child.once('error',()=>process.exit(1));
     child.once('spawn',()=>{
       if(!Number.isSafeInteger(child.pid)||child.pid<=0)throw Error('OWNED_CHILD_PID_UNAVAILABLE');
-      fs.writeFileSync(${JSON.stringify(marker + ".pending")},String(child.pid),{flag:'wx',mode:0o600});
-      fs.renameSync(${JSON.stringify(marker + ".pending")},${JSON.stringify(marker)});
+      ${publishMarker(marker, "String(child.pid)")}
     });
     ${mode === "complete" ? "setTimeout(()=>process.exit(0),300);" : "process.stdin.resume();setTimeout(()=>{},20000);"}`)
   return { script, marker }
@@ -163,7 +169,7 @@ test("MCP natural wrapper exit drains its final response and reclaims descendant
   const root = ownedRoot(), marker = path.join(root, "descendant.pid"), script = path.join(root, "stdio wrapper.cjs")
   fs.writeFileSync(script, `const cp=require('node:child_process'),fs=require('node:fs');
     const child=cp.spawn(process.execPath,['-e','setTimeout(()=>{},20000)'],{stdio:['ignore',process.stdout,process.stderr],windowsHide:true});
-    fs.writeFileSync(${JSON.stringify(marker)},String(child.pid));
+    ${publishMarker(marker, "String(child.pid)")}
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
       const m=JSON.parse(line); process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:{content:[{type:'text',text:'FINAL_RESPONSE'}]}})+'\\n',()=>process.exit(0));
     });setTimeout(()=>process.exit(2),20000);`)
@@ -263,17 +269,24 @@ test("job launcher CRT quoting preserves empty, quote and trailing-backslash ope
 function protocolFixture(root: string) {
   const script = path.join(root, "protocol.cjs"), marker = path.join(root, "ready")
   fs.writeFileSync(script, `const fs=require('node:fs');
-    fs.writeFileSync(${JSON.stringify(marker + '.pending')},JSON.stringify({cwd:process.cwd()}),{flag:'wx',mode:0o600});
-    fs.renameSync(${JSON.stringify(marker + '.pending')},${JSON.stringify(marker)});
+    ${publishMarker(marker, "JSON.stringify({cwd:process.cwd()})")}
     process.stdout.write('READY\\n');process.stderr.write('OWNED_STDERR\\n');
     require('node:readline').createInterface({input:process.stdin}).on('line',line=>process.stdout.write(JSON.stringify({echo:JSON.parse(line)})+'\\n'));
     setTimeout(()=>{},20000);`)
   return { script, marker }
 }
 
-test("protocol readiness JSON remains absent until its complete native publication", () => {
+function argvFixture(root: string) {
+  const marker = path.join(root, "argv.json"), script = path.join(root, "main.cjs")
+  fs.writeFileSync(script, `const fs=require('node:fs');
+    ${publishMarker(marker, "JSON.stringify(process.argv.slice(2))")}
+    process.stdin.resume();setTimeout(()=>{},20000);`)
+  return { marker, script }
+}
+
+for (const fixture of [protocolFixture, argvFixture]) test(`${fixture === protocolFixture ? "protocol readiness" : "ACP npm shim argv"} JSON remains absent until its complete native publication`, () => {
   for (const failWrite of [false, true]) {
-    const root = ownedRoot(), { script, marker } = protocolFixture(root)
+    const root = ownedRoot(), { script, marker } = fixture(root)
     let writes = 0, protocolWrites = 0
     const fixtureFs = { ...fs, writeFileSync(file: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView, options?: any) {
       const fd = fs.openSync(file as fs.PathLike, options?.flag ?? "w", options?.mode ?? 0o600)
@@ -292,7 +305,8 @@ test("protocol readiness JSON remains absent until its complete native publicati
         if (id === "node:readline") return { createInterface: () => ({ on() {} }) }
         throw new Error("OWNED_PROTOCOL_FIXTURE_IMPORT_REFUSED")
       },
-      process: { cwd: () => root, stdout: { write() { protocolWrites++ } }, stderr: { write() { protocolWrites++ } }, stdin: {} },
+      process: { cwd: () => root, argv: [process.execPath, script, "owned argument"], stdout: { write() { protocolWrites++ } },
+        stderr: { write() { protocolWrites++ } }, stdin: { resume() { protocolWrites++ } } },
       setTimeout() {},
     })
     try {
@@ -302,9 +316,9 @@ test("protocol readiness JSON remains absent until its complete native publicati
         assert.equal(protocolWrites, 0, "a failed publication never announces protocol readiness")
       } else {
         run()
-        assert.deepEqual(JSON.parse(fs.readFileSync(marker, "utf8")), { cwd: root })
+        assert.deepEqual(JSON.parse(fs.readFileSync(marker, "utf8")), fixture === protocolFixture ? { cwd: root } : ["owned argument"])
         assert.equal(fs.existsSync(marker + ".pending"), false)
-        assert.equal(protocolWrites, 2)
+        assert.equal(protocolWrites, fixture === protocolFixture ? 2 : 1)
       }
       assert.equal(writes, 1)
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
@@ -438,10 +452,9 @@ test("daemon stop rejects scalar challenge frames without crashing the client", 
 })
 
 test("native Windows ACP extensionless npm shim uses its sibling cmd through the owned job", { skip: process.platform !== "win32", timeout: 30000 }, async () => {
-  const root = ownedRoot(), marker = path.join(root, "argv.json"), shim = path.join(root, "owned-cli"), script = path.join(root, "main.cjs")
+  const root = ownedRoot(), { marker } = argvFixture(root), shim = path.join(root, "owned-cli")
   fs.writeFileSync(shim, "#!/bin/sh\nexec node main.cjs \"$@\"\n")
   fs.writeFileSync(shim + ".cmd", `@echo off\r\n"${process.execPath}" "%~dp0main.cjs" %*\r\n`)
-  fs.writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify(process.argv.slice(2)));process.stdin.resume();setTimeout(()=>{},20000);`)
   let child: ChildProcess | undefined
   let errors = ""
   try {

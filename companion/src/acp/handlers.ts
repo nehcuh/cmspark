@@ -527,7 +527,7 @@ async function handleAcpWsMessageInternal(
     if (session.mode !== "propose_diff") {
       return { type: "error", error: "session is not propose_diff" }
     }
-    const ownsPatch = () => getConfig().acp?.enabled && mgr.getSession(sid) === session &&
+    const ownsPatch = () => getConfig().acp?.enabled && mgr.getSession(sid) === session && mgr.workspaceCurrent(session) &&
       currentOwner(ctx, session.thread_id, session.workspace_root, !!ctx.getWorkspaceRoot)
     if (!ownsPatch()) return { type: "error", error: "项目或会话已变化，请重新核对修改。" }
     const allowDelete = msg.allow_delete === true

@@ -340,7 +340,7 @@ async function runWireTurn(base: string, protocol: LlmProtocol) {
   return { called, observed, sent, history: threadManager.getMessages(threadId) }
 }
 
-for (const mode of ["valid", "truncated", "null", "missing", "wrong-type", "wrong-block", "no-delta", "no-event"]) {
+for (const mode of ["valid", "invalid-utf8", "truncated-utf8", "truncated", "null", "missing", "wrong-type", "wrong-block", "no-delta", "no-event"]) {
   test("Anthropic never splices arguments across a damaged middle event: " + mode, async t => {
     const fragment = (value: unknown) => ({ type: "content_block_delta", index: 0,
       delta: { type: "input_json_delta", partial_json: value } })
@@ -356,16 +356,22 @@ for (const mode of ["valid", "truncated", "null", "missing", "wrong-type", "wron
         { type: "message_delta", delta: { stop_reason: "tool_use" } }, { type: "message_stop" },
       ]
       res.writeHead(200, { "Content-Type": "text/event-stream" })
-      res.end(frames.map((frame, index) => {
+      const body = Buffer.from(frames.map((frame, index) => {
         const data = JSON.stringify(frame)
         return "data: " + (mode === "truncated" && index === 2 ? data.slice(0, -1) : data) + "\n\n"
       }).join(""))
+      if (mode === "invalid-utf8") {
+        const offset = body.indexOf('"partial_json":"2"')
+        assert.notEqual(offset, -1)
+        body[offset + '"partial_json":"'.length] = 0xff
+      }
+      res.end(mode === "truncated-utf8" ? Buffer.concat([body, Buffer.from([0xe4])]) : body)
     })
     const result = await runWireTurn(base, "anthropic")
     assert.deepEqual(result.called, mode === "valid" ? ["browser_sources"] : [])
     assert.deepEqual(result.observed, mode === "valid" ? ["p123"] : [])
     assert.equal(receipts.length, mode === "valid" ? 2 : 1)
-    assert.equal(result.sent.some(e => e.type === "chat.error"), mode !== "valid")
+    assert.equal(result.sent.filter(e => e.type === "chat.error").length, mode === "valid" ? 0 : 1)
   })
 }
 

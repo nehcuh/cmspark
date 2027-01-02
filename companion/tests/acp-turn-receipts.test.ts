@@ -608,6 +608,16 @@ for (const change of ["workspace", "patch", "owner", "replaced", "trashed"] as c
   assert.equal(fs.existsSync(path.join(f.workspace, "patch-0.md")), false)
 })
 
+test("a replacement at the same path cannot prompt for an old patch", async t => {
+  const f = await routed(t)
+  proposeFiles(f, 1)
+  fs.renameSync(f.workspace, f.workspace + "-old")
+  fs.mkdirSync(f.workspace)
+  assert.equal((await f.apply()).type, "error")
+  assert.equal(f.approvals.length, 0)
+  assert.equal(fs.existsSync(path.join(f.workspace, "patch-0.md")), false)
+})
+
 test("empty selection cannot expand to an approval for every file", async t => {
   const f = await routed(t)
   proposeFiles(f, 1)

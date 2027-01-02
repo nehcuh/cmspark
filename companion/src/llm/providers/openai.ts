@@ -240,7 +240,13 @@ export class OpenAIProvider implements LlmProvider {
       ...(params.rejectRedirects ? { fetchOptions: { redirect: "error" } } : {}),
     }))
 
-    if (!Array.isArray(response.choices)) {
+    if (!Array.isArray(response?.choices)) {
+      // Some compatible engines wrap a media loader error inside a 2xx
+      // response. Preserve the known category without echoing any wire text.
+      const error = (response as { error?: unknown } | null)?.error
+      if (typeof error === "string" && /Failed to load image or audio file/i.test(error)) {
+        throw new Error("Failed to load image or audio file")
+      }
       throw new Error("Model endpoint returned an error or missing choices")
     }
     const choice = response.choices[0]

@@ -1,3 +1,5 @@
+import { IncompleteToolBatch } from "./wire-error"
+
 /** Shared UTF-8 SSE framing. Provider-specific payloads and finish semantics stay in each adapter. */
 interface SsePayload { name?: string; data: string }
 const MAX_EVENT = 16 * 1024 * 1024
@@ -6,6 +8,12 @@ export async function* readSse(
   body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>, signal?: AbortSignal,
 ): AsyncGenerator<SsePayload> {
   const decoder = new TextDecoder("utf-8", { fatal: true })
+  // Only classify a byte decoding failure here. Preserve transport,
+  // cancellation and reader errors for the caller's recovery policy.
+  const decode = (data?: Uint8Array, options?: { stream?: boolean }) => {
+    try { return decoder.decode(data, options) }
+    catch { throw new IncompleteToolBatch() }
+  }
   let buffer = ""
   const feed = async function* (): AsyncGenerator<string> {
     if (isReadableStream(body)) {
@@ -20,9 +28,9 @@ export async function* readSse(
           }
           const { done, value } = await reader.read()
           if (done) { ended = true; break }
-          if (value) yield decoder.decode(value, { stream: true })
+          if (value) yield decode(value, { stream: true })
         }
-        yield decoder.decode()
+        yield decode()
       } finally {
         try {
           if (!ended) await reader.cancel().catch(() => {})
@@ -38,9 +46,9 @@ export async function* readSse(
           err.name = "AbortError"
           throw err
         }
-        yield decoder.decode(chunk, { stream: true })
+        yield decode(chunk, { stream: true })
       }
-      yield decoder.decode()
+      yield decode()
     }
   }
 
