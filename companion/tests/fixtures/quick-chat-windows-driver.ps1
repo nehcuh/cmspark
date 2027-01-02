@@ -274,7 +274,10 @@ function Icon-Pixels([QuickChat917Native+Rect]$Rect) {
   $graphics = [Drawing.Graphics]::FromImage($bitmap)
   try {
     $graphics.CopyFromScreen($Rect.Left, $Rect.Top, 0, 0, $bitmap.Size, [Drawing.CopyPixelOperation]::SourceCopy)
-    $color = $reference.GetPixel(16, 16)
+    # Use the solid running badge. Mini's gradient center has a different
+    # value in each ICO size. The reference is the shipped 32px PNG.
+    if ($reference.Width -ne 32 -or $reference.Height -ne 32) { return 0 }
+    $color = $reference.GetPixel(25, 25)
     if ($color.A -ne 255) { return 0 }
     $count = 0
     for ($y = 0; $y -lt $bitmap.Height; $y++) {
