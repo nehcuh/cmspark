@@ -42,6 +42,9 @@ CHALLENGES = {
     "login": '<input type="password">',
     "otp": '<label for="code">Verification code</label><input id="code" inputmode="numeric" maxlength="6">',
     "label": '<label>验证码<input type="text" id="code"></label>',
+    "two-step": '<form><h1>2-Step Verification</h1><input inputmode="numeric" name="code"><button>Next</button></form>',
+    "code-pin": '<p>Type your 6-digit code</p><input name="code" inputmode="numeric">',
+    "step-zh": '<h1>两步验证</h1><input name="code" inputmode="numeric">',
     "identity": '<form><label for="account">Username</label><input id="account"><button>Next</button></form>',
     "authorize": '<h1>Authorize application</h1><form action="/oauth/authorize" method="post">'
                  '<p>Allow application access to your account?</p><button type="submit">Allow</button></form>',
@@ -62,6 +65,12 @@ CHALLENGES = {
     "editable": '<script>document.designMode="on"</script>',
 }
 OBSCURED = {
+    "translated": '<style>body::after{content:"";position:fixed;left:50%;top:50%;width:100vw;height:100vh;'
+                  'transform:translate(-50%,-50%);pointer-events:none;background:white;z-index:99}</style>',
+    "scaled": '<style>body::after{content:"";position:fixed;left:25vw;top:25vh;width:50vw;height:50vh;'
+              'scale:2;pointer-events:none;background:white;z-index:99}</style>',
+    "offset": '<style>body::after{content:"";position:fixed;left:50%;top:50%;width:100vw;height:100vh;'
+              'margin:-50vh 0 0 -50vw;pointer-events:none;background:white;z-index:99}</style>',
     "generated": '<style>body::after{content:"Processing";position:fixed;inset:0;pointer-events:none;'
                  'background:white;z-index:99}</style>',
     "veil": '<div style="position:fixed;inset:0;z-index:100;pointer-events:none;background:white">Processing</div>',
@@ -98,6 +107,9 @@ class Site(BaseHTTPRequestHandler):
               <form id="ordinary" action="/save" method="post"><input type="hidden" name="action" value="save">
               <button id="apply"><span>Apply</span></button></form><output></output>
               <h1>Design inspiration</h1><p>Blog index</p><p>One-time purchase</p>
+              <p>Enter discount code</p><input name="promo" placeholder="Discount code">
+              <style>body::before{{content:"";position:fixed;bottom:0;right:0;width:10px;height:10px;
+                     pointer-events:none;background:white}}</style>
               <a href="/login" id="login-link" aria-label="Sign in">登录</a>
               <button aria-haspopup="listbox" aria-controls="choices">private-popup</button>
               <button aria-controls="choices"><span>private-linked</span></button>
@@ -118,6 +130,15 @@ class Site(BaseHTTPRequestHandler):
               }}</script>"""
             if self.server.scenario == "cross-submit":
                 page = page.replace('action="/save"', 'action="https://other.invalid/submit"')
+            if self.server.scenario in ("proxy-submit", "proxy-child"):
+                caption = ('<label for="finish" role="button">Proceed</label>' if self.server.scenario == "proxy-submit"
+                           else '<label for="finish"><span role="button" id="delegate">Proceed</span></label>')
+                page += ('<form action="https://other.invalid/submit" method="post" '
+                         'onsubmit="event.preventDefault();document.querySelector(\'output\').textContent=\'submitted\'">'
+                         '<input type="submit" id="finish" hidden value="Sign in"></form>') + caption
+            if self.server.scenario == "nested-submit":
+                page = page.replace('<button id="apply"><span>', '<button id="apply" formaction="/login">'
+                                    '<span id="caption" role="button">')
             page += CHALLENGES.get(self.server.scenario, OBSCURED.get(self.server.scenario, ""))
         self.reply("<!doctype html><meta charset=utf-8>" + page, "text/html")
 
@@ -302,6 +323,11 @@ def check_ui(ctx, worker, panel, url, site, scenario):
         site.tools = [TOOLS[0], ("type", {"selector": selector, "value": "x"})]
     if scenario in ("role", "role-child"):
         site.tools = [TOOLS[0], ("get_element_info", {"selector": "#draft" if scenario == "role" else "#part"})]
+    if scenario in ("proxy-submit", "proxy-child"):
+        target = {"text": "Proceed"} if scenario == "proxy-submit" else {"selector": "#delegate"}
+        site.tools = [TOOLS[0], ("click", target)]
+    if scenario == "nested-submit":
+        site.tools = [TOOLS[0], ("click", {"selector": "#caption"})]
     if scenario in OBSCURED or scenario == "cross-submit":
         site.tools = [TOOLS[0], ("click", {"selector": "#apply"})]
     submit.evaluate("b=>b.click()")
@@ -431,7 +457,8 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert not site.requests and phase == "manual", (phase, len(site.requests))
             expect(target.locator("#query")).to_have_value("")
             expect(target.locator("output")).to_have_text("")
-        elif scenario in ("restricted", "hidden", "role", "role-child", "cross-submit") or scenario in OBSCURED:
+        elif scenario in ("restricted", "hidden", "role", "role-child", "cross-submit",
+                          "proxy-submit", "proxy-child", "nested-submit") or scenario in OBSCURED:
             # Rejected form operations are terminal tool errors. No retry or success message.
             assert active and phase == "failed" and len(site.requests) == 2
             expect(panel.get_by_text("本轮未完成，窗口已保留。请查看对话中的原因。")).to_be_visible()
@@ -447,7 +474,7 @@ def check_ui(ctx, worker, panel, url, site, scenario):
                     assert site.blocked.is_set() and typed > 0
                 assert all('"success":true' in s for s in results), results
                 assert BEHIND in results[1] and "Receipt sample blue" in results[-1]
-                assert all(label in results[1] for label in ["Search", "Color", "Apply"])
+                assert all(label in results[1] for label in ["Search", "Color", "Apply", "Discount code"])
                 assert "Card" not in results[1]
                 expect(target.locator("output")).to_have_text("Receipt sample blue")
                 assert i >= 5
@@ -533,7 +560,7 @@ if __name__ == "__main__":
         raise SystemExit("Requires macOS sandbox-exec and an isolated Playwright Chromium build.")
     cases = ("success", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
              "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
-             "cross-submit", *CHALLENGES, *OBSCURED, "offered", "stop", "takeover", "adopt",
+             "cross-submit", "proxy-submit", "proxy-child", "nested-submit", *CHALLENGES, *OBSCURED, "offered", "stop", "takeover", "adopt",
              "challenge", "challenge-otp", "challenge-consent", "challenge-submit", "pinned", "navigate")
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--app", type=Path, help="use an extracted CMspark.app for both the service and the extension")

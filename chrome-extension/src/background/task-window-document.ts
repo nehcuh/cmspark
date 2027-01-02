@@ -80,23 +80,47 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   let overlays: Array<{ owner?: Element; box: DOMRectReadOnly }> | undefined
   const collectOverlays = () => {
     const layers: Array<{ owner?: Element; box: DOMRectReadOnly }> = []
+    const transformed = (css: CSSStyleDeclaration) =>
+      [css.transform, css.translate, css.scale, css.rotate, css.offsetPath, css.perspective]
+        .some(value => value && value !== "none")
     for (const node of Array.from(document.querySelectorAll("*"))) {
-      if (getComputedStyle(node).pointerEvents === "none" && rendered(node)) {
+      const style = getComputedStyle(node)
+      if (style.display === "none" || style.opacity === "0" ||
+          (style.display !== "contents" && !node.getClientRects().length)) continue
+      if (style.pointerEvents === "none" && rendered(node)) {
         layers.push({ owner: node, box: node.getBoundingClientRect() })
       }
-      // Generated boxes have no DOM node. Fixed and positioned veils do not
-      // participate in elementFromPoint when their pointer events are off.
+      // Generated boxes have no DOM node, so elementFromPoint and
+      // getBoundingClientRect cannot report a click-through veil. Only
+      // trust simple pixel geometry. A transformed layer or an uncertain
+      // containing block must not expose the button behind it.
       for (const pseudo of ["::before", "::after"]) {
         const css = getComputedStyle(node, pseudo)
         if (css.content === "none" || css.content === "normal" || css.pointerEvents !== "none" ||
             css.display === "none" || css.visibility !== "visible" || css.opacity === "0" ||
             !["absolute", "fixed"].includes(css.position)) continue
-        let anchor: Element | null = css.position === "absolute" ? node : null
-        while (anchor && getComputedStyle(anchor).position === "static") anchor = anchor.parentElement
-        const rect = anchor?.getBoundingClientRect()
-        const px = (value: string, fallback: number) => value.endsWith("px") ? parseFloat(value) : fallback
-        layers.push({ box: new DOMRect((rect?.left ?? 0) + px(css.left, 0), (rect?.top ?? 0) + px(css.top, 0),
-          px(css.width, innerWidth), px(css.height, innerHeight)) })
+        const uncertain = [{ box: new DOMRect(0, 0, innerWidth, innerHeight) }]
+        if (transformed(css)) return uncertain
+        let origin: Element | null = null
+        for (let p: Element | null = node; p; p = p.parentElement) {
+          const parent = getComputedStyle(p)
+          if (transformed(parent) || parent.filter !== "none" || parent.contain !== "none" ||
+              parent.willChange !== "auto") return uncertain
+          if (!origin && css.position === "absolute" && parent.position !== "static") origin = p
+        }
+        const px = (value: string) => value.endsWith("px") ? parseFloat(value) : NaN
+        let x = css.position === "fixed" ? 0 : -scrollX
+        let y = css.position === "fixed" ? 0 : -scrollY
+        if (origin) {
+          const rect = origin.getBoundingClientRect()
+          x = rect.left + origin.clientLeft - origin.scrollLeft
+          y = rect.top + origin.clientTop - origin.scrollTop
+        }
+        const box = new DOMRect(x + px(css.left) + px(css.marginLeft), y + px(css.top) + px(css.marginTop),
+          px(css.width) + px(css.paddingLeft) + px(css.paddingRight) + px(css.borderLeftWidth) + px(css.borderRightWidth),
+          px(css.height) + px(css.paddingTop) + px(css.paddingBottom) + px(css.borderTopWidth) + px(css.borderBottomWidth))
+        if (![box.x, box.y, box.width, box.height].every(Number.isFinite)) return uncertain
+        layers.push({ box })
       }
     }
     return layers
@@ -141,6 +165,9 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     const text = words(raw)
     const tight = text.replace(/ /g, "")
     if (/登录|登入|登陆|登錄|授权|授權|验证码|驗證碼|身份验证|验证身份|安全验证|動態碼|动态码|安全码|口令|密码|密碼|扫码登录|二次认证|二步验证|認証コード|ログイン|サインイン|인증번호|로그인/.test(tight)) return true
+    if (/校[驗验][碼码]|認證碼|认证码|(?:[二两兩双雙2](?:次|步|重|因素|因子)|多因素)(?:验证|驗證|认证|認證)/.test(tight)) return true
+    if (/\b(?:(?:2|two|multi) (?:step|factor) (?:verification|authentication|validation)|2sv|confirm (?:your )?identity)\b/.test(text)) return true
+    if (/\b(?:\d{1,2}|four|five|six|seven|eight) ?digit (?:code|pin|token)\b/.test(text)) return true
     if (/^(?:signin|login|authorize|authorise|authenticate|verification|otp|2fa|verify)$/.test(tight)) return true
     if (/(?:verification|security|oneuse|onetime|confirm(?:ation)?|sms|auth(?:entication)?)code|onetime(?:password|passcode|pin)/.test(tight)) return true
     if (/\b(?:sign ?in|log ?in|oauth2?|sso|authenticat\w*|authori[zs]\w*|captcha|pass(?:word|key|code)|two (?:factor|step)|[2m]fa|otp)\b/.test(text)) return true
@@ -217,6 +244,10 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   }
   const refuse = { status: "unsupported" }
   const controlSelector = "button,a[href],input,textarea,select,[role=button],[role=link]"
+  // A label can activate a different, even hidden, native control. A child
+  // role cannot override the submission target of its native parent either.
+  const forwardsClick = (el: Element) =>
+    !!el.closest("label,[formtarget]:not([formtarget=_self]),[formaction],[form]") || !!el.querySelector("label[for]")
   const label = (el: Element) => {
     const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement
     // A wrapping label can contain private child fields. Only read standalone
@@ -234,6 +265,8 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     const controls: Array<{ tag: string; text: string }> = []
     for (const node of Array.from(document.querySelectorAll(controlSelector)).slice(0, 128)) {
       if (controls.length >= 24) break
+      if (node.matches("button,a,[role=button],[role=link],input[type=button],input[type=submit]") &&
+          forwardsClick(node)) continue
       if (!shown(node) || node.matches(":disabled,[readonly]") || node.closest("[aria-disabled=true],[contenteditable]") ||
           node instanceof HTMLInputElement && !["text","search","url","button","submit"].includes(node.type) ||
           sensitive(node)) continue
@@ -271,14 +304,13 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   }
   if (op.name === "click") {
     const a = el.closest("a")
-    const button = el.closest("button,input[type=button],input[type=submit],[role=button]")
+    const button = el.closest("button,input[type=button],input[type=submit]") ?? el.closest("[role=button]")
     const control = a || button
-    if (!control || !shown(control) || sensitive(control) || challenge(hints(control)) ||
+    if (!control || forwardsClick(el) || forwardsClick(control) || !shown(control) || sensitive(control) || challenge(hints(control)) ||
         challenge(displayText(control)) || challenge(label(control)) || consent(label(control)) ||
         el.matches("input:not([type=button]):not([type=submit])") ||
         control.matches(":disabled,[aria-disabled=true]") || control.querySelector(skipText) ||
         document.querySelector("base[target]:not([target=_self])") ||
-        button?.matches("[formtarget]:not([formtarget=_self]),[formaction],[form]") ||
         (a && (!(a instanceof HTMLAnchorElement) || !local(a.href) || a.target && a.target !== "_self"))) return refuse
     if (!safe()) return { status: "manual" }
     if (!shown(el)) return refuse
