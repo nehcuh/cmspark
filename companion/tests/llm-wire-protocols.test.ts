@@ -331,13 +331,42 @@ async function runWireTurn(base: string, protocol: LlmProtocol) {
   const threadId = threadManager.create("terminal-" + protocol).id
   const skillEngine = new SkillEngine()
   skillEngine.bindThreadManager(threadManager)
-  const sent: any[] = [], called: string[] = []
+  const sent: any[] = [], called: string[] = [], observed: unknown[] = []
   await chatCreate({
     threadId, threadManager, skillEngine, config: config(base, protocol), message: "inspect tabs", skillIds: [],
     historyStore: { record: () => 0 } as any, sendToExtension: e => sent.push(e),
-    executeTool: async (_id, name) => { called.push(name); return { success: true, data: [] } },
+    executeTool: async (_id, name, args) => { called.push(name); observed.push(args.observation_id); return { success: true, data: [] } },
   })
-  return { called, sent, history: threadManager.getMessages(threadId) }
+  return { called, observed, sent, history: threadManager.getMessages(threadId) }
+}
+
+for (const mode of ["valid", "truncated", "null", "missing", "wrong-type", "wrong-block", "no-delta", "no-event"]) {
+  test("Anthropic never splices arguments across a damaged middle event: " + mode, async t => {
+    const fragment = (value: unknown) => ({ type: "content_block_delta", index: 0,
+      delta: { type: "input_json_delta", partial_json: value } })
+    const { base, receipts } = await endpoint(t, (_, res, n) => {
+      if (n > 1) return sse(res, [{ type: "content_block_start", index: 0, content_block: { type: "text", text: "done" } },
+        { type: "message_delta", delta: { stop_reason: "end_turn" } }, { type: "message_stop" }])
+      const middle = mode === "missing" ? fragment(undefined) : mode === "null" ? fragment(null)
+        : mode === "wrong-type" ? fragment(2) : mode === "wrong-block" ? { ...fragment("2"), delta: { type: "text_delta", text: "2" } }
+        : mode === "no-delta" ? { type: "content_block_delta", index: 0 } : mode === "no-event" ? {} : fragment("2")
+      const frames = [
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "read", name: "browser_sources", input: {} } },
+        fragment('{"observation_id":"p1'), middle, fragment('3"}'), { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "tool_use" } }, { type: "message_stop" },
+      ]
+      res.writeHead(200, { "Content-Type": "text/event-stream" })
+      res.end(frames.map((frame, index) => {
+        const data = JSON.stringify(frame)
+        return "data: " + (mode === "truncated" && index === 2 ? data.slice(0, -1) : data) + "\n\n"
+      }).join(""))
+    })
+    const result = await runWireTurn(base, "anthropic")
+    assert.deepEqual(result.called, mode === "valid" ? ["browser_sources"] : [])
+    assert.deepEqual(result.observed, mode === "valid" ? ["p123"] : [])
+    assert.equal(receipts.length, mode === "valid" ? 2 : 1)
+    assert.equal(result.sent.some(e => e.type === "chat.error"), mode !== "valid")
+  })
 }
 
 const toolDelta = { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "read_a", type: "function",

@@ -94,7 +94,8 @@ test('activity image output cap defaults to decimal 8000 in both image modes and
   } finally {
     await service.stop()
     await double.close()
-    saveConfig({ llm: original.llm, vision: original.vision }, { llmKey: true, visionKey: true })
+    // Restore this isolated fixture's originally keyless endpoint after the local HTTP double.
+    saveConfig({ llm: original.llm, vision: original.vision }, { llmKey: true, visionKey: true, allowEnvironmentEndpoint: !original.llm.api_key })
     fs.rmSync(directory, { recursive: true, force: true })
   }
 })

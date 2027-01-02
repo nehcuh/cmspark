@@ -245,6 +245,7 @@ export async function* parseAnthropicSseStream(
 ): AsyncGenerator<CanonicalStreamEvent> {
   /** Anthropic content-block index → tool-call index among tool_use only. */
   const toolIndexByBlock = new Map<number, number>()
+  const startedBlocks = new Set<number>()
   const closedBlocks = new Set<number>()
   let messageEnded = false
   let nextToolIndex = 0
@@ -255,16 +256,21 @@ export async function* parseAnthropicSseStream(
     eventName: string | undefined,
     data: string,
   ): Generator<CanonicalStreamEvent> {
-    if (!data) return
+    if (!data && (!eventName || eventName === "ping")) return
     if (data === "[DONE]") { messageEnded = true; return }
     let parsed: Record<string, unknown>
     try {
       parsed = JSON.parse(data) as Record<string, unknown>
     } catch {
-      return
+      // Never silently splice two otherwise-valid JSON argument fragments.
+      throw new IncompleteToolBatch()
     }
-
-    const type = (parsed.type as string) || eventName || ""
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new IncompleteToolBatch()
+    const type = parsed.type ?? eventName
+    if (!type || typeof type !== "string" || (eventName && eventName !== "message" && eventName !== type))
+      throw new IncompleteToolBatch()
+    if (type.startsWith("content_block_") && (!Number.isSafeInteger(parsed.index) || Number(parsed.index) < 0))
+      throw new IncompleteToolBatch()
 
     if (messageEnded && type !== "ping" && type !== "message_stop") throw new IncompleteToolBatch()
     if (type === "content_block_stop") {
@@ -280,9 +286,12 @@ export async function* parseAnthropicSseStream(
       const block = parsed.content_block as
         | { type?: string; id?: string; name?: string; text?: string; thinking?: string; data?: string; signature?: string }
         | undefined
-      if (!block) return
+      if (!block || typeof block.type !== "string" || startedBlocks.has(index)) throw new IncompleteToolBatch()
+      startedBlocks.add(index)
       if (block.type === "tool_use") {
-        if (toolIndexByBlock.has(index)) throw new IncompleteToolBatch()
+        const initial = (block as { input?: unknown }).input
+        if (initial !== undefined && (!initial || typeof initial !== "object" ||
+            Array.isArray(initial) || Object.keys(initial).length > 0)) throw new IncompleteToolBatch()
         const toolIdx = nextToolIndex++
         toolIndexByBlock.set(index, toolIdx)
         if (!gateway) live.set(index, { type: "tool_slot", index: toolIdx })
@@ -315,7 +324,9 @@ export async function* parseAnthropicSseStream(
             signature?: string
           }
         | undefined
-      if (!delta) return
+      if (!delta || typeof delta !== "object" ||
+          (toolIndexByBlock.has(index) && delta.type !== "input_json_delta") ||
+          (delta.type !== "input_json_delta" && "partial_json" in delta)) throw new IncompleteToolBatch()
 
       const block = live.get(index)
       if (block?.type === "thinking") {
@@ -327,7 +338,7 @@ export async function* parseAnthropicSseStream(
         yield { type: "token", text: delta.text }
         return
       }
-      if (delta.type === "input_json_delta" && delta.partial_json != null) {
+      if (delta.type === "input_json_delta") {
         const toolIdx = toolIndexByBlock.get(index)
         if (toolIdx === undefined || typeof delta.partial_json !== "string") throw new IncompleteToolBatch()
         yield {
@@ -370,10 +381,10 @@ export async function* parseAnthropicSseStream(
     if (type === "message_stop" || type === "error") {
       messageEnded = true
       // done emitted after stream ends
-      if (type === "error") {
-        throw new Error("Anthropic SSE error event")
-      }
+      if (type === "error") throw new Error("Anthropic SSE error event")
+      return
     }
+    if (type !== "ping" && toolIndexByBlock.size) throw new IncompleteToolBatch()
   }
 
   for await (const { name, data } of readSse(body, signal)) yield* processEvent(name, data)

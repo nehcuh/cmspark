@@ -151,8 +151,9 @@ test('screenshot Q&A requires renewed target confirmation and sends the same PNG
     const image = 'data:image/png;base64,' + png
     assert.deepEqual(receipts, [{ model: 'gpt-4o', image }, { model: 'separate-vl', image }])
   } finally {
-    saveConfig({ vision: original.vision, llm: original.llm }, { llmKey: true, visionKey: true })
     await new Promise<void>(resolve => server.close(() => resolve()))
+    // Restore this isolated fixture's originally keyless endpoint after the local HTTP double.
+    saveConfig({ vision: original.vision, llm: original.llm }, { llmKey: true, visionKey: true, allowEnvironmentEndpoint: !original.llm.api_key })
   }
 })
 
@@ -185,7 +186,7 @@ test('consent-bound screenshot requests stop on a provider redirect for both sup
     assert.equal(confirmedRequests, 2)
     assert.equal(redirectedRequests, 0)
   } finally {
-    saveConfig({ vision: original.vision, llm: original.llm }, { llmKey: true, visionKey: true })
     await Promise.all([gateway, location].map(server => new Promise<void>(resolve => server.close(() => resolve()))))
+    saveConfig({ vision: original.vision, llm: original.llm }, { llmKey: true, visionKey: true })
   }
 })

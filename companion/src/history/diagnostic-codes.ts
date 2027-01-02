@@ -111,6 +111,7 @@ export const KNOWN_DIAGNOSTIC_CODES: Record<string, true> = {
   "HOST_CHROME_TAB_LEASE": true,
   "IMAGE_MIME_REJECTED": true,
   "IMAGE_TOO_LARGE": true,
+  "INCOMPLETE_TOOL_BATCH": true,
   "INTENT_BUSY": true,
   "INTENT_CAP": true,
   "INTENT_CLOSED": true,

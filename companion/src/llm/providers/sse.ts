@@ -5,7 +5,7 @@ const MAX_EVENT = 16 * 1024 * 1024
 export async function* readSse(
   body: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>, signal?: AbortSignal,
 ): AsyncGenerator<SsePayload> {
-  const decoder = new TextDecoder("utf-8")
+  const decoder = new TextDecoder("utf-8", { fatal: true })
   let buffer = ""
   const feed = async function* (): AsyncGenerator<string> {
     if (isReadableStream(body)) {
