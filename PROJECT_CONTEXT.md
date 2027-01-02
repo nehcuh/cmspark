@@ -4,6 +4,12 @@
 
 <!-- handoff:start -->
 
+### 2027-01-02 · 模型、语音、协作与 ACP
+
+- 本地分支 `codex/provider-voice-workspace` 从 `a6ef4d30` 开始。打包与复验对应 `67a0919c`，源码版本 1.17.1。最新公开版 [v1.17.2](https://github.com/nehcuh/cmspark/releases/tag/v1.17.2) 对应 `4d515b82`。本机只在临时配置加载了本次 1.17.1 应用资源与同包扩展，没有安装、推送或发布。
+- 设计与复验见[四种模型格式](docs/superpowers/specs/2027-01-01-model-protocols.md)、[本机语音](docs/superpowers/specs/2027-01-01-tinyasr.md)、[协作与上下文](docs/superpowers/specs/2027-01-01-context-cooperation.md)和[编程接力](docs/superpowers/specs/2027-01-01-acp-continuity.md)。界面遵循 [Mini 设计约定](DESIGN.md)。跟踪文件与 macOS arm64 完整压缩归档各低于 100 MB，安装体积另计。
+- [会话记录](memory/session.md)列出本机验收。待补完整 Xcode、辅助功能授权、指定托管环境的终端用例和真实供应商的回传读数。
+
 ### 2026-12-28 · Windows Mini 交付复盘
 
 - [#916](https://github.com/nehcuh/cmspark/pull/916) 随 [v1.11.0](https://github.com/nehcuh/cmspark/releases/tag/v1.11.0) 发布。小球隐藏时从其他应用按 Ctrl+Alt+空格可展开菜单，Esc 恢复隐藏。会议记录入口打开已配对 Chrome 的工作台，录制须由用户启动。
