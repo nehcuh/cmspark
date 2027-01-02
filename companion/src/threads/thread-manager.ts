@@ -327,6 +327,8 @@ interface Message {
    * finds the row here instead of writing the turn a second time.
    */
   client_message_id?: string
+  /** Never replay a background user turn through ordinary regeneration. */
+  background_window?: true
 }
 
 /** Narrow native projection; canonical transcripts remain the sole source. */

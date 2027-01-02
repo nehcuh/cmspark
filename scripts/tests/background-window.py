@@ -1,0 +1,363 @@
+"""Opt-in #1105. Use a built extension, real isolated Companion and a loopback SSE fixture on macOS.
+Run from the repository with uv run --with playwright python scripts/tests/background-window.py.
+The only change to the temporary production extension is its loopback port.
+The extension does not attach a debugger. Playwright only drives isolated fixture pages.
+"""
+import argparse
+import json
+import os
+import secrets
+import shutil
+import tempfile
+import threading
+import sys
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import sync_playwright, expect
+
+from panel_runtime import HOST, app_resources, companion, private_extension
+
+REPO = Path(__file__).resolve().parents[2]
+VISIBLE = "personal-" + secrets.token_hex(9)
+BEHIND = "owned-" + secrets.token_hex(8)
+PROMPT = "请在后台填写普通测试表单并读取结果"
+TOOLS = [
+    ("run_progress_propose", {"items": [{"text": "核对表单", "tool": "get_page_text"}]}),
+    ("get_page_text", {}),
+    ("get_element_info", {"text": "Search"}),
+    ("type", {"text": "Search", "value": "sample"}),
+    ("select_option", {"text": "Color", "value": "Blue"}),
+    ("click", {"text": "Apply"}),
+    ("wait_for", {"selector": "#receipt", "state": "visible"}),
+    ("get_page_text", {}),
+]
+
+
+class Site(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, data, mime):
+        encoded = data.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def do_GET(self):
+        if self.path == "/user":
+            page = f"<title>{VISIBLE}</title><textarea id='query'>{VISIBLE}</textarea>"
+        else:
+            page = f"""<title>Test</title><p>{BEHIND}</p><input id="query" placeholder="Search">
+              <input type="text" hidden placeholder="HiddenField" value="hidden-data">
+              <input id="cc-number" placeholder="Card" value="unshared-private-number">
+              <select aria-label="Color"><option value="red">Red</option><option value="blue">Blue</option></select>
+              <button>Apply</button><output></output>
+              <script>document.querySelector("button").onclick=()=>{{
+                const out = document.querySelector("output")
+                out.id = "receipt"
+                out.textContent = "Receipt " + document.querySelector("#query").value + " " + document.querySelector("select").value
+              }}</script>"""
+            if self.path == "/login":
+                page += '<input type="password">'
+        self.reply("<!doctype html><meta charset=utf-8>" + page, "text/html")
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if not payload.get("stream"):
+            self.reply(json.dumps({"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]}),
+                       "application/json")
+            return
+        n = len(self.server.requests)
+        self.server.requests.append(payload)
+        if n == 3 and self.server.scenario in {"stop", "takeover", "adopt", "challenge", "pinned", "navigate", "switch", "reconnect", "moved"}:
+            self.server.blocked.set()
+            if not self.server.release.wait(8):
+                self.server.errors.append("timed out awaiting intervention")
+        if n > len(self.server.tools):
+            self.server.errors.append("unexpected model request")
+        time.sleep(0.15)
+        delta = {"content": "背景表单测试已完成"}
+        if n < len(self.server.tools):
+            name, args = self.server.tools[n]
+            delta = {"tool_calls": [{"index": 0, "id": f"read_{n}", "type": "function",
+                                     "function": {"name": name, "arguments": json.dumps(args)}}]}
+        events = [{"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                  {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if "tool_calls" in delta else "stop"}]}]
+        try:
+            self.reply("".join("data: " + json.dumps(e) + "\r\n\r\n" for e in events) + "data: [DONE]\r\n\r\n", "text/event-stream")
+        except (BrokenPipeError, ConnectionResetError):
+            if not self.server.release.is_set():
+                self.server.errors.append("unexpected disconnect")
+
+
+@contextmanager
+def isolated(root, scenario, resources):
+    if resources:
+        ext, node, entry = resources / "chrome-extension", resources / "node", resources / "cmspark-agent.js"
+        allowed = [resources]
+    else:
+        ext = REPO / "chrome-extension/build/chrome-mv3-prod"
+        node = Path(shutil.which("node")).resolve(strict=True)
+        entry = REPO / "companion/dist/index.js"
+        allowed = [REPO, node.parent.parent]
+    extension, port = private_extension(ext, root)
+    data = root / "data"
+    data.mkdir(mode=0o700)
+    with ThreadingHTTPServer((HOST, 0), Site) as site:
+        site.scenario, site.tools, site.requests, site.errors = scenario, TOOLS, [], []
+        site.release, site.blocked = threading.Event(), threading.Event()
+        url = f"http://{HOST}:{site.server_port}"
+        thread = threading.Thread(target=site.serve_forever, daemon=True)
+        thread.start()
+        llm = {"protocol": "openai", "base_url": url + "/v1", "model_name": "smoke",
+               "api_key": "local-fixture", "context_window": 128000}
+        (data / "config.json").write_text(json.dumps({"llm": llm, "port": port}))
+        try:
+            with companion(root, data, port, node, entry, allowed) as secret:
+                yield extension, secret, url, site
+        finally:
+            site.release.set()
+            site.shutdown()
+            thread.join()
+
+
+def check_ui(ctx, worker, panel, url, site, scenario):
+    panel.wait_for_function("()=>seen.some(f=>f[0]==='thread.list')")
+    composer = panel.get_by_role("textbox", name="消息内容", exact=True)
+    composer.fill(PROMPT)
+    panel.get_by_role("button", name="发送", exact=True).click()
+    toggle = panel.get_by_role("button", name="后台窗口", exact=True)
+    expect(toggle).to_be_visible(timeout=6000)
+    expect(toggle).to_have_attribute("aria-pressed", "false")
+    toggle.click()
+    field = panel.get_by_role("textbox", name="本次任务网址")
+    submit = panel.get_by_role("button", name="发送至后台窗口", exact=True)
+    if scenario == "success":
+        field.fill("file:///not-a-web-page")
+        submit.click()
+        expect(panel.get_by_role("alert").last).to_contain_text("网页地址")
+        expect(composer).to_have_value(PROMPT)
+        assert not site.requests
+        expect(panel.locator('[data-testid="empty-page-chip"]')).to_have_count(0)
+    path = "/login" if scenario == "login" else "/form"
+    field.fill(url + path)
+    if scenario == "success" and os.environ.get("CMSPARK_UI_TEST_SHOTS"):
+        panel.screenshot(path=Path(os.environ["CMSPARK_UI_TEST_SHOTS"]) / "window-ready.png")
+    if scenario == "switch":
+        spare = ctx.new_page()
+        spare.goto(url + "/user")
+    user = ctx.new_page()
+    user.goto(url + "/user")
+    user.locator("textarea").focus()
+    user.locator("textarea").evaluate("e=>e.setSelectionRange(2,2)")
+    user.evaluate("()=>{window.lost=0; window.addEventListener('blur',()=>lost++)}")
+    front = worker.evaluate("()=>chrome.windows.getLastFocused().then(w=>w.id)")
+    user_id = worker.evaluate("async()=> (await chrome.tabs.query({lastFocusedWindow:true,active:true}))[0].id")
+    assert user.evaluate("()=>document.hasFocus()")
+    if scenario == "offered":
+        site.tools = [
+            ("click", {"selector": "button", "text": "Apply"}),
+            ("click", {"selector": "button", "snapshot_id": "unowned"}),
+            ("list_tabs", {}),
+            ("type", {"tabId": user_id, "selector": "#query", "value": "not-yours"}),
+            ("evaluate", {"code": "throw new Error()"}),
+            ("create_tab", {"url": url + "/user", "active": True}),
+        ]
+    if scenario in ("restricted", "hidden"):
+        selector = "#cc-number" if scenario == "restricted" else "[hidden]"
+        site.tools = [TOOLS[0], ("type", {"selector": selector, "value": "x"})]
+    submit.evaluate("b=>b.click()")
+    active = False
+    front_changed = False
+    typed = 0
+    for i in range(240):
+        if not front_changed:
+            user.keyboard.insert_text("x")
+            typed += 1
+            expected = VISIBLE[:2] + "x" * typed + VISIBLE[2:]
+            assert user.evaluate("()=>[document.hasFocus(),lost,document.activeElement.tagName,document.activeElement.selectionStart,document.activeElement.value]") == [
+                True, 0, "TEXTAREA", typed+2, expected
+            ], "foreground page, cursor or keyboard target changed"
+            assert worker.evaluate("async()=> (await chrome.tabs.query({lastFocusedWindow:true,active:true}))[0].id") == user_id
+        allow = panel.get_by_role("button", name="允许", exact=True).first
+        if allow.is_visible():
+            name = panel.evaluate("()=>seen.filter(f=>f[0]==='security.confirmation.request').at(-1)?.[3]")
+            assert name in {"create_tab", *(name for name, _ in TOOLS)}, name
+            if scenario == "deny":
+                panel.get_by_role("button", name="拒绝", exact=True).first.evaluate("b=>b.click()")
+            elif scenario == "stop-pending":
+                panel.locator(".cm-task-window-status").get_by_role("button", name="停止").evaluate("b=>b.click()")
+                break
+            else:
+                allow.evaluate("b=>b.click()")
+        if panel.evaluate("()=>seen.some(f=>f[0]==='task.window.status' && f[1]==='running')"):
+            active = True
+        if site.blocked.is_set() and not site.release.is_set():
+            task = next(p for p in ctx.pages if p.url == url + "/form")
+            assert not task.evaluate("()=>document.hasFocus()")
+            expect(panel.get_by_role("region", name="当前网页上下文")).to_have_count(0)
+            assert VISIBLE not in panel.locator("body").inner_text()
+            if scenario == "stop":
+                panel.locator(".cm-task-window-status").get_by_role("button", name="停止").evaluate("b=>b.click()")
+            elif scenario == "takeover":
+                panel.locator(".cm-task-window-status").get_by_role("button", name="接管").evaluate("b=>b.click()")
+                front_changed = True
+            elif scenario == "adopt":
+                task.bring_to_front()
+                front_changed = True
+            elif scenario == "challenge":
+                task.evaluate("()=>{let e=document.createElement('input');e.type='password';document.body.append(e)}")
+            elif scenario == "pinned":
+                worker.evaluate("async href=>{let t=(await chrome.tabs.query({})).find(t=>t.url===href);await chrome.tabs.update(t.id,{pinned:true})}", task.url)
+            elif scenario == "navigate":
+                task.evaluate("()=>location.hash='moved'")
+            elif scenario == "reconnect":
+                reply = panel.evaluate("()=>chrome.runtime.sendMessage({type:'ws.forceReconnect'})")
+                assert reply.get("ok")
+            elif scenario == "moved":
+                worker.evaluate("""async ([href, dest])=>{
+                    const tab=(await chrome.tabs.query({})).find(t=>t.url===href)
+                    await chrome.tabs.move(tab.id,{windowId:dest,index:-1})
+                }""", [task.url, front])
+            elif scenario == "switch":
+                spare.bring_to_front()
+                assert user.evaluate("()=>lost===1 && !document.hasFocus()")
+                assert user.locator("textarea").input_value() == expected
+                user = spare
+                user.locator("textarea").focus()
+                user.locator("textarea").evaluate("e=>e.setSelectionRange(2,2)")
+                user.evaluate("()=>{window.lost=0; window.addEventListener('blur',()=>lost++)}")
+                user_id = worker.evaluate("async()=> (await chrome.tabs.query({lastFocusedWindow:true,active:true}))[0].id")
+                typed = 0
+            if scenario not in ("challenge", "switch"):
+                panel.wait_for_function("()=>seen.some(f=>f[0]==='task.window.status' && ['stopped','manual'].includes(f[1]))")
+            site.release.set()
+        if panel.evaluate("()=>seen.some(f=>f[0]==='task.window.status' && !['waiting','running'].includes(f[1]))"):
+            break
+        panel.wait_for_timeout(55)
+    else:
+        raise AssertionError("task did not terminate")
+    panel.wait_for_function("()=>seen.some(f=>f[0]==='task.window.status' && !['waiting','running'].includes(f[1]))")
+    if scenario == "reconnect":
+        panel.wait_for_function("async()=> (await chrome.runtime.sendMessage({type:'getStatus'})).connectionState==='connected'")
+        # Allow the delayed model response to reach the old server path.
+        panel.wait_for_timeout(500)
+    else:
+        panel.wait_for_function("()=>seen.some(f=>['chat.error','chat.aborted','chat.done'].includes(f[0]))")
+    phase = panel.evaluate("()=>seen.filter(f=>f[0]==='task.window.status').at(-1)[1]")
+    windows = worker.evaluate("()=>chrome.windows.getAll({populate:true}).then(ws=>ws.map(w=>[w.id,w.focused,w.tabs.map(t=>[t.id,t.active])]))")
+    if not front_changed:
+        assert [w[0] for w in windows if w[1]] == [front] and user.evaluate("()=>lost===0")
+    assert VISIBLE not in json.dumps(site.requests)
+    for request in site.requests:
+        assert {t["function"]["name"] for t in request["tools"]} == {name for name, _ in TOOLS}
+        for tool in request["tools"]:
+            props = tool["function"]["parameters"]["properties"]
+            assert not {"tabId", "snapshot_id", "element_id", "network_idle"}.intersection(props)
+            assert not any(key in json.dumps(tool["function"]["parameters"]) for key in
+                           ['"tabId"', '"element_id"', '"snapshot_id"', '"network_idle"'])
+        assert not any(x in json.dumps(request) for x in
+                       ["HiddenField", "hidden-data", "unshared-private-number", "FLEET DISPATCH CRITERIA"])
+    assert not site.errors, site.errors
+    if scenario in ("deny", "stop-pending"):
+        assert not site.requests and len(windows) == 1
+        assert phase == ("failed" if scenario == "deny" else "stopped")
+        expect(panel.get_by_role("button", name="允许", exact=True)).to_have_count(0)
+    else:
+        assert len(windows) == (1 if scenario == "moved" else 2), windows
+        target = next(p for p in ctx.pages if p.url.startswith(url + path))
+        assert target.evaluate("()=>document.hasFocus()") is front_changed
+        if scenario == "login":
+            assert not site.requests and phase == "manual"
+        elif scenario in ("restricted", "hidden"):
+            # Rejected form writes are terminal tool errors. No retry or success message.
+            assert active and phase == "failed" and len(site.requests) == 2
+            expect(panel.get_by_text("本轮未完成，窗口已保留。请查看对话中的原因。")).to_be_visible()
+            expect(target.locator("#cc-number")).to_have_value("unshared-private-number")
+            expect(target.locator("input[hidden]")).to_have_value("hidden-data")
+            expect(target.locator("output")).to_have_text("")
+        elif scenario in ("success", "offered", "switch"):
+            assert phase == "finished" and active
+            assert len(site.requests) == len(site.tools) + 1
+            results = [r["messages"][-1]["content"] for r in site.requests[1:]]
+            if scenario in ("success", "switch"):
+                if scenario == "switch":
+                    assert site.blocked.is_set() and typed > 0
+                assert all('"success":true' in s for s in results), results
+                assert BEHIND in results[1] and "Receipt sample blue" in results[-1]
+                assert all(label in results[1] for label in ["Search", "Color", "Apply"])
+                assert "Card" not in results[1]
+                expect(target.locator("output")).to_have_text("Receipt sample blue")
+                assert i >= 5
+            else:
+                assert all("TASK_WINDOW_SCOPE" in s for s in results), results
+                expect(target.locator("#query")).to_have_value("")
+            expect(toggle).to_have_attribute("aria-pressed", "false")
+            expect(panel.get_by_text("后台窗口任务", exact=True)).to_have_count(1)
+            expect(panel.get_by_role("button", name="编辑并重新生成", exact=True)).to_have_count(0)
+            expect(panel.get_by_role("button", name="重新生成", exact=True)).to_have_count(0)
+        else:
+            assert active and site.blocked.is_set() and phase in ("stopped", "manual")
+            expect(target.locator("#query")).to_have_value("")
+            expect(target.locator("output")).to_have_text("")
+            assert len(site.requests) == 4
+    print(f"PASS {scenario}: {phase}, {len(site.requests)} model calls, {i+1} iterations", flush=True)
+
+
+def run(scenario, resources):
+    with tempfile.TemporaryDirectory(prefix="cmspark-window-", dir="/private/tmp") as dirname, sync_playwright() as pw:
+        root = Path(dirname)
+        with isolated(root, scenario, resources) as (ext, secret, url, site):
+            with pw.chromium.launch_persistent_context(
+                root / "profile", channel="chromium", headless=True, locale="zh-CN",
+                viewport={"width": 390, "height": 840}, args=["--disable-background-networking",
+                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
+                    f"--load-extension={ext}", f"--disable-extensions-except={ext}"],
+            ) as ctx:
+                ctx.set_default_timeout(7500)
+                # Playwright enables emulated focus even for inactive tabs.
+                # Restore real focus checks for every page in the fixture.
+                def actual_focus(tab):
+                    ctx.new_cdp_session(tab).send("Emulation.setFocusEmulationEnabled", {"enabled": False})
+                ctx.on("page", actual_focus)
+                worker = next(iter(ctx.service_workers), None) or ctx.wait_for_event("serviceworker")
+                panel = ctx.new_page()
+                panel.on("pageerror", lambda err: print("UI:", str(err)[:110]))
+                panel.goto(f"chrome-extension://{urlsplit(worker.url).netloc}/sidepanel.html")
+                panel.evaluate("""()=>{
+                  window.seen = [];
+                  chrome.runtime.onMessage.addListener(m=>{
+                    if (/^(task.window|thread.list|chat.done|chat.error|chat.aborted|tool.start|tool.result|security.confirmation|error)/.test(m.type))
+                        seen.push([m.type, m.status?.phase, m.status?.message, m.tool_name, m.error, m.result?.error])
+                  })
+                }""")
+                try:
+                    reply = panel.evaluate("secret=>chrome.runtime.sendMessage({type:'ws.setSecret',secret})", secret)
+                    assert reply.get("ok")
+                    check_ui(ctx, worker, panel, url, site, scenario)
+                except Exception:
+                    print("debug", panel.evaluate("()=>[seen.slice(-9),document.body.innerText.slice(-425)]"))
+                    raise
+
+
+if __name__ == "__main__":
+    if sys.platform != "darwin":
+        raise SystemExit("Requires macOS sandbox-exec and an isolated Playwright Chromium build.")
+    cases = ("success", "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
+             "login", "offered", "stop", "takeover", "adopt", "challenge", "pinned", "navigate")
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("--app", type=Path, help="use an extracted CMspark.app for both the service and the extension")
+    args.add_argument("cases", nargs="*", help="space-separated subset of " + ", ".join(cases))
+    options = args.parse_args()
+    if not set(options.cases).issubset(cases):
+        args.error("unknown test scenario")
+    app = app_resources(options.app) if options.app else None
+    for case in options.cases or cases:
+        run(case, app)

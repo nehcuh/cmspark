@@ -235,9 +235,9 @@ test("prompt: FLEET DISPATCH CRITERIA is surface-gated and sits before the secur
   const src = readSrc("llm", "adapter.ts")
   assert.match(readSrc("orchestrator", "fleet-assessment.ts"), /FLEET DISPATCH CRITERIA/, "criteria segment present")
   assert.match(src, /fleetDispatchHint/, "segment variable")
-  // surface gate mirrors runProgressHint (summoner gets no dead instruction)
-  const gate = src.match(/let fleetDispatchHint =\s*\n\s*params\.surface === "summoner"\s*\n\s*\? ""/)
-  assert.ok(gate, "fleetDispatchHint is summoner-gated like runProgressHint")
+  // Neither Quick Chat nor a scoped one-page turn may delegate.
+  const gate = src.match(/let fleetDispatchHint =\s*\n\s*taskWindow \|\| params\.surface === "summoner"\s*\n\s*\? ""\s*:\s*FLEET_DISPATCH_HINT/)
+  assert.ok(gate, "fleetDispatchHint excludes both single-turn restricted surfaces")
   // negative conditions come first (default posture: solo)
   assert.match(readSrc("orchestrator", "fleet-assessment.ts"), /Do NOT propose when ANY holds/, "negative criteria present")
   // order inside composeSystemPrompt: runProgressHint → fleetDispatchHint → … → securityFooter

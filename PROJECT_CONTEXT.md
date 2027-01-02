@@ -4,6 +4,11 @@
 
 <!-- handoff:start -->
 
+### 2027-01-02 · 后台窗口 #1105
+
+- `codex/background-browser-1105` 基于 [#1104 候选 `a08e85e2`](https://github.com/nehcuh/cmspark/pull/1104)，与主线集成后再核对正式标签。上一公开版本仍为 [v1.17.2](https://github.com/nehcuh/cmspark/releases/tag/v1.17.2)。本机日用桌面和扩展为 1.17.1 试用构建。
+- [单次后台窗口](docs/superpowers/specs/2027-01-02-background-browser.md)与现有 Chrome 登录共享站点数据。窗口由用户保留，切入即停止。复验入口在 [TESTING](docs/TESTING.md#后台窗口1105)，权限与队列反例在[治理记录](docs/governance/architecture-entropy-progress.md)。
+
 ### 2027-01-02 · 集成版 1.18.0 发布准备
 
 - `codex/provider-voice-workspace` 基于主线 `a6ef4d30`。核对维护版 [v1.17.2](https://github.com/nehcuh/cmspark/releases/tag/v1.17.2) 的三个已交付修复后，按[变更记录](CHANGELOG.md)归档本次版本。发布前依赖更新见 `d73a721e`。

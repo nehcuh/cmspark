@@ -9,32 +9,22 @@ import argparse
 import base64
 import http.server
 import json
-import os
 import secrets
 import shutil
-import signal
-import socket
-import subprocess
 import sys
 import tempfile
 import threading
-import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-HOST = "127.0.0.1"
-PORT = 23401  # production extension default, never attach to a running daemon
+from panel_runtime import HOST, PORT, app_resources, check, companion, private_extension
+
 TOOL = "cooperation_status"
 FORMATS = ("openai", "openai-responses", "anthropic", "gemini")
 NONCE = secrets.token_hex(5)
-
-
-def check(condition, message):
-    if not condition:
-        raise AssertionError(message)
 
 
 def answer(protocol):
@@ -306,64 +296,6 @@ def provider():
             check(not server.errors, f"local model rejected requests: {server.errors}")
 
 
-@contextmanager
-def companion(resources, root, data):
-    # The listener must belong to this specific child, even after a port race.
-    with socket.socket() as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((HOST, PORT))
-    path = json.dumps(str(root))
-    profile = f"""(version 1)(allow default)
-(deny file-read* (subpath {json.dumps(str(Path.home()))}))
-(allow file-read* (subpath {json.dumps(str(resources))}))
-(deny file-write*)(allow file-write* (subpath {path})(literal "/dev/null"))
-(deny network*)
-(allow network-bind network-inbound (local ip "localhost:*") (local unix-socket (subpath {path})))
-(allow network-outbound (remote ip "localhost:*") (remote unix-socket (subpath {path})))"""
-    env = {
-        "HOME": str(root),
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-        "CMSPARK_DATA_DIR": str(data),
-        "CMSPARK_SKIP_LOGIN_ENV": "1",
-        "TMPDIR": str(root),
-        "LANG": "en_US.UTF-8",
-        "USER": "paneltest",
-    }
-    proc = subprocess.Popen(
-        ["/usr/bin/sandbox-exec", "-p", profile, resources / "node", resources / "cmspark-agent.js", "start"],
-        cwd=root,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    try:
-        secret = data / "ws_secret"
-        for _ in range(220):
-            check(proc.poll() is None, "isolated Companion exited")
-            if (
-                secret.is_file()
-                and subprocess.run(
-                    ["/usr/sbin/lsof", "-a", "-p", str(proc.pid), "-nP", f"-iTCP:{PORT}", "-sTCP:LISTEN"],
-                    capture_output=True,
-                    check=False,
-                ).returncode
-                == 0
-            ):
-                yield secret.read_text().strip()
-                return
-            time.sleep(0.08)
-        raise TimeoutError("could not confirm ownership of the private listener")
-    finally:
-        if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(4)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(2)
-
-
 def send(page, frame):
     reply = page.evaluate("msg=>chrome.runtime.sendMessage(msg)", frame)
     check(reply.get("ok"), "the extension rejected " + frame["type"])
@@ -483,18 +415,16 @@ def main():
         type=Path,
         help="optional synthetic Mandarin WAV, transcript and two pinned weights",
     )
+    args.add_argument("--private-port", action="store_true",
+                      help="use a temporary extension copy with its loopback port changed, leaving a running desktop alone")
     options = args.parse_args()
     check(sys.platform == "darwin", "macOS only")
-    app = options.app.resolve(strict=True)
-    resources = app / "Contents/Resources"
-    ext = resources / "chrome-extension"
-    check(
-        (ext / "manifest.json").is_file() and not (resources / "config.json").exists(),
-        "expected a clean application",
-    )
-    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
+    resources = app_resources(options.app)
+    ext, port = resources / "chrome-extension", PORT
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="panel-smoke-", dir="/private/tmp")))
+        if options.private_port:
+            ext, port = private_extension(ext, root)
         data = root / "data"
         data.mkdir(mode=0o700)
         fixtures = options.tinyasr_fixtures
@@ -511,8 +441,9 @@ def main():
             "api_key": peers[0].key,
             "context_window": 128000,
         }
-        (data / "config.json").write_text(json.dumps({"llm": config, "port": PORT}))
-        secret = stack.enter_context(companion(resources, root, data))
+        (data / "config.json").write_text(json.dumps({"llm": config, "port": port}))
+        secret = stack.enter_context(companion(root, data, port, resources / "node",
+                                               resources / "cmspark-agent.js", [resources]))
         pw = stack.enter_context(sync_playwright())
         ctx = pw.chromium.launch_persistent_context(
             root / "profile",

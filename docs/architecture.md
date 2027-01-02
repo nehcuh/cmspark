@@ -20,6 +20,8 @@ CMspark **不是**多套 Agent runtime，而是 **一个** Companion tool-loop�
 
 模型适配器按协议转换消息，密钥绑定到所选服务，工具及缓存计量回到同一条执行链。[协作计划](superpowers/specs/2027-01-01-context-cooperation.md)在派发前复核获批的目标和工具，按输入版本与来源验收回执。[ACP 接续](superpowers/specs/2027-01-01-acp-continuity.md)绑定项目、目标、助手和轮次，复用历史仍需本次授权。编程助手的消息不能替用户批准后续操作。
 
+[后台窗口](superpowers/specs/2027-01-02-background-browser.md)属于单次 L1 浏览器操作。扩展在明确选择地址后，按当前认证连接生成单次标识。Companion 在原有 `chat.create`、执行代次、工具目录和审批链上缩小目标范围，开窗回执通过后才请求模型。模型只能调用页面读取、控件交互与步骤工具。确认后及转发前复核线程、执行和原连接。扩展复用标签队列和页面读取校验，在固定的顶层文档内执行。写入前还要由该文档向扩展兑换一次有效的操作许可。接管或失联会让待执行的操作失效。普通静默标签的回收机制不接管这些窗口。
+
 **0.6.0 增量（索引级）**：Autonomy 轴新增巡航档位选择器 / plan_readonly 线程级执行帽（#325 / #327）与无人值守 loop（`companion/src/loop/`：L-1 完成谓词 · L-3 换路引擎 · L-5 值守收官，**默认关**，#386–#391）；Composition 轴新增专家团队 v1（Pack `kind: expert`，#366–#371，见 §7.1）。两者独立 ADR 待补，决策记录见 [CHANGELOG](../CHANGELOG.md) `[0.6.0]` 与各 issue。
 
 **产品标签别名**：L0/L1/L2 ≡ UI `CapabilityLevel`：`chat` | `browser` | `computer`。

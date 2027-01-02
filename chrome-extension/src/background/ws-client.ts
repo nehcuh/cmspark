@@ -57,6 +57,7 @@ export class WSClient {
   private authenticated = false
   private fileUploadParts = false
   private chatContextControls = false
+  private taskWindows = false
   private meetingAuth: object = {}
   private meetingObserved: { socket: WebSocket; gen: number; auth: object } | null = null
   private meetingPing: { socket: WebSocket; gen: number; auth: object; id: string } | null = null
@@ -162,6 +163,7 @@ export class WSClient {
         this.authenticated = true
         this.fileUploadParts = msg.file_upload_parts === 1
         this.chatContextControls = msg.chat_context_controls === 1
+        this.taskWindows = msg.task_windows === 1
         this.setState("connected")
         this.flushPending()
         return
@@ -304,6 +306,8 @@ export class WSClient {
   }
 
   send(data: object): boolean {
+    // Never replay an admission or stop on a new authenticated connection.
+    if (("task_window" in data || "task_window_nonce" in data) && !this.supportsTaskWindows()) return false
     if ((data as any)?.queue_contract !== undefined) return this.sendMeetingPcm(data)
     if ((data as { chat_context?: unknown }).chat_context !== undefined && !this.supportsChatContext()) return false
     const type = (data as { type?: unknown }).type
@@ -331,6 +335,10 @@ export class WSClient {
       this.connect()
     }
     return false
+  }
+
+  supportsTaskWindows() {
+    return this.taskWindows && this.supportsChatContext()
   }
 
   supportsChatContext() {

@@ -1,5 +1,15 @@
 # TESTING
 
+## 后台窗口（#1105）
+
+- Companion 的 `task-window-1105` 覆盖消息格式、连接、执行、工具声明和取消。`task-tabs-server-path-848` 在实际分派器的确认、转发和返回三个阶段更换所有者或权限。
+- 扩展的 `task-windows-1105` 覆盖排队、移走、换页、失联和文档内写入前的校验。`ws-client-orphan-socket` 检查连接切换不重发旧授权。
+- macOS 上先 `nvm use`、`node scripts/version-lockstep.mjs --check`，再分别对 Companion 和扩展执行 `npm run build`。用 `uv run --no-project --with playwright playwright install chromium` 准备 Chromium。仓库根目录执行 `uv run --no-project --with playwright python scripts/tests/background-window.py`。可追加场景名，例如 `switch reconnect takeover`。
+
+复验 macOS 安装包时，把解出的应用路径作为 `--app /path/to/CMspark.app` 传给 `background-window.py`。这会先核对应用签名，随后使用包内的 Node、服务与扩展。若本机已启动桌面端，协议与协作脚本 `scripts/tests/packaged-panel.py` 可加 `--private-port` 运行。默认仍要求生产端口空闲。
+
+脚本使用临时 Chrome 配置和本机回环地址。只在临时扩展副本内替换本机服务端口。它运行构建产物、受限的 Companion 子进程、合成网页和返回指定工具调用的 SSE 服务。Playwright 关闭测试框架的焦点模拟，逐次检查浏览器焦点、活动标签、文本、光标与模型收到的内容。此项不覆盖系统窗口管理器、任意网站和真实模型决策。
+
 ## 模型、语音、协作和 ACP（#1100–#1103）
 
 使用 `nvm use` 选择仓库运行时，在 Companion 与扩展各自执行 `npm ci`、`npm run build` 和 `npm test`。通过下列入口定位回归。

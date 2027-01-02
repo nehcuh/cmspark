@@ -6,6 +6,7 @@
 
 | 要做什么 | 权威实现与唯一事实来源 | 真实消费者与机器门 |
 | --- | --- | --- |
+| [单次后台窗口](superpowers/specs/2027-01-02-background-browser.md)（#1105） | Companion `llm/task-window.ts` 绑定当前聊天执行、连接和工具参数。扩展 `background/task-windows.ts` 持有唯一的窗口、标签和文档归属。`task-window-document.ts` 只在隔离环境内检查和操作该文档。 | `App.tsx` 和 `TaskWindow.tsx` 通过工作区消息进入原聊天队列与浏览器确认。`task-window-1105`、`task-tabs-server-path-848`、`task-windows-1105`、`scripts/tests/background-window.py` 验收。 |
 | 提示词复用与调用用量（[#898](superpowers/specs/2026-11-24-prompt-cache.md)） | Companion 的 `site-context/service.ts` 每轮重选内容。`llm/adapter.ts` 按调用结算流式快照，`threads/thread-manager.ts` 按消息行绑定临时工具结果。 | `scripts/prompt-cache-report.mjs`、续跑预算和侧栏 `ChatView` 消费用量。`chat-usage.ts` 按实际报告的配对读数汇总，`context-compaction-summary.ts` 验证摘要可复用的前缀，`tool-window.ts` 在小窗口内仅选择声明。回归见 `adapter-usage`、`live-rebuild-continuity`、`site-context-service` 和 `prompt-cache-report`。 |
 | 持续执行与完成复核（#391） | `companion/src/loop/loop-kernel.ts` 和 `loop-state.ts` 持有续跑判定与预算，`loop-status.ts` 生成实时提示。 | Chrome 的 `LoopStatusRow.tsx` 重开时按可核实清单回填。测试见 `loop-kernel`、`loop-unattended`、`loop-tier-status-390` 和 `loop-status-row-390`。 |
 | Mini 静态图标、托盘与工作台主题（#1087、#1092、#1106） | `companion/src/brand-mark.ts`、`workspace-palette.ts` 通过 `generate-client-contracts.mjs` 投影，`chrome-extension/scripts/generate-icons.mjs` 生成平台图标。同一生成器经 `scripts/lib/brand-icon.mjs` 叠加状态角标。独立 Swift 托盘复用 `MiniAppearance.cat`，由 `makeStatusIcon` 传入角标。 | 扩展、快捷对话、本机设置页、各平台应用资源。`brand-assets.test.mjs` 核对尺寸和 ICO，`test-brand-rendering.py` 对照原生托盘。 |

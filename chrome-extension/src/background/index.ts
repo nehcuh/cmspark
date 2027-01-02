@@ -10,6 +10,7 @@ import { forwardConfigGet } from "./config-get-forward"
 import { normalizeSavedChatOutputLimit } from "../sidepanel/utils/chat-output-policy"
 import { createCockpitNativeRelay, COCKPIT_NATIVE_PORT } from "./cockpit-native-bridge"
 import { projectMetadataSenderAllowed } from "./project-metadata"
+import { TaskWindows } from "./task-windows"
 import { forwardWorkspaceRequest, workspaceSenderAllowed } from "./workspace-sender"
 import { createMeetingVisualRelay, MEETING_VISUAL_PORT } from "./meeting-visual-relay"
 import {
@@ -115,6 +116,7 @@ const cockpitNativeRelay = createCockpitNativeRelay(() => {
 // #432: 单会话终端中继（同时最多 1 个 PTY，spec §5）
 let terminalRelay: TerminalRelay | null = null
 let browserBridge: BrowserBridge
+const taskWindows = new TaskWindows()
 let keepAlive: KeepAlive
 /** #374: knowledge.graph 请求 id 序号（请求侧自增，随请求发出并登记）。 */
 let graphReqSeq = 0
@@ -330,6 +332,7 @@ function cancelDisconnectNotification() {
 function init() {
   loadExtensionConfig()
   browserBridge = new BrowserBridge(pageSanitizer)
+  taskWindows.listen()
   keepAlive = new KeepAlive()
 
   wsClient = new WSClient({
@@ -350,6 +353,7 @@ function init() {
       recordingReader.disconnect()
       clearMirrorOnDisconnect()
       desktopBrowserPeer.reset()
+      taskWindows.disconnect()
       browserBridge?.clearInteractiveSnapshots()
       terminalRelay?.handleConnectionLost()
       chrome.runtime.sendMessage({ type: "thread.mutation.connection", state: "disconnected" }).catch(() => {})
@@ -458,6 +462,8 @@ const pendingLlmOneshot = new Map<
 >()
 
 async function handleCompanionMessage(msg: any) {
+  if (msg?.type === "task.window.finished") { taskWindows.finish(msg.thread_id, msg.nonce, msg.completed === true); return }
+  if (msg?.type === "task.window.stopped") return
   // User delete and the 100-meeting cap both arrive as meeting.deleted.
   // Clear this meeting's IndexedDB recordings while the extension is online.
   if (msg?.type === "meeting.deleted" && typeof msg.id === "string" && msg.id && msg.id.length <= 128) {
@@ -649,6 +655,13 @@ async function handleCompanionMessage(msg: any) {
   if ((msg.type === "chat.aborted" || msg.type === "thread.deleted") && typeof msg.thread_id === "string") browserBridge?.invalidateInteractiveSnapshotThread(msg.thread_id)
 
   if (msg.type === "tool.execute") {
+    // Marked calls cannot fall back to the ordinary tab/debugger path.
+    if (msg.task_context?.task_window !== undefined || taskWindows.handles(msg)) {
+      const current = wsClient.desktopBrowserConnectionCurrent()
+      const result = await taskWindows.execute(msg, (id, run) => browserBridge.runInTabQueue(id, run))
+      if (current()) wsClient.send({ type: "tool.result", tool_call_id: msg.tool_call_id, result })
+      return
+    }
     const toolMeta = {
       tool_call_id: msg.tool_call_id,
       tool_name: msg.tool_name,
@@ -809,6 +822,27 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       return true
     }
     switch (message?.type) {
+      case "task.window.before_action":
+        void taskWindows.beforeAction(message.grant, sender).then(sendResponse, () => sendResponse(false))
+        return true
+      case "task.window.get":
+      case "task.window.reveal":
+      case "task.window.stop": {
+        if (!workspaceSenderAllowed(sender, chrome.runtime.id) || !message.threadId) {
+          sendResponse({ ok: false })
+          return true
+        }
+        if (message.type === "task.window.get") {
+          sendResponse({ ok: true, supported: wsClient.supportsTaskWindows(), status: taskWindows.status(message.threadId) })
+        } else if (message.userGesture !== true || typeof message.id !== "string") {
+          sendResponse({ ok: false })
+        } else if (message.type === "task.window.stop") {
+          sendResponse({ ok: taskWindows.stop(message.threadId, message.id) })
+        } else {
+          void taskWindows.reveal(message.threadId, message.id).then(ok => sendResponse({ ok }))
+        }
+        return true
+      }
       case "chat.context.support":
         sendResponse({ supported: wsClient.supportsChatContext() })
         return true
@@ -890,6 +924,7 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
         return true
       }
 
+      case "task.window.begin":
       case "chat.send": {
         // Config is kept in sync with companion via config.set / config.updated.
         // The companion uses its global config; no per-request override is needed.
@@ -910,12 +945,25 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
               type: "chat.user",
               thread_id: threadId,
               message_id: clientMessageId,
+              ...(message.type === "task.window.begin" ? { background_window: true } : {}),
               content: userText,
               created_at: new Date().toISOString(),
             })
             .catch(() => {
               /* panel/cockpit may be closed */
             })
+        }
+        if (message.task_window !== undefined || message.task_window_nonce !== undefined) {
+          sendResponse({ ok: false, error: "请重新选择后台窗口。" })
+          return true
+        }
+        if (message.type === "task.window.begin" || message.backgroundUrl !== undefined) {
+          const reply = message.type === "task.window.begin" && workspaceSenderAllowed(sender, chrome.runtime.id) && message.userGesture === true
+            ? taskWindows.begin(wsClient, { ...message, clientMessageId })
+            : { ok: false, error: "请从对话面板或工作中心启动后台任务。" }
+          echoUser(reply.ok)
+          sendResponse(reply)
+          return true
         }
         const sendCreate = (context?: ActiveTabContext) => {
           const frame =
@@ -1091,6 +1139,10 @@ function handleRuntimeMessage(message: any, sendResponse: (r?: any) => void, sen
       }
 
       case "chat.abort":
+        if (taskWindows.stop(message.threadId || message.thread_id)) {
+          sendResponse({ ok: true })
+          return true
+        }
         wsClient.send({
           type: "chat.abort",
           thread_id: message.threadId || message.thread_id,

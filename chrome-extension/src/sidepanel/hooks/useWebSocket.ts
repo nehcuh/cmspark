@@ -466,6 +466,7 @@ export function useWebSocket() {
               ...(attachments ? { attachments } : {}),
               ...(files ? { files } : {}),
               ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
+              ...(msg.background_window === true ? { background_window: true } : {}),
             },
           })
           break

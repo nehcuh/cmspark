@@ -8,12 +8,21 @@ export type EmptyInvite =
 export function emptyStateCopy(
   level: CapabilityLevel,
   pageTitle?: string | null,
+  backgroundWindow = false,
 ): {
   title: string
   hint: string
   items: EmptyInvite[]
   pageChip: string | null
 } {
+  if (backgroundWindow) {
+    return {
+      title: "在独立窗口中处理网页",
+      hint: "填写网址和任务。助手会保留窗口，方便你核对结果。",
+      items: [],
+      pageChip: null,
+    }
+  }
   if (level === "computer") {
     return {
       title: CHAT_SHELL_TITLE_NONE,

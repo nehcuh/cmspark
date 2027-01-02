@@ -116,7 +116,7 @@ const TOOL_RESULT_PREVIEW = 200
 /** Stable empty set so non-frontier ToolHistoryBlocks don't churn on every confirm. */
 const EMPTY_CONFIRM_NAMES: ReadonlySet<string> = new Set()
 
-export function ChatView() {
+export function ChatView({ backgroundWindow = false }: { backgroundWindow?: boolean } = {}) {
   const { state, dispatch } = useAgentStore()
   const {
     messages,
@@ -163,6 +163,18 @@ export function ChatView() {
     () => consolidateRunToolTurns(groupToolTurnRows(messages)),
     [messages],
   )
+  // Regeneration would lose the explicitly scoped target. Preserve the user
+  // and all its assistant rows as a single non-replayable turn, including
+  // hydrated transcripts and turns containing tool history blocks.
+  const backgroundRows = useMemo(() => {
+    const ids = new Set<string>()
+    let scoped = false
+    for (const row of messages) {
+      if (row.role === "user") scoped = row.background_window === true
+      if (scoped) ids.add(row.id)
+    }
+    return ids
+  }, [messages])
   const liveFrontierIdx = useMemo(
     () => liveToolsFrontierIndex(transcriptItems),
     [transcriptItems],
@@ -449,7 +461,8 @@ export function ChatView() {
           !hydrating &&
           !streamingContent &&
           !streamingReasoning &&
-          !processingLabel && <EmptyState level={level} includePage={chatContext?.include_page !== false} />}
+          !processingLabel && <EmptyState level={level} backgroundWindow={backgroundWindow}
+            includePage={!backgroundWindow && chatContext?.include_page !== false} />}
         {transcriptItems.map((item, i) => {
           const itemIsLast = i === transcriptItems.length - 1
           const liveFrontier = i === liveFrontierIdx
@@ -472,6 +485,7 @@ export function ChatView() {
               reasoningFolded={item.reasoningFolded === true}
               activeThreadId={activeThreadId}
               sendShortcut={sendShortcut}
+              canRegenerate={!backgroundWindow && !backgroundRows.has(msg.id)}
               onRegenerate={handleRegenerate}
               onFork={handleFork}
               onExport={handleExport}
@@ -629,6 +643,7 @@ const MessageRow = memo(function MessageRow({
   exportIncludeReasoning: _exportIncludeReasoning,
   reasoningFolded = false,
   isLast = false,
+  canRegenerate,
   onRegenerate,
   onFork,
   onExport,
@@ -646,6 +661,7 @@ const MessageRow = memo(function MessageRow({
   reasoningFolded?: boolean
   /** #321 PR-6: last message keeps its action bar visible (常驻). */
   isLast?: boolean
+  canRegenerate: boolean
   onRegenerate: (messageId: string, editedMessage?: string) => void
   onFork: (messageId: string) => void
   onExport: (messageId: string) => void
@@ -696,7 +712,7 @@ const MessageRow = memo(function MessageRow({
       <button type="button" style={styles.actionBtn} onClick={() => handleCopy(msg.content || "")} title="复制" aria-label="复制">
         <IconCopy size={13} />
       </button>
-      {isUser && (
+      {isUser && canRegenerate && (
         <button
           type="button"
           style={styles.actionBtn}
@@ -733,7 +749,7 @@ const MessageRow = memo(function MessageRow({
           入知识
         </button>
       )}
-      {!isUser && (
+      {!isUser && canRegenerate && (
         <button type="button" style={styles.actionBtn} onClick={() => onRegenerate(msg.id)} title="重新生成" aria-label="重新生成">
           <IconRefresh size={13} />
         </button>
@@ -768,7 +784,10 @@ const MessageRow = memo(function MessageRow({
     <div className="cmspark-msg-row" data-role={msg.role} style={isUser ? styles.userMsg : styles.agentMsg}>
       <div style={styles.messageCol}>
         {msg.role === "assistant" && !isToolStubContent && (msg.content || msg.reasoning_content) ? <ReplyAuthor /> : null}
-        {isEditing ? (
+        {isUser && msg.background_window && (
+          <span className="cm-task-window-label" title="再次执行时，请重新选择目标网页。">后台窗口任务</span>
+        )}
+        {isEditing && canRegenerate ? (
           <div style={styles.editWrap}>
             <textarea
               value={editingText}
@@ -2052,14 +2071,15 @@ function inviteIcon(it: EmptyInvite): (p: IconProps) => JSX.Element {
   return IconGlobe
 }
 
-export function EmptyState({ level, includePage = true }: {
+export function EmptyState({ level, includePage = true, backgroundWindow = false }: {
   level: "chat" | "browser" | "computer"
   includePage?: boolean
+  backgroundWindow?: boolean
 }) {
   const pageTitle = useActiveTab(includePage)?.title ?? null
   const [omitPage, setOmitPage] = useState(false)
 
-  const { title, hint, items, pageChip } = emptyStateCopy(level, !includePage || omitPage ? null : pageTitle)
+  const { title, hint, items, pageChip } = emptyStateCopy(level, !includePage || omitPage ? null : pageTitle, backgroundWindow)
   const rows: SuggestItem[] = items.map((it) =>
     it.kind === "fill"
       ? { label: it.label, fill: it.fill, Icon: inviteIcon(it) }
@@ -2074,10 +2094,12 @@ export function EmptyState({ level, includePage = true }: {
       <div style={styles.emptyTitle}>{title}</div>
       {hint ? <div style={styles.emptyHint}>{hint}</div> : null}
       {rows.length > 0 ? <InvitationRows items={rows} /> : null}
-      <div style={styles.codingEntryHints} data-coding-entry-hints>
-        <div>{codingHandoffCopy.emptyCodeHint}</div>
-        <div>{codingHandoffCopy.emptyMessageCodeHint}</div>
-      </div>
+      {!backgroundWindow && (
+        <div style={styles.codingEntryHints} data-coding-entry-hints>
+          <div>{codingHandoffCopy.emptyCodeHint}</div>
+          <div>{codingHandoffCopy.emptyMessageCodeHint}</div>
+        </div>
+      )}
       {pageChip ? (
         <div style={styles.pageChip} data-testid="empty-page-chip">
           <span style={styles.pageChipText}>{pageChip}</span>

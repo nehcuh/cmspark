@@ -292,7 +292,7 @@ export type ForwardToolToExtensionCtx = {
   /** Server-derived metadata, never recovered from model parameters. */
   locatorScope?: { scope_id: string; thread_id: string }
   /** Authenticated Chat/run identity, separate from model parameters. */
-  taskContext?: { thread_id: string; execution_id: string }
+  taskContext?: { thread_id: string; execution_id: string; task_window?: string }
   startedAt: number
   /** True when pregate incremented mutationHolds for this call. */
   mutationHold?: boolean

@@ -457,6 +457,7 @@ export type ToolExecuteInvokeOpts = {
   tabRecovery?: true
   /** Bound by the Chat router or authenticated outbound runner, never tool args. */
   evidenceScope?: EvidenceScope
+  taskWindow?: import("./llm/task-window").TaskWindowTurn
   /** Adapter-owned final cleanup has no model tool card to settle. Never a tool argument. */
   taskTabCleanupExecutionId?: string
 }
@@ -544,8 +545,14 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
       && threadManager.get(invokeOpts.evidenceScope.threadId) ? invokeOpts.evidenceScope : undefined
     const taskExecution = evidenceScope?.kind === "chat" && !enterprisePermit && !nativeOwner
       ? threadManager.get(evidenceScope.threadId)?.last_run_execution_id : undefined
+    const taskWindow = invokeOpts?.taskWindow
     const taskContext = evidenceScope?.kind === "chat" && taskExecution
-      ? { thread_id: evidenceScope.threadId, execution_id: taskExecution } : undefined
+      ? { thread_id: evidenceScope.threadId, execution_id: taskExecution,
+          ...(taskWindow ? { task_window: taskWindow.nonce } : {}) } : undefined
+    const taskWindowReady = (peer: unknown) => !taskWindow || (!signal?.aborted && !!taskContext &&
+      taskWindow.permits(peer, taskContext.thread_id, taskContext.execution_id, toolName, finalParams))
+    const lostWindow = { success: false, error: "后台窗口、连接或工具权限已变化，未操作其他页面。" }
+    if (!taskWindowReady(ws)) return lostWindow
     const captureWritesAllowedAtStart = evidenceScope?.kind !== "chat"
       || resolveEffectiveExecutionPolicy(evidenceScope.threadId, id => threadManager.get(id)) !== "plan_readonly"
     if (evidenceScope?.kind === "chat") finalParams = { ...finalParams, __thread_id: evidenceScope.threadId }
@@ -798,6 +805,7 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
     if (!urlOutcome.ok) return urlOutcome.result
     if (signal?.aborted) return { success: false, error: "Tool call cancelled during admission" }
 
+    if (!taskWindowReady(ws)) return lostWindow
     const staleWorker = pregate.recheckPlannedWorker?.()
     if (staleWorker) return staleWorker
 
@@ -1053,7 +1061,8 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
       toolName,
       startedAt,
       logToolFinish,
-      forward: ({ ws: actuatorWs }) => nativeOwner && !nativeOwner.current()
+      forward: ({ ws: actuatorWs }) => !taskWindowReady(actuatorWs) ? Promise.resolve(lostWindow)
+        : nativeOwner && !nativeOwner.current()
         ? Promise.resolve({ success: false, error: "DESKTOP_SESSION_STALE" })
         : forwardToolToExtension({
           toolCallId,
@@ -1070,6 +1079,7 @@ export function createToolExecutor(ws: WebSocket, nativeOwner?: { current(): boo
         }),
     })
     if (nativeBrowserRoute && (!nativeOwner?.current() || !await nativeBrowserRoute.finish())) return { success: false, error: "DESKTOP_BROWSER_CONTEXT_STALE" }
+    if (!taskWindowReady(ws)) return lostWindow
     const currentEvidenceThread = evidenceScope?.kind === "chat" ? threadManager.get(evidenceScope.threadId) : undefined
     return captureLocalPageResult(getConfigDir(), currentEvidenceThread ? evidenceScope : undefined, toolCallId, toolName, result, signal,
       captureWritesAllowedAtStart && (!currentEvidenceThread || resolveEffectiveExecutionPolicy(currentEvidenceThread.id, id => threadManager.get(id)) !== "plan_readonly"))
