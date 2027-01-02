@@ -2,7 +2,7 @@
 
 > Companion to the 2026-07-09 full audit (`audit-report-cmspark-2026-07-09.md`,
 > finding "supply-chain") and remediation plan (`docs/remediation-plan-2026-07-09.md`,
-> item **P1-2**). Last updated 2026-10-07.
+> item **P1-2**). Last updated 2027-01-02.
 
 This document records what was fixed, what is deliberately **accepted as
 blocked-on-upstream risk**, and why, so the decision is reviewable and the
@@ -14,14 +14,23 @@ alarm) can tell a *known, triaged* advisory from a *new, actionable* one.
 | Surface | Vulnerabilities | CI posture |
 |---|---|---|
 | **chrome-extension — production deps** (`dependencies`, ship in the MV3 bundle) | **0** | **Gating** — `npm audit --omit=dev` must pass |
-| **chrome-extension — dev-toolchain** (`devDependencies`, bundler + plugins, never shipped) | 71 (1 low / 3 moderate / 67 high) | **Informational** — `continue-on-error: true` |
-| **companion — production deps** (`dependencies`, ship in the packaged binary) | **moderate only** (`node-notifier` → `uuid`; MCP `hono`) | **Gating** — `npm audit --omit=dev --audit-level=high` |
+| **chrome-extension — dev-toolchain** (`devDependencies`, bundler + plugins, never shipped) | 91 (1 low / 7 moderate / 83 high) | **Informational** — `continue-on-error: true` |
+| **companion — production deps** (`dependencies`, ship in the packaged binary) | **4 moderate** (Office Kit → fflate, node-notifier → uuid) | **Gating** — `npm audit --omit=dev --audit-level=high` |
 
-The extension that users install contains **zero** known-vulnerable packages.
-The companion has moderate advisories (see the dated updates below) and
-zero high/critical. `adm-zip` is pinned **0.6.1** (0.6.0 was GHSA zip-symlink overwrite / zip-bomb). All remaining extension advisories live in the build tool
-(plasmo + Parcel) and its plugins, which compile the bundle but are not present
-in the shipped artifact.
+### Release preflight on 2027-01-02
+
+A fresh install using Node 22.23.4 and the npm registry returned no production
+advisories for the extension or root tools. The full extension audit includes
+the development toolchain. Its critical count fell from one to zero after the
+lockfile update to cross-spawn 7.1.2. Keep the full audit visible in CI.
+
+For [the YAML advisory](https://github.com/advisories/GHSA-2xrw-5p2q-h55j),
+the root tools, extension build and Companion now resolve js-yaml 4.4.1.
+The separate gray-matter override retains the 3.x API at 3.16.1.
+Companion and the OpenAI client share
+[ws 8.23.4](https://github.com/advisories/GHSA-25qv-j4h4-x525).
+The lockfile also updates semver to 7.8.6 and Hono to 4.13.28.
+The production audit gates in `scripts/fast-gate.sh` are unchanged.
 
 ## chrome-extension (`chrome-extension/`)
 
@@ -151,11 +160,10 @@ CLI/binary. Its `dependencies` ship in the distributed artifact; `devDependencie
 
 ### Current state
 
-`npm audit` reports **2 moderate** vulnerabilities, both in the production tree,
-both the same chain: `node-notifier >=7.0.0` → `uuid <11.1.1`
-(GHSA-w5hq-g745-h8pq, "Missing buffer bounds check in v3/v5/v6 when buf is
-provided"). **0 high/critical.** `npm audit --omit=dev --audit-level=high`
-exits 0.
+`npm audit --omit=dev --audit-level=high` exits 0. Four moderate findings
+cover two dependency chains, the Office Kit archive reader described below
+and the notification library. No high or critical production finding remains
+in this audit snapshot.
 
 ### Fixed in P1-2
 
@@ -173,45 +181,21 @@ exits 0.
    2026-07-10) stays as defense-in-depth so a future officeparser/decompress
    regression cannot reopen the user-upload RCE path.
 
-### Accepted risk — `node-notifier` → `uuid` (moderate, blocked on upstream)
+### Accepted risk — node-notifier and uuid
 
-This cannot be fixed without a breaking change, so it is accepted:
-
-- `node-notifier@10.0.1` is the **latest** published version and pins
-  `uuid@^8.3.2`. There is no newer node-notifier release to bump to.
-- `npm audit fix --force` proposes **node-notifier@6.0.0** — a major downgrade
-  (breaking). Not acceptable.
-- An `overrides` pin of `uuid` to `^11.1.1` (the only clearing range) is unsafe:
-  uuid 8→11 dropped the CommonJS deep-require API (`require('uuid/v4')`) that
-  node-notifier@10 uses; forcing uuid-11 breaks notification generation at
-  runtime. (uuid 9.x keeps the API but is still `<11.1.1`, so it does not clear.)
-- **The vulnerable code path is not exercised.** The advisory is "v3/v5/v6
-  **when buf is provided**". node-notifier's only uuid usage is
-  `notifiers/toaster.js`: `const { v4: uuid } = require('uuid')` called as
-  `uuid()` with no caller-supplied buffer — a v4 call with no buf, so the
-  v3/v5/v6 buffer-bounds branch is never reached.
-- **On macOS (the primary platform) node-notifier is not even called**:
-  `menu-bar-agent.ts` `safeNotify()` uses native `osascript display notification`
-  on darwin; node-notifier is only the Linux/Windows fallback.
-
-Real-world risk: low. Re-evaluate when node-notifier releases a version pinning
-uuid ≥11, or if companion adds a notification path that supplies a buffer to a
-v3/v5/v6 uuid call (none today).
+The locked node-notifier 10.0.1 uses `uuid@8`. Its Windows toaster calls
+`v4()` without a buffer. The [bounds advisory](https://github.com/advisories/GHSA-w5hq-g745-h8pq)
+applies to v3, v5 and v6 with a supplied buffer. The proposed npm fix changes
+node-notifier to major version 12. Switching requires revalidating the packaged
+vendor binaries and the native notification paths on Windows and Linux.
+Review this decision again on a notification library change or if a caller
+starts supplying a buffer to those UUID functions.
 
 ### CI — companion
 
-`.github/workflows/ci.yml` runs one gating audit step for `companion`:
-
-- **PRODUCTION (gating, high+)** — `npm audit --omit=dev --audit-level=high`.
-  Fails the build on any high/critical advisory in shipped deps. The 2 known
-  moderate (node-notifier→uuid) are below the `high` bar, so they do not gate;
-  any NEW high/critical on a shipped dep blocks CI. `--omit=dev` scopes to
-  shipped deps; companion devDeps are build-time only and not in `dist/`.
-
-Companion gates at `high+` rather than all-severities (as the extension does)
-because it cannot reach 0 moderate without a breaking node-notifier downgrade
-or a runtime-breaking uuid override. Escape hatch if a future shipped dep gains
-a moderate we can't patch: document it here as accepted risk.
+The production audit blocks high and critical findings. Document and
+re-evaluate remaining moderate findings with their consuming paths.
+Extension production dependencies retain the stricter all-severities gate.
 
 ## Re-evaluation trigger — chrome-extension
 
@@ -266,9 +250,7 @@ finite input/output/archive budgets and cancellable worker
 lifetimes. Re-evaluate the exact dependency pin when Kit publishes an updated
 fflate dependency, and retain the malformed-archive cancellation/refusal tests.
 
-Re-run `npm audit --omit=dev` when: `node-notifier` publishes a release that
-pins `uuid` ≥11 (would clear the 2 moderate); or companion adds a new direct
-production dependency. The `--audit-level=high` CI gate will surface any new
+Repeat the production audit whenever Companion updates its dependencies. The `--audit-level=high` CI gate will surface any new
 high/critical on a shipped dep automatically.
 
 ### Node security baseline (2026-10-22)
