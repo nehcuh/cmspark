@@ -929,6 +929,8 @@ export class ThreadManager {
       // Copy display content only. In particular, a fork cannot attest to an execution in its source.
       const copied = this.prepareMessage(thread.id, {
         thread_id: thread.id, role: msg.role, content: msg.content,
+        // Forks inherit the restriction, never a grant, target or execution.
+        ...(msg.role === "user" && msg.background_window === true ? { background_window: true } : {}),
         ...(msg.tool_calls !== undefined ? { tool_calls: msg.tool_calls } : {}),
         ...(msg.reasoning_content != null ? { reasoning_content: msg.reasoning_content } : {}),
         ...(msg.files?.length ? { files: msg.files } : {}),

@@ -651,10 +651,16 @@ function InputArea({ capabilityLevel = "chat", taskWindow }: {
       const draft = textRef.current
       sendingRef.current = true
       void taskWindow.begin(trimmed, newTempUserMessageId(threadId)).then(sent => {
-        if (!sent || activeThreadIdRef.current !== threadId) return
-        // The worker echoes the accepted turn. Never erase text typed after
-        // sending or apply an acknowledgement to another conversation.
-        setText(before => before === draft ? "" : before)
+        if (!sent) return
+        // Settle only the original draft even after switching conversations.
+        // A first-message draft can move from the null key to its new ID.
+        setDrafts(before => {
+          const owner = draftOwner === null && before.has(threadId) ? threadId : draftOwner
+          if (before.get(owner) !== draft) return before
+          const next = new Map(before)
+          next.delete(owner)
+          return next
+        })
         dispatch({ type: "CLEAR_CONTEXT_COMPACTED", threadId })
       }).finally(() => { sendingRef.current = false })
       return

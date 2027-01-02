@@ -287,7 +287,10 @@ export class TaskWindows {
         evaluate: async (_id, _expression, request, channel) => {
           await this.check(t)
           channel("isolated")
-          const rows = await chrome.scripting.executeScript({ target, world: "ISOLATED", func: pageReadSnapshot, args: [request] })
+          if (request.kind !== "text") throw Error()
+          const rows = await chrome.scripting.executeScript({
+            target, world: "ISOLATED", func: pageReadSnapshot, args: [{ ...request, omitFields: true }],
+          })
           return { result: { value: verify(rows) } }
         },
         outerHtml: async () => { throw Error() },

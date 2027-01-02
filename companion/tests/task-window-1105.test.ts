@@ -209,3 +209,40 @@ test("only the exact owner may stop a turn, a late close cannot remove its succe
   assert.equal(result.type, "chat.error")
   assert.deepEqual(f.sent.at(-1), { type: "task.window.finished", thread_id: f.id, nonce: successor.nonce, completed: false })
 })
+
+test("fork and reload preserve only the prohibition on replay, including the associated assistant row", async () => {
+  const { initDataDir } = await import("../src/config")
+  await initDataDir()
+  const { ThreadManager } = await import("../src/threads/thread-manager")
+  const { handleMessage } = await import("../src/message-router")
+  const tm = new ThreadManager()
+  const src = tm.create("source")
+  const ordinary = tm.addMessage(src.id, { thread_id: src.id, role: "user", content: "ordinary" })
+  const client = randomUUID()
+  const user = tm.addMessage(src.id, { thread_id: src.id, role: "user", content: "scoped",
+    client_message_id: client, background_window: true })
+  const assistant = tm.addMessage(src.id, { thread_id: src.id, role: "assistant", content: "done" })
+  for (const cutoff of [ordinary.id, user.id, assistant.id]) {
+    const operation = randomUUID()
+    const child = tm.fork(src.id, cutoff, "child", operation)
+    const fresh = new ThreadManager()
+    const replay = fresh.fork(src.id, cutoff, "child", operation)
+    assert.equal(replay.replay, true)
+    assert.equal(replay.thread.id, child.thread.id)
+    assert.equal(replay.messages[0].background_window, undefined)
+    if (cutoff === ordinary.id) continue
+    assert.equal(replay.messages[1].background_window, true)
+    assert.ok(!JSON.stringify(replay.messages).includes(client))
+    const again = fresh.fork(child.thread.id, replay.messages.at(-1)!.id)
+    assert.equal(again.messages[1].background_window, true)
+    for (const message of again.messages.slice(1)) {
+      const owner = fixture()
+      const result = await handleMessage({ type: "chat.regenerate", thread_id: again.thread.id, message_id: message.id,
+        ...(message.role === "user" ? { message: "edit" } : {}) }, { threadManager: fresh } as any, owner.session)
+      assert.equal(result.type, "chat.error")
+      assert.match(result.error, /重新选择目标网页/)
+      assert.deepEqual(owner.sent, [])
+    }
+    assert.deepEqual(fresh.getMessages(again.thread.id), again.messages)
+  }
+})

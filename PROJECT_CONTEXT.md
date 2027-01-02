@@ -7,7 +7,7 @@
 ### 2027-01-02 · 后台窗口 #1105
 
 - `codex/background-browser-1105` 基于 [#1104 候选 `a08e85e2`](https://github.com/nehcuh/cmspark/pull/1104)，与主线集成后再核对正式标签。上一公开版本仍为 [v1.17.2](https://github.com/nehcuh/cmspark/releases/tag/v1.17.2)。本机日用桌面和扩展为 1.17.1 试用构建。
-- [单次后台窗口](docs/superpowers/specs/2027-01-02-background-browser.md)与现有 Chrome 登录共享站点数据。窗口由用户保留，切入即停止。复验入口在 [TESTING](docs/TESTING.md#后台窗口1105)，权限与队列反例在[治理记录](docs/governance/architecture-entropy-progress.md)。
+- [单次后台窗口](docs/superpowers/specs/2027-01-02-background-browser.md)与现有 Chrome 登录共享站点数据。窗口由用户保留，切入即停止。复验入口在 [TESTING](docs/TESTING.md#后台窗口1105)，权限与队列反例在[治理记录](docs/governance/architecture-entropy-progress.md)。`df310d34` 首轮审查发现的并发回执、分支重放、验证码和授权页、遮挡控件及草稿归属问题已分别补测。
 
 ### 2027-01-02 · 集成版 1.18.0 发布准备
 

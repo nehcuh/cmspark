@@ -36,6 +36,25 @@ TOOLS = [
     ("get_page_text", {}),
 ]
 
+# The path stays ordinary in these cases. Detect what the page asks the user
+# to do, without sharing account fields with the assistant.
+CHALLENGES = {
+    "login": '<input type="password">',
+    "otp": '<label for="code">Verification code</label><input id="code" inputmode="numeric" maxlength="6">',
+    "label": '<label>验证码<input type="text" id="code"></label>',
+    "identity": '<form><label for="account">Username</label><input id="account"><button>Next</button></form>',
+    "authorize": '<h1>Authorize application</h1><form action="/oauth/authorize" method="post">'
+                 '<p>Allow application access to your account?</p><button type="submit">Allow</button></form>',
+    "consent": '<h1>网站授权</h1><p>授权此应用访问你的账号资料</p><button>同意并授权</button>',
+    "aria": '<span id="otp">Security code</span><input aria-labelledby="otp">',
+}
+OBSCURED = {
+    "offscreen": '<style>button{position:fixed;left:2500px;top:50px}</style>',
+    "clipped": '<script>const btn=document.querySelector("button"),box=document.createElement("div");'
+               'box.style.cssText="height:0;overflow:hidden";btn.before(box);box.append(btn)</script>',
+    "covered": '<dialog>Review</dialog><script>document.querySelector("dialog").showModal()</script>',
+}
+
 
 class Site(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -58,14 +77,16 @@ class Site(BaseHTTPRequestHandler):
               <input type="text" hidden placeholder="HiddenField" value="hidden-data">
               <input id="cc-number" placeholder="Card" value="unshared-private-number">
               <select aria-label="Color"><option value="red">Red</option><option value="blue">Blue</option></select>
-              <button>Apply</button><output></output>
+              <button><span>Apply</span></button><output></output>
+              <div contenteditable="true">unshared-editor</div>
+              <textarea hidden>unshared-note</textarea>
+              <select aria-label="Safe"><option>unshared-choice</option></select>
               <script>document.querySelector("button").onclick=()=>{{
                 const out = document.querySelector("output")
                 out.id = "receipt"
                 out.textContent = "Receipt " + document.querySelector("#query").value + " " + document.querySelector("select").value
               }}</script>"""
-            if self.path == "/login":
-                page += '<input type="password">'
+            page += CHALLENGES.get(self.server.scenario, OBSCURED.get(self.server.scenario, ""))
         self.reply("<!doctype html><meta charset=utf-8>" + page, "text/html")
 
     def do_POST(self):
@@ -76,7 +97,7 @@ class Site(BaseHTTPRequestHandler):
             return
         n = len(self.server.requests)
         self.server.requests.append(payload)
-        if n == 3 and self.server.scenario in {"stop", "takeover", "adopt", "challenge", "pinned", "navigate", "switch", "reconnect", "moved"}:
+        if n == 3 and self.server.scenario in {"stop", "takeover", "adopt", "challenge", "challenge-otp", "challenge-consent", "pinned", "navigate", "switch", "reconnect", "moved"}:
             self.server.blocked.set()
             if not self.server.release.wait(8):
                 self.server.errors.append("timed out awaiting intervention")
@@ -128,6 +149,57 @@ def isolated(root, scenario, resources):
             thread.join()
 
 
+def delayed_reply(panel, composer, field, submit, url, site, scenario):
+    # Delay only the delivery of the real worker acknowledgement. Exercise
+    # the production thread switcher, not an imitation of the draft store.
+    rejected = scenario == "draft-rejected"
+    original = url.replace("://", "://name@") if rejected else url
+    field.fill(original + "/form")
+    panel.evaluate("""async()=>{
+        const send=chrome.runtime.sendMessage.bind(chrome.runtime)
+        await send({type:'thread.create',id:crypto.randomUUID(),alias:'草稿 B'})
+        window.plain=0
+        chrome.runtime.sendMessage=(msg, ...rest)=>{
+            if(msg.type==='chat.send') plain++
+            const ack=send(msg,...rest)
+            if(msg.type!=='task.window.begin') return ack
+            return ack.then(r=>new Promise(resolve=>{
+                window.acknowledge=()=>resolve(r)
+                window.accepted=r.ok
+            }))
+        }
+    }""")
+    submit.click()
+    panel.wait_for_function("()=>!!window.acknowledge")
+    assert panel.evaluate("()=>accepted") is not rejected
+    if not rejected:
+        # The message was delivered. Deny the separate create_tab permission.
+        panel.get_by_role("button", name="拒绝", exact=True).first.click()
+        panel.wait_for_function("()=>seen.some(r=>r[0]==='task.window.status'&&r[1]==='failed')")
+    if scenario == "draft-edit":
+        composer.fill("新的内容 A")
+    panel.get_by_role("button", name="打开工作区导航").click()
+    panel.locator(".cm-nav-thread").filter(has_text="草稿 B").click()
+    expect(composer).to_have_value("")
+    composer.fill("保留草稿 B")
+    panel.evaluate("()=>acknowledge()")
+    expect(panel.get_by_role("button", name="后台窗口", exact=True)).to_be_enabled()
+    expect(composer).to_have_value("保留草稿 B")
+    panel.get_by_role("button", name="打开工作区导航").click()
+    panel.locator('.cm-nav-thread:not([aria-current=page])').click()
+    expected = PROMPT if rejected else ("新的内容 A" if scenario == "draft-edit" else "")
+    expect(composer).to_have_value(expected)
+    if rejected:
+        expect(field).to_have_value(original + "/form")
+        expect(panel.get_by_role("alert").last).to_contain_text("网页地址")
+    else:
+        expect(field).to_have_count(0)
+    if not expected:
+        composer.press("Enter")
+    assert not site.requests and panel.evaluate("()=>plain===0")
+    print(f"PASS {scenario}: delayed delivery, A and B drafts independent", flush=True)
+
+
 def check_ui(ctx, worker, panel, url, site, scenario):
     panel.wait_for_function("()=>seen.some(f=>f[0]==='thread.list')")
     composer = panel.get_by_role("textbox", name="消息内容", exact=True)
@@ -139,6 +211,8 @@ def check_ui(ctx, worker, panel, url, site, scenario):
     toggle.click()
     field = panel.get_by_role("textbox", name="本次任务网址")
     submit = panel.get_by_role("button", name="发送至后台窗口", exact=True)
+    if scenario.startswith("draft"):
+        return delayed_reply(panel, composer, field, submit, url, site, scenario)
     if scenario == "success":
         field.fill("file:///not-a-web-page")
         submit.click()
@@ -173,6 +247,8 @@ def check_ui(ctx, worker, panel, url, site, scenario):
     if scenario in ("restricted", "hidden"):
         selector = "#cc-number" if scenario == "restricted" else "[hidden]"
         site.tools = [TOOLS[0], ("type", {"selector": selector, "value": "x"})]
+    if scenario in OBSCURED:
+        site.tools = [TOOLS[0], ("click", {"selector": "button"})]
     submit.evaluate("b=>b.click()")
     active = False
     front_changed = False
@@ -212,8 +288,9 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             elif scenario == "adopt":
                 task.bring_to_front()
                 front_changed = True
-            elif scenario == "challenge":
-                task.evaluate("()=>{let e=document.createElement('input');e.type='password';document.body.append(e)}")
+            elif scenario.startswith("challenge"):
+                kind = scenario.partition("-")[2] or "login"
+                task.evaluate("html=>document.body.insertAdjacentHTML('beforeend',html)", CHALLENGES[kind])
             elif scenario == "pinned":
                 worker.evaluate("async href=>{let t=(await chrome.tabs.query({})).find(t=>t.url===href);await chrome.tabs.update(t.id,{pinned:true})}", task.url)
             elif scenario == "navigate":
@@ -236,7 +313,7 @@ def check_ui(ctx, worker, panel, url, site, scenario):
                 user.evaluate("()=>{window.lost=0; window.addEventListener('blur',()=>lost++)}")
                 user_id = worker.evaluate("async()=> (await chrome.tabs.query({lastFocusedWindow:true,active:true}))[0].id")
                 typed = 0
-            if scenario not in ("challenge", "switch"):
+            if not scenario.startswith("challenge") and scenario != "switch":
                 panel.wait_for_function("()=>seen.some(f=>f[0]==='task.window.status' && ['stopped','manual'].includes(f[1]))")
             site.release.set()
         if panel.evaluate("()=>seen.some(f=>f[0]==='task.window.status' && !['waiting','running'].includes(f[1]))"):
@@ -264,7 +341,8 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert not any(key in json.dumps(tool["function"]["parameters"]) for key in
                            ['"tabId"', '"element_id"', '"snapshot_id"', '"network_idle"'])
         assert not any(x in json.dumps(request) for x in
-                       ["HiddenField", "hidden-data", "unshared-private-number", "FLEET DISPATCH CRITERIA"])
+                       ["HiddenField", "hidden-data", "unshared-private-number", "unshared-editor",
+                        "unshared-choice", "unshared-note", "FLEET DISPATCH CRITERIA"])
     assert not site.errors, site.errors
     if scenario in ("deny", "stop-pending"):
         assert not site.requests and len(windows) == 1
@@ -274,9 +352,11 @@ def check_ui(ctx, worker, panel, url, site, scenario):
         assert len(windows) == (1 if scenario == "moved" else 2), windows
         target = next(p for p in ctx.pages if p.url.startswith(url + path))
         assert target.evaluate("()=>document.hasFocus()") is front_changed
-        if scenario == "login":
-            assert not site.requests and phase == "manual"
-        elif scenario in ("restricted", "hidden"):
+        if scenario in CHALLENGES:
+            assert not site.requests and phase == "manual", (phase, len(site.requests))
+            expect(target.locator("#query")).to_have_value("")
+            expect(target.locator("output")).to_have_text("")
+        elif scenario in ("restricted", "hidden") or scenario in OBSCURED:
             # Rejected form writes are terminal tool errors. No retry or success message.
             assert active and phase == "failed" and len(site.requests) == 2
             expect(panel.get_by_text("本轮未完成，窗口已保留。请查看对话中的原因。")).to_be_visible()
@@ -308,6 +388,32 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             expect(target.locator("#query")).to_have_value("")
             expect(target.locator("output")).to_have_text("")
             assert len(site.requests) == 4
+            if scenario.startswith("challenge"):
+                assert phase == "manual"
+    if scenario == "success":
+        # Both direct and forked history must retain the restriction without
+        # carrying the authorization. Check both the UI and old-client frames.
+        panel.evaluate("""()=>chrome.runtime.onMessage.addListener(m=>{
+            if (m.type === 'thread.forked') window.child=m
+        })""")
+        panel.get_by_role("button", name="创建分支", exact=True).last.evaluate("b=>b.click()")
+        panel.wait_for_function("()=>window.child?.messages?.length")
+        rows = panel.evaluate("()=>window.child.messages")
+        owner = next(row for row in rows if row["role"] == "user")
+        answer = next(row for row in reversed(rows) if row["role"] == "assistant")
+        assert owner.get("background_window") is True, "fork erased the one-turn restriction"
+        assert not any(k in owner for k in ["task_window", "nonce", "client_message_id", "execution_id"])
+        expect(panel.get_by_text("后台窗口任务", exact=True)).to_have_count(1)
+        expect(panel.get_by_role("button", name="编辑并重新生成", exact=True)).to_have_count(0)
+        expect(panel.get_by_role("button", name="重新生成", exact=True)).to_have_count(0)
+        for n, row in enumerate([owner, answer], start=1):
+            sent = panel.evaluate("""row=>chrome.runtime.sendMessage({type:'chat.regenerate',
+                message_id:row.id, thread_id:child.thread.id, chat_context:{include_page:false}})""", row)
+            assert sent.get("ok")
+            panel.wait_for_function("""n=>seen.filter(r=>r[0]==='chat.error' &&
+                r[4]?.includes('重新选择目标网页')).length===n""", arg=n)
+        assert len(site.requests) == len(site.tools) + 1
+        assert worker.evaluate("async()=> (await chrome.windows.getAll()).length") == 2
     print(f"PASS {scenario}: {phase}, {len(site.requests)} model calls, {i+1} iterations", flush=True)
 
 
@@ -350,8 +456,9 @@ def run(scenario, resources):
 if __name__ == "__main__":
     if sys.platform != "darwin":
         raise SystemExit("Requires macOS sandbox-exec and an isolated Playwright Chromium build.")
-    cases = ("success", "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
-             "login", "offered", "stop", "takeover", "adopt", "challenge", "pinned", "navigate")
+    cases = ("success", "draft", "draft-edit", "draft-rejected", "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
+             *CHALLENGES, *OBSCURED, "offered", "stop", "takeover", "adopt",
+             "challenge", "challenge-otp", "challenge-consent", "pinned", "navigate")
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--app", type=Path, help="use an extracted CMspark.app for both the service and the extension")
     args.add_argument("cases", nargs="*", help="space-separated subset of " + ", ".join(cases))

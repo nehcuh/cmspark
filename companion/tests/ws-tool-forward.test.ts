@@ -54,6 +54,57 @@ test("task-tab ownership travels in the server frame, separate from model parame
   assert.deepEqual(frame.task_context, trusted, "image phase dispatch preserves the same task ownership")
 })
 
+test("two conversations can use the same model call ID without sharing results, retries or snapshot identity", async t => {
+  clearPending()
+  t.after(clearPending)
+  bindToolForwardRuntime({ getTabUrlCache: () => new Map(), refreshTabUrlCache: () => {}, getThreadManager: () => undefined })
+  const ws = mockWs(), frames: any[] = [], finished: string[] = []
+  ws.send = (body: string) => frames.push(JSON.parse(body))
+  const send = (thread: string) => forwardToolToExtension({
+    toolCallId: "call_0", toolName: "get_page_text", finalParams: { tabId: thread === "daily" ? 12 : 24 },
+    actingThreadId: thread, ws, startedAt: Date.now(), logToolFinish: id => finished.push(id),
+    taskContext: { thread_id: thread, execution_id: "execution", ...(thread === "owned" ? { task_window: "one-use" } : {}) },
+  })
+  const daily = send("daily"), owned = send("owned")
+  const [a, b] = frames.map(f => f.tool_call_id)
+  assert.equal(a, "call_0", "ordinary recovery/logging keeps the model ID")
+  assert.notEqual(a, b)
+  for (const thread of ["daily", "owned"]) {
+    assert.deepEqual(listPendingToolsForThread(thread), [{ tool_call_id: "call_0", tool_name: "get_page_text", status: "running" }])
+  }
+  const reply = (id: string, data: string, peer = ws) => handleToolResult({
+    type: "tool.result", tool_call_id: id, result: { success: true, data },
+  }, peer)
+  reply(a, "daily")
+  reply(b, "other peer", mockWs())
+  assert.equal((await daily).data, "daily")
+  assert.equal(pendingToolCalls.has(b), true)
+  reply(b, "owned")
+  assert.equal((await owned).data, "owned")
+  const next = send("owned")
+  const c = frames[2].tool_call_id
+  assert.ok(c !== a && c !== b)
+  reply(a, "old daily")
+  reply(b, "old receipt")
+  assert.equal(pendingToolCalls.has(c), true)
+  // Even a different dispatcher echoing an old or live wire ID cannot take it over.
+  const image = dispatchToExtension(c, "analyze_image", {}, ws)
+  const d = frames[3].tool_call_id
+  assert.notEqual(d, c)
+  reply(d, "image")
+  reply(c, "new receipt")
+  assert.equal((await image).data, "image")
+  assert.equal((await next).data, "new receipt")
+  const late = dispatchToExtension(c, "analyze_image", {}, ws)
+  const e = frames[4].tool_call_id
+  assert.notEqual(e, c, "reserved wire IDs are not reusable even after settlement")
+  reply(c, "late result")
+  reply(e, "another image")
+  assert.equal((await late).data, "another image")
+  assert.deepEqual(finished, ["call_0", "call_0", "call_0"])
+  assert.equal(pendingToolCalls.size, 0)
+})
+
 test("resolveToolDispatchTimeoutMs: browser_download default >= 65s", () => {
   const ms = resolveToolDispatchTimeoutMs("browser_download", {})
   assert.ok(ms >= 65_000)

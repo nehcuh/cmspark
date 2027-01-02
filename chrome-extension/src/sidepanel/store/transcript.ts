@@ -8,10 +8,12 @@ function mergeRow(rows: Message[], index: number, incoming: Message, id: string,
   const attachments = preferred.attachments?.length ? preferred.attachments : other.attachments
   const files = preferred.files ?? other.files
   const alias = clientId ?? current.client_message_id
-  if (id === current.id && alias === current.client_message_id &&
+  // A late optimistic echo may never remove the durable no-replay marker.
+  const scoped = current.background_window || incoming.background_window
+  if (scoped === current.background_window && id === current.id && alias === current.client_message_id &&
       attachments === current.attachments && files === current.files) return rows
   const next = rows.slice()
-  next[index] = { ...current, id, ...(alias ? { client_message_id: alias } : {}), attachments, files }
+  next[index] = { ...current, id, ...(scoped ? { background_window: true } : {}), ...(alias ? { client_message_id: alias } : {}), attachments, files }
   return next
 }
 
@@ -93,7 +95,9 @@ export function mergeHydratedMessages(existing: Message[], incoming: Message[]):
       if (slots) slots.push(index)
       else available.set(key, [index])
     }
-    return alias && alias !== row.client_message_id ? { ...row, client_message_id: alias } : row
+    const keepRestriction = previous?.background_window && !row.background_window
+    if (!keepRestriction && alias === row.client_message_id) return row
+    return { ...row, ...(alias ? { client_message_id: alias } : {}), ...(keepRestriction ? { background_window: true as const } : {}) }
   })
   const pending = existing.filter(row => row.role === "user" && !known.has(row.id) && isTempUserMessageId(row.id, row.thread_id))
   const pendingCounts = new Map<string, number>()

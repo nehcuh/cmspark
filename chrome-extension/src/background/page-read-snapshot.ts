@@ -1,9 +1,32 @@
-export type PageReadRequest = { kind: "text" } | { kind: "html"; selector: string }
+export type PageReadRequest = { kind: "text"; omitFields?: true } | { kind: "html"; selector: string }
 export interface PageReadSnapshot { content: string; url?: string; codeComparison?: unknown; comparisonRefusal?: string; releaseRelation?: unknown; releaseRefusal?: string }
 
 /** Serialized into CDP/chrome.scripting. Every extractor helper is deliberately
  * nested: the serialized function must not depend on module/import closures. */
 export function pageReadSnapshot(request: PageReadRequest): PageReadSnapshot {
+  // innerText includes contenteditable drafts and option text. For a
+  // one-turn window, take display text without descending into these subtrees.
+  // Never mutate the live page or include the ordinary rich-page sidecars.
+  if (request.kind === "text" && request.omitFields) {
+    const body = document.body
+    const text: string[] = []
+    if (body && !body.isContentEditable && document.designMode !== "on") {
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          if (!(node instanceof Element)) return NodeFilter.FILTER_ACCEPT
+          if (node.matches("script,style,template,noscript,input,textarea,select,option,datalist,iframe,object,[contenteditable],[role=textbox],[hidden],[aria-hidden=true]")) return NodeFilter.FILTER_REJECT
+          const style = getComputedStyle(node)
+          return style.display === "none" || style.visibility !== "visible" || style.opacity === "0" || style.contentVisibility === "hidden"
+            ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP
+        },
+      })
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const value = node.textContent?.trim()
+        if (value) text.push(value)
+      }
+    }
+    return { content: text.join("\n"), url: location.href }
+  }
   const content = request.kind === "text" ? document.body?.innerText || ""
     : document.querySelector(request.selector)?.outerHTML?.substring(0, 500000) || ""
   const result: PageReadSnapshot = { content, url: location.href }

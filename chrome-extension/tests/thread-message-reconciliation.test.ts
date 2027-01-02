@@ -44,6 +44,24 @@ for (const [label, first, second, image] of [
   })
 }
 
+test("an acknowledged background message stays one-use across optimistic echoes and older history", () => {
+  const pending = turn(firstId, "run once")
+  const receipt = { ...pending, id: storedId, client_message_id: firstId, background_window: true as const }
+  let state = add(initialState, pending)
+  state = add(state, receipt)
+  state = add(state, pending)
+  assert.equal(state.messages.length, 1)
+  assert.equal(state.messages[0].background_window, true)
+  const other = turn(nextStoredId, "run once")
+  state = agentReducer(state, { type: "SET_MESSAGES", messages: [turn(storedId, "run once"), other] })
+  assert.deepEqual(state.messages.map(m => [m.id, m.background_window]), [[storedId, true], [nextStoredId, undefined]])
+  assert.equal(state.messages[0].client_message_id, firstId)
+  state = add(state, pending)
+  assert.equal(state.messages.length, 2)
+  assert.equal(state.messages[0].background_window, true)
+  assert.equal(state.messages[1].background_window, undefined)
+})
+
 test("a late cross-panel echo keeps its original owner after history and a newer confirmation", () => {
   const first = turn(firstId, "same caption", "first.png")
   const second = turn(secondId, "same caption", "second.png")
