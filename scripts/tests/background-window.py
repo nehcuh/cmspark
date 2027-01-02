@@ -38,6 +38,16 @@ OPTIONS = {
     "option-retarget": ("", "", "color.setAttribute('aria-label','Other')"),
     "option-ambiguous": ("", "", "color.add(new Option('Blue','other'))"),
 }
+# The short locator can stay constant while a different associated label
+# changes. An unrelated live description is a positive control.
+FIELD_LABELS = {
+    "label-wrapped": '<label><span id="dest">Shipping</span> {field}</label>',
+    "label-aria": '<span id="dest">Shipping</span> {field}',
+    "label-second": '<label for="query">Search</label>{field}<label id="dest" for="query">Shipping</label>',
+    "label-aria-second": '<span id="first">Search</span><span id="dest">Shipping</span> {field}',
+    "label-select": '<label><span id="dest">Shipping</span> {field}</label>',
+    "label-description": '<label><span>Search</span> {field}</label><span id="dest">Count</span>',
+}
 PROMPT = "请在后台填写普通测试表单并读取结果"
 TOOLS = [
     ("run_progress_propose", {"items": [{"text": "核对表单", "tool": "get_page_text"}]}),
@@ -151,6 +161,16 @@ class Site(BaseHTTPRequestHandler):
                 out.id = "receipt"
                 out.textContent = "Receipt " + document.querySelector("#query").value + " " + document.querySelector("select").value
               }}</script>"""
+            if self.server.scenario in FIELD_LABELS:
+                mode = self.server.scenario
+                field = ('<select aria-label="Color"><option value="red">Red</option><option value="blue">Blue</option></select>'
+                         if mode == "label-select" else '<input id="query" placeholder="Search">')
+                binding = {"label-aria": 'aria-labelledby="dest"', "label-aria-second": 'aria-labelledby="first dest"',
+                           "label-description": 'aria-describedby="dest"'}.get(mode, "")
+                updated = "6 remaining" if mode == "label-description" else "Billing"
+                events = (f' {binding} oninput="document.querySelector(&quot;#dest&quot;).textContent=&quot;{updated}&quot;"'
+                          ' onchange="document.querySelector(&quot;output&quot;).textContent=&quot;changed&quot;">')
+                page = page.replace(field, FIELD_LABELS[mode].format(field=field.replace(">", events, 1)))
             if self.server.scenario in OPTIONS:
                 group, attrs, mutate = OPTIONS[self.server.scenario]
                 page = page.replace('<option value="red">', '<option selected value="red">')
@@ -372,6 +392,8 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             ("evaluate", {"code": "throw new Error()"}),
             ("create_tab", {"url": url + "/user", "active": True}),
         ]
+    if scenario in FIELD_LABELS:
+        site.tools = [TOOLS[0], TOOLS[4] if scenario == "label-select" else TOOLS[3]]
     if scenario in OPTIONS:
         site.tools = [TOOLS[0], ("select_option", {"text": "Color", "value": "Blue"})]
     if scenario in ("owner-cross", "owner-password", "owner-change", "owner-disabled", "owner-retarget"):
@@ -524,6 +546,11 @@ def check_ui(ctx, worker, panel, url, site, scenario):
             assert not site.requests and phase == "manual", (phase, len(site.requests))
             expect(target.locator("#query")).to_have_value("")
             expect(target.locator("output")).to_have_text("")
+        elif scenario in FIELD_LABELS:
+            ok = scenario == "label-description"
+            assert active and phase == ("finished" if ok else "failed") and len(site.requests) == (3 if ok else 2)
+            expect(target.locator("#dest")).to_have_text("6 remaining" if ok else "Billing")
+            expect(target.locator("output")).to_have_text("changed" if ok else "")
         elif scenario in OPTIONS:
             ok = scenario in ("option-group", "option-list")
             wrote = ok or bool(OPTIONS[scenario][2])
@@ -643,7 +670,7 @@ def run(scenario, resources):
 if __name__ == "__main__":
     if sys.platform != "darwin":
         raise SystemExit("Requires macOS sandbox-exec and an isolated Playwright Chromium build.")
-    cases = ("success", *OPTIONS, "late-whitelist", "owner-save", "owner-cross", "owner-password", "owner-change", "owner-disabled", "owner-retarget", "revoke-pending", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
+    cases = ("success", *FIELD_LABELS, *OPTIONS, "late-whitelist", "owner-save", "owner-cross", "owner-password", "owner-change", "owner-disabled", "owner-retarget", "revoke-pending", "late-stop", "late-reconnect", "role", "role-child", "draft", "draft-edit", "draft-rejected",
              "switch", "reconnect", "moved", "restricted", "hidden", "deny", "stop-pending",
              "cross-submit", "proxy-submit", "proxy-child", "nested-submit", *CHALLENGES, *OBSCURED, "offered", "stop", "takeover", "adopt",
              "challenge", "challenge-otp", "challenge-consent", "challenge-submit", "pinned", "navigate")

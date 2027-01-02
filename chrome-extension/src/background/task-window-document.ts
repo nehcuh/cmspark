@@ -161,14 +161,22 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     })
   }
   const shown = (el: Element) => !privateField(el) && hitTarget(el)
-  const hints = (el: Element) => [
-    el.id, el.getAttribute("name"), el.getAttribute("placeholder"), el.getAttribute("autocomplete"),
-    el.getAttribute("aria-label"), el.getAttribute("title"), el.getAttribute("alt"),
-    ...["aria-labelledby", "aria-describedby"].flatMap(attr =>
-      (el.getAttribute(attr) || "").split(/\s+/).filter(Boolean).map(id => displayText(document.getElementById(id)))),
-    ...(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement
-      ? Array.from(el.labels ?? [], caption => displayText(caption)) : []),
-  ].join(" ")
+  const referenced = (el: Element, attr: string) =>
+    (el.getAttribute(attr) || "").split(/\s+/).filter(Boolean).map(id => document.getElementById(id))
+  const namingText = (el: Element) => {
+    const refs = el.ariaLabelledByElements ?? referenced(el, "aria-labelledby")
+    const captions = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement
+      ? Array.from(el.labels ?? [], caption => displayText(caption)) : []
+    return [refs.map(node => displayText(node)), captions]
+  }
+  const hints = (el: Element) => {
+    const [names, captions] = namingText(el)
+    return [
+      el.id, el.getAttribute("name"), el.getAttribute("placeholder"), el.getAttribute("autocomplete"),
+      el.getAttribute("aria-label"), el.getAttribute("title"), el.getAttribute("alt"),
+      ...names, ...referenced(el, "aria-describedby").map(node => displayText(node)), ...captions,
+    ].join(" ")
+  }
   // Normalize only the local risk check. Keep the original rendered label
   // for matching an ordinary button, including punctuation and casing.
   const words = (s: string) => s.normalize("NFKC").replace(/\p{Cf}/gu, "")
@@ -348,10 +356,15 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
     return { status: "ok" }
   }
   if (typeof op.value !== "string" || el.matches("[readonly]")) return refuse
-  // An input listener can repurpose the same element before change.
-  const id = el.id, caption = label(el), name = el.getAttribute("name"), type = el.getAttribute("type")
-  const sameField = () => el.id === id && label(el) === caption &&
-    el.getAttribute("name") === name && el.getAttribute("type") === type
+  // All associated labels matter, even when a shorter locator takes
+  // precedence. Keep these names local. Descriptions (such as a live
+  // remaining-count message) are safety hints, not field names.
+  const fieldIdentity = () => JSON.stringify([
+    label(el), namingText(el), form && actionOf(form),
+    ["id", "name", "type", "role", "aria-label", "aria-labelledby", "placeholder", "title", "autocomplete"]
+      .map(attr => el.getAttribute(attr)),
+  ])
+  const originalField = fieldIdentity()
   let nextValue = op.value
   let stillSelected: (() => boolean) | undefined
   if (op.name === "type") {
@@ -393,7 +406,7 @@ export async function taskDocument(url: string, op: TaskAction, grant?: string) 
   el.dispatchEvent(new Event("input", { bubbles: true }))
   if (!safe()) return { status: "manual" }
   if (!el.isConnected || formOf(el) !== form || !permittedForm(el, form) || !shown(el) ||
-      disabled(el) || el.matches("[readonly]") || sensitive(el) || !sameField() ||
+      disabled(el) || el.matches("[readonly]") || sensitive(el) || fieldIdentity() !== originalField ||
       el.value !== nextValue || (stillSelected && !stillSelected())) return refuse
   el.dispatchEvent(new Event("change", { bubbles: true }))
   return { status: "ok" }
