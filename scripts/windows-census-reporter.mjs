@@ -61,6 +61,27 @@ function childFailureChain(error) {
 }
 // Public diagnostic admission is exact-source/marker/schema only. No message,
 // arbitrary path, raw byte or error object is copied into the finite receipt.
+// A failure names only the check in the original hosted test. Never export
+// the assertion, its operands, the exception, or an unrecognized diagnostic.
+const pickerFile = '.test-dist/tests/workspace-picker-windows-native-726.test.js'
+const pickerTitle = digest('726 hosted Windows native hint OK binds actual selected root and starts synthetic ACP there; cancel binds nothing')
+const pickerMarker = 'D726_FAILED '
+const pickerChecks = new Set([
+  'SETUP', 'OK_PICK', 'OK_CONTROLLER', 'OK_CLOSE', 'OK_BINDING',
+  'CANCEL_PICK', 'CANCEL_CONTROLLER', 'CANCEL_CLOSE', 'CANCEL_BINDING',
+  'ACP_START', 'ACP_ACCEPTED', 'ACP_ROOT', 'ACP_TERMINAL', 'ACP_CWD',
+  'ACP_PERMISSION', 'STALE', 'SHUTDOWN', 'CHILDREN', 'CONFIG', 'CLEANUP',
+])
+export function pickerFailureCheck(event, events) {
+  if (event.file !== pickerFile || event.name_hash !== pickerTitle || event.type !== 'test:fail' || event.skip || event.todo || event.suite) return
+  if (event.nesting !== 0 || ![event.line, event.column].every(value => Number.isSafeInteger(value) && value > 0)) return 'UNKNOWN'
+  const here = events.filter(e => e.file === pickerFile && e.line === event.line && e.column === event.column && e.nesting === event.nesting)
+  const completions = here.filter(e => e.type === 'test:pass' || e.type === 'test:fail')
+  const reports = here.filter(e => e.type === 'test:diagnostic' && e.picker_check !== undefined)
+  if (completions.length !== 1 || completions[0] !== event || reports.length !== 1) return 'UNKNOWN'
+  return pickerChecks.has(reports[0].picker_check) ? reports[0].picker_check : 'UNKNOWN'
+}
+
 export const terminalDiagnosticFile = '.test-dist/tests/desktop-native-thread-metadata-476.test.js'
 const terminalMarker = 'D476_TERMINAL_NATIVE_PHASE '
 const terminalBooleans = ['inputEnterObserved', 'rawOutputMarkerSeen', 'failed', 'inputUnicode', 'outputUnicode', 'actualProcessExit', 'authenticated', 'windowRequested', 'childExited']
@@ -309,6 +330,10 @@ export function project(event, seq, root) {
   }
   if (typeof d.success === 'boolean') record.success = d.success
   if (d.counts) record.counts = Object.fromEntries(['cancelled', 'failed', 'passed', 'skipped', 'suites', 'tests', 'todo', 'topLevel'].map(k => [k, numeric(d.counts[k])]))
+  if (event.type === 'test:diagnostic' && file === pickerFile && typeof d.message === 'string' && d.message.startsWith(pickerMarker)) {
+    const check = d.message.length <= 48 ? d.message.slice(pickerMarker.length) : null
+    record.picker_check = pickerChecks.has(check) ? check : 'UNKNOWN'
+  }
   if (event.type === 'test:diagnostic' && file === terminalDiagnosticFile) {
     const join788 = joinDiagnostic788(d.message)
     if (join788) record.native_join788 = join788

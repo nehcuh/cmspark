@@ -7,7 +7,7 @@ import os from 'node:os'
 import vm from 'node:vm'
 import { pathToFileURL } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { project, publicFailureMetadata } from '../windows-census-reporter.mjs'
+import { project, pickerFailureCheck, publicFailureMetadata } from '../windows-census-reporter.mjs'
 import { childEnvironment, prepareOwnedGitConfig, rejectCheckoutCredentials, capture, discover, reconcile, scheduledBatches, inventory, stageSucceeded } from '../windows-census.mjs'
 
 const root = path.resolve(import.meta.dirname, '../..')
@@ -384,4 +384,48 @@ test('passive census batch predictor matches unchanged runner platform fixed arg
   t.diagnostic(JSON.stringify({ cases: results, realChildSpawns: 0, canonicalRunnerUnchanged: true }))
   assert.equal(results.length, 12)
   assert.equal(results.every(row => row.exact), true, 'observer must reconstruct every original fixed argv boundary without changing test order, list or32000 limit')
+})
+
+const pickerFile = 'workspace-picker-windows-native-726.test.js'
+const pickerTitle = '726 hosted Windows native hint OK binds actual selected root and starts synthetic ACP there; cancel binds nothing'
+test('726 the real TestsStream retains the first failed check, never diagnostic text or a different case', async () => {
+  const instrumented = (title, lines, failure = true) => `test(${JSON.stringify(title)},t=>{
+    for(const line of ${JSON.stringify(lines)}) t.diagnostic(line)
+    ${failure ? 'assert.fail("PRIVATE_726")' : ''}
+  });\n`
+  const failed = instrumented(pickerTitle, ['D726_FAILED OK_BINDING', 'PRIVATE_726'])
+  const f = fixture({
+    [pickerFile]: cases + failed +
+      instrumented(pickerTitle, ['D726_FAILED ACP_CWD']) +
+      instrumented(pickerTitle, ['D726_FAILED SETUP', 'D726_FAILED CLEANUP']) +
+      instrumented(pickerTitle, ['D726_FAILED ACP_CWD PRIVATE_726']) +
+      instrumented('other', ['D726_FAILED OK_BINDING']) +
+      instrumented(pickerTitle, ['D726_FAILED OK_BINDING'], false),
+    'unrelated.test.js': cases + failed,
+  })
+  try {
+    const observed = await run(f, 'picker-check', true)
+    assert.equal(observed.execution.code, 1)
+    const result = await reconcile(observed)
+    assert.equal(result.outcome, 'FAIL')
+    const rows = result.cases.filter(c => c.file.endsWith('/' + pickerFile))
+    assert.deepEqual(rows.map(c => c.outcome), ['FAIL','FAIL','FAIL','FAIL','FAIL','PASS'])
+    assert.deepEqual(rows.map(c => c.picker_check), ['OK_BINDING', 'ACP_CWD', 'UNKNOWN', 'UNKNOWN', undefined, undefined])
+    assert.equal(result.cases.find(c => c.file.endsWith('/unrelated.test.js')).picker_check, undefined)
+    assert.ok(!JSON.stringify(result).includes('PRIVATE_726'))
+    const events = fs.readdirSync(observed.receipts).flatMap(file => {
+      const text = fs.readFileSync(path.join(observed.receipts, file), 'utf8')
+      assert.ok(!text.includes('PRIVATE_726'))
+      return text.trim().split('\n').map(JSON.parse)
+    })
+    const fail = events.find(e => e.type === 'test:fail' && e.file === rows[0].file)
+    const note = events.find(e => e.type === 'test:diagnostic' && e.file === fail.file && e.picker_check === 'OK_BINDING')
+    assert.equal(pickerFailureCheck(fail, [fail, note]), 'OK_BINDING')
+    for (const delta of [{ file: 'other' }, { line: 0 }, { column: null }, { nesting: 1 },
+        { type: 'test:stdout' }, { picker_check: 'PRIVATE_726' }, { picker_check: ['ACP_CWD'] }]) {
+      assert.equal(pickerFailureCheck(fail, [fail, { ...note, ...delta }]), 'UNKNOWN')
+    }
+    assert.equal(pickerFailureCheck(fail, [fail, { ...fail, type: 'test:pass' }, note]), 'UNKNOWN')
+    assert.equal(pickerFailureCheck(fail, [fail, note, note]), 'UNKNOWN')
+  } finally { retire(f) }
 })

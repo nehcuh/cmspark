@@ -74,6 +74,14 @@ test("726 hosted Windows native hint OK binds actual selected root and starts sy
     let config: typeof import("../src/config") | undefined, manager: ReturnType<typeof import("../src/acp/manager").getAcpManager> | undefined
     let installed: { bytes: Buffer; dev: bigint; ino: bigint } | undefined
     let pending: Promise<any> | undefined, clean = false
+    // Report just the first failed check, even when cleanup also rejects.
+    // The observer may not change the error, child lifetime or lease.
+    let checking = "SETUP", reported = false
+    const noteFailure = () => {
+      if (reported) return
+      reported = true
+      try { t.diagnostic("D726_FAILED " + checking) } catch {}
+    }
     try {
       lease.checkpoint()
       config = await import("../src/config"); assert.equal(fs.realpathSync(config.getConfigDir()), data); config.clearConfigCache()
@@ -111,53 +119,73 @@ test("726 hosted Windows native hint OK binds actual selected root and starts sy
         }, details, { originWs: origin as any, signal: owned.signal }) },
       }
       const invokePicker = async (thread: typeof a, mode: "ok" | "cancel") => {
+        checking = mode === "ok" ? "OK_PICK" : "CANCEL_PICK"
         lease.checkpoint(); const action: NonNullable<typeof next> = { mode }; next = action
         expectedCommand = picker.buildWindowsFolderPickScript(picker.WORKSPACE_FOLDER_PROMPT, expected)
         pending = handleMessage({ type: "workspace.pick", thread_id: thread.id, initial_path: expected, request_id: "native726:" + mode }, services, session)
         const result = await pending; pending = undefined
+        checking = mode === "ok" ? "OK_CONTROLLER" : "CANCEL_CONTROLLER"
         assert.ok(action.child && action.controller, "original native child and real controller must exist")
         assert.equal((await action.controller.done).ownedModalAction, true)
+        checking = mode === "ok" ? "OK_CLOSE" : "CANCEL_CLOSE"
         await children.get(action.child); await action.controller.dispose(); lease.checkpoint()
         return result
       }
       const picked = await invokePicker(a, "ok")
+      checking = "OK_BINDING"
       assert.equal(picked.type, "workspace.pick_result"); assert.equal(picked.bound, true); assert.equal(picked.error, undefined)
       assert.equal(fs.realpathSync(picked.path), expected); assert.equal(threads.get(a.id)!.workspace_root, expected)
       // Causal initial selection evidence: no directory-control input was sent;
       // exact owned original OK returned expected. Not a visible-address read.
       assert.equal(threads.get(b.id)!.workspace_root, undefined)
       const cancelled = await invokePicker(b, "cancel")
+      checking = "CANCEL_BINDING"
       assert.equal(cancelled.cancelled, true); assert.equal(cancelled.bound, undefined); assert.equal(threads.get(b.id)!.workspace_root, undefined)
+      checking = "ACP_START"
       let terminalResolve!: (value: any) => void
       const terminal = new Promise<any>(resolve => { terminalResolve = resolve })
       manager.setTerminalSink(info => terminalResolve(info))
       pending = handleMessage({ type: "acp.ui_start", thread_id: a.id, workspace_root: path.join(scratch, "stale-client-root"), agent_id: "fixture726", goal: "synthetic transport acceptance", cloud_disclosure_accepted: true }, services, session)
       const started = await pending; pending = undefined
+      checking = "ACP_ACCEPTED"
       assert.equal(started.type, "acp.ui_start.accepted"); assert.equal(started.thread_id, a.id); assert.equal(approvals, 1)
+      checking = "ACP_ROOT"
       assert.equal(manager.getSession(started.session_id)!.workspace_root, expected)
+      checking = "ACP_TERMINAL"
       const finished = await terminal; assert.equal(finished.kind, "closed"); assert.equal(finished.session.workspace_root, expected)
+      checking = "ACP_CWD"
       assert.equal(JSON.parse(fs.readFileSync(cwd, "utf8")).cwd, expected, "actual synthetic child cwd must equal canonical picker binding")
+      checking = "ACP_PERMISSION"
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(scratch, "permission"), "utf8")), { outcome: { outcome: "cancelled" }, approved: false })
+      checking = "STALE"
       current = false
       const stale = await handleMessage({ type: "workspace.pick", thread_id: a.id, initial_path: expected, request_id: "native726:stale" }, services, session)
       assert.ok(stale.error); assert.equal(next, undefined)
       clean = true
+    } catch (error) {
+      noteFailure(); throw error
     } finally {
       try {
+      checking = "SHUTDOWN"
       next = undefined; await manager?.shutdown()
+      checking = "CHILDREN"
       for (const child of children.keys()) if (child.exitCode === null && child.signalCode === null) child.kill()
       if (pending) await pending.catch(() => {})
       await Promise.all(children.values()) // terminate dispatch is never settlement
       for (const controller of controllers) await controller.dispose()
       lease.checkpoint()
+      checking = "CONFIG"
       if (installed) {
         const s = fs.lstatSync(configFile, { bigint: true }); assert.ok(s.isFile() && !s.isSymbolicLink() && s.nlink === 1n)
         assert.equal(s.dev, installed.dev); assert.equal(s.ino, installed.ino); assert.ok(fs.readFileSync(configFile).equals(installed.bytes))
         if (before) fs.writeFileSync(configFile, before); else fs.unlinkSync(configFile)
       }
       config?.clearConfigCache()
+      checking = "CLEANUP"
       const now = fs.lstatSync(scratch, { bigint: true }); assert.ok(now.isDirectory() && !now.isSymbolicLink()); assert.equal(now.dev, scratchStat.dev); assert.equal(now.ino, scratchStat.ino)
       fs.rmSync(scratch, { recursive: true, force: true }); lease.settled()
+      } catch (error) {
+        noteFailure(); throw error
       } finally {
         cp.execFile = originalExec; cp.spawn = originalSpawn; owned.mock.restoreAll()
         for (const key of ["TEMP", "TMP", "TMPDIR"] as const) {
