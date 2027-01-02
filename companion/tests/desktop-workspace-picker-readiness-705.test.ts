@@ -83,10 +83,77 @@ test('705 actual workspace fixture generator keeps both normal providers byte ex
   const fixture=fs.readFileSync(path.resolve('tests/fixtures/desktop-476/workspace-acceptance.'+language),'utf8').replace(/\r?\n/g,eol)
   const variant=maker.desktopWorkspaceFixture(language,normal,fixture,form)
   assert.equal(variant.inverse,normal);assert.ok(variant.source.includes('D476_WS_PICKER_SELECTED'))
+  if(language==='cpp'){
+   assert.ok(variant.source.includes('if(D476Acceptance::receive(*this,body,frame_epoch))return;'))
+   assert.ok(variant.source.includes('if(type==L"desktop.workspace.picker.request"){begin_picker(flat(body));return;}'))
+   assert.ok(variant.source.includes('auto dialog=p->dialog;if(D476Acceptance::picker(*this))return;HRESULT shown=dialog->Show(window);'))
+   assert.ok(!normal.includes('D476Acceptance'))
+  }
   if(language==='swift')assert.ok(variant.source.includes('setAccessibilityIdentifier(nonce)'))
  }
 })
 
+
+// The two frames share the normal transport. Exercise the actual fixture's pairing
+// decision without assuming the OS dispatches another WebSocket frame inside Show.
+function pickerFrames705() {
+ const cpp=fs.readFileSync(path.resolve('tests/fixtures/desktop-476/workspace-acceptance.cpp'),'utf8').replace(/\r\n/g,'\n')
+ const match=cpp.match(/bool D476Acceptance::receive\([^{]+\)\{([\s\S]*?)\n\}/)
+ assert.ok(match)
+ const rule=match[1].replace(/\bauto\b/g,'const').replace('[&]()','()=>')
+  .replace(/\bL"/g,'"').replace(/&h\b/g,'h')
+  .replace(/(\w+)\.empty\(\)/g,'($1.length===0)').replace(/(\w+)\.clear\(\)/g,'$1=""')
+  .replace(/(\w+)\.swap\((\w+)\);/g,';[$1,$2]=[$2,$1];')
+ const receive=vm.runInNewContext('(function(state){with(state){'+rule+'}})',{},{timeout:1000}) as (state:any)=>boolean
+ const h={generation:'doc',epoch:11,ready:true,phase:'ready'}
+ const failures:number[]=[]
+ const state={
+  h,owner:h,documentGeneration:h.generation,panels:0,pickerNonce:'',waitingRequest:'',waitingEpoch:0,
+  instruction:'',body:'',frameEpoch:h.epoch,parse:JSON.parse,text:(f:any,k:string)=>f[k]??'',
+  fail:(owner:unknown,site:number)=>{assert.equal(owner,h);failures.push(site)},
+ }
+ const deliver=(raw:string)=>{
+  state.body=raw
+  state.frameEpoch=h.epoch
+  return receive(state)?undefined:state.body
+ }
+ return {state,failures,deliver}
+}
+const wsRequest705='{"type":"desktop.workspace.picker.request", "pick_id":"owned","deadline_ms":12345}'
+const wsDrive705='{"type":"D476.workspace.picker","pick_id":"owned","selection":"fixture","cancel":false}'
+
+test('705 Windows stages both inputs before modal entry and preserves the exact deadline and request',()=>{
+ const {state,deliver,failures}=pickerFrames705()
+ const other='{"type":"desktop.settings"}'
+ assert.equal(deliver(other),other)
+ assert.equal(deliver(wsRequest705),undefined)
+ assert.equal(state.instruction,'')
+ assert.equal(deliver(wsDrive705),wsRequest705)
+ assert.equal(state.waitingRequest,'')
+ assert.equal(state.instruction,wsDrive705)
+ assert.deepEqual(failures,[])
+ assert.equal(deliver(wsDrive705),undefined)
+ assert.deepEqual(failures,[7])
+})
+test('705 Windows picker rejects stale, missing, interleaved, duplicated and mismatched driver frames',()=>{
+ for(const scene of ['missing','interrupted','duplicate','rotated','navigation','offline','mismatched','already-open']){
+  const {state,deliver,failures}=pickerFrames705()
+  if(scene!=='missing')assert.equal(deliver(wsRequest705),undefined)
+  if(scene==='interrupted'){
+   const cancel='{"type":"desktop.workspace.picker.cancel"}'
+   assert.equal(deliver(cancel),cancel)
+  }
+  if(scene==='duplicate')assert.equal(deliver(wsRequest705),undefined)
+  if(scene==='rotated')state.h.epoch++
+  if(scene==='navigation')state.h.generation='other'
+  if(scene==='offline')state.h.ready=false
+  if(scene==='already-open')state.pickerNonce='busy'
+  assert.equal(deliver(scene==='mismatched'?wsDrive705.replace('owned','stale'):wsDrive705),undefined,scene)
+  assert.equal(failures[0],7,scene)
+  assert.equal(state.instruction,'',scene)
+  assert.equal(state.waitingRequest,'',scene)
+ }
+})
 
 // Exact current C++ panel body; COM/window boundaries are inert, never native execution.
 function windowsPanelBody(override?:string){

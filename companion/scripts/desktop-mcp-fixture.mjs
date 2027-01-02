@@ -104,8 +104,8 @@ export function desktopResourceFixture(language, original, fixture, form) {
 export function desktopWorkspaceFixture(language, original, fixture, form) {
  const base=desktopMcpFixture(language,original,fixture,form)
  const patches=language==='cpp' ? [
-  ['void accept(std::wstring const& body,unsigned long frame_epoch){','void accept(std::wstring const& body,unsigned long frame_epoch){if(D476Acceptance::picker(*this,parse(body)))return;'],
-  ['HRESULT shown=dialog->Show(window);KillTimer(window,workspace_picker_timer);','HRESULT shown=dialog->Show(window);KillTimer(window,workspace_picker_timer);D476Acceptance::shown(*this,shown,p->settled,picker_current(p));'],
+  ['void accept(std::wstring const& body,unsigned long frame_epoch){','void accept(std::wstring body,unsigned long frame_epoch){if(D476Acceptance::receive(*this,body,frame_epoch))return;'],
+  ['HRESULT shown=dialog->Show(window);KillTimer(window,workspace_picker_timer);','if(D476Acceptance::picker(*this))return;HRESULT shown=dialog->Show(window);KillTimer(window,workspace_picker_timer);D476Acceptance::shown(*this,shown,p->settled,picker_current(p));'],
  ] : language==='swift' ? [
   ['func accept(_ f:[String:Any],_ task:URLSessionWebSocketTask) {','func accept(_ f:[String:Any],_ task:URLSessionWebSocketTask) {\n        if D476Acceptance.picker(self,f){return}'],
   // Pin only the unshipped fixture's default button before presentation.

@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { relativeFile, terminalDiagnosticFile, publicFailureMetadata, publicTerminalDiagnostic, confirmationRoleForNameHash, publicConfirmationDiagnostic, publicLocalDiagnostic } from './windows-census-reporter.mjs'
+import { relativeFile, pickerFailureCheck, terminalDiagnosticFile, publicFailureMetadata, publicTerminalDiagnostic, confirmationRoleForNameHash, publicConfirmationDiagnostic, publicLocalDiagnostic } from './windows-census-reporter.mjs'
 import { sealEvidence } from './windows-census-evidence.mjs'
 import { prepareOwnedShortRoots } from './windows-census-owned-short-path.mjs'
 
@@ -266,6 +266,8 @@ export async function reconcile({ companion, receipts, rawFile, discovery, execu
       const current = { file: event.file, line: safeNumber(event.line), column: safeNumber(event.column), nesting: safeNumber(event.nesting), testNumber: safeNumber(event.testNumber), duration_ms: safeNumber(event.duration_ms), name_hash: safeHash(event.name_hash), outcome: event.skip ? 'SKIP' : event.todo ? 'TODO' : event.type === 'test:fail' ? 'FAIL' : 'PASS', suite: event.suite }
       if (current.outcome === 'FAIL') {
         current.failure = publicFailureMetadata(event)
+        const check = pickerFailureCheck(event, doc.events)
+        if (check !== undefined) current.picker_check = check
         if (event.file === terminalDiagnosticFile) {
           // Diagnostics have the test's original location, but no testNumber or
           // name. Never associate by file alone or use an auxiliary child doc.

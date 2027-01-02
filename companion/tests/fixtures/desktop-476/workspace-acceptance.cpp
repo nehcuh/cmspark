@@ -20,9 +20,12 @@ static bool d476SameDirectory705(D476Directory705 const& expected,std::wstring c
 }
 class Desktop;
 struct D476Acceptance {
+ inline static std::wstring waitingRequest,instruction;
+ inline static unsigned long waitingEpoch=0;
+ static bool receive(Desktop&,std::wstring&,unsigned long);
  static Desktop* owner;static std::wstring documentGeneration,selection,pickerNonce;static bool cancelPicker,navigationStarted;static ComPtr<IShellItem> expectedDirectory;static D476Directory705 selectionDirectory;static unsigned panels,confirmations,receipts;
  static unsigned diagnosticMask,diagnosticSite,diagnosticSends,diagnosticLocal,diagnosticOwned,diagnosticFlags,diagnosticKnown;static std::wstring diagnosticLast;static void note(Desktop&,unsigned,unsigned=0,unsigned=99,unsigned=99,unsigned=0,unsigned=0) noexcept;static void fail(Desktop&,unsigned);
- static void document(Desktop&);static void confirmation(Desktop&);static void emit(Desktop&,wchar_t const*);static void renderer(Desktop&,JsonObject const&);static bool picker(Desktop&,JsonObject const&);static void panel(Desktop&);static void cancelNote(Desktop&,wchar_t const*) noexcept;static void shown(Desktop&,HRESULT,bool,bool) noexcept;
+ static void document(Desktop&);static void confirmation(Desktop&);static void emit(Desktop&,wchar_t const*);static void renderer(Desktop&,JsonObject const&);static bool picker(Desktop&);static void panel(Desktop&);static void cancelNote(Desktop&,wchar_t const*) noexcept;static void shown(Desktop&,HRESULT,bool,bool) noexcept;
 };
 /* D476 IMPLEMENTATION */
 Desktop* D476Acceptance::owner=nullptr;std::wstring D476Acceptance::documentGeneration,D476Acceptance::selection,D476Acceptance::pickerNonce;bool D476Acceptance::cancelPicker=false,D476Acceptance::navigationStarted=false;ComPtr<IShellItem> D476Acceptance::expectedDirectory;
@@ -40,13 +43,45 @@ void D476Acceptance::shown(Desktop& h,HRESULT result,bool settled,bool current) 
 void D476Acceptance::fail(Desktop& h,unsigned site){note(h,0,site);emit(h,L"D476_WS_FAIL");}
 void D476Acceptance::document(Desktop& h){if(owner){fail(h,1);return;}owner=&h;documentGeneration=h.generation;std::wstring code=L"const documentGeneration="+std::wstring(JsonValue::CreateStringValue(h.generation).Stringify())+L";"+D476_FORM_SOURCE;auto result=h.web->ExecuteScript(code.c_str(),Callback<ICoreWebView2ExecuteScriptCompletedHandler>([&h](HRESULT hr,LPCWSTR)->HRESULT{if(FAILED(hr))fail(h,2);return S_OK;}).Get());if(FAILED(result))fail(h,3);}
 void D476Acceptance::confirmation(Desktop& h){if(owner!=&h||!h.confirmation||h.confirmation->purpose!=L"workspace"||h.generation!=documentGeneration||++confirmations!=1||panels!=1||!IsWindowVisible(h.confirmation->window)||GetWindow(h.confirmation->window,GW_OWNER)!=h.window){fail(h,4);return;}auto& p=*h.confirmation;SendMessageW(p.window,WM_COMMAND,MAKEWPARAM(3,BN_CLICKED),0);auto action=flat(p.full);if(!d476SameDirectory705(selectionDirectory,selection,text(action,L"path"))){fail(h,5);return;}int n=GetWindowTextLengthW(p.details);std::wstring shown((size_t)n+1,L'\0');GetWindowTextW(p.details,shown.data(),n+1);shown.resize(n);auto button=GetDlgItem(p.window,1);if(shown!=p.full||!button){fail(h,6);return;}note(h,64);emit(h,L"D476_WS_CONFIRMATION");SendMessageW(button,BM_CLICK,0,0);}
-bool D476Acceptance::picker(Desktop& h,JsonObject const& f){
- if(text(f,L"type")!=L"D476.workspace.picker")return false;auto cancel=f.TryLookup(L"cancel");auto p=h.workspace_selection;
+// The fixture sends two consecutive frames on the same socket. The modal
+// Show call need not dispatch the second one. Hold the first frame verbatim
+// until the driver arrives, then run normal host validation with its original deadline.
+// Both hooks return true to stop the current dispatch, false to continue it.
+bool D476Acceptance::receive(Desktop& h,std::wstring& body,unsigned long frameEpoch){
+ auto frame=parse(body);
+ auto kind=text(frame,L"type");
+ auto reject=[&](){waitingRequest.clear();instruction.clear();fail(h,7);return true;};
+ if(kind!=L"desktop.workspace.picker.request"&&kind!=L"D476.workspace.picker"){
+  if(!waitingRequest.empty())reject();
+  return false;
+ }
+ if(owner!=&h||h.generation!=documentGeneration||!h.ready||h.phase!=L"ready"||
+    frameEpoch!=h.epoch||panels>=2||!pickerNonce.empty()||!instruction.empty())return reject();
+ if(kind==L"desktop.workspace.picker.request"){
+  if(!waitingRequest.empty())return reject();
+  waitingEpoch=frameEpoch;
+  waitingRequest.swap(body);
+  return true;
+ }
+ if(waitingRequest.empty()||waitingEpoch!=frameEpoch||
+    text(frame,L"pick_id")!=text(parse(waitingRequest),L"pick_id"))return reject();
+ instruction.swap(body);
+ body.swap(waitingRequest);
+ return false;
+}
+// The real dialog and its retained owner now exist. Arm only the original
+// observation timer before Show. The timer still checks visibility and ownership.
+bool D476Acceptance::picker(Desktop& h){
+ if(instruction.empty()||waitingEpoch!=h.epoch){fail(h,7);return true;}
+ auto f=parse(instruction);
+ instruction.clear();
+ auto cancel=f.TryLookup(L"cancel");auto p=h.workspace_selection;
  if(owner!=&h||h.generation!=documentGeneration||!p||!h.picker_current(p)||p->settled||!keys(f,{L"type",L"selection",L"pick_id",L"cancel"})||text(f,L"pick_id")!=p->nonce||!cancel||cancel.ValueType()!=JsonValueType::Boolean||panels>=2||!pickerNonce.empty()){fail(h,7);return true;}
  auto root=text(f,L"selection");if(root.empty()||!std::filesystem::path(root).is_absolute()){fail(h,8);return true;}
  selectionDirectory=d476CaptureDirectory705(root);if(!selectionDirectory.handle){fail(h,8);return true;}
  selection=root;pickerNonce=p->nonce;navigationStarted=false;expectedDirectory.Reset();cancelPicker=cancel.GetBoolean();if(cancelPicker!=(panels==1)){fail(h,9);return true;}note(h,1);
- if(!SetTimer(h.window,476,16,[](HWND,UINT,UINT_PTR,DWORD){if(owner)panel(*owner);})){fail(h,10);}return true;
+ if(!SetTimer(h.window,476,16,[](HWND,UINT,UINT_PTR,DWORD){if(owner)panel(*owner);})){fail(h,10);return true;}
+ return false;
 }
 // Exact dialog obtained from this retained COM object, never a global lookup.
 static bool d476OwnedDialog705(HWND dialog,HWND owner){return dialog&&owner&&dialog!=owner&&IsWindow(dialog)&&IsWindowVisible(dialog)&&GetWindow(dialog,GW_OWNER)==owner;}
